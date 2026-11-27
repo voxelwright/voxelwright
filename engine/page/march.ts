@@ -2182,8 +2182,8 @@ export interface Beacon { at: readonly [number, number, number]; night: readonly
 /** A realm's air: how thick its haze, how much cloud, and, by day, its own sky overhead and at the horizon. */
 export interface Air { haze: number; clouds: number; sky?: { zenith: readonly [number, number, number]; horizon: readonly [number, number, number] } }
 
-/** `behind`: a marcher for a world seen through a window, whose looks may begin at a plane (`draw`'s `starts`). */
-export async function marcher(device: GPUDevice, format: GPUTextureFormat, world: World, behind = false): Promise<Marcher> {
+/** `behind` allows a look to begin at a window plane. A released city's first view can draw while Metal compiles its mirrors. */
+export async function marcher(device: GPUDevice, format: GPUTextureFormat, world: World, behind = false, deferMirrors = false): Promise<Marcher> {
   const grid = world.options.grid
   const module = await shader(device, 'march', code(world, behind))
   // The sun stands in the south-west, two fifths of the way up.
@@ -2194,9 +2194,10 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   const F = GPUShaderStage.FRAGMENT
   const marchLayout = device.createPipelineLayout({ bindGroupLayouts: [device.createBindGroupLayout({ entries: [{ binding: 0, visibility: F, buffer: {} }, { binding: 1, visibility: F, buffer: { type: 'read-only-storage' } }, { binding: 2, visibility: F, buffer: { type: 'read-only-storage' } }, { binding: 3, visibility: F, buffer: {} }, { binding: 4, visibility: F, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } }, { binding: 5, visibility: F, texture: {} }, { binding: 6, visibility: F, buffer: { type: 'read-only-storage' } }] })] })
   const marchingAs = (module: GPUShaderModule, mirrors: boolean, foggy = false) => device.createRenderPipelineAsync({ label: `march${mirrors ? '' : ' without mirrors'}${foggy ? ' in fog' : ''}`, layout: marchLayout, vertex: { module, entryPoint: 'vs' }, fragment: { module, entryPoint: 'fs', constants: { MIRRORS: mirrors ? 1 : 0, FOGGY: foggy ? 1 : 0 }, targets: mirrors ? [{ format }, { format: PANES_FORMAT }] : [{ format }] }, depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'always' } })
-  const marching = (module: GPUShaderModule) => Promise.all([marchingAs(module, true), marchingAs(module, false)])
+  const marching = (module: GPUShaderModule, defer = false) => Promise.all([defer ? null : marchingAs(module, true), marchingAs(module, false)])
   const sunning = (module: GPUShaderModule) => device.createRenderPipelineAsync({ label: 'sun map', layout: 'auto', vertex: { module, entryPoint: 'vs' }, fragment: { module, entryPoint: 'fs_sun', targets: [{ format: 'r32float' }] } })
-  let [pipeline, plainPipeline] = await marching(module)
+  let [pipeline, plainPipeline] = await marching(module, deferMirrors)
+  let mirrorsStarted = !deferMirrors
   // The same in fog (FOGGY), made the first time there is fog, and made again with the shader: until they are made a
   // look is drawn as without it, which is the fog's first moment as it comes in (it comes in over seconds).
   let shaderNow = module, foggy: GPURenderPipeline[] | null = null, makingFoggy: Promise<unknown> | null = null
@@ -2232,7 +2233,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   // The road's marks (marks.ts), empty until `marks` is told them.
   let marksBuffer = device.createBuffer({ label: 'marks', size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   const binding = () => device.createBindGroup({
-    layout: pipeline.getBindGroupLayout(0),
+    layout: plainPipeline.getBindGroupLayout(0),
     entries: [{ binding: 0, resource: { buffer: globals } }, { binding: 1, resource: { buffer: world.poolBuffer } }, { binding: 2, resource: { buffer: world.topBuffer } }, { binding: 3, resource: { buffer: looks } }, { binding: 4, resource: sunMaps.all }, { binding: 5, resource: screen.view }, { binding: 6, resource: { buffer: marksBuffer } }],
   })
   let bind = binding()
@@ -2474,7 +2475,17 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     draw(encoder, to, view, flags, time, timing, only, starts) {
       tell(view, to.size, flags, time, starts)
       // With mirrors off no pane is looked through, and the march writes no panes (writing them was 1 to 2% of its time with mirrors off).
-      const mirrors = (flags & MIRRORS) !== 0, panes = panesFor(to.size)
+      const wantsMirrors = (flags & MIRRORS) !== 0
+      if (wantsMirrors && !mirrorsStarted && !pipeline) {
+        mirrorsStarted = true
+        // A reshade can finish first. Keep its pipeline if it did.
+        void marchingAs(module, true).then((ready) => { pipeline ??= ready }, (error: unknown) => {
+          console.error('The march with mirrors could not be compiled', error)
+        })
+      }
+      const inFog = fog > 0 ? fogPipelines() : null
+      const reflected = wantsMirrors ? inFog?.[0] ?? pipeline : null
+      const mirrors = !!reflected, panes = panesFor(to.size)
       if (mirrors) panesWritten.add(panes)
       else if (panesWritten.has(panes)) { encoder.beginRenderPass({ colorAttachments: [{ view: panesView(to.size), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] }).end(); panesWritten.delete(panes) }
       const pass = encoder.beginRenderPass({
@@ -2483,8 +2494,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         ...(timing ? { timestampWrites: timing } : {}),
       })
       // With mirrors off, the pipeline that has none of their text (MIRRORS): its bindings are the same.
-      const inFog = fog > 0 ? fogPipelines() : null
-      pass.setPipeline(inFog ? inFog[mirrors ? 0 : 1] : mirrors ? pipeline : plainPipeline)
+      pass.setPipeline(reflected ?? inFog?.[1] ?? plainPipeline)
       pass.setBindGroup(0, bind)
       if (only) pass.setScissorRect(only[0], only[1], only[2], only[3])
       pass.draw(3)
