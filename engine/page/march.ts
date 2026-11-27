@@ -872,6 +872,57 @@ fn meet(lo: vec3f, hi: vec3f, q0: vec3f, k: vec3f) -> Met {
   return Met(min(a, b), min(far.x, min(far.y, far.z)));
 }
 
+${HANDOVER}
+${EDITED('looks.edits')}
+// Whether the far model holds the tile a point is in (far.ts).
+fn farHeld(p: vec3f) -> bool {
+  let t = vec2i(floor((p.xz - looks.far.xy) / looks.far.z));
+  if (any(t < vec2i(0)) || any(t >= vec2i(64))) { return false; }
+  let bit = u32(t.y * 64 + t.x);
+  let word = bit >> 5u;
+  return ((looks.cover[word >> 2u][word & 3u] >> (bit & 31u)) & 1u) != 0u;
+}
+
+// Entering a protected box ends a run through far-owned land, even if the coarse node spans the box.
+fn beforeBox(next: f32, lo: vec4f, hi: vec4f, ro: vec3f, inv: vec3f, t: f32) -> f32 {
+  if (hi.w <= 0.0) { return next; }
+  let m = meet(lo.xyz, hi.xyz, ro, inv);
+  let enter = max(m.near.x, max(m.near.y, m.near.z));
+  return select(next, enter, enter > t && enter < min(next, m.leave));
+}
+
+// A held tile can precede an unheld ridge on the same look. Skip to the next ownership boundary.
+fn farExit(ro: vec3f, rd: vec3f, inv: vec3f, p: vec3f, t: f32) -> f32 {
+  let tile = floor((p.xz - looks.far.xy) / looks.far.z);
+  let sides = looks.far.xy + (tile + vec2f(rd.xz > vec2f(0.0))) * looks.far.z;
+  let ends = (sides - ro.xz) * inv.xz;
+  var next = min(ends.x, ends.y);
+  for (var i = 0u; i < ${EDITS}u; i++) {
+    if (looks.edits[2u * i + 1u].w <= 0.0) { break; }
+    next = beforeBox(next, looks.edits[2u * i], looks.edits[2u * i + 1u], ro, inv, t);
+  }
+  // Before the ordinary reach the ray is inside the wedge. Its ownership can end at either
+  // bearing, at the circle, or at the box kept for cells. Test them before skipping the tile.
+  if (t < looks.far.w) {
+    let d = ro.xz - looks.wedge.xy;
+    for (var i = 0u; i < 2u; i++) {
+      let normal = vec2f(cos(looks.bear[i]), sin(looks.bear[i]));
+      let along = dot(rd.xz, normal);
+      if (abs(along) > 1e-8) {
+        let cross = -dot(d, normal) / along;
+        if (cross > t) { next = min(next, cross); }
+      }
+    }
+    let a = dot(rd.xz, rd.xz);
+    let b = dot(d, rd.xz);
+    let c = dot(d, d) - looks.wedge.z * looks.wedge.z;
+    let leave = (-b + sqrt(max(0.0, b * b - a * c))) / a;
+    next = min(next, max(t, leave));
+    next = beforeBox(next, looks.keep0, looks.keep1, ro, inv, t);
+  }
+  return next;
+}
+
 // A ray from ro along rd (both in the finest cells from the anchor), starting t0 along it in box level0.
 // It need not see anything smaller than its own width, which is wide at its start and grows by spread a cell:
 // a node narrower than the ray is taken whole, as the kind most of it is. A rough ray (one towards the sun)
@@ -1113,6 +1164,16 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
       if (kind == 0u) { t += eps; continue; }
     }
     if (kind != 0u && !through) {
+      if (eyed && looks.far.w > 0.0 && all(ro == g.eye)) {
+        let p = ro + rd * (t + 0.25 * eps);
+        let reach = select(reachAt(p, looks.far.w, looks.wedge, looks.bear, looks.keep0, looks.keep1), looks.far.w, (g.flags & 256u) != 0u);
+        if (t > reach && farHeld(p) && !edited(p)) {
+          t = min(max(t, farExit(ro, rd, inv, p, t)), leaveAt) + eps;
+          // A leaf traversal may have advanced cell past the saved c.
+          have = 0u;
+          continue;
+        }
+      }
       hit.t = t;
       hit.kind = kind & 0xffffu;
       hit.n = n;
@@ -1133,16 +1194,6 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
   return hit;
 }
 ${world.options.bricks ? FINER + (INLOOP ? '' : REFINE) : ''}
-${HANDOVER}
-${EDITED('looks.edits')}
-// Whether the far model holds the tile a point is in (far.ts).
-fn farHeld(p: vec3f) -> bool {
-  let t = vec2i(floor((p.xz - looks.far.xy) / looks.far.z));
-  if (any(t < vec2i(0)) || any(t >= vec2i(64))) { return false; }
-  let bit = u32(t.y * 64 + t.x);
-  let word = bit >> 5u;
-  return ((looks.cover[word >> 2u][word & 3u] >> (bit & 31u)) & 1u) != 0u;
-}
 // What a ray meets: what is in the world's cells (march), or the sea. The still sea is not cells: it is all that
 // lies under its top with nothing else in it. A look that comes down from over it meets the top where it crosses
 // that level, if it has met nothing before, or has gone out through the far side of the last box by then. Past the
@@ -1152,15 +1203,6 @@ fn farHeld(p: vec3f) -> bool {
 // dearer, sea in it or not.
 fn trace(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, spread: f32, rough: bool, through: bool, eyed: bool) -> Hit {
   ${MARCHED(world.options.bricks && !INLOOP)}
-  // Past the far model's reach, where it holds the tile, what the cells met there is its to draw (far.ts): the coarse
-  // boxes stand far wider than the buildings they hold. The look goes on to meet the sea, as though it had left the boxes.
-  // Only a look from the eye (through a pane too): the water's look at what it mirrors starts at the water, and the far
-  // model is not drawn into what is mirrored. A tool's aim (CELLS) is handed over only past the reach, not the wedge's:
-  // what it edits nearer is in the cells.
-  if (eyed && looks.far.w > 0.0 && all(ro == g.eye)) {
-    let p = ro + rd * hit.t;
-    if (hit.t > select(reachAt(p, looks.far.w, looks.wedge, looks.bear, looks.keep0, looks.keep1), looks.far.w, (g.flags & 256u) != 0u) && farHeld(p) && !edited(p)) { hit.t = -1.0; hit.left = true; }
-  }
   if (through || rd.y >= 0.0 || ro.y <= g.sea) { return hit; }
   let t = (g.sea - ro.y) / rd.y;
   if (hit.t >= 0.0 && hit.t <= t) { return hit; }

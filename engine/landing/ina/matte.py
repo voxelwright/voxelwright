@@ -64,15 +64,17 @@ def shadow(h, cell, bearing, height):
     return s
 
 
-def faces(h, inside, colour, wall_colour, wall_style, bid, shade, floor, yq):
+def faces(h, inside, colour, wall_colour, wall_style, bid, shade, floor, yq, owned=None):
     """The faces of the columns `inside` of one block. h: heights in units of `yq` tenths of a metre (whole numbers);
     colour: each top's (24 bits); wall_colour: each column's walls'; shade: the shadow's height in tenths of a metre;
-    floor: how low a wall goes where the neighbour is not `inside` (the ground there), in h's units."""
+    floor: how low a wall goes where the neighbour is not `inside` (the ground there), in h's units.
+    The margin supplies neighbouring heights. Only owned cells may contribute to a merged rectangle."""
     out = []
     nr, nc = h.shape
     lit = (shade <= np.round(h * yq) + 1).astype(np.int64)
     # Tops: alike in height, colour, building and whether the sun reaches them.
-    key = np.where(inside, (h.astype(np.int64) << 44) | (colour.astype(np.int64) << 20) | ((bid.astype(np.int64) & 0x7ffff) << 1) | lit, -1)
+    emit = inside if owned is None else inside & owned
+    key = np.where(emit, (h.astype(np.int64) << 44) | (colour.astype(np.int64) << 20) | ((bid.astype(np.int64) & 0x7ffff) << 1) | lit, -1)
     r0, c0, tall, wide, v = rects(key)
     hh = np.round((v >> 44) * yq).astype(np.int64)
     out.append(pack(c0, r0, wide, tall, hh, hh, 0, 1, np.where(v & 1, 0, 65535), (v >> 20) & 0xffffff, np.zeros(len(v), np.int64), (v >> 1) & 0x7ffff))
@@ -88,7 +90,7 @@ def faces(h, inside, colour, wall_colour, wall_style, bid, shade, floor, yq):
         # Where the neighbour is not of this layer the wall goes down to the ground there.
         bottom = np.where(other_in, low, np.minimum(floor, h))
         edge = (low >= 0)
-        wall = inside & edge & (h - bottom >= 1)
+        wall = emit & edge & (h - bottom >= 1)
         # The shadow on a wall is the shadow over the cell it looks on, said in half metres so that walls still merge.
         sh = np.clip((other_shade + 2) // 5, 0, 4095)
         sh = np.where(sh * 5 <= np.round(bottom * yq), 0, np.where(sh * 5 >= np.round(h * yq), 4095, sh))
@@ -144,10 +146,7 @@ def write(out, blocks, layer, h, inside, roof, walls, style, ids, shade, floor, 
             sl = (slice(ra, rb), slice(ca, cb))
             own = np.zeros((rb - ra, cb - ca), bool)
             own[r0 - ra:r1 - ra, c0 - ca:c1 - ca] = True
-            f = faces(h[sl], inside[sl], roof[sl], [w[sl] for w in walls] if isinstance(walls, list) else walls[sl], style[sl], ids[sl].astype(np.int64), shade[sl], floor[sl], hq)
-            # Faces that begin in the margin are the neighbouring block's.
-            x, z = (f[:, 0] & 0x7ff).astype(np.int64), ((f[:, 0] >> 11) & 0x7ff).astype(np.int64)
-            f = f[own[np.clip(z, 0, rb - ra - 1), np.clip(x, 0, cb - ca - 1)]]
+            f = faces(h[sl], inside[sl], roof[sl], [w[sl] for w in walls] if isinstance(walls, list) else walls[sl], style[sl], ids[sl].astype(np.int64), shade[sl], floor[sl], hq, owned=own)
             if not len(f):
                 continue
             name = f'{layer}-{br}_{bc}.bin'

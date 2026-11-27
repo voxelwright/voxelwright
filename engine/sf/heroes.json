@@ -6,7 +6,7 @@
     "toward": [37.789092, -122.3961895],
     "foot": 4.1,
     "far": "place",
-    "from": "As #423 (engine/bay/heroes.json on PR 428): Overture Maps 2026-10-21.0 (© OpenStreetMap contributors, Overture Maps Foundation) for its outline and height; its taper off a photograph. Its far model is the Ina wedge's (landing/ina/heroes.mjs)."
+    "from": "Overture Maps 2026-10-21.0 (© OpenStreetMap contributors, Overture Maps Foundation) for its outline and height. Crown widths checked against USGS 3DEP (CA_SanFrancisco_1_B23) and both edges in the Potrero Hill (Pi.1415926535, February 2020) and Ina Coolbrith Park (Frank Schulenburg, July 2021) photographs. The Ina wedge bakes this same rule at 0.8 m (landing/ina/heroes.mjs)."
   },
   {
     "name": "Golden Gate Bridge",
@@ -15,7 +15,7 @@
     "toward": [37.8254996, -122.479234],
     "foot": 0,
     "step": 16,
-    "from": "As #423 (PR 428): Overture Maps 2026-10-21.0 (© OpenStreetMap contributors, Overture Maps Foundation) for its place, turn and towers; the bridge district's published figures for spans, heights, cables and truss."
+    "from": "As #423 (PR 428): Overture Maps 2026-10-21.0 (© OpenStreetMap contributors, Overture Maps Foundation) for its place, turn and towers; the bridge district's published figures for spans, heights, cables and truss. The midpoint of US 101 segments 1b5877f0 and 82e8434e traces the north approach to its landing on the B23 terrain in tile 0/182_250."
   },
   {
     "name": "Transamerica Pyramid",
@@ -39,10 +39,10 @@
     "name": "Ferry Building",
     "sort": 5,
     "at": [37.795533, -122.393439],
-    "toward": [37.794812, -122.392759],
+    "toward": [37.7948055, -122.3927683],
     "foot": 2.5,
     "step": 4,
-    "from": "Outline 202 by 56 m along bearing 143 degrees, 15 to 16 m high, and the clock tower's seven stages over a 12 m square to 70 m: Overture Maps 2026-10-21.0 (© OpenStreetMap contributors, Overture Maps Foundation). Its foot: USGS 3DEP 1 m elevation, 3.46 m NAVD88. Arcade, clock and belfry by eye. The rule is engine/core/src/heroes.rs."
+    "from": "Hall 202.5 by 48.8 m with a central 45 m entrance projecting 8.9 m plaza-side, from DataSF Building Footprints 201006.0000058. Tower stages from Overture Maps 2026-10-21.0 (© OpenStreetMap contributors, Overture Maps Foundation). Foot from USGS 3DEP 1 m elevation, 3.46 m NAVD88. Arcade and clock by eye from the operator’s photograph at https://www.ferrybuildingmarketplace.com/wp-content/uploads/fb-about-main.jpg. The rule is engine/core/src/heroes.rs."
   },
   {
     "name": "Sutro Tower",
@@ -69,7 +69,7 @@
     "toward": [37.802927, -122.447414],
     "foot": 1.7,
     "step": 4,
-    "from": "The rotunda's place and its height of 49 m (162 feet) as published; the exhibition hall behind is the map's (Overture Maps 2026-10-21.0, © OpenStreetMap contributors, Overture Maps Foundation). Its foot: USGS 3DEP 1 m elevation, 2.68 m NAVD88. Piers, arches, colonnade, planter boxes and swan lagoon by rule in engine/core/src/heroes.rs."
+    "from": "Placed from OpenStreetMap (© OpenStreetMap contributors, ODbL, read 2026-11-26): the rotunda (way 288371295), its eight piers (ways 1549377328 to 1549377345), deck (1549377350), drum (456820274) and dome (456820271), the arcades (288371306, 288371310) and their gateways (288371313, 288371314). Heights from the lidar under the landmark: dome 49.0 m, drum 40.0 m, deck 36.8 m with an outer step of 28.5 m to 25.4 m out and the piers' feet past it 5.3 m, arcade entablature 17.7 m and planter boxes 21.7 m; the gateways are at OSM's 21 m, and past 85.5 m north and south, where the lidar grid ends, the arcades keep the measured entablature and have no boxes. NPS listing: 160 feet across, 162 feet high, eight piers. Its foot: USGS 3DEP 1 m elevation, 2.68 m NAVD88. Columns, arches and dome thickness by rule in engine/core/src/heroes.rs; the exhibition hall, lagoon and islands are the map's."
   },
   {
     "name": "Fort Point",
@@ -114,7 +114,7 @@
     "toward": [37.772726, -122.459107],
     "foot": 74.4,
     "step": 4,
-    "from": "The Conservatory public galleries follow OpenStreetMap way 30675038 (© OpenStreetMap contributors). The two-tier dome, low curved galleries and transverse end houses follow the 0.25 m lidar in 546.7_4180.5. The daylight exterior and whitewash follow https://gggp.org/conservatory-of-flowers/. Valley flowerbeds follow OSM ways 1168983830 and 1168986284–1168986307. Way 867911035 and the lidar locate the main flight of 18 steps between the valley and terrace. Seasonal planting and joinery are illustrative."
+    "from": "The Conservatory public galleries follow OpenStreetMap way 30675038 (© OpenStreetMap contributors). The two-tier dome, low curved galleries and transverse end houses follow the 0.25 m lidar in 546.7_4180.5. The daylight exterior and whitewash follow https://gggp.org/conservatory-of-flowers/. Valley flowerbeds follow OSM ways 1168983830 and 1168986284–1168986307. Way 867911035 and the lidar locate the main flight of 18 steps between the valley and terrace. The beds are planted with foxglove and delphinium spikes on stems, after the park photograph; species, heights, colours and joinery are illustrative. Palms and other trees are the lidar's."
   },
   {
     "name": "Painted Ladies",

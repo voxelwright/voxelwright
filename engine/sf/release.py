@@ -81,10 +81,10 @@ def cut(source, far, record):
     return listing
 
 
-def landmark_tiles(listing):
-    keys = listing.get("landmarks", [])
+def listed_tiles(listing, field):
+    keys = listing.get(field, [])
     if not isinstance(keys, list) or any(not isinstance(k, str) or k not in listing["tiles"] for k in keys):
-        raise ValueError("landmarks must name tiles in this far listing")
+        raise ValueError(f"{field} must name tiles in this far listing")
     return set(keys)
 
 
@@ -120,11 +120,21 @@ def restock(out, life=None, cars=None, landing=None, base=None, far=None):
         mine = inventory.get("far")
         if not mine or any(listing.get(k) != mine[k] for k in ("version", "size", "bands", "lods")):
             raise ValueError("far tiles need a release with the same far model")
-        landmarks = landmark_tiles(mine).difference(listing["tiles"]) | landmark_tiles(listing)
-        if landmarks:
-            mine["landmarks"] = sorted(landmarks)
-        else:
-            mine.pop("landmarks", None)
+        incoming = {field: listed_tiles(listing, field) for field in ("ground", "landmarks")}
+        if incoming["ground"] & incoming["landmarks"]:
+            raise ValueError("a landmark-only tile cannot certify ground coverage")
+        changed = {key for key, bands in listing["tiles"].items() if bands != mine["tiles"].get(key)}
+        for field, opposite in (("ground", "landmarks"), ("landmarks", "ground")):
+            known = listed_tiles(mine, field)
+            # An older producer cannot attest to coverage. Identical band bytes preserve
+            # existing knowledge unless the incoming producer explicitly says otherwise.
+            known.difference_update(listing["tiles"] if field in listing else changed)
+            known.difference_update(incoming[opposite])
+            known.update(incoming[field])
+            if known or field in listing:
+                mine[field] = sorted(known)
+            else:
+                mine.pop(field, None)
         for key, bands in listing["tiles"].items():
             if key not in mine["tiles"] or len(bands) != 3:
                 raise ValueError(f"far tile {key} is not the base's")
@@ -138,6 +148,13 @@ def restock(out, life=None, cars=None, landing=None, base=None, far=None):
         for key in ("wedge", "light"):
             if key in listing:
                 mine[key] = listing[key]
+        if listing.get("credit"):
+            # A partial restock can leave both generations of survey data in use.
+            previous = mine.get("credit", "")
+            sources = [source for line in (previous, listing["credit"]) for source in line.split("; ") if source]
+            mine["credit"] = "; ".join(dict.fromkeys(sources))
+            inventory["credits"] = [c for c in inventory.get("credits", []) if c != previous and c != mine["credit"]]
+            inventory["credits"].append(mine["credit"])
     if landing:
         if "far" not in inventory:
             raise ValueError("a landing cut needs a release with a far model")
@@ -318,7 +335,8 @@ def generate(
         far = json.loads(far_index.read_text())
         if far.get("version") != 1 or far["size"] != 5000 or far["bands"] != [4, 1, 0]:
             raise ValueError("unsupported far inventory")
-        landmark_tiles(far)
+        if listed_tiles(far, "ground") & listed_tiles(far, "landmarks"):
+            raise ValueError("a landmark-only tile cannot certify ground coverage")
         for key, bands in far["tiles"].items():
             if (
                 not re.fullmatch(r"-?(?:0|[1-9][0-9]*)_-?(?:0|[1-9][0-9]*)", key)

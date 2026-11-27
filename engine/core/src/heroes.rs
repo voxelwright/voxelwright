@@ -46,13 +46,13 @@ pub const REALM_MOST: i32 = 16;
 pub fn reach(sort: u32) -> Option<[f32; 6]> {
     match sort {
         SALESFORCE => Some([-34.0, 0.0, -34.0, 34.0, 327.0, 34.0]),
-        GOLDEN_GATE => Some([GG_SOUTH - 10.0, -30.0, -54.0, GG_NORTH + 1.0, GG_TOP + 1.0, 54.0]),
+        GOLDEN_GATE => Some([GG_SOUTH - 10.0, -30.0, -100.0, GG_NORTH + 1.0, GG_TOP + 1.0, 54.0]),
         TRANSAMERICA => Some([-29.0, 0.0, -29.0, 29.0, TA_TOP + 1.0, 29.0]),
         BAY_BRIDGE => Some([BB_WEST - 16.0, -30.0, -30.0, BB_EAST + 16.0, 162.0, 30.0]),
-        FERRY_BUILDING => Some([-FB_HALF - 1.0, 0.0, -FB_DEEP - 1.0, FB_HALF + 1.0, FB_TOP + 1.0, FB_DEEP + 1.0]),
+        FERRY_BUILDING => Some([-104.0, 0.0, -29.0, 103.0, FB_TOP + 1.0, 33.0]),
         SUTRO_TOWER => Some([-40.0, 0.0, -40.0, 40.0, ST_TOP + 1.0, 40.0]),
         CITY_HALL => Some([-CH_LONG - 2.0, -2.0, -CH_WIDE - 8.0, CH_LONG + 2.0, CH_TOP + 1.0, CH_WIDE + 8.0]),
-        FINE_ARTS => Some([-PF_ARC - 8.0, -2.0, -86.0, 98.0, PF_TOP + 2.0, 86.0]),
+        FINE_ARTS => Some([-38.0, -2.0, -114.0, 54.0, PF_TOP + 2.0, 109.0]),
         FORT_POINT => Some([-54.0, -5.0, -34.0, 54.0, 25.0, 34.0]),
         ACADEMY_SCIENCES => Some([-81.0, -7.0, -66.5, 81.0, 24.0, 36.5]),
         JAPANESE_TEA_GARDEN => Some([-66.0, -10.0, -66.0, 66.0, 26.0, 66.0]),
@@ -68,8 +68,10 @@ pub fn reach(sort: u32) -> Option<[f32; 6]> {
 /// say an arch or a lattice, are not), or only adds to what the map has there (a bridge over the water).
 pub fn owns(sort: u32, u: f32, y: f32, w: f32) -> bool {
     match sort {
-        SALESFORCE | TRANSAMERICA | FERRY_BUILDING | SUTRO_TOWER | FORT_POINT
+        SALESFORCE | TRANSAMERICA | SUTRO_TOWER | FORT_POINT
         | PAINTED_LADIES | DE_YOUNG => true,
+        // Include the 1.5 m of trim that a generic tile facade may project outside its outline.
+        FERRY_BUILDING => ferry_depth(u, w) >= -1.5,
         CITY_HALL => city_hall_footprint(u, w),
         ACADEMY_SCIENCES => academy_canopy(u, w),
         // Suspension spans over land or shore carry lidar cable/deck returns that otherwise extrude to ground as solid
@@ -80,16 +82,11 @@ pub fn owns(sort: u32, u: f32, y: f32, w: f32) -> bool {
             ((-1095.0..=1095.0).contains(&u) && w.abs() <= 30.0 && (y <= 0.0 || y >= 22.0))
                 || ((u + GG_TOWER).abs() <= 42.0 && w.abs() <= 52.0 && y >= 0.0)
                 || ((-1265.0..-1090.0).contains(&u) && w.abs() <= 34.0 && y >= 0.0)
-                || ((1050.0..GG_NORTH).contains(&u) && w.abs() <= 17.0 && y >= 0.0)
+                || ((1050.0..GG_NORTH).contains(&u) && gg_offset(u, w).abs() <= 17.0 && y >= 0.0)
         }
         BAY_BRIDGE => (BB_WEST..=BB_EAST).contains(&u) && w.abs() <= 26.0 && (y <= 0.0 || y >= 24.0),
-        // The rotunda, the colonnade's arc, and the open lagoon basin east of the rotunda (not the exhibition hall behind).
-        FINE_ARTS => {
-            let r = (u * u + w * w).sqrt();
-            r < PF_ROTUNDA + 23.0
-                || ((r - PF_ARC).abs() < 12.0 && pf_on_arc(u, w))
-                || (u >= 20.0 && u <= 94.0 && w.abs() <= 78.0)
-        }
+        // Only inside its mapped outlines: the lagoon, its islands and trees and the hall behind are the map's.
+        FINE_ARTS => pf_part(u, w).is_some(),
         // Inside the mapped fence, less the mapped buildings each leaves to the map (heroes.rs `TEA_KEPT`, `BOTANICAL_KEPT`).
         JAPANESE_TEA_GARDEN => tea_garden_place(u, w),
         BOTANICAL_GARDEN => botanical_place(u, w),
@@ -100,9 +97,9 @@ pub fn owns(sort: u32, u: f32, y: f32, w: f32) -> bool {
 
 /// Optional ground-surface override at `(u, w)` where a landmark turns dry/concrete tile cells into reflective ponds,
 /// lagoons, raked Zen gravel, garden walkways, or Conservatory Valley's floral carpet parterres (#60).
-pub fn surface_at(sort: u32, u: f32, w: f32, ground_m: f32, s: f32) -> Option<Kind> {
+pub fn surface_at(sort: u32, u: f32, w: f32, _ground_m: f32, s: f32) -> Option<Kind> {
     match sort {
-        FINE_ARTS => fine_arts_surface(u, w, ground_m),
+        FINE_ARTS => fine_arts_surface(u, w),
         JAPANESE_TEA_GARDEN => tea_garden_surface(u, w, s),
         BOTANICAL_GARDEN => botanical_surface(u, w, s),
         CONSERVATORY => conservatory_surface(u, w, s),
@@ -114,10 +111,11 @@ pub fn surface_at(sort: u32, u: f32, w: f32, ground_m: f32, s: f32) -> Option<Ki
 /// ground `c.g`), allowing gardens and sloped valley parterres to hug hills while buildings stay level (#60).
 pub fn kind_at_world(sort: u32, u: f32, up: f32, over_g: f32, w: f32, s: f32) -> Kind {
     match sort {
+        GOLDEN_GATE if u > GG_ANCHOR_N && up - over_g >= gg_road(u) => 0,
         JAPANESE_TEA_GARDEN => japanese_tea_garden(u, over_g, w, s),
         BOTANICAL_GARDEN => botanical_garden(u, over_g, w, s),
-        CONSERVATORY if w > 33.0 && over_g > 0.0 && over_g <= 0.32 => {
-            conservatory_surface(u, w, s).unwrap_or_else(|| conservatory(u, up, w, s))
+        CONSERVATORY if w > 33.0 && over_g > 0.0 => {
+            valley_planting(u, over_g, w, s).unwrap_or_else(|| conservatory(u, up, w, s))
         }
         _ => kind_at(sort, u, up, w, s),
     }
@@ -224,9 +222,9 @@ fn line(at: f32, every: f32, first: f32, wide: f32, s: f32) -> bool {
 // high, with a screen of lamps inside it.
 //
 // Its foot is the map's outline (Overture: 53.8 by 54.2 m across the flats, 64 m corner to corner, so the corners
-// are rounded at 0.55 of the half width). How it draws in was measured off a photograph from 3.3 km (Commons,
-// "San Francisco skyline from Potrero Hill, February 2020", Pi.1415926535, CC BY-SA 3.0; 0.46 m a pixel): the right
-// edge of its outline against the sky every 5.5 m from 193 m up. Below that the photograph's skyline hides it.
+// are rounded at 0.55 of the half width). Above 193 m the outline clears the Potrero Hill skyline (Pi.1415926535,
+// February 2020, CC BY-SA 3.0, 0.46 m/pixel). Use both edges: the crown's apparent centre drifts left in that
+// photograph. Its widths are also checked from Ina Coolbrith Park in the solved camera and against 3DEP returns.
 const SF_TOP: f32 = 326.0;
 const SF_CROWN: f32 = 280.0;
 const SF_FLOOR: f32 = 4.42;
@@ -234,7 +232,7 @@ const SF_HALF: f32 = 26.9;
 const SF_ROUND: f32 = 0.55;
 const SF_TAPER: [(f32, f32); 19] = [
     (0.0, 1.0), (60.0, 1.0), (120.0, 0.985), (160.0, 0.968), (193.0, 0.944), (215.0, 0.912), (235.0, 0.872), (248.0, 0.835), (260.0, 0.79),
-    (271.0, 0.75), (282.0, 0.70), (293.0, 0.64), (304.0, 0.572), (310.0, 0.535), (315.0, 0.497), (320.0, 0.452), (323.0, 0.415), (325.0, 0.37), (326.0, 0.33),
+    (271.0, 0.77), (282.0, 0.737), (293.0, 0.69), (304.0, 0.632), (310.0, 0.608), (315.0, 0.578), (320.0, 0.545), (323.0, 0.522), (325.0, 0.50), (326.0, 0.48),
 ];
 
 fn salesforce(u: f32, y: f32, w: f32, s: f32) -> Kind {
@@ -303,13 +301,22 @@ fn salesforce(u: f32, y: f32, w: f32, s: f32) -> Kind {
 }
 
 
-// ── The Ferry Building (A. Page Brown, 1898). Its frame: u along the building towards the south-east, w across it
-// towards the city (Market Street), y up from the plaza. Overture Maps 2026-10-21.0 (© OpenStreetMap contributors,
-// Overture Maps Foundation): the building 202 by 56 m, 15 to 16 m high, along bearing 143 degrees; the clock tower in
-// seven stages over a 12 m square, 17.5 m out from the building's middle line towards the city: 43.5, 50.5, 54.2,
-// 60.5, 64.5, 68.2 and a dome to 70 m. The arcade, the clock's faces and the belfry's arches are by eye.
-const FB_HALF: f32 = 101.0;
-const FB_DEEP: f32 = 28.0;
+// ── The Ferry Building (A. Page Brown, 1898). u runs southeast along the quay, w towards Market Street.
+// DataSF footprint 201006.0000058 in square 552.7_4182.5 gives two nearly rectangular wings and a forward entrance.
+// Overture Maps 2026-10-21.0 (© OpenStreetMap contributors, Overture Maps Foundation) gives the seven tower stages
+// on a 12 m square. The operator's front elevation shows the arcade, four dials and belfry (source in sf/heroes.json).
+const FB_NORTH: f32 = -101.8;
+const FB_SOUTH: f32 = 100.7;
+const FB_BACK: f32 = -27.0;
+const FB_FRONT: f32 = 21.8;
+const FB_PORTICO: f32 = 30.7;
+
+fn ferry_depth(u: f32, w: f32) -> f32 {
+    let hall = (u - FB_NORTH).min(FB_SOUTH - u).min(w - FB_BACK).min(FB_FRONT - w);
+    let portico = (u + 23.0).min(22.0 - u).min(w).min(FB_PORTICO - w);
+    hall.max(portico)
+}
+
 const FB_TOWER_W: f32 = 17.5;
 const FB_TOP: f32 = 70.0;
 /// The tower's stages: up to this height, half its side.
@@ -319,7 +326,7 @@ fn ferry_building(u: f32, y: f32, w: f32, s: f32) -> Kind {
     if y < 0.0 || y >= FB_TOP {
         return 0;
     }
-    let stone = kind(PLASTER, colour(3, 0));
+    let stone = kind(PLASTER, colour(2, 7));
     let trim = kind(PLASTER, WHITE);
     let dark = kind(GLASS, colour(14, 9));
     let roof = kind(ROOFING, grey(10));
@@ -333,7 +340,15 @@ fn ferry_building(u: f32, y: f32, w: f32, s: f32) -> Kind {
             if (35.0..42.5).contains(&y) && face < 0.6f32.max(s) {
                 let r = (along * along + (y - 39.0) * (y - 39.0)).sqrt();
                 if r < 3.0 {
-                    return if r > 2.4 && s <= 0.8 { kind(STEEL, grey(13)) } else { trim };
+                    // Screen-right follows the outside of each dial. The long
+                    // hand points to twelve, the short hand to two (14:00).
+                    let right = if tu > tw { -along * u.signum() } else { along * (w - FB_TOWER_W).signum() };
+                    let dy = y - 39.0;
+                    // A rotated wall can skip a thin vertical mark between voxel columns.
+                    let width = 0.26f32.max(s);
+                    let minute = right.abs() <= width && (-0.2..=2.15).contains(&dy);
+                    let hour = from_segment([right, dy, 0.0], [0.0; 3], [1.43, 0.83, 0.0]) <= width;
+                    return if s <= 0.8 && (r > 2.55 || minute || hour) { kind(STEEL, grey(13)) } else { trim };
                 }
             }
             // The belfry over it: three arches a side, open, with the dark of the stair behind.
@@ -354,24 +369,48 @@ fn ferry_building(u: f32, y: f32, w: f32, s: f32) -> Kind {
         }
     }
     // The building: two long storeys under a cornice, a roof that pitches gently to a ridge with a skylight down the nave.
-    if u.abs() > FB_HALF || w.abs() > FB_DEEP {
+    let face = ferry_depth(u, w);
+    if face < 0.0 {
         return 0;
     }
-    let ridge = 16.1 - 2.4 * (w.abs() / FB_DEEP);
+    let entrance = (-23.0..=22.0).contains(&u) && w > FB_FRONT;
+    if entrance {
+        // Three tall arched bays beneath the clock, flanked by smaller
+        // openings. Their glazing is recessed behind the street colonnade.
+        if y >= 16.0 { return 0; }
+        if y > 14.7 { return trim; }
+        let a = (u + 0.5 + 4.5).rem_euclid(9.0) - 4.5;
+        let outer = (u + 0.5).abs() > 13.5;
+        let radius = if outer { 2.2 } else { 3.55 };
+        let crown = if outer { 6.0 } else { 9.4 };
+        if a.abs() < radius && y > 0.5 && y < crown + (radius * radius - a * a).sqrt() {
+            if face < 1.6 { return 0; }
+            // The gallery floor and glazing bars are on the recessed plane.
+            if !outer && (5.1..5.9).contains(&y) { return trim; }
+            if a.abs() < 0.16f32.max(s * 0.55) || (9.1..9.5).contains(&y) {
+                return kind(STEEL, grey(8));
+            }
+            return dark;
+        }
+        if outer && a.abs() < 1.8 && (8.8..11.6).contains(&y) {
+            return if face < 0.6 { 0 } else { dark };
+        }
+        return stone;
+    }
+    let ridge = (16.1 - 2.4 * (w.abs() / 27.0)).max(14.4);
     if y >= 14.0 {
         if y >= ridge {
             return 0;
         }
         return if w.abs() < 3.0 && s <= 1.6 { kind(GLASS, colour(14, 6)) } else { roof };
     }
-    let face = (FB_HALF - u.abs()).min(FB_DEEP - w.abs());
     if face > 1.0f32.max(s) {
         return kind(CONCRETE, grey(9));
     }
     if y >= 12.6 || y < 0.8 {
         return trim;
     }
-    let along = if FB_HALF - u.abs() < FB_DEEP - w.abs() { w } else { u };
+    let along = if (u - FB_NORTH).min(FB_SOUTH - u) < (w - FB_BACK).min(FB_FRONT - w) { w } else { u };
     if s <= 0.8 {
         if y < 7.0 {
             // The arcade: an arch every 6 m, its opening 4 m wide and 5.6 m to the crown, the glass set back.
@@ -380,10 +419,11 @@ fn ferry_building(u: f32, y: f32, w: f32, s: f32) -> Kind {
             if a.abs() < 2.0 && y < crown {
                 return if face < 0.5 { 0 } else { dark };
             }
-        } else if (8.2..11.6).contains(&y) {
-            // Upstairs a pair of windows in each bay.
+        } else if (8.2..12.6).contains(&y) {
+            // The upper arcade has a round head over two lower panes.
             let a = (along + 3.0).rem_euclid(6.0) - 3.0;
-            if (0.5..1.7).contains(&a.abs()) {
+            let rounded = a * a + (y - 10.6).max(0.0).powi(2) < 1.85 * 1.85;
+            if rounded && (a.abs() > 0.21 || y > 10.6) {
                 return dark;
             }
         }
@@ -676,148 +716,183 @@ fn city_hall(u: f32, y: f32, w: f32, s: f32) -> Kind {
     if (5.9..6.6).contains(&y) || (20.0..20.7).contains(&y) { CH_TRIM } else { CH_STONE }
 }
 
-// ── The Palace of Fine Arts (Maybeck, 1915, rebuilt 1965). Its frame: u towards the east (the lagoon), w towards the
-// south, y up from the ground. A rotunda of eight arches on piers with a dome, 49 m (162 feet) to its top, round it
-// to the west a colonnade on an arc, and directly east its reflective swan lagoon (#60).
-const PF_ROTUNDA: f32 = 17.0;
+// ── The Palace of Fine Arts (Maybeck, 1915, rebuilt 1965) (#60). Its frame: u east (towards the lagoon), w south, y up
+// from its foot. Where each part stands is OpenStreetMap's (© OpenStreetMap contributors, ODbL, read 2026-11-26),
+// projected into this frame; the way ids are beside the outlines. How high each part is comes from the lidar under
+// the landmark's own grid (raw tops less the foot of 1.7 m), which agrees with the NPS listing (a rotunda 160 feet
+// across on eight piers, 162 feet to its top, its two arcades running north and south). Rotunda: the dome is 49.0 m
+// at its middle and falls to the drum's 40.0 m at 17 m out; the deck between drum and piers is 36.8 m and its outer
+// step to 25.4 m out 28.5 m, and past that the piers' feet 5.3 m; under the deck (OSM min_height 25 m) the arches open between the piers.
+// Arcades: each is its mapped outline, the entablature at the lidar's 17.7 m over columns, and where the lidar has a
+// block to 21.7 m over the arcade's turns, a planter box. The grid ends 85.5 m north and south: past it the arcades
+// keep their entablature and have no boxes, and the gateways are their outlines to OSM's 21 m. The column spacing
+// (4.5 m), the arch rise (5 m) and the dome's thickness are by eye. The exhibition hall behind (way 288371302), the
+// small buildings round the rotunda, the lagoon, its islands and trees are the map's: the rule owns only its outlines.
+const PF_MID: (f32, f32) = (0.6, 0.8);
 const PF_TOP: f32 = 49.0;
-const PF_ARC: f32 = 62.0;
+/// The dome's top at each distance from the middle, from the lidar's median over all bearings.
+const PF_DOME_RISE: [(f32, f32); 9] = [(0.0, 49.0), (3.0, 48.8), (6.0, 48.3), (9.0, 47.2), (12.0, 45.4), (14.0, 43.6), (16.0, 41.1), (16.3, 40.6), (17.0, 40.0)];
+const PF_DOME: f32 = 16.3; // way 456820271's mean radius
+const PF_DRUM: f32 = 17.9; // way 456820274's mean radius
+const PF_DRUM_TOP: f32 = 40.0;
+const PF_HOLLOW: f32 = 15.5; // inside this the rotunda is open from its floor up to the dome's underside
+const PF_UNDER: f32 = 25.0; // the deck's and drum's min_height (ways 1549377350, 456820274)
+const PF_DECK: f32 = 36.8;
+const PF_INNER: f32 = 22.5; // past this the deck and piers stop at their outer step
+const PF_OUTER: f32 = 25.4; // past this a pier is only its 5.3 m foot (the lidar's 160 feet across)
+const PF_PIER_FOOT: f32 = 5.3;
+const PF_STEP: f32 = 28.5;
+const PF_ARCH: f32 = 5.0;
+const PF_ARCADE: f32 = 17.7;
+const PF_ARCADE_BEAM: f32 = 14.9;
+const PF_BOX: f32 = 21.7;
+const PF_GATE: f32 = 21.0;
+/// The lidar's blocks to 21.7 m over the arcades' turns: their middles and half widths.
+const PF_BOXES: [(f32, f32, f32); 10] = [
+    (-22.7, 36.2, 2.8), (-10.4, 53.9, 3.1), (5.4, 68.8, 3.1), (29.0, 75.0, 4.7), (43.0, 72.9, 4.0),
+    (17.9, -81.1, 4.0), (2.5, -78.6, 4.1), (-15.9, -65.5, 3.0), (-26.8, -46.5, 3.0), (-32.5, -25.6, 2.9),
+];
+/// OSM way 288371295 (137 points).
+const PF_TEMPLE: &[(f32, f32)] = &[(11.8, -25.9), (12.2, -24.0), (12.6, -24.5), (14.1, -23.4), (13.3, -22.2), (12.5, -22.7), (10.2, -19.4), (17.1, -14.7), (16.6, -15.7), (19.2, -17.8), (19.0, -18.0), (19.8, -19.1), (21.1, -17.8), (23.6, -18.2), (24.9, -19.2), (25.8, -21.6), (27.1, -21.3), (26.3, -19.1), (29.6, -14.5), (27.9, -13.4), (26.1, -10.8), (26.4, -7.0), (22.1, -6.1), (23.4, 1.0), (27.8, 1.0), (27.8, 2.2), (28.9, 4.9), (30.2, 6.0), (32.9, 7.0), (31.8, 12.4), (32.9, 13.8), (31.7, 14.3), (30.1, 12.7), (28.5, 12.0), (26.9, 12.0), (25.8, 12.3), (26.2, 12.7), (25.2, 14.2), (23.9, 13.3), (24.4, 12.6), (21.3, 10.8), (16.8, 17.3), (19.2, 19.9), (20.1, 19.0), (21.2, 20.0), (19.9, 21.4), (19.4, 21.0), (19.4, 22.3), (20.4, 24.1), (21.7, 25.4), (23.2, 26.0), (22.3, 31.9), (17.5, 29.8), (15.0, 26.8), (14.3, 24.6), (9.3, 26.4), (8.5, 22.3), (0.4, 23.7), (0.8, 28.1), (-4.6, 27.4), (-4.6, 29.7), (-5.8, 32.6), (-6.9, 34.5), (-9.7, 36.9), (-12.4, 31.6), (-10.6, 29.5), (-10.3, 26.1), (-10.5, 25.6), (-10.9, 26.3), (-12.3, 25.3), (-11.5, 23.9), (-10.7, 24.5), (-8.8, 21.5), (-15.5, 16.6), (-17.8, 19.7), (-17.3, 20.0), (-18.1, 21.1), (-20.2, 19.5), (-19.6, 18.6), (-20.1, 17.9), (-20.9, 18.5), (-23.3, 17.7), (-24.8, 15.3), (-24.8, 12.6), (-23.8, 11.8), (-24.1, 11.2), (-25.3, 11.4), (-25.6, 8.8), (-24.4, 8.6), (-24.3, 9.2), (-20.4, 8.5), (-21.0, 4.0), (-21.6, 0.4), (-25.5, 0.9), (-25.4, 1.7), (-26.8, 1.9), (-27.3, -0.8), (-25.9, -0.9), (-25.8, -1.8), (-27.3, -2.5), (-27.8, -3.7), (-27.7, -6.3), (-26.5, -8.4), (-25.4, -8.9), (-24.2, -8.9), (-24.0, -9.4), (-25.2, -10.1), (-23.5, -12.3), (-22.5, -11.5), (-22.8, -11.0), (-19.3, -8.7), (-14.6, -15.4), (-17.6, -17.9), (-18.2, -17.0), (-19.4, -17.9), (-18.4, -19.5), (-17.5, -18.8), (-17.4, -19.4), (-17.8, -21.2), (-18.8, -22.7), (-21.5, -24.2), (-20.5, -29.9), (-16.6, -28.2), (-14.6, -26.3), (-13.2, -24.2), (-12.7, -22.6), (-7.6, -24.7), (-6.7, -20.1), (1.5, -21.5), (0.8, -26.3), (6.4, -25.5), (6.3, -27.0), (7.1, -30.1), (8.5, -32.2), (11.5, -34.9), (13.9, -29.7), (12.3, -27.9)];
+/// OSM way 1549377350 (52 points).
+const PF_DECK_OUTLINE: &[(f32, f32)] = &[(21.3, 10.8), (24.4, 12.6), (23.9, 13.3), (25.2, 14.2), (26.2, 12.7), (25.8, 12.3), (28.2, 3.6), (27.8, 1.0), (23.4, 1.0), (22.1, -6.1), (26.4, -7.0), (26.1, -10.8), (21.2, -18.0), (19.8, -19.1), (19.0, -18.0), (19.2, -17.8), (16.6, -15.7), (17.1, -14.7), (10.2, -19.4), (12.5, -22.7), (12.2, -24.0), (6.4, -25.5), (0.8, -26.3), (1.5, -21.5), (-6.7, -20.1), (-7.6, -24.7), (-12.7, -22.6), (-17.5, -18.8), (-17.6, -17.9), (-14.6, -15.4), (-19.3, -8.7), (-22.8, -11.0), (-25.0, -5.7), (-25.5, 0.9), (-21.6, 0.4), (-20.4, 8.5), (-24.3, 9.2), (-21.9, 15.3), (-17.8, 19.7), (-15.5, 16.6), (-8.8, 21.5), (-10.7, 24.5), (-10.5, 25.6), (-3.3, 27.7), (0.8, 28.1), (0.4, 23.7), (8.5, 22.3), (9.3, 26.4), (14.3, 24.6), (19.4, 21.0), (19.3, 19.9), (16.8, 17.3)];
+/// OSM way 288371310 (71 points).
+const PF_NORTH: &[(f32, f32)] = &[(14.4, -109.9), (18.6, -110.3), (19.3, -105.0), (16.4, -104.6), (19.0, -85.0), (21.6, -85.4), (22.4, -80.1), (19.4, -79.7), (20.0, -76.2), (15.2, -75.5), (14.7, -78.8), (6.8, -77.5), (7.3, -74.4), (2.8, -73.7), (2.1, -76.2), (0.0, -75.2), (-0.7, -76.7), (-7.1, -72.5), (-12.3, -67.4), (-13.3, -66.0), (-11.5, -64.5), (-14.6, -60.6), (-16.2, -62.0), (-18.2, -59.3), (-24.1, -47.6), (-22.2, -46.7), (-24.1, -42.5), (-25.9, -43.3), (-26.7, -41.3), (-29.5, -32.3), (-30.6, -27.2), (-28.7, -26.9), (-29.5, -22.1), (-30.6, -22.3), (-31.0, -20.2), (-32.5, -19.1), (-33.7, -19.0), (-34.9, -19.5), (-35.9, -21.1), (-35.6, -23.1), (-36.2, -23.2), (-35.4, -28.0), (-33.7, -27.8), (-30.7, -39.5), (-28.7, -44.6), (-30.3, -45.3), (-28.4, -49.5), (-27.0, -48.9), (-24.5, -54.3), (-20.7, -60.8), (-18.5, -63.8), (-19.9, -64.9), (-16.8, -68.8), (-15.6, -67.8), (-11.7, -72.5), (-2.1, -79.5), (-2.8, -80.7), (0.8, -82.1), (0.3, -85.2), (3.1, -85.7), (3.7, -82.5), (4.3, -82.6), (4.6, -80.4), (15.7, -82.1), (15.5, -84.4), (16.0, -84.5), (13.2, -104.1), (12.5, -107.3), (10.4, -107.0), (9.2, -112.4), (13.7, -112.9)];
+/// OSM way 288371306 (75 points).
+const PF_SOUTH: &[(f32, f32)] = &[(-21.7, 33.3), (-20.8, 33.0), (-18.6, 37.2), (-20.1, 38.0), (-17.0, 43.1), (-10.6, 51.5), (-9.4, 50.4), (-6.3, 53.9), (-7.5, 55.0), (-4.8, 58.0), (0.1, 62.7), (4.8, 66.3), (5.8, 65.0), (9.6, 67.8), (8.7, 69.0), (13.7, 71.9), (20.5, 74.3), (23.7, 75.0), (23.8, 73.7), (26.4, 74.0), (25.9, 71.5), (30.5, 71.0), (31.0, 73.5), (39.0, 72.3), (38.5, 69.6), (43.1, 68.9), (43.6, 71.7), (46.8, 71.1), (47.8, 76.5), (44.9, 77.1), (48.5, 96.6), (51.6, 96.0), (52.7, 101.2), (48.3, 102.1), (49.0, 105.4), (44.2, 106.2), (43.5, 100.9), (45.8, 100.4), (45.3, 97.3), (45.6, 97.2), (41.1, 75.5), (39.6, 75.7), (39.5, 75.3), (31.6, 76.5), (31.7, 77.3), (30.0, 77.3), (30.5, 79.8), (30.0, 79.8), (30.2, 82.6), (27.2, 82.8), (26.9, 79.8), (23.1, 79.8), (23.3, 77.9), (15.5, 75.9), (10.7, 73.8), (6.9, 71.6), (5.8, 73.0), (2.0, 70.3), (3.0, 68.8), (-2.6, 64.2), (-9.8, 57.0), (-11.1, 58.2), (-14.2, 54.7), (-12.9, 53.5), (-19.2, 45.2), (-22.8, 39.4), (-24.4, 40.2), (-26.5, 35.9), (-25.5, 35.4), (-26.9, 34.2), (-27.2, 32.9), (-26.9, 31.7), (-25.5, 30.4), (-23.7, 30.3), (-22.2, 31.4)];
+/// OSM way 288371313 (12 points).
+const PF_NORTH_GATE: &[(f32, f32)] = &[(0.0, -102.0), (0.5, -99.3), (-2.4, -98.7), (-2.9, -101.4), (-5.8, -100.8), (-6.9, -106.2), (-3.4, -106.9), (-4.0, -110.0), (1.3, -111.0), (2.4, -105.4), (-0.0, -105.0), (0.6, -102.1)];
+/// OSM way 288371314 (10 points).
+const PF_SOUTH_GATE: &[(f32, f32)] = &[(32.0, 96.3), (33.2, 102.3), (35.5, 102.0), (36.2, 107.3), (31.8, 108.0), (31.3, 104.8), (27.1, 105.4), (26.3, 100.0), (29.4, 99.6), (29.0, 96.7)];
+/// The eight piers, OSM ways 1549377328, 1549377331, 1549377334, 1549377335, 1549377338, 1549377341, 1549377344, 1549377345 (building:part, 36 m).
+const PF_PIERS: [&[(f32, f32)]; 8] = [
+    &[(6.4, -25.5), (12.2, -24.0), (12.5, -22.7), (10.3, -19.4), (1.5, -21.5), (0.8, -26.3)], // 1549377328
+    &[(-7.6, -24.7), (-12.7, -22.6), (-17.5, -18.8), (-17.6, -17.9), (-14.6, -15.4), (-6.7, -20.1)], // 1549377331
+    &[(-19.3, -8.7), (-21.6, 0.4), (-25.5, 0.9), (-25.0, -5.7), (-22.8, -11.0)], // 1549377334
+    &[(-20.4, 8.5), (-15.5, 16.6), (-17.8, 19.7), (-21.9, 15.3), (-24.3, 9.2)], // 1549377335
+    &[(-8.8, 21.5), (0.4, 23.7), (0.8, 28.1), (-3.3, 27.7), (-10.5, 25.6), (-10.7, 24.5)], // 1549377338
+    &[(8.5, 22.3), (16.8, 17.3), (19.3, 19.9), (19.4, 21.0), (14.3, 24.6), (12.0, 25.6), (9.3, 26.4)], // 1549377341
+    &[(19.2, -17.8), (19.0, -18.0), (19.8, -19.1), (21.2, -18.0), (21.1, -17.8), (26.1, -10.8), (26.4, -7.0), (22.1, -6.1), (16.6, -15.7)], // 1549377344
+    &[(23.4, 1.0), (21.3, 10.8), (24.4, 12.6), (23.9, 13.3), (25.2, 14.2), (26.2, 12.7), (25.8, 12.3), (28.2, 3.6), (27.8, 2.2), (27.8, 1.0)], // 1549377345
+];
+/// The low parts round the piers' feet and their mapped heights, OSM ways 1549377329 to 1549377349.
+const PF_STEPS: [(&[(f32, f32)], f32); 14] = [
+    (&[(11.5, -34.9), (9.7, -33.5), (8.5, -32.2), (7.1, -30.1), (6.3, -27.0), (6.4, -25.5), (12.2, -24.0), (11.9, -24.4), (11.8, -25.9), (12.3, -27.9), (13.9, -29.7)], 5.0), // 1549377329
+    (&[(12.2, -24.0), (12.5, -22.7), (13.3, -22.2), (14.1, -23.4), (12.6, -24.5)], 2.0), // 1549377330
+    (&[(-17.5, -18.8), (-12.7, -22.6), (-13.2, -24.2), (-14.6, -26.3), (-16.6, -28.2), (-18.5, -29.3), (-20.5, -29.9), (-21.5, -24.2), (-20.2, -23.7), (-18.8, -22.7), (-17.8, -21.2), (-17.4, -19.4)], 5.0), // 1549377332
+    (&[(-17.5, -18.8), (-17.6, -17.9), (-18.2, -17.0), (-19.4, -17.9), (-18.4, -19.5)], 3.0), // 1549377333
+    (&[(-25.0, -5.7), (-22.5, -11.5), (-23.5, -12.3), (-25.2, -10.1), (-24.0, -9.4), (-24.2, -8.9), (-25.4, -8.9), (-26.5, -8.4), (-27.7, -6.3), (-27.8, -3.7), (-27.3, -2.5), (-26.6, -2.0), (-25.8, -1.8), (-25.9, -0.9), (-27.3, -0.8), (-26.8, 1.9), (-25.4, 1.7)], 4.0), // 1549377336
+    (&[(-21.9, 15.3), (-17.3, 20.0), (-18.1, 21.1), (-20.2, 19.5), (-19.6, 18.6), (-20.1, 17.9), (-20.9, 18.5), (-21.8, 18.4), (-23.3, 17.7), (-24.2, 16.6), (-24.8, 15.3), (-25.0, 13.6), (-24.8, 12.6), (-23.8, 11.8), (-24.1, 11.2), (-25.3, 11.4), (-25.6, 8.8), (-24.4, 8.6)], 4.0), // 1549377337
+    (&[(-10.7, 24.5), (-10.5, 25.6), (-10.9, 26.3), (-12.3, 25.3), (-11.5, 23.9)], 3.0), // 1549377339
+    (&[(-10.5, 25.6), (-4.6, 27.4), (-4.6, 29.7), (-5.8, 32.6), (-6.9, 34.5), (-9.7, 36.9), (-12.4, 31.6), (-11.5, 30.8), (-10.6, 29.5), (-10.2, 27.6)], 5.0), // 1549377340
+    (&[(19.4, 21.0), (19.9, 21.4), (21.2, 20.0), (20.1, 19.0), (19.3, 19.9)], 5.0), // 1549377342
+    (&[(14.3, 24.6), (15.0, 26.8), (16.1, 28.4), (17.5, 29.8), (20.6, 31.4), (22.3, 31.9), (23.2, 26.0), (21.7, 25.4), (20.4, 24.1), (19.4, 22.3), (19.4, 21.0)], 5.0), // 1549377343
+    (&[(31.8, 12.4), (31.1, 13.5), (30.1, 12.7), (28.5, 12.0), (26.9, 12.0), (25.8, 12.3), (28.2, 3.6), (28.9, 4.9), (30.2, 6.0), (32.9, 7.0)], 5.0), // 1549377346
+    (&[(26.1, -10.8), (21.1, -17.8), (22.1, -17.8), (23.6, -18.2), (24.9, -19.2), (25.5, -20.3), (29.6, -14.5), (27.9, -13.4), (26.8, -12.1)], 5.0), // 1549377347
+    (&[(25.5, -20.3), (26.3, -19.1), (27.1, -21.3), (25.8, -21.6)], 2.0), // 1549377348
+    (&[(31.8, 12.4), (31.1, 13.5), (31.7, 14.3), (32.9, 13.8)], 5.0), // 1549377349
+];
+/// Bounding boxes (u, w low, then high) of the outlines above, to turn most cells away before a polygon test.
+const PF_TEMPLE_BOX: [f32; 4] = [-27.9, -35.0, 33.0, 37.0];
+const PF_NORTH_BOX: [f32; 4] = [-36.3, -113.0, 22.5, -18.9];
+const PF_SOUTH_BOX: [f32; 4] = [-27.3, 30.1, 52.8, 106.3];
+const PF_NORTH_GATE_BOX: [f32; 4] = [-7.0, -111.1, 2.5, -98.6];
+const PF_SOUTH_GATE_BOX: [f32; 4] = [26.2, 96.2, 36.3, 108.1];
+/// The arcades' columns, one every 4.5 m or more along the middle of each mapped outline (63).
+const PF_COLUMNS: [(f32, f32); 63] = [(-34.7, -24.1), (-30.3, -25.5), (-31.4, -29.8), (-30.1, -34.7), (-28.8, -39.0), (-27.1, -43.7), (-25.4, -47.9), (-23.4, -52.5), (-21.0, -56.9), (-18.4, -61.2), (-14.1, -63.2), (-13.4, -68.1), (-9.9, -71.6), (-6.0, -74.8), (-1.9, -77.5), (2.9, -77.3), (7.3, -78.9), (11.7, -79.6), (16.1, -78.4), (19.8, -81.1), (17.7, -85.1), (17.0, -90.0), (16.4, -95.0), (15.7, -99.9), (15.1, -104.4), (17.5, -108.4), (13.1, -109.8), (2.5, -81.9), (-0.9, -102.9), (0.7, -107.4), (-4.8, -105.3), (-24.8, 36.5), (-21.2, 39.5), (-18.8, 43.3), (-16.0, 47.4), (-13.0, 51.4), (-11.5, 55.8), (-7.3, 57.8), (-3.7, 61.3), (0.0, 64.7), (3.5, 67.5), (7.1, 70.3), (11.5, 72.7), (15.6, 74.5), (20.4, 76.0), (24.6, 77.9), (28.3, 80.8), (29.2, 76.3), (33.8, 74.8), (38.3, 74.2), (42.6, 76.0), (43.7, 80.8), (44.6, 85.3), (45.6, 90.2), (46.4, 94.6), (47.0, 99.5), (45.2, 104.0), (45.8, 72.8), (41.8, 70.4), (-23.3, 32.2), (30.9, 97.8), (27.8, 101.2), (31.9, 103.6)];
 
-/// Whether a point lies on the colonnade's arc: round the west, from north-north-east to south-south-east.
-fn pf_on_arc(u: f32, w: f32) -> bool {
-    // The angle from the east, positive towards the south: the arc covers all but 110 degrees facing the lagoon.
-    w.atan2(u).abs() > 55f32.to_radians()
+fn in_box(b: [f32; 4], u: f32, w: f32) -> bool {
+    u >= b[0] && u <= b[2] && w >= b[1] && w <= b[3]
 }
 
-/// Reflective Palace of Fine Arts swan lagoon directly east of the rotunda (strictly on the flat <= 0.95 m basin
-/// so shoreline banks never stair-step into water, framed by warm travertine walkways and lakeside lawn).
-fn fine_arts_surface(u: f32, w: f32, ground_m: f32) -> Option<Kind> {
-    if u > 20.0 && u <= 94.0 && w.abs() <= 78.0 && ground_m <= 0.95 {
-        return Some(kind(WATER, colour(13, 5)));
+/// What part of the Palace stands at (u, w), if any: its rotunda, an arcade or a gateway.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum PfPart {
+    Rotunda,
+    Arcade,
+    Gate,
+}
+
+fn pf_part(u: f32, w: f32) -> Option<PfPart> {
+    if in_box(PF_TEMPLE_BOX, u, w) && inside(PF_TEMPLE, u, w) {
+        Some(PfPart::Rotunda)
+    } else if (in_box(PF_NORTH_BOX, u, w) && inside(PF_NORTH, u, w)) || (in_box(PF_SOUTH_BOX, u, w) && inside(PF_SOUTH, u, w)) {
+        Some(PfPart::Arcade)
+    } else if (in_box(PF_NORTH_GATE_BOX, u, w) && inside(PF_NORTH_GATE, u, w)) || (in_box(PF_SOUTH_GATE_BOX, u, w) && inside(PF_SOUTH_GATE, u, w)) {
+        Some(PfPart::Gate)
+    } else {
+        None
     }
-    let r = (u * u + w * w).sqrt();
-    if r <= PF_ROTUNDA + 5.5 || ((r - PF_ARC).abs() <= 5.0 && pf_on_arc(u, w)) {
-        return Some(kind(CONCRETE, colour(2, 0)));
-    }
-    if u > 18.0 && u <= 94.0 && w.abs() <= 78.0 && ground_m <= 1.35 {
-        return Some(kind(CONCRETE, colour(3, 0))); // crisp lakeside promenade coping
-    }
-    None
+}
+
+/// The Palace's floors are stone inside its outlines; outside them the ground is the map's (the lagoon is the terrain's).
+fn fine_arts_surface(u: f32, w: f32) -> Option<Kind> {
+    pf_part(u, w).map(|_| kind(CONCRETE, colour(2, 0)))
 }
 
 fn fine_arts(u: f32, y: f32, w: f32, s: f32) -> Kind {
-    if y < -1.5 || y >= PF_TOP + 1.0 {
+    if !(-1.5..PF_TOP + 1.0).contains(&y) {
         return 0;
     }
+    let Some(part) = pf_part(u, w) else { return 0 };
     let stone = kind(PLASTER, colour(2, 1));
     let stone_light = kind(PLASTER, colour(2, 0));
     let frieze = kind(PLASTER, colour(1, 3));
     let dome = kind(PLASTER, colour(1, 2));
-    let r = (u * u + w * w).sqrt();
-    let round = w.atan2(u);
     if y < 0.0 {
-        return if r < PF_ROTUNDA + 3.0 || ((r - PF_ARC).abs() <= 3.2 && pf_on_arc(u, w)) { stone } else { 0 };
+        return stone;
     }
-    // ── The rotunda: stepped podium, octagon of paired piers carrying arches, sculpted frieze, drum & ribbed dome.
-    let oct = {
-        let a = (round.rem_euclid(std::f32::consts::FRAC_PI_4)) - std::f32::consts::FRAC_PI_8;
-        r * a.cos()
-    };
-    if r < PF_ROTUNDA + 3.2 {
-        if y < 1.2 && oct <= PF_ROTUNDA + 2.2 - y * 0.8 {
+    if part != PfPart::Rotunda {
+        let top = if part == PfPart::Gate { PF_GATE } else { PF_ARCADE };
+        if y < 0.8 {
             return stone_light;
         }
-        if y < 25.0 {
-            if oct > PF_ROTUNDA || oct < PF_ROTUNDA - 3.6f32.max(s) {
-                return 0;
-            }
-            // Between two piers an arch: open below its crown, with classical impost mouldings & archivolt trim.
-            let a = (round + std::f32::consts::FRAC_PI_8).rem_euclid(std::f32::consts::FRAC_PI_4) - std::f32::consts::FRAC_PI_8;
-            let half = PF_ROTUNDA * (std::f32::consts::FRAC_PI_8).tan();
-            let x = (a.tan() * oct).abs();
-            let pier = 2.6;
-            if x < half - pier {
-                let span = half - pier;
-                let crown = 13.2 + span * (1.0 - (x / span).powi(2)).max(0.0).sqrt();
-                if y < crown {
-                    return 0;
-                }
-                if y < crown + 0.7 && s <= 0.6 {
-                    return stone_light;
-                }
-            }
-            if (12.8..13.5).contains(&y) || y < 2.2 {
-                return stone_light;
-            }
-            return stone;
+        if y >= top {
+            let boxed = part == PfPart::Arcade && y < PF_BOX && PF_BOXES.iter().any(|&(bu, bw, h)| (u - bu).abs() <= h && (w - bw).abs() <= h);
+            return if boxed { if y < PF_BOX - 0.8 { frieze } else { stone_light } } else { 0 };
         }
-        if y < 29.2 {
-            // Classical entablature & terracotta-toned carved attic frieze.
-            let out = if y > 28.2 || y < 25.7 { PF_ROTUNDA + 1.3 } else { PF_ROTUNDA + 0.6 };
-            return if oct <= out {
-                if (26.2..27.8).contains(&y) { frieze } else { stone_light }
-            } else {
-                0
-            };
+        if y >= PF_ARCADE_BEAM {
+            return if (15.6..16.6).contains(&y) { frieze } else { stone_light };
         }
-        if y < 31.4 {
-            return if r <= PF_ROTUNDA - 1.8 { stone } else { 0 };
-        }
-        if y < 45.5 {
-            let h = (y - 31.4) / 14.1;
-            let rd = (PF_ROTUNDA - 2.8) * (1.0 - h * h).max(0.0).sqrt();
-            if r > rd.max(s * 0.5) {
-                return 0;
-            }
-            // 16 classical raised ribs converging on the cupola.
-            let rib = s <= 1.2 && line(round * (PF_ROTUNDA - 2.8), (PF_ROTUNDA - 2.8) * std::f32::consts::PI / 8.0, 0.0, 0.55, s);
-            return if rib || y < 32.3 { stone_light } else { dome };
-        }
-        // Classical open cupola crown and finial urn.
-        if y < 48.2 {
-            return if r <= 2.1f32.max(s * 0.55) { stone_light } else { 0 };
-        }
-        return if r <= 0.9f32.max(s * 0.55) { frieze } else { 0 };
+        // Corinthian columns, each with a wider base and capital, on the middle of the band.
+        let rad = if y < 1.8 || y > PF_ARCADE_BEAM - 1.4 { 0.95f32 } else { 0.75 };
+        let near = PF_COLUMNS.iter().any(|&(cu, cw)| (u - cu).powi(2) + (w - cw).powi(2) <= rad.max(s * 0.55).powi(2));
+        return if near { stone } else { 0 };
     }
-    // ── The colonnade: paired Corinthian columns every 7 m along the arc, 15 m tall, entablature & weeping planter boxes.
-    let off = r - PF_ARC;
-    if off.abs() > 5.2 || !pf_on_arc(u, w) || y > 24.5 {
+    // ── The rotunda.
+    let r = ((u - PF_MID.0).powi(2) + (w - PF_MID.1).powi(2)).sqrt();
+    if y >= PF_DRUM_TOP {
+        if r >= PF_DOME {
+            return 0;
+        }
+        let top = between(&PF_DOME_RISE, r);
+        return if y < top && (y >= top - 1.2f32.max(s) || r >= PF_HOLLOW) { dome } else { 0 };
+    }
+    if y >= PF_UNDER && r < PF_DRUM {
+        // The drum, and inside it the open rotunda up to the dome's underside.
+        return if r >= PF_HOLLOW { if y < PF_UNDER + 1.0 { stone_light } else { stone } } else { 0 };
+    }
+    let pier = PF_PIERS.iter().any(|p| inside(p, u, w));
+    if pier {
+        let outer = if r <= PF_INNER { PF_DECK } else if r <= PF_OUTER { PF_STEP } else { PF_PIER_FOOT };
+        return if y < outer { if y < 2.2 || (PF_UNDER - 0.7..PF_UNDER).contains(&y) { stone_light } else { stone } } else { 0 };
+    }
+    for (outline, h) in PF_STEPS {
+        if inside(outline, u, w) {
+            return if y < h { stone_light } else { 0 };
+        }
+    }
+    let outer = if r <= PF_INNER { PF_DECK } else { PF_STEP };
+    if r < PF_HOLLOW || !inside(PF_DECK_OUTLINE, u, w) || y >= outer {
         return 0;
     }
-    let along = PF_ARC * round;
-    let pair = (along + 3.5).rem_euclid(7.0) - 3.5;
-    let box_at = (along + 17.5).rem_euclid(35.0) - 17.5;
-    if box_at.abs() < 2.7 && off.abs() < 2.7 {
-        if y <= 20.5 {
-            return if y > 19.3 || (14.8..15.8).contains(&y) { frieze } else { stone };
-        }
-        // Lush weeping evergreens spilling from Maybeck's famous weeping-woman planter boxes!
-        if y < 23.6 && box_at.abs() < 2.2 && off.abs() < 2.2 {
-            let h = hash3((u * 2.0) as i32, (y * 2.0) as i32, (w * 2.0) as i32, 19);
-            if h % 5 != 0 {
-                return kind(LEAVES, if h % 3 == 0 { colour(8, 5) } else { colour(7, 6) });
-            }
-        }
-        return 0;
+    if y >= PF_UNDER {
+        return if (PF_UNDER + 2.0..PF_UNDER + 3.4).contains(&y) { frieze } else { stone_light };
     }
-    if y >= 15.0 {
-        if y < 18.0 && off.abs() <= if y > 17.2 { 2.6 } else { 2.0 } {
-            return if (15.8..17.0).contains(&y) { frieze } else { stone_light };
-        }
-        return 0;
-    }
-    // Two columns side by side across the arc with stepped bases and flaring Corinthian capitals.
-    for c in [-1.4f32, 1.4] {
-        let (dx, dy) = (pair, off - c);
-        let rad: f32 = if y < 1.8 || y > 13.6 { 1.05 } else { 0.78 };
-        if dx * dx + dy * dy <= rad.max(s * 0.55).powi(2) {
-            return if y > 13.6 || y < 1.8 { stone_light } else { stone };
-        }
-    }
-    if y < 1.1 && off.abs() <= 2.7 {
-        return stone_light;
-    }
-    0
+    // Under the deck an arch springs from each pier: its underside rises with the distance from the nearest pier.
+    let d = PF_PIERS.iter().map(|p| edge_distance(p, u, w)).fold(f32::MAX, f32::min).min(PF_ARCH);
+    let under = PF_UNDER - PF_ARCH + (PF_ARCH * PF_ARCH - (PF_ARCH - d).powi(2)).sqrt();
+    if y >= under { stone } else { 0 }
 }
 
 // ── The Golden Gate Bridge (Strauss, Ellis, Morrow, Moisseiff; 1937). Its frame: u from the middle of the main span
@@ -831,16 +906,59 @@ fn fine_arts(u: f32, y: f32, w: f32, s: f32) -> Kind {
 const GG_TOWER: f32 = 640.0;
 const GG_PYLON: f32 = 983.0;
 const GG_SOUTH: f32 = -1340.0;
-const GG_NORTH: f32 = 1330.0;
+/// Road contact in tile 0/182_250 on the mapped midpoint of the two US 101 carriageways.
+const GG_NORTH: f32 = 1413.0;
 const GG_TOP: f32 = 227.0;
 /// The cables, the trusses and the legs' middles: this far either side of the centre line.
 const GG_PLANE: f32 = 13.7;
 const GG_PANEL: f32 = 7.62;
 
+/// The north anchorage's far face: past it the roadway is the north approach, carrying US 101 onto Marin.
+const GG_ANCHOR_N: f32 = 1110.0;
+/// Where the north approach lands, and how high: the deck meets tile 0/182_250's ground (USGS CA_SanFrancisco_B23
+/// 1 m bare earth, NAVD88 metres, taken as the foot's datum) on 101's line at u 1413 m, 73.0 m up. The district
+/// publishes no length for either approach (abutment to abutment 2,737 m, the suspended spans 1,966 m).
+const GG_LANDING_Y: f32 = 73.0;
+/// US 101's middle line over the north approach, (u, w): halfway between Overture's two carriageways (2026-10-21.0,
+/// segments 1b5877f0 and 82e8434e), which leave the bridge's axis at u 1220 m and bend towards the ocean.
+const GG_101: [(f32, f32); 9] =
+    [(1220.0, 0.0), (1253.0, -3.5), (1282.0, -8.5), (1311.0, -16.5), (1325.0, -21.5), (1354.0, -34.5), (1380.0, -48.5), (1405.0, -66.0), (1425.0, -81.0)];
+
+/// Where 101's middle line is across the frame (w) at `u`, and how it turns there (dw/du): the axis south of the bend.
+fn gg_line(u: f32) -> (f32, f32) {
+    if u <= GG_101[0].0 {
+        return (0.0, 0.0);
+    }
+    let i = GG_101.iter().position(|p| p.0 >= u).unwrap_or(GG_101.len() - 1).max(1);
+    let ((u0, w0), (u1, w1)) = (GG_101[i - 1], GG_101[i]);
+    let turn = (w1 - w0) / (u1 - u0);
+    (w0 + turn * (u - u0), turn)
+}
+
+/// Perpendicular distance from the carriageway centre, measured in metres.
+fn gg_offset(u: f32, w: f32) -> f32 {
+    if u <= GG_101[0].0 { return w; }
+    let (centre, slope) = gg_line(u);
+    (w - centre) / (1.0 + slope * slope).sqrt()
+}
+
+/// The ground road class doubled an elevated US 101 carriageway in this part of the gully.
+pub fn draped_north_highway(u: f32, w: f32, ground: f32) -> bool {
+    (GG_ANCHOR_N..GG_NORTH).contains(&u) && gg_offset(u, w).abs() <= 15.0 && ground < gg_road(u) - 3.0
+}
+
 /// How high the roadway is: highest in the middle of the main span, falling away past the towers.
+/// Past the north anchorage it climbs evenly to where the approach lands.
 fn gg_road(u: f32) -> f32 {
     let a = u.abs();
-    if a <= GG_TOWER { 75.0 + 3.0 * (1.0 - (a / GG_TOWER) * (a / GG_TOWER)) } else { 75.0 - 0.012 * (a - GG_TOWER) }
+    if a <= GG_TOWER {
+        75.0 + 3.0 * (1.0 - (a / GG_TOWER) * (a / GG_TOWER))
+    } else if u > GG_ANCHOR_N {
+        let from = 75.0 - 0.012 * (GG_ANCHOR_N - GG_TOWER);
+        from + (GG_LANDING_Y - from) * ((u - GG_ANCHOR_N) / (GG_NORTH - GG_ANCHOR_N)).min(1.0)
+    } else {
+        75.0 - 0.012 * (a - GG_TOWER)
+    }
 }
 
 /// How high a cable's middle is, and how steep it is there: a parabola between the towers, another down each side
@@ -863,10 +981,11 @@ fn member(off: f32, half: f32, s: f32) -> bool {
 fn golden_gate(u: f32, y: f32, w: f32, s: f32) -> Kind {
     let orange = kind(STEEL, colour(0, 4));
     let concrete = kind(CONCRETE, grey(5));
-    let (a, aw) = (u.abs(), w.abs());
     if !(-30.0..GG_TOP).contains(&y) || !(GG_SOUTH - 6.0..GG_NORTH).contains(&u) {
         return 0;
     }
+    let w = gg_offset(u, w);
+    let (a, aw) = (u.abs(), w.abs());
     // ── A tower: its pier, its two legs, the struts between them.
     let du = a - GG_TOWER;
     if du.abs() < 30.0 {
@@ -946,7 +1065,7 @@ fn golden_gate(u: f32, y: f32, w: f32, s: f32) -> Kind {
         }
     }
     // Art Deco light standards along both sidewalks every 45.72 m (3 hanger bays).
-    if s <= 0.8 && dy > 0.0 && dy <= 8.6 && a < GG_NORTH - 12.0 && du.abs() > 10.0 && line(u, 45.72, 22.86, 0.45, s) {
+    if s <= 0.8 && dy > 0.0 && dy <= 8.6 && u > GG_SOUTH + 22.0 && u < GG_NORTH - 12.0 && du.abs() > 10.0 && line(u, 45.72, 22.86, 0.45, s) {
         if (aw - (GG_PLANE - 0.3)).abs() <= 0.25f32.max(s * 0.5) && dy <= 8.2 {
             return orange;
         }
@@ -2166,23 +2285,52 @@ pub(crate) fn conservatory_stairs(u: f32, w: f32) -> Option<f32> {
     Some(-3.5 + tread * (2.8 / 18.0))
 }
 
-fn conservatory_surface(u: f32, w: f32, _s: f32) -> Option<Kind> {
+fn valley_bed(u: f32, w: f32) -> bool {
     if !(33.7..=95.8).contains(&w) || !(-48.0..=60.3).contains(&u) {
-        return None;
+        return false;
     }
-    let bed = VALLEY_BEDS.iter().any(|&(cu, cw, hu, hw, round)| {
+    VALLEY_BEDS.iter().any(|&(cu, cw, hu, hw, round)| {
         let dx = (u - cu).abs();
         let dz = (w - cw).abs();
         dx <= hu && dz <= hw && (!round || (dx / hu).powi(2) + (dz / hw).powi(2) <= 1.0)
-    });
-    if !bed && !(u >= 49.5 && w <= 85.5 && inside(VALLEY_CRESCENT, u, w)) {
+    }) || (u >= 49.5 && w <= 85.5 && inside(VALLEY_CRESCENT, u, w))
+}
+
+/// A bed's soil is hidden by the leaf rosettes the flower spikes rise from.
+fn conservatory_surface(u: f32, w: f32, _s: f32) -> Option<Kind> {
+    valley_bed(u, w).then_some(kind(LEAVES, colour(8, 6)))
+}
+
+/// The photographed seasonal border has low leaf rosettes and separate bells up a slender stalk.
+fn valley_planting(u: f32, y: f32, w: f32, s: f32) -> Option<Kind> {
+    if y > 1.35 || !valley_bed(u, w) {
         return None;
     }
-    // Seasonal planting is illustrative. Group the blossoms so the lawn paths read between them.
-    let patch = hash3(u.floor() as i32, 0, w.floor() as i32, 83);
-    let bloom = [colour(19, 7), colour(22, 7), colour(3, 7), WHITE][(patch % 4) as usize];
-    let blossom = hash3((u * 3.0).floor() as i32, 1, (w * 3.0).floor() as i32, 83) % 8 < 3;
-    Some(kind(LEAVES, if blossom { bloom } else { colour(8, 6) }))
+    const STEP: f32 = 0.45;
+    let (pu, pw) = ((u / STEP).floor() as i32, (w / STEP).floor() as i32);
+    let rnd = |seed: i32| hash3(pu, seed, pw, 83) as f32 / 4_294_967_296.0;
+    let dx = u - (pu as f32 + 0.25 + 0.5 * rnd(1)) * STEP;
+    let dz = w - (pw as f32 + 0.25 + 0.5 * rnd(2)) * STEP;
+    let radius = dx.hypot(dz);
+    let leaf = kind(LEAVES, colour(6, 8));
+    if y < 0.28 {
+        return (radius < 0.2).then_some(leaf);
+    }
+    let tall = 0.65 + 0.65 * rnd(3);
+    if y > tall {
+        return None;
+    }
+    // Every other bell hangs on the opposite side. Bare stalk shows through the gaps.
+    let depth = tall - y;
+    let band = (depth / 0.16).floor() as i32;
+    let offset = if band % 2 == 0 { 0.075 } else { -0.075 };
+    let width = 0.055 + 0.035 * (depth / tall);
+    if depth < tall * 0.58 && depth.rem_euclid(0.16) < 0.105 && (dx - offset).hypot(dz) < width {
+        let drift = hash3((u / 1.8).floor() as i32, 4, (w / 1.8).floor() as i32, 83);
+        let bloom = [colour(22, 2), colour(21, 7), WHITE, colour(17, 8), WHITE][(drift % 5) as usize];
+        return Some(kind(LEAVES, bloom));
+    }
+    (radius < 0.035f32.max((s * 0.5).min(0.065))).then_some(leaf)
 }
 
 fn conservatory(u: f32, y: f32, w: f32, s: f32) -> Kind {
@@ -2206,7 +2354,10 @@ fn conservatory(u: f32, y: f32, w: f32, s: f32) -> Kind {
     let clear = kind(GLASS, colour(14, 7));
     // The park's daylight exterior photograph shows the opaque whitewash on the large panes.
     // Clear entrance lights and muntins remain individually visible in front of that coating.
-    let wash = kind(PLASTER, grey(1));
+    let wash = kind(PLASTER, WHITE);
+    // The glazing bars are a few centimetres: a cell coarser than a quarter metre shows the whitewashed glass.
+    let bar = kind(WOOD, grey(3));
+    let fine = s <= 0.25;
     let du = u - 1.1;
     let dw = w - 2.1;
     let (x, z) = (du.abs(), dw.abs());
@@ -2239,7 +2390,10 @@ fn conservatory(u: f32, y: f32, w: f32, s: f32) -> Kind {
             if dw > 7.0 && x < 1.25 && (3.4..6.6).contains(&y) && !line(du, 0.65, 0.0, 0.09, s) {
                 return clear;
             }
-            return if corner || rail || y < 0.65 || line(y, 1.25, 0.0, 0.10, s) { timber } else { wash };
+            if rail || y < 0.65 {
+                return timber;
+            }
+            return if fine && (corner || line(y, 1.25, 0.0, 0.10, s)) { bar } else { wash };
         }
         return 0;
     }
@@ -2277,8 +2431,12 @@ fn conservatory(u: f32, y: f32, w: f32, s: f32) -> Kind {
     if entry && w > 17.0 && x < 1.55 && y < 3.9 && !line(du, 0.8, 0.0, 0.1, s) {
         return clear;
     }
+    // Over the doors, the portico's arched window under its gable.
+    if entry && w > 17.0 && y >= 4.1 && y < 4.1 + 0.75 * (1.25f32.powi(2) - x * x).max(0.0).sqrt() {
+        return if line(du, 0.6, 0.0, 0.08, s) && s <= 0.25 { timber } else { clear };
+    }
     let along = if end && w >= 2.0 { w } else { u };
-    if line(along, 1.4, 0.0, 0.11, s) || y < 0.6 { timber } else { wash }
+    if y < 0.6 { timber } else if fine && line(along, 1.4, 0.0, 0.11, s) { bar } else { wash }
 }
 
 // ── The Painted Ladies — 710–722 Steiner Street (Matthew Kavanaugh, 1892–1896).
@@ -2716,6 +2874,44 @@ pub fn faces_at() -> *const u32 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn ferry_front_follows_the_surveyed_portico_and_wings() {
+        // DataSF footprint 201006.0000058. The two wings stop at w=21.8,
+        // the entrance projects to w=30.7. The plaza and pier stay mapped.
+        let reach = reach(FERRY_BUILDING).unwrap();
+        assert!(reach[5] >= 31.0, "central entrance lies outside the registered landmark");
+        for u in [-15.0, 0.0, 15.0] {
+            assert!(owns(FERRY_BUILDING, u, 8.0, 30.6));
+            assert_ne!(ferry_building(u, 14.0, 30.4, 0.4), 0);
+        }
+        // Three two-storey openings with their glass behind the piers.
+        for u in [-9.5, -0.5, 8.5] {
+            assert_eq!(ferry_building(u, 8.0, 30.4, 0.4), 0);
+            assert_eq!(material(ferry_building(u + 1.0, 8.0, 28.6, 0.4)), GLASS);
+            assert_eq!(material(ferry_building(u + 4.2, 8.0, 30.4, 0.4)), PLASTER);
+        }
+        for u in [-72.0, 72.0] {
+            assert!(!owns(FERRY_BUILDING, u, 5.0, 27.0));
+            assert_eq!(ferry_building(u, 5.0, 27.0, 0.4), 0);
+            assert_eq!(material(ferry_building(u, 3.0, 21.0, 0.4)), GLASS);
+            assert_eq!(material(ferry_building(u + 3.0, 3.0, 21.6, 0.4)), PLASTER);
+        }
+        assert!(!owns(FERRY_BUILDING, 38.0, 1.0, -42.0));
+    }
+
+    #[test]
+    fn ferry_clock_shows_two_oclock_on_all_four_faces() {
+        for (nu, nw) in [(0.0, 1.0), (0.0, -1.0), (1.0, 0.0), (-1.0, 0.0)] {
+            let dial = |right: f32, up: f32| material(ferry_building(
+                nu * 5.9 + nw * right, 39.0 + up, FB_TOWER_W + nw * 5.9 - nu * right, 0.4,
+            ));
+            assert_eq!(dial(0.0, 1.9), STEEL, "minute hand");
+            assert_eq!(dial(0.3, 1.2), STEEL, "minute hand survives an offset column");
+            assert_eq!(dial(1.1, 0.65), STEEL, "hour hand");
+            assert_eq!(dial(-1.1, 0.65), PLASTER, "unmarked dial");
+        }
+    }
+
     /// A landmark seen square on from one side, as a picture (PPM), for looking at a rule without a page:
     ///   HEROES_OUT=/some/dir cargo test --release heroes::tests::pictures -- --ignored
     /// `across` is the axis looked along: 2 from the bay side (u across the picture), 0 from the end (w across).
@@ -2779,16 +2975,16 @@ mod tests {
         save("pyramid-end-0.4", picture(TRANSAMERICA, 0.4, 0, [-30.0, 0.0, 30.0, 262.0]));
         save("pyramid-1.6", picture(TRANSAMERICA, 1.6, 2, [-30.0, 0.0, 30.0, 262.0]));
         save("pyramid-foot-0.1", picture(TRANSAMERICA, 0.1, 2, [-30.0, 0.0, 30.0, 40.0]));
-        save("ferry-front-0.2", picture(FERRY_BUILDING, 0.2, 2, [-FB_HALF - 2.0, 0.0, FB_HALF + 2.0, 72.0]));
+        save("ferry-front-0.2", picture(FERRY_BUILDING, 0.2, 2, [FB_NORTH - 2.0, 0.0, FB_SOUTH + 2.0, 72.0]));
         save("ferry-tower-0.1", picture(FERRY_BUILDING, 0.1, 2, [-10.0, 30.0, 10.0, 71.0]));
-        save("ferry-front-1.6", picture(FERRY_BUILDING, 1.6, 2, [-FB_HALF - 2.0, 0.0, FB_HALF + 2.0, 72.0]));
+        save("ferry-front-1.6", picture(FERRY_BUILDING, 1.6, 2, [FB_NORTH - 2.0, 0.0, FB_SOUTH + 2.0, 72.0]));
         save("sutro-0.8", picture(SUTRO_TOWER, 0.8, 2, [-40.0, 0.0, 40.0, 300.0]));
         save("sutro-end-0.8", picture(SUTRO_TOWER, 0.8, 0, [-40.0, 0.0, 40.0, 300.0]));
         save("sutro-3.2", picture(SUTRO_TOWER, 3.2, 2, [-40.0, 0.0, 40.0, 300.0]));
         save("cityhall-0.2", picture(CITY_HALL, 0.2, 0, [-CH_WIDE - 2.0, 0.0, CH_WIDE + 2.0, 95.0]));
         save("cityhall-1.6", picture(CITY_HALL, 1.6, 0, [-CH_WIDE - 2.0, 0.0, CH_WIDE + 2.0, 95.0]));
-        save("finearts-0.2", picture(FINE_ARTS, 0.2, 0, [-PF_ARC - 8.0, 0.0, PF_ARC + 8.0, 50.0]));
-        save("finearts-1.6", picture(FINE_ARTS, 1.6, 0, [-PF_ARC - 8.0, 0.0, PF_ARC + 8.0, 50.0]));
+        save("finearts-0.2", picture(FINE_ARTS, 0.2, 0, [-36.0, 0.0, 54.0, 50.0]));
+        save("finearts-1.6", picture(FINE_ARTS, 1.6, 0, [-36.0, 0.0, 54.0, 50.0]));
         for s in [0.8, 1.6, 3.2, 6.4, 12.8] {
             save(&format!("gate-side-{s}"), picture(GOLDEN_GATE, s, 2, [GG_SOUTH, -10.0, -600.0, 235.0]));
         }
@@ -2840,7 +3036,13 @@ mod tests {
             let (foot, mid, high) = (width(40.0 + s / 2.0, s), width(240.0 + s / 2.0, s), width(318.0 + s / 2.0, s));
             assert!((foot - 53.8).abs() <= 2.0 * s + 1.0, "{s} m cells: {foot} m wide at its foot");
             assert!((mid / foot - 0.86).abs() < 0.05 + s / 50.0, "{s} m cells: {mid} of {foot} at 240 m");
-            assert!((high / foot - 0.47).abs() < 0.06 + s / 25.0, "{s} m cells: {high} of {foot} at 318 m");
+            assert!((high / foot - 0.56).abs() < 0.06 + s / 25.0, "{s} m cells: {high} of {foot} at 318 m");
+        }
+        // Clear sky on both sides at Ina and Potrero. Across the flats (in 0.8 m far cells),
+        // the silhouette at world heights 290, 315 and 325 m includes the outer screen.
+        for (world, metres) in [(290.0, 39.0), (315.0, 32.5), (325.0, 29.0)] {
+            let measured = width(world - 4.1, 0.8);
+            assert!((measured - metres).abs() <= 1.2, "at {world} m: {measured} m across the crown");
         }
         assert_eq!(salesforce(0.0, 326.5, 0.0, 0.1), 0);
         assert_eq!(salesforce(40.0, 100.0, 0.0, 0.1), 0);
@@ -2936,6 +3138,32 @@ mod tests {
     }
 
     #[test]
+    fn golden_gate_north_approach_follows_highway_101_down_to_its_measured_landing() {
+        // Overture's two US 101 carriageways (2026-10-21.0, transportation segments 1b5877f0, 82e8434e) leave the
+        // bridge's axis at u 1220 m and land 70 m to the ocean side at u 1413 m, where tile 0/182_250 has its ground
+        // at 73.0 m. A deck straight on to u 1360 would stand in the Vista Point car park.
+        let deck = |u: f32, w: f32, ground: f32| {
+            let road = gg_road(u);
+            material(kind_at_world(GOLDEN_GATE, u, road - 0.05, road - 0.05 - ground, w, 0.1))
+        };
+        assert_eq!(deck(1360.0, -37.7, 47.9), ASPHALT, "the approach deck over the gully, on 101's line");
+        assert_eq!(deck(1360.0, 0.0, 57.0), 0, "no deck off 101's line");
+        assert_eq!(deck(1410.0, -69.8, 72.0), ASPHALT, "the deck reaches the abutment");
+        assert_eq!(deck(1411.25, -65.7, 72.5), ASPHALT, "the last half metre of clearance stays bridged");
+        assert!((gg_road(1413.0) - 73.0).abs() < 0.3, "and meets the ground there: {}", gg_road(1413.0));
+        assert_eq!(deck(1430.0, -81.0, 73.7), 0, "past the landing the road is the ground's");
+        // Under the deck the draped copy of the same carriageways is ground, not a second road; the gully's own
+        // service roads and trails to either side keep their class.
+        assert!(draped_north_highway(1250.0, -3.0, 20.0));
+        assert!(draped_north_highway(1360.0, -37.7, 47.9));
+        assert!(!draped_north_highway(1250.0, -36.0, 23.0));
+        assert!(!draped_north_highway(1420.0, -77.0, 73.3));
+        assert!(!owns(GOLDEN_GATE, 1360.0, 0.0, 0.0));
+        assert!(owns(GOLDEN_GATE, 1360.0, 0.0, -37.7));
+        assert_ne!(kind_at(GOLDEN_GATE, 1360.0, gg_road(1360.0) - 0.05, -37.7, 0.1), 0);
+    }
+
+    #[test]
     fn golden_gate_leaves_the_marin_gully_open_in_near_and_distant_views() {
         // Marin tile 0/183_250 (#60): 636 m north of the main span's middle, 40 m to the bay side, the ground is 17 m
         // over the water and the deck 67 m. The stand-in bluff made a black wall of rock between them.
@@ -2997,9 +3225,58 @@ mod tests {
         assert_eq!(material(de_young(0.0, 10.0, 33.2, 0.2)), STEEL);
         assert_eq!(material(de_young(-53.0, 39.0, 8.9, 0.2)), GLASS);
         assert_ne!(de_young(-63.0, 42.5, 23.0, 0.2), 0);
-        // Palace of Fine Arts lagoon turns concrete-coded basin east of rotunda into real WATER.
-        assert_eq!(surface_at(FINE_ARTS, 55.0, 0.0, 0.6, 0.2).map(material), Some(WATER));
+        // Palace of Fine Arts: its lagoon is the terrain's water, not the rule's (#60).
+        assert_eq!(surface_at(FINE_ARTS, 55.0, 0.0, 0.6, 0.2), None);
     }
+    /// The Palace of Fine Arts stands on what is surveyed (#60): OSM's parts (ways named at `PF_TEMPLE` and below)
+    /// for where, the lidar in square 9's grid and the NPS listing for how high. From the rotunda's middle (0.6, 0.8)
+    /// the median top over 32 bearings at each radius is the lidar's within a metre and a half: a dome 49 m up and no
+    /// finial over it, the drum at 40, the deck at 36.8 and its outer step at 28.5 m.
+    #[test]
+    fn palace_rotunda_and_arcades_stand_on_their_surveyed_parts() {
+        let top = |u: f32, w: f32| (0..270).map(|i| 53.9 - i as f32 * 0.2).find(|&y| kind_at(FINE_ARTS, u, y, w, 0.2) != 0);
+        for (r, want) in [(0.0f32, 49.0f32), (5.0, 48.4), (10.0, 46.5), (15.0, 41.6), (17.0, 39.9), (19.0, 36.8), (23.0, 28.4)] {
+            let mut tops: Vec<f32> = (0..32)
+                .map(|i| {
+                    let a = i as f32 * std::f32::consts::TAU / 32.0;
+                    top(0.6 + r * a.cos(), 0.8 + r * a.sin()).unwrap_or(0.0)
+                })
+                .collect();
+            tops.sort_by(f32::total_cmp);
+            let median = (tops[15] + tops[16]) / 2.0;
+            assert!((median - want).abs() <= 1.5, "at {r} m the median top is {median}, the lidar's {want}");
+        }
+        assert_eq!(kind_at(FINE_ARTS, 0.6, 50.5, 0.8, 0.2), 0, "no finial over the dome");
+        // The piers are where OSM maps them (way 1549377334 at the west), 23 m out, and under the deck the arches open.
+        assert_ne!(kind_at(FINE_ARTS, -22.5, 20.0, -4.5, 0.2), 0);
+        assert_eq!(kind_at(FINE_ARTS, -24.8, 10.0, -4.5, 0.2), 0, "past 25.4 m out a pier is only its foot");
+        assert_ne!(kind_at(FINE_ARTS, -24.8, 4.0, -4.5, 0.2), 0);
+        assert_eq!(kind_at(FINE_ARTS, -21.5, 8.0, 4.5, 0.2), 0, "the west arch between ways 1549377334 and 1549377335");
+        // No colonnade on a ring round the west: that is the exhibition hall (way 288371302), the map's.
+        assert_eq!(kind_at(FINE_ARTS, -62.0, 16.4, 0.0, 0.2), 0);
+        assert!(!owns(FINE_ARTS, -62.0, 5.0, 0.0));
+        assert!(!owns(FINE_ARTS, -45.0, 5.0, 40.0));
+        // The two arcades are the mapped ways 288371306 (south) and 288371310 (north), with their gateways.
+        assert_ne!(kind_at(FINE_ARTS, 12.0, 16.5, 72.6, 0.2), 0, "the south arcade's entablature");
+        assert_ne!(kind_at(FINE_ARTS, -23.4, 16.5, -52.5, 0.2), 0, "the north arcade's entablature");
+        assert!(owns(FINE_ARTS, -2.3, 10.0, -104.0), "the north gateway, way 288371313");
+        assert!(owns(FINE_ARTS, 31.2, 10.0, 102.0), "the south gateway, way 288371314");
+        let r = reach(FINE_ARTS).unwrap();
+        assert!(r[2] <= -113.0 && r[5] >= 108.0 && r[0] <= -36.5 && r[3] >= 52.8, "{r:?}");
+        // Columns stand apart along the arcade: at 8 m up some of its middle line is air.
+        let air = (0..40).filter(|i| kind_at(FINE_ARTS, 31.0 + *i as f32 * 0.25, 8.0, 74.0, 0.2) == 0).count();
+        assert!(air > 8 && air < 36, "{air} of 40 cells along the arcade at 8 m are air");
+        // The lagoon and its islands are the terrain's: no water or coping by a height threshold, no box owned.
+        for (u, w) in [(55.0, 0.0), (40.0, -50.0), (80.0, 60.0)] {
+            assert_eq!(surface_at(FINE_ARTS, u, w, 0.6, 0.2), None);
+            assert!(!owns(FINE_ARTS, u, 1.0, w));
+        }
+        // What else is mapped round the rotunda stays the map's: way 288371317 (16 m) and the low ways beside it.
+        assert!(!owns(FINE_ARTS, 16.6, 10.0, -29.0));
+        assert!(!owns(FINE_ARTS, 25.0, 1.0, 24.2));
+        assert!(!owns(FINE_ARTS, 24.0, 1.0, -23.4));
+    }
+
     #[test]
     fn conservatory_walk_climbs_eighteen_level_stone_treads() {
         let mut last = -3.5;
@@ -3198,4 +3475,71 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn conservatory_blossoms_leave_gaps_along_the_stalk() {
+        // At the engine's ten-centimetre resolution a bell or a pair of bells fits in two cells.
+        // A solid half-metre column of petals made the foreground border look like masonry.
+        let mut coloured_cells = 0;
+        for i in 0..40 {
+            for j in 0..40 {
+                let (u, w) = (-1.2 + i as f32 * 0.1, 70.0 + j as f32 * 0.1);
+                let mut run = 0;
+                for k in 3..16 {
+                    let y = k as f32 * 0.1 + 0.05;
+                    let hue = valley_planting(u, y, w, 0.1).map(|kind| (kind >> 8) as u8);
+                    if hue.is_some_and(|c| c == WHITE || c >= colour(16, 0)) {
+                        run += 1;
+                        coloured_cells += 1;
+                        assert!(run <= 2, "solid blossom column at ({u}, {w}) through {y} m");
+                    } else {
+                        run = 0;
+                    }
+                }
+            }
+        }
+        assert!(coloured_cells > 100, "the border must still have flowers");
+    }
+
+    #[test]
+    fn conservatory_valley_flowers_stand_on_stems_inside_their_beds() {
+        let cell = |u: f32, y: f32, w: f32, s: f32| kind_at_world(CONSERVATORY, u, y - 2.0, y, w, s);
+        // The paths either side of the central border stay clear from the ground to over a head's height.
+        for w in [60.0, 76.4, 90.0] {
+            for y in [0.05, 0.6, 1.2, 1.9] {
+                assert_eq!(cell(-2.2, y, w, 0.1), 0, "west path at w={w}, y={y}");
+                assert_eq!(cell(3.8, y, w, 0.1), 0, "east path at w={w}, y={y}");
+            }
+        }
+        // In the border, fine cells hold thin stems with grouped blooms above them, not a flat mat.
+        let (mut stems, mut blooms, mut air) = (0, 0, 0);
+        for i in 0..40 {
+            for j in 0..40 {
+                let (u, w) = (-1.2 + i as f32 * 0.1, 70.0 + j as f32 * 0.1);
+                let low = cell(u, 0.35, w, 0.1);
+                let high = cell(u, 0.8, w, 0.1);
+                let leaf = kind(LEAVES, colour(6, 8));
+                if low == leaf { stems += 1 } else if low == 0 { air += 1 }
+                if high != 0 && high != leaf { blooms += 1 }
+            }
+        }
+        assert!(stems > 0 && air > stems * 5, "stems {stems}, air {air}");
+        assert!(blooms > 30, "expected distinct blooms across this four-metre patch, found {blooms}");
+        // Nothing grows over a metre and a half, so the photograph's view down the border is open.
+        assert_eq!(cell(0.8, 1.65, 76.4, 0.1), 0);
+    }
+
+    #[test]
+    fn conservatory_glass_is_whitewashed_with_only_fine_glazing_bars() {
+        // The gallery roof near its south eaves: at a coarse cell every sample is the whitewash, with no stripes.
+        let (y, w) = (2.0, 6.6);
+        let coarse: std::collections::BTreeSet<Kind> = (0..120).map(|i| conservatory(-25.0 + i as f32 * 0.4, y, w, 0.4)).filter(|&k| k != 0).collect();
+        assert_eq!(coarse.len(), 1, "{coarse:?}");
+        assert_eq!((|k: Kind| (k >> 8) as u8)(*coarse.iter().next().unwrap()), WHITE);
+        // A fine cell still finds the bars.
+        let fine: Vec<Kind> = (0..200).map(|i| conservatory(-25.0 + i as f32 * 0.05, y, w, 0.1)).collect();
+        assert!(fine.iter().any(|&k| material(k) == WOOD), "{fine:?}");
+        // The portico's arched window over the doors.
+        assert_eq!(material(conservatory(1.5, 4.4, 17.1, 0.1)), GLASS);
+    }
+
 }

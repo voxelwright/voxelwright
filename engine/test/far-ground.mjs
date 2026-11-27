@@ -1,75 +1,137 @@
-// The far model is the survey's squares and the landmarks (#60): past its handover the world leaves a coarse column
-// empty only where the far faces draw the whole of it, and makes every other. From the Golden Gate's shore camera the
-// Marin Headlands behind the north tower are past the survey, and the page had left them empty air: open sea where
-// the hills are. The bridge's own far tiles hold its faces and none of the ground under its Marin end.
-//
-// With no GPU: the world's choice for a column, with its workers and the GPU stubbed, and the far listing's
-// `drawsWhole`. With `--far <far.json or a release manifest>`, the same choices against that release's own listing.
-//
-//   node test/far-ground.mjs [--far ~/Developer/voxelwright/engine/dist-sf/sf/releases/<sha>/manifest.json]
-import { readFileSync } from 'node:fs'
-import { arg } from './kit.mjs'
+// node test/far-ground.mjs [--gpu] [--partial path/to/one-square/far.json] [--legacy path/to/manifest.json]
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { arg, has, start } from './kit.mjs'
+import { World, SIDE } from '../page/world.ts'
+import { grounded } from '../page/far.ts'
 
+const legacy = arg('legacy', null), partial = arg('partial', null)
+const listing = (file) => { const r = JSON.parse(readFileSync(file)); return r.far ?? r }
+const tile = (x, z) => `${Math.floor(x / 5000)}_${Math.floor(z / 5000)}`
+const outside = tile(487424, 657408)
+// Exercise the packer with the real survey frame and a single top face from each side of x=485000.
+const dir = mkdtempSync(join(tmpdir(), 'far-ground-'))
+const square = (key, xs) => {
+  const home = join(dir, 'squares', key)
+  mkdirSync(home, { recursive: true })
+  const blocks = xs.map((x) => {
+    const file = x + '.bin'
+    writeFileSync(join(home, file), Buffer.from(new Uint32Array([1 << 22, 20 << 16, 1, 0, 0]).buffer))
+    return { file, layer: 'ground', faces: 1, pos: [x, 0, 657000], size: [1, 1, 1], cell: 10 }
+  })
+  writeFileSync(join(home, 'index.json'), JSON.stringify({ square: key, blocks }))
+}
+const pack = () => {
+  execFileSync(process.execPath, [new URL('../sf/far/pack.mjs', import.meta.url).pathname,
+    '--squares', join(dir, 'squares'), '--heroes', join(dir, 'none'), '--place', join(dir, 'none'), '--out', join(dir, 'out')])
+  return listing(join(dir, 'out', 'far.json'))
+}
+let patch, joined
+try {
+  square('547.7_4183.5', [483500, 486900])
+  patch = partial ? listing(partial) : pack()
+  square('548.7_4183.5', [487200])
+  joined = pack()
+} finally { rmSync(dir, { recursive: true, force: true }) }
+const bridge = [125, 126, 127, 128].map((z) => '91_' + z)
+const old = legacy ? listing(legacy) : { size: 5000, tiles: Object.fromEntries(bridge.map((k) => [k, [true]])) }
+const results = []
+const check = (ok, label) => { results.push(ok); console.log(`  ${ok ? 'ok' : 'FAIL'} ${label}`) }
+check(outside in patch.tiles && !grounded(patch).has(outside), '547.7_4183.5 ends at 487000; the loaded tile at 487424 cannot replace coarse ground')
+check(grounded(patch).has('96_131'), 'the tile fully inside the survey can replace coarse ground')
+check(grounded(joined).has(outside), 'the neighboring survey square completes the tile across the seam')
+check(bridge.every((k) => k in old.tiles && !grounded(old).has(k)), 'the four legacy bridge tiles keep ground under the deck')
+
+// A 404 can occur after the world has scheduled this column. Its fallback must actually reach the worker.
 globalThis.GPUBufferUsage ??= { STORAGE: 128, COPY_DST: 8, UNIFORM: 64 }
 const sent = []
-globalThis.Worker = class { postMessage(m) { if (m && 'level' in m && 'sx' in m) sent.push(m) } terminate() {} }
-const { World, SIDE } = await import('../page/world.ts')
-const { drawsWhole, grounded } = await import('../page/far.ts')
+globalThis.Worker = class { postMessage(m) { if ('sx' in m) sent.push(m) } terminate() {} }
+const device = { createBuffer: () => ({}), queue: { writeBuffer() {} } }
+const world = new World(device, { grid: [4, 4, 4], levels: 2, poolWords: 1 << 16, workers: 32 })
+world.farFrom = 1
+// Exercise the frozen world's former listing-based optimization when running this check against it.
+if ('farDraws' in world) world.farDraws = () => true
+world.update([480100, 40, 657000])
+check(sent.some((m) => m.level === 1 && m.sx === Math.floor(480100 / (2 * SIDE)) && m.sz === Math.floor(657000 / (2 * SIDE))), 'requested the central coarse column even with listed far geometry')
 
-const failures = []
-const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
-const READY = 3
-
-// Places in the world's cells (10 cm, x east and z south of 500,000 E and 4,250,000 N, UTM 10N).
-const SHORE = [462314, 650, 653797] // sf/landmark-views.json: the Golden Gate Bridge from the shore
-const MARIN = [451360, 614800] // Wolfback Ridge over Sausalito, 4 km past the north tower: no survey square
-const UNDER = [458000, 629000] // the bridge's Marin end, in its own far tile (91_125)
-const TOWN = [536300, 680200] // Salesforce Tower
-const PALACE = [486523, 659290] // the Palace of Fine Arts, 2.6 km east of the shore camera
-
-// A far listing as pack.mjs writes it: a block of tiles of the survey, and the bridge's tiles that hold only its faces.
-const listing = { version: 1, size: 5000, bands: [4, 1, 0], lods: [], tiles: {}, landmarks: ['91_125', '91_126', '91_127', '91_128'] }
-for (let x = 92; x < 118; x++) for (let z = 128; z < 146; z++) listing.tiles[`${x}_${z}`] = [null]
-for (const key of listing.landmarks) listing.tiles[key] = [null]
-const tileOf = ([x, z]) => `${Math.floor(x / 5000)}_${Math.floor(z / 5000)}`
-
-console.log('far listing')
-const owned = grounded(listing), whole = drawsWhole(listing)
-check(!owned.has(tileOf(UNDER)) && owned.has(tileOf(TOWN)), "the bridge's own tiles are not grounded; the survey's are")
-check(!whole(MARIN[0], MARIN[1], MARIN[0] + 5000, MARIN[1] + 5000), 'a tile of Marin past the listing is not drawn whole')
-check(!whole(UNDER[0], UNDER[1], UNDER[0] + 100, UNDER[1] + 100), 'nor is ground under the bridge, whose tile holds only its faces')
-check(whole(TOWN[0] - 20000, TOWN[1] - 20000, TOWN[0] + 20000, TOWN[1] + 20000), 'four kilometres round Salesforce Tower are drawn whole')
-check(!whole(455000, TOWN[1], 465000, TOWN[1] + 5000), 'a box that straddles the listing\'s edge is not')
-check(drawsWhole({ ...listing, landmarks: undefined })(UNDER[0], UNDER[1], UNDER[0] + 100, UNDER[1] + 100), 'a listing without `landmarks` (an older release) hands over every listed tile, as before')
-
-console.log('world past the handover')
-// Boxes of 4 sectors a side, ten of them: the ninth is 6.6 km across, and holds Marin and the Marina from the shore.
-const device = { createBuffer: () => ({ destroy() {} }), queue: { writeBuffer() {} } }
-const world = new World(device, { grid: [4, 4, 4], levels: 10, poolWords: 1 << 16, workers: 120 })
-world.farFrom = 5
-world.farDraws = whole
-world.update(SHORE)
-/** The state of a column at `level` holding (x, z): made empty (READY) or asked (any other). */
-const column = (level, [x, z]) => {
-  const l = world.levels[level], size = SIDE << level, sx = Math.floor(x / size), sz = Math.floor(z / size)
-  const ys = Array.from({ length: l.grid[1] }, (_, i) => l.origin[1] + i)
-  if (!l.holds(sx, ys[0], sz)) return 'outside'
-  return ys.every((sy) => l.state[l.slot(sx, sy, sz)] === READY) ? 'empty' : sent.some((m) => m.level === level && m.sx === sx && m.sz === sz) ? 'asked' : 'queued'
+const supplied = arg('far', null)
+if (supplied) {
+  const ground = grounded(listing(supplied))
+  check(!ground.has(tile(451360, 614800)), 'the supplied listing leaves Wolfback Ridge to the cells')
+  check(bridge.every((k) => !ground.has(k)), 'the supplied listing leaves ground under the north span to the cells')
 }
-for (const level of [8, 9]) {
-  check(column(level, MARIN) === 'asked', `level ${level}: Marin's column is made from its tiles (${column(level, MARIN)})`)
-  check(column(level, UNDER) === 'asked', `level ${level}: the column under the bridge's Marin end is made (${column(level, UNDER)})`)
-}
-check(column(8, PALACE) === 'empty', `level 8: the Palace of Fine Arts' column, inside the far faces, is left empty unasked (${column(8, PALACE)})`)
-check(sent.every((m) => m.level < world.farFrom || !whole(m.sx * (SIDE << m.level), m.sz * (SIDE << m.level), (m.sx + 1) * (SIDE << m.level), (m.sz + 1) * (SIDE << m.level))), 'past the handover nothing the far faces draw whole is asked for')
 
-const real = arg('far', null)
-if (real) {
-  console.log(`the listing of ${real}`)
-  const read = JSON.parse(readFileSync(real, 'utf8')), far = read.far ?? read, drawn = drawsWhole(far)
-  check(!drawn(MARIN[0], MARIN[1], MARIN[0] + 1, MARIN[1] + 1), 'Wolfback Ridge is not drawn by far faces')
-  check(drawn(TOWN[0], TOWN[1], TOWN[0] + 1, TOWN[1] + 1), 'Salesforce Tower is')
-  console.log(`    ${Object.keys(far.tiles).length} tiles listed, ${far.landmarks?.length ?? 0} of them only landmarks' (${(far.landmarks ?? []).join(' ') || 'an older listing'})`)
+if (has('gpu')) {
+  const kit = await start()
+  try {
+    const page = await kit.page()
+    await page.route('**/probe-ground', (r) => r.fulfill({ contentType: 'text/html', body: '' }))
+    // One wall of the far model, 16 cells behind a coarse wall that stands in its place.
+    const section = { layer: 'far', pos: [80, 0, 0], lo: [80, 0, 0], hi: [81, 64, 64], cell: 1,
+      c0: [1, 0, 0], c2: [0, 0, 1], start: 0, count: 1, runs: [{ way: 2, start: 0, count: 1, lods: [1] }] }
+    const head = Buffer.from(JSON.stringify({ sections: [section], grouped: false }))
+    const body = Buffer.alloc(8 + head.length + 20)
+    body.write('FAR1'); body.writeUInt32LE(head.length, 4); head.copy(body, 8)
+    const at = 8 + head.length
+    body.writeUInt32LE(64 << 16, at + 4)
+    body.writeUInt32LE(64 | (1 << 10), at + 8)
+    body.writeUInt32LE(123456, at + 16)
+    await page.route('**/fixture/*.json', (r) => r.fulfill({ json: { size: 64, bands: [0], lods: [0], ground: ['1_0'],
+      tiles: { '1_0': [{ path: r.request().url().endsWith('/ok.json') ? 'wall.far' : 'missing.far' }] } } }))
+    await page.route('**/fixture/wall.far', (r) => r.fulfill({ body }))
+    await page.route('**/fixture/missing.far', (r) => r.fulfill({ status: 404, body: '' }))
+    await page.goto(kit.url + '/probe-ground')
+    const hits = await page.evaluate(async () => {
+      const { World } = await import('/page/world.ts'), { marcher } = await import('/page/march.ts')
+      const device = await (await navigator.gpu.requestAdapter()).requestDevice()
+      const world = new World(device, { grid: [8, 4, 4], levels: 1, poolWords: 4096, workers: 0 })
+      const view = { eye: [8, 32, 32], forward: [1, 0, 0], up: [0, 1, 0], right: [0, 0, 1], tanHalf: 0.1 }
+      world.update(view.eye)
+      const level = world.levels[0]
+      level.state.fill(3)
+      level.show(level.slot(1, 0, 0), 0x80000008, 64)
+      level.show(level.slot(3, 0, 0), 0x80000007, 64)
+      world.update(view.eye)
+      const march = await marcher(device, 'rgba8unorm', world)
+      const first = await march.pick(view)
+      const cover = new Uint32Array(128)
+      cover[0] = 1 << 1
+      march.farCover([0, 0], 64, 1, cover)
+      const behind = await march.pick(view)
+      march.farCover([0, 0], 64, 1, cover, null, null, [[96, 0, 0, 112, 64, 64]])
+      const edited = await march.pick(view)
+      const { far } = await import('/page/far.ts'), { offscreen } = await import('/probe/gpu.ts')
+      const to = offscreen({ device, format: 'rgba8unorm' }, [1, 1])
+      const pixel = device.createBuffer({ size: 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+      const scene = async (name) => {
+        const model = await far(device, 'rgba8unorm', march, new URL('/fixture/' + name + '.json', location.href).href)
+        model.reach = 0.1
+        const draw = () => {
+          const encoder = device.createCommandEncoder()
+          march.draw(encoder, to, view, 0, 0)
+          model.drawIds(encoder, to.color, to.depth, to.size, view)
+          encoder.copyTextureToBuffer({ texture: to.texture }, { buffer: pixel }, to.size)
+          device.queue.submit([encoder.finish()])
+        }
+        draw()
+        while (model.stats.coming) await new Promise((r) => setTimeout(r, 10))
+        draw(); draw()
+        await pixel.mapAsync(GPUMapMode.READ)
+        const [r, g, b] = new Uint8Array(pixel.getMappedRange())
+        pixel.unmap()
+        return { id: r + (g << 8) + (b << 16), cell: await march.pick(view), failed: model.stats.failed }
+      }
+      return { first, behind, edited, ok: await scene('ok'), missing: await scene('404') }
+    })
+    check(hits.first?.t === 56 && hits.first.material === 8, `front wall drawn at 56 cells: ${JSON.stringify(hits.first)}`)
+    check(hits.behind?.t === 184 && hits.behind.material === 7, `uncovered hill behind held tile drawn at 184 cells: ${JSON.stringify(hits.behind)}`)
+    check(hits.edited?.t === 88 && hits.edited.material === 8, `edit inside the covered tile drawn at 88 cells: ${JSON.stringify(hits.edited)}`)
+    check(hits.ok.id === 123456 && hits.ok.cell?.material === 7, `packed wall ID and hill behind it: ${JSON.stringify(hits.ok)}`)
+    check(hits.missing.id === 0 && hits.missing.failed === 1 && hits.missing.cell?.material === 8, `404 draws the fallback wall: ${JSON.stringify(hits.missing)}`)
+  } catch (e) {
+    kit.failures.push(String(e))
+  } finally { await kit.finish('far-ground', results.every(Boolean) ? 0 : 1, results.every(Boolean) ? 'ok' : 'failed') }
 }
-console.log(failures.length ? `${failures.length} failed` : 'all ok')
-process.exit(failures.length ? 1 : 0)
+process.exit(results.every(Boolean) ? 0 : 1)

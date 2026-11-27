@@ -58,6 +58,8 @@ let checks = [
   ['space', 'node', ['test/space.mjs'], true],
   ['far', 'node', ['test/far.mjs'], true],
   ['far-ground', 'node', ['test/far-ground.mjs'], false],
+  ['tile-sharing', 'node', ['test/tile-sharing.mjs'], false],
+  ['landmark-audit', 'node', ['sf/landmark-audit.mjs'], false],
   ['shared', 'node', ['test/shared.mjs'], true],
   ['people', 'node', ['test/people.mjs'], true],
   ['living', 'node', ['test/living.mjs'], true],
