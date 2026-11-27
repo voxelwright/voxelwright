@@ -69,7 +69,7 @@
     "toward": [37.802927, -122.447414],
     "foot": 1.7,
     "step": 4,
-    "from": "The rotunda's place and its height of 49 m (162 feet) as published; the exhibition hall behind is the map's (Overture Maps 2026-10-21.0, © OpenStreetMap contributors, Overture Maps Foundation). Its foot: USGS 3DEP 1 m elevation, 2.68 m NAVD88. Piers, arches, colonnade, planter boxes and swan lagoon by rule in engine/core/src/heroes.rs."
+    "from": "Placed from OpenStreetMap (© OpenStreetMap contributors, ODbL, read 2026-11-26): the rotunda (way 288371295), its eight piers (ways 1549377328 to 1549377345), deck (1549377350), drum (456820274) and dome (456820271), the arcades (288371306, 288371310) and their gateways (288371313, 288371314). Heights from the lidar under the landmark: dome 49.0 m, drum 40.0 m, deck 36.8 m with an outer step of 28.5 m to 25.4 m out and the piers' feet past it 5.3 m, arcade entablature 17.7 m and planter boxes 21.7 m; the gateways are at OSM's 21 m, and past 85.5 m north and south, where the lidar grid ends, the arcades keep the measured entablature and have no boxes. NPS listing: 160 feet across, 162 feet high, eight piers. Its foot: USGS 3DEP 1 m elevation, 2.68 m NAVD88. Columns, arches and dome thickness by rule in engine/core/src/heroes.rs; the exhibition hall, lagoon and islands are the map's."
   },
   {
     "name": "Fort Point",
