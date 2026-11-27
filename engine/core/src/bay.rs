@@ -708,7 +708,8 @@ fn repair_building_roofs(p: &mut Pack) {
                 let far = pr.far.max(0.01);
                 let (ix, iz) = ((cx as f32 + 0.5 - pr.on[0]) / far, (cz as f32 + 0.5 - pr.on[1]) / far);
                 let mut found = None;
-                for &d in &[8.0f32, 14.0, 20.0, 26.0] {
+                // The next sample in first: from 0.8 m in, the fill read a pitched front's slope above its own eave.
+                for &d in &[5.0f32, 8.0, 14.0, 20.0, 26.0] {
                     let sx = ((cx as f32 + 0.5 + ix * d).floor() as i32 - tx0).div_euclid(tstep) - i0;
                     let sz = ((cz as f32 + 0.5 + iz * d).floor() as i32 - tz0).div_euclid(tstep) - j0;
                     if sx >= 0 && sz >= 0 && (sx as usize) < w && (sz as usize) < h {
@@ -761,7 +762,20 @@ fn repair_building_roofs(p: &mut Pack) {
                     }
                 }
                 let mut out = cur;
-                if n >= 4 {
+                // A sample between its opposite neighbours on a slope is the slope, not a vent or a pothole: the median
+                // lifted a pitched front's foot to its crest and left a riser of a metre (#60).
+                let at = |di: i32, dj: i32| {
+                    let (ni, nj) = (li as i32 + di, lj as i32 + dj);
+                    (ni >= 0 && nj >= 0 && (ni as usize) < w && (nj as usize) < h)
+                        .then(|| ni as usize + nj as usize * w)
+                        .filter(|&nk| inside[nk] && filled[nk] != NONE && (filled[nk] as i32) >= b_base + 24)
+                        .map(|nk| filled[nk])
+                };
+                let on_slope = [((-1, 0), (1, 0)), ((0, -1), (0, 1))].iter().any(|&(a, c)| match (at(a.0, a.1), at(c.0, c.1)) {
+                    (Some(a), Some(c)) => (a - c).abs() >= 4 && cur >= a.min(c) && cur <= a.max(c),
+                    _ => false,
+                });
+                if n >= 4 && !on_slope {
                     nbrs[..n].sort_unstable();
                     let med = nbrs[n / 2];
                     let flat = nbrs[..n].iter().filter(|&&nv| (nv - med).abs() <= 8).count();
@@ -875,13 +889,32 @@ impl Pack {
             let s = |i: i32, j: i32| self.top[(j * self.tw + i) as usize];
             let four = [s(i, j), s(i + 1, j), s(i, j + 1), s(i + 1, j + 1)];
             let (lo, hi) = (*four.iter().min().unwrap(), *four.iter().max().unwrap());
-            if lo != NONE && hi - lo <= 10 {
+            if lo != NONE && (hi - lo <= 10 || hi - lo <= 20 && self.ramp(i, j, &four)) {
                 let (u, v) = (fx - i as f32, fz - j as f32);
                 let f = four.map(|v| v as f32);
                 return Some((f[0] + (f[1] - f[0]) * u + (f[2] + (f[3] - f[2]) * u - (f[0] + (f[1] - f[0]) * u)) * v + 0.5).floor() as i32);
             }
         }
         (self.top[here] != NONE).then(|| self.top[here] as i32)
+    }
+
+    /// Whether four samples a metre or two apart are one steep slope (a pitched front) and not a wall's edge: flat
+    /// across the rise and the rise going on past them on one side. A wall's edge is flat on both sides of it.
+    fn ramp(&self, i: i32, j: i32, four: &[i16; 4]) -> bool {
+        let f = four.map(|v| v as i32);
+        if (f[0] - f[1] - f[2] + f[3]).abs() > 6 {
+            return false;
+        }
+        let (gx, gz) = (f[1] - f[0] + f[3] - f[2], f[2] - f[0] + f[3] - f[1]);
+        let (di, dj, rise) = if gx.abs() >= gz.abs() { (1, 0, gx.signum()) } else { (0, 1, gz.signum()) };
+        let at = |i: i32, j: i32| (i >= 0 && j >= 0 && i < self.tw && j < self.tw).then(|| self.top[(j * self.tw + i) as usize]).filter(|&v| v != NONE).map(|v| v as i32);
+        // Each pair of the four's rows (or columns) across the rise: the sample before it and the one after.
+        [(0, 0), (dj, di)].iter().any(|&(oi, oj)| {
+            let (a, b) = ((i + oi, j + oj), (i + oi + di, j + oj + dj));
+            let before = at(a.0 - di, a.1 - dj).zip(at(a.0, a.1)).is_some_and(|(p, q)| (q - p) * rise >= 4);
+            let after = at(b.0, b.1).zip(at(b.0 + di, b.1 + dj)).is_some_and(|(p, q)| (q - p) * rise >= 4);
+            before || after
+        })
     }
 
     /// What the ground is at a column, and the colour of its top. Road against pavement is settled between samples,
@@ -2346,5 +2379,49 @@ mod tests {
         let b0 = &packs[0].buildings[0];
         let clipped_glass = (23..31).filter(|&y| material(front(b0, &p_gar, y, 56, y, 1.5, 1, false)) == GLASS).count();
         assert_eq!(clipped_glass, 0, "window clipped straight into top of garage door ({clipped_glass} cells)");
+    }
+
+    #[test]
+    fn a_pitched_front_is_one_slope_not_terraces() {
+        // 36th Avenue's beige house (tile 0/178_284, #60): a dark pitched front rises from its 5.2 m eave to 7.1 m over
+        // a metre and a half. The bake's 0.5 m roof samples, measured from the street edge: a dropped front strip, then
+        // 152, 158, 169, 171 above a base of 100. The front fill read 158 from up the slope, the median lifted the
+        // slope's foot to it, and the 11-cell rise left drew as terraces half a metre wide with a metre's riser.
+        let mut bytes = Vec::new();
+        let (gw, tw, gstep, tstep) = (33i32, 64i32, 10i32, 5i32);
+        for v in [0x31594142i32, 0, 0, 320, gstep, gw, 0, 0, tstep, tw, 0, 0, 1, 4, 0, 0] {
+            bytes.extend(v.to_le_bytes());
+        }
+        bytes.extend(vec![100i16; (gw * gw) as usize].into_iter().flat_map(|v| v.to_le_bytes()));
+        let mut top = vec![NONE; (tw * tw) as usize];
+        let mut cls = vec![PAVEMENT; (tw * tw) as usize];
+        let profile = [108i16, 152, 158, 169];
+        for j in 12..28 {
+            for i in 12..52 {
+                let k = (j * tw + i) as usize;
+                cls[k] = BUILT | PAVEMENT;
+                top[k] = profile.get(i as usize - 12).copied().unwrap_or(171);
+            }
+        }
+        for t in top { bytes.extend(t.to_le_bytes()); }
+        bytes.extend(&cls);
+        bytes.extend(vec![grey(9); (tw * tw) as usize]);
+        let style = 31 | (28 << 8) | (1 << 16);
+        for v in [0i32, 4, kind(PLASTER, colour(3, 1)) as i32, kind(PLASTER, WHITE) as i32, style, 100] {
+            bytes.extend(v.to_le_bytes());
+        }
+        // The west front faces the street with a cornice and no surveyed eave, as the beige house's does.
+        for [x, z, l] in [[60i32, 140, 3 | 0xf << 24], [60, 60, 0], [260, 60, 1], [260, 140, 4 | 1]] {
+            for v in [x, z, l] { bytes.extend(v.to_le_bytes()); }
+        }
+        let packs = [read(&bytes).expect("valid pack")];
+        let roofs: Vec<i32> = (61..100).map(|x| match column(&packs, x, 100, 1).what {
+            What::In(_, _, roof, ..) => roof,
+            _ => panic!("expected What::In at x={x}"),
+        }).collect();
+        let riser = roofs.windows(2).map(|w| (w[1] - w[0]).abs()).max().unwrap();
+        assert!(riser <= 6, "the pitched front drew a riser of {riser} cells: {roofs:?}");
+        // The slope is kept: its foot at the eave and its crest at 7.1 m, not flattened either way.
+        assert!(roofs[0] <= 156 && roofs[30] >= 169, "the pitched front lost its rise: {roofs:?}");
     }
 }
