@@ -21,6 +21,8 @@ import struct
 from functools import lru_cache
 from pathlib import Path
 
+from bake import PYRAMID_CITY_ID
+
 WALL_BIT, GLASS_BIT = 1 << 16, 1 << 24
 MATERIAL_MIN, OWN_COLOUR_MIN, WINDOWS_MIN = 0.5, 0.6, 0.5
 BRICK, GLASS = 8, 11
@@ -58,6 +60,8 @@ def load(folder):
 
 def fields(rec, wall, trim):
     """A building's new wall kind and trim word from its record, or None where the record changes nothing."""
+    if rec.get("city") == PYRAMID_CITY_ID and trim & WALL_BIT:
+        return None  # appearance.py has the documented cladding for this footprint
     mat, colour = wall & 15, wall >> 8 & 255
     flags = 0
     w, m = rec.get("wall"), rec.get("material")

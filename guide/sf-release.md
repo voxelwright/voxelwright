@@ -91,9 +91,11 @@ The core and the page choose a level by the same rule, `least_step` in [bay.rs](
 | `bands` | `[4, 1, 0]`: band 0 holds faces 4 m and larger, band 1 faces 1 to 4 m, band 2 the rest. |
 | `lods` | `[16, 8, 4, 2, 1, 0.5, 0.25]`: the face sizes, in metres, each run counts down to. |
 | `tiles` | Key to an array of three records or `null`, one per band at `far/<band>/<key>.far`. An unlisted key has no far coverage. |
-| `credit` | One line, added to the manifest's `credits`. |
+| `credit` | One line, added to the manifest's `credits`. Partial tile replacements combine the previous and incoming credits. |
 | `wedge` | Optional. The finer photographed wedge: apex `at` in cells, bearings `from` and `to`, reach `far` in metres. |
 | `light` | Optional. `fill` and `gain`, the light the wedge's colours were fitted under. |
+| `ground` | Optional. Tiles entirely covered by the surveyed square footprints. A tile can take over from the coarse terrain once its required bands arrive. An older listing without this field keeps the coarse terrain. |
+| `landmarks` | Optional. Tiles that supply only landmark faces. They draw over the coarse terrain. |
 | `landing` | Optional. The faces seen from the first view's eye: `eye` in cells, `tiles` as one record per key at `far/landing/<key>.far`, and the camera it was cut for, such as `fov`, `size`, `yaw`, `pitch` and `heights`. |
 
 `release.py` refuses a far listing unless `version` is 1, `size` is 5000 and `bands` is `[4, 1, 0]`, and it checks each object's path, length and hash. A first-view cut's tiles must be keys the far listing has.
@@ -190,6 +192,7 @@ A face is five `u32` words, as the vertex shader in `far.ts` reads them:
 | | 10 and 11 | Axis: 0 a top, 1 and 2 a wall facing either section axis |
 | | 12 | Which side of the cell the wall is on |
 | | 13 to 28 | Shade |
+| | 29 | Surveyed Transamerica Pyramid cladding. The realm lights quartz and the aluminium spire under its sky. The fitted Ina colour fades in near the calibrated eye and lens in fair weather. |
 | 3 | 0 to 23, 24 to 31 | Colour as 8-bit red, green, blue (red highest), and a window style |
 | 4 | all | The building's id |
 
@@ -214,7 +217,7 @@ Never edit a staged release. Stage a new one, which gets a new name. The code ho
 - `release.py --panel` moves a staging pointer only with a receipt naming this candidate, the current predecessor, the tested core's Wasm and the panel spec, with no score below the previous pin or `engine/bay/panel-floors.json`.
 - `build.mjs` by default builds only the release `engine/sf/pilot/current.json` pins, and fails when the staging folder does not hold it.
 - `deploy/data.mjs pack` refuses a staged manifest whose SHA-256 is not the pin.
-- `deploy/data.mjs fetch` checks the pin, the index digest and each restored file's length and SHA-256. Passing a local `data.tar` as an argument applies the same checks to a bundle already on disk.
+- `deploy/data.mjs fetch` checks the pin, the index digest and each restored file's length and SHA-256. Later fetches reuse the restore when its stamp, manifest digest and file sizes match. Pass `--force` to download again, or pass a local `data.tar` to verify and restore it from disk.
 </Warning>
 
 ### The data bundle
