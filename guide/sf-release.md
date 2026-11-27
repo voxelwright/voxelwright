@@ -190,6 +190,7 @@ A face is five `u32` words, as the vertex shader in `far.ts` reads them:
 | | 10 and 11 | Axis: 0 a top, 1 and 2 a wall facing either section axis |
 | | 12 | Which side of the cell the wall is on |
 | | 13 to 28 | Shade |
+| | 29 | Surveyed Transamerica Pyramid cladding. The calibrated Ina view uses the fitted face colour. Other views light quartz and the aluminium spire under the realm’s sky. |
 | 3 | 0 to 23, 24 to 31 | Colour as 8-bit red, green, blue (red highest), and a window style |
 | 4 | all | The building's id |
 

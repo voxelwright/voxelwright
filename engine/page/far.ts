@@ -85,6 +85,7 @@ struct Out {
   @location(6) @interpolate(flat) style: u32,
   @location(7) along: f32,
   @location(8) @interpolate(flat) way: u32,
+  @location(9) @interpolate(flat) surveySkin: u32,
 }
 // The march's depth (march.ts fs), to leave what its cells hide.
 const NEAR = 1.0;
@@ -122,6 +123,7 @@ const FAR = 100000.0;
   out.shade = f32((w2 >> 13u) & 0xffffu);
   out.high = p.y;
   out.id = w4;
+  out.surveySkin = select((w2 >> 29u) & 1u, 0u, v.light.z > 0.5);
   out.way = select(2u + (axis - 1u) * 2u + u32(side), 1u, axis == 0u);
   out.style = w3 >> 24u;
   out.along = select(select(b.u0 + p.x * b.cell * 0.1, b.w0 + p.z * b.cell * 0.1, axis == 1u), 0.0, axis == 0u);
@@ -176,15 +178,36 @@ struct Drawn { @location(0) colour: vec4f }
   // which way it looks.
   let lit = select(1.0, step(in.shade, in.high + 0.5), v.shaded > 0.5);
   let direct = max(dot(in.n, v.sun), 0.0) * lit;
-  var paint = mix(in.rgb, st.glass.rgb, pane);
-  var rough = mix(0.9, 0.35, pane);
+  // On the Pyramid the Ina fit includes the shade and exposure of one afternoon.
+  // Elsewhere light the quartz and aluminium in the current sky. The beacon's
+  // taper bounds the louvres, leaving the lift wings in quartz.
+  var surface = in.rgb;
+  var surfaceRoughness = 0.9;
+  if (in.surveySkin != 0u) {
+    surface = vec3f(0.82, 0.82, 0.80);
+    let at = in.seen + g.eye;
+    for (var i = 0u; i < 8u; i++) {
+      let h = g.beacon[i];
+      if (h.more.w <= 0.0) { break; }
+      let q = (at - h.at.xyz) * 0.1;
+      let t = clamp((q.y - h.span.x) / max(h.span.y - h.span.x, 1.0), 0.0, 1.0);
+      if (h.span.w == 0.0 && q.y >= h.span.x && q.y <= h.span.y + 1.0 && length(q.xz) <= beaconRadius(h, t)) {
+        surface = vec3f(0.76, 0.78, 0.80);
+        surfaceRoughness = 0.5;
+        pane = 0.0;
+        break;
+      }
+    }
+  }
+  var paint = mix(surface, st.glass.rgb, pane);
+  var rough = mix(surfaceRoughness, 0.35, pane);
   var col = shade(paint, in.n, rd, v.sun, direct, 1.0, rough, 0.0);
   // The light the faces' colours were fitted under (#423's light.json): the sky's and the ground's light fill times the
   // engine's, the whole gain times brighter. Drawn in the engine's own, the wedge's walls were a third darker than
   // the photograph, and its foreground (100 m on, through the park's lens) darker still. Only in the wedge, where the
   // faces take over at 100 m (HANDOVER): the photograph vouches for no more. Out of it (or through a wider lens),
   // downtown's faces lit so stood at 150 against the cells' 89 beside them.
-  if (v.light.x != 1.0 || v.light.y != 1.0) {
+  if (in.surveySkin == 0u && (v.light.x != 1.0 || v.light.y != 1.0)) {
     if (inWedge(in.seen, v.wedge, v.bear)) {
       col = (col + (v.light.x - 1.0) * shade(paint, in.n, rd, v.sun, 0.0, 1.0, rough, 0.0)) * v.light.y;
     }
@@ -707,8 +730,9 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     const w = listing.wedge && view.tanHalf < NARROW ? listing.wedge : null
     const near = Math.min(reach, 10 * Math.max(self.near, onCut || exact ? landing?.reach ?? self.reach : 0))
     const wedge = w ? [w.at[0], w.at[1], w.far * 10, near, (w.from * Math.PI) / 180, (w.to * Math.PI) / 180] : null
+    const photoLight = w && Math.hypot(eye[0] - w.at[0], eye[2] - w.at[1]) < LANDED
     if (!clear) handed = { reach, wedge }
-    device.queue.writeBuffer(uniforms, 0, new Float32Array([eye[0] - anchor[0], eye[1] - anchor[1], eye[2] - anchor[2], view.tanHalf, ...view.right, aspect, ...view.up, reach, ...view.forward, shaded ? 1 : 0, ...march.sun.s, (2 * view.tanHalf) / sz[1], ...(wedge ? [wedge[0] - eye[0], wedge[1] - eye[2], wedge[2], wedge[3], wedge[4], wedge[5], 0, 0] : [0, 0, 0, 0, 0, 0, 0, 0]), 1 + (light.fill - 1) * fair, 1 + (light.gain - 1) * fair, 0, 0, ...(kept && wedge ? [kept[0] - eye[0], kept[1] - eye[1], kept[2] - eye[2], 0, kept[3] - eye[0], kept[4] - eye[1], kept[5] - eye[2], 1] : [0, 0, 0, 0, 0, 0, 0, 0])]))
+    device.queue.writeBuffer(uniforms, 0, new Float32Array([eye[0] - anchor[0], eye[1] - anchor[1], eye[2] - anchor[2], view.tanHalf, ...view.right, aspect, ...view.up, reach, ...view.forward, shaded ? 1 : 0, ...march.sun.s, (2 * view.tanHalf) / sz[1], ...(wedge ? [wedge[0] - eye[0], wedge[1] - eye[2], wedge[2], wedge[3], wedge[4], wedge[5], 0, 0] : [0, 0, 0, 0, 0, 0, 0, 0]), 1 + (light.fill - 1) * fair, 1 + (light.gain - 1) * fair, photoLight ? 1 : 0, 0, ...(kept && wedge ? [kept[0] - eye[0], kept[1] - eye[1], kept[2] - eye[2], 0, kept[3] - eye[0], kept[4] - eye[1], kept[5] - eye[2], 1] : [0, 0, 0, 0, 0, 0, 0, 0])]))
     const boxes = new Float32Array(EDITS * 8)
     for (const [i, e] of edits.entries()) boxes.set([e[0] - eye[0], e[1] - eye[1], e[2] - eye[2], 0, e[3] - eye[0], e[4] - eye[1], e[5] - eye[2], 1], i * 8)
     device.queue.writeBuffer(uniforms, 160, boxes)

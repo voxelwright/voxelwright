@@ -18,6 +18,8 @@ In the wedge, faces begin 100 m from the eye instead of 500 m, but only through 
 
 The wedge's colours were fitted under the photograph's light (`landing/ina/light.json`). The listing's `light` carries it, and `far.ts` uses it only inside the wedge through a narrow lens, which is all the photograph vouches for. Faces take the march's fog as cells do.
 
+The Transamerica Pyramid uses the DataSF footprint and the lidar surface. Its regular daylight material follows the white quartz concrete and aluminium louvres documented by San Francisco. The fitted Ina colours remain available through the narrow lens at the photograph’s eye. The same footprint selects the wall colour and sloping roof tint in the near square’s appearance pass. [SF landmark record](https://media.api.sf.gov/documents/r0246-26.pdf)
+
 ### Trees
 
 Lidar sees a tree as a solid green column, and a crown over a building's outline as part of that building. One rule, `crown_rule` in `landing/ina/matte.py`, finds every crown and gives it trunks, a ragged top and gaps. Both the wedge and `bake.py` call it. The wedge bakes crowns in layered slabs, with the ragged top and gaps only within 400 m of the eye (`DETAILED`). The square bake writes one smooth slab per crown. Raising `VERSION` in `bake.py` makes `grow.sh` bake every square again.
@@ -34,6 +36,7 @@ node sf/far/coverage.mjs             # how many lidar squares are archived, bake
 node sf/build.mjs                    # the static realm, with the far model
 node sf/far/check.mjs                # four views: the park beside the photograph, downtown, the Pyramid, a street
 node sf/far/check.mjs --only park    # one view
+node sf/far/check-pyramid.mjs /path/to/release  # trace the registered skyline camera against packed faces
 ```
 
 Baked blocks go to `~/.village/engine/sf/far/squares/<square>/`, the packed listing and tiles to `~/.village/engine/sf/far/release/`, and pictures to `~/.village/engine/sf/far/shots/`. The Python tools use the Ina venv, `~/.village/engine/landing/ina/venv/bin/python`.

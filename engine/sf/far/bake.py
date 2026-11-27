@@ -87,6 +87,9 @@ def bake(square, force=False, cell=0.5, out=OUT):
     ponds = square_water(square, observed)
     if ponds:
         sig += ':water1:' + hashlib.sha256(json.dumps(ponds, separators=(',', ':')).encode()).hexdigest()
+    # Only this square contains the Pyramid's surveyed footprint.
+    if square == '551.7_4182.5':
+        sig += ':pyramid-finish1'
     dest = f'{out}/{square}'
     if not force and os.path.exists(f'{dest}/index.json') and json.load(open(f'{dest}/index.json')).get('inputs') == sig:
         return None
@@ -167,6 +170,7 @@ def bake(square, force=False, cell=0.5, out=OUT):
     for b in table:
         city[b['id']] = zlib.crc32(b['city'].encode()) & 0xffffff or 1
     bid = city[ids]
+    pyramid = next((i for i, name in names.items() if name == 'Transamerica Pyramid'), None)
     # ── Which cells are this square's: its own kilometre, not the margin.
     ee = west + (np.arange(cols) + 0.5) * cell
     nn = north - (np.arange(rows) + 0.5) * cell
@@ -201,6 +205,9 @@ def bake(square, force=False, cell=0.5, out=OUT):
                 f = faces(h[sl], inside[sl], roof[sl], walls[sl], style[sl], bid[sl], zeros[sl] if step == 1 else np.zeros(h[sl].shape, np.int64), floor[sl], hq)
                 # Faces that begin in the margin are the neighbouring block's (matte.py `write`).
                 fx, fz = (f[:, 0] & 0x7ff).astype(np.int64), ((f[:, 0] >> 11) & 0x7ff).astype(np.int64)
+                if pyramid is not None and layer == 'far':
+                    # Source raster IDs precede the city hash/truncation in the face format.
+                    looks.mark_pyramid(f, ids[sl][fz, fx] == pyramid)
                 f = f[mine[np.clip(fz, 0, rb - ra - 1), np.clip(fx, 0, cb - ca - 1)]]
                 if not len(f):
                     continue

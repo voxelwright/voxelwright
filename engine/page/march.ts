@@ -45,6 +45,11 @@ const EDITS_AT = 256 * 16 + 16 * 32 + 16 + 512 + 64 + (2 + 2 * LIT_LETTERS) * 16
  * pixel covers there. The answer is light to add, before the weather's share of the dark is taken.
  */
 export const LANDMARK_LIGHT = /* wgsl */ `
+// Radius of the illuminated envelope at a fraction of its height. The corners
+// of its square plan and projecting skin also receive light.
+fn beaconRadius(h: Beacon, t: f32) -> f32 {
+  return mix(h.at.w, h.span.z, t) * 1.45 + 3.0;
+}
 fn landmarkLight(p: vec3f, wide: f32) -> vec3f {
   var out = vec3f(0.0);
   for (var i = 0u; i < 8u; i++) {
@@ -53,8 +58,7 @@ fn landmarkLight(p: vec3f, wide: f32) -> vec3f {
     let q = (p - h.at.xyz) * 0.1;
     if (q.y < h.span.x - 0.5 || q.y > h.span.y + 1.0) { continue; }
     let t = clamp((q.y - h.span.x) / max(h.span.y - h.span.x, 1.0), 0.0, 1.0);
-    // (Round its middle: a square's corner is 1.42 of its half width out, and its skin some metres proud.)
-    if (length(q.xz) > mix(h.at.w, h.span.z, t) * 1.45 + 3.0) { continue; }
+    if (length(q.xz) > beaconRadius(h, t)) { continue; }
     var light = h.colour.a;
     if (h.span.w > 0.0) {
       // A screen of lamps behind a grid: dark rings across it while they are wider than a pixel, and a slow tide of

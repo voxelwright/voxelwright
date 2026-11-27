@@ -128,7 +128,7 @@ def rgb24(r, g, b):
     return (np.clip(r, 0, 255).astype(np.int64) << 16) | (np.clip(g, 0, 255).astype(np.int64) << 8) | np.clip(b, 0, 255).astype(np.int64)
 
 
-def write(out, blocks, layer, h, inside, roof, walls, style, ids, shade, floor, hq, u0, w0, cell):
+def write(out, blocks, layer, h, inside, roof, walls, style, ids, shade, floor, hq, u0, w0, cell, pyramid=None):
     """Writes one layer's faces, a block at a time, and lists the blocks."""
     t = math.radians(TURN)
     rows, cols = np.nonzero(inside)
@@ -150,6 +150,10 @@ def write(out, blocks, layer, h, inside, roof, walls, style, ids, shade, floor, 
             f = f[own[np.clip(z, 0, rb - ra - 1), np.clip(x, 0, cb - ca - 1)]]
             if not len(f):
                 continue
+            if pyramid is not None:
+                # Word 2 bit 29 marks the measured skin. Leave the five photo-fitted
+                # colours, shadow, window style and footprint ID intact for the Ina view.
+                looks.mark_pyramid(f, f[:, 4] == pyramid)
             name = f'{layer}-{br}_{bc}.bin'
             f.astype('<u4').tofile(f'{out}/{name}')
             # The block's low corner (of its margin) in the engine's cells of 10 cm.
@@ -400,6 +404,7 @@ def main():
     # Each building's colours are the ones fitted to the photograph (fitcolours.py), where that has been run: the
     # owner's word of November 17 is that a building's colours may be taken from it. The index says where they are from.
     photo = json.load(open(f'{DATA}/colours-photo.json'))['colours'] if not plain and os.path.exists(f'{DATA}/colours-photo.json') else None
+    pyramid = next((b['id'] for b in table if b.get('name') == 'Transamerica Pyramid'), None)
     given = {}
     blocks = []
     for layer, grid, cell_out, lo, hi, standing in (('near', 'fine', 0.25, 3.0, HANDOVER, True), ('far', 'far', 0.5, HANDOVER, WEDGE['far'], True), ('ground-near', 'fine', 1.0, 3.0, HANDOVER, False), ('ground-far', 'far', 2.0, HANDOVER, WEDGE['far'], False)):
@@ -509,7 +514,7 @@ def main():
             style = np.zeros(h.shape, np.int64)
             shade = np.round((sh[sub] - SEA) * 10).astype(np.int64)
             ids = np.zeros(h.shape, np.int32)
-        write(out, blocks, layer, np.maximum(h, 0), inside, roof, walls, style, ids, np.maximum(shade, 0), np.maximum(floor, 0), hq, u0, w0, cell * step)
+        write(out, blocks, layer, np.maximum(h, 0), inside, roof, walls, style, ids, np.maximum(shade, 0), np.maximum(floor, 0), hq, u0, w0, cell * step, pyramid if standing else None)
         if standing:
             # The crowns, over what stands under them: three slabs, each further inside the crown and hanging lower,
             # since a column's faces are its top and its walls and a crown is round underneath. The first is the
