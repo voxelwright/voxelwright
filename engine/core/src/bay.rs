@@ -633,9 +633,158 @@ fn ring_has_surveyed_bays(ring_verts: &[[i32; 3]]) -> bool {
     faceted_street >= 3 || (faceted_street >= 2 && angled_bends >= 1)
 }
 
-/// Repairs collapsed perimeter ground-level lidar dropouts (where a surveyed footprint extends 0.5–1.5 m past the
-/// lidar roof return edge), denoises single-cell rooftop spikes/potholes with a 3x3 building-interior median, and
-/// fills missing horizontal eaves on street-facing edges so houses never render as broken/demolished stubs (#60).
+/// Nonzero segments of the surveyed outer ring. A marked edge can end on a duplicate vertex.
+#[derive(Clone, Copy)]
+struct RoofEdge {
+    x: f32,
+    z: f32,
+    tx: f32,
+    tz: f32,
+    len: f32,
+    street: bool,
+}
+
+impl RoofEdge {
+    fn new(a: [i32; 3], b: [i32; 3]) -> Option<Self> {
+        let (dx, dz) = ((b[0] - a[0]) as f32, (b[1] - a[1]) as f32);
+        let len = (dx * dx + dz * dz).sqrt();
+        (len > 0.0).then(|| Self {
+            x: a[0] as f32,
+            z: a[1] as f32,
+            tx: dx / len,
+            tz: dz / len,
+            len,
+            street: a[2] & 2 != 0,
+        })
+    }
+}
+
+/// Grow each front about its longest facet. A short transverse return can connect a setback, but only
+/// when another street-facing facet follows it. Never continue around a block corner or into a court.
+fn front_runs(edges: &[RoofEdge]) -> Vec<(usize, usize)> {
+    let n = edges.len();
+    let mut seeds: Vec<_> = (0..n).filter(|&i| edges[i].street).collect();
+    seeds.sort_by(|&a, &b| edges[b].len.total_cmp(&edges[a].len));
+    let mut used = vec![false; n];
+    let mut runs = Vec::new();
+    for seed in seeds {
+        if used[seed] {
+            continue;
+        }
+        let axis = edges[seed];
+        used[seed] = true;
+        let mut ends = [seed; 2];
+        for (end, delta) in ends.iter_mut().zip([n - 1, 1]) {
+            let mut i = seed;
+            let mut bridge = 0.0;
+            loop {
+                i = (i + delta) % n;
+                let e = edges[i];
+                if used[i] {
+                    break;
+                }
+                let aligned = e.tx * axis.tx + e.tz * axis.tz;
+                if e.street && aligned >= 0.55 {
+                    while *end != i {
+                        *end = (*end + delta) % n;
+                        used[*end] = true;
+                    }
+                    bridge = 0.0;
+                } else {
+                    bridge += e.len;
+                    if bridge > 8.0 || aligned < -0.35 {
+                        break;
+                    }
+                }
+            }
+        }
+        runs.push((ends[0], ends[1]));
+    }
+    runs
+}
+
+#[derive(Clone, Copy)]
+struct FrontSample {
+    k: usize,
+    depth: f32,
+    side: [f32; 2],
+}
+
+/// Look behind the crest, where a side pitch can be distinguished from the rise in from the street.
+/// Require low, middle and high lateral returns in the same three depth rows. A single low return,
+/// a higher chimney, or a side ending vertically at the front's own height cannot establish a hip.
+fn side_pitch(
+    cells: &[FrontSample],
+    measured: &[i16],
+    side: usize,
+    step: f32,
+    crest_depth: f32,
+    last_depth: f32,
+    lip: f32,
+    crest: f32,
+) -> Option<(f32, f32)> {
+    if crest - lip < 8.0 {
+        return None;
+    }
+    let mut best = None;
+    let mut best_rise = 0.0;
+    let mut depth = crest_depth - step;
+    while depth + 2.0 * step <= last_depth {
+        let mut strips: [Vec<(f32, f32)>; 3] = Default::default();
+        for c in cells {
+            let s = c.side[side];
+            let h = f32::from(measured[c.k]);
+            if c.depth < depth
+                || c.depth >= depth + 3.0 * step
+                || s < 0.0
+                || s >= 3.0 * step
+                || h < lip - 4.0
+                || h > crest + 3.0
+            {
+                continue;
+            }
+            strips[(s / step) as usize].push((s, h));
+        }
+        depth += step;
+        let mut pts = [(0.0, 0.0); 3];
+        let supported = pts.iter_mut().zip(&mut strips).all(|(pt, strip)| {
+            if strip.len() < 2 {
+                return false;
+            }
+            strip.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
+            let median = strip[strip.len() / 2].1;
+            let (mut n, mut x, mut y) = (0, 0.0, 0.0);
+            for &(s, h) in strip.iter() {
+                if (h - median).abs() <= 3.0 {
+                    n += 1;
+                    x += s;
+                    y += h;
+                }
+            }
+            *pt = (x / n as f32, y / n as f32);
+            n >= 2 && 3 * n >= 2 * strip.len()
+        });
+        if !supported {
+            continue;
+        }
+        let [(x0, h0), (x1, h1), (x2, h2)] = pts;
+        let rise = h2 - h0;
+        let slope = rise / (x2 - x0);
+        let intercept = h0 - slope * x0;
+        if rise > best_rise
+            && h1 - h0 >= 2.0
+            && h2 - h1 >= 2.0
+            && (0.35..=2.1).contains(&slope)
+            && (intercept - lip).abs() <= step * 1.5
+            && (intercept + slope * x1 - h1).abs() <= 2.5
+        {
+            best = Some((intercept, slope));
+            best_rise = rise;
+        }
+    }
+    best
+}
+
 /// A home's roof across its street front, fitted from what the lidar measured there (#60). Each half metre in from
 /// the front, the measured returns along the whole front are read together. Where most agree within 0.2 m, the
 /// cells within 0.3 m of them take the front's value, so the eave, a pitch's foot and its ridge run straight across the house rather than
@@ -648,56 +797,141 @@ fn fit_street_fronts(p: &mut Pack, bi: usize, inside: &[bool], measured: &[i16],
     let (first, count, base) = (p.buildings[bi].first, p.buildings[bi].count, p.buildings[bi].base);
     let step = tstep as f32;
     let is_measured = |v: i16| v != NONE && i32::from(v) >= base + 26;
-    let mut ring_start = 0;
-    for ei in 0..count {
-        let a = p.verts[first + ei];
-        let last = a[2] & 4 != 0 || ei == count - 1;
-        let c = p.verts[first + if last { ring_start } else { ei + 1 }];
-        if last {
-            ring_start = ei + 1;
-        }
-        let (dx, dz) = ((c[0] - a[0]) as f32, (c[1] - a[1]) as f32);
+    let own = &p.verts[first..first + count];
+    let outer = &own[..own.iter().position(|v| v[2] & 4 != 0).map_or(count, |i| i + 1)];
+    let edges: Vec<_> =
+        (0..outer.len()).filter_map(|i| RoofEdge::new(outer[i], outer[(i + 1) % outer.len()])).collect();
+    // Subtract a local origin before computing the winding (Bay coordinates are hundreds of thousands of cells).
+    let area: f32 =
+        edges.iter().map(|e| ((e.x - outer[0][0] as f32) * e.tz - (e.z - outer[0][1] as f32) * e.tx) * e.len).sum();
+    let concave = edges.iter().zip(edges.iter().cycle().skip(1)).any(|(a, b)| (a.tx * b.tz - a.tz * b.tx) * area < 0.0);
+    let holes: Vec<_> = own[outer.len()..]
+        .split_inclusive(|v| v[2] & 4 != 0)
+        .flat_map(|ring| (0..ring.len()).filter_map(|i| RoofEdge::new(ring[i], ring[(i + 1) % ring.len()])))
+        .collect();
+    for (from, to) in front_runs(&edges) {
+        let n = edges.len();
+        let chain: Vec<_> = (0..=(to + n - from) % n).map(|i| edges[(from + i) % n]).collect();
+        let (a, b) = (edges[from], edges[to]);
+        let (dx, dz) = (b.x - a.x + b.tx * b.len, b.z - a.z + b.tz * b.len);
         let long = (dx * dx + dz * dz).sqrt();
-        if a[2] & 2 == 0 || long < 25.0 {
+        if long < 25.0 {
             continue;
         }
         let (tx, tz) = (dx / long, dz / long);
-        let (mx, mz) = ((a[0] + c[0]) as f32 * 0.5, (a[1] + c[1]) as f32 * 0.5);
-        let n = if p.probe(&p.buildings[bi], (mx - tz * 5.0) as i32, (mz + tx * 5.0) as i32).inside { (-tz, tx) } else { (tz, -tx) };
-        // The cells in front of this side, each with how far in it is.
-        let near: Vec<(usize, f32)> = (0..inside.len()).filter(|&k| inside[k]).filter_map(|k| {
-            let (li, lj) = ((k % w) as i32, (k / w) as i32);
-            let rx = (tx0 + (i0 + li) * tstep) as f32 + step * 0.5 - a[0] as f32;
-            let rz = (tz0 + (j0 + lj) * tstep) as f32 + step * 0.5 - a[1] as f32;
-            let (along, d) = (rx * tx + rz * tz, rx * n.0 + rz * n.1);
-            (along >= step * 0.5 && along <= long - step * 0.5 && d > 0.0 && d < (BINS + 1) as f32 * step).then_some((k, d))
-        }).collect();
+        let mut blockers = holes.clone();
+        if concave {
+            blockers.extend((1..n - (to + n - from) % n).map(|i| edges[(to + i) % n]));
+        }
+        let adjacent = [edges[(from + n - 1) % n], edges[(to + 1) % n]];
+        let near: Vec<FrontSample> = (0..inside.len())
+            .filter(|&k| inside[k])
+            .filter_map(|k| {
+                let x = (tx0 + (i0 + (k % w) as i32) * tstep) as f32 + step * 0.5;
+                let z = (tz0 + (j0 + (k / w) as i32) * tstep) as f32 + step * 0.5;
+                let along = (x - a.x) * tx + (z - a.z) * tz;
+                // Use the neighbouring walls for lateral distance, including where the front is skew to them.
+                let side = adjacent.map(|e| ((z - e.z) * e.tx - (x - e.x) * e.tz) * area.signum());
+                if along < -step || along > long + step || side.iter().any(|&d| d < -step) {
+                    return None;
+                }
+                let mut nearest = f32::INFINITY;
+                let mut ray = (0.0, 0.0);
+                let mut inward = false;
+                for e in &chain {
+                    let (rx, rz) = (x - e.x, z - e.z);
+                    let on = (rx * e.tx + rz * e.tz).clamp(0.0, e.len);
+                    let (dx, dz) = (rx - on * e.tx, rz - on * e.tz);
+                    let d2 = dx * dx + dz * dz;
+                    if d2 < nearest {
+                        nearest = d2;
+                        ray = (-dx, -dz);
+                        inward = (rz * e.tx - rx * e.tz) * area.signum() >= 0.0;
+                    }
+                }
+                let depth = nearest.sqrt();
+                if !inward || depth >= (BINS + 1) as f32 * step {
+                    return None;
+                }
+                // A cell across a notch or an inner ring is inside the house, but this front does not roof it.
+                for wall in &blockers {
+                    let cross = ray.0 * wall.tz - ray.1 * wall.tx;
+                    if cross.abs() < 1e-5 {
+                        continue;
+                    }
+                    let (rx, rz) = (wall.x - x, wall.z - z);
+                    let t = (rx * wall.tz - rz * wall.tx) / cross;
+                    let u = (rx * ray.1 - rz * ray.0) / cross;
+                    if t > 0.0 && t < 0.9999 && (0.0..=wall.len).contains(&u) {
+                        return None;
+                    }
+                }
+                Some(FrontSample { k, depth, side })
+            })
+            .collect();
         // Depths are counted from where the samples lie, so on a front a little off the grid's axes one column of
         // samples stays one depth and is not split between two.
-        let (sin, cos) = near.iter().fold((0.0f32, 0.0f32), |(s, c), &(_, d)| {
-            let turn = d / step * std::f32::consts::TAU;
+        let (sin, cos) = near.iter().fold((0.0f32, 0.0f32), |(s, c), sample| {
+            let turn = sample.depth / step * std::f32::consts::TAU;
             (s + turn.sin(), c + turn.cos())
         });
         let phase = sin.atan2(cos).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU * step;
         let mut cells = Vec::new();
         let mut rows: [Vec<(f32, i16)>; BINS] = Default::default();
-        for &(k, d) in &near {
+        let mut all_rows: [Vec<(f32, i16)>; BINS] = Default::default();
+        for sample in &near {
+            let (k, d) = (sample.k, sample.depth);
             let Ok(bin) = usize::try_from(((d - phase) / step + 0.5).floor() as i64) else { continue };
             if bin >= BINS {
                 continue;
             }
-            cells.push((k, bin, d));
+            cells.push((sample, bin));
             if is_measured(measured[k]) {
+                all_rows[bin].push((d, measured[k]));
+            }
+            if is_measured(measured[k]) && sample.side.iter().all(|&s| s >= (long * 0.22).min(15.0)) {
                 rows[bin].push((d, measured[k]));
             }
         }
         // The front's value at each depth, where at least four returns are measured and two in three agree on it.
-        let typical: Vec<Option<i16>> = rows.iter().map(|row| {
+        let consensus = |row: &[(f32, i16)]| {
             let mut v: Vec<i16> = row.iter().map(|&(_, h)| h).collect();
             v.sort_unstable();
             let m = *v.get(v.len() / 2)?;
             (v.len() >= 4 && 3 * v.iter().filter(|&&h| (h - m).abs() <= 2).count() >= 2 * v.len()).then_some(m)
-        }).collect();
+        };
+        let mut typical: Vec<_> = rows
+            .iter_mut()
+            .zip(all_rows)
+            .map(|(center, all)| {
+                consensus(center).or_else(|| {
+                    *center = all;
+                    consensus(center)
+                })
+            })
+            .collect();
+        // On a chamfer the samples can span a full grid interval within a bin. Test the inclined
+        // plane through its neighbours at the actual sample positions before declaring a break.
+        for b in 1..BINS - 1 {
+            if typical[b].is_some() {
+                continue;
+            }
+            let (Some(left), Some(right)) = (typical[b - 1], typical[b + 1]) else {
+                continue;
+            };
+            let rise = (f32::from(right) - f32::from(left)) * 0.5;
+            if !(3.0..=10.0).contains(&rise.abs()) {
+                continue;
+            }
+            let mid = f32::from(left) + rise;
+            let origin = phase + b as f32 * step;
+            let agrees = |&(d, h): &(f32, i16)| (mid + rise * (d - origin) / step - f32::from(h)).abs() <= 3.0;
+            let support = rows[b].iter().copied().filter(agrees).count();
+            if support >= 4 && support * 3 >= rows[b].len() * 2 {
+                rows[b].retain(agrees);
+                typical[b] = Some(mid.round() as i16);
+            }
+        }
         // The run of agreeing depths from the first measured one in.
         let Some(start) = typical.iter().position(Option::is_some) else { continue };
         let end = typical[start..].iter().position(Option::is_none).map_or(BINS, |e| start + e);
@@ -738,21 +972,43 @@ fn fit_street_fronts(p: &mut Pack, bi: usize, inside: &[bool], measured: &[i16],
             // The next piece starts where this one ends, so a pitch's foot and crest are shared with the level beside.
             s = if e + 1 >= end { end } else { e };
         }
-        for &(k, bin, d) in &cells {
+        let crest_bin = (start..end).max_by_key(|&b| (m(b), std::cmp::Reverse(b))).unwrap();
+        let sides = [0, 1].map(|i| {
+            side_pitch(
+                &near,
+                measured,
+                i,
+                step,
+                phase + crest_bin as f32 * step,
+                phase + (end - 1) as f32 * step,
+                m(start) as f32,
+                m(crest_bin) as f32,
+            )
+        });
+        for &(sample, bin) in &cells {
+            let (k, d) = (sample.k, sample.depth);
             let (li, lj) = ((k % w) as i32, (k / w) as i32);
             let at = ((j0 + lj) * tw + i0 + li) as usize;
             // A cell the lidar saw no roof at is fitted only where the edge fill already roofed it: a light well or
             // a court behind the front, which the fill leaves open, stays open.
             let (v, filled) = (measured[k], i32::from(p.top[at]) >= base + 24);
-            let (b, agrees) = match typical[bin] {
-                _ if bin < start && !is_measured(v) => (start, filled),
-                Some(m) if bin < end && bin >= start => (bin, if is_measured(v) { (v - m).abs() <= 3 } else { filled }),
-                _ => continue,
-            };
+            let b = if bin < start && !is_measured(v) { start } else { bin };
+            if b < start || b >= end {
+                continue;
+            }
+            let depth = if b == bin { d } else { phase + start as f32 * step };
+            let (h, slope, md, lo, hi) = fitted[b];
+            let mut roof = (h + slope * (depth - md)).clamp(lo, hi);
+            if is_measured(v) {
+                for (plane, lateral) in sides.iter().zip(sample.side) {
+                    if let Some((lip, rise)) = plane {
+                        roof = roof.min(lip + rise * lateral.max(0.0));
+                    }
+                }
+            }
+            let agrees = if is_measured(v) { (f32::from(v) - roof).abs() <= 3.0 } else { filled };
             if agrees {
-                let depth = if b == bin { d } else { phase + start as f32 * step };
-                let (h, slope, md, lo, hi) = fitted[b];
-                p.top[at] = ((h + slope * (depth - md)).clamp(lo, hi) + 0.5).floor() as i16;
+                p.top[at] = roof.round() as i16;
             }
         }
     }
@@ -2539,6 +2795,74 @@ mod tests {
         }
     }
 
+    /// Exercise the production decoder with a different outline and lidar samples.
+    fn surveyed_front(ring: &[[i32; 3]], height: impl Fn(f32, f32) -> i16) -> Pack {
+        let mut bytes = pack();
+        let grid = 64 + 2 * 65 * 65;
+        for j in 40..80 {
+            for i in 40..80 {
+                let at = grid + 2 * (j * 128 + i);
+                let h = height(i as f32 * 5.0 + 2.5, j as f32 * 5.0 + 2.5);
+                bytes[at..at + 2].copy_from_slice(&h.to_le_bytes());
+            }
+        }
+        let record = grid + 4 * 128 * 128;
+        let count = (ring.len() as i32).to_le_bytes();
+        bytes[52..56].copy_from_slice(&count);
+        bytes[record + 4..record + 8].copy_from_slice(&count);
+        bytes.splice(record + 24..record + 72, ring.iter().flatten().flat_map(|v| v.to_le_bytes()));
+        read(&bytes).unwrap()
+    }
+
+    #[test]
+    fn short_front_facets_and_setback_share_the_measured_pitch() {
+        // The setback, its short return and the chamfered bay cross the ring seam. The samples in the
+        // street-facing lip are missing. At the setback the old edge-by-edge fit left the median's high lip.
+        let ring = [
+            [241, 200, 3],
+            [255, 200, 3],
+            [262, 206, 3],
+            [274, 206, 1],
+            [274, 275, 1],
+            [200, 275, 1],
+            [200, 206, 3],
+            [217, 206, 3],
+            [217, 200, 3],
+            [231, 200, 7],
+        ];
+        let p = surveyed_front(&ring, |x, z| {
+            let front = if !(217.0..262.0).contains(&x) { 206.0 } else { 200.0 };
+            let d = z - front;
+            if d < 9.0 { 145 } else { 190 + ((d - 10.0).max(0.0) * 1.2).round().min(20.0) as i16 }
+        });
+        for x in [202, 207, 212, 247, 267, 272] {
+            let z = if x < 217 || x > 262 { 207 } else { 202 };
+            assert!(p.top(x, z).unwrap() <= 194, "high lip at {x},{z}: {:?}", p.top(x, z));
+        }
+        assert_eq!(p.top(202, 202), Some(145), "roof extended past setback");
+    }
+
+    #[test]
+    fn front_corners_follow_only_measured_side_pitches() {
+        let ring = [[200, 200, 3], [300, 200, 1], [300, 300, 1], [200, 300, 5]];
+        // The left eave has a 1.5:1 lateral rise and the right side ends vertically.
+        let p = surveyed_front(&ring, |x, z| {
+            let front = 190.0 + ((z - 202.5) * 1.2).clamp(0.0, 20.0);
+            let side = 190.0 + (x - 202.5) * 1.5;
+            let ripple = if (z as i32 / 5) % 3 == 0 { 2 } else { -1 };
+            if (235.0..245.0).contains(&x) && (230.0..245.0).contains(&z) {
+                238
+            } else {
+                (front.min(side).round() as i16) + ripple
+            }
+        });
+        let heights: Vec<_> = (227..252).step_by(5).map(|z| p.top(202, z).unwrap()).collect();
+        assert!(heights.iter().all(|&h| (189..=191).contains(&h)), "left eave {heights:?}");
+        assert!(p.top(212, 232).unwrap() >= 203);
+        assert!(p.top(297, 232).unwrap() >= 209, "vertical side became a hip");
+        assert_eq!(p.top(242, 237), Some(238), "chimney cut");
+    }
+
     #[test]
     fn a_fitted_front_keeps_true_steps_and_a_gable() {
         // A wall in from the front (a lower front room, then 1.3 m up), a high parapet lip and two roofs side by
@@ -2554,5 +2878,22 @@ mod tests {
         // A light well behind the front, which the lidar saw down into and the edge fill leaves open, stays open.
         let well = roofed(|depth, along| if (6..10).contains(&depth) && (15..25).contains(&along) { 150 } else { 200 });
         assert!(well[0].top(300, 240).unwrap() <= 160, "a light well was roofed over: {:?}", well[0].top(300, 240));
+    }
+    #[test]
+    #[ignore = "requires the surveyed Sunset 0/178_284.bay"]
+    fn sunset_tile_fronts() {
+        let bytes = std::fs::read(std::env::var("SUNSET_TILE").unwrap()).unwrap();
+        let p = read(&bytes).unwrap();
+        // The first house's northern side and recessed southern lip. The grid stores relative
+        // heights in decimetres. Its 0.5 m samples near the northern eave and chimney read 642 and 665.
+        let h = |x,z| p.top(x,z).unwrap();
+        assert!((639..=644).contains(&h(445077,710787)), "northern side eave");
+        assert!((636..=640).contains(&h(445052,710842)), "recessed lip");
+        assert!(h(445097,710787) >= 662, "chimney");
+        assert!(p.top(445067,710852).is_none(), "light well between houses");
+        // The white house's pitch reaches full height at either end of its five-facet front.
+        for z in [710862,710922] {
+            assert!(h(445087,z) >= 649 && h(445057,z) <= 639, "white side at {z}");
+        }
     }
 }
