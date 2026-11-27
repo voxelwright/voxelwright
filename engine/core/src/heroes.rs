@@ -2301,39 +2301,111 @@ fn conservatory_surface(u: f32, w: f32, _s: f32) -> Option<Kind> {
     valley_bed(u, w).then_some(kind(LEAVES, colour(8, 6)))
 }
 
-/// The photographed seasonal border has low leaf rosettes and separate bells up a slender stalk.
-fn valley_planting(u: f32, y: f32, w: f32, s: f32) -> Option<Kind> {
-    if y > 1.35 || !valley_bed(u, w) {
-        return None;
+// OSM 10725865300..303. In order: u, w, ground relative to the 74.4 m
+// terrace, height above ground, and approximate crown radius (metres).
+const VALLEY_PALMS: [(f32, f32, f32, f32, f32); 4] = [
+    (-12.0, 33.3, -0.1, 21.6, 3.9), (-10.5, 36.5, -0.1, 21.5, 3.6),
+    (11.4, 42.6, -0.9, 17.6, 4.2), (11.2, 33.7, 0.3, 16.3, 3.8),
+];
+
+/// The near tile inferred a single stem under the overlapping western crowns,
+/// and three under the two eastern crowns. Match its stem, so every return it
+/// supports goes away together, even when well outside the new palm's crown.
+pub fn valley_palm_stem(u: f32, w: f32) -> bool {
+    VALLEY_PALMS.iter().any(|&(x, z, _, _, _)| (u - x).powi(2) + (w - z).powi(2) < 3.0 * 3.0)
+}
+
+/// Distant survey faces carry no trunk ID. The centres and crown radii of the
+/// four inferred stems in near tile 190_277 delimit these tree-only returns.
+pub fn valley_palm_return(u: f32, w: f32) -> bool {
+    if !(25.0..51.0).contains(&w) || u.abs() > 21.0 { return false; }
+    [(-12.4, 34.7, 6.4), (12.0, 32.5, 5.8), (12.7, 35.6, 5.2), (13.2, 44.2, 4.2)]
+        .iter().any(|&(x, z, radius)| (u - x).powi(2) + (w - z).powi(2) <= (radius + 0.5_f32).powi(2))
+}
+
+fn valley_palms(u: f32, y: f32, w: f32, s: f32) -> Kind {
+    if !(27.0..49.0).contains(&w) || u.abs() > 18.0 { return 0; }
+    for (i, &(x, z, foot, height, radius)) in VALLEY_PALMS.iter().enumerate() {
+        let dx = u - x;
+        let dz = w - z;
+        let h = y - foot;
+        if dx.abs() > radius || dz.abs() > radius || h < -0.8 || h > height { continue; }
+        let r = dx.hypot(dz);
+        let head = height - 1.9;
+        if r < (0.34 + 0.08 * (1.0 - h / height)).max(s * 0.55) && h < head {
+            let tone = if (h * 3.5 + dx * 0.7).fract() < 0.18 { 8 } else { 9 };
+            return kind(WOOD, colour(2, tone));
+        }
+        if h < head - 3.8 || r > radius { continue; }
+        // Three whorls of offset arching fronds. The upper spears rise from the
+        // same bud as the long outer fronds that bend back toward the trunk.
+        let angle = dz.atan2(dx) + i as f32 * 2.4;
+        for (tier, &(count, reach, lift, drop)) in
+            [(9, 0.64, 3.1, 1.6), (12, 1.0, 3.3, 4.0), (13, 0.89, 1.3, 4.6)].iter().enumerate() {
+            let spacing = std::f32::consts::TAU / count as f32;
+            let a = angle + tier as f32 * 1.71 + r * 0.07;
+            let spoke = (a / spacing).round();
+            let phase = (spoke * spacing * 3.0 + i as f32).sin();
+            let t = r / (radius * reach * (0.96 + 0.04 * phase));
+            if t > 1.0 { continue; }
+            let across = (a - spoke * spacing).abs() * r;
+            let midrib = head + lift * (2.0 * t - t * t) - (drop + 0.35 * phase) * t * t;
+            let blade = 0.06 + 0.32 * (std::f32::consts::PI * t).sin();
+            let leaflet = (r * 3.8 - across * 3.3 + phase).rem_euclid(1.0);
+            let width = if s <= 0.2 && leaflet < 0.32 { blade * 0.46 } else { blade };
+            if across <= width.max(s * 0.45) && (h - midrib + 0.8 * across).abs() < 0.12 + 0.55 * s {
+                let hue = if tier == 2 { 5 } else { 6 };
+                return kind(LEAVES, colour(hue, if across < 0.1 && tier != 2 { 8 } else { 6 }));
+            }
+        }
     }
-    const STEP: f32 = 0.45;
+    0
+}
+
+/// Low leaves carry the mass of the border. A 10 cm cell already represents a
+/// whole cluster of bells, so apply flower colour sparingly to the spike itself.
+fn valley_planting(u: f32, y: f32, w: f32, s: f32) -> Option<Kind> {
+    if y > 1.30 || !valley_bed(u, w) { return None; }
+    const STEP: f32 = 0.48;
     let (pu, pw) = ((u / STEP).floor() as i32, (w / STEP).floor() as i32);
     let rnd = |seed: i32| hash3(pu, seed, pw, 83) as f32 / 4_294_967_296.0;
-    let dx = u - (pu as f32 + 0.25 + 0.5 * rnd(1)) * STEP;
-    let dz = w - (pw as f32 + 0.25 + 0.5 * rnd(2)) * STEP;
+    let dx = u - (pu as f32 + 0.20 + 0.60 * rnd(1)) * STEP;
+    let dz = w - (pw as f32 + 0.20 + 0.60 * rnd(2)) * STEP;
     let radius = dx.hypot(dz);
     let leaf = kind(LEAVES, colour(6, 8));
-    if y < 0.28 {
-        return (radius < 0.2).then_some(leaf);
+    // The central display grades from a low edging to taller flowering drifts.
+    let margin = if w > 56.0 && (u - 0.8).abs() < 2.2 {
+        ((95.7 - w) * 0.11).clamp(0.0, 1.0) * (2.1 - (u - 0.8).abs()).clamp(0.15, 1.0)
+    } else { 1.0 };
+    // Plant leaves overlap into a bank with an uneven top. Small rosettes
+    // emerge above it, giving the sparse spikes a leafy silhouette at the foot.
+    let ground_cover = crate::hash::noise((u * 10.0).floor() as i32, (w * 10.0).floor() as i32, 5, 41);
+    let bank = 0.09 + 0.15 * ground_cover + (0.11 + 0.10 * margin) * (1.0 - radius / 0.28).max(0.0);
+    if y < bank {
+        let hue = if ground_cover > 0.63 { 6 } else { 7 };
+        return Some(kind(LEAVES, colour(hue, if y < bank - 0.10 { 6 } else { 5 })));
     }
-    let tall = 0.65 + 0.65 * rnd(3);
-    if y > tall {
-        return None;
+    let height = 0.14 + margin * (0.47 + 0.69 * rnd(3));
+    if y > height { return None; }
+    let t = y / height;
+    let drift = hash3((u / 1.5).floor() as i32, 4, (w / 1.5).floor() as i32, 83);
+    // A slightly leaning spike ends in a green bud. Each coloured band is at
+    // most one fine cell high; occasional paired cells stay part of the spike.
+    let stem = (dx - (rnd(4) - 0.5) * 0.20 * t).hypot(dz - (rnd(5) - 0.5) * 0.14 * t);
+    if y < bank + 0.16 * margin && (dx + 0.65 * (y - bank)).abs() + dz.abs() < 0.14 {
+        return Some(kind(LEAVES, colour(6, 6)));
     }
-    // Every other bell hangs on the opposite side. Bare stalk shows through the gaps.
-    let depth = tall - y;
-    let band = (depth / 0.16).floor() as i32;
-    let offset = if band % 2 == 0 { 0.075 } else { -0.075 };
-    let width = 0.055 + 0.035 * (depth / tall);
-    if depth < tall * 0.58 && depth.rem_euclid(0.16) < 0.105 && (dx - offset).hypot(dz) < width {
-        let drift = hash3((u / 1.8).floor() as i32, 4, (w / 1.8).floor() as i32, 83);
-        let bloom = [colour(22, 2), colour(21, 7), WHITE, colour(17, 8), WHITE][(drift % 5) as usize];
+    let bells = margin > 0.25 && t > 0.47 && t < 0.95 && (height - y).rem_euclid(0.21) < 0.095;
+    if bells && stem < 0.085 {
+        let bloom = [colour(21, 2), colour(22, 8), grey(2), colour(17, 8), WHITE][(drift % 5) as usize];
         return Some(kind(LEAVES, bloom));
     }
-    (radius < 0.035f32.max((s * 0.5).min(0.065))).then_some(leaf)
+    (stem < (0.044 + 0.032 * (1.0 - t)).max((s * 0.45).min(0.06))).then_some(leaf)
 }
 
 fn conservatory(u: f32, y: f32, w: f32, s: f32) -> Kind {
+    let palm = valley_palms(u, y, w, s);
+    if palm != 0 { return palm; }
     if let Some(tread) = conservatory_stairs(u, w) {
         if y <= tread && y > tread - 0.45 {
             return kind(CONCRETE, colour(2, 7));
@@ -3475,6 +3547,69 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn conservatory_far_faces_include_four_open_palm_crowns() {
+        // Read the actual packed face runs consumed by the far baker, in its 0.4 m cells.
+        for (u, w, top) in [(-12.0_f32, 33.3_f32, 21.5_f32), (-10.5, 36.5, 21.4),
+                             (11.4, 42.6, 16.7), (11.2, 33.7, 16.6)] {
+            let from = [(u / 0.4).floor() as i32 - 12, 0, (w / 0.4).floor() as i32 - 12];
+            faces(CONSERVATORY, 4, from, [25, 58, 25]);
+            FACES.with_borrow(|words| {
+                let mut trunk = false;
+                let mut crown = std::collections::BTreeSet::new();
+                let mut highest = 0.0_f32;
+                for pair in words.chunks_exact(2) {
+                    let (a, b) = (pair[0], pair[1]);
+                    let axis = (b >> 8) & 3;
+                    let x = ((a & 1023) as i32 + from[0]) as f32 * 0.4 + 0.2;
+                    let y = ((a >> 10) & 1023) as f32 * 0.4 + 0.2;
+                    let z = ((a >> 20) as i32 + from[2]) as f32 * 0.4 + 0.2;
+                    let mat = material((b >> 16) as Kind);
+                    if mat == WOOD && y > 3.0 && y < 6.0 && (x-u).hypot(z-w) < 0.8 {
+                        trunk = true;
+                    }
+                    if axis == 1 && mat == LEAVES {
+                        for n in 0..(b & 255) {
+                            let dx = x + n as f32 * 0.4 - u;
+                            let dz = z - w;
+                            if dx.hypot(dz) < 1.0 { highest = highest.max(y); }
+                            if dx.hypot(dz) > 3.0 && dx.hypot(dz) < 4.3 {
+                                crown.insert((dz.atan2(dx).to_degrees() / 30.0).floor() as i32);
+                            }
+                        }
+                    }
+                }
+                assert!(trunk && (highest - top).abs() < 1.0 && crown.len() >= 8,
+                    "palm at {u}, {w}: trunk {trunk}, top {highest}, outer crown sectors {crown:?}");
+            });
+        }
+    }
+
+    #[test]
+    fn conservatory_border_tapers_at_the_end_of_the_central_walk() {
+        // Put the end of the mapped bed inside one 6.4 m sector of level terrain.
+        // Count its emitted cells after the same Bay column pass the renderer uses.
+        use crate::{bay, scratch::Scratch, tree::at};
+        let ground = bay::ground(0, 0);
+        bay::hero(CONSERVATORY, 20, -920, ground + 30, 0);
+        let mut sector = Scratch::new();
+        sector.start(0, ground.div_euclid(64), 0, 0);
+        bay::make(&mut sector);
+        let mut upper = 0;
+        let mut lower = 0;
+        for x in 8..48 {
+            for z in 5..35 {
+                for h in 1..14 {
+                    let y = (ground - sector.low[1]) as usize + h;
+                    if sector.cells[at(x, y, z)] != 0 {
+                        if h >= 5 { upper += 1; } else { lower += 1; }
+                    }
+                }
+            }
+        }
+        assert!(lower > 100 && upper * 24 < lower, "front border: {upper} upper cells, {lower} lower cells");
+    }
+
     #[test]
     fn conservatory_blossoms_leave_gaps_along_the_stalk() {
         // At the engine's ten-centimetre resolution a bell or a pair of bells fits in two cells.

@@ -94,7 +94,12 @@ const stands = (heroes?.stands ?? []).map((h) => {
   return { ...h, cos: c, sin: sn, lo: [Math.min(...xs), Math.min(...zs)], hi: [Math.max(...xs), Math.max(...zs)] }
 })
 /** Whether a landmark's rule owns the place at (x, z), in cells. */
-const ruled = (x, z) => stands.some((h) => x >= h.lo[0] && x <= h.hi[0] && z >= h.lo[1] && z <= h.hi[1] && (() => { const dx = x - h.at[0], dz = z - h.at[1]; return core.hero_owns(h.sort, (dx * h.cos + dz * h.sin) * 0.1, (dz * h.cos - dx * h.sin) * 0.1) === 1 })())
+const ruled = (x, z, tree) => stands.some((h) => {
+  if (x < h.lo[0] || x > h.hi[0] || z < h.lo[1] || z > h.hi[1]) return false
+  const dx = x - h.at[0], dz = z - h.at[1]
+  const u = (dx * h.cos + dz * h.sin) * 0.1, w = (dz * h.cos - dx * h.sin) * 0.1
+  return core.hero_owns(h.sort, u, w) || (tree && core.hero_owns_tree(h.sort, u, w))
+})
 /** The tiles a landmark's box reaches: packed again when the rules change. */
 const ruledTiles = new Set(stands.flatMap((h) => { const t = []; for (let x = Math.floor(h.lo[0] / SIZE); x <= Math.floor(h.hi[0] / SIZE); x++) for (let z = Math.floor(h.lo[1] / SIZE); z <= Math.floor(h.hi[1] / SIZE); z++) t.push(`${x}_${z}`); return t }))
 
@@ -177,9 +182,14 @@ for (let at = 0; at < todo.length; at += BATCH) {
       // Where the place and the squares share a tile, a face whose middle is in the wedge is the place's, else the squares'
       // (the place's land past the lidar is out of the wedge).
       if (owner.get(key) === 'both' && b.owner !== 'hero' && (b.owner === 'place') !== inWedge(pos[0] + (c0[0] * (e.x0 + e.x1) + c2[0] * (e.z0 + e.z1)) * cell / 2, pos[2] + (c0[2] * (e.x0 + e.x1) + c2[2] * (e.z0 + e.z1)) * cell / 2)) continue
-      // Under a landmark whose rule owns its place, the lidar's columns of it are not drawn (its ground is), nor is
-      // anything else but a rule's own faces (the wedge's landmarks are layer 'hero' too).
-      if (b.owner !== 'hero' && b.layer !== 'hero' && !b.layer.startsWith('ground') && ruledTiles.has(key) && ruled(pos[0] + (c0[0] * (e.x0 + e.x1) + c2[0] * (e.z0 + e.z1)) * cell / 2, pos[2] + (c0[2] * (e.x0 + e.x1) + c2[2] * (e.z0 + e.z1)) * cell / 2)) continue
+      // Keep the ground and each hero's own faces. A palm replaces only surveyed tree faces in its footprint.
+      if (b.owner !== 'hero' && b.layer !== 'hero' && !b.layer.startsWith('ground') && ruledTiles.has(key)) {
+        // bake.py puts the crown in far-crown0 and the trunk in far (bark RGB 84,66,48, no building ID).
+        const tree = b.layer === 'far-crown0' || (b.layer === 'far' && !w[f * 5 + 4] && (w[f * 5 + 3] & 0xffffff) === 0x544230)
+        const x = pos[0] + (c0[0] * (e.x0 + e.x1) + c2[0] * (e.z0 + e.z1)) * cell / 2
+        const z = pos[2] + (c0[2] * (e.x0 + e.x1) + c2[2] * (e.z0 + e.z1)) * cell / 2
+        if (ruled(x, z, tree)) continue
+      }
       // The sea is the march's to draw: bare ground no higher than a metre over it is where the lidar had a return off
       // the water (matte.py and bake.py take that for land), and it drew grey bands across the Bay.
       if (b.layer.startsWith('ground') && b.layer !== 'ground-inland' && pos[1] + e.y1 <= 10) continue

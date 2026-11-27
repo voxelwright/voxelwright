@@ -63,6 +63,13 @@ struct Hero {
     high: [i32; 2],
 }
 
+impl Hero {
+    fn local(&self, x: i32, z: i32, half: f32) -> (f32, f32) {
+        let (dx, dz) = ((x - self.at[0]) as f32 + half, (z - self.at[2]) as f32 + half);
+        ((dx * self.along[0] + dz * self.along[1]) * 0.1, (dz * self.along[0] - dx * self.along[1]) * 0.1)
+    }
+}
+
 /// A landmark stands at (x, z) in cells, its foot at height `foot`, its `u` turned `turn` millionths of a radian from
 /// the world's x towards z. 0 where no rule has that sort.
 pub fn hero(sort: u32, x: i32, z: i32, foot: i32, turn: i32) -> i32 {
@@ -1266,8 +1273,7 @@ fn heroes_at(x: i32, z: i32, size: i32) -> ([Option<(Hero, f32, f32)>; 2], u8) {
         let mut n = 0u8;
         let half = if size == 1 { 0.5 } else { size as f32 * 0.5 };
         for h in all.iter().filter(|h| x >= h.low[0] && z >= h.low[1] && x <= h.high[0] && z <= h.high[1]) {
-            let (dx, dz) = ((x - h.at[0]) as f32 + half, (z - h.at[2]) as f32 + half);
-            let (u, w) = ((dx * h.along[0] + dz * h.along[1]) * 0.1, (dz * h.along[0] - dx * h.along[1]) * 0.1);
+            let (u, w) = h.local(x, z, half);
             if let Some(r) = heroes::reach(h.sort) {
                 if u >= r[0] && u < r[3] && w >= r[2] && w < r[5] {
                     out[n as usize] = Some((*h, u, w));
@@ -1426,6 +1432,11 @@ fn column<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32) -> Column<'a> {
                 let ragged = (hash(x >> 2, z >> 2, 7) % 7) as i32;
                 let on_road = class & 7 == ROAD;
                 match p.trunk(x, z) {
+                    Some((_, stem)) if tall >= 28 && heroes.iter().flatten().any(|(h, _, _)|
+                        h.sort == heroes::CONSERVATORY && {
+                            let (u, w) = h.local(stem[0], stem[1], 0.0);
+                            heroes::valley_palm_stem(u, w)
+                        }) => What::Open,
                     // A tree: its crown is round underneath, deepest at the trunk and rising to its rim; past the
                     // rim what the lidar saw is a spray of leaves and no more.
                     Some((far, trunk)) if tall >= 28 => {
@@ -1929,6 +1940,45 @@ mod tests {
             tint[i] = grey;
         }
         assert_eq!(road_greys(&class,&tint,32), [6,10,7,7]);
+    }
+
+    #[test]
+    fn conservatory_replaces_the_whole_surveyed_crown_of_a_matched_trunk() {
+        // Reproduce the western stem in 190_277: lidar merges the two mapped
+        // palms and gives it a 6.4 m radius. Its east rim is outside both new crowns.
+        let mut bytes = pack();
+        let tops = 64 + 65 * 65 * 2;
+        let classes = tops + 128 * 128 * 2;
+        for z in 96..104 {
+            for x in 96..114 {
+                let i = z * 128 + x;
+                bytes[tops + 2 * i..tops + 2 * i + 2].copy_from_slice(&415_i16.to_le_bytes());
+                bytes[classes + i] = CANOPY | GRASS_HERE;
+            }
+        }
+        let end = bytes.len();
+        bytes[end - 8..end - 4].copy_from_slice(&415_i32.to_le_bytes());
+        bytes[end - 4..].copy_from_slice(&((64_i32 << 8) | 4).to_le_bytes());
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), room(bytes.len()), bytes.len()) };
+        assert_eq!(load(), 1);
+        let rim = || {
+            let mut sector = Scratch::new();
+            sector.start(8, 6, 7, 0);
+            make(&mut sector);
+            let mut leaves = 0;
+            for x in 560..565 {
+                for z in 496..506 {
+                    for y in 384..410 {
+                        if material(sector.cells[at(x - 512, y - 384, z - 448)]) == LEAVES { leaves += 1; }
+                    }
+                }
+            }
+            leaves
+        };
+        assert!(rim() > 0, "fixture must emit a raw crown at its rim");
+        hero(heroes::CONSERVATORY, 624, 153, 200, 0);
+        assert_eq!(rim(), 0, "the displaced lidar stem still has a second crown");
+        clear();
     }
 
     #[test]
