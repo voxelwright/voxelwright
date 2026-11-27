@@ -1603,8 +1603,9 @@ fn fort_point(u: f32, y: f32, w: f32, s: f32) -> Kind {
     }
     let granite = kind(ROCK, grey(7));
     let granite_trim = kind(CONCRETE, grey(4));
-    let brick = kind(BRICK, colour(0, 4));
-    let brick_dark = kind(BRICK, colour(1, 5));
+    // Warm, muted masonry in the NPS east-face photograph. The brick shader supplies the courses.
+    let brick = kind(BRICK, colour(2, 1));
+    let recess = kind(BRICK, colour(2, 8));
     let white = kind(PLASTER, WHITE);
     // Granite seawall apron & foundation base (covers full historic footprint including bastion point).
     let in_bastion = u > 30.0 && ((u - 30.0) / 17.5).powi(2) + (w / 18.5).powi(2) <= 1.0;
@@ -1675,7 +1676,7 @@ fn fort_point(u: f32, y: f32, w: f32, s: f32) -> Kind {
         let along = if w.abs() < 12.5 { w } else { u };
         let bay = (along + 2.4).rem_euclid(4.8) - 2.4;
         if round_arch(bay, tier_y, 1.55, 2.3, 1.4) && tier_y >= 0.45 {
-            return if inner_face < 1.4 { 0 } else { brick_dark };
+            return if inner_face < 1.4 { 0 } else { recess };
         }
     }
     // Exterior seaward gun-embrasure loopholes in rhythmic rows across all 3 tiers.
@@ -1686,7 +1687,7 @@ fn fort_point(u: f32, y: f32, w: f32, s: f32) -> Kind {
             return if outer_face < 0.9 { 0 } else { kind(PLASTER, grey(13)) };
         }
     }
-    if hash3((u * 1.4).floor() as i32, (y * 2.4).floor() as i32, (w * 1.4).floor() as i32, 41) % 7 == 0 { brick_dark } else { brick }
+    brick
 }
 
 // California Academy of Sciences. In the DataSF footprint the canopy ends at w=36.2 m. The narrow path
@@ -3315,6 +3316,24 @@ mod tests {
         assert!(owns(GOLDEN_GATE, -1149.0, 40.0, -3.0));
         assert!(owns(GOLDEN_GATE, -640.0, 10.0, 44.0));
         assert!(!owns(GOLDEN_GATE, -1022.0, 10.0, 28.0));
+    }
+
+    #[test]
+    fn fort_point_seawall_has_muted_brick_across_all_three_tiers() {
+        // The seawall camera faces the negative-u end. Sample the wall below its openings.
+        for tier in 0..3 {
+            let y = 3.0 + tier as f32 * 4.5;
+            for i in -30..=30 {
+                let w = i as f32 * 0.4;
+                assert_eq!(kind_at(FORT_POINT, -37.8, y, w, 0.4), kind(BRICK, colour(2, 1)),
+                    "seawall brick at w={w}, y={y}");
+            }
+            assert_eq!(kind_at(FORT_POINT, -37.8, y + 1.0, 0.0, 0.4), 0);
+        }
+        assert_eq!(kind_at(FORT_POINT, 0.0, 4.5, 14.2, 0.4), kind(BRICK, colour(2, 8)));
+        assert_eq!(kind_at(FORT_POINT, -37.8, 17.4, 2.0, 0.4), kind(CONCRETE, grey(4)));
+        assert_eq!(kind_at(FORT_POINT, -37.8, 17.6, 2.0, 0.4), 0);
+        assert_eq!(kind_at(FORT_POINT, -24.0, 20.0, -15.0, 0.4), kind(PLASTER, WHITE));
     }
 
     #[test]

@@ -78,7 +78,7 @@
     "toward": [37.810106, -122.478069],
     "foot": 1.8,
     "step": 4,
-    "from": "Third System brick coastal fort (1861) directly beneath the Golden Gate Bridge's south arch: footprint and elevation from DataSF/Overture Maps (© OpenStreetMap contributors, Overture Maps Foundation) and USGS 3DEP. Rule in engine/core/src/heroes.rs."
+    "from": "Third System brick coastal fort (1861) directly beneath the Golden Gate Bridge's south arch: footprint and elevation from DataSF/Overture Maps (© OpenStreetMap contributors, Overture Maps Foundation) and USGS 3DEP. In Jane Lehman's 2005 east-bastion photograph, an overcast wall patch has median RGB 123/94/89 (pixels x=232..264, y=105..151 in the embedded 403 × 256 image). The finish approximates its warm chroma under the bridge. NPS Historic Structure Report, printed p. 75 (https://www.nps.gov/goga/learn/historyculture/upload/2006-fopo-hsr.pdf#page=74). Will Elder's approach view shows the warmer sunlit brick beside the red bridge steel (https://www.nps.gov/fopo/index.htm)."
   },
   {
     "name": "California Academy of Sciences",
