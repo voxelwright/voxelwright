@@ -108,15 +108,18 @@ def level_of(record):
     return garden_survey().get("levels", {}).get(str(record[0]))
 
 
-def levelled(records, xs, zs, heights, unit, keep=None):
+def levelled(records, xs, zs, heights, unit, keep=None, reach=None):
     """Set each level-surveyed body's samples to its one level in `unit` (pack cells over SEA); islands stay dry and
-    `keep` (paths, bridges) keeps its own height. Returns how many samples moved."""
+    `keep` (paths, bridges) keeps its own height. `reach(record)` adds samples a renderer reads for the body's water
+    beyond its shore. Returns how many samples moved."""
     moved = 0
     for record in records:
         level = level_of(record)
         if level is None:
             continue
         inside = mask([record], xs, zs)
+        if reach is not None:
+            inside |= reach(record)
         if keep is not None:
             inside &= ~keep
         value = unit(level)

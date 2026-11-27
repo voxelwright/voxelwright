@@ -187,13 +187,21 @@ class TestMultiCityProcedure(unittest.TestCase):
         street_detail.inland_water(sq, {"osmWater": [pond]}, stats)
         level = round((71.72 - 1.0) * 10)
         self.assertGreater(stats["levelledWaterSamples"], 200)
-        water = mapped_water.mask([pond], np.arange(21) * 10, np.arange(21) * 10)
-        path = np.zeros_like(water)
-        path[:, 10] = True  # the 50 cm road cells either side of x = 100
-        self.assertTrue(water[2, 2] and not water[16, 16])
-        self.assertEqual(set(np.unique(sq.ground[water & ~path])), {level})
-        self.assertTrue((before[water & ~path] != level).any())  # the old ground was not level
-        np.testing.assert_array_equal(sq.ground[~water | path], before[~water | path])
+        # The height the renderer gives each water cell: between the four samples round its centre (core bay.rs).
+        def heights(ground):
+            j, i = np.nonzero((sq.cls & 7) == 5)
+            fx, fz = (i * 5 + 2.5) / 10, (j * 5 + 2.5) / 10
+            i0, j0, u, v = fx.astype(int), fz.astype(int), fx % 1, fz % 1
+            # Water beside the path meets the path's own height.
+            off = (i0 != 10) & (i0 + 1 != 10)
+            i0, j0, u, v = i0[off], j0[off], u[off], v[off]
+            g = lambda a, b: ground[j0 + b, i0 + a].astype(float)
+            return np.floor((g(0, 0) * (1 - u) + g(1, 0) * u) * (1 - v) + (g(0, 1) * (1 - u) + g(1, 1) * u) * v + 0.5)
+        self.assertEqual(set(np.unique(heights(sq.ground))), {level})
+        self.assertGreater(len(np.unique(heights(before))), 10)  # the old ground drew contours across the water
+        # The path across the water and the island's crown keep their heights.
+        np.testing.assert_array_equal(sq.ground[:, 10], before[:, 10])
+        np.testing.assert_array_equal(sq.ground[16:18, 16:18], before[16:18, 16:18])
 
 
 if __name__ == "__main__":
