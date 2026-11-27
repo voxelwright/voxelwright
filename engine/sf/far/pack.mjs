@@ -175,7 +175,7 @@ for (let at = 0; at < todo.length; at += BATCH) {
       if (b.owner !== 'hero' && b.layer !== 'hero' && !b.layer.startsWith('ground') && ruledTiles.has(key) && ruled(pos[0] + (c0[0] * (e.x0 + e.x1) + c2[0] * (e.z0 + e.z1)) * cell / 2, pos[2] + (c0[2] * (e.x0 + e.x1) + c2[2] * (e.z0 + e.z1)) * cell / 2)) continue
       // The sea is the march's to draw: bare ground no higher than a metre over it is where the lidar had a return off
       // the water (matte.py and bake.py take that for land), and it drew grey bands across the Bay.
-      if (b.layer.startsWith('ground') && pos[1] + e.y1 <= 10) continue
+      if (b.layer.startsWith('ground') && b.layer !== 'ground-inland' && pos[1] + e.y1 <= 10) continue
       // A landmark's faces are drawn as far as its tile is: a lattice tower 300 m tall is made of thin bars, each one
       // under a pixel from across the city, that together are what one sees of it.
       const size = b.owner === 'hero' ? LODS[0] : sizeOf(e, cell), band = BANDS.findIndex((least) => size >= least)
@@ -245,6 +245,10 @@ listing.credit = [...new Set(meta.credits.flatMap((c) => c.split('; ')))].join('
 // The light the place's colours were fitted under (#423's light.json), for page/far.ts to draw every face in.
 if (meta.light) listing.light = meta.light
 if (blocks.some((b) => b.owner === 'place')) listing.wedge = { at: [Math.round((we - E0) * 10), Math.round((N0 - wn) * 10)], from: wfrom, to: wto, far: wfar }
+// The tiles that hold only landmarks' faces (no square's nor the place's): page/far.ts draws them over the cells and
+// leaves their ground to the cells (#60: the Golden Gate's Marin end is past the survey).
+const landmarks = Object.keys(listing.tiles).filter((key) => owner.get(key) === 'hero').sort()
+if (landmarks.length) listing.landmarks = landmarks
 mkdirSync(out, { recursive: true })
 writeFileSync(join(out, 'far.state.json'), JSON.stringify(sources))
 writeFileSync(join(out, 'far.json.part'), JSON.stringify(listing))

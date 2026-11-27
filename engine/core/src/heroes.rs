@@ -12,6 +12,7 @@
 //! A rule must say how it meets cells coarser than its detail: a member thinner than a cell is still there where
 //! the cell holds its middle line (a cable must not come and go), a pattern finer than a cell becomes its shade.
 
+use crate::hash::hash3;
 use crate::kinds::*;
 use crate::tree::Kind;
 use std::cell::RefCell;
@@ -24,6 +25,13 @@ pub const FERRY_BUILDING: u32 = 5;
 pub const SUTRO_TOWER: u32 = 7;
 pub const CITY_HALL: u32 = 8;
 pub const FINE_ARTS: u32 = 9;
+pub const FORT_POINT: u32 = 10;
+pub const ACADEMY_SCIENCES: u32 = 11;
+pub const JAPANESE_TEA_GARDEN: u32 = 12;
+pub const BOTANICAL_GARDEN: u32 = 13;
+pub const CONSERVATORY: u32 = 14;
+pub const PAINTED_LADIES: u32 = 15;
+pub const DE_YOUNG: u32 = 16;
 
 /// The coarsest cells of the world a landmark is made in, in cells of 10 cm: 0.8 m, which are the far model's
 /// finest, so that where the two meet they are cells of one size. (At 1.6 m the pyramid from 880 m was half the
@@ -38,13 +46,20 @@ pub const REALM_MOST: i32 = 16;
 pub fn reach(sort: u32) -> Option<[f32; 6]> {
     match sort {
         SALESFORCE => Some([-34.0, 0.0, -34.0, 34.0, 327.0, 34.0]),
-        GOLDEN_GATE => Some([GG_SOUTH - 4.0, -30.0, -48.0, GG_NORTH + 4.0, GG_TOP + 1.0, 48.0]),
+        GOLDEN_GATE => Some([GG_SOUTH - 10.0, -30.0, -54.0, GG_NORTH + 1.0, GG_TOP + 1.0, 54.0]),
         TRANSAMERICA => Some([-29.0, 0.0, -29.0, 29.0, TA_TOP + 1.0, 29.0]),
         BAY_BRIDGE => Some([BB_WEST - 16.0, -30.0, -30.0, BB_EAST + 16.0, 162.0, 30.0]),
         FERRY_BUILDING => Some([-FB_HALF - 1.0, 0.0, -FB_DEEP - 1.0, FB_HALF + 1.0, FB_TOP + 1.0, FB_DEEP + 1.0]),
         SUTRO_TOWER => Some([-40.0, 0.0, -40.0, 40.0, ST_TOP + 1.0, 40.0]),
-        CITY_HALL => Some([-CH_LONG - 1.0, 0.0, -CH_WIDE - 1.0, CH_LONG + 1.0, CH_TOP + 1.0, CH_WIDE + 1.0]),
-        FINE_ARTS => Some([-PF_ARC - 8.0, 0.0, -PF_ARC - 8.0, PF_ARC * 0.5, PF_TOP + 1.0, PF_ARC + 8.0]),
+        CITY_HALL => Some([-CH_LONG - 2.0, -2.0, -CH_WIDE - 8.0, CH_LONG + 2.0, CH_TOP + 1.0, CH_WIDE + 8.0]),
+        FINE_ARTS => Some([-PF_ARC - 8.0, -2.0, -86.0, 98.0, PF_TOP + 2.0, 86.0]),
+        FORT_POINT => Some([-54.0, -5.0, -34.0, 54.0, 25.0, 34.0]),
+        ACADEMY_SCIENCES => Some([-81.0, -7.0, -66.5, 81.0, 24.0, 36.5]),
+        JAPANESE_TEA_GARDEN => Some([-66.0, -10.0, -66.0, 66.0, 26.0, 66.0]),
+        BOTANICAL_GARDEN => Some([-80.0, -10.0, -60.0, 80.0, 26.0, 60.0]),
+        CONSERVATORY => Some([-50.0, -10.0, -22.0, 61.0, 24.0, 96.0]),
+        PAINTED_LADIES => Some([-28.5, -5.0, -11.5, 27.0, 21.0, 13.0]),
+        DE_YOUNG => Some([-80.0, -8.0, -40.0, 78.0, 47.0, 44.0]),
         _ => None,
     }
 }
@@ -53,17 +68,67 @@ pub fn reach(sort: u32) -> Option<[f32; 6]> {
 /// say an arch or a lattice, are not), or only adds to what the map has there (a bridge over the water).
 pub fn owns(sort: u32, u: f32, y: f32, w: f32) -> bool {
     match sort {
-        SALESFORCE | TRANSAMERICA | FERRY_BUILDING | SUTRO_TOWER | CITY_HALL => true,
+        SALESFORCE | TRANSAMERICA | FERRY_BUILDING | SUTRO_TOWER | FORT_POINT
+        | PAINTED_LADIES | DE_YOUNG => true,
+        CITY_HALL => city_hall_footprint(u, w),
+        ACADEMY_SCIENCES => academy_canopy(u, w),
         // Suspension spans over land or shore carry lidar cable/deck returns that otherwise extrude to ground as solid
-        // curtains in the far model (y == 0) and high cells; below 22-24 m in cells, shore structures like Fort Point stay.
-        GOLDEN_GATE => (-1095.0..=1095.0).contains(&u) && w.abs() <= 30.0 && (y <= 0.0 || y >= 22.0),
+        // curtains; below 22 m under the arch, Fort Point stays. Also claim the south anchorage block (eliminating the
+        // embedded DataSF building at u=-1149 m), the south tower pier fender ring (eliminating the lidar spike beside
+        // the pier), and the measured width of the northern approach deck (#60).
+        GOLDEN_GATE => {
+            ((-1095.0..=1095.0).contains(&u) && w.abs() <= 30.0 && (y <= 0.0 || y >= 22.0))
+                || ((u + GG_TOWER).abs() <= 42.0 && w.abs() <= 52.0 && y >= 0.0)
+                || ((-1265.0..-1090.0).contains(&u) && w.abs() <= 34.0 && y >= 0.0)
+                || ((1050.0..GG_NORTH).contains(&u) && w.abs() <= 17.0 && y >= 0.0)
+        }
         BAY_BRIDGE => (BB_WEST..=BB_EAST).contains(&u) && w.abs() <= 26.0 && (y <= 0.0 || y >= 24.0),
-        // The rotunda and the colonnade's band, not the exhibition hall behind it.
+        // The rotunda, the colonnade's arc, and the open lagoon basin east of the rotunda (not the exhibition hall behind).
         FINE_ARTS => {
             let r = (u * u + w * w).sqrt();
-            r < PF_ROTUNDA + 16.0 || ((r - PF_ARC).abs() < 12.0 && pf_on_arc(u, w))
+            r < PF_ROTUNDA + 23.0
+                || ((r - PF_ARC).abs() < 12.0 && pf_on_arc(u, w))
+                || (u >= 20.0 && u <= 94.0 && w.abs() <= 78.0)
         }
+        // Inside the mapped fence, less the mapped buildings each leaves to the map (heroes.rs `TEA_KEPT`, `BOTANICAL_KEPT`).
+        JAPANESE_TEA_GARDEN => tea_garden_place(u, w),
+        BOTANICAL_GARDEN => botanical_place(u, w),
+        CONSERVATORY => conservatory_public(u, w),
         _ => false,
+    }
+}
+
+/// Optional ground-surface override at `(u, w)` where a landmark turns dry/concrete tile cells into reflective ponds,
+/// lagoons, raked Zen gravel, garden walkways, or Conservatory Valley's floral carpet parterres (#60).
+pub fn surface_at(sort: u32, u: f32, w: f32, ground_m: f32, s: f32) -> Option<Kind> {
+    match sort {
+        FINE_ARTS => fine_arts_surface(u, w, ground_m),
+        JAPANESE_TEA_GARDEN => tea_garden_surface(u, w, s),
+        BOTANICAL_GARDEN => botanical_surface(u, w, s),
+        CONSERVATORY => conservatory_surface(u, w, s),
+        _ => None,
+    }
+}
+
+/// World-aware landmark cell query receiving both `up` (metres above `h.foot`) and `over_g` (metres above local
+/// ground `c.g`), allowing gardens and sloped valley parterres to hug hills while buildings stay level (#60).
+pub fn kind_at_world(sort: u32, u: f32, up: f32, over_g: f32, w: f32, s: f32) -> Kind {
+    match sort {
+        JAPANESE_TEA_GARDEN => japanese_tea_garden(u, over_g, w, s),
+        BOTANICAL_GARDEN => botanical_garden(u, over_g, w, s),
+        CONSERVATORY if w > 33.0 && over_g > 0.0 && over_g <= 0.32 => {
+            conservatory_surface(u, w, s).unwrap_or_else(|| conservatory(u, up, w, s))
+        }
+        _ => kind_at(sort, u, up, w, s),
+    }
+}
+
+/// World-aware ownership check (terrain-following gardens clear raw lidar clutter above local ground `over_g`).
+pub fn owns_world(sort: u32, u: f32, up: f32, over_g: f32, w: f32) -> bool {
+    match sort {
+        JAPANESE_TEA_GARDEN | BOTANICAL_GARDEN => over_g >= 0.0 && owns(sort, u, over_g, w),
+        ACADEMY_SCIENCES | DE_YOUNG | PAINTED_LADIES | FORT_POINT | CONSERVATORY => over_g >= 0.0 && owns(sort, u, up, w),
+        _ => up >= 0.0 && owns(sort, u, up, w),
     }
 }
 
@@ -78,6 +143,13 @@ pub fn kind_at(sort: u32, u: f32, y: f32, w: f32, s: f32) -> Kind {
         SUTRO_TOWER => sutro_tower(u, y, w, s),
         CITY_HALL => city_hall(u, y, w, s),
         FINE_ARTS => fine_arts(u, y, w, s),
+        FORT_POINT => fort_point(u, y, w, s),
+        ACADEMY_SCIENCES => academy_sciences(u, y, w, s),
+        JAPANESE_TEA_GARDEN => japanese_tea_garden(u, y, w, s),
+        BOTANICAL_GARDEN => botanical_garden(u, y, w, s),
+        CONSERVATORY => conservatory(u, y, w, s),
+        PAINTED_LADIES => painted_ladies(u, y, w, s),
+        DE_YOUNG => de_young(u, y, w, s),
         _ => 0,
     }
 }
@@ -116,7 +188,8 @@ pub fn night(sort: u32) -> Option<[f32; 12]> {
         // The spire: its louvres lit white from within, and the beacon at its point.
         TRANSAMERICA => Some([TA_SPIRE, TA_TOP, 23.1 * (TA_TOP - TA_SPIRE) / (TA_TOP - TA_SKIRT), 0.0, 1.0, 0.95, 0.86, 0.9, 0.0, 4.0, 0.0, 0.0]),
         // No light of their own, and what glass they have is their windows already: lit a room at a time, as any.
-        GOLDEN_GATE | BAY_BRIDGE | FERRY_BUILDING | SUTRO_TOWER | CITY_HALL | FINE_ARTS => Some([0.0; 12]),
+        GOLDEN_GATE | BAY_BRIDGE | FERRY_BUILDING | SUTRO_TOWER | CITY_HALL | FINE_ARTS | FORT_POINT
+        | ACADEMY_SCIENCES | JAPANESE_TEA_GARDEN | BOTANICAL_GARDEN | CONSERVATORY | PAINTED_LADIES | DE_YOUNG => Some([0.0; 12]),
         _ => None,
     }
 }
@@ -410,108 +483,202 @@ fn sutro_tower(u: f32, y: f32, w: f32, s: f32) -> Kind {
     0
 }
 
-// ── City Hall (Bakewell & Brown, 1915). Its frame: u along the building (towards the south, a little east), w across
-// it, y up from the ground. Overture Maps 2026-10-21.0 (© OpenStreetMap contributors, Overture Maps Foundation): the
-// building 127 by 98 m and 30 m high; a wing across it 28 m wide to 35 m, its roof pitched to 38; the rotunda's base
-// 41 by 39 m to 32 m, then 40 m to 40, 34 to 46, 31 to 56, 29 to 60, and the dome to 75 m with its lantern over.
-// The dome's top at 93.6 m (307.5 feet) as published; the colonnades, light courts, ribs and gilding by eye.
-const CH_LONG: f32 = 63.5;
-const CH_WIDE: f32 = 49.0;
+// ── City Hall (Bakewell & Brown, 1915). u towards the south end, w west, y above its 17.6 m foot.
+// DataSF footprint in the hero frame, simplified to 0.65 m. The two porticos extend past the long facades.
+// The 0.25 m lidar in 550.7_4180.5 and 550.7_4181.5 locates the roofs, courts and drum in this same frame.
+const CH_LONG: f32 = 64.0;
+const CH_WIDE: f32 = 49.3;
 const CH_TOP: f32 = 93.6;
+const CH_OUTLINE: &[(f32, f32)] = &[
+    (-59.9, -45.0), (-15.0, -44.8), (-15.0, -46.4), (-12.0, -46.4), (-12.0, -49.0),
+    (12.6, -48.9), (12.6, -46.1), (15.9, -46.1), (15.8, -44.6), (60.5, -44.3),
+    (60.5, -42.9), (63.8, -41.1), (63.7, -22.6), (62.1, -22.5), (62.1, 20.7),
+    (63.6, 20.8), (63.5, 38.8), (62.1, 38.8), (60.1, 40.7), (60.1, 42.2),
+    (58.3, 42.2), (58.3, 42.9), (15.4, 41.9), (15.4, 43.5), (12.7, 44.8),
+    (12.2, 49.2), (-12.3, 49.1), (-12.3, 46.1), (-14.5, 43.5), (-15.6, 43.5),
+    (-15.6, 41.8), (-48.1, 41.6), (-48.1, 42.5), (-58.4, 42.4), (-58.4, 41.5),
+    (-60.3, 41.5), (-60.3, 39.2), (-63.7, 37.9), (-63.7, 19.8), (-61.9, 19.7),
+    (-61.5, -23.6), (-63.4, -23.8), (-63.2, -41.4), (-60.2, -43.1),
+];
+
+fn city_hall_footprint(u: f32, w: f32) -> bool {
+    // Most cell queries are well inside the envelope. Only trace the polygon near its edges.
+    (u.abs() < 59.0 && (w + 1.5).abs() < 42.0)
+        || (u.abs() <= CH_LONG && w.abs() <= CH_WIDE && inside(CH_OUTLINE, u, w))
+}
+
+const CH_STONE: Kind = kind(CONCRETE, grey(2));
+const CH_TRIM: Kind = kind(PLASTER, grey(1));
+const CH_GLASS: Kind = kind(GLASS, colour(15, 9));
+const CH_LEAD: Kind = kind(ROOFING, grey(5));
+const CH_GOLD: Kind = kind(STEEL, colour(3, 3));
+
+// u and w here are relative to the surveyed dome axis (0.5, -1.5). Below it the square roof of the
+// rotunda has a clipped octagonal parapet. Above it sixteen window bays alternate with paired stonework.
+fn city_hall_drum(u: f32, y: f32, w: f32, s: f32) -> Kind {
+    let side = u.abs().max(w.abs());
+    if side > 20.5 || y >= CH_TOP {
+        return 0;
+    }
+    if y < 35.0 {
+        if side <= 20.0 && y <= 30.3 {
+            return CH_STONE;
+        }
+        let inset = (20.0 - side).min((28.9 - u.abs() - w.abs()) * std::f32::consts::FRAC_1_SQRT_2);
+        return if inset < 0.0 || (y > 33.0 && inset > 1.2 && u * u + w * w > 17.4 * 17.4) { 0 } else { CH_TRIM };
+    }
+    let r = u.hypot(w);
+    let theta = w.atan2(u);
+    if y < 55.4 {
+        // The pilasters and entablature project past the glazed wall. Each bay faces radially.
+        let round = 16.0 * theta;
+        let bay = std::f32::consts::TAU; // pitch at 16 m radius, for sixteen bays
+        let across_window = ((round + bay * 0.5).rem_euclid(bay) - bay * 0.5).abs();
+        let pier = line(round, bay, bay * 0.5, 1.6, s);
+        if y < 40.0 {
+            return if r > 17.4 { 0 } else if y > 38.5 { CH_TRIM } else { CH_STONE };
+        }
+        if y < 50.2 {
+            let pediment_top = 49.3 - across_window * 0.45;
+            let pediment = (47.9..=pediment_top).contains(&y);
+            let radius = if pier { 17.5 } else if pediment || y > 49.5 { 16.3 } else { 15.5 };
+            if r > radius {
+                return 0;
+            }
+            if pediment || (pier && (y < 41.0 || y > 47.6)) {
+                return CH_TRIM;
+            }
+            let window = across_window < 1.55 && (41.3..47.8).contains(&y);
+            return if window && r > 14.7 { CH_GLASS } else { CH_STONE };
+        }
+        if y < 51.2 && r <= 15.7 {
+            return CH_TRIM;
+        }
+        if pier && (r - 16.2).abs() < 0.6 && y < 54.5 {
+            return if y > 53.8 { CH_GOLD } else { CH_TRIM };
+        }
+        return if r <= 14.4 { CH_STONE } else { 0 };
+    }
+    if y < 71.6 {
+        // Survey sections through the lead roof (height above foot, outer radius).
+        let radius = between(&[(55.4, 13.8), (59.0, 13.2), (62.0, 12.35), (65.0, 10.9),
+            (67.0, 9.1), (69.0, 6.45), (70.3, 4.85), (71.6, 3.65)], y);
+        if r > radius {
+            return 0;
+        }
+        let rib = s <= 1.6 && line(13.5 * theta, 13.5 * std::f32::consts::TAU / 16.0, 0.0, 0.35, s);
+        return if rib || y < 56.1 { CH_GOLD } else { CH_LEAD };
+    }
+    // Lantern sill, open ring of eight shafts, gilded cornice, then the narrowing cupola and spire.
+    if y < 74.6 {
+        let sill = between(&[(71.6, 3.65), (73.9, 4.0), (74.6, 3.25)], y);
+        return if r > sill { 0 } else if y > 73.9 { CH_GOLD } else { CH_LEAD };
+    }
+    if y < 78.5 {
+        let on_shaft = (r - 2.6).abs() <= 0.42f32.max(s * 0.5)
+            && line(2.6 * theta, 2.6 * std::f32::consts::TAU / 8.0, 0.0, 0.72, s);
+        return if on_shaft { CH_GOLD } else { 0 };
+    }
+    let radius = between(&[(78.5, 3.45), (79.3, 3.45), (80.6, 2.05), (81.4, 1.5),
+        (82.0, 1.75), (84.5, 1.05), (85.1, 1.15), (86.2, 0.7), (89.0, 0.55), (CH_TOP, 0.15)], y);
+    if r <= radius.max(s * std::f32::consts::FRAC_1_SQRT_2) { CH_GOLD } else { 0 }
+}
 
 fn city_hall(u: f32, y: f32, w: f32, s: f32) -> Kind {
-    if y < 0.0 || y >= CH_TOP {
+    let a = (u - 0.5).abs();
+    let b = (w + 1.5).abs();
+    if y >= 30.9 || (y >= 25.0 && a <= 20.0 && b <= 20.0) {
+        return city_hall_drum(u - 0.5, y, w + 1.5, s);
+    }
+    if y < -2.0 || !city_hall_footprint(u, w) {
         return 0;
     }
-    let granite = kind(CONCRETE, grey(2));
-    let dark = kind(GLASS, colour(14, 9));
-    let lead = kind(ROOFING, grey(10));
-    let gold = kind(STEEL, colour(3, 3));
-    let r = (u * u + w * w).sqrt();
-    // The dome over the drum: a little taller than round, ribbed in gold, under a lantern of columns and a cupola.
-    if y >= 32.0 {
-        let half = if y < 40.0 { 20.0 } else if y < 46.0 { 17.0 } else if y < 56.0 { 15.5 } else { 14.5 };
-        if y < 60.0 {
-            if y < 40.0 {
-                // The square base of the drum, cut at its corners.
-                if u.abs().max(w.abs()) <= half && u.abs() + w.abs() <= half * 1.4 {
-                    return if y > 39.0 { gold } else { granite };
-                }
-                return 0;
-            }
-            if r > half {
-                return 0;
-            }
-            // The drum's colonnade: a column every 2.6 m round it, tall windows between.
-            if (46.0..55.0).contains(&y) && r > half - 1.2f32.max(s) && s <= 0.8 {
-                let round = r * w.atan2(u);
-                return if line(round, 2.6, 0.0, 0.9, s) { granite } else { dark };
-            }
-            return granite;
+    // The light courts are 16.5 m wide, inset between the transept and end wings. Each contains
+    // a low glazed skylight above the court roof, visible from the dome.
+    if a > 20.0 && a < 36.5 && b < 18.5 {
+        let ridge = (a - 28.0).abs();
+        let rise = ((6.0 - ridge).min(16.0 - b) * 0.55).clamp(0.0, 2.25);
+        if y > 10.8 + rise {
+            return 0;
         }
-        if y < 75.0 {
-            let h = (y - 60.0) / 15.0;
-            let rd = 13.5 * (1.0 - h * h).max(0.0).sqrt();
-            if r > rd.max(s * 0.5) {
-                return 0;
+        if y > 10.8 && y >= 10.8 + rise - s && !line(w, 3.1, 0.0, 0.25, s) {
+            return kind(GLASS, colour(15, 7));
+        }
+        return CH_STONE;
+    }
+    // The longitudinal ridge of each entrance roof runs out to its pediment. Its six columns
+    // stand free of the portal wall above the landing.
+    let wing_edge = 43.3 - b;
+    if a < 15.6 {
+        let ridge = 30.9 - 0.35 * a.min(13.0);
+        if y > ridge {
+            return 0;
+        }
+        let front = 49.0 - w.abs();
+        if wing_edge < 0.0 {
+            let stair = 1.0 + 0.3 * (front.max(0.0) / 0.35).floor();
+            if y <= stair.min(2.8) {
+                return CH_STONE;
             }
-            let round = 13.5 * w.atan2(u);
-            return if line(round, 13.5 * std::f32::consts::PI / 12.0, 0.0, 0.5, s) && s <= 1.6 { gold } else { lead };
-        }
-        // The lantern, its cupola and the finial.
-        if y < 84.0 {
-            if r > 4.5 {
-                return 0;
+            if y >= 23.8 {
+                return if y > ridge - 0.65 || y < 24.6 { CH_TRIM } else { CH_STONE };
             }
-            return if r > 3.5 && s <= 0.4 && !line(4.0 * w.atan2(u), 1.6, 0.0, 0.5, s) { 0 } else { gold };
+            let cap = y > 22.7 || y < 3.6;
+            let radius: f32 = if cap { 1.05 } else { 0.78 };
+            let along = (u.rem_euclid(4.4) - 2.2).abs();
+            return if along.hypot(front - 1.3) <= radius.max(s * 0.6) { CH_STONE } else { 0 };
         }
-        if y < 89.0 {
-            let rd = 4.5 * (1.0 - ((y - 84.0) / 5.0).powi(2)).max(0.0).sqrt();
-            return if r <= rd.max(s * 0.5) { gold } else { 0 };
+        if y >= 24.0 {
+            return if y > ridge - 0.6 { CH_LEAD } else { CH_STONE };
         }
-        return if r <= 0.6f32.max(s * 0.55) { gold } else { 0 };
-    }
-    if u.abs() > CH_LONG || w.abs() > CH_WIDE {
-        return 0;
-    }
-    // Two light courts either side of the rotunda, open from the second floor up.
-    let court = (u.abs() - 37.0).abs() < 14.0 && w.abs() < 22.0;
-    if court && y > 9.0 {
-        return 0;
-    }
-    // The wing across the middle stands higher, to a pitched roof.
-    if y >= 30.0 {
-        if u.abs() <= 14.0 && y < 35.0 + 3.0 * (1.0 - w.abs() / CH_WIDE) {
-            return if y >= 35.0 { lead } else { granite };
+        if b > 40.0 && y < 7.8 && round_arch((u + 4.4).rem_euclid(8.8) - 4.4, y, 2.2, 4.8, 2.0) && y > 1.2 {
+            return CH_GLASS;
         }
-        return 0;
     }
-    let face = (CH_LONG - u.abs()).min(CH_WIDE - w.abs());
-    if face > 3.0f32.max(s) {
-        return granite;
-    }
-    let along = if CH_LONG - u.abs() < CH_WIDE - w.abs() { w } else { u };
-    // A rusticated base, a colonnade two storeys tall over it with the wall 2.5 m behind, and an attic.
-    if y >= 27.0 || y < 1.0 {
-        return granite;
-    }
-    if (9.0..25.0).contains(&y) && s <= 1.6 {
+    let end_edge = 63.5 - u.abs();
+    let face = wing_edge.min(end_edge);
+    if y >= 20.7 && a >= 15.6 {
+        // Steep outer mansard returns to a shallow inner pitch beyond the ridges.
+        // Both long facades have small triangular end pediments in front of a recessed attic.
+        if wing_edge < 2.4 {
+            let pediment = 23.1 - 0.41 * (a - 53.0).abs();
+            if y <= pediment {
+                return if y >= pediment - 0.4 { CH_TRIM } else { CH_STONE };
+            }
+        }
+        let roof = between(&[(0.0, 20.9), (1.3, 22.1), (2.4, 24.9), (4.5, 25.0),
+            (10.5, 26.8), (15.0, 25.3)], face);
+        if y > roof {
+            return 0;
+        }
         if face < 2.5 {
-            // In the colonnade: a column every 4.6 m; the central pavilion on each long side stands proud.
-            return if line(along, 4.6, 0.0, 1.2, s) || (along.abs() < 18.0 && CH_WIDE - w.abs() < 2.5) { granite } else { 0 };
+            if (22.0..23.3).contains(&y) && line(u, 4.6, 2.3, 1.3, s) {
+                return CH_GLASS;
+            }
+            return if y > roof - 0.5 { CH_TRIM } else { CH_STONE };
         }
-        return if (along + 2.3).rem_euclid(4.6) < 2.2 && (y - 10.5).rem_euclid(7.5) < 4.5 { dark } else { granite };
+        return CH_LEAD;
     }
-    if y < 9.0 && s <= 0.8 && (along + 2.3).rem_euclid(4.6) < 1.8 && (2.0..6.5).contains(&y) {
-        return dark;
+    let along = if end_edge < wing_edge { w } else { u };
+    // Rusticated base, two-storey colonnade with recessed windows, and a projecting attic cornice.
+    if face < 3.2 && (6.6..20.0).contains(&y) {
+        let cap = y > 19.1 || y < 7.4;
+        if face < 2.35 {
+            return if line(along, 4.6, 0.0, if cap { 1.65 } else { 1.15 }, s) { CH_STONE } else { 0 };
+        }
+        if line(along, 4.6, 2.3, 2.0, s) && (y - 7.5).rem_euclid(6.0) < 4.25 {
+            return CH_GLASS;
+        }
     }
-    granite
+    if face < 3.0 && (1.8..5.5).contains(&y) && line(along, 4.6, 2.3, 1.85, s) {
+        return CH_GLASS;
+    }
+    if (5.9..6.6).contains(&y) || (20.0..20.7).contains(&y) { CH_TRIM } else { CH_STONE }
 }
 
 // ── The Palace of Fine Arts (Maybeck, 1915, rebuilt 1965). Its frame: u towards the east (the lagoon), w towards the
-// south, y up from the ground. A rotunda of eight arches on piers with a dome, 49 m (162 feet) to its top, and round it
-// to the west a colonnade on an arc, its columns in pairs under an entablature, with tall planter boxes at intervals.
-// The exhibition hall behind is the map's. Sizes as published (the dome's height) and by eye.
+// south, y up from the ground. A rotunda of eight arches on piers with a dome, 49 m (162 feet) to its top, round it
+// to the west a colonnade on an arc, and directly east its reflective swan lagoon (#60).
 const PF_ROTUNDA: f32 = 17.0;
 const PF_TOP: f32 = 49.0;
 const PF_ARC: f32 = 62.0;
@@ -522,74 +689,133 @@ fn pf_on_arc(u: f32, w: f32) -> bool {
     w.atan2(u).abs() > 55f32.to_radians()
 }
 
+/// Reflective Palace of Fine Arts swan lagoon directly east of the rotunda (strictly on the flat <= 0.95 m basin
+/// so shoreline banks never stair-step into water, framed by warm travertine walkways and lakeside lawn).
+fn fine_arts_surface(u: f32, w: f32, ground_m: f32) -> Option<Kind> {
+    if u > 20.0 && u <= 94.0 && w.abs() <= 78.0 && ground_m <= 0.95 {
+        return Some(kind(WATER, colour(13, 5)));
+    }
+    let r = (u * u + w * w).sqrt();
+    if r <= PF_ROTUNDA + 5.5 || ((r - PF_ARC).abs() <= 5.0 && pf_on_arc(u, w)) {
+        return Some(kind(CONCRETE, colour(2, 0)));
+    }
+    if u > 18.0 && u <= 94.0 && w.abs() <= 78.0 && ground_m <= 1.35 {
+        return Some(kind(CONCRETE, colour(3, 0))); // crisp lakeside promenade coping
+    }
+    None
+}
+
 fn fine_arts(u: f32, y: f32, w: f32, s: f32) -> Kind {
-    if y < 0.0 || y >= PF_TOP {
+    if y < -1.5 || y >= PF_TOP + 1.0 {
         return 0;
     }
     let stone = kind(PLASTER, colour(2, 1));
+    let stone_light = kind(PLASTER, colour(2, 0));
+    let frieze = kind(PLASTER, colour(1, 3));
     let dome = kind(PLASTER, colour(1, 2));
     let r = (u * u + w * w).sqrt();
     let round = w.atan2(u);
-    // ── The rotunda: an octagon of piers carrying arches, an entablature, a drum and the dome with its lantern.
+    if y < 0.0 {
+        return if r < PF_ROTUNDA + 3.0 || ((r - PF_ARC).abs() <= 3.2 && pf_on_arc(u, w)) { stone } else { 0 };
+    }
+    // ── The rotunda: stepped podium, octagon of paired piers carrying arches, sculpted frieze, drum & ribbed dome.
     let oct = {
         let a = (round.rem_euclid(std::f32::consts::FRAC_PI_4)) - std::f32::consts::FRAC_PI_8;
         r * a.cos()
     };
-    if r < PF_ROTUNDA + 2.0 {
+    if r < PF_ROTUNDA + 3.2 {
+        if y < 1.2 && oct <= PF_ROTUNDA + 2.2 - y * 0.8 {
+            return stone_light;
+        }
         if y < 25.0 {
-            if oct > PF_ROTUNDA || oct < PF_ROTUNDA - 3.5f32.max(s) {
+            if oct > PF_ROTUNDA || oct < PF_ROTUNDA - 3.6f32.max(s) {
                 return 0;
             }
-            // Between two piers an arch: open below its crown.
+            // Between two piers an arch: open below its crown, with classical impost mouldings & archivolt trim.
             let a = (round + std::f32::consts::FRAC_PI_8).rem_euclid(std::f32::consts::FRAC_PI_4) - std::f32::consts::FRAC_PI_8;
             let half = PF_ROTUNDA * (std::f32::consts::FRAC_PI_8).tan();
             let x = (a.tan() * oct).abs();
             let pier = 2.6;
             if x < half - pier {
                 let span = half - pier;
-                let crown = 13.0 + span * (1.0 - (x / span).powi(2)).max(0.0).sqrt();
+                let crown = 13.2 + span * (1.0 - (x / span).powi(2)).max(0.0).sqrt();
                 if y < crown {
                     return 0;
                 }
+                if y < crown + 0.7 && s <= 0.6 {
+                    return stone_light;
+                }
+            }
+            if (12.8..13.5).contains(&y) || y < 2.2 {
+                return stone_light;
             }
             return stone;
         }
-        if y < 29.0 {
-            return if oct <= PF_ROTUNDA + 1.0 { stone } else { 0 };
+        if y < 29.2 {
+            // Classical entablature & terracotta-toned carved attic frieze.
+            let out = if y > 28.2 || y < 25.7 { PF_ROTUNDA + 1.3 } else { PF_ROTUNDA + 0.6 };
+            return if oct <= out {
+                if (26.2..27.8).contains(&y) { frieze } else { stone_light }
+            } else {
+                0
+            };
         }
-        if y < 31.0 {
-            return if r <= PF_ROTUNDA - 2.0 { stone } else { 0 };
+        if y < 31.4 {
+            return if r <= PF_ROTUNDA - 1.8 { stone } else { 0 };
         }
-        let rd = (PF_ROTUNDA - 3.0) * (1.0 - ((y - 31.0) / 14.0).powi(2)).max(0.0).sqrt();
-        if y < 45.0 {
-            return if r <= rd.max(s * 0.5) { dome } else { 0 };
+        if y < 45.5 {
+            let h = (y - 31.4) / 14.1;
+            let rd = (PF_ROTUNDA - 2.8) * (1.0 - h * h).max(0.0).sqrt();
+            if r > rd.max(s * 0.5) {
+                return 0;
+            }
+            // 16 classical raised ribs converging on the cupola.
+            let rib = s <= 1.2 && line(round * (PF_ROTUNDA - 2.8), (PF_ROTUNDA - 2.8) * std::f32::consts::PI / 8.0, 0.0, 0.55, s);
+            return if rib || y < 32.3 { stone_light } else { dome };
         }
-        return if r <= 1.6f32.max(s * 0.55) { stone } else { 0 };
+        // Classical open cupola crown and finial urn.
+        if y < 48.2 {
+            return if r <= 2.1f32.max(s * 0.55) { stone_light } else { 0 };
+        }
+        return if r <= 0.9f32.max(s * 0.55) { frieze } else { 0 };
     }
-    // ── The colonnade: paired columns every 7 m along the arc, 15 m tall, under an entablature 3 m deep; every
-    // fifth pair a planter box, a block 5 m square standing to 21 m.
+    // ── The colonnade: paired Corinthian columns every 7 m along the arc, 15 m tall, entablature & weeping planter boxes.
     let off = r - PF_ARC;
-    if off.abs() > 4.5 || !pf_on_arc(u, w) || y > 21.5 {
+    if off.abs() > 5.2 || !pf_on_arc(u, w) || y > 24.5 {
         return 0;
     }
     let along = PF_ARC * round;
     let pair = (along + 3.5).rem_euclid(7.0) - 3.5;
     let box_at = (along + 17.5).rem_euclid(35.0) - 17.5;
-    if box_at.abs() < 2.5 && off.abs() < 2.5 {
-        return if y > 20.0 { kind(PLASTER, colour(1, 3)) } else { stone };
+    if box_at.abs() < 2.7 && off.abs() < 2.7 {
+        if y <= 20.5 {
+            return if y > 19.3 || (14.8..15.8).contains(&y) { frieze } else { stone };
+        }
+        // Lush weeping evergreens spilling from Maybeck's famous weeping-woman planter boxes!
+        if y < 23.6 && box_at.abs() < 2.2 && off.abs() < 2.2 {
+            let h = hash3((u * 2.0) as i32, (y * 2.0) as i32, (w * 2.0) as i32, 19);
+            if h % 5 != 0 {
+                return kind(LEAVES, if h % 3 == 0 { colour(8, 5) } else { colour(7, 6) });
+            }
+        }
+        return 0;
     }
     if y >= 15.0 {
-        return if y < 17.5 && off.abs() <= 2.0 { stone } else { 0 };
+        if y < 18.0 && off.abs() <= if y > 17.2 { 2.6 } else { 2.0 } {
+            return if (15.8..17.0).contains(&y) { frieze } else { stone_light };
+        }
+        return 0;
     }
-    // Two columns side by side across the arc, round, 1.6 m thick.
-    for c in [-1.3f32, 1.3] {
+    // Two columns side by side across the arc with stepped bases and flaring Corinthian capitals.
+    for c in [-1.4f32, 1.4] {
         let (dx, dy) = (pair, off - c);
-        if dx * dx + dy * dy <= (0.8f32).max(s * 0.55).powi(2) {
-            return stone;
+        let rad: f32 = if y < 1.8 || y > 13.6 { 1.05 } else { 0.78 };
+        if dx * dx + dy * dy <= rad.max(s * 0.55).powi(2) {
+            return if y > 13.6 || y < 1.8 { stone_light } else { stone };
         }
     }
-    if y < 1.0 && off.abs() <= 2.5 {
-        return stone;
+    if y < 1.1 && off.abs() <= 2.7 {
+        return stone_light;
     }
     0
 }
@@ -638,7 +864,7 @@ fn golden_gate(u: f32, y: f32, w: f32, s: f32) -> Kind {
     let orange = kind(STEEL, colour(0, 4));
     let concrete = kind(CONCRETE, grey(5));
     let (a, aw) = (u.abs(), w.abs());
-    if !(-30.0..GG_TOP).contains(&y) || !(GG_SOUTH..GG_NORTH).contains(&u) {
+    if !(-30.0..GG_TOP).contains(&y) || !(GG_SOUTH - 6.0..GG_NORTH).contains(&u) {
         return 0;
     }
     // ── A tower: its pier, its two legs, the struts between them.
@@ -711,25 +937,60 @@ fn golden_gate(u: f32, y: f32, w: f32, s: f32) -> Kind {
             if member((y - high) / (1.0 + steep * steep).sqrt(), 0.46, s) {
                 return orange;
             }
-            // (A hanger is four ropes 7 cm thick. In cells over 0.8 m it would be drawn many times its width, a comb
-            // across the span from 2 km where the eye sees hairs: from there it is left out.)
-            if s <= 0.8 && member(aw - GG_PLANE, 0.15, s) && a < GG_PYLON - 4.0 && du.abs() > 6.0 && y < high && dy > -1.0 && line(u, 15.24, 0.0, 0.3, s) {
+            // Keep iconic vertical hangers visible through 1.6 m cells (up to ~800 m) instead of vanishing at 0.8 m;
+            // drop past 1.6 m so distant silhouettes stay clean (#60).
+            let hanger_step = if s <= 0.8 { 15.24 } else { 30.48 };
+            if s <= 1.6 && member(aw - GG_PLANE, 0.16, s) && a < GG_PYLON - 4.0 && du.abs() > 6.0 && y < high && dy > -1.0 && line(u, hanger_step, 0.0, 0.3, s) {
                 return orange;
             }
+        }
+    }
+    // Art Deco light standards along both sidewalks every 45.72 m (3 hanger bays).
+    if s <= 0.8 && dy > 0.0 && dy <= 8.6 && a < GG_NORTH - 12.0 && du.abs() > 10.0 && line(u, 45.72, 22.86, 0.45, s) {
+        if (aw - (GG_PLANE - 0.3)).abs() <= 0.25f32.max(s * 0.5) && dy <= 8.2 {
+            return orange;
+        }
+        if dy >= 7.6 && dy <= 8.5 && aw >= GG_PLANE - 2.0 && aw <= GG_PLANE - 0.1 {
+            return if dy <= 8.0 && aw < GG_PLANE - 1.0 { kind(LAMP, colour(3, 0)) } else { orange };
         }
     }
     if dy > 1.4 || dy < -40.0 && a < 1080.0 {
         return 0;
     }
-    // ── The roadway and its truss.
+    // ── The roadway, 6-lane striping, movable yellow/concrete median barrier, sidewalks and truss.
     if dy <= 0.0 && dy > -(1.0f32.max(s)) && aw <= GG_PLANE + 0.5 {
         let top = dy > -(0.3f32.max(s));
-        return if !top { orange } else if aw > 10.4 { kind(CONCRETE, grey(5)) } else { kind(ASPHALT, OWN) };
+        if !top {
+            return orange;
+        }
+        if aw > 10.4 {
+            return concrete;
+        }
+        if s <= 0.4 {
+            // Double yellow center line beside the movable barrier, dashed white 6-lane dividers & solid white shoulders.
+            if (aw - 0.55).abs() < 0.14 {
+                return kind(PLASTER, colour(3, 4));
+            }
+            if ((aw - 3.45).abs() < 0.12 || (aw - 6.75).abs() < 0.12) && u.rem_euclid(10.0) < 3.6 {
+                return kind(PLASTER, WHITE);
+            }
+            if (aw - 10.0).abs() < 0.14 {
+                return kind(PLASTER, WHITE);
+            }
+        }
+        return kind(ASPHALT, OWN);
     }
     if dy > 0.0 {
-        // The rail at each edge: pickets under a top rail near, a low wall from further, nothing from far.
-        let rail = (aw - GG_PLANE).abs() <= 0.15f32.max(s * 0.5) && dy <= 1.2f32.max(s);
-        return if rail && s <= 1.0 && (s > 0.25 || dy > 1.0 || line(u, 0.6, 0.0, 0.1, s)) { orange } else { 0 };
+        // Movable concrete/yellow zipper median barrier along the center of the 6-lane deck.
+        if aw <= 0.32f32.max(s * 0.5) && dy <= 0.78 && s <= 0.8 {
+            return if dy > 0.55 { kind(PLASTER, colour(3, 4)) } else { kind(CONCRETE, grey(3)) };
+        }
+        // Pedestrian/roadway curb barrier & Art Deco rail at each edge.
+        if (aw - 10.55).abs() <= 0.22 && dy <= 0.85 && s <= 0.4 {
+            return orange;
+        }
+        let rail = (aw - GG_PLANE).abs() <= 0.15f32.max(s * 0.5) && dy <= 1.3f32.max(s);
+        return if rail && s <= 1.0 && (s > 0.25 || dy > 1.05 || line(u, 0.6, 0.0, 0.1, s)) { orange } else { 0 };
     }
     if dy > -8.2 - s * 0.5 {
         let within = dy <= -1.0 && dy >= -7.6;
@@ -978,6 +1239,1393 @@ fn bay_bridge(u: f32, y: f32, w: f32, s: f32) -> Kind {
     0
 }
 
+// ── Reusable multi-city architectural & landscape primitives (#60) ─────────────────────────────────────────
+
+/// Semicircular/elliptical arch test: true inside the opening below the crown.
+fn round_arch(x: f32, y: f32, half_span: f32, spring_y: f32, rise: f32) -> bool {
+    if x.abs() >= half_span {
+        return false;
+    }
+    let crown = spring_y + rise * (1.0 - (x / half_span).powi(2)).max(0.0).sqrt();
+    y < crown
+}
+
+/// Traditional curved upturned pagoda roof tier (reusable for Asian pavilions, tea houses & pagodas).
+#[allow(clippy::too_many_arguments)]
+fn pagoda_tier(
+    du: f32,
+    dw: f32,
+    dy: f32,
+    half: f32,
+    wall_h: f32,
+    eave_out: f32,
+    roof_h: f32,
+    s: f32,
+    wall: Kind,
+    pillar: Kind,
+    roof: Kind,
+    trim: Kind,
+) -> Kind {
+    if dy < 0.0 || dy >= wall_h + roof_h + 0.5 {
+        return 0;
+    }
+    let (au, aw) = (du.abs(), dw.abs());
+    let m = au.max(aw);
+    // Story body: corner vermilion pillars, inset pale shoji/plaster panels & subtle balustrade.
+    if dy < wall_h {
+        if m <= half {
+            if (au > half - 0.55 || aw > half - 0.55) && (au > half - 0.85 && aw > half - 0.85 || dy < 0.35 || dy > wall_h - 0.45) {
+                return pillar;
+            }
+            if m > half - 0.45f32.max(s) {
+                return wall;
+            }
+            return pillar;
+        }
+        // Subtle perimeter gallery railing at floor level.
+        if dy < 0.9 && m <= half + 0.7 && m >= half + 0.45 && (dy > 0.65 || line(du + dw, 0.8, 0.0, 0.2, s)) {
+            return pillar;
+        }
+        return 0;
+    }
+    // Flared upturned hipped pagoda roof with sweeping concave eaves and upturned corner tips.
+    let ry = dy - wall_h;
+    let t = (ry / roof_h).clamp(0.0, 1.0);
+    // Concave sweep: eaves flare sharply outward near the bottom and curl upward at the 4 diagonal corners.
+    let corner_flare = ((au.min(aw) / (m + 0.01)).powi(2)) * 0.45 * (1.0 - t);
+    let eave_half = half + eave_out * (1.0 - t).powf(1.35) + corner_flare;
+    let curl = ((m - half).max(0.0) / eave_out.max(0.1)).powi(2) * 0.55 + corner_flare * 0.55;
+    if m <= eave_half && ry >= curl - 0.45f32.max(s) && ry <= roof_h + 0.1 {
+        let on_ridge = (au - aw).abs() < 0.38f32.max(s * 0.6) && m > half * 0.4;
+        if on_ridge && ry > curl + 0.1 {
+            return trim;
+        }
+        if ry < curl + 0.25 && m > half + 0.3 {
+            return pillar; // red/timber underside eave brackets
+        }
+        return roof;
+    }
+    0
+}
+
+/// Naturalistic multi-cluster ornamental tree: cloud-pruned multi-pad crowns with visible forked branches & organic
+/// airy openings (deciduous cherry blossom / Japanese maple / magnolia) or tiered conical conifer boughs (redwood/pine).
+#[allow(clippy::too_many_arguments)]
+fn ornamental_tree(
+    du: f32,
+    dy: f32,
+    dw: f32,
+    trunk_h: f32,
+    crown_r: f32,
+    crown_h: f32,
+    seed: u32,
+    s: f32,
+    bark: Kind,
+    canopy: Kind,
+    accent: Kind,
+) -> Kind {
+    let r2 = du * du + dw * dw;
+    if r2 > (crown_r + 2.2).powi(2) || dy < 0.0 || dy > trunk_h + crown_h + 1.5 {
+        return 0;
+    }
+    let conifer = crown_h > crown_r * 1.65;
+    let lean_u = (dy / trunk_h.max(1.0)) * (((seed % 5) as f32 - 2.0) * 0.14);
+    let lean_w = (dy / trunk_h.max(1.0)) * ((((seed >> 3) % 5) as f32 - 2.0) * 0.14);
+    let tr = (0.42 - 0.16 * (dy / (trunk_h + crown_h * 0.6).max(1.0))).max(0.18).max(s * 0.5);
+    if dy < trunk_h + crown_h * (if conifer { 0.72 } else { 0.35 }) && (du - lean_u).powi(2) + (dw - lean_w).powi(2) <= tr * tr {
+        return bark;
+    }
+    if conifer {
+        // Tiered conical coastal redwood / Japanese black pine boughs tapering cleanly to a spire tip.
+        let cy = dy - trunk_h * 0.65;
+        let span = crown_h + trunk_h * 0.35;
+        if cy < 0.0 || cy > span {
+            return 0;
+        }
+        let t = (cy / span).clamp(0.0, 1.0);
+        let tier = 0.76 + 0.34 * ((cy * 1.45).sin() * 0.5 + 0.5);
+        let ang = dw.atan2(du);
+        let bough = 0.82 + 0.24 * (ang * 5.0 + (cy * 0.8).floor() * 1.7 + seed as f32).sin();
+        let rad = crown_r * (1.0 - t.powf(0.85)) * tier * bough;
+        if r2 <= rad * rad {
+            let h = hash3((du * 2.5) as i32, (dy * 2.5) as i32, (dw * 2.5) as i32, seed);
+            let edge = r2 > (rad * 0.72).powi(2);
+            if s <= 0.6 && (edge && h % 3 == 0 || h % 7 == 0) {
+                return 0;
+            }
+            return if h % 3 == 0 { accent } else { canopy };
+        }
+        return 0;
+    }
+    // Layered cloud-pruned / spreading deciduous canopy: 4 organic offset horizontal clusters + airy openings!
+    let clusters: [(f32, f32, f32, f32, f32); 4] = [
+        (0.0, trunk_h + crown_h * 0.66, 0.0, crown_r * 0.76, crown_h * 0.36),
+        (crown_r * 0.44, trunk_h + crown_h * 0.38, crown_r * 0.28, crown_r * 0.62, crown_h * 0.30),
+        (-crown_r * 0.46, trunk_h + crown_h * 0.44, crown_r * 0.22, crown_r * 0.60, crown_h * 0.30),
+        (crown_r * 0.06, trunk_h + crown_h * 0.32, -crown_r * 0.46, crown_r * 0.58, crown_h * 0.28),
+    ];
+    let rot = (seed as f32) * 1.13;
+    let (cr, sr) = (rot.cos(), rot.sin());
+    let ru = du * cr + dw * sr;
+    let rw = -du * sr + dw * cr;
+    // Forked main boughs reaching out toward the canopy pads.
+    if dy >= trunk_h * 0.75 && dy <= trunk_h + crown_h * 0.42 {
+        let bt = ((dy - trunk_h * 0.75) / (crown_h * 0.42 + trunk_h * 0.25)).clamp(0.0, 1.0);
+        for &(cu, _, cw, _, _) in &clusters[1..] {
+            if (ru - cu * bt).powi(2) + (rw - cw * bt).powi(2) <= (0.22f32.max(s * 0.5)).powi(2) {
+                return bark;
+            }
+        }
+    }
+    let mut best = 2.0f32;
+    for &(cu, cy, cw, rx, ry) in &clusters {
+        let d = ((ru - cu) / rx).powi(2) + ((rw - cw) / rx).powi(2) + ((dy - cy) / ry).powi(2);
+        if d < best {
+            best = d;
+        }
+    }
+    if best <= 1.05 {
+        let h = hash3((du * 2.5) as i32, (dy * 2.5) as i32, (dw * 2.5) as i32, seed);
+        let lump = hash3((du * 1.1) as i32, (dy * 1.4) as i32, (dw * 1.1) as i32, seed ^ 17);
+        if s <= 0.6 && ((best > 0.62 && h % 3 == 0) || (best > 0.78 && lump % 2 == 0) || h % 8 == 0) {
+            return 0;
+        }
+        return if h % 3 == 0 { accent } else { canopy };
+    }
+    0
+}
+
+/// Traditional carved granite Japanese stone lantern (`toro`) with glowing amber firebox.
+fn stone_lantern(du: f32, dy: f32, dw: f32, s: f32) -> Kind {
+    let m = du.abs().max(dw.abs());
+    if m > 0.85 || !(0.0..=2.3).contains(&dy) {
+        return 0;
+    }
+    let stone = kind(ROCK, grey(5));
+    if dy < 0.35 && m <= 0.52 {
+        return stone;
+    }
+    if (0.35..1.25).contains(&dy) && m <= 0.24f32.max(s * 0.5) {
+        return stone;
+    }
+    if (1.25..1.72).contains(&dy) && m <= 0.36 {
+        return if (1.35..1.62).contains(&dy) && (du.abs() < 0.2 || dw.abs() < 0.2) { kind(LAMP, colour(3, 0)) } else { stone };
+    }
+    let cap = 0.78 * (1.0 - ((dy - 1.72) / 0.58).clamp(0.0, 1.0)) + 0.12;
+    if dy >= 1.72 && m <= cap {
+        return stone;
+    }
+    0
+}
+
+/// Stepped arched wooden Moon/Drum footbridge spanning a koi pond or stream.
+fn arched_bridge(u: f32, dy: f32, w: f32, half_span: f32, half_w: f32, arch_rise: f32, s: f32, deck: Kind, rail: Kind) -> Kind {
+    if u.abs() > half_span + 0.6 || w.abs() > half_w + 0.4 || dy < -0.5 || dy > arch_rise + 1.6 {
+        return 0;
+    }
+    let t = (u / half_span).clamp(-1.0, 1.0);
+    let arch_y = arch_rise * (1.0 - t * t).max(0.0).sqrt();
+    // Timber arch deck & wooden steps.
+    if w.abs() <= half_w && dy <= arch_y && dy >= arch_y - 0.55f32.max(s) {
+        return deck;
+    }
+    // Curved handrails & vertical balustrade posts along both sides of the bridge.
+    if (w.abs() - (half_w - 0.14)).abs() <= 0.16f32.max(s * 0.5) && dy > arch_y && dy <= arch_y + 1.05 {
+        if dy >= arch_y + 0.82 || (dy >= arch_y + 0.42 && dy <= arch_y + 0.54) || line(u, 1.1, 0.0, 0.18, s) {
+            return rail;
+        }
+    }
+    0
+}
+
+// ── Fort Point National Historic Site (1861, Third System brick coastal fort directly beneath the Golden Gate
+// Bridge's south steel arch). Frame: u along the long seawall axis, w across, y up from base 1.8 m.
+fn fort_point(u: f32, y: f32, w: f32, s: f32) -> Kind {
+    if !(-4.5..24.5).contains(&y) || u.abs() > 53.0 || w.abs() > 33.0 {
+        return 0;
+    }
+    let granite = kind(ROCK, grey(7));
+    let granite_trim = kind(CONCRETE, grey(4));
+    let brick = kind(BRICK, colour(0, 4));
+    let brick_dark = kind(BRICK, colour(1, 5));
+    let white = kind(PLASTER, WHITE);
+    // Granite seawall apron & foundation base (covers full historic footprint including bastion point).
+    let in_bastion = u > 30.0 && ((u - 30.0) / 17.5).powi(2) + (w / 18.5).powi(2) <= 1.0;
+    if y < 2.2 {
+        return if (u.abs() <= 46.0 && w.abs() <= 27.5) || (u > 30.0 && ((u - 30.0) / 21.5).powi(2) + (w / 22.5).powi(2) <= 1.0) {
+            granite
+        } else {
+            0
+        };
+    }
+    // Iconic small white cast-iron Fort Point Lighthouse perched on the northwest barbette parapet.
+    if y >= 15.8 && (u + 24.0).abs() <= 3.2 && (w + 15.0).abs() <= 3.2 {
+        let lr = ((u + 24.0).powi(2) + (w + 15.0).powi(2)).sqrt();
+        if y < 21.6 && lr <= 1.8 - (y - 15.8) * 0.08 {
+            return white;
+        }
+        if (21.6..23.2).contains(&y) && lr <= 1.4 {
+            return if lr > 0.9 { kind(GLASS, colour(14, 2)) } else { kind(LAMP, colour(3, 0)) };
+        }
+        if (23.2..24.4).contains(&y) && lr <= (1.6 - (y - 23.2) * 1.2).max(0.2) {
+            return kind(STEEL, grey(12));
+        }
+        return 0;
+    }
+    // Main 3-tier red-brick masonry fort enclosure (74 x 44 m + rounded seaward bastion) around open parade courtyard.
+    let in_rect = u >= -38.0 && u <= 34.0 && w.abs() <= 22.0;
+    if (!in_rect && !in_bastion) || y > 17.5 {
+        return 0;
+    }
+    let in_court = u >= -28.0 && u <= 24.0 && w.abs() < 12.5;
+    if in_court {
+        return if y < 2.8 { granite_trim } else { 0 };
+    }
+    // Rooftop barbette parapet wall & granite coping (15.8..17.5 m).
+    if y >= 15.8 {
+        let outer = if in_bastion {
+            ((u - 30.0) / 17.5).powi(2) + (w / 18.5).powi(2) > 0.78
+        } else {
+            (u + 38.0).min(34.0 - u).min(22.0 - w.abs()) < 1.8
+        };
+        let inner = in_rect && (u.abs() - 25.0).min(w.abs() - 12.5).max(0.0) < 1.2;
+        if outer || (inner && y < 16.9) {
+            return if y > 17.0 { granite_trim } else { brick };
+        }
+        return if y < 16.2 { granite_trim } else { 0 };
+    }
+    // Granite stringcourse bands separating the 3 tiers of casemates.
+    let tier_y = (y - 2.2).rem_euclid(4.5);
+    if tier_y < 0.45 {
+        return granite_trim;
+    }
+    let outer_face = if in_bastion {
+        (1.0 - (((u - 30.0) / 17.5).powi(2) + (w / 18.5).powi(2)).sqrt()) * 17.5
+    } else {
+        (u + 38.0).min(34.0 - u).min(22.0 - w.abs())
+    };
+    let inner_u = (u + 28.0).min(24.0 - u);
+    let inner_w = w.abs() - 12.5;
+    let inner_face = if u >= -28.0 && u <= 24.0 {
+        inner_w
+    } else if w.abs() < 12.5 {
+        (-28.0 - u).max(u - 24.0)
+    } else {
+        inner_u.abs().min(inner_w)
+    };
+    // Interior 3-tier arched brick casemate arcades facing the parade ground.
+    if in_rect && inner_face >= 0.0 && inner_face < 2.2 && s <= 0.8 {
+        let along = if w.abs() < 12.5 { w } else { u };
+        let bay = (along + 2.4).rem_euclid(4.8) - 2.4;
+        if round_arch(bay, tier_y, 1.55, 2.3, 1.4) && tier_y >= 0.45 {
+            return if inner_face < 1.4 { 0 } else { brick_dark };
+        }
+    }
+    // Exterior seaward gun-embrasure loopholes in rhythmic rows across all 3 tiers.
+    if outer_face < 1.8 && s <= 0.8 {
+        let along = if in_bastion { w.atan2(u - 30.0) * 18.0 } else if (u + 38.0).min(34.0 - u) < 22.0 - w.abs() { w } else { u };
+        let bay = (along + 2.4).rem_euclid(4.8) - 2.4;
+        if bay.abs() < 0.72 && (1.2..3.2).contains(&tier_y) {
+            return if outer_face < 0.9 { 0 } else { kind(PLASTER, grey(13)) };
+        }
+    }
+    if hash3((u * 1.4).floor() as i32, (y * 2.4).floor() as i32, (w * 1.4).floor() as i32, 41) % 7 == 0 { brick_dark } else { brick }
+}
+
+// California Academy of Sciences. In the DataSF footprint the canopy ends at w=36.2 m. The narrow path
+// to w=66.2 belongs to the landscape. Its two outer corners on each end step in by about three metres.
+fn academy_canopy(u: f32, w: f32) -> bool {
+    u.abs() <= 80.5 && (-66.2..=36.3).contains(&w)
+        && (u.abs() <= 77.5 || (-63.1..=33.1).contains(&w))
+}
+
+// Retained 0.25 m lidar from square 546.7_4179.5. Each entry is the median of a 2 m patch, in decimetres
+// above the landmark datum. Rows start at w=-55, columns at u=-65, five metres apart (bay/roof_samples.py).
+const ACADEMY_ROOF: [[u8; 27]; 17] = [
+    [144, 142, 143, 141, 141, 142, 137, 142, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 144, 140, 142, 143, 141, 141, 143, 142, 144],
+    [147, 147, 154, 146, 146, 146, 146, 156, 147, 147, 150, 145, 145, 145, 145, 145, 147, 149, 147, 147, 147, 147, 147, 147, 147, 146, 147],
+    [146, 148, 147, 149, 148, 148, 156, 157, 132, 156, 150, 151, 150, 150, 150, 151, 151, 149, 150, 149, 149, 149, 148, 148, 147, 147, 146],
+    [176, 148, 148, 148, 148, 156, 156, 156, 207, 156, 155, 164, 159, 153, 156, 166, 157, 151, 151, 151, 150, 150, 149, 148, 148, 147, 146],
+    [145, 148, 149, 149, 151, 153, 152, 153, 154, 152, 160, 174, 166, 152, 160, 175, 165, 154, 153, 152, 152, 151, 150, 149, 148, 148, 147],
+    [144, 149, 149, 150, 151, 153, 161, 168, 166, 160, 156, 153, 145, 138, 142, 150, 155, 157, 165, 168, 163, 154, 150, 149, 149, 148, 147],
+    [144, 149, 149, 149, 152, 163, 188, 201, 197, 176, 153, 134, 141, 146, 143, 131, 148, 171, 195, 202, 192, 168, 153, 149, 149, 148, 147],
+    [144, 149, 148, 149, 153, 175, 206, 220, 216, 193, 154, 126, 144, 151, 147, 122, 147, 187, 213, 220, 211, 183, 157, 149, 149, 149, 147],
+    [145, 148, 149, 150, 153, 176, 207, 221, 218, 194, 156, 125, 145, 151, 147, 123, 147, 187, 214, 221, 211, 185, 157, 149, 149, 148, 147],
+    [145, 149, 150, 150, 151, 163, 188, 202, 199, 178, 154, 133, 140, 150, 142, 129, 150, 171, 196, 203, 193, 170, 153, 149, 148, 148, 147],
+    [145, 149, 149, 150, 151, 152, 161, 170, 168, 159, 153, 148, 141, 140, 140, 143, 153, 158, 165, 169, 163, 155, 151, 149, 148, 148, 147],
+    [145, 148, 149, 149, 149, 150, 152, 153, 155, 155, 154, 156, 164, 173, 167, 157, 154, 155, 156, 153, 152, 152, 150, 149, 149, 148, 147],
+    [147, 148, 148, 148, 150, 150, 151, 152, 162, 169, 158, 161, 186, 201, 191, 167, 156, 167, 168, 153, 150, 150, 150, 149, 148, 148, 146],
+    [146, 148, 148, 148, 149, 149, 149, 160, 165, 174, 158, 162, 190, 203, 195, 170, 156, 172, 171, 154, 150, 149, 149, 148, 149, 148, 146],
+    [149, 149, 147, 147, 149, 148, 149, 149, 153, 155, 152, 155, 171, 185, 175, 158, 152, 154, 154, 150, 148, 148, 149, 148, 147, 147, 146],
+    [147, 147, 147, 148, 147, 147, 147, 147, 148, 148, 149, 149, 153, 157, 155, 151, 149, 149, 149, 148, 148, 148, 147, 147, 147, 147, 146],
+    [150, 146, 147, 149, 148, 146, 146, 146, 147, 149, 148, 148, 148, 148, 149, 150, 148, 150, 147, 147, 146, 146, 146, 146, 145, 145, 145],
+];
+
+fn academy_roof_height(u: f32, w: f32) -> f32 {
+    let col = ((u + 65.0) / 5.0).clamp(0.0, 26.0);
+    let row = ((w + 55.0) / 5.0).clamp(0.0, 16.0);
+    let (i, j) = ((col as usize).min(25), (row as usize).min(15));
+    let across = |r: usize| {
+        let a = f32::from(ACADEMY_ROOF[r][i]);
+        a + (f32::from(ACADEMY_ROOF[r][i + 1]) - a) * (col - i as f32)
+    };
+    let a = across(j);
+    (a + (across(j + 1) - a) * (row - j as f32)) * 0.1
+}
+
+fn academy_sciences(u: f32, y: f32, w: f32, s: f32) -> Kind {
+    if !(-6.5..24.0).contains(&y) || !academy_canopy(u, w) { return 0; }
+    let concrete = kind(CONCRETE, grey(3));
+    let white_steel = kind(STEEL, grey(2));
+    let dark_steel = kind(STEEL, grey(12));
+    let clear_glass = kind(GLASS, colour(13, 7));
+    // The registry origin lies about 15 m off the centre of the rectangular roof.
+    let (au, aw) = (u.abs(), (w + 15.0).abs());
+    let overhang = au > 70.0 || aw > 41.0;
+    if y < 0.0 { return if overhang { 0 } else { concrete }; }
+    let in_piazza = (u + 0.5).abs() < 10.8 && (w + 19.0).abs() < 14.4;
+    if overhang && y >= 13.9 {
+        if y > 14.55 { return 0; }
+        let rib = line(u, 4.8, 0.0, 0.22, s) || line(w, 4.8, 0.0, 0.22, s);
+        return if au > 79.4 || aw > 50.1 || rib { white_steel } else { kind(GLASS, colour(14, 7)) };
+    }
+    if !overhang && y >= 10.0 {
+        let top = academy_roof_height(u, w);
+        if y > top { return 0; }
+        if in_piazza {
+            if y < top - s.max(0.4) { return 0; }
+            let rib = line(u + w, 4.0, 0.0, 0.18, s) || line(u - w, 4.0, 0.0, 0.18, s);
+            return if rib { white_steel } else { clear_glass };
+        }
+        if y >= top - 0.7f32.max(s) {
+            // The aerial shows a broad field of skylights on the rainforest dome and a small cluster on the
+            // other dome. Both flank the glazing over the piazza. Their individual positions are approximate.
+            let (du, dw, radius) = if u < 0.0 { (u + 30.0, w + 18.0, 12.0) } else { (u - 28.0, w + 19.0, 3.7) };
+            if du * du + dw * dw <= radius * radius {
+                let row = (dw / 2.6).round();
+                let dx = (du - row.rem_euclid(2.0) * 1.3 + 1.3).rem_euclid(2.6) - 1.3;
+                let d = dx.hypot(dw - row * 2.6);
+                if d < 0.68 { return kind(GLASS, colour(14, 8)); }
+                if d < 0.86 { return white_steel; }
+            }
+            let patch = hash3((u / 3.0).floor() as i32, 0, (w / 3.0).floor() as i32, 37);
+            return kind(GRASS, if patch % 5 == 0 { colour(5, 8) } else { colour(6, 8) });
+        }
+        if y >= 13.0 { return concrete; }
+    }
+    // ── Slender white perimeter canopy support columns along the Music Concourse & garden porticos.
+    if overhang {
+        if ((aw - 48.0).abs() < 0.45 && au <= 75.0 && line(u, 10.0, 0.0, 0.55, s))
+            || ((au - 77.5).abs() < 0.45 && aw <= 48.0 && line(w, 10.0, 0.0, 0.55, s))
+        {
+            return white_steel;
+        }
+        return 0;
+    }
+    // ── Main museum volume (140 x 82 m): board-formed concrete corner pavilions + 11.4 m sheer glazed halls.
+    if in_piazza {
+        return if y < 0.4 { kind(CONCRETE, colour(3, 0)) } else { 0 };
+    }
+    let face = (70.0 - au).min(41.0 - aw);
+    // Board-formed architectural concrete corner anchor blocks.
+    let corner_mass = au > 54.0 && aw > 29.0;
+    if corner_mass {
+        if face < 1.2 && (y - 5.8).abs() < 0.3 {
+            return dark_steel;
+        }
+        return concrete;
+    }
+    // Sheer floor-to-ceiling clear glass curtain wall with slim vertical steel mullions & subtle interior floors.
+    if face <= 0.9f32.max(s) {
+        let along = if 70.0 - au < 41.0 - aw { w } else { u };
+        let mullion = s <= 0.6 && (line(along, 2.6, 0.0, 0.18, s) || line(y, 3.8, 0.0, 0.2, s));
+        return if mullion { dark_steel } else { clear_glass };
+    }
+    // Warm interior exhibit floors & planetarium/rainforest drums glimpsed through the glass walls.
+    let floor_slab = (y - 0.2).rem_euclid(5.4) < 0.45;
+    if floor_slab || ((u + 26.0).powi(2) + (w + 18.0).powi(2) < 18.0 * 18.0) {
+        return concrete;
+    }
+    if (u - 26.0).powi(2) + (w + 19.0).powi(2) < 16.5 * 16.5 && y > 1.0 && y < 10.0 {
+        let h = hash3((u * 1.5) as i32, (y * 1.5) as i32, (w * 1.5) as i32, 71);
+        if h % 3 == 0 {
+            return kind(LEAVES, colour(8, 5)); // rainforest dome greenery visible inside glass!
+        }
+    }
+    0
+}
+
+// ── The two Golden Gate Park gardens (#60) are sited from OpenStreetMap (© OpenStreetMap contributors, ODbL), read
+// 2026-11-26 with api.openstreetmap.org/api/0.6/map.json?bbox=-122.4725,37.7660,-122.4640,37.7715. Each point below
+// is an OSM way's vertex in the landmark's own frame (u east, w south, metres from its `at` in sf/heroes.json); the
+// way id is beside it, so a point can be checked against https://www.openstreetmap.org/way/<id>. A mapped building
+// the rule does not draw itself is kept: the rule neither owns nor adds to its cells, so the map's own stays.
+
+/// Whether (u, w) is inside a closed outline of points (even-odd rule).
+fn inside(outline: &[(f32, f32)], u: f32, w: f32) -> bool {
+    let mut odd = false;
+    let mut j = outline.len() - 1;
+    for i in 0..outline.len() {
+        let ((ui, wi), (uj, wj)) = (outline[i], outline[j]);
+        if (wi > w) != (wj > w) && u < (uj - ui) * (w - wi) / (wj - wi) + ui {
+            odd = !odd;
+        }
+        j = i;
+    }
+    odd
+}
+
+/// How far (u, w) is from the nearest edge of an outline.
+fn edge_distance(outline: &[(f32, f32)], u: f32, w: f32) -> f32 {
+    let mut best = f32::MAX;
+    for i in 0..outline.len() {
+        let (a, b) = (outline[i], outline[(i + 1) % outline.len()]);
+        best = best.min(segment_distance(a, b, u, w));
+    }
+    best
+}
+
+fn segment_distance(a: (f32, f32), b: (f32, f32), u: f32, w: f32) -> f32 {
+    let (du, dw) = (b.0 - a.0, b.1 - a.1);
+    let t = (((u - a.0) * du + (w - a.1) * dw) / (du * du + dw * dw).max(1e-6)).clamp(0.0, 1.0);
+    ((u - a.0 - t * du).powi(2) + (w - a.1 - t * dw).powi(2)).sqrt()
+}
+
+/// (u, w) turned into a mapped footprint's own axes: about its middle (cu, cw), by `degrees` from the frame's u.
+fn turned(u: f32, w: f32, cu: f32, cw: f32, degrees: f32) -> (f32, f32) {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let (du, dw) = (u - cu, w - cw);
+    (du * cos + dw * sin, -du * sin + dw * cos)
+}
+
+// ── Japanese Tea Garden (1894, Makoto Hagiwara). Frame from sf/heroes.json: `at` 37.770194, -122.470198, u east.
+/// The garden's fence, way 30900516: a rotated quadrilateral, not a square. Only inside it is the place the rule's.
+pub(crate) const TEA_OUTLINE: [(f32, f32); 10] = [
+    (86.7, -35.2), (30.2, 53.9), (-9.5, 57.1), (-25.4, 56.6), (-30.0, 54.0),
+    (-56.8, 17.6), (-61.0, 4.4), (-55.5, -26.4), (6.5, -75.5), (26.3, -90.2),
+];
+/// The pond, way 409163924 (natural=water), south of the middle.
+pub(crate) const TEA_POND: [(f32, f32); 24] = [
+    (10.1, 17.2), (14.2, 9.3), (16.4, 12.2), (19.8, 18.0), (20.6, 21.6), (23.4, 24.9), (27.5, 27.8), (30.8, 31.1),
+    (29.0, 34.7), (25.0, 39.8), (24.3, 43.1), (21.5, 46.6), (18.2, 43.4), (13.1, 41.0), (8.1, 40.3), (4.5, 40.8),
+    (-1.3, 42.3), (-1.6, 39.1), (2.1, 35.8), (6.3, 34.8), (13.6, 34.9), (15.8, 32.6), (14.8, 28.3), (11.2, 22.3),
+];
+/// The Japanese Pagoda, way 34221099: an 8.2 m square turned 21.5 degrees, its middle at (-17.8, 9.2).
+pub(crate) const TEA_PAGODA: (f32, f32, f32, f32) = (-17.8, 9.2, 21.5, 4.1);
+/// The Tea House, way 34220947: an 8.1 m square turned 45 degrees, its middle at (33.2, -21.9).
+pub(crate) const TEA_HOUSE: (f32, f32, f32, f32) = (33.2, -21.9, 45.0, 4.05);
+/// The Main Gate, way 494967002 and node 392430963 (barrier=toll_booth, "Main Gate"), on the east side.
+pub(crate) const TEA_GATE: (f32, f32, f32) = (57.5, -3.9, 45.0);
+/// The Drum Bridge, way 136898969: a 6.4 m footway from (29.9, 6.1) to (31.6, -0.1), running north and south.
+pub(crate) const TEA_DRUM_BRIDGE: ((f32, f32), (f32, f32)) = ((29.9, 6.1), (31.6, -0.1));
+/// The wooden footbridge, way 34218824 (bridge=yes, surface=wood), 19 m from (10.2, -13.3) to (-2.6, 1.2).
+pub(crate) const TEA_FOOTBRIDGE: ((f32, f32), (f32, f32)) = ((10.2, -13.3), (-2.6, 1.2));
+/// Mapped buildings the rule does not draw, so the map keeps them: the Gift Shop (way 34220963), the Temple Gate
+/// (way 136888944) and an unnamed building (way 931569317).
+const TEA_KEPT: [&[(f32, f32)]; 3] = [
+    &[(31.1, -37.1), (35.8, -41.1), (39.1, -37.1), (34.3, -33.2)],
+    &[(-13.2, 26.3), (-10.2, 27.6), (-7.1, 28.9), (-5.0, 24.2), (-8.2, 22.8), (-11.1, 21.5)],
+    &[(-50.1, -18.1), (-46.0, -15.5), (-42.5, -20.9), (-46.7, -23.6)],
+];
+
+/// Whether (u, w) is the Tea Garden's to say: inside its fence and not a building the map keeps.
+pub(crate) fn tea_garden_place(u: f32, w: f32) -> bool {
+    u.abs() <= 64.0 && w.abs() <= 64.0 && inside(&TEA_OUTLINE, u, w) && !TEA_KEPT.iter().any(|k| inside(k, u, w))
+}
+
+/// Water under a bridge. OSM maps no water under either bridge, but a bridge=yes footway crosses something: the
+/// water here is inferred, kept to a pool 3.5 m round under the Drum Bridge and a channel 2.5 m either side of the
+/// footbridge's middle two thirds.
+fn tea_bridge_water(u: f32, w: f32) -> bool {
+    let (a, b) = TEA_DRUM_BRIDGE;
+    let drum = ((u - (a.0 + b.0) / 2.0).powi(2) + (w - (a.1 + b.1) / 2.0).powi(2)).sqrt() < 3.5;
+    let (a, b) = TEA_FOOTBRIDGE;
+    let (du, dw) = (b.0 - a.0, b.1 - a.1);
+    let t = ((u - a.0) * du + (w - a.1) * dw) / (du * du + dw * dw);
+    drum || ((0.17..=0.83).contains(&t) && segment_distance(a, b, u, w) < 2.5)
+}
+
+fn tea_garden_surface(u: f32, w: f32, _s: f32) -> Option<Kind> {
+    if !tea_garden_place(u, w) {
+        return None;
+    }
+    if inside(&TEA_POND, u, w) || tea_bridge_water(u, w) {
+        // Floating emerald lily pads & bright orange/white koi flecks on shimmering water!
+        let h = hash3((u * 1.8) as i32, 0, (w * 1.8) as i32, 53);
+        if h % 29 == 0 {
+            return Some(kind(LEAVES, colour(8, 5)));
+        }
+        if h % 97 == 1 {
+            return Some(kind(PLASTER, colour(1, 4))); // bright orange koi carp
+        }
+        return Some(kind(WATER, colour(12, 5)));
+    }
+    if edge_distance(&TEA_POND, u, w) < 0.9 {
+        return Some(kind(ROCK, grey(8))); // natural moss-stone pond rim
+    }
+    // Zen Dry Rock Garden (Karesansui): pale raked concentric gravel ripples. Not in OSM: its place is unchecked.
+    if (-44.0..=-18.0).contains(&u) && (18.0..=40.0).contains(&w) {
+        let r = ((u + 31.0).powi(2) + (w - 29.0).powi(2)).sqrt();
+        let ripple = ((r * 2.2) as i32) % 2 == 0;
+        return Some(kind(SAND, if ripple { grey(2) } else { grey(4) }));
+    }
+    // Winding warm gravel & flagstone paths from the Main Gate west past the Drum Bridge and Pagoda.
+    let main_path = (w + 2.0 + 7.0 * (u * 0.055).sin()).abs() < 2.2 && (-36.0..=56.0).contains(&u);
+    let cross_path = (u - 4.0 - 5.0 * (w * 0.06).cos()).abs() < 2.1 && (-32.0..=42.0).contains(&w);
+    if main_path || cross_path {
+        let paver = hash3((u * 1.5) as i32, 1, (w * 1.5) as i32, 17) % 5 == 0;
+        return Some(if paver { kind(ROCK, grey(6)) } else { kind(SAND, colour(3, 1)) });
+    }
+    let h = hash3((u * 2.6).floor() as i32, 2, (w * 2.6).floor() as i32, 91);
+    Some(kind(GRASS, if h % 5 == 0 { colour(8, 5) } else { colour(8, 6) }))
+}
+
+fn japanese_tea_garden(u: f32, y: f32, w: f32, s: f32) -> Kind {
+    if !(0.0..25.0).contains(&y) || !tea_garden_place(u, w) {
+        return 0;
+    }
+    let vermilion = kind(WOOD, colour(0, 4));
+    let dark_timber = kind(WOOD, colour(2, 9));
+    let dark_tile = kind(ROOFING, grey(12));
+    let shoji = kind(PLASTER, colour(3, 0));
+    let warm_shoji = kind(LAMP, colour(3, 0));
+    let gold = kind(STEEL, colour(3, 3));
+    let stone = kind(ROCK, grey(7));
+
+    // 1. The five-storey vermilion Pagoda, on its mapped 8.2 m footprint (eaves included), turned as mapped. Its tiers
+    // were drawn for a 5.6 m half-width; they are drawn in a frame scaled to the mapped 4.1 m.
+    let (cu, cw, turn, half) = TEA_PAGODA;
+    let scale = 5.6 / half;
+    let (pu, pw) = turned(u, w, cu, cw, turn);
+    let (pu, pw) = (pu * scale, pw * scale);
+    if pu.abs() <= 7.0 && pw.abs() <= 7.0 && y < 22.0 {
+        if y < 1.1 && pu.abs() <= 4.8 && pw.abs() <= 4.8 {
+            return stone;
+        }
+        let tiers: [(f32, f32, f32, f32); 5] = [
+            (1.1, 3.6, 2.4, 2.0),
+            (4.7, 3.1, 2.2, 1.8),
+            (8.0, 2.6, 2.0, 1.6),
+            (11.0, 2.2, 1.8, 1.4),
+            (13.7, 1.8, 1.7, 1.5),
+        ];
+        for &(base_y, half, wall_h, eave_out) in &tiers {
+            let roof_h = 1.65;
+            if y >= base_y && y < base_y + wall_h + roof_h + 0.4 {
+                let k = pagoda_tier(pu, pw, y - base_y, half, wall_h, eave_out, roof_h, s * scale, shoji, vermilion, dark_tile, gold);
+                if k != 0 {
+                    return k;
+                }
+            }
+        }
+        // Tall bronze sorin spire crowning the 5th tier.
+        if (16.8..21.2).contains(&y) && (pu * pu + pw * pw).sqrt() / scale <= (0.42 - (y - 16.8) * 0.06).max(0.14).max(s * 0.5) {
+            return gold;
+        }
+    }
+
+    // 2. The arched wooden Drum Bridge on its mapped line, its span running north and south.
+    let (a, b) = TEA_DRUM_BRIDGE;
+    let (bu, bw) = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+    let k_bridge = arched_bridge(w - bw, y, u - bu, 3.4, 1.0, 2.4, s, kind(WOOD, colour(1, 4)), dark_timber);
+    if k_bridge != 0 {
+        return k_bridge;
+    }
+    // The flat wooden footbridge (way 34218824): a deck 0.5 m over the water with low rails.
+    let (a, b) = TEA_FOOTBRIDGE;
+    let (du, dw) = (b.0 - a.0, b.1 - a.1);
+    let t = ((u - a.0) * du + (w - a.1) * dw) / (du * du + dw * dw);
+    let off = segment_distance(a, b, u, w);
+    if (0.0..=1.0).contains(&t) && off <= 1.0f32.max(s * 0.5) && y < 1.5 {
+        if y < 0.6 {
+            return kind(WOOD, colour(2, 6));
+        }
+        if (off - 0.9).abs() <= 0.15f32.max(s * 0.5) && y < 1.4 {
+            return dark_timber;
+        }
+    }
+
+    // 3. The Tea House on its mapped 8.1 m footprint, turned 45 degrees: a low timber room under one wide roof.
+    let (cu, cw, turn, half) = TEA_HOUSE;
+    let (tu, tw) = turned(u, w, cu, cw, turn);
+    if tu.abs() <= half + 0.2 && tw.abs() <= half + 0.2 && y < 6.5 {
+        if y < 0.6 {
+            if tu.abs() <= half - 0.4 && tw.abs() <= half - 0.4 {
+                return dark_timber; // timber veranda deck
+            }
+        } else {
+            let k = pagoda_tier(tu, tw, y - 0.6, half - 1.3, 2.6, 1.3, 2.2, s, warm_shoji, dark_timber, dark_tile, gold);
+            if k != 0 {
+                return k;
+            }
+        }
+    }
+
+    // 4. The Main Gate on the east side, turned as its mapped building; drawn 0.7 of its first size to fit it.
+    let (cu, cw, turn) = TEA_GATE;
+    let (gu, gw) = turned(u, w, cu, cw, turn);
+    let (gu, gw) = (gu / 0.7, gw / 0.7);
+    if gu.abs() <= 7.0 && gw.abs() <= 10.5 && y < 9.5 {
+        // Open arched/trabeated central portal between massive carved timber gateposts.
+        if y < 4.2 {
+            let post = (gu.abs() - 2.4).abs() < 0.55 && ((gw.abs() - 3.6).abs() < 0.55 || (gw.abs() - 6.8).abs() < 0.55);
+            let wing_wall = gu.abs() <= 2.4 && gw.abs() >= 3.8 && gw.abs() <= 6.8 && y < 3.4;
+            if post {
+                return vermilion;
+            }
+            if wing_wall {
+                return if y > 2.8 { dark_timber } else { shoji };
+            }
+        } else {
+            // Sweeping dark tiled double-eave gate roof.
+            let ry = y - 4.2;
+            let roof_h = 3.8;
+            if ry <= roof_h {
+                let t = (ry / roof_h).clamp(0.0, 1.0);
+                let hu = 4.6 * (1.0 - t * 0.88);
+                let hw = 8.8 * (1.0 - t * 0.25);
+                if gu.abs() <= hu && gw.abs() <= hw {
+                    return if ry > roof_h - 0.45 { gold } else if ry < 0.4 { vermilion } else { dark_tile };
+                }
+            }
+        }
+    }
+
+    // 5. Sculpted Zen Rock Garden boulders in the southwest terrace (-44..-18, +18..+40). Place unchecked (not in OSM).
+    for &(bu, bw, br, bh) in &[(-31.0f32, 29.0f32, 2.6f32, 2.2f32), (-25.0, 34.0, 1.7, 1.3), (-37.0, 24.0, 1.9, 1.5)] {
+        let d = ((u - bu) / br).powi(2) + ((w - bw) / (br * 0.85)).powi(2) + (y / bh).powi(2);
+        if d <= 1.0 {
+            return if y < 0.45 { kind(GRASS, colour(8, 6)) } else { stone };
+        }
+    }
+
+    // 6. Carved granite stone lanterns; the first is the mapped Peace Lantern (node 4110675669), the rest unchecked.
+    for &(lu, lw) in &[(-33.0f32, 9.0f32), (13.0, 7.0), (-4.0, 4.0), (26.0, -5.0), (2.0, 28.0)] {
+        let kl = stone_lantern(u - lu, y, w - lw, s);
+        if kl != 0 {
+            return kl;
+        }
+    }
+
+    // 7. Blossoming Pink Sakura Cherry Trees, Crimson Japanese Maples & Sculpted Black Pines (places unchecked; the
+    // two that stood in the Tea House and the Gift Shop are gone).
+    let sakura_a = kind(LEAVES, colour(22, 1));
+    let sakura_b = kind(LEAVES, WHITE);
+    let maple_a = kind(LEAVES, colour(0, 5));
+    let maple_b = kind(LEAVES, colour(23, 4));
+    let pine_a = kind(LEAVES, colour(9, 6));
+    let pine_b = kind(LEAVES, colour(8, 5));
+    let trees: [(f32, f32, f32, f32, f32, u32, u8); 16] = [
+        // (u, w, trunk_h, crown_r, crown_h, seed, species: 0=sakura, 1=maple, 2=pine)
+        (-3.0, -20.0, 3.2, 5.4, 4.5, 11, 0),
+        (22.0, -16.0, 3.0, 5.2, 4.4, 17, 0),
+        (19.0, 24.0, 2.8, 5.0, 4.2, 23, 0),
+        (-34.0, -18.0, 3.4, 5.6, 4.8, 29, 0),
+        (36.0, 14.0, 3.0, 4.8, 4.2, 31, 0),
+        (-28.0, 4.0, 2.4, 4.2, 3.6, 37, 1),
+        (12.0, -4.0, 2.2, 3.8, 3.4, 41, 1),
+        (-4.0, 36.0, 2.6, 4.5, 3.8, 43, 1),
+        (-44.0, -34.0, 5.0, 5.8, 6.2, 53, 2),
+        (46.0, -30.0, 4.8, 5.5, 6.0, 59, 2),
+        (46.0, 32.0, 5.2, 6.0, 6.5, 61, 2),
+        (-48.0, 44.0, 4.6, 5.4, 5.8, 67, 2),
+        (10.0, -42.0, 5.0, 6.2, 6.2, 71, 2),
+        (-22.0, -44.0, 4.5, 5.5, 5.5, 73, 0),
+        (24.0, 44.0, 4.2, 5.2, 5.0, 79, 1),
+        (-48.0, -4.0, 4.5, 5.4, 5.4, 83, 2),
+    ];
+    for &(tu, tw, th, cr, ch, seed, sp) in &trees {
+        let (ca, cb) = match sp {
+            0 => (sakura_a, sakura_b),
+            1 => (maple_a, maple_b),
+            _ => (pine_a, pine_b),
+        };
+        let kt = ornamental_tree(u - tu, y, w - tw, th, cr, ch, seed, s, dark_timber, ca, cb);
+        if kt != 0 {
+            return kt;
+        }
+    }
+    0
+}
+
+// ── San Francisco Botanical Garden. Frame from sf/heroes.json: `at` 37.7672, -122.4679 (the Great Meadow, way
+// 476290501, landuse=grass), u east. The main entrance, fountain court and flowerbeds lie in this reach.
+// The surrounding ponds and their islands are terrain in both views (bay/sf-garden-water.json).
+/// The fountain, way 1036243321, in the fine-gravel court of way 1064976638 (about 7.5 m round its middle).
+pub(crate) const BOTANICAL_FOUNTAIN: (f32, f32) = (26.2, 21.3);
+/// Flowerbeds, as (middle u, middle w, half u, half w): ways 1072073350, 1063385914 (Rock Garden Circle), 1072073345.
+const BOTANICAL_BEDS: [(f32, f32, f32, f32, u8, u8); 3] = [
+    (53.1, -10.6, 4.3, 5.2, colour(21, 4), colour(22, 2)),
+    (35.6, 2.3, 3.4, 3.4, colour(3, 4), colour(1, 4)),
+    (65.1, -34.2, 9.9, 8.8, colour(16, 3), colour(18, 2)),
+];
+/// Mapped buildings the rule leaves to the map: the County Fair Building (way 25822470, which holds the Helen
+/// Crocker Russell Library), the toilets (way 402054690), the bookstore (way 941355659) and the ticket kiosk at the
+/// main gate (way 839987588).
+pub(crate) const BOTANICAL_KEPT: [&[(f32, f32)]; 4] = [
+    &[
+        (61.4, 105.8), (60.1, 109.5), (94.1, 121.1), (99.3, 106.0), (100.3, 103.2), (82.1, 96.9), (79.7, 96.1),
+        (85.0, 80.6), (77.5, 78.1), (66.1, 74.1), (70.8, 60.4), (81.2, 30.4), (73.8, 27.8), (72.9, 30.5),
+        (62.9, 27.0), (64.1, 23.3), (57.3, 21.0), (51.2, 38.6), (41.5, 35.3), (41.9, 34.4), (42.2, 33.5),
+        (43.8, 34.0), (49.3, 17.8), (36.8, 13.6), (34.2, 21.1), (33.3, 20.8), (31.5, 26.0), (32.4, 26.3),
+        (31.2, 29.7), (32.6, 30.2), (29.3, 40.0), (39.1, 43.3), (39.5, 42.2), (48.8, 45.4), (35.7, 83.5),
+        (41.7, 85.6), (42.9, 82.3), (49.9, 84.7), (44.7, 100.1),
+    ],
+    &[(-45.0, 40.3), (-37.0, 41.2), (-37.3, 44.4), (-45.4, 43.5)],
+    &[(73.2, 5.3), (74.8, 0.6), (81.8, 2.8), (80.3, 7.6)],
+    &[(42.5, -6.2), (41.3, -2.1), (44.4, -1.2), (45.6, -5.3)],
+];
+
+/// Whether (u, w) is the Botanical Garden's to say: in its box and not a building the map keeps.
+pub(crate) fn botanical_place(u: f32, w: f32) -> bool {
+    u.abs() <= 76.0 && w.abs() <= 56.0 && !BOTANICAL_KEPT.iter().any(|k| inside(k, u, w))
+}
+
+fn botanical_surface(u: f32, w: f32, _s: f32) -> Option<Kind> {
+    if !botanical_place(u, w) {
+        return None;
+    }
+    let (fu, fw) = BOTANICAL_FOUNTAIN;
+    let fp_r = ((u - fu).powi(2) + (w - fw).powi(2)).sqrt();
+    if fp_r < 1.1 {
+        return Some(kind(WATER, colour(13, 3))); // the fountain's pool
+    }
+    if fp_r < 7.5 {
+        return Some(kind(SAND, colour(3, 1))); // the fine-gravel court round it
+    }
+    // A decomposed-granite walk west from the main gate (node 7838519208) across the meadow. Its line is unchecked.
+    let walk_ew = (w + 2.0 - 8.0 * (u * 0.045).sin()).abs() < 2.6 && u < 46.0;
+    if walk_ew {
+        return Some(kind(SAND, colour(3, 1)));
+    }
+    for &(bu, bw, ru, rw, c1, c2) in &BOTANICAL_BEDS {
+        let d = ((u - bu) / ru).powi(2) + ((w - bw) / rw).powi(2);
+        if d < 1.0 {
+            let h = hash3((u * 2.5) as i32, 3, (w * 2.5) as i32, 47);
+            return Some(match h % 5 {
+                0 => kind(LEAVES, c1),
+                1 => kind(LEAVES, c2),
+                2 => kind(LEAVES, WHITE),
+                _ => kind(GRASS, colour(8, 5)),
+            });
+        }
+    }
+    // Great Meadow turf (feathered into Golden Gate Park's own grass at the perimeter).
+    if u.abs() > 62.0 || w.abs() > 44.0 {
+        return None;
+    }
+    let h = hash3((u * 0.8) as i32, 1, (w * 0.8) as i32, 13);
+    Some(kind(GRASS, if h % 3 == 0 { colour(7, 5) } else { colour(7, 8) }))
+}
+
+fn botanical_garden(u: f32, y: f32, w: f32, s: f32) -> Kind {
+    if !(0.0..25.0).contains(&y) || !botanical_place(u, w) {
+        return 0;
+    }
+    let dark_wood = kind(WOOD, colour(2, 9));
+    let stone = kind(CONCRETE, colour(3, 0));
+
+    // 1. The fountain: a low stone basin round its pool, a column and a jet.
+    let (fu, fw) = BOTANICAL_FOUNTAIN;
+    let fp_r = ((u - fu).powi(2) + (w - fw).powi(2)).sqrt();
+    if fp_r <= 1.6 && y < 2.6 {
+        if (fp_r - 1.25).abs() < 0.3f32.max(s * 0.5) && y < 0.6 {
+            return stone;
+        }
+        if fp_r < 0.4f32.max(s * 0.5) && y < 1.4 {
+            return stone;
+        }
+        if fp_r < 0.2f32.max(s * 0.5) && y < 2.4 {
+            return kind(WATER, colour(13, 0));
+        }
+    }
+
+    // 2. Low blooming shrubs rising 0.2..1.0 m over the mapped flowerbeds.
+    if y < 1.15 {
+        for &(bu, bw, ru, rw, c1, c2) in &BOTANICAL_BEDS {
+            let d = ((u - bu) / ru).powi(2) + ((w - bw) / rw).powi(2);
+            if d < 0.92 {
+                let mound = 0.85 * (1.0 - d).sqrt() + 0.25 * (u * 0.9).sin().abs();
+                if y < mound {
+                    let h = hash3((u * 3.0) as i32, (y * 3.0) as i32, (w * 3.0) as i32, 29);
+                    return match h % 4 {
+                        0 => kind(LEAVES, c1),
+                        1 => kind(LEAVES, c2),
+                        _ => kind(LEAVES, colour(8, 5)),
+                    };
+                }
+            }
+        }
+    }
+
+    // 3. Specimen trees: magnolias, redwoods and acacias round the meadow (places unchecked; those that stood in the
+    // County Fair Building are gone).
+    let mag_a = kind(LEAVES, colour(22, 1));
+    let mag_b = kind(LEAVES, colour(21, 2));
+    let red_a = kind(LEAVES, colour(9, 6));
+    let red_b = kind(LEAVES, colour(8, 6));
+    let gold_a = kind(LEAVES, colour(4, 3));
+    let gold_b = kind(LEAVES, colour(5, 4));
+    let trees: [(f32, f32, f32, f32, f32, u32, u8); 15] = [
+        (-10.0, 16.0, 3.0, 5.2, 4.4, 101, 0),
+        (16.0, -34.0, 3.2, 5.5, 4.6, 103, 0),
+        (36.0, -34.0, 3.0, 5.0, 4.2, 107, 0),
+        (-24.0, -30.0, 3.0, 5.0, 4.4, 113, 0),
+        (-62.0, -34.0, 7.5, 6.2, 13.5, 127, 1),
+        (-64.0, 14.0, 8.0, 6.4, 14.0, 131, 1),
+        (-56.0, 38.0, 7.0, 5.8, 12.5, 137, 1),
+        (-28.0, 42.0, 7.5, 6.0, 13.0, 139, 1),
+        (64.0, -36.0, 7.2, 5.8, 12.8, 149, 1),
+        (4.0, -44.0, 7.0, 5.8, 12.2, 157, 1),
+        (6.0, 44.0, 7.4, 6.0, 12.8, 163, 1),
+        (-46.0, -24.0, 3.4, 5.4, 4.8, 167, 2),
+        (-42.0, 30.0, 3.6, 5.2, 4.6, 179, 2),
+        (64.0, 4.0, 3.5, 5.0, 4.6, 181, 0),
+        (-66.0, -8.0, 6.5, 5.6, 11.0, 191, 1),
+    ];
+    for &(tu, tw, th, cr, ch, seed, sp) in &trees {
+        let (ca, cb) = match sp {
+            0 => (mag_a, mag_b),
+            1 => (red_a, red_b),
+            _ => (gold_a, gold_b),
+        };
+        let kt = ornamental_tree(u - tu, y, w - tw, th, cr, ch, seed, s, dark_wood, ca, cb);
+        if kt != 0 {
+            return kt;
+        }
+    }
+    0
+}
+
+// ── Conservatory of Flowers (1879) + Conservatory Valley Floral Parterres (Golden Gate Park).
+// Frame: u along the glasshouse east-west axis (76 m), w south down Conservatory Valley (+w toward JFK Dr),
+// y up from terrace foot 74.4 m (glasshouse) and over_g for the sloping Valley carpet parterres (#60).
+// Street-facing public galleries of OSM way 30675038. The service ranges behind them
+// stay in the lidar. The three narrow south projections face Conservatory Valley.
+const CONSERVATORY_PUBLIC: &[(f32, f32)] = &[
+    (-36.6, -3.7), (-8.4, -3.9), (-5.5, -6.9), (6.5, -6.9), (9.5, -3.9),
+    (35.1, -3.9), (36.2, -4.9), (38.5, -2.7), (37.6, -1.3), (37.3, 15.0),
+    (35.8, 16.7), (33.4, 16.6), (33.4, 17.6), (30.3, 17.6), (30.3, 16.7),
+    (27.9, 16.6), (26.4, 15.0), (26.5, 7.1), (9.3, 7.0), (9.3, 7.5),
+    (6.2, 10.4), (4.5, 10.4), (4.5, 17.4), (2.2, 17.3), (2.1, 18.9),
+    (-1.3, 18.8), (-1.2, 17.5), (-3.4, 17.3), (-3.3, 10.4), (-5.4, 10.5),
+    (-8.4, 7.5), (-25.2, 7.0), (-25.1, 14.4), (-26.9, 16.4), (-29.2, 16.5),
+    (-29.2, 17.5), (-32.4, 17.4), (-32.4, 16.5), (-34.8, 16.3), (-36.6, 14.5),
+];
+
+// Mapped circular beds and borders in Conservatory Valley. Each entry gives the centre,
+// half-widths, and whether the bed is round. Bounds are rounded to 0.1 m from the OSM ways.
+const VALLEY_BEDS: &[(f32, f32, f32, f32, bool)] = &[
+    (32.0, 39.6, 3.9, 5.8, false), // 1168983830
+    (-40.7, 58.8, 1.9, 1.9, true), // 1168986284
+    (-21.2, 59.0, 1.9, 1.9, true), // 1168986285
+    (-31.3, 58.9, 3.5, 2.0, false), // 1168986286
+    (-10.9, 59.0, 3.5, 2.0, false), // 1168986287
+    (-10.7, 83.7, 3.5, 1.9, false), // 1168986288
+    (-40.5, 83.5, 1.9, 1.9, true), // 1168986289
+    (-31.0, 83.7, 3.5, 2.0, false), // 1168986290
+    (-21.0, 83.7, 1.9, 1.9, true), // 1168986291
+    (-19.6, 74.2, 12.3, 2.0, false), // 1168986292
+    (-19.5, 68.5, 12.3, 2.0, false), // 1168986293
+    (-43.0, 71.2, 4.9, 4.9, true), // 1168986294
+    (44.6, 71.3, 4.9, 4.9, true), // 1168986295
+    (21.2, 68.3, 12.3, 2.1, false), // 1168986296
+    (21.1, 74.1, 12.3, 2.1, false), // 1168986297
+    (32.7, 59.0, 3.5, 1.9, false), // 1168986298
+    (42.5, 58.8, 1.9, 1.9, true), // 1168986299
+    (42.5, 83.5, 1.9, 1.9, true), // 1168986300
+    (32.9, 83.5, 3.5, 1.9, false), // 1168986301
+    (22.8, 83.5, 1.9, 1.9, true), // 1168986302
+    (12.5, 83.6, 3.5, 1.9, false), // 1168986303
+    (12.3, 58.9, 3.5, 1.9, false), // 1168986304
+    (22.5, 58.8, 1.9, 1.9, true), // 1168986305
+    (0.8, 76.4, 2.1, 19.3, false), // 1168986307
+];
+
+// The crescent follows the curved east edge of the valley, OSM way 1168986306.
+const VALLEY_CRESCENT: &[(f32, f32)] = &[
+    (49.6, 83.3), (50.4, 85.4), (54.3, 83.5), (56.0, 81.9),
+    (58.5, 78.2), (60.2, 71.9), (59.5, 67.7), (57.8, 63.9),
+    (54.9, 60.2), (51.2, 57.4), (50.2, 59.3), (55.8, 64.7),
+    (57.2, 68.2), (57.5, 72.1), (56.7, 75.9), (54.9, 79.1),
+    (52.5, 81.5),
+];
+
+fn conservatory_public(u: f32, w: f32) -> bool {
+    (-36.6..=38.5).contains(&u) && (-6.9..=18.9).contains(&w) && inside(CONSERVATORY_PUBLIC, u, w)
+}
+
+/// Walking surface of the Conservatory's 18 stone treads, measured over the landmark datum.
+/// OSM way 867911035 joins the paths at w=41.8 and 49.7. The lidar records a level upper
+/// landing, then a 2.8 m descent between the flanking cheek walls.
+pub(crate) fn conservatory_stairs(u: f32, w: f32) -> Option<f32> {
+    if !(41.8..=49.85).contains(&w) || (u - 0.6).abs() > 6.9 {
+        return None;
+    }
+    let tread = ((49.85 - w) * (18.0 / 7.0)).ceil().min(18.0);
+    Some(-3.5 + tread * (2.8 / 18.0))
+}
+
+fn conservatory_surface(u: f32, w: f32, _s: f32) -> Option<Kind> {
+    if !(33.7..=95.8).contains(&w) || !(-48.0..=60.3).contains(&u) {
+        return None;
+    }
+    let bed = VALLEY_BEDS.iter().any(|&(cu, cw, hu, hw, round)| {
+        let dx = (u - cu).abs();
+        let dz = (w - cw).abs();
+        dx <= hu && dz <= hw && (!round || (dx / hu).powi(2) + (dz / hw).powi(2) <= 1.0)
+    });
+    if !bed && !(u >= 49.5 && w <= 85.5 && inside(VALLEY_CRESCENT, u, w)) {
+        return None;
+    }
+    // Seasonal planting is illustrative. Group the blossoms so the lawn paths read between them.
+    let patch = hash3(u.floor() as i32, 0, w.floor() as i32, 83);
+    let bloom = [colour(19, 7), colour(22, 7), colour(3, 7), WHITE][(patch % 4) as usize];
+    let blossom = hash3((u * 3.0).floor() as i32, 1, (w * 3.0).floor() as i32, 83) % 8 < 3;
+    Some(kind(LEAVES, if blossom { bloom } else { colour(8, 6) }))
+}
+
+fn conservatory(u: f32, y: f32, w: f32, s: f32) -> Kind {
+    if let Some(tread) = conservatory_stairs(u, w) {
+        if y <= tread && y > tread - 0.45 {
+            return kind(CONCRETE, colour(2, 7));
+        }
+        let side = (u - 0.6).abs();
+        if s <= 0.4 && side.min((side - 6.5).abs()) <= 0.05f32.max(s * 0.5) {
+            let rail = -2.6 + ((49.85 - w) * (2.8 / 7.0)).min(2.8);
+            if member(y - rail, 0.045, s) || (y >= tread && y < rail && line(w, 1.8, 42.0, 0.08, s)) {
+                return kind(STEEL, grey(8));
+            }
+        }
+        return 0;
+    }
+    if !(-2.5..=19.0).contains(&y) || !conservatory_public(u, w) {
+        return 0;
+    }
+    let timber = kind(WOOD, WHITE);
+    let clear = kind(GLASS, colour(14, 7));
+    // The park's daylight exterior photograph shows the opaque whitewash on the large panes.
+    // Clear entrance lights and muntins remain individually visible in front of that coating.
+    let wash = kind(PLASTER, grey(1));
+    let du = u - 1.1;
+    let dw = w - 2.1;
+    let (x, z) = (du.abs(), dw.abs());
+    let octagon = x.max(z).max((x + z) * std::f32::consts::FRAC_1_SQRT_2);
+    // Every vertical stack of coarse cells must intersect the roof, including at the crest.
+    let skin = s.max(0.35);
+    if y < 0.0 {
+        return kind(CONCRETE, grey(2));
+    }
+
+    // The octagonal Palm House has two distinct roofs. The upper dome springs out of a
+    // narrow drum at 85.8 m; the lower roof sweeps down to the wider gallery at 79.8 m.
+    if octagon <= 9.7 {
+        let upper = octagon <= 5.05;
+        let ridge = if upper {
+            11.4 + 5.4 * (1.0 - (octagon / 5.05).powi(2)).max(0.0).sqrt()
+        } else {
+            5.4 + 4.0 * (1.0 - ((octagon - 5.05) / 4.65).powi(2)).max(0.0).sqrt()
+        };
+        let finial_radius = ((18.6 - y) * 0.85 + 0.18).clamp(0.12, 0.8).max(s * 0.5);
+        if y > 16.4 && y <= 18.6 && x.hypot(z) <= finial_radius {
+            return timber;
+        }
+        let drum = (upper && octagon > 5.05 - skin && y >= 9.1) || octagon > 9.7 - skin;
+        let roof = y >= ridge - skin;
+        if y <= ridge && (drum || roof) {
+            let corner = line(dw.atan2(du) * 8.0, std::f32::consts::PI, 0.0, 0.10, s);
+            let rail = (y - 9.25).abs() < 0.28 || (y - 11.3).abs() < 0.3;
+            // The forward arch on the lowest tier is glazed; the rest of the drum is white.
+            if dw > 7.0 && x < 1.25 && (3.4..6.6).contains(&y) && !line(du, 0.65, 0.0, 0.09, s) {
+                return clear;
+            }
+            return if corner || rail || y < 0.65 || line(y, 1.25, 0.0, 0.10, s) { timber } else { wash };
+        }
+        return 0;
+    }
+
+    let entry = u > -3.4 && u < 4.5 && w >= 10.3;
+    let end_axis = if u < 0.0 { -30.9 } else { 32.0 };
+    let side = (u - end_axis).abs();
+    let half = 5.65;
+    // Horizontal galleries run east-west. The end houses run towards the visitor,
+    // with a barrel vault at right angles to the long gallery.
+    let end = side <= half && w >= -3.7;
+    let radial = if entry { (u - 0.6).abs() / 3.95 } else if end && w >= 2.0 {
+        (side / half).max(((w - 11.8) / 5.15).max(0.0))
+    } else { (w - 1.8).abs() / half };
+    let ridge = if entry { 5.4 - 0.45 * (u - 0.6).abs() } else {
+        // Survey cross section: 79.7 m at the ridge, 77.0 m 4.3 m from it.
+        1.25 + 4.15 * (1.0 - radial.min(1.0).powf(1.45))
+    };
+    let cupola = end && side.max(z) < 0.95;
+    if cupola && y > ridge && y <= 7.6 - 1.2 * side.max(z) {
+        return timber;
+    }
+    if y > ridge {
+        return 0;
+    }
+    let boundary = if entry {
+        w >= 17.2 - skin || (u - 0.6).abs() > 3.9 - skin
+    } else {
+        (end && (side >= half - skin || w >= 16.5 - skin))
+            || (!end && (radial >= 1.0 - skin / half)) || u < -36.6 + skin || u > 37.5 - skin
+    };
+    if !boundary && y < ridge - skin {
+        return 0;
+    }
+    if entry && w > 17.0 && x < 1.55 && y < 3.9 && !line(du, 0.8, 0.0, 0.1, s) {
+        return clear;
+    }
+    let along = if end && w >= 2.0 { w } else { u };
+    if line(along, 1.4, 0.0, 0.11, s) || y < 0.6 { timber } else { wash }
+}
+
+// ── The Painted Ladies — 710–722 Steiner Street (Matthew Kavanaugh, 1892–1896).
+// Seven stepped Queen Anne Victorian rowhouses climbing the Steiner St hill across from Alamo Square.
+// Frame: u runs north-to-south along Steiner St (from 722 at -21.15 m to 710 at +23.25 m), +w faces west toward
+// Alamo Square, y up from 722's base datum (60.6 m). Verified against Painted Ladies.jpg (#60): the corner house, 722,
+// is hipped and flat-crowned; the six to its south are front-gabled. OSM footprints (261412887 and the six beside it)
+// give the seven lot positions and the two different bays at the corner.
+/// 722's hipped roof: metres it rises per metre in from its eaves, and the height of its flat crown above 722's base.
+/// The lidar eaves on both sides are at 71 m above the Bay. Its central roof reaches 74.8 to 75.3 m.
+const CORNER_PITCH: f32 = 1.7;
+const CORNER_CROWN: f32 = 14.4;
+
+// The street front of 722 has a square bay on the north, an entrance between the bays,
+// and an angled bay on the south. OSM way 261412887, projected with the registry's frame.
+const STEINER_CORNER: &[(f32, f32)] = &[
+    (-16.6, 1.1), (-17.4, 1.2), (-17.4, 6.0), (-18.6, 7.4), (-20.4, 7.4),
+    (-21.5, 6.3), (-22.8, 6.3), (-22.8, 7.8), (-24.8, 7.8), (-24.8, 6.3),
+    (-25.6, 6.3), (-25.7, -10.1), (-24.3, -10.2), (-24.3, -11.1), (-21.4, -11.0),
+    (-21.4, -10.2), (-19.9, -10.2), (-19.9, -8.7), (-16.6, -8.6),
+];
+
+fn steiner_corner(u: f32, y: f32, w: f32, s: f32, body: Kind, trim: Kind) -> Kind {
+    if !inside(STEINER_CORNER, u, w) {
+        return 0;
+    }
+    // The squared bay ends a storey below the angled one. Behind it the main front stands at w=6.3.
+    let square = (-24.8..=-22.8).contains(&u);
+    if square && w > 6.3 {
+        if y > 7.0 { return 0; }
+        if y > 6.7 { return kind(ROOFING, grey(12)); }
+    }
+    if y < 0.0 { return kind(CONCRETE, grey(6)); }
+    // The setback and bay faces are measured. Sash positions are illustrative.
+    let front = if square && y < 7.0 { 7.8 } else if (-21.5..-20.4).contains(&u) { 6.3 + u + 21.5 }
+        else if (-20.4..=-18.6).contains(&u) { 7.4 }
+        else if (-18.6..-17.4).contains(&u) { 7.4 - (u + 18.6) * 1.4 / 1.2 }
+        else { 6.3 };
+    let face = front - w < s.max(0.4);
+    let side = u < -25.05;
+    if face || side {
+        if (y - 2.1).abs() < 0.16 || (y - 5.6).abs() < 0.18 || y > 9.95 { return trim; }
+        if face && (-22.65..-21.65).contains(&u) && (2.15..4.85).contains(&y) {
+            return if y > 4.35 { kind(GLASS, colour(14, 9)) } else { kind(WOOD, colour(1, 8)) };
+        }
+        let openings = if side { line(w, 3.0, 0.0, 1.2, s) } else {
+            [-24.25, -23.35, -20.83, -19.5, -18.2].iter().any(|mid| (u - mid).abs() < 0.38)
+        };
+        if openings && ((2.7..5.05).contains(&y) || (6.25..9.25).contains(&y)) {
+            return if (y - 3.9).abs() < 0.1 || (y - 7.8).abs() < 0.1 { trim } else { kind(GLASS, colour(14, 9)) };
+        }
+    }
+    body
+}
+
+fn painted_ladies(u: f32, y: f32, w: f32, s: f32) -> Kind {
+    if !(-4.5..20.5).contains(&y) || u < -28.0 || u > 26.8 || w < -11.2 || w > 12.6 {
+        return 0;
+    }
+    // Exact surveyed (u_mid, half_width, base_rel_m, body_colour, accent_colour, trim_colour) from north (722) to south (710):
+    let houses: [(f32, f32, f32, u8, u8, u8); 7] = [
+        (-21.15, 4.55, 0.0, colour(15, 9), colour(14, 8), WHITE),          // 722 Steiner: deep charcoal-navy & crisp white
+        (-12.25, 3.55, 0.8, colour(6, 8), colour(4, 2), colour(4, 0)),    // 720 Steiner: warm olive-sage & cream trim
+        (-5.2, 3.6, 1.4, colour(10, 8), colour(11, 2), WHITE),         // 718 Steiner: muted slate-teal & crisp white
+        (1.85, 3.45, 2.2, colour(3, 1), colour(1, 2), WHITE),            // 716 Steiner: warm butter-cream & coral accent
+        (8.8, 3.5, 2.8, colour(21, 7), colour(20, 8), WHITE),          // 714 Steiner: soft lavender-taupe & dusty rose
+        (16.05, 3.45, 3.4, colour(12, 1), colour(13, 2), WHITE),         // 712 Steiner: pale robins-egg aqua & crisp white
+        (23.25, 3.45, 4.0, colour(4, 7), colour(3, 0), WHITE),           // 710 Steiner: pale cream & white trim (May 2022 photo)
+    ];
+    let slate = kind(ROOFING, grey(12));
+    let brick = kind(BRICK, colour(0, 6));
+    let glass = kind(GLASS, colour(14, 9));
+    let dark_room = kind(PLASTER, grey(13));
+
+    for (idx, &(um, hw, base, body_c, acc_c, trim_c)) in houses.iter().enumerate() {
+        let lu = u - um;
+        if lu.abs() > hw - 0.08 {
+            continue;
+        }
+        let body = kind(PLASTER, body_c);
+        let accent = kind(PLASTER, acc_c);
+        let trim = kind(PLASTER, trim_c);
+        let hy = y - base;
+        if hy < -4.2 || hy > 14.8 {
+            continue;
+        }
+        // Main house box: w from -9.0 (rear) to +7.8 (main front plane).
+        // Foundation skirt down to -4.2 m embeds cleanly into Steiner St's hillside.
+        if idx == 0 && hy < 10.4 {
+            return steiner_corner(u, hy, w, s, body, trim);
+        }
+        if hy < 0.0 {
+            return if w >= -9.0 && w <= 9.6 { kind(CONCRETE, grey(6)) } else { 0 };
+        }
+        // Brick chimney rising near the rear ridge.
+        if hy >= 9.0 && hy < 14.4 && (lu - 1.2).abs() < 0.55 && (w + 3.5).abs() < 0.55 {
+            return brick;
+        }
+        // Steep Queen Anne pitched front gable roof (hy = 9.4..13.5 m) running front-to-back!
+        let roof_eave = if idx == 0 { 10.4 } else { 9.4 };
+        let gable_peak = 13.4;
+        let slope_y = gable_peak - (lu.abs() / hw) * (gable_peak - roof_eave);
+        if hy >= roof_eave {
+            // Front bay-window decorative hipped turret cap & gable overhang.
+            let front_w = if idx == 0 { 7.6 } else { 8.6 };
+            if w > front_w || w < -9.2 {
+                return 0;
+            }
+            // 722, the dark corner house, has no front gable: its roof is hipped on all sides, steep, and flat on top,
+            // a broad crown whose ridge runs along the street (Painted Ladies.jpg and the panorama it is cut from).
+            if idx == 0 {
+                let across = hw - lu.abs();
+                let depth = (front_w - w).min(w + 9.2);
+                // The lidar sections toward the front and rear rise about 0.83 m per metre.
+                let roof_top = (roof_eave + (across * CORNER_PITCH).min(depth * 0.83)).min(CORNER_CROWN);
+                if hy > roof_top {
+                    return 0;
+                }
+                if across.min(depth) < 0.6 && hy - roof_eave < 0.45 {
+                    return trim;
+                }
+                return if roof_top - hy < 0.55f32.max(s) { slate } else { body };
+            }
+            if hy > slope_y {
+                return 0;
+            }
+            // Front gable facade (w = 7.4..8.6): crisp white scalloped bargeboard verge, decorative attic window!
+            if w > 7.4 {
+                if (slope_y - hy) < 0.55 || (hy - roof_eave) < 0.45 {
+                    return trim;
+                }
+                if lu.abs() < 0.75 && hy > roof_eave + 0.8 && hy < gable_peak - 1.2 {
+                    return if w > 7.9 { 0 } else if lu.abs() < 0.14 || (hy - (roof_eave + 1.8)).abs() < 0.14 { trim } else { glass };
+                }
+                return if ((hy * 3.0) as i32) % 2 == 0 { accent } else { body };
+            }
+            // Dark slate pitched roof over the house body.
+            if (slope_y - hy) < 0.55f32.max(s) {
+                return slate;
+            }
+            return body;
+        }
+        // ── Prominent 2-Story 3-Sided Polygonal Bay Window on the north side of each house front (lu = -hw+0.3 .. +0.75).
+        let bay_u0 = -hw + 0.35;
+        let bay_u1 = 0.75;
+        let bay_mid = (bay_u0 + bay_u1) * 0.5;
+        let bay_hw = (bay_u1 - bay_u0) * 0.5;
+        let in_bay_u = lu >= bay_u0 && lu <= bay_u1;
+        if w > 7.8 && in_bay_u {
+            let edge_t = ((lu - bay_mid).abs() - bay_hw * 0.55).max(0.0) / (bay_hw * 0.45);
+            let bay_proj = 7.8 + 1.55 * (1.0 - edge_t * 0.75); // crisp 3-sided polygonal bay bevel!
+            if w > bay_proj {
+                return 0;
+            }
+            // Bay roof cornice & floor belt courses.
+            if hy >= 8.95 || (hy - 5.5).abs() < 0.25 || (hy - 2.1).abs() < 0.25 {
+                return trim;
+            }
+            // Ground-floor raised basement bay windows (0.4..1.8) + 2 tall Victorian stories (2.3..5.2 and 5.7..8.7).
+            let fy = if hy >= 5.5 { hy - 5.5 } else if hy >= 2.1 { hy - 2.1 } else { -1.0 };
+            let on_face = bay_proj - w < 0.45f32.max(s);
+            if fy >= 0.0 && on_face {
+                // Three tall narrow double-hung Victorian sash windows across the 3 facets of the bay!
+                let pane_c = (lu - bay_mid).abs() < 0.62;
+                let pane_side = ((lu - bay_mid).abs() - bay_hw * 0.68).abs() < 0.46;
+                if (pane_c || pane_side) && (0.45..2.85).contains(&fy) {
+                    let sash = (fy - 1.65).abs() < 0.12 || (fy - 0.45) < 0.14 || (2.85 - fy) < 0.14;
+                    return if sash { trim } else if bay_proj - w < 0.18 && s <= 0.25 { 0 } else { glass };
+                }
+                // Decorative Queen Anne spandrel panel below each window.
+                if fy < 0.45 {
+                    return accent;
+                }
+            }
+            if hy < 2.1 && on_face && (lu - bay_mid).abs() < 0.85 && (0.6..1.7).contains(&hy) {
+                return glass;
+            }
+            return body;
+        }
+        // ── Recessed Covered Front Entry Porch & Stairs on the south side of each house front (lu = +0.75 .. +hw-0.2).
+        if w > 7.8 && lu > bay_u1 {
+            // Elevated front porch stairs descending toward Steiner St sidewalk (w = 7.8..11.0).
+            if w <= 11.2 && hy < 2.2 {
+                let step_h = 2.15 * (1.0 - ((w - 8.2).max(0.0) / 3.0)).clamp(0.0, 1.0);
+                if hy <= step_h {
+                    return if (lu - (bay_u1 + 0.18)).abs() < 0.18 || (lu - (hw - 0.25)).abs() < 0.18 { trim } else { kind(CONCRETE, grey(4)) };
+                }
+            }
+            // Porch deck, white balustrade, turned white corner columns & porch cornice (w = 7.8..9.6).
+            if w <= 9.6 {
+                if (2.1..2.35).contains(&hy) || (5.3..5.65).contains(&hy) {
+                    return trim;
+                }
+                // Porch railing balusters.
+                if (2.35..3.15).contains(&hy) && w > 9.2 && lu < bay_u1 + 0.9 {
+                    return if hy > 3.0 || line(lu, 0.35, 0.0, 0.12, s) { trim } else { 0 };
+                }
+                // Turned white porch columns supporting the second-floor porch roof.
+                if (2.3..5.35).contains(&hy) && w > 9.15 && ((lu - (bay_u1 + 0.2)).abs() < 0.2 || (lu - (hw - 0.35)).abs() < 0.2) {
+                    return trim;
+                }
+                // Upstairs decorative porch balcony rail (5.65..6.45).
+                if (5.65..6.45).contains(&hy) && w > 9.2 {
+                    return if hy > 6.3 || line(lu, 0.4, 0.0, 0.12, s) { trim } else { 0 };
+                }
+            }
+            return 0;
+        }
+        // ── Main Victorian house body (w = -9.0..+7.8).
+        if w >= -9.0 && w <= 7.8 {
+            let on_front = 7.8 - w < 0.6f32.max(s);
+            let on_rear = w + 9.0 < 0.5f32.max(s);
+            if on_front {
+                if hy >= 9.0 || (hy - 5.5).abs() < 0.22 || (hy - 2.1).abs() < 0.22 {
+                    return trim;
+                }
+                // Recessed panelled front entry door with transom on porch side (lu > 0.9).
+                if lu > 1.1 && lu < hw - 0.6 && (2.2..4.9).contains(&hy) {
+                    if hy > 4.2 {
+                        return glass; // glass fanlight/transom
+                    }
+                    return if 7.8 - w < 0.25 { 0 } else { kind(WOOD, colour(1, 6)) };
+                }
+                // Tall upstairs sash window over the front porch.
+                if lu > 1.2 && lu < hw - 0.7 && (6.0..8.6).contains(&hy) {
+                    let sash = (hy - 7.3).abs() < 0.12 || (lu - (hw * 0.5 + 0.4)).abs() < 0.1;
+                    return if sash { trim } else if 7.8 - w < 0.2 && s <= 0.25 { 0 } else { glass };
+                }
+            }
+            if on_rear && hy > 2.2 && hy < 8.6 && (hy - 2.2).rem_euclid(3.3) > 0.6 && (hy - 2.2).rem_euclid(3.3) < 2.6 && line(lu, 2.8, 0.0, 1.2, s) {
+                return glass;
+            }
+            return if on_front || on_rear || (hw - lu.abs()) < 0.5 { body } else { dark_room };
+        }
+    }
+    0
+}
+
+// ── de Young Museum (Herzog & de Meuron, 2005, Golden Gate Park).
+// Frame: u along the main gallery axis (150 m), w across (74 m, -w facing Music Concourse), y up from 74.5 m.
+// Signature oxidized perforated copper cladding, deeply recessed glass ground floor beneath a sweeping cantilevered
+// copper roof overhang and the Hamon Observation Tower, northeast of the main galleries (#60).
+fn de_young(u: f32, y: f32, w: f32, s: f32) -> Kind {
+    if !(-7.5..46.0).contains(&y) || u.abs() > 78.0 || w.abs() > 42.0 {
+        return 0;
+    }
+    let copper_a = kind(STEEL, colour(2, 8));
+    let copper_b = kind(STEEL, colour(2, 5));
+    let copper_patina = kind(STEEL, colour(6, 9));
+    let dark_steel = kind(STEEL, grey(12));
+    let glass = kind(GLASS, colour(13, 7));
+    let concrete = kind(CONCRETE, grey(5));
+
+    // Refined architectural oxidized copper cladding: uniform warm bronze sheets with fine vertical standing seams
+    // (1.8 m pitch) and subtle horizontal panel joints rather than blocky camouflage noise (#60).
+    let copper_at = |a: f32, b: f32| {
+        if line(a, 1.8, 0.0, 0.14, s) || line(b, 3.2, 0.0, 0.12, s) {
+            copper_b
+        } else if (hash3((a * 0.55).floor() as i32, (b * 0.32).floor() as i32, 0, 29) % 11) == 0 {
+            copper_patina
+        } else {
+            copper_a
+        }
+    };
+
+    // Hamon Tower's floors are parallelograms. The short ends remain parallel to the gallery
+    // grid as their centres slide in opposite directions. OSM ways 1418750068–73 show the
+    // intervening floors. The 0.25 m lidar gives the four corners of the top deck in this frame.
+    if (-78.0..=-48.0).contains(&u) && (8.6..=37.6).contains(&w) && (-7.0..=44.5).contains(&y) {
+        let rise = ((y - 13.0) / 26.0).clamp(0.0, 1.0);
+        let front_w = 9.6 - rise;
+        let back_w = 37.6;
+        let front_mid = -64.15 + 9.15 * rise;
+        let back_mid = -63.65 - 7.5 * rise;
+        let depth = (w - front_w) / (back_w - front_w);
+        let ru = u - (front_mid + depth * (back_mid - front_mid));
+        let rw = w - front_w;
+        let half_width = 4.55 + 1.7 * rise;
+        let face = (half_width - ru.abs()).min(rw).min(back_w - w);
+        if face >= 0.0 {
+            if y < 0.0 { return concrete; }
+            // Most of the deck is at 117.65 m above the Bay. The thin rim reaches 118.9 m.
+            if y > 43.2 {
+                return if face < 0.45f32.max(s * 0.5) { dark_steel } else { 0 };
+            }
+            // Panoramic 360-degree glazed observation floor near the top (37.5..41.2 m).
+            if (37.5..41.2).contains(&y) {
+                if face < 0.8f32.max(s) {
+                    let post = line(ru + rw, 3.2, 0.0, 0.25, s);
+                    return if post { dark_steel } else { glass };
+                }
+                return if y < 38.0 { concrete } else { 0 };
+            }
+            // Perforated oxidized copper tower skin with narrow vertical slit windows.
+            if face < 0.7f32.max(s) && s <= 0.6 && (8.0..35.0).contains(&y) && line(ru + rw, 4.6, 0.0, 0.35, s) && (y as i32) % 7 < 3 {
+                return glass;
+            }
+            return copper_at(ru + rw, y);
+        }
+    }
+
+    // 2. Main 3-Story Sweeping Copper Museum Volume (148 x 72 m, height 13.8 m).
+    if u.abs() > 74.5 || w.abs() > 36.5 || y > 14.2 {
+        return 0;
+    }
+    if y < 0.0 {
+        return if u.abs() <= 71.0 && w.abs() <= 33.0 { concrete } else { 0 };
+    }
+    // Signature sculptural cantilevered copper roof slab (11.2..13.8 m) overhanging deeply recessed Music Concourse plaza!
+    if y >= 11.2 {
+        // Flush linear architectural roof skylight above the central concourse hall (no exposed solid notch).
+        let skylight = (u - 6.0).abs() < 4.5 && w > -18.0 && w < 8.0 && y > 13.3;
+        if skylight {
+            return if line(u, 2.2, 0.0, 0.22, s) || line(w, 2.6, 0.0, 0.22, s) { dark_steel } else { glass };
+        }
+        return if y > 13.4 { kind(ROOFING, grey(10)) } else { copper_at(u + w, y) };
+    }
+    // Deeply recessed transparent glass ground floor & entry court (0..5.2 m).
+    if y < 5.2 {
+        if u.abs() > 67.0 || w.abs() > 28.0 {
+            // Slender dark steel columns supporting the dramatic cantilevered copper overhang.
+            if (w + 33.0).abs() < 0.45 && u.abs() <= 70.0 && line(u, 11.0, 0.0, 0.6, s) {
+                return dark_steel;
+            }
+            return 0;
+        }
+        let face = (67.0 - u.abs()).min(28.0 - w.abs());
+        if face < 0.8f32.max(s) {
+            let along = if 67.0 - u.abs() < 28.0 - w.abs() { w } else { u };
+            return if line(along, 2.8, 0.0, 0.2, s) { dark_steel } else { glass };
+        }
+        return concrete;
+    }
+    // Upper copper-clad gallery box (5.2..11.2 m) with crisp horizontal clerestory ribbon windows.
+    if u.abs() <= 72.0 && w.abs() <= 33.5 {
+        let face = (72.0 - u.abs()).min(33.5 - w.abs());
+        if face < 0.8f32.max(s) && (7.6..9.1).contains(&y) && s <= 0.8 {
+            let along = if 72.0 - u.abs() < 33.5 - w.abs() { w } else { u };
+            if (along + 4.0).rem_euclid(14.0) < 7.5 {
+                return glass;
+            }
+        }
+        return copper_at(u + w, y);
+    }
+    0
+}
+
 thread_local! {
     static FACES: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
 }
@@ -1146,6 +2794,40 @@ mod tests {
         }
     }
 
+    #[test]
+    fn city_hall_roof_matches_the_survey_sections() {
+        // Heights above the 17.6 m BAY1 foot at centres of 1 m samples in both City Hall squares.
+        for (u, w, measured) in [
+            (44.5, -0.5, 25.2), (22.5, -6.5, 11.1), (28.5, -8.5, 13.1),
+            (53.5, 42.5, 23.0), (28.5, 23.5, 25.1), (5.5, -39.5, 29.3), (19.5, -1.5, 34.6),
+            (8.5, -0.5, 67.5), (-4.5, -1.5, 69.8), (1.5, -1.5, 84.4),
+        ] {
+            let top = (0..95).rev().find(|&y| city_hall(u, y as f32 + 0.5, w, 1.0) != 0)
+                .map_or(0.0, |y| (y + 1) as f32);
+            assert!((top - measured).abs() <= 1.2, "at ({u}, {w}): roof {top} m, lidar {measured} m");
+        }
+    }
+
+    #[test]
+    fn city_hall_lantern_opens_below_its_finial() {
+        let (u, w) = (0.5, -1.5);
+        assert_eq!(city_hall(u, 76.0, w, 0.2), 0, "sky between the lantern columns");
+        assert_ne!(city_hall(u + 2.6, 76.0, w, 0.2), 0, "lantern shaft");
+        assert_eq!(city_hall(u + 4.0, 84.0, w, 0.2), 0, "narrow spire");
+        assert_ne!(city_hall(u, 93.5, w, 0.2), 0, "published finial height");
+        assert_eq!(city_hall(u, 93.7, w, 0.2), 0);
+    }
+
+    #[test]
+    fn city_hall_owns_the_courts_and_leaves_the_sidewalk_to_the_map() {
+        for (u, w) in [(43.0, 47.0), (63.3, 3.0), (38.0, -48.0), (0.0, 52.0)] {
+            assert!(!owns(CITY_HALL, u, 2.0, w));
+            assert_eq!(city_hall(u, -1.0, w, 0.4), 0, "foundation at ({u}, {w})");
+        }
+        assert!(owns(CITY_HALL, 28.0, 20.0, -9.0));
+        assert!(owns(CITY_HALL, 3.0, 6.0, 48.0));
+    }
+
     /// How wide the tower's outline is at a height, seen square on, in cells of `s`.
     fn width(y: f32, s: f32) -> f32 {
         let n = (80.0 / s) as i32;
@@ -1184,8 +2866,10 @@ mod tests {
             assert_ne!(golden_gate(u, 226.95, GG_PLANE, 0.1), 0);
             assert_eq!(golden_gate(u, 227.05, GG_PLANE, 0.1), 0);
         }
-        assert_eq!(material(golden_gate(0.05, 77.95, 0.05, 0.1)), ASPHALT);
-        assert_eq!(golden_gate(0.05, 78.25, 0.05, 0.1), 0);
+        assert_eq!(material(golden_gate(0.05, 77.95, 2.05, 0.1)), ASPHALT);
+        assert_eq!(golden_gate(0.05, 78.25, 2.05, 0.1), 0);
+        // Movable concrete/yellow median barrier runs down the centre line of the 6-lane deck (#60).
+        assert_eq!(material(golden_gate(0.05, 78.25, 0.05, 0.1)), CONCRETE);
         assert_eq!(material(golden_gate(600.05, 75.3, 3.05, 0.1)), ASPHALT);
         assert!((1..600).all(|j| golden_gate(300.05, j as f32 * 0.1 + 0.05, 0.05, 0.1) == 0));
         // Past a quarter of the way along the span, between two hangers, a cable is 119 m up: in every size of cell one cell of it or two
@@ -1197,10 +2881,11 @@ mod tests {
             assert!(!held.is_empty() && held.len() as f32 * s <= 1.2f32.max(2.0 * s), "{s} m cells: {held:?}");
             assert!(held.iter().all(|y| (y - high).abs() <= 0.6f32.max(s)), "{s} m cells: {held:?} against {high}");
         }
-        // A hanger is there in cells of 0.4 m and left out of cells of 1.6 m.
+        // A hanger is visible through cells of 1.6 m and left out at 3.2 m (#60).
         let hanger = |s: f32| (-1..=1).any(|i| golden_gate(((15.24 * 10.0 / s).floor() + i as f32) * s + s / 2.0, 84.0 + s / 2.0, (GG_PLANE / s).floor() * s + s / 2.0, s) != 0);
         assert!(hanger(0.4));
-        assert!(!hanger(1.6));
+        assert!(hanger(1.6));
+        assert!(!hanger(3.2));
     }
 
     #[test]
@@ -1251,6 +2936,19 @@ mod tests {
     }
 
     #[test]
+    fn golden_gate_leaves_the_marin_gully_open_in_near_and_distant_views() {
+        // Marin tile 0/183_250 (#60): 636 m north of the main span's middle, 40 m to the bay side, the ground is 17 m
+        // over the water and the deck 67 m. The stand-in bluff made a black wall of rock between them.
+        let world = |y: f32, ground: f32| kind_at_world(GOLDEN_GATE, 1276.0, y, y - ground, 40.0, 0.4);
+        assert_eq!(world(40.0, 17.0), 0, "rock bluff over Marin's own hillside");
+        assert_eq!(world(40.0, -3.0), 0, "water cells do not generate a projecting cliff");
+        assert_eq!(kind_at(GOLDEN_GATE, 1276.0, 40.0, 40.0, 0.4), 0, "far bridge faces must leave room for the measured gully");
+        assert!(!owns(GOLDEN_GATE, 1276.0, 40.0, 40.0));
+        // The north anchorage block still stands on the real ground under the deck.
+        assert_eq!(material(kind_at_world(GOLDEN_GATE, 1080.0, 50.0, 50.0 - 26.0, 0.0, 0.4)), CONCRETE);
+    }
+
+    #[test]
     fn suspension_bridges_own_their_spans_in_far_and_high_cells_while_keeping_shore_below() {
         assert!(owns(GOLDEN_GATE, -800.0, 0.0, 0.0));
         assert!(owns(GOLDEN_GATE, -800.0, 60.0, 14.0));
@@ -1259,5 +2957,245 @@ mod tests {
         assert!(owns(BAY_BRIDGE, 0.0, 0.0, 0.0));
         assert!(owns(BAY_BRIDGE, 0.0, 50.0, 10.0));
         assert!(!owns(BAY_BRIDGE, 0.0, 10.0, 0.0));
+        // Golden Gate also owns its south anchorage (clearing the embedded building at u=-1149 m) and south pier
+        // fender (clearing the concrete lidar spike beside the pier), while keeping Fort Point under the arch (#60).
+        assert!(owns(GOLDEN_GATE, -1149.0, 40.0, -3.0));
+        assert!(owns(GOLDEN_GATE, -640.0, 10.0, 44.0));
+        assert!(!owns(GOLDEN_GATE, -1022.0, 10.0, 28.0));
+    }
+
+    #[test]
+    fn every_sf_landmark_has_reach_night_and_distinct_geometry() {
+        let all = [
+            SALESFORCE, GOLDEN_GATE, TRANSAMERICA, BAY_BRIDGE, FERRY_BUILDING, SUTRO_TOWER, CITY_HALL, FINE_ARTS,
+            FORT_POINT, ACADEMY_SCIENCES, JAPANESE_TEA_GARDEN, BOTANICAL_GARDEN, CONSERVATORY, PAINTED_LADIES, DE_YOUNG,
+        ];
+        for sort in all {
+            assert!(reach(sort).is_some(), "missing reach for sort {sort}");
+            assert!(night(sort).is_some(), "missing night for sort {sort}");
+        }
+        // Fort Point: red brick casemates + open central parade courtyard.
+        assert_eq!(material(fort_point(30.0, 8.0, 0.0, 0.2)), BRICK);
+        assert_eq!(fort_point(0.0, 8.0, 0.0, 0.2), 0);
+        // The measured high domes flank the glazed piazza at the same depth. The plaza path behind the
+        // museum is only 5.5 m wide, so the canopy must release the gardens to either side of it.
+        let surface = |u, w| academy_sciences(u, academy_roof_height(u, w) - 0.1, w, 0.2);
+        assert_eq!(material(surface(-30.0, -18.0)), GLASS);
+        assert_eq!(material(surface(-29.25, -18.0)), STEEL);
+        assert_eq!(material(surface(0.0, -19.0)), GLASS);
+        assert_eq!(material(surface(19.0, -19.0)), GRASS);
+        assert_eq!(material(academy_sciences(1.3, 6.0, -55.8, 0.2)), GLASS);
+        // Conservatory Valley has planted parterres downhill of the public galleries.
+        assert_eq!(surface_at(CONSERVATORY, 0.0, 72.0, 71.0, 0.2).map(material), Some(LEAVES));
+        // Painted Ladies: all 7 distinct houses rise sequentially up Steiner St with pitched slate roofs.
+        for (idx, &(um, base)) in [(-21.15f32, 0.0f32), (-12.25, 0.8), (-5.2, 1.4), (1.85, 2.2), (8.8, 2.8), (16.05, 3.4), (23.25, 4.0)].iter().enumerate() {
+            assert_ne!(painted_ladies(um, base + 4.0, 6.0, 0.2), 0, "house at u={um}");
+            let peak = if idx == 0 { CORNER_CROWN - 0.15 } else { 13.25 };
+            assert_eq!(material(painted_ladies(um, base + peak, 0.0, 0.2)), ROOFING, "gable roof at u={um}");
+        }
+        // de Young Museum: copper cladding and twisting 44 m Hamon Observation Tower.
+        assert_eq!(material(de_young(0.0, 10.0, 33.2, 0.2)), STEEL);
+        assert_eq!(material(de_young(-53.0, 39.0, 8.9, 0.2)), GLASS);
+        assert_ne!(de_young(-63.0, 42.5, 23.0, 0.2), 0);
+        // Palace of Fine Arts lagoon turns concrete-coded basin east of rotunda into real WATER.
+        assert_eq!(surface_at(FINE_ARTS, 55.0, 0.0, 0.6, 0.2).map(material), Some(WATER));
+    }
+    #[test]
+    fn conservatory_walk_climbs_eighteen_level_stone_treads() {
+        let mut last = -3.5;
+        for i in 0..18 {
+            let w = 49.85 - (i as f32 + 0.5) * (7.0 / 18.0);
+            let top = conservatory_stairs(0.6, w).unwrap();
+            assert!((top - last - 2.8 / 18.0).abs() < 0.001);
+            for u in [-5.0, 3.0, 7.0] {
+                assert_eq!(conservatory_stairs(u, w - 0.1), Some(top));
+                assert_eq!(material(kind_at(CONSERVATORY, u, top - 0.05, w, 0.1)), CONCRETE);
+                assert_eq!(kind_at(CONSERVATORY, u, top + 0.3, w, 0.1), 0);
+            }
+            last = top;
+        }
+        assert!(conservatory_stairs(-7.5, 46.0).is_none());
+        assert!(conservatory_stairs(0.6, 54.0).is_none());
+    }
+
+    #[test]
+    fn conservatory_roof_follows_the_survey_across_the_public_galleries() {
+        // Independent lidar columns in 546.7_4180.5, metres over the 74.4 m terrace.
+        for (u, w, height) in [
+            (-15.5, 2.5, 5.2), (16.5, -2.5, 2.6), (32.5, 10.5, 5.3),
+            (1.5, 2.5, 18.3), (1.5, 6.5, 13.4), (1.5, 9.5, 8.9), (1.5, 15.5, 5.1),
+        ] {
+            let top = (0..240).rev().map(|n| n as f32 * 0.1)
+                .find(|&y| conservatory(u, y, w, 0.2) != 0).unwrap_or_default();
+            assert!((top - height).abs() < 0.9, "at {u}, {w} expected {height} m, drew {top}");
+        }
+        for size in [0.4_f32, 0.8, 1.0, 1.6] {
+            for (u, w) in [(-15.5, 1.5), (16.5, 1.5), (2.5, 3.5)] {
+                let hits = (0..64).map(|i| (i as f32 + 0.5) * size)
+                    .any(|y| y > 3.5 && conservatory(u, y, w, size) != 0);
+                assert!(hits, "roof missing at {u}, {w} with {size} m cells");
+            }
+        }
+        // The long central border is flanked by walks, then four beds. The original medallion
+        // covered those walks and erased the palms standing above them.
+        for (u, w, flowers) in [(0.7, 91.0, true), (-21.2, 59.0, true), (32.0, 39.6, true),
+                                (4.5, 60.0, false), (-21.2, 63.0, false), (0.0, 45.0, false)] {
+            assert_eq!(conservatory_surface(u, w, 0.2).is_some(), flowers);
+            assert!(!owns(CONSERVATORY, u, 4.0, w));
+            assert_eq!(kind_at(CONSERVATORY, u, 0.2, w, 0.2), 0, "far foliage must follow terrain");
+        }
+        // The separated rear growing houses and both projection kiosks keep their surveyed cells.
+        for (u, w) in [(16.0, -10.0), (-9.8, 28.0), (10.5, 28.0)] {
+            assert!(!owns(CONSERVATORY, u, 4.0, w));
+            assert_eq!(conservatory(u, 4.0, w, 0.2), 0);
+            assert_eq!(conservatory_surface(u, w, 0.2), None);
+        }
+    }
+
+    #[test]
+    fn hamon_observation_deck_follows_the_surveyed_parallelogram() {
+        // Local 0.25 m lidar reads 117.5–117.7 m at the first two points, and 75–80 m at the last two.
+        // The deck spans the front and back of the long parallelogram, with the gallery or park beside it.
+        for (u, w) in [(-53.0, 12.0), (-75.0, 36.0)] {
+            assert_ne!(de_young(u, 42.0, w, 0.4), 0, "missing observation deck at {u}, {w}");
+        }
+        for (u, w) in [(-72.0, 20.0), (-74.0, 22.0)] {
+            assert_eq!(de_young(u, 42.0, w, 0.4), 0, "tower over the park at {u}, {w}");
+        }
+    }
+
+    #[test]
+    fn academy_roof_matches_the_surveyed_domes_and_south_canopy_edge() {
+        // In the raw lidar both summits are about 22.3 m above the registry datum. At w=52 m
+        // the DataSF ring is only the narrow central walkway. The garden 40 m to its side is open.
+        assert_ne!(kind_at(ACADEMY_SCIENCES, -30.0, 21.5, -18.0, 0.2), 0);
+        assert_ne!(kind_at(ACADEMY_SCIENCES, 30.0, 21.5, -18.0, 0.2), 0);
+        assert!(!owns(ACADEMY_SCIENCES, 40.0, 12.0, 52.0));
+        assert_eq!(kind_at(ACADEMY_SCIENCES, 40.0, 12.0, 52.0, 0.4), 0);
+    }
+
+
+    /// The gardens' parts stand where OpenStreetMap maps them (#60). Each place is an OSM way's middle in the
+    /// landmark's frame (u east, w south of its `at`); the ways are named at the constants in this file.
+    #[test]
+    fn tea_garden_parts_stand_on_their_mapped_footprints() {
+        let g = |u: f32, y: f32, w: f32| japanese_tea_garden(u, y, w, 0.2);
+        // The Pagoda (way 34221099) at (-17.8, 9.2), 8.2 m across: a storey at its middle, and nothing 22 m north
+        // of it where it was drawn before (-16, -12).
+        assert_ne!(g(-17.8, 3.0, 9.2), 0);
+        assert!(!matches!(material(g(-17.8, 3.0, 9.2)), LEAVES));
+        assert_eq!(g(-16.0, 3.0, -12.0), 0);
+        assert_eq!(g(-17.8, 3.0, 9.2 + 6.5), 0, "the pagoda keeps to its 8.2 m footprint");
+        // The Tea House (way 34220947) at (33.2, -21.9) in the north-east, not across the garden at (-14, 24).
+        assert_ne!(g(33.2, 2.0, -21.9), 0);
+        assert_eq!(g(-14.0, 2.0, 24.0), 0);
+        // The Drum Bridge (way 136898969) crosses at (30.75, 3.0), running north and south.
+        assert_eq!(material(g(30.75, 2.1, 3.0)), WOOD);
+        assert_eq!(g(9.0, 4.0, 8.0), 0);
+        // The Main Gate (way 494967002, node 392430963) at (57.5, -3.9).
+        assert_ne!(g(57.5, 6.0, -3.9), 0);
+        assert_eq!(g(42.0, 6.0, -2.0), 0);
+        // The pond (way 409163924) is water inside its outline, and the old invented lobe at (2, 13) is not.
+        assert_eq!(surface_at(JAPANESE_TEA_GARDEN, 20.0, 38.0, 75.0, 0.2).map(material), Some(WATER));
+        assert_ne!(surface_at(JAPANESE_TEA_GARDEN, 2.0, 13.0, 75.0, 0.2).map(material), Some(WATER));
+        // Outside the mapped fence (way 30900516) the park is the map's own: the old square's corner, the drive.
+        assert!(!owns(JAPANESE_TEA_GARDEN, 58.0, 2.0, 55.0));
+        assert!(!owns(JAPANESE_TEA_GARDEN, -58.0, 2.0, -58.0));
+        assert_eq!(surface_at(JAPANESE_TEA_GARDEN, 58.0, 55.0, 75.0, 0.2), None);
+        assert!(owns(JAPANESE_TEA_GARDEN, 0.0, 2.0, 0.0));
+        // Mapped buildings the rule does not draw stay the map's: the Gift Shop and the Temple Gate.
+        assert!(!owns(JAPANESE_TEA_GARDEN, 35.1, 2.0, -37.1));
+        assert!(!owns(JAPANESE_TEA_GARDEN, -9.1, 2.0, 25.2));
+        assert_eq!(g(35.1, 2.0, -37.1), 0);
+    }
+
+    #[test]
+    fn botanical_garden_draws_only_what_is_mapped_in_its_box() {
+        let g = |u: f32, y: f32, w: f32| botanical_garden(u, y, w, 0.2);
+        // The Great Meadow (way 476290501) is grass: no invented pond or Moon Viewing Pavilion on it.
+        assert_eq!(surface_at(BOTANICAL_GARDEN, -26.0, -4.0, 74.0, 0.2).map(material), Some(GRASS));
+        assert_eq!(g(-10.0, 1.5, -4.0), 0);
+        // No glasshouse at the gate: nothing of the rule's is glass anywhere in its box.
+        for u in (-76..=76).step_by(2) {
+            for w in (-56..=56).step_by(2) {
+                for y in [1.0, 3.0, 6.0] {
+                    assert_ne!(material(g(u as f32, y, w as f32)), GLASS, "glass at ({u}, {y}, {w})");
+                }
+            }
+        }
+        // The fountain (way 1036243321) at (26.2, 21.3), its pool water and its court gravel.
+        assert_eq!(surface_at(BOTANICAL_GARDEN, 26.2, 21.3 + 0.6, 74.0, 0.2).map(material), Some(WATER));
+        assert_eq!(surface_at(BOTANICAL_GARDEN, 26.2 - 5.0, 21.3, 74.0, 0.2).map(material), Some(SAND));
+        // The County Fair Building (way 25822470) and the ticket kiosk (way 839987588) are the map's, not erased.
+        assert!(!owns(BOTANICAL_GARDEN, 45.0, 3.0, 25.0));
+        assert_eq!(g(45.0, 3.0, 25.0), 0);
+        assert_eq!(surface_at(BOTANICAL_GARDEN, 45.0, 25.0, 74.0, 0.2), None);
+        assert!(!owns(BOTANICAL_GARDEN, 43.5, 2.0, -3.7));
+        assert!(owns(BOTANICAL_GARDEN, 0.0, 2.0, 0.0));
+    }
+
+    #[test]
+    fn the_garden_leaves_the_surveyed_southern_ponds_to_the_terrain() {
+        for (u, w) in [(-17.0, 63.0), (-57.0, 75.0), (-62.0, 112.0)] {
+            assert_eq!(botanical_surface(u, w, 0.2), None);
+            assert!(!owns(BOTANICAL_GARDEN, u, 1.0, w));
+            assert_eq!(botanical_garden(u, 0.5, w, 0.2), 0);
+        }
+    }
+
+    #[test]
+    fn steiner_corner_has_two_bays_and_a_recessed_entrance() {
+        // Cross-sections of way 261412887 at 722 Steiner. The upper limit on the square bay is
+        // independently visible at 67.5 m above the Bay in the 0.25 m lidar (base 60.6 m).
+        let front = |u: f32, y: f32| {
+            (50..=115).rev().map(|i| i as f32 * 0.1)
+                .find(|&w| painted_ladies(u, y, w, 0.1) != 0).unwrap_or(0.0)
+        };
+        for (u, w) in [(-23.8, 7.8), (-22.1, 6.3), (-19.5, 7.4), (-18.0, 6.7)] {
+            assert!((front(u, 4.0) - w).abs() < 0.25, "at {u} got {} expected {w}", front(u, 4.0));
+        }
+        assert!(front(-23.8, 8.0) < 6.5);
+        assert!(front(-19.5, 8.0) > 7.0);
+    }
+
+    /// The owner saw seven like gables (#60). In the photo the dark corner house, 722, has a flat-crowned hipped
+    /// roof, and only the six to its south have front gables. Sampled at the cells of every size the rule is baked
+    /// at (0.2 m to the realm's 1.6 m) across each house's frontage 3 m above its eave, halfway back: 722's crown is
+    /// roof over most of it, a gable only near its middle. On 722's front above the eave is roof or air, never a wall.
+    #[test]
+    fn painted_ladies_corner_house_is_hipped_and_the_six_are_gabled() {
+        let houses = [(-21.15f32, 4.55f32, 0.0f32), (-12.25, 3.55, 0.8), (-5.2, 3.6, 1.4), (1.85, 3.45, 2.2), (8.8, 3.5, 2.8), (16.05, 3.45, 3.4), (23.25, 3.45, 4.0)];
+        for (idx, &(um, hw, base)) in houses.iter().enumerate() {
+            for s in [0.2f32, 0.4, 0.8, 1.6] {
+                let eave = base + if idx == 0 { 10.4 } else { 9.4 };
+                let y = ((eave + 3.0) / s).floor() * s + s / 2.0;
+                let cells: Vec<f32> = (0..(2.0 * hw / s) as i32 + 2)
+                    .map(|i| ((um - hw) / s).floor() * s + s / 2.0 + i as f32 * s)
+                    .filter(|u| (u - um).abs() < hw - 0.1)
+                    .collect();
+                let share = cells.iter().filter(|&&u| painted_ladies(u, y, 0.0, s) != 0).count() as f32 / cells.len() as f32;
+                if idx == 0 {
+                    let width = share * cells.len() as f32 * s;
+                    assert!(width > hw, "722's crown spans {width:.2} m of its {:.2} m frontage at {s} m cells", 2.0 * hw);
+                } else {
+                    // A 7 m frontage is only four or five columns at 1.6 m. Its measured lot position
+                    // can put a narrow gable equally across two columns. Bound its width in metres.
+                    let expected = (2.0 * hw) * (1.0 - (y - eave) / 4.0).max(0.0);
+                    let width = share * cells.len() as f32 * s;
+                    assert!((width - expected).abs() <= s + 0.01, "house {idx}: {width} m, expected {expected} at {s}");
+                    if s <= 0.4 { assert!(share < 0.35); }
+                }
+            }
+            if idx == 0 {
+                for lu in [-3.0f32, -1.5, 0.0, 1.5, 3.0] {
+                    for hy in [10.4f32, 11.4, 12.4] {
+                        let k = painted_ladies(um + lu, base + hy, 8.1, 0.2);
+                        assert!(k == 0 || material(k) == ROOFING, "722 front at lu={lu} hy={hy} is a wall, not roof");
+                    }
+                }
+            } else {
+                assert_ne!(painted_ladies(um, base + 12.4, 8.1, 0.2), 0, "house {idx} has a gable face");
+            }
+        }
     }
 }

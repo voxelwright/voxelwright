@@ -14,6 +14,17 @@ The faces ship in the release as its `far` section and `.far` objects. Their for
 
 `pack.mjs` gives each place one owner. Inside the wedge the wedge's faces win; a tile the wedge holds only in part takes each face by where its middle is. Lidar faces are left out wherever a landmark rule owns the place.
 
+Mapped lagoons can sit at the same elevation as the Bay. The square baker labels their low surfaces and islands `ground-inland`, so the packer preserves them when it filters open sea. The Palace lagoon and both islands are sampled in the packaged release by `engine/sf/check_water.py`.
+
+### Past the survey
+
+The faces cover only the 155 surveyed squares and the landmarks. The land past them, such as the Marin Headlands behind the Golden Gate and the East Bay, stays the cells' to draw, from the planet's tiles:
+
+- `page/world.ts` leaves a coarse column past the handover empty, unasked, only where far faces draw the whole of it (`drawsWhole` in `far.ts`). It makes every other column. Before #60 it emptied them all, and from the Golden Gate's shore camera the headlands behind the north tower were open sea.
+- A tile that holds only a landmark's faces (pack's owner `hero`, the listing's `landmarks`: the four tiles of the Golden Gate's Marin end) is not handed over. Its faces are drawn over the cells, which keep its ground.
+
+`node test/far-ground.mjs [--far <manifest.json>]` checks both, without a GPU.
+
 In the wedge, faces begin 100 m from the eye instead of 500 m, but only through a lens narrower than 50 degrees. That is where the first view's 25 degree lens makes each cell 3 to 7 pixels across, and the wedge's finer faces look better. The listing's `wedge` says where it is. Cut the first view (`landing.mjs`) with `--reach 100` so its first picture has that foreground.
 
 The wedge's colours were fitted under the photograph's light (`landing/ina/light.json`). The listing's `light` carries it, and `far.ts` uses it only inside the wedge through a narrow lens, which is all the photograph vouches for. Faces take the march's fog as cells do.
@@ -68,3 +79,5 @@ To put new far tiles or a new first-view cut into a release, restock it ([releas
 | `?farfaces=` | 12000000 | The most faces held |
 | `?farlanding=URL` | | A first-view cut's listing, for a release without one |
 | `?farcutfit=` | 1.6 | How much taller than its tallest picture the first-view cut is still trusted |
+
+The two-metre ground cells use the same inland shorelines as the near bake. A mapped island keeps its own ground colour. The source signature includes the water geometry for the square, so a changed shore invalidates its distant ground.

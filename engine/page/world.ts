@@ -230,6 +230,8 @@ export class World {
   patience = 10_000
   /** First level wholly past the far model's reach: made after the near boxes so cold landing fetches only what precedes the handover. */
   farFrom = Infinity
+  /** Whether the far model draws the whole of a box of cells (x0, z0, x1, z1; far.ts `drawsWhole`): past `farFrom` such a column is left empty, unasked. Any other is fetched. */
+  farDraws: (x0: number, z0: number, x1: number, z1: number) => boolean = () => false
   /** The core the workers were last told to use (`recore`), for one hired after. */
   private core: string | null = null
   /** Columns made while a tile they need had not come (#450): made again when due, a little later each time. */
@@ -430,8 +432,10 @@ export class World {
         }
         if (!any) continue
         const reach = this.reach[ask.level]?.get(column(ask.sx, ask.sz)) ?? []
-        if (ask.level >= this.farFrom && reach.length === 0) {
-          // Past the far model's handover with no edits: mark empty air directly without fetching coarse city tiles.
+        const side = SIDE << level.index
+        if (ask.level >= this.farFrom && reach.length === 0 && this.farDraws(ask.sx * side, ask.sz * side, (ask.sx + 1) * side, (ask.sz + 1) * side)) {
+          // Past the far model's handover with no edits, where its faces draw the whole column: mark empty air directly
+          // without fetching coarse city tiles. Where they do not (land past the survey, #60), the column is made.
           for (let sy = ask.y0; sy <= ask.y1; sy++) {
             const slot = level.slot(ask.sx, sy, ask.sz)
             if (level.state[slot] !== FLYING && level.state[slot] !== STALE_FLYING) continue

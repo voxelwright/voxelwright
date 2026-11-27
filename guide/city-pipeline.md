@@ -11,7 +11,7 @@ Raw and baked data live under `~/.village/engine`, never in git. Git holds the c
 
 `sf-squares.json` lists every 1 km square that touches DataSF's shoreline polygons: 155 squares with lidar (`lidar`) and 11 made from planet data (`planet`), offshore islands among them. A square is named by the kilometres of its south-west corner in UTM zone 10N, for example `551.7_4183.5`. `coverage.py` regenerates the list from DataSF and the USGS lidar project, and records a hash of each response.
 
-The release pinned now names all 155 lidar squares. Around them, the run cuts planet tiles from Overture and Mapterhorn out to 500 m, 4 km and 16 km at the three levels (`RADIUS` in `full_run.py`).
+The release pinned now names all 155 lidar squares. Around the county, the run cuts planet tiles from Overture and Mapterhorn out to 500 m, 4 km and 16 km at the three levels (`RADIUS` in `coverage.py`). The inventory's `landmarkExtras` lists the additional tiles needed to walk up to landmarks outside those bounds, including the Marin approach to the Golden Gate Bridge. The six-square pilot omits the surrounding planet tiles.
 
 ## Stages
 
@@ -75,6 +75,8 @@ Two small files tie a checkout to its data:
 
 To build a staged candidate before it is pinned, run `node engine/sf/build.mjs --staged STAGE`, where `STAGE` is the folder holding its `current.json`. To bundle it without uploading, run `node deploy/data.mjs pack-local PIN DIRECTORY`.
 
+A bake machine that already has the pinned bundle can restore its street graphs, vehicles and other shared inputs with `node deploy/data.mjs fetch /path/to/data.tar`. This checks the archive against the same digest as a network fetch.
+
 ## Promotion
 
 A release with new tiles must pass a visual panel before its pointer moves. `release.py` stages a candidate and prints its digest. A person or agent scores the 16 fixed cameras in `engine/bay/neighbourhoods.json` against reference photographs, at street level and at 100 m. `--panel RECEIPT` moves the pointer only when no score falls below the previous pin or the floors in `engine/bay/panel-floors.json` (`check` in `engine/bay/panel_gate.py`). A restock that changes only street life, vehicles or the far model keeps the tiles, so it needs no panel. [Cut a new release](/sf-release#cut-a-new-release) lists the steps.
@@ -89,10 +91,62 @@ Every layer keeps its own terms, listed in [DATA-LICENSES.md](https://github.com
 
 The shipped city includes public street lamp positions and trolley wire paths from San Francisco Public Works, whose layer records state no licence. The owner chose to include them. `--no-public-works-fixtures` bakes lamps and wires from OSM alone; start a fresh output directory when switching. Adding a source means adding its row to `DATA-LICENSES.md` and to the skill, with how its terms were checked.
 
+## Landmarks, ordinary houses and multi-city fidelity
+
+Every city follows three tiers so ordinary streets, parks and iconic landmarks all read accurately without hand-authoring every house:
+
+1. **Semantic ingest (`earth.py`, `street_sources.py`, `street_detail_sources.py`, `street_detail.py`).** Overture Maps and OpenStreetMap already carry building materials, colours, roof shapes, inland water bodies and garden polygons. `earth.py` preserves `facade_material`, `facade_color`, `roof_shape`, `roof_material` and `roof_color` (sculpting gabled, hipped, pyramidal and domed roofs rather than flattening them, and rendering living green roofs and glazed conservatories in their true materials). `street_sources.py` and `street_detail_sources.py` retain those tags plus inland water and garden polygons alongside road geometry in the same OSM pass, and `street_detail.py` stamps inland ponds and lagoons as `WATER` so elevated park basins ripple and reflect in `core/src/bay.rs` rather than turning into concrete yards.
+2. **Ordinary-house facade rules (`core/src/bay.rs`, `street_detail.py`, `page/march.ts`).** Surveyed bay windows and recessed porches inherit street-facing windows across faceted chains, narrow angled bay panes centre a single sash window rather than falling blank, footprints that already trace bays skip duplicate synthetic bay extrusion, and stepped lower porches or pitched gables never protrude floating parapet cornice slabs or get sliced flat. Painted plaster walls render as smooth stucco with subtle course tooling rather than heavy horizontal clapboard ribs across every neighbourhood.
+3. **Parametric landmarks and landscape heroes (`core/src/heroes.rs`, `sf/heroes.json`, `sf/landmark-tiles.mjs`).** Iconic bridges, civic buildings, museums, conservatories, stepped historic rows and botanical or tea gardens are built from reusable architectural and landscape primitives (arches, ribbed domes, pagoda eaves, pitched gables, hipped crowns, arched footbridges, stone lanterns, specimen trees, ponds and floral parterres). `bay.rs` supports overlapping heroes (such as Fort Point beneath the Golden Gate Bridge's south arch) and terrain-hugging ground-surface overrides (such as the Palace of Fine Arts lagoon, Japanese Tea Garden pond and Conservatory Valley parterres). The two Golden Gate Park gardens are sited from OpenStreetMap ways named beside each constant in `heroes.rs`: a garden draws only inside its mapped fence, leaves mapped buildings it does not draw (the Tea Garden's Gift Shop and Temple Gate, the Botanical Garden's County Fair Building and ticket kiosk) to the map, and its native tests check each part at its mapped place. The Botanical Garden leaves its ponds to the surveyed terrain. The near cells and the distant ground both read the same shoreline rings. `sf/landmark-tiles.mjs` covers both ends of suspension bridges (including Marin Headlands and Yerba Buena Island) so the approach roads have ground underfoot.
+
+## Place and check a landmark
+
+Start with the footprint, ground datum and an identifiable feature in a survey or photograph. Register what was measured and what was drawn by eye in `sf/heroes.json`. Read a footprint with the aerial beside it. At the California Academy of Sciences the rectangular canopy measures about 161 by 102 metres. A 5.5-metre-wide walkway extends another 30 metres. Treating its bounding box as the roof used to cover part of the garden.
+
+Check each part that gives a building its silhouette. The Conservatory’s two-tier Palm House rises about 18 metres above its terrace and the long galleries rise about 5 metres. The transverse galleries project toward the visitor at both ends. Its mapped flower borders follow the slope. The main walk rises 2.8 metres on eighteen stone treads. Its step count comes from OSM way 867911035 and the local lidar gives the two landing elevations. The palms and rear growing houses keep their surveyed positions. [Gardens of Golden Gate Park exterior photograph](https://gggp.org/wp-content/uploads/2023/11/hero-cof.jpg)
+
+At a bridge approach, pick the rendered surface over the gully and compare its elevation with the terrain tile. Where there is measured land, the Golden Gate’s northern trestle spans it.
+
+For a broad roof, sample the original lidar in the landmark's own coordinate frame. This reproduces the Academy's five-metre grid. Each value is the median return over a two-metre patch, in decimetres above its datum. The aerial shows the large field of circular skylights over one dome and the smaller cluster over the other. [Architect's aerial photograph](https://www.fondazionerenzopiano.org/en/project/california-academy-of-sciences/image-717.pdf)
+
+```sh
+~/.village/engine/bay/venv/bin/python engine/bay/roof_samples.py \
+  ~/.village/engine/bay/sf-450-city/inputs/546.7_4179.5.zip \
+  'California Academy of Sciences' --u -65 65 --w -55 25 --spacing 5
+```
+
+Choose a separate grid between the samples used to build the roof. Compare the survey with the upward faces drawn by the compiled core. Run the same command with the previous core to check that it catches the original defect. Select a solid roof patch for each distinctive part, such as a low gallery or an observation deck. A missing face fails the check. The tolerance is in metres and should reflect the survey quality and cell size.
+
+```sh
+~/.village/engine/bay/venv/bin/python engine/bay/roof_samples.py \
+  ~/.village/engine/bay/sf-450-city/inputs/546.7_4179.5.zip \
+  'California Academy of Sciences' --u -62.5 62.5 --w -52.5 22.5 --spacing 5 \
+  --compare-core engine/page/core.wasm --max-p90 1
+```
+
+Keep a fixed review camera for each registered landmark in `sf/landmark-views.json`. For a photographic comparison, match the eye height and lens as well as the viewing direction. An optional sixth camera value gives the vertical field of view in degrees. The Conservatory’s central walk uses a standing eye and a 30-degree lens. Use separate output directories for the pinned build and the candidate. The same command can draw the neighbourhood panel using its saved poses. It reads the actual release and renderer from the loaded page, waits for the near cells and distant mesh, and records both digests beside each PNG.
+
+```sh
+node engine/sf/landmark-shots.mjs --dist "$BASELINE" --out "$SHOTS/before"
+node engine/sf/landmark-shots.mjs --dist "$CANDIDATE" --out "$SHOTS/after"
+node engine/sf/landmark-shots.mjs --dist "$CANDIDATE" --out "$SHOTS/panel" \
+  --poses ~/.village/engine/bay/450-panel/fixed-poses.json --hour 15
+```
+
+Check the upper floors of towers separately. The de Young's main galleries were within a metre of the lidar at half of the sampled locations, while the observation deck missed much of its footprint. The mapped floors shear between two parallel ends. The lidar fixes the top deck as a long parallelogram. [Architect’s drawings and photographs](https://www.herzogdemeuron.com/projects/173-de-young-museum/)
+
+Check individual outlines within an architectural row. At 722 Steiner the survey distinguishes a two-metre square bay and a taller angled bay on either side of a recessed entrance. Copying the façade from the six neighbouring houses put one face 1.3 metres into the street. [Corner footprint](https://www.openstreetmap.org/way/261412887)
+
+For one place add `--place 'Golden Gate Bridge'`. A private server reached over a local tunnel can be captured with `--server http://127.0.0.1:PORT`. Compare the full-size frames alongside a reference with a known pose. Record which features the reference actually shows. For ordinary houses, check adjacent frontages as well. A repair can smooth one roof while adding steps to the next.
+
+The visitor map calls the lake northwest of the Great Meadow Waterfowl Pond. OpenStreetMap calls it McBean Wildfowl Pond and records its shoreline and island as relation 2792384. A closed-way-only importer missed the lake. Keep outer rings and island holes together, test a point on each, and retain the mapped outline for older survey archives. The retained shorelines in `bay/sf-garden-water.json` cover three survey squares, including the Palace of Fine Arts lagoon. That lagoon sits near sea level. Its traced outer shore identifies the ground that survives open-sea filtering in the distant view, and its two inner rings keep the islands dry. More recent observations of the same feature take precedence. Both the near ground and the distant terrain rasterize these rings at their own sample positions. [Garden visitor map](https://gggp.org/wp-content/uploads/2023/10/Map-SFBG-General-Visitor-Map-May-2022.pdf) · [OSM relation](https://www.openstreetmap.org/relation/2792384)
+
 ## Check a change
 
 ```sh
 ~/.village/engine/bay/venv/bin/python -m unittest discover -s engine/bay -p 'test_*.py'
+node engine/sf/landmark-audit.mjs --manifest "$RELEASE/manifest.json"
+~/.village/engine/bay/venv/bin/python engine/sf/check_water.py "$RELEASE/manifest.json"
 cd engine && npm run sf      # the realm's checks in Chrome
 ```
 

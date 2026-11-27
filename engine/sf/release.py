@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bay"))
 from compact_store import TileStore, link_libraries, read as read_base
@@ -80,10 +81,18 @@ def cut(source, far, record):
     return listing
 
 
+def landmark_tiles(listing):
+    keys = listing.get("landmarks", [])
+    if not isinstance(keys, list) or any(not isinstance(k, str) or k not in listing["tiles"] for k in keys):
+        raise ValueError("landmarks must name tiles in this far listing")
+    return set(keys)
+
+
 def restock(out, life=None, cars=None, landing=None, base=None, far=None):
     """Stage a pinned release again with new street life, vehicles, far tiles or landing cut; every other object stays
     as it is. `far` is a far.json whose tiles replace the base's tiles of the same keys (each checked as `generate`
-    checks them), and whose `wedge` and `light`, where it has them, replace the base's.
+    checks them), along with the ground ownership of those keys. Its `wedge` and `light`, where supplied,
+    replace the base's.
 
     The candidate's tiles, names, graphs and far bands are the base release's own (OUT's pin unless --base names
     another), so its panel scores carry over unchanged; it is staged beside it (APFS clones, the old release untouched)
@@ -97,9 +106,9 @@ def restock(out, life=None, cars=None, landing=None, base=None, far=None):
     files = {}
 
     def record(path, name):
-        files[name] = path
         with path.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        files[name] = path, digest
         return {"path": name, "sha256": digest, "bytes": path.stat().st_size}
 
     replaced = [kind for kind, source in (("life", life), ("cars", cars)) if source]
@@ -111,6 +120,11 @@ def restock(out, life=None, cars=None, landing=None, base=None, far=None):
         mine = inventory.get("far")
         if not mine or any(listing.get(k) != mine[k] for k in ("version", "size", "bands", "lods")):
             raise ValueError("far tiles need a release with the same far model")
+        landmarks = landmark_tiles(mine).difference(listing["tiles"]) | landmark_tiles(listing)
+        if landmarks:
+            mine["landmarks"] = sorted(landmarks)
+        else:
+            mine.pop("landmarks", None)
         for key, bands in listing["tiles"].items():
             if key not in mine["tiles"] or len(bands) != 3:
                 raise ValueError(f"far tile {key} is not the base's")
@@ -135,25 +149,37 @@ def restock(out, life=None, cars=None, landing=None, base=None, far=None):
     dest = out / "releases" / digest
     if dest.exists():
         raise ValueError(f"{dest} already exists")
-    tmp = out / "releases" / f".restock-{digest}"
-    shutil.rmtree(tmp, ignore_errors=True)
-    tmp.mkdir()
-    for entry in old.iterdir():
-        if entry.name in (*replaced, "manifest.json") or entry.name.startswith(("panel-", ".")):
-            continue
-        subprocess.run(["/bin/cp", "-cR", entry, tmp / entry.name], check=True)
-    if landing:
-        shutil.rmtree(tmp / "far" / "landing", ignore_errors=True)
-    for path in gone:
-        (tmp / path).unlink(missing_ok=True)
-    if (old / ".bay-store").is_symlink():
-        (tmp / ".bay-store").symlink_to(os.readlink(old / ".bay-store"))
-    for name, source in files.items():
-        (tmp / name).parent.mkdir(parents=True, exist_ok=True)
-        (tmp / name).unlink(missing_ok=True)
-        shutil.copyfile(source, tmp / name)
-    (tmp / "manifest.json").write_bytes(manifest)
-    tmp.rename(dest)
+    with TemporaryDirectory(prefix=".restock-", dir=dest.parent) as work:
+        tmp = Path(work) / "release"
+        tmp.mkdir()
+        for entry in old.iterdir():
+            if entry.name in (*replaced, "manifest.json") or entry.name.startswith(("panel-", ".")):
+                continue
+            target = tmp / entry.name
+            if entry.is_symlink() and not (entry.name == "far" and (far or landing)):
+                target.symlink_to(os.readlink(entry))
+            elif sys.platform == "darwin":
+                subprocess.run(["/bin/cp", "-cRL", entry, target], check=True)
+            elif entry.is_dir():
+                shutil.copytree(entry, target)
+            else:
+                shutil.copy2(entry, target)
+        if landing:
+            shutil.rmtree(tmp / "far" / "landing", ignore_errors=True)
+        for path in gone:
+            (tmp / path).unlink(missing_ok=True)
+        if (old / ".bay-store").is_symlink():
+            (tmp / ".bay-store").symlink_to(os.readlink(old / ".bay-store"))
+        for name, (source, expected) in files.items():
+            target = tmp / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.unlink(missing_ok=True)
+            shutil.copyfile(source, target)
+            with target.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+                    raise ValueError(f"{name} changed while restocking")
+        (tmp / "manifest.json").write_bytes(manifest)
+        tmp.rename(dest)
     print(digest, "staged with", len(files), "new objects; everything else as", release)
     return digest
 
@@ -292,6 +318,7 @@ def generate(
         far = json.loads(far_index.read_text())
         if far.get("version") != 1 or far["size"] != 5000 or far["bands"] != [4, 1, 0]:
             raise ValueError("unsupported far inventory")
+        landmark_tiles(far)
         for key, bands in far["tiles"].items():
             if (
                 not re.fullmatch(r"-?(?:0|[1-9][0-9]*)_-?(?:0|[1-9][0-9]*)", key)

@@ -94,6 +94,7 @@ The core and the page choose a level by the same rule, `least_step` in [bay.rs](
 | `credit` | One line, added to the manifest's `credits`. |
 | `wedge` | Optional. The finer photographed wedge: apex `at` in cells, bearings `from` and `to`, reach `far` in metres. |
 | `light` | Optional. `fill` and `gain`, the light the wedge's colours were fitted under. |
+| `landmarks` | Optional. Keys of tiles that hold only landmarks' faces, with no survey square's or wedge's. `far.ts` draws their faces over the cells and leaves their ground to the cells. A listing without it hands every listed tile over, as before. |
 | `landing` | Optional. The faces seen from the first view's eye: `eye` in cells, `tiles` as one record per key at `far/landing/<key>.far`, and the camera it was cut for, such as `fov`, `size`, `yaw`, `pitch` and `heights`. |
 
 `release.py` refuses a far listing unless `version` is 1, `size` is 5000 and `bands` is `[4, 1, 0]`, and it checks each object's path, length and hash. A first-view cut's tiles must be keys the far listing has.
@@ -143,6 +144,8 @@ The body follows at byte 64, in this order:
 | trunks | count × 4 `int32` | x, z, crown top, thickness |
 
 The building's style word packs cells per storey (bits 0 to 7), cells per bay (8 to 15), a home flag (16), a special form (17 and 18: 1 Coit Tower, 2 the Transamerica Pyramid, 3 a tall lobby or arcade), a triple-storey flag (19), the ground floor's use (20 to 22) and a seed (24 to 31).
+
+On loading a fine tile, the core samples the roof inside each ordinary building's footprint to fill low or missing lidar returns along its edge. It also smooths isolated roof spikes and reconstructs missing street eaves in memory. Previously pinned BAY1 tiles receive these repairs when loaded by the updated core.
 
 Two trailers may follow the trunks, in this order. Any other trailing bytes make the pack invalid.
 
@@ -212,7 +215,7 @@ Never edit a staged release. Stage a new one, which gets a new name. The code ho
 - `release.py --panel` moves a staging pointer only with a receipt naming this candidate, the current predecessor, the tested core's Wasm and the panel spec, with no score below the previous pin or `engine/bay/panel-floors.json`.
 - `build.mjs` by default builds only the release `engine/sf/pilot/current.json` pins, and fails when the staging folder does not hold it.
 - `deploy/data.mjs pack` refuses a staged manifest whose SHA-256 is not the pin.
-- `deploy/data.mjs fetch` refuses a bundle made for another pin or whose index does not hash to the recorded digest, and checks every file's length and SHA-256.
+- `deploy/data.mjs fetch` checks the pin, the index digest and each restored file's length and SHA-256. Passing a local `data.tar` as an argument applies the same checks to a bundle already on disk.
 </Warning>
 
 ### The data bundle

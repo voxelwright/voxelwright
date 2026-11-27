@@ -57,6 +57,7 @@ let checks = [
   ['water', 'node', ['test/water.mjs'], true],
   ['space', 'node', ['test/space.mjs'], true],
   ['far', 'node', ['test/far.mjs'], true],
+  ['far-ground', 'node', ['test/far-ground.mjs'], false],
   ['shared', 'node', ['test/shared.mjs'], true],
   ['people', 'node', ['test/people.mjs'], true],
   ['living', 'node', ['test/living.mjs'], true],
