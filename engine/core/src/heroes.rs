@@ -46,7 +46,7 @@ pub const REALM_MOST: i32 = 16;
 pub fn reach(sort: u32) -> Option<[f32; 6]> {
     match sort {
         SALESFORCE => Some([-34.0, 0.0, -34.0, 34.0, 327.0, 34.0]),
-        GOLDEN_GATE => Some([GG_SOUTH - 10.0, -30.0, -54.0, GG_NORTH + 140.0, GG_TOP + 1.0, 54.0]),
+        GOLDEN_GATE => Some([GG_SOUTH - 10.0, -30.0, -100.0, GG_NORTH + 140.0, GG_TOP + 1.0, 54.0]),
         TRANSAMERICA => Some([-29.0, 0.0, -29.0, 29.0, TA_TOP + 1.0, 29.0]),
         BAY_BRIDGE => Some([BB_WEST - 16.0, -30.0, -30.0, BB_EAST + 16.0, 162.0, 30.0]),
         FERRY_BUILDING => Some([-FB_HALF - 1.0, 0.0, -FB_DEEP - 1.0, FB_HALF + 1.0, FB_TOP + 1.0, FB_DEEP + 1.0]),
@@ -79,7 +79,7 @@ pub fn owns(sort: u32, u: f32, y: f32, w: f32) -> bool {
             ((-1095.0..=1095.0).contains(&u) && w.abs() <= 30.0 && (y <= 0.0 || y >= 22.0))
                 || ((u + GG_TOWER).abs() <= 42.0 && w.abs() <= 52.0 && y >= 0.0)
                 || ((-1265.0..-1090.0).contains(&u) && w.abs() <= 34.0 && y >= 0.0)
-                || ((1050.0..=GG_NORTH + 135.0).contains(&u) && w.abs() <= 52.0 && y >= 0.0)
+                || ((1050.0..=GG_NORTH + 135.0).contains(&u) && (w - gg_bend(u)).abs() <= 52.0 && y >= 0.0)
         }
         BAY_BRIDGE => (BB_WEST..=BB_EAST).contains(&u) && w.abs() <= 26.0 && (y <= 0.0 || y >= 24.0),
         // The rotunda, the colonnade's arc, and the open lagoon basin east of the rotunda (not the exhibition hall behind).
@@ -105,6 +105,7 @@ pub fn owns(sort: u32, u: f32, y: f32, w: f32) -> bool {
 pub fn surface_at(sort: u32, u: f32, w: f32, ground_m: f32, s: f32) -> Option<Kind> {
     match sort {
         FINE_ARTS => fine_arts_surface(u, w, ground_m),
+        GOLDEN_GATE => golden_gate_surface(u, w, ground_m),
         JAPANESE_TEA_GARDEN => tea_garden_surface(u, w, s),
         BOTANICAL_GARDEN => botanical_surface(u, w, s),
         CONSERVATORY => conservatory_surface(u, w, s),
@@ -796,7 +797,8 @@ fn fine_arts(u: f32, y: f32, w: f32, s: f32) -> Kind {
 // legs, their setbacks, the four portal struts over the roadway and the bracing under it are as Overture's parts
 // have them (from OpenStreetMap: legs 27.4 m apart, 14 by 8 m at the pier, struts at 111, 151, 185 and 215 m).
 // The concrete pylons, the arch over Fort Point, the anchorages and the approach bents are placed by eye from
-// photographs, not surveyed; the south approach is drawn straight and in truth curves.
+// photographs, not surveyed; the south approach is drawn straight and in truth curves. The north approach follows
+// US 101's mapped line and lands on the surveyed ground (`GG_101`, `GG_LANDING`).
 const GG_TOWER: f32 = 640.0;
 const GG_PYLON: f32 = 983.0;
 const GG_SOUTH: f32 = -1340.0;
@@ -805,11 +807,45 @@ const GG_TOP: f32 = 227.0;
 /// The cables, the trusses and the legs' middles: this far either side of the centre line.
 const GG_PLANE: f32 = 13.7;
 const GG_PANEL: f32 = 7.62;
+/// The north anchorage's far face: past it the roadway is the north approach, carrying US 101 onto Marin.
+const GG_ANCHOR_N: f32 = 1110.0;
+/// Where the north approach lands, and how high: the deck meets tile 0/183_250's ground (USGS CA_SanFrancisco_B23
+/// 1 m bare earth, NAVD88 metres, taken as the foot's datum) on 101's line at u 1413 m, 73.0 m up. The district
+/// publishes no length for either approach (abutment to abutment 2,737 m, the suspended spans 1,966 m).
+const GG_LANDING: f32 = 1413.0;
+const GG_LANDING_Y: f32 = 73.0;
+/// US 101's middle line over the north approach, (u, w): halfway between Overture's two carriageways (2026-10-21.0,
+/// segments 1b5877f0 and 82e8434e), which leave the bridge's axis at u 1220 m and bend towards the ocean.
+const GG_101: [(f32, f32); 9] =
+    [(1220.0, 0.0), (1253.0, -3.5), (1282.0, -8.5), (1311.0, -16.5), (1325.0, -21.5), (1354.0, -34.5), (1380.0, -48.5), (1405.0, -66.0), (1425.0, -81.0)];
+
+/// Where 101's middle line is across the frame (w) at `u`, and how it turns there (dw/du): the axis south of the bend.
+fn gg_line(u: f32) -> (f32, f32) {
+    if u <= GG_101[0].0 {
+        return (0.0, 0.0);
+    }
+    let i = GG_101.iter().position(|p| p.0 >= u).unwrap_or(GG_101.len() - 1).max(1);
+    let ((u0, w0), (u1, w1)) = (GG_101[i - 1], GG_101[i]);
+    let turn = (w1 - w0) / (u1 - u0);
+    (w0 + turn * (u - u0), turn)
+}
+
+fn gg_bend(u: f32) -> f32 {
+    gg_line(u).0
+}
 
 /// How high the roadway is: highest in the middle of the main span, falling away past the towers.
+/// Past the north anchorage it climbs evenly to where the approach lands.
 fn gg_road(u: f32) -> f32 {
     let a = u.abs();
-    if a <= GG_TOWER { 75.0 + 3.0 * (1.0 - (a / GG_TOWER) * (a / GG_TOWER)) } else { 75.0 - 0.012 * (a - GG_TOWER) }
+    if a <= GG_TOWER {
+        75.0 + 3.0 * (1.0 - (a / GG_TOWER) * (a / GG_TOWER))
+    } else if u > GG_ANCHOR_N {
+        let from = 75.0 - 0.012 * (GG_ANCHOR_N - GG_TOWER);
+        from + (GG_LANDING_Y - from) * ((u - GG_ANCHOR_N) / (GG_LANDING - GG_ANCHOR_N)).min(1.0)
+    } else {
+        75.0 - 0.012 * (a - GG_TOWER)
+    }
 }
 
 /// How high a cable's middle is, and how steep it is there: a parabola between the towers, another down each side
@@ -829,6 +865,13 @@ fn member(off: f32, half: f32, s: f32) -> bool {
     off.abs() < half.max(s * 0.55)
 }
 
+/// Under the north approach the tiles draw 101 a second time, on the gully floor: Overture's carriageways carry no
+/// level, so the map lays them on the ground the whole way from the anchorage (and over the water before it). There
+/// the floor is grass; to either side, and on the abutment where the deck comes down to the ground, the map stands.
+fn golden_gate_surface(u: f32, w: f32, ground_m: f32) -> Option<Kind> {
+    (u > GG_ANCHOR_N && u < GG_LANDING && (w - gg_bend(u)).abs() <= 15.0 && ground_m < gg_road(u) - 3.0).then(|| kind(GRASS, OWN))
+}
+
 fn golden_gate(u: f32, y: f32, w: f32, s: f32) -> Kind {
     golden_gate_over(u, y, w, s, f32::NEG_INFINITY)
 }
@@ -837,16 +880,23 @@ fn golden_gate(u: f32, y: f32, w: f32, s: f32) -> Kind {
 fn golden_gate_over(u: f32, y: f32, w: f32, s: f32, ground: f32) -> Kind {
     let orange = kind(STEEL, colour(0, 4));
     let concrete = kind(CONCRETE, grey(5));
-    let (a, aw) = (u.abs(), w.abs());
     if !(-30.0..GG_TOP).contains(&y) || !(GG_SOUTH - 6.0..GG_NORTH + 135.0).contains(&u) {
         return 0;
     }
+    // Past the north anchorage the frame bends with 101: w is measured square across its middle line.
+    let w = if u > GG_ANCHOR_N {
+        let (middle, turn) = gg_line(u);
+        (w - middle) / (1.0 + turn * turn).sqrt()
+    } else {
+        w
+    };
+    let (a, aw) = (u.abs(), w.abs());
     // ── Marin Headlands coastal bluff & abutment at the north end (u > 1065 m) so the bridge anchors into Marin
     // terrain rather than ending over empty ocean when Marin county tiles are absent (#60). Over Marin's own land it
     // is not drawn: there it was a wall of rock from the deck down to the hillside, filling the gully the approach
     // bents cross, and the anchorage and bents below fall through to their own rules.
     if u > 1065.0 && ground <= 0.0 {
-        let road = gg_road(u.min(GG_NORTH));
+        let road = gg_road(u.min(GG_LANDING));
         let t = ((u - 1065.0) / 160.0).clamp(0.0, 1.0);
         // Coastal rocky headland rising steeply out of the strait on both sides of the highway cut.
         let side_lift = ((aw - 15.0).max(0.0) * 0.52).min(24.0) * t;
@@ -865,7 +915,8 @@ fn golden_gate_over(u: f32, y: f32, w: f32, s: f32, ground: f32) -> Kind {
             return kind(ROCK, if (y as i32) % 3 == 0 { grey(9) } else { colour(2, 9) });
         }
     }
-    if u >= GG_NORTH {
+    // The deck ends where it lands, or sooner in a column whose own ground has come up to it.
+    if u >= GG_LANDING || u > GG_ANCHOR_N && ground > gg_road(u) - 0.5 {
         return 0;
     }
     // ── A tower: its pier, its two legs, the struts between them.
@@ -947,7 +998,7 @@ fn golden_gate_over(u: f32, y: f32, w: f32, s: f32, ground: f32) -> Kind {
         }
     }
     // Art Deco light standards along both sidewalks every 45.72 m (3 hanger bays).
-    if s <= 0.8 && dy > 0.0 && dy <= 8.6 && a < GG_NORTH - 12.0 && du.abs() > 10.0 && line(u, 45.72, 22.86, 0.45, s) {
+    if s <= 0.8 && dy > 0.0 && dy <= 8.6 && a < GG_LANDING - 12.0 && du.abs() > 10.0 && line(u, 45.72, 22.86, 0.45, s) {
         if (aw - (GG_PLANE - 0.3)).abs() <= 0.25f32.max(s * 0.5) && dy <= 8.2 {
             return orange;
         }
@@ -1031,7 +1082,7 @@ fn golden_gate_over(u: f32, y: f32, w: f32, s: f32, ground: f32) -> Kind {
         }
         return 0;
     }
-    let (block, last) = if u < 0.0 { (1091.0..1150.0, -GG_SOUTH) } else { (1056.0..1110.0, GG_NORTH) };
+    let (block, last) = if u < 0.0 { (1091.0..1150.0, -GG_SOUTH) } else { (1056.0..GG_ANCHOR_N, GG_LANDING) };
     if under && block.contains(&a) && aw <= 20.0 {
         return concrete;
     }
@@ -2897,6 +2948,56 @@ mod tests {
         assert_eq!(material(kind_at(GOLDEN_GATE, 1276.0, 40.0, 40.0, 0.4)), ROCK, "far view without terrain");
         // The north anchorage block still stands on the real ground under the deck.
         assert_eq!(material(kind_at_world(GOLDEN_GATE, 1080.0, 50.0, 50.0 - 26.0, 0.0, 0.4)), CONCRETE);
+    }
+
+    /// Every kind the Golden Gate rule draws from the south abutment to the north anchorage's far face, hashed.
+    fn golden_gate_to_the_north_anchorage() -> u64 {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for s in [0.4f32, 1.6] {
+            let mut u = GG_SOUTH - 6.0;
+            while u <= 1110.0 {
+                for w in (-54..=54).step_by(1).map(|w| w as f32 + 0.25) {
+                    for y in (-30..227).map(|y| y as f32 + 0.5) {
+                        h = (h ^ golden_gate(u, y, w, s) as u64).wrapping_mul(0x100_0000_01b3);
+                    }
+                }
+                u += s * 2.5;
+            }
+        }
+        h
+    }
+
+    #[test]
+    fn golden_gate_north_approach_leaves_the_bridge_south_of_it_as_it_was() {
+        assert_eq!(golden_gate_to_the_north_anchorage(), 0x725f_bfa6_db5e_1b54, "{:#x}", golden_gate_to_the_north_anchorage());
+    }
+
+    #[test]
+    fn golden_gate_north_approach_follows_highway_101_down_to_its_measured_landing() {
+        // Overture's two US 101 carriageways (2026-10-21.0, transportation segments 1b5877f0, 82e8434e) leave the
+        // bridge's axis at u 1220 m and land 70 m to the ocean side at u 1413 m, where tile 0/183_250 has its ground
+        // at 73.0 m. A deck straight on to u 1360 would stand in the Vista Point car park.
+        let deck = |u: f32, w: f32, ground: f32| {
+            let road = gg_road(u);
+            material(kind_at_world(GOLDEN_GATE, u, road - 0.05, road - 0.05 - ground, w, 0.1))
+        };
+        assert_eq!(deck(1360.0, -37.7, 47.9), ASPHALT, "the approach deck over the gully, on 101's line");
+        assert_eq!(deck(1360.0, 0.0, 57.0), 0, "no deck off 101's line");
+        assert_eq!(deck(1410.0, -69.8, 72.0), ASPHALT, "the deck reaches the abutment");
+        assert!((gg_road(1413.0) - 73.0).abs() < 0.3, "and meets the ground there: {}", gg_road(1413.0));
+        assert_eq!(deck(1430.0, -81.0, 73.7), 0, "past the landing the road is the ground's");
+        // Under the deck the draped copy of the same carriageways is ground, not a second road; the gully's own
+        // service roads and trails to either side keep their class.
+        assert_eq!(surface_at(GOLDEN_GATE, 1250.0, -3.0, 20.0, 0.1).map(material), Some(GRASS));
+        assert_eq!(surface_at(GOLDEN_GATE, 1360.0, -37.7, 47.9, 0.1).map(material), Some(GRASS));
+        assert_eq!(surface_at(GOLDEN_GATE, 1250.0, -36.0, 23.0, 0.1), None);
+        assert_eq!(surface_at(GOLDEN_GATE, 1420.0, -77.0, 73.3, 0.1), None, "on the landing the road stays");
+        // With no terrain (the far model) the stand-in bluff's road cut follows the same line: one road a section.
+        for u in [1330.0f32, 1360.0, 1400.0] {
+            let roads = |w: f32| (0..2270).filter(|&i| material(golden_gate(u, i as f32 * 0.1 - 30.0 + 0.05, w, 0.1)) == ASPHALT).count();
+            assert_eq!(roads(0.0), 0, "u {u}: a road cut on the old straight line");
+            assert!(roads(gg_bend(u)) > 0, "u {u}: no road on 101's line");
+        }
     }
 
     #[test]
