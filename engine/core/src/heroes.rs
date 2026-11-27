@@ -116,8 +116,8 @@ pub fn kind_at_world(sort: u32, u: f32, up: f32, over_g: f32, w: f32, s: f32) ->
     match sort {
         JAPANESE_TEA_GARDEN => japanese_tea_garden(u, over_g, w, s),
         BOTANICAL_GARDEN => botanical_garden(u, over_g, w, s),
-        CONSERVATORY if w > 33.0 && over_g > 0.0 && over_g <= 0.32 => {
-            conservatory_surface(u, w, s).unwrap_or_else(|| conservatory(u, up, w, s))
+        CONSERVATORY if w > 33.0 && over_g > 0.0 => {
+            valley_planting(u, over_g, w, s).unwrap_or_else(|| conservatory(u, up, w, s))
         }
         _ => kind_at(sort, u, up, w, s),
     }
@@ -2166,23 +2166,49 @@ pub(crate) fn conservatory_stairs(u: f32, w: f32) -> Option<f32> {
     Some(-3.5 + tread * (2.8 / 18.0))
 }
 
-fn conservatory_surface(u: f32, w: f32, _s: f32) -> Option<Kind> {
+fn valley_bed(u: f32, w: f32) -> bool {
     if !(33.7..=95.8).contains(&w) || !(-48.0..=60.3).contains(&u) {
-        return None;
+        return false;
     }
-    let bed = VALLEY_BEDS.iter().any(|&(cu, cw, hu, hw, round)| {
+    VALLEY_BEDS.iter().any(|&(cu, cw, hu, hw, round)| {
         let dx = (u - cu).abs();
         let dz = (w - cw).abs();
         dx <= hu && dz <= hw && (!round || (dx / hu).powi(2) + (dz / hw).powi(2) <= 1.0)
-    });
-    if !bed && !(u >= 49.5 && w <= 85.5 && inside(VALLEY_CRESCENT, u, w)) {
+    }) || (u >= 49.5 && w <= 85.5 && inside(VALLEY_CRESCENT, u, w))
+}
+
+/// A bed's soil is hidden by the leaf rosettes the flower spikes rise from.
+fn conservatory_surface(u: f32, w: f32, _s: f32) -> Option<Kind> {
+    valley_bed(u, w).then_some(kind(LEAVES, colour(8, 6)))
+}
+
+/// What grows in the mapped beds, `y` metres over their ground: a plant every 0.45 m, a leafy base, a green stem
+/// and a spike of grouped blooms 0.8 to 1.5 m tall, foxgloves and delphiniums as in the park's photograph.
+/// Drifts about 1.8 m across share a colour. Species, heights and colours are illustrative. None: not a plant.
+fn valley_planting(u: f32, y: f32, w: f32, s: f32) -> Option<Kind> {
+    if y > 1.6 || !valley_bed(u, w) {
         return None;
     }
-    // Seasonal planting is illustrative. Group the blossoms so the lawn paths read between them.
-    let patch = hash3(u.floor() as i32, 0, w.floor() as i32, 83);
-    let bloom = [colour(19, 7), colour(22, 7), colour(3, 7), WHITE][(patch % 4) as usize];
-    let blossom = hash3((u * 3.0).floor() as i32, 1, (w * 3.0).floor() as i32, 83) % 8 < 3;
-    Some(kind(LEAVES, if blossom { bloom } else { colour(8, 6) }))
+    const STEP: f32 = 0.45;
+    let (pu, pw) = ((u / STEP).floor() as i32, (w / STEP).floor() as i32);
+    let rnd = |seed: i32| hash3(pu, seed, pw, 83) as f32 / 4_294_967_296.0;
+    let d = (u - (pu as f32 + 0.25 + 0.5 * rnd(1)) * STEP).hypot(w - (pw as f32 + 0.25 + 0.5 * rnd(2)) * STEP);
+    let tall = 0.8 + 0.7 * rnd(3);
+    let drift = hash3((u / 1.8).floor() as i32, 4, (w / 1.8).floor() as i32, 83);
+    let bloom = [colour(20, 3), colour(20, 1), WHITE, colour(17, 3), colour(21, 2)][(drift % 5) as usize];
+    let leaf = kind(LEAVES, colour(8, 5));
+    if y < 0.3 {
+        return (d < 0.2f32.max(s * 0.5)).then_some(leaf);
+    }
+    if y > tall {
+        return None;
+    }
+    // The spike: blooms over its upper half, narrowing to a green tip.
+    let spike = (y - tall * 0.5) / (tall * 0.5);
+    if spike < 0.0 {
+        return (d < 0.03f32.max(s * 0.5)).then_some(kind(LEAVES, colour(8, 4)));
+    }
+    (d < (0.13 * (1.0 - 0.7 * spike)).max(s * 0.5)).then_some(if spike > 0.9 { leaf } else { kind(LEAVES, bloom) })
 }
 
 fn conservatory(u: f32, y: f32, w: f32, s: f32) -> Kind {
@@ -2206,7 +2232,10 @@ fn conservatory(u: f32, y: f32, w: f32, s: f32) -> Kind {
     let clear = kind(GLASS, colour(14, 7));
     // The park's daylight exterior photograph shows the opaque whitewash on the large panes.
     // Clear entrance lights and muntins remain individually visible in front of that coating.
-    let wash = kind(PLASTER, grey(1));
+    let wash = kind(PLASTER, WHITE);
+    // The glazing bars are a few centimetres: a cell coarser than a quarter metre shows the whitewashed glass.
+    let bar = kind(WOOD, grey(3));
+    let fine = s <= 0.25;
     let du = u - 1.1;
     let dw = w - 2.1;
     let (x, z) = (du.abs(), dw.abs());
@@ -2239,7 +2268,10 @@ fn conservatory(u: f32, y: f32, w: f32, s: f32) -> Kind {
             if dw > 7.0 && x < 1.25 && (3.4..6.6).contains(&y) && !line(du, 0.65, 0.0, 0.09, s) {
                 return clear;
             }
-            return if corner || rail || y < 0.65 || line(y, 1.25, 0.0, 0.10, s) { timber } else { wash };
+            if rail || y < 0.65 {
+                return timber;
+            }
+            return if fine && (corner || line(y, 1.25, 0.0, 0.10, s)) { bar } else { wash };
         }
         return 0;
     }
@@ -2277,8 +2309,12 @@ fn conservatory(u: f32, y: f32, w: f32, s: f32) -> Kind {
     if entry && w > 17.0 && x < 1.55 && y < 3.9 && !line(du, 0.8, 0.0, 0.1, s) {
         return clear;
     }
+    // Over the doors, the portico's arched window under its gable.
+    if entry && w > 17.0 && y >= 4.1 && y < 4.1 + 0.75 * (1.25f32.powi(2) - x * x).max(0.0).sqrt() {
+        return if line(du, 0.6, 0.0, 0.08, s) && s <= 0.25 { timber } else { clear };
+    }
     let along = if end && w >= 2.0 { w } else { u };
-    if line(along, 1.4, 0.0, 0.11, s) || y < 0.6 { timber } else { wash }
+    if y < 0.6 { timber } else if fine && line(along, 1.4, 0.0, 0.11, s) { bar } else { wash }
 }
 
 // ── The Painted Ladies — 710–722 Steiner Street (Matthew Kavanaugh, 1892–1896).
@@ -3000,6 +3036,47 @@ mod tests {
         // Palace of Fine Arts lagoon turns concrete-coded basin east of rotunda into real WATER.
         assert_eq!(surface_at(FINE_ARTS, 55.0, 0.0, 0.6, 0.2).map(material), Some(WATER));
     }
+    #[test]
+    fn conservatory_valley_flowers_stand_on_stems_inside_their_beds() {
+        let cell = |u: f32, y: f32, w: f32, s: f32| kind_at_world(CONSERVATORY, u, y - 2.0, y, w, s);
+        // The paths either side of the central border stay clear from the ground to over a head's height.
+        for w in [60.0, 76.4, 90.0] {
+            for y in [0.05, 0.6, 1.2, 1.9] {
+                assert_eq!(cell(-2.2, y, w, 0.1), 0, "west path at w={w}, y={y}");
+                assert_eq!(cell(3.8, y, w, 0.1), 0, "east path at w={w}, y={y}");
+            }
+        }
+        // In the border, fine cells hold thin stems with grouped blooms above them, not a flat mat.
+        let (mut stems, mut blooms, mut air) = (0, 0, 0);
+        for i in 0..40 {
+            for j in 0..40 {
+                let (u, w) = (-1.2 + i as f32 * 0.1, 70.0 + j as f32 * 0.1);
+                let low = cell(u, 0.45, w, 0.1);
+                let high = cell(u, 1.0, w, 0.1);
+                if low != 0 { stems += 1 } else { air += 1 }
+                if high != 0 && (|k: Kind| (k >> 8) as u8)(high) != colour(8, 4) && (|k: Kind| (k >> 8) as u8)(high) != colour(8, 5) { blooms += 1 }
+            }
+        }
+        assert!(stems > 0 && air > stems * 5, "stems {stems}, air {air}");
+        assert!(blooms > stems, "blooms {blooms}, stems {stems}");
+        // Nothing grows over a metre and a half, so the photograph's view down the border is open.
+        assert_eq!(cell(0.8, 1.65, 76.4, 0.1), 0);
+    }
+
+    #[test]
+    fn conservatory_glass_is_whitewashed_with_only_fine_glazing_bars() {
+        // The gallery roof near its south eaves: at a coarse cell every sample is the whitewash, with no stripes.
+        let (y, w) = (2.0, 6.6);
+        let coarse: std::collections::BTreeSet<Kind> = (0..120).map(|i| conservatory(-25.0 + i as f32 * 0.4, y, w, 0.4)).filter(|&k| k != 0).collect();
+        assert_eq!(coarse.len(), 1, "{coarse:?}");
+        assert_eq!((|k: Kind| (k >> 8) as u8)(*coarse.iter().next().unwrap()), WHITE);
+        // A fine cell still finds the bars.
+        let fine: Vec<Kind> = (0..200).map(|i| conservatory(-25.0 + i as f32 * 0.05, y, w, 0.1)).collect();
+        assert!(fine.iter().any(|&k| material(k) == WOOD), "{fine:?}");
+        // The portico's arched window over the doors.
+        assert_eq!(material(conservatory(1.5, 4.4, 17.1, 0.1)), GLASS);
+    }
+
     #[test]
     fn conservatory_walk_climbs_eighteen_level_stone_treads() {
         let mut last = -3.5;
