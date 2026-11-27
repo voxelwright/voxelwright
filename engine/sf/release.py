@@ -120,7 +120,14 @@ def restock(out, life=None, cars=None, landing=None, base=None, far=None):
         mine = inventory.get("far")
         if not mine or any(listing.get(k) != mine[k] for k in ("version", "size", "bands", "lods")):
             raise ValueError("far tiles need a release with the same far model")
-        landmarks = landmark_tiles(mine).difference(listing["tiles"]) | landmark_tiles(listing)
+        landmarks = landmark_tiles(mine)
+        if "landmarks" in listing:
+            # The producer explicitly identified the ground ownership of every incoming key.
+            landmarks.difference_update(listing["tiles"])
+            landmarks.update(landmark_tiles(listing))
+        else:
+            # A legacy producer did not record ownership. Identical bands still have the same owner.
+            landmarks.difference_update(key for key, bands in listing["tiles"].items() if bands != mine["tiles"].get(key))
         if landmarks:
             mine["landmarks"] = sorted(landmarks)
         else:
@@ -138,6 +145,13 @@ def restock(out, life=None, cars=None, landing=None, base=None, far=None):
         for key in ("wedge", "light"):
             if key in listing:
                 mine[key] = listing[key]
+        if listing.get("credit"):
+            # A partial restock can leave both generations of survey data in use.
+            previous = mine.get("credit", "")
+            sources = [source for line in (previous, listing["credit"]) for source in line.split("; ") if source]
+            mine["credit"] = "; ".join(dict.fromkeys(sources))
+            inventory["credits"] = [c for c in inventory.get("credits", []) if c != previous and c != mine["credit"]]
+            inventory["credits"].append(mine["credit"])
     if landing:
         if "far" not in inventory:
             raise ValueError("a landing cut needs a release with a far model")

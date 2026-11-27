@@ -14,7 +14,7 @@ The faces ship in the release as its `far` section and `.far` objects. Their for
 
 `pack.mjs` gives each place one owner. Inside the wedge the wedge's faces win; a tile the wedge holds only in part takes each face by where its middle is. Lidar faces are left out wherever a landmark rule owns the place.
 
-Mapped lagoons can sit at the same elevation as the Bay. The square baker labels their low surfaces and islands `ground-inland`, so the packer preserves them when it filters open sea. The Palace lagoon and both islands are sampled in the packaged release by `engine/sf/check_water.py`.
+Mapped lagoons can sit at the same elevation as the Bay. The square baker labels their low surfaces and islands `ground-inland`, so the packer preserves them when it filters open sea. The baker merges faces only within the output block. It reads the adjacent cells when calculating a bank’s exposed height. Run `~/.village/engine/landing/ina/venv/bin/python engine/sf/far/test_blocks.py` from the repository root to check that a flat pond and bank remain continuous across block edges. The Palace lagoon and both islands are sampled in the packaged release by `engine/sf/check_water.py`.
 
 ### Past the survey
 
@@ -80,4 +80,4 @@ To put new far tiles or a new first-view cut into a release, restock it ([releas
 | `?farlanding=URL` | | A first-view cut's listing, for a release without one |
 | `?farcutfit=` | 1.6 | How much taller than its tallest picture the first-view cut is still trusted |
 
-The two-metre ground cells use the same inland shorelines as the near bake. A mapped island keeps its own ground colour. The source signature includes the water geometry for the square, so a changed shore invalidates its distant ground.
+The two-metre ground cells use the same inland shorelines as the near bake. A mapped island keeps its own ground colour. The source signature includes the water geometry and any measured pond levels. The packaged water check reads the elevation of actual FAR1 faces and all four near-ground samples at two points in each levelled pond.

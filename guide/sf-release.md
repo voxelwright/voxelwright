@@ -91,7 +91,7 @@ The core and the page choose a level by the same rule, `least_step` in [bay.rs](
 | `bands` | `[4, 1, 0]`: band 0 holds faces 4 m and larger, band 1 faces 1 to 4 m, band 2 the rest. |
 | `lods` | `[16, 8, 4, 2, 1, 0.5, 0.25]`: the face sizes, in metres, each run counts down to. |
 | `tiles` | Key to an array of three records or `null`, one per band at `far/<band>/<key>.far`. An unlisted key has no far coverage. |
-| `credit` | One line, added to the manifest's `credits`. |
+| `credit` | One line, added to the manifest's `credits`. Partial tile replacements combine the previous and incoming credits. |
 | `wedge` | Optional. The finer photographed wedge: apex `at` in cells, bearings `from` and `to`, reach `far` in metres. |
 | `light` | Optional. `fill` and `gain`, the light the wedge's colours were fitted under. |
 | `landmarks` | Optional. Keys of tiles that hold only landmarks' faces, with no survey square's or wedge's. `far.ts` draws their faces over the cells and leaves their ground to the cells. A listing without it hands every listed tile over, as before. |

@@ -2,7 +2,8 @@
   "Golden Gate Bridge": {
     "shore": [46231.4, 65, 65379.7, -22.3, 3.5],
     "deck": [45973.5, 83, 64915.2, -5.1, 8.6],
-    "Marin approach": [46022, 118, 62752, -65.8, -9.8]
+    "Marin approach": [46022, 118, 62752, -65.8, -9.8],
+    "highway landing": [45700.7, 79.5, 62644.1, 171.9, -9.0]
   },
   "Bay Bridge, western span": {
     "south shore": [54864, 58, 67084, -7.6, 1.6]
