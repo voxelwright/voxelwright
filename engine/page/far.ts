@@ -335,28 +335,14 @@ export interface Listing {
   light?: { fill: number; gain: number }
   /** Tiles that hold only landmarks' faces (pack.mjs owner `hero`): drawn over the cells, which keep their ground. */
   landmarks?: string[]
+  /** Listed tiles completely inside the packed survey. Older packs carry no footprint. */
+  ground?: string[]
 }
 type Rec = { path: string; bytes: number; sha256: string }
 
-/**
- * Which tiles the far model draws the ground of: those listed, but for the landmarks' own (`landmarks`). Past its
- * reach the march hands only these over, and the world leaves its coarse boxes empty only where they hold all of one
- * (`drawsWhole`). The far faces are the survey's squares and the landmarks; the land past them (#60: Marin's
- * headlands behind the Golden Gate, the East Bay) is the cells' to draw, from the planet's tiles.
- */
-export const grounded = (listing: Listing): Set<string> => {
-  const landmarks = new Set(listing.landmarks ?? [])
-  return new Set(Object.keys(listing.tiles).filter((key) => !landmarks.has(key)))
-}
+/** A partial or legacy pack may draw faces over the cells without owning the surrounding ground. */
+export const grounded = (listing: Listing): Set<string> => new Set(listing.ground ?? [])
 
-/** Whether the far model draws the whole of a box of cells, from (x0, z0) up to (x1, z1): every tile it reaches is `grounded`. */
-export const drawsWhole = (listing: Listing): ((x0: number, z0: number, x1: number, z1: number) => boolean) => {
-  const owned = grounded(listing), size = listing.size
-  return (x0, z0, x1, z1) => {
-    for (let x = Math.floor(x0 / size); x <= Math.floor((x1 - 1) / size); x++) for (let z = Math.floor(z0 / size); z <= Math.floor((z1 - 1) / size); z++) if (!owned.has(`${x}_${z}`)) return false
-    return true
-  }
-}
 interface Landing { eye: [number, number, number]; tiles: Record<string, Rec>; reach?: number; fov?: number; size?: [number, number]; yaw?: number; pitch?: number; heights?: number[] }
 interface Section { layer: string; pos: [number, number, number]; cell: number; c0: number[]; c2: number[]; uw: [number, number]; start: number; count: number; runs: { way: number; start: number; count: number; lods: number[] }[]; lo: number[]; hi: number[] }
 interface Head { sections: Section[]; styles: { storey: number; bay: number; wide: number; tall: number; glass: number[] }[]; sun: { vector: [number, number, number] } | null; grouped: boolean }
@@ -677,11 +663,14 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       // Out of sight and over a kilometre off, a tile holds only its biggest faces, until the eye turns to it (the
       // march's cells stand in meanwhile): the park's narrow lens had fetched the whole circle round it.
       const need = d >= FURTHEST * 10 ? bands.map(() => false) : d > 10_000 && !seen ? bands.map((_, k) => k === 0) : needs(d, focal, self.detail)
-      let all = true
+      let all = true, bandHeld = false
       for (const [k, h] of t.held.entries()) {
         if (k === C || !t.listed[k]) continue
         if (need[k] && (h === null || h === 'coming')) all = false
-        if (h && h !== 'coming') { held += h.bytes / 20; heldBytes += h.bytes; if (need[k]) h.used = frame }
+        if (h && h !== 'coming') {
+          held += h.bytes / 20; heldBytes += h.bytes
+          if (need[k]) { h.used = frame; bandHeld = true }
+        }
       }
       t.full = all
       // The landing's cut is let go once every band the tile needs is here and the view is not the cut's own, or the eye has left the landing.
@@ -705,10 +694,10 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       // (Through the cut's own view, the cut is a tile's whole, and a tile it has nothing of shows nothing.)
       const hidden = exact && !t.listed[C]
       if (!all && !(exact && cutHeld) && !hidden && seen) whole = false
-      // The march hands a tile over once what it needs is here, or the landing's cut of it while the eye is there (or,
-      // through the cut's own view, a tile it has nothing of): until then its cells stand in. Nor one the world was changed in.
-      // Nor one that holds only a landmark's faces: they are drawn over the cells, which keep its ground (#60).
-      if ((all || cutHeld || hidden) && d < FURTHEST * 10 && !changed.has(t.key) && owned.has(t.key)) {
+      // A cut taken from another angle, a missing band, or a tile touched only by the edge of
+      // the survey can add visible faces without replacing the coarse terrain behind them.
+      const replaces = (all && bandHeld) || (exact && (cutHeld || hidden))
+      if (replaces && d < FURTHEST * 10 && !changed.has(t.key) && owned.has(t.key)) {
         const bx = t.x - map[0], bz = t.z - map[1]
         if (bx >= 0 && bx < 64 && bz >= 0 && bz < 64) { const bit = bz * 64 + bx; cover[bit >> 5] |= 1 << (bit & 31) }
       }
