@@ -55,6 +55,13 @@ const blocks = []
 const meta = { styles: null, sun: null, light: null, credits: [] }
 const read = (dir, owner) => {
   const index = JSON.parse(readFileSync(join(dir, 'index.json'), 'utf8'))
+  let footprint = null
+  if (owner === 'squares' && typeof index.square === 'string') {
+    // bake.py owns exactly this kilometre, regardless of the padding and face bounds in its blocks.
+    const [e, n] = index.square.split('_').map(Number)
+    const x = Math.round(e * 10000) - E0 * 10, z = N0 * 10 - Math.round(n * 10000)
+    if (Number.isFinite(x) && Number.isFinite(z)) footprint = [x, z - 10000, x + 10000, z]
+  }
   const turn = ((index.turn ?? 0) * Math.PI) / 180
   for (const b of index.blocks) {
     const c0 = b.c0 ?? [Math.cos(turn), 0, -Math.sin(turn)], c2 = b.c2 ?? [Math.sin(turn), 0, Math.cos(turn)], st = statSync(join(dir, b.file))
@@ -63,7 +70,7 @@ const read = (dir, owner) => {
     const tiles = []
     if (b.tile) tiles.push(b.tile)
     else for (let x = Math.floor(Math.min(...xs) / SIZE); x <= Math.floor(Math.max(...xs) / SIZE); x++) for (let z = Math.floor(Math.min(...zs) / SIZE); z <= Math.floor(Math.max(...zs) / SIZE); z++) tiles.push(`${x}_${z}`)
-    blocks.push({ owner, path: join(dir, b.file), faces: b.faces, layer: b.layer, frame: { pos: b.pos, cell: b.cell, c0, c2, uw: b.uw ?? [0, 0] }, tiles, sign: `${dir}/${b.file}:${st.size}:${Math.round(st.mtimeMs)}` })
+    blocks.push({ owner, footprint, path: join(dir, b.file), faces: b.faces, layer: b.layer, frame: { pos: b.pos, cell: b.cell, c0, c2, uw: b.uw ?? [0, 0] }, tiles, sign: `${dir}/${b.file}:${st.size}:${Math.round(st.mtimeMs)}` })
   }
   meta.styles ??= index.styles
   if (owner === 'place') { meta.sun = index.sun; meta.light = index.light ?? null }
@@ -175,7 +182,7 @@ for (let at = 0; at < todo.length; at += BATCH) {
       if (b.owner !== 'hero' && b.layer !== 'hero' && !b.layer.startsWith('ground') && ruledTiles.has(key) && ruled(pos[0] + (c0[0] * (e.x0 + e.x1) + c2[0] * (e.z0 + e.z1)) * cell / 2, pos[2] + (c0[2] * (e.x0 + e.x1) + c2[2] * (e.z0 + e.z1)) * cell / 2)) continue
       // The sea is the march's to draw: bare ground no higher than a metre over it is where the lidar had a return off
       // the water (matte.py and bake.py take that for land), and it drew grey bands across the Bay.
-      if (b.layer.startsWith('ground') && pos[1] + e.y1 <= 10) continue
+      if (b.layer.startsWith('ground') && b.layer !== 'ground-inland' && pos[1] + e.y1 <= 10) continue
       // A landmark's faces are drawn as far as its tile is: a lattice tower 300 m tall is made of thin bars, each one
       // under a pixel from across the city, that together are what one sees of it.
       const size = b.owner === 'hero' ? LODS[0] : sizeOf(e, cell), band = BANDS.findIndex((least) => size >= least)
@@ -245,6 +252,19 @@ listing.credit = [...new Set(meta.credits.flatMap((c) => c.split('; ')))].join('
 // The light the place's colours were fitted under (#423's light.json), for page/far.ts to draw every face in.
 if (meta.light) listing.light = meta.light
 if (blocks.some((b) => b.owner === 'place')) listing.wedge = { at: [Math.round((we - E0) * 10), Math.round((N0 - wn) * 10)], from: wfrom, to: wto, far: wfar }
+// The tiles that hold only landmarks' faces (no square's nor the place's): page/far.ts draws them over the cells and
+// leaves their ground to the cells (#60: the Golden Gate's Marin end is past the survey).
+const landmarks = Object.keys(listing.tiles).filter((key) => owner.get(key) === 'hero').sort()
+if (landmarks.length) listing.landmarks = landmarks
+// Check the union of all source squares, including tiles split across a square seam. The wedge or a
+// single face in a tile supplies no such guarantee. A partial tile keeps its coarse cells.
+listing.ground = Object.keys(listing.tiles).filter((key) => {
+  const [x, z] = key.split('_').map((n) => Number(n) * SIZE)
+  const footprints = [...new Set(by.get(key).map((i) => blocks[i].footprint).filter(Boolean))]
+  // Coverage can change only at a square edge. Check each resulting rectangle's low (inclusive) corner.
+  const cuts = (low, axis) => [low, ...footprints.flatMap((r) => [r[axis], r[axis + 2]]).filter((v) => v > low && v < low + SIZE)]
+  return cuts(x, 0).every((u) => cuts(z, 1).every((v) => footprints.some(([x0, z0, x1, z1]) => x0 <= u && u < x1 && z0 <= v && v < z1)))
+}).sort()
 mkdirSync(out, { recursive: true })
 writeFileSync(join(out, 'far.state.json'), JSON.stringify(sources))
 writeFileSync(join(out, 'far.json.part'), JSON.stringify(listing))
