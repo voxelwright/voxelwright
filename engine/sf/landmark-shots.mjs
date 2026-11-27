@@ -18,7 +18,8 @@ const poses = JSON.parse(readFileSync(values.poses ?? new URL('./landmark-views.
 const places = values.place ?? Object.keys(poses)
 for (const name of places) if (!Object.hasOwn(poses, name)) throw Error(`No fixed camera for ${name}`)
 const views = places.flatMap((name) => Object.entries(poses[name]).map(([view, camera]) => {
-  if (!Array.isArray(camera) || camera.length !== 5 || !camera.every(Number.isFinite)) throw Error(`Invalid camera at ${name}, ${view}`)
+  if (!Array.isArray(camera) || ![5, 6].includes(camera.length) || !camera.every(Number.isFinite) ||
+      (camera.length === 6 && !(camera[5] > 0 && camera[5] < 180))) throw Error(`Invalid camera at ${name}, ${view}`)
   const file = [name, view].map((s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')).join('--')
   return { name, view, camera, file }
 }))
@@ -45,8 +46,9 @@ try {
   let pin, runtime
   for (const { name, view, camera, file } of views) {
     coreHash = undefined
+    const fov = camera[5] ?? 65
     const params = new URLSearchParams({ first: '0', street: '0', people: '0', sound: '0', scale: '1',
-      hour: values.hour, fov: '65', at: camera.slice(0, 3).join(','), look: camera.slice(3).join(',') })
+      hour: values.hour, fov: String(fov), at: camera.slice(0, 3).join(','), look: camera.slice(3, 5).join(',') })
     const url = new URL('sf/index.html', base)
     url.search = params.toString()
     await page.goto(url.href, { waitUntil: 'domcontentloaded' })
@@ -69,7 +71,7 @@ try {
     await page.addStyleTag({ content: '#hud,#aim,#boom,#tools,#over,#where,#realm,#first,.minimap-root,#minimap,#ui{display:none!important}' })
     await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
     await page.screenshot({ path: join(out, file + '.png') })
-    writeFileSync(join(out, file + '.json'), JSON.stringify({ name, view, camera, eye, forward, hour: values.hour, fov: 65, release, wasm }) + '\n')
+    writeFileSync(join(out, file + '.json'), JSON.stringify({ name, view, camera, eye, forward, hour: values.hour, fov, release, wasm }) + '\n')
     console.log(`${name}, ${view}: ${file}.png (${release.slice(0, 12)})`)
   }
 } finally {

@@ -33,7 +33,8 @@
     "Moon Viewing Garden": [46533.8, 94, 69818.1, 0, -90]
   },
   "Conservatory of Flowers": {
-    "terrace": [47530, 92, 69365, 2.0, -7.8]
+    "terrace": [47530, 92, 69365, 2.0, -7.8],
+    "central walk": [47548.1, 72.45, 69372.1, -6.6, 4.8, 30]
   },
   "Painted Ladies": {
     "street photograph": [49895.4, 70.1, 68852.9, 87, 0],
