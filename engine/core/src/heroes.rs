@@ -1823,6 +1823,20 @@ pub(crate) const TEA_OUTLINE: [(f32, f32); 10] = [
     (86.7, -35.2), (30.2, 53.9), (-9.5, 57.1), (-25.4, 56.6), (-30.0, 54.0),
     (-56.8, 17.6), (-61.0, 4.4), (-55.5, -26.4), (6.5, -75.5), (26.3, -90.2),
 ];
+/// Gravel stipple and the two unhatched islands in Rec & Park's Project Location plan (p. 4, no. 59).
+/// Registered on the Pagoda, Temple Gate, Tea House, Main Gate and the two bridges. At a page width of
+/// 1440 px, (u,w) = (-95.906,-5.202) + x*(0.10608,-0.08409) + y*(0.08409,0.10608); RMS 0.63 m.
+const TEA_DRY_GRAVEL: [(f32, f32); 18] = [
+    (-51.3, -0.1), (-51.7, -2.3), (-50.6, -4.8), (-45.4, -10.8), (-43.9, -13.4), (-42.5, -14.2),
+    (-41.3, -13.5), (-41.0, -12.5), (-41.6, -10.7), (-42.3, -8.9), (-43.7, -3.7), (-44.5, -2.2),
+    (-45.9, -0.1), (-46.6, 0.5), (-47.4, 1.0), (-48.6, 1.2), (-49.7, 1.0), (-50.8, 0.4),
+];
+const TEA_DRY_ISLAND: [(f32, f32); 7] = [
+    (-45.4, -5.9), (-45.2, -7.3), (-44.7, -7.8), (-44.3, -7.7), (-44.1, -7.4), (-44.2, -7.0), (-45.0, -5.7),
+];
+const TEA_DRY_STONE: [(f32, f32); 6] = [
+    (-45.2, -9.7), (-45.2, -10.0), (-45.0, -10.2), (-44.6, -10.1), (-44.5, -9.7), (-44.7, -9.6),
+];
 /// The pond, way 409163924 (natural=water), south of the middle.
 pub(crate) const TEA_POND: [(f32, f32); 24] = [
     (10.1, 17.2), (14.2, 9.3), (16.4, 12.2), (19.8, 18.0), (20.6, 21.6), (23.4, 24.9), (27.5, 27.8), (30.8, 31.1),
@@ -1864,7 +1878,7 @@ fn tea_bridge_water(u: f32, w: f32) -> bool {
     drum || ((0.17..=0.83).contains(&t) && segment_distance(a, b, u, w) < 2.5)
 }
 
-fn tea_garden_surface(u: f32, w: f32, _s: f32) -> Option<Kind> {
+fn tea_garden_surface(u: f32, w: f32, s: f32) -> Option<Kind> {
     if !tea_garden_place(u, w) {
         return None;
     }
@@ -1882,11 +1896,10 @@ fn tea_garden_surface(u: f32, w: f32, _s: f32) -> Option<Kind> {
     if edge_distance(&TEA_POND, u, w) < 0.9 {
         return Some(kind(ROCK, grey(8))); // natural moss-stone pond rim
     }
-    // Zen Dry Rock Garden (Karesansui): pale raked concentric gravel ripples. Not in OSM: its place is unchecked.
-    if (-44.0..=-18.0).contains(&u) && (18.0..=40.0).contains(&w) {
-        let r = ((u + 31.0).powi(2) + (w - 29.0).powi(2)).sqrt();
-        let ripple = ((r * 2.2) as i32) % 2 == 0;
-        return Some(kind(SAND, if ripple { grey(2) } else { grey(4) }));
+    if (-52.0..=-41.0).contains(&u) && inside(&TEA_DRY_GRAVEL, u, w) {
+        // Rake grooves in the operator's photo are finer than the cells. Average the gravel at distance.
+        let grain = s <= 0.2 && hash3((u * 10.0).floor() as i32, 0, (w * 10.0).floor() as i32, 53) % 4 == 0;
+        return Some(kind(SAND, grey(if grain { 5 } else { 4 })));
     }
     // Winding warm gravel & flagstone paths from the Main Gate west past the Drum Bridge and Pagoda.
     let main_path = (w + 2.0 + 7.0 * (u * 0.055).sin()).abs() < 2.2 && (-36.0..=56.0).contains(&u);
@@ -2010,11 +2023,13 @@ fn japanese_tea_garden(u: f32, y: f32, w: f32, s: f32) -> Kind {
         }
     }
 
-    // 5. Sculpted Zen Rock Garden boulders in the southwest terrace (-44..-18, +18..+40). Place unchecked (not in OSM).
-    for &(bu, bw, br, bh) in &[(-31.0f32, 29.0f32, 2.6f32, 2.2f32), (-25.0, 34.0, 1.7, 1.3), (-37.0, 24.0, 1.9, 1.5)] {
-        let d = ((u - bu) / br).powi(2) + ((w - bw) / (br * 0.85)).powi(2) + (y / bh).powi(2);
-        if d <= 1.0 {
-            return if y < 0.45 { kind(GRASS, colour(8, 6)) } else { stone };
+    // The photo guides the low moss and exposed stone. The plan fixes their footprints only.
+    if y < 0.4 && (-45.4..=-44.1).contains(&u) {
+        if inside(&TEA_DRY_ISLAND, u, w) && y < (edge_distance(&TEA_DRY_ISLAND, u, w) * 0.8).min(0.32) {
+            return kind(GRASS, colour(5, 9));
+        }
+        if inside(&TEA_DRY_STONE, u, w) && y < (edge_distance(&TEA_DRY_STONE, u, w) * 1.4).min(0.38) {
+            return kind(ROCK, grey(8));
         }
     }
 
@@ -2051,7 +2066,7 @@ fn japanese_tea_garden(u: f32, y: f32, w: f32, s: f32) -> Kind {
         (10.0, -42.0, 5.0, 6.2, 6.2, 71, 2),
         (-22.0, -44.0, 4.5, 5.5, 5.5, 73, 0),
         (24.0, 44.0, 4.2, 5.2, 5.0, 79, 1),
-        (-48.0, -4.0, 4.5, 5.4, 5.4, 83, 2),
+        (-52.5, -4.0, 4.5, 5.4, 5.4, 83, 2), // Trunk on the planted margin; NAIP shows canopy over the bed.
     ];
     for &(tu, tw, th, cr, ch, seed, sp) in &trees {
         let (ca, cb) = match sp {
@@ -3351,6 +3366,32 @@ mod tests {
         assert_eq!(kind_at(ACADEMY_SCIENCES, 40.0, 12.0, 52.0, 0.4), 0);
     }
 
+
+    #[test]
+    fn dry_landscape_follows_the_project_location_plan() {
+        let surface = |u, w| surface_at(JAPANESE_TEA_GARDEN, u, w, 75.0, 0.2).map(material);
+        // Across the broad southwest end, along the narrow northeast end, and into its planted margins.
+        for (u, w) in [(-49.0, -1.0), (-48.0, -4.0), (-42.5, -12.0)] {
+            assert_eq!(surface(u, w), Some(SAND), "gravel at {u}, {w}");
+        }
+        for (u, w) in [(-52.0, -5.0), (-41.0, -5.0), (-47.0, 3.0)] {
+            assert_eq!(surface(u, w), Some(GRASS), "planting at {u}, {w}");
+        }
+        // The two plan symbols and the open gravel between them.
+        let above = |u, w, y| kind_at_world(JAPANESE_TEA_GARDEN, u, y, y, w, 0.1);
+        assert_eq!(material(above(-44.8, -6.9, 0.12)), GRASS);
+        assert_eq!(material(above(-44.85, -9.86, 0.12)), ROCK);
+        assert_eq!(above(-44.85, -8.6, 0.12), 0);
+        assert_eq!(above(-48.0, -4.0, 0.7), 0, "no trunk in the gravel");
+    }
+
+    #[test]
+    fn tea_garden_has_no_gravel_or_boulders_at_the_old_target() {
+        for (u, w) in [(-31.0, 29.0), (-25.0, 34.0), (-37.0, 24.0)] {
+            assert_eq!(surface_at(JAPANESE_TEA_GARDEN, u, w, 75.0, 0.2).map(material), Some(GRASS));
+            assert_eq!(kind_at_world(JAPANESE_TEA_GARDEN, u, 0.8, 0.8, w, 0.2), 0);
+        }
+    }
 
     /// The gardens' parts stand where OpenStreetMap maps them (#60). Each place is an OSM way's middle in the
     /// landmark's frame (u east, w south of its `at`); the ways are named at the constants in this file.

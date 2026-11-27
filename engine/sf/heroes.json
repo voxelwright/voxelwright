@@ -96,7 +96,7 @@
     "toward": [37.770194, -122.469198],
     "foot": 75.5,
     "step": 4,
-    "from": "Golden Gate Park Japanese Tea Garden (1894). Fence, pond, Pagoda, Tea House, Main Gate, Drum Bridge, footbridge and Peace Lantern placed from OpenStreetMap (© OpenStreetMap contributors, ODbL; ways 30900516, 409163924, 34221099, 34220947, 494967002, 136898969, 34218824; read 2026-11-26); the Gift Shop and Temple Gate are left to the map. Zen garden, trees and other lanterns are unchecked. Rule in engine/core/src/heroes.rs."
+    "from": "Golden Gate Park Japanese Tea Garden (1894). Fence, pond, Pagoda, Tea House, Main Gate, Drum Bridge, footbridge and Peace Lantern placed from OpenStreetMap (© OpenStreetMap contributors, ODbL; ways 30900516, 409163924, 34221099, 34220947, 494967002, 136898969, 34218824; read 2026-11-26); the Gift Shop and Temple Gate are left to the map. Dry Landscape Garden gravel and two interior footprints follow the Project Location plan, p. 4 (https://gggp.org/wp-content/uploads/2023/12/RecParkPagodaLandscapePresentation.pdf), fitted to six mapped parts (0.63 m RMS). The operator’s Dry Landscape Garden photo guides gravel, moss and stone finishes (https://gggp.org/japanese-tea-garden/). Retained NAIP shows overhead vegetation in tile 545.7_4179.5. Island heights, individual trees and other lanterns are approximate. Rule in engine/core/src/heroes.rs."
   },
   {
     "name": "San Francisco Botanical Garden",
