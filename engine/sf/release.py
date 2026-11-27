@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bay"))
 from compact_store import TileStore, link_libraries, read as read_base
+import evidence_tile
 
 CREDITS = [
     "U.S. Geological Survey 3DEP",
@@ -213,12 +214,17 @@ def generate(
     cars=None,
     paint=None,
     compact_store=None,
+    facades=None,
 ):
     packs = root / "packs"
     index = json.loads((packs / "tiles/index.json").read_text())
     state = json.loads((root / "state.json").read_text())
     verified = {k: v for task in state["done"].values() for k, v in task.items()}
-    credits = list(CREDITS)
+    frame = "10n4250"
+    reviews, credit = evidence_tile.load_reviewed(
+        facades or Path(evidence_tile.__file__).with_name("evidence-reviewed-sf.json"), frame
+    )
+    credits = list(dict.fromkeys([*CREDITS, credit]))
     if any(path.endswith(".fixtures.json.gz") for path in verified):
         credits.append("Street lamps and trolley wires: San Francisco Public Works")
     files = {}
@@ -247,6 +253,14 @@ def generate(
 
         wall_faces = accepted_faces(paint)
         structures = prototype(root)
+
+    def finish_tile(data, reviewed):
+        if wall_faces is not None:
+            data = apply(data, wall_faces, structures)
+        if reviewed:
+            data = evidence_tile.apply(data, reviewed, reviewed=True)
+        return data
+
     levels = []
     with (
         closing(TileStore(compact_store)) if compact_store else nullcontext(None)
@@ -259,14 +273,14 @@ def generate(
                 if key in tiles:
                     raise ValueError("duplicate tile")
                 source = packs / path
+                reviewed = reviews.get((x, z)) if level == 0 else None
                 if store is not None:
                     data = read_base(source)
                     if hashlib.sha256(data).hexdigest() != verified.get(
                         str(source.relative_to(root))
                     ):
                         raise ValueError(f"tile changed since checkpoint: {source}")
-                    if wall_faces is not None:
-                        data = apply(data, wall_faces, structures)
+                    data = finish_tile(data, reviewed)
                     if shutil.disk_usage(out).free < 17 * 2**30:
                         raise ValueError(
                             "disk reserve reached before compact release tile"
@@ -276,10 +290,13 @@ def generate(
                     )
                 else:
                     tiles[key] = record(source, path)
-                    if wall_faces is not None:
-                        if shutil.disk_usage(out.parent).free < 17 * 2**30:
+                    if wall_faces is not None or reviewed:
+                        if wall_faces is not None and shutil.disk_usage(out.parent).free < 17 * 2**30:
                             raise ValueError("disk reserve reached; staging can resume")
-                        blob = apply(read_base(source), wall_faces, structures)
+                        data = read_base(source)
+                        if hashlib.sha256(data).hexdigest() != tiles[key]["sha256"]:
+                            raise ValueError(f"tile changed since checkpoint: {source}")
+                        blob = finish_tile(data, reviewed)
                         sha = hashlib.sha256(blob).hexdigest()
                         if sha != tiles[key]["sha256"]:
                             cache = out / ".paint-objects" / sha
@@ -306,7 +323,7 @@ def generate(
     }
     inventory = {
         "version": 1,
-        "frame": "10n4250",
+        "frame": frame,
         "levels": levels,
         "names": names,
         "credits": credits,
@@ -499,6 +516,7 @@ if __name__ == "__main__":
     cli.add_argument("--life", type=Path, help="life.py directory with its index")
     cli.add_argument("--cars", type=Path, help="cars.mjs directory with its index")
     cli.add_argument("--paint", type=Path, help="accepted city-paint batch receipt")
+    cli.add_argument("--facades", type=Path, help="reviewed residential wall records (default: the SF set)")
     cli.add_argument(
         "--restock",
         action="store_true",
@@ -508,6 +526,8 @@ if __name__ == "__main__":
     cli.add_argument("--base", help="with --restock, the staged release to start from instead of OUT's pin")
     args = cli.parse_args()
     if args.restock:
+        if args.facades:
+            cli.error("--facades needs a fresh tile stage")
         restock(args.out, args.life, args.cars, args.landing, args.base, args.far)
         sys.exit()
     generate(
@@ -522,4 +542,5 @@ if __name__ == "__main__":
         args.cars,
         args.paint,
         args.compact_store,
+        args.facades,
     )
