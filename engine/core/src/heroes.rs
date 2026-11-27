@@ -224,9 +224,9 @@ fn line(at: f32, every: f32, first: f32, wide: f32, s: f32) -> bool {
 // high, with a screen of lamps inside it.
 //
 // Its foot is the map's outline (Overture: 53.8 by 54.2 m across the flats, 64 m corner to corner, so the corners
-// are rounded at 0.55 of the half width). How it draws in was measured off a photograph from 3.3 km (Commons,
-// "San Francisco skyline from Potrero Hill, February 2020", Pi.1415926535, CC BY-SA 3.0; 0.46 m a pixel): the right
-// edge of its outline against the sky every 5.5 m from 193 m up. Below that the photograph's skyline hides it.
+// are rounded at 0.55 of the half width). Above 193 m the outline clears the Potrero Hill skyline (Pi.1415926535,
+// February 2020, CC BY-SA 3.0, 0.46 m/pixel). Use both edges: the crown's apparent centre drifts left in that
+// photograph. Its widths are also checked from Ina Coolbrith Park in the solved camera and against 3DEP returns.
 const SF_TOP: f32 = 326.0;
 const SF_CROWN: f32 = 280.0;
 const SF_FLOOR: f32 = 4.42;
@@ -234,7 +234,7 @@ const SF_HALF: f32 = 26.9;
 const SF_ROUND: f32 = 0.55;
 const SF_TAPER: [(f32, f32); 19] = [
     (0.0, 1.0), (60.0, 1.0), (120.0, 0.985), (160.0, 0.968), (193.0, 0.944), (215.0, 0.912), (235.0, 0.872), (248.0, 0.835), (260.0, 0.79),
-    (271.0, 0.75), (282.0, 0.70), (293.0, 0.64), (304.0, 0.572), (310.0, 0.535), (315.0, 0.497), (320.0, 0.452), (323.0, 0.415), (325.0, 0.37), (326.0, 0.33),
+    (271.0, 0.77), (282.0, 0.737), (293.0, 0.69), (304.0, 0.632), (310.0, 0.608), (315.0, 0.578), (320.0, 0.545), (323.0, 0.522), (325.0, 0.50), (326.0, 0.48),
 ];
 
 fn salesforce(u: f32, y: f32, w: f32, s: f32) -> Kind {
@@ -2840,7 +2840,13 @@ mod tests {
             let (foot, mid, high) = (width(40.0 + s / 2.0, s), width(240.0 + s / 2.0, s), width(318.0 + s / 2.0, s));
             assert!((foot - 53.8).abs() <= 2.0 * s + 1.0, "{s} m cells: {foot} m wide at its foot");
             assert!((mid / foot - 0.86).abs() < 0.05 + s / 50.0, "{s} m cells: {mid} of {foot} at 240 m");
-            assert!((high / foot - 0.47).abs() < 0.06 + s / 25.0, "{s} m cells: {high} of {foot} at 318 m");
+            assert!((high / foot - 0.56).abs() < 0.06 + s / 25.0, "{s} m cells: {high} of {foot} at 318 m");
+        }
+        // Clear sky on both sides at Ina and Potrero. Across the flats (in 0.8 m far cells),
+        // the silhouette at world heights 290, 315 and 325 m includes the outer screen.
+        for (world, metres) in [(290.0, 39.0), (315.0, 32.5), (325.0, 29.0)] {
+            let measured = width(world - 4.1, 0.8);
+            assert!((measured - metres).abs() <= 1.2, "at {world} m: {measured} m across the crown");
         }
         assert_eq!(salesforce(0.0, 326.5, 0.0, 0.1), 0);
         assert_eq!(salesforce(40.0, 100.0, 0.0, 0.1), 0);

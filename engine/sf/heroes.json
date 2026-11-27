@@ -6,7 +6,7 @@
     "toward": [37.789092, -122.3961895],
     "foot": 4.1,
     "far": "place",
-    "from": "As #423 (engine/bay/heroes.json on PR 428): Overture Maps 2026-10-21.0 (© OpenStreetMap contributors, Overture Maps Foundation) for its outline and height; its taper off a photograph. Its far model is the Ina wedge's (landing/ina/heroes.mjs)."
+    "from": "Overture Maps 2026-10-21.0 (© OpenStreetMap contributors, Overture Maps Foundation) for its outline and height. Crown widths checked against USGS 3DEP (CA_SanFrancisco_1_B23) and both edges in the Potrero Hill (Pi.1415926535, February 2020) and Ina Coolbrith Park (Frank Schulenburg, July 2021) photographs. The Ina wedge bakes this same rule at 0.8 m (landing/ina/heroes.mjs)."
   },
   {
     "name": "Golden Gate Bridge",
