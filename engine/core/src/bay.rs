@@ -942,7 +942,8 @@ fn fit_street_fronts(p: &mut Pack, bi: usize, inside: &[bool], measured: &[i16],
         // fall of three cells or more a sample, one way, or a stretch whose samples are within two cells of the
         // next. Each piece is one least-squares plane through its agreeing returns, so a pitch draws as a slope and
         // a ridge as a level. A rise or fall averaging over ten cells (1 m) a sample is a wall and stays a step.
-        let mut fitted = vec![(0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32); BINS];
+        let mut heights = [0.0; BINS];
+        let mut wall_after = [false; BINS];
         let m = |b: usize| i32::from(typical[b].unwrap_or(0));
         let mut s = start;
         while s < end {
@@ -967,7 +968,17 @@ fn fit_street_fronts(p: &mut Pack, bi: usize, inside: &[bool], measured: &[i16],
             let slope = if sdd > 0.0 { sdh / sdd } else { 0.0 };
             let (lo, hi) = ((s..=e).map(m).min().unwrap() as f32, (s..=e).map(m).max().unwrap() as f32);
             for b in s..=e {
-                fitted[b] = if wall { (m(b) as f32, 0.0, 0.0, m(b) as f32, m(b) as f32) } else { (mh, slope, md, lo, hi) };
+                let depth = phase + b as f32 * step;
+                // The pitch and the adjoining level share their measured vertex. Giving the whole
+                // join bin to the level can introduce a vertical riser half a sample before the crest.
+                heights[b] = if wall || (b == s && s > start) || (b == e && e + 1 < end) {
+                    m(b) as f32
+                } else {
+                    (mh + slope * (depth - md)).clamp(lo, hi)
+                };
+                if b < e {
+                    wall_after[b] = wall;
+                }
             }
             // The next piece starts where this one ends, so a pitch's foot and crest are shared with the level beside.
             s = if e + 1 >= end { end } else { e };
@@ -996,9 +1007,12 @@ fn fit_street_fronts(p: &mut Pack, bi: usize, inside: &[bool], measured: &[i16],
             if b < start || b >= end {
                 continue;
             }
-            let depth = if b == bin { d } else { phase + start as f32 * step };
-            let (h, slope, md, lo, hi) = fitted[b];
-            let mut roof = (h + slope * (depth - md)).clamp(lo, hi);
+            let offset = (d - phase) / step - b as f32;
+            let neighbour = if offset < 0.0 { b.saturating_sub(1).max(start) } else { (b + 1).min(end - 1) };
+            let mut roof = heights[b];
+            if !wall_after[b.min(neighbour)] {
+                roof += (heights[neighbour] - roof) * offset.abs().min(1.0);
+            }
             if is_measured(v) {
                 for (plane, lateral) in sides.iter().zip(sample.side) {
                     if let Some((lip, rise)) = plane {
@@ -2886,7 +2900,13 @@ mod tests {
         let p = read(&bytes).unwrap();
         // The first house's northern side and recessed southern lip. The grid stores relative
         // heights in decimetres. Its 0.5 m samples near the northern eave and chimney read 642 and 665.
-        let h = |x,z| p.top(x,z).unwrap();
+        let h = |x, z| p.top(x, z).unwrap();
+        // At the front pitch's upper join, an 11-cell rise between half-metre samples
+        // disables interpolation in Pack::top and cuts a visible vertical step in the crest.
+        for z in 710805..=710823 {
+            let jump = (445053..445065).map(|x| h(x + 1, z) - h(x, z)).max().unwrap();
+            assert!(jump <= 4, "central pitch at z={z} rises {jump} cells in 10 cm");
+        }
         assert!((639..=644).contains(&h(445077,710787)), "northern side eave");
         assert!((636..=640).contains(&h(445052,710842)), "recessed lip");
         assert!(h(445097,710787) >= 662, "chimney");
