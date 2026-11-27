@@ -29,7 +29,7 @@ import looks  # noqa: E402  wall colours and windows by rule (#423)
 from matte import LEAF_SIDE, LEAF_TOP, crown_rule, faces, filled, rgb24  # noqa: E402  columns to faces, and trees as crowns (#423)
 
 sys.path.insert(0, os.path.join(HERE, '..', '..', 'bay'))
-from mapped_water import WATER_RGB, for_square as square_water, mask as water_mask  # noqa: E402
+from mapped_water import WATER_RGB, for_square as square_water, level_of, levelled, mask as water_mask  # noqa: E402
 
 # Where the archives are: the city's run (bay/full_run.py) writes them square by square; the pilot's are kept apart.
 # A square in both is the run's.
@@ -86,7 +86,7 @@ def bake(square, force=False, cell=0.5, out=OUT):
             raise ValueError(f'incorrect water observations for {square}')
     ponds = square_water(square, observed)
     if ponds:
-        sig += ':water1:' + hashlib.sha256(json.dumps(ponds, separators=(',', ':')).encode()).hexdigest()
+        sig += ':water2:' + hashlib.sha256(json.dumps([ponds, [level_of(r) for r in ponds]], separators=(',', ':')).encode()).hexdigest()
     dest = f'{out}/{square}'
     if not force and os.path.exists(f'{dest}/index.json') and json.load(open(f'{dest}/index.json')).get('inputs') == sig:
         return None
@@ -226,8 +226,11 @@ def bake(square, force=False, cell=0.5, out=OUT):
     gh = np.maximum(np.round((ground[sub] - SEA) * 10 / hq).astype(np.int64), 0)
     gc = np.where(leafy[sub] | crown[sub] | ((over[sub] > 0.5) & (ids[sub] == 0)), rgb24(np.full(gh.shape, 92), np.full(gh.shape, 104), np.full(gh.shape, 80)), rgb24(np.full(gh.shape, 104), np.full(gh.shape, 104), np.full(gh.shape, 106)))
     if ponds:
-        inland = water_mask(ponds, (ee[sub[1]] - E0) * 10, (N0 - nn[sub[0]]) * 10)
+        at = (ee[sub[1]] - E0) * 10, (N0 - nn[sub[0]]) * 10
+        inland = water_mask(ponds, *at)
         gc[inland] = WATER_RGB
+        # A surveyed pond is one level, the same as the wedge's (street_detail.inland_water), not the DEM's TIN.
+        levelled(ponds, *at, gh, lambda m: max(round((m - SEA) * 10 / hq), 0))
     write('ground', gh, ~water[sub], own[sub], gc, gc, np.zeros(gh.shape, np.int64), np.zeros(gh.shape, np.int64), gh, hq, step)
     index = {'village': 'far', 'version': VERSION, 'square': square, 'inputs': sig, 'turn': 0, 'faces': sum(b['faces'] for b in blocks), 'blocks': blocks,
              'sun': None, 'styles': looks.STYLES, 'credit': 'U.S. Geological Survey 3DEP; City and County of San Francisco (DataSF)'}

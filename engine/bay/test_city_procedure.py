@@ -4,6 +4,7 @@ OSM semantic extraction, inland water preservation, and ordinary-house facade ru
 import json
 import sys
 import unittest
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -124,10 +125,12 @@ class TestMultiCityProcedure(unittest.TestCase):
         class FakeSquare:
             def __init__(self):
                 self.h = [0] * 16
+                self.h[4], self.h[5] = 10, 21
                 self.h[8] = 5
                 self.h[9] = 40
                 self.h[10] = 0
                 self.h[11] = 0
+                self.ground = np.zeros((21, 21), dtype="<i2")
                 self.cls = np.full((40, 40), 6, dtype=np.uint8)  # concrete YARD
                 self.cls[10, 10] = 9  # pavement misclassified under a tree crown
                 self.cls[0:4, :] = 0  # road along north edge
@@ -135,7 +138,7 @@ class TestMultiCityProcedure(unittest.TestCase):
             window = street_detail.Square.window
 
         sq = FakeSquare()
-        stats = {"inlandWaterSamples": 0}
+        stats = Counter()
         # Pond polygon spanning cells 0..100 in x and 0..100 in z (pixels 0..20).
         detail = {"osmWater": [[1, [(0, 0), (100, 0), (100, 100), (0, 100)], "pond"]]}
         street_detail.inland_water(sq, detail, stats)
@@ -143,6 +146,54 @@ class TestMultiCityProcedure(unittest.TestCase):
         # Road preserved on north edge; interior yard turned into WATER (5).
         self.assertEqual(int(sq.cls[1, 10] & 7), 0)
         self.assertEqual(int(sq.cls[10, 10]), 5 | 8)
+        # A body without a surveyed level keeps its ground.
+        self.assertEqual(stats["levelledWaterSamples"], 0)
+
+    def test_surface_level_takes_the_dense_floor_of_water_returns(self):
+        rng = np.random.default_rng(60)
+        water = 70.0 + rng.normal(0, 0.03, 400)
+        lilies = 70.2 + rng.uniform(0, 3, 300)
+        bank = np.full(100, 70.1)
+        self.assertAlmostEqual(mapped_water.surface_level(np.r_[water, lilies], bank), 70.0, delta=0.03)
+        # Too few returns, a floor wider than lidar noise, or water over its own bank: no level.
+        self.assertIsNone(mapped_water.surface_level(water[:30], bank))
+        self.assertIsNone(mapped_water.surface_level(70.0 + rng.uniform(0, 2.0, 400), bank))
+        self.assertIsNone(mapped_water.surface_level(water, bank - 0.5))
+
+    def test_surveyed_garden_levels_match_the_usgs_dem(self):
+        # USGS EPQS (epqs.nationalmap.gov, 3DEP 1 m DEM) at a point inside each body, queried 2026-11-26.
+        usgs = {-2792384: 71.71, 388991375: 70.78, 388991378: 68.49, 409163924: 74.79, 1062189335: 72.64, 1064989905: 67.84}
+        records = {r[0]: r for r in mapped_water.garden_survey()["osmWater"]}
+        for ident, metres in usgs.items():
+            self.assertAlmostEqual(mapped_water.level_of(records[ident]), metres, delta=0.1)
+        # A stream falls along its course and is never one level.
+        self.assertIsNone(mapped_water.level_of(records[1062197644]))
+
+    def test_surveyed_pond_ground_is_one_level_with_dry_island_and_path(self):
+        """A DEM's TIN across Waterfowl Pond drew contours and a triangle in the reflection (#60)."""
+        class FakeSquare:
+            def __init__(self):
+                self.h = [0] * 16
+                self.h[4], self.h[5], self.h[8], self.h[9] = 10, 21, 5, 40
+                self.cls = np.full((40, 40), 6, dtype=np.uint8)
+                self.cls[:, 19:21] = 0  # a path across the pond at x = 95..105
+                j, i = np.mgrid[0:21, 0:21]
+                self.ground = (700 + i + j).astype("<i2")  # a sloped TIN from 70.0 m up to 74.0 m
+
+        sq, stats = FakeSquare(), Counter()
+        before = sq.ground.copy()
+        island = [(140, 140), (180, 140), (180, 180), (140, 180)]
+        pond = [-2792384, [(0, 0), (200, 0), (200, 200), (0, 200)], "pond", [island]]
+        street_detail.inland_water(sq, {"osmWater": [pond]}, stats)
+        level = round((71.72 - 1.0) * 10)
+        self.assertGreater(stats["levelledWaterSamples"], 200)
+        water = mapped_water.mask([pond], np.arange(21) * 10, np.arange(21) * 10)
+        path = np.zeros_like(water)
+        path[:, 10] = True  # the 50 cm road cells either side of x = 100
+        self.assertTrue(water[2, 2] and not water[16, 16])
+        self.assertEqual(set(np.unique(sq.ground[water & ~path])), {level})
+        self.assertTrue((before[water & ~path] != level).any())  # the old ground was not level
+        np.testing.assert_array_equal(sq.ground[~water | path], before[~water | path])
 
 
 if __name__ == "__main__":
