@@ -119,6 +119,8 @@ pub fn kind_at_world(sort: u32, u: f32, up: f32, over_g: f32, w: f32, s: f32) ->
         JAPANESE_TEA_GARDEN => japanese_tea_garden(u, over_g, w, s),
         BOTANICAL_GARDEN => botanical_garden(u, over_g, w, s),
         CONSERVATORY => conservatory(u, up, over_g, w, s),
+        // `up - over_g` is the column's ground over the foot: where Marin's own terrain is there, it stands in for the bluff.
+        GOLDEN_GATE => golden_gate_over(u, up, w, s, up - over_g),
         _ => kind_at(sort, u, up, w, s),
     }
 }
@@ -828,6 +830,11 @@ fn member(off: f32, half: f32, s: f32) -> bool {
 }
 
 fn golden_gate(u: f32, y: f32, w: f32, s: f32) -> Kind {
+    golden_gate_over(u, y, w, s, f32::NEG_INFINITY)
+}
+
+/// The bridge over ground `ground` metres above its foot (the water); `f32::NEG_INFINITY` where no terrain is known.
+fn golden_gate_over(u: f32, y: f32, w: f32, s: f32, ground: f32) -> Kind {
     let orange = kind(STEEL, colour(0, 4));
     let concrete = kind(CONCRETE, grey(5));
     let (a, aw) = (u.abs(), w.abs());
@@ -835,8 +842,10 @@ fn golden_gate(u: f32, y: f32, w: f32, s: f32) -> Kind {
         return 0;
     }
     // ── Marin Headlands coastal bluff & abutment at the north end (u > 1065 m) so the bridge anchors into Marin
-    // terrain rather than ending over empty ocean even when Marin county tiles are absent (#60).
-    if u > 1065.0 {
+    // terrain rather than ending over empty ocean when Marin county tiles are absent (#60). Over Marin's own land it
+    // is not drawn: there it was a wall of rock from the deck down to the hillside, filling the gully the approach
+    // bents cross, and the anchorage and bents below fall through to their own rules.
+    if u > 1065.0 && ground <= 0.0 {
         let road = gg_road(u.min(GG_NORTH));
         let t = ((u - 1065.0) / 160.0).clamp(0.0, 1.0);
         // Coastal rocky headland rising steeply out of the strait on both sides of the highway cut.
@@ -2876,6 +2885,18 @@ mod tests {
             assert_ne!(f[1] >> 16, 0);
         }
         assert!(looks.iter().all(|&n| n > 50), "{looks:?}");
+    }
+
+    #[test]
+    fn golden_gate_north_bluff_stands_only_where_marin_has_no_land() {
+        // Marin tile 0/183_250 (#60): 636 m north of the main span's middle, 40 m to the bay side, the ground is 17 m
+        // over the water and the deck 67 m. The stand-in bluff made a black wall of rock between them.
+        let world = |y: f32, ground: f32| kind_at_world(GOLDEN_GATE, 1276.0, y, y - ground, 40.0, 0.4);
+        assert_eq!(world(40.0, 17.0), 0, "rock bluff over Marin's own hillside");
+        assert_eq!(material(world(40.0, -3.0)), ROCK, "with no Marin land the bluff still anchors the bridge");
+        assert_eq!(material(kind_at(GOLDEN_GATE, 1276.0, 40.0, 40.0, 0.4)), ROCK, "far view without terrain");
+        // The north anchorage block still stands on the real ground under the deck.
+        assert_eq!(material(kind_at_world(GOLDEN_GATE, 1080.0, 50.0, 50.0 - 26.0, 0.0, 0.4)), CONCRETE);
     }
 
     #[test]
