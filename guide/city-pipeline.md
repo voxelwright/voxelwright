@@ -109,4 +109,6 @@ cd engine && npm run sf      # the realm's checks in Chrome
 
 `node engine/test/street.mjs` checks the street paint and cars, and `node engine/test/sf-life.mjs` checks street life.
 
+For a reported house defect, locate the exact footprint and compare two renders from the same camera using the same tiles. Check the roof against its lidar profile and a street photograph with a known pose. Record where the camera stood. The view from Sunset Boulevard, for example, shows the pitched fronts on 36th Avenue from about 53 m away. Check adjacent houses as well, since a fill that smooths one pitch can add a step on the next.
+
 A change to `bake.py` or `tiles.py` changes tile bytes, so it needs a new release and a new panel pass before the pin moves. A change to how `bay.rs` reads a pack must keep reading the pinned release's tiles, or move the pin in the same change.

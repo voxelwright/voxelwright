@@ -633,6 +633,28 @@ fn ring_has_surveyed_bays(ring_verts: &[[i32; 3]]) -> bool {
     faceted_street >= 3 || (faceted_street >= 2 && angled_bends >= 1)
 }
 
+const EAVE_POSITIONS: [f32; 5] = [0.15, 0.32, 0.50, 0.68, 0.85];
+
+/// Check an eave measured 0.8–2 m behind the facade against the lip of a pitched roof. Require a consistent
+/// lower lip at three positions along the wall, each with an inward rise reaching the stored height.
+fn pitched_eave(surveyed: i32, sample: impl Fn(f32, f32) -> Option<i16>) -> i32 {
+    let mut lips = [0; EAVE_POSITIONS.len()];
+    let mut count = 0;
+    for t in EAVE_POSITIONS {
+        let height = |d| sample(t, d).map(i32::from);
+        let outer = [3.0, 5.0, 7.0, 9.0].into_iter().find_map(height);
+        let inner = [14.0, 17.0, 20.0].into_iter().filter_map(height).max();
+        if let (Some(lip), Some(high)) = (outer, inner)
+            && (7..=24).contains(&(surveyed - lip)) && high >= surveyed - 3 {
+            lips[count] = lip;
+            count += 1;
+        }
+    }
+    if count < 3 { return surveyed; }
+    lips[..count].sort_unstable();
+    if lips[count - 1] - lips[0] <= 6 { lips[count / 2] } else { surveyed }
+}
+
 /// Repairs collapsed perimeter ground-level lidar dropouts (where a surveyed footprint extends 0.5–1.5 m past the
 /// lidar roof return edge), denoises single-cell rooftop spikes/potholes with a 3x3 building-interior median, and
 /// fills missing horizontal eaves on street-facing edges so houses never render as broken/demolished stubs (#60).
@@ -684,6 +706,15 @@ fn repair_building_roofs(p: &mut Pack) {
         }
         valid_heights.sort_unstable();
         let roof_lo = valid_heights[valid_heights.len() / 4];
+        // Read the samples from before this outline was repaired. A fill must not corroborate itself.
+        let measured = |x: f32, z: f32| {
+            let i = (x.floor() as i32 - tx0).div_euclid(tstep) - i0;
+            let j = (z.floor() as i32 - tz0).div_euclid(tstep) - j0;
+            if i < 0 || j < 0 || i >= w as i32 || j >= h as i32 { return None; }
+            let k = j as usize * w + i as usize;
+            let v = repaired[k];
+            (inside[k] && i32::from(v) >= b_base + 26 && v != NONE).then_some(v)
+        };
         // Pass A: Fill collapsed perimeter dropouts (< base + 24, i.e. ground/car/missing lidar inside the footprint)
         // by sampling straight inward from the outer edge into the same building's valid roof.
         let mut filled = repaired.clone();
@@ -707,16 +738,12 @@ fn repair_building_roofs(p: &mut Pack) {
                 }
                 let far = pr.far.max(0.01);
                 let (ix, iz) = ((cx as f32 + 0.5 - pr.on[0]) / far, (cz as f32 + 0.5 - pr.on[1]) / far);
-                let mut found = None;
-                for &d in &[8.0f32, 14.0, 20.0, 26.0] {
-                    let sx = ((cx as f32 + 0.5 + ix * d).floor() as i32 - tx0).div_euclid(tstep) - i0;
-                    let sz = ((cz as f32 + 0.5 + iz * d).floor() as i32 - tz0).div_euclid(tstep) - j0;
-                    if sx >= 0 && sz >= 0 && (sx as usize) < w && (sz as usize) < h {
-                        let sk = sz as usize * w + sx as usize;
-                        if inside[sk] && repaired[sk] != NONE && (repaired[sk] as i32) >= b_base + 26 {
-                            found = Some(repaired[sk]);
-                            break;
-                        }
+                let inward_sample = |d: f32| measured(cx as f32 + 0.5 + ix * d, cz as f32 + 0.5 + iz * d);
+                let mut found = [8.0, 14.0, 20.0, 26.0].into_iter().find_map(inward_sample);
+                // On a pitched front, copying a high interior return over the eave loses the foot of the slope.
+                if let (Some(inner), Some(edge)) = (found, inward_sample(tstep as f32)) {
+                    if (2..=12).contains(&(i32::from(inner) - i32::from(edge))) {
+                        found = Some(edge);
                     }
                 }
                 if found.is_none() && pr.looks & 128 != 0 {
@@ -791,14 +818,8 @@ fn repair_building_roofs(p: &mut Pack) {
             if long < 7.0 {
                 continue;
             }
-            let has_valid = a[2] & 128 != 0 && ((a[2] >> 8) as i16 as i32) >= b_base + 28;
-            if has_valid {
-                let ev = (a[2] >> 8) as i16 as i32;
-                if best_street.is_none_or(|(bl, _)| long > bl) {
-                    best_street = Some((long, ev));
-                }
-                continue;
-            }
+            let surveyed = (a[2] >> 8) as i16 as i32;
+            let has_eave = a[2] & 128 != 0 && surveyed >= b_base + 28;
             let (tx, tz) = (dx / long, dz / long);
             let (mx, mz) = ((a[0] + c[0]) as f32 * 0.5, (a[1] + c[1]) as f32 * 0.5);
             let n1 = (-tz, tx);
@@ -807,8 +828,20 @@ fn repair_building_roofs(p: &mut Pack) {
             } else {
                 (tz, -tx)
             };
+            if has_eave {
+                let eave = if p.buildings[bi].home {
+                    pitched_eave(surveyed, |t, d| {
+                        measured(a[0] as f32 + dx * t + inward.0 * d, a[1] as f32 + dz * t + inward.1 * d)
+                    })
+                } else { surveyed };
+                if eave != surveyed {
+                    p.verts[b_first + ei][2] = (a[2] & !0x00ffff00) | ((eave & 0xffff) << 8);
+                }
+                if best_street.is_none_or(|(bl, _)| long > bl) { best_street = Some((long, eave)); }
+                continue;
+            }
             let mut samples = Vec::new();
-            for &t in &[0.15f32, 0.32, 0.50, 0.68, 0.85] {
+            for t in EAVE_POSITIONS {
                 let sx = (a[0] as f32 + dx * t + inward.0 * 6.0) as i32;
                 let sz = (a[1] as f32 + dz * t + inward.1 * 6.0) as i32;
                 if let Some(top_v) = p.top(sx, sz) {
@@ -867,6 +900,10 @@ impl Pack {
     /// How high what stands at a column is. Between samples that are of one surface (within a metre of each other)
     /// it slopes, so a pitched roof is a slope and not steps half a metre wide; across an edge it is the nearest.
     fn top(&self, x: i32, z: i32) -> Option<i32> {
+        self.sample_height(x, z, false)
+    }
+
+    fn sample_height(&self, x: i32, z: i32, roof: bool) -> Option<i32> {
         let here = self.cell(x, z)?;
         let half = self.tstep as f32 / 2.0;
         let (fx, fz) = (((x - self.tx0) as f32 + 0.5 - half) / self.tstep as f32, ((z - self.tz0) as f32 + 0.5 - half) / self.tstep as f32);
@@ -875,10 +912,40 @@ impl Pack {
             let s = |i: i32, j: i32| self.top[(j * self.tw + i) as usize];
             let four = [s(i, j), s(i + 1, j), s(i, j + 1), s(i + 1, j + 1)];
             let (lo, hi) = (*four.iter().min().unwrap(), *four.iter().max().unwrap());
-            if lo != NONE && hi - lo <= 10 {
+            if lo != NONE && i32::from(hi) - i32::from(lo) <= 10 {
                 let (u, v) = (fx - i as f32, fz - j as f32);
                 let f = four.map(|v| v as f32);
                 return Some((f[0] + (f[1] - f[0]) * u + (f[2] + (f[3] - f[2]) * u - (f[0] + (f[1] - f[0]) * u)) * v + 0.5).floor() as i32);
+            }
+            // At a roof edge one missing or low return must not turn the other three into vertical steps.
+            // Blend the samples on the occupied side. For a rise over a metre, require the pitch to continue
+            // beyond this pair so a flat dormer or parapet keeps its vertical face.
+            let anchor = self.top[here];
+            if roof && self.tstep == 5 && anchor != NONE {
+                let (u, v) = (fx - i as f32, fz - j as f32);
+                let weights = [(1.0 - u) * (1.0 - v), u * (1.0 - v), (1.0 - u) * v, u * v];
+                let (ax, az) = (here as i32 % self.tw, here as i32 / self.tw);
+                let continues = |sx: i32, sz: i32, height: i16, sign: i32| {
+                    if sx < 0 || sz < 0 || sx >= self.tw || sz >= self.tw { return false; }
+                    let neighbor = s(sx, sz);
+                    neighbor != NONE && (2..=16).contains(&((i32::from(neighbor) - i32::from(height)) * sign))
+                };
+                let mut sum = 0.0;
+                let mut total = 0.0;
+                for (k, (&height, weight)) in four.iter().zip(weights).enumerate() {
+                    if height == NONE || weight == 0.0 { continue; }
+                    let rise = i32::from(height) - i32::from(anchor);
+                    let (sx, sz) = (i + k as i32 % 2, j + k as i32 / 2);
+                    let (dx, dz) = (sx - ax, sz - az);
+                    if rise.abs() <= 10 || rise.abs() <= 16 && (
+                        continues(ax - dx, az - dz, anchor, -rise.signum()) ||
+                        continues(sx + dx, sz + dz, height, rise.signum())
+                    ) {
+                        sum += f32::from(height) * weight;
+                        total += weight;
+                    }
+                }
+                if total > 0.0 { return Some((sum / total).round() as i32); }
             }
         }
         (self.top[here] != NONE).then(|| self.top[here] as i32)
@@ -1321,7 +1388,7 @@ fn column<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32) -> Column<'a> {
     };
     let what = match p.building(x, z) {
         Some((b, probe)) if probe.inside => {
-            let raster = p.top(x, z).unwrap_or(b.base + 2 * b.storey);
+            let raster = p.sample_height(x, z, true).unwrap_or(b.base + 2 * b.storey);
             // Glass and the vertical wall can be the highest lidar return at its edge.
             // Give a surveyed plane one eave; blend into the roof over the next metre.
             // On pitched gables where lidar rises > 0.6 m above the eave, keep the gable slope intact instead of
@@ -2346,5 +2413,52 @@ mod tests {
         let b0 = &packs[0].buildings[0];
         let clipped_glass = (23..31).filter(|&y| material(front(b0, &p_gar, y, 56, y, 1.5, 1, false)) == GLASS).count();
         assert_eq!(clipped_glass, 0, "window clipped straight into top of garage door ({clipped_glass} cells)");
+    }
+    /// The half-metre lidar profile at the 36th Avenue facade, inserted into the standard house fixture. The
+    /// first return is from the wall, then the roof rises almost two metres in the next metre and a half.
+    fn pitched_front_profile(surveyed: Option<i32>) -> Vec<i32> {
+        let mut bytes = pack();
+        let top = 64 + 2 * 65 * 65;
+        let verts = top + 4 * 128 * 128 + 24;
+        for j in 40..80 {
+            let height = [148i16, 192, 198, 209].get(j - 40).copied().unwrap_or(211);
+            for i in 40..80 {
+                let at = top + 2 * (j * 128 + i);
+                bytes[at..at + 2].copy_from_slice(&height.to_le_bytes());
+            }
+        }
+        let looks = 3 | 2 << 24 | surveyed.map_or(0, |e| 128 | e << 8);
+        bytes[verts + 8..verts + 12].copy_from_slice(&i32::to_le_bytes(looks));
+        let packs = [read(&bytes).unwrap()];
+        let height = |z| match column(&packs, 300, z, 1).what {
+            What::In(_, _, roof, ..) => roof,
+            _ => panic!("missing measured front at {z}"),
+        };
+        (201..=235).map(height).collect()
+    }
+
+    #[test]
+    fn measured_pitched_front_preserves_its_lip_and_rise() {
+        let roof = pitched_front_profile(None);
+        assert!(roof[0] <= 196 && roof[34] >= 209, "lost the measured pitch: {roof:?}");
+        let riser = roof.windows(2).map(|pair| (pair[1] - pair[0]).abs()).max().unwrap();
+        assert!(riser <= 6, "{riser}-cell riser across the pitched front: {roof:?}");
+    }
+
+    #[test]
+    fn an_interior_lidar_return_does_not_raise_the_street_eave() {
+        // The adjacent front's stored eave came from 1.3 m up the pitch. Its lip is measured separately.
+        let roof = pitched_front_profile(Some(205));
+        assert!(roof[0] <= 196 && roof[34] >= 209, "lost the measured lip or crest: {roof:?}");
+    }
+
+    #[test]
+    fn a_vertical_roof_step_stays_sharp() {
+        let mut p = read(&pack()).unwrap();
+        for j in 40..80 {
+            for i in 40..80 { p.top[j * 128 + i] = if i < 60 { 260 } else { 273 }; }
+        }
+        assert_eq!(p.sample_height(299, 300, true), Some(260));
+        assert_eq!(p.sample_height(300, 300, true), Some(273));
     }
 }
