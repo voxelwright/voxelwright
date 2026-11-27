@@ -68,8 +68,9 @@ pub fn reach(sort: u32) -> Option<[f32; 6]> {
 /// say an arch or a lattice, are not), or only adds to what the map has there (a bridge over the water).
 pub fn owns(sort: u32, u: f32, y: f32, w: f32) -> bool {
     match sort {
-        SALESFORCE | TRANSAMERICA | FERRY_BUILDING | SUTRO_TOWER | CITY_HALL | FORT_POINT
+        SALESFORCE | TRANSAMERICA | FERRY_BUILDING | SUTRO_TOWER | FORT_POINT
         | PAINTED_LADIES | DE_YOUNG => true,
+        CITY_HALL => city_hall_footprint(u, w),
         ACADEMY_SCIENCES => academy_canopy(u, w),
         // Suspension spans over land or shore carry lidar cable/deck returns that otherwise extrude to ground as solid
         // curtains; below 22 m under the arch, Fort Point stays. Also claim the south anchorage block (eliminating the
@@ -490,157 +491,197 @@ fn sutro_tower(u: f32, y: f32, w: f32, s: f32) -> Kind {
     0
 }
 
-// ── City Hall (Bakewell & Brown, 1915). Its frame: u along the building (towards the south, a little east), w across
-// it, y up from the ground. Overture Maps 2026-10-21.0 (© OpenStreetMap contributors, Overture Maps Foundation): the
-// building 127 by 98 m and 30 m high; a wing across it 28 m wide to 35 m, its roof pitched to 38; the rotunda's base
-// 41 by 39 m to 32 m, then 40 m to 40, 34 to 46, 31 to 56, 29 to 60, and the dome to 75 m with its lantern over.
-// The dome's top at 93.6 m (307.5 feet) as published; the colonnades, light courts, ribs and gilding by eye.
-const CH_LONG: f32 = 63.5;
-const CH_WIDE: f32 = 49.0;
+// ── City Hall (Bakewell & Brown, 1915). u towards the south end, w west, y above its 17.6 m foot.
+// DataSF footprint in the hero frame, simplified to 0.65 m. The two porticos extend past the long facades.
+// The 0.25 m lidar in 550.7_4180.5 and 550.7_4181.5 locates the roofs, courts and drum in this same frame.
+const CH_LONG: f32 = 64.0;
+const CH_WIDE: f32 = 49.3;
 const CH_TOP: f32 = 93.6;
+const CH_OUTLINE: &[(f32, f32)] = &[
+    (-59.9, -45.0), (-15.0, -44.8), (-15.0, -46.4), (-12.0, -46.4), (-12.0, -49.0),
+    (12.6, -48.9), (12.6, -46.1), (15.9, -46.1), (15.8, -44.6), (60.5, -44.3),
+    (60.5, -42.9), (63.8, -41.1), (63.7, -22.6), (62.1, -22.5), (62.1, 20.7),
+    (63.6, 20.8), (63.5, 38.8), (62.1, 38.8), (60.1, 40.7), (60.1, 42.2),
+    (58.3, 42.2), (58.3, 42.9), (15.4, 41.9), (15.4, 43.5), (12.7, 44.8),
+    (12.2, 49.2), (-12.3, 49.1), (-12.3, 46.1), (-14.5, 43.5), (-15.6, 43.5),
+    (-15.6, 41.8), (-48.1, 41.6), (-48.1, 42.5), (-58.4, 42.4), (-58.4, 41.5),
+    (-60.3, 41.5), (-60.3, 39.2), (-63.7, 37.9), (-63.7, 19.8), (-61.9, 19.7),
+    (-61.5, -23.6), (-63.4, -23.8), (-63.2, -41.4), (-60.2, -43.1),
+];
+
+fn city_hall_footprint(u: f32, w: f32) -> bool {
+    // Most cell queries are well inside the envelope. Only trace the polygon near its edges.
+    (u.abs() < 59.0 && (w + 1.5).abs() < 42.0)
+        || (u.abs() <= CH_LONG && w.abs() <= CH_WIDE && inside(CH_OUTLINE, u, w))
+}
+
+const CH_STONE: Kind = kind(CONCRETE, grey(2));
+const CH_TRIM: Kind = kind(PLASTER, grey(1));
+const CH_GLASS: Kind = kind(GLASS, colour(15, 9));
+const CH_LEAD: Kind = kind(ROOFING, grey(5));
+const CH_GOLD: Kind = kind(STEEL, colour(3, 3));
+
+// u and w here are relative to the surveyed dome axis (0.5, -1.5). Below it the square roof of the
+// rotunda has a clipped octagonal parapet. Above it sixteen window bays alternate with paired stonework.
+fn city_hall_drum(u: f32, y: f32, w: f32, s: f32) -> Kind {
+    let side = u.abs().max(w.abs());
+    if side > 20.5 || y >= CH_TOP {
+        return 0;
+    }
+    if y < 35.0 {
+        if side <= 20.0 && y <= 30.3 {
+            return CH_STONE;
+        }
+        let inset = (20.0 - side).min((28.9 - u.abs() - w.abs()) * std::f32::consts::FRAC_1_SQRT_2);
+        return if inset < 0.0 || (y > 33.0 && inset > 1.2 && u * u + w * w > 17.4 * 17.4) { 0 } else { CH_TRIM };
+    }
+    let r = u.hypot(w);
+    let theta = w.atan2(u);
+    if y < 55.4 {
+        // The pilasters and entablature project past the glazed wall. Each bay faces radially.
+        let round = 16.0 * theta;
+        let bay = std::f32::consts::TAU; // pitch at 16 m radius, for sixteen bays
+        let across_window = ((round + bay * 0.5).rem_euclid(bay) - bay * 0.5).abs();
+        let pier = line(round, bay, bay * 0.5, 1.6, s);
+        if y < 40.0 {
+            return if r > 17.4 { 0 } else if y > 38.5 { CH_TRIM } else { CH_STONE };
+        }
+        if y < 50.2 {
+            let pediment_top = 49.3 - across_window * 0.45;
+            let pediment = (47.9..=pediment_top).contains(&y);
+            let radius = if pier { 17.5 } else if pediment || y > 49.5 { 16.3 } else { 15.5 };
+            if r > radius {
+                return 0;
+            }
+            if pediment || (pier && (y < 41.0 || y > 47.6)) {
+                return CH_TRIM;
+            }
+            let window = across_window < 1.55 && (41.3..47.8).contains(&y);
+            return if window && r > 14.7 { CH_GLASS } else { CH_STONE };
+        }
+        if y < 51.2 && r <= 15.7 {
+            return CH_TRIM;
+        }
+        if pier && (r - 16.2).abs() < 0.6 && y < 54.5 {
+            return if y > 53.8 { CH_GOLD } else { CH_TRIM };
+        }
+        return if r <= 14.4 { CH_STONE } else { 0 };
+    }
+    if y < 71.6 {
+        // Survey sections through the lead roof (height above foot, outer radius).
+        let radius = between(&[(55.4, 13.8), (59.0, 13.2), (62.0, 12.35), (65.0, 10.9),
+            (67.0, 9.1), (69.0, 6.45), (70.3, 4.85), (71.6, 3.65)], y);
+        if r > radius {
+            return 0;
+        }
+        let rib = s <= 1.6 && line(13.5 * theta, 13.5 * std::f32::consts::TAU / 16.0, 0.0, 0.35, s);
+        return if rib || y < 56.1 { CH_GOLD } else { CH_LEAD };
+    }
+    // Lantern sill, open ring of eight shafts, gilded cornice, then the narrowing cupola and spire.
+    if y < 74.6 {
+        let sill = between(&[(71.6, 3.65), (73.9, 4.0), (74.6, 3.25)], y);
+        return if r > sill { 0 } else if y > 73.9 { CH_GOLD } else { CH_LEAD };
+    }
+    if y < 78.5 {
+        let on_shaft = (r - 2.6).abs() <= 0.42f32.max(s * 0.5)
+            && line(2.6 * theta, 2.6 * std::f32::consts::TAU / 8.0, 0.0, 0.72, s);
+        return if on_shaft { CH_GOLD } else { 0 };
+    }
+    let radius = between(&[(78.5, 3.45), (79.3, 3.45), (80.6, 2.05), (81.4, 1.5),
+        (82.0, 1.75), (84.5, 1.05), (85.1, 1.15), (86.2, 0.7), (89.0, 0.55), (CH_TOP, 0.15)], y);
+    if r <= radius.max(s * std::f32::consts::FRAC_1_SQRT_2) { CH_GOLD } else { 0 }
+}
 
 fn city_hall(u: f32, y: f32, w: f32, s: f32) -> Kind {
-    if y < -2.0 || y >= CH_TOP {
+    let a = (u - 0.5).abs();
+    let b = (w + 1.5).abs();
+    if y >= 30.9 || (y >= 25.0 && a <= 20.0 && b <= 20.0) {
+        return city_hall_drum(u - 0.5, y, w + 1.5, s);
+    }
+    if y < -2.0 || !city_hall_footprint(u, w) {
         return 0;
     }
-    let granite = kind(CONCRETE, grey(2));
-    let granite_trim = kind(PLASTER, WHITE);
-    let dark = kind(GLASS, colour(14, 9));
-    let lead = kind(ROOFING, colour(13, 8));
-    let gold = kind(STEEL, colour(3, 3));
-    if y < 0.0 {
-        return if u.abs() <= CH_LONG + 1.0 && w.abs() <= CH_WIDE + 6.0 { granite } else { 0 };
+    // The light courts are 16.5 m wide, inset between the transept and end wings. Each contains
+    // a low glazed skylight above the court roof, visible from the dome.
+    if a > 20.0 && a < 36.5 && b < 18.5 {
+        let ridge = (a - 28.0).abs();
+        let rise = ((6.0 - ridge).min(16.0 - b) * 0.55).clamp(0.0, 2.25);
+        if y > 10.8 + rise {
+            return 0;
+        }
+        if y > 10.8 && y >= 10.8 + rise - s && !line(w, 3.1, 0.0, 0.25, s) {
+            return kind(GLASS, colour(15, 7));
+        }
+        return CH_STONE;
     }
-    let r = (u * u + w * w).sqrt();
-    // The dome over the drum: a little taller than round, ribbed in gold, under a lantern of columns and a cupola.
-    if y >= 32.0 {
-        let half = if y < 40.0 { 20.0 } else if y < 46.0 { 17.0 } else if y < 56.0 { 15.5 } else { 14.5 };
-        if y < 60.0 {
-            if y < 40.0 {
-                // The square base of the drum, cut at its corners, with gold frieze accents.
-                if u.abs().max(w.abs()) <= half && u.abs() + w.abs() <= half * 1.4 {
-                    return if y > 38.8 || (32.0..33.0).contains(&y) { gold } else { granite };
-                }
-                return 0;
-            }
-            if r > half {
-                return 0;
-            }
-            // The drum's colonnade: fluted Corinthian columns every 2.4 m round it, tall arched windows between.
-            if (46.0..55.5).contains(&y) && r > half - 1.6f32.max(s) && s <= 1.2 {
-                let round = r * w.atan2(u);
-                if y > 54.6 || y < 47.0 {
-                    return granite_trim;
-                }
-                return if line(round, 2.4, 0.0, 0.85, s) { granite } else if r > half - 0.8 { 0 } else { dark };
-            }
-            if (58.8..60.0).contains(&y) && r > half - 1.2 {
-                return gold;
-            }
-            return granite;
+    // The longitudinal ridge of each entrance roof runs out to its pediment. Its six columns
+    // stand free of the portal wall above the landing.
+    let wing_edge = 43.3 - b;
+    if a < 15.6 {
+        let ridge = 30.9 - 0.35 * a.min(13.0);
+        if y > ridge {
+            return 0;
         }
-        if y < 75.0 {
-            let h = (y - 60.0) / 15.0;
-            let rd = 13.5 * (1.0 - h * h).max(0.0).sqrt();
-            if r > rd.max(s * 0.5) {
-                return 0;
+        let front = 49.0 - w.abs();
+        if wing_edge < 0.0 {
+            let stair = 1.0 + 0.3 * (front.max(0.0) / 0.35).floor();
+            if y <= stair.min(2.8) {
+                return CH_STONE;
             }
-            let round = 13.5 * w.atan2(u);
-            let rib = line(round, 13.5 * std::f32::consts::PI / 12.0, 0.0, 0.55, s) && s <= 1.6;
-            let band = (y - 60.5).abs() < 0.6 || (y - 74.2).abs() < 0.6;
-            return if rib || band { gold } else { lead };
-        }
-        // The lantern, its cupola and the finial.
-        if y < 84.0 {
-            if r > 4.5 {
-                return 0;
+            if y >= 23.8 {
+                return if y > ridge - 0.65 || y < 24.6 { CH_TRIM } else { CH_STONE };
             }
-            return if r > 3.4 && s <= 0.6 && !line(4.0 * w.atan2(u), 1.6, 0.0, 0.5, s) { 0 } else { gold };
+            let cap = y > 22.7 || y < 3.6;
+            let radius: f32 = if cap { 1.05 } else { 0.78 };
+            let along = (u.rem_euclid(4.4) - 2.2).abs();
+            return if along.hypot(front - 1.3) <= radius.max(s * 0.6) { CH_STONE } else { 0 };
         }
-        if y < 89.0 {
-            let rd = 4.5 * (1.0 - ((y - 84.0) / 5.0).powi(2)).max(0.0).sqrt();
-            return if r <= rd.max(s * 0.5) { gold } else { 0 };
+        if y >= 24.0 {
+            return if y > ridge - 0.6 { CH_LEAD } else { CH_STONE };
         }
-        return if r <= 0.6f32.max(s * 0.55) { gold } else { 0 };
+        if b > 40.0 && y < 7.8 && round_arch((u + 4.4).rem_euclid(8.8) - 4.4, y, 2.2, 4.8, 2.0) && y > 1.2 {
+            return CH_GLASS;
+        }
     }
-    // Monumental Beaux-Arts East & West entrance porticos (grand triangular pediment, Corinthian columns, entry stairs).
-    if u.abs() <= 17.5 && w.abs() > CH_WIDE && w.abs() <= CH_WIDE + 6.5 {
-        let out = w.abs() - CH_WIDE;
-        // Grand granite steps climbing to the main portal (0..3.6 m).
-        if y < 3.6 && out <= 6.5 - y * 1.1 {
-            return granite;
-        }
-        // Projecting colonnade pediment portico (out <= 4.0 m).
-        if out <= 4.0 {
-            if (26.5..33.0).contains(&y) {
-                let slope = 32.8 - u.abs() * 0.36;
-                if y <= slope {
-                    let edge = (slope - y) < 0.7 || y < 27.4;
-                    return if edge { granite_trim } else { granite };
-                }
-                return 0;
-            }
-            if (24.5..26.5).contains(&y) {
-                return if y > 25.9 { granite_trim } else { granite };
-            }
-            if (3.6..24.5).contains(&y) && out > 2.2 {
-                return if line(u, 4.4, 0.0, 1.15, s) { granite } else { 0 };
+    let end_edge = 63.5 - u.abs();
+    let face = wing_edge.min(end_edge);
+    if y >= 20.7 && a >= 15.6 {
+        // Steep outer mansard returns to a shallow inner pitch beyond the ridges.
+        // Both long facades have small triangular end pediments in front of a recessed attic.
+        if wing_edge < 2.4 {
+            let pediment = 23.1 - 0.41 * (a - 53.0).abs();
+            if y <= pediment {
+                return if y >= pediment - 0.4 { CH_TRIM } else { CH_STONE };
             }
         }
-        return 0;
-    }
-    if u.abs() > CH_LONG || w.abs() > CH_WIDE {
-        return 0;
-    }
-    // Two light courts either side of the rotunda, open from the second floor up.
-    let court = (u.abs() - 37.0).abs() < 14.0 && w.abs() < 22.0;
-    if court && y > 9.0 {
-        return 0;
-    }
-    // Mansard slate roof over the perimeter wings and pitched cross wing.
-    if y >= 28.5 {
-        if u.abs() <= 15.0 && y < 35.0 + 3.2 * (1.0 - w.abs() / CH_WIDE) {
-            return if y >= 34.5 { lead } else { granite };
+        let roof = between(&[(0.0, 20.9), (1.3, 22.1), (2.4, 24.9), (4.5, 25.0),
+            (10.5, 26.8), (15.0, 25.3)], face);
+        if y > roof {
+            return 0;
         }
-        let inset = (y - 28.5) * 0.85;
-        if y < 32.5 && u.abs() <= CH_LONG - inset && w.abs() <= CH_WIDE - inset {
-            return if s <= 0.8 && (CH_LONG - inset - u.abs()).min(CH_WIDE - inset - w.abs()) < 0.6 && line(u + w, 6.0, 0.0, 1.4, s) && y < 31.0 {
-                granite_trim
-            } else {
-                lead
-            };
-        }
-        return 0;
-    }
-    let face = (CH_LONG - u.abs()).min(CH_WIDE - w.abs());
-    if face > 3.0f32.max(s) {
-        return granite;
-    }
-    let along = if CH_LONG - u.abs() < CH_WIDE - w.abs() { w } else { u };
-    // A rusticated base, a colonnade two storeys tall over it with the wall 2.5 m behind, and an attic cornice.
-    if y >= 26.8 || y < 1.2 {
-        return if y >= 27.6 { granite_trim } else { granite };
-    }
-    if (9.0..25.0).contains(&y) && s <= 1.6 {
         if face < 2.5 {
-            // In the colonnade: paired/rhythmic columns every 4.6 m, with deeply shadowed recessed portico behind.
-            return if line(along, 4.6, 0.0, 1.15, s) { granite } else { 0 };
-        }
-        return if (along + 2.3).rem_euclid(4.6) < 2.2 && (y - 10.5).rem_euclid(7.5) < 4.5 { dark } else { granite };
-    }
-    if y < 9.0 && s <= 0.8 {
-        // Grand arched Beaux-Arts portals on the East & West central pavilions behind the portico columns.
-        if CH_WIDE - w.abs() < 3.0 && u.abs() < 14.0 {
-            let portal = (u + 4.4).rem_euclid(8.8) - 4.4;
-            if round_arch(portal, y, 2.2, 5.2, 2.1) && y >= 1.2 {
-                return if face < 1.2 { 0 } else { dark };
+            if (22.0..23.3).contains(&y) && line(u, 4.6, 2.3, 1.3, s) {
+                return CH_GLASS;
             }
+            return if y > roof - 0.5 { CH_TRIM } else { CH_STONE };
         }
-        if (along + 2.3).rem_euclid(4.6) < 1.8 && (2.0..6.8).contains(&y) {
-            return dark;
+        return CH_LEAD;
+    }
+    let along = if end_edge < wing_edge { w } else { u };
+    // Rusticated base, two-storey colonnade with recessed windows, and a projecting attic cornice.
+    if face < 3.2 && (6.6..20.0).contains(&y) {
+        let cap = y > 19.1 || y < 7.4;
+        if face < 2.35 {
+            return if line(along, 4.6, 0.0, if cap { 1.65 } else { 1.15 }, s) { CH_STONE } else { 0 };
+        }
+        if line(along, 4.6, 2.3, 2.0, s) && (y - 7.5).rem_euclid(6.0) < 4.25 {
+            return CH_GLASS;
         }
     }
-    granite
+    if face < 3.0 && (1.8..5.5).contains(&y) && line(along, 4.6, 2.3, 1.85, s) {
+        return CH_GLASS;
+    }
+    if (5.9..6.6).contains(&y) || (20.0..20.7).contains(&y) { CH_TRIM } else { CH_STONE }
 }
 
 // ── The Palace of Fine Arts (Maybeck, 1915, rebuilt 1965). Its frame: u towards the east (the lagoon), w towards the
@@ -2769,6 +2810,40 @@ mod tests {
         for s in [0.8, 1.6, 3.2, 6.4, 12.8] {
             save(&format!("gate-side-{s}"), picture(GOLDEN_GATE, s, 2, [GG_SOUTH, -10.0, -600.0, 235.0]));
         }
+    }
+
+    #[test]
+    fn city_hall_roof_matches_the_survey_sections() {
+        // Heights above the 17.6 m BAY1 foot at centres of 1 m samples in both City Hall squares.
+        for (u, w, measured) in [
+            (44.5, -0.5, 25.2), (22.5, -6.5, 11.1), (28.5, -8.5, 13.1),
+            (53.5, 42.5, 23.0), (28.5, 23.5, 25.1), (5.5, -39.5, 29.3), (19.5, -1.5, 34.6),
+            (8.5, -0.5, 67.5), (-4.5, -1.5, 69.8), (1.5, -1.5, 84.4),
+        ] {
+            let top = (0..95).rev().find(|&y| city_hall(u, y as f32 + 0.5, w, 1.0) != 0)
+                .map_or(0.0, |y| (y + 1) as f32);
+            assert!((top - measured).abs() <= 1.2, "at ({u}, {w}): roof {top} m, lidar {measured} m");
+        }
+    }
+
+    #[test]
+    fn city_hall_lantern_opens_below_its_finial() {
+        let (u, w) = (0.5, -1.5);
+        assert_eq!(city_hall(u, 76.0, w, 0.2), 0, "sky between the lantern columns");
+        assert_ne!(city_hall(u + 2.6, 76.0, w, 0.2), 0, "lantern shaft");
+        assert_eq!(city_hall(u + 4.0, 84.0, w, 0.2), 0, "narrow spire");
+        assert_ne!(city_hall(u, 93.5, w, 0.2), 0, "published finial height");
+        assert_eq!(city_hall(u, 93.7, w, 0.2), 0);
+    }
+
+    #[test]
+    fn city_hall_owns_the_courts_and_leaves_the_sidewalk_to_the_map() {
+        for (u, w) in [(43.0, 47.0), (63.3, 3.0), (38.0, -48.0), (0.0, 52.0)] {
+            assert!(!owns(CITY_HALL, u, 2.0, w));
+            assert_eq!(city_hall(u, -1.0, w, 0.4), 0, "foundation at ({u}, {w})");
+        }
+        assert!(owns(CITY_HALL, 28.0, 20.0, -9.0));
+        assert!(owns(CITY_HALL, 3.0, 6.0, 48.0));
     }
 
     /// How wide the tower's outline is at a height, seen square on, in cells of `s`.

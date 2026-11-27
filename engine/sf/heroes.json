@@ -60,7 +60,7 @@
     "toward": [37.778389, -122.419054],
     "foot": 17.6,
     "step": 4,
-    "from": "Outline 127 by 98 m, 30 m high, the cross wing and the rotunda's stages to the dome at 75 m: Overture Maps 2026-10-21.0 (© OpenStreetMap contributors, Overture Maps Foundation); the dome's top at 93.6 m (307.5 feet) as published. Its foot: USGS 3DEP 1 m elevation, 18.55 m NAVD88. Colonnades, courts and gilding by eye. The rule is engine/core/src/heroes.rs."
+    "from": "DataSF supplies the building outline. The 0.25 m lidar in 550.7_4180.5 and 550.7_4181.5 locates the two light courts, wing roof ridges, drum and dome above the 17.6 m BAY1 foot. The finial keeps the model’s 93.6 m height. The city gives 307 ft 6 in in https://www.sf.gov/sites/default/files/2021-12/12746-DocentPresentation.pdf. The open lantern, colonnades, pediments and gilding follow the daylight site photograph in SF Planning record 2021-010778COA, Exhibit A, page 7. Individual shafts and ornamental details are approximate. https://sfpublicworks.org/sites/default/files/Item%204c_PWC%20SFCH%20Elevator%20mod%202024-2-12%20v26_1.pdf"
   },
   {
     "name": "Palace of Fine Arts",
