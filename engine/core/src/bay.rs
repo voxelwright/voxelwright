@@ -636,6 +636,128 @@ fn ring_has_surveyed_bays(ring_verts: &[[i32; 3]]) -> bool {
 /// Repairs collapsed perimeter ground-level lidar dropouts (where a surveyed footprint extends 0.5–1.5 m past the
 /// lidar roof return edge), denoises single-cell rooftop spikes/potholes with a 3x3 building-interior median, and
 /// fills missing horizontal eaves on street-facing edges so houses never render as broken/demolished stubs (#60).
+/// A home's roof across its street front, fitted from what the lidar measured there (#60). Each half metre in from
+/// the front, the measured returns along the whole front are read together. Where most agree within 0.2 m, the
+/// cells within 0.3 m of them take the front's value, so the eave, a pitch's foot and its ridge run straight across the house rather than
+/// wandering row by row after the dropout fill and the median. A rise of under a metre a sample is fitted as one
+/// plane, so it draws as a slope. A steeper one is a wall and is kept. A return that disagrees (a dormer, a chimney,
+/// a neighbour's roof, a step) is left as it was.
+fn fit_street_fronts(p: &mut Pack, bi: usize, inside: &[bool], measured: &[i16], [i0, j0]: [i32; 2], w: usize) {
+    const BINS: usize = 12;
+    let (tstep, tw, tx0, tz0) = (p.tstep, p.tw, p.tx0, p.tz0);
+    let (first, count, base) = (p.buildings[bi].first, p.buildings[bi].count, p.buildings[bi].base);
+    let step = tstep as f32;
+    let is_measured = |v: i16| v != NONE && i32::from(v) >= base + 26;
+    let mut ring_start = 0;
+    for ei in 0..count {
+        let a = p.verts[first + ei];
+        let last = a[2] & 4 != 0 || ei == count - 1;
+        let c = p.verts[first + if last { ring_start } else { ei + 1 }];
+        if last {
+            ring_start = ei + 1;
+        }
+        let (dx, dz) = ((c[0] - a[0]) as f32, (c[1] - a[1]) as f32);
+        let long = (dx * dx + dz * dz).sqrt();
+        if a[2] & 2 == 0 || long < 25.0 {
+            continue;
+        }
+        let (tx, tz) = (dx / long, dz / long);
+        let (mx, mz) = ((a[0] + c[0]) as f32 * 0.5, (a[1] + c[1]) as f32 * 0.5);
+        let n = if p.probe(&p.buildings[bi], (mx - tz * 5.0) as i32, (mz + tx * 5.0) as i32).inside { (-tz, tx) } else { (tz, -tx) };
+        // The cells in front of this side, each with how far in it is.
+        let near: Vec<(usize, f32)> = (0..inside.len()).filter(|&k| inside[k]).filter_map(|k| {
+            let (li, lj) = ((k % w) as i32, (k / w) as i32);
+            let rx = (tx0 + (i0 + li) * tstep) as f32 + step * 0.5 - a[0] as f32;
+            let rz = (tz0 + (j0 + lj) * tstep) as f32 + step * 0.5 - a[1] as f32;
+            let (along, d) = (rx * tx + rz * tz, rx * n.0 + rz * n.1);
+            (along >= step * 0.5 && along <= long - step * 0.5 && d > 0.0 && d < (BINS + 1) as f32 * step).then_some((k, d))
+        }).collect();
+        // Depths are counted from where the samples lie, so on a front a little off the grid's axes one column of
+        // samples stays one depth and is not split between two.
+        let (sin, cos) = near.iter().fold((0.0f32, 0.0f32), |(s, c), &(_, d)| {
+            let turn = d / step * std::f32::consts::TAU;
+            (s + turn.sin(), c + turn.cos())
+        });
+        let phase = sin.atan2(cos).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU * step;
+        let mut cells = Vec::new();
+        let mut rows: [Vec<(f32, i16)>; BINS] = Default::default();
+        for &(k, d) in &near {
+            let Ok(bin) = usize::try_from(((d - phase) / step + 0.5).floor() as i64) else { continue };
+            if bin >= BINS {
+                continue;
+            }
+            cells.push((k, bin, d));
+            if is_measured(measured[k]) {
+                rows[bin].push((d, measured[k]));
+            }
+        }
+        // The front's value at each depth, where at least four returns are measured and two in three agree on it.
+        let typical: Vec<Option<i16>> = rows.iter().map(|row| {
+            let mut v: Vec<i16> = row.iter().map(|&(_, h)| h).collect();
+            v.sort_unstable();
+            let m = *v.get(v.len() / 2)?;
+            (v.len() >= 4 && 3 * v.iter().filter(|&&h| (h - m).abs() <= 2).count() >= 2 * v.len()).then_some(m)
+        }).collect();
+        // The run of agreeing depths from the first measured one in.
+        let Some(start) = typical.iter().position(Option::is_some) else { continue };
+        let end = typical[start..].iter().position(Option::is_none).map_or(BINS, |e| start + e);
+        if end - start < 3 {
+            continue;
+        }
+        // Each depth's value as a line in depth and the range it keeps to. The run is cut into pieces: a rise or a
+        // fall of three cells or more a sample, one way, or a stretch whose samples are within two cells of the
+        // next. Each piece is one least-squares plane through its agreeing returns, so a pitch draws as a slope and
+        // a ridge as a level. A rise or fall averaging over ten cells (1 m) a sample is a wall and stays a step.
+        let mut fitted = vec![(0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32); BINS];
+        let m = |b: usize| i32::from(typical[b].unwrap_or(0));
+        let mut s = start;
+        while s < end {
+            let rise = if s + 1 < end { m(s + 1) - m(s) } else { 0 };
+            let mut e = s;
+            if rise.abs() >= 3 {
+                while e + 1 < end && (m(e + 1) - m(e)) * rise.signum() >= 3 {
+                    e += 1;
+                }
+            } else {
+                while e + 1 < end && (m(e + 1) - m(e)).abs() <= 2 {
+                    e += 1;
+                }
+            }
+            let wall = (m(e) - m(s)).abs() > 10 * (e - s) as i32;
+            let pts: Vec<(f32, f32)> = (s..=e).flat_map(|b| {
+                rows[b].iter().filter(move |&&(_, h)| (i32::from(h) - m(b)).abs() <= 2).map(|&(d, h)| (d, f32::from(h)))
+            }).collect();
+            let k = pts.len() as f32;
+            let (md, mh) = pts.iter().fold((0.0, 0.0), |(a, b), &(d, h)| (a + d / k, b + h / k));
+            let (sdd, sdh) = pts.iter().fold((0.0, 0.0), |(a, b), &(d, h)| (a + (d - md) * (d - md), b + (d - md) * (h - mh)));
+            let slope = if sdd > 0.0 { sdh / sdd } else { 0.0 };
+            let (lo, hi) = ((s..=e).map(m).min().unwrap() as f32, (s..=e).map(m).max().unwrap() as f32);
+            for b in s..=e {
+                fitted[b] = if wall { (m(b) as f32, 0.0, 0.0, m(b) as f32, m(b) as f32) } else { (mh, slope, md, lo, hi) };
+            }
+            // The next piece starts where this one ends, so a pitch's foot and crest are shared with the level beside.
+            s = if e + 1 >= end { end } else { e };
+        }
+        for &(k, bin, d) in &cells {
+            let (li, lj) = ((k % w) as i32, (k / w) as i32);
+            let at = ((j0 + lj) * tw + i0 + li) as usize;
+            // A cell the lidar saw no roof at is fitted only where the edge fill already roofed it: a light well or
+            // a court behind the front, which the fill leaves open, stays open.
+            let (v, filled) = (measured[k], i32::from(p.top[at]) >= base + 24);
+            let (b, agrees) = match typical[bin] {
+                _ if bin < start && !is_measured(v) => (start, filled),
+                Some(m) if bin < end && bin >= start => (bin, if is_measured(v) { (v - m).abs() <= 3 } else { filled }),
+                _ => continue,
+            };
+            if agrees {
+                let depth = if b == bin { d } else { phase + start as f32 * step };
+                let (h, slope, md, lo, hi) = fitted[b];
+                p.top[at] = ((h + slope * (depth - md)).clamp(lo, hi) + 0.5).floor() as i16;
+            }
+        }
+    }
+}
+
 fn repair_building_roofs(p: &mut Pack) {
     if p.tstep <= 0 || p.tstep > 10 || p.buildings.is_empty() {
         return;
@@ -772,6 +894,9 @@ fn repair_building_roofs(p: &mut Pack) {
                 let i = i0 + li as i32;
                 p.top[(j * tw + i) as usize] = out;
             }
+        }
+        if p.buildings[bi].home {
+            fit_street_fronts(p, bi, &inside, &repaired, [i0, j0], w);
         }
         // Pass C: Fill missing or collapsed surveyed eaves on street-facing edges using the repaired roof grid.
         let mut best_street: Option<(f32, i32)> = None;
@@ -2346,5 +2471,88 @@ mod tests {
         let b0 = &packs[0].buildings[0];
         let clipped_glass = (23..31).filter(|&y| material(front(b0, &p_gar, y, 56, y, 1.5, 1, false)) == GLASS).count();
         assert_eq!(clipped_glass, 0, "window clipped straight into top of garage door ({clipped_glass} cells)");
+    }
+
+    /// The test pack with its roof's samples set by depth in from the street front (z 200) and place along it.
+    fn roofed(height: impl Fn(usize, usize) -> i16) -> [Pack; 1] {
+        let mut bytes = pack();
+        let top = 64 + 2 * 65 * 65;
+        for j in 40..80 {
+            for i in 40..80 {
+                let at = top + 2 * (j * 128 + i);
+                bytes[at..at + 2].copy_from_slice(&height(j - 40, i - 40).to_le_bytes());
+            }
+        }
+        [read(&bytes).unwrap()]
+    }
+
+    fn roof_at(packs: &[Pack], x: i32, z: i32) -> i32 {
+        match column(packs, x, z, 1).what {
+            What::In(_, _, roof, ..) => roof,
+            _ => panic!("no roof at {x}, {z}"),
+        }
+    }
+
+    /// Each depth's spread of roof heights across the front, and the tallest riser from depth to depth.
+    fn across_and_up(packs: &[Pack], depths: std::ops::Range<i32>) -> (i32, i32) {
+        let row = |z: i32| (205..300).step_by(5).map(|x| roof_at(packs, x, z)).collect::<Vec<_>>();
+        let spread = depths.clone().map(|z| { let r = row(z); r.iter().max().unwrap() - r.iter().min().unwrap() }).max().unwrap();
+        let riser = (205..300).step_by(5).map(|x| depths.clone().map(|z| (roof_at(packs, x, z + 1) - roof_at(packs, x, z)).abs()).max().unwrap()).max().unwrap();
+        (spread, riser)
+    }
+
+    #[test]
+    fn measured_pitched_fronts_run_straight_across_the_house() {
+        // 36th Avenue (tile 0/178_284, #60), the bake's own samples 0.5 m apart going in from each front, one row of
+        // the front a line, as heights over the street. The 0.25 m lidar has returns all the way up both pitches
+        // (beige 65.36, 65.70, 66.00, 66.57, 66.70 m; white 65.21, 66.06, 66.40 m), so each is a slope, not a wall.
+        // The beige house: dropouts at the wall, a 5.2 m lip, a 1.9 m rise over 1.5 m, then its level crest.
+        // Its rows at the two ends turn the hip's corners and differ, as they should; they are left out here.
+        let beige: [[i16; 12]; 7] = [
+            [605, 604, 638, 647, 655, 656, 657, 657, 657, 657, 658, 663],
+            [605, 605, 638, 647, 656, 657, 657, 657, 657, 657, 657, 654],
+            [605, 594, 637, 646, 656, 657, 657, 657, 657, 657, 657, 656],
+            [594, 594, 638, 644, 655, 657, 657, 656, 656, 657, 656, 656],
+            [594, 594, 637, 644, 654, 657, 657, 656, 656, 656, 657, 656],
+            [594, 587, 637, 645, 654, 657, 657, 656, 656, 657, 656, 656],
+            [592, 591, 638, 644, 653, 655, 657, 657, 656, 656, 655, 654],
+        ];
+        // The white house next door: a 5.3 m lip, a 1.6 m rise over a metre to its crest, a gentle fall behind it.
+        let white: [[i16; 12]; 6] = [
+            [594, 584, 637, 639, 648, 654, 652, 650, 648, 648, 647, 647],
+            [584, 584, 636, 638, 650, 654, 651, 649, 649, 648, 647, 646],
+            [584, 584, 637, 638, 650, 654, 650, 649, 648, 648, 647, 646],
+            [584, 584, 584, 641, 650, 654, 652, 649, 648, 648, 647, 647],
+            [584, 584, 584, 638, 648, 654, 651, 649, 649, 648, 648, 647],
+            [584, 584, 584, 638, 648, 654, 652, 649, 649, 648, 648, 647],
+        ];
+        for (name, rows, over) in [("beige", &beige[..], 446), ("white", &white[..], 445)] {
+            let packs = roofed(|depth, along| rows[along % rows.len()].get(depth).map_or(rows[0][11], |&h| h) - over);
+            // The first 4.5 m in; past them one row's chimney stands, and it stays.
+            let (spread, riser) = across_and_up(&packs, 205..250);
+            let at = |x| (205..262).step_by(3).map(|z| roof_at(&packs, x, z)).collect::<Vec<_>>();
+            assert!(spread <= 1, "{name}: the front's pitch wanders {spread} cells across the house: {:?} {:?}", at(205), at(230));
+            assert!(riser <= 9, "{name}: a {riser}-cell riser across the pitched front");
+            let profile: Vec<i32> = (205..262).map(|z| roof_at(&packs, 250, z)).collect();
+            assert!(profile[..10].iter().all(|&h| h <= 195), "{name}: lost the lip {profile:?}");
+            assert!(profile.iter().max().unwrap() >= &208, "{name}: flattened the crest {profile:?}");
+        }
+    }
+
+    #[test]
+    fn a_fitted_front_keeps_true_steps_and_a_gable() {
+        // A wall in from the front (a lower front room, then 1.3 m up), a high parapet lip and two roofs side by
+        // side stay sharp; a gable facing the street keeps its pitch along the front.
+        let wall = roofed(|depth, _| if depth < 6 { 190 } else { 203 });
+        assert!(roof_at(&wall, 250, 235) - roof_at(&wall, 250, 225) >= 13, "a wall in from the front was smeared");
+        let lip = roofed(|depth, _| if depth < 2 { 210 } else { 195 });
+        assert!(roof_at(&lip, 250, 207) >= 208 && roof_at(&lip, 250, 217) <= 196, "a parapet lip was smeared");
+        let pair = roofed(|depth, along| if along < 30 { 200 + depth as i16 / 4 } else { 213 });
+        assert!(roof_at(&pair, 355, 230) - roof_at(&pair, 345, 230) >= 12, "two roofs side by side were joined");
+        let gable = roofed(|_, along| 200 + 3 * along.min(39 - along) as i16);
+        assert!(roof_at(&gable, 207, 230) <= 204 && roof_at(&gable, 297, 230) >= 254, "a street-facing gable was flattened");
+        // A light well behind the front, which the lidar saw down into and the edge fill leaves open, stays open.
+        let well = roofed(|depth, along| if (6..10).contains(&depth) && (15..25).contains(&along) { 150 } else { 200 });
+        assert!(well[0].top(300, 240).unwrap() <= 160, "a light well was roofed over: {:?}", well[0].top(300, 240));
     }
 }
