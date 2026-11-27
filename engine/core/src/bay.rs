@@ -944,6 +944,9 @@ fn fit_street_fronts(p: &mut Pack, bi: usize, inside: &[bool], measured: &[i16],
         // a ridge as a level. A rise or fall averaging over ten cells (1 m) a sample is a wall and stays a step.
         let mut heights = [0.0; BINS];
         let mut wall_after = [false; BINS];
+        // Whether any piece rises 0.3 m or more. A front of levels and walls already reads as the median left it,
+        // so it is not fitted.
+        let mut pitched = false;
         let m = |b: usize| i32::from(typical[b].unwrap_or(0));
         let mut s = start;
         while s < end {
@@ -980,8 +983,12 @@ fn fit_street_fronts(p: &mut Pack, bi: usize, inside: &[bool], measured: &[i16],
                     wall_after[b] = wall;
                 }
             }
+            pitched |= !wall && hi - lo >= 3.0;
             // The next piece starts where this one ends, so a pitch's foot and crest are shared with the level beside.
             s = if e + 1 >= end { end } else { e };
+        }
+        if !pitched {
+            continue;
         }
         let crest_bin = (start..end).max_by_key(|&b| (m(b), std::cmp::Reverse(b))).unwrap();
         let sides = [0, 1].map(|i| {
@@ -1020,7 +1027,13 @@ fn fit_street_fronts(p: &mut Pack, bi: usize, inside: &[bool], measured: &[i16],
                     }
                 }
             }
-            let agrees = if is_measured(v) { (f32::from(v) - roof).abs() <= 3.0 } else { filled };
+            // A cell without a roof return is never raised past the fit's own tolerance: what the bake measured low
+            // there (a court, a stoop, a step down to the street) stays as low as the edge fill left it.
+            let agrees = if is_measured(v) {
+                (f32::from(v) - roof).abs() <= 3.0
+            } else {
+                filled && roof <= f32::from(p.top[at]) + 3.0
+            };
             if agrees {
                 p.top[at] = roof.round() as i16;
             }
@@ -2893,6 +2906,24 @@ mod tests {
         let well = roofed(|depth, along| if (6..10).contains(&depth) && (15..25).contains(&along) { 150 } else { 200 });
         assert!(well[0].top(300, 240).unwrap() <= 160, "a light well was roofed over: {:?}", well[0].top(300, 240));
     }
+    #[test]
+    fn a_fitted_front_never_lifts_what_was_measured_low() {
+        // 0/178_284 x 446282, 0/177_284 x 442800 and 0/203_282 x 508777 (#60): a court or a stoop the lidar measured
+        // at the ground beside a pitched front, under a lower side roof. The edge fill roofs it at the side roof's
+        // height; the fit then lifted it to the crest, a solid post 4 to 5 m tall where the street steps down.
+        let pitch = |depth: usize| if depth < 4 { 190 } else { (190 + 5 * (depth as i16 - 3)).min(210) };
+        let court = roofed(|depth, along| match along {
+            0 if depth < 14 => 150,
+            1..=3 => 192,
+            _ => pitch(depth),
+        });
+        // Its fill is the low side roof beside it, and it stays at that, not the crest the pitch reaches.
+        for x in [202, 207, 212] {
+            let heights: Vec<_> = (202..272).step_by(5).map(|z| court[0].top(x, z).unwrap()).collect();
+            assert!(heights.iter().all(|&h| h <= 195), "a measured low court at x {x} was lifted: {heights:?}");
+        }
+    }
+
     #[test]
     #[ignore = "requires the surveyed Sunset 0/178_284.bay"]
     fn sunset_tile_fronts() {
