@@ -76,6 +76,8 @@ Beside each ZIP are gzip JSON sidecars, each naming its `square`:
 - **Trees.** Trunks are aligned to the DataSF tree inventory, crown heights reject isolated returns, and the leaf colour comes from NAIP colour and near-infrared.
 - **Fixtures.** Lamps, poles, signs and wires go in each pack's `SFST` trailer. Heights of masts, signs and hydrants are typical values, not measured. A utility span inferred from lidar needs narrow raised returns along it and photo-supported poles at both ends.
 
+For the two measured pitches on 36th Avenue, run `node engine/sf/check-roof-fronts.mjs /path/to/packs/tiles/0` from the repository root after building the core. It samples the compiled heights across each pitch and checks the Mission flat and three low porch sites.
+
 For a fixed-camera comparison of two built releases, run `node engine/sf/landmark-shots.mjs --dist /path/to/dist-sf --out /path/to/shots` from the repository root for each build. Each image has a sibling JSON file with the requested camera, the rendered eye and forward vector, and the release and renderer digests. The [city pipeline](../../guide/city-pipeline.md#place-and-check-a-landmark) shows how to reproduce a surveyed roof surface and use the neighbourhood poses.
 
 ## The recognition panel
