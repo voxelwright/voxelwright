@@ -39,10 +39,10 @@
     "name": "Ferry Building",
     "sort": 5,
     "at": [37.795533, -122.393439],
-    "toward": [37.794812, -122.392759],
+    "toward": [37.7948055, -122.3927683],
     "foot": 2.5,
     "step": 4,
-    "from": "Outline 202 by 56 m along bearing 143 degrees, 15 to 16 m high, and the clock tower's seven stages over a 12 m square to 70 m: Overture Maps 2026-10-21.0 (© OpenStreetMap contributors, Overture Maps Foundation). Its foot: USGS 3DEP 1 m elevation, 3.46 m NAVD88. Arcade, clock and belfry by eye. The rule is engine/core/src/heroes.rs."
+    "from": "Hall 202.5 by 48.8 m with a central 45 m entrance projecting 8.9 m plaza-side, from DataSF Building Footprints 201006.0000058. Tower stages from Overture Maps 2026-10-21.0 (© OpenStreetMap contributors, Overture Maps Foundation). Foot from USGS 3DEP 1 m elevation, 3.46 m NAVD88. Arcade and clock by eye from the operator’s photograph at https://www.ferrybuildingmarketplace.com/wp-content/uploads/fb-about-main.jpg. The rule is engine/core/src/heroes.rs."
   },
   {
     "name": "Sutro Tower",

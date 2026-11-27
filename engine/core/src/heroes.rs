@@ -49,7 +49,7 @@ pub fn reach(sort: u32) -> Option<[f32; 6]> {
         GOLDEN_GATE => Some([GG_SOUTH - 10.0, -30.0, -100.0, GG_NORTH + 1.0, GG_TOP + 1.0, 54.0]),
         TRANSAMERICA => Some([-29.0, 0.0, -29.0, 29.0, TA_TOP + 1.0, 29.0]),
         BAY_BRIDGE => Some([BB_WEST - 16.0, -30.0, -30.0, BB_EAST + 16.0, 162.0, 30.0]),
-        FERRY_BUILDING => Some([-FB_HALF - 1.0, 0.0, -FB_DEEP - 1.0, FB_HALF + 1.0, FB_TOP + 1.0, FB_DEEP + 1.0]),
+        FERRY_BUILDING => Some([-104.0, 0.0, -29.0, 103.0, FB_TOP + 1.0, 33.0]),
         SUTRO_TOWER => Some([-40.0, 0.0, -40.0, 40.0, ST_TOP + 1.0, 40.0]),
         CITY_HALL => Some([-CH_LONG - 2.0, -2.0, -CH_WIDE - 8.0, CH_LONG + 2.0, CH_TOP + 1.0, CH_WIDE + 8.0]),
         FINE_ARTS => Some([-38.0, -2.0, -114.0, 54.0, PF_TOP + 2.0, 109.0]),
@@ -68,8 +68,10 @@ pub fn reach(sort: u32) -> Option<[f32; 6]> {
 /// say an arch or a lattice, are not), or only adds to what the map has there (a bridge over the water).
 pub fn owns(sort: u32, u: f32, y: f32, w: f32) -> bool {
     match sort {
-        SALESFORCE | TRANSAMERICA | FERRY_BUILDING | SUTRO_TOWER | FORT_POINT
+        SALESFORCE | TRANSAMERICA | SUTRO_TOWER | FORT_POINT
         | PAINTED_LADIES | DE_YOUNG => true,
+        // Include the 1.5 m of trim that a generic tile facade may project outside its outline.
+        FERRY_BUILDING => ferry_depth(u, w) >= -1.5,
         CITY_HALL => city_hall_footprint(u, w),
         ACADEMY_SCIENCES => academy_canopy(u, w),
         // Suspension spans over land or shore carry lidar cable/deck returns that otherwise extrude to ground as solid
@@ -299,13 +301,22 @@ fn salesforce(u: f32, y: f32, w: f32, s: f32) -> Kind {
 }
 
 
-// ── The Ferry Building (A. Page Brown, 1898). Its frame: u along the building towards the south-east, w across it
-// towards the city (Market Street), y up from the plaza. Overture Maps 2026-10-21.0 (© OpenStreetMap contributors,
-// Overture Maps Foundation): the building 202 by 56 m, 15 to 16 m high, along bearing 143 degrees; the clock tower in
-// seven stages over a 12 m square, 17.5 m out from the building's middle line towards the city: 43.5, 50.5, 54.2,
-// 60.5, 64.5, 68.2 and a dome to 70 m. The arcade, the clock's faces and the belfry's arches are by eye.
-const FB_HALF: f32 = 101.0;
-const FB_DEEP: f32 = 28.0;
+// ── The Ferry Building (A. Page Brown, 1898). u runs southeast along the quay, w towards Market Street.
+// DataSF footprint 201006.0000058 in square 552.7_4182.5 gives two nearly rectangular wings and a forward entrance.
+// Overture Maps 2026-10-21.0 (© OpenStreetMap contributors, Overture Maps Foundation) gives the seven tower stages
+// on a 12 m square. The operator's front elevation shows the arcade, four dials and belfry (source in sf/heroes.json).
+const FB_NORTH: f32 = -101.8;
+const FB_SOUTH: f32 = 100.7;
+const FB_BACK: f32 = -27.0;
+const FB_FRONT: f32 = 21.8;
+const FB_PORTICO: f32 = 30.7;
+
+fn ferry_depth(u: f32, w: f32) -> f32 {
+    let hall = (u - FB_NORTH).min(FB_SOUTH - u).min(w - FB_BACK).min(FB_FRONT - w);
+    let portico = (u + 23.0).min(22.0 - u).min(w).min(FB_PORTICO - w);
+    hall.max(portico)
+}
+
 const FB_TOWER_W: f32 = 17.5;
 const FB_TOP: f32 = 70.0;
 /// The tower's stages: up to this height, half its side.
@@ -315,7 +326,7 @@ fn ferry_building(u: f32, y: f32, w: f32, s: f32) -> Kind {
     if y < 0.0 || y >= FB_TOP {
         return 0;
     }
-    let stone = kind(PLASTER, colour(3, 0));
+    let stone = kind(PLASTER, colour(2, 7));
     let trim = kind(PLASTER, WHITE);
     let dark = kind(GLASS, colour(14, 9));
     let roof = kind(ROOFING, grey(10));
@@ -329,7 +340,15 @@ fn ferry_building(u: f32, y: f32, w: f32, s: f32) -> Kind {
             if (35.0..42.5).contains(&y) && face < 0.6f32.max(s) {
                 let r = (along * along + (y - 39.0) * (y - 39.0)).sqrt();
                 if r < 3.0 {
-                    return if r > 2.4 && s <= 0.8 { kind(STEEL, grey(13)) } else { trim };
+                    // Screen-right follows the outside of each dial. The long
+                    // hand points to twelve, the short hand to two (14:00).
+                    let right = if tu > tw { -along * u.signum() } else { along * (w - FB_TOWER_W).signum() };
+                    let dy = y - 39.0;
+                    // A rotated wall can skip a thin vertical mark between voxel columns.
+                    let width = 0.26f32.max(s);
+                    let minute = right.abs() <= width && (-0.2..=2.15).contains(&dy);
+                    let hour = from_segment([right, dy, 0.0], [0.0; 3], [1.43, 0.83, 0.0]) <= width;
+                    return if s <= 0.8 && (r > 2.55 || minute || hour) { kind(STEEL, grey(13)) } else { trim };
                 }
             }
             // The belfry over it: three arches a side, open, with the dark of the stair behind.
@@ -350,24 +369,48 @@ fn ferry_building(u: f32, y: f32, w: f32, s: f32) -> Kind {
         }
     }
     // The building: two long storeys under a cornice, a roof that pitches gently to a ridge with a skylight down the nave.
-    if u.abs() > FB_HALF || w.abs() > FB_DEEP {
+    let face = ferry_depth(u, w);
+    if face < 0.0 {
         return 0;
     }
-    let ridge = 16.1 - 2.4 * (w.abs() / FB_DEEP);
+    let entrance = (-23.0..=22.0).contains(&u) && w > FB_FRONT;
+    if entrance {
+        // Three tall arched bays beneath the clock, flanked by smaller
+        // openings. Their glazing is recessed behind the street colonnade.
+        if y >= 16.0 { return 0; }
+        if y > 14.7 { return trim; }
+        let a = (u + 0.5 + 4.5).rem_euclid(9.0) - 4.5;
+        let outer = (u + 0.5).abs() > 13.5;
+        let radius = if outer { 2.2 } else { 3.55 };
+        let crown = if outer { 6.0 } else { 9.4 };
+        if a.abs() < radius && y > 0.5 && y < crown + (radius * radius - a * a).sqrt() {
+            if face < 1.6 { return 0; }
+            // The gallery floor and glazing bars are on the recessed plane.
+            if !outer && (5.1..5.9).contains(&y) { return trim; }
+            if a.abs() < 0.16f32.max(s * 0.55) || (9.1..9.5).contains(&y) {
+                return kind(STEEL, grey(8));
+            }
+            return dark;
+        }
+        if outer && a.abs() < 1.8 && (8.8..11.6).contains(&y) {
+            return if face < 0.6 { 0 } else { dark };
+        }
+        return stone;
+    }
+    let ridge = (16.1 - 2.4 * (w.abs() / 27.0)).max(14.4);
     if y >= 14.0 {
         if y >= ridge {
             return 0;
         }
         return if w.abs() < 3.0 && s <= 1.6 { kind(GLASS, colour(14, 6)) } else { roof };
     }
-    let face = (FB_HALF - u.abs()).min(FB_DEEP - w.abs());
     if face > 1.0f32.max(s) {
         return kind(CONCRETE, grey(9));
     }
     if y >= 12.6 || y < 0.8 {
         return trim;
     }
-    let along = if FB_HALF - u.abs() < FB_DEEP - w.abs() { w } else { u };
+    let along = if (u - FB_NORTH).min(FB_SOUTH - u) < (w - FB_BACK).min(FB_FRONT - w) { w } else { u };
     if s <= 0.8 {
         if y < 7.0 {
             // The arcade: an arch every 6 m, its opening 4 m wide and 5.6 m to the crown, the glass set back.
@@ -376,10 +419,11 @@ fn ferry_building(u: f32, y: f32, w: f32, s: f32) -> Kind {
             if a.abs() < 2.0 && y < crown {
                 return if face < 0.5 { 0 } else { dark };
             }
-        } else if (8.2..11.6).contains(&y) {
-            // Upstairs a pair of windows in each bay.
+        } else if (8.2..12.6).contains(&y) {
+            // The upper arcade has a round head over two lower panes.
             let a = (along + 3.0).rem_euclid(6.0) - 3.0;
-            if (0.5..1.7).contains(&a.abs()) {
+            let rounded = a * a + (y - 10.6).max(0.0).powi(2) < 1.85 * 1.85;
+            if rounded && (a.abs() > 0.21 || y > 10.6) {
                 return dark;
             }
         }
@@ -2827,6 +2871,44 @@ pub fn faces_at() -> *const u32 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn ferry_front_follows_the_surveyed_portico_and_wings() {
+        // DataSF footprint 201006.0000058. The two wings stop at w=21.8,
+        // the entrance projects to w=30.7. The plaza and pier stay mapped.
+        let reach = reach(FERRY_BUILDING).unwrap();
+        assert!(reach[5] >= 31.0, "central entrance lies outside the registered landmark");
+        for u in [-15.0, 0.0, 15.0] {
+            assert!(owns(FERRY_BUILDING, u, 8.0, 30.6));
+            assert_ne!(ferry_building(u, 14.0, 30.4, 0.4), 0);
+        }
+        // Three two-storey openings with their glass behind the piers.
+        for u in [-9.5, -0.5, 8.5] {
+            assert_eq!(ferry_building(u, 8.0, 30.4, 0.4), 0);
+            assert_eq!(material(ferry_building(u + 1.0, 8.0, 28.6, 0.4)), GLASS);
+            assert_eq!(material(ferry_building(u + 4.2, 8.0, 30.4, 0.4)), PLASTER);
+        }
+        for u in [-72.0, 72.0] {
+            assert!(!owns(FERRY_BUILDING, u, 5.0, 27.0));
+            assert_eq!(ferry_building(u, 5.0, 27.0, 0.4), 0);
+            assert_eq!(material(ferry_building(u, 3.0, 21.0, 0.4)), GLASS);
+            assert_eq!(material(ferry_building(u + 3.0, 3.0, 21.6, 0.4)), PLASTER);
+        }
+        assert!(!owns(FERRY_BUILDING, 38.0, 1.0, -42.0));
+    }
+
+    #[test]
+    fn ferry_clock_shows_two_oclock_on_all_four_faces() {
+        for (nu, nw) in [(0.0, 1.0), (0.0, -1.0), (1.0, 0.0), (-1.0, 0.0)] {
+            let dial = |right: f32, up: f32| material(ferry_building(
+                nu * 5.9 + nw * right, 39.0 + up, FB_TOWER_W + nw * 5.9 - nu * right, 0.4,
+            ));
+            assert_eq!(dial(0.0, 1.9), STEEL, "minute hand");
+            assert_eq!(dial(0.3, 1.2), STEEL, "minute hand survives an offset column");
+            assert_eq!(dial(1.1, 0.65), STEEL, "hour hand");
+            assert_eq!(dial(-1.1, 0.65), PLASTER, "unmarked dial");
+        }
+    }
+
     /// A landmark seen square on from one side, as a picture (PPM), for looking at a rule without a page:
     ///   HEROES_OUT=/some/dir cargo test --release heroes::tests::pictures -- --ignored
     /// `across` is the axis looked along: 2 from the bay side (u across the picture), 0 from the end (w across).
@@ -2890,9 +2972,9 @@ mod tests {
         save("pyramid-end-0.4", picture(TRANSAMERICA, 0.4, 0, [-30.0, 0.0, 30.0, 262.0]));
         save("pyramid-1.6", picture(TRANSAMERICA, 1.6, 2, [-30.0, 0.0, 30.0, 262.0]));
         save("pyramid-foot-0.1", picture(TRANSAMERICA, 0.1, 2, [-30.0, 0.0, 30.0, 40.0]));
-        save("ferry-front-0.2", picture(FERRY_BUILDING, 0.2, 2, [-FB_HALF - 2.0, 0.0, FB_HALF + 2.0, 72.0]));
+        save("ferry-front-0.2", picture(FERRY_BUILDING, 0.2, 2, [FB_NORTH - 2.0, 0.0, FB_SOUTH + 2.0, 72.0]));
         save("ferry-tower-0.1", picture(FERRY_BUILDING, 0.1, 2, [-10.0, 30.0, 10.0, 71.0]));
-        save("ferry-front-1.6", picture(FERRY_BUILDING, 1.6, 2, [-FB_HALF - 2.0, 0.0, FB_HALF + 2.0, 72.0]));
+        save("ferry-front-1.6", picture(FERRY_BUILDING, 1.6, 2, [FB_NORTH - 2.0, 0.0, FB_SOUTH + 2.0, 72.0]));
         save("sutro-0.8", picture(SUTRO_TOWER, 0.8, 2, [-40.0, 0.0, 40.0, 300.0]));
         save("sutro-end-0.8", picture(SUTRO_TOWER, 0.8, 0, [-40.0, 0.0, 40.0, 300.0]));
         save("sutro-3.2", picture(SUTRO_TOWER, 3.2, 2, [-40.0, 0.0, 40.0, 300.0]));
