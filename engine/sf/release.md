@@ -57,7 +57,7 @@ $PY engine/sf/release.py --restock --far FAR_JSON - OUT
 $PY engine/sf/release.py --restock --landing LANDING_DIR --base DIGEST - OUT
 ```
 
-- `--far` takes a listing holding only the far tiles to replace. Its `wedge` and `light` replace the base's.
+- `--far` takes a listing holding only the far tiles to replace. Its `wedge`, `light` and `landmarks` replace the base's.
 - `--landing` takes the folder `sf/far/landing.mjs` wrote (its listing and the `far/landing/<key>.far` objects).
 - `--base DIGEST` starts from another release staged in `OUT` instead of the one `<out>/current.json` pins.
 

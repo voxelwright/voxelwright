@@ -94,6 +94,7 @@ The core and the page choose a level by the same rule, `least_step` in [bay.rs](
 | `credit` | One line, added to the manifest's `credits`. |
 | `wedge` | Optional. The finer photographed wedge: apex `at` in cells, bearings `from` and `to`, reach `far` in metres. |
 | `light` | Optional. `fill` and `gain`, the light the wedge's colours were fitted under. |
+| `landmarks` | Optional. Keys of tiles that hold only landmarks' faces, with no survey square's or wedge's. `far.ts` draws their faces over the cells and leaves their ground to the cells. A listing without it hands every listed tile over, as before. |
 | `landing` | Optional. The faces seen from the first view's eye: `eye` in cells, `tiles` as one record per key at `far/landing/<key>.far`, and the camera it was cut for, such as `fov`, `size`, `yaw`, `pitch` and `heights`. |
 
 `release.py` refuses a far listing unless `version` is 1, `size` is 5000 and `bands` is `[4, 1, 0]`, and it checks each object's path, length and hash. A first-view cut's tiles must be keys the far listing has.

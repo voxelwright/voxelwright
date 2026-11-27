@@ -333,8 +333,30 @@ export interface Listing {
   wedge?: { at: [number, number]; from: number; to: number; far: number }
   /** The light the faces' colours were fitted under (#423's light.json): the sky's and the ground's light `fill` times the engine's, the whole `gain` times brighter. */
   light?: { fill: number; gain: number }
+  /** Tiles that hold only landmarks' faces (pack.mjs owner `hero`): drawn over the cells, which keep their ground. */
+  landmarks?: string[]
 }
 type Rec = { path: string; bytes: number; sha256: string }
+
+/**
+ * Which tiles the far model draws the ground of: those listed, but for the landmarks' own (`landmarks`). Past its
+ * reach the march hands only these over, and the world leaves its coarse boxes empty only where they hold all of one
+ * (`drawsWhole`). The far faces are the survey's squares and the landmarks; the land past them (#60: Marin's
+ * headlands behind the Golden Gate, the East Bay) is the cells' to draw, from the planet's tiles.
+ */
+export const grounded = (listing: Listing): Set<string> => {
+  const landmarks = new Set(listing.landmarks ?? [])
+  return new Set(Object.keys(listing.tiles).filter((key) => !landmarks.has(key)))
+}
+
+/** Whether the far model draws the whole of a box of cells, from (x0, z0) up to (x1, z1): every tile it reaches is `grounded`. */
+export const drawsWhole = (listing: Listing): ((x0: number, z0: number, x1: number, z1: number) => boolean) => {
+  const owned = grounded(listing), size = listing.size
+  return (x0, z0, x1, z1) => {
+    for (let x = Math.floor(x0 / size); x <= Math.floor((x1 - 1) / size); x++) for (let z = Math.floor(z0 / size); z <= Math.floor((z1 - 1) / size); z++) if (!owned.has(`${x}_${z}`)) return false
+    return true
+  }
+}
 interface Landing { eye: [number, number, number]; tiles: Record<string, Rec>; reach?: number; fov?: number; size?: [number, number]; yaw?: number; pitch?: number; heights?: number[] }
 interface Section { layer: string; pos: [number, number, number]; cell: number; c0: number[]; c2: number[]; uw: [number, number]; start: number; count: number; runs: { way: number; start: number; count: number; lods: number[] }[]; lo: number[]; hi: number[] }
 interface Head { sections: Section[]; styles: { storey: number; bay: number; wide: number; tall: number; glass: number[] }[]; sun: { vector: [number, number, number] } | null; grouped: boolean }
@@ -448,6 +470,8 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
   const corner: [number, number] = [Math.min(...keys.map((k) => k[0])), Math.min(...keys.map((k) => k[1]))]
   const anchor = [corner[0] * size, 0, corner[1] * size]
   const cover = new Uint32Array(128)
+  /** The tiles whose ground the far model draws: the march hands only these over (`grounded`). */
+  const owned = grounded(listing)
   let covered = ''
 
   const load = async (t: Tile, band: number) => {
@@ -683,7 +707,8 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       if (!all && !(exact && cutHeld) && !hidden && seen) whole = false
       // The march hands a tile over once what it needs is here, or the landing's cut of it while the eye is there (or,
       // through the cut's own view, a tile it has nothing of): until then its cells stand in. Nor one the world was changed in.
-      if ((all || cutHeld || hidden) && d < FURTHEST * 10 && !changed.has(t.key)) {
+      // Nor one that holds only a landmark's faces: they are drawn over the cells, which keep its ground (#60).
+      if ((all || cutHeld || hidden) && d < FURTHEST * 10 && !changed.has(t.key) && owned.has(t.key)) {
         const bx = t.x - map[0], bz = t.z - map[1]
         if (bx >= 0 && bx < 64 && bz >= 0 && bz < 64) { const bit = bz * 64 + bx; cover[bit >> 5] |= 1 << (bit & 31) }
       }

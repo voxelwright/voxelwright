@@ -84,7 +84,7 @@ def cut(source, far, record):
 def restock(out, life=None, cars=None, landing=None, base=None, far=None):
     """Stage a pinned release again with new street life, vehicles, far tiles or landing cut; every other object stays
     as it is. `far` is a far.json whose tiles replace the base's tiles of the same keys (each checked as `generate`
-    checks them), and whose `wedge` and `light`, where it has them, replace the base's.
+    checks them), and whose `wedge`, `light` and `landmarks`, where it has them, replace the base's.
 
     The candidate's tiles, names, graphs and far bands are the base release's own (OUT's pin unless --base names
     another), so its panel scores carry over unchanged; it is staged beside it (APFS clones, the old release untouched)
@@ -122,7 +122,7 @@ def restock(out, life=None, cars=None, landing=None, base=None, far=None):
                 elif row["path"] != path or record(far.parent / path, path) != row:
                     raise ValueError(f"invalid far object: {path}")
             mine["tiles"][key] = bands
-        for key in ("wedge", "light"):
+        for key in ("wedge", "light", "landmarks"):
             if key in listing:
                 mine[key] = listing[key]
     if landing:

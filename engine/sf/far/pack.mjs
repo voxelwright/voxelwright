@@ -245,6 +245,10 @@ listing.credit = [...new Set(meta.credits.flatMap((c) => c.split('; ')))].join('
 // The light the place's colours were fitted under (#423's light.json), for page/far.ts to draw every face in.
 if (meta.light) listing.light = meta.light
 if (blocks.some((b) => b.owner === 'place')) listing.wedge = { at: [Math.round((we - E0) * 10), Math.round((N0 - wn) * 10)], from: wfrom, to: wto, far: wfar }
+// The tiles that hold only landmarks' faces (no square's nor the place's): page/far.ts draws them over the cells and
+// leaves their ground to the cells (#60: the Golden Gate's Marin end is past the survey).
+const landmarks = Object.keys(listing.tiles).filter((key) => owner.get(key) === 'hero').sort()
+if (landmarks.length) listing.landmarks = landmarks
 mkdirSync(out, { recursive: true })
 writeFileSync(join(out, 'far.state.json'), JSON.stringify(sources))
 writeFileSync(join(out, 'far.json.part'), JSON.stringify(listing))
