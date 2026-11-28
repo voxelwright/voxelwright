@@ -642,15 +642,8 @@ try {
   const byName = await mcpTool('game_act', { sessionId: headlessId, action: 'pickTool', tool: 'TORCH' })
   const byIndex = await mcpTool('game_act', { sessionId: headlessId, action: 'pickTool', tool: 2 })
   let badTool = ''
-  try { await mcpTool('game_act', { sessionId: headlessId, action: 'pickTool', tool: 'laser' }) } catch (e) { badTool = e.message }
-  check(byName.data.tool === 'Torch' && byIndex.data.tool === byIndex.data.tools[2] && badTool.includes('Unknown tool "laser"') && badTool.includes('Torch'), `game_act pickTool by name and index, unknown names refused (${byName.data.tool}, ${byIndex.data.tool})`)
-
-  await mcpTool('game_eval', { sessionId: headlessId, expression: "(setTimeout(() => { throw new Error('studio-test-boom') }), console.error('studio-test-console'), fetch('/studio-test-missing.json').then((r) => r.status))" })
-  await sleep(400)
-  const diag = (await mcpTool('game_status', { sessionId: headlessId })).data.diagnostics
-  check(diag?.pageErrors >= 1 && diag.consoleErrors >= 1 && diag.httpErrors >= 1 && diag.recent.pageErrors.some((e) => e.message.includes('studio-test-boom')) && diag.recent.httpErrors.some((e) => e.status === 404 && e.url.includes('studio-test-missing')), `game_status reports page, console and HTTP errors (${diag?.pageErrors}/${diag?.consoleErrors}/${diag?.httpErrors})`)
-  const strict = await mcpTool('game_assert', { sessionId: headlessId, noPageErrors: true, noHttpErrors: true })
-  check(strict.data.passed === false && strict.data.failures.some((f) => f.includes('page errors')), 'game_assert noPageErrors fails once the page has thrown')
+  try { await mcpTool('game_act', { sessionId: headlessId, action: 'pickTool', tool: 'flux capacitor' }) } catch (e) { badTool = e.message }
+  check(byName.data.tool === 'Torch' && byIndex.data.tool === byIndex.data.tools[2] && badTool.includes('Unknown tool "flux capacitor"') && badTool.includes('Torch'), `game_act pickTool by name and index, unknown names refused (${byName.data.tool}, ${byIndex.data.tool}; ${badTool.slice(0, 80)})`)
 
   const heatFrame = await mcpTool('game_frame', { sessionId: headlessId, mode: 'heat' })
   check(heatFrame.data.mode === 'heat' && heatFrame.raw.content.some((c) => c.type === 'image'), 'MCP game_frame(mode=heat) captures raymarch step heatmap')
@@ -687,6 +680,14 @@ try {
   const extTp = await mcpTool('game_ext_city_tiles_teleport_landmark', { sessionId: headlessId, landmark: 'coit' })
   const coit = SF_LANDMARKS.coit
   check(extTp.data.landmark === 'coit' && extTp.data.target?.join() === '52309,135,65943' && Math.abs(extTp.data.bookmark.at[0] - coit.at[0]) < 1 && Math.abs(extTp.data.bookmark.at[2] - coit.at[2]) < 1 && extTp.data.bookmark.at[1] >= coit.at[1] - 0.5, `Dynamic extension MCP tool teleport_landmark frames Coit Tower (${extTp.data.bookmark.at.join(', ')}, raised ${extTp.data.raisedM} m)`)
+
+  // Last, since the page's own recorder counts a thrown error as a critical anomaly.
+  await mcpTool('game_eval', { sessionId: headlessId, expression: "(setTimeout(() => { throw new Error('studio-test-boom') }), console.error('studio-test-console'), fetch('/studio-test-missing.json').then((r) => r.status))" })
+  await sleep(400)
+  const diag = (await mcpTool('game_status', { sessionId: headlessId })).data.diagnostics
+  check(diag?.pageErrors >= 1 && diag.consoleErrors >= 1 && diag.httpErrors >= 1 && diag.recent.pageErrors.some((e) => e.message.includes('studio-test-boom')) && diag.recent.httpErrors.some((e) => e.status === 404 && e.url.includes('studio-test-missing')), `game_status reports page, console and HTTP errors (${diag?.pageErrors}/${diag?.consoleErrors}/${diag?.httpErrors})`)
+  const strict = await mcpTool('game_assert', { sessionId: headlessId, noPageErrors: true, noHttpErrors: true })
+  check(strict.data.passed === false && strict.data.failures.some((f) => f.includes('page errors')), 'game_assert noPageErrors fails once the page has thrown')
 
   const closedMcp = await mcpTool('game_session_close', { sessionId: headlessId })
   check(closedMcp.data.closed === true, 'MCP game_session_close tears down headless Chrome cleanly')

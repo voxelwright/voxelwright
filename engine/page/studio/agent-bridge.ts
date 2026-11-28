@@ -86,6 +86,20 @@ function describeElement(el: Element): string {
   return `${scope}${tag}${own}${act ? `[data-act="${act}"]` : ''}${nth}`
 }
 
+/** An element's box as it shows: cut by every ancestor that clips or scrolls (the tool bar scrolls on a phone), or null where nothing of it shows. */
+function visibleBox(el: Element): Box | null {
+  const r = el.getBoundingClientRect()
+  let box: Box = { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+  for (let up = el.parentElement; up && up !== document.body; up = up.parentElement) {
+    const cs = getComputedStyle(up)
+    if (cs.overflowX === 'visible' && cs.overflowY === 'visible') continue
+    const c = up.getBoundingClientRect()
+    if (cs.overflowX !== 'visible') box = { ...box, left: Math.max(box.left, c.left), right: Math.min(box.right, c.right) }
+    if (cs.overflowY !== 'visible') box = { ...box, top: Math.max(box.top, c.top), bottom: Math.min(box.bottom, c.bottom) }
+  }
+  return box.right - box.left > 2 && box.bottom - box.top > 2 ? box : null
+}
+
 /** The safe area as the page's CSS has it (env(safe-area-inset-*)), in CSS px. */
 function safeAreaInsets(): { top: number; right: number; bottom: number; left: number } {
   const probe = document.createElement('div')
@@ -741,19 +755,15 @@ export function createAgentBridge(opts: {
             const body = engine.playHud?.body?.() ?? null
             const parts = engine.playHud?.parts?.() ?? (body ? [body] : [])
             const meets = (a: Box, b: Box) => a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5
-            const seen = [...document.querySelectorAll<HTMLElement>(HUD_CONTROLS)].filter((el) => {
-              if (el.closest('[hidden]')) return false
-              if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false
-              const r = el.getBoundingClientRect()
-              return r.width > 2 && r.height > 2
-            })
+            const seen = [...document.querySelectorAll<HTMLElement>(HUD_CONTROLS)].filter((el) =>
+              !el.closest('[hidden]') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }))
             const overBody = new Set<string>(), outside = new Set<string>(), inSafeArea = new Set<string>()
             const boxes: Array<{ selector: string; rect: [number, number, number, number] }> = []
             for (const el of seen) {
-              const r = el.getBoundingClientRect()
-              const box = { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+              const box = visibleBox(el)
+              if (!box) continue
               const selector = describeElement(el)
-              boxes.push({ selector, rect: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)] })
+              boxes.push({ selector, rect: [Math.round(box.left), Math.round(box.top), Math.round(box.right - box.left), Math.round(box.bottom - box.top)] })
               if (parts.some((p) => meets(box, p))) overBody.add(selector)
               if (box.left < -0.5 || box.top < -0.5 || box.right > vw + 0.5 || box.bottom > vh + 0.5) outside.add(selector)
               else if (box.top < safe.top - 0.5 || box.bottom > vh - safe.bottom + 0.5 || box.left < safe.left - 0.5 || box.right > vw - safe.right + 0.5) inSafeArea.add(selector)
