@@ -186,6 +186,9 @@ pub struct Ground {
     kept: Map<[i32; 3], (Kept, u32)>,
     keep_limit: usize,
     asked: u32,
+    /// How many times a sector's cells were made again from its edits to be kept whole (`keep`): what a cache too
+    /// small for the work thrashes on. For measuring.
+    pub(crate) fills: u64,
     /// Whether any cell that goes up when hit (kinds.rs `CHARGED`) has been seen in the world: a fire need not look
     /// for one beside it until then.
     pub(crate) charged: bool,
@@ -245,6 +248,7 @@ impl Ground {
             scratch: Scratch::new(),
             kept: Map::default(),
             keep_limit: KEEPS,
+            fills: 0,
             asked: 0,
             charged: false,
             latest: Vec::new(),
@@ -912,6 +916,7 @@ impl Ground {
             kept.1 = self.asked;
             return;
         }
+        self.fills += 1;
         let edits = &self.edits;
         if let Some(indices) = self.sector_edits.get(&key) {
             fill_of(&mut self.scratch, key[0], key[1], key[2], 0, indices.iter().map(|&i| &edits[i as usize]));
@@ -1615,6 +1620,22 @@ impl Ground {
         }
     }
 
+    /// One block of the world (`support::BLOCK` cells a side, at block coordinates `b`) as its sector's `Coarse` keeps
+    /// it: what it is of (its strongest stuff; the ground's own if it is all ground; nothing if it is empty), and how
+    /// many of its cells are built. Makes the sector if it is not yet made.
+    #[inline]
+    fn block(&mut self, b: [i32; 3]) -> (Kind, u8) {
+        let slot = self.slot([b[0] >> 4, b[1] >> 4, b[2] >> 4]);
+        match &self.slots[slot] {
+            Sector::Air => (0, 0),
+            Sector::Solid => (EARTH as Kind, 0),
+            Sector::Bits(_, _, coarse) => {
+                let i = (b[0] & 15) as usize + ACROSS * ((b[2] & 15) as usize + ACROSS * (b[1] & 15) as usize);
+                (coarse.kind[i], coarse.count[i])
+            }
+        }
+    }
+
     /// Makes up to `most` of the sectors a box reaches that are not yet made. Returns how many it made, and whether
     /// all of the box's are now there.
     fn ready(&mut self, low: [i32; 3], size: [usize; 3], most: usize) -> (usize, bool) {
@@ -2066,11 +2087,13 @@ impl Ground {
                     let mut best: Kind = 0;
                     let mut best_rk = 0u32;
                     let mut built = 0u32;
-                    // Sample every 2nd cell (4x4x4 = 64 samples per 8x8x8 block): exact 0..=64 count and 8x faster!
-                    for dy in (0..8).step_by(2) {
-                        for dz in (0..8).step_by(2) {
+                    // Every cell, not every second one: a floor or a wall one cell thick at an odd place was not seen,
+                    // and was left standing in the air when the tower round it came down (#254). The count is the
+                    // built cells over eight, as the blocks' own counts are added up (`count` 0..=64).
+                    for dy in 0..8 {
+                        for dz in 0..8 {
                             let row = at_cell(bx * 8, by * 8 + dy, bz * 8 + dz);
-                            for dx in (0..8).step_by(2) {
+                            for dx in 0..8 {
                                 let k = cells[row + dx];
                                 if k == 0 {
                                     continue;
@@ -2087,7 +2110,7 @@ impl Ground {
                         }
                     }
                     r.cells[to + bx] = best;
-                    count[to + bx] = built.min(64) as u8;
+                    count[to + bx] = built.div_ceil(8).min(64) as u8;
                 }
             }
         }
@@ -2153,6 +2176,7 @@ impl Ground {
                 }
             }
         } else {
+            self.fills += 1;
             let edits = &self.edits;
             if let Some(indices) = self.sector_edits.get(&key) {
                 fill_of(&mut self.scratch, key[0], key[1], key[2], 0, indices.iter().map(|&i| &edits[i as usize]));
@@ -2811,6 +2835,109 @@ impl CleaveHang {
     }
 }
 
+/// A Cleave's sheet as it was cut (`Bodies::cleave_wedge`), kept for the last few cuts. Questions asked of the world in
+/// blocks (four or eight cells a side) would otherwise join across its kerf, which is thinner than a block: a block that
+/// straddles the cut still counts as built, and what stood over the cut stood on it (#254).
+#[derive(Clone, Copy, Debug)]
+struct CleavePlane {
+    eye: V,
+    /// The sheet's normal, facing up: what is on its positive side is over the cut.
+    up: V,
+    e1: V,
+    e2: V,
+    theta: f32,
+    /// The cosine and sine of `theta`, so that no sine is asked per block.
+    ct: f32,
+    st: f32,
+    reach: f32,
+    /// When it was cut (`Bodies::cleave_clock`), and how what it lifts goes: lifted by `lift`, let go sliding along
+    /// `slide` and turning at `spin`.
+    at: f32,
+    lift: V,
+    slide: V,
+    spin: V,
+}
+
+impl CleavePlane {
+    /// How far over the sheet a point is.
+    #[inline]
+    fn side(&self, p: V) -> f32 {
+        dot(self.up, sub(p, self.eye))
+    }
+
+    /// Whether a point lies in the wedge, `slack` cells either side of its edges (half-planes, no angles).
+    #[inline]
+    fn in_wedge(&self, p: V, slack: f32) -> bool {
+        let v = sub(p, self.eye);
+        let r = self.reach + slack;
+        if dot(v, v) > r * r {
+            return false;
+        }
+        let (x, y) = (dot(v, self.e1), dot(v, self.e2));
+        let past_start = y >= -slack;
+        let before_end = x * self.st - y * self.ct >= -slack;
+        if self.theta <= std::f32::consts::PI { past_start && before_end } else { past_start || before_end }
+    }
+
+    /// Whether the cut lies between the middles of two neighbouring blocks `a` and `b`: they are either side of the
+    /// sheet, and the sheet was cut there.
+    #[inline]
+    fn parts(&self, a: V, b: V, slack: f32) -> bool {
+        let (sa, sb) = (self.side(a), self.side(b));
+        (sa > 0.0) != (sb > 0.0) && self.in_wedge(scale(add(a, b), 0.5), slack)
+    }
+
+    /// Whether a block `by` cells a side with its middle at `mid` straddles the kerf: some of its cells are either side.
+    #[inline]
+    fn straddles(&self, mid: V, by: f32) -> bool {
+        let half = by * 0.5 * (self.up[0].abs() + self.up[1].abs() + self.up[2].abs());
+        self.side(mid).abs() <= half + KERF && self.in_wedge(mid, by)
+    }
+}
+
+/// A piece the Cleave left on nothing (`Bodies::cleave_flood`), gathered out of the world a few sectors a call and
+/// then let go a few parts a call, as bodies held in the air with what the cut lifted (`Bodies::lift_step`, #254).
+struct Lifting {
+    /// The sheets near it when it was found: which side of each its cells are on decides whether they are its.
+    planes: Vec<CleavePlane>,
+    /// The cut that freed it, of `planes`.
+    plane: usize,
+    /// Its blocks, by sector: each with the sheet whose kerf it straddles, if one does, and which side of it the
+    /// piece is on. The blocks across a kerf whose cells over it are the piece's are among them.
+    sectors: Vec<([i32; 3], Vec<([i32; 3], Option<(u8, bool)>)>)>,
+    next: usize,
+    /// What is gathered, by the part each block's middle is nearest (`LIFT_PART` apart), and the box round all of it.
+    parts: Map<[i32; 3], Vec<([i32; 3], Kind)>>,
+    vor: VoronoiGrid,
+    cells: usize,
+    low: [i32; 3],
+    high: [i32; 3],
+    /// Once all is gathered, the parts still to be let go (the last first); and how many edits the world had when
+    /// they were gathered (a part an edit has reached since is asked of the world again).
+    ready: Vec<Vec<([i32; 3], Kind)>>,
+    edits_at: usize,
+}
+
+/// How many blocks a flood from a cut may cross for one piece (a phone, then other machines), and in all for one cut:
+/// past that a piece is the skyscraper collapse's (`TallFar`).
+const LIFT_BLOCKS: [usize; 2] = [120_000, 320_000];
+const FLOOD_BLOCKS: [usize; 2] = [240_000, 800_000];
+/// A piece that stands more than this over its cut (cells) comes down as a skyscraper does, in waves (`TallFar`), not
+/// as a hundred and more bodies held in the air at once.
+const LIFT_TALL: i32 = 360;
+/// How many sectors a call gathers of what a cut freed, and how many of its cells it lets go as bodies (a phone, then
+/// other machines; in the cut's own call, then in each of `advance`): the top of a building let go in one call was 170
+/// bodies, 200 ms and a megabyte and a half told to the page at once.
+const LIFT_SECTORS: [[usize; 2]; 2] = [[6, 3], [24, 6]];
+const LIFT_CELLS: [[usize; 2]; 2] = [[40_000, 60_000], [200_000, 200_000]];
+/// How far apart the middles of the parts a lifted piece comes away in are (cells): wider than a wide box's (`PART`),
+/// since all of them are let go at the same moment, and the solver pays for every one.
+const LIFT_PART: i32 = 64;
+/// How many fine boxes (`support::release`) a cut asks at once (a phone, then other machines), and how wide they are
+/// on a phone: the rest wait, one a call of `advance`.
+const CLEAVE_NOW: [usize; 2] = [2, 4];
+const CLEAVE_PHONE_SIDE: usize = 112;
+
 /// A body something has taken hold of (`Bodies::capture_orbit`): carried round `center` by hand, out of the solver,
 /// until it is flung (`Bodies::capture_fling`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2835,18 +2962,14 @@ const ORBIT_EASE: f32 = 0.6;
 const ORBIT_SPEED: f32 = 60.0;
 /// The Cleave's kerf: cells whose middle is this near the cut's sheet are cut (2.5 cells across).
 const KERF: f32 = 1.25;
-/// How far a cut reaches at most (cells), and how far apart its samples are across the sheet.
+/// How far a cut reaches at most (cells).
 const CLEAVE_REACH: f32 = 1024.0;
-const CLEAVE_STEP: f32 = 0.5;
 /// What is lifted off a cut is lifted this far straight off it (cells, scaled down for a steep cut), slides off at
 /// this speed (cells a second) with this much lift, and tips over at this rate (radians a second).
 const CLEAVE_LIFT: f32 = 24.0;
 const CLEAVE_SLIDE: f32 = 6.5;
 const CLEAVE_HOP: f32 = 9.0;
 const CLEAVE_TIP: f32 = 0.32;
-/// The most boxes asked what a cut let go (each `SETTLE` across, one over each tile of the cut, nearest first): a cut
-/// wider than that frees only what is in the nearest.
-const CLEAVE_BOXES: usize = 16;
 
 pub struct ActiveRagdoll {
     pub id: u32,
@@ -2939,6 +3062,15 @@ pub struct Bodies {
     /// Flung bodies still held, waiting to be let go `OUT` a call: id, velocity, spin, distance out. The outermost is
     /// last, and goes first.
     outgoing: Vec<(u32, V, V, f32)>,
+    /// The last few Cleaves' sheets (`CleavePlane`), and the clock on the wall they are timed by (`hang_tick`).
+    cleaves: Vec<CleavePlane>,
+    cleave_clock: f32,
+    /// What cuts freed that is still being gathered out of the world (`lift_step`).
+    lifting: Vec<Lifting>,
+    /// Fine boxes a cut asked about that wait their turn (`cleave_box`): low corner, size, and the cut's `at`.
+    cleave_boxes: Vec<([i32; 3], [usize; 3], f32)>,
+    /// How many fine boxes the last cut asked in its own call: for measuring.
+    pub cleave_fine_boxes: usize,
 }
 
 /// A wide box that is to be asked what stands in it (`Bodies::far`): its low corner, how many seconds it still
@@ -2977,6 +3109,10 @@ struct TallFar {
     recheck_low: Option<[i32; 3]>,
     /// True for upward progressive-collapse cascade waves so new base blasts never hijack or reset them.
     cascade: bool,
+    /// The Cleave that started it, if one did (#254): its kerf parts the blocks either side, only what stands in the
+    /// cut piece's own footprint (`x0, z0, x1, z1`, cells) is let go, and the waves go on up while what is loose
+    /// reaches the box's top, whatever the city's own plan says stands over it.
+    cleave: Option<(CleavePlane, [i32; 4])>,
 }
 
 impl Bodies {
@@ -3032,6 +3168,11 @@ impl Bodies {
             hangs: Vec::new(),
             orbits: Vec::new(),
             outgoing: Vec::new(),
+            cleaves: Vec::new(),
+            cleave_clock: 0.0,
+            lifting: Vec::new(),
+            cleave_boxes: Vec::new(),
+            cleave_fine_boxes: 0,
         }
     }
 
@@ -3963,7 +4104,14 @@ impl Bodies {
             let words = [(r.x0 as f32 + 0.5).to_bits(), (r.y as f32 + 0.5).to_bits(), (r.z as f32 + 0.5).to_bits(), r.kind as u32, (r.x1 - r.x0) as u32];
             self.record(DUST, &words);
         }
-        self.change(taken);
+        // A whole storey taken is told as boxes when they are far fewer words than its rows (#254): as rows, the top of
+        // a building was a megabyte the page took 160 ms to read.
+        let boxes = if taken.len() >= 256 { boxes_of(&mut taken) } else { Vec::new() };
+        if !boxes.is_empty() && boxes.len() * 7 * 2 < taken.len() * 5 {
+            self.change_boxes(boxes);
+        } else {
+            self.change(taken);
+        }
         // What nothing threw (a fire ate what held it, a wide box let it go) and is small comes down as rubble at
         // once, and is told as dust. As bodies, a burning street's crumbs were 500 new ones a second for as long as it
         // burnt (asked once a second, where the fire last ate), and the solver never caught up.
@@ -4395,7 +4543,7 @@ impl Bodies {
                         self.tall_far.remove(0);
                     }
                 }
-                self.tall_far.push(TallFar { low, wait: 0.25, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade: false });
+                self.tall_far.push(TallFar { low, wait: 0.25, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade: false, cleave: None });
             }
         }
         true
@@ -4468,7 +4616,7 @@ impl Bodies {
             return 0;
         }
 
-        let TallFar { low, blocks: Some(blocks), recheck, recheck_low, cascade, .. } = self.tall_far.remove(k) else { unreachable!() };
+        let TallFar { low, blocks: Some(mut blocks), recheck, recheck_low, cascade, cleave, .. } = self.tall_far.remove(k) else { unreachable!() };
         let [bnx, bny, bnz] = blocks.region.size;
         let blayer = bnx * bnz;
         let top_y = low[1] + TALL_WIDE[1] as i32;
@@ -4499,7 +4647,28 @@ impl Bodies {
             }
         }
 
-        let loose = support::tall_far_loose(&blocks, &overburden, &self.scars);
+        // A Cleave's kerf is thinner than a block: the blocks it straddles are taken for air while what is loose is
+        // asked, then given back, and those under a block that came loose clear only over the sheet (#254).
+        let planes: Vec<CleavePlane> = self.cleaves.iter().copied().chain(cleave.map(|c| c.0)).collect();
+        let severed = sever(&mut blocks, &planes);
+        let mut loose = support::tall_far_loose(&blocks, &overburden, &self.scars);
+        // A cut lets go of the piece it freed, over its sheet: not of whatever else the box's rule finds loose round
+        // it or under it.
+        if let Some((plane, foot)) = cleave {
+            for by in 0..bny {
+                for bz in 0..bnz {
+                    for bx in 0..bnx {
+                        let c = [low[0] + bx as i32 * 8, low[1] + by as i32 * 8, low[2] + bz as i32 * 8];
+                        let out = c[0] + 8 <= foot[0] || c[0] >= foot[2] || c[2] + 8 <= foot[1] || c[2] >= foot[3];
+                        if out || plane.side(c.map(|v| v as f32 + 4.0)) <= 0.0 {
+                            loose[bx + bnx * (bz + bnz * by)] = false;
+                        }
+                    }
+                }
+            }
+        }
+        let clip = unsever(&mut blocks, &severed, &mut loose, &planes);
+        let clip_at = |i: usize| if clip.is_empty() { i32::MIN } else { clip.get(&i).copied().unwrap_or(i32::MIN) };
         // Find vertical range of loose non-ground built blocks.
         let (mut lo_by, mut hi_by, mut loose_count) = (bny, 0usize, 0usize);
         for by in 0..bny {
@@ -4515,7 +4684,7 @@ impl Bodies {
         if loose_count == 0 {
             let next = recheck_low.unwrap_or(low);
             if recheck && !self.tall_far.iter().any(|f| f.low == next) {
-                self.tall_far.push(TallFar { low: next, wait: 0.15, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade });
+                self.tall_far.push(TallFar { low: next, wait: 0.15, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade, cleave });
             }
             return 0;
         }
@@ -4533,7 +4702,10 @@ impl Bodies {
         let top_loose = (0..blayer).any(|col| {
             overburden[col] > 0 && (loose[top_off + col] || loose[top2_off + col])
         });
-        let hits_top = slice_hi_by < hi_by || (hi_by + 1 >= bny && top_loose);
+        #[cfg(test)]
+        if std::env::var("TIMES").is_ok() { eprintln!("    tall wave at {low:?}: loose {loose_count} in layers {lo_by}..{hi_by} of {bny}, this wave to {slice_hi_by}; {} blocks severed, {} clipped, cascade {cascade}", severed.len(), clip.len()) }
+        // What a cut freed has no plan of the city's over it: it goes on up while it reaches the box's top.
+        let hits_top = slice_hi_by < hi_by || (hi_by + 1 >= bny && (top_loose || cleave.is_some()));
 
         // Compute top-plane centroid (for follow-up wave) and collect outer-perimeter blocks (for facade chunks + dust).
         let (mut top_sx, mut top_sz, mut top_cnt) = (0i64, 0i64, 0i64);
@@ -4784,13 +4956,13 @@ impl Bodies {
                         continue;
                     }
                     let start_bx = bx;
-                    let min_y = (col_ground[bz * bnx + bx] + 2).max(y0);
+                    let min_y = (col_ground[bz * bnx + bx] + 2).max(y0).max(clip_at(bx + bnx * (bz + bnz * by)));
                     let all_sky_above = cap_top
                         && (by + 1 >= bny || blocks.count[(by + 1) * blayer + bz * bnx + bx] == 0);
                     bx += 1;
                     while bx < bnx && clear_mask[ly * blayer + bz * bnx + bx] {
                         let col = bz * bnx + bx;
-                        let gy = (col_ground[col] + 2).max(y0);
+                        let gy = (col_ground[col] + 2).max(y0).max(clip_at(bx + bnx * (bz + bnz * by)));
                         let sky_here = cap_top && (by + 1 >= bny || blocks.count[(by + 1) * blayer + col] == 0);
                         if gy != min_y || sky_here != all_sky_above {
                             break;
@@ -4869,7 +5041,7 @@ impl Bodies {
                                     if blocks.region.cells[i] == 0 {
                                         continue;
                                     }
-                                    if in_wave && loose[i] && blocks.count[i] > 0 && !support::is_ground(blocks.region.cells[i]) {
+                                    if in_wave && loose[i] && blocks.count[i] > 0 && !support::is_ground(blocks.region.cells[i]) && clip_at(i) == i32::MIN {
                                         any_cleared = true;
                                     } else {
                                         any_remaining = true;
@@ -4915,11 +5087,11 @@ impl Bodies {
                         self.tall_far.remove(0);
                     }
                 }
-                self.tall_far.push(TallFar { low: next_low, wait: 0.05, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade: true });
+                self.tall_far.push(TallFar { low: next_low, wait: 0.05, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade: true, cleave });
             }
         } else if recheck && !self.tall_far.iter().any(|f| f.low == low) {
             let next = recheck_low.unwrap_or(low);
-            self.tall_far.push(TallFar { low: next, wait: 0.15, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade: false });
+            self.tall_far.push(TallFar { low: next, wait: 0.15, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade: false, cleave });
         }
         made
     }
@@ -5288,6 +5460,14 @@ impl Bodies {
             waiting.wait -= dt;
         }
         self.far(if self.list.len() > 100 { 1 } else { 2 });
+        // What a Cleave freed is gathered a few sectors a call, and one fine box it asked about is asked (#254).
+        if !self.lifting.is_empty() {
+            let tier = (self.ground.keep_limit() > 36) as usize;
+            self.lift_step(LIFT_SECTORS[tier][1], LIFT_CELLS[tier][1]);
+        } else if !self.cleave_boxes.is_empty() {
+            let (low, size, at) = self.cleave_boxes.remove(0);
+            self.cleave_box(low, size, at);
+        }
         // One coarse 64 m skyscraper collapse box (`TallFar`) advances per call.
         for waiting in &mut self.tall_far {
             waiting.wait -= dt;
@@ -6584,6 +6764,135 @@ impl VoronoiGrid {
 
 /// A piece that came loose, as the parts that fall: itself, or, if it is big and not a tall thin thing (which goes
 /// over whole), its cells shared out among middles scattered one to a box of `PART` cells.
+/// Empty rows (`kind` 0) as boxes: rows of one layer with the same ends in rows next to one another are one rectangle,
+/// and rectangles with the same corners in layers next to one another are one box. Sorts the rows.
+fn boxes_of(runs: &mut [Run]) -> Vec<BoxRun> {
+    runs.sort_unstable_by_key(|r| (r.y, r.z, r.x0));
+    // The rectangles of each layer: x0, x1, z0, z1.
+    let mut boxes: Vec<BoxRun> = Vec::new();
+    // Boxes still open at the last layer, by their rectangle, and the rectangles of this layer still open, by ends.
+    let mut open: Map<[i32; 4], usize> = Map::default();
+    let mut next_open: Map<[i32; 4], usize> = Map::default();
+    let mut rects: Map<[i32; 2], [i32; 2]> = Map::default();
+    let mut done: Vec<[i32; 4]> = Vec::new();
+    let mut i = 0;
+    while i < runs.len() {
+        let y = runs[i].y;
+        rects.clear();
+        done.clear();
+        while i < runs.len() && runs[i].y == y {
+            let r = runs[i];
+            match rects.get_mut(&[r.x0, r.x1]) {
+                Some(z) if z[1] == r.z => z[1] += 1,
+                Some(z) => {
+                    done.push([r.x0, r.x1, z[0], z[1]]);
+                    *z = [r.z, r.z + 1];
+                }
+                None => {
+                    rects.insert([r.x0, r.x1], [r.z, r.z + 1]);
+                }
+            }
+            i += 1;
+        }
+        done.extend(rects.iter().map(|(x, z)| [x[0], x[1], z[0], z[1]]));
+        done.sort_unstable();
+        next_open.clear();
+        for &q in &done {
+            let k = match open.get(&q) {
+                Some(&k) if boxes[k].y1 == y => {
+                    boxes[k].y1 += 1;
+                    k
+                }
+                _ => {
+                    boxes.push(BoxRun { x0: q[0], x1: q[1], y0: y, y1: y + 1, z0: q[2], z1: q[3], kind: 0 });
+                    boxes.len() - 1
+                }
+            };
+            next_open.insert(q, k);
+        }
+        std::mem::swap(&mut open, &mut next_open);
+    }
+    boxes
+}
+
+/// Takes for air every built block of `blocks` that straddles a Cleave's kerf (`CleavePlane::straddles`), so that what
+/// is loose is asked as if the cut were a block wide: a block that straddles it is built, and what stood over the cut
+/// would stand on it (#254). Returns what it took, to be given back (`unsever`): each block, its kind and its count, and
+/// the sheet.
+fn sever(blocks: &mut support::Blocks, planes: &[CleavePlane]) -> Vec<(usize, Kind, u8, usize)> {
+    let mut cut = Vec::new();
+    let (r, by) = (&mut blocks.region, blocks.by as i32);
+    let [nx, ny, nz] = r.size;
+    let reach = by as f32 * 0.87;
+    // Only the sheets that pass through the box.
+    let mid = [0, 1, 2].map(|a| r.low[a] as f32 + (r.size[a] as i32 * by) as f32 * 0.5);
+    let half = [0, 1, 2].map(|a| (r.size[a] as i32 * by) as f32 * 0.5);
+    let near: Vec<usize> = (0..planes.len())
+        .filter(|&k| {
+            let p = &planes[k];
+            let spread = half[0] * p.up[0].abs() + half[1] * p.up[1].abs() + half[2] * p.up[2].abs();
+            p.side(mid).abs() <= spread + KERF && p.in_wedge(mid, (dot(half, half)).sqrt() + reach)
+        })
+        .collect();
+    if near.is_empty() {
+        return cut;
+    }
+    for y in 0..ny {
+        for z in 0..nz {
+            for x in 0..nx {
+                let i = x + nx * (z + nz * y);
+                let k = r.cells[i];
+                if k == 0 || blocks.count[i] == 0 || support::is_ground(k) {
+                    continue;
+                }
+                let m = [r.low[0] + x as i32 * by, r.low[1] + y as i32 * by, r.low[2] + z as i32 * by].map(|v| v as f32 + by as f32 * 0.5);
+                if let Some(&p) = near.iter().find(|&&p| planes[p].straddles(m, by as f32)) {
+                    cut.push((i, k, blocks.count[i], p));
+                    r.cells[i] = 0;
+                    blocks.count[i] = 0;
+                }
+            }
+        }
+    }
+    cut
+}
+
+/// Gives back what `sever` took. A block given back under a block that came loose (by layers, for a sheet that lies
+/// flatter than steep) is loose too, but only over the sheet: says, for each such block, the lowest whole cell over its
+/// kerf, under which it is not to be cleared. Under a steeper sheet the block stays.
+fn unsever(blocks: &mut support::Blocks, cut: &[(usize, Kind, u8, usize)], loose: &mut [bool], planes: &[CleavePlane]) -> Map<usize, i32> {
+    let mut clip: Map<usize, i32> = Map::default();
+    for &(i, k, n, _) in cut {
+        blocks.region.cells[i] = k;
+        blocks.count[i] = n;
+    }
+    let [nx, ny, nz] = blocks.region.size;
+    let (layer, by) = (nx * nz, blocks.by as i32);
+    // The highest first, so that a block under another given back hears of it.
+    let mut order: Vec<&(usize, Kind, u8, usize)> = cut.iter().collect();
+    order.sort_unstable_by_key(|c| std::cmp::Reverse(c.0));
+    for &&(i, _, _, p) in &order {
+        let p = &planes[p];
+        if p.up[1] < 0.5 || i / layer + 1 >= ny {
+            continue;
+        }
+        let j = i + layer;
+        if !loose[j] || blocks.count[j] == 0 || support::is_ground(blocks.region.cells[j]) {
+            continue;
+        }
+        loose[i] = true;
+        let (x, z) = ((i % nx) as i32, (i / nx % nz) as i32);
+        let (x0, z0) = (blocks.region.low[0] + x * by, blocks.region.low[2] + z * by);
+        let mut top = f32::MIN;
+        for (cx, cz) in [(x0, z0), (x0 + by, z0), (x0, z0 + by), (x0 + by, z0 + by)] {
+            let h = p.eye[1] - (p.up[0] * (cx as f32 - p.eye[0]) + p.up[2] * (cz as f32 - p.eye[2])) / p.up[1];
+            top = top.max(h);
+        }
+        clip.insert(i, (top + KERF).ceil() as i32);
+    }
+    clip
+}
+
 fn parts(piece: support::Loose) -> Vec<support::Loose> {
     let size = [0, 1, 2].map(|a| piece.high[a] - piece.low[a]);
     if piece.cells < APART || size[1] >= 2 * size[0].max(size[2]) {
@@ -6805,6 +7114,7 @@ impl Bodies {
     /// slowed): lifted off the cut over its `snap_dur`, held, then let go, sliding and tipping. What is held in orbit
     /// is carried round too. Returns how many bodies still hang. Their poses are told in `advance`'s `MOVES`.
     pub fn hang_tick(&mut self, real_dt: f32) -> usize {
+        self.cleave_clock += real_dt.max(0.0);
         if real_dt <= 0.0 || (self.hangs.is_empty() && self.orbits.is_empty()) {
             return self.hangs.len();
         }
@@ -6940,12 +7250,17 @@ impl Bodies {
     /// The Cleave: everything in the wedge of the sheet through `eye` with normal `normal`, between the ways `e1` and
     /// `e1` turned by `theta` toward `e2`, within `reach` cells, comes apart along it.
     ///
-    /// Moving bodies the sheet crosses are sliced (`carve_plane`). The world is cut by a fan of samples across the
-    /// wedge (no more than 0.7 cells apart, as far as `CLEAVE_REACH`): every solid cell whose middle is within `KERF`
-    /// of the sheet goes (water stays), told as `EDIT` and `DUST`. Then what the cut left unheld comes loose
-    /// (`support::release` in up to `CLEAVE_BOXES` boxes over the cut), and every piece above the sheet (and every
-    /// sliced half above it) is lifted off the cut and held there in the air (`CleaveHang`), to be let go sliding along
-    /// `slide` and tipping over its far edge. Returns how many pieces it lifted.
+    /// Moving bodies the sheet crosses are sliced (`carve_plane`). In the world every solid cell whose middle is within
+    /// `KERF` of the sheet goes (water stays), told as `EDIT` and `DUST`: the sheet is walked only through the sectors it
+    /// crosses that may hold something (`kerf_cells`). What the cut left standing on nothing is found by blocks from
+    /// just over the kerf (`cleave_flood`), however wide or tall it is: what is no taller than `LIFT_TALL` over the cut
+    /// is gathered out of the world a few sectors a call (`lift_step`) and comes away whole; what is taller comes down
+    /// as a skyscraper does (`TallFar`). Where what stands over the cut is still held, a fine box asks what the cut
+    /// left unheld there (`support::release`), a few at once and the rest one a call of `advance`. Every piece over the
+    /// sheet that this cut made (and every sliced half over it) is lifted off the cut and held in the air
+    /// (`CleaveHang`), then let go sliding along `slide` and tipping over its far edge; what comes loose later is held
+    /// too, and let go with it. The sheet is kept (`CleavePlane`), so that later questions asked in blocks do not
+    /// join across its kerf. Returns how many pieces it lifted at once.
     pub fn cleave_wedge(&mut self, eye: V, normal: V, e1: V, e2: V, theta: f32, reach: f32, slide: V) -> usize {
         if !(theta > 0.0) || !(reach > 0.0) || dot(normal, normal) < 1e-12 || dot(e1, e1) < 1e-12 || dot(e2, e2) < 1e-12 {
             return 0;
@@ -6957,82 +7272,51 @@ impl Bodies {
         let reach = reach.min(CLEAVE_REACH);
         let (ct, st) = (theta.cos(), theta.sin());
         let first = self.next;
-        // Whether a point lies in the wedge, `slack` cells either side of its edges (half-planes, no angles).
-        let in_wedge = |v: V, slack: f32| -> bool {
-            let r = reach + slack;
-            if dot(v, v) > r * r {
-                return false;
-            }
-            let (x, y) = (dot(v, e1), dot(v, e2));
-            let past_start = y >= -slack;
-            let before_end = x * st - y * ct >= -slack;
-            if theta <= std::f32::consts::PI { past_start && before_end } else { past_start || before_end }
+        let tier = (self.ground.keep_limit() > 36) as usize;
+        // How what is over the cut goes: down the sheet if it slopes, along the stroke if it lies flat; lifted straight
+        // off the cut, never down (a steep cut parts its halves by less); turning over toward the slide.
+        let slide = if dot(slide, slide) > 1e-12 {
+            unit(slide)
+        } else {
+            let down = add([0.0, -1.0, 0.0], scale(up, up[1]));
+            if dot(down, down) > 0.09 { unit(down) } else { unit(sub(add(scale(e1, ct), scale(e2, st)), e1)) }
         };
+        let lift_dir = unit([up[0], up[1].max(0.0), up[2]]);
+        let lift = scale(lift_dir, CLEAVE_LIFT * (0.35 + 0.65 * up[1].abs()));
+        let spin = scale(cross(up, slide), CLEAVE_TIP);
+        let plane = CleavePlane { eye, up, e1, e2, theta, ct, st, reach, at: self.cleave_clock, lift, slide, spin };
+        if self.cleaves.len() >= 8 {
+            self.cleaves.remove(0);
+        }
+        self.cleaves.push(plane);
+        self.cleave_fine_boxes = 0;
 
         // 1. Moving bodies the sheet crosses are sliced along it.
         let crossed: Vec<u32> = self
             .list
             .iter()
             .filter(|b| b.live.is_none() && b.count > 0 && !self.held(b.id))
-            .filter(|b| {
-                let v = sub(b.pos, eye);
-                dot(n, v).abs() <= b.radius + KERF && in_wedge(v, b.radius)
-            })
+            .filter(|b| dot(n, sub(b.pos, eye)).abs() <= b.radius + KERF && plane.in_wedge(b.pos, b.radius))
             .map(|b| b.id)
             .collect();
         for &id in &crossed {
             self.carve_plane(id, eye, n, KERF * 2.0);
         }
 
-        // 2. The world: samples on rings out from the eye, each ring as many as keep them CLEAVE_STEP apart along it
-        // (turned by a fixed small turn, so no sine is asked of each one), and the kerf's cells round each.
-        let offsets = [-1.0f32, -0.5, 0.0, 0.5, 1.0];
-        let mut cells: Vec<[i32; 3]> = Vec::new();
-        let mut last = [i32::MIN; 3];
-        let mut t = CLEAVE_STEP;
-        while t <= reach {
-            let m = ((theta * t / CLEAVE_STEP).ceil() as usize).max(1);
-            let d = theta / m as f32;
-            let (cd, sd) = (d.cos(), d.sin());
-            let (mut c, mut si) = (1.0f32, 0.0f32);
-            for _ in 0..=m {
-                let dir = add(scale(e1, c), scale(e2, si));
-                let p = add(eye, scale(dir, t));
-                for &o in &offsets {
-                    let q = add(p, scale(n, o));
-                    let cell = [q[0].floor() as i32, q[1].floor() as i32, q[2].floor() as i32];
-                    if cell == last {
-                        continue;
-                    }
-                    last = cell;
-                    let mid = [cell[0] as f32 + 0.5 - eye[0], cell[1] as f32 + 0.5 - eye[1], cell[2] as f32 + 0.5 - eye[2]];
-                    if dot(n, mid).abs() <= KERF && self.ground.solid(cell[0], cell[1], cell[2]) {
-                        cells.push(cell);
-                    }
-                }
-                (c, si) = (c * cd - si * sd, c * sd + si * cd);
-            }
-            t += CLEAVE_STEP;
-        }
-        // In sector order, so what each is made of is asked of few sectors at a time.
-        cells.sort_unstable_by_key(|c| ([c[1] >> 6, c[2] >> 6, c[0] >> 6], c[1], c[2], c[0]));
-        cells.dedup();
-        let mut cut: Vec<([i32; 3], Kind)> = Vec::with_capacity(cells.len());
-        for c in cells {
+        // 2. The world's kerf, in sector order, so that what each cell is made of is asked of few sectors at a time.
+        #[cfg(test)]
+        let (t0, fills0) = (std::time::Instant::now(), self.ground.fills);
+        let kerf = self.kerf_cells(&plane);
+        #[cfg(test)]
+        let t1 = std::time::Instant::now();
+        let mut cut: Vec<([i32; 3], Kind)> = Vec::new();
+        for c in kerf {
             let kind = self.ground.kind(c[0], c[1], c[2]);
             if kind != 0 && material(kind) != WATER {
                 cut.push((c, kind));
             }
         }
-        let mut made = 0;
         if !cut.is_empty() {
-            let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
-            for (c, _) in &cut {
-                for a in 0..3 {
-                    lo[a] = lo[a].min(c[a]);
-                    hi[a] = hi[a].max(c[a] + 1);
-                }
-            }
             let chunks = (cut.len() / 16).clamp(1, 8);
             let per = cut.len().div_ceil(chunks);
             for chunk in cut.chunks(per) {
@@ -7053,81 +7337,524 @@ impl Bodies {
             }
             self.change(runs);
 
-            // 3. What the cut left unheld comes loose. The cut's cells are bucketed into tiles a box across, and a box
-            // is asked over each tile that holds any, the nearest the eye first: each is centred on its own tile's cut
-            // and stands from a little under it, so what stands over a sloping sheet is inside its box.
-            let side = SETTLE[0] as i32;
+            // 3. The cut's cells in tiles a fine box across, each with the blocks just over the kerf there (the
+            // nearest the eye first): what the flood starts from, and where a fine box may be asked.
+            let side = if tier == 0 { CLEAVE_PHONE_SIDE.min(SETTLE[0]) } else { SETTLE[0] } as i32;
             let tile = side - 32;
-            let mut tiles: Vec<([i32; 2], [i32; 3], [i32; 3])> = Vec::new();
+            let mut tiles: Vec<([i32; 2], [i32; 3], [i32; 3], Vec<[i32; 3]>)> = Vec::new();
+            let mut seeded: Map<[i32; 3], ()> = Map::default();
             for (c, _) in &cut {
                 let key = [c[0].div_euclid(tile), c[2].div_euclid(tile)];
-                match tiles.iter_mut().find(|t| t.0 == key) {
-                    Some(t) => {
-                        for a in 0..3 {
-                            t.1[a] = t.1[a].min(c[a]);
-                            t.2[a] = t.2[a].max(c[a] + 1);
-                        }
+                let t = match tiles.iter().position(|t| t.0 == key) {
+                    Some(t) => t,
+                    None => {
+                        tiles.push((key, *c, [c[0] + 1, c[1] + 1, c[2] + 1], Vec::new()));
+                        tiles.len() - 1
                     }
-                    None => tiles.push((key, *c, [c[0] + 1, c[1] + 1, c[2] + 1])),
+                };
+                for a in 0..3 {
+                    tiles[t].1[a] = tiles[t].1[a].min(c[a]);
+                    tiles[t].2[a] = tiles[t].2[a].max(c[a] + 1);
+                }
+                let mid = [c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5];
+                for d in [2.5f32, 5.0] {
+                    let q = add(mid, scale(up, d));
+                    let b = [(q[0].floor() as i32) >> 2, (q[1].floor() as i32) >> 2, (q[2].floor() as i32) >> 2];
+                    if plane.side(block_mid(b)) > 0.0 && seeded.insert(b, ()).is_none() {
+                        tiles[t].3.push(b);
+                    }
                 }
             }
-            let far = |t: &([i32; 2], [i32; 3], [i32; 3])| {
+            let near = |t: &([i32; 2], [i32; 3], [i32; 3], Vec<[i32; 3]>)| {
                 let m = [(t.1[0] + t.2[0]) as f32 * 0.5 - eye[0], (t.1[2] + t.2[2]) as f32 * 0.5 - eye[2]];
                 m[0] * m[0] + m[1] * m[1]
             };
-            tiles.sort_by(|a, b| far(a).total_cmp(&far(b)).then(a.0.cmp(&b.0)));
-            for (_, tlo, thi) in tiles.into_iter().take(CLEAVE_BOXES) {
-                let mid = [(tlo[0] + thi[0]) / 2, (tlo[2] + thi[2]) / 2];
-                let low = [mid[0] - side / 2, tlo[1] - 48, mid[1] - side / 2];
-                let size = [SETTLE[0], SETTLE[1], SETTLE[2]];
-                let top = [low[0] + side, low[1] + SETTLE[1] as i32, low[2] + SETTLE[2] as i32];
-                self.wake_in_aabb(low.map(|v| v as f32 - 2.0), top.map(|v| v as f32 + 2.0));
-                let mut region = self.ground.region(low, size);
-                let (pieces, dust) = support::release(&mut region, None);
-                made += self.take(pieces, dust, None, usize::MAX);
+            tiles.sort_by(|a, b| near(a).total_cmp(&near(b)).then(a.0.cmp(&b.0)));
+
+            // 4. What stands over the cut on nothing: gathered and let go, or brought down as a skyscraper.
+            let seeds: Vec<[i32; 3]> = tiles.iter().flat_map(|t| t.3.iter().copied()).collect();
+            #[cfg(test)]
+            let t2 = std::time::Instant::now();
+            let (marks, found) = self.cleave_flood(&seeds, tier);
+            #[cfg(test)]
+            let (t3, flooded, pieces) = (std::time::Instant::now(), marks.len(), found.len());
+            let planes = self.cleaves.clone();
+            let this = planes.len() - 1;
+            for piece in found {
+                if piece.tall {
+                    self.cleave_tall(&plane, piece.lo, piece.hi);
+                } else {
+                    self.lifting.push(lifting(piece, &marks, planes.clone(), this));
+                }
+            }
+            self.lift_step(LIFT_SECTORS[tier][0], LIFT_CELLS[tier][0]);
+            #[cfg(test)]
+            let t4 = std::time::Instant::now();
+
+            // 5. Where what stands over the cut is still held (or nothing stands over it), a fine box asks what the cut
+            // left unheld: the nearest few now, the rest one a call.
+            let held: Vec<([i32; 3], [usize; 3])> = tiles
+                .iter()
+                .filter(|t| t.3.iter().any(|b| marks.get(b) == Some(&0)))
+                .map(|(_, tlo, thi, _)| {
+                    let mid = [(tlo[0] + thi[0]) / 2, (tlo[2] + thi[2]) / 2];
+                    ([mid[0] - side / 2, tlo[1] - 48, mid[1] - side / 2], [side as usize, SETTLE[1], side as usize])
+                })
+                .collect();
+            for (k, (low, size)) in held.into_iter().enumerate() {
+                if k < CLEAVE_NOW[tier] {
+                    self.cleave_fine_boxes += 1;
+                    self.cleave_box(low, size, plane.at);
+                } else if self.cleave_boxes.len() < 16 {
+                    self.cleave_boxes.push((low, size, plane.at));
+                }
+            }
+            #[cfg(test)]
+            if std::env::var("TIMES").is_ok() {
+                let ms = |a: std::time::Instant, b: std::time::Instant| (b - a).as_secs_f32() * 1e3;
+                eprintln!(
+                    "    cleave: kerf {:.0} ms ({} cells), kinds {:.0} ms, flood {:.0} ms ({flooded} blocks, {pieces} pieces), first gather {:.0} ms, {} fine boxes {:.0} ms ({} queued); {} sectors made or kept again",
+                    ms(t0, t1), cut.len(), ms(t1, t2), ms(t2, t3), ms(t3, t4), self.cleave_fine_boxes, t4.elapsed().as_secs_f32() * 1e3, self.cleave_boxes.len(), self.ground.fills - fills0
+                );
             }
         }
-        let _ = made;
 
-        // 4. Every piece above the sheet that this cut made is lifted off it and held, every one by the same amount.
+        // 6. Every piece over the sheet that this cut made is lifted off it and held, every one by the same amount.
+        self.hang_above(&plane, first, &crossed)
+    }
+
+    /// The cells in a Cleave's kerf (#254): every solid cell whose middle is within `KERF` of the sheet and in its
+    /// wedge, in sector order. The sheet is walked sector by sector, only through those it crosses that may hold
+    /// something: a sector over the roofs that no edit reached is neither made nor looked in. In each, every column
+    /// along the sheet's steepest way is asked only of the few cells the kerf crosses in it, each once (a fan of
+    /// samples from the eye asked a million and a half, most of them of the sky, on every cut).
+    fn kerf_cells(&mut self, p: &CleavePlane) -> Vec<[i32; 3]> {
+        let s = SIDE as i32;
+        // The wedge's box: the eye and points round its arc, with what the arc bulges past its chords.
+        const ARC: usize = 32;
+        let (mut lo, mut hi) = (p.eye, p.eye);
+        for k in 0..=ARC {
+            let a = p.theta * k as f32 / ARC as f32;
+            let q = add(p.eye, scale(add(scale(p.e1, a.cos()), scale(p.e2, a.sin())), p.reach));
+            for i in 0..3 {
+                lo[i] = lo[i].min(q[i]);
+                hi[i] = hi[i].max(q[i]);
+            }
+        }
+        let bulge = p.reach * (1.0 - (p.theta / (2.0 * ARC as f32)).cos()) + KERF + 2.0;
+        let slo = lo.map(|v| ((v - bulge).floor() as i32).div_euclid(s));
+        let shi = hi.map(|v| ((v + bulge).floor() as i32).div_euclid(s));
+        // Down the sheet's steepest way (`a`) a column crosses the kerf in a few cells; the other two ways are `u`, `v`.
+        let a = if p.up[0].abs() >= p.up[1].abs() && p.up[0].abs() >= p.up[2].abs() { 0 } else if p.up[1].abs() >= p.up[2].abs() { 1 } else { 2 };
+        let (u, v) = ((a + 1) % 3, (a + 2) % 3);
+        let thick = KERF / p.up[a].abs();
+        let half = 32.0 * (p.up[0].abs() + p.up[1].abs() + p.up[2].abs());
+        let mut cells: Vec<[i32; 3]> = Vec::new();
+        for sy in slo[1]..=shi[1] {
+            for sz in slo[2]..=shi[2] {
+                for sx in slo[0]..=shi[0] {
+                    let key = [sx, sy, sz];
+                    let mid = [(sx * s + 32) as f32, (sy * s + 32) as f32, (sz * s + 32) as f32];
+                    if p.side(mid).abs() > half + KERF + 1.0 || !p.in_wedge(mid, 56.0) {
+                        continue;
+                    }
+                    // Whether it may hold anything, asked without making it.
+                    let all_solid = match self.ground.sectors.get(&key) {
+                        Some(&slot) => match self.ground.slots[slot as usize] {
+                            Sector::Air => continue,
+                            Sector::Solid => true,
+                            Sector::Bits(..) => false,
+                        },
+                        None => {
+                            let (lowest, highest) = city::span(sx, sz, 0);
+                            let edited = self.ground.sector_edits.contains_key(&key);
+                            if !edited && sy > highest {
+                                continue;
+                            }
+                            !edited && sy < lowest
+                        }
+                    };
+                    let slot = if all_solid { usize::MAX } else { self.ground.slot(key) };
+                    let bits = match slot {
+                        usize::MAX => None,
+                        slot => match &self.ground.slots[slot] {
+                            Sector::Air => continue,
+                            Sector::Solid => None,
+                            Sector::Bits(bits, _, _) => Some(bits),
+                        },
+                    };
+                    let base = [sx * s, sy * s, sz * s];
+                    for cv in 0..s {
+                        for cu in 0..s {
+                            let (mu, mv) = ((base[u] + cu) as f32 + 0.5, (base[v] + cv) as f32 + 0.5);
+                            let t0 = p.eye[a] - (p.up[u] * (mu - p.eye[u]) + p.up[v] * (mv - p.eye[v])) / p.up[a];
+                            let from = ((t0 - thick - 0.5).ceil() as i32).max(base[a]);
+                            let to = ((t0 + thick - 0.5).floor() as i32).min(base[a] + s - 1);
+                            for ca in from..=to {
+                                let mut c = [0; 3];
+                                (c[a], c[u], c[v]) = (ca, base[u] + cu, base[v] + cv);
+                                let m = [c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5];
+                                if p.side(m).abs() > KERF || !p.in_wedge(m, 0.0) {
+                                    continue;
+                                }
+                                let solid = bits.is_none_or(|bits| {
+                                    let i = at((c[0] & 63) as usize, (c[1] & 63) as usize, (c[2] & 63) as usize);
+                                    bits[i >> 6] >> (i & 63) & 1 != 0
+                                });
+                                if solid {
+                                    cells.push(c);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        cells.sort_unstable_by_key(|c| ([c[1] >> 6, c[2] >> 6, c[0] >> 6], c[1], c[2], c[0]));
+        cells
+    }
+
+    /// What a Cleave left standing on nothing (#254): from each block (`support::BLOCK` a side) just over its kerf, every
+    /// block joined to it, breadth first, until one is the ground (a block all ground, or a sector all solid) or a block
+    /// already found held. A cut is thinner than a block, so two blocks either side of a sheet where it was cut are not
+    /// joined (`CleavePlane::parts`); and leaves join only leaves, wood and the ground (a crown that brushes a wall
+    /// neither holds it up nor is held by it). No box bounds it, so whatever is wider or taller than a box is asked
+    /// whole; but a piece of more than `LIFT_BLOCKS` blocks, or taller than `LIFT_TALL` over its cut, is let be as
+    /// `tall` once found so (the skyscraper collapse's), and the flood stops after `FLOOD_BLOCKS` in all. Returns each
+    /// block's mark (0 held, else one more than its piece's place in the list) and the pieces held by nothing.
+    fn cleave_flood(&mut self, seeds: &[[i32; 3]], tier: usize) -> (Map<[i32; 3], u32>, Vec<Flooded>) {
+        let planes = self.cleaves.clone();
+        let mut marks: Map<[i32; 3], u32> = Map::default();
+        let mut found: Vec<Flooded> = Vec::new();
+        let mut queue: std::collections::VecDeque<([i32; 3], Kind)> = std::collections::VecDeque::new();
+        let mut spent = 0usize;
+        for &seed in seeds {
+            if spent >= FLOOD_BLOCKS[tier] {
+                break;
+            }
+            if marks.contains_key(&seed) {
+                continue;
+            }
+            // A tall piece's flood stops early, so the rest of it is known by where it stands.
+            let c = [seed[0] * 4, seed[1] * 4, seed[2] * 4];
+            if let Some(t) = found.iter().position(|f| {
+                f.tall && (f.lo[0] - 8..f.hi[0] + 8).contains(&c[0]) && (f.lo[2] - 8..f.hi[2] + 8).contains(&c[2]) && (f.lo[1] - 8..f.lo[1] + LIFT_TALL + 8).contains(&c[1])
+            }) {
+                marks.insert(seed, t as u32 + 1);
+                continue;
+            }
+            let (k, count) = self.ground.block(seed);
+            if count == 0 {
+                continue;
+            }
+            let id = found.len() as u32 + 1;
+            let lo = [seed[0] * 4, seed[1] * 4, seed[2] * 4];
+            let mut piece = Flooded { blocks: Vec::new(), across: Vec::new(), lo, hi: lo.map(|v| v + 4), tall: false };
+            let mut held = false;
+            marks.insert(seed, id);
+            queue.clear();
+            queue.push_back((seed, k));
+            'flood: while let Some((b, kb)) = queue.pop_front() {
+                piece.blocks.push(b);
+                let mb = block_mid(b);
+                for d in [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, -1, 0]] {
+                    let nb = [b[0] + d[0], b[1] + d[1], b[2] + d[2]];
+                    if let Some(&m) = marks.get(&nb) {
+                        if m == 0 {
+                            held = true;
+                            break 'flood;
+                        }
+                        continue;
+                    }
+                    let (kn, cn) = self.ground.block(nb);
+                    if kn == 0 {
+                        continue;
+                    }
+                    let mn = block_mid(nb);
+                    if let Some(p) = planes.iter().position(|p| p.side(mb).abs() < 6.0 && p.parts(mb, mn, 4.0)) {
+                        if cn > 0 {
+                            piece.across.push((nb, p as u8, planes[p].side(mb) > 0.0));
+                        }
+                        continue;
+                    }
+                    if cn == 0 {
+                        held = true;
+                        break 'flood;
+                    }
+                    if !joins(kb, kn) {
+                        continue;
+                    }
+                    marks.insert(nb, id);
+                    queue.push_back((nb, kn));
+                    for a in 0..3 {
+                        piece.lo[a] = piece.lo[a].min(nb[a] * 4);
+                        piece.hi[a] = piece.hi[a].max(nb[a] * 4 + 4);
+                    }
+                }
+                if piece.blocks.len() + queue.len() > LIFT_BLOCKS[tier] || piece.hi[1] - piece.lo[1] > LIFT_TALL {
+                    piece.tall = true;
+                    break;
+                }
+            }
+            piece.blocks.extend(queue.drain(..).map(|(b, _)| b));
+            spent += piece.blocks.len();
+            if held {
+                for b in &piece.blocks {
+                    marks.insert(*b, 0);
+                }
+                continue;
+            }
+            found.push(piece);
+        }
+        (marks, found)
+    }
+
+    /// Gathers what cuts freed (`Lifting`) out of the world, `most` sectors at most, and lets go of what is gathered,
+    /// about `cells` cells' worth of parts at most (at least one part): the first piece waiting, then the next. Each
+    /// part leaves the world and is a body held in the air with what its cut lifted. Returns how many bodies were made.
+    fn lift_step(&mut self, mut most: usize, mut cells: usize) -> usize {
+        let mut made = 0;
+        while !self.lifting.is_empty() {
+            let job = &mut self.lifting[0];
+            if job.next < job.sectors.len() {
+                if most == 0 {
+                    break;
+                }
+                most -= 1;
+                let (key, blocks) = std::mem::take(&mut job.sectors[job.next]);
+                job.next += 1;
+                self.ground.fill(key);
+                let job = &mut self.lifting[0];
+                let world = &self.ground.scratch.cells;
+                for (b, near) in blocks {
+                    let part = job.vor.nearest([b[0] * 4 + 2, b[1] * 4 + 2, b[2] * 4 + 2]);
+                    let l = [(b[0] & 15) as usize * 4, (b[1] & 15) as usize * 4, (b[2] & 15) as usize * 4];
+                    for dy in 0..4 {
+                        for dz in 0..4 {
+                            for dx in 0..4 {
+                                let k = world[at(l[0] + dx, l[1] + dy, l[2] + dz)];
+                                if k == 0 || material(k) == WATER {
+                                    continue;
+                                }
+                                let c = [b[0] * 4 + dx as i32, b[1] * 4 + dy as i32, b[2] * 4 + dz as i32];
+                                if let Some((p, over)) = near {
+                                    let m = [c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5];
+                                    if (job.planes[p as usize].side(m) > 0.0) != over {
+                                        continue;
+                                    }
+                                }
+                                for a in 0..3 {
+                                    job.low[a] = job.low[a].min(c[a]);
+                                    job.high[a] = job.high[a].max(c[a] + 1);
+                                }
+                                job.cells += 1;
+                                job.parts.entry(part).or_default().push((c, k));
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            // All of it gathered: a small piece, or one standing taller than twice its width, comes away whole.
+            if !job.parts.is_empty() {
+                let size = [0, 1, 2].map(|a| job.high[a] - job.low[a]);
+                let mut keys: Vec<[i32; 3]> = job.parts.keys().copied().collect();
+                keys.sort_unstable_by_key(|k| std::cmp::Reverse((k[1], k[2], k[0])));
+                let mut parts: Vec<Vec<([i32; 3], Kind)>> = keys.iter().map(|k| job.parts.remove(k).unwrap()).collect();
+                if job.cells < APART || size[1] >= 2 * size[0].max(size[2]) {
+                    parts = vec![parts.concat()];
+                }
+                job.ready = parts;
+                job.edits_at = self.ground.edits.len();
+            }
+            if job.ready.is_empty() {
+                self.lifting.remove(0);
+                continue;
+            }
+            if cells == 0 {
+                break;
+            }
+            // Let go of parts, the lowest first, as many as the call has room for.
+            let mut batch: Vec<support::Loose> = Vec::new();
+            while cells > 0 {
+                let job = &mut self.lifting[0];
+                let Some(mut part) = job.ready.pop() else { break };
+                part.sort_unstable_by_key(|(c, _)| (c[1], c[2], c[0]));
+                let (mut low, mut high) = ([i32::MAX; 3], [i32::MIN; 3]);
+                for &(c, _) in &part {
+                    for a in 0..3 {
+                        low[a] = low[a].min(c[a]);
+                        high[a] = high[a].max(c[a] + 1);
+                    }
+                }
+                // A cell that has left the world since it was gathered (another piece, a blast) is not taken twice.
+                let at = job.edits_at;
+                if self.ground.boxes[at..].iter().any(|(a, b)| (0..3).all(|i| a[i] < high[i] && b[i] > low[i])) {
+                    part.retain(|(c, _)| self.ground.solid(c[0], c[1], c[2]));
+                }
+                let mut runs: Vec<Run> = Vec::new();
+                for &(c, k) in &part {
+                    match runs.last_mut() {
+                        Some(r) if r.y == c[1] && r.z == c[2] && r.x1 == c[0] && r.kind == k => r.x1 += 1,
+                        _ => runs.push(Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: k }),
+                    }
+                }
+                cells = cells.saturating_sub(part.len());
+                if !runs.is_empty() {
+                    batch.push(support::Loose { runs, cells: part.len(), low, high });
+                }
+            }
+            let (low, high) = batch.iter().fold(([i32::MAX; 3], [i32::MIN; 3]), |(l, h), p| ([0, 1, 2].map(|a| l[a].min(p.low[a])), [0, 1, 2].map(|a| h[a].max(p.high[a]))));
+            let first = self.next;
+            let plane = self.lifting[0].planes[self.lifting[0].plane];
+            if !batch.is_empty() {
+                self.wake_in_aabb(low.map(|v| v as f32 - 2.0), high.map(|v| v as f32 + 2.0));
+                made += self.take(batch, Vec::new(), None, usize::MAX);
+                self.hang_above(&plane, first, &[]);
+            }
+        }
+        made
+    }
+
+    /// A fine box a cut asked about (`cleave_wedge`): what is unheld in it comes loose, and what of that is over the
+    /// cut (`at`, if it is still kept) is held in the air with what the cut lifted.
+    fn cleave_box(&mut self, low: [i32; 3], size: [usize; 3], at: f32) -> usize {
+        let top = [low[0] + size[0] as i32, low[1] + size[1] as i32, low[2] + size[2] as i32];
+        self.wake_in_aabb(low.map(|v| v as f32 - 2.0), top.map(|v| v as f32 + 2.0));
+        let first = self.next;
+        let mut region = self.ground.region(low, size);
+        let (pieces, dust) = support::release(&mut region, None);
+        let made = self.take(pieces, dust, None, usize::MAX);
+        if let Some(plane) = self.cleaves.iter().rev().find(|p| p.at == at).copied() {
+            self.hang_above(&plane, first, &[]);
+        }
+        made
+    }
+
+    /// A piece a cut freed that is too tall to come away whole (`cleave_flood`): a skyscraper's coarse collapse
+    /// (`TallFar`) is asked of a box round where it stands on the cut, with the cut's sheet, at once.
+    fn cleave_tall(&mut self, plane: &CleavePlane, lo: [i32; 3], hi: [i32; 3]) {
+        let s = SIDE as i32;
+        let (cx, cz) = ((lo[0] + hi[0]) / 2, (lo[2] + hi[2]) / 2);
+        let low = [
+            (cx - TALL_WIDE[0] as i32 / 2 + s / 2).div_euclid(s) * s,
+            (lo[1] - s).div_euclid(s) * s,
+            (cz - TALL_WIDE[2] as i32 / 2 + s / 2).div_euclid(s) * s,
+        ];
+        if self.scars.len() >= 48 {
+            self.scars.remove(0);
+        }
+        self.scars.push(([cx, lo[1] + 8, cz], ((hi[0] - lo[0]).max(hi[2] - lo[2]) / 4 + 4).clamp(12, 160)));
+        if self.tall_far.iter().any(|f| f.low == low) {
+            return;
+        }
+        if self.tall_far.len() >= 8 {
+            if let Some(ev) = self.tall_far.iter().position(|f| !f.cascade) {
+                self.tall_far.remove(ev);
+            } else {
+                self.tall_far.remove(0);
+            }
+        }
+        let foot = [lo[0] - 24, lo[2] - 24, hi[0] + 24, hi[2] + 24];
+        self.tall_far.push(TallFar { low, wait: 0.0, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade: false, cleave: Some((*plane, foot)) });
+    }
+
+    /// Lifts off the cut and holds every body over `plane` that was made since `first` (and those of `crossed`), by
+    /// the same amount, turning as one about the middle of what lies on the cut. What comes loose after the cut is
+    /// held only as long as is left of the cut's hold (at least a third of a second), so that it is let go with the
+    /// rest. Returns how many it held.
+    fn hang_above(&mut self, plane: &CleavePlane, first: u32, crossed: &[u32]) -> usize {
         let upper: Vec<usize> = (0..self.list.len())
             .filter(|&i| {
                 let b = &self.list[i];
-                (b.id >= first || crossed.contains(&b.id)) && b.live.is_none() && dot(up, sub(b.pos, eye)) > 0.0
+                (b.id >= first || crossed.contains(&b.id)) && b.live.is_none() && plane.side(b.pos) > 0.0
             })
             .collect();
         if upper.is_empty() {
             return 0;
         }
-        let slide = if dot(slide, slide) > 1e-12 {
-            unit(slide)
-        } else {
-            // Down the sheet if it slopes; along the stroke if it lies flat.
-            let down = add([0.0, -1.0, 0.0], scale(up, up[1]));
-            if dot(down, down) > 0.09 { unit(down) } else { unit(sub(add(scale(e1, ct), scale(e2, st)), e1)) }
-        };
-        // Straight off the cut, never down; a steep cut parts its halves by less.
-        let lift_dir = unit([up[0], up[1].max(0.0), up[2]]);
-        let lift = scale(lift_dir, CLEAVE_LIFT * (0.35 + 0.65 * up[1].abs()));
-        // It turns as one about the middle of what lies on the cut, tipping over toward the slide.
-        let near_cut: Vec<V> = upper.iter().map(|&i| self.list[i].pos).filter(|p| dot(up, sub(*p, eye)) < 12.0).collect();
+        let near_cut: Vec<V> = upper.iter().map(|&i| self.list[i].pos).filter(|p| plane.side(*p) < 12.0).collect();
         let pool: Vec<V> = if near_cut.is_empty() { upper.iter().map(|&i| self.list[i].pos).collect() } else { near_cut };
         let pivot = scale(pool.iter().fold([0.0; 3], |s, p| add(s, *p)), 1.0 / pool.len() as f32);
-        let spin = scale(cross(up, slide), CLEAVE_TIP);
-        let mut hung = 0;
+        let age = self.cleave_clock - plane.at;
+        let hold = if age <= 0.0 { 1.0 } else { (1.0 - age).max(0.35) };
         for &i in &upper {
             let b = &mut self.list[i];
             let r = sub(b.pos, pivot);
-            let mut vel = add(scale(slide, CLEAVE_SLIDE), cross(spin, r));
+            let mut vel = add(scale(plane.slide, CLEAVE_SLIDE), cross(plane.spin, r));
             vel[1] += CLEAVE_HOP;
             (b.vel, b.spin, b.asleep, b.still) = ([0.0; 3], [0.0; 3], false, 0.0);
-            let hang = CleaveHang::new(b.pos, lift, vel, spin);
+            let hang = CleaveHang { hang_dur: hold, ..CleaveHang::new(b.pos, plane.lift, vel, plane.spin) };
             let id = b.id;
             self.hangs.retain(|h| h.0 != id);
             self.hangs.push((id, hang));
-            hung += 1;
         }
-        hung
+        upper.len()
+    }
+
+    /// How much a cut still has to do: pieces being gathered, and fine boxes waiting.
+    pub fn cleave_waiting(&self) -> usize {
+        self.lifting.len() + self.cleave_boxes.len()
+    }
+}
+
+/// What a flood from a cut found held by nothing (`Bodies::cleave_flood`): its blocks, the blocks across a kerf from
+/// it (each with the sheet and the side the piece is on), the box of cells round it, and whether it is too big or too
+/// tall to come away whole.
+struct Flooded {
+    blocks: Vec<[i32; 3]>,
+    across: Vec<([i32; 3], u8, bool)>,
+    lo: [i32; 3],
+    hi: [i32; 3],
+    tall: bool,
+}
+
+/// The middle of a block (`support::BLOCK` cells a side) at block coordinates `b`.
+#[inline]
+fn block_mid(b: [i32; 3]) -> V {
+    [(b[0] * 4 + 2) as f32, (b[1] * 4 + 2) as f32, (b[2] * 4 + 2) as f32]
+}
+
+/// Whether two touching blocks of these kinds hold one another: leaves only to leaves, wood and the ground.
+#[inline]
+fn joins(a: Kind, b: Kind) -> bool {
+    let leafy = |k: Kind| material(k) == LEAVES;
+    let carries_leaves = |k: Kind| leafy(k) || material(k) == WOOD || support::is_ground(k);
+    !(leafy(a) && !carries_leaves(b) || leafy(b) && !carries_leaves(a))
+}
+
+/// A piece a flood found (`Flooded`), as it is to be gathered: its blocks by sector, each with the sheet whose kerf it
+/// straddles (if any) and the side of it the piece is on; the blocks across a kerf from it, for their cells on its side.
+fn lifting(piece: Flooded, marks: &Map<[i32; 3], u32>, planes: Vec<CleavePlane>, plane: usize) -> Lifting {
+    let id = marks.get(&piece.blocks[0]).copied().unwrap_or(u32::MAX);
+    let mut by_sector: Map<[i32; 3], Vec<([i32; 3], Option<(u8, bool)>)>> = Map::default();
+    for &b in &piece.blocks {
+        let m = block_mid(b);
+        let near = planes.iter().position(|p| p.straddles(m, 4.0)).map(|p| (p as u8, planes[p].side(m) > 0.0));
+        by_sector.entry([b[0] >> 4, b[1] >> 4, b[2] >> 4]).or_default().push((b, near));
+    }
+    let mut across = piece.across;
+    across.sort_unstable();
+    across.dedup_by_key(|a| a.0);
+    for (b, p, over) in across {
+        if marks.get(&b) != Some(&id) {
+            by_sector.entry([b[0] >> 4, b[1] >> 4, b[2] >> 4]).or_default().push((b, Some((p, over))));
+        }
+    }
+    let mut sectors: Vec<([i32; 3], Vec<([i32; 3], Option<(u8, bool)>)>)> = by_sector.into_iter().collect();
+    sectors.sort_unstable_by_key(|s| (s.0[1], s.0[2], s.0[0]));
+    Lifting {
+        planes,
+        plane,
+        sectors,
+        next: 0,
+        parts: Map::default(),
+        vor: VoronoiGrid::new(LIFT_PART),
+        cells: 0,
+        low: [i32::MAX; 3],
+        high: [i32::MIN; 3],
+        ready: Vec::new(),
+        edits_at: 0,
     }
 }
 
@@ -8768,5 +9495,187 @@ mod tests {
         let r_warm = g_warm.region([X - 40, gy - 24, Z - 40], [80, 48, 80]);
         let r_cold = g_cold.region([X - 40, gy - 24, Z - 40], [80, 48, 80]);
         assert_eq!(r_warm.cells, r_cold.cells, "in-place Edit::Ball push must match cold sector rebuild cell-for-cell");
+    }
+
+    /// A hollow masonry building `size` cells (walls two thick, a floor every 35 cells) with its low corner at
+    /// `low`: as runs of the world.
+    fn cleave_building(bodies: &mut Bodies, low: [i32; 3], size: [i32; 3]) {
+        let [x0, y0, z0] = low;
+        let [x1, y1, z1] = [x0 + size[0], y0 + size[1], z0 + size[2]];
+        let wall = kind(BRICK, OWN);
+        let mut rows: Vec<Run> = Vec::new();
+        for y in y0..y1 {
+            let floor = (y - y0) % 35 < 2 || y + 2 >= y1;
+            for z in z0..z1 {
+                if floor || z < z0 + 2 || z >= z1 - 2 {
+                    rows.push(Run { x0, x1, y, z, kind: wall });
+                } else {
+                    rows.push(Run { x0, x1: x0 + 2, y, z, kind: wall });
+                    rows.push(Run { x0: x1 - 2, x1, y, z, kind: wall });
+                }
+            }
+        }
+        bodies.ground.push(Edit::Runs(rows), false, None);
+    }
+
+    /// How many cells of the world are there in the box from `lo` to `hi` (high corner not in it).
+    fn cells_in(bodies: &mut Bodies, lo: [i32; 3], hi: [i32; 3]) -> usize {
+        let mut n = 0;
+        for y in lo[1]..hi[1] {
+            for z in lo[2]..hi[2] {
+                for x in lo[0]..hi[0] {
+                    n += bodies.ground.solid(x, y, z) as usize;
+                }
+            }
+        }
+        n
+    }
+
+    /// Ticks a world after a cut as the page does (the solver by the world's clock, what hangs by the wall's) until
+    /// nothing the cut started is still waiting (and, unless `work_only`, nothing it lifted still hangs), at most
+    /// `most` frames. Returns the frames it took, the ids of everything that hung at some time with its cells and
+    /// where it was born, and whether a skyscraper's coarse collapse (`TallFar`) ever ran.
+    fn tick_out_a_cut(bodies: &mut Bodies, most: usize, work_only: bool) -> (usize, Vec<(u32, usize, [i32; 3])>, bool) {
+        let mut hung: Vec<(u32, usize, [i32; 3])> = Vec::new();
+        let mut tall = !bodies.tall_far.is_empty();
+        let seen = |b: &Bodies, hung: &mut Vec<(u32, usize, [i32; 3])>| {
+            for (id, _) in &b.hangs {
+                if !hung.iter().any(|h| h.0 == *id) {
+                    let body = b.list.iter().find(|x| x.id == *id).unwrap();
+                    hung.push((*id, body.count, body.born));
+                }
+            }
+        };
+        seen(bodies, &mut hung);
+        let mut frames = 0;
+        while frames < most {
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            bodies.hang_tick(1.0 / 60.0);
+            frames += 1;
+            tall |= !bodies.tall_far.is_empty();
+            seen(bodies, &mut hung);
+            let worked = bodies.far.is_empty() && bodies.tall_far.is_empty() && bodies.cleave_waiting() == 0;
+            if worked && (work_only || frames >= 90 && bodies.hangs.is_empty()) {
+                break;
+            }
+        }
+        (frames, hung, tall)
+    }
+
+    /// Issue #254: a Cleave through a six-storey building wider and taller than one `SETTLE` box, and through the
+    /// street tree beside it whose crown leans on its face, left the whole top of both standing in the air.
+    #[test]
+    fn cleave_tall_wide_building_and_tree_detach_with_hang() {
+        let mut bodies = Bodies::new();
+        bodies.ground.set_keep_limit(36);
+        let g = city::ground(X, Z);
+        let (low, size) = ([X, g + 1, Z], [220, 260, 220]);
+        let natural_above = cells_in(&mut bodies, [X, g + 70, Z], [X + 220, g + 261, Z + 220]);
+        cleave_building(&mut bodies, low, size);
+        // The tree: a trunk 30 cells off the +x face, its crown from the face out, 12 m across.
+        let (tx, tz) = (X + 250, Z + 110);
+        let mut rows: Vec<Run> = Vec::new();
+        for y in g + 1..g + 120 {
+            for z in tz - 2..tz + 2 {
+                rows.push(Run { x0: tx - 2, x1: tx + 2, y, z, kind: kind(WOOD, OWN) });
+            }
+        }
+        for y in g + 100..g + 170 {
+            for z in tz - 60..tz + 60 {
+                rows.push(Run { x0: X + 220, x1: tx + 60, y, z, kind: kind(LEAVES, OWN) });
+            }
+        }
+        bodies.ground.push(Edit::Runs(rows), false, None);
+        let tree_box = ([X + 220, g + 70, tz - 60], [tx + 60, g + 170, tz + 60]);
+        let natural_tree = 0;
+        let before = cells_in(&mut bodies, [X, g + 70, Z], [X + 220, g + 261, Z + 220]);
+        assert!(before > 600_000, "the building stands ({before} cells over the cut)");
+
+        // A level cut 6.7 m up, swept from 10 m off the building's -x face across all of it and the tree.
+        let cut_y = (g + 67) as f32;
+        let eye = [(X - 100) as f32, cut_y, (Z + 110) as f32];
+        let (c, s) = (0.9f32.cos(), 0.9f32.sin());
+        bodies.out.clear();
+        let t0 = std::time::Instant::now();
+        let hung_now = bodies.cleave_wedge(eye, [0.0, 1.0, 0.0], [c, 0.0, -s], [s, 0.0, c], 1.8, 450.0, [0.0; 3]);
+        let cut_ms = t0.elapsed().as_secs_f32() * 1e3;
+        let fine_boxes = bodies.cleave_fine_boxes;
+        // CLEAVE_FRAMES=1: what each call after the cut costs, instead of what the cut leaves (the frames run on).
+        if std::env::var("CLEAVE_FRAMES").is_ok() {
+            let (mut worst, mut words, mut worst_words, mut sum) = (0f32, 0usize, 0usize, 0f32);
+            for f in 0..120 {
+                bodies.out.clear();
+                let t = std::time::Instant::now();
+                bodies.advance(1.0 / 60.0);
+                bodies.hang_tick(1.0 / 60.0);
+                let ms = t.elapsed().as_secs_f32() * 1e3;
+                sum += ms;
+                if ms > worst { worst = ms; eprintln!("    frame {f}: {ms:.1} ms, {} words, {} bodies, waiting {}", bodies.out.len(), bodies.list.len(), bodies.cleave_waiting()); }
+                words += bodies.out.len();
+                worst_words = worst_words.max(bodies.out.len());
+            }
+            eprintln!("    120 frames after the cut: {sum:.0} ms in all, worst {worst:.1} ms; {words} words told, at most {worst_words} in one");
+        }
+        // What the cut left over it is counted once its work is done, while what it lifted is still held off the cut
+        // (nothing has come down yet to lie on the stump).
+        let (frames, mut hung, _) = tick_out_a_cut(&mut bodies, 900, true);
+        let building_left = cells_in(&mut bodies, [X, g + 70, Z], [X + 220, g + 261, Z + 220]);
+        let tree_left = cells_in(&mut bodies, tree_box.0, tree_box.1);
+        let stump = cells_in(&mut bodies, [X, g + 60, Z], [X + 220, g + 64, Z + 220]);
+        let held_then = bodies.hangs.len();
+        let (_, later, _) = tick_out_a_cut(&mut bodies, 900, false);
+        let new: Vec<_> = later.into_iter().filter(|h| !hung.iter().any(|k| k.0 == h.0)).collect();
+        hung.extend(new);
+        let hung_cells: usize = hung.iter().filter(|h| h.2[1] >= g + 60).map(|h| h.1).sum();
+        if std::env::var("TIMES").is_ok() {
+            for y in (g + 70..g + 261).step_by(4) {
+                let n = cells_in(&mut bodies, [X, y, Z], [X + 220, y + 4, Z + 220]);
+                if n > 0 { eprintln!("  left y {}..{}: {n}", y - g, y - g + 4); }
+            }
+        }
+        eprintln!(
+            "#254 building: cut in {cut_ms:.0} ms ({fine_boxes} fine boxes), {hung_now} hung at once, {} hung in all ({hung_cells} cells), \
+             {frames} frames to free it all ({held_then} still held then); over the cut {before} -> {building_left} cells (natural {natural_above}), tree {tree_left}, stump {stump}",
+            hung.len()
+        );
+        // (a) Nothing of the building stands over its cut, (b) nor of the tree.
+        assert!(building_left <= natural_above, "{building_left} cells of the building still stand in the air over the cut");
+        assert_eq!(tree_left, natural_tree, "{tree_left} cells of the tree still stand in the air over the cut");
+        // Below the kerf the building stands as it was.
+        assert!(stump >= 4 * (4 * 220 - 4) * 2, "the stump under the kerf is not eaten ({stump})");
+        // (c) The top went as Small Magic's does: lifted off the cut, held, then let go.
+        assert!(hung_cells * 2 >= before, "the top of the building was lifted and held ({hung_cells} of {before} cells)");
+        assert!(hung.iter().any(|h| h.2[0] >= X + 220 && h.2[1] >= g + 60), "the tree's top was lifted and held with it");
+        assert!(bodies.hangs.is_empty(), "everything held was let go");
+        // (d) On a phone's budget the cut asks only a few fine boxes at once.
+        assert!(fine_boxes <= 2, "{fine_boxes} fine boxes asked in the cut's own call on a phone");
+    }
+
+    /// Issue #254: a tower taller than a `TallFar` box over its cut comes down in the skyscraper's progressive
+    /// collapse, and nothing of it is left in the air.
+    #[test]
+    fn cleave_skyscraper_cascades_smoothly() {
+        let mut bodies = Bodies::new();
+        bodies.ground.set_keep_limit(36);
+        let g = city::ground(X, Z);
+        let (low, size) = ([X, g + 1, Z], [200, 470, 200]);
+        let natural_above = cells_in(&mut Bodies::new(), [X, g + 66, Z], [X + 200, g + 471, Z + 200]);
+        cleave_building(&mut bodies, low, size);
+        let before = cells_in(&mut bodies, [X, g + 66, Z], [X + 200, g + 471, Z + 200]);
+        let cut_y = (g + 60) as f32;
+        let eye = [(X - 100) as f32, cut_y, (Z + 100) as f32];
+        let (c, s) = (0.9f32.cos(), 0.9f32.sin());
+        bodies.out.clear();
+        let t0 = std::time::Instant::now();
+        bodies.cleave_wedge(eye, [0.0, 1.0, 0.0], [c, 0.0, -s], [s, 0.0, c], 1.8, 450.0, [0.0; 3]);
+        let cut_ms = t0.elapsed().as_secs_f32() * 1e3;
+        let (frames, _, tall) = tick_out_a_cut(&mut bodies, 1800, true);
+        let left = cells_in(&mut bodies, [X, g + 66, Z], [X + 200, g + 471, Z + 200]);
+        let stump = cells_in(&mut bodies, [X, g + 50, Z], [X + 200, g + 56, Z + 200]);
+        eprintln!("#254 tower (ground {g}): cut in {cut_ms:.0} ms, {frames} frames, coarse collapse ran: {tall}; over the cut {before} -> {left} (natural {natural_above}), stump {stump}");
+        assert!(tall, "the tower over the cut is the skyscraper collapse's to bring down");
+        assert!(left <= natural_above, "{left} cells of the tower still stand in the air over the cut");
+        assert!(stump >= 6 * (4 * 200 - 4) * 2, "the stump under the kerf is not eaten ({stump})");
     }
 }
