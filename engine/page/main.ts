@@ -1841,7 +1841,7 @@ async function main() {
     for (const { born, rot: [x, , z] } of moving.values()) if (born.cells > most) { most = born.cells; lean = Math.acos(Math.max(-1, Math.min(1, 1 - 2 * (x * x + z * z)))) * 180 / Math.PI }
     return lean
   }
-  const fell = { asks: 0, pieces: 0, cells: 0, dust: 0, ms: 0, stepMs: 0, worstMs: 0, tried: 0, most: 0, bursts: 0 }
+  const fell = { asks: 0, pieces: 0, cells: 0, dust: 0, ms: 0, worstReleasedMs: 0, stepMs: 0, worstMs: 0, tried: 0, most: 0, bursts: 0 }
   const hue = (kind: number) => (kind >> 8 ? colours.subarray((kind >> 8) * 4, (kind >> 8) * 4 + 3) : stuff.subarray((kind & 15) * 8, (kind & 15) * 8 + 3))
   const stale = { answers: 0 }
   mover.onmessage = (e: MessageEvent<Answer>) => {
@@ -1938,6 +1938,8 @@ async function main() {
     fell.most = Math.max(fell.most, bodies)
     if (answer.released) {
       fell.ms = answer.ms
+      // The slowest of them: the mover steps nothing else while it answers one (a rocket's blast on sectors it has not made yet).
+      fell.worstReleasedMs = Math.max(fell.worstReleasedMs, answer.ms)
       // Broken by hand, a device says so too: what came loose and how the frames are.
       if (!flying) { report.hand = { ...fell, fps: Math.round(1000 / frameMs), scale }; void post('hand') }
     } else {

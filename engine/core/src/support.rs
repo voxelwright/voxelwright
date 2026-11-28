@@ -5153,6 +5153,65 @@ fell.push(format!("at {x} {z}: {unheld} cells of materials {kinds:?} are not hel
     }
 
     #[test]
+    fn tall_far_loose_keeps_a_tapered_tower_chipped_at_its_foot() {
+        // A pyramid like the Transamerica's: 30 x 30 blocks (24 m) at its foot, a block narrower each side every two
+        // blocks up, 160 m more above the box. Chipped along half of one face it stands; cut along two faces 1.6 m deep
+        // it stands too (its ring is where its upper floors stand, inside its foot); cut through most of its foot it falls.
+        let fall = |cut: &dyn Fn(usize, usize) -> bool| -> (usize, usize, i32) {
+            let (nx, ny, nz) = (40usize, 24usize, 40usize);
+            let layer = nx * nz;
+            let mut region = Region::new([0, 0, 0], [nx, ny, nz]);
+            let mut count = vec![0u8; nx * ny * nz];
+            let concrete = crate::kinds::kind(CONCRETE, 1);
+            for i in 0..2 * layer {
+                region.cells[i] = crate::kinds::kind(EARTH, 0);
+            }
+            for by in 2..ny {
+                let inset = 5 + (by - 2) / 2;
+                for bz in inset..nz - inset {
+                    for bx in inset..nx - inset {
+                        if (3..5).contains(&by) && cut(bx, bz) {
+                            continue;
+                        }
+                        let i = bx + nx * (bz + nz * by);
+                        region.cells[i] = concrete;
+                        count[i] = 64;
+                    }
+                }
+            }
+            let mut overburden = vec![0u32; layer];
+            for bz in 15..25 {
+                for bx in 15..25 {
+                    overburden[bz * nx + bx] = 1600 * 64;
+                }
+            }
+            let blocks = Blocks { region, count, by: 8 };
+            let loose = tall_far_loose(&blocks, &overburden, &[([6 * 8, 4 * 8, 20 * 8], 32)], false);
+            let (mut gone, mut all) = (0, 0);
+            for by in 5..ny {
+                for bz in 0..nz {
+                    for bx in 0..nx {
+                        let i = bx + nx * (bz + nz * by);
+                        if blocks.count[i] > 0 {
+                            all += 1;
+                            gone += loose[i] as usize;
+                        }
+                    }
+                }
+            }
+            (gone, all, tall_said()[15])
+        };
+        let (gone, _, ring) = fall(&|_, _| false);
+        assert_eq!(gone, 0, "standing whole, {gone} blocks above came loose (ring {ring}% left)");
+        let (gone, _, ring) = fall(&|bx, bz| bx < 7 && (12..28).contains(&bz));
+        assert_eq!(gone, 0, "chipped along half of one face, {gone} blocks above came loose (ring {ring}% left)");
+        let (gone, _, ring) = fall(&|bx, bz| bx < 7 || bz < 7);
+        assert_eq!(gone, 0, "cut along two faces, {gone} blocks above came loose (ring {ring}% left)");
+        let (gone, all, ring) = fall(&|bx, _| bx < 26);
+        assert_eq!(gone, all, "cut through most of its foot, {gone} of {all} blocks above came loose (ring {ring}% left)");
+    }
+
+    #[test]
     fn tall_far_loose_shears_undermined_tower_and_keeps_neighbor() {
         // Synthetic coarse 8-cell block grid (`32x24x32` = `25.6 m x 19.2 m x 25.6 m`) containing:
         // - Tower A (`6x22x6` blocks at x=6..12, z=6..12) carrying heavy overburden, with >75% of its base

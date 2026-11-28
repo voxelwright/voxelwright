@@ -22,7 +22,7 @@
 //     it is left hanging where its crown was;
 //   - the buildings round it still stand.
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { loadavg, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { arg, chrome, has, here, quiet, still } from './kit.mjs'
@@ -38,6 +38,8 @@ if (!has('no-build')) {
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
 const failures = []
+// How busy the machine is (other checks, builds): the mover's step times rise with it.
+const loadAtStart = loadavg().map((l) => l.toFixed(1)).join(' ')
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 
 const site = await plain(dist)
@@ -132,14 +134,15 @@ await page.evaluate((v) => { Object.assign(globalThis.engine.pose, { x: v.eye[0]
 await page.waitForTimeout(500)
 await settle(60_000)
 // The whole tower (or where it stood) from 400 m off and 120 m up, the panel folded away: the picture to look at.
-const shot = async (name) => {
-  const back = await page.evaluate(([foot, eye]) => {
+// A picture of where the tower stands from `away` metres off, `up` metres high, looking at `toward` metres up it.
+const shot = async (name, { away = 400, up = 120, toward = 150 } = {}) => {
+  const back = await page.evaluate(([foot, eye, away, up, toward]) => {
     const e = globalThis.engine, was = { ...e.pose }, h = Math.hypot(eye[0] - foot[0], eye[2] - foot[2])
-    const at = [foot[0] + ((eye[0] - foot[0]) / h) * 400, 120, foot[2] + ((eye[2] - foot[2]) / h) * 400], d = [foot[0] - at[0], 150 - at[1], foot[2] - at[2]]
+    const at = [foot[0] + ((eye[0] - foot[0]) / h) * away, up, foot[2] + ((eye[2] - foot[2]) / h) * away], d = [foot[0] - at[0], toward - at[1], foot[2] - at[2]]
     Object.assign(e.pose, { x: at[0], y: at[1], z: at[2], yaw: Math.atan2(d[0], -d[2]), pitch: Math.atan2(d[1], Math.hypot(d[0], d[2])) })
     for (const el of document.querySelectorAll('#realm, .realm')) el.style.visibility = 'hidden'
     return was
-  }, [FOOT, vantage.eye])
+  }, [FOOT, vantage.eye, away, up, toward])
   await page.waitForTimeout(400)
   await settle(30_000)
   await page.screenshot({ path: join(out, `${name}.png`) })
@@ -162,6 +165,7 @@ const shot = async (name) => {
   await page.evaluate((was) => { Object.assign(globalThis.engine.pose, was); for (const el of document.querySelectorAll('#realm, .realm')) el.style.visibility = '' }, back)
   await page.waitForTimeout(400)
   await settle(30_000)
+  return high
 }
 const before = await tower(), standing = await neighbours()
 console.log(`  tower before: ${JSON.stringify(before)}; neighbours ${standing}`)
@@ -392,6 +396,46 @@ await page.evaluate(() => globalThis.rocketsProbe.stop())
 await page.screenshot({ path: join(out, 'after.png') })
 const after = await tower(), round = await neighbours()
 await shot('far-after')
+// Close by, level with where the crown was: what the far copies hold that the near ones do not.
+const crownAfter = await shot('crown-after', { away: 160, up: 290, toward: 290 })
+// `--remnant`: where a pick met something up there that the page's cells do not hold, which copy of the world holds
+// it. For each level whose box holds the sector there: what the GPU has in it, and what the core makes of it from the
+// level's own (tidied) edits and from every edit in the order it came, in the mover's core.
+if (has('remnant') && crownAfter.length) {
+  const at = crownAfter[0].at
+  // What the GPU holds there at each level, and how many edits reach it (tidied: the level's own list; ordered: every one, in order).
+  const levels = await page.evaluate((at) => {
+    const w = globalThis.engine.world, column = (sx, sz) => (sx + 0x200000) * 0x400000 + (sz + 0x200000), all = w.done()
+    return w.levels.map((l) => {
+      const size = 64 << l.index, k = at.map((v) => Math.floor(v / size))
+      if (!l.holds(k[0], k[1], k[2])) return { level: l.index, held: false }
+      const slot = l.slot(k[0], k[1], k[2]), lo = k.map((v) => v * size), hi = lo.map((v) => v + size)
+      const tidied = w.reach[l.index]?.get(column(k[0], k[2])) ?? [], ordered = all.filter((e) => e.box[0] < hi[0] && e.box[3] > lo[0] && e.box[1] < hi[1] && e.box[4] > lo[1] && e.box[2] < hi[2] && e.box[5] > lo[2])
+      const n = (edits) => edits.reduce((a, e) => a + e.words.length, 0)
+      return { level: l.index, key: k, held: true, state: l.state[slot], keyed: [...l.key.slice(slot * 3, slot * 3 + 3)], word: l.top[slot], high: l.high[slot], counts: [tidied.length, ordered.length], words: [n(tidied), n(ordered)] }
+    })
+  }, at)
+  const mover = page.workers().find((w) => /mover/.test(w.url()))
+  for (const l of levels) {
+    if (!l.held) { console.log(`  remnant at ${at}: level ${l.level} does not hold it`); continue }
+    let made = null
+    if (l.word !== 0 && l.words[1] < 4e6) {
+      // The edits as base64, a level at a time (all of them at once took the page down).
+      const lists = await page.evaluate(([at, index]) => {
+        const w = globalThis.engine.world, column = (sx, sz) => (sx + 0x200000) * 0x400000 + (sz + 0x200000), l = w.levels[index], size = 64 << index
+        const k = at.map((v) => Math.floor(v / size)), lo = k.map((v) => v * size), hi = lo.map((v) => v + size)
+        const b64 = (edits) => { const n = edits.reduce((a, e) => a + e.words.length, 0), out = new Int32Array(n); let i = 0; for (const e of edits) { out.set(e.words, i); i += e.words.length } const u = new Uint8Array(out.buffer); let s = ''; for (let j = 0; j < u.length; j += 0x8000) s += String.fromCharCode(...u.subarray(j, j + 0x8000)); return btoa(s) }
+        return [b64(w.reach[l.index]?.get(column(k[0], k[2])) ?? []), b64(w.done().filter((e) => e.box[0] < hi[0] && e.box[3] > lo[0] && e.box[1] < hi[1] && e.box[4] > lo[1] && e.box[2] < hi[2] && e.box[5] > lo[2]))]
+      }, [at, l.level])
+      made = await mover.evaluate(async ({ key, level, lists }) => {
+        const core = await globalThis.moverCore
+        const make = (b64) => { const bin = atob(b64), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); const words = new Int32Array(u.buffer); const room = core.edits_room(words.length); new Int32Array(core.memory.buffer, room, words.length).set(words); return core.make_sector(key[0], key[1], key[2], level) }
+        return { tidied: make(lists[0]), ordered: make(lists[1]), none: make('') }
+      }, { key: l.key, level: l.level, lists })
+    }
+    console.log(`  remnant at ${at}: level ${l.level} sector ${l.key} state ${l.state} slot of ${l.keyed} word ${l.word} high ${l.high}; edits ${l.counts} (${l.words} words)${made ? `; made (tree words, 0 air): tidied ${made.tidied}, ordered ${made.ordered}, none ${made.none}` : ''}`)
+  }
+}
 
 const probe = await page.evaluate(() => {
   const p = globalThis.rocketsProbe
@@ -421,6 +465,7 @@ const fives = []
 for (let lo = barrageEnd; lo < barrageEnd + WATCH * 1000; lo += 5000) fives.push(phase(lo, lo + 5000).replace(/ frames, /, ':').replace(/ max .*/, ''))
 console.log(`  the fall by 5 s: ${fives.join(' | ')}`)
 probe.shearedAt = shearedAt
+console.log(`  slowest blast or release the mover answered ${Math.round(probe.fell.worstReleasedMs ?? 0)} ms; load average ${loadAtStart} at the start, ${loadavg().map((l) => l.toFixed(1)).join(' ')} at the end`)
 console.log(`  worst mover step ${worstStep} ms; lowest scale ${minScale}; most stale sectors ${maxStale}; world ${JSON.stringify(probe.stats)}; fell ${JSON.stringify(probe.fell)}`)
 console.log(`  spent (ms a frame, smoothed): ${JSON.stringify(probe.spent)}`)
 console.log(`  lights ${JSON.stringify(probe.localLights)}; last second ${JSON.stringify(probe.seconds.at(-1))}`)
