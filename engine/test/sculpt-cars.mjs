@@ -22,7 +22,7 @@ import { carveWheelWells } from '../page/wheels.ts'
 import { KEPT } from '../rules/kept.mjs'
 import { buildRobotaxiModel, ROBOTAXI_SERVICES } from '../page/robotaxi.ts'
 import { read } from '../make/cells.mjs'
-import { cleanShell, lightOf, paintOf } from '../sf/sculpt-cars.mjs'
+import { cleanShell, lightOf, paintOf, polishShelfCar } from '../sf/sculpt-cars.mjs'
 import { here } from './kit.mjs'
 
 const failures = []
@@ -197,13 +197,17 @@ console.log('the SF library: repainted cleanly, shut at every coarseness')
         //    the grey car's paint without keeping its thin shade took 17 of the SUV's 21.
         const record = shelfRecord(entry.id)
         if (record) {
-          const scannedPaint = paintOf(record.kinds), scanned = cleanShell(record.kinds, record.size, scannedPaint).kinds, air = outsideAir(kinds, first.size)
+          const scannedPaint = paintOf(record.kinds), scanned = cleanShell(record.kinds, record.size, scannedPaint).kinds
+          // (A car with a detail atlas has its seams, badges and trim in the picture, and its cells are made to agree
+          // with it, sf/detail.mjs: test/car-detail.mjs holds the picture to them. What is held here is its cells as
+          // polished, before the picture is laid on them.)
+          const own = car.detail ? polishShelfCar(entry.id, scanned, record.size, scannedPaint).kinds : kinds, air = outsideAir(own, first.size)
           const paintHue = (() => { const k = scanned.find((q) => q && scannedPaint(q) && ((q >> 8) & 255) >= 16); return k ? Math.floor((((k >> 8) & 255) - 16) / 10) : -1 })()
           const twoOff = (k) => { const c = (k >> 8) & 255; if (paintHue < 0 || c < 16) return false; const d = Math.abs(Math.floor((c - 16) / 10) - paintHue) % 24; return Math.min(d, 24 - d) === 2 }
           let skin = 0, same = 0
           for (let y = 1; y < h - 1; y++) for (let z = 1; z < Math.floor(d / 2) - 2; z++) for (let x = 1; x < w - 1; x++) {
             if (x >= w * 0.55 && x <= w * 0.75 && y < h * 0.75) continue
-            const i = x + w * (z + d * y), k = kinds[i], was = scanned[i]
+            const i = x + w * (z + d * y), k = own[i], was = scanned[i]
             if (!k || !was || scannedPaint(was) || twoOff(was) || (was & 15) === 15 || (was & 15) === 11 || (entry.id === 'suv' && x >= w * 0.9)) continue
             if (!(air[i - 1] || air[i + 1] || air[i - w] || air[i + w] || air[i - w * d] || air[i + w * d])) continue
             skin++
@@ -220,7 +224,7 @@ console.log('the SF library: repainted cleanly, shut at every coarseness')
             }
             return n
           }
-          const had = seams(scanned), has = seams(kinds)
+          const had = seams(scanned), has = seams(own)
           if (had >= 10) check(has >= had * 0.75, `${entry.id}: its shut lines are kept (${has} of the scan's ${had} >= 75%)`)
         }
         // 4. Clean L/R exterior symmetry (< 0.5% asymmetric exterior cells, allowing BMW's real rear-glass wiper).
@@ -311,7 +315,8 @@ console.log('the SF library: repainted cleanly, shut at every coarseness')
             }
             return bar
           }
-          const scannedBar = record ? barOf(cleanShell(record.kinds, record.size, paintOf(record.kinds)).kinds) : null, bar = barOf(kinds)
+          const scanned = record && cleanShell(record.kinds, record.size, paintOf(record.kinds)).kinds
+          const scannedBar = record ? barOf(scanned) : null, bar = barOf(record && car.detail ? polishShelfCar(entry.id, scanned, record.size, paintOf(record.kinds)).kinds : kinds)
           if (scannedBar) check(bar <= scannedBar * 0.25, `${entry.id}: no bar of paint across its side windows (${bar} cells, the scan's ${scannedBar}: <= 25%)`)
         }
         if (entry.id === 'suv') {

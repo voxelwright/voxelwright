@@ -75,7 +75,7 @@ export interface Controls {
  * the body's own cells from the body's low corner (it may be fractional); `cells` are kinds laid
  * `cells[(y * d + z) * w + x]`, as base64 of the 16-bit kinds when a string.
  */
-export interface Fine { size: [number, number, number]; per: number; low: [number, number, number]; cells: string | Uint16Array }
+export interface Fine { size: [number, number, number]; per: number; low: [number, number, number]; cells: string | Uint16Array; /** Its detail atlas (pieces.ts `Pieces.detail`'s answer), on its outside look. */ detail?: number }
 /** A part of a look as a shared world's record says it: its cells are fetched by `kept`, so a record of a car stays small. */
 export interface FineKept { size: [number, number, number]; per: number; low: [number, number, number]; kept: string }
 /** A look's cells as kinds, or null if they are not as many as its size says. */
@@ -703,7 +703,7 @@ export function living(o: {
     looks.get(thing)?.forEach((w, i) => { dents.repairVehicle(dentId(thing, i)); w.piece.cracks = undefined })
     if (thing === riding) syncRepairBtn()
   }
-  const wear = (thing: Thing, parts: { kinds: Uint16Array; size: [number, number, number]; per: number; low: [number, number, number] }[]) => {
+  const wear = (thing: Thing, parts: { kinds: Uint16Array; size: [number, number, number]; per: number; low: [number, number, number]; detail?: number }[]) => {
     if (!o.look || !thing.alive || !things.includes(thing) || looks.has(thing) || !parts.length) return
     // Within what a look may be, counted before any of it is made into faces: its sizes, and how many of its cells are filled.
     let filled = 0
@@ -726,6 +726,8 @@ export function living(o: {
       piece.cell = 0
       // Keep unmounted/woken parked vehicle lamps explicitly off (lampAxis = front + 1) so pieces.ts never lights them as generic lamps.
       if ((thing.controls ?? 'drive') === 'drive') piece.lamps = [0, 0, 0, thing.motor.front + 1]
+      // Its detail atlas: four of its texels to a cell of 2.5 cm, so sixteen over this look's cells to the 10 cm.
+      if (f.detail && !interior) piece.detail = f.detail + Math.round(16 / f.per)
       return { piece, kinds, size: f.size, low: f.low, per: f.per, glass: interior ? EMPTY_GLASS : glassOf(kinds, f.size) }
     }))
     // The eye where it sees out (#74) and the cabin envelope where the rider sits: measured once as its look is worn.
@@ -1064,7 +1066,7 @@ export function living(o: {
           const m = next.making, thing: Thing = { ...m, id: answer.spawned, alive: answer.spawned > 0, seat: m.seats?.[0] ? [m.seats[0][0] - m.size[0] / 2, m.seats[0][1] - m.size[1] / 2, m.seats[0][2] - m.size[2] / 2] : undefined }
           if (thing.alive) {
             things.push(thing)
-            const parts = (m.fine ?? []).flatMap((f) => { const kinds = kindsOf(f); return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low }] : [] })
+            const parts = (m.fine ?? []).flatMap((f) => { const kinds = kindsOf(f); return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low, detail: f.detail }] : [] })
             if (parts.length) wear(thing, parts)
             else if (m.cells.length) thing.cabin = fitCabin(m.size, m.motor.front, m.seats, m.eye, [{ kinds: m.cells, size: m.size, per: 1, low: [0, 0, 0] }])
           }

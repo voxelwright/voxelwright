@@ -12,10 +12,13 @@
 // changes less from row to row of the picture than with square normals (`engine.falling.smooth = false`).
 //
 //   node test/smooth-cars.mjs [--page] [--out dir]
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { faces, facesWithSmooth } from '../page/fine.ts'
+import { getFineCore } from '../page/fine-core.ts'
 import { fineCar } from '../page/living.ts'
 import { COUPE_KINDS } from '../page/car-sculpt.ts'
 import { unrun } from '../page/runs.ts'
@@ -26,13 +29,27 @@ const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); 
 const deg = (c) => (Math.acos(Math.max(-1, Math.min(1, c))) * 180) / Math.PI
 const q = (xs, p) => { const s = [...xs].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.floor(s.length * p))] ?? 0 }
 
-/** A smooth word's normal (pieces.ts `unfold`), and how open it is. */
+/** A smooth word's normal (pieces.ts `unfold`), how open it is, and how far pieces.ts `vs` moves its corner along that normal, in cells. */
 const unfold = (word) => {
   let u = ((word & 1023) / 1022) * 2 - 1, v = (((word >>> 10) & 1023) / 1022) * 2 - 1
   let z = 1 - Math.abs(u) - Math.abs(v)
   if (z < 0) { const pu = u; u = (1 - Math.abs(v)) * Math.sign(pu || 1); v = (1 - Math.abs(pu)) * Math.sign(v || 1) }
   const l = Math.hypot(u, v, z)
-  return { n: [u / l, v / l, z / l], open: ((word >>> 20) & 255) / 255 }
+  return { n: [u / l, v / l, z / l], open: ((word >>> 26) & 31) / 31, moved: ((((word >>> 20) & 63) - 32) * 3) / 64 }
+}
+/** Each smooth face's corners: where the lattice has them, and where they are drawn (moved along their normals). */
+const corners = (made, fn) => {
+  for (let f = 0; f < made.faces.length / 2; f++) {
+    const a = made.faces[f * 2], b = made.faces[f * 2 + 1], words = made.smooth.subarray(f * 4, f * 4 + 4)
+    if (!words[0]) continue
+    const start = [a & 1023, (a >>> 10) & 1023, (a >>> 20) & 1023], long = b & 255, axis = (b >>> 8) & 3, side = (b >>> 10) & 1
+    for (let q = 0; q < 4; q++) {
+      const cu = q & 1, cv = q >> 1, at = [...start]
+      if (axis === 1) { at[0] += cu * long; at[1] += side; at[2] += cv } else if (axis === 2) { at[0] += cu * long; at[1] += cv; at[2] += side } else { at[0] += side; at[1] += cv; at[2] += cu * long }
+      const w = unfold(words[q])
+      fn({ at, drawn: at.map((v, e) => v + w.n[e] * w.moved), axis, side, moved: w.moved })
+    }
+  }
 }
 /** Each face of a block as its cells: where each cell's face is (its middle), its square normal, and its smooth word there (its corners' blended at the cell's middle; 0 for none). */
 const each = (made, fn) => {
@@ -81,6 +98,17 @@ const each = (made, fn) => {
   })
   check(outside.length > 1000 && q(outside, 0.5) < 4 && q(outside, 0.95) < 9, `a hollow dome's outside faces lie along the sphere: ${outside.length} faces, ${q(outside, 0.5).toFixed(1)} degrees off at the median, ${q(outside, 0.95).toFixed(1)} at the 95th (square normals: ${q(square, 0.5).toFixed(1)}, ${q(square, 0.95).toFixed(1)})`)
   check(inside.faces > 500 && inside.smooth === 0, `its ${inside.faces} faces inside keep their square normals (${inside.smooth} smooth)`)
+  // Its corners are drawn on one sphere (a little inside the one it was cut from: the blurred shape lies inside a
+  // curve), not half a cell either side of it.
+  const cut = [], drawn = []
+  corners(made, ({ at, drawn: to }) => {
+    const r = Math.hypot(at[0] - c[0], at[1] - c[1], at[2] - c[2])
+    if (at[1] < 10 || r < R - 1) return
+    cut.push(r); drawn.push(Math.hypot(to[0] - c[0], to[1] - c[1], to[2] - c[2]))
+  })
+  const spread = (xs) => { const m = xs.reduce((p, v) => p + v, 0) / xs.length; return [m, Math.sqrt(xs.reduce((p, v) => p + (v - m) ** 2, 0) / xs.length)] }
+  const [cutAt, cutBy] = spread(cut), [drawnAt, drawnBy] = spread(drawn)
+  check(drawn.length > 4000 && drawnBy < 0.12 && cutBy > 0.3 && Math.abs(drawnAt - R) < 0.6, `its corners are drawn on one sphere: ${drawnBy.toFixed(2)} of a cell either side of a radius of ${drawnAt.toFixed(2)} (as cut, ${cutBy.toFixed(2)} round ${cutAt.toFixed(2)})`)
 }
 
 // ── A hood: a body whose top slopes up 1 in 2, 1 in 5 and 1 in 10 along x ──
@@ -95,6 +123,15 @@ for (const run of [2, 5, 10]) {
     const { n } = word, off = deg(n[0] * slope[0] + n[1] * slope[1] + n[2] * slope[2])
     ;(own[1] === 1 ? treads : risers).push(off)
   })
+  // Its corners are drawn on the slope its steps were cut from (through the middle of each tread), not at the lips and
+  // feet of the steps half a cell off it.
+  const cut = [], drawn = []
+  corners(made, ({ at, drawn: to, axis, side }) => {
+    if (at[0] < 30 || at[0] > 90 || at[2] < 10 || at[2] > 30 || !((axis === 1 && side === 1) || (axis === 0 && side === 0))) return
+    const off = (p) => Math.abs((p[1] - (4 + p[0] / run - 0.5)) * slope[1])
+    cut.push(off(at)); drawn.push(off(to))
+  })
+  check(drawn.length > 400 && q(drawn, 0.95) < 0.15 && q(cut, 0.95) > 0.3, `a hood sloping 1 in ${run}: its corners are drawn on the slope (${q(drawn, 0.5).toFixed(2)}/${q(drawn, 0.95).toFixed(2)} of a cell off it, median/95th; ${q(cut, 0.95).toFixed(2)} as cut)`)
   const square = deg(slope[1])
   check(treads.length > 100 && risers.length > 50 && q(treads, 0.95) < 5 && q(risers, 0.95) < 5, `a hood sloping 1 in ${run}: treads and risers alike lie along the slope (${treads.length} treads ${q(treads, 0.5).toFixed(1)}/${q(treads, 0.95).toFixed(1)} degrees off, median/95th; ${risers.length} risers ${q(risers, 0.5).toFixed(1)}/${q(risers, 0.95).toFixed(1)}; square normals are ${square.toFixed(0)} and ${(90 - square).toFixed(0)} off)`)
 }
@@ -121,6 +158,34 @@ for (const run of [2, 5, 10]) {
     if (((b >>> 8) & 3) === 1 && (b >>> 10) & 1 && ((a >>> 20) & 1023) === 20 && (a & 1023) <= 10 && (a & 1023) + (b & 255) >= 30) middle = b & 255
   }
   check(middle >= 20, `a plain box's flat top still merges into rows: its middle row is a face ${middle} cells long (${boxed.faces.length / 2} faces in all, ${plain} square)`)
+}
+
+// ── A thin fin on a block, and a block's own edge ──
+{
+  const w = 40, h = 30, d = 40, cells = new Uint16Array(w * h * d)
+  for (let y = 0; y < h; y++) for (let z = 4; z < 36; z++) for (let x = 4; x < 36; x++) if (y < 12 || (x === 20 && y < 24)) cells[(y * d + z) * w + x] = 12
+  const made = facesWithSmooth(cells, [w, h, d]), fin = [], edge = []
+  corners(made, ({ at, drawn, moved }) => {
+    // (Across the fin: a corner on its side may slide along it, down the slope of the block below.)
+    if (at[1] >= 16 && at[1] <= 22 && (at[0] === 20 || at[0] === 21)) fin.push(Math.abs(drawn[0] - at[0]))
+    else if (at[1] === 12 && (at[0] === 4 || at[0] === 36) && at[2] >= 12 && at[2] <= 28) edge.push(moved)
+  })
+  check(fin.length > 40 && Math.max(...fin) < 0.05, `a fin one cell thick keeps its thickness: its ${fin.length} corners are drawn in ${Math.max(...fin).toFixed(2)} of a cell at most`)
+  check(edge.length > 20 && Math.max(...edge) <= -0.3, `a block's own edge is eased: its corners are drawn in ${(-Math.max(...edge)).toFixed(2)} of a cell or more`)
+}
+
+// ── The page's own mesher (fine.ts) and the core's (fine.rs) make the same words ──
+{
+  const code = `
+    process.getBuiltinModule = undefined
+    const { facesWithSmooth } = await import(${JSON.stringify(new URL('../page/fine.ts', import.meta.url).href)})
+    const { shapes } = await import(${JSON.stringify(new URL('./smooth-shapes.mjs', import.meta.url).href)})
+    const { createHash } = await import('node:crypto')
+    console.log(JSON.stringify(shapes().map(([cells, size]) => { const m = facesWithSmooth(cells, size); return createHash('sha1').update(new Uint8Array(m.faces.buffer)).update(new Uint8Array(m.smooth.buffer)).digest('hex') })))`
+  const { shapes } = await import('./smooth-shapes.mjs')
+  const plain = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8' }))
+  const core = shapes().map(([cells, size]) => { const m = facesWithSmooth(cells, size); return createHash('sha1').update(new Uint8Array(m.faces.buffer)).update(new Uint8Array(m.smooth.buffer)).digest('hex') })
+  check(getFineCore() !== null && plain.length === core.length && plain.every((v, i) => v === core[i]), `fine.ts alone and the core make the same faces and words for ${core.length} shapes (${getFineCore() ? 'core loaded' : 'no core here'})`)
 }
 
 // ── Time: the default fine car, and the street's SUV where its library is on this machine ──

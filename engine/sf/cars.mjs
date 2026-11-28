@@ -23,7 +23,8 @@ import { read } from '../make/cells.mjs'
 import { coarser } from '../page/car-sculpt.ts'
 import { ROBOTAXI_SERVICES } from '../page/robotaxi-services.ts'
 import { boxTruck, cableCar, cityBus, HANDLING, robotaxi, sportsCoupe, streetcar, trolleybus, van } from './fleet.mjs'
-import { cleanInterior, cleanShell, clipInteriorToShell, lightOf, paintOf, polishHatch, polishShelfCar } from './sculpt-cars.mjs'
+import { cleanInterior, cleanShell, clipInteriorToShell, hollowShell, lightOf, paintOf, polishHatch, polishShelfCar } from './sculpt-cars.mjs'
+import { DETAIL_SIZE, detailOf, readPng } from './detail.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
@@ -115,6 +116,7 @@ function kept(id, file, name, kind, colours) {
   // in it (sf/sculpt-cars.mjs) before anything is made from it.
   const outside = t.living.look?.[0]
   const paint = paintOf(outside?.kinds ?? t.cells)
+  let detail = null
   if (outside) {
     const c = cleanShell(outside.kinds, outside.size, paint)
     console.log(`  ${id}: cleaned its outside look: ${c.specks} specks taken off, ${c.holes} holes and ${c.leaks} leaks between edges sealed, ${c.pimples} pimples smoothed`)
@@ -123,6 +125,17 @@ function kept(id, file, name, kind, colours) {
       const p = polishShelfCar(id, outside.kinds, outside.size, paint)
       outside.kinds = p.kinds
       console.log(`  ${id}: polished its outside look: ${p.slabRemoved} cells of mirror slab cut, ${p.specks} specks of paint, ${p.evened} of paint evened, ${p.lampsNeutral} headlamp cells redrawn, ${p.panes} panes tinted, ${p.chrome} chrome, ${p.grille} grille, ${p.mirrors} mirror cap, ${p.symmetrized} made symmetric, ${p.leaks} leaks sealed`)
+      // Its detail atlas (sf/detail.mjs), where the sheet it was made from and that sheet's material map lie beside
+      // its record: the sheet laid over the look, and the look's cells made to agree with it.
+      const sheet = file.replace(/\.json$/, '.sheet.png'), mats = file.replace(/\.json$/, '.materials.png')
+      if (existsSync(sheet) && existsSync(mats)) {
+        const feet = [...new Set((t.living.motor?.feet ?? []).map((f) => (f.at[0] - outside.low[0]) * outside.per))]
+        const made = detailOf({ kinds: outside.kinds, size: outside.size, sheet: readPng(readFileSync(sheet)), mats: readPng(readFileSync(mats)), paint, feet })
+        outside.kinds = made.kinds
+        detail = { size: DETAIL_SIZE, png: made.png.toString('base64') }
+        console.log(`  ${id}: its detail atlas, ${(made.png.length / 1024).toFixed(0)} KB: the views agree with its outline ${Object.entries(made.fit).map(([k, v]) => `${k} ${v}`).join(', ')}; ${made.counts.paint} cells made paint, ${made.counts.unlamp} lamp cells and ${made.counts.unglass} of glass made what the picture shows, ${made.counts.glass} made glass, ${made.counts.cut} standing before its glass cut`)
+      } else console.log(`  ${id}: no sheet beside its record (${sheet}): it has no detail atlas`)
+      if (t.living.look.length > 1) { const hollow = hollowShell(outside.kinds, outside.size); outside.kinds = hollow.kinds; console.log(`  ${id}: ${hollow.removed} cells within its skin taken out (its finer look has its inside)`) }
     } else if (id === 'hatch') {
       const h = polishHatch(outside.kinds, outside.size)
       outside.kinds = h.kinds
@@ -162,7 +175,7 @@ function kept(id, file, name, kind, colours) {
   for (const l of looks) l.roles = rolesOf(l.palette, paint, darkRubber)
   const shift = outside && (id === 'saloon' || id === 'suv') ? shiftOf(outside.kinds, paint) : 0
   const variants = colours.map((c) => ({ name: c, body: repaint(body.palette, paint, c, shift), looks: looks.map((l) => repaint(l.palette, paint, c, shift)) }))
-  wrote(id, { name, kind, size: t.size, body, motor, controls: t.living.scheme ?? 'drive', ...(t.living.seats ? { seats: t.living.seats } : {}), ...(eye ? { eye } : {}), looks, variants })
+  wrote(id, { name, kind, size: t.size, body, motor, controls: t.living.scheme ?? 'drive', ...(t.living.seats ? { seats: t.living.seats } : {}), ...(eye ? { eye } : {}), looks, variants, ...(detail ? { detail } : {}) })
 }
 kept('saloon', join(shelf, '1cb43f52cfc96e74e974e0a7.json'), 'grey saloon', 'car', ['white', 'black', 'red', 'navy', 'silver'])
 kept('suv', join(shelf, '3fa7e950af55009f59480a4c.json'), 'grey SUV', 'car', ['white', 'black', 'green', 'beige', 'navy'])

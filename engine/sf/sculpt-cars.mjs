@@ -903,52 +903,91 @@ export function polishShelfCar(id, kinds, size, paint = (k) => material(k) === 1
   return { kinds: out, slabRemoved, specks, evened, lampsNeutral, panes, chrome, grille, mirrors, symmetrized, leaks }
 }
 
-/**
- * Clips a high-resolution interior look (`look[1..]`, e.g. 1.25 cm per=8) against the polished exterior shell
- * (`look[0]`) so no interior mirror-slab or door-card voxels poke outside or z-fight with the cleaned outer door skin.
- */
-export function clipInteriorToShell(interior, shell) {
-  const [w1, h1, d1] = interior.size, [w0, h0, d0] = shell.size
-  const out = Uint16Array.from(interior.kinds)
-  const sK = shell.kinds
-  const idx0 = (x, y, z) => x + w0 * (z + d0 * y)
-  const idx1 = (x, y, z) => x + w1 * (z + d1 * y)
-
-  // Precompute exterior left/right z-span per (x0, y0) column of shell.
-  const minZ = new Int16Array(w0 * h0).fill(d0)
-  const maxZ = new Int16Array(w0 * h0).fill(-1)
-  for (let y0 = 0; y0 < h0; y0++) {
-    for (let x0 = 0; x0 < w0; x0++) {
-      let lz = d0, rz = -1
-      for (let z0 = 0; z0 < d0; z0++) {
-        if (sK[idx0(x0, y0, z0)]) { if (z0 < lz) lz = z0; if (z0 > rz) rz = z0 }
-      }
-      minZ[y0 * w0 + x0] = lz
-      maxZ[y0 * w0 + x0] = rz
+/** The outside air of a look, filled from round it, in a grid a cell wider each way: [air, W, D, H]. */
+function airRound(kinds, [w, h, d]) {
+  const W = w + 2, D = d + 2, H = h + 2, sy = W * D, air = new Uint8Array(W * D * H), queue = new Int32Array(W * D * H)
+  const solid = (x, y, z) => x > 0 && y > 0 && z > 0 && x <= w && y <= h && z <= d && kinds[x - 1 + w * (z - 1 + d * (y - 1))] !== 0
+  let head = 0, tail = 0
+  air[0] = 1; queue[tail++] = 0
+  while (head < tail) {
+    const i = queue[head++], x = i % W, z = Math.floor(i / W) % D, y = Math.floor(i / sy)
+    for (const [nx, ny, nz] of [[x - 1, y, z], [x + 1, y, z], [x, y - 1, z], [x, y + 1, z], [x, y, z - 1], [x, y, z + 1]]) {
+      if (nx < 0 || ny < 0 || nz < 0 || nx >= W || ny >= H || nz >= D || solid(nx, ny, nz)) continue
+      const j = nx + W * (nz + D * ny)
+      if (!air[j]) { air[j] = 1; queue[tail++] = j }
     }
   }
+  return [air, W, D, H]
+}
 
+/**
+ * A shelf car's outside look left as its skin alone, where a finer look has its inside. The bench filled the look
+ * with what it guessed lay within: panes behind panes, slabs behind the glass. Through tinted windows they showed as
+ * slats and patches. Kept: every cell within `deep` cells of the outside air; but nothing that is not glass straight
+ * behind a pane of the skin.
+ */
+export function hollowShell(kinds, size, deep = 2) {
+  const [w, h, d] = size, [air, W, D, H] = airRound(kinds, size), out = Uint16Array.from(kinds), GLASS = 11
+  const depth = new Uint8Array(w * h * d)
+  for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
+    const i = x + w * (z + d * y)
+    if (!kinds[i]) continue
+    let near = deep + 1
+    for (let b = -deep; b <= deep; b++) for (let c = -deep; c <= deep; c++) for (let a = -deep; a <= deep; a++) {
+      const reach = Math.max(Math.abs(a), Math.abs(b), Math.abs(c))
+      if (reach < near && air[x + 1 + a + W * (z + 1 + c + D * (y + 1 + b))]) near = reach
+    }
+    depth[i] = near
+  }
+  let removed = 0
+  for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
+    const i = x + w * (z + d * y)
+    if (!kinds[i]) continue
+    let gone = depth[i] > deep
+    if (!gone && depth[i] > 1 && (kinds[i] & 15) !== GLASS) {
+      for (const [a, b, c] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+        const px = x + a, py = y + b, pz = z + c
+        if (px < 0 || py < 0 || pz < 0 || px >= w || py >= h || pz >= d) continue
+        const j = px + w * (pz + d * py)
+        if (depth[j] === 1 && (kinds[j] & 15) === GLASS) gone = true
+      }
+    }
+    if (gone) { out[i] = 0; removed++ }
+  }
+  return { kinds: out, removed }
+}
+
+/**
+ * Clips a finer look of a car's inside (`look[1..]`, 1.25 cm cells) to within its polished outside look (`look[0]`).
+ * The outside is drawn with its corners moved onto the surface its cells were cut from (page/fine.ts, #257), as much
+ * as a cell and a half in where it curves, and the inside is drawn as it was made: whatever of the inside lies within
+ * `deep` of the outside look's cells of the outside air, beside it or above it, would stand through the skin (a door's
+ * card through the shoulder under its window, a parcel shelf through the rear pane), and is cut. Air below does not
+ * count: the floor stays.
+ */
+export function clipInteriorToShell(interior, shell, deep = 2) {
+  const [w1, h1, d1] = interior.size, [w0, h0, d0] = shell.size
+  const out = Uint16Array.from(interior.kinds), [air, W, D, H] = airRound(shell.kinds, shell.size)
+  // Which of the shell's cells are within `deep` of that air, beside or above.
+  const near = new Uint8Array(w0 * h0 * d0)
+  for (let y = 0; y < h0; y++) for (let z = 0; z < d0; z++) for (let x = 0; x < w0; x++) {
+    let found = 0
+    for (let b = 0; b <= deep && !found; b++) for (let c = -deep; c <= deep && !found; c++) for (let a = -deep; a <= deep && !found; a++) {
+      const px = x + 1 + a, py = y + 1 + b, pz = z + 1 + c
+      found = px < 0 || pz < 0 || px >= W || py >= H || pz >= D || air[px + W * (pz + D * py)]
+    }
+    near[x + w0 * (z + d0 * y)] = found ? 1 : 0
+  }
   let clipped = 0
   for (let y1 = 0; y1 < h1; y1++) {
-    const wy = (y1 + 0.5) / interior.per + interior.low[1]
-    const y0 = Math.floor((wy - shell.low[1]) * shell.per)
-    if (y0 < 0 || y0 >= h0) continue
-    for (let x1 = 0; x1 < w1; x1++) {
-      const wx = (x1 + 0.5) / interior.per + interior.low[0]
-      const x0 = Math.floor((wx - shell.low[0]) * shell.per)
-      if (x0 < 0 || x0 >= w0) continue
-      const lz = minZ[y0 * w0 + x0], rz = maxZ[y0 * w0 + x0]
-      if (rz <= lz) continue
-      for (let z1 = 0; z1 < d1; z1++) {
-        const i1 = idx1(x1, y1, z1)
+    const y0 = Math.floor(((y1 + 0.5) / interior.per + interior.low[1] - shell.low[1]) * shell.per)
+    for (let z1 = 0; z1 < d1; z1++) {
+      const z0 = Math.floor(((z1 + 0.5) / interior.per + interior.low[2] - shell.low[2]) * shell.per)
+      for (let x1 = 0; x1 < w1; x1++) {
+        const i1 = x1 + w1 * (z1 + d1 * y1)
         if (!out[i1]) continue
-        const wz = (z1 + 0.5) / interior.per + interior.low[2]
-        const z0 = (wz - shell.low[2]) * shell.per
-        // Keep interior cells strictly inside the outer door skin (inset by 1 exterior cell from each flank).
-        if (z0 <= lz + 1.0 || z0 >= rz) {
-          out[i1] = 0
-          clipped++
-        }
+        const x0 = Math.floor(((x1 + 0.5) / interior.per + interior.low[0] - shell.low[0]) * shell.per)
+        if (x0 < 0 || y0 < 0 || z0 < 0 || x0 >= w0 || y0 >= h0 || z0 >= d0 || near[x0 + w0 * (z0 + d0 * y0)]) { out[i1] = 0; clipped++ }
       }
     }
   }

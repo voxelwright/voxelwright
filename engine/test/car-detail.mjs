@@ -1,0 +1,196 @@
+// A kept car's detail atlas (#257, sf/detail.mjs), without a page.
+//
+// The owner sent the kept Tesla and BMW back twice: jagged, raw and unpolished as cells; then, polished, with the finer
+// detail of the photos they were made from lost. That detail cannot be kept in cells of 2.5 cm, so the sheet a car was
+// made from is laid over its look as a picture. Held here, on a small car made for it (a body, a cabin of glass, a
+// seam down its door, lamps at its nose, and each fault the bench leaves put in on purpose) and on the shelf's two
+// cars where this machine has them:
+//
+//   - a PNG written and read again is the same picture;
+//   - the sheet's five views are found and named by what they show, and each agrees with the look's outline;
+//   - paint is the engine's (nothing of the sheet's shade is drawn over it) but for its seams, which are drawn where
+//     the sheet has them, four texels to a cell: on cells alone a seam is a stair a cell wide, or is lost;
+//   - a lamp is in the picture and in its map of lamps, and no lamp cell is left under it to show at its edge;
+//   - glass is glass to the foot of its window: the skin the bench stands up before the lower half of a pane is taken
+//     away, and the pane's edge is the picture's, with a band of trim round it;
+//   - a cell of trim that the picture has as paint is paint, and the car stays the same either side;
+//   - the shelf's cars: their cabins stay shut with the skin hollowed and the fins cut, and the library carries the atlas.
+//
+//   node test/car-detail.mjs
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { outsideAir } from '../page/car-sculpt.ts'
+import { read } from '../make/cells.mjs'
+import { cutSheet, DETAIL_SIZE, detailOf, readPng, writePng } from '../sf/detail.mjs'
+import { cleanShell, hollowShell, paintOf, polishShelfCar } from '../sf/sculpt-cars.mjs'
+import { here } from './kit.mjs'
+
+const failures = []
+const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
+const GLASS = 11, STEEL = 12, LAMP = 15, PAINT = STEEL | (20 << 8), TRIM = STEEL | (14 << 8), PANE = GLASS | (13 << 8), LENS = LAMP | (2 << 8)
+/** The atlas's texel at a cell of a view's slot (its middle), and its lamp and pane shares there. */
+const SLOT = { right: [0, 0], left: [0, 328], top: [0, 656], front: [1032, 0], rear: [1032, 328] }
+const texel = (rgba, view, u, v, a = 2, b = 2) => { const o = ((SLOT[view][1] + v * 4 + b) * DETAIL_SIZE[0] + SLOT[view][0] + u * 4 + a) * 4; return rgba.subarray(o, o + 4) }
+const mapped = (rgba, view, u, v) => { const o = ((656 + SLOT[view][1] / 4 + v) * DETAIL_SIZE[0] + 1032 + SLOT[view][0] / 4 + u) * 4; return { lamp: rgba[o] / 255, pane: rgba[o + 1] / 255 } }
+/** How many cells stand before the car's own glass across a gap of the outside air, where a side has a window (rows y0..y1). */
+const fins = (kinds, [w, h, d], windows) => {
+  const air = outsideAir(kinds, [w, h, d])
+  let n = 0
+  for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
+    const i = x + w * (z + d * y)
+    if (!kinds[i] || !windows(x, y, z)) continue
+    const inward = z >= d / 2 ? -1 : 1
+    let t = 1, gap = 0
+    while (t <= 2 && kinds[i + inward * t * w]) t++
+    while (gap < 6 && z + inward * (t + gap) >= 0 && z + inward * (t + gap) < d && !kinds[i + inward * (t + gap) * w] && air[i + inward * (t + gap) * w]) gap++
+    const end = z + inward * (t + gap)
+    if (gap >= 1 && end >= 0 && end < d && (kinds[i + inward * (t + gap) * w] & 15) === GLASS) n++
+  }
+  return n
+}
+
+console.log('a PNG written and read again')
+{
+  const w = 37, h = 23, data = new Uint8Array(w * h * 4)
+  for (let i = 0; i < data.length; i++) data[i] = (i * 2654435761) >>> 24
+  const back = readPng(writePng(w, h, data))
+  check(back.width === w && back.height === h && back.data.every((v, i) => v === data[i]), `is the same picture (${w} x ${h}, every byte)`)
+}
+
+// ── A small car and its sheet ──
+// 40 x 16 x 20 cells, front toward +x: a body 10 high, a cabin of glass on it (set in 3 cells, as the bench sets a
+// pane), a roof, lamps at its nose, a cell of trim on its door; and a fin of skin before the lower three rows of each
+// side window, a gap of a cell behind it, as the bench leaves one.
+const W = 40, H = 16, D = 20, PX = 6
+const car = () => {
+  const k = new Uint16Array(W * H * D), set = (x, y, z, v) => { k[x + W * (z + D * y)] = v }
+  for (let y = 0; y < 10; y++) for (let z = 0; z < D; z++) for (let x = 0; x < W; x++) set(x, y, z, PAINT)
+  for (let y = 10; y < 16; y++) for (let z = 3; z < D - 3; z++) for (let x = 4; x < 24; x++) {
+    const wall = z === 3 || z === D - 4 || x === 4 || x === 23
+    if (y === 15) set(x, y, z, PAINT); else if (wall) set(x, y, z, PANE)
+  }
+  for (let y = 10; y < 13; y++) for (const z of [0, 1, D - 2, D - 1]) for (let x = 4; x < 24; x++) set(x, y, z, PAINT)
+  for (let y = 5; y < 8; y++) for (const z of [2, 3, 4, 5, D - 6, D - 5, D - 4, D - 3]) set(W - 1, y, z, LENS)
+  for (const z of [0, D - 1]) set(30, 5, z, TRIM)
+  return k
+}
+/** The sheet (what a photograph would show: the window to its foot, no fin) and its material map, five views on a see-through ground. */
+const sheets = () => {
+  const SW = 640, SH = 440, sheet = new Uint8Array(SW * SH * 4), mats = new Uint8Array(SW * SH * 4)
+  const put = (img, x, y, c) => { const o = (y * SW + x) * 4; img[o] = c[0]; img[o + 1] = c[1]; img[o + 2] = c[2]; img[o + 3] = 255 }
+  const RED = [150, 20, 24], MAP = { paint: [255, 0, 0], glass: [0, 0, 255], lamp: [255, 255, 255] }
+  // A view: for each cell across and up, what is there ('' for none); `at` gives the pixel of its cell (0, 0) at its foot.
+  const view = (x0, y0, across, up, what, seam) => {
+    for (let v = 0; v < up; v++) for (let u = 0; u < across; u++) {
+      const is = what(u, v)
+      if (!is) continue
+      for (let b = 0; b < PX; b++) for (let a = 0; a < PX; a++) {
+        const px = x0 + u * PX + a, py = y0 + (up - 1 - v) * PX + b
+        const dark = seam?.(u, v, a)
+        put(sheet, px, py, is === 'glass' ? [30, 40, 50] : is === 'lamp' ? [235, 240, 245] : dark ? [40, 6, 8] : RED)
+        put(mats, px, py, MAP[is])
+      }
+    }
+  }
+  // From the side: the body, the cabin's glass and roof; its lamps at the nose; a seam down the door at x = 15.
+  const side = (flip) => (u, v) => { const x = flip ? W - 1 - u : u; return v < 10 ? (x === W - 1 && v >= 5 && v < 8 ? 'lamp' : 'paint') : x >= 4 && x < 24 ? (v === 15 ? 'paint' : 'glass') : '' }
+  const seam = (flip) => (u, v, a) => (flip ? W - 1 - u : u) === 15 && v < 10 && a >= 2 && a < 4
+  view(20, 20, W, H, side(true), seam(true))                // left: its front to the left
+  view(340, 20, W, H, side(false), seam(false))             // right: its front to the right
+  const end = (front) => (u, v) => (v < 10 ? (front && v >= 5 && v < 8 && ((u >= 2 && u < 6) || (u >= D - 6 && u < D - 2)) ? 'lamp' : 'paint') : u >= 3 && u < D - 3 ? (v === 15 ? 'paint' : 'glass') : '')
+  view(100, 150, D, H, end(true))
+  view(420, 150, D, H, end(false))
+  view(200, 290, W, D, (u, v) => (u >= W - 24 && u < W - 4 && v >= 3 && v < D - 3 ? 'paint' : 'paint'))   // from above, its front to the left
+  return { sheet: { width: SW, height: SH, data: sheet }, mats: { width: SW, height: SH, data: mats } }
+}
+
+console.log('a small car and its sheet')
+{
+  const kinds = car(), size = [W, H, D], { sheet, mats } = sheets(), paint = (k) => k === PAINT
+  const views = cutSheet(sheet)
+  check(views.left.x0 < views.right.x0 && views.front.x0 < views.rear.x0 && views.top.y0 > views.front.y0 && views.left.w === W * PX && views.front.w === D * PX && views.top.h === D * PX,
+    `its five views are found and named: sides ${views.left.w} x ${views.left.h} at ${views.left.x0} and ${views.right.x0}, ends ${views.front.w} x ${views.front.h}, from above ${views.top.w} x ${views.top.h}`)
+  const windows = (x, y) => x >= 4 && x < 24 && y >= 10 && y < 15
+  const before = fins(kinds, size, windows)
+  const made = detailOf({ kinds, size, sheet, mats, paint })
+  check(Object.values(made.fit).every((v) => v >= 0.9), `each view agrees with the look's outline (${Object.entries(made.fit).map(([k, v]) => `${k} ${v}`).join(', ')})`)
+  const back = readPng(made.png)
+  check(back.width === DETAIL_SIZE[0] && back.height === DETAIL_SIZE[1] && back.data.every((v, i) => v === made.rgba[i]), `its atlas is a PNG of ${DETAIL_SIZE.join(' x ')}`)
+  // Paint, and the seam in it: on the door of the right side (rows 1..8), the seam's column and every other.
+  let seamed = 0, seamRows = 0, clear = 0, door = 0
+  for (let y = 1; y < 9; y++) {
+    seamRows++
+    let line = 0
+    for (let a = 0; a < 4; a++) line = Math.max(line, texel(made.rgba, 'right', 15, y, a)[3])
+    if (line >= 100) seamed++
+    for (let x = 6; x < 36; x++) { if (Math.abs(x - 15) < 2 || x === 30) continue; for (let a = 0; a < 4; a++) { door++; if (texel(made.rgba, 'right', x, y, a)[3] === 0) clear++ } }
+  }
+  check(seamed === seamRows, `the door's seam is drawn where the sheet has it (${seamed} of ${seamRows} rows)`)
+  check(clear === door, `and nothing else is drawn over its paint (${clear} of ${door} texels clear)`)
+  // Its lamps: drawn, in the map of lamps, and no lamp cell left under them.
+  const lit = [2, 3, 4, 5].every((z) => texel(made.rgba, 'front', z, 6)[3] === 255 && texel(made.rgba, 'front', z, 6)[0] > 200 && mapped(made.rgba, 'front', z, 6).lamp === 1)
+  let lamps = 0
+  for (const k of made.kinds) if ((k & 15) === LAMP) lamps++
+  check(lit && mapped(made.rgba, 'front', 10, 6).lamp === 0 && lamps === 0 && made.counts.unlamp === 24, `its lamps are in the picture and its map of lamps, and no lamp cell is left under them (${made.counts.unlamp} made paint, ${lamps} left)`)
+  // Its glass: the fins gone, the pane seen to its foot, drawn by the picture at its edge with trim round it.
+  const after = fins(made.kinds, size, windows)
+  check(before === 240 && made.counts.cut === 240 && after === 0, `the skin stood before its windows is taken away (${before} cells before, ${made.counts.cut} cut, ${after} after)`)
+  const k = (x, y, z) => made.kinds[x + W * (z + D * y)]
+  check((k(12, 12, 3) & 15) === GLASS && (k(12, 10, 3) & 15) !== GLASS && k(12, 10, 3) !== 0 && mapped(made.rgba, 'right', 12, 10).pane === 1 && texel(made.rgba, 'right', 12, 10)[3] === 255,
+    `a window is glass, with a band of trim at its foot that the picture draws as pane (${made.counts.unglass} cells of glass at the edges made trim or paint)`)
+  check(k(30, 5, 0) === PAINT && k(30, 5, D - 1) === PAINT && made.counts.paint >= 2, `a cell of trim the picture has as paint is paint (${made.counts.paint})`)
+  let odd = 0
+  for (let y = 0; y < H; y++) for (let z = 0; z < D / 2; z++) for (let x = 0; x < W; x++) if (k(x, y, z) !== k(x, y, D - 1 - z)) odd++
+  check(odd === 0, `the car is the same either side (${odd} cells differ)`)
+}
+
+// ── The shelf's cars, where this machine has them and their sheets ──
+console.log('the shelf\'s cars')
+{
+  const shelf = join(homedir(), '.village', 'engine', 'kept-cars', 'shelf'), ids = { saloon: '1cb43f52cfc96e74e974e0a7', suv: '3fa7e950af55009f59480a4c' }
+  const have = Object.entries(ids).filter(([, hash]) => ['.json', '.sheet.png', '.materials.png'].every((end) => existsSync(join(shelf, hash + end))))
+  if (!have.length) console.log('  (none on this machine: nothing held)')
+  for (const [id, hash] of have) {
+    const t = read(JSON.parse(readFileSync(join(shelf, `${hash}.json`), 'utf8')).made, { joined: true }), o = t.living.look[0], paint = paintOf(o.kinds)
+    const polished = polishShelfCar(id, cleanShell(o.kinds, o.size, paint).kinds, o.size, paint).kinds, [w, h, d] = o.size
+    const feet = [...new Set(t.living.motor.feet.map((f) => (f.at[0] - o.low[0]) * o.per))], began = Date.now()
+    const made = detailOf({ kinds: polished, size: o.size, sheet: readPng(readFileSync(join(shelf, `${hash}.sheet.png`))), mats: readPng(readFileSync(join(shelf, `${hash}.materials.png`))), paint, feet }), took = Date.now() - began
+    check(Object.values(made.fit).every((v) => v >= 0.92) && took < 15000, `${id}: each view agrees with its outline (${Object.entries(made.fit).map(([k, v]) => `${k} ${v}`).join(', ')}), made in ${took} ms`)
+    // Its windows by the picture: where a side's map of panes has a whole cell of glass.
+    const windows = (x, y, z) => mapped(made.rgba, z >= d / 2 ? 'right' : 'left', x, y).pane >= 0.5
+    const before = fins(polished, o.size, windows), after = fins(made.kinds, o.size, windows)
+    check(before > 100 && after <= before * 0.03, `${id}: the skin stood before its side windows is taken away (${before} cells before, ${after} after)`)
+    // Its seams: paint darkened in thin lines, a few of its texels in a hundred, and the rest of it left to the engine.
+    let paintTexels = 0, seams = 0, lamps = 0
+    for (const view of ['right', 'left']) for (let y = 0; y < h * 4; y++) for (let x = 0; x < w * 4; x++) { const a = made.rgba[((SLOT[view][1] + y) * DETAIL_SIZE[0] + x) * 4 + 3]; if (a < 250) { paintTexels++; if (a >= 60) seams++ } }
+    for (const view of ['front', 'rear']) for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) if (mapped(made.rgba, view, z, y).lamp >= 0.5) lamps++
+    const share = seams / paintTexels
+    check(share > 0.002 && share < 0.08, `${id}: its sides' seams are thin lines in its paint (${(share * 100).toFixed(2)}% of ${paintTexels} texels)`)
+    let left = 0
+    for (const k of made.kinds) if ((k & 15) === LAMP) left++
+    check(lamps >= 60 && made.counts.unlamp > 300, `${id}: its lamps are in the picture's map (${lamps} cells of lamp at its ends; ${made.counts.unlamp} lamp cells made what the picture shows, ${left} left out of its sight)`)
+    // Its cabin stays shut, hollowed to its skin: the outside air does not get in where a fin was cut.
+    const skin = hollowShell(made.kinds, o.size).kinds, air = outsideAir(skin, o.size)
+    let shut = 0
+    for (let i = 0; i < skin.length; i++) if (!skin[i] && !air[i]) shut++
+    check(shut > w * h * d * 0.2, `${id}: its cabin is shut, its skin hollowed (${shut} cells of air within it)`)
+  }
+  if (have.length) {
+    const dir = mkdtempSync(join(tmpdir(), 'car-detail-'))
+    try {
+      const built = spawnSync(process.execPath, ['sf/cars.mjs', dir], { cwd: here, encoding: 'utf8' })
+      if (built.status !== 0) throw new Error(built.stderr)
+      for (const [id] of have) {
+        const record = JSON.parse(readFileSync(join(dir, `${id}.json`), 'utf8')), picture = record.detail && readPng(Buffer.from(record.detail.png, 'base64'))
+        check(!!picture && picture.width === DETAIL_SIZE[0] && picture.height === DETAIL_SIZE[1], `${id}: the library carries its atlas (${record.detail ? (record.detail.png.length / 1024).toFixed(0) : 0} KB of its ${(JSON.stringify(record).length / 1024).toFixed(0)})`)
+      }
+      const plain = JSON.parse(readFileSync(join(dir, 'coupe.json'), 'utf8'))
+      check(!plain.detail, 'and a car with no sheet has none')
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  }
+}
+
+if (failures.length) { console.log(`\n${failures.length} failed:\n  ${failures.join('\n  ')}`); process.exit(1) }
+console.log('\ncar-detail: ok')

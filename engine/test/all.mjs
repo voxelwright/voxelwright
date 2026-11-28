@@ -77,6 +77,7 @@ let checks = [
   ['crash-stack', 'node', ['test/crash-stack.mjs'], true],
   ['robotaxi-shape', 'node', ['test/robotaxi-shape.mjs'], false],
   ['sculpt-cars', 'node', ['test/sculpt-cars.mjs'], false],
+  ['car-detail', 'node', ['test/car-detail.mjs'], false],
   ['seated-rider', 'node', ['test/seated-rider.mjs'], false],
   ['drives', 'node', ['test/drives.mjs'], true],
   ['person', 'node', ['test/person.mjs'], true],

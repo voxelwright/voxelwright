@@ -40,9 +40,12 @@ struct U {
   c0: vec3f, lampRev: f32,
   c1: vec3f, lampHead: f32,
   c2: vec3f, lampAxis: f32,
-  // Whether smooth words are heeded (#38): 0 draws every face by its square normal, as before them. mirrors: 0 is
+  // Whether smooth words are heeded (#38): 0 draws every face by its square normal, as before them; 1 lights it by
+  // its smooth one; 2 moves its corners onto the surface too (#257). mirrors: 0 is
   // the M key's mirrors off, under which glass is seen through, tinted, and mirrors nothing (#74).
-  smoothOn: f32, mirrors: f32, frontZ: f32, pad2: f32,
+  // detail: not 0 for a look with a detail atlas (#257): its layer plus one, times 64, plus how many of the atlas's
+  // texels lie along one of this look's cells.
+  smoothOn: f32, mirrors: f32, frontZ: f32, detail: f32,
   // Its dents (#37): none for a piece that was never struck, and then nothing of them is worked out.
   deform: Deform,
   // Per-window crack origins (#61): front, rear, left, right; each (originX, originY, originZ, strength).
@@ -52,6 +55,8 @@ struct Material { colour: vec3f, wander: f32, rough: f32, mirror: f32, glow: f32
 struct Looks { palette: array<vec4f, 256>, material: array<Material, 16> }
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var<uniform> looks: Looks;
+@group(0) @binding(2) var detailTex: texture_2d_array<f32>;
+@group(0) @binding(3) var detailSamp: sampler;
 ${GLOBALS}
 ${LOCAL_LIGHTS_STRUCT}
 @group(1) @binding(0) var<uniform> g: Globals;
@@ -96,6 +101,9 @@ struct Out {
   @location(7) @interpolate(flat) hasSmooth: u32,
   // How scuffed and how creased it is here by its dents (#37): 0 on a piece never struck.
   @location(8) wear: vec2f,
+  // Where it is in the piece's cells and which way its smooth normal looks there, for its detail atlas (#257).
+  @location(9) tex: vec3f,
+  @location(10) own: vec3f,
 }
 const NEAR = 1.0;
 const FAR = 100000.0;
@@ -132,19 +140,23 @@ fn unfold(word: u32) -> vec3f {
   let word = words[vi & 3u];
   out.hasSmooth = select(0u, word >> 31u, u.smoothOn != 0.0 && u.cell < 1.0);
   var lit = n;
+  var shaped = p;
   if (out.hasSmooth != 0u) {
-    // Taken over the square normal as far as its blend says (7 of 7: all the way). How open it is lights it from
-    // 0.38 shut in to 1 in the open.
-    lit = normalize(mix(n, unfold(word), f32((word >> 28u) & 7u) / 7.0));
-    out.open = mix(0.38, 1.0, f32((word >> 20u) & 255u) / 255.0);
+    // Lit by its smooth normal, from 0.38 shut in to 1 in the open; and its corner moved along that normal onto the
+    // surface its cells were cut from (fine.ts: steps of 3/64 of a cell, a cell and a half at most), so that a stair is a slope.
+    lit = unfold(word);
+    out.open = mix(0.38, 1.0, f32((word >> 26u) & 31u) / 31.0);
+    if (u.smoothOn > 1.5) { shaped = p + lit * ((f32((word >> 20u) & 63u) - 32.0) * 0.046875); }
   }
   // Bent by its dents (#37, #62; at once back for a piece never struck). Where the cell is, for its paint and its lamps,
   // stays where it was made: a bent panel keeps its own paint.
-  let bent = deformPoint(p, lit, u.deform, u.frontZ > 0.5);
+  let bent = deformPoint(shaped, lit, u.deform, u.frontZ > 0.5);
   let world = u.pos + turned * ((bent.pos - u.com) * u.cell) - u.eye;
   let d = dot(world, u.forward);
   out.pos = vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (d - NEAR), d);
   out.at = p;
+  out.tex = shaped;
+  out.own = lit;
   out.n = n;
   out.seen = world;
   out.kind = b >> 16u;
@@ -293,7 +305,50 @@ fn vehicleLamp(in: Out, albedo: vec3f) -> vec3f {
   if (head > 0.05) { return albedo * (1.8 * min(head, 1.0)); }
   return vec3f(0.0);
 }
+// A look's detail atlas (#257): the five parallel views a kept car was made from (its right and left sides, top, front
+// and rear), each laid over the look's own box at four texels to one of its finest cells, so that a texel is where a
+// cell is and nothing but the layer and the cell's size need be told. A face takes the view its smooth normal looks
+// along (a square normal would change views at every step of a stair), blended where two views meet. A texel says how
+// far it replaces the cells' own colour: wholly on a lamp, a grille, a badge, a handle, and on a pane where a cell that
+// is not glass stands in the picture's glass; partly, darkening, on a seam in the paint; not at all on paint (the
+// engine's own, which a repaint changes) and wheels. Kept premultiplied and as it is seen (sRGB), so that its edges
+// blend without a dark fringe. Where its lamps and panes are is kept in the corner the views leave free, the whole
+// layout again at a texel to a cell (sf/detail.mjs; red a lamp, green a pane): a lamp shines where that says one is,
+// as the picture draws it, and a pane mirrors the street as the car's own glass does.
+const DETAIL_LAYER = vec2f(1416.0, 1040.0);
+const DETAIL_LAMPS = vec2f(1032.0, 656.0);
+struct Detail { colour: vec4f, lamp: f32, pane: f32 }
+fn detailView(at: vec2f, lo: vec2f, span: vec2f, layer: i32, dx: vec2f, dy: vec2f) -> Detail {
+  let q = lo + clamp(at, vec2f(0.5), span - 0.5);
+  let lamps = DETAIL_LAMPS + (lo + clamp(at, vec2f(2.0), span - 2.0)) * 0.25;
+  let what = textureSampleLevel(detailTex, detailSamp, lamps / DETAIL_LAYER, layer, 0.0);
+  return Detail(textureSampleGrad(detailTex, detailSamp, q / DETAIL_LAYER, layer, dx / DETAIL_LAYER, dy / DETAIL_LAYER), what.r, what.g);
+}
+fn detailAt(tex: vec3f, own: vec3f, dx: vec3f, dy: vec3f) -> Detail {
+  let code = u32(u.detail);
+  let layer = i32(code >> 6u) - 1;
+  let per = f32(code & 63u);
+  let p = tex * per;
+  let px = dx * per;
+  let py = dy * per;
+  let n = normalize(own);
+  var w = vec4f(pow(abs(n.z), 6.0), pow(max(n.y, 0.0), 6.0), pow(max(n.x, 0.0), 6.0), pow(max(-n.x, 0.0), 6.0));
+  let sum = w.x + w.y + w.z + w.w;
+  if (sum < 0.0001) { return Detail(vec4f(0.0), 0.0, 0.0); }
+  w /= sum;
+  var got = vec4f(0.0);
+  var what = vec2f(0.0);
+  if (w.x > 0.02) { let v = detailView(p.xy, select(vec2f(0.0, 328.0), vec2f(0.0), n.z > 0.0), vec2f(1024.0, 320.0), layer, px.xy, py.xy); got += w.x * v.colour; what += w.x * vec2f(v.lamp, v.pane); }
+  if (w.y > 0.02) { let v = detailView(p.xz, vec2f(0.0, 656.0), vec2f(1024.0, 384.0), layer, px.xz, py.xz); got += w.y * v.colour; what += w.y * vec2f(v.lamp, v.pane); }
+  if (w.z > 0.02) { let v = detailView(p.zy, vec2f(1032.0, 0.0), vec2f(384.0, 320.0), layer, px.zy, py.zy); got += w.z * v.colour; what += w.z * vec2f(v.lamp, v.pane); }
+  if (w.w > 0.02) { let v = detailView(p.zy, vec2f(1032.0, 328.0), vec2f(384.0, 320.0), layer, px.zy, py.zy); got += w.w * v.colour; what += w.w * vec2f(v.lamp, v.pane); }
+  if (got.a < 0.004) { return Detail(vec4f(0.0), 0.0, 0.0); }
+  // Out of premultiplied sRGB into the light the picture is worked in.
+  return Detail(vec4f(pow(got.rgb / got.a, vec3f(2.2)), got.a), what.x, what.y);
+}
 @fragment fn fs(in: Out) -> @location(0) vec4f {
+  let texDx = dpdx(in.tex);
+  let texDy = dpdy(in.tex);
   let stuff = in.kind & 15u;
   let m = looks.material[stuff];
   // The cell as it was in the world when the body came loose, and the face as it then looked.
@@ -305,6 +360,16 @@ fn vehicleLamp(in: Out, albedo: vec3f) -> vec3f {
   var albedo: vec3f;
   if (polished && soft) { albedo = factoryPaint(in.kind, in.at - in.n * 0.5); }
   else { albedo = paint(in.kind, vec3i(floor(inside)) + u.cells, in.n, 1.0, fract(inside), 1.0 / (max(length(in.seen), 1.0) * u.tanHalf * 0.0022)); }
+  // Its detail over its cells' own colour, and how far the picture has a lamp here.
+  var lens = 0.0;
+  var glazed = 0.0;
+  if (u.detail >= 64.0 && in.hasSmooth != 0u) {
+    let dt = detailAt(in.tex, in.own, texDx, texDy);
+    albedo = mix(albedo, dt.colour.rgb, dt.colour.a);
+    lens = smoothstep(0.25, 0.6, dt.lamp) * dt.colour.a;
+    glazed = smoothstep(0.25, 0.6, dt.pane) * dt.colour.a;
+  }
+  let lamp = stuff == 15u || lens > 0.5;
   let n = select(in.facing, litBy(in, rd), soft);
   var rough = m.rough;
   // On smooth car paint, lift shallow stair-step openness (0.78..1.0 along gentle hood/roof slopes) toward 1.0 so
@@ -313,7 +378,7 @@ fn vehicleLamp(in: Out, albedo: vec3f) -> vec3f {
   var coat = 1.0;
   var brokenLamp = 0.0;
   if (in.hasSmooth != 0u && in.wear.x > 0.001) {
-    if (stuff == 15u) {
+    if (lamp) {
       brokenLamp = deformLamp(in.wear.x);
       albedo = mix(albedo, vec3f(0.026, 0.029, 0.034), brokenLamp);
       rough = mix(rough, 0.68, brokenLamp);
@@ -378,10 +443,18 @@ fn vehicleLamp(in: Out, albedo: vec3f) -> vec3f {
     let sunny = sunlit(worldP, in.facing, 0u);
     if (sunny >= 0.0) { direct *= sunny; }
   }
-  let dynLamp = stuff == 15u && u.lampAxis != 0.0;
+  let dynLamp = lamp && u.lampAxis != 0.0;
   var col = shade(albedo, n, rd, u.sun, direct, open, select(rough, 0.18, dynLamp), select(m.glow * (1.0 - brokenLamp), 0.0, dynLamp));
-  if (dynLamp) { col += vehicleLamp(in, albedo) * (1.0 - brokenLamp); }
+  // A lamp the picture draws shines as the picture has it: a tail lamp where it is red, brightest where it is.
+  if (dynLamp) { col += vehicleLamp(in, albedo) * (1.0 - brokenLamp) * select(1.0, lens * smoothstep(0.02, 0.22, dot(albedo, vec3f(0.3, 0.6, 0.1))), stuff != 15u); }
   if (polished) { col = mix(col, select(carPaint(col, in.facing, rd, direct), clearCoat(col, albedo, n, rd, direct, open), soft), coat); }
+  // A pane the picture draws on a cell that is not glass: dark, and mirroring the street as the glass beside it does.
+  if (glazed > 0.0) {
+    let pn = litGlass(in, rd);
+    let glass = looks.material[11];
+    let seenIn = albedo * 0.2 + shade(glass.colour, pn, rd, u.sun, direct, open, glass.rough, 0.0) * 0.1 + streetEnv(reflect(rd, pn), open, 0.045) * paneMirror(rd, pn, true);
+    col = mix(col, seenIn, glazed);
+  }
   if (g.weather.z > 0.0) {
     let townPool = pieceTownLamps(worldP, n);
     if (townPool > 0.0) { col += albedo * vec3f(1.0, 0.78, 0.48) * townPool * g.weather.z * 1.5; }
@@ -401,7 +474,22 @@ fn vehicleLamp(in: Out, albedo: vec3f) -> vec3f {
 // A pane of a body's glass, the face of it that looks at the eye (one face a pane, from inside or out). Two passes,
 // so that panes need no order among themselves: what is already drawn behind is multiplied by what comes through
 // (fs_tint), then what the pane adds of itself goes on top (fs_glint). Both in the picture's own terms, after tone().
-fn pane(in: Out) -> bool { return (in.kind & 15u) == 11u && dot(in.facing, in.seen) < 0.0; }
+// Glass is drawn unculled, and which of its faces is a pane is said here.
+// Of a thing of finer cells seen from outside it, the panes are its smooth faces, those that look out of it, from
+// whichever side they are seen (#257): the near window from before it and the far one from behind it, as light goes
+// through both. They are drawn where their moved corners put them, so that which way one looks is not its square
+// normal's to say: at a glance half the steps of a pane's stair look away by that, and the pane was slats, every other
+// step of it tinted. Its inner faces are a stair as it was cut, and are panes only from within it: from the seat the
+// glass is seen by them, and the smooth ones outside them are not drawn twice.
+// A piece of the world's glass, and a finer thing before its smooth faces are made, has one face a pane, the one that
+// looks at the eye.
+fn pane(in: Out) -> bool {
+  if ((in.kind & 15u) != 11u) { return false; }
+  let towards = dot(in.facing, in.seen) < 0.0;
+  if (u.cell >= 1.0) { return towards; }
+  if (eyeInsidePiece()) { return in.hasSmooth == 0u && towards; }
+  return in.hasSmooth != 0u || (towards && dot(in.n, in.at - vec3f(u.midX, u.midY, u.midZ)) > 0.0);
+}
 // How much a pane mirrors. In cells finer than the world's a sloping pane is a stair of small faces, half of them seen
 // nearly along: each mirrored the sky hard and a windscreen was bands of blue. There the look along a face counts for
 // no more than a look at 53 degrees, so every step of the stair mirrors alike.
@@ -544,8 +632,10 @@ fn paneCrack(in: Out) -> vec2f {
   }
   return vec4f(glassTint(in.kind, u.cell + 0.5) * 0.94 * (1.0 - mirrored) * through * dim, 1.0);
 }
-@fragment fn fs_glint(in: Out) -> @location(0) vec4f {
+@fragment fn fs_glint(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   if (!pane(in)) { discard; }
+  // (A smooth pane seen from behind lets the light through, and mirrors nothing to this side.)
+  if (in.hasSmooth != 0u && !front) { discard; }
   let rd = normalize(in.seen);
   let m = looks.material[11];
   let soft = smoothSeen(in, rd);
@@ -579,6 +669,15 @@ fn paneCrack(in: Out) -> vec2f {
 `
 
 /** One body as the GPU holds it. */
+/**
+ * A detail atlas's picture from its PNG as a kept car's library has it (base64, sf/detail.mjs): as it is stored, not
+ * made ready for a screen, and premultiplied, as `Pieces.detail` takes it.
+ */
+export async function detailImage(png: string): Promise<ImageBitmap> {
+  const bytes = Uint8Array.from(atob(png), (c) => c.charCodeAt(0))
+  return createImageBitmap(new Blob([bytes], { type: 'image/png' }), { premultiplyAlpha: 'premultiply', colorSpaceConversion: 'none' })
+}
+
 export interface Piece {
   born: Born
   /** A living look keeps its intact fine skin for a local break and repair. */
@@ -597,6 +696,8 @@ export interface Piece {
    * `frontAxis` 1:+x, 2:-x, 3:+z, 4:-z (0 or omitted: inactive static lamp material).
    */
   lamps?: [number, number, number, number]
+  /** Its detail atlas (#257): what `Pieces.detail` answered for it, plus how many of the atlas's texels lie along one of its cells (4 for a look of 2.5 cm, 8 for one of 5 cm). None: its cells' own colours. */
+  detail?: number
   /** Its dents, scuffs and cracks (#37, deform.ts), kept by whoever records what struck it; none or no dents draws it as made. */
   deform?: DeformState
   /** Per-window crack origins `[front, rear, left, right]` in this piece's own cells (#61). None: glass is whole. */
@@ -621,6 +722,8 @@ export interface PiecesStats {
 export interface Pieces {
   /** share: its faces may be drawn from one buffer with every other piece made from the same `born.faces`. */
   add(born: Born, share?: boolean): Piece
+  /** Takes a look's detail atlas (#257, sf/detail.mjs: 1416 x 1040, premultiplied), once a key, and answers what a piece's `detail` is to be before the texels a cell are added. */
+  detail(key: string, image: ImageBitmap): number
   /** Gives a piece made unshared new faces (and smooth words) for the same look: its square faces once its smooth ones are made (#38). Nothing for one destroyed. */
   refit(piece: Piece, faces: Uint32Array<ArrayBuffer>, smooth?: Uint32Array<ArrayBuffer>): void
   /** Culls visible pieces (6-plane sphere + tight AABB, zero-GC) and writes per-piece uniform/deformed-mesh buffers before a render pass begins; when `encoder` is supplied, also dispatches `createIndirectCuller` on the GPU. Optional `minYCells` skips pieces below an elevation floor (e.g. outdoor street props while inside a sky-elevated interior). Returns true when at least one piece will draw. */
@@ -646,6 +749,8 @@ export interface Pieces {
   readonly faces: number
   /** Whether faces with smooth words are lit by them (#38); off draws every face by its square normal. */
   smooth: boolean
+  /** Whether a smooth face's corners are moved onto the surface its cells were cut from (#257); off leaves its stairs as they are, lit smooth. */
+  shaped: boolean
 }
 
 /** One local-space light cluster automatically extracted from a Born's LAMP (material 15) faces. */
@@ -886,15 +991,24 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     entries: [
       { binding: 0, visibility: both, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: UNIFORMS } },
       { binding: 1, visibility: both, buffer: {} },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d-array' } },
+      { binding: 3, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
     ],
   })
+  // The looks' detail atlases (#257): one layer each of one array, made again a layer longer when a new one comes
+  // (a kept car's, a handful in all). One texel of nothing until the first.
+  const DETAIL_SIZE = [1416, 1040] as const, DETAIL_MIPS = 4
+  const detailSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy: 4 })
+  const detailHeld: { key: string; image: ImageBitmap }[] = []
+  let detailTexture = device.createTexture({ label: 'pieces detail', size: [1, 1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
+  const detailView = () => detailTexture.createView({ dimension: '2d-array' })
   const shared = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: both, buffer: {} }, { binding: 1, visibility: both, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } }, { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }, { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: {} }] })
   const layout = device.createPipelineLayout({ bindGroupLayouts: [own, shared] })
   const drawn = (entryPoint: string, glass?: GPUBlendComponent) => device.createRenderPipelineAsync({
     label: `pieces ${entryPoint}`, layout,
     vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: 24, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'uint32' }, { shaderLocation: 1, offset: 4, format: 'uint32' }, { shaderLocation: 2, offset: 8, format: 'uint32x4' }] }] },
     fragment: { module, entryPoint, targets: [{ format, ...(glass ? { blend: { color: glass, alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' } } } : {}) }] },
-    primitive: { topology: 'triangle-strip', cullMode: 'back' },
+    primitive: { topology: 'triangle-strip', cullMode: glass ? 'none' : 'back' },
     // The glass after everything solid, read against its depth and not written to it.
     depthStencil: { format: 'depth24plus', depthWriteEnabled: !glass, depthCompare: 'less' },
   })
@@ -921,13 +1035,26 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   // Growable single dynamic-offset uniform slab shared by every piece.
   let uniformCap = 256
   let uniformBuf = device.createBuffer({ label: 'pieces uniforms', size: uniformCap * uniformStride, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-  let ownBind = device.createBindGroup({
+  const bindOwn = () => device.createBindGroup({
     layout: own,
     entries: [
       { binding: 0, resource: { buffer: uniformBuf, offset: 0, size: UNIFORMS } },
       { binding: 1, resource: { buffer: looks } },
+      { binding: 2, resource: detailView() },
+      { binding: 3, resource: detailSampler },
     ],
   })
+  let ownBind = bindOwn()
+  /** A detail atlas onto its layer, with its mips drawn down (premultiplied, as a canvas keeps it). */
+  const detailUpload = (image: ImageBitmap, layer: number) => {
+    for (let level = 0; level < DETAIL_MIPS; level++) {
+      const w = DETAIL_SIZE[0] >> level, h = DETAIL_SIZE[1] >> level
+      const canvas = new OffscreenCanvas(w, h), ctx = canvas.getContext('2d')!
+      ctx.imageSmoothingQuality = 'high'
+      ctx.drawImage(image, 0, 0, image.width, image.height, 0, 0, image.width >> level, image.height >> level)
+      device.queue.copyExternalImageToTexture({ source: canvas }, { texture: detailTexture, mipLevel: level, origin: [0, 0, layer], premultipliedAlpha: true }, [w, h])
+    }
+  }
   let uniformStage = new ArrayBuffer(uniformCap * uniformStride)
   let uniformF32 = new Float32Array(uniformStage)
   let uniformI32 = new Int32Array(uniformStage)
@@ -938,13 +1065,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     const oldBuf = uniformBuf
     uniformCap = next
     uniformBuf = device.createBuffer({ label: 'pieces uniforms', size: uniformCap * uniformStride, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-    ownBind = device.createBindGroup({
-      layout: own,
-      entries: [
-        { binding: 0, resource: { buffer: uniformBuf, offset: 0, size: UNIFORMS } },
-        { binding: 1, resource: { buffer: looks } },
-      ],
-    })
+    ownBind = bindOwn()
     uniformStage = new ArrayBuffer(uniformCap * uniformStride)
     uniformF32 = new Float32Array(uniformStage)
     uniformI32 = new Int32Array(uniformStage)
@@ -1108,9 +1229,27 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   let preparedMirrors = true
   let preparedGlass = false
   let smooth = true
+  let shaped = true
   const self: Pieces = {
+    detail(key, image) {
+      let layer = detailHeld.findIndex((d) => d.key === key)
+      if (layer < 0) {
+        layer = detailHeld.length
+        detailHeld.push({ key, image })
+        const old = detailTexture
+        detailTexture = device.createTexture({ label: 'pieces detail', size: [DETAIL_SIZE[0], DETAIL_SIZE[1], detailHeld.length], mipLevelCount: DETAIL_MIPS, format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
+        detailHeld.forEach((d, i) => detailUpload(d.image, i))
+        ownBind = bindOwn()
+        const done = device.queue.onSubmittedWorkDone?.()
+        if (done) void done.then(() => old.destroy(), () => old.destroy())
+        else old.destroy()
+      }
+      return (layer + 1) * 64
+    },
     get smooth() { return smooth },
     set smooth(on: boolean) { smooth = on },
+    get shaped() { return shaped },
+    set shaped(on: boolean) { shaped = on },
     get count() { return liveList.length },
     get culler() { return culler },
     get faces() { let n = 0; for (let i = 0; i < liveList.length; i++) n += facesOf(liveList[i]).count; return n },
@@ -1249,7 +1388,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       const f = uniformF32, i32 = uniformI32
       const eye0 = cullEye[0], eye1 = cullEye[1], eye2 = cullEye[2], tanHalf = view.tanHalf
       const sun0 = sun[0], sun1 = sun[1], sun2 = sun[2]
-      const smoothF = smooth ? 1 : 0, mirrorsF = mirrors ? 1 : 0
+      const smoothF = smooth ? (shaped ? 2 : 1) : 0, mirrorsF = mirrors ? 1 : 0
 
       const stageGpuCull = culler !== null && encoder !== undefined && n >= CULLER_BATCH_THRESHOLD
       const maxCullSlots = culler ? culler.maxInstances : 0
@@ -1325,7 +1464,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         f[base + 44] = smoothF
         f[base + 45] = mirrorsF
         f[base + 46] = (piece.deform?.front ?? 0) >= 2 ? 1 : 0
-        f[base + 47] = 0
+        f[base + 47] = piece.detail ?? 0
         packDeformUniforms(piece.deform, f, base + DEFORM_AT)
         const cracks = piece.cracks, gc = piece.deform?.glassCrack
         for (let k = 0; k < 4; k++) {
