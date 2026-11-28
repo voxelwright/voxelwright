@@ -334,9 +334,16 @@ async function runScenario(ctx, def) {
 
   let error = null
   try {
-    await page.evaluate((name) => globalThis.engine?.recorder?.mark?.(`qa:${name}:start`), def.id).catch(() => {})
-    await def.run({ page, vp, target, soakS, check, notes, snap, globalState })
-    await page.evaluate((name) => globalThis.engine?.recorder?.mark?.(`qa:${name}:end`), def.id).catch(() => {})
+    const surfaceFailed = await page.evaluate(() => document.documentElement?.dataset?.failed === '1').catch(() => false)
+    if (surfaceFailed) {
+      check(false, 'WebGPU device lost / renderer failed to open')
+      notes.push('aborted scenario on dead WebGPU surface')
+      await snap('device-lost', false).catch(() => {})
+    } else {
+      await page.evaluate((name) => globalThis.engine?.recorder?.mark?.(`qa:${name}:start`), def.id).catch(() => {})
+      await def.run({ page, vp, target, soakS, check, notes, snap, globalState })
+      await page.evaluate((name) => globalThis.engine?.recorder?.mark?.(`qa:${name}:end`), def.id).catch(() => {})
+    }
   } catch (err) {
     error = err instanceof Error ? err.message : String(err)
     check(false, `scenario exception: ${error}`)
@@ -463,12 +470,12 @@ const SCENARIO_DEFS = [
     id: 'hud-responsive-audit',
     title: 'HUD & Responsive Controls Audit',
     async run({ page, vp, check, notes, snap }) {
-      const audit = await page.evaluate(async (safe) => {
-        const { auditHudLayout } = await import('/page/recorder.ts')
+      const audit = await page.evaluate((safe) => {
         const sel = [
-          '#aim', '#hud', '#tools', '#card', '#where', '#minimap', '#ask-row', '#alpha-notice',
+          '#aim', '#hud', '#tools', '#card', '#where', '#minimap', '#ask-row', '#alpha-notice', '#notices',
           '#realm .cue.on', '#realm .act :is(.use, .up, .down, .walks, .toolkey)', '#realm .held',
           '#realm .fold', '#realm .sky', '#realm .egg-line', '#realm .lobbies',
+          '[data-panel="phone-trigger"]', '[data-panel="phone-toast"].show',
           '[data-panel="summon"] button', '[data-panel="drive-hud"]', '[data-panel="stunts"]',
         ].join(', ')
         const vis = [...document.querySelectorAll(sel)].filter((el) => {
@@ -484,7 +491,40 @@ const SCENARIO_DEFS = [
           const name = el.id ? `#${el.id}` : panel ? `[data-panel="${panel.dataset.panel}"]` : `.${[...el.classList].filter((c) => !c.startsWith('vx-')).slice(0, 2).join('.')}`
           return { name, left: b.left, top: b.top, right: b.right, bottom: b.bottom, reticle: el.id === 'aim', modal: el.matches('#realm .sky, #alpha-notice') }
         })
-        const res = auditHudLayout(items, [innerWidth, innerHeight], safe)
+        const vw = innerWidth, vh = innerHeight
+        const overlaps = []
+        const safeViolations = []
+        const anyModal = items.some((it) => it.modal)
+        for (let i = 0; i < items.length; i++) {
+          const a = items[i]
+          if (a.right - a.left < 1 || a.bottom - a.top < 1) continue
+          if (!a.reticle) {
+            const edges = []
+            let clippedOutside = false
+            if (a.left < -1.5) { edges.push('clip-left'); clippedOutside = true }
+            else if (safe.left > 0 && a.left < safe.left - 1.5) edges.push('safe-left')
+            if (a.top < -1.5) { edges.push('clip-top'); clippedOutside = true }
+            else if (safe.top > 0 && a.top < safe.top - 1.5) edges.push('safe-top')
+            if (a.right > vw + 1.5) { edges.push('clip-right'); clippedOutside = true }
+            else if (safe.right > 0 && a.right > vw - safe.right + 1.5) edges.push('safe-right')
+            if (a.bottom > vh + 1.5) { edges.push('clip-bottom'); clippedOutside = true }
+            else if (safe.bottom > 0 && a.bottom > vh - safe.bottom + 1.5) edges.push('safe-bottom')
+            if (edges.length) safeViolations.push({ element: a.name, edges, clippedOutside })
+          }
+          for (let j = i + 1; j < items.length; j++) {
+            const b = items[j]
+            if (a.modal !== b.modal) continue
+            if (anyModal && (a.reticle || b.reticle)) continue
+            const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left)
+            const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top)
+            if (ox <= 0 || oy <= 0) continue
+            const touchesReticle = Boolean(a.reticle || b.reticle)
+            const area = ox * oy
+            if (touchesReticle ? (ox >= 1 && oy >= 1) : (ox >= 4 && oy >= 4 && area > 16)) {
+              overlaps.push({ a: a.name, b: b.name, overlapPx: Math.round(area) })
+            }
+          }
+        }
         // Check ask-bar open & close round-trip
         const e = globalThis.engine
         let askRoundTrip = true
@@ -495,7 +535,7 @@ const SCENARIO_DEFS = [
           const closed = !e.hud.line.open
           askRoundTrip = opened && closed
         }
-        return { count: items.length, overlaps: res.overlaps, safeViolations: res.safeViolations, askRoundTrip }
+        return { count: items.length, overlaps, safeViolations, askRoundTrip }
       }, vp.safe)
 
       check(audit.overlaps.length === 0, `HUD zero overlapping controls (${audit.overlaps.map((o) => `${o.a}×${o.b}`).join(', ') || 'clean'})`)
@@ -719,16 +759,24 @@ const SCENARIO_DEFS = [
         if (e.alive.riding) e.alive.mount(null)
         if (e.me.on) e.me.walk(false)
 
-        // On SF/world targets, find a real highway/bridge road segment via street.roads()
-        if (target !== 'city' && e.street) {
-          const roads = e.street.roads(e.pose.x * 10, e.pose.z * 10, 6000)
-          const hi = roads.find((r) => r.lanes >= 3 && r.line.length >= 4) || roads[0]
-          if (hi) {
-            const x = hi.line[0] / 10, z = hi.line[1] / 10
-            const y = e.ground(x, z) + 6
-            Object.assign(e.pose, { x, y, z, pitch: -0.18 })
-            return { mode: 'sf-road', roadKey: hi.key, lanes: hi.lanes, y }
+        // On SF/world targets, fly directly to the real US-101 Central Freeway viaduct framing downtown
+        if (target !== 'city') {
+          const spot = [52313, 38, 69316]
+          const aim = [53099, 105, 67338]
+          const dx = aim[0] - spot[0], dy = aim[1] - spot[1], dz = aim[2] - spot[2]
+          const yaw = Math.atan2(dx, -dz)
+          const pitch = Math.max(-0.25, Math.min(0.1, Math.atan2(dy, Math.hypot(dx, dz))))
+          Object.assign(e.pose, { x: spot[0], y: spot[1], z: spot[2], yaw, pitch })
+          const until = performance.now() + 8000
+          while (e.settling && performance.now() < until) await new Promise((r) => setTimeout(r, 100))
+          const solid = (x, y, z) => { const k = e.kind(x * 10, y * 10, z * 10) & 15; return k !== 0 && k !== 5 }
+          let raisedM = 0
+          while ((solid(e.pose.x, e.pose.y, e.pose.z) || solid(e.pose.x, e.pose.y - 1, e.pose.z)) && raisedM < 120) {
+            e.pose.y += 2
+            raisedM += 2
           }
+          const roads = e.street ? e.street.roads(e.pose.x * 10, e.pose.z * 10, 8000) : []
+          return { mode: 'sf-viaduct', spot: [e.pose.x, e.pose.y, e.pose.z], raisedM, roadsNearby: roads.length }
         }
 
         // On city target (or fallback), construct an elevated viaduct deck + piers and stand on it
@@ -807,6 +855,31 @@ const SCENARIO_DEFS = [
         await page.evaluate(() => globalThis.engine.input.hold('KeyW', true))
         await sleep(450)
         await page.evaluate(() => globalThis.engine.input.hold('KeyW', false))
+        const interiorHud = await page.evaluate(() => {
+          const sel = '#notices, [data-panel="phone-toast"].show, #minimap, [data-panel="phone-trigger"], #where'
+          const items = [...document.querySelectorAll(sel)].filter((el) => {
+            const s = getComputedStyle(el)
+            if (s.display === 'none' || s.visibility === 'hidden' || Number(s.opacity) === 0) return false
+            const b = el.getBoundingClientRect()
+            return b.width >= 1 && b.height >= 1
+          }).map((el) => {
+            const b = el.getBoundingClientRect()
+            const panel = el.closest('[data-panel]')
+            const name = el.id ? `#${el.id}` : panel ? `[data-panel="${panel.dataset.panel}"]` : el.tagName
+            return { name, left: b.left, top: b.top, right: b.right, bottom: b.bottom }
+          })
+          const overlaps = []
+          for (let i = 0; i < items.length; i++) {
+            for (let j = i + 1; j < items.length; j++) {
+              const a = items[i], b = items[j]
+              const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left)
+              const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top)
+              if (ox >= 4 && oy >= 4 && ox * oy > 16) overlaps.push({ a: a.name, b: b.name, overlapPx: Math.round(ox * oy) })
+            }
+          }
+          return { count: items.length, overlaps }
+        })
+        check(interiorHud.overlaps.length === 0, `interior HUD zero overlapping toasts/minimap (${interiorHud.overlaps.map((o) => `${o.a}×${o.b}`).join(', ') || 'clean'})`)
         await snap('interior-3d', true)
 
         const exited = await page.evaluate(() => {
@@ -862,11 +935,38 @@ const SCENARIO_DEFS = [
     index: 9,
     id: 'water-buoyancy',
     title: 'Water & Buoyancy',
-    async run({ page, check, notes, snap }) {
-      const waterInfo = await page.evaluate(async () => {
+    async run({ page, target, check, notes, snap }) {
+      const waterInfo = await page.evaluate(async (target) => {
         const e = globalThis.engine
+        if (e.interiors?.active) e.interiors.exit()
+        if (e.me.on) e.me.walk(false)
         const hasWater = Boolean(e.water)
-        // Carve a small pool along the open street view and fill cells with water material (13)
+        if (target !== 'city') {
+          // Teleport to the SF Bay Embarcadero waterfront just east of the Ferry Building looking over real Bay water
+          const spot = [53540, 14, 66640]
+          const aim = [54200, 1, 66520]
+          const dx = aim[0] - spot[0], dy = aim[1] - spot[1], dz = aim[2] - spot[2]
+          Object.assign(e.pose, { x: spot[0], y: spot[1], z: spot[2], yaw: Math.atan2(dx, -dz), pitch: -0.22 })
+          const until = performance.now() + 8000
+          while (e.settling && performance.now() < until) await new Promise((r) => setTimeout(r, 100))
+          const solid = (x, y, z) => { const k = e.kind(x * 10, y * 10, z * 10) & 15; return k !== 0 && k !== 5 }
+          let raisedM = 0
+          while ((solid(e.pose.x, e.pose.y, e.pose.z) || solid(e.pose.x, e.pose.y - 1, e.pose.z)) && raisedM < 120) {
+            e.pose.y += 2
+            raisedM += 2
+          }
+          const v = e.view()
+          const flen = Math.hypot(v.forward[0], v.forward[2]) || 1
+          const bx = Math.round(e.pose.x * 10 + (v.forward[0] / flen) * 140)
+          const bz = Math.round(e.pose.z * 10 + (v.forward[2] / flen) * 140)
+          const gy = Math.round(e.ground(bx / 10, bz / 10) * 10)
+          // Drop a buoyant wood crate (material 10) above the Bay water surface
+          e.set([bx, Math.max(gy + 12, 16), bz], 5, 10)
+          await new Promise((r) => setTimeout(r, 700))
+          const sampleMat = e.kind(bx, gy, bz) & 15
+          return { mode: 'sf-bay', hasWater, flowing: Boolean(e.flowing), sampleMat }
+        }
+        // On /city target, carve a basin ahead and fill with real water (material 5, not 13=leaves) + buoyant wood crate (10)
         const v = e.view()
         const fx = v.forward[0], fz = v.forward[2]
         const flen = Math.hypot(fx, fz) || 1
@@ -874,17 +974,17 @@ const SCENARIO_DEFS = [
         const bx = Math.round(e.pose.x * 10 + dx * 65), bz = Math.round(e.pose.z * 10 + dz * 65)
         const gy = Math.round(e.ground(bx / 10, bz / 10) * 10)
         e.set([bx, gy - 4, bz], 14, 0)
-        e.set([bx, gy - 6, bz], 12, 13)
-        // Drop a buoyant test block over the water pool
+        e.set([bx, gy - 6, bz], 12, 5)
+        // Drop a buoyant wood block (material 10) over the water pool
         e.set([bx, gy + 10, bz], 4, 10)
         Object.assign(e.pose, { y: (gy + 32) / 10, pitch: -0.32 })
         await new Promise((r) => setTimeout(r, 700))
         const sampleMat = e.kind(bx, gy - 6, bz) & 15
-        return { hasWater, flowing: Boolean(e.flowing), sampleMat }
-      })
+        return { mode: 'city-pool', hasWater, flowing: Boolean(e.flowing), sampleMat }
+      }, target)
       await still(page, { limit: 35_000 }).catch(() => {})
-      check(waterInfo.hasWater, `water renderer active (sampleMat=${waterInfo.sampleMat}, flowing=${waterInfo.flowing})`)
-      notes.push(`water sampleMat=${waterInfo.sampleMat} flowing=${waterInfo.flowing}`)
+      check(waterInfo.hasWater, `water renderer active (${waterInfo.mode}, sampleMat=${waterInfo.sampleMat}, flowing=${waterInfo.flowing})`)
+      notes.push(`water mode=${waterInfo.mode} sampleMat=${waterInfo.sampleMat} flowing=${waterInfo.flowing}`)
       await snap('water-buoyancy', true)
     },
   },
@@ -1087,8 +1187,14 @@ export async function runQaSweep(options = {}) {
   const targetUrl = `${baseUrl}${targetPath}`
   const startedAt = Date.now()
   const releaseTurn = await turn()
-  const onSignal = () => {
+  let turnReleased = false
+  const safeRelease = () => {
+    if (turnReleased) return
+    turnReleased = true
     releaseTurn()
+  }
+  const onSignal = () => {
+    safeRelease()
     server?.stop?.()
     process.exit(130)
   }
@@ -1163,6 +1269,9 @@ export async function runQaSweep(options = {}) {
       for (const def of selectedScenarios) {
         const res = await runScenario({ page, vp, outDir, target, soakS, globalState }, def)
         scenarios.push(res)
+        if (await page.evaluate(() => document.documentElement?.dataset?.failed === '1').catch(() => false)) {
+          break
+        }
       }
 
       // Flush telemetry session into sweep inbox so scanInbox clusters all detected anomalies
@@ -1215,9 +1324,19 @@ export async function runQaSweep(options = {}) {
     }
   } finally {
     for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.removeListener(sig, onSignal)
-    if (ownBrowser) await browser.close().catch(() => {})
+    // Release GPU turn and close HTTP server immediately so downstream shutdown never blocks other runs
     server?.stop?.()
-    releaseTurn()
+    safeRelease()
+    if (ownBrowser) {
+      let closed = false
+      await Promise.race([
+        browser.close().then(() => { closed = true }).catch(() => { closed = true }),
+        sleep(5000),
+      ])
+      if (!closed) {
+        try { browser.process()?.kill('SIGKILL') } catch { /* already gone */ }
+      }
+    }
   }
 
   const scan = scanInbox(inboxDir, { since: 'all' })
