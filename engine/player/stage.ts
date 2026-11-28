@@ -13,7 +13,7 @@ import { MIRRORS, SHADOWS, marcher, materials, palette, type Marcher, type View 
 import { crumbs, type Crumbs } from '../page/crumbs.ts'
 import { puffs, type Puffs } from '../page/puffs.ts'
 import { pieces, type Piece } from '../page/pieces.ts'
-import { rows, stream, type Edit } from '../page/edits.ts'
+import { boxes as boxEdit, rows, stream, type Edit } from '../page/edits.ts'
 import { read } from '../page/told.ts'
 import { World } from '../page/world.ts'
 import { open } from '../page/bay.ts'
@@ -286,7 +286,14 @@ export async function stage(failed: (e: unknown) => void, unsaid = 'scenes/sampl
     ticking = false
     if (answer.failed) return fail(new Error(`moving failed: ${answer.failed}`))
     const told = read(answer.words)
-    for (const { runs, box } of told.edits) {
+    for (const { runs, box, boxes: isBoxes } of told.edits) {
+      if (isBoxes) {
+        put()
+        change(boxEdit(runs, box))
+        broken++
+        self.broke?.(box, runs.length / 7)
+        continue
+      }
       // Cells put back wait a moment for others near them; cells taken out go at once, after whatever was waiting.
       if (runs[4] !== 0) { if (!putting.length) putSince = performance.now(); putting.push({ runs, box }); continue }
       put()

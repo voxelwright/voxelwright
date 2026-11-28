@@ -493,6 +493,19 @@ fn edit_fingerprint(e: &Edit) -> u64 {
             h = mix_u64(h, *radius as u32 as u64);
             mix_u64(h, *kind as u64)
         }
+        Edit::Boxes(boxes) => {
+            let mut h = mix_u64(5u64, boxes.len() as u64);
+            if !boxes.is_empty() {
+                for &idx in &[0usize, boxes.len() / 2, boxes.len() - 1] {
+                    let b = boxes[idx];
+                    h = mix_u64(h, ((b.x0 as u32 as u64) << 32) | (b.x1 as u32 as u64));
+                    h = mix_u64(h, ((b.y0 as u32 as u64) << 32) | (b.y1 as u32 as u64));
+                    h = mix_u64(h, ((b.z0 as u32 as u64) << 32) | (b.z1 as u32 as u64));
+                    h = mix_u64(h, b.kind as u64);
+                }
+            }
+            h
+        }
         Edit::Runs(runs) | Edit::Rows(runs) | Edit::Fine(runs, _) => {
             let tag = match e {
                 Edit::Runs(_) => 1u64,

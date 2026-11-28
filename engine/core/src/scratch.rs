@@ -16,6 +16,19 @@ pub struct Run {
     pub kind: Kind,
 }
 
+/// An axis-aligned box of cells of one kind (`x0..x1`, `y0..y1`, `z0..z1`, half-open, finest cells). Kind 0 empties them.
+/// Encodes large-scale clearing edits (such as skyscraper collapse waves) 64-500x more compactly than 1-cell `Run`s.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoxRun {
+    pub x0: i32,
+    pub x1: i32,
+    pub y0: i32,
+    pub y1: i32,
+    pub z0: i32,
+    pub z1: i32,
+    pub kind: Kind,
+}
+
 /// How a shape meets cells bigger than its detail.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Meet {
@@ -74,6 +87,66 @@ pub struct Scratch {
 #[inline]
 fn apart(dx: i64, dy: i64, dz: i64) -> i64 {
     dx.saturating_mul(dx).saturating_add(dy.saturating_mul(dy)).saturating_add(dz.saturating_mul(dz))
+}
+
+/// Precomputed squared-radius bounds for a blast of radius `r`, eliminating per-voxel `hash3` calls
+/// outside each material's ragged shell while remaining bit-exact with [`blown`].
+pub(crate) struct BlastBounds {
+    pub centre: [i64; 3],
+    pub r: i64,
+    pub seed: u32,
+    pub max_reach: i64,
+    pub max_reach2: i64,
+    pub min_r2: [i64; 16],
+    pub max_r2: [i64; 16],
+    pub min_pos: [bool; 16],
+}
+
+impl BlastBounds {
+    pub(crate) fn new(centre: [i32; 3], r: i32, seed: u32) -> Self {
+        let r64 = r as i64;
+        let max_reach = if r64 > 0 { r64 * 44 / 16 + 1 } else { 0 };
+        let (mut min_r2, mut max_r2, mut min_pos) = ([0i64; 16], [0i64; 16], [false; 16]);
+        if r64 > 0 {
+            for m in 0..16u8 {
+                let g = gives(m) as i64 * 8;
+                let cr = crumbles(m) as i64;
+                let lo = r64 * (g - cr * 8) / 128;
+                let hi = r64 * (g + cr * 7) / 128;
+                if lo > 0 {
+                    min_pos[m as usize] = true;
+                    min_r2[m as usize] = lo.saturating_mul(lo);
+                }
+                if hi > 0 {
+                    max_r2[m as usize] = hi.saturating_mul(hi);
+                }
+            }
+        }
+        BlastBounds {
+            centre: centre.map(|v| v as i64),
+            r: r64,
+            seed,
+            max_reach,
+            max_reach2: max_reach.saturating_mul(max_reach),
+            min_r2,
+            max_r2,
+            min_pos,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn hits(&self, wx: i64, wy: i64, wz: i64, d2: i64, kind: Kind) -> bool {
+        let m = material(kind) as usize;
+        if d2 > self.max_r2[m] {
+            return false;
+        }
+        if self.min_pos[m] && d2 <= self.min_r2[m] {
+            return true;
+        }
+        let lump = (hash3((wx >> 1) as i32, (wy >> 1) as i32, (wz >> 1) as i32, self.seed) & 15) as i64 - 8;
+        let out = self.r * (gives(m as u8) as i64 * 8 + crumbles(m as u8) as i64 * lump) / 128;
+        out > 0 && d2 <= out.saturating_mul(out)
+    }
 }
 
 /// Whether a blast of radius `r` at `centre` empties a cell of `kind` whose middle is `at`: each material as far out
@@ -214,24 +287,47 @@ impl Scratch {
     /// A blast: empties the cells round `centre`, each as far out as its material gives (kinds.rs), with the
     /// edge left ragged by `seed` where the material crumbles. `r` is the blast's own radius, in the finest cells.
     pub fn blast(&mut self, centre: [i32; 3], r: i32, seed: u32) {
-        let (c, reach) = (centre.map(|v| v as i64), r as i64 * 44 / 16 + 1);
+        if r <= 0 {
+            return;
+        }
+        let bb = BlastBounds::new(centre, r, seed);
+        let c = bb.centre;
+        let reach = bb.max_reach;
         let (x0, x1) = self.span(0, c[0] - reach, c[0] + reach + 1, Meet::Touch);
         let (y0, y1) = self.span(1, c[1] - reach, c[1] + reach + 1, Meet::Touch);
         let (z0, z1) = self.span(2, c[2] - reach, c[2] + reach + 1, Meet::Touch);
+        if x0 >= x1 || y0 >= y1 || z0 >= z1 {
+            return;
+        }
         let (k, half) = (self.lod, (1i64 << self.lod) / 2);
+        let step = 1i64 << k;
+        let wx_start = (((self.low[0] + x0 as i32) as i64) << k) + half;
         for y in y0..y1 {
+            let wy = (((self.low[1] + y as i32) as i64) << k) + half;
+            let dy = wy - c[1];
+            let dy2 = dy.saturating_mul(dy);
+            if dy2 > bb.max_reach2 {
+                continue;
+            }
             for z in z0..z1 {
+                let wz = (((self.low[2] + z as i32) as i64) << k) + half;
+                let dz = wz - c[2];
+                let dyz2 = dy2.saturating_add(dz.saturating_mul(dz));
+                if dyz2 > bb.max_reach2 {
+                    continue;
+                }
+                let row = at(0, y, z);
+                let mut wx = wx_start;
                 for x in x0..x1 {
-                    let kind = self.cells[at(x, y, z)];
-                    if kind == 0 {
-                        continue;
+                    let kind = self.cells[row + x];
+                    if kind != 0 {
+                        let dx = wx - c[0];
+                        let d2 = dyz2.saturating_add(dx.saturating_mul(dx));
+                        if bb.hits(wx, wy, wz, d2, kind) {
+                            self.cells[row + x] = 0;
+                        }
                     }
-                    let wx = (((self.low[0] + x as i32) as i64) << k) + half;
-                    let wy = (((self.low[1] + y as i32) as i64) << k) + half;
-                    let wz = (((self.low[2] + z as i32) as i64) << k) + half;
-                    if blown([wx, wy, wz], kind, c, r as i64, seed) {
-                        self.cells[at(x, y, z)] = 0;
-                    }
+                    wx += step;
                 }
             }
         }
@@ -525,6 +621,161 @@ impl Scratch {
             self.cells[at((x0 >> k) as usize, y, z)..=at(((x1 - 1) >> k) as usize, y, z)].fill(plain(r.kind));
         }
     }
+
+    /// Sets or empties axis-aligned 3D boxes of finest cells (`Edit::Boxes`) at any LOD.
+    /// At `lod == 0`, fills contiguous X slices directly; at `lod > 0`, clears wholly covered coarse cells in O(1)
+    /// and applies the same ground-band half-volume rule as `Scratch::rows` on partially covered boundary cells.
+    pub fn boxes(&mut self, boxes: &[BoxRun]) {
+        if boxes.is_empty() {
+            return;
+        }
+        let (k, side) = (self.lod, SIDE as i64);
+        let low = self.low.map(|v| v as i64);
+        if k == 0 {
+            for b in boxes {
+                let y0 = (b.y0 as i64 - low[1]).clamp(0, side) as usize;
+                let y1 = (b.y1 as i64 - low[1]).clamp(0, side) as usize;
+                let z0 = (b.z0 as i64 - low[2]).clamp(0, side) as usize;
+                let z1 = (b.z1 as i64 - low[2]).clamp(0, side) as usize;
+                let x0 = (b.x0 as i64 - low[0]).clamp(0, side) as usize;
+                let x1 = (b.x1 as i64 - low[0]).clamp(0, side) as usize;
+                if x0 >= x1 || y0 >= y1 || z0 >= z1 {
+                    continue;
+                }
+                let kind = plain(b.kind);
+                for y in y0..y1 {
+                    for z in z0..z1 {
+                        self.cells[at(x0, y, z)..at(x1, y, z)].fill(kind);
+                    }
+                }
+            }
+            return;
+        }
+        if k > 30 {
+            return;
+        }
+        let step = 1i64 << k;
+        let half = step >> 1;
+        let (sx0, sy0, sz0) = (low[0] << k, low[1] << k, low[2] << k);
+        let (sx1, sy1, sz1) = (sx0 + (side << k), sy0 + (side << k), sz0 + (side << k));
+        let mut any_partial = false;
+        let full_vol = 1i64 << (3 * k);
+        let mut tops: Vec<i64> = Vec::new();
+        let wide = SIDE + 2;
+        for b in boxes {
+            let (bx0, bx1) = ((b.x0 as i64).max(sx0), (b.x1 as i64).min(sx1));
+            let (by0, by1) = ((b.y0 as i64).max(sy0), (b.y1 as i64).min(sy1));
+            let (bz0, bz1) = ((b.z0 as i64).max(sz0), (b.z1 as i64).min(sz1));
+            if bx0 >= bx1 || by0 >= by1 || bz0 >= bz1 {
+                continue;
+            }
+            let cx0 = ((bx0 - sx0) >> k) as usize;
+            let cx1 = (((bx1 - 1 - sx0) >> k) as usize).min(SIDE - 1);
+            let cy0 = ((by0 - sy0) >> k) as usize;
+            let cy1 = (((by1 - 1 - sy0) >> k) as usize).min(SIDE - 1);
+            let cz0 = ((bz0 - sz0) >> k) as usize;
+            let cz1 = (((bz1 - 1 - sz0) >> k) as usize).min(SIDE - 1);
+            if b.kind != 0 {
+                let kind = plain(b.kind);
+                for cy in cy0..=cy1 {
+                    for cz in cz0..=cz1 {
+                        self.cells[at(cx0, cy, cz)..=at(cx1, cy, cz)].fill(kind);
+                    }
+                }
+                continue;
+            }
+            if k > 10 {
+                continue;
+            }
+            // Structural clearing boxes (`>= 8x8x8` cells, e.g. `TallFar` building collapse) clear any coarse sky voxel
+            // strictly above the ground band whose `bay::make` center sample `(cell_0 + half)` lies inside the box,
+            // eliminating floating LOD 2-4 edge/spire pixels across wave boundaries while preserving terrain 100%.
+            let structural = (b.x1 as i64 - b.x0 as i64) >= 8 && (b.y1 as i64 - b.y0 as i64) >= 8 && (b.z1 as i64 - b.z0 as i64) >= 8;
+            // At coarse LODs (`k >= 4`, >= 1.6 m voxels), `bay::make` samples coarse packs whose spire/wing edges can
+            // land right on an 8-cell structural box high edge (`mx == b.x1`).
+            let hi_pad = if k >= 4 { 1i64 } else { 0i64 };
+            for cy in cy0..=cy1 {
+                let cell_y0 = sy0 + ((cy as i64) << k);
+                let cell_y1 = cell_y0 + step;
+                let my = cell_y0 + half;
+                let y_hits_mid = my >= b.y0 as i64 && my < b.y1 as i64 + hi_pad;
+                let iy0 = by0.max(cell_y0);
+                let iy1 = by1.min(cell_y1);
+                let oy = iy1 - iy0;
+                for cz in cz0..=cz1 {
+                    let cell_z0 = sz0 + ((cz as i64) << k);
+                    let mz = cell_z0 + half;
+                    let yz_hits_mid = y_hits_mid && mz >= b.z0 as i64 && mz < b.z1 as i64 + hi_pad;
+                    let oz = bz1.min(cell_z0 + step) - bz0.max(cell_z0);
+                    let oy_oz = oy * oz;
+                    for cx in cx0..=cx1 {
+                        let cell_x0 = sx0 + ((cx as i64) << k);
+                        let ox = bx1.min(cell_x0 + step) - bx0.max(cell_x0);
+                        let i = at(cx, cy, cz);
+                        let vol = ox * oy_oz;
+                        if vol == full_vol {
+                            self.cells[i] = 0;
+                            continue;
+                        }
+                        if tops.is_empty() {
+                            tops.resize(wide * wide, i64::MIN);
+                        }
+                        let mut top = |tx: usize, tz: usize| -> i64 {
+                            let t = &mut tops[tx + wide * tz];
+                            if *t == i64::MIN {
+                                let middle = |v: i64| (((v << k) + (1 << k) / 2).clamp(i32::MIN as i64, i32::MAX as i64)) as i32;
+                                *t = crate::city::ground(middle(low[0] + tx as i64 - 1), middle(low[2] + tz as i64 - 1)) as i64;
+                            }
+                            *t
+                        };
+                        let all = [top(cx + 1, cz + 1), top(cx, cz + 1), top(cx + 2, cz + 1), top(cx + 1, cz), top(cx + 1, cz + 2)];
+                        let (lo_g, hi_g) = (all.into_iter().min().unwrap_or(0), all.into_iter().max().unwrap_or(0));
+                        if structural && cell_y0 > hi_g && yz_hits_mid {
+                            let mx = cell_x0 + half;
+                            if mx >= b.x0 as i64 && mx < b.x1 as i64 + hi_pad {
+                                self.cells[i] = 0;
+                                continue;
+                            }
+                        }
+                        if !any_partial {
+                            self.emptied.resize(CELLS, [0; 2]);
+                            any_partial = true;
+                        }
+                        let sh = if cell_y1 - 1 < lo_g || cell_y0 > hi_g { step } else { (lo_g.min(cell_y1 - 1) - cell_y0 + 1).max(0) };
+                        let under_y = (iy1.min(cell_y0 + sh) - iy0).max(0);
+                        if self.emptied[i][0] == 0 {
+                            self.counted.push(i as u32);
+                        }
+                        self.emptied[i][0] = self.emptied[i][0].saturating_add(vol as u32);
+                        self.emptied[i][1] = self.emptied[i][1].saturating_add((ox * oz * under_y) as u32);
+                    }
+                }
+            }
+        }
+        if any_partial {
+            for i in std::mem::take(&mut self.counted) {
+                let i = i as usize;
+                let (cx, cy, cz) = (i % SIDE, i / (SIDE * SIDE), i / SIDE % SIDE);
+                let cell_y0 = sy0 + ((cy as i64) << k);
+                let cell_y1 = cell_y0 + step - 1;
+                let all = [
+                    tops[(cx + 1) + wide * (cz + 1)],
+                    tops[cx + wide * (cz + 1)],
+                    tops[(cx + 2) + wide * (cz + 1)],
+                    tops[(cx + 1) + wide * cz],
+                    tops[(cx + 1) + wide * (cz + 2)],
+                ];
+                let (lo_g, hi_g) = (all.into_iter().min().unwrap_or(0), all.into_iter().max().unwrap_or(0));
+                let sh = if cell_y1 < lo_g || cell_y0 > hi_g { step } else { (lo_g.min(cell_y1) - cell_y0 + 1).max(0) };
+                let has = sh << (2 * k);
+                let [all_v, under_v] = self.emptied[i].map(|n| n as i64);
+                if all_v >= full_vol || (has > 0 && under_v * 2 >= has) {
+                    self.cells[i] = 0;
+                }
+                self.emptied[i] = [0; 2];
+            }
+        }
+    }
 }
 
 /// What edits of rows have come to, in the finest cells: every row laid, a later over an earlier, line by line,
@@ -532,21 +783,23 @@ impl Scratch {
 /// coarser copy can be made from it (`Scratch::rows`), and a blast or a ball that came after the rows is told to it
 /// as it is to the finest cells.
 ///
-/// Rows that come already laid (what `merged` gave a column earlier) are kept as they are, and only the lines that
-/// something comes to after them are taken out to be changed: a far column holds every row of a built place, and
-/// each edit near it must not cost a walk of them all.
+/// Uses a flat sorted `base` plus a flat `pending` batch flushed via a single sort-and-sweep with two reused scratch
+/// buffers (zero per-line heap allocations), falling back to `patched` only for lines touched by a later `ball`/`blast`.
 pub struct Laid {
     /// Rows taken as they came: none over another, sorted by y, then z, then x.
     base: Vec<Run>,
-    /// The lines laid on since, each whole: what `base` had on that line is in it, and counts there no more.
-    lines: std::collections::BTreeMap<(i32, i32), Vec<Run>>,
+    /// Queued rows from consecutive `take()` calls with chronological tag `(seq << 1) | under`.
+    pending: Vec<(Run, u32)>,
+    next_seq: u32,
+    /// Lines modified by `blast()`/`ball()` after `base`: overrides `base` on those `(y, z)` lines.
+    patched: std::collections::BTreeMap<(i32, i32), Vec<Run>>,
     low: [i32; 3],
     high: [i32; 3],
 }
 
 impl Laid {
     pub fn within(low: [i32; 3], high: [i32; 3]) -> Self {
-        Laid { base: Vec::new(), lines: Default::default(), low, high }
+        Laid { base: Vec::new(), pending: Vec::new(), next_seq: 0, patched: Default::default(), low, high }
     }
 
     /// The box of a sector `lod` times coarser, in the finest cells, held to the end of the numbers.
@@ -556,32 +809,28 @@ impl Laid {
     }
 
     /// A row as far as it is in the box.
+    #[inline]
     fn cut(&self, r: &Run) -> Option<Run> {
         let r = Run { x0: r.x0.max(self.low[0]), x1: r.x1.min(self.high[0]), kind: plain(r.kind), ..*r };
         (r.x0 < r.x1 && r.y >= self.low[1] && r.y < self.high[1] && r.z >= self.low[2] && r.z < self.high[2]).then_some(r)
     }
 
-    /// A line to be changed: with what the rows taken as they came had on it.
-    fn line(&mut self, y: i32, z: i32) -> &mut Vec<Run> {
-        let base = &self.base;
-        self.lines.entry((y, z)).or_insert_with(|| {
-            let from = base.partition_point(|r| (r.y, r.z) < (y, z));
-            base[from..from + base[from..].partition_point(|r| (r.y, r.z) == (y, z))].to_vec()
-        })
-    }
-
-    /// Lays one row over what is there. With `under` it goes only where no row has filled.
-    fn lay(&mut self, r: Run, under: bool) {
-        let Some(r) = self.cut(&r) else { return };
-        let line = self.line(r.y, r.z);
+    /// Applies one run onto a sorted non-overlapping `line`, reusing `kept` with zero per-call heap allocations.
+    #[inline]
+    fn apply_run(line: &mut Vec<Run>, kept: &mut Vec<Run>, r: Run, under: bool) {
         if line.last().is_none_or(|l| l.x1 <= r.x0) {
+            if let Some(l) = line.last_mut() {
+                if l.x1 == r.x0 && l.kind == r.kind {
+                    l.x1 = r.x1;
+                    return;
+                }
+            }
             line.push(r);
             return;
         }
-        // What it covers of the rows already there is cut away; under them, it is cut where they fill.
-        let mut kept = Vec::with_capacity(line.len() + 2);
+        kept.clear();
         let mut from = r.x0;
-        for old in line.drain(..) {
+        for &old in line.iter() {
             if old.x1 <= r.x0 || old.x0 >= r.x1 {
                 kept.push(old);
                 continue;
@@ -605,16 +854,138 @@ impl Laid {
             kept.push(Run { x0: from, ..r });
         }
         kept.sort_unstable_by_key(|r| r.x0);
-        *line = kept;
+        // Coalesce adjacent same-kind runs in place.
+        let mut write = 0usize;
+        for read in 0..kept.len() {
+            let cur = kept[read];
+            if write > 0 && kept[write - 1].x1 == cur.x0 && kept[write - 1].kind == cur.kind {
+                kept[write - 1].x1 = cur.x1;
+            } else {
+                kept[write] = cur;
+                write += 1;
+            }
+        }
+        kept.truncate(write);
+        std::mem::swap(line, kept);
+    }
+
+    /// Flushes `self.patched` (from `blast`/`ball`) into `self.base`.
+    fn flush_patched(&mut self) {
+        if self.patched.is_empty() {
+            return;
+        }
+        let patched = std::mem::take(&mut self.patched);
+        let base = std::mem::take(&mut self.base);
+        let mut at = 0usize;
+        let mut out = Vec::with_capacity(base.len() + patched.len());
+        for (key, line) in patched {
+            let to = at + base[at..].partition_point(|r| (r.y, r.z) < key);
+            out.extend_from_slice(&base[at..to]);
+            at = to + base[to..].partition_point(|r| (r.y, r.z) == key);
+            out.extend(line);
+        }
+        out.extend_from_slice(&base[at..]);
+        self.base = out;
+    }
+
+    /// Flushes queued `self.pending` runs into `self.base` with one sort + linear two-pointer sweep.
+    fn flush_pending(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        self.flush_patched();
+        let mut pending = std::mem::take(&mut self.pending);
+        self.next_seq = 0;
+        pending.sort_unstable_by_key(|&(r, tag)| (r.y, r.z, tag));
+        let base = std::mem::take(&mut self.base);
+        let mut out = Vec::with_capacity(base.len() + pending.len());
+        let mut line: Vec<Run> = Vec::with_capacity(16);
+        let mut kept: Vec<Run> = Vec::with_capacity(16);
+        let (mut bi, mut pi) = (0usize, 0usize);
+        while pi < pending.len() {
+            let key = (pending[pi].0.y, pending[pi].0.z);
+            let b_start = bi;
+            while bi < base.len() && (base[bi].y, base[bi].z) < key {
+                bi += 1;
+            }
+            if bi > b_start {
+                out.extend_from_slice(&base[b_start..bi]);
+            }
+            line.clear();
+            while bi < base.len() && (base[bi].y, base[bi].z) == key {
+                line.push(base[bi]);
+                bi += 1;
+            }
+            while pi < pending.len() && (pending[pi].0.y, pending[pi].0.z) == key {
+                let (r, tag) = pending[pi];
+                Self::apply_run(&mut line, &mut kept, r, (tag & 1) != 0);
+                pi += 1;
+            }
+            out.extend_from_slice(&line);
+        }
+        if bi < base.len() {
+            out.extend_from_slice(&base[bi..]);
+        }
+        self.base = out;
+    }
+
+    /// A line to be changed by `blast`/`ball`: with what `base` had on it.
+    fn line(&mut self, y: i32, z: i32) -> &mut Vec<Run> {
+        let base = &self.base;
+        self.patched.entry((y, z)).or_insert_with(|| {
+            let from = base.partition_point(|r| (r.y, r.z) < (y, z));
+            base[from..from + base[from..].partition_point(|r| (r.y, r.z) == (y, z))].to_vec()
+        })
     }
 
     /// Takes one edit of rows. With `whole`, a line of rows that only empty is a piece taken out of something that
     /// far copies hold solid (a house): the line is emptied from its first cell to its last, but not where an
     /// earlier edit filled.
     pub fn take(&mut self, runs: &[Run], whole: bool) {
-        if !whole && self.base.is_empty() && self.lines.is_empty() && laid(runs) {
-            self.base = runs.iter().filter_map(|r| self.cut(r)).collect();
+        if runs.is_empty() {
             return;
+        }
+        if self.base.is_empty() && self.pending.is_empty() && self.patched.is_empty() && laid(runs) {
+            if !whole {
+                self.base = runs.iter().filter_map(|r| self.cut(r)).collect();
+                return;
+            }
+            // Fast single-pass `whole` when `base` is empty: nothing filled exists under gaps yet.
+            self.base.reserve(runs.len());
+            let mut i = 0;
+            while i < runs.len() {
+                let mut j = i + 1;
+                while j < runs.len() && runs[j].y == runs[i].y && runs[j].z == runs[i].z {
+                    j += 1;
+                }
+                let line = &runs[i..j];
+                i = j;
+                let (y, z) = (line[0].y, line[0].z);
+                if y < self.low[1] || y >= self.high[1] || z < self.low[2] || z >= self.high[2] {
+                    continue;
+                }
+                if line.len() > 1 && line.iter().all(|r| r.kind == 0) {
+                    if let Some(c) = self.cut(&Run { x0: line[0].x0, x1: line[line.len() - 1].x1, y, z, kind: 0 }) {
+                        self.base.push(c);
+                    }
+                } else {
+                    for r in line {
+                        if let Some(c) = self.cut(r) {
+                            if let Some(last) = self.base.last_mut() {
+                                if last.y == c.y && last.z == c.z && last.x1 == c.x0 && last.kind == c.kind {
+                                    last.x1 = c.x1;
+                                    continue;
+                                }
+                            }
+                            self.base.push(c);
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        if self.next_seq > (1u32 << 30) {
+            self.flush_pending();
         }
         let mut i = 0;
         while i < runs.len() {
@@ -629,11 +1000,17 @@ impl Laid {
                 continue;
             }
             for r in line {
-                self.lay(*r, false);
+                if let Some(c) = self.cut(r) {
+                    self.pending.push((c, self.next_seq << 1));
+                    self.next_seq += 1;
+                }
             }
             if whole && line.len() > 1 && line.iter().all(|r| r.kind == 0) {
                 for w in line.windows(2) {
-                    self.lay(Run { x0: w[0].x1, x1: w[1].x0, ..w[0] }, true);
+                    if let Some(c) = self.cut(&Run { x0: w[0].x1, x1: w[1].x0, ..w[0] }) {
+                        self.pending.push((c, (self.next_seq << 1) | 1));
+                        self.next_seq += 1;
+                    }
                 }
             }
         }
@@ -644,18 +1021,43 @@ impl Laid {
     fn near(&mut self, c: [i64; 3], reach: i64, filled: bool) -> Vec<(i32, i32)> {
         let end = |v: i64| v.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
         let (y0, y1, z0, z1) = (end(c[1] - reach), end(c[1] + reach), end(c[2] - reach), end(c[2] + reach));
+        if !self.pending.is_empty() {
+            // Avoid flushing a huge `base` on every interleaved `Ball`:
+            // - if `pending` is small relative to `base`, apply `pending` directly into `patched` (O(P) instead of O(B));
+            // - otherwise flush `pending` into `base` once (amortized O(N log N) overall).
+            if self.pending.len().saturating_mul(8) < self.base.len() {
+                let mut pending = std::mem::take(&mut self.pending);
+                self.next_seq = 0;
+                pending.sort_unstable_by_key(|&(r, tag)| (r.y, r.z, tag));
+                let mut kept: Vec<Run> = Vec::with_capacity(16);
+                let mut pi = 0usize;
+                while pi < pending.len() {
+                    let (y, z) = (pending[pi].0.y, pending[pi].0.z);
+                    let line = self.line(y, z);
+                    while pi < pending.len() && pending[pi].0.y == y && pending[pi].0.z == z {
+                        let (r, tag) = pending[pi];
+                        Self::apply_run(line, &mut kept, r, (tag & 1) != 0);
+                        pi += 1;
+                    }
+                }
+            } else {
+                self.flush_pending();
+            }
+        }
+        if self.base.is_empty() && self.patched.is_empty() {
+            return Vec::new();
+        }
         let touched = |r: &Run| !(filled && r.kind == 0) && (r.x1 as i64) > c[0] - reach && (r.x0 as i64) <= c[0] + reach;
         let rows = &self.base[self.base.partition_point(|r| r.y < y0)..self.base.partition_point(|r| r.y <= y1)];
         let mut found: Vec<(i32, i32)> = rows.iter().filter(|r| r.z >= z0 && r.z <= z1 && touched(r)).map(|r| (r.y, r.z)).collect();
         found.dedup();
-        // The lines laid on since, a height at a time; a reach taller than there are lines is looked through whole.
         let any = |line: &Vec<Run>| line.iter().any(touched);
-        if (y1 as i64 - y0 as i64) < self.lines.len() as i64 {
+        if (y1 as i64 - y0 as i64) < self.patched.len() as i64 {
             for y in y0..=y1 {
-                found.extend(self.lines.range((y, z0)..=(y, z1)).filter(|(_, line)| any(line)).map(|(&at, _)| at));
+                found.extend(self.patched.range((y, z0)..=(y, z1)).filter(|(_, line)| any(line)).map(|(&at, _)| at));
             }
         } else {
-            found.extend(self.lines.range((y0, i32::MIN)..=(y1, i32::MAX)).filter(|(at, line)| at.1 >= z0 && at.1 <= z1 && any(line)).map(|(&at, _)| at));
+            found.extend(self.patched.range((y0, i32::MIN)..=(y1, i32::MAX)).filter(|(at, line)| at.1 >= z0 && at.1 <= z1 && any(line)).map(|(&at, _)| at));
         }
         found.sort_unstable();
         found.dedup();
@@ -672,7 +1074,7 @@ impl Laid {
             return;
         }
         for (y, z) in self.near(c, reach, true) {
-            let Some(line) = self.lines.get_mut(&(y, z)) else { continue };
+            let Some(line) = self.patched.get_mut(&(y, z)) else { continue };
             let mut kept: Vec<Run> = Vec::with_capacity(line.len() + 2);
             let mut put = |r: Run| match kept.last_mut() {
                 Some(l) if l.x1 == r.x0 && l.kind == r.kind => l.x1 = r.x1,
@@ -722,7 +1124,7 @@ impl Laid {
         }
         let (c, r) = (centre.map(|v| v as i64), r as i64);
         for (y, z) in self.near(c, r, false) {
-            let Some(line) = self.lines.get_mut(&(y, z)) else { continue };
+            let Some(line) = self.patched.get_mut(&(y, z)) else { continue };
             let left = r * r - apart(0, y as i64 - c[1], z as i64 - c[2]);
             if left < 0 {
                 continue;
@@ -746,20 +1148,84 @@ impl Laid {
         }
     }
 
+    /// Boxes applied after earlier rows: inside each box, earlier rows say nothing any more (the box owns those cells).
+    pub fn boxes(&mut self, boxes: &[BoxRun]) {
+        if boxes.is_empty() {
+            return;
+        }
+        if !self.pending.is_empty() {
+            if self.pending.len().saturating_mul(8) < self.base.len() {
+                let mut pending = std::mem::take(&mut self.pending);
+                self.next_seq = 0;
+                pending.sort_unstable_by_key(|&(r, tag)| (r.y, r.z, tag));
+                let mut kept: Vec<Run> = Vec::with_capacity(16);
+                let mut pi = 0usize;
+                while pi < pending.len() {
+                    let (y, z) = (pending[pi].0.y, pending[pi].0.z);
+                    let line = self.line(y, z);
+                    while pi < pending.len() && pending[pi].0.y == y && pending[pi].0.z == z {
+                        let (r, tag) = pending[pi];
+                        Self::apply_run(line, &mut kept, r, (tag & 1) != 0);
+                        pi += 1;
+                    }
+                }
+            } else {
+                self.flush_pending();
+            }
+        }
+        if self.base.is_empty() && self.patched.is_empty() {
+            return;
+        }
+        for b in boxes {
+            let (x0, x1) = (b.x0.max(self.low[0]), b.x1.min(self.high[0]));
+            let (y0, y1) = (b.y0.max(self.low[1]), b.y1.min(self.high[1]));
+            let (z0, z1) = (b.z0.max(self.low[2]), b.z1.min(self.high[2]));
+            if x0 >= x1 || y0 >= y1 || z0 >= z1 {
+                continue;
+            }
+            let touched = |r: &Run| r.x1 > x0 && r.x0 < x1;
+            let rows = &self.base[self.base.partition_point(|r| r.y < y0)..self.base.partition_point(|r| r.y < y1)];
+            let mut found: Vec<(i32, i32)> = rows.iter().filter(|r| r.z >= z0 && r.z < z1 && touched(r)).map(|r| (r.y, r.z)).collect();
+            found.dedup();
+            let any = |line: &Vec<Run>| line.iter().any(touched);
+            if (y1 as i64 - y0 as i64) < self.patched.len() as i64 {
+                for y in y0..y1 {
+                    found.extend(self.patched.range((y, z0)..(y, z1)).filter(|(_, line)| any(line)).map(|(&at, _)| at));
+                }
+            } else {
+                found.extend(self.patched.range((y0, i32::MIN)..(y1, i32::MIN)).filter(|(at, line)| at.1 >= z0 && at.1 < z1 && any(line)).map(|(&at, _)| at));
+            }
+            found.sort_unstable();
+            found.dedup();
+            for (y, z) in found {
+                let line = self.line(y, z);
+                let mut kept = Vec::with_capacity(line.len() + 1);
+                for old in line.drain(..) {
+                    if old.x1 <= x0 || old.x0 >= x1 {
+                        kept.push(old);
+                        continue;
+                    }
+                    if old.x0 < x0 {
+                        kept.push(Run { x1: x0, ..old });
+                    }
+                    if old.x1 > x1 {
+                        kept.push(Run { x0: x1, ..old });
+                    }
+                }
+                *line = kept;
+            }
+        }
+    }
+
     /// The rows: none over another, sorted by y, then z, then x.
-    pub fn rows(self) -> Vec<Run> {
-        if self.lines.is_empty() {
-            return self.base;
+    pub fn rows(mut self) -> Vec<Run> {
+        if !self.pending.is_empty() {
+            self.flush_pending();
         }
-        let (base, mut at, mut out) = (&self.base, 0, Vec::with_capacity(self.base.len() + self.lines.len()));
-        for (key, line) in self.lines {
-            let to = at + base[at..].partition_point(|r| (r.y, r.z) < key);
-            out.extend_from_slice(&base[at..to]);
-            at = to + base[to..].partition_point(|r| (r.y, r.z) == key);
-            out.extend(line);
+        if !self.patched.is_empty() {
+            self.flush_patched();
         }
-        out.extend_from_slice(&base[at..]);
-        out
+        self.base
     }
 }
 
@@ -782,6 +1248,7 @@ pub fn merged(edits: &[crate::Edit], lod: u32, x: [i32; 2], z: [i32; 2]) -> Vec<
             crate::Edit::Rows(runs) => laid.take(runs, false),
             crate::Edit::Ball { centre, radius, kind: 0 } => laid.blast(*centre, *radius, lumps(centre)),
             crate::Edit::Ball { centre, radius, .. } => laid.ball(*centre, *radius),
+            crate::Edit::Boxes(boxes) => laid.boxes(boxes),
             crate::Edit::Fine(..) => {}
         }
     }
@@ -1044,6 +1511,56 @@ mod tests {
             fill(&mut other, sx, sy, sz, lod, &tidy);
             let differ = one.cells.iter().zip(&other.cells).filter(|(a, b)| a != b).count();
             assert_eq!(differ, 0, "{lod} times coarser, {differ} cells differ between edits one after another and the balls then the rows merged");
+        }
+    }
+
+    #[test]
+    fn boxes_edit_clears_sky_preserves_ground_and_merges_with_laid() {
+        let (x0, z0) = (PLAIN[0] + 16, PLAIN[1] + 16);
+        let g = crate::city::ground(x0 + 8, z0 + 8);
+        // Build a 16x40x16 concrete tower above ground, clear it with `Edit::Boxes`, then drop rubble on top.
+        let tower_box = BoxRun { x0, x1: x0 + 16, y0: g + 2, y1: g + 42, z0, z1: z0 + 16, kind: kind(crate::kinds::CONCRETE, 1) };
+        let clear_box = BoxRun { x0, x1: x0 + 16, y0: g + 2, y1: g + 42, z0, z1: z0 + 16, kind: 0 };
+        let rubble_runs = sorted(
+            (x0 + 4..x0 + 12)
+                .flat_map(|x| (z0 + 4..z0 + 12).map(move |z| Run { x0: x, x1: x + 1, y: g + 2, z, kind: crate::kinds::RUBBLE | kind(crate::kinds::CONCRETE, 3) }))
+                .collect(),
+        );
+        // 1. At LOD 0: `Edit::Boxes` clears the tower 100% and leaves terrain <= g intact.
+        let s0_lo = [x0.div_euclid(SIDE as i32), g.div_euclid(SIDE as i32), z0.div_euclid(SIDE as i32)];
+        let (mut bare, mut cleared) = (Scratch::new(), Scratch::new());
+        fill(&mut bare, s0_lo[0], s0_lo[1], s0_lo[2], 0, &[]);
+        fill(&mut cleared, s0_lo[0], s0_lo[1], s0_lo[2], 0, &[Edit::Boxes(vec![tower_box]), Edit::Boxes(vec![clear_box])]);
+        assert_eq!(bare.cells, cleared.cells, "LOD 0: Edit::Boxes add+clear must match bare terrain");
+        // 2. Across LOD 0..=5: compacting [Boxes, Runs, Boxes, Runs] via `merged()` (Laid::boxes) preserves post-box rubble
+        //    and removes pre-box runs cleared by the box.
+        let pre_runs = sorted(
+            (x0..x0 + 16)
+                .flat_map(|x| (z0..z0 + 16).map(move |z| Run { x0: x, x1: x + 1, y: g + 10, z, kind: kind(BRICK, 2) }))
+                .collect(),
+        );
+        let edits = [
+            Edit::Boxes(vec![tower_box]),
+            Edit::Runs(pre_runs),
+            Edit::Boxes(vec![clear_box]),
+            Edit::Runs(rubble_runs),
+        ];
+        for lod in 0..=5u32 {
+            let side = (SIDE as i32) << lod;
+            let (sx, sy, sz) = (x0.div_euclid(side), g.div_euclid(side), z0.div_euclid(side));
+            let (x_span, z_span) = ([sx * side, (sx + 1) * side], [sz * side, (sz + 1) * side]);
+            let tidy = [edits[0].clone(), edits[2].clone(), Edit::Rows(merged(&edits, lod, x_span, z_span))];
+            let (mut direct, mut compacted) = (Scratch::new(), Scratch::new());
+            fill(&mut direct, sx, sy, sz, lod, &edits);
+            fill(&mut compacted, sx, sy, sz, lod, &tidy);
+            assert_eq!(direct.cells, compacted.cells, "LOD {lod}: Edit::Boxes + Laid::boxes merge diverged");
+            // Ground directly underneath the cleared tower remains solid.
+            let gx = ((x0 + 8) >> lod) - direct.low[0];
+            let gy = ((g - (1 << lod)) >> lod) - direct.low[1];
+            let gz = ((z0 + 8) >> lod) - direct.low[2];
+            if (0..SIDE as i32).contains(&gx) && (0..SIDE as i32).contains(&gy) && (0..SIDE as i32).contains(&gz) {
+                assert_ne!(direct.cells[at(gx as usize, gy as usize, gz as usize)], 0, "LOD {lod}: Edit::Boxes must not carve ground");
+            }
         }
     }
 }

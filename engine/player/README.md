@@ -8,7 +8,7 @@ player/index.html?scene=…   →  player.ts (the eye and the throw)  →  stage
 landing/index.html          →  landing/landing.ts (the signs)      ↗
 ```
 
-`stage.ts` is the shared part: the core, the sector makers, the march, the mover, pieces, crumbs and smoke, and the
+`stage.ts` is the shared part: the core, the sector makers, the march, the mover (applying both `Edit::Runs` and compact `Edit::Boxes` records), pieces, crumbs and smoke, and the
 frame that draws them. Whoever stands on it says where the eye is each frame (`view`), may add to a frame (`each`,
 `passes`) and hears what breaks (`broke`). The player and the landing world (below) both stand on it.
 

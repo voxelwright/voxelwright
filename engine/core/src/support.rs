@@ -140,16 +140,20 @@ struct SupportScratch {
     ground_bits: Vec<u64>,
     built_bits: Vec<u64>,
     non_vert_built_bits: Vec<u64>,
+    non_ground_bits: Vec<u64>,
+    loose_bits: Vec<u64>,
     standing_bits: Vec<u64>,
     edge_bits: Vec<u64>,
     seen_bits: Vec<u64>,
     vert_prev: Vec<u64>,
     order: Vec<u32>,
-    waiting: Vec<Vec<u32>>,
+    waiting: Vec<std::collections::VecDeque<u32>>,
     stack: Vec<u32>,
     cells: Vec<u32>,
     levels: Vec<(f64, f64, f64, [usize; 2], [usize; 2], f64)>,
     feet: Vec<([usize; 2], [usize; 2])>,
+    anchors: Vec<u32>,
+    sub_out: Vec<u8>,
 }
 
 impl SupportScratch {
@@ -163,16 +167,20 @@ impl SupportScratch {
             ground_bits: Vec::new(),
             built_bits: Vec::new(),
             non_vert_built_bits: Vec::new(),
+            non_ground_bits: Vec::new(),
+            loose_bits: Vec::new(),
             standing_bits: Vec::new(),
             edge_bits: Vec::new(),
             seen_bits: Vec::new(),
             vert_prev: Vec::new(),
             order: Vec::new(),
-            waiting: vec![Vec::new(); 256],
+            waiting: vec![std::collections::VecDeque::new(); 256],
             stack: Vec::new(),
             cells: Vec::new(),
             levels: Vec::new(),
             feet: Vec::new(),
+            anchors: Vec::new(),
+            sub_out: Vec::new(),
         }
     }
 }
@@ -778,7 +786,510 @@ fn unpack_xyz(q: u32) -> (usize, usize, usize) {
 /// crushes it), and the whole is asked again without it: the load may go another way, and tear that in turn, which
 /// is how a thing gives way bit by bit. When nothing more tears, what the ground no longer reaches is loose.
 pub fn loose(r: &Region) -> Vec<bool> {
+    if AGAIN == 0 && r.size[0] <= 1024 && r.size[1] <= 4096 && r.size[2] <= 1024 {
+        let [nx, _, nz] = r.size;
+        let layer = nx * nz;
+        let words_x = nx.div_ceil(64);
+        let layer_words = words_x * nz;
+        let mut out = vec![false; r.cells.len()];
+        SUPPORT_SCRATCH.with_borrow_mut(|s| {
+            let (active_ny, any_loose) = loose_bits_pruned(r, s);
+            if any_loose {
+                let loose_bits = &s.loose_bits[..active_ny * layer_words];
+                for y in 0..active_ny {
+                    let y_off = y * layer;
+                    let yw_off = y * layer_words;
+                    for z in 0..nz {
+                        let row = y_off + z * nx;
+                        let rw = yw_off + z * words_x;
+                        for wx in 0..words_x {
+                            let mut w = loose_bits[rw + wx];
+                            while w != 0 {
+                                let bit = w.trailing_zeros() as usize;
+                                w &= w - 1;
+                                out[row + (wx << 6) + bit] = true;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        return out;
+    }
     loose_inner(r, None, false).0
+}
+
+/// Fast vertical-column-pruned support solver for fine regions (`blocks = None`, `AGAIN = 0`).
+///
+/// Packs `solid_bits`, `ground_bits`, `built_bits`, `non_vert_built_bits`, and `non_ground_bits` in one pass,
+/// then runs Dijkstra, load accumulation, and tearing ONLY inside the tight padded bounding box of
+/// `non_vert_built_bits` (typically 2-8% of a 160x224x160 box on a building blast) plus an exact downward
+/// column bearing check on any vertical `V` column that receives overhanging load.
+/// Writes the resulting bit-packed loose mask into `s.loose_bits[..active_ny * layer_words]`.
+/// Returns `(active_ny, any_loose)`.
+fn loose_bits_pruned(r: &Region, s: &mut SupportScratch) -> (usize, bool) {
+    let [nx, ny, nz] = r.size;
+    let layer = nx * nz;
+    let active_ny = active_layers(r);
+    let active_n = active_ny * layer;
+    if active_n == 0 {
+        return (0, false);
+    }
+    let words_x = nx.div_ceil(64);
+    let layer_words = words_x * nz;
+    let total_words = layer_words * active_ny;
+    debug_assert!(nx <= 1024 && ny <= 4096 && nz <= 1024);
+
+    if s.solid_bits.len() < total_words { s.solid_bits.resize(total_words, 0); }
+    if s.ground_bits.len() < total_words { s.ground_bits.resize(total_words, 0); }
+    if s.built_bits.len() < total_words { s.built_bits.resize(total_words, 0); }
+    if s.non_vert_built_bits.len() < total_words { s.non_vert_built_bits.resize(total_words, 0); }
+    if s.non_ground_bits.len() < total_words { s.non_ground_bits.resize(total_words, 0); }
+    if s.loose_bits.len() < total_words { s.loose_bits.resize(total_words, 0); }
+    if s.vert_prev.len() < layer_words { s.vert_prev.resize(layer_words, 0); }
+
+    let solid_bits = &mut s.solid_bits[..total_words];
+    let ground_bits = &mut s.ground_bits[..total_words];
+    let built_bits = &mut s.built_bits[..total_words];
+    let non_vert_built_bits = &mut s.non_vert_built_bits[..total_words];
+    let non_ground_bits = &mut s.non_ground_bits[..total_words];
+    let loose_bits = &mut s.loose_bits[..total_words];
+    let vert_prev = &mut s.vert_prev[..layer_words];
+    loose_bits.fill(0);
+    let cells = &r.cells[..active_n];
+
+    let mut any_built = false;
+    let mut all_vert_supported = true;
+    let mut nv_count = 0usize;
+    let (mut nx0, mut nx1) = (nx, 0usize);
+    let (mut ny0, mut ny1) = (active_ny, 0usize);
+    let (mut nz0, mut nz1) = (nz, 0usize);
+
+    for y in 0..active_ny {
+        let y_edge = y == 0;
+        let y_off = y * layer;
+        let yw_off = y * layer_words;
+        if y == 0 {
+            for z in 0..nz {
+                let row = y_off + z * nx;
+                let rw = z * words_x;
+                let (ab, av, _) = pack_row_bits(
+                    &cells[row..row + nx],
+                    nx,
+                    true,
+                    None,
+                    &mut vert_prev[rw..rw + words_x],
+                    &mut solid_bits[rw..rw + words_x],
+                    &mut ground_bits[rw..rw + words_x],
+                    &mut built_bits[rw..rw + words_x],
+                    &mut non_vert_built_bits[rw..rw + words_x],
+                    Some(&mut non_ground_bits[rw..rw + words_x]),
+                );
+                any_built |= ab;
+                all_vert_supported &= av;
+            }
+        } else {
+            let (prev_g, cur_g) = ground_bits.split_at_mut(yw_off);
+            let prev_layer_g = &prev_g[yw_off - layer_words..];
+            for z in 0..nz {
+                let yz_edge = y_edge || z == 0 || z + 1 == nz;
+                let row = y_off + z * nx;
+                let rw = z * words_x;
+                let w_off = yw_off + rw;
+                let (ab, av, _) = pack_row_bits(
+                    &cells[row..row + nx],
+                    nx,
+                    yz_edge,
+                    Some(&prev_layer_g[rw..rw + words_x]),
+                    &mut vert_prev[rw..rw + words_x],
+                    &mut solid_bits[w_off..w_off + words_x],
+                    &mut cur_g[rw..rw + words_x],
+                    &mut built_bits[w_off..w_off + words_x],
+                    &mut non_vert_built_bits[w_off..w_off + words_x],
+                    Some(&mut non_ground_bits[w_off..w_off + words_x]),
+                );
+                any_built |= ab;
+                all_vert_supported &= av;
+                if !av {
+                    for wx in 0..words_x {
+                        let nv = non_vert_built_bits[w_off + wx];
+                        if nv != 0 {
+                            nv_count += nv.count_ones() as usize;
+                            ny0 = ny0.min(y);
+                            ny1 = ny1.max(y + 1);
+                            nz0 = nz0.min(z);
+                            nz1 = nz1.max(z + 1);
+                            let lo_x = (wx << 6) + nv.trailing_zeros() as usize;
+                            let hi_x = (wx << 6) + 64 - nv.leading_zeros() as usize;
+                            nx0 = nx0.min(lo_x);
+                            nx1 = nx1.max(hi_x);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Fast-path 1: nothing built, or every built cell stands vertically on ground within `MIN_BEARS`.
+    if !any_built || (all_vert_supported && active_ny <= MIN_BEARS) || nv_count == 0 {
+        return (active_ny, false);
+    }
+
+    let sx0 = nx0.saturating_sub(1);
+    let sx1 = (nx1 + 1).min(nx);
+    let sy0 = ny0.saturating_sub(1);
+    let sy1 = (ny1 + 1).min(active_ny);
+    let sz0 = nz0.saturating_sub(1);
+    let sz1 = (nz1 + 1).min(nz);
+    let snx = sx1 - sx0;
+    let sny = sy1 - sy0;
+    let snz = sz1 - sz0;
+    let slayer = snx * snz;
+    let sub_n = slayer * sny;
+
+    #[inline]
+    fn grow_zeroed<T: Copy>(v: &mut Vec<T>, len: usize, zero: T) {
+        if v.len() < len {
+            *v = Vec::new();
+            *v = vec![zero; len];
+        }
+    }
+    grow_zeroed(&mut s.cost_enc, sub_n, 0);
+    grow_zeroed(&mut s.join, sub_n, NONE);
+    grow_zeroed(&mut s.load, sub_n, 0);
+    grow_zeroed(&mut s.sub_out, sub_n, 0);
+
+    let cost_enc = &mut s.cost_enc[..sub_n];
+    let join = &mut s.join[..sub_n];
+    let load = &mut s.load[..sub_n];
+    let sub_out = &mut s.sub_out[..sub_n];
+    let order = &mut s.order;
+    let anchors = &mut s.anchors;
+    let waiting = &mut s.waiting;
+    order.clear();
+    anchors.clear();
+    for q in waiting.iter_mut() {
+        q.clear();
+    }
+
+    let ground_bits: &[u64] = &*ground_bits;
+    let built_bits: &[u64] = &*built_bits;
+    let non_vert_built_bits: &[u64] = &*non_vert_built_bits;
+
+    let to_sub = |x: usize, y: usize, z: usize| -> usize {
+        (x - sx0) + snx * ((z - sz0) + snz * (y - sy0))
+    };
+
+    // Seed cost-0 boundary anchors in two passes:
+    // Pass 0: `ground_bits` (G) anchors FIRST, matching `loose_inner`/`SupportJob` FIFO order so box-edge walls
+    // attach to `GROUND` rather than dumping overhanging load onto an interior vertical wood column.
+    // Pass 1: vertically-supported built (`V = built & !non_vert_built`) anchors SECOND.
+    let wx_lo = sx0 >> 6;
+    let wx_hi = (sx1 - 1) >> 6;
+    for pass in 0..2u8 {
+        for y in sy0..sy1 {
+            let y_off = y * layer;
+            let yw_off = y * layer_words;
+            for z in sz0..sz1 {
+                let row = y_off + z * nx;
+                let rw_off = yw_off + z * words_x;
+                for wx in wx_lo..=wx_hi {
+                    let idx = rw_off + wx;
+                    let vg = if pass == 0 {
+                        ground_bits[idx]
+                    } else {
+                        built_bits[idx] & !non_vert_built_bits[idx]
+                    };
+                    if vg == 0 {
+                        continue;
+                    }
+                    let nv = non_vert_built_bits[idx];
+                    let nv_prev = if wx > 0 { non_vert_built_bits[idx - 1] } else { 0 };
+                    let nv_next = if wx + 1 < words_x { non_vert_built_bits[idx + 1] } else { 0 };
+                    let mut adj = ((nv << 1) | (nv_prev >> 63)) | ((nv >> 1) | (nv_next << 63));
+                    if y > 0 {
+                        adj |= non_vert_built_bits[idx - layer_words];
+                    }
+                    if z > 0 {
+                        adj |= non_vert_built_bits[idx - words_x];
+                    }
+                    if z + 1 < nz {
+                        adj |= non_vert_built_bits[idx + words_x];
+                    }
+                    let mut seeds = vg & adj;
+                    if seeds == 0 {
+                        continue;
+                    }
+                    let x_base = wx << 6;
+                    if x_base < sx0 {
+                        seeds &= !((1u64 << (sx0 - x_base)) - 1);
+                    }
+                    if x_base + 64 > sx1 {
+                        let keep = sx1 - x_base;
+                        if keep < 64 {
+                            seeds &= (1u64 << keep) - 1;
+                        }
+                    }
+                    while seeds != 0 {
+                        let bit = seeds.trailing_zeros() as usize;
+                        seeds &= seeds - 1;
+                        let x = x_base + bit;
+                        let fi = row + x;
+                        let si = to_sub(x, y, z);
+                        cost_enc[si] = 1; // cost 0
+                        join[si] = GROUND | 128;
+                        anchors.push(pack_xyz(x, y, z));
+
+                        let src_kind = cells[fi];
+                        if rubble(src_kind) {
+                            continue;
+                        }
+                        let src_leaves = material(src_kind) == LEAVES;
+                        let mut seed_n = |nx_c: usize, ny_c: usize, nz_c: usize, more: usize, how: u8| {
+                            let bw = ny_c * layer_words + nz_c * words_x + (nx_c >> 6);
+                            if (non_vert_built_bits[bw] & (1u64 << (nx_c & 63))) == 0 {
+                                return;
+                            }
+                            let fj = nx_c + nx * (nz_c + nz * ny_c);
+                            let kind = cells[fj];
+                            if rubble(kind) || (material(kind) == LEAVES) != src_leaves {
+                                return;
+                            }
+                            if more > spans(material(kind)) as usize {
+                                return;
+                            }
+                            let sj = to_sub(nx_c, ny_c, nz_c);
+                            if more >= cost_enc[sj].wrapping_sub(1) as usize {
+                                return;
+                            }
+                            cost_enc[sj] = (more + 1) as u8;
+                            join[sj] = how;
+                            waiting[more].push_back(pack_xyz(nx_c, ny_c, nz_c));
+                        };
+                        if x > nx0 { seed_n(x - 1, y, z, 1, LEANS + 1) }
+                        if x + 1 < nx1 { seed_n(x + 1, y, z, 1, LEANS) }
+                        if z > nz0 { seed_n(x, y, z - 1, 1, LEANS + 3) }
+                        if z + 1 < nz1 { seed_n(x, y, z + 1, 1, LEANS + 2) }
+                        if y > ny0 { seed_n(x, y - 1, z, 2, HANGS) }
+                    }
+                }
+            }
+        }
+    }
+
+    // Fast-path 2: no cell in N touches any vertically-supported or ground cell at all.
+    if anchors.is_empty() {
+        loose_bits.copy_from_slice(non_vert_built_bits);
+        return (active_ny, true);
+    }
+
+    if order.capacity() < nv_count {
+        *order = Vec::new();
+        order.reserve_exact(nv_count);
+    }
+
+    for c in 1..255usize {
+        if waiting[c].is_empty() {
+            continue;
+        }
+        let mut at_cost = std::mem::take(&mut waiting[c]);
+        let c_enc = (c + 1) as u8;
+        while let Some(raw) = at_cost.pop_front() {
+            let (x, y, z) = unpack_xyz(raw);
+            let si = to_sub(x, y, z);
+            if cost_enc[si] != c_enc || join[si] & 128 != 0 {
+                continue;
+            }
+            join[si] |= 128;
+            order.push(raw);
+            let fi = x + nx * (z + nz * y);
+            let src_kind = cells[fi];
+            let src_rubble = rubble(src_kind);
+            let src_leaves = material(src_kind) == LEAVES;
+            let mut reach = |nx_c: usize, ny_c: usize, nz_c: usize, more: usize, how: u8, list: &mut std::collections::VecDeque<u32>, waiting: &mut Vec<std::collections::VecDeque<u32>>| {
+                let bw = ny_c * layer_words + nz_c * words_x + (nx_c >> 6);
+                if (non_vert_built_bits[bw] & (1u64 << (nx_c & 63))) == 0 {
+                    return;
+                }
+                let fj = nx_c + nx * (nz_c + nz * ny_c);
+                let kind = cells[fj];
+                let to = c + more;
+                let sj = to_sub(nx_c, ny_c, nz_c);
+                if to >= cost_enc[sj].wrapping_sub(1) as usize || to > spans(material(kind)) as usize {
+                    return;
+                }
+                if more != 0 && (rubble(kind) || src_rubble) {
+                    return;
+                }
+                if more != 0 && (material(kind) == LEAVES) != src_leaves {
+                    return;
+                }
+                cost_enc[sj] = (to + 1) as u8;
+                join[sj] = how;
+                let entry = pack_xyz(nx_c, ny_c, nz_c);
+                if more == 0 { list.push_back(entry) } else { waiting[to].push_back(entry) }
+            };
+            if y + 1 < ny1 { reach(x, y + 1, z, 0, RESTS, &mut at_cost, waiting) }
+            if x > nx0 { reach(x - 1, y, z, 1, LEANS + 1, &mut at_cost, waiting) }
+            if x + 1 < nx1 { reach(x + 1, y, z, 1, LEANS, &mut at_cost, waiting) }
+            if z > nz0 { reach(x, y, z - 1, 1, LEANS + 3, &mut at_cost, waiting) }
+            if z + 1 < nz1 { reach(x, y, z + 1, 1, LEANS + 2, &mut at_cost, waiting) }
+            if y > ny0 { reach(x, y - 1, z, 2, HANGS, &mut at_cost, waiting) }
+        }
+        at_cost.clear();
+        if at_cost.capacity() > 131_072 {
+            at_cost = std::collections::VecDeque::new();
+        }
+        waiting[c] = at_cost;
+    }
+
+    // Reverse-order load accumulation across reached N cells into their holders (including V U G boundary anchors).
+    for &raw in order.iter().rev() {
+        let (x, y, z) = unpack_xyz(raw);
+        let si = to_sub(x, y, z);
+        load[si] += 1;
+        let how = join[si] & 127;
+        let sh = holder_of(si, how, snx, slayer);
+        load[sh] += load[si];
+    }
+
+    // Exact downward bearing check on any vertical V column that took extra load from leaning/hanging N cells.
+    let mut any_loose = false;
+    let mut loaded_cols: Vec<u32> = Vec::new();
+    for &raw in anchors.iter() {
+        let (x, y, z) = unpack_xyz(raw);
+        let si = to_sub(x, y, z);
+        if load[si] > 0 {
+            let bw = y * layer_words + z * words_x + (x >> 6);
+            if (built_bits[bw] & (1u64 << (x & 63))) != 0 {
+                loaded_cols.push((x as u32) | ((z as u32) << 16));
+            }
+        }
+    }
+    if !loaded_cols.is_empty() {
+        loaded_cols.sort_unstable();
+        loaded_cols.dedup();
+        for col in loaded_cols {
+            let x = (col & 0xFFFF) as usize;
+            let z = (col >> 16) as usize;
+            let wx = x >> 6;
+            let bit = 1u64 << (x & 63);
+            let mut in_v = false;
+            let mut run_top = 0usize;
+            let mut running_load = 0u32;
+            let mut tear_y: Option<usize> = None;
+            for y in (0..active_ny).rev() {
+                let bw = y * layer_words + z * words_x + wx;
+                let is_v = ((built_bits[bw] & !non_vert_built_bits[bw]) & bit) != 0;
+                if is_v {
+                    if !in_v {
+                        in_v = true;
+                        run_top = y;
+                        running_load = 0;
+                        tear_y = None;
+                    }
+                    running_load += 1;
+                    if x >= sx0 && x < sx1 && y >= sy0 && y < sy1 && z >= sz0 && z < sz1 {
+                        let si = to_sub(x, y, z);
+                        if join[si] == (GROUND | 128) {
+                            running_load += load[si];
+                        }
+                    }
+                    let fi = x + nx * (z + nz * y);
+                    let below = cells[fi - layer];
+                    if running_load > bears(material(below)) {
+                        tear_y = Some(y);
+                    }
+                } else if in_v {
+                    if let Some(ty) = tear_y {
+                        any_loose = true;
+                        for cy in ty..=run_top {
+                            loose_bits[cy * layer_words + z * words_x + wx] |= bit;
+                            if x >= sx0 && x < sx1 && cy >= sy0 && cy < sy1 && z >= sz0 && z < sz1 {
+                                let si = to_sub(x, cy, z);
+                                if join[si] == (GROUND | 128) {
+                                    sub_out[si] = 1;
+                                }
+                            }
+                        }
+                    }
+                    in_v = false;
+                }
+            }
+        }
+    }
+
+    // Forward-order tear check across reached N cells.
+    for &raw in order.iter() {
+        let (x, y, z) = unpack_xyz(raw);
+        let si = to_sub(x, y, z);
+        let fi = x + nx * (z + nz * y);
+        let how = join[si] & 127;
+        let sh = holder_of(si, how, snx, slayer);
+        let fh = holder_of(fi, how, nx, layer);
+        let over = if how == RESTS {
+            load[si] > bears(material(cells[fh]))
+        } else {
+            load[si] > join_carries(material(cells[fi]), material(cells[fh]))
+        };
+        if sub_out[sh] != 0 || over {
+            sub_out[si] = 1;
+            loose_bits[y * layer_words + z * words_x + (x >> 6)] |= 1u64 << (x & 63);
+            any_loose = true;
+        }
+    }
+
+    // Unreached N cells are loose too.
+    let nwx_lo = nx0 >> 6;
+    let nwx_hi = (nx1 - 1) >> 6;
+    for y in ny0..ny1 {
+        let yw_off = y * layer_words;
+        for z in nz0..nz1 {
+            let rw_off = yw_off + z * words_x;
+            for wx in nwx_lo..=nwx_hi {
+                let idx = rw_off + wx;
+                let mut b = non_vert_built_bits[idx];
+                if b == 0 {
+                    continue;
+                }
+                let x_base = wx << 6;
+                let mut add_mask = 0u64;
+                while b != 0 {
+                    let bit = b.trailing_zeros() as usize;
+                    b &= b - 1;
+                    let x = x_base + bit;
+                    if cost_enc[to_sub(x, y, z)] == 0 {
+                        add_mask |= 1u64 << bit;
+                    }
+                }
+                if add_mask != 0 {
+                    loose_bits[idx] |= add_mask;
+                    any_loose = true;
+                }
+            }
+        }
+    }
+
+    // Sparse reset so the next call skips zeroing megabytes of scratch arrays.
+    for &raw in order.iter().chain(anchors.iter()) {
+        let (x, y, z) = unpack_xyz(raw);
+        let si = to_sub(x, y, z);
+        cost_enc[si] = 0;
+        join[si] = NONE;
+        load[si] = 0;
+        sub_out[si] = 0;
+    }
+
+    // Trim oversized scratch allocations so peak WASM memory drops back down after huge blasts
+    // while avoiding per-blast reallocation churn on normal building blasts.
+    const SCRATCH_TRIM: usize = 2_500_000;
+    if s.cost_enc.len() > SCRATCH_TRIM { s.cost_enc = Vec::new(); }
+    if s.join.len() > SCRATCH_TRIM { s.join = Vec::new(); }
+    if s.load.len() > SCRATCH_TRIM { s.load = Vec::new(); }
+    if s.sub_out.len() > SCRATCH_TRIM { s.sub_out = Vec::new(); }
+    if s.order.capacity() > SCRATCH_TRIM { s.order = Vec::new(); }
+
+    (active_ny, any_loose)
 }
 
 /// A box of the world taken coarsely: each cell of `region` stands for a block of cells `by` a side, and is of the
@@ -865,6 +1376,7 @@ fn loose_inner(r: &Region, blocks: Option<(&[u8], usize)>, need_meta: bool) -> (
         // built bitsets, and checks whether every solid cell rests vertically on ground (trivially anchored fast-path).
         let mut any_built = false;
         let mut all_vert_supported = true;
+        let mut built_count = 0usize;
         for y in 0..active_ny {
             let y_edge = y == 0;
             let y_off = y * layer;
@@ -874,7 +1386,7 @@ fn loose_inner(r: &Region, blocks: Option<(&[u8], usize)>, need_meta: bool) -> (
                     let yz_edge = true;
                     let row = y_off + z * nx;
                     let rw = z * words_x;
-                    let (ab, av, _) = pack_row_bits(
+                    let (ab, av, bc) = pack_row_bits(
                         &cells[row..row + nx],
                         nx,
                         yz_edge,
@@ -888,6 +1400,7 @@ fn loose_inner(r: &Region, blocks: Option<(&[u8], usize)>, need_meta: bool) -> (
                     );
                     any_built |= ab;
                     all_vert_supported &= av;
+                    built_count += bc;
                 }
             } else {
                 let (prev_g, cur_g) = ground_bits.split_at_mut(yw_off);
@@ -897,7 +1410,7 @@ fn loose_inner(r: &Region, blocks: Option<(&[u8], usize)>, need_meta: bool) -> (
                     let row = y_off + z * nx;
                     let rw = z * words_x;
                     let w_off = yw_off + rw;
-                    let (ab, av, _) = pack_row_bits(
+                    let (ab, av, bc) = pack_row_bits(
                         &cells[row..row + nx],
                         nx,
                         yz_edge,
@@ -911,6 +1424,7 @@ fn loose_inner(r: &Region, blocks: Option<(&[u8], usize)>, need_meta: bool) -> (
                     );
                     any_built |= ab;
                     all_vert_supported &= av;
+                    built_count += bc;
                 }
             }
         }
@@ -985,7 +1499,7 @@ fn loose_inner(r: &Region, blocks: Option<(&[u8], usize)>, need_meta: bool) -> (
                             let i = row + x;
                             cost_enc[i] = 1; // cost 0
                             join[i] = GROUND;
-                            waiting[0].push(if pack { pack_xyz(x, y, z) } else { i as u32 });
+                            waiting[0].push_back(if pack { pack_xyz(x, y, z) } else { i as u32 });
                         }
                     }
                 }
@@ -1034,14 +1548,21 @@ fn loose_inner(r: &Region, blocks: Option<(&[u8], usize)>, need_meta: bool) -> (
                 break;
             }
 
+            // Pre-size `order` to the exact worst-case reached count so `Vec::push` never 2x-doubles
+            // a 16 MB buffer into a transient 48 MB WASM linear-memory spike on solid skyscrapers.
+            let max_order = (built_count + waiting[0].len()).min(active_n);
+            if order.capacity() < max_order {
+                *order = Vec::new();
+                order.reserve_exact(max_order);
+            }
+
             for c in 0..255usize {
                 let mut at_cost = std::mem::take(&mut waiting[c]);
                 let c_enc = (c + 1) as u8;
-                // Resting costs nothing, so cells join this round as it goes.
-                let mut k = 0;
-                while k < at_cost.len() {
-                    let raw = at_cost[k];
-                    k += 1;
+                // Resting costs nothing, so cells join this round as it goes; using a VecDeque ring buffer
+                // keeps queue memory proportional to 1-2 horizontal layers (~200 KB) instead of the entire
+                // 3D solid volume (~32 MB), while preserving exact FIFO visit order.
+                while let Some(raw) = at_cost.pop_front() {
                     let (x, y, z, i) = if pack {
                         let (x, y, z) = unpack_xyz(raw);
                         (x, y, z, x + nx * (z + nz * y))
@@ -1062,7 +1583,7 @@ fn loose_inner(r: &Region, blocks: Option<(&[u8], usize)>, need_meta: bool) -> (
                     let src_kind = cells[i];
                     let src_rubble = rubble(src_kind);
                     let src_leaves = material(src_kind) == LEAVES;
-                    let mut reach = |j: usize, nx_c: usize, ny_c: usize, nz_c: usize, more: usize, how: u8, list: &mut Vec<u32>, waiting: &mut Vec<Vec<u32>>| {
+                    let mut reach = |j: usize, nx_c: usize, ny_c: usize, nz_c: usize, more: usize, how: u8, list: &mut std::collections::VecDeque<u32>, waiting: &mut Vec<std::collections::VecDeque<u32>>| {
                         // Bit-packed check rejects air, GROUND, and (for more != 0) vertically-supported
                         // cost-0 cells in one L2 bit test, avoiding hundreds of thousands of stale pushes.
                         let bw = ny_c * layer_words + nz_c * words_x + (nx_c >> 6);
@@ -1090,7 +1611,7 @@ fn loose_inner(r: &Region, blocks: Option<(&[u8], usize)>, need_meta: bool) -> (
                         cost_enc[j] = (to + 1) as u8;
                         join[j] = how;
                         let entry = if pack { pack_xyz(nx_c, ny_c, nz_c) } else { j as u32 };
-                        if more == 0 { list.push(entry) } else { waiting[to].push(entry) }
+                        if more == 0 { list.push_back(entry) } else { waiting[to].push_back(entry) }
                     };
                     if y + 1 < active_ny { reach(i + layer, x, y + 1, z, 0, RESTS, &mut at_cost, waiting) }
                     if x > 0 { reach(i - 1, x - 1, y, z, by, LEANS + 1, &mut at_cost, waiting) }
@@ -1100,6 +1621,9 @@ fn loose_inner(r: &Region, blocks: Option<(&[u8], usize)>, need_meta: bool) -> (
                     if y > 0 { reach(i - layer, x, y - 1, z, 2 * by, HANGS, &mut at_cost, waiting) }
                 }
                 at_cost.clear();
+                if at_cost.capacity() > 131_072 {
+                    at_cost = std::collections::VecDeque::new();
+                }
                 waiting[c] = at_cost;
             }
             // What each join carries: the cell and all that is joined on through it. Last joined first.
@@ -1623,13 +2147,706 @@ pub struct Loose {
 /// Takes out of a region everything in it that is not held, and says what: the pieces, for the solver to move
 /// (bodies.rs), and the rows of crumbs too small to be one, which are dust.
 pub fn release(r: &mut Region, shove: Option<([i32; 3], i32)>) -> (Vec<Loose>, Vec<Run>) {
+    if AGAIN == 0 && r.size[0] <= 1024 && r.size[1] <= 4096 && r.size[2] <= 1024 {
+        return release_bits_fast(r, shove);
+    }
     let mut is_loose = loose(r);
     topple_and_adrift_sync(r, shove, &mut is_loose);
     taken(r, &is_loose)
 }
 
+/// Bit-packed fast path for [`release`]: avoids the 5.7 MB `Vec<bool>` allocation, reuses `non_ground_bits`
+/// already packed during `loose_bits_pruned` (skipping a second 5.7M-cell `Kind` scan in `topple`/`adrift`),
+/// and scans loose components 64 cells per `u64` word.
+fn release_bits_fast(r: &mut Region, shove: Option<([i32; 3], i32)>) -> (Vec<Loose>, Vec<Run>) {
+    let [nx, ny, nz] = r.size;
+    let layer = nx * nz;
+    let words_x = nx.div_ceil(64);
+    let layer_words = words_x * nz;
+
+    let pieces: Vec<Vec<u32>> = SUPPORT_SCRATCH.with_borrow_mut(|s| {
+        let (active_ny, mut any_loose) = loose_bits_pruned(r, s);
+        if active_ny == 0 {
+            return Vec::new();
+        }
+        let total_words = layer_words * active_ny;
+        let active_n = active_ny * layer;
+        let rcells = &r.cells[..active_n];
+
+        if s.standing_bits.len() < total_words { s.standing_bits.resize(total_words, 0); }
+        if s.edge_bits.len() < total_words { s.edge_bits.resize(total_words, 0); }
+        if s.seen_bits.len() < total_words { s.seen_bits.resize(total_words, 0); }
+
+        // Build standing_bits = non_ground_bits & !loose_bits and border edge_bits purely in u64 word ops.
+        let mut any_edge_seed = false;
+        let mut any_interior = false;
+        {
+            let non_ground_bits = &s.non_ground_bits[..total_words];
+            let loose_bits = &s.loose_bits[..total_words];
+            let standing_bits = &mut s.standing_bits[..total_words];
+            let edge_bits = &mut s.edge_bits[..total_words];
+            for y in 0..active_ny {
+                let yw_off = y * layer_words;
+                for z in 0..nz {
+                    let rw_off = yw_off + z * words_x;
+                    for wx in 0..words_x {
+                        let w = rw_off + wx;
+                        let sw = non_ground_bits[w] & !loose_bits[w];
+                        let ew = sw & border_word_mask(nx, ny, nz, y, z, wx, words_x);
+                        standing_bits[w] = sw;
+                        edge_bits[w] = ew;
+                        if ew != 0 { any_edge_seed = true; }
+                        if (sw & !ew) != 0 { any_interior = true; }
+                    }
+                }
+            }
+            if any_edge_seed && any_interior {
+                loop {
+                    let mut changed = false;
+                    for y in 0..active_ny {
+                        changed |= bit_reach_layer_raw(standing_bits, edge_bits, active_ny, nz, words_x, y, true);
+                    }
+                    for y in (0..active_ny).rev() {
+                        changed |= bit_reach_layer_raw(standing_bits, edge_bits, active_ny, nz, words_x, y, false);
+                    }
+                    if !changed {
+                        break;
+                    }
+                }
+            }
+        }
+
+        if any_interior {
+            let standing_bits = &mut s.standing_bits[..total_words];
+            let edge_bits = &s.edge_bits[..total_words];
+            let loose_bits = &mut s.loose_bits[..total_words];
+            let seen_bits = &mut s.seen_bits[..total_words];
+            let stack = &mut s.stack;
+            let cells = &mut s.cells;
+            let levels = &mut s.levels;
+            let feet = &mut s.feet;
+
+            // Pass 1: topple on non-edge freestanding components.
+            seen_bits.fill(0);
+            stack.clear();
+            let mut any_freestanding = false;
+            for y in 0..active_ny {
+                let yw_off = y * layer_words;
+                for z in 0..nz {
+                    let rw_off = yw_off + z * words_x;
+                    for wx in 0..words_x {
+                        let w = rw_off + wx;
+                        loop {
+                            let cand = standing_bits[w] & !edge_bits[w] & !seen_bits[w];
+                            if cand == 0 {
+                                break;
+                            }
+                            any_freestanding = true;
+                            let bit = cand.trailing_zeros() as usize;
+                            seen_bits[w] |= 1u64 << bit;
+                            let sx = (wx << 6) + bit;
+                            cells.clear();
+                            levels.clear();
+                            levels.resize(active_ny, (0.0, 0.0, 0.0, [usize::MAX; 2], [0; 2], 0.0));
+                            feet.clear();
+                            feet.resize(active_ny, ([usize::MAX; 2], [0; 2]));
+                            stack.push(pack_xyz(sx, y, z));
+                            while let Some(raw) = stack.pop() {
+                                let (x, cy, cz) = unpack_xyz(raw);
+                                let i = x + nx * (cz + nz * cy);
+                                cells.push(raw);
+                                let stuff = material(rcells[i]);
+                                let m = weighs(stuff) as f64;
+                                let l = &mut levels[cy];
+                                l.0 += m;
+                                l.1 += m * (x as f64 + 0.5);
+                                l.2 += m * (cz as f64 + 0.5);
+                                l.3 = [l.3[0].min(x), l.3[1].min(cz)];
+                                l.4 = [l.4[0].max(x), l.4[1].max(cz)];
+                                l.5 = l.5.max(leans(stuff) as f64);
+                                if cy > 0 && is_ground(rcells[i - layer]) {
+                                    let f = &mut feet[cy];
+                                    *f = ([f.0[0].min(x), f.0[1].min(cz)], [f.1[0].max(x), f.1[1].max(cz)]);
+                                }
+                                let mut join = |nx_c: usize, ny_c: usize, nz_c: usize| {
+                                    let jw = ny_c * layer_words + nz_c * words_x + (nx_c >> 6);
+                                    let jbit = 1u64 << (nx_c & 63);
+                                    if (standing_bits[jw] & jbit) != 0 && (seen_bits[jw] & jbit) == 0 {
+                                        seen_bits[jw] |= jbit;
+                                        stack.push(pack_xyz(nx_c, ny_c, nz_c));
+                                    }
+                                };
+                                if x > 0 { join(x - 1, cy, cz) }
+                                if x + 1 < nx { join(x + 1, cy, cz) }
+                                if cz > 0 { join(x, cy, cz - 1) }
+                                if cz + 1 < nz { join(x, cy, cz + 1) }
+                                if cy > 0 { join(x, cy - 1, cz) }
+                                if cy + 1 < active_ny { join(x, cy + 1, cz) }
+                            }
+                            let (mut mass, mut mx, mut mz) = (0.0f64, 0.0f64, 0.0f64);
+                            let mut hinge: Option<usize> = None;
+                            let (mut low, mut high) = ([usize::MAX; 2], [0usize; 2]);
+                            for ly in (0..active_ny).rev() {
+                                let l = &levels[ly];
+                                if l.0 == 0.0 {
+                                    continue;
+                                }
+                                mass += l.0;
+                                mx += l.1;
+                                mz += l.2;
+                                let (cx, cz_m) = (mx / mass, mz / mass);
+                                let (lo, hi) = ([l.3[0].min(low[0]), l.3[1].min(low[1])], [l.4[0].max(high[0]), l.4[1].max(high[1])]);
+                                if cx < lo[0] as f64 - l.5 || cx > hi[0] as f64 + 1.0 + l.5 || cz_m < lo[1] as f64 - l.5 || cz_m > hi[1] as f64 + 1.0 + l.5 {
+                                    hinge = Some(ly);
+                                }
+                                (low, high) = ([low[0].min(feet[ly].0[0]), low[1].min(feet[ly].0[1])], [high[0].max(feet[ly].1[0]), high[1].max(feet[ly].1[1])]);
+                            }
+                            if let Some(from) = hinge {
+                                for &raw in cells.iter() {
+                                    let (cx, cy, cz) = unpack_xyz(raw);
+                                    if cy >= from {
+                                        let cw = cy * layer_words + cz * words_x + (cx >> 6);
+                                        let cbit = 1u64 << (cx & 63);
+                                        loose_bits[cw] |= cbit;
+                                        standing_bits[cw] &= !cbit;
+                                        any_loose = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Pass 2: adrift on remaining non-edge freestanding components.
+            if let Some((at, radius)) = shove {
+                if any_freestanding {
+                    let centre = [at[0] - r.low[0], at[1] - r.low[1], at[2] - r.low[2]];
+                    let reach = (2 * radius as i64).pow(2);
+                    seen_bits.fill(0);
+                    stack.clear();
+                    for y in 0..active_ny {
+                        let yw_off = y * layer_words;
+                        for z in 0..nz {
+                            let rw_off = yw_off + z * words_x;
+                            for wx in 0..words_x {
+                                let w = rw_off + wx;
+                                loop {
+                                    let cand = standing_bits[w] & !edge_bits[w] & !seen_bits[w];
+                                    if cand == 0 {
+                                        break;
+                                    }
+                                    let bit = cand.trailing_zeros() as usize;
+                                    seen_bits[w] |= 1u64 << bit;
+                                    let sx = (wx << 6) + bit;
+                                    cells.clear();
+                                    let (mut hard, mut near) = (0usize, i64::MAX);
+                                    stack.push(pack_xyz(sx, y, z));
+                                    while let Some(raw) = stack.pop() {
+                                        let (x, cy, cz) = unpack_xyz(raw);
+                                        let i = x + nx * (cz + nz * cy);
+                                        cells.push(raw);
+                                        hard += matches!(material(rcells[i]), STEEL | GLASS | LAMP) as usize;
+                                        near = near.min((x as i64 - centre[0] as i64).pow(2) + (cy as i64 - centre[1] as i64).pow(2) + (cz as i64 - centre[2] as i64).pow(2));
+                                        let mut join = |nx_c: usize, ny_c: usize, nz_c: usize| {
+                                            let jw = ny_c * layer_words + nz_c * words_x + (nx_c >> 6);
+                                            let jbit = 1u64 << (nx_c & 63);
+                                            if (standing_bits[jw] & jbit) != 0 && (seen_bits[jw] & jbit) == 0 {
+                                                seen_bits[jw] |= jbit;
+                                                stack.push(pack_xyz(nx_c, ny_c, nz_c));
+                                            }
+                                        };
+                                        if x > 0 { join(x - 1, cy, cz) }
+                                        if x + 1 < nx { join(x + 1, cy, cz) }
+                                        if cz > 0 { join(x, cy, cz - 1) }
+                                        if cz + 1 < nz { join(x, cy, cz + 1) }
+                                        if cy > 0 { join(x, cy - 1, cz) }
+                                        if cy + 1 < active_ny { join(x, cy + 1, cz) }
+                                    }
+                                    if near <= reach && cells.len() <= 20_000 && hard * 10 >= cells.len() * 7 {
+                                        any_loose = true;
+                                        for &raw in cells.iter() {
+                                            let (cx, cy, cz) = unpack_xyz(raw);
+                                            let cw = cy * layer_words + cz * words_x + (cx >> 6);
+                                            loose_bits[cw] |= 1u64 << (cx & 63);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if !any_loose {
+            return Vec::new();
+        }
+
+        // Extract connected loose components scanning 64 cells per u64 word.
+        let loose_bits = &s.loose_bits[..total_words];
+        let seen_bits = &mut s.seen_bits[..total_words];
+        seen_bits.fill(0);
+        let stack = &mut s.stack;
+        stack.clear();
+        let mut out_pieces: Vec<Vec<u32>> = Vec::new();
+        for y in 0..active_ny {
+            let yw_off = y * layer_words;
+            for z in 0..nz {
+                let rw_off = yw_off + z * words_x;
+                for wx in 0..words_x {
+                    let w_idx = rw_off + wx;
+                    loop {
+                        let cand = loose_bits[w_idx] & !seen_bits[w_idx];
+                        if cand == 0 {
+                            break;
+                        }
+                        let bit = cand.trailing_zeros() as usize;
+                        seen_bits[w_idx] |= 1u64 << bit;
+                        let sx = (wx << 6) + bit;
+                        let mut comp: Vec<u32> = Vec::new();
+                        let mut edge = false;
+                        stack.push(pack_xyz(sx, y, z));
+                        while let Some(raw) = stack.pop() {
+                            let (cx, cy, cz) = unpack_xyz(raw);
+                            let ci = cx + nx * (cz + nz * cy);
+                            comp.push(ci as u32);
+                            edge |= cx == 0 || cx == nx - 1 || cz == 0 || cz == nz - 1 || cy == ny - 1;
+                            let mut join = |nx_c: usize, ny_c: usize, nz_c: usize| {
+                                let jw = ny_c * layer_words + nz_c * words_x + (nx_c >> 6);
+                                let jbit = 1u64 << (nx_c & 63);
+                                if (loose_bits[jw] & jbit) != 0 && (seen_bits[jw] & jbit) == 0 {
+                                    seen_bits[jw] |= jbit;
+                                    stack.push(pack_xyz(nx_c, ny_c, nz_c));
+                                }
+                            };
+                            if cx > 0 { join(cx - 1, cy, cz) }
+                            if cx + 1 < nx { join(cx + 1, cy, cz) }
+                            if cz > 0 { join(cx, cy, cz - 1) }
+                            if cz + 1 < nz { join(cx, cy, cz + 1) }
+                            if cy > 0 { join(cx, cy - 1, cz) }
+                            if cy + 1 < active_ny { join(cx, cy + 1, cz) }
+                        }
+                        if !edge {
+                            out_pieces.push(comp);
+                        }
+                    }
+                }
+            }
+        }
+        out_pieces
+    });
+
+    let (mut out, mut dust) = (Vec::new(), Vec::new());
+    for mut cells in pieces {
+        if cells.is_empty() {
+            continue;
+        }
+        let runs = rows(r, &mut cells);
+        for &i in &cells {
+            r.cells[i as usize] = 0;
+        }
+        if cells.len() < 4 {
+            dust.extend(runs);
+            continue;
+        }
+        let (mut low, mut high) = ([i32::MAX; 3], [i32::MIN; 3]);
+        for run in &runs {
+            low = [low[0].min(run.x0), low[1].min(run.y), low[2].min(run.z)];
+            high = [high[0].max(run.x1), high[1].max(run.y + 1), high[2].max(run.z + 1)];
+        }
+        out.push(Loose { runs, cells: cells.len(), low, high });
+    }
+    (out, dust)
+}
+
 /// How big the blocks are that a wide box is asked about in, in cells.
 pub const BLOCK: usize = 4;
+
+/// Coarse 64 m skyscraper structural check (`by = 8` blocks, e.g. `80x32x80`) with real vertical overburden weight
+/// (`overburden[x + nx * z]` = solid building cells standing above the box's top layer in column `(x, z)`).
+/// Allows wide 50-60 m skyscrapers like the Transamerica Pyramid to fit completely inside the box without false
+/// side-wall grounding, and crushes overloaded remaining base piers when ~65-75%+ of the foundation is blasted away
+/// while leaving untouched neighbors 100% standing (`scars` filter).
+pub fn tall_far_loose(blocks: &Blocks, overburden: &[u32], scars: &[([i32; 3], i32)]) -> Vec<bool> {
+    let r = &blocks.region;
+    let [nx, ny, nz] = r.size;
+    let layer = nx * nz;
+    let n = r.cells.len();
+    let by = blocks.by;
+    let by_i = by as i32;
+    let active_ny = active_layers(r);
+    let active_n = active_ny * layer;
+    if active_n == 0 || n == 0 {
+        return vec![false; n];
+    }
+
+    // Coarse Dijkstra with overburden load injection at the top layer (`y == ny - 1`).
+    // Uses packed `(x, y, z)` coordinates (no integer div/mod in the wasm32 hot loop) and compact Vec buckets.
+    let cells = &r.cells[..active_n];
+    let mut cost_enc = vec![0u8; active_n];
+    let mut join = vec![NONE; active_n];
+    let mut load = vec![0u32; active_n];
+    let mut order: Vec<u32> = Vec::with_capacity(active_n / 4);
+    const MAX_TALL_COST: usize = 64;
+    let mut waiting: Vec<Vec<u32>> = vec![Vec::new(); MAX_TALL_COST];
+
+    // Seed ground & outer side borders (y == 0, x == 0/nx-1, z == 0/nz-1, plus vertical ground columns).
+    let mut ground = vec![false; active_n];
+    for y in 0..active_ny {
+        let y_off = y * layer;
+        for z in 0..nz {
+            let row = y_off + z * nx;
+            let yz_edge = y == 0 || z == 0 || z + 1 == nz;
+            for x in 0..nx {
+                let i = row + x;
+                let k = cells[i];
+                if k == 0 {
+                    continue;
+                }
+                if yz_edge || x == 0 || x + 1 == nx || (is_ground(k) && y > 0 && ground[i - layer]) {
+                    ground[i] = true;
+                    cost_enc[i] = 1;
+                    join[i] = GROUND;
+                    waiting[0].push(pack_xyz(x, y, z));
+                }
+            }
+        }
+    }
+
+    for c in 0..MAX_TALL_COST {
+        if waiting[c].is_empty() {
+            continue;
+        }
+        let mut at_cost = std::mem::take(&mut waiting[c]);
+        let c_enc = (c + 1) as u8;
+        let mut head = 0usize;
+        while head < at_cost.len() {
+            let raw = at_cost[head];
+            head += 1;
+            let (x, y, z) = unpack_xyz(raw);
+            let i = x + nx * (z + nz * y);
+            if cost_enc[i] != c_enc || join[i] & 128 != 0 {
+                continue;
+            }
+            join[i] |= 128;
+            order.push(i as u32);
+            let src_kind = cells[i];
+            let src_rubble = rubble(src_kind);
+            let src_leaves = material(src_kind) == LEAVES;
+            let mut reach = |j: usize, nx_c: usize, ny_c: usize, nz_c: usize, more: usize, how: u8, list: &mut Vec<u32>, waiting: &mut Vec<Vec<u32>>| {
+                let kind = cells[j];
+                if kind == 0 || ground[j] {
+                    return;
+                }
+                let to = c + more;
+                if to >= MAX_TALL_COST || to >= cost_enc[j].wrapping_sub(1) as usize || to > spans(material(kind)) as usize {
+                    return;
+                }
+                if more != 0 && (rubble(kind) || src_rubble) {
+                    return;
+                }
+                if more != 0 && (material(kind) == LEAVES) != src_leaves {
+                    return;
+                }
+                cost_enc[j] = (to + 1) as u8;
+                join[j] = how;
+                let entry = pack_xyz(nx_c, ny_c, nz_c);
+                if more == 0 { list.push(entry) } else { waiting[to].push(entry) }
+            };
+            if y + 1 < active_ny { reach(i + layer, x, y + 1, z, 0, RESTS, &mut at_cost, &mut waiting) }
+            if x > 0 { reach(i - 1, x - 1, y, z, by, LEANS + 1, &mut at_cost, &mut waiting) }
+            if x + 1 < nx { reach(i + 1, x + 1, y, z, by, LEANS, &mut at_cost, &mut waiting) }
+            if z > 0 { reach(i - nx, x, y, z - 1, by, LEANS + 3, &mut at_cost, &mut waiting) }
+            if z + 1 < nz { reach(i + nx, x, y, z + 1, by, LEANS + 2, &mut at_cost, &mut waiting) }
+            if y > 0 { reach(i - layer, x, y - 1, z, 2 * by, HANGS, &mut at_cost, &mut waiting) }
+        }
+    }
+
+    // Weight of one 8x8x8 block (stored as count_u8 * 8 so 0..=64 maps to 0..=512 cells) + overburden above top layer.
+    let block_cells = |i: usize| -> u32 { ((blocks.count[i] as u32) * (by as u32)).max(1) };
+    let block_face = |i: usize| -> u32 { (blocks.count[i] as u32).max(1) };
+    let top_layer_start = if ny > 0 { (ny - 1) * layer } else { 0 };
+    for &i in order.iter().rev() {
+        let i = i as usize;
+        let mut w = block_cells(i);
+        if i >= top_layer_start && i < ny * layer {
+            let col = i - top_layer_start;
+            if col < overburden.len() {
+                w = w.saturating_add(overburden[col]);
+            }
+        }
+        load[i] = load[i].saturating_add(w);
+        let how = join[i] & 127;
+        if how != GROUND {
+            let h = holder_of(i, how, nx, layer);
+            load[h] = load[h].saturating_add(load[i]);
+        }
+    }
+
+    let mut unheld = vec![false; n];
+    for &i in order.iter() {
+        let i = i as usize;
+        let how = join[i] & 127;
+        if how == GROUND {
+            continue;
+        }
+        let h = holder_of(i, how, nx, layer);
+        let mat_h = material(cells[h]);
+        let over = if how == RESTS {
+            let cap = if rubble(cells[h]) && !rubble(cells[i]) {
+                32u32.saturating_mul(block_face(h))
+            } else if mat_h == STEEL {
+                bears(STEEL).saturating_mul(block_face(h))
+            } else {
+                // Tall masonry/concrete skyscraper columns carry ~2.4x their own 250 m static overburden,
+                // so punching moderate facade holes holds while destroying ~65-75%+ of the base buckles the tower.
+                let b_cap = (bears(mat_h) / 6).min(5_500);
+                b_cap.saturating_mul(block_face(h))
+            };
+            load[i] > cap
+        } else {
+            load[i] > join_carries(material(cells[i]), mat_h).saturating_mul(block_face(i).min(block_face(h)))
+        };
+        if unheld[h] || over {
+            unheld[i] = true;
+        }
+    }
+    for i in 0..active_n {
+        if cells[i] != 0 && !ground[i] && cost_enc[i] == 0 {
+            unheld[i] = true;
+        }
+    }
+
+    // Tall-tower horizontal cross-section shear check:
+    // When blasts carve away >= 65% of a tall skyscraper's load-bearing cross-section at a floor (leaving only
+    // scattered concrete splinters/legs holding < 35% of the tower's area directly above), the overloaded
+    // remaining legs buckle cleanly under the tall shaft above rather than keeping a 260 m tower standing on toothpicks.
+    if active_ny >= 10 {
+        let mut tested_cols = vec![false; layer];
+        let mut col_in_tower = vec![false; layer];
+        let mut q2d: Vec<usize> = Vec::new();
+        let mut tower_cols: Vec<usize> = Vec::new();
+        for &(at, radius) in scars {
+            if at[0] < r.low[0] || at[0] >= r.low[0] + (nx as i32) * by_i
+                || at[1] < r.low[1] || at[1] >= r.low[1] + (active_ny as i32) * by_i
+                || at[2] < r.low[2] || at[2] >= r.low[2] + (nz as i32) * by_i
+            {
+                continue;
+            }
+            let sx = ((at[0] - r.low[0]) / by_i) as usize;
+            let sy = ((at[1] - r.low[1]) / by_i) as usize;
+            let sz = ((at[2] - r.low[2]) / by_i) as usize;
+            let ref_by = (sy + 6).min(active_ny - 1);
+            if ref_by <= sy + 2 {
+                continue;
+            }
+            // Find an intact non-ground shaft block above the scar at `ref_by` (searching outward up to radius + 4 blocks).
+            let max_d = ((radius / by_i) as usize + 4).min(12);
+            let mut seed_col: Option<usize> = None;
+            'find_seed: for d in 0..=max_d {
+                let x0 = sx.saturating_sub(d).max(1);
+                let x1 = (sx + d).min(nx.saturating_sub(2));
+                let z0 = sz.saturating_sub(d).max(1);
+                let z1 = (sz + d).min(nz.saturating_sub(2));
+                for cz in z0..=z1 {
+                    for cx in x0..=x1 {
+                        if d > 0 && cx != x0 && cx != x1 && cz != z0 && cz != z1 {
+                            continue;
+                        }
+                        let col = cz * nx + cx;
+                        let idx = ref_by * layer + col;
+                        let k = cells[idx];
+                        if k != 0 && !is_ground(k) && !rubble(k) && blocks.count[idx] >= 24 {
+                            seed_col = Some(col);
+                            break 'find_seed;
+                        }
+                    }
+                }
+            }
+            let Some(scol) = seed_col else { continue };
+            if tested_cols[scol] {
+                continue;
+            }
+
+            // Flood-fill this tower's horizontal footprint at `ref_by` (stopping at open air so neighbors stay isolated).
+            tower_cols.clear();
+            q2d.clear();
+            col_in_tower[scol] = true;
+            q2d.push(scol);
+            let mut touches_box_edge = false;
+            while let Some(col) = q2d.pop() {
+                tower_cols.push(col);
+                tested_cols[col] = true;
+                let cx = col % nx;
+                let cz = col / nx;
+                if cx == 0 || cx + 1 == nx || cz == 0 || cz + 1 == nz {
+                    touches_box_edge = true;
+                }
+                for (dx, dz) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)] {
+                    let nx_c = cx as isize + dx;
+                    let nz_c = cz as isize + dz;
+                    if nx_c < 0 || nx_c >= nx as isize || nz_c < 0 || nz_c >= nz as isize {
+                        continue;
+                    }
+                    let ncol = (nz_c as usize) * nx + (nx_c as usize);
+                    if col_in_tower[ncol] {
+                        continue;
+                    }
+                    let nidx = ref_by * layer + ncol;
+                    let k = cells[nidx];
+                    if k != 0 && !is_ground(k) && !rubble(k) && blocks.count[nidx] >= 16 {
+                        col_in_tower[ncol] = true;
+                        q2d.push(ncol);
+                    }
+                }
+            }
+
+            // Only apply cross-section shear to standalone tall towers (carrying overburden or tall above scar).
+            let mut tower_overburden = 0u64;
+            let mut max_top_by = ref_by;
+            for &col in &tower_cols {
+                if col < overburden.len() {
+                    tower_overburden += overburden[col] as u64;
+                }
+                for by_u in (ref_by + 1..active_ny).rev() {
+                    if blocks.count[by_u * layer + col] >= 16 && !is_ground(cells[by_u * layer + col]) {
+                        max_top_by = max_top_by.max(by_u);
+                        break;
+                    }
+                }
+            }
+            let is_tall_tower = !touches_box_edge
+                && tower_cols.len() >= 20
+                && (tower_overburden >= 120 * 64 * 8 || max_top_by >= sy + 14);
+
+            if is_tall_tower {
+                // Reference shaft cross-section above the blast zone (max over `ref_by..ref_by+3`).
+                let mut tower_area = 0u64;
+                for rby in ref_by..(ref_by + 3).min(active_ny) {
+                    let mut area = 0u64;
+                    let y_off = rby * layer;
+                    for &col in &tower_cols {
+                        let idx = y_off + col;
+                        let k = cells[idx];
+                        if k != 0 && !is_ground(k) && !rubble(k) {
+                            area += blocks.count[idx] as u64;
+                        }
+                    }
+                    tower_area = tower_area.max(area);
+                }
+                // Find the weakest horizontal plane across the blasted zone (strictly above terrain level).
+                let scan_lo = sy.saturating_sub(4).max(1);
+                let scan_hi = (sy + 3).min(ref_by - 1);
+                let mut min_support = u64::MAX;
+                let mut cut_by = sy;
+                for by_c in scan_lo..=scan_hi {
+                    let y_off = by_c * layer;
+                    let mut ground_cols = 0usize;
+                    let mut sup = 0u64;
+                    for &col in &tower_cols {
+                        let idx = y_off + col;
+                        let k = cells[idx];
+                        if k != 0 && is_ground(k) {
+                            ground_cols += 1;
+                            sup += blocks.count[idx].max(64) as u64;
+                        } else if k != 0 && !rubble(k) && blocks.count[idx] >= 16 {
+                            sup += blocks.count[idx] as u64;
+                        }
+                    }
+                    // Skip underground / half-buried terrain layers.
+                    if ground_cols * 3 >= tower_cols.len() {
+                        continue;
+                    }
+                    if sup < min_support {
+                        min_support = sup;
+                        cut_by = by_c;
+                    }
+                }
+                // Shear when < 35% of the tower's load-bearing cross-section remains intact at `cut_by`.
+                if tower_area >= 20 * 64 && min_support != u64::MAX && min_support * 100 < tower_area * 35 {
+                    // Mark this tower from `cut_by` up via 3D flood-fill within `by >= cut_by` (keeping neighbors untouched).
+                    let mut fstack: Vec<u32> = Vec::with_capacity(tower_cols.len() * (active_ny - cut_by));
+                    for &col in &tower_cols {
+                        for by_c in cut_by..active_ny {
+                            let idx = by_c * layer + col;
+                            if cells[idx] != 0 && !is_ground(cells[idx]) && blocks.count[idx] > 0 && !unheld[idx] {
+                                unheld[idx] = true;
+                                fstack.push(idx as u32);
+                            }
+                        }
+                    }
+                    while let Some(u) = fstack.pop() {
+                        let u = u as usize;
+                        let (ux, uy, uz) = r.place(u);
+                        if ux == 0 || ux + 1 == nx || uz == 0 || uz + 1 == nz {
+                            continue;
+                        }
+                        let mut push_n = |v: usize, vy: usize| {
+                            if vy >= cut_by && cells[v] != 0 && !is_ground(cells[v]) && blocks.count[v] > 0 && !unheld[v] {
+                                unheld[v] = true;
+                                fstack.push(v as u32);
+                            }
+                        };
+                        if ux > 1 { push_n(u - 1, uy); }
+                        if ux + 2 < nx { push_n(u + 1, uy); }
+                        if uz > 1 { push_n(u - nx, uy); }
+                        if uz + 2 < nz { push_n(u + nx, uy); }
+                        if uy > cut_by { push_n(u - layer, uy - 1); }
+                        if uy + 1 < active_ny { push_n(u + layer, uy + 1); }
+                    }
+                }
+            }
+            for &col in &tower_cols {
+                col_in_tower[col] = false;
+            }
+        }
+    }
+
+    // Filter to connected components actually reached by a blast scar so untouched neighbors never fall.
+    let mut out = vec![false; n];
+    let mut seen = vec![false; n];
+    let (mut stack, mut piece): (Vec<u32>, Vec<u32>) = (Vec::new(), Vec::new());
+    for start in 0..active_n {
+        if !unheld[start] || seen[start] || blocks.count[start] == 0 {
+            continue;
+        }
+        piece.clear();
+        let mut struck = false;
+        seen[start] = true;
+        stack.push(start as u32);
+        while let Some(i) = stack.pop() {
+            let i = i as usize;
+            piece.push(i as u32);
+            let (x, y, z) = r.place(i);
+            if !struck {
+                let c = [r.low[0] + x as i32 * by_i + by_i / 2, r.low[1] + y as i32 * by_i + by_i / 2, r.low[2] + z as i32 * by_i + by_i / 2];
+                struck = scars.iter().any(|(at, radius)| {
+                    let reach = (radius * 2 + 3 * by_i) as i64;
+                    (0..3).map(|a| ((c[a] - at[a]) as i64).pow(2)).sum::<i64>() <= reach * reach
+                });
+            }
+            let mut join_c = |j: usize| {
+                if unheld[j] && !seen[j] && blocks.count[j] > 0 {
+                    seen[j] = true;
+                    stack.push(j as u32);
+                }
+            };
+            if x > 0 { join_c(i - 1) }
+            if x + 1 < nx { join_c(i + 1) }
+            if z > 0 { join_c(i - nx) }
+            if z + 1 < nz { join_c(i + nx) }
+            if y > 0 { join_c(i - layer) }
+            if y + 1 < active_ny { join_c(i + layer) }
+        }
+        if struck {
+            for &i in &piece {
+                out[i as usize] = true;
+            }
+        }
+    }
+    out
+}
 
 /// Which blocks of a wide box come loose: those the rule does not hold (`loose_how`, in blocks), in pieces (blocks
 /// that touch), and of the pieces only those a blast has reached. `scars` are blasts, each a place and a radius. A
@@ -1707,25 +2924,177 @@ pub fn far_box(blocks: &Blocks, loose: &[bool]) -> Option<([i32; 3], [i32; 3])> 
 /// Takes out of `part` (the world's cells in the box `far_box` gave) every built cell of a loose block, as pieces
 /// and dust (see `release`). Leaves stay: in blocks a crown that brushes a wall is cut off by it, and trees are the
 /// narrow box's business.
-pub fn release_far(part: &mut Region, blocks: &Blocks, loose: &[bool], mut still: impl FnMut([i32; 3]) -> bool) -> (Vec<Loose>, Vec<Run>) {
+pub fn release_far(part: &mut Region, blocks: &Blocks, loose: &[bool], still: impl FnMut([i32; 3]) -> bool) -> (Vec<Loose>, Vec<Run>) {
+    let (pieces, dust, _) = release_far_waves(part, blocks, loose, false, false, still);
+    (pieces, dust)
+}
+
+/// Like [`release_far`], but uses a 1-bit-per-cell mask (8x smaller than `Vec<bool>`, saving up to 23 MB on wide
+/// collapses) and optionally shears massive undermined masonry towers reaching the top of the box so tall skyscrapers
+/// collapse progressively in bounded-memory waves rather than floating forever. Returns `(pieces, dust, next_waves)`
+/// where each entry of `next_waves` is the world-cell centroid on the top shear plane for the follow-up wave.
+pub fn release_far_waves(
+    part: &mut Region,
+    blocks: &Blocks,
+    loose: &[bool],
+    allow_top_shear: bool,
+    clamped_top: bool,
+    mut still: impl FnMut([i32; 3]) -> bool,
+) -> (Vec<Loose>, Vec<Run>, Vec<[i32; 3]>) {
     let r = &blocks.region;
     let by = blocks.by as i32;
-    let mut is_loose = vec![false; part.cells.len()];
-    for i in 0..part.cells.len() {
-        let k = part.cells[i];
-        if k == 0 || is_ground(k) || material(k) == LEAVES {
-            continue;
-        }
-        let (x, y, z) = part.place(i);
-        let b = [(part.low[0] + x as i32 - r.low[0]) / by, (part.low[1] + y as i32 - r.low[1]) / by, (part.low[2] + z as i32 - r.low[2]) / by];
-        // `still` says whether a cell is in the world yet: one that has gone since the part was gathered is not there to take.
-        if loose[r.at(b[0] as usize, b[1] as usize, b[2] as usize)] {
-            if still([part.low[0] + x as i32, part.low[1] + y as i32, part.low[2] + z as i32]) { is_loose[i] = true } else { part.cells[i] = 0 }
+    let [nx, ny, nz] = part.size;
+    let layer = nx * nz;
+    let words_x = nx.div_ceil(64);
+    let layer_words = words_x * nz;
+    let total_words = layer_words * ny;
+    let mut loose_bits = vec![0u64; total_words];
+    let mut any_loose = false;
+    for y in 0..ny {
+        let wy = part.low[1] + y as i32;
+        let by_i = ((wy - r.low[1]) / by) as usize;
+        let y_off = y * layer;
+        let yw_off = y * layer_words;
+        for z in 0..nz {
+            let wz = part.low[2] + z as i32;
+            let bz_i = ((wz - r.low[2]) / by) as usize;
+            let row_off = y_off + z * nx;
+            let rw_off = yw_off + z * words_x;
+            for x in 0..nx {
+                let i = row_off + x;
+                let k = part.cells[i];
+                if k == 0 || is_ground(k) || material(k) == LEAVES {
+                    continue;
+                }
+                let wx = part.low[0] + x as i32;
+                let bx_i = ((wx - r.low[0]) / by) as usize;
+                if loose[r.at(bx_i, by_i, bz_i)] {
+                    if still([wx, wy, wz]) {
+                        loose_bits[rw_off + (x >> 6)] |= 1u64 << (x & 63);
+                        any_loose = true;
+                    } else {
+                        part.cells[i] = 0;
+                    }
+                }
+            }
         }
     }
-    // A piece that reaches the top of the whole box goes on above it. The part's own sides are not the box's.
-    let top = part.low[1] + part.size[1] as i32 == r.low[1] + r.size[1] as i32 * by;
-    taken_from(part, &is_loose, [false, top])
+    if !any_loose {
+        return (Vec::new(), Vec::new(), Vec::new());
+    }
+    let at_wide_top = part.low[1] + ny as i32 == r.low[1] + r.size[1] as i32 * by;
+    let pack = nx <= 1024 && ny <= 4096 && nz <= 1024;
+    let mut waves: Vec<[i32; 3]> = Vec::new();
+    let pieces = SUPPORT_SCRATCH.with_borrow_mut(|s| {
+        if s.seen_bits.len() < total_words {
+            s.seen_bits.resize(total_words, 0);
+        }
+        let seen_bits = &mut s.seen_bits[..total_words];
+        seen_bits.fill(0);
+        let mut out_pieces: Vec<Vec<u32>> = Vec::new();
+        let mut stack: Vec<u32> = Vec::new();
+        for y in 0..ny {
+            let yw_off = y * layer_words;
+            for z in 0..nz {
+                let rw_off = yw_off + z * words_x;
+                for wx in 0..words_x {
+                    let w_idx = rw_off + wx;
+                    loop {
+                        let cand = loose_bits[w_idx] & !seen_bits[w_idx];
+                        if cand == 0 {
+                            break;
+                        }
+                        let bit = cand.trailing_zeros() as usize;
+                        seen_bits[w_idx] |= 1u64 << bit;
+                        let sx = (wx << 6) + bit;
+                        let start = y * layer + z * nx + sx;
+                        let mut cells: Vec<u32> = Vec::new();
+                        let mut hit_top = false;
+                        let mut steel = 0usize;
+                        let (mut top_cnt, mut top_sx, mut top_sz) = (0i64, 0i64, 0i64);
+                        stack.push(if pack { pack_xyz(sx, y, z) } else { start as u32 });
+                        while let Some(raw) = stack.pop() {
+                            let (cx, cy, cz, ci) = if pack {
+                                let (cx, cy, cz) = unpack_xyz(raw);
+                                (cx, cy, cz, cx + nx * (cz + nz * cy))
+                            } else {
+                                let ci = raw as usize;
+                                let (cx, cy, cz) = part.place(ci);
+                                (cx, cy, cz, ci)
+                            };
+                            cells.push(ci as u32);
+                            if material(part.cells[ci]) == STEEL {
+                                steel += 1;
+                            }
+                            if cy == ny - 1 {
+                                hit_top = true;
+                                top_cnt += 1;
+                                top_sx += part.low[0] as i64 + cx as i64;
+                                top_sz += part.low[2] as i64 + cz as i64;
+                            }
+                            let mut join = |j: usize, nx_c: usize, ny_c: usize, nz_c: usize| {
+                                let jw = ny_c * layer_words + nz_c * words_x + (nx_c >> 6);
+                                let jbit = 1u64 << (nx_c & 63);
+                                if (loose_bits[jw] & jbit) != 0 && (seen_bits[jw] & jbit) == 0 {
+                                    seen_bits[jw] |= jbit;
+                                    stack.push(if pack { pack_xyz(nx_c, ny_c, nz_c) } else { j as u32 });
+                                }
+                            };
+                            if cx > 0 { join(ci - 1, cx - 1, cy, cz) }
+                            if cx + 1 < nx { join(ci + 1, cx + 1, cy, cz) }
+                            if cz > 0 { join(ci - nx, cx, cy, cz - 1) }
+                            if cz + 1 < nz { join(ci + nx, cx, cy, cz + 1) }
+                            if cy > 0 { join(ci - layer, cx, cy - 1, cz) }
+                            if cy + 1 < ny { join(ci + layer, cx, cy + 1, cz) }
+                        }
+                        if hit_top {
+                            if clamped_top {
+                                // Clamped to keep memory bounded: release this lower slab and continue upward.
+                                if top_cnt > 0 {
+                                    waves.push([(top_sx / top_cnt) as i32, part.low[1] + ny as i32, (top_sz / top_cnt) as i32]);
+                                }
+                                out_pieces.push(cells);
+                            } else if at_wide_top {
+                                if allow_top_shear && cells.len() >= 1_500 && steel * 3 < cells.len() {
+                                    if top_cnt > 0 {
+                                        waves.push([(top_sx / top_cnt) as i32, part.low[1] + ny as i32, (top_sz / top_cnt) as i32]);
+                                    }
+                                    out_pieces.push(cells);
+                                }
+                                // Otherwise left alone as continuing above the wide box.
+                            } else {
+                                out_pieces.push(cells);
+                            }
+                        } else {
+                            out_pieces.push(cells);
+                        }
+                    }
+                }
+            }
+        }
+        out_pieces
+    });
+    let (mut out, mut dust) = (Vec::new(), Vec::new());
+    for mut cells in pieces {
+        if cells.is_empty() {
+            continue;
+        }
+        let runs = rows(part, &mut cells);
+        for &i in &cells {
+            part.cells[i as usize] = 0;
+        }
+        if cells.len() < 4 {
+            dust.extend(runs);
+            continue;
+        }
+        let (mut low, mut high) = ([i32::MAX; 3], [i32::MIN; 3]);
+        for run in &runs {
+            low = [low[0].min(run.x0), low[1].min(run.y), low[2].min(run.z)];
+            high = [high[0].max(run.x1), high[1].max(run.y + 1), high[2].max(run.z + 1)];
+        }
+        out.push(Loose { runs, cells: cells.len(), low, high });
+    }
+    (out, dust, waves)
 }
 
 /// Takes the loose cells out of a region as pieces and dust (see `release`).
@@ -3578,5 +4947,87 @@ fell.push(format!("at {x} {z}: {unheld} cells of materials {kinds:?} are not hel
             max_slice < 4.0,
             "every SupportJob(50_000) slice on 160x224x160 must complete in < 4.0 ms in release mode (got max={max_slice:.2} ms, slices={min_slice_ms:?})"
         );
+    }
+
+    #[test]
+    fn tall_far_loose_shears_undermined_tower_and_keeps_neighbor() {
+        // Synthetic coarse 8-cell block grid (`32x24x32` = `25.6 m x 19.2 m x 25.6 m`) containing:
+        // - Tower A (`6x22x6` blocks at x=6..12, z=6..12) carrying heavy overburden, with >75% of its base
+        //   (`by = 2..5`) blasted away leaving only a single 1x1 corner leg;
+        // - Tower B (`5x18x5` blocks at x=18..23, z=18..23) completely intact and separated by open air.
+        let (nx, ny, nz) = (32usize, 24usize, 32usize);
+        let layer = nx * nz;
+        let mut region = Region::new([0, 0, 0], [nx, ny, nz]);
+        let mut count = vec![0u8; nx * ny * nz];
+        let concrete = crate::kinds::kind(CONCRETE, 1);
+        let earth = crate::kinds::kind(EARTH, 0);
+        // Solid ground slab at y = 0..2.
+        for by in 0..2 {
+            for bz in 0..nz {
+                for bx in 0..nx {
+                    let i = bx + nx * (bz + nz * by);
+                    region.cells[i] = earth;
+                }
+            }
+        }
+        // Tower A: full cross-section at y=5..24, only 1 corner leg at y=2..5 (blasted base!).
+        for by in 2..ny {
+            for bz in 6..12 {
+                for bx in 6..12 {
+                    if by < 5 && !(bx == 6 && bz == 6) {
+                        continue;
+                    }
+                    let i = bx + nx * (bz + nz * by);
+                    region.cells[i] = concrete;
+                    count[i] = 64;
+                }
+            }
+        }
+        // Tower B: intact neighbor separated by open air.
+        for by in 2..20 {
+            for bz in 18..23 {
+                for bx in 18..23 {
+                    let i = bx + nx * (bz + nz * by);
+                    region.cells[i] = concrete;
+                    count[i] = 64;
+                }
+            }
+        }
+        let mut overburden = vec![0u32; layer];
+        for bz in 6..12 {
+            for bx in 6..12 {
+                overburden[bz * nx + bx] = 1600 * 64; // 160 m of skyscraper above top of box
+            }
+        }
+        let blocks = Blocks { region, count, by: 8 };
+        let scars = [([9 * 8, 3 * 8, 9 * 8], 32)];
+        let loose = tall_far_loose(&blocks, &overburden, &scars);
+
+        // Tower A above the blast zone must shear cleanly; Tower B must remain 100% standing.
+        let mut tower_a_loose = 0usize;
+        let mut tower_a_total = 0usize;
+        for by in 5..ny {
+            for bz in 6..12 {
+                for bx in 6..12 {
+                    tower_a_total += 1;
+                    if loose[bx + nx * (bz + nz * by)] {
+                        tower_a_loose += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(tower_a_loose, tower_a_total, "undermined tall tower must collapse completely above blast zone");
+
+        let mut neighbor_loose = 0usize;
+        for by in 2..20 {
+            for bz in 18..23 {
+                for bx in 18..23 {
+                    if loose[bx + nx * (bz + nz * by)] {
+                        neighbor_loose += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(neighbor_loose, 0, "intact neighboring tower must remain completely untouched");
     }
 }
