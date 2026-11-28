@@ -14,8 +14,8 @@ export interface Born {
 /** Where a body is: its middle of mass in the world's finest cells, and its turn as a quaternion (x, y, z, w). */
 export interface Placed { id: number; pos: [number, number, number]; rot: [number, number, number, number] }
 export interface Told {
-  /** Rows of cells set or emptied (x0, x1, y, z, kind each) and the box round them, in the order to apply them. */
-  edits: { runs: Int32Array<ArrayBuffer>; box: [number, number, number, number, number, number] }[]
+  /** Rows (`boxes` omitted: 5 words each) or 3D boxes (`boxes: true`: 7 words each) of cells set or emptied, in the order to apply them. */
+  edits: { runs: Int32Array<ArrayBuffer>; box: [number, number, number, number, number, number]; boxes?: true }[]
   born: Born[]
   /** Bodies that are cells again, and where they lay. */
   gone: Placed[]
@@ -46,10 +46,10 @@ export interface Told {
  */
 export interface Struck { a: number; b: number; at: [number, number, number]; speed: number; push: number; kindA: number; kindB: number; flags: number }
 
-const EDIT = 1, BORN = 2, GONE = 3, DUST = 4, MOVES = 5, BROKE = 6, FIRE = 7, FLOW = 8, BURST = 9, STRUCK = 10, LIVE = 11, FIGURE = 12, POSE = POSE_TAG
+const EDIT = 1, BORN = 2, GONE = 3, DUST = 4, MOVES = 5, BROKE = 6, FIRE = 7, FLOW = 8, BURST = 9, STRUCK = 10, LIVE = 11, FIGURE = 12, POSE = POSE_TAG, EDIT_BOXES = 15
 
 /** The fewest words a record of each kind holds, and for kinds that are a list of rows, each row's words. */
-const LEAST: Record<number, number> = { [EDIT]: 6, [BORN]: 11, [GONE]: 8, [DUST]: 5, [BROKE]: 1, [FIRE]: 1, [FLOW]: 0, [BURST]: 4, [STRUCK]: 10, [LIVE]: 0, [FIGURE]: 7, [MOVES]: 0, [POSE]: POSE_RECORD_WORDS }
+const LEAST: Record<number, number> = { [EDIT]: 6, [EDIT_BOXES]: 6, [BORN]: 11, [GONE]: 8, [DUST]: 5, [BROKE]: 1, [FIRE]: 1, [FLOW]: 0, [BURST]: 4, [STRUCK]: 10, [LIVE]: 0, [FIGURE]: 7, [MOVES]: 0, [POSE]: POSE_RECORD_WORDS }
 const STRIDE: Record<number, number> = { [LIVE]: 12, [MOVES]: 8, [POSE]: POSE_RECORD_WORDS }
 /** Whether a record of `n` words at `at` lies inside the words and is the shape its kind says. Unknown kinds only need to fit. */
 export function fits(tag: number, n: number, at: number, length: number): boolean {
@@ -69,6 +69,7 @@ export function read(words: Uint32Array<ArrayBuffer>): Told {
     // not one (#81): reading stops there with what was read. Words from another's server must not freeze the tab.
     if (!fits(tag, n, at, words.length)) break
     if (tag === EDIT) told.edits.push({ box: [i32[at], i32[at + 1], i32[at + 2], i32[at + 3], i32[at + 4], i32[at + 5]], runs: i32.slice(at + 6, at + n) })
+    else if (tag === EDIT_BOXES) told.edits.push({ box: [i32[at], i32[at + 1], i32[at + 2], i32[at + 3], i32[at + 4], i32[at + 5]], runs: i32.slice(at + 6, at + n), boxes: true })
     else if (tag === BORN) told.born.push({ id: words[at], cells: words[at + 1], size: [words[at + 2], words[at + 3], words[at + 4]], com: [f[at + 5], f[at + 6], f[at + 7]], low: [i32[at + 8], i32[at + 9], i32[at + 10]], faces: words.slice(at + 11, at + n) })
     else if (tag === GONE) told.gone.push(placed(at))
     else if (tag === DUST) told.dust.push({ at: [f[at], f[at + 1], f[at + 2]], kind: words[at + 3], amount: words[at + 4] })

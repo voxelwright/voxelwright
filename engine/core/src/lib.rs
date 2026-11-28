@@ -47,6 +47,9 @@ pub enum Edit {
     /// Rows of cells finer than the world's (#259, an experiment): x0, x1, y, z count cells of which 4 (the second
     /// number is 2) or 8 (it is 3) lie along one of the world's.
     Fine(Vec<scratch::Run>, u32),
+    /// Axis-aligned 3D boxes of cells set or emptied (wire tag `5`: 7 words per box). Used for compact large-scale
+    /// clearing waves (e.g. skyscraper collapse), 64-500x smaller than 1-cell `Runs`.
+    Boxes(Vec<scratch::BoxRun>),
 }
 
 /// One sector's cells as the world stands: the city's rules, then the edits, in order.
@@ -65,6 +68,7 @@ pub fn fill_of<'a>(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: 
                 Edit::Ball { centre, radius, kind: 0 } => s.blast(*centre, *radius, lumps(centre)),
                 Edit::Ball { centre, radius, kind } => s.ball(*centre, *radius, scratch::plain(*kind), 0, 0, None),
                 Edit::Runs(runs) | Edit::Rows(runs) => s.runs(runs),
+                Edit::Boxes(boxes) => s.boxes(boxes),
                 // A sector that does not take them says so itself (`Scratch::refused`).
                 Edit::Fine(runs, shift) => drop(s.fine_runs(runs, *shift)),
             }
@@ -84,6 +88,10 @@ pub fn fill_of<'a>(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: 
             Edit::Ball { centre, radius, kind } => {
                 s.ball(*centre, *radius, scratch::plain(*kind), 0, 0, None);
                 laid.ball(*centre, *radius);
+            }
+            Edit::Boxes(boxes) => {
+                s.boxes(boxes);
+                laid.boxes(boxes);
             }
             Edit::Runs(runs) => laid.take(runs, lod >= 2),
             Edit::Rows(runs) => laid.take(runs, false),
@@ -114,6 +122,15 @@ pub fn read_edits(words: &[i32]) -> Vec<Edit> {
             let Some(w) = words.get(i + 1..i + 6) else { break };
             out.push(Edit::Ball { centre: [w[0], w[1], w[2]], radius: w[3], kind: scratch::plain(w[4] as tree::Kind) });
             i += 6;
+        } else if words[i] == 5 {
+            let Some(n) = words.get(i + 1).and_then(|&n| usize::try_from(n).ok()) else { break };
+            let Some(w) = (n <= (words.len() - i - 2) / 7).then(|| &words[i + 2..i + 2 + n * 7]) else { break };
+            let boxes = w
+                .chunks_exact(7)
+                .map(|b| scratch::BoxRun { x0: b[0], x1: b[1], y0: b[2], y1: b[3], z0: b[4], z1: b[5], kind: scratch::plain(b[6] as tree::Kind) })
+                .collect();
+            out.push(Edit::Boxes(boxes));
+            i += 2 + n * 7;
         } else {
             let Some(n) = words.get(i + 1).and_then(|&n| usize::try_from(n).ok()) else { break };
             // No more rows than there are numbers left, so this cannot overflow.

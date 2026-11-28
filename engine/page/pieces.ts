@@ -810,18 +810,22 @@ function sortFaces(born: Born, deform: DeformState | undefined, openings: readon
     }
   }
   const sorted = new Uint32Array((size + openings.reduce((sum, opening) => sum + opening.walls.length / 2, 0)) * 6)
-  let at = 0, glass = 0
+  let at = 0, glass = 0, hasLamp = false
   for (const glassy of [false, true]) {
     // Interior walls are solid and draw before the glass. Their square normals
     // catch light on the recessed edge of the broken lamp surround.
     if (glassy) for (const opening of openings) for (let w = 0; w < opening.walls.length; w += 2) {
+      const wb = opening.walls[w + 1]
+      if (((wb >>> 16) & 15) === 15) hasLamp = true
       sorted[at * 6] = opening.walls[w]
-      sorted[at * 6 + 1] = opening.walls[w + 1]
+      sorted[at * 6 + 1] = wb
       at++
     }
     for (let f = 0; f < total; f++) {
       const a = all[f * 2], b = all[f * 2 + 1]
-      if ((((b >>> 16) & 15) === 11) !== glassy) continue
+      const mat = (b >>> 16) & 15
+      if ((mat === 11) !== glassy) continue
+      if (mat === 15) hasLamp = true
       const split = splitMask !== null && splitMask[f] === 1
       if (!split) {
         sorted[at * 6] = a; sorted[at * 6 + 1] = b
@@ -849,15 +853,24 @@ function sortFaces(born: Born, deform: DeformState | undefined, openings: readon
       }
     }
   }
-  return { sorted: at * 6 < sorted.length ? sorted.subarray(0, at * 6) : sorted, count: at, glass }
+  return { sorted: at * 6 < sorted.length ? sorted.subarray(0, at * 6) : sorted, count: at, glass, hasLamp }
 }
 
 export async function pieces(device: GPUDevice, format: GPUTextureFormat, march: Marcher): Promise<Pieces> {
   const looks = march.looks
   const module = await shader(device, 'pieces', CODE)
-  // One layout for the solid faces and the glass, so a piece's bindings serve all three pipelines.
+  // One layout for the solid faces and the glass, with dynamic uniform offsets so all visible pieces share one
+  // uniform buffer and one bind group updated via a single `queue.writeBuffer` per frame.
   const both = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT
-  const own = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: both, buffer: {} }, { binding: 1, visibility: both, buffer: {} }] })
+  const align = Math.max(256, device.limits?.minUniformBufferOffsetAlignment ?? 256)
+  const uniformStride = Math.ceil(UNIFORMS / align) * align
+  const uniformFloats = uniformStride >>> 2
+  const own = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: both, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: UNIFORMS } },
+      { binding: 1, visibility: both, buffer: {} },
+    ],
+  })
   const shared = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: both, buffer: {} }, { binding: 1, visibility: both, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } }, { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }, { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: {} }] })
   const layout = device.createPipelineLayout({ bindGroupLayouts: [own, shared] })
   const drawn = (entryPoint: string, glass?: GPUBlendComponent) => device.createRenderPipelineAsync({
@@ -881,41 +894,134 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     if (lit?.panes !== panes) lit = { panes, group: device.createBindGroup({ layout: shared, entries: [{ binding: 0, resource: { buffer: march.globals } }, { binding: 1, resource: march.sun.all }, { binding: 2, resource: panes }, { binding: 3, resource: { buffer: march.localLights.buffer } }] }) }
     return lit.group
   }
-  /** count: all its faces; glass: how many of them, the last ones, are glass; held: its faces' buffer, and how many pieces draw from it. */
-  interface Faces { faces: GPUBuffer; count: number; glass: number }
+
+  const deferDestroy = (buf: GPUBuffer) => {
+    const done = device.queue.onSubmittedWorkDone?.()
+    if (done) void done.then(() => buf.destroy(), () => buf.destroy())
+    else buf.destroy()
+  }
+
+  // Growable single dynamic-offset uniform slab shared by every piece.
+  let uniformCap = 256
+  let uniformBuf = device.createBuffer({ label: 'pieces uniforms', size: uniformCap * uniformStride, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  let ownBind = device.createBindGroup({
+    layout: own,
+    entries: [
+      { binding: 0, resource: { buffer: uniformBuf, offset: 0, size: UNIFORMS } },
+      { binding: 1, resource: { buffer: looks } },
+    ],
+  })
+  let uniformStage = new ArrayBuffer(uniformCap * uniformStride)
+  let uniformF32 = new Float32Array(uniformStage)
+  let uniformI32 = new Int32Array(uniformStage)
+  const ensureUniformCap = (needed: number) => {
+    if (needed <= uniformCap) return
+    let next = uniformCap
+    while (next < needed) next *= 2
+    const oldBuf = uniformBuf
+    uniformCap = next
+    uniformBuf = device.createBuffer({ label: 'pieces uniforms', size: uniformCap * uniformStride, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+    ownBind = device.createBindGroup({
+      layout: own,
+      entries: [
+        { binding: 0, resource: { buffer: uniformBuf, offset: 0, size: UNIFORMS } },
+        { binding: 1, resource: { buffer: looks } },
+      ],
+    })
+    uniformStage = new ArrayBuffer(uniformCap * uniformStride)
+    uniformF32 = new Float32Array(uniformStage)
+    uniformI32 = new Int32Array(uniformStage)
+    deferDestroy(oldBuf)
+  }
+
+  // Pooled vertex-buffer slabs for transient debris faces (24 bytes/face): avoids creating/destroying
+  // hundreds of GPUBuffers per blast and collapses per-piece `setVertexBuffer` state changes in `record()`.
+  const SLAB_FACES = 65_536
+  interface FaceSlab { buffer: GPUBuffer; free: { at: number; size: number }[]; used: number; cap: number }
+  const slabs: FaceSlab[] = []
+  const allocSlab = (count: number): { slab: FaceSlab; first: number; size: number } | null => {
+    const size = (count + 3) & ~3
+    if (size <= 0 || size > SLAB_FACES) return null
+    for (let s = 0; s < slabs.length; s++) {
+      const slab = slabs[s]
+      for (let i = 0; i < slab.free.length; i++) {
+        const run = slab.free[i]
+        if (run.size < size) continue
+        const first = run.at
+        if (run.size === size) slab.free.splice(i, 1)
+        else { run.at += size; run.size -= size }
+        slab.used += size
+        return { slab, first, size }
+      }
+    }
+    const slab: FaceSlab = {
+      buffer: device.createBuffer({ label: 'piece faces slab', size: SLAB_FACES * 24, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST }),
+      free: size < SLAB_FACES ? [{ at: size, size: SLAB_FACES - size }] : [],
+      used: size,
+      cap: SLAB_FACES,
+    }
+    slabs.push(slab)
+    return { slab, first: 0, size }
+  }
+  const freeSlab = (slab: FaceSlab, at: number, size: number) => {
+    slab.used -= size
+    let i = 0
+    while (i < slab.free.length && slab.free[i].at < at) i++
+    slab.free.splice(i, 0, { at, size })
+    const here = slab.free[i], next = slab.free[i + 1], before = slab.free[i - 1]
+    if (next && here.at + here.size === next.at) { here.size += next.size; slab.free.splice(i + 1, 1) }
+    if (before && before.at + before.size === here.at) { before.size += here.size; slab.free.splice(i, 1) }
+    if (slab.used === 0 && slabs.length > 1) {
+      const idx = slabs.indexOf(slab)
+      if (idx >= 0) { slabs.splice(idx, 1); deferDestroy(slab.buffer) }
+    }
+  }
+
+  /** count: all its faces; first: base instance offset in `faces`; glass: how many of them, the last ones, are glass. */
+  interface Faces { faces: GPUBuffer; first: number; count: number; glass: number; hasLamp: boolean; slab?: FaceSlab; slabSize?: number }
   interface Shared extends Faces { users: number }
   interface Held extends Piece {
     bent?: { state: DeformState; revision: number; nose?: CrashOpening; mesh: Faces }
     faces: GPUBuffer
-    uniforms: GPUBuffer
-    bind: GPUBindGroup
+    first: number
     count: number
     glass: number
+    hasLamp: boolean
     held: Shared
     slot: number
   }
   /** A look's faces on the GPU: the solid ones first, then the glass, each with its corners' smooth words. */
-  const upload = (born: Born, deform?: DeformState, openings: readonly CrashOpening[] = []): Faces => {
-    const { sorted, count, glass } = sortFaces(born, deform, openings)
+  const upload = (born: Born, deform?: DeformState, openings: readonly CrashOpening[] = [], useSlab = false): Faces => {
+    const { sorted, count, glass, hasLamp } = sortFaces(born, deform, openings)
+    if (useSlab && count > 0) {
+      const alloc = allocSlab(count)
+      if (alloc) {
+        device.queue.writeBuffer(alloc.slab.buffer, alloc.first * 24, sorted)
+        return { faces: alloc.slab.buffer, first: alloc.first, count, glass, hasLamp, slab: alloc.slab, slabSize: alloc.size }
+      }
+    }
     const faces = device.createBuffer({ label: openings.length ? 'torn body mesh' : 'piece faces', size: Math.max(24, sorted.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-    device.queue.writeBuffer(faces, 0, sorted)
-    return { faces, count, glass }
+    if (sorted.byteLength > 0) device.queue.writeBuffer(faces, 0, sorted)
+    return { faces, first: 0, count, glass, hasLamp }
   }
-  const release = (held: Shared) => { held.faces.destroy() }
+  const release = (held: Faces) => {
+    if (held.slab && held.slabSize) freeSlab(held.slab, held.first, held.slabSize)
+    else held.faces.destroy()
+  }
   /** The faces a piece is drawn from now: rows overlapping active dents or torn openings are split to 1 cell, undamaged rows stay merged. */
   const facesOf = (piece: Held): Faces => {
     const state = piece.deform
     if (!state?.dentCount) {
-      if (piece.bent) { piece.bent.mesh.faces.destroy(); piece.bent = undefined }
+      if (piece.bent) { release(piece.bent.mesh); piece.bent = undefined }
       return piece
     }
     const nose = state.hoodDamage >= 0.35 ? piece.opening : undefined
     if (piece.bent && (piece.bent.state !== state || piece.bent.revision !== state.revision || piece.bent.nose !== nose)) {
-      piece.bent.mesh.faces.destroy()
+      release(piece.bent.mesh)
       piece.bent = undefined
     }
     if (!piece.bent) {
-      piece.bent = { state, revision: state.revision, nose, mesh: upload(piece.born, state, nose ? [nose] : []) }
+      piece.bent = { state, revision: state.revision, nose, mesh: upload(piece.born, state, nose ? [nose] : [], false) }
     }
     return piece.bent.mesh
   }
@@ -928,10 +1034,10 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   const liveList: Held[] = []
   /** Faces already on the GPU, by the array they came from: many pieces of one look (the street's cars, #450) draw from one buffer. */
   const common = new WeakMap<Uint32Array, Shared>()
-  const block = new ArrayBuffer(UNIFORMS), f = new Float32Array(block), i32 = new Int32Array(block)
   // Pre-allocated parallel arrays for visible pieces (zero per-frame `{ piece, faces }` allocations).
   const visiblePieces: Held[] = []
   const visibleFaces: Faces[] = []
+  const visibleOffsets: number[] = []
   let visibleCount = 0
   // Pre-allocated parallel arrays for dynamic directional shadow hero meshes (zero per-frame allocations).
   const MAX_SHADOW_HERO_PIECES = 16
@@ -995,22 +1101,21 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     add(born, share = false) {
       let made = share ? common.get(born.faces) : undefined
       if (!made) {
-        made = { ...upload(born), users: 0 }
+        made = { ...upload(born, undefined, [], !share), users: 0 }
         if (share) common.set(born.faces, made)
       }
       made.users++
-      const held = made, uniforms = device.createBuffer({ size: UNIFORMS, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-      const bind = device.createBindGroup({ layout: own, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: { buffer: looks } }] })
+      const held = made
       const piece: Held = {
         born,
         pos: [born.low[0] + born.com[0], born.low[1] + born.com[1], born.low[2] + born.com[2]],
         rot: [0, 0, 0, 1],
         cell: 1,
         faces: held.faces,
-        uniforms,
-        bind,
+        first: held.first,
         count: held.count,
         glass: held.glass,
+        hasLamp: held.hasLamp,
         held,
         slot: liveList.length,
         destroy() {
@@ -1021,8 +1126,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
             last.slot = piece.slot
           }
           piece.slot = -1
-          uniforms.destroy()
-          piece.bent?.mesh.faces.destroy()
+          if (piece.bent) { release(piece.bent.mesh); piece.bent = undefined }
           if (--piece.held.users === 0) {
             release(piece.held)
             if (common.get(piece.born.faces) === piece.held) common.delete(piece.born.faces)
@@ -1037,11 +1141,11 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       const piece = p as Held
       if (!live.has(piece) || piece.held.users !== 1 || common.get(piece.born.faces) === piece.held) return
       release(piece.held)
-      piece.bent?.mesh.faces.destroy(); piece.bent = undefined
+      if (piece.bent) { release(piece.bent.mesh); piece.bent = undefined }
       piece.born.faces = faces
       piece.born.smooth = smooth
-      piece.held = { ...upload(piece.born), users: 1 }
-      piece.faces = piece.held.faces; piece.count = piece.held.count; piece.glass = piece.held.glass
+      piece.held = { ...upload(piece.born, undefined, [], false), users: 1 }
+      piece.faces = piece.held.faces; piece.first = piece.held.first; piece.count = piece.held.count; piece.glass = piece.held.glass; piece.hasLamp = piece.held.hasLamp
     },
     cull(encoder, to, view) {
       if (!culler || !liveList.length) {
@@ -1124,13 +1228,11 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       cullEye[0] = ex - anchorX; cullEye[1] = ey - anchorY; cullEye[2] = ez - anchorZ
       cullCam.forward = view.forward; cullCam.right = view.right; cullCam.up = view.up; cullCam.tanHalf = view.tanHalf
       writeFrustumPlanesFromCamera(frustumPlanes, 0, cullCam, aspect, NEAR, FAR)
-
-      // Zero-allocation scalar write of shared frame uniform header.
-      f[0] = cullEye[0]; f[1] = cullEye[1]; f[2] = cullEye[2]; f[3] = view.tanHalf
-      f[4] = rx; f[5] = ry; f[6] = rz; f[7] = aspect
-      f[8] = ux; f[9] = uy; f[10] = uz; f[11] = 0
-      f[12] = fx; f[13] = fy; f[14] = fz; f[15] = 0
-      f[16] = sun[0]; f[17] = sun[1]; f[18] = sun[2]; f[19] = 0
+      ensureUniformCap(n)
+      const f = uniformF32, i32 = uniformI32
+      const eye0 = cullEye[0], eye1 = cullEye[1], eye2 = cullEye[2], tanHalf = view.tanHalf
+      const sun0 = sun[0], sun1 = sun[1], sun2 = sun[2]
+      const smoothF = smooth ? 1 : 0, mirrorsF = mirrors ? 1 : 0
 
       const stageGpuCull = culler !== null && encoder !== undefined && n >= CULLER_BATCH_THRESHOLD
       const maxCullSlots = culler ? culler.maxInstances : 0
@@ -1180,41 +1282,47 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
           continue
         }
 
+        const base = visibleCount * uniformFloats
         const lamps = piece.lamps
-        f[11] = midX
-        f[15] = midY
-        f[19] = midZ
-        f[20] = piece.pos[0] - anchorX
-        f[21] = piece.pos[1] - anchorY
-        f[22] = piece.pos[2] - anchorZ
-        f[23] = cell
-        i32[24] = b.low[0]; i32[25] = b.low[1]; i32[26] = b.low[2]
-        i32[27] = piece.ghost ? 1 : 0
-        f[28] = b.com[0]; f[29] = b.com[1]; f[30] = b.com[2]
-        f[31] = lamps ? lamps[0] : 0
+        f[base + 0] = eye0; f[base + 1] = eye1; f[base + 2] = eye2; f[base + 3] = tanHalf
+        f[base + 4] = rx; f[base + 5] = ry; f[base + 6] = rz; f[base + 7] = aspect
+        f[base + 8] = ux; f[base + 9] = uy; f[base + 10] = uz; f[base + 11] = midX
+        f[base + 12] = fx; f[base + 13] = fy; f[base + 14] = fz; f[base + 15] = midY
+        f[base + 16] = sun0; f[base + 17] = sun1; f[base + 18] = sun2; f[base + 19] = midZ
+        f[base + 20] = piece.pos[0] - anchorX
+        f[base + 21] = piece.pos[1] - anchorY
+        f[base + 22] = piece.pos[2] - anchorZ
+        f[base + 23] = cell
+        i32[base + 24] = b.low[0]; i32[base + 25] = b.low[1]; i32[base + 26] = b.low[2]
+        i32[base + 27] = piece.ghost ? 1 : 0
+        f[base + 28] = b.com[0]; f[base + 29] = b.com[1]; f[base + 30] = b.com[2]
+        f[base + 31] = lamps ? lamps[0] : 0
         // The turn as a matrix, a column at a time.
-        f[32] = m00; f[33] = m10; f[34] = m20; f[35] = lamps ? lamps[1] : 0
-        f[36] = m01; f[37] = m11; f[38] = m21; f[39] = lamps ? lamps[2] : 0
-        f[40] = m02; f[41] = m12; f[42] = m22; f[43] = lamps ? lamps[3] : 0
-        f[44] = smooth ? 1 : 0
-        f[45] = mirrors ? 1 : 0
-        f[46] = (piece.deform?.front ?? 0) >= 2 ? 1 : 0
-        f[47] = 0
-        packDeformUniforms(piece.deform, f, DEFORM_AT)
+        f[base + 32] = m00; f[base + 33] = m10; f[base + 34] = m20; f[base + 35] = lamps ? lamps[1] : 0
+        f[base + 36] = m01; f[base + 37] = m11; f[base + 38] = m21; f[base + 39] = lamps ? lamps[2] : 0
+        f[base + 40] = m02; f[base + 41] = m12; f[base + 42] = m22; f[base + 43] = lamps ? lamps[3] : 0
+        f[base + 44] = smoothF
+        f[base + 45] = mirrorsF
+        f[base + 46] = (piece.deform?.front ?? 0) >= 2 ? 1 : 0
+        f[base + 47] = 0
+        packDeformUniforms(piece.deform, f, base + DEFORM_AT)
         const cracks = piece.cracks, gc = piece.deform?.glassCrack
         for (let k = 0; k < 4; k++) {
-          const c = cracks?.[k], strength = gc ? gc[k] : 0, o = CRACKS_AT + k * 4
+          const c = cracks?.[k], strength = gc ? gc[k] : 0, o = base + CRACKS_AT + k * 4
           if (c && strength > 0) { f[o] = c[0]; f[o + 1] = c[1]; f[o + 2] = c[2]; f[o + 3] = strength }
           else { f[o] = 0; f[o + 1] = 0; f[o + 2] = 0; f[o + 3] = 0 }
         }
-        // (Copied when called: each piece has its own uniform buffer, so zero writeBuffer aliasing across pieces.)
-        device.queue.writeBuffer(piece.uniforms, 0, block)
         const faces = facesOf(piece)
         if (faces.glass) { preparedGlass = true; glassPieces++ }
         drawnFaces += faces.count
         visiblePieces[visibleCount] = piece
         visibleFaces[visibleCount] = faces
+        visibleOffsets[visibleCount] = visibleCount * uniformStride
         visibleCount++
+      }
+
+      if (visibleCount > 0) {
+        device.queue.writeBuffer(uniformBuf, 0, uniformStage, 0, visibleCount * uniformStride)
       }
 
       if (encoder && culler && staged > 0) {
@@ -1249,13 +1357,17 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       if (!visibleCount || !preparedPanes) return
       pass.setPipeline(pipeline)
       pass.setBindGroup(1, litFor(preparedPanes))
+      let boundVbo: GPUBuffer | null = null
       for (let i = 0; i < visibleCount; i++) {
-        const piece = visiblePieces[i], faces = visibleFaces[i]
+        const faces = visibleFaces[i], solid = faces.count - faces.glass
         // The solid faces.
-        if (faces.count > faces.glass) {
-          pass.setBindGroup(0, piece.bind)
-          pass.setVertexBuffer(0, faces.faces)
-          pass.draw(4, faces.count - faces.glass)
+        if (solid > 0) {
+          pass.setBindGroup(0, ownBind, [visibleOffsets[i]])
+          if (faces.faces !== boundVbo) {
+            pass.setVertexBuffer(0, faces.faces)
+            boundVbo = faces.faces
+          }
+          pass.draw(4, solid, 0, faces.first)
         }
       }
       // The glass of those that have any: what is behind it tinted, then what it adds of itself. With mirrors off
@@ -1263,12 +1375,16 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       if (preparedGlass) {
         for (const panes of preparedMirrors ? [tint, glint] : [tint]) {
           pass.setPipeline(panes)
+          boundVbo = null
           for (let i = 0; i < visibleCount; i++) {
-            const piece = visiblePieces[i], faces = visibleFaces[i]
+            const faces = visibleFaces[i]
             if (!faces.glass) continue
-            pass.setBindGroup(0, piece.bind)
-            pass.setVertexBuffer(0, faces.faces)
-            pass.draw(4, faces.glass, 0, faces.count - faces.glass)
+            pass.setBindGroup(0, ownBind, [visibleOffsets[i]])
+            if (faces.faces !== boundVbo) {
+              pass.setVertexBuffer(0, faces.faces)
+              boundVbo = faces.faces
+            }
+            pass.draw(4, faces.glass, 0, faces.first + faces.count - faces.glass)
           }
         }
       }
@@ -1290,19 +1406,21 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       pass.end()
     },
     emitLights(sink) {
-      if (!live.size || sink.dark <= 0.02) return
+      const n = liveList.length
+      if (!n || sink.dark <= 0.02) return
       const darkScale = Math.min(1, sink.dark * 1.35)
       const isLow = sink.quality === 'low'
       const maxReach = sink.quality === 'high' ? 1050 : sink.quality === 'medium' ? 750 : 450
       const maxReach2 = maxReach * maxReach
-      for (const piece of live) {
-        if (!piece.cell || !piece.count || piece.ghost) continue
+      for (let pIdx = 0; pIdx < n; pIdx++) {
+        const piece = liveList[pIdx]
+        if (!piece.hasLamp || !piece.cell || !piece.count || piece.ghost) continue
         // Vehicles with dynamic `piece.lamps` are emitted explicitly with full dual-lobe optics by street.ts / living.ts.
         if (piece.lamps && piece.lamps[3] !== 0) continue
-        const emitters = emittersOf(piece.born)
-        if (!emitters.length) continue
         const dx0 = piece.pos[0] - sink.eyeX, dy0 = piece.pos[1] - sink.eyeY, dz0 = piece.pos[2] - sink.eyeZ
         if (dx0 * dx0 + dy0 * dy0 + dz0 * dz0 > maxReach2) continue
+        const emitters = emittersOf(piece.born)
+        if (!emitters.length) continue
         const [x, y, z, w] = piece.rot, b = piece.born, cell = piece.cell
         const m00 = 1 - 2 * (y * y + z * z), m10 = 2 * (x * y + z * w), m20 = 2 * (x * z - y * w)
         const m01 = 2 * (x * y - z * w), m11 = 1 - 2 * (x * x + z * z), m21 = 2 * (y * z + x * w)
@@ -1372,6 +1490,10 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         const hx = midX * cell, hy = midY * cell, hz = midZ * cell
         const rad = Math.hypot(hx, hy, hz)
         if (rad < 0.8) continue
+        // Fast coarse reject before computing the 3x3 rotation matrix (debris far outside Cascade 1 skips work).
+        const cdx = piece.pos[0] - ex, cdy = piece.pos[1] - ey, cdz = piece.pos[2] - ez
+        const rCoarse = c1R + rad * 2.5
+        if (cdx * cdx + cdy * cdy + cdz * cdz > rCoarse * rCoarse) continue
         const m00 = 1 - 2 * (y * y + z * z), m10 = 2 * (x * y + z * w), m20 = 2 * (x * z - y * w)
         const m01 = 2 * (x * y - z * w), m11 = 1 - 2 * (x * x + z * z), m21 = 2 * (y * z + x * w)
         const m02 = 2 * (x * z + y * w), m12 = 2 * (y * z - x * w), m22 = 1 - 2 * (x * x + y * y)
@@ -1439,7 +1561,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         const faces = shadowHeroFaces[i]
         const solidCount = faces.count - faces.glass
         if (solidCount <= 0) continue
-        shadowActiveTarget.drawPieceFaces(pass, faces.faces, solidCount, piece.pos, piece.rot, piece.born.com, piece.cell)
+        shadowActiveTarget.drawPieceFaces(pass, faces.faces, solidCount, piece.pos, piece.rot, piece.born.com, piece.cell, faces.first)
       }
     },
   }

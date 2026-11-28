@@ -30,7 +30,7 @@ import { stunts } from './stunts.ts'
 import { behindAt, person } from './person.ts'
 import { shots } from './shots.ts'
 import { engineOut, engineVent, puffs } from './puffs.ts'
-import { ball, fineRows, rows, stream, type Edit } from './edits.ts'
+import { ball, boxes as boxEdit, fineRows, rows, stream, type Edit } from './edits.ts'
 import { people, townsfolk, type Person } from './people.ts'
 import { street as streetOf, type Street } from './street.ts'
 import { adoptRobotaxiModels, buildRobotaxiModel, ROBOTAXI_SERVICES, type RobotaxiModel } from './robotaxi.ts'
@@ -978,6 +978,16 @@ async function main() {
         if (placedLamps.length >= 64) placedLamps.shift()
         placedLamps.push({ x: cx, y: cy, z: cz, r, g, b, range: Math.min(200, Math.max(95, 75 + Math.sqrt(area) * scale * 16)) })
       }
+    } else if (op === 5 && w.length >= 9 && placedLamps.length) {
+      const count = w[1]
+      for (let i = 0, o = 2; i < count && o + 6 < w.length; i++, o += 7) {
+        if (w[o + 6] !== 0) continue
+        const x0 = w[o], x1 = w[o + 1], y0 = w[o + 2], y1 = w[o + 3], z0 = w[o + 4], z1 = w[o + 5]
+        for (let j = placedLamps.length - 1; j >= 0; j--) {
+          const l = placedLamps[j]
+          if (l.x >= x0 && l.x < x1 && l.y >= y0 && l.y < y1 && l.z >= z0 && l.z < z1) placedLamps.splice(j, 1)
+        }
+      }
     }
   }
   const emitPlacedLamps = (sink: LocalLightSink) => {
@@ -1612,10 +1622,14 @@ async function main() {
       if (Math.hypot(b.pos[0] - a.pos[0], b.pos[1] - a.pos[1], b.pos[2] - a.pos[2]) > AHEAD_SPEED * w.took) continue
       // Its turn goes on the same way: along the short way from the one turn to the other, and as far again.
       const near = a.rot[0] * b.rot[0] + a.rot[1] * b.rot[1] + a.rot[2] * b.rot[2] + a.rot[3] * b.rot[3] < 0 ? -1 : 1
-      const q = [0, 1, 2, 3].map((i) => b.rot[i] + (b.rot[i] - near * a.rot[i]) * k), length = Math.hypot(q[0], q[1], q[2], q[3]) || 1
+      const q0 = b.rot[0] + (b.rot[0] - near * a.rot[0]) * k
+      const q1 = b.rot[1] + (b.rot[1] - near * a.rot[1]) * k
+      const q2 = b.rot[2] + (b.rot[2] - near * a.rot[2]) * k
+      const q3 = b.rot[3] + (b.rot[3] - near * a.rot[3]) * k
+      const invLen = 1 / (Math.hypot(q0, q1, q2, q3) || 1)
       // (A place of its own each frame, as each answer's is: whoever kept the last one still has the last one.)
       piece.pos = [b.pos[0] + (b.pos[0] - a.pos[0]) * k, b.pos[1] + (b.pos[1] - a.pos[1]) * k, b.pos[2] + (b.pos[2] - a.pos[2]) * k]
-      piece.rot = [q[0] / length, q[1] / length, q[2] / length, q[3] / length]
+      piece.rot = [q0 * invLen, q1 * invLen, q2 * invLen, q3 * invLen]
     }
   }
   /** Bodies that are cells again, drawn where they lay until those cells are in the picture. */
@@ -1629,7 +1643,8 @@ async function main() {
   let adopted = false
   // This thread's own core is told of every edit too: it is asked what a cell is made of at once, where the mover could
   // only answer a frame on (what is heard underfoot, and the eye behind a person, which must not be in a wall).
-  const tellCore = (words: Int32Array) => { new Int32Array(core.memory.buffer, core.edits_room(words.length), words.length).set(words); core.world_edit(-1) }
+  // Call `edits_room` BEFORE reading `core.memory.buffer`: growing WASM linear memory detaches the previous ArrayBuffer.
+  const tellCore = (words: Int32Array) => { const room = core.edits_room(words.length); new Int32Array(core.memory.buffer, room, words.length).set(words); core.world_edit(-1) }
   /** `farToo` false: the far model keeps the tile (#450, the billboards: laid in every world, they are no reason to draw their whole tiles as cells from far off). */
   const change = (edit: Edit, farToo = true) => { if (!adopted) world.edit(edit); trackLampEdit(edit); spoiled.push(edit); if (farToo) farModel.edited(edit.box); staff.changed(edit); me.edit(edit.words); tellCore(edit.words) }
   /** Cells that bodies have become, waiting to be put in the world together. */
@@ -1661,7 +1676,11 @@ async function main() {
     // (A step's answer: what was asked once a frame, `fallOn`.)
     const step = !far && ticking && !answer.released && answer.spawned === undefined
     if (far) { if (answer.released && asked.shift()) waiting-- }
-    else if (answer.released) waiting--
+    else if (answer.released) {
+      waiting--
+      // The mover just completed a queued blast/release: refresh the step watchdog so a busy blast queue never false-triggers `loseMover`.
+      if (ticking && !answer.failed) tickSentAt = performance.now()
+    }
     else if (answer.spawned === undefined) { ticking = false; tickSentAt = 0 }
     if (answer.failed) {
       report.notes.push(`moving failed: ${answer.failed}`)
@@ -1674,8 +1693,13 @@ async function main() {
     // What goes fast is seen in flight (shots.ts), once this page is up to date with its world.
     if (!far || far.live) streaks.heard(told)
     if (!far) me.heard(answer, told)
-    for (const { runs, box } of told.edits) {
+    for (const { runs, box, boxes: isBoxes } of told.edits) {
       heard++
+      if (isBoxes) {
+        put()
+        change(boxEdit(runs, box))
+        continue
+      }
       // Cells put back wait a moment for others near them: a heap comes down as hundreds of bodies, and the town
       // is made again once for many of them. Cells taken out go at once, after whatever was waiting.
       if (runs[4] !== 0) { if (!putting.length) putSince = performance.now(); putting.push({ runs, box }); continue }
@@ -1690,8 +1714,12 @@ async function main() {
     if (!far || far.live) for (const b of told.bursts) { smoke.blast(b.at, b.radius); shocks.push({ at: b.at, radius: b.radius, t: folkClock.now() }); fell.bursts++ }
     // What the last step moved and this one did not lies where that step left it, not where it was drawn on to.
     if (step) { stepped++; for (const piece of moving.values()) { const w = went.get(piece); if (w && w.step === stepped - 1) { piece.pos = [...w.to.pos]; piece.rot = [...w.to.rot] } } }
-    for (const at of [...told.moves, ...told.gone]) {
-      const piece = moving.get(at.id)
+    for (let i = 0; i < told.moves.length; i++) {
+      const at = told.moves[i], piece = moving.get(at.id)
+      if (piece) { piece.pos = at.pos; piece.rot = at.rot }
+    }
+    for (let i = 0; i < told.gone.length; i++) {
+      const at = told.gone[i], piece = moving.get(at.id)
       if (piece) { piece.pos = at.pos; piece.rot = at.rot }
     }
     // Where each thing a step moved was before it and is now, for drawing it on (`drawAhead`). Moved by anything else
@@ -1939,7 +1967,9 @@ async function main() {
     telemetry?.edit({ op: 'strike', at: [at[0], at[1], at[2]], radius, spark })
     fell.asks++
     waiting++
-    mover.postMessage({ blast: [at[0], at[1], at[2]], radius, after: heard, spark } satisfies Ask)
+    // In local single-player (`!far`), apply blasts in FIFO arrival order (`after: -1`) so rapid clicking never
+    // rewinds before earlier solver edits and triggers `blast_stream_overlap` cache invalidation.
+    mover.postMessage({ blast: [at[0], at[1], at[2]], radius, after: far ? heard : -1, spark } satisfies Ask)
     // In a shared world the blast is made when the world says so (its echo), for everyone at once.
     if (!far) struck(at, radius)
   }
