@@ -4202,7 +4202,8 @@ impl Bodies {
 
         // Tall skyscrapers (> 36 m) are owned exclusively by `TallFar` so `Far` never runs a competing 23 MB pass on them,
         // and local `release_box` stays tight (`<= 112x144x112`, fitting inside phone `keep_limit = 36` with zero thrash).
-        let tall_owned = radius >= FAR_FROM && radius >= 20 && self.ask_tall_far(at, radius);
+        // (A rocket's blast, 12, too: at a tower's foot it is what a person brings it down with.)
+        let tall_owned = radius >= FAR_FROM && self.ask_tall_far(at, radius);
         let rel_size = if tall_owned {
             let side = rel_side.min(112);
             [side, 144, side]
@@ -4315,7 +4316,11 @@ impl Bodies {
         let probe_y = at[1] + 140;
         let (mut cx, mut cz) = (at[0], at[2]);
         let mut tall = false;
-        if crate::bay::on() {
+        if let Some([hx, hz]) = crate::bay::tower_hero_at(at[0], at[2], at[1] + 360).filter(|_| crate::bay::on()) {
+            // A landmark tower is checked round its own middle (bay.rs `tower_hero_at`).
+            tall = true;
+            (cx, cz) = (hx, hz);
+        } else if crate::bay::on() {
             // Find a tall building column near `at` (blast may be on an outer wall or inside a fresh crater).
             let mut seed: Option<[i32; 2]> = None;
             'find: for r in [0i32, 32, 64, 112] {
@@ -4360,6 +4365,8 @@ impl Bodies {
         if !tall {
             return false;
         }
+        support::tall_say(13, cx);
+        support::tall_say(14, cz);
         if self.scars.len() >= 48 {
             self.scars.remove(0);
         }
@@ -4500,6 +4507,7 @@ impl Bodies {
         }
 
         let loose = support::tall_far_loose(&blocks, &overburden, &self.scars);
+        support::tall_say(9, loose.iter().zip(&blocks.count).filter(|&(&l, &c)| l && c > 0).count() as i32);
         // Find vertical range of loose non-ground built blocks.
         let (mut lo_by, mut hi_by, mut loose_count) = (bny, 0usize, 0usize);
         for by in 0..bny {

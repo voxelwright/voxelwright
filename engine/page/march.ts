@@ -898,6 +898,8 @@ export interface Marcher {
   maps: boolean
   /** What is straight ahead: how far (finest cells), of what, what colour. `plain` asks without the skips over empty air. */
   pick(view: View, plain?: boolean): Promise<{ t: number; material: number; colour: number } | null>
+  /** The pipelines a frame had to compile where it stood (a hitch of a tenth of a second or more each), by their keys: none warmed ahead for them. */
+  readonly compiledOnTheSpot: readonly string[]
   /** How many pixels wide a thing must be to be drawn as itself: 1 is every cell that can be seen, 2 is half as fine. */
   detail: number
   /** How hard it rains, 0 to 1. */
@@ -1298,6 +1300,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   if (initVisPlain) visPipelines.set(visKeyOf(false, false, false), initVisPlain)
   if (initVisMirrors) visPipelines.set(visKeyOf(true, false, false), initVisMirrors)
   const visMaking = new Map<string, Promise<unknown>>()
+  const onTheSpot: string[] = []
 
   const shadePipelines = new Map<string, GPURenderPipeline>([[shadeKeyOf(false, false, false, false, false, format, false, gtaoWanted), initPlain]])
   if (initMirrors) shadePipelines.set(shadeKeyOf(true, false, false, false, false, format, false, gtaoWanted), initMirrors)
@@ -1320,6 +1323,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     const k = visKeyOf(mirrors, far, isUnder)
     let p = visPipelines.get(k)
     if (!p && visModNow) {
+      onTheSpot.push(`vis ${k}`)
       p = device.createComputePipeline(visDesc(visModNow, mirrors, far, isUnder))
       visPipelines.set(k, p)
     }
@@ -1341,10 +1345,14 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     warmShade(true, false, true, false, true, undefined, format, false, gtaoWanted, false, false, false)
     if (GI_ON) warmShade(true, false, false, false, false, undefined, format, false, gtaoWanted, false, true, false)
   }
+  // And a tool's aim (`pick`, one pixel read back): it has nothing to fall back on, and the first rocket or charge
+  // compiled it where the frame stood, 220 ms (test/salesforce-rockets.mjs `compiledOnTheSpot`).
+  warmShade(false, false, false, false, false, undefined, 'rgba8unorm', true, false)
   const requireShadePipeline = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ = false, targetFormat: GPUTextureFormat = format, readback = false, useGtao = false, useCluster = false, useGi = false, useRestir = false) => {
     const k = shadeKeyOf(mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir)
     let p = shadePipelines.get(k)
     if (!p) {
+      onTheSpot.push(`shade ${k}`)
       p = device.createRenderPipeline(shadeDesc(shadeModNow, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir))
       shadePipelines.set(k, p)
     }
@@ -1842,6 +1850,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       return next
     },
     get glassReady() { return glassReady },
+    get compiledOnTheSpot() { return onTheSpot },
     get gtaoRan() { return lastGtaoRan },
     get giRan() { return lastGiRan },
     get restirRan() { return lastRestirRan },

@@ -2550,8 +2550,11 @@ async function main() {
       axis = next[0] < next[1] ? (next[0] < next[2] ? 0 : 2) : next[1] < next[2] ? 1 : 2
       t = next[axis]; next[axis] += each[axis]; cell[axis] += step[axis]
     }
-    // (a loose piece, as a ball round its middle, nearer than the world)
-    let best = world?.dist ?? reach, body: RayHit | null = null
+    return pieceHit(from, d, world?.dist ?? reach) ?? world
+  }
+  /** A loose piece along a ray (`d` a unit), as a ball round its middle, nearer than `best` cells: or null. */
+  const pieceHit = (from: readonly number[], d: readonly number[], best: number): RayHit | null => {
+    let body: RayHit | null = null
     for (const [id, p] of moving) {
       const r = Math.hypot(p.born.size[0], p.born.size[1], p.born.size[2]) * p.cell * 0.4, o = [p.pos[0] - from[0], p.pos[1] - from[1], p.pos[2] - from[2]]
       const along = o[0] * d[0] + o[1] * d[1] + o[2] * d[2], off = o[0] * o[0] + o[1] * o[1] + o[2] * o[2] - along * along
@@ -2559,7 +2562,17 @@ async function main() {
       const at = along - Math.sqrt(r * r - off)
       if (at > 0 && at < best) { best = at; const pos: V3 = [from[0] + d[0] * at, from[1] + d[1] * at, from[2] + d[2] * at]; body = { pos, normal: unitV([pos[0] - p.pos[0], pos[1] - p.pos[1], pos[2] - p.pos[2]]), dist: at, bodyId: id } }
     }
-    return body ?? world
+    return body
+  }
+  /** As `rayHit`, the world's cells as the GPU draws them (march.ts `pick`, one pixel looking along the ray), so no
+   * sector is made on this thread; loose pieces as `rayHit` has them, at the time it answers. */
+  const rayHitLater = async (from: readonly number[], dir: readonly number[], reach: number): Promise<RayHit | null> => {
+    const d = unitV(dir), side = Math.abs(d[1]) > 0.99 ? [1, 0, 0] : [0, 1, 0]
+    const right = unitV([d[1] * side[2] - d[2] * side[1], d[2] * side[0] - d[0] * side[2], d[0] * side[1] - d[1] * side[0]])
+    const up: V3 = [right[1] * d[2] - right[2] * d[1], right[2] * d[0] - right[0] * d[2], right[0] * d[1] - right[1] * d[0]]
+    const got = await march.pick({ eye: [from[0], from[1], from[2]], forward: [d[0], d[1], d[2]], right: [right[0], right[1], right[2]], up, tanHalf: 0.0001 })
+    const world: RayHit | null = got && got.t <= reach ? { pos: [from[0] + d[0] * got.t, from[1] + d[1] * got.t, from[2] + d[2] * got.t], normal: [-d[0], -d[1], -d[2]], dist: got.t, bodyId: 0, mirror: got.material === 11, hard: got.material === 5 } : null
+    return pieceHit(from, d, world?.dist ?? reach) ?? world
   }
   /** A weapon's work, told to the mover and answered as a blast is. */
   const fight = (c: Combat) => { if (far) return; waiting++; mover.postMessage({ combat: c } satisfies Ask); bodies = Math.max(bodies, 1) }
@@ -2679,6 +2692,7 @@ async function main() {
       combatAudio: combatEars,
       emitSparks: (at, dir, count, colour) => smoke.emitMoltenSparks(at, count, dir, colour),
       raycast: rayHit,
+      raycastLater: rayHitLater,
       groundAt: (x, z) => core.ground_at(Math.round(x), Math.round(z)),
       carveCells,
       // The blade through loose pieces it passes (the world's cells come as the arena's kerf).

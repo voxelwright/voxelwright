@@ -2463,6 +2463,33 @@ fn release_bits_fast(r: &mut Region, shove: Option<([i32; 3], i32)>) -> (Vec<Loo
 /// How big the blocks are that a wide box is asked about in, in cells.
 pub const BLOCK: usize = 4;
 
+/// What the last tall-tower checks found (`tall_far_loose`, bodies.rs `ask_tall_far`), for the checks and for finding why a
+/// tower stood (lib.rs `tall_far_said`): [0] checks run, [1] scars in the box, [2] the tower's footprint (blocks),
+/// [3] 1 if that footprint reached the box's side, [4] its cross-section above the scars, [5] the weakest plane's
+/// support, [6] that plane, [7] 1 if it was taken for a standalone tall tower, [8] 1 if it sheared, [9] loose blocks
+/// found, [10..13] the box's low corner (cells), [13..15] where the last blast asked for was centred (x, z), [15] what
+/// is left of the tower's outer ring at its weakest height (percent; -1: not measured). [8] is 1 when it sheared for
+/// its whole cross-section, 2 for its ring.
+pub fn tall_said() -> [i32; 16] {
+    TALL_SAID.with(|s| s.get())
+}
+pub(crate) fn tall_say(at: usize, value: i32) {
+    TALL_SAID.with(|s| {
+        let mut said = s.get();
+        said[at] = value;
+        s.set(said);
+    })
+}
+thread_local! {
+    static TALL_SAID: std::cell::Cell<[i32; 16]> = const { std::cell::Cell::new([0; 16]) };
+}
+
+/// How many blocks (of 0.8 m) deep a tall tower's outer ring is, in `tall_far_loose`: as deep as rockets reach into a face.
+const RING: usize = 2;
+/// How much of that ring (percent), gone at one height, brings a tall tower down: two of Salesforce Tower's faces
+/// cut along their foot by about thirty rockets from one corner of the street.
+const RING_CUT: u64 = 30;
+
 /// Coarse 64 m skyscraper structural check (`by = 8` blocks, e.g. `80x32x80`) with real vertical overburden weight
 /// (`overburden[x + nx * z]` = solid building cells standing above the box's top layer in column `(x, z)`).
 /// Allows wide 50-60 m skyscrapers like the Transamerica Pyramid to fit completely inside the box without false
@@ -2477,6 +2504,10 @@ pub fn tall_far_loose(blocks: &Blocks, overburden: &[u32], scars: &[([i32; 3], i
     let by_i = by as i32;
     let active_ny = active_layers(r);
     let active_n = active_ny * layer;
+    tall_say(0, tall_said()[0] + 1);
+    for (k, v) in [(1, 0), (2, 0), (3, 0), (4, 0), (5, 0), (6, 0), (7, 0), (8, 0), (9, 0), (10, r.low[0]), (11, r.low[1]), (12, r.low[2])] {
+        tall_say(k, v);
+    }
     if active_n == 0 || n == 0 {
         return vec![false; n];
     }
@@ -2593,20 +2624,25 @@ pub fn tall_far_loose(blocks: &Blocks, overburden: &[u32], scars: &[([i32; 3], i
         }
         let h = holder_of(i, how, nx, layer);
         let mat_h = material(cells[h]);
+        // The ground's blocks are sampled with no count of their own (bodies.rs `sample_col_coarse8` writes earth and
+        // leaves its count 0), so a face of 1: every tower standing on it was crushed at its foot, a blast anywhere on
+        // it let it go, and one rocket at Salesforce Tower's foot brought it down. What rests on the ground is borne
+        // over its own face.
+        let face_h = if ground[h] { block_face(i).max(64) } else { block_face(h) };
         let over = if how == RESTS {
             let cap = if rubble(cells[h]) && !rubble(cells[i]) {
-                32u32.saturating_mul(block_face(h))
+                32u32.saturating_mul(face_h)
             } else if mat_h == STEEL {
-                bears(STEEL).saturating_mul(block_face(h))
+                bears(STEEL).saturating_mul(face_h)
             } else {
                 // Tall masonry/concrete skyscraper columns carry ~2.4x their own 250 m static overburden,
                 // so punching moderate facade holes holds while destroying ~65-75%+ of the base buckles the tower.
                 let b_cap = (bears(mat_h) / 6).min(5_500);
-                b_cap.saturating_mul(block_face(h))
+                b_cap.saturating_mul(face_h)
             };
             load[i] > cap
         } else {
-            load[i] > join_carries(material(cells[i]), mat_h).saturating_mul(block_face(i).min(block_face(h)))
+            load[i] > join_carries(material(cells[i]), mat_h).saturating_mul(block_face(i).min(face_h))
         };
         if unheld[h] || over {
             unheld[i] = true;
@@ -2634,6 +2670,7 @@ pub fn tall_far_loose(blocks: &Blocks, overburden: &[u32], scars: &[([i32; 3], i
             {
                 continue;
             }
+            tall_say(1, tall_said()[1] + 1);
             let sx = ((at[0] - r.low[0]) / by_i) as usize;
             let sy = ((at[1] - r.low[1]) / by_i) as usize;
             let sz = ((at[2] - r.low[2]) / by_i) as usize;
@@ -2719,6 +2756,9 @@ pub fn tall_far_loose(blocks: &Blocks, overburden: &[u32], scars: &[([i32; 3], i
             let is_tall_tower = !touches_box_edge
                 && tower_cols.len() >= 20
                 && (tower_overburden >= 120 * 64 * 8 || max_top_by >= sy + 14);
+            tall_say(2, tower_cols.len() as i32);
+            tall_say(3, touches_box_edge as i32);
+            tall_say(7, is_tall_tower as i32);
 
             if is_tall_tower {
                 // Reference shaft cross-section above the blast zone (max over `ref_by..ref_by+3`).
@@ -2735,36 +2775,77 @@ pub fn tall_far_loose(blocks: &Blocks, overburden: &[u32], scars: &[([i32; 3], i
                     }
                     tower_area = tower_area.max(area);
                 }
-                // Find the weakest horizontal plane across the blasted zone (strictly above terrain level).
+                // Its outer ring (`RING` blocks deep, as its footprint is above the scars): what holds a tower up is its
+                // walls and the columns round its edge as much as all that is inside them, and that is what is
+                // reached from outside. A rocket bites 2 m into a face; Salesforce Tower is 54 m of concrete across,
+                // and a third of its cross-section could not be cut from the street.
+                let ring: Vec<usize> = tower_cols
+                    .iter()
+                    .copied()
+                    .filter(|&col| {
+                        let (cx, cz) = (col % nx, col / nx);
+                        (cz.saturating_sub(RING)..=(cz + RING).min(nz - 1))
+                            .any(|z| (cx.saturating_sub(RING)..=(cx + RING).min(nx - 1)).any(|x| !col_in_tower[z * nx + x]))
+                    })
+                    .collect();
+                let mut ring_area = 0u64;
+                for rby in ref_by..(ref_by + 3).min(active_ny) {
+                    let y_off = rby * layer;
+                    let area: u64 = ring
+                        .iter()
+                        .map(|&col| (cells[y_off + col], blocks.count[y_off + col]))
+                        .filter(|&(k, _)| k != 0 && !is_ground(k) && !rubble(k))
+                        .map(|(_, c)| c as u64)
+                        .sum();
+                    ring_area = ring_area.max(area);
+                }
+                // Find the weakest horizontal plane across the blasted zone (strictly above terrain level): of the
+                // whole cross-section, and of the ring.
                 let scan_lo = sy.saturating_sub(4).max(1);
                 let scan_hi = (sy + 3).min(ref_by - 1);
-                let mut min_support = u64::MAX;
-                let mut cut_by = sy;
+                let (mut min_support, mut min_ring) = (u64::MAX, u64::MAX);
+                let (mut cut_by, mut ring_by) = (sy, sy);
+                let holds = |idx: usize| -> u64 {
+                    let k = cells[idx];
+                    if k != 0 && is_ground(k) {
+                        blocks.count[idx].max(64) as u64
+                    } else if k != 0 && !rubble(k) && blocks.count[idx] >= 16 {
+                        blocks.count[idx] as u64
+                    } else {
+                        0
+                    }
+                };
                 for by_c in scan_lo..=scan_hi {
                     let y_off = by_c * layer;
-                    let mut ground_cols = 0usize;
-                    let mut sup = 0u64;
-                    for &col in &tower_cols {
-                        let idx = y_off + col;
-                        let k = cells[idx];
-                        if k != 0 && is_ground(k) {
-                            ground_cols += 1;
-                            sup += blocks.count[idx].max(64) as u64;
-                        } else if k != 0 && !rubble(k) && blocks.count[idx] >= 16 {
-                            sup += blocks.count[idx] as u64;
-                        }
-                    }
+                    let ground_cols = tower_cols.iter().filter(|&&col| cells[y_off + col] != 0 && is_ground(cells[y_off + col])).count();
                     // Skip underground / half-buried terrain layers.
                     if ground_cols * 3 >= tower_cols.len() {
                         continue;
                     }
+                    let sup: u64 = tower_cols.iter().map(|&col| holds(y_off + col)).sum();
                     if sup < min_support {
                         min_support = sup;
                         cut_by = by_c;
                     }
+                    let sup: u64 = ring.iter().map(|&col| holds(y_off + col)).sum();
+                    if sup < min_ring {
+                        min_ring = sup;
+                        ring_by = by_c;
+                    }
                 }
-                // Shear when < 35% of the tower's load-bearing cross-section remains intact at `cut_by`.
-                if tower_area >= 20 * 64 && min_support != u64::MAX && min_support * 100 < tower_area * 35 {
+                tall_say(4, tower_area.min(i32::MAX as u64) as i32);
+                tall_say(5, min_support.min(i32::MAX as u64) as i32);
+                tall_say(15, if ring_area > 0 && min_ring != u64::MAX { (min_ring * 100 / ring_area) as i32 } else { -1 });
+                // Shear when < 35% of the tower's load-bearing cross-section remains intact at `cut_by`, or when its
+                // ring has lost `RING_CUT` percent at one height.
+                let whole_cut = tower_area >= 20 * 64 && min_support != u64::MAX && min_support * 100 < tower_area * 35;
+                let ring_cut = ring_area >= 20 * 64 && min_ring != u64::MAX && min_ring * 100 < ring_area * (100 - RING_CUT);
+                if !whole_cut {
+                    cut_by = ring_by;
+                }
+                tall_say(6, cut_by as i32);
+                if whole_cut || ring_cut {
+                    tall_say(8, if whole_cut { 1 } else { 2 });
                     // Mark this tower from `cut_by` up via 3D flood-fill within `by >= cut_by` (keeping neighbors untouched).
                     let mut fstack: Vec<u32> = Vec::with_capacity(tower_cols.len() * (active_ny - cut_by));
                     for &col in &tower_cols {
@@ -2794,6 +2875,18 @@ pub fn tall_far_loose(blocks: &Blocks, overburden: &[u32], scars: &[([i32; 3], i
                         if uz + 2 < nz { push_n(u + nx, uy); }
                         if uy > cut_by { push_n(u - layer, uy - 1); }
                         if uy + 1 < active_ny { push_n(u + layer, uy + 1); }
+                    }
+                } else {
+                    // It stands, and these two say so for the tower: in its columns what the load above found crushed
+                    // is held, and only what nothing reaches comes loose. Blocks sampled as glass skin under 200 m of
+                    // tower read as crushed, and Salesforce Tower peeled away a floor at a time after three rockets.
+                    for &col in &tower_cols {
+                        for by_c in 0..active_ny {
+                            let idx = by_c * layer + col;
+                            if unheld[idx] && cost_enc[idx] != 0 {
+                                unheld[idx] = false;
+                            }
+                        }
                     }
                 }
             }
@@ -4947,6 +5040,62 @@ fell.push(format!("at {x} {z}: {unheld} cells of materials {kinds:?} are not hel
             max_slice < 4.0,
             "every SupportJob(50_000) slice on 160x224x160 must complete in < 4.0 ms in release mode (got max={max_slice:.2} ms, slices={min_slice_ms:?})"
         );
+    }
+
+    #[test]
+    fn tall_far_loose_shears_a_tower_cut_round_its_ring_and_not_one_chipped() {
+        // A solid tower 20 x 20 blocks (16 m) across standing 22 blocks in a 40 x 24 x 40 box, 160 m more of it above
+        // the box: cut 2 blocks deep along the foot of two faces (as rockets from one corner of the street do) it
+        // comes down; cut along half of one face it stands.
+        let fall = |cut: &dyn Fn(usize, usize) -> bool| -> (usize, usize) {
+            let (nx, ny, nz) = (40usize, 24usize, 40usize);
+            let layer = nx * nz;
+            let mut region = Region::new([0, 0, 0], [nx, ny, nz]);
+            let mut count = vec![0u8; nx * ny * nz];
+            let concrete = crate::kinds::kind(CONCRETE, 1);
+            for by in 0..2 {
+                for i in by * layer..(by + 1) * layer {
+                    region.cells[i] = crate::kinds::kind(EARTH, 0);
+                }
+            }
+            for by in 2..ny {
+                for bz in 10..30 {
+                    for bx in 10..30 {
+                        if (3..5).contains(&by) && cut(bx, bz) {
+                            continue;
+                        }
+                        let i = bx + nx * (bz + nz * by);
+                        region.cells[i] = concrete;
+                        count[i] = 64;
+                    }
+                }
+            }
+            let mut overburden = vec![0u32; layer];
+            for bz in 10..30 {
+                for bx in 10..30 {
+                    overburden[bz * nx + bx] = 1600 * 64;
+                }
+            }
+            let blocks = Blocks { region, count, by: 8 };
+            let loose = tall_far_loose(&blocks, &overburden, &[([11 * 8, 4 * 8, 20 * 8], 12)]);
+            let (mut gone, mut all) = (0, 0);
+            for by in 5..ny {
+                for bz in 10..30 {
+                    for bx in 10..30 {
+                        all += 1;
+                        gone += loose[bx + nx * (bz + nz * by)] as usize;
+                    }
+                }
+            }
+            (gone, all)
+        };
+        let (gone, all) = fall(&|bx, bz| bx < 12 || bz < 12);
+        assert_eq!(gone, all, "cut along two faces, {gone} of {all} blocks above came loose");
+        assert_eq!(tall_said()[8], 2, "it was its ring that gave");
+        let (gone, _) = fall(&|_, _| false);
+        assert_eq!(gone, 0, "standing whole on the ground, {gone} blocks above came loose");
+        let (gone, _) = fall(&|bx, bz| bx < 12 && (15..25).contains(&bz));
+        assert_eq!(gone, 0, "chipped along half of one face, {gone} blocks above came loose");
     }
 
     #[test]

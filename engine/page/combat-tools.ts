@@ -203,6 +203,12 @@ export interface CombatToolCallbacks {
   emitSparks?(at: Vec3, dir: Vec3, count: number, color: Vec3): void
   /** First thing along a ray within `maxDist` cells. Without it shots fly to their range and lasers go straight. */
   raycast?(origin: Vec3, dir: Vec3, maxDist: number): RayHit | null
+  /**
+   * The same, answered a frame or two later from the GPU's own picture of the world. A rocket asks this when it can:
+   * asked on the page's thread, a ray made the cells of every sector it crossed, and a rocket into a landmark tower a
+   * previous rocket had changed took 100 to 230 ms of a frame (test/salesforce-rockets.mjs).
+   */
+  raycastLater?(origin: Vec3, dir: Vec3, maxDist: number): Promise<RayHit | null>
   /** Height of the ground's top (cells) at a column, for `meleeGround: 'plane'` and the tennis court. */
   groundAt?(x: number, z: number): number
   /** Cells a blade carved out of the world (x, y, z triplets): the page edits them out. */
@@ -607,9 +613,18 @@ export async function createCombatTools(
     const d = unit(dir)
     const muzzle = muzzleOf(from, d)
     rocketsFired++
-    const hit = cb.raycast?.(muzzle, d, ROCKET_SPEED * ROCKET_FLIGHT) ?? null
-    const hitAt = now + (hit ? hit.dist : ROCKET_SPEED * ROCKET_FLIGHT) / ROCKET_SPEED
-    rockets.push({ pos: muzzle, dir: d, born: now, hitAt, hit, trail: [muzzle] })
+    if (cb.raycastLater) {
+      // In flight at once; where it meets the world is known a frame or two later, long before it gets there.
+      const r: Rocket = { pos: muzzle, dir: d, born: now, hitAt: now + ROCKET_FLIGHT, hit: null, trail: [muzzle] }
+      rockets.push(r)
+      void cb.raycastLater(muzzle, d, ROCKET_SPEED * ROCKET_FLIGHT).then((hit) => {
+        if (hit && rockets.includes(r)) { r.hit = hit; r.hitAt = r.born + hit.dist / ROCKET_SPEED }
+      }, () => {})
+    } else {
+      const hit = cb.raycast?.(muzzle, d, ROCKET_SPEED * ROCKET_FLIGHT) ?? null
+      const hitAt = now + (hit ? hit.dist : ROCKET_SPEED * ROCKET_FLIGHT) / ROCKET_SPEED
+      rockets.push({ pos: muzzle, dir: d, born: now, hitAt, hit, trail: [muzzle] })
+    }
     flashes.push({ at: muzzle, born: now, life: 0.07, radius: 0.8, color: [3, 1.8, 0.6] })
   }
 

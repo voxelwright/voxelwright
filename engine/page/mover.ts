@@ -108,6 +108,8 @@ const join = (core: Core, j: Joint): number => {
   }
 }
 let ready: Promise<Core> = open<Core>(new URL('./core.wasm', import.meta.url).href)
+// For the checks (test/salesforce-rockets.mjs): the core this worker moves things with, read in the worker itself.
+Object.defineProperty(globalThis, 'moverCore', { get: () => ready })
 /** Optional sector cache cap forwarded from main.ts by device tier so phones never blow Jetsam limits. */
 let keepBudget: number | null = null
 const applyBudget = (p: Promise<Core>): Promise<Core> => p.then((core) => { if (keepBudget !== null) core.world_memory_budget?.(keepBudget); return core })

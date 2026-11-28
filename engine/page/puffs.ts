@@ -92,6 +92,10 @@ const MOST = 3072
 const GRID_PUFFS_MAX = 384
 /** A puff that lives longer than this many seconds is one of the first KEPT. */
 const LASTS = 8, KEPT = 384
+/** How many live puffs round a blast make the air there thick: past it a blast adds fewer of its own (`blast`). Rockets
+ * hammered into one place at eight a second stacked over 300 puffs there, each a layer of the screen for the GPU, and
+ * the frames went from 17 to 50 ms and stayed there for a minute (test/salesforce-rockets.mjs). */
+const CROWDED = 120
 /** Numbers a puff as the GPU is told it: where (finest cells from the anchor) and how big; its colour and how much it covers; how hot, its own number, how far through its life. */
 const EACH = 12
 
@@ -450,6 +454,8 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
   const size = new Float32Array(MOST), grow = new Float32Array(MOST), life = new Float32Array(MOST), span = new Float32Array(MOST)
   const heat = new Float32Array(MOST), cool = new Float32Array(MOST), rise = new Float32Array(MOST), drag = new Float32Array(MOST)
   const tone = new Float32Array(MOST * 4), seed = new Float32Array(MOST), late = new Float32Array(MOST), wind = new Float32Array(MOST)
+  /** How wide each grows at most: what it would reach over the life it was made with, so one kept on longer does not keep growing (0: no bound). */
+  const widest = new Float32Array(MOST)
   const packed = new Float32Array(MOST * EACH)
   const order = new Uint16Array(MOST), far = new Float32Array(MOST)
   // Scratch storage for sorting regular puffs + advected grid cells together back-to-front.
@@ -487,10 +493,32 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
     p[i * 3] = at[0] + dx * spread; p[i * 3 + 1] = at[1] + dy * spread; p[i * 3 + 2] = at[2] + dz * spread
     v[i * 3] = dx * out + (o.drift?.[0] ?? 0); v[i * 3 + 1] = dy * out + up + (o.drift?.[1] ?? 0); v[i * 3 + 2] = dz * out + (o.drift?.[2] ?? 0)
     size[i] = o.size; grow[i] = o.grow; life[i] = span[i] = o.life; heat[i] = o.heat; cool[i] = o.cool; rise[i] = o.rise; drag[i] = o.drag
+    widest[i] = Math.max(0.05, o.size + Math.max(0, o.grow) * o.life)
     tone.set([o.colour[0], o.colour[1], o.colour[2], o.cover], i * 4)
     seed[i] = Math.floor(Math.random() * 65536)
     late[i] = o.late ?? 0
     wind[i] = o.wind ?? 1
+  }
+  /** How many live puffs are within `reach` cells of `at` (a flame drawn for one frame is not counted). */
+  const crowd = (at: readonly [number, number, number], reach: number) => {
+    const r2 = reach * reach
+    let n = 0
+    for (let i = 0; i < MOST; i++) {
+      if (life[i] <= 0 || late[i] < 0) continue
+      const dx = p[i * 3] - at[0], dy = p[i * 3 + 1] - at[1], dz = p[i * 3 + 2] - at[2]
+      if (dx * dx + dy * dy + dz * dz < r2) n++
+    }
+    return n
+  }
+  /** The kept puff (one that lasts) nearest `at` within `reach` cells, or -1. */
+  const keptNear = (at: readonly [number, number, number], reach: number) => {
+    let best = -1, bestD = reach * reach
+    for (let i = 0; i < KEPT; i++) {
+      if (life[i] <= 0) continue
+      const dx = p[i * 3] - at[0], dy = p[i * 3 + 1] - at[1], dz = p[i * 3 + 2] - at[2], d = dx * dx + dy * dy + dz * dz
+      if (d < bestD) { bestD = d; best = i }
+    }
+    return best
   }
   const fireX = new Float64Array(6), fireY = new Float64Array(6), fireZ = new Float64Array(6)
   const fireW = new Float32Array(6), fireHeat = new Float32Array(6), fireSize = new Float32Array(6)
@@ -564,29 +592,40 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       puff(at, 0, 0, 0, { size: r * 2.6, grow: r * 6, life: 0.12, heat: 1, cool: 0, rise: 0, drag: 0, colour: [0, 0, 0], cover: 0 })
       // Its light on what is round it, for as long as the ball of fire burns: a wide dull glow, added to the picture.
       puff(at, 0, 0, 0, { size: r * 4.2, grow: r * 1.5, life: 0.7, heat: 0.13, cool: 0.18, rise: 0, drag: 0, colour: [0, 0, 0], cover: 0 })
+      // Where the air is already thick with smoke (one place hammered), the ball of fire and its smoke go into it and
+      // add fewer puffs: past a few layers another shows nothing new, and each costs the GPU a layer of the screen.
+      const room = Math.max(0.2, 1 - crowd(at, r * 4 + 60) / CROWDED), some = (n: number) => Math.max(1, Math.round(n * room))
       // The heart of it stays white-hot longest.
-      for (let k = 3; k > 0; k--) puff(at, r * 0.2, rnd(5, 20), 20, { size: r * rnd(0.35, 0.5), grow: r * 0.6, life: rnd(1.1, 1.5), heat: 0.95, cool: rnd(0.6, 0.75), rise: 50, drag: 3, colour: [0.13, 0.12, 0.11], cover: 0.5 })
+      for (let k = some(3); k > 0; k--) puff(at, r * 0.2, rnd(5, 20), 20, { size: r * rnd(0.35, 0.5), grow: r * 0.6, life: rnd(1.1, 1.5), heat: 0.95, cool: rnd(0.6, 0.75), rise: 50, drag: 3, colour: [0.13, 0.12, 0.11], cover: 0.5 })
       // The ball of fire: hot lumps thrown out, that swell and climb, and are black smoke in a second and a half.
       // Cooling in half a second, the ball was gone before it could be seen to be one.
       // A big blast's puffs are bigger, not many more: they are drawn over one another, and that is what costs.
-      for (let k = Math.min(16, Math.max(6, Math.round(r * 0.8))); k > 0; k--) {
+      for (let k = some(Math.min(16, Math.max(6, Math.round(r * 0.8)))); k > 0; k--) {
         puff(at, r * 0.5, r * rnd(2, 5.5), r * 2, { size: r * rnd(0.45, 0.9), grow: r * 1.2, life: rnd(1.2, 1.9), heat: rnd(0.6, 0.8), cool: rnd(0.42, 0.62), rise: 70, drag: 3.2, colour: [0.13, 0.12, 0.11], cover: 0.7 })
       }
       // Tongues of it: small, fast and soon out, so its edge is ragged and not a disc.
-      for (let k = Math.min(10, Math.max(5, Math.round(r * 0.5))); k > 0; k--) {
+      for (let k = some(Math.min(10, Math.max(5, Math.round(r * 0.5)))); k > 0; k--) {
         puff(at, r * 0.4, r * rnd(6, 11), r * 2.5, { size: r * rnd(0.18, 0.34), grow: r * 0.5, life: rnd(0.45, 0.8), heat: 0.85, cool: rnd(0.9, 1.3), rise: 40, drag: 3.6, colour: [0.1, 0.09, 0.08], cover: 0.3 })
       }
       // The smoke it leaves: grey, slow, rising for seconds.
       // Dark at first and thick, a column that stands for some seconds.
-      for (let k = Math.min(18, Math.max(7, Math.round(r * 0.8))); k > 0; k--) {
+      for (let k = some(Math.min(18, Math.max(7, Math.round(r * 0.8)))); k > 0; k--) {
         const grey = rnd(0.16, 0.42)
         puff(at, r * 0.7, rnd(8, 30), rnd(15, 45), { size: r * rnd(0.6, 1.1), grow: r * 0.6, life: rnd(3.5, 7.5), heat: 0, cool: 0, rise: 24, drag: 1.1, colour: [grey, grey, grey * 1.04], cover: 0.62, late: 0.16 })
       }
       // And the air it leaves: the dust of what it broke, wide and thin, that hangs over the place for a minute
       // and more. It is heavy in the air (the wind moves it a metre in ten seconds): lighter, it had left the
       // street it was made in before anyone looked. Two a blast, however big: they are wide, and wide things drawn over one another cost.
+      // Where such dust already hangs, it is thickened and kept on instead: a hundred rockets into one place made two
+      // hundred of them there, each 5 m and growing for a minute and a half, and the frames stayed slow until they went.
       if (r >= 12) for (let k = 2; k > 0; k--) {
-        const pale = rnd(0.5, 0.62)
+        const pale = rnd(0.5, 0.62), there = keptNear(at, r * 3 + 30)
+        if (there >= 0) {
+          life[there] = Math.max(life[there], rnd(70, 110)); span[there] = Math.max(span[there], life[there])
+          tone[there * 4 + 3] = Math.min(0.48, tone[there * 4 + 3] + 0.03)
+          widest[there] = Math.max(widest[there], Math.min(r * 7, size[there] + r * 0.5))
+          continue
+        }
         puff(at, r * 1.2, rnd(4, 14), rnd(4, 10), { size: r * rnd(3, 4.4), grow: r * 0.12, life: rnd(70, 110), heat: 0, cool: 0, rise: 4, drag: 6, colour: [pale, pale * 0.97, pale * 0.92], cover: 0.3 })
       }
       feedGrid(at, Math.min(2.4, 0.75 + r * 0.08), 2.2, 18)
@@ -594,8 +633,9 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
     },
     dust(at, radius, count, colour) {
       // Thrown out along the ground more than up, and slow to clear: it hangs over where a thing came down for
-      // some seconds after all is still.
-      for (let k = count; k > 0; k--) {
+      // some seconds after all is still. Where a heap is coming down and the dust is thick already, less of it.
+      const room = Math.max(0.15, 1 - crowd(at, radius * 2 + 60) / CROWDED)
+      for (let k = Math.max(1, Math.round(count * room)); k > 0; k--) {
         puff(at, radius * 0.7, rnd(10, 34), rnd(1, 7), { size: rnd(5, 11) + radius * 0.45, grow: rnd(5, 11), life: rnd(4, 9), heat: 0, cool: 0, rise: 2, drag: 1.7, colour, cover: 0.36 })
       }
     },
@@ -638,6 +678,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       v[i * 3 + 2] = vel[2] * 0.28 + (Math.random() - 0.5) * 8.5
       size[i] = 2.1 + 2.5 * k + Math.random() * 1.2
       grow[i] = 6.2 + 5.5 * k
+      widest[i] = 0
       life[i] = span[i] = 0.85 + 0.95 * k + Math.random() * 0.45
       heat[i] = 0; cool[i] = 0; rise[i] = 3.4 + 2.8 * k; drag[i] = 2.4
       tone.set([colour[0], colour[1], colour[2], 0.28 + 0.36 * k], i * 4)
@@ -657,6 +698,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
           v[i * 3 + 2] = dir[2] * (26 + k * 16) + (Math.random() - 0.5) * 1.2
           size[i] = k === 0 ? 1.0 : k === 1 ? 1.22 : 0.92
           grow[i] = 1.6 + k * 0.75
+          widest[i] = 0
           life[i] = span[i] = 0.08 + k * 0.02
           heat[i] = k === 0 ? 1.0 : k === 1 ? 0.90 : 0.78
           cool[i] = 6.0; rise[i] = 1.2; drag[i] = 5.4
@@ -677,6 +719,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
           v[i * 3 + 2] = dir[2] * (24 + k * 12) + (Math.random() - 0.5) * 1.4
           size[i] = k === 0 ? 0.95 : k === 1 ? 1.18 : 0.90
           grow[i] = 1.6 + k * 0.8
+          widest[i] = 0
           life[i] = span[i] = 0.11 + k * 0.024
           heat[i] = k === 0 ? 1.0 : k === 1 ? 0.88 : 0.68
           cool[i] = 5.0; rise[i] = 1.8; drag[i] = 5.6
@@ -688,7 +731,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       const j = KEPT + (next++ % (MOST - KEPT))
       p[j * 3] = at[0]; p[j * 3 + 1] = at[1]; p[j * 3 + 2] = at[2]
       v[j * 3] = dir[0] * 18 + (Math.random() - 0.5) * 3.5; v[j * 3 + 1] = dir[1] * 18 + 3.2; v[j * 3 + 2] = dir[2] * 18 + (Math.random() - 0.5) * 3.5
-      size[j] = 1.45; grow[j] = 4.2; life[j] = span[j] = pop ? 0.48 : 0.38
+      size[j] = 1.45; grow[j] = 4.2; widest[j] = 0; life[j] = span[j] = pop ? 0.48 : 0.38
       heat[j] = 0; cool[j] = 0; rise[j] = 6.5; drag[j] = 3.2
       tone.set([0.28, 0.29, 0.32, pop ? 0.26 : 0.18], j * 4)
       seed[j] = Math.floor(Math.random() * 65536)
@@ -780,7 +823,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         v[i * 3 + 1] = v[i * 3 + 1] * slow + rise[i] * dt
         v[i * 3 + 2] *= slow
         for (let a = 0; a < 3; a++) p[i * 3 + a] += v[i * 3 + a] * dt
-        size[i] = Math.max(0.05, size[i] + grow[i] * dt)
+        size[i] = Math.max(0.05, widest[i] > 0 ? Math.min(widest[i], size[i] + grow[i] * dt) : size[i] + grow[i] * dt)
         heat[i] = Math.max(0, heat[i] - cool[i] * dt)
       }
       if (grid && solidSampler) grid.step(dt, 6, 0)

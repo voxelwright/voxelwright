@@ -3645,6 +3645,25 @@ fn heroes_at(x: i32, z: i32, size: i32) -> ([Option<(Hero, f32, f32)>; 2], u8) {
     })
 }
 
+/// The middle of the landmark tower standing at a column (x, z, in cells), if one does whose top is above `above` and
+/// whose own box is no more than 40 m from its middle to a side: a tower, not a bridge or a park. A blast at its foot
+/// is centred on it from this (bodies.rs `ask_tall_far`): Salesforce Tower stands turned 45 degrees, its box reaches
+/// 48 m along the world's axes, and found by walking out from the blast the middle came out 23 m off, the tower
+/// crossed the side of the box it was checked in, and it was never taken for a tower: blasted through at its foot it
+/// stood on nothing.
+pub fn tower_hero_at(x: i32, z: i32, above: i32) -> Option<[i32; 2]> {
+    let (heroes, n) = heroes_at(x, z, 1);
+    heroes.iter().take(n as usize).flatten().find_map(|(h, _, _)| {
+        let r = heroes::reach(h.sort)?;
+        if h.at[1] + (r[4] * 10.0) as i32 <= above || [r[0], r[2], r[3], r[5]].iter().any(|v| v.abs() > 40.0) {
+            return None;
+        }
+        // The middle of its box, in its own frame, back to the world's (`Hero::local` turned round).
+        let (u, w) = ((r[0] + r[3]) * 0.5, (r[2] + r[5]) * 0.5);
+        Some([h.at[0] + ((u * h.along[0] - w * h.along[1]) * 10.0).round() as i32, h.at[2] + ((u * h.along[1] + w * h.along[0]) * 10.0).round() as i32])
+    })
+}
+
 /// The top solid cell of a measured stair tread. Its upper face is the walking height.
 fn tread_ground(places: &[Option<(Hero, f32, f32)>]) -> Option<f32> {
     places.iter().flatten().find_map(|(h, u, w)| {
@@ -4500,10 +4519,17 @@ pub fn column_built(x: i32, z: i32) -> (i32, i32, Kind) {
         };
         if hero_n > 0 {
             for slot in heroes.iter().take(hero_n as usize) {
-                if let Some((h, _, _)) = slot {
+                if let Some((h, u, w)) = slot {
                     if let Some(r) = heroes::reach(h.sort) {
-                        let hi = h.at[1] + (r[4] * 10.0) as i32;
-                        if hi > top {
+                        // A tower whose rule says its own columns: that column, and nothing of the map's under its box
+                        // where the rule is all there is (`owns`). Any other landmark: the whole height of its box.
+                        let own = heroes::column_top(h.sort, *u, *w);
+                        if own.is_some() && heroes::owns(h.sort, *u, 0.0, *w) {
+                            (top, wall_kind) = (g, 0 as Kind);
+                        }
+                        let rise = own.unwrap_or(r[4]);
+                        let hi = h.at[1] + (rise * 10.0) as i32;
+                        if rise > 0.0 && hi > top {
                             top = hi;
                             wall_kind = kind(CONCRETE, WHITE);
                         }

@@ -235,6 +235,40 @@ const SF_TAPER: [(f32, f32); 19] = [
     (271.0, 0.77), (282.0, 0.737), (293.0, 0.69), (304.0, 0.632), (310.0, 0.608), (315.0, 0.578), (320.0, 0.545), (323.0, 0.522), (325.0, 0.50), (326.0, 0.48),
 ];
 
+/// How far outside Salesforce Tower's wall a place at height `y` is, in metres (inside is less than 0): a square with
+/// round corners, `SF_HALF` across its flats at the foot, drawn in by `SF_TAPER` as it rises.
+fn sf_outside(u: f32, y: f32, w: f32) -> f32 {
+    let a = SF_HALF * between(&SF_TAPER, y);
+    let r = a * SF_ROUND;
+    let (qu, qw) = (u.abs() - (a - r), w.abs() - (a - r));
+    (qu.max(0.0) * qu.max(0.0) + qw.max(0.0) * qw.max(0.0)).sqrt() + qu.max(qw).min(0.0) - r
+}
+
+/// The height (metres over its foot) of the top of what a landmark tower holds over the place (u, w) of its own
+/// frame, 0 where it holds nothing; None for a landmark not said here (the whole height of its box is taken). For
+/// what weighs on what when the tower is broken at its foot (bodies.rs `TallFar`): Salesforce Tower taken as its box
+/// was a square 68 m across turned 45 degrees, which reached the side of the box it is checked in.
+pub fn column_top(sort: u32, u: f32, w: f32) -> Option<f32> {
+    match sort {
+        SALESFORCE => {
+            if sf_outside(u, 0.0, w) > 0.0 {
+                return Some(0.0);
+            }
+            // It only draws in as it rises: the top is where the place leaves it, found by halving.
+            let (mut lo, mut hi) = (0.0f32, SF_TOP);
+            if sf_outside(u, SF_TOP - 0.01, w) <= 0.0 {
+                return Some(SF_TOP);
+            }
+            for _ in 0..14 {
+                let mid = (lo + hi) * 0.5;
+                if sf_outside(u, mid, w) <= 0.0 { lo = mid } else { hi = mid }
+            }
+            Some(lo)
+        }
+        _ => None,
+    }
+}
+
 fn salesforce(u: f32, y: f32, w: f32, s: f32) -> Kind {
     if y < 0.0 || y >= SF_TOP {
         return 0;
@@ -3052,6 +3086,23 @@ pub fn faces_at() -> *const u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn salesforce_columns_follow_its_outline_and_taper() {
+        // The middle is the whole height; out past the flats, and in the round of a corner, nothing.
+        assert_eq!(column_top(SALESFORCE, 0.0, 0.0), Some(SF_TOP));
+        assert_eq!(column_top(SALESFORCE, 30.0, 0.0), Some(0.0));
+        assert_eq!(column_top(SALESFORCE, 26.0, 26.0), Some(0.0));
+        assert_eq!(column_top(SALESFORCE, 33.0, -33.0), Some(0.0));
+        // Near a flat's face it stops where the taper draws the wall in past it: between 120 m and 193 m at 26 m out.
+        let edge = column_top(SALESFORCE, 26.0, 0.0).unwrap();
+        assert!((120.0..193.0).contains(&edge), "26 m out the column stops at {edge} m");
+        // It agrees with the rule's own cells: solid a metre under that top, air a metre over it.
+        assert_ne!(salesforce(26.0, edge - 1.0, 0.0, 0.8), 0);
+        assert_eq!(column_top(SALESFORCE, 0.0, 0.0).map(|t| t > 300.0), Some(true));
+        // A landmark not said here keeps its box's height.
+        assert_eq!(column_top(TRANSAMERICA, 0.0, 0.0), None);
+    }
 
     #[test]
     fn ferry_front_follows_the_surveyed_portico_and_wings() {

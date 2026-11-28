@@ -1039,6 +1039,18 @@ pub extern "C" fn beams_fire(
     })
 }
 
+/// What the last tall-tower checks found (support.rs `tall_said`): sixteen whole numbers at the address returned.
+#[unsafe(no_mangle)]
+pub extern "C" fn tall_far_said() -> *const i32 {
+    TALL_SAID_OUT.with(|o| {
+        o.set(support::tall_said());
+        o.as_ptr() as *const i32
+    })
+}
+thread_local! {
+    static TALL_SAID_OUT: std::cell::Cell<[i32; 16]> = const { std::cell::Cell::new([0; 16]) };
+}
+
 /// How many words the last call left at `bodies_words` (#226/#166): what `beams_fire` melted or set alight, whose
 /// own answer is its segment count.
 #[unsafe(no_mangle)]
