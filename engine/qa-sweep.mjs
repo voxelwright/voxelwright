@@ -10,9 +10,9 @@
 //                            [--viewports desktop,iphone-portrait,iphone-landscape]
 //                            [--out DIR] [--soak-s 4] [--scenarios all|1,2,...]
 //                            [--inbox DIR] [--headed]
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, join, relative, resolve } from 'node:path'
+import { basename, join, normalize, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { arg, chrome, has, here, quiet, realmShot, serve, still, timed, turn } from './test/kit.mjs'
 import { plain } from './player/serve.mjs'
@@ -1049,7 +1049,33 @@ export async function runQaSweep(options = {}) {
         foreign: () => false,
       })
       server = await plain(distDir, '127.0.0.1', 0, {
-        extra: (req, res) => handleInbox(req, res, new URL(req.url ?? '/', 'http://127.0.0.1')),
+        extra: (req, res) => {
+          const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+          if (handleInbox(req, res, url)) return true
+          if (req.method !== 'GET' && req.method !== 'HEAD') return false
+          const rel = normalize(decodeURIComponent(url.pathname)).replace(/^[/\\]+/, '')
+          if (!rel || rel.split(sep).includes('..')) return false
+          const file = join(distDir, rel)
+          const br = `${file}.br`
+          if (existsSync(file) || !existsSync(br)) return false
+          if (!/\bbr\b/.test(String(req.headers['accept-encoding'] ?? ''))) {
+            res.writeHead(406, { 'Content-Type': 'text/plain', Vary: 'Accept-Encoding' })
+            res.end('brotli encoding required')
+            return true
+          }
+          if (!/\.(bay|far|bin|pack)$/.test(rel)) return false
+          const size = statSync(br).size
+          res.writeHead(200, {
+            'Content-Type': 'application/octet-stream',
+            'Content-Encoding': 'br',
+            'Content-Length': size,
+            'Cache-Control': rel.startsWith(`releases${sep}`) ? 'public, max-age=31536000, immutable' : 'max-age=600',
+            Vary: 'Accept-Encoding',
+          })
+          if (req.method === 'HEAD') res.end()
+          else createReadStream(br).pipe(res)
+          return true
+        },
       })
       baseUrl = server.url
       targetPath = existsSync(join(distDir, 'sf', 'index.html'))
