@@ -87,7 +87,7 @@ node sf/build.mjs --fast --out /tmp/sf-qa          # about 20 s, about 170 MB wr
 node sf/build.mjs --fast --reuse dist-sf --out /tmp/sf-qa
 ```
 
-`--fast` links the release's objects (tiles, far model, names, graphs and street life: 6,000 files, 5.9 GB) from the staged release, rather than cloning them. With `--reuse <dist>` it links them from an earlier build of the same release instead, which also has their `.br` copies. It writes only the page, the modules, `packs/` and the realm's own files, and compresses nothing. A host of plain files then sends the plain bytes. It is for local QA and Studio sessions only, and it needs an `--out` of its own. It refuses `engine/dist-sf`, which `deploy/assemble.mjs` ships as it finds it. A release uses the default build.
+`--fast` links the release's objects (tiles, far model, names, graphs and street life: 6,000 files, 5.9 GB) from the staged release, rather than cloning them. With `--reuse <dist>` it links them from an earlier build of the same release instead, which also has their `.br` copies. It writes only the page, the modules, the realm's packs and its own files, and compresses nothing. A host of plain files then sends the plain bytes. It is for local QA and Studio sessions only, and it needs an `--out` of its own. It refuses `engine/dist-sf`, which `deploy/assemble.mjs` ships as it finds it. A release uses the default build.
 
 ## Cutaway review helpers
 
