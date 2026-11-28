@@ -133,3 +133,9 @@ node test/all.mjs --changed   # only the checks that cover your branch's changes
 ```
 
 `node test/bench.mjs` (in `engine/`) measures frame cost. Run it before and after a change to the march or the frame.
+
+### Collect-all QA mega-sweep (`engine/qa-sweep.mjs`)
+
+Run `node engine/qa-sweep.mjs --target city --viewports desktop,iphone-portrait,iphone-landscape --out /tmp/qa-sweep --soak-s 4` to execute all 10 end-to-end QA scenarios in collect-all mode across desktop and mobile viewports (with CDP safe-area insets). It cooperates with `engine/test/kit.mjs` GPU turn arbitration (`turn()`, `quiet()`, `chrome()`, `serve()`, `realmShot()`, `timed()`), enforces network/console/WebGPU/frame-liveness/telemetry invariants per scenario, and writes a structured JSON report, Markdown triage summary, composite milestone/anomaly PNGs, and labeled 4-column contact sheets into the output directory. Pass `--target world|sf --dist <dir>` to sweep a prebuilt static folder (`deploy/dist-world` or an engine SF dist folder).
+
+The expanded flight recorder (`engine/page/recorder.ts`) feeds passive anomalies into `node engine/scan.mjs --since all`, which clusters vehicle overlaps (`drive`, `ride`, `fly`, `hover` only) plus `console_error`, `hud_overlap`, `hud_safe_area`, `pedestrian_glitch`, `input_lockup`, and `memory_pressure`.

@@ -237,3 +237,7 @@ node test/drive-smooth.mjs        # going fast against standing: late frames, th
 `test/drive-smooth.mjs` carries the eye along a straight street at 180 km/h with the picture's size pinned and compares it with the same page standing still. `--curve` runs 0, 60, 120 and 180 km/h in one session, `--car` drives the summoned coupe, `--ahead` drives it with and without `drawAhead` in turn, `--busy` has a second page draw beside it, `--profile` adds Chrome's samples of the page's thread, and `--sf <folder>` serves this checkout's page over a San Francisco folder that `engine/sf/build.mjs` wrote, without copying its tiles.
 
 Add `?pool=`, `?grid=` or `?levels=` to `/city` to try other sizes for the pool, the boxes and the number of levels.
+
+### Passive telemetry detectors (`engine/page/recorder.ts`)
+
+`engine.recorder` filters `nearbyVehicles` to controllable living vehicles (`drive`, `ride`, `fly`, `hover`) so handheld items never trigger false vehicle overlaps, and runs throttled passive detectors for `console_error`, `hud_overlap` (0.5 Hz), `hud_safe_area` (0.5 Hz against live `env(safe-area-inset-*)`), `pedestrian_glitch` (1 Hz on `engine.folk.from`), `input_lockup`, and `memory_pressure` (0.2 Hz plus reset tracking).
