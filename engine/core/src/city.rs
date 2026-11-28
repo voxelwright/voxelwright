@@ -288,8 +288,8 @@ fn stamp_tree(s: &mut Scratch, x: i32, z: i32, seed: u32, keep: ([i32; 2], [i32;
     }
     let leaves = kind(LEAVES, colour(7 + (seed >> 8) as u8 % 3, [3, 5, 8, 9][(seed >> 11) as usize % 4]));
     let within = Some(([keep.0[0], i32::MIN, keep.1[0]], [keep.0[1], i32::MAX, keep.1[1]]));
-    s.ball([x, g + tall + r / 2, z], r, leaves, if s.lod == 0 { 40 } else { 0 }, seed, within);
-    s.ball([x + r / 2, g + tall + r / 3, z - r / 3], r * 3 / 4, leaves, if s.lod == 0 { 40 } else { 0 }, seed ^ 5, within);
+    s.ball([x, g + tall + r / 2, z], r, leaves, 40, seed, within);
+    s.ball([x + r / 2, g + tall + r / 3, z - r / 3], r * 3 / 4, leaves, 40, seed ^ 5, within);
 }
 
 const ANYWHERE: [i32; 2] = [i32::MIN, i32::MAX];
