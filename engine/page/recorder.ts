@@ -29,6 +29,45 @@ export type AnomalyKind =
   | 'pool_exhausted'
   | 'tile_load_failure'
   | 'frame_stall'
+  | 'console_error'
+  | 'hud_overlap'
+  | 'hud_safe_area'
+  | 'pedestrian_glitch'
+  | 'input_lockup'
+  | 'memory_pressure'
+
+export interface HudRect {
+  name: string
+  left: number
+  top: number
+  right: number
+  bottom: number
+  reticle?: boolean
+  modal?: boolean
+}
+
+export interface SafeInsets {
+  top: number
+  right: number
+  bottom: number
+  left: number
+}
+
+export interface PedestrianSnap {
+  seed: number
+  at: readonly [number, number, number]
+  walking?: number
+  running?: number
+  pace?: number
+  down?: number
+  name?: string
+}
+
+export interface MemorySample {
+  usedJSHeapSize: number
+  totalJSHeapSize: number
+  jsHeapSizeLimit: number
+}
 
 export interface GeoRef {
   cell: [number, number, number]
@@ -246,6 +285,272 @@ const r1 = (n: number) => Math.round(n * 10) / 10
 const r2 = (n: number) => Math.round(n * 100) / 100
 const r3 = (n: number) => Math.round(n * 1000) / 1000
 
+/** Controllable vehicle schemes from living.ts `SCHEMES` (excludes handheld weapons/props). */
+export const VEHICLE_CONTROLS: ReadonlySet<string> = new Set(['drive', 'ride', 'fly', 'hover'])
+
+/** True only for living things that are actual controllable vehicles, never handheld props/weapons. */
+export function isLivingVehicle(t: { alive?: boolean; controls?: unknown } | null | undefined): boolean {
+  return Boolean(t?.alive && typeof t.controls === 'string' && VEHICLE_CONTROLS.has(t.controls))
+}
+
+/** Pure HUD layout audit: returns overlapping control pairs and viewport/safe-area violations. */
+export function auditHudLayout(
+  items: readonly HudRect[],
+  viewport: readonly [number, number],
+  safe: SafeInsets = { top: 0, right: 0, bottom: 0, left: 0 },
+): {
+  overlaps: { a: string; b: string; overlapPx: number; reticle: boolean; rectA: [number, number, number, number]; rectB: [number, number, number, number] }[]
+  safeViolations: { element: string; edges: string[]; clippedOutside: boolean; rect: [number, number, number, number] }[]
+} {
+  const [vw, vh] = viewport
+  const overlaps: { a: string; b: string; overlapPx: number; reticle: boolean; rectA: [number, number, number, number]; rectB: [number, number, number, number] }[] = []
+  const safeViolations: { element: string; edges: string[]; clippedOutside: boolean; rect: [number, number, number, number] }[] = []
+  const anyModal = items.some((it) => it.modal)
+
+  for (let i = 0; i < items.length; i++) {
+    const a = items[i]
+    const w = a.right - a.left
+    const h = a.bottom - a.top
+    if (w < 1 || h < 1) continue
+
+    // Safe area & viewport clip check (skip tiny center reticle)
+    if (!a.reticle) {
+      const edges: string[] = []
+      let clippedOutside = false
+      if (a.left < -1.5) { edges.push('clip-left'); clippedOutside = true }
+      else if (safe.left > 0 && a.left < safe.left - 1.5) edges.push('safe-left')
+      if (a.top < -1.5) { edges.push('clip-top'); clippedOutside = true }
+      else if (safe.top > 0 && a.top < safe.top - 1.5) edges.push('safe-top')
+      if (a.right > vw + 1.5) { edges.push('clip-right'); clippedOutside = true }
+      else if (safe.right > 0 && a.right > vw - safe.right + 1.5) edges.push('safe-right')
+      if (a.bottom > vh + 1.5) { edges.push('clip-bottom'); clippedOutside = true }
+      else if (safe.bottom > 0 && a.bottom > vh - safe.bottom + 1.5) edges.push('safe-bottom')
+      if (edges.length) {
+        safeViolations.push({
+          element: a.name,
+          edges,
+          clippedOutside,
+          rect: [Math.round(a.left), Math.round(a.top), Math.round(a.right), Math.round(a.bottom)],
+        })
+      }
+    }
+
+    // Pairwise overlap check
+    for (let j = i + 1; j < items.length; j++) {
+      const b = items[j]
+      if (a.modal !== b.modal) continue
+      if (anyModal && (a.reticle || b.reticle)) continue
+      const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left)
+      const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top)
+      if (ox <= 0 || oy <= 0) continue
+      const touchesReticle = Boolean(a.reticle || b.reticle)
+      const area = ox * oy
+      // Require meaningful overlap (>= 4 px on both axes & > 16 px^2) except for the 5x5 reticle dot
+      if (touchesReticle ? (ox >= 1 && oy >= 1) : (ox >= 4 && oy >= 4 && area > 16)) {
+        overlaps.push({
+          a: a.name,
+          b: b.name,
+          overlapPx: Math.round(area),
+          reticle: touchesReticle,
+          rectA: [Math.round(a.left), Math.round(a.top), Math.round(a.right), Math.round(a.bottom)],
+          rectB: [Math.round(b.left), Math.round(b.top), Math.round(b.right), Math.round(b.bottom)],
+        })
+      }
+    }
+  }
+  return { overlaps, safeViolations }
+}
+
+export interface PedTrackEntry {
+  x: number
+  y: number
+  z: number
+  t: number
+  stuckS: number
+}
+
+export interface PedGlitchFinding {
+  subtype: 'nan' | 'sunk' | 'teleport' | 'stuck' | 'overlap'
+  severity: Severity
+  summary: string
+  at: [number, number, number]
+  detail: Record<string, unknown>
+  cooldownKey: string
+}
+
+/** Pure pedestrian anomaly detector: NaN, subsurface-sunk, teleporting, stuck, or persistently overlapping pedestrians. */
+export function detectPedestrianGlitches(
+  peds: readonly PedestrianSnap[],
+  prevMap: Map<number, PedTrackEntry>,
+  overlapMap: Map<string, number>,
+  nowMs: number,
+  groundAt: (x: number, z: number) => number,
+  topAt: (x: number, z: number) => number,
+  center?: readonly [number, number, number],
+  maxRadius = 600,
+): PedGlitchFinding[] {
+  const findings: PedGlitchFinding[] = []
+  const seenSeeds = new Set<number>()
+  const activePairs = new Set<string>()
+  const nearby: PedestrianSnap[] = []
+
+  for (let i = 0; i < peds.length && nearby.length < 120; i++) {
+    const p = peds[i]
+    if (!p || !Array.isArray(p.at) || p.at.length < 3) continue
+    const [x, y, z] = p.at
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+      findings.push({
+        subtype: 'nan',
+        severity: 'high',
+        summary: `Pedestrian #${p.seed} has non-finite coordinates`,
+        at: [0, 0, 0],
+        detail: { subtype: 'nan', seed: p.seed, name: p.name ?? null, at: [x, y, z] },
+        cooldownKey: `ped_glitch:nan:${p.seed}`,
+      })
+      continue
+    }
+    if (center && Math.hypot(x - center[0], z - center[2]) > maxRadius) continue
+    if (seenSeeds.has(p.seed)) continue
+    seenSeeds.add(p.seed)
+    nearby.push(p)
+
+    // 1. Subsurface-sunk check
+    const gx = Math.round(x), gz = Math.round(z)
+    const ground = groundAt(gx, gz)
+    const topMat = topAt(gx, gz) & 15
+    if (y < -200 || (Number.isFinite(ground) && topMat !== 13 && y < ground - 6)) {
+      findings.push({
+        subtype: 'sunk',
+        severity: 'medium',
+        summary: `Pedestrian #${p.seed} sunk ${((ground - y) / 10).toFixed(1)} m below ground`,
+        at: [x, y, z],
+        detail: { subtype: 'sunk', seed: p.seed, name: p.name ?? null, y: r1(y), ground: r1(ground), deltaCells: r1(y - ground) },
+        cooldownKey: `ped_glitch:sunk:${p.seed}`,
+      })
+    }
+
+    // 2. Teleport & stuck checks against prior observation
+    const prev = prevMap.get(p.seed)
+    if (prev) {
+      const dtS = (nowMs - prev.t) / 1000
+      if (dtS >= 0.2 && dtS <= 3.0) {
+        const horiz = Math.hypot(x - prev.x, z - prev.z)
+        const speedCells = horiz / dtS
+        if (speedCells > 140) {
+          findings.push({
+            subtype: 'teleport',
+            severity: 'medium',
+            summary: `Pedestrian #${p.seed} teleported ${(horiz / 10).toFixed(1)} m in ${dtS.toFixed(2)} s`,
+            at: [x, y, z],
+            detail: { subtype: 'teleport', seed: p.seed, name: p.name ?? null, jumpCells: r1(horiz), dtS: r2(dtS), from: [r1(prev.x), r1(prev.y), r1(prev.z)], to: [r1(x), r1(y), r1(z)] },
+            cooldownKey: `ped_glitch:teleport:${p.seed}`,
+          })
+          prev.stuckS = 0
+        } else if (((p.walking ?? 0) > 0.5 || (p.pace ?? 0) > 4) && !(p.down && p.down > 0.3)) {
+          if (horiz < 0.5) {
+            prev.stuckS += dtS
+            if (prev.stuckS >= 4.0) {
+              findings.push({
+                subtype: 'stuck',
+                severity: 'low',
+                summary: `Pedestrian #${p.seed} walking in place for ${prev.stuckS.toFixed(1)} s`,
+                at: [x, y, z],
+                detail: { subtype: 'stuck', seed: p.seed, name: p.name ?? null, seconds: r1(prev.stuckS), movedCells: r2(horiz), walking: r2(p.walking ?? 0), pace: r1(p.pace ?? 0) },
+                cooldownKey: `ped_glitch:stuck:${p.seed}`,
+              })
+              prev.stuckS = 0
+            }
+          } else {
+            prev.stuckS = 0
+          }
+        } else {
+          prev.stuckS = 0
+        }
+      } else {
+        prev.stuckS = 0
+      }
+      prev.x = x; prev.y = y; prev.z = z; prev.t = nowMs
+    } else {
+      prevMap.set(p.seed, { x, y, z, t: nowMs, stuckS: 0 })
+    }
+  }
+
+  // Prune stale tracked seeds
+  if (prevMap.size > 240) {
+    for (const [seed, entry] of prevMap) {
+      if (nowMs - entry.t > 10_000) prevMap.delete(seed)
+    }
+  }
+
+  // 3. Pairwise pedestrian overlap check (require >= 2 consecutive samples so passing pedestrians never false-positive)
+  for (let i = 0; i < nearby.length; i++) {
+    const a = nearby[i]
+    for (let j = i + 1; j < nearby.length; j++) {
+      const b = nearby[j]
+      const dx = a.at[0] - b.at[0], dz = a.at[2] - b.at[2], dy = Math.abs(a.at[1] - b.at[1])
+      if (dy > 12 || Math.abs(dx) > 3 || Math.abs(dz) > 3) continue
+      const d = Math.hypot(dx, dz)
+      if (d < 2.2) {
+        const pairKey = a.seed < b.seed ? `${a.seed}:${b.seed}` : `${b.seed}:${a.seed}`
+        activePairs.add(pairKey)
+        const streak = (overlapMap.get(pairKey) ?? 0) + 1
+        overlapMap.set(pairKey, streak)
+        if (streak >= 2) {
+          const mid: [number, number, number] = [(a.at[0] + b.at[0]) * 0.5, (a.at[1] + b.at[1]) * 0.5, (a.at[2] + b.at[2]) * 0.5]
+          findings.push({
+            subtype: 'overlap',
+            severity: 'medium',
+            summary: `Pedestrians #${a.seed} & #${b.seed} overlapping (${(d / 10).toFixed(2)} m apart)`,
+            at: mid,
+            detail: { subtype: 'overlap', aSeed: a.seed, bSeed: b.seed, distCells: r2(d), streak },
+            cooldownKey: `ped_glitch:overlap:${pairKey}`,
+          })
+        }
+      }
+    }
+  }
+  for (const k of overlapMap.keys()) if (!activePairs.has(k)) overlapMap.delete(k)
+
+  return findings
+}
+
+/** Shared singleton console.error interceptor so multiple createRecorder() calls never stack wrappers. */
+const consoleErrorListeners = new Set<(message: string, isWebGpu: boolean) => void>()
+let consoleErrorHooked = false
+let inConsoleError = false
+
+function formatConsoleArg(arg: unknown): string {
+  if (typeof arg === 'string') return arg
+  if (arg instanceof Error) return arg.message || arg.name
+  if (arg === null || arg === undefined) return String(arg)
+  if (typeof arg === 'object') {
+    try { return JSON.stringify(arg).slice(0, 200) } catch { return String(arg) }
+  }
+  return String(arg)
+}
+
+function ensureConsoleErrorHook(): void {
+  if (consoleErrorHooked || typeof console === 'undefined' || typeof console.error !== 'function') return
+  consoleErrorHooked = true
+  const orig = console.error.bind(console)
+  console.error = (...args: unknown[]) => {
+    orig(...args)
+    if (inConsoleError || consoleErrorListeners.size === 0) return
+    inConsoleError = true
+    try {
+      const msg = args.map(formatConsoleArg).join(' ').slice(0, 500)
+      if (msg) {
+        const isWebGpu = /webgpu|gpuvalidation|wgsl|device was lost|gpubuffer|gputexture|gpudevice/i.test(msg)
+        for (const fn of consoleErrorListeners) {
+          try { fn(msg, isWebGpu) } catch { /* never break caller */ }
+        }
+      }
+    } finally {
+      inConsoleError = false
+    }
+  }
+}
+
 /** Exact 2D Separating Axis Theorem penetration depth between two oriented rectangles (in cells). Positive means overlapping. */
 export function obbPenetration(
   ax: number, az: number, aHeading: number, aHalfL: number, aHalfW: number,
@@ -307,6 +612,12 @@ export interface RecorderDeps {
   worldKind: (x: number, y: number, z: number) => number
   whereLabel: () => string
   diagnostics?: () => NonNullable<SessionTrace['diagnostics']>
+  /** Optional pedestrian snapshot hook (defaults to passive observation of `engine.folk.from`). */
+  pedestrians?: () => readonly PedestrianSnap[]
+  /** Optional memory reader hook (defaults to Chromium `performance.memory`). */
+  memory?: () => MemorySample | null
+  /** Optional HUD layout reader hook (defaults to throttled DOM query of visible HUD elements). */
+  hudLayout?: () => { items: HudRect[]; viewport: [number, number]; safe: SafeInsets } | null
   endpointBase: string | null
 }
 
@@ -345,6 +656,9 @@ export interface Recorder {
 
 const KEYFRAME_MS = 200 // 5 Hz
 const FAST_WATCH_MS = 100 // 10 Hz fast vehicle overlap / tunneling / solid check
+const PED_WATCH_MS = 1000 // 1 Hz passive pedestrian glitch check
+const HUD_WATCH_MS = 2000 // 0.5 Hz passive HUD overlap & safe-area check
+const MEM_WATCH_MS = 5000 // 0.2 Hz passive JS heap growth / pressure check
 const KEYFRAMES_MAX = 150 // 30 seconds at 5 Hz
 const EVENTS_MAX = 300
 const EDITS_MAX = 100
@@ -352,9 +666,21 @@ const ANOMALIES_MAX = 120
 const GAPS_MAX = 600
 const STUCK_SECONDS = 2.5
 const STUCK_CELLS = 3.5 // 0.35 m
+const INPUT_LOCKUP_FLY_S = 2.0
+const INPUT_LOCKUP_PLAY_S = 3.0
+const STUCK_THUMB_S = 10.0
+const BLUR_HELD_S = 2.0
 const OVERLAP_MIN_CELLS = 4.0 // 40 cm overlap threshold
 const OVERLAP_DEEP_CELLS = 8.0 // 80 cm instant overlap / high-speed tunneling threshold
 const STALL_MS = 150
+const HUD_CONTROL_SELECTOR = [
+  '#aim', '#hud', '#tools', '#card', '#where', '#minimap', '#ask-row', '#alpha-notice',
+  '#realm .cue.on', '#realm .act :is(.use, .up, .down, .walks, .toolkey)', '#realm .held',
+  '#realm .fold', '#realm .sky', '#realm .egg-line', '#realm .lobbies',
+  '[data-panel="summon"] button', '[data-panel="wand-take"] button',
+  '[data-panel="living"] button', '[data-panel="drive-hud"]', '[data-panel="stunts"]',
+  '[data-panel="radio-yt"]',
+].join(', ')
 
 export function createRecorder(deps: RecorderDeps): Recorder {
   const sessionId = `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
@@ -395,15 +721,36 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   let lastKeyMs = -Infinity
   let lastFastMs = -Infinity
   let lastWatchMs = -Infinity
+  let lastHudMs = -Infinity
+  let lastPedMs = -Infinity
+  let lastMemMs = -Infinity
   let hiddenUntil = 0
 
-  // Stuck / solid / overlap / flip / explosion persistence trackers
+  // Stuck / solid / overlap / flip / explosion / input-lockup / ped / memory persistence trackers
   let stuckOrigin: [number, number] | null = null
   let stuckElapsed = 0
   let solidElapsed = 0
   let flippedElapsed = 0
   let lastRidePos: { id: number; at: [number, number, number] } | null = null
   const overlapStreak = new Map<string, number>()
+
+  let inputLockupPose: [number, number, number] | null = null
+  let inputLockupElapsed = 0
+  let stuckThumbAt: [number, number] | null = null
+  let stuckThumbElapsed = 0
+  let blurHeldElapsed = 0
+
+  const pedTrack = new Map<number, PedTrackEntry>()
+  const pedOverlapStreak = new Map<string, number>()
+  const latestFolk: (readonly PedestrianSnap[] | null)[] = []
+  const wrappedFolk = new WeakSet<(...args: unknown[]) => unknown>()
+
+  const heapSamples: { t: number; usedMb: number; limitMb: number; resets: number }[] = []
+  const resetHeaps: number[] = []
+  let resetCount = 0
+
+  let cachedSafeInsets: SafeInsets | null = null
+  let safeProbeEl: HTMLDivElement | null = null
 
   // Pending one-shot canvas capture callbacks resolved synchronously inside `onPresented()`
   const pendingShots: { maxWidth: number; resolve: (dataUrl: string | null) => void; timer: ReturnType<typeof setTimeout> }[] = []
@@ -483,9 +830,9 @@ export function createRecorder(deps: RecorderDeps): Recorder {
 
   const nearbyVehicles = (center: readonly [number, number, number], radius = 900): VehicleSnap[] => {
     const out: VehicleSnap[] = []
-    // Always include active living bodies first so player/crashed cars are never dropped by the 24-car cap.
+    // Always include active living controllable vehicles first (exclude handheld weapons/props without vehicle controls).
     for (const t of deps.alive.things) {
-      if (!t.alive) continue
+      if (!isLivingVehicle(t)) continue
       const w = deps.alive.where(t)
       if (!w || Math.hypot(w.at[0] - center[0], w.at[2] - center[2]) >= radius) continue
       const heading = Math.atan2(w.front[2], w.front[0])
@@ -494,7 +841,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       out.push({
         id: -t.id, // negative IDs distinguish core living bodies from street.ts vehicles
         kind: 'living',
-        model: t.controls ?? 'drive',
+        model: t.controls!,
         name: t.name,
         x: r1(w.at[0]), y: r1(w.at[1]), z: r1(w.at[2]),
         heading: r3(heading),
@@ -515,7 +862,22 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     return out
   }
 
-  // Global browser error & gameplay event listeners
+  // Global browser error, console.error & gameplay event listeners
+  ensureConsoleErrorHook()
+  consoleErrorListeners.add((message, isWebGpu) => {
+    if (!enabled) return
+    pushEvent('console_error', { message: message.slice(0, 300), webgpu: isWebGpu })
+    pushAnomaly(
+      'console_error',
+      isWebGpu ? 'critical' : 'high',
+      `${isWebGpu ? 'WebGPU console error' : 'Console error'}: ${message.slice(0, 140)}`,
+      { message: message.slice(0, 500), webgpu: isWebGpu },
+      playerCell(),
+      `console_error:${message.replace(/\d+/g, '#').slice(0, 80)}`,
+      3000,
+    )
+  })
+
   if (typeof window !== 'undefined') {
     window.addEventListener('error', (e) => {
       const msg = e.message || String(e.error || 'script error')
@@ -529,6 +891,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       pushEvent('unhandledrejection', { message: reason.slice(0, 300) })
       pushAnomaly('runtime_error', 'critical', `Unhandled rejection: ${reason.slice(0, 140)}`, { message: reason.slice(0, 500), stack: stack.slice(0, 800) }, playerCell(), `rejection:${reason.slice(0, 80)}`, 3000)
     })
+    window.addEventListener('resize', () => { cachedSafeInsets = null })
+    window.addEventListener('orientationchange', () => { cachedSafeInsets = null })
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) hiddenUntil = performance.now() + 2000
       else hiddenUntil = performance.now() + 1500
@@ -694,6 +1058,112 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     } else {
       stuckOrigin = null
       stuckElapsed = 0
+    }
+
+    // 9. Input lockup detector (sustained movement input with exact zero pose change, stuck touch thumb, or held keys while blurred)
+    const inputTextLike = ['typing', 'feedback', 'choosing', 'connect', 'lobbies', 'saying'].includes(deps.input.top)
+    const unpausedPlay = !p.paused && !p.resting && !p.mapOpen && !p.firstStill && !inputTextLike
+    const stickNow = deps.input.stick
+    const holdingMoveAny = MOVE_KEYS.some((k) => deps.input.held(k)) || Math.hypot(stickNow[0], stickNow[1]) > 0.4
+    if (unpausedPlay) {
+      const handbrakingNow = !!riding && (deps.input.held('Space') || (deps.alive.telemetry?.burnout ?? 0) > 0.1)
+      if (holdingMoveAny && !handbrakingNow) {
+        const curPose: [number, number, number] = [deps.pose.x, deps.pose.y, deps.pose.z]
+        if (!inputLockupPose) {
+          inputLockupPose = curPose
+          inputLockupElapsed = 0
+        } else {
+          const dPose = Math.hypot(curPose[0] - inputLockupPose[0], curPose[1] - inputLockupPose[1], curPose[2] - inputLockupPose[2])
+          if (dPose > 0.002) {
+            inputLockupPose = curPose
+            inputLockupElapsed = 0
+          } else {
+            inputLockupElapsed += dt
+            const flying = !deps.me.on && !riding
+            const threshold = flying ? INPUT_LOCKUP_FLY_S : INPUT_LOCKUP_PLAY_S
+            if (inputLockupElapsed >= threshold) {
+              // In foot/riding mode, only treat as input_lockup when not physically blocked by solid voxels right ahead
+              const around = flying ? null : sampleVoxelAround(center)
+              if (flying || (around && around.ahead === 0)) {
+                pushAnomaly(
+                  'input_lockup',
+                  'high',
+                  `Input lockup: sustained movement input (${inputLockupElapsed.toFixed(1)} s) with zero pose change (mode: ${flying ? 'flying' : riding ? 'riding' : 'foot'}, top: ${deps.input.top})`,
+                  {
+                    reason: 'zero_pose',
+                    seconds: r1(inputLockupElapsed),
+                    mode: flying ? 'flying' : riding ? 'riding' : 'foot',
+                    inputTop: deps.input.top,
+                    locked: deps.input.locked,
+                    held: TRACKED_KEYS.filter((k) => deps.input.held(k)),
+                    stick: [r2(stickNow[0]), r2(stickNow[1])],
+                  },
+                  center,
+                  `input_lockup:zero_pose:${deps.input.top}`,
+                  8000,
+                )
+              }
+              inputLockupElapsed = 0
+              inputLockupPose = curPose
+            }
+          }
+        }
+      } else {
+        inputLockupPose = null
+        inputLockupElapsed = 0
+      }
+
+      // Stuck touch thumb detector (pointerdown without matching pointerup/pointercancel)
+      const thumb = deps.input.thumb
+      if (thumb) {
+        const tx = thumb.at[0], ty = thumb.at[1]
+        if (!stuckThumbAt || Math.hypot(tx - stuckThumbAt[0], ty - stuckThumbAt[1]) > 2) {
+          stuckThumbAt = [tx, ty]
+          stuckThumbElapsed = 0
+        } else {
+          stuckThumbElapsed += dt
+          if (stuckThumbElapsed >= STUCK_THUMB_S) {
+            pushAnomaly(
+              'input_lockup',
+              'medium',
+              `Stuck touch state: thumb held stationary for ${stuckThumbElapsed.toFixed(1)} s`,
+              { reason: 'stuck_touch', seconds: r1(stuckThumbElapsed), at: [Math.round(tx), Math.round(ty)], inputTop: deps.input.top },
+              center,
+              'input_lockup:stuck_touch',
+              12000,
+            )
+            stuckThumbElapsed = 0
+          }
+        }
+      } else {
+        stuckThumbAt = null
+        stuckThumbElapsed = 0
+      }
+
+      // Held movement keys while document has lost focus (missed keyup after window blur)
+      if (typeof document !== 'undefined' && typeof document.hasFocus === 'function' && !document.hasFocus() && MOVE_KEYS.some((k) => deps.input.held(k))) {
+        blurHeldElapsed += dt
+        if (blurHeldElapsed >= BLUR_HELD_S) {
+          pushAnomaly(
+            'input_lockup',
+            'medium',
+            `Stuck key state: movement key remained held ${blurHeldElapsed.toFixed(1)} s while window unfocused`,
+            { reason: 'blur_held_key', seconds: r1(blurHeldElapsed), held: MOVE_KEYS.filter((k) => deps.input.held(k)), inputTop: deps.input.top },
+            center,
+            'input_lockup:blur_held_key',
+            10000,
+          )
+          blurHeldElapsed = 0
+        }
+      } else {
+        blurHeldElapsed = 0
+      }
+    } else {
+      inputLockupPose = null
+      inputLockupElapsed = 0
+      stuckThumbAt = null
+      stuckThumbElapsed = 0
+      blurHeldElapsed = 0
     }
 
     // 10. Record high-impulse solver impacts from `alive.struck`
@@ -890,6 +1360,227 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       for (const k of overlapStreak.keys()) if (!activePairs.has(k)) overlapStreak.delete(k)
   }
 
+  // Passive 0.5 Hz HUD overlap & safe-area check (reads cached env(safe-area-inset-*) + visible HUD control rects)
+  const readSafeInsets = (): SafeInsets => {
+    if (cachedSafeInsets) return cachedSafeInsets
+    if (typeof document === 'undefined' || !document.body) return { top: 0, right: 0, bottom: 0, left: 0 }
+    if (!safeProbeEl || !safeProbeEl.isConnected) {
+      safeProbeEl = document.createElement('div')
+      safeProbeEl.setAttribute('aria-hidden', 'true')
+      safeProbeEl.style.cssText = 'position:fixed;top:0;left:0;width:0;height:0;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px);'
+      document.body.append(safeProbeEl)
+    }
+    const cs = getComputedStyle(safeProbeEl)
+    cachedSafeInsets = {
+      top: parseFloat(cs.paddingTop) || 0,
+      right: parseFloat(cs.paddingRight) || 0,
+      bottom: parseFloat(cs.paddingBottom) || 0,
+      left: parseFloat(cs.paddingLeft) || 0,
+    }
+    return cachedSafeInsets
+  }
+
+  const labelHudElement = (el: Element): string => {
+    if (el.id) return `#${el.id}`
+    const panel = el.closest('[data-panel]')
+    if (panel) {
+      const pName = panel.getAttribute('data-panel')
+      return el === panel ? `[data-panel="${pName}"]` : `[data-panel="${pName}"] ${el.tagName.toLowerCase()}`
+    }
+    const cls = [...el.classList].filter((c) => !c.startsWith('vx-')).slice(0, 2).join('.')
+    return cls ? `.${cls}` : el.tagName.toLowerCase()
+  }
+
+  const checkHudLayout = () => {
+    const p = deps.perf()
+    if (p.paused || p.resting || p.mapOpen || p.firstStill) return
+    let layout: { items: HudRect[]; viewport: [number, number]; safe: SafeInsets } | null = null
+    if (deps.hudLayout) {
+      layout = deps.hudLayout()
+    } else if (typeof document !== 'undefined' && !document.hidden) {
+      const vw = innerWidth, vh = innerHeight
+      if (vw < 100 || vh < 100) return
+      const safe = readSafeInsets()
+      const els = [...document.querySelectorAll(HUD_CONTROL_SELECTOR)]
+      const visible: Element[] = []
+      for (const el of els) {
+        if (el.closest('[hidden]')) continue
+        const checkVis = (el as Element & { checkVisibility?: (opts?: { visibilityProperty?: boolean; opacityProperty?: boolean }) => boolean }).checkVisibility
+        if (typeof checkVis === 'function') {
+          if (!checkVis.call(el, { visibilityProperty: true, opacityProperty: true })) continue
+        } else {
+          const cs = getComputedStyle(el)
+          if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.05) continue
+        }
+        const b = el.getBoundingClientRect()
+        if (b.width <= 1 || b.height <= 1) continue
+        visible.push(el)
+      }
+      // Drop elements contained inside another selected element so ancestor/child never clash with themselves
+      const filtered = visible.filter((el) => !visible.some((other) => other !== el && other.contains(el)))
+      const items: HudRect[] = filtered.map((el) => {
+        const b = el.getBoundingClientRect()
+        return {
+          name: labelHudElement(el),
+          left: b.left,
+          top: b.top,
+          right: b.right,
+          bottom: b.bottom,
+          reticle: el.id === 'aim',
+          modal: el.matches('#realm .sky, #alpha-notice'),
+        }
+      })
+      layout = { items, viewport: [vw, vh], safe }
+    }
+    if (!layout || !layout.items.length) return
+    const { overlaps, safeViolations } = auditHudLayout(layout.items, layout.viewport, layout.safe)
+    const center = playerCell()
+    for (const ov of overlaps) {
+      const pairKey = ov.a < ov.b ? `${ov.a}:${ov.b}` : `${ov.b}:${ov.a}`
+      pushAnomaly(
+        'hud_overlap',
+        ov.reticle ? 'high' : 'medium',
+        `HUD overlap: ${ov.a} collides with ${ov.b} (${ov.overlapPx} px²)`,
+        { a: ov.a, b: ov.b, overlapPx: ov.overlapPx, reticle: ov.reticle, rectA: ov.rectA, rectB: ov.rectB, viewport: layout.viewport },
+        center,
+        `hud_overlap:${pairKey}`,
+        10_000,
+      )
+    }
+    for (const sv of safeViolations) {
+      pushAnomaly(
+        'hud_safe_area',
+        sv.clippedOutside ? 'high' : 'medium',
+        `HUD safe-area violation: ${sv.element} (${sv.edges.join(', ')})`,
+        { element: sv.element, edges: sv.edges, clippedOutside: sv.clippedOutside, rect: sv.rect, viewport: layout.viewport, safe: layout.safe },
+        center,
+        `hud_safe_area:${sv.element}:${sv.edges.join(',')}`,
+        10_000,
+      )
+    }
+  }
+
+  // Passive 1 Hz pedestrian glitch detector (observes engine.folk.from without extra simulation calls)
+  const syncFolkObservers = () => {
+    const folk = (globalThis as unknown as { engine?: { folk?: { from?: ((...args: unknown[]) => readonly PedestrianSnap[])[] } } }).engine?.folk
+    const from = folk?.from
+    if (!Array.isArray(from)) return
+    for (let i = 0; i < from.length; i++) {
+      const fn = from[i]
+      if (typeof fn !== 'function' || wrappedFolk.has(fn)) continue
+      const slot = i
+      const wrapped = (...args: unknown[]) => {
+        const res = fn(...args)
+        latestFolk[slot] = Array.isArray(res) ? res : null
+        return res
+      }
+      wrappedFolk.add(wrapped)
+      from[i] = wrapped
+    }
+    if (latestFolk.length > from.length) latestFolk.length = from.length
+  }
+
+  const checkPedestrians = (now: number) => {
+    const p = deps.perf()
+    if (p.paused || p.resting || p.mapOpen || p.firstStill) return
+    let peds: PedestrianSnap[] = []
+    if (deps.pedestrians) {
+      peds = [...deps.pedestrians()]
+    } else {
+      syncFolkObservers()
+      for (const batch of latestFolk) {
+        if (!batch || !batch.length) continue
+        for (let i = 0; i < batch.length; i++) peds.push(batch[i])
+      }
+    }
+    if (!peds.length) return
+    const center = playerCell()
+    const findings = detectPedestrianGlitches(peds, pedTrack, pedOverlapStreak, now, deps.groundAt, deps.topAt, center, 600)
+    for (const f of findings) {
+      pushAnomaly('pedestrian_glitch', f.severity, f.summary, f.detail, f.at, f.cooldownKey, 8000)
+    }
+  }
+
+  // Passive 0.2 Hz (+ on reset) JS heap memory pressure / leak detector
+  const readMemorySample = (): MemorySample | null => {
+    if (deps.memory) return deps.memory()
+    const mem = (performance as Performance & { memory?: MemorySample }).memory
+    if (!mem || !Number.isFinite(mem.usedJSHeapSize) || !Number.isFinite(mem.jsHeapSizeLimit)) return null
+    return { usedJSHeapSize: mem.usedJSHeapSize, totalJSHeapSize: mem.totalJSHeapSize, jsHeapSizeLimit: mem.jsHeapSizeLimit }
+  }
+
+  const checkMemory = (now: number, trigger: 'periodic' | 'reset') => {
+    const mem = readMemorySample()
+    if (!mem || mem.jsHeapSizeLimit <= 0) return
+    const usedMb = r1(mem.usedJSHeapSize / 1048576)
+    const limitMb = r1(mem.jsHeapSizeLimit / 1048576)
+    const ratio = mem.usedJSHeapSize / mem.jsHeapSizeLimit
+    const prev = heapSamples.length ? heapSamples[heapSamples.length - 1] : null
+    heapSamples.push({ t: now, usedMb, limitMb, resets: resetCount })
+    if (heapSamples.length > 36) heapSamples.shift()
+
+    const center = playerCell()
+    if (ratio >= 0.85) {
+      pushAnomaly(
+        'memory_pressure',
+        'high',
+        `JS heap near limit (${usedMb} / ${limitMb} MB, ${Math.round(ratio * 100)}%)`,
+        { reason: 'heap_limit', usedMb, limitMb, pct: Math.round(ratio * 100), resets: resetCount },
+        center,
+        'memory_pressure:heap_limit',
+        15_000,
+      )
+    }
+    if (prev && usedMb - prev.usedMb >= 180) {
+      pushAnomaly(
+        'memory_pressure',
+        'medium',
+        `JS heap allocation spike (+${r1(usedMb - prev.usedMb)} MB -> ${usedMb} MB)`,
+        { reason: 'spike', deltaMb: r1(usedMb - prev.usedMb), usedMb, prevMb: prev.usedMb, limitMb },
+        center,
+        'memory_pressure:spike',
+        15_000,
+      )
+    }
+    if (heapSamples.length >= 5) {
+      const tail = heapSamples.slice(-5)
+      let monotonic = true
+      for (let i = 1; i < tail.length; i++) {
+        if (tail[i].usedMb <= tail[i - 1].usedMb + 0.5) { monotonic = false; break }
+      }
+      const netMb = tail[tail.length - 1].usedMb - tail[0].usedMb
+      if (monotonic && netMb >= 120) {
+        pushAnomaly(
+          'memory_pressure',
+          'medium',
+          `Sustained JS heap growth (+${r1(netMb)} MB across ${tail.length} samples -> ${usedMb} MB)`,
+          { reason: 'sustained_growth', netMb: r1(netMb), usedMb, startMb: tail[0].usedMb, samples: tail.length, limitMb },
+          center,
+          'memory_pressure:sustained_growth',
+          20_000,
+        )
+      }
+    }
+    if (trigger === 'reset') {
+      resetHeaps.push(usedMb)
+      if (resetHeaps.length > 12) resetHeaps.shift()
+      if (resetHeaps.length >= 3) {
+        const growth = resetHeaps[resetHeaps.length - 1] - resetHeaps[0]
+        if (growth >= 64) {
+          pushAnomaly(
+            'memory_pressure',
+            'high',
+            `JS heap grew +${r1(growth)} MB across ${resetHeaps.length} world resets (${resetHeaps[0]} -> ${usedMb} MB)`,
+            { reason: 'reset_leak', growthMb: r1(growth), usedMb, firstResetMb: resetHeaps[0], resets: resetCount, resetHeaps: [...resetHeaps] },
+            center,
+            'memory_pressure:reset_leak',
+            15_000,
+          )
+        }
+      }
+    }
+  }
+
   const self: Recorder = {
     sessionId,
     get anomalies() { return anomalies },
@@ -1009,6 +1700,20 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           checkAnomalies(watchDt, now, cars)
         }
       }
+
+      // Low-frequency passive detectors (near-zero overhead): 1 Hz pedestrians, 0.5 Hz HUD, 0.2 Hz JS heap
+      if (now - lastPedMs >= PED_WATCH_MS) {
+        lastPedMs = now
+        checkPedestrians(now)
+      }
+      if (now - lastHudMs >= HUD_WATCH_MS) {
+        lastHudMs = now
+        checkHudLayout()
+      }
+      if (now - lastMemMs >= MEM_WATCH_MS) {
+        lastMemMs = now
+        checkMemory(now, 'periodic')
+      }
     },
 
     onPresented(canvas) {
@@ -1028,8 +1733,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           const ctx = out.getContext('2d')
           if (!ctx) { req.resolve(null); continue }
           ctx.drawImage(canvas, 0, 0, dw, dh)
-          // Encode off the rAF critical path using async JPEG (iOS WebKit has no WebP encoder and previously
-          // fell back to encoding a full PNG synchronously twice, stalling ~970 ms on high-DPR phones, #155).
+          // Encode off the rAF critical path using async WebP (browsers without WebP fall back to async PNG,
+          // compatible with inbox.mjs's webp|png extractor while still avoiding synchronous main-thread stalls, #155).
           setTimeout(() => {
             try {
               if (typeof out.toBlob === 'function') {
@@ -1039,9 +1744,10 @@ export function createRecorder(deps: RecorderDeps): Recorder {
                   reader.onload = () => req.resolve(typeof reader.result === 'string' ? reader.result : null)
                   reader.onerror = () => req.resolve(null)
                   reader.readAsDataURL(blob)
-                }, 'image/jpeg', 0.84)
+                }, 'image/webp', 0.84)
               } else {
-                req.resolve(out.toDataURL('image/jpeg', 0.84))
+                const webp = out.toDataURL('image/webp', 0.84)
+                req.resolve(webp.startsWith('data:image/webp') ? webp : out.toDataURL('image/png'))
               }
             } catch {
               req.resolve(null)
@@ -1060,6 +1766,10 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     edit(e) {
       if (!enabled) return
       if (e.op === 'strike') blasts++
+      if (e.op === 'reset') {
+        resetCount++
+        checkMemory(performance.now(), 'reset')
+      }
       const rec: ReplayEdit = { t: nowT(), ...e }
       edits.push(rec)
       if (edits.length > EDITS_MAX) edits.shift()
@@ -1265,6 +1975,11 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       gaps.length = 0
       cooldowns.clear()
       overlapStreak.clear()
+      pedTrack.clear()
+      pedOverlapStreak.clear()
+      heapSamples.length = 0
+      resetHeaps.length = 0
+      resetCount = 0
       frames = 0
       stalls = 0
       worstGapMs = 0
@@ -1279,7 +1994,15 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       solidElapsed = 0
       flippedElapsed = 0
       lastRidePos = null
+      inputLockupPose = null
+      inputLockupElapsed = 0
+      stuckThumbAt = null
+      stuckThumbElapsed = 0
+      blurHeldElapsed = 0
       lastFastMs = -Infinity
+      lastHudMs = -Infinity
+      lastPedMs = -Infinity
+      lastMemMs = -Infinity
     },
   }
 

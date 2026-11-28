@@ -158,7 +158,7 @@ export class PlaytestDriver {
     const mounted = await this.page.evaluate(() => {
       const e = globalThis.engine
       if (e.alive.riding) return { ok: true, how: 'riding', name: e.alive.riding.name }
-      const target = e.alive.near || e.alive.things.find((t) => t.alive)
+      const target = e.alive.near || e.alive.things.find((t) => t.alive && ['drive', 'ride', 'fly', 'hover'].includes(t.controls))
       if (target) { e.alive.mount(target); return { ok: true, how: 'mounted', name: target.name } }
       return { ok: false, how: 'none' }
     })
