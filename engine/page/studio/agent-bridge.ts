@@ -62,7 +62,7 @@ type PlayEngine = StudioEngineHandle & {
   phone?: { readonly open: boolean; readonly activeAppId: string | null; readonly apps: readonly { id: string; name?: string }[]; openPhone(appId?: string): void; closePhone(): void }
 }
 
-/** Every visible gameplay HUD control a body or the safe area must stay clear of (test/sf-hud.mjs's list, and the tool bar, notices and Studio's own pill). */
+/** HUD controls always measured (test/sf-hud.mjs's list, the tool bar, notices and Studio's pill), beside every painted element (`hudElements`). */
 const HUD_CONTROLS = [
   '#tools > button', '#hud', '#notices > *', '#where', '#minimap', '#card', '#ask-row', '#aim',
   '#realm .cue.on', '#realm .act :is(.use, .up, .down, .walks, .toolkey)', '#realm .held', '#realm .fold', '#realm .sky', '#realm .tools button',
@@ -86,10 +86,48 @@ function describeElement(el: Element): string {
   return `${scope}${tag}${own}${act ? `[data-act="${act}"]` : ''}${nth}`
 }
 
+/**
+ * What a person sees over the picture, as test/sf-hud.mjs `measure` finds it: every element that paints something of
+ * its own (text, a fill, a border, a shadow, a picture, a voxel kit face), taken as the control it belongs to (its
+ * button or key), plus the named HUD controls. Not the world's canvas, nothing hidden, no layer over most of the
+ * screen, and none of Studio's own panels but its pill.
+ */
+function hudElements(canvas: HTMLCanvasElement): HTMLElement[] {
+  const vw = innerWidth, vh = innerHeight
+  const out = new Set<HTMLElement>()
+  const shows = (el: HTMLElement) => !el.closest('[hidden]') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+  const studio = (el: HTMLElement) => !!el.closest('[data-panel="studio-bug"]') || (!!el.closest('[data-panel="studio"]') && !el.closest('.vw-studio-pill'))
+  for (const el of document.querySelectorAll<HTMLElement>(HUD_CONTROLS)) if (shows(el)) out.add(el)
+  for (const el of document.body.querySelectorAll<HTMLElement>('*')) {
+    if (el === canvas || el.classList.contains('vx-canvas') || ['STYLE', 'SCRIPT', 'LINK', 'TEMPLATE'].includes(el.tagName) || studio(el) || !shows(el)) continue
+    const r = el.getBoundingClientRect()
+    if (r.width < 2 || r.height < 2 || r.right <= 0 || r.bottom <= 0 || r.left >= vw || r.top >= vh || r.width * r.height > vw * vh * 0.4) continue
+    const cs = getComputedStyle(el)
+    const own = el.hasAttribute('data-vx-live') || el.tagName === 'IMG' || el.tagName === 'svg' || el.tagName === 'CANVAS'
+      || [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent?.trim())
+      || cs.backgroundColor !== 'rgba(0, 0, 0, 0)' || cs.backgroundImage !== 'none' || parseFloat(cs.borderTopWidth) > 0 || cs.boxShadow !== 'none'
+    if (!own) continue
+    const control = el.closest<HTMLElement>('button, a, [role="button"], .vx-button, [data-act]')
+    out.add(control && shows(control) ? control : el)
+  }
+  // An element inside another one measured is that one's part, unless it pokes out of it.
+  return [...out].filter((el) => ![...out].some((o) => o !== el && o.contains(el) && (() => {
+    const a = el.getBoundingClientRect(), b = o.getBoundingClientRect()
+    return a.left >= b.left - 0.5 && a.top >= b.top - 0.5 && a.right <= b.right + 0.5 && a.bottom <= b.bottom + 0.5
+  })()))
+}
+
 /** An element's box as it shows: cut by every ancestor that clips or scrolls (the tool bar scrolls on a phone), or null where nothing of it shows. */
 function visibleBox(el: Element): Box | null {
   const r = el.getBoundingClientRect()
-  let box: Box = { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+  // A kit part drawn in voxels stands up and to the left of its face by half its height, a voxel past it all round
+  // (kit SPEC: --vx-face-z, SHEAR 0.5), where its voxel canvas is drawn: as test/sf-hud.mjs measures it.
+  const cv = el.hasAttribute('data-vx-live') ? el.querySelector(':scope > .vx-canvas') : null
+  const live = !!cv && cv.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+  const cs = live ? getComputedStyle(el) : null
+  const vx = cs ? parseFloat(cs.getPropertyValue('--vx')) || 4 : 0
+  const lift = cs ? (parseFloat(cs.getPropertyValue('--vx-face-z')) || 0) * 0.5 * vx : 0
+  let box: Box = { left: r.left - lift - vx, top: r.top - lift - vx, right: r.right + vx, bottom: r.bottom + vx }
   for (let up = el.parentElement; up && up !== document.body; up = up.parentElement) {
     const cs = getComputedStyle(up)
     if (cs.overflowX === 'visible' && cs.overflowY === 'visible') continue
@@ -755,8 +793,7 @@ export function createAgentBridge(opts: {
             const body = engine.playHud?.body?.() ?? null
             const parts = engine.playHud?.parts?.() ?? (body ? [body] : [])
             const meets = (a: Box, b: Box) => a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5
-            const seen = [...document.querySelectorAll<HTMLElement>(HUD_CONTROLS)].filter((el) =>
-              !el.closest('[hidden]') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }))
+            const seen = hudElements(canvas)
             const overBody = new Set<string>(), outside = new Set<string>(), inSafeArea = new Set<string>()
             const boxes: Array<{ selector: string; rect: [number, number, number, number] }> = []
             for (const el of seen) {

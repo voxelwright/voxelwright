@@ -704,6 +704,11 @@ try {
     check(tap.data.input === 'touch' && drag.data.input === 'touch' && drag.data.steps >= 2, 'game_act tap and touchDrag drive real touch input on a phone session')
     const hud = await mcpTool('game_assert', { sessionId: phoneId, hudClearOfBody: true })
     check(hud.data.hud?.safeArea?.top === 59 && hud.data.hud.safeArea.bottom === 34 && hud.data.hud.viewport.join('x') === '390x844', `hudClearOfBody reads the emulated safe area (${JSON.stringify(hud.data.hud?.safeArea)}; ${hud.data.failures.join('; ') || 'clear'})`)
+    // It must be able to fail: a key put into the notch's 59 px, and one off the right edge, are both named.
+    await mcpTool('game_eval', { sessionId: phoneId, expression: "(() => { for (const [id, css] of [['studio-test-notch', 'top:12px;left:120px'], ['studio-test-edge', 'top:300px;left:360px']]) { const b = document.createElement('button'); b.id = id; b.textContent = 'x'; b.style.cssText = `position:fixed;${css};width:80px;height:30px;background:#c33;z-index:9`; document.body.append(b) } return true })()" })
+    const bad = await mcpTool('game_assert', { sessionId: phoneId, hudClearOfBody: true, settleMs: 0 })
+    await mcpTool('game_eval', { sessionId: phoneId, expression: "(document.querySelectorAll('#studio-test-notch, #studio-test-edge').forEach((b) => b.remove()), true)" })
+    check(bad.data.passed === false && bad.data.hud.inSafeArea.includes('#studio-test-notch') && bad.data.hud.outside.includes('#studio-test-edge'), `hudClearOfBody fails on a control in the safe area and one off screen (${bad.data.failures.join('; ')})`)
     const shot = await mcpTool('game_snapshot', { sessionId: phoneId, save: true })
     check(shot.data.imageKind === 'composite' && pngSize(shot.data.screenshotPath).join('x') === '390x844', `phone composite snapshot is CSS-sized (${pngSize(shot.data.screenshotPath).join('x')})`)
     if (shotsDir) writeFileSync(join(shotsDir, 'game-snapshot-iphone-portrait.png'), readFileSync(shot.data.screenshotPath))
