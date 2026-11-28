@@ -4690,6 +4690,57 @@ impl Bodies {
                 std::mem::swap(&mut frontier, &mut next_frontier);
             }
         }
+        // A coarse copy of the world (1.6 m to 25.6 m cells) empties a cell only where one edit's boxes cover its
+        // middle or half of it (scratch.rs `Scratch::boxes`). At a tower's edge a coarse cell is part tower and part
+        // air, and split between two waves: Salesforce Tower's left 3.2 m cells hanging 290 to 305 m up after it fell.
+        // So each group of blocks a coarse cell's size and place, wholly in the box, that holds nothing but what
+        // comes loose and air, and something of this wave, is cleared whole in this wave. In a tower's own collapse
+        // (`cascade`) over 120 m up, a group of air alone is cleared too: a coarse copy of the tower reaches a cell
+        // past its finest outline (a dark 3 m block 31 m off Salesforce Tower's middle, 293 m up, after it fell).
+        let bw = low.map(|v| v.div_euclid(8));
+        for k in 1..=5u32 {
+            let g = 1i32 << k;
+            // The groups wholly in the box along an axis that begins at block `b` and is `n` blocks long.
+            let (gu, gn) = (g as usize, |b: i32, n: usize| ((b - 1).div_euclid(g) + 1)..(b + n as i32).div_euclid(g));
+            for gy in gn(bw[1], bny) {
+                let by0 = (gy * g - bw[1]) as usize;
+                if by0 + gu <= lo_by || by0 >= slice_hi_by {
+                    continue;
+                }
+                for gz in gn(bw[2], bnz) {
+                    let bz0 = (gz * g - bw[2]) as usize;
+                    for gx in gn(bw[0], bnx) {
+                        let bx0 = (gx * g - bw[0]) as usize;
+                        let (mut ours, mut clean) = (false, true);
+                        'group: for by in by0..by0 + gu {
+                            for bz in bz0..bz0 + gu {
+                                for bx in bx0..bx0 + gu {
+                                    let i = bx + bnx * (bz + bnz * by);
+                                    if support::is_ground(blocks.region.cells[i]) || (blocks.count[i] > 0 && !loose[i]) {
+                                        clean = false;
+                                        break 'group;
+                                    }
+                                    ours |= by >= lo_by && by < slice_hi_by && clear_mask[(by - lo_by) * blayer + bz * bnx + bx];
+                                }
+                            }
+                        }
+                        let sky = cascade && low[1] + (by0 as i32) * 8 > approx_g + 1200;
+                        if !(clean && (ours || sky)) {
+                            continue;
+                        }
+                        for by in by0.max(lo_by)..(by0 + gu).min(slice_hi_by) {
+                            for bz in bz0..bz0 + gu {
+                                for bx in bx0..bx0 + gu {
+                                    if blocks.count[bx + bnx * (bz + bnz * by)] == 0 {
+                                        clear_mask[(by - lo_by) * blayer + bz * bnx + bx] = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // Precompute 4-corner maximum ground height per cleared `(bx, bz)` column so sloped sidewalks/kerbs are never carved.
         let mut col_ground = vec![i32::MIN; blayer];

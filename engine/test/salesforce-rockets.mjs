@@ -4,7 +4,7 @@
 //
 //   node test/salesforce-rockets.mjs [--no-build] [--dist dist-sf] [--rockets 160] [--rate 4] [--watch 40]
 //        [--aim sweep|spot|high|grid] [--tool rocket|charge|bigcharge] [--tower salesforce|transamerica | --foot x,y,z]
-//        [--phone] [--headed] [--beside] [--out DIR]
+//        [--phone] [--headed] [--beside] [--out DIR] [--trace] [--profile] [--profile-mover] [--remnant]
 //
 // `--aim sweep` sweeps the foot of the face in sight; `spot` hammers one place (it tunnels in); `high` flies 150 m up
 // beside the tower and fires at the face there; `grid` strikes the whole base cross-section (radius 24, as charges
@@ -19,7 +19,8 @@
 //   - every frame from the first rocket to the end of the watch comes within 100 ms, and at most 1% beyond 50 ms;
 //   - the mover answers every step within 250 ms;
 //   - the tower comes down: under a tenth of its columns still stand above 100 m when the watch ends, and nothing of
-//     it is left hanging where its crown was;
+//     it is left hanging where its crown was, in the page's cells or in the coarser copies the picture is drawn from
+//     (the GPU's picks from 400 m and 160 m off);
 //   - the buildings round it still stand.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { loadavg, tmpdir } from 'node:os'
@@ -395,7 +396,7 @@ if (moverCdp) {
 await page.evaluate(() => globalThis.rocketsProbe.stop())
 await page.screenshot({ path: join(out, 'after.png') })
 const after = await tower(), round = await neighbours()
-await shot('far-after')
+const farAfter = await shot('far-after')
 // Close by, level with where the crown was: what the far copies hold that the near ones do not.
 const crownAfter = await shot('crown-after', { away: 160, up: 290, toward: 290 })
 // `--remnant`: where a pick met something up there that the page's cells do not hold, which copy of the world holds
@@ -483,6 +484,8 @@ check(over50 <= gaps.length * 0.01, `at most 1% of frames beyond 50 ms (${over50
 check(worstStep <= 250, `the mover answers every step within 250 ms (worst ${worstStep} ms)`)
 check(after && after.above100 <= after.n * 0.1, `the tower comes down (${after?.above100} of ${after?.n} columns above 100 m, from ${before?.above100})`)
 check(!after || after.above100 > after.n * 0.1 || after.crown === 0, `nothing of it hangs where its crown was (${after?.crown} cells sampled 285 to 320 m up, from ${before?.crown})`)
+// The picture's coarser copies too (#256: 3.2 m blocks of it hung there, seen from 160 m and from 400 m).
+check(!after || after.above100 > after.n * 0.1 || farAfter.length + crownAfter.length === 0, `nor in the coarser copies the picture is drawn from (${farAfter.length} picks 400 m off and ${crownAfter.length} 160 m off met something over 200 m up)`)
 check(round >= standing * 0.9, `the buildings round it stand (${standing} -> ${round} of their cells 20 and 40 m up)`)
 
 giveBack?.()
