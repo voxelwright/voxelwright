@@ -735,33 +735,46 @@ export function createAgentBridge(opts: {
         if (params.settled === true && engine.settling) failures.push('World sectors are still settling')
         let hud: unknown = undefined
         if (params.hudClearOfBody === true) {
-          const vw = innerWidth, vh = innerHeight
-          const safe = safeAreaInsets()
-          const body = engine.playHud?.body?.() ?? null
-          const parts = engine.playHud?.parts?.() ?? (body ? [body] : [])
-          const meets = (a: Box, b: Box) => a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5
-          const seen = [...document.querySelectorAll<HTMLElement>(HUD_CONTROLS)].filter((el) => {
-            if (el.closest('[hidden]')) return false
-            if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false
-            const r = el.getBoundingClientRect()
-            return r.width > 2 && r.height > 2
-          })
-          const overBody: string[] = [], outside: string[] = [], inSafeArea: string[] = []
-          const boxes: Array<{ selector: string; rect: [number, number, number, number] }> = []
-          for (const el of seen) {
-            const r = el.getBoundingClientRect()
-            const box = { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
-            const selector = describeElement(el)
-            boxes.push({ selector, rect: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)] })
-            if (parts.some((p) => meets(box, p))) overBody.push(selector)
-            if (box.left < -0.5 || box.top < -0.5 || box.right > vw + 0.5 || box.bottom > vh + 0.5) outside.push(selector)
-            else if (box.top < safe.top - 0.5 || box.bottom > vh - safe.bottom + 0.5 || box.left < safe.left - 0.5 || box.right > vw - safe.right + 0.5) inSafeArea.push(selector)
+          const measureHud = () => {
+            const vw = innerWidth, vh = innerHeight
+            const safe = safeAreaInsets()
+            const body = engine.playHud?.body?.() ?? null
+            const parts = engine.playHud?.parts?.() ?? (body ? [body] : [])
+            const meets = (a: Box, b: Box) => a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5
+            const seen = [...document.querySelectorAll<HTMLElement>(HUD_CONTROLS)].filter((el) => {
+              if (el.closest('[hidden]')) return false
+              if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false
+              const r = el.getBoundingClientRect()
+              return r.width > 2 && r.height > 2
+            })
+            const overBody = new Set<string>(), outside = new Set<string>(), inSafeArea = new Set<string>()
+            const boxes: Array<{ selector: string; rect: [number, number, number, number] }> = []
+            for (const el of seen) {
+              const r = el.getBoundingClientRect()
+              const box = { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+              const selector = describeElement(el)
+              boxes.push({ selector, rect: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)] })
+              if (parts.some((p) => meets(box, p))) overBody.add(selector)
+              if (box.left < -0.5 || box.top < -0.5 || box.right > vw + 0.5 || box.bottom > vh + 0.5) outside.add(selector)
+              else if (box.top < safe.top - 0.5 || box.bottom > vh - safe.bottom + 0.5 || box.left < safe.left - 0.5 || box.right > vw - safe.right + 0.5) inSafeArea.add(selector)
+            }
+            return { body, parts: parts.length, safe, viewport: [vw, vh], boxes, overBody, outside, inSafeArea }
           }
-          const uniq = (list: string[]) => [...new Set(list)]
-          if (overBody.length) failures.push(`HUD over the body: ${uniq(overBody).join(', ')}`)
-          if (outside.length) failures.push(`HUD outside the viewport: ${uniq(outside).join(', ')}`)
-          if (inSafeArea.length) failures.push(`HUD in the safe area (${safe.top}/${safe.right}/${safe.bottom}/${safe.left} px): ${uniq(inSafeArea).join(', ')}`)
-          hud = { body, parts: parts.length, safeArea: safe, viewport: [vw, vh], controls: boxes.length, overBody: uniq(overBody), outside: uniq(outside), inSafeArea: uniq(inSafeArea), boxes: boxes.slice(0, 60) }
+          // A HUD being laid out (the first frames after explore, a mode change) can stand anywhere for a moment: what
+          // is still wrong `settleMs` later fails; what was only wrong the first time is reported as transient.
+          const first = measureHud()
+          const faulty = (m: ReturnType<typeof measureHud>) => m.overBody.size + m.outside.size + m.inSafeArea.size > 0
+          let m = first
+          if (faulty(first)) {
+            await sleep(Math.max(0, Math.min(5000, Number(params.settleMs ?? 600))))
+            m = measureHud()
+          }
+          const list = (set: Set<string>) => [...set]
+          if (m.overBody.size) failures.push(`HUD over the body: ${list(m.overBody).join(', ')}`)
+          if (m.outside.size) failures.push(`HUD outside the viewport: ${list(m.outside).join(', ')}`)
+          if (m.inSafeArea.size) failures.push(`HUD in the safe area (${m.safe.top}/${m.safe.right}/${m.safe.bottom}/${m.safe.left} px): ${list(m.inSafeArea).join(', ')}`)
+          const transient = m === first ? [] : [...new Set([...first.overBody, ...first.outside, ...first.inSafeArea])].filter((sel) => !m.overBody.has(sel) && !m.outside.has(sel) && !m.inSafeArea.has(sel))
+          hud = { body: m.body, parts: m.parts, safeArea: m.safe, viewport: m.viewport, controls: m.boxes.length, overBody: list(m.overBody), outside: list(m.outside), inSafeArea: list(m.inSafeArea), transient, boxes: m.boxes.slice(0, 60) }
         }
         return { passed: failures.length === 0, failures, status: buildStatus(), ...(hud !== undefined ? { hud } : {}) }
       }

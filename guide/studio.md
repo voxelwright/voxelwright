@@ -65,7 +65,7 @@ What a session reports:
 
 - **`game_snapshot`** on a headless session saves or returns the composite viewport: the HTML HUD over the WebGPU frame, at CSS-pixel size, as a person sees it (`imageKind: "composite"`). `canvasOnly: true` gives the bare canvas, and so does a live tab, which has no browser of the hub's (`imageKind: "canvas"`).
 - **Diagnostics**: each headless session records console errors, uncaught page errors, and requests that answered 400 or more or failed. `game_status`, `game_snapshot` and `game_session_close` include the counts and the latest entries. `game_assert` fails on them with `noPageErrors`, `noConsoleErrors` and `noHttpErrors`. A live tab counts its own uncaught errors in `game_status.pageErrors`.
-- **`game_assert` `hudClearOfBody`**: checks every visible gameplay HUD control against the body's parts (`engine.playHud.parts()`) and against the viewport and safe area. The controls are the tool pills, prompts, buttons, bars, notices, touch sticks and the Studio pill. It names each element that overlaps, and returns the boxes it measured.
+- **`game_assert` `hudClearOfBody`**: checks every visible gameplay HUD control against the body's parts (`engine.playHud.parts()`) and against the viewport and safe area. The controls are the tool pills, prompts, buttons, bars, notices, touch sticks and the Studio pill. It names each element that overlaps, and returns the boxes it measured. A fault is measured again after `settleMs` (600 ms by default), because the HUD can stand anywhere for a moment as it is laid out (right after `explore`, for one). Only a fault that is still there fails; one that was gone by then is listed in `hud.transient`.
 
 `game_act` actions for play on any device:
 
