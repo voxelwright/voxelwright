@@ -78,9 +78,39 @@ pub struct Scratch {
     reached: Vec<u64>,
     tried: Vec<(u32, Kind, u32, u32)>,
     /// For a coarse copy taking rows (`rows`): how many of each cell's finest cells rows emptied, of all of them
-    /// and of those that count, and which cells have a count.
-    emptied: Vec<[u32; 2]>,
+    /// and of those that count, whether a row emptied its middle cell, and which cells have a count.
+    emptied: Vec<[u32; 3]>,
     counted: Vec<u32>,
+    /// Whether a coarse copy (lod 1 to 10) keeps `occ`: set by `fill_of` for a sector that takes rows, before the
+    /// town's shapes are made (#254). A coarse cell stands for a thing that may fill only a corner of it (a wall
+    /// touches); rows emptying that corner are a small part of the cell, so without knowing what was there the cell
+    /// stays solid in the air after what it stood for was lifted away.
+    pub track_occ: bool,
+    /// Where in each coarse cell the shapes put something (`grid`: 2 a side at lod 1, 4 coarser): a bit is set if a
+    /// shape reached any of the finest cells it covers, and cleared only by a shape of kind 0 that covered it all.
+    occ: Vec<u64>,
+    /// For `rows`: the parts of each counted cell that rows of kind 0 reached.
+    cleared: Vec<u64>,
+}
+
+/// How a coarse cell `lod` times coarser is cut for `Scratch::occ`: how many parts a side, and how many times the
+/// finest cell's edge one part's is doubled. At lod 1 a part is a finest cell, bit `x + 2 z + 4 y`; coarser it is
+/// one of 4 x 4 x 4, bit `x + 4 z + 16 y`.
+#[inline]
+fn grid(lod: u32) -> (u32, u32) {
+    if lod == 1 { (2, 0) } else { (4, lod - 2) }
+}
+
+/// The bits from `a` up to but not `b`.
+#[inline]
+fn ones(a: u32, b: u32) -> u64 {
+    if b <= a {
+        0
+    } else if b - a >= 64 {
+        !0
+    } else {
+        ((1u64 << (b - a)) - 1) << a
+    }
 }
 
 /// How far apart two places are, squared: an edit's ball may be anywhere, so it stops at the end of the numbers.
@@ -181,7 +211,7 @@ pub const fn plain(kind: Kind) -> Kind {
 
 impl Scratch {
     pub fn new() -> Self {
-        Scratch { cells: vec![0; CELLS], low: [0; 3], lod: 0, finer: false, refused: 0, fine_of: Default::default(), fine: Vec::new(), spare: Vec::new(), words: Vec::new(), reached: Vec::new(), tried: Vec::new(), emptied: Vec::new(), counted: Vec::new() }
+        Scratch { cells: vec![0; CELLS], low: [0; 3], lod: 0, finer: false, refused: 0, fine_of: Default::default(), fine: Vec::new(), spare: Vec::new(), words: Vec::new(), reached: Vec::new(), tried: Vec::new(), emptied: Vec::new(), counted: Vec::new(), track_occ: false, occ: Vec::new(), cleared: Vec::new() }
     }
 
     pub fn start(&mut self, sx: i32, sy: i32, sz: i32, lod: u32) {
@@ -204,8 +234,72 @@ impl Scratch {
         self.spare.clear();
         self.words.clear();
         self.refused = 0;
+        self.track_occ = false;
         self.low = [sx.wrapping_mul(SIDE as i32), sy.wrapping_mul(SIDE as i32), sz.wrapping_mul(SIDE as i32)];
         self.lod = lod;
+    }
+
+    /// Keeps `occ` from here on, from nothing, in a copy 1 to 10 times coarser (`fill_of`, before the town's shapes).
+    pub fn track(&mut self) {
+        if !(1..=10).contains(&self.lod) {
+            return;
+        }
+        self.occ.clear();
+        self.occ.resize(CELLS, 0);
+        self.cleared.resize(CELLS, 0);
+        self.track_occ = true;
+    }
+
+    /// The parts of this scratch's cell `c` along `axis` that the span `lo..hi` of the finest cells reaches (with
+    /// `full`, covers whole), as bits of `occ`.
+    #[inline]
+    fn parts(&self, axis: usize, c: usize, lo: i64, hi: i64, full: bool) -> u64 {
+        let (k, (n, sh)) = (self.lod, grid(self.lod));
+        let f0 = (self.low[axis] as i64 + c as i64) << k;
+        let (a, b) = (lo.max(f0) - f0, hi.min(f0 + (1 << k)) - f0);
+        if a >= b {
+            return 0;
+        }
+        let sub = 1i64 << sh;
+        let (a, b) = if full { ((a + sub - 1) >> sh, b >> sh) } else { (a >> sh, (b + sub - 1) >> sh) };
+        let (a, b) = (a as u32, b as u32);
+        match axis {
+            0 => ones(a, b).wrapping_mul(if n == 2 { 0x55 } else { 0x1111_1111_1111_1111 }),
+            2 => ones(n * a, n * b).wrapping_mul(if n == 2 { 0x11 } else { 0x0001_0001_0001_0001 }),
+            _ => ones(n * n * a, n * n * b),
+        }
+    }
+
+    /// `occ` for a box filled (kind 0: emptied), corners in the finest cells.
+    fn occupy(&mut self, lo: [i64; 3], hi: [i64; 3], empties: bool) {
+        let (x0, x1) = self.span(0, lo[0], hi[0], Meet::Touch);
+        let (y0, y1) = self.span(1, lo[1], hi[1], Meet::Touch);
+        let (z0, z1) = self.span(2, lo[2], hi[2], Meet::Touch);
+        if x0 >= x1 || y0 >= y1 || z0 >= z1 {
+            return;
+        }
+        let mut xm = [0u64; SIDE];
+        for x in x0..x1 {
+            xm[x] = self.parts(0, x, lo[0], hi[0], empties);
+        }
+        for y in y0..y1 {
+            let ym = self.parts(1, y, lo[1], hi[1], empties);
+            for z in z0..z1 {
+                let yz = ym & self.parts(2, z, lo[2], hi[2], empties);
+                if yz == 0 {
+                    continue;
+                }
+                let row = at(0, y, z);
+                for x in x0..x1 {
+                    let m = xm[x] & yz;
+                    if empties {
+                        self.occ[row + x] &= !m;
+                    } else {
+                        self.occ[row + x] |= m;
+                    }
+                }
+            }
+        }
     }
 
     /// The sector's low and high corners in the finest cells (high exclusive).
@@ -234,6 +328,9 @@ impl Scratch {
 
     /// Fills a box, corners in the finest cells (`hi` exclusive). Kind 0 empties it.
     pub fn fill(&mut self, lo: [i32; 3], hi: [i32; 3], kind: Kind, meet: Meet) {
+        if self.track_occ {
+            self.occupy(lo.map(|v| v as i64), hi.map(|v| v as i64), kind == 0);
+        }
         let (x0, x1) = self.span(0, lo[0] as i64, hi[0] as i64, meet);
         let (y0, y1) = self.span(1, lo[1] as i64, hi[1] as i64, meet);
         let (z0, z1) = self.span(2, lo[2] as i64, hi[2] as i64, meet);
@@ -247,10 +344,13 @@ impl Scratch {
         }
     }
 
-    /// Fills a ball, centre and radius in the finest cells. `thin` of every 256 cells are left as they were (a tree's crown
-    /// has gaps), by `seed`. With `within` only the air inside that box (low corner, high corner exclusive) is filled:
+    /// Fills a ball, centre and radius in the finest cells. `thin` of every 256 of the finest cells are left as they
+    /// were (a tree's crown has gaps), by `seed`; a coarser copy fills its cells whole, and keeps the gaps in `occ`. With `within` only the air inside that box (low corner, high corner exclusive) is filled:
     /// a crown grows round what is there and stops at a line, it does not eat into a wall.
     pub fn ball(&mut self, centre: [i32; 3], r: i32, kind: Kind, thin: u32, seed: u32, within: Option<([i32; 3], [i32; 3])>) {
+        if self.track_occ && kind != 0 && r >= 0 {
+            self.occupy_ball(centre.map(|v| v as i64), r as i64, within, thin, seed);
+        }
         // A ball of no size or less holds nothing.
         let (c, r) = (centre.map(|v| v as i64), r as i64);
         let (x0, x1) = self.span(0, c[0] - r, c[0] + r + 1, Meet::Touch);
@@ -275,10 +375,71 @@ impl Scratch {
                             continue;
                         }
                     }
-                    if thin > 0 && hash3(wx as i32, wy as i32, wz as i32, seed) & 255 < thin {
+                    if k == 0 && thin > 0 && hash3(wx as i32, wy as i32, wz as i32, seed) & 255 < thin {
                         continue;
                     }
                     self.cells[at(x, y, z)] = kind;
+                }
+            }
+        }
+    }
+
+    /// `occ` for a ball filled: every part with a finest cell in the ball (and in `within`, if there is one), but for
+    /// the gaps `thin` leaves where a part is a finest cell.
+    fn occupy_ball(&mut self, c: [i64; 3], r: i64, within: Option<([i32; 3], [i32; 3])>, thin: u32, seed: u32) {
+        let (k, (n, sh)) = (self.lod, grid(self.lod));
+        let n = n as usize;
+        let mut span = [(0, 0); 3];
+        // How far each part of each cell along each axis is from the middle, squared (past `within`, too far).
+        let mut far = [[[i64::MAX; 4]; SIDE]; 3];
+        for a in 0..3 {
+            let (lo, hi) = match within {
+                Some((lo, hi)) => ((c[a] - r).max(lo[a] as i64), (c[a] + r + 1).min(hi[a] as i64)),
+                None => (c[a] - r, c[a] + r + 1),
+            };
+            span[a] = self.span(a, lo, hi, Meet::Touch);
+            for i in span[a].0..span[a].1 {
+                let f0 = (self.low[a] as i64 + i as i64) << k;
+                for b in 0..n {
+                    let (p0, p1) = ((f0 + ((b as i64) << sh)).max(lo), (f0 + ((b as i64 + 1) << sh)).min(hi) - 1);
+                    if p0 > p1 {
+                        continue;
+                    }
+                    let d = if c[a] < p0 { p0 - c[a] } else if c[a] > p1 { c[a] - p1 } else { 0 };
+                    far[a][i][b] = d * d;
+                }
+            }
+        }
+        let r2 = r * r;
+        for y in span[1].0..span[1].1 {
+            for z in span[2].0..span[2].1 {
+                for x in span[0].0..span[0].1 {
+                    let mut m = 0u64;
+                    for by in 0..n {
+                        let dy = far[1][y][by];
+                        if dy > r2 {
+                            continue;
+                        }
+                        for bz in 0..n {
+                            let dyz = dy.saturating_add(far[2][z][bz]);
+                            if dyz > r2 {
+                                continue;
+                            }
+                            for bx in 0..n {
+                                if dyz.saturating_add(far[0][x][bx]) > r2 {
+                                    continue;
+                                }
+                                if sh == 0 && thin > 0 {
+                                    let f = |a: usize, i: usize, b: usize| (((self.low[a] as i64 + i as i64) << k) + b as i64) as i32;
+                                    if hash3(f(0, x, bx), f(1, y, by), f(2, z, bz), seed) & 255 < thin {
+                                        continue;
+                                    }
+                                }
+                                m |= 1 << (bx + n * bz + n * n * by);
+                            }
+                        }
+                    }
+                    self.occ[at(x, y, z)] |= m;
                 }
             }
         }
@@ -571,7 +732,7 @@ impl Scratch {
             (y >= 0 && y < side && z >= 0 && z < side && x0 < x1).then(|| (y as usize, z as usize, x0 - from, x1 - from))
         };
         if k <= 10 && runs.iter().any(|r| r.kind == 0) {
-            self.emptied.resize(CELLS, [0; 2]);
+            self.emptied.resize(CELLS, [0; 3]);
             // The ground's top at the middle of each column that is asked about and of those beside it, as the
             // town's far copies take it; then the lowest and highest of a column's and its four neighbours'.
             let wide = SIDE + 2;
@@ -604,22 +765,155 @@ impl Scratch {
                     if (r.y as i64 - ((low[1] + y as i64) << k)) < sheets(y, band(x as usize, z)) {
                         self.emptied[i][1] += n;
                     }
+                    // The cell's middle finest cell, and the parts of it the row reached.
+                    let half = 1i64 << (k - 1);
+                    let mid = [from + (x << k) + half, ((low[1] + y as i64) << k) + half, ((low[2] + z as i64) << k) + half];
+                    if r.y as i64 == mid[1] && r.z as i64 == mid[2] && (r.x0 as i64..r.x1 as i64).contains(&mid[0]) {
+                        self.emptied[i][2] = 1;
+                    }
+                    if self.track_occ {
+                        let (x, (y0, z0)) = (x as usize, (r.y as i64, r.z as i64));
+                        self.cleared[i] |= self.parts(0, x, r.x0 as i64, r.x1 as i64, false) & self.parts(1, y, y0, y0 + 1, false) & self.parts(2, z, z0, z0 + 1, false);
+                    }
                 }
             }
-            for i in std::mem::take(&mut self.counted) {
+            // Cells the rows reached, and of those the ones that still stand over the ground, a bit each.
+            let (mut reached, mut standing) = (vec![0u64; CELLS / 64], vec![0u64; CELLS / 64]);
+            let bay = k <= 2 && crate::bay::on();
+            let counted = std::mem::take(&mut self.counted);
+            for &i in &counted {
                 let i = i as usize;
-                let has = sheets(i / (SIDE * SIDE), band(i % SIDE, i / SIDE % SIDE)) << (2 * k);
-                let [all, under] = self.emptied[i].map(|n| n as i64);
-                if all == 1 << (3 * k) || (has > 0 && under * 2 >= has) {
-                    self.cells[i] = 0;
+                reached[i / 64] |= 1 << (i % 64);
+                let y = i / (SIDE * SIDE);
+                let ground = band(i % SIDE, i / SIDE % SIDE);
+                let has = sheets(y, ground) << (2 * k);
+                let [all, under, mid] = self.emptied[i].map(|n| n as i64);
+                let mut empty = all == 1 << (3 * k) || (has > 0 && under * 2 >= has);
+                // A cell over the ground (#254) stood for what the town's shapes put in it, which may be a corner: it is
+                // air once all of that, or half of it, is gone. A cell the town did not shape there (the Bay's, a far
+                // town's) was made by its middle: it is air once its middle and a few more cells are gone.
+                if !empty && (low[1] + y as i64) << k > ground.1 {
+                    empty = if self.track_occ && self.occ[i] != 0 {
+                        let (was, (_, sh)) = (self.occ[i], grid(k));
+                        let (before, left) = (was.count_ones() as i64, (was & !self.cleared[i]).count_ones() as i64);
+                        // At lod 1 and 2 a part is a finest cell, so more than half is counted in parts; coarser, in
+                        // finest cells against the most the parts could hold, for a part is reached by a row through any of it.
+                        left == 0 || if sh == 0 { (before - left) * 2 > before } else { all * 2 > before << (3 * sh) }
+                    } else if bay && self.track_occ {
+                        // At lod 1 and 2 the Bay's cells are told one by one: air once all it held is gone.
+                        self.bare(i, self.cleared[i])
+                    } else {
+                        mid != 0 && all >= (1i64 << (k - 1)).min(4)
+                    };
                 }
-                self.emptied[i] = [0; 2];
+                if empty {
+                    self.cells[i] = 0;
+                } else if (low[1] + y as i64) << k > ground.1 {
+                    standing[i / 64] |= 1 << (i % 64);
+                }
+                self.emptied[i] = [0; 3];
+                if self.track_occ {
+                    self.cleared[i] = 0;
+                }
             }
+            self.counted = counted;
+            self.counted.clear();
+            self.loose(&mut standing, &reached);
         }
         for r in runs.iter().filter(|r| r.kind != 0) {
             let Some((y, z, x0, x1)) = reach(r) else { continue };
             self.cells[at((x0 >> k) as usize, y, z)..=at(((x1 - 1) >> k) as usize, y, z)].fill(plain(r.kind));
         }
+    }
+
+    /// Empties each group of `standing` cells (a bit each) that touches no solid cell but its own and none past the
+    /// sector's sides: cells rows reached that stand over the ground joined to nothing the rows did not reach. A
+    /// coarse cell made by its middle (the Bay's, a far town's) may stand for less of what is there than its middle
+    /// says, so rows can take all of it and miss the cell; a stump, or a wall chipped, is still joined to what stands.
+    /// A coarse cell may even stand where the finest copy holds nothing: in the Bay a slanted front's glass, sampled
+    /// by columns (asked of the Bay, up to 8 times coarser); in the town a crown's cell whose finest cells are all its
+    /// gaps (by `occ`, at lod 1 and 2). Such a cell beside the group, which no row could reach, goes with it.
+    fn loose(&mut self, standing: &mut [u64], reached: &[u64]) {
+        let ask = (1..=3).contains(&self.lod) && crate::bay::on() || (1..=2).contains(&self.lod) && self.track_occ;
+        let (mut group, mut next, mut seen) = (Vec::<usize>::new(), Vec::new(), vec![0u64; standing.len()]);
+        if ask {
+            // Cells beside those the rows reached that stand where the Bay's finest copy holds nothing.
+            for word in 0..reached.len() {
+                let mut w = reached[word];
+                while w != 0 {
+                    let i = word * 64 + w.trailing_zeros() as usize;
+                    w &= w - 1;
+                    for n in Self::beside(i).into_iter().flatten() {
+                        let is = |b: &[u64]| b[n / 64] >> (n % 64) & 1 != 0;
+                        if self.cells[n] != 0 && !is(reached) && !is(standing) && self.bare(n, 0) {
+                            standing[n / 64] |= 1 << (n % 64);
+                        }
+                    }
+                }
+            }
+        }
+        for word in 0..standing.len() {
+            while standing[word] != 0 {
+                let first = word * 64 + standing[word].trailing_zeros() as usize;
+                standing[first / 64] &= !(1 << (first % 64));
+                seen[first / 64] |= 1 << (first % 64);
+                let (mut held, from) = (false, group.len());
+                next.push(first);
+                while let Some(i) = next.pop() {
+                    group.push(i);
+                    for n in Self::beside(i) {
+                        let Some(n) = n else {
+                            held = true;
+                            continue;
+                        };
+                        if self.cells[n] == 0 {
+                            continue;
+                        }
+                        if seen[n / 64] >> (n % 64) & 1 != 0 {
+                            continue;
+                        }
+                        if standing[n / 64] >> (n % 64) & 1 != 0 || (ask && !held && reached[n / 64] >> (n % 64) & 1 == 0 && self.bare(n, 0)) {
+                            standing[n / 64] &= !(1 << (n % 64));
+                            seen[n / 64] |= 1 << (n % 64);
+                            next.push(n);
+                        } else {
+                            held = true;
+                        }
+                    }
+                }
+                if !held {
+                    for &i in &group[from..] {
+                        self.cells[i] = 0;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The six cells beside cell `i`, none past the sector's sides.
+    #[inline]
+    fn beside(i: usize) -> [Option<usize>; 6] {
+        let (x, y, z, s) = (i % SIDE, i / (SIDE * SIDE), i / SIDE % SIDE, SIDE);
+        [(x + 1 < s).then(|| i + 1), (x > 0).then(|| i - 1), (z + 1 < s).then(|| i + s), (z > 0).then(|| i - s), (y + 1 < s).then(|| i + s * s), (y > 0).then(|| i - s * s)]
+    }
+
+    /// Whether the finest copy holds nothing in cell `i` but where `gone` says (a bit a finest cell, as `occ` has
+    /// them at lod 1 and 2: what rows emptied): the Bay is asked; in the town, a cell over the ground the shapes put
+    /// nothing in (`occ`).
+    fn bare(&self, i: usize, gone: u64) -> bool {
+        let (k, c) = (self.lod, [i % SIDE, i / (SIDE * SIDE), i / SIDE % SIDE]);
+        if !crate::bay::on() {
+            if !self.track_occ || self.occ[i] & !gone != 0 {
+                return false;
+            }
+            // Over the ground's top at the middle of its column and of the four beside it.
+            let middle = |a: usize, d: i32| (((self.low[a] + c[a] as i32 + d) as i64) << k) as i32 + (1 << k) / 2;
+            let top = [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)].map(|(dx, dz)| crate::city::ground(middle(0, dx), middle(2, dz))).into_iter().max().unwrap_or(0);
+            return ((self.low[1] + c[1] as i32) << k) > top;
+        }
+        let o: [i32; 3] = std::array::from_fn(|a| (self.low[a] + c[a] as i32) << k);
+        let n = 1 << k;
+        (0..n).all(|y| (0..n).all(|z| (0..n).all(|x| (k <= 2 && gone >> (x + n * z + n * n * y) & 1 != 0) || crate::bay::kind_single(o[0] + x, o[1] + y, o[2] + z) == 0)))
     }
 
     /// Sets or empties axis-aligned 3D boxes of finest cells (`Edit::Boxes`) at any LOD.
@@ -663,6 +957,9 @@ impl Scratch {
         let mut tops: Vec<i64> = Vec::new();
         let wide = SIDE + 2;
         for b in boxes {
+            if self.track_occ {
+                self.occupy([b.x0, b.y0, b.z0].map(|v| v as i64), [b.x1, b.y1, b.z1].map(|v| v as i64), b.kind == 0);
+            }
             let (bx0, bx1) = ((b.x0 as i64).max(sx0), (b.x1 as i64).min(sx1));
             let (by0, by1) = ((b.y0 as i64).max(sy0), (b.y1 as i64).min(sy1));
             let (bz0, bz1) = ((b.z0 as i64).max(sz0), (b.z1 as i64).min(sz1));
@@ -738,7 +1035,7 @@ impl Scratch {
                             }
                         }
                         if !any_partial {
-                            self.emptied.resize(CELLS, [0; 2]);
+                            self.emptied.resize(CELLS, [0; 3]);
                             any_partial = true;
                         }
                         let sh = if cell_y1 - 1 < lo_g || cell_y0 > hi_g { step } else { (lo_g.min(cell_y1 - 1) - cell_y0 + 1).max(0) };
@@ -768,11 +1065,11 @@ impl Scratch {
                 let (lo_g, hi_g) = (all.into_iter().min().unwrap_or(0), all.into_iter().max().unwrap_or(0));
                 let sh = if cell_y1 < lo_g || cell_y0 > hi_g { step } else { (lo_g.min(cell_y1) - cell_y0 + 1).max(0) };
                 let has = sh << (2 * k);
-                let [all_v, under_v] = self.emptied[i].map(|n| n as i64);
+                let [all_v, under_v, _] = self.emptied[i].map(|n| n as i64);
                 if all_v >= full_vol || (has > 0 && under_v * 2 >= has) {
                     self.cells[i] = 0;
                 }
-                self.emptied[i] = [0; 2];
+                self.emptied[i] = [0; 3];
             }
         }
     }
@@ -1261,7 +1558,7 @@ pub fn lumps(centre: &[i32; 3]) -> u32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::kinds::{BRICK, kind};
     use crate::{Edit, fill, hash::hash};
@@ -1511,6 +1808,173 @@ mod tests {
             fill(&mut other, sx, sy, sz, lod, &tidy);
             let differ = one.cells.iter().zip(&other.cells).filter(|(a, b)| a != b).count();
             assert_eq!(differ, 0, "{lod} times coarser, {differ} cells differ between edits one after another and the balls then the rows merged");
+        }
+    }
+
+    /// Each solid cell of the finest copy in a box (low corner, high corner exclusive) after `edits`.
+    pub(crate) fn finest(lo: [i32; 3], hi: [i32; 3], edits: &[Edit], mut each: impl FnMut([i32; 3])) {
+        let side = SIDE as i32;
+        let mut s = Scratch::new();
+        for sy in lo[1].div_euclid(side)..=(hi[1] - 1).div_euclid(side) {
+            for sz in lo[2].div_euclid(side)..=(hi[2] - 1).div_euclid(side) {
+                for sx in lo[0].div_euclid(side)..=(hi[0] - 1).div_euclid(side) {
+                    fill(&mut s, sx, sy, sz, 0, edits);
+                    for y in lo[1].max(sy * side)..hi[1].min((sy + 1) * side) {
+                        for z in lo[2].max(sz * side)..hi[2].min((sz + 1) * side) {
+                            for x in lo[0].max(sx * side)..hi[0].min((sx + 1) * side) {
+                                if s.cells[at((x - sx * side) as usize, (y - sy * side) as usize, (z - sz * side) as usize)] != 0 {
+                                    each([x, y, z]);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A piece lifted out of the world as `Bodies::take` lifts it: every solid cell of the finest copy in a box, as
+    /// rows of kind 0.
+    pub(crate) fn lifted(lo: [i32; 3], hi: [i32; 3]) -> Vec<Run> {
+        let mut runs: Vec<Run> = Vec::new();
+        finest(lo, hi, &[], |c| match runs.last_mut() {
+            Some(r) if r.y == c[1] && r.z == c[2] && r.x1 == c[0] => r.x1 += 1,
+            _ => runs.push(Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: 0 }),
+        });
+        sorted(runs)
+    }
+
+    /// What a take did to a copy `lod` times coarser, by the cells it reached: `ghosts` still stand though every
+    /// finest cell they cover is empty; `holes` stood and are air though half or more of what they covered still
+    /// stands; `specks` were not reached and stand alone in the air, every cell beside them air, over no finest cell.
+    #[derive(Debug, Default)]
+    pub(crate) struct Taken {
+        pub ghosts: usize,
+        pub holes: usize,
+        pub specks: usize,
+        pub reached: usize,
+    }
+
+    /// What `take` did to the copy `lod` times coarser (`Taken`). The same edits merged (`merged`) must leave every
+    /// cell of those sectors as they are one after another.
+    pub(crate) fn ghosts(lod: u32, take: &[Run]) -> Taken {
+        use std::collections::{BTreeMap, BTreeSet};
+        let reached: BTreeSet<[i32; 3]> = take.iter().flat_map(|r| (r.x0..r.x1).map(move |x| [x >> lod, r.y >> lod, r.z >> lod])).collect();
+        let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+        for c in &reached {
+            for a in 0..3 {
+                lo[a] = lo[a].min((c[a] - 1) << lod);
+                hi[a] = hi[a].max((c[a] + 2) << lod);
+            }
+        }
+        let edits = [Edit::Runs(take.to_vec())];
+        let (mut was, mut left) = (BTreeMap::new(), BTreeMap::new());
+        finest(lo, hi, &[], |c| *was.entry(c.map(|v| v >> lod)).or_insert(0) += 1);
+        finest(lo, hi, &edits, |c| *left.entry(c.map(|v| v >> lod)).or_insert(0) += 1);
+        let side = SIDE as i32;
+        let mut sectors: BTreeMap<[i32; 3], (Vec<Kind>, Vec<Kind>)> = BTreeMap::new();
+        let mut kind = |c: [i32; 3]| {
+            let key = c.map(|v| v.div_euclid(side));
+            let (before, after) = sectors.entry(key).or_insert_with(|| {
+                let (mut bare, mut one, mut other) = (Scratch::new(), Scratch::new(), Scratch::new());
+                fill(&mut bare, key[0], key[1], key[2], lod, &[]);
+                fill(&mut one, key[0], key[1], key[2], lod, &edits);
+                let span = (SIDE as i32) << lod;
+                let rows = merged(&edits, lod, [key[0] * span, (key[0] + 1) * span], [key[2] * span, (key[2] + 1) * span]);
+                fill(&mut other, key[0], key[1], key[2], lod, &[Edit::Rows(rows)]);
+                assert!(one.cells == other.cells, "{lod} times coarser: the take merged differs from the take itself");
+                (bare.cells, one.cells)
+            });
+            let i = c.map(|v| v.rem_euclid(side) as usize);
+            let i = at(i[0], i[1], i[2]);
+            (before[i], after[i])
+        };
+        let mut taken = Taken { reached: reached.len(), ..Default::default() };
+        for c in &reached {
+            let (before, after) = kind(*c);
+            let (had, has) = (*was.get(c).unwrap_or(&0), *left.get(c).unwrap_or(&0));
+            taken.ghosts += (has == 0 && after != 0) as usize;
+            taken.holes += (before != 0 && after == 0 && has * 2 > had) as usize;
+        }
+        let (clo, chi) = (lo.map(|v| (v >> lod) + 1), hi.map(|v| (v >> lod) - 1));
+        for y in clo[1]..chi[1] {
+            for z in clo[2]..chi[2] {
+                for x in clo[0]..chi[0] {
+                    let c = [x, y, z];
+                    if reached.contains(&c) || left.contains_key(&c) || kind(c).1 == 0 {
+                        continue;
+                    }
+                    let alone = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].iter().all(|d| kind([x + d[0], y + d[1], z + d[2]]).1 == 0);
+                    taken.specks += alone as usize;
+                }
+            }
+        }
+        taken
+    }
+
+    #[test]
+    fn cleaving_hollow_chimney_posts_and_roofs_leaves_no_coarse_ghosts() {
+        use crate::city::{BLOCK_X, BLOCK_Z, Block, YARD, YARD_CHIMNEY, YARD_TOWER, block, ground};
+        let (cx, cz) = (YARD.0 * BLOCK_X + YARD_CHIMNEY.0, YARD.1 * BLOCK_Z + YARD_CHIMNEY.1);
+        let cg = ground(cx, cz);
+        let (tx, tz) = (YARD.0 * BLOCK_X + YARD_TOWER.0, YARD.1 * BLOCK_Z + YARD_TOWER.1);
+        let tg = ground(tx, tz);
+        // A yard tree: a trunk three cells square and its crown.
+        let (ex, ez) = (YARD.0 * BLOCK_X + 250, YARD.1 * BLOCK_Z + 180);
+        let eg = ground(ex, ez);
+        // A house of a row, cut over its ground floor: its walls, floors, roof two cells thick and what stands on it.
+        let (bx, bz) = (-12..12).flat_map(|bz| (-12..12).map(move |bx| (bx, bz))).find(|&(bx, bz)| block(bx, bz) == Block::Homes && ground(bx * BLOCK_X + 500, bz * BLOCK_Z + 150) > 80).unwrap();
+        let (hx, hz) = (bx * BLOCK_X + 140 + 76 * 4, bz * BLOCK_Z + 140);
+        let hg = ground(hx + 38, hz);
+        let pieces = [
+            ("chimney", lifted([cx - 8, cg + 21, cz - 8], [cx + 8, cg + 190, cz + 8])),
+            ("water tower leg", lifted([tx - 22, tg + 41, tz - 22], [tx - 16, tg + 72, tz - 16])),
+            ("tree", lifted([ex - 30, eg + 5, ez - 30], [ex + 30, eg + 90, ez + 30])),
+            ("house", lifted([hx, hg + 41, hz - 10], [hx + 76, hg + 140, hz + 260])),
+        ];
+        let mut all = 0;
+        for (what, take) in &pieces {
+            assert!(take.len() > 20, "the {what} has {} rows over the cut", take.len());
+            for lod in 1..=4u32 {
+                let t = ghosts(lod, take);
+                println!("{lod} times coarser: the {what} lifted leaves {} of the {} cells it reached standing, {} holes, {} specks", t.ghosts, t.reached, t.holes, t.specks);
+                all += t.ghosts + t.specks;
+            }
+        }
+        assert_eq!(all, 0, "cells of a coarser copy stand in the air where everything they cover was lifted away, or alone beside it");
+    }
+
+    #[test]
+    fn single_cell_chip_in_standing_wall_does_not_punch_coarse_hole() {
+        use crate::city::{BLOCK_X, BLOCK_Z, Block, YARD, YARD_CHIMNEY, YARD_TOWER, block, ground};
+        let (cx, cz) = (YARD.0 * BLOCK_X + YARD_CHIMNEY.0, YARD.1 * BLOCK_Z + YARD_CHIMNEY.1);
+        let (tx, tz) = (YARD.0 * BLOCK_X + YARD_TOWER.0, YARD.1 * BLOCK_Z + YARD_TOWER.1);
+        let (bx, bz) = (-12..12).flat_map(|bz| (-12..12).map(move |bx| (bx, bz))).find(|&(bx, bz)| block(bx, bz) == Block::Homes && ground(bx * BLOCK_X + 500, bz * BLOCK_Z + 150) > 80).unwrap();
+        let (hx, hz) = (bx * BLOCK_X + 140 + 76 * 4, bz * BLOCK_Z + 140);
+        let chips = [
+            // The chimney's wall, two cells thick, half way up; the water tower's deck, a steel plate two thick; a
+            // house's side wall, two thick near and solid far.
+            ("chimney wall", [cx, ground(cx, cz) + 30, cz - 7]),
+            ("chimney wall", [cx + 1, ground(cx, cz) + 31, cz - 6]),
+            ("water tower deck", [tx + 3, ground(tx, tz) + 112, tz + 3]),
+            ("house wall", [hx, ground(hx + 38, hz) + 70, hz + 100]),
+            ("house wall", [hx + 1, ground(hx + 38, hz) + 71, hz + 101]),
+        ];
+        for (what, c) in chips {
+            let mut solid = 0;
+            finest(c, c.map(|v| v + 1), &[], |_| solid += 1);
+            assert_eq!(solid, 1, "the {what} is solid at {c:?}");
+            for lod in 1..=3u32 {
+                let side = (SIDE as i32) << lod;
+                let key = c.map(|v| v.div_euclid(side));
+                let (mut chipped, mut whole) = (Scratch::new(), Scratch::new());
+                fill(&mut whole, key[0], key[1], key[2], lod, &[]);
+                fill(&mut chipped, key[0], key[1], key[2], lod, &[Edit::Runs(vec![Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: 0 }])]);
+                let i = c.map(|v| (v >> lod).rem_euclid(SIDE as i32) as usize);
+                assert_ne!(whole.cells[at(i[0], i[1], i[2])], 0, "{lod} times coarser the {what} stands at {c:?}");
+                let differ = whole.cells.iter().zip(&chipped.cells).filter(|(a, b)| a != b).count();
+                assert_eq!(differ, 0, "{lod} times coarser: one cell chipped from the {what} changed {differ} cells");
+            }
         }
     }
 

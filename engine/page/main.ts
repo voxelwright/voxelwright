@@ -1887,8 +1887,9 @@ async function main() {
     }
     // Born first: a shard may be born and break again within the one answer.
     for (const born of told.born) { moving.set(born.id, falling.add(born)); fell.pieces++; fell.cells += born.cells }
-    // How much a cut cut, for how hard it lands (cleave.ts `stats.much`), and whoever waits for it (`engine.cut`).
-    if (answer.cleft) { if (cleave) cleave.stats.much = Math.min(1, told.born.reduce((n, b) => n + b.cells, 0) / 20000); for (const done of cleftWaiters.splice(0)) done() }
+    // How much a cut cut, for how hard it lands (cleave.ts `stats.much`), and whoever waits for it (`engine.cut`): all
+    // it freed, though a wide building or a tower comes loose over later answers.
+    if (answer.cleft) { if (cleave) cleave.stats.much = Math.min(1, Math.max(answer.cleftCells ?? 0, told.born.reduce((n, b) => n + b.cells, 0)) / 20000); for (const done of cleftWaiters.splice(0)) done() }
     if (told.poses.length) ragdolls.ingestPoses(told.poses)
     for (const l of told.live) if (l.detachedWheels) wheelsOff.set(l.id, l.detachedWheels); else wheelsOff.delete(l.id)
     if (!far || far.live) ears?.told(told, moving)

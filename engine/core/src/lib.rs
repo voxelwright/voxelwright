@@ -63,9 +63,9 @@ pub fn fill(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: &[Edit]
 /// As `fill`, of edits picked out by whoever knows which can reach the sector: the order is still theirs.
 pub fn fill_of<'a>(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: impl Iterator<Item = &'a Edit>) {
     s.start(sx, sy, sz, lod);
-    city::make(s);
     let lumps = scratch::lumps;
     if lod == 0 {
+        city::make(s);
         for e in edits {
             match e {
                 Edit::Ball { centre, radius, kind: 0 } => s.blast(*centre, *radius, lumps(centre)),
@@ -80,7 +80,14 @@ pub fn fill_of<'a>(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: 
     }
     // A coarser copy: balls and blasts meet its own cells in order, and the rows are laid in the finest cells, a
     // later over an earlier, each ball and blast told to them as it comes; what they came to is put in last
-    // (`Scratch::rows`). So a coarse cell shows what the finest copy holds wherever a row has been.
+    // (`Scratch::rows`). So a coarse cell shows what the finest copy holds wherever a row has been. Where there are
+    // rows, what the town's shapes put in each coarse cell is kept as it is made (`Scratch::track`), so that rows
+    // taking a thing away leave no corner of it standing; a sector with none (nearly all) keeps nothing.
+    let edits: Vec<&Edit> = edits.collect();
+    if edits.iter().any(|e| matches!(e, Edit::Runs(_) | Edit::Rows(_))) {
+        s.track();
+    }
+    city::make(s);
     let mut laid = scratch::Laid::of(s);
     for e in edits {
         match e {
@@ -939,6 +946,12 @@ pub extern "C" fn bodies_hang_tick(real_dt: f32) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_hanging() -> i32 {
     INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.hanging() as i32))
+}
+
+/// How many cells the last cut freed (#254): all it will lift or bring down, though most is let go on later calls.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_cleft_cells() -> i32 {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.cleft_cells.min(i32::MAX as usize) as i32))
 }
 
 /// Puts body `id` where it was (a rewind resumed): place, turn (quaternion x, y, z, w), velocity and spin, awake.

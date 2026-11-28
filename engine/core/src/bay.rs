@@ -4918,6 +4918,33 @@ mod tests {
     }
 
     #[test]
+    fn bay_diagonal_edge_cleared_by_center_run() {
+        use crate::scratch::tests::{ghosts, lifted};
+        // The pack's house, square and then with its south wall slanted (its second corner moved from z 200 to 237),
+        // lifted whole over a cut at y 200 as `Bodies::take` lifts it: nothing a far copy shows may stay in the air.
+        let verts = 64 + 65 * 65 * 2 + 128 * 128 * 2 + 128 * 128 + 128 * 128 + 24;
+        let mut all = 0;
+        for slant in [None, Some(237i32)] {
+            let mut b = pack();
+            if let Some(z) = slant {
+                b[verts + 16..verts + 20].copy_from_slice(&z.to_le_bytes());
+            }
+            let at = room(b.len());
+            unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), at, b.len()) };
+            assert_eq!(load(), 1);
+            let take = lifted([190, 200, 190], [410, 300, 410]);
+            assert!(take.len() > 1000, "the house stands over the cut ({} rows)", take.len());
+            for lod in 1..=2u32 {
+                let t = ghosts(lod, &take);
+                println!("{lod} times coarser, slant {slant:?}: the house lifted leaves {} of the {} cells it reached standing, {} holes, {} specks", t.ghosts, t.reached, t.holes, t.specks);
+                all += t.ghosts + t.specks;
+            }
+            clear();
+        }
+        assert_eq!(all, 0, "cells of a far copy of the Bay stand in the air where everything they cover was lifted away");
+    }
+
+    #[test]
     fn measured_asphalt_reads_darker_than_pavement() {
         // The aerial's brightest road (4) and its darkest (11), as the column draws them: darker than the concrete of
         // a pavement, and darkest for the darkest.

@@ -3073,6 +3073,9 @@ pub struct Bodies {
     cleave_boxes: Vec<([i32; 3], [usize; 3], f32)>,
     /// How many fine boxes the last cut asked in its own call: for measuring.
     pub cleave_fine_boxes: usize,
+    /// How many cells the last cut freed, by the blocks it flooded (whether lifted now, later, or brought down as a
+    /// skyscraper): how hard it lands (#254, the page's `stats.much`).
+    pub cleft_cells: usize,
 }
 
 /// A wide box that is to be asked what stands in it (`Bodies::far`): its low corner, how many seconds it still
@@ -3175,6 +3178,7 @@ impl Bodies {
             lifting: Vec::new(),
             cleave_boxes: Vec::new(),
             cleave_fine_boxes: 0,
+            cleft_cells: 0,
         }
     }
 
@@ -7237,6 +7241,7 @@ impl Bodies {
         }
         self.cleaves.push(plane);
         self.cleave_fine_boxes = 0;
+        self.cleft_cells = 0;
 
         // 1. Moving bodies the sheet crosses are sliced along it.
         let crossed: Vec<u32> = self
@@ -7328,6 +7333,7 @@ impl Bodies {
             let planes = self.cleaves.clone();
             let this = planes.len() - 1;
             for piece in found {
+                self.cleft_cells += piece.blocks.len() * support::BLOCK.pow(3);
                 if piece.tall {
                     self.cleave_tall(&plane, piece.lo, piece.hi);
                 } else {
