@@ -2497,7 +2497,11 @@ const RING_CUT: u64 = 25;
 /// Allows wide 50-60 m skyscrapers like the Transamerica Pyramid to fit completely inside the box without false
 /// side-wall grounding, and crushes overloaded remaining base piers when ~65-75%+ of the foundation is blasted away
 /// while leaving untouched neighbors 100% standing (`scars` filter).
-pub fn tall_far_loose(blocks: &Blocks, overburden: &[u32], scars: &[([i32; 3], i32)]) -> Vec<bool> {
+///
+/// `falling`: the box is one of a tower's collapse as it goes up (bodies.rs `TallFar::cascade`): what nothing there
+/// holds up comes loose wherever it is, not only near a scar. The crown's open grid, left over the cleared shaft
+/// 13 to 19 m from the last wave's middle, hung in the sky after Salesforce Tower came down.
+pub fn tall_far_loose(blocks: &Blocks, overburden: &[u32], scars: &[([i32; 3], i32)], falling: bool) -> Vec<bool> {
     let r = &blocks.region;
     let [nx, ny, nz] = r.size;
     let layer = nx * nz;
@@ -2915,7 +2919,8 @@ pub fn tall_far_loose(blocks: &Blocks, overburden: &[u32], scars: &[([i32; 3], i
         }
     }
 
-    // Filter to connected components actually reached by a blast scar so untouched neighbors never fall.
+    // Filter to connected components actually reached by a blast scar so untouched neighbors never fall (or, in a
+    // tower's own collapse, held up by nothing at all).
     let mut out = vec![false; n];
     let mut seen = vec![false; n];
     let (mut stack, mut piece): (Vec<u32>, Vec<u32>) = (Vec::new(), Vec::new());
@@ -2925,11 +2930,13 @@ pub fn tall_far_loose(blocks: &Blocks, overburden: &[u32], scars: &[([i32; 3], i
         }
         piece.clear();
         let mut struck = false;
+        let mut adrift = falling;
         seen[start] = true;
         stack.push(start as u32);
         while let Some(i) = stack.pop() {
             let i = i as usize;
             piece.push(i as u32);
+            adrift &= cost_enc[i] == 0;
             let (x, y, z) = r.place(i);
             if !struck {
                 let c = [r.low[0] + x as i32 * by_i + by_i / 2, r.low[1] + y as i32 * by_i + by_i / 2, r.low[2] + z as i32 * by_i + by_i / 2];
@@ -2951,7 +2958,7 @@ pub fn tall_far_loose(blocks: &Blocks, overburden: &[u32], scars: &[([i32; 3], i
             if y > 0 { join_c(i - layer) }
             if y + 1 < active_ny { join_c(i + layer) }
         }
-        if struck {
+        if struck || adrift {
             for &i in &piece {
                 out[i as usize] = true;
             }
@@ -5062,6 +5069,30 @@ fell.push(format!("at {x} {z}: {unheld} cells of materials {kinds:?} are not hel
     }
 
     #[test]
+    fn tall_far_loose_lets_go_of_what_hangs_on_nothing_in_a_collapse() {
+        // A box high in a falling tower: its shaft cleared, a piece of its crown left 20 m (25 blocks) from the last
+        // wave's middle, held by nothing. Outside a collapse it waits for a scar near it; in one it falls.
+        let (nx, ny, nz) = (40usize, 24usize, 40usize);
+        let mut region = Region::new([0, 0, 0], [nx, ny, nz]);
+        let mut count = vec![0u8; nx * ny * nz];
+        for by in 10..12 {
+            for bz in 30..34 {
+                for bx in 30..34 {
+                    let i = bx + nx * (bz + nz * by);
+                    region.cells[i] = crate::kinds::kind(STEEL, 1);
+                    count[i] = 40;
+                }
+            }
+        }
+        let blocks = Blocks { region, count, by: 8 };
+        let overburden = vec![0u32; nx * nz];
+        let scars = [([12 * 8, 2 * 8, 12 * 8], 40)];
+        let at = |loose: &[bool]| loose[31 + nx * (31 + nz * 10)];
+        assert!(!at(&tall_far_loose(&blocks, &overburden, &scars, false)), "far from every scar, outside a collapse it waits");
+        assert!(at(&tall_far_loose(&blocks, &overburden, &scars, true)), "in the tower's own collapse, what hangs on nothing falls");
+    }
+
+    #[test]
     fn tall_far_loose_shears_a_tower_cut_round_its_ring_and_not_one_chipped() {
         // A solid tower 20 x 20 blocks (16 m) across standing 22 blocks in a 40 x 24 x 40 box, 160 m more of it above
         // the box: cut 2 blocks deep along the foot of two faces (as rockets from one corner of the street do) it
@@ -5097,7 +5128,7 @@ fell.push(format!("at {x} {z}: {unheld} cells of materials {kinds:?} are not hel
                 }
             }
             let blocks = Blocks { region, count, by: 8 };
-            let loose = tall_far_loose(&blocks, &overburden, &[([11 * 8, 4 * 8, 20 * 8], 12)]);
+            let loose = tall_far_loose(&blocks, &overburden, &[([11 * 8, 4 * 8, 20 * 8], 12)], false);
             let (mut gone, mut all) = (0, 0);
             for by in 5..ny {
                 for bz in 10..30 {
@@ -5173,7 +5204,7 @@ fell.push(format!("at {x} {z}: {unheld} cells of materials {kinds:?} are not hel
         }
         let blocks = Blocks { region, count, by: 8 };
         let scars = [([9 * 8, 3 * 8, 9 * 8], 32)];
-        let loose = tall_far_loose(&blocks, &overburden, &scars);
+        let loose = tall_far_loose(&blocks, &overburden, &scars, false);
 
         // Tower A above the blast zone must shear cleanly; Tower B must remain 100% standing.
         let mut tower_a_loose = 0usize;

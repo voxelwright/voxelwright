@@ -247,7 +247,8 @@ fn sf_outside(u: f32, y: f32, w: f32) -> f32 {
 /// The height (metres over its foot) of the top of what a landmark tower holds over the place (u, w) of its own
 /// frame, 0 where it holds nothing; None for a landmark not said here (the whole height of its box is taken). For
 /// what weighs on what when the tower is broken at its foot (bodies.rs `TallFar`): Salesforce Tower taken as its box
-/// was a square 68 m across turned 45 degrees, which reached the side of the box it is checked in.
+/// was a square 68 m across turned 45 degrees, which reached the side of the box it is checked in; the Pyramid taken
+/// as its box was solid where its colonnade is open, and blasts near it read its ring as cut.
 pub fn column_top(sort: u32, u: f32, w: f32) -> Option<f32> {
     match sort {
         SALESFORCE => {
@@ -264,6 +265,14 @@ pub fn column_top(sort: u32, u: f32, w: f32) -> Option<f32> {
                 if sf_outside(u, mid, w) <= 0.0 { lo = mid } else { hi = mid }
             }
             Some(lo)
+        }
+        TRANSAMERICA => {
+            // A square that draws in from 27.4 m at its foot to 23.1 m at 30 m up, then to its point; the wings stand
+            // out of two faces to 215 m (`transamerica`).
+            let m = u.abs().max(w.abs());
+            let body = if m <= 23.1 { TA_TOP - m * (TA_TOP - TA_SKIRT) / 23.1 } else if m <= 27.4 { (27.4 - m) * TA_SKIRT / 4.3 } else { 0.0 };
+            let wing = if u.abs() <= 3.4 && w.abs() <= 13.7 { 215.0 } else { 0.0 };
+            Some(body.max(wing))
         }
         _ => None,
     }
@@ -3088,7 +3097,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn salesforce_columns_follow_its_outline_and_taper() {
+    fn landmark_tower_columns_follow_their_outlines_and_tapers() {
         // The middle is the whole height; out past the flats, and in the round of a corner, nothing.
         assert_eq!(column_top(SALESFORCE, 0.0, 0.0), Some(SF_TOP));
         assert_eq!(column_top(SALESFORCE, 30.0, 0.0), Some(0.0));
@@ -3100,8 +3109,15 @@ mod tests {
         // It agrees with the rule's own cells: solid a metre under that top, air a metre over it.
         assert_ne!(salesforce(26.0, edge - 1.0, 0.0, 0.8), 0);
         assert_eq!(column_top(SALESFORCE, 0.0, 0.0).map(|t| t > 300.0), Some(true));
+        // The Pyramid: its point over its middle, its wings, its skirt at the foot, nothing past it.
+        assert_eq!(column_top(TRANSAMERICA, 0.0, 0.0), Some(TA_TOP));
+        assert_eq!(column_top(TRANSAMERICA, 0.0, 10.0), Some(215.0));
+        assert!(column_top(TRANSAMERICA, 20.0, 20.0).is_some_and(|t| (60.0..62.0).contains(&t)));
+        assert!(column_top(TRANSAMERICA, 25.0, 0.0).is_some_and(|t| t > 0.0 && t < TA_SKIRT));
+        assert_eq!(column_top(TRANSAMERICA, 28.0, 0.0), Some(0.0));
+        assert_ne!(transamerica(20.0, 55.0, 20.0, 0.8), 0);
         // A landmark not said here keeps its box's height.
-        assert_eq!(column_top(TRANSAMERICA, 0.0, 0.0), None);
+        assert_eq!(column_top(SUTRO_TOWER, 0.0, 0.0), None);
     }
 
     #[test]

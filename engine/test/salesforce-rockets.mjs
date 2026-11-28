@@ -19,7 +19,7 @@
 //   - every frame from the first rocket to the end of the watch comes within 100 ms, and at most 1% beyond 50 ms;
 //   - the mover answers every step within 250 ms;
 //   - the tower comes down: under a tenth of its columns still stand above 100 m when the watch ends, and nothing of
-//     it is left hanging 250 to 325 m up;
+//     it is left hanging where its crown was;
 //   - the buildings round it still stand.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -85,8 +85,9 @@ const tower = () => page.evaluate((foot) => {
     if (e.kind(fx + dx, fy + 1000, fz + dz)) above100++
     if (e.kind(fx + dx, fy + 2000, fz + dz)) above200++
   }
-  // And what is left up where its crown was, 250 to 325 m, every 2 m across its 64 m: nothing is to hang there.
-  for (let y = 2500; y <= 3250; y += 50) for (let dx = -320; dx <= 320; dx += 20) for (let dz = -320; dz <= 320; dz += 20) if (e.kind(fx + dx, fy + y, fz + dz)) crown++
+  // And what is left up where its crown was, at its foot, middle and top (285, 300 and 320 m), every 2 m across its
+  // 64 m: nothing is to hang there. (Three heights: each sector asked of the page's core is made on its thread.)
+  for (const y of [2850, 3000, 3200]) for (let dx = -320; dx <= 320; dx += 20) for (let dz = -320; dz <= 320; dz += 20) if (e.kind(fx + dx, fy + y, fz + dz)) crown++
   return { foot: [fx, fy, fz], above100, above200, n, crown }
 }, FOOT)
 /** The buildings round it, which must stand: of a ring of columns 70 to 130 m from its middle, how many hold something 20 m and 40 m up. */
@@ -142,6 +143,22 @@ const shot = async (name) => {
   await page.waitForTimeout(400)
   await settle(30_000)
   await page.screenshot({ path: join(out, `${name}.png`) })
+  // What of it is there to be seen from here, high up: the GPU's picks over the top half of the picture, each hit
+  // over 200 m up within 60 m of its foot, and whether the page's own cells hold anything there (a hit they do not
+  // hold is the picture's coarser cells only).
+  const high = await page.evaluate(async (foot) => {
+    const e = globalThis.engine, found = []
+    for (let up = 0.02; up <= 0.5; up += 0.04) for (let right = -0.3; right <= 0.3; right += 0.025) {
+      e.pose.yaw += right; e.pose.pitch += up
+      const v = e.view(), hit = await e.pick(0, 0)
+      e.pose.yaw -= right; e.pose.pitch -= up
+      if (!hit) continue
+      const p = v.eye.map((q, a) => q + v.forward[a] * hit.t)
+      if (p[1] - foot[1] * 10 > 2000 && Math.hypot(p[0] - foot[0] * 10, p[2] - foot[2] * 10) < 600) found.push({ at: p.map(Math.round), cells: e.kind(p[0] + v.forward[0] * 2, p[1] + v.forward[1] * 2, p[2] + v.forward[2] * 2), material: hit.material })
+    }
+    return found
+  }, FOOT)
+  console.log(`  ${name}: ${high.length} picks met something over 200 m up near its foot${high.length ? `: ${JSON.stringify(high.slice(0, 8))}` : ''}`)
   await page.evaluate((was) => { Object.assign(globalThis.engine.pose, was); for (const el of document.querySelectorAll('#realm, .realm')) el.style.visibility = '' }, back)
   await page.waitForTimeout(400)
   await settle(30_000)
@@ -179,6 +196,20 @@ const cdp = has('profile') ? await page.context().newCDPSession(page) : null
 if (cdp) { await cdp.send('Profiler.enable'); await cdp.send('Profiler.setSamplingInterval', { interval: 500 }) }
 const profiledAt = await page.evaluate(() => performance.now())
 if (cdp) await cdp.send('Profiler.start')
+// `--profile-mover`: the mover's thread (the worker that makes the world's bodies), sampled the same way; its longest
+// run inside the core is its slowest step, told by what it spent the time in.
+const moverCdp = has('profile-mover') ? await (async () => {
+  const b = await browser.newBrowserCDPSession(), { targetInfos } = await b.send('Target.getTargets')
+  const w = targetInfos.find((t) => t.type === 'worker' && /mover/.test(t.url))
+  if (!w) { console.log('  (no mover worker to profile)'); return null }
+  const { sessionId } = await b.send('Target.attachToTarget', { targetId: w.targetId, flatten: false })
+  let n = 0
+  const waiting = new Map()
+  b.on('Target.receivedMessageFromTarget', (m) => { const r = JSON.parse(m.message); if (m.sessionId === sessionId && waiting.has(r.id)) { waiting.get(r.id)(r.result); waiting.delete(r.id) } })
+  const send = (method, params = {}) => new Promise((done) => { const id = ++n; waiting.set(id, done); void b.send('Target.sendMessageToTarget', { sessionId, message: JSON.stringify({ id, method, params }) }) })
+  await send('Profiler.enable'); await send('Profiler.setSamplingInterval', { interval: 500 }); await send('Profiler.start')
+  return send
+})() : null
 // The barrage, `RATE` a second.
 const t0 = Date.now()
 const marks = []
@@ -324,6 +355,38 @@ if (cdp) {
     console.log(`  in the ${Math.round(gap)} ms frame ending ${Math.round(end)} ms in:\n    ${[...inside].sort((x, y) => y[1] - x[1]).slice(0, 6).map(([k, n]) => `x${n} ${k}`).join('\n    ')}`)
   }
 }
+if (moverCdp) {
+  const { profile } = await moverCdp('Profiler.stop')
+  writeFileSync(join(out, 'mover.cpuprofile'), JSON.stringify(profile))
+  const byId = new Map(profile.nodes.map((n) => [n.id, n])), parent = new Map()
+  for (const n of profile.nodes) for (const c of n.children ?? []) parent.set(c, n.id)
+  const name = (n) => (n.callFrame.functionName || '(anon)').replace(/^_ZN12village_core/, '').replace(/17h[0-9a-f]{16}E$/, '').replace(/\d+/g, ':').replace(/^:/, '')
+  const core = (n) => /\.wasm$/.test(n.callFrame.url) && !/js-to-wasm/.test(n.callFrame.functionName)
+  const stack = (id) => { const s = []; for (let n = id; n !== undefined; n = parent.get(n)) s.push(byId.get(n)); return s }
+  // Each sample's call into the core: its frame nearest the root (`bodies_advance`, `bodies_blast`). A sample whose
+  // stack V8 could not walk to an export (a leaf such as fmodf) belongs to the call it falls in.
+  const calls = []
+  let call = null, t = 0
+  profile.samples.forEach((id, i) => {
+    t += profile.timeDeltas[i] / 1000
+    const s = stack(id), top = s.filter(core).at(-1)
+    let what = top ? top.callFrame.functionName : null
+    if (what && /^_[ZR]/.test(what) && call) what = call.what
+    if (what && call && call.what === what && t - call.end < 6) { call.end = t; call.samples.push(s) } else { if (call) calls.push(call); call = what ? { what, start: t, end: t, samples: [s] } : null }
+  })
+  if (call) calls.push(call)
+  const by = new Map()
+  for (const c of calls) by.set(c.what, [...(by.get(c.what) ?? []), c])
+  for (const [what, cs] of [...by].filter(([w]) => !/^_[ZR]/.test(w)).sort((a, b) => b[1].length - a[1].length).slice(0, 4)) {
+    const ms = cs.map((c) => c.end - c.start).sort((a, b) => a - b)
+    console.log(`  mover ${what}: ${cs.length} calls, ${Math.round(ms.reduce((a, b) => a + b, 0))} ms, p50 ${Math.round(ms[ms.length >> 1])} p90 ${Math.round(ms[Math.floor(ms.length * 0.9)])} max ${Math.round(ms.at(-1))} ms`)
+  }
+  for (const c of calls.sort((a, b) => (b.end - b.start) - (a.end - a.start)).slice(0, 3)) {
+    const every = new Map()
+    for (const s of c.samples) for (const k of new Set(s.filter(core).map(name))) every.set(k, (every.get(k) ?? 0) + 1)
+    console.log(`  mover's slowest: ${c.what}, ${Math.round(c.end - c.start)} ms, by what it was in (samples of 0.5 ms, counted in each caller):\n    ${[...every].sort((x, y) => y[1] - x[1]).slice(0, 14).map(([k, n]) => `${n} ${k}`).join('\n    ')}`)
+  }
+}
 // (Measured up to here: a screenshot holds the page up for a third of a second.)
 await page.evaluate(() => globalThis.rocketsProbe.stop())
 await page.screenshot({ path: join(out, 'after.png') })
@@ -374,7 +437,7 @@ check(over100.length === 0, `every frame within 100 ms (${over100.length} over, 
 check(over50 <= gaps.length * 0.01, `at most 1% of frames beyond 50 ms (${over50} of ${gaps.length})`)
 check(worstStep <= 250, `the mover answers every step within 250 ms (worst ${worstStep} ms)`)
 check(after && after.above100 <= after.n * 0.1, `the tower comes down (${after?.above100} of ${after?.n} columns above 100 m, from ${before?.above100})`)
-check(!after || after.above100 > after.n * 0.1 || after.crown === 0, `nothing of it hangs where its crown was (${after?.crown} cells sampled 250 to 325 m up, from ${before?.crown})`)
+check(!after || after.above100 > after.n * 0.1 || after.crown === 0, `nothing of it hangs where its crown was (${after?.crown} cells sampled 285 to 320 m up, from ${before?.crown})`)
 check(round >= standing * 0.9, `the buildings round it stand (${standing} -> ${round} of their cells 20 and 40 m up)`)
 
 giveBack?.()

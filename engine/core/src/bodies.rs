@@ -4508,7 +4508,7 @@ impl Bodies {
             }
         }
 
-        let loose = support::tall_far_loose(&blocks, &overburden, &self.scars);
+        let loose = support::tall_far_loose(&blocks, &overburden, &self.scars, cascade);
         support::tall_say(9, loose.iter().zip(&blocks.count).filter(|&(&l, &c)| l && c > 0).count() as i32);
         // Find vertical range of loose non-ground built blocks.
         let (mut lo_by, mut hi_by, mut loose_count) = (bny, 0usize, 0usize);
