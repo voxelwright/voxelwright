@@ -107,9 +107,13 @@ const REACH = 5
 const LEAST_FACING = 0
 /** How open a corner is: the share of the shape in a box 2 * OPEN_REACH cells across round it, against a flat face's half. */
 const OPEN_REACH = 3
-/** How far off the surface a corner is: the share of the shape in a box 2 * SHAPE_REACH cells across round it. As wide as a hood's steps are long, so that one step of ten cells is one even slope. */
-const SHAPE_REACH = 5
-/** How far a corner is moved at most, in cells: the range of its six bits (pieces.ts `vs` reads them as 3/64 of a cell each). A tight curve lies this far inside its cells' corners, and held to less its steps would stay. */
+/**
+ * How far a corner is moved at most, in cells, where its slope is measured over REACH cells (and in proportion over
+ * fewer, for a coarser look: about 4 cm of the thing however coarse its cells): the range of its six bits (pieces.ts
+ * `vs` reads them as 3/64 of a cell each). A tight curve lies this far inside its cells' corners, and held to less
+ * its steps would stay. How far off the surface a corner is, is the share of the shape in the same box its slope is
+ * measured in: as wide as a hood's steps are long, so that one step of ten cells is one even slope.
+ */
 const MOST_MOVE = 1.5
 
 /**
@@ -117,7 +121,7 @@ const MOST_MOVE = 1.5
  * reach) lie in each box from the corner to a cell.
  */
 function shape(cells: Uint16Array, [w, h, d]: readonly [number, number, number], reach: number) {
-  const pad = Math.max(reach, OPEN_REACH, SHAPE_REACH) + 2, W = w + 2 * pad, H = h + 2 * pad, D = d + 2 * pad, N = W * H * D, sz = W, sy = W * D
+  const pad = Math.max(reach, OPEN_REACH) + 2, W = w + 2 * pad, H = h + 2 * pad, D = d + 2 * pad, N = W * H * D, sz = W, sy = W * D
   // 0 air, 1 a cell, 2 the frame round it all, 3 a hole too small for air to get through (walled as a cell is).
   const wall = new Uint8Array(N)
   for (let y = 0; y < H; y++) for (let z = 0; z < D; z++) {
@@ -205,7 +209,7 @@ function lookups(W: number, D: number, r: number): Lookups {
     slabLo[k] = slabHi[k] = j
     corners(slabLo, slabHi, -(j + 0.5) / spread, normal[k])
   }
-  const R = OPEN_REACH, open = new Map<number, number>(), S = SHAPE_REACH, shape = new Map<number, number>()
+  const R = OPEN_REACH, open = new Map<number, number>(), S = r, shape = new Map<number, number>()
   corners([-R, -R, -R], [R - 1, R - 1, R - 1], 1, open)
   corners([-S, -S, -S], [S - 1, S - 1, S - 1], 1, shape)
   return {
@@ -224,7 +228,7 @@ export function facesWithSmooth(cells: Uint16Array, size: readonly [number, numb
   const fast = wasmFacesWithSmooth(cells, size, reach)
   if (fast) return { faces: fast.faces, smooth: fast.smooth }
   const [w, , d] = size, { pad, W, D, out, wall, sum, shut: seamless } = shape(cells, size, reach), sy = W * D, way = lookups(W, D, reach)
-  const strides = [1, sy, W], openSize = (2 * OPEN_REACH) ** 3, shapeSize = (2 * SHAPE_REACH) ** 3
+  const strides = [1, sy, W], openSize = (2 * OPEN_REACH) ** 3, shapeSize = (2 * reach) ** 3, mostMove = (MOST_MOVE * reach) / REACH
   // Each corner's normal and openness, worked out once for the faces that meet there: its place in `known` by the
   // padded cell it is the low corner of (0: not yet).
   const slot = new Int32Array(W * D * (size[1] + 2 * pad))
@@ -255,9 +259,9 @@ export function facesWithSmooth(cells: Uint16Array, size: readonly [number, numb
     if (l > 1e-6) {
       let full = 0
       for (let k = 0, o = way.shape; k < o.length; k += 2) full += sum[i + o[k]] * o[k + 1]
-      move = (full / shapeSize - 0.5) * 2 * SHAPE_REACH * Math.max(Math.abs(nx), Math.abs(ny), Math.abs(nz))
+      move = (full / shapeSize - 0.5) * 2 * reach * Math.max(Math.abs(nx), Math.abs(ny), Math.abs(nz))
       // Only as far as there is room: a quarter of a cell for each cell of the shape behind the corner beyond the
-      // first, each way its normal leans (one cell is not moved at all, seven and more by all of MOST_MOVE): a thin
+      // first, each way its normal leans (one cell is not moved at all, seven and more by all it may be): a thin
       // thing keeps its corners, in or out, or one moved beside one held would be a spike. And a move out has as
       // little of the outside air before it, so that a slit is not shut. The cell asked first is the one behind the
       // corner (or before it); where the normal leans neither way along an axis, either of the two there.
@@ -274,7 +278,7 @@ export function facesWithSmooth(cells: Uint16Array, size: readonly [number, numb
           if (fits && room(j)) into = j
         }
         if (into < 0) return 0
-        let most = MOST_MOVE
+        let most = mostMove
         for (let e = 0; e < 3; e++) {
           const ne = e === 0 ? nx : e === 1 ? ny : nz
           if (Math.abs(ne) <= 0.05) continue

@@ -363,7 +363,8 @@ fn detailAt(tex: vec3f, own: vec3f, dx: vec3f, dy: vec3f) -> Detail {
   // Its detail over its cells' own colour, and how far the picture has a lamp here.
   var lens = 0.0;
   var glazed = 0.0;
-  if (u.detail >= 64.0 && in.hasSmooth != 0u) {
+  let pictured = u.detail >= 64.0 && in.hasSmooth != 0u;
+  if (pictured) {
     let dt = detailAt(in.tex, in.own, texDx, texDy);
     albedo = mix(albedo, dt.colour.rgb, dt.colour.a);
     lens = smoothstep(0.25, 0.6, dt.lamp) * dt.colour.a;
@@ -446,7 +447,7 @@ fn detailAt(tex: vec3f, own: vec3f, dx: vec3f, dy: vec3f) -> Detail {
   let dynLamp = lamp && u.lampAxis != 0.0;
   var col = shade(albedo, n, rd, u.sun, direct, open, select(rough, 0.18, dynLamp), select(m.glow * (1.0 - brokenLamp), 0.0, dynLamp));
   // A lamp the picture draws shines as the picture has it: a tail lamp where it is red, brightest where it is.
-  if (dynLamp) { col += vehicleLamp(in, albedo) * (1.0 - brokenLamp) * select(1.0, lens * smoothstep(0.02, 0.22, dot(albedo, vec3f(0.3, 0.6, 0.1))), stuff != 15u); }
+  if (dynLamp) { col += vehicleLamp(in, albedo) * (1.0 - brokenLamp) * select(1.0, lens * smoothstep(0.02, 0.22, dot(albedo, vec3f(0.3, 0.6, 0.1))), pictured); }
   if (polished) { col = mix(col, select(carPaint(col, in.facing, rd, direct), clearCoat(col, albedo, n, rd, direct, open), soft), coat); }
   // A pane the picture draws on a cell that is not glass: dark, and mirroring the street as the glass beside it does.
   if (glazed > 0.0) {

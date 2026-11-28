@@ -507,6 +507,8 @@ export interface Street {
   lights(sink: LocalLightSink): void
   /** One of every kept vehicle side by side, `gap` cells apart (22), standing still, all facing a heading (radians) with their fronts on a line through a place (cells) and the row going off to their left: for looking at them (the checks' line-up). Null clears it. */
   lineup(at: readonly [number, number] | null, heading?: number, gap?: number): string[]
+  /** The library's cars that carry a detail atlas (#257, sf/detail.mjs), and those of them whose picture is held and drawn by now. */
+  readonly pictured: { carry: string[]; held: string[] }
   /**
    * The rules kept, over `seconds` of the clock from now (for the checks): every cable car crossing a stop line with
    * lights, and how many of those at red; left turns on green as they crossed the line, and how many with something
@@ -4942,6 +4944,7 @@ export function street(o: {
       }
       return showcase.map((c) => c.model.name)
     },
+    get pictured() { const carry = [...ready.values()].filter((m) => m.detail); return { carry: carry.map((m) => m.id), held: carry.filter((m) => m.detailId).map((m) => m.id) } },
     get lod() { return lastLod },
     trace(seed: number, times: number[]) {
       return walkGraph.trace(seed, times, o.hour(), o.rain())

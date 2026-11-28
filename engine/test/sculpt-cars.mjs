@@ -23,6 +23,7 @@ import { KEPT } from '../rules/kept.mjs'
 import { buildRobotaxiModel, ROBOTAXI_SERVICES } from '../page/robotaxi.ts'
 import { read } from '../make/cells.mjs'
 import { cleanShell, lightOf, paintOf, polishShelfCar } from '../sf/sculpt-cars.mjs'
+import { readPng } from '../sf/detail.mjs'
 import { here } from './kit.mjs'
 
 const failures = []
@@ -198,10 +199,16 @@ console.log('the SF library: repainted cleanly, shut at every coarseness')
         const record = shelfRecord(entry.id)
         if (record) {
           const scannedPaint = paintOf(record.kinds), scanned = cleanShell(record.kinds, record.size, scannedPaint).kinds
-          // (A car with a detail atlas has its seams, badges and trim in the picture, and its cells are made to agree
-          // with it, sf/detail.mjs: test/car-detail.mjs holds the picture to them. What is held here is its cells as
-          // polished, before the picture is laid on them.)
-          const own = car.detail ? polishShelfCar(entry.id, scanned, record.size, scannedPaint).kinds : kinds, air = outsideAir(own, first.size)
+          // A car with a detail atlas (sf/detail.mjs) has its seams, badges and trim in the picture, and its cells are
+          // made to agree with it. Its seams are then looked for in the picture, at the scan's own places. Its trim is
+          // held as the polish leaves it, before the picture is laid on: what the scan called trim is partly shade the
+          // sheet's light left in the paint, which the picture's own map calls paint, so the scan's trim is not a list
+          // of what the picture must draw (test/car-detail.mjs holds the picture to its lamps, badges and windows).
+          const atlas = car.detail ? readPng(Buffer.from(car.detail.png, 'base64')) : null
+          const own = atlas ? polishShelfCar(entry.id, scanned, record.size, scannedPaint).kinds : kinds, air = outsideAir(own, first.size)
+          // How much the picture draws over a cell seen from a side ('left', 'right'), from above ('top') or an end: the most of its texels' alpha.
+          const SLOT = { right: [0, 0], left: [0, 328], top: [0, 656], front: [1032, 0], rear: [1032, 328] }
+          const drawn = (view, u, v) => { let most = 0; for (let b = 0; b < 4; b++) for (let a = 0; a < 4; a++) most = Math.max(most, atlas.data[((SLOT[view][1] + v * 4 + b) * atlas.width + SLOT[view][0] + u * 4 + a) * 4 + 3]); return most }
           const paintHue = (() => { const k = scanned.find((q) => q && scannedPaint(q) && ((q >> 8) & 255) >= 16); return k ? Math.floor((((k >> 8) & 255) - 16) / 10) : -1 })()
           const twoOff = (k) => { const c = (k >> 8) & 255; if (paintHue < 0 || c < 16) return false; const d = Math.abs(Math.floor((c - 16) / 10) - paintHue) % 24; return Math.min(d, 24 - d) === 2 }
           let skin = 0, same = 0
@@ -214,7 +221,7 @@ console.log('the SF library: repainted cleanly, shut at every coarseness')
             if (k === was) same++
           }
           const pct = (100 * same) / Math.max(1, skin)
-          check(pct >= 97, `${entry.id}: its trim and badges are as scanned (${same}/${skin} = ${pct.toFixed(1)}% >= 97%)`)
+          check(pct >= 97, `${entry.id}: its trim and badges are as scanned${atlas ? ', polished, before its picture is laid on' : ''} (${same}/${skin} = ${pct.toFixed(1)}% >= 97%)`)
           const seams = (cells) => {
             const flank = (x, y) => { for (let z = 0; z < d / 2; z++) { const k = cells[x + w * (z + d * y)]; if (k) return k } return 0 }
             let n = 0
@@ -224,8 +231,18 @@ console.log('the SF library: repainted cleanly, shut at every coarseness')
             }
             return n
           }
-          const had = seams(scanned), has = seams(own)
-          if (had >= 10) check(has >= had * 0.75, `${entry.id}: its shut lines are kept (${has} of the scan's ${had} >= 75%)`)
+          // (In the picture: a seam drawn on the flank at the scan's seam, or a cell either side of it.)
+          const seamsDrawn = () => {
+            const flank = (x, y) => { for (let z = 0; z < d / 2; z++) { const k = scanned[x + w * (z + d * y)]; if (k) return k } return 0 }
+            let n = 0
+            for (let x = 62; x <= 128; x++) for (let y = 16; y <= 33; y++) {
+              const k = flank(x, y), l = flank(x - 2, y), r = flank(x + 2, y)
+              if (k && l && r && lightOf(k) > lightOf(l) && lightOf(k) > lightOf(r) && Math.max(drawn('left', x - 1, y), drawn('left', x, y), drawn('left', x + 1, y)) >= 60) n++
+            }
+            return n
+          }
+          const had = seams(scanned), has = atlas ? seamsDrawn() : seams(own)
+          if (had >= 10) check(has >= had * 0.75, `${entry.id}: its shut lines are kept${atlas ? ' in its picture' : ''} (${has} of the scan's ${had} >= 75%)`)
         }
         // 4. Clean L/R exterior symmetry (< 0.5% asymmetric exterior cells, allowing BMW's real rear-glass wiper).
         let sumMid = 0, midCount = 0
@@ -305,18 +322,21 @@ console.log('the SF library: repainted cleanly, shut at every coarseness')
         check(!!car.motor?.wheels?.spokes && !!car.motor.wheels.rim, `${entry.id}: its own wheels' look (${JSON.stringify(car.motor?.wheels)})`)
         if (entry.id === 'saloon') {
           // 11. No bar of paint across the side windows (the reviewers: each window two stacked panes, split by red).
-          const barOf = (cells) => {
+          //     Held on the cells that ship. With a detail atlas, a cell that touches the pane is the band of trim the
+          //     picture draws round it as pane (sf/detail.mjs `rebase`), and no bar: what stands before the pane across
+          //     a gap, as the bar did, still is.
+          const barOf = (cells, apart = false) => {
             let bar = 0
             for (let y = 1; y < Math.floor(h * 0.78); y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
               const k = cells[x + w * (z + d * y)]
               if (!k || (k & 15) === GLASS || (k & 15) === 15 || (cells[x + w * (z + d * (y - 1))] & 15) !== GLASS) continue
               const inward = z < d / 2 ? 1 : -1
+              if (apart && cells[x + w * (z + inward + d * y)]) continue
               for (let n = 1; n <= 7; n++) { const q = z + inward * n; if (q >= 0 && q < d && (cells[x + w * (q + d * y)] & 15) === GLASS) { bar++; break } }
             }
             return bar
           }
-          const scanned = record && cleanShell(record.kinds, record.size, paintOf(record.kinds)).kinds
-          const scannedBar = record ? barOf(scanned) : null, bar = barOf(record && car.detail ? polishShelfCar(entry.id, scanned, record.size, paintOf(record.kinds)).kinds : kinds)
+          const scannedBar = record ? barOf(cleanShell(record.kinds, record.size, paintOf(record.kinds)).kinds) : null, bar = barOf(kinds, !!car.detail)
           if (scannedBar) check(bar <= scannedBar * 0.25, `${entry.id}: no bar of paint across its side windows (${bar} cells, the scan's ${scannedBar}: <= 25%)`)
         }
         if (entry.id === 'suv') {

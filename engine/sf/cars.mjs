@@ -2,7 +2,9 @@
 // reads. Nothing in it is made on a visitor's asking: the cars are the shelf's kept records (made once from words in
 // the fast-voxels bench), and the cable car is written here by hand.
 //
-//   node sf/cars.mjs <out dir> [--shelf ~/.village/engine/kept-cars/shelf]
+//   node sf/cars.mjs <out dir> [--shelf ~/.village/engine/kept-cars/shelf] [--no-badges]
+//
+// --no-badges leaves the makers' badges out of the kept cars' detail atlases (sf/detail.mjs).
 //
 // Each file is a record's own cells as runs (make/cells.mjs), with its palette as the core's kinds so the page needs
 // no table of names:
@@ -130,7 +132,7 @@ function kept(id, file, name, kind, colours) {
       const sheet = file.replace(/\.json$/, '.sheet.png'), mats = file.replace(/\.json$/, '.materials.png')
       if (existsSync(sheet) && existsSync(mats)) {
         const feet = [...new Set((t.living.motor?.feet ?? []).map((f) => (f.at[0] - outside.low[0]) * outside.per))]
-        const made = detailOf({ kinds: outside.kinds, size: outside.size, sheet: readPng(readFileSync(sheet)), mats: readPng(readFileSync(mats)), paint, feet })
+        const made = detailOf({ kinds: outside.kinds, size: outside.size, sheet: readPng(readFileSync(sheet)), mats: readPng(readFileSync(mats)), paint, feet, badges: !process.argv.includes('--no-badges') })
         outside.kinds = made.kinds
         detail = { size: DETAIL_SIZE, png: made.png.toString('base64') }
         console.log(`  ${id}: its detail atlas, ${(made.png.length / 1024).toFixed(0)} KB: the views agree with its outline ${Object.entries(made.fit).map(([k, v]) => `${k} ${v}`).join(', ')}; ${made.counts.paint} cells made paint, ${made.counts.unlamp} lamp cells and ${made.counts.unglass} of glass made what the picture shows, ${made.counts.glass} made glass, ${made.counts.cut} standing before its glass cut`)

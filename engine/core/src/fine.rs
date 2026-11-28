@@ -16,8 +16,8 @@ const LAMP: u16 = 15;
 const PLASTER: u16 = 9;
 
 const OPEN_REACH: usize = 3;
-const SHAPE_REACH: usize = 5;
 const MOST_MOVE: f64 = 1.5;
+const REACH: f64 = 5.0;
 const LEAST_FACING: f64 = 0.0;
 
 #[inline]
@@ -547,7 +547,7 @@ fn build_lookups(pw: usize, pd: usize, r: usize) -> Lookups {
     let or = OPEN_REACH as isize;
     let mut open_vec = Vec::new();
     add_corners([-or, -or, -or], [or - 1, or - 1, or - 1], 1.0, &mut open_vec);
-    let sr = SHAPE_REACH as isize;
+    let sr = ri;
     let mut shape_vec = Vec::new();
     add_corners([-sr, -sr, -sr], [sr - 1, sr - 1, sr - 1], 1.0, &mut shape_vec);
 
@@ -577,7 +577,7 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
         return 0;
     }
 
-    let pad = reach.max(OPEN_REACH).max(SHAPE_REACH) + 2;
+    let pad = reach.max(OPEN_REACH) + 2;
     let pw = w + 2 * pad;
     let ph = h + 2 * pad;
     let pd = d + 2 * pad;
@@ -736,7 +736,8 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
     // 5. Corner lookup stencils + lazy corner normal/openness cache.
     let way = build_lookups(pw, pd, reach);
     let open_size = ((2 * OPEN_REACH).pow(3)) as f64;
-    let shape_size = ((2 * SHAPE_REACH).pow(3)) as f64;
+    let shape_size = ((2 * reach).pow(3)) as f64;
+    let most_move = (MOST_MOVE * reach as f64) / REACH;
     buf.slot.clear();
     buf.slot.resize(pn, 0);
     buf.known.clear();
@@ -828,8 +829,8 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
                                         let mut ny = 0.0f64;
                                         let mut nz = 0.0f64;
                                         // SAFETY: `qi` is in `[pad..=pad+h, pad..=pad+d, pad..=pad+w]` and
-                                        // `pad = max(reach, OPEN_REACH, SHAPE_REACH) + 2`, while stencil offsets span `[-reach-1..reach-1]`,
-                                        // `[-OPEN_REACH-1..OPEN_REACH-1]` and `[-SHAPE_REACH-1..SHAPE_REACH-1]`.
+                                        // `pad = max(reach, OPEN_REACH) + 2`, while stencil offsets span `[-reach-1..reach-1]`
+                                        // (the slope's and the shape's) and `[-OPEN_REACH-1..OPEN_REACH-1]`.
                                         unsafe {
                                             let sp = shut_ptr.add(qi);
                                             for &(at, by) in n0 {
@@ -902,7 +903,7 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
                                                 }
                                             }
                                             let lean = nx.abs().max(ny.abs()).max(nz.abs());
-                                            mv = (full as f64 / shape_size - 0.5) * 2.0 * SHAPE_REACH as f64 * lean;
+                                            mv = (full as f64 / shape_size - 0.5) * 2.0 * reach as f64 * lean;
                                             let ns = [nx, ny, nz];
                                             let room_in = |inward: bool| -> f64 {
                                                 let room = |j: isize| -> bool {
@@ -933,7 +934,7 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
                                                 if into < 0 {
                                                     return 0.0;
                                                 }
-                                                let mut most = MOST_MOVE;
+                                                let mut most = most_move;
                                                 for e in 0..3usize {
                                                     let ne = ns[e];
                                                     if ne.abs() <= 0.05 {

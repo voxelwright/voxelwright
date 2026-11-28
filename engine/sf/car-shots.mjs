@@ -4,7 +4,7 @@
 // front corner, off its back corner, from its side and close up; then ridden: from the driver's seat (V) by day, and
 // at night from behind as it brakes and from in front (X) with its lamps lit.
 //
-//   node sf/car-shots.mjs --out <dir> [--cars finecar,coupe,saloon,suv,hatch,van,truck] [--no-ride] [--lib <a library>] [--lod 2]
+//   node sf/car-shots.mjs --out <dir> [--cars finecar,coupe,saloon,suv,hatch,van,truck] [--no-ride] [--lib <a library>] [--lod 2] [--no-detail]
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -36,7 +36,8 @@ for (const c of JSON.parse(readFileSync(join(lib, 'index.json'), 'utf8')).cars) 
   const r = JSON.parse(readFileSync(join(lib, c.path), 'utf8')), n = (s) => s[0] * s[1] * s[2]
   // Its own looks, not the coarser copies of its outside made for far off: the finest and, for a kept car, its inside.
   const looks = r.looks.filter((l) => (lod ? l.per === lod && Math.abs(l.low[0]) < 0.5 : l.per >= 4)).map((l) => ({ size: l.size, per: l.per, low: l.low, cells: Buffer.from(unrun(l.runs, l.palette, n(l.size), l.roles.map((x) => x === 'paint')).buffer).toString('base64') }))
-  library[c.id] = { name: r.name, size: r.size, body: [...unrun(r.body.runs, r.body.palette, n(r.size))], motor: r.motor, seats: r.seats, eye: r.eye, fine: looks }
+  // (With its detail atlas where it has one, sf/detail.mjs: `--no-detail` draws its cells alone.)
+  library[c.id] = { id: c.id, name: r.name, size: r.size, body: [...unrun(r.body.runs, r.body.palette, n(r.size))], motor: r.motor, seats: r.seats, eye: r.eye, fine: looks, detail: has('no-detail') ? null : r.detail?.png ?? null }
 }
 if (!given) rmSync(lib, { recursive: true, force: true })
 
@@ -56,6 +57,11 @@ try {
       const e = globalThis.engine
       for (const t of e.alive.things) e.alive.vanish(t)
       const ground = Math.round(e.ground(AT[0] / 10, AT[1] / 10) * 10), low = [AT[0], ground + 5, AT[1]]
+      // Its atlas on its outside look, as the street gives it (street.ts): the picture read as it is stored, premultiplied.
+      if (car?.detail && car.fine[0]) {
+        const bytes = Uint8Array.from(atob(car.detail), (ch) => ch.charCodeAt(0))
+        car.fine[0].detail = e.falling.detail(car.id, await createImageBitmap(new Blob([bytes], { type: 'image/png' }), { premultiplyAlpha: 'premultiply', colorSpaceConversion: 'none' }))
+      }
       const making = car ? { name: car.name, cells: Int32Array.from(car.body), size: car.size, low, controls: 'drive', motor: car.motor, ...(car.seats ? { seats: car.seats } : {}), ...(car.eye ? { eye: car.eye } : {}), fine: car.fine } : e.fineCar(low)
       e.hour = 12.5
       await e.alive.spawn(making)

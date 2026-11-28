@@ -31,7 +31,7 @@ const SLOTS = { right: [0, 0, 1024, 320], left: [0, 328, 1024, 320], top: [0, 65
 const LAMPS = [1032, 656]
 /** The material map's flat colours, by class. */
 const CLASS = [[255, 0, 0], [0, 0, 255], [0, 255, 0], [255, 255, 0], [255, 255, 255], [255, 0, 255], [0, 0, 0]]
-const PAINT = 0, GLASS = 1, TRIM = 2, METAL = 3, LAMP = 4, RUBBER = 6, NONE = 255
+const PAINT = 0, GLASS = 1, TRIM = 2, METAL = 3, LAMP = 4, BADGE = 5, RUBBER = 6, NONE = 255
 /**
  * The dark a seam darkens paint toward and the dark of a wheel's arch; and the pane drawn where a cell stands in the
  * sheet's glass: black, as the band fired round the edge of a car's glass is. sRGB.
@@ -262,10 +262,11 @@ function spread(field, mask, W, H, r, most) {
  *   sheet, mats   the five-view sheet and its material map (`readPng`)
  *   paint         which kinds are paint
  *   feet          where its wheels stand along x, in the look's cells
+ *   badges        false to leave its maker's badges out (the map's badge class is then paint)
  * Gives { png, kinds, fit, counts }: the atlas (straight alpha, sRGB), the cells, how well each view agreed with the
  * look's outline, and what was changed.
  */
-export function detailOf({ kinds, size, sheet, mats, paint, feet = [] }) {
+export function detailOf({ kinds, size, sheet, mats, paint, feet = [], badges = true }) {
   const [w, h, d] = size
   if (w * T > SLOTS.right[2] || h * T > SLOTS.right[3] || d * T > SLOTS.front[2]) throw new Error(`a look of ${size.join(' x ')} cells does not fit the atlas`)
   const views = cutSheet(sheet), matViews = cutSheet(mats), outline = outlines(kinds, size), placed = {}, fits = {}
@@ -288,6 +289,7 @@ export function detailOf({ kinds, size, sheet, mats, paint, feet = [] }) {
       if (m[t] <= 0.5) { cls[t] = NONE; continue }
       const r = col[t * 3], g = col[t * 3 + 1], b = col[t * 3 + 2]
       lum[t] = (r * 0.299 + g * 0.587 + b * 0.114) / 255
+      if (cls[t] === BADGE && !badges) cls[t] = PAINT
       // Trim of the paint's own colour is paint too (a mirror's cap, a handle): the engine's own, so that a repaint
       // takes it. On a car painted a hue it is told by the hue; on a grey one by how near the grey it is.
       if (cls[t] === TRIM) {
@@ -351,8 +353,10 @@ export function detailOf({ kinds, size, sheet, mats, paint, feet = [] }) {
  * sides of the car answering as one so that it stays the same either side:
  *   - a cell that is not paint, glass or lamp, three quarters paint in the picture, is paint (a seam, a badge, a lamp's
  *     rim as the cells had them: the picture draws its own, finer);
- *   - a lamp is no lamp: the picture says where a lamp is and how it shines, finer than cells can, and a lamp cell
- *     under the picture's paint would show at the lamp's edge;
+ *   - a lamp is a lamp only where the picture has all but a tenth of it lamp: the picture says where a lamp is and
+ *     how it shines, finer than cells can, and a lamp cell under the picture's paint would show at the lamp's edge.
+ *     (Those within the lens stay, for whatever looks for a car's lamps in its cells, and for the car drawn before
+ *     its picture has come.)
  *   - glass is glass only where the picture has all but a tenth of it glass, and one cell in from where it has not:
  *     round a pane's edge the cells are paint or trim, and the picture draws the pane's own edge across them, where
  *     cells would step, with a black band within it, as a car's glass has. A cell that is not glass and stands
@@ -385,19 +389,26 @@ export function rebase(kinds, [w, h, d], classes, paint) {
     for (let q = 0; q < T * T; q++) if (c.cls[(y * T + (q >> 2)) * c.W + x * T + (q & 3)] === GLASS) n++
     return n >= T * T / 2
   }
-  for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
-    const i = (y * d + z) * w + x, k = kinds[i]
-    if (!k || !sideGlass(x, y, z)) continue
-    const inward = z >= d / 2 ? -1 : 1
-    let t = 1, gap = 0
-    while (t <= 2 && kinds[i + inward * t * w]) t++
-    // (The gap is the outside air's, open above: the cabin's own air behind a true pane is not one.)
-    while (gap < 6 && z + inward * (t + gap) >= 0 && z + inward * (t + gap) < d && !kinds[i + inward * (t + gap) * w] && outside(x, y, z + inward * (t + gap))) gap++
-    const end = z + inward * (t + gap)
-    if (gap >= 1 && end >= 0 && end < d && mat(kinds[i + inward * (t + gap) * w]) === MAT_GLASS) { out[i] = 0; counts.cut++ }
+  // (Again while any is cut: a pocket shut in behind a fin is the outside air's once the fin beside it is gone.)
+  for (let cut = 1; cut > 0;) {
+    cut = 0
+    for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
+      const i = (y * d + z) * w + x, k = kinds[i]
+      if (!k || !sideGlass(x, y, z)) continue
+      const inward = z >= d / 2 ? -1 : 1
+      let t = 1, gap = 0
+      while (t <= 2 && kinds[i + inward * t * w]) t++
+      // (The gap is the outside air's, open above: the cabin's own air behind a true pane is not one.)
+      while (gap < 6 && z + inward * (t + gap) >= 0 && z + inward * (t + gap) < d && !kinds[i + inward * (t + gap) * w] && outside(x, y, z + inward * (t + gap))) gap++
+      // (And the pane beyond the gap may wear a cell or two of its own trim.)
+      let far = t + gap
+      while (far < t + gap + 2 && z + inward * far >= 0 && z + inward * far < d && kinds[i + inward * far * w] && mat(kinds[i + inward * far * w]) !== MAT_GLASS) far++
+      const end = z + inward * far
+      if (gap >= 1 && end >= 0 && end < d && mat(kinds[i + inward * far * w]) === MAT_GLASS) { out[i] = 0; counts.cut++; cut++ }
+    }
+    kinds = Uint16Array.from(out)
+    outside = airOf(kinds)
   }
-  kinds = Uint16Array.from(out)
-  outside = airOf(kinds)
   // What the picture shows on a cell: its shares of paint, glass, lamp, anything else, and how much of it has a picture at all.
   const shares = new Map(), R = 3
   const view = (name, u, v, wt, into) => {
@@ -468,7 +479,7 @@ export function rebase(kinds, [w, h, d], classes, paint) {
     if (s[4] < 0.5 || paintKind === undefined || !kinds[i]) continue
     const k = kinds[i], shown = s[0] >= s[3] ? paintKind : trimKind
     if (mat(k) === MAT_GLASS) { if (edge.has(i) || rim.has(i)) { out[i] = edge.has(i) ? shown : trimKind; counts.unglass++ } }
-    else if (mat(k) === MAT_LAMP) { out[i] = shown; counts.unlamp++ }
+    else if (mat(k) === MAT_LAMP) { if (s[2] < 0.9 * s[4]) { out[i] = shown; counts.unlamp++ } }
     else if (k !== paintKind && s[0] >= 0.75 * s[4]) { out[i] = paintKind; counts.paint++ }
   }
   return { kinds: out, counts }

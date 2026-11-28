@@ -181,11 +181,12 @@ for (const run of [2, 5, 10]) {
     const { facesWithSmooth } = await import(${JSON.stringify(new URL('../page/fine.ts', import.meta.url).href)})
     const { shapes } = await import(${JSON.stringify(new URL('./smooth-shapes.mjs', import.meta.url).href)})
     const { createHash } = await import('node:crypto')
-    console.log(JSON.stringify(shapes().map(([cells, size]) => { const m = facesWithSmooth(cells, size); return createHash('sha1').update(new Uint8Array(m.faces.buffer)).update(new Uint8Array(m.smooth.buffer)).digest('hex') })))`
+    console.log(JSON.stringify(shapes().flatMap(([cells, size]) => [5, 3, 2].map((reach) => { const m = facesWithSmooth(cells, size, reach); return createHash('sha1').update(new Uint8Array(m.faces.buffer)).update(new Uint8Array(m.smooth.buffer)).digest('hex') }))))`
   const { shapes } = await import('./smooth-shapes.mjs')
   const plain = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8' }))
-  const core = shapes().map(([cells, size]) => { const m = facesWithSmooth(cells, size); return createHash('sha1').update(new Uint8Array(m.faces.buffer)).update(new Uint8Array(m.smooth.buffer)).digest('hex') })
-  check(getFineCore() !== null && plain.length === core.length && plain.every((v, i) => v === core[i]), `fine.ts alone and the core make the same faces and words for ${core.length} shapes (${getFineCore() ? 'core loaded' : 'no core here'})`)
+  // (At each reach a look is meshed at: 5 for cells of 2.5 cm, 3 and 2 for its coarser ones.)
+  const core = shapes().flatMap(([cells, size]) => [5, 3, 2].map((reach) => { const m = facesWithSmooth(cells, size, reach); return createHash('sha1').update(new Uint8Array(m.faces.buffer)).update(new Uint8Array(m.smooth.buffer)).digest('hex') }))
+  check(getFineCore() !== null && plain.length === core.length && plain.every((v, i) => v === core[i]), `fine.ts alone and the core make the same faces and words for ${core.length / 3} shapes at 3 reaches (${getFineCore() ? 'core loaded' : 'no core here'})`)
 }
 
 // ── Time: the default fine car, and the street's SUV where its library is on this machine ──

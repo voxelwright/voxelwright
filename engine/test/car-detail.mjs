@@ -10,7 +10,8 @@
 //   - the sheet's five views are found and named by what they show, and each agrees with the look's outline;
 //   - paint is the engine's (nothing of the sheet's shade is drawn over it) but for its seams, which are drawn where
 //     the sheet has them, four texels to a cell: on cells alone a seam is a stair a cell wide, or is lost;
-//   - a lamp is in the picture and in its map of lamps, and no lamp cell is left under it to show at its edge;
+//   - a lamp is in the picture and in its map of lamps, and a lamp cell stays only within its lens: one the picture
+//     has as paint would show at the lamp's edge, and is paint;
 //   - glass is glass to the foot of its window: the skin the bench stands up before the lower half of a pane is taken
 //     away, and the pane's edge is the picture's, with a band of trim round it;
 //   - a cell of trim that the picture has as paint is paint, and the car stays the same either side;
@@ -34,7 +35,7 @@ const GLASS = 11, STEEL = 12, LAMP = 15, PAINT = STEEL | (20 << 8), TRIM = STEEL
 const SLOT = { right: [0, 0], left: [0, 328], top: [0, 656], front: [1032, 0], rear: [1032, 328] }
 const texel = (rgba, view, u, v, a = 2, b = 2) => { const o = ((SLOT[view][1] + v * 4 + b) * DETAIL_SIZE[0] + SLOT[view][0] + u * 4 + a) * 4; return rgba.subarray(o, o + 4) }
 const mapped = (rgba, view, u, v) => { const o = ((656 + SLOT[view][1] / 4 + v) * DETAIL_SIZE[0] + 1032 + SLOT[view][0] / 4 + u) * 4; return { lamp: rgba[o] / 255, pane: rgba[o + 1] / 255 } }
-/** How many cells stand before the car's own glass across a gap of the outside air, where a side has a window (rows y0..y1). */
+/** How many cells stand before the car's own glass (or the cell or two of trim it wears) across a gap of the outside air, where a side has a window. */
 const fins = (kinds, [w, h, d], windows) => {
   const air = outsideAir(kinds, [w, h, d])
   let n = 0
@@ -45,8 +46,10 @@ const fins = (kinds, [w, h, d], windows) => {
     let t = 1, gap = 0
     while (t <= 2 && kinds[i + inward * t * w]) t++
     while (gap < 6 && z + inward * (t + gap) >= 0 && z + inward * (t + gap) < d && !kinds[i + inward * (t + gap) * w] && air[i + inward * (t + gap) * w]) gap++
-    const end = z + inward * (t + gap)
-    if (gap >= 1 && end >= 0 && end < d && (kinds[i + inward * (t + gap) * w] & 15) === GLASS) n++
+    let far = t + gap
+    while (far < t + gap + 2 && z + inward * far >= 0 && z + inward * far < d && kinds[i + inward * far * w] && (kinds[i + inward * far * w] & 15) !== GLASS) far++
+    const end = z + inward * far
+    if (gap >= 1 && end >= 0 && end < d && (kinds[i + inward * far * w] & 15) === GLASS) n++
   }
   return n
 }
@@ -73,6 +76,7 @@ const car = () => {
   }
   for (let y = 10; y < 13; y++) for (const z of [0, 1, D - 2, D - 1]) for (let x = 4; x < 24; x++) set(x, y, z, PAINT)
   for (let y = 5; y < 8; y++) for (const z of [2, 3, 4, 5, D - 6, D - 5, D - 4, D - 3]) set(W - 1, y, z, LENS)
+  for (const z of [3, D - 4]) set(W - 1, 8, z, LENS)                      // a lamp cell above the lens, where the sheet has paint
   for (const z of [0, D - 1]) set(30, 5, z, TRIM)
   return k
 }
@@ -129,11 +133,12 @@ console.log('a small car and its sheet')
   }
   check(seamed === seamRows, `the door's seam is drawn where the sheet has it (${seamed} of ${seamRows} rows)`)
   check(clear === door, `and nothing else is drawn over its paint (${clear} of ${door} texels clear)`)
-  // Its lamps: drawn, in the map of lamps, and no lamp cell left under them.
+  // Its lamps: drawn, in the map of lamps, and the lamp cell outside the lens made paint.
   const lit = [2, 3, 4, 5].every((z) => texel(made.rgba, 'front', z, 6)[3] === 255 && texel(made.rgba, 'front', z, 6)[0] > 200 && mapped(made.rgba, 'front', z, 6).lamp === 1)
   let lamps = 0
   for (const k of made.kinds) if ((k & 15) === LAMP) lamps++
-  check(lit && mapped(made.rgba, 'front', 10, 6).lamp === 0 && lamps === 0 && made.counts.unlamp === 24, `its lamps are in the picture and its map of lamps, and no lamp cell is left under them (${made.counts.unlamp} made paint, ${lamps} left)`)
+  check(lit && mapped(made.rgba, 'front', 10, 6).lamp === 0 && lamps === 24 && made.counts.unlamp === 2 && made.kinds[W - 1 + W * (3 + D * 8)] === PAINT,
+    `its lamps are in the picture and its map of lamps, and a lamp cell stays only within a lens (${lamps} stay, ${made.counts.unlamp} outside one made paint)`)
   // Its glass: the fins gone, the pane seen to its foot, drawn by the picture at its edge with trim round it.
   const after = fins(made.kinds, size, windows)
   check(before === 240 && made.counts.cut === 240 && after === 0, `the skin stood before its windows is taken away (${before} cells before, ${made.counts.cut} cut, ${after} after)`)
@@ -161,16 +166,32 @@ console.log('the shelf\'s cars')
     // Its windows by the picture: where a side's map of panes has a whole cell of glass.
     const windows = (x, y, z) => mapped(made.rgba, z >= d / 2 ? 'right' : 'left', x, y).pane >= 0.5
     const before = fins(polished, o.size, windows), after = fins(made.kinds, o.size, windows)
-    check(before > 100 && after <= before * 0.03, `${id}: the skin stood before its side windows is taken away (${before} cells before, ${after} after)`)
+    check(before > 100 && after === 0, `${id}: the skin stood before its side windows is taken away (${before} cells before, ${after} after)`)
     // Its seams: paint darkened in thin lines, a few of its texels in a hundred, and the rest of it left to the engine.
     let paintTexels = 0, seams = 0, lamps = 0
     for (const view of ['right', 'left']) for (let y = 0; y < h * 4; y++) for (let x = 0; x < w * 4; x++) { const a = made.rgba[((SLOT[view][1] + y) * DETAIL_SIZE[0] + x) * 4 + 3]; if (a < 250) { paintTexels++; if (a >= 60) seams++ } }
     for (const view of ['front', 'rear']) for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) if (mapped(made.rgba, view, z, y).lamp >= 0.5) lamps++
     const share = seams / paintTexels
-    check(share > 0.002 && share < 0.08, `${id}: its sides' seams are thin lines in its paint (${(share * 100).toFixed(2)}% of ${paintTexels} texels)`)
+    // (Thin: a seam's texel has paint left clear within two texels of it, across it or along it. A shade is not drawn.)
+    const alpha = (view, x, y) => made.rgba[((SLOT[view][1] + y) * DETAIL_SIZE[0] + x) * 4 + 3]
+    let thin = 0, seamTexels = 0
+    for (const view of ['right', 'left']) for (let y = 2; y < h * 4 - 2; y++) for (let x = 2; x < w * 4 - 2; x++) {
+      const a = alpha(view, x, y)
+      if (a < 60 || a >= 250) continue
+      seamTexels++
+      if ((alpha(view, x - 2, y) < 60 || alpha(view, x + 2, y) < 60) || (alpha(view, x, y - 2) < 60 || alpha(view, x, y + 2) < 60)) thin++
+    }
+    check(share > 0.002 && thin >= seamTexels * 0.9, `${id}: its sides' seams are thin lines in its paint (${(share * 100).toFixed(2)}% of ${paintTexels} texels, ${((100 * thin) / Math.max(1, seamTexels)).toFixed(1)}% of them thin)`)
     let left = 0
     for (const k of made.kinds) if ((k & 15) === LAMP) left++
-    check(lamps >= 60 && made.counts.unlamp > 300, `${id}: its lamps are in the picture's map (${lamps} cells of lamp at its ends; ${made.counts.unlamp} lamp cells made what the picture shows, ${left} left out of its sight)`)
+    check(lamps >= 60 && made.counts.unlamp > 100 && left > 100, `${id}: its lamps are in the picture's map (${lamps} cells of lamp at its ends; ${made.counts.unlamp} lamp cells outside a lens made what the picture shows, ${left} stay)`)
+    // Its maker's badges are in the picture, and are left out when asked: as many texels as the map has pixels of badge.
+    const mats = readPng(readFileSync(join(shelf, `${hash}.materials.png`)))
+    let asked = 0, differ = 0
+    for (let i = 0; i < mats.width * mats.height; i++) if (mats.data[i * 4 + 3] >= 128 && mats.data[i * 4] > 200 && mats.data[i * 4 + 1] < 60 && mats.data[i * 4 + 2] > 200) asked++
+    const bare = detailOf({ kinds: polished, size: o.size, sheet: readPng(readFileSync(join(shelf, `${hash}.sheet.png`))), mats, paint, feet, badges: false })
+    for (let i = 0; i < made.rgba.length; i += 4) if (i / 4 % DETAIL_SIZE[0] < 1416 && (made.rgba[i + 3] >= 128) !== (bare.rgba[i + 3] >= 128)) differ++
+    check(asked > 100 && differ > asked * 0.5 && differ < asked * 1.6, `${id}: its badges are in its picture, and left out when asked (${differ} texels, for the map's ${asked} pixels of badge)`)
     // Its cabin stays shut, hollowed to its skin: the outside air does not get in where a fin was cut.
     const skin = hollowShell(made.kinds, o.size).kinds, air = outsideAir(skin, o.size)
     let shut = 0
