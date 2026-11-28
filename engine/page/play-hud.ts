@@ -324,8 +324,8 @@ html:not(.first)[data-hud] #ask.open #ask-row .ask-voxel { display: none; }
     cursor: pointer;
   }
   html:not(.first)[data-hud] #ask:not(.open) :is(#ask-picture, #ask-camera, #ask-which) { display: none; }
-  html:not(.first) #where { bottom: calc(env(safe-area-inset-bottom, 0px) + 176px) !important; left: max(20px, env(safe-area-inset-left)) !important; font-size: 13px !important; letter-spacing: 0.01em; }
-  html[data-hud] [data-panel="wand-take"] { bottom: calc(env(safe-area-inset-bottom, 0px) + 206px); left: max(18px, env(safe-area-inset-left)); }
+  html:not(.first) #where { bottom: calc(env(safe-area-inset-bottom, 0px) + 184px) !important; left: max(20px, env(safe-area-inset-left)) !important; font-size: 13px !important; letter-spacing: 0.01em; }
+  html[data-hud] [data-panel="wand-take"] { bottom: calc(env(safe-area-inset-bottom, 0px) + 214px); left: max(18px, env(safe-area-inset-left)); }
 }
 
 /* Street name: appears smoothly on arrival and fades out cleanly. */
@@ -447,10 +447,10 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     min-block-size: 44px;
   }
 
-  /* Servers / lobby tag on touch: tucked cleanly under the top-left minimap. */
+  /* Servers / lobby tag on touch: tucked cleanly under the top-left minimap and street name. */
   html:not(.first)[data-hud] #realm .lobbies,
   html:not(.first)[data-hud] #lobby-tag {
-    top: calc(env(safe-area-inset-top, 0px) + 96px);
+    top: calc(env(safe-area-inset-top, 0px) + 128px);
     left: max(14px, calc(env(safe-area-inset-left) + 14px));
     block-size: 36px;
     min-block-size: 36px;
@@ -491,12 +491,16 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     html:not(.first)[data-hud] #realm .sky,
     html:not(.first)[data-hud] #realm.folds .sky,
     html:not(.first)[data-hud] #realm .sky:has(.part.res) {
-      top: max(18px, calc(env(safe-area-inset-top, 0px) + 12px));
-      left: calc(max(12px, env(safe-area-inset-left, 0px)) + 12px);
+      top: max(14px, calc(env(safe-area-inset-top, 0px) + 10px));
+      left: max(12px, calc(env(safe-area-inset-left, 0px) + 10px));
       right: auto;
-      inline-size: min(calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 96px), 540px);
+      inline-size: min(calc(100vw - max(12px, env(safe-area-inset-left, 0px)) - max(12px, env(safe-area-inset-right, 0px)) - 76px), 636px);
       padding-block: calc(var(--vx) * 2.5);
       gap: calc(var(--vx) * 2);
+      column-gap: calc(var(--vx) * 4);
+    }
+    html:not(.first)[data-hud] #where {
+      top: calc(env(safe-area-inset-top, 0px) + 108px) !important;
     }
     html[data-hud] [data-panel="wand"] { top: 68px; }
     html:not(.first)[data-hud] #realm .egg-line {
@@ -510,7 +514,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
 
   /* Wand key (non-wheel modes) & wand bar. */
   /* (Under the street's name, which stands at the top left by touch; 44 px tall to hit, game-hud rule 16.) */
-  html[data-hud] [data-panel="wand-take"] { bottom: auto; top: calc(env(safe-area-inset-top, 0px) + 124px); left: max(14px, calc(env(safe-area-inset-left) + 14px)); }
+  html[data-hud] [data-panel="wand-take"] { bottom: auto; top: calc(env(safe-area-inset-top, 0px) + 130px); left: max(14px, calc(env(safe-area-inset-left) + 14px)); }
   html:not(.first)[data-hud] [data-panel="wand-take"] button.vx-button { block-size: 44px; min-block-size: 44px; }
   html[data-hud] [data-panel="wand-take"] .vx-kbd { display: none; }
   /* (Upright with a wand key, context and quiet, under that key; with the wheel, and on its side, where it was: lower it
@@ -522,7 +526,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   html[data-hud].drawer :is([data-panel="wand-take"], #where, #realm .lobbies, #lobby-tag, #ask:not(.open), #realm .act :is(.use, .up, .down, .walks, .toolkey)) { visibility: hidden; }
   html:not(.first)[data-hud] #where {
     bottom: auto !important;
-    top: calc(env(safe-area-inset-top, 0px) + 94px) !important;
+    top: calc(env(safe-area-inset-top, 0px) + 104px) !important;
     left: max(16px, calc(env(safe-area-inset-left) + 16px)) !important;
     font-size: 12.5px !important;
   }
@@ -1098,11 +1102,11 @@ export function playHud(o: {
         if (right >= room || left >= room) {
           x = right >= room ? b.right + up + gap : b.left - bleed - gap - w
           y = Math.max(s.top + 72, Math.min(vh - s.bottom - h - 120, (b.top + b.bottom) / 2 - h))
-        } else { x = (b.left + b.right - w) / 2; y = Math.max(s.top + 88, b.top - h - bleed - 28) }
+        } else { x = (b.left + b.right - w) / 2; y = Math.max(s.top + 88 + up, b.top - h - bleed - 56) }
       } else { x = (vw - w) / 2; y = vh * 0.62 }
       x = Math.max(s.left + 12 + up, Math.min(vw - s.right - 12 - w - bleed, x))
-      // Clear of the keys, minimap and ask pill too: where the cue would meet one, it goes up above them.
-      const keys = [...root.querySelectorAll<HTMLElement>('.act .use, .act .up, .act .down, .act .walks, .act .toolkey, .held'), ...document.querySelectorAll<HTMLElement>('#minimap, #ask-row')].filter((el) => el.offsetParent).map((el) => { const r = el.getBoundingClientRect(), k = solidOf(el); return { left: r.left - k.lift - k.bleed, top: r.top - k.lift - k.bleed, right: r.right + k.bleed, bottom: r.bottom + k.bleed } })
+      // Clear of the keys, minimap, street name, phone trigger and ask pill too: where the cue would meet one, it goes up above them.
+      const keys = [...root.querySelectorAll<HTMLElement>('.act .use, .act .up, .act .down, .act .walks, .act .toolkey, .held'), ...document.querySelectorAll<HTMLElement>('#minimap, #ask-row, #where, [data-panel="phone-trigger"]')].filter((el) => el.offsetParent).map((el) => { const r = el.getBoundingClientRect(), k = solidOf(el); return { left: r.left - k.lift - k.bleed, top: r.top - k.lift - k.bleed, right: r.right + k.bleed, bottom: r.bottom + k.bleed } })
       for (const k of keys) if (x - up < k.right && x + w + bleed > k.left && y - up < k.bottom && y + h + bleed > k.top) y = Math.min(y, k.top - gap - h - bleed)
       y = Math.max(s.top + 20 + up, y)
       place(cues, x, y)

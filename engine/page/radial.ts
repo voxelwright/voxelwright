@@ -51,6 +51,13 @@ const STYLE = /* css */ `
 .radial .slot .n { font-size: 0.82em; font-weight: 500; color: rgb(255 255 255 / 0.55); }
 .radial .slot.at { opacity: 1; scale: 1.08; }
 .radial .slot.mine .label .name::after { content: ''; display: inline-block; inline-size: 0.42em; block-size: 0.42em; margin-inline-start: 0.4em; border-radius: 50%; background: var(--vx-enamel-top, #5f6dff); box-shadow: 0 0 4px var(--vx-enamel-top, #5f6dff); vertical-align: 0.12em; }
+.radial .pie.dense .slot { max-inline-size: 13cqi; gap: 0.5cqi; }
+.radial .pie.dense .slot svg { inline-size: 11.5cqi; block-size: 5.75cqi; }
+.radial .pie.dense .slot .glyph { inline-size: 5.75cqi; block-size: 5.75cqi; font-size: 2.8cqi; }
+.radial .pie.dense .slot .label { gap: 0; line-height: 1; }
+.radial .pie.dense .slot .name { display: none; }
+.radial .pie.dense .slot .n { font-size: clamp(9px, 2.3cqi, 11.5px); font-weight: 600; line-height: 1; color: rgb(255 255 255 / 0.68); }
+.radial .pie.dense .slot.mine .label::after { content: ''; display: inline-block; inline-size: 0.44em; block-size: 0.44em; margin-inline-start: 0.32em; border-radius: 50%; background: var(--vx-enamel-top, #5f6dff); box-shadow: 0 0 4px var(--vx-enamel-top, #5f6dff); vertical-align: 0.08em; }
 .radial .slot:focus-visible { outline: 2px solid var(--vx-enamel-top, #5f6dff); outline-offset: 4px; border-radius: 8px; }
 .radial .middle { position: absolute; left: 50%; top: 50%; translate: -50% -50%; inline-size: 30cqi; display: grid; justify-items: center; gap: 0.8cqi; text-align: center; pointer-events: none; color: #fff; font: 600 clamp(13px, 4cqi, 19px)/1.15 var(--vx-key-font, system-ui), system-ui, sans-serif; text-shadow: 0 1px 2px rgb(0 0 0 / 0.6); }
 .radial .middle small { font-size: clamp(10px, 2.5cqi, 12px); font-weight: 500; color: rgb(255 255 255 / 0.6); letter-spacing: 0.04em; text-transform: uppercase; }
@@ -94,7 +101,7 @@ export function radial(names: readonly string[], label = 'Choose'): Radial {
   el.setAttribute('role', 'dialog')
   el.setAttribute('aria-label', label)
   const pie = document.createElement('div')
-  pie.className = 'pie'
+  pie.className = n > 8 ? 'pie dense' : 'pie'
   el.append(pie)
 
   // The disc in a box of 200 (radius 100, the middle at 0 0).
@@ -130,13 +137,14 @@ export function radial(names: readonly string[], label = 'Choose'): Radial {
   dotEl.className = 'dot'
   pie.append(dotEl)
 
-  // Each entry's picture and name, over the middle of its wedge's band.
-  const band = (HOLE + 1) / 2 + 0.02
+  // Each entry's picture and name (or compact icon + number on dense >8-slot wheels, with the full name in the middle).
+  const band = n > 8 ? 0.73 : (HOLE + 1) / 2 + 0.02
   const slots = names.map((name, i) => {
     const b = document.createElement('button')
     b.type = 'button'
     b.className = 'slot'
     b.dataset.i = String(i)
+    b.setAttribute('aria-label', name)
     b.setAttribute('aria-keyshortcuts', i < 9 ? String(i + 1) : '')
     const icon = ICONS[name]
     const pic = icon ? `<svg viewBox="0 0 64 32" aria-hidden="true">${icon}</svg>` : `<span class="glyph" aria-hidden="true"></span>`
