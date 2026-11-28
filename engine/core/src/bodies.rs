@@ -4202,8 +4202,10 @@ impl Bodies {
 
         // Tall skyscrapers (> 36 m) are owned exclusively by `TallFar` so `Far` never runs a competing 23 MB pass on them,
         // and local `release_box` stays tight (`<= 112x144x112`, fitting inside phone `keep_limit = 36` with zero thrash).
-        // (A rocket's blast, 12, too: at a tower's foot it is what a person brings it down with.)
-        let tall_owned = radius >= FAR_FROM && self.ask_tall_far(at, radius);
+        // A rocket's blast (12) too at a landmark tower's foot: it is what a person brings Salesforce Tower down with.
+        // Elsewhere a blast that small stays with `Far`, as it was: an ordinary tower is still judged by the load pass alone.
+        let landmark = radius < 20 && crate::bay::on() && crate::bay::tower_hero_at(at[0], at[2], at[1] + 360).is_some();
+        let tall_owned = radius >= FAR_FROM && (radius >= 20 || landmark) && self.ask_tall_far(at, radius);
         let rel_size = if tall_owned {
             let side = rel_side.min(112);
             [side, 144, side]

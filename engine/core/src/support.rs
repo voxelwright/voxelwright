@@ -2484,11 +2484,13 @@ thread_local! {
     static TALL_SAID: std::cell::Cell<[i32; 16]> = const { std::cell::Cell::new([0; 16]) };
 }
 
-/// How many blocks (of 0.8 m) deep a tall tower's outer ring is, in `tall_far_loose`: as deep as rockets reach into a face.
-const RING: usize = 2;
-/// How much of that ring (percent), gone at one height, brings a tall tower down: two of Salesforce Tower's faces
-/// cut along their foot by about thirty rockets from one corner of the street.
-const RING_CUT: u64 = 30;
+/// How many blocks (of 0.8 m) deep a tall tower's outer ring is, in `tall_far_loose`: its face, where its columns stand
+/// and as deep as a rocket bites (1.2 m). Two deep, a block a rocket left a quarter of still held, and 160 rockets
+/// along Salesforce Tower's foot cut 26% of it.
+const RING: usize = 1;
+/// How much of that ring (percent), gone at one height, brings a tall tower down: about one face's foot of four.
+/// Rockets along it from the street cut 24% to 28% of Salesforce Tower's ring in 160 shots at 30%.
+const RING_CUT: u64 = 25;
 
 /// Coarse 64 m skyscraper structural check (`by = 8` blocks, e.g. `80x32x80`) with real vertical overburden weight
 /// (`overburden[x + nx * z]` = solid building cells standing above the box's top layer in column `(x, z)`).
@@ -2788,16 +2790,19 @@ pub fn tall_far_loose(blocks: &Blocks, overburden: &[u32], scars: &[([i32; 3], i
                             .any(|z| (cx.saturating_sub(RING)..=(cx + RING).min(nx - 1)).any(|x| !col_in_tower[z * nx + x]))
                     })
                     .collect();
-                let mut ring_area = 0u64;
+                // Its ring as it stands above the scars: each column's count at the fullest of the reference planes.
+                let (mut ring_area, mut ring_ref) = (0u64, vec![0u64; ring.len()]);
                 for rby in ref_by..(ref_by + 3).min(active_ny) {
                     let y_off = rby * layer;
-                    let area: u64 = ring
+                    let each: Vec<u64> = ring
                         .iter()
                         .map(|&col| (cells[y_off + col], blocks.count[y_off + col]))
-                        .filter(|&(k, _)| k != 0 && !is_ground(k) && !rubble(k))
-                        .map(|(_, c)| c as u64)
-                        .sum();
-                    ring_area = ring_area.max(area);
+                        .map(|(k, c)| if k != 0 && !is_ground(k) && !rubble(k) { c as u64 } else { 0 })
+                        .collect();
+                    let area = each.iter().sum();
+                    if area > ring_area {
+                        (ring_area, ring_ref) = (area, each);
+                    }
                 }
                 // Find the weakest horizontal plane across the blasted zone (strictly above terrain level): of the
                 // whole cross-section, and of the ring.
@@ -2827,10 +2832,24 @@ pub fn tall_far_loose(blocks: &Blocks, overburden: &[u32], scars: &[([i32; 3], i
                         min_support = sup;
                         cut_by = by_c;
                     }
-                    let sup: u64 = ring.iter().map(|&col| holds(y_off + col)).sum();
-                    if sup < min_ring {
-                        min_ring = sup;
-                        ring_by = by_c;
+                    // The ring where it stands clear of the ground: a block the ground reaches into, or stands on
+                    // directly, is sampled part built (the ground slopes under a tower), and read as cut. A third of
+                    // Salesforce Tower's ring at its foot read so, and one rocket brought it down.
+                    let (mut sup, mut of) = (0u64, 0u64);
+                    for (n, &col) in ring.iter().enumerate() {
+                        let idx = y_off + col;
+                        if is_ground(cells[idx]) || (by_c > 0 && is_ground(cells[idx - layer])) {
+                            continue;
+                        }
+                        of += ring_ref[n];
+                        sup += holds(idx).min(ring_ref[n]);
+                    }
+                    if of * 2 >= ring_area && of > 0 {
+                        let left = sup * ring_area / of;
+                        if left < min_ring {
+                            min_ring = left;
+                            ring_by = by_c;
+                        }
                     }
                 }
                 tall_say(4, tower_area.min(i32::MAX as u64) as i32);
@@ -5047,7 +5066,7 @@ fell.push(format!("at {x} {z}: {unheld} cells of materials {kinds:?} are not hel
         // A solid tower 20 x 20 blocks (16 m) across standing 22 blocks in a 40 x 24 x 40 box, 160 m more of it above
         // the box: cut 2 blocks deep along the foot of two faces (as rockets from one corner of the street do) it
         // comes down; cut along half of one face it stands.
-        let fall = |cut: &dyn Fn(usize, usize) -> bool| -> (usize, usize) {
+        let fall = |cut: &dyn Fn(usize, usize) -> bool, sloped: bool| -> (usize, usize) {
             let (nx, ny, nz) = (40usize, 24usize, 40usize);
             let layer = nx * nz;
             let mut region = Region::new([0, 0, 0], [nx, ny, nz]);
@@ -5066,7 +5085,8 @@ fell.push(format!("at {x} {z}: {unheld} cells of materials {kinds:?} are not hel
                         }
                         let i = bx + nx * (bz + nz * by);
                         region.cells[i] = concrete;
-                        count[i] = 64;
+                        // On a slope the ground reaches up into the foot's blocks along two faces: sampled an eighth built.
+                        count[i] = if sloped && by == 2 && (bx < 13 || bz < 13) { 8 } else { 64 };
                     }
                 }
             }
@@ -5089,13 +5109,16 @@ fell.push(format!("at {x} {z}: {unheld} cells of materials {kinds:?} are not hel
             }
             (gone, all)
         };
-        let (gone, all) = fall(&|bx, bz| bx < 12 || bz < 12);
+        let (gone, all) = fall(&|bx, bz| bx < 12 || bz < 12, false);
         assert_eq!(gone, all, "cut along two faces, {gone} of {all} blocks above came loose");
         assert_eq!(tall_said()[8], 2, "it was its ring that gave");
-        let (gone, _) = fall(&|_, _| false);
+        let (gone, _) = fall(&|_, _| false, false);
         assert_eq!(gone, 0, "standing whole on the ground, {gone} blocks above came loose");
-        let (gone, _) = fall(&|bx, bz| bx < 12 && (15..25).contains(&bz));
+        let (gone, _) = fall(&|bx, bz| bx < 12 && (15..25).contains(&bz), false);
         assert_eq!(gone, 0, "chipped along half of one face, {gone} blocks above came loose");
+        // Whole, on ground that slopes up into its foot along two faces: that is not a cut.
+        let (gone, _) = fall(&|_, _| false, true);
+        assert_eq!(gone, 0, "standing whole on a slope, {gone} blocks above came loose");
     }
 
     #[test]

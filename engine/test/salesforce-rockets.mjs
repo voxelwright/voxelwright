@@ -1,9 +1,10 @@
-// Rockets on Salesforce Tower: the SF realm in real Chrome with WebGPU, a player in the street beside the tower
-// firing the Rocket at its foot, the way a person brings it down, then watching it fall. Smooth from the first
-// rocket to the last piece landing, or it fails.
+// Rockets on Salesforce Tower: the SF realm in real Chrome with WebGPU, a player in the street off a corner of the
+// tower firing the Rocket along the foot of the two faces in sight, the way a person brings it down, then watching
+// it fall. Smooth from the first rocket to the last piece landing, or it fails.
 //
 //   node test/salesforce-rockets.mjs [--no-build] [--dist dist-sf] [--rockets 160] [--rate 4] [--watch 40]
-//        [--aim sweep|spot|high|grid] [--tool rocket|bigcharge] [--phone] [--headed] [--out DIR]
+//        [--aim sweep|spot|high|grid] [--tool rocket|charge|bigcharge] [--tower salesforce|transamerica | --foot x,y,z]
+//        [--phone] [--headed] [--beside] [--out DIR]
 //
 // `--aim sweep` sweeps the foot of the face in sight; `spot` hammers one place (it tunnels in); `high` flies 150 m up
 // beside the tower and fires at the face there; `grid` strikes the whole base cross-section (radius 24, as charges
@@ -17,7 +18,8 @@
 //   - no tool's aim (a pick) compiled its pipeline where a frame stood: the first rocket hitched 220 ms;
 //   - every frame from the first rocket to the end of the watch comes within 100 ms, and at most 1% beyond 50 ms;
 //   - the mover answers every step within 250 ms;
-//   - the tower comes down: under a tenth of its columns still stand above 100 m when the watch ends;
+//   - the tower comes down: under a tenth of its columns still stand above 100 m when the watch ends, and nothing of
+//     it is left hanging 250 to 325 m up;
 //   - the buildings round it still stand.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -40,6 +42,10 @@ const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); 
 
 const site = await plain(dist)
 const browser = await chrome()
+// Alone on the GPU from before the page loads (`--beside` shares it): loaded beside two other checks' pages the realm
+// did not finish in two minutes and its device was lost.
+const giveBack = has('beside') ? null : await quiet({ within: 20 * 60_000 })
+if (!has('beside') && !giveBack) console.log('  (could not have the GPU alone: timed beside other checks)')
 const errors = []
 browser.on('disconnected', () => errors.push('the browser went away'))
 const size = phone ? [430, 932] : [1280, 720]
@@ -52,7 +58,8 @@ page.on('console', (m) => { const t = m.text(); if (m.type() === 'error' || /dev
 // The tower's foot (heroes.json, as the realm places it): metres. The page opens over it. `--tower transamerica`
 // checks the Pyramid instead, whose fall #251 tuned.
 const FOOTS = { salesforce: [53099.1, 4.1, 67338.1], transamerica: [52579.5, 3.5, 66742.8] }
-const FOOT = FOOTS[arg('tower', 'salesforce')]
+// (`--foot x,y,z`, metres: any other building, by where it stands.)
+const FOOT = arg('foot') ? arg('foot').split(',').map(Number) : FOOTS[arg('tower', 'salesforce')]
 await page.goto(`${site.url}/sf/index.html?first=0&boards=0&rest=0&hour=13&sound=0&people=0&at=${FOOT[0]},60,${FOOT[2] + 80}&look=0,-10${phone ? '&pool=64&workers=2' : ''}`)
 await page.waitForFunction(() => globalThis.engine?.world?.stats && globalThis.engine.combat, null, { timeout: 120_000 })
 /** The town round the eye made: as kit.mjs `still`, but a stray piece still dropping or a sector made again does not hold it up past `limit`. */
@@ -62,7 +69,7 @@ const settle = async (limit) => {
 await settle(120_000)
 
 /** What the mover's core last found of a tall tower (lib.rs `tall_far_said`), read in the mover worker itself. */
-const TALL = ['checks', 'scars', 'footprint', 'atEdge', 'area', 'weakest', 'plane', 'tall', 'sheared', 'loose', 'lowX', 'lowY', 'lowZ', 'centreX', 'centreZ']
+const TALL = ['checks', 'scars', 'footprint', 'atEdge', 'area', 'weakest', 'plane', 'tall', 'sheared', 'loose', 'lowX', 'lowY', 'lowZ', 'centreX', 'centreZ', 'ring']
 const tallSaid = async () => {
   const mover = page.workers().find((w) => w.url().includes('mover'))
   if (!mover) return null
@@ -71,22 +78,20 @@ const tallSaid = async () => {
 }
 /** The tower as the page has it: the beacon's foot (cells), and how many of a grid of its columns still stand above 100 m and above 200 m. */
 const tower = () => page.evaluate((foot) => {
-  // (The landmark's beacon nearest the foot asked for: where the page has it standing.)
-  const e = globalThis.engine, off = (b) => Math.hypot(b.at[0] - foot[0] * 10, b.at[2] - foot[2] * 10), b = e.march.beacons.reduce((best, b) => (!best || off(b) < off(best) ? b : best), null)
-  if (!b) return null
-  const [fx, fy, fz] = b.at
-  let above100 = 0, above200 = 0, n = 0
+  const e = globalThis.engine, [fx, fy, fz] = foot.map((v) => Math.round(v * 10))
+  let above100 = 0, above200 = 0, n = 0, crown = 0
   for (let dx = -240; dx <= 240; dx += 40) for (let dz = -240; dz <= 240; dz += 40) {
     n++
     if (e.kind(fx + dx, fy + 1000, fz + dz)) above100++
     if (e.kind(fx + dx, fy + 2000, fz + dz)) above200++
   }
-  return { foot: b.at, above100, above200, n }
+  // And what is left up where its crown was, 250 to 325 m, every 2 m across its 64 m: nothing is to hang there.
+  for (let y = 2500; y <= 3250; y += 50) for (let dx = -320; dx <= 320; dx += 20) for (let dz = -320; dz <= 320; dz += 20) if (e.kind(fx + dx, fy + y, fz + dz)) crown++
+  return { foot: [fx, fy, fz], above100, above200, n, crown }
 }, FOOT)
 /** The buildings round it, which must stand: of a ring of columns 70 to 130 m from its middle, how many hold something 20 m and 40 m up. */
 const neighbours = () => page.evaluate((foot) => {
-  const e = globalThis.engine, off = (b) => Math.hypot(b.at[0] - foot[0] * 10, b.at[2] - foot[2] * 10), b = e.march.beacons.reduce((best, b) => (!best || off(b) < off(best) ? b : best), null)
-  const [fx, fy, fz] = b.at
+  const e = globalThis.engine, [fx, fy, fz] = foot.map((v) => Math.round(v * 10))
   let n = 0
   for (let r = 700; r <= 1300; r += 150) for (let a = 0; a < 48; a++) {
     const x = fx + Math.round(Math.cos((a / 48) * 2 * Math.PI) * r), z = fz + Math.round(Math.sin((a / 48) * 2 * Math.PI) * r)
@@ -96,11 +101,15 @@ const neighbours = () => page.evaluate((foot) => {
   return n
 }, FOOT)
 
-// A place to stand: on the street (or what is underfoot) 45 to 110 m from the tower, from where a ray to its foot
-// meets the tower and nothing before it. Found by the page's own pick, on the GPU, as the crosshair would.
+// A place to stand: on the street (or what is underfoot) 45 to 110 m from the tower, the nearest ring of places from
+// where a ray to its foot meets the tower and nothing before it. Found by the page's own pick, on the GPU, as the
+// crosshair would.
+// Of those, the one looking most at a corner (its foot met furthest from the middle): two faces in reach, as a
+// person standing to bring it down would choose.
 const vantage = await page.evaluate(async ([foot, high]) => {
   const e = globalThis.engine, c = [foot[0] * 10, foot[1] * 10 + (high ? 1500 : 50), foot[2] * 10]
-  for (const dist of [55, 70, 90, 110, 45]) for (let a = 0; a < 24; a++) {
+  let best = null
+  for (const dist of [55, 70, 90, 110, 45]) { for (let a = 0; a < 24; a++) {
     const ang = (a / 24) * 2 * Math.PI, x = foot[0] + Math.cos(ang) * dist, z = foot[2] + Math.sin(ang) * dist
     const f = e.feet(Math.round(x * 10), Math.round(z * 10)) / 10
     if (!Number.isFinite(f) || (!high && f > foot[1] + 12)) continue
@@ -111,9 +120,10 @@ const vantage = await page.evaluate(async ([foot, high]) => {
     if (!hit) continue
     const p = v.eye.map((q, i) => q + v.forward[i] * hit.t)
     // On the tower: within its 26.9 m half width of the middle (and its rounded corners), at the height aimed at.
-    if (Math.hypot(p[0] - c[0], p[2] - c[2]) < 300 && Math.abs(p[1] - c[1]) < 60) return { eye, yaw: e.pose.yaw, pitch: e.pose.pitch, dist, hitFromMiddle: Math.round(Math.hypot(p[0] - c[0], p[2] - c[2])) / 10, material: hit.material }
-  }
-  return null
+    const off = Math.hypot(p[0] - c[0], p[2] - c[2])
+    if (off < 360 && Math.abs(p[1] - c[1]) < 60 && (!best || off > best.off)) best = { off, eye, yaw: e.pose.yaw, pitch: e.pose.pitch, dist, hitFromMiddle: Math.round(off) / 10, material: hit.material }
+  } if (best) break }
+  return best
 }, [FOOT, AIM === 'high'])
 console.log(`  vantage: ${JSON.stringify(vantage)}`)
 if (!vantage) { console.log('  FAIL no place in sight of the tower'); process.exit(1) }
@@ -158,9 +168,6 @@ await page.evaluate(() => {
   globalThis.rocketsProbe = Object.assign(p, { edits, stop: () => { stop(); clearInterval(timer) } })
 })
 
-// Timed alone: every turn on the GPU is this check's from here (another check drawing beside it halved the frames).
-const giveBack = has('beside') ? null : await quiet({ within: 10 * 60_000, idle: (on) => page.evaluate((on) => { globalThis.engine.resting = on }, on) })
-if (!has('beside') && !giveBack) console.log('  (could not have the GPU alone: timed beside other checks)')
 await page.evaluate(() => { const p = globalThis.rocketsProbe; p.gaps.length = 0; p.seconds.length = 0; p.edits.length = 0; p.t0 = performance.now() })
 console.log(`  pipelines compiled on the spot before the first rocket: ${JSON.stringify(await page.evaluate(() => [...(globalThis.engine.march.compiledOnTheSpot ?? [])]))}`)
 // A few seconds of the street as it is, before anything is fired: what the frames and the GPU are without the fall.
@@ -185,19 +192,19 @@ const fire = (i) => page.evaluate(([i, foot, tool, aim]) => {
     return null
   }
   const s = aim === 'spot' ? 0.5 + ((i % 3) - 1) * 0.02 : (i * 0.618) % 1, row = aim === 'spot' ? 0.3 : (i * 0.381) % 1
-  // Along its foot as a person sweeps it, the crosshair low on the wall: -24..24 m from its middle, square to the line
-  // of sight, 1.5 to 3.5 m up from where aimed.
+  // Along its foot as a person sweeps it, the crosshair low on the wall: -30..30 m from its middle, square to the line
+  // of sight (both faces seen from a corner), 1.5 to 3.5 m up from where aimed.
   const h = Math.hypot(c[0] - v.eye[0], c[2] - v.eye[2]), right = [-(c[2] - v.eye[2]) / h, 0, (c[0] - v.eye[0]) / h]
-  const target = [c[0] + right[0] * (s - 0.5) * 480, c[1] + 15 + row * 20, c[2] + right[2] * (s - 0.5) * 480]
+  const target = [c[0] + right[0] * (s - 0.5) * 600, c[1] + 15 + row * 20, c[2] + right[2] * (s - 0.5) * 600]
   const d = [target[0] - v.eye[0], target[1] - v.eye[1], target[2] - v.eye[2]], l = Math.hypot(...d), dir = [d[0] / l, d[1] / l, d[2] / l]
   if (tool === 'rocket') {
     e.combat.primary(v.eye, dir, true)
     e.combat.primary(v.eye, dir, false)
   } else {
-    // The Big charge, thrown where the crosshair is (as the tool's own click does).
+    // The Charge or the Big charge, thrown where the crosshair is (as the tool's own click does).
     const { yaw, pitch } = e.pose
     Object.assign(e.pose, { yaw: Math.atan2(d[0], -d[2]), pitch: Math.atan2(d[1], Math.hypot(d[0], d[2])) })
-    e.blast(32)
+    e.blast(tool === 'charge' ? 12 : 32)
     Object.assign(e.pose, { yaw, pitch })
   }
   return null
@@ -236,10 +243,27 @@ if (has('bisect-during')) {
   site.stop()
   process.exit(0)
 }
+// When it gave: the rocket after which the core first said a tower sheared, and what was left of its ring before.
+let shearedAt = null, ringLeft = null
 for (let i = 0; i < ROCKETS && !errors.length; i++) {
   await fire(i)
+  // `--trace`: every check the core makes of a tall tower, as it makes it, for 2.5 s after each rocket.
+  if (has('trace')) {
+    let seen = (await tallSaid())?.checks ?? 0
+    for (const until = Date.now() + 2500; Date.now() < until;) {
+      const t = await tallSaid()
+      if (t && t.checks !== seen) { seen = t.checks; console.log(`  rocket ${i + 1}, check ${t.checks}: ${JSON.stringify(t)}`) }
+      await page.waitForTimeout(30)
+    }
+  }
+  if (shearedAt === null && i % 4 === 3) {
+    const t = await tallSaid()
+    if (t?.sheared) shearedAt = { rocket: i + 1, s: (Date.now() - t0) / 1000, how: t.sheared === 2 ? 'ring' : 'cross-section', ringLeft }
+    else if (t?.tall && t.ring >= 0) ringLeft = t.ring
+  }
   await page.waitForTimeout(Math.max(0, (i + 1) * (1000 / RATE) - (Date.now() - t0)))
 }
+console.log(`  sheared: ${shearedAt ? JSON.stringify(shearedAt) : `not during the barrage (ring left at the last check: ${ringLeft}%)`}`)
 const fired = (Date.now() - t0) / 1000
 // `--bisect`: as soon as the last rocket is fired (the tower coming down), each of the page's switchable passes off in turn.
 if (has('bisect')) {
@@ -326,6 +350,14 @@ const over50 = gaps.filter((g) => g > 50).length, over100 = probe.gaps.filter(([
 const worstStep = Math.max(0, ...probe.seconds.map((s) => s.worstStep)), minScale = Math.min(...probe.seconds.map((s) => s.scale)), maxStale = Math.max(...probe.seconds.map((s) => s.stale))
 console.log(`  ${TOOL} x ${ROCKETS} (${AIM}) in ${fired.toFixed(1)} s (${probe.rockets.blasts} rocket blasts); ${gaps.length} frames drawn: p50 ${q(0.5)} p95 ${q(0.95)} p99 ${q(0.99)} max ${sorted.at(-1)} ms; over 50 ms ${over50}, over 100 ms ${over100.length}`)
 if (over100.length) console.log(`  long frames (ms since the first rocket: gap): ${over100.slice(0, 30).map(([t, g]) => `${t}:${g}`).join(' ')}`)
+// Each part of it on its own: the street before, the barrage, the fall (the watch), with each 5 s of the fall.
+const phase = (lo, hi) => { const g = probe.gaps.filter(([t]) => t >= lo && t < hi).map(([, g]) => g).sort((a, b) => a - b); return g.length ? `${g.length} frames, p50 ${g[g.length >> 1]} p95 ${g[Math.floor(g.length * 0.95)]} max ${g.at(-1)}` : 'no frames' }
+const calmEnd = CALM * 1000, barrageEnd = calmEnd + fired * 1000
+console.log(`  phases: barrage ${phase(calmEnd, barrageEnd)}; fall ${phase(barrageEnd, Infinity)}`)
+const fives = []
+for (let lo = barrageEnd; lo < barrageEnd + WATCH * 1000; lo += 5000) fives.push(phase(lo, lo + 5000).replace(/ frames, /, ':').replace(/ max .*/, ''))
+console.log(`  the fall by 5 s: ${fives.join(' | ')}`)
+probe.shearedAt = shearedAt
 console.log(`  worst mover step ${worstStep} ms; lowest scale ${minScale}; most stale sectors ${maxStale}; world ${JSON.stringify(probe.stats)}; fell ${JSON.stringify(probe.fell)}`)
 console.log(`  spent (ms a frame, smoothed): ${JSON.stringify(probe.spent)}`)
 console.log(`  lights ${JSON.stringify(probe.localLights)}; last second ${JSON.stringify(probe.seconds.at(-1))}`)
@@ -342,6 +374,7 @@ check(over100.length === 0, `every frame within 100 ms (${over100.length} over, 
 check(over50 <= gaps.length * 0.01, `at most 1% of frames beyond 50 ms (${over50} of ${gaps.length})`)
 check(worstStep <= 250, `the mover answers every step within 250 ms (worst ${worstStep} ms)`)
 check(after && after.above100 <= after.n * 0.1, `the tower comes down (${after?.above100} of ${after?.n} columns above 100 m, from ${before?.above100})`)
+check(!after || after.above100 > after.n * 0.1 || after.crown === 0, `nothing of it hangs where its crown was (${after?.crown} cells sampled 250 to 325 m up, from ${before?.crown})`)
 check(round >= standing * 0.9, `the buildings round it stand (${standing} -> ${round} of their cells 20 and 40 m up)`)
 
 giveBack?.()
