@@ -174,6 +174,20 @@ for (const run of [2, 5, 10]) {
   check(edge.length > 20 && Math.max(...edge) <= -0.3, `a block's own edge is eased: its corners are drawn in ${(-Math.max(...edge)).toFixed(2)} of a cell or more`)
 }
 
+// ── A thin lip beside a thick panel: a wing over a wheel ──
+// A block with a hollow under part of its top, open to its side as a wheel's well is: over the hollow its top is a skin
+// two cells thick, which is held; beside the hollow it is thick, and its edge is eased by all it may be. Where the two
+// meet, along the edge, the move is eased from one to the other: at a step between them the lip stood proud in shards.
+{
+  const w = 44, h = 22, d = 44, cells = new Uint16Array(w * h * d)
+  for (let y = 0; y < 12; y++) for (let z = 2; z < 42; z++) for (let x = 2; x < 42; x++) if (!(x >= 22 && y >= 4 && y < 10 && z >= 14 && z < 30)) cells[(y * d + z) * w + x] = 12
+  const made = facesWithSmooth(cells, [w, h, d]), along = new Map()
+  corners(made, ({ at, axis, side, moved }) => { if (axis === 1 && side === 1 && at[1] === 12 && at[0] === 40) along.set(at[2], moved) })
+  let step = 0, lip = 0, panel = 0
+  for (let z = 4; z < 40; z++) { if (along.has(z) && along.has(z + 1)) step = Math.max(step, Math.abs(along.get(z) - along.get(z + 1))); if (z === 22) lip = along.get(z) ?? 0; if (z === 6) panel = along.get(z) ?? 0 }
+  check(along.size > 30 && lip > -0.5 && panel < -1 && step <= 0.6, `a thin lip beside a thick panel: the lip is held (${lip.toFixed(2)} of a cell), the panel's edge eased (${panel.toFixed(2)}), and no step between them along the edge (${step.toFixed(2)} at most between corners)`)
+}
+
 // ── The page's own mesher (fine.ts) and the core's (fine.rs) make the same words ──
 {
   const code = `

@@ -115,6 +115,13 @@ const OPEN_REACH = 3
  * measured in: as wide as a hood's steps are long, so that one step of ten cells is one even slope.
  */
 const MOST_MOVE = 1.5
+/**
+ * How much further a corner may be moved than the corner a cell from it along the lattice. A corner held (a thin lip)
+ * beside one moved by all it may be (the thick panel beside it) left the lip standing proud in shards: so the moves are
+ * eased, over EASE_TURNS cells from a corner that is held. A stair's lips and feet move opposite ways and as far, and a
+ * square edge's corners no more than this apart, so what is meant is not held back.
+ */
+const EASE = 0.5, EASE_TURNS = 3
 
 /**
  * The outside air of a block of cells, padded each way, and how many cells of its shape (all the outside air does not
@@ -233,6 +240,8 @@ export function facesWithSmooth(cells: Uint16Array, size: readonly [number, numb
   // padded cell it is the low corner of (0: not yet).
   const slot = new Int32Array(W * D * (size[1] + 2 * pad))
   let known = new Float32Array(5 * 4096), count = 0
+  // (And how far each is moved, before its moves are eased and written into its word; and where on the lattice it is.)
+  let moves = new Float64Array(4096), places = new Int32Array(4096)
   const corner = (i: number) => {
     if (slot[i]) return slot[i] - 1
     const n = way.normal
@@ -264,18 +273,18 @@ export function facesWithSmooth(cells: Uint16Array, size: readonly [number, numb
       // first, each way its normal leans (one cell is not moved at all, seven and more by all it may be): a thin
       // thing keeps its corners, in or out, or one moved beside one held would be a spike. And a move out has as
       // little of the outside air before it, so that a slit is not shut. The cell asked first is the one behind the
-      // corner (or before it); where the normal leans neither way along an axis, either of the two there.
+      // corner (or before it) each way its normal leans; then, of the eight round the corner, those on the other
+      // side along the ways it leans least (a corner at a notch has its shape to one side only), but always behind
+      // it the way it leans most.
+      const an = [Math.abs(nx), Math.abs(ny), Math.abs(nz)], most0 = an[0] >= an[1] && an[0] >= an[2] ? 0 : an[1] >= an[2] ? 1 : 2
+      const o1 = (most0 + 1) % 3, o2 = (most0 + 2) % 3, least = an[o1] <= an[o2] ? o1 : o2, mid = least === o1 ? o2 : o1
       const roomIn = (inward: boolean) => {
         const room = (j: number) => (inward ? wall[j] !== 2 && !out[j] : out[j] === 1)
+        const want = ((nx > 0) === inward ? 1 : 0) | ((ny > 0) === inward ? 2 : 0) | ((nz > 0) === inward ? 4 : 0)
         let into = -1
-        for (let c = 0; c < 8 && into < 0; c++) {
-          let j = i, fits = true
-          for (let e = 0; e < 3; e++) {
-            const ne = e === 0 ? nx : e === 1 ? ny : nz, low = (c >> e) & 1
-            if (Math.abs(ne) > 0.05 && low !== ((ne > 0) === inward ? 1 : 0)) fits = false
-            j -= low * strides[e]
-          }
-          if (fits && room(j)) into = j
+        for (let k = 0; k < 4 && into < 0; k++) {
+          const c = want ^ ((k & 1 ? 1 << least : 0) | (k & 2 ? 1 << mid : 0)), j = i - (c & 1) * strides[0] - ((c >> 1) & 1) * strides[1] - ((c >> 2) & 1) * strides[2]
+          if (room(j)) into = j
         }
         if (into < 0) return 0
         let most = mostMove
@@ -291,12 +300,13 @@ export function facesWithSmooth(cells: Uint16Array, size: readonly [number, numb
       }
       move = move < 0 ? Math.max(move, -roomIn(true)) : Math.min(move, roomIn(true), roomIn(false))
     }
-    if (count * 5 === known.length) { const more = new Float32Array(known.length * 2); more.set(known); known = more }
-    known.set([nx, ny, nz, Math.round(Math.max(0, Math.min(1, 1 - 2 * (shut / openSize - 0.5))) * 31), Math.max(0, Math.min(63, Math.round((move * 64) / 3) + 32))], count * 5)
+    if (count * 5 === known.length) { const more = new Float32Array(known.length * 2); more.set(known); known = more; const m2 = new Float64Array(moves.length * 2); m2.set(moves); moves = m2; const p2 = new Int32Array(places.length * 2); p2.set(places); places = p2 }
+    known.set([nx, ny, nz, Math.round(Math.max(0, Math.min(1, 1 - 2 * (shut / openSize - 0.5))) * 31), 32], count * 5)
+    moves[count] = move; places[count] = i
     slot[i] = ++count
     return count - 1
   }
-  return merged(cells, size, (cell, axis, side, into) => {
+  const words = (cell: number, axis: number, side: number, into: Uint32Array) => {
     const x = cell % w + pad, z = Math.floor(cell / w) % d + pad, y = Math.floor(cell / (w * d)) + pad
     const i = (y * D + z) * W + x, sign = side * 2 - 1
     // (A face onto a hole too small for air that opens to the outside air, the pit of a grille, is outside too. One
@@ -309,16 +319,33 @@ export function facesWithSmooth(cells: Uint16Array, size: readonly [number, numb
     for (let q = 0; q < 4; q++) {
       const at = corner(i + lift + (q & 1) * u + (q >> 1) * v) * 5
       let nx = known[at], ny = known[at + 1], nz = known[at + 2]
-      // Moved only along the normal this face shares with the others that meet at the corner.
-      let move = known[at + 4]
+      const move = known[at + 4]
       if (!nx && !ny && !nz) { nx = ox; ny = oy; nz = oz }
-      // Never turned past side-on from the face's own square normal.
+      // Never turned past side-on from the face's own square normal: but for a corner that is moved, which every
+      // face that meets there must move alike, along the one normal they share, or the faces part (the rim of a lip
+      // looks across the panel it ends, and held still while the panel moved it was a shard). pieces.ts lights a
+      // face whose smooth normal looks away from the eye by its square one.
       const facing = nx * ox + ny * oy + nz * oz
-      if (facing < LEAST_FACING) { const k = LEAST_FACING - facing; nx += ox * k; ny += oy * k; nz += oz * k; const l = Math.hypot(nx, ny, nz); nx /= l; ny /= l; nz /= l; move = 32 }
+      if (facing < LEAST_FACING && move === 32) { const k = LEAST_FACING - facing; nx += ox * k; ny += oy * k; nz += oz * k; const l = Math.hypot(nx, ny, nz); nx /= l; ny /= l; nz /= l }
       into[q] = (fold(nx, ny, nz) | (move << 20) | (known[at + 3] << 26) | 0x80000000) >>> 0
     }
     return true
-  })
+  }
+  // Once through for every corner an outside face has; their moves eased; then the faces, with their words.
+  merged(cells, size, words)
+  let next = new Float64Array(count)
+  for (let turn = 0; turn < EASE_TURNS; turn++) {
+    for (let c = 0; c < count; c++) {
+      let least = Infinity
+      for (const s of strides) for (const j of [places[c] - s, places[c] + s]) if (slot[j]) least = Math.min(least, Math.abs(moves[slot[j] - 1]))
+      const most = Math.min(Math.abs(moves[c]), least + EASE)
+      next[c] = moves[c] < 0 ? -most : most
+    }
+    const was = moves.subarray(0, count) as Float64Array<ArrayBuffer>
+    was.set(next)
+  }
+  for (let c = 0; c < count; c++) known[c * 5 + 4] = Math.max(0, Math.min(63, Math.round((moves[c] * 64) / 3) + 32))
+  return merged(cells, size, words)
 }
 
 /**

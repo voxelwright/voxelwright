@@ -18,6 +18,9 @@ const PLASTER: u16 = 9;
 const OPEN_REACH: usize = 3;
 const MOST_MOVE: f64 = 1.5;
 const REACH: f64 = 5.0;
+/// How much further a corner may be moved than its neighbour a cell away, and over how many cells that is eased (fine.ts).
+const EASE: f64 = 0.5;
+const EASE_TURNS: usize = 3;
 const LEAST_FACING: f64 = 0.0;
 
 #[inline]
@@ -109,6 +112,9 @@ pub struct FineBuf {
     shut: Vec<i32>,
     slot: Vec<u32>,
     known: Vec<[f32; 5]>,
+    moves: Vec<f64>,
+    eased: Vec<f64>,
+    places: Vec<u32>,
     holes: Vec<u32>,
     pub raw_bytes: Vec<u8>,
 }
@@ -755,13 +761,47 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
     let open_l = &way.open;
     let shape_l = &way.shape;
 
-    // 6. Merged face pass with smooth corners.
+    // 6. Merged face pass with smooth corners: once through for every corner an outside face has; their moves
+    //    eased; then the faces, with their words (fine.ts).
     let faces_out = &mut buf.faces;
     let smooth_out = &mut buf.smooth;
+    buf.moves.clear();
+    buf.places.clear();
+    let moves = &mut buf.moves;
+    let eased = &mut buf.eased;
+    let places = &mut buf.places;
     let mut here = [0u32; 4];
     let mut first = [0u32; 4];
     let mut last = [0u32; 4];
 
+    for pass in 0..2usize {
+    if pass == 1 {
+        let count = moves.len();
+        eased.clear();
+        eased.resize(count, 0.0);
+        for _ in 0..EASE_TURNS {
+            for c in 0..count {
+                let mut least = f64::INFINITY;
+                let at = places[c] as isize;
+                for &st in strides.iter() {
+                    for j in [at - st, at + st] {
+                        let sl = slot[j as usize];
+                        if sl != 0 {
+                            least = least.min(moves[(sl - 1) as usize].abs());
+                        }
+                    }
+                }
+                let most = moves[c].abs().min(least + EASE);
+                eased[c] = if moves[c] < 0.0 { -most } else { most };
+            }
+            moves.copy_from_slice(&eased[..count]);
+        }
+        for c in 0..count {
+            known[c][4] = clamp(js_round(moves[c] * 64.0 / 3.0) + 32.0, 0.0, 63.0) as f32;
+        }
+        faces_out.clear();
+        smooth_out.clear();
+    }
     for axis in 0..3usize {
         for side in 0..2usize {
             let step: isize = side as isize * 2 - 1;
@@ -905,6 +945,11 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
                                             let lean = nx.abs().max(ny.abs()).max(nz.abs());
                                             mv = (full as f64 / shape_size - 0.5) * 2.0 * reach as f64 * lean;
                                             let ns = [nx, ny, nz];
+                                            let an = [nx.abs(), ny.abs(), nz.abs()];
+                                            let most0 = if an[0] >= an[1] && an[0] >= an[2] { 0usize } else if an[1] >= an[2] { 1 } else { 2 };
+                                            let (o1, o2) = ((most0 + 1) % 3, (most0 + 2) % 3);
+                                            let least = if an[o1] <= an[o2] { o1 } else { o2 };
+                                            let mid = if least == o1 { o2 } else { o1 };
                                             let room_in = |inward: bool| -> f64 {
                                                 let room = |j: isize| -> bool {
                                                     let wv = wall_ref[j as usize];
@@ -914,19 +959,12 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
                                                         wv == 4
                                                     }
                                                 };
+                                                let want = (((nx > 0.0) == inward) as usize) | ((((ny > 0.0) == inward) as usize) << 1) | ((((nz > 0.0) == inward) as usize) << 2);
                                                 let mut into: isize = -1;
-                                                for c in 0..8usize {
-                                                    let mut j = qi as isize;
-                                                    let mut fits = true;
-                                                    for e in 0..3usize {
-                                                        let ne = ns[e];
-                                                        let low = ((c >> e) & 1) as isize;
-                                                        if ne.abs() > 0.05 && low != ((ne > 0.0) == inward) as isize {
-                                                            fits = false;
-                                                        }
-                                                        j -= low * strides[e];
-                                                    }
-                                                    if fits && room(j) {
+                                                for k in 0..4usize {
+                                                    let c = want ^ ((if k & 1 != 0 { 1 << least } else { 0 }) | (if k & 2 != 0 { 1 << mid } else { 0 }));
+                                                    let j = qi as isize - (c & 1) as isize * strides[0] - ((c >> 1) & 1) as isize * strides[1] - ((c >> 2) & 1) as isize * strides[2];
+                                                    if room(j) {
                                                         into = j;
                                                         break;
                                                     }
@@ -952,20 +990,23 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
                                             mv = if mv < 0.0 { mv.max(-room_in(true)) } else { mv.min(room_in(true)).min(room_in(false)) };
                                         }
                                         let id = known.len();
-                                        known.push([nx as f32, ny as f32, nz as f32, op, clamp(js_round(mv * 64.0 / 3.0) + 32.0, 0.0, 63.0) as f32]);
+                                        known.push([nx as f32, ny as f32, nz as f32, op, 32.0]);
+                                        moves.push(mv);
+                                        places.push(qi as u32);
                                         slot[qi] = (id + 1) as u32;
                                         id
                                     };
                                     let kv = known[idx];
                                     let (mut nx, mut ny, mut nz) = (kv[0] as f64, kv[1] as f64, kv[2] as f64);
-                                    let mut moved = kv[4] as u32;
+                                    let moved = kv[4] as u32;
                                     if nx == 0.0 && ny == 0.0 && nz == 0.0 {
                                         nx = ox;
                                         ny = oy;
                                         nz = oz;
                                     }
+                                    // (A moved corner keeps the normal every face there shares: fine.ts.)
                                     let facing = nx * ox + ny * oy + nz * oz;
-                                    if facing < LEAST_FACING {
+                                    if facing < LEAST_FACING && moved == 32 {
                                         let corr = LEAST_FACING - facing;
                                         nx += ox * corr;
                                         ny += oy * corr;
@@ -974,7 +1015,6 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
                                         nx /= l;
                                         ny /= l;
                                         nz /= l;
-                                        moved = 32;
                                     }
                                     here[q] = fold(nx, ny, nz) | (moved << 20) | ((kv[3] as u32) << 26) | 0x8000_0000;
                                 }
@@ -1026,6 +1066,7 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
                 }
             }
         }
+    }
     }
     faces_out.len() / 2
 }
