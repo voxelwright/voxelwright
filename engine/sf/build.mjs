@@ -7,7 +7,8 @@
 // `--fast` is for local QA and Studio sessions, never a release: the release's objects (tiles, far, names, graphs,
 // street life) are linked from the staged release rather than cloned (the city's 12k files and 6.6 GB), or with
 // `--reuse <dist>` from an earlier build of the same release (its manifest the same bytes), and nothing is
-// Brotli-compressed (a host sends the plain files). Only `packs/` is written, since it is the build's own.
+// Brotli-compressed (a host sends the plain files). Only `packs/` is written, since it is the build's own. It needs
+// an `--out` of its own: never dist-sf, which deploy/assemble.mjs ships.
 //
 // By default the page takes the combined release the data lane staged (`450-city-paint/sf`: tiles, names, graphs,
 // street life, cars and the far model), copying its pointer and the one release it names; that release must be the one
@@ -52,6 +53,8 @@ const quality = Number(arg('quality', '11'))
 const fast = process.argv.includes('--fast')
 const reuse = arg('reuse', null) ? resolve(arg('reuse', null)) : null
 if (reuse && !fast) { console.error('--reuse goes with --fast'); process.exit(1) }
+// deploy/assemble.mjs ships engine/dist-sf as it finds it: a linked, uncompressed build must never land there.
+if (fast && (!arg('out', null) || out === resolve(root, 'dist-sf'))) { console.error('--fast needs an --out of its own (not dist-sf, which deploy/assemble.mjs ships)'); process.exit(1) }
 if (reuse && (reuse === out || reuse.startsWith(out + sep))) { console.error(`--reuse ${reuse} is inside --out ${out}, which the build clears first`); process.exit(1) }
 const realm = JSON.parse(readFileSync(join(root, 'sf', 'realm.json'), 'utf8'))
 // Its billboards and banner (sf/boards.json, edited with sf/boards.mjs): in the page's own record, so nothing more is asked for.

@@ -34,7 +34,8 @@ function framed(label: string, target: [number, number, number], view: { bearing
 
 export const SF_LANDMARKS: Record<string, SfLandmark> = {
   arrive: { label: 'Ina Coolbrith Park (arrival)', at: [51646.7, 86.0, 66402.3], look: [120.21, -0.52] },
-  // (The saloon's and Taylor & Green's given heights are under Russian Hill's ground, about 79 m and 69 m there: the eye is set from the ground.)
+  // (The saloon's and Taylor & Green's given heights are under Russian Hill's ground, about 79 m and 69 m there: the eye is set from the ground.
+  // The saloon itself stands on the kerb at sf/realm.json `kept`, cells [516046, 0, 663900].)
   saloon: framed('Kept Grey Saloon', [51604.6, 30, 66390.0], { bearing: 200, dist: 26, up: 66, aimUp: 50 }),
   salesforce: framed('Salesforce Tower', [53099, 24, 67338], { bearing: 300, dist: 700, up: 230, aimUp: 170 }, 139),
   transamerica: framed('Transamerica Pyramid', [52580, 24, 66743], { bearing: 320, dist: 520, up: 140, aimUp: 120 }, 90),
