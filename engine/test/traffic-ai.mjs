@@ -16,6 +16,7 @@ import {
   detectPedestrianNearMiss,
   driverProfile,
   evaluateSirenYield,
+  isClosedTunnelApproach,
   isLaneClear,
   planLocalDetour,
   rainDrivingFactors,
@@ -564,6 +565,58 @@ console.log('6. Pedestrian-vehicle coupling (crosswalk yield, rain, & near-miss 
       folkSeen > 0 && flinchedPedCount > 0,
       `pedestrian near-miss cue coupled cleanly to Ring-1 street folk reactions (folk=${folkSeen}, flinchedSamples=${flinchedPedCount})`,
     )
+  })
+}
+
+// ── 7. Multi-Level Viaduct Separation & Closed Tunnel-Mouth Avoidance (#249) ─
+console.log('7. Multi-level viaduct vertical separation, parked-car isolation & closed tunnel avoidance')
+{
+  // Vertically separated vehicles on stacked viaducts (> 25 cells = 2.5 m) must NOT block adjacent lane changes.
+  const stackedObs = [
+    { x: 100, y: 180, z: 33, hx: 1, hz: 0, halfL: 22, halfW: 9, v: 40, id: 10 }, // upper deck (18 m)
+    { x: 100, y: 40, z: -33, hx: 1, hz: 0, halfL: 22, halfW: 9, v: 30, id: 11 }, // surface street (4 m)
+  ]
+  const clearBelowUpper = isLaneClear({ id: 1, x: 100, y: 40, z: 0, hx: 1, hz: 0, halfL: 22, halfW: 9, v: 20, lateralShift: 33 }, stackedObs)
+  const blockedSameLevel = isLaneClear({ id: 1, x: 100, y: 40, z: 0, hx: 1, hz: 0, halfL: 22, halfW: 9, v: 20, lateralShift: -33 }, stackedObs)
+  check(
+    clearBelowUpper && !blockedSameLevel,
+    'isLaneClear ignores obstacles on stacked viaduct decks (>2.5 m vertical delta) while still blocking same-level vehicles',
+  )
+
+  // Closed tunnel approach detection: one-way approaches leading exclusively to closed tunnels return true;
+  // branches with an open surface exit, two-way streets, and unloaded map frontiers (e.g. GGB -> Marin) return false.
+  const tRoads = new Map([
+    ['r_appro_1', { key: 'r_appro_1', flags: 1, layer: 0, tunnel: false, next: ['r_appro_2'] }],
+    ['r_appro_2', { key: 'r_appro_2', flags: 1, layer: 0, tunnel: false, next: ['r_tun'] }],
+    ['r_tun', { key: 'r_tun', flags: 1, layer: -1, tunnel: true, next: ['r_after'] }],
+    ['r_split', { key: 'r_split', flags: 1, layer: 0, tunnel: false, next: ['r_appro_2', 'r_exit'] }],
+    ['r_exit', { key: 'r_exit', flags: 1, layer: 0, tunnel: false, next: ['r_exit_2'] }],
+    ['r_exit_2', { key: 'r_exit_2', flags: 1, layer: 0, tunnel: false, next: [] }],
+    ['r_twoway', { key: 'r_twoway', flags: 0, layer: 0, tunnel: false, next: ['r_tun'] }],
+    ['r_ggb_north', { key: 'r_ggb_north', flags: 1, layer: 1, tunnel: false, next: ['unloaded_marin_way'] }],
+  ])
+  const getT = (k) => tRoads.get(k)
+  check(
+    isClosedTunnelApproach(tRoads.get('r_appro_1'), getT) &&
+      isClosedTunnelApproach(tRoads.get('r_appro_2'), getT) &&
+      !isClosedTunnelApproach(tRoads.get('r_split'), getT) &&
+      !isClosedTunnelApproach(tRoads.get('r_twoway'), getT) &&
+      !isClosedTunnelApproach(tRoads.get('r_ggb_north'), getT),
+    'isClosedTunnelApproach flags multi-hop one-way tunnel traps while sparing exit splits, two-way streets, and unloaded GGB frontiers',
+  )
+
+  // Overhead elevated viaduct (layer=1, bridge=true) must NOT suppress kerb-parked cars on ground streets below it.
+  const sq = buildTestSquare()
+  // Add an elevated one-way viaduct directly over parking slots along z=260; roadTags is keyed by way id.
+  sq.roads.push([999, 90, 91, 3, 0x31, [], 0, 100, 260, 500, 260])
+  sq.roadTags = { '999': { highway: 'motorway', bridge: 'yes', layer: 1 } }
+  sq.park = [200, 260, 0, 1, 250, 260, 0, 1, 300, 260, 0, 1, 350, 260, 0, 1, 400, 260, 0, 1, 450, 260, 0, 1]
+  await runHeadlessStreet({ square: sq }, async ({ st, view, step }) => {
+    view.eye = [325, 80, 260]
+    for (let t = 0; t < 15; t++) step(0.05)
+    const snap = st.snapshot(325, 260, 220)
+    const parkedUnder = snap.filter((c) => c.kind === 'parked' && Math.abs(c.z - 260) < 20)
+    check(parkedUnder.length >= 2, `ground kerb parking beneath overhead layer=1 viaduct is preserved (parked=${parkedUnder.length})`)
   })
 }
 

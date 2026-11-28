@@ -25,13 +25,38 @@ import numpy as np
 
 E0, N0, SEA = 500_000.0, 4_250_000.0, 1.0
 
-# Hero bridge exclusion boxes in hero local frame (u, w) matching engine/core/src/heroes.rs:
-#   sort 2 = Golden Gate Bridge: u in [-1270, 1420], |w| <= 36
-#   sort 4 = Bay Bridge western span: u in [-1445, 1445], |w| <= 28
-HERO_BRIDGE_BOXES = {
-    2: (-1270.0, 1420.0, -36.0, 36.0),
-    4: (-1445.0, 1445.0, -28.0, 28.0),
-}
+# Hero bridge geometry matching engine/core/src/heroes.rs (#228, #249):
+#   sort 2 = Golden Gate Bridge: curved south approach (-1316..-1140) and north approach (1220..1416)
+#   sort 4 = Bay Bridge western span: u in [-1438, 1438], |w| <= 26
+GG_101_SOUTH = [
+    (-1330.0, 74.0), (-1310.0, 62.2), (-1300.0, 56.3), (-1280.0, 44.5), (-1260.0, 33.9),
+    (-1240.0, 24.4), (-1220.0, 16.7), (-1200.0, 10.5), (-1180.0, 5.6), (-1160.0, 2.4), (-1140.0, 0.0),
+]
+GG_101_NORTH = [
+    (1220.0, 0.0), (1253.0, -3.5), (1282.0, -8.5), (1311.0, -16.5), (1325.0, -21.5),
+    (1354.0, -34.5), (1380.0, -48.5), (1405.0, -66.0), (1425.0, -81.0),
+]
+
+
+def _interp_curve_offset(pts, u, w):
+    i = 1
+    while i < len(pts) - 1 and pts[i][0] < u:
+        i += 1
+    (u0, w0), (u1, w1) = pts[i - 1], pts[i]
+    slope = (w1 - w0) / (u1 - u0)
+    centre = w0 + slope * (u - u0)
+    return (w - centre) / math.sqrt(1.0 + slope * slope)
+
+
+def gg_offset_m(u, w):
+    if u < GG_101_SOUTH[-1][0]:
+        return _interp_curve_offset(GG_101_SOUTH, u, w)
+    if u > GG_101_NORTH[0][0]:
+        return _interp_curve_offset(GG_101_NORTH, u, w)
+    return w
+
+
+HERO_BRIDGE_SORTS = {2, 4}
 
 MOTORWAY_HW = {"motorway", "motorway_link"}
 OVERPASS_CANDIDATE_HW = {
@@ -75,23 +100,33 @@ def load_hero_bridge_exclusions(heroes_path):
     if not os.path.exists(heroes_path):
         return boxes
     for h in json.load(open(heroes_path)):
-        box = HERO_BRIDGE_BOXES.get(h.get("sort"))
-        if not box:
+        sort = h.get("sort")
+        if sort not in HERO_BRIDGE_SORTS:
             continue
         hx, hz = latlon_to_world_m(h["at"][0], h["at"][1])
         tx, tz = latlon_to_world_m(h["toward"][0], h["toward"][1])
         length = math.hypot(tx - hx, tz - hz) or 1.0
-        boxes.append((h["name"], hx, hz, (tx - hx) / length, (tz - hz) / length, box))
+        boxes.append((h["name"], sort, hx, hz, (tx - hx) / length, (tz - hz) / length))
     return boxes
 
 
 def inside_hero_bridge(boxes, xm, zm):
-    for _, hx, hz, ax, az, (u0, u1, w0, w1) in boxes:
+    for _, sort, hx, hz, ax, az in boxes:
         dx, dz = xm - hx, zm - hz
         u = dx * ax + dz * az
         w = dz * ax - dx * az
-        if u0 <= u <= u1 and w0 <= w <= w1:
-            return True
+        if sort == 2:
+            # Golden Gate Bridge: curved south approach (-1316..-1140) and north approach (1220..1416)
+            if -1316.0 <= u <= 1416.0:
+                if u < -1140.0 or u > 1220.0:
+                    if abs(gg_offset_m(u, w)) <= 22.0:
+                        return True
+                elif abs(w) <= 36.0:
+                    return True
+        elif sort == 4:
+            # Bay Bridge western suspension span (leaves Rincon west approach u < -1438 to surveyed I-80 viaduct)
+            if -1438.0 <= u <= 1438.0 and abs(w) <= 26.0:
+                return True
     return False
 
 
@@ -459,55 +494,155 @@ def chain_edges(edges):
                         "n_start": n_start,
                         "n_end": cur,
                         "pts": pts,
+                        "edge_keys": [e["key"] for e in seg_edges],
                     })
     return chains
 
 
-def walk_approach(node_id, from_pt, node_edges, target_len=10.0, exclude_wid=None):
-    """Walk up to `target_len` m along a grounded non-bridge approach connected to `node_id`."""
-    cands = []
-    for e in node_edges.get(node_id, ()):
-        if e["bridge"] != "no" or e["tunnel"] != "no":
-            continue
-        if e["na"] == node_id:
-            epts = list(e["pts"])
-        elif e["nb"] == node_id:
-            epts = list(reversed(e["pts"]))
-        else:
-            continue
-        if len(epts) < 2:
-            continue
-        # Measure alignment with outgoing direction from bridge
-        dx0, dz0 = epts[1][0] - epts[0][0], epts[1][1] - epts[0][1]
-        l0 = math.hypot(dx0, dz0)
-        if l0 < 1e-4:
-            continue
-        # Direction continuing away from bridge interior
-        bx, bz = epts[0][0] - from_pt[0], epts[0][1] - from_pt[1]
-        bl = math.hypot(bx, bz) or 1.0
-        align = (dx0 * bx + dz0 * bz) / (l0 * bl)
-        # Prefer motorway/primary continuations well-aligned with the bridge
-        score = align + (0.3 if e["hw"] in MOTORWAY_HW else 0.0)
-        cands.append((score, epts))
-    if not cands:
-        return []
-    cands.sort(key=lambda x: -x[0])
-    if cands[0][0] < 0.25:
-        return []
-    epts = cands[0][1]
+def is_cantilevered_sidehill(sampler, xm, zm, tx, tz):
+    """Detect cantilevered retaining-wall motorway decks where LiDAR road surface is flat across ±2.5 m
+    while bare-earth DEM drops steeply off a side-hill cliff (fixes Paul/Silver/Cesar Chavez/Presidio cuts, #249)."""
+    lnx, lnz = -tz, tx
+    sl = sampler.sample(xm + lnx * 2.5, zm + lnz * 2.5, win=1)
+    sr = sampler.sample(xm - lnx * 2.5, zm - lnz * 2.5, win=1)
+    if sl is None or sr is None:
+        return False
+    gl, tl, mrl, bl = sl
+    gr, tr, mrr, br = sr
+    if tl is None or tr is None or bl or br or mrl > 0.25 or mrr > 0.25:
+        return False
+    dem_drop = abs(gl - gr)
+    top_flat = abs(tl - tr)
+    min_dem = min(gl, gr)
+    top_mid = 0.5 * (tl + tr)
+    return dem_drop >= 1.15 and top_flat <= 0.50 and (top_mid - min_dem) >= 0.95
+
+
+def walk_approach(node_id, from_pt, node_edges, sampler=None, hero_boxes=(), max_len=115.0, min_len=9.0, consumed_edges=None, prefer_motorway=True, ribbon_grid=None, own_layer=0):
+    """Walk along connected non-bridge, non-tunnel approach roads across consecutive OSM edges until the road
+    genuinely reaches bare-earth ground (`top - dem < 0.75 m` and not cantilevered side-hill) plus `min_len` m
+    ramp-in, stopping cleanly before any bridge, tunnel portal, or hero bridge (#249).
+    Returns `(pts, stopped_at_tunnel)`."""
     out = []
+    visited_keys = set()
+    walked_keys = []
+    cur_node = node_id
+    prev_pt = from_pt
     acc = 0.0
-    for i in range(len(epts) - 1):
-        ax, az = epts[i]
-        bx, bz = epts[i + 1]
-        d = math.hypot(bx - ax, bz - az)
-        if acc + d >= target_len:
-            u = (target_len - acc) / max(1e-6, d)
-            out.append((ax + (bx - ax) * u, az + (bz - az) * u))
+    grounded_run = 0.0
+    stopped_at_tunnel = False
+
+    while acc < max_len:
+        # Check if cur_node already hits a tunnel portal (e.g. Battery / Main Post Tunnel)
+        if cur_node != node_id:
+            if any(e["tunnel"] != "no" or e["layer"] < 0 for e in node_edges.get(cur_node, ())):
+                stopped_at_tunnel = True
+                break
+            if any(e["bridge"] != "no" or (e["layer"] > 0 and e["hw"] in MOTORWAY_HW) for e in node_edges.get(cur_node, ())):
+                break
+
+        cands = []
+        for e in node_edges.get(cur_node, ()):
+            if e["key"] in visited_keys:
+                continue
+            if e["bridge"] != "no" or e["tunnel"] != "no" or e["layer"] < 0:
+                continue
+            if e["layer"] > 0 and e["hw"] in MOTORWAY_HW:
+                continue
+            if e["na"] == cur_node:
+                epts = list(e["pts"])
+                nxt_node = e["nb"]
+            elif e["nb"] == cur_node:
+                epts = list(reversed(e["pts"]))
+                nxt_node = e["na"]
+            else:
+                continue
+            if len(epts) < 2:
+                continue
+            dx0, dz0 = epts[1][0] - epts[0][0], epts[1][1] - epts[0][1]
+            l0 = math.hypot(dx0, dz0)
+            if l0 < 1e-4:
+                continue
+            bx, bz = epts[0][0] - prev_pt[0], epts[0][1] - prev_pt[1]
+            bl = math.hypot(bx, bz) or 1.0
+            align = (dx0 * bx + dz0 * bz) / (l0 * bl)
+            if align < 0.35:
+                continue
+            score = align + (0.35 if (prefer_motorway and e["hw"] in MOTORWAY_HW) else 0.0)
+            cands.append((score, e, epts, nxt_node))
+        if not cands:
             break
-        out.append((bx, bz))
-        acc += d
-    return out
+        cands.sort(key=lambda x: -x[0])
+        _, best_e, epts, nxt_node = cands[0]
+        visited_keys.add(best_e["key"])
+        walked_keys.append(best_e["key"])
+
+        sub_pts = resample_polyline(epts, step_m=4.0)
+        done = False
+        for i in range(len(sub_pts) - 1):
+            ax, az = sub_pts[i]
+            bx, bz = sub_pts[i + 1]
+            d = math.hypot(bx - ax, bz - az)
+            if d < 1e-4:
+                continue
+            if hero_boxes and inside_hero_bridge(hero_boxes, bx, bz):
+                done = True
+                break
+            tx, tz = (bx - ax) / d, (bz - az) / d
+            still_elev = False
+            occluded_upper = False
+            occluded_high_double = False
+            if ribbon_grid is not None:
+                for rax, raz, rbx, rbz, _, pay in ribbon_grid.query_point(bx, bz):
+                    if pay["layer"] > own_layer:
+                        rd, _ = seg_dist_2d(bx, bz, rax, raz, rbx, rbz)
+                        if rd <= max(pay["hl"], pay["hr"]) + 2.5:
+                            occluded_upper = True
+                            if best_e["hw"] in MOTORWAY_HW and sampler is not None:
+                                s_occ = sampler.sample(bx, bz, win=1)
+                                if s_occ is not None and (pay["ay"] + pay["by"]) * 0.5 - s_occ[0] > 14.0:
+                                    occluded_high_double = True
+                            break
+            if occluded_high_double:
+                still_elev = True
+            elif sampler is not None and not occluded_upper:
+                samp = sampler.sample(bx, bz, win=2)
+                if samp is not None:
+                    g, tv, mr, in_bldg = samp
+                    if tv is not None and not in_bldg and mr < 0.30 and (tv - g) >= 0.75:
+                        still_elev = True
+                    elif best_e["hw"] in MOTORWAY_HW and is_cantilevered_sidehill(sampler, bx, bz, tx, tz):
+                        still_elev = True
+            if not still_elev:
+                # Accumulate grounded ramp-in up to min_len
+                if acc + d >= min_len and grounded_run + d >= min_len:
+                    rem = max(0.0, max(min_len - acc, min_len - grounded_run))
+                    u = min(1.0, rem / d)
+                    out.append((ax + (bx - ax) * u, az + (bz - az) * u))
+                    acc += d * u
+                    done = True
+                    break
+                grounded_run += d
+            else:
+                grounded_run = 0.0
+
+            if acc + d >= max_len:
+                u = (max_len - acc) / d
+                out.append((ax + (bx - ax) * u, az + (bz - az) * u))
+                acc = max_len
+                done = True
+                break
+            out.append((bx, bz))
+            acc += d
+            prev_pt = (ax, az)
+        if done:
+            break
+        cur_node = nxt_node
+
+    if consumed_edges is not None and acc > min_len + 4.0:
+        for k in walked_keys[:-1]:
+            consumed_edges.add(k)
+    return out, stopped_at_tunnel
 
 
 def interpolate_profile(s, y_raw, valid, dem, y_ceil=None, max_grade=0.11, pin_start=False, pin_end=False):
@@ -515,11 +650,16 @@ def interpolate_profile(s, y_raw, valid, dem, y_ceil=None, max_grade=0.11, pin_s
     n = len(s)
     idx_v = [i for i in range(n) if valid[i]]
     if not idx_v:
-        out = [dem[i] + 5.2 for i in range(n)]
-        if y_ceil:
-            for i in range(n):
-                if y_ceil[i] is not None:
-                    out[i] = min(out[i], y_ceil[i] - 5.0)
+        out = []
+        for i in range(n):
+            if y_ceil and y_ceil[i] is not None and (y_ceil[i] - dem[i]) > 14.0:
+                # Double-deck lower viaduct occluded by a tall upper deck (e.g. Bay Bridge west approach lower deck, #249)
+                out.append(max(dem[i] + 5.2, y_ceil[i] - 7.6))
+            else:
+                v = dem[i] + 5.2
+                if y_ceil and y_ceil[i] is not None:
+                    v = min(v, y_ceil[i] - 5.0)
+                out.append(v)
         return out
 
     # Step 1: Running-median filter (+/- 18 m window) rejects multi-sample spikes (sign gantries, overhanging trees,
@@ -610,15 +750,36 @@ def interpolate_profile(s, y_raw, valid, dem, y_ceil=None, max_grade=0.11, pin_s
         if pin_end:
             y[-1] = dem[-1]
 
-    # Final grade cleanup pass so every adjacent pair satisfies max_grade cleanly
-    for _ in range(12):
+    # Final grade cleanup pass so every adjacent pair satisfies max_grade cleanly while respecting grounded pins (#249)
+    for _ in range(20):
+        if pin_start:
+            y[0] = dem[0]
+        if pin_end:
+            y[-1] = dem[-1]
         for i in range(1, n):
             max_dy = max_grade * max(0.5, s[i] - s[i - 1])
             dy = y[i] - y[i - 1]
             if abs(dy) > max_dy:
                 excess = (abs(dy) - max_dy) * (1.0 if dy > 0 else -1.0)
-                y[i - 1] += excess * 0.5
-                y[i] -= excess * 0.5
+                if pin_start and i - 1 == 0:
+                    y[i] -= excess
+                elif pin_end and i == n - 1:
+                    y[i - 1] += excess
+                else:
+                    y[i - 1] += excess * 0.5
+                    y[i] -= excess * 0.5
+        for i in range(n - 2, -1, -1):
+            max_dy = max_grade * max(0.5, s[i + 1] - s[i])
+            dy = y[i + 1] - y[i]
+            if abs(dy) > max_dy:
+                excess = (abs(dy) - max_dy) * (1.0 if dy > 0 else -1.0)
+                if pin_end and i + 1 == n - 1:
+                    y[i] += excess
+                elif pin_start and i == 0:
+                    y[i + 1] -= excess
+                else:
+                    y[i] += excess * 0.5
+                    y[i + 1] -= excess * 0.5
         for i in range(n):
             if y[i] < dem[i]:
                 y[i] = dem[i]
@@ -738,38 +899,87 @@ def main():
     print(f"Loaded {len(hero_boxes)} hero bridge exclusions: {[b[0] for b in hero_boxes]}")
 
     edges = load_all_edges(args.graphs)
+    if not any(e["bridge"] != "no" for e in edges):
+        alt = os.path.expanduser("~/.village/engine/bay/450-city-paint/graph")
+        if alt != args.graphs and os.path.isdir(alt):
+            print(f"No bridge tags in {args.graphs}; switching to tagged street graphs at {alt}")
+            args.graphs = alt
+            edges = load_all_edges(args.graphs)
     print(f"Loaded {len(edges)} unique undirected road edges from {args.graphs}")
 
     # Build node adjacency across ALL roads (for grounded approach extension & shared-node locking)
     node_edges = defaultdict(list)
-    node_has_bridge = defaultdict(set)  # node -> set of layers of explicit bridges touching it
     tunnel_grid = SpatialSegments(25.0)
     lower_road_grid = SpatialSegments(25.0)
 
     for e in edges:
         node_edges[e["na"]].append(e)
         node_edges[e["nb"]].append(e)
-        if e["bridge"] != "no":
-            node_has_bridge[e["na"]].add(e["layer"])
-            node_has_bridge[e["nb"]].add(e["layer"])
         hw_w = nominal_half_width(e["hw"], e["lanes"], e["two_way"])
         if e["tunnel"] != "no" or e["layer"] < 0:
             pts = e["pts"]
             for i in range(len(pts) - 1):
                 tunnel_grid.add(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], hw_w + 3.0, e)
-        if e["bridge"] == "no" and e["hw"] in OVERPASS_CANDIDATE_HW:
+        if e["bridge"] == "no" and not (e["layer"] > 0 and e["hw"] in MOTORWAY_HW) and e["hw"] in OVERPASS_CANDIDATE_HW:
             pts = e["pts"]
             for i in range(len(pts) - 1):
                 lower_road_grid.add(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], hw_w + 1.6, (e["layer"], hw_w))
 
     chains = chain_edges(edges)
-    explicit_bridges = [c for c in chains if c["is_bridge"]]
-    non_bridge_chains = [c for c in chains if not c["is_bridge"] and not c["is_tunnel"] and c["layer"] >= 0 and c["hw"] in OVERPASS_CANDIDATE_HW]
-    print(f"Chained {len(explicit_bridges)} explicit bridge chains and {len(non_bridge_chains)} non-bridge road chains")
+    # Pass 1 elevated chains: explicit bridges PLUS elevated layer > 0 motorways/links (e.g. Presidio Pkwy 619568400, 778988057, #249)
+    explicit_bridges = [c for c in chains if c["is_bridge"] or (c["layer"] > 0 and not c["is_tunnel"] and c["hw"] in MOTORWAY_HW)]
+    non_bridge_chains = [
+        c for c in chains
+        if not c["is_bridge"] and not c["is_tunnel"] and not (c["layer"] > 0 and c["hw"] in MOTORWAY_HW)
+        and c["layer"] >= 0 and c["hw"] in OVERPASS_CANDIDATE_HW
+    ]
+    print(f"Chained {len(explicit_bridges)} elevated bridge chains and {len(non_bridge_chains)} surface road chains")
+
+    # Sort explicit bridges TOP-DOWN by OSM layer (4 -> 0), then spatially for optimal zip cache locality
+    explicit_bridges.sort(key=lambda c: (
+        -c["layer"],
+        int(math.floor((E0 + c["pts"][0][0] - 700.0) / 1000.0)),
+        int(math.floor((N0 - c["pts"][0][1] - 500.0) / 1000.0)),
+    ))
+    for ci, c in enumerate(explicit_bridges):
+        c["cid"] = ci
+
+    # Count distinct Pass 1 elevated bridge endpoints touching each OSM node across ALL layers (#249)
+    node_bridge_cids = defaultdict(list)
+    node_pos = {}
+    for c in explicit_bridges:
+        node_bridge_cids[c["n_start"]].append(c["cid"])
+        node_bridge_cids[c["n_end"]].append(c["cid"])
+        node_pos[c["n_start"]] = c["pts"][0]
+        node_pos[c["n_end"]] = c["pts"][-1]
+
+    # Build 1- and 2-hop shared-node adjacency between Pass 1 chains (with shared-node coordinates) so a lower-layer
+    # continuation of the same physical roadway is NEVER falsely clamped 4.8 m below its higher-layer predecessor (#249)!
+    chain_shared = defaultdict(dict)  # cid -> {other_cid: (sx, sz)}
+    for nid, cids in node_bridge_cids.items():
+        if len(cids) < 2:
+            continue
+        pos = node_pos[nid]
+        for a in cids:
+            for b in cids:
+                if a != b:
+                    chain_shared[a][b] = pos
+    # Also propagate 1 hop across short (< 55 m) connecting bridge spans (ramp splits/gores)
+    cid_len = {c["cid"]: polyline_arc(c["pts"])[-1] for c in explicit_bridges}
+    extra_shared = defaultdict(dict)
+    for a, nbrs in chain_shared.items():
+        for mid, pos_am in nbrs.items():
+            if cid_len[mid] <= 55.0:
+                for b in chain_shared[mid]:
+                    if b != a and b not in nbrs:
+                        extra_shared[a][b] = pos_am
+    for a, d in extra_shared.items():
+        chain_shared[a].update(d)
 
     sampler = RasterSampler(args.inputs)
     ribbon_grid = SpatialSegments(25.0)
     spans = []
+    consumed_edges = set()
 
     def add_ribbon(span):
         verts = span["verts"]
@@ -779,58 +989,74 @@ def main():
             pad = max(ahl, ahr, bhl, bhr) + 3.0
             ribbon_grid.add(ax, az, bx, bz, pad, {
                 "span_idx": span["idx"],
+                "cid": span.get("cid", -1),
                 "layer": span["layer"],
+                "thick": span["thick"],
                 "ay": ay, "by": by,
                 "hl": max(ahl, bhl), "hr": max(ahr, bhr),
                 "ax": ax, "az": az, "bx": bx, "bz": bz,
             })
 
-    # ── PASS 1: Explicit Bridges, processed TOP-DOWN by OSM layer (4 -> 0) ──
-    # Sort explicit bridges spatially inside each layer too for optimal zip cache locality
-    explicit_bridges.sort(key=lambda c: (
-        -c["layer"],
-        int(math.floor((E0 + c["pts"][0][0] - 700.0) / 1000.0)),
-        int(math.floor((N0 - c["pts"][0][1] - 500.0) / 1000.0)),
-    ))
+    # ── PASS 1: Explicit Bridges & Elevated Layer>0 Motorways, processed TOP-DOWN by OSM layer (4 -> 0) ──
     skipped_hero = 0
     skipped_flat = 0
 
     for c in explicit_bridges:
-        raw_pts = c["pts"]
-        # Trim points strictly inside Golden Gate / Bay Bridge hero decks
-        kept_runs = []
+        # Resample BEFORE hero trimming so long edges crossing a hero bridge (e.g. Bay Bridge west approach 8921938)
+        # preserve their full approach span right up to the hero anchorage (#249)!
+        dense_pts = resample_polyline(c["pts"], step_m=4.5)
+        kept_runs = []  # (pts, trimmed_start, trimmed_end)
         cur_run = []
-        for pt in raw_pts:
+        cur_trim_start = False
+        for idx_p, pt in enumerate(dense_pts):
             if inside_hero_bridge(hero_boxes, pt[0], pt[1]):
                 if len(cur_run) >= 2:
-                    kept_runs.append(cur_run)
+                    kept_runs.append((cur_run, cur_trim_start, True))
                 cur_run = []
+                cur_trim_start = True
             else:
+                if not cur_run:
+                    cur_trim_start = (idx_p > 0)
                 cur_run.append(pt)
         if len(cur_run) >= 2:
-            kept_runs.append(cur_run)
+            kept_runs.append((cur_run, cur_trim_start, False))
         if not kept_runs:
             skipped_hero += 1
             continue
 
-        for run_idx, run_pts in enumerate(kept_runs):
-            is_first_run = (run_idx == 0)
-            is_last_run = (run_idx == len(kept_runs) - 1)
-            # Extend grounded abutments 9 m onto connected non-bridge approach roads so ramp-in is seamless!
+        for run_idx, (run_pts, trim_s, trim_e) in enumerate(kept_runs):
+            is_first_run = (run_idx == 0) and not trim_s
+            is_last_run = (run_idx == len(kept_runs) - 1) and not trim_e
+            # Extend free (non-bridge-connected) abutments along connected retaining-wall approach roads until
+            # the road genuinely lands on bare-earth DEM + 9 m ramp-in (#249)!
             ext_start = []
             ext_end = []
             start_grounded = False
             end_grounded = False
-            if is_first_run and len(node_has_bridge[c["n_start"]]) == 1:
-                ext = walk_approach(c["n_start"], run_pts[min(1, len(run_pts) - 1)], node_edges, target_len=9.0)
+            start_at_tunnel = False
+            end_at_tunnel = False
+            if is_first_run and len(node_bridge_cids[c["n_start"]]) == 1:
+                ext, hit_tun = walk_approach(
+                    c["n_start"], run_pts[min(1, len(run_pts) - 1)], node_edges,
+                    sampler=sampler, hero_boxes=hero_boxes, max_len=115.0, min_len=9.0,
+                    consumed_edges=consumed_edges, prefer_motorway=(c["hw"] in MOTORWAY_HW),
+                    ribbon_grid=ribbon_grid, own_layer=c["layer"],
+                )
                 if ext:
                     ext_start = list(reversed(ext))
                     start_grounded = True
-            if is_last_run and len(node_has_bridge[c["n_end"]]) == 1:
-                ext = walk_approach(c["n_end"], run_pts[max(0, len(run_pts) - 2)], node_edges, target_len=9.0)
+                    start_at_tunnel = hit_tun
+            if is_last_run and len(node_bridge_cids[c["n_end"]]) == 1:
+                ext, hit_tun = walk_approach(
+                    c["n_end"], run_pts[max(0, len(run_pts) - 2)], node_edges,
+                    sampler=sampler, hero_boxes=hero_boxes, max_len=115.0, min_len=9.0,
+                    consumed_edges=consumed_edges, prefer_motorway=(c["hw"] in MOTORWAY_HW),
+                    ribbon_grid=ribbon_grid, own_layer=c["layer"],
+                )
                 if ext:
                     ext_end = ext
                     end_grounded = True
+                    end_at_tunnel = hit_tun
 
             full_pts = ext_start + run_pts + ext_end
             pts = resample_polyline(full_pts, step_m=4.5)
@@ -840,6 +1066,7 @@ def main():
             n = len(pts)
             dems, y_raw, valid, y_ceil = [], [], [], []
             any_sampled = False
+            my_shared = chain_shared.get(c["cid"], {})
 
             for i, (xm, zm) in enumerate(pts):
                 samp = sampler.sample(xm, zm, win=2)
@@ -853,13 +1080,23 @@ def main():
                 g, tv, mr, in_bldg = samp
                 dems.append(g)
 
-                # Check if a higher-layer bridge occludes this column
+                # Check if an UNCONNECTED higher-layer bridge occludes this column:
+                #   1. Connected continuations at a shared OSM node stay flush instead of plunging 4.8 m (#249).
+                #   2. If hard-surface LiDAR at this point is strictly ABOVE `uy + 2.0 m` (e.g. OSM mis-tagged an
+                #      overpass as L=1 when it physically flies ABOVE an L=2/L=3 ramp, like 27652284 at Alemany!),
+                #      this deck is ABOVE `pay`, not occluded underneath it!
+                hard_tv = tv if (tv is not None and not in_bldg and mr < 0.30) else None
                 upper_y = None
                 for ax, az, bx, bz, pad, pay in ribbon_grid.query_point(xm, zm):
                     if pay["layer"] > c["layer"]:
+                        sh_pos = my_shared.get(pay["cid"])
+                        if sh_pos is not None and math.hypot(xm - sh_pos[0], zm - sh_pos[1]) <= 75.0:
+                            continue
                         d, t = seg_dist_2d(xm, zm, ax, az, bx, bz)
                         if d <= max(pay["hl"], pay["hr"]) + 2.8:
                             uy = pay["ay"] * (1 - t) + pay["by"] * t
+                            if hard_tv is not None and hard_tv > uy + 2.0:
+                                continue
                             upper_y = uy if upper_y is None else min(upper_y, uy)
                 y_ceil.append(upper_y)
 
@@ -867,8 +1104,8 @@ def main():
                     # Occluded by upper deck: do NOT use upper deck's LiDAR return as lower deck height!
                     y_raw.append(g)
                     valid.append(False)
-                elif tv is not None and not in_bldg and mr < 0.30:
-                    y_raw.append(max(tv, g))
+                elif hard_tv is not None:
+                    y_raw.append(max(hard_tv, g))
                     valid.append(True)
                 else:
                     y_raw.append(g)
@@ -877,10 +1114,12 @@ def main():
             if not any_sampled:
                 continue
 
-            # Only pin grounded approach tips strictly to DEM if the approach is actually near ground (avoid yanking
-            # an elevated bridge end down a cliff if OSM stopped the bridge=yes tag early!)
-            pin_start = start_grounded and (not valid[0] or abs(y_raw[0] - dems[0]) < 2.2)
-            pin_end = end_grounded and (not valid[-1] or abs(y_raw[-1] - dems[-1]) < 2.2)
+            # Pin grounded approach tips strictly to DEM once the extended approach reaches ground (or a tunnel portal
+            # floor), skipping only double-deck motorway lower decks suspended >14 m above ground under an upper viaduct (#249).
+            high_double_s = c["hw"] in MOTORWAY_HW and y_ceil[0] is not None and (y_ceil[0] - dems[0]) > 14.0
+            high_double_e = c["hw"] in MOTORWAY_HW and y_ceil[-1] is not None and (y_ceil[-1] - dems[-1]) > 14.0
+            pin_start = start_grounded and not high_double_s and (not valid[0] or abs(y_raw[0] - dems[0]) < 2.6 or start_at_tunnel)
+            pin_end = end_grounded and not high_double_e and (not valid[-1] or abs(y_raw[-1] - dems[-1]) < 2.6 or end_at_tunnel)
             if pin_start:
                 y_raw[0] = dems[0]
                 valid[0] = True
@@ -913,6 +1152,7 @@ def main():
 
             span = {
                 "idx": len(spans),
+                "cid": c["cid"],
                 "kind": "bridge",
                 "wid": c["wid"],
                 "name": c["name"],
@@ -932,18 +1172,18 @@ def main():
             spans.append(span)
             add_ribbon(span)
 
-    print(f"Pass 1 (explicit bridges): {len(spans)} spans kept (skipped {skipped_hero} hero-owned, {skipped_flat} flush-at-grade)")
+    print(f"Pass 1 (explicit bridges + layer>0 motorways): {len(spans)} spans kept (skipped {skipped_hero} hero-owned, {skipped_flat} flush-at-grade)")
 
-    # ── PASS 2: Untagged Overpasses (over tunnels/underpasses/DEM cuts, e.g. I-280 over way 309010731!) ──
-    # Sort by 1 km square so each raw input zip is read ONCE instead of thrashing the LRU cache!
+    # ── PASS 2: Untagged Overpasses & Cantilevered Side-Hill Motorway Decks (e.g. I-280 over 309010731, US-101 Paul/Silver/Presidio, #249) ──
     non_bridge_chains.sort(key=lambda c: (
         int(math.floor((E0 + c["pts"][0][0] - 700.0) / 1000.0)),
         int(math.floor((N0 - c["pts"][0][1] - 500.0) / 1000.0)),
     ))
     untagged_count = 0
     for c in non_bridge_chains:
-        # Fast pre-filter: only sample residential/tertiary roads if they cross a tunnel or lie near a motorway/bridge corridor;
-        # always sample motorway, motorway_link, trunk, primary, secondary!
+        # Skip surface chains already absorbed into Pass 1 retaining-wall approach extensions
+        if c.get("edge_keys") and all(k in consumed_edges for k in c["edge_keys"]):
+            continue
         if c["hw"] in ("residential", "tertiary", "tertiary_link"):
             near_tunnel = False
             for xm, zm in c["pts"]:
@@ -957,23 +1197,23 @@ def main():
             continue
         n = len(pts)
         s = polyline_arc(pts)
-        dems, tops, valid, over_tunnel = [], [], [], []
+        dems, tops, valid, over_tunnel, sidehill = [], [], [], [], []
+        is_mw = c["hw"] in MOTORWAY_HW
+        c_end_nodes = {c["n_start"], c["n_end"]}
 
         for i, (xm, zm) in enumerate(pts):
             if inside_hero_bridge(hero_boxes, xm, zm):
-                dems.append(0.0); tops.append(None); valid.append(False); over_tunnel.append(False)
+                dems.append(0.0); tops.append(None); valid.append(False); over_tunnel.append(False); sidehill.append(False)
                 continue
-            # Check first if this point crosses over a tagged tunnel / layer < 0 underpass
             hit_t = False
             for ax, az, bx, bz, pad, te in tunnel_grid.query_point(xm, zm):
+                # A road sharing an endpoint node with a tunnel is ENTERING that tunnel portal, NOT crossing over it (#249)!
+                if te["na"] in c_end_nodes or te["nb"] in c_end_nodes:
+                    continue
                 d, _ = seg_dist_2d(xm, zm, ax, az, bx, bz)
                 if d <= pad:
                     hit_t = True
                     break
-            # Mask out any point under an existing explicit bridge (so lower streets like Bosworth St are NEVER elevated!).
-            # Exception: if this road itself crosses OVER a layer < 0 tunnel while a much higher L >= 2 flyover hangs overhead
-            # (e.g. way 31487932 I-280 N On-Ramp over San Jose Ave tunnel under L=2 flyover 29394019), keep `over_tunnel=True`
-            # with `valid=False` so its deck height interpolates cleanly from its unoccluded ends!
             under_bridge = False
             for ax, az, bx, bz, pad, pay in ribbon_grid.query_point(xm, zm):
                 d, _ = seg_dist_2d(xm, zm, ax, az, bx, bz)
@@ -982,22 +1222,25 @@ def main():
                     break
             samp = sampler.sample(xm, zm, win=2)
             if samp is None:
-                dems.append(0.0); tops.append(None); valid.append(False); over_tunnel.append(False)
+                dems.append(0.0); tops.append(None); valid.append(False); over_tunnel.append(False); sidehill.append(False)
                 continue
             g, tv, mr, in_bldg = samp
             dems.append(g)
             if under_bridge:
-                tops.append(None); valid.append(False); over_tunnel.append(hit_t)
+                tops.append(None); valid.append(False); over_tunnel.append(hit_t); sidehill.append(False)
                 continue
             ok = (tv is not None and not in_bldg and mr < 0.20)
             tops.append(tv if ok else None)
             valid.append(ok)
             over_tunnel.append(hit_t)
+            sh = False
+            if is_mw and ok:
+                tx, tz = tangent_at(pts, i)
+                sh = is_cantilevered_sidehill(sampler, xm, zm, tx, tz)
+            sidehill.append(sh)
 
-        # Find contiguous elevated runs where unmasked hard-surface LiDAR exceeds bare-earth DEM by >= 1.5 m,
-        # OR where the road crosses directly over a tagged tunnel underpass (`over_tunnel`).
-        elev = [(valid[i] and (tops[i] - dems[i] >= 1.5)) or over_tunnel[i] for i in range(n)]
-        # Close tiny 1-sample (4 m) gaps inside a single overpass run
+        # Contiguous elevated runs: hard-surface LiDAR >= 1.5 m above DEM, over a tunnel, or cantilevered side-hill motorway deck
+        elev = [(valid[i] and (tops[i] - dems[i] >= 1.5)) or over_tunnel[i] or sidehill[i] for i in range(n)]
         for i in range(1, n - 1):
             if not elev[i] and elev[i - 1] and elev[i + 1]:
                 elev[i] = True
@@ -1012,22 +1255,22 @@ def main():
                 j += 1
             run_len_m = s[j - 1] - s[i]
             has_tunnel = any(over_tunnel[k] for k in range(i, j))
+            has_sidehill = any(sidehill[k] for k in range(i, j))
+            sidehill_cnt = sum(1 for k in range(i, j) if sidehill[k])
             valid_diffs = [tops[k] - dems[k] for k in range(i, j) if valid[k] and tops[k] is not None]
             max_diff = max(valid_diffs) if valid_diffs else 0.0
 
-            # Verify grounded approaches on BOTH sides (or at least one side + tunnel crossing)
-            # so a lower road entering a cut or near a building/tree never false-triggers!
-            a0 = max(0, i - 4)
-            b1 = min(n - 1, j + 3)
-            # Find closest grounded sample before `i` and after `j-1`
-            pre = next((k for k in range(i - 1, max(-1, i - 8), -1) if valid[k] and abs(tops[k] - dems[k]) < 1.1), None)
-            post = next((k for k in range(j, min(n, j + 8)) if valid[k] and abs(tops[k] - dems[k]) < 1.1), None)
+            a0 = max(0, i - 6)
+            b1 = min(n - 1, j + 5)
+            pre = next((k for k in range(i - 1, max(-1, i - 10), -1) if valid[k] and abs(tops[k] - dems[k]) < 1.1 and not sidehill[k]), None)
+            post = next((k for k in range(j, min(n, j + 10)) if valid[k] and abs(tops[k] - dems[k]) < 1.1 and not sidehill[k]), None)
 
             accept = False
             if has_tunnel and ((max_diff >= 1.8 and len(valid_diffs) >= 2) or (pre is not None and post is not None and min(dems[pre], dems[post]) - min(dems[i:j]) >= 2.0)):
                 accept = True
+            elif is_mw and has_sidehill and sidehill_cnt >= 2 and run_len_m >= 6.0:
+                accept = True
             elif pre is not None and post is not None and run_len_m >= 6.0 and max_diff >= 2.2 and len(valid_diffs) >= 2:
-                # Smooth-chord test: true overpass top connects pre & post smoothly while DEM dips below!
                 y_pre, y_post = dems[pre], dems[post]
                 ds_pp = max(1.0, s[post] - s[pre])
                 grade_pp = abs(y_post - y_pre) / ds_pp
@@ -1046,47 +1289,60 @@ def main():
             if accept:
                 lo = pre if pre is not None else a0
                 hi = post if post is not None else b1
+                # Give short portal overpasses extra horizontal ramp distance along pts if needed so grade stays <= max_gr (#249)
+                max_gr = 0.11 if is_mw else 0.15
+                while lo > 0 and valid[i] and tops[i] is not None and (tops[i] - dems[lo]) / max(1.0, s[i] - s[lo]) > max_gr * 0.95:
+                    lo -= 1
+                while hi < n - 1 and valid[j - 1] and tops[j - 1] is not None and (tops[j - 1] - dems[hi]) / max(1.0, s[hi] - s[j - 1]) > max_gr * 0.95:
+                    hi += 1
                 if hi > lo + 1:
-                    sub_pts = pts[lo:hi + 1]
+                    sub_pts = list(pts[lo:hi + 1])
+                    # If still elevated at chain ends, extend smoothly onto connected non-bridge approaches
+                    ext_s, ext_e = [], []
+                    if lo == 0 and (tops[0] is None or tops[0] - dems[0] >= 0.9):
+                        ex, _ = walk_approach(c["n_start"], sub_pts[1], node_edges, sampler=sampler, hero_boxes=hero_boxes, max_len=45.0, min_len=9.0, prefer_motorway=is_mw)
+                        if ex:
+                            ext_s = list(reversed(ex))
+                    if hi == n - 1 and (tops[-1] is None or tops[-1] - dems[-1] >= 0.9):
+                        ex, _ = walk_approach(c["n_end"], sub_pts[-2], node_edges, sampler=sampler, hero_boxes=hero_boxes, max_len=45.0, min_len=9.0, prefer_motorway=is_mw)
+                        if ex:
+                            ext_e = ex
+                    if ext_s or ext_e:
+                        sub_pts = resample_polyline(ext_s + sub_pts + ext_e, step_m=4.0)
                     sub_s = polyline_arc(sub_pts)
-                    sub_dems = []
-                    sub_yraw = []
-                    sub_val = []
-                    for k in range(lo, hi + 1):
-                        samp = sampler.sample(pts[k][0], pts[k][1], win=2)
-                        g = samp[0] if samp else dems[k]
+                    sub_dems, sub_yraw, sub_val = [], [], []
+                    for k in range(len(sub_pts)):
+                        samp = sampler.sample(sub_pts[k][0], sub_pts[k][1], win=2)
+                        g = samp[0] if samp else 0.0
                         tv = samp[1] if samp else None
                         mr = samp[2] if samp else 1.0
                         ib = samp[3] if samp else True
                         sub_dems.append(g)
                         ok = (tv is not None and not ib and mr < 0.25)
-                        # Reject points occluded by an explicit higher bridge at the edge of the extension
-                        for ax, az, bx, bz, pad, pay in ribbon_grid.query_point(pts[k][0], pts[k][1]):
-                            d, _ = seg_dist_2d(pts[k][0], pts[k][1], ax, az, bx, bz)
+                        for ax, az, bx, bz, pad, pay in ribbon_grid.query_point(sub_pts[k][0], sub_pts[k][1]):
+                            d, _ = seg_dist_2d(sub_pts[k][0], sub_pts[k][1], ax, az, bx, bz)
                             if d <= max(pay["hl"], pay["hr"]) + 2.5:
                                 ok = False
                                 break
                         sub_yraw.append(max(tv, g) if ok else g)
                         sub_val.append(ok)
-                    # Pin grounded ends cleanly to DEM
-                    if pre is not None:
+                    pin_s = (pre is not None or bool(ext_s)) and (not sub_val[0] or abs(sub_yraw[0] - sub_dems[0]) < 2.2)
+                    pin_e = (post is not None or bool(ext_e)) and (not sub_val[-1] or abs(sub_yraw[-1] - sub_dems[-1]) < 2.2)
+                    if pin_s:
                         sub_yraw[0] = sub_dems[0]; sub_val[0] = True
-                    if post is not None:
+                    if pin_e:
                         sub_yraw[-1] = sub_dems[-1]; sub_val[-1] = True
-                    sub_ys = interpolate_profile(sub_s, sub_yraw, sub_val, sub_dems, max_grade=0.11 if c["hw"] in MOTORWAY_HW else 0.15, pin_start=pre is not None, pin_end=post is not None)
+                    sub_ys = interpolate_profile(sub_s, sub_yraw, sub_val, sub_dems, max_grade=max_gr, pin_start=pin_s, pin_end=pin_e)
                     for k in range(len(sub_ys)):
                         sub_ys[k] = max(sub_ys[k], sub_dems[k])
-                    if pre is not None:
-                        sub_ys[0] = sub_dems[0]
-                    if post is not None:
-                        sub_ys[-1] = sub_dems[-1]
                     max_c = max(sub_ys[k] - sub_dems[k] for k in range(len(sub_ys)))
-                    if max_c >= 1.4:
+                    if max_c >= (0.45 if (is_mw and has_sidehill) else 1.4):
                         hl, hr = measure_deck_widths(sampler, sub_pts, sub_ys, sub_dems, c["hw"], c["lanes"], c["two_way"], ribbon_grid, c["layer"])
                         thick = 1.5 if c["hw"] == "motorway" else 1.2
                         span = {
                             "idx": len(spans),
-                            "kind": "overpass",
+                            "cid": -1,
+                            "kind": "sidehill" if (is_mw and has_sidehill and max_c < 1.4) else "overpass",
                             "wid": c["wid"],
                             "name": c["name"],
                             "hw": c["hw"],
@@ -1095,8 +1351,8 @@ def main():
                             "two_way": c["two_way"],
                             "n_start": None,
                             "n_end": None,
-                            "start_grounded": pre is not None,
-                            "end_grounded": post is not None,
+                            "start_grounded": pin_s,
+                            "end_grounded": pin_e,
                             "thick": thick,
                             "max_clear": max_c,
                             "verts": [(sub_pts[k][0], sub_pts[k][1], sub_ys[k], hl, hr, 0) for k in range(len(sub_pts))],
@@ -1107,46 +1363,80 @@ def main():
                         untagged_count += 1
             i = j
 
-    print(f"Pass 2 (untagged overpasses over tunnels/cuts): {untagged_count} spans added (total {len(spans)})")
+    print(f"Pass 2 (untagged overpasses & side-hill motorways): {untagged_count} spans added (total {len(spans)})")
 
-    # ── PASS 3: Shared OSM Node Elevation Locking (seamless viaduct joints & ramp merges!) ──
-    node_hits = defaultdict(list)  # (node_id, layer) -> list of (span_idx, is_end, weight, y)
-    for sp in spans:
-        w = 3.0 if sp["hw"] == "motorway" else 1.0
-        if sp["n_start"] is not None:
-            node_hits[(sp["n_start"], sp["layer"])].append((sp["idx"], False, w, sp["verts"][0][2]))
-        if sp["n_end"] is not None:
-            node_hits[(sp["n_end"], sp["layer"])].append((sp["idx"], True, w, sp["verts"][-1][2]))
-
+    # ── PASS 3: Shared OSM Node Elevation Locking across ALL layers (seamless viaduct joints & ramp merges, #249!) ──
     locked_nodes = 0
-    for key, hits in node_hits.items():
-        if len(hits) < 2:
-            continue
-        ys = [h[3] for h in hits]
-        if max(ys) - min(ys) > 3.5:
-            continue
-        target_y = sum(h[2] * h[3] for h in hits) / sum(h[2] for h in hits)
-        locked_nodes += 1
-        for sp_idx, is_end, _, old_y in hits:
-            dy = target_y - old_y
-            if abs(dy) < 0.01:
+    for _pass3_iter in range(2):
+        node_hits = defaultdict(list)  # node_id -> list of (span_idx, is_end, weight, y)
+        for sp in spans:
+            w = 3.0 if sp["hw"] == "motorway" else 1.0
+            if sp["n_start"] is not None:
+                node_hits[sp["n_start"]].append((sp["idx"], False, w, sp["verts"][0][2]))
+            if sp["n_end"] is not None:
+                node_hits[sp["n_end"]].append((sp["idx"], True, w, sp["verts"][-1][2]))
+
+        modified = set()
+        for nid, hits in node_hits.items():
+            if len(hits) < 2:
                 continue
+            ys = [h[3] for h in hits]
+            if max(ys) - min(ys) > 6.5:
+                continue
+            target_y = sum(h[2] * h[3] for h in hits) / sum(h[2] for h in hits)
+            if _pass3_iter == 0:
+                locked_nodes += 1
+            for sp_idx, is_end, _, old_y in hits:
+                dy = target_y - old_y
+                if abs(dy) < 0.01:
+                    continue
+                sp = spans[sp_idx]
+                verts = sp["verts"]
+                pts = [(v[0], v[1]) for v in verts]
+                arc = polyline_arc(pts)
+                total = arc[-1]
+                blend_len = min(48.0, max(24.0, total * 0.7))
+                for k in range(len(verts)):
+                    dist_from_end = (total - arc[k]) if is_end else arc[k]
+                    if dist_from_end < blend_len:
+                        w_blend = 1.0 - dist_from_end / blend_len
+                        w_blend = w_blend * w_blend * (3.0 - 2.0 * w_blend)  # smoothstep
+                        x, z, y, hl, hr, vf = verts[k]
+                        verts[k] = (x, z, max(sp["dems"][k], y + dy * w_blend), hl, hr, vf)
+                modified.add(sp_idx)
+        # Gentle grade cleanup on any span moved by Pass 3 while keeping locked endpoints pinned
+        for sp_idx in modified:
             sp = spans[sp_idx]
             verts = sp["verts"]
+            if len(verts) < 3:
+                continue
             pts = [(v[0], v[1]) for v in verts]
             arc = polyline_arc(pts)
-            total = arc[-1]
+            ys = [v[2] for v in verts]
+            max_gr = 0.12 if sp["hw"] in MOTORWAY_HW else 0.16
+            pin_s = sp["n_start"] is not None or sp["start_grounded"]
+            pin_e = sp["n_end"] is not None or sp["end_grounded"]
+            for _ in range(10):
+                for k in range(1, len(ys)):
+                    max_dy = max_gr * max(0.5, arc[k] - arc[k - 1])
+                    dy = ys[k] - ys[k - 1]
+                    if abs(dy) > max_dy:
+                        ex = (abs(dy) - max_dy) * (1.0 if dy > 0 else -1.0)
+                        if pin_s and k - 1 == 0:
+                            ys[k] -= ex
+                        elif pin_e and k == len(ys) - 1:
+                            ys[k - 1] += ex
+                        else:
+                            ys[k - 1] += ex * 0.5
+                            ys[k] -= ex * 0.5
+                for k in range(len(ys)):
+                    ys[k] = max(ys[k], sp["dems"][k])
             for k in range(len(verts)):
-                dist_from_end = (total - arc[k]) if is_end else arc[k]
-                if dist_from_end < 36.0:
-                    w_blend = 1.0 - dist_from_end / 36.0
-                    w_blend = w_blend * w_blend * (3.0 - 2.0 * w_blend)  # smoothstep
-                    x, z, y, hl, hr, vf = verts[k]
-                    verts[k] = (x, z, max(sp["dems"][k], y + dy * w_blend), hl, hr, vf)
-    print(f"Pass 3: locked {locked_nodes} shared elevated junction nodes")
+                x, z, _, hl, hr, vf = verts[k]
+                verts[k] = (x, z, ys[k], hl, hr, vf)
+    print(f"Pass 3: locked {locked_nodes} shared elevated junction nodes across all layers")
 
     # ── PASS 4: Per-Vertex Barrier Suppression (left_open / right_open at merges & parallel decks) + ramp_in ──
-    # Rebuild spatial ribbon grid with final locked elevations
     final_grid = SpatialSegments(25.0)
     for sp in spans:
         verts = sp["verts"]
@@ -1156,6 +1446,7 @@ def main():
             pad = max(ahl, ahr, bhl, bhr) + 3.0
             final_grid.add(ax, az, bx, bz, pad, {
                 "span_idx": sp["idx"],
+                "thick": sp["thick"],
                 "ay": ay, "by": by,
                 "hl": max(ahl, bhl), "hr": max(ahr, bhr),
             })
@@ -1172,39 +1463,43 @@ def main():
             tx, tz = tangent_at(pts, i)
             lnx, lnz = -tz, tx  # left normal
             vf = 0
-            # Grounded ramp-in transition: ONLY near a grounded endpoint (within 14 m), never punching a notch in the middle
-            # of an elevated bridge passing close over a hillside crest!
-            near_grounded_end = (sp["start_grounded"] and arc[i] < 14.0) or (sp["end_grounded"] and total - arc[i] < 14.0)
+            start_at_ground = sp["start_grounded"] or (verts[0][2] - dems[0] < 0.8)
+            end_at_ground = sp["end_grounded"] or (verts[-1][2] - dems[-1] < 0.8)
+            near_grounded_end = (start_at_ground and arc[i] < 14.0) or (end_at_ground and total - arc[i] < 14.0)
             if near_grounded_end and y - dems[i] < 1.3:
                 vf |= 4  # ramp_in
-            # Check left edge (+ln) and right edge (-ln) for adjacent flush deck (|dy| <= 1.0 m).
-            # Only suppress this side's barrier when a probe 1.1 m outside this edge lies strictly
-            # inside the other span's deck footprint (never triggering on an end-to-end continuation!).
+            # Check left edge (+ln) and right edge (-ln) for adjacent flush deck (|dy| <= 1.4 m) at two lateral
+            # probes (0.3 m inside edge and 0.9 m outside edge) so acute ramp gores open cleanly without notches (#249).
             for bit, side_sign, hw_side in ((1, 1.0, hl), (2, -1.0, hr)):
-                px = x + side_sign * lnx * (hw_side + 1.1)
-                pz = z + side_sign * lnz * (hw_side + 1.1)
-                for ax, az, bx, bz, pad, pay in final_grid.query_point(px, pz):
-                    if pay["span_idx"] == sp["idx"]:
-                        continue
-                    sdx, sdz = bx - ax, bz - az
-                    sl2 = sdx * sdx + sdz * sdz
-                    if sl2 < 1e-6:
-                        continue
-                    raw_t = ((px - ax) * sdx + (pz - az) * sdz) / sl2
-                    if raw_t < -0.02 or raw_t > 1.02:
-                        continue
-                    t = max(0.0, min(1.0, raw_t))
-                    sl = math.sqrt(sl2)
-                    signed_other = ((px - ax) * (-sdz) + (pz - az) * sdx) / sl
-                    other_hw = pay["hl"] if signed_other >= 0.0 else pay["hr"]
-                    if abs(signed_other) <= other_hw - 0.15:
-                        oy = pay["ay"] * (1 - t) + pay["by"] * t
-                        if abs(oy - y) <= 1.0:
-                            vf |= bit
-                            break
+                opened = False
+                for probe_d in (hw_side - 0.3, hw_side + 0.9):
+                    px = x + side_sign * lnx * probe_d
+                    pz = z + side_sign * lnz * probe_d
+                    for ax, az, bx, bz, pad, pay in final_grid.query_point(px, pz):
+                        if pay["span_idx"] == sp["idx"]:
+                            continue
+                        sdx, sdz = bx - ax, bz - az
+                        sl2 = sdx * sdx + sdz * sdz
+                        if sl2 < 1e-6:
+                            continue
+                        raw_t = ((px - ax) * sdx + (pz - az) * sdz) / sl2
+                        if raw_t < -0.02 or raw_t > 1.02:
+                            continue
+                        t = max(0.0, min(1.0, raw_t))
+                        sl = math.sqrt(sl2)
+                        signed_other = ((px - ax) * (-sdz) + (pz - az) * sdx) / sl
+                        other_hw = pay["hl"] if signed_other >= 0.0 else pay["hr"]
+                        if abs(signed_other) <= other_hw - 0.15:
+                            oy = pay["ay"] * (1 - t) + pay["by"] * t
+                            if abs(oy - y) <= 1.4:
+                                vf |= bit
+                                opened = True
+                                break
+                    if opened:
+                        break
             verts[i] = (x, z, y, hl, hr, vf)
 
-    # ── PASS 5: Smart Viaduct Pier Placement (avoiding lower streets, buildings, and deck conflicts!) ──
+    # ── PASS 5: Smart Viaduct Pier Placement (zero deck collisions + straddle bents over parallel streets, #249!) ──
     piers = []
     pier_grid = SpatialSegments(20.0)
 
@@ -1216,17 +1511,40 @@ def main():
                     return False
         return True
 
-    def lower_deck_under(px, pz, y_top, span_idx):
-        best = None
-        for ax, az, bx, bz, pad, pay in final_grid.query_point(px, pz):
-            if pay["span_idx"] == span_idx:
-                continue
-            d, t = seg_dist_2d(px, pz, ax, az, bx, bz)
-            if d <= max(pay["hl"], pay["hr"]) + 1.0:
+    def pier_conflicts_with_deck(px, pz, y_bot, y_top, rad, lnx, lnz, cap_l, cap_r, span_idx, own_deck_y):
+        """Return True if the pier shaft or transverse bent cap pokes through or clips ANY other bridge deck (#249)."""
+        # Test shaft center + bent cap extremities
+        test_pts = [
+            (px, pz, rad + 0.8, y_bot, y_top),
+            (px + lnx * cap_l, pz + lnz * cap_l, 0.8, y_top - 0.9, y_top),
+            (px - lnx * cap_r, pz - lnz * cap_r, 0.8, y_top - 0.9, y_top),
+        ]
+        for tx, tz, pad_r, lo_y, hi_y in test_pts:
+            for ax, az, bx, bz, _, pay in final_grid.query_point(tx, tz):
+                if pay["span_idx"] == span_idx:
+                    continue
+                sdx, sdz = bx - ax, bz - az
+                sl2 = sdx * sdx + sdz * sdz
+                if sl2 < 1e-6:
+                    continue
+                raw_t = ((tx - ax) * sdx + (tz - az) * sdz) / sl2
+                if raw_t < -0.05 or raw_t > 1.05:
+                    continue
+                t = max(0.0, min(1.0, raw_t))
+                sl = math.sqrt(sl2)
+                signed_other = ((tx - ax) * (-sdz) + (tz - az) * sdx) / sl
+                other_hw = pay["hl"] if signed_other >= 0.0 else pay["hr"]
+                if abs(signed_other) > other_hw + pad_r:
+                    continue
                 oy = pay["ay"] * (1 - t) + pay["by"] * t
-                if oy < y_top - 2.0:
-                    best = oy if best is None else max(best, oy)
-        return best
+                osoffit = oy - pay["thick"]
+                # Allow shared support ONLY when other deck is flush at the same elevation and our pier stops cleanly beneath its soffit
+                if abs(oy - own_deck_y) <= 0.7 and hi_y <= osoffit + 0.15:
+                    continue
+                # Conflict if vertical column/cap intersects [osoffit - 0.5, oy + 1.2] or pier top pokes above other deck
+                if lo_y <= oy + 1.2 and hi_y >= osoffit - 0.5:
+                    return True
+        return False
 
     for sp in spans:
         verts = sp["verts"]
@@ -1236,7 +1554,6 @@ def main():
         total = arc[-1]
         if total < 16.0 or sp["max_clear"] < 3.0:
             continue
-        # Step along span every ~26 m
         spacing = 26.0
         n_bents = max(1, int(round((total - 14.0) / spacing)))
         if total < 36.0:
@@ -1276,58 +1593,65 @@ def main():
                 lnx, lnz = -tz, tx
                 width = hl + hr
                 if width <= 11.5:
-                    offsets = [0.0]
-                    rad = 0.85
+                    offset_layouts = [([0.0], 0.85, False)]
                 else:
-                    offsets = [hl * 0.50, -hr * 0.50]
-                    rad = 0.95
+                    # Try normal interior double columns first, then outer straddle-bent columns (for viaducts straddling
+                    # a parallel city street underneath, like Central Freeway over 13th St, #249).
+                    offset_layouts = [
+                        ([hl * 0.50, -hr * 0.50], 0.95, False),
+                        ([max(2.0, hl - 0.9), -max(2.0, hr - 0.9)], 0.90, True),
+                    ]
 
-                cols_ok = []
-                for off in offsets:
-                    px = x + lnx * off
-                    pz = z + lnz * off
-                    # Avoid standing inside a building or on a lower road carriageway or too close to another pier!
-                    samp = sampler.sample(px, pz, win=1)
-                    if samp is None or samp[3]:  # building
-                        break
-                    pg = samp[0]
-                    if soffit - pg < 1.8:
-                        break
-                    if not column_clear_of_roads(px, pz, sp["layer"], rad):
-                        break
-                    # Check if a lower bridge deck passes directly underneath this column
-                    ld = lower_deck_under(px, pz, soffit, sp["idx"])
-                    if ld is not None:
-                        # Don't drop a pier right through the middle of a lower roadway!
-                        break
-                    # Avoid placing duplicate pier within 5 m of an existing pier
-                    too_close = False
-                    for ax, az, _, _, _, _ in pier_grid.query_point(px, pz):
-                        if math.hypot(px - ax, pz - az) < 5.0:
-                            too_close = True
+                for offsets, rad, is_straddle in offset_layouts:
+                    cols_ok = []
+                    for ci_off, off in enumerate(offsets):
+                        px = x + lnx * off
+                        pz = z + lnz * off
+                        samp = sampler.sample(px, pz, win=1)
+                        if samp is None or samp[3]:  # building
                             break
-                    if too_close:
+                        pg = samp[0]
+                        if soffit - pg < 1.8:
+                            break
+                        if not column_clear_of_roads(px, pz, sp["layer"], rad):
+                            break
+                        if len(offsets) == 1:
+                            cl, cr = max(1.2, hl - 1.0), max(1.2, hr - 1.0)
+                        elif is_straddle:
+                            # Straddle column on left edge extends cap inward (-ln); right edge extends inward (+ln)
+                            cl, cr = (1.0, max(2.0, hl * 0.65)) if ci_off == 0 else (max(2.0, hr * 0.65), 1.0)
+                        else:
+                            cl, cr = max(1.4, hl * 0.35), max(1.4, hr * 0.35)
+                        if pier_conflicts_with_deck(px, pz, pg - 1.5, soffit + 0.1, rad, lnx, lnz, cl, cr, sp["idx"], y):
+                            break
+                        too_close = False
+                        for ax, az, _, _, _, _ in pier_grid.query_point(px, pz):
+                            if math.hypot(px - ax, pz - az) < 5.0:
+                                too_close = True
+                                break
+                        if too_close:
+                            break
+                        cols_ok.append((px, pz, pg, cl, cr))
+                    if len(cols_ok) == len(offsets):
+                        for px, pz, pg, cl, cr in cols_ok:
+                            piers.append({
+                                "x": round(px, 2),
+                                "z": round(pz, 2),
+                                "y_top": round(soffit + 0.1, 2),
+                                "y_bot": round(pg - 1.5, 2),
+                                "rad": round(rad, 2),
+                                "nx": round(lnx, 4),
+                                "nz": round(lnz, 4),
+                                "cap_l": round(cl, 2),
+                                "cap_r": round(cr, 2),
+                            })
+                            pier_grid.add(px, pz, px, pz, 5.0, None)
+                        placed = True
                         break
-                    cols_ok.append((px, pz, pg))
-                if len(cols_ok) == len(offsets):
-                    for px, pz, pg in cols_ok:
-                        piers.append({
-                            "x": round(px, 2),
-                            "z": round(pz, 2),
-                            "y_top": round(soffit + 0.1, 2),
-                            "y_bot": round(pg - 1.5, 2),
-                            "rad": round(rad, 2),
-                            # Store bent cap direction & half-span on first column of bent
-                            "nx": round(lnx, 4),
-                            "nz": round(lnz, 4),
-                            "cap_l": round(max(1.2, hl - 1.0) if len(offsets) == 1 else max(1.4, hl * 0.35), 2),
-                            "cap_r": round(max(1.2, hr - 1.0) if len(offsets) == 1 else max(1.4, hr * 0.35), 2),
-                        })
-                        pier_grid.add(px, pz, px, pz, 5.0, None)
-                    placed = True
+                if placed:
                     break
 
-    print(f"Pass 5: placed {len(piers)} road-clear concrete viaduct piers")
+    print(f"Pass 5: placed {len(piers)} road- and deck-clear concrete viaduct piers")
 
     # ── PASS 6: 3D RDP Simplification & Serialization ──
     out_spans = []

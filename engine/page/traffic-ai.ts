@@ -69,6 +69,7 @@ export interface DetourResult {
 
 export interface ObstacleBox {
   readonly x: number
+  readonly y?: number
   readonly z: number
   readonly hx: number
   readonly hz: number
@@ -84,6 +85,7 @@ export interface ObstacleBox {
 export interface LaneClearQuery {
   readonly id: number
   readonly x: number
+  readonly y?: number
   readonly z: number
   readonly hx: number
   readonly hz: number
@@ -335,6 +337,8 @@ export function isLaneClear(q: LaneClearQuery, obstacles: readonly ObstacleBox[]
   for (let i = 0; i < obstacles.length; i++) {
     const ob = obstacles[i]
     if (ob.id !== undefined && ob.id === q.id) continue
+    // Vertically separated decks on multi-level viaducts / underpasses (> 2.5 m = 25 cells) never block lane changes (#249).
+    if (q.y !== undefined && ob.y !== undefined && Math.abs(q.y - ob.y) > 25) continue
     const dxT = ob.x - tx, dzT = ob.z - tz
     if (Math.abs(dxT) > scanR || Math.abs(dzT) > scanR) continue
 
@@ -415,6 +419,55 @@ export interface DetourCache {
 
 export function createDetourCache(maxEntries = 256): DetourCache {
   return { map: new Map(), maxEntries }
+}
+
+export interface TunnelCheckRoad {
+  readonly key: string
+  readonly flags: number
+  readonly tunnel?: boolean
+  readonly layer?: number
+  readonly highway?: string
+  readonly next: readonly string[]
+}
+
+/**
+ * Returns true if a one-way road segment leads EXCLUSIVELY into closed unexcavated tunnels (`tunnel || layer < 0`)
+ * within `maxDepth` hops (with zero non-tunnel open exits and no unloaded frontier). Prevents AI traffic from
+ * spawning on or turning into tunnel-mouth dead-end stubs (e.g. Main Post, Battery, MacArthur, Toll Plaza tunnels
+ * along US-101 Presidio Parkway) and piling up at portal walls (#249).
+ */
+export function isClosedTunnelApproach(
+  road: TunnelCheckRoad,
+  getRoad: (key: string) => TunnelCheckRoad | undefined,
+  maxDepth = 6,
+): boolean {
+  // Only apply to one-way roads (two-way streets can turn around cleanly; one-way freeway approaches cannot).
+  if ((road.flags & 1) === 0) return false
+  if (road.tunnel || (road.layer ?? 0) < 0) return true
+  if (!road.next.length) return false
+  let sawTunnel = false
+  const visited = new Set<string>([road.key])
+  const queue: { r: TunnelCheckRoad; depth: number }[] = [{ r: road, depth: 0 }]
+  while (queue.length) {
+    const { r, depth } = queue.shift()!
+    if (!r.next.length) return false
+    for (const nk of r.next) {
+      const n = getRoad(nk)
+      // Unloaded frontier (e.g. Golden Gate Bridge heading into Marin): NOT a closed tunnel dead-end!
+      if (!n) return false
+      if (n.tunnel || (n.layer ?? 0) < 0) {
+        sawTunnel = true
+        continue
+      }
+      // Reached depth cap while still on open surface/bridge roads -> open continuation exists.
+      if (depth + 1 >= maxDepth) return false
+      if (!visited.has(n.key)) {
+        visited.add(n.key)
+        queue.push({ r: n, depth: depth + 1 })
+      }
+    }
+  }
+  return sawTunnel
 }
 
 /** Canonical cache signature for the currently blocked/congested road set. */

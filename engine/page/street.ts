@@ -40,6 +40,7 @@ import {
   EMERGENCY_SPAWN_SHARE,
   emitEmergencyFlashers,
   evaluateSirenYield,
+  isClosedTunnelApproach,
   isLaneClear,
   planLocalDetour,
   rainDrivingFactors,
@@ -2449,9 +2450,11 @@ export function street(o: {
   /** Whether cars may go along a road: not where its line runs under a roof (a tunnel, or a building over it: the footing there is the roof's). */
   /** How many roads may be looked over in a frame: each costs a few dozen questions of the land. Unknown, a road is not taken this frame. */
   let probes = 0
-  /** Whether something this wide (half its width, cells) standing at a place reaches into any road's lanes. */
+  /** Whether something this wide (half its width, cells) standing at a place reaches into any ground-level road's lanes. */
   const inLane = (x: number, z: number, half: number) => {
     for (const r of roadGrid.get(cell(Math.floor(x / GRID), Math.floor(z / GRID))) ?? []) {
+      // Overhead elevated viaducts/bridges and underground tunnels never occupy ground-level street parking lanes (#249).
+      if (r.layer > 0 || r.bridge || r.tunnel || r.layer < 0) continue
       for (let i = 0; i + 3 < r.p.length; i += 2) {
         const ax = r.p[i], az = r.p[i + 1], bx = r.p[i + 2] - ax, bz = r.p[i + 3] - az, l2 = bx * bx + bz * bz
         if (!l2) continue
@@ -2549,11 +2552,15 @@ export function street(o: {
       return { tx: tmp.tx, tz: tmp.tz }
     },
   }
+  const roadLookup = (k: string) => roads.get(k)
+  const leadsToClosedTunnel = (r: Road, depth = 6) => isClosedTunnelApproach(r, roadLookup, depth)
+  const isImmediateTunnelMouth = (r: Road) => r.next.some((k) => { const n = roads.get(k); return !!n && (n.tunnel || n.layer < 0) })
   /** The road a vehicle takes next at a road's end: liking a straight way and a wide one; detours locally around blocked/congested outgoing roads. */
   const choose = (r: Road, kind = 'car'): Road | null => {
     let anyBlocked = false
     let total = 0
     const all: [Road, number, number][] = []
+    const tunnelOnly: [Road, number, number][] = []
     for (const k of r.next) {
       const n = roads.get(k)
       if (!n) continue
@@ -2565,7 +2572,11 @@ export function street(o: {
       if (kind === 'trolley') like *= n.wired ? 50 : 0.02
       else if (kind === 'bus') like *= n.cls >= 3 ? 8 : n.cls === 2 ? 1 : 0.05
       else if (kind === 'truck') like *= n.cls >= 2 ? 3 : n.flags & 4 ? 0.02 : 0.5
-      all.push([n, like, straight])
+      // Prefer open continuations over closed tunnel dead-ends or canopy-blocked toll lanes when an alternate exit exists,
+      // but never strand cars mid-viaduct when the only continuation ahead enters a tunnel portal (#249).
+      const deadNext = n.next.length > 0 && n.next.every((nk) => { const nn = roads.get(nk); return !!nn && nn.open === false })
+      if (leadsToClosedTunnel(n) || deadNext) tunnelOnly.push([n, like, straight])
+      else all.push([n, like, straight])
     }
     if (anyBlocked) {
       const detour = planLocalDetour(detourGraph, r, activeCongested, { kind, cache: detourCache, blockedSignature: activeBlockedSig })
@@ -2574,10 +2585,11 @@ export function street(o: {
         if (picked) { aiStats.detours++; return picked }
       }
     }
-    if (!all.length) return null
+    const pool = all.length ? all : tunnelOnly
+    if (!pool.length) return null
     // Avoid sharp hairpin/acute turns (> ~115°, e.g. diagonal Columbus Ave turn-backs across adjacent lanes) whenever any gentler continuation exists.
-    const gentle = all.filter(([, , straight]) => straight >= -0.42)
-    const options = gentle.length ? gentle : all
+    const gentle = pool.filter(([, , straight]) => straight >= -0.42)
+    const options = gentle.length ? gentle : pool
     for (const [, like] of options) total += like
     let pick = random() * total
     for (const [n, like] of options) { pick -= like; if (pick <= 0) return n }
@@ -2715,7 +2727,7 @@ export function street(o: {
       let lo = 0, hi = shares.length - 1
       while (lo < hi) { const m = (lo + hi) >> 1; if (shares[m] < pick) lo = m + 1; else hi = m }
       const r = near[lo]
-      if (!r || !open(r)) continue
+      if (!r || !open(r) || leadsToClosedTunnel(r, 2)) continue
       const s = random() * r.len, lane = Math.floor(random() * r.lanes)
       lanePoint(r, lane, s, P)
       const sg = o.land.ground_at(Math.round(P.x), Math.round(P.z))
@@ -3187,13 +3199,13 @@ export function street(o: {
       if (c.rtStuck) rtStuckCount++
       const stalled = !!c.rtStuck || (c.v < 2 && !c.queued && (c.stuck ?? 0) > 1.2)
       obstacles.push({ x: c.x, y: c.y, z: c.z, long: c.model.long / 2, wide: c.model.wide / 2, v: c.v, hx: ch, hz: sh, id: c.id, car: c, stalled })
-      aiObstacles.push({ x: c.x, z: c.z, halfL: c.model.long / 2, halfW: c.model.wide / 2, v: c.v, hx: ch, hz: sh, id: c.id, stalled })
+      aiObstacles.push({ x: c.x, y: c.y, z: c.z, halfL: c.model.long / 2, halfW: c.model.wide / 2, v: c.v, hx: ch, hz: sh, id: c.id, stalled })
       // Reserve destination lane slot for cars mid-lane-change or mid-overtake so queued cars never merge into the same spot.
       if (c.road && (Math.abs(c.laneShift ?? 0) > 2 || c.overtake)) {
         lanePoint(c.road, c.lane!, c.s!, P)
         const targetSh = c.overtake ? c.overtake.shiftTarget : 0
         aiObstacles.push({
-          x: P.x - P.tz * targetSh, z: P.z + P.tx * targetSh,
+          x: P.x - P.tz * targetSh, y: c.y, z: P.z + P.tx * targetSh,
           halfL: c.model.long / 2 + 4, halfW: c.model.wide / 2 + 1,
           v: c.v, hx: P.tx, hz: P.tz, id: c.id,
         })
@@ -3219,13 +3231,13 @@ export function street(o: {
     for (const c of depotCars) {
       const ch = Math.cos(c.heading), sh = Math.sin(c.heading)
       obstacles.push({ x: c.x, y: c.y, z: c.z, long: c.model.long / 2, wide: c.model.wide / 2, v: c.v, hx: ch, hz: sh, id: c.id, car: c })
-      aiObstacles.push({ x: c.x, z: c.z, halfL: c.model.long / 2, halfW: c.model.wide / 2, v: c.v, hx: ch, hz: sh, id: c.id })
+      aiObstacles.push({ x: c.x, y: c.y, z: c.z, halfL: c.model.long / 2, halfW: c.model.wide / 2, v: c.v, hx: ch, hz: sh, id: c.id })
     }
     // Parked cars, which no place puts in a lane (inLane); and the holes blasts made in the road.
     for (const c of parked.values()) if (!c.thing) {
       const ch = Math.cos(c.heading), sh = Math.sin(c.heading)
       obstacles.push({ x: c.x, y: c.y, z: c.z, long: c.model.long / 2, wide: c.model.wide / 2, v: 0, hx: ch, hz: sh })
-      aiObstacles.push({ x: c.x, z: c.z, halfL: c.model.long / 2, halfW: c.model.wide / 2, v: 0, hx: ch, hz: sh })
+      aiObstacles.push({ x: c.x, y: c.y, z: c.z, halfL: c.model.long / 2, halfW: c.model.wide / 2, v: 0, hx: ch, hz: sh })
     }
     for (const h of craters) {
       obstacles.push({ x: h.x, z: h.z, long: h.r, wide: h.r, v: 0, hx: 1, hz: 0, isCrater: true })
@@ -3234,12 +3246,12 @@ export function street(o: {
     for (let j = 0; j < cables.length; j++) {
       const c = cables[j], ch = Math.cos(c.heading), sh = Math.sin(c.heading)
       obstacles.push({ x: c.x, y: c.y, z: c.z, long: c.model.long / 2, wide: c.model.wide / 2, v: c.v, hx: ch, hz: sh, id: c.id, car: c })
-      aiObstacles.push({ x: c.x, z: c.z, halfL: c.model.long / 2, halfW: c.model.wide / 2, v: c.v, hx: ch, hz: sh, id: c.id })
+      aiObstacles.push({ x: c.x, y: c.y, z: c.z, halfL: c.model.long / 2, halfW: c.model.wide / 2, v: c.v, hx: ch, hz: sh, id: c.id })
     }
     for (let j = 0; j < trams.length; j++) {
       const c = trams[j], ch = Math.cos(c.heading), sh = Math.sin(c.heading)
       obstacles.push({ x: c.x, y: c.y, z: c.z, long: c.model.long / 2, wide: c.model.wide / 2, v: c.v, hx: ch, hz: sh, id: c.id, car: c })
-      aiObstacles.push({ x: c.x, z: c.z, halfL: c.model.long / 2, halfW: c.model.wide / 2, v: c.v, hx: ch, hz: sh, id: c.id })
+      aiObstacles.push({ x: c.x, y: c.y, z: c.z, halfL: c.model.long / 2, halfW: c.model.wide / 2, v: c.v, hx: ch, hz: sh, id: c.id })
     }
     aliveBoxes.length = 0
     for (const th of o.alive.things) {
@@ -3248,7 +3260,7 @@ export function street(o: {
         const hl = Math.max(th.size[0], th.size[2]) / 2, hw = Math.min(th.size[0], th.size[2]) / 2
         const v = th.state ? Math.abs(th.state.speed ?? 0) : 0
         obstacles.push({ x: w.at[0], y: w.at[1], z: w.at[2], long: hl, wide: hw, v, hx: w.front[0], hz: w.front[2], alive: true })
-        aiObstacles.push({ x: w.at[0], z: w.at[2], halfL: hl, halfW: hw, v, hx: w.front[0], hz: w.front[2] })
+        aiObstacles.push({ x: w.at[0], y: w.at[1], z: w.at[2], halfL: hl, halfW: hw, v, hx: w.front[0], hz: w.front[2] })
         aliveBoxes.push({ x: w.at[0], y: w.at[1], z: w.at[2], heading: Math.atan2(w.front[2], w.front[0]), halfL: hl, halfW: hw })
       }
     }
@@ -3296,7 +3308,7 @@ export function street(o: {
       let safeSirenTarget = sy.targetShift
       if (safeSirenTarget > 0.5) {
         const deltaNeed = safeSirenTarget - (c.sirenYieldShift ?? 0)
-        if (deltaNeed > 0.5 && !isLaneClear({ id: c.id, x: c.x, z: c.z, hx, hz, halfL: c.model.long / 2, halfW: c.model.wide / 2, v: c.v, lateralShift: deltaNeed, forwardClear: 12, rearClear: 8, margin: 2 }, aiObstacles)) {
+        if (deltaNeed > 0.5 && !isLaneClear({ id: c.id, x: c.x, y: c.y, z: c.z, hx, hz, halfL: c.model.long / 2, halfW: c.model.wide / 2, v: c.v, lateralShift: deltaNeed, forwardClear: 12, rearClear: 8, margin: 2 }, aiObstacles)) {
           safeSirenTarget = Math.max(c.sirenYieldShift ?? 0, safeSirenTarget * 0.45)
         }
       }
@@ -3383,7 +3395,12 @@ export function street(o: {
           }
         }
       }
-      if (!c.next && left < 220) { if (c.route && c.route.i + 1 >= c.route.piece.keys.length) c.route = undefined; c.next = nextOf(c, r); if (!c.next && left - 10 < gap) { gap = left - 10; lead = 0; why = 'end' } }
+      if (!c.next && left < 220) {
+        if (c.route && c.route.i + 1 >= c.route.piece.keys.length) c.route = undefined
+        c.next = nextOf(c, r)
+        // Cruise smoothly into closed tunnel portals (vanishing at the mouth below) instead of braking to a stop mid-freeway (#249).
+        if (!c.next && !isImmediateTunnelMouth(r) && left - 10 < gap) { gap = left - 10; lead = 0; why = 'end' }
+      }
       // Individualized driver speed, rain wet-surface scaling, cornering slowdown, siren yield cap, and blast shock.
       let v0 = limit(r) * profile.speedBias * rf.topSpeedScale
       const nowDrive = performance.now() / 1000
@@ -3558,7 +3575,7 @@ export function street(o: {
             if (alt < 0 || alt >= r.lanes) continue
             const deltaOff = laneOff(r, alt) - laneOff(r, c.lane!)
             if (isLaneClear({
-              id: c.id, x: c.x, z: c.z, hx, hz,
+              id: c.id, x: c.x, y: c.y, z: c.z, hx, hz,
               halfL: c.model.long / 2, halfW: c.model.wide / 2, v: c.v,
               lateralShift: deltaOff, margin: 4.5,
             }, aiObstacles)) {
@@ -3572,7 +3589,7 @@ export function street(o: {
               letGo(c)
               // Reserve new lane spot immediately for trailing cars evaluated later in the same tick.
               lanePoint(r, alt, c.s!, Q)
-              aiObstacles.push({ x: Q.x, z: Q.z, halfL: c.model.long / 2 + 4, halfW: c.model.wide / 2 + 1, v: c.v, hx: Q.tx, hz: Q.tz, id: c.id })
+              aiObstacles.push({ x: Q.x, y: c.y, z: Q.z, halfL: c.model.long / 2 + 4, halfW: c.model.wide / 2 + 1, v: c.v, hx: Q.tx, hz: Q.tz, id: c.id })
               shifted = true
               break
             }
@@ -3586,7 +3603,7 @@ export function street(o: {
           for (const shiftCand of candShifts) {
             const opposing = !(r.flags & 1) && shiftCand < 0
             if (isLaneClear({
-              id: c.id, x: c.x, z: c.z, hx, hz,
+              id: c.id, x: c.x, y: c.y, z: c.z, hx, hz,
               halfL: c.model.long / 2, halfW: c.model.wide / 2, v: c.v,
               lateralShift: shiftCand, forwardClear: passDist, opposingLane: opposing, margin: 4,
             }, aiObstacles)) {
@@ -3597,7 +3614,7 @@ export function street(o: {
               c.laneChangeCoolAt = simTime + 1.4
               aiStats.laneChanges++
               lanePoint(r, c.lane!, c.s!, Q)
-              aiObstacles.push({ x: Q.x - Q.tz * shiftCand, z: Q.z + Q.tx * shiftCand, halfL: c.model.long / 2 + 6, halfW: c.model.wide / 2 + 1, v: c.v, hx: Q.tx, hz: Q.tz, id: c.id })
+              aiObstacles.push({ x: Q.x - Q.tz * shiftCand, y: c.y, z: Q.z + Q.tx * shiftCand, halfL: c.model.long / 2 + 6, halfW: c.model.wide / 2 + 1, v: c.v, hx: Q.tx, hz: Q.tz, id: c.id })
               shifted = true
               break
             }
@@ -3612,7 +3629,7 @@ export function street(o: {
         const pastOb = c.overtake.roadKey !== r.key || c.s! >= c.overtake.clearS
         if (pastOb) {
           const retShift = -(c.overtakeShift ?? 0)
-          if (Math.abs(retShift) < 1 || isLaneClear({ id: c.id, x: c.x, z: c.z, hx, hz, halfL: c.model.long / 2, halfW: c.model.wide / 2, v: c.v, lateralShift: retShift, forwardClear: 28, rearClear: 18, margin: 3.5 }, aiObstacles)) {
+          if (Math.abs(retShift) < 1 || isLaneClear({ id: c.id, x: c.x, y: c.y, z: c.z, hx, hz, halfL: c.model.long / 2, halfW: c.model.wide / 2, v: c.v, lateralShift: retShift, forwardClear: 28, rearClear: 18, margin: 3.5 }, aiObstacles)) {
             c.overtake = undefined
           }
         }
@@ -3653,11 +3670,19 @@ export function street(o: {
         } else if (unseen(c.x, c.z, view)) { letGo(c); hide(c); traffic.splice(i, 1); continue }
       }
       // At the end of a road that goes nowhere it may (mapping ends there, or the way on is closed): it turns round,
-      // or clears cleanly on one-way stubs where no reverse road exists so it cannot stall the lane forever (#129).
-      if (!c.next && c.stuck! > 4 && c.road!.len - c.s! < 40) {
-        const back = roads.get(`${c.road!.way}/${c.road!.b}/${c.road!.a}`)
-        if (back && open(back)) { c.prev = null; c.road = back; c.s = 0; c.lane = Math.min(c.lane!, back.lanes - 1); c.laneShift = 0; c.overtake = undefined; c.overtakeShift = 0; c.route = undefined; c.next = choose(back, c.model.kind); c.stuck = 0; letGo(c) }
-        else if (c.stuck! > 6) { letGo(c); hide(c); traffic.splice(i, 1); continue }
+      // cruises into and retires cleanly at closed tunnel mouths (#249), or clears on one-way stubs where no reverse exists (#129).
+      if (!c.next && c.road!.len - c.s! < 40) {
+        if (isImmediateTunnelMouth(c.road!) && (c.road!.len - c.s! < 14 || c.stuck! > 0.5)) {
+          letGo(c); hide(c); traffic.splice(i, 1); continue
+        }
+        if ((c.road!.flags & 1) !== 0 && c.road!.next.length > 0 && c.stuck! > 1.8) {
+          letGo(c); hide(c); traffic.splice(i, 1); continue
+        }
+        if (c.stuck! > 4) {
+          const back = roads.get(`${c.road!.way}/${c.road!.b}/${c.road!.a}`)
+          if (back && open(back)) { c.prev = null; c.road = back; c.s = 0; c.lane = Math.min(c.lane!, back.lanes - 1); c.laneShift = 0; c.overtake = undefined; c.overtakeShift = 0; c.route = undefined; c.next = choose(back, c.model.kind); c.stuck = 0; letGo(c) }
+          else if (c.stuck! > 6) { letGo(c); hide(c); traffic.splice(i, 1); continue }
+        }
       }
       while (c.s! >= c.road!.len) {
         if (!c.next) break

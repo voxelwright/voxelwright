@@ -46,7 +46,7 @@ pub const REALM_MOST: i32 = 16;
 pub fn reach(sort: u32) -> Option<[f32; 6]> {
     match sort {
         SALESFORCE => Some([-34.0, 0.0, -34.0, 34.0, 327.0, 34.0]),
-        GOLDEN_GATE => Some([GG_SOUTH - 10.0, -30.0, -100.0, GG_NORTH + 1.0, GG_TOP + 1.0, 54.0]),
+        GOLDEN_GATE => Some([GG_SOUTH - 10.0, -30.0, -100.0, GG_NORTH + 1.0, GG_TOP + 1.0, 96.0]),
         TRANSAMERICA => Some([-29.0, 0.0, -29.0, 29.0, TA_TOP + 1.0, 29.0]),
         BAY_BRIDGE => Some([BB_WEST - 16.0, -30.0, -30.0, BB_EAST + 16.0, 162.0, 30.0]),
         FERRY_BUILDING => Some([-104.0, 0.0, -29.0, 103.0, FB_TOP + 1.0, 33.0]),
@@ -81,7 +81,8 @@ pub fn owns(sort: u32, u: f32, y: f32, w: f32) -> bool {
         GOLDEN_GATE => {
             ((-1095.0..=1095.0).contains(&u) && w.abs() <= 30.0 && (y <= 0.0 || y >= 22.0))
                 || ((u + GG_TOWER).abs() <= 42.0 && w.abs() <= 52.0 && y >= 0.0)
-                || ((-1265.0..-1090.0).contains(&u) && w.abs() <= 34.0 && y >= 0.0)
+                || ((-1155.0..-1090.0).contains(&u) && w.abs() <= 34.0 && y >= 0.0)
+                || ((GG_SOUTH..-1145.0).contains(&u) && gg_offset(u, w).abs() <= 19.0 && y >= 0.0)
                 || ((1050.0..GG_NORTH).contains(&u) && gg_offset(u, w).abs() <= 17.0 && y >= 0.0)
         }
         BAY_BRIDGE => (BB_WEST..=BB_EAST).contains(&u) && w.abs() <= 26.0 && (y <= 0.0 || y >= 24.0),
@@ -110,7 +111,7 @@ pub fn surface_at(sort: u32, u: f32, w: f32, _ground_m: f32, s: f32) -> Option<K
 /// ground `c.g`), allowing gardens and sloped valley parterres to hug hills while buildings stay level (#60).
 pub fn kind_at_world(sort: u32, u: f32, up: f32, over_g: f32, w: f32, s: f32) -> Kind {
     match sort {
-        GOLDEN_GATE if u > GG_ANCHOR_N && up - over_g >= gg_road(u) => 0,
+        GOLDEN_GATE if (u > GG_ANCHOR_N || u < GG_ANCHOR_S) && up - over_g >= gg_road(u) => 0,
         JAPANESE_TEA_GARDEN => japanese_tea_garden(u, over_g, w, s),
         BOTANICAL_GARDEN => botanical_garden(u, over_g, w, s),
         CONSERVATORY if w > 33.0 && over_g > 0.0 => {
@@ -943,7 +944,8 @@ fn fine_arts(u: f32, y: f32, w: f32, s: f32) -> Kind {
 // photographs, not surveyed; the south approach is drawn straight and in truth curves.
 const GG_TOWER: f32 = 640.0;
 const GG_PYLON: f32 = 983.0;
-const GG_SOUTH: f32 = -1340.0;
+/// Road contact on the Golden Gate Toll Plaza on the surveyed midpoint of the two US 101 carriageways (#249).
+const GG_SOUTH: f32 = -1316.0;
 /// Road contact in tile 0/182_250 on the mapped midpoint of the two US 101 carriageways.
 const GG_NORTH: f32 = 1413.0;
 const GG_TOP: f32 = 227.0;
@@ -951,6 +953,16 @@ const GG_TOP: f32 = 227.0;
 const GG_PLANE: f32 = 13.7;
 const GG_PANEL: f32 = 7.62;
 
+/// The south anchorage's far face: past it the roadway curves east onto the San Francisco Toll Plaza (#249).
+const GG_ANCHOR_S: f32 = -1150.0;
+/// Bare-earth Toll Plaza abutment height (NAVD88 - 1 m) where the south approach meets the plaza ground at u = -1310..-1316 m.
+const GG_SOUTH_LANDING_Y: f32 = 54.9;
+/// US 101's middle line over the south approach, (u, w): surveyed midpoint of OSM ways 537838948 and 595194543,
+/// leaving the bridge's axis at u = -1140 m and curving smoothly east onto the Toll Plaza (#249).
+const GG_101_SOUTH: [(f32, f32); 11] = [
+    (-1330.0, 74.0), (-1310.0, 62.2), (-1300.0, 56.3), (-1280.0, 44.5), (-1260.0, 33.9),
+    (-1240.0, 24.4), (-1220.0, 16.7), (-1200.0, 10.5), (-1180.0, 5.6), (-1160.0, 2.4), (-1140.0, 0.0),
+];
 /// The north anchorage's far face: past it the roadway is the north approach, carrying US 101 onto Marin.
 const GG_ANCHOR_N: f32 = 1110.0;
 /// Where the north approach lands, and how high: the deck meets tile 0/182_250's ground (USGS CA_SanFrancisco_B23
@@ -962,8 +974,15 @@ const GG_LANDING_Y: f32 = 73.0;
 const GG_101: [(f32, f32); 9] =
     [(1220.0, 0.0), (1253.0, -3.5), (1282.0, -8.5), (1311.0, -16.5), (1325.0, -21.5), (1354.0, -34.5), (1380.0, -48.5), (1405.0, -66.0), (1425.0, -81.0)];
 
-/// Where 101's middle line is across the frame (w) at `u`, and how it turns there (dw/du): the axis south of the bend.
+/// Where 101's middle line is across the frame (w) at `u`, and how it turns there (dw/du): straight between anchorages,
+/// curving east onto the San Francisco Toll Plaza south of -1140 m and west towards Marin north of 1220 m (#249).
 fn gg_line(u: f32) -> (f32, f32) {
+    if u < GG_101_SOUTH[GG_101_SOUTH.len() - 1].0 {
+        let i = GG_101_SOUTH.iter().position(|p| p.0 >= u).unwrap_or(GG_101_SOUTH.len() - 1).max(1);
+        let ((u0, w0), (u1, w1)) = (GG_101_SOUTH[i - 1], GG_101_SOUTH[i]);
+        let turn = (w1 - w0) / (u1 - u0);
+        return (w0 + turn * (u - u0), turn);
+    }
     if u <= GG_101[0].0 {
         return (0.0, 0.0);
     }
@@ -975,18 +994,22 @@ fn gg_line(u: f32) -> (f32, f32) {
 
 /// Perpendicular distance from the carriageway centre, measured in metres.
 fn gg_offset(u: f32, w: f32) -> f32 {
-    if u <= GG_101[0].0 { return w; }
+    if u >= GG_101_SOUTH[GG_101_SOUTH.len() - 1].0 && u <= GG_101[0].0 {
+        return w;
+    }
     let (centre, slope) = gg_line(u);
     (w - centre) / (1.0 + slope * slope).sqrt()
 }
 
-/// The ground road class doubled an elevated US 101 carriageway in this part of the gully.
+/// The ground road class doubled an elevated US 101 carriageway over the north Marin gully or the south Presidio bluff.
 pub fn draped_north_highway(u: f32, w: f32, ground: f32) -> bool {
-    (GG_ANCHOR_N..GG_NORTH).contains(&u) && gg_offset(u, w).abs() <= 15.0 && ground < gg_road(u) - 3.0
+    ((GG_ANCHOR_N..GG_NORTH).contains(&u) || (GG_SOUTH..GG_ANCHOR_S).contains(&u))
+        && gg_offset(u, w).abs() <= 15.0
+        && ground < gg_road(u) - 3.0
 }
 
 /// How high the roadway is: highest in the middle of the main span, falling away past the towers.
-/// Past the north anchorage it climbs evenly to where the approach lands.
+/// Past the north anchorage it climbs evenly to Marin; past the south anchorage it descends smoothly to the Toll Plaza (#249).
 fn gg_road(u: f32) -> f32 {
     let a = u.abs();
     if a <= GG_TOWER {
@@ -994,8 +1017,26 @@ fn gg_road(u: f32) -> f32 {
     } else if u > GG_ANCHOR_N {
         let from = 75.0 - 0.012 * (GG_ANCHOR_N - GG_TOWER);
         from + (GG_LANDING_Y - from) * ((u - GG_ANCHOR_N) / (GG_NORTH - GG_ANCHOR_N)).min(1.0)
+    } else if u < GG_ANCHOR_S {
+        let from = 75.0 - 0.012 * (-GG_ANCHOR_S - GG_TOWER);
+        from + (GG_SOUTH_LANDING_Y - from) * ((GG_ANCHOR_S - u) / (GG_ANCHOR_S - GG_SOUTH)).min(1.0)
     } else {
         75.0 - 0.012 * (a - GG_TOWER)
+    }
+}
+
+/// Elevated roadway driving surface height (metres above hero foot) for hero suspension bridges, so traffic in
+/// `street.ts` rides smoothly on top of Golden Gate Bridge and Bay Bridge instead of dropping to the ground/water (#249).
+pub fn bridge_deck_m(sort: u32, u: f32, w: f32, layer_hint: i32) -> Option<f32> {
+    match sort {
+        GOLDEN_GATE if (GG_SOUTH..GG_NORTH).contains(&u) && gg_offset(u, w).abs() <= 15.0 => {
+            Some(gg_road(u))
+        }
+        BAY_BRIDGE if (BB_WEST..=BB_EAST).contains(&u) && w.abs() <= BB_PLANE + 2.5 => {
+            let upper = bb_road(u);
+            Some(if layer_hint <= 1 { upper - 7.6 } else { upper })
+        }
+        _ => None,
     }
 }
 
@@ -1019,7 +1060,7 @@ fn member(off: f32, half: f32, s: f32) -> bool {
 fn golden_gate(u: f32, y: f32, w: f32, s: f32) -> Kind {
     let orange = kind(STEEL, colour(0, 4));
     let concrete = kind(CONCRETE, grey(5));
-    if !(-30.0..GG_TOP).contains(&y) || !(GG_SOUTH - 6.0..GG_NORTH).contains(&u) {
+    if !(-30.0..GG_TOP).contains(&y) || !(GG_SOUTH..GG_NORTH).contains(&u) {
         return 0;
     }
     let w = gg_offset(u, w);
@@ -1266,13 +1307,25 @@ const BB_EAST: f32 = 1436.4;
 const BB_PLANE: f32 = 10.1;
 const BB_PANEL: f32 = 9.14;
 const BB_ROAD: f32 = 66.0;
+/// Surveyed upper-deck height at the San Francisco west anchorage (Rincon Hill I-80 approach, #249).
+const BB_WEST_ROAD: f32 = 53.2;
 /// Each tower: where it stands along the bridge, and how high.
 const BB_TOWERS: [(f32, f32); 4] = [(-1082.4, 160.0), (-378.5, 160.0), (378.5, 160.0), (1082.4, 160.0)];
+
+/// Upper-deck height along the Bay Bridge western span: descends evenly west of the Rincon tower to meet I-80 at 53.2 m (#249).
+fn bb_road(u: f32) -> f32 {
+    if u < BB_TOWERS[0].0 {
+        let t = ((BB_TOWERS[0].0 - u) / (BB_TOWERS[0].0 - BB_WEST)).clamp(0.0, 1.0);
+        BB_ROAD + (BB_WEST_ROAD - BB_ROAD) * t
+    } else {
+        BB_ROAD
+    }
+}
 
 /// How high a cable's middle is: hung between the towers' tops, and from each end tower and each inner tower down
 /// to an anchorage a little over the roadway.
 fn bb_cable(u: f32) -> Option<(f32, f32)> {
-    let ends = [(BB_WEST, BB_ROAD + 3.0), (0.0, BB_ROAD + 9.0), (BB_EAST, BB_ROAD + 3.0)];
+    let ends = [(BB_WEST, BB_WEST_ROAD + 3.0), (0.0, BB_ROAD + 9.0), (BB_EAST, BB_ROAD + 3.0)];
     let hung = |(u0, y0): (f32, f32), (u1, y1): (f32, f32), sag: f32| {
         let t = (u - u0) / (u1 - u0);
         (y0 + (y1 - y0) * t - 4.0 * sag * t * (1.0 - t), ((y1 - y0) - 4.0 * sag * (1.0 - 2.0 * t)) / (u1 - u0))
@@ -1302,7 +1355,8 @@ fn bay_bridge(u: f32, y: f32, w: f32, s: f32) -> Kind {
     if !(-30.0..162.0).contains(&y) || !(BB_WEST - 14.0..BB_EAST + 14.0).contains(&u) {
         return 0;
     }
-    let dy = y - BB_ROAD;
+    let road = bb_road(u);
+    let dy = y - road;
     // ── The anchorages: the one in the middle of the water, a block of concrete to under the roadway with a house
     // for the cables' ends over it; and one at each shore.
     if u.abs() <= 14.0 && aw <= 24.0 && (dy < -9.0 || aw > 13.0 && dy < 12.0) {
@@ -3286,6 +3340,33 @@ mod tests {
         assert!(!owns(GOLDEN_GATE, 1360.0, 0.0, 0.0));
         assert!(owns(GOLDEN_GATE, 1360.0, 0.0, -37.7));
         assert_ne!(kind_at(GOLDEN_GATE, 1360.0, gg_road(1360.0) - 0.05, -37.7, 0.1), 0);
+    }
+
+    #[test]
+    fn golden_gate_south_approach_curves_to_toll_plaza_and_bay_bridge_meets_west_approach() {
+        // Surveyed US-101 south approach (OSM ways 537838948 & 595194543, #249): curves east past u=-1140 m
+        // to meet the Golden Gate Toll Plaza at u=-1310..-1316 m, w=+62.2 m, y~55.2 m.
+        let deck = |u: f32, w: f32, ground: f32| {
+            let road = gg_road(u);
+            material(kind_at_world(GOLDEN_GATE, u, road - 0.05, road - 0.05 - ground, w, 0.1))
+        };
+        assert_eq!(deck(-1260.0, 33.9, 42.8), ASPHALT, "curved south approach deck follows US-101 east");
+        assert_eq!(deck(-1260.0, 0.0, 42.8), 0, "no detached straight approach sticking out west of the Toll Plaza");
+        assert!(!owns(GOLDEN_GATE, -1260.0, 20.0, 0.0), "old straight south axis is released to the bluff");
+        assert!(owns(GOLDEN_GATE, -1260.0, 20.0, 33.9), "curved south approach owns its corridor");
+        assert!((gg_road(-1310.0) - 55.4).abs() < 0.5, "south approach meets Toll Plaza ground: {}", gg_road(-1310.0));
+        assert_eq!(deck(-1325.0, 71.0, 54.8), 0, "past the Toll Plaza landing the road is the ground's");
+        assert!(draped_north_highway(-1240.0, 24.4, 38.8), "draped asphalt under south approach bluff is cleared");
+        assert!(!draped_north_highway(-1312.0, 63.0, 55.3), "Toll Plaza ground at landing stays road");
+        // Hero bridge deck height helper matches Golden Gate curved approach & Bay Bridge west slope (#249).
+        let gg_y = bridge_deck_m(GOLDEN_GATE, -1260.0, 33.9, 1).expect("GGB south approach deck height");
+        assert!((gg_y - gg_road(-1260.0)).abs() < 1e-4);
+        assert!(bridge_deck_m(GOLDEN_GATE, -1260.0, 0.0, 1).is_none(), "off-axis bluff has no hero deck");
+        let bb_up = bridge_deck_m(BAY_BRIDGE, BB_WEST, 0.0, 2).expect("Bay Bridge west upper deck");
+        let bb_lo = bridge_deck_m(BAY_BRIDGE, BB_WEST, 0.0, 1).expect("Bay Bridge west lower deck");
+        assert!((bb_up - BB_WEST_ROAD).abs() < 0.1 && (bb_up - bb_lo - 7.6).abs() < 0.1);
+        assert_eq!(material(bay_bridge(BB_WEST + 2.0, bb_up - 0.05, 0.05, 0.1)), ASPHALT);
+        assert_eq!(material(bay_bridge(BB_WEST + 2.0, bb_lo - 0.05, 0.05, 0.1)), ASPHALT);
     }
 
     #[test]
