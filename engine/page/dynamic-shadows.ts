@@ -133,6 +133,7 @@ export interface DynamicShadows {
     quat: Quat,
     com: Vec3,
     cell?: number,
+    firstInstance?: number,
   ): void
   /**
    * Uploads active casters and renders both cascades into the shadow map array.
@@ -638,7 +639,10 @@ export async function createDynamicShadows(
   // Pre-allocated CPU backing buffers (zero GC per frame).
   const uniformData = new Float32Array(new ArrayBuffer(UNIFORM_BYTES))
   const boxData = new Float32Array(new ArrayBuffer(maxBoxCasters * BOX_BYTES))
+  const meshSlotFloats = meshSlotStride >>> 2
+  const meshStage = new Float32Array(new ArrayBuffer(maxMeshDraws * meshSlotStride))
   const meshScratch = new Float32Array(new ArrayBuffer(MESH_PAYLOAD_BYTES))
+  let batchingMeshes = false
 
   // Reusable per-cascade render pass descriptors (zero GC per frame).
   const passDescs: readonly [GPURenderPassDescriptor, GPURenderPassDescriptor] = [
@@ -857,7 +861,11 @@ export async function createDynamicShadows(
     if (meshDraws >= maxMeshDraws) return -1
     const slot = meshDraws++
     const byteOffset = slot * meshSlotStride
-    device.queue.writeBuffer(meshUniformBuffer, byteOffset, meshScratch)
+    if (batchingMeshes) {
+      meshStage.set(meshScratch, slot * meshSlotFloats)
+    } else {
+      device.queue.writeBuffer(meshUniformBuffer, byteOffset, meshScratch)
+    }
     return byteOffset
   }
 
@@ -911,6 +919,7 @@ export async function createDynamicShadows(
     quat: Quat,
     com: Vec3,
     cell = 1,
+    firstInstance = 0,
   ): void {
     if (faceCount <= 0 || cell === 0) return
     meshScratch[0] = worldPos[0]
@@ -933,7 +942,7 @@ export async function createDynamicShadows(
     pass.setBindGroup(0, cascadeSharedBindGroups[activeCascade])
     pass.setBindGroup(1, meshBindGroup, [byteOffset])
     pass.setVertexBuffer(0, faceBuffer)
-    pass.draw(4, faceCount)
+    pass.draw(4, faceCount, 0, firstInstance)
   }
 
   function render(
@@ -949,12 +958,27 @@ export async function createDynamicShadows(
     }
     flushFrameUploads(true)
     const tsList = Array.isArray(timestampWrites) ? timestampWrites : [timestampWrites, undefined]
-    for (let c = 0; c < SHADOW_CASCADE_COUNT; c++) {
-      const cascade = c as 0 | 1
-      const pass = beginCascadePass(encoder, cascade, tsList[c])
-      if (boxCount > 0) drawBoxCasters(pass, cascade)
-      if (drawMeshes) drawMeshes(pass, cascade)
-      pass.end()
+    const meshStart = meshDraws
+    batchingMeshes = true
+    try {
+      for (let c = 0; c < SHADOW_CASCADE_COUNT; c++) {
+        const cascade = c as 0 | 1
+        const pass = beginCascadePass(encoder, cascade, tsList[c])
+        if (boxCount > 0) drawBoxCasters(pass, cascade)
+        if (drawMeshes) drawMeshes(pass, cascade)
+        pass.end()
+      }
+    } finally {
+      batchingMeshes = false
+    }
+    if (meshDraws > meshStart) {
+      device.queue.writeBuffer(
+        meshUniformBuffer,
+        meshStart * meshSlotStride,
+        meshStage,
+        meshStart * meshSlotFloats,
+        (meshDraws - meshStart) * meshSlotFloats,
+      )
     }
   }
 

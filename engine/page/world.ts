@@ -161,6 +161,7 @@ function holdsFiner(words: Int32Array): boolean {
   for (let i = 0; i < words.length;) {
     if (words[i] === 3 || words[i] === 4) return true
     if (words[i] === 0) i += 6
+    else if (words[i] === 5 && i + 1 < words.length && words[i + 1] >= 0) i += 2 + words[i + 1] * 7
     else if (i + 1 < words.length && words[i + 1] >= 0) i += 2 + words[i + 1] * 5
     else return false
   }
@@ -486,30 +487,62 @@ export class World {
           continue
         }
         if (reach.length >= 8) this.tidy(reach, ask.level, ask.sx, ask.sz)
+        const edits = stream(reach)
         const heights = new Int32Array(reach.length * 2)
         for (let i = 0; i < reach.length; i++) { heights[i * 2] = reach[i].box[1]; heights[i * 2 + 1] = reach[i].box[4] }
         w.busy++
         const askId = this.nextId++
         w.asked.add(askId)
         w.askedAt.set(askId, performance.now())
-        w.worker.postMessage({ id: askId, level: ask.level, sx: ask.sx, sz: ask.sz, y0: ask.y0, y1: ask.y1, edits: stream(reach), heights, fine: this.options.fine, bricks: this.options.bricks } satisfies Ask)
+        w.worker.postMessage({ id: askId, level: ask.level, sx: ask.sx, sz: ask.sz, y0: ask.y0, y1: ask.y1, edits, heights, fine: this.options.fine, bricks: this.options.bricks } satisfies Ask, [edits.buffer, heights.buffer])
       }
     }
   }
 
   /**
-   * A column's edits made fewer: once eight of them are rows, all its rows become one edit, put after every ball
-   * and blast (the core tells each of those to the rows before it, so nothing is lost by the order). A column that
-   * burns is edited ten times a second, and every sector of it made again is told all of them; a far column holds
-   * every row of what is built in it, and one edit of rows already merged is taken as it is.
+   * A column's edits made fewer: once eight of them are rows, its rows are compacted using size-tiered (LSM-style)
+   * merging so arriving small rubble edits never force re-merging a 100k-run collapse wave every 8 edits on the main
+   * thread. Balls stay before merged rows (the core applies later balls to earlier rows, preserving exact order).
    * With an edit of finer cells among them the order is kept: each run of edits of rows becomes one.
    */
   private tidy(reach: Edit[], level: number, sx: number, sz: number) {
-    const size = SIDE << level, out: Edit[] = [], rows = (e: Edit) => e.words[0] !== 0 && e.words[0] < 3
+    const size = SIDE << level, out: Edit[] = []
+    const rows = (e: Edit) => e.words[0] === 1 || e.words[0] === 2
+    const fine = (e: Edit) => e.words[0] === 3 || e.words[0] === 4
+    const compact = (e: Edit) => e.words[0] === 0 || e.words[0] === 5
     const merge = (edits: Edit[]) => this.options.merge(edits, level, sx * size, (sx + 1) * size, sz * size, (sz + 1) * size)
-    if (!reach.some((e) => e.words[0] >= 3)) {
-      if (reach.filter(rows).length < 8) return
-      out.push(...reach.filter((e) => e.words[0] === 0), merge(reach))
+    if (!reach.some(fine)) {
+      // Size-tiered compaction of contiguous `rows` runs between compact edits (`Ball` tag 0 / `Boxes` tag 5):
+      // never re-merges the full 500-edit history on the main thread when a few rubble edits arrive after a `Boxes` wave.
+      let changed = false
+      for (let i = 0; i < reach.length;) {
+        if (!rows(reach[i])) { out.push(reach[i++]); continue }
+        let j = i
+        while (j < reach.length && rows(reach[j])) j++
+        if (j - i < 8) {
+          for (let k = i; k < j; k++) out.push(reach[k])
+        } else {
+          // Within a long contiguous rows run, keep a large already-merged head untouched until tail reaches 25% of it.
+          let cut = i, tailWords = 0
+          for (let k = j - 1; k >= i; k--) {
+            const w = reach[k].words.length
+            if (k < j - 2 && w >= 20_000 && w >= tailWords * 4) { cut = k + 1; break }
+            tailWords += w
+          }
+          for (let k = i; k < cut; k++) out.push(reach[k])
+          if (j - cut >= 2) { out.push(merge(reach.slice(cut, j))); changed = true }
+          else if (cut < j) out.push(reach[cut])
+        }
+        i = j
+      }
+      if (!changed) {
+        // Also collapse across compact edits only when unmerged `rows` count stays high AND total row words stay bounded.
+        let rowCount = 0, rowWords = 0
+        for (let i = 0; i < reach.length; i++) if (rows(reach[i])) { rowCount++; rowWords += reach[i].words.length }
+        if (rowCount < 24 || rowWords > 160_000) return
+        out.length = 0
+        out.push(...reach.filter(compact), merge(reach))
+      }
     } else for (let i = 0; i < reach.length;) {
       let j = i
       while (j < reach.length && rows(reach[j])) j++

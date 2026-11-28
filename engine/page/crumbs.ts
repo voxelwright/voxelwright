@@ -882,13 +882,14 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
       if (material === 10 || material === 13) {
         this.burst(at, 1.3, Math.min(28, amount), colour, 0.24, 2.5, 0.38, 'splinter')
       } else {
-        this.burst(at, 2, amount * 3, colour, 0.8)
+        this.burst(at, 2, Math.min(72, amount * 3), colour, 0.8)
       }
     },
     burst(at, radius, count, colour, size, lasts = 2.5, fast = 1, shard = false) {
+      const n = Math.min(Math.max(0, Math.round(count)), 1024)
       const kind = shard === 'splinter' ? KIND_SPLINTER : shard ? KIND_SHARD : KIND_BLOCK
       const flags = FLAG_DEPTH_COLLIDE
-      for (let k = 0; k < count; k++) {
+      for (let k = 0; k < n; k++) {
         // Somewhere in the ball, thrown outwards and up.
         let dx = 0, dy = 0, dz = 0
         do { dx = Math.random() * 2 - 1; dy = Math.random() * 2 - 1; dz = Math.random() * 2 - 1 } while (dx * dx + dy * dy + dz * dz > 1)

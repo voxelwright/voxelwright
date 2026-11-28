@@ -8,6 +8,9 @@ import { steerScale } from '../page/steer.ts'
 import { clearWay } from '../page/eye.ts'
 import { street, trafficObstacleGap, stepDeepensOverlap } from '../page/street.ts'
 import { createRecorder } from '../page/recorder.ts'
+import { boxes as boxEdit, rows as rowsEdit, stream as streamEdits } from '../page/edits.ts'
+import { read as readTold } from '../page/told.ts'
+import { readFile } from 'node:fs/promises'
 import { createWalkGraph } from '../sf-walks.mjs'
 
 // ── 1. steerScale: CPU-bound guard, unclocked deadband, GPU-bound backoff, desktop fast-drop ──
@@ -258,4 +261,39 @@ import { createWalkGraph } from '../sf-walks.mjs'
   assert.ok(ring3 > 0 && ring3 <= 240, `countRing3 reports macro Ring-3 count cleanly (got ${ring3})`)
 }
 
-console.log('iphone-perf-fixes: PASS (steerScale, clearWay, deadlock tie-breaker, short-stub & lane-width building clearance, corner-sweep overlap, async JPEG capture, walkGraph culling)')
+// ── 7. Building demolition & tall-tower collapse crash/perf regressions ──
+{
+  // 7a. `Edit::Boxes` wire format (`edits.ts` tag 5, `told.ts` EDIT_BOXES = 15) roundtrip.
+  const boxWords = new Int32Array([10, 26, 40, 56, 20, 36, 0, 26, 42, 40, 56, 20, 36, 0])
+  const toldBuf = new Uint32Array(2 + 6 + boxWords.length)
+  toldBuf[0] = 15 // EDIT_BOXES
+  toldBuf[1] = 6 + boxWords.length
+  toldBuf.set([10, 40, 20, 42, 56, 36].map((v) => v >>> 0), 2)
+  toldBuf.set(new Uint32Array(boxWords.buffer), 8)
+  const parsed = readTold(toldBuf)
+  assert.equal(parsed.edits.length, 1, 'told.read decodes EDIT_BOXES record (tag 15)')
+  assert.equal(parsed.edits[0].boxes, true, 'EDIT_BOXES sets boxes=true flag')
+  assert.deepEqual(parsed.edits[0].box, [10, 40, 20, 42, 56, 36])
+  const e = boxEdit(parsed.edits[0].runs, parsed.edits[0].box)
+  assert.equal(e.words[0], 5, 'edits.boxes encodes tag 5')
+  assert.equal(e.words[1], 2, 'edits.boxes encodes 2 BoxRun entries')
+  const packed = streamEdits([e, rowsEdit(new Int32Array([0, 1, 2, 3, 4]), [0, 2, 3, 1, 3, 4])])
+  assert.equal(packed[0], 5, 'streamEdits preserves tag 5 BoxRun stream')
+  assert.equal(packed.length, e.words.length + 7, 'streamEdits concatenates tag 5 BoxRun and tag 1 Rows streams')
+
+  // 7b. `tellCore` WASM memory growth safety: `edits_room` must run before reading `core.memory.buffer`.
+  const mainSrc = await readFile(new URL('../page/main.ts', import.meta.url), 'utf8')
+  const tellLine = mainSrc.split('\n').find((l) => l.includes('const tellCore ='))
+  assert.ok(tellLine, 'main.ts defines tellCore')
+  assert.ok(
+    tellLine.indexOf('core.edits_room(') < tellLine.indexOf('core.memory.buffer'),
+    'tellCore must call core.edits_room() BEFORE reading core.memory.buffer to avoid detached ArrayBuffer TypeError on WASM growth',
+  )
+
+  // 7c. `crumbs.ts` dust/burst caps: huge demolition dust counts never spin millions of Math.random() calls on main thread.
+  const crumbsSrc = await readFile(new URL('../page/crumbs.ts', import.meta.url), 'utf8')
+  assert.ok(crumbsSrc.includes('Math.min(72, amount * 3)'), 'crumbs.ts dust() caps burst particles per dust event')
+  assert.ok(crumbsSrc.includes('Math.min(Math.max(0, Math.round(count)), 1024)'), 'crumbs.ts burst() caps particles per burst')
+}
+
+console.log('iphone-perf-fixes: PASS (steerScale, clearWay, deadlock tie-breaker, short-stub & lane-width building clearance, corner-sweep overlap, async JPEG capture, walkGraph culling, demolition Edit::Boxes/tellCore/crumbs)')

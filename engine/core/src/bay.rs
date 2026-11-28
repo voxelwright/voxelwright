@@ -27,7 +27,7 @@ thread_local! {
     static KERBS: RefCell<Kerbs> = RefCell::new(Kerbs::default());
     static BRIDGES: RefCell<Bridges> = RefCell::new(Bridges::default());
     static SECTOR_COLS: RefCell<SectorColCache> = RefCell::new(SectorColCache::default());
-    static SOLID_CACHE: RefCell<Box<[SolidEntry; 512]>> = RefCell::new(Box::new([SolidEntry::EMPTY; 512]));
+    static SOLID_CACHE: RefCell<Box<[SolidEntry; 2048]>> = RefCell::new(Box::new([SolidEntry::EMPTY; 2048]));
     static FOOTING_CACHE: RefCell<Box<[FootingEntry; 1024]>> = RefCell::new(Box::new([FootingEntry::EMPTY; 1024]));
 }
 
@@ -58,12 +58,14 @@ struct SolidEntry {
     top: i32,
     g: i32,
     ground: Kind,
-    /** Lowest fixture cell in this column (`i32::MAX` when none): queries below `ceil` hit the O(1) cache even under overhead wires (#129). */
+    /** Lowest fixture cell in this column (`i32::MAX` when none; `i32::MIN` on non-open columns): queries below `ceil` hit the O(1) open-column path. */
     ceil: i32,
+    /** Highest cell that could possibly be solid in this column (buildings, roofs, trees, fixtures): any query with `y > air_above` is guaranteed air. */
+    air_above: i32,
 }
 
 impl SolidEntry {
-    const EMPTY: Self = Self { x: 0, z: 0, epoch: 0, top: 0, g: 0, ground: 0, ceil: 0 };
+    const EMPTY: Self = Self { x: 0, z: 0, epoch: 0, top: 0, g: 0, ground: 0, ceil: 0, air_above: i32::MAX };
 }
 
 #[derive(Default)]
@@ -3340,30 +3342,97 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
     OwnedColumn { g, road_top4, ground, kerb, curb, fixtures, what, heroes, hero_n, bridges }
 }
 
-/// Fast single-cell kind query for unedited Bay columns (#73). Uses a 512-entry direct-mapped cache for simple open columns,
-/// and skips kerb SDF evaluation when `y` sits strictly above ground+kerb with no canopy overhead.
+/// Zero-allocation fast solidity/air check for `(x, y, z)` in unedited Bay packs:
+/// - Returns `Some(true)` immediately when `y <= p.ground(x, z)` (ground/earth is always solid).
+/// - Returns `Some(false)` immediately when `y` is strictly above ground, lidar DSM/roofs, buildings, and fixtures.
+/// - Returns `None` on hero/bridge columns or in the thin surface/wall band where full `column()` detail is required.
+#[inline]
+fn fast_solid_check(packs: &[Pack], x: i32, y: i32, z: i32) -> Option<bool> {
+    let (_, hero_n) = heroes_at(x, z, 1);
+    if hero_n > 0 || BRIDGES.with_borrow(|b| !b.eval_point(x as f32 + 0.5, z as f32 + 0.5, 1).is_empty()) {
+        return None;
+    }
+    let Some(p) = pick(packs, x, z, 1) else {
+        return Some(y <= BED);
+    };
+    let bx = ((x - p.gx0) >> BLOCK).clamp(0, p.bw - 1);
+    let bz = ((z - p.gz0) >> BLOCK).clamp(0, p.bw - 1);
+    if y > p.highs[(bz * p.bw + bx) as usize] as i32 + 4 {
+        return Some(false);
+    }
+    let g = p.ground(x, z);
+    if y <= g {
+        return Some(true);
+    }
+    if y <= g + 4 {
+        return None;
+    }
+    if !p.fixtures_near.is_empty() {
+        let px = ((x - p.gx0) >> PATCH).clamp(0, p.pw - 1);
+        let pz = ((z - p.gz0) >> PATCH).clamp(0, p.pw - 1);
+        for &fi in &p.fixtures_near[(pz * p.pw + px) as usize] {
+            let r = p.fixtures[fi];
+            if r[1].max(r[4]) + 4 >= y {
+                return None;
+            }
+        }
+    }
+    if let Some(t) = p.top(x, z) {
+        if y <= t + 8 {
+            return None;
+        }
+    }
+    match p.building_idx(x, z) {
+        None => Some(false),
+        Some((bi, _)) => {
+            let b = &p.buildings[bi];
+            if y > g + 26 && y > b.eave_med + 16 && y > p.roof_raster(b, x, z) + 8 {
+                Some(false)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// Fast single-cell kind query for unedited Bay columns (#73). Uses a 2048-entry direct-mapped cache for open columns
+/// and upper-air bounds across non-bridge columns, skips kerb SDF above ground+kerb, and fast-checks open air above roofs/fixtures.
 pub fn kind_single(x: i32, y: i32, z: i32) -> Kind {
     let epoch = PACK_GEN.get();
-    let idx = ((x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize) & 511;
+    let idx = ((x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize) & 2047;
     let cached = SOLID_CACHE.with_borrow(|cache| {
         let e = cache[idx];
-        (e.epoch == epoch && e.x == x && e.z == z && y < e.ceil).then_some(e)
+        (e.epoch == epoch && e.x == x && e.z == z).then_some(e)
     });
     if let Some(e) = cached {
-        return if y <= e.g {
-            if y >= e.g - 6 { e.ground } else { kind(EARTH, OWN) }
-        } else if y <= e.top {
-            e.ground
-        } else {
-            0
-        };
+        if y > e.air_above {
+            return 0;
+        }
+        if y < e.ceil {
+            return if y <= e.g {
+                if y >= e.g - 6 { e.ground } else { kind(EARTH, OWN) }
+            } else if y <= e.top {
+                e.ground
+            } else {
+                0
+            };
+        }
     }
     PACKS.with_borrow(|packs| {
+        if matches!(fast_solid_check(packs, x, y, z), Some(false)) {
+            return 0;
+        }
         let (c, skipped_kerbs) = column_for_min_y(packs, x, z, 1, Some(y));
-        if !skipped_kerbs && matches!(c.what, What::Open) && c.hero_n == 0 && c.bridges.is_empty() {
-            let ceil = c.fixtures.iter().map(|f| f.low).min().unwrap_or(i32::MAX);
+        if !skipped_kerbs && c.hero_n == 0 && c.bridges.is_empty() {
+            let max_fix = c.fixtures.iter().map(|f| f.high).max().unwrap_or(i32::MIN);
+            let (ceil, col_top) = match c.what {
+                What::Open => (c.fixtures.iter().map(|f| f.low).min().unwrap_or(i32::MAX), c.g + c.kerb),
+                What::In(_, _, roof, ..) | What::By(_, _, roof, _) | What::Mass(roof, ..) => (i32::MIN, (roof + 4).max(c.g + c.kerb)),
+                What::Crown { top, .. } => (i32::MIN, top.max(c.g + c.kerb)),
+            };
+            let air_above = col_top.max(max_fix);
             SOLID_CACHE.with_borrow_mut(|cache| {
-                cache[idx] = SolidEntry { x, z, epoch, top: c.g + c.kerb, g: c.g, ground: c.ground, ceil };
+                cache[idx] = SolidEntry { x, z, epoch, top: c.g + c.kerb, g: c.g, ground: c.ground, ceil, air_above };
             });
         }
         kind_at(&c, x, y, z, 1)
@@ -3381,7 +3450,7 @@ pub(crate) fn nav_barrier_column(x: i32, z: i32, y_hi: i32) -> u8 {
     use crate::nav::heightfield::AGENT_TALL;
     let y_head = y_hi + AGENT_TALL - 1;
     let epoch = PACK_GEN.get();
-    let idx = ((x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize) & 511;
+    let idx = ((x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize) & 2047;
     let cached = SOLID_CACHE.with_borrow(|cache| {
         let e = cache[idx];
         (e.epoch == epoch && e.x == x && e.z == z && y_head < e.ceil).then_some(e)
@@ -3401,10 +3470,12 @@ pub(crate) fn nav_barrier_column(x: i32, z: i32, y_hi: i32) -> u8 {
         let (c, skipped_kerbs) = column_for_min_y(packs, x, z, 1, Some(y_hi + 3));
         if matches!(c.what, What::Open) && c.hero_n == 0 && c.bridges.is_empty() {
             let ceil = c.fixtures.iter().map(|f| f.low).min().unwrap_or(i32::MAX);
+            let max_fix = c.fixtures.iter().map(|f| f.high).max().unwrap_or(i32::MIN);
             let top = c.g + c.kerb;
+            let air_above = top.max(max_fix);
             if !skipped_kerbs {
                 SOLID_CACHE.with_borrow_mut(|cache| {
-                    cache[idx] = SolidEntry { x, z, epoch, top, g: c.g, ground: c.ground, ceil };
+                    cache[idx] = SolidEntry { x, z, epoch, top, g: c.g, ground: c.ground, ceil, air_above };
                 });
             }
             if y_head < ceil {
@@ -3435,17 +3506,29 @@ pub(crate) fn nav_barrier_column(x: i32, z: i32, y_hi: i32) -> u8 {
     })
 }
 
-/// Fast single-cell solidity query for unedited Bay columns (#73), used by `Ground::solid` so moving cars never build 262k-cell sectors.
+/// Fast single-cell solidity query for unedited Bay columns (#73), used by `Ground::solid` so moving cars and falling
+/// debris never build 262k-cell sectors or pay full `column()` cost in open air or underground.
 #[inline]
 pub fn solid_single(x: i32, y: i32, z: i32) -> bool {
     let epoch = PACK_GEN.get();
-    let idx = ((x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize) & 511;
+    let idx = ((x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize) & 2047;
     let cached = SOLID_CACHE.with_borrow(|cache| {
         let e = cache[idx];
-        (e.epoch == epoch && e.x == x && e.z == z && y < e.ceil).then_some(e)
+        (e.epoch == epoch && e.x == x && e.z == z).then_some(e)
     });
     if let Some(e) = cached {
-        return y <= e.top;
+        if y > e.air_above {
+            return false;
+        }
+        if y <= e.g {
+            return true;
+        }
+        if y < e.ceil {
+            return y <= e.top;
+        }
+    }
+    if let Some(hit) = PACKS.with_borrow(|packs| fast_solid_check(packs, x, y, z)) {
+        return hit;
     }
     kind_single(x, y, z) != 0
 }
@@ -3453,7 +3536,7 @@ pub fn solid_single(x: i32, y: i32, z: i32) -> bool {
 /// Fast single-column top solid cell + 1 at or below `y` within `depth` cells (#73), or `i32::MIN` if none.
 pub fn under(x: i32, y: i32, z: i32, depth: i32) -> i32 {
     let epoch = PACK_GEN.get();
-    let idx = ((x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize) & 511;
+    let idx = ((x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize) & 2047;
     let cached = SOLID_CACHE.with_borrow(|cache| {
         let e = cache[idx];
         (e.epoch == epoch && e.x == x && e.z == z && y < e.ceil).then_some(e)
@@ -3469,14 +3552,28 @@ pub fn under(x: i32, y: i32, z: i32, depth: i32) -> i32 {
     }
     PACKS.with_borrow(|packs| {
         let c = column(packs, x, z, 1);
-        if matches!(c.what, What::Open) && c.hero_n == 0 && c.bridges.is_empty() {
-            let top = c.g + c.kerb;
-            let ceil = c.fixtures.iter().map(|f| f.low).min().unwrap_or(i32::MAX);
-            SOLID_CACHE.with_borrow_mut(|cache| {
-                cache[idx] = SolidEntry { x, z, epoch, top, g: c.g, ground: c.ground, ceil };
-            });
-            if y < ceil {
-                return if y <= top { y + 1 } else if top > y - depth { top + 1 } else { i32::MIN };
+        if c.hero_n == 0 && c.bridges.is_empty() {
+            let max_fix = c.fixtures.iter().map(|f| f.high).max().unwrap_or(i32::MIN);
+            if matches!(c.what, What::Open) {
+                let top = c.g + c.kerb;
+                let ceil = c.fixtures.iter().map(|f| f.low).min().unwrap_or(i32::MAX);
+                let air_above = top.max(max_fix);
+                SOLID_CACHE.with_borrow_mut(|cache| {
+                    cache[idx] = SolidEntry { x, z, epoch, top, g: c.g, ground: c.ground, ceil, air_above };
+                });
+                if y < ceil {
+                    return if y <= top { y + 1 } else if top > y - depth { top + 1 } else { i32::MIN };
+                }
+            } else {
+                let col_top = match c.what {
+                    What::In(_, _, roof, ..) | What::By(_, _, roof, _) | What::Mass(roof, ..) => (roof + 4).max(c.g + c.kerb),
+                    What::Crown { top, .. } => top.max(c.g + c.kerb),
+                    What::Open => unreachable!(),
+                };
+                let air_above = col_top.max(max_fix);
+                SOLID_CACHE.with_borrow_mut(|cache| {
+                    cache[idx] = SolidEntry { x, z, epoch, top: c.g + c.kerb, g: c.g, ground: c.ground, ceil: i32::MIN, air_above };
+                });
             }
         }
         let end = y - depth;
@@ -4351,6 +4448,71 @@ pub(crate) fn extract_nav_spans(
 /// What the ground's top is made of at a column.
 pub fn top(x: i32, z: i32) -> Kind {
     PACKS.with_borrow(|packs| column(packs, x, z, 1).ground)
+}
+
+/// Fast zero-allocation unedited column summary `(ground_y, built_top_y, built_kind)` for coarse 8-cell skyscraper
+/// block sampling. Skips kerb SDF, surface texturing, fixture spans, and eave blending (~15x faster than `column`).
+/// Returns `built_top_y <= ground_y` when the column has no building mass (open street, park, or tree canopy).
+pub fn column_built(x: i32, z: i32) -> (i32, i32, Kind) {
+    PACKS.with_borrow(|packs| {
+        let (heroes, hero_n) = heroes_at(x, z, 1);
+        let Some(p) = pick(packs, x, z, 1) else {
+            return (BED, BED, 0 as Kind);
+        };
+        let g = p.ground(x, z);
+        let (mut top, mut wall_kind) = match p.building_idx(x, z) {
+            Some((bi, probe)) if probe.inside => {
+                if p.in_skybridge(bi, x as f32 + 0.5, z as f32 + 0.5, 0.0) {
+                    (g, 0 as Kind)
+                } else {
+                    let b = &p.buildings[bi];
+                    let mut roof = p.roof_raster(b, x, z);
+                    if probe.looks & 128 != 0 && probe.far < 15.0 {
+                        let eave = (probe.looks >> 8) as i16 as i32;
+                        roof = roof.max(eave + 3);
+                    }
+                    (roof.max(g + 22), b.wall)
+                }
+            }
+            _ => {
+                if let Some(here) = p.cell(x, z) {
+                    if p.class[here] & BUILT != 0 {
+                        if let Some(roof) = p.top(x, z) {
+                            if roof > g {
+                                let w = match p.walls.get(here) {
+                                    Some(&w) if w != 0 => w as Kind,
+                                    _ => kind(PLASTER, OWN),
+                                };
+                                (roof, w)
+                            } else {
+                                (g, 0 as Kind)
+                            }
+                        } else {
+                            (g, 0 as Kind)
+                        }
+                    } else {
+                        (g, 0 as Kind)
+                    }
+                } else {
+                    (g, 0 as Kind)
+                }
+            }
+        };
+        if hero_n > 0 {
+            for slot in heroes.iter().take(hero_n as usize) {
+                if let Some((h, _, _)) = slot {
+                    if let Some(r) = heroes::reach(h.sort) {
+                        let hi = h.at[1] + (r[4] * 10.0) as i32;
+                        if hi > top {
+                            top = hi;
+                            wall_kind = kind(CONCRETE, WHITE);
+                        }
+                    }
+                }
+            }
+        }
+        (g, top, wall_kind)
+    })
 }
 
 /// Which sectors of a column of sectors are worth making: below the first is all earth, above the last all air.

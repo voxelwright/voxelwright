@@ -14,7 +14,7 @@
 use crate::broadphase::{Aabb, Broadphase, IslandSolver};
 use crate::hash::hash3;
 use crate::kinds::{ASPHALT, BRICK, CONCRETE, EARTH, GLASS, GRASS, LEAVES, PLASTER, ROCK, ROOFING, SAND, WATER, WOOD, breaks_at, burns, charged, material, rubble, weighs};
-use crate::scratch::{Run, Scratch};
+use crate::scratch::{BoxRun, Run, Scratch};
 use crate::support::{self, Region};
 use crate::tree::{CELLS, Kind, SIDE, at, at as at_cell};
 use crate::{Edit, SETTLE, WIDE, city, fill_of};
@@ -167,6 +167,10 @@ pub struct Ground {
     /// Which edits this solver made itself (pieces taken out, bodies put down), and the box each edit reaches.
     ours: Vec<bool>,
     boxes: Vec<([i32; 3], [i32; 3])>,
+    /// Indices into `self.edits` overlapping each 64³ sector (sorted ascending), for O(1) lookup in `keep`/`make`.
+    sector_edits: Map<[i32; 3], Vec<u32>>,
+    /// Indices into `self.edits` overlapping each 64×64 `(sx, sz)` sector column, for fast `box_hits_col`.
+    col_edits: Map<[i32; 2], Vec<u32>>,
     /// The sectors made, by where each is kept in `slots`; the one last asked about is remembered, for a body's points
     /// are asked about one after another and lie together.
     sectors: Map<[i32; 3], u32>,
@@ -205,6 +209,14 @@ pub(crate) fn reach(e: &Edit) -> ([i32; 3], [i32; 3]) {
             }
             (lo, hi)
         }
+        Edit::Boxes(boxes) => {
+            let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+            for b in boxes {
+                lo = [lo[0].min(b.x0), lo[1].min(b.y0), lo[2].min(b.z0)];
+                hi = [hi[0].max(b.x1), hi[1].max(b.y1), hi[2].max(b.z1)];
+            }
+            (lo, hi)
+        }
         // Rows of quarter cells (#259): the solver is not told of them yet; this is only the box they would reach.
         Edit::Fine(runs, shift) => {
             let (mut lo, mut hi, s) = ([i32::MAX; 3], [i32::MIN; 3], (*shift).min(31));
@@ -219,14 +231,125 @@ pub(crate) fn reach(e: &Edit) -> ([i32; 3], [i32; 3]) {
 
 impl Ground {
     pub fn new() -> Self {
-        Ground { edits: Vec::new(), ours: Vec::new(), boxes: Vec::new(), sectors: Map::default(), slots: Vec::new(), sector_stamps: Vec::new(), spare: Vec::new(), last: ([i32::MIN; 3], 0), scratch: Scratch::new(), kept: Map::default(), keep_limit: KEEPS, asked: 0, charged: false, latest: Vec::new() }
+        Ground {
+            edits: Vec::new(),
+            ours: Vec::new(),
+            boxes: Vec::new(),
+            sector_edits: Map::default(),
+            col_edits: Map::default(),
+            sectors: Map::default(),
+            slots: Vec::new(),
+            sector_stamps: Vec::new(),
+            spare: Vec::new(),
+            last: ([i32::MIN; 3], 0),
+            scratch: Scratch::new(),
+            kept: Map::default(),
+            keep_limit: KEEPS,
+            asked: 0,
+            charged: false,
+            latest: Vec::new(),
+        }
+    }
+
+    /// Indexes edit `at` into `sector_edits` and `col_edits`. Handles both O(1) appends and rare middle inserts.
+    fn index_edit(&mut self, at: usize) {
+        let last = at + 1 == self.edits.len();
+        if !last {
+            let cut = at as u32;
+            for list in self.sector_edits.values_mut() {
+                for idx in list.iter_mut() {
+                    if *idx >= cut {
+                        *idx += 1;
+                    }
+                }
+            }
+            for list in self.col_edits.values_mut() {
+                for idx in list.iter_mut() {
+                    if *idx >= cut {
+                        *idx += 1;
+                    }
+                }
+            }
+        }
+        let (lo, hi) = self.boxes[at];
+        if lo[0] >= hi[0] || lo[1] >= hi[1] || lo[2] >= hi[2] {
+            return;
+        }
+        let s = SIDE as i32;
+        let sx0 = lo[0].div_euclid(s);
+        let sx1 = (hi[0] - 1).div_euclid(s);
+        let sy0 = lo[1].div_euclid(s);
+        let sy1 = (hi[1] - 1).div_euclid(s);
+        let sz0 = lo[2].div_euclid(s);
+        let sz1 = (hi[2] - 1).div_euclid(s);
+        let vol = (sx1 as i64 - sx0 as i64 + 1)
+            .saturating_mul(sy1 as i64 - sy0 as i64 + 1)
+            .saturating_mul(sz1 as i64 - sz0 as i64 + 1);
+        let idx = at as u32;
+        let insert_sorted = |list: &mut Vec<u32>, val: u32| {
+            if last {
+                if list.last() != Some(&val) {
+                    list.push(val);
+                }
+            } else {
+                let pos = list.partition_point(|&v| v < val);
+                if list.get(pos) != Some(&val) {
+                    list.insert(pos, val);
+                }
+            }
+        };
+        match &self.edits[at] {
+            Edit::Runs(runs) | Edit::Rows(runs) if vol > 512 => {
+                for r in runs {
+                    let sy = r.y >> 6;
+                    let sz = r.z >> 6;
+                    for sx in r.x0 >> 6..=(r.x1 - 1) >> 6 {
+                        insert_sorted(self.sector_edits.entry([sx, sy, sz]).or_default(), idx);
+                        insert_sorted(self.col_edits.entry([sx, sz]).or_default(), idx);
+                    }
+                }
+            }
+            _ => {
+                for sz in sz0..=sz1 {
+                    for sx in sx0..=sx1 {
+                        insert_sorted(self.col_edits.entry([sx, sz]).or_default(), idx);
+                        for sy in sy0..=sy1 {
+                            insert_sorted(self.sector_edits.entry([sx, sy, sz]).or_default(), idx);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn rebuild_edit_index(&mut self) {
+        self.sector_edits.clear();
+        self.col_edits.clear();
+        let len = self.edits.len();
+        for at in 0..len {
+            let (lo, hi) = self.boxes[at];
+            if lo[0] >= hi[0] || lo[1] >= hi[1] || lo[2] >= hi[2] {
+                continue;
+            }
+            let s = SIDE as i32;
+            let idx = at as u32;
+            for sz in lo[2].div_euclid(s)..=(hi[2] - 1).div_euclid(s) {
+                for sx in lo[0].div_euclid(s)..=(hi[0] - 1).div_euclid(s) {
+                    self.col_edits.entry([sx, sz]).or_default().push(idx);
+                    for sy in lo[1].div_euclid(s)..=(hi[1] - 1).div_euclid(s) {
+                        self.sector_edits.entry([sx, sy, sz]).or_default().push(idx);
+                    }
+                }
+            }
+        }
     }
 
     /// Sets how many full 64³ sectors (`Kept::Cells`, 512 KB each) this `Ground` keeps hot in memory,
     /// immediately evicting any excess kept sectors and `Sector::Bits` slots.
     pub fn set_keep_limit(&mut self, limit: usize) {
         self.keep_limit = limit.clamp(4, 256);
-        self.evict_kept(None);
+        self.evict_kept(None, None);
         self.evict_sectors(None);
     }
 
@@ -240,24 +363,34 @@ impl Ground {
         self.kept.values().filter(|k| matches!(k.0, Kept::Cells(_))).count()
     }
 
-    fn evict_kept(&mut self, protect: Option<[i32; 3]>) {
+    fn evict_kept(&mut self, protect: Option<[i32; 3]>, protect_box: Option<([i32; 3], [i32; 3])>) {
+        let in_box = |k: &[i32; 3]| {
+            protect_box.is_some_and(|(lo, hi)| {
+                k[0] >= lo[0] && k[0] <= hi[0] && k[1] >= lo[1] && k[1] <= hi[1] && k[2] >= lo[2] && k[2] <= hi[2]
+            })
+        };
         while self.kept.values().filter(|k| matches!(k.0, Kept::Cells(_))).count() > self.keep_limit {
-            let Some((&oldest, _)) = self
+            let victim = self
                 .kept
                 .iter()
-                .filter(|(k, v)| Some(**k) != protect && matches!(v.0, Kept::Cells(_)))
+                .filter(|(k, v)| Some(**k) != protect && !in_box(k) && matches!(v.0, Kept::Cells(_)))
                 .min_by_key(|(_, v)| v.1)
-            else {
-                break;
-            };
+                .or_else(|| {
+                    self.kept
+                        .iter()
+                        .filter(|(k, v)| Some(**k) != protect && matches!(v.0, Kept::Cells(_)))
+                        .min_by_key(|(_, v)| v.1)
+                })
+                .map(|(&k, _)| k);
+            let Some(oldest) = victim else { break };
             self.kept.remove(&oldest);
         }
     }
 
     fn evict_sectors(&mut self, protect: Option<[i32; 3]>) {
         // Keep enough `Sector::Bits` slots for `Bodies::far` (WIDE = 5×4×5 = 100 sectors) plus headroom,
-        // while bounding total `Sector::Bits` (~172 KB each) memory on phones and long blast sessions.
-        let sector_limit = self.keep_limit.saturating_mul(6).max(160);
+        // while bounding total `Sector::Bits` (~172 KB each) memory on both phones and desktops.
+        let sector_limit = self.keep_limit.saturating_mul(4).clamp(160, 320);
         loop {
             let bits_count = self
                 .sectors
@@ -311,34 +444,89 @@ impl Ground {
         let b = reach(&e);
         let last = at == self.edits.len();
         match (&e, last) {
-            // Rows put last change the sectors already made in place.
+            // Rows and boxes put last change the sectors already made in place.
             (Edit::Runs(runs) | Edit::Rows(runs), true) => self.rows(runs),
+            (Edit::Boxes(boxes), true) => self.boxes_update(boxes),
             _ => self.forget(b),
         }
         let s = SIDE as i32;
         match (&e, last) {
-            // Rows put last change the sectors kept whole in place too: a street that burns while it comes down asks
-            // what hundreds of cells are made of between one landing and the next, and with every landing forgetting
-            // the sectors it reached, each asking made a sector again from thousands of edits (9 to 15 s a call).
+            // Rows put last change the sectors kept whole in place too (O(R) direct lookup instead of O(K*R)).
             (Edit::Runs(runs) | Edit::Rows(runs), true) => {
-                for (k, (kept, _)) in &mut self.kept {
-                    if (0..3).any(|a| (k[a] + 1) * s <= b.0[a] || k[a] * s >= b.1[a]) {
-                        continue;
-                    }
-                    for r in runs.iter().filter(|r| r.y >> 6 == k[1] && r.z >> 6 == k[2]) {
-                        let (x0, x1) = (r.x0.max(k[0] * s), r.x1.min((k[0] + 1) * s));
-                        if x0 >= x1 {
-                            continue;
-                        }
-                        if let Kept::Same(kind) = *kept {
-                            if kind == r.kind {
+                if !self.kept.is_empty() {
+                    let mut upgraded = false;
+                    for r in runs {
+                        let sy = r.y >> 6;
+                        let sz = r.z >> 6;
+                        let ly = (r.y & 63) as usize;
+                        let lz = (r.z & 63) as usize;
+                        for sx in r.x0 >> 6..=(r.x1 - 1) >> 6 {
+                            let Some((kept, _)) = self.kept.get_mut(&[sx, sy, sz]) else { continue };
+                            let (x0, x1) = (r.x0.max(sx * s), r.x1.min((sx + 1) * s));
+                            if x0 >= x1 {
                                 continue;
                             }
-                            *kept = Kept::Cells(vec![kind; CELLS].into_boxed_slice());
+                            if let Kept::Same(kind) = *kept {
+                                if kind == r.kind {
+                                    continue;
+                                }
+                                *kept = Kept::Cells(vec![kind; CELLS].into_boxed_slice());
+                                upgraded = true;
+                            }
+                            let Kept::Cells(cells) = kept else { unreachable!() };
+                            let i = at_cell((x0 & 63) as usize, ly, lz);
+                            cells[i..i + (x1 - x0) as usize].fill(r.kind);
                         }
-                        let Kept::Cells(cells) = kept else { unreachable!() };
-                        let i = at_cell((x0 & 63) as usize, (r.y & 63) as usize, (r.z & 63) as usize);
-                        cells[i..i + (x1 - x0) as usize].fill(r.kind);
+                    }
+                    if upgraded {
+                        self.evict_kept(None, None);
+                    }
+                }
+            }
+            (Edit::Boxes(boxes), true) => {
+                if !self.kept.is_empty() {
+                    let mut upgraded = false;
+                    for bx in boxes {
+                        if bx.x0 >= bx.x1 || bx.y0 >= bx.y1 || bx.z0 >= bx.z1 {
+                            continue;
+                        }
+                        for sy in bx.y0 >> 6..=(bx.y1 - 1) >> 6 {
+                            let y0 = (bx.y0.max(sy * s) & 63) as usize;
+                            let y1 = (bx.y1.min((sy + 1) * s) - sy * s) as usize;
+                            for sz in bx.z0 >> 6..=(bx.z1 - 1) >> 6 {
+                                let z0 = (bx.z0.max(sz * s) & 63) as usize;
+                                let z1 = (bx.z1.min((sz + 1) * s) - sz * s) as usize;
+                                for sx in bx.x0 >> 6..=(bx.x1 - 1) >> 6 {
+                                    let Some((kept, _)) = self.kept.get_mut(&[sx, sy, sz]) else { continue };
+                                    let x0 = (bx.x0.max(sx * s) & 63) as usize;
+                                    let x1 = (bx.x1.min((sx + 1) * s) - sx * s) as usize;
+                                    if x0 >= x1 || y0 >= y1 || z0 >= z1 {
+                                        continue;
+                                    }
+                                    if x0 == 0 && x1 == SIDE && y0 == 0 && y1 == SIDE && z0 == 0 && z1 == SIDE {
+                                        *kept = Kept::Same(bx.kind);
+                                        continue;
+                                    }
+                                    if let Kept::Same(kind) = *kept {
+                                        if kind == bx.kind {
+                                            continue;
+                                        }
+                                        *kept = Kept::Cells(vec![kind; CELLS].into_boxed_slice());
+                                        upgraded = true;
+                                    }
+                                    let Kept::Cells(cells) = kept else { unreachable!() };
+                                    for ly in y0..y1 {
+                                        for lz in z0..z1 {
+                                            let i = at_cell(x0, ly, lz);
+                                            cells[i..i + (x1 - x0)].fill(bx.kind);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if upgraded {
+                        self.evict_kept(None, None);
                     }
                 }
             }
@@ -383,6 +571,7 @@ impl Ground {
         self.edits.insert(at, e);
         self.ours.insert(at, ours);
         self.boxes.insert(at, b);
+        self.index_edit(at);
         self.latest.push(b);
     }
 
@@ -390,6 +579,7 @@ impl Ground {
     #[cfg(test)]
     fn undo(&mut self) {
         if let (Some(_), Some(_), Some(b)) = (self.edits.pop(), self.ours.pop(), self.boxes.pop()) {
+            self.rebuild_edit_index();
             self.forget(b);
             let s = SIDE as i32;
             self.kept.retain(|k, _| (0..3).any(|a| (k[a] + 1) * s <= b.0[a] || k[a] * s >= b.1[a]));
@@ -427,22 +617,140 @@ impl Ground {
         self.last.0 = [i32::MIN; 3];
     }
 
+    /// Marks a sector known to be 100% air (e.g. cleared by a skyscraper collapse wave) as `Kept::Same(0)` and
+    /// `Sector::Air` (zero heap memory) so falling chunks tumbling through emptied sky never trigger `fill_of`.
+    fn mark_air(&mut self, key: [i32; 3]) {
+        self.asked = self.asked.wrapping_add(1);
+        let stamp = self.asked;
+        self.kept.insert(key, (Kept::Same(0), stamp));
+        match self.sectors.get(&key).copied() {
+            Some(slot) => {
+                self.slots[slot as usize] = Sector::Air;
+                self.sector_stamps[slot as usize] = stamp;
+            }
+            None => {
+                let slot = match self.spare.pop() {
+                    Some(slot) => {
+                        self.slots[slot as usize] = Sector::Air;
+                        self.sector_stamps[slot as usize] = stamp;
+                        slot
+                    }
+                    None => {
+                        self.slots.push(Sector::Air);
+                        self.sector_stamps.push(stamp);
+                        self.slots.len() as u32 - 1
+                    }
+                };
+                self.sectors.insert(key, slot);
+            }
+        }
+    }
+
     fn rows(&mut self, runs: &[Run]) {
         let s = SIDE as i32;
+        let mut expanded = false;
+        let mut cached_key = [i32::MIN; 3];
+        let mut cached_slot: Option<usize> = None;
         for r in runs {
+            let sy = r.y >> 6;
+            let sz = r.z >> 6;
+            let ly = (r.y & 63) as usize;
+            let lz = (r.z & 63) as usize;
+            let word_idx = ly * 64 + lz;
             for sx in r.x0 >> 6..=(r.x1 - 1) >> 6 {
-                let Some(&slot) = self.sectors.get(&[sx, r.y >> 6, r.z >> 6]) else { continue };
-                let sector = &mut self.slots[slot as usize];
+                let key = [sx, sy, sz];
+                let slot = if key == cached_key {
+                    let Some(sl) = cached_slot else { continue };
+                    sl
+                } else {
+                    cached_key = key;
+                    cached_slot = self.sectors.get(&key).map(|&sl| sl as usize);
+                    let Some(sl) = cached_slot else { continue };
+                    sl
+                };
+                let sector = &mut self.slots[slot];
                 if let Sector::Air | Sector::Solid = sector {
+                    if matches!(sector, Sector::Air) && r.kind == 0 {
+                        continue;
+                    }
                     let solid = matches!(sector, Sector::Solid);
                     *sector = Sector::Bits(Box::new([if solid { u64::MAX } else { 0 }; CELLS / 64]), Box::new([0; CELLS / 64]), Coarse::new(if solid { EARTH as Kind } else { 0 }));
+                    expanded = true;
                 }
                 let Sector::Bits(bits, fuel, coarse) = sector else { unreachable!() };
+                let x0 = (r.x0.max(sx * s) & 63) as usize;
+                let x1 = (r.x1.min((sx + 1) * s) - sx * s) as usize;
+                if x0 >= x1 {
+                    continue;
+                }
+                if r.kind == 0 {
+                    // Word-parallel clearing (64x faster on large building collapse waves):
+                    // all 64 X cells of `(ly, lz)` live in one contiguous `u64` word!
+                    let len = x1 - x0;
+                    let mask = if len >= 64 { u64::MAX } else { ((1u64 << len) - 1) << x0 };
+                    bits[word_idx] &= !mask;
+                    fuel[word_idx] &= !mask;
+                    let removed = coarse.built[word_idx] & mask;
+                    if removed != 0 {
+                        coarse.built[word_idx] &= !mask;
+                        let by = ly >> 2;
+                        let bz = lz >> 2;
+                        let b_row = ACROSS * (bz + ACROSS * by);
+                        let bx0 = x0 >> 2;
+                        let bx1 = (x1 - 1) >> 2;
+                        for bx in bx0..=bx1 {
+                            let nib = ((removed >> (bx * 4)) & 0xF) as u32;
+                            if nib != 0 {
+                                let b = b_row + bx;
+                                coarse.count[b] = coarse.count[b].saturating_sub(nib.count_ones() as u8);
+                                if coarse.count[b] == 0 {
+                                    let (by0, bz0) = (by * 4, bz * 4);
+                                    let shift = bx * 4;
+                                    let mut any = false;
+                                    'scan: for dy in 0..4 {
+                                        for dz in 0..4 {
+                                            if ((bits[(by0 + dy) * 64 + (bz0 + dz)] >> shift) & 0xF) != 0 {
+                                                any = true;
+                                                break 'scan;
+                                            }
+                                        }
+                                    }
+                                    coarse.kind[b] = if any { EARTH as Kind } else { 0 };
+                                }
+                            }
+                        }
+                    } else if bits[word_idx] == 0 {
+                        // Ground-only cells may have been cleared in blocks whose `count` was already 0.
+                        let by = ly >> 2;
+                        let bz = lz >> 2;
+                        let b_row = ACROSS * (bz + ACROSS * by);
+                        for bx in (x0 >> 2)..=((x1 - 1) >> 2) {
+                            let b = b_row + bx;
+                            if coarse.count[b] == 0 && coarse.kind[b] != 0 {
+                                let (by0, bz0) = (by * 4, bz * 4);
+                                let shift = bx * 4;
+                                let mut any = false;
+                                'scan2: for dy in 0..4 {
+                                    for dz in 0..4 {
+                                        if ((bits[(by0 + dy) * 64 + (bz0 + dz)] >> shift) & 0xF) != 0 {
+                                            any = true;
+                                            break 'scan2;
+                                        }
+                                    }
+                                }
+                                if !any {
+                                    coarse.kind[b] = 0;
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
                 let burns = burns(material(r.kind)).0 != 0;
-                let built = r.kind != 0 && !support::is_ground(r.kind);
+                let built = !support::is_ground(r.kind);
                 for x in r.x0.max(sx * s)..r.x1.min((sx + 1) * s) {
-                    let i = at((x & 63) as usize, (r.y & 63) as usize, (r.z & 63) as usize);
-                    if r.kind == 0 { bits[i >> 6] &= !(1 << (i & 63)) } else { bits[i >> 6] |= 1 << (i & 63) }
+                    let i = at((x & 63) as usize, ly, lz);
+                    bits[i >> 6] |= 1 << (i & 63);
                     if burns { fuel[i >> 6] |= 1 << (i & 63) } else { fuel[i >> 6] &= !(1 << (i & 63)) }
                     if burns {
                         coarse.sorted(i, material(r.kind));
@@ -452,38 +760,173 @@ impl Ground {
                     let was = coarse.built[i >> 6] >> (i & 63) & 1 != 0;
                     if built { coarse.built[i >> 6] |= 1 << (i & 63) } else { coarse.built[i >> 6] &= !(1 << (i & 63)) }
                     coarse.count[b] = coarse.count[b] + built as u8 - was as u8;
-                    if r.kind != 0 {
-                        if coarse.kind[b] == 0 || support::rank(r.kind) > support::rank(coarse.kind[b]) {
-                            coarse.kind[b] = r.kind;
-                        }
-                    } else if coarse.count[b] == 0 {
-                        // Nothing built is left in the block: it is ground, if anything of it is solid still.
-                        let (bx, by, bz) = ((x & 60) as usize, (r.y & 60) as usize, (r.z & 60) as usize);
-                        let any = (0..16).any(|k| { let j = at(bx, by + k / 4, bz + k % 4); bits[j >> 6] >> (j & 63) & 15 != 0 });
-                        coarse.kind[b] = if any { EARTH as Kind } else { 0 };
+                    if coarse.kind[b] == 0 || support::rank(r.kind) > support::rank(coarse.kind[b]) {
+                        coarse.kind[b] = r.kind;
                     }
                 }
             }
         }
+        if expanded {
+            self.evict_sectors(None);
+        }
+    }
+
+    /// Applies `Edit::Boxes` directly to resident `self.sectors` using word-parallel 64-bit masks.
+    fn boxes_update(&mut self, boxes: &[BoxRun]) {
+        let s = SIDE as i32;
+        let mut expanded = false;
+        for bx in boxes {
+            if bx.x0 >= bx.x1 || bx.y0 >= bx.y1 || bx.z0 >= bx.z1 {
+                continue;
+            }
+            for sy in bx.y0 >> 6..=(bx.y1 - 1) >> 6 {
+                let y0 = (bx.y0.max(sy * s) & 63) as usize;
+                let y1 = (bx.y1.min((sy + 1) * s) - sy * s) as usize;
+                for sz in bx.z0 >> 6..=(bx.z1 - 1) >> 6 {
+                    let z0 = (bx.z0.max(sz * s) & 63) as usize;
+                    let z1 = (bx.z1.min((sz + 1) * s) - sz * s) as usize;
+                    for sx in bx.x0 >> 6..=(bx.x1 - 1) >> 6 {
+                        let Some(&slot) = self.sectors.get(&[sx, sy, sz]) else { continue };
+                        let x0 = (bx.x0.max(sx * s) & 63) as usize;
+                        let x1 = (bx.x1.min((sx + 1) * s) - sx * s) as usize;
+                        if x0 >= x1 || y0 >= y1 || z0 >= z1 {
+                            continue;
+                        }
+                        let sector = &mut self.slots[slot as usize];
+                        if bx.kind == 0 && x0 == 0 && x1 == SIDE && y0 == 0 && y1 == SIDE && z0 == 0 && z1 == SIDE {
+                            *sector = Sector::Air;
+                            continue;
+                        }
+                        if let Sector::Air | Sector::Solid = sector {
+                            if matches!(sector, Sector::Air) && bx.kind == 0 {
+                                continue;
+                            }
+                            let solid = matches!(sector, Sector::Solid);
+                            *sector = Sector::Bits(Box::new([if solid { u64::MAX } else { 0 }; CELLS / 64]), Box::new([0; CELLS / 64]), Coarse::new(if solid { EARTH as Kind } else { 0 }));
+                            expanded = true;
+                        }
+                        let Sector::Bits(bits, fuel, coarse) = sector else { unreachable!() };
+                        if bx.kind == 0 {
+                            let len = x1 - x0;
+                            let mask = if len >= 64 { u64::MAX } else { ((1u64 << len) - 1) << x0 };
+                            let bx0_4 = x0 >> 2;
+                            let bx1_4 = (x1 - 1) >> 2;
+                            for ly in y0..y1 {
+                                let by = ly >> 2;
+                                let by0 = by * 4;
+                                for lz in z0..z1 {
+                                    let word_idx = ly * 64 + lz;
+                                    bits[word_idx] &= !mask;
+                                    fuel[word_idx] &= !mask;
+                                    let removed = coarse.built[word_idx] & mask;
+                                    let bz = lz >> 2;
+                                    let bz0 = bz * 4;
+                                    let b_row = ACROSS * (bz + ACROSS * by);
+                                    if removed != 0 {
+                                        coarse.built[word_idx] &= !mask;
+                                        for bx4 in bx0_4..=bx1_4 {
+                                            let nib = ((removed >> (bx4 * 4)) & 0xF) as u32;
+                                            if nib != 0 {
+                                                let b = b_row + bx4;
+                                                coarse.count[b] = coarse.count[b].saturating_sub(nib.count_ones() as u8);
+                                                if coarse.count[b] == 0 {
+                                                    let shift = bx4 * 4;
+                                                    let mut any = false;
+                                                    'scan_b: for dy in 0..4 {
+                                                        for dz in 0..4 {
+                                                            if ((bits[(by0 + dy) * 64 + (bz0 + dz)] >> shift) & 0xF) != 0 {
+                                                                any = true;
+                                                                break 'scan_b;
+                                                            }
+                                                        }
+                                                    }
+                                                    coarse.kind[b] = if any { EARTH as Kind } else { 0 };
+                                                }
+                                            }
+                                        }
+                                    } else if bits[word_idx] == 0 {
+                                        for bx4 in bx0_4..=bx1_4 {
+                                            let b = b_row + bx4;
+                                            if coarse.count[b] == 0 && coarse.kind[b] != 0 {
+                                                let shift = bx4 * 4;
+                                                let mut any = false;
+                                                'scan_b2: for dy in 0..4 {
+                                                    for dz in 0..4 {
+                                                        if ((bits[(by0 + dy) * 64 + (bz0 + dz)] >> shift) & 0xF) != 0 {
+                                                            any = true;
+                                                            break 'scan_b2;
+                                                        }
+                                                    }
+                                                }
+                                                if !any {
+                                                    coarse.kind[b] = 0;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            let is_burn = burns(material(bx.kind)).0 != 0;
+                            let built = !support::is_ground(bx.kind);
+                            for ly in y0..y1 {
+                                for lz in z0..z1 {
+                                    for lx in x0..x1 {
+                                        let i = at(lx, ly, lz);
+                                        bits[i >> 6] |= 1 << (i & 63);
+                                        if is_burn {
+                                            fuel[i >> 6] |= 1 << (i & 63);
+                                            coarse.sorted(i, material(bx.kind));
+                                        } else {
+                                            fuel[i >> 6] &= !(1 << (i & 63));
+                                        }
+                                        let b = Coarse::block(i);
+                                        let was = coarse.built[i >> 6] >> (i & 63) & 1 != 0;
+                                        if built { coarse.built[i >> 6] |= 1 << (i & 63) } else { coarse.built[i >> 6] &= !(1 << (i & 63)) }
+                                        coarse.count[b] = coarse.count[b] + built as u8 - was as u8;
+                                        if coarse.kind[b] == 0 || support::rank(bx.kind) > support::rank(coarse.kind[b]) {
+                                            coarse.kind[b] = bx.kind;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if expanded {
+            self.evict_sectors(None);
+        }
     }
 
     /// Has a sector kept whole: as the world stands, the city's rules and then the edits that reach it, if it is not
-    /// kept already. The list of edits only grows, and most of them are of somewhere else.
+    /// kept already. Uses the per-sector edit index for O(1) lookup instead of scanning all historical edits.
     fn keep(&mut self, key: [i32; 3]) {
+        self.keep_with_protect(key, None);
+    }
+
+    fn keep_with_protect(&mut self, key: [i32; 3], protect_box: Option<([i32; 3], [i32; 3])>) {
         self.asked += 1;
         if let Some(kept) = self.kept.get_mut(&key) {
             kept.1 = self.asked;
             return;
         }
-        let s = SIDE as i32;
-        let (lo, hi) = (key.map(|k| k * s), key.map(|k| (k + 1) * s));
-        let reaching = self.edits.iter().zip(&self.boxes).filter(|(_, (a, b))| (0..3).all(|i| a[i] < hi[i] && b[i] > lo[i])).map(|(e, _)| e);
-        fill_of(&mut self.scratch, key[0], key[1], key[2], 0, reaching);
-        self.store(key);
+        let edits = &self.edits;
+        if let Some(indices) = self.sector_edits.get(&key) {
+            fill_of(&mut self.scratch, key[0], key[1], key[2], 0, indices.iter().map(|&i| &edits[i as usize]));
+        } else {
+            fill_of(&mut self.scratch, key[0], key[1], key[2], 0, std::iter::empty());
+        }
+        self.store_with_protect(key, protect_box);
     }
 
     /// Keeps what the scratch holds as a sector's cells. The longest unasked for of those kept as cells make room.
     fn store(&mut self, key: [i32; 3]) {
+        self.store_with_protect(key, None);
+    }
+
+    fn store_with_protect(&mut self, key: [i32; 3], protect_box: Option<([i32; 3], [i32; 3])>) {
         let first = self.scratch.cells[0];
         self.charged |= self.scratch.cells.iter().any(|&k| charged(k));
         let uniform = self.scratch.cells.iter().all(|&k| k == first);
@@ -496,7 +939,7 @@ impl Ground {
         }
         let kept = if uniform { Kept::Same(first) } else { Kept::Cells(self.scratch.cells.clone().into_boxed_slice()) };
         self.kept.insert(key, (kept, self.asked));
-        self.evict_kept(Some(key));
+        self.evict_kept(Some(key), protect_box);
         if self.kept.len() > 4096 {
             // The one just stored stays, whatever it is: whoever asked for it reads it next (a sector all of one
             // kind, asked for after 4,096 others, was dropped here and the read then failed: #264, a survey).
@@ -517,72 +960,659 @@ impl Ground {
     /// The world as it stands in a box (see `Region::gather`).
     pub(crate) fn region(&mut self, low: [i32; 3], size: [usize; 3]) -> Region {
         let mut region = Region::new(low, size);
+        let s = SIDE as i32;
+        let sbox = (
+            low.map(|v| v.div_euclid(s)),
+            [
+                (low[0] + size[0] as i32 - 1).div_euclid(s),
+                (low[1] + size[1] as i32 - 1).div_euclid(s),
+                (low[2] + size[2] as i32 - 1).div_euclid(s),
+            ],
+        );
+        let in_sbox = |k: &[i32; 3]| {
+            k[0] >= sbox.0[0] && k[0] <= sbox.1[0]
+                && k[1] >= sbox.0[1] && k[1] <= sbox.1[1]
+                && k[2] >= sbox.0[2] && k[2] <= sbox.1[2]
+        };
         region.sectors(|sx, sy, sz, region| {
-            self.keep([sx, sy, sz]);
-            match &self.kept[&[sx, sy, sz]].0 {
-                Kept::Same(kind) => region.take_cells(None, *kind, sx, sy, sz),
-                Kept::Cells(cells) => region.take_cells(Some(cells), 0, sx, sy, sz),
+            let key = [sx, sy, sz];
+            self.asked += 1;
+            if let Some(kept) = self.kept.get_mut(&key) {
+                kept.1 = self.asked;
+                match &kept.0 {
+                    Kept::Same(kind) => region.take_cells(None, *kind, sx, sy, sz),
+                    Kept::Cells(cells) => region.take_cells(Some(cells), 0, sx, sy, sz),
+                }
+                return;
+            }
+            let edits = &self.edits;
+            if let Some(indices) = self.sector_edits.get(&key) {
+                fill_of(&mut self.scratch, sx, sy, sz, 0, indices.iter().map(|&i| &edits[i as usize]));
+            } else {
+                fill_of(&mut self.scratch, sx, sy, sz, 0, std::iter::empty());
+            }
+            let first = self.scratch.cells[0];
+            self.charged |= self.scratch.cells.iter().any(|&k| charged(k));
+            if self.scratch.cells.iter().all(|&c| c == first) {
+                self.kept.insert(key, (Kept::Same(first), self.asked));
+                region.take_cells(None, first, sx, sy, sz);
+                return;
+            }
+            // If the cache is already full of sectors belonging to THIS region (`sbox`), copy straight from
+            // `self.scratch.cells` instead of evicting another `sbox` sector and thrashing the cache on every warm blast.
+            let cells_in_kept = self.kept.values().filter(|k| matches!(k.0, Kept::Cells(_))).count();
+            let has_outside_victim = cells_in_kept < self.keep_limit
+                || self.kept.iter().any(|(k, v)| !in_sbox(k) && matches!(v.0, Kept::Cells(_)));
+            if has_outside_victim {
+                self.kept.insert(key, (Kept::Cells(self.scratch.cells.clone().into_boxed_slice()), self.asked));
+                self.evict_kept(Some(key), Some(sbox));
+                if let Some((Kept::Cells(cells), _)) = self.kept.get(&key) {
+                    region.take_cells(Some(cells), 0, sx, sy, sz);
+                }
+            } else {
+                region.take_cells(Some(&self.scratch.cells), 0, sx, sy, sz);
             }
         });
         region
     }
 
-    /// The box round a blast as it stands, plus a 1-bit-per-cell mask of every cell the blast emptied.
-    /// Avoiding a second full `Region` saves ~14 MB on large (`radius = 32`) building blasts.
-    /// Each sector is made once: the blast is worked on what the scratch then holds. With `made`, the blast goes into
-    /// the world as its last edit, and the sectors kept whole are kept as it left them.
-    fn blasted(&mut self, at: [i32; 3], radius: i32, low: [i32; 3], size: [usize; 3], made: bool) -> (Region, Vec<u64>) {
-        let mut before = Region::new(low, size);
-        let mut emptied = vec![0u64; before.cells.len().div_ceil(64)];
+    /// Returns `true` if an identical blast already exists in `self.edits` with no subsequent filling edit
+    /// overlapping `(lo, hi)`, meaning a repeated blast at the exact same spot cannot empty any cell.
+    fn is_duplicate_blast(&self, at: [i32; 3], radius: i32, (lo, hi): ([i32; 3], [i32; 3])) -> bool {
+        let Some(prev) = self.edits.iter().rposition(|e| {
+            matches!(e, Edit::Ball { centre, radius: r, kind: 0 } if *centre == at && *r == radius)
+        }) else {
+            return false;
+        };
+        for i in prev + 1..self.edits.len() {
+            let (a, b) = self.boxes[i];
+            if (0..3).any(|k| a[k] >= hi[k] || b[k] <= lo[k]) {
+                continue;
+            }
+            match &self.edits[i] {
+                Edit::Ball { kind: 0, .. } => {}
+                Edit::Runs(runs) | Edit::Rows(runs) if runs.iter().all(|r| r.kind == 0) => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    /// Updates a resident `Sector::Bits` in-place after cells in `key` were cleared to air (`0`),
+    /// avoiding `forget()` + full `make()` rebuilds during physics steps and `far()`.
+    fn sync_sector_after_clear(&mut self, key: [i32; 3], cells: &[Kind], x0: usize, x1: usize, y0: usize, y1: usize, z0: usize, z1: usize) {
+        let Some(&slot) = self.sectors.get(&key) else { return };
+        match &mut self.slots[slot as usize] {
+            Sector::Air => {}
+            Sector::Solid => {
+                // Rare transition from uniform solid ground to carved sector: drop just this one slot so `make` rebuilds it lazily.
+                self.sectors.remove(&key);
+                self.slots[slot as usize] = Sector::Air;
+                self.spare.push(slot);
+                if self.last.0 == key {
+                    self.last.0 = [i32::MIN; 3];
+                }
+            }
+            Sector::Bits(bits, fuel, coarse) => {
+                let mut dirty_blocks = [0u64; BLOCKS / 64];
+                for y in y0..y1 {
+                    for z in z0..z1 {
+                        let row = at_cell(0, y, z);
+                        for x in x0..x1 {
+                            let i = row + x;
+                            if cells[i] == 0 && (bits[i >> 6] >> (i & 63)) & 1 != 0 {
+                                bits[i >> 6] &= !(1u64 << (i & 63));
+                                fuel[i >> 6] &= !(1u64 << (i & 63));
+                                if (coarse.built[i >> 6] >> (i & 63)) & 1 != 0 {
+                                    coarse.built[i >> 6] &= !(1u64 << (i & 63));
+                                    let b = Coarse::block(i);
+                                    coarse.count[b] = coarse.count[b].saturating_sub(1);
+                                }
+                                let b = Coarse::block(i);
+                                dirty_blocks[b >> 6] |= 1u64 << (b & 63);
+                            }
+                        }
+                    }
+                }
+                for (w_idx, &word) in dirty_blocks.iter().enumerate() {
+                    let mut m = word;
+                    while m != 0 {
+                        let bit = m.trailing_zeros() as usize;
+                        m &= m - 1;
+                        let b = (w_idx << 6) + bit;
+                        let bx = (b % ACROSS) * support::BLOCK;
+                        let bz = ((b / ACROSS) % ACROSS) * support::BLOCK;
+                        let by = (b / (ACROSS * ACROSS)) * support::BLOCK;
+                        let mut best: Kind = 0;
+                        let mut best_rank = 0u32;
+                        for dy in 0..support::BLOCK {
+                            for dz in 0..support::BLOCK {
+                                let row = at_cell(bx, by + dy, bz + dz);
+                                for dx in 0..support::BLOCK {
+                                    let k = cells[row + dx];
+                                    if k != 0 {
+                                        let rk = support::rank(k);
+                                        if best == 0 || rk > best_rank {
+                                            best = k;
+                                            best_rank = rk;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        coarse.kind[b] = best;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Streams a blast directly across intersecting sectors WITHOUT allocating a 15 MB `before: Region` or 1 MB
+    /// `emptied` bitset. Blasts cached `Kept::Cells` in-place, skips corner/air sectors, syncs resident `Sector::Bits`
+    /// in-place, protects `protect_box` from cache eviction, and feeds every emptied cell directly into `on_hit`.
+    /// When `record_at` is `Some(idx)`, inserts the `Edit::Ball` at `idx` and keeps affected sectors up to date.
+    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
+    fn blast_stream(
+        &mut self,
+        at: [i32; 3],
+        radius: i32,
+        record_at: Option<usize>,
+        protect_box: Option<([i32; 3], [i32; 3])>,
+        skip_glass_only: bool,
+        mut on_charged: impl FnMut([i32; 3]),
+        mut on_emptied: impl FnMut([i32; 3], Kind, i64),
+    ) {
+        if radius <= 0 {
+            if let Some(insert_at) = record_at {
+                let edit = Edit::Ball { centre: at, radius, kind: 0 };
+                let b = reach(&edit);
+                self.edits.insert(insert_at, edit);
+                self.ours.insert(insert_at, false);
+                self.boxes.insert(insert_at, b);
+                self.index_edit(insert_at);
+                self.latest.push(b);
+            }
+            return;
+        }
         let seed = crate::hash::hash(at[0], at[2], at[1] as u32);
+        let bb = crate::scratch::BlastBounds::new(at, radius, seed);
         let edit = Edit::Ball { centre: at, radius, kind: 0 };
         let (lo, hi) = reach(&edit);
         let s = SIDE as i32;
-        before.sectors(|sx, sy, sz, before| {
-            let key = [sx, sy, sz];
-            self.keep(key);
-            match &self.kept[&key].0 {
-                Kept::Same(kind) => before.take_cells(None, *kind, sx, sy, sz),
-                Kept::Cells(cells) => before.take_cells(Some(cells), 0, sx, sy, sz),
+        let r2_charged = (radius as i64).saturating_mul(radius as i64);
+        let check_charged_r = radius as i64;
+        // `Bodies::blast` ignores GLASS in `on_emptied` and records `Edit::Ball` in `self.edits`: uncached outer sectors
+        // where only GLASS can break (beyond `max_non_glass_r2`) need zero `fill_of` work (100% bit-exact!).
+        let max_non_glass_r2 = (0..crate::kinds::MATERIALS as usize)
+            .filter(|&m| m != GLASS as usize)
+            .map(|m| bb.max_r2[m])
+            .max()
+            .unwrap_or(0)
+            .max(r2_charged);
+        let sx0 = lo[0].div_euclid(s);
+        let sx1 = (hi[0] - 1).div_euclid(s);
+        let sy0 = lo[1].div_euclid(s);
+        let sy1 = (hi[1] - 1).div_euclid(s);
+        let sz0 = lo[2].div_euclid(s);
+        let sz1 = (hi[2] - 1).div_euclid(s);
+
+        let in_protect = |k: [i32; 3]| {
+            protect_box.is_some_and(|(plo, phi)| {
+                k[0] >= plo[0] && k[0] <= phi[0] && k[1] >= plo[1] && k[1] <= phi[1] && k[2] >= plo[2] && k[2] <= phi[2]
+            })
+        };
+
+        for sy in sy0..=sy1 {
+            let y_base = sy * s;
+            let y0 = (lo[1] - y_base).clamp(0, s) as usize;
+            let y1 = (hi[1] - y_base).clamp(0, s) as usize;
+            let dy_box = if at[1] < y_base {
+                (y_base - at[1]) as i64
+            } else if at[1] > y_base + s - 1 {
+                (at[1] - (y_base + s - 1)) as i64
+            } else {
+                0
+            };
+            let dy_box2 = dy_box * dy_box;
+            if dy_box2 > bb.max_reach2 {
+                continue;
             }
-            // Air stays air, and a sector the blast does not reach stays as it is.
-            if matches!(self.kept[&key].0, Kept::Same(0)) || (0..3).any(|a| (key[a] + 1) * s <= lo[a] || key[a] * s >= hi[a]) {
-                return;
-            }
-            self.fill(key);
-            self.scratch.blast(at, radius, seed);
-            let (rx0, ry0, rz0) = (before.low[0], before.low[1], before.low[2]);
-            let (rx1, ry1, rz1) = (rx0 + before.size[0] as i32, ry0 + before.size[1] as i32, rz0 + before.size[2] as i32);
-            let (x0, x1) = (rx0.max(sx * s), rx1.min((sx + 1) * s));
-            let (y0, y1) = (ry0.max(sy * s), ry1.min((sy + 1) * s));
-            let (z0, z1) = (rz0.max(sz * s), rz1.min((sz + 1) * s));
-            for y in y0..y1 {
-                let (ly, ry) = ((y - sy * s) as usize, (y - ry0) as usize);
-                for z in z0..z1 {
-                    let (lz, rz) = ((z - sz * s) as usize, (z - rz0) as usize);
-                    let src_base = at_cell((x0 - sx * s) as usize, ly, lz);
-                    let dst_base = before.at((x0 - rx0) as usize, ry, rz);
-                    let count = (x1 - x0) as usize;
-                    for dx in 0..count {
-                        let di = dst_base + dx;
-                        if before.cells[di] != 0 && self.scratch.cells[src_base + dx] == 0 {
-                            emptied[di >> 6] |= 1u64 << (di & 63);
+            for sz in sz0..=sz1 {
+                let z_base = sz * s;
+                let z0 = (lo[2] - z_base).clamp(0, s) as usize;
+                let z1 = (hi[2] - z_base).clamp(0, s) as usize;
+                let dz_box = if at[2] < z_base {
+                    (z_base - at[2]) as i64
+                } else if at[2] > z_base + s - 1 {
+                    (at[2] - (z_base + s - 1)) as i64
+                } else {
+                    0
+                };
+                let dyz_box2 = dy_box2 + dz_box * dz_box;
+                if dyz_box2 > bb.max_reach2 {
+                    continue;
+                }
+                for sx in sx0..=sx1 {
+                    let x_base = sx * s;
+                    let dx_box = if at[0] < x_base {
+                        (x_base - at[0]) as i64
+                    } else if at[0] > x_base + s - 1 {
+                        (at[0] - (x_base + s - 1)) as i64
+                    } else {
+                        0
+                    };
+                    let d2_box = dyz_box2 + dx_box * dx_box;
+                    if d2_box > bb.max_reach2 {
+                        continue;
+                    }
+                    let key = [sx, sy, sz];
+                    let x0 = (lo[0] - x_base).clamp(0, s) as usize;
+                    let x1 = (hi[0] - x_base).clamp(0, s) as usize;
+                    if x0 >= x1 || y0 >= y1 || z0 >= z1 {
+                        continue;
+                    }
+
+                    // Fast skip for known air or uniform out-of-range sectors.
+                    if let Some((kept, _)) = self.kept.get(&key) {
+                        match *kept {
+                            Kept::Same(0) => continue,
+                            Kept::Same(k0) => {
+                                let m = material(k0) as usize;
+                                if d2_box > bb.max_r2[m] && (!charged(k0) || d2_box > r2_charged) {
+                                    continue;
+                                }
+                            }
+                            Kept::Cells(_) => {}
+                        }
+                    } else if skip_glass_only && d2_box > max_non_glass_r2 && !self.sectors.contains_key(&key) {
+                        continue;
+                    } else if !self.sector_edits.contains_key(&key) {
+                        let (first, last) = city::span(sx, sz, 0);
+                        if sy > last {
+                            continue;
+                        }
+                        if sy < first && d2_box > bb.max_r2[ROCK as usize].max(bb.max_r2[EARTH as usize]) {
+                            continue;
+                        }
+                    }
+
+                    // Fast path: sector is already `Kept::Cells` -> blast IN-PLACE without copying 512 KB to/from scratch!
+                    let already_cells = matches!(self.kept.get(&key), Some((Kept::Cells(_), _)));
+                    if already_cells && record_at.is_some() {
+                        self.asked += 1;
+                        let stamp = self.asked;
+                        let mut changed = false;
+                        if let Some((Kept::Cells(cells), st)) = self.kept.get_mut(&key) {
+                            *st = stamp;
+                            for y in y0..y1 {
+                                let wy = (y_base + y as i32) as i64;
+                                let dy = wy - bb.centre[1];
+                                let dy2 = dy * dy;
+                                if dy2 > bb.max_reach2 {
+                                    continue;
+                                }
+                                for z in z0..z1 {
+                                    let wz = (z_base + z as i32) as i64;
+                                    let dz = wz - bb.centre[2];
+                                    let dyz2 = dy2 + dz * dz;
+                                    if dyz2 > bb.max_reach2 {
+                                        continue;
+                                    }
+                                    let row = at_cell(0, y, z);
+                                    for x in x0..x1 {
+                                        let kind = cells[row + x];
+                                        if kind == 0 {
+                                            continue;
+                                        }
+                                        let wx = (x_base + x as i32) as i64;
+                                        let dx = wx - bb.centre[0];
+                                        let d2 = dyz2 + dx * dx;
+                                        if charged(kind) && d2 <= r2_charged {
+                                            on_charged([wx as i32, wy as i32, wz as i32]);
+                                        }
+                                        if bb.hits(wx, wy, wz, d2, kind) {
+                                            cells[row + x] = 0;
+                                            changed = true;
+                                            on_emptied([wx as i32, wy as i32, wz as i32], kind, d2);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if changed {
+                            if let Some((Kept::Cells(cells), _)) = self.kept.get(&key) {
+                                // Sync resident Sector::Bits without cloning 512 KB (borrow cells via raw slice copy? No, split borrow!).
+                                let all_air = cells.iter().all(|&k| k == 0);
+                                if all_air {
+                                    self.kept.insert(key, (Kept::Same(0), stamp));
+                                    if let Some(&slot) = self.sectors.get(&key) {
+                                        self.slots[slot as usize] = Sector::Air;
+                                    }
+                                } else if self.sectors.contains_key(&key) {
+                                    self.scratch.cells.copy_from_slice(cells);
+                                    let cells_tmp = std::mem::take(&mut self.scratch.cells);
+                                    self.sync_sector_after_clear(key, &cells_tmp, x0, x1, y0, y1, z0, z1);
+                                    self.scratch.cells = cells_tmp;
+                                }
+                            }
+                        }
+                        continue;
+                    }
+
+                    // Otherwise populate `self.scratch.cells` from `kept` or `fill_of`.
+                    let was_kept = self.kept.contains_key(&key);
+                    if let Some((kept, st)) = self.kept.get_mut(&key) {
+                        self.asked += 1;
+                        *st = self.asked;
+                        self.scratch.start_raw(sx, sy, sz, 0);
+                        match kept {
+                            Kept::Same(k0) => self.scratch.cells.fill(*k0),
+                            Kept::Cells(cells) => self.scratch.cells.copy_from_slice(cells),
+                        }
+                    } else {
+                        let edits = &self.edits;
+                        if let Some(indices) = self.sector_edits.get(&key) {
+                            fill_of(&mut self.scratch, sx, sy, sz, 0, indices.iter().map(|&i| &edits[i as usize]));
+                        } else {
+                            fill_of(&mut self.scratch, sx, sy, sz, 0, std::iter::empty());
+                        }
+                        self.charged |= self.scratch.cells.iter().any(|&k| charged(k));
+                    }
+
+                    let mut changed = false;
+                    for y in y0..y1 {
+                        let wy = (y_base + y as i32) as i64;
+                        let dy = wy - bb.centre[1];
+                        let dy2 = dy * dy;
+                        if dy2 > bb.max_reach2 {
+                            continue;
+                        }
+                        let check_y_ch = dy.abs() <= check_charged_r;
+                        for z in z0..z1 {
+                            let wz = (z_base + z as i32) as i64;
+                            let dz = wz - bb.centre[2];
+                            let dyz2 = dy2 + dz * dz;
+                            if dyz2 > bb.max_reach2 {
+                                continue;
+                            }
+                            let row = at_cell(0, y, z);
+                            for x in x0..x1 {
+                                let kind = self.scratch.cells[row + x];
+                                if kind == 0 {
+                                    continue;
+                                }
+                                let wx = (x_base + x as i32) as i64;
+                                let dx = wx - bb.centre[0];
+                                let d2 = dyz2 + dx * dx;
+                                if check_y_ch && charged(kind) && d2 <= r2_charged {
+                                    on_charged([wx as i32, wy as i32, wz as i32]);
+                                }
+                                if bb.hits(wx, wy, wz, d2, kind) {
+                                    if record_at.is_some() {
+                                        self.scratch.cells[row + x] = 0;
+                                    }
+                                    changed = true;
+                                    on_emptied([wx as i32, wy as i32, wz as i32], kind, d2);
+                                }
+                            }
+                        }
+                    }
+
+                    if record_at.is_some() {
+                        if changed {
+                            // Only store in `kept` if already kept, uniform, or inside the upcoming `release_in` box,
+                            // so outer glass-only sectors never evict hot inner sectors on phone (`keep_limit = 36`).
+                            let first = self.scratch.cells[0];
+                            let uniform = self.scratch.cells.iter().all(|&k| k == first);
+                            if uniform || was_kept || in_protect(key) {
+                                self.store_with_protect(key, protect_box);
+                            }
+                            if self.sectors.contains_key(&key) {
+                                let cells_tmp = std::mem::take(&mut self.scratch.cells);
+                                self.sync_sector_after_clear(key, &cells_tmp, x0, x1, y0, y1, z0, z1);
+                                self.scratch.cells = cells_tmp;
+                            }
+                        } else if !was_kept {
+                            // Cache uniform (zero-cost) or protected release-box sectors so `release_in` gets cache hits.
+                            let first = self.scratch.cells[0];
+                            let uniform = self.scratch.cells.iter().all(|&k| k == first);
+                            if uniform || in_protect(key) {
+                                self.store_with_protect(key, protect_box);
+                            }
                         }
                     }
                 }
             }
-            if made {
-                self.store(key);
-            }
-        });
-        if made {
-            self.forget((lo, hi));
-            self.edits.push(edit);
-            self.ours.push(false);
-            self.boxes.push((lo, hi));
+        }
+        if let Some(insert_at) = record_at {
+            self.edits.insert(insert_at, edit);
+            self.ours.insert(insert_at, false);
+            self.boxes.insert(insert_at, (lo, hi));
+            self.index_edit(insert_at);
             self.latest.push((lo, hi));
         }
-        (before, emptied)
+    }
+
+    /// Slow-path blast when an earlier `after` overlaps subsequent solver edits: diffs one 512 KB sector at a time
+    /// instead of allocating two simultaneous 15.3 MB `Region`s, skips corner/air sectors, uses a single-pass
+    /// fast-path on sectors with no post-`insert_at` edits, and keeps `protect_box` sectors cached for `release_in`.
+    #[allow(clippy::too_many_arguments)]
+    fn blast_stream_overlap(
+        &mut self,
+        at: [i32; 3],
+        radius: i32,
+        after: Option<usize>,
+        protect_box: Option<([i32; 3], [i32; 3])>,
+        mut on_charged: impl FnMut([i32; 3]),
+        mut on_emptied: impl FnMut([i32; 3], Kind, i64),
+    ) {
+        let seed = crate::hash::hash(at[0], at[2], at[1] as u32);
+        let bb = crate::scratch::BlastBounds::new(at, radius, seed);
+        let edit = Edit::Ball { centre: at, radius, kind: 0 };
+        let (lo, hi) = reach(&edit);
+        let s = SIDE as i32;
+        let r2_charged = (radius as i64).saturating_mul(radius as i64);
+        let max_non_glass_r2 = (0..16)
+            .filter(|&m| m != GLASS as usize)
+            .map(|m| bb.max_r2[m])
+            .max()
+            .unwrap_or(0);
+        let sx0 = lo[0].div_euclid(s);
+        let sx1 = (hi[0] - 1).div_euclid(s);
+        let sy0 = lo[1].div_euclid(s);
+        let sy1 = (hi[1] - 1).div_euclid(s);
+        let sz0 = lo[2].div_euclid(s);
+        let sz1 = (hi[2] - 1).div_euclid(s);
+
+        let mut insert_at = self.edits.len();
+        if let Some(k) = after {
+            let mut seen = 0;
+            for (i, &o) in self.ours.iter().enumerate() {
+                if o {
+                    if seen == k {
+                        insert_at = i;
+                        break;
+                    }
+                    seen += 1;
+                }
+            }
+        }
+        let in_protect = |k: [i32; 3]| {
+            protect_box.is_some_and(|(plo, phi)| {
+                k[0] >= plo[0] && k[0] <= phi[0] && k[1] >= plo[1] && k[1] <= phi[1] && k[2] >= plo[2] && k[2] <= phi[2]
+            })
+        };
+
+        self.push(edit, false, after);
+        let mut before_cells: Vec<Kind> = Vec::new();
+        for sy in sy0..=sy1 {
+            let y_base = sy * s;
+            let y0 = (lo[1] - y_base).clamp(0, s) as usize;
+            let y1 = (hi[1] - y_base).clamp(0, s) as usize;
+            let dy_box = if at[1] < y_base { (y_base - at[1]) as i64 } else if at[1] > y_base + s - 1 { (at[1] - (y_base + s - 1)) as i64 } else { 0 };
+            let dy_box2 = dy_box * dy_box;
+            if dy_box2 > bb.max_reach2 {
+                continue;
+            }
+            for sz in sz0..=sz1 {
+                let z_base = sz * s;
+                let z0 = (lo[2] - z_base).clamp(0, s) as usize;
+                let z1 = (hi[2] - z_base).clamp(0, s) as usize;
+                let dz_box = if at[2] < z_base { (z_base - at[2]) as i64 } else if at[2] > z_base + s - 1 { (at[2] - (z_base + s - 1)) as i64 } else { 0 };
+                let dyz_box2 = dy_box2 + dz_box * dz_box;
+                if dyz_box2 > bb.max_reach2 {
+                    continue;
+                }
+                for sx in sx0..=sx1 {
+                    let x_base = sx * s;
+                    let dx_box = if at[0] < x_base { (x_base - at[0]) as i64 } else if at[0] > x_base + s - 1 { (at[0] - (x_base + s - 1)) as i64 } else { 0 };
+                    let d2_box = dyz_box2 + dx_box * dx_box;
+                    if d2_box > bb.max_reach2 {
+                        continue;
+                    }
+                    let x0 = (lo[0] - x_base).clamp(0, s) as usize;
+                    let x1 = (hi[0] - x_base).clamp(0, s) as usize;
+                    if x0 >= x1 || y0 >= y1 || z0 >= z1 {
+                        continue;
+                    }
+                    let key = [sx, sy, sz];
+                    // Skip uncached outer sectors where only glass is in blast reach (`Bodies::blast` ignores glass lumps).
+                    if d2_box > max_non_glass_r2
+                        && d2_box > r2_charged
+                        && !self.kept.contains_key(&key)
+                        && !self.sectors.contains_key(&key)
+                    {
+                        continue;
+                    }
+                    let has_later = self
+                        .sector_edits
+                        .get(&key)
+                        .is_some_and(|indices| indices.iter().any(|&i| i as usize > insert_at));
+                    let has_other_edits = self
+                        .sector_edits
+                        .get(&key)
+                        .is_some_and(|indices| indices.iter().any(|&i| i as usize != insert_at));
+                    if !has_other_edits {
+                        let (first, last) = city::span(sx, sz, 0);
+                        if sy > last {
+                            continue;
+                        }
+                        if sy < first && d2_box > bb.max_r2[ROCK as usize].max(bb.max_r2[EARTH as usize]) {
+                            continue;
+                        }
+                    }
+
+                    if !has_later {
+                        // Sector has no edits after `insert_at`: one single fill_of + direct BlastBounds pass!
+                        let edits = &self.edits;
+                        if let Some(indices) = self.sector_edits.get(&key) {
+                            fill_of(
+                                &mut self.scratch,
+                                sx,
+                                sy,
+                                sz,
+                                0,
+                                indices.iter().filter(|&&i| i as usize != insert_at).map(|&i| &edits[i as usize]),
+                            );
+                        } else {
+                            fill_of(&mut self.scratch, sx, sy, sz, 0, std::iter::empty());
+                        }
+                        for y in y0..y1 {
+                            let wy = (y_base + y as i32) as i64;
+                            let dy = wy - bb.centre[1];
+                            let dy2 = dy * dy;
+                            if dy2 > bb.max_reach2 { continue; }
+                            for z in z0..z1 {
+                                let wz = (z_base + z as i32) as i64;
+                                let dz = wz - bb.centre[2];
+                                let dyz2 = dy2 + dz * dz;
+                                if dyz2 > bb.max_reach2 { continue; }
+                                let row = at_cell(0, y, z);
+                                for x in x0..x1 {
+                                    let kind = self.scratch.cells[row + x];
+                                    if kind == 0 { continue; }
+                                    let wx = (x_base + x as i32) as i64;
+                                    let dx = wx - bb.centre[0];
+                                    let d2 = dyz2 + dx * dx;
+                                    if charged(kind) && d2 <= r2_charged {
+                                        on_charged([wx as i32, wy as i32, wz as i32]);
+                                    }
+                                    if bb.hits(wx, wy, wz, d2, kind) {
+                                        self.scratch.cells[row + x] = 0;
+                                        on_emptied([wx as i32, wy as i32, wz as i32], kind, d2);
+                                    }
+                                }
+                            }
+                        }
+                        if in_protect(key) {
+                            self.store_with_protect(key, protect_box);
+                        }
+                        continue;
+                    }
+
+                    // Sector genuinely has later edits overlapping `insert_at`: diff pre-push vs post-push once.
+                    if before_cells.len() != CELLS {
+                        before_cells.resize(CELLS, 0);
+                    }
+                    {
+                        let edits = &self.edits;
+                        if let Some(indices) = self.sector_edits.get(&key) {
+                            fill_of(
+                                &mut self.scratch,
+                                sx,
+                                sy,
+                                sz,
+                                0,
+                                indices.iter().filter(|&&i| i as usize != insert_at).map(|&i| &edits[i as usize]),
+                            );
+                        } else {
+                            fill_of(&mut self.scratch, sx, sy, sz, 0, std::iter::empty());
+                        }
+                        before_cells.copy_from_slice(&self.scratch.cells);
+                    }
+                    {
+                        let edits = &self.edits;
+                        if let Some(indices) = self.sector_edits.get(&key) {
+                            fill_of(&mut self.scratch, sx, sy, sz, 0, indices.iter().map(|&i| &edits[i as usize]));
+                        } else {
+                            fill_of(&mut self.scratch, sx, sy, sz, 0, std::iter::empty());
+                        }
+                    }
+                    for y in y0..y1 {
+                        let wy = (y_base + y as i32) as i64;
+                        let dy = wy - bb.centre[1];
+                        let dy2 = dy * dy;
+                        if dy2 > bb.max_reach2 { continue; }
+                        for z in z0..z1 {
+                            let wz = (z_base + z as i32) as i64;
+                            let dz = wz - bb.centre[2];
+                            let dyz2 = dy2 + dz * dz;
+                            if dyz2 > bb.max_reach2 { continue; }
+                            let row = at_cell(0, y, z);
+                            for x in x0..x1 {
+                                let kind = before_cells[row + x];
+                                if kind == 0 {
+                                    continue;
+                                }
+                                let wx = (x_base + x as i32) as i64;
+                                let dx = wx - bb.centre[0];
+                                let d2 = dyz2 + dx * dx;
+                                if charged(kind) && d2 <= r2_charged {
+                                    on_charged([wx as i32, wy as i32, wz as i32]);
+                                }
+                                if self.scratch.cells[row + x] == 0 {
+                                    on_emptied([wx as i32, wy as i32, wz as i32], kind, d2);
+                                }
+                            }
+                        }
+                    }
+                    if in_protect(key) {
+                        self.store_with_protect(key, protect_box);
+                    }
+                }
+            }
+        }
     }
 
     /// Makes up to `most` of the sectors a box reaches that are not yet made. Returns how many it made, and whether
@@ -638,9 +1668,458 @@ impl Ground {
         support::Blocks { region, count, by }
     }
 
+    /// Samples vertical sectors `start_sy..sy_n` of one `(dst_sx, dst_sz)` column into `blocks` (`by = 8`),
+    /// respecting `*budget_fills` strictly so at most `budget_fills` full 262k-cell `fill_of` calls occur per frame.
+    /// Returns `(next_sy, did_work)` where `next_sy == sy_n` means the column finished, and `did_work == false`
+    /// means the entire column was unedited air above `city::span` (free to skip).
+    #[allow(clippy::too_many_arguments)]
+    fn sample_col_coarse8(
+        &mut self,
+        base_sx: i32,
+        base_sy: i32,
+        base_sz: i32,
+        dst_sx: usize,
+        dst_sz: usize,
+        start_sy: usize,
+        sy_n: usize,
+        budget_fills: &mut usize,
+        blocks: &mut support::Blocks,
+    ) -> (usize, bool) {
+        const B8: usize = 8; // 64 / 8 blocks per sector axis
+        let s = SIDE as i32;
+        let r = &mut blocks.region;
+        let count = &mut blocks.count;
+        let mut unedited_bay_mask = 0u32;
+        let mut bay_edits_mask = 0u32;
+        let mut did_work = false;
+        let mut next_sy = sy_n;
+        let (first, last) = city::span(base_sx, base_sz, 0);
+
+        for dst_sy in start_sy..sy_n {
+            let key = [base_sx, base_sy + dst_sy as i32, base_sz];
+            let indices_opt = self.sector_edits.get(&key);
+
+            // 1. Already in `self.kept`: always exact (even when edited), downsample ignoring RUBBLE.
+            if let Some((kept, _)) = self.kept.get(&key) {
+                match kept {
+                    Kept::Same(0) => {}
+                    Kept::Same(k0) => {
+                        did_work = true;
+                        let built = if !support::is_ground(*k0) && !rubble(*k0) { 64u8 } else { 0u8 };
+                        for by in 0..B8 {
+                            for bz in 0..B8 {
+                                let to = r.at(dst_sx * B8, dst_sy * B8 + by, dst_sz * B8 + bz);
+                                r.cells[to..to + B8].fill(*k0);
+                                count[to..to + B8].fill(built);
+                            }
+                        }
+                    }
+                    Kept::Cells(cells) => {
+                        did_work = true;
+                        Self::downsample_cells_to_coarse8(cells, dst_sx, dst_sy, dst_sz, r, count);
+                    }
+                }
+                continue;
+            }
+
+            // Classify edits on this sector:
+            // In Bay mode, blasts (`Edit::Ball { kind: 0 }`), air-clearing `Edit::Runs` (`kind == 0`), and pure
+            // `RUBBLE` runs are all applied directly at `8x8x8` block resolution on top of `bay::column_built` with
+            // ZERO 262k-cell `fill_of` calls! Only non-rubble solid fills / fine edits fall back to `fill_of`.
+            let mut needs_full_fill = false;
+            let mut has_bay_edits = false;
+            if let Some(indices) = indices_opt {
+                let (x0_s, y0_s, z0_s) = (key[0] * s, key[1] * s, key[2] * s);
+                let (x1_s, y1_s, z1_s) = (x0_s + s - 1, y0_s + s - 1, z0_s + s - 1);
+                for &ei in indices {
+                    match &self.edits[ei as usize] {
+                        Edit::Ball { centre, radius, kind: 0 } => {
+                            let dx = if centre[0] < x0_s { (x0_s - centre[0]) as i64 } else if centre[0] > x1_s { (centre[0] - x1_s) as i64 } else { 0 };
+                            let dy = if centre[1] < y0_s { (y0_s - centre[1]) as i64 } else if centre[1] > y1_s { (centre[1] - y1_s) as i64 } else { 0 };
+                            let dz = if centre[2] < z0_s { (z0_s - centre[2]) as i64 } else if centre[2] > z1_s { (centre[2] - z1_s) as i64 } else { 0 };
+                            let sr = (*radius as i64) * 24 / 16 + 4;
+                            if dx * dx + dy * dy + dz * dz <= sr * sr {
+                                if crate::bay::on() {
+                                    has_bay_edits = true;
+                                } else {
+                                    needs_full_fill = true;
+                                    break;
+                                }
+                            }
+                        }
+                        Edit::Runs(runs) | Edit::Rows(runs) if crate::bay::on() && !runs.is_empty() && runs.iter().all(|r| rubble(r.kind)) => {
+                            // `TallFar` ignores RUBBLE when computing structural cross-sections.
+                        }
+                        Edit::Runs(runs) | Edit::Rows(runs) if crate::bay::on() && !runs.is_empty() && runs.iter().all(|r| r.kind == 0) => {
+                            has_bay_edits = true;
+                        }
+                        Edit::Boxes(boxes) if crate::bay::on() && !boxes.is_empty() && boxes.iter().all(|b| b.kind == 0) => {
+                            has_bay_edits = true;
+                        }
+                        _ => {
+                            needs_full_fill = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // 2. Unedited or coarse-edited Bay sector: check span, then batch-sample Bay columns once.
+            if !needs_full_fill {
+                if key[1] > last {
+                    continue;
+                }
+                if key[1] < first && !has_bay_edits {
+                    for by in 0..B8 {
+                        for bz in 0..B8 {
+                            let to = r.at(dst_sx * B8, dst_sy * B8 + by, dst_sz * B8 + bz);
+                            r.cells[to..to + B8].fill(EARTH as Kind);
+                        }
+                    }
+                    continue;
+                }
+                if crate::bay::on() {
+                    unedited_bay_mask |= 1u32 << dst_sy;
+                    if has_bay_edits {
+                        bay_edits_mask |= 1u32 << dst_sy;
+                    }
+                    continue;
+                }
+                if !has_bay_edits {
+                    if let Some(&slot) = self.sectors.get(&key) {
+                        match &self.slots[slot as usize] {
+                            Sector::Air => {}
+                            Sector::Solid => {
+                                for by in 0..B8 {
+                                    for bz in 0..B8 {
+                                        let to = r.at(dst_sx * B8, dst_sy * B8 + by, dst_sz * B8 + bz);
+                                        r.cells[to..to + B8].fill(EARTH as Kind);
+                                    }
+                                }
+                            }
+                            Sector::Bits(_, _, coarse) => {
+                                did_work = true;
+                                for by in 0..B8 {
+                                    for bz in 0..B8 {
+                                        let to = r.at(dst_sx * B8, dst_sy * B8 + by, dst_sz * B8 + bz);
+                                        for bx in 0..B8 {
+                                            let mut best: Kind = 0;
+                                            let mut best_rk = 0u32;
+                                            let mut built_cells = 0u32;
+                                            for dy in 0..2 {
+                                                for dz in 0..2 {
+                                                    let base = ACROSS * (bz * 2 + dz + ACROSS * (by * 2 + dy));
+                                                    for dx in 0..2 {
+                                                        let cidx = base + bx * 2 + dx;
+                                                        let k = coarse.kind[cidx];
+                                                        if k != 0 {
+                                                            let rk = support::rank(k);
+                                                            if best == 0 || rk > best_rk {
+                                                                best = k;
+                                                                best_rk = rk;
+                                                            }
+                                                        }
+                                                        built_cells += coarse.count[cidx] as u32;
+                                                    }
+                                                }
+                                            }
+                                            r.cells[to + bx] = best;
+                                            count[to + bx] = (built_cells.div_ceil(8)).min(64) as u8;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                }
+            }
+
+            // 3. Structurally edited uncached (or uncached procedural city) sector: respect `budget_fills` strictly!
+            if *budget_fills == 0 {
+                next_sy = dst_sy;
+                break;
+            }
+            *budget_fills -= 1;
+            did_work = true;
+            let edits = &self.edits;
+            if let Some(indices) = self.sector_edits.get(&key) {
+                fill_of(&mut self.scratch, key[0], key[1], key[2], 0, indices.iter().map(|&i| &edits[i as usize]));
+            } else {
+                fill_of(&mut self.scratch, key[0], key[1], key[2], 0, std::iter::empty());
+            }
+            Self::downsample_cells_to_coarse8(&self.scratch.cells, dst_sx, dst_sy, dst_sz, r, count);
+        }
+
+        // Batch-fill all unedited Bay `sy` layers in this column with fast 1-point center `bay::column_built`
+        // (adding 2 extra diagonal corners only on ultra-tall >160 m sky spires so narrow tapered tips are never missed).
+        if unedited_bay_mask != 0 {
+            did_work = true;
+            let spire_band = (base_sy + sy_n as i32) * s >= 1600 && last * s >= 1600;
+            for bz in 0..B8 {
+                let wz0 = base_sz * s + (bz as i32) * 8;
+                for bx in 0..B8 {
+                    let wx0 = base_sx * s + (bx as i32) * 8;
+                    let (mut g, mut top, mut wall_kind) = crate::bay::column_built(wx0 + 4, wz0 + 4);
+                    if spire_band {
+                        for &(ox, oz) in &[(0i32, 0i32), (7, 7)] {
+                            let (gi, ti, wk) = crate::bay::column_built(wx0 + ox, wz0 + oz);
+                            g = g.min(gi);
+                            if ti > top {
+                                top = ti;
+                            }
+                            if wall_kind == 0 && wk != 0 {
+                                wall_kind = wk;
+                            }
+                        }
+                    }
+                    let mut mask = unedited_bay_mask;
+                    while mask != 0 {
+                        let dst_sy = mask.trailing_zeros() as usize;
+                        mask &= mask - 1;
+                        let y_lo = (base_sy + dst_sy as i32) * s;
+                        for by in 0..B8 {
+                            let by0 = y_lo + (by as i32) * 8;
+                            let by1 = by0 + 8;
+                            let to = r.at(dst_sx * B8 + bx, dst_sy * B8 + by, dst_sz * B8 + bz);
+                            if by1 <= g + 2 {
+                                r.cells[to] = EARTH as Kind;
+                            } else if top > g && by0 <= top {
+                                let built_layers = (top.min(by1 - 1) - by0.max(g + 2) + 1).max(0) as u32;
+                                if built_layers > 0 {
+                                    r.cells[to] = if wall_kind != 0 { wall_kind } else { crate::kinds::kind(CONCRETE, crate::kinds::OWN) };
+                                    count[to] = (built_layers * 8).min(64) as u8;
+                                } else if by0 <= g + 1 {
+                                    r.cells[to] = EARTH as Kind;
+                                }
+                            } else if by0 <= g + 1 {
+                                r.cells[to] = EARTH as Kind;
+                            }
+                        }
+                    }
+                }
+            }
+            // Apply blasts and air-clearing `Edit::Runs` directly at `8x8x8` block resolution (0 `fill_of` calls!).
+            let mut emask = bay_edits_mask;
+            while emask != 0 {
+                let dst_sy = emask.trailing_zeros() as usize;
+                emask &= emask - 1;
+                let key = [base_sx, base_sy + dst_sy as i32, base_sz];
+                let Some(indices) = self.sector_edits.get(&key) else { continue };
+                let (x_lo, y_lo, z_lo) = (key[0] * s, key[1] * s, key[2] * s);
+                let (x_hi, y_hi, z_hi) = (x_lo + s, y_lo + s, z_lo + s);
+                for &ei in indices {
+                    match &self.edits[ei as usize] {
+                        Edit::Ball { centre, radius, kind: 0 } => {
+                            let dx_s = if centre[0] < x_lo { (x_lo - centre[0]) as i64 } else if centre[0] >= x_hi { (centre[0] - x_hi + 1) as i64 } else { 0 };
+                            let dy_s = if centre[1] < y_lo { (y_lo - centre[1]) as i64 } else if centre[1] >= y_hi { (centre[1] - y_hi + 1) as i64 } else { 0 };
+                            let dz_s = if centre[2] < z_lo { (z_lo - centre[2]) as i64 } else if centre[2] >= z_hi { (centre[2] - z_hi + 1) as i64 } else { 0 };
+                            let sr = (*radius as i64) * 24 / 16 + 4;
+                            if dx_s * dx_s + dy_s * dy_s + dz_s * dz_s > sr * sr {
+                                continue;
+                            }
+                            let seed = crate::hash::hash(centre[0], centre[2], centre[1] as u32);
+                            let bb = crate::scratch::BlastBounds::new(*centre, *radius, seed);
+                            for by in 0..B8 {
+                                let wy0 = y_lo + (by as i32) * 8;
+                                let dy = ((wy0 + 4) as i64 - bb.centre[1]).abs().saturating_sub(4);
+                                if dy * dy > bb.max_reach2 {
+                                    continue;
+                                }
+                                for bz in 0..B8 {
+                                    let wz0 = z_lo + (bz as i32) * 8;
+                                    let dz = ((wz0 + 4) as i64 - bb.centre[2]).abs().saturating_sub(4);
+                                    if dy * dy + dz * dz > bb.max_reach2 {
+                                        continue;
+                                    }
+                                    let to = r.at(dst_sx * B8, dst_sy * B8 + by, dst_sz * B8 + bz);
+                                    for bx in 0..B8 {
+                                        let k = r.cells[to + bx];
+                                        if k == 0 {
+                                            continue;
+                                        }
+                                        let m = material(k) as usize;
+                                        let wx0 = x_lo + (bx as i32) * 8;
+                                        let dx = ((wx0 + 4) as i64 - bb.centre[0]).abs().saturating_sub(4);
+                                        if dx * dx + dy * dy + dz * dz > bb.max_r2[m] {
+                                            continue;
+                                        }
+                                        // Sample 8 sub-octant centers (`+2, +6`) for accurate partial block erosion.
+                                        let mut kept_oct = 0u32;
+                                        for &oy in &[2i32, 6] {
+                                            let wy = (wy0 + oy) as i64;
+                                            let ddy = wy - bb.centre[1];
+                                            let ddy2 = ddy * ddy;
+                                            for &oz in &[2i32, 6] {
+                                                let wz = (wz0 + oz) as i64;
+                                                let ddz = wz - bb.centre[2];
+                                                let ddyz2 = ddy2 + ddz * ddz;
+                                                for &ox in &[2i32, 6] {
+                                                    let wx = (wx0 + ox) as i64;
+                                                    let ddx = wx - bb.centre[0];
+                                                    let d2 = ddyz2 + ddx * ddx;
+                                                    if !bb.hits(wx, wy, wz, d2, k) {
+                                                        kept_oct += 1;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if kept_oct == 0 {
+                                            r.cells[to + bx] = 0;
+                                            count[to + bx] = 0;
+                                        } else if kept_oct < 8 {
+                                            count[to + bx] = ((count[to + bx] as u32 * kept_oct) / 8) as u8;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Edit::Runs(runs) | Edit::Rows(runs) if !runs.is_empty() && runs.first().is_some_and(|r0| r0.kind == 0) => {
+                            let first_i = runs.partition_point(|rr| rr.y < y_lo);
+                            let last_i = runs.partition_point(|rr| rr.y < y_hi);
+                            let slice = if first_i <= last_i { &runs[first_i..last_i] } else { runs.as_slice() };
+                            let coarse_stride = runs.len() >= 64;
+                            for rr in slice {
+                                if rr.kind != 0 {
+                                    continue;
+                                }
+                                if coarse_stride && ((rr.y & 7) != 4 || (rr.z & 7) != 4) {
+                                    continue;
+                                }
+                                if rr.z < z_lo || rr.z >= z_hi || rr.x1 <= x_lo || rr.x0 >= x_hi {
+                                    continue;
+                                }
+                                let by = ((rr.y - y_lo) >> 3) as usize;
+                                let bz = ((rr.z - z_lo) >> 3) as usize;
+                                let bx0 = ((rr.x0.max(x_lo) - x_lo) >> 3) as usize;
+                                let bx1 = (((rr.x1.min(x_hi) - x_lo + 7) >> 3) as usize).min(B8);
+                                let to = r.at(dst_sx * B8, dst_sy * B8 + by, dst_sz * B8 + bz);
+                                if coarse_stride {
+                                    for bx in bx0..bx1 {
+                                        r.cells[to + bx] = 0;
+                                        count[to + bx] = 0;
+                                    }
+                                } else {
+                                    for bx in bx0..bx1 {
+                                        let rx0 = rr.x0.max(x_lo + (bx as i32) * 8);
+                                        let rx1 = rr.x1.min(x_lo + (bx as i32) * 8 + 8);
+                                        if rx0 < rx1 {
+                                            let sub = (((rx1 - rx0) as u32) + 7) >> 3;
+                                            let c = count[to + bx].saturating_sub(sub as u8);
+                                            count[to + bx] = c;
+                                            if c == 0 && !support::is_ground(r.cells[to + bx]) {
+                                                r.cells[to + bx] = 0;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Edit::Boxes(boxes) => {
+                            for b in boxes {
+                                if b.kind != 0 || b.x1 <= x_lo || b.x0 >= x_hi || b.y1 <= y_lo || b.y0 >= y_hi || b.z1 <= z_lo || b.z0 >= z_hi {
+                                    continue;
+                                }
+                                let bx0 = ((b.x0.max(x_lo) - x_lo) >> 3) as usize;
+                                let bx1 = (((b.x1.min(x_hi) - x_lo + 7) >> 3) as usize).min(B8);
+                                let by0 = ((b.y0.max(y_lo) - y_lo) >> 3) as usize;
+                                let by1 = (((b.y1.min(y_hi) - y_lo + 7) >> 3) as usize).min(B8);
+                                let bz0 = ((b.z0.max(z_lo) - z_lo) >> 3) as usize;
+                                let bz1 = (((b.z1.min(z_hi) - z_lo + 7) >> 3) as usize).min(B8);
+                                for by in by0..by1 {
+                                    let block_y0 = y_lo + (by as i32) * 8;
+                                    // Clear block when the box clears its upper portion (including ground-straddling boxes starting at `col_ground + 2`).
+                                    if b.y1 < block_y0 + 6 {
+                                        continue;
+                                    }
+                                    for bz in bz0..bz1 {
+                                        let to = r.at(dst_sx * B8, dst_sy * B8 + by, dst_sz * B8 + bz);
+                                        for bx in bx0..bx1 {
+                                            r.cells[to + bx] = 0;
+                                            count[to + bx] = 0;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        (next_sy, did_work)
+    }
+
+    fn downsample_cells_to_coarse8(
+        cells: &[Kind],
+        dst_sx: usize,
+        dst_sy: usize,
+        dst_sz: usize,
+        r: &mut Region,
+        count: &mut [u8],
+    ) {
+        const B8: usize = 8;
+        for by in 0..B8 {
+            for bz in 0..B8 {
+                let to = r.at(dst_sx * B8, dst_sy * B8 + by, dst_sz * B8 + bz);
+                for bx in 0..B8 {
+                    let mut best: Kind = 0;
+                    let mut best_rk = 0u32;
+                    let mut built = 0u32;
+                    // Sample every 2nd cell (4x4x4 = 64 samples per 8x8x8 block): exact 0..=64 count and 8x faster!
+                    for dy in (0..8).step_by(2) {
+                        for dz in (0..8).step_by(2) {
+                            let row = at_cell(bx * 8, by * 8 + dy, bz * 8 + dz);
+                            for dx in (0..8).step_by(2) {
+                                let k = cells[row + dx];
+                                if k == 0 {
+                                    continue;
+                                }
+                                let rk = support::rank(k);
+                                if best == 0 || rk > best_rk {
+                                    best = k;
+                                    best_rk = rk;
+                                }
+                                if !support::is_ground(k) && !rubble(k) {
+                                    built += 1;
+                                }
+                            }
+                        }
+                    }
+                    r.cells[to + bx] = best;
+                    count[to + bx] = built.min(64) as u8;
+                }
+            }
+        }
+    }
+
     #[inline]
     fn box_hits_col(&self, x: i32, z: i32, y0: i32, y1: i32) -> bool {
-        self.boxes.iter().any(|(a, b)| a[0] <= x && x < b[0] && a[2] <= z && z < b[2] && a[1] <= y1 && y0 < b[1])
+        let Some(indices) = self.col_edits.get(&[x >> 6, z >> 6]) else {
+            return false;
+        };
+        indices.iter().any(|&i| {
+            let (a, b) = self.boxes[i as usize];
+            if !(a[0] <= x && x < b[0] && a[2] <= z && z < b[2] && a[1] <= y1 && y0 < b[1]) {
+                return false;
+            }
+            if let Edit::Ball { centre, radius, kind: 0 } = &self.edits[i as usize] {
+                let reach = (*radius as i64) * 44 / 16 + 1;
+                let dx = (x - centre[0]) as i64;
+                let dz = (z - centre[2]) as i64;
+                let dy = if centre[1] < y0 {
+                    (y0 - centre[1]) as i64
+                } else if centre[1] > y1 {
+                    (centre[1] - y1) as i64
+                } else {
+                    0
+                };
+                if dx * dx + dy * dy + dz * dz > reach * reach {
+                    return false;
+                }
+            }
+            true
+        })
     }
 
     #[inline]
@@ -654,11 +2133,10 @@ impl Ground {
     }
 
     fn make(&mut self, key: [i32; 3]) -> Sector {
-        let s = SIDE as i32;
-        let (lo, hi) = (key.map(|k| k * s), key.map(|k| (k + 1) * s));
         // Far under the ground or over the roofs nothing needs making, unless an edit reached there.
         let (first, last) = city::span(key[0], key[2], 0);
-        if (key[1] < first || key[1] > last) && !self.boxes.iter().any(|(a, b)| (0..3).all(|i| a[i] < hi[i] && b[i] > lo[i])) {
+        let has_edits = self.sector_edits.contains_key(&key);
+        if (key[1] < first || key[1] > last) && !has_edits {
             return if key[1] < first { Sector::Solid } else { Sector::Air };
         }
         if let Some((kept, _)) = self.kept.get(&key) {
@@ -666,18 +2144,26 @@ impl Ground {
                 Kept::Same(0) => return Sector::Air,
                 Kept::Same(k) if burns(material(*k)).0 == 0 && support::is_ground(*k) => return Sector::Solid,
                 Kept::Same(k) => {
-                    self.scratch.start(key[0], key[1], key[2], 0);
+                    self.scratch.start_raw(key[0], key[1], key[2], 0);
                     self.scratch.cells.fill(*k);
                 }
                 Kept::Cells(cells) => {
-                    self.scratch.start(key[0], key[1], key[2], 0);
+                    self.scratch.start_raw(key[0], key[1], key[2], 0);
                     self.scratch.cells.copy_from_slice(cells);
                 }
             }
         } else {
-            let reaching = self.edits.iter().zip(&self.boxes).filter(|(_, (a, b))| (0..3).all(|i| a[i] < hi[i] && b[i] > lo[i])).map(|(e, _)| e);
-            fill_of(&mut self.scratch, key[0], key[1], key[2], 0, reaching);
+            let edits = &self.edits;
+            if let Some(indices) = self.sector_edits.get(&key) {
+                fill_of(&mut self.scratch, key[0], key[1], key[2], 0, indices.iter().map(|&i| &edits[i as usize]));
+            } else {
+                fill_of(&mut self.scratch, key[0], key[1], key[2], 0, std::iter::empty());
+            }
             self.charged |= self.scratch.cells.iter().any(|&k| charged(k));
+        }
+        // Fast pre-check: cleared skyscraper sectors are 100% air — avoid allocating 172 KB of Bits+Fuel+Coarse just to discard it.
+        if !self.scratch.cells.iter().any(|&k| k != 0) {
+            return Sector::Air;
         }
         let mut bits = Box::new([0u64; CELLS / 64]);
         let mut fuel = Box::new([0u64; CELLS / 64]);
@@ -747,12 +2233,38 @@ impl Ground {
         slot as usize
     }
 
+    /// Drops `y` quickly through known `Sector::Air` sectors (64 cells at a time) while above `floor`.
+    #[inline]
+    fn skip_air_down(&mut self, x: i32, mut y: i32, z: i32, floor: i32) -> i32 {
+        while y > floor {
+            let sy = (y - 1) >> 6;
+            let key = [x >> 6, sy, z >> 6];
+            if let Some(&slot) = self.sectors.get(&key) {
+                if matches!(self.slots[slot as usize], Sector::Air) {
+                    let bottom = sy << 6;
+                    y = bottom.max(floor);
+                    continue;
+                }
+            } else if crate::bay::on() && !self.box_hits_col(x, z, floor, y - 1) {
+                let (_, last) = city::span(key[0], key[2], 0);
+                if sy > last {
+                    y = ((last + 1) << 6).max(floor);
+                    continue;
+                }
+            }
+            break;
+        }
+        y
+    }
+
     #[inline]
     pub fn solid(&mut self, x: i32, y: i32, z: i32) -> bool {
         let key = [x >> 6, y >> 6, z >> 6];
         let slot = if key == self.last.0 {
             Some(self.last.1 as usize)
         } else if let Some(&s) = self.sectors.get(&key) {
+            self.asked = self.asked.wrapping_add(1);
+            self.sector_stamps[s as usize] = self.asked;
             self.last = (key, s);
             Some(s as usize)
         } else if crate::bay::on() && !self.box_hits_col(x, z, y, y) {
@@ -966,68 +2478,115 @@ impl Body {
     }
 
     /// A body from a box of cells whose low corner is at `low` in the world.
+    /// Single-pass mass, CoM, dominant material, and inertia via the Parallel Axis Theorem.
     pub fn new(id: u32, cells: Vec<Kind>, size: [usize; 3], low: [i32; 3]) -> Body {
         let mut b = Body {
             id, size, cells, count: 0, inv_mass: 0.0, com: [0.0; 3], inv_inertia: [[0.0; 3]; 3], pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0],
             vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, live: None, asleep: false, persist_sleep: false, island_id: 0,
         };
-        // Mass and its middle.
+        let (sx, sy, sz) = (size[0], size[1], size[2]);
+        let layer = sx * sz;
+        let mut mat_counts = [0u32; 16];
+        // Mass, CoM, and dominant material in one pass (exact f32 arithmetic for deterministic rigid-body physics).
         let (mut mass, mut sum) = (0.0f32, [0.0f32; 3]);
-        for y in 0..size[1] {
-            for z in 0..size[2] {
-                for x in 0..size[0] {
-                    let kind = b.cells[b.at(x, y, z)];
+        for y in 0..sy {
+            let py = y as f32 + 0.5;
+            let y_off = y * layer;
+            for z in 0..sz {
+                let pz = z as f32 + 0.5;
+                let row = y_off + z * sx;
+                for x in 0..sx {
+                    let kind = b.cells[row + x];
                     if kind != 0 {
-                        let m = weighs(material(kind));
+                        let mat = (material(kind) & 15) as usize;
+                        mat_counts[mat] += 1;
+                        let m = weighs(mat as u8);
                         mass += m;
-                        sum = add(sum, scale([x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5], m));
+                        sum = add(sum, scale([x as f32 + 0.5, py, pz], m));
                         b.count += 1;
                     }
                 }
             }
         }
-        b.stuff = b.mostly();
+        b.stuff = (0..16).max_by_key(|&m| mat_counts[m]).unwrap_or(0) as u8;
         b.com = scale(sum, 1.0 / mass);
         b.inv_mass = 1.0 / mass;
-        // What resists turning: each cell as a small cube away from the middle.
-        let mut i = [[0.0f32; 3]; 3];
-        for y in 0..size[1] {
-            for z in 0..size[2] {
-                for x in 0..size[0] {
-                    let kind = b.cells[b.at(x, y, z)];
+        let mut inertia = [[0.0f32; 3]; 3];
+        for y in 0..sy {
+            let py = y as f32 + 0.5 - b.com[1];
+            let y_off = y * layer;
+            for z in 0..sz {
+                let pz = z as f32 + 0.5 - b.com[2];
+                let row = y_off + z * sx;
+                for x in 0..sx {
+                    let kind = b.cells[row + x];
                     if kind != 0 {
                         let m = weighs(material(kind));
-                        let r = sub([x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5], b.com);
+                        let r = [x as f32 + 0.5 - b.com[0], py, pz];
                         let rr = dot(r, r);
                         for a in 0..3 {
                             for c in 0..3 {
-                                i[a][c] += m * (if a == c { rr + 1.0 / 6.0 } else { 0.0 } - r[a] * r[c]);
+                                inertia[a][c] += m * (if a == c { rr + 1.0 / 6.0 } else { 0.0 } - r[a] * r[c]);
                             }
                         }
                     }
                 }
             }
         }
-        b.inv_inertia = invert(&i);
+        b.inv_inertia = invert(&inertia);
         b.pos = add([low[0] as f32, low[1] as f32, low[2] as f32], b.com);
-        // Where it meets things. Corners that stick out are what touch first, so they are all kept if they fit; the rest are thinned evenly.
-        let (mut sharp, mut flat): (Vec<V>, Vec<V>) = (Vec::new(), Vec::new());
-        for y in 0..=size[1] as i32 {
-            for z in 0..=size[2] as i32 {
-                for x in 0..=size[0] as i32 {
-                    let mut n = 0;
-                    for d in 0..8 {
-                        n += b.solid([x - (d & 1), y - (d >> 1 & 1), z - (d >> 2 & 1)]) as u32;
+        // Where it meets things. Accumulate 8-corner solid counts in one pass over solid cells instead of 8*(sx+1)*(sy+1)*(sz+1) lookups.
+        let (vx, vy, vz) = (sx + 1, sy + 1, sz + 1);
+        let v_layer = vx * vz;
+        let mut corners = vec![0u8; vx * vy * vz];
+        for y in 0..sy {
+            let y_off = y * layer;
+            let vy0 = y * v_layer;
+            let vy1 = vy0 + v_layer;
+            for z in 0..sz {
+                let row = y_off + z * sx;
+                let vz0 = z * vx;
+                let vz1 = vz0 + vx;
+                for x in 0..sx {
+                    if b.cells[row + x] != 0 {
+                        corners[vy0 + vz0 + x] += 1;
+                        corners[vy0 + vz0 + x + 1] += 1;
+                        corners[vy0 + vz1 + x] += 1;
+                        corners[vy0 + vz1 + x + 1] += 1;
+                        corners[vy1 + vz0 + x] += 1;
+                        corners[vy1 + vz0 + x + 1] += 1;
+                        corners[vy1 + vz1 + x] += 1;
+                        corners[vy1 + vz1 + x + 1] += 1;
                     }
+                }
+            }
+        }
+        let (mut sharp, mut flat): (Vec<V>, Vec<V>) = (Vec::new(), Vec::new());
+        let mut max_r2 = 0.0f32;
+        for y in 0..vy {
+            let py = y as f32 - b.com[1];
+            let py2 = py * py;
+            let vy_off = y * v_layer;
+            for z in 0..vz {
+                let pz = z as f32 - b.com[2];
+                let pyz2 = py2 + pz * pz;
+                let vr_off = vy_off + z * vx;
+                for x in 0..vx {
+                    let n = corners[vr_off + x];
                     if n == 0 || n == 8 {
                         continue;
                     }
-                    let p = sub([x as f32, y as f32, z as f32], b.com);
-                    b.radius = b.radius.max(dot(p, p).sqrt());
+                    let px = x as f32 - b.com[0];
+                    let r2 = pyz2 + px * px;
+                    if r2 > max_r2 {
+                        max_r2 = r2;
+                    }
+                    let p = [px, py, pz];
                     if n == 1 { sharp.push(p) } else { flat.push(p) }
                 }
             }
         }
+        b.radius = max_r2.sqrt();
         let thin = |from: &[V], most: usize, to: &mut Vec<V>| {
             if from.len() <= most {
                 to.extend_from_slice(from);
@@ -1037,23 +2596,11 @@ impl Body {
                 }
             }
         };
-        // A small body needs few.
         let most = (12 + b.count).min(POINTS);
         thin(&sharp, most * 5 / 8, &mut b.points);
         let room = most - b.points.len();
         thin(&flat, room, &mut b.points);
         b
-    }
-
-    /// What most of it is made of: a tank on steel legs breaks as wood does.
-    fn mostly(&self) -> u8 {
-        let mut counts = [0u32; 16];
-        for &k in &self.cells {
-            if k != 0 {
-                counts[(material(k) & 15) as usize] += 1;
-            }
-        }
-        (0..16).max_by_key(|&m| counts[m]).unwrap_or(0) as u8
     }
 
     #[inline]
@@ -1181,6 +2728,7 @@ pub const STRUCK: u32 = 10; // what struck what (living.rs `Struck`): a, b or 0 
 pub const LIVE: u32 = 11; // for each living thing awake: id, speed along its front (float), feet on the ground, how many touches it had in the last step, what it is told (go, turn, rise as floats), flags (1 aloft, 2 boosting, 4 launching, bits 8..15 boost fuel 0..255, bits 16..23 burnout charge 0..255), and its frame (4 floats: the turn from its own upright to the world's, when its down is not the world's)
 pub const FIGURE: u32 = 12; // someone's body is born (living.rs `figure`): id, size (3), middle of mass (3 floats). It is in MOVES as every body is, and is drawn by whoever draws people
 pub const TOOK: u32 = 13; // a ghost was struck (living.rs `ghost`): id, the speed the blow would have given it (3 floats, cells a second)
+pub const EDIT_BOXES: u32 = 15; // low corner (3), high corner (3), then boxes of x0, x1, y0, y1, z0, z1, kind
 pub const BURST: u32 = 9; // where (3, as floats), radius: a blast the solver set off itself (something went up), for its fire and smoke
 pub const POSE: u32 = 14; // ragdoll pose: ragdoll_id, followed by 17 u32 words packing the 67-byte ragdoll::pack_pose buffer (padded to 68 bytes)
 
@@ -1332,6 +2880,8 @@ pub struct Bodies {
     pub water: crate::water::Water,
     /// Wide boxes waiting to be asked about: see `far`.
     far: Vec<Far>,
+    /// Coarse 64 m skyscraper collapse boxes (`by = 8` blocks, with vertical overburden): see `tall_far_step`.
+    tall_far: Vec<TallFar>,
     /// The last charges, each a place and a radius: a wide box lets go only of what one of them reached.
     scars: Vec<([i32; 3], i32)>,
     /// Blasts that are to go off of themselves: where, how big, and in how many seconds (`go_up`).
@@ -1407,6 +2957,26 @@ struct Found {
     part: Region,
     keys: Vec<[i32; 3]>,
     next: usize,
+    clamped_top: bool,
+}
+
+/// A 76.8 m x 25.6 m x 76.8 m coarse skyscraper collapse job (`by = 8` blocks, `96x32x96`).
+/// Samples sectors incrementally without allocating 400 `Sector::Bits`, then clears loose slabs in bounded
+/// 8 m waves and spawns tumbling facade chunks so 50-60 m x 260 m skyscrapers collapse smoothly to the ground.
+const TALL_WIDE: [usize; 3] = [768, 256, 768];
+const TALL_BLOCK: usize = 8;
+
+struct TallFar {
+    low: [i32; 3],
+    wait: f32,
+    blocks: Option<support::Blocks>,
+    next_col: usize,
+    next_sy: usize,
+    recheck: bool,
+    /// Updated horizontal center from later blasts while this job is mid-scan, applied if `recheck` re-queues it.
+    recheck_low: Option<[i32; 3]>,
+    /// True for upward progressive-collapse cascade waves so new base blasts never hijack or reset them.
+    cascade: bool,
 }
 
 impl Bodies {
@@ -1428,6 +2998,7 @@ impl Bodies {
             fire: crate::fire::Fire::default(),
             water: crate::water::Water::default(),
             far: Vec::new(),
+            tall_far: Vec::new(),
             scars: Vec::new(),
             fuses: Vec::new(),
             since_lit: 0.0,
@@ -1682,6 +3253,7 @@ impl Bodies {
     pub fn busy(&self) -> usize {
         self.list.iter().filter(|b| !b.asleep).count()
             + self.far.len()
+            + self.tall_far.len()
             + self.fuses.len()
             + self.support_jobs.len()
             + self.ragdolls.len()
@@ -2121,8 +3693,17 @@ impl Bodies {
         if runs.is_empty() {
             return;
         }
-        runs.sort_unstable_by_key(|r| (r.y, r.z, r.x0));
-        let (lo, hi) = reach(&Edit::Runs(runs.clone()));
+        if !runs.is_sorted_by_key(|r| (r.y, r.z, r.x0)) {
+            runs.sort_unstable_by_key(|r| (r.y, r.z, r.x0));
+        }
+        if runs.capacity() > runs.len().saturating_add(256) {
+            runs.shrink_to_fit();
+        }
+        let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+        for r in &runs {
+            lo = [lo[0].min(r.x0), lo[1].min(r.y), lo[2].min(r.z)];
+            hi = [hi[0].max(r.x1), hi[1].max(r.y.saturating_add(1)), hi[2].max(r.z.saturating_add(1))];
+        }
         let mut words: Vec<u32> = Vec::with_capacity(6 + runs.len() * 5);
         words.extend(lo.iter().chain(hi.iter()).map(|&v| v as u32));
         for r in &runs {
@@ -2133,6 +3714,31 @@ impl Bodies {
         self.wake_in_aabb(lo.map(|v| v as f32 - 2.0), hi.map(|v| v as f32 + 2.0));
         self.stir(lo, hi);
         self.ground.push(Edit::Runs(runs), true, None);
+        if emptied && self.joints.active_count() > 0 {
+            self.invalidate_joint_world_anchors();
+        }
+    }
+
+    /// Compact 3D box-clearing/fill edit (`EDIT_BOXES = 15`, wire tag `5`): 64-500x smaller than 1-cell `Run`s.
+    pub(crate) fn change_boxes(&mut self, boxes: Vec<BoxRun>) {
+        if boxes.is_empty() {
+            return;
+        }
+        let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+        for b in &boxes {
+            lo = [lo[0].min(b.x0), lo[1].min(b.y0), lo[2].min(b.z0)];
+            hi = [hi[0].max(b.x1), hi[1].max(b.y1), hi[2].max(b.z1)];
+        }
+        let mut words: Vec<u32> = Vec::with_capacity(6 + boxes.len() * 7);
+        words.extend(lo.iter().chain(hi.iter()).map(|&v| v as u32));
+        for b in &boxes {
+            words.extend_from_slice(&[b.x0 as u32, b.x1 as u32, b.y0 as u32, b.y1 as u32, b.z0 as u32, b.z1 as u32, b.kind as u32]);
+        }
+        let emptied = boxes.iter().any(|b| b.kind == 0);
+        self.record(EDIT_BOXES, &words);
+        self.wake_in_aabb(lo.map(|v| v as f32 - 2.0), hi.map(|v| v as f32 + 2.0));
+        self.stir(lo, hi);
+        self.ground.push(Edit::Boxes(boxes), true, None);
         if emptied && self.joints.active_count() > 0 {
             self.invalidate_joint_world_anchors();
         }
@@ -2334,6 +3940,19 @@ impl Bodies {
         self.take(pieces, dust, Some((at, radius)), max_bodies)
     }
 
+    /// Maximum active bodies allowed simultaneously: scaled by device memory tier so physics steps
+    /// and GPU uploads stay smooth even during full skyscraper collapse.
+    #[inline]
+    fn body_limit(&self) -> usize {
+        if self.ground.keep_limit() <= 36 { 240 } else { 320 }
+    }
+
+    /// Small-fragment budget before new small pieces (`< SMALL` cells) turn directly into dust.
+    #[inline]
+    fn debris_small_limit(&self) -> usize {
+        if self.ground.keep_limit() <= 36 { 72 } else { DEBRIS }
+    }
+
     /// Pieces that have come loose leave the world and are bodies; crumbs of them are dust. A blast throws them.
     fn take(&mut self, pieces: Vec<support::Loose>, dust: Vec<Run>, thrown: Option<([i32; 3], i32)>, max_bodies: usize) -> usize {
         let mut taken: Vec<Run> = Vec::new();
@@ -2349,7 +3968,7 @@ impl Bodies {
         // once, and is told as dust. As bodies, a burning street's crumbs were 500 new ones a second for as long as it
         // burnt (asked once a second, where the fire last ate), and the solver never caught up.
         let quiet = thrown.is_none_or(|(_, radius)| radius == 0);
-        let (crumbs, pieces): (Vec<support::Loose>, Vec<support::Loose>) = pieces.into_iter().partition(|p| quiet && p.cells < SMALL);
+        let (crumbs, mut pieces): (Vec<support::Loose>, Vec<support::Loose>) = pieces.into_iter().partition(|p| quiet && p.cells < SMALL);
         if !crumbs.is_empty() {
             let mut loose: Vec<([i32; 3], Kind)> = Vec::new();
             for p in &crumbs {
@@ -2360,11 +3979,19 @@ impl Bodies {
             loose.sort_unstable_by_key(|&(c, _)| (c[1], c[2], c[0]));
             self.heap(&loose);
         }
+        let body_cap = self.body_limit();
+        let small_cap = self.debris_small_limit();
+        // When loose pieces would exceed remaining body slots, prioritize the largest structural slabs so giant
+        // collapsing sections always become rigid bodies while tiny splinters gracefully become dust.
+        if self.list.len().saturating_add(pieces.len()) > body_cap || pieces.len() > max_bodies {
+            pieces.sort_unstable_by(|a, b| b.cells.cmp(&a.cells));
+        }
         let mut made = 0;
         let mut debris = self.list.iter().filter(|b| b.live.is_none()).count();
         for p in pieces {
-            if made >= max_bodies || (p.cells < SMALL && debris >= DEBRIS) {
-                self.record(DUST, &[(p.low[0] as f32).to_bits(), (p.low[1] as f32).to_bits(), (p.low[2] as f32).to_bits(), p.runs[0].kind as u32, p.cells as u32]);
+            if made >= max_bodies || self.list.len() >= body_cap || (p.cells < SMALL && debris >= small_cap) {
+                let mid = [((p.low[0] + p.high[0]) as f32 * 0.5).to_bits(), ((p.low[1] + p.high[1]) as f32 * 0.5).to_bits(), ((p.low[2] + p.high[2]) as f32 * 0.5).to_bits()];
+                self.record(DUST, &[mid[0], mid[1], mid[2], p.runs[0].kind as u32, p.cells as u32]);
                 continue;
             }
             made += 1;
@@ -2376,6 +4003,18 @@ impl Bodies {
                 body.limit_points(LUMP_POINTS);
                 body.lump = true;
                 body.passing = body.count < 40;
+            } else if thrown.is_none() || self.list.len() > 80 {
+                // Wide-box collapsing building chunks and crowded small/medium blast debris use bounded collision
+                // hulls; keep large structural panels (`count >= BREAKS`) non-lump so collapsing houses still
+                // collide, tip, and shatter into rubble instead of landing flat and re-baking mid-air.
+                if body.count < BREAKS {
+                    body.limit_points(if body.count < SMALL || self.list.len() > 80 { LUMP_POINTS } else { 64 });
+                    if body.count < SMALL || self.list.len() > 80 {
+                        body.lump = true;
+                    }
+                } else {
+                    body.limit_points(64);
+                }
             }
             if self.persist_debris {
                 body.persist_sleep = body.qualifies_for_persist_sleep();
@@ -2401,7 +4040,12 @@ impl Bodies {
         self.scars.push((at, radius));
         match self.far.iter_mut().find(|f| f.low == low) {
             Some(waiting) => *waiting = Far { low, wait: FAR_AFTER, found: None },
-            None => self.far.push(Far { low, wait: FAR_AFTER, found: None }),
+            None => {
+                if self.far.len() >= 16 {
+                    self.far.remove(0);
+                }
+                self.far.push(Far { low, wait: FAR_AFTER, found: None });
+            }
         }
     }
 
@@ -2410,7 +4054,8 @@ impl Bodies {
     /// about in blocks of four cells (support.rs `far_loose`), and what is loose there, of what a charge reached,
     /// comes out as bodies. The work is spread over the solver's calls, at most `most` sectors made in each: a wide
     /// box is a hundred sectors, and made in one call they held everything in the air still for a third of a second.
-    /// Returns how many bodies were made.
+    /// Tall undermined skyscrapers collapse progressively in bounded-memory vertical waves rather than hovering or
+    /// allocating a 50+ MB `Region` at once. Returns how many bodies were made.
     fn far(&mut self, mut most: usize) -> usize {
         let Some(k) = self.far.iter().position(|f| f.wait <= 0.0) else { return 0 };
         let low = self.far[k].low;
@@ -2418,16 +4063,32 @@ impl Bodies {
         let t0 = std::time::Instant::now();
         if self.far[k].found.is_none() {
             let (made, all) = self.ground.ready(low, WIDE, most);
-                if !all {
+            if !all {
                 return 0;
             }
             most -= made;
             let blocks = self.ground.blocks(low, WIDE);
             let loose = support::far_loose(&blocks, &self.scars);
-            let Some((lo, hi)) = support::far_box(&blocks, &loose) else {
+            let Some((lo, mut hi)) = support::far_box(&blocks, &loose) else {
                 self.far.remove(k);
                 return 0;
             };
+            // Bound `part: Region` memory on tall/wide collapses (5 MB on phone, 12 MB on desktop) by taking
+            // the bottom vertical slab first and scheduling a follow-up wave immediately above it.
+            let max_far_cells: usize = if self.ground.keep_limit() <= 36 { 2_500_000 } else { 6_000_000 };
+            let dx = (hi[0] - lo[0]).max(1) as usize;
+            let dz = (hi[2] - lo[2]).max(1) as usize;
+            let dy = (hi[1] - lo[1]).max(1) as usize;
+            let mut clamped_top = false;
+            if dx.saturating_mul(dz).saturating_mul(dy) > max_far_cells {
+                let by = support::BLOCK as i32;
+                let max_dy = (max_far_cells / dx.saturating_mul(dz).max(1)).max(32) as i32;
+                let snapped_dy = ((max_dy / by) * by).max(32);
+                if lo[1] + snapped_dy < hi[1] {
+                    hi[1] = lo[1] + snapped_dy;
+                    clamped_top = true;
+                }
+            }
             let s = SIDE as i32;
             let mut keys = Vec::new();
             for sy in lo[1].div_euclid(s)..=(hi[1] - 1).div_euclid(s) {
@@ -2439,8 +4100,8 @@ impl Bodies {
             }
             let part = Region::new(lo, [(hi[0] - lo[0]) as usize, (hi[1] - lo[1]) as usize, (hi[2] - lo[2]) as usize]);
             #[cfg(test)]
-            if std::env::var("TIMES").is_ok() { eprintln!("    far at {low:?}: asked in {:.0} ms ({made} sectors made); loose from {lo:?} to {hi:?}, {} sectors to gather", t0.elapsed().as_secs_f32() * 1e3, keys.len()) }
-            self.far[k].found = Some(Found { blocks, loose, part, keys, next: 0 });
+            if std::env::var("TIMES").is_ok() { eprintln!("    far at {low:?}: asked in {:.0} ms ({made} sectors made); loose from {lo:?} to {hi:?} (clamped={clamped_top}), {} sectors to gather", t0.elapsed().as_secs_f32() * 1e3, keys.len()) }
+            self.far[k].found = Some(Found { blocks, loose, part, keys, next: 0, clamped_top });
         }
         let found = self.far[k].found.as_mut().unwrap();
         while found.next < found.keys.len() {
@@ -2456,7 +4117,16 @@ impl Bodies {
         let Far { found: Some(mut found), .. } = self.far.remove(k) else { unreachable!() };
         // The gathering took several calls: a cell that has left the world since (another charge, a landing) is not taken twice.
         let ground = &mut self.ground;
-        let (pieces, dust) = support::release_far(&mut found.part, &found.blocks, &found.loose, |c| ground.solid(c[0], c[1], c[2]));
+        let (pieces, dust, waves) = support::release_far_waves(
+            &mut found.part,
+            &found.blocks,
+            &found.loose,
+            true,
+            found.clamped_top,
+            |c| ground.solid(c[0], c[1], c[2]),
+        );
+        // Drop the multi-megabyte `part` and `blocks` before splitting & creating bodies.
+        drop(found);
         // What stands in one piece across several houses is not one stiff thing.
         #[cfg(test)]
         let t1 = std::time::Instant::now();
@@ -2466,6 +4136,26 @@ impl Bodies {
         let t2 = std::time::Instant::now();
         let (n, cells, biggest) = (pieces.len(), pieces.iter().map(|p| p.cells).sum::<usize>(), pieces.iter().map(|p| p.cells).max().unwrap_or(0));
         let made = self.take(pieces, dust, None, usize::MAX);
+        // Progressive tall-tower collapse: schedule follow-up wide boxes at each sheared upper plane so a
+        // 260 m skyscraper (Transamerica Pyramid) pancakes smoothly wave-by-wave to the ground.
+        let s = SIDE as i32;
+        for w in waves {
+            let next_low = [
+                (w[0] - WIDE[0] as i32 / 2 + s / 2).div_euclid(s) * s,
+                (w[1] - s).div_euclid(s) * s,
+                (w[2] - WIDE[2] as i32 / 2 + s / 2).div_euclid(s) * s,
+            ];
+            if self.scars.len() >= 48 {
+                self.scars.remove(0);
+            }
+            self.scars.push((w, 32));
+            if !self.far.iter().any(|f| f.low == next_low) {
+                if self.far.len() >= 16 {
+                    self.far.remove(0);
+                }
+                self.far.push(Far { low: next_low, wait: 0.22, found: None });
+            }
+        }
         #[cfg(test)]
         if std::env::var("TIMES").is_ok() { eprintln!("    far at {low:?}: last gather and pieces {:.0} ms, parts {:.0} ms, bodies {:.0} ms; {whole} pieces as {n} bodies of {cells} cells, the biggest {biggest}", (t1 - t0).as_secs_f32() * 1e3, (t2 - t1).as_secs_f32() * 1e3, t2.elapsed().as_secs_f32() * 1e3) }
         let _ = (whole, n, cells, biggest);
@@ -2478,104 +4168,786 @@ impl Bodies {
     /// alight. Returns how many bodies were made.
     pub fn blast(&mut self, at: [i32; 3], radius: i32, after: Option<usize>, spark: bool) -> usize {
         let far = radius * 3 + 2;
-        let (low, size) = (at.map(|c| c - far), [(2 * far + 1) as usize; 3]);
-        #[cfg(test)]
-        let t0 = std::time::Instant::now();
-        // The blast of someone who had not heard of all the solver's edits goes in among them, and the box is
-        // gathered twice; one that goes in last (as nearly all do) is worked out on each sector as it is made.
-        let (before, emptied) = if after.is_none_or(|k| k >= self.ground.own()) {
-            self.ground.blasted(at, radius, low, size, true)
-        } else {
-            let before = self.ground.region(low, size);
-            self.ground.push(Edit::Ball { centre: at, radius, kind: 0 }, false, after);
-            let left = self.ground.region(low, size);
-            let mut emptied = vec![0u64; before.cells.len().div_ceil(64)];
-            for i in 0..before.cells.len() {
-                if before.cells[i] != 0 && left.cells[i] == 0 {
-                    emptied[i >> 6] |= 1u64 << (i & 63);
+        let edit = Edit::Ball { centre: at, radius, kind: 0 };
+        let (lo, hi) = reach(&edit);
+        let max_side = if self.ground.keep_limit() <= 36 { SETTLE[0].min(128) } else { SETTLE[0] };
+        let rel_side = ((radius.max(4) * 8 + 32) as usize).min(max_side);
+        let s = SIDE as i32;
+
+        let mut insert_at = self.ground.edits.len();
+        if let Some(k) = after {
+            let mut seen = 0;
+            for (i, &o) in self.ground.ours.iter().enumerate() {
+                if o {
+                    if seen == k {
+                        insert_at = i;
+                        break;
+                    }
+                    seen += 1;
                 }
             }
-            drop(left);
-            (before, emptied)
+        }
+        let commutes = insert_at == self.ground.edits.len()
+            || !self.ground.boxes[insert_at..].iter().any(|(a, b)| (0..3).all(|i| a[i] < hi[i] && b[i] > lo[i]));
+
+        // Duplicate identical blast with no intervening fill in its reach empties zero cells: record and return in O(1).
+        if commutes && self.ground.is_duplicate_blast(at, radius, (lo, hi)) {
+            self.ground.edits.insert(insert_at, edit);
+            self.ground.ours.insert(insert_at, false);
+            self.ground.boxes.insert(insert_at, (lo, hi));
+            self.ground.index_edit(insert_at);
+            self.ground.latest.push((lo, hi));
+            return 0;
+        }
+
+        // Tall skyscrapers (> 36 m) are owned exclusively by `TallFar` so `Far` never runs a competing 23 MB pass on them,
+        // and local `release_box` stays tight (`<= 112x144x112`, fitting inside phone `keep_limit = 36` with zero thrash).
+        let tall_owned = radius >= FAR_FROM && radius >= 20 && self.ask_tall_far(at, radius);
+        let rel_size = if tall_owned {
+            let side = rel_side.min(112);
+            [side, 144, side]
+        } else {
+            [rel_side, SETTLE[1], rel_side]
         };
+        let rel_low = [at[0] - rel_size[0] as i32 / 2, at[1] - 48.min(rel_size[1] as i32 / 2), at[2] - rel_size[2] as i32 / 2];
+        let rel_sbox = (
+            rel_low.map(|v| v.div_euclid(s)),
+            [
+                (rel_low[0] + rel_size[0] as i32 - 1).div_euclid(s),
+                (rel_low[1] + rel_size[1] as i32 - 1).div_euclid(s),
+                (rel_low[2] + rel_size[2] as i32 - 1).div_euclid(s),
+            ],
+        );
+
+        #[cfg(test)]
+        let t0 = std::time::Instant::now();
+        let mut caught_seeds: Vec<[i32; 3]> = Vec::new();
+        let mut lumps: Map<[i32; 3], Vec<([i32; 3], Kind)>> = Map::default();
+        let mut loose: Vec<([i32; 3], Kind)> = Vec::new();
+        let (wide, tall) = ((radius / 3).clamp(5, 14), (radius / 4).clamp(4, 11));
+        let r2_f = (radius * radius) as f32;
+        let inner_r2 = r2_f * 0.45;
+        let core_r2 = r2_f * 0.16;
+        let wander = |a: i32, b: i32, seed: u32| (hash3(a >> 2, b >> 2, seed as i32, 11) & 3) as i32;
+
+        if commutes {
+            self.ground.blast_stream(
+                at,
+                radius,
+                Some(insert_at),
+                Some(rel_sbox),
+                true,
+                |c| caught_seeds.push(c),
+                |c, kind, d2| {
+                    if material(kind) == GLASS || charged(kind) {
+                        return;
+                    }
+                    let d2f = d2 as f32;
+                    if d2f < inner_r2 {
+                        loose.push((c, kind));
+                    }
+                    if d2f < core_r2 {
+                        return;
+                    }
+                    let key = [
+                        (c[0] + wander(c[1], c[2], 1)).div_euclid(wide),
+                        (c[1] + wander(c[0], c[2], 2)).div_euclid(tall),
+                        (c[2] + wander(c[0], c[1], 3)).div_euclid(wide),
+                    ];
+                    lumps.entry(key).or_default().push((c, kind));
+                },
+            );
+        } else {
+            self.ground.blast_stream_overlap(
+                at,
+                radius,
+                after,
+                Some(rel_sbox),
+                |c| caught_seeds.push(c),
+                |c, kind, d2| {
+                    if material(kind) == GLASS || charged(kind) {
+                        return;
+                    }
+                    let d2f = d2 as f32;
+                    if d2f < inner_r2 {
+                        loose.push((c, kind));
+                    }
+                    if d2f < core_r2 {
+                        return;
+                    }
+                    let key = [
+                        (c[0] + wander(c[1], c[2], 1)).div_euclid(wide),
+                        (c[1] + wander(c[0], c[2], 2)).div_euclid(tall),
+                        (c[2] + wander(c[0], c[1], 3)).div_euclid(wide),
+                    ];
+                    lumps.entry(key).or_default().push((c, kind));
+                },
+            );
+        }
         #[cfg(test)]
         let t1 = std::time::Instant::now();
-        #[cfg(test)]
-        let t2 = std::time::Instant::now();
-        self.caught(&before, at, radius);
+        if !caught_seeds.is_empty() {
+            self.go_up(&caught_seeds);
+        }
         self.invalidate_joint_world_anchors();
         self.wake_in_aabb(at.map(|c| (c - far) as f32), at.map(|c| (c + far + 1) as f32));
         self.shove(at, radius);
-        let made = self.lumps(&before, &emptied, at, radius, usize::MAX);
-        // Free the ~16 MB blast snapshot before `release_in` allocates its own support `Region` + scratch,
-        // avoiding a ~30 MB simultaneous peak in WASM linear memory on large building blasts.
-        drop((before, emptied));
+        let made = self.lumps_from_map(lumps, loose, at, radius, usize::MAX);
         #[cfg(test)]
-        if std::env::var("TIMES").is_ok() { eprintln!("    blast of {radius}: before {:.0} ms, push and left {:.0} ms, lumps {:.0} ms", (t1 - t0).as_secs_f32() * 1e3, (t2 - t1).as_secs_f32() * 1e3, t2.elapsed().as_secs_f32() * 1e3) }
+        if std::env::var("TIMES").is_ok() { eprintln!("    blast of {radius}: stream {:.0} ms, lumps {:.0} ms", (t1 - t0).as_secs_f32() * 1e3, t1.elapsed().as_secs_f32() * 1e3) }
         // What can burn round the blast, and is still there, may catch: about one cell in twelve.
         if spark {
             self.ignite(at, radius + radius / 2, true);
         }
         // A hammer blow is asked about in a small box, a charge in the whole one, and then in a wider one.
-        if radius >= FAR_FROM {
+        if radius >= FAR_FROM && !tall_owned {
             self.ask_far(at, radius);
         }
-        let max_side = if self.ground.keep_limit() <= 36 { SETTLE[0].min(128) } else { SETTLE[0] };
-        made + self.release_in(at, radius, ((radius.max(4) * 8 + 32) as usize).min(max_side))
+        made + self.release_box(at, radius, rel_size, usize::MAX)
     }
 
-    /// What a blast emptied (the cells solid in `before` whose bit is set in `emptied`): all but its middle as bodies
-    /// thrown from it, lumps a few cells across whose edges wander; and its inner part, and what there can be no body
-    /// for, as rubble that falls where it was (`heap`). Glass is dust. Returns how many bodies were made.
-    fn lumps(&mut self, before: &Region, emptied: &[u64], at: [i32; 3], radius: i32, max_lumps: usize) -> usize {
-        let (low, size) = (before.low, before.size);
-        let mut lumps: Map<[i32; 3], Vec<([i32; 3], Kind)>> = Map::default();
-        let mut loose: Vec<([i32; 3], Kind)> = Vec::new();
-        let wander = |a: i32, b: i32, seed: u32| (hash3(a >> 2, b >> 2, seed as i32, 11) & 3) as i32;
-        // Bigger lumps from a bigger blast: it empties more than there can be bodies for at the size a charge's are,
-        // and what had no body was nothing.
-        let (wide, tall) = ((radius / 3).clamp(5, 14), (radius / 4).clamp(4, 11));
-        for y in 0..size[1] {
-            for z in 0..size[2] {
-                for x in 0..size[0] {
-                    let i = before.at(x, y, z);
-                    if (emptied[i >> 6] >> (i & 63)) & 1 == 0 {
-                        continue;
+    /// Schedules a coarse 64 m skyscraper collapse check (`TallFar`, `by = 8`) when a charge strikes a tall building
+    /// (`> 36 m` above the blast), auto-centering the 64 m box on the building's actual footprint so 50-60 m wide
+    /// skyscrapers like the Transamerica Pyramid sit completely clear of the box's side walls.
+    /// Returns `true` when `TallFar` owns this blast so `Bodies::far` skips duplicate wide-box work.
+    fn ask_tall_far(&mut self, at: [i32; 3], radius: i32) -> bool {
+        let s = SIDE as i32;
+        let probe_y = at[1] + 140;
+        let (mut cx, mut cz) = (at[0], at[2]);
+        let mut tall = false;
+        if crate::bay::on() {
+            // Find a tall building column near `at` (blast may be on an outer wall or inside a fresh crater).
+            let mut seed: Option<[i32; 2]> = None;
+            'find: for r in [0i32, 32, 64, 112] {
+                for &(dx, dz) in &[(0, 0), (r, 0), (-r, 0), (0, r), (0, -r), (r, r), (-r, r), (r, -r), (-r, -r)] {
+                    let (px, pz) = (at[0] + dx, at[2] + dz);
+                    let (_, top, _) = crate::bay::column_built(px, pz);
+                    if top > at[1] + 360 {
+                        seed = Some([px, pz]);
+                        break 'find;
                     }
-                    let kind = before.cells[i];
-                    // Glass is dust, and what goes up when hit is gone in its own blast.
-                    if kind == 0 || material(kind) == GLASS || charged(kind) {
-                        continue;
+                    if r == 0 {
+                        break;
                     }
-                    let c = [low[0] + x as i32, low[1] + y as i32, low[2] + z as i32];
-                    let d = sub([c[0] as f32, c[1] as f32, c[2] as f32], [at[0] as f32, at[1] as f32, at[2] as f32]);
-                    // The inner part of what a blast empties is ground small and falls where it was, as rubble. All but
-                    // the very middle of it is thrown as lumps too: stuff broken small takes up about half as much room
-                    // again as the wall it was, and a blast that threw less looked like a hole and specks.
-                    if dot(d, d) < (radius * radius) as f32 * 0.45 {
-                        loose.push((c, kind));
+                }
+            }
+            if let Some([sx0, sz0]) = seed {
+                tall = true;
+                let (mut x_lo, mut x_hi) = (sx0, sx0);
+                while sx0 - x_lo < 440 && crate::bay::column_built(x_lo - 16, sz0).1 > probe_y { x_lo -= 16; }
+                while x_hi - sx0 < 440 && crate::bay::column_built(x_hi + 16, sz0).1 > probe_y { x_hi += 16; }
+                let mx = (x_lo + x_hi) / 2;
+                let (mut z_lo, mut z_hi) = (sz0, sz0);
+                while sz0 - z_lo < 440 && crate::bay::column_built(mx, z_lo - 16).1 > probe_y { z_lo -= 16; }
+                while z_hi - sz0 < 440 && crate::bay::column_built(mx, z_hi + 16).1 > probe_y { z_hi += 16; }
+                let mz = (z_lo + z_hi) / 2;
+                // Second X and Z cross-pass to converge accurately on tapered/L-shaped towers even from a corner blast.
+                let (mut x_lo2, mut x_hi2) = (mx, mx);
+                while mx - x_lo2 < 440 && crate::bay::column_built(x_lo2 - 16, mz).1 > probe_y { x_lo2 -= 16; }
+                while x_hi2 - mx < 440 && crate::bay::column_built(x_hi2 + 16, mz).1 > probe_y { x_hi2 += 16; }
+                cx = (x_lo2 + x_hi2) / 2;
+                let (mut z_lo2, mut z_hi2) = (mz, mz);
+                while mz - z_lo2 < 440 && crate::bay::column_built(cx, z_lo2 - 16).1 > probe_y { z_lo2 -= 16; }
+                while z_hi2 - mz < 440 && crate::bay::column_built(cx, z_hi2 + 16).1 > probe_y { z_hi2 += 16; }
+                cz = (z_lo2 + z_hi2) / 2;
+            }
+        } else {
+            let (_, last) = city::span(at[0].div_euclid(s), at[2].div_euclid(s), 0);
+            if last * s + s > at[1] + 360 {
+                tall = true;
+            }
+        }
+        if !tall {
+            return false;
+        }
+        if self.scars.len() >= 48 {
+            self.scars.remove(0);
+        }
+        self.scars.push((at, radius));
+        let low = [
+            (cx - TALL_WIDE[0] as i32 / 2 + s / 2).div_euclid(s) * s,
+            (at[1] - s).div_euclid(s) * s,
+            (cz - TALL_WIDE[2] as i32 / 2 + s / 2).div_euclid(s) * s,
+        ];
+        // Deduplicate overlapping base-blast skyscraper jobs (within 2 horizontal / 1 vertical sector) while never
+        // hijacking an in-flight upward progressive-collapse `cascade` wave.
+        match self.tall_far.iter_mut().find(|f| {
+            !f.cascade
+                && (f.low[0] - low[0]).abs() <= 2 * s
+                && (f.low[1] - low[1]).abs() <= s
+                && (f.low[2] - low[2]).abs() <= 2 * s
+        }) {
+            Some(waiting) => {
+                if waiting.blocks.is_some() {
+                    waiting.recheck = true;
+                    waiting.recheck_low = Some(low);
+                } else {
+                    waiting.low = low;
+                    waiting.wait = waiting.wait.min(0.25);
+                }
+            }
+            None => {
+                if self.tall_far.len() >= 8 {
+                    // Evict an idle base job first if present, preserving active upward cascades.
+                    if let Some(ev) = self.tall_far.iter().position(|f| !f.cascade) {
+                        self.tall_far.remove(ev);
+                    } else {
+                        self.tall_far.remove(0);
                     }
-                    if dot(d, d) < (radius * radius) as f32 * 0.16 {
-                        continue;
-                    }
-                    let key = [(c[0] + wander(c[1], c[2], 1)).div_euclid(wide), (c[1] + wander(c[0], c[2], 2)).div_euclid(tall), (c[2] + wander(c[0], c[1], 3)).div_euclid(wide)];
-                    lumps.entry(key).or_default().push((c, kind));
+                }
+                self.tall_far.push(TallFar { low, wait: 0.25, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade: false });
+            }
+        }
+        true
+    }
+
+    /// Advances one queued 64 m skyscraper collapse job (`TallFar`): samples `8x8x8` coarse blocks column-by-column
+    /// with strict per-frame work budgets (`<= 1` edited sector fill per frame, skipping empty air columns for free),
+    /// runs `support::tall_far_loose` with true overburden weight + horizontal cross-section shear, clears loose slabs
+    /// in bounded vertical waves, spawns tumbling facade chunks + billowing dust, and schedules the next upward
+    /// wave until the whole tower reaches the ground.
+    fn tall_far_step(&mut self, mut budget_fills: usize) -> usize {
+        // Prioritize active upward collapse cascades over newly queued base scans so an ongoing collapse never pauses.
+        let Some(k) = self
+            .tall_far
+            .iter()
+            .position(|f| f.cascade && f.wait <= 0.0)
+            .or_else(|| self.tall_far.iter().position(|f| f.wait <= 0.0))
+        else {
+            return 0;
+        };
+        let low = self.tall_far[k].low;
+        let s = SIDE as i32;
+        let (sx_n, sy_n, sz_n) = (TALL_WIDE[0] / SIDE, TALL_WIDE[1] / SIDE, TALL_WIDE[2] / SIDE);
+        let total_cols = sx_n * sz_n;
+        if self.tall_far[k].blocks.is_none() {
+            let bsize = [TALL_WIDE[0] / TALL_BLOCK, TALL_WIDE[1] / TALL_BLOCK, TALL_WIDE[2] / TALL_BLOCK];
+            let region = Region::new(low, bsize);
+            let count = vec![0u8; region.cells.len()];
+            self.tall_far[k].blocks = Some(support::Blocks { region, count, by: TALL_BLOCK });
+            self.tall_far[k].next_col = 0;
+            self.tall_far[k].next_sy = 0;
+        }
+        let base_s = low.map(|v| v.div_euclid(s));
+        let mut work_cols = 0usize;
+        let max_cols_per_frame = if self.ground.keep_limit() <= 36 { 6 } else { 8 };
+        let initial_fills = budget_fills;
+        while self.tall_far[k].next_col < total_cols {
+            let idx = self.tall_far[k].next_col;
+            let start_sy = self.tall_far[k].next_sy;
+            let dst_sx = idx % sx_n;
+            let dst_sz = idx / sx_n;
+            let blocks = self.tall_far[k].blocks.as_mut().unwrap();
+            let (next_sy, did_work) = self.ground.sample_col_coarse8(
+                base_s[0] + dst_sx as i32,
+                base_s[1],
+                base_s[2] + dst_sz as i32,
+                dst_sx,
+                dst_sz,
+                start_sy,
+                sy_n,
+                &mut budget_fills,
+                blocks,
+            );
+            if next_sy < sy_n {
+                self.tall_far[k].next_sy = next_sy;
+                return 0;
+            }
+            self.tall_far[k].next_col += 1;
+            self.tall_far[k].next_sy = 0;
+            if did_work {
+                work_cols += 1;
+                if work_cols >= max_cols_per_frame {
+                    return 0;
                 }
             }
         }
+        // Defer wave emission to the next frame if this frame already spent time sampling columns/fills,
+        // keeping wave-firing latency completely separate from column sampling.
+        if work_cols > 0 || budget_fills < initial_fills {
+            return 0;
+        }
+
+        let TallFar { low, blocks: Some(blocks), recheck, recheck_low, cascade, .. } = self.tall_far.remove(k) else { unreachable!() };
+        let [bnx, bny, bnz] = blocks.region.size;
+        let blayer = bnx * bnz;
+        let top_y = low[1] + TALL_WIDE[1] as i32;
+        let mut overburden = vec![0u32; blayer];
+        let top_off = (bny - 1) * blayer;
+        let top2_off = bny.saturating_sub(2) * blayer;
+        const QUINCUNX: [(i32, i32); 5] = [(4, 4), (0, 0), (7, 0), (0, 7), (7, 7)];
+        for bz in 0..bnz {
+            let wz0 = low[2] + (bz as i32) * TALL_BLOCK as i32;
+            for bx in 0..bnx {
+                let col = bz * bnx + bx;
+                if blocks.count[top_off + col] == 0 && blocks.count[top2_off + col] == 0 {
+                    continue;
+                }
+                let wx0 = low[0] + (bx as i32) * TALL_BLOCK as i32;
+                let roof_y = if crate::bay::on() {
+                    let mut best = i32::MIN;
+                    for &(ox, oz) in &QUINCUNX {
+                        best = best.max(crate::bay::column_built(wx0 + ox, wz0 + oz).1);
+                    }
+                    best
+                } else {
+                    city::span((wx0 + 4).div_euclid(s), (wz0 + 4).div_euclid(s), 0).1 * s + s
+                };
+                if roof_y > top_y {
+                    overburden[col] = ((roof_y - top_y).min(3200) as u32) * 64;
+                }
+            }
+        }
+
+        let loose = support::tall_far_loose(&blocks, &overburden, &self.scars);
+        // Find vertical range of loose non-ground built blocks.
+        let (mut lo_by, mut hi_by, mut loose_count) = (bny, 0usize, 0usize);
+        for by in 0..bny {
+            let y_off = by * blayer;
+            for i in y_off..y_off + blayer {
+                if loose[i] && blocks.count[i] > 0 && !support::is_ground(blocks.region.cells[i]) {
+                    lo_by = lo_by.min(by);
+                    hi_by = hi_by.max(by + 1);
+                    loose_count += 1;
+                }
+            }
+        }
+        if loose_count == 0 {
+            let next = recheck_low.unwrap_or(low);
+            if recheck && !self.tall_far.iter().any(|f| f.low == next) {
+                self.tall_far.push(TallFar { low: next, wait: 0.15, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade });
+            }
+            return 0;
+        }
+
+        // Collapse in bounded vertical waves (`>= 8` layers = `6.4 m` = 1 full sector tall so `next_low[1]` strictly climbs).
+        let avg_blocks_per_layer = loose_count / (hi_by - lo_by).max(1);
+        let max_layers = if avg_blocks_per_layer <= 220 {
+            16
+        } else if avg_blocks_per_layer <= 450 {
+            12
+        } else {
+            8
+        };
+        let slice_hi_by = (lo_by + max_layers).min(hi_by);
+        let top_loose = (0..blayer).any(|col| {
+            overburden[col] > 0 && (loose[top_off + col] || loose[top2_off + col])
+        });
+        let hits_top = slice_hi_by < hi_by || (hi_by + 1 >= bny && top_loose);
+
+        // Compute top-plane centroid (for follow-up wave) and collect outer-perimeter blocks (for facade chunks + dust).
+        let (mut top_sx, mut top_sz, mut top_cnt) = (0i64, 0i64, 0i64);
+        let (mut mid_sx, mut mid_sy, mut mid_sz, mut mid_cnt) = (0i64, 0i64, 0i64, 0i64);
+        let mut perim: Vec<(usize, usize, usize, Kind)> = Vec::new();
+        let is_loose_built = |bx: usize, by: usize, bz: usize| -> bool {
+            let i = bx + bnx * (bz + bnz * by);
+            loose[i] && blocks.count[i] > 0 && !support::is_ground(blocks.region.cells[i])
+        };
+        for by in lo_by..slice_hi_by {
+            let wy = low[1] + (by as i32) * 8 + 4;
+            for bz in 0..bnz {
+                let wz = low[2] + (bz as i32) * 8 + 4;
+                for bx in 0..bnx {
+                    let i = bx + bnx * (bz + bnz * by);
+                    if !loose[i] || blocks.count[i] == 0 || support::is_ground(blocks.region.cells[i]) {
+                        continue;
+                    }
+                    let wx = low[0] + (bx as i32) * 8 + 4;
+                    mid_sx += wx as i64;
+                    mid_sy += wy as i64;
+                    mid_sz += wz as i64;
+                    mid_cnt += 1;
+                    if by + 1 == slice_hi_by {
+                        top_sx += wx as i64;
+                        top_sz += wz as i64;
+                        top_cnt += 1;
+                    }
+                    let on_edge = bx == 0 || bx + 1 == bnx || bz == 0 || bz + 1 == bnz
+                        || !is_loose_built(bx - 1, by, bz)
+                        || !is_loose_built(bx + 1, by, bz)
+                        || !is_loose_built(bx, by, bz - 1)
+                        || !is_loose_built(bx, by, bz + 1);
+                    if on_edge {
+                        perim.push((bx, by, bz, blocks.region.cells[i]));
+                    }
+                }
+            }
+        }
+
+        let center = if mid_cnt > 0 {
+            [(mid_sx / mid_cnt) as f32, (mid_sy / mid_cnt) as f32, (mid_sz / mid_cnt) as f32]
+        } else {
+            [low[0] as f32 + 320.0, low[1] as f32 + 128.0, low[2] as f32 + 320.0]
+        };
+
+        // Build per-slice clearing mask with a multi-ring air-only halo (`blocks.count == 0`, NEVER touching any
+        // non-loose solid block of a neighboring building):
+        // - Ring 1 & 2 (1.6 m horizontally + 1 layer up): clears sloped facade edges, `What::By` cornices/ribs, and
+        //   coarse 2 m / 4 m LOD 3-4 pack footprints that extend past the fine 0.25 m outline.
+        // - Ring 3 (2.4 m horizontally, only > 120 m up in open sky): clears coarse 4 m pack shifts on narrow spires
+        //   and high elevator wings (e.g. Transamerica Pyramid y = 120..263 m).
+        let slice_ny = slice_hi_by - lo_by;
+        let mut clear_mask = vec![false; slice_ny * blayer];
+        let mut ring1 = vec![false; slice_ny * blayer];
+        let approx_g = city::ground(center[0] as i32, center[2] as i32);
+        let is_empty_air = |bx: usize, by: usize, bz: usize| -> bool {
+            let ni = bx + bnx * (bz + bnz * by);
+            blocks.count[ni] == 0 && !support::is_ground(blocks.region.cells[ni])
+        };
+        for by in lo_by..slice_hi_by {
+            let ly = by - lo_by;
+            for bz in 0..bnz {
+                for bx in 0..bnx {
+                    if !is_loose_built(bx, by, bz) {
+                        continue;
+                    }
+                    clear_mask[ly * blayer + bz * bnx + bx] = true;
+                    // Ring 1: air-only 8-connected horizontal halo + 1 layer up within the slice.
+                    for dz in -1isize..=1 {
+                        let nz_i = bz as isize + dz;
+                        if nz_i < 0 || nz_i >= bnz as isize {
+                            continue;
+                        }
+                        let nz = nz_i as usize;
+                        for dx in -1isize..=1 {
+                            if dx == 0 && dz == 0 {
+                                continue;
+                            }
+                            let nx_i = bx as isize + dx;
+                            if nx_i < 0 || nx_i >= bnx as isize {
+                                continue;
+                            }
+                            let nx = nx_i as usize;
+                            if is_empty_air(nx, by, nz) {
+                                let dst = ly * blayer + nz * bnx + nx;
+                                clear_mask[dst] = true;
+                                ring1[dst] = true;
+                            }
+                        }
+                    }
+                    if by + 1 < slice_hi_by && is_empty_air(bx, by + 1, bz) {
+                        let dst = (ly + 1) * blayer + bz * bnx + bx;
+                        clear_mask[dst] = true;
+                        ring1[dst] = true;
+                    }
+                }
+            }
+        }
+        // Ring 2+: expand strictly from empty-air frontier blocks into empty air (`blocks.count == 0`, never crossing
+        // any non-loose solid building) so coarse LOD 3-5 packs (up to 3.2 m/voxel at >160-200 m spires/wings) clear
+        // cleanly without ever clipping neighboring structures.
+        for ly in 0..slice_ny {
+            let by = lo_by + ly;
+            let wy = low[1] + (by as i32) * 8;
+            let extra_rings: usize = if wy > approx_g + 2000 {
+                7 // total 8 rings (6.4 m) in open sky > 200 m for LOD 5 (3.2 m) spire/wing pack quantization
+            } else if wy > approx_g + 1600 {
+                5 // total 6 rings (4.8 m) in open sky > 160 m for LOD 5 upper wings
+            } else if wy > approx_g + 1200 {
+                2 // total 3 rings (2.4 m) in open sky > 120 m for LOD 4
+            } else {
+                1 // total 2 rings (1.6 m) near surrounding roofs
+            };
+            let mut frontier: Vec<(usize, usize)> = Vec::new();
+            let mut next_frontier: Vec<(usize, usize)> = Vec::new();
+            for bz in 0..bnz {
+                for bx in 0..bnx {
+                    if ring1[ly * blayer + bz * bnx + bx] {
+                        frontier.push((bx, bz));
+                    }
+                }
+            }
+            for _ in 0..extra_rings {
+                if frontier.is_empty() {
+                    break;
+                }
+                next_frontier.clear();
+                for &(bx, bz) in &frontier {
+                    for (dx, dz) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)] {
+                        let nx_i = bx as isize + dx;
+                        let nz_i = bz as isize + dz;
+                        if nx_i < 0 || nx_i >= bnx as isize || nz_i < 0 || nz_i >= bnz as isize {
+                            continue;
+                        }
+                        let (nx, nz) = (nx_i as usize, nz_i as usize);
+                        let dst = ly * blayer + nz * bnx + nx;
+                        if !clear_mask[dst] && is_empty_air(nx, by, nz) {
+                            clear_mask[dst] = true;
+                            next_frontier.push((nx, nz));
+                        }
+                    }
+                }
+                std::mem::swap(&mut frontier, &mut next_frontier);
+            }
+        }
+
+        // Precompute 4-corner maximum ground height per cleared `(bx, bz)` column so sloped sidewalks/kerbs are never carved.
+        let mut col_ground = vec![i32::MIN; blayer];
+        for bz in 0..bnz {
+            let wz0 = low[2] + (bz as i32) * 8;
+            for bx in 0..bnx {
+                let col = bz * bnx + bx;
+                let mut any_in_col = false;
+                for ly in 0..slice_ny {
+                    if clear_mask[ly * blayer + col] {
+                        any_in_col = true;
+                        break;
+                    }
+                }
+                if any_in_col {
+                    let wx0 = low[0] + (bx as i32) * 8;
+                    let g_max = city::ground(wx0, wz0)
+                        .max(city::ground(wx0 + 7, wz0))
+                        .max(city::ground(wx0, wz0 + 7))
+                        .max(city::ground(wx0 + 7, wz0 + 7));
+                    col_ground[col] = g_max;
+                }
+            }
+        }
+
+        // Spawn up to 8-10 dramatic tumbling facade/structural chunks from the outer shell before clearing world cells.
+        let body_cap = self.body_limit();
+        let mut made = 0usize;
+        if !perim.is_empty() && self.list.len() < body_cap {
+            let want = (body_cap - self.list.len()).min(if self.ground.keep_limit() <= 36 { 8 } else { 10 });
+            let step = (perim.len() / want.max(1)).max(1);
+            for idx in (0..perim.len()).step_by(step).take(want) {
+                let (bx, by, bz, rep_kind) = perim[idx];
+                let wx0 = low[0] + (bx as i32) * 8;
+                let wy0 = (low[1] + (by as i32) * 8).max(col_ground[bz * bnx + bx] + 2);
+                let wz0 = low[2] + (bz as i32) * 8;
+                let (cw, ch, cd) = (8usize, 10usize, 8usize);
+                let mut grid = vec![0 as Kind; cw * ch * cd];
+                let mut solid_n = 0usize;
+                let fallback = if rep_kind != 0 { rep_kind } else { crate::kinds::kind(CONCRETE, crate::kinds::WHITE) };
+                for dy in 0..ch {
+                    for dz in 0..cd {
+                        for dx in 0..cw {
+                            // Carve ragged concrete corners deterministically so chunks look fractured, not identical cubes.
+                            let edge = (dx == 0 || dx + 1 == cw) as u32 + (dy == 0 || dy + 1 == ch) as u32 + (dz == 0 || dz + 1 == cd) as u32;
+                            if edge >= 2 && (hash3(wx0 + dx as i32, wy0 + dy as i32, wz0 + dz as i32, 41) & 3) != 0 {
+                                continue;
+                            }
+                            grid[dx + cw * (dz + cd * dy)] = fallback;
+                            solid_n += 1;
+                        }
+                    }
+                }
+                if solid_n < 16 {
+                    continue;
+                }
+                let mut body = Body::new(self.next, grid, [cw, ch, cd], [wx0, wy0, wz0]);
+                self.next += 1;
+                body.limit_points(LUMP_POINTS);
+                body.lump = true;
+                body.broken = 1;
+                let out = unit([body.pos[0] - center[0], 0.0, body.pos[2] - center[2]]);
+                let h = |seed: u32| hash3(wx0, wy0, wz0, seed) as f32 / u32::MAX as f32 - 0.5;
+                body.vel = [out[0] * (22.0 + h(1) * 18.0), -20.0 + h(2) * 16.0, out[2] * (22.0 + h(3) * 18.0)];
+                body.spin = [h(4) * 3.0, h(5) * 2.5, h(6) * 3.0];
+                self.born(&body);
+                self.list.push(body);
+                self.broadphase_stale = true;
+                made += 1;
+            }
+        }
+
+        // Emit billowing dust clouds along the collapse perimeter.
+        if !perim.is_empty() {
+            let dust_n = perim.len().min(14);
+            let d_step = (perim.len() / dust_n.max(1)).max(1);
+            for idx in (0..perim.len()).step_by(d_step).take(dust_n) {
+                let (bx, by, bz, kind) = perim[idx];
+                let px = (low[0] + (bx as i32) * 8 + 4) as f32;
+                let py = (low[1] + (by as i32) * 8 + 4) as f32;
+                let pz = (low[2] + (bz as i32) * 8 + 4) as f32;
+                self.record(DUST, &[px.to_bits(), py.to_bits(), pz.to_bits(), kind as u32, 240]);
+            }
+        }
+
+        // Emit greedy 3D-merged `BoxRun`s (400x smaller than 1-cell `Run`s: ~50-150 boxes = 2 KB per wave instead of 1 MB!).
+        let mut clear_boxes: Vec<BoxRun> = Vec::with_capacity(256);
+        let mut layer_slabs: Vec<BoxRun> = Vec::with_capacity(bnz * 2);
+        let mut prev_layer_start = 0usize;
+        for by in lo_by..slice_hi_by {
+            let ly = by - lo_by;
+            let y0 = low[1] + (by as i32) * 8;
+            let cap_top = !hits_top && by + 1 == slice_hi_by;
+            layer_slabs.clear();
+            for bz in 0..bnz {
+                let z0 = low[2] + (bz as i32) * 8;
+                let z1 = z0 + 8;
+                let mut bx = 0usize;
+                while bx < bnx {
+                    if !clear_mask[ly * blayer + bz * bnx + bx] {
+                        bx += 1;
+                        continue;
+                    }
+                    let start_bx = bx;
+                    let min_y = (col_ground[bz * bnx + bx] + 2).max(y0);
+                    let all_sky_above = cap_top
+                        && (by + 1 >= bny || blocks.count[(by + 1) * blayer + bz * bnx + bx] == 0);
+                    bx += 1;
+                    while bx < bnx && clear_mask[ly * blayer + bz * bnx + bx] {
+                        let col = bz * bnx + bx;
+                        let gy = (col_ground[col] + 2).max(y0);
+                        let sky_here = cap_top && (by + 1 >= bny || blocks.count[(by + 1) * blayer + col] == 0);
+                        if gy != min_y || sky_here != all_sky_above {
+                            break;
+                        }
+                        bx += 1;
+                    }
+                    let y1 = if all_sky_above {
+                        if y0 > approx_g + 1200 {
+                            let (_, span_last) = city::span(
+                                (low[0] + (start_bx as i32) * 8).div_euclid(s),
+                                z0.div_euclid(s),
+                                0,
+                            );
+                            (y0 + 200).max((span_last + 1) * s)
+                        } else {
+                            y0 + 40
+                        }
+                    } else {
+                        y0 + 8
+                    };
+                    if min_y < y1 {
+                        let rx0 = low[0] + (start_bx as i32) * 8;
+                        let rx1 = low[0] + (bx as i32) * 8;
+                        // Merge identical `(x0, x1, y0, y1)` across adjacent `z` strips!
+                        if let Some(prev) = layer_slabs.iter_mut().rev().find(|p| p.z1 == z0 && p.x0 == rx0 && p.x1 == rx1 && p.y0 == min_y && p.y1 == y1) {
+                            prev.z1 = z1;
+                        } else {
+                            layer_slabs.push(BoxRun { x0: rx0, x1: rx1, y0: min_y, y1, z0, z1, kind: 0 });
+                        }
+                    }
+                }
+            }
+            // Merge identical `(x0, x1, z0, z1)` vertically across adjacent `by` layers!
+            let next_start = clear_boxes.len();
+            for slab in layer_slabs.drain(..) {
+                if let Some(below) = clear_boxes[prev_layer_start..next_start]
+                    .iter_mut()
+                    .find(|p| p.y1 == slab.y0 && p.x0 == slab.x0 && p.x1 == slab.x1 && p.z0 == slab.z0 && p.z1 == slab.z1)
+                {
+                    below.y1 = slab.y1;
+                } else {
+                    clear_boxes.push(slab);
+                }
+            }
+            if clear_boxes.len() > next_start {
+                prev_layer_start = next_start;
+            }
+        }
+        // Pre-mark sectors wholly above ground that this wave empties to 100% air as `Kept::Same(0)` + `Sector::Air`
+        // BEFORE `self.change_boxes(clear_boxes)`: both `Ground::push` and `Ground::boxes_update` skip them in O(1),
+        // and falling chunks tumbling through the emptied 260 m of sky never trigger 11 ms `fill_of` rebuilds!
+        let max_ground = col_ground.iter().copied().filter(|&g| g != i32::MIN).max().unwrap_or(i32::MIN);
+        if max_ground != i32::MIN {
+            const B8: usize = 8;
+            for dst_sy in 0..sy_n {
+                let y_lo = low[1] + (dst_sy as i32) * s;
+                if y_lo <= max_ground + 128 {
+                    continue;
+                }
+                let by0 = dst_sy * B8;
+                let by1 = by0 + B8;
+                if by1 <= lo_by || by0 >= slice_hi_by {
+                    continue;
+                }
+                for dst_sz in 0..sz_n {
+                    let bz0 = dst_sz * B8;
+                    for dst_sx in 0..sx_n {
+                        let bx0 = dst_sx * B8;
+                        let mut any_cleared = false;
+                        let mut any_remaining = false;
+                        'chk: for by in by0..by1 {
+                            let in_wave = by >= lo_by && by < slice_hi_by;
+                            for bz in bz0..bz0 + B8 {
+                                for bx in bx0..bx0 + B8 {
+                                    let i = bx + bnx * (bz + bnz * by);
+                                    if blocks.region.cells[i] == 0 {
+                                        continue;
+                                    }
+                                    if in_wave && loose[i] && blocks.count[i] > 0 && !support::is_ground(blocks.region.cells[i]) {
+                                        any_cleared = true;
+                                    } else {
+                                        any_remaining = true;
+                                        break 'chk;
+                                    }
+                                }
+                            }
+                        }
+                        if any_cleared && !any_remaining {
+                            self.ground.mark_air([base_s[0] + dst_sx as i32, base_s[1] + dst_sy as i32, base_s[2] + dst_sz as i32]);
+                        }
+                    }
+                }
+            }
+        }
+        self.change_boxes(clear_boxes);
+
+        // Schedule the next upward progressive pancake wave if more building remains above this slice.
+        if hits_top && top_cnt > 0 {
+            let next_cx = (top_sx / top_cnt) as i32;
+            let next_cz = (top_sz / top_cnt) as i32;
+            let next_y = low[1] + (slice_hi_by as i32) * 8;
+            // Keep the horizontal footprint aligned to the tower base unless the upper centroid moved significantly,
+            // so narrow side wings (e.g. Transamerica Pyramid elevator wings) stay inside the 64 m box.
+            let old_cx = low[0] + TALL_WIDE[0] as i32 / 2;
+            let old_cz = low[2] + TALL_WIDE[2] as i32 / 2;
+            let use_cx = if (next_cx - old_cx).abs() <= 96 { old_cx } else { next_cx };
+            let use_cz = if (next_cz - old_cz).abs() <= 96 { old_cz } else { next_cz };
+            let next_low = [
+                (use_cx - TALL_WIDE[0] as i32 / 2 + s / 2).div_euclid(s) * s,
+                (next_y - 24).div_euclid(s) * s,
+                (use_cz - TALL_WIDE[2] as i32 / 2 + s / 2).div_euclid(s) * s,
+            ];
+            if self.scars.len() >= 48 {
+                self.scars.remove(0);
+            }
+            self.scars.push(([next_cx, next_y, next_cz], 40));
+            if !self.tall_far.iter().any(|f| f.low == next_low) {
+                if self.tall_far.len() >= 8 {
+                    if let Some(ev) = self.tall_far.iter().position(|f| !f.cascade) {
+                        self.tall_far.remove(ev);
+                    } else {
+                        self.tall_far.remove(0);
+                    }
+                }
+                self.tall_far.push(TallFar { low: next_low, wait: 0.05, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade: true });
+            }
+        } else if recheck && !self.tall_far.iter().any(|f| f.low == low) {
+            let next = recheck_low.unwrap_or(low);
+            self.tall_far.push(TallFar { low: next, wait: 0.15, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade: false });
+        }
+        made
+    }
+
+    /// Converts collected blast lumps and inner loose rubble into thrown rigid bodies, rubble heaps, and dust.
+    fn lumps_from_map(
+        &mut self,
+        lumps: Map<[i32; 3], Vec<([i32; 3], Kind)>>,
+        mut loose: Vec<([i32; 3], Kind)>,
+        at: [i32; 3],
+        radius: i32,
+        max_lumps: usize,
+    ) -> usize {
         let mut keys: Vec<[i32; 3]> = lumps.keys().copied().collect();
         keys.sort_unstable();
+        let body_cap = self.body_limit();
+        let small_cap = self.debris_small_limit();
         let mut made = 0;
         let mut debris = self.list.iter().filter(|b| b.live.is_none()).count();
         for key in keys {
             let cells = &lumps[&key];
-            // What is too small to be a body, or one more than there can be, falls as rubble too.
-            if made >= max_lumps || (cells.len() < SMALL && debris >= DEBRIS) {
+            // What is too small to be a body, or past the active body limit, becomes dust rather than flooding `heap()`.
+            if made >= max_lumps || self.list.len() >= body_cap || (cells.len() < SMALL && debris >= small_cap) {
                 let (p, kind) = cells[0];
                 self.record(DUST, &[(p[0] as f32).to_bits(), (p[1] as f32).to_bits(), (p[2] as f32).to_bits(), kind as u32, cells.len() as u32]);
                 continue;
             }
-            if cells.len() < 3 || self.list.len() >= MOST {
+            if cells.len() < 3 {
                 loose.extend(cells.iter().copied());
                 continue;
             }
@@ -2602,11 +4974,29 @@ impl Bodies {
             self.throw(&mut body, at, radius);
             self.born(&body);
             self.list.push(body);
+            self.broadphase_stale = true;
             made += 1;
             debris += 1;
         }
-        loose.sort_unstable_by_key(|&(c, _)| (c[1], c[2], c[0]));
         if max_lumps == usize::MAX {
+            // Solid-core skyscraper craters can vaporize 40,000+ inner concrete cells at once; cap instant heap
+            // rubble per blast so the crater stays carved open and `EDIT` runs stay compact, turning the rest to dust.
+            const BLAST_HEAP_CAP: usize = 4_000;
+            if loose.len() > BLAST_HEAP_CAP {
+                let extra = loose.len() - BLAST_HEAP_CAP;
+                let step = (loose.len() + BLAST_HEAP_CAP - 1) / BLAST_HEAP_CAP;
+                let mut kept = Vec::with_capacity(BLAST_HEAP_CAP);
+                for (idx, item) in loose.iter().copied().enumerate() {
+                    if idx % step == 0 {
+                        kept.push(item);
+                    }
+                }
+                if let Some(&(p, kind)) = loose.first() {
+                    self.record(DUST, &[(p[0] as f32).to_bits(), (p[1] as f32).to_bits(), (p[2] as f32).to_bits(), kind as u32, extra.min(4096) as u32]);
+                }
+                loose = kept;
+            }
+            loose.sort_unstable_by_key(|&(c, _)| (c[1], c[2], c[0]));
             self.heap(&loose);
         } else if !loose.is_empty() {
             // Crash crumbs cost no solver bodies or subsequent world/GPU sector rebuilds.
@@ -2668,45 +5058,59 @@ impl Bodies {
     /// of the solver's own, which is how the page hears of it, and comes out as lumps and rubble. Whether it emptied
     /// anything.
     fn burst(&mut self, at: [i32; 3], radius: i32, max_lumps: usize) -> bool {
-        let far = radius * 3 + 2;
-        let (low, size) = (at.map(|c| c - far), [(2 * far + 1) as usize; 3]);
-        let (before, emptied) = self.ground.blasted(at, radius, low, size, false);
-        let mut gone: Vec<Run> = Vec::new();
-        for y in 0..size[1] {
-            for z in 0..size[2] {
-                for x in 0..size[0] {
-                    let i = before.at(x, y, z);
-                    if (emptied[i >> 6] >> (i & 63)) & 1 != 0 {
-                        let (wx, wy, wz) = (low[0] + x as i32, low[1] + y as i32, low[2] + z as i32);
-                        match gone.last_mut() {
-                            Some(r) if r.y == wy && r.z == wz && r.x1 == wx => r.x1 += 1,
-                            _ => gone.push(Run { x0: wx, x1: wx + 1, y: wy, z: wz, kind: 0 }),
-                        }
-                    }
+        let mut gone_cells: Vec<[i32; 3]> = Vec::new();
+        let mut caught_seeds: Vec<[i32; 3]> = Vec::new();
+        let mut lumps: Map<[i32; 3], Vec<([i32; 3], Kind)>> = Map::default();
+        let mut loose: Vec<([i32; 3], Kind)> = Vec::new();
+        let (wide, tall) = ((radius / 3).clamp(5, 14), (radius / 4).clamp(4, 11));
+        let r2_f = (radius * radius) as f32;
+        let inner_r2 = r2_f * 0.45;
+        let core_r2 = r2_f * 0.16;
+        let wander = |a: i32, b: i32, seed: u32| (hash3(a >> 2, b >> 2, seed as i32, 11) & 3) as i32;
+        self.ground.blast_stream(
+            at,
+            radius,
+            None,
+            None,
+            false,
+            |c| caught_seeds.push(c),
+            |c, kind, d2| {
+                gone_cells.push(c);
+                if material(kind) == GLASS || charged(kind) {
+                    return;
                 }
-            }
-        }
-        if gone.is_empty() {
+                let d2f = d2 as f32;
+                if d2f < inner_r2 {
+                    loose.push((c, kind));
+                }
+                if d2f < core_r2 {
+                    return;
+                }
+                let key = [
+                    (c[0] + wander(c[1], c[2], 1)).div_euclid(wide),
+                    (c[1] + wander(c[0], c[2], 2)).div_euclid(tall),
+                    (c[2] + wander(c[0], c[1], 3)).div_euclid(wide),
+                ];
+                lumps.entry(key).or_default().push((c, kind));
+            },
+        );
+        if gone_cells.is_empty() {
             return false;
         }
-        self.change(gone);
-        self.caught(&before, at, radius);
-        self.lumps(&before, &emptied, at, radius, max_lumps);
-        true
-    }
-
-    /// What a blast caught that goes up when hit (kinds.rs `CHARGED`): every such cell within the blast's radius,
-    /// whether or not the blast emptied it (steel barely gives).
-    fn caught(&mut self, before: &Region, at: [i32; 3], radius: i32) {
-        let mut seeds: Vec<[i32; 3]> = Vec::new();
-        for (i, _) in before.cells.iter().enumerate().filter(|(_, k)| charged(**k)) {
-            let (x, y, z) = before.place(i);
-            let c = [before.low[0] + x as i32, before.low[1] + y as i32, before.low[2] + z as i32];
-            if (0..3).map(|a| (c[a] - at[a]).pow(2)).sum::<i32>() <= radius * radius {
-                seeds.push(c);
+        gone_cells.sort_unstable_by_key(|c| (c[1], c[2], c[0]));
+        let mut gone: Vec<Run> = Vec::new();
+        for c in gone_cells {
+            match gone.last_mut() {
+                Some(r) if r.y == c[1] && r.z == c[2] && r.x1 == c[0] => r.x1 += 1,
+                _ => gone.push(Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: 0 }),
             }
         }
-        self.go_up(&seeds);
+        self.change(gone);
+        if !caught_seeds.is_empty() {
+            self.go_up(&caught_seeds);
+        }
+        self.lumps_from_map(lumps, loose, at, radius, max_lumps);
+        true
     }
 
     /// Things that go up when hit, hit at these cells. Each thing (cells of the kind that touch, the world over) is
@@ -2806,6 +5210,8 @@ impl Bodies {
         let from_vehicle = whole.live.as_ref().is_some_and(|l| l.rides());
         self.detach_removed_body(whole.id);
         self.record(BROKE, &[whole.id]);
+        let body_cap = self.body_limit();
+        let small_cap = self.debris_small_limit();
         let mut debris = self.list.iter().filter(|b| b.live.is_none()).count();
         for share in shares {
             let (mut lo, mut hi) = ([usize::MAX; 3], [0usize; 3]);
@@ -2818,7 +5224,7 @@ impl Bodies {
             // Where the share's middle is in the whole, and so in the world.
             let middle = share.iter().fold([0.0f32; 3], |m, c| add(m, [c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5]));
             let r = turn(whole.rot, sub(scale(middle, 1.0 / share.len().max(1) as f32), whole.com));
-            if share.len() < 4 || (share.len() < SMALL && debris >= DEBRIS) || self.list.len() >= MOST {
+            if share.len() < 4 || (share.len() < SMALL && debris >= small_cap) || self.list.len() >= body_cap {
                 if let Some(c) = share.first() {
                     let p = add(whole.pos, r);
                     self.record(DUST, &[p[0].to_bits(), p[1].to_bits(), p[2].to_bits(), whole.cells[whole.at(c[0], c[1], c[2])] as u32, share.len() as u32]);
@@ -2877,11 +5283,19 @@ impl Bodies {
                 self.take(pieces, dust, None, MOST);
             }
         }
-        // One wide box that has waited its time is asked about.
+        // One wide box that has waited its time is asked about (capped to 1-2 sector builds per frame to avoid spikes).
         for waiting in &mut self.far {
             waiting.wait -= dt;
         }
-        self.far(if self.list.len() > 200 { 3 } else { 6 });
+        self.far(if self.list.len() > 100 { 1 } else { 2 });
+        // One coarse 64 m skyscraper collapse box (`TallFar`) advances per call.
+        for waiting in &mut self.tall_far {
+            waiting.wait -= dt;
+        }
+        if self.tall_far_step(1) > 0 {
+            // Avoid stacking a world-crush `release_box` onto the same frame a skyscraper collapse wave fires.
+            self.since_crush = 0.0;
+        }
         // Fuses run down, and the first that has run out goes off.
         for fuse in &mut self.fuses {
             fuse.2 -= dt;
@@ -2917,6 +5331,13 @@ impl Bodies {
                 self.wake_body_id(bid);
             }
         }
+        let mut rest_budget: usize = if self.ground.keep_limit() <= 36 {
+            if self.list.len() > 160 { 2 } else { 3 }
+        } else if self.list.len() > 160 {
+            3
+        } else {
+            6
+        };
         self.let_out();
         // What is held (hung by the Cleave, in something's grip) is out of the solver while it steps.
         let held = self.take_held();
@@ -2925,7 +5346,7 @@ impl Bodies {
         }
         while self.owed >= STEP && self.list.iter().any(|b| !b.asleep) {
             self.owed -= STEP;
-            self.step(STEP);
+            self.step(STEP, &mut rest_budget);
             self.steps += 1;
         }
         let any_held = !held.is_empty();
@@ -3247,7 +5668,7 @@ impl Bodies {
         self.ballistic_events_buf = events;
     }
 
-    fn step(&mut self, h: f32) {
+    fn step(&mut self, h: f32, rest_budget: &mut usize) {
         #[cfg(test)]
         let mut lap = std::time::Instant::now();
         #[cfg(test)]
@@ -3382,17 +5803,36 @@ impl Bodies {
             for (one, other, flip) in [(i, j, false), (j, i, true)].into_iter().take(if hulls.is_some() { 0 } else { 2 }) {
                 let (a, b) = (&self.list[one], &self.list[other]);
                 self.paired += a.points.len() as u32;
+                // Precompute b's inverse rotation matrix (columns of b's rotation = rows of b^T) ONCE per pair
+                // instead of doing a full quaternion rotation inside the inner point loop.
+                let [qx, qy, qz, qw] = b.rot;
+                let (xx, yy, zz) = (qx * qx, qy * qy, qz * qz);
+                let (xy, xz, yz) = (qx * qy, qx * qz, qy * qz);
+                let (wx, wy, wz) = (qw * qx, qw * qy, qw * qz);
+                let r0 = [1.0 - 2.0 * (yy + zz), 2.0 * (xy + wz), 2.0 * (xz - wy)];
+                let r1 = [2.0 * (xy - wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz + wx)];
+                let r2 = [2.0 * (xz + wy), 2.0 * (yz - wx), 1.0 - 2.0 * (xx + yy)];
+                let b_r2 = b.radius * b.radius;
+                let (bsx, bsy, bsz) = (b.size[0] as f32, b.size[1] as f32, b.size[2] as f32);
+                let (bcx, bcy, bcz) = (b.com[0], b.com[1], b.com[2]);
+                let dpos = sub(a.pos, b.pos);
                 for &ra in &a.turned {
-                    let p = add(a.pos, ra);
-                    let rb = sub(p, b.pos);
-                    if dot(rb, rb) > b.radius * b.radius {
+                    let rb = [dpos[0] + ra[0], dpos[1] + ra[1], dpos[2] + ra[2]];
+                    if rb[0] * rb[0] + rb[1] * rb[1] + rb[2] * rb[2] > b_r2 {
                         continue;
                     }
-                    let (cell, q) = b.cell_at(p);
-                    if !b.solid(cell) {
+                    let qx_l = r0[0] * rb[0] + r0[1] * rb[1] + r0[2] * rb[2] + bcx;
+                    if qx_l < 0.0 || qx_l >= bsx { continue; }
+                    let qy_l = r1[0] * rb[0] + r1[1] * rb[1] + r1[2] * rb[2] + bcy;
+                    if qy_l < 0.0 || qy_l >= bsy { continue; }
+                    let qz_l = r2[0] * rb[0] + r2[1] * rb[1] + r2[2] * rb[2] + bcz;
+                    if qz_l < 0.0 || qz_l >= bsz { continue; }
+                    let cell = [qx_l as i32, qy_l as i32, qz_l as i32];
+                    if b.cells[b.at(cell[0] as usize, cell[1] as usize, cell[2] as usize)] == 0 {
                         continue;
                     }
-                    let (n, deep) = way_out(q, cell, |c| b.solid(c)).unwrap_or_else(|| (unit(back(b.rot, rb)), 1.0));
+                    let q = [qx_l, qy_l, qz_l];
+                    let (n, deep) = way_out(q, cell, |c| b.solid(c)).unwrap_or_else(|| (unit([r0[0] * rb[0] + r0[1] * rb[1] + r0[2] * rb[2], r1[0] * rb[0] + r1[1] * rb[1] + r1[2] * rb[2], r2[0] * rb[0] + r2[1] * rb[1] + r2[2] * rb[2]]), 1.0));
                     let n = turn(b.rot, n);
                     // Always told as: the first body of the pair is pushed along n.
                     if flip { found.push((rb, ra, scale(n, -1.0), deep)) } else { found.push((ra, rb, n, deep)) }
@@ -3615,23 +6055,25 @@ impl Bodies {
         let met = self.meetings();
         // Where a big body struck the standing world hardest, the world breaks too: one such place a step, a few a second.
         self.since_crush += h;
-        if self.since_crush > 0.12 && self.list.len() < MOST {
+        let crush_gap = if self.list.len() > 120 { 0.25 } else { 0.12 };
+        if self.since_crush > crush_gap && self.list.len() < self.body_limit() {
             let mut worst: Option<([i32; 3], f32, u32, Option<(V, V)>, bool)> = None;
             for t in &self.touches {
                 let body = &self.list[t.a];
                 // A living thing may stand on a pavement for an hour: its weight alone breaks nothing, only a blow.
                 let vehicle = body.live.as_ref().is_some_and(|live| live.rides());
                 if vehicle && (self.since_crush < 0.32 || t.closing >= -35.0) { continue; }
-                if t.b == NONE && body.count >= 60 && t.pushed > HARD && body.live.as_ref().is_none_or(|live| t.closing < -15.0 && !live.figure) && worst.as_ref().is_none_or(|w| t.pushed > w.1) {
+                if t.b == NONE && body.count >= 60 && !(body.lump && body.broken > 0) && t.pushed > HARD && body.live.as_ref().is_none_or(|live| t.closing < -15.0 && !live.figure) && worst.as_ref().is_none_or(|w| t.pushed > w.1) {
                     let p = sub(add(body.pos, t.ra), scale(t.n, 0.5));
                     worst = Some(([p[0].floor() as i32, p[1].floor() as i32, p[2].floor() as i32], t.pushed, body.id, body.live.is_some().then_some((add(body.pos, t.ra), t.n)), vehicle || body.lump || body.broken > 0));
                 }
             }
-            // The ground itself is not broken by what lands on it: only what is built.
+            // The ground and loose rubble itself are not broken by what lands on it: only intact built structure.
             if let Some((at, push, id, live, fragments)) = worst {
                 // A living thing goes fast and what it hits may be thin: the cell it met is looked for.
                 let at = live.and_then(|(p, n)| self.met(p, n)).unwrap_or(at);
-                if !matches!(material(self.ground.kind(at[0], at[1], at[2])), 0 | EARTH | ROCK | GRASS | SAND | WATER | ASPHALT) {
+                let hit_k = self.ground.kind(at[0], at[1], at[2]);
+                if !rubble(hit_k) && !matches!(material(hit_k), 0 | EARTH | ROCK | GRASS | SAND | WATER | ASPHALT) {
                     self.since_crush = 0.0;
                     self.crushes += 1;
                     self.broke(id, met);
@@ -3783,7 +6225,9 @@ impl Bodies {
                 i += 1;
             } else if b.persist_sleep || jointed {
                 i += 1;
-            } else if b.still >= STILL_FOR || stuck || b.age >= OLD * 3.0 {
+            } else if (b.still >= STILL_FOR || stuck || b.age >= OLD * 3.0) && *rest_budget > 0 {
+                let cost = if b.count >= BREAKS { 4 } else { 1 };
+                *rest_budget = rest_budget.saturating_sub(cost);
                 let body = self.list.swap_remove(i);
                 self.rested.push((body.age * 10.0) as u32);
                 self.rest(body);
@@ -3859,7 +6303,7 @@ impl Bodies {
         }
         let (lo, hi) = (lo.map(|v| (v + 0.01).floor() as i32), hi.map(|v| (v - 0.01).ceil() as i32));
         // A big piece of masonry that has stopped is no one stiff thing: see `sitting`.
-        let stays = if body.broken == 0 && body.count >= BREAKS && brittle(body.stuff) && self.list.len() < MOST { Some(self.sitting(&body, lo, hi)) } else { None };
+        let stays = if body.broken == 0 && body.count >= BREAKS && brittle(body.stuff) { Some(self.sitting(&body, lo, hi)) } else { None };
         let across = (hi[0] - lo[0]) as usize;
         let deep = (hi[2] - lo[2]) as usize;
         if !square && pours(body.stuff) {
@@ -3945,53 +6389,130 @@ impl Bodies {
     }
 
     /// Loose cells, the lowest first, each where it was when it came loose, come down as rubble: see `pour`.
+    /// Uses a compact 2D `(x, z)` column-bucket grid instead of a giant 3D `FxHashMap` and skips empty `Sector::Air`
+    /// sectors 64 cells at a time during vertical drops.
     fn heap(&mut self, loose: &[([i32; 3], Kind)]) {
-        let mut put: Map<[i32; 3], Kind> = Map::default();
-        let ground = &mut self.ground;
-        let mut full = |put: &Map<[i32; 3], Kind>, c: [i32; 3]| put.contains_key(&c) || ground.solid(c[0], c[1], c[2]);
-        for &(at, kind) in loose {
-            // Where it lay in something, the cell is on top of it.
-            let mut c = at;
-            let mut up = 0;
-            while full(&put, c) && up < 12 {
-                c[1] += 1;
-                up += 1;
-            }
-            if full(&put, c) {
-                continue;
-            }
-            let floor = c[1] - FALLS;
-            for slide in 0..=SLIDES {
-                while c[1] > floor && !full(&put, [c[0], c[1] - 1, c[2]]) {
-                    c[1] -= 1;
+        if loose.is_empty() {
+            return;
+        }
+        let (mut min_x, mut max_x, mut min_z, mut max_z) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
+        for &(at, _) in loose {
+            min_x = min_x.min(at[0]);
+            max_x = max_x.max(at[0]);
+            min_z = min_z.min(at[2]);
+            max_z = max_z.max(at[2]);
+        }
+        let pad = SLIDES as i32 + 2;
+        let (gx0, gz0) = (min_x - pad, min_z - pad);
+        let gw = (max_x - min_x + 2 * pad + 1) as usize;
+        let gd = (max_z - min_z + 2 * pad + 1) as usize;
+        let use_grid = gw.saturating_mul(gd) <= 262_144;
+        let mut cells: Vec<([i32; 3], Kind)> = Vec::with_capacity(loose.len());
+        if use_grid {
+            let mut cols: Vec<Vec<(i32, Kind)>> = vec![Vec::new(); gw * gd];
+            let ground = &mut self.ground;
+            let col_has = |cols: &[Vec<(i32, Kind)>], x: i32, y: i32, z: i32| -> bool {
+                let ci = (x - gx0) as usize + gw * (z - gz0) as usize;
+                cols[ci].iter().any(|&(py, _)| py == y)
+            };
+            let full = |cols: &[Vec<(i32, Kind)>], ground: &mut Ground, c: [i32; 3]| -> bool {
+                col_has(cols, c[0], c[1], c[2]) || ground.solid(c[0], c[1], c[2])
+            };
+            for &(at, kind) in loose {
+                let mut c = at;
+                let mut up = 0;
+                while full(&cols, ground, c) && up < 12 {
+                    c[1] += 1;
+                    up += 1;
                 }
-                if slide == SLIDES {
-                    break;
+                if full(&cols, ground, c) {
+                    continue;
                 }
-                // The four sides, begun at one that differs from cell to cell: down the first that is two lower,
-                // and now and then down one that is only one lower, so a heap's foot spreads a little.
-                let h = hash3(c[0], c[1], c[2], 77);
-                let lazy = h >> 8 & 3 == 0;
-                let mut slid = false;
-                for d in 0..4 {
-                    let (dx, dz) = [(1, 0), (-1, 0), (0, 1), (0, -1)][((h + d) % 4) as usize];
-                    let s = [c[0] + dx, c[1], c[2] + dz];
-                    if !full(&put, s) && !full(&put, [s[0], s[1] - 1, s[2]]) && (lazy || !full(&put, [s[0], s[1] - 2, s[2]])) {
-                        c = [s[0], s[1] - 1, s[2]];
-                        slid = true;
+                let floor = c[1] - FALLS;
+                for slide in 0..=SLIDES {
+                    let ci = (c[0] - gx0) as usize + gw * (c[2] - gz0) as usize;
+                    let col_max_below = cols[ci].iter().map(|&(py, _)| py).filter(|&py| py < c[1]).max();
+                    let stop_y = col_max_below.map_or(floor, |py| (py + 1).max(floor));
+                    c[1] = ground.skip_air_down(c[0], c[1], c[2], stop_y);
+                    while c[1] > floor && !full(&cols, ground, [c[0], c[1] - 1, c[2]]) {
+                        c[1] -= 1;
+                    }
+                    if slide == SLIDES {
+                        break;
+                    }
+                    let h = hash3(c[0], c[1], c[2], 77);
+                    let lazy = h >> 8 & 3 == 0;
+                    let mut slid = false;
+                    for d in 0..4 {
+                        let (dx, dz) = [(1, 0), (-1, 0), (0, 1), (0, -1)][((h + d) % 4) as usize];
+                        let s = [c[0] + dx, c[1], c[2] + dz];
+                        if !full(&cols, ground, s)
+                            && !full(&cols, ground, [s[0], s[1] - 1, s[2]])
+                            && (lazy || !full(&cols, ground, [s[0], s[1] - 2, s[2]]))
+                        {
+                            c = [s[0], s[1] - 1, s[2]];
+                            slid = true;
+                            break;
+                        }
+                    }
+                    if !slid {
                         break;
                     }
                 }
-                if !slid {
-                    break;
-                }
+                let d = hash3(c[0] >> 2, c[1] >> 1, c[2] >> 1, 91);
+                let out_kind = crate::kinds::RUBBLE
+                    | if d % 100 < 72 {
+                        crate::kinds::kind(material(kind), crate::kinds::grey(4 + (d >> 8) as u8 % 3))
+                    } else {
+                        kind
+                    };
+                let ci = (c[0] - gx0) as usize + gw * (c[2] - gz0) as usize;
+                cols[ci].push((c[1], out_kind));
+                cells.push((c, out_kind));
             }
-            // Dust: most of a heap is the grey of what the stuff is ground to, a bit here and there the colour it was.
-            // By patches two cells across: cell by cell it was confetti.
-            let d = hash3(c[0] >> 1, c[1] >> 1, c[2] >> 1, 91);
-            put.insert(c, crate::kinds::RUBBLE | if d % 100 < 72 { crate::kinds::kind(material(kind), crate::kinds::grey(4 + (d >> 8) as u8 % 3)) } else { kind });
+        } else {
+            let mut put: Map<[i32; 3], Kind> = Map::default();
+            let ground = &mut self.ground;
+            let mut full = |put: &Map<[i32; 3], Kind>, c: [i32; 3]| put.contains_key(&c) || ground.solid(c[0], c[1], c[2]);
+            for &(at, kind) in loose {
+                let mut c = at;
+                let mut up = 0;
+                while full(&put, c) && up < 12 {
+                    c[1] += 1;
+                    up += 1;
+                }
+                if full(&put, c) {
+                    continue;
+                }
+                let floor = c[1] - FALLS;
+                for slide in 0..=SLIDES {
+                    while c[1] > floor && !full(&put, [c[0], c[1] - 1, c[2]]) {
+                        c[1] -= 1;
+                    }
+                    if slide == SLIDES {
+                        break;
+                    }
+                    let h = hash3(c[0], c[1], c[2], 77);
+                    let lazy = h >> 8 & 3 == 0;
+                    let mut slid = false;
+                    for d in 0..4 {
+                        let (dx, dz) = [(1, 0), (-1, 0), (0, 1), (0, -1)][((h + d) % 4) as usize];
+                        let s = [c[0] + dx, c[1], c[2] + dz];
+                        if !full(&put, s) && !full(&put, [s[0], s[1] - 1, s[2]]) && (lazy || !full(&put, [s[0], s[1] - 2, s[2]])) {
+                            c = [s[0], s[1] - 1, s[2]];
+                            slid = true;
+                            break;
+                        }
+                    }
+                    if !slid {
+                        break;
+                    }
+                }
+                let d = hash3(c[0] >> 2, c[1] >> 1, c[2] >> 1, 91);
+                put.insert(c, crate::kinds::RUBBLE | if d % 100 < 72 { crate::kinds::kind(material(kind), crate::kinds::grey(4 + (d >> 8) as u8 % 3)) } else { kind });
+            }
+            cells.extend(put);
         }
-        let mut cells: Vec<([i32; 3], Kind)> = put.into_iter().collect();
         cells.sort_unstable_by_key(|&(c, _)| (c[1], c[2], c[0]));
         let mut runs: Vec<Run> = Vec::new();
         for (c, kind) in cells {
@@ -4009,6 +6530,58 @@ const APART: usize = 24_000;
 /// How far apart the middles of its parts are, in cells: a room's width, so walls and floors come down as panels.
 const PART: i32 = 48;
 
+/// Cached 3x3x3 neighborhood of Voronoi fracture centers so `parts()` and `sitting()` avoid recomputing
+/// 81 `hash3` calls on every single voxel (~40x faster, bit-exact with `nearest_middle`).
+struct VoronoiGrid {
+    apart: i32,
+    cached_g: [i32; 3],
+    valid: bool,
+    centers: [([i32; 3], [i32; 3]); 27],
+}
+
+impl VoronoiGrid {
+    fn new(apart: i32) -> Self {
+        VoronoiGrid { apart, cached_g: [0; 3], valid: false, centers: [([0; 3], [0; 3]); 27] }
+    }
+
+    #[inline]
+    fn nearest(&mut self, c: [i32; 3]) -> [i32; 3] {
+        let apart = self.apart;
+        let g = [c[0].div_euclid(apart), c[1].div_euclid(apart), c[2].div_euclid(apart)];
+        if !self.valid || g != self.cached_g {
+            self.cached_g = g;
+            self.valid = true;
+            let mut k = 0usize;
+            for dz in -1..=1 {
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        let b = [g[0] + dx, g[1] + dy, g[2] + dz];
+                        let m = [
+                            b[0] * apart + (hash3(b[0], b[1], b[2], 31) % apart as u32) as i32,
+                            b[1] * apart + (hash3(b[0], b[1], b[2], 32) % apart as u32) as i32,
+                            b[2] * apart + (hash3(b[0], b[1], b[2], 33) % apart as u32) as i32,
+                        ];
+                        self.centers[k] = (b, m);
+                        k += 1;
+                    }
+                }
+            }
+        }
+        let (mut best, mut near) = ([0; 3], i32::MAX);
+        for &(b, m) in &self.centers {
+            let dx = c[0] - m[0];
+            let dy = c[1] - m[1];
+            let dz = c[2] - m[2];
+            let far = dx * dx + dy * dy + dz * dz;
+            if far < near {
+                best = b;
+                near = far;
+            }
+        }
+        best
+    }
+}
+
 /// A piece that came loose, as the parts that fall: itself, or, if it is big and not a tall thin thing (which goes
 /// over whole), its cells shared out among middles scattered one to a box of `PART` cells.
 fn parts(piece: support::Loose) -> Vec<support::Loose> {
@@ -4016,6 +6589,7 @@ fn parts(piece: support::Loose) -> Vec<support::Loose> {
     if piece.cells < APART || size[1] >= 2 * size[0].max(size[2]) {
         return vec![piece];
     }
+    let mut vor = VoronoiGrid::new(PART);
     let mut shares: Map<[i32; 3], support::Loose> = Map::default();
     let mut put = |x0: i32, x1: i32, r: &Run, to: [i32; 3]| {
         let part = shares.entry(to).or_insert_with(|| support::Loose { runs: Vec::new(), cells: 0, low: [i32::MAX; 3], high: [i32::MIN; 3] });
@@ -4025,9 +6599,9 @@ fn parts(piece: support::Loose) -> Vec<support::Loose> {
         part.high = [part.high[0].max(x1), part.high[1].max(r.y + 1), part.high[2].max(r.z + 1)];
     };
     for r in &piece.runs {
-        let (mut from, mut of) = (r.x0, nearest_middle([r.x0, r.y, r.z], PART));
+        let (mut from, mut of) = (r.x0, vor.nearest([r.x0, r.y, r.z]));
         for x in r.x0 + 1..r.x1 {
-            let to = nearest_middle([x, r.y, r.z], PART);
+            let to = vor.nearest([x, r.y, r.z]);
             if to != of {
                 put(from, x, r, of);
                 (from, of) = (x, to);
@@ -4038,21 +6612,6 @@ fn parts(piece: support::Loose) -> Vec<support::Loose> {
     let mut keys: Vec<[i32; 3]> = shares.keys().copied().collect();
     keys.sort_unstable();
     keys.into_iter().map(|k| shares.remove(&k).unwrap()).collect()
-}
-
-/// The nearest to a cell of middles scattered one to a box of `apart` cells: which box it is in.
-fn nearest_middle(c: [i32; 3], apart: i32) -> [i32; 3] {
-    let g = c.map(|v| v.div_euclid(apart));
-    let (mut best, mut near) = ([0; 3], i32::MAX);
-    for d in 0..27 {
-        let b = [g[0] + d % 3 - 1, g[1] + d / 3 % 3 - 1, g[2] + d / 9 - 1];
-        let m = [0, 1, 2].map(|a| b[a] * apart + (hash3(b[0], b[1], b[2], 31 + a as u32) % apart as u32) as i32);
-        let far = (0..3).map(|a| (c[a] - m[a]).pow(2)).sum::<i32>();
-        if far < near {
-            (best, near) = (b, far);
-        }
-    }
-    best
 }
 
 /// A body this big, of stuff that breaks, is looked at for what sits when it stops.
@@ -4079,6 +6638,7 @@ impl Bodies {
         let mut kinds = vec![0 as Kind; chunk_of.len()];
         let mut of: Map<[i32; 3], u32> = Map::default();
         let mut chunks: Vec<Vec<[i32; 3]>> = Vec::new();
+        let mut vor = VoronoiGrid::new(CHUNK);
         for y in lo[1]..hi[1] {
             for z in lo[2]..hi[2] {
                 for x in lo[0]..hi[0] {
@@ -4088,7 +6648,7 @@ impl Bodies {
                     }
                     // The nearest of middles scattered one to a box of CHUNK cells.
                     let c = [x, y, z];
-                    let best = nearest_middle(c, CHUNK);
+                    let best = vor.nearest(c);
                     let next = chunks.len() as u32 + 1;
                     let id = *of.entry(best).or_insert_with(|| {
                         chunks.push(Vec::new());
@@ -4134,8 +6694,14 @@ impl Bodies {
             }
         }
         // What does not sit is a body again, where it is, and will not be asked this twice.
+        let body_cap = self.body_limit();
         for (k, cells) in chunks.iter().enumerate() {
             if sits[k] || cells.len() < 4 {
+                continue;
+            }
+            if self.list.len() >= body_cap {
+                let c = cells[0];
+                self.record(DUST, &[(c[0] as f32).to_bits(), (c[1] as f32).to_bits(), (c[2] as f32).to_bits(), kinds[at(c[0], c[1], c[2])] as u32, cells.len() as u32]);
                 continue;
             }
             let (mut low, mut high) = ([i32::MAX; 3], [i32::MIN; 3]);
@@ -4153,6 +6719,8 @@ impl Bodies {
             let mut chunk = Body::new(self.next, grid, part, low);
             self.next += 1;
             chunk.broken = 1;
+            chunk.lump = chunk.count < 400;
+            chunk.limit_points(if chunk.count < SMALL { LUMP_POINTS } else { 48 });
             self.born(&chunk);
             self.list.push(chunk);
         }
@@ -5559,7 +8127,8 @@ mod tests {
         }
         assert!(bodies.list.iter().all(|b| b.asleep));
         bodies.list[0].asleep = false;
-        bodies.step(STEP);
+        let mut rest_budget = 4;
+        bodies.step(STEP, &mut rest_budget);
         assert!(bodies.list.iter().all(|b| !b.asleep), "waking the bottom body must wake all 3 in the same step");
     }
 
