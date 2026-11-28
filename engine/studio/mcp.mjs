@@ -27,20 +27,23 @@ export const CORE_GAME_TOOLS = [
   },
   {
     name: 'game_session_spawn',
-    description: 'Launch an isolated headless WebGPU Chrome session of Voxelwright (arbitrated via engine/test/kit.mjs GPU turns) owned exclusively by this agent. Optionally point at a git worktree, realm, camera pose, time, and weather.',
+    description: 'Launch an isolated headless WebGPU Chrome session of Voxelwright (arbitrated via engine/test/kit.mjs GPU turns) owned exclusively by this agent. realm "city" (default) opens the page server\'s /city; realm "sf" serves an assembled SF release build (distDir, else engine/dist-sf, else the main checkout\'s) at /sf/index.html and boots Studio into it (SF opens in its first view: call game_act action "explore" to enter). device sizes the page as a desktop or an iPhone with its safe area. Optionally point at a git worktree, camera pose, time, and weather.',
     inputSchema: {
       type: 'object',
       properties: {
-        url: { type: 'string', description: 'Optional explicit game server base URL (e.g. http://127.0.0.1:5760).' },
-        worktreePath: { type: 'string', description: 'Optional absolute git worktree path to serve and test.' },
-        path: { type: 'string', description: 'Page path, default "/city".' },
-        realm: { type: 'string', description: 'Optional realm id.' },
+        url: { type: 'string', description: 'Optional explicit game page or server URL (e.g. http://127.0.0.1:5760/city?fly=0); its path and query are kept unless path is given. With realm "sf", an SF page served by serve.mjs --release.' },
+        worktreePath: { type: 'string', description: 'Optional absolute git worktree path to serve and test (its serve.mjs, or with realm "sf" its engine/dist-sf and Studio modules).' },
+        path: { type: 'string', description: 'Page path (may include a query); default "/city", or "/sf/index.html" for realm "sf".' },
+        realm: { type: 'string', description: '"city" (default), "sf" (an SF release build), or a server realm id passed as ?realm=<id>.' },
+        distDir: { type: 'string', description: 'With realm "sf": the assembled release folder to serve (holds sf/index.html), e.g. engine/dist-sf or a sf/build.mjs --fast --out folder.' },
+        device: { type: 'string', enum: ['desktop', 'iphone-portrait', 'iphone-landscape'], description: 'Screen preset: desktop 1280x720 @1x; iphone-portrait 390x844 @3x touch with 59/34 px top/bottom safe area; iphone-landscape 844x390 @3x touch with 59 px side and 21 px bottom safe area. Default desktop.' },
         at: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3, description: 'Starting position [x, y, z] in metres.' },
         look: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: 'Starting camera [yaw, pitch] in degrees.' },
         hour: { type: 'number', description: 'Optional time of day (0-24).' },
         weather: { type: 'string', enum: ['clear', 'overcast', 'fog', 'rain'] },
-        viewport: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: 'Viewport [width, height], default [1280, 720].' },
+        viewport: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: 'Viewport [width, height] in CSS px, overriding the device preset size.' },
         waitSettled: { type: 'boolean', description: 'Wait for initial world sectors to settle (default true).' },
+        timeoutMs: { type: 'integer', minimum: 1000, maximum: 600000, description: 'How long the page may take to connect (default 45000; 180000 for realm "sf").' },
       },
       additionalProperties: false,
     },
@@ -57,7 +60,7 @@ export const CORE_GAME_TOOLS = [
   },
   {
     name: 'game_status',
-    description: 'Read compact live status of a game session (control owner, camera pose, movement mode, speed, active tool, realm, settling state, FPS, GPU/CPU ms, anomaly and GPU fault counts). Safe while human is playing.',
+    description: 'Read compact live status of a game session (control owner, camera pose, movement mode, speed, active tool and tool list, realm, settling state, FPS, GPU/CPU ms, anomaly and GPU fault counts, and for headless sessions recent console errors, page errors and failed HTTP requests). Safe while human is playing.',
     inputSchema: {
       type: 'object',
       properties: { sessionId: { type: 'string' } },
@@ -66,13 +69,14 @@ export const CORE_GAME_TOOLS = [
   },
   {
     name: 'game_snapshot',
-    description: 'Capture a semantic 3D snapshot of the game (like preview_snapshot, native to Voxelwright): camera pose, player/vehicle state, nearby entities/vehicles/things/signs with stable ref handles, HUD state, active recorder anomalies, GPU/console diagnostics, and optional screenshot PNG (includeImage=true or save=true). Safe while human is playing.',
+    description: 'Capture a semantic 3D snapshot of the game (like preview_snapshot, native to Voxelwright): camera pose, player/vehicle state, nearby entities/vehicles/things/signs with stable ref handles, HUD state, active recorder anomalies, GPU/console/HTTP diagnostics, and optional screenshot PNG (includeImage=true or save=true). On headless sessions the PNG is the full composite viewport (HTML HUD over the WebGPU canvas, as a person sees it); canvasOnly=true or a live tab gives the bare canvas (imageKind says which). Safe while human is playing.',
     inputSchema: {
       type: 'object',
       properties: {
         sessionId: { type: 'string' },
         includeImage: { type: 'boolean', description: 'Include PNG image content block for multimodal inspection (default false).' },
         save: { type: 'boolean', description: 'Write PNG to disk and return screenshotPath (default false).' },
+        canvasOnly: { type: 'boolean', description: 'Capture only the WebGPU canvas, without the HTML HUD (default false).' },
         radiusM: { type: 'number', description: 'Entity search radius in metres (default 80).' },
       },
       additionalProperties: false,
@@ -123,18 +127,26 @@ export const CORE_GAME_TOOLS = [
   },
   {
     name: 'game_act',
-    description: 'Send native player/vehicle input to the game: press key, hold/release key for durationMs, turn camera lookDelta=[rightRad,upRad], pickTool (index or name), use tool, summonCar, mount/dismount, castSpell, or click a HUD selector. Requires agent control.',
+    description: 'Send native player/vehicle input to the game: press key, hold/release key for durationMs, turn camera lookDelta=[rightRad,upRad], pickTool (index or case-insensitive name, e.g. "Torch"; unknown names fail with the tool list), use tool, summonCar, castSpell, click a HUD selector, tap (a point or HUD selector; real touch on phone devices), touchDrag (from at to to over durationMs), explore (enter the realm from the SF first view; back=true returns), openPhone (optional appId) / closePhone, or say. Requires agent control.',
     inputSchema: {
       type: 'object',
       properties: {
         sessionId: { type: 'string' },
-        action: { type: 'string', enum: ['press', 'hold', 'release', 'lookDelta', 'pickTool', 'use', 'summonCar', 'castSpell', 'clickHud', 'say'] },
+        action: { type: 'string', enum: ['press', 'hold', 'release', 'lookDelta', 'pickTool', 'use', 'summonCar', 'castSpell', 'clickHud', 'tap', 'touchDrag', 'explore', 'openPhone', 'closePhone', 'say'] },
         code: { type: 'string', description: 'KeyboardEvent.code (e.g. KeyW, Space, KeyE, KeyG, Digit1).' },
-        durationMs: { type: 'number', description: 'Hold duration in ms for press/hold.' },
+        durationMs: { type: 'number', description: 'Hold duration in ms for press/hold, or drag duration for touchDrag (default 300).' },
         delta: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: '[right, up] radians for lookDelta.' },
-        tool: { description: 'Tool index (number) or tool name (string) for pickTool.' },
+        tool: { type: ['number', 'string'], description: 'Tool index (number, 0-based) or tool name (string, case-insensitive) for pickTool.' },
         spell: { type: 'string', description: 'Spell name for castSpell.' },
-        selector: { type: 'string', description: 'CSS selector for clickHud.' },
+        selector: { type: 'string', description: 'CSS selector for clickHud, or the element whose centre a tap lands on.' },
+        at: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: 'Tap point or drag start as [u, v] screen fractions (0..1; default centre).' },
+        to: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: 'Drag end as [u, v] screen fractions (0..1).' },
+        px: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: 'Tap point or drag start in CSS px [x, y] (instead of at).' },
+        toPx: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: 'Drag end in CSS px [x, y] (instead of to).' },
+        steps: { type: 'integer', minimum: 2, maximum: 120, description: 'Moves in a touchDrag (default one per 16 ms).' },
+        appId: { type: 'string', description: 'Phone app to open with openPhone.' },
+        back: { type: 'boolean', description: 'With explore: return from the realm to the first view.' },
+        timeoutMs: { type: 'integer', minimum: 100, maximum: 180000, description: 'With explore: how long to wait for the arrival (default 90000).' },
         text: { type: 'string', description: 'Text for say.' },
       },
       required: ['action'],
@@ -245,7 +257,7 @@ export const CORE_GAME_TOOLS = [
   },
   {
     name: 'game_assert',
-    description: 'Verify structured game invariants in one call: zero GPU faults, zero critical anomalies, frameMs under budget, settled sectors, HUD clear of character box, or custom pose bounds.',
+    description: 'Verify structured game invariants in one call: zero GPU faults, zero critical anomalies, frameMs under budget, settled sectors, every visible gameplay HUD control clear of the character body and inside the viewport and safe area (hudClearOfBody, naming each overlapping element), and on headless sessions zero page errors, console errors or failed requests.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -253,8 +265,11 @@ export const CORE_GAME_TOOLS = [
         noGpuFaults: { type: 'boolean' },
         noCriticalAnomalies: { type: 'boolean' },
         maxFrameMs: { type: 'number' },
-        hudClearOfBody: { type: 'boolean' },
+        hudClearOfBody: { type: 'boolean', description: 'Fail where a visible HUD control (tool pills, prompts, buttons, bars, notices, touch sticks) meets the body or leaves the viewport/safe area.' },
         settled: { type: 'boolean' },
+        noPageErrors: { type: 'boolean', description: 'Headless only: fail on any uncaught page error so far.' },
+        noConsoleErrors: { type: 'boolean', description: 'Headless only: fail on any console.error so far.' },
+        noHttpErrors: { type: 'boolean', description: 'Headless only: fail on any HTTP >= 400 response or failed request so far.' },
       },
       additionalProperties: false,
     },
@@ -368,7 +383,7 @@ export function createMcpHandler(hub, { agentId = 'mcp' } = {}) {
         params,
         access: route.access,
         agentId,
-        timeoutMs: Math.max(25_000, Number(params.timeoutMs ?? 0) + 5000),
+        timeoutMs: Math.max(25_000, Number(params.timeoutMs ?? (name === 'game_act' && params.action === 'explore' ? 90_000 : 0)) + 5000),
       })
 
       // Handle image/video binary persistence & multimodal image blocks cleanly.
@@ -510,7 +525,7 @@ async function runStdio() {
           'x-studio-secret': target.secret,
         },
         body: JSON.stringify(msg),
-        signal: AbortSignal.timeout(120_000),
+        signal: AbortSignal.timeout(660_000), // an SF session may take minutes to come up
       })
       if (res.status === 204) return
       const body = (await res.text()).trim()
@@ -532,10 +547,21 @@ async function runStdio() {
     }
   })
 
-  rl.on('close', async () => {
-    if (embeddedBridge) await embeddedBridge.close().catch(() => {})
-    process.exit(0)
-  })
+  // However the host ends this server (stdin closed, or a signal), the embedded bridge closes its headless Chrome
+  // sessions, serve.mjs children and GPU turns first, so nothing is left behind running under launchd.
+  let stopping = null
+  const stop = (code) => {
+    stopping ??= (async () => {
+      const bridge = embeddedBridge ?? (embeddedBridgePromise ? await embeddedBridgePromise.catch(() => null) : null)
+      await Promise.race([bridge?.close().catch(() => {}), new Promise((r) => setTimeout(r, 8000).unref())])
+      process.exit(code)
+    })()
+    return stopping
+  }
+  rl.on('close', () => void stop(0))
+  process.on('SIGINT', () => void stop(130))
+  process.on('SIGTERM', () => void stop(143))
+  process.on('SIGHUP', () => void stop(129))
 }
 
 function isDirectMain() {

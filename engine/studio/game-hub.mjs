@@ -4,10 +4,11 @@
 // Also manages worktree preview servers and `core.wasm` / plugin hot-reload for 1-click "Verify Fix Here".
 import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
+import { stripTypeScriptTypes } from 'node:module'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, normalize, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { GameControlInterruptedError, SessionControl } from './session-control.mjs'
 
@@ -15,6 +16,103 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const ENGINE_ROOT = resolve(HERE, '..')
 const REPO_ROOT = resolve(ENGINE_ROOT, '..')
 export const DEFAULT_CAPTURES_DIR = join(homedir(), '.village', 'engine', 'studio', 'captures')
+
+/**
+ * Screen presets for `game_session_spawn({ device })`. The phone sizes and safe areas are the ones
+ * test/sf-hud.mjs measures the HUD against (an iPhone's notch and home bar), applied with CDP
+ * `Emulation.setSafeAreaInsetsOverride` so CSS `env(safe-area-inset-*)` reads them.
+ */
+export const DEVICE_PRESETS = {
+  desktop: { viewport: [1280, 720], dpr: 1, mobile: false, touch: false, safeArea: { top: 0, bottom: 0, left: 0, right: 0 } },
+  'iphone-portrait': { viewport: [390, 844], dpr: 3, mobile: true, touch: true, safeArea: { top: 59, bottom: 34, left: 0, right: 0 } },
+  'iphone-landscape': { viewport: [844, 390], dpr: 3, mobile: true, touch: true, safeArea: { top: 0, bottom: 21, left: 59, right: 59 } },
+}
+
+/**
+ * Where a static SF page asks for the Studio runtime. A release build carries no Studio bytes and its page never
+ * loads Studio (main.ts: `!LOCAL`), so the hub's own host of that build answers this prefix with the engine's
+ * `page/studio/*.ts` (types stripped) and the kit modules they reach, and boots it into the page itself.
+ */
+export const STUDIO_MODULE_PREFIX = '/__vw-studio/'
+
+/** An `extra` handler for player/serve.mjs `plain()`: Studio's modules from `engineDir`, nothing else of it. */
+export function studioModuleHandler(engineDir = ENGINE_ROOT) {
+  return (req, res) => {
+    const path = decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname)
+    if (!path.startsWith(STUDIO_MODULE_PREFIX)) return false
+    const rel = normalize(path.slice(STUDIO_MODULE_PREFIX.length))
+    const allowed = (rel.startsWith(`page${sep}studio${sep}`) || rel.startsWith(`kit${sep}src${sep}`)) && !rel.split(sep).includes('..') && /\.(ts|js|mjs)$/.test(rel)
+    const file = join(engineDir, rel)
+    if (!allowed || !existsSync(file) || !statSync(file).isFile()) {
+      res.writeHead(404, { 'Content-Type': 'text/plain' })
+      res.end('not a Studio module')
+      return true
+    }
+    const source = readFileSync(file, 'utf8')
+    res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' })
+    res.end(rel.endsWith('.ts') ? stripTypeScriptTypes(source) : source)
+    return true
+  }
+}
+
+/** The main checkout's root (for a fresh worktree's missing node_modules or SF build), or null outside git. */
+async function mainCheckoutRoot() {
+  try {
+    const commonGitDir = (await execAsync('git', ['rev-parse', '--git-common-dir'], { cwd: REPO_ROOT })).trim()
+    return commonGitDir ? dirname(resolve(REPO_ROOT, commonGitDir)) : null
+  } catch { return null }
+}
+
+/** The SF release build a session serves: `distDir`, else `<engine>/dist-sf`, else the main checkout's. */
+export async function resolveSfDist(distDir, engineDir = ENGINE_ROOT) {
+  const candidates = distDir ? [resolve(distDir)] : [join(engineDir, 'dist-sf')]
+  if (!distDir) {
+    const main = await mainCheckoutRoot()
+    if (main) candidates.push(join(main, 'engine', 'dist-sf'))
+  }
+  const found = candidates.find((dir) => existsSync(join(dir, 'sf', 'index.html')))
+  if (!found) {
+    throw new Error(`No SF build (sf/index.html) at ${candidates.join(' or ')}. Build one with \`node sf/build.mjs --fast\` in engine/, or pass distDir.`)
+  }
+  return found
+}
+
+// Every serve.mjs this process started, killed as the process ends however it ends (a signal handler that exits,
+// or the last await). Browsers Playwright launched are its own to kill on exit.
+const ownedChildren = new Set()
+process.once('exit', () => { for (const child of ownedChildren) { try { child.kill('SIGTERM') } catch { /* gone */ } } })
+
+const RECENT_DIAGNOSTICS = 30
+const pushRecent = (list, entry) => { list.push(entry); if (list.length > RECENT_DIAGNOSTICS) list.shift() }
+
+/**
+ * Captures the page as a person sees it: the HTML HUD over the WebGPU frame. Headless Chrome can leave the swap chain
+ * out of a screenshot, so (as test/kit.mjs `realmShot` does) an ordinary image of the canvas is laid over it in the
+ * same stacking order for the shot. CSS-pixel scale keeps a 3x phone shot at its CSS size.
+ */
+export async function compositeShot(page, { scale = 'css' } = {}) {
+  const frame = await page.evaluateHandle(async () => {
+    const canvas = document.querySelector('body > canvas') ?? document.querySelector('canvas')
+    if (!canvas) return null
+    await new Promise((done) => requestAnimationFrame(done))
+    const picture = new Image()
+    picture.src = canvas.toDataURL('image/png')
+    await picture.decode()
+    const box = canvas.getBoundingClientRect()
+    Object.assign(picture.style, { position: 'fixed', left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`, pointerEvents: 'none' })
+    canvas.after(picture)
+    return picture
+  })
+  try {
+    const png = await page.screenshot({ scale })
+    const viewport = page.viewportSize()
+    const canvasLaid = await frame.evaluate((picture) => !!picture).catch(() => false)
+    return { png, width: viewport?.width ?? null, height: viewport?.height ?? null, canvasLaid }
+  } finally {
+    await frame.evaluate((picture) => picture?.remove()).catch(() => {})
+    await frame.dispose().catch(() => {})
+  }
+}
 
 let cachedHeadlessRuntime = null
 
@@ -68,6 +166,8 @@ function startEngineServer({ engineDir = ENGINE_ROOT, port = 0, extraArgs = [] }
       cwd: engineDir,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
+    ownedChildren.add(child)
+    child.once('exit', () => ownedChildren.delete(child))
     let out = ''
     let done = false
     const timer = setTimeout(() => {
@@ -161,6 +261,8 @@ export class GameSessionHub {
       viewport: s.meta.viewport ?? null,
       worktreePath: s.meta.worktreePath ?? null,
       branch: s.meta.branch ?? null,
+      device: s.meta.device ?? null,
+      distDir: s.meta.distDir ?? null,
       control: s.control.status(),
       extensionTools: s.extensionTools,
     }
@@ -220,7 +322,7 @@ export class GameSessionHub {
           ...record.meta,
           url: typeof msg.url === 'string' ? msg.url : record.meta.url,
           title: typeof msg.title === 'string' ? msg.title : record.meta.title,
-          realm: typeof msg.realm === 'string' ? msg.realm : record.meta.realm,
+          realm: record.kind === 'headless' && record.meta.realm ? record.meta.realm : typeof msg.realm === 'string' ? msg.realm : record.meta.realm,
           viewport: Array.isArray(msg.viewport) ? msg.viewport : record.meta.viewport,
           branch: typeof msg.branch === 'string' ? msg.branch : record.meta.branch,
         }
@@ -328,7 +430,37 @@ export class GameSessionHub {
         if (serialized && serialized.length > 64_000) return { value: serialized.slice(0, 64_000), truncated: true }
         return { value: val ?? null }
       }
-      return this.#sendCommand(record, op, params, timeoutMs)
+      const page = record.headless?.page
+      // Taps and drags on a headless page are the browser's own (trusted) input: touch where the page has it.
+      if (op === 'act' && page && (params.action === 'tap' || params.action === 'touchDrag')) {
+        return this.#headlessTouch(record, params)
+      }
+      if (op === 'snapshot' && page && (params.includeImage || params.save) && !params.canvasOnly) {
+        const result = await this.#sendCommand(record, op, { ...params, includeImage: false, save: false }, timeoutMs)
+        const shot = await compositeShot(page)
+        return {
+          ...result,
+          diagnostics: this.diagnosticsOf(record),
+          imageKind: 'composite',
+          imageSize: [shot.width, shot.height],
+          imageBase64: `data:image/png;base64,${shot.png.toString('base64')}`,
+          imageMimeType: 'image/png',
+        }
+      }
+      const result = await this.#sendCommand(record, op, params, timeoutMs)
+      if (record.diagnostics && (op === 'status' || op === 'snapshot' || op === 'assert') && result && typeof result === 'object') {
+        const diagnostics = this.diagnosticsOf(record)
+        if (op === 'assert') {
+          const extra = []
+          if (params.noPageErrors && diagnostics.pageErrors > 0) extra.push(`Expected 0 uncaught page errors, found ${diagnostics.pageErrors}: ${diagnostics.recent.pageErrors.map((e) => e.message).join(' | ').slice(0, 400)}`)
+          if (params.noConsoleErrors && diagnostics.consoleErrors > 0) extra.push(`Expected 0 console errors, found ${diagnostics.consoleErrors}: ${diagnostics.recent.consoleErrors.map((e) => e.text).join(' | ').slice(0, 400)}`)
+          if (params.noHttpErrors && diagnostics.httpErrors > 0) extra.push(`Expected 0 failed requests, found ${diagnostics.httpErrors}: ${diagnostics.recent.httpErrors.map((e) => `${e.status} ${e.url}`).join(' | ').slice(0, 400)}`)
+          const failures = [...(Array.isArray(result.failures) ? result.failures : []), ...extra]
+          return { ...result, passed: failures.length === 0, failures, diagnostics }
+        }
+        return { ...result, diagnostics }
+      }
+      return result
     }
     if (access === 'observe') {
       return record.control.observe(exec)
@@ -345,6 +477,60 @@ export class GameSessionHub {
     }
   }
 
+  /** Where a tap or drag lands, in CSS px: `selector`'s centre, `at`/`to` as [u, v] fractions, or `px`/`toPx`. */
+  async #touchPoint(page, params, which) {
+    const size = page.viewportSize() ?? { width: 1280, height: 720 }
+    const px = which === 'to' ? params.toPx : params.px
+    const uv = which === 'to' ? params.to : params.at
+    if (which === 'from' && typeof params.selector === 'string') {
+      const box = await page.locator(params.selector).first().boundingBox({ timeout: 2000 }).catch(() => null)
+      if (!box) throw new Error(`HUD element not found or not visible: ${params.selector}`)
+      return [box.x + box.width / 2, box.y + box.height / 2]
+    }
+    if (Array.isArray(px) && px.length === 2) return [Number(px[0]), Number(px[1])]
+    if (Array.isArray(uv) && uv.length === 2) return [Math.max(0, Math.min(1, Number(uv[0]))) * size.width, Math.max(0, Math.min(1, Number(uv[1]))) * size.height]
+    if (which === 'from') return [size.width / 2, size.height / 2]
+    throw new Error('touchDrag needs an end point: to=[u, v] (0..1) or toPx=[x, y]')
+  }
+
+  /** `tap` / `touchDrag` on a headless page: CDP touch events on a touch device, the mouse on a desktop. */
+  async #headlessTouch(record, params) {
+    const { page, cdp, touch } = record.headless
+    const action = params.action
+    const from = await this.#touchPoint(page, params, 'from')
+    const round = (p) => p.map((n) => Math.round(n * 10) / 10)
+    if (action === 'tap') {
+      if (touch) await page.touchscreen.tap(from[0], from[1])
+      else await page.mouse.click(from[0], from[1])
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))))
+      return { ok: true, action, input: touch ? 'touch' : 'mouse', at: round(from) }
+    }
+    const to = await this.#touchPoint(page, params, 'to')
+    const durationMs = Math.max(16, Math.min(10_000, Number(params.durationMs ?? 300)))
+    const steps = Math.max(2, Math.min(120, Math.round(Number(params.steps ?? durationMs / 16))))
+    const sleepMs = durationMs / steps
+    const lerp = (t) => [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t]
+    if (touch) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: from[0], y: from[1], id: 1 }] })
+      for (let i = 1; i <= steps; i++) {
+        const [x, y] = lerp(i / steps)
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y, id: 1 }] })
+        await new Promise((r) => setTimeout(r, sleepMs))
+      }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    } else {
+      await page.mouse.move(from[0], from[1])
+      await page.mouse.down()
+      for (let i = 1; i <= steps; i++) {
+        const [x, y] = lerp(i / steps)
+        await page.mouse.move(x, y)
+        await new Promise((r) => setTimeout(r, sleepMs))
+      }
+      await page.mouse.up()
+    }
+    return { ok: true, action, input: touch ? 'touch' : 'mouse', from: round(from), to: round(to), durationMs, steps }
+  }
+
   /** Saves a base64 PNG/WebP/WebM capture to disk and returns its absolute path. */
   async saveCapture(prefix, base64Data, ext = '.png') {
     await mkdir(this.#capturesDir, { recursive: true })
@@ -358,35 +544,56 @@ export class GameSessionHub {
   /**
    * Spawns a headless Playwright+WebGPU Chrome game session owned exclusively by `agentId`,
    * acquiring a GPU turn via engine/test/kit.mjs so concurrent runs never starve Metal/WebGPU.
+   *
+   * - `realm: 'city'` (default) opens the page server's `/city`; `realm: 'sf'` serves an SF release build
+   *   (`distDir`, else engine/dist-sf, else the main checkout's) at `/sf/index.html` and boots Studio into it.
+   *   `realm: 'sf'` with `url` opens that address as it is (an SF page served by `serve.mjs --release`, which
+   *   loads Studio itself). Any other realm is passed to the page as `?realm=<id>` (#264).
+   * - `url` keeps its own path and query unless `path` is given; `path` may carry a query too.
+   * - `device` sizes the page as a desktop or an iPhone held upright or on its side (DEVICE_PRESETS).
    */
   async spawnHeadless({
     agentId = 'mcp',
     url,
     worktreePath,
-    path = '/city',
+    path,
     realm,
+    distDir,
+    device = 'desktop',
     at,
     look,
     hour,
     weather,
     flags,
-    viewport = [1280, 720],
+    viewport,
     waitSettled = true,
-    timeoutMs = 45_000,
+    timeoutMs,
   } = {}) {
     if (!this.#bridgeUrl || !this.#secret) {
       throw new Error('Studio Bridge URL/secret not initialized before spawnHeadless.')
     }
+    const preset = DEVICE_PRESETS[device]
+    if (!preset) throw new Error(`Unknown device "${device}". Use one of: ${Object.keys(DEVICE_PRESETS).join(', ')}.`)
+    const size = Array.isArray(viewport) && viewport.length === 2 ? viewport.map(Number) : preset.viewport
+    const staticSf = realm === 'sf' && !url
+    const budgetMs = Number(timeoutMs ?? (staticSf ? 180_000 : 45_000))
     const sessionId = `headless_${randomUUID().slice(0, 8)}`
     let releaseTurn = () => {}
     let ownedServer = null
+    let ownedSite = null
     let browser = null
 
     try {
       const { chromium, CHROME, acquireGpuTurn } = await loadHeadlessRuntime()
-      releaseTurn = await acquireGpuTurn({ mine: false })
+      const engineDir = worktreePath ? join(resolve(worktreePath), 'engine') : ENGINE_ROOT
       let baseUrl = url
-      if (!baseUrl) {
+      let dist = null
+      if (staticSf) {
+        dist = await resolveSfDist(distDir ?? (worktreePath ? join(engineDir, 'dist-sf') : undefined), engineDir)
+        const { plain } = await import(pathToFileURL(join(ENGINE_ROOT, 'player', 'serve.mjs')).href)
+        ownedSite = await plain(dist, '127.0.0.1', 0, { extra: studioModuleHandler(engineDir) })
+        baseUrl = ownedSite.url
+      } else if (!baseUrl) {
         if (worktreePath) {
           const wt = await this.ensureWorktreeServer(worktreePath)
           baseUrl = wt.url
@@ -405,57 +612,104 @@ export class GameSessionHub {
           }
         }
       }
+      releaseTurn = await acquireGpuTurn({ mine: false })
 
-      const target = new URL(path, baseUrl)
-      target.searchParams.set('studio', '1')
+      // An explicit url keeps its own path and query; `path` (which may carry a query) replaces them.
+      const target = new URL(path ?? (url ? '' : staticSf ? '/sf/index.html' : '/city'), baseUrl)
+      target.hash = ''
+      if (!staticSf) target.searchParams.set('studio', '1')
       target.searchParams.set('headless', '1')
-      target.searchParams.set('fly', '0')
-      if (realm) target.searchParams.set('realm', realm)
+      if (!target.searchParams.has('fly')) target.searchParams.set('fly', '0')
+      if (realm && realm !== 'sf' && realm !== 'city') target.searchParams.set('realm', realm)
       if (Array.isArray(at) && at.length === 3) target.searchParams.set('at', at.join(','))
       if (Array.isArray(look) && look.length === 2) target.searchParams.set('look', look.join(','))
       if (hour !== undefined) target.searchParams.set('hour', String(hour))
       if (weather) target.searchParams.set('weather', String(weather))
       if (flags !== undefined) target.searchParams.set('flags', String(flags))
-      const hash = new URLSearchParams({
-        studio: this.#bridgeUrl,
-        secret: this.#secret,
-        session: sessionId,
-      })
-      target.hash = hash.toString()
+      const bridgeHash = new URLSearchParams({ studio: this.#bridgeUrl, secret: this.#secret, session: sessionId })
+      // A page that loads Studio itself reads the bridge from the hash; a static SF page is handed it at boot.
+      if (!staticSf) target.hash = bridgeHash.toString()
 
       const control = new SessionControl({ agentId, humanControlled: false })
+      const diagnostics = { consoleErrors: [], pageErrors: [], httpErrors: [], counts: { consoleErrors: 0, pageErrors: 0, httpErrors: 0 } }
       const record = {
         sessionId,
         kind: 'headless',
         ws: null,
         control,
-        meta: { url: target.origin + target.pathname + target.search, worktreePath: worktreePath ?? null, viewport },
+        meta: {
+          url: target.origin + target.pathname + target.search,
+          worktreePath: worktreePath ?? null,
+          viewport: size,
+          realm: staticSf || realm === 'sf' ? 'sf' : realm ?? 'city',
+          device,
+          dpr: preset.dpr,
+          safeArea: preset.safeArea,
+          distDir: dist,
+        },
         extensionTools: [],
         pending: new Map(),
         connectedAt: new Date().toISOString(),
         lastSeenAt: Date.now(),
-        headless: { browser: null, page: null, releaseTurn, ownedServer },
+        headless: { browser: null, context: null, page: null, cdp: null, releaseTurn, ownedServer, ownedSite, touch: preset.touch, safeArea: preset.safeArea },
+        diagnostics,
         readyResolvers: [],
       }
       this.#sessions.set(sessionId, record)
 
       let regTimer = null
       const registered = new Promise((res, rej) => {
-        regTimer = setTimeout(() => rej(new Error(`Headless game did not connect to Studio Bridge within ${timeoutMs} ms`)), timeoutMs)
+        regTimer = setTimeout(() => rej(new Error(`Headless game did not connect to Studio Bridge within ${budgetMs} ms`)), budgetMs)
         record.readyResolvers.push(() => { clearTimeout(regTimer); regTimer = null; res(record) })
       })
       registered.catch(() => {})
 
       browser = await chromium.launch(CHROME)
       record.headless.browser = browser
-      const context = await browser.newContext({ viewport: { width: viewport[0], height: viewport[1] } })
+      const context = await browser.newContext({
+        viewport: { width: size[0], height: size[1] },
+        deviceScaleFactor: preset.dpr,
+        ...(preset.mobile || preset.touch ? { isMobile: preset.mobile, hasTouch: preset.touch, screen: { width: size[0], height: size[1] } } : {}),
+      })
+      record.headless.context = context
       const page = await context.newPage()
       record.headless.page = page
-      const pageErrors = []
-      page.on('pageerror', (e) => pageErrors.push(e.message))
+      // One CDP session for the page: the safe-area override is the session's (a second one leaves env() at 0,
+      // test/sf-hud.mjs), and touch input goes through it too.
+      const cdp = await context.newCDPSession(page)
+      record.headless.cdp = cdp
+      const { top, bottom, left, right } = preset.safeArea
+      if (top || bottom || left || right) await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: preset.safeArea })
+
+      const stamp = () => new Date().toISOString()
+      page.on('pageerror', (e) => { diagnostics.counts.pageErrors++; pushRecent(diagnostics.pageErrors, { at: stamp(), message: String(e?.message ?? e).slice(0, 600) }) })
+      page.on('console', (m) => {
+        if (m.type() !== 'error') return
+        diagnostics.counts.consoleErrors++
+        pushRecent(diagnostics.consoleErrors, { at: stamp(), text: m.text().slice(0, 600), url: m.location()?.url || undefined })
+      })
+      page.on('response', (r) => {
+        if (r.status() < 400) return
+        diagnostics.counts.httpErrors++
+        pushRecent(diagnostics.httpErrors, { at: stamp(), status: r.status(), method: r.request().method(), url: r.url().split('#')[0].slice(0, 400) })
+      })
+      page.on('requestfailed', (r) => {
+        const failure = r.failure()?.errorText ?? 'failed'
+        if (/ERR_ABORTED/.test(failure)) return // a media element or a navigation dropping its own request
+        diagnostics.counts.httpErrors++
+        pushRecent(diagnostics.httpErrors, { at: stamp(), status: 0, method: r.method(), url: r.url().split('#')[0].slice(0, 400), failure })
+      })
 
       try {
-        await page.goto(target.toString(), { waitUntil: 'domcontentloaded', timeout: timeoutMs })
+        await page.goto(target.toString(), { waitUntil: 'domcontentloaded', timeout: budgetMs })
+        if (staticSf) {
+          await page.waitForFunction(() => Boolean(globalThis.engine?.recorder), null, { timeout: budgetMs })
+          await page.evaluate(async ({ hash, prefix }) => {
+            history.replaceState(null, '', `${location.pathname}${location.search}#${hash}`)
+            const studio = await import(`${prefix}page/studio/index.ts`)
+            await studio.bootStudio({ engine: globalThis.engine, canvas: document.querySelector('body > canvas') ?? document.querySelector('canvas') })
+          }, { hash: bridgeHash.toString(), prefix: STUDIO_MODULE_PREFIX })
+        }
         await registered
       } finally {
         if (regTimer) { clearTimeout(regTimer); regTimer = null }
@@ -465,23 +719,42 @@ export class GameSessionHub {
         await this.invoke({
           sessionId,
           op: 'waitFor',
-          params: { settled: true, timeoutMs: Math.min(20_000, timeoutMs) },
+          params: { settled: true, timeoutMs: Math.min(20_000, budgetMs) },
           access: 'observe',
           agentId,
-          timeoutMs: Math.min(25_000, timeoutMs),
+          timeoutMs: Math.min(25_000, budgetMs),
         }).catch(() => {})
       }
 
       return {
         ...this.#summarize(record),
-        pageErrors,
+        pageErrors: diagnostics.pageErrors.map((e) => e.message),
+        diagnostics: this.diagnosticsOf(record),
       }
     } catch (err) {
+      const record = this.#sessions.get(sessionId)
       this.#sessions.delete(sessionId)
+      if (record) await record.control.close().catch(() => {})
       if (browser) await browser.close().catch(() => {})
       if (ownedServer) await ownedServer.close().catch(() => {})
+      ownedSite?.stop()
       releaseTurn()
       throw err
+    }
+  }
+
+  /** Recent console errors, uncaught page errors and failed (>= 400 or unreachable) requests of a headless session. */
+  diagnosticsOf(recordOrId, recent = 5) {
+    const record = typeof recordOrId === 'string' ? this.#sessions.get(recordOrId) : recordOrId
+    const d = record?.diagnostics
+    if (!d) return null
+    return {
+      ...d.counts,
+      recent: {
+        consoleErrors: d.consoleErrors.slice(-recent),
+        pageErrors: d.pageErrors.slice(-recent),
+        httpErrors: d.httpErrors.slice(-recent),
+      },
     }
   }
 
@@ -498,11 +771,13 @@ export class GameSessionHub {
     this.#sessions.delete(sessionId)
     await record.control.close()
     try { record.ws?.close(1000, 'session closed') } catch { /* ignore */ }
+    await record.headless?.cdp?.detach().catch(() => {})
     if (record.headless?.browser) await record.headless.browser.close().catch(() => {})
     if (record.headless?.ownedServer) await record.headless.ownedServer.close().catch(() => {})
+    record.headless?.ownedSite?.stop()
     record.headless?.releaseTurn?.()
     this.#emit({ type: 'session.removed', sessionId })
-    return { closed: true, sessionId }
+    return { closed: true, sessionId, diagnostics: this.diagnosticsOf(record) }
   }
 
   /** Lists git worktrees in the repository so the in-game IDE can switch/verify any thread's branch. */
