@@ -724,8 +724,10 @@ export function street(o: {
   }
 
   // ── People (delegated to shared deterministic sf-walks.mjs evaluator + Three-Ring AI LOD, #164) ──
+  /** Fallback from unloaded fine `feet_at` (`BED + 1 = -29`) or overhead awnings (`f - g > 25`) to coarse terrain ground. */
+  const surfaceFoot = (f: number, g: number) => (f - g > 25 || (g > -25 && f < g - 4)) ? g + 1 : f
   /** Feet on the ground: the Bay's footing, but never on a roof over the pavement (an arcade, an awning). */
-  const feetAt = (x: number, z: number) => { const ix = Math.round(x), iz = Math.round(z), f = o.land.feet_at(ix, iz), g = o.land.ground_at(ix, iz); return f - g > 25 ? g + 1 : f }
+  const feetAt = (x: number, z: number) => { const ix = Math.round(x), iz = Math.round(z); return surfaceFoot(o.land.feet_at(ix, iz), o.land.ground_at(ix, iz)) }
   /** Crash-induced shocks for pedestrians (separate from bomb blasts in `o.shocks` so crashes never crater roads or toss unrelated cars). */
   const crashShocks: Shock[] = []
   /** Most recent player horn pulse while driving, for pedestrian startle/step-clear within 14 m. */
@@ -1950,16 +1952,13 @@ export function street(o: {
   const roadAt = (x: number, z: number, fromY?: number, r?: Road | null) => {
     const ix = Math.floor(x), iz = Math.floor(z)
     const by = bridgeSurfaceAt(r, x, z)
+    const base = by > -1_000_000 ? by : surfaceFoot(o.land.feet_at(ix, iz), o.land.ground_at(ix, iz))
     if (o.land.world_under) {
-      const f = o.land.feet_at(ix, iz), g = o.land.ground_at(ix, iz)
-      const base = by > -1_000_000 ? by : f - g > 25 ? g + 1 : f
       const top = fromY !== undefined ? Math.floor(fromY) : base + 12
       const hit = o.land.world_under(ix, top, iz, 36)
       if (hit > -1_000_000) return hit
       return base
     }
-    const f = o.land.feet_at(ix, iz), g = o.land.ground_at(ix, iz)
-    const base = by > -1_000_000 ? by : f - g > 25 ? g + 1 : f
     if (!changedNear(x, z)) return base
     if (o.land.world_kind(ix, base - 1, iz)) return base
     for (let y = base - 2; y >= base - 30; y--) if (o.land.world_kind(ix, y, iz)) return y + 1
@@ -2248,16 +2247,23 @@ export function street(o: {
           if (!existing.fineGround && !existing.thing && !existing.waking && isFine) {
             settle(existing, true)
             existing.fineGround = true
+            const eg = o.land.ground_at(Math.round(s.x), Math.round(s.z))
+            if (eg <= -25 || Math.abs(existing.y + (existing.model.looks[0]?.low[1] ?? 0) - eg) > 8) {
+              hide(existing); parked.delete(i)
+              if (eg > -25) gone.add(i)
+              continue
+            }
           }
           continue
         }
         if (chance(s.seed, 3) >= parkedFill(s, hour)) continue
+        const g = o.land.ground_at(Math.round(s.x), Math.round(s.z))
+        if (g <= -25) continue
         const van = ready.get('van'), m = van && chance(s.seed, 8) < 0.08 ? van : cars[Math.floor(chance(s.seed, 4) * cars.length)], paint = chance(s.seed, 5) < 0.3 ? -1 : Math.floor(chance(s.seed, 6) * m.variants.length)
         const c: Car = { id: ids++, model: m, paint, kind: 'parked', seed: s.seed, x: s.x, y: 0, z: s.z, heading: s.yaw, pitch: 0, roll: 0, fineGround: isFine, v: 0, piece: null, shown: '', slot: i }
         settle(c, true)
-        // Not on a roof or a stair (the footing there is not the street's), and not in what the survey left standing at the kerb.
-        const g = o.land.ground_at(Math.round(s.x), Math.round(s.z))
-        if (c.y + (m.looks[0]?.low[1] ?? 0) - g > 8 || Math.abs(c.pitch) > 0.25 || Math.abs(c.roll ?? 0) > 0.22) { if (isFine) gone.add(i); continue }
+        // Not on a roof, in an unloaded hole, or on a stair (the footing there is not the street's), and not in what the survey left standing at the kerb.
+        if (Math.abs(c.y + (m.looks[0]?.low[1] ?? 0) - g) > 8 || Math.abs(c.pitch) > 0.25 || Math.abs(c.roll ?? 0) > 0.22) { if (isFine) gone.add(i); continue }
         // Never in a lane: no part of it where a lane's cars go (by the lanes as traffic keeps them, laneOff).
         if (inLane(s.x, s.z, m.wide / 2)) { gone.add(i); inLanes++; continue }
         parked.set(i, c)

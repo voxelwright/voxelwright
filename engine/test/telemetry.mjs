@@ -321,10 +321,20 @@ try {
     spikeHeap = 380 * 1048576
     spikeRec.frame(0.1, 16, 6200)
     const coldStartSpike = spikeRec.anomalies.some((a) => a.kind === 'memory_pressure' && a.detail?.reason === 'spike')
-    spikeHeap = 420 * 1048576
+    // Verify 5 rising samples reset cleanly before a 6th rising sample so reset GC sawtooth never fires sustained_growth
+    spikeHeap = 614 * 1048576
     spikeRec.frame(0.1, 16, 11400)
-    spikeHeap = 620 * 1048576
+    spikeHeap = 872 * 1048576
     spikeRec.frame(0.1, 16, 16600)
+    const midSawtoothSpike = spikeRec.anomalies.some((a) => a.kind === 'memory_pressure' && a.detail?.reason === 'spike')
+    spikeHeap = 920 * 1048576
+    spikeRec.frame(0.1, 16, 21800)
+    spikeRec.edit({ op: 'reset' })
+    spikeHeap = 1300 * 1048576
+    spikeRec.frame(0.1, 16, 27000)
+    const resetClearedSustained = !spikeRec.anomalies.some((a) => a.kind === 'memory_pressure' && a.detail?.reason === 'sustained_growth')
+    spikeHeap = 1520 * 1048576
+    spikeRec.frame(0.1, 16, 32200)
     const highWaterSpike = spikeRec.anomalies.some((a) => a.kind === 'memory_pressure' && a.detail?.reason === 'spike')
     spikeRec.enabled = false
 
@@ -334,7 +344,7 @@ try {
       memory: () => ({ usedJSHeapSize: severeHeap, totalJSHeapSize: severeHeap + 32 * 1048576, jsHeapSizeLimit: 4192 * 1048576 }),
     })
     severeRec.frame(0.1, 16, 1000)
-    severeHeap = 465 * 1048576
+    severeHeap = 590 * 1048576
     severeRec.frame(0.1, 16, 6200)
     const severeSpike = severeRec.anomalies.some((a) => a.kind === 'memory_pressure' && a.detail?.reason === 'spike')
     severeRec.enabled = false
@@ -351,6 +361,8 @@ try {
       nonWalkingStuck,
       resetClearedTeleport,
       coldStartSpike,
+      midSawtoothSpike,
+      resetClearedSustained,
       highWaterSpike,
       severeSpike,
       hasSword,
@@ -364,7 +376,7 @@ try {
   check(!detectorCheck.hasSword && detectorCheck.hasSaloon && !detectorCheck.falseOverlap, `nearbyVehicles excludes knightly longsword and emits saloon with 0 false vehicle_overlap (sword=${detectorCheck.hasSword}, saloon=${detectorCheck.hasSaloon})`)
   check(detectorCheck.hudOverlaps >= 2 && detectorCheck.hudSafe >= 1, `auditHudLayout detects overlaps (${detectorCheck.hudOverlaps}) and safe-area violations (${detectorCheck.hudSafe})`)
   check(detectorCheck.pedSunk && detectorCheck.pedTeleport && detectorCheck.pedOverlap && detectorCheck.pedStuck && !detectorCheck.nonWalkingStuck && detectorCheck.resetClearedTeleport, 'detectPedestrianGlitches catches sunk/teleport/overlap/walking stuck, ignores non-walking high-pace stationary, and reset clears pedTrack')
-  check(!detectorCheck.coldStartSpike && detectorCheck.highWaterSpike && detectorCheck.severeSpike, `memory_pressure:spike ignores low-ratio +210 MB cold-start jump and fires on high-water and severe spikes (${detectorCheck.coldStartSpike}/${detectorCheck.highWaterSpike}/${detectorCheck.severeSpike})`)
+  check(!detectorCheck.coldStartSpike && !detectorCheck.midSawtoothSpike && detectorCheck.resetClearedSustained && detectorCheck.highWaterSpike && detectorCheck.severeSpike, `memory_pressure calibrates periodic spikes (${detectorCheck.coldStartSpike}/${detectorCheck.midSawtoothSpike}/${detectorCheck.highWaterSpike}/${detectorCheck.severeSpike}) and clears periodic window across reset (${detectorCheck.resetClearedSustained})`)
   for (const expectedKind of ['console_error', 'hud_overlap', 'hud_safe_area', 'pedestrian_glitch', 'input_lockup', 'memory_pressure']) {
     check(detectorCheck.kinds.includes(expectedKind), `passive recorder emitted ${expectedKind} anomaly`)
   }

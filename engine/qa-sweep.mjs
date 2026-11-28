@@ -885,11 +885,16 @@ const SCENARIO_DEFS = [
         const exited = await page.evaluate(() => {
           const e = globalThis.engine
           e.interiors.exit()
+          for (const ord of [...(e.delivery.activeOrders ?? [])]) e.delivery.cancelOrder(ord.id)
           e.delivery.endShift()
-          return { active: e.interiors.active, onShift: e.delivery.onShift }
+          return {
+            active: e.interiors.active,
+            onShift: e.delivery.onShift,
+            routeStops: e.delivery.routeStops?.length ?? 0,
+          }
         })
         await sleep(250)
-        check(!exited.active && !exited.onShift, 'exited 3D interior and ended DoorSmash shift cleanly')
+        check(!exited.active && !exited.onShift && exited.routeStops === 0, `exited 3D interior and ended DoorSmash shift cleanly (routeStops=${exited.routeStops})`)
         notes.push(`store="${enterRes.storeName}" modules=${enterRes.modules}`)
       }
     },
@@ -898,36 +903,83 @@ const SCENARIO_DEFS = [
     index: 8,
     id: 'living-city-pedestrians',
     title: 'Living City & Pedestrians',
-    async run({ page, check, notes, snap }) {
-      await page.evaluate(() => {
+    async run({ page, target, check, notes, snap }) {
+      const before = await page.evaluate(() => {
         const e = globalThis.engine
         if (e.alive.riding) e.alive.mount(null)
-        const g = e.ground(e.pose.x, e.pose.z)
-        Object.assign(e.pose, { y: g + 1.8, pitch: -0.05 })
+        if (e.me.on) e.me.walk(false)
+        const anoms = e.recorder?.anomalies ?? []
+        const pedGlitches = anoms.filter((a) => a.kind === 'pedestrian_glitch').length
+        const insideSolid = anoms.filter((a) => a.kind === 'inside_solid').length
+        if (target !== 'city') {
+          // Fly directly over open North Beach street (Columbus Ave & Broadway) so fine tiles settle before walking
+          Object.assign(e.pose, { x: 52262.8, y: 24, z: 66424.3, yaw: -0.58, pitch: -0.05 })
+        }
+        return { pedGlitches, insideSolid }
+      })
+      await still(page, { limit: 35_000 }).catch(() => {})
+      await page.evaluate(() => {
+        const e = globalThis.engine
+        const baseX = e.pose.x, baseZ = e.pose.z
+        const isClear = (tx, tz) => {
+          const g = e.ground(tx, tz)
+          if (!Number.isFinite(g) || g <= -2.5) return null
+          let fy = typeof e.feet === 'function' ? e.feet(Math.round(tx * 10), Math.round(tz * 10)) : Math.round(g * 10) + 1
+          if (fy - g * 10 > 25 || (g * 10 > -25 && fy < g * 10 - 4)) fy = Math.round(g * 10) + 1
+          const cx = tx * 10, cz = tz * 10
+          if ((e.kind(cx, fy + 5, cz) & 15) !== 0 || (e.kind(cx, fy + 10, cz) & 15) !== 0 || (e.kind(cx, fy + 15, cz) & 15) !== 0) return null
+          return fy
+        }
+        let chosen = null
+        const candidates = [[0, 0]]
+        for (const r of [2, 4, 6, 8]) {
+          for (let i = 0; i < 8; i++) {
+            const a = (i * Math.PI) / 4
+            candidates.push([Math.cos(a) * r, Math.sin(a) * r])
+          }
+        }
+        for (const [dx, dz] of candidates) {
+          const fy = isClear(baseX + dx, baseZ + dz)
+          if (fy !== null) {
+            chosen = { x: baseX + dx, y: fy / 10 + 1.7, z: baseZ + dz }
+            break
+          }
+        }
+        if (chosen) {
+          Object.assign(e.pose, { x: chosen.x, y: chosen.y, z: chosen.z, pitch: -0.05 })
+        } else {
+          const g = e.ground(baseX, baseZ)
+          Object.assign(e.pose, { y: g + 1.8, pitch: -0.05 })
+        }
         e.me.walk(true)
       })
-      await still(page, { limit: 30_000 }).catch(() => {})
+      await sleep(350)
       // Walk briefly on foot and let the 1 Hz passive pedestrian detector run across >= 2 ticks
       await page.evaluate(() => globalThis.engine.input.hold('KeyW', true))
       await sleep(1200)
       await page.evaluate(() => globalThis.engine.input.hold('KeyW', false))
       await sleep(1100)
 
-      const pedInfo = await page.evaluate(() => {
+      const pedInfo = await page.evaluate((prev) => {
         const e = globalThis.engine
         const crowd = e.street?.crowdAiStats?.() ?? null
-        const glitches = e.recorder?.anomalies?.filter((a) => a.kind === 'pedestrian_glitch') ?? []
+        const anoms = e.recorder?.anomalies ?? []
+        const glitches = anoms.filter((a) => a.kind === 'pedestrian_glitch').length
+        const insideSolid = anoms.filter((a) => a.kind === 'inside_solid').length
         return {
           folkDrawn: e.folk?.drawn?.people ?? 0,
           folkSources: e.folk?.from?.length ?? 0,
           crowd,
-          glitches: glitches.length,
+          glitchesDuring: Math.max(0, glitches - prev.pedGlitches),
+          insideSolidDuring: Math.max(0, insideSolid - prev.insideSolid),
         }
-      })
+      }, before)
       check(pedInfo.folkSources >= 1, `living city folk providers active (${pedInfo.folkSources} providers, ${pedInfo.folkDrawn} drawn)`)
-      check(pedInfo.glitches === 0, `zero pedestrian_glitch anomalies (${pedInfo.glitches})`)
+      check(pedInfo.glitchesDuring === 0, `zero pedestrian_glitch anomalies (${pedInfo.glitchesDuring})`)
+      check(pedInfo.insideSolidDuring === 0, `zero inside_solid anomalies while walking on foot (${pedInfo.insideSolidDuring})`)
       notes.push(`folk drawn=${pedInfo.folkDrawn}${pedInfo.crowd ? ` rvoAgents=${pedInfo.crowd.rvoAgents}` : ''}`)
-      await snap('pedestrians', true)
+      const pedShot = await snap('pedestrians', true)
+      check((pedShot?.mean ?? 0) >= 0.08, `pedestrian frame is open-air, not embedded in dark solid voxels (mean=${pedShot?.mean ?? '-'})`)
       await page.evaluate(() => { if (globalThis.engine.me.on) globalThis.engine.me.walk(false) })
     },
   },
@@ -1044,6 +1096,21 @@ const SCENARIO_DEFS = [
       const memAnomsAfter = await page.evaluate(() => globalThis.engine.recorder?.anomalies?.filter((a) => a.kind === 'memory_pressure').length ?? 0)
       const memAnomsDuring = Math.max(0, memAnomsAfter - memAnomsBefore)
       check(memAnomsDuring === 0, `zero memory_pressure anomalies across 2 resets + ${soakS}s soak (heap ${memBefore ?? '-'} -> ${memAfter ?? '-'} MB, delta=${memDelta ?? '-'} MB)`)
+      const postHud = await page.evaluate(() => {
+        const e = globalThis.engine
+        const promptEl = document.querySelector('[data-panel="social"] .vw-social-prompt')
+        const promptHidden = !promptEl || promptEl.hidden || getComputedStyle(promptEl).display === 'none'
+        return {
+          onFoot: Boolean(e.me?.on),
+          promptVisible: Boolean(e.social?.promptVisible),
+          promptHidden,
+          routeStops: e.delivery?.routeStops?.length ?? 0,
+        }
+      })
+      if (!postHud.onFoot) {
+        check(!postHud.promptVisible && postHud.promptHidden, `social prompt hidden while flying post-reset (promptVisible=${postHud.promptVisible}, hidden=${postHud.promptHidden})`)
+      }
+      check(postHud.routeStops === 0, `no stale DoorSmash GPS route active post-reset (routeStops=${postHud.routeStops})`)
       notes.push(`soak=${soakS}s resets=2 heap=${memBefore ?? '-'}->${memAfter ?? '-'}MB`)
       await snap('post-reset-soak', true)
     },

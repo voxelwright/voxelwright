@@ -992,6 +992,11 @@ export function createSocial(opts: SocialOptions): SocialController {
   const isDisabled = (): boolean => {
     if (destroyed) return true
     if (opts.disabled?.()) return true
+    if (typeof globalThis !== 'undefined') {
+      const eng = (globalThis as { engine?: { interiors?: { active?: boolean }; me?: { on?: boolean; aloft?: boolean } } }).engine
+      if (eng?.interiors?.active) return true
+      if (eng?.me && (!eng.me.on || eng.me.aloft)) return true
+    }
     if (typeof document !== 'undefined') {
       const ae = document.activeElement
       if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || (ae as HTMLElement).isContentEditable)) {
@@ -1232,7 +1237,7 @@ export function createSocial(opts: SocialOptions): SocialController {
     observeLocal(list) {
       const nowMs = clock()
       const obs = opts.observer()
-      if (obs) {
+      if (!isDisabled() && obs) {
         // Refresh nearby local pedestrians within 90 cells (9 m) for target-lock scanning.
         const distLabel = opts.district?.() ?? ''
         for (let i = 0; i < list.length; i++) {
@@ -1283,8 +1288,7 @@ export function createSocial(opts: SocialOptions): SocialController {
 
     frame(nowMs = clock()) {
       if (destroyed) return
-      const eng = typeof globalThis !== 'undefined' ? (globalThis as { engine?: { interiors?: { active?: boolean } } }).engine : undefined
-      if (isDisabled() || eng?.interiors?.active) {
+      if (isDisabled()) {
         localCandidates.clear()
         target = null
         lastObsAt = null

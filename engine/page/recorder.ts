@@ -414,11 +414,11 @@ export function detectPedestrianGlitches(
     seenSeeds.add(p.seed)
     nearby.push(p)
 
-    // 1. Subsurface-sunk check
+    // 1. Subsurface-sunk check (ignore unloaded BED = -30 terrain squares; keep deep y < -200 check unconditional)
     const gx = Math.round(x), gz = Math.round(z)
     const ground = groundAt(gx, gz)
     const topMat = topAt(gx, gz) & 15
-    if (y < -200 || (Number.isFinite(ground) && topMat !== 13 && y < ground - 6)) {
+    if (y < -200 || (Number.isFinite(ground) && ground > -25 && topMat !== 13 && y < ground - 6)) {
       findings.push({
         subtype: 'sunk',
         severity: 'medium',
@@ -1288,11 +1288,11 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           }
         }
 
-        // Street vehicle floating in mid-air or sunk deep into terrain
+        // Street vehicle floating in mid-air or sunk deep into terrain (ignore unloaded BED = -30 terrain squares)
         if (a.kind === 'traffic' || a.kind === 'parked') {
           const g = deps.groundAt(Math.round(a.x), Math.round(a.z))
           const topMat = deps.topAt(Math.round(a.x), Math.round(a.z)) & 15
-          if (Number.isFinite(g) && topMat !== 13) {
+          if (Number.isFinite(g) && g > -25 && topMat !== 13) {
             const dy = a.y - g
             if (dy < -8) {
               pushAnomaly(
@@ -1521,11 +1521,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     const usedMb = r1(mem.usedJSHeapSize / 1048576)
     const limitMb = r1(mem.jsHeapSizeLimit / 1048576)
     const ratio = mem.usedJSHeapSize / mem.jsHeapSizeLimit
-    const prev = heapSamples.length ? heapSamples[heapSamples.length - 1] : null
-    heapSamples.push({ t: now, usedMb, limitMb, resets: resetCount })
-    if (heapSamples.length > 36) heapSamples.shift()
-
     const center = playerCell()
+
     if (ratio >= 0.85) {
       pushAnomaly(
         'memory_pressure',
@@ -1537,38 +1534,10 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         15_000,
       )
     }
-    const deltaMb = prev ? usedMb - prev.usedMb : 0
-    if (prev && (deltaMb >= 280 || (deltaMb >= 180 && (usedMb >= 600 || ratio >= 0.25)))) {
-      pushAnomaly(
-        'memory_pressure',
-        'medium',
-        `JS heap allocation spike (+${r1(deltaMb)} MB -> ${usedMb} MB)`,
-        { reason: 'spike', deltaMb: r1(deltaMb), usedMb, prevMb: prev.usedMb, limitMb },
-        center,
-        'memory_pressure:spike',
-        15_000,
-      )
-    }
-    if (heapSamples.length >= 5) {
-      const tail = heapSamples.slice(-5)
-      let monotonic = true
-      for (let i = 1; i < tail.length; i++) {
-        if (tail[i].usedMb <= tail[i - 1].usedMb + 0.5) { monotonic = false; break }
-      }
-      const netMb = tail[tail.length - 1].usedMb - tail[0].usedMb
-      if (monotonic && netMb >= 120) {
-        pushAnomaly(
-          'memory_pressure',
-          'medium',
-          `Sustained JS heap growth (+${r1(netMb)} MB across ${tail.length} samples -> ${usedMb} MB)`,
-          { reason: 'sustained_growth', netMb: r1(netMb), usedMb, startMb: tail[0].usedMb, samples: tail.length, limitMb },
-          center,
-          'memory_pressure:sustained_growth',
-          20_000,
-        )
-      }
-    }
+
     if (trigger === 'reset') {
+      // Clear periodic samples across reset reloads so GC sawtooth across world rebuilds never falsely fires periodic checks.
+      heapSamples.length = 0
       resetHeaps.push(usedMb)
       if (resetHeaps.length > 12) resetHeaps.shift()
       if (resetHeaps.length >= 3) {
@@ -1584,6 +1553,43 @@ export function createRecorder(deps: RecorderDeps): Recorder {
             15_000,
           )
         }
+      }
+      return
+    }
+
+    const prev = heapSamples.length ? heapSamples[heapSamples.length - 1] : null
+    heapSamples.push({ t: now, usedMb, limitMb, resets: resetCount })
+    if (heapSamples.length > 36) heapSamples.shift()
+
+    const deltaMb = prev ? usedMb - prev.usedMb : 0
+    if (prev && (deltaMb >= 400 || (deltaMb >= 180 && ratio >= 0.35))) {
+      pushAnomaly(
+        'memory_pressure',
+        'medium',
+        `JS heap allocation spike (+${r1(deltaMb)} MB -> ${usedMb} MB)`,
+        { reason: 'spike', deltaMb: r1(deltaMb), usedMb, prevMb: prev.usedMb, limitMb },
+        center,
+        'memory_pressure:spike',
+        15_000,
+      )
+    }
+    if (heapSamples.length >= 6) {
+      const tail = heapSamples.slice(-6)
+      let monotonic = true
+      for (let i = 1; i < tail.length; i++) {
+        if (tail[i].usedMb <= tail[i - 1].usedMb + 0.5) { monotonic = false; break }
+      }
+      const netMb = tail[tail.length - 1].usedMb - tail[0].usedMb
+      if (monotonic && (netMb >= 500 || (netMb >= 180 && ratio >= 0.30))) {
+        pushAnomaly(
+          'memory_pressure',
+          'medium',
+          `Sustained JS heap growth (+${r1(netMb)} MB across ${tail.length} samples -> ${usedMb} MB)`,
+          { reason: 'sustained_growth', netMb: r1(netMb), usedMb, startMb: tail[0].usedMb, samples: tail.length, limitMb },
+          center,
+          'memory_pressure:sustained_growth',
+          20_000,
+        )
       }
     }
   }

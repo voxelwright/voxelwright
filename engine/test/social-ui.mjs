@@ -265,6 +265,7 @@ console.log('2. Auto-hide HUD, offline 0 ms escalation, overhead speech pills & 
     'hides prompt and ignores social keys while driving, typing, or in first view',
   )
   disabled = false
+  social.observeLocal([localPed])
   social.frame(nowMs)
 
   // Suppress G (e.g. holding a made thing in hands.ts) passes G through while H still works.
@@ -333,7 +334,44 @@ console.log('2. Auto-hide HUD, offline 0 ms escalation, overhead speech pills & 
     social.frame(nowMs)
     check(promptEl.hidden === true, 'auto-hides when typing inside an <input> element')
   } finally {
+    doc.activeElement = null
     globalThis.document = prevDoc
+  }
+
+  // Guard: verify prompt hides cleanly while flying, airborne, or inside a 3D interior, and reappears on foot.
+  const prevEngine = globalThis.engine
+  try {
+    globalThis.engine = { me: { on: false, aloft: false }, interiors: { active: false } }
+    social.observeLocal([localPed])
+    social.frame(nowMs)
+    check(
+      promptEl.hidden === true && !social.promptVisible && mockInput.press('KeyG') === false,
+      'auto-hides prompt and ignores KeyG while flying (!me.on)',
+    )
+
+    globalThis.engine = { me: { on: true, aloft: true }, interiors: { active: false } }
+    social.frame(nowMs)
+    check(
+      promptEl.hidden === true && !social.promptVisible,
+      'auto-hides prompt while airborne (me.aloft)',
+    )
+
+    globalThis.engine = { me: { on: true, aloft: false }, interiors: { active: true } }
+    social.frame(nowMs)
+    check(
+      promptEl.hidden === true && !social.promptVisible,
+      'auto-hides prompt while inside a 3D building interior (interiors.active)',
+    )
+
+    globalThis.engine = { me: { on: true, aloft: false }, interiors: { active: false } }
+    social.observeLocal([localPed])
+    social.frame(nowMs)
+    check(
+      promptEl.hidden === false && social.promptVisible === true,
+      'restores prompt once back on foot outside',
+    )
+  } finally {
+    globalThis.engine = prevEngine
   }
 
   social.destroy()
