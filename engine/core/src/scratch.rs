@@ -690,7 +690,7 @@ impl Scratch {
             // Structural clearing boxes (`>= 8x8x8` cells, e.g. `TallFar` building collapse) clear any coarse sky voxel
             // strictly above the ground band whose `bay::make` center sample `(cell_0 + half)` lies inside the box,
             // eliminating floating LOD 2-4 edge/spire pixels across wave boundaries while preserving terrain 100%.
-            let structural = (b.x1 - b.x0) >= 8 && (b.y1 - b.y0) >= 8 && (b.z1 - b.z0) >= 8;
+            let structural = (b.x1 as i64 - b.x0 as i64) >= 8 && (b.y1 as i64 - b.y0 as i64) >= 8 && (b.z1 as i64 - b.z0 as i64) >= 8;
             // At coarse LODs (`k >= 4`, >= 1.6 m voxels), `bay::make` samples coarse packs whose spire/wing edges can
             // land right on an 8-cell structural box high edge (`mx == b.x1`).
             let hi_pad = if k >= 4 { 1i64 } else { 0i64 };
@@ -1188,7 +1188,7 @@ impl Laid {
             let mut found: Vec<(i32, i32)> = rows.iter().filter(|r| r.z >= z0 && r.z < z1 && touched(r)).map(|r| (r.y, r.z)).collect();
             found.dedup();
             let any = |line: &Vec<Run>| line.iter().any(touched);
-            if (y1 - y0) < self.patched.len() as i32 {
+            if (y1 as i64 - y0 as i64) < self.patched.len() as i64 {
                 for y in y0..y1 {
                     found.extend(self.patched.range((y, z0)..(y, z1)).filter(|(_, line)| any(line)).map(|(&at, _)| at));
                 }
