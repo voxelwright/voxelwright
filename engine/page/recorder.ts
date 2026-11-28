@@ -446,7 +446,7 @@ export function detectPedestrianGlitches(
             cooldownKey: `ped_glitch:teleport:${p.seed}`,
           })
           prev.stuckS = 0
-        } else if (((p.walking ?? 0) > 0.5 || (p.pace ?? 0) > 4) && !(p.down && p.down > 0.3)) {
+        } else if ((p.walking ?? 0) > 0.5 && !(p.down && p.down > 0.3)) {
           if (horiz < 0.5) {
             prev.stuckS += dtS
             if (prev.stuckS >= 4.0) {
@@ -1483,6 +1483,12 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   const checkPedestrians = (now: number) => {
     const p = deps.perf()
     if (p.paused || p.resting || p.mapOpen || p.firstStill) return
+    const gEng = (globalThis as { engine?: { rewind?: { state?: string }; interiors?: { active?: boolean } } }).engine
+    if (gEng?.rewind?.state === 'frozen' || gEng?.interiors?.active) {
+      pedTrack.clear()
+      pedOverlapStreak.clear()
+      return
+    }
     let peds: PedestrianSnap[] = []
     if (deps.pedestrians) {
       peds = [...deps.pedestrians()]
@@ -1768,6 +1774,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       if (e.op === 'strike') blasts++
       if (e.op === 'reset') {
         resetCount++
+        pedTrack.clear()
+        pedOverlapStreak.clear()
         checkMemory(performance.now(), 'reset')
       }
       const rec: ReplayEdit = { t: nowT(), ...e }

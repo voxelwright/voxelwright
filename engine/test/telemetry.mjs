@@ -208,9 +208,14 @@ try {
       prevMap, ovMap, 2000, groundAt, topAt, [0, 100, 0],
     )
     let stuckFound = false
-    for (let t = 3000; t <= 7000; t += 1000) {
-      const ft = detectPedestrianGlitches([{ seed: 3, at: [40.1, 100, 40.1], walking: 1 }], prevMap, ovMap, t, groundAt, topAt, [0, 100, 0])
-      if (ft.some((x) => x.subtype === 'stuck')) stuckFound = true
+    let nonWalkingStuck = false
+    for (let t = 3000; t <= 8000; t += 1000) {
+      const ft = detectPedestrianGlitches([
+        { seed: 3, at: [40.1, 100, 40.1], walking: 1, pace: 10.4 },
+        { seed: 6, at: [80, 100, 80], walking: 0, pace: 12.7 },
+      ], prevMap, ovMap, t, groundAt, topAt, [0, 100, 0])
+      if (ft.some((x) => x.subtype === 'stuck' && x.detail?.seed === 3)) stuckFound = true
+      if (ft.some((x) => x.subtype === 'stuck' && x.detail?.seed === 6)) nonWalkingStuck = true
     }
 
     // 4. Synthetic createRecorder test: sword beside car -> 0 vehicle_overlap; console_error, input_lockup, memory_pressure, hud_overlap, hud_safe_area, pedestrian_glitch all fire
@@ -218,6 +223,7 @@ try {
     const saloon = { id: 11, alive: true, name: 'blue saloon car', controls: 'drive', size: [42, 14, 18], motor: { front: 0 }, state: { speed: 0 } }
     let heapUsed = 200 * 1048576
     let heldW = false
+    let pedX = 100, pedY = 80
     const mockRec = createRecorder({
       build: 'unit', localRealm: null, bay: false,
       env: () => ({}), release: async () => null, gpuFaults: () => [],
@@ -262,7 +268,7 @@ try {
       topAt: () => 6,
       worldKind: () => 0,
       whereLabel: () => 'Test St',
-      pedestrians: () => [{ seed: 77, at: [100, 80, 100], walking: 1 }],
+      pedestrians: () => [{ seed: 77, at: [pedX, pedY, 100], walking: 1 }],
       memory: () => ({ usedJSHeapSize: heapUsed, totalJSHeapSize: heapUsed + 32 * 1048576, jsHeapSizeLimit: 1024 * 1048576 }),
       hudLayout: () => ({
         items: [
@@ -291,8 +297,12 @@ try {
     for (let ms = 1400; ms <= 4000; ms += 200) mockRec.frame(0.2, 16, ms)
     heldW = false
 
-    // Trigger memory_pressure across 3 resets (+90 MB leak)
+    // Trigger memory_pressure across 3 resets (+90 MB leak) and verify reset clears pedestrian tracking (no false teleport on jump)
     mockRec.edit({ op: 'reset' })
+    pedX = 400
+    pedY = 100
+    mockRec.frame(0.1, 16, 5200)
+    const resetClearedTeleport = !mockRec.anomalies.some((a) => a.kind === 'pedestrian_glitch' && a.detail?.subtype === 'teleport')
     heapUsed = 250 * 1048576
     mockRec.edit({ op: 'reset' })
     heapUsed = 295 * 1048576
@@ -309,6 +319,8 @@ try {
       pedTeleport: f2.some((x) => x.subtype === 'teleport'),
       pedOverlap: f2.some((x) => x.subtype === 'overlap'),
       pedStuck: stuckFound,
+      nonWalkingStuck,
+      resetClearedTeleport,
       hasSword,
       hasSaloon,
       falseOverlap,
@@ -319,7 +331,7 @@ try {
   check(detectorCheck.swordOk && detectorCheck.vehiclesOk, 'isLivingVehicle accepts drive/ride/fly/hover and rejects weapons/props')
   check(!detectorCheck.hasSword && detectorCheck.hasSaloon && !detectorCheck.falseOverlap, `nearbyVehicles excludes knightly longsword and emits saloon with 0 false vehicle_overlap (sword=${detectorCheck.hasSword}, saloon=${detectorCheck.hasSaloon})`)
   check(detectorCheck.hudOverlaps >= 2 && detectorCheck.hudSafe >= 1, `auditHudLayout detects overlaps (${detectorCheck.hudOverlaps}) and safe-area violations (${detectorCheck.hudSafe})`)
-  check(detectorCheck.pedSunk && detectorCheck.pedTeleport && detectorCheck.pedOverlap && detectorCheck.pedStuck, 'detectPedestrianGlitches detects sunk, teleport, overlap, and stuck pedestrians')
+  check(detectorCheck.pedSunk && detectorCheck.pedTeleport && detectorCheck.pedOverlap && detectorCheck.pedStuck && !detectorCheck.nonWalkingStuck && detectorCheck.resetClearedTeleport, 'detectPedestrianGlitches catches sunk/teleport/overlap/walking stuck, ignores non-walking high-pace stationary, and reset clears pedTrack')
   for (const expectedKind of ['console_error', 'hud_overlap', 'hud_safe_area', 'pedestrian_glitch', 'input_lockup', 'memory_pressure']) {
     check(detectorCheck.kinds.includes(expectedKind), `passive recorder emitted ${expectedKind} anomaly`)
   }

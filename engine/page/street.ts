@@ -762,6 +762,7 @@ export function street(o: {
     vx: number
     vz: number
     seen: number
+    clock: number
     mode: 'walk' | PanicRole | 'rain'
     rainSpot?: { x: number; z: number; y: number } | null
     coverSpot?: { x: number; z: number; y: number } | null
@@ -1192,7 +1193,8 @@ export function street(o: {
       if (lod <= 2) {
         st = crowdAgents.get(seed) ?? null
         const distNom = st ? Math.hypot(st.x - nomX, st.z - nomZ) : 0
-        const stale = !st || seconds - st.seen > 1.5 || seconds < st.seen - 0.5 || distNom > 800
+        const clockJump = st ? Math.abs((t - st.clock) - (seconds - st.seen)) > 1.0 : false
+        const stale = !st || clockJump || seconds - st.seen > 1.5 || seconds < st.seen - 0.5 || distNom > 800
         if (stale) {
           st = {
             x: nomX,
@@ -1201,11 +1203,13 @@ export function street(o: {
             vx: ev.walking > 0.1 ? hx * ev.speed : 0,
             vz: ev.walking > 0.1 ? hz * ev.speed : 0,
             seen: seconds,
+            clock: t,
             mode: 'walk',
           }
           crowdAgents.set(seed, st)
         } else {
           st!.seen = seconds
+          st!.clock = t
         }
 
         // Check active nearby blast/crash threat for divergent crowd reactions.
@@ -1601,6 +1605,9 @@ export function street(o: {
       } else if (pr.mode === 'rain') {
         walkingVal = pr.rainSheltered ? 0 : (actualSpeed > 1.5 ? 1 : 0)
         activityVal = pr.rainSheltered ? 'sheltering' : 'seeking_shelter'
+      }
+      if (pr.st && dt > 1e-4 && actualSpeed < 1.5 && (panicRole === 'flee' || (!panicRole && pr.mode === 'walk'))) {
+        walkingVal = 0
       }
       p.walking = walkingVal
       p.pace = paceVal
@@ -4648,9 +4655,11 @@ export function street(o: {
       ms += (performance.now() - t0 - ms) * 0.1
     },
     reset() {
-      for (const c of [...traffic, ...depotCars, ...parked.values(), ...cables]) hide(c)
-      for (const c of trams) hide(c)
+      for (const c of [...traffic, ...depotCars, ...parked.values(), ...cables, ...trams, ...pending.keys(), ...showcase, ...drawn]) hide(c)
+      showcase.length = 0
       hideStations()
+      for (const h of headsShown) { h.piece?.destroy(); h.piece = null; h.shown = '' }
+      headsShown.clear()
       for (const r of roads.values()) r.blocked = false
       craters.length = 0; looks.length = 0; cutsHeard = o.cuts?.length ?? 0
       crashShocks.length = 0; hornPulse = null; hornQueue.length = 0; nearMissAt.clear()
