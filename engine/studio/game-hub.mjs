@@ -17,6 +17,32 @@ const ENGINE_ROOT = resolve(HERE, '..')
 const REPO_ROOT = resolve(ENGINE_ROOT, '..')
 export const DEFAULT_CAPTURES_DIR = join(homedir(), '.village', 'engine', 'studio', 'captures')
 
+/** Awaits `promise` for up to `ms`, invoking `onTimeout` if it does not settle in time without throwing. */
+export async function withTimeout(promise, ms, onTimeout) {
+  if (!promise) return
+  let timer = null
+  let settled = false
+  const work = Promise.resolve(promise).then(
+    () => { settled = true },
+    () => { settled = true },
+  )
+  try {
+    await Promise.race([
+      work,
+      new Promise((resolve) => {
+        timer = setTimeout(() => {
+          if (!settled) {
+            try { onTimeout?.() } catch { /* ignore */ }
+          }
+          resolve()
+        }, ms)
+      }),
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
 /**
  * Screen presets for `game_session_spawn({ device })`. The phone sizes and safe areas are the ones
  * test/sf-hud.mjs measures the HUD against (an iPhone's notch and home bar), applied with CDP
@@ -604,6 +630,12 @@ export class GameSessionHub {
     const budgetMs = Number(timeoutMs ?? (staticSf ? 180_000 : 45_000))
     const sessionId = `headless_${randomUUID().slice(0, 8)}`
     let releaseTurn = () => {}
+    let turnReleased = false
+    const safeReleaseTurn = () => {
+      if (turnReleased) return
+      turnReleased = true
+      releaseTurn()
+    }
     let ownedServer = null
     let ownedSite = null
     let browser = null
@@ -676,7 +708,7 @@ export class GameSessionHub {
         pending: new Map(),
         connectedAt: new Date().toISOString(),
         lastSeenAt: Date.now(),
-        headless: { browser: null, context: null, page: null, cdp: null, releaseTurn, ownedServer, ownedSite, touch: preset.touch, safeArea: preset.safeArea },
+        headless: { browser: null, context: null, page: null, cdp: null, releaseTurn: safeReleaseTurn, ownedServer, ownedSite, touch: preset.touch, safeArea: preset.safeArea },
         diagnostics,
         readyResolvers: [],
       }
@@ -761,11 +793,14 @@ export class GameSessionHub {
     } catch (err) {
       const record = this.#sessions.get(sessionId)
       this.#sessions.delete(sessionId)
-      if (record) await record.control.close().catch(() => {})
-      if (browser) await browser.close().catch(() => {})
-      if (ownedServer) await ownedServer.close().catch(() => {})
-      ownedSite?.stop()
-      releaseTurn()
+      try {
+        if (record) await withTimeout(record.control.close(), 2000)
+        if (browser) await withTimeout(browser.close(), 5000, () => { try { browser.process()?.kill('SIGKILL') } catch {} })
+        if (ownedServer) await withTimeout(ownedServer.close(), 3000)
+      } finally {
+        try { ownedSite?.stop?.() } catch { /* ignore */ }
+        safeReleaseTurn()
+      }
       throw err
     }
   }
@@ -796,13 +831,20 @@ export class GameSessionHub {
       throw new GameControlInterruptedError('Cannot close a headless session owned by another agent.', 'agentMismatch')
     }
     this.#sessions.delete(sessionId)
-    await record.control.close()
-    try { record.ws?.close(1000, 'session closed') } catch { /* ignore */ }
-    await record.headless?.cdp?.detach().catch(() => {})
-    if (record.headless?.browser) await record.headless.browser.close().catch(() => {})
-    if (record.headless?.ownedServer) await record.headless.ownedServer.close().catch(() => {})
-    record.headless?.ownedSite?.stop()
-    record.headless?.releaseTurn?.()
+    try {
+      await withTimeout(record.control.close(), 2000)
+      try { record.ws?.close(1000, 'session closed') } catch { /* ignore */ }
+      await withTimeout(record.headless?.cdp?.detach(), 2000)
+      if (record.headless?.browser) {
+        await withTimeout(record.headless.browser.close(), 5000, () => {
+          try { record.headless.browser.process()?.kill('SIGKILL') } catch { /* ignore */ }
+        })
+      }
+      if (record.headless?.ownedServer) await withTimeout(record.headless.ownedServer.close(), 3000)
+    } finally {
+      try { record.headless?.ownedSite?.stop?.() } catch { /* ignore */ }
+      record.headless?.releaseTurn?.()
+    }
     this.#emit({ type: 'session.removed', sessionId })
     return { closed: true, sessionId, diagnostics: this.diagnosticsOf(record) }
   }
