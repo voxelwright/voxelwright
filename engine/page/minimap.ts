@@ -2841,6 +2841,25 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     const px = pProj ? clamp(pProj[0], 18, cssW - 18) : cssW * 0.5
     const py = pProj ? clamp(pProj[1], 18, cssH - 18) : cssH * 0.74
 
+    const navPill = destination && route ? (() => {
+      const rem = progress ? progress.remainingM : route.totalM
+      const distStr = formatDistance(rem)
+      const sub = cssW >= 180 ? (destination.name.length > 22 ? `${destination.name.slice(0, 21)}…` : destination.name) : ''
+      const mainFont = `700 ${cssW < 160 ? 11.5 : 13.5}px -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif`
+      const subFont = '600 10.5px -apple-system, BlinkMacSystemFont, system-ui, sans-serif'
+      ctx.font = mainFont
+      const mainW = ctx.measureText(distStr).width
+      let subW = 0
+      if (sub) {
+        ctx.font = subFont
+        subW = ctx.measureText(sub).width
+      }
+      const x = 6, y = 6
+      const w = Math.min(cssW - 12, Math.max(mainW, subW) + 14)
+      const h = sub ? 37 : 22
+      return { distStr, sub, mainFont, subFont, x, y, w, h }
+    })() : null
+
     // 1. Active destination: in-frame pin OR GTA VI neon-pink border pip gliding smoothly around the rounded rim!
     if (destination) {
       const dProj = projectMapPoint(vp, destination.x, 1.0, destination.z, cssW, cssH)
@@ -2868,7 +2887,16 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         // Compute exact screen-space direction toward destination from player's position & camera yaw!
         const bearing = Math.atan2(destination.x - cam.playerX, -(destination.z - cam.playerZ)) - cam.yaw
         const dirX = Math.sin(bearing), dirY = -Math.cos(bearing)
-        const [bx, by] = rayOnRoundedRect(px, py, dirX, dirY, cssW, cssH, radius)
+        let [bx, by] = rayOnRoundedRect(px, py, dirX, dirY, cssW, cssH, radius)
+        if (navPill && bx < navPill.x + navPill.w + 8 && by < navPill.y + navPill.h + 8) {
+          if (by <= radius) {
+            bx = Math.min(cssW - radius, navPill.x + navPill.w + 9)
+            by = 0
+          } else {
+            bx = 0
+            by = Math.min(cssH - radius, navPill.y + navPill.h + 9)
+          }
+        }
         ctx.save()
         ctx.shadowColor = 'rgba(255, 42, 133, 0.9)'
         ctx.shadowBlur = 10
@@ -3002,28 +3030,26 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       ctx.restore()
     }
 
-    // 4. Top-left crisp GTA VI distance readout (`0.78 mi` / `240 ft`) when navigating!
-    if (destination && route) {
-      const rem = progress ? progress.remainingM : route.totalM
-      const distStr = formatDistance(rem)
+    // 4. Top-left crisp GTA VI distance readout (`0.78 mi` / `240 ft`) backed by a compact dark pill when navigating!
+    if (navPill) {
+      const px0 = pad + navPill.x, py0 = pad + navPill.y
       ctx.save()
-      ctx.font = `700 ${cssW < 160 ? 11.5 : 13.5}px -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif`
+      ctx.beginPath()
+      ctx.roundRect(px0, py0, navPill.w, navPill.h, 7)
+      ctx.fillStyle = 'rgba(10, 14, 22, 0.78)'
+      ctx.fill()
+      ctx.lineWidth = 1
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)'
+      ctx.stroke()
       ctx.textAlign = 'left'
       ctx.textBaseline = 'top'
-      ctx.lineJoin = 'round'
-      ctx.lineWidth = 3.2
-      ctx.strokeStyle = 'rgba(8, 12, 18, 0.85)'
-      ctx.strokeText(distStr, pad + 11, pad + 10)
+      ctx.font = navPill.mainFont
       ctx.fillStyle = '#ffffff'
-      ctx.fillText(distStr, pad + 11, pad + 10)
-      if (cssW >= 180) {
-        const sub = destination.name.length > 22 ? `${destination.name.slice(0, 21)}…` : destination.name
-        ctx.font = '600 10.5px -apple-system, BlinkMacSystemFont, system-ui, sans-serif'
-        ctx.lineWidth = 2.8
-        ctx.strokeStyle = 'rgba(8, 12, 18, 0.82)'
-        ctx.strokeText(sub, pad + 11, pad + 27)
+      ctx.fillText(navPill.distStr, px0 + 7, py0 + 4)
+      if (navPill.sub) {
+        ctx.font = navPill.subFont
         ctx.fillStyle = 'rgba(255, 198, 226, 0.96)'
-        ctx.fillText(sub, pad + 11, pad + 27)
+        ctx.fillText(navPill.sub, px0 + 7, py0 + 21)
       }
       ctx.restore()
     }

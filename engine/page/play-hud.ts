@@ -51,7 +51,7 @@ const DOWN_SVG = '<svg class="hud-ic" viewBox="0 0 20 20" width="16" height="16"
 const DRIVE_ICONS: Record<string, string> = {
   // Pedals as pedals (#140): each a treaded plate hinged at its foot, seen from the seat; Gas tall and narrow, Brake broad.
   gas: '<svg class="hud-ic ic-gas" viewBox="0 0 24 30" width="24" height="30" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h10l-1.5 21h-7z"/><path d="M9.5 8h5M9.7 12h4.6M9.9 16h4.2M10.1 20h3.8" stroke-width="1.8"/><path d="M5.5 27h13"/></svg>',
-  brake: '<svg class="hud-ic ic-brake" viewBox="0 0 32 26" width="30" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 5h25l-3 13h-19z"/><path d="M9 8.5l.6 6M14 8.5v6M18 8.5v6M23 8.5l-.6 6" stroke-width="1.8"/><path d="M4.5 22h23"/></svg>',
+  brake: '<svg class="hud-ic ic-brake" viewBox="0 0 32 26" width="30" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4.5" width="24" height="13.5" rx="3"/><path d="M8 9h16M8 13.5h16" stroke-width="1.9"/><path d="M16 18v4.5M11 22.5h10"/></svg>',
   drift: '<svg class="hud-ic" viewBox="0 0 20 20" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 15.5c1.5-5 4.5-7 11-7"/><path d="M12.5 5.5L15.5 8.5 12.5 11.5"/><path d="M4.5 11.5c1-2.5 2.8-4 5.5-4.5" opacity="0.55"/></svg>',
   horn: '<svg class="hud-ic" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5h3.2L12 5v10l-5.3-3.5H3.5z"/><path d="M15 7.5a3.5 3.5 0 0 1 0 5"/><path d="M17 5.5a6.5 6.5 0 0 1 0 9" opacity="0.6"/></svg>',
   cam: '<svg class="hud-ic" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="6" width="10.5" height="8" rx="1.5"/><path d="M13 8.8l4.5-2.3v7L13 11.2z"/></svg>',
@@ -329,8 +329,8 @@ html:not(.first)[data-hud] #ask.open #ask-row .ask-voxel { display: none; }
   html[data-hud] [data-panel="wand-take"] { bottom: calc(env(safe-area-inset-bottom, 0px) + 214px); left: max(18px, env(safe-area-inset-left)); }
 }
 
-/* Street name: appears smoothly on arrival and fades out cleanly. */
-html[data-hud] #where { transition: opacity 0.55s ease-out; }
+/* Street name: appears smoothly on arrival and fades out cleanly with crisp backdrop contrast. */
+html[data-hud] #where { transition: opacity 0.55s ease-out; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.88), 0 0 8px rgba(0, 0, 0, 0.6); }
 html[data-hud]:not(.arrived) #where { opacity: 0; }
 
 /* The line to say something on (eggs.ts) at the top, in the middle. */
@@ -435,7 +435,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
 
   /* Contextual auto-dimming when idle so the city shines through. */
   #realm[data-hud="quiet"].rest .act :is(.use, .up, .down, .walks, .toolkey) { opacity: 0.22; }
-  #realm[data-hud="wheel"].rest .act :is(.use, .up, .down, .walks, .toolkey) { opacity: 0.7; }
+  #realm[data-hud="wheel"].rest .act :is(.use, .up, .down, .walks, .toolkey) { opacity: 0.86; }
   html[data-hud="wheel"].away #realm .fold { opacity: 0.86 !important; pointer-events: auto !important; }
   html[data-hud="wheel"].away #ask:not(.open) { opacity: 0.72 !important; pointer-events: auto !important; }
 
@@ -571,9 +571,9 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     padding: 0;
     pointer-events: auto;
   }
-  html[data-hud].driving [data-panel="living"] .drive-util .vx-button { opacity: 0.82; transition: opacity 0.2s ease-out; }
+  html[data-hud].driving [data-panel="living"] .drive-util .vx-button { opacity: 0.92; transition: opacity 0.2s ease-out; }
   html[data-hud].driving [data-panel="living"] .vx-button[aria-pressed="true"] { opacity: 1; }
-  html[data-hud="wheel"].away.driving [data-panel="living"] .drive-util .vx-button:not([aria-pressed="true"]) { opacity: 0.64; }
+  html[data-hud="wheel"].away.driving [data-panel="living"] .drive-util .vx-button:not([aria-pressed="true"]) { opacity: 0.78; }
   html[data-hud].driving [data-panel="living"] .vx-button .vx-label {
     display: inline-flex;
     align-items: center;
@@ -597,7 +597,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   html[data-hud].driving [data-panel="living"] .drive-util .vx-button {
     inline-size: 44px;
     block-size: 44px;
-    opacity: 0.76;
+    opacity: 0.88;
   }
   html[data-hud].driving [data-panel="living"] .drive-util [data-act="repair"] {
     position: fixed;

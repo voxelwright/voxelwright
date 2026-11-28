@@ -314,16 +314,26 @@ struct BillowOut {
   temp += crack * heat * 0.95 + ((w2 - 0.5) * 0.45 + (w3 - 0.5) * 0.25 * seen) * heat;
 
   let aa = fwidth(temp) * 1.2 + 0.006;
-  let tone = 0.17 + 0.33 * smoothstep(0.52 - aa, 0.52 + aa, temp) + 0.36 * smoothstep(0.86 - aa, 0.86 + aa, temp);
+  let toneAa = aa * 1.8 + 0.03;
+  let tone = 0.17 + 0.33 * smoothstep(0.52 - toneAa, 0.52 + toneAa, temp) + 0.36 * smoothstep(0.86 - toneAa, 0.86 + toneAa, temp);
 
-  // Cooled soot crust lit by sun + daylight ambient so dark smoke never glows unnaturally at night.
-  let sunLit = max(dot(N, u.sun), 0.0) * 0.45 + N.y * 0.35;
-  let litTerm = smoothstep(0.46, 0.56, sunLit + 0.3 * drift + 0.3 * lump + 0.12 + (w2 - 0.5) * 0.35 + (w3 - 0.5) * 0.2 * seen);
-  let dayScale = mix(0.08, 1.0, u.day);
-  var smoke = mix(vec3f(0.018, 0.016, 0.018), mix(vec3f(0.14, 0.13, 0.135), vec3f(0.32, 0.31, 0.33), gone), litTerm) * dayScale;
-  smoke = mix(smoke, vec3f(0.65, 0.12, 0.025), smoothstep(0.04, 0.12, heat) * smoothstep(0.38, 0.62, inner));
+  // Smooth volumetric wrap sunlight, cool sky fill, and backlit Fresnel rim scattering on billowing smoke.
+  let wrapSun = clamp((dot(N, u.sun) + 0.55) / 1.55, 0.0, 1.0);
+  let skyFill = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
+  let lit = clamp(wrapSun * 0.54 + skyFill * 0.30 + (0.5 * lump + 0.5 * drift - 0.35) * 0.42 + (w2 - 0.5) * 0.22 + (w3 - 0.5) * 0.12 * seen, 0.0, 1.0);
+  let dayScale = mix(0.12, 1.0, u.day);
+  let darkSmoke = mix(vec3f(0.11, 0.115, 0.135), vec3f(0.24, 0.25, 0.28), gone);
+  let lightSmoke = mix(vec3f(0.36, 0.34, 0.33), vec3f(0.56, 0.55, 0.54), gone);
+  var smoke = mix(darkSmoke, lightSmoke, smoothstep(0.08, 0.92, lit)) * dayScale;
+  let eyeVec = u.eye - in.worldPos;
+  let toEye = eyeVec / max(length(eyeVec), 1e-4);
+  let rim = pow(1.0 - max(dot(N, toEye), 0.0), 2.4) * (0.35 + 0.65 * wrapSun) * 0.16 * u.day;
+  smoke += vec3f(0.68, 0.67, 0.70) * rim;
+  smoke = mix(smoke, vec3f(0.72, 0.18, 0.04), smoothstep(0.04, 0.14, heat) * smoothstep(0.34, 0.68, inner));
+  let hazeT = smoothstep(55.0, 280.0, eyeDistM) * 0.42 * u.day;
+  smoke = mix(smoke, vec3f(0.58, 0.65, 0.74), hazeT);
 
-  let col = mix(smoke, fireCol(tone), smoothstep(0.24 - aa, 0.24 + aa, temp));
+  let col = mix(smoke, fireCol(tone), smoothstep(0.18, 0.44, temp));
   return vec4f(col, 1.0);
 }
 `

@@ -165,6 +165,28 @@ const makeHarness = () => {
   check(seen.join() === DRIVE_CAM_MODES.join() && m === DRIVE_CAM_MODES[0], `mode cycle covers all 6 modes cleanly (${seen.join(' -> ')})`)
 }
 
+// 7. Immediate first-frame wall anti-clipping (direct wall + inner-shoulder frustum clearance)
+{
+  const wallX = 994
+  const standsWall = (x) => x <= wallX
+  const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
+  const cam = createDriveCam({ pose, ground: () => 0, stands: standsWall })
+  cam.sync(0, 0.25, true)
+  cam.frame(baseCtx())
+  const eyeX = pose.x * 10
+  check(eyeX > wallX + 2.5 && !standsWall(eyeX, pose.y * 10, pose.z * 10), `left-flank wall clamps camera on very first frame (eyeX=${eyeX.toFixed(2)} > ${wallX + 2.5})`)
+
+  // Shoulder-only graze: car center at x=1000, tiny left swing leaves center ray clear (x≈997.4 > 996) while inner shoulder (3.2) hits x<=996
+  const shoulderWallX = 996
+  const standsShoulder = (x) => x <= shoulderWallX
+  const pose2 = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
+  const cam2 = createDriveCam({ pose: pose2, ground: () => 0, stands: standsShoulder })
+  cam2.sync(0, 0.04, true)
+  cam2.frame(baseCtx())
+  const pullDist = pose2.z - 100
+  check(pullDist < 4.5 && !standsShoulder(pose2.x * 10, pose2.y * 10, pose2.z * 10), `inner-shoulder frustum ray clamps immediately on frame 1 (dist=${pullDist.toFixed(2)} m)`)
+}
+
 if (failures.length) {
   console.error(`FAILED\n  ${failures.join('\n  ')}`)
   process.exit(1)
