@@ -1295,4 +1295,35 @@ mod tests {
         let cb_corner = cbr.eval_point(210.5, 145.5, 1);
         assert_eq!(cb_corner.deck_n, 1, "outer corner of curved flyover has continuous miter deck");
     }
+
+    #[test]
+    fn cross_layer_locked_viaduct_joint_and_straddle_pier_stay_continuous() {
+        // Two end-to-end spans with different OSM layers (layer=3 meeting layer=2, like Alemany & I-80/101 split)
+        // locked to the same deck elevation (y=240 -> y4=960) with CAP flags: must fuse seamlessly with 0 cliff
+        // and 0 transverse barrier, and an outer straddle pier + asymmetric inward cap must not poke above deck (#249).
+        let f_l3 = FLAG_MOTORWAY | FLAG_BARRIER_L | FLAG_BARRIER_R | FLAG_CAP_END | (3 << 6) | (5 << 9); // layer 3
+        let f_l2 = FLAG_MOTORWAY | FLAG_BARRIER_L | FLAG_BARRIER_R | FLAG_CAP_START | (3 << 6) | (4 << 9); // layer 2
+        let bin = make_test_bin(
+            &[
+                (f_l3, 16, &[(0, 200, 960, 60, 60, 0), (300, 200, 960, 60, 60, 0)]),
+                (f_l2, 16, &[(300, 200, 960, 60, 60, 0), (600, 200, 960, 60, 60, 0)]),
+            ],
+            // Outer straddle pier on left edge (z=251) with inward bent cap reaching toward deck center (-z)
+            &[(450, 251, 225, 100, 9, 0, 127, 10, 42)],
+        );
+        let br = Bridges::parse(&bin).unwrap();
+        // Across the layer=3 -> layer=2 seam at x=290..310: 1 fused deck, exact y=240, zero transverse barrier
+        for x in (290..=310).step_by(4) {
+            let cb = br.eval_point(x as f32 + 0.5, 200.5, 1);
+            assert_eq!(cb.deck_n, 1, "cross-layer locked joint fuses into 1 deck at x={x}");
+            assert_eq!(cb.decks[0].unwrap().top_g, 240, "zero vertical cliff across layer seam at x={x}");
+            assert_eq!(kind_at(&cb, 100, 245, 1), 0, "zero stray barrier across driving lane at x={x}");
+        }
+        // Straddle pier supports soffit cleanly under left edge & bent cap, never poking into driving surface
+        let cb_pier = br.eval_point(450.5, 251.5, 1);
+        assert_eq!(material(kind_at(&cb_pier, 100, 180, 1)), CONCRETE, "straddle pier shaft solid");
+        let cb_cap = br.eval_point(450.5, 225.5, 1);
+        assert_eq!(material(kind_at(&cb_cap, 100, 220, 1)), CONCRETE, "asymmetric inward bent cap solid beneath soffit");
+        assert_eq!(kind_at(&cb_cap, 100, 244, 1), 0, "bent cap never pokes above driving deck");
+    }
 }

@@ -599,8 +599,26 @@ pub fn bridges() -> i32 {
 }
 
 /// Elevated bridge deck top cell (`top_g + 1`, matching `feet_at`) at `(x, z)` for OSM `layer`, or `i32::MIN`.
+/// Falls back to hero suspension bridge decks (Golden Gate Bridge, Bay Bridge) for `layer >= 1` so traffic rides on
+/// the roadway deck instead of dropping onto the shore or water beneath (#228, #249).
 pub fn bridge_y(x: i32, z: i32, layer: i32) -> i32 {
-    BRIDGES.with_borrow(|b| b.deck_y_for_layer(x, z, layer))
+    let by = BRIDGES.with_borrow(|b| b.deck_y_for_layer(x, z, layer));
+    if by != i32::MIN {
+        return by;
+    }
+    let (heroes, hero_n) = heroes_at(x, z, 1);
+    for slot in 0..hero_n as usize {
+        if let Some((h, u, w)) = heroes[slot] {
+            // Elevated roads (layer >= 1) ride on Golden Gate & Bay Bridge decks; on the Golden Gate Toll Plaza
+            // landing (u < -1285 m, well south of Fort Point/Marine Drive), layer 0 highway stubs join the deck too (#249).
+            if layer >= 1 || (layer == 0 && h.sort == heroes::GOLDEN_GATE && u < -1285.0) {
+                if let Some(deck_m) = heroes::bridge_deck_m(h.sort, u, w, layer) {
+                    return h.at[1] + (deck_m * 10.0 + 0.5).floor() as i32;
+                }
+            }
+        }
+    }
+    i32::MIN
 }
 
 /// A landmark (#423, heroes.rs) standing in the world: which rule, where its frame's middle and foot are in cells,
@@ -3298,6 +3316,10 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
                 OwnedWhat::Open
             }
         }
+        // Clear unattributed raw LiDAR `Mass` curtains extruded beneath elevated highway decks (#249), keeping real mapped buildings intact.
+        OwnedWhat::Mass(roof, _, _) if bridges.has_deck() && bridges.lowest_soffit_above(g).map_or(true, |s| roof >= s - 12) => {
+            OwnedWhat::Open
+        }
         other => other,
     };
     let ramped = size == 1 && tread.is_none() && class & 7 != WATER_HERE && !matches!(what, OwnedWhat::In(.., false) | OwnedWhat::Mass(..));
@@ -3739,6 +3761,9 @@ fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Opt
             } else {
                 What::Open
             }
+        }
+        What::Mass(roof, _, _) if bridges.has_deck() && bridges.lowest_soffit_above(g).map_or(true, |s| roof >= s - 12) => {
+            What::Open
         }
         other => other,
     };
@@ -5932,6 +5957,61 @@ mod tests {
         }
         assert_eq!(bridge_y(180, 200, 1), 201);
         assert_eq!(bridge_y(180, 200, 0), i32::MIN);
+        clear();
+    }
+
+    #[test]
+    fn hero_bridge_y_matches_golden_gate_deck_and_viaduct_clears_raw_lidar_mass() {
+        // 1. Hero bridge deck height supports elevated traffic on Golden Gate Bridge (layer >= 1) while leaving
+        //    ground-level Marine Drive / Fort Point (layer == 0) untouched (#249).
+        clear();
+        let mut bytes = Vec::new();
+        let (gw, tw, gstep, tstep) = (65i32, 128i32, 10i32, 5i32);
+        for v in [0x3159_4142i32, 0, 0, 640, gstep, gw, 0, 0, tstep, tw, 0, 0, 0, 0, 0, 0] {
+            bytes.extend(v.to_le_bytes());
+        }
+        // Flat ground at y=100; unattributed raw LiDAR BUILT mass extruded to y=200 across the whole pack.
+        bytes.extend(vec![100i16; (gw * gw) as usize].into_iter().flat_map(|v| v.to_le_bytes()));
+        bytes.extend(vec![200i16; (tw * tw) as usize].into_iter().flat_map(|v| v.to_le_bytes()));
+        bytes.extend(vec![ROAD | BUILT; (tw * tw) as usize]);
+        bytes.extend(vec![8u8; (tw * tw) as usize]);
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), room(bytes.len()), bytes.len()) };
+        assert_eq!(load(), 1);
+
+        // Before loading a bridge, raw BUILT mass makes y=140 solid.
+        assert!(solid_single(180, 140, 200), "raw BUILT mass starts solid without an elevated bridge");
+
+        // Load a viaduct at y=200 (soffit ~186): raw BUILT mass curtain beneath the deck must be cleared to open air!
+        let flags: u16 = bridges::FLAG_MOTORWAY | bridges::FLAG_BARRIER_L | bridges::FLAG_BARRIER_R | (3 << 6) | (3 << 9);
+        let mut br = Vec::new();
+        for w in [0x4744_5242i32, 1, 1, 2, 0] { br.extend(w.to_le_bytes()); }
+        br.extend(flags.to_le_bytes());
+        br.push(14); br.push(0);
+        br.extend(2u16.to_le_bytes()); br.extend(0u16.to_le_bytes());
+        for w in [80i32, 200, 800] { br.extend(w.to_le_bytes()); }
+        br.extend([50u8, 50, 0, 0]);
+        for w in [280i16, 0, 0] { br.extend(w.to_le_bytes()); }
+        br.extend([50u8, 50, 0, 0]);
+        unsafe { std::ptr::copy_nonoverlapping(br.as_ptr(), room(br.len()), br.len()) };
+        assert_eq!(bridges(), 1);
+        assert!(!solid_single(180, 140, 200), "raw LiDAR Mass curtain beneath viaduct deck must be open air");
+        assert!(solid_single(180, 200, 200), "elevated viaduct driving deck stays solid");
+
+        // Place Golden Gate Bridge centered at (10000, 10000), foot=0, heading +x (turn=0):
+        // at u = -1260 m (curved south approach, centerline w = +33.9 m, driving lane at w = +38.5 m off the 0.78 m zipper median)
+        HEROES.with_borrow_mut(|h| h.clear());
+        assert_eq!(hero(heroes::GOLDEN_GATE, 10000, 10000, 0, 0), 1);
+        let gx = 10000 - 12600; // u = -1260 m
+        let gz = 10000 + 385;   // driving lane ~4 m east of curved centerline (clear of center median barrier)
+        let by = bridge_y(gx, gz, 1);
+        assert!(by > 550 && by < 650, "Golden Gate curved south approach returns elevated deck cell, got {by}");
+        assert_eq!(bridge_y(gx, gz, 0), i32::MIN, "ground layer 0 under Golden Gate does not snap up to bridge");
+        assert_eq!(under(gx, by + 15, gz, 30), by, "wheel ray onto Golden Gate south approach lane matches bridge_y exactly");
+        assert_eq!(bridge_y(gx, 10000, 1), i32::MIN, "old straight south axis w=0 has no deck");
+        // At the Toll Plaza abutment (u = -1300 m, centerline w = +56.3 m), layer 0 highway stubs join the south landing cleanly.
+        let abut_by = bridge_y(10000 - 13000, 10000 + 563, 0);
+        assert!(abut_by > 540 && abut_by < 580, "Toll Plaza layer 0 abutment snaps to south landing deck, got {abut_by}");
+        HEROES.with_borrow_mut(|h| h.clear());
         clear();
     }
 
