@@ -2916,6 +2916,8 @@ struct Lifting {
     /// they were gathered (a part an edit has reached since is asked of the world again).
     ready: Vec<Vec<([i32; 3], Kind)>>,
     edits_at: usize,
+    /// The middle of what of it lies on the cut: all its parts turn about it as one when let go.
+    pivot: Option<V>,
 }
 
 /// How many blocks a flood from a cut may cross for one piece (a phone, then other machines), and in all for one cut:
@@ -7061,6 +7063,7 @@ impl Bodies {
             return self.hangs.len();
         }
         let index: Map<u32, usize> = self.list.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
+        let lifting = !self.lifting.is_empty();
         let mut k = 0;
         while k < self.hangs.len() {
             let (id, h) = &mut self.hangs[k];
@@ -7073,7 +7076,9 @@ impl Bodies {
             let e = 1.0 - (1.0 - u) * (1.0 - u) * (1.0 - u);
             let b = &mut self.list[i];
             b.pos = add(h.start_pos, scale(h.lift_vec, e));
-            if h.elapsed >= h.snap_dur + h.hang_dur {
+            // While a cut is still lifting what it freed, what it lifted already waits for it (a second and a half at most).
+            let waits = lifting && h.elapsed < h.snap_dur + h.hang_dur + 1.5;
+            if h.elapsed >= h.snap_dur + h.hang_dur && !waits {
                 (b.vel, b.spin, b.asleep, b.still, b.apart) = (h.release_vel, h.release_spin, false, 0.0, 1.0);
                 self.hangs.remove(k);
             } else {
@@ -7362,7 +7367,7 @@ impl Bodies {
         }
 
         // 6. Every piece over the sheet that this cut made is lifted off it and held, every one by the same amount.
-        self.hang_above(&plane, first, &crossed)
+        self.hang_above(&plane, first, &crossed, None)
     }
 
     /// The cells in a Cleave's kerf (#254): every solid cell whose middle is within `KERF` of the sheet and in its
@@ -7606,6 +7611,15 @@ impl Bodies {
                 if job.cells < APART || size[1] >= 2 * size[0].max(size[2]) {
                     parts = vec![parts.concat()];
                 }
+                let plane = job.planes[job.plane];
+                let (mut sum, mut n) = ([0.0f64; 3], 0usize);
+                for &(c, _) in parts.iter().flatten() {
+                    let m = [c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5];
+                    if plane.side(m) < 12.0 {
+                        (sum, n) = ([sum[0] + m[0] as f64, sum[1] + m[1] as f64, sum[2] + m[2] as f64], n + 1);
+                    }
+                }
+                job.pivot = (n > 0).then(|| sum.map(|v| (v / n as f64) as f32));
                 job.ready = parts;
                 job.edits_at = self.ground.edits.len();
             }
@@ -7648,11 +7662,11 @@ impl Bodies {
             }
             let (low, high) = batch.iter().fold(([i32::MAX; 3], [i32::MIN; 3]), |(l, h), p| ([0, 1, 2].map(|a| l[a].min(p.low[a])), [0, 1, 2].map(|a| h[a].max(p.high[a]))));
             let first = self.next;
-            let plane = self.lifting[0].planes[self.lifting[0].plane];
+            let (plane, pivot) = (self.lifting[0].planes[self.lifting[0].plane], self.lifting[0].pivot);
             if !batch.is_empty() {
                 self.wake_in_aabb(low.map(|v| v as f32 - 2.0), high.map(|v| v as f32 + 2.0));
                 made += self.take(batch, Vec::new(), None, usize::MAX);
-                self.hang_above(&plane, first, &[]);
+                self.hang_above(&plane, first, &[], pivot);
             }
         }
         made
@@ -7668,7 +7682,7 @@ impl Bodies {
         let (pieces, dust) = support::release(&mut region, None);
         let made = self.take(pieces, dust, None, usize::MAX);
         if let Some(plane) = self.cleaves.iter().rev().find(|p| p.at == at).copied() {
-            self.hang_above(&plane, first, &[]);
+            self.hang_above(&plane, first, &[], None);
         }
         made
     }
@@ -7687,7 +7701,12 @@ impl Bodies {
             self.scars.remove(0);
         }
         self.scars.push(([cx, lo[1] + 8, cz], ((hi[0] - lo[0]).max(hi[2] - lo[2]) / 4 + 4).clamp(12, 160)));
-        if self.tall_far.iter().any(|f| f.low == low) {
+        let foot = [lo[0] - 24, lo[2] - 24, hi[0] + 24, hi[2] + 24];
+        // Another piece of the same tower (its flood stopped early, so it was found in parts) widens the footprint.
+        if let Some(f) = self.tall_far.iter_mut().find(|f| f.low == low) {
+            if let Some((_, have)) = &mut f.cleave {
+                *have = [have[0].min(foot[0]), have[1].min(foot[1]), have[2].max(foot[2]), have[3].max(foot[3])];
+            }
             return;
         }
         if self.tall_far.len() >= 8 {
@@ -7697,15 +7716,14 @@ impl Bodies {
                 self.tall_far.remove(0);
             }
         }
-        let foot = [lo[0] - 24, lo[2] - 24, hi[0] + 24, hi[2] + 24];
         self.tall_far.push(TallFar { low, wait: 0.0, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade: false, cleave: Some((*plane, foot)) });
     }
 
     /// Lifts off the cut and holds every body over `plane` that was made since `first` (and those of `crossed`), by
-    /// the same amount, turning as one about the middle of what lies on the cut. What comes loose after the cut is
-    /// held only as long as is left of the cut's hold (at least a third of a second), so that it is let go with the
-    /// rest. Returns how many it held.
-    fn hang_above(&mut self, plane: &CleavePlane, first: u32, crossed: &[u32]) -> usize {
+    /// the same amount, turning as one about `pivot` (or the middle of what of them lies on the cut). What comes loose
+    /// after the cut is held for what is left of the cut's hold, at least a third of a second; whatever is held
+    /// already is held as long, so that all of it is let go at once. Returns how many it held.
+    fn hang_above(&mut self, plane: &CleavePlane, first: u32, crossed: &[u32], pivot: Option<V>) -> usize {
         let upper: Vec<usize> = (0..self.list.len())
             .filter(|&i| {
                 let b = &self.list[i];
@@ -7717,9 +7735,16 @@ impl Bodies {
         }
         let near_cut: Vec<V> = upper.iter().map(|&i| self.list[i].pos).filter(|p| plane.side(*p) < 12.0).collect();
         let pool: Vec<V> = if near_cut.is_empty() { upper.iter().map(|&i| self.list[i].pos).collect() } else { near_cut };
-        let pivot = scale(pool.iter().fold([0.0; 3], |s, p| add(s, *p)), 1.0 / pool.len() as f32);
+        let pivot = pivot.unwrap_or_else(|| scale(pool.iter().fold([0.0; 3], |s, p| add(s, *p)), 1.0 / pool.len() as f32));
         let age = self.cleave_clock - plane.at;
         let hold = if age <= 0.0 { 1.0 } else { (1.0 - age).max(0.35) };
+        let due = 0.2 + hold;
+        for (_, h) in &mut self.hangs {
+            let left = h.snap_dur + h.hang_dur - h.elapsed;
+            if left < due {
+                h.hang_dur += due - left;
+            }
+        }
         for &i in &upper {
             let b = &mut self.list[i];
             let r = sub(b.pos, pivot);
@@ -7737,6 +7762,11 @@ impl Bodies {
     /// How much a cut still has to do: pieces being gathered, and fine boxes waiting.
     pub fn cleave_waiting(&self) -> usize {
         self.lifting.len() + self.cleave_boxes.len()
+    }
+
+    /// What still needs the wall's clock (`hang_tick`): bodies held in the air, and what a cut has yet to lift.
+    pub fn hanging(&self) -> usize {
+        self.hangs.len() + self.cleave_waiting()
     }
 }
 
@@ -7797,6 +7827,7 @@ fn lifting(piece: Flooded, marks: &Map<[i32; 3], u32>, planes: Vec<CleavePlane>,
         high: [i32::MIN; 3],
         ready: Vec::new(),
         edits_at: 0,
+        pivot: None,
     }
 }
 
@@ -9477,18 +9508,24 @@ mod tests {
     /// nothing the cut started is still waiting (and, unless `work_only`, nothing it lifted still hangs), at most
     /// `most` frames. Returns the frames it took, the ids of everything that hung at some time with its cells and
     /// where it was born, and whether a skyscraper's coarse collapse (`TallFar`) ever ran.
-    fn tick_out_a_cut(bodies: &mut Bodies, most: usize, work_only: bool) -> (usize, Vec<(u32, usize, [i32; 3])>, bool) {
-        let mut hung: Vec<(u32, usize, [i32; 3])> = Vec::new();
+    fn tick_out_a_cut(bodies: &mut Bodies, most: usize, work_only: bool) -> (usize, Vec<(u32, usize, [i32; 3], Option<usize>)>, bool) {
+        let mut hung: Vec<(u32, usize, [i32; 3], Option<usize>)> = Vec::new();
         let mut tall = !bodies.tall_far.is_empty();
-        let seen = |b: &Bodies, hung: &mut Vec<(u32, usize, [i32; 3])>| {
+        // Each that hangs, and the frame it was let go in.
+        let seen = |b: &Bodies, hung: &mut Vec<(u32, usize, [i32; 3], Option<usize>)>, frame: usize| {
             for (id, _) in &b.hangs {
                 if !hung.iter().any(|h| h.0 == *id) {
                     let body = b.list.iter().find(|x| x.id == *id).unwrap();
-                    hung.push((*id, body.count, body.born));
+                    hung.push((*id, body.count, body.born, None));
+                }
+            }
+            for h in hung.iter_mut() {
+                if h.3.is_none() && !b.hangs.iter().any(|k| k.0 == h.0) {
+                    h.3 = Some(frame);
                 }
             }
         };
-        seen(bodies, &mut hung);
+        seen(bodies, &mut hung, 0);
         let mut frames = 0;
         while frames < most {
             bodies.out.clear();
@@ -9496,7 +9533,7 @@ mod tests {
             bodies.hang_tick(1.0 / 60.0);
             frames += 1;
             tall |= !bodies.tall_far.is_empty();
-            seen(bodies, &mut hung);
+            seen(bodies, &mut hung, frames);
             let worked = bodies.far.is_empty() && bodies.tall_far.is_empty() && bodies.cleave_waiting() == 0;
             if worked && (work_only || frames >= 90 && bodies.hangs.is_empty()) {
                 break;
@@ -9567,7 +9604,12 @@ mod tests {
         let stump = cells_in(&mut bodies, [X, g + 60, Z], [X + 220, g + 64, Z + 220]);
         let held_then = bodies.hangs.len();
         let (_, later, _) = tick_out_a_cut(&mut bodies, 900, false);
-        let new: Vec<_> = later.into_iter().filter(|h| !hung.iter().any(|k| k.0 == h.0)).collect();
+        for h in &mut hung {
+            if let Some(l) = later.iter().find(|l| l.0 == h.0) {
+                h.3 = l.3.map(|f| f + frames);
+            }
+        }
+        let new: Vec<_> = later.into_iter().filter(|h| !hung.iter().any(|k| k.0 == h.0)).map(|h| (h.0, h.1, h.2, h.3.map(|f| f + frames))).collect();
         hung.extend(new);
         let hung_cells: usize = hung.iter().filter(|h| h.2[1] >= g + 60).map(|h| h.1).sum();
         if std::env::var("TIMES").is_ok() {
@@ -9576,9 +9618,11 @@ mod tests {
                 if n > 0 { eprintln!("  left y {}..{}: {n}", y - g, y - g + 4); }
             }
         }
+        let let_go: Vec<usize> = hung.iter().filter(|h| h.1 >= 2000).filter_map(|h| h.3).collect();
+        let spread = let_go.iter().max().copied().unwrap_or(0) - let_go.iter().min().copied().unwrap_or(0);
         eprintln!(
             "#254 building: cut in {cut_ms:.0} ms ({fine_boxes} fine boxes), {hung_now} hung at once, {} hung in all ({hung_cells} cells), \
-             {frames} frames to free it all ({held_then} still held then); over the cut {before} -> {building_left} cells (natural {natural_above}), tree {tree_left}, stump {stump}",
+             {frames} frames to free it all ({held_then} still held then, let go within {spread} frames); over the cut {before} -> {building_left} cells (natural {natural_above}), tree {tree_left}, stump {stump}",
             hung.len()
         );
         // (a) Nothing of the building stands over its cut, (b) nor of the tree.
@@ -9590,6 +9634,8 @@ mod tests {
         assert!(hung_cells * 2 >= before, "the top of the building was lifted and held ({hung_cells} of {before} cells)");
         assert!(hung.iter().any(|h| h.2[0] >= X + 220 && h.2[1] >= g + 60), "the tree's top was lifted and held with it");
         assert!(bodies.hangs.is_empty(), "everything held was let go");
+        // And all at once: what the cut lifted late is not let go after what it lifted first.
+        assert!(spread <= 1, "the big parts were let go over {spread} frames");
         // (d) On a phone's budget the cut asks only a few fine boxes at once.
         assert!(fine_boxes <= 2, "{fine_boxes} fine boxes asked in the cut's own call on a phone");
     }
@@ -9601,23 +9647,25 @@ mod tests {
         let mut bodies = Bodies::new();
         bodies.ground.set_keep_limit(36);
         let g = city::ground(X, Z);
-        let (low, size) = ([X, g + 1, Z], [200, 470, 200]);
-        let natural_above = cells_in(&mut Bodies::new(), [X, g + 66, Z], [X + 200, g + 471, Z + 200]);
+        // 48 m across: wider than a flood that stops at `LIFT_TALL` reaches from where it starts.
+        let w = 480;
+        let (low, size) = ([X, g + 1, Z], [w, 470, w]);
+        let natural_above = cells_in(&mut Bodies::new(), [X, g + 66, Z], [X + w, g + 471, Z + w]);
         cleave_building(&mut bodies, low, size);
-        let before = cells_in(&mut bodies, [X, g + 66, Z], [X + 200, g + 471, Z + 200]);
+        let before = cells_in(&mut bodies, [X, g + 66, Z], [X + w, g + 471, Z + w]);
         let cut_y = (g + 60) as f32;
-        let eye = [(X - 100) as f32, cut_y, (Z + 100) as f32];
-        let (c, s) = (0.9f32.cos(), 0.9f32.sin());
+        // From inside it, all the way round: from outside its far side would be past the cut's reach.
+        let eye = [(X + w / 2) as f32, cut_y, (Z + w / 2) as f32];
         bodies.out.clear();
         let t0 = std::time::Instant::now();
-        bodies.cleave_wedge(eye, [0.0, 1.0, 0.0], [c, 0.0, -s], [s, 0.0, c], 1.8, 450.0, [0.0; 3]);
+        bodies.cleave_wedge(eye, [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], std::f32::consts::TAU, 450.0, [0.0; 3]);
         let cut_ms = t0.elapsed().as_secs_f32() * 1e3;
-        let (frames, _, tall) = tick_out_a_cut(&mut bodies, 1800, true);
-        let left = cells_in(&mut bodies, [X, g + 66, Z], [X + 200, g + 471, Z + 200]);
-        let stump = cells_in(&mut bodies, [X, g + 50, Z], [X + 200, g + 56, Z + 200]);
+        let (frames, _, tall) = tick_out_a_cut(&mut bodies, 12000, true);
+        let left = cells_in(&mut bodies, [X, g + 66, Z], [X + w, g + 471, Z + w]);
+        let stump = cells_in(&mut bodies, [X, g + 50, Z], [X + w, g + 56, Z + w]);
         eprintln!("#254 tower (ground {g}): cut in {cut_ms:.0} ms, {frames} frames, coarse collapse ran: {tall}; over the cut {before} -> {left} (natural {natural_above}), stump {stump}");
         assert!(tall, "the tower over the cut is the skyscraper collapse's to bring down");
         assert!(left <= natural_above, "{left} cells of the tower still stand in the air over the cut");
-        assert!(stump >= 6 * (4 * 200 - 4) * 2, "the stump under the kerf is not eaten ({stump})");
+        assert!(stump >= 6 * (4 * w as usize - 4) * 2, "the stump under the kerf is not eaten ({stump})");
     }
 }

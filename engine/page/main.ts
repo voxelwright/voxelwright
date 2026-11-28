@@ -1866,6 +1866,7 @@ async function main() {
       if (!far && now - moverFailedAt > 2000) { moverFailedAt = now; loseMover(moverWorker) }
       return
     }
+    if (!far && answer.hanging !== undefined) moverHanging = answer.hanging
     const told = read(answer.words)
     alive.heard(answer, told)
     // What goes fast is seen in flight (shots.ts), once this page is up to date with its world.
@@ -2518,7 +2519,7 @@ async function main() {
   /** How far a cut reaches (cells): 45 m, so that a cut is made in a frame or two and still parts a whole building. */
   const CLEAVE_REACH = 450
   /** How fast the world goes for the spells this frame (the Cleave's slowing times time's stopping), and the wall's seconds owed to what the Cleave holds up. */
-  let spellRate = 1, hangOwed = 0, envTold = ''
+  let spellRate = 1, hangOwed = 0, moverHanging = 0, envTold = ''
   /** T went down for time while the hands held nothing to throw (hands.ts takes T then): held, time is wound back. */
   let timeKey = false
   /** Wheels a living thing has lost (#166, told.ts `live`), for the wheels drawn on it. */
@@ -2714,7 +2715,9 @@ async function main() {
     if (cleave) {
       const s = cleave.step(dt, view(), canvas.width / Math.max(1, canvas.height))
       rate *= s.timeScale; spellFov = s.fovDelta; spellJolt = s.jolt
-      if (s.hanging) hangOwed += dt
+      // (and for as long as the mover still holds something in the air, or has yet to lift what a cut freed: a
+      // building is gathered over many steps, and on a slow phone that outlasts the cut's own beat, #254)
+      if (s.hanging || moverHanging > 0) hangOwed += dt
     }
     if (rewind) {
       if (!controls.held('KeyT')) timeKey = false
@@ -3349,7 +3352,7 @@ async function main() {
     mover.postMessage({ forget: true } satisfies Ask)
     moverAge++
     // What the spells and weapons held of the world before (#226, #166) is let go with it.
-    cleave?.clear(); rewind?.end(); rewind?.forget(); rubble?.clear(); combat?.select(null); ragdolls.clear(); limp.clear(); folkSeen.clear(); wheelsOff.clear(); hangOwed = 0
+    cleave?.clear(); rewind?.end(); rewind?.forget(); rubble?.clear(); combat?.select(null); ragdolls.clear(); limp.clear(); folkSeen.clear(); wheelsOff.clear(); hangOwed = 0; moverHanging = 0
     for (const done of ragdollMade.splice(0)) done(0)
     pickTool(tool)
     for (const piece of moving.values()) piece.destroy()

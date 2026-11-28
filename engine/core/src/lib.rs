@@ -934,6 +934,13 @@ pub extern "C" fn bodies_hang_tick(real_dt: f32) -> i32 {
     INSTANCE.with_borrow_mut(|i| moving(i).hang_tick(real_dt) as i32)
 }
 
+/// How many bodies the Cleave holds in the air, and how much it has yet to lift (#254): while this is not 0 the page
+/// keeps calling `bodies_hang_tick`, however long the lift takes to gather on a slow machine.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_hanging() -> i32 {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.hanging() as i32))
+}
+
 /// Puts body `id` where it was (a rewind resumed): place, turn (quaternion x, y, z, w), velocity and spin, awake.
 /// Returns 1 if there is such a body.
 #[unsafe(no_mangle)]
