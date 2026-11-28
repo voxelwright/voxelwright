@@ -187,12 +187,11 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   html.riding [data-panel="phone-trigger"] {
     right: auto;
     left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px));
-    top: calc(env(safe-area-inset-top, 0px) + 98px);
+    top: calc(env(safe-area-inset-top, 0px) + 128px);
   }
   html.riding.driving:has([data-panel="radio-yt"]:not([hidden])) [data-panel="phone-trigger"] {
     display: none !important;
   }
-  html.riding [data-panel="phone-trigger"] .ph-trig-kbd { display: none; }
 }
 @media (pointer: coarse) and (orientation: landscape) {
   html.riding [data-panel="phone-trigger"] {
@@ -221,8 +220,8 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   transition: transform 0.14s ease, border-color 0.16s ease, background 0.16s ease;
 }
 @media (pointer: coarse) {
-  .ph-trig { min-width: 44px; min-height: 44px; padding: 0 12px; }
-  .ph-trig-lbl { display: none; }
+  .ph-trig { min-width: 44px; min-height: 44px; padding: 0; justify-content: center; }
+  .ph-trig-lbl, .ph-trig-kbd { display: none; }
 }
 .ph-trig:hover {
   transform: translateY(-1px);

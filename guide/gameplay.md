@@ -233,7 +233,7 @@ Stunts in a row make a **combo**. A stunt of a different kind from the last rais
 
 `engine/page/hud.ts` is the one layer of HTML over the picture: the status line, the ask bar, the last few lines people said, cues, the controls card and notices. `engine/page/play-hud.ts` lays out the play controls on top of it, in one of three styles chosen by `?hud=`:
 
-- `wheel` (the default): E opens a pie of tools over the middle of the picture (`engine/page/radial.ts`). A quick tap leaves it open for a click, arrows, the wheel or a number key. Holding E, pointing and letting go picks the wedge pointed at. Esc closes it unchanged.
+- `wheel` (the default): E opens a pie of tools over the middle of the picture (`engine/page/radial.ts`). A quick tap leaves it open for a click, arrows, the wheel or a number key. Holding E, pointing and letting go picks the wedge pointed at. Esc closes it unchanged. When the wheel holds more than eight tools, each wedge shows its icon and number cleanly with the full name of the pointed or held tool in the centre ring.
 - `context` and `quiet`: E and Shift+E step through the tools, and the mouse wheel cycles them on foot.
 - `classic`: the realm's controls without the wheel, for comparing the two.
 
@@ -264,7 +264,7 @@ While the YouTube Music player shows, it stands at the top left (in the minimap'
 
 The **ask bar** (Make) is a slim key in the corner until it is opened. Open, it has a × key before the line; Esc, or a press anywhere on the picture, also puts it away, and the keys of play come straight back. The gameplay HUD has no Back key of its own: Back to the view is in the settings panel, and Backquote on a keyboard.
 
-The **settings panel** is in sections: Time & weather (Light, Dark, SF now, the hour fader, the weather), Graphics (Low, Medium, High, Window glow when egg media is installed — **Ambient** default, **EQ**, or **Off** — Dynamic resolution and Target FPS or the resolution fader), and the keys that act: Credits (shown in both the first view and play, with Mapillary attribution inside the Credits card) plus, in play, Back to the view, Say…, Your AI… and Reset world. On a desk in play the two sections stand side by side with the keys along the foot; on an upright phone they are one column. The first view's gear, its panel and its lockers key use the same slim look as the HUD in play.
+The **settings panel** is in sections: Time & weather (Light, Dark, SF now, the hour fader, the weather), Graphics (Low, Medium, High, Window glow when egg media is installed — **Ambient** default, **EQ**, or **Off** — Dynamic resolution and Target FPS or the resolution fader), and the keys that act: Credits (shown in both the first view and play, with Mapillary attribution inside the Credits card) plus, in play, Back to the view, Say…, Your AI… and Reset world. On a desk in play the two sections stand side by side with the keys along the foot; on an upright phone they are one column; on a landscape phone the three sections stand across the top row with the action keys spanning the foot so Dynamic resolution and Target FPS stay clear and unclipped. The first view's gear, its panel and its lockers key use the same slim look as the HUD in play.
 
 ## The minimap, the map and GPS
 

@@ -175,8 +175,19 @@ const measure = (page, safe) => page.evaluate((safe) => {
   const meets = (a, b) => a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5
   const over = seen.filter((s) => parts.some((p) => meets(s, p)))
   const unsafe = seen.filter((s) => s.top < safe.top - 0.5 || s.bottom > vh - safe.bottom + 0.5 || s.left < safe.left - 0.5 || s.right > vw - safe.right + 0.5)
-  // Controls against each other, by their visible bounds (including voxel overhang only where a voxel canvas is drawn).
-  const solid = (el) => { const b = el.getBoundingClientRect(), cs = getComputedStyle(el), vx = parseFloat(cs.getPropertyValue('--vx')) || 4, cv = el.hasAttribute('data-vx-live') ? el.querySelector(':scope > .vx-canvas') : null, live = !!cv && cv.checkVisibility({ visibilityProperty: true, opacityProperty: true }), lift = live ? (parseFloat(cs.getPropertyValue('--vx-face-z')) || 0) * 0.5 * vx : 0; return { left: b.left - lift, top: b.top - lift, right: b.right, bottom: b.bottom } }
+  // Controls against each other, by their visible bounds (including voxel overhang only where a voxel canvas is drawn, and #minimap's .mm-ov compass pip overlay).
+  const solid = (el) => {
+    const b = el.getBoundingClientRect(), cs = getComputedStyle(el), vx = parseFloat(cs.getPropertyValue('--vx')) || 4, cv = el.hasAttribute('data-vx-live') ? el.querySelector(':scope > .vx-canvas') : null, live = !!cv && cv.checkVisibility({ visibilityProperty: true, opacityProperty: true }), lift = live ? (parseFloat(cs.getPropertyValue('--vx-face-z')) || 0) * 0.5 * vx : 0
+    let box = { left: b.left - lift, top: b.top - lift, right: b.right, bottom: b.bottom }
+    if (el.id === 'minimap') {
+      const ov = el.querySelector('.mm-ov')
+      if (ov && ov.checkVisibility({ visibilityProperty: true, opacityProperty: true })) {
+        const o = ov.getBoundingClientRect()
+        box = { left: Math.min(box.left, o.left), top: Math.min(box.top, o.top), right: Math.max(box.right, o.right), bottom: Math.max(box.bottom, o.bottom) }
+      }
+    }
+    return box
+  }
   const controls = [...document.querySelectorAll('#realm .cue.on, #realm .act :is(.use, .up, .down, .walks, .toolkey), #realm .held, #realm .fold, #realm .sky, #realm .egg-line, #realm .lobbies, #first .credits, #first .corner a, #realm .wheel .slot, [data-panel="wand-take"] button, [data-panel="living"] button, [data-panel="living"] .vx-recess, [data-panel="drive-hud"], [data-panel="radio-yt"], #card, #where, #minimap, #ask-row')].filter((el) => !el.closest('[hidden]') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && el.getBoundingClientRect().width > 2)
   const name = (el) => el.id ? `#${el.id}` : el.closest('[data-panel]') ? `[data-panel=${el.closest('[data-panel]').dataset.panel}]` : `.${[...el.classList].filter((c) => !c.startsWith('vx-')).join('.')}`
   const clash = []
@@ -259,6 +270,27 @@ try {
       // (The body as it is in play: where it arrives the eye stands off from it, until it walks (explore.ts, sf-explore.mjs).)
       await page.evaluate(() => { globalThis.engine.me.standOff = 0 })
       await page.waitForTimeout(3500)
+      if (mode !== 'classic') {
+        // Minimap (including its .mm-ov compass/destination pip bounds) never touches #where, and Phone trigger hides its keyboard ↑ badge on touch viewports.
+        const polish = await page.evaluate(() => {
+          const vis = (el) => !!el && !el.closest('[hidden]') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+          const mm = document.querySelector('#minimap'), ov = mm?.querySelector('.mm-ov'), wh = document.querySelector('#where')
+          let mmWhereClear = true, gap = null
+          if (vis(mm) && vis(wh)) {
+            const mr = mm.getBoundingClientRect(), or = vis(ov) ? ov.getBoundingClientRect() : mr, wr = wh.getBoundingClientRect()
+            const mTop = Math.min(mr.top, or.top), mBot = Math.max(mr.bottom, or.bottom), mLeft = Math.min(mr.left, or.left), mRight = Math.max(mr.right, or.right)
+            const xMeet = mLeft < wr.right - 0.5 && mRight > wr.left + 0.5
+            const yMeet = mTop < wr.bottom - 0.5 && mBot > wr.top + 0.5
+            mmWhereClear = !(xMeet && yMeet)
+            gap = Math.round(wr.top >= mBot ? wr.top - mBot : mTop - wr.bottom)
+          }
+          const kbd = document.querySelector('[data-panel="phone-trigger"] .ph-trig-kbd')
+          return { mmWhereClear, gap, phoneKbdVisible: vis(kbd) }
+        })
+        check(polish.mmWhereClear && polish.gap !== null && polish.gap >= 2, `stand: #minimap (including compass pip overlay) clears #where (gap ${polish.gap} px)`)
+        if (phone) check(!polish.phoneKbdVisible, 'stand: desktop keyboard ↑ badge is hidden inside Phone trigger on touch')
+        else check(polish.phoneKbdVisible, 'stand: keyboard ↑ badge is shown inside Phone trigger on desktop')
+      }
       await look('stand', 'standing on the roof')
       // Riding (#11): a car got into beside the body on the roof, and then the same as a thing that rises (hover: five keys,
       // the most a scheme has). While riding the keys of one on foot are not shown, the thing's own keys are, each a kit key
@@ -663,7 +695,7 @@ try {
         const opened = await press('#realm .fold')
         await look('sky', 'the Sky panel open', true)
         const laid = await panelLaid(page)
-        check(laid.parts.join() === 'world,gfx,res,acts' && laid.meet.length === 0 && laid.out.length === 0, `in play the Settings panel is in its sections (${laid.parts.join(', ')}), ${laid.controls} controls, none on another${laid.meet.length ? `: ${laid.meet.join('; ')}` : ''}${laid.out.length ? `, outside: ${laid.out.join(', ')}` : ''}`)
+        check(laid.parts.join() === 'world,gfx,res,acts' && laid.meet.length === 0 && laid.out.length === 0 && laid.bottom <= vh - safe.bottom + 0.5, `in play the Settings panel is in its sections (${laid.parts.join(', ')}), ${laid.controls} controls, none on another, bottom ${laid.bottom}/${vh - safe.bottom}${laid.meet.length ? `: ${laid.meet.join('; ')}` : ''}${laid.out.length ? `, outside: ${laid.out.join(', ')}` : ''}`)
         const keys = await page.evaluate(() => ({
           say: !!document.querySelector('#realm .sky .say')?.checkVisibility(),
           graphics: [...document.querySelectorAll('#realm .sky input[name=realm-graphics]')].map((el) => el.value),
@@ -688,6 +720,8 @@ try {
           rates: [...document.querySelectorAll('#realm .sky .rates label')].map((el) => el.textContent.trim()),
         }))
         check(dynOn.res.auto && dynOn.fpsShown && !dynOn.sliderShown && dynOn.rates.some((t) => /FPS/.test(t)), `Dynamic resolution On shows Target FPS toggles and hides the resolution slider (${JSON.stringify(dynOn)})`)
+        const laidDyn = await panelLaid(page)
+        check(laidDyn.meet.length === 0 && laidDyn.out.length === 0 && laidDyn.bottom <= vh - safe.bottom + 0.5, `Dynamic resolution On: Settings panel fits cleanly with Target FPS (${laidDyn.controls} controls, bottom ${laidDyn.bottom}/${vh - safe.bottom}${laidDyn.meet.length ? `, meet: ${laidDyn.meet.join('; ')}` : ''}${laidDyn.out.length ? `, outside: ${laidDyn.out.join(', ')}` : ''})`)
         await press('#realm .sky .rates label:has(input[value="30"])')
         const fps30 = await page.evaluate(() => ({ res: globalThis.engine.graphics.resolution, preset: globalThis.engine.graphics.preset }))
         check(fps30.res.auto && fps30.res.target === 30 && fps30.preset === 'high', `Target FPS 30 selected without changing graphics preset (${JSON.stringify(fps30)})`)
