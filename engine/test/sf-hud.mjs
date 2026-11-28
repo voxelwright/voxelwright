@@ -28,15 +28,15 @@
 // A picture with the boxes drawn on (red the body, green what is over the picture) is kept beside each, in `boxes/`.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
-import { arg, CHROME, has, here, turn } from './kit.mjs'
+import { arg, CHROME, has, here, quiet } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 
 const ALPHA_JS = readFileSync(join(here, '..', 'deploy', 'alpha.js'), 'utf8')
 
-const dist = join(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'hud-default'))
+const dist = resolve(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'hud-default'))
 const modes = arg('modes', 'default,context,quiet,classic').split(','), sizes = arg('sizes', 'wide,phone,side').split(',')
 // (`--ride-only`: only standing and riding, for a quick look at the keys of a thing ridden.)
 const rideOnly = has('ride-only')
@@ -50,9 +50,22 @@ if (!has('no-build')) {
 }
 mkdirSync(join(shots, 'boxes'), { recursive: true })
 const site = await plain(dist, '127.0.0.1', 0)
-const back = await turn()
-for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { back(); process.exit(1) })
-const browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
+const back = await quiet()
+let browser = null, released = false
+const release = () => { if (!released) { released = true; back() } }
+const closeBrowser = async () => {
+  const b = browser
+  browser = null
+  if (!b) return
+  let closed = false
+  await Promise.race([
+    b.close().then(() => { closed = true }).catch(() => { closed = true }),
+    new Promise((r) => setTimeout(r, 5000)),
+  ])
+  if (!closed) { try { b.process()?.kill('SIGKILL') } catch {} }
+  await new Promise((r) => setTimeout(r, 1500))
+}
+for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { release(); site.stop(); try { browser?.process()?.kill('SIGKILL') } catch {}; process.exit(1) })
 // (`--reduced`: the same where less motion is wanted, and the pictures named so.)
 const reduced = has('reduced'), less = reduced ? { reducedMotion: 'reduce' } : {}
 const SIZES = { wide: { viewport: { width: 1280, height: 720 }, ...less }, phone: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true, ...less }, side: { viewport: { width: 844, height: 390 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true, ...less } }
@@ -212,18 +225,25 @@ try {
   for (const size of sizes) {
     // (`phone`: by touch, upright or on its side.)
     const phone = size !== 'wide', upright = size === 'phone', safe = SAFES[size], { width: vw, height: vh } = SIZES[size].viewport
-    const context = await browser.newContext(SIZES[size])
-    for (const mode of modes) {
-      console.log(`\n${mode} at ${size}`)
-      const page = await context.newPage(), errors = []
-      page.on('pageerror', (e) => errors.push(e.message))
-      // (One session: the override is the session's, and a second one opened after it was found to leave env() at 0.)
-      const cdp = await context.newCDPSession(page)
-      if (phone) await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: safe })
-      await page.goto(`${site.url}/sf/index.html${mode === 'default' ? '' : `?hud=${mode}`}`)
-      // (The page with no switch has the wheel.)
-      const wheel = mode === 'default' || mode === 'wheel'
-      await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0 && globalThis.engine.explore && globalThis.engine.playHud, null, { timeout: 300_000 })
+    browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
+    try {
+      const context = await browser.newContext(SIZES[size])
+      for (const mode of modes) {
+        console.log(`\n${mode} at ${size}`)
+        const page = await context.newPage(), errors = [], cErrors = []
+        page.on('pageerror', (e) => errors.push(e.message))
+        page.on('console', (m) => { if (m.type() === 'error') cErrors.push(m.text().slice(0, 240)) })
+        // (One session: the override is the session's, and a second one opened after it was found to leave env() at 0.)
+        const cdp = await context.newCDPSession(page)
+        if (phone) await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: safe })
+        await page.goto(`${site.url}/sf/index.html${mode === 'default' ? '' : `?hud=${mode}`}`)
+        // (The page with no switch has the wheel.)
+        const wheel = mode === 'default' || mode === 'wheel'
+        await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || (globalThis.engine?.seen?.whole > 0 && globalThis.engine.explore && globalThis.engine.playHud), null, { timeout: 300_000 })
+        const surfaceFailed = await page.evaluate(() => document.documentElement?.dataset?.failed === '1').catch(() => false)
+        const failText = surfaceFailed ? await page.evaluate(() => document.body?.innerText?.trim().replace(/\s+/g, ' ').slice(0, 240) ?? '').catch(() => '') : ''
+        check(!surfaceFailed, `WebGPU renderer opened without device loss${failText || cErrors.length ? ` (${failText || cErrors.join(' | ')})` : ''}`)
+        if (surfaceFailed) { await page.close(); continue }
       if (mode === 'default') await firstView(page, phone, safe)
       // (Off, and kept off: leaving the first view wakes street life, main.ts `leaveLanding`.)
       await page.evaluate(() => { const st = globalThis.engine.street; if (st) { globalThis.__stEnabledDesc = Object.getOwnPropertyDescriptor(st, 'enabled'); st.enabled = false; Object.defineProperty(st, 'enabled', { get: () => false, set() {}, configurable: true }) } globalThis.engine.scale = 0.75; void globalThis.engine.explore.go() })
@@ -290,8 +310,89 @@ try {
         check(polish.mmWhereClear && polish.gap !== null && polish.gap >= 2, `stand: #minimap (including compass pip overlay) clears #where (gap ${polish.gap} px)`)
         if (phone) check(!polish.phoneKbdVisible, 'stand: desktop keyboard ↑ badge is hidden inside Phone trigger on touch')
         else check(polish.phoneKbdVisible, 'stand: keyboard ↑ badge is shown inside Phone trigger on desktop')
+        if (phone && !upright) {
+          const flyUseGap = await page.evaluate(() => {
+            const fly = document.querySelector('#realm .act .walks')?.getBoundingClientRect()
+            const use = document.querySelector('#realm .act .use')?.getBoundingClientRect()
+            return fly && use ? Math.round((use.top - fly.bottom) * 10) / 10 : null
+          })
+          check(flyUseGap !== null && flyUseGap >= 6, `side: Fly (.walks) clears Use (.use) vertically by >= 6 px (gap ${flyUseGap} px)`)
+        }
       }
       await look('stand', 'standing on the roof')
+      if (mode === 'default') {
+        const toastAudit = await page.evaluate(async (safe) => {
+          const e = globalThis.engine
+          e.hud?.notice?.('DoorSmash shift started — now receiving offers!', 5000)
+          e.phone?.notify?.({ appId: 'doorsmash', title: 'New Order · $14.50', body: 'Market Boy Pizza → 100 Market St', accent: '#ff4d3d' })
+          await new Promise((r) => setTimeout(r, 320))
+          const vis = (el) => !!el && !el.closest('[hidden]') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+          const sels = [
+            ['#notices', '#notices'],
+            ['[data-panel="phone-toast"]', '[data-panel="phone-toast"].show'],
+            ['#minimap', '#minimap'],
+            ['#where', '#where'],
+            ['[data-panel="phone-trigger"]', '[data-panel="phone-trigger"]'],
+            ['.fold', '#realm .fold'],
+            ['.toolkey', '#realm .toolkey'],
+            ['.held', '#realm .held'],
+            ['#ask-row', '#ask-row'],
+          ]
+          const seenEls = new Set()
+          const rects = []
+          for (const [label, sel] of sels) {
+            const el = document.querySelector(sel)
+            if (!vis(el) || seenEls.has(el)) continue
+            let b = el.getBoundingClientRect()
+            if (b.width <= 1 || b.height <= 1) continue
+            seenEls.add(el)
+            if (label === '#minimap') {
+              const ov = el.querySelector('.mm-ov')
+              if (vis(ov)) {
+                const o = ov.getBoundingClientRect()
+                b = { left: Math.min(b.left, o.left), top: Math.min(b.top, o.top), right: Math.max(b.right, o.right), bottom: Math.max(b.bottom, o.bottom) }
+              }
+            }
+            rects.push({ label, left: b.left, top: b.top, right: b.right, bottom: b.bottom })
+          }
+          for (const act of document.querySelectorAll('#realm .act button')) {
+            if (!vis(act) || seenEls.has(act)) continue
+            const b = act.getBoundingClientRect()
+            if (b.width > 1 && b.height > 1) {
+              seenEls.add(act)
+              rects.push({ label: `.act.${[...act.classList].find((c) => !c.startsWith('vx-')) || 'btn'}`, left: b.left, top: b.top, right: b.right, bottom: b.bottom })
+            }
+          }
+          const overlaps = []
+          const unsafe = []
+          for (let i = 0; i < rects.length; i++) {
+            const a = rects[i]
+            if (a.left < safe.left - 1.5 || a.top < safe.top - 1.5 || a.right > innerWidth - safe.right + 1.5 || a.bottom > innerHeight - safe.bottom + 1.5) {
+              unsafe.push(`${a.label}:${[Math.round(a.left), Math.round(a.top), Math.round(a.right), Math.round(a.bottom)].join(',')}`)
+            }
+            for (let j = i + 1; j < rects.length; j++) {
+              const b = rects[j]
+              const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left)
+              const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top)
+              if (ox >= 1 && oy >= 1 && ox * oy > 4) overlaps.push(`${a.label}×${b.label}(${Math.round(ox)}x${Math.round(oy)})`)
+            }
+          }
+          return {
+            hasNotice: rects.some((r) => r.label === '#notices'),
+            hasToast: rects.some((r) => r.label === '[data-panel="phone-toast"]'),
+            overlaps,
+            unsafe,
+          }
+        }, safe)
+        await page.screenshot({ path: join(shots, `default-notices-toast-${NAMED[size]}.png`) })
+        check(toastAudit.hasNotice && toastAudit.hasToast && toastAudit.overlaps.length === 0 && toastAudit.unsafe.length === 0,
+          `stand: simultaneous notice + phone-toast stay inside safe areas with zero overlaps (${JSON.stringify(toastAudit)})`)
+        await page.evaluate(async () => {
+          globalThis.engine?.phone?.dismissNotification?.()
+          document.querySelector('#notices')?.replaceChildren()
+          await new Promise((r) => setTimeout(r, 250))
+        })
+      }
       // Riding (#11): a car got into beside the body on the roof, and then the same as a thing that rises (hover: five keys,
       // the most a scheme has). While riding the keys of one on foot are not shown, the thing's own keys are, each a kit key
       // 44 px a side or more that a touch at its middle reaches; by touch the card of the keyboard's keys is not shown; and
@@ -816,19 +917,22 @@ try {
         check(again.preset === 'high' && again.scale === 0.6 && !again.res.auto && (again.flags & 3) === 2, `opened again, the page has High and manual 0.6 resolution as chosen, and the address's ?shadows=0 over it (${JSON.stringify(again)})`)
         await page.evaluate(() => { globalThis.engine.graphics.preset = 'high'; globalThis.engine.graphics.resolution = { auto: true, target: 60 }; try { localStorage.removeItem('village.graphics'); localStorage.removeItem('village.resolution') } catch {} })
       }
-      check(errors.length === 0, `no errors${errors.length ? `: ${errors.slice(0, 2).join(' | ')}` : ''}`)
-      results[`${mode}-${size}`] = at
-      await page.close()
+        check(errors.length === 0, `no errors${errors.length ? `: ${errors.slice(0, 2).join(' | ')}` : ''}`)
+        results[`${mode}-${size}`] = at
+        await page.close()
+      }
+      await context.close()
+    } finally {
+      await closeBrowser()
     }
-    await context.close()
   }
 } catch (e) {
   console.log(`  FAIL ${e.message.split('\n')[0]}`)
   failures.push(e.message.split('\n')[0])
 } finally {
-  await browser.close()
   site.stop()
-  back()
+  release()
+  await closeBrowser()
 }
 writeFileSync(join(shots, reduced ? 'results-less.json' : 'results.json'), JSON.stringify(results, null, 1))
 if (said.length) console.log(`\nmeasured and said, not failed (the classic controls, and the Sky panel open, a menu):\n${said.map((f) => `  - ${f}`).join('\n')}`)

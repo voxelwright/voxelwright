@@ -123,8 +123,8 @@ html:not(.first)[data-hud]:has(#realm.open) :is(#ask:not(.open), #realm .held),
 html:not(.first)[data-hud].choosing #ask:not(.open) { visibility: hidden !important; }
 
 #realm[data-hud] .help, #realm[data-hud] .stick { display: none !important; }
-/* A thing's cue in the world ("E Take the van", hud.ts) is not drawn over the open Settings panel or radial wheel. */
-html[data-hud]:is(:has(#realm.open), .choosing) #over > #cues { visibility: hidden; }
+/* A thing's cue in the world ("E Take the van", hud.ts) is not drawn over the open Settings drawer or radial wheel. */
+html[data-hud]:is(.drawer, .choosing) #over > #cues { visibility: hidden; }
 /* The street's name steps aside while the line to say something on is open (on a phone on its side they share the top). */
 html[data-hud]:has(#realm .egg-line:not([hidden])) #where { visibility: hidden; }
 
@@ -148,6 +148,7 @@ html:not(.first)[data-hud] #realm .act .up.chute {
 
 /* Settings gear button (first view and play): crisp low-profile slim voxel key with inlaid pearl-ivory gear relief. */
 html[data-hud] #realm .fold {
+  position: absolute;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -406,11 +407,12 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
 
   /* Landscape phone: compact 2x2 thumb cluster at bottom-right + compact slim voxel tool pill under top-right settings. */
   @media (orientation: landscape) {
+    html:not(.first)[data-hud] #realm .act .use,
     #realm[data-hud] .act .use { --w: 56px; --h: 56px; --x: 28px; --y: 28px; }
     #realm[data-hud] .act :is(.up, .down, .walks) { --w: 46px; --h: 46px; }
-    #realm[data-hud] .act .up { --x: 90px; --y: 28px; }
-    #realm[data-hud] .act .walks { --x: 28px; --y: 90px; }
-    #realm[data-hud] .act .down { --x: 90px; --y: 90px; }
+    #realm[data-hud] .act .up { --x: 94px; --y: 28px; }
+    #realm[data-hud] .act .walks { --x: 28px; --y: 96px; }
+    #realm[data-hud] .act .down { --x: 94px; --y: 96px; }
     #realm[data-hud] .act .toolkey {
       --w: 112px;
       --h: 44px;

@@ -876,6 +876,7 @@ export function createSocial(opts: SocialOptions): SocialController {
   const doc = root?.ownerDocument ?? (typeof document !== 'undefined' ? document : null)
   if (doc && root) ensureStyle(doc)
 
+  let lastObsAt: [number, number, number] | null = null
   let statusEl: HTMLElement | null = null
   let heatBadge: HTMLElement | null = null
   let witnessBadge: HTMLElement | null = null
@@ -1150,7 +1151,7 @@ export function createSocial(opts: SocialOptions): SocialController {
       merged.push(c)
     }
     for (const [id, entry] of localCandidates) {
-      if (nowMs - entry.seenAt > 600) {
+      if (nowMs - entry.seenAt > 250) {
         localCandidates.delete(id)
         continue
       }
@@ -1282,12 +1283,25 @@ export function createSocial(opts: SocialOptions): SocialController {
 
     frame(nowMs = clock()) {
       if (destroyed) return
-      if (isDisabled()) {
+      const eng = typeof globalThis !== 'undefined' ? (globalThis as { engine?: { interiors?: { active?: boolean } } }).engine : undefined
+      if (isDisabled() || eng?.interiors?.active) {
+        localCandidates.clear()
         target = null
+        lastObsAt = null
         renderDom(nowMs)
         return
       }
       const obs = opts.observer()
+      if (obs && lastObsAt) {
+        const jump = Math.hypot(obs.at[0] - lastObsAt[0], obs.at[1] - lastObsAt[1], obs.at[2] - lastObsAt[2])
+        if (jump > 120) {
+          localCandidates.clear()
+          target = null
+          barkText = ''
+          barkVisibleUntil = 0
+        }
+      }
+      lastObsAt = obs ? [obs.at[0], obs.at[1], obs.at[2]] : null
       target = obs
         ? selectSocialTarget(obs, collectCandidates(nowMs), { witnessIds: witnessSet })
         : null

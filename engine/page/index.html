@@ -66,8 +66,23 @@
   #given span { display: inline-flex; align-items: center; gap: 6px; padding: 4px 4px 4px 10px; border-radius: 3px; background: rgba(18, 24, 34, 0.82); border: 1px solid rgba(94, 114, 146, 0.42); max-width: 100%; overflow: hidden; white-space: nowrap; }
   #given img { height: 44px; max-width: 88px; margin: 0 0 0 -6px; border-radius: 2px; object-fit: cover; display: block; }
   #given button { width: 24px; height: 24px; border: 0; border-radius: 2px; background: rgba(232, 236, 241, 0.16); color: #e8ecf1; font: 600 14px/1 -apple-system, system-ui, sans-serif; }
-  #notices { position: absolute; left: 50%; top: max(20px, calc(env(safe-area-inset-top) + 14px)); transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 6px; max-width: min(480px, 84vw); }
-  #notices p { margin: 0; padding: 7px 14px; border-radius: 3px; background: rgba(18, 24, 34, 0.82); border: 1.5px solid rgba(94, 114, 146, 0.42); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); box-shadow: 0 4px 18px rgba(0, 0, 0, 0.32); font: 500 13px/1.3 -apple-system, system-ui, sans-serif; overflow-wrap: anywhere; }
+  #notices { position: absolute; left: 50%; top: max(20px, calc(env(safe-area-inset-top) + 14px)); transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 6px; max-width: min(440px, 84vw); }
+  #notices p { margin: 0; padding: 7px 14px; border-radius: 3px; background: rgba(18, 24, 34, 0.82); border: 1.5px solid rgba(94, 114, 146, 0.42); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); box-shadow: 0 4px 18px rgba(0, 0, 0, 0.32); font: 500 13px/1.3 -apple-system, system-ui, sans-serif; overflow-wrap: anywhere; text-align: center; }
+  @media (pointer: fine) {
+    html:has([data-panel="phone-toast"].show) #notices { max-width: min(420px, calc(100vw - 780px)); }
+  }
+  @media (pointer: coarse) and (orientation: portrait) {
+    #notices { top: calc(env(safe-area-inset-top, 0px) + 132px); max-width: min(362px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 28px)); }
+    html.riding #notices { top: calc(env(safe-area-inset-top, 0px) + 182px); }
+    html:has([data-panel="phone-toast"].show) #notices { top: calc(env(safe-area-inset-top, 0px) + 198px); }
+    html.riding:has([data-panel="phone-toast"].show) #notices { top: calc(env(safe-area-inset-top, 0px) + 248px); }
+  }
+  @media (pointer: coarse) and (orientation: landscape) {
+    #notices { top: max(14px, calc(env(safe-area-inset-top, 0px) + 12px)); max-width: min(360px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 340px)); }
+    html.driving #notices { top: calc(env(safe-area-inset-top, 0px) + 74px); }
+    html:has([data-panel="phone-toast"].show) #notices { top: calc(env(safe-area-inset-top, 0px) + 74px); }
+    html.driving:has([data-panel="phone-toast"].show) #notices { top: calc(env(safe-area-inset-top, 0px) + 136px); }
+  }
   /* Top left, slim machined controls card when mounted on desktop. */
   #card { position: absolute; left: max(18px, env(safe-area-inset-left)); top: max(18px, env(safe-area-inset-top)); min-width: 148px; padding: 10px 13px 11px; border-radius: 3px; background: rgba(20, 26, 38, 0.72); border: 1.5px solid rgba(94, 114, 146, 0.42); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); box-shadow: 0 6px 22px rgba(0, 0, 0, 0.34), inset 1px 1px 0 rgba(255, 255, 255, 0.12); }
   /* The keys of a thing ridden, by touch only (living.ts): a column on the corner under the right thumb, wrapping into two columns on short screens. */
