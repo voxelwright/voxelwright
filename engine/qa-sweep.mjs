@@ -904,7 +904,7 @@ const SCENARIO_DEFS = [
     id: 'living-city-pedestrians',
     title: 'Living City & Pedestrians',
     async run({ page, target, check, notes, snap }) {
-      const before = await page.evaluate(() => {
+      const before = await page.evaluate((target) => {
         const e = globalThis.engine
         if (e.alive.riding) e.alive.mount(null)
         if (e.me.on) e.me.walk(false)
@@ -916,7 +916,7 @@ const SCENARIO_DEFS = [
           Object.assign(e.pose, { x: 52262.8, y: 24, z: 66424.3, yaw: -0.58, pitch: -0.05 })
         }
         return { pedGlitches, insideSolid }
-      })
+      }, target)
       await still(page, { limit: 35_000 }).catch(() => {})
       await page.evaluate(() => {
         const e = globalThis.engine
