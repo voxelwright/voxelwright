@@ -35,9 +35,9 @@ export function classifyFeedback(message = '', explicit = '') {
   if (explicit && ['building', 'stuck', 'vehicle', 'perf', 'other'].includes(explicit)) return explicit
   const s = message.toLowerCase()
   if (/\b(car|truck|bus|van|traffic|vehicle|wheel|drive|driv|crash|pass(?:ed)? through|clip|collide|tram|cable)\b/.test(s)) return 'vehicle'
-  if (/\b(stuck|trapped|can'?t move|fell through|under ?ground|falling forever|clipped into|inside wall)\b/.test(s)) return 'stuck'
+  if (/\b(stuck|trapped|can'?t move|fell through|under ?ground|falling forever|clipped into|inside wall|input lock|unresponsive|frozen controls)\b/.test(s)) return 'stuck'
   if (/\b(building|house|tower|facade|window|roof|wall|tree|road|street|sky|shadow|render|looks? off|floating|missing|texture|flicker)\b/.test(s)) return 'building'
-  if (/\b(lag|slow|fps|stutter|freeze|hitch|crash|memory|blank|black screen)\b/.test(s)) return 'perf'
+  if (/\b(lag|slow|fps|stutter|freeze|hitch|crash|memory|heap|oom|blank|black screen)\b/.test(s)) return 'perf'
   return 'other'
 }
 
@@ -51,9 +51,33 @@ const bucketCell = (cell, step = 100) =>
 export function anomalySignature(a) {
   const kind = a.kind || 'unknown'
   const d = a.detail || {}
-  if (kind === 'runtime_error' || kind === 'gpu_fault') {
+  if (kind === 'runtime_error' || kind === 'gpu_fault' || kind === 'console_error') {
     const norm = String(d.message || a.summary || '').replace(/\d+/g, '#').slice(0, 100).toLowerCase()
     return `${kind}:${norm}`
+  }
+  if (kind === 'hud_overlap') {
+    const pair = [String(d.a || '?'), String(d.b || '?')].sort().join('+')
+    const vp = Array.isArray(d.viewport) ? `${d.viewport[0]}x${d.viewport[1]}` : 'any'
+    return `hud_overlap:${pair}:${vp}`
+  }
+  if (kind === 'hud_safe_area') {
+    const el = String(d.element || '?')
+    const edges = Array.isArray(d.edges) ? [...d.edges].sort().join(',') : 'edge'
+    const vp = Array.isArray(d.viewport) ? `${d.viewport[0]}x${d.viewport[1]}` : 'any'
+    return `hud_safe_area:${el}:${edges}:${vp}`
+  }
+  if (kind === 'pedestrian_glitch') {
+    const sub = String(d.subtype || 'unknown')
+    return `pedestrian_glitch:${sub}:${a.where?.tile || bucketCell(a.where?.cell, 150)}`
+  }
+  if (kind === 'input_lockup') {
+    const reason = String(d.reason || 'zero_pose')
+    const top = String(d.inputTop || 'any')
+    return `input_lockup:${reason}:${top}`
+  }
+  if (kind === 'memory_pressure') {
+    const reason = String(d.reason || 'growth')
+    return `memory_pressure:${reason}`
   }
   if (kind === 'vehicle_overlap') {
     const pair = [d.a?.model || '?', d.b?.model || '?'].sort().join('+')
@@ -118,6 +142,7 @@ export function scanInbox(inboxDir = DEFAULT_INBOX, { since = '24h' } = {}) {
         sampleFile: entry.file,
         screenshot: entry.screenshot || null,
         where: entry.where || null,
+        detail: entry.detail || null,
         messages: [],
         sessions: new Set(),
       }
@@ -129,6 +154,7 @@ export function scanInbox(inboxDir = DEFAULT_INBOX, { since = '24h' } = {}) {
     if (entry.at > c.latestAt) {
       c.latestAt = entry.at
       c.sampleFile = entry.file
+      if (entry.detail) c.detail = entry.detail
       if (entry.screenshot) c.screenshot = entry.screenshot
     }
     if (entry.message && c.messages.length < 5 && !c.messages.includes(entry.message)) c.messages.push(entry.message)
@@ -163,6 +189,7 @@ export function scanInbox(inboxDir = DEFAULT_INBOX, { since = '24h' } = {}) {
         file,
         screenshot: shotPath && existsSync(shotPath) ? shotPath : null,
         where: a.where || null,
+        detail: a.detail || null,
         sessionId: data.sessionId,
       })
     }
@@ -188,6 +215,7 @@ export function scanInbox(inboxDir = DEFAULT_INBOX, { since = '24h' } = {}) {
         at: a.at || data.capturedAt || '',
         file,
         where: a.where || null,
+        detail: a.detail || null,
         sessionId: data.sessionId,
       })
     }
@@ -211,6 +239,7 @@ export function scanInbox(inboxDir = DEFAULT_INBOX, { since = '24h' } = {}) {
       sampleFile: c.sampleFile,
       screenshot: c.screenshot,
       where: c.where,
+      detail: c.detail || null,
       messages: c.messages,
       replayCmd: `node engine/replay.mjs ${JSON.stringify(c.sampleFile)}`,
     }
@@ -303,7 +332,16 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   console.log('')
   for (const c of result.clusters) {
     const loc = c.where?.tile ? ` [${c.where.tile}${c.where.street ? ` · ${c.where.street}` : ''}]` : c.where?.cell ? ` [cell ${c.where.cell.join(',')}]` : ''
-    console.log(`  [${c.severity.toUpperCase().padEnd(8)}] ${c.id} (x${c.count}, ${c.sessionCount} sess) ${c.title}${loc}`)
+    const tag = c.kind === 'hud_overlap' || c.kind === 'hud_safe_area'
+      ? (Array.isArray(c.detail?.viewport) ? ` [${c.detail.viewport[0]}x${c.detail.viewport[1]}]` : '')
+      : c.kind === 'pedestrian_glitch' && c.detail?.subtype
+        ? ` [ped:${c.detail.subtype}]`
+        : c.kind === 'input_lockup' && c.detail?.reason
+          ? ` [${c.detail.reason}]`
+          : c.kind === 'memory_pressure' && c.detail?.reason
+            ? ` [${c.detail.reason}]`
+            : ''
+    console.log(`  [${c.severity.toUpperCase().padEnd(8)}] ${c.id} (x${c.count}, ${c.sessionCount} sess) ${c.title}${tag}${loc}`)
     console.log(`             replay: ${c.replayCmd}`)
     if (c.screenshot) console.log(`             frame:  ${c.screenshot}`)
   }

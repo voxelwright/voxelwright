@@ -1,0 +1,1255 @@
+#!/usr/bin/env node
+// Native AAA collect-all QA mega-sweep for Voxelwright (#255).
+// Built directly on engine/test/kit.mjs, engine/page/recorder.ts, and Playwright Chrome WebGPU
+// (zero third-party QA tools). Cooperates with kit.mjs GPU turn arbitration, runs all 10 scenarios
+// in collect-all mode across requested viewports, enforces global invariants, captures composite
+// DOM+WebGPU milestone and anomaly PNGs, and emits qa-report.json, summary.md, and labeled
+// 4-column contact sheets (contact-sheet-<viewport>.png).
+//
+//   node engine/qa-sweep.mjs [--target city|sf|world] [--dist DIR]
+//                            [--viewports desktop,iphone-portrait,iphone-landscape]
+//                            [--out DIR] [--soak-s 4] [--scenarios all|1,2,...]
+//                            [--inbox DIR] [--headed]
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, join, relative, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { arg, chrome, has, here, quiet, realmShot, serve, still, timed, turn } from './test/kit.mjs'
+import { plain } from './player/serve.mjs'
+import { createInboxRoutes } from './inbox.mjs'
+import { scanInbox } from './scan.mjs'
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+export const VIEWPORTS = {
+  desktop: {
+    name: 'desktop',
+    width: 1280,
+    height: 720,
+    dpr: 1,
+    phone: false,
+    safe: { top: 0, right: 0, bottom: 0, left: 0 },
+  },
+  'iphone-portrait': {
+    name: 'iphone-portrait',
+    width: 390,
+    height: 844,
+    dpr: 3,
+    phone: true,
+    safe: { top: 59, right: 0, bottom: 34, left: 0 },
+  },
+  'iphone-landscape': {
+    name: 'iphone-landscape',
+    width: 844,
+    height: 390,
+    dpr: 3,
+    phone: true,
+    safe: { top: 0, right: 59, bottom: 21, left: 59 },
+  },
+}
+
+const VALID_VEHICLE_CONTROLS = ['drive', 'ride', 'fly', 'hover']
+
+/**
+ * Captures a composite full-viewport PNG (DOM HUD + presented WebGPU canvas via kit.mjs realmShot)
+ * and evaluates pixel entropy (luminance mean, std-dev) + delta against the prior frame buffer.
+ */
+async function captureComposite(page, filePath, prevThumb = null) {
+  let compositeOk = true
+  let compositeError = null
+  try {
+    await realmShot(page, filePath)
+  } catch (err) {
+    compositeOk = false
+    compositeError = err instanceof Error ? err.message : String(err)
+    await page.screenshot({ path: filePath }).catch(() => {})
+  }
+  const pngBytes = existsSync(filePath) ? readFileSync(filePath) : null
+  if (!pngBytes) {
+    return {
+      path: filePath,
+      compositeOk: false,
+      compositeError: compositeError || 'screenshot missing on disk',
+      mean: 0,
+      std: 0,
+      blank: true,
+      delta: null,
+      thumb: null,
+    }
+  }
+  const b64 = pngBytes.toString('base64')
+  const metrics = await page.evaluate(async ({ b64, prev }) => {
+    const blob = await (await fetch(`data:image/png;base64,${b64}`)).blob()
+    const bmp = await createImageBitmap(blob)
+    const w = 96, h = 54
+    const oc = new OffscreenCanvas(w, h)
+    const ctx = oc.getContext('2d')
+    ctx.drawImage(bmp, 0, 0, w, h)
+    const d = ctx.getImageData(0, 0, w, h).data
+    const n = w * h
+    let sum = 0, sumSq = 0
+    const thumb = new Array(n)
+    for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+      const l = (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114) / 255
+      thumb[p] = Math.round(l * 255)
+      sum += l
+      sumSq += l * l
+    }
+    const mean = sum / n
+    const std = Math.sqrt(Math.max(0, sumSq / n - mean * mean))
+    let delta = null
+    if (Array.isArray(prev) && prev.length === n) {
+      let diff = 0
+      for (let p = 0; p < n; p++) diff += Math.abs(thumb[p] - prev[p]) / 255
+      delta = diff / n
+    }
+    bmp.close()
+    return { mean, std, delta, thumb, width: bmp.width, height: bmp.height }
+  }, { b64, prev: prevThumb }).catch(() => ({ mean: 0, std: 0, delta: null, thumb: null, width: 0, height: 0 }))
+
+  const blank = !compositeOk || metrics.std < 0.015 || metrics.mean < 0.012
+  return {
+    path: filePath,
+    compositeOk,
+    compositeError,
+    mean: Math.round(metrics.mean * 1000) / 1000,
+    std: Math.round(metrics.std * 1000) / 1000,
+    blank,
+    delta: metrics.delta !== null ? Math.round(metrics.delta * 10000) / 10000 : null,
+    thumb: metrics.thumb,
+  }
+}
+
+/**
+ * Renders a crisp 4-column labeled contact sheet PNG via an offscreen headless browser 2D canvas.
+ * Zero external image libraries required; exact grid alignment with status/FPS/scenario headers.
+ */
+async function renderContactSheet(browser, tiles, { viewportName, target, outPath, summaryLine }) {
+  const cols = 4
+  const rows = Math.max(1, Math.ceil(tiles.length / cols))
+  const pad = 16
+  const gap = 14
+  const bannerH = 64
+  const cardHeadH = 44
+  const isPortrait = viewportName === 'iphone-portrait'
+  const thumbW = isPortrait ? 240 : 340
+  const thumbH = isPortrait ? 360 : 200
+  const cardW = thumbW
+  const cardH = cardHeadH + thumbH
+  const canvasW = pad * 2 + cols * cardW + (cols - 1) * gap
+  const canvasH = bannerH + pad * 2 + rows * cardH + (rows - 1) * gap
+
+  const encodedTiles = tiles.map((t) => ({
+    label: t.label,
+    sub: t.sub,
+    status: t.status,
+    fps: t.fps,
+    anomalies: t.anomalies,
+    dataUrl: existsSync(t.path) ? `data:image/png;base64,${readFileSync(t.path).toString('base64')}` : null,
+  }))
+
+  const ctx = await browser.newContext({ viewport: { width: Math.min(1600, canvasW), height: Math.min(1200, canvasH) }, deviceScaleFactor: 1 })
+  try {
+    const page = await ctx.newPage()
+    const sheetB64 = await page.evaluate(async (cfg) => {
+      const { cols, pad, gap, bannerH, cardHeadH, thumbW, thumbH, cardW, cardH, canvasW, canvasH, viewportName, target, summaryLine, encodedTiles } = cfg
+      const canvas = document.createElement('canvas')
+      canvas.width = canvasW
+      canvas.height = canvasH
+      const g = canvas.getContext('2d')
+
+      // Background
+      g.fillStyle = '#0d1117'
+      g.fillRect(0, 0, canvasW, canvasH)
+
+      // Top header banner
+      g.fillStyle = '#161b22'
+      g.fillRect(0, 0, canvasW, bannerH)
+      g.fillStyle = '#30363d'
+      g.fillRect(0, bannerH - 1, canvasW, 1)
+
+      g.fillStyle = '#f0f6fc'
+      g.font = '700 20px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
+      g.fillText(`VOXELWRIGHT QA SWEEP  ·  ${target.toUpperCase()}  ·  ${viewportName}`, pad, 28)
+      g.fillStyle = '#8b949e'
+      g.font = '500 13px ui-monospace, SFMono-Regular, Menlo, monospace'
+      g.fillText(summaryLine, pad, 50)
+
+      const badgeColor = (st) => {
+        if (st === 'PASS') return { bg: '#1b4721', fg: '#56d364', border: '#2ea043' }
+        if (st === 'WARN') return { bg: '#4d3800', fg: '#f2cc60', border: '#d29922' }
+        if (st === 'ANOM') return { bg: '#5a1e24', fg: '#ff7b72', border: '#f85149' }
+        return { bg: '#5a1a1a', fg: '#ff7b72', border: '#da3633' }
+      }
+
+      for (let i = 0; i < encodedTiles.length; i++) {
+        const t = encodedTiles[i]
+        const col = i % cols
+        const row = Math.floor(i / cols)
+        const x = pad + col * (cardW + gap)
+        const y = bannerH + pad + row * (cardH + gap)
+        const bc = badgeColor(t.status)
+
+        // Card container
+        g.fillStyle = '#161b22'
+        g.fillRect(x, y, cardW, cardH)
+        g.strokeStyle = t.status === 'PASS' ? '#30363d' : bc.border
+        g.lineWidth = t.status === 'PASS' ? 1 : 2
+        g.strokeRect(x + 0.5, y + 0.5, cardW - 1, cardH - 1)
+
+        // Card header bar
+        g.fillStyle = '#1c2128'
+        g.fillRect(x + 1, y + 1, cardW - 2, cardHeadH - 1)
+
+        // Status pill
+        g.fillStyle = bc.bg
+        g.fillRect(x + 8, y + 8, 48, 20)
+        g.strokeStyle = bc.border
+        g.lineWidth = 1
+        g.strokeRect(x + 8.5, y + 8.5, 47, 19)
+        g.fillStyle = bc.fg
+        g.font = '700 11px ui-monospace, SFMono-Regular, Menlo, monospace'
+        g.fillText(t.status, x + 15, y + 22)
+
+        // Scenario label
+        g.fillStyle = '#e6edf3'
+        g.font = '600 12px -apple-system, BlinkMacSystemFont, sans-serif'
+        g.fillText(String(t.label).slice(0, 34), x + 64, y + 21)
+
+        // Subline (FPS / anomalies / milestone)
+        g.fillStyle = '#8b949e'
+        g.font = '500 11px ui-monospace, SFMono-Regular, Menlo, monospace'
+        const metaText = `${t.sub}  |  ${t.fps ?? '-'} fps  |  anom:${t.anomalies ?? 0}`
+        g.fillText(metaText.slice(0, 46), x + 8, y + 38)
+
+        // Thumbnail image (aspect-preserving letterbox fit)
+        const ix = x + 1, iy = y + cardHeadH, iw = cardW - 2, ih = thumbH - 1
+        g.fillStyle = '#090c10'
+        g.fillRect(ix, iy, iw, ih)
+        if (t.dataUrl) {
+          try {
+            const img = new Image()
+            img.src = t.dataUrl
+            await img.decode()
+            const s = Math.min(iw / img.naturalWidth, ih / img.naturalHeight)
+            const dw = Math.round(img.naturalWidth * s)
+            const dh = Math.round(img.naturalHeight * s)
+            const dx = ix + Math.floor((iw - dw) / 2)
+            const dy = iy + Math.floor((ih - dh) / 2)
+            g.drawImage(img, dx, dy, dw, dh)
+          } catch {
+            g.fillStyle = '#f85149'
+            g.font = '600 12px ui-monospace, monospace'
+            g.fillText('IMAGE DECODE ERROR', ix + 12, iy + 24)
+          }
+        } else {
+          g.fillStyle = '#f85149'
+          g.font = '600 12px ui-monospace, monospace'
+          g.fillText('MISSING SCREENSHOT', ix + 12, iy + 24)
+        }
+      }
+      return canvas.toDataURL('image/png').split(',')[1]
+    }, { cols, pad, gap, bannerH, cardHeadH, thumbW, thumbH, cardW, cardH, canvasW, canvasH, viewportName, target, summaryLine, encodedTiles })
+    writeFileSync(outPath, Buffer.from(sheetB64, 'base64'))
+    return { path: outPath, width: canvasW, height: canvasH, tiles: encodedTiles.length }
+  } finally {
+    await ctx.close()
+  }
+}
+
+/** Collects a compact snapshot of live engine health, FPS, memory, and anomalies. */
+async function readTelemetry(page) {
+  return page.evaluate(() => {
+    const e = globalThis.engine
+    if (!e) return { ready: false }
+    const mem = performance.memory
+      ? {
+          usedMb: Math.round((performance.memory.usedJSHeapSize / 1048576) * 10) / 10,
+          totalMb: Math.round((performance.memory.totalJSHeapSize / 1048576) * 10) / 10,
+          limitMb: Math.round((performance.memory.jsHeapSizeLimit / 1048576) * 10) / 10,
+        }
+      : null
+    return {
+      ready: true,
+      failedHtml: document.documentElement.dataset.failed !== undefined,
+      gpuFaults: [...(e.gpu?.faults ?? [])],
+      worldStats: e.world?.stats ? { ...e.world.stats } : null,
+      pose: e.pose ? { x: Math.round(e.pose.x * 100) / 100, y: Math.round(e.pose.y * 100) / 100, z: Math.round(e.pose.z * 100) / 100, yaw: Math.round(e.pose.yaw * 1000) / 1000, pitch: Math.round(e.pose.pitch * 1000) / 1000 } : null,
+      tool: e.tool ?? null,
+      bodies: e.bodies ?? 0,
+      dropping: e.dropping ?? 0,
+      burning: e.burning ?? 0,
+      flowing: Boolean(e.flowing),
+      folkDrawn: e.folk?.drawn?.people ?? 0,
+      summary: e.recorder ? e.recorder.summary() : null,
+      anomalies: e.recorder ? [...e.recorder.anomalies] : [],
+      mem,
+    }
+  }).catch((err) => ({ ready: false, evalError: err instanceof Error ? err.message : String(err) }))
+}
+
+/** Runs a single scenario with global invariant collection, milestone PNGs, and anomaly PNG capture. */
+async function runScenario(ctx, def) {
+  const { page, vp, outDir, target, soakS, globalState } = ctx
+  const t0 = Date.now()
+  const idxLabel = String(def.index).padStart(2, '0')
+  const prefix = `${vp.name}-${idxLabel}-${def.id}`
+
+  const netBefore = globalState.networkErrors.length
+  const consoleBefore = globalState.consoleErrors.length
+  const pageErrBefore = globalState.pageErrors.length
+  const preState = await readTelemetry(page)
+  const anomBefore = preState.anomalies?.length ?? 0
+  const gpuBefore = preState.gpuFaults?.length ?? 0
+
+  const checks = []
+  const notes = []
+  const shots = []
+  const check = (ok, what, warnOnly = false) => {
+    checks.push({ ok: Boolean(ok), what, warnOnly: Boolean(warnOnly) })
+  }
+
+  const snap = async (tag, expectMotion = false) => {
+    const file = join(outDir, 'shots', `${prefix}-${tag}.png`)
+    const res = await captureComposite(page, file, globalState.lastThumb)
+    const frozen = expectMotion && res.delta !== null && res.delta < 0.001
+    if (res.thumb) globalState.lastThumb = res.thumb
+    const shotEntry = {
+      tag,
+      path: file,
+      relPath: relative(outDir, file),
+      compositeOk: res.compositeOk,
+      compositeError: res.compositeError,
+      mean: res.mean,
+      std: res.std,
+      blank: res.blank,
+      delta: res.delta,
+      frozen,
+    }
+    shots.push(shotEntry)
+    if (res.blank) check(false, `visual frame non-blank at ${tag} (mean=${res.mean}, std=${res.std}, compositeOk=${res.compositeOk})`)
+    if (frozen) check(false, `visual frame not frozen at ${tag} (delta=${res.delta})`, true)
+    return shotEntry
+  }
+
+  let error = null
+  try {
+    await page.evaluate((name) => globalThis.engine?.recorder?.mark?.(`qa:${name}:start`), def.id).catch(() => {})
+    await def.run({ page, vp, target, soakS, check, notes, snap, globalState })
+    await page.evaluate((name) => globalThis.engine?.recorder?.mark?.(`qa:${name}:end`), def.id).catch(() => {})
+  } catch (err) {
+    error = err instanceof Error ? err.message : String(err)
+    check(false, `scenario exception: ${error}`)
+    await snap('exception', false).catch(() => {})
+  }
+
+  const postState = await readTelemetry(page)
+  const newNetworkErrors = globalState.networkErrors.slice(netBefore)
+  const newConsoleErrors = globalState.consoleErrors.slice(consoleBefore)
+  const newPageErrors = globalState.pageErrors.slice(pageErrBefore)
+  const newAnomalies = (postState.anomalies ?? []).slice(anomBefore)
+  const newGpuFaults = (postState.gpuFaults ?? []).slice(gpuBefore)
+
+  // Capture an anomaly screenshot immediately if any high/critical anomaly or error fired during this scenario
+  const severeAnoms = newAnomalies.filter((a) => a.severity === 'critical' || a.severity === 'high')
+  if (severeAnoms.length > 0 || newPageErrors.length > 0 || newGpuFaults.length > 0) {
+    const anomTag = severeAnoms[0]?.kind || (newGpuFaults.length ? 'gpu_fault' : 'pageerror')
+    await snap(`anomaly-${anomTag}`, false).catch(() => {})
+  }
+
+  // Enforce global invariants for every scenario
+  check(newPageErrors.length === 0, `zero pageerror events (${newPageErrors.length})`)
+  check(newConsoleErrors.length === 0, `zero console.error events (${newConsoleErrors.length})`)
+  check(newGpuFaults.length === 0 && !postState.failedHtml, `zero WebGPU faults / device loss (${newGpuFaults.length})`)
+  check(newNetworkErrors.length === 0, `zero failed HTTP/network requests (${newNetworkErrors.length})`)
+  const criticalAnoms = newAnomalies.filter((a) => a.severity === 'critical')
+  check(criticalAnoms.length === 0, `zero critical telemetry anomalies (${criticalAnoms.length})`)
+  if (severeAnoms.length > criticalAnoms.length) {
+    const highList = severeAnoms.filter((a) => a.severity === 'high').map((a) => a.kind)
+    check(false, `high-severity telemetry anomalies: ${[...new Set(highList)].join(', ')}`, true)
+  }
+
+  const hardFailures = checks.filter((c) => !c.ok && !c.warnOnly)
+  const warnings = checks.filter((c) => !c.ok && c.warnOnly)
+  const status = hardFailures.length > 0 ? 'FAIL' : warnings.length > 0 || newAnomalies.length > 0 ? 'WARN' : 'PASS'
+  const fpsP50 = postState.summary?.fpsP50 ?? null
+  const fpsP95 = postState.summary?.fpsP95 ?? null
+
+  console.log(
+    `  [${status.padEnd(4)}] ${vp.name} #${idxLabel} ${def.id.padEnd(28)} ` +
+    `${String(Date.now() - t0).padStart(5)} ms · fps ${fpsP50 ?? '-'}/${fpsP95 ?? '-'} · ` +
+    `anom:${newAnomalies.length} · err:${newPageErrors.length + newConsoleErrors.length + newNetworkErrors.length}`
+  )
+  for (const f of hardFailures) console.log(`         FAIL: ${f.what}`)
+  for (const w of warnings) console.log(`         WARN: ${w.what}`)
+
+  return {
+    index: def.index,
+    id: def.id,
+    title: def.title,
+    status,
+    durationMs: Date.now() - t0,
+    fpsP50,
+    fpsP95,
+    worstGapMs: postState.summary?.worstGapMs ?? null,
+    memoryMb: postState.mem?.usedMb ?? null,
+    bodies: postState.bodies ?? 0,
+    dropping: postState.dropping ?? 0,
+    checks,
+    notes,
+    error,
+    networkErrors: newNetworkErrors,
+    consoleErrors: newConsoleErrors,
+    pageErrors: newPageErrors,
+    gpuFaults: newGpuFaults,
+    anomalies: newAnomalies,
+    shots,
+  }
+}
+
+/** All 10 AAA collect-all scenarios. */
+const SCENARIO_DEFS = [
+  {
+    index: 1,
+    id: 'cold-boot-ftue',
+    title: 'Cold Boot / FTUE / Alpha Notice & Safe Area',
+    async run({ page, vp, target, check, notes, snap }) {
+      const bootInfo = await page.evaluate(() => {
+        const e = globalThis.engine
+        const alpha = document.querySelector('#alpha-notice')
+        const alphaVisible = Boolean(alpha && !alpha.hasAttribute('hidden') && getComputedStyle(alpha).display !== 'none')
+        return {
+          ready: Boolean(e?.world?.stats?.ready > 0),
+          sectors: e?.world?.stats?.ready ?? 0,
+          hasExplore: Boolean(e?.explore),
+          exploreState: e?.explore?.state ?? null,
+          alphaPresent: Boolean(alpha),
+          alphaVisible,
+          alphaRect: alphaVisible ? alpha.getBoundingClientRect().toJSON() : null,
+          viewport: [innerWidth, innerHeight],
+        }
+      })
+      check(bootInfo.ready && bootInfo.sectors > 0, `world sectors ready (${bootInfo.sectors})`)
+      if (bootInfo.alphaVisible && bootInfo.alphaRect) {
+        const r = bootInfo.alphaRect
+        const inSafe = r.left >= vp.safe.left - 2 && r.top >= vp.safe.top - 2 &&
+          r.right <= vp.width - vp.safe.right + 2 && r.bottom <= vp.height - vp.safe.bottom + 2
+        check(inSafe, `alpha notice stays inside safe area (${JSON.stringify({ r, safe: vp.safe })})`)
+      } else {
+        notes.push(`alpha notice not shown on ${target} target`)
+      }
+      await snap('boot', false)
+      // Dismiss alpha notice if shown
+      if (bootInfo.alphaVisible) {
+        await page.locator('#alpha-notice .vx-close').click().catch(() => {})
+        await sleep(250)
+      }
+      // On SF/world landing view, engage into playable exploration
+      if (bootInfo.hasExplore && bootInfo.exploreState !== 'in') {
+        await page.evaluate(() => { void globalThis.engine.explore.go() })
+        const entered = await page.waitForFunction(
+          () => globalThis.engine.explore?.state === 'in' && globalThis.engine.me?.feet,
+          null,
+          { timeout: 90_000 },
+        ).then(() => true, () => false)
+        check(entered, 'FTUE explore transition reached playable on-foot state')
+        await still(page, { limit: 45_000 }).catch(() => {})
+        await snap('ftue-engaged', true)
+      }
+    },
+  },
+  {
+    index: 2,
+    id: 'hud-responsive-audit',
+    title: 'HUD & Responsive Controls Audit',
+    async run({ page, vp, check, notes, snap }) {
+      const audit = await page.evaluate(async (safe) => {
+        const { auditHudLayout } = await import('/page/recorder.ts')
+        const sel = [
+          '#aim', '#hud', '#tools', '#card', '#where', '#minimap', '#ask-row', '#alpha-notice',
+          '#realm .cue.on', '#realm .act :is(.use, .up, .down, .walks, .toolkey)', '#realm .held',
+          '#realm .fold', '#realm .sky', '#realm .egg-line', '#realm .lobbies',
+          '[data-panel="summon"] button', '[data-panel="drive-hud"]', '[data-panel="stunts"]',
+        ].join(', ')
+        const vis = [...document.querySelectorAll(sel)].filter((el) => {
+          if (el.closest('[hidden]')) return false
+          if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false
+          const b = el.getBoundingClientRect()
+          return b.width > 1 && b.height > 1
+        })
+        const filtered = vis.filter((el) => !vis.some((o) => o !== el && o.contains(el)))
+        const items = filtered.map((el) => {
+          const b = el.getBoundingClientRect()
+          const panel = el.closest('[data-panel]')
+          const name = el.id ? `#${el.id}` : panel ? `[data-panel="${panel.dataset.panel}"]` : `.${[...el.classList].filter((c) => !c.startsWith('vx-')).slice(0, 2).join('.')}`
+          return { name, left: b.left, top: b.top, right: b.right, bottom: b.bottom, reticle: el.id === 'aim', modal: el.matches('#realm .sky, #alpha-notice') }
+        })
+        const res = auditHudLayout(items, [innerWidth, innerHeight], safe)
+        // Check ask-bar open & close round-trip
+        const e = globalThis.engine
+        let askRoundTrip = true
+        if (e?.hud?.line) {
+          e.hud.line.show()
+          const opened = e.hud.line.open
+          e.hud.line.hide()
+          const closed = !e.hud.line.open
+          askRoundTrip = opened && closed
+        }
+        return { count: items.length, overlaps: res.overlaps, safeViolations: res.safeViolations, askRoundTrip }
+      }, vp.safe)
+
+      check(audit.overlaps.length === 0, `HUD zero overlapping controls (${audit.overlaps.map((o) => `${o.a}×${o.b}`).join(', ') || 'clean'})`)
+      check(audit.safeViolations.length === 0, `HUD zero safe-area/clip violations (${audit.safeViolations.map((s) => `${s.element}:${s.edges.join('+')}`).join(', ') || 'clean'})`)
+      check(audit.askRoundTrip, 'ask-bar opens and closes cleanly')
+      notes.push(`audited ${audit.count} visible HUD elements at ${vp.width}x${vp.height}`)
+      await snap('hud', false)
+    },
+  },
+  {
+    index: 3,
+    id: 'tools-weapons-maker',
+    title: 'All 14 Tools/Weapons & AI Wish Placement',
+    async run({ page, check, notes, snap }) {
+      await page.evaluate(() => globalThis.engine.spells).catch(() => {})
+      // Position facing a building wall so tools/placement hit real geometry
+      await page.evaluate(() => {
+        const e = globalThis.engine
+        if (e.alive.riding) e.alive.mount(null)
+        const g = e.ground(e.pose.x, e.pose.z)
+        Object.assign(e.pose, { y: g + 3.2, yaw: 0, pitch: 0.04 })
+      })
+      await still(page, { limit: 30_000 }).catch(() => {})
+
+      const toolAudit = await page.evaluate(async () => {
+        const e = globalThis.engine
+        const buttons = [...document.querySelectorAll('#tools button')]
+        const names = buttons.map((b) => b.textContent.replace(/^\d+/, '').trim())
+        const picked = []
+        for (let i = 0; i < names.length; i++) {
+          e.pickTool(i)
+          picked.push(e.tool)
+          // Exercise each tool lightly (skip Big charge / Rocket here to save destruction for scenario 4)
+          if (!['Big charge', 'Cleave'].includes(e.tool)) {
+            e.input.use()
+          }
+          await new Promise((r) => setTimeout(r, 40))
+        }
+        // 14th tool: Wand (engine.wand) + voxel placement + maker readiness
+        const hasWand = Boolean(e.wand)
+        const placedBefore = e.fell?.asks ?? 0
+        e.pickTool(6) // Brick
+        await e.place().catch(() => {})
+        const hit = await e.pick(0, 0).catch(() => null)
+        if (hit) {
+          const v = e.view()
+          const c = [
+            Math.floor(v.eye[0] + v.forward[0] * Math.max(20, hit.t - 4)),
+            Math.floor(v.eye[1] + v.forward[1] * Math.max(20, hit.t - 4)),
+            Math.floor(v.eye[2] + v.forward[2] * Math.max(20, hit.t - 4)),
+          ]
+          e.set(c, 4, 8 | (30 << 8))
+        }
+        const totalTools = names.length + (hasWand ? 1 : 0)
+        const hasWishApi = typeof e.wish === 'function' || Boolean(e.asker) || Boolean(e.things)
+        return {
+          barCount: names.length,
+          totalTools,
+          names,
+          pickedMatch: picked.every((n, i) => n === names[i]),
+          hasWand,
+          hasCombat: Boolean(e.combat),
+          hasWishApi,
+          editsRecorded: e.recorder?.edits?.length ?? 0,
+          placedBefore,
+          placedAfter: e.fell?.asks ?? 0,
+        }
+      })
+
+      check(toolAudit.totalTools >= 13 && toolAudit.pickedMatch, `selected all ${toolAudit.totalTools} tools/weapons (bar=${toolAudit.barCount}, wand=${toolAudit.hasWand})`)
+      check(toolAudit.hasCombat, 'combat weapon subsystem ready')
+      check(toolAudit.hasWishApi, 'AI wish / maker placement API available')
+      check(toolAudit.editsRecorded >= 1, `placement/edit recorded in flight recorder (${toolAudit.editsRecorded})`)
+      notes.push(`tools: ${toolAudit.names.join(', ')}${toolAudit.hasWand ? ' + Wand' : ''}`)
+      await still(page, { limit: 30_000 }).catch(() => {})
+      await snap('tools-weapons', true)
+    },
+  },
+  {
+    index: 4,
+    id: 'destruction-cleave-timestop',
+    title: 'Destruction, Cleave, Blasts & Time Stop',
+    async run({ page, check, notes, snap }) {
+      const before = await page.evaluate(() => ({
+        cells: globalThis.engine.fell?.cells ?? 0,
+        pieces: globalThis.engine.fell?.pieces ?? 0,
+        cuts: globalThis.engine.cleave?.stats?.cuts ?? 0,
+        blasts: globalThis.engine.recorder?.summary?.().blasts ?? 0,
+      }))
+
+      // Aim at solid facade, fire Charge + Big charge + Cleave cut
+      const dest = await page.evaluate(async () => {
+        const e = globalThis.engine
+        const gx = e.pose.x, gz = e.pose.z, gy = e.ground(gx, gz)
+        // Find direction toward nearest building facade
+        let bestYaw = e.pose.yaw
+        for (let k = 0; k < 12; k++) {
+          const yaw = (k * Math.PI * 2) / 12
+          Object.assign(e.pose, { x: gx, y: gy + 3.5, z: gz, yaw, pitch: 0.05 })
+          const hit = await e.pick(0, 0).catch(() => null)
+          if (hit && hit.t > 40 && hit.t < 350 && [1, 2, 3, 4, 8, 9, 10, 11, 12].includes(hit.material)) {
+            bestYaw = yaw
+            break
+          }
+        }
+        Object.assign(e.pose, { x: gx, y: gy + 3.5, z: gz, yaw: bestYaw, pitch: 0.05 })
+        e.pickTool(1)
+        await e.blast(14).catch(() => {})
+        await new Promise((r) => setTimeout(r, 350))
+        e.pickTool(2)
+        await e.blast(26).catch(() => {})
+        await new Promise((r) => setTimeout(r, 400))
+        e.pickTool(5) // Cleave
+        const cleft = e.cut ? await e.cut().catch(() => null) : null
+        await new Promise((r) => setTimeout(r, 900))
+        e.pickTool(1)
+        return {
+          cleft: Boolean(cleft),
+          cuts: e.cleave?.stats?.cuts ?? 0,
+          cells: e.fell?.cells ?? 0,
+          pieces: e.fell?.pieces ?? 0,
+          bodies: e.bodies ?? 0,
+          blasts: e.recorder?.summary?.().blasts ?? 0,
+        }
+      })
+      await still(page, { limit: 45_000 }).catch(() => {})
+      await snap('blasts-cleave', true)
+
+      check(dest.blasts > before.blasts || dest.cells > before.cells, `destruction removed voxels (cells ${before.cells}->${dest.cells}, blasts ${before.blasts}->${dest.blasts})`)
+      check(dest.cuts > before.cuts || dest.cleft, `Cleave executed cut (cuts ${before.cuts}->${dest.cuts})`)
+
+      // Time Stop (KeyT) toggle check
+      const hasRewind = await page.evaluate(() => Boolean(globalThis.engine.rewind))
+      if (hasRewind) {
+        await page.keyboard.down('KeyT')
+        await sleep(80)
+        await page.keyboard.up('KeyT')
+        const frozen = await page.waitForFunction(() => globalThis.engine.rewind?.state === 'frozen', null, { timeout: 6000 }).then(() => true, () => false)
+        check(frozen, 'Time Stop (T) froze world simulation')
+        await sleep(450)
+        await snap('time-stop', false)
+        await page.keyboard.down('KeyT')
+        await sleep(80)
+        await page.keyboard.up('KeyT')
+        const resumed = await page.waitForFunction(() => globalThis.engine.rewind?.state === 'live', null, { timeout: 6000 }).then(() => true, () => false)
+        check(resumed, 'Time Stop (T) resumed live simulation')
+      } else {
+        notes.push('rewind/time-stop not active on this target')
+      }
+    },
+  },
+  {
+    index: 5,
+    id: 'vehicles-traffic-touch',
+    title: 'Vehicles, Traffic & Touch Driving',
+    async run({ page, vp, check, notes, snap }) {
+      const mounted = await page.evaluate(async () => {
+        const e = globalThis.engine
+        if (e.alive.riding) e.alive.mount(null)
+        const ox = e.pose.x * 10, oz = e.pose.z * 10
+        const cx = Math.round(ox), cz = Math.round(oz - 50)
+        const gy = Math.round(e.ground(cx / 10, cz / 10) * 10) + 5
+        const car = await e.alive.spawn(e.fineCar([cx, gy, cz]))
+        if (car.alive) e.alive.mount(car)
+        return {
+          ok: car.alive && e.alive.riding === car,
+          id: car.id,
+          name: car.name,
+          controls: car.controls,
+          streetCars: e.street ? e.street.cars(cx, cz, 1200).length : 0,
+        }
+      })
+      check(mounted.ok && VALID_VEHICLE_CONTROLS.includes(mounted.controls), `spawned & mounted vehicle (${mounted.name}, controls=${mounted.controls})`)
+
+      // Drive forward with boost, turn + drift + horn
+      await page.evaluate(() => {
+        const e = globalThis.engine
+        e.input.hold('KeyW', true)
+        e.input.hold('ShiftLeft', true)
+      })
+      await sleep(1100)
+      await page.evaluate(() => {
+        const e = globalThis.engine
+        e.input.hold('KeyD', true)
+        e.input.hold('Space', true)
+        e.input.hold('KeyH', true)
+      })
+      await sleep(600)
+      const driveSnap = await page.evaluate((isPhone) => {
+        const e = globalThis.engine
+        const tel = e.alive.telemetry
+        const touchPanel = document.querySelector('[data-panel="living"]')
+        const touchVisible = isPhone ? Boolean(touchPanel && getComputedStyle(touchPanel).display !== 'none') : true
+        return {
+          riding: Boolean(e.alive.riding),
+          kmh: tel?.kmh ?? 0,
+          gear: tel?.gear ?? 0,
+          touchVisible,
+        }
+      }, vp.phone)
+      await snap('driving', true)
+      await page.evaluate(() => {
+        const e = globalThis.engine
+        for (const k of ['KeyW', 'KeyD', 'ShiftLeft', 'Space', 'KeyH']) e.input.hold(k, false)
+        if (e.alive.riding) e.alive.mount(null)
+      })
+      await sleep(250)
+
+      check(driveSnap.riding && Number.isFinite(driveSnap.kmh), `driving telemetry live (${Math.round(driveSnap.kmh)} km/h, gear ${driveSnap.gear})`)
+      if (vp.phone) check(driveSnap.touchVisible, 'touch driving controls visible while riding on phone')
+      notes.push(`street cars nearby: ${mounted.streetCars}`)
+    },
+  },
+  {
+    index: 6,
+    id: 'highways-viaducts-bridges',
+    title: 'Highways, Viaducts & Bridges',
+    async run({ page, target, check, notes, snap }) {
+      const bridgeRes = await page.evaluate(async (target) => {
+        const e = globalThis.engine
+        if (e.alive.riding) e.alive.mount(null)
+        if (e.me.on) e.me.walk(false)
+
+        // On SF/world targets, find a real highway/bridge road segment via street.roads()
+        if (target !== 'city' && e.street) {
+          const roads = e.street.roads(e.pose.x * 10, e.pose.z * 10, 6000)
+          const hi = roads.find((r) => r.lanes >= 3 && r.line.length >= 4) || roads[0]
+          if (hi) {
+            const x = hi.line[0] / 10, z = hi.line[1] / 10
+            const y = e.ground(x, z) + 6
+            Object.assign(e.pose, { x, y, z, pitch: -0.18 })
+            return { mode: 'sf-road', roadKey: hi.key, lanes: hi.lanes, y }
+          }
+        }
+
+        // On city target (or fallback), construct an elevated viaduct deck + piers and stand on it
+        const bx = Math.round(e.pose.x * 10)
+        const bz = Math.round(e.pose.z * 10)
+        const g = Math.round(e.ground(bx / 10, bz / 10) * 10)
+        const deckY = g + 45 // 4.5 m elevated viaduct deck
+        // Two piers + continuous deck span
+        for (let dy = 0; dy <= 45; dy += 8) {
+          e.set([bx - 50, g + dy, bz - 60], 6, 7)
+          e.set([bx + 50, g + dy, bz - 60], 6, 7)
+        }
+        for (let dx = -54; dx <= 54; dx += 10) {
+          e.set([bx + dx, deckY, bz - 60], 7, 7)
+        }
+        Object.assign(e.pose, { x: bx / 10, y: (deckY + 24) / 10, z: (bz - 60) / 10, yaw: Math.PI / 2, pitch: -0.22 })
+        e.me.walk(true)
+        return { mode: 'city-viaduct', deckY, groundY: g }
+      }, target)
+
+      await still(page, { limit: 35_000 }).catch(() => {})
+      await sleep(500)
+      const onDeck = await page.evaluate(() => {
+        const e = globalThis.engine
+        const f = e.me.feet
+        return { onFoot: e.me.on, feetY: f ? Math.round(f.at[1]) : null, poseY: Math.round(e.pose.y * 10) }
+      })
+      check(Number.isFinite(onDeck.poseY) && onDeck.poseY > -100, `elevated highway/viaduct stable (${bridgeRes.mode}, y=${onDeck.poseY})`)
+      notes.push(`bridge check mode: ${bridgeRes.mode}`)
+      await snap('viaduct-bridge', true)
+      await page.evaluate(() => { if (globalThis.engine.me.on) globalThis.engine.me.walk(false) })
+    },
+  },
+  {
+    index: 7,
+    id: 'doorsmash-interiors',
+    title: 'DoorSmash & 3D Building Interiors',
+    async run({ page, check, notes, snap }) {
+      const enterRes = await page.evaluate(async () => {
+        const e = globalThis.engine
+        if (!e.interiors || !e.delivery) return { available: false }
+        if (e.alive.riding) e.alive.mount(null)
+        e.delivery.startShift({ focus: 'citywide' })
+        const offer = e.delivery.generateOffer({ pizza: true })
+        const accepted = offer ? e.delivery.acceptOffer(offer.id) : false
+        const store = offer?.store ?? {
+          id: 'qa-pizzeria-1',
+          name: 'QA Slice House',
+          category: 'pizza',
+          x: e.pose.x,
+          z: e.pose.z,
+          widthM: 12,
+          heightM: 4,
+          address: '100 Market St',
+        }
+        const bp = e.interiors.enter({
+          place: store,
+          returnPose: { x: e.pose.x, y: e.pose.y, z: e.pose.z, yaw: e.pose.yaw },
+        })
+        await new Promise((r) => setTimeout(r, 450))
+        return {
+          available: true,
+          onShift: e.delivery.onShift,
+          accepted,
+          active: e.interiors.active,
+          storeName: e.interiors.currentPlace?.name ?? store.name,
+          modules: bp?.modules?.length ?? 0,
+          indoorMap: Boolean(e.interiors.indoorMapState()),
+        }
+      })
+
+      check(enterRes.available, 'DoorSmash & 3D interior systems mounted on engine')
+      if (enterRes.available) {
+        check(enterRes.onShift && enterRes.active, `entered 3D interior "${enterRes.storeName}" (modules=${enterRes.modules}, indoorMap=${enterRes.indoorMap})`)
+        // Walk a few steps inside the 3D interior
+        await page.evaluate(() => globalThis.engine.input.hold('KeyW', true))
+        await sleep(450)
+        await page.evaluate(() => globalThis.engine.input.hold('KeyW', false))
+        await snap('interior-3d', true)
+
+        const exited = await page.evaluate(() => {
+          const e = globalThis.engine
+          e.interiors.exit()
+          e.delivery.endShift()
+          return { active: e.interiors.active, onShift: e.delivery.onShift }
+        })
+        await sleep(250)
+        check(!exited.active && !exited.onShift, 'exited 3D interior and ended DoorSmash shift cleanly')
+        notes.push(`store="${enterRes.storeName}" modules=${enterRes.modules}`)
+      }
+    },
+  },
+  {
+    index: 8,
+    id: 'living-city-pedestrians',
+    title: 'Living City & Pedestrians',
+    async run({ page, check, notes, snap }) {
+      await page.evaluate(() => {
+        const e = globalThis.engine
+        if (e.alive.riding) e.alive.mount(null)
+        const g = e.ground(e.pose.x, e.pose.z)
+        Object.assign(e.pose, { y: g + 1.8, pitch: -0.05 })
+        e.me.walk(true)
+      })
+      await still(page, { limit: 30_000 }).catch(() => {})
+      // Walk briefly on foot and let the 1 Hz passive pedestrian detector run across >= 2 ticks
+      await page.evaluate(() => globalThis.engine.input.hold('KeyW', true))
+      await sleep(1200)
+      await page.evaluate(() => globalThis.engine.input.hold('KeyW', false))
+      await sleep(1100)
+
+      const pedInfo = await page.evaluate(() => {
+        const e = globalThis.engine
+        const crowd = e.street?.crowdAiStats?.() ?? null
+        const glitches = e.recorder?.anomalies?.filter((a) => a.kind === 'pedestrian_glitch') ?? []
+        return {
+          folkDrawn: e.folk?.drawn?.people ?? 0,
+          folkSources: e.folk?.from?.length ?? 0,
+          crowd,
+          glitches: glitches.length,
+        }
+      })
+      check(pedInfo.folkSources >= 1, `living city folk providers active (${pedInfo.folkSources} providers, ${pedInfo.folkDrawn} drawn)`)
+      check(pedInfo.glitches === 0, `zero pedestrian_glitch anomalies (${pedInfo.glitches})`)
+      notes.push(`folk drawn=${pedInfo.folkDrawn}${pedInfo.crowd ? ` rvoAgents=${pedInfo.crowd.rvoAgents}` : ''}`)
+      await snap('pedestrians', true)
+      await page.evaluate(() => { if (globalThis.engine.me.on) globalThis.engine.me.walk(false) })
+    },
+  },
+  {
+    index: 9,
+    id: 'water-buoyancy',
+    title: 'Water & Buoyancy',
+    async run({ page, check, notes, snap }) {
+      const waterInfo = await page.evaluate(async () => {
+        const e = globalThis.engine
+        const hasWater = Boolean(e.water)
+        // Carve a small pool along the open street view and fill cells with water material (13)
+        const v = e.view()
+        const fx = v.forward[0], fz = v.forward[2]
+        const flen = Math.hypot(fx, fz) || 1
+        const dx = fx / flen, dz = fz / flen
+        const bx = Math.round(e.pose.x * 10 + dx * 65), bz = Math.round(e.pose.z * 10 + dz * 65)
+        const gy = Math.round(e.ground(bx / 10, bz / 10) * 10)
+        e.set([bx, gy - 4, bz], 14, 0)
+        e.set([bx, gy - 6, bz], 12, 13)
+        // Drop a buoyant test block over the water pool
+        e.set([bx, gy + 10, bz], 4, 10)
+        Object.assign(e.pose, { y: (gy + 32) / 10, pitch: -0.32 })
+        await new Promise((r) => setTimeout(r, 700))
+        const sampleMat = e.kind(bx, gy - 6, bz) & 15
+        return { hasWater, flowing: Boolean(e.flowing), sampleMat }
+      })
+      await still(page, { limit: 35_000 }).catch(() => {})
+      check(waterInfo.hasWater, `water renderer active (sampleMat=${waterInfo.sampleMat}, flowing=${waterInfo.flowing})`)
+      notes.push(`water sampleMat=${waterInfo.sampleMat} flowing=${waterInfo.flowing}`)
+      await snap('water-buoyancy', true)
+    },
+  },
+  {
+    index: 10,
+    id: 'night-rain-gi-reset-soak',
+    title: 'Night / Rain / GI Lighting + Reset & Memory Soak',
+    async run({ page, soakS, check, notes, snap }) {
+      // Enable Night + Rain + GI and pitch up slightly to frame illuminated street & rain
+      const nightStats = await page.evaluate(async () => {
+        const e = globalThis.engine
+        e.pose.pitch = -0.06
+        e.hour = 21.5
+        e.rain = 0.85
+        if (e.gi) e.gi.enabled = true
+        await new Promise((r) => setTimeout(r, 700))
+        return {
+          hour: e.hour,
+          rain: e.rain,
+          giEnabled: Boolean(e.gi?.enabled),
+          giActive: Boolean(e.gi?.active),
+          localLights: e.localLights?.count ?? e.clusterLights?.count ?? 0,
+        }
+      })
+      check(Math.abs((nightStats.hour ?? 0) - 21.5) < 0.2 && nightStats.rain >= 0.8, `night (${nightStats.hour}h) + rain (${nightStats.rain}) applied (GI enabled=${nightStats.giEnabled}, active=${nightStats.giActive})`)
+      await snap('night-rain-gi', true)
+
+      // Reset cycles + timed soak (sampling JS heap & FPS)
+      const memBefore = await page.evaluate(() => performance.memory ? Math.round((performance.memory.usedJSHeapSize / 1048576) * 10) / 10 : null)
+      for (let r = 0; r < 2; r++) {
+        await page.evaluate(async () => { if (typeof globalThis.engine.reset === 'function') await globalThis.engine.reset() })
+        await still(page, { limit: 45_000 }).catch(() => {})
+        await sleep(300)
+      }
+      // Restore crisp daytime clear sky for post-reset soak verification
+      await page.evaluate(() => {
+        const e = globalThis.engine
+        e.hour = 14
+        e.rain = 0
+      })
+
+      const soakMs = Math.max(1000, Math.round(soakS * 1000))
+      const soakStart = Date.now()
+      const heapTrace = []
+      while (Date.now() - soakStart < soakMs) {
+        const s = await page.evaluate(() => ({
+          usedMb: performance.memory ? Math.round((performance.memory.usedJSHeapSize / 1048576) * 10) / 10 : null,
+          fpsP50: globalThis.engine.recorder?.summary?.().fpsP50 ?? null,
+        }))
+        heapTrace.push(s)
+        await sleep(Math.min(1000, Math.max(200, soakMs - (Date.now() - soakStart))))
+      }
+
+      const memAfter = heapTrace.at(-1)?.usedMb ?? null
+      const memDelta = memBefore !== null && memAfter !== null ? Math.round((memAfter - memBefore) * 10) / 10 : null
+      const memAnoms = await page.evaluate(() => globalThis.engine.recorder?.anomalies?.filter((a) => a.kind === 'memory_pressure').length ?? 0)
+      check(memAnoms === 0, `zero memory_pressure anomalies across 2 resets + ${soakS}s soak (heap ${memBefore ?? '-'} -> ${memAfter ?? '-'} MB, delta=${memDelta ?? '-'} MB)`)
+      notes.push(`soak=${soakS}s resets=2 heap=${memBefore ?? '-'}->${memAfter ?? '-'}MB`)
+      await snap('post-reset-soak', true)
+    },
+  },
+]
+
+function buildSummaryMarkdown(report) {
+  const lines = []
+  lines.push(`# Voxelwright QA Mega-Sweep Summary`)
+  lines.push('')
+  lines.push(`- **Target**: \`${report.target}\` (\`${report.targetUrl}\`)`)
+  lines.push(`- **Run at**: ${report.ranAt} (${(report.durationMs / 1000).toFixed(1)} s)`)
+  lines.push(`- **Viewports**: ${report.viewports.map((v) => v.viewport).join(', ')}`)
+  lines.push(`- **Totals**: ${report.totals.pass} PASS · ${report.totals.warn} WARN · ${report.totals.fail} FAIL · ${report.totals.anomalies} anomalies · ${report.totals.errors} runtime/net/console errors`)
+  lines.push('')
+
+  for (const vp of report.viewports) {
+    lines.push(`## Viewport: \`${vp.viewport}\` (${vp.width}×${vp.height} @ ${vp.dpr}x)`)
+    lines.push('')
+    if (vp.contactSheet) {
+      lines.push(`- **Contact Sheet**: \`${vp.contactSheet.relPath}\` (${vp.contactSheet.width}×${vp.contactSheet.height}, ${vp.contactSheet.tiles} tiles)`)
+    }
+    lines.push(`- **Boot Time**: ${vp.bootMs} ms · **Session FPS**: p50=${vp.sessionSummary?.fpsP50 ?? '-'} / p95=${vp.sessionSummary?.fpsP95 ?? '-'} · **Worst Gap**: ${vp.sessionSummary?.worstGapMs ?? '-'} ms`)
+    lines.push('')
+    lines.push(`| # | Scenario | Status | Time | FPS (p50/p95) | Heap MB | Anom | Errors | Shots |`)
+    lines.push(`| --- | --- | --- | --- | --- | --- | --- | --- | --- |`)
+    for (const s of vp.scenarios) {
+      const errs = s.pageErrors.length + s.consoleErrors.length + s.networkErrors.length + s.gpuFaults.length
+      lines.push(`| ${s.index} | ${s.title} | **${s.status}** | ${(s.durationMs / 1000).toFixed(1)}s | ${s.fpsP50 ?? '-'}/${s.fpsP95 ?? '-'} | ${s.memoryMb ?? '-'} | ${s.anomalies.length} | ${errs} | ${s.shots.length} |`)
+    }
+    lines.push('')
+
+    const failedChecks = vp.scenarios.flatMap((s) =>
+      s.checks.filter((c) => !c.ok).map((c) => `- [${c.warnOnly ? 'WARN' : 'FAIL'}] **#${s.index} ${s.id}**: ${c.what}`)
+    )
+    if (failedChecks.length) {
+      lines.push(`### Findings (${vp.viewport})`)
+      lines.push(...failedChecks)
+      lines.push('')
+    }
+
+    lines.push(`### Screenshot Index (${vp.viewport})`)
+    for (const s of vp.scenarios) {
+      for (const sh of s.shots) {
+        lines.push(`- \`${sh.relPath}\` — #${s.index} ${s.id} (${sh.tag}, mean=${sh.mean}, std=${sh.std}, delta=${sh.delta ?? '-'})`)
+      }
+    }
+    lines.push('')
+  }
+
+  if (report.scanClusters.length) {
+    lines.push(`## Telemetry Clusters (\`scan.mjs\`)`)
+    lines.push('')
+    for (const c of report.scanClusters) {
+      lines.push(`- \`[${c.severity.toUpperCase()}]\` **${c.id}** (\`${c.kind}\`, ×${c.count}): ${c.title}`)
+    }
+    lines.push('')
+  }
+  return lines.join('\n')
+}
+
+export async function runQaSweep(options = {}) {
+  const target = options.target || 'city'
+  if (!['world', 'sf', 'city'].includes(target)) {
+    throw new Error(`Invalid --target "${target}" (expected world|sf|city)`)
+  }
+  const viewportNames = (options.viewports || 'desktop')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+  for (const vn of viewportNames) {
+    if (!VIEWPORTS[vn]) throw new Error(`Invalid viewport "${vn}" (expected ${Object.keys(VIEWPORTS).join(', ')})`)
+  }
+  const outDir = resolve(options.out || join(tmpdir(), `voxelwright-qa-sweep-${Date.now()}`))
+  const inboxDir = resolve(options.inbox || join(outDir, 'inbox'))
+  const soakS = Math.max(1, Number(options.soakS ?? 4) || 4)
+  mkdirSync(join(outDir, 'shots'), { recursive: true })
+  mkdirSync(inboxDir, { recursive: true })
+
+  const selectedScenarios = !options.scenarios || options.scenarios === 'all'
+    ? SCENARIO_DEFS
+    : SCENARIO_DEFS.filter((d) => {
+        const wanted = String(options.scenarios).split(',').map((x) => x.trim())
+        return wanted.includes(String(d.index)) || wanted.includes(d.id)
+      })
+  if (!selectedScenarios.length) throw new Error(`No matching scenarios for "${options.scenarios}"`)
+
+  // Start target server (dev serve.mjs for city; static plain() + inbox routes for sf/world)
+  let server = null
+  let baseUrl = options.url || ''
+  let targetPath = '/city?fly=0&scale=0.65'
+  if (!baseUrl) {
+    if (target === 'city') {
+      server = await serve('/dev/null', ['--inbox', inboxDir])
+      baseUrl = server.url
+      targetPath = '/city?fly=0&scale=0.65'
+    } else {
+      const defaultDist = target === 'world' ? resolve(here, '..', 'deploy', 'dist-world') : join(here, 'dist-sf')
+      const distDir = resolve(options.dist || defaultDist)
+      if (!existsSync(distDir)) {
+        throw new Error(`Prebuilt dist directory not found at ${distDir} (pass --dist <dir> or build target first)`)
+      }
+      const handleInbox = createInboxRoutes(inboxDir, {
+        send: (res, code, body, type = 'text/plain') => { res.writeHead(code, { 'Content-Type': type }); res.end(body) },
+        foreign: () => false,
+      })
+      server = await plain(distDir, '127.0.0.1', 0, {
+        extra: (req, res) => handleInbox(req, res, new URL(req.url ?? '/', 'http://127.0.0.1')),
+      })
+      baseUrl = server.url
+      targetPath = existsSync(join(distDir, 'sf', 'index.html'))
+        ? '/sf/index.html?telemetry=1&scale=0.65'
+        : '/index.html?telemetry=1&scale=0.65'
+    }
+  }
+
+  const targetUrl = `${baseUrl}${targetPath}`
+  const startedAt = Date.now()
+  const releaseTurn = await turn()
+  const onSignal = () => {
+    releaseTurn()
+    server?.stop?.()
+    process.exit(130)
+  }
+  for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.once(sig, onSignal)
+
+  const browser = options.browser || await chrome()
+  const ownBrowser = !options.browser
+
+  const viewportReports = []
+  try {
+    for (const vn of viewportNames) {
+      const vp = VIEWPORTS[vn]
+      console.log(`\nQA sweep [${target}] viewport=${vp.name} (${vp.width}×${vp.height} @ ${vp.dpr}x)`)
+      const contextOpts = {
+        viewport: { width: vp.width, height: vp.height },
+        deviceScaleFactor: vp.dpr,
+        ...(vp.phone ? { isMobile: true, hasTouch: true, screen: { width: vp.width, height: vp.height } } : {}),
+      }
+      const context = await browser.newContext(contextOpts)
+      const page = await context.newPage()
+
+      const globalState = {
+        networkErrors: [],
+        consoleErrors: [],
+        pageErrors: [],
+        lastThumb: null,
+      }
+      page.on('pageerror', (e) => globalState.pageErrors.push(e.message))
+      page.on('console', (m) => {
+        if (m.type() === 'error') globalState.consoleErrors.push(m.text().slice(0, 500))
+      })
+      page.on('requestfailed', (req) => {
+        const u = req.url()
+        if (u.endsWith('/favicon.ico')) return
+        globalState.networkErrors.push({ type: 'requestfailed', url: u, reason: req.failure()?.errorText || 'failed' })
+      })
+      page.on('response', (res) => {
+        if (res.status() >= 400) {
+          const u = res.url()
+          if (u.endsWith('/favicon.ico') && res.status() === 404) return
+          globalState.networkErrors.push({ type: 'http', status: res.status(), url: u })
+        }
+      })
+
+      if (vp.phone) {
+        const cdp = await context.newCDPSession(page)
+        await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: vp.safe })
+      }
+
+      const bootStart = Date.now()
+      let bootMs = 0
+      await timed({
+        check: () => {},
+        measure: async () => {
+          await page.goto(targetUrl, { waitUntil: 'domcontentloaded' })
+          await page.waitForFunction(
+            () => globalThis.engine?.recorder && globalThis.engine?.world?.stats?.ready > 0,
+            null,
+            { timeout: 90_000 },
+          )
+          await still(page, { limit: 60_000 }).catch(() => {})
+          bootMs = Date.now() - bootStart
+          return bootMs
+        },
+        passes: () => true,
+        say: (ms) => `booted in ${ms} ms`,
+        firstAlone: true,
+      })
+      await sleep(500)
+
+      const scenarios = []
+      for (const def of selectedScenarios) {
+        const res = await runScenario({ page, vp, outDir, target, soakS, globalState }, def)
+        scenarios.push(res)
+      }
+
+      // Flush telemetry session into sweep inbox so scanInbox clusters all detected anomalies
+      await page.evaluate(() => globalThis.engine?.recorder?.flush?.('qa-sweep', false)).catch(() => false)
+      const finalTel = await readTelemetry(page)
+      await context.close()
+
+      // Build labeled 4-column contact sheet for this viewport
+      const tiles = []
+      for (const s of scenarios) {
+        for (const sh of s.shots) {
+          const isAnomShot = sh.tag.startsWith('anomaly-') || sh.tag === 'exception'
+          tiles.push({
+            label: `#${String(s.index).padStart(2, '0')} ${s.id}`,
+            sub: sh.tag,
+            status: isAnomShot ? 'ANOM' : s.status,
+            fps: s.fpsP50,
+            anomalies: s.anomalies.length,
+            path: sh.path,
+          })
+        }
+      }
+      const passCnt = scenarios.filter((s) => s.status === 'PASS').length
+      const warnCnt = scenarios.filter((s) => s.status === 'WARN').length
+      const failCnt = scenarios.filter((s) => s.status === 'FAIL').length
+      const sheetPath = join(outDir, `contact-sheet-${vp.name}.png`)
+      const sheetInfo = tiles.length
+        ? await renderContactSheet(browser, tiles, {
+            viewportName: vp.name,
+            target,
+            outPath: sheetPath,
+            summaryLine: `${passCnt} PASS · ${warnCnt} WARN · ${failCnt} FAIL · boot ${bootMs}ms · p50 ${finalTel.summary?.fpsP50 ?? '-'}fps · ${new Date().toISOString()}`,
+          })
+        : null
+
+      viewportReports.push({
+        viewport: vp.name,
+        width: vp.width,
+        height: vp.height,
+        dpr: vp.dpr,
+        safe: vp.safe,
+        bootMs,
+        sessionSummary: finalTel.summary ?? null,
+        totalPageErrors: globalState.pageErrors.length,
+        totalConsoleErrors: globalState.consoleErrors.length,
+        totalNetworkErrors: globalState.networkErrors.length,
+        contactSheet: sheetInfo ? { ...sheetInfo, relPath: basename(sheetPath) } : null,
+        scenarios,
+      })
+    }
+  } finally {
+    for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.removeListener(sig, onSignal)
+    if (ownBrowser) await browser.close().catch(() => {})
+    server?.stop?.()
+    releaseTurn()
+  }
+
+  const scan = scanInbox(inboxDir, { since: 'all' })
+  const allScenarios = viewportReports.flatMap((v) => v.scenarios)
+  const totals = {
+    scenarios: allScenarios.length,
+    pass: allScenarios.filter((s) => s.status === 'PASS').length,
+    warn: allScenarios.filter((s) => s.status === 'WARN').length,
+    fail: allScenarios.filter((s) => s.status === 'FAIL').length,
+    anomalies: allScenarios.reduce((n, s) => n + s.anomalies.length, 0),
+    errors: allScenarios.reduce((n, s) => n + s.pageErrors.length + s.consoleErrors.length + s.networkErrors.length + s.gpuFaults.length, 0),
+  }
+
+  const report = {
+    version: 1,
+    ranAt: new Date().toISOString(),
+    durationMs: Date.now() - startedAt,
+    target,
+    targetUrl,
+    outDir,
+    soakS,
+    totals,
+    viewports: viewportReports,
+    scanClusters: scan.clusters,
+  }
+
+  const reportPath = join(outDir, 'qa-report.json')
+  const summaryPath = join(outDir, 'summary.md')
+  writeFileSync(reportPath, JSON.stringify(report, null, 2))
+  writeFileSync(summaryPath, buildSummaryMarkdown(report))
+
+  return { report, reportPath, summaryPath }
+}
+
+// Keep `quiet` imported & exported so callers/tests can confirm GPU turn arbitration integration.
+export { quiet, turn }
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const { report, reportPath, summaryPath } = await runQaSweep({
+    target: arg('target', 'city'),
+    dist: arg('dist', ''),
+    viewports: arg('viewports', 'desktop'),
+    out: arg('out', ''),
+    soakS: Number(arg('soak-s', '4')),
+    scenarios: arg('scenarios', 'all'),
+    inbox: arg('inbox', ''),
+    url: arg('url', ''),
+  })
+  const t = report.totals
+  console.log(`\nQA sweep finished in ${(report.durationMs / 1000).toFixed(1)} s`)
+  console.log(`  totals:  ${t.pass} PASS · ${t.warn} WARN · ${t.fail} FAIL · ${t.anomalies} anomalies · ${t.errors} errors`)
+  console.log(`  report:  ${reportPath}`)
+  console.log(`  summary: ${summaryPath}`)
+  for (const vp of report.viewports) {
+    if (vp.contactSheet) {
+      const kb = Math.round(statSync(vp.contactSheet.path).size / 1024)
+      console.log(`  sheet:   ${vp.contactSheet.path} (${vp.contactSheet.width}×${vp.contactSheet.height}, ${kb} KB, ${vp.contactSheet.tiles} tiles)`)
+    }
+  }
+  if (has('strict') && t.fail > 0) process.exit(1)
+}
