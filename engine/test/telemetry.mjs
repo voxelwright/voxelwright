@@ -224,7 +224,7 @@ try {
     let heapUsed = 200 * 1048576
     let heldW = false
     let pedX = 100, pedY = 80
-    const mockRec = createRecorder({
+    const mockDeps = {
       build: 'unit', localRealm: null, bay: false,
       env: () => ({}), release: async () => null, gpuFaults: () => [],
       input: {
@@ -279,7 +279,8 @@ try {
         safe: { top: 0, right: 0, bottom: 34, left: 0 },
       }),
       endpointBase: null,
-    })
+    }
+    const mockRec = createRecorder(mockDeps)
 
     // Step frames so nearbyVehicles, HUD, pedestrian, and memory detectors run; sword must NOT overlap saloon!
     mockRec.frame(0.1, 16, 1000)
@@ -310,6 +311,34 @@ try {
 
     const kinds = [...new Set(mockRec.anomalies.map((a) => a.kind))]
     mockRec.enabled = false
+
+    let spikeHeap = 170 * 1048576
+    const spikeRec = createRecorder({
+      ...mockDeps,
+      memory: () => ({ usedJSHeapSize: spikeHeap, totalJSHeapSize: spikeHeap + 32 * 1048576, jsHeapSizeLimit: 4192 * 1048576 }),
+    })
+    spikeRec.frame(0.1, 16, 1000)
+    spikeHeap = 380 * 1048576
+    spikeRec.frame(0.1, 16, 6200)
+    const coldStartSpike = spikeRec.anomalies.some((a) => a.kind === 'memory_pressure' && a.detail?.reason === 'spike')
+    spikeHeap = 420 * 1048576
+    spikeRec.frame(0.1, 16, 11400)
+    spikeHeap = 620 * 1048576
+    spikeRec.frame(0.1, 16, 16600)
+    const highWaterSpike = spikeRec.anomalies.some((a) => a.kind === 'memory_pressure' && a.detail?.reason === 'spike')
+    spikeRec.enabled = false
+
+    let severeHeap = 170 * 1048576
+    const severeRec = createRecorder({
+      ...mockDeps,
+      memory: () => ({ usedJSHeapSize: severeHeap, totalJSHeapSize: severeHeap + 32 * 1048576, jsHeapSizeLimit: 4192 * 1048576 }),
+    })
+    severeRec.frame(0.1, 16, 1000)
+    severeHeap = 465 * 1048576
+    severeRec.frame(0.1, 16, 6200)
+    const severeSpike = severeRec.anomalies.some((a) => a.kind === 'memory_pressure' && a.detail?.reason === 'spike')
+    severeRec.enabled = false
+
     return {
       swordOk,
       vehiclesOk,
@@ -321,6 +350,9 @@ try {
       pedStuck: stuckFound,
       nonWalkingStuck,
       resetClearedTeleport,
+      coldStartSpike,
+      highWaterSpike,
+      severeSpike,
       hasSword,
       hasSaloon,
       falseOverlap,
@@ -332,6 +364,7 @@ try {
   check(!detectorCheck.hasSword && detectorCheck.hasSaloon && !detectorCheck.falseOverlap, `nearbyVehicles excludes knightly longsword and emits saloon with 0 false vehicle_overlap (sword=${detectorCheck.hasSword}, saloon=${detectorCheck.hasSaloon})`)
   check(detectorCheck.hudOverlaps >= 2 && detectorCheck.hudSafe >= 1, `auditHudLayout detects overlaps (${detectorCheck.hudOverlaps}) and safe-area violations (${detectorCheck.hudSafe})`)
   check(detectorCheck.pedSunk && detectorCheck.pedTeleport && detectorCheck.pedOverlap && detectorCheck.pedStuck && !detectorCheck.nonWalkingStuck && detectorCheck.resetClearedTeleport, 'detectPedestrianGlitches catches sunk/teleport/overlap/walking stuck, ignores non-walking high-pace stationary, and reset clears pedTrack')
+  check(!detectorCheck.coldStartSpike && detectorCheck.highWaterSpike && detectorCheck.severeSpike, `memory_pressure:spike ignores low-ratio +210 MB cold-start jump and fires on high-water and severe spikes (${detectorCheck.coldStartSpike}/${detectorCheck.highWaterSpike}/${detectorCheck.severeSpike})`)
   for (const expectedKind of ['console_error', 'hud_overlap', 'hud_safe_area', 'pedestrian_glitch', 'input_lockup', 'memory_pressure']) {
     check(detectorCheck.kinds.includes(expectedKind), `passive recorder emitted ${expectedKind} anomaly`)
   }

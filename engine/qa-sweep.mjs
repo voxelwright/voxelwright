@@ -1014,6 +1014,7 @@ const SCENARIO_DEFS = [
 
       // Reset cycles + timed soak (sampling JS heap & FPS)
       const memBefore = await page.evaluate(() => performance.memory ? Math.round((performance.memory.usedJSHeapSize / 1048576) * 10) / 10 : null)
+      const memAnomsBefore = await page.evaluate(() => globalThis.engine.recorder?.anomalies?.filter((a) => a.kind === 'memory_pressure').length ?? 0)
       for (let r = 0; r < 2; r++) {
         await page.evaluate(async () => { if (typeof globalThis.engine.reset === 'function') await globalThis.engine.reset() })
         await still(page, { limit: 45_000 }).catch(() => {})
@@ -1040,8 +1041,9 @@ const SCENARIO_DEFS = [
 
       const memAfter = heapTrace.at(-1)?.usedMb ?? null
       const memDelta = memBefore !== null && memAfter !== null ? Math.round((memAfter - memBefore) * 10) / 10 : null
-      const memAnoms = await page.evaluate(() => globalThis.engine.recorder?.anomalies?.filter((a) => a.kind === 'memory_pressure').length ?? 0)
-      check(memAnoms === 0, `zero memory_pressure anomalies across 2 resets + ${soakS}s soak (heap ${memBefore ?? '-'} -> ${memAfter ?? '-'} MB, delta=${memDelta ?? '-'} MB)`)
+      const memAnomsAfter = await page.evaluate(() => globalThis.engine.recorder?.anomalies?.filter((a) => a.kind === 'memory_pressure').length ?? 0)
+      const memAnomsDuring = Math.max(0, memAnomsAfter - memAnomsBefore)
+      check(memAnomsDuring === 0, `zero memory_pressure anomalies across 2 resets + ${soakS}s soak (heap ${memBefore ?? '-'} -> ${memAfter ?? '-'} MB, delta=${memDelta ?? '-'} MB)`)
       notes.push(`soak=${soakS}s resets=2 heap=${memBefore ?? '-'}->${memAfter ?? '-'}MB`)
       await snap('post-reset-soak', true)
     },
@@ -1186,7 +1188,7 @@ export async function runQaSweep(options = {}) {
 
   const targetUrl = `${baseUrl}${targetPath}`
   const startedAt = Date.now()
-  const releaseTurn = await turn()
+  const releaseTurn = await quiet()
   let turnReleased = false
   const safeRelease = () => {
     if (turnReleased) return

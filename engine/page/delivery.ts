@@ -1077,6 +1077,10 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     lastShiftSummary = summary
     offers = []
     opts.phone.dismissNotification?.()
+    if (activeOrders.length === 0) {
+      routeStops = []
+      syncGpsFromStops()
+    }
     sfx('tap')
     opts.hud.notice('Signed off DoorSmash shift — notifications silenced', 2800)
     emit()

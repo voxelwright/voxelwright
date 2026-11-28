@@ -1537,12 +1537,13 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         15_000,
       )
     }
-    if (prev && usedMb - prev.usedMb >= 180) {
+    const deltaMb = prev ? usedMb - prev.usedMb : 0
+    if (prev && (deltaMb >= 280 || (deltaMb >= 180 && (usedMb >= 600 || ratio >= 0.25)))) {
       pushAnomaly(
         'memory_pressure',
         'medium',
-        `JS heap allocation spike (+${r1(usedMb - prev.usedMb)} MB -> ${usedMb} MB)`,
-        { reason: 'spike', deltaMb: r1(usedMb - prev.usedMb), usedMb, prevMb: prev.usedMb, limitMb },
+        `JS heap allocation spike (+${r1(deltaMb)} MB -> ${usedMb} MB)`,
+        { reason: 'spike', deltaMb: r1(deltaMb), usedMb, prevMb: prev.usedMb, limitMb },
         center,
         'memory_pressure:spike',
         15_000,
