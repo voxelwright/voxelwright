@@ -61,6 +61,8 @@ Press `F2` or `Cmd/Ctrl+Shift+I` to toggle the dockable Studio IDE drawer (Right
 - **`device`**: `desktop` is 1280×720 at 1×. `iphone-portrait` is 390×844 at 3× with touch, with a 59 px top and 34 px bottom safe area. `iphone-landscape` is 844×390 at 3×, with 59 px sides and a 21 px bottom. The safe area is set with CDP `Emulation.setSafeAreaInsetsOverride`, so CSS `env(safe-area-inset-*)` reads it, as in `engine/test/sf-hud.mjs`. `viewport` still overrides the size.
 - **`url` and `path`**: an explicit `url` keeps its own path and query. `path` replaces both and may carry a query of its own.
 
+A headless session holds one of the machine's two GPU turns (`engine/test/kit.mjs`) until it is closed. Close it with `game_session_close` when you are done. A headless session that nothing has asked anything of for 10 minutes is closed anyway (`VW_STUDIO_IDLE_MS`; `0` keeps it open), so a forgotten session does not hold every other check on the machine back.
+
 What a session reports:
 
 - **`game_snapshot`** on a headless session saves or returns the composite viewport: the HTML HUD over the WebGPU frame, at CSS-pixel size, as a person sees it (`imageKind: "composite"`). `canvasOnly: true` gives the bare canvas, and so does a live tab, which has no browser of the hub's (`imageKind: "canvas"`).

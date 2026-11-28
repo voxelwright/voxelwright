@@ -208,17 +208,41 @@ export class GameSessionHub {
   #bridgeUrl
   #secret
   #nextReqId = 1
+  #idleMs
+  #idleTimer = null
 
+  /**
+   * `idleMs`: a headless session nobody has asked anything of for this long is closed, giving back its GPU turn
+   * (one of two for the whole machine, test/kit.mjs). A session an agent forgot otherwise holds it for as long as
+   * the bridge runs, and every check on the machine waits. VW_STUDIO_IDLE_MS sets it; 0 never closes.
+   */
   constructor({
     capturesDir = DEFAULT_CAPTURES_DIR,
     defaultGameUrl = 'http://127.0.0.1:5740',
     bridgeUrl = null,
     secret = null,
+    idleMs = Number(process.env.VW_STUDIO_IDLE_MS ?? 10 * 60_000),
   } = {}) {
     this.#capturesDir = capturesDir
     this.#defaultGameUrl = defaultGameUrl
     this.#bridgeUrl = bridgeUrl
     this.#secret = secret
+    this.#idleMs = idleMs
+  }
+
+  #watchIdle() {
+    if (this.#idleTimer || !(this.#idleMs > 0)) return
+    this.#idleTimer = setInterval(() => {
+      const now = Date.now()
+      for (const s of this.#sessions.values()) {
+        if (s.kind !== 'headless' || !s.lastUsedAt || now - s.lastUsedAt < this.#idleMs) continue
+        s.lastUsedAt = 0
+        void this.closeSession(s.sessionId, { agentId: '*' })
+          .then(() => this.#emit({ type: 'session.idleClosed', sessionId: s.sessionId, idleMs: this.#idleMs }))
+          .catch(() => {})
+      }
+    }, Math.min(30_000, Math.max(1000, this.#idleMs / 4)))
+    this.#idleTimer.unref?.()
   }
 
   setBridgeInfo({ bridgeUrl, secret }) {
@@ -418,6 +442,7 @@ export class GameSessionHub {
           : 'No game session is connected. Open the game with ?studio=1 or call game_session_spawn.',
       )
     }
+    if (record.kind === 'headless') record.lastUsedAt = Date.now()
     const exec = async () => {
       if (op === 'eval' && record.headless?.page) {
         const expr = String(params.expression ?? '')
@@ -656,6 +681,8 @@ export class GameSessionHub {
         readyResolvers: [],
       }
       this.#sessions.set(sessionId, record)
+      record.lastUsedAt = Date.now()
+      this.#watchIdle()
 
       let regTimer = null
       const registered = new Promise((res, rej) => {
@@ -888,6 +915,7 @@ export class GameSessionHub {
   }
 
   async closeAll() {
+    if (this.#idleTimer) { clearInterval(this.#idleTimer); this.#idleTimer = null }
     for (const id of [...this.#sessions.keys()]) {
       const s = this.#sessions.get(id)
       if (s?.kind === 'headless') await this.closeSession(id, { agentId: '*' })
