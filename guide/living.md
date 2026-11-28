@@ -17,7 +17,7 @@ For the keys a player uses to drive, walk and look, see [gameplay](/gameplay). F
 | Seat | A body for an agent or any program that joins with `POST /world/join` | The world process, a step at a time over the world's cells | `engine/world.mjs` |
 | Resident | One of the town's or San Francisco's people, worked out from place and time. Nothing is kept or sent: every page and the world process name the same people in the same places. | Nobody: a rule of place and time (until a rule takes one as an actor) | `engine/page/residents.ts` for the town; `engine/sf-walks.mjs` shared by `engine/world.mjs` and `engine/page/street.ts` for San Francisco. |
 
-Every person is drawn as the same figure (`figure` in `engine/page/people.ts`): boxes of 5 cm cells jointed at hip, knee, shoulder, elbow and neck. A figure is never cells of the world, so the march does not see it. All the figures in sight are drawn in one call over the marched picture.
+Every person is drawn as the same figure (`figure` in `engine/page/people.ts`): boxes of 5 cm cells jointed at hip, knee, shoulder, elbow and neck. A figure is never cells of the world, so the march does not see it. All the figures in sight are drawn in one call over the marched picture. When seated inside an enclosed car, `fitCabin` (`engine/page/living.ts`) probes the vehicle's floorpan, roof ceiling and side walls so `figure` applies the reclined `drive` posture (`NAMED.drive` in `engine/page/moves.ts`), scales proportions to the measured cabin height and width, and suppresses protruding outdoor gear so the driver stays inside the roof and doors while open vehicles (karts, scooters, brooms) keep open-cockpit seating.
 
 A person's page moves its own body because a body moved by the world process would be seen late: the world is a network hop away, and every step would wait for it. The world process still judges what strikes that body. Each body has a ghost in the world's core, a box put where the person stands, which meets what is thrown, falls or drives (`engine/rules/blows.mjs`).
 
@@ -28,7 +28,7 @@ A thing lives once its record's `controls` has a motor. The motor is numbers, so
 | Field of `controls` | What it says |
 | --- | --- |
 | `scheme` | How it is driven: `drive`, `fly`, `hover` or `ride` (`SCHEMES` in `living.ts`) |
-| `motor` | Its feet, power, top speed, grip, steering, lift and how hard a hit it takes (`Motor`) |
+| `motor` | Its feet, power, top speed, grip, steering, lift and how hard a hit it takes (`Motor`), and optionally how its drawn wheels look (`wheels`, a `WheelLook`: spokes, paired or swept spokes, rim, caliper and hub cap colours, rim size) |
 | `seats`, `size` | Where riders sit, in its own cells from its low corner |
 | `eye` | Where the driver's eye is when it looks from the seat |
 | `fine` | Its look in finer cells (below) |

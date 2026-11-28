@@ -58,6 +58,12 @@ export interface Person {
   /** Their name, shown over their head, and what they are saying now, under it. Both are text someone typed: drawn as letters, nothing more. */
   name?: string
   says?: string
+  /** Seated inside an enclosed vehicle cabin: uses automotive leg/torso posture, removes protruding outdoor gear, and fits within `cabinHeight`/`cabinHalfW`. */
+  inCar?: boolean
+  /** Available interior cabin height from floorpan top to roof lining (10 cm cells) when `inCar` is true. */
+  cabinHeight?: number
+  /** Available lateral clearance from seat center to the nearest door/glass wall (10 cm cells) when `inCar` is true. */
+  cabinHalfW?: number
 }
 
 /** A move under way: how far in (seconds), and what it is aimed at. */
@@ -406,12 +412,16 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
   const level = far === true ? 3 : far === false ? 0 : far
   const s = p.seed
   // Build: how tall, how broad.
+  const inCar = p.inCar === true
   const chosen = p.look, tinted = (hex: string | undefined, or: V3): V3 => (hex ? tint(hex) : or)
-  const tall = (0.93 + 0.12 * chance(s, 1)) * (chosen?.tall ?? 1), broad = (0.9 + 0.22 * chance(s, 2)) * (chosen?.broad ?? 1)
+  const sc = inCar ? Math.max(0.66, Math.min(1, ((p.cabinHeight ?? 10.2) - 0.65) / 11.45)) : 1
+  const tall = inCar ? 0.88 : (0.93 + 0.12 * chance(s, 1)) * (chosen?.tall ?? 1)
+  const rawBroad = (0.9 + 0.22 * chance(s, 2)) * (chosen?.broad ?? 1)
+  const broad = inCar ? Math.min(rawBroad, Math.max(0.76, (((p.cabinHalfW ?? 3.4) - 0.25) / sc - 1.32) / (2.05 * 1.05))) : rawBroad
   const coat = tinted(chosen?.coat, pick(COATS, s, 3)), skin = tinted(chosen?.skin, pick(SKINS, s, 5)), hair = tinted(chosen?.hair, pick(HAIRS, s, 6)), shoe = tinted(chosen?.shoes, pick(SHOES, s, 7))
   let legs = tinted(chosen?.legs, pick(LEGS, s, 4)), hands = skin
   const bright = pick(BRIGHT, s, 8)
-  let long = chance(s, 9) < 0.45, hairstyle = Math.floor(chance(s, 10) * 5), scarf = chance(s, 11) < 0.3, bag = Math.floor(chance(s, 12) * 4), plain = false, suit = false
+  let long = !inCar && chance(s, 9) < 0.45, hairstyle = Math.floor(chance(s, 10) * 5), scarf = chance(s, 11) < 0.3, bag = inCar ? 0 : Math.floor(chance(s, 12) * 4), plain = false, suit = false
   const beard = chance(s, 43) < 0.16 && (hairstyle === 1 || hairstyle === 2)
   // What is worn and carried by name is boxes on parts of the body, and now and then a change to the figure itself.
   let extras = NO_EXTRAS
@@ -421,22 +431,25 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
     const w = named(WORN, sent)
     if (!w) continue
     const set = w.thing.set
-    if (set?.long !== undefined) long = set.long
+    if (set?.long !== undefined) long = !inCar && set.long
     if (set?.legs === 'coat') legs = coat
     if (set?.hands === 'own') hands = tint(w.own)
     if (set?.hair) hairstyle = set.hair === 'bald' ? -1 : set.hair === 'short' ? 1 : 3
     if (set?.plain) { scarf = false; bag = 0; plain = true; if (hairstyle === 0) hairstyle = 1 }
     if (set?.lapels) suit = true
-    put(w)
+    if (!inCar) put(w)
   }
-  if (typeof chosen?.carry === 'string') { const c = named(CARRIED, chosen.carry); if (c) put(c) } else if (chosen?.carry) for (const b of chosen.carry) (extras === NO_EXTRAS ? (extras = []) : extras).push(b)
-  if (chosen?.extra) for (const b of chosen.extra) (extras === NO_EXTRAS ? (extras = []) : extras).push(b)
+  if (!inCar) {
+    if (typeof chosen?.carry === 'string') { const c = named(CARRIED, chosen.carry); if (c) put(c) } else if (chosen?.carry) for (const b of chosen.carry) (extras === NO_EXTRAS ? (extras = []) : extras).push(b)
+    if (chosen?.extra) for (const b of chosen.extra) (extras === NO_EXTRAS ? (extras = []) : extras).push(b)
+  }
   // A hat of any kind goes over the hair, not through a knitted cap of the figure's own.
   if (hairstyle === 0 && extras.some((b) => b.on === 'head' && b.at[1] > 2.4)) hairstyle = 1
   const walking = p.walking ?? 0, running = walking * (p.running ?? 0), flinch = p.flinch ?? 0, down = p.down ?? 0, reading = p.reading ?? 0, filming = p.filming ?? 0, time = p.time ?? 0
   const stride = (p.stride ?? 0) * Math.PI * 2
   const feet = p.at[1]
   let n = at
+  const place = (outFrame: Frame, of: Frame, x: number, y: number, z: number): Frame => child(outFrame, of, x * sc, y * sc, z * sc)
   /**
    * A shape in a part's frame: a box of cells, its cross-section rounded by `e` (2 an ellipse, 4 a soft square; 0 a
    * plain box), narrowed to `top` or `low` of its width at that end, and rounded off over `capT` and `capB` of
@@ -444,9 +457,10 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
    */
   const shape = (f: Frame, x: number, y: number, z: number, w: number, h: number, d: number, colour: V3, made: number, e = 0, top = 1, low = 1, capT = 0, capB = 0) => {
     if (n + EACH > out.length) return
-    for (let a = 0; a < 3; a++) out[n + a] = f[9 + a] + f[a] * x + f[3 + a] * y + f[6 + a] * z - anchor[a]
+    const sx = x * sc, sy = y * sc, sz = z * sc
+    for (let a = 0; a < 3; a++) out[n + a] = f[9 + a] + f[a] * sx + f[3 + a] * sy + f[6 + a] * sz - anchor[a]
     out[n + 3] = (s % 9973) / 9973
-    out[n + 4] = w / 2; out[n + 5] = h / 2; out[n + 6] = d / 2; out[n + 7] = CELL
+    out[n + 4] = (w * sc) / 2; out[n + 5] = (h * sc) / 2; out[n + 6] = (d * sc) / 2; out[n + 7] = CELL
     out[n + 8] = f[0]; out[n + 9] = f[1]; out[n + 10] = f[2]; out[n + 11] = feet - anchor[1]
     out[n + 12] = f[3]; out[n + 13] = f[4]; out[n + 14] = f[5]; out[n + 15] = made
     out[n + 16] = colour[0]; out[n + 17] = colour[1]; out[n + 18] = colour[2]; out[n + 19] = e
@@ -579,14 +593,19 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
   // ── The body, built from the pose. ──
   // The legs first: how far each foot is under the hip says how high the hip is, so a foot is always on the
   // ground, the body rises and falls as it walks, and someone who sits is at the height of a seat.
+  // Inside an enclosed car (`inCar`), legs extend forward into the footwell with low hips so feet stay above the floorpan and head stays under the roof.
   const crouch = P[J.crouch], sit = P[J.sit], lie = P[J.lie]
   const legOf = (side: number) => {
+    if (inCar) {
+      const swing = 1.74, knee = 0.86
+      return { swing, knee, drop: THIGH * tall * Math.cos(swing) + CALF * tall * Math.cos(swing - knee) + SOLE + 0.12 }
+    }
     let swing = P[side < 0 ? J.swingL : J.swingR] + crouch * 0.9, knee = P[side < 0 ? J.kneeL : J.kneeR] + crouch * 1.7
     swing += (1.5 - swing) * sit; knee += (1.5 - knee) * sit
     return { swing, knee, drop: THIGH * tall * Math.cos(swing) + CALF * tall * Math.cos(swing - knee) + SOLE }
   }
   const left = legOf(-1), right = legOf(1)
-  const hipHigh = Math.max(left.drop, right.drop, 1.2) + P[J.rise]
+  const hipHigh = Math.max(left.drop, right.drop, inCar ? 2.15 : 1.2) + (inCar ? 0 : P[J.rise])
   ROOT.fill(0)
   ROOT[0] = Math.cos(p.yaw); ROOT[2] = Math.sin(p.yaw); ROOT[4] = 1; ROOT[6] = -Math.sin(p.yaw); ROOT[8] = Math.cos(p.yaw)
   ROOT[9] = p.at[0]; ROOT[10] = p.at[1]; ROOT[11] = p.at[2]
@@ -598,8 +617,8 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
     ROOT[9] += ROOT[3] * rise; ROOT[10] += ROOT[4] * rise; ROOT[11] += ROOT[5] * rise
     pitch(ROOT, lie * Math.PI / 2)
   }
-  const sway = walking * Math.sin(stride) * 0.035 + (1 - walking) * (Math.sin(time * 0.6 + s) * 0.008 - shift * 0.035)
-  child(HIP, ROOT, 0, hipHigh, 0)
+  const sway = inCar ? 0 : walking * Math.sin(stride) * 0.035 + (1 - walking) * (Math.sin(time * 0.6 + s) * 0.008 - shift * 0.035)
+  place(HIP, ROOT, 0, hipHigh, 0)
   roll(HIP, sway)
   // How much of it is drawn: all of it near, less across a street, the least from far off.
   const close = level === 0, near = level <= 1, fine = level <= 2
@@ -612,14 +631,14 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
   const under = pick(UNDER, s, 44)
   for (const side of [-1, 1]) {
     const leg = side < 0 ? left : right
-    child(LEG, HIP, side * 1.02 * broad * hips, 0, 0)
+    place(LEG, HIP, side * 1.02 * broad * hips, 0, 0)
     pitch(LEG, leg.swing)
     // A thigh ends round at the hip and at the knee, and a shin begins round there: bent, the knee is whole.
     shape(LEG, 0, -THIGH * tall / 2 + 0.05, 0, 1.65, THIGH * tall + 1.1, 1.9, legs, CLOTH, 2.6, 1, 0.82, 0.2, 0.2)
-    child(SHIN, LEG, 0, -THIGH * tall, 0)
+    place(SHIN, LEG, 0, -THIGH * tall, 0)
     pitch(SHIN, -leg.knee)
     shape(SHIN, 0, -CALF * tall / 2 + 0.3, 0.08, 1.45, CALF * tall + 0.6, 1.55, legs, CLOTH, 2.6, 1, 0.8, 0.3, 0)
-    child(FOOT, SHIN, 0, -CALF * tall, 0)
+    place(FOOT, SHIN, 0, -CALF * tall, 0)
     // The foot lies level on the ground but as the walk has it: toes up as it lands, down as it leaves.
     pitch(FOOT, leg.knee - leg.swing - TOES[side < 0 ? 0 : 1])
     // A shoe is long the way the foot points: its shape is told along that (right, ahead, up).
@@ -630,11 +649,11 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
   }
   // The trunk: hips, then the chest, narrower at the waist and round over the shoulders.
   shape(HIP, 0, 0.45, 0, 3.55 * broad * hips, 2, 2, long ? coat : legs, CLOTH, 3.5, 0.94, 1, 0, 0.3)
-  child(CHEST, HIP, 0, 1.2, 0)
+  place(CHEST, HIP, 0, 1.2, 0)
   // (A frame turned about its right by a positive angle tips its top back: a hanging limb swings forward, a chest leans back.)
-  pitch(CHEST, -P[J.lean])
+  pitch(CHEST, inCar ? 0.20 : -P[J.lean])
   roll(CHEST, -sway * 1.6 + P[J.tilt])
-  turn(CHEST, P[J.twist])
+  turn(CHEST, inCar ? 0 : P[J.twist])
   const across = 3.8 * broad * shoulders
   shape(CHEST, 0, 2.4, 0, across, 5, 2.25, coat, CLOTH, 4, 1, waist, 0.16, 0)
   if (long) {
@@ -642,7 +661,7 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
     shape(HIP, 0, -1.9, 0.08, 4.05 * broad * hips, 4.3 * (1 - sit * 0.6), 2.6 + walking * 0.5, coat, CLOTH, 6, 0.92, 1, 0, 0)
     if (fine) {
       box(HIP, 0, -1.7, -1.36 - walking * 0.25, 0.12, 3.6 * (1 - sit * 0.6), 0.1, shade(coat, 0.55), CLOTH)
-      for (const lapel of [-1, 1]) { child(T, CHEST, lapel * 0.62, 4.0, -1.24); roll(T, lapel * 0.42); box(T, 0, 0, 0, 0.7, 1.9, 0.14, shade(coat, 0.82), CLOTH) }
+      for (const lapel of [-1, 1]) { place(T, CHEST, lapel * 0.62, 4.0, -1.24); roll(T, lapel * 0.42); box(T, 0, 0, 0, 0.7, 1.9, 0.14, shade(coat, 0.82), CLOTH) }
       box(CHEST, 0, 4.55, -1.16, 0.75, 0.9, 0.1, under, CLOTH)
       if (near) for (let k = 0; k < 3; k++) box(CHEST, 0.45, 2.7 - k * 1.05, -1.25, 0.25, 0.25, 0.1, shade(coat, 0.45), LEATHER)
       box(HIP, 0, 1.15, 0, 3.6 * broad * waist + 0.25, 0.4, 2.5, shade(coat, 0.7), CLOTH)
@@ -653,13 +672,13 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
     if (fine) {
       box(CHEST, 0, 2.3, -1.16, 1.0, 4.7, 0.1, under, CLOTH)
       box(HIP, 0, 0.75, -1.16, 1.0, 1.5, 0.1, under, CLOTH)
-      for (const lapel of [-1, 1]) { child(T, CHEST, lapel * 0.78, 4.25, -1.24); roll(T, lapel * 0.3); box(T, 0, 0, 0, 0.6, 1.3, 0.12, shade(coat, 0.8), CLOTH) }
+      for (const lapel of [-1, 1]) { place(T, CHEST, lapel * 0.78, 4.25, -1.24); roll(T, lapel * 0.3); box(T, 0, 0, 0, 0.6, 1.3, 0.12, shade(coat, 0.8), CLOTH) }
     }
   } else if (top === 5) {
     // A suit's jacket: its hem over the hips, lapels down to the button, the shirt between them.
     shape(HIP, 0, 0.75, 0, 3.7 * broad * hips, 1.5, 2.25, coat, CLOTH, 4, 0.96, 1, 0, 0)
     if (fine) {
-      for (const lapel of [-1, 1]) { child(T, CHEST, lapel * 0.66, 3.95, -1.2); roll(T, lapel * 0.36); box(T, 0, 0, 0, 0.55, 2.1, 0.14, shade(coat, 1.35), CLOTH) }
+      for (const lapel of [-1, 1]) { place(T, CHEST, lapel * 0.66, 3.95, -1.2); roll(T, lapel * 0.36); box(T, 0, 0, 0, 0.55, 2.1, 0.14, shade(coat, 1.35), CLOTH) }
       if (near) for (let k = 0; k < 2; k++) box(CHEST, 0, 2.3 - k * 0.9, -1.2, 0.25, 0.25, 0.1, shade(coat, 0.5), LEATHER)
       box(HIP, 0, 0.5, -1.16, 0.1, 1, 0.1, shade(coat, 0.5), CLOTH)
     }
@@ -671,7 +690,7 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
     // A shirt tucked in: a belt and its buckle, a collar, buttons.
     box(HIP, 0, 1.2, 0, 3.5 * broad * waist + 0.3, 0.4, 2.3, BELT, LEATHER)
     if (near) box(HIP, 0, 1.2, -1.18, 0.5, 0.4, 0.1, BUCKLE, LEATHER)
-    for (const wing of [-1, 1]) { child(T, CHEST, wing * 0.5, 4.75, -1.15); roll(T, wing * -0.5); box(T, 0, 0, 0, 0.8, 0.45, 0.14, shade(coat, 1.15), CLOTH) }
+    for (const wing of [-1, 1]) { place(T, CHEST, wing * 0.5, 4.75, -1.15); roll(T, wing * -0.5); box(T, 0, 0, 0, 0.8, 0.45, 0.14, shade(coat, 1.15), CLOTH) }
     if (near) for (let k = 0; k < 4; k++) box(CHEST, 0, 3.9 - k * 0.95, -1.22, 0.2, 0.2, 0.08, shade(coat, 0.6), LEATHER)
   }
   if (scarf) {
@@ -689,14 +708,14 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
     // A bag at the hip, its strap across the chest.
     shape(HIP, 2.15 * broad * hips, 0.2, 0.1, 0.95, 2.5, 3, pick(BRIGHT, s, 14), LEATHER, 5, 1, 1, 0, 0.2)
     box(HIP, 2.68 * broad * hips, 0.9, 0.1, 0.1, 1.1, 3.05, shade(pick(BRIGHT, s, 14), 0.7), LEATHER)
-    for (const face of [-1, 1]) { child(T, CHEST, 0.15, 2.9, face * 1.24); roll(T, -0.62 * face); box(T, 0, 0, 0, 0.35, 5.9, 0.1, shade(pick(BRIGHT, s, 14), 0.6), LEATHER) }
+    for (const face of [-1, 1]) { place(T, CHEST, 0.15, 2.9, face * 1.24); roll(T, -0.62 * face); box(T, 0, 0, 0, 0.35, 5.9, 0.1, shade(pick(BRIGHT, s, 14), 0.6), LEATHER) }
   }
   // What is worn on the trunk is as broad as the trunk is (it was told for a body of the usual breadth).
   if (extras !== NO_EXTRAS) { wornOn('hip', HIP, 0, Math.max(1, broad * hips)); wornOn('chest', CHEST, 0, Math.max(1, across / 3.7)) }
   // The head: a neck, a skull narrower at the jaw, a face, ears, hair.
-  child(HEAD, CHEST, 0, 4.9, 0)
-  turn(HEAD, P[J.turn])
-  pitch(HEAD, -P[J.nod])
+  place(HEAD, CHEST, 0, 4.9, 0)
+  turn(HEAD, inCar ? Math.max(-0.4, Math.min(0.4, P[J.turn])) : P[J.turn])
+  pitch(HEAD, inCar ? -0.16 : -P[J.nod])
   if (fine) shape(HEAD, 0, 0.3, 0.05, 1.15, 1.1, 1.2, skin, SKIN, 2)
   shape(HEAD, 0, 1.75, -0.05, 1.75, 2.25, 2, skin, SKIN, 4, 1, 0.86, 0.3, 0)
   if (fine) {
@@ -716,9 +735,9 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
     box(HEAD, 0, 1.25, -1.06, 0.95, 0.16, 0.1, hair, HAIR)
   }
   if (hairstyle === 0) {
-    // A knitted cap pulled down: a dome, and its band turned up.
-    shape(HEAD, 0, 2.75, 0, 2, 1, 2.25, bright, CLOTH, 3, 1, 1, 0.8, 0)
-    if (fine) shape(HEAD, 0, 2.5, 0, 2.25, 0.5, 2.5, shade(bright, 0.8), CLOTH, 3.2)
+    // A knitted cap pulled down: a dome, and its band turned up (kept flush to the skull inside a car roof).
+    shape(HEAD, 0, inCar ? 2.62 : 2.75, 0, 2, inCar ? 0.72 : 1, 2.25, bright, CLOTH, 3, 1, 1, 0.8, 0)
+    if (fine) shape(HEAD, 0, 2.45, 0, 2.2, 0.45, 2.45, shade(bright, 0.8), CLOTH, 3.2)
   } else if (hairstyle > 0) {
     // Hair: a cap of it over the crown and down the back of the head, and what each cut adds.
     shape(HEAD, 0, 2.7, 0.1, 2, 0.75, 2.25, hair, HAIR, 3, 1, 1, 0.65, 0)
@@ -739,10 +758,10 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
   // Arms: each lifts, goes out from the body and bends as the pose says; one that aims lies straight along the
   // line from its shoulder to what is aimed at.
   for (const side of [-1, 1]) {
-    const holds = side > 0 && (p.umbrella || reading > 0 || filming > 0)
-    let lift = P[side < 0 ? J.liftL : J.liftR], bend = P[side < 0 ? J.bendL : J.bendR], out = P[side < 0 ? J.outL : J.outR], round = 0
-    const aims = P[side < 0 ? J.aimL : J.aimR]
-    child(ARM, CHEST, side * (2.05 * broad * shoulders + 0.5), 4.4, 0)
+    const holds = !inCar && side > 0 && (p.umbrella || reading > 0 || filming > 0)
+    let lift = inCar ? 0.62 : P[side < 0 ? J.liftL : J.liftR], bend = inCar ? 0.63 : P[side < 0 ? J.bendL : J.bendR], out = inCar ? -0.14 : P[side < 0 ? J.outL : J.outR], round = 0
+    const aims = inCar ? 0 : P[side < 0 ? J.aimL : J.aimR]
+    place(ARM, CHEST, side * (2.05 * broad * shoulders + 0.5), 4.4, 0)
     if (aims > 0) {
       // Which way the thing is from this shoulder, in the chest's own frame: to the right, up, ahead. With nothing to aim at, straight ahead.
       let rightward = -side * 0.12, up = 0, ahead = 1
@@ -756,7 +775,7 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
     pitch(ARM, lift)
     // An upper arm is round at the shoulder and the elbow, a forearm narrows to the wrist.
     shape(ARM, 0, -1.75, 0, 1.32, 3.8, 1.5, coat, CLOTH, 2.6, 1, 0.88, 0.36, 0.18)
-    child(FORE, ARM, 0, -3.4, 0)
+    place(FORE, ARM, 0, -3.4, 0)
     pitch(FORE, bend)
     shape(FORE, 0, -1.3, 0, 1.24, 3.7, 1.34, coat, CLOTH, 2.6, 1, 0.8, 0.28, 0)
     if (fine) {
@@ -768,7 +787,7 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
     if (side > 0 && extras !== NO_EXTRAS) wornOn('gripR', FORE, -3.5)
     if (holds && p.umbrella) {
       // The shaft stands upright whatever the arm does, and the canopy is a shallow dome with its ribs' ends.
-      child(HELD, FORE, 0, -3.5, 0)
+      place(HELD, FORE, 0, -3.5, 0)
       for (let a = 0; a < 3; a++) { HELD[a] = ROOT[a]; HELD[3 + a] = a === 1 ? 1 : 0; HELD[6 + a] = ROOT[6 + a] }
       const dark = pick(COATS, s, 15), canopy = chance(s, 16) < 0.35 ? bright : dark
       box(HELD, 0, 4.2, 0, 0.3, 10, 0.3, SHOES[0], LEATHER)
@@ -776,7 +795,7 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
       box(HELD, 0, 10.1, 0, 0.3, 0.8, 0.3, SHOES[0], LEATHER)
     } else if (holds && filming > 0 && fine) {
       // Upright smartphone held out in front of the extended hand: dark chassis, emissive bright screen facing the filmer (+z), glowing red REC lens facing the street (-z).
-      child(HELD, FORE, 0, -3.55, 0)
+      place(HELD, FORE, 0, -3.55, 0)
       for (let a = 0; a < 3; a++) { HELD[a] = ROOT[a]; HELD[3 + a] = a === 1 ? 1 : 0; HELD[6 + a] = ROOT[6 + a] }
       pitch(HELD, -0.10)
       box(HELD, 0, 0.72, -0.20, 0.96, 1.82, 0.22, SHOES[0], LEATHER)

@@ -29,7 +29,13 @@ export interface Foot { at: [number, number, number]; reach: number; steers?: bo
  * how fast it climbs; `upright` how firmly it is kept upright (0: left to roll); `turns` how fast it turns when it
  * is; `jump` the speed a jump gives; `tough` the loss of speed in one step that breaks it.
  */
-export interface Motor { front: number; grip: number; power: number; top: number; steer: number; hover: number; lift: number; upright: number; turns: number; jump: number; tough: number; feet: Foot[] }
+export interface Motor { front: number; grip: number; power: number; top: number; steer: number; hover: number; lift: number; upright: number; turns: number; jump: number; tough: number; feet: Foot[]; wheels?: WheelLook }
+/**
+ * How a thing's drawn wheels look (page/wheels.ts), where its own were carved out of its look to turn: how many spokes,
+ * whether in pairs (a Y) and how far round their outer half sweeps (radians: a turbine's curved blades), their colour and the brake caliper's (sRGB, 0 to 1), the hub cap's, and how much of the
+ * wheel the rim is (0.64 a tall tyre; 0.72 a low one). Left out, the stock five silver spokes and red calipers.
+ */
+export interface WheelLook { spokes?: number; paired?: boolean; swept?: number; rim?: [number, number, number]; caliper?: [number, number, number]; cap?: [number, number, number]; size?: number }
 /** The motor's numbers in the order the core reads them. */
 export const numbers = (m: Motor) => Float32Array.from([m.front, m.grip, m.power, m.top, m.steer, m.hover, m.lift, m.upright, m.turns, m.jump, m.tough, ...m.feet.flatMap((f) => [...f.at, f.reach, f.steers ? 1 : 0, f.drives ? 1 : 0])])
 
@@ -144,7 +150,21 @@ export function factsLine(value: unknown): string {
   const top = pick('top_kmh'), sprint = pick('zero_to_100_s')
   return [top !== undefined ? `${Math.round(top)} km/h` : '', sprint !== undefined ? `0 to 100 in ${sprint.toFixed(1)} s` : ''].filter(Boolean).join(', ')
 }
-export interface Thing extends Making { id: number; alive: boolean; /** One line of what it was measured doing, for its card (`factsLine`). */ facts?: string; /** In a shared world: its look's parts as its record says them, fetched from the world. */ kept?: FineKept[]; /** In a shared world: the id of its record there. */ ref?: string; /** How it is doing, as the solver last said: its speed along its front (cells a second), feet on the ground, touches, what it is told. */ state?: Told['live'][number]; /** Where its first rider sits, from its middle, in its own cells (its record's `seats`): for drawing whoever rides it from this page. */ seat?: [number, number, number]; /** Measured wheel-well dimensions from carving static wheels out of a fine look (wheels.ts). */ wheelProfile?: WheelProfile }
+/** Measured interior cabin envelope around a driver's seat (in vehicle local 10 cm body cells) so a seated rider stays strictly inside the roof, floorpan, and doors. */
+export interface CabinFit {
+  /** Local seat floor anchor [x, y, z] where the seated figure's feet root sits. */
+  seat: [number, number, number]
+  /** True when the vehicle has a roof overhead at the driver's seat (cars, SUVs, vans, trucks); false for open vehicles (karts, scooters, mopeds, brooms, rafts). */
+  enclosed: boolean
+  /** Top surface of the cabin floorpan in local cells. */
+  floorY: number
+  /** Lowest interior roof/glass lining above the head zone in local cells. */
+  ceilY: number
+  /** Clear lateral half-width from the seat center to the nearest door/glass wall in local cells. */
+  halfW: number
+}
+
+export interface Thing extends Making { id: number; alive: boolean; /** One line of what it was measured doing, for its card (`factsLine`). */ facts?: string; /** In a shared world: its look's parts as its record says them, fetched from the world. */ kept?: FineKept[]; /** In a shared world: the id of its record there. */ ref?: string; /** How it is doing, as the solver last said: its speed along its front (cells a second), feet on the ground, touches, what it is told. */ state?: Told['live'][number]; /** Where its first rider sits, from its middle, in its own cells (its record's `seats`): for drawing whoever rides it from this page. */ seat?: [number, number, number]; /** Measured cabin interior envelope from `fitCabin`, kept once the look is worn. */ cabin?: CabinFit; /** Measured wheel-well dimensions from carving static wheels out of a fine look (wheels.ts). */ wheelProfile?: WheelProfile }
 
 export interface Living {
   /** Brings a thing to life. Resolves when the solver has made it; its id is 0 if it could not. */
@@ -161,8 +181,8 @@ export interface Living {
   view(inside: boolean): void
   /** A living thing's look as drawn now, for a check: how big a cell of its own body is drawn (0: not drawn; null: no body), and each part of its fine look, where its low corner is (the world's cells), its turn and how big a cell of it is drawn. */
   look(thing: Thing): { body: number | null; parts: { pos: [number, number, number]; rot: [number, number, number, number]; cell: number; size: [number, number, number]; low: [number, number, number]; per: number; cracks: (readonly [number, number, number] | null)[] | null }[] }
-  /** Where whoever rides from this page sits now, which way they face (world yaw & local seat yaw; 0 is north), and the vehicle's full 3D orientation quaternion (`frame`) so seated riders rotate with pitch/roll/flips. Null when nobody rides. */
-  readonly rider: { at: [number, number, number]; yaw: number; localYaw: number; frame: [number, number, number, number] } | null
+  /** Where whoever rides from this page sits now, which way they face (world yaw & local seat yaw; 0 is north), the vehicle's full 3D orientation quaternion (`frame`), and cabin-fit metadata for enclosed vehicles so the rider stays strictly inside the roof, floorpan, and doors. Null when nobody rides. */
+  readonly rider: { at: [number, number, number]; yaw: number; localYaw: number; frame: [number, number, number, number]; enclosed: boolean; cabinHeight?: number; cabinHalfW?: number } | null
   /** Lets go of every living thing, as the solver does when it forgets the world (mover.ts `forget`): whoever rides is set down, looks are put away, and a spawn still waiting is answered as not made. */
   forget(): void
   /** Tells a thing what to do as its rider would, for a check or a script: held for a second unless said again. */
@@ -262,6 +282,119 @@ export function clearEye(eye: readonly number[], front: number, parts: readonly 
     if (clear(p)) return p.map((v) => +v.toFixed(2)) as [number, number, number]
   }
   return null
+}
+
+/**
+ * Measures the interior cabin envelope around the driver's seat from the vehicle's look (or coarse body cells)
+ * so a seated figure sits on the real cabin floorpan, stays strictly under the roof/glass headliner, and stays
+ * inboard of the side door/glass. Open vehicles with no roof overhead return `enclosed: false`.
+ */
+export function fitCabin(
+  size: readonly [number, number, number],
+  front: number,
+  seats: readonly (readonly [number, number, number])[] | undefined,
+  eye: readonly [number, number, number] | undefined,
+  parts: readonly { kinds: ArrayLike<number>; size: readonly number[]; per: number; low: readonly number[] }[],
+): CabinFit {
+  const f = FRONTS[front] ?? FRONTS[0], r = [-f[2], 0, f[0]]
+  const fallbackSeat: [number, number, number] = seats?.[0]
+    ? [seats[0][0], seats[0][1], seats[0][2]]
+    : [size[0] / 2, 1, size[2] / 2]
+  if (!parts.length) return { seat: fallbackSeat, enclosed: false, floorY: fallbackSeat[1], ceilY: size[1], halfW: 4 }
+
+  // Prefer the exterior shell part (parts[0]) for measuring roof, floorpan and doors so interior sub-parts do not skew bounds.
+  const shell = parts[0]
+  const lowY = shell.low[1], maxY = shell.low[1] + shell.size[1] / shell.per
+  const kindAt = (px: number, py: number, pz: number) => {
+    const x = Math.floor((px - shell.low[0]) * shell.per)
+    const y = Math.floor((py - shell.low[1]) * shell.per)
+    const z = Math.floor((pz - shell.low[2]) * shell.per)
+    if (x < 0 || y < 0 || z < 0 || x >= shell.size[0] || y >= shell.size[1] || z >= shell.size[2]) return 0
+    return shell.kinds[x + shell.size[0] * (z + shell.size[2] * y)]
+  }
+
+  let headX = eye ? eye[0] : fallbackSeat[0]
+  let headZ = eye ? eye[2] : fallbackSeat[2]
+  const probeEyeY = eye ? Math.min(eye[1], maxY - 1) : Math.min(Math.max(fallbackSeat[1] + 7, size[1] * 0.62), maxY - 1.5)
+
+  // 1. Check whether there is a roof/glass canopy directly over the driver's head footprint.
+  const probeRoof = (hx: number, hz: number) => {
+    let hits = 0, centerHit = false, minCeil = Infinity
+    for (const da of [-1.0, 0, 0.8]) for (const dl of [-0.9, 0, 0.9]) {
+      const px = hx + f[0] * da + r[0] * dl, pz = hz + f[2] * da + r[2] * dl
+      for (let y = probeEyeY + 0.25; y <= maxY + 0.05; y += 0.25) {
+        if (kindAt(px, y, pz)) {
+          hits++
+          if (da === 0 && dl === 0) centerHit = true
+          if (y < minCeil) minCeil = y
+          break
+        }
+      }
+    }
+    return { enclosed: centerHit && hits >= 5 && Number.isFinite(minCeil), ceilY: minCeil }
+  }
+  let roof = probeRoof(headX, headZ)
+  if (!roof.enclosed) return { seat: fallbackSeat, enclosed: false, floorY: fallbackSeat[1], ceilY: maxY, halfW: 4 }
+
+  // 2. Find the cabin floorpan top by scanning upward from the underbody in the footwell ahead of the seat cushion.
+  let floorY = Infinity, botSolid = Infinity
+  for (const ahead of [3.0, 4.0, 1.8]) {
+    const px = headX + f[0] * ahead, pz = headZ + f[2] * ahead
+    let sawSolid = false, airRun = 0, airStart = 0
+    for (let y = lowY; y <= Math.min(probeEyeY - 1.5, maxY); y += 0.25) {
+      const k = kindAt(px, y, pz)
+      if (k) {
+        if (!sawSolid && y < botSolid) botSolid = y
+        sawSolid = true
+        airRun = 0
+      } else if (sawSolid) {
+        if (airRun === 0) airStart = y
+        airRun += 0.25
+        if (airRun >= 2.25) {
+          if (airStart < floorY) floorY = airStart
+          break
+        }
+      }
+    }
+  }
+  if (!Number.isFinite(botSolid)) botSolid = lowY + 1.2
+  if (!Number.isFinite(floorY)) floorY = Math.max(botSolid + 0.6, fallbackSeat[1] > 1 ? fallbackSeat[1] : lowY + 2.2)
+  floorY = Math.max(botSolid + 0.5, Math.min(floorY, roof.ceilY - 7.0))
+
+  // 3. Measure lateral clearance to the nearer side door/glass at shoulder height and nudge gently inboard if tight.
+  const midX = shell.low[0] + (shell.size[0] / shell.per) * 0.5
+  const midZ = shell.low[2] + (shell.size[2] / shell.per) * 0.5
+  const lat = (headX - midX) * r[0] + (headZ - midZ) * r[2]
+  const outDir = lat < 0 ? -1 : 1
+  let doorDist = 4.2
+  for (const sy of [roof.ceilY - 4.2, roof.ceilY - 3.1, roof.ceilY - 2.1]) {
+    if (sy <= floorY + 1) continue
+    for (const da of [-0.6, 0, 0.6]) {
+      for (let dist = 0.5; dist <= 6.5; dist += 0.25) {
+        const px = headX + f[0] * da + r[0] * (outDir * dist)
+        const pz = headZ + f[2] * da + r[2] * (outDir * dist)
+        if (kindAt(px, sy, pz)) {
+          if (dist < doorDist) doorDist = dist
+          break
+        }
+      }
+    }
+  }
+  if (doorDist < 3.1) {
+    const nudge = Math.min(1.4, 3.1 - doorDist, Math.max(0, Math.abs(lat) - 2.0))
+    if (nudge > 0.05) {
+      headX -= r[0] * outDir * nudge
+      headZ -= r[2] * outDir * nudge
+      doorDist += nudge
+      const nudgedRoof = probeRoof(headX, headZ)
+      if (nudgedRoof.enclosed) roof = nudgedRoof
+    }
+  }
+
+  // Place hip root slightly forward of headX so the reclined torso (~0.20 rad) centers the head right under the roof peak.
+  const seatY = +(floorY + 0.15).toFixed(2)
+  const seat: [number, number, number] = [+(headX + f[0] * 0.85).toFixed(2), seatY, +(headZ + f[2] * 0.85).toFixed(2)]
+  return { seat, enclosed: true, floorY: seatY, ceilY: +roof.ceilY.toFixed(2), halfW: +Math.max(2.2, Math.min(4.2, doorDist)).toFixed(2) }
 }
 
 export function living(o: {
@@ -593,9 +726,10 @@ export function living(o: {
       if ((thing.controls ?? 'drive') === 'drive') piece.lamps = [0, 0, 0, thing.motor.front + 1]
       return { piece, kinds, size: f.size, low: f.low, per: f.per, glass: interior ? EMPTY_GLASS : glassOf(kinds, f.size) }
     }))
-    // The eye where it sees out (#74): once, as its look is worn, and kept on it for the seat, its dents and its card.
+    // The eye where it sees out (#74) and the cabin envelope where the rider sits: measured once as its look is worn.
     const eye = clearEye(eyeOf(thing), thing.motor.front, parts)
     if (eye) thing.eye = eye
+    thing.cabin = fitCabin(thing.size, thing.motor.front, thing.seats, thing.eye ?? eyeOf(thing), parts)
     const queued = pendingDents.get(thing)
     if (queued) {
       pendingDents.delete(thing)
@@ -864,13 +998,21 @@ export function living(o: {
     get rider() {
       const at = riding && where(riding)
       if (!riding || !at) return null
-      const off = turned(at.rot, riding.seat ?? [0, -3, 0])
+      const cabin = riding.cabin
+      const localSeat: readonly [number, number, number] = cabin
+        ? cabin.seat
+        : riding.seats?.[0] ?? [riding.size[0] / 2, Math.max(0, riding.size[1] / 2 - 3), riding.size[2] / 2]
+      const placed = placeOf(riding, localSeat)
+      const fallbackOff = turned(at.rot, riding.seat ?? [0, -3, 0])
+      const worldAt: [number, number, number] = placed ?? [at.at[0] + fallbackOff[0], at.at[1] + fallbackOff[1], at.at[2] + fallbackOff[2]]
       const lf = FRONTS[riding.motor.front] ?? FRONTS[0]
       return {
-        at: [at.at[0] + off[0], at.at[1] + off[1], at.at[2] + off[2]] as [number, number, number],
+        at: worldAt,
         yaw: Math.atan2(at.front[0], -at.front[2]),
         localYaw: Math.atan2(lf[0], -lf[2]),
         frame: [...at.rot] as [number, number, number, number],
+        enclosed: cabin?.enclosed ?? false,
+        ...(cabin?.enclosed ? { cabinHeight: +(cabin.ceilY - cabin.floorY).toFixed(2), cabinHalfW: cabin.halfW } : {}),
       }
     },
     get near() { return near },
@@ -918,7 +1060,12 @@ export function living(o: {
         const next = waiting.shift()
         if (next) {
           const m = next.making, thing: Thing = { ...m, id: answer.spawned, alive: answer.spawned > 0, seat: m.seats?.[0] ? [m.seats[0][0] - m.size[0] / 2, m.seats[0][1] - m.size[1] / 2, m.seats[0][2] - m.size[2] / 2] : undefined }
-          if (thing.alive) { things.push(thing); wear(thing, (m.fine ?? []).flatMap((f) => { const kinds = kindsOf(f); return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low }] : [] })) }
+          if (thing.alive) {
+            things.push(thing)
+            const parts = (m.fine ?? []).flatMap((f) => { const kinds = kindsOf(f); return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low }] : [] })
+            if (parts.length) wear(thing, parts)
+            else if (m.cells.length) thing.cabin = fitCabin(m.size, m.motor.front, m.seats, m.eye, [{ kinds: m.cells, size: m.size, per: 1, low: [0, 0, 0] }])
+          }
           next.done(thing)
         }
       }
@@ -1393,7 +1540,7 @@ export function car(low: [number, number, number]): Making {
   const body = carBody(low), { cells, size } = sculptCoupe({ L: 4.2, H: 1.3, W: 1.8, per: 4, wheels: [0.7, 3.5], wheelY: 0.3, wheelR: 0.3, tyreW: 0.22, eye: [1.9, 1.0, 0.55], paint: kind(STEEL, hue(0, 4)) | POLISHED })
   // The driver's eye over the left front seat, in the body's cells: 1 m over the ground, a little behind the wheel. A seat is where a
   // sitting rider's feet are drawn, their eye 1.2 m over them (`SITTING_EYE`): low, so that their head is under the roof.
-  return { ...body, name: 'car', fine: [{ size, per: 4, low: [0, 0, 0], cells }], seats: [[19.5, -1.5, 5.5], [19.5, -1.5, 12.5]], eye: [19, 10, 5.5] }
+  return { ...body, name: 'car', fine: [{ size, per: 4, low: [0, 0, 0], cells }], seats: [[19.5, 2.3, 5.5], [19.5, 2.3, 12.5]], eye: [19, 10, 5.5] }
 }
 
 /** Alias kept for callers and `?living=finecar` (#61: every car wears a fine look). */

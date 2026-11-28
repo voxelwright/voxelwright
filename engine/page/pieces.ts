@@ -158,10 +158,12 @@ fn unfold(word: u32) -> vec3f {
 // face seen from behind its curve: the outside of a pillar or of the windscreen's stair seen through the glass from the
 // seat, which lit smooth mirrored the sky and glowed; or the very rim of a curve. Those are drawn as they always were.
 fn smoothSeen(in: Out, rd: vec3f) -> bool { return in.hasSmooth != 0u && dot(in.lit, -rd) > 0.0; }
-// The normal a smooth face is lit by: its smooth one, eased to its square one as it turns side-on to the eye.
+// The normal a smooth face is lit by: its smooth one, eased to its square one only at the very rim of a curve
+// (so shallow sloping or nearly flat hoods and roofs viewed at street-level grazing angles keep smooth normals
+// instead of alternating raw +Y tread and +X riser reflection bands).
 fn litBy(in: Out, rd: vec3f) -> vec3f {
   let n = normalize(in.lit);
-  return normalize(mix(in.facing, n, smoothstep(0.0, 0.3, dot(n, -rd))));
+  return normalize(mix(in.facing, n, smoothstep(0.0, 0.02, dot(n, -rd))));
 }
 // Smooth glass keeps its smooth normal much closer to grazing angles (#155): blending raw voxel stair normals
 // (in.facing, alternating +Y treads and -Z risers) back in at dot(n, -rd) < 0.3 created bright stair-step
@@ -195,17 +197,21 @@ fn streetEnv(back: vec3f, open: f32, edge: f32) -> vec3f {
   // (The sky's blue a third of the way to grey: at full strength a red bonnet mirrored purple and a dark one royal blue.)
   var sky = mix(g.skyHorizon.rgb, g.skyZenith.rgb, pow(up, g.skyZenith.a));
   sky = mix(sky, vec3f(dot(sky, vec3f(0.2126, 0.7152, 0.0722))), 0.35);
-  sky += g.skyHorizon.rgb * 0.4 * smoothstep(0.0, max(0.025, edge), back.y) * (1.0 - smoothstep(0.05, 0.14, back.y));
+  sky += g.skyHorizon.rgb * 0.28 * smoothstep(0.0, max(0.03, edge), back.y) * (1.0 - smoothstep(0.05, 0.24, back.y));
   let near = g.skyHorizon.rgb * vec3f(0.42, 0.37, 0.31);
   let road = g.skyHorizon.rgb * vec3f(0.07, 0.068, 0.066);
   let ground = mix(road, near, smoothstep(-0.2, 0.0, back.y)) * mix(0.65, 1.0, open);
   return mix(ground, sky, smoothstep(-edge, edge, back.y));
 }
-fn street(back: vec3f, open: f32) -> vec3f { return streetEnv(back, open, 0.006); }
-// A smooth car's paint: the clear coat mirrors as Schlick says, whatever the angle, the colour under it has a metal's
-// sheen, and the sun is a hard small spot in the coat.
+// Soft horizon transition (matching fs_glint #155) so subtle 1-2 degree voxel-step normal ripples across fender
+// shoulders and doors flow cleanly instead of snapping sharply between bright sky and dark asphalt.
+fn street(back: vec3f, open: f32) -> vec3f { return streetEnv(back, open, 0.055); }
+// A smooth car's paint: the clear coat mirrors as Schlick says (with a gentle grazing ceiling on fine panels so
+// long shallow hood treads do not pulse bright/dark across step edges), the colour under it has a metal's sheen,
+// and the sun is a hard small spot in the coat.
 fn clearCoat(col: vec3f, albedo: vec3f, n: vec3f, rd: vec3f, direct: f32, open: f32) -> vec3f {
-  let f = 0.04 + 0.92 * pow(1.0 - clamp(dot(-rd, n), 0.0, 1.0), 5.0);
+  let glance = min(1.0 - clamp(dot(-rd, n), 0.0, 1.0), 0.84);
+  let f = 0.04 + 0.92 * pow(glance, 5.0);
   let back = reflect(rd, n);
   let toSun = max(dot(back, u.sun), 0.0);
   let sunScale = g.lightSun.rgb * mix(0.25, 1.25, g.day);
@@ -301,7 +307,9 @@ fn vehicleLamp(in: Out, albedo: vec3f) -> vec3f {
   else { albedo = paint(in.kind, vec3i(floor(inside)) + u.cells, in.n, 1.0, fract(inside), 1.0 / (max(length(in.seen), 1.0) * u.tanHalf * 0.0022)); }
   let n = select(in.facing, litBy(in, rd), soft);
   var rough = m.rough;
-  let open = in.open;
+  // On smooth car paint, lift shallow stair-step openness (0.78..1.0 along gentle hood/roof slopes) toward 1.0 so
+  // individual 2.5 cm treads do not cast dark horizontal AO stripes, while keeping deep wheel wells & grilles shaded.
+  let open = select(in.open, mix(0.38, 1.0, smoothstep(0.0, 0.78, (in.open - 0.38) / 0.62)), soft && polished);
   var coat = 1.0;
   var brokenLamp = 0.0;
   if (in.hasSmooth != 0u && in.wear.x > 0.001) {
@@ -525,7 +533,16 @@ fn paneCrack(in: Out) -> vec2f {
   let block = select(0.74, 0.48, cracked > 0.0 && eyeInsidePiece());
   let through = 1.0 - block * cracked;
   let mirrored = select(0.0, paneMirror(rd, n, soft), u.mirrors > 0.5);
-  return vec4f(glassTint(in.kind, u.cell + 0.5) * 0.94 * (1.0 - mirrored) * through, 1.0);
+  // Tinted glass (a pane painted a grey, on a thing of finer cells) is dark from outside, as a car's is by day: the
+  // cabin behind it is dim. From the seat it is seen through as clear glass is; glass of its own colour (0) is clear
+  // both ways, and a loose piece of the world's glass is as it was.
+  let ci = (in.kind >> 8u) & 255u;
+  var dim = 1.0;
+  if (ci != 0u && u.cell < 1.0 && !eyeInsidePiece()) {
+    let c = looks.palette[ci].rgb;
+    dim = mix(0.05, 1.0, pow(clamp(pow(max(max(c.r, c.g), c.b), 1.0 / 2.2) / 0.86, 0.0, 1.0), 1.5));
+  }
+  return vec4f(glassTint(in.kind, u.cell + 0.5) * 0.94 * (1.0 - mirrored) * through * dim, 1.0);
 }
 @fragment fn fs_glint(in: Out) -> @location(0) vec4f {
   if (!pane(in)) { discard; }

@@ -117,7 +117,7 @@ Stand within 4.5 m of a parked car (or 3.5 m of a charging depot robotaxi) and t
 
 The physics runs in the core (`engine/core/src/bodies/living.rs`), as it does for every [living thing](/living). The page sends three numbers: go (throttle or brake), turn, and rise (the handbrake). For a car it also sends whether boost is held and how hard it rains (`living_drive_aux` in the [core](/engine-core)). It resends them when they change and every 0.25 s while held. A car told nothing for 1 s (`QUIET`) goes to sleep.
 
-Each car has a **motor**: `grip`, `power`, `top` speed, `steer` angle and `tough`ness, with its wheels as feet that steer or drive (`Motor` in `engine/page/living.ts`). The street cars carry their motors in the kept car library. `?living=car` (and `?living=finecar`) puts the hand-written sculpted test car in front of you (4.2 m long, top speed 20 m/s, with a cabin in 2.5 cm cells).
+Each car has a **motor**: `grip`, `power`, `top` speed, `steer` angle and `tough`ness, with its wheels as feet that steer or drive (`Motor` in `engine/page/living.ts`). A motor may say how its drawn wheels look (`wheels`): the kept Model 3 drives on silver swept ten-spoke turbine wheels with red calipers and the X3 on dark double-spoke ones, as in their photos. The street cars carry their motors in the kept car library. `?living=car` (and `?living=finecar`) puts the hand-written sculpted test car in front of you (4.2 m long, top speed 20 m/s, with a cabin in 2.5 cm cells).
 
 - **Throttle** is strongest from a standstill and fades toward `top`. Reverse tops out at about a third of it.
 - **Brake**: pressing against the direction of travel brakes every wheel. Off the throttle the car coasts, and stops dead below 0.6 m/s.

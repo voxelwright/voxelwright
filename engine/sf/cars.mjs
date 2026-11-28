@@ -23,7 +23,7 @@ import { read } from '../make/cells.mjs'
 import { coarser } from '../page/car-sculpt.ts'
 import { ROBOTAXI_SERVICES } from '../page/robotaxi-services.ts'
 import { boxTruck, cableCar, cityBus, HANDLING, robotaxi, sportsCoupe, streetcar, trolleybus, van } from './fleet.mjs'
-import { cleanInterior, cleanShell, polishHatch } from './sculpt-cars.mjs'
+import { cleanInterior, cleanShell, clipInteriorToShell, lightOf, paintOf, polishHatch, polishShelfCar } from './sculpt-cars.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
@@ -49,70 +49,23 @@ function runsOf(cells) {
 }
 
 // ── Paint ──
-const STEEL = 12, PLASTER = 9, ROOFING_ = 14
 const material = (k) => k & 15, colourOf = (k) => (k >> 8) & 255
-/** The hue of a colour of the palette (0 to 23 round the wheel), or -1 for a grey. */
-const hueOf = (c) => (c >= 16 ? Math.floor((c - 16) / 10) : -1)
-/** How far apart two hues are round the wheel of 24. */
-const hueApart = (a, b) => { const d = Math.abs(a - b) % 24; return Math.min(d, 24 - d) }
 /**
- * Which kinds of a look are its paint: steel of the colour most of its steel is, a range of greys or one hue. A hue's
- * paint is that hue and the two beside it round the wheel, in steel, plaster or roofing: the kept saloon's red is hue 0
- * in its sun and hue 23 in its shade (steel 250 to 252), and its sills and bumpers are red plaster and roofing. Only
- * hue 0 in steel was repainted, so a silver or white saloon kept streaks of red (#450).
+ * A paint colour for a step of grey (0 white to 14 black) or a tone of the hue it was: the same light in a new colour.
+ * Navy, green and beige take their lighter tone only for the lightest steps (chrome, a highlight): the SUV's paint was
+ * photographed across five steps of grey, and a step in the middle of them striped a navy or beige SUV in two tones.
  */
-function paintOf(kinds) {
-  const n = new Map()
-  const hueCount = new Map()
-  let steelTotal = 0
-  for (const k of kinds) {
-    if (!k || material(k) !== STEEL) continue
-    steelTotal++
-    n.set(k, (n.get(k) ?? 0) + 1)
-    const h = hueOf(colourOf(k))
-    if (h >= 0) hueCount.set(h, (hueCount.get(h) ?? 0) + 1)
-  }
-  if (!steelTotal) return () => false
-  // If a chromatic hue (plus its two neighbours) accounts for >= 10% of steel, treat it as the body's paint even when
-  // dark-grey interior/underbody steel outnumbers the painted shell (e.g. the blue saloon `hatch`, 12.2% blue steel).
-  let bestHue = -1, bestHueSum = 0
-  for (const [h] of hueCount) {
-    let sum = 0
-    for (const [h2, cnt] of hueCount) if (hueApart(h2, h) <= 1) sum += cnt
-    if (sum > bestHueSum) { bestHueSum = sum; bestHue = h }
-  }
-  if (bestHue >= 0 && bestHueSum >= steelTotal * 0.1) {
-    const hue = bestHue
-    return (k) => [STEEL, PLASTER, ROOFING_].includes(material(k)) && colourOf(k) >= 16 && hueApart(hueOf(colourOf(k)), hue) <= 1
-  }
-  const top = [...n.entries()].sort((a, b) => b[1] - a[1])[0]?.[0]
-  if (top === undefined) return () => false
-  const c = colourOf(top)
-  // A grey-bodied vehicle (e.g. grey SUV) has charcoal underbody (col 14..15) plus mid-to-light grey body steel
-  // (col 1..13) and muted slate-grey sky-reflection steel tones (tone 7..9, saturation <= 0.30). Anchoring on col 14
-  // with |col - c| <= 4 previously left col 1..9 and slate tones 155/165/175 unrepainted as dark blotches on white SUVs.
-  if (c >= 1 && c <= 15) return (k) => {
-    if (material(k) !== STEEL) return false
-    const col = colourOf(k)
-    if (col >= 1 && col <= 13) return true
-    return col >= 16 && (col - 16) % 10 >= 7
-  }
-  const hue = hueOf(c)
-  return (k) => [STEEL, PLASTER, ROOFING_].includes(material(k)) && colourOf(k) >= 16 && hueApart(hueOf(colourOf(k)), hue) <= 1
-}
-/** A paint colour for a step of grey (0 white to 14 black) or a tone of the hue it was: the same light in a new colour. */
 const COLOURS = {
   white: (g) => 1 + Math.max(0, Math.min(14, g - 7)),
   silver: (g) => 1 + Math.max(0, Math.min(14, g - 3)),
   black: (g) => 1 + Math.min(14, g + 4),
   red: (g) => 16 + 0 * 10 + (g < 5 ? 3 : g < 9 ? 4 : g < 11 ? 5 : 6),
-  navy: (g) => 16 + 16 * 10 + (g < 6 ? 5 : 6),
-  green: (g) => 16 + 9 * 10 + (g < 6 ? 8 : 9),
-  beige: (g) => 16 + 3 * 10 + (g < 6 ? 0 : g < 9 ? 7 : 8),
+  navy: (g) => 16 + 16 * 10 + (g < 4 ? 5 : 6),
+  green: (g) => 16 + 9 * 10 + (g < 4 ? 8 : 9),
+  beige: (g) => 16 + 3 * 10 + (g < 4 ? 0 : g < 9 ? 7 : 8),
   blue: (g) => 16 + 15 * 10 + (g < 5 ? 3 : g < 9 ? 4 : 5),
   taxi: (g) => 16 + 4 * 10 + (g < 9 ? 4 : 5),
 }
-const greyOf = (k) => { const c = colourOf(k); if (c >= 1 && c <= 15) return c - 1; const tone = (c - 16) % 10; return [1, 3, 5, 7, 8, 10, 12, 4, 7, 10][tone] }
 /**
  * What each entry of a palette is on a vehicle (the parts-and-kits report's roles, #450): paint (its body's colour,
  * drawn as car paint, page/pieces.ts), glass, lamp, tyre (and dark rubber), or trim (all else: hubs, poles, brass,
@@ -122,7 +75,21 @@ const greyOf = (k) => { const c = colourOf(k); if (c >= 1 && c <= 15) return c -
 const GLASS = 11, LAMP = 15, ROOFING = 14
 const rolesOf = (palette, paint, tyre) => palette.map((k) => !k ? '' : material(k) === GLASS ? 'glass' : material(k) === LAMP ? 'lamp' : paint(k) ? 'paint' : tyre(k) ? 'tyre' : 'trim')
 const darkRubber = (k) => material(k) === ROOFING && colourOf(k) >= 13 && colourOf(k) <= 15
-const repaint = (kinds, paint, name) => kinds.map((k) => (k && paint(k) ? material(k) | (COLOURS[name](greyOf(k)) << 8) : k))
+/**
+ * A palette with its paint in another colour, each cell as light as it was. `shift` moves every step of grey by as much
+ * first: a car photographed darker than the paint the colours are made for (the kept saloon's deep red, the SUV's dark
+ * grey) is shifted so its own paint lands on step 8, and a white one is white where it was its paint, grey only where
+ * it was darker (a seam, a shadow under a crease), rather than grey all over. Black is not shifted: the SUV's own dark
+ * grey would land it on the grey it already is.
+ */
+const repaint = (kinds, paint, name, shift = 0) => kinds.map((k) => (k && paint(k) ? material(k) | (COLOURS[name](Math.max(0, Math.min(14, lightOf(k) + (name === 'black' ? 0 : shift)))) << 8) : k))
+/** How far a look's paint is from step 8: what `repaint` shifts it by. Its paint is the kind most of its paint cells are. */
+function shiftOf(kinds, paint) {
+  const n = new Map()
+  for (const k of kinds) if (k && paint(k)) n.set(k, (n.get(k) ?? 0) + 1)
+  const top = [...n].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]?.[0]
+  return top === undefined ? 0 : 8 - lightOf(top)
+}
 
 // ── The library ──
 const library = []
@@ -146,12 +113,17 @@ function kept(id, file, name, kind, colours) {
   if (!t.living) throw new Error(`${file} is not a living thing`)
   // The outside look (the first part is the whole of the body, the others its inside), cleaned of what the bench left
   // in it (sf/sculpt-cars.mjs) before anything is made from it.
-  const outside = t.living.look?.[0], paint = paintOf(outside?.kinds ?? t.cells)
+  const outside = t.living.look?.[0]
+  const paint = paintOf(outside?.kinds ?? t.cells)
   if (outside) {
     const c = cleanShell(outside.kinds, outside.size, paint)
     console.log(`  ${id}: cleaned its outside look: ${c.specks} specks taken off, ${c.holes} holes and ${c.leaks} leaks between edges sealed, ${c.pimples} pimples smoothed`)
     outside.kinds = c.kinds
-    if (id === 'hatch') {
+    if (id === 'saloon' || id === 'suv') {
+      const p = polishShelfCar(id, outside.kinds, outside.size, paint)
+      outside.kinds = p.kinds
+      console.log(`  ${id}: polished its outside look: ${p.slabRemoved} cells of mirror slab cut, ${p.specks} specks of paint, ${p.evened} of paint evened, ${p.lampsNeutral} headlamp cells redrawn, ${p.panes} panes tinted, ${p.chrome} chrome, ${p.grille} grille, ${p.mirrors} mirror cap, ${p.symmetrized} made symmetric, ${p.leaks} leaks sealed`)
+    } else if (id === 'hatch') {
       const h = polishHatch(outside.kinds, outside.size)
       outside.kinds = h.kinds
       console.log(`  ${id}: polished cabin interior (${h.changed} voxels updated)`)
@@ -161,9 +133,22 @@ function kept(id, file, name, kind, colours) {
     const l = t.living.look[i]
     const ci = cleanInterior(l.kinds, l.size)
     l.kinds = ci.kinds
-    console.log(`  ${id}: cleaned interior look[${i}]: ${ci.specks} specks, ${ci.chromFixed} stray colours, ${ci.smoothed} speckles smoothed`)
+    let clipped = 0
+    if (outside && (id === 'saloon' || id === 'suv')) {
+      const cl = clipInteriorToShell(l, outside)
+      l.kinds = cl.kinds
+      clipped = cl.clipped
+    }
+    console.log(`  ${id}: cleaned interior look[${i}]: ${ci.specks} specks, ${ci.chromFixed} stray colours, ${ci.smoothed} speckles smoothed${clipped ? `, ${clipped} protruding clipped` : ''}`)
   }
   let motor = tuneMotor(id, t.living.motor)
+  // Their drawn wheels as the reference photos show the cars' own (page/wheels.ts): the Model 3 Performance's silver
+  // twenty-inch turbine wheels on low tyres with red calipers, the X3's dark grey double-spoke Y wheels.
+  const WHEELS = {
+    saloon: { spokes: 10, swept: 0.32, rim: [0.74, 0.76, 0.79], caliper: [0.66, 0.07, 0.05], cap: [0.62, 0.64, 0.67], size: 0.72 },
+    suv: { spokes: 5, paired: true, rim: [0.34, 0.35, 0.37], caliper: [0.2, 0.21, 0.23], cap: [0.14, 0.17, 0.26], size: 0.7 },
+  }
+  if (motor && WHEELS[id]) motor = { ...motor, wheels: WHEELS[id] }
   let eye = t.living.eye
   if (id === 'hatch') {
     // Level stance (front wheels had reach 5.38 vs rear 6.10, pitching the hood and dash down) and clear driver eye.
@@ -175,7 +160,8 @@ function kept(id, file, name, kind, colours) {
   if (outside) for (const by of [2, 4]) { const c = coarser(outside.kinds, outside.size, by); looks.push({ size: c.size, per: outside.per / by, low: outside.low, ...runsOf(c.kinds) }) }
   body.roles = rolesOf(body.palette, paint, darkRubber)
   for (const l of looks) l.roles = rolesOf(l.palette, paint, darkRubber)
-  const variants = colours.map((c) => ({ name: c, body: repaint(body.palette, paint, c), looks: looks.map((l) => repaint(l.palette, paint, c)) }))
+  const shift = outside && (id === 'saloon' || id === 'suv') ? shiftOf(outside.kinds, paint) : 0
+  const variants = colours.map((c) => ({ name: c, body: repaint(body.palette, paint, c, shift), looks: looks.map((l) => repaint(l.palette, paint, c, shift)) }))
   wrote(id, { name, kind, size: t.size, body, motor, controls: t.living.scheme ?? 'drive', ...(t.living.seats ? { seats: t.living.seats } : {}), ...(eye ? { eye } : {}), looks, variants })
 }
 kept('saloon', join(shelf, '1cb43f52cfc96e74e974e0a7.json'), 'grey saloon', 'car', ['white', 'black', 'red', 'navy', 'silver'])
