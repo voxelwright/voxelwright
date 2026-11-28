@@ -99,7 +99,7 @@ The EXPLORE board on the roof of 555 California St is the way in (`engine/page/e
 2. **Confirm Start** (click **Start** or press Enter): runs the 3D Map-to-Reality Optical Dive straight from the current map camera with zero jump, locking the live voxel and far-model camera pixel-for-pixel behind it, optically dissolving the stylized map into 10 cm streets, and swinging behind your body on foot. Any key or tap after 420 ms skips to the end once tiles arrive. With `prefers-reduced-motion` the picture cross-fades straight onto the street.
 3. **Back to the view** (Backquote, or the button at the foot of the settings panel) arcs smoothly back to the park. You get off any vehicle first. The world is not reloaded: what you broke stays broken.
 
-A realm with no EXPLORE board (`?boards=0`) enters on any key or click on the picture.
+A realm with no EXPLORE board (`?boards=0`) enters on any key or click on the picture. Wishes made without an explicit wand target (`engine/page/maker.ts`) check overhead clearance and afternoon sunlight so a first wish made on a rooftop (such as the EXPLORE arrival roof on 555 California St) steps clear of sign legs, panels, and shadows into open sunlit space in view.
 
 ## On foot and flying
 
