@@ -26,13 +26,15 @@
 // Street life is switched off for it (`engine.street.enabled`, kept off as the first view is left): a car that stops
 // beside the body offers E to take it over the body, and took the E that opens the wheel.
 // A picture with the boxes drawn on (red the body, green what is over the picture) is kept beside each, in `boxes/`.
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
 import { arg, CHROME, has, here, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
+
+const ALPHA_JS = readFileSync(join(here, '..', 'deploy', 'alpha.js'), 'utf8')
 
 const dist = join(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'hud-default'))
 const modes = arg('modes', 'default,context,quiet,classic').split(','), sizes = arg('sizes', 'wide,phone,side').split(',')
@@ -73,9 +75,31 @@ const panelLaid = (page) => page.evaluate(() => {
 /** Whether a kit control is built in the slim look: its look, its voxels drawn, and its low cap (3 courses, SPEC). */
 const slimKey = (page, sel) => page.evaluate((sel) => { const el = document.querySelector(sel); if (!el) return null; const cs = getComputedStyle(el), cv = el.querySelector(':scope > .vx-canvas'); return { look: cs.getPropertyValue('--vx-look').trim(), live: el.hasAttribute('data-vx-live') && !!cv?.checkVisibility(), faceZ: Number(el.style.getPropertyValue('--vx-face-z')) } }, sel)
 /** The first view, before going in (default only): its keys in the slim look, and its Settings panel in sections with no control on another. */
-const firstView = async (page, phone) => {
+const firstView = async (page, phone, safe) => {
   await page.waitForFunction(() => document.querySelector('#realm .fold')?.hasAttribute('data-vx-live'), null, { timeout: 30_000 }).catch(() => {})
   await page.waitForTimeout(800)
+  // Early-alpha notice (#16): inject deploy/alpha.js on mobile and verify it shows cleanly on the first view,
+  // stays within safe-area insets, clears the Settings gear and mobile thumb-key zones, and hides in active play.
+  if (phone) {
+    await page.evaluate(() => { try { localStorage.removeItem('zahynailo-alpha-notice') } catch {} })
+    await page.addScriptTag({ content: ALPHA_JS })
+    await page.waitForSelector('#alpha-notice', { timeout: 5000 }).catch(() => {})
+    await page.waitForTimeout(250)
+    const notice = await page.evaluate((safe) => {
+      const el = document.querySelector('#alpha-notice'), fold = document.querySelector('#realm .fold')
+      if (!el) return null
+      const r = el.getBoundingClientRect(), fr = fold?.getBoundingClientRect()
+      const vw = innerWidth, vh = innerHeight
+      const shown = !el.hidden && el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+      const inSafe = r.left >= safe.left - 0.5 && r.right <= vw - safe.right + 0.5 && r.top >= safe.top - 0.5 && r.bottom <= vh - safe.bottom + 0.5
+      const hitsFold = !!fr && r.left < fr.right - 0.5 && r.right > fr.left + 0.5 && r.top < fr.bottom - 0.5 && r.bottom > fr.top + 0.5
+      // Bottom mobile thumb-key zones: portrait right column reaches ~260 px above safe bottom; landscape 2x2 reaches ~140 px.
+      const thumbTop = vh - safe.bottom - (vh > vw ? 260 : 140)
+      const clearOfThumbZone = r.bottom <= thumbTop + 0.5
+      return { shown, inSafe, hitsFold, clearOfThumbZone, rect: [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)], thumbTop: Math.round(thumbTop) }
+    }, safe)
+    check(!!notice && notice.shown && notice.inSafe && !notice.hitsFold && notice.clearOfThumbZone, `first view (#16): #alpha-notice is visible, within safe-area insets, and clear of Settings and mobile thumb-key zones (${JSON.stringify(notice)})`)
+  }
   const hudNoise = await page.evaluate(() => ({ credits: !!document.querySelector('#first .credits'), mlyCorner: !!document.querySelector('#first .corner a[href*="mapillary"]'), mlyMap: !!document.querySelector('#minimap .mm-mly') }))
   check(!hudNoise.credits && !hudNoise.mlyCorner && !hudNoise.mlyMap, `first view: no Credits button or Mapillary icon in HUD (${JSON.stringify(hudNoise)})`)
   for (const [what, sel] of [['the settings key', '#realm .fold']]) {
@@ -89,6 +113,10 @@ const firstView = async (page, phone) => {
   check(laid.parts.slice(0, 2).join() === 'world,gfx' && laid.parts.includes('acts') && laid.meet.length === 0 && laid.out.length === 0, `first view: the Settings panel is in its sections (${laid.parts.join(', ')}), ${laid.controls} controls, none on another${laid.meet.length ? `: ${laid.meet.join('; ')}` : ''}${laid.out.length ? `, outside: ${laid.out.join(', ')}` : ''}`)
   const panel = await slimKey(page, '#realm .sky')
   check(panel?.look === 'slim' && panel.live && panel.faceZ > 0 && panel.faceZ <= 4, `first view: the Settings panel is built in the slim look, a low enclosure (${JSON.stringify(panel)})`)
+  if (phone) {
+    const noticeBehindSky = await page.evaluate(() => !document.querySelector('#alpha-notice')?.checkVisibility({ visibilityProperty: true, opacityProperty: true }))
+    check(noticeBehindSky, 'first view (#16): #alpha-notice steps aside while the Settings panel is open')
+  }
   await page.screenshot({ path: join(shots, `default-first-sky-${NAMED[phone ? (page.viewportSize().width > page.viewportSize().height ? 'side' : 'phone') : 'wide']}.png`) })
   // Open Credits from Settings: Mapillary lives inside Credits and nothing overflows the card box.
   const cr = await page.evaluate(() => { const b = document.querySelector('#realm .sky .sky-credits-link')?.getBoundingClientRect(); return b && b.width ? [b.left + b.width / 2, b.top + b.height / 2] : null })
@@ -185,11 +213,18 @@ try {
       // (The page with no switch has the wheel.)
       const wheel = mode === 'default' || mode === 'wheel'
       await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0 && globalThis.engine.explore && globalThis.engine.playHud, null, { timeout: 300_000 })
-      if (mode === 'default') await firstView(page, phone)
+      if (mode === 'default') await firstView(page, phone, safe)
       // (Off, and kept off: leaving the first view wakes street life, main.ts `leaveLanding`.)
       await page.evaluate(() => { const st = globalThis.engine.street; if (st) { globalThis.__stEnabledDesc = Object.getOwnPropertyDescriptor(st, 'enabled'); st.enabled = false; Object.defineProperty(st, 'enabled', { get: () => false, set() {}, configurable: true }) } globalThis.engine.scale = 0.75; void globalThis.engine.explore.go() })
       const inside = await until(page, () => globalThis.engine.explore.state === 'in' && globalThis.engine.me.feet, 90_000)
       check(inside, 'on the roof, the eye behind the body')
+      if (mode === 'default' && phone) {
+        const noticeInPlay = await page.evaluate(() => {
+          const el = document.querySelector('#alpha-notice')
+          return { present: !!el, hidden: !!el?.hidden, visible: !!el?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) }
+        })
+        check(noticeInPlay.present && noticeInPlay.hidden && !noticeInPlay.visible, `in play (#16): #alpha-notice automatically hides once active gameplay starts (${JSON.stringify(noticeInPlay)})`)
+      }
       const gate = mode !== 'classic', at = {}
       // (`menu`: the Sky panel open is a menu, which the game-hud rules leave out: what is under it is said, not failed.)
       const look = async (name, what, menu = false, seated = false) => {
@@ -210,13 +245,14 @@ try {
         const p = await page.evaluate((safe) => {
           const tool = globalThis.engine.tool, seen = (el) => el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
           const disc = document.querySelector('#realm .wheel .pie').getBoundingClientRect(), r = disc.width / 2, cx = disc.left + r, cy = disc.top + r
-          const slots = [...document.querySelectorAll('#realm .wheel .slot')].filter(seen).map((el) => { const b = el.getBoundingClientRect(); return Math.max(...[[b.left, b.top], [b.right, b.top], [b.left, b.bottom], [b.right, b.bottom]].map(([x, y]) => Math.hypot(x - cx, y - cy))) / r })
+          const allSlots = [...document.querySelectorAll('#realm .wheel .slot')]
+          const slots = allSlots.filter(seen).map((el) => { const b = el.getBoundingClientRect(); return Math.max(...[[b.left, b.top], [b.right, b.top], [b.left, b.bottom], [b.right, b.bottom]].map(([x, y]) => Math.hypot(x - cx, y - cy))) / r })
           const midX = (safe.left + innerWidth - safe.right) / 2, midY = (safe.top + innerHeight - safe.bottom) / 2
-          return { r, off: Math.hypot(cx - midX, cy - midY), within: disc.left >= safe.left - 0.5 && disc.top >= safe.top - 0.5 && disc.right <= innerWidth - safe.right + 0.5 && disc.bottom <= innerHeight - safe.bottom + 0.5, slots, twice: [...document.querySelectorAll('#realm .act .toolkey, #realm .held')].filter((el) => seen(el) && el.textContent.includes(tool)).length }
+          return { r, off: Math.hypot(cx - midX, cy - midY), within: disc.left >= safe.left - 0.5 && disc.top >= safe.top - 0.5 && disc.right <= innerWidth - safe.right + 0.5 && disc.bottom <= innerHeight - safe.bottom + 0.5, slots, expected: allSlots.length, twice: [...document.querySelectorAll('#realm .act .toolkey, #realm .held')].filter((el) => seen(el) && el.textContent.includes(tool)).length }
         }, safe)
         check(p.within && p.off < 2, `the pie (radius ${Math.round(p.r)} px) is whole in the safe area and in its middle (${p.off.toFixed(1)} px off)`)
         check(p.r >= 140, `the pie is large enough to read (radius ${Math.round(p.r)} px)`)
-        check(p.slots.length === 8 && p.slots.every((d) => d <= 1.0), `every tool's picture and name is inside the disc (farthest corner ${Math.max(...p.slots).toFixed(2)} of the radius)`)
+        check(p.expected >= 8 && p.slots.length === p.expected && p.slots.every((d) => d <= 1.0), `every tool's picture and name is inside the disc (${p.slots.length}/${p.expected} slots, farthest corner ${Math.max(...p.slots).toFixed(2)} of the radius)`)
         // (By touch: on a desk the held key in the corner, the one E opens it from, still says the tool.)
         if (phone) check(p.twice === 0, `the held tool is said once while the wheel is open (${p.twice} keys besides it say it)`)
       }
@@ -433,9 +469,9 @@ try {
           if (wheel) { await page.keyboard.down('KeyE'); await page.waitForTimeout(100); check(await page.evaluate(() => globalThis.engine.playHud.choosing), 'E held until it repeats keeps the wheel open') }
         }
         // (Read while E is still held: letting it go is a choice, below.)
-        const after = await page.evaluate(() => ({ tool: globalThis.engine.wand?.held ? 'Wand' : globalThis.engine.tool, choosing: globalThis.engine.playHud.choosing, slots: [...document.querySelectorAll('#realm .wheel .slot')].filter((s) => s.checkVisibility()).length }))
+        const after = await page.evaluate(() => { const all = [...document.querySelectorAll('#realm .wheel .slot')]; return { tool: globalThis.engine.wand?.held ? 'Wand' : globalThis.engine.tool, choosing: globalThis.engine.playHud.choosing, slots: all.filter((s) => s.checkVisibility()).length, expected: all.length } })
         if (!phone) await page.keyboard.up('KeyE')
-        if (wheel) check(after.choosing && after.slots === 8, `the wheel is open with its 7 tools and the wand (${after.slots} seen)`)
+        if (wheel) check(after.choosing && after.expected >= 8 && after.slots === after.expected, `the wheel is open with all its tools and the wand (${after.slots}/${after.expected} seen)`)
         else check(after.tool !== before, `the next tool is taken (${before} to ${after.tool})`)
         await page.waitForTimeout(200)
         // The ways to choose on a desk, each read back: let go of E after holding it, a tap and the arrows, Tab and Enter.
@@ -529,10 +565,17 @@ try {
               await page.touchscreen.tap(k[0], k[1]); await page.waitForTimeout(200)
               const at = await page.evaluate((i) => { const r = document.querySelectorAll('#realm .wheel .slot')[i].getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2] }, i)
               await page.touchscreen.tap(at[0], at[1])
-            } else { await page.keyboard.press('KeyE'); await page.keyboard.press(`Digit${i + 1}`) }
+            } else if (i < 9) {
+              await page.keyboard.press('KeyE'); await page.keyboard.press(`Digit${i + 1}`)
+            } else {
+              await page.keyboard.press('KeyE'); await page.waitForTimeout(150)
+              const at = await page.evaluate((i) => { const r = document.querySelectorAll('#realm .wheel .slot')[i].getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2] }, i)
+              await page.mouse.click(at[0], at[1])
+            }
             await page.waitForTimeout(300)
           }
-          await pickAt(7)
+          const wandIdx = await page.evaluate(() => [...document.querySelectorAll('#realm .wheel .slot')].findIndex((el) => el.querySelector('.name')?.textContent?.trim() === 'Wand'))
+          await pickAt(wandIdx >= 0 ? wandIdx : 7)
           const inHand = await page.evaluate(() => ({ held: globalThis.engine.wand.held, says: document.querySelector(matchMedia('(pointer: coarse)').matches ? '#realm .toolkey' : '#realm .held')?.textContent.trim() }))
           await look('wand', 'the wand in hand')
           await pickAt(0)
@@ -555,13 +598,15 @@ try {
           if (mode === 'context') check(shown.sky && shown.bank, `in play nothing hides itself (${JSON.stringify(shown)})`)
           if (wheel) {
             const tools = await page.evaluate(() => [...document.querySelectorAll('#realm .wheel .slot')].map((el) => el.textContent.replace(/^\d+/, '').trim()))
-            // Held E, the mouse moved right: the tool to the right of the ring (third, Big charge, at about -13 degrees); let go, it is taken.
+            const step = (Math.PI * 2) / tools.length
+            const rightIdx = Math.floor(((Math.PI / 2 + step / 2) % (Math.PI * 2)) / step)
+            // Held E, the mouse moved right: the tool at 0 degrees on the ring; let go, it is taken.
             await page.evaluate(() => globalThis.engine.pickTool(0)); await page.waitForTimeout(100)
             await page.keyboard.down('KeyE'); await page.waitForTimeout(120)
             await page.mouse.move(820, 200, { steps: 6 }); await page.waitForTimeout(150)
             await page.keyboard.up('KeyE'); await page.waitForTimeout(150)
             const right = await page.evaluate(() => ({ tool: globalThis.engine.wand?.held ? 'Wand' : globalThis.engine.tool, choosing: globalThis.engine.playHud.choosing }))
-            check(!right.choosing && right.tool === tools[2], `held E and the mouse moved right picks ${tools[2]} (${right.tool})`)
+            check(!right.choosing && right.tool === tools[rightIdx], `held E and the mouse moved right picks ${tools[rightIdx]} (${right.tool})`)
             // A tap of E, the mouse moved up, a click: the top tool.
             await page.keyboard.press('KeyE'); await page.waitForTimeout(120)
             await page.mouse.move(820, 20, { steps: 6 }); await page.waitForTimeout(150)

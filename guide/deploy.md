@@ -46,7 +46,7 @@ Cloudflare runs a zone's Single Redirect rules before either Worker. Then each W
   - drops the plain copy of a `.bay`, `.far`, `.bin` or `.pack` file under those folders when its `.br` copy exists;
   - leaves out the release's street graphs (`releases/<pin>/graph/`), which no page code reads.
 
-The early-alpha notice says the realm is in active development. It never shows over the realm's failure screen: when the page sets `data-failed` on `<html>`, the notice is not added, or leaves.
+The early-alpha notice (`alpha.js`) says the realm is in active development. It never shows over the realm's failure screen: when the page sets `data-failed` on `<html>`, the notice is not added, or leaves. On narrow and touch screens it respects all four `env(safe-area-inset-*)` insets and sits top-left clear of the Settings gear and mobile thumb-key zones when shown on the realm landing view. Once active gameplay starts (the landing `.first` class is removed, or map picking, diving, or riding begins), the notice hides automatically while remaining visible on the landing view and non-realm pages (such as `/404.html`).
 
 ### Headers on voxelwright.world
 
