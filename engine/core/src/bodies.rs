@@ -9586,6 +9586,8 @@ mod tests {
         let hung_now = bodies.cleave_wedge(eye, [0.0, 1.0, 0.0], [c, 0.0, -s], [s, 0.0, c], 1.8, 450.0, [0.0; 3]);
         let cut_ms = t0.elapsed().as_secs_f32() * 1e3;
         let fine_boxes = bodies.cleave_fine_boxes;
+        // The cut says at once how much it freed, though most comes loose on later calls: the page's hit is that hard.
+        assert!(bodies.cleft_cells > 500_000, "the cut freed the building and its tree: {} cells by its blocks", bodies.cleft_cells);
         // CLEAVE_FRAMES=1: what each call after the cut costs, instead of what the cut leaves (the frames run on).
         if std::env::var("CLEAVE_FRAMES").is_ok() {
             let (mut worst, mut words, mut worst_words, mut sum) = (0f32, 0usize, 0usize, 0f32);

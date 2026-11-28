@@ -2081,6 +2081,7 @@ mod tests {
         // A cut through the empty air high over the street cuts nothing and lifts nothing.
         let words = bodies_cleave(700.0, y0 + 300.0, 4070.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.5, 40.0, 1.0, 0.0, 0.0);
         assert_eq!(words, 0);
+        assert_eq!(bodies_cleft_cells(), 0, "a cut through the air frees nothing");
         world_forget();
     }
 

@@ -717,7 +717,10 @@ impl Scratch {
     /// lowest and the highest of its column's ground and the four columns' beside it) is mostly air already, and
     /// taking away what stood on the ground empties only air there: in such a cell only what is emptied under the
     /// lowest of those tops counts, against that much of the cell (or the cell is emptied whole), so the ground is
-    /// dug away by digging and not by clearing what was on it. Emptying is counted in cells up to 2^10 across; coarser than that rows only fill.
+    /// dug away by digging and not by clearing what was on it. A cell over the ground is also air once all or more
+    /// than half of what the town's shapes put in it is emptied (`occ`, #254), or at lod 1 and 2 in the Bay once
+    /// the Bay holds nothing else there (`bare`); a cell made by its middle that rows took all of goes with its
+    /// group (`loose`). Emptying is counted in cells up to 2^10 across; coarser than that rows only fill.
     pub fn rows(&mut self, runs: &[Run]) {
         let (k, side) = (self.lod, SIDE as i64);
         if k == 0 || k > 30 {
@@ -1836,8 +1839,13 @@ pub(crate) mod tests {
     /// A piece lifted out of the world as `Bodies::take` lifts it: every solid cell of the finest copy in a box, as
     /// rows of kind 0.
     pub(crate) fn lifted(lo: [i32; 3], hi: [i32; 3]) -> Vec<Run> {
+        lifted_after(lo, hi, &[])
+    }
+
+    /// As `lifted`, of what stands after `before`.
+    pub(crate) fn lifted_after(lo: [i32; 3], hi: [i32; 3], before: &[Edit]) -> Vec<Run> {
         let mut runs: Vec<Run> = Vec::new();
-        finest(lo, hi, &[], |c| match runs.last_mut() {
+        finest(lo, hi, before, |c| match runs.last_mut() {
             Some(r) if r.y == c[1] && r.z == c[2] && r.x1 == c[0] => r.x1 += 1,
             _ => runs.push(Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: 0 }),
         });
@@ -1858,6 +1866,11 @@ pub(crate) mod tests {
     /// What `take` did to the copy `lod` times coarser (`Taken`). The same edits merged (`merged`) must leave every
     /// cell of those sectors as they are one after another.
     pub(crate) fn ghosts(lod: u32, take: &[Run]) -> Taken {
+        ghosts_after(lod, &[], take)
+    }
+
+    /// As `ghosts`, of a take after the balls and blasts `before`.
+    pub(crate) fn ghosts_after(lod: u32, before: &[Edit], take: &[Run]) -> Taken {
         use std::collections::{BTreeMap, BTreeSet};
         let reached: BTreeSet<[i32; 3]> = take.iter().flat_map(|r| (r.x0..r.x1).map(move |x| [x >> lod, r.y >> lod, r.z >> lod])).collect();
         let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
@@ -1867,9 +1880,9 @@ pub(crate) mod tests {
                 hi[a] = hi[a].max((c[a] + 2) << lod);
             }
         }
-        let edits = [Edit::Runs(take.to_vec())];
+        let edits: Vec<Edit> = before.iter().cloned().chain([Edit::Runs(take.to_vec())]).collect();
         let (mut was, mut left) = (BTreeMap::new(), BTreeMap::new());
-        finest(lo, hi, &[], |c| *was.entry(c.map(|v| v >> lod)).or_insert(0) += 1);
+        finest(lo, hi, before, |c| *was.entry(c.map(|v| v >> lod)).or_insert(0) += 1);
         finest(lo, hi, &edits, |c| *left.entry(c.map(|v| v >> lod)).or_insert(0) += 1);
         let side = SIDE as i32;
         let mut sectors: BTreeMap<[i32; 3], (Vec<Kind>, Vec<Kind>)> = BTreeMap::new();
@@ -1877,11 +1890,12 @@ pub(crate) mod tests {
             let key = c.map(|v| v.div_euclid(side));
             let (before, after) = sectors.entry(key).or_insert_with(|| {
                 let (mut bare, mut one, mut other) = (Scratch::new(), Scratch::new(), Scratch::new());
-                fill(&mut bare, key[0], key[1], key[2], lod, &[]);
+                fill(&mut bare, key[0], key[1], key[2], lod, before);
                 fill(&mut one, key[0], key[1], key[2], lod, &edits);
                 let span = (SIDE as i32) << lod;
                 let rows = merged(&edits, lod, [key[0] * span, (key[0] + 1) * span], [key[2] * span, (key[2] + 1) * span]);
-                fill(&mut other, key[0], key[1], key[2], lod, &[Edit::Rows(rows)]);
+                let tidy: Vec<Edit> = before.iter().cloned().chain([Edit::Rows(rows)]).collect();
+                fill(&mut other, key[0], key[1], key[2], lod, &tidy);
                 assert!(one.cells == other.cells, "{lod} times coarser: the take merged differs from the take itself");
                 (bare.cells, one.cells)
             });
@@ -1933,6 +1947,14 @@ pub(crate) mod tests {
             ("house", lifted([hx, hg + 41, hz - 10], [hx + 76, hg + 140, hz + 260])),
         ];
         let mut all = 0;
+        // The chimney with a charge set off at one corner first (Charge), then lifted (Cleave).
+        let charge = [Edit::Ball { centre: [cx - 7, cg + 80, cz - 7], radius: 6, kind: 0 }];
+        let blasted = lifted_after([cx - 8, cg + 21, cz - 8], [cx + 8, cg + 190, cz + 8], &charge);
+        for lod in 1..=4u32 {
+            let t = ghosts_after(lod, &charge, &blasted);
+            println!("{lod} times coarser: the chimney blasted then lifted leaves {} of the {} cells it reached standing, {} holes, {} specks", t.ghosts, t.reached, t.holes, t.specks);
+            all += t.ghosts + t.specks;
+        }
         for (what, take) in &pieces {
             assert!(take.len() > 20, "the {what} has {} rows over the cut", take.len());
             for lod in 1..=4u32 {

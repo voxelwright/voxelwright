@@ -4945,6 +4945,36 @@ mod tests {
     }
 
     #[test]
+    fn a_cell_chipped_from_a_bay_wall_leaves_far_copies_whole() {
+        use crate::scratch::tests::finest;
+        use crate::{Edit, fill, scratch::Run, tree::SIDE};
+        with_pack(|| {
+            // Cells of the pack house's walls and roof, well over the ground: the first solid cell along a few lines.
+            let mut chips = Vec::new();
+            for (y, z) in [(220, 300), (240, 260), (230, 330)] {
+                let mut first = None;
+                finest([190, y, z], [300, y + 1, z + 1], &[], |c| first = first.or(Some(c)));
+                chips.extend(first);
+            }
+            let mut top = None;
+            finest([300, 200, 300], [301, 300, 301], &[], |c| top = Some(c));
+            chips.extend(top);
+            assert!(chips.len() >= 3, "the pack house stands where it is looked for: {chips:?}");
+            for c in chips {
+                for lod in 1..=3u32 {
+                    let side = (SIDE as i32) << lod;
+                    let key = c.map(|v| v.div_euclid(side));
+                    let (mut chipped, mut whole) = (Scratch::new(), Scratch::new());
+                    fill(&mut whole, key[0], key[1], key[2], lod, &[]);
+                    fill(&mut chipped, key[0], key[1], key[2], lod, &[Edit::Runs(vec![Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: 0 }])]);
+                    let differ = whole.cells.iter().zip(&chipped.cells).filter(|(a, b)| a != b).count();
+                    assert_eq!(differ, 0, "{lod} times coarser: one cell chipped from the Bay house at {c:?} changed {differ} cells");
+                }
+            }
+        });
+    }
+
+    #[test]
     fn measured_asphalt_reads_darker_than_pavement() {
         // The aerial's brightest road (4) and its darkest (11), as the column draws them: darker than the concrete of
         // a pavement, and darkest for the darkest.
