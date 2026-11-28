@@ -4104,14 +4104,7 @@ impl Bodies {
             let words = [(r.x0 as f32 + 0.5).to_bits(), (r.y as f32 + 0.5).to_bits(), (r.z as f32 + 0.5).to_bits(), r.kind as u32, (r.x1 - r.x0) as u32];
             self.record(DUST, &words);
         }
-        // A whole storey taken is told as boxes when they are far fewer words than its rows (#254): as rows, the top of
-        // a building was a megabyte the page took 160 ms to read.
-        let boxes = if taken.len() >= 256 { boxes_of(&mut taken) } else { Vec::new() };
-        if !boxes.is_empty() && boxes.len() * 7 * 2 < taken.len() * 5 {
-            self.change_boxes(boxes);
-        } else {
-            self.change(taken);
-        }
+        self.change(taken);
         // What nothing threw (a fire ate what held it, a wide box let it go) and is small comes down as rubble at
         // once, and is told as dust. As bodies, a burning street's crumbs were 500 new ones a second for as long as it
         // burnt (asked once a second, where the fire last ate), and the solver never caught up.
@@ -6764,57 +6757,6 @@ impl VoronoiGrid {
 
 /// A piece that came loose, as the parts that fall: itself, or, if it is big and not a tall thin thing (which goes
 /// over whole), its cells shared out among middles scattered one to a box of `PART` cells.
-/// Empty rows (`kind` 0) as boxes: rows of one layer with the same ends in rows next to one another are one rectangle,
-/// and rectangles with the same corners in layers next to one another are one box. Sorts the rows.
-fn boxes_of(runs: &mut [Run]) -> Vec<BoxRun> {
-    runs.sort_unstable_by_key(|r| (r.y, r.z, r.x0));
-    // The rectangles of each layer: x0, x1, z0, z1.
-    let mut boxes: Vec<BoxRun> = Vec::new();
-    // Boxes still open at the last layer, by their rectangle, and the rectangles of this layer still open, by ends.
-    let mut open: Map<[i32; 4], usize> = Map::default();
-    let mut next_open: Map<[i32; 4], usize> = Map::default();
-    let mut rects: Map<[i32; 2], [i32; 2]> = Map::default();
-    let mut done: Vec<[i32; 4]> = Vec::new();
-    let mut i = 0;
-    while i < runs.len() {
-        let y = runs[i].y;
-        rects.clear();
-        done.clear();
-        while i < runs.len() && runs[i].y == y {
-            let r = runs[i];
-            match rects.get_mut(&[r.x0, r.x1]) {
-                Some(z) if z[1] == r.z => z[1] += 1,
-                Some(z) => {
-                    done.push([r.x0, r.x1, z[0], z[1]]);
-                    *z = [r.z, r.z + 1];
-                }
-                None => {
-                    rects.insert([r.x0, r.x1], [r.z, r.z + 1]);
-                }
-            }
-            i += 1;
-        }
-        done.extend(rects.iter().map(|(x, z)| [x[0], x[1], z[0], z[1]]));
-        done.sort_unstable();
-        next_open.clear();
-        for &q in &done {
-            let k = match open.get(&q) {
-                Some(&k) if boxes[k].y1 == y => {
-                    boxes[k].y1 += 1;
-                    k
-                }
-                _ => {
-                    boxes.push(BoxRun { x0: q[0], x1: q[1], y0: y, y1: y + 1, z0: q[2], z1: q[3], kind: 0 });
-                    boxes.len() - 1
-                }
-            };
-            next_open.insert(q, k);
-        }
-        std::mem::swap(&mut open, &mut next_open);
-    }
-    boxes
-}
-
 /// Takes for air every built block of `blocks` that straddles a Cleave's kerf (`CleavePlane::straddles`), so that what
 /// is loose is asked as if the cut were a block wide: a block that straddles it is built, and what stood over the cut
 /// would stand on it (#254). Returns what it took, to be given back (`unsever`): each block, its kind and its count, and
