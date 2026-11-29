@@ -1081,7 +1081,7 @@ export function street(o: {
       const ev = queried.people[idx]
       const { seed, down, flinch, turned, lod } = ev
       let x = ev.x, z = ev.z, y = ev.at[1], yaw = ev.yaw
-      if (o.land.ground_at(Math.round(x), Math.round(z)) <= -25) continue
+      if (y <= -25) continue
       const hx = ev.hx, hz = ev.hz
       let hornFlinch = 0, hornTurn = 0, hornToward = 0, hornGlance = 0
       let rtReact: { car: Car; env: number; toward: number; dist: number } | null = null
@@ -4138,7 +4138,7 @@ export function street(o: {
   // ── Holes in the road ──
   /** Where blasts broke the road (cells): a hole, or rubble on it. Asked of the world itself (world_kind), not the blast. */
   const craters: { x: number; z: number; r: number }[] = []
-  const looks: { at: readonly [number, number, number]; radius: number; when: number }[] = []
+  const looks: { at: readonly [number, number, number]; radius: number; when: number; retries?: number }[] = []
   const probe = () => {
     const now = performance.now() / 1000
     for (let n = looks.length - 1; n >= 0; n--) {
@@ -4163,6 +4163,7 @@ export function street(o: {
         if (broken) r.blocked = true
       }
       if (bad) craters.push({ x: sx / bad, z: sz / bad, r: s.radius + 10 })
+      else if ((s.retries ?? 0) > 0) looks.push({ at: s.at, radius: s.radius, when: now + 1.5, retries: s.retries! - 1 })
       // Parked cars there settle on what is left under them.
       for (const c of parked.values()) if (!c.thing && Math.hypot(c.x - s.at[0], c.z - s.at[2]) < reach + c.model.long) settle(c, true)
     }
@@ -4173,7 +4174,7 @@ export function street(o: {
   let heard = o.shocks.length, cutsHeard = o.cuts?.length ?? 0
   const shaken = (view: View) => {
     // The cutter's cuts: the road there is looked at once the world has been changed, as a blast's is.
-    if (o.cuts) { if (o.cuts.length < cutsHeard) cutsHeard = 0; for (; cutsHeard < o.cuts.length; cutsHeard++) looks.push({ at: o.cuts[cutsHeard].at, radius: o.cuts[cutsHeard].radius, when: performance.now() / 1000 + 1 }) }
+    if (o.cuts) { if (o.cuts.length < cutsHeard) cutsHeard = 0; for (; cutsHeard < o.cuts.length; cutsHeard++) looks.push({ at: o.cuts[cutsHeard].at, radius: o.cuts[cutsHeard].radius, when: performance.now() / 1000 + 1, retries: 1 }) }
     if (o.shocks.length < heard) heard = 0
     for (; heard < o.shocks.length; heard++) {
       const s = o.shocks[heard], reach = s.radius * 3 + 40, now = performance.now() / 1000
