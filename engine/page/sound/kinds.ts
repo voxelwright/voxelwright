@@ -4,6 +4,7 @@
 //
 // A patch's pitch is for a piece about 30 cm across: a bigger piece is lower and rings longer, by the synthesiser's rule.
 import type { Patch } from './patch.ts'
+import { cueOf, tagCues } from './ai.ts'
 
 /** The core's materials by number (core/src/kinds.rs), as form.mjs names them. */
 export const MATERIALS = ['air', 'earth', 'rock', 'grass', 'sand', 'water', 'asphalt', 'concrete', 'brick', 'plaster', 'wood', 'glass', 'steel', 'leaves', 'roofing', 'lamp'] as const
@@ -79,3 +80,9 @@ export const WORLD: Record<string, Patch> = {
   // Time (#226): a heavy clock's stroke with a breath of air through it. Low and slow as time stops, high and fast as it is wound back.
   rewind: { how: 'struck', hard: 0.75, rough: 0.5, shape: 'bar', pitch: 480, ring: 0.16, damp: 0.6, bend: 0.2, air: { from: 420, to: 2600, for: 0.3, gain: 0.8, q: 1.1 }, gain: 1 },
 }
+
+const camelToSnake = (s: string) => s.replace(/[A-Z]/g, (ch) => `_${ch.toLowerCase()}`)
+tagCues(HIT, (k) => `hit_${k}`)
+// BREAK aliases (asphalt -> concrete, etc.) share the canonical patch reference; tag canonical entries first and preserve them.
+for (const [k, p] of Object.entries(BREAK)) if (!cueOf(p)) tagCues({ [k]: p }, () => `break_${k}`)
+tagCues(WORLD, (k) => `world_${camelToSnake(k)}`)

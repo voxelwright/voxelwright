@@ -289,9 +289,30 @@ What people say has no voice unless the address asks for one. In a shared world,
 | Query parameter | Effect |
 | --- | --- |
 | `?sound=0` | no sound at all |
+| `?audio=ai` or `?audio=synth` | prefer pre-generated Google AI (Lyria 3 / Flow Music) assets when present (default), or force the procedural AudioWorklet synth |
 | `?music=1` | the place's music |
 | `?voices=babble` or `?voices=speech` | a voice for what people say (shared world only) |
 | `?radio=0`, `?radio=1`, `?radio=baydrive`, `twinpeaks` or `fillmore` | the car radio's first station: off, Bay Drive FM, or the one named |
+
+## Google AI audio (Lyria 3 and Flow Music)
+
+When a pre-generated Google AI audio pack is present in `engine/page/sound/ai/manifest.json`, [ai.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/ai.ts) replaces procedural place music, built-in car radio FM stations (`baydrive`, `twinpeaks`, `fillmore`), continuous ambient/vehicle beds, and built-in world, combat, vehicle, delivery, and stunt SFX with Google AI-generated MP3 tracks and sliced variations.
+
+- **Same spatialization and ceiling**: Every AI sample and bed routes through Web Audio distance attenuation, stereo panning, speed-of-sound delay (`far / 343` s), distance low-pass, underwater/cabin muffle, Cleave/Time `worldHush`, music ducking, and a shared `-1 dBFS` master ceiling stage on `voice.out`.
+- **Automatic fallback**: Playable instruments (`instrument.ts`), custom realm-rule patches (`plugins/sound`, `kept/`), custom realm-rule musical modes (`world.music({ mode })`), and any cue absent from `manifest.json` fall back transparently to `dsp.ts`.
+- **Generating or importing assets**:
+  ```sh
+  # Preview the full catalog and estimated Gemini API cost (~$1.60 via Paid Tier Lyria 3)
+  node engine/sound/generate-ai-audio.mjs --dry-run
+
+  # Generate via Gemini Interactions API (lyria-3-clip-preview / lyria-3-pro-preview)
+  GEMINI_API_KEY=... node engine/sound/generate-ai-audio.mjs
+
+  # Or import exported .mp3/.wav tracks from Google Flow Music (flowmusic.app)
+  node engine/sound/generate-ai-audio.mjs --import /path/to/flow-music-exports
+  ```
+
+Pass `?audio=synth` (or toggle **Google AI (Lyria)** vs **Procedural Synth** in `/page/sound/lab.html`) to A/B compare against the AudioWorklet synthesiser. See the [google-ai-audio skill](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/google-ai-audio/SKILL.md) for API details and limits.
 
 ## Add a sound
 
@@ -349,11 +370,13 @@ node test/played.mjs    # the installed Chrome
 node test/sounded.mjs   # the real server and Chrome
 node test/radio.mjs     # Node, then the installed Chrome (--node-only for Node alone)
 node test/sound-combat.mjs # Node only: offline DSP checks for combat, lightsabers, ballistics, and tennis
+node test/ai-audio.mjs  # Node + Chrome: Lyria 3 CLI/importer/slicer + real Web Audio Google AI playback & ceiling
 node test/listen.mjs --out clip.webm   # not a check: records picture and sound together
 ```
 
 | Check | What it proves |
 | --- | --- |
+| `ai-audio` | Lyria 3 response parsing, Flow Music import & ffmpeg loop/onset slicing, Web Audio Google AI music/bed/SFX replacement, spatial delay, underwater muffle, `-1 dBFS` ceiling, and `?audio=synth` fallback |
 | `sound` | patches do what their words say (steel rings longer than brick, a bigger piece is lower, strings are in tune), the form refuses what is not a patch, nothing passes the ceiling, and what a block costs |
 | `sound-combat` | every combat, lightsaber, ballistic, and tennis patch validates as strict data, renders non-silent output under `CEILING` with zero NaN/Inf, and hits its spectral/modulation checks (`parryClash` brighter than `bluntHit`/`shockwaveBoom`, `saberUpdate` Doppler pitch/brightness modulation, open vs occluded shockwave, sweet-spot vs rim tennis pop) |
 | `music` | the rules measure what they say, the search beats chance, every note is in the mood's scale, a handover leaves no hole and no click |

@@ -8,6 +8,7 @@
 // (navigator.audioSession), so it says so.
 import { NOTE, SET, BUS } from './dsp.ts'
 import { compile, type Patch } from './patch.ts'
+import { createAiAudio, cueOf, makeCeilingCurve, type AiAudio } from './ai.ts'
 
 export { SET, BUS }
 /** Metres a second. */
@@ -77,17 +78,37 @@ export interface Sound {
   readonly spent: number
   /** A node everything passes, for a meter or a recorder. */
   readonly out: AudioNode
+  /** Google AI (Lyria 3 / Flow Music) audio playback layer (optional for offline test doubles). */
+  readonly ai?: AiAudio
   flush(): void
 }
 
-export async function sound(): Promise<Sound> {
+export interface SoundOpts {
+  /** Override URL for `ai/manifest.json` (used by tests). */
+  aiManifestUrl?: string
+  /** Initial playback mode ('ai' uses Google AI assets when present; 'synth' forces procedural AudioWorklet). */
+  aiMode?: 'ai' | 'synth'
+}
+
+export async function sound(opts: SoundOpts = {}): Promise<Sound> {
   // The page says it plays sound, as a player would: otherwise an iPhone's ringer switch silences it (WebKit bug 237322).
   const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession
   if (session) try { session.type = 'playback' } catch { /* an older Safari: the switch decides */ }
   const context = new AudioContext({ latencyHint: 'interactive' })
   await context.audioWorklet.addModule(new URL('./dsp.ts', import.meta.url))
   const node = new AudioWorkletNode(context, 'village-voice', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] })
-  node.connect(context.destination)
+  const ai = createAiAudio(context, { manifestUrl: opts.aiManifestUrl, initialMode: opts.aiMode })
+  // Merge AudioWorklet synth and Google AI sample/music buses into one master ceiling stage (-1 dBFS) -> out -> destination.
+  const mix = context.createGain()
+  const limiter = context.createWaveShaper()
+  limiter.curve = makeCeilingCurve()
+  limiter.oversample = 'none'
+  const out = context.createGain()
+  node.connect(mix)
+  ai.out.connect(mix)
+  mix.connect(limiter)
+  limiter.connect(out)
+  out.connect(context.destination)
   let told: Told | null = null
   node.port.onmessage = (e: MessageEvent<Told>) => { told = e.data }
 
@@ -133,7 +154,28 @@ export async function sound(): Promise<Sound> {
       // What is far is heard more off the town than straight.
       send = Math.min(0.5, 0.08 + h.far / 120)
     }
-    const when = ((how.when ?? context.currentTime + (how.after ?? 0)) + late) * context.sampleRate
+    const whenSec = (how.when ?? context.currentTime + (how.after ?? 0)) + late
+    // One-shot built-in cues use Google AI generated/sliced audio when available; held notes, playable instruments,
+    // custom realm-rule patches, and ungenerated cues fall back seamlessly to AudioWorklet synthesis.
+    if (name === 0) {
+      const cue = cueOf(patch)
+      if (cue && ai.playSfx(cue, {
+        gain,
+        pan,
+        lp,
+        when: whenSec,
+        bus: how.bus ?? BUS.world,
+        size: how.size ?? 1,
+        force: how.force ?? 0.7,
+        dur: how.dur,
+        pitch: how.pitch,
+        basePitch: patch.pitch,
+      })) {
+        spent += (performance.now() - t0 - spent) * 0.05
+        return true
+      }
+    }
+    const when = whenSec * context.sampleRate
     notes.push(when, id(patch), how.pitch ?? 0, how.size ?? 1, how.force ?? 0.7, how.dur ?? 0, gain * Math.sqrt(0.5 * (1 - pan)) * 1.25, gain * Math.sqrt(0.5 * (1 + pan)) * 1.25, lp, send, how.bus ?? BUS.world, name)
     // What is played by hand does not wait for the frame, nor does what is heard in the head (a spell's own sounds).
     if (how.bus === BUS.play || how.bus === BUS.head) flush()
@@ -141,7 +183,7 @@ export async function sound(): Promise<Sound> {
     return true
   }
   return {
-    context, out: node,
+    context, out, ai,
     get running() { return context.state === 'running' },
     get told() { return told },
     get spent() { return spent },
@@ -163,7 +205,13 @@ export async function sound(): Promise<Sound> {
       ear.ahead = [Math.sin(yaw), -Math.cos(yaw)]
       flush()
     },
-    set(which, value) { sets.push(which, value) },
-    hush(bus) { node.port.postMessage({ hush: bus }) },
+    set(which, value) {
+      const handledByAi = ai.set(which, value)
+      sets.push(which, handledByAi ? 0 : value)
+    },
+    hush(bus) {
+      if (bus === BUS.music) ai.hushMusic(0.08)
+      node.port.postMessage({ hush: bus })
+    },
   }
 }

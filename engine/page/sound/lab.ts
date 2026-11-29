@@ -39,6 +39,25 @@ slider(knobs, 'size', 0.33, (v) => { size = 0.25 * 16 ** v })
 slider(knobs, 'far (to 600 m)', 0.11, (v) => { far = 1 + 599 * v * v })
 slider(knobs, 'side', 0.5, (v) => { side = v * 2 - 1 })
 
+const engineRow = section('Sound source (Google AI vs Synth)', 'Switch live between Google AI (Lyria 3 / Flow Music) pre-generated assets and the procedural AudioWorklet synth fallback.')
+const aiBtn = button(engineRow, 'Google AI (Lyria)', () => { if (voice.ai) voice.ai.mode = 'ai'; syncSourceBtns() })
+const synthBtn = button(engineRow, 'Procedural Synth', () => { if (voice.ai) voice.ai.mode = 'synth'; syncSourceBtns() })
+const aiInfo = document.createElement('span')
+aiInfo.style.cssText = 'font-size:12px;opacity:.8;align-self:center'
+engineRow.append(aiInfo)
+const syncSourceBtns = () => {
+  const s = voice.ai?.stats
+  aiBtn.classList.toggle('on', s?.mode === 'ai')
+  synthBtn.classList.toggle('on', s?.mode === 'synth')
+  aiInfo.textContent = s
+    ? (s.ready
+      ? `manifest loaded: ${s.tracksAvailable} tracks, ${s.bedsAvailable} beds, ${s.sfxAvailable} SFX (${s.decodedBuffers} decoded)`
+      : 'no AI manifest yet — using procedural fallback (run node engine/sound/generate-ai-audio.mjs)')
+    : 'synth only'
+}
+void voice.ai?.ready.then(syncSourceBtns)
+syncSourceBtns()
+
 const struck = section('A hammer on', 'One blow on each of the world’s materials.')
 for (const [name, p] of Object.entries(HIT)) button(struck, name, () => hit(p))
 const broken = section('Coming apart', 'The same stuff breaking: the blow, then its pieces.')

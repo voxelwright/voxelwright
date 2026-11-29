@@ -1,0 +1,834 @@
+{
+  "version": 1,
+  "generatedAt": "2026-11-29T08:57:20.374Z",
+  "music": {
+    "town": {
+      "file": "music/town.mp3",
+      "duration": 27.64,
+      "bpm": 116,
+      "loop": true,
+      "source": "lyria-3-clip-preview",
+      "sha256": "7650db8ebfb689df"
+    },
+    "snow": {
+      "file": "music/snow.mp3",
+      "duration": 22.23,
+      "bpm": 60,
+      "loop": true,
+      "source": "lyria-3-clip-preview",
+      "sha256": "f1b954043aa62fee"
+    },
+    "coast": {
+      "file": "music/coast.mp3",
+      "duration": 24.31,
+      "bpm": 84,
+      "loop": true,
+      "source": "lyria-3-clip-preview",
+      "sha256": "922948040da06260"
+    },
+    "night": {
+      "file": "music/night.mp3",
+      "duration": 27.64,
+      "bpm": 66,
+      "loop": true,
+      "source": "lyria-3-clip-preview",
+      "sha256": "2ddd680bd08abe73"
+    },
+    "sea": {
+      "file": "music/sea.mp3",
+      "duration": 27.17,
+      "bpm": 48,
+      "loop": true,
+      "source": "lyria-3-clip-preview",
+      "sha256": "e3d9ff231ddf9f9f"
+    },
+    "making": {
+      "file": "music/making.mp3",
+      "duration": 28.14,
+      "bpm": 122,
+      "loop": true,
+      "source": "lyria-3-clip-preview",
+      "sha256": "c8d8ad6428380c03"
+    },
+    "danger": {
+      "file": "music/danger.mp3",
+      "duration": 28.34,
+      "bpm": 138,
+      "loop": true,
+      "source": "lyria-3-clip-preview",
+      "sha256": "4088cc14d97806af"
+    }
+  },
+  "radio": {
+    "fillmore": {
+      "file": "radio/fillmore.mp3",
+      "duration": 169.91,
+      "bpm": 108,
+      "loop": true,
+      "source": "lyria-3-pro-preview",
+      "sha256": "de5ed5a141ff7c14"
+    },
+    "twinpeaks": {
+      "file": "radio/twinpeaks.mp3",
+      "duration": 162.51,
+      "bpm": 86,
+      "loop": true,
+      "source": "lyria-3-pro-preview",
+      "sha256": "3ebf6a531c0e043c"
+    },
+    "baydrive": {
+      "file": "radio/baydrive.mp3",
+      "duration": 158.91,
+      "bpm": 116,
+      "loop": true,
+      "source": "lyria-3-pro-preview",
+      "sha256": "86fe84ed1df8181c"
+    }
+  },
+  "beds": {
+    "rain": {
+      "file": "beds/rain.mp3",
+      "duration": 16,
+      "loop": true,
+      "source": "lyria-3-clip-preview",
+      "sha256": "646bb25747dbdf73"
+    },
+    "wind": {
+      "file": "beds/wind.mp3",
+      "duration": 16,
+      "loop": true,
+      "source": "lyria-3-clip-preview",
+      "sha256": "dd454188e1655a62"
+    },
+    "fire": {
+      "file": "beds/fire.mp3",
+      "duration": 14,
+      "loop": true,
+      "source": "lyria-3-clip-preview",
+      "sha256": "de48ebebf524dd71"
+    },
+    "surf": {
+      "file": "beds/surf.mp3",
+      "duration": 18,
+      "loop": true,
+      "source": "lyria-3-clip-preview",
+      "sha256": "8db8c1800744dd50"
+    },
+    "under": {
+      "file": "beds/under.mp3",
+      "duration": 14,
+      "loop": true,
+      "source": "lyria-3-clip-preview",
+      "sha256": "978d4e1011ad4bf0"
+    },
+    "rumble": {
+      "file": "beds/rumble.mp3",
+      "duration": 12,
+      "loop": true,
+      "source": "lyria-3-clip-preview",
+      "sha256": "d1af0b4ace5f09df"
+    },
+    "engine": {
+      "file": "beds/engine.mp3",
+      "duration": 10,
+      "loop": true,
+      "source": "lyria-3-clip-preview",
+      "sha256": "4960c81129dbbc45"
+    },
+    "road": {
+      "file": "beds/road.mp3",
+      "duration": 12,
+      "loop": true,
+      "source": "lyria-3-clip-preview",
+      "sha256": "9bce836b37608df9"
+    },
+    "tire": {
+      "file": "beds/tire.mp3",
+      "duration": 8,
+      "loop": true,
+      "source": "lyria-3-clip-preview",
+      "sha256": "6a525919a4b4197a"
+    }
+  },
+  "sfx": {
+    "hit_brick": {
+      "files": [
+        "sfx/hit_brick_0.mp3",
+        "sfx/hit_brick_1.mp3",
+        "sfx/hit_brick_2.mp3"
+      ],
+      "duration": 0.35,
+      "source": "lyria-3-clip-preview"
+    },
+    "hit_concrete": {
+      "files": [
+        "sfx/hit_concrete_0.mp3",
+        "sfx/hit_concrete_1.mp3",
+        "sfx/hit_concrete_2.mp3"
+      ],
+      "duration": 0.4,
+      "source": "lyria-3-clip-preview"
+    },
+    "hit_rock": {
+      "files": [
+        "sfx/hit_rock_0.mp3",
+        "sfx/hit_rock_1.mp3"
+      ],
+      "duration": 0.35,
+      "source": "lyria-3-clip-preview"
+    },
+    "hit_asphalt": {
+      "files": [
+        "sfx/hit_asphalt_0.mp3",
+        "sfx/hit_asphalt_1.mp3"
+      ],
+      "duration": 0.3,
+      "source": "lyria-3-clip-preview"
+    },
+    "hit_plaster": {
+      "files": [
+        "sfx/hit_plaster_0.mp3",
+        "sfx/hit_plaster_1.mp3"
+      ],
+      "duration": 0.3,
+      "source": "lyria-3-clip-preview"
+    },
+    "hit_roofing": {
+      "files": [
+        "sfx/hit_roofing_0.mp3",
+        "sfx/hit_roofing_1.mp3"
+      ],
+      "duration": 0.32,
+      "source": "lyria-3-clip-preview"
+    },
+    "world_place": {
+      "files": [
+        "sfx/world_place_0.mp3",
+        "sfx/world_place_1.mp3"
+      ],
+      "duration": 0.25,
+      "source": "lyria-3-clip-preview"
+    },
+    "break_brick": {
+      "files": [
+        "sfx/break_brick_0.mp3",
+        "sfx/break_brick_1.mp3"
+      ],
+      "duration": 0.9,
+      "source": "lyria-3-clip-preview"
+    },
+    "break_concrete": {
+      "files": [
+        "sfx/break_concrete_0.mp3",
+        "sfx/break_concrete_1.mp3"
+      ],
+      "duration": 1.1,
+      "source": "lyria-3-clip-preview"
+    },
+    "break_rock": {
+      "files": [
+        "sfx/break_rock_0.mp3",
+        "sfx/break_rock_1.mp3"
+      ],
+      "duration": 0.85,
+      "source": "lyria-3-clip-preview"
+    },
+    "break_plaster": {
+      "files": [
+        "sfx/break_plaster_0.mp3",
+        "sfx/break_plaster_1.mp3"
+      ],
+      "duration": 0.75,
+      "source": "lyria-3-clip-preview"
+    },
+    "hit_glass": {
+      "files": [
+        "sfx/hit_glass_0.mp3",
+        "sfx/hit_glass_1.mp3"
+      ],
+      "duration": 0.45,
+      "source": "lyria-3-clip-preview"
+    },
+    "break_glass": {
+      "files": [
+        "sfx/break_glass_0.mp3",
+        "sfx/break_glass_1.mp3",
+        "sfx/break_glass_2.mp3"
+      ],
+      "duration": 0.95,
+      "source": "lyria-3-clip-preview"
+    },
+    "hit_steel": {
+      "files": [
+        "sfx/hit_steel_0.mp3",
+        "sfx/hit_steel_1.mp3"
+      ],
+      "duration": 1.1,
+      "source": "lyria-3-clip-preview"
+    },
+    "break_steel": {
+      "files": [
+        "sfx/break_steel_0.mp3",
+        "sfx/break_steel_1.mp3"
+      ],
+      "duration": 1.2,
+      "source": "lyria-3-clip-preview"
+    },
+    "hit_lamp": {
+      "files": [
+        "sfx/hit_lamp_0.mp3",
+        "sfx/hit_lamp_1.mp3"
+      ],
+      "duration": 0.45,
+      "source": "lyria-3-clip-preview"
+    },
+    "hit_wood": {
+      "files": [
+        "sfx/hit_wood_0.mp3",
+        "sfx/hit_wood_1.mp3"
+      ],
+      "duration": 0.35,
+      "source": "lyria-3-clip-preview"
+    },
+    "break_wood": {
+      "files": [
+        "sfx/break_wood_0.mp3",
+        "sfx/break_wood_1.mp3"
+      ],
+      "duration": 0.65,
+      "source": "lyria-3-clip-preview"
+    },
+    "hit_earth": {
+      "files": [
+        "sfx/hit_earth_0.mp3",
+        "sfx/hit_earth_1.mp3"
+      ],
+      "duration": 0.3,
+      "source": "lyria-3-clip-preview"
+    },
+    "hit_grass": {
+      "files": [
+        "sfx/hit_grass_0.mp3",
+        "sfx/hit_grass_1.mp3"
+      ],
+      "duration": 0.28,
+      "source": "lyria-3-clip-preview"
+    },
+    "hit_sand": {
+      "files": [
+        "sfx/hit_sand_0.mp3",
+        "sfx/hit_sand_1.mp3"
+      ],
+      "duration": 0.32,
+      "source": "lyria-3-clip-preview"
+    },
+    "hit_leaves": {
+      "files": [
+        "sfx/hit_leaves_0.mp3",
+        "sfx/hit_leaves_1.mp3"
+      ],
+      "duration": 0.35,
+      "source": "lyria-3-clip-preview"
+    },
+    "break_earth": {
+      "files": [
+        "sfx/break_earth_0.mp3",
+        "sfx/break_earth_1.mp3"
+      ],
+      "duration": 0.65,
+      "source": "lyria-3-clip-preview"
+    },
+    "break_leaves": {
+      "files": [
+        "sfx/break_leaves_0.mp3",
+        "sfx/break_leaves_1.mp3"
+      ],
+      "duration": 0.55,
+      "source": "lyria-3-clip-preview"
+    },
+    "world_crack": {
+      "files": [
+        "sfx/world_crack_0.mp3",
+        "sfx/world_crack_1.mp3"
+      ],
+      "duration": 0.45,
+      "source": "lyria-3-clip-preview"
+    },
+    "world_boom": {
+      "files": [
+        "sfx/world_boom_0.mp3",
+        "sfx/world_boom_1.mp3"
+      ],
+      "duration": 2.2,
+      "source": "lyria-3-clip-preview"
+    },
+    "world_shot": {
+      "files": [
+        "sfx/world_shot_0.mp3",
+        "sfx/world_shot_1.mp3"
+      ],
+      "duration": 0.8,
+      "source": "lyria-3-clip-preview"
+    },
+    "combat_shockwave_boom": {
+      "files": [
+        "sfx/combat_shockwave_boom_0.mp3",
+        "sfx/combat_shockwave_boom_1.mp3"
+      ],
+      "duration": 2,
+      "source": "lyria-3-clip-preview"
+    },
+    "combat_shockwave_crack": {
+      "files": [
+        "sfx/combat_shockwave_crack_0.mp3",
+        "sfx/combat_shockwave_crack_1.mp3"
+      ],
+      "duration": 0.45,
+      "source": "lyria-3-clip-preview"
+    },
+    "combat_shockwave_occluded": {
+      "files": [
+        "sfx/combat_shockwave_occluded_0.mp3",
+        "sfx/combat_shockwave_occluded_1.mp3"
+      ],
+      "duration": 1.6,
+      "source": "lyria-3-clip-preview"
+    },
+    "hit_water": {
+      "files": [
+        "sfx/hit_water_0.mp3",
+        "sfx/hit_water_1.mp3"
+      ],
+      "duration": 0.55,
+      "source": "lyria-3-clip-preview"
+    },
+    "delivery_spill": {
+      "files": [
+        "sfx/delivery_spill_0.mp3",
+        "sfx/delivery_spill_1.mp3"
+      ],
+      "duration": 0.6,
+      "source": "lyria-3-clip-preview"
+    },
+    "world_body_bump": {
+      "files": [
+        "sfx/world_body_bump_0.mp3",
+        "sfx/world_body_bump_1.mp3"
+      ],
+      "duration": 0.26,
+      "source": "lyria-3-clip-preview"
+    },
+    "world_car_bump": {
+      "files": [
+        "sfx/world_car_bump_0.mp3",
+        "sfx/world_car_bump_1.mp3"
+      ],
+      "duration": 0.45,
+      "source": "lyria-3-clip-preview"
+    },
+    "world_car_crunch": {
+      "files": [
+        "sfx/world_car_crunch_0.mp3",
+        "sfx/world_car_crunch_1.mp3"
+      ],
+      "duration": 0.75,
+      "source": "lyria-3-clip-preview"
+    },
+    "world_car_door": {
+      "files": [
+        "sfx/world_car_door_0.mp3",
+        "sfx/world_car_door_1.mp3"
+      ],
+      "duration": 0.35,
+      "source": "lyria-3-clip-preview"
+    },
+    "world_car_start": {
+      "files": [
+        "sfx/world_car_start_0.mp3",
+        "sfx/world_car_start_1.mp3"
+      ],
+      "duration": 0.7,
+      "source": "lyria-3-clip-preview"
+    },
+    "world_car_shift": {
+      "files": [
+        "sfx/world_car_shift_0.mp3",
+        "sfx/world_car_shift_1.mp3"
+      ],
+      "duration": 0.35,
+      "source": "lyria-3-clip-preview"
+    },
+    "world_car_pop": {
+      "files": [
+        "sfx/world_car_pop_0.mp3",
+        "sfx/world_car_pop_1.mp3"
+      ],
+      "duration": 0.25,
+      "source": "lyria-3-clip-preview"
+    },
+    "world_car_thump": {
+      "files": [
+        "sfx/world_car_thump_0.mp3",
+        "sfx/world_car_thump_1.mp3"
+      ],
+      "duration": 0.4,
+      "source": "lyria-3-clip-preview"
+    },
+    "radio_click": {
+      "files": [
+        "sfx/radio_click_0.mp3",
+        "sfx/radio_click_1.mp3"
+      ],
+      "duration": 0.12,
+      "source": "lyria-3-clip-preview"
+    },
+    "radio_static": {
+      "files": [
+        "sfx/radio_static_0.mp3",
+        "sfx/radio_static_1.mp3"
+      ],
+      "duration": 0.22,
+      "source": "lyria-3-clip-preview"
+    },
+    "radio_whoosh": {
+      "files": [
+        "sfx/radio_whoosh_0.mp3",
+        "sfx/radio_whoosh_1.mp3",
+        "sfx/radio_whoosh_2.mp3"
+      ],
+      "duration": 0.5,
+      "source": "lyria-3-clip-preview"
+    },
+    "radio_whoosh_tail": {
+      "files": [
+        "sfx/radio_whoosh_tail_0.mp3",
+        "sfx/radio_whoosh_tail_1.mp3"
+      ],
+      "duration": 0.5,
+      "source": "lyria-3-clip-preview"
+    },
+    "world_cleave_aim": {
+      "files": [
+        "sfx/world_cleave_aim_0.mp3",
+        "sfx/world_cleave_aim_1.mp3"
+      ],
+      "duration": 0.75,
+      "source": "lyria-3-clip-preview"
+    },
+    "world_cleave_draw": {
+      "files": [
+        "sfx/world_cleave_draw_0.mp3"
+      ],
+      "duration": 1.4,
+      "source": "lyria-3-clip-preview"
+    },
+    "world_cleave_strike": {
+      "files": [
+        "sfx/world_cleave_strike_0.mp3",
+        "sfx/world_cleave_strike_1.mp3"
+      ],
+      "duration": 1.1,
+      "source": "lyria-3-clip-preview"
+    },
+    "world_rewind": {
+      "files": [
+        "sfx/world_rewind_0.mp3",
+        "sfx/world_rewind_1.mp3"
+      ],
+      "duration": 0.42,
+      "source": "lyria-3-clip-preview"
+    },
+    "combat_parry_clash": {
+      "files": [
+        "sfx/combat_parry_clash_0.mp3",
+        "sfx/combat_parry_clash_1.mp3"
+      ],
+      "duration": 0.95,
+      "source": "lyria-3-clip-preview"
+    },
+    "combat_parry_sparks": {
+      "files": [
+        "sfx/combat_parry_sparks_0.mp3",
+        "sfx/combat_parry_sparks_1.mp3"
+      ],
+      "duration": 0.4,
+      "source": "lyria-3-clip-preview"
+    },
+    "combat_blunt_hit": {
+      "files": [
+        "sfx/combat_blunt_hit_0.mp3",
+        "sfx/combat_blunt_hit_1.mp3"
+      ],
+      "duration": 0.35,
+      "source": "lyria-3-clip-preview"
+    },
+    "combat_blade_stab": {
+      "files": [
+        "sfx/combat_blade_stab_0.mp3",
+        "sfx/combat_blade_stab_1.mp3"
+      ],
+      "duration": 0.4,
+      "source": "lyria-3-clip-preview"
+    },
+    "combat_blade_scrape": {
+      "files": [
+        "sfx/combat_blade_scrape_0.mp3",
+        "sfx/combat_blade_scrape_1.mp3"
+      ],
+      "duration": 0.7,
+      "source": "lyria-3-clip-preview"
+    },
+    "world_car_horn": {
+      "files": [
+        "sfx/world_car_horn_0.mp3",
+        "sfx/world_car_horn_1.mp3"
+      ],
+      "duration": 0.85,
+      "source": "lyria-3-clip-preview"
+    },
+    "combat_saber_ignite": {
+      "files": [
+        "sfx/combat_saber_ignite_0.mp3",
+        "sfx/combat_saber_ignite_1.mp3"
+      ],
+      "duration": 0.75,
+      "source": "lyria-3-clip-preview"
+    },
+    "combat_saber_retract": {
+      "files": [
+        "sfx/combat_saber_retract_0.mp3",
+        "sfx/combat_saber_retract_1.mp3"
+      ],
+      "duration": 0.6,
+      "source": "lyria-3-clip-preview"
+    },
+    "combat_saber_hum": {
+      "files": [
+        "sfx/combat_saber_hum_0.mp3"
+      ],
+      "duration": 2,
+      "source": "lyria-3-clip-preview"
+    },
+    "combat_saber_swing": {
+      "files": [
+        "sfx/combat_saber_swing_0.mp3",
+        "sfx/combat_saber_swing_1.mp3"
+      ],
+      "duration": 0.55,
+      "source": "lyria-3-clip-preview"
+    },
+    "combat_saber_clash": {
+      "files": [
+        "sfx/combat_saber_clash_0.mp3",
+        "sfx/combat_saber_clash_1.mp3"
+      ],
+      "duration": 0.75,
+      "source": "lyria-3-clip-preview"
+    },
+    "combat_laser_sizzle": {
+      "files": [
+        "sfx/combat_laser_sizzle_0.mp3",
+        "sfx/combat_laser_sizzle_1.mp3"
+      ],
+      "duration": 0.45,
+      "source": "lyria-3-clip-preview"
+    },
+    "combat_laser_hum": {
+      "files": [
+        "sfx/combat_laser_hum_0.mp3"
+      ],
+      "duration": 1.4,
+      "source": "lyria-3-clip-preview"
+    },
+    "combat_bullet_crack": {
+      "files": [
+        "sfx/combat_bullet_crack_0.mp3",
+        "sfx/combat_bullet_crack_1.mp3"
+      ],
+      "duration": 0.32,
+      "source": "lyria-3-clip-preview"
+    },
+    "combat_ricochet": {
+      "files": [
+        "sfx/combat_ricochet_0.mp3",
+        "sfx/combat_ricochet_1.mp3"
+      ],
+      "duration": 0.55,
+      "source": "lyria-3-clip-preview"
+    },
+    "combat_tennis_pop": {
+      "files": [
+        "sfx/combat_tennis_pop_0.mp3",
+        "sfx/combat_tennis_pop_1.mp3"
+      ],
+      "duration": 0.25,
+      "source": "lyria-3-clip-preview"
+    },
+    "combat_tennis_frame": {
+      "files": [
+        "sfx/combat_tennis_frame_0.mp3",
+        "sfx/combat_tennis_frame_1.mp3"
+      ],
+      "duration": 0.25,
+      "source": "lyria-3-clip-preview"
+    },
+    "combat_tennis_bounce": {
+      "files": [
+        "sfx/combat_tennis_bounce_0.mp3",
+        "sfx/combat_tennis_bounce_1.mp3"
+      ],
+      "duration": 0.22,
+      "source": "lyria-3-clip-preview"
+    },
+    "combat_tennis_net": {
+      "files": [
+        "sfx/combat_tennis_net_0.mp3",
+        "sfx/combat_tennis_net_1.mp3"
+      ],
+      "duration": 0.28,
+      "source": "lyria-3-clip-preview"
+    },
+    "delivery_order": {
+      "files": [
+        "sfx/delivery_order_0.mp3"
+      ],
+      "duration": 0.55,
+      "source": "lyria-3-clip-preview"
+    },
+    "delivery_chat": {
+      "files": [
+        "sfx/delivery_chat_0.mp3"
+      ],
+      "duration": 0.28,
+      "source": "lyria-3-clip-preview"
+    },
+    "delivery_tap": {
+      "files": [
+        "sfx/delivery_tap_0.mp3"
+      ],
+      "duration": 0.12,
+      "source": "lyria-3-clip-preview"
+    },
+    "delivery_scan": {
+      "files": [
+        "sfx/delivery_scan_0.mp3"
+      ],
+      "duration": 0.22,
+      "source": "lyria-3-clip-preview"
+    },
+    "delivery_seal": {
+      "files": [
+        "sfx/delivery_seal_0.mp3"
+      ],
+      "duration": 0.18,
+      "source": "lyria-3-clip-preview"
+    },
+    "delivery_eat": {
+      "files": [
+        "sfx/delivery_eat_0.mp3",
+        "sfx/delivery_eat_1.mp3"
+      ],
+      "duration": 0.45,
+      "source": "lyria-3-clip-preview"
+    },
+    "delivery_finger": {
+      "files": [
+        "sfx/delivery_finger_0.mp3"
+      ],
+      "duration": 0.42,
+      "source": "lyria-3-clip-preview"
+    },
+    "delivery_cash": {
+      "files": [
+        "sfx/delivery_cash_0.mp3"
+      ],
+      "duration": 0.65,
+      "source": "lyria-3-clip-preview"
+    },
+    "delivery_likes": {
+      "files": [
+        "sfx/delivery_likes_0.mp3"
+      ],
+      "duration": 0.65,
+      "source": "lyria-3-clip-preview"
+    },
+    "delivery_thud": {
+      "files": [
+        "sfx/delivery_thud_0.mp3"
+      ],
+      "duration": 0.32,
+      "source": "lyria-3-clip-preview"
+    },
+    "delivery_door": {
+      "files": [
+        "sfx/delivery_door_0.mp3"
+      ],
+      "duration": 0.6,
+      "source": "lyria-3-clip-preview"
+    },
+    "stunt_bank": {
+      "files": [
+        "sfx/stunt_bank_0.mp3"
+      ],
+      "duration": 0.7,
+      "source": "lyria-3-clip-preview"
+    },
+    "stunt_tier": {
+      "files": [
+        "sfx/stunt_tier_0.mp3"
+      ],
+      "duration": 0.35,
+      "source": "lyria-3-clip-preview"
+    },
+    "stunt_bust": {
+      "files": [
+        "sfx/stunt_bust_0.mp3"
+      ],
+      "duration": 0.5,
+      "source": "lyria-3-clip-preview"
+    },
+    "world_step": {
+      "files": [
+        "sfx/world_step_0.mp3",
+        "sfx/world_step_1.mp3",
+        "sfx/world_step_2.mp3"
+      ],
+      "duration": 0.22,
+      "source": "lyria-3-clip-preview"
+    },
+    "world_step_soft": {
+      "files": [
+        "sfx/world_step_soft_0.mp3",
+        "sfx/world_step_soft_1.mp3",
+        "sfx/world_step_soft_2.mp3"
+      ],
+      "duration": 0.24,
+      "source": "lyria-3-clip-preview"
+    },
+    "world_step_loose": {
+      "files": [
+        "sfx/world_step_loose_0.mp3",
+        "sfx/world_step_loose_1.mp3",
+        "sfx/world_step_loose_2.mp3"
+      ],
+      "duration": 0.26,
+      "source": "lyria-3-clip-preview"
+    },
+    "world_catch": {
+      "files": [
+        "sfx/world_catch_0.mp3",
+        "sfx/world_catch_1.mp3"
+      ],
+      "duration": 0.55,
+      "source": "lyria-3-clip-preview"
+    },
+    "world_cut": {
+      "files": [
+        "sfx/world_cut_0.mp3",
+        "sfx/world_cut_1.mp3"
+      ],
+      "duration": 0.85,
+      "source": "lyria-3-clip-preview"
+    }
+  }
+}

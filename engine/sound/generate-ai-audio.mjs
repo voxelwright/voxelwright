@@ -1,0 +1,686 @@
+#!/usr/bin/env node
+// Offline Google AI (Lyria 3 via Gemini Interactions API) audio generator & Flow Music export importer.
+//
+// Usage:
+//   node engine/sound/generate-ai-audio.mjs --dry-run
+//   node engine/sound/generate-ai-audio.mjs [--only music,radio,beds,sfx] [--id music/town,radio/baydrive]
+//                                           [--model lyria-3-clip-preview] [--key-file /path/to/key]
+//                                           [--out engine/page/sound/ai] [--force]
+//   node engine/sound/generate-ai-audio.mjs --import /path/to/flow-music-exports [--out engine/page/sound/ai]
+//
+// Auth lookup (never prints or writes keys):
+//   1. --key-file <path>
+//   2. GEMINI_API_KEY or GOOGLE_API_KEY env var
+//   3. macOS login Keychain service `village-gemini`
+
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import {
+  ALL_CATALOG_ITEMS,
+  BED_ITEMS,
+  MUSIC_ITEMS,
+  RADIO_ITEMS,
+  SFX_SOURCES,
+  estimateCostUsd,
+} from './ai-catalog.mjs'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const engineRoot = dirname(here)
+const DEFAULT_OUT = join(engineRoot, 'page', 'sound', 'ai')
+const DEFAULT_RAW = join(homedir(), '.village', 'engine', 'sound', 'ai-raw')
+const INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions'
+const AUDIO_EXTS = new Set(['.mp3', '.wav', '.m4a', '.ogg', '.flac', '.aac', '.webm'])
+
+const sha256 = (buf) => createHash('sha256').update(buf).digest('hex')
+
+/** Reads the Gemini API key without ever printing or persisting it. */
+export function resolveApiKey({ keyFile = null, env = process.env } = {}) {
+  if (keyFile) {
+    const raw = readFileSync(keyFile, 'utf8').trim()
+    if (raw) return raw
+  }
+  if (env.GEMINI_API_KEY?.trim()) return env.GEMINI_API_KEY.trim()
+  if (env.GOOGLE_API_KEY?.trim()) return env.GOOGLE_API_KEY.trim()
+  if (process.platform === 'darwin') {
+    try {
+      const fromKeychain = execFileSync(
+        'security',
+        ['find-generic-password', '-s', 'village-gemini', '-w'],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
+      ).trim()
+      if (fromKeychain) return fromKeychain
+    } catch {
+      // No keychain entry present.
+    }
+  }
+  return null
+}
+
+/**
+ * Defensively extracts base64-encoded audio bytes from any Gemini Interactions API response shape
+ * (`output_audio`, `outputs[]`, `steps[].content[]`, or fallback `candidates[].content.parts[]`).
+ */
+export function extractAudioFromInteraction(payload) {
+  if (!payload || typeof payload !== 'object') return null
+
+  const asResult = (data, mime) => {
+    if (typeof data !== 'string' || !data.length) return null
+    return {
+      bytes: Buffer.from(data, 'base64'),
+      mimeType: typeof mime === 'string' && mime ? mime : 'audio/mp3',
+    }
+  }
+
+  // 1. Direct `output_audio` object (SDK / flat REST form)
+  if (payload.output_audio?.data) {
+    return asResult(payload.output_audio.data, payload.output_audio.mime_type || payload.output_audio.mimeType)
+  }
+
+  // 2. `outputs` array (Interactions API v1beta)
+  if (Array.isArray(payload.outputs)) {
+    for (const out of payload.outputs) {
+      if (!out || typeof out !== 'object') continue
+      if ((out.type === 'audio' || String(out.mime_type || out.mimeType || '').startsWith('audio/')) && out.data) {
+        return asResult(out.data, out.mime_type || out.mimeType)
+      }
+      if (Array.isArray(out.content)) {
+        for (const c of out.content) {
+          if ((c?.type === 'audio' || String(c?.mime_type || c?.mimeType || '').startsWith('audio/')) && c.data) {
+            return asResult(c.data, c.mime_type || c.mimeType)
+          }
+        }
+      }
+    }
+  }
+
+  // 3. `steps[].content[]` array (multi-step Interactions response)
+  if (Array.isArray(payload.steps)) {
+    for (const step of payload.steps) {
+      if (!Array.isArray(step?.content)) continue
+      for (const block of step.content) {
+        if ((block?.type === 'audio' || String(block?.mime_type || block?.mimeType || '').startsWith('audio/')) && block.data) {
+          return asResult(block.data, block.mime_type || block.mimeType)
+        }
+      }
+    }
+  }
+
+  // 4. Fallback `candidates[].content.parts[].inlineData`
+  if (Array.isArray(payload.candidates)) {
+    for (const cand of payload.candidates) {
+      for (const part of cand?.content?.parts ?? []) {
+        const inline = part?.inlineData || part?.inline_data
+        if (inline?.data && String(inline.mimeType || inline.mime_type || '').startsWith('audio/')) {
+          return asResult(inline.data, inline.mimeType || inline.mime_type)
+        }
+      }
+    }
+  }
+
+  return null
+}
+
+/** Calls the official Gemini Interactions API (`lyria-3-clip-preview` / `lyria-3-pro-preview` / `lyria-3.5`). */
+export async function generateLyriaClip({ apiKey, model, prompt, fetchImpl = fetch, maxAttempts = 4 }) {
+  if (!apiKey) throw new Error('missing Gemini API key (pass --key-file, set GEMINI_API_KEY, or add Keychain item village-gemini)')
+  let useRevisionHeader = true
+  let lastError = null
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const headers = {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': apiKey,
+    }
+    if (useRevisionHeader) headers['Api-Revision'] = '2026-05-20'
+
+    const res = await fetchImpl(INTERACTIONS_URL, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ model, input: prompt }),
+    })
+
+    if (res.ok) {
+      const json = await res.json()
+      const extracted = extractAudioFromInteraction(json)
+      if (!extracted || extracted.bytes.length < 256) {
+        throw new Error(`Lyria response contained no audio payload (keys: ${Object.keys(json || {}).join(', ')})`)
+      }
+      return extracted
+    }
+
+    const errText = await res.text().catch(() => '')
+    const concise = errText.replace(/\s+/g, ' ').slice(0, 280)
+
+    // Retry immediately once without Api-Revision if that header was rejected.
+    if (res.status === 400 && useRevisionHeader && /api-revision|revision/i.test(concise)) {
+      useRevisionHeader = false
+      continue
+    }
+
+    // Fail fast on zero-quota Free Tier errors instead of retrying fruitlessly.
+    if (res.status === 429 && /limit:\s*0|free tier/i.test(concise)) {
+      throw new Error(`Gemini Interactions API failed (HTTP 429 — Lyria 3 requires Paid Tier billing on your AI Studio project): ${concise}`)
+    }
+
+    // Retry transient rate limits and 5xx errors with exponential backoff.
+    if ((res.status === 429 || res.status >= 500) && attempt < maxAttempts) {
+      const delayMs = 1500 * 2 ** (attempt - 1)
+      await new Promise((r) => setTimeout(r, delayMs))
+      lastError = new Error(`HTTP ${res.status}: ${concise}`)
+      continue
+    }
+
+    throw new Error(`Gemini Interactions API failed (HTTP ${res.status}): ${concise}`)
+  }
+
+  throw lastError ?? new Error('Gemini Interactions API failed after retries')
+}
+
+/** Probes media duration (seconds) via ffprobe. */
+export function probeDuration(filePath) {
+  const out = execFileSync(
+    'ffprobe',
+    ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', filePath],
+    { encoding: 'utf8' },
+  ).trim()
+  const sec = Number.parseFloat(out)
+  if (!Number.isFinite(sec) || sec <= 0) throw new Error(`ffprobe returned invalid duration for ${filePath}: "${out}"`)
+  return sec
+}
+
+/**
+ * Processes a raw music, radio, or ambient bed file into a loudness-normalized, seamlessly crossfade-looped MP3.
+ */
+export function processLoopTrack(inputPath, outputPath, { lufs = -18, bitrate = '96k', trimSec = 0, crossfadeSec = 2.0 } = {}) {
+  mkdirSync(dirname(outputPath), { recursive: true })
+  const rawDur = probeDuration(inputPath)
+  const cf = Math.min(crossfadeSec, Math.max(0.15, rawDur * 0.22))
+  const startOffset = rawDur > (trimSec || 12) + cf + 2.0 ? 0.6 : 0
+  const usable = rawDur - startOffset
+  const targetLen = trimSec > 0 ? Math.min(trimSec + cf, usable) : usable
+  const bodyLen = Math.max(0.5, targetLen - cf)
+
+  // Seamless loop construction:
+  //   A = [startOffset + cf .. startOffset + bodyLen + cf]  (length = bodyLen)
+  //   B = [startOffset .. startOffset + cf]                 (length = cf)
+  // Wait — even simpler and phase-continuous:
+  //   head = [startOffset .. startOffset + cf]
+  //   mid  = [startOffset + cf .. startOffset + bodyLen]
+  //   tail = [startOffset + bodyLen .. startOffset + bodyLen + cf]
+  //   loop = concat(crossfade(tail -> head over cf), mid)
+  // Because `tail` was originally right after `mid`, wrapping from the end of `mid` into `tail` is sample-exact,
+  // and `tail` crossfades smoothly into `head`, which leads sample-exact into `mid`!
+  const filters = []
+  if (bodyLen > cf + 0.4) {
+    const t0 = startOffset.toFixed(3)
+    const t1 = (startOffset + cf).toFixed(3)
+    const t2 = (startOffset + bodyLen).toFixed(3)
+    const t3 = (startOffset + bodyLen + cf).toFixed(3)
+    const cfStr = cf.toFixed(3)
+    filters.push(
+      `[0:a]loudnorm=I=${lufs}:TP=-1.5:LRA=11,aresample=44100,asplit=3[s_head][s_mid][s_tail]`,
+      `[s_head]atrim=start=${t0}:end=${t1},asetpts=PTS-STARTPTS[head]`,
+      `[s_mid]atrim=start=${t1}:end=${t2},asetpts=PTS-STARTPTS[mid]`,
+      `[s_tail]atrim=start=${t2}:end=${t3},asetpts=PTS-STARTPTS[tail]`,
+      `[tail][head]acrossfade=d=${cfStr}:c1=tri:c2=tri[seam]`,
+      `[seam][mid]concat=n=2:v=0:a=1,alimiter=limit=0.88:attack=2:release=50[out]`,
+    )
+    execFileSync(
+      'ffmpeg',
+      [
+        '-y', '-v', 'error', '-i', inputPath,
+        '-filter_complex', filters.join(';'),
+        '-map', '[out]',
+        '-ac', '2', '-ar', '44100', '-c:a', 'libmp3lame', '-b:a', bitrate,
+        outputPath,
+      ],
+      { stdio: 'pipe' },
+    )
+  } else {
+    execFileSync(
+      'ffmpeg',
+      [
+        '-y', '-v', 'error', '-i', inputPath,
+        '-af', `loudnorm=I=${lufs}:TP=-1.5:LRA=11,aresample=44100,alimiter=limit=0.88:attack=2:release=50`,
+        '-ac', '2', '-ar', '44100', '-c:a', 'libmp3lame', '-b:a', bitrate,
+        outputPath,
+      ],
+      { stdio: 'pipe' },
+    )
+  }
+
+  return probeDuration(outputPath)
+}
+
+/**
+ * Finds `count` non-overlapping high-energy onset start times (seconds) in an audio file for SFX slicing.
+ * Decodes mono 16 kHz PCM in memory, computes 20 ms RMS frames, and picks top onset peaks with minimum spacing.
+ */
+export function findOnsetWindows(inputPath, count, windowDurSec = 0.5) {
+  const sr = 16000
+  const pcm = execFileSync(
+    'ffmpeg',
+    ['-v', 'error', '-i', inputPath, '-ac', '1', '-ar', String(sr), '-f', 's16le', 'pipe:1'],
+    { maxBuffer: 32 * 1024 * 1024 },
+  )
+  const samples = new Int16Array(pcm.buffer, pcm.byteOffset, pcm.byteLength >> 1)
+  const totalSec = samples.length / sr
+  if (totalSec <= windowDurSec * 1.1 || count <= 0) {
+    return Array.from({ length: Math.max(1, count) }, () => 0)
+  }
+
+  const hop = Math.round(sr * 0.02) // 20 ms
+  const frames = Math.floor(samples.length / hop)
+  const rms = new Float32Array(frames)
+  for (let f = 0; f < frames; f++) {
+    let sum = 0
+    const off = f * hop
+    for (let i = 0; i < hop; i++) {
+      const v = samples[off + i] / 32768
+      sum += v * v
+    }
+    rms[f] = Math.sqrt(sum / hop)
+  }
+
+  // Onset score = positive jump in RMS + energy level, avoiding the very end of the file.
+  const maxStartFrame = Math.max(1, frames - Math.ceil((windowDurSec * sr) / hop))
+  const candidates = []
+  for (let f = 1; f < maxStartFrame; f++) {
+    const flux = Math.max(0, rms[f] - rms[f - 1])
+    const score = flux * 2.2 + rms[f] * 0.65
+    if (score > 0.008) candidates.push({ frame: f, score })
+  }
+  candidates.sort((a, b) => b.score - a.score)
+
+  const minGapFrames = Math.max(1, Math.round((Math.max(windowDurSec * 0.85, 0.35) * sr) / hop))
+  const chosen = []
+  for (const cand of candidates) {
+    if (chosen.length >= count) break
+    if (chosen.every((f) => Math.abs(f - cand.frame) >= minGapFrames)) {
+      // Back up 1 frame (20 ms) so attack transient is preserved cleanly.
+      chosen.push(Math.max(0, cand.frame - 1))
+    }
+  }
+
+  // Fill any remaining requested windows by cycling detected onset peaks (with subtle offset) before falling back to even spacing.
+  const maxStartSec = Math.max(0, totalSec - windowDurSec)
+  const detected = chosen.map((f) => Math.min(maxStartSec, (f * hop) / sr)).sort((a, b) => a - b)
+  const times = [...detected]
+  while (times.length < count) {
+    const idx = times.length
+    if (detected.length > 0) {
+      times.push(detected[idx % detected.length])
+    } else {
+      const frac = count === 1 ? 0.1 : idx / Math.max(1, count - 1)
+      times.push(Math.min(maxStartSec, frac * maxStartSec))
+    }
+  }
+  return times
+}
+
+/** Slices a single SFX one-shot window from `inputPath`, applies click-free fades and peak normalization. */
+export function sliceSfxWindow(inputPath, outputPath, startSec, durSec, { bitrate = '80k' } = {}) {
+  mkdirSync(dirname(outputPath), { recursive: true })
+  const totalDur = probeDuration(inputPath)
+  const actualStart = Math.max(0, Math.min(startSec, Math.max(0, totalDur - 0.08)))
+  const actualDur = Math.max(0.08, Math.min(durSec, totalDur - actualStart))
+  const fadeIn = Math.min(0.004, actualDur * 0.1)
+  const fadeOut = Math.min(0.09, Math.max(0.018, actualDur * 0.22))
+  const fadeOutStart = Math.max(0, actualDur - fadeOut)
+
+  execFileSync(
+    'ffmpeg',
+    [
+      '-y', '-v', 'error',
+      '-ss', actualStart.toFixed(3),
+      '-t', actualDur.toFixed(3),
+      '-i', inputPath,
+      '-af',
+      `highpass=f=24,afade=t=in:st=0:d=${fadeIn.toFixed(4)},afade=t=out:st=${fadeOutStart.toFixed(4)}:d=${fadeOut.toFixed(4)},dynaudnorm=f=150:g=7:p=0.72:m=6,alimiter=limit=0.85:attack=1:release=30`,
+      '-ac', '2', '-ar', '44100', '-c:a', 'libmp3lame', '-b:a', bitrate,
+      outputPath,
+    ],
+    { stdio: 'pipe' },
+  )
+  return probeDuration(outputPath)
+}
+
+/** Matches an exported Flow Music (or custom) audio file path to a catalog entry. */
+export function matchImportFile(relPath) {
+  const norm = relPath.split(sep).join('/').toLowerCase()
+  const ext = extname(norm)
+  if (!AUDIO_EXTS.has(ext)) return null
+  const noExt = norm.slice(0, -ext.length)
+  const base = basename(noExt)
+
+  for (const item of [...MUSIC_ITEMS, ...RADIO_ITEMS, ...BED_ITEMS]) {
+    if (noExt === item.id || base === item.cue || base === `${item.kind}_${item.cue}` || base === `${item.kind}-${item.cue}`) {
+      return { type: item.kind, item }
+    }
+  }
+  for (const src of SFX_SOURCES) {
+    for (const sl of src.slices) {
+      const m = new RegExp(`^(?:sfx/)?${sl.cue}(?:[_-](\\d+))?$`).exec(noExt) || new RegExp(`^${sl.cue}(?:[_-](\\d+))?$`).exec(base)
+      if (m) {
+        return { type: 'sfx', cue: sl.cue, slice: sl, variationIndex: m[1] ? Number(m[1]) : 0 }
+      }
+    }
+  }
+  return null
+}
+
+/** Loads existing manifest or returns an empty v1 manifest structure. */
+export function loadManifest(outDir) {
+  const path = join(outDir, 'manifest.json')
+  if (existsSync(path)) {
+    try {
+      const parsed = JSON.parse(readFileSync(path, 'utf8'))
+      if (parsed && parsed.version === 1) {
+        return {
+          version: 1,
+          generatedAt: new Date().toISOString(),
+          music: { ...(parsed.music ?? {}) },
+          radio: { ...(parsed.radio ?? {}) },
+          beds: { ...(parsed.beds ?? {}) },
+          sfx: { ...(parsed.sfx ?? {}) },
+        }
+      }
+    } catch {
+      // Rewrite corrupt manifest cleanly.
+    }
+  }
+  return {
+    version: 1,
+    generatedAt: new Date().toISOString(),
+    music: {},
+    radio: {},
+    beds: {},
+    sfx: {},
+  }
+}
+
+export function saveManifest(outDir, manifest) {
+  mkdirSync(outDir, { recursive: true })
+  manifest.generatedAt = new Date().toISOString()
+  writeFileSync(join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
+}
+
+function walkFiles(dir) {
+  const out = []
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name.startsWith('.')) continue
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) out.push(...walkFiles(full))
+    else out.push(full)
+  }
+  return out
+}
+
+/** Imports local Flow Music exports (or any user-supplied audio folder) into the Voxelwright AI audio pack. */
+export function importLocalAudio(importDir, outDir = DEFAULT_OUT, { sourceLabel = 'flow-music' } = {}) {
+  const manifest = loadManifest(outDir)
+  const files = walkFiles(importDir)
+  let imported = 0
+  const skipped = []
+
+  for (const abs of files) {
+    const rel = relative(importDir, abs)
+    const match = matchImportFile(rel)
+    if (!match) {
+      if (AUDIO_EXTS.has(extname(abs).toLowerCase())) skipped.push(rel)
+      continue
+    }
+
+    if (match.type === 'music' || match.type === 'radio' || match.type === 'bed') {
+      const item = match.item
+      const relOut = `${item.id}.mp3`
+      const outPath = join(outDir, relOut)
+      const duration = processLoopTrack(abs, outPath, {
+        lufs: item.lufs,
+        bitrate: item.bitrate,
+        trimSec: item.trimSec ?? 0,
+        crossfadeSec: item.crossfadeSec ?? 2.0,
+      })
+      const bucket = match.type === 'bed' ? 'beds' : match.type
+      manifest[bucket][item.cue] = {
+        file: relOut,
+        duration: Number(duration.toFixed(2)),
+        ...(item.bpm ? { bpm: item.bpm } : {}),
+        loop: true,
+        source: sourceLabel,
+        sha256: sha256(readFileSync(outPath)).slice(0, 16),
+      }
+      imported++
+      console.log(`  imported ${bucket}/${item.cue} -> ${relOut} (${duration.toFixed(1)}s)`)
+    } else if (match.type === 'sfx') {
+      const relOut = `sfx/${match.cue}_${match.variationIndex}.mp3`
+      const outPath = join(outDir, relOut)
+      const duration = sliceSfxWindow(abs, outPath, 0, match.slice.dur)
+      const prev = manifest.sfx[match.cue]?.files ?? []
+      const filesSet = new Set(prev)
+      filesSet.add(relOut)
+      manifest.sfx[match.cue] = {
+        files: [...filesSet].sort(),
+        duration: Number(duration.toFixed(3)),
+        source: sourceLabel,
+      }
+      imported++
+      console.log(`  imported sfx/${match.cue}[${match.variationIndex}] -> ${relOut} (${duration.toFixed(2)}s)`)
+    }
+  }
+
+  saveManifest(outDir, manifest)
+  return { imported, skipped, manifest }
+}
+
+/** Runs generation for selected catalog items via Gemini API (with resumable raw cache) and writes processed MP3s + manifest. */
+export async function generateCatalog({
+  items = ALL_CATALOG_ITEMS,
+  outDir = DEFAULT_OUT,
+  rawDir = DEFAULT_RAW,
+  apiKey = null,
+  modelOverride = null,
+  force = false,
+  dryRun = false,
+  concurrency = 3,
+  fetchImpl = fetch,
+} = {}) {
+  const plan = items.map((item) => {
+    const model = modelOverride || item.model
+    const safeId = item.id.replace(/\//g, '__')
+    const rawPath = join(rawDir, `${safeId}.mp3`)
+    const metaPath = join(rawDir, `${safeId}.meta.json`)
+    const promptHash = sha256(`${model}\n${item.prompt}`).slice(0, 16)
+    let cached = false
+    if (!force && existsSync(rawPath) && existsSync(metaPath)) {
+      try {
+        const meta = JSON.parse(readFileSync(metaPath, 'utf8'))
+        cached = meta.promptHash === promptHash && statSync(rawPath).size > 256
+      } catch {
+        cached = false
+      }
+    }
+    return { item, model, rawPath, metaPath, promptHash, cached }
+  })
+
+  const toFetch = plan.filter((p) => !p.cached)
+  const estUsd = estimateCostUsd(toFetch.map((p) => p.item), modelOverride)
+  console.log(`Google AI audio plan: ${plan.length} catalog items (${plan.length - toFetch.length} cached, ${toFetch.length} API calls, est. $${estUsd.toFixed(2)})`)
+
+  if (dryRun) {
+    for (const p of plan) {
+      console.log(`  ${p.cached ? '[cached]' : '[fetch] '} ${p.item.id.padEnd(26)} ${p.model}`)
+    }
+    return { fetched: 0, processed: 0, estimatedUsd: estUsd, dryRun: true }
+  }
+
+  if (toFetch.length > 0 && !apiKey) {
+    throw new Error('No Gemini API key available. Provide --key-file <path>, set GEMINI_API_KEY, or add macOS Keychain item "village-gemini".')
+  }
+
+  mkdirSync(rawDir, { recursive: true })
+  const manifest = loadManifest(outDir)
+  let fetched = 0
+  let processed = 0
+  const workers = Math.max(1, Math.min(concurrency, plan.length))
+  let nextIdx = 0
+  const errors = []
+
+  const runOne = async (entry) => {
+    const { item, model, rawPath, metaPath, promptHash, cached } = entry
+    if (!cached) {
+      console.log(`  generating ${item.id} via ${model}...`)
+      const { bytes, mimeType } = await generateLyriaClip({ apiKey, model, prompt: item.prompt, fetchImpl })
+      writeFileSync(rawPath, bytes)
+      writeFileSync(metaPath, JSON.stringify({ id: item.id, model, mimeType, promptHash, createdAt: new Date().toISOString() }, null, 2) + '\n')
+      fetched++
+    }
+
+    if (item.slices) {
+      // Multi-cue SFX pack: find enough distinct high-energy onset windows for all slices & variations.
+      const totalNeeded = item.slices.reduce((acc, s) => acc + (s.variations ?? 1), 0)
+      const maxDur = Math.max(...item.slices.map((s) => s.dur))
+      const windows = findOnsetWindows(rawPath, totalNeeded, Math.min(maxDur, 1.0))
+      let cursor = 0
+      for (const sl of item.slices) {
+        const count = sl.variations ?? 1
+        const files = []
+        let avgDur = 0
+        for (let v = 0; v < count; v++) {
+          const start = windows[cursor++ % windows.length]
+          const relOut = `sfx/${sl.cue}_${v}.mp3`
+          const outPath = join(outDir, relOut)
+          avgDur += sliceSfxWindow(rawPath, outPath, start, sl.dur)
+          files.push(relOut)
+        }
+        manifest.sfx[sl.cue] = {
+          files,
+          duration: Number((avgDur / count).toFixed(3)),
+          source: model,
+        }
+        processed++
+      }
+      console.log(`  sliced ${item.id} -> ${item.slices.length} SFX cues (${totalNeeded} variations)`)
+    } else {
+      const relOut = `${item.id}.mp3`
+      const outPath = join(outDir, relOut)
+      const duration = processLoopTrack(rawPath, outPath, {
+        lufs: item.lufs,
+        bitrate: item.bitrate,
+        trimSec: item.trimSec ?? 0,
+        crossfadeSec: item.crossfadeSec ?? 2.0,
+      })
+      const bucket = item.kind === 'bed' ? 'beds' : item.kind
+      manifest[bucket][item.cue] = {
+        file: relOut,
+        duration: Number(duration.toFixed(2)),
+        ...(item.bpm ? { bpm: item.bpm } : {}),
+        loop: true,
+        source: model,
+        sha256: sha256(readFileSync(outPath)).slice(0, 16),
+      }
+      processed++
+      console.log(`  processed ${bucket}/${item.cue} -> ${relOut} (${duration.toFixed(1)}s)`)
+    }
+    saveManifest(outDir, manifest)
+  }
+
+  await Promise.all(
+    Array.from({ length: workers }, async () => {
+      while (nextIdx < plan.length) {
+        const entry = plan[nextIdx++]
+        try {
+          await runOne(entry)
+        } catch (err) {
+          console.error(`  FAILED ${entry.item.id}: ${err.message}`)
+          errors.push(`${entry.item.id}: ${err.message}`)
+        }
+      }
+    }),
+  )
+
+  if (errors.length) {
+    throw new Error(`${errors.length} catalog item(s) failed:\n  ${errors.join('\n  ')}`)
+  }
+
+  return { fetched, processed, estimatedUsd: estUsd, manifest }
+}
+
+function parseArgs(argv) {
+  const get = (name, fallback = null) => {
+    const i = argv.indexOf(`--${name}`)
+    return i >= 0 && i + 1 < argv.length ? argv[i + 1] : fallback
+  }
+  const has = (name) => argv.includes(`--${name}`)
+  return {
+    help: has('help') || argv.includes('-h'),
+    dryRun: has('dry-run'),
+    force: has('force'),
+    only: get('only', ''),
+    ids: get('id', ''),
+    model: get('model', null),
+    outDir: resolve(process.cwd(), get('out', DEFAULT_OUT)),
+    rawDir: resolve(process.cwd(), get('raw-dir', DEFAULT_RAW)),
+    keyFile: get('key-file', null),
+    importDir: get('import', null),
+    concurrency: Number(get('concurrency', '3')) || 3,
+  }
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2))
+  if (opts.help) {
+    console.log([
+      'Generate or import Google AI (Lyria 3 / Flow Music) audio assets for Voxelwright.',
+      '',
+      '  node engine/sound/generate-ai-audio.mjs --dry-run',
+      '  node engine/sound/generate-ai-audio.mjs [--only music,radio,beds,sfx] [--id music/town] [--model lyria-3-clip-preview] [--key-file path] [--force]',
+      '  node engine/sound/generate-ai-audio.mjs --import <dir-of-flow-music-exports>',
+    ].join('\n'))
+    return
+  }
+
+  if (opts.importDir) {
+    const res = importLocalAudio(resolve(process.cwd(), opts.importDir), opts.outDir)
+    console.log(`done: imported ${res.imported} files into ${opts.outDir}${res.skipped.length ? ` (${res.skipped.length} unmatched audio files skipped: ${res.skipped.slice(0, 5).join(', ')})` : ''}`)
+    return
+  }
+
+  let items = ALL_CATALOG_ITEMS
+  if (opts.only) {
+    const groups = new Set(opts.only.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean))
+    items = []
+    if (groups.has('music')) items.push(...MUSIC_ITEMS)
+    if (groups.has('radio')) items.push(...RADIO_ITEMS)
+    if (groups.has('beds')) items.push(...BED_ITEMS)
+    if (groups.has('sfx')) items.push(...SFX_SOURCES)
+  }
+  if (opts.ids) {
+    const wanted = new Set(opts.ids.split(',').map((s) => s.trim()).filter(Boolean))
+    items = items.filter((item) => wanted.has(item.id) || (item.cue && wanted.has(item.cue)))
+  }
+  if (!items.length) throw new Error('no catalog items matched --only / --id filter')
+
+  const apiKey = opts.dryRun ? null : resolveApiKey({ keyFile: opts.keyFile })
+  await generateCatalog({
+    items,
+    outDir: opts.outDir,
+    rawDir: opts.rawDir,
+    apiKey,
+    modelOverride: opts.model,
+    force: opts.force,
+    dryRun: opts.dryRun,
+    concurrency: opts.concurrency,
+  })
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error(`generate-ai-audio: ${err.message}`)
+    process.exit(1)
+  })
+}
