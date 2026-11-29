@@ -364,9 +364,24 @@ flowchart LR
 
 Commands, setup and every file are in the [ears README](https://github.com/voxelwright/voxelwright/blob/main/engine/ears/README.md). How the measures were proven, and what they cannot see, is in the [sound-judge skill](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/sound-judge/SKILL.md).
 
+## Audio Workbench and MCP
+
+For iterating on the pre-generated AI sound effects, ambient/vehicle beds, place music, and FM car radio stations (`engine/page/sound/ai/`), run the local Audio Workbench:
+
+```sh
+npm run audio
+```
+
+It serves a local studio web app at `http://127.0.0.1:5750` (`engine/sound/workbench/server.mjs`) backed by `engine/sound/workbench/library.mjs` and `engine/sound/catalog.json`:
+
+- Inspect every sound, bed, place music track, and FM radio track alongside its prompt, model, duration, prompt influence, variations, loop/LUFS settings, and waveform.
+- Quickly regenerate any sound with the same or edited settings (`fal-ai/elevenlabs/sound-effects/v3` or Gemini `lyria-3-clip-preview` / `lyria-3-pro-preview`), upload a local audio file, or import from an HTTP(S) audio link into a staged preview draft — A/B compare against the saved audio, then save to `engine/page/sound/ai/` and `manifest.json` or discard.
+- Manage FM car radio stations: create new custom stations, edit metadata, add tracks (by AI generation, file upload, link, or existing library track), reorder playlists, and remove tracks. Custom stations and multi-track playlists load automatically in-car via `manifest.json`.
+- **MCP access (`voxelwright-audio`)**: `engine/sound/workbench/mcp.mjs` (wired in `.mcp.json`, `.claude/settings.json`, `.codex/config.toml`, and `.agents/plugins/voxelwright-audio/`, and mounted at `POST /mcp` on the workbench server) exposes 17 tools so AI agents can inspect, regenerate, import, save drafts, and manage radio stations with live SSE updates in the browser UI.
+
 ## Checks
 
-All seven are in `npm run check` in `engine/`. To run one:
+All eight are in `npm run check` in `engine/`. To run one:
 
 ```sh
 cd engine
@@ -379,12 +394,14 @@ node test/sounded.mjs   # the real server and Chrome
 node test/radio.mjs     # Node, then the installed Chrome (--node-only for Node alone)
 node test/sound-combat.mjs # Node only: offline DSP checks for combat, lightsabers, ballistics, and tennis
 node test/ai-audio.mjs  # Node + Chrome: Lyria 3 CLI/importer/slicer + real Web Audio Google AI playback & ceiling
+node test/audio-workbench.mjs # Node + Chrome: Audio Workbench service, HTTP + stdio MCP, radio CRUD & web UI
 node test/listen.mjs --out clip.webm   # not a check: records picture and sound together
 ```
 
 | Check | What it proves |
 | --- | --- |
 | `ai-audio` | Lyria 3 response parsing, Flow Music import & ffmpeg loop/onset slicing, Web Audio Google AI music/bed/SFX replacement, spatial delay, underwater muffle, `-1 dBFS` ceiling, and `?audio=synth` fallback |
+| `audio-workbench` | Audio Workbench catalog & prompt persistence, staged regeneration/upload/URL drafts, A/B waveform analysis, FM radio station & multi-track playlist CRUD, HTTP & stdio `voxelwright-audio` MCP, and Chrome web UI |
 | `sound` | patches do what their words say (steel rings longer than brick, a bigger piece is lower, strings are in tune), the form refuses what is not a patch, nothing passes the ceiling, and what a block costs |
 | `sound-combat` | every combat, lightsaber, ballistic, and tennis patch validates as strict data, renders non-silent output under `CEILING` with zero NaN/Inf, and hits its spectral/modulation checks (`parryClash` brighter than `bluntHit`/`shockwaveBoom`, `saberUpdate` Doppler pitch/brightness modulation, open vs occluded shockwave, sweet-spot vs rim tennis pop) |
 | `music` | the rules measure what they say, the search beats chance, every note is in the mood's scale, a handover leaves no hole and no click |

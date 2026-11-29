@@ -1,6 +1,6 @@
 {
   "enableAllProjectMcpServers": true,
-  "enabledMcpjsonServers": ["voxelwright-game"],
+  "enabledMcpjsonServers": ["voxelwright-game", "voxelwright-audio"],
   "hooks": {
     "PostToolUse": [
       {
