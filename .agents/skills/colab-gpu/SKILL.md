@@ -61,6 +61,24 @@ script took about a minute from the command to the machine released.
 Write a model's install as a plain CUDA script with nothing of Colab in it, so that it runs unchanged on the
 owner's RTX 4090 (24 GB) when that arrives.
 
+## Measured on November 28 (Hunyuan3D shapes, issue #262)
+
+- **Only the T4 came.** Requests for an A100, H100 or G4 each timed out after 90-120 s with no card, and the L4
+  answered 503 with endless retries. Wrap every command that can retry in `timeout`.
+- **The standard T4 machine has 12 GB of RAM and 16 GB on the card.** Loading the Hunyuan3D 2.1 checkpoint was killed
+  for lack of RAM until it was memory-mapped and the networks built in half precision.
+- **A T4 costs about 1.24 units an hour.** Four meshes with their installs took 49 minutes and about one unit.
+- **Times:** pip install 14 s; weights at 30-55 MB/s (7.4 GB in 247 s, 4.9 GB in 90 s); loading a pipeline about
+  90 s in each process; a shape from one photo 122 s with FlashVDM decoding (275 s without); a shape from four views
+  196 s. Peak card memory 5.5-7.8 GB.
+- **Pin `transformers<5`** for Hunyuan3D: version 5 renamed DINOv2's weights and the checkpoint will not load.
+- **Name the background-removal model.** rembg's default is BRIA RMBG-2.0, which is gated on Hugging Face and which
+  rembg fetches from its own re-upload: a way round a gate, so not ours to take. Pass `u2net` (Apache-2.0) or
+  another open model by name.
+- **A failed `colab upload` can print the runtime's proxy token.** Do not repeat the output; stop that runtime.
+- **A builder that waits on a monitor must not end its turn**, or its half-finished state is handed back as the
+  result. Brief it to run each long command in the background and wait on it.
+
 ## Refresh when
 
 The plan's units or price change, Colab's FAQ on disallowed uses changes, the tool's sign-in or commands change,
