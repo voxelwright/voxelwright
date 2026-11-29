@@ -2511,6 +2511,8 @@ pub fn tall_far_loose(blocks: &Blocks, overburden: &[u32], scars: &[([i32; 3], i
     let active_ny = active_layers(r);
     let active_n = active_ny * layer;
     tall_say(0, tall_said()[0] + 1);
+    // What a check finds of each tower in its box; once one has sheared, the record keeps that one's.
+    let say = |k: usize, v: i32| if tall_said()[8] == 0 { tall_say(k, v) };
     for (k, v) in [(1, 0), (2, 0), (3, 0), (4, 0), (5, 0), (6, 0), (7, 0), (8, 0), (9, 0), (10, r.low[0]), (11, r.low[1]), (12, r.low[2])] {
         tall_say(k, v);
     }
@@ -2762,9 +2764,9 @@ pub fn tall_far_loose(blocks: &Blocks, overburden: &[u32], scars: &[([i32; 3], i
             let is_tall_tower = !touches_box_edge
                 && tower_cols.len() >= 20
                 && (tower_overburden >= 120 * 64 * 8 || max_top_by >= sy + 14);
-            tall_say(2, tower_cols.len() as i32);
-            tall_say(3, touches_box_edge as i32);
-            tall_say(7, is_tall_tower as i32);
+            say(2, tower_cols.len() as i32);
+            say(3, touches_box_edge as i32);
+            say(7, is_tall_tower as i32);
 
             if is_tall_tower {
                 // Reference shaft cross-section above the blast zone (max over `ref_by..ref_by+3`).
@@ -2856,9 +2858,9 @@ pub fn tall_far_loose(blocks: &Blocks, overburden: &[u32], scars: &[([i32; 3], i
                         }
                     }
                 }
-                tall_say(4, tower_area.min(i32::MAX as u64) as i32);
-                tall_say(5, min_support.min(i32::MAX as u64) as i32);
-                tall_say(15, if ring_area > 0 && min_ring != u64::MAX { (min_ring * 100 / ring_area) as i32 } else { -1 });
+                say(4, tower_area.min(i32::MAX as u64) as i32);
+                say(5, min_support.min(i32::MAX as u64) as i32);
+                say(15, if ring_area > 0 && min_ring != u64::MAX { (min_ring * 100 / ring_area) as i32 } else { -1 });
                 // Shear when < 35% of the tower's load-bearing cross-section remains intact at `cut_by`, or when its
                 // ring has lost `RING_CUT` percent at one height.
                 let whole_cut = tower_area >= 20 * 64 && min_support != u64::MAX && min_support * 100 < tower_area * 35;
@@ -2866,7 +2868,7 @@ pub fn tall_far_loose(blocks: &Blocks, overburden: &[u32], scars: &[([i32; 3], i
                 if !whole_cut {
                     cut_by = ring_by;
                 }
-                tall_say(6, cut_by as i32);
+                say(6, cut_by as i32);
                 if whole_cut || ring_cut {
                     tall_say(8, if whole_cut { 1 } else { 2 });
                     // Mark this tower from `cut_by` up via 3D flood-fill within `by >= cut_by` (keeping neighbors untouched).
