@@ -234,6 +234,12 @@ async function main() {
   report.env.gpu = await describe(gpu)
   report.faults = gpu.faults
   const context = canvas.getContext('webgpu')!
+  let portalAlpha = false
+  const setPortal = (on: boolean) => {
+    if (portalAlpha === on) return
+    portalAlpha = on
+    context.configure({ device, format: gpu.format, alphaMode: on ? 'premultiplied' : 'opaque' })
+  }
   context.configure({ device, format: gpu.format, alphaMode: 'opaque' })
 
   // The page's own core, behind a handle that stays the same when the core is built again and swapped in (#264,
@@ -1479,7 +1485,7 @@ async function main() {
             aspect,
           })
         }
-        skyEggs.draw(encoder, to, farModel.depth, v, seconds)
+        skyEggs.draw(encoder, to, farModel.depth, v, seconds, farModel.portalMask)
         if (!froxelFogActive) marine.draw(encoder, to, farModel.depth, v, seconds)
       }
       if (!off.has('water') && !indoors) water.draw(encoder, to, v, seconds)
@@ -1642,7 +1648,14 @@ async function main() {
     const texBegan = performance.now()
     const backbufferView = context.getCurrentTexture().createView()
     const texMs = performance.now() - texBegan
-    blit(encoder, blitSrc, backbufferView, march.under || pose.y > SPACE ? 0 : march.rain * (0.35 + 0.65 * march.day) * (alive.inside ? 0.45 : 1), (now - started) / 1000, march.under ? [1.25, 0.35] : realmLook.grade ?? grade, march.under || pose.y > SPACE ? 0 : 1 - march.day, realmLook.tint, driveEnergy, driveDrift, fxNow, fxNow ? to.depth : null)
+    const portalMask = portalAlpha && march.screen.portal && march.screen.up > 0 && farModel.portalMask
+      ? {
+          view: farModel.portalMask,
+          uvMax: [to.size[0] / to.allocSize[0], to.size[1] / to.allocSize[1]] as const,
+          uvClamp: [Math.max(0.5 / to.allocSize[0], (to.size[0] - 0.5) / to.allocSize[0]), Math.max(0.5 / to.allocSize[1], (to.size[1] - 0.5) / to.allocSize[1])] as const,
+        }
+      : null
+    blit(encoder, blitSrc, backbufferView, march.under || pose.y > SPACE ? 0 : march.rain * (0.35 + 0.65 * march.day) * (alive.inside ? 0.45 : 1), (now - started) / 1000, march.under ? [1.25, 0.35] : realmLook.grade ?? grade, march.under || pose.y > SPACE ? 0 : 1 - march.day, realmLook.tint, driveEnergy, driveDrift, fxNow, fxNow ? to.depth : null, portalMask)
     if (timed) { encoder.resolveQuerySet(clock.set, 0, 18, clock.resolved, 0); encoder.copyBufferToBuffer(clock.resolved, 0, clock.read, 0, 144) }
     const subBegan = performance.now()
     device.queue.submit([encoder.finish()])
@@ -3413,7 +3426,7 @@ async function main() {
     own.keys.set('Backspace', () => void reset())
     // The realm's controls (#450, realm-ui.ts): the hour, the weather, the tools, reset, and a phone's thumbs.
     keptGraphics()
-    const windowEffectSetting = document.body.hasAttribute('data-egg-media') ? { modes: WINDOW_EFFECTS, get: () => windowEffect, set: (m: WindowEffect) => setWindowEffect(m) } : undefined
+    const windowEffectSetting = { modes: WINDOW_EFFECTS, get: () => windowEffect, set: (m: WindowEffect) => setWindowEffect(m) }
     const realmUi = realmControls({ march, controls, hour: () => hour, setHour, east: () => pose.x * M, tools: tools.map((t) => t.name), tool: () => tool, pickTool, reset, watch: (each) => void watchers.add(each), graphics, windowEffect: windowEffectSetting, report: () => void feedback?.open(), driveControls: () => alive.touch.open(), install: pwa.install, say: () => (globalThis as unknown as { engine: { eggs?: { open(): void } } }).engine.eggs?.open(),
       // Light, Dark or San Francisco now (#524): only where the realm is lit as San Francisco is (its own light is the photograph's).
       modes: LOCAL.air?.sun ? { setSky, claim: () => (globalThis as unknown as { engine: { eggs?: { letSkyGo(): void } } }).engine.eggs?.letSkyGo(), weather: new URL('/weather', location.href).href, pinned: query.has('hour') || query.has('rain') || LOCAL.look?.hour !== undefined || LOCAL.look?.rain !== undefined } : undefined, ...(makesHere ? { ai: () => void connecting().then((c) => c.open()) } : {}), ...(query.get('sound') !== '0' ? { radio: () => openRadioPicker() } : {}),
@@ -3499,7 +3512,7 @@ async function main() {
           notice: (text, ms) => over.notice(text, ms), aspect: () => laid.w / Math.max(1, laid.h),
           watch: (each) => void watchers.add(each), onReset: (each) => void resetting.add(each), base: location.href,
           canvas, plane: () => signboards?.plane ?? null, calm: () => way?.disarm(), darkBoards: (on) => { if (signboards) signboards.dark = on }, still: firstStill,
-          pieces: falling, hud: over, feet: () => me.feet?.at ?? null, ground: (x, z) => core.feet_at(Math.round(x), Math.round(z)), far: farModel, windowEffect: () => windowEffect,
+          pieces: falling, hud: over, feet: () => me.feet?.at ?? null, ground: (x, z) => core.feet_at(Math.round(x), Math.round(z)), far: farModel, windowEffect: () => windowEffect, setPortal,
           // The city's sound steps aside for an egg's: taken off the speakers, and put back.
           hush: (on) => {
             const voice = ears?.voice

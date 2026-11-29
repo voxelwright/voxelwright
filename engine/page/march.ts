@@ -226,6 +226,7 @@ struct Globals {
   fogTint: vec4f,
   beacon: array<Beacon, 8>,
   moon: vec4f,
+  portal: vec4f,
 }
 struct Beacon { at: vec4f, span: vec4f, colour: vec4f, more: vec4f }
 struct SunLevel { base: vec2f, pad: vec2f, drawn0: vec4u, drawn1: vec4u }
@@ -924,7 +925,7 @@ export interface Marcher {
   /** The landmarks as the night knows them (heroes.rs `night`). Eight at most. */
   beacons: readonly Beacon[]
   /** The window screen (#450, eggs.ts). */
-  readonly screen: { readonly texture: GPUTexture; readonly view: GPUTextureView; up: number; moon: number; sky: boolean; rect: [number, number, number, number] }
+  readonly screen: { readonly texture: GPUTexture; readonly view: GPUTextureView; up: number; moon: number; sky: boolean; portal: boolean; rect: [number, number, number, number] }
   /** The moon (#524). */
   moon: Moon
 }
@@ -973,7 +974,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   const initMods = await buildModules()
   const sunMaps = new SunMaps(device, world.levels.length, [0.52, 0.62, 0.59])
   let maps = true
-  const globals = device.createBuffer({ size: 144 + MAX_LEVELS * 128 + 192 + 512 + 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const globals = device.createBuffer({ size: 144 + MAX_LEVELS * 128 + 192 + 512 + 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const looks = device.createBuffer({ size: EDITS_AT + EDITS * 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   device.queue.writeBuffer(looks, 0, palette())
   device.queue.writeBuffer(looks, 256 * 16, materials())
@@ -1499,7 +1500,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
 
   // ── Shared Buffers & Bind Groups ──
   const screenTexture = device.createTexture({ label: 'window screen', size: [...SCREEN_SIZE], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC | GPUTextureUsage.RENDER_ATTACHMENT })
-  const screen = { texture: screenTexture, view: screenTexture.createView(), up: 0, moon: 0, sky: false, rect: [0, 0, 1, 1] as [number, number, number, number] }
+  const screen = { texture: screenTexture, view: screenTexture.createView(), up: 0, moon: 0, sky: false, portal: false, rect: [0, 0, 1, 1] as [number, number, number, number] }
   let marksBuffer = device.createBuffer({ label: 'marks', size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   const localLights = createLocalLights(device)
 
@@ -1646,7 +1647,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     return { buffer, bind: device.createBindGroup({ layout: sunLayout1, entries: [{ binding: 0, resource: { buffer } }] }) }
   })
 
-  const block = new ArrayBuffer(144 + MAX_LEVELS * 128 + 192 + 512 + 16), f = new Float32Array(block), u = new Uint32Array(block), i32 = new Int32Array(block)
+  const block = new ArrayBuffer(144 + MAX_LEVELS * 128 + 192 + 512 + 32), f = new Float32Array(block), u = new Uint32Array(block), i32 = new Int32Array(block)
   const lightsNow = () => Math.max(1 - ((t) => t * t * (3 - 2 * t))(Math.max(0, Math.min(1, (day - 0.55) / 0.4))), 0.7 * rain, 0.45 * fog, 0.25 * cloud)
   const colours = () => {
     type Colour = readonly [number, number, number]
@@ -1769,6 +1770,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       f.set([b.at[0] - anchor[0], b.at[1] - anchor[1], b.at[2] - anchor[2], b.night[2], b.night[0], b.night[1], b.night[3], b.night[8], b.night[4], b.night[5], b.night[6], b.night[7], b.night[9], b.night[10], b.night[11], b.reach], at)
     }
     f.set([...moon.sun, moon.disc], s + 16 + 8 * 16)
+    if (screen.portal && screen.up > 0) f.set(screen.rect, s + 16 + 8 * 16 + 4)
+    else f.fill(0, s + 16 + 8 * 16 + 4, s + 16 + 8 * 16 + 8)
     device.queue.writeBuffer(globals, 0, block)
     return anchor as [number, number, number]
   }

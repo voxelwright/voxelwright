@@ -35,7 +35,8 @@ import type { Marcher, View } from './march.ts'
 import { OWN_HOUR } from './weather.ts'
 import type { Skies, Weather } from './weather.ts'
 import type { Signs } from './signs.ts'
-import type { Clear, Picture, WindowEffect } from './eggs-pictures.ts'
+import { videoRect, type Clear, type Picture, type WindowEffect } from './eggs-pictures.ts'
+import { fetchYouTubeEgg, mountYouTubeWatchUi, parseYouTubeLink, saveRecentYouTube, startYouTubeSkyline, ytEggBase, type ParsedYouTubeLink, type WatchUi, type YouTubeSkylineSession } from './youtube-skyline.ts'
 import type { Hud } from './hud.ts'
 import type { Pieces } from './pieces.ts'
 import { things, type ThingId } from './eggs-things.ts'
@@ -101,6 +102,8 @@ export interface EggsPage {
   far: Pick<Far, 'lockers' | 'lockerHeader' | 'listing'>
   /** What the unused lower/outer windows show during video eggs: 'ambilight' (default), 'equalizer', or 'off'. */
   windowEffect?(): WindowEffect
+  /** Switches the WebGPU swapchain between premultiplied alpha (for YouTube skyscraper cutout) and opaque. */
+  setPortal?(on: boolean): void
 }
 
 // Original line drawing from the park's east-southeast view (the site's, the same view).
@@ -131,6 +134,8 @@ const LOOKS: Record<Egg, Look> = {
   rickroll: { hour: 20.0, weather: 'clear', tint: [1.0, 0.88, 0.97] },
   // Shadow art: an overcast night in black and white, only the windows lit.
   apple: { hour: 23.0, weather: 'overcast', grade: [0, 0.45], tint: [0.94, 0.94, 0.94] },
+  // User-supplied YouTube video projected on the skyscrapers.
+  youtube: EVENING,
 }
 /** The videos (made for the site by scripts/landing/encode-eggs.mjs: 160 x 120, -16 LUFS, HE-AAC; the memes by sf/add-egg.mjs, added once sf/memes.json has come). `outside` is what the panes beyond the picture show. */
 const VIDEOS: Record<Egg, Video> = {
@@ -184,8 +189,9 @@ export function eggs(page: EggsPage) {
   const tell = (text: string) => { if (status.parentElement !== laidOn()) laidOn().append(status); status.textContent = text }
 
   // ── What is running, and the sky as it was before the first egg ──
-  let running: { egg: Egg; picture: Picture | null; started: number; media?: HTMLVideoElement; blocked?: boolean; held?: boolean; waiting?: boolean; paused?: boolean } | null = null
+  let running: { egg: Egg; picture: Picture | null; started: number; media?: HTMLVideoElement; youtube?: YouTubeSkylineSession; ytMeta?: { id: string; title: string; url: string; mode: 'egg' | 'iframe' }; abort?: AbortController; aspect?: number; blocked?: boolean; held?: boolean; waiting?: boolean; paused?: boolean } | null = null
   let fading: Picture | null = null
+  let fadingYt: YouTubeSkylineSession | null = null
   let before: { hour: number | null; weather: Weather } | null = null
   /** Waiting for the light to come round to the realm's own hour, to give the realm its own light back. */
   let goingHome = false
@@ -366,12 +372,143 @@ export function eggs(page: EggsPage) {
       say(`${v.title} didn't load. Try again.`)
     }
   }
+  /** Plays any user-supplied YouTube video or playlist on the skyscrapers:
+   *  - Single videos first request a compact CORS-clean MP4 from the on-demand transcoder (`ytEggBase()`) so they run
+   *    through the exact same `videoPicture()` pipeline as built-in eggs (Ambilight, live Skyline Equalizer, native
+   *    sky-gap drones + atmospheric fog, bloom, and reflections).
+   *  - Playlists, livestreams, videos over the duration cap, or offline transcoder fall back seamlessly to the official
+   *    YouTube IFrame portal (`startYouTubeSkyline`) with WebGPU window + drone cutouts. */
+  const layoutYouTube = (r = running) => {
+    if (!r?.youtube) return
+    const rect = videoRect(page.aspect(), r.aspect ?? 16 / 9, 0, strip())
+    march.screen.rect[0] = rect.x
+    march.screen.rect[1] = rect.y
+    march.screen.rect[2] = rect.x + rect.w
+    march.screen.rect[3] = rect.y + rect.h
+    r.youtube.layout(march.screen.rect)
+  }
+  const startYouTubePortal = (parsed: ParsedYouTubeLink) => {
+    stop(true, false, true)
+    if (fadingYt) { fadingYt.destroy(); fadingYt = null }
+    const started = ++clock
+    let lastBannerTitle = ''
+    const current: NonNullable<typeof running> = {
+      egg: 'youtube',
+      picture: null,
+      started: performance.now(),
+      aspect: parsed.shorts ? 9 / 16 : 16 / 9,
+      ytMeta: { id: parsed.id, title: parsed.kind === 'playlist' ? 'YouTube Playlist' : `YouTube (${parsed.id})`, url: parsed.url, mode: 'iframe' },
+    }
+    const session = startYouTubeSkyline(page.canvas, parsed, {
+      onUpdate(st) {
+        if (running !== current || started !== clock) return
+        current.blocked = st.blocked
+        current.paused = st.paused
+        if (st.title && st.title !== lastBannerTitle) {
+          lastBannerTitle = st.title
+          current.ytMeta = { id: st.videoId || parsed.id, title: st.title, url: parsed.url, mode: 'iframe' }
+          banner(`Now playing: ${st.title}`)
+          watchUi?.refreshRecents()
+        }
+        showPlayer()
+        if (st.blocked) tell('Playing muted: Unmute on the player brings the sound.')
+      },
+      onEnded() {
+        if (running !== current || started !== clock) return
+        stop(false, true)
+      },
+      onError(msg) {
+        if (running !== current || started !== clock) return
+        stop(true)
+        say(msg, 6000)
+      },
+    })
+    current.youtube = session
+    running = current
+    march.screen.portal = true
+    march.screen.sky = true
+    page.setPortal?.(true)
+    dress('youtube')
+    page.hush(true)
+    showPlayer()
+    layoutYouTube(current)
+    banner(`Now playing: ${session.state.title}`)
+    tell(`Tuning in on the skyscrapers: ${session.state.title}. Esc, or Stop on the player, ends it.`)
+    watchUi?.refreshRecents()
+  }
+  const playYouTube = async (parsed: ParsedYouTubeLink) => {
+    if (parsed.kind !== 'video' || !ytEggBase()) {
+      startYouTubePortal(parsed)
+      return
+    }
+    stop(true, false, true)
+    if (fadingYt) { fadingYt.destroy(); fadingYt = null }
+    march.screen.portal = false
+    page.setPortal?.(false)
+    const m = element()
+    m.muted = false
+    m.loop = false
+    // Start inside the user gesture before the file arrives so sound & Web Audio Equalizer unlock on iOS/Chrome.
+    wakeAudio()
+    void m.play().catch(() => {})
+    const started = ++clock
+    const abort = new AbortController()
+    const current: NonNullable<typeof running> = {
+      egg: 'youtube',
+      picture: null,
+      started: performance.now(),
+      media: m,
+      ytMeta: { id: parsed.id, title: `YouTube (${parsed.id})`, url: parsed.url, mode: 'egg' },
+      abort,
+    }
+    running = current
+    dress('youtube')
+    page.hush(true)
+    showPlayer()
+    banner('Preparing on skyline…')
+    tell('Preparing YouTube video for the skyscrapers…')
+    const [pics, prepared] = await Promise.all([
+      import('./eggs-pictures.ts'),
+      fetchYouTubeEgg(parsed, abort.signal),
+    ])
+    if (running !== current || started !== clock || abort.signal.aborted) return
+    if (!prepared) {
+      // Livestream, over duration limit, or transcoder unavailable: seamlessly fall back to YouTube IFrame portal.
+      startYouTubePortal(parsed)
+      return
+    }
+    wakeAudioFn = pics.wakeVideoAudio
+    fitted = pics.videoRect
+    current.ytMeta = { id: parsed.id, title: prepared.title, url: parsed.url, mode: 'egg' }
+    saveRecentYouTube({ id: parsed.id, kind: 'video', title: prepared.title, url: parsed.url, shorts: parsed.shorts })
+    watchUi?.refreshRecents()
+    current.picture = pics.videoPicture(m, page.aspect, {
+      outside: [10, 10, 14, 200],
+      contrast: 1.1,
+      sky: true,
+      windowEffect: getWindowEffect,
+      clear: strip,
+    })
+    m.src = prepared.url
+    if (parsed.startSeconds > 0) {
+      const seekAt = parsed.startSeconds
+      m.addEventListener('loadedmetadata', () => {
+        if (running === current && Number.isFinite(m.duration) && m.duration > seekAt + 1) m.currentTime = seekAt
+      }, { once: true })
+    }
+    m.pause()
+    current.waiting = true
+    showPlayer()
+    banner(`Now playing: ${prepared.title}`)
+    tell(`Tuning in on the skyscrapers: ${prepared.title}. Esc, or Stop on the player, ends it.`)
+  }
   /** Ends what is running: quietly, or saying so (`ended`: it played to its end); `staying`: another egg takes the sky as it is. */
   const stop = (quiet = false, ended = false, staying = false) => {
     const was = running
     if (!was) return
     running = null
     clock++
+    was.abort?.abort()
     fading?.dispose()
     fading = was.picture
     if (was.media) {
@@ -380,11 +517,28 @@ export function eggs(page: EggsPage) {
       was.media.load()
       page.hush(false)
     }
+    if (was.youtube) {
+      was.youtube.freeze()
+      fadingYt?.destroy()
+      fadingYt = was.youtube
+      page.hush(false)
+      if (march.screen.up <= 0) {
+        fadingYt.destroy()
+        fadingYt = null
+        march.screen.portal = false
+        march.screen.sky = false
+        page.setPortal?.(false)
+      }
+    }
     hidePlayer()
     banner(shield ? 'God mode' : null)
     if (!staying) undress()
     if (!quiet) {
       if (was.egg === 'matrix') say('Blue pill. Back in the park.')
+      else if (was.egg === 'youtube') {
+        const label = was.youtube?.state.title ?? was.ytMeta?.title ?? 'YouTube'
+        tell(ended ? `${label} finished.` : `${label} stopped.`)
+      }
       else tell(ended ? VIDEOS[was.egg].end : `${VIDEOS[was.egg].title} stopped.`)
     }
   }
@@ -501,6 +655,17 @@ export function eggs(page: EggsPage) {
   let scrubbing = false
   /** The fader and the times as the video has them. */
   const where = () => {
+    const yt = running?.youtube
+    if (yt) {
+      const d = Number.isFinite(yt.state.duration) ? yt.state.duration : 0
+      const cur = Number.isFinite(yt.state.currentTime) ? yt.state.currentTime : 0
+      fader.max = String(d || 1)
+      if (!scrubbing) fader.value = String(cur)
+      at.value = mmss(scrubbing ? Number(fader.value) : cur)
+      of.value = mmss(d)
+      fader.setAttribute('aria-valuetext', `${at.value} of ${of.value}`)
+      return
+    }
     const m = running?.media
     if (!m) return
     const d = Number.isFinite(m.duration) ? m.duration : 0
@@ -511,25 +676,31 @@ export function eggs(page: EggsPage) {
     fader.setAttribute('aria-valuetext', `${at.value} of ${of.value}`)
   }
   const showPlayer = () => {
-    if (!running?.media) return
+    if (!running?.media && !running?.youtube) return
     laidOn().append(player)
     player.hidden = false
     settle()
     anchor()
-    const title = TITLES(running.egg), source = SOURCES[running.egg]
+    const yt = running.youtube
+    const isYt = running.egg === 'youtube'
+    const title = yt ? yt.state.title : (running.ytMeta?.title ?? TITLES(running.egg))
+    const sourceUrl = yt
+      ? (yt.state.videoId ? `https://www.youtube.com/watch?v=${yt.state.videoId}` : yt.state.source.url)
+      : (running.ytMeta ? `https://www.youtube.com/watch?v=${running.ytMeta.id}` : (SOURCES[running.egg] ? `https://www.youtube.com/watch?v=${SOURCES[running.egg]}` : null))
     link.firstElementChild!.textContent = title
-    if (source) { link.href = `https://www.youtube.com/watch?v=${source}`; link.setAttribute('aria-label', `${title}: the original on YouTube (opens a new tab)`) }
+    if (sourceUrl) { link.href = sourceUrl; link.setAttribute('aria-label', `${title}: the original on YouTube (opens a new tab)`) }
     else { link.removeAttribute('href'); link.removeAttribute('aria-label') }
-    const muted = running.media.muted
+    const muted = yt ? yt.state.muted : running.media!.muted
     // (The sound held back by the browser: the key is cobalt, the tap it wants.)
     keyed(muteKey, muted ? 'Unmute' : 'Mute', muted ? 'muted' : 'sound', running.blocked ? 'main' : '')
     keyed(pauseKey, running.paused ? 'Play' : 'Pause', running.paused ? 'play' : 'pause', 'main')
+    keyed(nextKey, isYt ? 'Change YouTube link' : 'Next', 'next')
     folded()
     where()
   }
   const hidePlayer = () => { if (player.contains(document.activeElement)) (document.activeElement as HTMLElement).blur(); player.hidden = true }
   /** How a video stands on the view (eggs-pictures.ts), once one has been asked for. */
-  let fitted: typeof import('./eggs-pictures.ts').videoRect | null = null
+  let fitted: typeof import('./eggs-pictures.ts').videoRect | null = videoRect
   /**
    * What of the view the video stays off (videoRect): the player's strip, top or bottom as it stands, with a gap; none
    * where the player is beside the video, not over or under it (its key alone in a corner, as a rule). Hidden to its
@@ -537,11 +708,12 @@ export function eggs(page: EggsPage) {
    */
   const strip = (): Clear | undefined => {
     const m = running?.media
-    if (player.hidden || !player.isConnected || !m?.videoWidth) return undefined
+    const va = running?.youtube ? (running.aspect ?? 16 / 9) : (m?.videoWidth ? m.videoWidth / m.videoHeight : 0)
+    if (player.hidden || !player.isConnected || !va) return undefined
     const v = page.canvas.getBoundingClientRect(), p = player.getBoundingClientRect()
     if (!v.height || !p.height) return undefined
     if (fitted) {
-      const whole = fitted(page.aspect(), m.videoWidth / m.videoHeight), x0 = (p.left - v.left) / v.width, x1 = (p.right - v.left) / v.width
+      const whole = fitted(page.aspect(), va), x0 = (p.left - v.left) / v.width, x1 = (p.right - v.left) / v.width
       if (x1 <= whole.x || x0 >= whole.x + whole.w) return undefined
     }
     const GAP = 8
@@ -549,12 +721,21 @@ export function eggs(page: EggsPage) {
       // In the first view the banner's plane flies just over the top of a video with a sky (boards.ts `above`): a lane
       // for it under the row, its 3% margin, its cloth (taller as it comes nearer on its round) and the room round its
       // 44 px target.
-      const lane = document.documentElement.classList.contains('first') && running?.picture?.sky ? 0.03 * v.height + 72 : 0
+      const lane = document.documentElement.classList.contains('first') && (running?.picture?.sky || running?.youtube) ? 0.03 * v.height + 72 : 0
       return { top: (p.bottom + GAP + lane - v.top) / v.height, bottom: 1 }
     }
     return { top: 0, bottom: (p.top - GAP - v.top) / v.height }
   }
   muteKey.addEventListener('click', () => {
+    const yt = running?.youtube
+    if (yt) {
+      const next = !yt.state.muted
+      running!.blocked = false
+      yt.setMuted(next)
+      showPlayer()
+      tell(next ? 'Muted.' : 'Sound on.')
+      return
+    }
     if (!running?.media) return
     const m = running.media
     m.muted = !m.muted
@@ -566,6 +747,14 @@ export function eggs(page: EggsPage) {
   })
   pauseKey.addEventListener('click', () => {
     const r = running
+    if (r?.youtube) {
+      r.paused = !r.paused
+      if (r.paused) r.youtube.pause()
+      else r.youtube.resume()
+      showPlayer()
+      tell(r.paused ? 'Paused.' : 'Playing.')
+      return
+    }
     if (!r?.media) return
     r.paused = !r.paused
     if (r.paused) r.media.pause()
@@ -602,12 +791,18 @@ export function eggs(page: EggsPage) {
   const relay = () => { settle(); anchor() }
   addEventListener('resize', relay)
   new MutationObserver(relay).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
-  tuckKey.addEventListener('click', () => { chosen = true; tuck(!tucked) })
-  nextKey.addEventListener('click', () => act('meme'))
+  tuckKey.addEventListener('click', () => { chosen = true; tuck(!tucked); layoutYouTube() })
+  nextKey.addEventListener('click', () => { if (running?.egg === 'youtube') { if (watchUi && page.still()) watchUi.open(); else open() } else act('meme') })
   stopKey.addEventListener('click', () => stop())
   fader.addEventListener('pointerdown', () => { scrubbing = true })
   addEventListener('pointerup', () => { if (!scrubbing) return; scrubbing = false; where() })
   fader.addEventListener('input', () => {
+    const yt = running?.youtube
+    if (yt) {
+      yt.seek(Number(fader.value))
+      where()
+      return
+    }
     const m = running?.media
     if (!m || !m.src) return
     m.currentTime = Number(fader.value)
@@ -616,6 +811,11 @@ export function eggs(page: EggsPage) {
   for (const type of ['timeupdate', 'durationchange', 'loadedmetadata', 'seeked']) element().addEventListener(type, () => { if (!player.hidden) where() })
   // Out of sight, the sound goes with the tab, as the city's own does.
   document.addEventListener('visibilitychange', () => {
+    if (running?.youtube && !running.paused) {
+      if (document.hidden) running.youtube.pause()
+      else running.youtube.resume()
+      return
+    }
     const m = running?.media
     if (!m || !m.src || running!.held || running!.waiting || running!.paused) return
     if (document.hidden) m.pause(); else run(running!)
@@ -709,6 +909,8 @@ export function eggs(page: EggsPage) {
   }
   /** Something said to the city on the line. */
   const heard = (text: string, again = false): void => {
+    const yt = parseYouTubeLink(text)
+    if (yt) { misses = 0; playYouTube(yt); return }
     const said = words(text)
     if (!said) return
     const action = known.get(said)
@@ -734,7 +936,7 @@ export function eggs(page: EggsPage) {
   line.setAttribute('role', 'group')
   line.setAttribute('aria-label', 'Say something to the city')
   line.style.cssText = 'position:absolute;left:50%;bottom:calc(max(30px,env(safe-area-inset-bottom)) + 64px);transform:translateX(-50%);display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:6px 10px;pointer-events:auto;font:600 13px/1 var(--vx-font,system-ui);max-inline-size:calc(100vw - 32px);box-sizing:border-box'
-  line.innerHTML = '<span aria-hidden="true">Say</span><input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="60" aria-label="Say something to the city" aria-describedby="egg-ideas-label" style="flex:1 1 18ch;min-inline-size:0;font:400 15px/1.2 var(--vx-mono,ui-monospace,monospace);inline-size:24ch;background:transparent;border:0;outline:0;color:inherit"><div class="egg-ideas" role="group" aria-labelledby="egg-ideas-label" style="flex:1 0 100%;display:flex;flex-wrap:wrap;gap:6px;align-items:center"><span id="egg-ideas-label" style="font-weight:400;opacity:0.72">Try</span></div>'
+  line.innerHTML = '<span aria-hidden="true">Say</span><input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="240" aria-label="Say something to the city" aria-describedby="egg-ideas-label" style="flex:1 1 18ch;min-inline-size:0;font:400 15px/1.2 var(--vx-mono,ui-monospace,monospace);inline-size:24ch;background:transparent;border:0;outline:0;color:inherit"><div class="egg-ideas" role="group" aria-labelledby="egg-ideas-label" style="flex:1 0 100%;display:flex;flex-wrap:wrap;gap:6px;align-items:center"><span id="egg-ideas-label" style="font-weight:400;opacity:0.72">Try</span></div>'
   realm.append(line)
   const field = line.querySelector('input')!, ideasRow = line.querySelector<HTMLElement>('.egg-ideas')!
   /** What each egg goes by on the line's ideas (the memes by their titles); what has no name here is not offered. */
@@ -827,6 +1029,7 @@ export function eggs(page: EggsPage) {
   addEventListener('keydown', (e) => {
     if (typing || e.repeat || (e.target instanceof HTMLElement && e.target.closest('input,textarea,select,[contenteditable]'))) return
     if (e.key === 'Escape') {
+      if (document.querySelector('#yt-cast:popover-open')) return
       if (running || shield || moon || saying) { e.preventDefault(); undo() }
       return
     }
@@ -890,6 +1093,12 @@ export function eggs(page: EggsPage) {
   const LOCKER_TITLES: Record<string, string> = { matrix: 'The Matrix', rickroll: 'Never Gonna Give You Up', apple: 'Bad Apple!!', roll: 'Do a barrel roll', lives: '+30 lives' }
   // (Not without a far model, `?farreach=0`: nothing would light their windows, and the words would be over dark glass.)
   const firstLayer = document.getElementById('first')
+  const watchUi: WatchUi | null = firstLayer ? mountYouTubeWatchUi({
+    layer: firstLayer,
+    corner: firstLayer.querySelector('.corner'),
+    still: page.still,
+    onSubmit: (parsed) => playYouTube(parsed),
+  }) : null
   const locks = firstLayer && page.far.listing ? lockers({
     canvas: page.canvas, view: page.view, still: page.still, far: page.far, layer: firstLayer, corner: firstLayer.querySelector('.corner'), base: page.base,
     title: (egg) => LOCKER_TITLES[egg] ?? MEMES.find((m) => m.id === egg)?.title ?? 'Something',
@@ -930,12 +1139,13 @@ export function eggs(page: EggsPage) {
     found.frame(performance.now() / 1000)
     taps.frame(dt)
     locks?.frame(dt)
+    watchUi?.frame()
     // The banner's next line, after its plane has been in the picture for 8 s (it flies in from the edge, cloth last).
     if (nextLine && onBanner !== nextLine.after) nextLine = null
     else if (nextLine && !typing && page.planeSeen() && (nextLine.seen += dt) > 8) { const next = nextLine.next; nextLine = null; banner(next) }
     // The boards' own light is off while an egg has the windows, from its start to its end.
     if (!!running !== darkened) { darkened = !!running; page.darkBoards(darkened) }
-    const up = running?.picture ? 1 : 0
+    const up = running?.picture || running?.youtube ? 1 : 0
     // Up over a second, down over two thirds of one.
     if (up > march.screen.up) march.screen.up = Math.min(1, march.screen.up + dt)
     else if (up < march.screen.up) march.screen.up = Math.max(0, march.screen.up - dt * 1.5)
@@ -948,8 +1158,11 @@ export function eggs(page: EggsPage) {
       march.screen.rect[1] = running.picture.rect[1]
       march.screen.rect[2] = running.picture.rect[2]
       march.screen.rect[3] = running.picture.rect[3]
+    } else if (running?.youtube) {
+      layoutYouTube(running)
     }
     if (march.screen.up === 0 && fading) { fading.dispose(); fading = null; march.screen.sky = false }
+    if (march.screen.up === 0 && fadingYt) { fadingYt.destroy(); fadingYt = null; march.screen.portal = false; march.screen.sky = false; page.setPortal?.(false) }
     // Fly the tow plane and banner above the sky-gap drone swarm while it is active.
     const plane = page.plane()
     if (plane) plane.above = march.screen.sky && march.screen.up > 0 ? march.screen.rect[1] : null
@@ -989,7 +1202,37 @@ export function eggs(page: EggsPage) {
 
   return {
     /** For the checks: what is going on. */
-    get state() { return { memesPlayed, paused: !!running?.paused, running: running?.egg ?? null, up: march.screen.up, windowEffect: getWindowEffect(), shield, moon, typing: !!typing, muted: running?.media?.muted ?? null, blocked: running?.blocked ?? false, playing: !!running?.media && !running.media.paused, time: running?.media?.currentTime ?? 0, sound: (running?.media as { webkitAudioDecodedByteCount?: number } | undefined)?.webkitAudioDecodedByteCount ?? 0 } },
+    get state() {
+      const yt = running?.youtube?.state ?? null
+      return {
+        memesPlayed,
+        paused: !!running?.paused,
+        running: running?.egg ?? null,
+        up: march.screen.up,
+        portal: march.screen.portal,
+        windowEffect: getWindowEffect(),
+        shield,
+        moon,
+        typing: !!typing,
+        muted: yt ? yt.muted : (running?.media?.muted ?? null),
+        blocked: running?.blocked ?? false,
+        playing: yt ? yt.playing : (!!running?.media && !running.media.paused),
+        time: yt ? yt.currentTime : (running?.media?.currentTime ?? 0),
+        sound: (running?.media as { webkitAudioDecodedByteCount?: number } | undefined)?.webkitAudioDecodedByteCount ?? 0,
+        youtube: yt
+          ? { id: yt.source.id, kind: yt.source.kind, mode: 'iframe' as const, title: yt.title, duration: yt.duration, ready: yt.ready, error: yt.error }
+          : (running?.ytMeta
+            ? { id: running.ytMeta.id, kind: 'video' as const, mode: running.ytMeta.mode, title: running.ytMeta.title, duration: Number.isFinite(running.media?.duration) ? running.media!.duration : 0, ready: !!running.picture, error: null }
+            : null),
+      }
+    },
+    /** Plays a YouTube video or playlist link on the skyscrapers; returns true if the link was valid. */
+    watchYouTube(url: string) {
+      const parsed = parseYouTubeLink(url, { allowBareId: true })
+      if (!parsed) return false
+      playYouTube(parsed)
+      return true
+    },
     /** Resumes the equalizer's audio tap inside a user gesture (e.g. toggling Window glow -> EQ in Settings). */
     wakeAudio,
     say: heard,
@@ -1013,8 +1256,8 @@ export function eggs(page: EggsPage) {
     get media() { return running?.media ?? null },
     /** For the checks: where the video stands on the page now (client px), as its picture last drew it on the windows and the sky, or null with none. */
     get screen() {
-      const m = running?.media, r = running?.picture?.rect
-      if (!m?.videoWidth || !r) return null
+      const r = running?.youtube ? march.screen.rect : (running?.media?.videoWidth ? running.picture?.rect : null)
+      if (!r) return null
       const v = page.canvas.getBoundingClientRect()
       return { left: v.left + r[0] * v.width, top: v.top + r[1] * v.height, right: v.left + r[2] * v.width, bottom: v.top + r[3] * v.height }
     },

@@ -97,6 +97,10 @@ gh release create "$tag" "$work/egg-media.tar" --repo "${PRIVATE_OVERLAY_REPO:?s
 
 Then set `EGG_OVERLAY_TAG` to the new tag.
 
+## On-demand YouTube skyline transcoder
+
+`deploy/yt-egg-server/` holds a zero-dependency Python 3 service (`server.py` + `voxelwright-yt-egg.service`) that prepares single YouTube videos (up to 15 min) on demand via `yt-dlp` + `ffmpeg` into compact CORS-clean H.264/AAC `faststart` MP4s with a 2 GiB LRU disk cache and per-IP rate limiting. Deployed behind Caddy at `https://vps-4ac3c2b9.vps.ovh.us/vw-yt/*`, it lets user-pasted YouTube links on `voxelwright.world` run through the native `videoPicture()` pipeline (Ambilight, live Skyline Equalizer, and native sky-gap drones + atmospheric fog), with automatic fallback to the YouTube IFrame portal when unavailable or for livestreams/playlists. Test locally with `node deploy/yt-egg-server/server.test.mjs`.
+
 ## Redirects
 
 Four Single Redirect rules sit on the zones, and Cloudflare runs them before either Worker. Deploys never touch them. Changing them changes what the public internet sees, so it is the owner's call.

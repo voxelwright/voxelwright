@@ -228,6 +228,10 @@
     "deploy/release.mjs": "lines:^export const DEPLOY_TAG_RE|^const RELEASE_OPTIONS =",
     ".github/workflows/deploy.yml": "lines:paths:|node release\\.mjs"
   },
+  "deploy/yt-egg-server/README.md": {
+    "deploy/yt-egg-server/server.py": "lines:^(HOST|PORT|MAX_DURATION_SEC|MAX_OUTPUT_BYTES|MAX_CACHE_BYTES|MAX_CONCURRENT|RATE_LIMIT_MAX|RATE_LIMIT_WINDOW_SEC|FORMAT_SELECTOR) =",
+    "deploy/yt-egg-server/voxelwright-yt-egg.service": "file"
+  },
   "engine/README.md": {
     "engine/package.json": [
       "scripts"
