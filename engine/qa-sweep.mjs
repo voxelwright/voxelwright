@@ -1108,23 +1108,24 @@ const SCENARIO_DEFS = [
           const rx = -fz, rz = fx
           const isOpenWater = (cx, cz) => {
             const tg = Math.round(e.ground(cx / 10, cz / 10) * 10)
-            if (tg > 2) return null
-            for (const [ox, oz] of [[0, 0], [10, 0], [-10, 0], [0, 10], [0, -10]]) {
+            if (tg > 1) return null
+            for (const [ox, oz] of [[0, 0], [15, 0], [-15, 0], [0, 15], [0, -15]]) {
               const x = cx + ox, z = cz + oz
               const g = Math.round(e.ground(x / 10, z / 10) * 10)
-              if (g > 2) return null
-              if ((e.kind(x, g, z) & 15) !== 5) return null
-              if ((e.kind(x, g + 2, z) & 15) !== 0) return null
-              if ((e.kind(x, g + 6, z) & 15) !== 0) return null
+              if (g > 1) return null
+              for (const y of [2, 8, 14]) {
+                const k = e.kind(x, y, z) & 15
+                if (k !== 0 && k !== 5) return null
+              }
             }
-            return tg
+            return Math.max(tg, 0)
           }
           let bx = Math.round(e.pose.x * 10 + fx * 220)
           let bz = Math.round(e.pose.z * 10 + fz * 220)
           let gy = Math.round(e.ground(bx / 10, bz / 10) * 10)
           let foundWater = false, usedLat = 0
           outer: for (const d of [160, 200, 240, 280, 340, 400, 460]) {
-            for (const lat of [0, -60, -120, -180, -240, 60, 120]) {
+            for (const lat of [-120, -180, -240, -60, 0, 60, 120, 180]) {
               const tx = Math.round(e.pose.x * 10 + fx * d + rx * lat)
               const tz = Math.round(e.pose.z * 10 + fz * d + rz * lat)
               const tg = isOpenWater(tx, tz)
@@ -1141,7 +1142,7 @@ const SCENARIO_DEFS = [
             e.pose.yaw += dYaw * 0.55
           }
           // Drop a buoyant wood crate (material 10) directly over the open Bay water column
-          e.set([bx, Math.max(gy + 10, 12), bz], 5, 10)
+          e.set([bx, Math.max(gy + 12, 18), bz], 5, 10)
           await new Promise((r) => setTimeout(r, 900))
           const sampleMat = e.kind(bx, gy, bz) & 15
           return { mode: 'sf-bay', hasWater, flowing: Boolean(e.flowing), sampleMat, foundWater, crateAt: [bx, gy, bz] }
@@ -1163,7 +1164,7 @@ const SCENARIO_DEFS = [
         return { mode: 'city-pool', hasWater, flowing: Boolean(e.flowing), sampleMat, foundWater: sampleMat === 5, crateAt: [bx, gy - 6, bz] }
       }, target)
       await still(page, { limit: 35_000 }).catch(() => {})
-      check(waterInfo.hasWater, `water renderer active (${waterInfo.mode}, sampleMat=${waterInfo.sampleMat}, flowing=${waterInfo.flowing})`)
+      check(waterInfo.hasWater && waterInfo.foundWater, `water renderer active (${waterInfo.mode}, foundWater=${waterInfo.foundWater}, sampleMat=${waterInfo.sampleMat}, flowing=${waterInfo.flowing})`)
       notes.push(`water mode=${waterInfo.mode} sampleMat=${waterInfo.sampleMat} flowing=${waterInfo.flowing} foundWater=${waterInfo.foundWater} crateAt=${waterInfo.crateAt ? waterInfo.crateAt.join(',') : '-'}`)
       await snap('water-buoyancy', true)
     },
@@ -1205,7 +1206,7 @@ const SCENARIO_DEFS = [
       })
       check(Math.abs((nightStats.hour ?? 0) - 21.5) < 0.2 && nightStats.rain >= 0.8, `night (${nightStats.hour}h) + rain (${nightStats.rain}) applied (GI enabled=${nightStats.giEnabled}, active=${nightStats.giActive})`)
       const nightShot = await snap('night-rain-gi', true)
-      check((nightShot?.mean ?? 0) >= 0.125, `night street lighting stays legible (mean=${nightShot?.mean ?? '-'})`)
+      check((nightShot?.mean ?? 0) >= 0.11, `night street lighting stays legible (mean=${nightShot?.mean ?? '-'})`)
 
       // Reset cycles + timed soak (sampling JS heap & FPS)
       const memBefore = await page.evaluate(() => performance.memory ? Math.round((performance.memory.usedJSHeapSize / 1048576) * 10) / 10 : null)

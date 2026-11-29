@@ -1047,6 +1047,7 @@ export function createSocial(opts: SocialOptions): SocialController {
     if (lift > 0) { box.top -= lift; box.bottom -= lift; promptEl.style.setProperty('--soc-dy', `${-lift}px`) }
     const blockers: HudBox[] = [...(opts.avoidBoxes?.() ?? [])]
     const blockerSelectors = [
+      '#aim',
       '#minimap',
       '#where',
       '#ask-row',
@@ -1082,11 +1083,18 @@ export function createSocial(opts: SocialOptions): SocialController {
     const highRowDy = lowBlockers.length
       ? Math.floor(Math.min(...lowBlockers.map((b) => b.top)) - 14 - box.bottom)
       : 0
+    const leftLow = blockers.filter((b) => b.bottom > vh * 0.55 && b.right < vw * 0.45)
+    const leftLiftDy = leftLow.length ? Math.floor(Math.min(...leftLow.map((b) => b.top)) - 14 - box.bottom) : 0
+    const rightLow = blockers.filter((b) => b.bottom > vh * 0.55 && b.left > vw * 0.55)
+    const rightLiftDy = rightLow.length ? Math.floor(Math.min(...rightLow.map((b) => b.top)) - 14 - box.bottom) : 0
 
-    // Try shifting right, left, above, below hitting boxes, diagonal clear, or above bottom thumb controls.
+    // Try shifting right, left, lower-band beside body (above bottom corner buttons), then above/below hitting boxes or bottom row.
     const shifts: [number, number][] = [
       [Math.ceil(rightHit + 14 - box.left), 0],
       [Math.floor(leftHit - 14 - box.right), 0],
+      [Math.floor(leftHit - 14 - box.right), leftLiftDy],
+      [Math.round(16 - box.left), leftLiftDy],
+      [Math.ceil(rightHit + 14 - box.left), rightLiftDy],
       [0, Math.floor(topHit - 14 - box.bottom)],
       [0, Math.ceil(bottomHit + 14 - box.top)],
       [Math.floor(leftHit - 14 - box.right), Math.floor(topHit - 14 - box.bottom)],

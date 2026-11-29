@@ -280,15 +280,22 @@ export function hud(input: Input): Hud {
     // Under what a realm's rules show (page/hands.ts puts their cards where notices go): a notice over a card hid both (seen November 14).
     // And under what the page lays across the top of the picture (`data-hud-clear`, as an egg's player is on a phone
     // held wide): a notice over its keys hid them (#134).
+    notices.style.top = ''
+    const cssTop = parseFloat(getComputedStyle(notices).top) || 0
     const cards = panels.get('shown'), mid = innerWidth / 2, half = Math.min(240, innerWidth * 0.42)
     const under = [...document.querySelectorAll<HTMLElement>('[data-hud-clear]')].filter((e) => !e.hidden && e.offsetParent).map((e) => e.getBoundingClientRect()).filter((r) => r.top < innerHeight / 3 && r.left < mid + half && r.right > mid - half).map((r) => r.bottom + 6)
     const toast = document.querySelector<HTMLElement>('[data-panel="phone-toast"].show')
     if (toast && toast.offsetWidth > 0 && toast.offsetHeight > 0) {
-      const r = toast.getBoundingClientRect()
-      if (r.top < innerHeight / 2 && r.left < mid + half && r.right > mid - half) under.push(r.bottom + 8)
+      const cs = getComputedStyle(toast)
+      const parsedTop = parseFloat(cs.top)
+      const tTop = Number.isFinite(parsedTop) ? parsedTop : toast.offsetTop
+      const tLeft = cs.right === 'auto' ? toast.offsetLeft - toast.offsetWidth / 2 : toast.offsetLeft
+      const tRight = tLeft + toast.offsetWidth
+      if (tTop < innerHeight / 2 && tLeft < mid + half && tRight > mid - half) under.push(tTop + toast.offsetHeight + 10)
     }
     if (cards && !cards.hidden && cards.offsetHeight) under.push(cards.offsetTop + cards.offsetHeight + 6)
-    notices.style.top = under.length ? `${Math.max(...under)}px` : ''
+    const need = under.length ? Math.max(...under) : 0
+    if (need > cssTop) notices.style.top = `${Math.ceil(need)}px`
     notices.append(n)
     setTimeout(() => n.remove(), ms)
   }

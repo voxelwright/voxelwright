@@ -250,8 +250,8 @@ html.choosing [data-panel="store-checklist"] { display: none !important; }
     width: min(232px, calc(100vw - 28px));
   }
   html:has(#notices p) [data-panel="store-checklist"] { top: calc(env(safe-area-inset-top, 0px) + 190px); }
-  html:has([data-panel="phone-toast"].show) [data-panel="store-checklist"] { top: calc(env(safe-area-inset-top, 0px) + 218px); }
-  html:has([data-panel="phone-toast"].show):has(#notices p) [data-panel="store-checklist"] { top: calc(env(safe-area-inset-top, 0px) + 282px); }
+  html:has([data-panel="phone-toast"].show) [data-panel="store-checklist"] { top: calc(env(safe-area-inset-top, 0px) + 226px); }
+  html:has([data-panel="phone-toast"].show):has(#notices p) [data-panel="store-checklist"] { top: calc(env(safe-area-inset-top, 0px) + 296px); }
   html.phone-open [data-panel="store-checklist"] { display: none !important; }
 }
 @media (pointer: coarse) and (orientation: landscape) {
@@ -264,7 +264,7 @@ html.choosing [data-panel="store-checklist"] { display: none !important; }
     top: calc(env(safe-area-inset-top, 0px) + 136px);
   }
   html:has([data-panel="phone-toast"].show):has(#notices p) [data-panel="store-checklist"] {
-    top: calc(env(safe-area-inset-top, 0px) + 150px);
+    top: calc(env(safe-area-inset-top, 0px) + 168px);
   }
 }
 .sc-card {

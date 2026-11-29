@@ -74,14 +74,14 @@
   @media (pointer: coarse) and (orientation: portrait) {
     #notices { top: calc(env(safe-area-inset-top, 0px) + 132px); max-width: min(362px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 28px)); }
     html.riding #notices { top: calc(env(safe-area-inset-top, 0px) + 182px); }
-    html:has([data-panel="phone-toast"].show) #notices { top: calc(env(safe-area-inset-top, 0px) + 214px); }
-    html.riding:has([data-panel="phone-toast"].show) #notices { top: calc(env(safe-area-inset-top, 0px) + 264px); }
+    html:has([data-panel="phone-toast"].show) #notices { top: calc(env(safe-area-inset-top, 0px) + 226px); }
+    html.riding:has([data-panel="phone-toast"].show) #notices { top: calc(env(safe-area-inset-top, 0px) + 278px); }
   }
   @media (pointer: coarse) and (orientation: landscape) {
     #notices { top: max(14px, calc(env(safe-area-inset-top, 0px) + 12px)); max-width: min(330px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 380px)); }
     html.driving #notices { top: calc(env(safe-area-inset-top, 0px) + 74px); }
-    html:has([data-panel="phone-toast"].show) #notices { top: calc(env(safe-area-inset-top, 0px) + 94px); }
-    html.driving:has([data-panel="phone-toast"].show) #notices { top: calc(env(safe-area-inset-top, 0px) + 154px); }
+    html:has([data-panel="phone-toast"].show) #notices { top: calc(env(safe-area-inset-top, 0px) + 108px); }
+    html.driving:has([data-panel="phone-toast"].show) #notices { top: calc(env(safe-area-inset-top, 0px) + 170px); }
   }
   /* Top left, slim machined controls card when mounted on desktop. */
   #card { position: absolute; left: max(18px, env(safe-area-inset-left)); top: max(18px, env(safe-area-inset-top)); min-width: 148px; padding: 10px 13px 11px; border-radius: 3px; background: rgba(20, 26, 38, 0.72); border: 1.5px solid rgba(94, 114, 146, 0.42); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); box-shadow: 0 6px 22px rgba(0, 0, 0, 0.34), inset 1px 1px 0 rgba(255, 255, 255, 0.12); }

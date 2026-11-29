@@ -121,6 +121,12 @@ function createMockDom() {
         const act = doc.body.query((e) => e.id === 'realm')?.query((e) => e.className.split(/\s+/).includes('act'))
         return act ? act.queryAll((e) => e.className.split(/\s+/).some((c) => ['use', 'up', 'down', 'walks', 'toolkey'].includes(c))) : []
       }
+      if (sel === '[data-panel="summon"] button') {
+        const panel = doc.body.query((e) => e.dataset.panel === 'summon')
+        return panel ? panel.queryAll((e) => e.tagName === 'BUTTON') : []
+      }
+      const panelMatch = /^\[data-panel="([^"]+)"\]$/.exec(sel)
+      if (panelMatch) return doc.body.queryAll((e) => e.dataset.panel === panelMatch[1])
       return []
     },
   }
@@ -284,6 +290,41 @@ console.log('2. Auto-hide HUD, offline 0 ms escalation, overhead speech pills & 
     !meetsUp && !meetsBody && movedPrompt.left >= 10 && movedPrompt.right <= 834 && movedPrompt.top >= 10 && movedPrompt.bottom <= 380,
     `landscape prompt clears both center body box and bottom-right .up button (dx=${lsDx}px, dy=${lsDy}px)`,
   )
+
+  // Landscape phone (844x390) with #aim, #ask-row, summon, and .up: prompt shifts beside body in lower band below #aim!
+  const aimEl = doc.createElement('div')
+  aimEl.id = 'aim'
+  aimEl._rect = { left: 420, top: 192, right: 425, bottom: 198, width: 5, height: 5 }
+  const askRowEl = doc.createElement('div')
+  askRowEl.id = 'ask-row'
+  askRowEl._rect = { left: 14, top: 332, right: 58, bottom: 376, width: 44, height: 44 }
+  const summonPanel = doc.createElement('div')
+  summonPanel.dataset.panel = 'summon'
+  const summonBtn = doc.createElement('button')
+  summonBtn._rect = { left: 66, top: 332, right: 110, bottom: 376, width: 44, height: 44 }
+  summonPanel.append(summonBtn)
+  doc.body.append(aimEl, askRowEl, summonPanel)
+  social.frame(nowMs)
+  const lbDx = parseFloat(promptEl.style.getPropertyValue('--soc-dx')) || 0
+  const lbDy = parseFloat(promptEl.style.getPropertyValue('--soc-dy')) || 0
+  const lowerPrompt = { left: 292 + lbDx, right: 552 + lbDx, top: 326 + lbDy, bottom: 376 + lbDy }
+  const allBlockers = [
+    { name: 'body', ...bodyBoxes[0] },
+    { name: 'aim', ...aimEl._rect },
+    { name: 'ask-row', ...askRowEl._rect },
+    { name: 'summon', ...summonBtn._rect },
+    { name: 'up', ...upEl._rect },
+  ]
+  const lbOverlaps = allBlockers.filter(
+    (b) => lowerPrompt.left < b.right + 6 && lowerPrompt.right > b.left - 6 && lowerPrompt.top < b.bottom + 6 && lowerPrompt.bottom > b.top - 6,
+  )
+  check(
+    lbOverlaps.length === 0 && lowerPrompt.top > aimEl._rect.bottom && lowerPrompt.left >= 10 && lowerPrompt.right <= 834 && lowerPrompt.top >= 10 && lowerPrompt.bottom <= 380,
+    `landscape prompt stays below #aim in lower band and clears all 5 chrome/body blockers (dx=${lbDx}px, dy=${lbDy}px, top=${lowerPrompt.top}px)`,
+  )
+  aimEl.remove()
+  askRowEl.remove()
+  summonPanel.remove()
   realmEl.remove()
   bodyBoxes = []
   promptEl._rect = prevPromptRect

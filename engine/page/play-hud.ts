@@ -266,6 +266,7 @@ html:not(.first)[data-hud="wheel"].away #realm .held { opacity: 0.78; }
   color: #f4f7fc;
 }
 #realm .toolkey { touch-action: none; }
+html.in-interior #realm :is(.held, .tools) { display: none !important; }
 html[data-hud] #realm .time-stop-pill {
   position: absolute;
   left: 50%;
@@ -373,6 +374,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
 @media (pointer: coarse) {
   #realm[data-hud] .act { position: absolute; inset: 0; display: block; pointer-events: none !important; }
   #realm[data-hud] .act .fly { display: contents; }
+  #realm[data-hud] .act :is(.use, .up, .down, .walks) { top: auto; }
   #realm[data-hud] .act :is(.use, .up, .down, .walks, .toolkey) {
     position: absolute;
     right: calc(env(safe-area-inset-right, 0px) + 14px + var(--x) - var(--w) / 2);
@@ -458,6 +460,8 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   }
 
   #realm[data-hud].open .act .toolkey { display: none; }
+  html.in-interior #realm[data-hud] .act :is(.use, .up, .down, .walks, .toolkey) { display: none !important; }
+  html.in-interior [data-panel="summon"] { display: none !important; }
   #realm[data-hud].choosing .act .toolkey { opacity: 0; }
   #realm[data-hud].choosing .act :is(.use, .up, .down, .walks) { visibility: hidden; }
   html:not(.first)[data-hud="wheel"] #realm .held,
@@ -1107,26 +1111,27 @@ export function playHud(o: {
       if (useIc && !useIc.firstElementChild) useIc.innerHTML = toolSvg(name(t))
     }
     // What has been done, for the cues.
+    const inInterior = html.classList.contains('in-interior')
     if (o.me.canopy && !wasCanopy) did.chute++
     wasCanopy = o.me.canopy
     // (Riding takes the body off its feet and puts it down again: that is neither a flight nor a landing.)
-    if (o.vehicle?.()) wasOn = true
+    if (o.vehicle?.() || inInterior) wasOn = true
     else {
       if (!o.me.on && wasOn) { did.flew = true; flyingSince = now }
       if (o.me.on && !wasOn) did.landed++
       wasOn = o.me.on
     }
     // (Off one's feet for more than half a second is a fall; a hop on a roof is over before then.)
-    const off = o.me.on && o.me.aloft && !o.me.canopy
+    const off = !inInterior && o.me.on && o.me.aloft && !o.me.canopy
     if (!off) offSince = 0
     else if (!offSince) offSince = now
     const falling = off && now - offSince > 500
-    const cueChute = falling && did.chute < 3
+    const cueChute = !inInterior && falling && did.chute < 3
     // On mobile the Fly button is already visible in the thumb cluster: no redundant floating banner over the character.
     // On desktop show a brief, subtle [B] Fly cue for 12s of on-foot time on first arrival.
-    if (!o.vehicle?.() && o.me.on && !o.me.aloft) afootMs += Math.min(gap, 100)
-    const cueFly = !touch && !o.vehicle?.() && o.me.on && !o.me.aloft && !did.flew && afootMs < 12_000
-    const cueLand = !touch && !o.me.on && did.landed < 2 && now - flyingSince < 5000
+    if (!inInterior && !o.vehicle?.() && o.me.on && !o.me.aloft) afootMs += Math.min(gap, 100)
+    const cueFly = !inInterior && !touch && !o.vehicle?.() && o.me.on && !o.me.aloft && !did.flew && afootMs < 12_000
+    const cueLand = !inInterior && !touch && !o.me.on && did.landed < 2 && now - flyingSince < 5000
     if (cueChute) say(chute, touch ? 'Chute' : 'Space', 'Parachute')
     if (cueFly) say(fly, 'B', 'Fly')
     if (cueLand) say(land, 'B', 'Walk')

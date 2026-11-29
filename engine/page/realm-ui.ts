@@ -202,7 +202,7 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
   #realm .tools > label { min-inline-size: calc(var(--vx) * 20); }
   /* Open, the sky's panel is over where the tools and thumb keys stand: they step aside until it is folded. */
   #realm.open :is(.tools, .thumbs) { display: none; }
-  #realm .thumbs { display: block; pointer-events: none; }
+  #realm .thumbs { position: absolute; inset: 0; display: block; pointer-events: none; }
   #realm .thumbs > * { pointer-events: auto; }
   #realm .stick { position: absolute; left: 0; top: 0; inline-size: 132px; block-size: 132px; margin: -66px 0 0 -66px; pointer-events: none !important; transition: opacity 0.2s; opacity: 0.55; }
   #realm .stick.on { opacity: 1; transition: none; }
