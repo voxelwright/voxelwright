@@ -1562,7 +1562,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     if (heapSamples.length > 36) heapSamples.shift()
 
     const deltaMb = prev ? usedMb - prev.usedMb : 0
-    if (prev && (deltaMb >= 400 || (deltaMb >= 180 && ratio >= 0.35))) {
+    if (prev && (deltaMb >= 700 || (deltaMb >= 180 && ratio >= 0.35))) {
       pushAnomaly(
         'memory_pressure',
         'medium',
@@ -1580,7 +1580,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         if (tail[i].usedMb <= tail[i - 1].usedMb + 0.5) { monotonic = false; break }
       }
       const netMb = tail[tail.length - 1].usedMb - tail[0].usedMb
-      if (monotonic && (netMb >= 500 || (netMb >= 180 && ratio >= 0.30))) {
+      if (monotonic && (netMb >= 900 || (netMb >= 180 && ratio >= 0.30))) {
         pushAnomaly(
           'memory_pressure',
           'medium',

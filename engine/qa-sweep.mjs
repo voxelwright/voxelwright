@@ -912,8 +912,8 @@ const SCENARIO_DEFS = [
         const pedGlitches = anoms.filter((a) => a.kind === 'pedestrian_glitch').length
         const insideSolid = anoms.filter((a) => a.kind === 'inside_solid').length
         if (target !== 'city') {
-          // Fly directly over open North Beach street (Columbus Ave & Broadway) so fine tiles settle before walking
-          Object.assign(e.pose, { x: 52262.8, y: 24, z: 66424.3, yaw: -0.58, pitch: -0.05 })
+          // Fly directly down the open Columbus Ave centerline looking SE toward the Transamerica Pyramid so fine tiles settle before walking
+          Object.assign(e.pose, { x: 52243.4, y: 24, z: 66448.8, yaw: 2.26, pitch: -0.05 })
         }
         return { pedGlitches, insideSolid }
       }, target)
@@ -921,6 +921,7 @@ const SCENARIO_DEFS = [
       await page.evaluate(() => {
         const e = globalThis.engine
         const baseX = e.pose.x, baseZ = e.pose.z
+        const fx = Math.sin(e.pose.yaw), fz = -Math.cos(e.pose.yaw)
         const isClear = (tx, tz) => {
           const g = e.ground(tx, tz)
           if (!Number.isFinite(g) || g <= -2.5) return null
@@ -928,6 +929,9 @@ const SCENARIO_DEFS = [
           if (fy - g * 10 > 25 || (g * 10 > -25 && fy < g * 10 - 4)) fy = Math.round(g * 10) + 1
           const cx = tx * 10, cz = tz * 10
           if ((e.kind(cx, fy + 5, cz) & 15) !== 0 || (e.kind(cx, fy + 10, cz) & 15) !== 0 || (e.kind(cx, fy + 15, cz) & 15) !== 0) return null
+          for (const d of [2, 4, 6]) {
+            if ((e.kind((tx + fx * d) * 10, fy + 15, (tz + fz * d) * 10) & 15) !== 0) return null
+          }
           return fy
         }
         let chosen = null

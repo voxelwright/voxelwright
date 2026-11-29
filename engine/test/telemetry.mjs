@@ -344,7 +344,7 @@ try {
       memory: () => ({ usedJSHeapSize: severeHeap, totalJSHeapSize: severeHeap + 32 * 1048576, jsHeapSizeLimit: 4192 * 1048576 }),
     })
     severeRec.frame(0.1, 16, 1000)
-    severeHeap = 590 * 1048576
+    severeHeap = 890 * 1048576
     severeRec.frame(0.1, 16, 6200)
     const severeSpike = severeRec.anomalies.some((a) => a.kind === 'memory_pressure' && a.detail?.reason === 'spike')
     severeRec.enabled = false

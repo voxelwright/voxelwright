@@ -1067,6 +1067,7 @@ export function street(o: {
       rtReact: { car: Car; env: number; toward: number; dist: number } | null
       glance: number
       rvoSlot: number
+      movedSpeed: number
     }
     const preps: PedPrep[] = []
     const rvoIndices: number[] = []
@@ -1080,6 +1081,7 @@ export function street(o: {
       const ev = queried.people[idx]
       const { seed, down, flinch, turned, lod } = ev
       let x = ev.x, z = ev.z, y = ev.at[1], yaw = ev.yaw
+      if (o.land.ground_at(Math.round(x), Math.round(z)) <= -25) continue
       const hx = ev.hx, hz = ev.hz
       let hornFlinch = 0, hornTurn = 0, hornToward = 0, hornGlance = 0
       let rtReact: { car: Car; env: number; toward: number; dist: number } | null = null
@@ -1354,6 +1356,7 @@ export function street(o: {
           prefVx = 0; prefVz = 0
         }
 
+        let movedSpeed = ev.speed
         st!.mode = mode
         if (wasmRvo && rvoIndices.length < maxRvoPeds) {
           rvoSlot = rvoIndices.length
@@ -1362,11 +1365,13 @@ export function street(o: {
           // Graceful non-WASM fallback: smooth kinematic integration for panic/rain, existing `held` smoothing for normal walk.
           if (mode !== 'walk') {
             if (dt > 1e-4) {
+              const prevX = st!.x, prevZ = st!.z
               const pLen = Math.hypot(prefVx, prefVz)
               const clamped = pLen > maxSpeed && pLen > 1e-4 ? maxSpeed / pLen : 1
               st!.vx = prefVx * clamped; st!.vz = prefVz * clamped
               st!.x += st!.vx * dt; st!.z += st!.vz * dt
               st!.y = feetAt(st!.x, st!.z)
+              movedSpeed = Math.hypot(st!.x - prevX, st!.z - prevZ) / dt
             }
             x = st!.x; z = st!.z; y = st!.y
           } else if (lod === 1) {
@@ -1385,13 +1390,19 @@ export function street(o: {
             st!.x = x; st!.z = z; st!.y = y
           }
         }
-      }
 
-      preps.push({
-        ev, st, x, y, z, yaw, nomX, nomZ, prefVx, prefVz, maxSpeed, flags,
-        mode, panicRole, panicThreat, panicEnv, crouched, rainSheltered,
-        hornFlinch, hornTurn, hornToward, hornGlance, rtReact, glance: 0, rvoSlot,
-      })
+        preps.push({
+          ev, st, x, y, z, yaw, nomX, nomZ, prefVx, prefVz, maxSpeed, flags,
+          mode, panicRole, panicThreat, panicEnv, crouched, rainSheltered,
+          hornFlinch, hornTurn, hornToward, hornGlance, rtReact, glance: 0, rvoSlot, movedSpeed,
+        })
+      } else {
+        preps.push({
+          ev, st, x, y, z, yaw, nomX, nomZ, prefVx, prefVz, maxSpeed, flags,
+          mode, panicRole, panicThreat, panicEnv, crouched, rainSheltered,
+          hornFlinch, hornTurn, hornToward, hornGlance, rtReact, glance: 0, rvoSlot, movedSpeed: ev.speed,
+        })
+      }
     }
 
     // Batched WASM ORCA/RVO2 step across all Ring 1 & Ring 2 pedestrians + player/vehicle static obstacle agents.
@@ -1492,6 +1503,7 @@ export function street(o: {
       soa = new Float32Array(mem.buffer, o.land.crowd_agents_ptr!(), cap * 10)
       for (let i = 0; i < rvoPedCount; i++) {
         const pr = preps[rvoIndices[i]], st = pr.st!
+        const prevX = st.x, prevZ = st.z
         const nx = soa[CROWD_POS_X * cap + i], nz = soa[CROWD_POS_Z * cap + i]
         const vx = soa[CROWD_VEL_X * cap + i], vz = soa[CROWD_VEL_Z * cap + i]
         if (Number.isFinite(nx) && Number.isFinite(nz)) {
@@ -1500,7 +1512,7 @@ export function street(o: {
           const hitWall = (o.land.world_kind(ix, nfy + 6, iz) !== 0 || o.land.world_kind(ix, nfy + 14, iz) !== 0)
             && o.land.world_kind(Math.round(st.x), Math.round(st.y) + 6, Math.round(st.z)) === 0
           if (hitWall) {
-            st.vx *= 0.25; st.vz *= 0.25
+            st.vx = 0; st.vz = 0
           } else {
             st.x = nx; st.z = nz
             st.vx = Number.isFinite(vx) ? vx : 0
@@ -1508,6 +1520,7 @@ export function street(o: {
             st.y = Math.abs(nfy - st.y) > 12 ? nfy : st.y + (nfy - st.y) * yBlend
           }
         }
+        pr.movedSpeed = dt > 1e-4 ? Math.hypot(st.x - prevX, st.z - prevZ) / dt : Math.hypot(st.vx, st.vz)
         pr.x = st.x; pr.z = st.z
         if (pr.ev.lod === 1) {
           const spd = Math.hypot(st.vx, st.vz)
@@ -1581,7 +1594,7 @@ export function street(o: {
         }
       }
 
-      const actualSpeed = pr.st ? Math.hypot(pr.st.vx, pr.st.vz) : ev.speed
+      const actualSpeed = pr.st ? Math.min(Math.hypot(pr.st.vx, pr.st.vz), pr.movedSpeed) : ev.speed
       const p = (shown[n] ??= { at: [0, 0, 0], yaw: 0, seed: 0 }) as { -readonly [K in keyof Person]: Person[K] }
       const at = (p.at as [number, number, number])
       at[0] = x; at[1] = y; at[2] = z
@@ -1608,7 +1621,7 @@ export function street(o: {
         walkingVal = pr.rainSheltered ? 0 : (actualSpeed > 1.5 ? 1 : 0)
         activityVal = pr.rainSheltered ? 'sheltering' : 'seeking_shelter'
       }
-      if (pr.st && dt > 1e-4 && actualSpeed < 1.5 && (panicRole === 'flee' || (!panicRole && pr.mode === 'walk'))) {
+      if (pr.st && dt > 1e-4 && actualSpeed < 1.5) {
         walkingVal = 0
       }
       p.walking = walkingVal
@@ -2490,14 +2503,14 @@ export function street(o: {
     if (probes <= 0) return false
     probes--
     // Verify centerline and full lane width (±0.9 m) across the entire segment including its endpoint `s = r.len`
-    // against roofs and solid building walls; never cache `open = true` while a tile is unloaded (`ground_at <= -150`) (#129).
+    // against roofs and solid building walls; never cache `open = true` while a tile is unloaded (`ground_at <= -25` BED = -30) (#129).
     // On elevated bridge decks (`bay_bridge_y`), check clearance and grade along the bridge deck rather than bare-earth DEM (#228).
     const steps = Math.max(1, Math.ceil(r.len / 20))
     let sawBridge = r.hasBridge === true
     const checkSpot = (x: number, z: number, knownBy?: number): 'ok' | 'unloaded' | 'blocked' => {
       const ix = Math.round(x), iz = Math.round(z)
       const g = o.land.ground_at(ix, iz)
-      if (g <= -150) return 'unloaded'
+      if (g <= -25) return 'unloaded'
       const by = knownBy !== undefined ? knownBy : bridgeSurfaceAt(r, x, z)
       if (by > -1_000_000) {
         sawBridge = true
@@ -2529,7 +2542,7 @@ export function street(o: {
         if (checkCrossSlope && by <= -1_000_000) {
           const gl = o.land.ground_at(Math.round(P.x - P.tz * 12), Math.round(P.z + P.tx * 12))
           const gr = o.land.ground_at(Math.round(P.x + P.tz * 12), Math.round(P.z - P.tx * 12))
-          if (gl > -150 && gr > -150 && Math.abs(gl - gr) > 10) {
+          if (gl > -25 && gr > -25 && Math.abs(gl - gr) > 10) {
             r.open = false; return false
           }
         }
@@ -2745,7 +2758,7 @@ export function street(o: {
       lanePoint(r, lane, s, P)
       const sg = o.land.ground_at(Math.round(P.x), Math.round(P.z))
       const by = bridgeSurfaceAt(r, P.x, P.z)
-      if (sg <= -150 || (by <= -1_000_000 && o.land.feet_at(Math.round(P.x), Math.round(P.z)) - sg > 30)) continue
+      if (sg <= -25 || (by <= -1_000_000 && o.land.feet_at(Math.round(P.x), Math.round(P.z)) - sg > 30)) continue
       const spawnY = by > -1_000_000 ? by : sg + 1
       const d = Math.hypot(P.x - eye[0], P.z - eye[2])
       if (d > DRIVEN || (!any && (d < 1200 || !unseen(P.x, P.z, view)))) continue
@@ -3717,7 +3730,7 @@ export function street(o: {
       const movedPose = c.s !== prevPose.s || c.road !== prevPose.road || c.lane !== prevPose.lane
         || (c.laneShift ?? 0) !== prevPose.laneShift || (c.overtakeShift ?? 0) !== prevPose.overtakeShift
         || (c.sirenYieldShift ?? 0) !== prevPose.sirenYieldShift || Math.abs(c.latVel ?? 0) >= 1e-4
-        || c.y === 0 || changedNear(c.x, c.z)
+        || c.y === 0 || c.y <= -25 || changedNear(c.x, c.z)
       if (movedPose) pose(c)
       // Corner-sweep & lateral-shift OBB guard (#155, #164): if advancing or shifting laterally deepens an OBB overlap
       // with an adjacent traffic vehicle, streetcar, cable car, or living/player vehicle, revert the step and yield.
