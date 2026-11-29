@@ -310,11 +310,14 @@ function loopLamp(col, part, W, H, inner) {
   const mask = new Uint8Array(W * H)
   for (const t of part.texels) mask[t] = 1
   const deep = depthIn(mask, W, H), wide = part.x1 - part.x0 + 1
+  // (The band as thick as the lamp is deep: a third of the way from its edge to its middle, as the car's bars are.)
+  let most = 0
+  for (const t of part.texels) most = Math.max(most, deep[t])
   for (const t of part.texels) {
-    const x = t % W, along = inner > 0 ? (part.x1 - x) / wide : inner < 0 ? (x - part.x0) / wide : 1, d = deep[t]
+    const x = t % W, along = inner > 0 ? (part.x1 - x) / wide : inner < 0 ? (x - part.x0) / wide : 1, d = deep[t] / most
     let c = LENS
-    if (along > 0.14 && d >= 1.5 && d < 6.5) c = d >= 3 && d < 5 ? CORE : BAND
-    else if (along > 0.55 && d >= 9.5 && d < 12) c = FAINT
+    if (along > 0.14 && d >= 0.08 && d < 0.46) c = d >= 0.18 && d < 0.36 ? CORE : BAND
+    else if (along > 0.55 && d >= 0.66 && d < 0.8) c = FAINT
     col[t * 3] = c[0]; col[t * 3 + 1] = c[1]; col[t * 3 + 2] = c[2]
   }
 }
