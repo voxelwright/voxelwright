@@ -816,6 +816,7 @@ html:has(#ask.open, #realm.open, #radio-picker[open]) [data-panel="social"] {
   .vw-social-prompt {
     bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
     left: 50%;
+    max-width: calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 290px);
   }
   .vw-social-bark {
     bottom: calc(env(safe-area-inset-bottom, 0px) + 68px);
@@ -1045,28 +1046,52 @@ export function createSocial(opts: SocialOptions): SocialController {
     }
     if (lift > 0) { box.top -= lift; box.bottom -= lift; promptEl.style.setProperty('--soc-dy', `${-lift}px`) }
     const blockers: HudBox[] = [...(opts.avoidBoxes?.() ?? [])]
-    for (const sel of ['#minimap', '#where']) {
-      const el = doc?.querySelector?.(sel) as HTMLElement | null | undefined
-      if (!el || el.hidden || el.closest?.('[hidden]')) continue
-      const b = el.getBoundingClientRect?.()
-      if (b && b.width > 1 && b.height > 1) blockers.push({ left: b.left, top: b.top, right: b.right, bottom: b.bottom })
+    const blockerSelectors = [
+      '#minimap',
+      '#where',
+      '#ask-row',
+      '#realm .act :is(.use, .up, .down, .walks, .toolkey)',
+      '#realm .held',
+      '[data-panel="summon"] button',
+      '[data-panel="phone-trigger"]',
+    ]
+    for (const sel of blockerSelectors) {
+      const found: Element[] = typeof doc?.querySelectorAll === 'function'
+        ? [...doc.querySelectorAll(sel)]
+        : (doc?.querySelector?.(sel) ? [doc.querySelector(sel)!] : [])
+      for (const node of found) {
+        const el = node as HTMLElement & { checkVisibility?: (o?: { visibilityProperty?: boolean; opacityProperty?: boolean }) => boolean }
+        if (!el || el.hidden || el.closest?.('[hidden]')) continue
+        if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue
+        const b = el.getBoundingClientRect?.()
+        if (b && b.width > 1 && b.height > 1) blockers.push({ left: b.left, top: b.top, right: b.right, bottom: b.bottom })
+      }
     }
     if (!blockers.length) return
-    if (!blockers.some((b) => rectsMeet(box, b, 8))) return
+    const hitting = blockers.filter((b) => rectsMeet(box, b, 8))
+    if (!hitting.length) return
 
     const vw = typeof innerWidth === 'number' && innerWidth > 0 ? innerWidth : 1280
     const vh = typeof innerHeight === 'number' && innerHeight > 0 ? innerHeight : 720
-    const rightBody = Math.max(...blockers.map((b) => b.right))
-    const leftBody = Math.min(...blockers.map((b) => b.left))
-    const topBody = Math.min(...blockers.map((b) => b.top))
-    const bottomBody = Math.max(...blockers.map((b) => b.bottom))
+    const rightHit = Math.max(...hitting.map((b) => b.right))
+    const leftHit = Math.min(...hitting.map((b) => b.left))
+    const topHit = Math.min(...hitting.map((b) => b.top))
+    const bottomHit = Math.max(...hitting.map((b) => b.bottom))
 
-    // Try shifting right, left, above, or below blocking chrome/body boxes within viewport bounds.
+    const lowBlockers = blockers.filter((b) => b.bottom > vh * 0.55)
+    const highRowDy = lowBlockers.length
+      ? Math.floor(Math.min(...lowBlockers.map((b) => b.top)) - 14 - box.bottom)
+      : 0
+
+    // Try shifting right, left, above, below hitting boxes, diagonal clear, or above bottom thumb controls.
     const shifts: [number, number][] = [
-      [Math.ceil(rightBody + 14 - box.left), 0],
-      [Math.floor(leftBody - 14 - box.right), 0],
-      [0, Math.floor(topBody - 14 - box.bottom)],
-      [0, Math.ceil(bottomBody + 14 - box.top)],
+      [Math.ceil(rightHit + 14 - box.left), 0],
+      [Math.floor(leftHit - 14 - box.right), 0],
+      [0, Math.floor(topHit - 14 - box.bottom)],
+      [0, Math.ceil(bottomHit + 14 - box.top)],
+      [Math.floor(leftHit - 14 - box.right), Math.floor(topHit - 14 - box.bottom)],
+      [Math.ceil(rightHit + 14 - box.left), Math.floor(topHit - 14 - box.bottom)],
+      ...(highRowDy < 0 ? [[0, highRowDy] as [number, number]] : []),
     ]
     for (const [dx, dy] of shifts) {
       const moved: HudBox = {

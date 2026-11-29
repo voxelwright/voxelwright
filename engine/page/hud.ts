@@ -282,6 +282,11 @@ export function hud(input: Input): Hud {
     // held wide): a notice over its keys hid them (#134).
     const cards = panels.get('shown'), mid = innerWidth / 2, half = Math.min(240, innerWidth * 0.42)
     const under = [...document.querySelectorAll<HTMLElement>('[data-hud-clear]')].filter((e) => !e.hidden && e.offsetParent).map((e) => e.getBoundingClientRect()).filter((r) => r.top < innerHeight / 3 && r.left < mid + half && r.right > mid - half).map((r) => r.bottom + 6)
+    const toast = document.querySelector<HTMLElement>('[data-panel="phone-toast"].show')
+    if (toast && toast.offsetWidth > 0 && toast.offsetHeight > 0) {
+      const r = toast.getBoundingClientRect()
+      if (r.top < innerHeight / 2 && r.left < mid + half && r.right > mid - half) under.push(r.bottom + 8)
+    }
     if (cards && !cards.hidden && cards.offsetHeight) under.push(cards.offsetTop + cards.offsetHeight + 6)
     notices.style.top = under.length ? `${Math.max(...under)}px` : ''
     notices.append(n)

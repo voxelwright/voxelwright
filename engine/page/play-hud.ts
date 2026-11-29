@@ -396,7 +396,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     gap: 2px;
   }
   #realm[data-hud] .act .hud-lbl { font: 600 9.5px/1 var(--hud-font); letter-spacing: 0.02em; opacity: 0.9; }
-  html:not(.first)[data-hud] #realm .act .use {
+  #realm[data-hud] .act .use {
     --w: 58px;
     --h: 58px;
     --x: 29px;
@@ -436,7 +436,6 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
 
   /* Landscape phone: compact 2x2 thumb cluster at bottom-right + compact slim voxel tool pill under top-right settings. */
   @media (orientation: landscape) {
-    html:not(.first)[data-hud] #realm .act .use,
     #realm[data-hud] .act .use { --w: 56px; --h: 56px; --x: 28px; --y: 28px; }
     #realm[data-hud] .act :is(.up, .down, .walks) { --w: 46px; --h: 46px; }
     #realm[data-hud] .act .up { --x: 94px; --y: 28px; }
@@ -444,6 +443,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     #realm[data-hud] .act .down { --x: 94px; --y: 96px; }
     html.flying #realm[data-hud] .act .up { --x: 94px; --y: 96px; }
     html.flying #realm[data-hud] .act .down { --x: 94px; --y: 28px; }
+    html.flying #realm[data-hud] .act .walks { --x: 28px; --y: 96px; }
     #realm[data-hud] .act .toolkey {
       --w: 112px;
       --h: 44px;
@@ -532,9 +532,6 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
       gap: calc(var(--vx) * 2);
       column-gap: calc(var(--vx) * 4);
     }
-    html:not(.first)[data-hud] #where {
-      top: calc(env(safe-area-inset-top, 0px) + 108px) !important;
-    }
     html[data-hud] [data-panel="wand"] { top: 68px; }
     html:not(.first)[data-hud] #realm .egg-line {
       top: max(16px, calc(env(safe-area-inset-top, 0px) + 12px)) !important;
@@ -562,6 +559,9 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     top: calc(env(safe-area-inset-top, 0px) + 104px) !important;
     left: max(16px, calc(env(safe-area-inset-left) + 16px)) !important;
     font-size: 12.5px !important;
+  }
+  @media (orientation: landscape) {
+    html:not(.first)[data-hud] #where { top: calc(env(safe-area-inset-top, 0px) + 108px) !important; }
   }
 
   /* On-foot bottom-left utility slot beside ✦ (Summon Car G): vanishes while steering, riding, choosing, or drawer open. */

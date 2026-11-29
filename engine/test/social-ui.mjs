@@ -112,6 +112,17 @@ function createMockDom() {
     createElement(tag) { return new MockEl(tag, doc) },
     getElementById(id) { return doc.head.query((e) => e.id === id) || doc.body.query((e) => e.id === id) },
     querySelector(sel) { return sel.startsWith('#') ? doc.getElementById(sel.slice(1)) : null },
+    querySelectorAll(sel) {
+      if (sel.startsWith('#') && !sel.includes(' ')) {
+        const hit = doc.getElementById(sel.slice(1))
+        return hit ? [hit] : []
+      }
+      if (sel === '#realm .act :is(.use, .up, .down, .walks, .toolkey)') {
+        const act = doc.body.query((e) => e.id === 'realm')?.query((e) => e.className.split(/\s+/).includes('act'))
+        return act ? act.queryAll((e) => e.className.split(/\s+/).some((c) => ['use', 'up', 'down', 'walks', 'toolkey'].includes(c))) : []
+      }
+      return []
+    },
   }
   doc.head = new MockEl('head', doc)
   doc.body = new MockEl('body', doc)
@@ -245,6 +256,39 @@ console.log('2. Auto-hide HUD, offline 0 ms escalation, overhead speech pills & 
     `prompt shifts clear of character body box (dx=${dxShift}px, dy=${dyShift}px)`,
   )
   bodyBoxes = []
+
+  // Landscape phone (844x390): when center body box AND bottom-right .up button exist, prompt clears both without sliding onto .up!
+  const prevW = globalThis.innerWidth, prevH = globalThis.innerHeight
+  const prevPromptRect = promptEl._rect
+  globalThis.innerWidth = 844
+  globalThis.innerHeight = 390
+  promptEl._rect = { left: 292, top: 326, right: 552, bottom: 376, width: 260, height: 50 }
+  const realmEl = doc.createElement('div')
+  realmEl.id = 'realm'
+  const actEl = doc.createElement('div')
+  actEl.className = 'act'
+  const upEl = doc.createElement('button')
+  upEl.className = 'vx-button up'
+  upEl._rect = { left: 654, top: 304, right: 700, bottom: 350, width: 46, height: 46 }
+  actEl.append(upEl)
+  realmEl.append(actEl)
+  doc.body.append(realmEl)
+  bodyBoxes = [{ left: 372, top: 150, right: 472, bottom: 360 }]
+  social.frame(nowMs)
+  const lsDx = parseFloat(promptEl.style.getPropertyValue('--soc-dx')) || 0
+  const lsDy = parseFloat(promptEl.style.getPropertyValue('--soc-dy')) || 0
+  const movedPrompt = { left: 292 + lsDx, right: 552 + lsDx, top: 326 + lsDy, bottom: 376 + lsDy }
+  const meetsUp = movedPrompt.left < 700 + 6 && movedPrompt.right > 654 - 6 && movedPrompt.top < 350 + 6 && movedPrompt.bottom > 304 - 6
+  const meetsBody = movedPrompt.left < 472 + 6 && movedPrompt.right > 372 - 6 && movedPrompt.top < 360 + 6 && movedPrompt.bottom > 150 - 6
+  check(
+    !meetsUp && !meetsBody && movedPrompt.left >= 10 && movedPrompt.right <= 834 && movedPrompt.top >= 10 && movedPrompt.bottom <= 380,
+    `landscape prompt clears both center body box and bottom-right .up button (dx=${lsDx}px, dy=${lsDy}px)`,
+  )
+  realmEl.remove()
+  bodyBoxes = []
+  promptEl._rect = prevPromptRect
+  globalThis.innerWidth = prevW
+  globalThis.innerHeight = prevH
 
   // The tool bar along the foot of the picture (thirteen tools since #226) is not covered: the prompt stands above it.
   const toolsBar = doc.createElement('div')

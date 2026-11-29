@@ -1393,7 +1393,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
 
   const checkHudLayout = () => {
     const p = deps.perf()
-    if (p.paused || p.resting || p.mapOpen || p.firstStill) return
+    if (p.paused || p.resting || p.mapOpen || p.firstStill || (typeof document !== 'undefined' && document.documentElement.classList.contains('first'))) return
     let layout: { items: HudRect[]; viewport: [number, number]; safe: SafeInsets } | null = null
     if (deps.hudLayout) {
       layout = deps.hudLayout()

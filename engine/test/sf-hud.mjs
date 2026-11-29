@@ -426,7 +426,7 @@ try {
         if (phone) {
           const want = scheme === 'hover' ? ['down', 'up', 'roll', 'seat', 'leave'] : ['gas', 'brake', 'drift', 'boost', 'horn', 'cam', 'radio', 'leave'], acts = shown.keys.map((k) => k.act)
           check(want.every((a) => acts.includes(a)), `${scheme}: the thing's keys are shown (${acts.join(', ')})`)
-          // (Driving: no Seat key beside Cam (#74/#75), Repair stays hidden while undamaged, pedals bottom-right, utilities top-right, icon-only.)
+          // (Driving: no Seat key beside Cam (#74/#75), Repair stays hidden while undamaged, labelled pedals bottom-right, icon-only utilities top-right.)
           if (scheme === 'drive') {
             check(!acts.includes('seat'), `drive: no Seat key beside Cam (${acts.join(', ')})`)
             check(!acts.includes('repair'), `drive: Repair stays hidden while car is undamaged (${acts.join(', ')})`)
@@ -435,15 +435,18 @@ try {
               const gas = box('gas'), brake = box('brake'), drift = box('drift'), boost = box('boost')
               const utilActs = ['horn', 'radio', 'cam', 'leave']
               const utils = utilActs.map((a) => ({ a, r: box(a) }))
-              const visibleLabels = [...document.querySelectorAll('[data-panel="living"] .hud-lbl')].filter((el) => el.checkVisibility({ visibilityProperty: true, opacityProperty: true })).length
+              const seenLbl = (el) => el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+              const pedalLabels = [...document.querySelectorAll('[data-panel="living"] .dt-cluster :is([data-act="gas"], [data-act="brake"], [data-act="drift"], [data-act="boost"]) .hud-lbl')].filter(seenLbl).length
+              const utilLabels = [...document.querySelectorAll('[data-panel="living"] .drive-util .hud-lbl')].filter(seenLbl).length
               return {
                 pedalsLow: !!(gas && brake && drift && boost) && Math.min(gas.top, brake.top, drift.top, boost.top) > innerHeight * 0.5,
                 gasTall: !!(gas && brake) && gas.height > brake.height,
                 utilsHigh: utils.every((u) => u.r && u.r.bottom < innerHeight * 0.45),
-                visibleLabels,
+                pedalLabels,
+                utilLabels,
               }
             })
-            check(erg.pedalsLow && erg.gasTall && erg.utilsHigh && erg.visibleLabels === 0, `drive: ergonomic two-zone icon-only layout (${JSON.stringify(erg)})`)
+            check(erg.pedalsLow && erg.gasTall && erg.utilsHigh && erg.pedalLabels === 4 && erg.utilLabels === 0, `drive: ergonomic two-zone layout with labelled pedals and icon-only top utility rail (${JSON.stringify(erg)})`)
           }
           const bad = shown.keys.filter((k) => !k.reached || k.w < 44 || k.h < 44)
           check(bad.length === 0, `${scheme}: each of its keys is 44 px a side or more, and a touch at its middle reaches it${bad.length ? `: not ${bad.map((k) => `${k.act} ${k.w}x${k.h}${k.reached ? '' : ' (under something)'}`).join(', ')}` : ''}`)

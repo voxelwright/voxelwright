@@ -233,6 +233,7 @@ const INTERIOR_HUD_STYLE = /* css */ `
   color: #f3f6fb;
   user-select: none;
   -webkit-user-select: none;
+  transition: top 0.18s ease-out;
 }
 [data-panel="store-checklist"][hidden],
 html.first [data-panel="store-checklist"],
@@ -244,16 +245,26 @@ html.choosing [data-panel="store-checklist"] { display: none !important; }
 }
 @media (pointer: coarse) {
   [data-panel="store-checklist"] {
-    top: calc(env(safe-area-inset-top, 0px) + 96px);
+    top: calc(env(safe-area-inset-top, 0px) + 128px);
     left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px));
     width: min(232px, calc(100vw - 28px));
   }
+  html:has(#notices p) [data-panel="store-checklist"] { top: calc(env(safe-area-inset-top, 0px) + 190px); }
+  html:has([data-panel="phone-toast"].show) [data-panel="store-checklist"] { top: calc(env(safe-area-inset-top, 0px) + 218px); }
+  html:has([data-panel="phone-toast"].show):has(#notices p) [data-panel="store-checklist"] { top: calc(env(safe-area-inset-top, 0px) + 282px); }
   html.phone-open [data-panel="store-checklist"] { display: none !important; }
 }
 @media (pointer: coarse) and (orientation: landscape) {
   [data-panel="store-checklist"] {
-    top: calc(env(safe-area-inset-top, 0px) + 98px);
-    width: min(216px, 34vw);
+    top: calc(env(safe-area-inset-top, 0px) + 136px);
+    width: min(196px, 26vw);
+  }
+  html:has(#notices p) [data-panel="store-checklist"],
+  html:has([data-panel="phone-toast"].show) [data-panel="store-checklist"] {
+    top: calc(env(safe-area-inset-top, 0px) + 136px);
+  }
+  html:has([data-panel="phone-toast"].show):has(#notices p) [data-panel="store-checklist"] {
+    top: calc(env(safe-area-inset-top, 0px) + 150px);
   }
 }
 .sc-card {
@@ -1251,6 +1262,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     currentPlace = enterOpts.place
     currentEnter = enterOpts
     active = true
+    if (typeof document !== 'undefined') document.documentElement.classList.toggle('in-interior', true)
     const eng = (globalThis as { engine?: { me?: { on?: boolean; walk?: (on: boolean) => void } } }).engine
     if (eng?.me && !eng.me.on && typeof eng.me.walk === 'function') eng.me.walk(true)
     roomOrigin = [Math.round(enterOpts.place.x * M), INTERIOR_ALT_CELLS, Math.round(enterOpts.place.z * M)]
@@ -1294,6 +1306,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     const ret = currentEnter?.returnPose
     const cb = currentEnter?.onExit
     active = false
+    if (typeof document !== 'undefined') document.documentElement.classList.toggle('in-interior', false)
     leaveInput?.()
     leaveInput = null
     clearScene()
@@ -1389,7 +1402,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     const distExit = Math.hypot(localX - currentBp.exitPoint[0], localZ - currentBp.exitPoint[1])
     if (distExit < 1.95) {
       wantKey = 'exit'
-      wantText = `E  Exit ${currentBp.name}`
+      wantText = `${isTouch() ? '' : 'E  '}Exit ${currentBp.name}`
       wantAt = toWorldCells(currentBp.exitPoint[0], 1.75, 0.45)
       wantAct = exit
     }
@@ -1412,7 +1425,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
           wantKey = `shop:${pending.id}`
           nearMarkerId = `item:${pending.id}`
           handledByMarker = true
-          wantText = `E  ${pending.name}${pending.price ? ` ($${pending.price})` : ''}`
+          wantText = `${isTouch() ? '' : 'E  '}${pending.name}${pending.price ? ` ($${pending.price})` : ''}`
           wantAt = toWorldCells(sAt[0], sAt[1], sAt[2])
           wantAct = () => {
             opts.onSfx?.('scan')

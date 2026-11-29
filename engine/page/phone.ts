@@ -270,7 +270,7 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
 }
 @media (pointer: coarse) and (orientation: portrait) {
   [data-panel="phone-toast"] {
-    top: calc(env(safe-area-inset-top, 0px) + 132px);
+    top: calc(env(safe-area-inset-top, 0px) + 130px);
     left: 50%;
     right: auto;
     transform: translateX(-50%) translateY(-12px) scale(0.95);
