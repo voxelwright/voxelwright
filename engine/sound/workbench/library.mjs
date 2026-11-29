@@ -14,6 +14,7 @@
 
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
+import { lookup as dnsLookup } from 'node:dns/promises'
 import {
   copyFileSync,
   existsSync,
@@ -23,6 +24,9 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
+import { request as httpRequest } from 'node:http'
+import { request as httpsRequest } from 'node:https'
+import { isIP } from 'node:net'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -242,34 +246,246 @@ export function analyzeAudioFile(filePath, bars = 80) {
   return result
 }
 
-function isBlockedUrl(urlObj) {
+function isPrivateOrReservedIpv4(ip) {
+  const parts = ip.split('.').map((n) => Number.parseInt(n, 10))
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true
+  const [a, b, c] = parts
+  if (a === 0 || a === 10 || a === 127) return true
+  if (a === 100 && b >= 64 && b <= 127) return true // CGNAT / Tailscale
+  if (a === 169 && b === 254) return true // Link-local / cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return true // RFC1918
+  if (a === 192 && b === 168) return true // RFC1918
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true
+  if (a === 198 && (b === 18 || b === 19)) return true
+  if (a >= 224) return true // Multicast + reserved
+  return false
+}
+
+function parseIpv6Groups(raw) {
+  let addr = raw
+  const lastColon = addr.lastIndexOf(':')
+  if (lastColon >= 0 && addr.slice(lastColon + 1).includes('.')) {
+    const v4 = addr.slice(lastColon + 1)
+    if (isIP(v4) !== 4) return null
+    const octets = v4.split('.').map((n) => Number.parseInt(n, 10))
+    const hi = ((octets[0] << 8) | octets[1]).toString(16)
+    const lo = ((octets[2] << 8) | octets[3]).toString(16)
+    addr = `${addr.slice(0, lastColon + 1)}${hi}:${lo}`
+  }
+  const halves = addr.split('::')
+  if (halves.length > 2) return null
+  const left = halves[0] ? halves[0].split(':') : []
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : []
+  const missing = 8 - (left.length + right.length)
+  if ((halves.length === 1 && missing !== 0) || (halves.length === 2 && missing < 1)) return null
+  const parts = halves.length === 2 ? [...left, ...Array(missing).fill('0'), ...right] : left
+  if (parts.length !== 8) return null
+  const groups = parts.map((p) => (/^[0-9a-f]{1,4}$/i.test(p) ? Number.parseInt(p, 16) : -1))
+  return groups.some((g) => g < 0 || g > 0xffff) ? null : groups
+}
+
+export function isPrivateOrReservedIp(rawIp) {
+  const ip = String(rawIp || '').trim().toLowerCase().replace(/^\[|\]$/g, '').split('%')[0]
+  const ver = isIP(ip)
+  if (ver === 4) return isPrivateOrReservedIpv4(ip)
+  if (ver !== 6) return true
+  const g = parseIpv6Groups(ip)
+  if (!g) return true
+  const [g0, g1, g2, g3, g4, g5, g6, g7] = g
+  const hiZeros = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0
+  // ::/96 (unspecified ::, loopback ::1, deprecated IPv4-compatible ::w.x.y.z)
+  if (hiZeros && g5 === 0) return true
+  // ::ffff:0:0/96 (IPv4-mapped IPv6)
+  if (hiZeros && g5 === 0xffff) {
+    return isPrivateOrReservedIpv4(`${(g6 >> 8) & 255}.${g6 & 255}.${(g7 >> 8) & 255}.${g7 & 255}`)
+  }
+  // ::ffff:0:0:0/96 (IPv4-translated)
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0) return true
+  // 64:ff9b::/96 and 64:ff9b:1::/48 (NAT64)
+  if (g0 === 0x0064 && g1 === 0xff9b && ((g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) || g2 === 0x0001)) return true
+  // 100::/64 (discard prefix)
+  if (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0) return true
+  // 2001::/32 (Teredo), 2001:db8::/32 (documentation), 2002::/16 (6to4)
+  if (g0 === 0x2001 && (g1 === 0 || g1 === 0x0db8)) return true
+  if (g0 === 0x2002) return true
+  // fc00::/7 (ULA, includes Tailscale fd7a:115c:a1e0::/48)
+  if ((g0 & 0xfe00) === 0xfc00) return true
+  // fe80::/10 (link-local), fec0::/10 (site-local), ff00::/8 (multicast)
+  if ((g0 & 0xffc0) === 0xfe80) return true
+  if ((g0 & 0xffc0) === 0xfec0) return true
+  if ((g0 & 0xff00) === 0xff00) return true
+  return false
+}
+
+function isBlockedUrl(urlObj, { blockPrivate = false } = {}) {
   if (urlObj.protocol !== 'http:' && urlObj.protocol !== 'https:') return 'Only http:// and https:// URLs are supported'
-  const host = urlObj.hostname.toLowerCase()
+  if (urlObj.username || urlObj.password) return 'URLs with embedded credentials are not supported'
+  const host = urlObj.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+  if (!host) return 'Invalid hostname'
   if (host === '169.254.169.254' || host === 'metadata.google.internal' || host.startsWith('169.254.')) {
     return 'Blocked link-local metadata address'
+  }
+  if (blockPrivate) {
+    if (
+      host === 'localhost' ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host.endsWith('.ts.net')
+    ) {
+      return 'Blocked private or local hostname'
+    }
+    if (isIP(host) && isPrivateOrReservedIp(host)) {
+      return 'Blocked private or reserved IP address'
+    }
   }
   return null
 }
 
-/**
- * Downloads an audio file from an HTTP(S) URL into `destPath`.
- * Handles direct audio links natively via fetch(), and falls back to `yt-dlp` if installed when the URL is a webpage.
- */
-export async function downloadAudioFromUrl(rawUrl, destDir, { fetchImpl = fetch } = {}) {
+export async function assertSafeRemoteUrl(rawUrl, { blockPrivate = true, lookupImpl = dnsLookup } = {}) {
   let urlObj
   try {
     urlObj = new URL(String(rawUrl).trim())
   } catch {
     throw new Error(`Invalid URL: ${rawUrl}`)
   }
-  const blocked = isBlockedUrl(urlObj)
+  const blocked = isBlockedUrl(urlObj, { blockPrivate })
   if (blocked) throw new Error(blocked)
+  const host = urlObj.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+  if (blockPrivate && !isIP(host)) {
+    let records
+    try {
+      records = await lookupImpl(host, { all: true, verbatim: true })
+    } catch {
+      throw new Error(`Could not resolve hostname: ${host}`)
+    }
+    if (!Array.isArray(records) || records.length === 0) {
+      throw new Error(`Could not resolve hostname: ${host}`)
+    }
+    for (const rec of records) {
+      if (isPrivateOrReservedIp(rec?.address)) {
+        throw new Error('Blocked private or reserved IP address')
+      }
+    }
+  }
+  return urlObj
+}
+
+/** Performs a single HTTP(S) GET with socket-level DNS IP validation (no TOCTOU rebinding) and timeout. */
+function fetchWithPinnedDns(urlObj, { lookupImpl = dnsLookup, timeoutMs = 30_000, maxBytes = MAX_UPLOAD_BYTES } = {}) {
+  const requester = urlObj.protocol === 'https:' ? httpsRequest : httpRequest
+  const safeLookup = (hostname, opts, cb) => {
+    const callback = typeof opts === 'function' ? opts : cb
+    const wantAll = typeof opts === 'object' && opts !== null && Boolean(opts.all)
+    Promise.resolve(lookupImpl(hostname, { all: true, verbatim: true }))
+      .then((records) => {
+        if (!Array.isArray(records) || records.length === 0) {
+          throw new Error(`Could not resolve hostname: ${hostname}`)
+        }
+        for (const rec of records) {
+          if (isPrivateOrReservedIp(rec?.address)) {
+            throw new Error('Blocked private or reserved IP address')
+          }
+        }
+        if (wantAll) callback(null, records)
+        else callback(null, records[0].address, records[0].family || (isIP(records[0].address) || 4))
+      })
+      .catch((err) => callback(err))
+  }
+
+  return new Promise((resolveReq, rejectReq) => {
+    let settled = false
+    const done = (fn, val) => {
+      if (settled) return
+      settled = true
+      fn(val)
+    }
+    const req = requester(
+      urlObj,
+      {
+        method: 'GET',
+        headers: { 'User-Agent': 'Voxelwright-Audio-Workbench/1.0' },
+        lookup: safeLookup,
+        timeout: timeoutMs,
+      },
+      (res) => {
+        const status = res.statusCode || 0
+        const statusText = res.statusMessage || ''
+        const headers = new Headers()
+        for (const [k, v] of Object.entries(res.headers)) {
+          if (v === undefined) continue
+          headers.set(k, Array.isArray(v) ? v.join(', ') : String(v))
+        }
+        if (status >= 300 && status < 400) {
+          res.resume()
+          return done(resolveReq, { status, statusText, ok: false, headers, buffer: Buffer.alloc(0) })
+        }
+        const chunks = []
+        let total = 0
+        res.on('data', (chunk) => {
+          total += chunk.length
+          if (total > maxBytes) {
+            req.destroy()
+            done(rejectReq, new Error(`Remote audio exceeds ${Math.round(maxBytes / 1024 / 1024)} MiB limit`))
+            return
+          }
+          chunks.push(chunk)
+        })
+        res.on('end', () => {
+          done(resolveReq, { status, statusText, ok: status >= 200 && status < 300, headers, buffer: Buffer.concat(chunks) })
+        })
+        res.on('error', (err) => done(rejectReq, err))
+      },
+    )
+    req.on('timeout', () => {
+      req.destroy()
+      done(rejectReq, new Error('Timed out fetching remote audio URL'))
+    })
+    req.on('error', (err) => done(rejectReq, err))
+    req.end()
+  })
+}
+
+/**
+ * Downloads an audio file from an HTTP(S) URL into `destPath`.
+ * Handles direct audio links natively via fetch(), and falls back to `yt-dlp` in local mode when installed.
+ */
+export async function downloadAudioFromUrl(rawUrl, destDir, { fetchImpl = fetch, blockPrivate = false, lookupImpl = dnsLookup } = {}) {
+  let urlObj = await assertSafeRemoteUrl(rawUrl, { blockPrivate, lookupImpl })
 
   mkdirSync(destDir, { recursive: true })
-  const res = await fetchImpl(urlObj.href, {
-    redirect: 'follow',
-    headers: { 'User-Agent': 'Voxelwright-Audio-Workbench/1.0' },
-  })
+  let res
+  let preloadedBuf = null
+  if (blockPrivate) {
+    const maxRedirects = 5
+    for (let hop = 0; hop <= maxRedirects; hop++) {
+      if (fetchImpl === fetch) {
+        res = await fetchWithPinnedDns(urlObj, { lookupImpl, timeoutMs: 30_000, maxBytes: MAX_UPLOAD_BYTES })
+        preloadedBuf = res.buffer
+      } else {
+        res = await fetchImpl(urlObj.href, {
+          redirect: 'manual',
+          signal: AbortSignal.timeout(30_000),
+          headers: { 'User-Agent': 'Voxelwright-Audio-Workbench/1.0' },
+        })
+      }
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get('location')
+        if (!loc) throw new Error(`Redirect without Location header (HTTP ${res.status})`)
+        if (hop === maxRedirects) throw new Error('Too many redirects')
+        urlObj = await assertSafeRemoteUrl(new URL(loc, urlObj.href).href, { blockPrivate: true, lookupImpl })
+        preloadedBuf = null
+        continue
+      }
+      break
+    }
+  } else {
+    res = await fetchImpl(urlObj.href, {
+      redirect: 'follow',
+      signal: AbortSignal.timeout(30_000),
+      headers: { 'User-Agent': 'Voxelwright-Audio-Workbench/1.0' },
+    })
+  }
   if (!res.ok) {
     throw new Error(`Failed to fetch URL (HTTP ${res.status} ${res.statusText || ''})`.trim())
   }
@@ -278,11 +494,11 @@ export async function downloadAudioFromUrl(rawUrl, destDir, { fetchImpl = fetch 
   const isHtml = contentType.includes('text/html') || contentType.includes('application/xhtml')
 
   if (isHtml) {
-    if (hasBinary('yt-dlp')) {
+    if (!blockPrivate && hasBinary('yt-dlp')) {
       const outTpl = join(destDir, 'ytdlp-import.%(ext)s')
       const run = spawnSync(
         'yt-dlp',
-        ['--no-playlist', '-x', '--audio-format', 'mp3', '--audio-quality', '0', '-o', outTpl, urlObj.href],
+        ['--no-playlist', '--proto', '=http,https', '--max-filesize', String(MAX_UPLOAD_BYTES), '-x', '--audio-format', 'mp3', '--audio-quality', '0', '-o', outTpl, '--', urlObj.href],
         { encoding: 'utf8', timeout: 120_000 },
       )
       if (run.status === 0) {
@@ -294,28 +510,32 @@ export async function downloadAudioFromUrl(rawUrl, destDir, { fetchImpl = fetch 
       throw new Error(`yt-dlp failed to extract audio from URL: ${(run.stderr || run.stdout || '').trim().slice(0, 240)}`)
     }
     throw new Error(
-      'This URL returned an HTML webpage rather than a direct audio file. Paste a direct audio link (.mp3, .wav, .ogg, .m4a, .flac) or install yt-dlp (`brew install yt-dlp`) to import webpage audio links.',
+      blockPrivate
+        ? 'This URL returned an HTML webpage rather than a direct audio file. Paste a direct audio link (.mp3, .wav, .ogg, .m4a, .flac).'
+        : 'This URL returned an HTML webpage rather than a direct audio file. Paste a direct audio link (.mp3, .wav, .ogg, .m4a, .flac) or install yt-dlp (`brew install yt-dlp`) to import webpage audio links.',
     )
   }
 
-  const chunks = []
-  let total = 0
-  if (res.body && typeof res.body.getReader === 'function') {
-    const reader = res.body.getReader()
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      total += value.byteLength
-      if (total > MAX_UPLOAD_BYTES) throw new Error(`Remote audio exceeds ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} MiB limit`)
-      chunks.push(Buffer.from(value))
+  let bytes = preloadedBuf
+  if (!bytes) {
+    const chunks = []
+    let total = 0
+    if (res.body && typeof res.body.getReader === 'function') {
+      const reader = res.body.getReader()
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        total += value.byteLength
+        if (total > MAX_UPLOAD_BYTES) throw new Error(`Remote audio exceeds ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} MiB limit`)
+        chunks.push(Buffer.from(value))
+      }
+      bytes = Buffer.concat(chunks)
+    } else {
+      const buf = Buffer.from(await res.arrayBuffer())
+      if (buf.length > MAX_UPLOAD_BYTES) throw new Error(`Remote audio exceeds ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} MiB limit`)
+      bytes = buf
     }
-  } else {
-    const buf = Buffer.from(await res.arrayBuffer())
-    if (buf.length > MAX_UPLOAD_BYTES) throw new Error(`Remote audio exceeds ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} MiB limit`)
-    chunks.push(buf)
   }
-
-  const bytes = Buffer.concat(chunks)
   if (bytes.length < 128) throw new Error(`Downloaded file is too small to be valid audio (${bytes.length} bytes)`)
 
   const urlExt = extname(urlObj.pathname).toLowerCase()
@@ -448,6 +668,7 @@ export class AudioLibraryService {
     keyFile = null,
     falKeyFile = null,
     onChange = null,
+    blockPrivateUrls = false,
   } = {}) {
     this.outDir = resolve(outDir)
     this.catalogPath = resolve(catalogPath)
@@ -456,6 +677,7 @@ export class AudioLibraryService {
     this.keyFile = keyFile
     this.falKeyFile = falKeyFile
     this.onChange = onChange
+    this.blockPrivateUrls = Boolean(blockPrivateUrls)
     this.defaults = buildDefaultCatalogMap()
     this._hasFfmpeg = hasBinary('ffmpeg')
     this._hasFfprobe = hasBinary('ffprobe')
@@ -1275,6 +1497,7 @@ export class AudioLibraryService {
   }
 
   importLocalFile(rawId, filePath, opts = {}) {
+    if (this.blockPrivateUrls) throw new Error('Server filePath import is disabled in hosted mode; upload bytes instead')
     const abs = resolve(String(filePath))
     if (!existsSync(abs)) throw new Error(`Audio file not found: ${abs}`)
     const bytes = readFileSync(abs)
@@ -1291,7 +1514,7 @@ export class AudioLibraryService {
     mkdirSync(batchDir, { recursive: true })
 
     try {
-      const dl = await downloadAudioFromUrl(url, batchDir, { fetchImpl: this.fetchImpl })
+      const dl = await downloadAudioFromUrl(url, batchDir, { fetchImpl: this.fetchImpl, blockPrivate: this.blockPrivateUrls })
       const procRel = `${batchId}/out_0.mp3`
       const procOut = join(this.stagingDir, procRel)
       const rawDur = probeDuration(dl.filePath)
@@ -1678,7 +1901,7 @@ export class AudioLibraryService {
         }
         cost = estimateItemCostUsd({ provider: cfg.provider, model, durationSec: opts.durationSec ?? 20, variations: 1 })
       } else if (sourceType === 'url') {
-        const dl = await downloadAudioFromUrl(opts.url, batchDir, { fetchImpl: this.fetchImpl })
+        const dl = await downloadAudioFromUrl(opts.url, batchDir, { fetchImpl: this.fetchImpl, blockPrivate: this.blockPrivateUrls })
         dur = loop && crossfadeSec > 0
           ? processLoopTrack(dl.filePath, procOut, { lufs, bitrate, crossfadeSec })
           : processCleanTrack(dl.filePath, procOut, { lufs, bitrate, normalize })
@@ -1722,6 +1945,7 @@ export class AudioLibraryService {
         let bytes = opts.bytes
         let filename = opts.filename || 'track.mp3'
         if (!bytes && opts.filePath) {
+          if (this.blockPrivateUrls) throw new Error('Server filePath import is disabled in hosted mode; upload bytes instead')
           const abs = resolve(String(opts.filePath))
           if (!existsSync(abs)) throw new Error(`Audio file not found: ${abs}`)
           bytes = readFileSync(abs)
@@ -1835,5 +2059,81 @@ export class AudioLibraryService {
     this._persistStations(stations)
     this.emit('radio-updated', { stationId, action: 'tracks-reordered' })
     return this.listRadioStations().find((s) => s.id === stationId)
+  }
+
+  /** Produces a sanitized read-only snapshot (no drafts, no local paths, no key flags) for static edge fallback. */
+  exportPublicSnapshot({ includeWaveforms = true } = {}) {
+    const items = this.listItems().map((it) => sanitizeItemForPublic(it))
+    const stations = this.listRadioStations().map((st) => sanitizeStationForPublic(st))
+    const status = sanitizeStatusForPublic(this.getStatus())
+    const details = {}
+    for (const item of items) {
+      const full = this.getItem(item.id, { includeWaveform: includeWaveforms })
+      if (full) details[item.id] = sanitizeItemForPublic(full)
+    }
+    return {
+      version: 1,
+      generatedAt: new Date().toISOString(),
+      status,
+      items,
+      stations,
+      drafts: [],
+      details,
+    }
+  }
+}
+
+/** Strips internal filesystem paths, key availability, and draft counts for unauthenticated public listeners. */
+export function sanitizeStatusForPublic(status, auth = null) {
+  return {
+    counts: {
+      total: status?.counts?.total ?? 0,
+      sfx: status?.counts?.sfx ?? 0,
+      beds: status?.counts?.beds ?? 0,
+      music: status?.counts?.music ?? 0,
+      radioTracks: status?.counts?.radioTracks ?? 0,
+      radioStations: status?.counts?.radioStations ?? 0,
+      drafts: 0,
+    },
+    providers: {
+      falKeyPresent: false,
+      geminiKeyPresent: false,
+    },
+    tools: {
+      ffmpeg: false,
+      ffprobe: false,
+      ytDlp: false,
+    },
+    ...(auth ? { auth } : {}),
+  }
+}
+
+/** Strips unpublished drafts and local filesystem paths from an item before sending to public listeners. */
+export function sanitizeItemForPublic(item) {
+  if (!item) return null
+  const out = {
+    ...item,
+    hasDraft: false,
+    draftCount: 0,
+  }
+  if (Array.isArray(item.drafts)) out.drafts = []
+  if (Array.isArray(item.fileDetails)) {
+    out.fileDetails = item.fileDetails.map(({ absPath: _omit, ...rest }) => rest)
+  }
+  return out
+}
+
+/** Strips unpublished drafts and staged pending tracks from a radio station for public listeners. */
+export function sanitizeStationForPublic(station) {
+  if (!station) return null
+  return {
+    ...station,
+    pendingNewTracks: [],
+    tracks: Array.isArray(station.tracks)
+      ? station.tracks.map((tr) => ({
+          ...tr,
+          drafts: [],
+        }))
+      : [],
   }
 }

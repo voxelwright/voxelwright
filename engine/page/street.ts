@@ -3900,9 +3900,9 @@ export function street(o: {
           c.v = 0; c.wait = sweptWait; c.stuck = (c.stuck ?? 0) + dt
         }
       }
-      // Persistent overlap recovery (runs even while `queued` at a stop sign/light, so two stopped vehicles overlapping
-      // across a junction seam or against a crashed living car never remain fused together for tens of seconds).
-      if (c.v < 2) {
+      // Persistent overlap recovery (runs even while `queued` at a stop sign/light, so two stopped or creeping vehicles
+      // overlapping across a junction seam or against a crashed living car never remain fused into a HIGH overlap alarm).
+      if (c.v < 6) {
         const cfx = Math.cos(c.heading), cfz = Math.sin(c.heading)
         const hl = c.model.long / 2, hw = c.model.wide / 2
         let overlapping = false
@@ -3924,14 +3924,14 @@ export function street(o: {
         if (!overlapping) {
           for (let j = 0; j < traffic.length; j++) {
             const oCar = traffic[j]
-            if (oCar === c || oCar.v >= 2 || c.id <= oCar.id || Math.abs(oCar.x - c.x) > 150 || Math.abs(oCar.z - c.z) > 150 || Math.abs(oCar.y - c.y) > 25) continue
+            if (oCar === c || oCar.v >= 12 || c.id <= oCar.id || Math.abs(oCar.x - c.x) > 150 || Math.abs(oCar.z - c.z) > 150 || Math.abs(oCar.y - c.y) > 25) continue
             const g = boxGap(c.x, c.z, cfx, cfz, hl, hw, oCar.x, oCar.z, Math.cos(oCar.heading), Math.sin(oCar.heading), oCar.model.long / 2, oCar.model.wide / 2)
             if (g < -2) { overlapping = true; break }
           }
         }
         if (overlapping) {
           c.overlapTime = (c.overlapTime ?? 0) + dt
-          if (c.overlapTime >= 1.2) { letGo(c); hide(c); traffic.splice(i, 1); continue }
+          if (c.overlapTime >= 0.28) { letGo(c); hide(c); traffic.splice(i, 1); continue }
         } else {
           c.overlapTime = 0
         }

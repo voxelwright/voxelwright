@@ -847,7 +847,16 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
           tz = verified.z
           curbVerified = true
         }
-        const streetName = picked.a || (opts.map()?.data ? snapToRoad(opts.map()!.data!, tx, tz, 80)?.street : '') || 'Columbus Ave'
+        const formatStreetName = (raw: string): string => {
+          const s = raw.trim()
+          if (!s || s !== s.toUpperCase() || !/[A-Z]{3}/.test(s)) return s
+          return s.split(/\s+/).map((w) => {
+            if (/^(?:SF|US|NW|NE|SW|SE)$/.test(w)) return w
+            if (/^\d+(?:ST|ND|RD|TH)$/.test(w)) return w.toLowerCase()
+            return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()
+          }).join(' ')
+        }
+        const streetName = formatStreetName(picked.a || (opts.map()?.data ? snapToRoad(opts.map()!.data!, tx, tz, 80)?.street : '') || 'Columbus Ave')
         const address = /^\d/.test(streetName) ? streetName : `${100 + Math.floor(rand() * 2600)} ${streetName}`
         return {
           x: Math.round(tx * 10) / 10,
@@ -885,7 +894,11 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
         const curbOffset = cls === 0 ? 6.0 : cls === 1 ? 7.2 : 8.8
         tx = snap.x + roadNx * curbOffset
         tz = snap.z + roadNz * curbOffset
-        address = `${100 + Math.floor(rand() * 2800)} ${snap.street || 'Columbus Ave'}`
+        const streetRaw = snap.street || 'Columbus Ave'
+        const prettyStreet = streetRaw === streetRaw.toUpperCase() && /[A-Z]{3}/.test(streetRaw)
+          ? streetRaw.trim().split(/\s+/).map((w) => (/^(?:SF|US|NW|NE|SW|SE)$/.test(w) ? w : /^\d+(?:ST|ND|RD|TH)$/.test(w) ? w.toLowerCase() : w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())).join(' ')
+          : streetRaw
+        address = `${100 + Math.floor(rand() * 2800)} ${prettyStreet}`
       }
     }
     let curbVerified = false

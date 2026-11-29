@@ -415,6 +415,7 @@ export function hud(input: Input): Hud {
       const clear = [...document.querySelectorAll('[data-hud-clear]')].map(visibleRect).filter((b): b is HudRect => b !== null)
       const chromeSel = '#realm .act :is(.use, .up, .down, .walks, .toolkey), #realm .held, #minimap, #where, #aim, #ask-row, [data-panel="summon"] button, [data-panel="phone-trigger"], [data-panel="drive-hud"], [data-panel="living"] button, #realm .fold'
       const chrome = [...document.querySelectorAll(chromeSel)].map(visibleRect).filter((b): b is HudRect => b !== null)
+      const aimBox = (() => { const a = document.querySelector('#aim'); return a ? visibleRect(a) : null })()
       const bodies = avoid ?? []
       const obstacles: HudRect[] = [...bodies, ...chrome]
       const hits = (l: number, t: number, r: number, b: number, box: HudRect, pad = 0) => l < box.right + pad && r > box.left - pad && t < box.bottom + pad && b > box.top - pad
@@ -431,23 +432,25 @@ export function hud(input: Input): Hud {
         let y = on[1]
         for (const r of clear) if (hits(x - w / 2, y - 1.4 * h, x + w / 2, y - 0.4 * h, r)) y = r.bottom + 8 + 1.4 * h
         if (obstacles.length && w > 0 && h > 0) {
+          const padFor = (b: HudRect) => (aimBox && b.left === aimBox.left && b.top === aimBox.top ? 18 : 6)
           const overlapsObstacle = (cx: number, cy: number) =>
-            obstacles.some((b) => hits(cx - w / 2, cy - 1.4 * h, cx + w / 2, cy - 0.4 * h, b, 6))
+            obstacles.some((b) => hits(cx - w / 2, cy - 1.4 * h, cx + w / 2, cy - 0.4 * h, b, padFor(b)))
             || clear.some((r) => hits(cx - w / 2, cy - 1.4 * h, cx + w / 2, cy - 0.4 * h, r, 4))
-          const hitting = obstacles.filter((b) => hits(x - w / 2, y - 1.4 * h, x + w / 2, y - 0.4 * h, b, 6))
+          const hitting = obstacles.filter((b) => hits(x - w / 2, y - 1.4 * h, x + w / 2, y - 0.4 * h, b, padFor(b)))
           if (hitting.length) {
             const topHit = Math.min(...hitting.map((b) => b.top))
             const botHit = Math.max(...hitting.map((b) => b.bottom))
             const leftHit = Math.min(...hitting.map((b) => b.left))
             const rightHit = Math.max(...hitting.map((b) => b.right))
+            const shiftGap = aimBox && hitting.some((b) => b.left === aimBox.left && b.top === aimBox.top) ? 20 : 12
             const leftEdgeChrome = rightColChrome.length ? Math.min(leftHit, ...rightColChrome.map((b) => b.left)) : leftHit
             const candidates: [number, number][] = [
-              [leftEdgeChrome - 10 - w / 2, y],
-              [leftHit - 10 - w / 2, y],
-              [x, topHit - 10 + 0.4 * h],
-              [rightHit + 10 + w / 2, y],
-              [leftEdgeChrome - 10 - w / 2, topHit - 10 + 0.4 * h],
-              [x, botHit + 10 + 1.4 * h],
+              [leftEdgeChrome - shiftGap - w / 2, y],
+              [leftHit - shiftGap - w / 2, y],
+              [x, topHit - shiftGap + 0.4 * h],
+              [rightHit + shiftGap + w / 2, y],
+              [leftEdgeChrome - shiftGap - w / 2, topHit - shiftGap + 0.4 * h],
+              [x, botHit + shiftGap + 1.4 * h],
             ]
             let placed = false
             for (const [cx, cy] of candidates) {

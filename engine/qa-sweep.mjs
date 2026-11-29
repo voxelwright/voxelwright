@@ -599,8 +599,8 @@ const SCENARIO_DEFS = [
         for (let i = 0; i < names.length; i++) {
           e.pickTool(i)
           picked.push(e.tool)
-          // Exercise each tool lightly (skip Big charge / Rocket here to save destruction for scenario 4)
-          if (!['Big charge', 'Cleave'].includes(e.tool)) {
+          // Exercise non-explosive tools lightly (skip Charge/Big charge/Rocket/Cleave here to avoid filling frame with dust before scenario 4)
+          if (!['Charge', 'Big charge', 'Rocket', 'Cleave'].includes(e.tool)) {
             e.input.use()
           }
           await new Promise((r) => setTimeout(r, 40))
@@ -642,6 +642,8 @@ const SCENARIO_DEFS = [
       check(toolAudit.editsRecorded >= 1, `placement/edit recorded in flight recorder (${toolAudit.editsRecorded})`)
       notes.push(`tools: ${toolAudit.names.join(', ')}${toolAudit.hasWand ? ' + Wand' : ''}`)
       await still(page, { limit: 30_000 }).catch(() => {})
+      await page.evaluate(() => { globalThis.engine?.billows?.clear?.() })
+      await sleep(120)
       await snap('tools-weapons', true)
     },
   },
@@ -817,14 +819,17 @@ const SCENARIO_DEFS = [
         if (isPhone && isPortrait) {
           const whereDiv = document.querySelector('#where > div')
           const util = document.querySelector('[data-panel="living"] .drive-util')
+          const phoneTrig = document.querySelector('[data-panel="phone-trigger"]')
           const wb = whereDiv?.getBoundingClientRect()
           const ub = util?.getBoundingClientRect()
+          const pb = phoneTrig && getComputedStyle(phoneTrig).display !== 'none' ? phoneTrig.getBoundingClientRect() : null
           const overflow = whereDiv ? getComputedStyle(whereDiv).textOverflow : ''
           const clippedMid = Boolean(wb && whereDiv && whereDiv.scrollWidth > wb.width + 1 && overflow !== 'ellipsis')
           const hitsUtil = Boolean(wb && ub && wb.right > ub.left - 4 && wb.top < ub.bottom && wb.bottom > ub.top)
+          const hitsPhone = Boolean(wb && pb && pb.width > 0 && wb.left < pb.right + 2 && wb.right > pb.left - 2 && wb.top < pb.bottom + 2 && wb.bottom > pb.top - 2)
           whereCheck = {
-            ok: Boolean(whereDiv && overflow === 'ellipsis' && !clippedMid && !hitsUtil),
-            detail: `overflow=${overflow} right=${wb ? Math.round(wb.right) : '-'} utilLeft=${ub ? Math.round(ub.left) : '-'}`,
+            ok: Boolean(whereDiv && overflow === 'ellipsis' && !clippedMid && !hitsUtil && !hitsPhone),
+            detail: `overflow=${overflow} right=${wb ? Math.round(wb.right) : '-'} utilLeft=${ub ? Math.round(ub.left) : '-'} hitsPhone=${hitsPhone}`,
           }
         }
         return {
@@ -884,8 +889,8 @@ const SCENARIO_DEFS = [
 
         // On SF/world targets, fly directly to the real US-101 Central Freeway viaduct framing downtown
         if (target !== 'city') {
-          const spot = isPortrait ? [52275, 42, 69375] : [52313, 38, 69316]
-          const aim = isPortrait ? [52410, 26, 69160] : [53099, 105, 67338]
+          const spot = [52313, 38, 69316]
+          const aim = isPortrait ? [53099, 92, 67338] : [53099, 105, 67338]
           const dx = aim[0] - spot[0], dy = aim[1] - spot[1], dz = aim[2] - spot[2]
           const yaw = Math.atan2(dx, -dz)
           const pitch = Math.max(-0.25, Math.min(0.1, Math.atan2(dy, Math.hypot(dx, dz))))
@@ -1297,10 +1302,14 @@ const SCENARIO_DEFS = [
     title: 'Night / Rain / GI Lighting + Reset & Memory Soak',
     async run({ page, vp, target, soakS, check, notes, snap }) {
       if (target !== 'city') {
-        await page.evaluate(() => {
+        await page.evaluate(async () => {
           const e = globalThis.engine
+          if (document.documentElement.classList.contains('first') && typeof e.first?.engage === 'function') {
+            e.first.engage()
+            await new Promise((r) => setTimeout(r, 350))
+          }
           if (e.alive.riding) e.alive.mount(null)
-          Object.assign(e.pose, { x: 52246.2, y: 24, z: 66445.0, yaw: 2.15, pitch: -0.04 })
+          Object.assign(e.pose, { x: 52308, y: 24, z: 66502, yaw: 2.20, pitch: -0.04 })
         })
         await still(page, { limit: 30_000 }).catch(() => {})
         await page.evaluate(() => {
@@ -1332,11 +1341,26 @@ const SCENARIO_DEFS = [
           const fx = v?.forward?.[0] ?? Math.sin(e.pose.yaw), fz = v?.forward?.[2] ?? -Math.cos(e.pose.yaw)
           const rx = v?.right?.[0] ?? Math.cos(e.pose.yaw), rz = v?.right?.[2] ?? Math.sin(e.pose.yaw)
           const bx = f?.[0] ?? e.pose.x * 10, bz = f?.[2] ?? e.pose.z * 10
-          const cx = Math.round(bx + fx * 28 + rx * 18)
-          const cz = Math.round(bz + fz * 28 + rz * 18)
-          const cy = Math.round(e.ground(cx / 10, cz / 10) * 10) + 5
-          const car = await e.alive.spawn(e.fineCar([cx, cy, cz]))
-          spawnedCueCarId = car?.id ?? null
+          const offsets = [[28, 18], [32, -18], [22, 24], [36, 14]]
+          for (const [af, ar] of offsets) {
+            const cx = Math.round(bx + fx * af + rx * ar)
+            const cz = Math.round(bz + fz * af + rz * ar)
+            const cy = Math.round(e.ground(cx / 10, cz / 10) * 10) + 5
+            if ((e.kind(cx, cy + 5, cz) & 15) !== 0 || (e.kind(cx, cy + 12, cz) & 15) !== 0) continue
+            if (e.street && e.street.cars(cx, cz, 95).length > 0) continue
+            const car = await e.alive.spawn(e.fineCar([cx, cy, cz]))
+            globalThis.__qaCueCar = car
+            spawnedCueCarId = car?.id ?? null
+            break
+          }
+          if (spawnedCueCarId === null) {
+            const cx = Math.round(bx + fx * 28 + rx * 18)
+            const cz = Math.round(bz + fz * 28 + rz * 18)
+            const cy = Math.round(e.ground(cx / 10, cz / 10) * 10) + 5
+            const car = await e.alive.spawn(e.fineCar([cx, cy, cz]))
+            globalThis.__qaCueCar = car
+            spawnedCueCarId = car?.id ?? null
+          }
         }
         return {
           hour: e.hour,
@@ -1389,11 +1413,20 @@ const SCENARIO_DEFS = [
         }, vp.width > vp.height)
         check(!cueOverlaps.missing && cueOverlaps.hits.length === 0, `world cues zero overlap with mobile action buttons & reticle (cues=${cueOverlaps.count}, ${cueOverlaps.hits.map((o) => `${o.cue}×${o.btn}`).join(', ') || 'clean'})`)
       }
+      if (nightStats.spawnedCueCarId !== null) {
+        await page.evaluate(() => {
+          const e = globalThis.engine
+          const c = globalThis.__qaCueCar
+          if (c && c.alive) e.alive?.vanish?.(c)
+          globalThis.__qaCueCar = null
+        }).catch(() => {})
+      }
 
       // Reset cycles + timed soak (sampling JS heap & FPS)
       const memBefore = await page.evaluate(() => performance.memory ? Math.round((performance.memory.usedJSHeapSize / 1048576) * 10) / 10 : null)
       const memAnomsBefore = await page.evaluate(() => globalThis.engine.recorder?.anomalies?.filter((a) => a.kind === 'memory_pressure').length ?? 0)
-      for (let r = 0; r < 2; r++) {
+      const resetCycles = soakS > 0 ? 2 : 0
+      for (let r = 0; r < resetCycles; r++) {
         await page.evaluate(async () => { if (typeof globalThis.engine.reset === 'function') await globalThis.engine.reset() })
         await still(page, { limit: 45_000 }).catch(() => {})
         await sleep(300)
@@ -1405,7 +1438,7 @@ const SCENARIO_DEFS = [
         e.rain = 0
       })
 
-      const soakMs = Math.max(1000, Math.round(soakS * 1000))
+      const soakMs = soakS > 0 ? Math.max(1000, Math.round(soakS * 1000)) : 250
       const soakStart = Date.now()
       const heapTrace = []
       while (Date.now() - soakStart < soakMs) {
@@ -1421,7 +1454,7 @@ const SCENARIO_DEFS = [
       const memDelta = memBefore !== null && memAfter !== null ? Math.round((memAfter - memBefore) * 10) / 10 : null
       const memAnomsAfter = await page.evaluate(() => globalThis.engine.recorder?.anomalies?.filter((a) => a.kind === 'memory_pressure').length ?? 0)
       const memAnomsDuring = Math.max(0, memAnomsAfter - memAnomsBefore)
-      check(memAnomsDuring === 0, `zero memory_pressure anomalies across 2 resets + ${soakS}s soak (heap ${memBefore ?? '-'} -> ${memAfter ?? '-'} MB, delta=${memDelta ?? '-'} MB)`)
+      check(memAnomsDuring === 0, `zero memory_pressure anomalies across ${resetCycles} resets + ${soakS}s soak (heap ${memBefore ?? '-'} -> ${memAfter ?? '-'} MB, delta=${memDelta ?? '-'} MB)`)
       const postHud = await page.evaluate(() => {
         const e = globalThis.engine
         const promptEl = document.querySelector('[data-panel="social"] .vw-social-prompt')
@@ -1437,7 +1470,7 @@ const SCENARIO_DEFS = [
         check(!postHud.promptVisible && postHud.promptHidden, `social prompt hidden while flying post-reset (promptVisible=${postHud.promptVisible}, hidden=${postHud.promptHidden})`)
       }
       check(postHud.routeStops === 0, `no stale DoorSmash GPS route active post-reset (routeStops=${postHud.routeStops})`)
-      notes.push(`soak=${soakS}s resets=2 heap=${memBefore ?? '-'}->${memAfter ?? '-'}MB`)
+      notes.push(`soak=${soakS}s resets=${resetCycles} heap=${memBefore ?? '-'}->${memAfter ?? '-'}MB`)
       await checkSocialPromptClearOfBody(page, check, 'post-reset-soak')
       await snap('post-reset-soak', true)
     },
@@ -1513,7 +1546,8 @@ export async function runQaSweep(options = {}) {
   }
   const outDir = resolve(options.out || join(tmpdir(), `voxelwright-qa-sweep-${Date.now()}`))
   const inboxDir = resolve(options.inbox || join(outDir, 'inbox'))
-  const soakS = Math.max(1, Number(options.soakS ?? 4) || 4)
+  const parsedSoak = Number(options.soakS)
+  const soakS = Number.isFinite(parsedSoak) && options.soakS !== '' && options.soakS !== undefined && options.soakS !== null ? Math.max(0, parsedSoak) : 4
   mkdirSync(join(outDir, 'shots'), { recursive: true })
   mkdirSync(inboxDir, { recursive: true })
 

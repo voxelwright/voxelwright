@@ -804,43 +804,49 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat)
           bCount++
         }
       }
-      // 1b. Pack continuous looping buoyant fire-to-smoke billows above active nearby flame sites.
+      // 1b. Pack continuous looping buoyant smoke billows above deduplicated horizontal fire columns.
       closeSites.length = 0
       for (const s of flameSites.values()) {
         const d = Math.hypot(s.x - view.eye[0], s.z - view.eye[2])
         if (d <= FLAME_MAX_DIST) closeSites.push(s)
       }
       if (minBlastAge >= 2.2 && closeSites.length > 0 && bCount < MAX_BILLOW_INSTANCES) {
-        const stride = Math.max(1, Math.floor(closeSites.length / 18))
-        for (let si = 0; si < closeSites.length && bCount < MAX_BILLOW_INSTANCES; si += stride) {
-          const s = closeSites[si]
-          const baseY = s.y + 2.0
+        // Keep only the lowest flame site per 1.4 m (14-cell) horizontal XZ column so burning walls never stack a vertical fire tower.
+        const colMap = new Map<string, typeof closeSites[number]>()
+        for (const s of closeSites) {
+          const ck = `${Math.floor(s.x / 14)},${Math.floor(s.z / 14)}`
+          const cur = colMap.get(ck)
+          if (!cur || s.y < cur.y) colMap.set(ck, s)
+        }
+        const cols = [...colMap.values()]
+        const stride = Math.max(1, Math.floor(cols.length / 12))
+        for (let si = 0; si < cols.length && bCount < MAX_BILLOW_INSTANCES; si += stride) {
+          const s = cols[si]
+          const baseY = s.y + 4.0
           const cx = s.x - anchorX
           const cy = baseY - anchorY
           const cz = s.z - anchorZ
-          for (let bi = 0; bi < 5 && bCount < MAX_BILLOW_INSTANCES; bi++) {
+          for (let bi = 0; bi < 4 && bCount < MAX_BILLOW_INSTANCES; bi++) {
             const h1 = frac(Math.sin(s.seed * 19.3 + bi * 127.1) * 43758.5453)
             const h2 = frac(Math.sin(s.seed * 47.7 + bi * 269.5) * 43758.5453)
             const h3 = frac(Math.sin(s.seed * 83.1 + bi * 419.2) * 43758.5453)
             const h4 = frac(Math.sin(s.seed * 11.9 + bi * 91.7) * 43758.5453)
-            const isStem = bi < 2
-            const cycle = 3.6 + 1.4 * h1
+            const cycle = 4.0 + 1.4 * h1
             const phase = ((clock / cycle + h2) % 1 + 1) % 1
-            const age = isStem ? 0.20 + phase * 3.4 : 1.60 + phase * 4.8
-            const R = isStem ? (13.0 + 4.0 * s.heat) * (0.75 + 0.35 * phase) : (14.5 + 4.5 * s.heat) * (0.85 + 0.45 * phase)
-            const H = isStem ? 4.0 + 18.0 * phase : 14.0 + 30.0 * phase
-            const kind = isStem ? 1.0 : 0.0
+            const age = 2.6 + phase * 4.2
+            const R = (11.5 + 3.5 * s.heat) * (0.75 + 0.45 * phase)
+            const H = 8.0 + 24.0 * phase
+            const kind = 0.0
             const ang = h3 * Math.PI * 2
-            const iax = isStem ? (h3 - 0.5) * 1.4 : Math.cos(ang) * 0.85
-            const iay = isStem ? 0.0 : (h4 - 0.2) * 0.7
-            const iaz = isStem ? (h4 - 0.5) * 1.4 : Math.sin(ang) * 0.85
-            const radFrac = isStem ? 0.25 + 0.12 * h3 : 0.28 + 0.14 * h3
-            const hFrac = isStem ? 0.15 + 0.55 * h4 : h4
-            const forth = Math.max(0, Math.min(1, age / 0.4))
-            const sForth = forth * forth * (3 - 2 * forth)
-            const wx = isStem ? s.x + iax * R * 0.13 : s.x + iax * R * 0.66 * sForth
-            const wy = isStem ? baseY + H * hFrac * sForth : baseY + H + iay * 0.6 * R * 0.66 * sForth
-            const wz = isStem ? s.z + iaz * R * 0.13 : s.z + iaz * R * 0.66 * sForth
+            const iax = Math.cos(ang) * 0.85
+            const iay = (h4 - 0.2) * 0.7
+            const iaz = Math.sin(ang) * 0.85
+            const radFrac = 0.26 + 0.12 * h3
+            const hFrac = h4
+            const forth = 1.0
+            const wx = s.x + iax * R * 0.66 * forth
+            const wy = baseY + H + iay * 0.6 * R * 0.66 * forth
+            const wz = s.z + iaz * R * 0.66 * forth
             const dx = wx - view.eye[0], dy = wy - view.eye[1], dz = wz - view.eye[2]
             sortDistSq[bCount] = dx * dx + dy * dy + dz * dz
             sortOrder[bCount] = bCount

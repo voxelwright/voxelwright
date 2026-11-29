@@ -285,6 +285,16 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
     min-width: 0;
     max-width: min(362px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 28px));
   }
+  html.in-interior [data-panel="phone-toast"],
+  html.in-interior.riding [data-panel="phone-toast"] {
+    top: auto;
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 198px);
+    transform: translateX(-50%) translateY(12px) scale(0.95);
+  }
+  html.in-interior [data-panel="phone-toast"].show,
+  html.in-interior.riding [data-panel="phone-toast"].show {
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
 }
 @media (pointer: coarse) and (orientation: landscape) {
   [data-panel="phone-toast"] {
@@ -341,11 +351,9 @@ html.phone-open [data-panel="phone-toast"] { display: none !important; }
 .ph-island-body {
   font: 500 11.5px/1.25 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   color: rgba(235, 240, 248, 0.78);
-  white-space: normal;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  white-space: nowrap;
   overflow: hidden;
+  text-overflow: ellipsis;
   margin-top: 2px;
 }
 .ph-island-cta {

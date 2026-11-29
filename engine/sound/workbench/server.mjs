@@ -19,6 +19,9 @@ import {
   AudioLibraryService,
   DEFAULT_RUNTIME_PATH,
   MAX_UPLOAD_BYTES,
+  sanitizeItemForPublic,
+  sanitizeStationForPublic,
+  sanitizeStatusForPublic,
 } from './library.mjs'
 import { createAudioMcpHandler } from './mcp.mjs'
 
@@ -76,27 +79,38 @@ function serveKitFile(res, path) {
   res.end(readFileSync(file))
 }
 
-function isAllowedHost(host) {
+function isAllowedHost(host, extraHosts = []) {
   if (!host) return false
   const hostname = String(host).replace(/:\d+$/, '').toLowerCase()
-  return hostname === '[::1]' || named(host)
+  if (hostname === '[::1]' || named(host)) return true
+  return extraHosts.includes(hostname)
 }
 
-function isAllowedOrigin(req) {
+function isAllowedOrigin(req, extraOrigins = []) {
   const origin = req.headers.origin
   if (!origin) return true
   if (!foreign(req)) return true
   try {
     const u = new URL(origin)
-    return u.hostname === '[::1]' || named(u.host)
+    if (u.hostname === '[::1]' || named(u.host)) return true
+    return extraOrigins.includes(u.origin.toLowerCase())
   } catch {
     return false
   }
 }
 
 function safeEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false
-  return timingSafeEqual(Buffer.from(a), Buffer.from(b))
+  if (typeof a !== 'string' || typeof b !== 'string') return false
+  const ba = Buffer.from(a)
+  const bb = Buffer.from(b)
+  if (ba.length === 0 || ba.length !== bb.length) return false
+  return timingSafeEqual(ba, bb)
+}
+
+function isLoopbackOnlyHost(host) {
+  if (!host) return false
+  const h = String(host).replace(/:\d+$/, '').toLowerCase()
+  return h === '127.0.0.1' || h === 'localhost' || h === '[::1]'
 }
 
 async function readBody(req, limit = MAX_UPLOAD_BYTES) {
@@ -138,8 +152,14 @@ function sendText(res, code, text, contentType = 'text/plain; charset=utf-8') {
 }
 
 /** Streams an audio file with HTTP Range support so browser audio scrubbing is instant. */
-function serveAudioFile(req, res, baseDir, relPath) {
-  const cleanRel = normalize(decodeURIComponent(relPath)).replace(/^[/\\]+/, '')
+function serveAudioFile(req, res, baseDir, relPath, { cacheControl = 'no-store' } = {}) {
+  let decoded
+  try {
+    decoded = decodeURIComponent(relPath)
+  } catch {
+    return sendText(res, 400, 'Bad path')
+  }
+  const cleanRel = normalize(decoded).replace(/^[/\\]+/, '')
   if (cleanRel.startsWith('..') || cleanRel.includes(`..${sep}`)) {
     return sendText(res, 403, 'Forbidden')
   }
@@ -153,6 +173,7 @@ function serveAudioFile(req, res, baseDir, relPath) {
   if (!st.isFile()) return sendText(res, 404, 'Audio file not found')
 
   const mime = MIME[extname(abs).toLowerCase()] || 'application/octet-stream'
+  const headOnly = req.method === 'HEAD'
   const range = req.headers.range
   if (range) {
     const m = /^bytes=(\d*)-(\d*)$/.exec(range)
@@ -165,8 +186,9 @@ function serveAudioFile(req, res, baseDir, relPath) {
           'Content-Range': `bytes ${start}-${end}/${st.size}`,
           'Accept-Ranges': 'bytes',
           'Content-Length': String(end - start + 1),
-          'Cache-Control': 'no-store',
+          'Cache-Control': cacheControl,
         })
+        if (headOnly) { res.end(); return }
         createReadStream(abs, { start, end }).pipe(res)
         return
       }
@@ -177,13 +199,15 @@ function serveAudioFile(req, res, baseDir, relPath) {
     'Content-Type': mime,
     'Content-Length': String(st.size),
     'Accept-Ranges': 'bytes',
-    'Cache-Control': 'no-store',
+    'Cache-Control': cacheControl,
   })
+  if (headOnly) { res.end(); return }
   createReadStream(abs).pipe(res)
 }
 
 export async function createAudioWorkbenchServer({
   port = 5750,
+  host = '127.0.0.1',
   outDir,
   catalogPath,
   stagingDir,
@@ -191,7 +215,32 @@ export async function createAudioWorkbenchServer({
   writeRuntimeState = true,
   fetchImpl,
   secret = randomBytes(18).toString('base64url'),
+  mode = 'local', // 'local' | 'hosted'
+  originSecret = process.env.AUDIO_WORKBENCH_ORIGIN_SECRET || '',
+  ownerEmail = process.env.AUDIO_WORKBENCH_OWNER_EMAIL || '',
+  publicOrigin = process.env.AUDIO_WORKBENCH_PUBLIC_ORIGIN || '',
+  allowedHosts = [],
 } = {}) {
+  const hosted = mode === 'hosted'
+  const normalizedOwner = String(ownerEmail || '').trim().toLowerCase()
+  if (hosted && !originSecret) {
+    throw new Error('hosted mode requires originSecret (AUDIO_WORKBENCH_ORIGIN_SECRET)')
+  }
+  if (hosted && !normalizedOwner) {
+    throw new Error('hosted mode requires ownerEmail (AUDIO_WORKBENCH_OWNER_EMAIL)')
+  }
+  const extraHosts = [...allowedHosts]
+  const extraOrigins = []
+  if (publicOrigin) {
+    try {
+      const u = new URL(publicOrigin)
+      extraHosts.push(u.hostname.toLowerCase())
+      extraOrigins.push(u.origin.toLowerCase())
+    } catch {
+      throw new Error(`Invalid publicOrigin: ${publicOrigin}`)
+    }
+  }
+
   const sseClients = new Set()
   const broadcast = (event) => {
     const payload = `data: ${JSON.stringify(event)}\n\n`
@@ -209,54 +258,125 @@ export async function createAudioWorkbenchServer({
     ...(catalogPath ? { catalogPath } : {}),
     ...(stagingDir ? { stagingDir } : {}),
     ...(fetchImpl ? { fetchImpl } : {}),
+    blockPrivateUrls: hosted,
     onChange: broadcast,
   })
 
   let boundUrl = null
   const mcp = createAudioMcpHandler(library, { getServerUrl: () => boundUrl })
 
+  const authInfoFor = (req) => {
+    if (!hosted) {
+      return {
+        mode: 'local',
+        authenticated: true,
+        canEdit: true,
+        email: null,
+        loginUrl: null,
+        logoutUrl: null,
+      }
+    }
+    const suppliedUser = String(req.headers['x-vw-auth-user'] || '').trim().toLowerCase()
+    const userOk = Boolean(normalizedOwner) && suppliedUser === normalizedOwner
+    return {
+      mode: 'access',
+      authenticated: userOk,
+      canEdit: userOk,
+      email: userOk ? suppliedUser : null,
+      loginUrl: '/auth/login',
+      logoutUrl: '/auth/logout',
+    }
+  }
+
+  const buildStatusPayload = (auth) => {
+    const raw = library.getStatus({ serverUrl: hosted ? null : boundUrl })
+    if (!auth.canEdit) return sanitizeStatusForPublic(raw, auth)
+    if (hosted) {
+      const { paths: _omitPaths, serverUrl: _omitUrl, ...safe } = raw
+      return { ...safe, auth }
+    }
+    return { ...raw, auth }
+  }
+
   const server = createServer(async (req, res) => {
     try {
-      if (!isAllowedHost(req.headers.host)) {
-        return sendText(res, 403, 'Loopback or tailnet Host required')
-      }
-      if (!isAllowedOrigin(req)) {
-        return sendText(res, 403, 'Cross-origin requests rejected')
-      }
-
-      const url = new URL(req.url || '/', `http://${req.headers.host}`)
-      const path = url.pathname
       const method = req.method || 'GET'
+      const readable = method === 'GET' || method === 'HEAD'
+      const reqUrl = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`)
+      const path = reqUrl.pathname
 
-      // ── Static Web App ──────────────────────────────────────────────────
-      if (method === 'GET' && path === '/favicon.ico') {
-        res.writeHead(204)
-        return res.end()
-      }
-      if (method === 'GET' && (path === '/' || path === '/index.html')) {
-        const html = readFileSync(join(publicDir, 'index.html'), 'utf8')
-        return sendText(res, 200, html, MIME['.html'])
-      }
-      if (method === 'GET' && (path === '/app.js' || path === '/styles.css')) {
-        const filePath = join(publicDir, path.slice(1))
-        if (!existsSync(filePath)) return sendText(res, 404, 'Not found')
-        return sendText(res, 200, readFileSync(filePath, 'utf8'), MIME[extname(filePath)])
+      // Local-only health probe for systemd/monitoring (no secrets or library details leaked).
+      const directLoopback = isLoopbackOnlyHost(req.headers.host) && !req.headers['x-forwarded-for']
+      if (readable && path === '/health' && (!hosted || directLoopback)) {
+        if (method === 'HEAD') { res.writeHead(200); return res.end() }
+        return sendJson(res, 200, { ok: true, mode })
       }
 
-      if (method === 'GET' && /^\/(kit|blocks|probe)\//.test(path)) {
-        return serveKitFile(res, path)
+      if (hosted) {
+        const suppliedOriginSecret = String(req.headers['x-vw-origin-secret'] || '')
+        if (!safeEqual(suppliedOriginSecret, originSecret)) {
+          return sendJson(res, 403, { error: 'Origin secret required' })
+        }
+      } else {
+        if (!isAllowedHost(req.headers.host, extraHosts)) {
+          return sendText(res, 403, 'Loopback or tailnet Host required')
+        }
+        if (!isAllowedOrigin(req, extraOrigins)) {
+          return sendText(res, 403, 'Cross-origin requests rejected')
+        }
+      }
+
+      const url = reqUrl
+      const auth = authInfoFor(req)
+      const requireOwner = () => {
+        if (auth.canEdit) return true
+        sendJson(res, 401, { error: 'Owner login required to modify audio', loginUrl: auth.loginUrl || '/auth/login' })
+        return false
+      }
+
+      // ── Static Web App (local dev only; Cloudflare Static Assets serves hosted UI) ──
+      if (!hosted) {
+        if (readable && path === '/favicon.ico') {
+          res.writeHead(204)
+          return res.end()
+        }
+        if (readable && (path === '/' || path === '/index.html')) {
+          const html = readFileSync(join(publicDir, 'index.html'), 'utf8')
+          if (method === 'HEAD') {
+            res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-store' })
+            return res.end()
+          }
+          return sendText(res, 200, html, MIME['.html'])
+        }
+        if (readable && (path === '/app.js' || path === '/styles.css')) {
+          const filePath = join(publicDir, path.slice(1))
+          if (!existsSync(filePath)) return sendText(res, 404, 'Not found')
+          if (method === 'HEAD') {
+            res.writeHead(200, { 'Content-Type': MIME[extname(filePath)], 'Cache-Control': 'no-store' })
+            return res.end()
+          }
+          return sendText(res, 200, readFileSync(filePath, 'utf8'), MIME[extname(filePath)])
+        }
+
+        if (readable && /^\/(kit|blocks|probe)\//.test(path)) {
+          return serveKitFile(res, path)
+        }
       }
 
       // ── Audio Files (saved pack + staged drafts) ────────────────────────
-      if (method === 'GET' && path.startsWith('/audio/')) {
-        return serveAudioFile(req, res, library.outDir, path.slice('/audio/'.length))
+      if (readable && path.startsWith('/audio/')) {
+        return serveAudioFile(req, res, library.outDir, path.slice('/audio/'.length), {
+          cacheControl: hosted ? 'public, max-age=60, stale-while-revalidate=300' : 'no-store',
+        })
       }
-      if (method === 'GET' && path.startsWith('/staging/')) {
+      if (readable && path.startsWith('/staging/')) {
+        if (!requireOwner()) return
         return serveAudioFile(req, res, library.stagingDir, path.slice('/staging/'.length))
       }
 
       // ── SSE Live Event Stream (for instant UI sync on MCP actions) ──────
       if (method === 'GET' && path === '/api/events') {
+        if (!requireOwner()) return
         res.writeHead(200, {
           'Content-Type': 'text/event-stream; charset=utf-8',
           'Cache-Control': 'no-cache',
@@ -270,10 +390,14 @@ export async function createAudioWorkbenchServer({
 
       // ── Streamable HTTP MCP Endpoint (`POST /mcp`) ──────────────────────
       if (method === 'POST' && path === '/mcp') {
-        const providedSecret = req.headers['x-workbench-secret']
-        // Allow either matching per-launch secret (from stdio proxy / external client) or same-origin local browser call.
-        if (providedSecret && !safeEqual(String(providedSecret), secret)) {
-          return sendText(res, 401, 'Invalid workbench secret')
+        if (hosted) {
+          if (!requireOwner()) return
+        } else {
+          const providedSecret = req.headers['x-workbench-secret']
+          // Allow either matching per-launch secret (from stdio proxy / external client) or same-origin local browser call.
+          if (providedSecret && !safeEqual(String(providedSecret), secret)) {
+            return sendText(res, 401, 'Invalid workbench secret')
+          }
         }
         const msg = await readJson(req, MAX_UPLOAD_BYTES)
         const reply = await mcp.handleJsonRpc(msg)
@@ -285,37 +409,59 @@ export async function createAudioWorkbenchServer({
       }
 
       // ── REST API for Web App ────────────────────────────────────────────
-      if (method === 'GET' && path === '/api/status') {
-        return sendJson(res, 200, library.getStatus({ serverUrl: boundUrl }))
+      if (readable && path === '/api/auth/me') {
+        if (method === 'HEAD') { res.writeHead(200); return res.end() }
+        return sendJson(res, 200, auth)
       }
 
-      if (method === 'GET' && path === '/api/library') {
-        const items = library.listItems({
+      if (readable && path === '/api/status') {
+        if (method === 'HEAD') { res.writeHead(200); return res.end() }
+        return sendJson(res, 200, buildStatusPayload(auth))
+      }
+
+      if (readable && path === '/api/library') {
+        if (method === 'HEAD') { res.writeHead(200); return res.end() }
+        const rawItems = library.listItems({
           kind: url.searchParams.get('kind') || 'all',
           category: url.searchParams.get('category') || '',
           provider: url.searchParams.get('provider') || '',
           query: url.searchParams.get('query') || '',
           stationId: url.searchParams.get('stationId') || '',
-          hasDraft: url.searchParams.get('hasDraft') === 'true' ? true : null,
+          hasDraft: auth.canEdit && url.searchParams.get('hasDraft') === 'true' ? true : null,
         })
-        const stations = library.listRadioStations()
-        const drafts = library.loadDrafts()
+        const rawStations = library.listRadioStations()
+        const items = auth.canEdit ? rawItems : rawItems.map((it) => sanitizeItemForPublic(it))
+        const stations = auth.canEdit ? rawStations : rawStations.map((st) => sanitizeStationForPublic(st))
+        const drafts = auth.canEdit ? library.loadDrafts() : []
         return sendJson(res, 200, {
-          status: library.getStatus({ serverUrl: boundUrl }),
+          status: buildStatusPayload(auth),
           items,
           stations,
           drafts,
         })
       }
 
-      if (method === 'GET' && path === '/api/item') {
+      if (readable && path === '/api/item') {
+        if (method === 'HEAD') { res.writeHead(200); return res.end() }
         const id = url.searchParams.get('id') || ''
         const item = library.getItem(id, { includeWaveform: url.searchParams.get('waveform') !== '0' })
         if (!item) return sendJson(res, 404, { error: `Audio item not found: ${id}` })
+        if (!auth.canEdit) return sendJson(res, 200, sanitizeItemForPublic(item))
+        if (hosted) {
+          return sendJson(res, 200, {
+            ...item,
+            fileDetails: item.fileDetails.map(({ absPath: _omit, ...rest }) => rest),
+            drafts: item.drafts.map((d) => ({
+              ...d,
+              fileDetails: d.fileDetails.map(({ absPath: _omit, ...rest }) => rest),
+            })),
+          })
+        }
         return sendJson(res, 200, item)
       }
 
       if (method === 'PUT' && path === '/api/item/config') {
+        if (!requireOwner()) return
         const body = await readJson(req)
         const { id, ...patch } = body
         const item = library.updateConfig(id, patch)
@@ -323,6 +469,7 @@ export async function createAudioWorkbenchServer({
       }
 
       if (method === 'POST' && path === '/api/item/regenerate') {
+        if (!requireOwner()) return
         const body = await readJson(req)
         const { id, ...opts } = body
         const result = await library.regenerate(id, opts)
@@ -330,6 +477,7 @@ export async function createAudioWorkbenchServer({
       }
 
       if (method === 'POST' && path === '/api/item/upload') {
+        if (!requireOwner()) return
         // Supports either raw binary upload with query params (`?id=...&filename=...`) or JSON with `dataBase64`.
         const ct = String(req.headers['content-type'] || '').toLowerCase()
         if (ct.includes('application/json')) {
@@ -358,6 +506,7 @@ export async function createAudioWorkbenchServer({
       }
 
       if (method === 'POST' && path === '/api/item/import-url') {
+        if (!requireOwner()) return
         const body = await readJson(req)
         const { id, url: targetUrl, ...opts } = body
         const result = await library.importFromUrl(id, targetUrl, opts)
@@ -365,26 +514,35 @@ export async function createAudioWorkbenchServer({
       }
 
       // ── Draft Commit / Discard ──────────────────────────────────────────
-      if (method === 'GET' && path === '/api/drafts') {
+      if (readable && path === '/api/drafts') {
+        if (!requireOwner()) return
+        if (method === 'HEAD') { res.writeHead(200); return res.end() }
         return sendJson(res, 200, { drafts: library.loadDrafts() })
       }
       if (method === 'POST' && path === '/api/drafts/save-all') {
+        if (!requireOwner()) return
         return sendJson(res, 200, library.saveAllDrafts())
       }
       const saveDraftMatch = /^\/api\/drafts\/([^/]+)\/save$/.exec(path)
       if (method === 'POST' && saveDraftMatch) {
+        if (!requireOwner()) return
         return sendJson(res, 200, library.saveDraft(decodeURIComponent(saveDraftMatch[1])))
       }
       const delDraftMatch = /^\/api\/drafts\/([^/]+)$/.exec(path)
       if (method === 'DELETE' && delDraftMatch) {
+        if (!requireOwner()) return
         return sendJson(res, 200, library.discardDraft(decodeURIComponent(delDraftMatch[1])))
       }
 
       // ── Radio Stations & Playlists ──────────────────────────────────────
-      if (method === 'GET' && path === '/api/radio/stations') {
-        return sendJson(res, 200, { stations: library.listRadioStations() })
+      if (readable && path === '/api/radio/stations') {
+        if (method === 'HEAD') { res.writeHead(200); return res.end() }
+        const rawStations = library.listRadioStations()
+        const stations = auth.canEdit ? rawStations : rawStations.map((st) => sanitizeStationForPublic(st))
+        return sendJson(res, 200, { stations })
       }
       if (method === 'POST' && path === '/api/radio/stations') {
+        if (!requireOwner()) return
         const body = await readJson(req)
         const station = library.addRadioStation(body)
         return sendJson(res, 201, { station })
@@ -393,10 +551,12 @@ export async function createAudioWorkbenchServer({
       if (stationMatch) {
         const stationId = decodeURIComponent(stationMatch[1])
         if (method === 'PATCH') {
+          if (!requireOwner()) return
           const body = await readJson(req)
           return sendJson(res, 200, { station: library.updateRadioStation(stationId, body) })
         }
         if (method === 'DELETE') {
+          if (!requireOwner()) return
           const force = url.searchParams.get('force') === 'true'
           const deleteFiles = url.searchParams.get('deleteFiles') === 'true'
           return sendJson(res, 200, library.deleteRadioStation(stationId, { force, deleteFiles }))
@@ -405,11 +565,12 @@ export async function createAudioWorkbenchServer({
 
       const addTrackMatch = /^\/api\/radio\/stations\/([^/]+)\/tracks$/.exec(path)
       if (method === 'POST' && addTrackMatch) {
+        if (!requireOwner()) return
         const stationId = decodeURIComponent(addTrackMatch[1])
         const ct = String(req.headers['content-type'] || '').toLowerCase()
         if (ct.includes('application/json')) {
           const body = await readJson(req, MAX_UPLOAD_BYTES)
-          const { dataBase64, ...rest } = body
+          const { dataBase64, filePath: _omitFilePath, ...rest } = body
           const opts = { ...rest }
           if (dataBase64) {
             opts.bytes = Buffer.from(String(dataBase64).replace(/^data:[^;]+;base64,/, ''), 'base64')
@@ -437,6 +598,7 @@ export async function createAudioWorkbenchServer({
 
       const removeTrackMatch = /^\/api\/radio\/stations\/([^/]+)\/tracks\/([^/]+)$/.exec(path)
       if (method === 'DELETE' && removeTrackMatch) {
+        if (!requireOwner()) return
         const stationId = decodeURIComponent(removeTrackMatch[1])
         const trackId = decodeURIComponent(removeTrackMatch[2])
         const deleteFile = url.searchParams.get('deleteFile') === 'true'
@@ -445,6 +607,7 @@ export async function createAudioWorkbenchServer({
 
       const reorderMatch = /^\/api\/radio\/stations\/([^/]+)\/reorder$/.exec(path)
       if (method === 'PUT' && reorderMatch) {
+        if (!requireOwner()) return
         const stationId = decodeURIComponent(reorderMatch[1])
         const body = await readJson(req)
         return sendJson(res, 200, { station: library.reorderRadioTracks(stationId, body.trackIds) })
@@ -459,14 +622,14 @@ export async function createAudioWorkbenchServer({
 
   await new Promise((resolveListen, rejectListen) => {
     server.once('error', rejectListen)
-    server.listen(port, '127.0.0.1', () => {
+    server.listen(port, host, () => {
       server.off('error', rejectListen)
       resolveListen()
     })
   })
 
   const addr = server.address()
-  boundUrl = `http://127.0.0.1:${addr.port}`
+  boundUrl = `http://${host}:${addr.port}`
 
   if (writeRuntimeState) {
     mkdirSync(dirname(runtimePath), { recursive: true })
@@ -504,18 +667,25 @@ async function main() {
     const i = args.indexOf(`--${name}`)
     return i >= 0 && i + 1 < args.length ? args[i + 1] : fallback
   }
-  const port = Number(flag('port', '5750'))
+  const port = Number(flag('port', process.env.AUDIO_WORKBENCH_PORT || '5750'))
+  const host = flag('host', process.env.AUDIO_WORKBENCH_HOST || '127.0.0.1')
+  const mode = flag('mode', process.env.AUDIO_WORKBENCH_MODE || 'local')
   const inst = await createAudioWorkbenchServer({
     port,
-    ...(flag('out', null) ? { outDir: flag('out') } : {}),
-    ...(flag('catalog', null) ? { catalogPath: flag('catalog') } : {}),
-    ...(flag('staging', null) ? { stagingDir: flag('staging') } : {}),
+    host,
+    mode,
+    writeRuntimeState: mode !== 'hosted',
+    ...(flag('out', process.env.AUDIO_WORKBENCH_OUT || null) ? { outDir: flag('out', process.env.AUDIO_WORKBENCH_OUT || null) } : {}),
+    ...(flag('catalog', process.env.AUDIO_WORKBENCH_CATALOG || null) ? { catalogPath: flag('catalog', process.env.AUDIO_WORKBENCH_CATALOG || null) } : {}),
+    ...(flag('staging', process.env.AUDIO_WORKBENCH_STAGING || null) ? { stagingDir: flag('staging', process.env.AUDIO_WORKBENCH_STAGING || null) } : {}),
+    ...(flag('owner-email', process.env.AUDIO_WORKBENCH_OWNER_EMAIL || null) ? { ownerEmail: flag('owner-email', process.env.AUDIO_WORKBENCH_OWNER_EMAIL || null) } : {}),
+    ...(flag('public-origin', process.env.AUDIO_WORKBENCH_PUBLIC_ORIGIN || null) ? { publicOrigin: flag('public-origin', process.env.AUDIO_WORKBENCH_PUBLIC_ORIGIN || null) } : {}),
   })
   const st = inst.library.getStatus({ serverUrl: inst.url })
-  console.log(`Voxelwright Audio Workbench running at ${inst.url}`)
+  console.log(`Voxelwright Audio Workbench (${mode}) running at ${inst.url}`)
   console.log(`  Library: ${st.counts.sfx} SFX · ${st.counts.beds} beds · ${st.counts.music} music · ${st.counts.radioStations} FM stations (${st.counts.radioTracks} tracks)`)
   console.log(`  Keys:    fal.ai=${st.providers.falKeyPresent ? 'ready' : 'missing'} · Gemini Lyria=${st.providers.geminiKeyPresent ? 'ready' : 'missing'}`)
-  console.log(`  MCP:     POST ${inst.url}/mcp  (and stdio: node engine/sound/workbench/mcp.mjs)`)
+  if (mode !== 'hosted') console.log(`  MCP:     POST ${inst.url}/mcp  (and stdio: node engine/sound/workbench/mcp.mjs)`)
 
   const shutdown = () => {
     void inst.close().then(() => process.exit(0))

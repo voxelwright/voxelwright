@@ -269,7 +269,10 @@ html.choosing [data-panel="store-checklist"] { display: none !important; }
     left: auto;
     right: max(14px, calc(env(safe-area-inset-right, 0px) + 14px));
     bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
-    width: min(216px, 28vw);
+    width: min(242px, 30vw);
+  }
+  html:has(#notices p) [data-panel="store-checklist"] {
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 72px);
   }
 }
 .sc-card {
@@ -762,15 +765,15 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
       : cat === 'ice_cream' ? 'ice_cream_case'
       : variant === 0 ? 'counter_wood' : 'counter_marble'
 
-    modules.push({ id: 'main-counter', kind: counterKind, x: mx(widthM * 0.44), z: counterZ, yaw: 0 })
+    modules.push({ id: 'main-counter', kind: counterKind, x: mx(widthM * 0.50), z: counterZ, yaw: 0 })
     // Dedicated DoorSmash pickup rack beside the main counter (pulled inward so signage stays inside desktop/mobile frame)
-    const shelfX = mx(Math.min(widthM - 2.05, widthM * 0.73))
+    const shelfX = mx(Math.min(widthM - 2.15, widthM * 0.73))
     modules.push({ id: 'pickup-rack', kind: 'pickup_shelf', x: shelfX, z: counterZ - 0.1, yaw: 0 })
-    pickupPoint = [shelfX, counterZ - 1.35]
+    pickupPoint = [shelfX, counterZ - 1.25]
 
     // Signature kitchen centerpiece behind the counter (pulled inward so oven/chef remain framed cleanly)!
     if (cat === 'pizza') {
-      modules.push({ id: 'hero-oven', kind: 'pizza_oven', x: mx(Math.max(1.85, widthM * 0.23)), z: depthM - 1.05, yaw: 0 })
+      modules.push({ id: 'hero-oven', kind: 'pizza_oven', x: mx(Math.max(2.20, widthM * 0.31)), z: depthM - 1.05, yaw: 0 })
       modules.push({ id: 'wine-wall', kind: 'wine_rack', x: mx(widthM - 1.2), z: depthM - 0.55, yaw: 0 })
     } else if (cat === 'coffee' || cat === 'bakery') {
       modules.push({ id: 'back-case', kind: cat === 'coffee' ? 'bakery_case' : 'espresso_bar', x: mx(widthM * 0.72), z: depthM - 0.90, yaw: 0 })
@@ -785,7 +788,7 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
     const seatWallX = mx(1.35)
     if (cat === 'burger' || cat === 'pizza' || variant === 1) {
       for (let b = 0; b < 2; b++) {
-        const bz = 3.2 + b * 2.55
+        const bz = 4.1 + b * 2.55
         if (bz < counterZ - 1.8) {
           modules.push({ id: `booth-${b}`, kind: boothKind, x: seatWallX, z: bz, yaw: 0 })
           npcs.push({
@@ -800,7 +803,7 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
       }
     } else {
       for (let t = 0; t < 2; t++) {
-        const tz = 3.0 + t * 2.4
+        const tz = 3.6 + t * 2.4
         if (tz < counterZ - 1.8) {
           modules.push({ id: `bistro-${t}`, kind: 'table_bistro', x: mx(1.85), z: tz, yaw: 0 })
           npcs.push({
@@ -819,11 +822,12 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
       modules.push({ id: 'window-bar', kind: 'stool_bar', x: mx(widthM - 2.0), z: 1.3, yaw: 0 })
     }
 
-    // Hanging overhead lighting fixtures mounted flush against ceiling underside
+    // Hanging overhead lighting fixtures mounted flush against ceiling underside and positioned clearly inside camera view
     const lampKind: ModuleKind = archetype === 'noodle_ramen_house' ? 'lantern_cluster' : 'pendant_lamp'
-    const lampH = lampKind === 'lantern_cluster' ? 0.95 : 0.85
-    for (const lx of [widthM * 0.30, widthM * 0.68]) {
-      modules.push({ id: `lamp-${lx.toFixed(1)}`, kind: lampKind, x: lx, y: heightM - 0.1 - lampH, z: depthM * 0.45, yaw: 0 })
+    const lampH = lampKind === 'lantern_cluster' ? 0.95 : 1.25
+    const lampZ = counterZ - 0.55
+    for (const lx of [widthM * 0.26, widthM * 0.74]) {
+      modules.push({ id: `lamp-${lx.toFixed(1)}`, kind: lampKind, x: lx, y: heightM - 0.1 - lampH, z: lampZ, yaw: 0 })
     }
 
     // Crisp 3D Menu Board + DoorSmash Pickup Sign
@@ -855,25 +859,25 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
     })
 
     // NPC Workers behind the counter (yaw 0 faces -z toward customers at the entrance)
-    npcs.push({ id: 'worker-main', role: 'worker', x: mx(widthM * 0.44), z: counterZ + 0.80, yaw: 0, seed: seed + 9, label: 'Staff', apronColor: style.bg })
+    npcs.push({ id: 'worker-main', role: 'worker', x: mx(widthM * 0.50), z: counterZ + 0.80, yaw: 0, seed: seed + 9, label: 'Staff', apronColor: style.bg })
     if (widthM >= 8.2) {
-      npcs.push({ id: 'worker-cook', role: 'worker', x: mx(Math.max(2.35, widthM * 0.30)), z: counterZ + 0.86, yaw: 0, seed: seed + 17, label: 'Chef', apronColor: '#f3f4f6' })
+      npcs.push({ id: 'worker-cook', role: 'worker', x: mx(Math.max(2.60, widthM * 0.35)), z: counterZ + 0.86, yaw: 0, seed: seed + 17, label: 'Chef', apronColor: '#f3f4f6' })
     }
 
-    // Waiting NPC delivery drivers deep beside the pickup rack, facing the shelves in profile clear of entrance & HUD buttons
-    const qCount = Math.max(1, Math.min(2, driverQueueCount))
-    for (let d = 0; d < qCount; d++) {
-      const qx = Math.max(1.4, Math.min(widthM - 1.4, shelfX + (mirror ? 0.95 : -0.95)))
-      const qz = Math.max(4.8, Math.min(counterZ - 0.45, counterZ - 0.55 - d * 0.75))
+    // Waiting NPC delivery driver standing beside the rack (never blocking the rack shelves or under the desktop minimap)
+    if (driverQueueCount > 0) {
+      const sideSign = shelfX >= widthM * 0.5 ? 1 : -1
+      const qx = Math.max(0.95, Math.min(widthM - 0.95, shelfX + sideSign * 1.15))
+      const qz = Math.min(depthM - 1.2, counterZ + (shelfX < widthM * 0.5 && qx < 2.2 ? 0.25 : 0.15))
       npcs.push({
-        id: `queue-driver-${d}`,
+        id: 'queue-driver-0',
         role: 'delivery_driver',
         x: qx,
         z: qz,
-        yaw: mirror ? -Math.PI * 0.5 : Math.PI * 0.5,
-        seed: seed + 200 + d * 31,
-        label: d === 0 ? 'Driver' : undefined,
-        packColor: d % 3 === 0 ? '#e63946' : d % 3 === 1 ? '#f59e0b' : '#2ec4b6',
+        yaw: sideSign > 0 ? -Math.PI * 0.5 : Math.PI * 0.5,
+        seed: seed + 200,
+        label: 'Driver',
+        packColor: '#e63946',
       })
     }
   }
@@ -1195,7 +1199,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
       const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
       const chkDistM = Math.max(1, Math.round(chkDist))
       foot.textContent = allDone
-        ? (touch ? (chkDist < 2.6 ? 'Tap checkout prompt' : `Walk to Checkout Lane (${chkDistM} m)`) : `→ Head to Checkout Lane (${chkDistM} m) · Press E`)
+        ? (touch ? (chkDist < 2.6 ? 'Tap checkout prompt' : `Walk to Checkout Lane (${chkDistM}\u00A0m)`) : `→ Head to Checkout Lane (${chkDistM}\u00A0m) · Press E`)
         : (touch ? 'Walk to pink shelf markers to collect' : 'Follow pink markers · Press E at shelf')
       checklistPanel.replaceChildren(card)
       return
@@ -1207,21 +1211,25 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
       const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
       const distPk = Math.hypot(localX - bp.pickupPoint[0], localZ - bp.pickupPoint[1])
       const d = Math.max(1, Math.round(distPk))
+      const m = pk.label.match(/^(.*?)\s*\((#[^)]+)\)$/)
+      const storeLabel = m ? m[1] : pk.label
+      const orderCode = m ? ` · ${m[2]}` : ''
       const card = document.createElement('div')
       card.className = `sc-card ${ready ? 'done' : ''}`
       card.innerHTML = `
         <div class="sc-head">
           <div class="sc-title-wrap">
-            <div class="sc-kicker">${ready ? 'ORDER READY' : 'KITCHEN PREPPING'}</div>
+            <div class="sc-kicker"></div>
             <div class="sc-store"></div>
           </div>
-          <span class="sc-count">${ready ? `${d} m` : `${Math.max(1, Math.ceil(pk.delayRemainingS ?? 5))}s`}</span>
+          <span class="sc-count">${ready ? `${d}\u00A0m` : `${Math.max(1, Math.ceil(pk.delayRemainingS ?? 5))}s`}</span>
         </div>
         <div class="sc-foot"></div>
       `
-      card.querySelector('.sc-store')!.textContent = pk.label
+      card.querySelector('.sc-kicker')!.textContent = `${ready ? 'ORDER READY' : 'KITCHEN PREPPING'}${orderCode}`
+      card.querySelector('.sc-store')!.textContent = storeLabel
       card.querySelector('.sc-foot')!.textContent = ready
-        ? (touch ? (distPk < 2.6 ? 'Tap pickup prompt at rack' : `Walk to DoorSmash Pickup Rack (${d} m)`) : 'Head to the DoorSmash Pickup Rack · Press E')
+        ? (touch ? (distPk < 2.6 ? 'Tap pickup prompt at rack' : `Walk to DoorSmash Pickup Rack (${d}\u00A0m)`) : 'Head to the DoorSmash Pickup Rack · Press E')
         : `${pk.delayReason ?? 'Still prepping'} · ${touch ? (distPk < 2.6 ? 'Tap counter prompt to nudge' : 'Walk to counter to nudge') : 'Press E at counter to nudge'}`
       checklistPanel.replaceChildren(card)
     }
@@ -1276,7 +1284,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     roomOrigin = [Math.round(enterOpts.place.x * M), INTERIOR_ALT_CELLS, Math.round(enterOpts.place.z * M)]
     streetAnchor = [Math.round(enterOpts.returnPose.x * M), Math.round(enterOpts.returnPose.y * M), Math.round(enterOpts.returnPose.z * M)]
     localX = bp.exitPoint[0]
-    localZ = Math.min(bp.room.depthM - 1.5, bp.exitPoint[1] + 0.15)
+    localZ = Math.min(bp.room.depthM - 1.5, Math.max(0.75, bp.exitPoint[1] - 0.15))
     walkBob = 0
     buildScene(bp)
 
@@ -1556,7 +1564,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
       const d = Math.hypot(localX - bp.pickupPoint[0], localZ - bp.pickupPoint[1])
       targets.push({
         id: 'pickup',
-        worldAt: toWorldCells(bp.pickupPoint[0], 1.65, bp.pickupPoint[1] + 0.45),
+        worldAt: toWorldCells(bp.pickupPoint[0], 2.15, bp.pickupPoint[1] + 0.45),
         distM: d,
         label: 'Pickup Rack',
         nearLabel: `Pick up ${pk.label}`,

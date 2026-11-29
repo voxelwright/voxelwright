@@ -364,6 +364,7 @@ html:not(.first)[data-hud] #ask.open #ask-row .ask-voxel { display: none; }
 
 /* Street name: appears smoothly on arrival and fades out cleanly with crisp backdrop contrast. */
 html[data-hud] #where { transition: opacity 0.55s ease-out; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.88), 0 0 8px rgba(0, 0, 0, 0.6); }
+html[data-hud] #where > div:not(:empty) { display: inline-block; padding: 2px 8px; border-radius: 6px; background: rgba(12, 16, 24, 0.48); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); }
 html[data-hud]:not(.arrived) #where { opacity: 0; }
 
 /* The line to say something on (eggs.ts) at the top, in the middle. */
@@ -656,17 +657,20 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     right: max(14px, calc(env(safe-area-inset-right, 0px) + 14px));
     opacity: 0.92;
   }
-  /* Keep street name neatly under the top-left minimap on portrait while driving so it never meets the top-right utility rail. */
+  /* Keep street name neatly beside the left Phone button on portrait while driving without overlapping or truncating. */
   @media (orientation: portrait) {
     html:not(.first)[data-hud].driving #where {
       display: block;
-      max-inline-size: 148px;
+      top: calc(env(safe-area-inset-top, 0px) + 139px) !important;
+      left: calc(max(14px, env(safe-area-inset-left, 0px) + 14px) + 52px) !important;
+      max-inline-size: calc(100vw - 134px);
       overflow: hidden;
     }
     html:not(.first)[data-hud].driving #where > div {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+      max-inline-size: 100%;
     }
   }
   @media (orientation: landscape) {
@@ -1173,7 +1177,7 @@ export function playHud(o: {
           x = right >= room ? b.right + up + gap : b.left - bleed - gap - w
           y = Math.max(s.top + 72, Math.min(vh - s.bottom - h - 120, (b.top + b.bottom) / 2 - h))
         } else { x = (b.left + b.right - w) / 2; y = Math.max(s.top + 88 + up, b.top - h - bleed - 56) }
-      } else { x = (vw - w) / 2; y = vh * 0.62 }
+      } else { x = (vw - w) / 2; y = Math.max(s.top + 72, vh - s.bottom - h - 78) }
       x = Math.max(s.left + 12 + up, Math.min(vw - s.right - 12 - w - bleed, x))
       // Clear of the keys, minimap, street name, phone trigger and ask pill too: where the cue would meet one, it goes up above them.
       const keys = [...root.querySelectorAll<HTMLElement>('.act .use, .act .up, .act .down, .act .walks, .act .toolkey, .held'), ...document.querySelectorAll<HTMLElement>('#minimap, #ask-row, #where, [data-panel="phone-trigger"]')].filter((el) => el.offsetParent).map((el) => { const r = el.getBoundingClientRect(), k = solidOf(el); return { left: r.left - k.lift - k.bleed, top: r.top - k.lift - k.bleed, right: r.right + k.bleed, bottom: r.bottom + k.bleed } })

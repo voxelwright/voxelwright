@@ -354,6 +354,98 @@ try {
       const stationCount = await page.locator('.station-card').count()
       check(stationCount === 4, `Radio Stations tab displays all ${stationCount} stations (3 built-in + 1 MCP custom)`)
       check(pageErrors.length === 0, `zero browser console/page errors (${pageErrors.join('; ') || 'none'})`)
+      await page.close()
+
+      // Layout on the owner's three screens (#276): no sideways scroll anywhere, no key or field past
+      // its pane, and a phone on its side shows the library beside the detail, not half a row.
+      const layoutProbe = () => {
+        const bad = []
+        const de = document.documentElement
+        if (de.scrollWidth > innerWidth) bad.push(`page scrolls sideways (${de.scrollWidth}>${innerWidth})`)
+        for (const id of ['detail', 'sidebar']) {
+          const pane = document.getElementById(id)
+          if (!pane || pane.offsetParent === null) continue
+          const edge = pane.getBoundingClientRect().left + pane.clientLeft + pane.clientWidth
+          // a part's canvas glows past its box; a pane that lets that scroll sideways is what a thumb finds
+          for (const sc of [pane, ...pane.querySelectorAll('*')]) {
+            const ox = getComputedStyle(sc).overflowX
+            if ((ox === 'auto' || ox === 'scroll') && sc.scrollWidth > sc.clientWidth) { bad.push(`${sc.id || sc.className} scrolls sideways (${sc.scrollWidth}>${sc.clientWidth})`); break }
+          }
+          for (const d of pane.querySelectorAll('*')) {
+            if (d.closest('.vx-canvas') || d.offsetParent === null) continue
+            const r = d.getBoundingClientRect()
+            if (r.width && r.right > edge + 1) { bad.push(`#${id} ${d.tagName.toLowerCase()}.${d.className} ${Math.round(r.right - edge)}px past its edge`); break }
+          }
+        }
+        for (const part of document.querySelectorAll('.vx-tabs, .vx-toggle-group, .vx-select')) {
+          if (part.offsetParent === null) continue
+          const r = part.getBoundingClientRect()
+          const host = (part.closest('#detail, #sidebar, .deck, .transport, dialog') ?? de).getBoundingClientRect()
+          if (r.right > host.right + 1 || r.left < host.left - 1) bad.push(`${part.className} outside its pane`)
+          for (const k of part.querySelectorAll(':scope > [role=tab], :scope > label')) {
+            if (k.getBoundingClientRect().right > r.right + 1) bad.push(`key "${k.textContent.trim()}" clipped`)
+          }
+          // the seat's indicator lens lies three voxels above its foot: a legend's descenders stay clear of it
+          if (part.matches('.vx-tabs[data-vx-live]')) for (const t of part.querySelectorAll(':scope > [role=tab]')) {
+            const vx = parseFloat(getComputedStyle(part).getPropertyValue('--vx')) || 3
+            const label = t.querySelector('.vx-label') ?? t
+            const gap = t.getBoundingClientRect().bottom - 3 * vx - label.getBoundingClientRect().bottom
+            if (gap < 1) { bad.push(`tab "${t.textContent.trim()}" legend touches its indicator (${gap.toFixed(1)} px)`); break }
+          }
+        }
+        const h = (id) => { const e = document.getElementById(id); return e && e.offsetParent !== null ? e.getBoundingClientRect().height : 0 }
+        return { bad, list: h('sidebar-body'), detail: h('detail') }
+      }
+      const screens = { desktop: [1440, 900], 'iPhone portrait': [390, 844], 'iPhone landscape': [844, 390] }
+      for (const [screen, [width, height]] of Object.entries(screens)) {
+        const phone = screen !== 'desktop'
+        const p = await browser.newPage({ viewport: { width, height }, isMobile: phone, hasTouch: phone })
+        const errs = []
+        p.on('pageerror', (e) => errs.push(e.message))
+        p.on('console', (m) => { if (m.type() === 'error') errs.push(m.text()) })
+        await p.goto(wbServer.url, { waitUntil: 'networkidle' })
+        await p.waitForSelector('.item-row')
+        const faults = []
+        const look = async (view) => {
+          await p.waitForTimeout(250)
+          const r = await p.evaluate(layoutProbe)
+          faults.push(...r.bad.map((b) => `${view}: ${b}`))
+          return r
+        }
+        const back = async () => { const b = p.locator('.mobile-back:visible'); if (await b.count()) await b.first().click() }
+        // the MCP dialog builds its code recesses once and keeps them for the next opening
+        const canvases = () => p.evaluate(() => document.querySelectorAll('canvas:not(dialog canvas)').length)
+        await look('Effects list')
+        await p.locator('.item-row').nth(2).click()
+        const effects = await look('Effects AI prompt')
+        const cv0 = await canvases()
+        for (const t of ['upload', 'url', 'ai']) { await p.click(`.sub-tab[data-value="${t}"]`); await look(`Effects ${t}`) }
+        await back()
+        for (const kind of ['bed', 'music']) {
+          await p.click(`.mode-tab[data-tab="${kind}"]`)
+          await p.locator('.item-row').first().click()
+          await look(kind)
+          await back()
+        }
+        await p.click('.mode-tab[data-tab="radio"]')
+        await p.waitForSelector('.station-card')
+        await p.click('#btn-new-station'); await look('Radio new station')
+        await p.locator('.station-card').first().click()
+        for (const t of ['generate', 'upload', 'url', 'existing']) { await p.click(`.sub-tab[data-value="${t}"]`); await look(`Radio add ${t}`) }
+        await p.click('#btn-mcp-info'); await look('MCP'); await p.click('#mcp-close')
+        await back()
+        await p.click('.mode-tab[data-tab="sfx"]')
+        await p.locator('.item-row').nth(2).click()
+        await p.click('.sub-tab[data-value="ai"]')
+        await p.waitForTimeout(250)
+        const cv1 = await canvases()
+        check(faults.length === 0, `${screen} ${width}×${height}: no sideways scroll or clipped tabs, selects, key banks or panes across Effects, Beds, Music, Radio and MCP (${faults.slice(0, 4).join('; ') || 'clean'})`)
+        if (screen === 'iPhone landscape') {
+          check(effects.list >= 160 && effects.detail >= 240, `iPhone landscape shows library and detail side by side (${Math.round(effects.list)} px of list, ${Math.round(effects.detail)} px of detail)`)
+        }
+        check(cv1 === cv0 && errs.length === 0, `${screen}: canvases level on the same Effects cue before and after the tour (${cv0}→${cv1}), zero console/page errors (${errs.join('; ') || 'none'})`)
+        await p.close()
+      }
     } finally {
       await browser.close()
     }

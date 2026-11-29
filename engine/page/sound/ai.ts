@@ -327,9 +327,10 @@ export function createAiAudio(
   headBusGain.gain.value = 1
   headBusGain.connect(masterGain)
 
-  // Decoded buffer cache & in-flight promises (dedupes fetches).
+  // Decoded buffer cache, failed-asset memory & in-flight promises (dedupes fetches).
   const buffers = new Map<string, AudioBuffer>()
   const loading = new Map<string, Promise<AudioBuffer | null>>()
+  const failed = new Set<string>()
   const lastVarIndex = new Map<string, number>()
 
   // Live beds & tracks.
@@ -351,7 +352,7 @@ export function createAiAudio(
   setVals[SET.master] = 1
 
   const loadBuffer = (relFile: string): Promise<AudioBuffer | null> => {
-    if (!manifestBaseUrl) return Promise.resolve(null)
+    if (!manifestBaseUrl || failed.has(relFile)) return Promise.resolve(null)
     const cached = buffers.get(relFile)
     if (cached) return Promise.resolve(cached)
     const inflight = loading.get(relFile)
@@ -363,10 +364,12 @@ export function createAiAudio(
       .then((ab) => (ab ? context.decodeAudioData(ab) : null))
       .then((decoded) => {
         if (decoded) buffers.set(relFile, decoded)
+        else failed.add(relFile)
         loading.delete(relFile)
         return decoded
       })
       .catch(() => {
+        failed.add(relFile)
         loading.delete(relFile)
         return null
       })

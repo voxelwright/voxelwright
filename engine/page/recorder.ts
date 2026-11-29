@@ -278,8 +278,8 @@ const TRACKED_KEYS = [
 
 const MOVE_KEYS = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'] as const
 
-/** Solid architectural materials (not air=0, leaves=5, road=6, grass/earth=7, water=13). */
-const BUILDING_MATERIALS = new Set([1, 2, 3, 4, 8, 9, 10, 11, 12])
+/** Solid architectural materials from engine/core/src/kinds.rs (BRICK=8, PLASTER=9, WOOD=10, GLASS=11, STEEL=12, ROOFING=14, LAMP=15; excludes terrain EARTH=1..SAND=4, WATER=5, ASPHALT=6, CONCRETE=7, LEAVES=13). */
+const BUILDING_MATERIALS = new Set([8, 9, 10, 11, 12, 14, 15])
 
 const r1 = (n: number) => Math.round(n * 10) / 10
 const r2 = (n: number) => Math.round(n * 100) / 100

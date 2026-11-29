@@ -1019,9 +1019,10 @@ export function createSocial(opts: SocialOptions): SocialController {
     if (destroyed) return true
     if (opts.disabled?.()) return true
     if (typeof globalThis !== 'undefined') {
-      const eng = (globalThis as { engine?: { interiors?: { active?: boolean }; me?: { on?: boolean; aloft?: boolean } } }).engine
+      const eng = (globalThis as { engine?: { interiors?: { active?: boolean }; me?: { on?: boolean; aloft?: boolean }; billows?: { stats?: { activeBlasts?: number } } } }).engine
       if (eng?.interiors?.active) return true
       if (eng?.me && (!eng.me.on || eng.me.aloft)) return true
+      if ((eng?.billows?.stats?.activeBlasts ?? 0) > 0) return true
     }
     if (typeof document !== 'undefined') {
       const ae = document.activeElement
@@ -1112,10 +1113,10 @@ export function createSocial(opts: SocialOptions): SocialController {
 
     // Try shifting in the bottom lane clear of the player and bottom corner buttons first, then beside/above/below (portrait clear lanes above body & aim), then fallback strictly off bodyBoxes.
     const shifts: [number, number][] = [
-      [Math.ceil(rightHit + 14 - box.left), 0],
-      [Math.floor(leftHit - 14 - box.right), 0],
-      [Math.ceil(rightHit + 8 - box.left), 0],
-      [Math.floor(leftHit - 8 - box.right), 0],
+      [Math.ceil(rightHit + 22 - box.left), 0],
+      [Math.floor(leftHit - 22 - box.right), 0],
+      [Math.ceil(rightHit + 12 - box.left), 0],
+      [Math.floor(leftHit - 12 - box.right), 0],
       ...(leftLowRight > 0 ? [[Math.ceil(leftLowRight + 8 - box.left), 0] as [number, number]] : []),
       ...(rightLowLeft > 0 ? [[Math.floor(rightLowLeft - 8 - box.right), 0] as [number, number]] : []),
       [Math.floor(leftHit - 12 - box.right), leftLiftDy],

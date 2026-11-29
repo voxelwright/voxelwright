@@ -748,8 +748,8 @@ fn nightPanePattern(p: vec3f, n: vec3f, fine: vec3i, dist: f32) -> f32 {
   let frameY = smoothstep(0.07 - ey, 0.07 + ey, by) * (1.0 - smoothstep(0.93 - ey, 0.93 + ey, by));
   let transom = smoothstep(0.025, 0.055 + ey, abs(by - 0.56));
   let mullions = mix(0.10, 1.0, frameX * frameY * transom);
-  let grad = 0.68 + 0.32 * smoothstep(0.08, 0.92, by);
-  let shade = mix(1.0, mix(0.45, 1.0, step(0.58, hash3i(fine >> vec3u(4u), 19u))), step(0.56, by));
+  let grad = 0.42 + 0.58 * smoothstep(0.06, 0.94, by);
+  let shade = mix(1.0, mix(0.52, 1.0, step(0.58, hash3i(fine >> vec3u(4u), 19u))), step(0.54, by));
   return mix(0.78, mullions * grad * shade, detail);
 }
 
@@ -864,7 +864,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     if (shadows == 1u && (g.flags & 32u) == 0u && stuff != 5u && stuff != 15u) {
       let linZ = max(hit.t * dot(rd, g.forward), NEAR);
       let ao = sampleGtao(px, linZ);
-      ambientAo = gtaoMultiBounce(ao, albedo);
+      ambientAo = max(gtaoMultiBounce(ao, albedo), vec3f(0.16));
       specAo = mix(ao, 1.0, 0.25);
     }
   } else {
@@ -1392,8 +1392,17 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         if (ask) {
           let coarse = select(2.0, 6.0, isWater);
           let far = shadeTrace(p + n * (0.05 / scale), safe, 0.0, hit.level, 64u, hit.t * g.pixel * coarse, g.pixel * coarse, isWater, isWater);
-          seen = sky(safe, reflectCloud);
-          if (far.t >= 0.0) { seen = air(litReflect(p, safe, far, shadows * 2u), safe, far.t); }
+          let skySeen = sky(safe, reflectCloud);
+          seen = skySeen;
+          if (far.t >= 0.0) {
+            let reflCol = air(litReflect(p, safe, far, shadows * 2u), safe, far.t);
+            if (isWater) {
+              let waterFade = (1.0 - smoothstep(1800.0, 5600.0, hit.t)) * (1.0 - smoothstep(2400.0, 7200.0, far.t));
+              seen = mix(skySeen, reflCol, waterFade);
+            } else {
+              seen = reflCol;
+            }
+          }
         }
         if (glass) { add += seen * mirror; } else { add = mix(own, seen, mirror); }
         if (isWater) {
