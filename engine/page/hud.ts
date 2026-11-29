@@ -308,7 +308,6 @@ export function hud(input: Input): Hud {
     choosing = mine
     return mine
   }
-  let cardCollapseTimer: ReturnType<typeof setTimeout> | undefined
   const shown = new Set<{ text: string; at: () => readonly [number, number, number] | null; el: HTMLElement }>()
   const panels = new Map<string, HTMLElement>()
   return {
@@ -337,8 +336,6 @@ export function hud(input: Input): Hud {
     notice,
     choose,
     card(c) {
-      clearTimeout(cardCollapseTimer)
-      cardCollapseTimer = undefined
       card.classList.remove('collapsed')
       card.hidden = !c
       if (!c) return
@@ -358,16 +355,13 @@ export function hud(input: Input): Hud {
           toggle!.setAttribute('aria-expanded', String(!collapsed))
           toggle!.textContent = collapsed ? 'Controls ▸' : '▾'
         }
-        syncToggle(false)
+        syncToggle(true)
         toggle.addEventListener('click', (e) => {
           e.stopPropagation()
-          clearTimeout(cardCollapseTimer)
-          cardCollapseTimer = undefined
           syncToggle(!card.classList.contains('collapsed'))
           toggle!.blur()
         })
         head.append(toggle)
-        cardCollapseTimer = setTimeout(() => { syncToggle(true) }, 3500)
       }
       // One line under the title (a car's top speed and 0 to 100), when there is one.
       const note = document.createElement('p')

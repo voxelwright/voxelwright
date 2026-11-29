@@ -1220,15 +1220,27 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       if (sp.threshold > activity) return
       const dx = sp.x - eyeX, dz = sp.z - eyeZ
       if (dx * dx + dz * dz > 1400 * 1400) return // 140 m crowd draw radius
+      const ease = (u: number) => {
+        const c = Math.max(0, Math.min(1, u))
+        return c * c * (3 - 2 * c)
+      }
       // React to recent nearby blasts/shocks
       let flinch = 0
+      let down = 0
       for (let i = o.shocks.length - 1; i >= 0; i--) {
         const sh = o.shocks[i]
         const age = nowClk - sh.t
-        if (age > 4) break
+        if (age > 6.5) break
         if (age < 0) continue
         const d = Math.hypot(sp.x - sh.at[0], sp.z - sh.at[2])
-        if (d < sh.radius * 3 + 120) {
+        const d3 = Math.hypot(sp.x - sh.at[0], sp.z - sh.at[2], (sp.y + 9) - sh.at[1])
+        const close = sh.radius * 2.5 + 10
+        if (d3 < close) {
+          const held = 4.4 + 1.4 * hash01(sp.seed, 31)
+          if (age < held) {
+            down = Math.max(down, ease(age / 0.3) * (1 - ease((age - held + 1.2) / 1.2)))
+          }
+        } else if (d < sh.radius * 3 + 120 && age <= 4) {
           flinch = Math.max(flinch, Math.max(0, 1 - age / 3.5))
         }
       }
@@ -1242,13 +1254,16 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
         glance,
         ...(rain > 0.25 ? { umbrella: true } : {}),
         ...(flinch > 0.05 ? { flinch } : {}),
+        ...(down > 0.05 ? { down } : {}),
       }
-      if (sp.role === 'sit') {
-        person.move = { move: NAMED.sit, t: 5 }
-        if (hash01(sp.seed, 9) < 0.28) person.reading = 0.85
-      } else if (sp.role === 'perform' && Math.sin(seconds * 0.4 + phase) > 0.55) {
-        // Occasional warm wave while performing on the town square stage
-        person.move = { move: NAMED.wave, t: (seconds + phase) * 0.5 }
+      if (down <= 0.25) {
+        if (sp.role === 'sit') {
+          person.move = { move: NAMED.sit, t: 5 }
+          if (hash01(sp.seed, 9) < 0.28) person.reading = 0.85
+        } else if (sp.role === 'perform' && Math.sin(seconds * 0.4 + phase) > 0.55) {
+          // Occasional warm wave while performing on the town square stage
+          person.move = { move: NAMED.wave, t: (seconds + phase) * 0.5 }
+        }
       }
       folkList.push(person)
     }

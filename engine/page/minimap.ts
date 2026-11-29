@@ -2940,7 +2940,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       const ndx = Math.sin(northRel), ndy = -Math.cos(northRel)
       const [nx0, ny0] = rayOnRoundedRect(cssW * 0.5, cssH * 0.5, ndx, ndy, cssW, cssH, radius)
       const nr = cssW < 160 ? 7.2 : 8.5
-      const inset = nr * 0.55
+      const inset = nr + 1.5
       const nx = clamp(nx0, inset, cssW - inset), ny = clamp(ny0, inset, cssH - inset)
       ctx.save()
       ctx.shadowColor = 'rgba(0, 0, 0, 0.65)'

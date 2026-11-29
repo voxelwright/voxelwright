@@ -1684,7 +1684,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     }
   }
 
-  const folk = (_view: View, seconds: number): readonly Person[] => {
+  const folk = (view: View, seconds: number): readonly Person[] => {
     folkBuf.length = 0
     if (!active || !currentBp) return folkBuf
     for (const npc of currentBp.npcs) {
@@ -1716,7 +1716,10 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
           ],
         }
         if (currentEnter?.pickupOrder && !currentEnter.pickupOrder.ready && npc.id.endsWith('-0')) {
-          p.says = 'Been waiting 10 mins...'
+          const dx = p.at[0] - view.eye[0], dz = p.at[2] - view.eye[2]
+          const dist = Math.hypot(dx, dz)
+          const fwdDot = dist > 1 ? (dx * view.forward[0] + dz * view.forward[2]) / dist : 1
+          if (dist < 58 && fwdDot > 0.78) p.says = 'Been waiting 10 mins...'
         }
       } else if (npc.role === 'patron_sit') {
         p.move = { move: NAMED.sit, t: 5 }

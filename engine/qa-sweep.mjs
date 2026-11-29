@@ -692,12 +692,51 @@ const SCENARIO_DEFS = [
     index: 5,
     id: 'vehicles-traffic-touch',
     title: 'Vehicles, Traffic & Touch Driving',
-    async run({ page, vp, check, notes, snap }) {
-      const mounted = await page.evaluate(async () => {
+    async run({ page, vp, target, check, notes, snap }) {
+      const mounted = await page.evaluate(async (target) => {
         const e = globalThis.engine
         if (e.alive.riding) e.alive.mount(null)
         const ox = e.pose.x * 10, oz = e.pose.z * 10
-        const cx = Math.round(ox), cz = Math.round(oz - 50)
+        const solid = (cx, cy, cz) => { const k = e.kind(cx, cy, cz) & 15; return k !== 0 && k !== 5 }
+        let cx = Math.round(ox), cz = Math.round(oz - 50)
+        if (target !== 'city' && e.street) {
+          const roads = e.street.roads(ox, oz, 2200)
+          let bestDist = Infinity
+          for (const r of roads) {
+            if (r.open !== true || !r.line || r.line.length < 4) continue
+            for (let i = 0; i + 3 < r.line.length; i += 2) {
+              const x0 = r.line[i], z0 = r.line[i + 1]
+              const x1 = r.line[i + 2], z1 = r.line[i + 3]
+              const segLen = Math.hypot(x1 - x0, z1 - z0)
+              if (segLen < 250) continue
+              const dx = (x1 - x0) / segLen, dz = (z1 - z0) / segLen
+              if (dx <= 0.85 || Math.abs(dz) >= 0.45) continue
+              const tx = Math.round(x0 + dx * 30), tz = Math.round(z0 + dz * 30)
+              const gy0 = Math.round(e.ground(tx / 10, tz / 10) * 10)
+              if (gy0 <= -25) continue
+              if (e.street.cars(tx, tz, 65).length) continue
+              let clear = true
+              for (const s of [0, 30, 80, 140, 200, 260]) {
+                const gyS = Math.round(e.ground((tx + s) / 10, tz / 10) * 10)
+                if (
+                  Math.abs(gyS - gy0) > 35 ||
+                  solid(tx + s, gyS + 8, tz) ||
+                  solid(tx + s, gyS + 16, tz) ||
+                  solid(tx + s, gyS + 10, tz - 12) ||
+                  solid(tx + s, gyS + 10, tz + 12)
+                ) {
+                  clear = false
+                  break
+                }
+              }
+              const d = Math.hypot(tx - ox, tz - oz)
+              if (clear && d < bestDist) {
+                bestDist = d
+                cx = tx; cz = tz
+              }
+            }
+          }
+        }
         const gy = Math.round(e.ground(cx / 10, cz / 10) * 10) + 5
         const car = await e.alive.spawn(e.fineCar([cx, gy, cz]))
         if (car.alive) e.alive.mount(car)
@@ -706,25 +745,25 @@ const SCENARIO_DEFS = [
           id: car.id,
           name: car.name,
           controls: car.controls,
+          spawnAt: [cx, gy, cz],
           streetCars: e.street ? e.street.cars(cx, cz, 1200).length : 0,
         }
-      })
+      }, target)
       check(mounted.ok && VALID_VEHICLE_CONTROLS.includes(mounted.controls), `spawned & mounted vehicle (${mounted.name}, controls=${mounted.controls})`)
 
-      // Drive forward with boost, turn + drift + horn
+      // Settle wheels onto asphalt, then accelerate East down open street with boost + horn
+      await sleep(200)
       await page.evaluate(() => {
         const e = globalThis.engine
         e.input.hold('KeyW', true)
         e.input.hold('ShiftLeft', true)
       })
-      await sleep(1100)
+      await sleep(950)
       await page.evaluate(() => {
         const e = globalThis.engine
-        e.input.hold('KeyD', true)
-        e.input.hold('Space', true)
         e.input.hold('KeyH', true)
       })
-      await sleep(600)
+      await sleep(200)
       const driveSnap = await page.evaluate((isPhone) => {
         const e = globalThis.engine
         const tel = e.alive.telemetry
@@ -740,6 +779,12 @@ const SCENARIO_DEFS = [
       await snap('driving', true)
       await page.evaluate(() => {
         const e = globalThis.engine
+        e.input.hold('KeyD', true)
+        e.input.hold('Space', true)
+      })
+      await sleep(180)
+      await page.evaluate(() => {
+        const e = globalThis.engine
         for (const k of ['KeyW', 'KeyD', 'ShiftLeft', 'Space', 'KeyH']) e.input.hold(k, false)
         if (e.alive.riding) e.alive.mount(null)
       })
@@ -747,7 +792,7 @@ const SCENARIO_DEFS = [
 
       check(driveSnap.riding && Number.isFinite(driveSnap.kmh), `driving telemetry live (${Math.round(driveSnap.kmh)} km/h, gear ${driveSnap.gear})`)
       if (vp.phone) check(driveSnap.touchVisible, 'touch driving controls visible while riding on phone')
-      notes.push(`street cars nearby: ${mounted.streetCars}`)
+      notes.push(`street cars nearby: ${mounted.streetCars} (spawnAt=${mounted.spawnAt.join(',')})`)
     },
   },
   {
@@ -1044,9 +1089,9 @@ const SCENARIO_DEFS = [
         if (e.me.on) e.me.walk(false)
         const hasWater = Boolean(e.water)
         if (target !== 'city') {
-          // Teleport to the SF Bay Embarcadero waterfront just east of the Ferry Building looking over real Bay water
+          // Teleport to the SF Bay Embarcadero waterfront just east of the Ferry Building looking over real Bay water + Bay Bridge
           const spot = [53540, 14, 66640]
-          const aim = [54200, 1, 66520]
+          const aim = [54200, 1, 66400]
           const dx = aim[0] - spot[0], dy = aim[1] - spot[1], dz = aim[2] - spot[2]
           Object.assign(e.pose, { x: spot[0], y: spot[1], z: spot[2], yaw: Math.atan2(dx, -dz), pitch: -0.22 })
           const until = performance.now() + 8000
@@ -1060,23 +1105,46 @@ const SCENARIO_DEFS = [
           const v = e.view()
           const flen = Math.hypot(v.forward[0], v.forward[2]) || 1
           const fx = v.forward[0] / flen, fz = v.forward[2] / flen
-          let bx = Math.round(e.pose.x * 10 + fx * 180)
-          let bz = Math.round(e.pose.z * 10 + fz * 180)
+          const rx = -fz, rz = fx
+          const isOpenWater = (cx, cz) => {
+            const tg = Math.round(e.ground(cx / 10, cz / 10) * 10)
+            if (tg > 2) return null
+            for (const [ox, oz] of [[0, 0], [10, 0], [-10, 0], [0, 10], [0, -10]]) {
+              const x = cx + ox, z = cz + oz
+              const g = Math.round(e.ground(x / 10, z / 10) * 10)
+              if (g > 2) return null
+              if ((e.kind(x, g, z) & 15) !== 5) return null
+              if ((e.kind(x, g + 2, z) & 15) !== 0) return null
+              if ((e.kind(x, g + 6, z) & 15) !== 0) return null
+            }
+            return tg
+          }
+          let bx = Math.round(e.pose.x * 10 + fx * 220)
+          let bz = Math.round(e.pose.z * 10 + fz * 220)
           let gy = Math.round(e.ground(bx / 10, bz / 10) * 10)
-          for (const d of [140, 180, 220, 260, 320]) {
-            const tx = Math.round(e.pose.x * 10 + fx * d)
-            const tz = Math.round(e.pose.z * 10 + fz * d)
-            const tg = Math.round(e.ground(tx / 10, tz / 10) * 10)
-            if (tg <= 2 || (e.kind(tx, tg, tz) & 15) === 5 || (e.kind(tx, 0, tz) & 15) === 5) {
-              bx = tx; bz = tz; gy = tg
-              break
+          let foundWater = false, usedLat = 0
+          outer: for (const d of [160, 200, 240, 280, 340, 400, 460]) {
+            for (const lat of [0, -60, -120, -180, -240, 60, 120]) {
+              const tx = Math.round(e.pose.x * 10 + fx * d + rx * lat)
+              const tz = Math.round(e.pose.z * 10 + fz * d + rz * lat)
+              const tg = isOpenWater(tx, tz)
+              if (tg !== null) {
+                bx = tx; bz = tz; gy = tg; foundWater = true; usedLat = lat
+                break outer
+              }
             }
           }
-          // Drop a buoyant wood crate (material 10) above the Bay water surface
-          e.set([bx, Math.max(gy + 12, 16), bz], 5, 10)
-          await new Promise((r) => setTimeout(r, 700))
+          if (usedLat !== 0) {
+            const wYaw = Math.atan2(bx / 10 - e.pose.x, -(bz / 10 - e.pose.z))
+            let dYaw = wYaw - e.pose.yaw
+            dYaw -= Math.round(dYaw / (Math.PI * 2)) * (Math.PI * 2)
+            e.pose.yaw += dYaw * 0.55
+          }
+          // Drop a buoyant wood crate (material 10) directly over the open Bay water column
+          e.set([bx, Math.max(gy + 10, 12), bz], 5, 10)
+          await new Promise((r) => setTimeout(r, 900))
           const sampleMat = e.kind(bx, gy, bz) & 15
-          return { mode: 'sf-bay', hasWater, flowing: Boolean(e.flowing), sampleMat }
+          return { mode: 'sf-bay', hasWater, flowing: Boolean(e.flowing), sampleMat, foundWater, crateAt: [bx, gy, bz] }
         }
         // On /city target, carve a basin ahead and fill with real water (material 5, not 13=leaves) + buoyant wood crate (10)
         const v = e.view()
@@ -1092,11 +1160,11 @@ const SCENARIO_DEFS = [
         Object.assign(e.pose, { y: (gy + 32) / 10, pitch: -0.32 })
         await new Promise((r) => setTimeout(r, 700))
         const sampleMat = e.kind(bx, gy - 6, bz) & 15
-        return { mode: 'city-pool', hasWater, flowing: Boolean(e.flowing), sampleMat }
+        return { mode: 'city-pool', hasWater, flowing: Boolean(e.flowing), sampleMat, foundWater: sampleMat === 5, crateAt: [bx, gy - 6, bz] }
       }, target)
       await still(page, { limit: 35_000 }).catch(() => {})
       check(waterInfo.hasWater, `water renderer active (${waterInfo.mode}, sampleMat=${waterInfo.sampleMat}, flowing=${waterInfo.flowing})`)
-      notes.push(`water mode=${waterInfo.mode} sampleMat=${waterInfo.sampleMat} flowing=${waterInfo.flowing}`)
+      notes.push(`water mode=${waterInfo.mode} sampleMat=${waterInfo.sampleMat} flowing=${waterInfo.flowing} foundWater=${waterInfo.foundWater} crateAt=${waterInfo.crateAt ? waterInfo.crateAt.join(',') : '-'}`)
       await snap('water-buoyancy', true)
     },
   },

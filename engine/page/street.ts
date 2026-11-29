@@ -1065,6 +1065,7 @@ export function street(o: {
       rainSheltered: boolean
       hornFlinch: number; hornTurn: number; hornToward: number; hornGlance: number
       rtReact: { car: Car; env: number; toward: number; dist: number } | null
+      shockDown: number
       glance: number
       rvoSlot: number
       movedSpeed: number
@@ -1192,6 +1193,7 @@ export function street(o: {
       let prefVx = 0, prefVz = 0, maxSpeed = Math.max(16, ev.speed * 1.35)
       let flags = CROWD_FLAG_IGNORE_WORLD
       let rvoSlot = -1
+      let shockDown = 0
 
       // Ring 1 & Ring 2: persistent crowd state for WASM RVO2 avoidance, panic flow fields, divergent reactions & rain-awning shelter.
       if (lod <= 2) {
@@ -1216,8 +1218,24 @@ export function street(o: {
           st!.clock = t
         }
 
+        if (o.shocks.length && down <= 0.3) {
+          for (let si = o.shocks.length - 1; si >= 0; si--) {
+            const sh = o.shocks[si]
+            const age = t - sh.t
+            if (age > 6.5) break
+            if (age < 0) continue
+            const d3 = Math.hypot(st!.x - sh.at[0], st!.z - sh.at[2], (st!.y + 9) - sh.at[1])
+            const close = sh.radius * 2.5 + 10
+            if (d3 < close) {
+              const held = 4.4 + 1.4 * chance(seed, 31)
+              if (age < held) shockDown = Math.max(shockDown, ease(age / 0.3) * (1 - ease((age - held + 1.2) / 1.2)))
+            }
+          }
+        }
+        const effDown = Math.max(down, shockDown)
+
         // Check active nearby blast/crash threat for divergent crowd reactions.
-        if (activeThreats.length && down <= 0.3) {
+        if (activeThreats.length && effDown <= 0.3) {
           let bestTh: ActiveThreat | null = null, bestRatio = 1
           for (let ti = 0; ti < activeThreats.length; ti++) {
             const th = activeThreats[ti]
@@ -1338,7 +1356,7 @@ export function street(o: {
 
         // Standard route tracking with smooth pull back onto sidewalk after local avoidance.
         if (mode === 'walk') {
-          if (down > 0.3) {
+          if (effDown > 0.3) {
             prefVx = 0; prefVz = 0; maxSpeed = 0; flags = CROWD_FLAG_STATIC
           } else {
             const routeVx = !ev.frozen && !rtReact && ev.walking > 0.05 ? hx * ev.speed : 0
@@ -1394,13 +1412,13 @@ export function street(o: {
         preps.push({
           ev, st, x, y, z, yaw, nomX, nomZ, prefVx, prefVz, maxSpeed, flags,
           mode, panicRole, panicThreat, panicEnv, crouched, rainSheltered,
-          hornFlinch, hornTurn, hornToward, hornGlance, rtReact, glance: 0, rvoSlot, movedSpeed,
+          hornFlinch, hornTurn, hornToward, hornGlance, rtReact, shockDown, glance: 0, rvoSlot, movedSpeed,
         })
       } else {
         preps.push({
           ev, st, x, y, z, yaw, nomX, nomZ, prefVx, prefVz, maxSpeed, flags,
           mode, panicRole, panicThreat, panicEnv, crouched, rainSheltered,
-          hornFlinch, hornTurn, hornToward, hornGlance, rtReact, glance: 0, rvoSlot, movedSpeed: ev.speed,
+          hornFlinch, hornTurn, hornToward, hornGlance, rtReact, shockDown, glance: 0, rvoSlot, movedSpeed: ev.speed,
         })
       }
     }
@@ -1600,7 +1618,7 @@ export function street(o: {
       at[0] = x; at[1] = y; at[2] = z
       p.yaw = yaw; p.seed = seed
       p.stride = ev.stride
-      let walkingVal = frozen || rtReact ? 0 : ev.walking
+      let walkingVal = frozen || pr.shockDown > 0.3 || rtReact ? 0 : ev.walking
       let paceVal = ev.speed
       let activityVal = ev.activity
       if (panicRole === 'flee') {
@@ -1672,7 +1690,7 @@ export function street(o: {
       p.time = seconds
       const panicFlinch = panicRole === 'shelter' ? 0.75 * panicEnv : panicRole === 'glance' ? 0.65 * panicEnv : panicRole === 'flee' ? 0.35 * panicEnv : 0
       p.flinch = Math.max(flinch, hornFlinch, panicFlinch)
-      p.down = down
+      p.down = Math.max(down, pr.shockDown)
       p.glance = glance
       const q = p as { waiting?: boolean; sig?: number; cdx?: number; cdz?: number; lod?: number; archetype?: string; activity?: string; phase?: string; panicRole?: PanicRole; sheltered?: boolean }
       q.waiting = ev.waiting; q.sig = ev.sig; q.cdx = ev.cdx; q.cdz = ev.cdz
@@ -1680,7 +1698,7 @@ export function street(o: {
       q.panicRole = panicRole ?? undefined
       q.sheltered = pr.rainSheltered || undefined
       if (ev.crossing || ev.kind === 1) crossing.push([x, at[1], z])
-      else if (lod === 1 && !down) nearPeds.push([x, z])
+      else if (lod === 1 && !p.down) nearPeds.push([x, z])
       n++
     }
     shown.length = n
@@ -3350,6 +3368,7 @@ export function street(o: {
       const left = r.len - c.s!
       let held = false
       let emergencyCaution = false
+      let leftTurnCheck: { ax: number; az: number } | null = null
       const line = (at: number, because: string) => { if (left - at < gap) { gap = left - at; lead = 0; why = because } held = true }
       if (left < 150 && busyJunction(r.b)) {
         const j = junctionOf(r.b)
@@ -3363,11 +3382,13 @@ export function street(o: {
             if (light === 'red' && left < 95 && left > 12) emergencyCaution = true
           } else if (light === 'red' || (light === 'amber' && left - 35 > (c.v * c.v) / (2 * effBrakeStop))) {
             line(35, 'lights')
-          } else if ((light === 'green' || light === 'amber') && yieldLeft && left > 30 && c.next && turning(r, c.next) === 1 && (c.held ?? 0) < 45 && oncoming(c, r, ax, az)) {
+          } else if ((light === 'green' || light === 'amber') && yieldLeft && left > 29.5 && c.next && turning(r, c.next) === 1 && (c.held ?? 0) < 90 && oncoming(c, r, ax, az)) {
             line(35, 'oncoming')
           }
-          // (Counted as it crosses the line: a left turn on green, and whether anything came the other way then.)
-          if (light !== 'red' && left >= 30 && left - c.v * dt < 30 && c.next && turning(r, c.next) === 1) { leftTurns++; if (oncoming(c, r, ax, az)) leftConflicts++ }
+          // Record candidate left-turn crossing on green/amber; evaluated right after post-braking step update.
+          if (!isEmergencyActive && light !== 'red' && left >= 30 && c.next && turning(r, c.next) === 1) {
+            leftTurnCheck = { ax, az }
+          }
         } else {
           if (r.ctl === 1 && c.stopped !== r.b) {
             if (isEmergencyActive) {
@@ -3500,6 +3521,9 @@ export function street(o: {
       c.v = Math.max(0, Math.min(v0 * 1.05, c.v + Math.max(-effBrake * 3, acc) * dt))
       if (nudged && !c.rtStuck && why !== 'lights' && gap > 8 && c.v < 18) c.v = Math.min(gap * 1.4, c.v + GATHER * 1.6 * dt)
       if (gap < 5) c.v = Math.min(c.v, Math.max(0, gap) * 2)
+      if (why === 'oncoming' && left >= 30 && left - c.v * dt < 30) {
+        c.v = Math.min(c.v, Math.max(0, (left - 30.2) / Math.max(dt, 1e-3)))
+      }
       const prevPose = {
         x: c.x, z: c.z, y: c.y, heading: c.heading, pitch: c.pitch, roll: c.roll,
         s: c.s!, road: c.road, prev: c.prev, next: c.next, lane: c.lane,
@@ -3507,6 +3531,10 @@ export function street(o: {
         route: c.route ? { ...c.route } : undefined,
       }
       c.s! += c.v * dt
+      if (leftTurnCheck && r.len - c.s! < 30) {
+        leftTurns++
+        if (oncoming(c, r, leftTurnCheck.ax, leftTurnCheck.az)) leftConflicts++
+      }
 
       // Pedestrian near-miss emission (#164 Phase 3A): close fast passes emit structured cues so nearby pedestrians flinch/step back.
       if (c.v >= 28 && nearMissPeds.length) {
