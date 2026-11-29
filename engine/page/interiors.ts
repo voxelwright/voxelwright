@@ -1188,8 +1188,8 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
       const foot = card.querySelector('.sc-foot')!
       const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
       foot.textContent = allDone
-        ? (touch ? `→ Head to Checkout Lane (${Math.max(1, Math.round(chkDist))} m) · Tap Use` : `→ Head to Checkout Lane (${Math.max(1, Math.round(chkDist))} m) · Press E`)
-        : (touch ? 'Follow pink markers & store radar · Tap Use at shelf' : 'Follow pink markers & store radar · Press E at shelf')
+        ? (touch ? `→ Head to Checkout Lane (${Math.max(1, Math.round(chkDist))} m) · Tap prompt` : `→ Head to Checkout Lane (${Math.max(1, Math.round(chkDist))} m) · Press E`)
+        : (touch ? 'Follow pink markers & store radar · Tap shelf prompt' : 'Follow pink markers & store radar · Press E at shelf')
       checklistPanel.replaceChildren(card)
       return
     }
@@ -1213,8 +1213,8 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
       `
       card.querySelector('.sc-store')!.textContent = pk.label
       card.querySelector('.sc-foot')!.textContent = ready
-        ? (touch ? 'Head to the DoorSmash Pickup Rack · Tap Use' : 'Head to the DoorSmash Pickup Rack · Press E')
-        : `${pk.delayReason ?? 'Still prepping'} · ${touch ? 'Tap Use at counter to nudge' : 'Press E at counter to nudge'}`
+        ? (touch ? 'Head to the DoorSmash Pickup Rack · Tap prompt' : 'Head to the DoorSmash Pickup Rack · Press E')
+        : `${pk.delayReason ?? 'Still prepping'} · ${touch ? 'Tap counter prompt to nudge' : 'Press E at counter to nudge'}`
       checklistPanel.replaceChildren(card)
     }
   }
@@ -1297,7 +1297,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     })
     opts.onSfx?.('door')
     opts.onEnterChanged?.(true, enterOpts.place)
-    opts.hud.notice(isTouch() ? `Entered ${bp.name} · tap Use to interact` : `Entered ${bp.name} · WASD to walk · E to interact`, 2600)
+    opts.hud.notice(isTouch() ? `Entered ${bp.name} · tap prompts to interact` : `Entered ${bp.name} · WASD to walk · E to interact`, 2600)
     return bp
   }
 

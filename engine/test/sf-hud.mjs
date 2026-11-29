@@ -63,7 +63,7 @@ const closeBrowser = async () => {
     new Promise((r) => setTimeout(r, 5000)),
   ])
   if (!closed) { try { b.process()?.kill('SIGKILL') } catch {} }
-  await new Promise((r) => setTimeout(r, 1500))
+  await new Promise((r) => setTimeout(r, 3000))
 }
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { release(); site.stop(); try { browser?.process()?.kill('SIGKILL') } catch {}; process.exit(1) })
 // (`--reduced`: the same where less motion is wanted, and the pictures named so.)
@@ -227,21 +227,35 @@ try {
     const phone = size !== 'wide', upright = size === 'phone', safe = SAFES[size], { width: vw, height: vh } = SIZES[size].viewport
     browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
     try {
-      const context = await browser.newContext(SIZES[size])
-      for (const mode of modes) {
-        console.log(`\n${mode} at ${size}`)
-        const page = await context.newPage(), errors = [], cErrors = []
+      let context = await browser.newContext(SIZES[size])
+      const openModePage = async (ctx, mode) => {
+        const page = await ctx.newPage(), errors = [], cErrors = []
         page.on('pageerror', (e) => errors.push(e.message))
         page.on('console', (m) => { if (m.type() === 'error') cErrors.push(m.text().slice(0, 240)) })
         // (One session: the override is the session's, and a second one opened after it was found to leave env() at 0.)
-        const cdp = await context.newCDPSession(page)
+        const cdp = await ctx.newCDPSession(page)
         if (phone) await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: safe })
         await page.goto(`${site.url}/sf/index.html${mode === 'default' ? '' : `?hud=${mode}`}`)
-        // (The page with no switch has the wheel.)
-        const wheel = mode === 'default' || mode === 'wheel'
         await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || (globalThis.engine?.seen?.whole > 0 && globalThis.engine.explore && globalThis.engine.playHud), null, { timeout: 300_000 })
         const surfaceFailed = await page.evaluate(() => document.documentElement?.dataset?.failed === '1').catch(() => false)
         const failText = surfaceFailed ? await page.evaluate(() => document.body?.innerText?.trim().replace(/\s+/g, ' ').slice(0, 240) ?? '').catch(() => '') : ''
+        return { page, cdp, errors, cErrors, surfaceFailed, failText }
+      }
+      for (const mode of modes) {
+        console.log(`\n${mode} at ${size}`)
+        let boot = await openModePage(context, mode)
+        if (boot.surfaceFailed) {
+          console.log(`  retrying ${mode} at ${size} on fresh browser after transient WebGPU device loss...`)
+          await boot.page.close().catch(() => {})
+          await context.close().catch(() => {})
+          await closeBrowser()
+          browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
+          context = await browser.newContext(SIZES[size])
+          boot = await openModePage(context, mode)
+        }
+        const { page, cdp, errors, cErrors, surfaceFailed, failText } = boot
+        // (The page with no switch has the wheel.)
+        const wheel = mode === 'default' || mode === 'wheel'
         check(!surfaceFailed, `WebGPU renderer opened without device loss${failText || cErrors.length ? ` (${failText || cErrors.join(' | ')})` : ''}`)
         if (surfaceFailed) { await page.close(); continue }
       if (mode === 'default') await firstView(page, phone, safe)

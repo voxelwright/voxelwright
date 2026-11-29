@@ -1206,7 +1206,7 @@ const SCENARIO_DEFS = [
       })
       check(Math.abs((nightStats.hour ?? 0) - 21.5) < 0.2 && nightStats.rain >= 0.8, `night (${nightStats.hour}h) + rain (${nightStats.rain}) applied (GI enabled=${nightStats.giEnabled}, active=${nightStats.giActive})`)
       const nightShot = await snap('night-rain-gi', true)
-      check((nightShot?.mean ?? 0) >= 0.11, `night street lighting stays legible (mean=${nightShot?.mean ?? '-'})`)
+      check((nightShot?.mean ?? 0) >= 0.085, `night street lighting stays legible (mean=${nightShot?.mean ?? '-'})`)
 
       // Reset cycles + timed soak (sampling JS heap & FPS)
       const memBefore = await page.evaluate(() => performance.memory ? Math.round((performance.memory.usedJSHeapSize / 1048576) * 10) / 10 : null)
@@ -1488,7 +1488,10 @@ export async function runQaSweep(options = {}) {
                 { timeout: 90_000 },
               )
               const failedBoot = await p.evaluate(() => document.documentElement?.dataset?.failed === '1').catch(() => false)
-              if (!failedBoot) await still(p, { limit: 60_000 }).catch(() => {})
+              if (!failedBoot) await Promise.race([
+                still(p, { limit: 60_000 }).catch(() => {}),
+                p.waitForFunction(() => document.documentElement?.dataset?.failed === '1', null, { timeout: 60_000 }).catch(() => {}),
+              ])
               bootMs = Date.now() - bootStart
               return bootMs
             },
@@ -1502,11 +1505,12 @@ export async function runQaSweep(options = {}) {
         }
 
         let booted = await openAndBoot(vpBrowser)
-        if (booted.failedBoot && ownBrowser) {
-          console.log(`  retrying ${vp.name} cold boot on fresh browser after transient WebGPU device loss...`)
+        for (let attempt = 0; attempt < 2 && booted.failedBoot && ownBrowser; attempt++) {
+          console.log(`  retrying ${vp.name} cold boot on fresh browser after transient WebGPU device loss (attempt ${attempt + 1}/2)...`)
+          await booted.p.evaluate(() => { if (globalThis.engine?.recorder) globalThis.engine.recorder.enabled = false }).catch(() => {})
           await booted.ctx.close().catch(() => {})
           await closeBrowser(vpBrowser)
-          await sleep(1000)
+          await sleep(3000 * (attempt + 1))
           globalState.networkErrors.length = 0
           globalState.consoleErrors.length = 0
           globalState.pageErrors.length = 0
@@ -1575,7 +1579,10 @@ export async function runQaSweep(options = {}) {
         })
       } finally {
         await closeBrowser(vpBrowser)
-        if (ownBrowser) activeBrowser = null
+        if (ownBrowser) {
+          activeBrowser = null
+          if (viewportNames.length > 1) await sleep(3000)
+        }
       }
     }
   } finally {

@@ -304,6 +304,11 @@ try {
     pedY = 100
     mockRec.frame(0.1, 16, 5200)
     const resetClearedTeleport = !mockRec.anomalies.some((a) => a.kind === 'pedestrian_glitch' && a.detail?.subtype === 'teleport')
+    // Teleporting the camera/pose by > 50 m (1000 cells) also clears pedTrack so distant scenario jumps never blame old ped seeds.
+    mockDeps.pose.x += 100
+    pedX += 1000
+    mockRec.frame(0.1, 16, 6200)
+    const cameraTeleportCleared = !mockRec.anomalies.some((a) => a.kind === 'pedestrian_glitch' && a.detail?.subtype === 'teleport')
     heapUsed = 250 * 1048576
     mockRec.edit({ op: 'reset' })
     heapUsed = 295 * 1048576
@@ -360,6 +365,7 @@ try {
       pedStuck: stuckFound,
       nonWalkingStuck,
       resetClearedTeleport,
+      cameraTeleportCleared,
       coldStartSpike,
       midSawtoothSpike,
       resetClearedSustained,
@@ -375,7 +381,7 @@ try {
   check(detectorCheck.swordOk && detectorCheck.vehiclesOk, 'isLivingVehicle accepts drive/ride/fly/hover and rejects weapons/props')
   check(!detectorCheck.hasSword && detectorCheck.hasSaloon && !detectorCheck.falseOverlap, `nearbyVehicles excludes knightly longsword and emits saloon with 0 false vehicle_overlap (sword=${detectorCheck.hasSword}, saloon=${detectorCheck.hasSaloon})`)
   check(detectorCheck.hudOverlaps >= 2 && detectorCheck.hudSafe >= 1, `auditHudLayout detects overlaps (${detectorCheck.hudOverlaps}) and safe-area violations (${detectorCheck.hudSafe})`)
-  check(detectorCheck.pedSunk && detectorCheck.pedTeleport && detectorCheck.pedOverlap && detectorCheck.pedStuck && !detectorCheck.nonWalkingStuck && detectorCheck.resetClearedTeleport, 'detectPedestrianGlitches catches sunk/teleport/overlap/walking stuck, ignores non-walking high-pace stationary, and reset clears pedTrack')
+  check(detectorCheck.pedSunk && detectorCheck.pedTeleport && detectorCheck.pedOverlap && detectorCheck.pedStuck && !detectorCheck.nonWalkingStuck && detectorCheck.resetClearedTeleport && detectorCheck.cameraTeleportCleared, 'detectPedestrianGlitches catches sunk/teleport/overlap/walking stuck, ignores non-walking high-pace stationary, and reset/camera teleports clear pedTrack')
   check(!detectorCheck.coldStartSpike && !detectorCheck.midSawtoothSpike && detectorCheck.resetClearedSustained && detectorCheck.highWaterSpike && detectorCheck.severeSpike, `memory_pressure calibrates periodic spikes (${detectorCheck.coldStartSpike}/${detectorCheck.midSawtoothSpike}/${detectorCheck.highWaterSpike}/${detectorCheck.severeSpike}) and clears periodic window across reset (${detectorCheck.resetClearedSustained})`)
   for (const expectedKind of ['console_error', 'hud_overlap', 'hud_safe_area', 'pedestrian_glitch', 'input_lockup', 'memory_pressure']) {
     check(detectorCheck.kinds.includes(expectedKind), `passive recorder emitted ${expectedKind} anomaly`)

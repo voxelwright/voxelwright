@@ -742,6 +742,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
 
   const pedTrack = new Map<number, PedTrackEntry>()
   const pedOverlapStreak = new Map<string, number>()
+  let lastPedCheckCenter: [number, number, number] | null = null
   const latestFolk: (readonly PedestrianSnap[] | null)[] = []
   const wrappedFolk = new WeakSet<(...args: unknown[]) => unknown>()
 
@@ -1487,6 +1488,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     if (gEng?.rewind?.state === 'frozen' || gEng?.interiors?.active) {
       pedTrack.clear()
       pedOverlapStreak.clear()
+      lastPedCheckCenter = null
       return
     }
     let peds: PedestrianSnap[] = []
@@ -1501,6 +1503,11 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     }
     if (!peds.length) return
     const center = playerCell()
+    if (lastPedCheckCenter && Math.hypot(center[0] - lastPedCheckCenter[0], center[2] - lastPedCheckCenter[2]) > 500) {
+      pedTrack.clear()
+      pedOverlapStreak.clear()
+    }
+    lastPedCheckCenter = [center[0], center[1], center[2]]
     const findings = detectPedestrianGlitches(peds, pedTrack, pedOverlapStreak, now, deps.groundAt, deps.topAt, center, 600)
     for (const f of findings) {
       pushAnomaly('pedestrian_glitch', f.severity, f.summary, f.detail, f.at, f.cooldownKey, 8000)
@@ -1783,6 +1790,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         resetCount++
         pedTrack.clear()
         pedOverlapStreak.clear()
+        lastPedCheckCenter = null
         checkMemory(performance.now(), 'reset')
       }
       const rec: ReplayEdit = { t: nowT(), ...e }
@@ -1992,6 +2000,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       overlapStreak.clear()
       pedTrack.clear()
       pedOverlapStreak.clear()
+      lastPedCheckCenter = null
       heapSamples.length = 0
       resetHeaps.length = 0
       resetCount = 0
