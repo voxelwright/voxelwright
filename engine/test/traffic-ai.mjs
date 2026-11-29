@@ -254,7 +254,7 @@ async function runHeadlessStreet(opts, fn) {
       bodies: () => bodies,
       feet: () => null,
       pieces: noopPieces,
-      alive: noopAlive,
+      alive: opts.alive ?? noopAlive,
       hud: noopHud,
       input: noopInput,
       onHorn: (h) => horns.push(h),
@@ -617,6 +617,98 @@ console.log('7. Multi-level viaduct vertical separation, parked-car isolation & 
     const snap = st.snapshot(325, 260, 220)
     const parkedUnder = snap.filter((c) => c.kind === 'parked' && Math.abs(c.z - 260) < 20)
     check(parkedUnder.length >= 2, `ground kerb parking beneath overhead layer=1 viaduct is preserved (parked=${parkedUnder.length})`)
+  })
+}
+
+// ── 7. Delayed Blast Rubble & Roadside Building Wall Guards ──────────────────
+console.log('7. Delayed blast rubble & lateral roadside wall guards prevent vehicle_in_solid')
+{
+  // Test A: Plaster rubble (mat 9) lands on road 100/2/3 at simTime = 3.0 s (after the initial 1.5 s blast look!).
+  let rubbleLanded = false
+  const shocksA = []
+  const inRubbleBox = (x, y, z) => x >= 900 && x <= 990 && z >= 0 && z <= 35 && y >= 40 && y <= 56
+  await runHeadlessStreet({
+    square: buildTestSquare({ r2Lanes: 2 }),
+    shocks: shocksA,
+    land: {
+      ground_at: () => 40,
+      feet_at: (x, z) => (rubbleLanded && x >= 900 && x <= 990 && z >= 0 && z <= 35 ? 56 : 41),
+      world_kind: (x, y, z) => {
+        if (rubbleLanded && inRubbleBox(x, y, z)) return 9
+        return y < 41 ? 6 : 0
+      },
+      top_at: (x, z) => (rubbleLanded && x >= 900 && x <= 990 && z >= 0 && z <= 35 ? 9 : 6),
+    },
+  }, async ({ st, view, step }) => {
+    shocksA.push({ at: [945, 41, 16.5], radius: 42, t: 1000 })
+    let solidHits = 0
+    for (let tick = 0; tick < 300; tick++) {
+      if (tick === 60) rubbleLanded = true
+      step(0.05)
+      if (rubbleLanded) {
+        const snap = st.snapshot(650, 250, 2200).filter((c) => c.kind === 'traffic' && c.v > 2)
+        for (const c of snap) {
+          const hx = Math.cos(c.heading), hz = Math.sin(c.heading)
+          const noseX = c.x + hx * (c.long * 0.45), noseZ = c.z + hz * (c.long * 0.45)
+          if (inRubbleBox(c.x, c.y + 8, c.z) || inRubbleBox(noseX, c.y + 8, noseZ)) solidHits++
+        }
+      }
+    }
+    const cnt = st.count(view, 2200)
+    check(
+      cnt.blockedRoads >= 1 && cnt.craters >= 1 && solidHits === 0,
+      `delayed mat 9 blast rubble blocked road & kept all moving vehicles clear (blockedRoads=${cnt.blockedRoads}, craters=${cnt.craters}, solidHits=${solidHits})`,
+    )
+  })
+
+  // Test B: One-lane road 100/2/3 lined with mat 9 roadside building walls (z <= -8 and z >= 32 across x in [640..1260]) and an obstruction ahead.
+  const inWall = (x, y, z) => x >= 640 && x <= 1260 && (z <= -8 || z >= 32) && y >= 40 && y <= 60
+  const stalledAlive = {
+    things: [{ id: 99, size: [44, 15, 18], state: { speed: 0 } }],
+    riding: null,
+    where: (th) => (th.id === 99 ? { at: [950, 41, 16.5], front: [1, 0, 0] } : null),
+    spawn: async () => ({ alive: false }),
+    place() {},
+    kick() {},
+    vanish() {},
+    hit() {},
+    mount() {},
+  }
+  await runHeadlessStreet({
+    square: buildTestSquare({ r2Lanes: 1 }),
+    alive: stalledAlive,
+    land: {
+      ground_at: () => 40,
+      feet_at: (x, z) => (inWall(x, 45, z) ? 60 : 41),
+      world_kind: (x, y, z) => (inWall(x, y, z) ? 9 : y < 41 ? 6 : 0),
+      top_at: (x, z) => (inWall(x, 45, z) ? 9 : 6),
+    },
+  }, async ({ st, step }) => {
+    let wallHits = 0
+    let seenOnRoad = 0
+    for (let tick = 0; tick < 250; tick++) {
+      step(0.05)
+      const snap = st.snapshot(650, 250, 2200).filter((c) => c.kind === 'traffic')
+      for (const c of snap) {
+        if (c.x >= 640 && c.x <= 1260 && c.z >= 0 && c.z <= 34) seenOnRoad++
+        if (c.v <= 2) continue
+        const hx = Math.cos(c.heading), hz = Math.sin(c.heading)
+        const rx = -hz, rz = hx
+        const hl = c.long * 0.38, hw = c.wide * 0.38
+        const pts = [
+          [c.x, c.z],
+          [c.x + hx * hl + rx * hw, c.z + hz * hl + rz * hw],
+          [c.x + hx * hl - rx * hw, c.z + hz * hl - rz * hw],
+          [c.x - hx * hl + rx * hw, c.z - hz * hl + rz * hw],
+          [c.x - hx * hl - rx * hw, c.z - hz * hl - rz * hw],
+        ]
+        for (const [px, pz] of pts) if (inWall(px, c.y + 8, pz)) wallHits++
+      }
+    }
+    check(
+      seenOnRoad > 0 && wallHits === 0,
+      `roadside mat 9 building walls blocked unsafe lateral overtake with 0 solid hits (seenOnRoad=${seenOnRoad}, wallHits=${wallHits})`,
+    )
   })
 }
 

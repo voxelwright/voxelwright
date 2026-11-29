@@ -737,9 +737,12 @@ struct PrimaryLit { col: vec3f, n: vec3f, rough: f32 }
 // Single-site primary surface shading: evaluates paint, slope/diagonal normals, compute GTAO or legacy openness,
 // shadows, GGX Metallic/Roughness PBR, night windows/landmarks, and local lights (with LOCAL_OCCLUDE / 3D clustering).
 fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f) -> PrimaryLit {
-  let stuff = hit.kind & 15u;
-  let m = looks.material[stuff];
+  let rawStuff = hit.kind & 15u;
   let p = ro + rd * hit.t;
+  let seawallWater = rawStuff == 5u && (abs(hit.n.y) < 0.5 || (p.y > g.sea + 0.5 && p.y < g.sea + 45.0));
+  let stuff = select(rawStuff, 7u, seawallWater);
+  let m = looks.material[stuff];
+  let paintKind = select(hit.kind, 7u, seawallWater);
   var at = p;
   var n = hit.n;
   let faced = dot(n, n) >= 0.5;
@@ -747,7 +750,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   let lvh = g.level[hit.level];
   let qc = clamp((p - lvh.boxMin) * lvh.scale - vec3f(hit.cell - lvh.cells), vec3f(0.0), vec3f(0.999));
   var face = n;
-  let ground = stuff == 1u || stuff == 3u || stuff == 4u || stuff == 6u || stuff == 7u;
+  let ground = rawStuff == 1u || rawStuff == 3u || rawStuff == 4u || rawStuff == 6u || rawStuff == 7u;
   var slope = false;
   if (ground && faced && shadows == 1u && abs(n.y) < 0.5) {
     let c = hit.cell - lvh.cells;
@@ -805,8 +808,9 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       slope = true;
     }
   }` : ''}
-  var albedo = paint(hit.kind, hit.cell * i32(1u << hit.level), face, select(0.0, 1.0, hit.level == 0u && faced), qc, select(0.0, 1.0 / (max(hit.t, 1.0) * g.pixel), hit.level == 0u && faced));
-  if (AUTOTILE && !slope && faced && hit.level == 0u) { albedo = autotile(albedo, hit.kind, hit.cell, hit.level, n, qc, 1.0 / (max(hit.t, 1.0) * g.pixel)); }
+  var albedo = paint(paintKind, hit.cell * i32(1u << hit.level), face, select(0.0, 1.0, hit.level == 0u && faced), qc, select(0.0, 1.0 / (max(hit.t, 1.0) * g.pixel), hit.level == 0u && faced));
+  if (AUTOTILE && !slope && faced && hit.level == 0u) { albedo = autotile(albedo, paintKind, hit.cell, hit.level, n, qc, 1.0 / (max(hit.t, 1.0) * g.pixel)); }
+  if (seawallWater) { albedo *= 0.84; }
   ${world.options.surveyedWalls ? 'if (stuff == 6u) { albedo = marked(albedo, ro, rd, hit.t); }' : ''}
   var direct = max(dot(n, g.sun), 0.0);
   if (shadows > 0u && direct > 0.0) {
@@ -852,7 +856,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     ambientAo = vec3f(directOpen);
     specAo = directOpen;
   }
-  let ci = (hit.kind >> 8u) & 255u;
+  let ci = select((hit.kind >> 8u) & 255u, 0u, seawallWater);
   let sign = stuff == 15u && ci != 46u;
   let surfRough = select(m.rough, min(m.rough, 0.22), (hit.kind & 128u) != 0u);
   let surfMet = select(m.metallic, max(m.metallic, 0.65), stuff == 12u && (((hit.kind & 128u) != 0u) || ci == 0u));
@@ -1282,7 +1286,10 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       visT = -1.0;
       outN = vec3f(0.0);
     } else {
-      let stuff = hit.kind & 15u;
+      let p = g.eye + rd * hit.t;
+      let rawStuff = hit.kind & 15u;
+      let seawallWater = rawStuff == 5u && (abs(hit.n.y) < 0.5 || (p.y > g.sea + 0.5 && p.y < g.sea + 45.0));
+      let stuff = select(rawStuff, 7u, seawallWater);
       let glass = stuff == 11u && MIRRORS;
       let scale = g.level[hit.level].scale;
       let m = looks.material[stuff];
@@ -1291,12 +1298,12 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       var n = lp.n;
       outN = n;
       outRough = lp.rough;
-      let p = g.eye + rd * hit.t;
       let across = 1.0 / (scale * max(hit.t, 1.0) * g.pixel);
       var mirror = m.mirror;
       var ask = false;
       var lamp = 0.0;
       let polished = (hit.kind & 128u) != 0u;
+      let isWater = !glass && stuff == 5u && hit.n.y > 0.5 && (p.y <= g.sea + 0.5 || p.y >= g.sea + 45.0);
       if (glass) {
         let fine = hit.cell * i32(1u << hit.level);
         let lot = inBlock(fine);
@@ -1317,7 +1324,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           own *= 1.0 - 0.35 * g.weather.y;
           n = normalize(n + vec3f(noise2(p.xz * 0.23) - 0.5, 0.0, noise2(p.zx * 0.29) - 0.5) * 0.022);
         }
-        if (stuff == 5u) {
+        if (isWater) {
           let ripple = vec2f(noise2(p.xz * 0.11 + vec2f(g.time * 0.5, g.time * 0.31)), noise2(p.zx * 0.13 - vec2f(g.time * 0.43, g.time * 0.27))) - 0.5
             + (vec2f(noise2(p.xz * 0.37 - vec2f(g.time * 0.9, 0.0)), noise2(p.zx * 0.41 + vec2f(0.0, g.time * 0.8))) - 0.5) * 0.5;
           n = normalize(n + vec3f(ripple.x, 0.0, ripple.y) * 0.16 * clamp(600.0 / hit.t, 0.0, 1.0));
@@ -1325,24 +1332,24 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         }
         let fresnel = 0.04 + 0.96 * pow(1.0 - max(dot(-rd, n), 0.0), 5.0);
         mirror = clamp(mirror * (0.25 + 0.75 * fresnel), 0.0, 1.0);
-        ask = (stuff == 5u && hit.t < 6000.0) || (stuff != 5u && across >= 2.0);
+        ask = (isWater && hit.t < 6000.0) || (!isWater && across >= 2.0);
       }
       var add = own;
       if (mirror > 0.0 && MIRRORS) {
         var back = reflect(rd, n);
-        if (stuff == 5u && back.y < 0.02) { back = normalize(vec3f(back.x, 0.02, back.z)); }
+        if (isWater && back.y < 0.02) { back = normalize(vec3f(back.x, 0.02, back.z)); }
         var safe = select(back, vec3f(0.00001), abs(back) < vec3f(0.00001));
-        if (stuff == 5u) { safe = vec3f(abs(safe.x) * select(-1.0, 1.0, rd.x > 0.0), safe.y, abs(safe.z) * select(-1.0, 1.0, rd.z > 0.0)); }
+        if (isWater) { safe = vec3f(abs(safe.x) * select(-1.0, 1.0, rd.x > 0.0), safe.y, abs(safe.z) * select(-1.0, 1.0, rd.z > 0.0)); }
         let reflectCloud = select(1.0, 0.38, shadeExtra.atmoInfo.y > 0.5);
         var seen = sky(safe, reflectCloud) * 0.8;
         if (ask) {
-          let coarse = select(2.0, 6.0, stuff == 5u);
-          let far = shadeTrace(p + n * (0.05 / scale), safe, 0.0, hit.level, 64u, hit.t * g.pixel * coarse, g.pixel * coarse, stuff == 5u, stuff == 5u);
+          let coarse = select(2.0, 6.0, isWater);
+          let far = shadeTrace(p + n * (0.05 / scale), safe, 0.0, hit.level, 64u, hit.t * g.pixel * coarse, g.pixel * coarse, isWater, isWater);
           seen = sky(safe, reflectCloud);
           if (far.t >= 0.0) { seen = air(litReflect(p, safe, far, shadows * 2u), safe, far.t); }
         }
         if (glass) { add += seen * mirror; } else { add = mix(own, seen, mirror); }
-        if (stuff == 5u) {
+        if (isWater) {
           let flat = reflect(rd, vec3f(0.0, 1.0, 0.0));
           let toward = dot(normalize(flat.xz + vec2f(0.0001, 0.0)), vec2f(g.skyHorizonSun.a, g.cloudTint.a));
           let rise = flat.y - g.sun.y;

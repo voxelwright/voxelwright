@@ -267,6 +267,7 @@ html:not(.first)[data-hud="wheel"].away #realm .held { opacity: 0.78; }
 }
 #realm .toolkey { touch-action: none; }
 html.in-interior #realm :is(.held, .tools) { display: none !important; }
+html.in-interior #where { display: none !important; }
 html[data-hud] #realm .time-stop-pill {
   position: absolute;
   left: 50%;
@@ -475,7 +476,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
 
   /* Contextual auto-dimming when idle so the city shines through. */
   #realm[data-hud="quiet"].rest .act :is(.use, .up, .down, .walks, .toolkey) { opacity: 0.22; }
-  #realm[data-hud="wheel"].rest .act :is(.use, .up, .down, .walks, .toolkey) { opacity: 0.86; }
+  #realm[data-hud="wheel"].rest .act :is(.use, .up, .down, .walks, .toolkey) { opacity: 0.93; }
   html[data-hud="wheel"].away #realm .fold { opacity: 0.86 !important; pointer-events: auto !important; }
   html[data-hud="wheel"].away #ask:not(.open) { opacity: 0.72 !important; pointer-events: auto !important; }
 

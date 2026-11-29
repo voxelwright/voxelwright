@@ -1060,7 +1060,8 @@ export function createSocial(opts: SocialOptions): SocialController {
       lift = box.bottom - b.top + 8
     }
     if (lift > 0) { box.top -= lift; box.bottom -= lift; promptEl.style.setProperty('--soc-dy', `${-lift}px`) }
-    const blockers: HudBox[] = [...(opts.avoidBoxes?.() ?? [])]
+    const bodyBoxes: HudBox[] = [...(opts.avoidBoxes?.() ?? [])]
+    const blockers: HudBox[] = [...bodyBoxes]
     const blockerSelectors = [
       '#aim',
       '#minimap',
@@ -1104,8 +1105,12 @@ export function createSocial(opts: SocialOptions): SocialController {
     const rightLow = blockers.filter((b) => b.bottom > vh * 0.55 && b.left > vw * 0.55)
     const rightLowLeft = rightLow.length ? Math.min(...rightLow.map((b) => b.left)) : 0
     const rightLiftDy = rightLow.length ? Math.floor(Math.min(...rightLow.map((b) => b.top)) - 14 - box.bottom) : 0
+    const aimRect = (doc?.querySelector?.('#aim') as HTMLElement | null | undefined)?.getBoundingClientRect?.()
+    const aimTop = aimRect && aimRect.width > 0 ? aimRect.top : 0
+    const topBlockers = blockers.filter((b) => b.bottom < vh * 0.45)
+    const topChromeBottom = topBlockers.length ? Math.max(...topBlockers.map((b) => b.bottom)) : 0
 
-    // Try shifting in the bottom lane clear of the player and bottom corner buttons first, then lifting beside body, then above/below hitting boxes.
+    // Try shifting in the bottom lane clear of the player and bottom corner buttons first, then beside/above/below (portrait clear lanes above body & aim), then fallback strictly off bodyBoxes.
     const shifts: [number, number][] = [
       [Math.ceil(rightHit + 8 - box.left), 0],
       [Math.floor(leftHit - 8 - box.right), 0],
@@ -1115,7 +1120,9 @@ export function createSocial(opts: SocialOptions): SocialController {
       [Math.round(16 - box.left), leftLiftDy],
       [Math.ceil(rightHit + 12 - box.left), rightLiftDy],
       [0, Math.floor(topHit - 14 - box.bottom)],
-      [0, Math.ceil(bottomHit + 14 - box.top)],
+      ...(aimTop > 0 ? [[0, Math.floor(aimTop - 16 - box.bottom)] as [number, number]] : []),
+      [0, Math.round(Math.max(topChromeBottom + 16, vh * 0.24) - box.top)],
+      [0, Math.ceil(bottomHit + 10 - box.top)],
       [Math.floor(leftHit - 14 - box.right), Math.floor(topHit - 14 - box.bottom)],
       [Math.ceil(rightHit + 14 - box.left), Math.floor(topHit - 14 - box.bottom)],
       ...(highRowDy < 0 ? [[0, highRowDy] as [number, number]] : []),
@@ -1129,6 +1136,21 @@ export function createSocial(opts: SocialOptions): SocialController {
       }
       if (moved.left < 10 || moved.right > vw - 10 || moved.top < 10 || moved.bottom > vh - 10) continue
       if (!blockers.some((b) => rectsMeet(moved, b, 6))) {
+        promptEl.style.setProperty('--soc-dx', `${dx}px`)
+        promptEl.style.setProperty('--soc-dy', `${dy - lift}px`)
+        return
+      }
+    }
+    // Never leave the prompt over the character's box: fall back to the safest viewport position outside all bodyBoxes.
+    for (const [dx, dy] of shifts) {
+      const moved: HudBox = {
+        left: box.left + dx,
+        right: box.right + dx,
+        top: box.top + dy,
+        bottom: box.bottom + dy,
+      }
+      if (moved.left < 10 || moved.right > vw - 10 || moved.top < 10 || moved.bottom > vh - 10) continue
+      if (!bodyBoxes.some((b) => rectsMeet(moved, b, 8))) {
         promptEl.style.setProperty('--soc-dx', `${dx}px`)
         promptEl.style.setProperty('--soc-dy', `${dy - lift}px`)
         return

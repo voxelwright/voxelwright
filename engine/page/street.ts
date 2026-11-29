@@ -2537,6 +2537,28 @@ export function street(o: {
   }
   let inLanes = 0, signStops = 0
   const isSolidBuildingMat = (m: number) => m === 8 || m === 9 || m === 11 || m === 14
+  const W = { x: 0, z: 0, tx: 1, tz: 0 }
+  const isLateralPathClearOfWalls = (
+    r: Road, lane: number, fromS: number, dist: number, shift: number, halfW: number,
+  ): boolean => {
+    const endS = Math.min(r.len, fromS + Math.max(20, dist))
+    const steps = Math.max(2, Math.ceil((endS - fromS) / 18))
+    for (let k = 0; k <= steps; k++) {
+      const s = fromS + ((endS - fromS) * k) / steps
+      lanePoint(r, lane, s, W)
+      const cx = W.x - W.tz * shift, cz = W.z + W.tx * shift
+      const by = bridgeSurfaceAt(r, cx, cz)
+      const gy = by > -1_000_000 ? by : o.land.ground_at(Math.round(cx), Math.round(cz))
+      if (gy <= -25) return false
+      if (by <= -1_000_000 && o.land.feet_at(Math.round(cx), Math.round(cz)) - gy > 30) return false
+      const wy = Math.floor(gy + 8)
+      for (const side of [0, -halfW, halfW]) {
+        const sx = cx - W.tz * side, sz = cz + W.tx * side
+        if (isSolidBuildingMat(o.land.world_kind(Math.floor(sx), wy, Math.floor(sz)) & 15)) return false
+      }
+    }
+    return true
+  }
   const open = (r: Road) => {
     if (r.blocked || r.tunnel || r.layer < 0) return false
     if (r.open !== null) return r.open
@@ -3368,6 +3390,20 @@ export function street(o: {
           hitCrater = !!ob.isCrater
         }
       }
+      if (!r.bridge && !(r.layer > 0)) {
+        const d1 = c.model.long * 0.5 + 4
+        const d2 = c.model.long * 0.5 + 14
+        for (const d of [d1, d2]) {
+          const px = c.x + hx * d, pz = c.z + hz * d
+          const pg = o.land.ground_at(Math.round(px), Math.round(pz))
+          const wy = Math.floor(Math.max(c.y, pg > -25 ? pg : c.y) + 8)
+          if (isSolidBuildingMat(o.land.world_kind(Math.floor(px), wy, Math.floor(pz)) & 15)) {
+            gap = 0; lead = 0; why = 'blast'; hitCrater = true; r.blocked = true; blockedRoads.add(r.key)
+            if (!craters.some((h) => Math.hypot(h.x - px, h.z - pz) < 24)) craters.push({ x: px, z: pz, r: 24 })
+            break
+          }
+        }
+      }
       // Emergency acoustic siren yielding (#164 Phase 3A): regular vehicles in the forward siren cone pull smoothly toward right kerb and slow down.
       const sy = emitters.length ? evaluateSirenYield({ id: c.id, x: c.x, y: c.y, z: c.z, hx, hz, lane: c.lane, lanes: r.lanes, emergency: c.emergency }, emitters) : null
       const syYielding = sy?.yielding ?? false
@@ -3382,6 +3418,9 @@ export function street(o: {
         const deltaNeed = safeSirenTarget - (c.sirenYieldShift ?? 0)
         if (deltaNeed > 0.5 && !isLaneClear({ id: c.id, x: c.x, y: c.y, z: c.z, hx, hz, halfL: c.model.long / 2, halfW: c.model.wide / 2, v: c.v, lateralShift: deltaNeed, forwardClear: 12, rearClear: 8, margin: 2 }, aiObstacles)) {
           safeSirenTarget = Math.max(c.sirenYieldShift ?? 0, safeSirenTarget * 0.45)
+        }
+        if (safeSirenTarget > 0.5 && !isLateralPathClearOfWalls(r, c.lane!, c.s!, 40, safeSirenTarget, Math.max(9, c.model.wide * 0.45))) {
+          safeSirenTarget = 0
         }
       }
       const isEmergencyActive = !!(c.emergency && c.sirenActive)
@@ -3688,7 +3727,7 @@ export function street(o: {
               id: c.id, x: c.x, y: c.y, z: c.z, hx, hz,
               halfL: c.model.long / 2, halfW: c.model.wide / 2, v: c.v,
               lateralShift: shiftCand, forwardClear: passDist, opposingLane: opposing, margin: 4,
-            }, aiObstacles)) {
+            }, aiObstacles) && isLateralPathClearOfWalls(r, c.lane!, c.s!, passDist, shiftCand, Math.max(9, c.model.wide * 0.45))) {
               c.overtake = { shiftTarget: shiftCand, clearS: obS + c.model.long * 0.5 + 24, roadKey: r.key, aroundId: leadCar?.id }
               c.blockedAheadTime = 0
               c.stuck = 0
@@ -4207,12 +4246,11 @@ export function street(o: {
   const craters: { x: number; z: number; r: number }[] = []
   const looks: { at: readonly [number, number, number]; radius: number; when: number; retries?: number }[] = []
   const probe = () => {
-    const now = performance.now() / 1000
     for (let n = looks.length - 1; n >= 0; n--) {
       const s = looks[n]
-      if (now < s.when) continue
+      if (simTime < s.when) continue
       looks.splice(n, 1)
-      const reach = s.radius * 1.5 + 30
+      const reach = Math.max(s.radius * 3 + 90, 180)
       const seen = new Set<Road>()
       for (let gx = Math.floor((s.at[0] - reach) / GRID); gx <= Math.floor((s.at[0] + reach) / GRID); gx++) for (let gz = Math.floor((s.at[2] - reach) / GRID); gz <= Math.floor((s.at[2] + reach) / GRID); gz++) for (const r of roadGrid.get(cell(gx, gz)) ?? []) seen.add(r)
       let bad = 0, sx = 0, sz = 0
@@ -4221,16 +4259,28 @@ export function street(o: {
         for (let lane = 0; lane < r.lanes; lane++) for (let d = 0; d <= r.len; d += 8) {
           lanePoint(r, lane, d, P)
           if (Math.hypot(P.x - s.at[0], P.z - s.at[2]) > reach) continue
-          const x = Math.round(P.x), z = Math.round(P.z), f = o.land.feet_at(x, z)
-          // The road's own top gone (and what was under it), or something fallen on it a car cannot go over.
-          const hole = !o.land.world_kind(x, f - 1, z) && (!o.land.world_kind(x, f - 2, z) || !o.land.world_kind(x, f - 3, z))
-          const heap = o.land.world_kind(x, f + 4, z) !== 0 && o.land.world_kind(x, f + 7, z) !== 0
-          if (hole || heap) { broken = true; bad++; sx += P.x; sz += P.z }
+          for (const side of [0, -9, 9]) {
+            const px = P.x - P.tz * side, pz = P.z + P.tx * side
+            const x = Math.round(px), z = Math.round(pz)
+            const g = o.land.ground_at(x, z)
+            const f = o.land.feet_at(x, z)
+            const by = bridgeSurfaceAt(r, px, pz)
+            const baseY = by > -1_000_000 ? by : (g > -25 ? g : f)
+            // The road's own top gone (and what was under it), or something fallen on it a car cannot go over.
+            const hole = !o.land.world_kind(x, f - 1, z) && (!o.land.world_kind(x, f - 2, z) || !o.land.world_kind(x, f - 3, z))
+            const heap = isSolidBuildingMat(o.land.world_kind(x, Math.floor(baseY + 8), z) & 15)
+              || (o.land.world_kind(x, Math.floor(baseY + 4), z) !== 0 && o.land.world_kind(x, Math.floor(baseY + 7), z) !== 0)
+              || (by <= -1_000_000 && g > -25 && f - g > 8)
+            if (hole || heap) { broken = true; bad++; sx += px; sz += pz }
+          }
         }
         if (broken) { r.blocked = true; blockedRoads.add(r.key) }
       }
-      if (bad) craters.push({ x: sx / bad, z: sz / bad, r: s.radius + 10 })
-      else if ((s.retries ?? 0) > 0) looks.push({ at: s.at, radius: s.radius, when: now + 1.5, retries: s.retries! - 1 })
+      if (bad) {
+        const cx = sx / bad, cz = sz / bad
+        if (!craters.some((h) => Math.hypot(h.x - cx, h.z - cz) < 24)) craters.push({ x: cx, z: cz, r: s.radius + 10 })
+      }
+      if ((s.retries ?? 0) > 0) looks.push({ at: s.at, radius: s.radius, when: simTime + 2.0, retries: s.retries! - 1 })
       // Parked cars there settle on what is left under them.
       for (const c of parked.values()) if (!c.thing && Math.hypot(c.x - s.at[0], c.z - s.at[2]) < reach + c.model.long) settle(c, true)
     }
@@ -4241,10 +4291,10 @@ export function street(o: {
   let heard = o.shocks.length, cutsHeard = o.cuts?.length ?? 0
   const shaken = (view: View) => {
     // The cutter's cuts: the road there is looked at once the world has been changed, as a blast's is.
-    if (o.cuts) { if (o.cuts.length < cutsHeard) cutsHeard = 0; for (; cutsHeard < o.cuts.length; cutsHeard++) looks.push({ at: o.cuts[cutsHeard].at, radius: o.cuts[cutsHeard].radius, when: performance.now() / 1000 + 1, retries: 1 }) }
+    if (o.cuts) { if (o.cuts.length < cutsHeard) cutsHeard = 0; for (; cutsHeard < o.cuts.length; cutsHeard++) looks.push({ at: o.cuts[cutsHeard].at, radius: o.cuts[cutsHeard].radius, when: simTime + 1.0, retries: 4 }) }
     if (o.shocks.length < heard) heard = 0
     for (; heard < o.shocks.length; heard++) {
-      const s = o.shocks[heard], reach = s.radius * 3 + 40, now = performance.now() / 1000
+      const s = o.shocks[heard], reach = s.radius * 3 + 40
       // Whatever stands in the blast itself goes, whatever it is (a bus is too big to throw: it is taken off, broken);
       // of the rest, the three nearest that can be are thrown.
       const inside = (c: Car) => Math.hypot(c.x - s.at[0], c.z - s.at[2]) < s.radius + c.model.long / 2 && Math.abs(c.y - s.at[1]) < s.radius + 20
@@ -4258,7 +4308,7 @@ export function street(o: {
         pending.set(c, { inside: false, push: [(dx / d) * 160 * k, 60 + 80 * k, (dz / d) * 160 * k] })
       }
       for (const c of traffic) if (Math.hypot(c.x - s.at[0], c.z - s.at[2]) < 800) c.shaken = simTime
-      looks.push({ at: s.at, radius: s.radius, when: now + 1.5 })
+      looks.push({ at: s.at, radius: s.radius, when: simTime + 1.5, retries: 4 })
       // Where it broke the road is known once the world has been changed: looked at in a moment.
     }
     void view

@@ -959,7 +959,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
 
   const generateOffer = (gOpts?: { supermarket?: boolean; obnoxious?: boolean; pizza?: boolean; soup?: boolean }): DeliveryOrder => {
     const p = opts.player()
-    const wantMarket = gOpts?.supermarket ?? (rand() < 0.24)
+    const wantMarket = gOpts?.supermarket ?? (gOpts?.pizza ? false : rand() < 0.24)
     const store = pickStoreNear(p.x, p.z, wantMarket, gOpts?.pizza)
     const dropoff = pickDropoffFrom(store.x, store.z)
     const distToStore = Math.hypot(store.x - p.x, store.z - p.z)
@@ -1035,8 +1035,8 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     offers = [order, ...offers].slice(0, MAX_OFFERS)
     notifyDriver({
       appId: 'doorsmash',
-      title: `New ${order.isSupermarket ? 'Shop & Deliver' : 'Order'} · $${(order.basePay + order.upfrontTip).toFixed(2)}`,
-      body: `${order.store.name} → ${order.dropoff.address}${order.upfrontTip > 0 ? ` (+$${order.upfrontTip.toFixed(0)}\u00A0tip)` : ' (tip\u00A0after)'}`,
+      title: `New ${order.isSupermarket ? 'Shop & Deliver' : 'Order'} · $${(order.basePay + order.upfrontTip).toFixed(2)}${order.upfrontTip > 0 ? ` (+$${order.upfrontTip.toFixed(0)}\u00A0tip)` : ' · +tip'}`,
+      body: `${order.store.name} → ${order.dropoff.address}`,
       accent: order.isSupermarket ? '#38bdf8' : '#ff4d3d',
       sound: 'order',
     })

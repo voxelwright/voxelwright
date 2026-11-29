@@ -227,7 +227,7 @@ const INTERIOR_HUD_STYLE = /* css */ `
   top: max(18px, calc(env(safe-area-inset-top, 0px) + 14px));
   left: max(18px, calc(env(safe-area-inset-left, 0px) + 14px));
   z-index: 12;
-  width: min(276px, calc(100vw - 36px));
+  width: min(246px, calc(100vw - 36px));
   pointer-events: auto;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "IBM Plex Sans", system-ui, sans-serif;
   color: #f3f6fb;
@@ -265,8 +265,11 @@ html.choosing [data-panel="store-checklist"] { display: none !important; }
 }
 @media (pointer: coarse) and (orientation: landscape) {
   [data-panel="store-checklist"] {
-    top: calc(env(safe-area-inset-top, 0px) + 136px);
-    width: min(196px, 26vw);
+    top: auto;
+    left: auto;
+    right: max(14px, calc(env(safe-area-inset-right, 0px) + 14px));
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
+    width: min(216px, 28vw);
   }
 }
 .sc-card {
@@ -761,13 +764,13 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
 
     modules.push({ id: 'main-counter', kind: counterKind, x: mx(widthM * 0.42), z: counterZ, yaw: 0 })
     // Dedicated DoorSmash pickup rack beside the main counter
-    const shelfX = mx(widthM - 1.65)
+    const shelfX = mx(Math.min(widthM - 1.65, widthM * 0.78))
     modules.push({ id: 'pickup-rack', kind: 'pickup_shelf', x: shelfX, z: counterZ - 0.1, yaw: 0 })
     pickupPoint = [shelfX, counterZ - 1.35]
 
-    // Signature kitchen centerpiece behind the counter!
+    // Signature kitchen centerpiece behind the counter (far side so menu-board stays clear)!
     if (cat === 'pizza') {
-      modules.push({ id: 'hero-oven', kind: 'pizza_oven', x: mx(widthM * 0.34), z: depthM - 1.10, yaw: 0 })
+      modules.push({ id: 'hero-oven', kind: 'pizza_oven', x: mx(1.55), z: depthM - 1.05, yaw: 0 })
       modules.push({ id: 'wine-wall', kind: 'wine_rack', x: mx(widthM - 1.2), z: depthM - 0.55, yaw: 0 })
     } else if (cat === 'coffee' || cat === 'bakery') {
       modules.push({ id: 'back-case', kind: cat === 'coffee' ? 'bakery_case' : 'espresso_bar', x: mx(widthM * 0.72), z: depthM - 0.90, yaw: 0 })
@@ -828,8 +831,8 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
       title: place.name.toUpperCase(),
       subtitle: cat === 'pizza' ? 'WOOD-FIRED PIES · SLICES' : cat === 'burger' ? 'SMASHBURGERS · FRIES · SHAKES' : cat === 'coffee' ? 'ESPRESSO · POUR OVER · PASTRIES' : 'FRESH KITCHEN · ORDER HERE',
       category: cat,
-      x: mx(widthM * 0.42),
-      y: heightM - 1.02,
+      x: mx(widthM * 0.50),
+      y: heightM - 0.72,
       z: depthM - 0.34,
       widthM: Math.min(4.4, widthM * 0.52),
       heightM: 0.96,
@@ -856,11 +859,11 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
       npcs.push({ id: 'worker-cook', role: 'worker', x: mx(widthM * 0.28), z: counterZ + 0.86, yaw: 0, seed: seed + 17, label: 'Chef', apronColor: '#f3f4f6' })
     }
 
-    // Line of waiting NPC delivery drivers holding phones beside the pickup rack (staggered so labels stay crisp!)
+    // Line of waiting NPC delivery drivers holding phones beside the pickup rack in mid-room, clear of the entrance camera (z >= 3.8 m)
     const qCount = Math.max(1, Math.min(4, driverQueueCount))
     for (let d = 0; d < qCount; d++) {
-      const qx = Math.max(1.2, Math.min(widthM - 1.2, shelfX + (mirror ? 0.55 : -0.55) + (d % 2 === 0 ? 0.35 : -0.35)))
-      const qz = Math.max(2.3, counterZ - 1.35 - d * 0.95)
+      const qx = Math.max(1.3, Math.min(widthM - 1.3, shelfX + (mirror ? 0.55 : -0.55) + (d % 2 === 0 ? 0.25 : -0.25)))
+      const qz = Math.max(4.4, Math.min(counterZ - 0.95, counterZ - 1.15 - Math.floor(d / 2) * 0.55))
       npcs.push({
         id: `queue-driver-${d}`,
         role: 'delivery_driver',
@@ -1192,7 +1195,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
       const chkDistM = Math.max(1, Math.round(chkDist))
       foot.textContent = allDone
         ? (touch ? (chkDist < 2.6 ? 'Tap checkout prompt' : `Walk to Checkout Lane (${chkDistM} m)`) : `→ Head to Checkout Lane (${chkDistM} m) · Press E`)
-        : (touch ? 'Walk to pink shelf markers to collect' : 'Follow pink markers & store radar · Press E at shelf')
+        : (touch ? 'Walk to pink shelf markers to collect' : 'Follow pink markers · Press E at shelf')
       checklistPanel.replaceChildren(card)
       return
     }
@@ -1301,7 +1304,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     })
     opts.onSfx?.('door')
     opts.onEnterChanged?.(true, enterOpts.place)
-    opts.hud.notice(isTouch() ? `Entered ${bp.name} · Walk to ${enterOpts.shopping ? 'shelves' : 'counter'} to interact` : `Entered ${bp.name} · WASD to walk · E to interact`, 2600)
+    opts.hud.notice(isTouch() ? `Entered ${bp.name}` : `Entered ${bp.name} · WASD to walk · E to interact`, 2600)
     return bp
   }
 
@@ -1379,13 +1382,21 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     opts.pose.y = (roomOrigin[1] + (1.72 + bobY) * M) / M
     opts.pose.z = (roomOrigin[2] + localZ * M) / M
 
-    // Update rolling 3D shopping cart slightly ahead of the player in supermarkets!
+    // Park rolling 3D cart cleanly beside entrance aisle when just inside, and ahead-right when deep in aisles so bottom-center view stays clear.
     if (cartPiece) {
-      const fx = Math.sin(opts.pose.yaw), fz = -Math.cos(opts.pose.yaw)
-      const cx = Math.max(0.7, Math.min(currentBp.room.widthM - 0.7, localX + fx * 1.15))
-      const cz = Math.max(0.7, Math.min(currentBp.room.depthM - 0.7, localZ + fz * 1.15))
-      cartPiece.pos = toWorldCells(cx, 0.1, cz)
-      cartPiece.rot = yawQuat(-opts.pose.yaw + Math.PI * 0.5)
+      const enterDist = Math.hypot(localX - currentBp.exitPoint[0], localZ - (currentBp.exitPoint[1] + 0.55))
+      if (enterDist < 0.8) {
+        const parkX = Math.min(currentBp.room.widthM - 1.1, currentBp.exitPoint[0] + 1.45)
+        cartPiece.pos = toWorldCells(parkX, 0.1, currentBp.exitPoint[1] + 1.9)
+        cartPiece.rot = yawQuat(-Math.PI * 0.5)
+      } else {
+        const fx = Math.sin(opts.pose.yaw), fz = -Math.cos(opts.pose.yaw)
+        const rx = Math.cos(opts.pose.yaw), rz = Math.sin(opts.pose.yaw)
+        const cx = Math.max(0.7, Math.min(currentBp.room.widthM - 0.7, localX + fx * 1.65 + rx * 0.55))
+        const cz = Math.max(0.7, Math.min(currentBp.room.depthM - 0.7, localZ + fz * 1.65 + rz * 0.55))
+        cartPiece.pos = toWorldCells(cx, 0.1, cz)
+        cartPiece.rot = yawQuat(-opts.pose.yaw + Math.PI * 0.5)
+      }
     }
 
     // Periodically update live distances in the in-store HUD checklist while walking

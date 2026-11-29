@@ -288,6 +288,35 @@ async function readTelemetry(page) {
   }).catch((err) => ({ ready: false, evalError: err instanceof Error ? err.message : String(err) }))
 }
 
+/** Asserts that when `.vw-social-prompt` is shown, its bounding box has zero overlap with the player character's box (`N1`). */
+async function checkSocialPromptClearOfBody(page, check, label) {
+  const res = await page.evaluate(() => {
+    const e = globalThis.engine
+    const prompt = document.querySelector('[data-panel="social"] .vw-social-prompt')
+    if (!prompt || prompt.hidden) return { shown: false, overlaps: [] }
+    const s = getComputedStyle(prompt)
+    if (s.display === 'none' || s.visibility === 'hidden' || Number(s.opacity) === 0) return { shown: false, overlaps: [] }
+    const pr = prompt.getBoundingClientRect()
+    if (pr.width < 1 || pr.height < 1) return { shown: false, overlaps: [] }
+    const bodies = e?.playHud?.parts?.() ?? (e?.playHud?.body?.() ? [e.playHud.body()] : [])
+    const overlaps = []
+    for (const b of bodies) {
+      if (!b) continue
+      const ox = Math.min(pr.right, b.right) - Math.max(pr.left, b.left)
+      const oy = Math.min(pr.bottom, b.bottom) - Math.max(pr.top, b.top)
+      if (ox >= 1 && oy >= 1 && ox * oy > 2) {
+        overlaps.push({
+          area: Math.round(ox * oy),
+          pr: [Math.round(pr.left), Math.round(pr.top), Math.round(pr.right), Math.round(pr.bottom)],
+          body: [Math.round(b.left), Math.round(b.top), Math.round(b.right), Math.round(b.bottom)],
+        })
+      }
+    }
+    return { shown: true, overlaps }
+  })
+  if (res.shown) check(res.overlaps.length === 0, `${label}: social prompt clears character body box (${res.overlaps.length ? JSON.stringify(res.overlaps) : 'clean'})`)
+}
+
 /** Runs a single scenario with global invariant collection, milestone PNGs, and anomaly PNG capture. */
 async function runScenario(ctx, def) {
   const { page, vp, outDir, target, soakS, globalState } = ctx
@@ -461,6 +490,7 @@ const SCENARIO_DEFS = [
         ).then(() => true, () => false)
         check(entered, 'FTUE explore transition reached playable on-foot state')
         await still(page, { limit: 45_000 }).catch(() => {})
+        await checkSocialPromptClearOfBody(page, check, 'ftue-engaged')
         await snap('ftue-engaged', true)
       }
     },
@@ -707,6 +737,7 @@ const SCENARIO_DEFS = [
     async run({ page, vp, target, check, notes, snap }) {
       const mounted = await page.evaluate(async (target) => {
         const e = globalThis.engine
+        e.billows?.clear?.()
         if (e.alive.riding) e.alive.mount(null)
         const ox = e.pose.x * 10, oz = e.pose.z * 10
         const solid = (cx, cy, cz) => { const k = e.kind(cx, cy, cz) & 15; return k !== 0 && k !== 5 }
@@ -807,18 +838,33 @@ const SCENARIO_DEFS = [
       await snap('driving', true)
       await page.evaluate(() => {
         const e = globalThis.engine
+        for (const k of ['KeyW', 'KeyD', 'ShiftLeft', 'Space', 'KeyH']) e.input.hold(k, false)
+        e.input.hold('KeyS', true)
+      })
+      const stopped = await page.waitForFunction(() => Math.abs(globalThis.engine.alive?.telemetry?.kmh ?? 0) < 2.0, null, { timeout: 2500 }).then(() => true, () => false)
+      await page.evaluate(() => globalThis.engine.input.hold('KeyS', false))
+      await sleep(2400)
+      const settledTel = await page.evaluate(() => {
+        const tel = globalThis.engine.alive?.telemetry
+        return { kmh: Math.abs(tel?.kmh ?? 0), slip: Math.abs(tel?.slip ?? 0), drifting: Boolean(tel?.drifting) }
+      })
+      await snap('driving-settled', true)
+      await page.evaluate(() => {
+        const e = globalThis.engine
         e.input.hold('KeyD', true)
         e.input.hold('Space', true)
       })
       await sleep(180)
       await page.evaluate(() => {
         const e = globalThis.engine
-        for (const k of ['KeyW', 'KeyD', 'ShiftLeft', 'Space', 'KeyH']) e.input.hold(k, false)
+        e.input.hold('KeyD', false)
+        e.input.hold('Space', false)
         if (e.alive.riding) e.alive.mount(null)
       })
       await sleep(250)
 
       check(driveSnap.riding && Number.isFinite(driveSnap.kmh), `driving telemetry live (${Math.round(driveSnap.kmh)} km/h, gear ${driveSnap.gear})`)
+      check(stopped && settledTel.kmh < 2.5 && !settledTel.drifting, `stationary post-boost vehicle settled cleanly (kmh=${settledTel.kmh.toFixed(1)}, drifting=${settledTel.drifting})`)
       if (vp.phone) {
         check(driveSnap.touchVisible, 'touch driving controls visible while riding on phone')
         if (vp.width < vp.height) check(driveSnap.whereCheck.ok, `portrait driving #where uses clean ellipsis clear of utility rail (${driveSnap.whereCheck.detail})`)
@@ -971,8 +1017,11 @@ const SCENARIO_DEFS = [
           }
           const v = e.view?.()
           const staffBubbles = v && e.interiors?.folk ? e.interiors.folk(v, 1).filter((p) => Boolean(p.says)).length : 0
-          return { count: items.length, overlaps, touchCopyViolations, staffBubbles }
+          const whereEl = document.querySelector('#where')
+          const whereHidden = !whereEl || getComputedStyle(whereEl).display === 'none' || getComputedStyle(whereEl).visibility === 'hidden'
+          return { count: items.length, overlaps, touchCopyViolations, staffBubbles, whereHidden }
         }, vp.phone)
+        check(interiorHud.whereHidden, 'street address #where hidden inside 3D interior')
         check(interiorHud.overlaps.length === 0, `interior HUD zero overlapping toasts/minimap/checklist (${interiorHud.overlaps.map((o) => `${o.a}×${o.b}`).join(', ') || 'clean'})`)
         check(interiorHud.touchCopyViolations.length === 0, `touch interior UI shows zero keyboard-only hints (${interiorHud.touchCopyViolations.join(' | ') || 'clean'})`)
         check(interiorHud.staffBubbles === 0, `interior worker speech bubbles clear of back-wall sign (${interiorHud.staffBubbles})`)
@@ -1251,7 +1300,7 @@ const SCENARIO_DEFS = [
         await page.evaluate(() => {
           const e = globalThis.engine
           if (e.alive.riding) e.alive.mount(null)
-          Object.assign(e.pose, { x: 52243.4, y: 24, z: 66448.8, yaw: 2.26, pitch: -0.04 })
+          Object.assign(e.pose, { x: 52243.4, y: 24, z: 66448.8, yaw: 2.18, pitch: -0.04 })
         })
         await still(page, { limit: 30_000 }).catch(() => {})
         await page.evaluate(() => {
@@ -1261,31 +1310,63 @@ const SCENARIO_DEFS = [
           if (!e.me.on && typeof e.me.walk === 'function') e.me.walk(true)
         })
       }
-      // Enable Night + Rain + GI and pitch slightly to frame illuminated street & rain
-      const nightStats = await page.evaluate(async () => {
+      // Enable Night + Rain + GI and frame illuminated street & rain (plus landscape vehicle cue check for H2)
+      const nightStats = await page.evaluate(async (needLandscapeCue) => {
         const e = globalThis.engine
         e.pose.pitch = -0.04
         e.hour = 21.5
         e.rain = 0.85
         if (e.gi) e.gi.enabled = true
         await new Promise((r) => setTimeout(r, 700))
+        let spawnedCueCarId = null
+        const hasCue = [...document.querySelectorAll('#cues p')].some((el) => {
+          if (el.hidden) return false
+          const s = getComputedStyle(el)
+          if (s.display === 'none' || s.visibility === 'hidden' || Number(s.opacity) <= 0.1) return false
+          const b = el.getBoundingClientRect()
+          return b.width > 10 && b.height > 10 && b.left >= 0 && b.right <= innerWidth && b.top >= 0 && b.bottom <= innerHeight
+        })
+        if (needLandscapeCue && !hasCue) {
+          const v = typeof e.view === 'function' ? e.view() : null
+          const f = e.me?.feet?.at
+          const fx = v?.forward?.[0] ?? Math.sin(e.pose.yaw), fz = v?.forward?.[2] ?? -Math.cos(e.pose.yaw)
+          const rx = v?.right?.[0] ?? Math.cos(e.pose.yaw), rz = v?.right?.[2] ?? Math.sin(e.pose.yaw)
+          const bx = f?.[0] ?? e.pose.x * 10, bz = f?.[2] ?? e.pose.z * 10
+          const cx = Math.round(bx + fx * 28 + rx * 18)
+          const cz = Math.round(bz + fz * 28 + rz * 18)
+          const cy = Math.round(e.ground(cx / 10, cz / 10) * 10) + 5
+          const car = await e.alive.spawn(e.fineCar([cx, cy, cz]))
+          spawnedCueCarId = car?.id ?? null
+        }
         return {
           hour: e.hour,
           rain: e.rain,
           giEnabled: Boolean(e.gi?.enabled),
           giActive: Boolean(e.gi?.active),
           localLights: e.localLights?.count ?? e.clusterLights?.count ?? 0,
+          spawnedCueCarId,
         }
-      })
+      }, vp.phone && vp.width > vp.height)
       check(Math.abs((nightStats.hour ?? 0) - 21.5) < 0.2 && nightStats.rain >= 0.8, `night (${nightStats.hour}h) + rain (${nightStats.rain}) applied (GI enabled=${nightStats.giEnabled}, active=${nightStats.giActive})`)
+      if (vp.phone && vp.width > vp.height) {
+        await page.waitForFunction(() => [...document.querySelectorAll('#cues p')].some((el) => {
+          if (el.hidden) return false
+          const s = getComputedStyle(el)
+          if (s.display === 'none' || s.visibility === 'hidden' || Number(s.opacity) <= 0.1) return false
+          const b = el.getBoundingClientRect()
+          return b.width > 10 && b.height > 10 && b.left >= 0 && b.right <= innerWidth && b.top >= 0 && b.bottom <= innerHeight
+        }), null, { timeout: 3500 }).catch(() => false)
+      }
       const nightShot = await snap('night-rain-gi', true)
       check((nightShot?.mean ?? 0) >= 0.085, `night street lighting stays legible (mean=${nightShot?.mean ?? '-'})`)
       if (vp.phone) {
-        const cueOverlaps = await page.evaluate(() => {
+        const cueOverlaps = await page.evaluate((requireCue) => {
           const cues = [...document.querySelectorAll('#cues p')].filter((el) => {
             if (el.hidden) return false
             const s = getComputedStyle(el)
-            return s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity) > 0
+            if (s.display === 'none' || s.visibility === 'hidden' || Number(s.opacity) <= 0) return false
+            const b = el.getBoundingClientRect()
+            return b.width > 10 && b.height > 10 && b.left >= 0 && b.right <= innerWidth && b.top >= 0 && b.bottom <= innerHeight
           })
           const btns = [...document.querySelectorAll('#realm .act :is(.use, .up, .down, .walks, .toolkey)')].filter((el) => {
             if (el.hidden) return false
@@ -1304,9 +1385,9 @@ const SCENARIO_DEFS = [
               if (ox >= 2 && oy >= 2 && ox * oy > 4) hits.push({ cue: (c.textContent || '').trim(), btn: b.className, area: Math.round(ox * oy) })
             }
           }
-          return hits
-        })
-        check(cueOverlaps.length === 0, `world cues zero overlap with mobile action buttons (${cueOverlaps.map((o) => `${o.cue}×${o.btn}`).join(', ') || 'clean'})`)
+          return { count: cues.length, hits, missing: requireCue && cues.length === 0 }
+        }, vp.width > vp.height)
+        check(!cueOverlaps.missing && cueOverlaps.hits.length === 0, `world cues zero overlap with mobile action buttons (cues=${cueOverlaps.count}, ${cueOverlaps.hits.map((o) => `${o.cue}×${o.btn}`).join(', ') || 'clean'})`)
       }
 
       // Reset cycles + timed soak (sampling JS heap & FPS)
@@ -1357,6 +1438,7 @@ const SCENARIO_DEFS = [
       }
       check(postHud.routeStops === 0, `no stale DoorSmash GPS route active post-reset (routeStops=${postHud.routeStops})`)
       notes.push(`soak=${soakS}s resets=2 heap=${memBefore ?? '-'}->${memAfter ?? '-'}MB`)
+      await checkSocialPromptClearOfBody(page, check, 'post-reset-soak')
       await snap('post-reset-soak', true)
     },
   },

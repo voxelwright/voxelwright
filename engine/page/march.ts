@@ -465,7 +465,8 @@ fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, direc
   let skylight = mix(vec3<f16>(0.12h, 0.118h, 0.115h) * f16(g.lightFill.a), fillCol, f16(above));
   let bounce = vec3<f16>(0.24h, 0.2h, 0.15h) * f16(bounceW);
   let room = sunCol * f16(g.lightSun.a * g.weather.w * roomLit * ROOM_LIGHT * roomMask);
-  let baseAmb = (skylight + bounce) * f16(skyLit) + room;
+  let nightFill = vec3<f16>(0.055h, 0.068h, 0.095h) * f16(g.weather.z * (0.55 + 0.45 * ndv));
+  let baseAmb = (skylight + bounce) * f16(skyLit) + room + nightFill;
   let giRgbH = vec3<f16>(min(max(giOverride.rgb, vec3f(0.0)), vec3f(60000.0)));
   let ambIrrad = select(baseAmb, mix(baseAmb, giRgbH, f16(giOverride.a)), giOverride.a > 0.001);
   let fEnv = f0 + (max(vec3<f16>(f16(1.0 - r)), f0) - f0) * f16(omNdv5);
@@ -482,14 +483,16 @@ fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, direc
   let skylight = mix(vec3f(0.12, 0.118, 0.115) * g.lightFill.a, g.lightFill.rgb, above);
   let bounce = vec3f(0.24, 0.2, 0.15) * bounceW;
   let room = SUN_LIGHT * g.lightSun.a * g.weather.w * roomLit * ROOM_LIGHT * roomMask;
-  let baseAmb = (skylight + bounce) * skyLit + room;
+  let nightFill = vec3f(0.14, 0.16, 0.21) * g.weather.z * (0.65 + 0.35 * ndv);
+  let baseAmb = (skylight + bounce) * skyLit + room + nightFill;
   let ambIrrad = select(baseAmb, mix(baseAmb, max(giOverride.rgb, vec3f(0.0)), giOverride.a), giOverride.a > 0.001);
   let fEnv = f0 + (max(vec3f(1.0 - r), f0) - f0) * omNdv5;
   let kDEnv = (vec3f(1.0) - fEnv * mix(1.0 - r, 1.0, metallic)) * (1.0 - metallic);
   let envGround = g.lightFill.rgb * 0.55 + vec3f(0.14, 0.145, 0.155) * (g.lightFill.a * 0.35 + g.lightSun.a * 0.95);
   let envSpec = mix(envGround, mix(g.lightFill.rgb, envSky, 1.0 - r * 0.75), envUp) * fEnv * envWeight;
   let ambientLit = albedo * kDEnv * ambIrrad * ambientAo + envSpec * specAo;
-  return directLit + ambientLit + albedo * glow * 3.2;`}
+  let nightRim = vec3f(0.016, 0.020, 0.028) * g.weather.z * pow(1.0 - ndv, 2.2) * (0.4 + 0.6 * above);
+  return directLit + ambientLit + nightRim + albedo * glow * 3.2;`}
 }
 fn shadePbr(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, open: f32, rough: f32, glow: f32, metallic: f32) -> vec3f {
   return shadePbrAo(albedo, n, rd, sun, direct, open, vec3f(open), open, rough, glow, metallic);

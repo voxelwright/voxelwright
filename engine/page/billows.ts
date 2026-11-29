@@ -241,7 +241,7 @@ struct BillowOut {
   let ca = cos(ang);
   let sa = sin(ang);
   let q = n * ca + cross(axis, n) * sa + axis * dot(axis, n) * (1.0 - ca);
-  let w = centre + n * (rad * (0.72 + 0.56 * lumps(q, seed)));
+  let w = centre + select(n, vec3f(n.x, n.y * 1.55, n.z), kind > 0.5 && kind < 1.5) * (rad * (0.72 + 0.56 * lumps(q, seed)));
 
   let mineAge = max(age - iB.y, 0.0);
   let coolMult = select(select(1.0, 1.25, kind > 0.5), 1.7, kind > 1.5);
@@ -524,7 +524,7 @@ function makeBlastAttrs(seed: number): { iA: Float32Array<ArrayBuffer>; iB: Floa
       iB.set([0.26 + 0.17 * R(), 0.34 * R(), R(), R()], i * 4)
     } else if (kind === 1) {
       iA.set([R() * 2 - 1, 0, R() * 2 - 1, 1], i * 4)
-      iB.set([0.15 + 0.09 * R(), 0.05 + 0.25 * R(), R(), 0.06 + 0.78 * ((i - CAP) / STEM)], i * 4)
+      iB.set([0.18 + 0.11 * R(), 0.05 + 0.25 * R(), R(), 0.06 + 0.78 * ((i - CAP) / STEM)], i * 4)
     } else {
       iA.set([Math.cos(a), 0, Math.sin(a), 2], i * 4)
       iB.set([0.11 + 0.1 * R(), 0.24 * R(), R(), R()], i * 4)

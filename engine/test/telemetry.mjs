@@ -195,8 +195,9 @@ try {
         { seed: 3, at: [40, 100, 40], walking: 1 },
         { seed: 4, at: [60, 100, 60], walking: 0 },
         { seed: 5, at: [60.5, 100, 60.5], walking: 0 },
+        { seed: 1747856039, at: [15, 70, 15], walking: 1 },
       ],
-      prevMap, ovMap, 1000, groundAt, topAt, [0, 100, 0],
+      prevMap, ovMap, 1000, groundAt, topAt, [0, 100, 0], 600, 1747856039,
     )
     const f2 = detectPedestrianGlitches(
       [
@@ -204,8 +205,9 @@ try {
         { seed: 3, at: [40.1, 100, 40.1], walking: 1 }, // stuck tick 1
         { seed: 4, at: [60, 100, 60], walking: 0 },
         { seed: 5, at: [60.5, 100, 60.5], walking: 0 }, // overlap streak=2
+        { seed: 1747856039, at: [300, 70, 15], walking: 1 },
       ],
-      prevMap, ovMap, 2000, groundAt, topAt, [0, 100, 0],
+      prevMap, ovMap, 2000, groundAt, topAt, [0, 100, 0], 600, 1747856039,
     )
     let stuckFound = false
     let nonWalkingStuck = false
@@ -364,6 +366,7 @@ try {
       pedOverlap: f2.some((x) => x.subtype === 'overlap'),
       pedStuck: stuckFound,
       nonWalkingStuck,
+      selfExcluded: !f1.some((x) => x.detail?.seed === 1747856039) && !f2.some((x) => x.detail?.seed === 1747856039),
       resetClearedTeleport,
       cameraTeleportCleared,
       coldStartSpike,
@@ -381,7 +384,7 @@ try {
   check(detectorCheck.swordOk && detectorCheck.vehiclesOk, 'isLivingVehicle accepts drive/ride/fly/hover and rejects weapons/props')
   check(!detectorCheck.hasSword && detectorCheck.hasSaloon && !detectorCheck.falseOverlap, `nearbyVehicles excludes knightly longsword and emits saloon with 0 false vehicle_overlap (sword=${detectorCheck.hasSword}, saloon=${detectorCheck.hasSaloon})`)
   check(detectorCheck.hudOverlaps >= 2 && detectorCheck.hudSafe >= 1, `auditHudLayout detects overlaps (${detectorCheck.hudOverlaps}) and safe-area violations (${detectorCheck.hudSafe})`)
-  check(detectorCheck.pedSunk && detectorCheck.pedTeleport && detectorCheck.pedOverlap && detectorCheck.pedStuck && !detectorCheck.nonWalkingStuck && detectorCheck.resetClearedTeleport && detectorCheck.cameraTeleportCleared, 'detectPedestrianGlitches catches sunk/teleport/overlap/walking stuck, ignores non-walking high-pace stationary, and reset/camera teleports clear pedTrack')
+  check(detectorCheck.pedSunk && detectorCheck.pedTeleport && detectorCheck.pedOverlap && detectorCheck.pedStuck && !detectorCheck.nonWalkingStuck && detectorCheck.selfExcluded && detectorCheck.resetClearedTeleport && detectorCheck.cameraTeleportCleared, 'detectPedestrianGlitches catches sunk/teleport/overlap/walking stuck, excludes local player seed, ignores non-walking high-pace stationary, and reset/camera teleports clear pedTrack')
   check(!detectorCheck.coldStartSpike && !detectorCheck.midSawtoothSpike && detectorCheck.resetClearedSustained && detectorCheck.highWaterSpike && detectorCheck.severeSpike, `memory_pressure calibrates periodic spikes (${detectorCheck.coldStartSpike}/${detectorCheck.midSawtoothSpike}/${detectorCheck.highWaterSpike}/${detectorCheck.severeSpike}) and clears periodic window across reset (${detectorCheck.resetClearedSustained})`)
   for (const expectedKind of ['console_error', 'hud_overlap', 'hud_safe_area', 'pedestrian_glitch', 'input_lockup', 'memory_pressure']) {
     check(detectorCheck.kinds.includes(expectedKind), `passive recorder emitted ${expectedKind} anomaly`)

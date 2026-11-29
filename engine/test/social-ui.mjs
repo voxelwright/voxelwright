@@ -336,6 +336,40 @@ console.log('2. Auto-hide HUD, offline 0 ms escalation, overhead speech pills & 
     blDy === 0 && blPrompt.left >= summonBtn._rect.right + 6 && blPrompt.right <= bodyBoxes[0].left - 6,
     `landscape compact prompt stays in bottom lane at dy=0 clear of Make/Summon and player (dx=${blDx}px, dy=${blDy}px)`,
   )
+
+  // Upright portrait phone (390x844, N1): prompt must move clear above avatar box and never sit over shins/feet or bottom Make/Summon/Use keys!
+  globalThis.innerWidth = 390
+  globalThis.innerHeight = 844
+  promptEl._rect = { left: 68, top: 688, right: 294, bottom: 738, width: 226, height: 50 }
+  askRowEl._rect = { left: 14, top: 750, right: 58, bottom: 794, width: 44, height: 44 }
+  summonBtn._rect = { left: 66, top: 750, right: 110, bottom: 794, width: 44, height: 44 }
+  upEl._rect = { left: 316, top: 660, right: 376, bottom: 794, width: 60, height: 134 }
+  const minimapEl = doc.createElement('div')
+  minimapEl.id = 'minimap'
+  minimapEl._rect = { left: 14, top: 48, right: 136, bottom: 112, width: 122, height: 64 }
+  doc.body.append(minimapEl)
+  aimEl._rect = { left: 192, top: 414, right: 198, bottom: 428, width: 6, height: 14 }
+  bodyBoxes = [{ left: 155, top: 510, right: 235, bottom: 735 }]
+  social.frame(nowMs)
+  const ptDx = parseFloat(promptEl.style.getPropertyValue('--soc-dx')) || 0
+  const ptDy = parseFloat(promptEl.style.getPropertyValue('--soc-dy')) || 0
+  const ptPrompt = { left: 68 + ptDx, right: 294 + ptDx, top: 688 + ptDy, bottom: 738 + ptDy }
+  const ptBlockers = [
+    { name: 'body', ...bodyBoxes[0] },
+    { name: 'aim', ...aimEl._rect },
+    { name: 'minimap', ...minimapEl._rect },
+    { name: 'ask-row', ...askRowEl._rect },
+    { name: 'summon', ...summonBtn._rect },
+    { name: 'up', ...upEl._rect },
+  ]
+  const ptOverlaps = ptBlockers.filter(
+    (b) => ptPrompt.left < b.right + 6 && ptPrompt.right > b.left - 6 && ptPrompt.top < b.bottom + 6 && ptPrompt.bottom > b.top - 6,
+  )
+  check(
+    ptOverlaps.length === 0 && ptPrompt.left >= 10 && ptPrompt.right <= 380 && ptPrompt.top >= 10 && ptPrompt.bottom <= 834,
+    `portrait phone prompt clears avatar box and all chrome (dx=${ptDx}px, dy=${ptDy}px, overlaps=${ptOverlaps.map((o) => o.name).join(',') || 'none'})`,
+  )
+  minimapEl.remove()
   aimEl.remove()
   askRowEl.remove()
   summonPanel.remove()

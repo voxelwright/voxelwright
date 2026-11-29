@@ -388,6 +388,7 @@ export function detectPedestrianGlitches(
   topAt: (x: number, z: number) => number,
   center?: readonly [number, number, number],
   maxRadius = 600,
+  excludeSeed?: number,
 ): PedGlitchFinding[] {
   const findings: PedGlitchFinding[] = []
   const seenSeeds = new Set<number>()
@@ -397,6 +398,7 @@ export function detectPedestrianGlitches(
   for (let i = 0; i < peds.length && nearby.length < 120; i++) {
     const p = peds[i]
     if (!p || !Array.isArray(p.at) || p.at.length < 3) continue
+    if (excludeSeed !== undefined && p.seed === excludeSeed) continue
     const [x, y, z] = p.at
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
       findings.push({
@@ -1508,7 +1510,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       pedOverlapStreak.clear()
     }
     lastPedCheckCenter = [center[0], center[1], center[2]]
-    const findings = detectPedestrianGlitches(peds, pedTrack, pedOverlapStreak, now, deps.groundAt, deps.topAt, center, 600)
+    const findings = detectPedestrianGlitches(peds, pedTrack, pedOverlapStreak, now, deps.groundAt, deps.topAt, center, 600, deps.me.figure?.seed)
     for (const f of findings) {
       pushAnomaly('pedestrian_glitch', f.severity, f.summary, f.detail, f.at, f.cooldownKey, 8000)
     }
