@@ -2,12 +2,31 @@
 // unless site/site.config.mjs sets negotiateMarkdown: true, in which case site/src/worker.mjs answers
 // `Accept: text/markdown` on page routes.
 // World mode builds voxelwright.world with world-worker.mjs for /releases/*, /bay/* and /weather.
+// Audio mode builds audio.voxelwright.world with audio-worker.mjs for /auth/*, /api/*, /audio/*, /staging/* and /mcp.
 // Docs: https://developers.cloudflare.com/cf/projects/cloudflare-config/index.md
 import { bindings, defineConfig } from "cf/config";
 import site from "../site/site.config.mjs";
 import { PAGE_ROUTE_PATTERNS } from "../site/lib/paths.mjs";
 
 export default defineConfig(({ mode }) => {
+  if (mode === "audio") {
+    return {
+      worker: {
+        name: "voxelwright-audio",
+        compatibilityDate: "2026-11-13",
+        observability: { enabled: true },
+        workersDev: false,
+        domains: ["audio.voxelwright.world"],
+        assets: {
+          htmlHandling: "auto-trailing-slash",
+          notFoundHandling: "none",
+          runWorkerFirst: ["/auth/*", "/api/*", "/audio/*", "/staging/*", "/mcp"],
+        },
+        entrypoint: "./audio-worker.mjs",
+        env: { ASSETS: bindings.assets() },
+      },
+    };
+  }
   const world = mode === "world";
   const negotiate = !world && site.negotiateMarkdown;
   return {
