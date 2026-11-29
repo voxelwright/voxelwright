@@ -133,9 +133,42 @@ export function makeCeilingCurve(samples = 4097, ceiling = CEILING): Float32Arra
   return curve
 }
 
-type BedName = 'rain' | 'wind' | 'fire' | 'surf' | 'under' | 'rumble' | 'engine' | 'engine_high' | 'turbo' | 'tire' | 'road'
+type BedName =
+  | 'rain'
+  | 'wind'
+  | 'fire'
+  | 'surf'
+  | 'under'
+  | 'rumble'
+  | 'engine'
+  | 'engine_high'
+  | 'turbo'
+  | 'tire'
+  | 'road'
+  | 'ev_hum'
+  | 'ev_motor'
+  | 'waymo_avas'
+  | 'scooter_motor'
+  | 'scooter_roll'
 
-const ALL_BEDS: readonly BedName[] = ['rain', 'wind', 'fire', 'surf', 'under', 'rumble', 'engine', 'engine_high', 'turbo', 'tire', 'road']
+const ALL_BEDS: readonly BedName[] = [
+  'rain',
+  'wind',
+  'fire',
+  'surf',
+  'under',
+  'rumble',
+  'engine',
+  'engine_high',
+  'turbo',
+  'tire',
+  'road',
+  'ev_hum',
+  'ev_motor',
+  'waymo_avas',
+  'scooter_motor',
+  'scooter_roll',
+]
 
 const BED_SET_INDEX: Record<number, BedName> = {
   [SET.rain]: 'rain',
@@ -148,6 +181,7 @@ const BED_SET_INDEX: Record<number, BedName> = {
   [SET.turboBoost]: 'turbo',
   [SET.tireSlip]: 'tire',
   [SET.roadRoll]: 'road',
+  [SET.waymoAvas]: 'waymo_avas',
 }
 
 interface ActiveBed {
@@ -273,8 +307,8 @@ export function createAiAudio(
   let trackToken = 0
   let sfxPlayed = 0
 
-  // Cached SET parameter values for smooth cross-parameter beds (cover, engine load/boost, fire pan/lp, etc.).
-  const setVals = new Float32Array(28)
+  // Cached SET parameter values for smooth cross-parameter beds (cover, engine kind/load/boost, waymo AVAS, fire pan/lp, etc.).
+  const setVals = new Float32Array(31)
   setVals[SET.muffle] = 20000
   setVals[SET.earMuffle] = 20000
   setVals[SET.fireLp] = 20000
@@ -315,7 +349,33 @@ export function createAiAudio(
       Object.keys(m.sfx).length > 0
     )
 
-  const CORE_WARMUP = ['world_step', 'world_crack', 'world_boom', 'hit_brick', 'hit_concrete', 'break_brick', 'radio_click', 'radio_whoosh']
+  const CORE_WARMUP = [
+    'world_step',
+    'world_crack',
+    'world_boom',
+    'hit_brick',
+    'hit_concrete',
+    'break_brick',
+    'radio_click',
+    'radio_whoosh',
+    'world_car_door',
+    'world_car_start',
+    'world_ev_door',
+    'world_ev_start',
+    'world_ev_boost',
+    'world_waymo_stuck_chime',
+    'world_waymo_hazard_tick',
+    'world_waymo_lidar_scan',
+    'world_waymo_brake_sigh',
+    'world_waymo_support_beep',
+    'world_waymo_reverse',
+    'world_waymo_yield',
+    'world_scooter_unlock',
+    'world_scooter_lock',
+    'world_scooter_bell',
+    'world_scooter_boost',
+    'world_scooter_thump',
+  ]
   let warmed = false
   const maybeWarmup = () => {
     if (warmed || !manifestLoaded || mode !== 'ai' || context.state !== 'running') return
@@ -523,6 +583,7 @@ export function createAiAudio(
   const bedMixGain = (name: BedName): number => {
     const cover = clamp(setVals[SET.cover], 0, 1)
     const ext = 1 - 0.55 * cover
+    const engineKind = Math.round(clamp(setVals[SET.engineKind], 0, 2))
     switch (name) {
       case 'rain': return clamp(setVals[SET.rain], 0, 1) * 0.36 * ext
       case 'wind': return clamp(setVals[SET.wind], 0, 1) * 0.28 * ext
@@ -531,6 +592,7 @@ export function createAiAudio(
       case 'under': return clamp(setVals[SET.under], 0, 1) * 0.32
       case 'rumble': return clamp(setVals[SET.rumble], 0, 1) * 0.42
       case 'engine': {
+        if (engineKind !== 0) return 0
         const rpm = clamp(setVals[SET.engineRpm], 0, 1)
         const load = clamp(setVals[SET.engineLoad], 0, 1)
         if (rpm <= 0.005) return 0
@@ -540,6 +602,7 @@ export function createAiAudio(
         return (0.16 + 0.26 * rpm + 0.14 * load) * 0.72 * Math.max(0.18, cross)
       }
       case 'engine_high': {
+        if (engineKind !== 0) return 0
         const rpm = clamp(setVals[SET.engineRpm], 0, 1)
         const load = clamp(setVals[SET.engineLoad], 0, 1)
         const boost = clamp(setVals[SET.turboBoost], 0, 1)
@@ -548,12 +611,44 @@ export function createAiAudio(
         return blend * (0.24 + 0.28 * rpm + 0.22 * load + 0.12 * boost) * 0.72
       }
       case 'turbo': {
+        if (engineKind !== 0) return 0
         const rpm = clamp(setVals[SET.engineRpm], 0, 1)
         const boost = clamp(setVals[SET.turboBoost], 0, 1)
         return rpm > 0.05 && boost > 0.03 ? boost * (0.18 + 0.22 * rpm) : 0
       }
-      case 'tire': return clamp(setVals[SET.tireSlip], 0, 1) * 0.36
-      case 'road': return clamp(setVals[SET.roadRoll], 0, 1) * 0.24
+      case 'ev_hum': {
+        if (engineKind !== 1) return 0
+        const rpm = clamp(setVals[SET.engineRpm], 0, 1)
+        if (rpm <= 0.004) return 0
+        // Legal AVAS pedestrian-alert chord: prominent from idle/creep up to ~45 km/h, fading gently into traction whine at highway speed.
+        const avasFade = Math.cos(clamp((rpm - 0.34) / 0.48, 0, 1) * Math.PI * 0.5)
+        return (0.14 + 0.22 * Math.min(1, rpm * 3.2)) * Math.max(0.12, avasFade) * 0.76
+      }
+      case 'ev_motor': {
+        if (engineKind !== 1) return 0
+        const rpm = clamp(setVals[SET.engineRpm], 0, 1)
+        const load = clamp(setVals[SET.engineLoad], 0, 1)
+        const boost = clamp(setVals[SET.turboBoost], 0, 1)
+        if (rpm <= 0.025 && load <= 0.15) return 0
+        return clamp(rpm * 0.85 + load * 0.32 + boost * 0.35, 0, 1.25) * 0.28
+      }
+      case 'waymo_avas': {
+        return clamp(setVals[SET.waymoAvas], 0, 1) * 0.32 * ext
+      }
+      case 'scooter_motor': {
+        if (engineKind !== 2) return 0
+        const rpm = clamp(setVals[SET.engineRpm], 0, 1)
+        const load = clamp(setVals[SET.engineLoad], 0, 1)
+        const boost = clamp(setVals[SET.turboBoost], 0, 1)
+        if (rpm <= 0.015 && load <= 0.15) return 0
+        return clamp(0.12 + 0.52 * rpm + 0.26 * load + 0.2 * boost, 0, 1.1) * 0.29
+      }
+      case 'scooter_roll': {
+        if (engineKind !== 2) return 0
+        return clamp(setVals[SET.roadRoll], 0, 1) * 0.28
+      }
+      case 'tire': return clamp(setVals[SET.tireSlip], 0, 1) * (engineKind === 2 ? 0.18 : 0.36)
+      case 'road': return engineKind === 2 ? 0 : clamp(setVals[SET.roadRoll], 0, 1) * 0.24
     }
   }
 
@@ -571,6 +666,11 @@ export function createAiAudio(
         bed.panner.pan.setTargetAtTime(clamp(setVals[SET.surfPan], -1, 1), now, 0.08)
       } else if (name === 'rumble') {
         bed.panner.pan.setTargetAtTime(clamp(setVals[SET.rumblePan], -1, 1), now, 0.08)
+      } else if (name === 'waymo_avas') {
+        const level = clamp(setVals[SET.waymoAvas], 0, 1)
+        bed.panner.pan.setTargetAtTime(clamp(setVals[SET.waymoAvasPan], -1, 1), now, 0.07)
+        bed.source.playbackRate.setTargetAtTime(0.92 + 0.22 * level, now, 0.08)
+        bed.filter.frequency.setTargetAtTime(1400 + 6800 * level, now, 0.08)
       } else if (name === 'engine') {
         const rpm = clamp(setVals[SET.engineRpm], 0, 1)
         const load = clamp(setVals[SET.engineLoad], 0, 1)
@@ -594,6 +694,27 @@ export function createAiAudio(
         const rpm = clamp(setVals[SET.engineRpm], 0, 1)
         const boost = clamp(setVals[SET.turboBoost], 0, 1)
         bed.source.playbackRate.setTargetAtTime(0.85 + 0.35 * boost + 0.2 * rpm, now, 0.05)
+      } else if (name === 'ev_hum') {
+        const rpm = clamp(setVals[SET.engineRpm], 0, 1)
+        bed.source.playbackRate.setTargetAtTime(0.86 + 0.34 * Math.min(1, rpm * 1.4), now, 0.06)
+        bed.filter.frequency.setTargetAtTime(1600 + 4800 * Math.min(1, rpm * 1.6), now, 0.08)
+      } else if (name === 'ev_motor') {
+        const rpm = clamp(setVals[SET.engineRpm], 0, 1)
+        const load = clamp(setVals[SET.engineLoad], 0, 1)
+        const boost = clamp(setVals[SET.turboBoost], 0, 1)
+        bed.source.playbackRate.setTargetAtTime(0.72 + 0.72 * rpm + 0.14 * boost, now, 0.045)
+        bed.filter.frequency.setTargetAtTime(1800 + 10000 * (0.25 + 0.55 * rpm + 0.2 * load), now, 0.06)
+      } else if (name === 'scooter_motor') {
+        const rpm = clamp(setVals[SET.engineRpm], 0, 1)
+        const load = clamp(setVals[SET.engineLoad], 0, 1)
+        const boost = clamp(setVals[SET.turboBoost], 0, 1)
+        bed.source.playbackRate.setTargetAtTime(0.78 + 0.76 * rpm + 0.14 * boost, now, 0.04)
+        bed.filter.frequency.setTargetAtTime(2200 + 9500 * (0.3 + 0.5 * rpm + 0.2 * load), now, 0.05)
+      } else if (name === 'scooter_roll') {
+        const rough = clamp(setVals[SET.roadRough], 0, 1)
+        const roll = clamp(setVals[SET.roadRoll], 0, 1)
+        bed.source.playbackRate.setTargetAtTime(0.84 + 0.42 * roll, now, 0.06)
+        bed.filter.frequency.setTargetAtTime(1400 + 4800 * rough, now, 0.07)
       } else if (name === 'tire') {
         const slip = clamp(setVals[SET.tireSlip], 0, 1)
         bed.source.playbackRate.setTargetAtTime(0.92 + 0.18 * slip, now, 0.05)
@@ -665,20 +786,29 @@ export function createAiAudio(
       which === SET.rumblePan ||
       which === SET.engineLoad ||
       which === SET.engineTone ||
-      which === SET.roadRough
+      which === SET.engineKind ||
+      which === SET.roadRough ||
+      which === SET.waymoAvasPan
     ) {
       refreshBeds()
       return false
     }
 
-    const bedName = BED_SET_INDEX[which]
+    const engineKind = Math.round(clamp(setVals[SET.engineKind], 0, 2))
+    let bedName: BedName | undefined = BED_SET_INDEX[which]
+    if (which === SET.engineRpm) {
+      bedName = engineKind === 1 ? 'ev_hum' : engineKind === 2 ? 'scooter_motor' : 'engine'
+    } else if (which === SET.roadRoll && engineKind === 2) {
+      bedName = 'scooter_roll'
+    }
     if (!bedName) return false
     if (mode !== 'ai' || !manifest?.beds[bedName]) return false
 
-    // When driving starts, also pre-decode `engine_high` alongside `engine` for seamless dual-RPM layering.
-    if (bedName === 'engine' && value > 0.005 && context.state === 'running') {
-      const hi = manifest.beds.engine_high
-      if (hi && !buffers.has(hi.file)) void loadBuffer(hi.file).then(() => refreshBeds())
+    // Pre-decode companion layered beds on first drive tick so transitions stay seamless.
+    if (which === SET.engineRpm && value > 0.005 && context.state === 'running') {
+      const companion: BedName | null = engineKind === 0 ? 'engine_high' : engineKind === 1 ? 'ev_motor' : 'scooter_roll'
+      const comp = companion ? manifest.beds[companion] : undefined
+      if (comp && !buffers.has(comp.file)) void loadBuffer(comp.file).then(() => refreshBeds())
     }
 
     const entry = manifest.beds[bedName]

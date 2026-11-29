@@ -22,6 +22,7 @@ import { BREAK, HIT, WORLD } from '../page/sound/kinds.ts'
 import { COMBAT_PATCHES } from '../page/sound/combat.ts'
 import { RADIO_PATCHES } from '../page/sound/radio.ts'
 import { MOODS, RADIO_MOODS } from '../page/sound/music/compose.ts'
+import { powertrainOf } from '../page/living.ts'
 import { PHONE_ORDER_PING_A, CASH_CHIME, DOOR_BELL } from '../page/delivery-sound.ts'
 import {
   ALL_CATALOG_ITEMS,
@@ -82,8 +83,22 @@ try {
     const radioCues = new Set(RADIO_ITEMS.map((r) => r.cue))
     check(Object.keys(MOODS).every((m) => musicCues.has(m)), `all ${Object.keys(MOODS).length} place MOODS have Lyria catalog entries`)
     check(Object.keys(RADIO_MOODS).every((r) => radioCues.has(r)), `all ${Object.keys(RADIO_MOODS).length} car radio stations have Lyria catalog entries`)
-    check(BED_ITEMS.length === 11 && BED_ITEMS.some((b) => b.cue === 'engine_high') && BED_ITEMS.some((b) => b.cue === 'turbo'), `all 11 continuous ambient/vehicle beds (including dual-RPM engine_high & turbo) are defined in catalog`)
-    check(FAL_SFX_ITEMS.length === 86, `all ${FAL_SFX_ITEMS.length} bespoke per-cue fal.ai ElevenLabs SFX items are defined`)
+    check(
+      BED_ITEMS.length === 16 &&
+        ['engine_high', 'turbo', 'ev_hum', 'ev_motor', 'waymo_avas', 'scooter_motor', 'scooter_roll'].every((cue) =>
+          BED_ITEMS.some((b) => b.cue === cue),
+        ),
+      `all 16 continuous ambient/vehicle beds (combustion, EV, Waymo AVAS, e-scooter) are defined in catalog`,
+    )
+    check(FAL_SFX_ITEMS.length === 101, `all ${FAL_SFX_ITEMS.length} bespoke per-cue fal.ai ElevenLabs SFX items are defined`)
+    check(
+      powertrainOf({ name: 'sports coupe' }) === 'combustion' &&
+        powertrainOf({ name: 'PayMo Ojai' }) === 'electric' &&
+        powertrainOf({ name: 'Pious Hybrid' }) === 'electric' &&
+        powertrainOf({ name: 'VoltZip E-Scooter' }) === 'scooter' &&
+        powertrainOf({ name: 'Custom Vehicle', powertrain: 'electric' }) === 'electric',
+      'powertrainOf distinguishes combustion cars, electric cars/Waymo, and electric scooters',
+    )
 
     const sfxCues = new Set(SFX_SOURCES.flatMap((s) => s.slices.map((sl) => sl.cue)))
     const taggedPatches = [

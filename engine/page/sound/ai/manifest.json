@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-29T15:29:41.517Z",
+  "generatedAt": "2026-11-29T15:54:10.292Z",
   "music": {
     "town": {
       "file": "music/town.mp3",
@@ -162,6 +162,41 @@
       "loop": true,
       "source": "fal-ai/elevenlabs/sound-effects/v3",
       "sha256": "f535b5ddcf30295d"
+    },
+    "scooter_roll": {
+      "file": "beds/scooter_roll.mp3",
+      "duration": 7.5,
+      "loop": true,
+      "source": "fal-ai/elevenlabs/sound-effects/v3",
+      "sha256": "6f98b8ec06b29875"
+    },
+    "scooter_motor": {
+      "file": "beds/scooter_motor.mp3",
+      "duration": 5.6,
+      "loop": true,
+      "source": "fal-ai/elevenlabs/sound-effects/v3",
+      "sha256": "843be34138324170"
+    },
+    "ev_hum": {
+      "file": "beds/ev_hum.mp3",
+      "duration": 7.5,
+      "loop": true,
+      "source": "fal-ai/elevenlabs/sound-effects/v3",
+      "sha256": "c0e96f4f4a39df1a"
+    },
+    "ev_motor": {
+      "file": "beds/ev_motor.mp3",
+      "duration": 7.55,
+      "loop": true,
+      "source": "fal-ai/elevenlabs/sound-effects/v3",
+      "sha256": "b88d40ba1e12b83f"
+    },
+    "waymo_avas": {
+      "file": "beds/waymo_avas.mp3",
+      "duration": 7.5,
+      "loop": true,
+      "source": "fal-ai/elevenlabs/sound-effects/v3",
+      "sha256": "2375921435c6e411"
     }
   },
   "sfx": {
@@ -796,6 +831,126 @@
         "sfx/world_cut_0.mp3"
       ],
       "duration": 1,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_ev_door": {
+      "files": [
+        "sfx/world_ev_door_0.mp3",
+        "sfx/world_ev_door_1.mp3"
+      ],
+      "duration": 0.522,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_waymo_stuck_chime": {
+      "files": [
+        "sfx/world_waymo_stuck_chime_0.mp3",
+        "sfx/world_waymo_stuck_chime_1.mp3"
+      ],
+      "duration": 0.84,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_waymo_hazard_tick": {
+      "files": [
+        "sfx/world_waymo_hazard_tick_0.mp3",
+        "sfx/world_waymo_hazard_tick_1.mp3"
+      ],
+      "duration": 0.48,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_ev_start": {
+      "files": [
+        "sfx/world_ev_start_0.mp3",
+        "sfx/world_ev_start_1.mp3"
+      ],
+      "duration": 1.07,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_ev_boost": {
+      "files": [
+        "sfx/world_ev_boost_0.mp3",
+        "sfx/world_ev_boost_1.mp3"
+      ],
+      "duration": 0.72,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_waymo_brake_sigh": {
+      "files": [
+        "sfx/world_waymo_brake_sigh_0.mp3",
+        "sfx/world_waymo_brake_sigh_1.mp3"
+      ],
+      "duration": 0.598,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_waymo_lidar_scan": {
+      "files": [
+        "sfx/world_waymo_lidar_scan_0.mp3",
+        "sfx/world_waymo_lidar_scan_1.mp3"
+      ],
+      "duration": 0.88,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_waymo_support_beep": {
+      "files": [
+        "sfx/world_waymo_support_beep_0.mp3",
+        "sfx/world_waymo_support_beep_1.mp3"
+      ],
+      "duration": 0.88,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_waymo_yield": {
+      "files": [
+        "sfx/world_waymo_yield_0.mp3",
+        "sfx/world_waymo_yield_1.mp3"
+      ],
+      "duration": 0.72,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_waymo_reverse": {
+      "files": [
+        "sfx/world_waymo_reverse_0.mp3",
+        "sfx/world_waymo_reverse_1.mp3"
+      ],
+      "duration": 1,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_scooter_lock": {
+      "files": [
+        "sfx/world_scooter_lock_0.mp3",
+        "sfx/world_scooter_lock_1.mp3"
+      ],
+      "duration": 0.557,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_scooter_unlock": {
+      "files": [
+        "sfx/world_scooter_unlock_0.mp3",
+        "sfx/world_scooter_unlock_1.mp3"
+      ],
+      "duration": 0.744,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_scooter_bell": {
+      "files": [
+        "sfx/world_scooter_bell_0.mp3",
+        "sfx/world_scooter_bell_1.mp3"
+      ],
+      "duration": 0.796,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_scooter_thump": {
+      "files": [
+        "sfx/world_scooter_thump_0.mp3",
+        "sfx/world_scooter_thump_1.mp3"
+      ],
+      "duration": 0.48,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_scooter_boost": {
+      "files": [
+        "sfx/world_scooter_boost_0.mp3",
+        "sfx/world_scooter_boost_1.mp3"
+      ],
+      "duration": 0.351,
       "source": "fal-ai/elevenlabs/sound-effects/v3"
     }
   }

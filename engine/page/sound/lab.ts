@@ -104,6 +104,44 @@ slider(beds, 'surf', 0, (v) => voice.set(SET.surf, v))
 slider(beds, 'under the sea', 0, (v) => { voice.set(SET.under, v); voice.set(SET.muffle, 20000 * (700 / 20000) ** v); voice.set(SET.cover, v) })
 slider(beds, 'rubble', 0, (v) => voice.set(SET.rumble, v))
 
+const vehicles = section('Vehicles: Gas, EV, Waymo & E-Scooter', 'Compare combustion engines against electric cars, autonomous Waymo/PayMo cues, and electric scooters.')
+let vKind = 0
+const vKindBtns: HTMLButtonElement[] = []
+const pickVehicleKind = (kind: number) => {
+  vKind = kind
+  voice.set(SET.engineKind, kind)
+  voice.flush()
+  vKindBtns.forEach((b, i) => b.classList.toggle('on', i === kind))
+}
+vKindBtns.push(button(vehicles, 'Gas car (V6)', () => pickVehicleKind(0)))
+vKindBtns.push(button(vehicles, 'Electric car (EV)', () => pickVehicleKind(1)))
+vKindBtns.push(button(vehicles, 'Electric scooter', () => pickVehicleKind(2)))
+vKindBtns[0].classList.add('on')
+slider(vehicles, 'speed / RPM', 0, (v) => {
+  voice.set(SET.engineKind, vKind)
+  voice.set(SET.engineRpm, v)
+  voice.set(SET.engineLoad, v > 0.02 ? 0.35 + 0.55 * v : 0)
+  voice.set(SET.roadRoll, v * 0.75)
+  voice.flush()
+})
+slider(vehicles, 'boost / turbo', 0, (v) => { voice.set(SET.turboBoost, v); voice.flush() })
+slider(vehicles, 'Waymo AVAS pass-by', 0, (v) => { voice.set(SET.waymoAvas, v); voice.flush() })
+button(vehicles, 'Gas start', () => hit(WORLD.carStart))
+button(vehicles, 'EV start', () => hit(WORLD.evStart))
+button(vehicles, 'EV door', () => hit(WORLD.evDoor))
+button(vehicles, 'EV boost', () => hit(WORLD.evBoost))
+button(vehicles, 'Scooter unlock', () => hit(WORLD.scooterUnlock))
+button(vehicles, 'Scooter lock', () => hit(WORLD.scooterLock))
+button(vehicles, 'Scooter bell', () => hit(WORLD.scooterBell))
+button(vehicles, 'Scooter boost', () => hit(WORLD.scooterBoost))
+button(vehicles, 'Waymo stuck chime', () => hit(WORLD.waymoStuckChime))
+button(vehicles, 'Waymo hazard tick', () => hit(WORLD.waymoHazardTick))
+button(vehicles, 'Waymo LiDAR scan', () => hit(WORLD.waymoLidarScan))
+button(vehicles, 'Waymo brake sigh', () => hit(WORLD.waymoBrakeSigh))
+button(vehicles, 'Waymo support beep', () => hit(WORLD.waymoSupportBeep))
+button(vehicles, 'Waymo reverse warble', () => hit(WORLD.waymoReverse))
+button(vehicles, 'Waymo yield chime', () => hit(WORLD.waymoYield))
+
 // Music: the place picks it. Each voice was found among thousands of random patterns by its rules.
 const tunes = section('Music that follows the place', `Composed here as it plays: for each voice ${TRIES} random patterns are scored against named rules and the best is kept. Pick a place; picking another hands over at the next bar.`)
 const music = conductor(voice)

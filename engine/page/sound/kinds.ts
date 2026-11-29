@@ -71,6 +71,24 @@ export const WORLD: Record<string, Patch> = {
   carBump: { how: 'struck', hard: 0.32, rough: 0.55, shape: 'skin', pitch: 66, ring: 0.11, damp: 0.9, bend: -0.25, air: { from: 520, to: 110, for: 0.1, gain: 0.55, q: 0.65 }, gain: 0.8 },
   carCrunch: { how: 'struck', hard: 0.72, rough: 0.95, shape: 'plate', pitch: 155, ring: 0.16, damp: 0.82, bend: -0.2, pieces: { count: 6, over: 0.22, spread: 0.45 }, air: { from: 2400, to: 260, for: 0.22, gain: 0.85, q: 0.5 }, gain: 0.88 },
   carHorn: { how: 'blown', hard: 0.9, rough: 0.15, shape: 'tube', pitch: 415, ring: 0.08, damp: 0.28, gain: 0.55 },
+  // Electric cars (EV) foley & motor surges: soft power-latch door, welcome chime + contactor click, electric torque surge.
+  evDoor: { how: 'struck', hard: 0.25, rough: 0.2, shape: 'lump', pitch: 118, ring: 0.06, damp: 0.85, air: { from: 900, to: 220, for: 0.11, gain: 0.3, q: 1.1 }, gain: 0.65 },
+  evStart: { how: 'struck', hard: 0.45, rough: 0.05, shape: 'cup', pitch: 587, ring: 0.55, damp: 0.25, bend: 0.18, gain: 0.65 },
+  evBoost: { how: 'struck', hard: 0.3, rough: 0.25, shape: 'hollow', pitch: 380, ring: 0.35, damp: 0.4, bend: 0.55, air: { from: 600, to: 3400, for: 0.35, gain: 0.45, q: 1.5 }, gain: 0.68 },
+  // Autonomous Waymo / robotaxi exterior cues (stuck alert, hazard relay, LiDAR scan, brake sigh, support chime, reverse warble, yield).
+  waymoStuckChime: { how: 'struck', hard: 0.4, rough: 0.04, shape: 'cup', pitch: 659, ring: 0.45, damp: 0.3, bend: -0.1, gain: 0.62 },
+  waymoHazardTick: { how: 'struck', hard: 0.8, rough: 0.1, shape: 'bar', pitch: 1480, ring: 0.04, damp: 0.85, gain: 0.48 },
+  waymoLidarScan: { how: 'rubbed', hard: 0.35, rough: 0.3, shape: 'hollow', pitch: 920, ring: 0.2, damp: 0.5, waver: 0.45, gain: 0.45 },
+  waymoBrakeSigh: { how: 'struck', hard: 0.15, rough: 0.7, shape: 'lump', pitch: 140, ring: 0.08, damp: 0.88, air: { from: 1800, to: 420, for: 0.24, gain: 0.55, q: 1.2 }, gain: 0.52 },
+  waymoSupportBeep: { how: 'struck', hard: 0.35, rough: 0.03, shape: 'cup', pitch: 784, ring: 0.5, damp: 0.28, bend: 0.12, gain: 0.58 },
+  waymoReverse: { how: 'blown', hard: 0.35, rough: 0.06, shape: 'hollow', pitch: 523, ring: 0.2, damp: 0.35, waver: 0.6, gain: 0.55 },
+  waymoYield: { how: 'struck', hard: 0.3, rough: 0.03, shape: 'cup', pitch: 880, ring: 0.42, damp: 0.3, bend: 0.1, gain: 0.55 },
+  // Electric scooters: rental unlock/lock digital chirps, handlebar ring-ring bell, hub-motor boost chirp, curb landing clack.
+  scooterUnlock: { how: 'struck', hard: 0.65, rough: 0.05, shape: 'bar', pitch: 1046, ring: 0.22, damp: 0.35, bend: 0.25, gain: 0.65 },
+  scooterLock: { how: 'struck', hard: 0.65, rough: 0.05, shape: 'bar', pitch: 784, ring: 0.18, damp: 0.4, bend: -0.25, gain: 0.6 },
+  scooterBell: { how: 'struck', hard: 0.95, rough: 0.03, shape: 'cup', pitch: 2349, ring: 0.55, damp: 0.12, gain: 0.72 },
+  scooterBoost: { how: 'struck', hard: 0.4, rough: 0.2, shape: 'bar', pitch: 680, ring: 0.22, damp: 0.45, bend: 0.55, gain: 0.58 },
+  scooterThump: { how: 'struck', hard: 0.65, rough: 0.45, shape: 'bar', pitch: 185, ring: 0.07, damp: 0.82, air: { from: 900, to: 260, for: 0.08, gain: 0.3, q: 0.9 }, gain: 0.65 },
   // The Cleave (#226), heard in the head (world.ts `cleave`). The point taken out: a small bright glint, opening upward.
   cleaveAim: { how: 'struck', hard: 0.95, rough: 0.05, shape: 'cup', pitch: 1568, ring: 0.9, damp: 0.2, bend: -0.12, air: { from: 2200, to: 7000, for: 0.28, gain: 0.3, q: 1.4 }, gain: 0.5 },
   // The seam being drawn: a glowing breath held for as long as it is, bent up as the stroke lengthens.
