@@ -1,10 +1,12 @@
 /* Voxelwright Audio Workbench: the page around the Voxelmorphism kit's parts.
-   The look is the kit's lit hardware (data-vx-look="lit" on <html>); this sheet lays out the
-   console and styles the page's own pieces: library rows, tags, scopes and the phone layout. */
+   The look is the kit's slim v1 hardware (data-vx-look="slim" on <html>): fine-pitch low-profile
+   floating keycaps, smoked polycarbonate plates, cobalt enamel main keys, and subtle backlit rims. */
 
 *, *::before, *::after { box-sizing: border-box; }
 
 :root {
+  --vx-look: slim;
+  --vx: 3px;
   --gap: calc(var(--vx) * 4);
   --panel: color-mix(in srgb, var(--vx-slate) 55%, var(--vx-ground));
   --panel-edge: color-mix(in srgb, var(--vx-steel) 45%, transparent);
@@ -18,6 +20,32 @@
   --safe-r: env(safe-area-inset-right, 0px);
   --safe-t: env(safe-area-inset-top, 0px);
 }
+
+html[data-vx-look="slim"][data-theme="dark"] {
+  --vx-ground: #0b0f17;
+  --vx-ink: #f0f4fa;
+  --vx-ink-quiet: #9eb0ca;
+  --lit-legend: #f0f4fa;
+  --vx-on-enamel: #ffffff;
+  --vx-danger-text: #ff7e70;
+  --vx-danger-legend: #ff8e80;
+  --vx-key: #242d3e;
+  --vx-chalk: #1a2130;
+  --vx-chalk-top: #37445a;
+  --vx-chalk-side: #111620;
+  --vx-slate: #151c28;
+  --vx-floor: #111620;
+  --vx-steel: #4e5d75;
+  --vx-enamel: #2154e4;
+  --vx-enamel-top: #4b79ff;
+  --vx-enamel-side: #173bb0;
+  --vx-signal: #60a8ff;
+}
+
+/* Fine 2px voxel pitch on slim keys & kbd caps for crisp low-profile machined bevels. */
+.vx-button, .vx-kbd { --vx: 2px; }
+.vx-button { min-block-size: 36px; padding-inline: 14px; font-weight: 600; letter-spacing: 0.015em; text-shadow: 0 1px 2px rgb(0 0 0 / .45); }
+.vx-button[data-vx-kind="main"] { color: #ffffff; }
 
 html {
   background: var(--vx-ground);
@@ -70,7 +98,7 @@ code { font-family: var(--mono); font-size: 0.85em; }
 
 .status-strip { display: flex; align-items: center; gap: calc(var(--vx) * 4); flex-wrap: nowrap; }
 .status-strip .vx-badge { white-space: nowrap; font-size: 0.8125rem; }
-.status-strip .vx-button { --vx: 3px; white-space: nowrap; font-size: 0.8125rem; }
+.status-strip .vx-button { --vx: 2px; white-space: nowrap; font-size: 0.8125rem; }
 .status-strip .vx-button .vx-lamp, .drafts-key .vx-lamp { margin-inline-end: 6px; }
 
 /* ── Workspace: library | groove | detail ─────────────────────────────── */
@@ -92,7 +120,7 @@ code { font-family: var(--mono); font-size: 0.85em; }
 .filter-row { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: calc(var(--vx) * 3); align-items: center; }
 .filter-row .vx-select { --vx: 3px; min-inline-size: 0; }
 .filter-row .vx-select select { font-size: 0.8125rem; }
-.unsaved-key { --vx: 3px; white-space: nowrap; font-size: 0.8125rem; }
+.unsaved-key { --vx: 2px; white-space: nowrap; font-size: 0.8125rem; }
 
 /* Library rows: the page's own, so a long list costs no GPU canvases. */
 .item-list { display: grid; gap: 3px; }
@@ -184,7 +212,7 @@ code { font-family: var(--mono); font-size: 0.85em; }
 .station-stripe { width: 5px; align-self: stretch; margin-block: -6px; background: var(--st-accent); box-shadow: 0 0 10px color-mix(in srgb, var(--st-accent) 45%, transparent); }
 .freq { font: 600 0.9375rem var(--mono); color: var(--st-accent); font-variant-numeric: tabular-nums; }
 .station-head { display: flex; align-items: center; justify-content: space-between; gap: calc(var(--vx) * 3); }
-.station-head .vx-button { --vx: 3px; font-size: 0.8125rem; }
+.station-head .vx-button { --vx: 2px; font-size: 0.8125rem; }
 .station-count { font: 600 0.75rem var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--vx-ink-quiet); }
 .new-station { display: grid; gap: calc(var(--vx) * 3); padding-block-start: calc(var(--vx) * 2); }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: calc(var(--vx) * 3); }
@@ -212,7 +240,7 @@ code { font-family: var(--mono); font-size: 0.85em; }
 .inspector-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; color: var(--vx-ink-quiet); }
 .inspector-actions { display: flex; align-items: center; gap: calc(var(--vx) * 3); flex: none; }
 .inspector-actions .vx-kbd { margin-inline-start: -4px; }
-.back-key { --vx: 3px; justify-self: start; font-size: 0.8125rem; }
+.back-key { --vx: 2px; justify-self: start; font-size: 0.8125rem; }
 .mobile-back { display: none; }
 
 .audition { display: grid; grid-template-columns: minmax(0, 1fr); gap: calc(var(--vx) * 5); }
@@ -226,7 +254,7 @@ code { font-family: var(--mono); font-size: 0.85em; }
 .scope-file { font: 0.6875rem var(--mono); color: var(--vx-ink-quiet); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wave-canvas { display: block; width: 100%; height: 84px; cursor: pointer; touch-action: manipulation; }
 .scope-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
-.scope-play { --vx: 3px; min-inline-size: 76px; font-size: 0.8125rem; }
+.scope-play { --vx: 2px; min-inline-size: 76px; font-size: 0.8125rem; }
 .scope-metrics { display: flex; flex-wrap: wrap; gap: 4px 12px; font: 0.75rem var(--mono); font-variant-numeric: tabular-nums; color: var(--vx-ink); }
 .scope-metrics b { font-weight: 500; color: var(--vx-ink-quiet); margin-inline-end: 4px; font-size: 0.625rem; letter-spacing: 0.08em; }
 .scope-empty p { color: var(--vx-ink-quiet); font-size: 0.875rem; }
@@ -241,7 +269,7 @@ code { font-family: var(--mono); font-size: 0.85em; }
 .draft-prompt { font-size: 0.8125rem; color: var(--vx-ink-quiet); }
 .draft-prompt b { color: var(--amber); font-weight: 600; }
 .key-row { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: calc(var(--vx) * 3); }
-.key-row .vx-button { --vx: 3px; font-size: 0.8125rem; white-space: nowrap; }
+.key-row .vx-button { --vx: 2px; font-size: 0.8125rem; white-space: nowrap; }
 
 .panel { display: grid; gap: calc(var(--vx) * 4); min-width: 0; }
 .panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
@@ -347,7 +375,7 @@ code { font-family: var(--mono); font-size: 0.85em; }
   border-block-start: 1px solid var(--panel-edge);
   background: color-mix(in srgb, var(--vx-slate) 35%, var(--vx-ground));
 }
-.transport-key { --vx: 4px; min-inline-size: 64px; min-block-size: 52px; justify-content: center; }
+.transport-key { --vx: 2px; min-inline-size: 56px; min-block-size: 48px; justify-content: center; }
 .transport-glyph { font-size: 1.1rem; line-height: 1; }
 .readout { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; min-height: 52px; padding: 6px 14px; }
 .readout-text { min-width: 0; }
@@ -383,17 +411,18 @@ code { font-family: var(--mono); font-size: 0.85em; }
 /* ── Phone: master and detail, one at a time ─────────────────────────── */
 
 @media (max-width: 860px) {
-  .deck { flex-wrap: wrap; gap: calc(var(--vx) * 2) calc(var(--vx) * 3); padding: calc(var(--vx) * 2) calc(var(--vx) * 4); }
+  .deck { flex-wrap: wrap; gap: calc(var(--vx) * 3) calc(var(--vx) * 3); padding: calc(var(--vx) * 4) calc(var(--vx) * 4) calc(var(--vx) * 3); }
   .brand-sub { display: none; }
   .brand-mark { width: 24px; height: 24px; padding: 4px; }
-  .status-strip { margin-inline-start: auto; gap: calc(var(--vx) * 2); }
+  .status-strip { margin-inline-start: auto; gap: calc(var(--vx) * 4); }
   .status-strip .vx-button { font-size: 0.75rem; }
-  .mode-bank { order: 3; width: 100%; margin: 0; --vx: 4px; }
+  .mode-bank { order: 3; width: 100%; margin: 0; --vx: 3px; }
   .mode-bank label { font-size: 12px; }
-  /* every key a thumb meets is 11 voxels of 4 px: 44 px */
-  .status-strip .vx-button, .sidebar-head .vx-select, .unsaved-key, .station-head .vx-button,
-  .back-key, .key-row .vx-button, .scope-play, .loop-key, .ctl .vx-select, .inspector-actions .vx-button,
-  .var-bank, .draft-tags .vx-toggle-group, .ctl-bank .vx-toggle-group { --vx: 4px; }
+  /* every key a thumb meets is at least 44 px tall while keeping slim 2px voxel pitch */
+  .status-strip .vx-button, .unsaved-key, .station-head .vx-button,
+  .back-key, .key-row .vx-button, .scope-play, .inspector-actions .vx-button { --vx: 2px; min-block-size: 44px; }
+  .sidebar-head .vx-select, .loop-key, .ctl .vx-select,
+  .var-bank, .draft-tags .vx-toggle-group, .ctl-bank .vx-toggle-group { --vx: 3px; min-block-size: 44px; }
   #btn-drafts-pill { display: none; }
   .readout-clock #pb-dur, .clock-sep { display: none; }
   .tab-count { display: none; }
@@ -408,8 +437,8 @@ code { font-family: var(--mono); font-size: 0.85em; }
   .sidebar-head { padding: calc(var(--vx) * 3) calc(var(--vx) * 4); }
   .sidebar-body { padding: calc(var(--vx) * 2) calc(var(--vx) * 3) calc(var(--vx) * 4); }
 
-  .detail { padding: calc(var(--vx) * 4) calc(var(--vx) * 4) calc(var(--vx) * 8); gap: calc(var(--vx) * 5); }
-  .inspector-head { flex-direction: column; gap: calc(var(--vx) * 3); }
+  .detail { padding: calc(var(--vx) * 5) calc(var(--vx) * 4) calc(var(--vx) * 8); gap: calc(var(--vx) * 5); }
+  .inspector-head { flex-direction: column; gap: calc(var(--vx) * 5); }
   .inspector-actions { align-self: stretch; }
   .inspector-title { font-size: 1.3rem; }
   .rack, .rack-import { grid-template-columns: minmax(0, 1fr); gap: calc(var(--vx) * 5); }
@@ -418,7 +447,7 @@ code { font-family: var(--mono); font-size: 0.85em; }
   .station-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .station-grid .span-2 { grid-column: 1 / -1; }
   .switches.inline { grid-auto-flow: row; }
-  .form-actions { flex-direction: column; align-items: stretch; }
+  .form-actions { flex-direction: column; align-items: stretch; gap: calc(var(--vx) * 5); }
   .key-row { justify-content: stretch; }
   .key-row .vx-button { flex: 1 1 auto; }
   .track-row { grid-template-columns: auto minmax(0, 1fr); row-gap: 6px; }
