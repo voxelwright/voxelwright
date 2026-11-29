@@ -1,0 +1,957 @@
+{
+  "version": 1,
+  "generatedAt": "2026-11-29T15:54:10.292Z",
+  "music": {
+    "town": {
+      "file": "music/town.mp3",
+      "duration": 27.64,
+      "bpm": 116,
+      "loop": true,
+      "source": "lyria-3-clip-preview",
+      "sha256": "7650db8ebfb689df"
+    },
+    "snow": {
+      "file": "music/snow.mp3",
+      "duration": 22.23,
+      "bpm": 60,
+      "loop": true,
+      "source": "lyria-3-clip-preview",
+      "sha256": "f1b954043aa62fee"
+    },
+    "coast": {
+      "file": "music/coast.mp3",
+      "duration": 24.31,
+      "bpm": 84,
+      "loop": true,
+      "source": "lyria-3-clip-preview",
+      "sha256": "922948040da06260"
+    },
+    "night": {
+      "file": "music/night.mp3",
+      "duration": 27.64,
+      "bpm": 66,
+      "loop": true,
+      "source": "lyria-3-clip-preview",
+      "sha256": "2ddd680bd08abe73"
+    },
+    "sea": {
+      "file": "music/sea.mp3",
+      "duration": 27.17,
+      "bpm": 48,
+      "loop": true,
+      "source": "lyria-3-clip-preview",
+      "sha256": "e3d9ff231ddf9f9f"
+    },
+    "making": {
+      "file": "music/making.mp3",
+      "duration": 28.14,
+      "bpm": 122,
+      "loop": true,
+      "source": "lyria-3-clip-preview",
+      "sha256": "c8d8ad6428380c03"
+    },
+    "danger": {
+      "file": "music/danger.mp3",
+      "duration": 28.34,
+      "bpm": 138,
+      "loop": true,
+      "source": "lyria-3-clip-preview",
+      "sha256": "4088cc14d97806af"
+    }
+  },
+  "radio": {
+    "fillmore": {
+      "file": "radio/fillmore.mp3",
+      "duration": 169.91,
+      "bpm": 108,
+      "loop": true,
+      "source": "lyria-3-pro-preview",
+      "sha256": "de5ed5a141ff7c14"
+    },
+    "twinpeaks": {
+      "file": "radio/twinpeaks.mp3",
+      "duration": 162.51,
+      "bpm": 86,
+      "loop": true,
+      "source": "lyria-3-pro-preview",
+      "sha256": "3ebf6a531c0e043c"
+    },
+    "baydrive": {
+      "file": "radio/baydrive.mp3",
+      "duration": 158.91,
+      "bpm": 116,
+      "loop": true,
+      "source": "lyria-3-pro-preview",
+      "sha256": "86fe84ed1df8181c"
+    }
+  },
+  "beds": {
+    "rain": {
+      "file": "beds/rain.mp3",
+      "duration": 11.4,
+      "loop": true,
+      "source": "fal-ai/elevenlabs/sound-effects/v3",
+      "sha256": "1c063185380b652d"
+    },
+    "wind": {
+      "file": "beds/wind.mp3",
+      "duration": 11.4,
+      "loop": true,
+      "source": "fal-ai/elevenlabs/sound-effects/v3",
+      "sha256": "90871c3b1517b27a"
+    },
+    "fire": {
+      "file": "beds/fire.mp3",
+      "duration": 9.4,
+      "loop": true,
+      "source": "fal-ai/elevenlabs/sound-effects/v3",
+      "sha256": "34d116940fdfc5e3"
+    },
+    "surf": {
+      "file": "beds/surf.mp3",
+      "duration": 13.2,
+      "loop": true,
+      "source": "fal-ai/elevenlabs/sound-effects/v3",
+      "sha256": "af573fe5dac90b06"
+    },
+    "under": {
+      "file": "beds/under.mp3",
+      "duration": 9.4,
+      "loop": true,
+      "source": "fal-ai/elevenlabs/sound-effects/v3",
+      "sha256": "eb9e0d55a669f98c"
+    },
+    "rumble": {
+      "file": "beds/rumble.mp3",
+      "duration": 7.5,
+      "loop": true,
+      "source": "fal-ai/elevenlabs/sound-effects/v3",
+      "sha256": "986cccb5d5336489"
+    },
+    "engine": {
+      "file": "beds/engine.mp3",
+      "duration": 7.55,
+      "loop": true,
+      "source": "fal-ai/elevenlabs/sound-effects/v3",
+      "sha256": "000362bd11197843"
+    },
+    "road": {
+      "file": "beds/road.mp3",
+      "duration": 9.4,
+      "loop": true,
+      "source": "fal-ai/elevenlabs/sound-effects/v3",
+      "sha256": "973bdf31afccae9c"
+    },
+    "tire": {
+      "file": "beds/tire.mp3",
+      "duration": 5.6,
+      "loop": true,
+      "source": "fal-ai/elevenlabs/sound-effects/v3",
+      "sha256": "2fc7910c7b0f8ee2"
+    },
+    "turbo": {
+      "file": "beds/turbo.mp3",
+      "duration": 5.6,
+      "loop": true,
+      "source": "fal-ai/elevenlabs/sound-effects/v3",
+      "sha256": "b3171ae73c88da5b"
+    },
+    "engine_high": {
+      "file": "beds/engine_high.mp3",
+      "duration": 7.55,
+      "loop": true,
+      "source": "fal-ai/elevenlabs/sound-effects/v3",
+      "sha256": "f535b5ddcf30295d"
+    },
+    "scooter_roll": {
+      "file": "beds/scooter_roll.mp3",
+      "duration": 7.5,
+      "loop": true,
+      "source": "fal-ai/elevenlabs/sound-effects/v3",
+      "sha256": "6f98b8ec06b29875"
+    },
+    "scooter_motor": {
+      "file": "beds/scooter_motor.mp3",
+      "duration": 5.6,
+      "loop": true,
+      "source": "fal-ai/elevenlabs/sound-effects/v3",
+      "sha256": "843be34138324170"
+    },
+    "ev_hum": {
+      "file": "beds/ev_hum.mp3",
+      "duration": 7.5,
+      "loop": true,
+      "source": "fal-ai/elevenlabs/sound-effects/v3",
+      "sha256": "c0e96f4f4a39df1a"
+    },
+    "ev_motor": {
+      "file": "beds/ev_motor.mp3",
+      "duration": 7.55,
+      "loop": true,
+      "source": "fal-ai/elevenlabs/sound-effects/v3",
+      "sha256": "b88d40ba1e12b83f"
+    },
+    "waymo_avas": {
+      "file": "beds/waymo_avas.mp3",
+      "duration": 7.5,
+      "loop": true,
+      "source": "fal-ai/elevenlabs/sound-effects/v3",
+      "sha256": "2375921435c6e411"
+    }
+  },
+  "sfx": {
+    "hit_brick": {
+      "files": [
+        "sfx/hit_brick_0.mp3",
+        "sfx/hit_brick_1.mp3"
+      ],
+      "duration": 0.52,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "hit_concrete": {
+      "files": [
+        "sfx/hit_concrete_0.mp3",
+        "sfx/hit_concrete_1.mp3"
+      ],
+      "duration": 0.561,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "hit_rock": {
+      "files": [
+        "sfx/hit_rock_0.mp3"
+      ],
+      "duration": 0.465,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "hit_asphalt": {
+      "files": [
+        "sfx/hit_asphalt_0.mp3"
+      ],
+      "duration": 0.475,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "hit_plaster": {
+      "files": [
+        "sfx/hit_plaster_0.mp3"
+      ],
+      "duration": 0.48,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "hit_roofing": {
+      "files": [
+        "sfx/hit_roofing_0.mp3"
+      ],
+      "duration": 0.52,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_place": {
+      "files": [
+        "sfx/world_place_0.mp3"
+      ],
+      "duration": 0.48,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "break_brick": {
+      "files": [
+        "sfx/break_brick_0.mp3",
+        "sfx/break_brick_1.mp3"
+      ],
+      "duration": 0.92,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "break_concrete": {
+      "files": [
+        "sfx/break_concrete_0.mp3",
+        "sfx/break_concrete_1.mp3"
+      ],
+      "duration": 1.28,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "break_rock": {
+      "files": [
+        "sfx/break_rock_0.mp3"
+      ],
+      "duration": 1,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "break_plaster": {
+      "files": [
+        "sfx/break_plaster_0.mp3"
+      ],
+      "duration": 0.88,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "hit_glass": {
+      "files": [
+        "sfx/hit_glass_0.mp3"
+      ],
+      "duration": 0.485,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "break_glass": {
+      "files": [
+        "sfx/break_glass_0.mp3",
+        "sfx/break_glass_1.mp3"
+      ],
+      "duration": 1.043,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "hit_steel": {
+      "files": [
+        "sfx/hit_steel_0.mp3"
+      ],
+      "duration": 1,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "break_steel": {
+      "files": [
+        "sfx/break_steel_0.mp3"
+      ],
+      "duration": 1.117,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "hit_lamp": {
+      "files": [
+        "sfx/hit_lamp_0.mp3"
+      ],
+      "duration": 0.493,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "hit_wood": {
+      "files": [
+        "sfx/hit_wood_0.mp3",
+        "sfx/hit_wood_1.mp3"
+      ],
+      "duration": 0.481,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "break_wood": {
+      "files": [
+        "sfx/break_wood_0.mp3",
+        "sfx/break_wood_1.mp3"
+      ],
+      "duration": 0.713,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "hit_earth": {
+      "files": [
+        "sfx/hit_earth_0.mp3"
+      ],
+      "duration": 0.48,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "hit_grass": {
+      "files": [
+        "sfx/hit_grass_0.mp3"
+      ],
+      "duration": 0.48,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "hit_sand": {
+      "files": [
+        "sfx/hit_sand_0.mp3"
+      ],
+      "duration": 0.48,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "hit_leaves": {
+      "files": [
+        "sfx/hit_leaves_0.mp3"
+      ],
+      "duration": 0.398,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "break_earth": {
+      "files": [
+        "sfx/break_earth_0.mp3"
+      ],
+      "duration": 0.829,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "break_leaves": {
+      "files": [
+        "sfx/break_leaves_0.mp3"
+      ],
+      "duration": 0.476,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_crack": {
+      "files": [
+        "sfx/world_crack_0.mp3",
+        "sfx/world_crack_1.mp3"
+      ],
+      "duration": 0.64,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_boom": {
+      "files": [
+        "sfx/world_boom_0.mp3",
+        "sfx/world_boom_1.mp3"
+      ],
+      "duration": 2.2,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_shot": {
+      "files": [
+        "sfx/world_shot_0.mp3"
+      ],
+      "duration": 0.875,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "combat_shockwave_boom": {
+      "files": [
+        "sfx/combat_shockwave_boom_0.mp3"
+      ],
+      "duration": 2,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "combat_shockwave_crack": {
+      "files": [
+        "sfx/combat_shockwave_crack_0.mp3"
+      ],
+      "duration": 0.6,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "combat_shockwave_occluded": {
+      "files": [
+        "sfx/combat_shockwave_occluded_0.mp3"
+      ],
+      "duration": 1.6,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "hit_water": {
+      "files": [
+        "sfx/hit_water_0.mp3"
+      ],
+      "duration": 0.68,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "delivery_spill": {
+      "files": [
+        "sfx/delivery_spill_0.mp3"
+      ],
+      "duration": 0.368,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_body_bump": {
+      "files": [
+        "sfx/world_body_bump_0.mp3"
+      ],
+      "duration": 0.378,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_car_bump": {
+      "files": [
+        "sfx/world_car_bump_0.mp3",
+        "sfx/world_car_bump_1.mp3"
+      ],
+      "duration": 0.64,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_car_crunch": {
+      "files": [
+        "sfx/world_car_crunch_0.mp3",
+        "sfx/world_car_crunch_1.mp3"
+      ],
+      "duration": 0.894,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_car_door": {
+      "files": [
+        "sfx/world_car_door_0.mp3",
+        "sfx/world_car_door_1.mp3"
+      ],
+      "duration": 0.585,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_car_start": {
+      "files": [
+        "sfx/world_car_start_0.mp3",
+        "sfx/world_car_start_1.mp3"
+      ],
+      "duration": 1.256,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_car_shift": {
+      "files": [
+        "sfx/world_car_shift_0.mp3",
+        "sfx/world_car_shift_1.mp3"
+      ],
+      "duration": 0.381,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_car_pop": {
+      "files": [
+        "sfx/world_car_pop_0.mp3",
+        "sfx/world_car_pop_1.mp3"
+      ],
+      "duration": 0.471,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_car_thump": {
+      "files": [
+        "sfx/world_car_thump_0.mp3",
+        "sfx/world_car_thump_1.mp3"
+      ],
+      "duration": 0.6,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "radio_click": {
+      "files": [
+        "sfx/radio_click_0.mp3"
+      ],
+      "duration": 0.455,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "radio_static": {
+      "files": [
+        "sfx/radio_static_0.mp3"
+      ],
+      "duration": 0.328,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "radio_whoosh": {
+      "files": [
+        "sfx/radio_whoosh_0.mp3",
+        "sfx/radio_whoosh_1.mp3"
+      ],
+      "duration": 0.554,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "radio_whoosh_tail": {
+      "files": [
+        "sfx/radio_whoosh_tail_0.mp3"
+      ],
+      "duration": 0.6,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_cleave_aim": {
+      "files": [
+        "sfx/world_cleave_aim_0.mp3"
+      ],
+      "duration": 0.84,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_cleave_draw": {
+      "files": [
+        "sfx/world_cleave_draw_0.mp3"
+      ],
+      "duration": 1.327,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_cleave_strike": {
+      "files": [
+        "sfx/world_cleave_strike_0.mp3"
+      ],
+      "duration": 1.2,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_rewind": {
+      "files": [
+        "sfx/world_rewind_0.mp3"
+      ],
+      "duration": 0.115,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "combat_parry_clash": {
+      "files": [
+        "sfx/combat_parry_clash_0.mp3",
+        "sfx/combat_parry_clash_1.mp3"
+      ],
+      "duration": 1.055,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "combat_parry_sparks": {
+      "files": [
+        "sfx/combat_parry_sparks_0.mp3"
+      ],
+      "duration": 0.52,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "combat_blunt_hit": {
+      "files": [
+        "sfx/combat_blunt_hit_0.mp3"
+      ],
+      "duration": 0.52,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "combat_blade_stab": {
+      "files": [
+        "sfx/combat_blade_stab_0.mp3"
+      ],
+      "duration": 0.6,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "combat_blade_scrape": {
+      "files": [
+        "sfx/combat_blade_scrape_0.mp3"
+      ],
+      "duration": 0.84,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_car_horn": {
+      "files": [
+        "sfx/world_car_horn_0.mp3"
+      ],
+      "duration": 1,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "combat_saber_ignite": {
+      "files": [
+        "sfx/combat_saber_ignite_0.mp3"
+      ],
+      "duration": 0.92,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "combat_saber_retract": {
+      "files": [
+        "sfx/combat_saber_retract_0.mp3"
+      ],
+      "duration": 0.72,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "combat_saber_hum": {
+      "files": [
+        "sfx/combat_saber_hum_0.mp3"
+      ],
+      "duration": 1.7,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "combat_saber_swing": {
+      "files": [
+        "sfx/combat_saber_swing_0.mp3",
+        "sfx/combat_saber_swing_1.mp3"
+      ],
+      "duration": 0.64,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "combat_saber_clash": {
+      "files": [
+        "sfx/combat_saber_clash_0.mp3",
+        "sfx/combat_saber_clash_1.mp3"
+      ],
+      "duration": 0.84,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "combat_laser_sizzle": {
+      "files": [
+        "sfx/combat_laser_sizzle_0.mp3"
+      ],
+      "duration": 0.6,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "combat_laser_hum": {
+      "files": [
+        "sfx/combat_laser_hum_0.mp3"
+      ],
+      "duration": 1.061,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "combat_bullet_crack": {
+      "files": [
+        "sfx/combat_bullet_crack_0.mp3",
+        "sfx/combat_bullet_crack_1.mp3"
+      ],
+      "duration": 0.48,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "combat_ricochet": {
+      "files": [
+        "sfx/combat_ricochet_0.mp3",
+        "sfx/combat_ricochet_1.mp3"
+      ],
+      "duration": 0.64,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "combat_tennis_pop": {
+      "files": [
+        "sfx/combat_tennis_pop_0.mp3",
+        "sfx/combat_tennis_pop_1.mp3"
+      ],
+      "duration": 0.48,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "combat_tennis_frame": {
+      "files": [
+        "sfx/combat_tennis_frame_0.mp3"
+      ],
+      "duration": 0.48,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "combat_tennis_bounce": {
+      "files": [
+        "sfx/combat_tennis_bounce_0.mp3",
+        "sfx/combat_tennis_bounce_1.mp3"
+      ],
+      "duration": 0.436,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "combat_tennis_net": {
+      "files": [
+        "sfx/combat_tennis_net_0.mp3"
+      ],
+      "duration": 0.48,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "delivery_order": {
+      "files": [
+        "sfx/delivery_order_0.mp3"
+      ],
+      "duration": 0.64,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "delivery_chat": {
+      "files": [
+        "sfx/delivery_chat_0.mp3"
+      ],
+      "duration": 0.48,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "delivery_tap": {
+      "files": [
+        "sfx/delivery_tap_0.mp3"
+      ],
+      "duration": 0.48,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "delivery_scan": {
+      "files": [
+        "sfx/delivery_scan_0.mp3"
+      ],
+      "duration": 0.48,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "delivery_seal": {
+      "files": [
+        "sfx/delivery_seal_0.mp3"
+      ],
+      "duration": 0.342,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "delivery_eat": {
+      "files": [
+        "sfx/delivery_eat_0.mp3",
+        "sfx/delivery_eat_1.mp3"
+      ],
+      "duration": 0.47,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "delivery_finger": {
+      "files": [
+        "sfx/delivery_finger_0.mp3"
+      ],
+      "duration": 0.52,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "delivery_cash": {
+      "files": [
+        "sfx/delivery_cash_0.mp3"
+      ],
+      "duration": 0.715,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "delivery_likes": {
+      "files": [
+        "sfx/delivery_likes_0.mp3"
+      ],
+      "duration": 0.715,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "delivery_thud": {
+      "files": [
+        "sfx/delivery_thud_0.mp3"
+      ],
+      "duration": 0.386,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "delivery_door": {
+      "files": [
+        "sfx/delivery_door_0.mp3"
+      ],
+      "duration": 0.68,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "stunt_bank": {
+      "files": [
+        "sfx/stunt_bank_0.mp3"
+      ],
+      "duration": 0.72,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "stunt_tier": {
+      "files": [
+        "sfx/stunt_tier_0.mp3"
+      ],
+      "duration": 0.385,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "stunt_bust": {
+      "files": [
+        "sfx/stunt_bust_0.mp3"
+      ],
+      "duration": 0.6,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_step": {
+      "files": [
+        "sfx/world_step_0.mp3",
+        "sfx/world_step_1.mp3",
+        "sfx/world_step_2.mp3"
+      ],
+      "duration": 0.467,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_step_soft": {
+      "files": [
+        "sfx/world_step_soft_0.mp3",
+        "sfx/world_step_soft_1.mp3",
+        "sfx/world_step_soft_2.mp3"
+      ],
+      "duration": 0.333,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_step_loose": {
+      "files": [
+        "sfx/world_step_loose_0.mp3",
+        "sfx/world_step_loose_1.mp3",
+        "sfx/world_step_loose_2.mp3"
+      ],
+      "duration": 0.477,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_catch": {
+      "files": [
+        "sfx/world_catch_0.mp3"
+      ],
+      "duration": 0.68,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_cut": {
+      "files": [
+        "sfx/world_cut_0.mp3"
+      ],
+      "duration": 1,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_ev_door": {
+      "files": [
+        "sfx/world_ev_door_0.mp3",
+        "sfx/world_ev_door_1.mp3"
+      ],
+      "duration": 0.522,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_waymo_stuck_chime": {
+      "files": [
+        "sfx/world_waymo_stuck_chime_0.mp3",
+        "sfx/world_waymo_stuck_chime_1.mp3"
+      ],
+      "duration": 0.84,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_waymo_hazard_tick": {
+      "files": [
+        "sfx/world_waymo_hazard_tick_0.mp3",
+        "sfx/world_waymo_hazard_tick_1.mp3"
+      ],
+      "duration": 0.48,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_ev_start": {
+      "files": [
+        "sfx/world_ev_start_0.mp3",
+        "sfx/world_ev_start_1.mp3"
+      ],
+      "duration": 1.07,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_ev_boost": {
+      "files": [
+        "sfx/world_ev_boost_0.mp3",
+        "sfx/world_ev_boost_1.mp3"
+      ],
+      "duration": 0.72,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_waymo_brake_sigh": {
+      "files": [
+        "sfx/world_waymo_brake_sigh_0.mp3",
+        "sfx/world_waymo_brake_sigh_1.mp3"
+      ],
+      "duration": 0.598,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_waymo_lidar_scan": {
+      "files": [
+        "sfx/world_waymo_lidar_scan_0.mp3",
+        "sfx/world_waymo_lidar_scan_1.mp3"
+      ],
+      "duration": 0.88,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_waymo_support_beep": {
+      "files": [
+        "sfx/world_waymo_support_beep_0.mp3",
+        "sfx/world_waymo_support_beep_1.mp3"
+      ],
+      "duration": 0.88,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_waymo_yield": {
+      "files": [
+        "sfx/world_waymo_yield_0.mp3",
+        "sfx/world_waymo_yield_1.mp3"
+      ],
+      "duration": 0.72,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_waymo_reverse": {
+      "files": [
+        "sfx/world_waymo_reverse_0.mp3",
+        "sfx/world_waymo_reverse_1.mp3"
+      ],
+      "duration": 1,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_scooter_lock": {
+      "files": [
+        "sfx/world_scooter_lock_0.mp3",
+        "sfx/world_scooter_lock_1.mp3"
+      ],
+      "duration": 0.557,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_scooter_unlock": {
+      "files": [
+        "sfx/world_scooter_unlock_0.mp3",
+        "sfx/world_scooter_unlock_1.mp3"
+      ],
+      "duration": 0.744,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_scooter_bell": {
+      "files": [
+        "sfx/world_scooter_bell_0.mp3",
+        "sfx/world_scooter_bell_1.mp3"
+      ],
+      "duration": 0.796,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_scooter_thump": {
+      "files": [
+        "sfx/world_scooter_thump_0.mp3",
+        "sfx/world_scooter_thump_1.mp3"
+      ],
+      "duration": 0.48,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_scooter_boost": {
+      "files": [
+        "sfx/world_scooter_boost_0.mp3",
+        "sfx/world_scooter_boost_1.mp3"
+      ],
+      "duration": 0.351,
+      "source": "fal-ai/elevenlabs/sound-effects/v3"
+    }
+  }
+}

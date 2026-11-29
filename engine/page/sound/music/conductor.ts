@@ -19,7 +19,10 @@ const SETTLE = 4
 
 interface Piece { mood: string; seed: number; sections: Section[]; layers: number[]; figure?: Line; asked: number; done: number; /** The step of its section that is given next, and the moment that step falls. */ step: number; at: number; /** The step at which it is to stop, if it has been told to. */ stop: number | null }
 
+let nextChannelId = 0
+
 export function conductor(voice: Sound, seed = (Math.random() * 2 ** 31) | 0) {
+  const aiChannel = `conductor-${++nextChannelId}`
   // Beside this module, so that a static folder (#450) finds it as the page server does.
   const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
   const waiting = new Map<number, (s: Section) => void>()
@@ -28,13 +31,22 @@ export function conductor(voice: Sound, seed = (Math.random() * 2 ** 31) | 0) {
   const ask = (want: Omit<Want, 'id'>) => new Promise<Section>((done) => { const id = ++asks; waiting.set(id, done); worker.postMessage({ id, ...want } satisfies Want) })
 
   let wanted: string | null = null, since = 0, piece: Piece | null = null, next: Piece | null = null, quiet = 0, pieces = 0, on = true
+  let aiMood: string | null = null
   /** How much of the music is in, 0 to 1, when someone says (a realm's rule); null lets a piece come in and thin by itself. And whether pieces follow each other with no quiet between. */
   let drive: number | null = null, steady = false
   /** Beats a minute in place of the mood's own (0: its own). It is the pace of the piece playing, from its next step: nothing is composed again for it. */
   let pace = 0
   const layersOf = (p: Piece, index: number) => { if (drive === null) return p.layers[index]; const most = Math.max(...resolve(p.mood).voices.map((v) => v.layer)); return Math.max(1, Math.min(most, Math.round(1 + drive * (most - 1)))) }
+  /** Uses Google AI track playback for plain moods/radio stations present in the AI manifest; custom realm-rule modes (`like|0|mode`) stay procedural. */
+  const canUseAiTrack = (mood: string | null): mood is string => !!mood && !mood.includes('|') && !!voice.ai?.hasTrack(mood)
+  const stopAiTrack = (fadeSec = 0.6) => {
+    if (aiMood !== null) {
+      voice.ai?.playTrack(aiChannel, null, { fadeSec })
+      aiMood = null
+    }
+  }
   /** For whoever shows it: what is playing, and each section as it starts. */
-  const state = { mood: null as string | null, section: null as Section | null, index: 0, layers: 0, pace: 0, composed: 0, ms: 0, onsection: null as null | ((s: Section, index: number, layers: number) => void) }
+  const state = { mood: null as string | null, section: null as Section | null, index: 0, layers: 0, pace: 0, composed: 0, ms: 0, source: 'synth' as 'ai' | 'synth', onsection: null as null | ((s: Section, index: number, layers: number) => void) }
 
   /** A new piece of a mood, its first section asked for; it starts when that has come, no sooner than `at`. */
   const begin = (mood: string, at: number, takingOver = false): Piece => {
@@ -70,21 +82,60 @@ export function conductor(voice: Sound, seed = (Math.random() * 2 ** 31) | 0) {
       pace = 0
       piece = null
       next = null
+      stopAiTrack(0.06)
       voice.hush(BUS.music)
       if (!mood) { state.mood = null; return }
-      if (on) piece = begin(mood, t + delay, true)
+      if (on && canUseAiTrack(mood)) {
+        const info = voice.ai!.trackInfo(mood)
+        aiMood = mood
+        state.mood = mood
+        state.source = 'ai'
+        state.pace = info?.bpm ?? resolve(mood).bpm
+        state.layers = 4
+        voice.ai!.playTrack(aiChannel, mood, { fadeSec: 0.14, delaySec: delay, pace: 0, drive })
+        return
+      }
+      if (on) { state.source = 'synth'; piece = begin(mood, t + delay, true) }
     },
     /** How much of the music is in, 0 to 1 (null: a piece builds and thins by itself), and whether pieces follow with no quiet between. */
-    set drive(v: number | null) { drive = v === null ? null : Math.min(1, Math.max(0, v)) },
+    set drive(v: number | null) { drive = v === null ? null : Math.min(1, Math.max(0, v)); if (aiMood) voice.ai?.updateTrack(aiChannel, { drive }) },
     get drive() { return drive },
     set steady(v: boolean) { steady = v },
     /** Music on or off altogether. */
-    set on(v: boolean) { on = v; if (!v) { piece = next = null; voice.hush(BUS.music); state.mood = null } },
+    set on(v: boolean) { on = v; if (!v) { piece = next = null; stopAiTrack(0.15); voice.hush(BUS.music); state.mood = null } },
     get on() { return on },
     /** Once a frame or so. */
     tick() {
       if (!on || !voice.running) return
       const t = voice.context.currentTime
+      // Google AI track playback path for moods/radio stations in `ai/manifest.json`.
+      if (canUseAiTrack(wanted)) {
+        if (aiMood !== wanted && t - since >= SETTLE) {
+          piece = null
+          next = null
+          voice.hush(BUS.music)
+          const fadeSec = since === -Infinity ? 0.35 : 1.15
+          aiMood = wanted
+          const info = voice.ai!.trackInfo(wanted)
+          state.mood = wanted
+          state.source = 'ai'
+          state.pace = pace > 0 ? pace : (info?.bpm ?? resolve(wanted).bpm)
+          state.layers = drive === null ? 4 : Math.max(1, Math.round(1 + drive * 3))
+          voice.ai!.playTrack(aiChannel, wanted, { fadeSec, pace, drive })
+        } else if (aiMood === wanted) {
+          const info = voice.ai!.trackInfo(wanted)
+          state.mood = wanted
+          state.source = 'ai'
+          state.pace = pace > 0 ? pace : (info?.bpm ?? resolve(wanted).bpm)
+          voice.ai!.updateTrack(aiChannel, { pace, drive })
+        }
+        return
+      }
+      if (aiMood !== null && t - since >= SETTLE) {
+        stopAiTrack(since === -Infinity ? 0.25 : 0.9)
+        state.source = 'synth'
+        if (!wanted) state.mood = null
+      }
       // The place has changed and held: the piece playing is told at which step to stop (the next bar line, or the
       // next beat), and the new one is asked for. It starts on the very moment the old one stops.
       if (wanted !== (next ?? piece)?.mood && t - since >= SETTLE) {

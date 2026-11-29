@@ -2063,8 +2063,8 @@ async function main() {
     },
     audio: {
       drive: (v) => ears?.drive(v),
-      event: (kind, force) => ears?.carEvent(kind, force),
-      horn: (on) => ears?.horn(on),
+      event: (kind, force, powertrain) => ears?.carEvent(kind, force, powertrain),
+      horn: (on, powertrain) => ears?.horn(on, powertrain),
       radio: (action) => { if (action === 'cycle') ears?.radio.cycle(1); else if (action === 'next') void ears?.radio.nextTrack(); else if (action === 'prev') void ears?.radio.prevTrack(); else if (action === 'open') openRadioPicker(); else ears?.radio.setDriving(action === 'enter') },
     },
   })
@@ -3267,6 +3267,12 @@ async function main() {
       },
       onShout: (info) => {
         window.dispatchEvent(new CustomEvent('voxelwright:robotaxi-shout', { detail: info }))
+      },
+      onRobotaxiAudio: (info) => {
+        ears?.robotaxiEvent(info.kind, info.at)
+      },
+      onWaymoNear: (info) => {
+        ears?.waymoNear(info)
       },
     })
     streetLife = life

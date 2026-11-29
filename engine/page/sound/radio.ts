@@ -6,6 +6,7 @@
 // upgraded auto-fading `[data-panel="radio-toast"]` notifications, and stereo-panned Doppler pass-by whooshes.
 import { BUS, SET, type Sound } from './sound.ts'
 import type { Patch } from './patch.ts'
+import { tagCues } from './ai.ts'
 import { conductor } from './music/conductor.ts'
 import type { Hud } from '../hud.ts'
 import {
@@ -67,6 +68,8 @@ export const RADIO_PATCHES: Record<'click' | 'static' | 'whoosh' | 'whooshTail',
   // Receding low-mid pressure wake that sweeps slightly inward after the peak pass.
   whooshTail: { how: 'struck', hard: 0.12, rough: 0.9, shape: 'hollow', pitch: 76, ring: 0.06, damp: 0.95, bend: -0.65, air: { from: 920, to: 130, for: 0.38, gain: 1, q: 0.95 }, gain: 0.85 },
 }
+
+tagCues(RADIO_PATCHES, (k) => `radio_${k.replace(/[A-Z]/g, (ch) => `_${ch.toLowerCase()}`)}`)
 
 export interface NearMissDetail {
   side?: number
@@ -320,7 +323,11 @@ export function createRadio(
       if (current <= 0) return null
       const st = STATIONS[current]
       const curated = CURATED_PLAYLISTS.fm.find((c) => c.id === st.id)
-      return { title: st.name, artist: curated?.subtitle ?? `${st.freq} FM · Live Procedural` }
+      const aiBacked = !!voice.ai?.hasTrack(st.id)
+      return {
+        title: st.name,
+        artist: aiBacked ? `${st.freq} FM · Google AI (Lyria)` : (curated?.subtitle ?? `${st.freq} FM · Live Procedural`),
+      }
     }
     const snap = providerMap[activeProvider].snapshot()
     if (snap.track) return snap.track

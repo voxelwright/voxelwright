@@ -7,6 +7,7 @@ import type { Living } from './living.ts'
 import type { Struck } from './told.ts'
 import { BUS, type Sound } from './sound/sound.ts'
 import type { Patch } from './sound/patch.ts'
+import { tagCue } from './sound/ai.ts'
 
 export type StuntKind = 'drift' | 'air' | 'spin' | 'nearmiss' | 'speed'
 export type StuntPhase = 'idle' | 'active' | 'banked' | 'busted'
@@ -127,6 +128,9 @@ const BUST_TONE: Patch = {
   how: 'struck', hard: 0.18, rough: 0.25, shape: 'lump',
   pitch: 128, ring: 0.22, damp: 0.85, gain: 0.22,
 }
+tagCue(BANK_CHIME, 'stunt_bank')
+tagCue(TIER_TICK, 'stunt_tier')
+tagCue(BUST_TONE, 'stunt_bust')
 const TIER_PITCHES = [587.33, 659.25, 739.99, 880, 987.77] // D5, E5, F#5, A5, B5
 
 const wrap = (a: number): number => {
