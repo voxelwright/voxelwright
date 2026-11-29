@@ -2,3 +2,7 @@
 [mcp_servers.voxelwright-game]
 command = "node"
 args = ["engine/studio/mcp.mjs"]
+
+[mcp_servers.voxelwright-audio]
+command = "node"
+args = ["engine/sound/workbench/mcp.mjs"]

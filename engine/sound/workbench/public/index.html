@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Voxelwright Audio Workbench</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23f5a623'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='monospace' font-weight='800' font-size='14' fill='%230b0e13'%3EVW%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="app" class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">VW</span>
+        <div class="brand-copy">
+          <h1>Audio Workbench</h1>
+          <span class="brand-sub">SFX · Beds · Music · FM Radio · MCP</span>
+        </div>
+      </div>
+
+      <nav class="mode-tabs" role="tablist" aria-label="Audio categories">
+        <button class="mode-tab active" data-tab="sfx" role="tab" aria-selected="true">
+          Sound Effects <span class="tab-count" id="count-sfx">0</span>
+        </button>
+        <button class="mode-tab" data-tab="bed" role="tab" aria-selected="false">
+          Beds &amp; Loops <span class="tab-count" id="count-bed">0</span>
+        </button>
+        <button class="mode-tab" data-tab="music" role="tab" aria-selected="false">
+          Place Music <span class="tab-count" id="count-music">0</span>
+        </button>
+        <button class="mode-tab" data-tab="radio" role="tab" aria-selected="false">
+          Radio Stations <span class="tab-count" id="count-radio">0</span>
+        </button>
+      </nav>
+
+      <div class="status-strip">
+        <button id="btn-drafts-pill" class="pill pill-draft" hidden title="Save all staged drafts">
+          <span class="dot dot-amber"></span>
+          <span id="drafts-count-label">0 unsaved</span>
+        </button>
+        <button id="btn-save-all" class="btn btn-sm btn-accent" hidden>Save All</button>
+        <span class="pill" id="pill-fal" title="fal.ai ElevenLabs SFX v3 API key status">
+          <span class="dot" id="dot-fal"></span>fal.ai
+        </span>
+        <span class="pill" id="pill-gemini" title="Google AI Gemini Lyria 3 API key status">
+          <span class="dot" id="dot-gemini"></span>Lyria 3
+        </span>
+        <button id="btn-mcp-info" class="pill pill-mcp" title="MCP integration details for AI agents">
+          <span class="dot dot-ok"></span>MCP Ready
+        </button>
+      </div>
+    </header>
+
+    <main id="workspace" class="workspace">
+      <aside id="sidebar" class="sidebar"></aside>
+      <section id="detail" class="detail"></section>
+    </main>
+
+    <footer class="player-bar" id="player-bar">
+      <div class="player-left">
+        <button id="pb-toggle" class="icon-btn primary" title="Play / Stop (Space)" aria-label="Play or Stop">&#9654;</button>
+        <div class="player-meta">
+          <div id="pb-title" class="player-title">Ready to audition</div>
+          <div id="pb-sub" class="player-sub">Click any sound or press Space · ↑/↓ navigate · R quick regenerate · ⌘S save draft</div>
+        </div>
+      </div>
+      <div class="player-center">
+        <span id="pb-time" class="mono">0:00</span>
+        <input id="pb-seek" type="range" min="0" max="1000" value="0" aria-label="Seek audio">
+        <span id="pb-dur" class="mono">0:00</span>
+      </div>
+      <div class="player-right">
+        <label class="toggle-chip" title="Loop playback">
+          <input id="pb-loop" type="checkbox">
+          <span>Loop</span>
+        </label>
+        <label class="vol-wrap" title="Monitor volume">
+          <span class="muted">Vol</span>
+          <input id="pb-vol" type="range" min="0" max="100" value="85" aria-label="Volume">
+        </label>
+      </div>
+    </footer>
+  </div>
+
+  <dialog id="mcp-dialog" class="modal">
+    <div class="modal-head">
+      <h2>MCP Access for AI Agents</h2>
+      <button class="icon-btn" id="mcp-close" aria-label="Close">&times;</button>
+    </div>
+    <div class="modal-body" id="mcp-body"></div>
+  </dialog>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

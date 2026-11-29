@@ -13,6 +13,29 @@
 import { BUS, CEILING, SET } from './dsp.ts'
 import type { Patch } from './patch.ts'
 
+export interface AiRadioTrack {
+  id: string
+  title?: string
+  artist?: string
+  file: string
+  duration: number
+  bpm?: number
+  loop?: boolean
+  source?: string
+  sha256?: string
+}
+
+export interface AiRadioStation {
+  id: string
+  name: string
+  freq: string
+  accent: string
+  subtitle?: string
+  bpm?: number
+  builtin?: boolean
+  tracks: AiRadioTrack[]
+}
+
 export interface AiTrackEntry {
   file: string
   duration: number
@@ -20,6 +43,7 @@ export interface AiTrackEntry {
   loop?: boolean
   source?: string
   sha256?: string
+  tracks?: AiRadioTrack[]
 }
 
 export interface AiSfxEntry {
@@ -33,6 +57,7 @@ export interface AiManifest {
   generatedAt?: string
   music: Record<string, AiTrackEntry>
   radio: Record<string, AiTrackEntry>
+  stations?: AiRadioStation[]
   beds: Record<string, AiTrackEntry>
   sfx: Record<string, AiSfxEntry>
 }
@@ -74,12 +99,18 @@ export interface AiAudio {
   readonly enabled: boolean
   /** Snapshot of loaded counts and playback telemetry for `/page/sound/lab.html` and checks. */
   readonly stats: AiAudioStats
+  /** FM radio stations (built-in + custom) loaded from `manifest.json`, if present. */
+  readonly stations: readonly AiRadioStation[]
   /** Returns true if a Google AI music or radio track exists for `mood` in the loaded manifest. */
   hasTrack(mood: string): boolean
   /** Returns metadata for a music or radio track, if present. */
   trackInfo(mood: string): AiTrackEntry | null
+  /** Returns the currently playing or selected track metadata for a radio station mood, if multi-track. */
+  currentRadioTrack(mood: string): AiRadioTrack | null
+  /** Steps to the next (+1) or previous (-1) track on a multi-track radio station. Returns false if station has <= 1 track. */
+  stepStationTrack(mood: string, step?: 1 | -1): boolean
   /** Crossfades a named music channel ('ambient' | 'radio' | unique id) to `mood`, or stops it when null. */
-  playTrack(channel: string, mood: string | null, opts?: { fadeSec?: number; pace?: number; drive?: number | null; delaySec?: number }): boolean
+  playTrack(channel: string, mood: string | null, opts?: { fadeSec?: number; pace?: number; drive?: number | null; delaySec?: number; trackIndex?: number }): boolean
   /** Updates live playback pace/drive on a playing AI music channel without restarting it. */
   updateTrack(channel: string, opts: { pace?: number; drive?: number | null }): void
   /** Immediately hushes/stops all active AI music tracks (used by `voice.hush(BUS.music)`). */
@@ -193,6 +224,7 @@ interface ActiveBed {
 
 interface ActiveTrack {
   mood: string
+  trackIndex: number
   source: AudioBufferSourceNode
   gain: GainNode
   filter: BiquadFilterNode
@@ -303,7 +335,8 @@ export function createAiAudio(
   // Live beds & tracks.
   const activeBeds = new Map<BedName, ActiveBed>()
   const activeTracks = new Map<string, ActiveTrack>()
-  const wantedTracks = new Map<string, { mood: string | null; token: number; pace: number; drive: number | null; fadeSec: number }>()
+  const wantedTracks = new Map<string, { mood: string | null; trackIndex: number; token: number; pace: number; drive: number | null; fadeSec: number }>()
+  const stationTrackIndices = new Map<string, number>()
   let trackToken = 0
   let sfxPlayed = 0
 
@@ -394,6 +427,7 @@ export function createAiAudio(
           generatedAt: json.generatedAt,
           music: json.music ?? {},
           radio: json.radio ?? {},
+          stations: Array.isArray(json.stations) ? json.stations : undefined,
           beds: json.beds ?? {},
           sfx: json.sfx ?? {},
         }
@@ -406,14 +440,46 @@ export function createAiAudio(
     })
     .catch(() => false)
 
+  const stationPlaylist = (mood: string): AiRadioTrack[] => {
+    if (!manifest || mode !== 'ai') return []
+    const st = manifest.stations?.find((s) => s.id === mood)
+    if (st && st.tracks.length > 0) return st.tracks
+    const r = manifest.radio[mood]
+    if (r?.tracks && r.tracks.length > 0) return r.tracks
+    return []
+  }
+
   const trackEntry = (mood: string): AiTrackEntry | null => {
     if (!manifest || mode !== 'ai') return null
-    return manifest.music[mood] ?? manifest.radio[mood] ?? null
+    if (manifest.music[mood]) return manifest.music[mood]
+    if (manifest.radio[mood]) return manifest.radio[mood]
+    const st = manifest.stations?.find((s) => s.id === mood)
+    if (st && st.tracks.length > 0) {
+      const first = st.tracks[0]
+      return {
+        file: first.file,
+        duration: first.duration,
+        bpm: first.bpm ?? st.bpm,
+        loop: st.tracks.length === 1 ? first.loop !== false : false,
+        source: first.source,
+        sha256: first.sha256,
+        tracks: st.tracks,
+      }
+    }
+    return null
+  }
+
+  const currentRadioTrack = (mood: string): AiRadioTrack | null => {
+    const list = stationPlaylist(mood)
+    if (!list.length) return null
+    const idx = ((stationTrackIndices.get(mood) ?? 0) % list.length + list.length) % list.length
+    return list[idx] ?? null
   }
 
   const stopTrackNode = (track: ActiveTrack, fadeSec = 0.6) => {
     const now = context.currentTime
     const fade = Math.max(0.02, fadeSec)
+    track.source.onended = null
     try {
       track.gain.gain.cancelScheduledValues(now)
       track.gain.gain.setValueAtTime(Math.max(0.0001, track.gain.gain.value), now)
@@ -441,7 +507,7 @@ export function createAiAudio(
   const playTrack = (
     channel: string,
     mood: string | null,
-    o: { fadeSec?: number; pace?: number; drive?: number | null; delaySec?: number } = {},
+    o: { fadeSec?: number; pace?: number; drive?: number | null; delaySec?: number; trackIndex?: number } = {},
   ): boolean => {
     const fadeSec = o.fadeSec ?? 1.1
     const pace = o.pace ?? 0
@@ -449,7 +515,7 @@ export function createAiAudio(
     const delaySec = o.delaySec ?? 0
 
     if (!mood || mode !== 'ai') {
-      wantedTracks.set(channel, { mood: null, token: ++trackToken, pace: 0, drive: null, fadeSec })
+      wantedTracks.set(channel, { mood: null, trackIndex: 0, token: ++trackToken, pace: 0, drive: null, fadeSec })
       const cur = activeTracks.get(channel)
       if (cur) {
         stopTrackNode(cur, fadeSec)
@@ -460,7 +526,7 @@ export function createAiAudio(
 
     const entry = trackEntry(mood)
     if (!entry) {
-      wantedTracks.set(channel, { mood: null, token: ++trackToken, pace: 0, drive: null, fadeSec })
+      wantedTracks.set(channel, { mood: null, trackIndex: 0, token: ++trackToken, pace: 0, drive: null, fadeSec })
       const cur = activeTracks.get(channel)
       if (cur) {
         stopTrackNode(cur, fadeSec)
@@ -469,20 +535,30 @@ export function createAiAudio(
       return false
     }
 
+    const playlist = stationPlaylist(mood)
+    const multiTrack = playlist.length > 1
+    const desiredIdx = multiTrack
+      ? (((o.trackIndex ?? stationTrackIndices.get(mood) ?? 0) % playlist.length) + playlist.length) % playlist.length
+      : 0
+    if (multiTrack) stationTrackIndices.set(mood, desiredIdx)
+    const activeItem = multiTrack ? playlist[desiredIdx] : null
+    const fileToPlay = activeItem?.file ?? entry.file
+    const baseBpm = activeItem?.bpm ?? entry.bpm ?? 0
+
     const cur = activeTracks.get(channel)
     const want = wantedTracks.get(channel)
-    if (cur && cur.mood === mood) {
+    if (cur && cur.mood === mood && cur.trackIndex === desiredIdx && o.trackIndex === undefined) {
       applyTrackControls(cur, pace, drive)
       return true
     }
-    if (want && want.mood === mood) {
+    if (want && want.mood === mood && want.trackIndex === desiredIdx && o.trackIndex === undefined) {
       want.pace = pace
       want.drive = drive
       return true
     }
 
     const myToken = ++trackToken
-    wantedTracks.set(channel, { mood, token: myToken, pace, drive, fadeSec })
+    wantedTracks.set(channel, { mood, trackIndex: desiredIdx, token: myToken, pace, drive, fadeSec })
 
     const startWithBuffer = (buf: AudioBuffer) => {
       const latest = wantedTracks.get(channel)
@@ -494,7 +570,7 @@ export function createAiAudio(
       }
       const src = context.createBufferSource()
       src.buffer = buf
-      src.loop = entry.loop !== false
+      src.loop = multiTrack ? false : entry.loop !== false
       const filter = context.createBiquadFilter()
       filter.type = 'lowpass'
       filter.frequency.value = 20000
@@ -508,20 +584,46 @@ export function createAiAudio(
       src.connect(filter)
       filter.connect(gain)
       gain.connect(musicInput)
+
+      if (multiTrack) {
+        // Preload the next track in the station playlist so track transitions are gapless.
+        const nextIdx = (desiredIdx + 1) % playlist.length
+        if (playlist[nextIdx]?.file) void loadBuffer(playlist[nextIdx].file)
+        src.onended = () => {
+          const still = wantedTracks.get(channel)
+          if (!still || still.token !== myToken || mode !== 'ai') return
+          playTrack(channel, mood, { fadeSec: 0.35, pace: still.pace, drive: still.drive, trackIndex: nextIdx })
+        }
+      }
+
       src.start(now)
 
-      const active: ActiveTrack = { mood, source: src, gain, filter, baseBpm: entry.bpm ?? 0 }
+      const active: ActiveTrack = { mood, trackIndex: desiredIdx, source: src, gain, filter, baseBpm }
       applyTrackControls(active, latest.pace, latest.drive)
       activeTracks.set(channel, active)
     }
 
-    const cached = buffers.get(entry.file)
+    const cached = buffers.get(fileToPlay)
     if (cached) {
       startWithBuffer(cached)
     } else {
-      void loadBuffer(entry.file).then((buf) => {
+      void loadBuffer(fileToPlay).then((buf) => {
         if (buf) startWithBuffer(buf)
       })
+    }
+    return true
+  }
+
+  const stepStationTrack = (mood: string, step: 1 | -1 = 1): boolean => {
+    const playlist = stationPlaylist(mood)
+    if (playlist.length <= 1) return false
+    const curIdx = stationTrackIndices.get(mood) ?? 0
+    const nextIdx = ((curIdx + step) % playlist.length + playlist.length) % playlist.length
+    stationTrackIndices.set(mood, nextIdx)
+    for (const [channel, want] of wantedTracks) {
+      if (want.mood === mood) {
+        playTrack(channel, mood, { fadeSec: 0.2, pace: want.pace, drive: want.drive, trackIndex: nextIdx })
+      }
     }
     return true
   }
@@ -540,7 +642,7 @@ export function createAiAudio(
     for (const [channel, track] of activeTracks) {
       stopTrackNode(track, fadeSec)
       activeTracks.delete(channel)
-      wantedTracks.set(channel, { mood: null, token: ++trackToken, pace: 0, drive: null, fadeSec })
+      wantedTracks.set(channel, { mood: null, trackIndex: 0, token: ++trackToken, pace: 0, drive: null, fadeSec })
     }
   }
 
@@ -935,8 +1037,13 @@ export function createAiAudio(
         activeBeds: [...activeBeds.keys()],
       }
     },
+    get stations(): readonly AiRadioStation[] {
+      return manifest?.stations ?? []
+    },
     hasTrack: (mood) => trackEntry(mood) !== null,
     trackInfo: (mood) => trackEntry(mood),
+    currentRadioTrack,
+    stepStationTrack,
     playTrack,
     updateTrack,
     hushMusic,

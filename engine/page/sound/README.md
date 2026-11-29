@@ -55,6 +55,14 @@ GEMINI_API_KEY=... node engine/sound/generate-ai-audio.mjs --provider gemini --o
 node engine/sound/generate-ai-audio.mjs --import /path/to/flow-music-exports
 ```
 
+To browse every sound, bed, place music track, and FM radio station interactively — inspect prompts/configs, quickly regenerate with same or tweaked settings, upload local audio files or import from links, audition A/B drafts before saving, and add/remove radio tracks or create new FM stations — launch the local Audio Workbench:
+
+```sh
+npm run audio   # opens http://127.0.0.1:5750 (also mounts Streamable HTTP MCP at POST /mcp)
+```
+
+The `voxelwright-audio` MCP server (`engine/sound/workbench/mcp.mjs`, configured in `.mcp.json`, `.claude/settings.json`, `.codex/config.toml`, and `.agents/plugins/voxelwright-audio/`) exposes all of these operations to AI agents and syncs live with an open workbench browser tab via SSE.
+
 To ask a model for a thing's sounds, or to stand a kept instrument in a shared world:
 
 ```sh
@@ -74,6 +82,7 @@ node test/heard.mjs     # the real page in Chrome, its sound tapped and measured
 node test/played.mjs    # the instruments in the lab, with real keys and touches
 node test/radio.mjs     # the radio's stations and whooshes in Node, then driving in Chrome (--node-only)
 node test/ai-audio.mjs  # Google AI Lyria 3 generator/importer + browser Web Audio replacement, spatialization & ceiling
+node test/audio-workbench.mjs # Audio Workbench library, HTTP API, stdio & HTTP MCP, radio CRUD, and Chrome UI
 ```
 
 `npm run check` in `engine/` runs all of these. A rule's sounds are checked by `node test/sounded.mjs` and `node plugins/sound/check.mjs`. No check can say whether a sound is good to hear: use the lab.
