@@ -11,6 +11,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { stripTypeScriptTypes } from 'node:module'
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { foreign, named } from '../../guard.mjs'
@@ -23,6 +24,10 @@ import { createAudioMcpHandler } from './mcp.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const publicDir = join(here, 'public')
+// The Voxelmorphism kit and the engine renderer it draws with, sent from the checkout the way
+// engine/kit/tools/serve.mjs sends them: same origin, so they work on loopback and Tailscale Serve alike.
+const engineDir = resolve(here, '../..')
+const KIT_ROOTS = ['kit', 'blocks', 'probe']
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -37,6 +42,38 @@ const MIME = {
   '.m4a': 'audio/mp4',
   '.flac': 'audio/flac',
   '.webm': 'audio/webm',
+  '.ts': 'text/javascript; charset=utf-8',
+  '.woff2': 'font/woff2',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+}
+
+/** Sends a file from engine/kit, engine/blocks or engine/probe; TypeScript goes out with its types stripped. */
+function serveKitFile(res, path) {
+  let rel
+  try {
+    rel = decodeURIComponent(path).replace(/^\/+/, '')
+  } catch {
+    return sendText(res, 400, 'Bad path')
+  }
+  const file = normalize(join(engineDir, rel))
+  const inside = file.slice(engineDir.length + 1)
+  // nothing outside the three folders, nothing whose name starts with a dot, nothing from node_modules
+  if (!file.startsWith(engineDir + sep) || !KIT_ROOTS.includes(inside.split(sep)[0]) || /(^|[/\\])\./.test(inside) || /node_modules/.test(inside)) {
+    return sendText(res, 403, 'Forbidden')
+  }
+  if (!existsSync(file) || !statSync(file).isFile()) return sendText(res, 404, 'Not found')
+  const type = MIME[extname(file).toLowerCase()]
+  if (!type) return sendText(res, 403, 'Forbidden')
+  if (file.endsWith('.ts')) {
+    try {
+      return sendText(res, 200, stripTypeScriptTypes(readFileSync(file, 'utf8')), type)
+    } catch (err) {
+      return sendText(res, 500, `${rel}: ${err.message}`)
+    }
+  }
+  res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' })
+  res.end(readFileSync(file))
 }
 
 function isAllowedHost(host) {
@@ -204,6 +241,10 @@ export async function createAudioWorkbenchServer({
         const filePath = join(publicDir, path.slice(1))
         if (!existsSync(filePath)) return sendText(res, 404, 'Not found')
         return sendText(res, 200, readFileSync(filePath, 'utf8'), MIME[extname(filePath)])
+      }
+
+      if (method === 'GET' && /^\/(kit|blocks|probe)\//.test(path)) {
+        return serveKitFile(res, path)
       }
 
       // ── Audio Files (saved pack + staged drafts) ────────────────────────
