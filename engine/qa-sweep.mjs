@@ -1059,13 +1059,13 @@ const SCENARIO_DEFS = [
           }
           const v = e.view()
           const flen = Math.hypot(v.forward[0], v.forward[2]) || 1
-          const dx = v.forward[0] / flen, dz = v.forward[2] / flen
-          let bx = Math.round(e.pose.x * 10 + dx * 180)
-          let bz = Math.round(e.pose.z * 10 + dz * 180)
+          const fx = v.forward[0] / flen, fz = v.forward[2] / flen
+          let bx = Math.round(e.pose.x * 10 + fx * 180)
+          let bz = Math.round(e.pose.z * 10 + fz * 180)
           let gy = Math.round(e.ground(bx / 10, bz / 10) * 10)
           for (const d of [140, 180, 220, 260, 320]) {
-            const tx = Math.round(e.pose.x * 10 + dx * d)
-            const tz = Math.round(e.pose.z * 10 + dz * d)
+            const tx = Math.round(e.pose.x * 10 + fx * d)
+            const tz = Math.round(e.pose.z * 10 + fz * d)
             const tg = Math.round(e.ground(tx / 10, tz / 10) * 10)
             if (tg <= 2 || (e.kind(tx, tg, tz) & 15) === 5 || (e.kind(tx, 0, tz) & 15) === 5) {
               bx = tx; bz = tz; gy = tg
