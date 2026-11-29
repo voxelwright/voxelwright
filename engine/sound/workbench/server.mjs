@@ -100,8 +100,17 @@ function isAllowedOrigin(req, extraOrigins = []) {
 }
 
 function safeEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false
-  return timingSafeEqual(Buffer.from(a), Buffer.from(b))
+  if (typeof a !== 'string' || typeof b !== 'string') return false
+  const ba = Buffer.from(a)
+  const bb = Buffer.from(b)
+  if (ba.length === 0 || ba.length !== bb.length) return false
+  return timingSafeEqual(ba, bb)
+}
+
+function isLoopbackOnlyHost(host) {
+  if (!host) return false
+  const h = String(host).replace(/:\d+$/, '').toLowerCase()
+  return h === '127.0.0.1' || h === 'localhost' || h === '[::1]'
 }
 
 async function readBody(req, limit = MAX_UPLOAD_BYTES) {
@@ -213,8 +222,12 @@ export async function createAudioWorkbenchServer({
   allowedHosts = [],
 } = {}) {
   const hosted = mode === 'hosted'
+  const normalizedOwner = String(ownerEmail || '').trim().toLowerCase()
   if (hosted && !originSecret) {
     throw new Error('hosted mode requires originSecret (AUDIO_WORKBENCH_ORIGIN_SECRET)')
+  }
+  if (hosted && !normalizedOwner) {
+    throw new Error('hosted mode requires ownerEmail (AUDIO_WORKBENCH_OWNER_EMAIL)')
   }
   const extraHosts = [...allowedHosts]
   const extraOrigins = []
@@ -227,7 +240,6 @@ export async function createAudioWorkbenchServer({
       throw new Error(`Invalid publicOrigin: ${publicOrigin}`)
     }
   }
-  const normalizedOwner = String(ownerEmail || '').trim().toLowerCase()
 
   const sseClients = new Set()
   const broadcast = (event) => {
@@ -265,7 +277,7 @@ export async function createAudioWorkbenchServer({
       }
     }
     const suppliedUser = String(req.headers['x-vw-auth-user'] || '').trim().toLowerCase()
-    const userOk = Boolean(suppliedUser) && (!normalizedOwner || suppliedUser === normalizedOwner)
+    const userOk = Boolean(normalizedOwner) && suppliedUser === normalizedOwner
     return {
       mode: 'access',
       authenticated: userOk,
@@ -294,7 +306,8 @@ export async function createAudioWorkbenchServer({
       const path = reqUrl.pathname
 
       // Local-only health probe for systemd/monitoring (no secrets or library details leaked).
-      if (readable && path === '/health' && (!hosted || isAllowedHost(req.headers.host))) {
+      const directLoopback = isLoopbackOnlyHost(req.headers.host) && !req.headers['x-forwarded-for']
+      if (readable && path === '/health' && (!hosted || directLoopback)) {
         if (method === 'HEAD') { res.writeHead(200); return res.end() }
         return sendJson(res, 200, { ok: true, mode })
       }
@@ -321,31 +334,33 @@ export async function createAudioWorkbenchServer({
         return false
       }
 
-      // ── Static Web App ──────────────────────────────────────────────────
-      if (readable && path === '/favicon.ico') {
-        res.writeHead(204)
-        return res.end()
-      }
-      if (readable && (path === '/' || path === '/index.html')) {
-        const html = readFileSync(join(publicDir, 'index.html'), 'utf8')
-        if (method === 'HEAD') {
-          res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-store' })
+      // ── Static Web App (local dev only; Cloudflare Static Assets serves hosted UI) ──
+      if (!hosted) {
+        if (readable && path === '/favicon.ico') {
+          res.writeHead(204)
           return res.end()
         }
-        return sendText(res, 200, html, MIME['.html'])
-      }
-      if (readable && (path === '/app.js' || path === '/styles.css')) {
-        const filePath = join(publicDir, path.slice(1))
-        if (!existsSync(filePath)) return sendText(res, 404, 'Not found')
-        if (method === 'HEAD') {
-          res.writeHead(200, { 'Content-Type': MIME[extname(filePath)], 'Cache-Control': 'no-store' })
-          return res.end()
+        if (readable && (path === '/' || path === '/index.html')) {
+          const html = readFileSync(join(publicDir, 'index.html'), 'utf8')
+          if (method === 'HEAD') {
+            res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-store' })
+            return res.end()
+          }
+          return sendText(res, 200, html, MIME['.html'])
         }
-        return sendText(res, 200, readFileSync(filePath, 'utf8'), MIME[extname(filePath)])
-      }
+        if (readable && (path === '/app.js' || path === '/styles.css')) {
+          const filePath = join(publicDir, path.slice(1))
+          if (!existsSync(filePath)) return sendText(res, 404, 'Not found')
+          if (method === 'HEAD') {
+            res.writeHead(200, { 'Content-Type': MIME[extname(filePath)], 'Cache-Control': 'no-store' })
+            return res.end()
+          }
+          return sendText(res, 200, readFileSync(filePath, 'utf8'), MIME[extname(filePath)])
+        }
 
-      if (readable && /^\/(kit|blocks|probe)\//.test(path)) {
-        return serveKitFile(res, path)
+        if (readable && /^\/(kit|blocks|probe)\//.test(path)) {
+          return serveKitFile(res, path)
+        }
       }
 
       // ── Audio Files (saved pack + staged drafts) ────────────────────────

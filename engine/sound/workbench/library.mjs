@@ -24,6 +24,8 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
+import { request as httpRequest } from 'node:http'
+import { request as httpsRequest } from 'node:https'
 import { isIP } from 'node:net'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, join, resolve } from 'node:path'
@@ -259,33 +261,59 @@ function isPrivateOrReservedIpv4(ip) {
   return false
 }
 
+function parseIpv6Groups(raw) {
+  let addr = raw
+  const lastColon = addr.lastIndexOf(':')
+  if (lastColon >= 0 && addr.slice(lastColon + 1).includes('.')) {
+    const v4 = addr.slice(lastColon + 1)
+    if (isIP(v4) !== 4) return null
+    const octets = v4.split('.').map((n) => Number.parseInt(n, 10))
+    const hi = ((octets[0] << 8) | octets[1]).toString(16)
+    const lo = ((octets[2] << 8) | octets[3]).toString(16)
+    addr = `${addr.slice(0, lastColon + 1)}${hi}:${lo}`
+  }
+  const halves = addr.split('::')
+  if (halves.length > 2) return null
+  const left = halves[0] ? halves[0].split(':') : []
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : []
+  const missing = 8 - (left.length + right.length)
+  if ((halves.length === 1 && missing !== 0) || (halves.length === 2 && missing < 1)) return null
+  const parts = halves.length === 2 ? [...left, ...Array(missing).fill('0'), ...right] : left
+  if (parts.length !== 8) return null
+  const groups = parts.map((p) => (/^[0-9a-f]{1,4}$/i.test(p) ? Number.parseInt(p, 16) : -1))
+  return groups.some((g) => g < 0 || g > 0xffff) ? null : groups
+}
+
 export function isPrivateOrReservedIp(rawIp) {
   const ip = String(rawIp || '').trim().toLowerCase().replace(/^\[|\]$/g, '').split('%')[0]
   const ver = isIP(ip)
   if (ver === 4) return isPrivateOrReservedIpv4(ip)
   if (ver !== 6) return true
-  if (ip === '::' || ip === '::1') return true
-  // IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1 or ::ffff:7f00:1)
-  if (ip.startsWith('::ffff:')) {
-    const tail = ip.slice('::ffff:'.length)
-    if (isIP(tail) === 4) return isPrivateOrReservedIpv4(tail)
-    const hexParts = tail.split(':')
-    if (hexParts.length === 2) {
-      const hi = Number.parseInt(hexParts[0], 16)
-      const lo = Number.parseInt(hexParts[1], 16)
-      if (Number.isInteger(hi) && Number.isInteger(lo) && hi >= 0 && hi <= 0xffff && lo >= 0 && lo <= 0xffff) {
-        return isPrivateOrReservedIpv4(`${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`)
-      }
-    }
-    return true
+  const g = parseIpv6Groups(ip)
+  if (!g) return true
+  const [g0, g1, g2, g3, g4, g5, g6, g7] = g
+  const hiZeros = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0
+  // ::/96 (unspecified ::, loopback ::1, deprecated IPv4-compatible ::w.x.y.z)
+  if (hiZeros && g5 === 0) return true
+  // ::ffff:0:0/96 (IPv4-mapped IPv6)
+  if (hiZeros && g5 === 0xffff) {
+    return isPrivateOrReservedIpv4(`${(g6 >> 8) & 255}.${g6 & 255}.${(g7 >> 8) & 255}.${g7 & 255}`)
   }
-  const firstGroup = ip.split(':')[0] || '0'
-  const first = Number.parseInt(firstGroup, 16)
-  if (!Number.isInteger(first)) return true
-  if ((first & 0xfe00) === 0xfc00) return true // fc00::/7 ULA
-  if ((first & 0xffc0) === 0xfe80) return true // fe80::/10 link-local
-  if ((first & 0xff00) === 0xff00) return true // ff00::/8 multicast
-  if (ip.startsWith('fd7a:115c:a1e0:')) return true // Tailscale IPv6
+  // ::ffff:0:0:0/96 (IPv4-translated)
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0) return true
+  // 64:ff9b::/96 and 64:ff9b:1::/48 (NAT64)
+  if (g0 === 0x0064 && g1 === 0xff9b && ((g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) || g2 === 0x0001)) return true
+  // 100::/64 (discard prefix)
+  if (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0) return true
+  // 2001::/32 (Teredo), 2001:db8::/32 (documentation), 2002::/16 (6to4)
+  if (g0 === 0x2001 && (g1 === 0 || g1 === 0x0db8)) return true
+  if (g0 === 0x2002) return true
+  // fc00::/7 (ULA, includes Tailscale fd7a:115c:a1e0::/48)
+  if ((g0 & 0xfe00) === 0xfc00) return true
+  // fe80::/10 (link-local), fec0::/10 (site-local), ff00::/8 (multicast)
+  if ((g0 & 0xffc0) === 0xfe80) return true
+  if ((g0 & 0xffc0) === 0xfec0) return true
+  if ((g0 & 0xff00) === 0xff00) return true
   return false
 }
 
@@ -343,27 +371,110 @@ export async function assertSafeRemoteUrl(rawUrl, { blockPrivate = true, lookupI
   return urlObj
 }
 
+/** Performs a single HTTP(S) GET with socket-level DNS IP validation (no TOCTOU rebinding) and timeout. */
+function fetchWithPinnedDns(urlObj, { lookupImpl = dnsLookup, timeoutMs = 30_000, maxBytes = MAX_UPLOAD_BYTES } = {}) {
+  const requester = urlObj.protocol === 'https:' ? httpsRequest : httpRequest
+  const safeLookup = (hostname, opts, cb) => {
+    const callback = typeof opts === 'function' ? opts : cb
+    const wantAll = typeof opts === 'object' && opts !== null && Boolean(opts.all)
+    Promise.resolve(lookupImpl(hostname, { all: true, verbatim: true }))
+      .then((records) => {
+        if (!Array.isArray(records) || records.length === 0) {
+          throw new Error(`Could not resolve hostname: ${hostname}`)
+        }
+        for (const rec of records) {
+          if (isPrivateOrReservedIp(rec?.address)) {
+            throw new Error('Blocked private or reserved IP address')
+          }
+        }
+        if (wantAll) callback(null, records)
+        else callback(null, records[0].address, records[0].family || (isIP(records[0].address) || 4))
+      })
+      .catch((err) => callback(err))
+  }
+
+  return new Promise((resolveReq, rejectReq) => {
+    let settled = false
+    const done = (fn, val) => {
+      if (settled) return
+      settled = true
+      fn(val)
+    }
+    const req = requester(
+      urlObj,
+      {
+        method: 'GET',
+        headers: { 'User-Agent': 'Voxelwright-Audio-Workbench/1.0' },
+        lookup: safeLookup,
+        timeout: timeoutMs,
+      },
+      (res) => {
+        const status = res.statusCode || 0
+        const statusText = res.statusMessage || ''
+        const headers = new Headers()
+        for (const [k, v] of Object.entries(res.headers)) {
+          if (v === undefined) continue
+          headers.set(k, Array.isArray(v) ? v.join(', ') : String(v))
+        }
+        if (status >= 300 && status < 400) {
+          res.resume()
+          return done(resolveReq, { status, statusText, ok: false, headers, buffer: Buffer.alloc(0) })
+        }
+        const chunks = []
+        let total = 0
+        res.on('data', (chunk) => {
+          total += chunk.length
+          if (total > maxBytes) {
+            req.destroy()
+            done(rejectReq, new Error(`Remote audio exceeds ${Math.round(maxBytes / 1024 / 1024)} MiB limit`))
+            return
+          }
+          chunks.push(chunk)
+        })
+        res.on('end', () => {
+          done(resolveReq, { status, statusText, ok: status >= 200 && status < 300, headers, buffer: Buffer.concat(chunks) })
+        })
+        res.on('error', (err) => done(rejectReq, err))
+      },
+    )
+    req.on('timeout', () => {
+      req.destroy()
+      done(rejectReq, new Error('Timed out fetching remote audio URL'))
+    })
+    req.on('error', (err) => done(rejectReq, err))
+    req.end()
+  })
+}
+
 /**
  * Downloads an audio file from an HTTP(S) URL into `destPath`.
- * Handles direct audio links natively via fetch(), and falls back to `yt-dlp` if installed when the URL is a webpage.
+ * Handles direct audio links natively via fetch(), and falls back to `yt-dlp` in local mode when installed.
  */
 export async function downloadAudioFromUrl(rawUrl, destDir, { fetchImpl = fetch, blockPrivate = false, lookupImpl = dnsLookup } = {}) {
   let urlObj = await assertSafeRemoteUrl(rawUrl, { blockPrivate, lookupImpl })
 
   mkdirSync(destDir, { recursive: true })
   let res
+  let preloadedBuf = null
   if (blockPrivate) {
     const maxRedirects = 5
     for (let hop = 0; hop <= maxRedirects; hop++) {
-      res = await fetchImpl(urlObj.href, {
-        redirect: 'manual',
-        headers: { 'User-Agent': 'Voxelwright-Audio-Workbench/1.0' },
-      })
+      if (fetchImpl === fetch) {
+        res = await fetchWithPinnedDns(urlObj, { lookupImpl, timeoutMs: 30_000, maxBytes: MAX_UPLOAD_BYTES })
+        preloadedBuf = res.buffer
+      } else {
+        res = await fetchImpl(urlObj.href, {
+          redirect: 'manual',
+          signal: AbortSignal.timeout(30_000),
+          headers: { 'User-Agent': 'Voxelwright-Audio-Workbench/1.0' },
+        })
+      }
       if (res.status >= 300 && res.status < 400) {
         const loc = res.headers.get('location')
         if (!loc) throw new Error(`Redirect without Location header (HTTP ${res.status})`)
         if (hop === maxRedirects) throw new Error('Too many redirects')
         urlObj = await assertSafeRemoteUrl(new URL(loc, urlObj.href).href, { blockPrivate: true, lookupImpl })
+        preloadedBuf = null
         continue
       }
       break
@@ -371,6 +482,7 @@ export async function downloadAudioFromUrl(rawUrl, destDir, { fetchImpl = fetch,
   } else {
     res = await fetchImpl(urlObj.href, {
       redirect: 'follow',
+      signal: AbortSignal.timeout(30_000),
       headers: { 'User-Agent': 'Voxelwright-Audio-Workbench/1.0' },
     })
   }
@@ -382,11 +494,11 @@ export async function downloadAudioFromUrl(rawUrl, destDir, { fetchImpl = fetch,
   const isHtml = contentType.includes('text/html') || contentType.includes('application/xhtml')
 
   if (isHtml) {
-    if (hasBinary('yt-dlp')) {
+    if (!blockPrivate && hasBinary('yt-dlp')) {
       const outTpl = join(destDir, 'ytdlp-import.%(ext)s')
       const run = spawnSync(
         'yt-dlp',
-        ['--no-playlist', '--proto', '=http,https', '-x', '--audio-format', 'mp3', '--audio-quality', '0', '-o', outTpl, urlObj.href],
+        ['--no-playlist', '--proto', '=http,https', '--max-filesize', String(MAX_UPLOAD_BYTES), '-x', '--audio-format', 'mp3', '--audio-quality', '0', '-o', outTpl, '--', urlObj.href],
         { encoding: 'utf8', timeout: 120_000 },
       )
       if (run.status === 0) {
@@ -398,28 +510,32 @@ export async function downloadAudioFromUrl(rawUrl, destDir, { fetchImpl = fetch,
       throw new Error(`yt-dlp failed to extract audio from URL: ${(run.stderr || run.stdout || '').trim().slice(0, 240)}`)
     }
     throw new Error(
-      'This URL returned an HTML webpage rather than a direct audio file. Paste a direct audio link (.mp3, .wav, .ogg, .m4a, .flac) or install yt-dlp (`brew install yt-dlp`) to import webpage audio links.',
+      blockPrivate
+        ? 'This URL returned an HTML webpage rather than a direct audio file. Paste a direct audio link (.mp3, .wav, .ogg, .m4a, .flac).'
+        : 'This URL returned an HTML webpage rather than a direct audio file. Paste a direct audio link (.mp3, .wav, .ogg, .m4a, .flac) or install yt-dlp (`brew install yt-dlp`) to import webpage audio links.',
     )
   }
 
-  const chunks = []
-  let total = 0
-  if (res.body && typeof res.body.getReader === 'function') {
-    const reader = res.body.getReader()
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      total += value.byteLength
-      if (total > MAX_UPLOAD_BYTES) throw new Error(`Remote audio exceeds ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} MiB limit`)
-      chunks.push(Buffer.from(value))
+  let bytes = preloadedBuf
+  if (!bytes) {
+    const chunks = []
+    let total = 0
+    if (res.body && typeof res.body.getReader === 'function') {
+      const reader = res.body.getReader()
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        total += value.byteLength
+        if (total > MAX_UPLOAD_BYTES) throw new Error(`Remote audio exceeds ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} MiB limit`)
+        chunks.push(Buffer.from(value))
+      }
+      bytes = Buffer.concat(chunks)
+    } else {
+      const buf = Buffer.from(await res.arrayBuffer())
+      if (buf.length > MAX_UPLOAD_BYTES) throw new Error(`Remote audio exceeds ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} MiB limit`)
+      bytes = buf
     }
-  } else {
-    const buf = Buffer.from(await res.arrayBuffer())
-    if (buf.length > MAX_UPLOAD_BYTES) throw new Error(`Remote audio exceeds ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} MiB limit`)
-    chunks.push(buf)
   }
-
-  const bytes = Buffer.concat(chunks)
   if (bytes.length < 128) throw new Error(`Downloaded file is too small to be valid audio (${bytes.length} bytes)`)
 
   const urlExt = extname(urlObj.pathname).toLowerCase()

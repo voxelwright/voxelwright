@@ -31,6 +31,13 @@ describe('hosted audio origin security (origin secret, owner auth, public saniti
       '::ffff:127.0.0.1',
       '::ffff:169.254.169.254',
       '::ffff:7f00:1',
+      '0:0:0:0:0:0:0:1',
+      '0:0:0:0:0:ffff:127.0.0.1',
+      '::127.0.0.1',
+      '64:ff9b::127.0.0.1',
+      '2002:7f00:0001::',
+      'fec0::1',
+      '100::1',
     ]) {
       assert.equal(isPrivateOrReservedIp(ip), true, `expected ${ip} to be blocked`)
     }
@@ -87,14 +94,28 @@ describe('hosted audio origin security (origin secret, owner auth, public saniti
     })
 
     try {
-      // 1. Direct request without X-VW-Origin-Secret is rejected with 403.
+      // 1. Direct request without X-VW-Origin-Secret is rejected with 403 (including multi-byte secret length oracle test).
       const direct = await fetch(`${srv.url}/api/library`)
       assert.equal(direct.status, 403)
+      const highByteSecret = '\u00e9'.repeat(originSecret.length)
+      const oracleRes = await fetch(`${srv.url}/api/library`, { headers: { 'X-VW-Origin-Secret': highByteSecret } })
+      assert.equal(oracleRes.status, 403)
 
-      // 2. Local /health works for systemd checks without leaking library data.
+      // Hosted mode fails closed if ownerEmail is missing.
+      await assert.rejects(() =>
+        createAudioWorkbenchServer({ port: 0, mode: 'hosted', originSecret, ownerEmail: '', outDir, catalogPath, stagingDir, writeRuntimeState: false }),
+      )
+
+      // 2. Local /health works for loopback checks, rejects proxied X-Forwarded-For without origin secret.
       const health = await fetch(`${srv.url}/health`)
       assert.equal(health.status, 200)
       assert.deepEqual(await health.json(), { ok: true, mode: 'hosted' })
+      const proxiedHealth = await fetch(`${srv.url}/health`, { headers: { 'X-Forwarded-For': '203.0.113.5' } })
+      assert.equal(proxiedHealth.status, 403)
+
+      // Hosted mode does not serve local dev static/kit routes even with origin secret.
+      const kitHosted = await fetch(`${srv.url}/kit/src/index.js`, { headers: { 'X-VW-Origin-Secret': originSecret } })
+      assert.equal(kitHosted.status, 404)
 
       // 3. Public read with origin secret (no X-VW-Auth-User) succeeds and strips paths/keys/drafts.
       const pubHeaders = { 'X-VW-Origin-Secret': originSecret }

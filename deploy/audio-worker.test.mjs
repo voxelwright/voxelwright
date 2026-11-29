@@ -4,6 +4,7 @@ import {
   audioSecurityHeaders,
   clearJwksCache,
   createAudioWorker,
+  hasUnsafePath,
   signSessionToken,
   verifyAccessJwt,
   verifySessionToken,
@@ -326,7 +327,42 @@ describe('audio-worker public listening, auth gates, CSRF, header stripping, and
     assert.equal(logout.headers.get('Location'), '/cdn-cgi/access/logout')
     assert.match(logout.headers.get('Set-Cookie') || '', /Max-Age=0/)
 
-    // 9. When VPS origin is unreachable, public listening seamlessly falls back to bundled static assets!
+    // 9. Path traversal / encoded dot-segments / cross-site logout / prototype pollution / JWKS cooldown.
+    for (const rawBad of [
+      '/audio/%2e%2e/%2e%2e/vw-yt/health',
+      '/audio/%2e%2e/kit/src/index.js',
+      '/api/%2e%2e/mcp',
+      '/audio/..%2fsecret',
+      '/api//library',
+      '/audio/a%00b.mp3',
+      '/audio/%252e%252e/vw-yt/health',
+    ]) {
+      assert.equal(hasUnsafePath(rawBad), true, `hasUnsafePath must reject ${rawBad}`)
+    }
+    assert.equal(hasUnsafePath('/audio/sfx/hit_brick.mp3'), false)
+
+    const beforeTraversal = originCalls.length
+    for (const badPath of [
+      '/audio/..%2fsecret',
+      '/api//library',
+      '/audio/a%00b.mp3',
+      '/audio/%252e%252e/vw-yt/health',
+    ]) {
+      const r = await worker.fetch(
+        new Request(`https://audio.voxelwright.world${badPath}`, { headers: { Cookie: sessionCookiePair } }),
+        env,
+      )
+      assert.equal(r.status, 400, `${badPath} must be rejected with 400 before routing/proxying`)
+    }
+    assert.equal(originCalls.length, beforeTraversal, 'traversal paths must never reach origin')
+
+    const crossSiteLogout = await worker.fetch(
+      new Request('https://audio.voxelwright.world/auth/logout', { headers: { 'Sec-Fetch-Site': 'cross-site' } }),
+      env,
+    )
+    assert.equal(crossSiteLogout.status, 403)
+
+    // 10. When VPS origin is unreachable, public listening seamlessly falls back to bundled static assets!
     originDown = true
     const fbLib = await worker.fetch(new Request('https://audio.voxelwright.world/api/library'), env)
     assert.equal(fbLib.status, 200)
@@ -334,13 +370,39 @@ describe('audio-worker public listening, auth gates, CSRF, header stripping, and
     assert.equal(fbData.items.length, 2)
     assert.equal(fbData.status.auth.authenticated, false)
 
+    // Prototype property lookup on static fallback /api/item must return 404 (not 200).
+    const protoItem = await worker.fetch(new Request('https://audio.voxelwright.world/api/item?id=toString'), env)
+    assert.equal(protoItem.status, 404)
+
     const fbAudio = await worker.fetch(new Request('https://audio.voxelwright.world/audio/sfx/hit_brick.mp3'), env)
     assert.equal(fbAudio.status, 200)
     assert.equal((await fbAudio.arrayBuffer()).byteLength, 4)
 
     // Security headers helper sanity check.
     const sec = audioSecurityHeaders(["'sha256-abc'"])
+    assert.match(sec['Content-Security-Policy'], /default-src 'self'/)
+    assert.match(sec['Content-Security-Policy'], /form-action 'self'/)
     assert.match(sec['Content-Security-Policy'], /frame-ancestors 'none'/)
     assert.match(sec['Content-Security-Policy'], /'sha256-abc'/)
+  })
+
+  it('throttles JWKS force-refresh on repeated unknown kid values', async () => {
+    const { pubJwk, signJwt } = await makeRsaFixture()
+    const now = 1_800_000_000
+    let jwksFetches = 0
+    const mockFetch = async (url) => {
+      if (String(url).endsWith('/cdn-cgi/access/certs')) {
+        jwksFetches++
+        return new Response(JSON.stringify({ keys: [pubJwk] }), { status: 200 })
+      }
+      throw new Error(`unexpected fetch: ${url}`)
+    }
+    const payload = { iss: BASE_ENV.ACCESS_TEAM_DOMAIN, aud: [BASE_ENV.ACCESS_AUD], email: BASE_ENV.OWNER_EMAIL, exp: now + 3600 }
+    for (let i = 0; i < 5; i++) {
+      const tok = await signJwt(payload, { alg: 'RS256', kid: `unknown-kid-${i}`, typ: 'JWT' })
+      const res = await verifyAccessJwt(tok, BASE_ENV, { fetchImpl: mockFetch, nowSec: now })
+      assert.equal(res.ok, false)
+    }
+    assert.ok(jwksFetches <= 2, `expected <= 2 JWKS fetches with cooldown, got ${jwksFetches}`)
   })
 })

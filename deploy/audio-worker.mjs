@@ -18,16 +18,18 @@
 const SESSION_COOKIE = '__Host-vw_audio_session'
 const SESSION_MAX_AGE_SEC = 24 * 60 * 60
 const JWKS_TTL_MS = 10 * 60 * 1000
+const JWKS_FORCE_COOLDOWN_MS = 60 * 1000
 const ORIGIN_API_TIMEOUT_MS = 8_000
 const ORIGIN_WRITE_TIMEOUT_MS = 180_000
 
 const te = new TextEncoder()
 const td = new TextDecoder()
 
-const jwksCache = new Map() // teamDomain -> { fetchedAt, keys: Map<kid, CryptoKey> }
+const jwksCache = new Map() // teamDomain -> { fetchedAt, lastForceRefreshAt, keys: Map<kid, CryptoKey> }
 
 export function audioCsp(hashes = []) {
   return [
+    "default-src 'self'",
     `script-src 'self'${hashes.map((h) => ` ${h}`).join('')}`,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
@@ -36,8 +38,24 @@ export function audioCsp(hashes = []) {
     "connect-src 'self'",
     "object-src 'none'",
     "base-uri 'self'",
+    "form-action 'self'",
     "frame-ancestors 'none'",
   ].join('; ')
+}
+
+/** Rejects dot-segments, encoded slashes/backslashes, double slashes, and null bytes before routing or proxying. */
+export function hasUnsafePath(rawPathname) {
+  if (typeof rawPathname !== 'string' || !rawPathname.startsWith('/')) return true
+  if (rawPathname.includes('//') || rawPathname.includes('\\') || /%(?:2f|5c|00|2e)/i.test(rawPathname)) return true
+  let decoded
+  try {
+    decoded = decodeURIComponent(rawPathname)
+  } catch {
+    return true
+  }
+  if (decoded.includes('\0') || decoded.includes('\\') || decoded.includes('//') || /%(?:2f|5c|00|2e)/i.test(decoded)) return true
+  if (/(^|\/)\.\.?(\/|$)/.test(rawPathname) || /(^|\/)\.\.?(\/|$)/.test(decoded)) return true
+  return false
 }
 
 export function audioSecurityHeaders(hashes = []) {
@@ -120,6 +138,9 @@ async function loadJwks(teamDomain, { fetchImpl = fetch, forceRefresh = false } 
   if (!forceRefresh && cached && now - cached.fetchedAt < JWKS_TTL_MS) {
     return cached.keys
   }
+  if (forceRefresh && cached && now - (cached.lastForceRefreshAt || 0) < JWKS_FORCE_COOLDOWN_MS) {
+    return cached.keys
+  }
   const res = await fetchImpl(`${teamDomain}/cdn-cgi/access/certs`, {
     headers: { Accept: 'application/json' },
   })
@@ -141,7 +162,11 @@ async function loadJwks(teamDomain, { fetchImpl = fetch, forceRefresh = false } 
       // Skip malformed/unsupported JWKs.
     }
   }
-  jwksCache.set(teamDomain, { fetchedAt: now, keys })
+  jwksCache.set(teamDomain, {
+    fetchedAt: now,
+    lastForceRefreshAt: forceRefresh ? now : (cached?.lastForceRefreshAt || 0),
+    keys,
+  })
   return keys
 }
 
@@ -361,7 +386,7 @@ async function serveStaticFallback(request, env, url, owner) {
   }
   if (url.pathname === '/api/item') {
     const id = url.searchParams.get('id') || ''
-    const detail = snap.details?.[id]
+    const detail = snap.details && Object.hasOwn(snap.details, id) ? snap.details[id] : null
     if (!detail) return jsonResponse({ error: `Audio item not found: ${id}` }, 404)
     return jsonResponse(detail)
   }
@@ -432,6 +457,10 @@ export function createAudioWorker({ fetchImpl = fetch, nowSec = () => Math.floor
       const path = url.pathname
       const now = nowSec()
 
+      if (hasUnsafePath(path)) {
+        return jsonResponse({ error: 'Invalid request path' }, 400)
+      }
+
       // ── Cloudflare Access Login / Logout ──────────────────────────────────
       if (path === '/auth/login') {
         if (method !== 'GET' && method !== 'HEAD') {
@@ -466,6 +495,10 @@ export function createAudioWorker({ fetchImpl = fetch, nowSec = () => Math.floor
       if (path === '/auth/logout') {
         if (method !== 'GET' && method !== 'POST') {
           return jsonResponse({ error: 'Method not allowed' }, 405, { Allow: 'GET, POST' })
+        }
+        const fetchSite = (request.headers.get('Sec-Fetch-Site') || '').toLowerCase()
+        if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
+          return jsonResponse({ error: 'Cross-site logout rejected' }, 403)
         }
         const clearCookie = `${SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`
         return withSecurity(
