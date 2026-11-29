@@ -783,6 +783,19 @@ dialog.vx-dialog[data-vx-native-exit]:not([open]) {
 [data-vx-look="lit"] .vx-tabs > [role="tab"] .vx-label { padding-block-start: 0; }
 [data-vx-look="lit"] .vx-tabs > [role="tab"][aria-selected="true"] { color: var(--lit-legend); }
 [data-vx-look="lit"] .vx-tabs:not([data-vx-live]) > [role="tab"][aria-selected="true"] { background: var(--vx-key); color: var(--vx-ink); box-shadow: inset 0 calc(var(--vx) * -0.5) 0 var(--lit-accent); }
+/* slim (a page that says data-vx-look="slim"): the lit seat's indicator lens lies three voxels
+   above the seat's foot, so the legend sits on a line of its own above that strip, with room
+   either side of it. Seats share the tray's width and never push past it: a legend too long
+   for its seat ends in an ellipsis. */
+[data-vx-look="slim"] .vx-tabs { max-inline-size: 100%; grid-auto-columns: minmax(0, 1fr); }
+[data-vx-look="slim"] .vx-tabs > [role="tab"] {
+  min-block-size: calc(var(--vx) * 14); min-inline-size: 0;
+  padding: calc(var(--vx) * 1) calc(var(--vx) * 5) calc(var(--vx) * 4);
+  font-weight: 400; overflow: hidden; text-overflow: ellipsis;
+}
+[data-vx-look="slim"] .vx-tabs[data-vx-size="small"] > [role="tab"] { padding-inline: calc(var(--vx) * 4); }
+[data-vx-look="slim"] .vx-tabs > [role="tab"] .vx-label { padding-block-start: 0; max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: top; }
+[data-vx-look="slim"] .vx-tabs > [role="tab"]:not([aria-selected="true"]) { color: var(--vx-ink-quiet); }
 
 /* ---------- lit: groove, lamp, recess, pointer ---------- */
 

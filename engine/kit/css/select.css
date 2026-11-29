@@ -10,14 +10,17 @@
   position: relative; isolation: isolate;
   display: inline-flex; vertical-align: middle;
   box-sizing: border-box; max-inline-size: 100%; justify-self: start;
-  min-block-size: calc(var(--vx) * 11); min-inline-size: calc(var(--vx) * 22);
+  min-block-size: calc(var(--vx) * 11); min-inline-size: min(calc(var(--vx) * 22), 100%);
   color: var(--lit-legend, var(--vx-ink));
 }
 /* with voxels the part wraps the select in this span, which goes down with the cap */
 .vx-select-face { display: flex; flex: 1 1 auto; min-inline-size: 0; }
 .vx-select select {
   appearance: none; -webkit-appearance: none;
-  box-sizing: border-box; flex: 1 1 auto; inline-size: 100%; min-inline-size: 0;
+  box-sizing: border-box; flex: 1 1 auto; inline-size: 100%; min-inline-size: 0; max-inline-size: 100%;
+  /* WebKit sizes a select by its longest choice even with appearance: none; this keeps that width
+     from blowing out a grid cell or a phone-wide column (the choice ends in an ellipsis instead) */
+  overflow: hidden;
   min-block-size: calc(var(--vx) * 11);
   /* The words start five voxels in: four from the edge of the cap's top, which is a voxel
      smaller all round. The far end keeps room for the chevron: five voxels (four on the top),
