@@ -1787,8 +1787,10 @@ export function street(o: {
   const bornOf = (m: Model, paint: number, i: number): Born | null => {
     const key = `${m.id}/${paint}/${i}`, f = faces.get(key)
     if (f && f !== 'asked') return f
-    // An outside look's faces come smooth (#38), measured over as much of the car whatever its cells' size: 12.5 cm.
-    if (!f && asking < 2) { faces.set(key, 'asked'); asking++; const l = m.looks[i], outside = lods(m).some((x) => x.i === i); maker.postMessage({ key, runs: l.runs, kinds: paletteOf(m, paint, i), size: l.size, reach: outside ? Math.max(2, Math.round((5 * l.per) / 4)) : 0 }) }
+    // A look's faces come smooth (#38), measured over as much of the car whatever its cells' size: 12.5 cm. The kept
+    // cars' finer look of their cabin too (sf/cabin.mjs, #257): its seats and dash are solids made to be smooth, and
+    // square they read as stairs of cubes from the seat.
+    if (!f && asking < 2) { faces.set(key, 'asked'); asking++; const l = m.looks[i]; maker.postMessage({ key, runs: l.runs, kinds: paletteOf(m, paint, i), size: l.size, reach: Math.max(2, Math.round((5 * l.per) / 4)) }) }
     return null
   }
 

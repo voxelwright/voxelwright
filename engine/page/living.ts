@@ -32,10 +32,11 @@ export interface Foot { at: [number, number, number]; reach: number; steers?: bo
 export interface Motor { front: number; grip: number; power: number; top: number; steer: number; hover: number; lift: number; upright: number; turns: number; jump: number; tough: number; feet: Foot[]; wheels?: WheelLook }
 /**
  * How a thing's drawn wheels look (page/wheels.ts), where its own were carved out of its look to turn: how many spokes,
- * whether in pairs (a Y) and how far round their outer half sweeps (radians: a turbine's curved blades), their colour and the brake caliper's (sRGB, 0 to 1), the hub cap's, and how much of the
+ * whether in pairs (a Y) and how far round their outer half sweeps (radians: a turbine's curved blades), how wide a spoke is at the rim (either side
+ * of its middle, of the wheel's radius: a swept one is a blade, narrow at the hub), their colour and the brake caliper's (sRGB, 0 to 1), the hub cap's, and how much of the
  * wheel the rim is (0.64 a tall tyre; 0.72 a low one). Left out, the stock five silver spokes and red calipers.
  */
-export interface WheelLook { spokes?: number; paired?: boolean; swept?: number; rim?: [number, number, number]; caliper?: [number, number, number]; cap?: [number, number, number]; size?: number }
+export interface WheelLook { spokes?: number; paired?: boolean; swept?: number; wide?: number; rim?: [number, number, number]; caliper?: [number, number, number]; cap?: [number, number, number]; size?: number }
 /** The motor's numbers in the order the core reads them. */
 export const numbers = (m: Motor) => Float32Array.from([m.front, m.grip, m.power, m.top, m.steer, m.hover, m.lift, m.upright, m.turns, m.jump, m.tough, ...m.feet.flatMap((f) => [...f.at, f.reach, f.steers ? 1 : 0, f.drives ? 1 : 0])])
 
@@ -711,7 +712,8 @@ export function living(o: {
     if (!fineWithin(parts) || filled > FINE_FILLED) { console.warn(`a look of ${parts.length} parts with ${filled} filled cells is more than a look may be: the thing is drawn as its own cells`); return }
     const carveWheels = (thing.controls ?? 'drive') === 'drive' && thing.motor.feet.length >= 2 && !(thing.motor.steer === 0 && thing.motor.upright > 0)
     looks.set(thing, parts.map((f, i) => {
-      // High-resolution interior cabin parts (i > 0 && per > 4, e.g. 3.6M-cell 1.25cm seats/dash) need neither wheel-well carving nor smooth shading.
+      // High-resolution interior cabin parts (i > 0 && per > 4, the kept cars' 1.25 cm seats and dash) need no wheel-well
+      // carving; they are drawn smooth as the outside is (sf/cabin.mjs makes them solids for it, #257), but not pictured.
       const interior = i > 0 && f.per > 4
       let carved = carveWheels && !interior ? carvedCache.get(f.kinds) : null
       if (carveWheels && !interior && carved === undefined) {
@@ -720,7 +722,7 @@ export function living(o: {
       }
       if (carved && !thing.wheelProfile) thing.wheelProfile = carved.profile
       const kinds = carved ? carved.kinds : f.kinds
-      const piece = o.look!(kinds, f.size, { smooth: !interior, fallback: carved ? f.kinds : undefined })
+      const piece = o.look!(kinds, f.size, { smooth: true, fallback: carved ? f.kinds : undefined })
       // Placed by its low corner, so that a part is where `low` says however it is turned.
       piece.born.com = [0, 0, 0]
       piece.cell = 0

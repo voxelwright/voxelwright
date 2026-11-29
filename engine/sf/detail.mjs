@@ -10,7 +10,8 @@
 // a stair. On everything else (lamps, grilles, badges, trim, handles) it is the sheet.
 //
 // Where its lamps and its panes are is kept too, a texel to a cell, in the corner of the picture the views leave free
-// (red: how much of the cell is a lamp; green: how much a pane). The page lights a lamp where this says one is, as
+// (red: how much of the cell is a lamp; green: how much a pane; blue: how far into the look that view first meets a
+// cell, so that a view is laid only on what it sees). The page lights a lamp where this says one is, as
 // bright as the sheet is there, so a lit lamp has the shape of its lens and not of the cells under it; and it has a
 // pane mirror the street as the car's glass does.
 //
@@ -21,6 +22,7 @@
 //
 // No dependencies: PNGs are read and written here with node:zlib.
 import { deflateSync, inflateSync } from 'node:zlib'
+import { standingOut } from './sculpt-cars.mjs'
 
 /** Texels to a cell of the finest outside look. */
 const T = 4
@@ -31,12 +33,19 @@ const SLOTS = { right: [0, 0, 1024, 320], left: [0, 328, 1024, 320], top: [0, 65
 const LAMPS = [1032, 656]
 /** The material map's flat colours, by class. */
 const CLASS = [[255, 0, 0], [0, 0, 255], [0, 255, 0], [255, 255, 0], [255, 255, 255], [255, 0, 255], [0, 0, 0]]
-const PAINT = 0, GLASS = 1, TRIM = 2, METAL = 3, LAMP = 4, BADGE = 5, RUBBER = 6, NONE = 255
+const PAINT = 0, GLASS = 1, TRIM = 2, METAL = 3, LAMP = 4, BADGE = 5, RUBBER = 6, WHEEL = 7, NONE = 255
 /**
- * The dark a seam darkens paint toward and the dark of a wheel's arch; and the pane drawn where a cell stands in the
- * sheet's glass: black, as the band fired round the edge of a car's glass is. sRGB.
+ * The dark a seam darkens paint toward and the dark of a wheel's arch; and what the sheet's glass is drawn as: black
+ * round its edge, as the band fired round the edge of a car's glass is (PANE), and within that the dark of a tinted
+ * window (CLEAR). The page tells the band from the rest by how dark the green is (page/pieces.ts `detailAt`). sRGB.
  */
-const SEAM = [12, 12, 14], ARCH = [14, 14, 16], PANE = [9, 10, 12]
+const SEAM = [12, 12, 14], ARCH = [14, 14, 16], PANE = [9, 10, 12], CLEAR = [34, 50, 58]
+/** How wide the black band round a pane is, in texels (4.5 cm), and over how many it ends. */
+const BAND = 7, BAND_EDGE = 1.5
+/** A seam is a line: as long as this at least, in texels (15 cm), and no wider on the whole than this. */
+const SEAM_LONG = 24, SEAM_WIDE = 6
+/** A lamp this far down a view (of its height, from the top) is a reflector or a fog lamp, and does not light. */
+const LAMPS_ABOVE = 0.62
 
 // ── PNG ──
 const CRC = (() => { const t = new Int32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c } return t })()
@@ -256,6 +265,39 @@ function spread(field, mask, W, H, r, most) {
   return out
 }
 
+/** How far each texel of a mask lies inside it: its way to the nearest texel that is not of it (or to the view's edge), in texels. */
+function depthIn(mask, W, H) {
+  const far = new Float32Array(W * H), at = (x, y) => (x < 0 || y < 0 || x >= W || y >= H ? 0 : far[y * W + x])
+  for (let i = 0; i < W * H; i++) far[i] = mask[i] ? 1e6 : 0
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (far[y * W + x]) far[y * W + x] = Math.min(far[y * W + x], at(x - 1, y) + 1, at(x, y - 1) + 1, at(x - 1, y - 1) + 1.414, at(x + 1, y - 1) + 1.414)
+  for (let y = H - 1; y >= 0; y--) for (let x = W - 1; x >= 0; x--) if (far[y * W + x]) far[y * W + x] = Math.min(far[y * W + x], at(x + 1, y) + 1, at(x, y + 1) + 1, at(x + 1, y + 1) + 1.414, at(x - 1, y + 1) + 1.414)
+  return far
+}
+
+/** The parts of a mask that hang together (by sides and corners): for each its texels, its box and its middle. */
+function partsOf(mask, W, H) {
+  const seen = new Uint8Array(W * H), stack = new Int32Array(W * H), parts = []
+  for (let start = 0; start < W * H; start++) {
+    if (!mask[start] || seen[start]) continue
+    const p = { texels: [], x0: W, y0: H, x1: 0, y1: 0, sy: 0 }
+    let top = 0
+    stack[top++] = start; seen[start] = 1
+    while (top) {
+      const i = stack[--top], x = i % W, y = (i - x) / W
+      p.texels.push(i); p.sy += y
+      if (x < p.x0) p.x0 = x; if (x > p.x1) p.x1 = x; if (y < p.y0) p.y0 = y; if (y > p.y1) p.y1 = y
+      for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) {
+        const px = x + a, py = y + b
+        if (px < 0 || py < 0 || px >= W || py >= H) continue
+        const j = py * W + px
+        if (mask[j] && !seen[j]) { seen[j] = 1; stack[top++] = j }
+      }
+    }
+    parts.push(p)
+  }
+  return parts
+}
+
 /**
  * The detail atlas of a look and the look's cells made to agree with it.
  *   kinds, size   the finest outside look (x fastest, then z, then y), front toward +x
@@ -298,12 +340,20 @@ export function detailOf({ kinds, size, sheet, mats, paint, feet = [], badges = 
       }
       isPaint[t] = cls[t] === PAINT ? 1 : 0
     }
+    // A lamp low on the car (a reflector, a fog lamp in the bumper) is drawn as the sheet has it and does not light:
+    // from here on it is trim. (Not from above, where only the lamps at its corners show.)
+    if (name !== 'top') {
+      const lampMask = new Uint8Array(n)
+      let topRow = H, footRow = 0
+      for (let t = 0; t < n; t++) { if (cls[t] === LAMP) lampMask[t] = 1; if (cls[t] !== NONE) { const y = Math.floor(t / W); if (y < topRow) topRow = y; if (y > footRow) footRow = y } }
+      for (const part of partsOf(lampMask, W, H)) if (part.sy / part.texels.length > topRow + (footRow - topRow) * LAMPS_ABOVE) for (const t of part.texels) cls[t] = TRIM
+    }
     // Wheels are the engine's own: where the sheet has one, the dark of the arch behind it is drawn and not the wheel
     // (a cell standing in the sheet's arch is then arch, and the arch's edge is the sheet's). A side's wheel is the
     // map's rubber and metal round where a foot stands, from the ground to the top of the tyre in the lower half;
     // and above the hub the arch is drawn a cell wider than the sheet has it, whatever is there, so that the stepped
     // edge of the cells' own arch is lost in it.
-    const wheel = new Uint8Array(n), round = (c) => c === RUBBER || c === METAL
+    const wheel = new Uint8Array(n), round = (c) => c === RUBBER || c === METAL, wells = []
     if (OUTLINE[name] === 'side') for (const foot of feet) {
       const cx = Math.round(foot * T)
       if (cx < 0 || cx >= W) continue
@@ -311,20 +361,70 @@ export function detailOf({ kinds, size, sheet, mats, paint, feet = [], badges = 
       while (ground > 0 && !round(cls[ground * W + cx])) ground--
       for (let y = ground; y > H * 0.45; y--) if (round(cls[y * W + cx])) top = y
       const radius = (ground - top + 1) / 2, cy = ground - radius, reach = radius + T
-      for (let y = Math.max(0, Math.floor(cy - reach)); y < H; y++) for (let x = Math.max(0, Math.floor(cx - reach)); x <= Math.min(W - 1, Math.ceil(cx + reach)); x++) if ((x - cx) ** 2 + (y - cy) ** 2 < reach * reach && (y < cy ? cls[y * W + x] !== NONE : round(cls[y * W + x]))) wheel[y * W + x] = 1
+      let hubX = 0, hubY = 0, rim = 0
+      for (let y = Math.max(0, Math.floor(cy - reach)); y < H; y++) for (let x = Math.max(0, Math.floor(cx - reach)); x <= Math.min(W - 1, Math.ceil(cx + reach)); x++) if ((x - cx) ** 2 + (y - cy) ** 2 < reach * reach && (y < cy ? cls[y * W + x] !== NONE : round(cls[y * W + x]))) {
+        wheel[y * W + x] = 1
+        if (cls[y * W + x] === METAL) { hubX += x; hubY += y; rim++ }
+      }
+      // The wheel itself within its arch: round the middle of its rim, as far as the ground (in cells, up from the foot).
+      if (rim > 20) wells.push({ x: (hubX / rim + 0.5) / T, y: (H - hubY / rim - 0.5) / T, r: (ground + 0.5 - hubY / rim) / T })
     }
     // Seams: paint darker than all the paint within a few texels of it either side, a thin dark line and not a shade.
     // Not at the view's own edge, where the sheet's outline is dark against its ground.
     const shut = spread(spread(lum, isPaint, W, H, 3, true), isPaint, W, H, 3, false), all = new Uint8Array(n).fill(1), within = spread(m, all, W, H, 4, false)
+    const seam = new Float32Array(n), seamMask = new Uint8Array(n)
+    for (let t = 0; t < n; t++) if (isPaint[t] && !wheel[t] && within[t] > 0.5) { seam[t] = Math.max(0, Math.min(0.85, ((shut[t] - lum[t]) / Math.max(shut[t], 0.08) - 0.1) * 4)); if (seam[t] > 0.1) seamMask[t] = 1 }
+    // (A seam is a long thin line. The dark edge of a mirrored cloud, the shade under a crease, a blot: not drawn.)
+    for (const part of partsOf(seamMask, W, H)) {
+      const long = Math.max(part.x1 - part.x0, part.y1 - part.y0) + 1
+      if (long < SEAM_LONG || part.texels.length > long * SEAM_WIDE) for (const t of part.texels) seamMask[t] = 0
+    }
+    // (What is left of a seam's faint edge goes with it: only texels beside a kept one are drawn.)
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const t = y * W + x
+      if (!seam[t] || seamMask[t]) continue
+      let beside = false
+      for (let b = -1; b <= 1 && !beside; b++) for (let a = -1; a <= 1 && !beside; a++) { const px = x + a, py = y + b; beside = px >= 0 && py >= 0 && px < W && py < H && seamMask[py * W + px] === 1 }
+      if (!beside) seam[t] = 0
+    }
+    // The black band round each pane, from how deep in the sheet's glass a texel lies.
+    const glassMask = new Uint8Array(n)
+    for (let t = 0; t < n; t++) glassMask[t] = cls[t] === GLASS && !wheel[t] ? 1 : 0
+    const deep = depthIn(glassMask, W, H)
+    // A thing's edge on the sheet is a texel of it and the paint beside it mixed. Drawn as it is, on a car painted
+    // another colour it was a rim of the first colour round every lamp, badge and handle. So such a texel is taken
+    // apart: it is the thing's own colour (that of the texels of it within, beside this one), as much of it as is
+    // not the sheet's paint.
+    const fringe = new Uint8Array(n), thing = (t) => cls[t] !== NONE && cls[t] !== PAINT && cls[t] !== GLASS && !wheel[t]
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const t = y * W + x
+      if (!thing(t)) continue
+      for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const px = x + a, py = y + b; if (px >= 0 && py >= 0 && px < W && py < H && isPaint[py * W + px]) fringe[t] = 1 }
+    }
     const [sx, sy] = SLOTS[name]
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
       const t = y * W + x
       let r = 0, g = 0, b = 0, a = 0
       if (cls[t] === NONE) a = 0
       else if (wheel[t]) { a = 1; [r, g, b] = ARCH }
-      else if (isPaint[t]) { a = within[t] > 0.5 ? Math.max(0, Math.min(0.85, ((shut[t] - lum[t]) / Math.max(shut[t], 0.08) - 0.1) * 4)) : 0; [r, g, b] = SEAM }
-      else if (cls[t] === GLASS) { a = 1; [r, g, b] = PANE }
-      else { a = Math.min(1, m[t]); r = col[t * 3]; g = col[t * 3 + 1]; b = col[t * 3 + 2] }
+      else if (isPaint[t]) { a = seam[t]; [r, g, b] = SEAM }
+      else if (cls[t] === GLASS) {
+        const band = Math.max(0, Math.min(1, (BAND + BAND_EDGE - deep[t]) / (2 * BAND_EDGE)))
+        a = 1; r = CLEAR[0] + (PANE[0] - CLEAR[0]) * band; g = CLEAR[1] + (PANE[1] - CLEAR[1]) * band; b = CLEAR[2] + (PANE[2] - CLEAR[2]) * band
+      } else if (OUTLINE[name] === 'end' && cls[t] === RUBBER) a = 0     // (a tyre seen end on: the engine's own, as from the side)
+      else {
+        a = Math.min(1, m[t]); r = col[t * 3]; g = col[t * 3 + 1]; b = col[t * 3 + 2]
+        if (fringe[t]) {
+          let wr = 0, wg = 0, wb = 0, count = 0
+          for (let q = -1; q <= 1; q++) for (let p = -1; p <= 1; p++) { const px = x + p, py = y + q; if (px < 0 || py < 0 || px >= W || py >= H) continue; const j = py * W + px; if (thing(j) && !fringe[j]) { wr += col[j * 3]; wg += col[j * 3 + 1]; wb += col[j * 3 + 2]; count++ } }
+          if (count) {
+            wr /= count; wg /= count; wb /= count
+            const dr = body[0] - wr, dg = body[1] - wg, db = body[2] - wb, span = dr * dr + dg * dg + db * db
+            const paintShare = span > 400 ? Math.max(0, Math.min(1, ((r - wr) * dr + (g - wg) * dg + (b - wb) * db) / span)) : 0
+            a *= 1 - paintShare; r = wr; g = wg; b = wb
+          }
+        }
+      }
       if (a <= 0) continue
       // Rows run with +y in the atlas (with +z for the view from above), as the page reads them.
       const o = ((sy + (name === 'top' ? y : H - 1 - y)) * DETAIL_SIZE[0] + sx + x) * 4
@@ -332,19 +432,43 @@ export function detailOf({ kinds, size, sheet, mats, paint, feet = [], badges = 
     }
     // What each texel is, rows as the atlas has them, for the cells below.
     const kept = new Uint8Array(n)
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) kept[(name === 'top' ? y : H - 1 - y) * W + x] = cls[y * W + x]
-    classes[name] = { W, H, cls: kept }
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) kept[(name === 'top' ? y : H - 1 - y) * W + x] = wheel[y * W + x] ? WHEEL : cls[y * W + x]
+    classes[name] = { W, H, cls: kept, wells }
     // Its lamps and panes, a texel to a cell: how much of the cell the map calls a lamp, and how much glass.
     for (let cy = 0; cy < H / T; cy++) for (let cx = 0; cx < W / T; cx++) {
       let lamp = 0, pane = 0
       for (let b = 0; b < T; b++) for (let a = 0; a < T; a++) { const k = kept[(cy * T + b) * W + cx * T + a]; if (k === LAMP) lamp++; else if (k === GLASS) pane++ }
-      if (!lamp && !pane) continue
       const o = ((LAMPS[1] + sy / T + cy) * DETAIL_SIZE[0] + LAMPS[0] + sx / T + cx) * 4
       atlas[o] = Math.round((lamp / (T * T)) * 255); atlas[o + 1] = Math.round((pane / (T * T)) * 255); atlas[o + 3] = 255
     }
   }
   const based = rebase(kinds, size, classes, paint)
-  return { png: writePng(DETAIL_SIZE[0], DETAIL_SIZE[1], atlas), rgba: atlas, kinds: based.kinds, fit: fits, counts: based.counts, body }
+  // How far in each view's first cell lies (`depths`), for the cells as they are here; and again for the cells as
+  // they come to be (`pictureOf`: a look is worked on after its picture is laid, its mirrors made, its skin hollowed).
+  const pictureOf = (cells) => { depths(atlas, cells, size); return writePng(DETAIL_SIZE[0], DETAIL_SIZE[1], atlas) }
+  return { png: pictureOf(based.kinds), rgba: atlas, kinds: based.kinds, fit: fits, counts: based.counts, body, pictureOf }
+}
+
+/**
+ * How far into the look each view first meets a cell, written beside its lamps and panes (blue; in cells, 255 where
+ * it meets none). A view is one picture of the whole car from one side, and laid on by where a face is across it, it
+ * went through the car: the mirror's picture lay on the door behind the mirror too, the roof's on a sill. The page
+ * lays a view only on what that view sees: a face no deeper in than this, give or take the cells its corners may be
+ * moved (page/pieces.ts `detailView`).
+ */
+function depths(atlas, kinds, [w, h, d]) {
+  const first = (n, cell) => { for (let t = 0; t < n; t++) if (kinds[cell(t)]) return t; return 255 }
+  const VIEW = {
+    right: [w, h, (u, v) => first(d, (t) => (v * d + d - 1 - t) * w + u)],
+    left: [w, h, (u, v) => first(d, (t) => (v * d + t) * w + u)],
+    top: [w, d, (u, v) => first(h, (t) => ((h - 1 - t) * d + v) * w + u)],
+    front: [d, h, (u, v) => first(w, (t) => (v * d + u) * w + w - 1 - t)],
+    rear: [d, h, (u, v) => first(w, (t) => (v * d + u) * w + t)],
+  }
+  for (const [name, [U, V, depth]] of Object.entries(VIEW)) {
+    const [sx, sy] = SLOTS[name]
+    for (let v = 0; v < V; v++) for (let u = 0; u < U; u++) atlas[((LAMPS[1] + sy / T + v) * DETAIL_SIZE[0] + LAMPS[0] + sx / T + u) * 4 + 2] = Math.min(255, depth(u, v))
+  }
 }
 
 /**
@@ -358,14 +482,17 @@ export function detailOf({ kinds, size, sheet, mats, paint, feet = [], badges = 
  *     how it shines, finer than cells can, and a lamp cell under the picture's paint would show at the lamp's edge.
  *     (Those within the lens stay, for whatever looks for a car's lamps in its cells, and for the car drawn before
  *     its picture has come.)
- *   - glass is glass only where the picture has all but a tenth of it glass, and one cell in from where it has not:
- *     round a pane's edge the cells are paint or trim, and the picture draws the pane's own edge across them, where
- *     cells would step, with a black band within it, as a car's glass has. A cell that is not glass and stands
- *     wholly in the picture's glass is glass, and one that stands before the car's own glass is taken away.
+ *   - glass is glass only where the picture has it wholly glass: round a pane's edge the cells are paint or trim,
+ *     and the picture draws the pane's own edge across them, where cells would step, and a black band within it, as
+ *     a car's glass has, over where the glass begins. A cell that is not glass and stands wholly in the picture's
+ *     glass is glass, and one that stands before the car's own glass is taken away. A pane set back from its
+ *     frame is brought out flush with it.
+ *   - a cell within a wheel's arch as the side's picture has it is the arch's dark lining, and round the wheel
+ *     itself the arch is cut back to a well.
  */
 export function rebase(kinds, [w, h, d], classes, paint) {
   const MAT_GLASS = 11, MAT_LAMP = 15, W = w + 2, D = d + 2, Hh = h + 2, sy = W * D, N = W * D * Hh, mat = (k) => k & 15
-  const counts = { paint: 0, unlamp: 0, unglass: 0, glass: 0, cut: 0 }
+  const counts = { paint: 0, unlamp: 0, unglass: 0, glass: 0, cut: 0, flush: 0, arch: 0, well: 0 }, LINING = 14 | (14 << 8)
   /** Whether a place is the outside air of these cells (or beyond them), filled from round them. */
   const airOf = (cells) => {
     const solid = new Uint8Array(N), air = new Uint8Array(N), queue = new Int32Array(N)
@@ -417,16 +544,70 @@ export function rebase(kinds, [w, h, d], classes, paint) {
     kinds = Uint16Array.from(out)
     outside = airOf(kinds)
   }
-  // What the picture shows on a cell: its shares of paint, glass, lamp, anything else, and how much of it has a picture at all.
+  // A pane is set back from its frame by a cell or three, as the bench cut it (and where a fin stood, by more). The
+  // wall round it, between the frame's face and the pane's, is a stair wherever the frame runs aslant: teeth round
+  // every window. A car's glass lies flush with its frame, so each pane is brought out to it: seen from each side and
+  // each end, a skin is stretched across each of the picture's panes from the faces of what stands round it (as a
+  // soap film lies across a ring), and where the car's own glass lies behind that skin, glass is laid up to it.
+  // (Not counting its wing mirrors, which stand before a window's corner and are no part of its frame.)
+  const proud = new Set()
+  standingOut(kinds, [w, h, d]).forEach((cells, side) => { for (const [x, y, t] of cells) proud.add((y * d + (side === 0 ? t : d - 1 - t)) * w + x) })
+  const SEEN = {
+    left: { U: w, V: h, far: d >> 1, cell: (u, v, t) => (v * d + t) * w + u },
+    right: { U: w, V: h, far: d >> 1, cell: (u, v, t) => (v * d + d - 1 - t) * w + u },
+    front: { U: d, V: h, far: w >> 1, cell: (u, v, t) => (v * d + u) * w + w - 1 - t },
+    rear: { U: d, V: h, far: w >> 1, cell: (u, v, t) => (v * d + u) * w + t },
+  }
+  // (A pane is one both sides' pictures have, and both halves of an end's, so that the car stays the same either side.)
+  const glassIn = (c, u, v) => { let n = 0; for (let q = 0; q < T * T; q++) if (c.cls[(v * T + (q >> 2)) * c.W + u * T + (q & 3)] === GLASS) n++; return n === T * T }
+  for (const [name, { U, V, far, cell }] of Object.entries(SEEN)) {
+    const c = classes[name], twin = name === 'left' ? classes.right : name === 'right' ? classes.left : null, first = new Int16Array(U * V).fill(-1), pane = new Uint8Array(U * V)
+    let skin = new Float32Array(U * V), next = new Float32Array(U * V), panes = 0
+    for (let v = 0; v < V; v++) for (let u = 0; u < U; u++) {
+      let t = 0
+      while (t < far && (!kinds[cell(u, v, t)] || proud.has(cell(u, v, t)))) t++
+      if (t === far) continue
+      first[v * U + u] = t; skin[v * U + u] = t
+      if (glassIn(c, u, v) && (twin ? glassIn(twin, u, v) : glassIn(c, U - 1 - u, v)) && mat(kinds[cell(u, v, t)]) === MAT_GLASS) { pane[v * U + u] = 1; panes++ }
+    }
+    if (!panes) continue
+    for (let turn = 0; turn < 600; turn++) {
+      next.set(skin)
+      for (let v = 0; v < V; v++) for (let u = 0; u < U; u++) {
+        const i = v * U + u
+        if (!pane[i]) continue
+        let sum = 0, n = 0
+        if (u > 0 && first[i - 1] >= 0) { sum += skin[i - 1]; n++ }
+        if (u < U - 1 && first[i + 1] >= 0) { sum += skin[i + 1]; n++ }
+        if (v > 0 && first[i - U] >= 0) { sum += skin[i - U]; n++ }
+        if (v < V - 1 && first[i + U] >= 0) { sum += skin[i + U]; n++ }
+        if (n) next[i] = sum / n
+      }
+      const was = skin; skin = next; next = was
+    }
+    for (let v = 0; v < V; v++) for (let u = 0; u < U; u++) {
+      const i = v * U + u
+      if (!pane[i]) continue
+      const glass = kinds[cell(u, v, first[i])]
+      for (let t = Math.max(Math.round(skin[i]), first[i] - 6); t < first[i]; t++) if (!out[cell(u, v, t)]) { out[cell(u, v, t)] = glass; counts.flush++ }
+    }
+  }
+  kinds = Uint16Array.from(out)
+  outside = airOf(kinds)
+  // What the picture shows on a cell: its shares of paint, glass, lamp, anything else, how much of it has a picture
+  // at all, and how much of it is glass in the view it looks along most.
   const shares = new Map(), R = 3
   const view = (name, u, v, wt, into) => {
     const c = classes[name]
+    let glass = 0
     for (let b = 0; b < T; b++) for (let a = 0; a < T; a++) {
       const k = c.cls[(v * T + b) * c.W + u * T + a]
       if (k === NONE) continue
       into[4] += wt / 16
       into[k === PAINT ? 0 : k === GLASS ? 1 : k === LAMP ? 2 : 3] += wt / 16
+      if (k === GLASS) glass++
     }
+    if (wt > into[6]) { into[6] = wt; into[5] = glass / 16 }
   }
   for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
     const i = (y * d + z) * w + x
@@ -439,7 +620,7 @@ export function rebase(kinds, [w, h, d], classes, paint) {
     nx /= l; ny /= l; nz /= l
     const wt = [Math.abs(nz) ** 6, Math.max(ny, 0) ** 6, Math.max(nx, 0) ** 6, Math.max(-nx, 0) ** 6], sum = wt[0] + wt[1] + wt[2] + wt[3]
     if (sum < 1e-4) continue
-    const s = new Float32Array(5)
+    const s = new Float32Array(7)
     if (wt[0] / sum > 0.02) view(nz > 0 ? 'right' : 'left', x, y, wt[0] / sum, s)
     if (wt[1] / sum > 0.02) view('top', x, z, wt[1] / sum, s)
     if (wt[2] / sum > 0.02) view('front', z, y, wt[2] / sum, s)
@@ -466,31 +647,56 @@ export function rebase(kinds, [w, h, d], classes, paint) {
     if (glass) { out[i] = glass; counts.glass++ }
   }
   kinds = Uint16Array.from(out)
-  // Glass at a pane's edge: glass the picture has less than all but a tenth of as glass, and the glass beside it.
-  const edge = new Set()
-  for (const i of shares.keys()) if (mat(kinds[i]) === MAT_GLASS) { const s = both(i); if (s[4] >= 0.5 && s[1] < 0.9 * s[4]) edge.add(i) }
-  const rim = new Set()
-  for (const i of shares.keys()) {
-    if (mat(kinds[i]) !== MAT_GLASS || edge.has(i)) continue
-    const x = i % w, z = Math.floor(i / w) % d, y = Math.floor(i / (w * d))
-    let beside = false
-    for (let b = -1; b <= 1 && !beside; b++) for (let c = -1; c <= 1 && !beside; c++) for (let a = -1; a <= 1 && !beside; a++) {
-      const px = x + a, py = y + b, pz = z + c
-      if (px < 0 || py < 0 || pz < 0 || px >= w || py >= h || pz >= d) continue
-      const j = (py * d + pz) * w + px
-      beside = edge.has(j) || (kinds[j] !== 0 && mat(kinds[j]) !== MAT_GLASS && shares.has(j))
-    }
-    if (beside) rim.add(i)
-  }
   for (const [i] of shares) {
-    const x = i % w, z = Math.floor(i / w) % d, y = Math.floor(i / (w * d)), s = both(i)
+    const s = both(i)
     if (s[4] < 0.5 || paintKind === undefined || !kinds[i]) continue
     // What shows of a cell under the picture is only where the picture has paint (all else it draws over): so a
     // cell with any paint in the picture is paint, and one with none is trim.
     const k = kinds[i], shown = s[0] > 0.02 * s[4] ? paintKind : trimKind
-    if (mat(k) === MAT_GLASS) { if (edge.has(i) || rim.has(i)) { out[i] = shown; counts.unglass++ } }
+    // (Glass at a pane's edge: glass the picture does not have wholly as glass, in the view the cell looks along
+    // most: a window's top under the roof's rail is the side's to say, not the roof's. The picture's black band
+    // round the pane covers where glass and what is not glass then meet, a cell or so within it.)
+    if (mat(k) === MAT_GLASS) { if (s[5] < 0.99) { out[i] = shown; counts.unglass++ } }
     else if (mat(k) === MAT_LAMP) { if (s[2] < 0.9 * s[4]) { out[i] = shown; counts.unlamp++ } }
     else if (k !== paintKind && s[0] > 0.02 * s[4]) { out[i] = paintKind; counts.paint++ }
   }
+  // Wholly within a wheel's arch as the side's picture has it, a cell is the arch's dark lining whichever way it
+  // looks: the picture is laid on what looks sideways, and what looks down into the arch would be teeth of paint.
+  // (A cell the arch's edge crosses stays paint: the picture draws the edge across it.)
+  // (Asked of both sides' pictures together, so that the car stays the same either side.)
+  const wheels = (x, y) => { let n = 0; for (const c of [classes.left, classes.right]) for (let q = 0; q < T * T; q++) if (c.cls[(y * T + (q >> 2)) * c.W + x * T + (q & 3)] === WHEEL) n++; return n }
+  for (const i of shares.keys()) {
+    const k = out[i], x = i % w, y = Math.floor(i / (w * d))
+    if (!k || mat(k) === MAT_GLASS || mat(k) === MAT_LAMP || k === LINING) continue
+    if (wheels(x, y) === 2 * T * T) { out[i] = LINING; counts.arch++ }
+  }
+  // And the arch is a well, not a wall: what stands in the picture's arch round the wheel itself is taken away as
+  // deep as a wheel is wide, so that the wheel the page draws stands in a hollow with the arch's edge before it, and
+  // not flush in a black disc. What is laid bare is the well's lining. (The wheel's own cells stay: the page finds
+  // its wheels by them, and cuts them out itself, page/wheels.ts.)
+  const DEEP = 13, cut = new Set()
+  for (const well of classes.right.wells ?? []) {
+    const wx = Math.floor(well.x), wy = Math.floor(well.y)
+    let face = 0
+    while (face < d / 2 && !out[(wy * d + face) * w + wx]) face++
+    const R = Math.ceil(well.r * 1.6)
+    for (let y = 0; y <= Math.min(h - 1, wy + R); y++) for (let x = Math.max(0, wx - R); x <= Math.min(w - 1, wx + R); x++) {
+      if ((x + 0.5 - well.x) ** 2 + (y + 0.5 - well.y) ** 2 <= (well.r + 1) ** 2 || wheels(x, y) < 2 * T * T) continue
+      for (let t = 0; t < face + DEEP && t < d / 2; t++) for (const z of [t, d - 1 - t]) { const i = (y * d + z) * w + x; if (out[i]) cut.add(i) }
+    }
+  }
+  for (const i of cut) out[i] = 0
+  for (const i of cut) {
+    const x = i % w, z = Math.floor(i / w) % d, y = Math.floor(i / (w * d))
+    for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) for (let a = -1; a <= 1; a++) {
+      const px = x + a, py = y + b, pz = z + c
+      if (px < 0 || py < 0 || pz < 0 || px >= w || py >= h || pz >= d) continue
+      const j = (py * d + pz) * w + px
+      if (out[j] && !shares.has(j) && mat(out[j]) !== MAT_GLASS && mat(out[j]) !== MAT_LAMP) out[j] = LINING
+      // (Where the well meets the hollow of the car, a wall of lining: the car's inside stays shut.)
+      else if (!out[j] && !cut.has(j) && Math.abs(a) + Math.abs(b) + Math.abs(c) === 1 && !outside(px, py, pz)) out[j] = LINING
+    }
+  }
+  counts.well = cut.size
   return { kinds: out, counts }
 }

@@ -22,7 +22,7 @@ import { carveWheelWells } from '../page/wheels.ts'
 import { KEPT } from '../rules/kept.mjs'
 import { buildRobotaxiModel, ROBOTAXI_SERVICES } from '../page/robotaxi.ts'
 import { read } from '../make/cells.mjs'
-import { cleanShell, lightOf, paintOf, polishShelfCar } from '../sf/sculpt-cars.mjs'
+import { cleanShell, fillPockets, groundClear, lightOf, paintOf, polishShelfCar, standingOut } from '../sf/sculpt-cars.mjs'
 import { readPng } from '../sf/detail.mjs'
 import { here } from './kit.mjs'
 
@@ -190,6 +190,53 @@ console.log('the SF library: repainted cleanly, shut at every coarseness')
         // 2. Real high-res 1.25 cm (per=8) interior look preserved alongside cleaned exterior.
         check(car.looks.some((l) => l.per === 8), `${entry.id}: preserves real 1.25 cm (per=8) interior detail`)
         const kinds = looks[0].kinds, [w, h, d] = first.size
+        // (#257) The owner asked for the two to be lifelike, and a fresh eye beside photographs listed what was not.
+        // Held here, of the look the library ships:
+        // a. Its height and width for its length are the car's own. The sheets drew both about a twentieth short, the
+        //    bench set them to their true length, and the saloon stood so tall it read as its maker's taller car.
+        {
+          const TRUE = { saloon: [1.443 / 4.694, 1.849 / 4.694], suv: [1.676 / 4.708, 1.891 / 4.708] }[entry.id]
+          let x0 = w, x1 = 0, top = 0, z0 = d, z1 = 0
+          for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) if (kinds[x + w * (z + d * y)]) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y > top) top = y; if (y < h * 0.45) { if (z < z0) z0 = z; if (z > z1) z1 = z } }
+          const long = x1 - x0 + 1, tall = (top + 1) / long / TRUE[0] - 1, wide = (z1 - z0 + 1) / long / TRUE[1] - 1
+          check(Math.abs(tall) < 0.02 && Math.abs(wide) < 0.03, `${entry.id}: as tall and as wide for its length as the car is (${(tall * 100).toFixed(1)}% and ${(wide * 100).toFixed(1)}% off; within 2% and 3%)`)
+        }
+        // b. Each wing mirror is one rounded housing: what stands out from a side at its windows' height is one part
+        //    (a stray cell or two at the door's edge aside) that fills half the box round it or more. The bench's was
+        //    a heap on a ragged arm with loose cells beside it: three or four parts, a fifth of their box or less.
+        {
+          const said = [], ok = standingOut(kinds, first.size).map((cells) => {
+            const key = (c) => c[0] + 1000 * (c[1] + 1000 * c[2]), all = new Map(cells.map((c) => [key(c), c])), seen = new Set()
+            let most = []
+            for (const c of cells) {
+              if (seen.has(key(c))) continue
+              const part = [], stack = [c]
+              seen.add(key(c))
+              while (stack.length) { const q = stack.pop(); part.push(q); for (const [a, b, e] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) { const k = q[0] + a + 1000 * (q[1] + b + 1000 * (q[2] + e)); if (all.has(k) && !seen.has(k)) { seen.add(k); stack.push(all.get(k)) } } }
+              if (part.length > most.length) most = part
+            }
+            const span = (k) => Math.max(...most.map((p) => p[k])) - Math.min(...most.map((p) => p[k])) + 1, full = most.length / Math.max(1, span(0) * span(1) * span(2))
+            said.push(`${most.length} of ${cells.length} cells, ${full.toFixed(2)} of its box`)
+            return most.length >= 60 && most.length >= cells.length * 0.95 && full >= 0.4
+          })
+          check(ok.every(Boolean), `${entry.id}: each wing mirror is one rounded housing (${said.join('; ')})`)
+        }
+        // c. Nothing of the sheet's shadow lies on the ground beside its tyres, no paint lies behind its skin (the
+        //    inside of a pillar is its dark lining, not a second car seen through the glass), and no small pocket of
+        //    air is shut in its skin (a face onto one is drawn as the raw cell it is).
+        {
+          const feet = [...new Set(car.motor.feet.map((f) => (f.at[0] - first.low[0]) * first.per))], air = outsideAir(kinds, first.size), painted = new Set(paintKinds)
+          let behind = 0
+          for (let y = 1; y < h - 1; y++) for (let z = 1; z < d - 1; z++) for (let x = 1; x < w - 1; x++) {
+            const i = x + w * (z + d * y)
+            if (!painted.has(kinds[i])) continue
+            let near = false
+            for (let b = -1; b <= 1 && !near; b++) for (let c = -1; c <= 1 && !near; c++) for (let a = -1; a <= 1 && !near; a++) near = !!air[i + a + w * (c + d * b)]
+            if (!near) behind++
+          }
+          const shadow = groundClear(kinds, first.size, feet).cleared, pockets = fillPockets(kinds, first.size).filled
+          check(shadow === 0 && behind < 100 && pockets === 0, `${entry.id}: no shadow on the ground (${shadow} cells), no paint behind its skin (${behind}), no pockets shut in it (${pockets})`)
+        }
         // 3. Every cell of the skin on the side kept as scanned (the left; the right is its mirror) that the scan had as
         //    trim or a badge is the kind the scan gave it, but where the mirror slab was cut, the kidneys were framed,
         //    or the paint's colour two hues off was folded into the paint or drawn grey as chrome is. (Lamps and glass
@@ -309,13 +356,16 @@ console.log('the SF library: repainted cleanly, shut at every coarseness')
         }
         // 8. Its glass is tinted as the cars' is: the roof dark, not a clear bubble (the reviewers' first fault against
         //    the photos), and the windscreen lighter than the roof.
-        let roof = 0, roofDark = 0, screen = 0, screenLight = 0
+        //    (The roof: glass that looks up within three cells of the highest. A windscreen brought flush with its
+        //    frame is a few cells thick, and its steps look up too.)
+        let roof = 0, roofDark = 0, screen = 0, screenLight = 0, highest = 0
+        for (let i = 0; i < kinds.length; i++) if ((kinds[i] & 15) === GLASS) highest = Math.floor(i / (w * d))
         for (let y = 1; y < h - 1; y++) for (let z = 1; z < d - 1; z++) for (let x = 1; x < w - 1; x++) {
           const i = x + w * (z + d * y), k = kinds[i]
           if ((k & 15) !== GLASS || kinds[i + w * d]) continue
           const c = (k >> 8) & 255
           if (!kinds[i + 1] && kinds[i - 1]) { screen++; if (c >= 1 && c <= 12) screenLight++ }
-          else if (kinds[i + 1] && kinds[i - 1]) { roof++; if (c >= 13 && c <= 15) roofDark++ }
+          else if (kinds[i + 1] && kinds[i - 1] && y >= highest - 3) { roof++; if (c >= 13 && c <= 15) roofDark++ }
         }
         check(roofDark >= roof * 0.8 && screenLight >= screen * 0.6, `${entry.id}: tinted glass (roof ${roofDark}/${roof} dark, windscreen ${screenLight}/${screen} lighter than the roof)`)
         // 9. It drives on wheels drawn as its own are (page/wheels.ts `WheelLook`), not the stock five silver spokes.

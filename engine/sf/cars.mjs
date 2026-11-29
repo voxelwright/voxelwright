@@ -25,8 +25,9 @@ import { read } from '../make/cells.mjs'
 import { coarser } from '../page/car-sculpt.ts'
 import { ROBOTAXI_SERVICES } from '../page/robotaxi-services.ts'
 import { boxTruck, cableCar, cityBus, HANDLING, robotaxi, sportsCoupe, streetcar, trolleybus, van } from './fleet.mjs'
-import { cleanInterior, cleanShell, clipInteriorToShell, hollowShell, lightOf, paintOf, polishHatch, polishShelfCar } from './sculpt-cars.mjs'
+import { cleanInterior, cleanShell, clipInteriorToShell, fillPockets, groundClear, hollowShell, lightOf, paintOf, polishHatch, polishShelfCar, squash, wingMirrors } from './sculpt-cars.mjs'
 import { DETAIL_SIZE, detailOf, readPng } from './detail.mjs'
+import { cabinOf } from './cabin.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
@@ -110,6 +111,14 @@ function tuneMotor(id, motor) {
 }
 
 /** A kept record of the shelf, as a library entry. */
+/**
+ * How much lower and narrower the kept cars stand than the bench made them (`squash`): the saloon is 1.44 m tall for
+ * its 4.69 m and came 1.50 m; the SUV is 1.68 m tall and 1.89 m wide (without its mirrors) for its 4.71 m and came
+ * 1.78 m and 1.93 m. (The saloon's width was right, once the slab the bench left under its mirrors was cut.)
+ */
+const TRUE = { saloon: [0.96, 1], suv: [0.945, 0.98] }
+/** The kind most of a look's painted cells are. */
+const mostOf = (kinds, paint) => { const n = new Map(); for (const k of kinds) if (k && paint(k)) n.set(k, (n.get(k) ?? 0) + 1); return [...n.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] }
 function kept(id, file, name, kind, colours) {
   if (!existsSync(file)) { console.error(`  ${id}: ${file} is not on this machine: left out`); return }
   const record = JSON.parse(readFileSync(file, 'utf8')), t = read(record.made, { joined: true })
@@ -127,17 +136,40 @@ function kept(id, file, name, kind, colours) {
       const p = polishShelfCar(id, outside.kinds, outside.size, paint)
       outside.kinds = p.kinds
       console.log(`  ${id}: polished its outside look: ${p.slabRemoved} cells of mirror slab cut, ${p.specks} specks of paint, ${p.evened} of paint evened, ${p.lampsNeutral} headlamp cells redrawn, ${p.panes} panes tinted, ${p.chrome} chrome, ${p.grille} grille, ${p.mirrors} mirror cap, ${p.symmetrized} made symmetric, ${p.leaks} leaks sealed`)
+      // Its true height and width (TRUE; sf/sculpt-cars.mjs `squash`): every look of it, its body, and where its
+      // wheels, seats and eye are, about the ground it stands on (the foot of its outside look) and its middle.
+      const [tall, wide] = TRUE[id], ground = outside.low[1], middle = outside.low[2] + outside.size[2] / outside.per / 2
+      for (const l of t.living.look) l.kinds = squash(l.kinds, l.size, tall, wide, (ground - l.low[1]) * l.per, (middle - l.low[2]) * l.per)
+      t.cells = squash(t.cells, t.size, tall, wide, ground, middle)
+      const moved = ([x, y, z]) => [x, +(ground + (y - ground) * tall).toFixed(3), +(middle + (z - middle) * wide).toFixed(3)]
+      if (t.living.seats) t.living.seats = t.living.seats.map(moved)
+      if (t.living.eye) t.living.eye = moved(t.living.eye)
+      // (A wheel keeps its height: how the car rides is its motor's, and the wheels are drawn to the tyres in its look.)
+      if (t.living.motor?.feet) t.living.motor = { ...t.living.motor, feet: t.living.motor.feet.map((f) => ({ ...f, at: [f.at[0], f.at[1], moved(f.at)[2]] })) }
+      const feet = [...new Set((t.living.motor?.feet ?? []).map((f) => (f.at[0] - outside.low[0]) * outside.per))]
+      const clear = groundClear(outside.kinds, outside.size, feet)
+      outside.kinds = clear.kinds
+      console.log(`  ${id}: brought to its true height and width (by ${tall} and ${wide}); ${clear.cleared} cells of its sheet's shadow on the ground taken away`)
       // Its detail atlas (sf/detail.mjs), where the sheet it was made from and that sheet's material map lie beside
       // its record: the sheet laid over the look, and the look's cells made to agree with it.
       const sheet = file.replace(/\.json$/, '.sheet.png'), mats = file.replace(/\.json$/, '.materials.png')
       if (existsSync(sheet) && existsSync(mats)) {
-        const feet = [...new Set((t.living.motor?.feet ?? []).map((f) => (f.at[0] - outside.low[0]) * outside.per))]
         const made = detailOf({ kinds: outside.kinds, size: outside.size, sheet: readPng(readFileSync(sheet)), mats: readPng(readFileSync(mats)), paint, feet, badges: !process.argv.includes('--no-badges') })
         outside.kinds = made.kinds
-        detail = { size: DETAIL_SIZE, png: made.png.toString('base64') }
-        console.log(`  ${id}: its detail atlas, ${(made.png.length / 1024).toFixed(0)} KB: the views agree with its outline ${Object.entries(made.fit).map(([k, v]) => `${k} ${v}`).join(', ')}; ${made.counts.paint} cells made paint, ${made.counts.unlamp} lamp cells and ${made.counts.unglass} of glass made what the picture shows, ${made.counts.glass} made glass, ${made.counts.cut} standing before its glass cut`)
+        detail = made
+        console.log(`  ${id}: its detail atlas, ${(made.png.length / 1024).toFixed(0)} KB: the views agree with its outline ${Object.entries(made.fit).map(([k, v]) => `${k} ${v}`).join(', ')}; ${made.counts.paint} cells made paint, ${made.counts.unlamp} lamp cells and ${made.counts.unglass} of glass made what the picture shows, ${made.counts.glass} made glass, ${made.counts.cut} standing before its glass cut, ${made.counts.flush} of glass laid to bring its panes flush with their frames, ${made.counts.arch} in its wheel arches made lining and ${made.counts.well} cut back to wells`)
       } else console.log(`  ${id}: no sheet beside its record (${sheet}): it has no detail atlas`)
-      if (t.living.look.length > 1) { const hollow = hollowShell(outside.kinds, outside.size); outside.kinds = hollow.kinds; console.log(`  ${id}: ${hollow.removed} cells within its skin taken out (its finer look has its inside)`) }
+      // Its wing mirrors made again (after the picture has cleared what stood before its windows: a mirror is told
+      // by how far it stands out from them).
+      const m = wingMirrors(outside.kinds, outside.size, mostOf(outside.kinds, paint))
+      outside.kinds = m.kinds
+      console.log(`  ${id}: its wing mirrors made again${m.box ? ` (cells ${m.box.join(' ')})` : ': none found'}`)
+      if (t.living.look.length > 1) { const hollow = hollowShell(outside.kinds, outside.size); outside.kinds = hollow.kinds; console.log(`  ${id}: ${hollow.removed} cells within its skin taken out (its finer look has its inside), ${hollow.lined} left behind it made its lining`) }
+      const pockets = fillPockets(outside.kinds, outside.size)
+      outside.kinds = pockets.kinds
+      console.log(`  ${id}: ${pockets.filled} cells of small pockets in its skin filled, ${pockets.leaks} leaks between edges sealed`)
+      // (Its picture, with how far in each view first meets the look as it now is.)
+      if (detail) detail = { size: DETAIL_SIZE, png: detail.pictureOf(outside.kinds).toString('base64') }
     } else if (id === 'hatch') {
       const h = polishHatch(outside.kinds, outside.size)
       outside.kinds = h.kinds
@@ -150,6 +182,10 @@ function kept(id, file, name, kind, colours) {
     l.kinds = ci.kinds
     let clipped = 0
     if (outside && (id === 'saloon' || id === 'suv')) {
+      // Its cabin remade as solids (sf/cabin.mjs): seats, dash, wheel, screens, door cards.
+      const cab = cabinOf(id, l, outside, t.living)
+      l.kinds = cab.kinds
+      console.log(`  ${id}: its cabin made again in look[${i}]: ${cab.laid} cells, the windscreen's foot at ${cab.foot}`)
       const cl = clipInteriorToShell(l, outside)
       l.kinds = cl.kinds
       clipped = cl.clipped
@@ -160,8 +196,8 @@ function kept(id, file, name, kind, colours) {
   // Their drawn wheels as the reference photos show the cars' own (page/wheels.ts): the Model 3 Performance's silver
   // twenty-inch turbine wheels on low tyres with red calipers, the X3's dark grey double-spoke Y wheels.
   const WHEELS = {
-    saloon: { spokes: 10, swept: 0.32, rim: [0.74, 0.76, 0.79], caliper: [0.66, 0.07, 0.05], cap: [0.62, 0.64, 0.67], size: 0.72 },
-    suv: { spokes: 5, paired: true, rim: [0.34, 0.35, 0.37], caliper: [0.2, 0.21, 0.23], cap: [0.14, 0.17, 0.26], size: 0.7 },
+    saloon: { spokes: 10, swept: 0.4, wide: 0.085, rim: [0.76, 0.77, 0.8], caliper: [0.66, 0.07, 0.05], cap: [0.16, 0.16, 0.17], size: 0.72 },
+    suv: { spokes: 5, paired: true, rim: [0.42, 0.42, 0.44], caliper: [0.2, 0.21, 0.23], cap: [0.14, 0.17, 0.26], size: 0.7 },
   }
   if (motor && WHEELS[id]) motor = { ...motor, wheels: WHEELS[id] }
   let eye = t.living.eye

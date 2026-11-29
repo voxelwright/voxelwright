@@ -924,10 +924,10 @@ function airRound(kinds, [w, h, d]) {
  * A shelf car's outside look left as its skin alone, where a finer look has its inside. The bench filled the look
  * with what it guessed lay within: panes behind panes, slabs behind the glass. Through tinted windows they showed as
  * slats and patches. Kept: every cell within `deep` cells of the outside air; but nothing that is not glass straight
- * behind a pane of the skin.
+ * behind a pane of the skin. What is kept and does not touch the outside air is made the skin's dark lining.
  */
 export function hollowShell(kinds, size, deep = 2) {
-  const [w, h, d] = size, [air, W, D, H] = airRound(kinds, size), out = Uint16Array.from(kinds), GLASS = 11
+  const [w, h, d] = size, [air, W, D, H] = airRound(kinds, size), out = Uint16Array.from(kinds), GLASS = 11, LAMP = 15, LINING = 14 | (14 << 8)
   const depth = new Uint8Array(w * h * d)
   for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
     const i = x + w * (z + d * y)
@@ -939,7 +939,7 @@ export function hollowShell(kinds, size, deep = 2) {
     }
     depth[i] = near
   }
-  let removed = 0
+  let removed = 0, lined = 0
   for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
     const i = x + w * (z + d * y)
     if (!kinds[i]) continue
@@ -953,14 +953,17 @@ export function hollowShell(kinds, size, deep = 2) {
       }
     }
     if (gone) { out[i] = 0; removed++ }
+    // What is left behind the skin is its lining: dark, as the inside of a pillar or a door is, and not the body's
+    // paint, which showed through the windows as a second car within the first.
+    else if (depth[i] > 1 && (kinds[i] & 15) !== GLASS && (kinds[i] & 15) !== LAMP) { out[i] = LINING; lined++ }
   }
-  return { kinds: out, removed }
+  return { kinds: out, removed, lined }
 }
 
 /**
  * Clips a finer look of a car's inside (`look[1..]`, 1.25 cm cells) to within its polished outside look (`look[0]`).
  * The outside is drawn with its corners moved onto the surface its cells were cut from (page/fine.ts, #257), as much
- * as a cell and a half in where it curves, and the inside is drawn as it was made: whatever of the inside lies within
+ * as a cell and a half in where it curves, and the inside is a look of its own: whatever of the inside lies within
  * `deep` of the outside look's cells of the outside air, beside it or above it, would stand through the skin (a door's
  * card through the shoulder under its window, a parcel shelf through the rear pane), and is cut. Air below does not
  * count: the floor stays.
@@ -992,4 +995,173 @@ export function clipInteriorToShell(interior, shell, deep = 2) {
     }
   }
   return { kinds: out, clipped }
+}
+
+/**
+ * A look's cells brought to another height and width, its length kept: about `ground` (the row its wheels stand on,
+ * which may lie below the look) and about `middle` (the plane its two sides mirror in), both in its own cells, by
+ * `tall` and `wide` (under 1: lower, narrower). The look keeps its size, so nothing that says where it lies changes.
+ * Each cell takes the cell its middle came from; where that is air it takes the other cell that came to lie in it,
+ * if that is near half of it, so that nothing a cell thick is lost between two rows (a pane, a lip).
+ *
+ * The kept saloon and SUV need it (#257): the sheets they were made from drew both cars about a twentieth short for
+ * their height, and the bench set them to their true length, so they stood a twentieth too tall, and the saloon
+ * read as the taller car its maker also sells.
+ */
+export function squash(kinds, [w, h, d], tall, wide, ground, middle) {
+  const out = new Uint16Array(kinds.length)
+  // The cell a stretch of the new look came from (its ends as they lay before), and the other it came from if that
+  // was near half of it: a cell a share of 0.45 or more of the stretch is never the lesser share of both the
+  // stretches it lies in, so nothing a cell thick is lost; and a cell is not taken for a sliver of it.
+  const from = (lo, hi) => {
+    const mid = Math.floor((lo + hi) / 2), other = Math.floor(lo) === mid ? Math.ceil(hi) - 1 : Math.floor(lo)
+    const share = other < mid ? (mid - lo) / (hi - lo) : (hi - mid - 1) / (hi - lo)
+    return other !== mid && share >= 0.45 ? [mid, other] : [mid]
+  }
+  // Across the car the cells are counted from its middle outward, so that the two sides come out alike: a column
+  // and its twin take the columns that were twins. (Where the middle is neither at the edge of a cell nor at the
+  // middle of one, as a body's may be, they are counted from the low side.)
+  const whole = Math.abs(middle - Math.round(middle)) < 1e-6, half = Math.abs(middle * 2 - Math.round(middle * 2)) < 1e-6 && !whole, e = whole ? 0 : 0.5
+  const cols = []
+  for (let z = 0; z < d; z++) {
+    if (!whole && !half) { cols.push(from(middle + (z - middle) / wide, middle + (z + 1 - middle) / wide)); continue }
+    const t = z + 0.5 - middle, side = t < 0 ? -1 : 1, j = Math.round(Math.abs(t) - 0.5 + e)
+    cols.push(from((j - e) / wide + e, (j + 1 - e) / wide + e).map((k) => Math.round(middle - 0.5 + side * (k + 0.5 - e))))
+  }
+  for (let y = 0; y < h; y++) {
+    const rows = from(ground + (y - ground) / tall, ground + (y + 1 - ground) / tall)
+    for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
+      let k = 0
+      for (const sy of rows) for (const sz of cols[z]) if (!k && sy >= 0 && sz >= 0 && sy < h && sz < d) k = kinds[x + w * (sz + d * sy)]
+      out[x + w * (z + d * y)] = k
+    }
+  }
+  return out
+}
+
+/**
+ * What stands out from a car's sides at its windows' height, well clear of where the side is before and behind it:
+ * its wing mirrors and whatever hangs beside them. For each side (the low-z one, then the other) a list of
+ * [x, y, how far in from that side, how far in the side itself is there].
+ */
+export function standingOut(kinds, [w, h, d]) {
+  const at = (x, y, z) => x + w * (z + d * y), found = []
+  // Where the car's side is, row by row, seen from the low-z side and from the other: the first cell met going in.
+  const first = (x, y, low) => { for (let t = 0; t < d / 2; t++) if (kinds[at(x, y, low ? t : d - 1 - t)]) return t; return d }
+  for (const low of [true, false]) {
+    const cells = []
+    for (let y = Math.floor(h * 0.5); y < Math.floor(h * 0.85); y++) {
+      const edge = new Float32Array(w)
+      for (let x = 0; x < w; x++) edge[x] = first(x, y, low)
+      for (let x = Math.floor(w * 0.45); x < Math.floor(w * 0.85); x++) {
+        // The side here as it would be with nothing on it: the middle of where it is for a hand's width before and behind.
+        const near = []
+        for (let a = -18; a <= 18; a++) if (x + a >= 0 && x + a < w && edge[x + a] < d) near.push(edge[x + a])
+        if (near.length < 8) continue
+        near.sort((p, q) => p - q)
+        const side = near[near.length >> 1]
+        for (let t = 0; t < side - 2 && t < d / 2; t++) if (kinds[at(x, y, low ? t : d - 1 - t)]) cells.push([x, y, t, side])
+      }
+    }
+    found.push(cells)
+  }
+  return found
+}
+
+/**
+ * A shelf car's wing mirrors made again. The bench made each from two or three views of a thing eight cells across:
+ * a heap of cells on a ragged arm, with loose cells beside it, which no smoothing makes a mirror. What stands out
+ * from the car's side at its windows' height, well clear of where the side is before and behind it, is taken away,
+ * and in its place and to its size a housing is set, rounded, flat behind where its glass is, on a short arm to the
+ * door: the same either side. `paintKind` is what it is made of (the picture laid over it draws the rest).
+ * Gives the cells and what was found: { kinds, box: [x0, x1, y0, y1, tip, root] } (null where no mirror was found).
+ */
+export function wingMirrors(kinds, [w, h, d], paintKind) {
+  const out = Uint16Array.from(kinds), at = (x, y, z) => x + w * (z + d * y), found = standingOut(kinds, [w, h, d])
+  if (found[0].length < 20 || found[1].length < 20) return { kinds: out, box: null }
+  // One mirror for both sides: the box of what was found, both sides together.
+  const all = [...found[0], ...found[1]], tip = Math.min(...all.map((c) => c[2]))
+  // Its housing is the part that stands furthest out; the rest is its arm and what the bench left beside it.
+  const outer = all.filter((c) => c[2] <= tip + 3), mean = (k) => outer.reduce((s, c) => s + c[k], 0) / outer.length
+  const cx = mean(0), cy = mean(1), root = Math.round(all.reduce((s, c) => s + c[3], 0) / all.length)
+  const x0 = Math.min(...all.map((c) => c[0])), x1 = Math.max(...all.map((c) => c[0])), y0 = Math.min(...all.map((c) => c[1])), y1 = Math.max(...all.map((c) => c[1]))
+  const hz = Math.max(3.5, Math.min(4.5, (root - tip) * 0.55)), hy = 2.75, hx = 3, cz = tip + hz
+  for (const low of [true, false]) for (const [x, y, t] of found[low ? 0 : 1]) out[at(x, y, low ? t : d - 1 - t)] = 0
+  // It stands on the door's shoulder below it, sunk in so that the two are one thing and it lies where the sheet
+  // drew it (across the foot of the window): the shoulder is the highest of what is left under where it will be.
+  let sill = 0
+  for (const low of [true, false]) for (let x = Math.floor(cx - hx); x <= Math.ceil(cx + hx); x++) for (let t = Math.floor(tip); t < root - 1; t++) for (let y = Math.floor(cy + hy); y > sill; y--) if (x >= 0 && x < w && out[at(x, y, low ? t : d - 1 - t)]) { sill = y; break }
+  const my = Math.max(cy, sill + 1.75)
+  for (const low of [true, false]) {
+    const zOf = (t) => (low ? t : d - 1 - t)
+    for (let y = Math.floor(my - hy - 1); y <= Math.ceil(my + hy + 1); y++) for (let x = Math.floor(cx - hx - 1); x <= Math.ceil(cx + hx + 1); x++) for (let t = Math.max(0, Math.floor(tip)); t <= root + 2; t++) {
+      if (x < 0 || y < 0 || x >= w || y >= h) continue
+      const px = x + 0.5 - cx, py = y + 0.5 - my, pz = t + 0.5 - cz
+      // The housing: rounded, cut flat behind where its glass is.
+      const housing = Math.abs(px / hx) ** 2.6 + Math.abs(py / hy) ** 2.6 + Math.abs(pz / hz) ** 2.6 <= 1 && px > -hx * 0.62
+      // Its arm: from within the housing to the door, the lower half of its height, so that no slit is left under it.
+      const arm = t + 0.5 > cz && py <= 0.5 && py > -hy && Math.abs(px) <= 2.2 && px > -hx * 0.62
+      if ((housing || arm) && !out[at(x, y, zOf(t))]) out[at(x, y, zOf(t))] = paintKind
+    }
+  }
+  return { kinds: out, box: [x0, x1, y0, y1, tip, root] }
+}
+
+/**
+ * A look's small pockets filled. The page smooths the faces the outside air reaches (page/fine.ts), and takes air
+ * walled by cells on four sides or more as stopping it: a face onto a pocket shut in behind such a hole is drawn as
+ * the square it is, a raw cell on a smooth panel. Every part of the air that is shut in so, but the largest (the
+ * cabin), is filled with what stands beside it, and leaks across edges are sealed. Gives { kinds, filled, leaks }.
+ */
+export function fillPockets(kinds, [w, h, d]) {
+  const W = w + 2, H = h + 2, D = d + 2, N = W * H * D, sy = W * D, wall = new Uint8Array(N), out = Uint16Array.from(kinds)
+  for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) if (kinds[x + w * (z + d * y)]) wall[x + 1 + W * (z + 1 + D * (y + 1))] = 1
+  const holes = []
+  for (let y = 1; y <= h; y++) for (let z = 1; z <= d; z++) for (let x = 1; x <= w; x++) {
+    const i = x + W * (z + D * y)
+    if (!wall[i] && (wall[i - 1] & 1) + (wall[i + 1] & 1) + (wall[i - W] & 1) + (wall[i + W] & 1) + (wall[i - sy] & 1) + (wall[i + sy] & 1) >= 4) holes.push(i)
+  }
+  for (const i of holes) wall[i] = 3
+  const air = new Uint8Array(N), queue = new Int32Array(N)
+  let head = 0, tail = 0
+  air[0] = 1; queue[tail++] = 0
+  const round = (i) => { const x = i % W, z = Math.floor(i / W) % D, y = Math.floor(i / sy), r = []; if (x > 0) r.push(i - 1); if (x < W - 1) r.push(i + 1); if (z > 0) r.push(i - W); if (z < D - 1) r.push(i + W); if (y > 0) r.push(i - sy); if (y < H - 1) r.push(i + sy); return r }
+  while (head < tail) { const i = queue[head++]; for (const j of round(i)) if (!wall[j] && !air[j]) { air[j] = 1; queue[tail++] = j } }
+  // (A hole the outside air stands beside is the outside's, as the page has it.)
+  const shut = (i) => wall[i] !== 1 && !air[i] && !(wall[i] === 3 && round(i).some((j) => air[j]))
+  const seen = new Uint8Array(N), parts = []
+  for (let s = 0; s < N; s++) {
+    if (seen[s] || !shut(s)) continue
+    const part = [s]
+    seen[s] = 1
+    for (let k = 0; k < part.length; k++) for (const j of round(part[k])) if (!seen[j] && shut(j)) { seen[j] = 1; part.push(j) }
+    parts.push(part)
+  }
+  parts.sort((a, b) => b.length - a.length)
+  let filled = 0
+  for (const part of parts.slice(1)) for (const i of part) {
+    const x = i % W - 1, z = Math.floor(i / W) % D - 1, y = Math.floor(i / sy) - 1, k = mostAround(kinds, [w, h, d], x + w * (z + d * y))
+    if (k) { out[x + w * (z + d * y)] = k; filled++ }
+  }
+  // (And where the air within still touches the outside air across an edge, as a thin wall of lining may leave it.)
+  return { kinds: out, filled, leaks: sealLeaks(out, [w, h, d]) }
+}
+
+/**
+ * What a shelf car's sheet drew on the ground under it taken away: the bench carved each tyre's shadow as a plate of
+ * cells a few centimetres thick lying before and behind the tyre. Below a car's floor (the lowest `rows` rows of its
+ * look) only its tyres stand: a cell there further along the car from every wheel's middle (`feet`, in the look's
+ * cells) than a tyre of `radius` reaches at that height is taken away. Gives { kinds, cleared }.
+ */
+export function groundClear(kinds, [w, h, d], feet, radius = 14, rows = 4) {
+  const out = Uint16Array.from(kinds)
+  let cleared = 0
+  for (let y = 0; y < Math.min(rows, h); y++) {
+    const reach = Math.sqrt(Math.max(0, radius * radius - (radius - y - 0.5) ** 2)) + 1
+    for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
+      const i = x + w * (z + d * y)
+      if (out[i] && !feet.some((f) => Math.abs(x + 0.5 - f) <= reach)) { out[i] = 0; cleared++ }
+    }
+  }
+  return { kinds: out, cleared }
 }

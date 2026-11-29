@@ -228,7 +228,9 @@ fn clearCoat(col: vec3f, albedo: vec3f, n: vec3f, rd: vec3f, direct: f32, open: 
   let toSun = max(dot(back, u.sun), 0.0);
   let sunScale = g.lightSun.rgb * mix(0.25, 1.25, g.day);
   let sheen = sunScale * (pow(toSun, 22.0) * direct * 0.35 * mix(vec3f(1.0), albedo, 0.55));
-  let coat = sunScale * (pow(toSun, 150.0) * direct * 1.8);
+  // (The spot no smaller than a hand at a few metres: a corner's normal is good to a degree or two, and a spot as
+  // small as the sun's own ran along a fender's crease in steps, a plate of white to each cell.)
+  let coat = sunScale * (pow(toSun, 56.0) * direct * 0.8);
   return col * (1.0 - f) + street(back, open) * f * mix(0.7, 1.0, open) + sheen + coat;
 }
 // The colour of a smooth car's paint: as made, with a flake in it a fine cell across, not the town's blotches of wear.
@@ -313,16 +315,22 @@ fn vehicleLamp(in: Out, albedo: vec3f) -> vec3f {
 // is not glass stands in the picture's glass; partly, darkening, on a seam in the paint; not at all on paint (the
 // engine's own, which a repaint changes) and wheels. Kept premultiplied and as it is seen (sRGB), so that its edges
 // blend without a dark fringe. Where its lamps and panes are is kept in the corner the views leave free, the whole
-// layout again at a texel to a cell (sf/detail.mjs; red a lamp, green a pane): a lamp shines where that says one is,
-// as the picture draws it, and a pane mirrors the street as the car's own glass does.
+// layout again at a texel to a cell (sf/detail.mjs; red a lamp, green a pane, blue how far in the view first meets the
+// look): a lamp shines where that says one is, as the picture draws it, a pane mirrors the street as the car's own
+// glass does, and a view lies only on what it sees.
 const DETAIL_LAYER = vec2f(1416.0, 1040.0);
 const DETAIL_LAMPS = vec2f(1032.0, 656.0);
-struct Detail { colour: vec4f, lamp: f32, pane: f32 }
-fn detailView(at: vec2f, lo: vec2f, span: vec2f, layer: i32, dx: vec2f, dy: vec2f) -> Detail {
+struct Detail { colour: vec4f, lamp: f32, pane: f32, band: f32 }
+// One view at a place across it, and how far the view sees the face there (the fourth of what it gives back): a view
+// is one picture of the whole car from one side, and lies only on what it shows, the first of the look it meets (kept
+// in the blue of its map, in cells). Laid on by place alone it went through the car: the mirror's picture lay on the
+// door behind the mirror too. (A face may lie a cell or two deeper than the view's first, its corners moved.)
+fn detailView(at: vec2f, lo: vec2f, span: vec2f, layer: i32, dx: vec2f, dy: vec2f, deep: f32) -> array<vec4f, 2> {
   let q = lo + clamp(at, vec2f(0.5), span - 0.5);
   let lamps = DETAIL_LAMPS + (lo + clamp(at, vec2f(2.0), span - 2.0)) * 0.25;
   let what = textureSampleLevel(detailTex, detailSamp, lamps / DETAIL_LAYER, layer, 0.0);
-  return Detail(textureSampleGrad(detailTex, detailSamp, q / DETAIL_LAYER, layer, dx / DETAIL_LAYER, dy / DETAIL_LAYER), what.r, what.g);
+  let seen = 1.0 - smoothstep(2.0, 3.5, deep - what.b * 255.0);
+  return array<vec4f, 2>(textureSampleGrad(detailTex, detailSamp, q / DETAIL_LAYER, layer, dx / DETAIL_LAYER, dy / DETAIL_LAYER), vec4f(what.r, what.g, 0.0, seen));
 }
 fn detailAt(tex: vec3f, own: vec3f, dx: vec3f, dy: vec3f) -> Detail {
   let code = u32(u.detail);
@@ -332,19 +340,35 @@ fn detailAt(tex: vec3f, own: vec3f, dx: vec3f, dy: vec3f) -> Detail {
   let px = dx * per;
   let py = dy * per;
   let n = normalize(own);
-  var w = vec4f(pow(abs(n.z), 6.0), pow(max(n.y, 0.0), 6.0), pow(max(n.x, 0.0), 6.0), pow(max(-n.x, 0.0), 6.0));
+  let w = vec4f(pow(abs(n.z), 6.0), pow(max(n.y, 0.0), 6.0), pow(max(n.x, 0.0), 6.0), pow(max(-n.x, 0.0), 6.0));
   let sum = w.x + w.y + w.z + w.w;
-  if (sum < 0.0001) { return Detail(vec4f(0.0), 0.0, 0.0); }
-  w /= sum;
+  if (sum < 0.0001) { return Detail(vec4f(0.0), 0.0, 0.0, 0.0); }
+  // How deep the face lies in the look from each side, in its finest cells (four texels each).
+  let far = vec3f(u.midX, u.midY, u.midZ) * 2.0 * per;
   var got = vec4f(0.0);
   var what = vec2f(0.0);
-  if (w.x > 0.02) { let v = detailView(p.xy, select(vec2f(0.0, 328.0), vec2f(0.0), n.z > 0.0), vec2f(1024.0, 320.0), layer, px.xy, py.xy); got += w.x * v.colour; what += w.x * vec2f(v.lamp, v.pane); }
-  if (w.y > 0.02) { let v = detailView(p.xz, vec2f(0.0, 656.0), vec2f(1024.0, 384.0), layer, px.xz, py.xz); got += w.y * v.colour; what += w.y * vec2f(v.lamp, v.pane); }
-  if (w.z > 0.02) { let v = detailView(p.zy, vec2f(1032.0, 0.0), vec2f(384.0, 320.0), layer, px.zy, py.zy); got += w.z * v.colour; what += w.z * vec2f(v.lamp, v.pane); }
-  if (w.w > 0.02) { let v = detailView(p.zy, vec2f(1032.0, 328.0), vec2f(384.0, 320.0), layer, px.zy, py.zy); got += w.w * v.colour; what += w.w * vec2f(v.lamp, v.pane); }
-  if (got.a < 0.004) { return Detail(vec4f(0.0), 0.0, 0.0); }
-  // Out of premultiplied sRGB into the light the picture is worked in.
-  return Detail(vec4f(pow(got.rgb / got.a, vec3f(2.2)), got.a), what.x, what.y);
+  var all = 0.0;
+  if (w.x > 0.02 * sum) { let v = detailView(p.xy, select(vec2f(0.0, 328.0), vec2f(0.0), n.z > 0.0), vec2f(1024.0, 320.0), layer, px.xy, py.xy, select(p.z, far.z - p.z, n.z > 0.0) * 0.25); let by = w.x * v[1].w; got += by * v[0]; what += by * v[1].xy; all += by; }
+  if (w.y > 0.02 * sum) { let v = detailView(p.xz, vec2f(0.0, 656.0), vec2f(1024.0, 384.0), layer, px.xz, py.xz, (far.y - p.y) * 0.25); let by = w.y * v[1].w; got += by * v[0]; what += by * v[1].xy; all += by; }
+  if (w.z > 0.02 * sum) { let v = detailView(p.zy, vec2f(1032.0, 0.0), vec2f(384.0, 320.0), layer, px.zy, py.zy, (far.x - p.x) * 0.25); let by = w.z * v[1].w; got += by * v[0]; what += by * v[1].xy; all += by; }
+  if (w.w > 0.02 * sum) { let v = detailView(p.zy, vec2f(1032.0, 328.0), vec2f(384.0, 320.0), layer, px.zy, py.zy, p.x * 0.25); let by = w.w * v[1].w; got += by * v[0]; what += by * v[1].xy; all += by; }
+  // (No view sees it: it is drawn as its cells are.)
+  if (all < 0.02 * sum) { return Detail(vec4f(0.0), 0.0, 0.0, 0.0); }
+  got /= all;
+  what /= all;
+  if (got.a < 0.004) { return Detail(vec4f(0.0), 0.0, 0.0, 0.0); }
+  // Out of premultiplied sRGB into the light the picture is worked in. A pane's black band is told from the rest of
+  // the pane by its green (sf/detail.mjs PANE and CLEAR: 10 and 50 of 255).
+  let seen = got.rgb / got.a;
+  return Detail(vec4f(pow(seen, vec3f(2.2)), got.a), what.x, what.y, clamp((0.196 - seen.g) / 0.157, 0.0, 1.0));
+}
+// How far a face of the car's own glass lies in the black band the picture has round its pane (0: clear glass). The
+// band is drawn on the cells that are not glass too (fs), so that it is one band, its outer edge the picture's pane's
+// and its inner edge the picture's too, over the stair where glass and what is not glass meet.
+fn paneBand(in: Out, dx: vec3f, dy: vec3f) -> f32 {
+  if (u.detail < 64.0 || in.hasSmooth == 0u) { return 0.0; }
+  let dt = detailAt(in.tex, in.own, dx, dy);
+  return dt.band * smoothstep(0.5, 0.9, dt.pane) * dt.colour.a;
 }
 @fragment fn fs(in: Out) -> @location(0) vec4f {
   let texDx = dpdx(in.tex);
@@ -360,6 +384,11 @@ fn detailAt(tex: vec3f, own: vec3f, dx: vec3f, dy: vec3f) -> Detail {
   var albedo: vec3f;
   if (polished && soft) { albedo = factoryPaint(in.kind, in.at - in.n * 0.5); }
   else { albedo = paint(in.kind, vec3i(floor(inside)) + u.cells, in.n, 1.0, fract(inside), 1.0 / (max(length(in.seen), 1.0) * u.tanHalf * 0.0022)); }
+  // Paint is on a car's outside. A face of a painted cell with no smooth words, on a thing that has them, looks into
+  // its cabin: the inside of its skin, which is its lining and dark. (Painted, the far pillar showed through the
+  // windows as a second car within the first.)
+  let lining = polished && in.hasSmooth == 0u && u.smoothOn != 0.0 && u.cell < 1.0;
+  if (lining) { albedo = vec3f(0.012, 0.012, 0.014); }
   // Its detail over its cells' own colour, and how far the picture has a lamp here.
   var lens = 0.0;
   var glazed = 0.0;
@@ -447,8 +476,14 @@ fn detailAt(tex: vec3f, own: vec3f, dx: vec3f, dy: vec3f) -> Detail {
   let dynLamp = lamp && u.lampAxis != 0.0;
   var col = shade(albedo, n, rd, u.sun, direct, open, select(rough, 0.18, dynLamp), select(m.glow * (1.0 - brokenLamp), 0.0, dynLamp));
   // A lamp the picture draws shines as the picture has it: a tail lamp where it is red, brightest where it is.
-  if (dynLamp) { col += vehicleLamp(in, albedo) * (1.0 - brokenLamp) * select(1.0, lens * smoothstep(0.02, 0.22, dot(albedo, vec3f(0.3, 0.6, 0.1))), pictured); }
-  if (polished) { col = mix(col, select(carPaint(col, in.facing, rd, direct), clearCoat(col, albedo, n, rd, direct, open), soft), coat); }
+  // (A red one at a third of the strength a lamp of cells has: the whole of a lens shines here and not a few cells of
+  // it, and at full strength the picture's tone took a braking car's lamps to white, as its reversing lamps are.)
+  if (dynLamp) {
+    var shine = vehicleLamp(in, albedo) * (1.0 - brokenLamp);
+    if (pictured) { shine *= lens * smoothstep(0.02, 0.22, dot(albedo, vec3f(0.3, 0.6, 0.1))) * select(1.0, 0.3, shine.g < shine.r * 0.2); }
+    col += shine;
+  }
+  if (polished && !lining) { col = mix(col, select(carPaint(col, in.facing, rd, direct), clearCoat(col, albedo, n, rd, direct, open), soft), coat); }
   // A pane the picture draws on a cell that is not glass: dark, and mirroring the street as the glass beside it does.
   if (glazed > 0.0) {
     let pn = litGlass(in, rd);
@@ -484,6 +519,9 @@ fn detailAt(tex: vec3f, own: vec3f, dx: vec3f, dy: vec3f) -> Detail {
 // glass is seen by them, and the smooth ones outside them are not drawn twice.
 // A piece of the world's glass, and a finer thing before its smooth faces are made, has one face a pane, the one that
 // looks at the eye.
+// Whether a smooth face lies folded over its skin: the way it lies (its winding, as drawn) the other way from the way
+// its smooth normal looks.
+fn folded(in: Out, front: bool) -> bool { return in.hasSmooth != 0u && front != (dot(in.lit, in.seen) < 0.0); }
 fn pane(in: Out) -> bool {
   if ((in.kind & 15u) != 11u) { return false; }
   let towards = dot(in.facing, in.seen) < 0.0;
@@ -611,8 +649,13 @@ fn paneCrack(in: Out) -> vec2f {
   }
   return vec2f(clamp(bestTotal, 0.0, 1.0), bestTilt);
 }
-@fragment fn fs_tint(in: Out) -> @location(0) vec4f {
+@fragment fn fs_tint(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let band = paneBand(in, dpdx(in.tex), dpdy(in.tex));
   if (!pane(in)) { discard; }
+  // A smooth pane is one skin, and tints once: where a step of its stair is drawn shut, the sliver left of its riser
+  // looks the other way from the skin round it and lies over it, and tinted too it was a dot at every step of a
+  // window. A face is drawn where the way it lies agrees with the way its skin looks: toward the eye, or away.
+  if (folded(in, front)) { discard; }
   let rd = normalize(in.seen);
   // (A picture already toned: what lets a share through of the light lets about that share's root through of the picture.)
   let soft = smoothSeen(in, rd);
@@ -621,7 +664,10 @@ fn paneCrack(in: Out) -> vec2f {
   let cracked = paneCrack(in).x;
   let block = select(0.74, 0.48, cracked > 0.0 && eyeInsidePiece());
   let through = 1.0 - block * cracked;
-  let mirrored = select(0.0, paneMirror(rd, n, soft), u.mirrors > 0.5);
+  // (From the seat of a finer thing its glass is seen by the stair of its inner faces, each mirroring by its own
+  // square normal: bars across the windscreen. Seen from within it lets the light through evenly and mirrors nothing.)
+  let within = u.cell < 1.0 && eyeInsidePiece();
+  let mirrored = select(0.0, paneMirror(rd, n, soft), u.mirrors > 0.5 && !within);
   // Tinted glass (a pane painted a grey, on a thing of finer cells) is dark from outside, as a car's is by day: the
   // cabin behind it is dim. From the seat it is seen through as clear glass is; glass of its own colour (0) is clear
   // both ways, and a loose piece of the world's glass is as it was.
@@ -631,12 +677,13 @@ fn paneCrack(in: Out) -> vec2f {
     let c = looks.palette[ci].rgb;
     dim = mix(0.05, 1.0, pow(clamp(pow(max(max(c.r, c.g), c.b), 1.0 / 2.2) / 0.86, 0.0, 1.0), 1.5));
   }
-  return vec4f(glassTint(in.kind, u.cell + 0.5) * 0.94 * (1.0 - mirrored) * through * dim, 1.0);
+  return vec4f(glassTint(in.kind, u.cell + 0.5) * 0.94 * (1.0 - mirrored) * through * dim * (1.0 - band), 1.0);
 }
 @fragment fn fs_glint(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   if (!pane(in)) { discard; }
-  // (A smooth pane seen from behind lets the light through, and mirrors nothing to this side.)
-  if (in.hasSmooth != 0u && !front) { discard; }
+  // (A smooth pane seen from behind lets the light through, and mirrors nothing to this side; nor does a sliver of
+  // it that looks the other way from its skin.)
+  if (in.hasSmooth != 0u && (!front || folded(in, front))) { discard; }
   let rd = normalize(in.seen);
   let m = looks.material[11];
   let soft = smoothSeen(in, rd);
@@ -664,7 +711,8 @@ fn paneCrack(in: Out) -> vec2f {
   let litCrack = shade(vec3f(0.60, 0.64, 0.68), n, rd, u.sun, max(direct, 0.34), max(in.open, 0.74), 0.38, 0.0);
   let transmitted = vec3f(0.68, 0.72, 0.76) * max(g.lightSun.a, 0.32);
   let crackLight = select(min(max(litCrack, transmitted), vec3f(0.76)), min(litCrack, vec3f(1.25)), in.hasSmooth != 0u);
-  let add = own * 0.1 + sky * paneMirror(rd, n, soft) + crackLight * cracked * crackStrength;
+  // (From the seat it mirrors nothing: see fs_tint.)
+  let add = (own * 0.1 + sky * paneMirror(rd, n, soft)) * select(1.0, 0.0, u.cell < 1.0 && eyeInsidePiece()) + crackLight * cracked * crackStrength;
   return vec4f(max(add, vec3f(0.0)), 0.0);
 }
 `
@@ -1462,7 +1510,8 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         f[base + 32] = m00; f[base + 33] = m10; f[base + 34] = m20; f[base + 35] = lamps ? lamps[1] : 0
         f[base + 36] = m01; f[base + 37] = m11; f[base + 38] = m21; f[base + 39] = lamps ? lamps[2] : 0
         f[base + 40] = m02; f[base + 41] = m12; f[base + 42] = m22; f[base + 43] = lamps ? lamps[3] : 0
-        f[base + 44] = smoothF
+        // (Smooth only once its smooth words have come: until then every face of it is as it was cut.)
+        f[base + 44] = piece.born.smooth ? smoothF : 0
         f[base + 45] = mirrorsF
         f[base + 46] = (piece.deform?.front ?? 0) >= 2 ? 1 : 0
         f[base + 47] = piece.detail ?? 0

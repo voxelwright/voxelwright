@@ -21,6 +21,11 @@ const REACH: f64 = 5.0;
 /// How much further a corner may be moved than its neighbour a cell away, and over how many cells that is eased (fine.ts).
 const EASE: f64 = 0.5;
 const EASE_TURNS: usize = 3;
+/// How far round a corner of a small thing its place is measured (fine.ts).
+const SMALL_REACH: usize = 2;
+/// How many times a corner's normal and openness are evened with its neighbours', and how alike theirs must be (fine.ts).
+const EVEN_TURNS: usize = 6;
+const EVEN_WITHIN: f64 = 0.5;
 const LEAST_FACING: f64 = 0.0;
 
 #[inline]
@@ -113,6 +118,7 @@ pub struct FineBuf {
     slot: Vec<u32>,
     known: Vec<[f32; 5]>,
     moves: Vec<f64>,
+    even: Vec<[f32; 4]>,
     eased: Vec<f64>,
     places: Vec<u32>,
     holes: Vec<u32>,
@@ -503,9 +509,10 @@ struct Lookups {
     normal: [Vec<(isize, f64)>; 3],
     open: Vec<(isize, i32)>,
     shape: Vec<(isize, i32)>,
+    small: Vec<(isize, i32)>,
 }
 
-fn build_lookups(pw: usize, pd: usize, r: usize) -> Lookups {
+fn build_lookups(pw: usize, pd: usize, r: usize, few: usize) -> Lookups {
     let sy = (pw * pd) as isize;
     let w = pw as isize;
     let ri = r as isize;
@@ -556,6 +563,9 @@ fn build_lookups(pw: usize, pd: usize, r: usize) -> Lookups {
     let sr = ri;
     let mut shape_vec = Vec::new();
     add_corners([-sr, -sr, -sr], [sr - 1, sr - 1, sr - 1], 1.0, &mut shape_vec);
+    let fr = few as isize;
+    let mut small_vec = Vec::new();
+    add_corners([-fr, -fr, -fr], [fr - 1, fr - 1, fr - 1], 1.0, &mut small_vec);
 
     let [mut m0, mut m1, mut m2] = normal_vecs;
     m0.retain(|&(_, v)| v.abs() > 1e-12);
@@ -565,6 +575,7 @@ fn build_lookups(pw: usize, pd: usize, r: usize) -> Lookups {
         normal: [m0, m1, m2],
         open: open_vec.into_iter().filter(|&(_, v)| v != 0.0).map(|(k, v)| (k, v as i32)).collect(),
         shape: shape_vec.into_iter().filter(|&(_, v)| v != 0.0).map(|(k, v)| (k, v as i32)).collect(),
+        small: small_vec.into_iter().filter(|&(_, v)| v != 0.0).map(|(k, v)| (k, v as i32)).collect(),
     }
 }
 
@@ -740,9 +751,11 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
     }
 
     // 5. Corner lookup stencils + lazy corner normal/openness cache.
-    let way = build_lookups(pw, pd, reach);
+    let few = if reach as f64 >= REACH { SMALL_REACH } else { reach };
+    let way = build_lookups(pw, pd, reach, few);
     let open_size = ((2 * OPEN_REACH).pow(3)) as f64;
     let shape_size = ((2 * reach).pow(3)) as f64;
+    let small_size = ((2 * few).pow(3)) as f64;
     let most_move = (MOST_MOVE * reach as f64) / REACH;
     buf.slot.clear();
     buf.slot.resize(pn, 0);
@@ -760,6 +773,7 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
     let n2 = &way.normal[2];
     let open_l = &way.open;
     let shape_l = &way.shape;
+    let small_l = &way.small;
 
     // 6. Merged face pass with smooth corners: once through for every corner an outside face has; their moves
     //    eased; then the faces, with their words (fine.ts).
@@ -768,6 +782,7 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
     buf.moves.clear();
     buf.places.clear();
     let moves = &mut buf.moves;
+    let even = &mut buf.even;
     let eased = &mut buf.eased;
     let places = &mut buf.places;
     let mut here = [0u32; 4];
@@ -777,6 +792,48 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
     for pass in 0..2usize {
     if pass == 1 {
         let count = moves.len();
+        // Each corner's normal and openness evened with those a cell from it that look much the same way (fine.ts).
+        even.clear();
+        even.resize(count, [0.0f32; 4]);
+        for _ in 0..EVEN_TURNS {
+            for c in 0..count {
+                let kc = known[c];
+                let (nx, ny, nz) = (kc[0] as f64, kc[1] as f64, kc[2] as f64);
+                let (mut sx, mut sy2, mut sz2, mut so, mut n) = (nx, ny, nz, kc[3] as f64, 1.0f64);
+                if nx != 0.0 || ny != 0.0 || nz != 0.0 {
+                    let at = places[c] as isize;
+                    for &st in strides.iter() {
+                        for j in [at - st, at + st] {
+                            let sl = slot[j as usize];
+                            if sl == 0 {
+                                continue;
+                            }
+                            let ko = known[(sl - 1) as usize];
+                            let (ox, oy, oz) = (ko[0] as f64, ko[1] as f64, ko[2] as f64);
+                            if nx * ox + ny * oy + nz * oz > EVEN_WITHIN {
+                                sx += ox;
+                                sy2 += oy;
+                                sz2 += oz;
+                                so += ko[3] as f64;
+                                n += 1.0;
+                            }
+                        }
+                    }
+                }
+                let l = (sx * sx + sy2 * sy2 + sz2 * sz2).sqrt();
+                even[c] = if l > 1e-6 { [(sx / l) as f32, (sy2 / l) as f32, (sz2 / l) as f32, (so / n) as f32] } else { [0.0, 0.0, 0.0, (so / n) as f32] };
+            }
+            for c in 0..count {
+                let e = even[c];
+                known[c][0] = e[0];
+                known[c][1] = e[1];
+                known[c][2] = e[2];
+                known[c][3] = e[3];
+            }
+        }
+        for c in 0..count {
+            known[c][3] = js_round(known[c][3] as f64) as f32;
+        }
         eased.clear();
         eased.resize(count, 0.0);
         for _ in 0..EASE_TURNS {
@@ -930,7 +987,7 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
                                                 shut_cnt += *op_p.offset(at) * sign;
                                             }
                                         }
-                                        let op = js_round(clamp(1.0 - 2.0 * (shut_cnt as f64 / open_size - 0.5), 0.0, 1.0) * 31.0) as f32;
+                                        let op = (clamp(1.0 - 2.0 * (shut_cnt as f64 / open_size - 0.5), 0.0, 1.0) * 31.0) as f32;
                                         // How far off the surface the corner is, drawn in only as far as the shape behind
                                         // it is thick (fine.ts `facesWithSmooth`).
                                         let mut mv = 0.0f64;
@@ -987,7 +1044,19 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
                                                 }
                                                 most
                                             };
-                                            mv = if mv < 0.0 { mv.max(-room_in(true)) } else { mv.min(room_in(true)).min(room_in(false)) };
+                                            // A small thing is asked of a box its own size (fine.ts).
+                                            let within = room_in(true);
+                                            if within < most_move && few < reach {
+                                                let mut part = 0i32;
+                                                unsafe {
+                                                    let sh_p = sum_ptr.add(qi);
+                                                    for &(at, sign) in small_l {
+                                                        part += *sh_p.offset(at) * sign;
+                                                    }
+                                                }
+                                                mv = (part as f64 / small_size - 0.5) * 2.0 * few as f64 * lean;
+                                            }
+                                            mv = if mv < 0.0 { mv.max(-within) } else { mv.min(within).min(room_in(false)) };
                                         }
                                         let id = known.len();
                                         known.push([nx as f32, ny as f32, nz as f32, op, 32.0]);
@@ -1031,7 +1100,10 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
                             }
                             let a0 = alike(first[0]);
                             let a2 = alike(first[2]);
-                            if alike(first[1]) == a0
+                            // (Only rows of corners that stay where they are: fine.ts `still`.)
+                            if (first[0] >> 20) & 63 == 32
+                                && (first[2] >> 20) & 63 == 32
+                                && alike(first[1]) == a0
                                 && alike(first[3]) == a2
                                 && alike(here[0]) == a0
                                 && alike(here[1]) == a0
@@ -3067,11 +3139,12 @@ mod tests {
         for f in 0..smooth_n {
             let a = buf.faces[f * 2];
             let b = buf.faces[f * 2 + 1];
-            if ((b >> 8) & 3) == 1 && ((b >> 10) & 1) == 1 && ((a >> 20) & 1023) == 20 && (a & 1023) <= 10 && (a & 1023) + (b & 255) >= 30 {
+            // (Where neither its slope reaches an edge, 5 cells in, nor the evening of its corners, 6 more: fine.ts.)
+            if ((b >> 8) & 3) == 1 && ((b >> 10) & 1) == 1 && ((a >> 20) & 1023) == 20 && (a & 1023) <= 14 && (a & 1023) + (b & 255) >= 26 {
                 mid_len = b & 255;
             }
         }
-        assert!(mid_len >= 20, "middle flat row merged to {mid_len}");
+        assert!(mid_len >= 12, "middle flat row merged to {mid_len}");
     }
 
     #[test]

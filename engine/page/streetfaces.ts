@@ -3,7 +3,7 @@
 // palette to read them with; the answer is its outside faces (fine.ts `faces`), handed back without a copy. Asked with
 // `cells`, the answer is the look's cells themselves instead, for a car brought to life (decoding them on the page's
 // thread cost a frame when someone got in). Asked with `reach`, its faces come with their smooth words too (#38,
-// fine.ts `facesWithSmooth`): an outside look's, not the finer look of a car's inside, which stays as it was made.
+// fine.ts `facesWithSmooth`): an outside look's, and the kept cars' finer look of their cabin (sf/cabin.mjs).
 import { coarser, sculptCoupe, type CoupeSpec } from './car-sculpt.ts'
 import { faces, facesWithSmooth } from './fine.ts'
 import { loadFineCore, wasmSculptCoupeBundle, wasmUnrunAndFaces } from './fine-core.ts'

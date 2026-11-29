@@ -7,6 +7,8 @@
 //   - a hood, a body whose top slopes 1 in 5: tread and riser faces get the same normal, the slope's;
 //   - a slot cut into a block: the faces at its bottom are less open than the block's flat top;
 //   - flat walls still merge into rows: a box's faces are as few as `faces` makes;
+//   - a small rounded housing on a wall (a wing mirror) is drawn rounded, not drawn in to nothing or left a heap;
+//   - a wide curved pane (a windscreen) has normals that turn evenly and corners all as open: no bands;
 //   - the time it takes for the default fine car (living.ts `fineCar`, 168 x 52 x 72) and the street's SUV look.
 // Then, with `--page`, the default fine car in the real page (Chrome, WebGPU): no WebGPU errors, and its brightness
 // changes less from row to row of the picture than with square normals (`engine.falling.smooth = false`).
@@ -47,7 +49,7 @@ const corners = (made, fn) => {
       const cu = q & 1, cv = q >> 1, at = [...start]
       if (axis === 1) { at[0] += cu * long; at[1] += side; at[2] += cv } else if (axis === 2) { at[0] += cu * long; at[1] += cv; at[2] += side } else { at[0] += side; at[1] += cv; at[2] += cu * long }
       const w = unfold(words[q])
-      fn({ at, drawn: at.map((v, e) => v + w.n[e] * w.moved), axis, side, moved: w.moved })
+      fn({ at, drawn: at.map((v, e) => v + w.n[e] * w.moved), axis, side, moved: w.moved, n: w.n, open: w.open })
     }
   }
 }
@@ -150,14 +152,15 @@ for (const run of [2, 5, 10]) {
   check(top.length && bottom.length && mean(top) > 0.95 && mean(bottom) < 0.6, `a slot's bottom is shut in (open ${mean(bottom).toFixed(2)}), a flat top open (${mean(top).toFixed(2)})`)
   const box = new Uint16Array(w * h * d)
   for (let y = 4; y < 16; y++) for (let z = 4; z < 36; z++) for (let x = 4; x < 36; x++) box[(y * d + z) * w + x] = 12
-  // Its top is 32 cells square: a row across the middle of it is one face where its slope reaches no edge (5 cells in from each).
+  // Its top is 32 cells square: a row across the middle of it is one face where neither its slope reaches an edge (5 cells
+  // in from each) nor the evening of its corners with their neighbours (3 more).
   const plain = faces(box, [w, h, d]).length / 2, boxed = facesWithSmooth(box, [w, h, d])
   let middle = 0
   for (let f = 0; f < boxed.faces.length / 2; f++) {
     const a = boxed.faces[f * 2], b = boxed.faces[f * 2 + 1]
-    if (((b >>> 8) & 3) === 1 && (b >>> 10) & 1 && ((a >>> 20) & 1023) === 20 && (a & 1023) <= 10 && (a & 1023) + (b & 255) >= 30) middle = b & 255
+    if (((b >>> 8) & 3) === 1 && (b >>> 10) & 1 && ((a >>> 20) & 1023) === 20 && (a & 1023) <= 13 && (a & 1023) + (b & 255) >= 27) middle = b & 255
   }
-  check(middle >= 20, `a plain box's flat top still merges into rows: its middle row is a face ${middle} cells long (${boxed.faces.length / 2} faces in all, ${plain} square)`)
+  check(middle >= 14, `a plain box's flat top still merges into rows: its middle row is a face ${middle} cells long (${boxed.faces.length / 2} faces in all, ${plain} square)`)
 }
 
 // ── A thin fin on a block, and a block's own edge ──
@@ -186,6 +189,39 @@ for (const run of [2, 5, 10]) {
   let step = 0, lip = 0, panel = 0
   for (let z = 4; z < 40; z++) { if (along.has(z) && along.has(z + 1)) step = Math.max(step, Math.abs(along.get(z) - along.get(z + 1))); if (z === 22) lip = along.get(z) ?? 0; if (z === 6) panel = along.get(z) ?? 0 }
   check(along.size > 30 && lip > -0.5 && panel < -1 && step <= 0.6, `a thin lip beside a thick panel: the lip is held (${lip.toFixed(2)} of a cell), the panel's edge eased (${panel.toFixed(2)}), and no step between them along the edge (${step.toFixed(2)} at most between corners)`)
+}
+
+// ── A small thing on a wall: a wing mirror on a door ──
+// A rounded housing six cells by five and a half by eight on a thick wall. It lies wholly within the box a corner's
+// slope is measured in, so by that box every corner of it was far off its surface: all were drawn in by as much as
+// they might be, a cell and a half, or held, and a mirror stayed a heap of cells (#257). Asked of a box its own size
+// its corners are drawn nearer its surface than they were cut, and none by more than a cell.
+{
+  const w = 48, h = 40, d = 28, cells = new Uint16Array(w * h * d), c = [24, 20, 12], r = [3, 2.75, 4]
+  const round = (v) => (Math.abs((v[0] - c[0]) / r[0]) ** 2.6 + Math.abs((v[1] - c[1]) / r[1]) ** 2.6 + Math.abs((v[2] - c[2]) / r[2]) ** 2.6) ** (1 / 2.6)
+  for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) if (z < 8 || round([x + 0.5, y + 0.5, z + 0.5]) <= 1) cells[(y * d + z) * w + x] = 12
+  const off = [], cut = [], moves = []
+  corners(facesWithSmooth(cells, [w, h, d]), ({ at, drawn, moved }) => {
+    if (at[2] < 10 || Math.abs(at[0] - c[0]) > 4 || Math.abs(at[1] - c[1]) > 4) return
+    off.push(Math.abs(round(drawn) - 1) * 3); cut.push(Math.abs(round(at) - 1) * 3); moves.push(moved)
+  })
+  check(off.length > 500 && q(off, 0.5) < q(cut, 0.5) && q(off, 0.95) < 1.1 && Math.min(...moves) >= -1.1, `a small housing on a wall is rounded, not drawn in to nothing: its ${off.length} corners lie ${q(off, 0.5).toFixed(2)}/${q(off, 0.95).toFixed(2)} of a cell off its surface (median/95th; ${q(cut, 0.5).toFixed(2)}/${q(cut, 0.95).toFixed(2)} as cut), none moved more than ${(-Math.min(...moves)).toFixed(2)}`)
+}
+
+// ── A wide curved pane: a windscreen ──
+// A slice of a cylinder ninety cells in radius, cut into cells. Glass mirrors the street, and where a corner's normal
+// wavered a degree or two from the next, or it was less open (a lip against a foot), the windscreen was bands, a band
+// a step (#257). Each corner is evened with its neighbours: along the curve a normal turns evenly and all are as open.
+{
+  const w = 100, h = 60, d = 24, cells = new Uint16Array(w * h * d), seen = new Map()
+  for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) if (Math.hypot(x + 0.5 - 50, y + 0.5 + 50) < 90) cells[(y * d + z) * w + x] = 11
+  corners(facesWithSmooth(cells, [w, h, d]), ({ at, n, open }) => {
+    if (at[2] !== 12 || at[0] < 20 || at[0] > 80 || at[1] < 10) return
+    seen.set(at.join(), { x: at[0], off: ((Math.atan2(n[0], n[1]) - Math.atan2(at[0] - 50, at[1] + 50)) * 180) / Math.PI, open })
+  })
+  const list = [...seen.values()].sort((a, b) => a.x - b.x), turn = [], opens = []
+  for (let i = 1; i < list.length; i++) { turn.push(Math.abs(list[i].off - list[i - 1].off)); opens.push(Math.abs(list[i].open - list[i - 1].open)) }
+  check(list.length > 50 && q(turn, 0.95) < 1.6 && Math.max(...turn) < 3.5 && Math.max(...opens) <= 0.07, `a wide curved pane has no bands: from one corner to the next along it the normal wavers ${q(turn, 0.5).toFixed(2)}/${q(turn, 0.95).toFixed(2)}/${Math.max(...turn).toFixed(2)} degrees (median/95th/most), and how open it is ${Math.max(...opens).toFixed(3)} at most`)
 }
 
 // ── The page's own mesher (fine.ts) and the core's (fine.rs) make the same words ──

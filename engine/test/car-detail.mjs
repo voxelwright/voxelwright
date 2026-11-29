@@ -13,7 +13,9 @@
 //   - a lamp is in the picture and in its map of lamps, and a lamp cell stays only within its lens: one the picture
 //     has as paint would show at the lamp's edge, and is paint;
 //   - glass is glass to the foot of its window: the skin the bench stands up before the lower half of a pane is taken
-//     away, and the pane's edge is the picture's, with a band of trim round it;
+//     away, the pane's edge is the picture's, and the pane is brought out flush with its frame;
+//   - a pane has a black band round it and is clear within; a blot on the paint is not a seam; a lamp's edge has none
+//     of the paint's colour in it; a reflector low in a bumper is drawn and does not light;
 //   - a cell of trim that the picture has as paint is paint, and the car stays the same either side;
 //   - the shelf's cars: their cabins stay shut with the skin hollowed and the fins cut, and the library carries the atlas.
 //
@@ -93,19 +95,24 @@ const sheets = () => {
       for (let b = 0; b < PX; b++) for (let a = 0; a < PX; a++) {
         const px = x0 + u * PX + a, py = y0 + (up - 1 - v) * PX + b
         const dark = seam?.(u, v, a)
-        put(sheet, px, py, is === 'glass' ? [30, 40, 50] : is === 'lamp' ? [235, 240, 245] : dark ? [40, 6, 8] : RED)
+        // (A lamp's outermost pixels are lamp and paint mixed, as a photograph has an edge.)
+        const lamp = (du, dv) => what(u + du, v + dv) === 'lamp'
+        const edge = is === 'lamp' && ((a === 0 && !lamp(-1, 0)) || (a === PX - 1 && !lamp(1, 0)) || (b === 0 && !lamp(0, 1)) || (b === PX - 1 && !lamp(0, -1)))
+        put(sheet, px, py, is === 'glass' ? [30, 40, 50] : is === 'lamp' ? (edge ? [192, 130, 134] : [235, 240, 245]) : dark ? [40, 6, 8] : RED)
         put(mats, px, py, MAP[is])
       }
     }
   }
   // From the side: the body, the cabin's glass and roof; its lamps at the nose; a seam down the door at x = 15.
   const side = (flip) => (u, v) => { const x = flip ? W - 1 - u : u; return v < 10 ? (x === W - 1 && v >= 5 && v < 8 ? 'lamp' : 'paint') : x >= 4 && x < 24 ? (v === 15 ? 'paint' : 'glass') : '' }
-  const seam = (flip) => (u, v, a) => (flip ? W - 1 - u : u) === 15 && v < 10 && a >= 2 && a < 4
+  // (And a blot on the door, the shade of something mirrored in it: dark as a seam is, and no line.)
+  const seam = (flip) => (u, v, a) => { const x = flip ? W - 1 - u : u; return (x === 15 && v < 10 && a >= 2 && a < 4) || (x === 34 && v === 3 && a >= 1 && a < 5) }
   view(20, 20, W, H, side(true), seam(true))                // left: its front to the left
   view(340, 20, W, H, side(false), seam(false))             // right: its front to the right
   const end = (front) => (u, v) => (v < 10 ? (front && v >= 5 && v < 8 && ((u >= 2 && u < 6) || (u >= D - 6 && u < D - 2)) ? 'lamp' : 'paint') : u >= 3 && u < D - 3 ? (v === 15 ? 'paint' : 'glass') : '')
   view(100, 150, D, H, end(true))
-  view(420, 150, D, H, end(false))
+  // (The rear has a reflector low in its bumper, which the map calls a lamp as it does the lamps.)
+  view(420, 150, D, H, (u, v) => (v === 1 && u >= 4 && u < 7 ? 'lamp' : end(false)(u, v)))
   view(200, 290, W, D, (u, v) => (u >= W - 24 && u < W - 4 && v >= 3 && v < D - 3 ? 'paint' : 'paint'))   // from above, its front to the left
   return { sheet: { width: SW, height: SH, data: sheet }, mats: { width: SW, height: SH, data: mats } }
 }
@@ -143,8 +150,20 @@ console.log('a small car and its sheet')
   const after = fins(made.kinds, size, windows)
   check(before === 240 && made.counts.cut === 240 && after === 0, `the skin stood before its windows is taken away (${before} cells before, ${made.counts.cut} cut, ${after} after)`)
   const k = (x, y, z) => made.kinds[x + W * (z + D * y)]
-  check((k(12, 12, 3) & 15) === GLASS && (k(12, 10, 3) & 15) !== GLASS && k(12, 10, 3) !== 0 && mapped(made.rgba, 'right', 12, 10).pane === 1 && texel(made.rgba, 'right', 12, 10)[3] === 255,
-    `a window is glass, with a band of trim at its foot that the picture draws as pane (${made.counts.unglass} cells of glass at the edges made trim or paint)`)
+  // (And flush with its frame: the pane was set in three cells from the door's face, a wall three cells deep at its
+  // foot. Now it leans from the door's face at its foot to the roof's edge, set in three, at its head.)
+  check((k(12, 12, 3) & 15) === GLASS && (k(12, 10, 1) & 15) === GLASS && (k(12, 12, 2) & 15) === GLASS && k(12, 14, 1) === 0 && mapped(made.rgba, 'right', 12, 10).pane === 1 && texel(made.rgba, 'right', 12, 10)[3] === 255 && made.counts.flush >= 500,
+    `a window is glass to its foot, and flush with its frame (${made.counts.flush} cells of glass laid before the pane, ${made.counts.unglass} at its edges made trim or paint)`)
+  // The pane's black band: black at its edge, and the dark of a tinted window in its middle (the page tells them by
+  // the green), so that the stair where glass meets what is not glass lies under one band with the picture's edges.
+  const foot = texel(made.rgba, 'right', 12, 10, 2, 1), within = texel(made.rgba, 'right', 12, 12)
+  check(foot[1] <= 14 && foot[3] === 255 && within[1] >= 45 && within[3] === 255, `a pane has a black band round it and is clear within (green ${foot[1]} a texel from its foot, ${within[1]} at its middle)`)
+  // A lamp's edge on the sheet is lamp and paint mixed: drawn as it is, a rim of the car's first colour on a repaint.
+  let rim = 0, red = 0
+  for (let y = 4; y < 9; y++) for (let z = 1; z < 7; z++) for (let b = 0; b < 4; b++) for (let a = 0; a < 4; a++) { const t = texel(made.rgba, 'front', z, y, a, b); if (t[3] >= 30) { rim++; if (t[0] - t[1] > 30) red++ } }
+  check(rim > 150 && red === 0, `a lamp's edge is the lamp's colour, less of it, and none of the paint's (${red} of ${rim} texels reddish)`)
+  // A reflector low in the bumper is drawn and does not light.
+  check(mapped(made.rgba, 'rear', 5, 1).lamp === 0 && texel(made.rgba, 'rear', 5, 1)[3] === 255 && texel(made.rgba, 'rear', 5, 1)[0] > 200, 'a reflector low in its bumper is drawn, and is not in the map of lamps')
   check(k(30, 5, 0) === PAINT && k(30, 5, D - 1) === PAINT && made.counts.paint >= 2, `a cell of trim the picture has as paint is paint (${made.counts.paint})`)
   let odd = 0
   for (let y = 0; y < H; y++) for (let z = 0; z < D / 2; z++) for (let x = 0; x < W; x++) if (k(x, y, z) !== k(x, y, D - 1 - z)) odd++
