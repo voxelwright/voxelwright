@@ -393,8 +393,9 @@ code { font-family: var(--mono); font-size: 0.85em; }
 /* ── MCP dialog ──────────────────────────────────────────────────────── */
 
 .modal { width: min(680px, calc(100vw - 32px)); }
+.modal[open] { display: flex; flex-direction: column; }
 .modal h2 { font-size: 1.125rem; }
-#mcp-body { display: grid; gap: 14px; font-size: 0.875rem; }
+#mcp-body { display: grid; gap: 14px; font-size: 0.875rem; flex: 1 1 auto; min-height: 0; max-height: calc(100dvh - 210px); overflow-y: auto; }
 .mcp-section { display: grid; gap: 6px; }
 .mcp-section h3 { font: 600 0.6875rem/1.2 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--vx-ink-quiet); }
 .code { margin: 0; padding: 12px 14px; font: 0.75rem/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
