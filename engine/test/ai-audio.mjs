@@ -25,7 +25,9 @@ import { MOODS, RADIO_MOODS } from '../page/sound/music/compose.ts'
 import { PHONE_ORDER_PING_A, CASH_CHIME, DOOR_BELL } from '../page/delivery-sound.ts'
 import {
   ALL_CATALOG_ITEMS,
+  ALL_FAL_ITEMS,
   BED_ITEMS,
+  FAL_SFX_ITEMS,
   MUSIC_ITEMS,
   RADIO_ITEMS,
   SFX_SOURCES,
@@ -35,6 +37,7 @@ import {
   extractAudioFromInteraction,
   findOnsetWindows,
   generateCatalog,
+  generateFalSfx,
   generateLyriaClip,
   importLocalAudio,
   matchImportFile,
@@ -79,7 +82,8 @@ try {
     const radioCues = new Set(RADIO_ITEMS.map((r) => r.cue))
     check(Object.keys(MOODS).every((m) => musicCues.has(m)), `all ${Object.keys(MOODS).length} place MOODS have Lyria catalog entries`)
     check(Object.keys(RADIO_MOODS).every((r) => radioCues.has(r)), `all ${Object.keys(RADIO_MOODS).length} car radio stations have Lyria catalog entries`)
-    check(BED_ITEMS.length === 9, `all 9 continuous ambient/vehicle beds are defined in catalog`)
+    check(BED_ITEMS.length === 11 && BED_ITEMS.some((b) => b.cue === 'engine_high') && BED_ITEMS.some((b) => b.cue === 'turbo'), `all 11 continuous ambient/vehicle beds (including dual-RPM engine_high & turbo) are defined in catalog`)
+    check(FAL_SFX_ITEMS.length === 86, `all ${FAL_SFX_ITEMS.length} bespoke per-cue fal.ai ElevenLabs SFX items are defined`)
 
     const sfxCues = new Set(SFX_SOURCES.flatMap((s) => s.slices.map((sl) => sl.cue)))
     const taggedPatches = [
@@ -100,7 +104,8 @@ try {
     check(!invalidPatch, 'WeakMap cue registration never mutates Patch objects (strict patch() schema preserved)')
 
     const est = estimateCostUsd(ALL_CATALOG_ITEMS)
-    check(est > 0 && est < 5, `full catalog cost estimate is transparent and bounded ($${est.toFixed(2)} for ${ALL_CATALOG_ITEMS.length} API calls)`)
+    const falEst = estimateCostUsd(ALL_FAL_ITEMS)
+    check(est > 0 && est < 5 && falEst > 0 && falEst < 2, `cost estimates are transparent and bounded (Lyria $${est.toFixed(2)}, fal.ai SFX $${falEst.toFixed(2)} for ${ALL_FAL_ITEMS.length} items)`)
 
     const curve = makeCeilingCurve()
     const mid = (curve.length - 1) / 2
@@ -152,6 +157,33 @@ try {
       },
     })
     check(revCalls === 2 && revGot.bytes.length === 512, 'generateLyriaClip retries once without Api-Revision if that header is rejected')
+
+    // fal.ai ElevenLabs SFX v3 call verifies Authorization: Key, X-Fal-Store-IO: 0, `text` payload, and audio download.
+    let falSeenHeaders = null
+    let falSeenBody = null
+    const falGot = await generateFalSfx({
+      falKey: 'test-fal-key',
+      prompt: 'Solid car door thump',
+      durationSec: 0.6,
+      loop: false,
+      promptInfluence: 0.65,
+      fetchImpl: async (url, init) => {
+        if (String(url).includes('fal.run')) {
+          falSeenHeaders = init.headers
+          falSeenBody = JSON.parse(init.body)
+          return new Response(JSON.stringify({ audio: { url: 'https://v3.fal.media/test.mp3' } }), { status: 200 })
+        }
+        return new Response(Buffer.alloc(512, 0x33), { status: 200, headers: { 'content-type': 'audio/mpeg' } })
+      },
+    })
+    check(
+      falSeenHeaders?.Authorization === 'Key test-fal-key' &&
+      falSeenHeaders?.['X-Fal-Store-IO'] === '0' &&
+      falSeenBody?.text === 'Solid car door thump' &&
+      falSeenBody?.duration_seconds === 0.6 &&
+      falGot.bytes.length === 512,
+      'generateFalSfx sends Key auth, X-Fal-Store-IO: 0, text/duration_seconds payload and downloads audio.url',
+    )
   }
 
   console.log('3. Real ffmpeg loop crossfade, onset slicing, and Flow Music import (Node)')
@@ -172,10 +204,10 @@ try {
     const onsets = findOnsetWindows(sfxWav, 3, 0.35)
     check(onsets.length === 3 && onsets[0] < 0.6 && onsets[1] > 1.0 && onsets[2] > 2.0, `onset detector found all 3 transient bursts (${onsets.map((t) => `${t.toFixed(2)}s`).join(', ')})`)
 
-    // Run generateCatalog end-to-end with mocked Gemini fetch returning real MP3 bytes.
+    // Run generateCatalog end-to-end with mocked Gemini + fal.ai fetches returning real MP3 bytes.
     const mockMap = new Map([
       [MUSIC_ITEMS[0].prompt, readFileSync(musicWav).toString('base64')],
-      [BED_ITEMS[0].prompt, readFileSync(rainWav).toString('base64')],
+      [BED_ITEMS[0].prompt, readFileSync(rainWav)],
       [SFX_SOURCES[0].prompt, readFileSync(sfxWav).toString('base64')],
     ])
     const gen = await generateCatalog({
@@ -183,7 +215,12 @@ try {
       outDir: packDir,
       rawDir,
       apiKey: 'mock-key',
-      fetchImpl: async (_url, init) => {
+      falKey: 'mock-fal-key',
+      fetchImpl: async (url, init) => {
+        if (String(url).includes('fal.run')) {
+          const body = JSON.parse(init.body)
+          return new Response(JSON.stringify({ audio: { url: `data:audio/mpeg;base64,${mockMap.get(body.text).toString('base64')}` } }), { status: 200 })
+        }
         const body = JSON.parse(init.body)
         const b64 = mockMap.get(body.input)
         return new Response(JSON.stringify({ outputs: [{ type: 'audio', mime_type: 'audio/mp3', data: b64 }] }), { status: 200 })

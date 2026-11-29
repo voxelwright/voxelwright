@@ -46,11 +46,12 @@ Open `http://127.0.0.1:5740/page/sound/lab.html` and tap anywhere to start sound
 
 In the game page, `?sound=0` turns sound off, `?audio=ai` (default) or `?audio=synth` switches between pre-generated Google AI audio (`ai/manifest.json`) and the procedural AudioWorklet fallback, `?music=1` turns the place's music on, `?radio=` picks the car radio's first station (`0`, `1` or a station's id), and `?voices=babble` or `?voices=speech` gives a voice to what people say in a shared world.
 
-To generate or import Google AI (Lyria 3 / Flow Music) audio assets into `engine/page/sound/ai/`:
+To generate or import AI audio assets into `engine/page/sound/ai/` (Google AI Lyria 3 for music/radio + fal.ai ElevenLabs SFX v3 for beds/SFX):
 
 ```sh
-node engine/sound/generate-ai-audio.mjs --dry-run
-GEMINI_API_KEY=... node engine/sound/generate-ai-audio.mjs
+node engine/sound/generate-ai-audio.mjs --provider fal --dry-run
+node engine/sound/generate-ai-audio.mjs --provider fal
+GEMINI_API_KEY=... node engine/sound/generate-ai-audio.mjs --provider gemini --only music,radio
 node engine/sound/generate-ai-audio.mjs --import /path/to/flow-music-exports
 ```
 

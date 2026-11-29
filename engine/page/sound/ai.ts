@@ -133,7 +133,9 @@ export function makeCeilingCurve(samples = 4097, ceiling = CEILING): Float32Arra
   return curve
 }
 
-type BedName = 'rain' | 'wind' | 'fire' | 'surf' | 'under' | 'rumble' | 'engine' | 'tire' | 'road'
+type BedName = 'rain' | 'wind' | 'fire' | 'surf' | 'under' | 'rumble' | 'engine' | 'engine_high' | 'turbo' | 'tire' | 'road'
+
+const ALL_BEDS: readonly BedName[] = ['rain', 'wind', 'fire', 'surf', 'under', 'rumble', 'engine', 'engine_high', 'turbo', 'tire', 'road']
 
 const BED_SET_INDEX: Record<number, BedName> = {
   [SET.rain]: 'rain',
@@ -143,6 +145,7 @@ const BED_SET_INDEX: Record<number, BedName> = {
   [SET.under]: 'under',
   [SET.rumble]: 'rumble',
   [SET.engineRpm]: 'engine',
+  [SET.turboBoost]: 'turbo',
   [SET.tireSlip]: 'tire',
   [SET.roadRoll]: 'road',
 }
@@ -530,20 +533,37 @@ export function createAiAudio(
       case 'engine': {
         const rpm = clamp(setVals[SET.engineRpm], 0, 1)
         const load = clamp(setVals[SET.engineLoad], 0, 1)
-        return rpm > 0.005 ? (0.14 + 0.34 * rpm + 0.16 * load) * 0.65 : 0
+        if (rpm <= 0.005) return 0
+        // If `engine_high` is loaded, equal-power crossfade low cruise out above 0.35 RPM so neither layer stretches > 1.7x.
+        const hasHigh = !!(manifest?.beds.engine_high && buffers.has(manifest.beds.engine_high.file))
+        const cross = hasHigh ? Math.cos(clamp((rpm - 0.32) / 0.48, 0, 1) * Math.PI * 0.5) : 1
+        return (0.16 + 0.26 * rpm + 0.14 * load) * 0.72 * Math.max(0.18, cross)
       }
-      case 'tire': return clamp(setVals[SET.tireSlip], 0, 1) * 0.34
+      case 'engine_high': {
+        const rpm = clamp(setVals[SET.engineRpm], 0, 1)
+        const load = clamp(setVals[SET.engineLoad], 0, 1)
+        const boost = clamp(setVals[SET.turboBoost], 0, 1)
+        if (rpm <= 0.2) return 0
+        const blend = Math.sin(clamp((rpm - 0.24) / 0.52, 0, 1) * Math.PI * 0.5)
+        return blend * (0.24 + 0.28 * rpm + 0.22 * load + 0.12 * boost) * 0.72
+      }
+      case 'turbo': {
+        const rpm = clamp(setVals[SET.engineRpm], 0, 1)
+        const boost = clamp(setVals[SET.turboBoost], 0, 1)
+        return rpm > 0.05 && boost > 0.03 ? boost * (0.18 + 0.22 * rpm) : 0
+      }
+      case 'tire': return clamp(setVals[SET.tireSlip], 0, 1) * 0.36
       case 'road': return clamp(setVals[SET.roadRoll], 0, 1) * 0.24
     }
   }
 
   const refreshBeds = () => {
     const now = context.currentTime
-    for (const name of Object.values(BED_SET_INDEX)) {
+    for (const name of ALL_BEDS) {
       const target = bedMixGain(name)
       const bed = target > 0.001 ? ensureBed(name) : activeBeds.get(name) ?? null
       if (!bed) continue
-      bed.gain.gain.setTargetAtTime(mode === 'ai' ? target : 0, now, 0.08)
+      bed.gain.gain.setTargetAtTime(mode === 'ai' ? target : 0, now, 0.06)
       if (name === 'fire') {
         bed.panner.pan.setTargetAtTime(clamp(setVals[SET.firePan], -1, 1), now, 0.08)
         bed.filter.frequency.setTargetAtTime(clamp(setVals[SET.fireLp], 40, 20000), now, 0.08)
@@ -553,13 +573,33 @@ export function createAiAudio(
         bed.panner.pan.setTargetAtTime(clamp(setVals[SET.rumblePan], -1, 1), now, 0.08)
       } else if (name === 'engine') {
         const rpm = clamp(setVals[SET.engineRpm], 0, 1)
+        const load = clamp(setVals[SET.engineLoad], 0, 1)
+        const tone = clamp(setVals[SET.engineTone], 0, 1)
+        const hasHigh = !!(manifest?.beds.engine_high && buffers.has(manifest.beds.engine_high.file))
+        // Stay within natural 0.78x..1.38x pitch range when dual-RPM layering is active.
+        const rate = hasHigh
+          ? 0.78 + 0.58 * clamp(rpm / 0.75, 0, 1) + 0.08 * tone
+          : 0.72 + 0.92 * rpm + 0.1 * tone
+        bed.source.playbackRate.setTargetAtTime(rate, now, 0.045)
+        bed.filter.frequency.setTargetAtTime(850 + 5200 * (0.25 + 0.55 * rpm + 0.2 * load), now, 0.06)
+      } else if (name === 'engine_high') {
+        const rpm = clamp(setVals[SET.engineRpm], 0, 1)
+        const load = clamp(setVals[SET.engineLoad], 0, 1)
         const boost = clamp(setVals[SET.turboBoost], 0, 1)
         const tone = clamp(setVals[SET.engineTone], 0, 1)
-        bed.source.playbackRate.setTargetAtTime(0.62 + 1.15 * rpm + 0.16 * boost + 0.12 * tone, now, 0.06)
-        bed.filter.frequency.setTargetAtTime(900 + 8500 * (0.25 + 0.75 * rpm), now, 0.08)
+        const hiNorm = clamp((rpm - 0.25) / 0.75, 0, 1)
+        bed.source.playbackRate.setTargetAtTime(0.74 + 0.62 * hiNorm + 0.1 * boost + 0.08 * tone, now, 0.045)
+        bed.filter.frequency.setTargetAtTime(1600 + 9500 * (0.3 + 0.5 * hiNorm + 0.2 * load), now, 0.06)
+      } else if (name === 'turbo') {
+        const rpm = clamp(setVals[SET.engineRpm], 0, 1)
+        const boost = clamp(setVals[SET.turboBoost], 0, 1)
+        bed.source.playbackRate.setTargetAtTime(0.85 + 0.35 * boost + 0.2 * rpm, now, 0.05)
+      } else if (name === 'tire') {
+        const slip = clamp(setVals[SET.tireSlip], 0, 1)
+        bed.source.playbackRate.setTargetAtTime(0.92 + 0.18 * slip, now, 0.05)
       } else if (name === 'road') {
         const rough = clamp(setVals[SET.roadRough], 0, 1)
-        bed.filter.frequency.setTargetAtTime(550 + 2800 * rough, now, 0.08)
+        bed.filter.frequency.setTargetAtTime(600 + 2800 * rough, now, 0.08)
       }
     }
   }
@@ -625,7 +665,6 @@ export function createAiAudio(
       which === SET.rumblePan ||
       which === SET.engineLoad ||
       which === SET.engineTone ||
-      which === SET.turboBoost ||
       which === SET.roadRough
     ) {
       refreshBeds()
@@ -635,6 +674,12 @@ export function createAiAudio(
     const bedName = BED_SET_INDEX[which]
     if (!bedName) return false
     if (mode !== 'ai' || !manifest?.beds[bedName]) return false
+
+    // When driving starts, also pre-decode `engine_high` alongside `engine` for seamless dual-RPM layering.
+    if (bedName === 'engine' && value > 0.005 && context.state === 'running') {
+      const hi = manifest.beds.engine_high
+      if (hi && !buffers.has(hi.file)) void loadBuffer(hi.file).then(() => refreshBeds())
+    }
 
     const entry = manifest.beds[bedName]
     if (!buffers.has(entry.file)) {

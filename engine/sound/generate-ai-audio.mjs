@@ -21,7 +21,10 @@ import { basename, dirname, extname, join, relative, resolve, sep } from 'node:p
 import { fileURLToPath } from 'node:url'
 import {
   ALL_CATALOG_ITEMS,
+  ALL_FAL_ITEMS,
   BED_ITEMS,
+  FAL_SFX_ITEMS,
+  MODELS,
   MUSIC_ITEMS,
   RADIO_ITEMS,
   SFX_SOURCES,
@@ -33,6 +36,7 @@ const engineRoot = dirname(here)
 const DEFAULT_OUT = join(engineRoot, 'page', 'sound', 'ai')
 const DEFAULT_RAW = join(homedir(), '.village', 'engine', 'sound', 'ai-raw')
 const INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions'
+const FAL_RUN_BASE = 'https://fal.run'
 const AUDIO_EXTS = new Set(['.mp3', '.wav', '.m4a', '.ogg', '.flac', '.aac', '.webm'])
 
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex')
@@ -58,6 +62,141 @@ export function resolveApiKey({ keyFile = null, env = process.env } = {}) {
     }
   }
   return null
+}
+
+/** Reads the fal.ai API key (`FAL_KEY` or macOS login Keychain `village-fal`), never printing or persisting it. */
+export function resolveFalKey({ keyFile = null, env = process.env } = {}) {
+  if (keyFile) {
+    const raw = readFileSync(keyFile, 'utf8').trim()
+    if (raw) return raw
+  }
+  if (env.FAL_KEY?.trim()) return env.FAL_KEY.trim()
+  if (process.platform === 'darwin') {
+    try {
+      const fromKeychain = execFileSync(
+        'security',
+        ['find-generic-password', '-s', 'village-fal', '-w'],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
+      ).trim()
+      if (fromKeychain) return fromKeychain
+    } catch {
+      // No keychain entry present.
+    }
+  }
+  return null
+}
+
+/**
+ * Calls fal.ai ElevenLabs Sound Effects (`fal-ai/elevenlabs/sound-effects/v3` or `v2`) via sync `fal.run`
+ * and downloads the returned MP3 bytes. Sends `X-Fal-Store-IO: 0` per `.agents/skills/fal-model-api`.
+ */
+export async function generateFalSfx({
+  falKey,
+  model = MODELS.falSfx,
+  prompt,
+  durationSec = 1.0,
+  loop = false,
+  promptInfluence = 0.6,
+  fetchImpl = fetch,
+  maxAttempts = 4,
+}) {
+  if (!falKey) throw new Error('missing fal.ai API key (set FAL_KEY or add Keychain item village-fal)')
+  const url = `${FAL_RUN_BASE}/${model}`
+  let lastError = null
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const body = {
+      text: prompt,
+      duration_seconds: Math.min(30, Math.max(0.5, Number(durationSec) || 1.0)),
+      prompt_influence: Math.min(1, Math.max(0, Number(promptInfluence) || 0.5)),
+      loop: !!loop,
+      output_format: 'mp3_44100_128',
+    }
+    const res = await fetchImpl(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Key ${falKey}`,
+        'Content-Type': 'application/json',
+        'X-Fal-Store-IO': '0',
+      },
+      body: JSON.stringify(body),
+    })
+
+    if (res.ok) {
+      const json = await res.json()
+      const audioUrl = json?.audio?.url || json?.audio_file?.url
+      if (!audioUrl) {
+        throw new Error(`fal.ai SFX response missing audio.url (keys: ${Object.keys(json || {}).join(', ')})`)
+      }
+      if (audioUrl.startsWith('data:')) {
+        const b64 = audioUrl.slice(audioUrl.indexOf(',') + 1)
+        return { bytes: Buffer.from(b64, 'base64'), mimeType: 'audio/mpeg' }
+      }
+      const dl = await fetchImpl(audioUrl)
+      if (!dl.ok) throw new Error(`fal.ai audio download failed (HTTP ${dl.status})`)
+      const bytes = Buffer.from(await dl.arrayBuffer())
+      if (bytes.length < 256) throw new Error(`fal.ai audio file unexpectedly small (${bytes.length} bytes)`)
+      return { bytes, mimeType: dl.headers.get('content-type') || 'audio/mpeg' }
+    }
+
+    const errText = await res.text().catch(() => '')
+    const concise = errText.replace(/\s+/g, ' ').slice(0, 280)
+    if ((res.status === 429 || res.status >= 500 || res.headers.get('x-fal-needs-retry') === '1') && attempt < maxAttempts) {
+      const delayMs = 1200 * 2 ** (attempt - 1)
+      await new Promise((r) => setTimeout(r, delayMs))
+      lastError = new Error(`HTTP ${res.status}: ${concise}`)
+      continue
+    }
+    throw new Error(`fal.ai SFX API failed (HTTP ${res.status}): ${concise}`)
+  }
+
+  throw lastError ?? new Error('fal.ai SFX API failed after retries')
+}
+
+/**
+ * Post-processes a dedicated one-shot SFX clip from fal.ai: strips leading silence for instant <5ms impact
+ * latency, applies a click-free fade-in/out and peak limiter, and encodes to compact 44.1 kHz stereo MP3.
+ */
+export function processFalSfx(inputPath, outputPath, { maxDurSec = 2.5, loop = false, bitrate = '80k' } = {}) {
+  mkdirSync(dirname(outputPath), { recursive: true })
+  if (loop) {
+    return processLoopTrack(inputPath, outputPath, { lufs: -20, bitrate, crossfadeSec: 0.3 })
+  }
+  // Step 1: trim leading silence into a temp WAV so we can measure exact post-trim duration for clean fade-out.
+  const tmpWav = `${outputPath}.trim.wav`
+  try {
+    execFileSync(
+      'ffmpeg',
+      [
+        '-y', '-v', 'error', '-i', inputPath,
+        '-af', `highpass=f=24,silenceremove=start_periods=1:start_threshold=-38dB:start_silence=0.004`,
+        '-t', Math.max(0.25, maxDurSec + 0.25).toFixed(3),
+        '-ac', '2', '-ar', '44100', tmpWav,
+      ],
+      { stdio: 'pipe' },
+    )
+    let dur = 0
+    try { dur = probeDuration(tmpWav) } catch { dur = 0 }
+    const src = dur >= 0.08 ? tmpWav : inputPath
+    const actualDur = Math.min(Math.max(0.1, dur >= 0.08 ? dur : probeDuration(inputPath)), Math.max(0.3, maxDurSec + 0.15))
+    const fadeIn = Math.min(0.003, actualDur * 0.05)
+    const fadeOut = Math.min(0.08, Math.max(0.015, actualDur * 0.16))
+    const fadeOutStart = Math.max(0, actualDur - fadeOut)
+    execFileSync(
+      'ffmpeg',
+      [
+        '-y', '-v', 'error', '-i', src,
+        '-t', actualDur.toFixed(3),
+        '-af', `afade=t=in:st=0:d=${fadeIn.toFixed(4)},afade=t=out:st=${fadeOutStart.toFixed(4)}:d=${fadeOut.toFixed(4)},loudnorm=I=-16:TP=-1.5:LRA=11,alimiter=limit=0.85:attack=1:release=30`,
+        '-ac', '2', '-ar', '44100', '-c:a', 'libmp3lame', '-b:a', bitrate,
+        outputPath,
+      ],
+      { stdio: 'pipe' },
+    )
+    return probeDuration(outputPath)
+  } finally {
+    rmSync(tmpWav, { force: true })
+  }
 }
 
 /**
@@ -477,49 +616,71 @@ export function importLocalAudio(importDir, outDir = DEFAULT_OUT, { sourceLabel 
   return { imported, skipped, manifest }
 }
 
-/** Runs generation for selected catalog items via Gemini API (with resumable raw cache) and writes processed MP3s + manifest. */
+/** Runs generation for selected catalog items via Gemini API and/or fal.ai (with resumable raw cache) and writes processed MP3s + manifest. */
 export async function generateCatalog({
   items = ALL_CATALOG_ITEMS,
   outDir = DEFAULT_OUT,
   rawDir = DEFAULT_RAW,
   apiKey = null,
+  falKey = null,
   modelOverride = null,
   force = false,
   dryRun = false,
   concurrency = 3,
   fetchImpl = fetch,
 } = {}) {
+  const isFalItem = (item, model) => item.provider === 'fal' || model === MODELS.falSfx || String(model).startsWith('fal-ai/')
+
   const plan = items.map((item) => {
     const model = modelOverride || item.model
+    const useFal = isFalItem(item, model)
     const safeId = item.id.replace(/\//g, '__')
-    const rawPath = join(rawDir, `${safeId}.mp3`)
-    const metaPath = join(rawDir, `${safeId}.meta.json`)
-    const promptHash = sha256(`${model}\n${item.prompt}`).slice(0, 16)
-    let cached = false
-    if (!force && existsSync(rawPath) && existsSync(metaPath)) {
-      try {
-        const meta = JSON.parse(readFileSync(metaPath, 'utf8'))
-        cached = meta.promptHash === promptHash && statSync(rawPath).size > 256
-      } catch {
-        cached = false
+    const variations = item.kind === 'sfx-fal' ? (item.variations ?? 1) : 1
+    const promptHash = sha256(`${model}\n${item.durationSec ?? ''}\n${item.loop ? 'loop' : ''}\n${item.prompt}`).slice(0, 16)
+    const slots = Array.from({ length: variations }, (_, v) => {
+      const suffix = variations > 1 ? `__v${v}` : ''
+      const rawPath = join(rawDir, `${safeId}${suffix}.mp3`)
+      const metaPath = join(rawDir, `${safeId}${suffix}.meta.json`)
+      let cached = false
+      if (!force && existsSync(rawPath) && existsSync(metaPath)) {
+        try {
+          const meta = JSON.parse(readFileSync(metaPath, 'utf8'))
+          cached = meta.promptHash === promptHash && statSync(rawPath).size > 256
+        } catch {
+          cached = false
+        }
       }
-    }
-    return { item, model, rawPath, metaPath, promptHash, cached }
+      return { v, rawPath, metaPath, cached }
+    })
+    return { item, model, useFal, promptHash, slots, cached: slots.every((s) => s.cached) }
   })
 
-  const toFetch = plan.filter((p) => !p.cached)
-  const estUsd = estimateCostUsd(toFetch.map((p) => p.item), modelOverride)
-  console.log(`Google AI audio plan: ${plan.length} catalog items (${plan.length - toFetch.length} cached, ${toFetch.length} API calls, est. $${estUsd.toFixed(2)})`)
+  const toFetchSlots = plan.flatMap((p) => p.slots.filter((s) => !s.cached).map((s) => ({ ...p, slot: s })))
+  const needsGemini = toFetchSlots.some((x) => !x.useFal)
+  const needsFal = toFetchSlots.some((x) => x.useFal)
+  const estUsd = estimateCostUsd(
+    plan.filter((p) => !p.cached).map((p) => ({
+      ...p.item,
+      variations: p.slots.filter((s) => !s.cached).length,
+    })),
+    modelOverride,
+  )
+  console.log(`AI audio plan: ${plan.length} catalog items (${toFetchSlots.length} API calls needed, est. $${estUsd.toFixed(2)})`)
 
   if (dryRun) {
     for (const p of plan) {
-      console.log(`  ${p.cached ? '[cached]' : '[fetch] '} ${p.item.id.padEnd(26)} ${p.model}`)
+      const pending = p.slots.filter((s) => !s.cached).length
+      const tag = pending === 0 ? '[cached]' : `[fetch:${pending}]`
+      console.log(`  ${tag.padEnd(10)} ${p.item.id.padEnd(28)} ${p.model}`)
     }
     return { fetched: 0, processed: 0, estimatedUsd: estUsd, dryRun: true }
   }
 
-  if (toFetch.length > 0 && !apiKey) {
+  if (needsGemini && !apiKey) {
     throw new Error('No Gemini API key available. Provide --key-file <path>, set GEMINI_API_KEY, or add macOS Keychain item "village-gemini".')
+  }
+  if (needsFal && !falKey) {
+    throw new Error('No fal.ai API key available. Provide --fal-key-file <path>, set FAL_KEY, or add macOS Keychain item "village-fal".')
   }
 
   mkdirSync(rawDir, { recursive: true })
@@ -531,17 +692,51 @@ export async function generateCatalog({
   const errors = []
 
   const runOne = async (entry) => {
-    const { item, model, rawPath, metaPath, promptHash, cached } = entry
-    if (!cached) {
-      console.log(`  generating ${item.id} via ${model}...`)
-      const { bytes, mimeType } = await generateLyriaClip({ apiKey, model, prompt: item.prompt, fetchImpl })
-      writeFileSync(rawPath, bytes)
-      writeFileSync(metaPath, JSON.stringify({ id: item.id, model, mimeType, promptHash, createdAt: new Date().toISOString() }, null, 2) + '\n')
-      fetched++
+    const { item, model, useFal, promptHash, slots } = entry
+
+    for (const slot of slots) {
+      if (!slot.cached) {
+        console.log(`  generating ${item.id}${slots.length > 1 ? `[${slot.v}]` : ''} via ${model}...`)
+        const { bytes, mimeType } = useFal
+          ? await generateFalSfx({
+              falKey,
+              model,
+              prompt: item.prompt,
+              durationSec: item.durationSec ?? 1.0,
+              loop: !!item.loop,
+              promptInfluence: item.promptInfluence ?? (item.kind === 'bed' ? 0.55 : 0.65),
+              fetchImpl,
+            })
+          : await generateLyriaClip({ apiKey, model, prompt: item.prompt, fetchImpl })
+        writeFileSync(slot.rawPath, bytes)
+        writeFileSync(slot.metaPath, JSON.stringify({ id: item.id, variation: slot.v, model, mimeType, promptHash, createdAt: new Date().toISOString() }, null, 2) + '\n')
+        fetched++
+      }
     }
 
-    if (item.slices) {
-      // Multi-cue SFX pack: find enough distinct high-energy onset windows for all slices & variations.
+    if (item.kind === 'sfx-fal') {
+      const prevFiles = manifest.sfx[item.cue]?.files ?? []
+      const files = []
+      let avgDur = 0
+      for (const slot of slots) {
+        const relOut = `sfx/${item.cue}_${slot.v}.mp3`
+        const outPath = join(outDir, relOut)
+        avgDur += processFalSfx(slot.rawPath, outPath, { maxDurSec: item.durationSec ?? 1.5, loop: !!item.loop })
+        files.push(relOut)
+      }
+      // Remove any stale variation files from an earlier pack that are no longer referenced.
+      for (const oldRel of prevFiles) {
+        if (!files.includes(oldRel)) rmSync(join(outDir, oldRel), { force: true })
+      }
+      manifest.sfx[item.cue] = {
+        files,
+        duration: Number((avgDur / slots.length).toFixed(3)),
+        source: model,
+      }
+      processed++
+      console.log(`  processed sfx/${item.cue} (${files.length} var${files.length === 1 ? '' : 's'}, ${(avgDur / slots.length).toFixed(2)}s)`)
+    } else if (item.slices) {
+      const rawPath = slots[0].rawPath
       const totalNeeded = item.slices.reduce((acc, s) => acc + (s.variations ?? 1), 0)
       const maxDur = Math.max(...item.slices.map((s) => s.dur))
       const windows = findOnsetWindows(rawPath, totalNeeded, Math.min(maxDur, 1.0))
@@ -566,6 +761,7 @@ export async function generateCatalog({
       }
       console.log(`  sliced ${item.id} -> ${item.slices.length} SFX cues (${totalNeeded} variations)`)
     } else {
+      const rawPath = slots[0].rawPath
       const relOut = `${item.id}.mp3`
       const outPath = join(outDir, relOut)
       const duration = processLoopTrack(rawPath, outPath, {
@@ -620,12 +816,14 @@ function parseArgs(argv) {
     help: has('help') || argv.includes('-h'),
     dryRun: has('dry-run'),
     force: has('force'),
+    provider: get('provider', 'auto'),
     only: get('only', ''),
     ids: get('id', ''),
     model: get('model', null),
     outDir: resolve(process.cwd(), get('out', DEFAULT_OUT)),
     rawDir: resolve(process.cwd(), get('raw-dir', DEFAULT_RAW)),
     keyFile: get('key-file', null),
+    falKeyFile: get('fal-key-file', null),
     importDir: get('import', null),
     concurrency: Number(get('concurrency', '3')) || 3,
   }
@@ -635,10 +833,11 @@ async function main() {
   const opts = parseArgs(process.argv.slice(2))
   if (opts.help) {
     console.log([
-      'Generate or import Google AI (Lyria 3 / Flow Music) audio assets for Voxelwright.',
+      'Generate or import AI audio assets for Voxelwright (Google AI Lyria 3 music + fal.ai ElevenLabs SFX v3).',
       '',
       '  node engine/sound/generate-ai-audio.mjs --dry-run',
-      '  node engine/sound/generate-ai-audio.mjs [--only music,radio,beds,sfx] [--id music/town] [--model lyria-3-clip-preview] [--key-file path] [--force]',
+      '  node engine/sound/generate-ai-audio.mjs --provider fal [--only beds,sfx] [--id beds/engine,sfx/world_car_door] [--force]',
+      '  node engine/sound/generate-ai-audio.mjs --provider gemini [--only music,radio] [--key-file path]',
       '  node engine/sound/generate-ai-audio.mjs --import <dir-of-flow-music-exports>',
     ].join('\n'))
     return
@@ -650,27 +849,35 @@ async function main() {
     return
   }
 
-  let items = ALL_CATALOG_ITEMS
+  const useFalSfx = opts.provider === 'fal' || opts.provider === 'auto'
+  let items = opts.provider === 'fal'
+    ? ALL_FAL_ITEMS
+    : opts.provider === 'gemini'
+      ? ALL_CATALOG_ITEMS
+      : [...MUSIC_ITEMS, ...RADIO_ITEMS, ...BED_ITEMS, ...FAL_SFX_ITEMS]
+
   if (opts.only) {
     const groups = new Set(opts.only.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean))
     items = []
     if (groups.has('music')) items.push(...MUSIC_ITEMS)
     if (groups.has('radio')) items.push(...RADIO_ITEMS)
     if (groups.has('beds')) items.push(...BED_ITEMS)
-    if (groups.has('sfx')) items.push(...SFX_SOURCES)
+    if (groups.has('sfx')) items.push(...(useFalSfx ? FAL_SFX_ITEMS : SFX_SOURCES))
   }
   if (opts.ids) {
     const wanted = new Set(opts.ids.split(',').map((s) => s.trim()).filter(Boolean))
     items = items.filter((item) => wanted.has(item.id) || (item.cue && wanted.has(item.cue)))
   }
-  if (!items.length) throw new Error('no catalog items matched --only / --id filter')
+  if (!items.length) throw new Error('no catalog items matched --provider / --only / --id filter')
 
   const apiKey = opts.dryRun ? null : resolveApiKey({ keyFile: opts.keyFile })
+  const falKey = opts.dryRun ? null : resolveFalKey({ keyFile: opts.falKeyFile })
   await generateCatalog({
     items,
     outDir: opts.outDir,
     rawDir: opts.rawDir,
     apiKey,
+    falKey,
     modelOverride: opts.model,
     force: opts.force,
     dryRun: opts.dryRun,

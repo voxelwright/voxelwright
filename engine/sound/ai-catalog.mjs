@@ -1,15 +1,16 @@
-// Google AI (Lyria 3 / Flow Music) audio catalog for Voxelwright.
-// Defines every place music mood, car radio FM station, ambient loop bed, and SFX sound-design source pack
-// together with its target loudness, looping/slicing parameters, and cue mappings.
+// Hybrid AI audio catalog for Voxelwright:
+//   - Music & Car Radio FM stations: Google AI Lyria 3 (`lyria-3-clip-preview`, `lyria-3-pro-preview`) via Gemini API
+//   - Ambient/Vehicle Beds & Sound Effects: ElevenLabs Sound Effects v3 (`fal-ai/elevenlabs/sound-effects/v3`) via fal.ai
 //
-// Cost guide (Gemini Interactions API paid tier, November 2026):
-//   lyria-3-clip-preview: $0.04 / 30s stereo clip
-//   lyria-3-pro-preview:  $0.08 / full track (up to ~3 min)
-// Total full catalog: 7 place music ($0.28) + 3 radio pro ($0.24) + 9 ambient beds ($0.36) + 18 SFX sources ($0.72) = ~$1.60.
+// Cost guide (November 2026):
+//   Gemini Lyria 3 Clip:            $0.04 / 30s clip (7 place moods = $0.28)
+//   Gemini Lyria 3 Pro:             $0.08 / full song (3 radio stations = $0.24)
+//   fal.ai ElevenLabs SFX v3:       $0.002 / second (11 seamless beds + 86 bespoke SFX cues ≈ ~$0.55 total)
 
 export const MODELS = {
   clip: 'lyria-3-clip-preview',
   pro: 'lyria-3-pro-preview',
+  falSfx: 'fal-ai/elevenlabs/sound-effects/v3',
 }
 
 export const MODEL_COST_USD = {
@@ -18,12 +19,15 @@ export const MODEL_COST_USD = {
   'lyria-3.5': 0.08,
 }
 
+export const FAL_SFX_COST_PER_SEC = 0.002
+
 /** Place music moods (engine/page/sound/music/compose.ts MOODS). All in key of D so crossfades stay harmonic. */
 export const MUSIC_ITEMS = [
   {
     id: 'music/town',
     cue: 'town',
     kind: 'music',
+    provider: 'gemini',
     model: MODELS.clip,
     bpm: 116,
     lufs: -18,
@@ -37,6 +41,7 @@ export const MUSIC_ITEMS = [
     id: 'music/coast',
     cue: 'coast',
     kind: 'music',
+    provider: 'gemini',
     model: MODELS.clip,
     bpm: 84,
     lufs: -18,
@@ -50,6 +55,7 @@ export const MUSIC_ITEMS = [
     id: 'music/sea',
     cue: 'sea',
     kind: 'music',
+    provider: 'gemini',
     model: MODELS.clip,
     bpm: 48,
     lufs: -20,
@@ -63,6 +69,7 @@ export const MUSIC_ITEMS = [
     id: 'music/snow',
     cue: 'snow',
     kind: 'music',
+    provider: 'gemini',
     model: MODELS.clip,
     bpm: 60,
     lufs: -19,
@@ -76,6 +83,7 @@ export const MUSIC_ITEMS = [
     id: 'music/night',
     cue: 'night',
     kind: 'music',
+    provider: 'gemini',
     model: MODELS.clip,
     bpm: 66,
     lufs: -19,
@@ -89,6 +97,7 @@ export const MUSIC_ITEMS = [
     id: 'music/danger',
     cue: 'danger',
     kind: 'music',
+    provider: 'gemini',
     model: MODELS.clip,
     bpm: 138,
     lufs: -16,
@@ -102,6 +111,7 @@ export const MUSIC_ITEMS = [
     id: 'music/making',
     cue: 'making',
     kind: 'music',
+    provider: 'gemini',
     model: MODELS.clip,
     bpm: 122,
     lufs: -18,
@@ -119,6 +129,7 @@ export const RADIO_ITEMS = [
     id: 'radio/baydrive',
     cue: 'baydrive',
     kind: 'radio',
+    provider: 'gemini',
     model: MODELS.pro,
     bpm: 116,
     lufs: -16,
@@ -132,6 +143,7 @@ export const RADIO_ITEMS = [
     id: 'radio/twinpeaks',
     cue: 'twinpeaks',
     kind: 'radio',
+    provider: 'gemini',
     model: MODELS.pro,
     bpm: 86,
     lufs: -17,
@@ -145,6 +157,7 @@ export const RADIO_ITEMS = [
     id: 'radio/fillmore',
     cue: 'fillmore',
     kind: 'radio',
+    provider: 'gemini',
     model: MODELS.pro,
     bpm: 108,
     lufs: -16,
@@ -156,131 +169,274 @@ export const RADIO_ITEMS = [
   },
 ]
 
-/** Continuous ambient & vehicle loop beds (engine/page/sound/dsp.ts SET beds). */
+/**
+ * Continuous ambient & vehicle loop beds (engine/page/sound/dsp.ts SET beds + layered car RPM beds).
+ * Generated natively as seamless loops (`loop: true`) via fal.ai ElevenLabs Sound Effects v3.
+ */
 export const BED_ITEMS = [
   {
     id: 'beds/rain',
     cue: 'rain',
     kind: 'bed',
-    model: MODELS.clip,
+    provider: 'fal',
+    model: MODELS.falSfx,
+    durationSec: 12,
+    promptInfluence: 0.5,
     lufs: -22,
     bitrate: '64k',
     loop: true,
-    trimSec: 16,
-    crossfadeSec: 2.0,
-    prompt:
-      'Pure field recording style ambient soundscape of steady natural rainfall pattering on city pavement and rooftops, crisp water drops and soft wide rain wash, continuous steady texture, no musical instruments, no melody, no rhythm, no vocals.',
+    crossfadeSec: 0.6,
+    prompt: 'Steady natural rainfall pattering on city pavement and rooftops with crisp rain droplets and soft ambient rain wash, realistic field recording',
   },
   {
     id: 'beds/wind',
     cue: 'wind',
     kind: 'bed',
-    model: MODELS.clip,
+    provider: 'fal',
+    model: MODELS.falSfx,
+    durationSec: 12,
+    promptInfluence: 0.5,
     lufs: -24,
     bitrate: '64k',
     loop: true,
-    trimSec: 16,
-    crossfadeSec: 2.5,
-    prompt:
-      'Pure field recording style ambient soundscape of natural coastal wind blowing steadily across urban hills and open streets, smooth airy broadband breeze rushing softly, continuous texture, no musical instruments, no melody, no drums, no vocals.',
+    crossfadeSec: 0.6,
+    prompt: 'Steady coastal wind blowing across city streets and hills, smooth airy rushing breeze with no whistling sirens or music, realistic field recording',
   },
   {
     id: 'beds/fire',
     cue: 'fire',
     kind: 'bed',
-    model: MODELS.clip,
+    provider: 'fal',
+    model: MODELS.falSfx,
+    durationSec: 10,
+    promptInfluence: 0.55,
     lufs: -22,
     bitrate: '64k',
     loop: true,
-    trimSec: 14,
-    crossfadeSec: 2.0,
-    prompt:
-      'Pure field recording style ambient soundscape of a roaring bonfire and crackling wood flames, organic wood snaps, warm ember pops, and low steady flame draft, continuous texture, no musical instruments, no melody, no vocals.',
+    crossfadeSec: 0.6,
+    prompt: 'Crackling wood bonfire with steady low flame draft roar and sharp organic wood ember pops, realistic outdoor fire recording',
   },
   {
     id: 'beds/surf',
     cue: 'surf',
     kind: 'bed',
-    model: MODELS.clip,
+    provider: 'fal',
+    model: MODELS.falSfx,
+    durationSec: 14,
+    promptInfluence: 0.5,
     lufs: -22,
     bitrate: '64k',
     loop: true,
-    trimSec: 18,
-    crossfadeSec: 2.5,
-    prompt:
-      'Pure field recording style ambient soundscape of Pacific Ocean waves rolling gently onto a sandy beach, rhythmic soft surf wash and receding sea foam, natural coastal atmosphere, no musical instruments, no melody, no vocals.',
+    crossfadeSec: 0.8,
+    prompt: 'Pacific ocean surf waves rolling gently onto a sandy beach with natural foaming tide wash, realistic coastal field recording',
   },
   {
     id: 'beds/under',
     cue: 'under',
     kind: 'bed',
-    model: MODELS.clip,
+    provider: 'fal',
+    model: MODELS.falSfx,
+    durationSec: 10,
+    promptInfluence: 0.5,
     lufs: -24,
     bitrate: '64k',
     loop: true,
-    trimSec: 14,
-    crossfadeSec: 2.5,
-    prompt:
-      'Deep muffled underwater ambient soundscape, low-frequency submerged ocean pressure resonance, very soft distant air bubbles, heavily low-pass filtered aquatic drone, calm and immersive, no melody, no vocals.',
+    crossfadeSec: 0.6,
+    prompt: 'Deep muffled underwater ocean submersion ambience with low aquatic pressure rumble and soft distant bubbles, heavily low-pass filtered',
   },
   {
     id: 'beds/rumble',
     cue: 'rumble',
     kind: 'bed',
-    model: MODELS.clip,
+    provider: 'fal',
+    model: MODELS.falSfx,
+    durationSec: 8,
+    promptInfluence: 0.6,
     lufs: -22,
     bitrate: '64k',
     loop: true,
-    trimSec: 12,
-    crossfadeSec: 2.0,
-    prompt:
-      'Cinematic sound design texture of heavy stone rubble settling and deep low seismic masonry grinding rumble, gritty gravel shifting under weight, steady continuous dark rumble, no melody, no music, no vocals.',
+    crossfadeSec: 0.5,
+    prompt: 'Continuous heavy concrete rubble settling, grinding masonry stones and gravel tumbling in a low seismic rumble, dry realistic destruction foley',
   },
   {
     id: 'beds/engine',
     cue: 'engine',
     kind: 'bed',
-    model: MODELS.clip,
-    lufs: -21,
+    provider: 'fal',
+    model: MODELS.falSfx,
+    durationSec: 8,
+    promptInfluence: 0.7,
+    lufs: -20,
+    bitrate: '80k',
+    loop: true,
+    crossfadeSec: 0.45,
+    prompt: 'Realistic sports sedan V6 car engine running smoothly at a completely steady constant low cruise RPM around 1800 RPM, warm mechanical exhaust purr, zero pitch sweeps, studio automotive loop recording',
+  },
+  {
+    id: 'beds/engine_high',
+    cue: 'engine_high',
+    kind: 'bed',
+    provider: 'fal',
+    model: MODELS.falSfx,
+    durationSec: 8,
+    promptInfluence: 0.7,
+    lufs: -20,
+    bitrate: '80k',
+    loop: true,
+    crossfadeSec: 0.45,
+    prompt: 'Realistic sporty V6 car engine held at a completely steady constant high RPM around 5200 RPM under load, throaty mechanical induction and rich exhaust roar, zero gear shifts or pitch ramps, automotive loop recording',
+  },
+  {
+    id: 'beds/turbo',
+    cue: 'turbo',
+    kind: 'bed',
+    provider: 'fal',
+    model: MODELS.falSfx,
+    durationSec: 6,
+    promptInfluence: 0.65,
+    lufs: -22,
     bitrate: '64k',
     loop: true,
-    trimSec: 10,
-    crossfadeSec: 1.5,
-    prompt:
-      'Continuous steady automotive sound design texture of a sporty V6 car engine humming smoothly at constant mid RPM, rich low mechanical exhaust purr with subtle harmonic mechanical drone, completely steady pitch, no music, no melody, no vocals.',
+    crossfadeSec: 0.4,
+    prompt: 'Steady constant sports car turbocharger high-pitched air intake spool whistle and pressurized induction rush under boost, realistic automotive loop',
   },
   {
     id: 'beds/tire',
     cue: 'tire',
     kind: 'bed',
-    model: MODELS.clip,
+    provider: 'fal',
+    model: MODELS.falSfx,
+    durationSec: 6,
+    promptInfluence: 0.65,
     lufs: -22,
-    bitrate: '64k',
+    bitrate: '80k',
     loop: true,
-    trimSec: 8,
-    crossfadeSec: 1.2,
-    prompt:
-      'Continuous raw automotive sound design texture of rubber car tires screeching and skidding across dry asphalt pavement during a drift, gritty high-friction tire squeal texture, steady continuous intensity, no music, no melody, no vocals.',
+    crossfadeSec: 0.4,
+    prompt: 'Continuous realistic rubber car tires screeching and skidding hard across dry asphalt pavement during a drift, steady high-friction tire squeal',
   },
   {
     id: 'beds/road',
     cue: 'road',
     kind: 'bed',
-    model: MODELS.clip,
+    provider: 'fal',
+    model: MODELS.falSfx,
+    durationSec: 10,
+    promptInfluence: 0.6,
     lufs: -24,
     bitrate: '64k',
     loop: true,
-    trimSec: 12,
-    crossfadeSec: 2.0,
-    prompt:
-      'Continuous steady interior car cabin sound design texture of tires rolling smoothly over highway asphalt, low-mid filtered road hum and subtle chassis airflow, completely steady texture, no music, no melody, no vocals.',
+    crossfadeSec: 0.6,
+    prompt: 'Realistic interior car cabin sound of rubber tires rolling steadily over smooth highway asphalt at 60 mph, low-mid filtered road hum and subtle wind rush',
   },
 ]
 
 /**
- * Sound-design source packs generated with Lyria 3 Clip and sliced into crisp individual one-shot/loop SFX cues.
- * Each source clip costs $0.04 and yields multiple cleanly sliced cues & variations via ffmpeg transient slicing.
+ * Bespoke per-cue sound effects for fal.ai ElevenLabs Sound Effects v3 (`--provider fal`).
+ * Every single cue gets its own purpose-built dry Foley/SFX prompt and exact duration (no slicing from music clips).
  */
+export const SFX_CUES = [
+  // ── Material hits ──────────────────────────────────────────────────────────
+  { cue: 'hit_brick', dur: 0.55, variations: 2, prompt: 'Single crisp dry hammer strike hitting a solid red clay brick, short sharp masonry impact foley' },
+  { cue: 'hit_concrete', dur: 0.6, variations: 2, prompt: 'Single heavy dry impact striking solid poured concrete slab, dense stone thud foley' },
+  { cue: 'hit_rock', dur: 0.55, variations: 1, prompt: 'Single sharp hard rock-on-rock mineral clack impact, dry natural stone foley' },
+  { cue: 'hit_asphalt', dur: 0.5, variations: 1, prompt: 'Single heavy dull thud striking rough street asphalt pavement, dry gritty impact foley' },
+  { cue: 'hit_plaster', dur: 0.5, variations: 1, prompt: 'Single hollow dry knock hitting an interior drywall plaster wall, soft crisp thump' },
+  { cue: 'hit_roofing', dur: 0.55, variations: 1, prompt: 'Single sharp hollow thwack hitting corrugated metal and shingle roofing, dry impact' },
+  { cue: 'hit_wood', dur: 0.55, variations: 2, prompt: 'Single crisp natural wooden knock striking a solid timber beam, warm dry wood foley' },
+  { cue: 'hit_earth', dur: 0.5, variations: 1, prompt: 'Single heavy muted thump striking packed dirt and soil ground, dry earthy impact' },
+  { cue: 'hit_grass', dur: 0.5, variations: 1, prompt: 'Single soft dull thud landing on grassy turf lawn with light blade rustle' },
+  { cue: 'hit_sand', dur: 0.5, variations: 1, prompt: 'Single gritty muted impact striking loose beach sand with brief granular scatter' },
+  { cue: 'hit_leaves', dur: 0.55, variations: 1, prompt: 'Single crisp rustling brush striking dense green tree foliage and leaves' },
+  { cue: 'hit_glass', dur: 0.6, variations: 1, prompt: 'Single sharp bright clink tapping a thick glass window pane without breaking it' },
+  { cue: 'hit_steel', dur: 1.0, variations: 1, prompt: 'Single crisp metallic clang striking a solid structural steel girder with short natural ring' },
+  { cue: 'hit_lamp', dur: 0.6, variations: 1, prompt: 'Single high delicate glass bulb and metal streetlamp housing clink' },
+  { cue: 'hit_water', dur: 0.7, variations: 1, prompt: 'Single brisk heavy object plunging into water with crisp realistic liquid splash' },
+
+  // ── Material breaks ────────────────────────────────────────────────────────
+  { cue: 'break_brick', dur: 1.1, variations: 2, prompt: 'Brick masonry wall cracking and crumbling apart into falling terracotta chunks and dust, realistic destruction foley' },
+  { cue: 'break_concrete', dur: 1.3, variations: 2, prompt: 'Heavy concrete pillar fracturing and collapsing with dense rubble chunks crashing down, realistic demolition foley' },
+  { cue: 'break_rock', dur: 1.0, variations: 1, prompt: 'Large boulder splitting and cracking apart into tumbling stone pieces, dry rock shatter foley' },
+  { cue: 'break_plaster', dur: 0.9, variations: 1, prompt: 'Drywall plaster wall punching through and breaking apart with dusty debris crumble' },
+  { cue: 'break_wood', dur: 0.85, variations: 2, prompt: 'Solid wooden plank snapping and splintering apart loudly with dry timber crack foley' },
+  { cue: 'break_earth', dur: 0.85, variations: 1, prompt: 'Clump of packed dirt and earth breaking apart and crumbling onto soil' },
+  { cue: 'break_leaves', dur: 0.75, variations: 1, prompt: 'Tree branch snapping through leafy bush foliage with crisp leaf scatter' },
+  { cue: 'break_glass', dur: 1.1, variations: 2, prompt: 'Large glass window pane shattering violently into cascading sparkling glass shards on pavement, crisp realistic foley' },
+  { cue: 'break_steel', dur: 1.2, variations: 1, prompt: 'Heavy metal steel beam shearing and ripping apart with harsh metallic wrenching clang' },
+
+  // ── World blasts, tools & footsteps ────────────────────────────────────────
+  { cue: 'world_crack', dur: 0.65, variations: 2, prompt: 'Sharp immediate close-range high-explosive detonation snap crack, punchy dry shock transient' },
+  { cue: 'world_boom', dur: 2.2, variations: 2, prompt: 'Massive deep low-frequency demolition explosion boom with rolling sub-bass shockwave tail' },
+  { cue: 'world_shot', dur: 0.9, variations: 1, prompt: 'Heavy medieval iron cannon firing with punchy barrel thump and roaring black-powder blast' },
+  { cue: 'world_place', dur: 0.5, variations: 1, prompt: 'Solid clay brick set firmly down onto stone masonry with crisp dry clack' },
+  { cue: 'world_catch', dur: 0.7, variations: 1, prompt: 'Handheld flame torch igniting with a sudden warm airy fire whoosh burst' },
+  { cue: 'world_cut', dur: 1.0, variations: 1, prompt: 'Heavy industrial diamond saw blade grinding and slicing cleanly through solid concrete stone' },
+  { cue: 'world_step', dur: 0.5, variations: 3, prompt: 'Single crisp dry sneaker footstep stepping firmly on urban concrete sidewalk, isolated single step foley' },
+  { cue: 'world_step_soft', dur: 0.5, variations: 3, prompt: 'Single soft dry shoe footstep on packed dirt park path and grass, isolated single step foley' },
+  { cue: 'world_step_loose', dur: 0.5, variations: 3, prompt: 'Single gritty shoe footstep crunching on loose dry gravel and sand, isolated single step foley' },
+
+  // ── Driven car foley, crashes, horn, radio & Doppler pass-by ───────────────
+  { cue: 'world_car_door', dur: 0.6, variations: 2, prompt: 'Realistic modern car door closing with a heavy solid reassuring mechanical latch thump, dry automotive foley' },
+  { cue: 'world_car_start', dur: 1.3, variations: 2, prompt: 'Realistic sporty V6 car engine starter cranking briefly and roaring to life with crisp exhaust ignition bark' },
+  { cue: 'world_car_shift', dur: 0.55, variations: 2, prompt: 'Quick crisp sporty car gear upshift with brief mechanical clutch click and low exhaust burble' },
+  { cue: 'world_car_pop', dur: 0.5, variations: 2, prompt: 'Sharp snappy sports car exhaust overrun backfire crackle pop on deceleration' },
+  { cue: 'world_car_thump', dur: 0.6, variations: 2, prompt: 'Heavy car chassis and suspension landing firmly onto asphalt after a jump with damped rubber tire thud' },
+  { cue: 'world_body_bump', dur: 0.5, variations: 1, prompt: 'Soft muted dull thud of a person bumping into a padded object or car body, short realistic foley' },
+  { cue: 'world_car_bump', dur: 0.65, variations: 2, prompt: 'Heavy damped car bumper collision thud hitting a concrete curb or wall at moderate speed, dry automotive impact' },
+  { cue: 'world_car_crunch', dur: 0.95, variations: 2, prompt: 'Realistic high-speed car crash metallic fender crunch, crumpling sheet metal and plastic bumper smash, no ringing bells' },
+  { cue: 'world_car_horn', dur: 1.0, variations: 1, prompt: 'Realistic classic American sedan dual-tone car horn honk, steady clean warm brassy automotive horn blast' },
+  { cue: 'radio_click', dur: 0.5, variations: 1, prompt: 'Single tiny crisp mechanical car dashboard radio knob detent click' },
+  { cue: 'radio_static', dur: 0.5, variations: 1, prompt: 'Very brief crisp analog FM car radio tuning static white-noise hiss burst between stations' },
+  { cue: 'radio_whoosh', dur: 0.65, variations: 2, prompt: 'Fast dramatic aerodynamic Doppler wind whoosh of a speeding car zipping closely past a pole or vehicle, rapid downward pitch sweep' },
+  { cue: 'radio_whoosh_tail', dur: 0.6, variations: 1, prompt: 'Low-mid receding aerodynamic air pressure wake whoosh trailing behind a fast passing car' },
+
+  // ── Cleave & Time spells ───────────────────────────────────────────────────
+  { cue: 'world_cleave_aim', dur: 0.85, variations: 1, prompt: 'Sharp bright crystalline katana steel glint chime with airy shimmer opening upward' },
+  { cue: 'world_cleave_draw', dur: 1.4, variations: 1, prompt: 'Eerie glowing mystical energy seam humming steadily in midair with taut resonant tension' },
+  { cue: 'world_cleave_strike', dur: 1.2, variations: 1, prompt: 'Razor-sharp anime katana flash steel slash slicing air with fierce metallic ring and sudden silence snap' },
+  { cue: 'world_rewind', dur: 0.55, variations: 1, prompt: 'Heavy antique mechanical grandfather clock tick-tock pulse with subtle reversed air swoosh' },
+
+  // ── Combat: melee, lightsabers, ballistics & tennis ────────────────────────
+  { cue: 'combat_parry_clash', dur: 1.1, variations: 2, prompt: 'Fierce steel medieval sword blades clashing together in a sharp metallic parry with bright ring' },
+  { cue: 'combat_parry_sparks', dur: 0.55, variations: 1, prompt: 'Sharp high-frequency burst of metallic sparks crackling off grinding steel blades' },
+  { cue: 'combat_blunt_hit', dur: 0.55, variations: 1, prompt: 'Heavy damped blunt warhammer impact thud striking solidly with deep punch' },
+  { cue: 'combat_blade_stab', dur: 0.6, variations: 1, prompt: 'Sharp steel sword blade thrusting and scraping cleanly with tense metallic slide' },
+  { cue: 'combat_blade_scrape', dur: 0.85, variations: 1, prompt: 'Gritty harsh sound of a steel sword edge dragging and scraping slowly across another metal blade' },
+  { cue: 'combat_saber_ignite', dur: 0.95, variations: 1, prompt: 'Dramatic sci-fi plasma energy sword igniting with explosive snap-hiss into pulsing electric hum' },
+  { cue: 'combat_saber_retract', dur: 0.75, variations: 1, prompt: 'Sci-fi plasma energy sword powering down and retracting with descending electric whoosh' },
+  { cue: 'combat_saber_hum', dur: 2.0, variations: 1, loop: true, prompt: 'Steady low pulsing sci-fi plasma energy blade hum with electric harmonic buzz' },
+  { cue: 'combat_saber_swing', dur: 0.65, variations: 2, prompt: 'Dynamic sci-fi plasma energy sword swinging swiftly through air with warm Doppler buzz whoosh' },
+  { cue: 'combat_saber_clash', dur: 0.85, variations: 2, prompt: 'Intense crackling electric impact of two sci-fi plasma energy blades clashing with voltage sizzle' },
+  { cue: 'combat_laser_sizzle', dur: 0.6, variations: 1, prompt: 'Sharp sci-fi laser beam sizzling and scorching intensely against stone and metal' },
+  { cue: 'combat_laser_hum', dur: 1.4, variations: 1, loop: true, prompt: 'Continuous high-energy sci-fi laser beam emitter electric hum and plasma crackle' },
+  { cue: 'combat_bullet_crack', dur: 0.5, variations: 2, prompt: 'Sharp supersonic bullet whip snap cracking tightly past the ear in open air' },
+  { cue: 'combat_ricochet', dur: 0.65, variations: 2, prompt: 'Classic sharp metallic bullet ricochet ping whining downward off steel and concrete' },
+  { cue: 'combat_shockwave_boom', dur: 2.0, variations: 1, prompt: 'Massive kinetic shockwave bass blast expanding outward with deep atmospheric pressure thump' },
+  { cue: 'combat_shockwave_crack', dur: 0.6, variations: 1, prompt: 'Fierce instantaneous supersonic pressure shockwave crack at close range' },
+  { cue: 'combat_shockwave_occluded', dur: 1.6, variations: 1, prompt: 'Distant muffled explosion boom heard through thick concrete walls, heavy low-pass rumble' },
+  { cue: 'combat_tennis_pop', dur: 0.5, variations: 2, prompt: 'Crisp taut tennis racket sweet-spot pop hitting a tennis ball cleanly on an outdoor court' },
+  { cue: 'combat_tennis_frame', dur: 0.5, variations: 1, prompt: 'Hollow dull graphite tennis racket frame mishit thwack against a tennis ball' },
+  { cue: 'combat_tennis_bounce', dur: 0.5, variations: 2, prompt: 'Single crisp hollow rubber tennis ball bouncing cleanly on an outdoor hard asphalt court' },
+  { cue: 'combat_tennis_net', dur: 0.5, variations: 1, prompt: 'Tennis ball slapping sharply into a taut nylon tennis court net cord' },
+
+  // ── Smartphone, DoorSmash delivery & stunt HUD UI cues ─────────────────────
+  { cue: 'delivery_order', dur: 0.65, variations: 1, prompt: 'Crisp bright modern two-note glass marimba smartphone app order notification chime' },
+  { cue: 'delivery_chat', dur: 0.5, variations: 1, prompt: 'Subtle clean soft water-drop smartphone chat message pop notification' },
+  { cue: 'delivery_tap', dur: 0.5, variations: 1, prompt: 'Tiny subtle tactile smartphone touchscreen button tap click' },
+  { cue: 'delivery_scan', dur: 0.5, variations: 1, prompt: 'Single crisp supermarket checkout barcode scanner high electronic beep' },
+  { cue: 'delivery_seal', dur: 0.5, variations: 1, prompt: 'Crisp plastic takeout container lid snapping tightly shut' },
+  { cue: 'delivery_spill', dur: 0.7, variations: 1, prompt: 'Messy liquid soup sloshing and splattering wetly inside a delivery bag' },
+  { cue: 'delivery_eat', dur: 0.6, variations: 2, prompt: 'Crisp crunchy bite chewing tasty crispy takeout food foley' },
+  { cue: 'delivery_finger', dur: 0.55, variations: 1, prompt: 'Short cheeky comical low brass trombone-like honk buzzer' },
+  { cue: 'delivery_cash', dur: 0.75, variations: 1, prompt: 'Crisp bright metallic vintage cash register payout bell cha-ching chime' },
+  { cue: 'delivery_likes', dur: 0.75, variations: 1, prompt: 'Delicate uplifting crystalline four-note shimmer chime notification' },
+  { cue: 'delivery_thud', dur: 0.5, variations: 1, prompt: 'Hollow cardboard delivery box thudding and rattling lightly on a car seat' },
+  { cue: 'delivery_door', dur: 0.7, variations: 1, prompt: 'Warm friendly neighborhood corner shop entrance brass door chime' },
+  { cue: 'stunt_bank', dur: 0.75, variations: 1, prompt: 'Clean celebratory arcade combo score bank bright harmonic chime in D major' },
+  { cue: 'stunt_tier', dur: 0.5, variations: 1, prompt: 'Short crisp ascending wooden chime tick for combo multiplier tier up' },
+  { cue: 'stunt_bust', dur: 0.6, variations: 1, prompt: 'Short muted descending low thump indicating a lost stunt combo' },
+]
+
+/** Legacy grouped SFX source packs for Gemini Lyria-only mode (kept for backward compatibility). */
 export const SFX_SOURCES = [
   {
     id: 'sfx-src/stone-hit',
@@ -514,14 +670,34 @@ export const SFX_SOURCES = [
   },
 ]
 
-export const ALL_CATALOG_ITEMS = [...MUSIC_ITEMS, ...RADIO_ITEMS, ...BED_ITEMS, ...SFX_SOURCES]
+/** Expands bespoke SFX_CUES into individual fal.ai SFX generation items. */
+export const FAL_SFX_ITEMS = SFX_CUES.map((c) => ({
+  id: `sfx/${c.cue}`,
+  cue: c.cue,
+  kind: 'sfx-fal',
+  provider: 'fal',
+  model: MODELS.falSfx,
+  durationSec: Math.max(0.5, c.dur),
+  variations: c.variations ?? 1,
+  loop: !!c.loop,
+  promptInfluence: c.promptInfluence ?? 0.65,
+  prompt: c.prompt,
+}))
 
-/** Estimate total Gemini API generation cost in USD for a filtered list of catalog items. */
+export const ALL_CATALOG_ITEMS = [...MUSIC_ITEMS, ...RADIO_ITEMS, ...BED_ITEMS, ...SFX_SOURCES]
+export const ALL_FAL_ITEMS = [...BED_ITEMS, ...FAL_SFX_ITEMS]
+
+/** Estimate total API generation cost in USD for a filtered list of catalog items (Gemini + fal.ai). */
 export function estimateCostUsd(items = ALL_CATALOG_ITEMS, modelOverride = null) {
   let total = 0
   for (const item of items) {
     const m = modelOverride || item.model
-    total += MODEL_COST_USD[m] ?? 0.04
+    if (m === MODELS.falSfx || item.provider === 'fal') {
+      const secs = (item.durationSec ?? item.dur ?? 1.0) * (item.variations ?? 1)
+      total += secs * FAL_SFX_COST_PER_SEC
+    } else {
+      total += MODEL_COST_USD[m] ?? 0.04
+    }
   }
   return Math.round(total * 100) / 100
 }

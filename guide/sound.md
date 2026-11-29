@@ -294,19 +294,22 @@ What people say has no voice unless the address asks for one. In a shared world,
 | `?voices=babble` or `?voices=speech` | a voice for what people say (shared world only) |
 | `?radio=0`, `?radio=1`, `?radio=baydrive`, `twinpeaks` or `fillmore` | the car radio's first station: off, Bay Drive FM, or the one named |
 
-## Google AI audio (Lyria 3 and Flow Music)
+## AI audio (Google AI Lyria 3 music + fal.ai ElevenLabs SFX v3)
 
-When a pre-generated Google AI audio pack is present in `engine/page/sound/ai/manifest.json`, [ai.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/ai.ts) replaces procedural place music, built-in car radio FM stations (`baydrive`, `twinpeaks`, `fillmore`), continuous ambient/vehicle beds, and built-in world, combat, vehicle, delivery, and stunt SFX with Google AI-generated MP3 tracks and sliced variations.
+When a pre-generated AI audio pack is present in `engine/page/sound/ai/manifest.json`, [ai.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/ai.ts) replaces procedural place music and car radio FM stations (`baydrive`, `twinpeaks`, `fillmore`) with **Google AI Lyria 3** tracks, and replaces all 11 continuous ambient/vehicle beds (including dual-RPM `engine` + `engine_high` + `turbo` crossfading) and 86 built-in world, vehicle, combat, delivery, and stunt SFX with **fal.ai ElevenLabs Sound Effects v3** clips.
 
-- **Same spatialization and ceiling**: Every AI sample and bed routes through Web Audio distance attenuation, stereo panning, speed-of-sound delay (`far / 343` s), distance low-pass, underwater/cabin muffle, Cleave/Time `worldHush`, music ducking, and a shared `-1 dBFS` master ceiling stage on `voice.out`.
+- **Same spatialization and ceiling**: Every AI sample and bed routes through Web Audio distance attenuation, stereo panning, speed-of-sound delay (`far / 343` s), distance low-pass, underwater/cabin muffle, Cleave/Time `worldHush`, music ducking, and a shared `-1 dBFS` master ceiling stage on `voice.out`. MP3 warmup is deferred until `AudioContext` unlocks so cold page load stays under the wire budget.
 - **Automatic fallback**: Playable instruments (`instrument.ts`), custom realm-rule patches (`plugins/sound`, `kept/`), custom realm-rule musical modes (`world.music({ mode })`), and any cue absent from `manifest.json` fall back transparently to `dsp.ts`.
 - **Generating or importing assets**:
   ```sh
-  # Preview the full catalog and estimated Gemini API cost (~$1.60 via Paid Tier Lyria 3)
-  node engine/sound/generate-ai-audio.mjs --dry-run
+  # Preview fal.ai ElevenLabs SFX v3 catalog (~$0.38 for all 11 seamless beds + 86 bespoke SFX)
+  node engine/sound/generate-ai-audio.mjs --provider fal --dry-run
 
-  # Generate via Gemini Interactions API (lyria-3-clip-preview / lyria-3-pro-preview)
-  GEMINI_API_KEY=... node engine/sound/generate-ai-audio.mjs
+  # Generate all beds and SFX via fal.ai (uses FAL_KEY or macOS Keychain `village-fal`)
+  node engine/sound/generate-ai-audio.mjs --provider fal
+
+  # Generate place music & car radio tracks via Gemini Interactions API (Lyria 3 Clip / Pro)
+  GEMINI_API_KEY=... node engine/sound/generate-ai-audio.mjs --provider gemini --only music,radio
 
   # Or import exported .mp3/.wav tracks from Google Flow Music (flowmusic.app)
   node engine/sound/generate-ai-audio.mjs --import /path/to/flow-music-exports
