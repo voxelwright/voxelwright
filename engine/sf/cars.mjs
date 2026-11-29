@@ -117,6 +117,8 @@ function tuneMotor(id, motor) {
  * 1.78 m and 1.93 m. (The saloon's width was right, once the slab the bench left under its mirrors was cut.)
  */
 const TRUE = { saloon: [0.96, 1], suv: [0.945, 0.98] }
+/** Tail lamps drawn anew over the sheet's (sf/detail.mjs `loopLamp`): the X3's as it has worn them since 2021, which the owner asked for in place of the sheet's older ones. */
+const TAIL = { suv: 'loop' }
 /** The kind most of a look's painted cells are. */
 const mostOf = (kinds, paint) => { const n = new Map(); for (const k of kinds) if (k && paint(k)) n.set(k, (n.get(k) ?? 0) + 1); return [...n.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] }
 function kept(id, file, name, kind, colours) {
@@ -154,7 +156,7 @@ function kept(id, file, name, kind, colours) {
       // its record: the sheet laid over the look, and the look's cells made to agree with it.
       const sheet = file.replace(/\.json$/, '.sheet.png'), mats = file.replace(/\.json$/, '.materials.png')
       if (existsSync(sheet) && existsSync(mats)) {
-        const made = detailOf({ kinds: outside.kinds, size: outside.size, sheet: readPng(readFileSync(sheet)), mats: readPng(readFileSync(mats)), paint, feet, badges: !process.argv.includes('--no-badges') })
+        const made = detailOf({ kinds: outside.kinds, size: outside.size, sheet: readPng(readFileSync(sheet)), mats: readPng(readFileSync(mats)), paint, feet, badges: !process.argv.includes('--no-badges'), tail: TAIL[id] })
         outside.kinds = made.kinds
         detail = made
         console.log(`  ${id}: its detail atlas, ${(made.png.length / 1024).toFixed(0)} KB: the views agree with its outline ${Object.entries(made.fit).map(([k, v]) => `${k} ${v}`).join(', ')}; ${made.counts.paint} cells made paint, ${made.counts.unlamp} lamp cells and ${made.counts.unglass} of glass made what the picture shows, ${made.counts.glass} made glass, ${made.counts.cut} standing before its glass cut, ${made.counts.flush} of glass laid to bring its panes flush with their frames, ${made.counts.arch} in its wheel arches made lining and ${made.counts.well} cut back to wells`)

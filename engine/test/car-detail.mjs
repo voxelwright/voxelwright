@@ -211,6 +211,14 @@ console.log('the shelf\'s cars')
     const bare = detailOf({ kinds: polished, size: o.size, sheet: readPng(readFileSync(join(shelf, `${hash}.sheet.png`))), mats, paint, feet, badges: false })
     for (let i = 0; i < made.rgba.length; i += 4) if (i / 4 % DETAIL_SIZE[0] < 1416 && (made.rgba[i + 3] >= 128) !== (bare.rgba[i + 3] >= 128)) differ++
     check(asked > 100 && differ > asked * 0.5 && differ < asked * 1.6, `${id}: its badges are in its picture, and left out when asked (${differ} texels, for the map's ${asked} pixels of badge)`)
+    // The X3's tail lamps are drawn anew as it has worn them since 2021 (the owner's ask): within each lamp of the
+    // rear's view a smoked lens with a band of red light in it, where the sheet's older lamp was red all over.
+    if (id === 'suv') {
+      const looped = detailOf({ kinds: polished, size: o.size, sheet: readPng(readFileSync(join(shelf, `${hash}.sheet.png`))), mats, paint, feet, tail: 'loop' })
+      const count = (rgba) => { let lens = 0, band = 0, all = 0; for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) { if (mapped(rgba, 'rear', z, y).lamp < 1) continue; for (let b = 0; b < 4; b++) for (let a = 0; a < 4; a++) { const t = texel(rgba, 'rear', z, y, a, b); all++; if (t[0] < 60 && t[1] < 30) lens++; else if (t[0] > 180 && t[1] < 120) band++ } } return { lens, band, all } }
+      const was = count(made.rgba), now = count(looped.rgba)
+      check(now.all > 1500 && now.band > now.all * 0.25 && now.lens > now.all * 0.25 && was.lens < was.all * 0.15, `suv: its tail lamps are drawn anew, a band of light in a smoked lens (${now.band} texels of band and ${now.lens} of lens in ${now.all}; the sheet's had ${was.lens} dark)`)
+    }
     // Its cabin stays shut, hollowed to its skin: the outside air does not get in where a fin was cut.
     const skin = hollowShell(made.kinds, o.size).kinds, air = outsideAir(skin, o.size)
     let shut = 0

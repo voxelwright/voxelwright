@@ -299,16 +299,38 @@ function partsOf(mask, W, H) {
 }
 
 /**
+ * A tail lamp drawn anew within its own outline on the sheet, as the X3 has worn them since 2021 (the owner's ask,
+ * #257): a smoked lens, and in it one band of red light that runs along its upper edge from the tailgate, round its
+ * outer end and back along its lower edge, with a fainter loop within it where the lens is deep, at the car's
+ * corner. `inner` says which end is the tailgate's (1: the high columns, -1: the low, 0: neither, a side's view of
+ * it), where the band is left open. The page lights a lamp as bright as its picture is, so lit it is that band.
+ */
+function loopLamp(col, part, W, H, inner) {
+  const LENS = [34, 10, 12], BAND = [215, 28, 26], CORE = [255, 96, 72], FAINT = [120, 16, 18]
+  const mask = new Uint8Array(W * H)
+  for (const t of part.texels) mask[t] = 1
+  const deep = depthIn(mask, W, H), wide = part.x1 - part.x0 + 1
+  for (const t of part.texels) {
+    const x = t % W, along = inner > 0 ? (part.x1 - x) / wide : inner < 0 ? (x - part.x0) / wide : 1, d = deep[t]
+    let c = LENS
+    if (along > 0.14 && d >= 1.5 && d < 6.5) c = d >= 3 && d < 5 ? CORE : BAND
+    else if (along > 0.55 && d >= 9.5 && d < 12) c = FAINT
+    col[t * 3] = c[0]; col[t * 3 + 1] = c[1]; col[t * 3 + 2] = c[2]
+  }
+}
+
+/**
  * The detail atlas of a look and the look's cells made to agree with it.
  *   kinds, size   the finest outside look (x fastest, then z, then y), front toward +x
  *   sheet, mats   the five-view sheet and its material map (`readPng`)
  *   paint         which kinds are paint
  *   feet          where its wheels stand along x, in the look's cells
  *   badges        false to leave its maker's badges out (the map's badge class is then paint)
+ *   tail          'loop' to draw its tail lamps anew as a smoked lens with a looped light in it (`loopLamp`)
  * Gives { png, kinds, fit, counts }: the atlas (straight alpha, sRGB), the cells, how well each view agreed with the
  * look's outline, and what was changed.
  */
-export function detailOf({ kinds, size, sheet, mats, paint, feet = [], badges = true }) {
+export function detailOf({ kinds, size, sheet, mats, paint, feet = [], badges = true, tail = null }) {
   const [w, h, d] = size
   if (w * T > SLOTS.right[2] || h * T > SLOTS.right[3] || d * T > SLOTS.front[2]) throw new Error(`a look of ${size.join(' x ')} cells does not fit the atlas`)
   const views = cutSheet(sheet), matViews = cutSheet(mats), outline = outlines(kinds, size), placed = {}, fits = {}
@@ -347,6 +369,17 @@ export function detailOf({ kinds, size, sheet, mats, paint, feet = [], badges = 
       let topRow = H, footRow = 0
       for (let t = 0; t < n; t++) { if (cls[t] === LAMP) lampMask[t] = 1; if (cls[t] !== NONE) { const y = Math.floor(t / W); if (y < topRow) topRow = y; if (y > footRow) footRow = y } }
       for (const part of partsOf(lampMask, W, H)) if (part.sy / part.texels.length > topRow + (footRow - topRow) * LAMPS_ABOVE) for (const t of part.texels) cls[t] = TRIM
+    }
+    // Its tail lamps drawn anew, where asked: every lamp the rear's view has, and those at the rear end of a side's
+    // or the top's (their columns run from the rear).
+    if (tail === 'loop' && name !== 'front') {
+      const lampMask = new Uint8Array(n)
+      for (let t = 0; t < n; t++) if (cls[t] === LAMP) lampMask[t] = 1
+      for (const part of partsOf(lampMask, W, H)) {
+        const middle = (part.x0 + part.x1) / 2
+        if (name === 'rear') loopLamp(col, part, W, H, middle < W / 2 ? 1 : -1)
+        else if (middle < W * 0.3) loopLamp(col, part, W, H, 0)
+      }
     }
     // Wheels are the engine's own: where the sheet has one, the dark of the arch behind it is drawn and not the wheel
     // (a cell standing in the sheet's arch is then arch, and the arch's edge is the sheet's). A side's wheel is the
