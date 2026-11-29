@@ -273,9 +273,16 @@ struct BillowOut {
   let mine = in.bInfo.w;
   let N = normalize(in.norm);
 
+  let eyeVec = u.eye - in.worldPos;
+  let eyeDist = length(eyeVec);
+  let eyeDistM = eyeDist * 0.1;
+  let toEye = eyeVec / max(eyeDist, 1e-4);
+  let ndv = dot(N, toEye);
+  // Draw only the front-facing hemisphere per icosphere so soft alpha blending never double-darkens backfaces.
+  if (ndv <= 0.01) { discard; }
+
   // World position in metres (10 cells = 1 m) for physical noise & tear-open frequencies.
   let wm = in.worldPos * 0.1;
-  let eyeDistM = distance(u.eye, in.worldPos) * 0.1;
 
   // Swellings and finer folds on the overturning billow surface.
   let lump = lumps(in.qRot, seed) + (bNoise3(in.qRot * 9.5 + vec3f(seed * 7.0)) - 0.5) * 0.16;
@@ -287,14 +294,15 @@ struct BillowOut {
   let startAge = select(select(4.2, 3.2, kind > 0.5), 1.3, kind > 1.5);
   let endAge = select(select(9.4, 7.4, kind > 0.5), 3.6, kind > 1.5);
   let gone = smoothstep(startAge, endAge, age + (seed - 0.5) * 1.6);
-  if (drift * 0.75 + lump * 0.25 < gone * 1.08) { discard; }
+  let dissolveVal = drift * 0.75 + lump * 0.25;
+  let dissolveAlpha = smoothstep(gone * 1.08 - 0.18, gone * 1.08 + 0.16, dissolveVal);
 
   // World-space cracked crust and camera-proximity tear-open so walking inside never clips hollow.
   let w1 = bNoise3(wm * 0.8 + vec3f(0.0, -age * 0.35, 0.0) + vec3f(seed * 5.0));
   let w2 = bNoise3(wm * 2.1 + vec3f(0.0, -age * 0.5, 0.0) + vec3f(seed * 3.0));
   let w3 = bNoise3(wm * 5.0 + vec3f(seed * 11.0));
   let tearThreshold = 0.1 + 0.98 * smoothstep(1.5, 10.0, eyeDistM);
-  if (w2 * 0.65 + w3 * 0.35 > tearThreshold) { discard; }
+  let tearAlpha = 1.0 - smoothstep(tearThreshold - 0.16, tearThreshold + 0.12, w2 * 0.65 + w3 * 0.35);
 
   // Side facing the blast heart stays hotter.
   let heartPos = vec3f(in.centerAge.x, in.centerAge.y + in.ballH * 0.7, in.centerAge.z);
@@ -317,6 +325,13 @@ struct BillowOut {
   let toneAa = aa * 1.8 + 0.03;
   let tone = 0.17 + 0.33 * smoothstep(0.52 - toneAa, 0.52 + toneAa, temp) + 0.36 * smoothstep(0.86 - toneAa, 0.86 + toneAa, temp);
 
+  let edgeNoise = (lump - 0.5) * 0.26 + (w2 - 0.5) * 0.14;
+  let edgeSoft = smoothstep(0.05, 0.56, ndv + edgeNoise);
+  let smokeAlpha = dissolveAlpha * tearAlpha * edgeSoft * mix(0.86, 0.48, gone);
+  let fireAlpha = smoothstep(0.24, 0.60, temp) * smoothstep(0.04, 0.34, ndv + edgeNoise * 0.5) * tearAlpha;
+  let alpha = clamp(max(smokeAlpha, fireAlpha), 0.0, 0.96);
+  if (alpha < 0.015) { discard; }
+
   // Smooth volumetric wrap sunlight, cool sky fill, and backlit Fresnel rim scattering on billowing smoke.
   let wrapSun = clamp((dot(N, u.sun) + 0.55) / 1.55, 0.0, 1.0);
   let skyFill = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
@@ -325,16 +340,14 @@ struct BillowOut {
   let darkSmoke = mix(vec3f(0.11, 0.115, 0.135), vec3f(0.24, 0.25, 0.28), gone);
   let lightSmoke = mix(vec3f(0.36, 0.34, 0.33), vec3f(0.56, 0.55, 0.54), gone);
   var smoke = mix(darkSmoke, lightSmoke, smoothstep(0.08, 0.92, lit)) * dayScale;
-  let eyeVec = u.eye - in.worldPos;
-  let toEye = eyeVec / max(length(eyeVec), 1e-4);
-  let rim = pow(1.0 - max(dot(N, toEye), 0.0), 2.4) * (0.35 + 0.65 * wrapSun) * 0.16 * u.day;
+  let rim = pow(1.0 - max(ndv, 0.0), 2.4) * (0.35 + 0.65 * wrapSun) * 0.16 * u.day;
   smoke += vec3f(0.68, 0.67, 0.70) * rim;
   smoke = mix(smoke, vec3f(0.72, 0.18, 0.04), smoothstep(0.04, 0.14, heat) * smoothstep(0.34, 0.68, inner));
   let hazeT = smoothstep(55.0, 280.0, eyeDistM) * 0.42 * u.day;
   smoke = mix(smoke, vec3f(0.58, 0.65, 0.74), hazeT);
 
   let col = mix(smoke, fireCol(tone), smoothstep(0.18, 0.44, temp));
-  return vec4f(col, 1.0);
+  return vec4f(col, alpha);
 }
 `
 
@@ -566,10 +579,16 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat)
       fragment: {
         module: billowMod,
         entryPoint: 'fs',
-        targets: [{ format }],
+        targets: [{
+          format,
+          blend: {
+            color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
+            alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
+          },
+        }],
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
+      depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'less' },
     }),
     device.createRenderPipelineAsync({
       label: 'flame-tongues-solid',
@@ -631,6 +650,9 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat)
 
   const viewF32 = new Float32Array(new ArrayBuffer(80))
   const billowCpu = new Float32Array(new ArrayBuffer(MAX_BILLOW_INSTANCES * BILLOW_INST_FLOATS * 4))
+  const billowScratch = new Float32Array(new ArrayBuffer(MAX_BILLOW_INSTANCES * BILLOW_INST_FLOATS * 4))
+  const sortDistSq = new Float32Array(MAX_BILLOW_INSTANCES)
+  const sortOrder = new Int32Array(MAX_BILLOW_INSTANCES)
   const tongueCpu = new Float32Array(new ArrayBuffer(MAX_TONGUES * TONGUE_INST_FLOATS * 4))
 
   const blasts: BlastEvent[] = []
@@ -744,24 +766,47 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat)
         for (let i = 0; i < PER_BLAST && bCount < MAX_BILLOW_INSTANCES; i++) {
           const o = bCount * BILLOW_INST_FLOATS
           const i4 = i * 4
-          billowCpu[o] = ev.iA[i4]
-          billowCpu[o + 1] = ev.iA[i4 + 1]
-          billowCpu[o + 2] = ev.iA[i4 + 2]
-          billowCpu[o + 3] = ev.iA[i4 + 3]
-          billowCpu[o + 4] = ev.iB[i4]
-          billowCpu[o + 5] = ev.iB[i4 + 1]
-          billowCpu[o + 6] = ev.iB[i4 + 2]
-          billowCpu[o + 7] = ev.iB[i4 + 3]
-          billowCpu[o + 8] = cx
-          billowCpu[o + 9] = cy
-          billowCpu[o + 10] = cz
-          billowCpu[o + 11] = R
-          billowCpu[o + 12] = H
-          billowCpu[o + 13] = age
-          billowCpu[o + 14] = 0
-          billowCpu[o + 15] = 0
+          const iax = ev.iA[i4], iay = ev.iA[i4 + 1], iaz = ev.iA[i4 + 2], kind = ev.iA[i4 + 3]
+          const delay = ev.iB[i4 + 1], hFrac = ev.iB[i4 + 3]
+          const forth = Math.max(0, Math.min(1, (age - delay) / 0.4))
+          const sForth = forth * forth * (3 - 2 * forth)
+          let wx = ev.x, wy = ev.y, wz = ev.z
+          if (kind < 0.5) {
+            wx += iax * R * 0.66 * sForth; wy += H + iay * 0.6 * R * 0.66 * sForth; wz += iaz * R * 0.66 * sForth
+          } else if (kind < 1.5) {
+            wx += iax * R * 0.13; wy += H * hFrac * sForth; wz += iaz * R * 0.13
+          } else {
+            const horiz = R * (0.5 + 0.62 * hFrac) * sForth + age * 16.0
+            wx += iax * horiz; wy += 7.0 + R * 0.06 + hFrac * 10.0 + age * 5.0; wz += iaz * horiz
+          }
+          const dx = wx - view.eye[0], dy = wy - view.eye[1], dz = wz - view.eye[2]
+          sortDistSq[bCount] = dx * dx + dy * dy + dz * dz
+          sortOrder[bCount] = bCount
+          billowScratch[o] = iax
+          billowScratch[o + 1] = iay
+          billowScratch[o + 2] = iaz
+          billowScratch[o + 3] = kind
+          billowScratch[o + 4] = ev.iB[i4]
+          billowScratch[o + 5] = delay
+          billowScratch[o + 6] = ev.iB[i4 + 2]
+          billowScratch[o + 7] = hFrac
+          billowScratch[o + 8] = cx
+          billowScratch[o + 9] = cy
+          billowScratch[o + 10] = cz
+          billowScratch[o + 11] = R
+          billowScratch[o + 12] = H
+          billowScratch[o + 13] = age
+          billowScratch[o + 14] = 0
+          billowScratch[o + 15] = 0
           bCount++
         }
+      }
+      if (bCount > 1) {
+        sortOrder.subarray(0, bCount).sort((a, b) => sortDistSq[b] - sortDistSq[a])
+      }
+      for (let k = 0; k < bCount; k++) {
+        const src = sortOrder[k] * BILLOW_INST_FLOATS
+        billowCpu.set(billowScratch.subarray(src, src + BILLOW_INST_FLOATS), k * BILLOW_INST_FLOATS)
       }
       lastActiveBlasts = liveBlasts
       lastBillowInstances = bCount

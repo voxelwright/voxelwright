@@ -806,7 +806,15 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       }
       if (candidates.length) {
         candidates.sort((a, b) => a.d - b.d)
-        const pool = candidates.slice(0, Math.min(28, candidates.length))
+        let filtered = candidates
+        if (wantPizza) {
+          const foodNamed = candidates.filter(({ shop }) => {
+            const label = shop.fn || shop.n
+            return Boolean(shop.br) || /\b(pizza|pizzeria|slice|pie|trattoria|napoletana|pizzetta|domino'?s|dominoes|pasta|italian|kitchen|bistro|cafe|deli|grill|house|bar|bakery|market|boys?|brothers|bros|corner|express|oven)\b/i.test(label)
+          })
+          if (foodNamed.length) filtered = foodNamed
+        }
+        const pool = filtered.slice(0, Math.min(28, filtered.length))
         const picked = pool[Math.floor(rand() * pool.length)]
         return rawShopToMeta(picked.shop, payload)
       }
@@ -1028,7 +1036,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     notifyDriver({
       appId: 'doorsmash',
       title: `New ${order.isSupermarket ? 'Shop & Deliver' : 'Order'} · $${(order.basePay + order.upfrontTip).toFixed(2)}`,
-      body: `${order.store.name} → ${order.dropoff.address}${order.upfrontTip > 0 ? ` (+$${order.upfrontTip.toFixed(0)} tip)` : ' (tip after)'}`,
+      body: `${order.store.name} → ${order.dropoff.address}${order.upfrontTip > 0 ? ` (+$${order.upfrontTip.toFixed(0)}\u00A0tip)` : ' (tip\u00A0after)'}`,
       accent: order.isSupermarket ? '#38bdf8' : '#ff4d3d',
       sound: 'order',
     })

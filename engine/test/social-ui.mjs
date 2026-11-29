@@ -322,6 +322,20 @@ console.log('2. Auto-hide HUD, offline 0 ms escalation, overhead speech pills & 
     lbOverlaps.length === 0 && lowerPrompt.top > aimEl._rect.bottom && lowerPrompt.left >= 10 && lowerPrompt.right <= 834 && lowerPrompt.top >= 10 && lowerPrompt.bottom <= 380,
     `landscape prompt stays below #aim in lower band and clears all 5 chrome/body blockers (dx=${lbDx}px, dy=${lbDy}px, top=${lowerPrompt.top}px)`,
   )
+
+  // Compact landscape pill (~200px) with notch safe-left (59px): fits cleanly in open bottom lane beside Make+Summon without lifting up over residents!
+  promptEl._rect = { left: 322, top: 332, right: 522, bottom: 374, width: 200, height: 42 }
+  askRowEl._rect = { left: 73, top: 332, right: 117, bottom: 376, width: 44, height: 44 }
+  summonBtn._rect = { left: 125, top: 332, right: 169, bottom: 376, width: 44, height: 44 }
+  bodyBoxes = [{ left: 405, top: 185, right: 450, bottom: 365 }]
+  social.frame(nowMs)
+  const blDx = parseFloat(promptEl.style.getPropertyValue('--soc-dx')) || 0
+  const blDy = parseFloat(promptEl.style.getPropertyValue('--soc-dy')) || 0
+  const blPrompt = { left: 322 + blDx, right: 522 + blDx, top: 332 + blDy, bottom: 374 + blDy }
+  check(
+    blDy === 0 && blPrompt.left >= summonBtn._rect.right + 6 && blPrompt.right <= bodyBoxes[0].left - 6,
+    `landscape compact prompt stays in bottom lane at dy=0 clear of Make/Summon and player (dx=${blDx}px, dy=${blDy}px)`,
+  )
   aimEl.remove()
   askRowEl.remove()
   summonPanel.remove()

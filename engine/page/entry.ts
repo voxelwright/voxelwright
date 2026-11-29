@@ -136,7 +136,12 @@ html.map-dive #realm .fold { opacity: 0 !important; pointer-events: none !import
 }
 @media (pointer: coarse) and (orientation: landscape) {
   #entry-title {
-    top: max(24vh, calc(env(safe-area-inset-top, 0px) + 98px));
+    top: max(16px, calc(env(safe-area-inset-top, 0px) + 16px));
+  }
+  #entry-title .et-main {
+    font-size: clamp(18px, 2.8vw, 26px);
+    letter-spacing: 0.18em;
+    padding-inline-start: 0.18em;
   }
 }
 

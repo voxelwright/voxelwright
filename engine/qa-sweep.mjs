@@ -619,7 +619,7 @@ const SCENARIO_DEFS = [
     index: 4,
     id: 'destruction-cleave-timestop',
     title: 'Destruction, Cleave, Blasts & Time Stop',
-    async run({ page, check, notes, snap }) {
+    async run({ page, vp, check, notes, snap }) {
       const before = await page.evaluate(() => ({
         cells: globalThis.engine.fell?.cells ?? 0,
         pieces: globalThis.engine.fell?.pieces ?? 0,
@@ -678,11 +678,23 @@ const SCENARIO_DEFS = [
         check(frozen, 'Time Stop (T) froze world simulation')
         await sleep(450)
         await snap('time-stop', false)
-        await page.keyboard.down('KeyT')
-        await sleep(80)
-        await page.keyboard.up('KeyT')
+        if (vp.phone) {
+          const pillInfo = await page.evaluate(() => {
+            const pill = document.querySelector('#realm .time-stop-pill')
+            return pill ? { tag: pill.tagName, text: (pill.textContent || '').trim(), hidden: pill.hidden } : null
+          })
+          check(
+            Boolean(pillInfo && pillInfo.tag === 'BUTTON' && !pillInfo.hidden && /Tap to resume/i.test(pillInfo.text)),
+            `mobile Time Stop banner offers tappable resume button (${pillInfo ? pillInfo.text : 'missing'})`,
+          )
+          await page.click('#realm .time-stop-pill')
+        } else {
+          await page.keyboard.down('KeyT')
+          await sleep(80)
+          await page.keyboard.up('KeyT')
+        }
         const resumed = await page.waitForFunction(() => globalThis.engine.rewind?.state === 'live', null, { timeout: 6000 }).then(() => true, () => false)
-        check(resumed, 'Time Stop (T) resumed live simulation')
+        check(resumed, vp.phone ? 'Time Stop tap button resumed live simulation' : 'Time Stop (T) resumed live simulation')
       } else {
         notes.push('rewind/time-stop not active on this target')
       }
@@ -751,31 +763,47 @@ const SCENARIO_DEFS = [
       }, target)
       check(mounted.ok && VALID_VEHICLE_CONTROLS.includes(mounted.controls), `spawned & mounted vehicle (${mounted.name}, controls=${mounted.controls})`)
 
-      // Settle wheels onto asphalt, then accelerate East down open street with boost + horn
+      // Settle wheels onto asphalt, accelerate East down open street with boost, then cruise briefly so boost jets clear before snap
       await sleep(200)
       await page.evaluate(() => {
         const e = globalThis.engine
         e.input.hold('KeyW', true)
         e.input.hold('ShiftLeft', true)
       })
-      await sleep(950)
+      await sleep(650)
       await page.evaluate(() => {
         const e = globalThis.engine
+        e.input.hold('ShiftLeft', false)
         e.input.hold('KeyH', true)
       })
-      await sleep(200)
-      const driveSnap = await page.evaluate((isPhone) => {
+      await sleep(450)
+      const driveSnap = await page.evaluate(({ isPhone, isPortrait }) => {
         const e = globalThis.engine
         const tel = e.alive.telemetry
         const touchPanel = document.querySelector('[data-panel="living"]')
         const touchVisible = isPhone ? Boolean(touchPanel && getComputedStyle(touchPanel).display !== 'none') : true
+        let whereCheck = { ok: true, detail: 'n/a' }
+        if (isPhone && isPortrait) {
+          const whereDiv = document.querySelector('#where > div')
+          const util = document.querySelector('[data-panel="living"] .drive-util')
+          const wb = whereDiv?.getBoundingClientRect()
+          const ub = util?.getBoundingClientRect()
+          const overflow = whereDiv ? getComputedStyle(whereDiv).textOverflow : ''
+          const clippedMid = Boolean(wb && whereDiv && whereDiv.scrollWidth > wb.width + 1 && overflow !== 'ellipsis')
+          const hitsUtil = Boolean(wb && ub && wb.right > ub.left - 4 && wb.top < ub.bottom && wb.bottom > ub.top)
+          whereCheck = {
+            ok: Boolean(whereDiv && overflow === 'ellipsis' && !clippedMid && !hitsUtil),
+            detail: `overflow=${overflow} right=${wb ? Math.round(wb.right) : '-'} utilLeft=${ub ? Math.round(ub.left) : '-'}`,
+          }
+        }
         return {
           riding: Boolean(e.alive.riding),
           kmh: tel?.kmh ?? 0,
           gear: tel?.gear ?? 0,
           touchVisible,
+          whereCheck,
         }
-      }, vp.phone)
+      }, { isPhone: vp.phone, isPortrait: vp.width < vp.height })
       await snap('driving', true)
       await page.evaluate(() => {
         const e = globalThis.engine
@@ -791,7 +819,10 @@ const SCENARIO_DEFS = [
       await sleep(250)
 
       check(driveSnap.riding && Number.isFinite(driveSnap.kmh), `driving telemetry live (${Math.round(driveSnap.kmh)} km/h, gear ${driveSnap.gear})`)
-      if (vp.phone) check(driveSnap.touchVisible, 'touch driving controls visible while riding on phone')
+      if (vp.phone) {
+        check(driveSnap.touchVisible, 'touch driving controls visible while riding on phone')
+        if (vp.width < vp.height) check(driveSnap.whereCheck.ok, `portrait driving #where uses clean ellipsis clear of utility rail (${driveSnap.whereCheck.detail})`)
+      }
       notes.push(`street cars nearby: ${mounted.streetCars} (spawnAt=${mounted.spawnAt.join(',')})`)
     },
   },
@@ -879,11 +910,15 @@ const SCENARIO_DEFS = [
           heightM: 4,
           address: '100 Market St',
         }
-        const bp = e.interiors.enter({
-          place: store,
-          returnPose: { x: e.pose.x, y: e.pose.y, z: e.pose.z, yaw: e.pose.yaw },
-        })
+        const entered = accepted && offer?.store ? e.delivery.enterStore(store) : false
+        if (!entered) {
+          e.interiors.enter({
+            place: store,
+            returnPose: { x: e.pose.x, y: e.pose.y, z: e.pose.z, yaw: e.pose.yaw },
+          })
+        }
         await new Promise((r) => setTimeout(r, 450))
+        const bp = e.interiors.currentBlueprint
         return {
           available: true,
           onShift: e.delivery.onShift,
@@ -903,7 +938,8 @@ const SCENARIO_DEFS = [
         await sleep(450)
         await page.evaluate(() => globalThis.engine.input.hold('KeyW', false))
         const interiorHud = await page.evaluate((isPhone) => {
-          const sel = '#notices p, [data-panel="phone-toast"].show, [data-panel="store-checklist"], #minimap, [data-panel="phone-trigger"], #where'
+          const e = globalThis.engine
+          const sel = '#notices p, [data-panel="phone-toast"].show, [data-panel="store-checklist"], #minimap, [data-panel="phone-trigger"], #where, #ask-row'
           const items = [...document.querySelectorAll(sel)].filter((el) => {
             const s = getComputedStyle(el)
             if (s.display === 'none' || s.visibility === 'hidden' || Number(s.opacity) === 0) return false
@@ -933,10 +969,13 @@ const SCENARIO_DEFS = [
               if (/\bWASD\b|\bPress E\b|\bE to interact\b/i.test(txt)) touchCopyViolations.push(txt)
             }
           }
-          return { count: items.length, overlaps, touchCopyViolations }
+          const v = e.view?.()
+          const staffBubbles = v && e.interiors?.folk ? e.interiors.folk(v, 1).filter((p) => Boolean(p.says)).length : 0
+          return { count: items.length, overlaps, touchCopyViolations, staffBubbles }
         }, vp.phone)
-        check(interiorHud.overlaps.length === 0, `interior HUD zero overlapping toasts/minimap (${interiorHud.overlaps.map((o) => `${o.a}×${o.b}`).join(', ') || 'clean'})`)
+        check(interiorHud.overlaps.length === 0, `interior HUD zero overlapping toasts/minimap/checklist (${interiorHud.overlaps.map((o) => `${o.a}×${o.b}`).join(', ') || 'clean'})`)
         check(interiorHud.touchCopyViolations.length === 0, `touch interior UI shows zero keyboard-only hints (${interiorHud.touchCopyViolations.join(' | ') || 'clean'})`)
+        check(interiorHud.staffBubbles === 0, `interior worker speech bubbles clear of back-wall sign (${interiorHud.staffBubbles})`)
         await snap('interior-3d', true)
 
         const exited = await page.evaluate(() => {
@@ -1141,11 +1180,45 @@ const SCENARIO_DEFS = [
             dYaw -= Math.round(dYaw / (Math.PI * 2)) * (Math.PI * 2)
             e.pose.yaw += dYaw * 0.55
           }
-          // Drop a buoyant wood crate (material 10) directly over the open Bay water column
-          e.set([bx, Math.max(gy + 12, 18), bz], 5, 10)
+          // Drop a rectangular hollow-framed buoyant wooden crate (14x12x14 cells = 1.4x1.2x1.4 m) over open Bay water.
+          let crateId = 0
+          if (e.alive?.spawn) {
+            const sx = 14, sy = 12, sz = 14
+            const plank = 10 | (50 << 8)
+            const frame = 10 | (43 << 8)
+            const cells = new Int32Array(sx * sy * sz)
+            for (let y = 0; y < sy; y++) {
+              for (let z = 0; z < sz; z++) {
+                for (let x = 0; x < sx; x++) {
+                  const shell = x < 2 || x >= sx - 2 || y < 2 || y >= sy - 2 || z < 2 || z >= sz - 2
+                  if (!shell) continue
+                  const onX = x <= 1 || x >= sx - 2
+                  const onY = y <= 1 || y >= sy - 2
+                  const onZ = z <= 1 || z >= sz - 2
+                  const isEdge = (onX && onY) || (onX && onZ) || (onY && onZ)
+                  const isBrace = (onX && Math.abs((y * (sz - 1)) - (z * (sy - 1))) <= 12)
+                    || (onZ && Math.abs((y * (sx - 1)) - (x * (sy - 1))) <= 12)
+                  cells[x + sx * (z + sz * y)] = (isEdge || isBrace) ? frame : plank
+                }
+              }
+            }
+            const crate = await e.alive.spawn({
+              name: 'Wooden Crate',
+              cells,
+              size: [sx, sy, sz],
+              low: [bx - Math.floor(sx / 2), Math.max(gy + 10, 14), bz - Math.floor(sz / 2)],
+              controls: 'ride',
+              take: false,
+              motor: { front: 0, grip: 0.4, power: 0, top: 0, steer: 0, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 2000, feet: [] },
+            }).catch(() => null)
+            crateId = crate?.id ?? 0
+          }
+          if (!crateId) {
+            e.set([bx, Math.max(gy + 12, 18), bz], 5, 10)
+          }
           await new Promise((r) => setTimeout(r, 900))
           const sampleMat = e.kind(bx, gy, bz) & 15
-          return { mode: 'sf-bay', hasWater, flowing: Boolean(e.flowing), sampleMat, foundWater, crateAt: [bx, gy, bz] }
+          return { mode: 'sf-bay', hasWater, flowing: Boolean(e.flowing), sampleMat, foundWater, crateId, crateAt: [bx, gy, bz] }
         }
         // On /city target, carve a basin ahead and fill with real water (material 5, not 13=leaves) + buoyant wood crate (10)
         const v = e.view()
@@ -1165,7 +1238,7 @@ const SCENARIO_DEFS = [
       }, target)
       await still(page, { limit: 35_000 }).catch(() => {})
       check(waterInfo.hasWater && waterInfo.foundWater, `water renderer active (${waterInfo.mode}, foundWater=${waterInfo.foundWater}, sampleMat=${waterInfo.sampleMat}, flowing=${waterInfo.flowing})`)
-      notes.push(`water mode=${waterInfo.mode} sampleMat=${waterInfo.sampleMat} flowing=${waterInfo.flowing} foundWater=${waterInfo.foundWater} crateAt=${waterInfo.crateAt ? waterInfo.crateAt.join(',') : '-'}`)
+      notes.push(`water mode=${waterInfo.mode} sampleMat=${waterInfo.sampleMat} flowing=${waterInfo.flowing} foundWater=${waterInfo.foundWater} crateId=${waterInfo.crateId ?? '-'} crateAt=${waterInfo.crateAt ? waterInfo.crateAt.join(',') : '-'}`)
       await snap('water-buoyancy', true)
     },
   },
@@ -1173,7 +1246,7 @@ const SCENARIO_DEFS = [
     index: 10,
     id: 'night-rain-gi-reset-soak',
     title: 'Night / Rain / GI Lighting + Reset & Memory Soak',
-    async run({ page, target, soakS, check, notes, snap }) {
+    async run({ page, vp, target, soakS, check, notes, snap }) {
       if (target !== 'city') {
         await page.evaluate(() => {
           const e = globalThis.engine
@@ -1207,6 +1280,34 @@ const SCENARIO_DEFS = [
       check(Math.abs((nightStats.hour ?? 0) - 21.5) < 0.2 && nightStats.rain >= 0.8, `night (${nightStats.hour}h) + rain (${nightStats.rain}) applied (GI enabled=${nightStats.giEnabled}, active=${nightStats.giActive})`)
       const nightShot = await snap('night-rain-gi', true)
       check((nightShot?.mean ?? 0) >= 0.085, `night street lighting stays legible (mean=${nightShot?.mean ?? '-'})`)
+      if (vp.phone) {
+        const cueOverlaps = await page.evaluate(() => {
+          const cues = [...document.querySelectorAll('#cues p')].filter((el) => {
+            if (el.hidden) return false
+            const s = getComputedStyle(el)
+            return s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity) > 0
+          })
+          const btns = [...document.querySelectorAll('#realm .act :is(.use, .up, .down, .walks, .toolkey)')].filter((el) => {
+            if (el.hidden) return false
+            const s = getComputedStyle(el)
+            return s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity) > 0
+          })
+          const hits = []
+          for (const c of cues) {
+            const cb = c.getBoundingClientRect()
+            if (cb.width < 1 || cb.height < 1) continue
+            for (const b of btns) {
+              const bb = b.getBoundingClientRect()
+              if (bb.width < 1 || bb.height < 1) continue
+              const ox = Math.min(cb.right, bb.right) - Math.max(cb.left, bb.left)
+              const oy = Math.min(cb.bottom, bb.bottom) - Math.max(cb.top, bb.top)
+              if (ox >= 2 && oy >= 2 && ox * oy > 4) hits.push({ cue: (c.textContent || '').trim(), btn: b.className, area: Math.round(ox * oy) })
+            }
+          }
+          return hits
+        })
+        check(cueOverlaps.length === 0, `world cues zero overlap with mobile action buttons (${cueOverlaps.map((o) => `${o.cue}×${o.btn}`).join(', ') || 'clean'})`)
+      }
 
       // Reset cycles + timed soak (sampling JS heap & FPS)
       const memBefore = await page.evaluate(() => performance.memory ? Math.round((performance.memory.usedJSHeapSize / 1048576) * 10) / 10 : null)

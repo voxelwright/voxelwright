@@ -726,6 +726,21 @@ html:has(#ask.open, #realm.open, #radio-picker[open]) [data-panel="social"] {
   max-width: calc(100vw - 24px);
   transition: opacity 0.18s ease-out;
 }
+@media (pointer: coarse) and (orientation: landscape) {
+  .vw-social-prompt {
+    padding: 4px 6px 4px 9px;
+    gap: 4px;
+  }
+  .vw-social-who {
+    padding-right: 5px;
+    margin-right: 1px;
+    font-size: 11.5px;
+  }
+  .vw-social-btn {
+    padding: 4px 8px;
+    font-size: 11.5px;
+  }
+}
 .vw-social-prompt[data-witness="true"] {
   border-color: rgba(255, 170, 48, 0.72);
 }
@@ -1084,17 +1099,21 @@ export function createSocial(opts: SocialOptions): SocialController {
       ? Math.floor(Math.min(...lowBlockers.map((b) => b.top)) - 14 - box.bottom)
       : 0
     const leftLow = blockers.filter((b) => b.bottom > vh * 0.55 && b.right < vw * 0.45)
+    const leftLowRight = leftLow.length ? Math.max(...leftLow.map((b) => b.right)) : 0
     const leftLiftDy = leftLow.length ? Math.floor(Math.min(...leftLow.map((b) => b.top)) - 14 - box.bottom) : 0
     const rightLow = blockers.filter((b) => b.bottom > vh * 0.55 && b.left > vw * 0.55)
+    const rightLowLeft = rightLow.length ? Math.min(...rightLow.map((b) => b.left)) : 0
     const rightLiftDy = rightLow.length ? Math.floor(Math.min(...rightLow.map((b) => b.top)) - 14 - box.bottom) : 0
 
-    // Try shifting right, left, lower-band beside body (above bottom corner buttons), then above/below hitting boxes or bottom row.
+    // Try shifting in the bottom lane clear of the player and bottom corner buttons first, then lifting beside body, then above/below hitting boxes.
     const shifts: [number, number][] = [
-      [Math.ceil(rightHit + 14 - box.left), 0],
-      [Math.floor(leftHit - 14 - box.right), 0],
-      [Math.floor(leftHit - 14 - box.right), leftLiftDy],
+      [Math.ceil(rightHit + 8 - box.left), 0],
+      [Math.floor(leftHit - 8 - box.right), 0],
+      ...(leftLowRight > 0 ? [[Math.ceil(leftLowRight + 8 - box.left), 0] as [number, number]] : []),
+      ...(rightLowLeft > 0 ? [[Math.floor(rightLowLeft - 8 - box.right), 0] as [number, number]] : []),
+      [Math.floor(leftHit - 12 - box.right), leftLiftDy],
       [Math.round(16 - box.left), leftLiftDy],
-      [Math.ceil(rightHit + 14 - box.left), rightLiftDy],
+      [Math.ceil(rightHit + 12 - box.left), rightLiftDy],
       [0, Math.floor(topHit - 14 - box.bottom)],
       [0, Math.ceil(bottomHit + 14 - box.top)],
       [Math.floor(leftHit - 14 - box.right), Math.floor(topHit - 14 - box.bottom)],

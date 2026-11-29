@@ -249,22 +249,24 @@ html.choosing [data-panel="store-checklist"] { display: none !important; }
     left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px));
     width: min(232px, calc(100vw - 28px));
   }
-  html:has(#notices p) [data-panel="store-checklist"] { top: calc(env(safe-area-inset-top, 0px) + 190px); }
-  html:has([data-panel="phone-toast"].show) [data-panel="store-checklist"] { top: calc(env(safe-area-inset-top, 0px) + 226px); }
-  html:has([data-panel="phone-toast"].show):has(#notices p) [data-panel="store-checklist"] { top: calc(env(safe-area-inset-top, 0px) + 296px); }
   html.phone-open [data-panel="store-checklist"] { display: none !important; }
+}
+@media (pointer: coarse) and (orientation: portrait) {
+  [data-panel="store-checklist"] {
+    top: auto;
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 76px);
+    left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px));
+    width: min(264px, calc(100vw - 28px));
+  }
+  html:has(#notices p) [data-panel="store-checklist"] {
+    top: auto;
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 88px);
+  }
 }
 @media (pointer: coarse) and (orientation: landscape) {
   [data-panel="store-checklist"] {
     top: calc(env(safe-area-inset-top, 0px) + 136px);
     width: min(196px, 26vw);
-  }
-  html:has(#notices p) [data-panel="store-checklist"],
-  html:has([data-panel="phone-toast"].show) [data-panel="store-checklist"] {
-    top: calc(env(safe-area-inset-top, 0px) + 136px);
-  }
-  html:has([data-panel="phone-toast"].show):has(#notices p) [data-panel="store-checklist"] {
-    top: calc(env(safe-area-inset-top, 0px) + 168px);
   }
 }
 .sc-card {
@@ -1187,9 +1189,10 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
       }
       const foot = card.querySelector('.sc-foot')!
       const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
+      const chkDistM = Math.max(1, Math.round(chkDist))
       foot.textContent = allDone
-        ? (touch ? `→ Head to Checkout Lane (${Math.max(1, Math.round(chkDist))} m) · Tap prompt` : `→ Head to Checkout Lane (${Math.max(1, Math.round(chkDist))} m) · Press E`)
-        : (touch ? 'Follow pink markers & store radar · Tap shelf prompt' : 'Follow pink markers & store radar · Press E at shelf')
+        ? (touch ? (chkDist < 2.6 ? 'Tap checkout prompt' : `Walk to Checkout Lane (${chkDistM} m)`) : `→ Head to Checkout Lane (${chkDistM} m) · Press E`)
+        : (touch ? 'Walk to pink shelf markers to collect' : 'Follow pink markers & store radar · Press E at shelf')
       checklistPanel.replaceChildren(card)
       return
     }
@@ -1198,7 +1201,8 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     if (pk) {
       const ready = pk.ready
       const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
-      const d = Math.max(1, Math.round(Math.hypot(localX - bp.pickupPoint[0], localZ - bp.pickupPoint[1])))
+      const distPk = Math.hypot(localX - bp.pickupPoint[0], localZ - bp.pickupPoint[1])
+      const d = Math.max(1, Math.round(distPk))
       const card = document.createElement('div')
       card.className = `sc-card ${ready ? 'done' : ''}`
       card.innerHTML = `
@@ -1213,8 +1217,8 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
       `
       card.querySelector('.sc-store')!.textContent = pk.label
       card.querySelector('.sc-foot')!.textContent = ready
-        ? (touch ? 'Head to the DoorSmash Pickup Rack · Tap prompt' : 'Head to the DoorSmash Pickup Rack · Press E')
-        : `${pk.delayReason ?? 'Still prepping'} · ${touch ? 'Tap counter prompt to nudge' : 'Press E at counter to nudge'}`
+        ? (touch ? (distPk < 2.6 ? 'Tap pickup prompt at rack' : `Walk to DoorSmash Pickup Rack (${d} m)`) : 'Head to the DoorSmash Pickup Rack · Press E')
+        : `${pk.delayReason ?? 'Still prepping'} · ${touch ? (distPk < 2.6 ? 'Tap counter prompt to nudge' : 'Walk to counter to nudge') : 'Press E at counter to nudge'}`
       checklistPanel.replaceChildren(card)
     }
   }
@@ -1297,7 +1301,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     })
     opts.onSfx?.('door')
     opts.onEnterChanged?.(true, enterOpts.place)
-    opts.hud.notice(isTouch() ? `Entered ${bp.name} · tap prompts to interact` : `Entered ${bp.name} · WASD to walk · E to interact`, 2600)
+    opts.hud.notice(isTouch() ? `Entered ${bp.name} · Walk to ${enterOpts.shopping ? 'shelves' : 'counter'} to interact` : `Entered ${bp.name} · WASD to walk · E to interact`, 2600)
     return bp
   }
 
@@ -1708,14 +1712,11 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
         seed: npc.seed,
         time: seconds + phase,
         glance: Math.sin(seconds * 0.7 + phase) * 0.35,
-        name: npc.label,
+        ...(npc.role === 'worker' ? {} : { name: npc.label }),
       }
       if (npc.role === 'worker') {
         p.look = {
           wear: ['shirt #f4f4f0', `apron ${npc.apronColor ?? '#1f2937'}`, 'cap #111827'],
-        }
-        if (currentEnter?.pickupOrder && !currentEnter.pickupOrder.ready && npc.id === 'worker-main') {
-          p.says = currentEnter.pickupOrder.delayReason ?? 'Just 2 more mins, bro!'
         }
       } else if (npc.role === 'delivery_driver') {
         p.reading = 0.92
@@ -1727,12 +1728,6 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
             // Oversized insulated DoorSmash thermal backpack!
             { on: 'chest', at: [0, 2.7, 2.25], size: [3.6, 4.4, 2.4], colour: npc.packColor ?? '#e63946', shiny: true },
           ],
-        }
-        if (currentEnter?.pickupOrder && !currentEnter.pickupOrder.ready && npc.id.endsWith('-0')) {
-          const dx = p.at[0] - view.eye[0], dz = p.at[2] - view.eye[2]
-          const dist = Math.hypot(dx, dz)
-          const fwdDot = dist > 1 ? (dx * view.forward[0] + dz * view.forward[2]) / dist : 1
-          if (dist < 58 && fwdDot > 0.78) p.says = 'Been waiting 10 mins...'
         }
       } else if (npc.role === 'patron_sit') {
         p.move = { move: NAMED.sit, t: 5 }

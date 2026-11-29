@@ -397,37 +397,62 @@ export function hud(input: Input): Hud {
     },
     frame(project, avoid) {
       if (!shown.size) return
-      // What the page lays over the picture and asks cues to keep clear of (`data-hud-clear`, as an egg's player, plus
-      // any caller-supplied avoidance boxes such as the player's body): a cue that would overlap moves clear or hides.
-      const clear = [...document.querySelectorAll<HTMLElement>('[data-hud-clear]')].filter((e) => !e.hidden && e.offsetParent).map((e) => e.getBoundingClientRect())
+      // What the page lays over the picture and asks cues to keep clear of (`data-hud-clear`, live corner/action
+      // chrome, plus any caller-supplied avoidance boxes such as the player's body): a cue that would overlap moves clear or hides.
+      type HudRect = { left: number; top: number; right: number; bottom: number }
+      const visibleRect = (el: Element): HudRect | null => {
+        const node = el as HTMLElement & { checkVisibility?: (o?: { visibilityProperty?: boolean; opacityProperty?: boolean }) => boolean }
+        if (!node || node.hidden || node.closest?.('[hidden]')) return null
+        if (typeof node.checkVisibility === 'function') {
+          if (!node.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return null
+        } else if (typeof getComputedStyle === 'function') {
+          const st = getComputedStyle(node)
+          if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return null
+        }
+        const b = node.getBoundingClientRect?.()
+        return b && b.width > 1 && b.height > 1 ? { left: b.left, top: b.top, right: b.right, bottom: b.bottom } : null
+      }
+      const clear = [...document.querySelectorAll('[data-hud-clear]')].map(visibleRect).filter((b): b is HudRect => b !== null)
+      const chromeSel = '#realm .act :is(.use, .up, .down, .walks, .toolkey), #realm .held, #minimap, #where, #ask-row, [data-panel="summon"] button, [data-panel="phone-trigger"], [data-panel="drive-hud"], [data-panel="living"] button, #realm .fold'
+      const chrome = [...document.querySelectorAll(chromeSel)].map(visibleRect).filter((b): b is HudRect => b !== null)
       const bodies = avoid ?? []
-      const hits = (l: number, t: number, r: number, b: number, box: { left: number; top: number; right: number; bottom: number }, pad = 0) => l < box.right + pad && r > box.left - pad && t < box.bottom + pad && b > box.top - pad
+      const obstacles: HudRect[] = [...bodies, ...chrome]
+      const hits = (l: number, t: number, r: number, b: number, box: HudRect, pad = 0) => l < box.right + pad && r > box.left - pad && t < box.bottom + pad && b > box.top - pad
+      const vw = typeof innerWidth === 'number' && innerWidth > 0 ? innerWidth : 1280
+      const vh = typeof innerHeight === 'number' && innerHeight > 0 ? innerHeight : 720
+      const rightColChrome = chrome.filter((b) => b.right > vw * 0.55 && b.bottom > vh * 0.45)
       for (const cue of shown) {
         const place = cue.at(), on = !!cue.text && place && project(place)
         cue.el.hidden = !on
         if (!on) continue
         // (Kept inside the screen: a thing near its edge has its cue whole, never cut off by it.)
         const w = cue.el.offsetWidth, h = cue.el.offsetHeight, half = w / 2 + 8
-        let x = Math.max(half, Math.min(innerWidth - half, on[0]))
+        let x = Math.max(half, Math.min(vw - half, on[0]))
         let y = on[1]
         for (const r of clear) if (hits(x - w / 2, y - 1.4 * h, x + w / 2, y - 0.4 * h, r)) y = r.bottom + 8 + 1.4 * h
-        if (bodies.length && w > 0 && h > 0) {
-          const overlapsBody = (cx: number, cy: number) => bodies.some((b) => hits(cx - w / 2, cy - 1.4 * h, cx + w / 2, cy - 0.4 * h, b, 6))
-          if (overlapsBody(x, y)) {
-            const topBody = Math.min(...bodies.map((b) => b.top))
-            const botBody = Math.max(...bodies.map((b) => b.bottom))
-            const leftBody = Math.min(...bodies.map((b) => b.left))
-            const rightBody = Math.max(...bodies.map((b) => b.right))
+        if (obstacles.length && w > 0 && h > 0) {
+          const overlapsObstacle = (cx: number, cy: number) =>
+            obstacles.some((b) => hits(cx - w / 2, cy - 1.4 * h, cx + w / 2, cy - 0.4 * h, b, 6))
+            || clear.some((r) => hits(cx - w / 2, cy - 1.4 * h, cx + w / 2, cy - 0.4 * h, r, 4))
+          const hitting = obstacles.filter((b) => hits(x - w / 2, y - 1.4 * h, x + w / 2, y - 0.4 * h, b, 6))
+          if (hitting.length) {
+            const topHit = Math.min(...hitting.map((b) => b.top))
+            const botHit = Math.max(...hitting.map((b) => b.bottom))
+            const leftHit = Math.min(...hitting.map((b) => b.left))
+            const rightHit = Math.max(...hitting.map((b) => b.right))
+            const leftEdgeChrome = rightColChrome.length ? Math.min(leftHit, ...rightColChrome.map((b) => b.left)) : leftHit
             const candidates: [number, number][] = [
-              [x, topBody - 10 + 0.4 * h],
-              [rightBody + 10 + w / 2, y],
-              [leftBody - 10 - w / 2, y],
-              [x, botBody + 10 + 1.4 * h],
+              [leftEdgeChrome - 10 - w / 2, y],
+              [leftHit - 10 - w / 2, y],
+              [x, topHit - 10 + 0.4 * h],
+              [rightHit + 10 + w / 2, y],
+              [leftEdgeChrome - 10 - w / 2, topHit - 10 + 0.4 * h],
+              [x, botHit + 10 + 1.4 * h],
             ]
             let placed = false
             for (const [cx, cy] of candidates) {
-              if (cx - w / 2 < 8 || cx + w / 2 > innerWidth - 8 || cy - 1.4 * h < 8 || cy - 0.4 * h > innerHeight - 8) continue
-              if (!overlapsBody(cx, cy)) { x = cx; y = cy; placed = true; break }
+              if (cx - w / 2 < 8 || cx + w / 2 > vw - 8 || cy - 1.4 * h < 8 || cy - 0.4 * h > vh - 8) continue
+              if (!overlapsObstacle(cx, cy)) { x = cx; y = cy; placed = true; break }
             }
             if (!placed) { cue.el.hidden = true; continue }
           }

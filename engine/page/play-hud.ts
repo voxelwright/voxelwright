@@ -272,6 +272,7 @@ html[data-hud] #realm .time-stop-pill {
   left: 50%;
   top: max(18px, calc(env(safe-area-inset-top, 0px) + 14px));
   transform: translateX(-50%);
+  appearance: none;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -285,10 +286,14 @@ html[data-hud] #realm .time-stop-pill {
   font: 700 11.5px/1.1 var(--hud-font);
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  pointer-events: none;
+  pointer-events: auto;
+  cursor: pointer;
+  touch-action: manipulation;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
   white-space: nowrap;
+  transition: transform 0.1s ease-out, background 0.14s ease-out;
 }
+html[data-hud] #realm .time-stop-pill:active { transform: translateX(-50%) scale(0.97); }
 html[data-hud] #realm .time-stop-pill[hidden] { display: none; }
 @media (pointer: coarse) and (orientation: portrait) {
   html[data-hud] #realm .time-stop-pill { top: calc(env(safe-area-inset-top, 0px) + 130px); }
@@ -654,7 +659,10 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   @media (orientation: portrait) {
     html:not(.first)[data-hud].driving #where {
       display: block;
-      max-inline-size: 132px;
+      max-inline-size: 148px;
+      overflow: hidden;
+    }
+    html:not(.first)[data-hud].driving #where > div {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -821,12 +829,18 @@ export function playHud(o: {
   root.append(held)
   const toolkey = Object.assign(document.createElement('button'), { className: 'vx-button toolkey', type: 'button', innerHTML: '<span class="ic"></span><span class="name"></span>' })
   root.querySelector('.act')?.append(toolkey)
-  const timeStopPill = Object.assign(document.createElement('div'), {
+  const timeStopPill = Object.assign(document.createElement('button'), {
+    type: 'button',
     className: 'time-stop-pill',
     hidden: true,
-    textContent: coarse.matches ? 'TIME STOPPED' : 'TIME STOPPED · T to resume',
+    textContent: coarse.matches ? 'TIME STOPPED · Tap to resume' : 'TIME STOPPED · T to resume',
   })
   timeStopPill.setAttribute('role', 'status')
+  timeStopPill.setAttribute('aria-label', 'Resume time')
+  timeStopPill.addEventListener('click', (e) => {
+    e.stopPropagation()
+    ;(globalThis as { engine?: { rewind?: { end?: () => void } } }).engine?.rewind?.end?.()
+  })
   root.append(timeStopPill)
   adoptOne(held)
   adoptOne(toolkey)
@@ -1221,7 +1235,7 @@ export function playHud(o: {
     html.classList.toggle('hung', o.me.canopy)
     const frozen = (globalThis as { engine?: { rewind?: { state?: string } } }).engine?.rewind?.state === 'frozen'
     if (timeStopPill.hidden === frozen) timeStopPill.hidden = !frozen
-    const stopText = touch ? 'TIME STOPPED' : 'TIME STOPPED · T to resume'
+    const stopText = touch ? 'TIME STOPPED · Tap to resume' : 'TIME STOPPED · T to resume'
     if (frozen && timeStopPill.textContent !== stopText) timeStopPill.textContent = stopText
   })
   return { mode, body, parts, get choosing() { return open }, choose: (on) => { byHold = false; choose(on) } }
