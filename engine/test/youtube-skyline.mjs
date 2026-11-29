@@ -65,6 +65,49 @@ if (has('unit-only')) {
   process.exit(0)
 }
 
+/** Sends a link through the lit windows' last square, as a person would. */
+const watchLink = async (page, link) => {
+  await page.click('#first .egg-count')
+  await page.click('#egg-windows button[data-last]')
+  await page.fill('#egg-windows .yt-input', link)
+  await page.click('#egg-windows .yt-go')
+}
+
+/** A deterministic YT.Player that paints a vivid magenta/cyan pattern behind the canvas, so the window cutout is
+ *  verified by pixels on the real skyscrapers. */
+const mockPlayer = () => {
+  globalThis.__vwYouTubePlayerFactory = (cfg) => {
+    cfg.host.replaceChildren()
+    const panel = document.createElement('div')
+    panel.id = 'mock-yt-frame'
+    // Vibrant vivid magenta-to-cyan split so it's unmistakable through skyscraper windows vs night sky.
+    panel.style.cssText = 'width:100%;height:100%;background:linear-gradient(135deg,#ff00d4 0%,#ff00d4 48%,#00f0ff 52%,#00f0ff 100%);display:grid;place-items:center;color:#fff;font:800 56px/1 system-ui;letter-spacing:0.06em;text-shadow:0 4px 16px rgba(0,0,0,0.45);'
+    panel.textContent = 'LIVE YOUTUBE'
+    cfg.host.append(panel)
+    let currentTime = cfg.source.startSeconds || 0
+    let paused = false
+    let muted = false
+    const player = {
+      loadVideoById() {},
+      loadPlaylist() {},
+      playVideo() { paused = false; cfg.onStateChange(1) },
+      pauseVideo() { paused = true; cfg.onStateChange(2) },
+      stopVideo() { paused = true },
+      seekTo(sec) { currentTime = sec },
+      mute() { muted = true },
+      unMute() { muted = false },
+      isMuted() { return muted },
+      getCurrentTime() { if (!paused) currentTime += 0.25; return currentTime },
+      getDuration() { return 213 },
+      getPlayerState() { return paused ? 2 : 1 },
+      getVideoData() { return { video_id: cfg.source.id, title: 'San Francisco Skyline Test Clip', author: 'Voxelwright Test' } },
+      destroy() { cfg.host.replaceChildren() },
+    }
+    setTimeout(() => { cfg.onReady(); cfg.onStateChange(1) }, 50)
+    return player
+  }
+}
+
 // ── 2. Live WebGPU browser E2E test on the San Francisco main page ──
 if (!has('no-build') || !existsSync(join(here, 'dist-sf/sf/index.html'))) {
   console.log('Building dist-sf...')
@@ -89,92 +132,73 @@ try {
     if (m.type() === 'error' && !/404 \(Not Found\)/.test(m.text())) errors.push(`console.error: ${m.text()}`)
   })
 
-  // Inject deterministic mock YT.Player factory that paints a vibrant magenta/cyan test pattern behind the canvas
-  // so we can visually and pixel-wise verify WebGPU premultiplied alpha window cutout on the real SF skyscrapers.
-  await page.addInitScript(() => {
-    globalThis.__vwYouTubePlayerFactory = (cfg) => {
-      cfg.host.replaceChildren()
-      const panel = document.createElement('div')
-      panel.id = 'mock-yt-frame'
-      // Vibrant vivid magenta-to-cyan split so it's unmistakable through skyscraper windows vs night sky.
-      panel.style.cssText = 'width:100%;height:100%;background:linear-gradient(135deg,#ff00d4 0%,#ff00d4 48%,#00f0ff 52%,#00f0ff 100%);display:grid;place-items:center;color:#fff;font:800 56px/1 system-ui;letter-spacing:0.06em;text-shadow:0 4px 16px rgba(0,0,0,0.45);'
-      panel.textContent = 'LIVE YOUTUBE'
-      cfg.host.append(panel)
-      let currentTime = cfg.source.startSeconds || 0
-      let paused = false
-      let muted = false
-      const player = {
-        loadVideoById() {},
-        loadPlaylist() {},
-        playVideo() { paused = false; cfg.onStateChange(1) },
-        pauseVideo() { paused = true; cfg.onStateChange(2) },
-        stopVideo() { paused = true },
-        seekTo(sec) { currentTime = sec },
-        mute() { muted = true },
-        unMute() { muted = false },
-        isMuted() { return muted },
-        getCurrentTime() { if (!paused) currentTime += 0.25; return currentTime },
-        getDuration() { return 213 },
-        getPlayerState() { return paused ? 2 : 1 },
-        getVideoData() { return { video_id: cfg.source.id, title: 'San Francisco Skyline Test Clip', author: 'Voxelwright Test' } },
-        destroy() { cfg.host.replaceChildren() },
-      }
-      setTimeout(() => { cfg.onReady(); cfg.onStateChange(1) }, 50)
-      return player
-    }
-  })
+  await page.addInitScript(mockPlayer)
 
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   await page.goto(`${site.url}/sf/index.html`)
   await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0 && globalThis.engine.eggs, null, { timeout: 180_000 })
-  await page.waitForFunction(() => document.querySelector('#first .yt-watch')?.hasAttribute('data-vx-live'), null, { timeout: 30_000 })
+  await page.waitForFunction(() => document.querySelector('#first .egg-count')?.checkVisibility(), null, { timeout: 30_000 })
   await page.waitForTimeout(800)
 
-  // Verify main-page slim voxel key in #first .corner
-  const btnInfo = await page.evaluate(() => {
-    const el = document.querySelector('#first .yt-watch')
-    if (!el) return null
-    const cs = getComputedStyle(el)
-    const cv = el.querySelector(':scope > .vx-canvas')
-    const r = el.getBoundingClientRect()
-    return {
-      visible: el.checkVisibility(),
-      look: cs.getPropertyValue('--vx-look').trim(),
-      live: el.hasAttribute('data-vx-live') && !!cv?.checkVisibility(),
-      faceZ: Number(el.style.getPropertyValue('--vx-face-z')),
-      rect: { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) },
-    }
-  })
-  check(!!btnInfo && btnInfo.visible && btnInfo.look === 'slim' && btnInfo.live && btnInfo.faceZ > 0 && btnInfo.faceZ <= 3,
-    `main page YouTube key is visible slim voxel key (${JSON.stringify(btnInfo)})`)
-
+  check(await page.evaluate(() => !document.querySelector('.yt-watch, #yt-cast')), 'no YouTube key of its own on the main page')
   await page.screenshot({ path: join(shots, '01-main-page.png') })
 
-  // Click YouTube button -> verify popover opens cleanly
-  await page.click('#first .yt-watch')
+  // The lit windows' grid: the YouTube egg is its last square, new until chosen
+  await page.click('#first .egg-count')
   await page.waitForTimeout(400)
-  const popInfo = await page.evaluate(() => {
-    const pop = document.querySelector('#yt-cast')
-    if (!pop || !pop.matches(':popover-open')) return null
-    const r = pop.getBoundingClientRect()
-    return { open: true, inView: r.left >= 0 && r.top >= 0 && r.right <= innerWidth + 1 && r.bottom <= innerHeight + 1, w: Math.round(r.width), h: Math.round(r.height) }
+  const square = () => page.evaluate(() => {
+    const all = [...document.querySelectorAll('#egg-windows .egg-windows button')], last = all.at(-1)
+    return {
+      last: last?.hasAttribute('data-last') ?? false,
+      state: last?.querySelector('i')?.dataset.state,
+      squares: all.length,
+      count: document.querySelector('#first .egg-count')?.textContent,
+      field: !!document.querySelector('#yt-form')?.checkVisibility(),
+    }
   })
-  check(!!popInfo?.open && popInfo.inView, `YouTube link popover opens inside viewport (${JSON.stringify(popInfo)})`)
-  await page.screenshot({ path: join(shots, '02-popover-open.png') })
+  const fresh = await square()
+  check(fresh.last && fresh.state === 'new' && !fresh.field && fresh.count === `0/${fresh.squares}`,
+    `the grid's last square is new, counted, with no field yet (${JSON.stringify(fresh)})`)
+  await page.screenshot({ path: join(shots, '02-grid-open.png') })
 
-  // Invalid URL shows inline error and keeps popover open
-  await page.fill('#yt-cast .yt-input', 'not a youtube link')
-  await page.click('#yt-cast .yt-go')
+  await page.click('#egg-windows button[data-last]')
+  await page.waitForTimeout(300)
+  const chosen = await square()
+  const field = await page.evaluate(() => {
+    const pop = document.querySelector('#egg-windows'), input = pop.querySelector('.yt-input')
+    const r = input.getBoundingClientRect(), g = pop.querySelector('.egg-windows').getBoundingClientRect()
+    return { open: pop.matches(':popover-open'), focused: document.activeElement === input, below: r.top >= g.bottom, inView: r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, popovers: document.querySelectorAll(':popover-open').length }
+  })
+  check(chosen.field && chosen.state === 'seen' && chosen.count === `1/${chosen.squares}` && field.open && field.focused && field.below && field.inView && field.popovers === 1,
+    `choosing it opens a focused field under the grid, in the same card (${JSON.stringify({ chosen, field })})`)
+
+  // A link pasted from the clipboard lands in the field (the ask bar's page-wide paste once took it)
+  const paste = async (target, text) => {
+    await target.evaluate((t) => navigator.clipboard.writeText(t), text)
+    await target.keyboard.press('ControlOrMeta+V')
+    await target.waitForTimeout(150)
+    return target.inputValue('#egg-windows .yt-input')
+  }
+  const shared = 'https://youtu.be/rzLIUgnKY40?is=sSBh6SVFbO0WR_SU'
+  const pasted = await paste(page, shared)
+  check(pasted === shared, `a pasted link appears in the field (${JSON.stringify(pasted)})`)
+  await page.screenshot({ path: join(shots, '02b-field-pasted.png') })
+
+  // Invalid URL shows inline error and keeps the card open
+  await page.fill('#egg-windows .yt-input', 'not a youtube link')
+  await page.click('#egg-windows .yt-go')
   await page.waitForTimeout(150)
   const errText = await page.evaluate(() => {
-    const pop = document.querySelector('#yt-cast')
-    const err = document.querySelector('#yt-cast .yt-err')
+    const pop = document.querySelector('#egg-windows')
+    const err = pop?.querySelector('.yt-err')
     return { open: !!pop?.matches(':popover-open'), errVisible: !!err && !err.hidden, text: err?.textContent ?? '' }
   })
   check(errText.open && errText.errVisible && errText.text.length > 0, `invalid URL shows error inline (${JSON.stringify(errText)})`)
 
   // Submit a valid YouTube link
-  await page.fill('#yt-cast .yt-input', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=20s')
-  await page.click('#yt-cast .yt-go')
+  await page.fill('#egg-windows .yt-input', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=20s')
+  await page.click('#egg-windows .yt-go')
+  check(await page.evaluate(() => !document.querySelector('#egg-windows').matches(':popover-open')), 'a link sent closes the card')
 
   // Wait for screen.up to reach 1 and sky to settle into night
   await page.waitForFunction(() => globalThis.engine.eggs.state.running === 'youtube' && globalThis.engine.march.screen.up >= 0.99, null, { timeout: 20_000 })
@@ -280,6 +304,16 @@ try {
   await page.waitForTimeout(200)
   check(await page.evaluate(() => globalThis.engine.eggs.state.muted === true), 'Mute key mutes YouTube video')
 
+  // The player's key for another link: the same card, its field open
+  await page.click('.egg-player .next')
+  await page.waitForTimeout(300)
+  const again = await page.evaluate(() => ({ open: document.querySelector('#egg-windows').matches(':popover-open'), focused: document.activeElement?.matches('#egg-windows .yt-input') ?? false, recents: document.querySelectorAll('#egg-windows .yt-recent-btn').length }))
+  check(again.open && again.focused && again.recents > 0, `the player's change-link key opens the field with the recents (${JSON.stringify(again)})`)
+  await page.screenshot({ path: join(shots, '03b-change-link.png') })
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(200)
+  check(await page.evaluate(() => !document.querySelector('#egg-windows').matches(':popover-open') && globalThis.engine.eggs.state.running === 'youtube'), 'Escape closes the card and leaves the video playing')
+
   await page.click('.egg-player .stop')
   await page.waitForFunction(() => globalThis.engine.eggs.state.running === null && globalThis.engine.march.screen.up === 0 && globalThis.engine.march.screen.portal === false && globalThis.engine.march.screen.sky === false, null, { timeout: 15_000 })
   await page.waitForTimeout(300)
@@ -303,38 +337,35 @@ try {
 
   check(errors.length === 0, `zero page/console errors (${errors.join('; ') || 'none'})`)
 
-  // Verify engaging into the realm hides the main-page YouTube corner button cleanly
-  await page.evaluate(() => globalThis.engine.first?.engage())
-  await page.waitForTimeout(300)
-  const engagedHidden = await page.evaluate(() => document.querySelector('#first .yt-watch')?.hidden === true)
-  check(engagedHidden, 'engaging into the realm hides the main-page YouTube button')
   await context.close()
 
-  // Verify portrait phone layout (390x844): YouTube key fits in top-left corner without colliding with Settings gear
+  // Portrait phone (390x844): the same square, field and paste by touch
   const phoneCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+  await phoneCtx.grantPermissions(['clipboard-read', 'clipboard-write'])
   const phone = await phoneCtx.newPage()
+  await phone.addInitScript(mockPlayer)
   const phoneErrors = []
   phone.on('pageerror', (e) => phoneErrors.push(`pageerror: ${e.message}`))
   phone.on('console', (m) => { if (m.type() === 'error' && !/404 \(Not Found\)/.test(m.text())) phoneErrors.push(m.text()) })
   await phone.goto(`${site.url}/sf/index.html`)
-  await phone.waitForFunction(() => globalThis.engine?.seen?.whole > 0 && document.querySelector('#first .yt-watch')?.hasAttribute('data-vx-live'), null, { timeout: 180_000 })
+  await phone.waitForFunction(() => globalThis.engine?.seen?.whole > 0 && document.querySelector('#first .egg-count')?.checkVisibility(), null, { timeout: 180_000 })
   await phone.waitForTimeout(500)
+  await phone.tap('#first .egg-count')
+  await phone.waitForTimeout(400)
+  await phone.tap('#egg-windows button[data-last]')
+  await phone.waitForTimeout(400)
+  const phonePasted = await paste(phone, shared)
   const phoneLayout = await phone.evaluate(() => {
-    const yt = document.querySelector('#first .yt-watch')?.getBoundingClientRect()
-    const gear = document.querySelector('#realm .fold')?.getBoundingClientRect()
-    const lock = document.querySelector('#first .egg-count')?.getBoundingClientRect()
-    const overlaps = (a, b) => !!a && !!b && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
-    return {
-      yt: yt ? [Math.round(yt.left), Math.round(yt.top), Math.round(yt.right), Math.round(yt.bottom)] : null,
-      gear: gear ? [Math.round(gear.left), Math.round(gear.top), Math.round(gear.right), Math.round(gear.bottom)] : null,
-      lock: lock && lock.width > 0 ? [Math.round(lock.left), Math.round(lock.top), Math.round(lock.right), Math.round(lock.bottom)] : null,
-      inView: !!yt && yt.left >= 0 && yt.right <= innerWidth && yt.top >= 0 && yt.bottom <= innerHeight,
-      hitsGear: overlaps(yt, gear),
-      hitsLock: overlaps(yt, lock && lock.width > 0 ? lock : null),
-    }
+    const r = (q) => { const b = document.querySelector(q).getBoundingClientRect(); return [Math.round(b.left), Math.round(b.top), Math.round(b.right), Math.round(b.bottom)] }
+    const card = r('#egg-windows'), input = r('#egg-windows .yt-input'), go = r('#egg-windows .yt-go')
+    const inside = (b) => b[0] >= 0 && b[1] >= 0 && b[2] <= innerWidth && b[3] <= innerHeight
+    return { card, input, go, inView: inside(card) && inside(input) && inside(go) }
   })
-  check(phoneLayout.inView && !phoneLayout.hitsGear && !phoneLayout.hitsLock, `portrait phone: YouTube key sits cleanly in corner (${JSON.stringify(phoneLayout)})`)
-  await phone.screenshot({ path: join(shots, '05-phone-main.png') })
+  check(phonePasted === shared && phoneLayout.inView, `portrait phone: the pasted link is in the field, all in view (${JSON.stringify({ phonePasted, phoneLayout })})`)
+  await phone.screenshot({ path: join(shots, '05-phone-field.png') })
+  await phone.tap('#egg-windows .yt-go')
+  await phone.waitForFunction(() => globalThis.engine.eggs.state.youtube?.id === 'rzLIUgnKY40', null, { timeout: 20_000 })
+  check(true, 'portrait phone: Watch starts the shared link')
   check(phoneErrors.length === 0, `portrait phone: zero errors (${phoneErrors.join('; ') || 'none'})`)
   await phoneCtx.close()
 
@@ -413,10 +444,8 @@ with open(info, "w", encoding="utf-8") as f:
       }
     })
     await nativePage.goto(`${site.url}/sf/index.html?yt_egg=${encodeURIComponent(eggBase)}`)
-    await nativePage.waitForFunction(() => globalThis.engine?.seen?.whole > 0 && document.querySelector('#first .yt-watch')?.hasAttribute('data-vx-live'), null, { timeout: 180_000 })
-    await nativePage.click('#first .yt-watch')
-    await nativePage.fill('#yt-cast input', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ')
-    await nativePage.click('#yt-cast .yt-cast-go')
+    await nativePage.waitForFunction(() => globalThis.engine?.seen?.whole > 0 && document.querySelector('#first .egg-count')?.checkVisibility(), null, { timeout: 180_000 })
+    await watchLink(nativePage, 'https://www.youtube.com/watch?v=dQw4w9WgXcQ')
     await nativePage.waitForFunction(
       () => globalThis.engine.eggs.state.running === 'youtube' && globalThis.engine.eggs.state.youtube?.mode === 'egg' && globalThis.engine.eggs.state.playing && globalThis.engine.march.screen.up >= 0.99,
       null,
@@ -454,10 +483,8 @@ with open(info, "w", encoding="utf-8") as f:
     phoneEgg.on('pageerror', (e) => phoneEggErrors.push(`pageerror: ${e.message}`))
     phoneEgg.on('console', (m) => { if (m.type() === 'error' && !/404 \(Not Found\)/.test(m.text())) phoneEggErrors.push(m.text()) })
     await phoneEgg.goto(`${site.url}/sf/index.html?yt_egg=${encodeURIComponent(eggBase)}`)
-    await phoneEgg.waitForFunction(() => globalThis.engine?.seen?.whole > 0 && document.querySelector('#first .yt-watch')?.hasAttribute('data-vx-live'), null, { timeout: 180_000 })
-    await phoneEgg.click('#first .yt-watch')
-    await phoneEgg.fill('#yt-cast input', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ')
-    await phoneEgg.click('#yt-cast .yt-cast-go')
+    await phoneEgg.waitForFunction(() => globalThis.engine?.seen?.whole > 0 && document.querySelector('#first .egg-count')?.checkVisibility(), null, { timeout: 180_000 })
+    await watchLink(phoneEgg, 'https://www.youtube.com/watch?v=dQw4w9WgXcQ')
     await phoneEgg.waitForFunction(
       () => globalThis.engine.eggs.state.youtube?.mode === 'egg' && globalThis.engine.eggs.state.playing && globalThis.engine.march.screen.up >= 0.99,
       null,

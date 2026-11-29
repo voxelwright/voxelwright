@@ -400,34 +400,29 @@ function ensureStyle(): void {
     #yt-skyline[hidden] { display: none; }
     #yt-skyline iframe, #yt-skyline > div { display: block; width: 100%; height: 100%; border: 0; }
 
-    /* Main-page slim voxel key in #first .corner beside the lit-windows lockers button. */
-    .yt-watch { --vx: 3px; --vx-key-size: var(--vx-key-small); opacity: 0.9; gap: 7px; }
-    .yt-watch:is(:hover, :focus-visible, [aria-expanded="true"]) { opacity: 1; }
-    .yt-watch .yt-pip { display: inline-grid; place-items: center; inline-size: 16px; block-size: 12px; border-radius: 2px; background: #e62117; flex: none; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.35); }
-    .yt-watch .yt-pip::after { content: ''; border-style: solid; border-width: 3px 0 3px 5px; border-color: transparent transparent transparent #fff; margin-inline-start: 1px; }
-
-    /* Popover card for entering any YouTube video link on the main page. */
-    #yt-cast { --vx: 3px; inline-size: min(calc(var(--vx) * 118), calc(100vw - 24px)); background: rgba(15, 21, 32, 0.88); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
-    #yt-cast .yt-desc { margin: 0; font-size: 0.8125rem; line-height: 1.4; color: var(--vx-ink-quiet); }
-    #yt-cast .yt-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; }
-    #yt-cast .yt-input { flex: 1 1 180px; min-inline-size: 0; min-block-size: 40px; padding: 8px 10px; border-radius: 2px; border: 1.5px solid color-mix(in oklab, var(--vx-steel, #5e7292) 65%, transparent); background: rgba(8, 12, 20, 0.72); color: var(--vx-ink, #f2f5f9); font: 400 14px/1.3 var(--vx-mono, ui-monospace, monospace); box-sizing: border-box; user-select: text; -webkit-user-select: text; }
-    @media (pointer: coarse) { #yt-cast .yt-input { font-size: 16px; min-block-size: 44px; } }
-    #yt-cast .yt-input:focus-visible { outline: 2px solid var(--vx-focus, #4e9aff); outline-offset: 1px; border-color: var(--vx-focus, #4e9aff); }
-    #yt-cast .yt-input::placeholder { color: color-mix(in oklab, var(--vx-ink-quiet, #9aa6ba) 72%, transparent); }
-    #yt-cast .yt-go { flex: none; --vx: 2px; min-block-size: 40px; padding-inline: 14px; }
-    @media (pointer: coarse) { #yt-cast .yt-go { min-block-size: 44px; } }
-    #yt-cast .yt-err { margin: 0; font-size: 0.8125rem; line-height: 1.35; color: #ff7b72; }
-    #yt-cast .yt-err[hidden] { display: none; }
-    #yt-cast .yt-recents { display: grid; gap: 6px; padding-block-start: 6px; border-block-start: 1px solid color-mix(in oklab, var(--vx-steel, #4e5d75) 45%, transparent); }
-    #yt-cast .yt-recents[hidden] { display: none; }
-    #yt-cast .yt-recents-head { display: flex; align-items: center; justify-content: space-between; font: 600 11px/1 var(--vx-font, system-ui); letter-spacing: 0.06em; text-transform: uppercase; color: var(--vx-ink-quiet); }
-    #yt-cast .yt-clear { border: 0; background: transparent; color: var(--vx-ink-quiet); font: 500 11px/1 var(--vx-font, system-ui); cursor: pointer; padding: 2px 4px; text-decoration: underline; }
-    #yt-cast .yt-clear:hover { color: var(--vx-ink, #f2f5f9); }
-    #yt-cast .yt-recent-list { display: grid; gap: 4px; }
-    #yt-cast .yt-recent-btn { display: flex; align-items: center; gap: 8px; inline-size: 100%; padding: 6px 8px; border: 1px solid color-mix(in oklab, var(--vx-steel, #4e5d75) 40%, transparent); border-radius: 2px; background: rgba(255, 255, 255, 0.05); color: var(--vx-ink, #f2f5f9); font: 500 13px/1.25 var(--vx-font, system-ui); text-align: left; cursor: pointer; }
-    #yt-cast .yt-recent-btn:hover { background: rgba(255, 255, 255, 0.12); }
-    #yt-cast .yt-recent-btn span { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    #yt-cast .yt-recent-btn::before { content: '▶'; font-size: 10px; color: #ff5b57; flex: none; }
+    /* The link field under the lit windows' grid (eggs-lockers.ts). */
+    #yt-form { display: grid; gap: 8px; margin-block-start: 10px; }
+    #yt-form[hidden] { display: none; }
+    #yt-form .yt-desc { margin: 0; font-size: 0.8125rem; line-height: 1.4; color: var(--vx-ink-quiet); }
+    #yt-form .yt-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; margin: 0; }
+    #yt-form .yt-input { flex: 1 1 180px; min-inline-size: 0; min-block-size: 40px; padding: 8px 10px; border-radius: 2px; border: 1.5px solid color-mix(in oklab, var(--vx-steel, #5e7292) 65%, transparent); background: rgba(8, 12, 20, 0.72); color: var(--vx-ink, #f2f5f9); font: 400 14px/1.3 var(--vx-mono, ui-monospace, monospace); box-sizing: border-box; user-select: text; -webkit-user-select: text; }
+    @media (pointer: coarse) { #yt-form .yt-input { font-size: 16px; min-block-size: 44px; } }
+    #yt-form .yt-input:focus-visible { outline: 2px solid var(--vx-focus, #4e9aff); outline-offset: 1px; border-color: var(--vx-focus, #4e9aff); }
+    #yt-form .yt-input::placeholder { color: color-mix(in oklab, var(--vx-ink-quiet, #9aa6ba) 72%, transparent); }
+    #yt-form .yt-go { flex: none; --vx: 2px; min-block-size: 40px; padding-inline: 14px; }
+    @media (pointer: coarse) { #yt-form .yt-go { min-block-size: 44px; } }
+    #yt-form .yt-err { margin: 0; font-size: 0.8125rem; line-height: 1.35; color: #ff7b72; }
+    #yt-form .yt-err[hidden] { display: none; }
+    #yt-form .yt-recents { display: grid; gap: 6px; padding-block-start: 6px; border-block-start: 1px solid color-mix(in oklab, var(--vx-steel, #4e5d75) 45%, transparent); }
+    #yt-form .yt-recents[hidden] { display: none; }
+    #yt-form .yt-recents-head { display: flex; align-items: center; justify-content: space-between; font: 600 11px/1 var(--vx-font, system-ui); letter-spacing: 0.06em; text-transform: uppercase; color: var(--vx-ink-quiet); }
+    #yt-form .yt-clear { border: 0; background: transparent; color: var(--vx-ink-quiet); font: 500 11px/1 var(--vx-font, system-ui); cursor: pointer; padding: 2px 4px; text-decoration: underline; }
+    #yt-form .yt-clear:hover { color: var(--vx-ink, #f2f5f9); }
+    #yt-form .yt-recent-list { display: grid; gap: 4px; }
+    #yt-form .yt-recent-btn { display: flex; align-items: center; gap: 8px; inline-size: 100%; padding: 6px 8px; border: 1px solid color-mix(in oklab, var(--vx-steel, #4e5d75) 40%, transparent); border-radius: 2px; background: rgba(255, 255, 255, 0.05); color: var(--vx-ink, #f2f5f9); font: 500 13px/1.25 var(--vx-font, system-ui); text-align: left; cursor: pointer; }
+    #yt-form .yt-recent-btn:hover { background: rgba(255, 255, 255, 0.12); }
+    #yt-form .yt-recent-btn span { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #yt-form .yt-recent-btn::before { content: '▶'; font-size: 10px; color: #ff5b57; flex: none; }
   `
   document.head.append(style)
 }
@@ -637,39 +632,21 @@ export function startYouTubeSkyline(
   }
 }
 
-export interface WatchUiOptions {
-  readonly layer: HTMLElement
-  readonly corner: HTMLElement | null
-  readonly still: () => boolean
-  readonly onSubmit: (link: ParsedYouTubeLink) => void
+export interface YouTubeForm {
+  readonly element: HTMLElement
+  /** Shows the field and focuses it: called inside the tap, or a phone raises no keyboard. */
+  show(): void
+  hide(): void
 }
 
-export interface WatchUi {
-  open(): void
-  frame(): void
-  refreshRecents(): void
-}
-
-/** Mounts the main-page "YouTube" slim voxel key in `#first .corner` and its `#yt-cast` link popover. */
-export function mountYouTubeWatchUi(o: WatchUiOptions): WatchUi {
+/** The YouTube link field and the recently watched, shown under the lit windows' grid (eggs-lockers.ts `last`). */
+export function mountYouTubeForm(onSubmit: (link: ParsedYouTubeLink) => void): YouTubeForm {
   ensureStyle()
 
-  const btn = document.createElement('button')
-  btn.type = 'button'
-  btn.className = 'vx-button yt-watch'
-  btn.setAttribute('popovertarget', 'yt-cast')
-  btn.setAttribute('aria-label', 'Watch a YouTube video on the skyscrapers')
-  btn.title = 'Watch a YouTube video on the skyscrapers'
-  btn.innerHTML = '<i class="yt-pip" aria-hidden="true"></i><span>YouTube</span>'
-  btn.hidden = !o.still()
-
-  const card = document.createElement('div')
-  card.id = 'yt-cast'
-  card.className = 'vx-popover'
-  card.popover = 'auto'
-  card.setAttribute('aria-label', 'Watch YouTube on the skyscrapers')
-  card.innerHTML = /* html */ `
-    <h3>Watch on the skyscrapers</h3>
+  const element = document.createElement('div')
+  element.id = 'yt-form'
+  element.hidden = true
+  element.innerHTML = /* html */ `
     <p class="yt-desc">Paste any YouTube video link to project it across downtown San Francisco.</p>
     <form class="yt-form" novalidate>
       <input class="yt-input" name="url" type="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://www.youtube.com/watch?v=…" aria-label="YouTube video link">
@@ -681,21 +658,19 @@ export function mountYouTubeWatchUi(o: WatchUiOptions): WatchUi {
       <div class="yt-recent-list"></div>
     </div>
   `
-  ;(o.corner ?? o.layer).append(btn)
-  o.layer.append(card)
 
   if (new URLSearchParams(location.search).get('kit') !== 'plain') {
     void import(new URL('../kit/src/index.js', import.meta.url).href)
-      .then((k: { adopt(root?: Element): void }) => { k.adopt(btn); k.adopt(card) })
+      .then((k: { adopt(root?: Element): void }) => { k.adopt(element) })
       .catch(() => {})
   }
 
-  const form = card.querySelector<HTMLFormElement>('.yt-form')!
-  const input = card.querySelector<HTMLInputElement>('.yt-input')!
-  const errEl = card.querySelector<HTMLParagraphElement>('.yt-err')!
-  const recentsWrap = card.querySelector<HTMLElement>('.yt-recents')!
-  const recentList = card.querySelector<HTMLElement>('.yt-recent-list')!
-  const clearBtn = card.querySelector<HTMLButtonElement>('.yt-clear')!
+  const form = element.querySelector<HTMLFormElement>('.yt-form')!
+  const input = element.querySelector<HTMLInputElement>('.yt-input')!
+  const errEl = element.querySelector<HTMLParagraphElement>('.yt-err')!
+  const recentsWrap = element.querySelector<HTMLElement>('.yt-recents')!
+  const recentList = element.querySelector<HTMLElement>('.yt-recent-list')!
+  const clearBtn = element.querySelector<HTMLButtonElement>('.yt-clear')!
 
   const showError = (msg: string | null) => {
     errEl.textContent = msg ?? ''
@@ -717,8 +692,7 @@ export function mountYouTubeWatchUi(o: WatchUiOptions): WatchUi {
         const parsed = parseYouTubeLink(item.url, { allowBareId: true })
         if (!parsed) return
         showError(null)
-        card.hidePopover()
-        o.onSubmit(parsed)
+        onSubmit(parsed)
       })
       return b
     }))
@@ -739,35 +713,25 @@ export function mountYouTubeWatchUi(o: WatchUiOptions): WatchUi {
     }
     showError(null)
     input.value = ''
-    card.hidePopover()
-    o.onSubmit(parsed)
+    onSubmit(parsed)
   })
 
   input.addEventListener('input', () => { if (!errEl.hidden) showError(null) })
 
-  card.addEventListener('toggle', (e) => {
-    const open = (e as ToggleEvent).newState === 'open'
-    if (open) {
-      showError(null)
-      refreshRecents()
-      queueMicrotask(() => input.focus())
-    }
-  })
-
   // Prevent keyboard shortcuts in the realm from firing while typing inside the URL box.
-  card.addEventListener('keydown', (e) => {
+  element.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') e.stopPropagation()
   })
 
   return {
-    open() {
+    element,
+    show() {
+      showError(null)
       refreshRecents()
-      try { card.showPopover() } catch { /* already open */ }
+      element.hidden = false
+      input.focus({ preventScroll: true })
+      element.scrollIntoView({ block: 'nearest' })
     },
-    frame() {
-      const show = o.still()
-      if (btn.hidden === show) btn.hidden = !show
-    },
-    refreshRecents,
+    hide() { element.hidden = true },
   }
 }

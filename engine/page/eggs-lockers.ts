@@ -10,7 +10,8 @@
 //
 // The pointer over one lights it up and says so beside it; a click or a tap opens it (eggs.ts plays what is in it). A
 // key in the first view's corner, by the credits, counts what has been opened of how many there are, and opens the
-// lockers as a grid: one square a locker, lit as its window is, which shows where its window is or plays it.
+// lockers as a grid: one square a locker, lit as its window is, which shows where its window is or plays it. The
+// grid's last square is in no window of the city (`last`): chosen, it opens its own field under the grid.
 //
 // What has been opened and found is kept in this browser (localStorage), and a browser that keeps nothing starts
 // afresh each time. Fetched with eggs.ts, once the park is shown.
@@ -35,6 +36,8 @@ export interface LockersNeeds {
   title(egg: string): string
   /** Starts an egg (eggs.ts `act`). */
   open(egg: string): void
+  /** The egg in no window, always the grid's last, new until chosen and counted with the rest: `panel` is what it opens under the grid. */
+  last: { egg: string; title: string; panel: { element: HTMLElement; show(): void; hide(): void } }
   /** Where the page's folder is: sf/lockers.json is eggs/lockers.json there. */
   base: string
 }
@@ -101,7 +104,8 @@ export function lockers(o: LockersNeeds) {
   const keep = () => { try { localStorage.setItem(KEPT, JSON.stringify({ seen: [...kept.seen], found: [...kept.found] })) } catch { /* a browser that keeps nothing: afresh next time */ } }
   const stateOf = (l: Locker): State => (l.find && !kept.found.has(l.find) ? LOCKED : kept.seen.has(l.egg) ? SEEN : NEW)
   const NAMES: Record<State, string> = { [NEW]: 'new', [SEEN]: 'seen', [LOCKED]: 'locked' }
-  const opened = () => list.filter((l, i) => state[i] === SEEN).length
+  const opened = () => list.filter((l, i) => state[i] === SEEN).length + (kept.seen.has(o.last.egg) ? 1 : 0)
+  const total = () => list.length + 1
 
   // ── The far model's table: laid again whenever a locker's state changes ──
   const lay = () => {
@@ -210,11 +214,9 @@ export function lockers(o: LockersNeeds) {
       kept.seen.add(l.egg)
       keep()
       lay()
-      count.classList.remove('more')
-      void count.offsetWidth
-      count.classList.add('more')
+      bump()
       const n = opened()
-      hold(i, TAP_WORDS + 800, n === list.length ? `Found! That was the last of all ${n}.` : `Found! ${n} of ${list.length} opened.`)
+      hold(i, TAP_WORDS + 800, n === total() ? `Found! That was the last of all ${n}.` : `Found! ${n} of ${total()} opened.`)
     } else if (touch.matches) hold(i, TAP_WORDS)
     o.open(l.egg)
   }
@@ -225,6 +227,13 @@ export function lockers(o: LockersNeeds) {
     keep()
     lay()
     return list.filter((l) => l.find === thing).length
+  }
+
+  /** The key in the corner hops: one more has been opened. */
+  const bump = () => {
+    count.classList.remove('more')
+    void count.offsetWidth
+    count.classList.add('more')
   }
 
   // ── The key in the corner, and the lockers as a grid ──
@@ -243,15 +252,17 @@ export function lockers(o: LockersNeeds) {
     <ul class="legend"><li><i data-state="new"></i>Flickering: something new is on.</li><li><i data-state="seen"></i>Green: you have seen it. Open it again any time.</li><li><i data-state="locked"></i>Red: locked. Find it in the city, then come back.</li></ul>
     <div class="egg-windows" role="group" aria-label="Every window"></div>`
   const told = card.querySelector<HTMLElement>('.told')!, grid = card.querySelector<HTMLElement>('.egg-windows')!
+  card.append(o.last.panel.element)
   ;(o.corner ?? o.layer).append(count)
   o.layer.append(card)
+  card.addEventListener('toggle', (e) => { if ((e as ToggleEvent).newState === 'closed') o.last.panel.hide() })
   // (The kit's voxels for the key, as the credits key has them, unless the page asks for plain keys: first.ts.)
   type Kit = { adopt(root?: Element): void; refresh(el: Element): void }
   let kit: Kit | null = null
   if (new URLSearchParams(location.search).get('kit') !== 'plain') void import(new URL('../kit/src/index.js', import.meta.url).href).then((k: Kit) => { kit = k; k.adopt(count) }).catch(() => {})
   const tally = () => {
-    const n = opened(), all = list.length
-    count.hidden = !all
+    const n = opened(), all = total()
+    count.hidden = !list.length
     count.querySelector('.n')!.textContent = String(n)
     count.querySelector('.of')!.textContent = `/${all}`
     count.querySelector('i')!.dataset.state = n === all ? 'seen' : 'new'
@@ -259,18 +270,39 @@ export function lockers(o: LockersNeeds) {
     count.title = `${n} of ${all} windows opened`
     told.textContent = n === all ? `Some of the city’s windows hold something. You have opened all ${all}.` : `Some of the city’s windows hold something: ${all} of them. You have opened ${n}.`
     kit?.refresh(count)
-    grid.replaceChildren(...list.map((l, i) => {
-      const b = document.createElement('button'), s = state[i]
-      b.type = 'button'
-      b.dataset.slot = String(i)
-      b.innerHTML = `<i data-state="${NAMES[s]}"></i>${s === SEEN ? '' : `<span>${s === LOCKED ? '' : '?'}</span>`}`
-      b.setAttribute('aria-label', s === SEEN ? `${o.title(l.egg)}: play` : s === LOCKED ? 'Locked: find it in the city' : 'Something new: show me its window')
-      b.title = s === SEEN ? o.title(l.egg) : s === LOCKED ? 'Locked' : '???'
-      return b
-    }))
+    const last: State = kept.seen.has(o.last.egg) ? SEEN : NEW
+    grid.replaceChildren(
+      ...list.map((l, i) => {
+        const s = state[i]
+        const b = square(s, s === SEEN ? `${o.title(l.egg)}: play` : s === LOCKED ? 'Locked: find it in the city' : 'Something new: show me its window', o.title(l.egg))
+        b.dataset.slot = String(i)
+        return b
+      }),
+      square(last, last === SEEN ? `${o.last.title}: enter a link` : 'Something new: open it', o.last.title),
+    )
+    grid.lastElementChild!.setAttribute('data-last', '')
+  }
+  /** One square of the grid, lit by its state; its title is said once seen. */
+  const square = (s: State, label: string, title: string) => {
+    const b = document.createElement('button')
+    b.type = 'button'
+    b.innerHTML = `<i data-state="${NAMES[s]}"></i>${s === SEEN ? '' : `<span>${s === LOCKED ? '' : '?'}</span>`}`
+    b.setAttribute('aria-label', label)
+    b.title = s === SEEN ? title : s === LOCKED ? 'Locked' : '???'
+    return b
+  }
+  /** The last square chosen: its panel under the grid, the card kept open. */
+  const openLast = () => {
+    o.last.panel.show()
+    if (kept.seen.has(o.last.egg)) return
+    kept.seen.add(o.last.egg)
+    keep()
+    tally()
+    bump()
   }
   // From the grid: a window seen plays; a new or locked one is shown where it is, lit up with its words, to be opened there.
   grid.addEventListener('click', (e) => {
+    if ((e.target as Element).closest('button[data-last]')) return openLast()
     const b = (e.target as Element).closest<HTMLButtonElement>('button[data-slot]')
     if (!b) return
     const i = Number(b.dataset.slot)
@@ -309,6 +341,13 @@ export function lockers(o: LockersNeeds) {
     open,
     found,
     frame,
+    /** The grid opened at its last square, as its key and that square would. */
+    showLast() {
+      if (!card.matches(':popover-open')) count.click()
+      openLast()
+    },
+    /** The grid put away. */
+    close() { if (card.matches(':popover-open')) card.hidePopover() },
     /** For the checks: each locker, its state and where it is on the page; which is lit up, and what the words say. */
     get state() {
       return {
