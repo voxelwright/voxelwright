@@ -177,6 +177,7 @@ if (esbuild) {
     'page/core.wasm': `./${coreAsset}`,
     'kit/voxelmorphism.css': `../kit/${sheetAsset}`,
     'page/sound/dsp.ts': `./${dspAsset}`,
+    'page/sound/ai/manifest.json': '../page/sound/ai/manifest.json',
     ...Object.fromEntries(Object.entries(entries).map(([key, src]) => [src, `__VW_ASSET_${key}__`])),
   }
   const rewritePlugin = {
@@ -188,7 +189,7 @@ if (esbuild) {
         const fromDir = dirname(a.path)
         const relSelf = relative(root, a.path).split(sep).join('/')
         // Rewrite explicit `new URL('<relative>', import.meta.url)` asset/worker/kit references.
-        text = text.replace(/(new URL\(\s*['"`])(\.{1,2}\/[^'"`?$]+?\.(?:ts|js|mjs|wasm|css))(?=['"`$])/g, (match, lead, relPath) => {
+        text = text.replace(/(new URL\(\s*['"`])(\.{1,2}\/[^'"`?$]+?\.(?:ts|js|mjs|wasm|css|json))(?=['"`$])/g, (match, lead, relPath) => {
           const resolved = relative(root, resolve(fromDir, relPath)).split(sep).join('/')
           const mapped = tokenForPath[resolved]
           return mapped ? `${lead}${mapped}` : match
@@ -297,6 +298,12 @@ if (esbuild) {
 // The engine's page with the realm's record in it, and its script beside it.
 const page = readFileSync(join(root, 'page/index.html'), 'utf8')
 if (!page.includes('src="/page/main.ts"')) fail('page/index.html no longer loads /page/main.ts: change the build')
+
+// Copy pre-generated Google AI audio pack (page/sound/ai/) when present so static builds serve it at /page/sound/ai/.
+const aiSoundDir = join(root, 'page/sound/ai')
+if (existsSync(join(aiSoundDir, 'manifest.json'))) {
+  cpSync(aiSoundDir, join(out, 'page/sound/ai'), { recursive: true })
+}
 
 // ── The city: a release, written by its owner, or as a run staged it ──
 if (realm.release !== 'current.json') fail('sf/realm.json must name its release pointer: "release": "current.json"')

@@ -136,7 +136,7 @@ interface Car {
   /** Robotaxi spinning roof LiDAR turret piece, mode ('normal' | 'stuck'), and spin phase (radians). */
   dome?: Piece | null; domeMode?: '' | 'normal' | 'stuck'; lidarAngle?: number
   /** Active robotaxi freeze/deadlock at an intersection or blocking a narrow street (seconds on performance.now()). */
-  rtStuck?: { at: number; until: number; kind: 'intersection' | 'narrow'; stutter: number; microEnd: number }
+  rtStuck?: { at: number; until: number; kind: 'intersection' | 'narrow'; stutter: number; microEnd: number; lastHazard?: number; nextChime?: number; chimeStep?: number; wasMicro?: boolean }
   /** Cooldown timestamp after recovering from a robotaxi freeze, and last evaluated junction/road so rolls happen once. */
   rtCool?: number; rtNode?: number; rtRoadKey?: string
   /** Impatience timer (seconds) while blocked behind a stuck robotaxi, and high-beam flash end timestamp. */
@@ -562,6 +562,10 @@ export function street(o: {
   onHorn?: (info: TrafficHorn) => void
   /** Called when a bystander yells at a stuck robotaxi blocking an intersection or narrow street. */
   onShout?: (info: CrowdShout) => void
+  /** Called when an autonomous robotaxi emits an exterior/stuck sound cue (stuck alert, hazard tick, LiDAR scan, brake sigh, support chime, reverse warble, yield). */
+  onRobotaxiAudio?: (info: { kind: 'stuck' | 'hazard' | 'lidar' | 'brake' | 'support' | 'reverse' | 'yield'; at: [number, number, number] }) => void
+  /** Updated each frame with the nearest audible autonomous robotaxi for spatialized exterior AVAS hum, or null when none are nearby. */
+  onWaymoNear?: (info: { at: [number, number, number]; speed: number; stuck: boolean } | null) => void
 }): Street {
   // ── The graph, a square at a time ──
   const walkGraph: WalkGraph = createWalkGraph()
@@ -2365,7 +2369,7 @@ export function street(o: {
     const looks = await Promise.all(parts.map(({ i }) => fineCells(m, c.paint, i)))
     const fine = parts.map(({ l }, k) => { const cells = looks[k]; o.faces?.(cells, l.size, made[k]!); return { size: l.size, per: l.per, low: l.low, cells } })
     const low: [number, number, number] = [Math.round(c.x - m.size[0] / 2), Math.round(c.y) + SKY, Math.round(c.z - m.size[2] / 2)]
-    const thing = await o.alive.spawn({ name: carName(m, c.paint), cells: Int32Array.from(body), size: m.size, low, motor, controls: m.controls ?? 'drive', seats: m.seats, eye: m.eye, fine })
+    const thing = await o.alive.spawn({ name: carName(m, c.paint), powertrain: m.kind === 'robotaxi' ? 'electric' : undefined, cells: Int32Array.from(body), size: m.size, low, motor, controls: m.controls ?? 'drive', seats: m.seats, eye: m.eye, fine })
     c.waking = false
     if (!thing.alive) { pending.delete(c); return false }
     // Turned as it stood: placed directly at its solved 4-wheel spring equilibrium with no upward hop.
@@ -3534,19 +3538,40 @@ export function street(o: {
         // Autonomous robotaxi driving: extra smooth & polite — usually! Sometimes freezes at intersections or on narrow streets.
         c.lidarAngle = (c.lidarAngle ?? 0) + dt * (c.rtStuck ? Math.sin(nowDrive * 5.2 + c.seed) * 7.5 + 1.5 : 4.8)
         const dEye = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
+        const rtPos: [number, number, number] = [c.x, c.y + 11, c.z]
         if (c.rtStuck) {
           if (nowDrive >= c.rtStuck.until) {
             c.rtStuck = undefined
             c.rtCool = nowDrive + 45
+            if (dEye < 420) o.onRobotaxiAudio?.({ kind: 'yield', at: rtPos })
           } else {
+            if (dEye < 260) {
+              const beat = Math.floor((nowDrive - c.rtStuck.at) * 2.2)
+              if (beat >= 0 && beat % 2 === 0 && c.rtStuck.lastHazard !== beat) {
+                c.rtStuck.lastHazard = beat
+                o.onRobotaxiAudio?.({ kind: 'hazard', at: rtPos })
+              }
+            }
+            if (dEye < 420 && nowDrive >= (c.rtStuck.nextChime ?? c.rtStuck.at + 4.5)) {
+              const step = c.rtStuck.chimeStep ?? 0
+              c.rtStuck.chimeStep = step + 1
+              c.rtStuck.nextChime = nowDrive + 6.5 + random() * 3.5
+              o.onRobotaxiAudio?.({ kind: step % 2 === 0 ? 'support' : 'reverse', at: rtPos })
+            }
             if (nowDrive >= c.rtStuck.stutter && gap > 14) {
               c.rtStuck.microEnd = nowDrive + 0.45
               c.rtStuck.stutter = nowDrive + 4.4 + random() * 3.0
+              if (dEye < 340) o.onRobotaxiAudio?.({ kind: 'lidar', at: rtPos })
             }
             if (nowDrive < c.rtStuck.microEnd) {
+              c.rtStuck.wasMicro = true
               v0 = 9
               gap = Math.min(gap, 14)
             } else {
+              if (c.rtStuck.wasMicro) {
+                c.rtStuck.wasMicro = false
+                if (dEye < 340) o.onRobotaxiAudio?.({ kind: 'brake', at: rtPos })
+              }
               v0 = 0.01
               gap = 0
               why = 'robotaxi-stuck'
@@ -3557,17 +3582,19 @@ export function street(o: {
             c.rtNode = r.b
             const nearOtherRT = traffic.some((o2) => o2 !== c && o2.model.kind === 'robotaxi' && Math.hypot(o2.x - c.x, o2.z - c.z) < 180)
             if (random() < (nearOtherRT ? 0.42 : 0.15)) {
-              c.rtStuck = { at: nowDrive, until: nowDrive + 24 + random() * 14, kind: 'intersection', stutter: nowDrive + 3.2 + random() * 2.4, microEnd: 0 }
+              c.rtStuck = { at: nowDrive, until: nowDrive + 24 + random() * 14, kind: 'intersection', stutter: nowDrive + 3.2 + random() * 2.4, microEnd: 0, nextChime: nowDrive + 5.2 }
               rtStuckCount++
               v0 = 0.01; gap = 0; why = 'robotaxi-stuck'
+              if (dEye < 480) o.onRobotaxiAudio?.({ kind: 'stuck', at: rtPos })
             }
           } else if ((r.lanes === 1 || (r.flags & 4) !== 0) && c.s! > 55 && left > 55 && c.rtRoadKey !== r.key) {
             c.rtRoadKey = r.key
             const tight = traffic.some((o2) => o2 !== c && Math.hypot(o2.x - c.x, o2.z - c.z) < 180)
             if (random() < (tight ? 0.24 : 0.14)) {
-              c.rtStuck = { at: nowDrive, until: nowDrive + 22 + random() * 14, kind: 'narrow', stutter: nowDrive + 3.6 + random() * 2.6, microEnd: 0 }
+              c.rtStuck = { at: nowDrive, until: nowDrive + 22 + random() * 14, kind: 'narrow', stutter: nowDrive + 3.6 + random() * 2.6, microEnd: 0, nextChime: nowDrive + 5.2 }
               rtStuckCount++
               v0 = 0.01; gap = 0; why = 'robotaxi-stuck'
+              if (dEye < 480) o.onRobotaxiAudio?.({ kind: 'stuck', at: rtPos })
             }
           }
         }
@@ -3911,6 +3938,23 @@ export function street(o: {
       } else {
         c.overlapTime = 0
       }
+    }
+    // Report nearest active robotaxi (in traffic or maneuvering at a depot) for spatialized exterior AVAS hum.
+    if (o.onWaymoNear) {
+      let best: { at: [number, number, number]; speed: number; stuck: boolean } | null = null
+      let bestD = 420
+      for (const c of traffic) {
+        if (c.model.kind !== 'robotaxi' || c.thing) continue
+        if (c.v < 1 && !c.rtStuck) continue
+        const d = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
+        if (d < bestD) { bestD = d; best = { at: [c.x, c.y + 8, c.z], speed: c.v, stuck: !!c.rtStuck } }
+      }
+      for (const dc of depotCars) {
+        if (dc.model.kind !== 'robotaxi' || dc.thing || dc.depot?.phase === 'charging') continue
+        const d = Math.hypot(dc.x - view.eye[0], dc.z - view.eye[2])
+        if (d < bestD) { bestD = d; best = { at: [dc.x, dc.y + 8, dc.z], speed: Math.max(12, dc.v), stuck: false } }
+      }
+      o.onWaymoNear(best)
     }
   }
 
@@ -4942,8 +4986,9 @@ export function street(o: {
           }
           const actualSvc = serviceOf(target)
           target.v = 0
-          target.rtStuck = { at: nowT - 1.2, until: nowT + 35, kind, stutter: nowT + 3.5, microEnd: 0 }
+          target.rtStuck = { at: nowT - 1.2, until: nowT + 35, kind, stutter: nowT + 3.5, microEnd: 0, nextChime: nowT + 4.8 }
           target.rtCool = 0
+          o.onRobotaxiAudio?.({ kind: 'stuck', at: [target.x, target.y + 11, target.z] })
           return { id: target.id, serviceId: actualSvc.id, serviceName: actualSvc.name, kind, x: target.x, y: target.y, z: target.z, heading: target.heading }
         },
       }

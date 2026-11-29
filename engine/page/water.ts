@@ -7,7 +7,7 @@ import { DEPTH, FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
 import { AIR, GLOBALS, MAX_LEVELS, SUNLIT, type Marcher, type View } from './march.ts'
 import { LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 
-const GLOBALS_BYTES = 144 + MAX_LEVELS * 128 + 192 + 512 + 16
+const GLOBALS_BYTES = 144 + MAX_LEVELS * 128 + 192 + 512 + 32
 
 const CODE = /* wgsl */ `
 struct U {

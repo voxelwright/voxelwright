@@ -289,9 +289,38 @@ What people say has no voice unless the address asks for one. In a shared world,
 | Query parameter | Effect |
 | --- | --- |
 | `?sound=0` | no sound at all |
+| `?audio=ai` or `?audio=synth` | prefer pre-generated Google AI (Lyria 3 / Flow Music) assets when present (default), or force the procedural AudioWorklet synth |
 | `?music=1` | the place's music |
 | `?voices=babble` or `?voices=speech` | a voice for what people say (shared world only) |
 | `?radio=0`, `?radio=1`, `?radio=baydrive`, `twinpeaks` or `fillmore` | the car radio's first station: off, Bay Drive FM, or the one named |
+
+## AI audio (Google AI Lyria 3 music + fal.ai ElevenLabs SFX v3)
+
+When a pre-generated AI audio pack is present in `engine/page/sound/ai/manifest.json`, [ai.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/ai.ts) replaces procedural place music and car radio FM stations (`baydrive`, `twinpeaks`, `fillmore`) with **Google AI Lyria 3** tracks, and replaces all 16 continuous ambient/vehicle beds and 101 built-in world, vehicle, combat, delivery, and stunt SFX with **fal.ai ElevenLabs Sound Effects v3** clips.
+
+- **Powertrain-aware vehicles & autonomous Waymo/PayMo audio**: Driven vehicles route distinct beds, one-shot foley, and horns by powertrain (`SET.engineKind` via `powertrainOf` in [living.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/living.ts)):
+  - **Combustion cars**: dual-RPM `engine` + `engine_high` crossfade, `turbo` boost whistle, 6-speed shifts, and exhaust overrun pops.
+  - **Electric cars** (PayMo robotaxis, Pious Hybrid, EVs): single-speed direct drive with low-speed AVAS harmonic hum (`ev_hum`), smooth traction inverter whine (`ev_motor`), soft power-latch door (`world_ev_door`), boot chime (`world_ev_start`), and electric torque surge (`world_ev_boost`) with zero combustion shift or exhaust pops.
+  - **Electric scooters** (`VoltZip E-Scooter`): brushless hub-motor whirr (`scooter_motor`), light 10-inch wheel asphalt buzz (`scooter_roll`), rental unlock/lock digital chirps (`world_scooter_unlock`/`lock`), metallic handlebar bell (`world_scooter_bell`), and light curb landing clack (`world_scooter_thump`).
+  - **Autonomous robotaxis in SF traffic**: spatialized passing AVAS hum (`waymo_avas`) plus lifelike stuck-in-traffic cues (`world_waymo_stuck_chime`, `world_waymo_hazard_tick`, `world_waymo_lidar_scan`, `world_waymo_brake_sigh`, `world_waymo_support_beep`, `world_waymo_reverse`, and `world_waymo_yield`).
+- **Same spatialization and ceiling**: Every AI sample and bed routes through Web Audio distance attenuation, stereo panning, speed-of-sound delay (`far / 343` s), distance low-pass, underwater/cabin muffle, Cleave/Time `worldHush`, music ducking, and a shared `-1 dBFS` master ceiling stage on `voice.out`. MP3 warmup is deferred until `AudioContext` unlocks so cold page load stays under the wire budget.
+- **Automatic fallback**: Playable instruments (`instrument.ts`), custom realm-rule patches (`plugins/sound`, `kept/`), custom realm-rule musical modes (`world.music({ mode })`), and any cue absent from `manifest.json` fall back transparently to `dsp.ts`.
+- **Generating or importing assets**:
+  ```sh
+  # Preview fal.ai ElevenLabs SFX v3 catalog (~$0.50 for all 16 seamless beds + 101 bespoke SFX)
+  node engine/sound/generate-ai-audio.mjs --provider fal --dry-run
+
+  # Generate all beds and SFX via fal.ai (uses FAL_KEY or macOS Keychain `village-fal`)
+  node engine/sound/generate-ai-audio.mjs --provider fal
+
+  # Generate place music & car radio tracks via Gemini Interactions API (Lyria 3 Clip / Pro)
+  GEMINI_API_KEY=... node engine/sound/generate-ai-audio.mjs --provider gemini --only music,radio
+
+  # Or import exported .mp3/.wav tracks from Google Flow Music (flowmusic.app)
+  node engine/sound/generate-ai-audio.mjs --import /path/to/flow-music-exports
+  ```
+
+Pass `?audio=synth` (or toggle **Google AI (Lyria)** vs **Procedural Synth** in `/page/sound/lab.html`) to A/B compare against the AudioWorklet synthesiser. See the [google-ai-audio skill](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/google-ai-audio/SKILL.md) for API details and limits.
 
 ## Add a sound
 
@@ -335,9 +364,26 @@ flowchart LR
 
 Commands, setup and every file are in the [ears README](https://github.com/voxelwright/voxelwright/blob/main/engine/ears/README.md). How the measures were proven, and what they cannot see, is in the [sound-judge skill](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/sound-judge/SKILL.md).
 
+## Audio Workbench and MCP
+
+For iterating on the pre-generated AI sound effects, ambient/vehicle beds, place music, and FM car radio stations (`engine/page/sound/ai/`), run the local Audio Workbench:
+
+```sh
+npm run audio
+```
+
+It serves a local studio web app at `http://127.0.0.1:5750` (`engine/sound/workbench/server.mjs`) backed by `engine/sound/workbench/library.mjs` (persisting custom prompt/config edits and stations in a local JSON overrides file beside `engine/sound/ai-catalog.mjs` on save):
+
+- Inspect every sound, bed, place music track, and FM radio track alongside its prompt, model, duration, prompt influence, variations, loop/LUFS settings, and waveform.
+- Quickly regenerate any sound with the same or edited settings (`fal-ai/elevenlabs/sound-effects/v3` or Gemini `lyria-3-clip-preview` / `lyria-3-pro-preview`), upload a local audio file, or import from an HTTP(S) audio link into a staged preview draft — A/B compare against the saved audio, then save to `engine/page/sound/ai/` and `manifest.json` or discard.
+- Manage FM car radio stations: create new custom stations, edit metadata, add tracks (by AI generation, file upload, link, or existing library track), reorder playlists, and remove tracks. Custom stations and multi-track playlists load automatically in-car via `manifest.json`.
+- The page is a night console built on the [Voxelmorphism kit](/kit)'s slim look (`data-vx-look="slim"`): low-profile machined keys, latching band keys for mode switching, dials for prompt influence, LUFS and monitor volume, faders for duration, crossfade and seek, switches for loop, normalize and stage-as-draft, and lit wells for waveforms. The server sends `engine/kit/`, `engine/blocks/` and `engine/probe/` itself (TypeScript with its types stripped, as `engine/kit/tools/serve.mjs` does), so the kit draws with the engine's renderer from the same origin on `127.0.0.1` and through Tailscale Serve. The library list keeps its own plain rows so 101 cues cost no GPU canvases; the detail pane is released and adopted again on every rebuild.
+- Keys: Space plays or stops, ↑ and ↓ move through the list, R regenerates, ⌘S (Ctrl+S) saves the selected draft. Below 860 px wide the page shows the list or the detail, with a back key, 44 px touch targets and 16 px fields.
+- **MCP access (`voxelwright-audio`)**: `engine/sound/workbench/mcp.mjs` (wired in `.mcp.json`, `.claude/settings.json`, `.codex/config.toml`, and `.agents/plugins/voxelwright-audio/`, and mounted at `POST /mcp` on the workbench server) exposes 17 tools so AI agents can inspect, regenerate, import, save drafts, and manage radio stations with live SSE updates in the browser UI.
+
 ## Checks
 
-All seven are in `npm run check` in `engine/`. To run one:
+All eight are in `npm run check` in `engine/`. To run one:
 
 ```sh
 cd engine
@@ -349,11 +395,15 @@ node test/played.mjs    # the installed Chrome
 node test/sounded.mjs   # the real server and Chrome
 node test/radio.mjs     # Node, then the installed Chrome (--node-only for Node alone)
 node test/sound-combat.mjs # Node only: offline DSP checks for combat, lightsabers, ballistics, and tennis
+node test/ai-audio.mjs  # Node + Chrome: Lyria 3 CLI/importer/slicer + real Web Audio Google AI playback & ceiling
+node test/audio-workbench.mjs # Node + Chrome: Audio Workbench service, HTTP + stdio MCP, radio CRUD & web UI
 node test/listen.mjs --out clip.webm   # not a check: records picture and sound together
 ```
 
 | Check | What it proves |
 | --- | --- |
+| `ai-audio` | Lyria 3 response parsing, Flow Music import & ffmpeg loop/onset slicing, Web Audio Google AI music/bed/SFX replacement, spatial delay, underwater muffle, `-1 dBFS` ceiling, and `?audio=synth` fallback |
+| `audio-workbench` | Audio Workbench catalog & prompt persistence, staged regeneration/upload/URL drafts, A/B waveform analysis, FM radio station & multi-track playlist CRUD, HTTP & stdio `voxelwright-audio` MCP, kit files served same-origin (and on `*.ts.net`) with nothing outside `kit/`, `blocks/` and `probe/`, and the Chrome web UI on kit parts with no part or canvas build-up over 20 cue switches |
 | `sound` | patches do what their words say (steel rings longer than brick, a bigger piece is lower, strings are in tune), the form refuses what is not a patch, nothing passes the ceiling, and what a block costs |
 | `sound-combat` | every combat, lightsaber, ballistic, and tennis patch validates as strict data, renders non-silent output under `CEILING` with zero NaN/Inf, and hits its spectral/modulation checks (`parryClash` brighter than `bluntHit`/`shockwaveBoom`, `saberUpdate` Doppler pitch/brightness modulation, open vs occluded shockwave, sweet-spot vs rim tennis pop) |
 | `music` | the rules measure what they say, the search beats chance, every note is in the mood's scale, a handover leaves no hole and no click |

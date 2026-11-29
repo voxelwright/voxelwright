@@ -58,9 +58,9 @@ const inboxDir = arg('inbox', DEFAULT_INBOX)
 const handleInbox = createInboxRoutes(inboxDir, { send: (res, code, body, type) => send(res, code, body, type), foreign })
 /** What the page may ask for: the folders of pages, never the server or its tests. */
 const OPEN = ['probe', 'page']
-const TYPES = { '.html': 'text/html; charset=utf-8', '.ts': 'text/javascript; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.wasm': 'application/wasm', '.json': 'application/json' }
+const TYPES = { '.html': 'text/html; charset=utf-8', '.ts': 'text/javascript; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.wasm': 'application/wasm', '.json': 'application/json', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4' }
 /** A page that is its own origin's only reader may share memory with its workers and read a fine clock. */
-const HEADERS = { 'Cache-Control': 'no-store', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' }
+const HEADERS = { 'Cache-Control': 'no-store', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'credentialless' }
 const BODY_MOST = 2 << 20
 
 const send = (res, code, body, type = 'text/plain; charset=utf-8') => { res.writeHead(code, { ...HEADERS, 'Content-Type': type }); res.end(body) }
@@ -88,9 +88,9 @@ async function file(res, path, host = '') {
     const policy = [
       "default-src 'self'", "frame-ancestors 'self'", "base-uri 'none'", "object-src 'none'",
       `script-src 'self' 'wasm-unsafe-eval'${hash} https://www.youtube.com https://s.ytimg.com https://sdk.scdn.co https://js-cdn.music.apple.com`,
-      "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob: http://127.0.0.1:* http://localhost:*", "worker-src 'self' blob:",
-      "frame-src 'self' https://www.youtube.com https://sdk.scdn.co",
-      `connect-src 'self' data: blob: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*${local}`,
+      "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob: https://i.ytimg.com http://127.0.0.1:* http://localhost:*", "media-src 'self' blob:", "worker-src 'self' blob:",
+      "frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://sdk.scdn.co",
+      `connect-src 'self' data: blob: https://vps-4ac3c2b9.vps.ovh.us http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*${local}`,
     ]
     res.writeHead(200, { ...HEADERS, 'Content-Type': TYPES['.html'], 'Content-Security-Policy': policy.join('; ') })
     return res.end(body)

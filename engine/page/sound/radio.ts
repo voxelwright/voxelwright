@@ -6,6 +6,7 @@
 // upgraded auto-fading `[data-panel="radio-toast"]` notifications, and stereo-panned Doppler pass-by whooshes.
 import { BUS, SET, type Sound } from './sound.ts'
 import type { Patch } from './patch.ts'
+import { tagCues } from './ai.ts'
 import { conductor } from './music/conductor.ts'
 import type { Hud } from '../hud.ts'
 import {
@@ -41,11 +42,13 @@ export {
 } from './radio-providers.ts'
 
 export interface Station {
-  readonly id: 'off' | 'baydrive' | 'twinpeaks' | 'fillmore' | 'youtube' | 'spotify' | 'apple'
+  readonly id: string
   readonly name: string
   readonly freq: string
   readonly mood: string | null
   readonly accent: string
+  readonly subtitle?: string
+  readonly trackCount?: number
 }
 
 /** Built-in offline procedural FM stations in cycle order: Radio Off, Bay Drive FM, Twin Peaks Chill, Fillmore Funk. */
@@ -68,6 +71,8 @@ export const RADIO_PATCHES: Record<'click' | 'static' | 'whoosh' | 'whooshTail',
   whooshTail: { how: 'struck', hard: 0.12, rough: 0.9, shape: 'hollow', pitch: 76, ring: 0.06, damp: 0.95, bend: -0.65, air: { from: 920, to: 130, for: 0.38, gain: 1, q: 0.95 }, gain: 0.85 },
 }
 
+tagCues(RADIO_PATCHES, (k) => `radio_${k.replace(/[A-Z]/g, (ch) => `_${ch.toLowerCase()}`)}`)
+
 export interface NearMissDetail {
   side?: number
   pan?: number
@@ -82,6 +87,7 @@ export interface NearMissDetail {
 
 export interface RadioState {
   readonly station: Station
+  readonly stations: readonly Station[]
   readonly index: number
   readonly driving: boolean
   readonly active: boolean
@@ -187,10 +193,40 @@ export function createRadio(
   const qRadio = opts.query?.get('radio')
   const qSoundOff = opts.query?.get('sound') === '0'
   const isWebdriver = typeof navigator !== 'undefined' && navigator.webdriver === true
+  let fmStations: Station[] = [...STATIONS]
+  const syncStationsFromAi = () => {
+    const aiStations = voice.ai?.stations
+    if (!aiStations || !aiStations.length) return
+    const next: Station[] = [STATIONS[0]]
+    const seen = new Set<string>(['off'])
+    for (const s of aiStations) {
+      if (!s?.id || seen.has(s.id)) continue
+      seen.add(s.id)
+      next.push({
+        id: s.id,
+        name: s.name,
+        freq: s.freq,
+        mood: s.id,
+        accent: s.accent,
+        subtitle: s.subtitle,
+        trackCount: s.tracks?.length ?? 0,
+      })
+    }
+    if (next.length > 1) {
+      fmStations = next
+      if (current >= fmStations.length) current = 0
+      if (remembered.stationIndex >= fmStations.length) remembered.stationIndex = 1
+      notify()
+    }
+  }
+  if (voice.ai?.ready) {
+    void voice.ai.ready.then((ok) => { if (ok) syncStationsFromAi() })
+  }
+
   const parseStation = (raw: string | null | undefined): number => {
     if (!raw || raw === '0' || raw === 'off') return 0
     if (raw === '1' || raw === 'on') return 1
-    const found = STATIONS.findIndex((s) => s.id === raw.toLowerCase())
+    const found = fmStations.findIndex((s) => s.id === raw.toLowerCase())
     return found >= 0 ? found : 1
   }
 
@@ -303,7 +339,7 @@ export function createRadio(
   }
 
   const currentStationView = (): Station => {
-    if (activeProvider === 'fm') return STATIONS[current]
+    if (activeProvider === 'fm') return fmStations[current] ?? STATIONS[0]
     const pl = activePlaylist
     const p = providerMap[activeProvider]
     return {
@@ -318,9 +354,21 @@ export function createRadio(
   const currentTrackView = (): TrackInfo | null => {
     if (activeProvider === 'fm') {
       if (current <= 0) return null
-      const st = STATIONS[current]
+      const st = fmStations[current] ?? STATIONS[0]
       const curated = CURATED_PLAYLISTS.fm.find((c) => c.id === st.id)
-      return { title: st.name, artist: curated?.subtitle ?? `${st.freq} FM · Live Procedural` }
+      const aiTrack = voice.ai?.currentRadioTrack(st.id) ?? null
+      const aiBacked = !!voice.ai?.hasTrack(st.id)
+      if (aiTrack?.title) {
+        return {
+          id: aiTrack.id,
+          title: aiTrack.title,
+          artist: `${st.name}${st.freq ? ` · ${st.freq} FM` : ''}`,
+        }
+      }
+      return {
+        title: st.name,
+        artist: aiBacked ? `${st.freq} FM · Google AI (Lyria)` : (st.subtitle ?? curated?.subtitle ?? `${st.freq} FM · Live Procedural`),
+      }
     }
     const snap = providerMap[activeProvider].snapshot()
     if (snap.track) return snap.track
@@ -336,12 +384,26 @@ export function createRadio(
 
   const getState = (): RadioState => ({
     station: currentStationView(),
+    stations: fmStations,
     index: activeProvider === 'fm' ? current : -1,
     driving,
     active: isSourceActive(),
     playing: isSourceActive() && (activeProvider === 'fm' || providerMap[activeProvider].snapshot().playing),
     provider: activeProvider,
-    playlist: activeProvider === 'fm' ? (CURATED_PLAYLISTS.fm.find((c) => c.id === STATIONS[current].id) ?? null) : activePlaylist,
+    playlist: activeProvider === 'fm'
+      ? (CURATED_PLAYLISTS.fm.find((c) => c.id === (fmStations[current]?.id ?? '')) ?? (current > 0 ? {
+          id: fmStations[current].id,
+          provider: 'fm',
+          name: fmStations[current].name,
+          subtitle: fmStations[current].subtitle,
+          uri: `fm:${fmStations[current].id}`,
+          accent: fmStations[current].accent,
+          freq: fmStations[current].freq,
+          mood: fmStations[current].mood,
+          trackCount: fmStations[current].trackCount,
+          curated: true,
+        } : null))
+      : activePlaylist,
     track: currentTrackView(),
     volume: baseVolume,
     ducking: 1 - musicGain,
@@ -500,7 +562,7 @@ export function createRadio(
   }
 
   const applyStation = (idx: number, optsTune: { playSfx: boolean; showUi: boolean }) => {
-    const clamped = ((idx % STATIONS.length) + STATIONS.length) % STATIONS.length
+    const clamped = ((idx % fmStations.length) + fmStations.length) % fmStations.length
     pauseAllExternal()
     activeProvider = 'fm'
     activePlaylist = null
@@ -511,7 +573,7 @@ export function createRadio(
       remembered = { provider: 'fm', stationIndex: clamped, playlist: null }
       persistPref()
     }
-    const st = STATIONS[clamped]
+    const st = fmStations[clamped]
     if (optsTune.playSfx) playTuneClick(!!st.mood)
     if (st.mood && driving) {
       syncAmbient(true)
@@ -538,7 +600,7 @@ export function createRadio(
     const showUi = optsSel.showUi ?? true
 
     if (playlist.provider === 'fm') {
-      const idx = STATIONS.findIndex((s) => s.id === playlist.id || s.mood === playlist.mood)
+      const idx = fmStations.findIndex((s) => s.id === playlist.id || s.mood === playlist.mood)
       const target = idx >= 0 ? idx : 1
       if (!driving) {
         remembered = { provider: 'fm', stationIndex: target, playlist: null }
@@ -646,11 +708,11 @@ export function createRadio(
   const cycle = (step: 1 | -1 = 1): Station => {
     pendingAutoStart = false
     if (!driving) {
-      const nextIdx = ((remembered.stationIndex + step) % STATIONS.length + STATIONS.length) % STATIONS.length
+      const nextIdx = ((remembered.stationIndex + step) % fmStations.length + fmStations.length) % fmStations.length
       remembered = { provider: 'fm', stationIndex: nextIdx, playlist: null }
       persistPref()
       notify()
-      return STATIONS[nextIdx]
+      return fmStations[nextIdx]
     }
     // If streaming on Spotify/Apple, N cycles through that provider's playlists before turning Radio Off.
     if (activeProvider !== 'fm' && activePlaylist) {
@@ -665,20 +727,20 @@ export function createRadio(
       // Wrapped past end of provider playlists -> turn Radio Off cleanly.
       return applyStation(0, { playSfx: true, showUi: true })
     }
-    // FM cycle order: Off -> Bay Drive FM -> Twin Peaks Chill -> Fillmore Funk -> Off
+    // FM cycle order: Off -> built-in & custom stations -> Off
     return applyStation(current + step, { playSfx: true, showUi: true })
   }
 
   const tune = (target: Station['id'] | number, silent = false): Station => {
     pendingAutoStart = false
-    const idx = typeof target === 'number' ? target : STATIONS.findIndex((s) => s.id === target)
+    const idx = typeof target === 'number' ? target : fmStations.findIndex((s) => s.id === target)
     if (idx < 0) return currentStationView()
     if (!driving) {
-      const clamped = ((idx % STATIONS.length) + STATIONS.length) % STATIONS.length
+      const clamped = ((idx % fmStations.length) + fmStations.length) % fmStations.length
       remembered = { provider: 'fm', stationIndex: clamped, playlist: null }
       persistPref()
       notify()
-      return STATIONS[clamped]
+      return fmStations[clamped]
     }
     return applyStation(idx, { playSfx: !silent, showUi: !silent })
   }
@@ -696,8 +758,8 @@ export function createRadio(
         suppressProcedural()
         syncAmbient(false)
       } else if (driving) {
-        const st = STATIONS[current]
-        if (st.mood) {
+        const st = fmStations[current]
+        if (st?.mood) {
           syncAmbient(true)
           const c = ensureConductor()
           if (c) { c.on = true; c.steady = true; c.drive = 0.72; c.cut(st.mood, 0.05) }
@@ -724,6 +786,12 @@ export function createRadio(
 
   const nextTrack = async (): Promise<boolean> => {
     if (activeProvider === 'fm') {
+      const st = fmStations[current]
+      if (st?.mood && voice.ai?.stepStationTrack(st.mood, 1)) {
+        if (driving) showToast({ station: st, provider: 'fm', track: currentTrackView() })
+        notify()
+        return true
+      }
       cycle(1)
       return true
     }
@@ -735,6 +803,12 @@ export function createRadio(
 
   const prevTrack = async (): Promise<boolean> => {
     if (activeProvider === 'fm') {
+      const st = fmStations[current]
+      if (st?.mood && voice.ai?.stepStationTrack(st.mood, -1)) {
+        if (driving) showToast({ station: st, provider: 'fm', track: currentTrackView() })
+        notify()
+        return true
+      }
       cycle(-1)
       return true
     }

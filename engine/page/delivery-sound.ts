@@ -3,6 +3,7 @@
 import type { Patch } from './sound/patch.ts'
 import type { Sound } from './sound/sound.ts'
 import { BUS } from './sound/sound.ts'
+import { tagCue } from './sound/ai.ts'
 
 /** Crisp two-tone smartphone order dispatch chime (high glass marimba). */
 export const PHONE_ORDER_PING_A: Patch = {
@@ -72,6 +73,20 @@ export const CARGO_THUD: Patch = {
 export const DOOR_BELL: Patch = {
   how: 'struck', hard: 0.72, rough: 0.06, shape: 'cup', pitch: 1318.5, ring: 0.52, damp: 0.22, gain: 0.38,
 }
+
+tagCue(PHONE_ORDER_PING_A, 'delivery_order')
+tagCue(PHONE_ORDER_PING_B, 'delivery_order')
+tagCue(PHONE_CHAT_POP, 'delivery_chat')
+tagCue(PHONE_TAP, 'delivery_tap')
+tagCue(GROCERY_SCAN_BEEP, 'delivery_scan')
+tagCue(LID_SEAL_SNAP, 'delivery_seal')
+tagCue(LIQUID_SPILL, 'delivery_spill')
+tagCue(EAT_CRUNCH, 'delivery_eat')
+tagCue(MIDDLE_FINGER_HONK, 'delivery_finger')
+tagCue(CASH_CHIME, 'delivery_cash')
+tagCue(LIKE_SHIMMER, 'delivery_likes')
+tagCue(CARGO_THUD, 'delivery_thud')
+tagCue(DOOR_BELL, 'delivery_door')
 
 export type DeliverySfx =
   | 'order'

@@ -90,6 +90,85 @@ fn tonemapAces(color: vec3f) -> vec3f {
 
 `
 
+const LAST_RGB = /* wgsl */ `
+fn lastRgb(in: Out) -> vec3f {
+  let d = in.uv - 0.5;
+  let srcLo = vec2f(0.0005);
+  let srcHi = max(srcLo, u.uvClamp);
+  let sprHi = max(srcLo, u.spreadMax - vec2f(0.001));
+  let baseUv = clamp(in.uv * u.uvMax, srcLo, srcHi);
+  var c = max(textureSampleLevel(picture, smooth_, baseUv, 0.0).rgb, vec3f(0.0));
+
+  // High-speed driving lens energy (u.pad = 0..1) and rotational/lateral drift blur (u.tint.a = -1..1).
+  let energy = u.pad;
+  let drift = u.tint.a;
+  let driftMag = abs(drift);
+  var blurVec = vec2f(0.0);
+  if (energy > 0.001 || driftMag > 0.001) {
+    let vp = vec2f(0.5, 0.44);
+    let rd = in.uv - vp;
+    let carD = (in.uv - vec2f(0.5, 0.72)) / vec2f(0.18, 0.20);
+    let carMask = smoothstep(0.52, 1.38, dot(carD, carD));
+    let sideRoad = smoothstep(0.45, 0.96, in.uv.y) * smoothstep(0.09, 0.28, abs(in.uv.x - 0.5));
+    let radAmt = clamp((smoothstep(0.022, 0.34, dot(rd, rd)) + sideRoad * 0.72) * carMask * energy, 0.0, 1.0);
+    let radVec = rd * radAmt * 0.028;
+    let driftSign = select(-1.0, 1.0, drift >= 0.0);
+    let driftBg = mix(0.65, 1.22, smoothstep(0.84, 0.18, in.uv.y)) * carMask * driftMag;
+    let driftDir = vec2f(driftSign, rd.x * 0.14 * driftSign);
+    let driftVec = driftDir * driftBg * 0.018;
+    blurVec = radVec + driftVec;
+    if (dot(blurVec, blurVec) > 1e-7) {
+      var acc = c * 0.22;
+      var wSum = 0.22;
+      for (var k = 1; k <= 8; k++) {
+        let t = f32(k) / 8.0;
+        let w = (1.0 - t * 0.65) * 0.20;
+        let off = blurVec * (t * 1.25 - 0.14);
+        let suv = clamp((in.uv - off) * u.uvMax, srcLo, srcHi);
+        acc += max(textureSampleLevel(picture, smooth_, suv, 0.0).rgb, vec3f(0.0)) * w;
+        wSum += w;
+      }
+      c = acc / wSum;
+      let ca = rd * radAmt * (1.0 - driftMag * 0.85) * 0.0009;
+      c.r = mix(c.r, max(textureSampleLevel(picture, smooth_, clamp((in.uv + ca) * u.uvMax, srcLo, srcHi), 0.0).r, 0.0), 0.22);
+      c.b = mix(c.b, max(textureSampleLevel(picture, smooth_, clamp((in.uv - ca) * u.uvMax, srcLo, srcHi), 0.0).b, 0.0), 0.22);
+    }
+  }
+
+  // Expose scene into working HDR space, add linear HDR bloom, then vignette before tonemapping.
+  var exposed = c * u.extra.y;
+  var bloom = max(textureSampleLevel(spread, smooth_, clamp(in.uv * u.spreadMax, srcLo, sprHi), 0.0).rgb, vec3f(0.0));
+  if (driftMag > 0.04 || energy > 0.15) {
+    let b1 = max(textureSampleLevel(spread, smooth_, clamp((in.uv - blurVec * 0.55) * u.spreadMax, srcLo, sprHi), 0.0).rgb, vec3f(0.0));
+    let b2 = max(textureSampleLevel(spread, smooth_, clamp((in.uv - blurVec * 1.10) * u.spreadMax, srcLo, sprHi), 0.0).rgb, vec3f(0.0));
+    bloom = bloom * 0.50 + b1 * 0.32 + b2 * 0.18;
+  }
+  exposed += bloom * u.strength;
+  // Lens vignette in linear space (tightens subtly at high speed/drift).
+  exposed *= max(0.0, 1.0 - dot(d, d) * (0.42 + max(energy, driftMag * 0.85) * 0.20));
+
+  // Tonemap linear HDR -> sRGB display space (AgX default, ACES optional via ?tonemap=aces).
+  var outCol = select(tonemapAgX(exposed), tonemapAces(exposed), u.extra.x > 0.5);
+
+  // Hour-dependent subtle colour/contrast grade and realm tint.
+  outCol = mix(vec3f(dot(outCol, vec3f(0.3, 0.59, 0.11))), outCol, u.step.x);
+  outCol = mix(outCol, outCol * outCol * (3.0 - 2.0 * outCol), u.step.y);
+  return clamp(outCol * u.tint.rgb, vec3f(0.0), vec3f(1.0));
+}
+`
+
+const PORTAL_CODE = /* wgsl */ `${HEAD}${TONE}${LAST_RGB}
+@group(1) @binding(0) var maskTex: texture_2d<f32>;
+@group(1) @binding(1) var<uniform> maskU: vec4f;
+@fragment fn lastPortal(in: Out) -> @location(0) vec4f {
+  let rgb = lastRgb(in);
+  let mLo = vec2f(0.0005);
+  let mUv = clamp(in.uv * maskU.xy, mLo, max(mLo, maskU.zw));
+  let a = clamp(textureSampleLevel(maskTex, smooth_, mUv, 0.0).r, 0.0, 1.0);
+  return vec4f(rgb * a, a);
+}
+`
+
 const codeOf = (useF16: boolean) => /* wgsl */ `${useF16 ? 'enable f16;\n' : ''}
 ${HEAD}// Soft-knee bloom extraction in exposed linear HDR space.
 fn softBloom(c: vec3f, threshold: f32, knee: f32) -> vec3f {
@@ -169,69 +248,8 @@ fn softBloom(c: vec3f, threshold: f32, knee: f32) -> vec3f {
   return vec4f(sum, 1.0);`}
 }
 
-${TONE}@fragment fn last(in: Out) -> @location(0) vec4f {
-  let d = in.uv - 0.5;
-  let srcLo = vec2f(0.0005);
-  let srcHi = max(srcLo, u.uvClamp);
-  let sprHi = max(srcLo, u.spreadMax - vec2f(0.001));
-  let baseUv = clamp(in.uv * u.uvMax, srcLo, srcHi);
-  var c = max(textureSampleLevel(picture, smooth_, baseUv, 0.0).rgb, vec3f(0.0));
-
-  // High-speed driving lens energy (u.pad = 0..1) and rotational/lateral drift blur (u.tint.a = -1..1).
-  let energy = u.pad;
-  let drift = u.tint.a;
-  let driftMag = abs(drift);
-  var blurVec = vec2f(0.0);
-  if (energy > 0.001 || driftMag > 0.001) {
-    let vp = vec2f(0.5, 0.44);
-    let rd = in.uv - vp;
-    let carD = (in.uv - vec2f(0.5, 0.72)) / vec2f(0.18, 0.20);
-    let carMask = smoothstep(0.52, 1.38, dot(carD, carD));
-    let sideRoad = smoothstep(0.45, 0.96, in.uv.y) * smoothstep(0.09, 0.28, abs(in.uv.x - 0.5));
-    let radAmt = clamp((smoothstep(0.022, 0.34, dot(rd, rd)) + sideRoad * 0.72) * carMask * energy, 0.0, 1.0);
-    let radVec = rd * radAmt * 0.028;
-    let driftSign = select(-1.0, 1.0, drift >= 0.0);
-    let driftBg = mix(0.65, 1.22, smoothstep(0.84, 0.18, in.uv.y)) * carMask * driftMag;
-    let driftDir = vec2f(driftSign, rd.x * 0.14 * driftSign);
-    let driftVec = driftDir * driftBg * 0.018;
-    blurVec = radVec + driftVec;
-    if (dot(blurVec, blurVec) > 1e-7) {
-      var acc = c * 0.22;
-      var wSum = 0.22;
-      for (var k = 1; k <= 8; k++) {
-        let t = f32(k) / 8.0;
-        let w = (1.0 - t * 0.65) * 0.20;
-        let off = blurVec * (t * 1.25 - 0.14);
-        let suv = clamp((in.uv - off) * u.uvMax, srcLo, srcHi);
-        acc += max(textureSampleLevel(picture, smooth_, suv, 0.0).rgb, vec3f(0.0)) * w;
-        wSum += w;
-      }
-      c = acc / wSum;
-      let ca = rd * radAmt * (1.0 - driftMag * 0.85) * 0.0009;
-      c.r = mix(c.r, max(textureSampleLevel(picture, smooth_, clamp((in.uv + ca) * u.uvMax, srcLo, srcHi), 0.0).r, 0.0), 0.22);
-      c.b = mix(c.b, max(textureSampleLevel(picture, smooth_, clamp((in.uv - ca) * u.uvMax, srcLo, srcHi), 0.0).b, 0.0), 0.22);
-    }
-  }
-
-  // Expose scene into working HDR space, add linear HDR bloom, then vignette before tonemapping.
-  var exposed = c * u.extra.y;
-  var bloom = max(textureSampleLevel(spread, smooth_, clamp(in.uv * u.spreadMax, srcLo, sprHi), 0.0).rgb, vec3f(0.0));
-  if (driftMag > 0.04 || energy > 0.15) {
-    let b1 = max(textureSampleLevel(spread, smooth_, clamp((in.uv - blurVec * 0.55) * u.spreadMax, srcLo, sprHi), 0.0).rgb, vec3f(0.0));
-    let b2 = max(textureSampleLevel(spread, smooth_, clamp((in.uv - blurVec * 1.10) * u.spreadMax, srcLo, sprHi), 0.0).rgb, vec3f(0.0));
-    bloom = bloom * 0.50 + b1 * 0.32 + b2 * 0.18;
-  }
-  exposed += bloom * u.strength;
-  // Lens vignette in linear space (tightens subtly at high speed/drift).
-  exposed *= max(0.0, 1.0 - dot(d, d) * (0.42 + max(energy, driftMag * 0.85) * 0.20));
-
-  // Tonemap linear HDR -> sRGB display space (AgX default, ACES optional via ?tonemap=aces).
-  var outCol = select(tonemapAgX(exposed), tonemapAces(exposed), u.extra.x > 0.5);
-
-  // Hour-dependent subtle colour/contrast grade and realm tint.
-  outCol = mix(vec3f(dot(outCol, vec3f(0.3, 0.59, 0.11))), outCol, u.step.x);
-  outCol = mix(outCol, outCol * outCol * (3.0 - 2.0 * outCol), u.step.y);
-  return vec4f(clamp(outCol * u.tint.rgb, vec3f(0.0), vec3f(1.0)), 1.0);
+${TONE}${LAST_RGB}@fragment fn last(in: Out) -> @location(0) vec4f {
+  return vec4f(lastRgb(in), 1.0);
 }
 `
 
@@ -1007,15 +1025,22 @@ export function runeAtlas(cell = 64): { width: number; height: number; data: Uin
 const FX_VEC4S = 22
 const dot3 = (a: readonly number[], b: readonly number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
+/** Per-pixel window portal alpha source (the scene offscreen colour buffer's alpha channel) for premultiplied canvas cutout. */
+export interface PortalMask {
+  readonly view: GPUTextureView
+  readonly uvMax: readonly [number, number]
+  readonly uvClamp: readonly [number, number]
+}
+
 /** The last pass: draws the picture to the screen. */
-type GlowDraw = (encoder: GPUCommandEncoder, from: GlowSource, to: GPUTextureView, rain?: number, time?: number, grade?: readonly [number, number], night?: number, tint?: readonly [number, number, number], drive?: number, drift?: number, /** What the spells do to the picture this frame; left out, or with nothing on, the plain pass draws. */ fx?: PostFx | null, /** The picture's depth (a texture that can be read: gpu.ts `depthFor`), for what must know how far off things are; left out, nothing is hidden and the seam is not drawn. */ depth?: GPUTextureView | null) => void
+type GlowDraw = (encoder: GPUCommandEncoder, from: GlowSource, to: GPUTextureView, rain?: number, time?: number, grade?: readonly [number, number], night?: number, tint?: readonly [number, number, number], drive?: number, drift?: number, /** What the spells do to the picture this frame; left out, or with nothing on, the plain pass draws. */ fx?: PostFx | null, /** The picture's depth (a texture that can be read: gpu.ts `depthFor`), for what must know how far off things are; left out, nothing is hidden and the seam is not drawn. */ depth?: GPUTextureView | null, /** Optional window-portal alpha mask for YouTube skyscraper cutout (`alphaMode: 'premultiplied'`). */ portal?: PortalMask | null) => void
 /** The last pass, and `warmFx`: builds the spells' pass ahead of its first use and says whether it could be built. */
 export type GlowPass = GlowDraw & { warmFx(): Promise<boolean> }
 
 /** Draws Linear HDR `from` to swapchain `to` with Karis-averaged luminance bloom, AgX tonemapping, and optional rain. */
 export async function glow(gpu: Gpu): Promise<GlowPass> {
   const { device } = gpu
-  const module = await shader(device, 'glow', codeOf(gpu.canF16)), rainModule = await shader(device, 'rain', RAIN)
+  const [module, portalModule, rainModule] = await Promise.all([shader(device, 'glow', codeOf(gpu.canF16)), shader(device, 'glow portal', PORTAL_CODE), shader(device, 'rain', RAIN)])
   const layout = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} },
@@ -1024,9 +1049,21 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
       { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
     ],
   })
+  const portalLayout = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
+    ],
+  })
   const make = (entryPoint: string, format: GPUTextureFormat) => device.createRenderPipelineAsync({ label: `glow ${entryPoint}`, layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }), vertex: { module, entryPoint: 'vs' }, fragment: { module, entryPoint, targets: [{ format }] } })
   const small: GPUTextureFormat = 'rgba16float'
-  const [bright, blur, last, down] = await Promise.all([make('bright', small), make('blur', small), make('last', gpu.format), make('down', small)])
+  const [bright, blur, last, down, lastPortal] = await Promise.all([
+    make('bright', small), make('blur', small), make('last', gpu.format), make('down', small),
+    device.createRenderPipelineAsync({ label: 'glow lastPortal', layout: device.createPipelineLayout({ bindGroupLayouts: [layout, portalLayout] }), vertex: { module: portalModule, entryPoint: 'vs' }, fragment: { module: portalModule, entryPoint: 'lastPortal', targets: [{ format: gpu.format }] } }),
+  ])
+  const portalBlock = device.createBuffer({ label: 'glow portal', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const portalBinds = new WeakMap<GPUTextureView, GPUBindGroup>()
+  const portalScratch = new Float32Array(4)
   const add = await device.createRenderPipelineAsync({ label: 'glow add', layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }), vertex: { module, entryPoint: 'vs' }, fragment: { module, entryPoint: 'plain', targets: [{ format: small, blend: { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }] }, primitive: { topology: 'triangle-list' } })
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' })
   const wet = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: {} }] })
@@ -1181,7 +1218,7 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     p.end()
   }
 
-  const draw: GlowDraw = (encoder, from, to, rain = 0, time = 0, grade = [1.25, 0.35], night = 0, tint = [1, 1, 1], drive = 0, drift = 0, fx = null, depth = null) => {
+  const draw: GlowDraw = (encoder, from, to, rain = 0, time = 0, grade = [1.25, 0.35], night = 0, tint = [1, 1, 1], drive = 0, drift = 0, fx = null, depth = null, portal = null) => {
     const { k, binds } = keep(from)
     const alloc = from.allocSize ?? from.size
     const srcW = from.size[0], srcH = from.size[1]
@@ -1236,6 +1273,18 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
       writeFx(fxPass, fx, srcW, srcH, !!depth)
       const p = encoder.beginRenderPass({ colorAttachments: [{ view: to, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] })
       p.setPipeline(fxPass.pipeline)
+      p.setBindGroup(0, binds[3])
+      p.setBindGroup(1, bg)
+      p.draw(3)
+      p.end()
+    } else if (portal) {
+      let bg = portalBinds.get(portal.view)
+      if (!bg) { bg = device.createBindGroup({ layout: portalLayout, entries: [{ binding: 0, resource: portal.view }, { binding: 1, resource: { buffer: portalBlock } }] }); portalBinds.set(portal.view, bg) }
+      portalScratch[0] = portal.uvMax[0]; portalScratch[1] = portal.uvMax[1]
+      portalScratch[2] = portal.uvClamp[0]; portalScratch[3] = portal.uvClamp[1]
+      device.queue.writeBuffer(portalBlock, 0, portalScratch)
+      const p = encoder.beginRenderPass({ colorAttachments: [{ view: to, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] })
+      p.setPipeline(lastPortal)
       p.setBindGroup(0, binds[3])
       p.setBindGroup(1, bg)
       p.draw(3)

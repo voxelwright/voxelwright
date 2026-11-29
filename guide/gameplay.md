@@ -91,7 +91,7 @@ Riding something other than a car (a flying or hovering thing, or one that jumps
 
 ## The first view and EXPLORE
 
-The realm opens on a still picture from Ina Coolbrith Park (`engine/page/first.ts`). No key moves the eye and no click takes the pointer. Only the settings gear (time, weather, graphics and Credits), the lockers count and the signs answer. Enter, NumpadEnter and `/` open the eggs' line. `?first=0` skips the first view. The realm hides the line of numbers (frame time, memory, position) unless the address has `?debug=1`.
+The realm opens on a still picture from Ina Coolbrith Park (`engine/page/first.ts`). No key moves the eye and no click takes the pointer. Only the settings gear (time, weather, graphics, window glow/equalizer and Credits), the lockers count, the **YouTube** skyscraper video button (`engine/page/youtube-skyline.ts`) and the signs answer. Enter, NumpadEnter and `/` open the eggs' line (which also accepts any YouTube link directly). Single YouTube videos up to 15 minutes are prepared on demand into the same compact MP4 format as built-in eggs (`deploy/yt-egg-server/`) so Ambilight, the live Skyline Equalizer, and native sky-gap drones + fog all work; playlists, livestreams, and longer videos fall back seamlessly to the official YouTube IFrame portal with window and drone cutouts. `?first=0` skips the first view. The realm hides the line of numbers (frame time, memory, position) unless the address has `?debug=1`.
 
 The EXPLORE board on the roof of 555 California St is the way in (`engine/page/entry.ts`). `engine.explore.state` moves through `idle`, `picking`, `going`, `in` and `leaving`:
 
@@ -466,7 +466,7 @@ Run one from `engine/` with `node test/<name>.mjs`.
 | Gamepad | `engine/page/gamepad.ts` | `engine/test/gamepad.mjs` |
 | Sky and weather | `engine/page/modes.ts`, `engine/page/almanac.ts`, `engine/page/weather.ts` | `engine/test/almanac.mjs`, `engine/test/sf-modes.mjs` |
 | Signs | `engine/page/boards.ts`, `engine/page/signs.ts` | `engine/test/sf-boards.mjs`, `engine/test/sf-leaving.mjs`, `engine/test/sf-type.mjs` |
-| Eggs, lockers | `engine/page/eggs.ts`, `engine/page/lockers.ts` | `engine/test/sf-eggs.mjs`, `engine/test/sf-lockers.mjs` |
+| Eggs, lockers, YouTube skyline | `engine/page/eggs.ts`, `engine/page/lockers.ts`, `engine/page/youtube-skyline.ts` | `engine/test/sf-eggs.mjs`, `engine/test/sf-lockers.mjs`, `engine/test/youtube-skyline.mjs` |
 | Tools, Cleave, time, weapons | `engine/page/main.ts`, `engine/page/cleave.ts`, `engine/page/rewind.ts`, `engine/page/combat-tools.ts`, `engine/page/ragdoll-live.ts` | `engine/test/tools.mjs`, `engine/test/combat-tools.mjs`, `engine/test/ragdoll-live.mjs` |
 | Wand, spells | `engine/page/wand.ts`, `engine/page/spells.ts` | `engine/test/wand.mjs`, `engine/test/spells.mjs` |
 | Feedback, telemetry, replay & playtests | `engine/page/recorder.ts`, `engine/page/feedback.ts`, `engine/inbox.mjs`, `engine/scan.mjs`, `engine/replay.mjs`, `engine/playtest.mjs` | `engine/test/telemetry.mjs` |

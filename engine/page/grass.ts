@@ -24,7 +24,7 @@ export const TILE_CELLS = 512 // 51.2 m toroidal blade tile (strictly inside 64 
 export const GRASS_COUNT = 24000
 export const FLOWER_COUNT = 3000
 const GRASS_SEGS = 3
-const GLOBALS_BYTES = 144 + MAX_LEVELS * 128 + 192 + 512 + 16
+const GLOBALS_BYTES = 144 + MAX_LEVELS * 128 + 192 + 512 + 32
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0

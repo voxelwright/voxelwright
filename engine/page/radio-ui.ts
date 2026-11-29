@@ -692,10 +692,29 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
     if (selectedProvider === 'fm') {
       const note = document.createElement('p')
       note.className = 'rp-hint'
-      note.textContent = 'Built-in synthesized FM stations — zero audio assets, always available offline and as fallback.'
+      note.textContent = 'Built-in & custom FM stations — always available offline with AI tracks and procedural synth fallback.'
       const list = document.createElement('div')
       list.className = 'rp-list'
-      for (const item of CURATED_PLAYLISTS.fm) {
+      const fmItems: PlaylistItem[] = (st.stations && st.stations.length > 1)
+        ? st.stations
+            .filter((s) => s.id !== 'off')
+            .map((s) => {
+              const curated = CURATED_PLAYLISTS.fm.find((c) => c.id === s.id)
+              return {
+                id: s.id,
+                provider: 'fm' as const,
+                name: s.name,
+                subtitle: s.subtitle ?? curated?.subtitle ?? `${s.freq} FM`,
+                uri: `fm:${s.id}`,
+                accent: s.accent,
+                freq: s.freq,
+                mood: s.mood,
+                trackCount: s.trackCount,
+                curated: true,
+              }
+            })
+        : [...CURATED_PLAYLISTS.fm]
+      for (const item of fmItems) {
         const isOn = st.provider === 'fm' && st.station.id === item.id
         list.append(makePlaylistRow(item, isOn, true))
       }

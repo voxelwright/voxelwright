@@ -732,7 +732,7 @@ fn leavingShadow(ro: vec3f, rd: vec3f, hit: Hit) -> f32 {
   return max(min(out.x, min(out.y, out.z)), hit.t) + 0.002 * size / lv.scale;
 }
 
-struct PrimaryLit { col: vec3f, n: vec3f, rough: f32 }
+struct PrimaryLit { col: vec3f, n: vec3f, rough: f32, alpha: f32 }
 
 fn nightPanePattern(p: vec3f, n: vec3f, fine: vec3i, dist: f32) -> f32 {
   let pxM = max(dist, 1.0) * g.pixel * 0.1;
@@ -892,7 +892,9 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   }
   ${useF16 ? 'var col = vec3<f16>(min(max(shadePbrAo(albedo, n, rd, g.sun, direct, directOpen, ambientAo, specAo, surfRough, select(m.glow, 0.0, sign), surfMet), vec3f(0.0)), vec3f(60000.0)));' : 'var col = shadePbrAo(albedo, n, rd, g.sun, direct, directOpen, ambientAo, specAo, surfRough, select(m.glow, 0.0, sign), surfMet);'}
   giOverride = vec4f(0.0);
-  if (NIGHT && g.weather.z > 0.0) {
+  var outAlpha = 1.0;
+  let portalOn = g.portal.z > g.portal.x && g.air.z > 0.0;
+  if (NIGHT && (g.weather.z > 0.0 || portalOn)) {
     let dark = g.weather.z;
     let letters = lettered(p, n, stuff == 15u && ci == 6u);
     let board = letters.board;
@@ -914,9 +916,16 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     if (stuff == 11u && lot) {
       let w = max(litWindow(fine), select(0.0, 0.8, ci == 146u));
       let warm = mix(vec3f(1.0, 0.66, 0.34), vec3f(0.62, 0.78, 1.0), step(0.93, fract(w * 91.0)));
-      let pic = screenOf(p);
       let paneMod = nightPanePattern(p, n, fine, hit.t);
-      nightAdd += warm * w * dark * mix(1.5, PANE_LIGHT, smoothstep(1.5, 5.0, wide)) * (1.0 - 0.33 * f32(fine.y % 30) / 30.0) * paneMod * (1.0 - pic.a) + pic.rgb * 0.8;
+      if (portalOn) {
+        let inPortal = screenUv.x >= g.portal.x && screenUv.x <= g.portal.z && screenUv.y >= g.portal.y && screenUv.y <= g.portal.w;
+        let hole = select(0.0, g.air.z * 0.9, inPortal);
+        outAlpha = min(outAlpha, 1.0 - hole);
+        nightAdd += warm * w * dark * mix(1.5, PANE_LIGHT, smoothstep(1.5, 5.0, wide)) * (1.0 - 0.33 * f32(fine.y % 30) / 30.0) * paneMod * (1.0 - hole);
+      } else {
+        let pic = screenOf(p);
+        nightAdd += warm * w * dark * mix(1.5, PANE_LIGHT, smoothstep(1.5, 5.0, wide)) * (1.0 - 0.33 * f32(fine.y % 30) / 30.0) * paneMod * (1.0 - pic.a) + pic.rgb * 0.8;
+      }
     }${world.options.surveyedWalls ? `
     if (faced && abs(n.y) < 0.5 && !slope && !board && hit.level >= 2u && (stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u)) {
       let s = f32(1u << hit.level);
@@ -928,12 +937,19 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       let blur = smoothstep(0.3, 0.8, wBay);
       let seed = u32(hash2i(vec2i(floor(q.xz / 40.0)) + vec2i(i32(n.x * 7.0), i32(n.z * 13.0))) * 65535.0);
       let wall = nightWall(fx, fy, wBay, wBay * 1.6 / 3.1, 0.5, 0.25, 0.52, seed, 0.0);
-      var pic = vec4f(0.0);
-      if (g.air.z > 0.0) {
-        let mid = (floor(vec2f(fx, fy)) + 0.5 - vec2f(fx, fy)) * vec2f(16.0, 31.0);
-        pic = screenOf(p + select(vec3f(mid.x, mid.y, 0.0), vec3f(0.0, mid.y, mid.x), abs(n.x) > abs(n.z)));
+      if (portalOn) {
+        let inPortal = screenUv.x >= g.portal.x && screenUv.x <= g.portal.z && screenUv.y >= g.portal.y && screenUv.y <= g.portal.w;
+        let hole = select(0.0, clamp(mix(inPane, 0.55, blur), 0.0, 1.0) * g.air.z * 0.92, inPortal);
+        outAlpha = min(outAlpha, 1.0 - hole);
+        nightAdd += wall.rgb * wall.a * clamp(dark * 3.0, 0.0, 1.0) * mix(mix(2.4, PANE_LIGHT, smoothstep(1.5, 4.0, 0.5 / max(wBay, 0.001))), 1.5, blur) * (1.0 - hole);
+      } else {
+        var pic = vec4f(0.0);
+        if (g.air.z > 0.0) {
+          let mid = (floor(vec2f(fx, fy)) + 0.5 - vec2f(fx, fy)) * vec2f(16.0, 31.0);
+          pic = screenOf(p + select(vec3f(mid.x, mid.y, 0.0), vec3f(0.0, mid.y, mid.x), abs(n.x) > abs(n.z)));
+        }
+        nightAdd += wall.rgb * wall.a * clamp(dark * 3.0, 0.0, 1.0) * mix(mix(2.4, PANE_LIGHT, smoothstep(1.5, 4.0, 0.5 / max(wBay, 0.001))), 1.5, blur) * (1.0 - pic.a) + pic.rgb * mix(inPane * 1.6, 0.26 * 2.4, blur);
       }
-      nightAdd += wall.rgb * wall.a * clamp(dark * 3.0, 0.0, 1.0) * mix(mix(2.4, PANE_LIGHT, smoothstep(1.5, 4.0, 0.5 / max(wBay, 0.001))), 1.5, blur) * (1.0 - pic.a) + pic.rgb * mix(inPane * 1.6, 0.26 * 2.4, blur);
     }` : `
     let out = (floor(vec2f(fine.xz) / vec2f(1280.0, 800.0)) + 0.5) * vec2f(1280.0, 800.0) - vec2f(700.0, 4070.0);
     let lamps = stuff != 5u && fine.y >= 0 && dot(out, out) < 35000.0 * 35000.0;
@@ -963,8 +979,15 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     if (stuff == 13u) { nightAdd += leafNight(albedo, n, p) * clamp(dark * 3.0, 0.0, 1.0) * 0.6; }
     let own = landmarkLight(p, max(hit.t, 1.0) * g.pixel * 0.1);
     if (own.r + own.g + own.b > 0.0) {
-      let shown = screenOf(p);
-      nightAdd += own * clamp(dark * 3.0, 0.0, 1.0) * (1.0 - shown.a) + shown.rgb * min(own.g, 1.0) * 0.5;
+      if (portalOn) {
+        let inPortal = screenUv.x >= g.portal.x && screenUv.x <= g.portal.z && screenUv.y >= g.portal.y && screenUv.y <= g.portal.w;
+        let hole = select(0.0, min(own.g, 1.0) * 0.88 * g.air.z, inPortal);
+        outAlpha = min(outAlpha, 1.0 - hole);
+        nightAdd += own * clamp(dark * 3.0, 0.0, 1.0) * (1.0 - hole);
+      } else {
+        let shown = screenOf(p);
+        nightAdd += own * clamp(dark * 3.0, 0.0, 1.0) * (1.0 - shown.a) + shown.rgb * min(own.g, 1.0) * 0.5;
+      }
     }
     nightAdd += landmarkLamp(p) * clamp(dark * 3.0, 0.0, 1.0);
     ${useF16 ? 'col += vec3<f16>(min(max(nightAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += nightAdd;'}
@@ -995,7 +1018,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       ${useF16 ? 'col += vec3<f16>(min(max(localAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += localAdd;'}
     }
   }
-  return PrimaryLit(vec3f(col), n, surfRough);
+  return PrimaryLit(vec3f(col), n, surfRough, outAlpha);
 }
 
 // Lightweight glass-pane own-light evaluator (avoids duplicating litPrimary for the front pane of transparent glass).
@@ -1021,7 +1044,7 @@ fn litPane(rd: vec3f, p: vec3f, n: vec3f, kind: u32, level: u32, cell: vec3i, t:
       let wide = 1.0 / (scale * max(t, 1.0) * g.pixel);
       let w = max(litWindow(fine), select(0.0, 0.8, ci == 146u));
       let warm = mix(vec3f(1.0, 0.66, 0.34), vec3f(0.62, 0.78, 1.0), step(0.93, fract(w * 91.0)));
-      let pic = screenOf(p);
+      let pic = select(screenOf(p), vec4f(0.0, 0.0, 0.0, g.air.z * 0.9), g.portal.z > g.portal.x);
       let paneMod = nightPanePattern(p, n, fine, t);
       col += warm * w * dark * mix(1.5, PANE_LIGHT, smoothstep(1.5, 5.0, wide)) * (1.0 - 0.33 * f32(fine.y % 30) / 30.0) * paneMod * (1.0 - pic.a) + pic.rgb * 0.8;
     }
@@ -1127,7 +1150,7 @@ fn deep(rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f) -> Primar
   let gathered = (noise2(round * 9.0 + g.eye.xz * 0.006 + vec2f(g.time * 0.05, g.time * 0.035)) * 0.7 + noise2(round * 23.0 - vec2f(g.time * 0.04, g.time * 0.06)) * 0.3) * (0.55 + 0.9 * noise2(round * 2.3 - vec2f(g.time * 0.03, 0.0) + vec2f(4.1, 9.2)));
   let shafts = smoothstep(0.42, 0.68, gathered) * (1.0 - exp(-far * M * 0.05)) * smoothstep(-0.35, 0.25, towards) * exp(-down * 0.03) * smoothstep(-0.55, 0.35, rd.y);
   col += g.lightSun.rgb * vec3f(0.25, 0.88, 0.95) * (shafts * 0.62 + pow(max(towards, 0.0), 6.0) * 0.25);
-  return PrimaryLit(col, outN, outR);
+  return PrimaryLit(col, outN, outR, 1.0);
 }
 
 // Analytic screen-space motion vector (prevUV - jitUV) from anchor-relative world position (or sky direction when visT < 0).
@@ -1230,6 +1253,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
 
   let airColour = hazeColour(rd);
   var col = vec3f(0.0);
+  var outAlpha = 1.0;
   var keep = vec3f(1.0);
   var seenThrough = vec4f(0.0);
   var first = hit.t;
@@ -1317,6 +1341,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       let m = looks.material[stuff];
       let lp = litPrimary(g.eye, rd, hit, select(lights, lights * 2u, glass), px, jitUV);
       var own = lp.col;
+      outAlpha = min(outAlpha, lp.alpha);
       var n = lp.n;
       outN = n;
       outRough = lp.rough;
@@ -1419,7 +1444,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
   if ((g.flags & 8u) != 0u) {
     return Drawn(vec4f(f32(work & 255u) / 255.0, f32(work >> 8u) / 255.0, 0.0, 1.0), vel, visN, seenThrough, depth);
   }
-  return Drawn(vec4f(max(col, vec3f(0.0)), 1.0), vel, visN, seenThrough, depth);
+  return Drawn(vec4f(max(col, vec3f(0.0)), outAlpha), vel, visN, seenThrough, depth);
 }
 `
 }

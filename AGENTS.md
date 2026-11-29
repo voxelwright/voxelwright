@@ -34,6 +34,28 @@ sixteen unmerged PRs, and the home itself was never started. Avoid repeating tha
 - Write plainly. Say once what changed, how it was checked and what is still
   missing. Don't hedge every sentence.
 
+## Persevere or pivot
+
+From the owner on November 28, 2026. Two weeks of repair on the kept cars
+(#257, #261) moved them from 5.5 to 6.5 and from 6.5 to 7 out of 10 in
+independent looks beside photographs, before the work changed where their
+shape comes from (#262).
+
+- Build the thing, not a rough prototype. Building early shows what the engine
+  needs, and each piece is still the best work we can do, improved in place.
+- Doing a piece well is no reason to keep it. When an approach is not working,
+  start a fresh one, and do not cling to the old system or the old rules. A
+  rule in this file that is in the way gets changed in a pull request, like
+  any other. Privacy and authority stays the owner's to change.
+- Judge an approach by how fast it is improving, not by the work already in it.
+- Before starting, say what result counts as working and when it will be
+  checked. At that check, an agent that did not build the work looks at the
+  before and the after and says whether it is converging.
+- Raise the pivot yourself when the results stop improving. Do not wait for
+  the owner to see it.
+- Some of these calls will be wrong. When a pivot comes late, say in its issue
+  what would have shown it sooner.
+
 ## Delivery
 
 - Change docs in the same pull request as their source. The [documentation gate](guide/documentation.md) enforces this: the `docs-coverage` check fails a branch that changes a component's source without touching its pages, unless a `Docs-unchanged:` line in a commit message or the PR body says why.

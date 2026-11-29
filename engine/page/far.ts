@@ -172,8 +172,8 @@ fn ours(in: Out) -> bool {
   return along < met;
 }
 struct Drawn { @location(0) colour: vec4f }
-@fragment fn fs(in: Out) -> Drawn {
-  if (!ours(in)) { discard; }
+struct DrawnPortal { @location(0) colour: vec4f, @location(1) mask: f32 }
+fn shadeFar(in: Out) -> vec4f {
   // Windows: a pane in each bay of each storey. Where a bay is less than two pixels wide the wall is the two mixed.
   let st = styles.s[min(in.style, 15u)];
   let fx = in.along / max(st.size.y, 0.01);
@@ -252,7 +252,9 @@ struct Drawn { @location(0) colour: vec4f }
       col = mix(col, light, locker) + light * (1.0 - glass) * 0.12 * hot * lockersShown;
     }
   }
-  if (g.weather.z > 0.0) {
+  var outAlpha = 1.0;
+  let portalOn = g.portal.z > g.portal.x && g.air.z > 0.0;
+  if (g.weather.z > 0.0 || portalOn) {
     let dark = clamp(g.weather.z * 3.0, 0.0, 1.0);
     // Where the point is as the march measures (from its corner near the eye), and how many metres a pixel is there.
     let at = in.seen + g.eye;
@@ -296,12 +298,29 @@ struct Drawn { @location(0) colour: vec4f }
     // a time, which fade into the wall's own glow as they go under two pixels (march.ts NIGHT_WALL).
     if (lit) {
       let wall = nightWall(wx, wy, bx, by, pw, y0, ph, in.id + in.way * 7919u, least);
-      // The window screen (march.ts SCREEN, eggs.ts): the panes show the picture where they are in the view, and their
-      // own lamps as much as it leaves on.
-      let pic = screenAt(in.pos.xy / g.res);
       // (A pane some pixels across is a lit room and no lamp, march.ts PANE_LIGHT: from a pixel and a half wide to four.)
       let near = smoothstep(1.5, 4.0, pw / bx);
-      col += wall.rgb * wall.a * dark * mix(mix(2.4, ${PANE_LIGHT}, near), 1.5, smoothstep(0.3, 0.8, bx)) * (1.0 - pic.a) * (1.0 - locker) + pic.rgb * panes * shows * 2.4;
+      let uv = in.pos.xy / g.res;
+      if (portalOn) {
+        // YouTube skyscraper portal: cut transparent glass holes inside g.portal so the live video behind the canvas
+        // shines through individual skyscraper panes while mullions, spandrels, walls and sky stay 100% opaque.
+        if (uv.x >= g.portal.x && uv.x <= g.portal.z && uv.y >= g.portal.y && uv.y <= g.portal.w) {
+          let edgeX = smoothstep(g.portal.x, g.portal.x + 0.004, uv.x) * (1.0 - smoothstep(g.portal.z - 0.004, g.portal.z, uv.x));
+          let edgeY = smoothstep(g.portal.y, g.portal.y + 0.006, uv.y) * (1.0 - smoothstep(g.portal.w - 0.006, g.portal.w, uv.y));
+          let farLift = mix(1.0, 2.35, smoothstep(0.25, 0.75, max(bx, by)));
+          let glass = clamp(panes * farLift, 0.0, 1.0);
+          let hole = glass * g.air.z * edgeX * edgeY * 0.94;
+          outAlpha = min(outAlpha, 1.0 - hole);
+          col += wall.rgb * wall.a * dark * mix(mix(2.4, ${PANE_LIGHT}, near), 1.5, smoothstep(0.3, 0.8, bx)) * (1.0 - hole) * (1.0 - locker);
+        } else {
+          col += wall.rgb * wall.a * dark * mix(mix(2.4, ${PANE_LIGHT}, near), 1.5, smoothstep(0.3, 0.8, bx)) * (1.0 - g.air.z * 0.6) * (1.0 - locker);
+        }
+      } else {
+        // The window screen (march.ts SCREEN, eggs.ts): the panes show the picture where they are in the view, and their
+        // own lamps as much as it leaves on.
+        let pic = screenAt(uv);
+        col += wall.rgb * wall.a * dark * mix(mix(2.4, ${PANE_LIGHT}, near), 1.5, smoothstep(0.3, 0.8, bx)) * (1.0 - pic.a) * (1.0 - locker) + pic.rgb * panes * shows * 2.4;
+      }
     }
     // A tree's crown in a city at night is not black (march.ts LEAF_NIGHT).
     if (b.whole == 2u) { col += leafNight(in.rgb, in.n, at) * dark; }
@@ -309,19 +328,43 @@ struct Drawn { @location(0) colour: vec4f }
     // too: what the windows show, the crown's screen shows, and its own light as much as that leaves on.
     let own = landmarkLight(at, wide);
     if (own.r + own.g + own.b > 0.0) {
-      let shown = screenAt(in.pos.xy / g.res);
-      // (As much of it as its own windows show, measured: half, where every pixel of a lit part is lamp and a wall is one
-      // part in four pane. Whole, the crown was the brightest thing in the Matrix; a sixth was measured under its fog,
-      // which lay over the shaft and not the crown, and under the cloud that replaced it the crown was a dark cap, #450.)
-      col += own * dark * (1.0 - shown.a) + shown.rgb * min(own.g, 1.0) * 0.5;
+      let uv = in.pos.xy / g.res;
+      if (portalOn) {
+        if (uv.x >= g.portal.x && uv.x <= g.portal.z && uv.y >= g.portal.y && uv.y <= g.portal.w) {
+          let hole = min(own.g, 1.0) * 0.88 * g.air.z;
+          outAlpha = min(outAlpha, 1.0 - hole);
+          col += own * dark * (1.0 - hole);
+        } else {
+          col += own * dark * (1.0 - g.air.z * 0.5);
+        }
+      } else {
+        let shown = screenAt(uv);
+        // (As much of it as its own windows show, measured: half, where every pixel of a lit part is lamp and a wall is one
+        // part in four pane. Whole, the crown was the brightest thing in the Matrix; a sixth was measured under its fog,
+        // which lay over the shaft and not the crown, and under the cloud that replaced it the crown was a dark cap, #450.)
+        col += own * dark * (1.0 - shown.a) + shown.rgb * min(own.g, 1.0) * 0.5;
+      }
     }
     col += landmarkLamp(at) * dark;
   }
   col = air(col, rd, dist);
   // The march's fog (FOG), as over the cells: the faces begin 100 m off in the wedge, and the bank had stopped there.
-  if (g.fog.x > 0.0) { col = inFog(col, rd, dist); }
+  if (g.fog.x > 0.0) {
+    col = inFog(col, rd, dist);
+    if (outAlpha < 1.0) { outAlpha = mix(outAlpha, 1.0, fogged(rd, dist).x * 0.65); }
+  }
   // Linear HDR radiance directly; glow.ts handles bloom and AgX tonemapping.
-  return Drawn(vec4f(max(col, vec3f(0.0)), 1.0));
+  return vec4f(max(col, vec3f(0.0)), outAlpha);
+}
+@fragment fn fs(in: Out) -> Drawn {
+  if (!ours(in)) { discard; }
+  let r = shadeFar(in);
+  return Drawn(vec4f(r.rgb, 1.0));
+}
+@fragment fn fsPortal(in: Out) -> DrawnPortal {
+  if (!ours(in)) { discard; }
+  let r = shadeFar(in);
+  return DrawnPortal(vec4f(r.rgb, 1.0), r.a);
 }
 // Each pixel's window as the lockers know it (lockers.ts, Key): its building's number, its way, whether it is a
 // wall with windows (flag 1) and in a pane's glass (flag 2); its bay; its storey; its style. Beside it, where the
@@ -439,12 +482,14 @@ export interface Far {
   onFallback: ((x0: number, z0: number, x1: number, z1: number) => void) | null
   /** The far model's own depth as the last draw left it (one over the distance along the look; 0 where nothing), for the fog (fog.ts). */
   readonly depth: GPUTextureView | null
+  /** Dedicated `r8unorm` window portal alpha mask written when `march.screen.portal` is active (works even on `rg11b10ufloat` HDR targets). */
+  readonly portalMask: GPUTextureView | null
 }
 
 /** The far model whose listing is at `base`far.json (a folder beside the page) or in the release manifest `base` names, or one that draws nothing. */
 export async function far(device: GPUDevice, format: GPUTextureFormat, march: Marcher, base: string | null): Promise<Far> {
   const stats = { faces: 0, sections: 0, tiles: 0, held: 0, heldBytes: 0, fetched: 0, fetchedBytes: 0, coming: 0, covered: 0, failed: 0, error: '' }
-  const none: Far = { listing: null, draw() {}, drawIds() {}, drawKeys: async () => {}, lockers() {}, lockerHeader() {}, reach: 0, near: 0, detail: 1, stats, whole: true, ready: true, shown() {}, left() {}, depth: null, held: () => [], edited() {}, forget() {}, keep() {}, handover: () => Infinity, covers: () => false, onFallback: null }
+  const none: Far = { listing: null, draw() {}, drawIds() {}, drawKeys: async () => {}, lockers() {}, lockerHeader() {}, reach: 0, near: 0, detail: 1, stats, whole: true, ready: true, shown() {}, left() {}, depth: null, portalMask: null, held: () => [], edited() {}, forget() {}, keep() {}, handover: () => Infinity, covers: () => false, onFallback: null }
   const reachAsked = bounded(query.get('farreach'), 500, 0, 20_000)
   if (!base || reachAsked <= 0) return none
   // A folder with far.json in it, or a release's manifest (engine/sf/release.md), whose `far` is the same listing.
@@ -469,7 +514,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     primitive: { topology: 'triangle-strip', cullMode: 'none' },
     depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
   })
-  const [picture, numbers] = await Promise.all([pipelineFor('fs', format), pipelineFor('fsIds', 'rgba8unorm')])
+  const [picture, picturePortal, numbers] = await Promise.all([pipelineFor('fs', format), pipelineFor('fsPortal', format, 'r8unorm'), pipelineFor('fsIds', 'rgba8unorm')])
   // (The windows' keys are for placing the eggs' lockers, by the tools: made the first time they are asked for.)
   let keyed: Promise<GPURenderPipeline> | null = null
   const mergeModule = await shader(device, 'far depth', MERGE)
@@ -808,8 +853,12 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     },
     held: () => tiles.flatMap((t) => t.held.flatMap((h, k) => (h && h !== 'coming' ? [t.recs[k]!.path] : []))),
     get depth() { return own?.view ?? null },
+    get portalMask() { return maskTex?.view ?? null },
     draw(encoder, to, view) {
-      pass(encoder, [to.color], to.depth, to.size, to.allocSize ?? to.size, view, picture, false)
+      const alloc = to.allocSize ?? to.size
+      const usePortal = march.screen.portal && march.screen.up > 0
+      if (usePortal) pass(encoder, [to.color, ownMask(alloc)], to.depth, to.size, alloc, view, picturePortal, false, true)
+      else pass(encoder, [to.color], to.depth, to.size, alloc, view, picture, false, false)
       if (!stats.faces || !own) return
       let bind = mergeBinds.get(own.view)
       if (!bind) { bind = device.createBindGroup({ layout: merging.getBindGroupLayout(0), entries: [{ binding: 0, resource: own.view }] }); mergeBinds.set(own.view, bind) }
@@ -830,6 +879,15 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
   let handed: { reach: number; wedge: number[] | null } | null = null
   const viewBinds = new WeakMap<GPUTextureView, GPUBindGroup>()
   let own: { texture: GPUTexture; view: GPUTextureView; size: readonly [number, number] } | null = null
+  let maskTex: { texture: GPUTexture; view: GPUTextureView; size: readonly [number, number] } | null = null
+  const ownMask = (sz: readonly [number, number]) => {
+    if (!maskTex || maskTex.size[0] !== sz[0] || maskTex.size[1] !== sz[1]) {
+      maskTex?.texture.destroy()
+      const texture = device.createTexture({ label: 'far portal mask', size: [...sz], format: 'r8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
+      maskTex = { texture, view: texture.createView(), size: [sz[0], sz[1]] }
+    }
+    return maskTex.view
+  }
   const ownDepth = (s: readonly [number, number]) => {
     if (own && own.size[0] === s[0] && own.size[1] === s[1]) return own.view
     own?.texture.destroy()
@@ -838,7 +896,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     return own.view
   }
 
-  const pass = (encoder: GPUCommandEncoder, colours: GPUTextureView[], depth: GPUTextureView, sz: readonly [number, number], allocSz: readonly [number, number], view: View, pipeline: GPURenderPipeline, clear: boolean) => {
+  const pass = (encoder: GPUCommandEncoder, colours: GPUTextureView[], depth: GPUTextureView, sz: readonly [number, number], allocSz: readonly [number, number], view: View, pipeline: GPURenderPipeline, clear: boolean, clearPortalMask = false) => {
     frame++
     const reach = self.reach * 10, aspect = sz[0] / sz[1], focal = sz[1] / (2 * view.tanHalf), eye = view.eye
     const ex = eye[0], ey = eye[1], ez = eye[2]
@@ -992,7 +1050,12 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     if (!bind) { bind = device.createBindGroup({ layout: viewLayout, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: { buffer: march.globals } }, { binding: 2, resource: { buffer: windows } }, { binding: 3, resource: depth }, { binding: 4, resource: march.screen.view }, { binding: 5, resource: { buffer: lockerTable } }] }); viewBinds.set(depth, bind) }
     const out = encoder.beginRenderPass({
       label: 'far',
-      colorAttachments: colours.map((view) => ({ view, loadOp: clear ? 'clear' as const : 'load' as const, storeOp: 'store' as const, clearValue: [0, 0, 0, 0] })),
+      colorAttachments: colours.map((view, idx) => ({
+        view,
+        loadOp: clear || (clearPortalMask && idx === 1) ? 'clear' as const : 'load' as const,
+        storeOp: 'store' as const,
+        clearValue: clearPortalMask && idx === 1 ? [1, 1, 1, 1] : [0, 0, 0, 0],
+      })),
       depthStencilAttachment: { view: ownDepth(allocSz), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' },
     })
     out.setViewport(0, 0, sz[0], sz[1], 0, 1)

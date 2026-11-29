@@ -45,7 +45,7 @@ Grounded from current primary vendor documentation on November 26, 2026. **No li
 
 - **Zero hardcoded secrets**: No Spotify Client Secret or Apple MusicKit private key/JWT is committed to the repository.
 - **No external network calls at startup or in headless checks**: External SDK scripts (`youtube.com/iframe_api`, `sdk.scdn.co`, `js-cdn.music.apple.com`) load strictly on explicit user play/connect (never on page load or `navigator.webdriver === true` / `?sound=0`).
-- **CSP / COEP note**: Local dev server (`engine/serve.mjs`) enforces strict `connect-src` + `COEP: require-corp`. Live external streaming runs on static hosts (`player/serve.mjs` or HTTPS deployments) without restrictive CSP/COEP.
+- **CSP / COEP note**: Local dev server (`engine/serve.mjs`) uses `COEP: credentialless` and allows YouTube's IFrame Player API (`www.youtube.com`, `www.youtube-nocookie.com`, `s.ytimg.com`, `i.ytimg.com`) in CSP so live YouTube playback works both locally and on production static hosts.
 - **Unverified**: Live end-to-end playback with real YouTube streams, Spotify Premium, and Apple Music accounts (including iOS Safari autoplay/volume behavior) has not been executed in CI.
 
 ## Refresh when
