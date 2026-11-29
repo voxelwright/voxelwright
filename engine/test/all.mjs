@@ -132,6 +132,7 @@ let checks = [
   ['rulewrite', 'node', ['test/rulewrite.mjs'], false],
   ['sound', 'node', ['test/sound.mjs'], false],
   ['sound-combat', 'node', ['test/sound-combat.mjs'], false],
+  ['ai-audio', 'node', ['test/ai-audio.mjs'], false],
   ['smoke-grid', 'node', ['test/smoke-grid.mjs'], false],
   ['volumetric-bitmasks', 'node', ['test/volumetric-bitmasks.mjs'], true],
   ['autotile', 'node', ['test/autotile.mjs'], true],

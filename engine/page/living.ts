@@ -129,9 +129,22 @@ export function controlsOf(value: unknown): Controls | null {
  */
 export const asksToDrive = (text: string) => /^\s*(please\s+)?((make|turn)\s+(it|this|that)(\s+one)?\s+(into\s+something\s+)?(drivable|driveable|drive-able|rideable|ridable)|(let|can|could|may)\s+(me|i)\s+(drive|ride)\s+(it|this|that)(\s+one)?)\s*[.!?]?\s*$/i.test(text)
 
+/** Acoustic & driving powertrain class for wheeled vehicles. */
+export type Powertrain = 'combustion' | 'electric' | 'scooter'
+
+/** Resolves a vehicle's powertrain from its explicit tag or recognizable SF vehicle name. */
+export function powertrainOf(thing: { name?: string; powertrain?: Powertrain } | null | undefined): Powertrain {
+  if (thing?.powertrain) return thing.powertrain
+  const n = (thing?.name ?? '').toLowerCase()
+  if (/\b(e-?scooter|scooter|voltzip|kick ?scooter|lime|spin|bird)\b/.test(n)) return 'scooter'
+  if (/\b(paymo|waymo|robotaxi|ojai|electric|ev|pious|prius|hybrid|tesla|rivian|lucid|cybertruck|taycan|bolt|leaf|zoox|cruise)\b/.test(n)) return 'electric'
+  return 'combustion'
+}
+
 /** A thing to bring to life: its cells (one kind each, laid out x, then z, then y), size and low corner in the world's cells, how it moves and how it is driven. */
 export interface Making {
   name: string; cells: Int32Array; size: [number, number, number]; low: [number, number, number]; motor: Motor; controls?: keyof typeof SCHEMES; take?: boolean
+  /** Optional explicit powertrain class (defaults via `powertrainOf(thing)` from name). */ powertrain?: Powertrain
   /** Its look in finer cells, drawn riding on the body in place of the body's own cells (until it breaks). */ fine?: Fine[]
   /** Where its riders sit, and the driver's eye, in its own cells from its low corner (as `Controls` has them). */ seats?: [number, number, number][]; eye?: [number, number, number]
 }
@@ -310,11 +323,11 @@ export function living(o: {
     day(): number
     surface(x: number, z: number): number
   }
-  /** Driving audio hooks: continuous engine/tire/road beds, one-shot events, horn, and car radio. */
+  /** Driving audio hooks: continuous engine/motor/tire/road beds, powertrain-aware one-shot events, horn/bell, and car radio. */
   audio?: {
-    drive(v: { rpm: number; load: number; tone: number; slip: number; roll: number; rough: number; boost?: number } | null): void
-    event(kind: 'door' | 'start' | 'shift' | 'pop' | 'thump', force?: number): void
-    horn(on: boolean): void
+    drive(v: { rpm: number; load: number; tone: number; slip: number; roll: number; rough: number; boost?: number; kind?: Powertrain } | null): void
+    event(kind: 'door' | 'start' | 'shift' | 'pop' | 'thump' | 'exit', force?: number, powertrain?: Powertrain): void
+    horn(on: boolean, powertrain?: Powertrain): void
     radio?(action: 'cycle' | 'next' | 'prev' | 'open' | 'enter' | 'exit'): void
   }
 }): Living {
@@ -815,7 +828,7 @@ export function living(o: {
       if (was?.ref) o.world?.ride(was.ref, false)
       if (riding?.ref) o.world?.ride(riding.ref, true)
       // Off: the seat's keys go first, and then the person is on their feet again (#367).
-      if (!riding) { leave?.(); leave = null; if (was && (was.controls ?? 'drive') === 'drive') { o.audio?.radio?.('exit'); o.audio?.event('door', 0.65) } }
+      if (!riding) { leave?.(); leave = null; if (was && (was.controls ?? 'drive') === 'drive') { o.audio?.radio?.('exit'); o.audio?.event('exit', 0.65, powertrainOf(was)) } }
       else if (was && (was.controls ?? 'drive') === 'drive' && (riding.controls ?? 'drive') !== 'drive') o.audio?.radio?.('exit')
       if (!was !== !riding) o.ridden?.(!!riding)
     }
@@ -830,9 +843,10 @@ export function living(o: {
       o.pose.pitch = isDrive ? -0.072 : -0.22
       if (isDrive && was !== riding) {
         const mounted = riding
-        o.audio?.radio?.('enter')
-        o.audio?.event('door', 0.72)
-        setTimeout(() => { if (riding === mounted) o.audio?.event('start', 0.85) }, 140)
+        const pt = powertrainOf(mounted)
+        if (pt !== 'scooter') o.audio?.radio?.('enter')
+        o.audio?.event('door', 0.72, pt)
+        setTimeout(() => { if (riding === mounted) o.audio?.event('start', 0.85, pt) }, pt === 'scooter' ? 40 : 140)
       }
     }
     // The card says the keys: by touch the keys are there to be touched instead (on a phone it lay under Credits and Back).
@@ -1085,8 +1099,10 @@ export function living(o: {
       let longAcc = 0, latSpeed = 0, fwdSpeed = 0, horizSpeed = 0, slipAmt = 0, drifting = false, onWheels = riding.motor.feet.length, rough = 0
       let boostFuel = 1, boosting = false, launching = false, burnoutCharge = 0
       if (isDrive && at && dt > 0) {
+        const pt = powertrainOf(riding)
+        const isCombustion = pt === 'combustion'
         const wantHorn = o.input.held('KeyH') || held.horn
-        if (wantHorn !== hornOn) { hornOn = wantHorn; o.audio?.horn(hornOn) }
+        if (wantHorn !== hornOn) { hornOn = wantHorn; o.audio?.horn(hornOn, pt) }
         if (prevAt) {
           const ivx = (at.at[0] - prevAt[0]) / dt, ivy = (at.at[1] - prevAt[1]) / dt, ivz = (at.at[2] - prevAt[2]) / dt
           if (Math.hypot(ivx, ivy, ivz) < 2500) {
@@ -1111,7 +1127,7 @@ export function living(o: {
         // Suspension landing thump, camera punch & bottom-out scrape sparks after cresting an SF hill.
         if (prevOn === 0 && onWheels >= 2 && velSm[1] < -20) {
           const drop = Math.min(1, (-velSm[1] - 18) / 70)
-          o.audio?.event('thump', 0.4 + drop * 0.6)
+          o.audio?.event('thump', 0.4 + drop * 0.6, pt)
           o.input.pulse?.('land', 0.4 + drop * 0.6)
           cam.shake(0.01 + drop * 0.024)
           if (inside) cabin.jolt('land', 0.35 + drop * 0.65)
@@ -1128,15 +1144,14 @@ export function living(o: {
         const launchSlip = grounded && launching ? 0.58 : 0
         const lockup = grounded && braking && Math.abs(fwdSpeed) > 35 && Math.abs(axes.go) > 0.6 ? 0.45 : 0
         slipAmt = grounded ? Math.max(0, Math.min(1, Math.max(burnout, launchSlip, lockup, (slipAngle - 0.12) * 1.9 + (handbraking && horizSpeed > 24 ? 0.42 : 0)))) : 0
-        // 6-speed gearbox + rev limiter + upshift/overrun/nitrous exhaust bursts from realistic rear tailpipes.
+        // 6-speed gearbox + rev limiter for combustion vehicles; smooth single-speed direct-drive curve for EVs & e-scooters.
         const top = Math.max(120, riding.motor.top)
         const RATIOS = [0, 0.21, 0.36, 0.52, 0.69, 0.85, 1.06]
         shiftCool = Math.max(0, shiftCool - dt)
         popCool = Math.max(0, popCool - dt)
         exhaustFlash = Math.max(0, exhaustFlash - dt * 5.6)
         const exhaustDir = [-at.front[0], 0.05, -at.front[2]] as const
-        // Place exhaust tips cleanly at the rear bumper diffuser: dual tips on sporty/wide cars (matching car-sculpt.ts pipeU),
-        // or realistic lower-right corner muffler on everyday sedans/SUVs.
+        // Place exhaust tips cleanly at the rear bumper diffuser (combustion vehicles only — EVs & e-scooters have zero tailpipes).
         const fAxis = riding.motor.front
         const lf = FRONTS[fAxis] ?? FRONTS[0], lr = [-lf[2], 0, lf[0]] as const
         const fineParts = riding.fine ?? riding.kept
@@ -1155,20 +1170,23 @@ export function living(o: {
         const pipeY = ey0 + 2.35
         const pipeOffsets = dualPipes ? [halfW * 0.58, -halfW * 0.58] : [halfW * 0.62]
         const rearTips: [number, number, number][] = []
-        for (const sideOff of pipeOffsets) {
-          const tip = placeOf(riding, [cx - lf[0] * (halfL + 0.15) + lr[0] * sideOff, pipeY, cz - lf[2] * (halfL + 0.15) + lr[2] * sideOff])
-          if (tip) rearTips.push(tip)
+        if (isCombustion) {
+          for (const sideOff of pipeOffsets) {
+            const tip = placeOf(riding, [cx - lf[0] * (halfL + 0.15) + lr[0] * sideOff, pipeY, cz - lf[2] * (halfL + 0.15) + lr[2] * sideOff])
+            if (tip) rearTips.push(tip)
+          }
         }
         const fireExhaust = (pop: boolean, boost: boolean) => {
+          if (!isCombustion) return
           for (const tip of rearTips) o.fx?.exhaust(tip, exhaustDir, pop, boost)
           if (pop) exhaustFlash = 1
         }
         if (boosting && !wasBoosting) {
-          o.audio?.event('pop', 0.85)
+          o.audio?.event('pop', 0.85, pt)
           fireExhaust(false, true)
         }
         if (launching && !wasLaunching) {
-          o.audio?.event('pop', 0.72)
+          o.audio?.event('pop', 0.72, pt)
           fireExhaust(true, false)
         }
         if (boosting) {
@@ -1182,7 +1200,25 @@ export function living(o: {
         }
         wasBoosting = boosting
         wasLaunching = launching
-        if (fwdSpeed < -6 && axes.go < -0.1) {
+        if (!isCombustion) {
+          // Single-speed electric car or e-scooter: smooth continuous motor RPM proportional to wheel speed + throttle/regen load.
+          if (fwdSpeed < -6 && axes.go < -0.1) {
+            gear = -1
+            const want = 0.14 + Math.min(0.62, Math.abs(fwdSpeed) / (top * 0.45))
+            rpm += (want - rpm) * Math.min(1, dt * 10)
+          } else if (Math.abs(fwdSpeed) < 2 && Math.abs(axes.go) < 0.05) {
+            gear = 0
+            // Subtle idle AVAS readiness on EVs; completely silent standstill on e-scooters.
+            const idleTarget = pt === 'electric' ? 0.055 : 0
+            rpm += (idleTarget - rpm) * Math.min(1, dt * 7)
+          } else {
+            gear = 1
+            const speedNorm = Math.min(1, Math.abs(fwdSpeed) / Math.max(80, top * 0.92))
+            let want = (pt === 'electric' ? 0.08 : 0.04) + 0.88 * speedNorm + Math.max(0, axes.go) * 0.12
+            if (boosting) want = Math.max(want, 0.72 + speedNorm * 0.25)
+            rpm += (Math.min(1, want) - rpm) * Math.min(1, dt * 10)
+          }
+        } else if (fwdSpeed < -6 && axes.go < -0.1) {
           gear = -1
           const want = 0.22 + Math.min(0.68, Math.abs(fwdSpeed) / (top * 0.35))
           rpm += (want - rpm) * Math.min(1, dt * 10)
@@ -1200,12 +1236,12 @@ export function living(o: {
             gear++
             shiftCool = 0.32
             rpm = Math.max(0.46, rpm - 0.34)
-            o.audio?.event('shift', 0.68 + Math.min(0.3, Math.abs(axes.go) * 0.25))
+            o.audio?.event('shift', 0.68 + Math.min(0.3, Math.abs(axes.go) * 0.25), pt)
             o.input.pulse?.('shift', 0.5 + Math.min(0.4, Math.abs(axes.go) * 0.4))
             if (inside) cabin.jolt('shift', 0.45 + Math.min(0.45, Math.abs(axes.go) * 0.45))
             if (gear >= 2 && top >= 180 && popCool <= 0) {
               popCool = 0.45
-              o.audio?.event('pop', 0.68)
+              o.audio?.event('pop', 0.68, pt)
               fireExhaust(true, false)
             }
           } else if (gear > 1 && want < 0.32 && shiftCool <= 0) {
@@ -1218,7 +1254,7 @@ export function living(o: {
           // High-RPM throttle lift-off overrun backfire pop, or aggressive drift entry pop!
           if (((wasThrottle > 0.65 && axes.go <= 0.05 && rpm > 0.54) || (drifting && !wasDrifting && rpm > 0.55)) && popCool <= 0 && horizSpeed > 32) {
             popCool = 0.72
-            o.audio?.event('pop', 0.78)
+            o.audio?.event('pop', 0.78, pt)
             fireExhaust(true, false)
           }
         }
@@ -1232,9 +1268,11 @@ export function living(o: {
         const wet = rainWet > 0.2
         rough = grounded ? (paved ? (wet ? 0.32 : 0.05) : 0.9) : 0
         const tone = Math.max(0, Math.min(1, (top - 180) / 360))
-        const load = Math.max(0, Math.min(1, (axes.go > 0.05 ? 0.45 + 0.55 * axes.go : 0.1) + (drifting || boosting ? 0.25 : 0)))
+        const regenLoad = !isCombustion && braking ? 0.42 : 0
+        const load = Math.max(0, Math.min(1, (axes.go > 0.05 ? 0.45 + 0.55 * axes.go : 0.1 + regenLoad) + (drifting || boosting ? 0.25 : 0)))
         const turbo = boosting ? 1 : Math.min(0.65, burnoutCharge * 0.5 + (launching ? 0.55 : 0))
-        o.audio?.drive({ rpm, load, tone, slip: slipAmt, roll: grounded ? Math.min(1, horizSpeed / 260) : 0, rough, boost: turbo })
+        const rollNorm = pt === 'scooter' ? Math.min(1, horizSpeed / 135) : Math.min(1, horizSpeed / 260)
+        o.audio?.drive({ rpm, load, tone, slip: slipAmt, roll: grounded ? rollNorm : 0, rough, boost: turbo, kind: pt })
         o.input.rumble?.({ rpm, slip: slipAmt, rough, speed: horizSpeed, grounded, drifting, boost: boosting ? 1 : (gp?.boost ?? 0) })
         const motion = reducedMotion.matches ? 0 : 1
         boostFovPunch += (motion * (boosting ? 5.5 : launching ? 2.2 : 0) - boostFovPunch) * Math.min(1, dt * 6.5)

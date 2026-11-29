@@ -32,10 +32,10 @@ export const NOTE = 12
  * lands), how dull the ears are to it (`earMuffle`, Hz: after a blast, while time is stopped) and how much of it the
  * hills send back (`hillGain`).
  */
-export const SET = { rain: 0, wind: 1, fire: 2, firePan: 3, fireLp: 4, surf: 5, surfPan: 6, under: 7, rumble: 8, rumblePan: 9, muffle: 10, roomTime: 11, roomGain: 12, world: 13, music: 14, play: 15, master: 16, cover: 17, engineRpm: 18, engineLoad: 19, engineTone: 20, tireSlip: 21, roadRoll: 22, roadRough: 23, turboBoost: 24, worldHush: 25, earMuffle: 26, hillGain: 27 } as const
-const SETS = 28
+export const SET = { rain: 0, wind: 1, fire: 2, firePan: 3, fireLp: 4, surf: 5, surfPan: 6, under: 7, rumble: 8, rumblePan: 9, muffle: 10, roomTime: 11, roomGain: 12, world: 13, music: 14, play: 15, master: 16, cover: 17, engineRpm: 18, engineLoad: 19, engineTone: 20, tireSlip: 21, roadRoll: 22, roadRough: 23, turboBoost: 24, worldHush: 25, earMuffle: 26, hillGain: 27, engineKind: 28, waymoAvas: 29, waymoAvasPan: 30 } as const
+const SETS = 31
 /** The least and the most each may be set to: a level is 0 to 1 whoever asks. */
-const LEAST = [0, 0, 0, -1, 40, 0, -1, 0, 0, -1, 40, 0.1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 40, 0], MOST = [1, 1, 1, 1, 20000, 1, 1, 1, 1, 1, 20000, 8, 1, 1.5, 1.5, 1.5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 20000, 1]
+const LEAST = [0, 0, 0, -1, 40, 0, -1, 0, 0, -1, 40, 0.1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 40, 0, 0, 0, -1], MOST = [1, 1, 1, 1, 20000, 1, 1, 1, 1, 1, 20000, 8, 1, 1.5, 1.5, 1.5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 20000, 1, 2, 1, 1]
 /** `head` is heard inside the head: it is not hushed, dulled or muffled with the world, and nothing of the world or the music takes its voices. */
 export const BUS = { world: 0, music: 1, play: 2, head: 3 } as const
 /** The hills: how late they answer (s), where their answer loses its top (Hz), how much of it they answer again, and how loud it comes back. */
@@ -678,38 +678,86 @@ export class Synth {
       S[44] = a; S[45] = b; S[46] = c
       for (let k = 30 * rumble * dt; k > 0; k--) if (this.rand() < k) this.grain(180 + 1400 * this.rand() ** 2, 0.004 + 0.02 * this.rand(), rumble * (0.05 + 0.2 * this.rand() ** 2), -0.2, Math.max(-1, Math.min(1, pan + (this.rand() - 0.5) * 0.6)))
     }
-    // Driven vehicle: multi-harmonic engine growl with load-driven intake filter and turbo whine, dual-formant tire
-    // screech when sliding, and surface-aware road roll. Silent and zero cost whenever nobody drives.
+    // Driven vehicle: combustion engine growl (`engineKind = 0`), electric car AVAS + inverter whine (`engineKind = 1`),
+    // or electric scooter brushless hub-motor whirr (`engineKind = 2`), plus tire screech and surface-aware road roll.
     const rpm = now[SET.engineRpm], load = now[SET.engineLoad], tone = now[SET.engineTone], boost = now[SET.turboBoost]
+    const engineKind = Math.round(now[SET.engineKind])
     if (rpm > 0.004) {
       const fade = Math.min(1, rpm / 0.06)
-      const f0 = (24 + 14 * tone) + (96 + 78 * tone) * (rpm * rpm * 0.55 + rpm * 0.45)
-      const inc = Math.min(0.3, f0 / sr), subInc = inc * 0.5
-      const turboOn = Math.max(0, tone - 0.4) * Math.max(0, rpm - 0.3) * load + boost * 0.85
-      const turboInc = Math.min(0.4, (1400 + 2800 * rpm + 1800 * boost) / sr)
-      const fc = Math.min(0.4 * sr, f0 * (2.5 + 6.5 * load + 2.4 * rpm + 2.2 * boost))
-      const g = Math.tan((Math.PI * fc) / sr), k = 1.05 - 0.38 * load, a = 1 / (1 + g * (g + k))
-      const drive = 1.15 + 1.75 * load + 0.45 * boost, amp = fade * (0.14 + 0.14 * load + 0.07 * rpm + 0.04 * boost)
-      const lope = 0.24 - 0.13 * tone
-      const h3 = 0.26 + 0.2 * load, h4 = 0.14 + 0.22 * load, h6 = 0.05 + 0.15 * load
-      let ph = S[50], sub = S[51], tph = S[52], z1 = S[53], z2 = S[54], air = S[55]
-      for (let i = 0; i < len; i++) {
-        ph += inc; if (ph >= 1) ph -= 1
-        sub += subInc; if (sub >= 1) sub -= 1
-        tph += turboInc; if (tph >= 1) tph -= 1
-        const p = TAU * ph
-        const mod = 1 + lope * Math.sin(TAU * sub)
-        const raw = (0.58 * Math.sin(p) + 0.42 * Math.sin(2 * p) + h3 * Math.sin(3 * p) + h4 * Math.sin(4 * p) + h6 * Math.sin(6 * p)) * mod
-        const nz = this.rand() * 2 - 1
-        air += c1200 * (nz - air)
-        const sat = Math.tanh((raw + air * (0.12 + 0.22 * load + 0.24 * boost)) * drive)
-        const v3 = sat - z2, v1 = a * (z1 + g * v3), v2 = z2 + g * v1
-        z1 = 2 * v1 - z1; z2 = 2 * v2 - z2
-        const spool = Math.sin(TAU * tph) * turboOn * 0.046 * fade + (boost > 0.01 ? (Math.sin(TAU * tph * 1.5) * 0.45 + air * 0.9) * boost * 0.055 * fade : 0)
-        const y = (v2 * 0.85 + v1 * 0.22 * load) * amp + spool
-        l[i] += y * 0.96; r[i] += y * 1.04
+      if (engineKind === 1) {
+        // Electric car: shimmering AVAS harmonic chord at low speed + sleek tonal traction inverter whine under load.
+        const avas = Math.max(0, 1 - Math.max(0, rpm - 0.35) / 0.35) * fade
+        const fAvas = 185 + 95 * rpm
+        const fInv = 260 + 820 * rpm + 240 * boost
+        const incA = Math.min(0.4, fAvas / sr), incI = Math.min(0.42, fInv / sr)
+        const ampA = avas * 0.085, ampI = fade * (0.04 + 0.09 * rpm + 0.07 * load + 0.06 * boost)
+        let phA = S[50], phI = S[52], air = S[55]
+        for (let i = 0; i < len; i++) {
+          phA += incA; if (phA >= 1) phA -= 1
+          phI += incI; if (phI >= 1) phI -= 1
+          const aSig = (0.55 * Math.sin(TAU * phA) + 0.32 * Math.sin(TAU * phA * 1.498) + 0.22 * Math.sin(TAU * phA * 2.0)) * ampA
+          const iSig = (0.68 * Math.sin(TAU * phI) + 0.28 * Math.sin(TAU * phI * 2.0)) * ampI
+          const nz = this.rand() * 2 - 1
+          air += c1200 * (nz - air)
+          const y = aSig + iSig + air * 0.015 * (load + boost) * fade
+          l[i] += y * 0.98; r[i] += y * 1.02
+        }
+        S[50] = phA; S[52] = phI; S[55] = air
+      } else if (engineKind === 2) {
+        // Electric scooter: zippy lightweight brushless hub motor whirr & subtle high-frequency controller buzz.
+        const fHub = 340 + 960 * rpm + 280 * boost
+        const incH = Math.min(0.44, fHub / sr), incB = Math.min(0.44, (fHub * 2.5) / sr)
+        const amp = fade * (0.045 + 0.075 * rpm + 0.055 * load + 0.04 * boost)
+        let phH = S[50], phB = S[52]
+        for (let i = 0; i < len; i++) {
+          phH += incH; if (phH >= 1) phH -= 1
+          phB += incB; if (phB >= 1) phB -= 1
+          const y = (0.65 * Math.sin(TAU * phH) + 0.22 * Math.sin(TAU * phH * 2) + 0.14 * Math.sin(TAU * phB)) * amp
+          l[i] += y; r[i] += y
+        }
+        S[50] = phH; S[52] = phB
+      } else {
+        const f0 = (24 + 14 * tone) + (96 + 78 * tone) * (rpm * rpm * 0.55 + rpm * 0.45)
+        const inc = Math.min(0.3, f0 / sr), subInc = inc * 0.5
+        const turboOn = Math.max(0, tone - 0.4) * Math.max(0, rpm - 0.3) * load + boost * 0.85
+        const turboInc = Math.min(0.4, (1400 + 2800 * rpm + 1800 * boost) / sr)
+        const fc = Math.min(0.4 * sr, f0 * (2.5 + 6.5 * load + 2.4 * rpm + 2.2 * boost))
+        const g = Math.tan((Math.PI * fc) / sr), k = 1.05 - 0.38 * load, a = 1 / (1 + g * (g + k))
+        const drive = 1.15 + 1.75 * load + 0.45 * boost, amp = fade * (0.14 + 0.14 * load + 0.07 * rpm + 0.04 * boost)
+        const lope = 0.24 - 0.13 * tone
+        const h3 = 0.26 + 0.2 * load, h4 = 0.14 + 0.22 * load, h6 = 0.05 + 0.15 * load
+        let ph = S[50], sub = S[51], tph = S[52], z1 = S[53], z2 = S[54], air = S[55]
+        for (let i = 0; i < len; i++) {
+          ph += inc; if (ph >= 1) ph -= 1
+          sub += subInc; if (sub >= 1) sub -= 1
+          tph += turboInc; if (tph >= 1) tph -= 1
+          const p = TAU * ph
+          const mod = 1 + lope * Math.sin(TAU * sub)
+          const raw = (0.58 * Math.sin(p) + 0.42 * Math.sin(2 * p) + h3 * Math.sin(3 * p) + h4 * Math.sin(4 * p) + h6 * Math.sin(6 * p)) * mod
+          const nz = this.rand() * 2 - 1
+          air += c1200 * (nz - air)
+          const sat = Math.tanh((raw + air * (0.12 + 0.22 * load + 0.24 * boost)) * drive)
+          const v3 = sat - z2, v1 = a * (z1 + g * v3), v2 = z2 + g * v1
+          z1 = 2 * v1 - z1; z2 = 2 * v2 - z2
+          const spool = Math.sin(TAU * tph) * turboOn * 0.046 * fade + (boost > 0.01 ? (Math.sin(TAU * tph * 1.5) * 0.45 + air * 0.9) * boost * 0.055 * fade : 0)
+          const y = (v2 * 0.85 + v1 * 0.22 * load) * amp + spool
+          l[i] += y * 0.96; r[i] += y * 1.04
+        }
+        S[50] = ph; S[51] = sub; S[52] = tph; S[53] = z1; S[54] = z2; S[55] = air
       }
-      S[50] = ph; S[51] = sub; S[52] = tph; S[53] = z1; S[54] = z2; S[55] = air
+    }
+    // Nearby autonomous robotaxi AVAS harmonic pass-by hum in traffic (spatialized stereo pan).
+    const waymo = now[SET.waymoAvas]
+    if (waymo > 0.005) {
+      const pan = now[SET.waymoAvasPan], gl = Math.sqrt(0.5 * (1 - pan)), gr = Math.sqrt(0.5 * (1 + pan))
+      const incW = Math.min(0.4, (212 + 36 * waymo) / sr), amp = waymo * 0.065 * (1 - 0.55 * now[SET.cover])
+      let phW = S[56]
+      for (let i = 0; i < len; i++) {
+        phW += incW; if (phW >= 1) phW -= 1
+        const y = (0.55 * Math.sin(TAU * phW) + 0.3 * Math.sin(TAU * phW * 1.498) + 0.18 * Math.sin(TAU * phW * 2.0)) * amp
+        l[i] += y * gl; r[i] += y * gr
+      }
+      S[56] = phW
     }
     const slip = now[SET.tireSlip], rough = now[SET.roadRough]
     if (slip > 0.008) {

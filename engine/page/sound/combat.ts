@@ -7,6 +7,7 @@
 // voice and enforces the hard `CEILING` (-1 dBFS) after mixing.
 import { BUS, type Play, type Sound } from './sound.ts'
 import type { Patch } from './patch.ts'
+import { tagCues } from './ai.ts'
 
 export type Vec3 = readonly [number, number, number]
 export type CourtSurface = 'hard' | 'clay' | 'grass'
@@ -429,6 +430,9 @@ export const COMBAT_PATCHES: Readonly<Record<CombatPatchName, Patch>> = {
     gain: 0.72,
   },
 }
+
+const camelToSnake = (s: string) => s.replace(/[A-Z]/g, (ch) => `_${ch.toLowerCase()}`)
+tagCues(COMBAT_PATCHES as Record<string, Patch>, (k) => `combat_${camelToSnake(k)}`)
 
 const COURT_TUNING: Readonly<Record<CourtSurface, { pitch: number; forceMul: number; size: number }>> = {
   hard: { pitch: 268, forceMul: 1, size: 0.96 },
