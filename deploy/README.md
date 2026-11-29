@@ -101,6 +101,14 @@ Then set `EGG_OVERLAY_TAG` to the new tag.
 
 `deploy/yt-egg-server/` holds a zero-dependency Python 3 service (`server.py` + `voxelwright-yt-egg.service`) that prepares single YouTube videos (up to 15 min) on demand via `yt-dlp` + `ffmpeg` into compact CORS-clean H.264/AAC `faststart` MP4s with a 2 GiB LRU disk cache and per-IP rate limiting. Deployed behind Caddy at `https://vps-4ac3c2b9.vps.ovh.us/vw-yt/*`, it lets user-pasted YouTube links on `voxelwright.world` run through the native `videoPicture()` pipeline (Ambilight, live Skyline Equalizer, and native sky-gap drones + atmospheric fog), with automatic fallback to the YouTube IFrame portal when unavailable or for livestreams/playlists. Test locally with `node deploy/yt-egg-server/server.test.mjs`.
 
+## Audio Workbench (`audio.voxelwright.world`)
+
+`voxelwright-audio` (`npx cf deploy --mode audio` via `deploy/cloudflare.config.ts`, Worker `deploy/audio-worker.mjs`, assembled by `node deploy/assemble-audio.mjs`) serves the slim Voxelmorphism Audio Workbench web app, bundled kit, and static fallback catalog/audio directly from Cloudflare Workers Static Assets at `https://audio.voxelwright.world`:
+
+- **Public listening**: anyone can browse all cues, beds, place music, and FM radio stations, inspect prompts and waveforms, and play audio with zero login. Unauthenticated reads strip internal server paths, key presence flags, and unpublished drafts.
+- **Owner-locked modifications**: every write route, draft/staging endpoint, SSE stream, and `POST /mcp` requires Cloudflare Zero Trust Access authentication (`GET /auth/login` verified via RS256 JWKS against `ACCESS_TEAM_DOMAIN` + `ACCESS_AUD` + `OWNER_EMAIL`, minting a signed `__Host-vw_audio_session` cookie with same-origin CSRF checks). Remote MCP accepts an Access Service Token or `Authorization: Bearer <AUDIO_MCP_TOKEN>`.
+- **Origin backend (`deploy/audio-server/`)**: `voxelwright-audio.service` runs `engine/sound/workbench/server.mjs --mode hosted` on `127.0.0.1:8796` behind Caddy (`/vw-audio/*`) strictly for live APIs, `ffmpeg` audio processing, persistent saves, and MCP, requiring `X-VW-Origin-Secret` on every request and enforcing SSRF protection on URL imports. If the origin is offline, the Worker falls back seamlessly to its bundled static catalog and `/audio/*` files for public listening.
+
 ## Redirects
 
 Four Single Redirect rules sit on the zones, and Cloudflare runs them before either Worker. Deploys never touch them. Changing them changes what the public internet sees, so it is the owner's call.

@@ -17,10 +17,12 @@ const MODEL_OPTIONS = [
 ]
 const BITRATES = ['64k', '80k', '96k', '112k', '128k', '160k', '192k']
 const KEY_HINT = 'Space plays · ↑ ↓ move · R regenerates · ⌘S saves the draft'
+const LISTEN_HINT = 'Public listening · Space plays · ↑ ↓ move'
 
 const state = {
   tab: 'sfx', // 'sfx' | 'bed' | 'music' | 'radio'
   status: null,
+  eventsConnected: false,
   items: [],
   stations: [],
   drafts: [],
@@ -282,11 +284,15 @@ function playStateChanged() {
   redrawWaveforms()
 }
 
+const canEdit = () => (state.status?.auth ? Boolean(state.status.auth.canEdit) : true)
+const isAccessMode = () => state.status?.auth?.mode === 'access'
+const activeKeyHint = () => (canEdit() ? KEY_HINT : LISTEN_HINT)
+
 function updatePlayerBar() {
   pb.glyph.textContent = state.isPlaying ? '■' : '▶'
   pb.toggle.classList.toggle('is-playing', state.isPlaying)
   pb.title.textContent = state.playingLabel || 'Ready to audition'
-  pb.sub.textContent = state.busy ? state.busyLabel : (state.playingSub || KEY_HINT)
+  pb.sub.textContent = state.busy ? state.busyLabel : (state.playingSub || activeKeyHint())
   $('#transport').classList.toggle('is-busy', state.busy)
   updateClock()
 }
@@ -526,9 +532,14 @@ function updateTopBar() {
   setCount('#count-radio', c.radioStations)
   if (recount) refresh($('.mode-bank'))
 
-  const hasDrafts = c.drafts > 0
+  const editable = canEdit()
+  const hosted = isAccessMode()
+  const hasDrafts = editable && c.drafts > 0
   const pill = $('#btn-drafts-pill')
   const saveAll = $('#btn-save-all')
+  const mcpBtn = $('#btn-mcp-info')
+  const loginBtn = $('#btn-auth-login')
+  const logoutBtn = $('#btn-auth-logout')
   const label = `${c.drafts} unsaved`
   if (pill.hidden === hasDrafts || $('#drafts-count-label').textContent !== label) {
     pill.hidden = !hasDrafts
@@ -537,6 +548,29 @@ function updateTopBar() {
     refresh(pill)
     refresh(saveAll)
   }
+
+  const showProviders = editable
+  $('#pill-fal').hidden = !showProviders
+  $('#pill-gemini').hidden = !showProviders
+  if (mcpBtn.hidden) {
+    mcpBtn.hidden = false
+    refresh(mcpBtn)
+  }
+  const showLogin = hosted && !editable
+  const showLogout = hosted && editable
+  if (loginBtn && loginBtn.hidden !== !showLogin) {
+    loginBtn.hidden = !showLogin
+    refresh(loginBtn)
+  }
+  if (logoutBtn) {
+    if (state.status?.auth?.email) logoutBtn.title = `Signed in as ${state.status.auth.email} — click to sign out`
+    if (logoutBtn.hidden !== !showLogout) {
+      logoutBtn.hidden = !showLogout
+      refresh(logoutBtn)
+    }
+  }
+  if (editable && !state.eventsConnected) connectEvents()
+  updatePlayerBar()
 
   const falOk = state.status.providers.falKeyPresent
   const gemOk = state.status.providers.geminiKeyPresent
@@ -619,13 +653,16 @@ function renderLibraryHead() {
     el('option', { value: 'gemini', selected: state.providerFilter === 'gemini' }, 'Lyria 3'),
     el('option', { value: 'custom', selected: state.providerFilter === 'custom' }, 'Uploaded'),
   )
+  const editable = canEdit()
   const unsavedKey = el('button', {
     class: 'vx-toggle-button unsaved-key',
     type: 'button',
-    'aria-pressed': String(state.onlyDrafts),
-    title: 'Show only cues with a staged draft',
+    disabled: !editable,
+    'aria-pressed': String(editable && state.onlyDrafts),
+    title: editable ? 'Show only cues with a staged draft' : 'Owner sign-in required to manage drafts',
   }, `Unsaved ${unsaved}`)
   unsavedKey.addEventListener('vx-change', () => {
+    if (!editable) return
     state.onlyDrafts = unsavedKey.getAttribute('aria-pressed') === 'true'
     renderListOnly()
   })
@@ -703,7 +740,8 @@ function renderItemDetail() {
   if (!item) return renderDetailEmpty()
   waveformRegistry.clear()
 
-  const activeDraft = item.drafts.find((d) => d.draftId === state.selectedDraftId) || item.drafts[0] || null
+  const editable = canEdit()
+  const activeDraft = editable ? (item.drafts.find((d) => d.draftId === state.selectedDraftId) || item.drafts[0] || null) : null
   const currentFile = item.fileDetails[state.selectedVarIndex] || item.fileDetails[0] || null
 
   const backKey = item.kind === 'radio' && state.tab === 'radio'
@@ -733,10 +771,10 @@ function renderItemDetail() {
     el('div', { class: 'inspector-actions' },
       key('Regenerate', {
         kind: 'main',
-        busyOff: Boolean(item.prompt),
-        disabled: state.busy || !item.prompt,
-        title: 'Regenerate now with the same prompt and settings (R)',
-        onClick: () => void runRegenerate(item.id, {}),
+        busyOff: editable && Boolean(item.prompt),
+        disabled: !editable || state.busy || !item.prompt,
+        title: editable ? 'Regenerate now with the same prompt and settings (R)' : 'Owner sign-in required to regenerate',
+        onClick: () => editable && void runRegenerate(item.id, {}),
       }),
       el('kbd', { class: 'vx-kbd', 'aria-hidden': 'true' }, 'R'),
     ),
@@ -848,7 +886,6 @@ function renderItemDetail() {
     el('div', { class: 'panel-head' }, workTabs),
     state.inspectorTab === 'ai' ? buildAiRegenForm(item) : state.inspectorTab === 'upload' ? buildUploadForm(item) : buildUrlImportForm(item),
   )
-
   mount($('#detail'), head, deck, el('div', { class: 'vx-groove', role: 'separator' }), panel)
 }
 
@@ -901,8 +938,10 @@ function buildAiRegenForm(item) {
   }
   const updateCost = () => { cost.textContent = costText(readValues()) }
 
+  const editable = canEdit()
+  const lockTip = 'Owner sign-in required'
   const resetPrompt = item.defaultPrompt && item.defaultPrompt !== item.prompt
-    ? el('button', { type: 'button', class: 'text-link', onClick: () => { promptEl.value = item.defaultPrompt } }, 'Reset to default prompt')
+    ? el('button', { type: 'button', class: 'text-link', disabled: !editable, title: editable ? undefined : lockTip, onClick: () => { if (editable) promptEl.value = item.defaultPrompt } }, 'Reset to default prompt')
     : null
 
   const form = el('div', { class: 'form' },
@@ -926,12 +965,14 @@ function buildAiRegenForm(item) {
       ),
     ),
     el('div', { class: 'form-actions' },
-      el('div', { class: 'estimate' }, el('span', { class: 'estimate-label' }, 'Estimate'), cost),
+      el('div', { class: 'estimate' }, el('span', { class: 'estimate-label' }, editable ? 'Estimate' : 'Public listen · sign in to edit'), cost),
       el('div', { class: 'key-row' },
         key('Save config only', {
-          busyOff: true,
-          disabled: state.busy,
+          busyOff: editable,
+          disabled: !editable || state.busy,
+          title: editable ? undefined : lockTip,
           onClick: async () => {
+            if (!editable) return
             try {
               const v = readValues()
               delete v.variationIndex
@@ -943,8 +984,8 @@ function buildAiRegenForm(item) {
             }
           },
         }),
-        key('Regenerate to draft', { busyOff: true, disabled: state.busy, onClick: () => void runRegenerate(item.id, { ...readValues(), save: false }) }),
-        key('Regenerate & save', { kind: 'main', busyOff: true, disabled: state.busy, onClick: () => void runRegenerate(item.id, { ...readValues(), save: true }) }),
+        key('Regenerate to draft', { busyOff: editable, disabled: !editable || state.busy, title: editable ? undefined : lockTip, onClick: () => editable && void runRegenerate(item.id, { ...readValues(), save: false }) }),
+        key('Regenerate & save', { kind: 'main', busyOff: editable, disabled: !editable || state.busy, title: editable ? undefined : lockTip, onClick: () => editable && void runRegenerate(item.id, { ...readValues(), save: true }) }),
       ),
     ),
   )
@@ -1013,17 +1054,20 @@ function importOptions(item) {
 
 function buildUploadForm(item) {
   let chosenFile = null
+  const editable = canEdit()
   const opts = importOptions(item)
   return el('div', { class: 'form' },
     dropzone('Drop an audio file here, or press to browse', 'MP3, WAV, M4A, OGG, FLAC or WebM, up to 64 MB', (f) => { chosenFile = f }),
     opts.node,
     el('div', { class: 'form-actions' },
-      el('span', { class: 'quiet' }, 'Processed with ffmpeg to 44.1 kHz stereo MP3.'),
+      el('span', { class: 'quiet' }, editable ? 'Processed with ffmpeg to 44.1 kHz stereo MP3.' : 'Processed with ffmpeg to 44.1 kHz stereo MP3 · owner sign-in required to upload.'),
       key('Upload & process', {
         kind: 'main',
-        busyOff: true,
-        disabled: state.busy,
+        busyOff: editable,
+        disabled: !editable || state.busy,
+        title: editable ? undefined : 'Owner sign-in required',
         onClick: async () => {
+          if (!editable) return
           if (!chosenFile) return toast('Pick or drop an audio file first', 'err')
           const o = opts.read()
           setBusy(true, 'Processing the uploaded file…')
@@ -1057,6 +1101,7 @@ function buildUploadForm(item) {
 }
 
 function buildUrlImportForm(item) {
+  const editable = canEdit()
   const urlEl = el('input', { type: 'url', inputmode: 'url', placeholder: 'https://example.com/sound.mp3' })
   const opts = importOptions(item)
   return el('div', { class: 'form' },
@@ -1066,9 +1111,11 @@ function buildUrlImportForm(item) {
       el('span', { class: 'quiet' }, state.status?.tools?.ytDlp ? 'Direct audio links and yt-dlp page links.' : 'Direct audio file links (.mp3, .wav, .ogg, .m4a, .flac).'),
       key('Fetch & process', {
         kind: 'main',
-        busyOff: true,
-        disabled: state.busy,
+        busyOff: editable,
+        disabled: !editable || state.busy,
+        title: editable ? undefined : 'Owner sign-in required',
         onClick: async () => {
+          if (!editable) return
           const rawUrl = urlEl.value.trim()
           if (!rawUrl) return toast('Paste an audio URL first', 'err')
           setBusy(true, 'Downloading and processing the link…')
@@ -1091,13 +1138,17 @@ function buildUrlImportForm(item) {
 // ── Radio stations ──────────────────────────────────────────────────────────
 
 function renderRadioSidebarHead() {
+  const editable = canEdit()
   const head = [
     el('div', { class: 'station-head' },
       el('span', { class: 'station-count' }, `FM stations · ${state.stations.length}`),
       key(state.showNewStationForm ? 'Cancel' : 'New station', {
         kind: state.showNewStationForm ? undefined : 'main',
         id: 'btn-new-station',
+        disabled: !editable,
+        title: editable ? undefined : 'Owner sign-in required to add stations',
         onClick: () => {
+          if (!editable) return
           state.showNewStationForm = !state.showNewStationForm
           renderRadioSidebarHead()
         },
@@ -1105,7 +1156,7 @@ function renderRadioSidebarHead() {
     ),
   ]
 
-  if (state.showNewStationForm) {
+  if (editable && state.showNewStationForm) {
     let pickedAccent = ACCENT_SWATCHES[3]
     const nameIn = el('input', { type: 'text', placeholder: 'Mission Lo-Fi' })
     const freqIn = el('input', { type: 'text', inputmode: 'decimal', placeholder: '101.5', value: '101.5' })
@@ -1206,6 +1257,7 @@ function renderRadioDetail() {
   const st = state.stations.find((s) => s.id === state.selectedStationId)
   if (!st) return renderDetailEmpty()
   waveformRegistry.clear()
+  const editable = canEdit()
 
   const nameIn = el('input', { type: 'text', value: st.name })
   const freqIn = el('input', { type: 'text', inputmode: 'decimal', value: st.freq })
@@ -1224,8 +1276,10 @@ function renderRadioDetail() {
             el('span', { class: 'mono' }, st.id),
             el('span', { class: 'tag' }, `${st.tracks.length} track${st.tracks.length === 1 ? '' : 's'}`),
             el('span', { class: 'mono' }, fmtSec(st.totalDuration)),
+            st.bpm ? el('span', { class: 'tag' }, `${st.bpm} BPM`) : null,
             st.builtin ? el('span', { class: 'tag' }, 'Built-in') : null,
           ),
+          !editable && st.subtitle ? el('p', { class: 'quiet' }, st.subtitle) : null,
         ),
       ),
     ),
@@ -1233,7 +1287,10 @@ function renderRadioDetail() {
       !st.builtin
         ? key('Delete station', {
             kind: 'danger',
+            disabled: !editable,
+            title: editable ? undefined : 'Owner sign-in required',
             onClick: async () => {
+              if (!editable) return
               if (!confirm(`Delete radio station "${st.name}"?`)) return
               try {
                 await api(`/api/radio/stations/${encodeURIComponent(st.id)}?deleteFiles=true`, { method: 'DELETE' })
@@ -1261,7 +1318,10 @@ function renderRadioDetail() {
     el('div', { class: 'form-actions' },
       el('span', { class: 'quiet' }, 'Stations and playlists write to engine/page/sound/ai/manifest.json for the in-car radio.'),
       key('Save station', {
+        disabled: !editable,
+        title: editable ? undefined : 'Owner sign-in required',
         onClick: async () => {
+          if (!editable) return
           try {
             await api(`/api/radio/stations/${encodeURIComponent(st.id)}`, json('PATCH', {
               name: nameIn.value,
@@ -1317,13 +1377,16 @@ function renderRadioDetail() {
         el('div', { class: 'row-id' }, `${fmtSec(tr.duration)}${tr.bpm ? ` · ${tr.bpm} BPM` : ''} · ${tr.config?.prompt ? tr.config.prompt.slice(0, 110) : (tr.artist || tr.file || '')}`),
       ),
       el('div', { class: 'track-actions' },
-        el('button', { class: 'mini-key', type: 'button', disabled: idx === 0, 'aria-label': `Move ${tr.title} up`, onClick: () => void move(-1) }, '↑'),
-        el('button', { class: 'mini-key', type: 'button', disabled: idx === st.tracks.length - 1, 'aria-label': `Move ${tr.title} down`, onClick: () => void move(1) }, '↓'),
+        el('button', { class: 'mini-key', type: 'button', disabled: !editable || idx === 0, title: editable ? undefined : 'Owner sign-in required', 'aria-label': `Move ${tr.title} up`, onClick: () => editable && void move(-1) }, '↑'),
+        el('button', { class: 'mini-key', type: 'button', disabled: !editable || idx === st.tracks.length - 1, title: editable ? undefined : 'Owner sign-in required', 'aria-label': `Move ${tr.title} down`, onClick: () => editable && void move(1) }, '↓'),
         el('button', { class: 'mini-key wide', type: 'button', onClick: () => void loadItemDetail(tr.itemId) }, 'Edit'),
         el('button', {
           class: 'mini-key wide danger',
           type: 'button',
+          disabled: !editable,
+          title: editable ? undefined : 'Owner sign-in required',
           onClick: async () => {
+            if (!editable) return
             try {
               await api(`/api/radio/stations/${encodeURIComponent(st.id)}/tracks/${encodeURIComponent(tr.id)}`, { method: 'DELETE' })
               toast(`Removed "${tr.title}" from ${st.name}`, 'ok')
@@ -1378,17 +1441,19 @@ function renderRadioDetail() {
     el('div', { class: 'panel-head' }, el('h3', { class: 'panel-title' }, 'Add a track'), addTabs),
     buildAddRadioTrackForm(st),
   )
-
   mount($('#detail'), head, settings, pending, playlist, el('div', { class: 'vx-groove', role: 'separator' }), add)
 }
 
 function buildAddRadioTrackForm(st) {
+  const editable = canEdit()
+  const lockTip = 'Owner sign-in required'
   const titleIn = el('input', { type: 'text', placeholder: 'Embarcadero Midnight' })
   const artistIn = el('input', { type: 'text', placeholder: 'Optional artist or credit' })
   const bpmIn = el('input', { type: 'number', inputmode: 'numeric', min: '40', max: '220', value: String(st.bpm || 110) })
   const stageOnly = el('input', { type: 'checkbox', checked: false })
   const stageSwitch = switchRow(stageOnly, 'Stage as draft', 'Audition before it joins the playlist')
   const addRequest = async (busyLabel, path, init, okMsg) => {
+    if (!editable) return
     setBusy(true, busyLabel)
     try {
       const res = await api(path, init)
@@ -1418,9 +1483,11 @@ function buildAddRadioTrackForm(st) {
         el('span', { class: 'quiet' }, 'Normalized to −16 LUFS for balanced car radio playback.'),
         key('Generate & add', {
           kind: 'main',
-          busyOff: true,
-          disabled: state.busy,
+          busyOff: editable,
+          disabled: !editable || state.busy,
+          title: editable ? undefined : lockTip,
           onClick: () => {
+            if (!editable) return
             if (!promptIn.value.trim()) return toast('Enter a music prompt first', 'err')
             void addRequest('Generating a radio track…', tracksPath, json('POST', {
               sourceType: 'generate',
@@ -1450,9 +1517,11 @@ function buildAddRadioTrackForm(st) {
         el('span', { class: 'quiet' }, 'Keeps the full song, normalized to −16 LUFS.'),
         key('Upload track', {
           kind: 'main',
-          busyOff: true,
-          disabled: state.busy,
+          busyOff: editable,
+          disabled: !editable || state.busy,
+          title: editable ? undefined : lockTip,
           onClick: async () => {
+            if (!editable) return
             if (!file) return toast('Pick an audio file first', 'err')
             const params = new URLSearchParams({
               filename: file.name,
@@ -1482,9 +1551,11 @@ function buildAddRadioTrackForm(st) {
         el('span', { class: 'quiet' }, 'Fetches the link, normalizes to −16 LUFS and adds it to the station.'),
         key('Import track', {
           kind: 'main',
-          busyOff: true,
-          disabled: state.busy,
+          busyOff: editable,
+          disabled: !editable || state.busy,
+          title: editable ? undefined : lockTip,
           onClick: () => {
+            if (!editable) return
             if (!urlIn.value.trim()) return toast('Paste an audio URL first', 'err')
             void addRequest('Importing the track from the link…', tracksPath, json('POST', {
               sourceType: 'url',
@@ -1508,9 +1579,10 @@ function buildAddRadioTrackForm(st) {
       el('span', { class: 'quiet' }, 'Copies a library track into this playlist.'),
       key('Add to station', {
         kind: 'main',
-        busyOff: candidates.length > 0,
-        disabled: state.busy || !candidates.length,
-        onClick: () => void addRequest('Adding the track…', tracksPath, json('POST', {
+        busyOff: editable && candidates.length > 0,
+        disabled: !editable || state.busy || !candidates.length,
+        title: editable ? undefined : lockTip,
+        onClick: () => editable && void addRequest('Adding the track…', tracksPath, json('POST', {
           sourceType: 'existing',
           sourceId: srcSelect.value,
           title: titleIn.value.trim() || undefined,
@@ -1635,13 +1707,23 @@ $('#btn-save-all').addEventListener('click', async () => {
   }
 })
 
+$('#btn-auth-login')?.addEventListener('click', () => {
+  location.assign(state.status?.auth?.loginUrl || '/auth/login')
+})
+$('#btn-auth-logout')?.addEventListener('click', () => {
+  location.assign(state.status?.auth?.logoutUrl || '/auth/logout')
+})
+
 $('#btn-mcp-info').addEventListener('click', () => {
   const dlg = $('#mcp-dialog')
   const section = (title, body) => el('div', { class: 'mcp-section' }, el('h3', {}, title), body)
+  const httpHint = isAccessMode()
+    ? `POST ${location.origin}/mcp\nHeader: Authorization: Bearer <AUDIO_MCP_TOKEN>  (or Cloudflare Access Service Token)`
+    : `POST ${location.origin}/mcp  (MCP 2025-03-26, JSON-RPC 2.0)`
   mount($('#mcp-body'),
     el('p', {}, 'AI agents (Claude Code, Codex, Antigravity, Cursor) can read prompts, regenerate sounds, import files and links, save drafts and run the FM stations through the ', el('code', {}, 'voxelwright-audio'), ' MCP server.'),
     section('Stdio MCP (wired in .mcp.json and .codex/config.toml)', el('pre', { class: 'vx-recess code' }, JSON.stringify({ mcpServers: { 'voxelwright-audio': { command: 'node', args: ['engine/sound/workbench/mcp.mjs'] } } }, null, 2))),
-    section('Streamable HTTP endpoint (live-synced with this tab)', el('pre', { class: 'vx-recess code' }, `POST ${location.origin}/mcp  (MCP 2025-03-26, JSON-RPC 2.0)`)),
+    section('Streamable HTTP endpoint (live-synced with this tab)', el('pre', { class: 'vx-recess code' }, httpHint)),
     section('Tools (17)', el('pre', { class: 'vx-recess code' }, [
       'audio_status, audio_list, audio_get, audio_update_config',
       'audio_regenerate, audio_import_file, audio_import_url',
@@ -1662,6 +1744,7 @@ const isControl = (node) => Boolean(node?.closest?.('button, [role="tab"], [role
 document.addEventListener('keydown', (e) => {
   const focus = document.activeElement
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+    if (!canEdit()) return
     const d = state.selectedDetail?.drafts?.find((x) => x.draftId === state.selectedDraftId) || state.selectedDetail?.drafts?.[0]
     if (d) {
       e.preventDefault()
@@ -1685,14 +1768,16 @@ document.addEventListener('keydown', (e) => {
     void loadItemDetail(list[nextIdx].id).then(() => {
       $(`#item-list [data-id="${CSS.escape(list[nextIdx].id)}"]`)?.scrollIntoView({ block: 'nearest' })
     })
-  } else if (e.key.toLowerCase() === 'r' && state.selectedDetail && !state.busy) {
+  } else if (e.key.toLowerCase() === 'r' && canEdit() && state.selectedDetail && !state.busy) {
     e.preventDefault()
     void runRegenerate(state.selectedDetail.id, {})
   }
 })
 
-// Live sync: MCP agent actions update this tab at once.
+// Live sync: MCP agent actions update this tab at once (owner sessions only).
 function connectEvents() {
+  if (state.eventsConnected) return
+  state.eventsConnected = true
   const es = new EventSource('/api/events')
   es.onmessage = (ev) => {
     try {
@@ -1712,5 +1797,4 @@ adopt($('#deck'))
 adopt($('#transport'))
 adopt($('#workspace > .split'))
 adopt($('#mcp-dialog'))
-connectEvents()
 void loadLibrary({ keepSelection: false })

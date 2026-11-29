@@ -232,6 +232,10 @@
     "deploy/yt-egg-server/server.py": "lines:^(HOST|PORT|MAX_DURATION_SEC|MAX_OUTPUT_BYTES|MAX_CACHE_BYTES|MAX_CONCURRENT|RATE_LIMIT_MAX|RATE_LIMIT_WINDOW_SEC|FORMAT_SELECTOR) =",
     "deploy/yt-egg-server/voxelwright-yt-egg.service": "file"
   },
+  "deploy/audio-server/README.md": {
+    "deploy/audio-worker.mjs": "lines:^const (SESSION_COOKIE|SESSION_MAX_AGE_SEC|JWKS_TTL_MS) =",
+    "deploy/audio-server/voxelwright-audio.service": "file"
+  },
   "engine/README.md": {
     "engine/package.json": [
       "scripts"
