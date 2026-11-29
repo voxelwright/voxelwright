@@ -104,6 +104,8 @@ struct Out {
   // Where it is in the piece's cells and which way its smooth normal looks there, for its detail atlas (#257).
   @location(9) tex: vec3f,
   @location(10) own: vec3f,
+  // Whether the face is the inside of a smooth thing's skin: no smooth words on a thing that has them.
+  @location(11) @interpolate(flat) inner: u32,
 }
 const NEAR = 1.0;
 const FAR = 100000.0;
@@ -138,7 +140,9 @@ fn unfold(word: u32) -> vec3f {
   out.open = 1.0;
   // (Only on things finer than the world's cells: the core's bodies, a held block of the world, stay as they were.)
   let word = words[vi & 3u];
-  out.hasSmooth = select(0u, word >> 31u, u.smoothOn != 0.0 && u.cell < 1.0);
+  // (smoothOn: 0 for a thing with no smooth words, under 0 for one whose smooth faces are turned off, else 1 or 2.)
+  out.hasSmooth = select(0u, word >> 31u, u.smoothOn > 0.0 && u.cell < 1.0);
+  out.inner = select(0u, 1u - (word >> 31u), u.smoothOn != 0.0 && u.cell < 1.0);
   var lit = n;
   var shaped = p;
   if (out.hasSmooth != 0u) {
@@ -223,11 +227,13 @@ fn street(back: vec3f, open: f32) -> vec3f { return streetEnv(back, open, 0.055)
 // and the sun is a hard small spot in the coat.
 fn clearCoat(col: vec3f, albedo: vec3f, n: vec3f, rd: vec3f, direct: f32, open: f32) -> vec3f {
   let glance = min(1.0 - clamp(dot(-rd, n), 0.0, 1.0), 0.84);
-  let f = 0.04 + 0.92 * pow(glance, 5.0);
+  // (More of a mirror head on than Schlick gives a clear coat, and sooner toward a glance: against photographs the
+  // true four in a hundred read as chalk, a body with no sky on its bonnet and no street along its doors.)
+  let f = 0.08 + 0.88 * pow(glance, 4.0);
   let back = reflect(rd, n);
   let toSun = max(dot(back, u.sun), 0.0);
   let sunScale = g.lightSun.rgb * mix(0.25, 1.25, g.day);
-  let sheen = sunScale * (pow(toSun, 22.0) * direct * 0.35 * mix(vec3f(1.0), albedo, 0.55));
+  let sheen = sunScale * (pow(toSun, 22.0) * direct * 0.22 * mix(vec3f(1.0), albedo, 0.55));
   // (The spot no smaller than a hand at a few metres: a corner's normal is good to a degree or two, and a spot as
   // small as the sun's own ran along a fender's crease in steps, a plate of white to each cell.)
   let coat = sunScale * (pow(toSun, 56.0) * direct * 0.8);
@@ -386,8 +392,8 @@ fn paneBand(in: Out, dx: vec3f, dy: vec3f) -> f32 {
   else { albedo = paint(in.kind, vec3i(floor(inside)) + u.cells, in.n, 1.0, fract(inside), 1.0 / (max(length(in.seen), 1.0) * u.tanHalf * 0.0022)); }
   // Paint is on a car's outside. A face of a painted cell with no smooth words, on a thing that has them, looks into
   // its cabin: the inside of its skin, which is its lining and dark. (Painted, the far pillar showed through the
-  // windows as a second car within the first.)
-  let lining = polished && in.hasSmooth == 0u && u.smoothOn != 0.0 && u.cell < 1.0;
+  // windows as a second car within the first.) So whether its smooth faces are drawn smooth or not.
+  let lining = polished && in.inner != 0u;
   if (lining) { albedo = vec3f(0.012, 0.012, 0.014); }
   // Its detail over its cells' own colour, and how far the picture has a lamp here.
   var lens = 0.0;
@@ -476,11 +482,12 @@ fn paneBand(in: Out, dx: vec3f, dy: vec3f) -> f32 {
   let dynLamp = lamp && u.lampAxis != 0.0;
   var col = shade(albedo, n, rd, u.sun, direct, open, select(rough, 0.18, dynLamp), select(m.glow * (1.0 - brokenLamp), 0.0, dynLamp));
   // A lamp the picture draws shines as the picture has it: a tail lamp where it is red, brightest where it is.
-  // (A red one at a third of the strength a lamp of cells has: the whole of a lens shines here and not a few cells of
-  // it, and at full strength the picture's tone took a braking car's lamps to white, as its reversing lamps are.)
+  // (A red one at a fifth of the strength a lamp of cells has, and two fifths when braking: the whole of a lens
+  // shines here and not a few cells of it, and at full strength the picture's tone took a braking car's lamps to
+  // white, as its reversing lamps are.)
   if (dynLamp) {
     var shine = vehicleLamp(in, albedo) * (1.0 - brokenLamp);
-    if (pictured) { shine *= lens * smoothstep(0.02, 0.22, dot(albedo, vec3f(0.3, 0.6, 0.1))) * select(1.0, 0.3, shine.g < shine.r * 0.2); }
+    if (pictured) { shine *= lens * smoothstep(0.02, 0.22, dot(albedo, vec3f(0.3, 0.6, 0.1))) * select(1.0, select(0.22, 0.42, shine.r > 5.0), shine.g < shine.r * 0.2); }
     col += shine;
   }
   if (polished && !lining) { col = mix(col, select(carPaint(col, in.facing, rd, direct), clearCoat(col, albedo, n, rd, direct, open), soft), coat); }
@@ -1511,7 +1518,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         f[base + 36] = m01; f[base + 37] = m11; f[base + 38] = m21; f[base + 39] = lamps ? lamps[2] : 0
         f[base + 40] = m02; f[base + 41] = m12; f[base + 42] = m22; f[base + 43] = lamps ? lamps[3] : 0
         // (Smooth only once its smooth words have come: until then every face of it is as it was cut.)
-        f[base + 44] = piece.born.smooth ? smoothF : 0
+        f[base + 44] = piece.born.smooth ? smoothF || -1 : 0
         f[base + 45] = mirrorsF
         f[base + 46] = (piece.deform?.front ?? 0) >= 2 ? 1 : 0
         f[base + 47] = piece.detail ?? 0

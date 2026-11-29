@@ -43,7 +43,7 @@ const SEAM = [12, 12, 14], ARCH = [14, 14, 16], PANE = [9, 10, 12], CLEAR = [34,
 /** How wide the black band round a pane is, in texels (4.5 cm), and over how many it ends. */
 const BAND = 7, BAND_EDGE = 1.5
 /** A seam is a line: as long as this at least, in texels (15 cm), and no wider on the whole than this. */
-const SEAM_LONG = 24, SEAM_WIDE = 6
+const SEAM_LONG = 24, SEAM_WIDE = 4.5
 /** A lamp this far down a view (of its height, from the top) is a reflector or a fog lamp, and does not light. */
 const LAMPS_ABOVE = 0.62
 
@@ -336,7 +336,7 @@ export function detailOf({ kinds, size, sheet, mats, paint, feet = [], badges = 
       // takes it. On a car painted a hue it is told by the hue; on a grey one by how near the grey it is.
       if (cls[t] === TRIM) {
         const mx = Math.max(r, g, b), mn = Math.min(r, g, b)
-        if (hued ? (mx - mn) / Math.max(mx, 1) > 0.45 && [r, g, b].indexOf(mx) === hue : Math.max(Math.abs(r - body[0]), Math.abs(g - body[1]), Math.abs(b - body[2])) < 30) cls[t] = PAINT
+        if (hued ? (mx - mn) / Math.max(mx, 1) > 0.3 && [r, g, b].indexOf(mx) === hue : Math.max(Math.abs(r - body[0]), Math.abs(g - body[1]), Math.abs(b - body[2])) < 30) cls[t] = PAINT
       }
       isPaint[t] = cls[t] === PAINT ? 1 : 0
     }
