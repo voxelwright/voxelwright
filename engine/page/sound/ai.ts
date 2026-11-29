@@ -312,6 +312,15 @@ export function createAiAudio(
       Object.keys(m.sfx).length > 0
     )
 
+  const CORE_WARMUP = ['world_step', 'world_crack', 'world_boom', 'hit_brick', 'hit_concrete', 'break_brick', 'radio_click', 'radio_whoosh']
+  let warmed = false
+  const maybeWarmup = () => {
+    if (warmed || !manifestLoaded || mode !== 'ai' || context.state !== 'running') return
+    warmed = true
+    warmup(CORE_WARMUP)
+  }
+  context.addEventListener('statechange', maybeWarmup)
+
   const manifestUrl = opts.manifestUrl ?? resolveDefaultManifestUrl()
   const ready: Promise<boolean> = fetch(manifestUrl, { cache: 'no-cache' })
     .then((res) => (res.ok ? res.json() : null))
@@ -327,10 +336,8 @@ export function createAiAudio(
         }
         manifestBaseUrl = manifestUrl
         manifestLoaded = hasAnyAssets(manifest)
-        if (manifestLoaded && mode === 'ai') {
-          // Warm up core beds and common impacts lazily after manifest arrives.
-          warmup(['world_step', 'world_crack', 'world_boom', 'hit_brick', 'hit_concrete', 'break_brick', 'radio_click', 'radio_whoosh'])
-        }
+        // Defer MP3 warmup until audio is actually unlocked (`running`) so cold page load stays under the wire budget.
+        maybeWarmup()
       }
       return manifestLoaded
     })
@@ -631,7 +638,7 @@ export function createAiAudio(
 
     const entry = manifest.beds[bedName]
     if (!buffers.has(entry.file)) {
-      if (value > 0.005) void loadBuffer(entry.file).then(() => refreshBeds())
+      if (value > 0.005 && context.state === 'running') void loadBuffer(entry.file).then(() => refreshBeds())
       return false
     }
 
