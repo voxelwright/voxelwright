@@ -341,9 +341,11 @@ html.phone-open [data-panel="phone-toast"] { display: none !important; }
 .ph-island-body {
   font: 500 11.5px/1.25 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   color: rgba(235, 240, 248, 0.78);
-  white-space: nowrap;
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
   margin-top: 2px;
 }
 .ph-island-cta {

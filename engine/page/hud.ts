@@ -274,6 +274,7 @@ export function hud(input: Input): Hud {
     return true
   })
   const notice = (text: string, ms = 4000) => {
+    while (notices.childElementCount >= 1) notices.firstElementChild?.remove()
     const n = document.createElement('p')
     n.textContent = text
     // Under what a realm's rules show (page/hands.ts puts their cards where notices go): a notice over a card hid both (seen November 14).
@@ -307,6 +308,7 @@ export function hud(input: Input): Hud {
     choosing = mine
     return mine
   }
+  let cardCollapseTimer: ReturnType<typeof setTimeout> | undefined
   const shown = new Set<{ text: string; at: () => readonly [number, number, number] | null; el: HTMLElement }>()
   const panels = new Map<string, HTMLElement>()
   return {
@@ -335,15 +337,43 @@ export function hud(input: Input): Hud {
     notice,
     choose,
     card(c) {
+      clearTimeout(cardCollapseTimer)
+      cardCollapseTimer = undefined
+      card.classList.remove('collapsed')
       card.hidden = !c
       if (!c) return
+      const head = document.createElement('div')
+      head.className = 'card-head'
       const title = document.createElement('h2')
       title.textContent = c.title
+      head.append(title)
+      let toggle: HTMLButtonElement | null = null
+      if (c.rows.length > 4) {
+        toggle = document.createElement('button')
+        toggle.type = 'button'
+        toggle.className = 'card-toggle'
+        toggle.title = 'Collapse or expand controls'
+        const syncToggle = (collapsed: boolean) => {
+          card.classList.toggle('collapsed', collapsed)
+          toggle!.setAttribute('aria-expanded', String(!collapsed))
+          toggle!.textContent = collapsed ? 'Controls ▸' : '▾'
+        }
+        syncToggle(false)
+        toggle.addEventListener('click', (e) => {
+          e.stopPropagation()
+          clearTimeout(cardCollapseTimer)
+          cardCollapseTimer = undefined
+          syncToggle(!card.classList.contains('collapsed'))
+          toggle!.blur()
+        })
+        head.append(toggle)
+        cardCollapseTimer = setTimeout(() => { syncToggle(true) }, 3500)
+      }
       // One line under the title (a car's top speed and 0 to 100), when there is one.
       const note = document.createElement('p')
       note.className = 'note'
       note.textContent = c.note ?? ''
-      card.replaceChildren(title, ...(c.note ? [note] : []), ...c.rows.map(([key, what]) => { const p = document.createElement('p'), k = document.createElement('kbd'); k.textContent = key; p.append(k, what); return p }))
+      card.replaceChildren(head, ...(c.note ? [note] : []), ...c.rows.map(([key, what]) => { const p = document.createElement('p'), k = document.createElement('kbd'); k.textContent = key; p.append(k, what); return p }))
     },
     cue(text, at, tap) {
       const e = document.createElement('p'), cue = { text, at, el: e }

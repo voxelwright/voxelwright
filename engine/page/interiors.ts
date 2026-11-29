@@ -383,6 +383,7 @@ html.choosing [data-panel="store-markers"] { display: none !important; }
 }
 @media (pointer: coarse) {
   .sm-pin.near { min-height: 44px; padding: 8px 15px 8px 10px; }
+  .sm-pin.near .sm-key { display: none; }
 }
 .sm-key {
   display: inline-flex;
@@ -1174,9 +1175,10 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
         listEl.append(row)
       }
       const foot = card.querySelector('.sc-foot')!
+      const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
       foot.textContent = allDone
-        ? `→ Head to Checkout Lane (${Math.max(1, Math.round(chkDist))} m) · Press E`
-        : 'Follow pink markers & store radar · Press E at shelf'
+        ? (touch ? `→ Head to Checkout Lane (${Math.max(1, Math.round(chkDist))} m) · Tap Use` : `→ Head to Checkout Lane (${Math.max(1, Math.round(chkDist))} m) · Press E`)
+        : (touch ? 'Follow pink markers & store radar · Tap Use at shelf' : 'Follow pink markers & store radar · Press E at shelf')
       checklistPanel.replaceChildren(card)
       return
     }
@@ -1184,6 +1186,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     // Restaurant Pickup Status Card (clean 2-line HUD summary!)
     if (pk) {
       const ready = pk.ready
+      const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
       const d = Math.max(1, Math.round(Math.hypot(localX - bp.pickupPoint[0], localZ - bp.pickupPoint[1])))
       const card = document.createElement('div')
       card.className = `sc-card ${ready ? 'done' : ''}`
@@ -1199,8 +1202,8 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
       `
       card.querySelector('.sc-store')!.textContent = pk.label
       card.querySelector('.sc-foot')!.textContent = ready
-        ? 'Head to the DoorSmash Pickup Rack · Press E'
-        : `${pk.delayReason ?? 'Still prepping'} · Press E at counter to nudge`
+        ? (touch ? 'Head to the DoorSmash Pickup Rack · Tap Use' : 'Head to the DoorSmash Pickup Rack · Press E')
+        : `${pk.delayReason ?? 'Still prepping'} · ${touch ? 'Tap Use at counter to nudge' : 'Press E at counter to nudge'}`
       checklistPanel.replaceChildren(card)
     }
   }
@@ -1239,6 +1242,8 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     renderChecklistHud()
   }
 
+  const isTouch = () => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
+
   const enter = (enterOpts: InteriorEnterOptions): InteriorBlueprint => {
     if (active) exit()
     const bp = blueprintFor(enterOpts.place, enterOpts.driverQueueCount ?? 2)
@@ -1246,6 +1251,8 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     currentPlace = enterOpts.place
     currentEnter = enterOpts
     active = true
+    const eng = (globalThis as { engine?: { me?: { on?: boolean; walk?: (on: boolean) => void } } }).engine
+    if (eng?.me && !eng.me.on && typeof eng.me.walk === 'function') eng.me.walk(true)
     roomOrigin = [Math.round(enterOpts.place.x * M), INTERIOR_ALT_CELLS, Math.round(enterOpts.place.z * M)]
     streetAnchor = [Math.round(enterOpts.returnPose.x * M), Math.round(enterOpts.returnPose.y * M), Math.round(enterOpts.returnPose.z * M)]
     localX = bp.exitPoint[0]
@@ -1278,7 +1285,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     })
     opts.onSfx?.('door')
     opts.onEnterChanged?.(true, enterOpts.place)
-    opts.hud.notice(`Entered ${bp.name} · walk with WASD · E to interact`, 3800)
+    opts.hud.notice(isTouch() ? `Entered ${bp.name} · tap Use to interact` : `Entered ${bp.name} · WASD to walk · E to interact`, 2600)
     return bp
   }
 
@@ -1427,13 +1434,15 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
             nearMarkerId = 'checkout'
             handledByMarker = true
           }
-          wantText = shopTask ? `E  Checkout & Load Cart (${pk.label})` : `E  Pick up ${pk.label}`
+          const keyPrefix = isTouch() ? '' : 'E  '
+          wantText = shopTask ? `${keyPrefix}Checkout & Load Cart (${pk.label})` : `${keyPrefix}Pick up ${pk.label}`
           wantAt = toWorldCells(currentBp.pickupPoint[0], 1.55, currentBp.pickupPoint[1] + 0.5)
           wantAct = pk.onPickup
         } else {
           const secs = Math.max(1, Math.ceil(pk.delayRemainingS ?? 5))
           wantKey = `pickup:${pk.orderId}:wait:${secs}`
-          wantText = `E  Ask staff (${pk.delayReason ?? 'Still prepping'} · ${secs}s)`
+          const keyPrefix = isTouch() ? '' : 'E  '
+          wantText = `${keyPrefix}Ask staff (${pk.delayReason ?? 'Still prepping'} · ${secs}s)`
           wantAt = toWorldCells(currentBp.pickupPoint[0], 1.55, currentBp.pickupPoint[1] + 0.5)
           wantAct = () => pk.onNudge?.()
         }

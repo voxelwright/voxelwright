@@ -157,7 +157,7 @@ export function layout(s: DriveTouchSettings, steer: Steer, view: { width: numbe
     return driving + steering
   }
   const room = view.width - 28 - (view.portrait ? 0 : 118) - 24
-  let k = s.size * (view.portrait ? 0.84 : 1)
+  let k = s.size * (view.portrait ? 0.84 : 0.86)
   if (widths(k) > room) k *= room / widths(k)
   // And low: the driving thumb's cluster (108 + 10 + 56 tall) within the lower half at Medium, a little lower at
   // Small and a little higher at Large (or on a short screen the sizes would all be one), allowing 35 px of safe area

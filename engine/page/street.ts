@@ -2137,10 +2137,12 @@ export function street(o: {
     return { id: 0, cells: n, size: [W, H, D] as [number, number, number], com: [0, 0, 0] as [number, number, number], low: [0, 0, 0] as [number, number, number], faces: facesOf(cells, [W, H, D]) } satisfies Born
   })
   const headsShown = new Set<(typeof heads)[number]>()
+  const headsSeenScratch = new Set<(typeof heads)[number]>()
   const HEAD_FRONT = { front: 0 } as Model
   /** The heads within 120 m and in view, each showing its road's lights as they are now. */
   const showHeads = (view: View, t: number) => {
-    const eye = view.eye, R = 1200, seen = new Set<(typeof heads)[number]>()
+    const eye = view.eye, R = 1200, seen = headsSeenScratch
+    seen.clear()
     for (let gx = Math.floor((eye[0] - R) / GRID); gx <= Math.floor((eye[0] + R) / GRID); gx++) for (let gz = Math.floor((eye[2] - R) / GRID); gz <= Math.floor((eye[2] + R) / GRID); gz++) for (const i of headGrid.get(cell(gx, gz)) ?? []) {
       const h = heads[i], r = roads.get(h.key)
       if (!r || Math.hypot(h.x - eye[0], h.z - eye[2]) > R) continue
@@ -2245,9 +2247,13 @@ export function street(o: {
     return cars[Math.floor(random() * cars.length)]
   }
   const parkedFill = (s: Slot, hour: number) => (s.mapped ? 0.8 : 0.6) * (hour < 7 || hour > 20 ? 1.15 : 1)
+  let parkAt = -Infinity, parkEyeX = 0, parkEyeZ = 0
   const park = (eye: readonly number[], hour: number) => {
     const cars = carModels()
     if (!cars.length) return
+    const now = performance.now()
+    if (filled && Math.hypot(eye[0] - parkEyeX, eye[2] - parkEyeZ) < 40 && now - parkAt < 250) return
+    parkAt = now; parkEyeX = eye[0]; parkEyeZ = eye[2]
     const seen = new Set<number>()
     for (let gx = Math.floor((eye[0] - PARKED) / GRID); gx <= Math.floor((eye[0] + PARKED) / GRID); gx++) for (let gz = Math.floor((eye[2] - PARKED) / GRID); gz <= Math.floor((eye[2] + PARKED) / GRID); gz++) {
       for (const i of slotGrid.get(cell(gx, gz)) ?? []) {
@@ -3357,7 +3363,7 @@ export function street(o: {
             if (light === 'red' && left < 95 && left > 12) emergencyCaution = true
           } else if (light === 'red' || (light === 'amber' && left - 35 > (c.v * c.v) / (2 * effBrakeStop))) {
             line(35, 'lights')
-          } else if (light === 'green' && yieldLeft && left > 30 && c.next && turning(r, c.next) === 1 && (c.held ?? 0) < 45 && oncoming(c, r, ax, az)) {
+          } else if ((light === 'green' || light === 'amber') && yieldLeft && left > 30 && c.next && turning(r, c.next) === 1 && (c.held ?? 0) < 45 && oncoming(c, r, ax, az)) {
             line(35, 'oncoming')
           }
           // (Counted as it crosses the line: a left turn on green, and whether anything came the other way then.)
@@ -4623,7 +4629,7 @@ export function street(o: {
       wanted(eye)
       probes = filled ? 8 : 400
       // Moved far at once (a jump, a portal, the checks): the traffic round the new place is there already.
-      if (lastEye && Math.hypot(eye[0] - lastEye[0], eye[2] - lastEye[2]) > 1500) { for (const c of [...traffic, ...depotCars, ...trams]) hide(c); traffic.length = 0; depotCars.length = 0; trams.length = 0; holds.clear(); filled = false }
+      if (lastEye && Math.hypot(eye[0] - lastEye[0], eye[2] - lastEye[2]) > 1500) { for (const c of [...traffic, ...depotCars, ...trams]) hide(c); traffic.length = 0; depotCars.length = 0; trams.length = 0; holds.clear(); filled = false; parkAt = -Infinity }
       lastEye = [eye[0], eye[1], eye[2]]
       let tl = performance.now()
       const lap = (n: string) => { const now = performance.now(); laps[n] = (laps[n] ?? 0) + ((now - tl) - (laps[n] ?? 0)) * 0.1; tl = now }
@@ -4698,7 +4704,7 @@ export function street(o: {
       for (const c of living) hide(c)
       traffic.length = 0; depotCars.length = 0; trams.length = 0; parked.clear(); gone.clear(); holds.clear(); living.clear(); cables.length = 0; pending.clear(); heard = o.shocks.length
       cue?.remove(); cue = null; beside?.(); beside = null
-      rng = 0x2545f491; filled = false
+      rng = 0x2545f491; filled = false; parkAt = -Infinity
     },
     count(view, r = 1500) {
       const eye = view.eye, seen = (x: number, y: number, z: number) => {

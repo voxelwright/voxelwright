@@ -46,13 +46,13 @@ export interface PlayHud {
 const JUMP_SVG = '<svg class="hud-ic ic-jump" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 15V5"/><path d="M5.5 9.5L10 5l4.5 4.5"/></svg>'
 const CHUTE_SVG = '<svg class="hud-ic ic-chute" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5a7 7 0 0 1 14 0H3z"/><path d="M4.5 10.5L10 16.5l5.5-6"/><path d="M10 10.5v6"/></svg>'
 const FLY_SVG = '<svg class="hud-ic ic-fly" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 13c2.5-5 6-7.5 15-8-1.8 4.2-4.8 7-9.2 7.5"/><path d="M7.5 12.5L5 16.5"/></svg>'
-const WALK_SVG = '<svg class="hud-ic ic-walk" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 4.5v10.5"/><path d="M5.5 10.5L10 15l4.5-4.5"/><path d="M5 17.5h10"/></svg>'
+const WALK_SVG = '<svg class="hud-ic ic-walk" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10.5" cy="4.2" r="1.6"/><path d="M10 6.5l-1 4.5-2.8 5"/><path d="M9.5 10l2.8 2 1.2 4"/><path d="M7 9l3.2-1.5 2.8 1.5"/></svg>'
 const DOWN_SVG = '<svg class="hud-ic" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 5v10"/><path d="M5.5 10.5L10 15l4.5-4.5"/></svg>'
 const DRIVE_ICONS: Record<string, string> = {
-  // Pedals as pedals (#140): each a treaded plate hinged at its foot, seen from the seat; Gas tall and narrow, Brake broad.
-  gas: '<svg class="hud-ic ic-gas" viewBox="0 0 24 30" width="24" height="30" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h10l-1.5 21h-7z"/><path d="M9.5 8h5M9.7 12h4.6M9.9 16h4.2M10.1 20h3.8" stroke-width="1.8"/><path d="M5.5 27h13"/></svg>',
-  brake: '<svg class="hud-ic ic-brake" viewBox="0 0 32 26" width="30" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4.5" width="24" height="13.5" rx="3"/><path d="M8 9h16M8 13.5h16" stroke-width="1.9"/><path d="M16 18v4.5M11 22.5h10"/></svg>',
-  drift: '<svg class="hud-ic" viewBox="0 0 20 20" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 15.5c1.5-5 4.5-7 11-7"/><path d="M12.5 5.5L15.5 8.5 12.5 11.5"/><path d="M4.5 11.5c1-2.5 2.8-4 5.5-4.5" opacity="0.55"/></svg>',
+  // Pedals as pedals (#140): Gas ribbed vertical pedal; Brake disc rotor with caliper arcs; Drift twin skid tracks.
+  gas: '<svg class="hud-ic ic-gas" viewBox="0 0 24 30" width="22" height="26" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h10l-1.5 21h-7z"/><path d="M9.5 8h5M9.7 12h4.6M9.9 16h4.2M10.1 20h3.8" stroke-width="1.8"/><path d="M5.5 27h13"/></svg>',
+  brake: '<svg class="hud-ic ic-brake" viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="2.2"/><path d="M5.5 7.5a8.5 8.5 0 0 1 4-3.8" stroke-width="3"/><path d="M18.5 16.5a8.5 8.5 0 0 1-4 3.8" stroke-width="3"/></svg>',
+  drift: '<svg class="hud-ic ic-drift" viewBox="0 0 22 22" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 17c1-4 3.5-6.5 8-9"/><path d="M9.5 18c1-4 3.5-6.5 8-9"/><path d="M4.5 12.5c.6-2 1.8-3.6 3.5-4.8" opacity="0.55"/></svg>',
   horn: '<svg class="hud-ic" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5h3.2L12 5v10l-5.3-3.5H3.5z"/><path d="M15 7.5a3.5 3.5 0 0 1 0 5"/><path d="M17 5.5a6.5 6.5 0 0 1 0 9" opacity="0.6"/></svg>',
   cam: '<svg class="hud-ic" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="6" width="10.5" height="8" rx="1.5"/><path d="M13 8.8l4.5-2.3v7L13 11.2z"/></svg>',
   seat: '<svg class="hud-ic" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><circle cx="10" cy="10" r="1.6"/><path d="M4 9.5h4.4M11.6 9.5H16M10 11.6V16"/></svg>',
@@ -266,6 +266,32 @@ html:not(.first)[data-hud="wheel"].away #realm .held { opacity: 0.78; }
   color: #f4f7fc;
 }
 #realm .toolkey { touch-action: none; }
+html[data-hud] #realm .time-stop-pill {
+  position: absolute;
+  left: 50%;
+  top: max(18px, calc(env(safe-area-inset-top, 0px) + 14px));
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-radius: 3px;
+  border: 1.5px solid rgba(160, 200, 255, 0.52);
+  background: rgba(16, 24, 38, 0.84);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: #e6f0ff;
+  font: 700 11.5px/1.1 var(--hud-font);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  pointer-events: none;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
+  white-space: nowrap;
+}
+html[data-hud] #realm .time-stop-pill[hidden] { display: none; }
+@media (pointer: coarse) and (orientation: portrait) {
+  html[data-hud] #realm .time-stop-pill { top: calc(env(safe-area-inset-top, 0px) + 130px); }
+}
 
 /* ── context & quiet ── */
 #realm[data-hud="context"] .tools { left: auto; right: max(16px, env(safe-area-inset-right)); bottom: auto; top: 50%; transform: translateY(-50%); }
@@ -383,6 +409,9 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   #realm[data-hud] .act .up { --y: 94px; }
   #realm[data-hud] .act .walks { --y: 154px; }
   #realm[data-hud] .act .down { --y: 214px; }
+  html.flying #realm[data-hud] .act .down { --y: 94px; }
+  html.flying #realm[data-hud] .act .up { --y: 154px; }
+  html.flying #realm[data-hud] .act .walks { --y: 214px; }
   #realm[data-hud] .act .down[hidden] { display: none; }
 
   /* Contextual icon swapping on mobile action keys. */
@@ -413,6 +442,8 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     #realm[data-hud] .act .up { --x: 94px; --y: 28px; }
     #realm[data-hud] .act .walks { --x: 28px; --y: 96px; }
     #realm[data-hud] .act .down { --x: 94px; --y: 96px; }
+    html.flying #realm[data-hud] .act .up { --x: 94px; --y: 96px; }
+    html.flying #realm[data-hud] .act .down { --x: 94px; --y: 28px; }
     #realm[data-hud] .act .toolkey {
       --w: 112px;
       --h: 44px;
@@ -580,6 +611,16 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     justify-content: center;
   }
   html[data-hud].driving [data-panel="living"] .vx-button .hud-lbl { display: none; }
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button:is([data-act="gas"], [data-act="brake"], [data-act="drift"], [data-act="boost"]) .vx-label {
+    flex-direction: column;
+    gap: 2px;
+  }
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button:is([data-act="gas"], [data-act="brake"], [data-act="drift"], [data-act="boost"]) .hud-lbl {
+    display: block;
+    font: 700 9px/1 var(--hud-font);
+    letter-spacing: 0.02em;
+    opacity: 0.92;
+  }
   html[data-hud].driving [data-panel="living"] [data-act="seat"] { display: none !important; }
   html[data-hud].driving [data-panel="living"] [data-act="repair"][hidden] { display: none !important; }
 
@@ -776,6 +817,13 @@ export function playHud(o: {
   root.append(held)
   const toolkey = Object.assign(document.createElement('button'), { className: 'vx-button toolkey', type: 'button', innerHTML: '<span class="ic"></span><span class="name"></span>' })
   root.querySelector('.act')?.append(toolkey)
+  const timeStopPill = Object.assign(document.createElement('div'), {
+    className: 'time-stop-pill',
+    hidden: true,
+    textContent: coarse.matches ? 'TIME STOPPED' : 'TIME STOPPED · T to resume',
+  })
+  timeStopPill.setAttribute('role', 'status')
+  root.append(timeStopPill)
   adoptOne(held)
   adoptOne(toolkey)
   const next = (step: number) => { const n = o.tools.length; o.pickTool((((o.tool() + step) % n) + n) % n) }
@@ -1166,6 +1214,10 @@ export function playHud(o: {
     html.classList.toggle('arrived', now - arrived < 4500)
     // Under the canopy the middle of the picture is the cloth: the aim's dot is put away until the feet are down.
     html.classList.toggle('hung', o.me.canopy)
+    const frozen = (globalThis as { engine?: { rewind?: { state?: string } } }).engine?.rewind?.state === 'frozen'
+    if (timeStopPill.hidden === frozen) timeStopPill.hidden = !frozen
+    const stopText = touch ? 'TIME STOPPED' : 'TIME STOPPED · T to resume'
+    if (frozen && timeStopPill.textContent !== stopText) timeStopPill.textContent = stopText
   })
   return { mode, body, parts, get choosing() { return open }, choose: (on) => { byHold = false; choose(on) } }
 }

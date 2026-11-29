@@ -472,9 +472,10 @@ const SCENARIO_DEFS = [
     async run({ page, vp, check, notes, snap }) {
       const audit = await page.evaluate((safe) => {
         const sel = [
-          '#aim', '#hud', '#tools', '#card', '#where', '#minimap', '#ask-row', '#alpha-notice', '#notices',
+          '#aim', '#hud', '#tools', '#card', '#where', '#minimap', '#ask-row', '#alpha-notice', '#notices p',
           '#realm .cue.on', '#realm .act :is(.use, .up, .down, .walks, .toolkey)', '#realm .held',
-          '#realm .fold', '#realm .sky', '#realm .egg-line', '#realm .lobbies',
+          '#realm .fold', '#realm .sky', '#realm .egg-line', '#realm .lobbies', '#realm .time-stop-pill',
+          '[data-panel="social"] .vw-social-prompt', '[data-panel="social"] .vw-social-bark',
           '[data-panel="phone-trigger"]', '[data-panel="phone-toast"].show',
           '[data-panel="summon"] button', '[data-panel="drive-hud"]', '[data-panel="stunts"]',
         ].join(', ')
@@ -753,16 +754,16 @@ const SCENARIO_DEFS = [
     index: 6,
     id: 'highways-viaducts-bridges',
     title: 'Highways, Viaducts & Bridges',
-    async run({ page, target, check, notes, snap }) {
-      const bridgeRes = await page.evaluate(async (target) => {
+    async run({ page, vp, target, check, notes, snap }) {
+      const bridgeRes = await page.evaluate(async ({ target, isPortrait }) => {
         const e = globalThis.engine
         if (e.alive.riding) e.alive.mount(null)
         if (e.me.on) e.me.walk(false)
 
         // On SF/world targets, fly directly to the real US-101 Central Freeway viaduct framing downtown
         if (target !== 'city') {
-          const spot = [52313, 38, 69316]
-          const aim = [53099, 105, 67338]
+          const spot = isPortrait ? [52275, 42, 69375] : [52313, 38, 69316]
+          const aim = isPortrait ? [52410, 26, 69160] : [53099, 105, 67338]
           const dx = aim[0] - spot[0], dy = aim[1] - spot[1], dz = aim[2] - spot[2]
           const yaw = Math.atan2(dx, -dz)
           const pitch = Math.max(-0.25, Math.min(0.1, Math.atan2(dy, Math.hypot(dx, dz))))
@@ -795,7 +796,7 @@ const SCENARIO_DEFS = [
         Object.assign(e.pose, { x: bx / 10, y: (deckY + 24) / 10, z: (bz - 60) / 10, yaw: Math.PI / 2, pitch: -0.22 })
         e.me.walk(true)
         return { mode: 'city-viaduct', deckY, groundY: g }
-      }, target)
+      }, { target, isPortrait: vp.width < vp.height })
 
       await still(page, { limit: 35_000 }).catch(() => {})
       await sleep(500)
@@ -814,11 +815,12 @@ const SCENARIO_DEFS = [
     index: 7,
     id: 'doorsmash-interiors',
     title: 'DoorSmash & 3D Building Interiors',
-    async run({ page, check, notes, snap }) {
+    async run({ page, vp, check, notes, snap }) {
       const enterRes = await page.evaluate(async () => {
         const e = globalThis.engine
         if (!e.interiors || !e.delivery) return { available: false }
         if (e.alive.riding) e.alive.mount(null)
+        if (!e.me.on && typeof e.me.walk === 'function') e.me.walk(true)
         e.delivery.startShift({ focus: 'citywide' })
         const offer = e.delivery.generateOffer({ pizza: true })
         const accepted = offer ? e.delivery.acceptOffer(offer.id) : false
@@ -855,8 +857,8 @@ const SCENARIO_DEFS = [
         await page.evaluate(() => globalThis.engine.input.hold('KeyW', true))
         await sleep(450)
         await page.evaluate(() => globalThis.engine.input.hold('KeyW', false))
-        const interiorHud = await page.evaluate(() => {
-          const sel = '#notices, [data-panel="phone-toast"].show, #minimap, [data-panel="phone-trigger"], #where'
+        const interiorHud = await page.evaluate((isPhone) => {
+          const sel = '#notices p, [data-panel="phone-toast"].show, [data-panel="store-checklist"], #minimap, [data-panel="phone-trigger"], #where'
           const items = [...document.querySelectorAll(sel)].filter((el) => {
             const s = getComputedStyle(el)
             if (s.display === 'none' || s.visibility === 'hidden' || Number(s.opacity) === 0) return false
@@ -877,9 +879,19 @@ const SCENARIO_DEFS = [
               if (ox >= 4 && oy >= 4 && ox * oy > 16) overlaps.push({ a: a.name, b: b.name, overlapPx: Math.round(ox * oy) })
             }
           }
-          return { count: items.length, overlaps }
-        })
+          const touchCopyViolations = []
+          if (isPhone) {
+            for (const el of document.querySelectorAll('#notices p, [data-panel="store-checklist"], [data-panel="store-markers"] .sm-pin.near')) {
+              const s = getComputedStyle(el)
+              if (s.display === 'none' || s.visibility === 'hidden') continue
+              const txt = (el.textContent || '').trim()
+              if (/\bWASD\b|Press E|E to interact/i.test(txt)) touchCopyViolations.push(txt)
+            }
+          }
+          return { count: items.length, overlaps, touchCopyViolations }
+        }, vp.phone)
         check(interiorHud.overlaps.length === 0, `interior HUD zero overlapping toasts/minimap (${interiorHud.overlaps.map((o) => `${o.a}×${o.b}`).join(', ') || 'clean'})`)
+        check(interiorHud.touchCopyViolations.length === 0, `touch interior UI shows zero keyboard-only hints (${interiorHud.touchCopyViolations.join(' | ') || 'clean'})`)
         await snap('interior-3d', true)
 
         const exited = await page.evaluate(() => {
@@ -932,10 +944,18 @@ const SCENARIO_DEFS = [
           for (const d of [2, 4, 6]) {
             if ((e.kind((tx + fx * d) * 10, fy + 15, (tz + fz * d) * 10) & 15) !== 0) return null
           }
+          const nearCars = e.street ? e.street.cars(cx, cz, 85) : []
+          for (const c of nearCars) {
+            const dx = c.x - cx, dz = c.z - cz
+            const ahead = dx * fx + dz * fz
+            const side = Math.abs(dx * -fz + dz * fx)
+            if (Math.hypot(dx, dz) < 42 || (ahead > -10 && ahead < 68 && side < 32)) return null
+          }
           return fy
         }
+        const rx = -fz, rz = fx
         let chosen = null
-        const candidates = [[0, 0]]
+        const candidates = [[rx * 4.5, rz * 4.5], [rx * -4.5, rz * -4.5], [rx * 6, rz * 6], [rx * -6, rz * -6], [0, 0]]
         for (const r of [2, 4, 6, 8]) {
           for (let i = 0; i < 8; i++) {
             const a = (i * Math.PI) / 4
@@ -981,6 +1001,32 @@ const SCENARIO_DEFS = [
       check(pedInfo.folkSources >= 1, `living city folk providers active (${pedInfo.folkSources} providers, ${pedInfo.folkDrawn} drawn)`)
       check(pedInfo.glitchesDuring === 0, `zero pedestrian_glitch anomalies (${pedInfo.glitchesDuring})`)
       check(pedInfo.insideSolidDuring === 0, `zero inside_solid anomalies while walking on foot (${pedInfo.insideSolidDuring})`)
+      // Step clear if a traffic car drove within 4.5 m in front of the camera right before snapshot
+      await page.evaluate(() => {
+        const e = globalThis.engine
+        if (!e.street) return
+        const fx = Math.sin(e.pose.yaw), fz = -Math.cos(e.pose.yaw)
+        const rx = -fz, rz = fx
+        const nearBlocker = () => {
+          const cx = e.pose.x * 10, cz = e.pose.z * 10
+          return e.street.cars(cx, cz, 75).some((c) => {
+            const dx = c.x - cx, dz = c.z - cz
+            const ahead = dx * fx + dz * fz, side = Math.abs(dx * rx + dz * rz)
+            return Math.hypot(dx, dz) < 42 || (ahead > -10 && ahead < 52 && side < 32)
+          })
+        }
+        if (nearBlocker()) {
+          for (const off of [2.5, -2.5, 4.5, -4.5]) {
+            const tx = e.pose.x + rx * off, tz = e.pose.z + rz * off
+            const g = e.ground(tx, tz)
+            const fy = Math.round(g * 10) + 1
+            if (g > -2.5 && (e.kind(tx * 10, fy + 10, tz * 10) & 15) === 0 && (e.kind(tx * 10, fy + 16, tz * 10) & 15) === 0) {
+              e.pose.x = tx; e.pose.z = tz; e.pose.y = g + 1.8
+              if (!nearBlocker()) break
+            }
+          }
+        }
+      })
       notes.push(`folk drawn=${pedInfo.folkDrawn}${pedInfo.crowd ? ` rvoAgents=${pedInfo.crowd.rvoAgents}` : ''}`)
       const pedShot = await snap('pedestrians', true)
       check((pedShot?.mean ?? 0) >= 0.08, `pedestrian frame is open-air, not embedded in dark solid voxels (mean=${pedShot?.mean ?? '-'})`)
@@ -1013,9 +1059,19 @@ const SCENARIO_DEFS = [
           }
           const v = e.view()
           const flen = Math.hypot(v.forward[0], v.forward[2]) || 1
-          const bx = Math.round(e.pose.x * 10 + (v.forward[0] / flen) * 140)
-          const bz = Math.round(e.pose.z * 10 + (v.forward[2] / flen) * 140)
-          const gy = Math.round(e.ground(bx / 10, bz / 10) * 10)
+          const dx = v.forward[0] / flen, dz = v.forward[2] / flen
+          let bx = Math.round(e.pose.x * 10 + dx * 180)
+          let bz = Math.round(e.pose.z * 10 + dz * 180)
+          let gy = Math.round(e.ground(bx / 10, bz / 10) * 10)
+          for (const d of [140, 180, 220, 260, 320]) {
+            const tx = Math.round(e.pose.x * 10 + dx * d)
+            const tz = Math.round(e.pose.z * 10 + dz * d)
+            const tg = Math.round(e.ground(tx / 10, tz / 10) * 10)
+            if (tg <= 2 || (e.kind(tx, tg, tz) & 15) === 5 || (e.kind(tx, 0, tz) & 15) === 5) {
+              bx = tx; bz = tz; gy = tg
+              break
+            }
+          }
           // Drop a buoyant wood crate (material 10) above the Bay water surface
           e.set([bx, Math.max(gy + 12, 16), bz], 5, 10)
           await new Promise((r) => setTimeout(r, 700))
@@ -1048,11 +1104,25 @@ const SCENARIO_DEFS = [
     index: 10,
     id: 'night-rain-gi-reset-soak',
     title: 'Night / Rain / GI Lighting + Reset & Memory Soak',
-    async run({ page, soakS, check, notes, snap }) {
-      // Enable Night + Rain + GI and pitch up slightly to frame illuminated street & rain
+    async run({ page, target, soakS, check, notes, snap }) {
+      if (target !== 'city') {
+        await page.evaluate(() => {
+          const e = globalThis.engine
+          if (e.alive.riding) e.alive.mount(null)
+          Object.assign(e.pose, { x: 52243.4, y: 24, z: 66448.8, yaw: 2.26, pitch: -0.04 })
+        })
+        await still(page, { limit: 30_000 }).catch(() => {})
+        await page.evaluate(() => {
+          const e = globalThis.engine
+          const g = e.ground(e.pose.x, e.pose.z)
+          e.pose.y = g + 1.8
+          if (!e.me.on && typeof e.me.walk === 'function') e.me.walk(true)
+        })
+      }
+      // Enable Night + Rain + GI and pitch slightly to frame illuminated street & rain
       const nightStats = await page.evaluate(async () => {
         const e = globalThis.engine
-        e.pose.pitch = -0.06
+        e.pose.pitch = -0.04
         e.hour = 21.5
         e.rain = 0.85
         if (e.gi) e.gi.enabled = true
@@ -1066,7 +1136,8 @@ const SCENARIO_DEFS = [
         }
       })
       check(Math.abs((nightStats.hour ?? 0) - 21.5) < 0.2 && nightStats.rain >= 0.8, `night (${nightStats.hour}h) + rain (${nightStats.rain}) applied (GI enabled=${nightStats.giEnabled}, active=${nightStats.giActive})`)
-      await snap('night-rain-gi', true)
+      const nightShot = await snap('night-rain-gi', true)
+      check((nightShot?.mean ?? 0) >= 0.135, `night street lighting stays legible (mean=${nightShot?.mean ?? '-'})`)
 
       // Reset cycles + timed soak (sampling JS heap & FPS)
       const memBefore = await page.evaluate(() => performance.memory ? Math.round((performance.memory.usedJSHeapSize / 1048576) * 10) / 10 : null)

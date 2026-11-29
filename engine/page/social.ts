@@ -793,22 +793,32 @@ html:has(#ask.open, #realm.open, #radio-picker[open]) [data-panel="social"] {
 
 @media (pointer: coarse) {
   .vw-social-prompt {
-    bottom: auto;
-    top: max(66px, calc(env(safe-area-inset-top, 0px) + 58px));
-    padding: 4px 6px 4px 10px;
-    gap: 5px;
+    top: auto;
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 72px);
+    left: calc(50% - 14px);
+    padding: 3px 6px 3px 9px;
+    gap: 4px;
   }
   .vw-social-btn {
     min-height: 44px;
-    padding: 0 12px;
-    font-size: 13px;
+    padding: 0 10px;
+    font-size: 12.5px;
   }
   .vw-social-kbd {
     display: none;
   }
   .vw-social-bark {
-    bottom: auto;
-    top: max(122px, calc(env(safe-area-inset-top, 0px) + 114px));
+    top: auto;
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 128px);
+  }
+}
+@media (pointer: coarse) and (orientation: landscape) {
+  .vw-social-prompt {
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
+    left: 50%;
+  }
+  .vw-social-bark {
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 68px);
   }
 }
 
@@ -1020,6 +1030,7 @@ export function createSocial(opts: SocialOptions): SocialController {
 
   const applyAvoidance = (): void => {
     if (!promptEl || promptEl.hidden) return
+    promptEl.style.visibility = ''
     promptEl.style.setProperty('--soc-dx', '0px')
     promptEl.style.setProperty('--soc-dy', '0px')
     const r = promptEl.getBoundingClientRect?.()
@@ -1033,21 +1044,29 @@ export function createSocial(opts: SocialOptions): SocialController {
       lift = box.bottom - b.top + 8
     }
     if (lift > 0) { box.top -= lift; box.bottom -= lift; promptEl.style.setProperty('--soc-dy', `${-lift}px`) }
-    const bodies = opts.avoidBoxes?.()
-    if (!bodies?.length) return
-    if (!bodies.some((b) => rectsMeet(box, b, 8))) return
+    const blockers: HudBox[] = [...(opts.avoidBoxes?.() ?? [])]
+    for (const sel of ['#minimap', '#where']) {
+      const el = doc?.querySelector?.(sel) as HTMLElement | null | undefined
+      if (!el || el.hidden || el.closest?.('[hidden]')) continue
+      const b = el.getBoundingClientRect?.()
+      if (b && b.width > 1 && b.height > 1) blockers.push({ left: b.left, top: b.top, right: b.right, bottom: b.bottom })
+    }
+    if (!blockers.length) return
+    if (!blockers.some((b) => rectsMeet(box, b, 8))) return
 
     const vw = typeof innerWidth === 'number' && innerWidth > 0 ? innerWidth : 1280
     const vh = typeof innerHeight === 'number' && innerHeight > 0 ? innerHeight : 720
-    const rightBody = Math.max(...bodies.map((b) => b.right))
-    const leftBody = Math.min(...bodies.map((b) => b.left))
-    const topBody = Math.min(...bodies.map((b) => b.top))
+    const rightBody = Math.max(...blockers.map((b) => b.right))
+    const leftBody = Math.min(...blockers.map((b) => b.left))
+    const topBody = Math.min(...blockers.map((b) => b.top))
+    const bottomBody = Math.max(...blockers.map((b) => b.bottom))
 
-    // Try shifting right of body, left of body, or above body within viewport bounds.
+    // Try shifting right, left, above, or below blocking chrome/body boxes within viewport bounds.
     const shifts: [number, number][] = [
       [Math.ceil(rightBody + 14 - box.left), 0],
       [Math.floor(leftBody - 14 - box.right), 0],
       [0, Math.floor(topBody - 14 - box.bottom)],
+      [0, Math.ceil(bottomBody + 14 - box.top)],
     ]
     for (const [dx, dy] of shifts) {
       const moved: HudBox = {
@@ -1057,7 +1076,7 @@ export function createSocial(opts: SocialOptions): SocialController {
         bottom: box.bottom + dy,
       }
       if (moved.left < 10 || moved.right > vw - 10 || moved.top < 10 || moved.bottom > vh - 10) continue
-      if (!bodies.some((b) => rectsMeet(moved, b, 6))) {
+      if (!blockers.some((b) => rectsMeet(moved, b, 6))) {
         promptEl.style.setProperty('--soc-dx', `${dx}px`)
         promptEl.style.setProperty('--soc-dy', `${dy - lift}px`)
         return

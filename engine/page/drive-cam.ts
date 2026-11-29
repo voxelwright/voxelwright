@@ -597,7 +597,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const targetRoll = motion * (chassisRoll + cornerRoll)
       camRoll += (targetRoll - camRoll) * Math.min(1, dt * 7)
 
-      const energyThresh = mode === 'bumper' ? 22 : mode === 'hood' ? 30 : 35
+      const energyThresh = mode === 'bumper' ? 32 : mode === 'hood' ? 36 : 38
       const energyBoost = mode === 'bumper' ? 1.3 : mode === 'hood' ? 1.15 : 1.05
       const targetEnergy = motion * clamp(((Math.abs(fwdSpeed) * 0.36 - energyThresh) / 110) * energyBoost, 0, 1)
       camEnergy += (targetEnergy - camEnergy) * Math.min(1, dt * 5.5)
@@ -615,11 +615,13 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       let finalYaw = wrap(baseYaw + orbitClamped * (1 - lookBackBlend) + lookBackYaw + shakeYaw)
       let finalPitch = clamp(curPitch + orbitPitchClamped * (1 - lookBackBlend) + shakePitch, -1.2, 0.85)
 
-      // Signed lateral/rotational drift motion blur from camera yaw swing + slide angle (zero under reduced-motion).
+      // Signed lateral/rotational drift motion blur from camera yaw swing + slide angle (gated by km/h speed; zero under reduced-motion).
       const yawRate = prevFinalYaw !== null && dt > 1e-4 ? wrap(finalYaw - prevFinalYaw) / dt : 0
       prevFinalYaw = finalYaw
-      const slipDrive = drifting ? clamp(-latSpeed / 58, -1, 1) : clamp(-latSpeed / 120, -0.35, 0.35) * smoothstep01(horizSpeed, 40, 90)
-      const yawDrive = clamp(yawRate * 0.55, -1, 1) * smoothstep01(horizSpeed, 25, 70)
+      const kmh = horizSpeed * 0.36
+      const driftSpeedGate = smoothstep01(kmh, 30, 58)
+      const slipDrive = (drifting ? clamp(-latSpeed / 58, -1, 1) : clamp(-latSpeed / 120, -0.35, 0.35) * smoothstep01(kmh, 35, 70)) * driftSpeedGate
+      const yawDrive = clamp(yawRate * 0.55, -1, 1) * smoothstep01(kmh, 35, 75)
       const targetDriftBlur = motion * (1 - lookBackBlend) * (1 - curMountMix * 0.5) * clamp(slipDrive * 0.72 + yawDrive * 0.58, -1, 1)
       camDriftBlur += (targetDriftBlur - camDriftBlur) * Math.min(1, dt * (Math.abs(targetDriftBlur) > Math.abs(camDriftBlur) ? 7.5 : 5.0))
       if (Math.abs(camDriftBlur) < 0.002) camDriftBlur = 0

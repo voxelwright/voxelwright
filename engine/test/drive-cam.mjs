@@ -111,6 +111,22 @@ const makeHarness = () => {
   check(brakeDist < restDist - 0.15, `hard braking leans close chase subtly closer (${(brakeDist - restDist).toFixed(2)} m)`)
 }
 
+// 3b. Low-speed driving (<= 28 km/h) never triggers speed energy or drift blur
+{
+  const { cam, lens } = makeHarness()
+  for (let i = 0; i < 60; i++) {
+    cam.frame(baseCtx({
+      fwdSpeed: 44.4, // 16 km/h
+      latSpeed: -30,
+      horizSpeed: 44.4,
+      steer: 1,
+      drifting: true,
+    }))
+  }
+  const l = lens()
+  check(l.energy === 0 && Math.abs(l.driftBlur) === 0, `low-speed driving (16 km/h) keeps energy and drift blur strictly zero (${JSON.stringify(l)})`)
+}
+
 // 4. Dynamic drift swing & tangential drift motion blur
 {
   const { cam, pose, lens } = makeHarness()

@@ -85,6 +85,12 @@
   }
   /* Top left, slim machined controls card when mounted on desktop. */
   #card { position: absolute; left: max(18px, env(safe-area-inset-left)); top: max(18px, env(safe-area-inset-top)); min-width: 148px; padding: 10px 13px 11px; border-radius: 3px; background: rgba(20, 26, 38, 0.72); border: 1.5px solid rgba(94, 114, 146, 0.42); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); box-shadow: 0 6px 22px rgba(0, 0, 0, 0.34), inset 1px 1px 0 rgba(255, 255, 255, 0.12); }
+  #card .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  #card .card-head h2 { margin: 0; font: 700 13px/1.2 -apple-system, system-ui, sans-serif; text-transform: capitalize; color: #f2f5f9; }
+  #card .card-toggle { pointer-events: auto; border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 3px; background: rgba(255, 255, 255, 0.08); color: rgba(232, 236, 241, 0.85); padding: 2px 7px; font: 600 11px/1.2 -apple-system, system-ui, sans-serif; cursor: pointer; }
+  #card .card-toggle:hover { background: rgba(255, 255, 255, 0.16); color: #ffffff; }
+  #card.collapsed { min-width: 0; padding: 6px 10px; }
+  #card.collapsed p { display: none; }
   /* The keys of a thing ridden, by touch only (living.ts): a column on the corner under the right thumb, wrapping into two columns on short screens. */
   [data-panel="living"] { position: absolute; right: max(14px, env(safe-area-inset-right)); bottom: max(110px, env(safe-area-inset-bottom)); display: none; flex-direction: column-reverse; flex-wrap: wrap-reverse; align-items: flex-end; align-content: flex-end; max-height: calc(100vh - 124px); gap: 8px; pointer-events: auto; }
   @media (pointer: coarse) { html.riding [data-panel="living"] { display: flex; } }
