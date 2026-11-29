@@ -807,7 +807,7 @@ export async function generateCatalog({
 }
 
 function parseArgs(argv) {
-  const get = (name, fallback = null) => {
+  const arg = (name, fallback = null) => {
     const i = argv.indexOf(`--${name}`)
     return i >= 0 && i + 1 < argv.length ? argv[i + 1] : fallback
   }
@@ -816,16 +816,16 @@ function parseArgs(argv) {
     help: has('help') || argv.includes('-h'),
     dryRun: has('dry-run'),
     force: has('force'),
-    provider: get('provider', 'auto'),
-    only: get('only', ''),
-    ids: get('id', ''),
-    model: get('model', null),
-    outDir: resolve(process.cwd(), get('out', DEFAULT_OUT)),
-    rawDir: resolve(process.cwd(), get('raw-dir', DEFAULT_RAW)),
-    keyFile: get('key-file', null),
-    falKeyFile: get('fal-key-file', null),
-    importDir: get('import', null),
-    concurrency: Number(get('concurrency', '3')) || 3,
+    provider: arg('provider', 'auto'),
+    only: arg('only', ''),
+    ids: arg('id', ''),
+    model: arg('model', null),
+    outDir: resolve(process.cwd(), arg('out', DEFAULT_OUT)),
+    rawDir: resolve(process.cwd(), arg('raw-dir', DEFAULT_RAW)),
+    keyFile: arg('key-file', null),
+    falKeyFile: arg('fal-key-file', null),
+    importDir: arg('import', null),
+    concurrency: Number(arg('concurrency', '3')) || 3,
   }
 }
 
