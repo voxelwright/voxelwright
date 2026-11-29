@@ -4,7 +4,8 @@
 //    draft commit/discard, and FM radio station & playlist CRUD (add/update/delete station, add/reorder/remove tracks).
 // 2) HTTP Server + Streamable HTTP MCP (`POST /mcp`) + Range audio serving + cross-origin rejection.
 // 3) Standalone stdio MCP process (`engine/sound/workbench/mcp.mjs`) end-to-end JSON-RPC 2.0 test.
-// 4) Real Chrome UI verification of the Audio Workbench web app (tabs, search, waveform canvas,
+// 4) Real Chrome UI verification of the Audio Workbench web app on the Voxelmorphism kit (mode keys, search,
+//    kit parts in the inspector, no part or canvas build-up across 20 cue switches, waveform canvas,
 //    station creation, MCP modal, zero console/page errors).
 //
 //   node test/audio-workbench.mjs [--node-only]
@@ -192,6 +193,25 @@ try {
     })
     check(tsRes.status === 200, 'tailscale serve (*.ts.net) Host + Origin is accepted for phone access')
 
+    // The Voxelmorphism kit and its renderer come from the same origin, so a phone on the tailnet loads them too.
+    const tsHeaders = { Host: 'mac.tail20c5e9.ts.net:10150', Origin: 'https://mac.tail20c5e9.ts.net:10150' }
+    const kitAssets = [
+      ['/kit/voxelmorphism.css', 'text/css'],
+      ['/kit/src/index.js', 'text/javascript'],
+      ['/blocks/renderer.ts', 'text/javascript'],
+      ['/probe/gpu.ts', 'text/javascript'],
+      ['/kit/fonts/vox-text/vox-text-700-normal.woff2', 'font/woff2'],
+    ]
+    const kitResults = await Promise.all(kitAssets.map(async ([path, type]) => {
+      const r = await fetch(`${wbServer.url}${path}`, { headers: tsHeaders })
+      const body = await r.text()
+      return r.status === 200 && String(r.headers.get('content-type')).startsWith(type) && (!path.endsWith('.ts') || !/:\s*(string|number|boolean)\b[,)=]/.test(body))
+    }))
+    check(kitResults.every(Boolean), 'kit CSS, modules, fonts and type-stripped renderer .ts are served same-origin on loopback and *.ts.net')
+    const fenced = await Promise.all(['/kit/../package.json', '/kit/.hidden', '/blocks/../sound/workbench/server.mjs', '/kit/node_modules/x.js', '/kit/README.md']
+      .map((p) => fetch(`${wbServer.url}${p}`).then((r) => r.status)))
+    check(fenced.every((s) => s === 403 || s === 404), `kit routes serve nothing outside kit/, blocks/ and probe/ (${fenced.join(', ')})`)
+
     const audioRange = await fetch(`${wbServer.url}/audio/music/town.mp3`, { headers: { Range: 'bytes=0-1023' } })
     check(audioRange.status === 206 && (await audioRange.arrayBuffer()).byteLength === 1024, 'GET /audio/* supports HTTP 206 Range streaming for waveform scrubbing')
 
@@ -297,6 +317,30 @@ try {
       await page.waitForSelector('.inspector-head[data-item-id="sfx/world_car_horn"]', { timeout: 5000 })
       const promptText = await page.inputValue('#f-prompt')
       check(promptText.includes('San Francisco horn'), 'inspector loads persisted prompt and generation settings')
+
+      const kitLoaded = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--vx').trim() !== ''
+        && document.querySelectorAll('#detail .vx-rotary input[type=range], #detail .vx-slider input[type=range], #detail .vx-toggle input[role=switch], #detail .vx-toggle-group[role=radiogroup]').length >= 6)
+      check(kitLoaded, 'inspector is built from Voxelmorphism parts (dials, faders, switches, latching key banks)')
+
+      // Switching cues rebuilds the detail pane; its kit parts must be given back, not piled up.
+      await page.fill('.search-input', '')
+      const partsAfter = async () => {
+        await page.waitForTimeout(150)
+        return page.evaluate(async () => {
+          const { getStage } = await import('/kit/src/index.js')
+          return { canvases: document.querySelectorAll('canvas').length, lives: getStage()?.lives.size ?? 0 }
+        })
+      }
+      const rows = page.locator('.item-row')
+      await rows.nth(0).click()
+      const before = await partsAfter()
+      for (let i = 1; i <= 20; i++) {
+        await rows.nth(i % 6).click()
+        await page.waitForTimeout(60)
+      }
+      await rows.nth(0).click()
+      const after = await partsAfter()
+      check(after.canvases === before.canvases && after.lives === before.lives, `kit parts and canvases stay level over 20 cue switches (${before.canvases}→${after.canvases} canvases, ${before.lives}→${after.lives} live parts)`)
 
       // Open MCP modal and verify tools documentation renders.
       await page.click('#btn-mcp-info')
