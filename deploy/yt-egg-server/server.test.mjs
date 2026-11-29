@@ -1,4 +1,4 @@
-// Unit & integration test for deploy/yt-egg-server/server.py using a stub yt-dlp + real ffmpeg.
+// Unit & integration test for deploy/yt-egg-server/server.py using zero-dependency stubs for yt-dlp, ffmpeg, and ffprobe.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -8,12 +8,14 @@ import { join } from 'node:path'
 const work = mkdtempSync(join(tmpdir(), 'vw-yt-egg-test-'))
 const cacheDir = join(work, 'cache')
 const stubYtDlp = join(work, 'yt-dlp')
+const stubFfprobe = join(work, 'ffprobe')
+const stubFfmpeg = join(work, 'ffmpeg')
 
-// Stub yt-dlp: prints version, simulates filter rejection for LIVE1234567, and creates a real 1s H.264+AAC MP4 + info.json for others.
+// Minimal deterministic MP4 payload with valid ftyp box (> 1024 bytes so Range tests work cleanly).
 writeFileSync(
   stubYtDlp,
   `#!/usr/bin/env python3
-import json, os, subprocess, sys
+import json, sys
 args = sys.argv[1:]
 if "--version" in args:
     print("2026.11.23-stub")
@@ -30,17 +32,38 @@ out_idx = args.index("-o") + 1
 out_tpl = args[out_idx]
 mp4 = out_tpl.replace("%(ext)s", "mp4")
 info = out_tpl.replace("%(ext)s", "info.json")
-subprocess.run([
-    "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-    "-f", "lavfi", "-i", "color=c=magenta:s=256x144:d=1:r=24",
-    "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
-    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", mp4
-], check=True)
+with open(mp4, "wb") as f:
+    f.write(b"\\x00\\x00\\x00\\x18ftypisom\\x00\\x00\\x02\\x00isommp41" + b"\\x00" * 2048)
 with open(info, "w", encoding="utf-8") as f:
     json.dump({"id": vid, "title": f"Skyline Test — 東京 {vid}", "duration": 1.0}, f)
 `,
 )
+writeFileSync(
+  stubFfprobe,
+  `#!/usr/bin/env python3
+import json
+print(json.dumps({
+    "streams": [
+        {"codec_type": "video", "codec_name": "h264", "pix_fmt": "yuv420p", "width": 256, "height": 144},
+        {"codec_type": "audio", "codec_name": "aac"},
+    ],
+    "format": {"duration": "1.0"},
+}))
+`,
+)
+writeFileSync(
+  stubFfmpeg,
+  `#!/usr/bin/env python3
+import shutil, sys
+args = sys.argv[1:]
+src = args[args.index("-i") + 1]
+dst = args[-1]
+shutil.copyfile(src, dst)
+`,
+)
 chmodSync(stubYtDlp, 0o755)
+chmodSync(stubFfprobe, 0o755)
+chmodSync(stubFfmpeg, 0o755)
 
 const port = 18795 + Math.floor(Math.random() * 500)
 const base = `http://127.0.0.1:${port}`
@@ -53,6 +76,8 @@ const proc = spawn('python3', [serverPath], {
     YT_EGG_PORT: String(port),
     YT_EGG_CACHE_DIR: cacheDir,
     YT_EGG_YTDLP: stubYtDlp,
+    YT_EGG_FFMPEG: stubFfmpeg,
+    YT_EGG_FFPROBE: stubFfprobe,
     YT_EGG_RATE_LIMIT: '3',
     YT_EGG_RATE_WINDOW: '60',
   },
