@@ -1112,6 +1112,8 @@ export function createSocial(opts: SocialOptions): SocialController {
 
     // Try shifting in the bottom lane clear of the player and bottom corner buttons first, then beside/above/below (portrait clear lanes above body & aim), then fallback strictly off bodyBoxes.
     const shifts: [number, number][] = [
+      [Math.ceil(rightHit + 14 - box.left), 0],
+      [Math.floor(leftHit - 14 - box.right), 0],
       [Math.ceil(rightHit + 8 - box.left), 0],
       [Math.floor(leftHit - 8 - box.right), 0],
       ...(leftLowRight > 0 ? [[Math.ceil(leftLowRight + 8 - box.left), 0] as [number, number]] : []),

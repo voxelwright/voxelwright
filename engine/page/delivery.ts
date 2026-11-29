@@ -1035,7 +1035,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     offers = [order, ...offers].slice(0, MAX_OFFERS)
     notifyDriver({
       appId: 'doorsmash',
-      title: `New ${order.isSupermarket ? 'Shop & Deliver' : 'Order'} · $${(order.basePay + order.upfrontTip).toFixed(2)}${order.upfrontTip > 0 ? ` (+$${order.upfrontTip.toFixed(0)}\u00A0tip)` : ' · +tip'}`,
+      title: `New ${order.isSupermarket ? 'Shop & Deliver' : 'Order'} · $${(order.basePay + order.upfrontTip).toFixed(2)}${order.upfrontTip > 0 ? ` (+$${order.upfrontTip.toFixed(0)}\u00A0tip)` : ''}`,
       body: `${order.store.name} → ${order.dropoff.address}`,
       accent: order.isSupermarket ? '#38bdf8' : '#ff4d3d',
       sound: 'order',

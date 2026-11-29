@@ -657,6 +657,7 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat)
 
   const blasts: BlastEvent[] = []
   const flameSites = new Map<number, FlameSite>()
+  const closeSites: FlameSite[] = []
   let blastSeq = 1
   let clock = 0
   let lastBillowInstances = 0
@@ -752,11 +753,13 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat)
       // 1. Pack stateless explosion billow instances from active blasts at current `clock`.
       let bCount = 0
       let liveBlasts = 0
+      let minBlastAge = Infinity
       for (let bi = 0; bi < blasts.length; bi++) {
         const ev = blasts[bi]
         const age = clock - ev.born
         if (age < 0 || age > MAX_BLAST_AGE) continue
         liveBlasts++
+        if (age < minBlastAge) minBlastAge = age
         // Expanding fireball width R and buoyant climb height H (in cells).
         const R = ev.radius * (0.45 + 1.15 * (1 - Math.exp(-age * 2.2)) + 0.14 * age)
         const H = ev.radius * (0.25 + 1.55 * (1 - Math.exp(-age * 0.72)) + 0.28 * age)
@@ -801,6 +804,67 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat)
           bCount++
         }
       }
+      // 1b. Pack continuous looping buoyant fire-to-smoke billows above active nearby flame sites.
+      closeSites.length = 0
+      for (const s of flameSites.values()) {
+        const d = Math.hypot(s.x - view.eye[0], s.z - view.eye[2])
+        if (d <= FLAME_MAX_DIST) closeSites.push(s)
+      }
+      if (minBlastAge >= 2.2 && closeSites.length > 0 && bCount < MAX_BILLOW_INSTANCES) {
+        const stride = Math.max(1, Math.floor(closeSites.length / 18))
+        for (let si = 0; si < closeSites.length && bCount < MAX_BILLOW_INSTANCES; si += stride) {
+          const s = closeSites[si]
+          const baseY = s.y + 2.0
+          const cx = s.x - anchorX
+          const cy = baseY - anchorY
+          const cz = s.z - anchorZ
+          for (let bi = 0; bi < 5 && bCount < MAX_BILLOW_INSTANCES; bi++) {
+            const h1 = frac(Math.sin(s.seed * 19.3 + bi * 127.1) * 43758.5453)
+            const h2 = frac(Math.sin(s.seed * 47.7 + bi * 269.5) * 43758.5453)
+            const h3 = frac(Math.sin(s.seed * 83.1 + bi * 419.2) * 43758.5453)
+            const h4 = frac(Math.sin(s.seed * 11.9 + bi * 91.7) * 43758.5453)
+            const isStem = bi < 2
+            const cycle = 3.6 + 1.4 * h1
+            const phase = ((clock / cycle + h2) % 1 + 1) % 1
+            const age = isStem ? 0.20 + phase * 3.4 : 1.60 + phase * 4.8
+            const R = isStem ? (13.0 + 4.0 * s.heat) * (0.75 + 0.35 * phase) : (14.5 + 4.5 * s.heat) * (0.85 + 0.45 * phase)
+            const H = isStem ? 4.0 + 18.0 * phase : 14.0 + 30.0 * phase
+            const kind = isStem ? 1.0 : 0.0
+            const ang = h3 * Math.PI * 2
+            const iax = isStem ? (h3 - 0.5) * 1.4 : Math.cos(ang) * 0.85
+            const iay = isStem ? 0.0 : (h4 - 0.2) * 0.7
+            const iaz = isStem ? (h4 - 0.5) * 1.4 : Math.sin(ang) * 0.85
+            const radFrac = isStem ? 0.25 + 0.12 * h3 : 0.28 + 0.14 * h3
+            const hFrac = isStem ? 0.15 + 0.55 * h4 : h4
+            const forth = Math.max(0, Math.min(1, age / 0.4))
+            const sForth = forth * forth * (3 - 2 * forth)
+            const wx = isStem ? s.x + iax * R * 0.13 : s.x + iax * R * 0.66 * sForth
+            const wy = isStem ? baseY + H * hFrac * sForth : baseY + H + iay * 0.6 * R * 0.66 * sForth
+            const wz = isStem ? s.z + iaz * R * 0.13 : s.z + iaz * R * 0.66 * sForth
+            const dx = wx - view.eye[0], dy = wy - view.eye[1], dz = wz - view.eye[2]
+            sortDistSq[bCount] = dx * dx + dy * dy + dz * dz
+            sortOrder[bCount] = bCount
+            const o = bCount * BILLOW_INST_FLOATS
+            billowScratch[o] = iax
+            billowScratch[o + 1] = iay
+            billowScratch[o + 2] = iaz
+            billowScratch[o + 3] = kind
+            billowScratch[o + 4] = radFrac
+            billowScratch[o + 5] = 0
+            billowScratch[o + 6] = h1
+            billowScratch[o + 7] = hFrac
+            billowScratch[o + 8] = cx
+            billowScratch[o + 9] = cy
+            billowScratch[o + 10] = cz
+            billowScratch[o + 11] = R
+            billowScratch[o + 12] = H
+            billowScratch[o + 13] = age
+            billowScratch[o + 14] = 0
+            billowScratch[o + 15] = 0
+            bCount++
+          }
+        }
+      }
       if (bCount > 1) {
         sortOrder.subarray(0, bCount).sort((a, b) => sortDistSq[b] - sortDistSq[a])
       }
@@ -813,13 +877,12 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat)
 
       // 2. Pack close-range 3D flame tongue instances (< 240 cells = 24 m from eye).
       let tCount = 0
-      for (const s of flameSites.values()) {
+      for (const s of closeSites) {
         if (tCount >= MAX_TONGUES) break
         const d = Math.hypot(s.x - view.eye[0], s.z - view.eye[2])
-        if (d > FLAME_MAX_DIST) continue
-        const kCount = Math.max(1, Math.ceil(3 * (d < 90 ? 1 : 1 - (d - 90) / (FLAME_MAX_DIST - 90))))
+        const kCount = Math.max(2, Math.ceil(4 * (d < 90 ? 1 : 1 - (d - 90) / (FLAME_MAX_DIST - 90))))
         const sd = s.seed
-        const spread = 3.2 // 0.32 m scatter around burning cell
+        const spread = 4.2 // 0.42 m scatter around burning cell
         for (let j = 0; j < kCount && tCount < MAX_TONGUES; j++) {
           const h1 = frac(Math.sin(sd * 127.1 + j * 311.7) * 43758.5453)
           const h2 = frac(Math.sin(sd * 269.5 + j * 183.3) * 43758.5453)

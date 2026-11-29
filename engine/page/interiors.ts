@@ -534,7 +534,7 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
   } else if (cat === 'bar') {
     archetype = 'sf_neighborhood_tavern'
     floor = 'wood'
-    wallKind = k(BRICK, hue(0, 7))
+    wallKind = k(BRICK, hue(1, 6))
     wainscotKind = k(WOOD, hue(2, 8))
     floorKindA = k(WOOD, hue(2, 8))
     floorKindB = k(WOOD, hue(1, 9))
@@ -743,7 +743,7 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
         id: `driver-mkt-${d}`,
         role: 'delivery_driver',
         x: Math.max(1.4, Math.min(widthM - 1.4, pickupPoint[0] + (mirror ? -0.15 : 0.15) * d)),
-        z: 2.35 + d * 0.95,
+        z: Math.max(4.0, 3.8 + d * 0.9),
         yaw: mirror ? Math.PI * 0.5 : -Math.PI * 0.5,
         seed: seed + 300 + d * 29,
         label: 'Courier',
@@ -753,7 +753,7 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
   } else {
     // ── Non-Cookie-Cutter Restaurant / Pizzeria / Diner / Cafe / Bakery / Gelato Layout ──
     // Leave a full walkable kitchen aisle behind the counter (deeper for the 1.9 m wood-fired pizza oven).
-    const counterZ = cat === 'pizza' ? depthM - 3.35 : depthM - 2.65
+    const counterZ = cat === 'pizza' ? Math.max(5.8, depthM - 3.20) : Math.max(5.6, depthM - 2.60)
     const counterKind: ModuleKind =
       cat === 'coffee' ? 'espresso_bar'
       : cat === 'burger' ? 'counter_steel'
@@ -762,15 +762,15 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
       : cat === 'ice_cream' ? 'ice_cream_case'
       : variant === 0 ? 'counter_wood' : 'counter_marble'
 
-    modules.push({ id: 'main-counter', kind: counterKind, x: mx(widthM * 0.42), z: counterZ, yaw: 0 })
-    // Dedicated DoorSmash pickup rack beside the main counter
-    const shelfX = mx(Math.min(widthM - 1.65, widthM * 0.78))
+    modules.push({ id: 'main-counter', kind: counterKind, x: mx(widthM * 0.44), z: counterZ, yaw: 0 })
+    // Dedicated DoorSmash pickup rack beside the main counter (pulled inward so signage stays inside desktop/mobile frame)
+    const shelfX = mx(Math.min(widthM - 2.05, widthM * 0.73))
     modules.push({ id: 'pickup-rack', kind: 'pickup_shelf', x: shelfX, z: counterZ - 0.1, yaw: 0 })
     pickupPoint = [shelfX, counterZ - 1.35]
 
-    // Signature kitchen centerpiece behind the counter (far side so menu-board stays clear)!
+    // Signature kitchen centerpiece behind the counter (pulled inward so oven/chef remain framed cleanly)!
     if (cat === 'pizza') {
-      modules.push({ id: 'hero-oven', kind: 'pizza_oven', x: mx(1.55), z: depthM - 1.05, yaw: 0 })
+      modules.push({ id: 'hero-oven', kind: 'pizza_oven', x: mx(Math.max(1.85, widthM * 0.23)), z: depthM - 1.05, yaw: 0 })
       modules.push({ id: 'wine-wall', kind: 'wine_rack', x: mx(widthM - 1.2), z: depthM - 0.55, yaw: 0 })
     } else if (cat === 'coffee' || cat === 'bakery') {
       modules.push({ id: 'back-case', kind: cat === 'coffee' ? 'bakery_case' : 'espresso_bar', x: mx(widthM * 0.72), z: depthM - 0.90, yaw: 0 })
@@ -819,10 +819,11 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
       modules.push({ id: 'window-bar', kind: 'stool_bar', x: mx(widthM - 2.0), z: 1.3, yaw: 0 })
     }
 
-    // Hanging overhead lighting fixtures (lanterns for ramen/noodle/taco spots, industrial pendants elsewhere)
+    // Hanging overhead lighting fixtures mounted flush against ceiling underside
     const lampKind: ModuleKind = archetype === 'noodle_ramen_house' ? 'lantern_cluster' : 'pendant_lamp'
+    const lampH = lampKind === 'lantern_cluster' ? 0.95 : 0.85
     for (const lx of [widthM * 0.30, widthM * 0.68]) {
-      modules.push({ id: `lamp-${lx.toFixed(1)}`, kind: lampKind, x: lx, y: heightM - 1.05, z: depthM * 0.45, yaw: 0 })
+      modules.push({ id: `lamp-${lx.toFixed(1)}`, kind: lampKind, x: lx, y: heightM - 0.1 - lampH, z: depthM * 0.45, yaw: 0 })
     }
 
     // Crisp 3D Menu Board + DoorSmash Pickup Sign
@@ -847,29 +848,29 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
       x: shelfX,
       y: 2.68,
       z: counterZ - 0.15,
-      widthM: 1.95,
-      heightM: 0.54,
+      widthM: 1.75,
+      heightM: 0.52,
       yaw: 0,
       style: { bg: '#c81928', ink: '#ffffff', accent: '#ffd166', trim: '#7a0d16', font: 'bold', glow: true },
     })
 
     // NPC Workers behind the counter (yaw 0 faces -z toward customers at the entrance)
-    npcs.push({ id: 'worker-main', role: 'worker', x: mx(widthM * 0.42), z: counterZ + 0.80, yaw: 0, seed: seed + 9, label: 'Staff', apronColor: style.bg })
+    npcs.push({ id: 'worker-main', role: 'worker', x: mx(widthM * 0.44), z: counterZ + 0.80, yaw: 0, seed: seed + 9, label: 'Staff', apronColor: style.bg })
     if (widthM >= 8.2) {
-      npcs.push({ id: 'worker-cook', role: 'worker', x: mx(widthM * 0.28), z: counterZ + 0.86, yaw: 0, seed: seed + 17, label: 'Chef', apronColor: '#f3f4f6' })
+      npcs.push({ id: 'worker-cook', role: 'worker', x: mx(Math.max(2.35, widthM * 0.30)), z: counterZ + 0.86, yaw: 0, seed: seed + 17, label: 'Chef', apronColor: '#f3f4f6' })
     }
 
-    // Line of waiting NPC delivery drivers holding phones beside the pickup rack in mid-room, clear of the entrance camera (z >= 3.8 m)
-    const qCount = Math.max(1, Math.min(4, driverQueueCount))
+    // Waiting NPC delivery drivers deep beside the pickup rack, facing the shelves in profile clear of entrance & HUD buttons
+    const qCount = Math.max(1, Math.min(2, driverQueueCount))
     for (let d = 0; d < qCount; d++) {
-      const qx = Math.max(1.3, Math.min(widthM - 1.3, shelfX + (mirror ? 0.55 : -0.55) + (d % 2 === 0 ? 0.25 : -0.25)))
-      const qz = Math.max(4.4, Math.min(counterZ - 0.95, counterZ - 1.15 - Math.floor(d / 2) * 0.55))
+      const qx = Math.max(1.4, Math.min(widthM - 1.4, shelfX + (mirror ? 0.95 : -0.95)))
+      const qz = Math.max(4.8, Math.min(counterZ - 0.45, counterZ - 0.55 - d * 0.75))
       npcs.push({
         id: `queue-driver-${d}`,
         role: 'delivery_driver',
         x: qx,
         z: qz,
-        yaw: Math.PI,
+        yaw: mirror ? -Math.PI * 0.5 : Math.PI * 0.5,
         seed: seed + 200 + d * 31,
         label: d === 0 ? 'Driver' : undefined,
         packColor: d % 3 === 0 ? '#e63946' : d % 3 === 1 ? '#f59e0b' : '#2ec4b6',
@@ -1275,7 +1276,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     roomOrigin = [Math.round(enterOpts.place.x * M), INTERIOR_ALT_CELLS, Math.round(enterOpts.place.z * M)]
     streetAnchor = [Math.round(enterOpts.returnPose.x * M), Math.round(enterOpts.returnPose.y * M), Math.round(enterOpts.returnPose.z * M)]
     localX = bp.exitPoint[0]
-    localZ = Math.min(bp.room.depthM - 1.5, bp.exitPoint[1] + 0.55)
+    localZ = Math.min(bp.room.depthM - 1.5, bp.exitPoint[1] + 0.15)
     walkBob = 0
     buildScene(bp)
 

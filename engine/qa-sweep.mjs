@@ -1300,7 +1300,7 @@ const SCENARIO_DEFS = [
         await page.evaluate(() => {
           const e = globalThis.engine
           if (e.alive.riding) e.alive.mount(null)
-          Object.assign(e.pose, { x: 52243.4, y: 24, z: 66448.8, yaw: 2.18, pitch: -0.04 })
+          Object.assign(e.pose, { x: 52246.2, y: 24, z: 66445.0, yaw: 2.15, pitch: -0.04 })
         })
         await still(page, { limit: 30_000 }).catch(() => {})
         await page.evaluate(() => {
@@ -1368,7 +1368,7 @@ const SCENARIO_DEFS = [
             const b = el.getBoundingClientRect()
             return b.width > 10 && b.height > 10 && b.left >= 0 && b.right <= innerWidth && b.top >= 0 && b.bottom <= innerHeight
           })
-          const btns = [...document.querySelectorAll('#realm .act :is(.use, .up, .down, .walks, .toolkey)')].filter((el) => {
+          const btns = [...document.querySelectorAll('#realm .act :is(.use, .up, .down, .walks, .toolkey), #aim')].filter((el) => {
             if (el.hidden) return false
             const s = getComputedStyle(el)
             return s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity) > 0
@@ -1382,12 +1382,12 @@ const SCENARIO_DEFS = [
               if (bb.width < 1 || bb.height < 1) continue
               const ox = Math.min(cb.right, bb.right) - Math.max(cb.left, bb.left)
               const oy = Math.min(cb.bottom, bb.bottom) - Math.max(cb.top, bb.top)
-              if (ox >= 2 && oy >= 2 && ox * oy > 4) hits.push({ cue: (c.textContent || '').trim(), btn: b.className, area: Math.round(ox * oy) })
+              if (ox >= 2 && oy >= 2 && ox * oy > 4) hits.push({ cue: (c.textContent || '').trim(), btn: b.id || b.className, area: Math.round(ox * oy) })
             }
           }
           return { count: cues.length, hits, missing: requireCue && cues.length === 0 }
         }, vp.width > vp.height)
-        check(!cueOverlaps.missing && cueOverlaps.hits.length === 0, `world cues zero overlap with mobile action buttons (cues=${cueOverlaps.count}, ${cueOverlaps.hits.map((o) => `${o.cue}×${o.btn}`).join(', ') || 'clean'})`)
+        check(!cueOverlaps.missing && cueOverlaps.hits.length === 0, `world cues zero overlap with mobile action buttons & reticle (cues=${cueOverlaps.count}, ${cueOverlaps.hits.map((o) => `${o.cue}×${o.btn}`).join(', ') || 'clean'})`)
       }
 
       // Reset cycles + timed soak (sampling JS heap & FPS)

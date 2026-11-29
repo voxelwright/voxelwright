@@ -734,6 +734,25 @@ fn leavingShadow(ro: vec3f, rd: vec3f, hit: Hit) -> f32 {
 
 struct PrimaryLit { col: vec3f, n: vec3f, rough: f32 }
 
+fn nightPanePattern(p: vec3f, n: vec3f, fine: vec3i, dist: f32) -> f32 {
+  let pxM = max(dist, 1.0) * g.pixel * 0.1;
+  let bayPx = 0.75 / max(pxM, 1e-4);
+  let detail = smoothstep(4.0, 12.0, bayPx);
+  let u = select(p.x, p.z, abs(n.x) > abs(n.z)) * 0.1;
+  let v = p.y * 0.1;
+  let bx = fract(u / 0.75);
+  let by = fract(v / 1.40);
+  let ex = clamp(1.2 * pxM / 0.75, 0.015, 0.12);
+  let ey = clamp(1.2 * pxM / 1.40, 0.010, 0.08);
+  let frameX = smoothstep(0.08 - ex, 0.08 + ex, bx) * (1.0 - smoothstep(0.92 - ex, 0.92 + ex, bx));
+  let frameY = smoothstep(0.07 - ey, 0.07 + ey, by) * (1.0 - smoothstep(0.93 - ey, 0.93 + ey, by));
+  let transom = smoothstep(0.025, 0.055 + ey, abs(by - 0.56));
+  let mullions = mix(0.10, 1.0, frameX * frameY * transom);
+  let grad = 0.68 + 0.32 * smoothstep(0.08, 0.92, by);
+  let shade = mix(1.0, mix(0.45, 1.0, step(0.58, hash3i(fine >> vec3u(4u), 19u))), step(0.56, by));
+  return mix(0.78, mullions * grad * shade, detail);
+}
+
 // Single-site primary surface shading: evaluates paint, slope/diagonal normals, compute GTAO or legacy openness,
 // shadows, GGX Metallic/Roughness PBR, night windows/landmarks, and local lights (with LOCAL_OCCLUDE / 3D clustering).
 fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f) -> PrimaryLit {
@@ -896,7 +915,8 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       let w = max(litWindow(fine), select(0.0, 0.8, ci == 146u));
       let warm = mix(vec3f(1.0, 0.66, 0.34), vec3f(0.62, 0.78, 1.0), step(0.93, fract(w * 91.0)));
       let pic = screenOf(p);
-      nightAdd += warm * w * dark * mix(1.5, PANE_LIGHT, smoothstep(1.5, 5.0, wide)) * (1.0 - 0.33 * f32(fine.y % 30) / 30.0) * (1.0 - pic.a) + pic.rgb * 0.8;
+      let paneMod = nightPanePattern(p, n, fine, hit.t);
+      nightAdd += warm * w * dark * mix(1.5, PANE_LIGHT, smoothstep(1.5, 5.0, wide)) * (1.0 - 0.33 * f32(fine.y % 30) / 30.0) * paneMod * (1.0 - pic.a) + pic.rgb * 0.8;
     }${world.options.surveyedWalls ? `
     if (faced && abs(n.y) < 0.5 && !slope && !board && hit.level >= 2u && (stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u)) {
       let s = f32(1u << hit.level);
@@ -1002,7 +1022,8 @@ fn litPane(rd: vec3f, p: vec3f, n: vec3f, kind: u32, level: u32, cell: vec3i, t:
       let w = max(litWindow(fine), select(0.0, 0.8, ci == 146u));
       let warm = mix(vec3f(1.0, 0.66, 0.34), vec3f(0.62, 0.78, 1.0), step(0.93, fract(w * 91.0)));
       let pic = screenOf(p);
-      col += warm * w * dark * mix(1.5, PANE_LIGHT, smoothstep(1.5, 5.0, wide)) * (1.0 - 0.33 * f32(fine.y % 30) / 30.0) * (1.0 - pic.a) + pic.rgb * 0.8;
+      let paneMod = nightPanePattern(p, n, fine, t);
+      col += warm * w * dark * mix(1.5, PANE_LIGHT, smoothstep(1.5, 5.0, wide)) * (1.0 - 0.33 * f32(fine.y % 30) / 30.0) * paneMod * (1.0 - pic.a) + pic.rgb * 0.8;
     }
   }
   if (NIGHT) {
@@ -1048,7 +1069,8 @@ fn litReflect(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
     if (stuff == 11u && lot) {
       let w = max(litWindow(fine), select(0.0, 0.8, ci == 146u));
       let warm = mix(vec3f(1.0, 0.66, 0.34), vec3f(0.62, 0.78, 1.0), step(0.93, fract(w * 91.0)));
-      col += warm * w * dark * PANE_LIGHT;
+      let paneMod = nightPanePattern(p, n, fine, hit.t);
+      col += warm * w * dark * PANE_LIGHT * paneMod;
     }
     let own = landmarkLight(p, max(hit.t, 1.0) * g.pixel * 0.1);
     col += (own + landmarkLamp(p)) * clamp(dark * 3.0, 0.0, 1.0);
