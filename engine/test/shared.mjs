@@ -4,7 +4,7 @@
 // a restart of the server; and an ask too big to do is refused without stopping it.
 //
 //   node test/shared.mjs [--suite]     --suite also runs blast, falls, tools, water and living in a shared world
-import { spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -165,7 +165,13 @@ rmSync(file, { force: true })
 if (has('suite')) {
   // What holds for the worker in a page must hold for the world behind the server: the same checks, shared.
   for (const name of ['blast', 'falls', 'tools', 'water', 'living']) {
-    const run = spawnSync('node', [`test/${name}.mjs`], { cwd: here, env: { ...process.env, ENGINE_SHARED: '1', ENGINE_KIT: '' }, encoding: 'utf8' })
+    const run = await new Promise((resolve) => {
+      const c = spawn('node', [`test/${name}.mjs`], { cwd: here, env: { ...process.env, ENGINE_SHARED: '1', ENGINE_KIT: '' }, stdio: ['ignore', 'pipe', 'pipe'] })
+      let stdout = ''
+      c.stdout.on('data', (d) => { stdout += d })
+      c.stderr.on('data', (d) => { stdout += d })
+      c.on('exit', (status) => resolve({ status, stdout }))
+    })
     check(run.status === 0, `${name}, run in a shared world, passes`)
     if (run.status !== 0) console.log(run.stdout.split('\n').filter((l) => /FAIL|Error/.test(l)).map((l) => `      ${l.trim()}`).join('\n'))
   }

@@ -107,6 +107,7 @@ try {
   check(await page.evaluate(() => globalThis.engine.tool) !== tool || tool === 'Big charge', 'put away, 3 picks a tool again')
 
   // A phone: the wand is taken by its button, the bar's buttons pick the aim and size the area, the round button casts.
+  await page.context().close()
   const phone = await city('scale=0.5&fire=0&people=0', { size: [844, 390], dpr: 2, phone: true })
   await still(phone)
   await phone.evaluate(() => { const p = globalThis.engine.pose; p.y -= 10.3; p.yaw = 1.3; p.pitch = -0.5 })
