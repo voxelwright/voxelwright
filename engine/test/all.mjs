@@ -123,6 +123,7 @@ let checks = [
   ['storefront-slots', 'node', ['test/storefront-slots.mjs'], false],
   ['driver-headroom', 'node', ['test/driver-headroom.mjs'], false],
   ['coupe-liner', 'node', ['test/coupe-liner.mjs'], false],
+  ['pickup-banner', 'node', ['test/pickup-banner.mjs'], false],
   ['crowd-wiring', 'node', ['test/crowd-wiring.mjs'], false],
   ['ped-stuck-sunk', 'node', ['test/ped-stuck-sunk.mjs'], false],
   ['traffic-ai', 'node', ['test/traffic-ai.mjs'], false],
