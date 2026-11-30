@@ -2043,6 +2043,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
         const px = h.x + Math.cos(ang) * 2.1
         const pz = h.z + Math.sin(ang) * 2.1
         const gy = opts.land.ground_at(Math.round(px * M), Math.round(pz * M))
+        if (!Number.isFinite(gy) || gy <= -25) continue
         const packCol = i % 3 === 0 ? '#e63946' : i % 3 === 1 ? '#f59e0b' : '#2ec4b6'
         folkBuf.push({
           at: [px * M, gy, pz * M],
@@ -2071,6 +2072,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
           const px = ord.store.x + 1.8 + i * 1.15
           const pz = ord.store.z + 1.4
           const gy = opts.land.ground_at(Math.round(px * M), Math.round(pz * M))
+          if (!Number.isFinite(gy) || gy <= -25) continue
           folkBuf.push({
             at: [px * M, gy, pz * M],
             yaw: -Math.PI * 0.5,
@@ -2090,6 +2092,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       if (ord.status === 'in_transit' && Math.hypot(ord.dropoff.x - eyeXM, ord.dropoff.z - eyeZM) < 110) {
         const cx = Math.round(ord.dropoff.x * M), cz = Math.round(ord.dropoff.z * M)
         const g = opts.land.ground_at(cx, cz)
+        if (!Number.isFinite(g) || g <= -25) continue
         const f = opts.land.feet_at(cx, cz)
         const gy = f - g > 20 ? g : Math.max(g, f)
         folkBuf.push({

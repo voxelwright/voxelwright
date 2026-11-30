@@ -315,11 +315,11 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     })
   }
 
-  /** Safe ground elevation in world cells (returns null if chunk terrain isn't loaded yet). */
+  /** Safe ground elevation in world cells (returns null if chunk terrain isn't loaded yet, including BED = -30). */
   const groundCells = (xM: number, zM: number): number | null => {
     const cx = Math.round(xM * M), cz = Math.round(zM * M)
     const g = o.land.ground_at(cx, cz)
-    if (!Number.isFinite(g) || g <= -200 || g > 5000) return null
+    if (!Number.isFinite(g) || g <= -25 || g > 5000) return null
     // Unloaded tiles return ground=0 with top_at=0 (air): wait for terrain tiles to arrive instead of burying props at y=0!
     if (g === 0 && (o.land.top_at(cx, cz) & 15) === 0) return null
     return g
@@ -1222,6 +1222,9 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       if (sp.threshold > activity) return
       const dx = sp.x - eyeX, dz = sp.z - eyeZ
       if (dx * dx + dz * dz > 1400 * 1400) return // 140 m crowd draw radius
+      const gNow = o.land.ground_at(Math.round(sp.x), Math.round(sp.z))
+      if (!Number.isFinite(gNow) || gNow <= -25) return
+      const yNow = sp.y < gNow - 2 ? gNow + 1 : sp.y
       const ease = (u: number) => {
         const c = Math.max(0, Math.min(1, u))
         return c * c * (3 - 2 * c)
@@ -1235,7 +1238,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
         if (age > 6.5) break
         if (age < 0) continue
         const d = Math.hypot(sp.x - sh.at[0], sp.z - sh.at[2])
-        const d3 = Math.hypot(sp.x - sh.at[0], sp.z - sh.at[2], (sp.y + 9) - sh.at[1])
+        const d3 = Math.hypot(sp.x - sh.at[0], sp.z - sh.at[2], (yNow + 9) - sh.at[1])
         const close = sh.radius * 2.5 + 10
         if (d3 < close) {
           const held = 4.4 + 1.4 * hash01(sp.seed, 31)
@@ -1249,7 +1252,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       const phase = hash01(sp.seed, 1) * 12
       const glance = Math.sin(seconds * 0.55 + phase) * 0.32
       const person: Person = {
-        at: [sp.x, sp.y, sp.z],
+        at: [sp.x, yNow, sp.z],
         yaw: sp.yaw,
         seed: sp.seed,
         time: seconds + phase,
