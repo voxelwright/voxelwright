@@ -622,50 +622,49 @@ fn farRows(y: f32, wide: f32) -> f32 {
 // behind its face (solid: that much of the building is over it; only where its sector's roof is that high, which is
 // one read and spares a low street the walk). A house, a garden wall and a pitched roof's steps have neither; rows
 // by height on those would run across a hillside of houses like contour lines.
-fn tallFrom(c: vec3i, n: vec3i, L: u32, k: i32, high: bool) -> bool {
-  let up = vec3i(0, k, 0);
-  let over = c.y >= 2 * k && !solidAt(c + n * 2 - up, L);
-  let under = high && solidAt(c - n * 2 + up, L);
-  if (over && under) { return true; }
-  // (Beside a tower's corner the place asked 16 m off is past the face round the corner, which draws in as it rises:
-  // asked again two cells along the wall each way, or the corner's cells stood plain in every row.)
-  let along = vec3i(n.z, 0, n.x) * 2;
-  if (over) {
-    let low = c + n * 3 - up * 2;
-    return !solidAt(low, L) || !solidAt(low + along, L) || !solidAt(low - along, L);
-  }
-  if (under) {
-    let high2 = c - n * 2 + up * 2;
-    return solidAt(high2, L) || solidAt(high2 + along, L) || solidAt(high2 - along, L);
-  }
-  return false;
-}
-fn tallWall(c: vec3i, n: vec3i, L: u32, rd: vec3f) -> bool {
+fn tallWall(c: vec3i, n0: vec3i, L: u32, rd: vec3f) -> bool {
   let lv = g.level[L];
   let k = max(i32(80u >> L), 1);
+  let up = vec3i(0, k, 0);
   let w = (vec3u(c >> vec3u(6u)) + lv.wrap) & (GRID - 1u);
-  let roof = bitcast<i32>(top[L * STRIDE + ROOFS + w.x + GRID.x * w.z]) - lv.cells.y;
-  if (tallFrom(c, n, L, k, roof - c.y >= 2 * k)) { return true; }
-  // A riser too wide for stepWall looks along its wall, and what is asked before and behind it is the wall's own
-  // face: asked once more as the wall beside it looks, toward the eye. Only under something 8 m higher.
-  if (roof - c.y < k) { return false; }
-  let side = vec3i(n.z, 0, n.x);
-  return tallFrom(c, select(side, -side, dot(vec3f(side), rd) > 0.0), L, k, roof - c.y >= 2 * k);
+  let high = bitcast<i32>(top[L * STRIDE + ROOFS + w.x + GRID.x * w.z]) - lv.cells.y - c.y >= 2 * k;
+  var n = n0;
+  for (var i = 0; i < 2; i++) {
+    let over = c.y >= 2 * k && !solidAt(c + n * 2 - up, L);
+    let under = high && solidAt(c - n * 2 + up, L);
+    if (over && under) { return true; }
+    // (Beside a tower's corner the place asked 16 m off is past the face round the corner, which draws in as it
+    // rises: asked again two cells along the wall each way, or the corner's cells stood plain in every row.)
+    let along = vec3i(n.z, 0, n.x) * 2;
+    if (over) {
+      let low = c + n * 3 - up * 2;
+      if (!solidAt(low, L) || !solidAt(low + along, L) || !solidAt(low - along, L)) { return true; }
+    } else if (under) {
+      let above = c - n * 2 + up * 2;
+      if (solidAt(above, L) || solidAt(above + along, L) || solidAt(above - along, L)) { return true; }
+    }
+    // A riser too wide for stepWall looks along its wall, and what is asked before and behind it is the wall's own
+    // face: asked once more as the wall beside it looks, toward the eye. Only under something 16 m higher.
+    if (!high) { return false; }
+    let side = vec3i(n.z, 0, n.x);
+    n = select(side, -side, dot(vec3f(side), rd) > 0.0);
+  }
+  return false;
 }
 
 // A wall askew to the cells is steps, and a row of windows drawn where a ray meets each step is broken at every
 // riser: seen from below, the step nearer the eye shows the row lower in the picture (in cells of 3.2 m, a phone's at
 // 430 m, by a quarter of a storey and more). This is how far before the face of the cell c the wall's own plane
-// stands, in cells (behind it, negative): the mean, over six cells along the wall about the place met (at, from
+// stands, in cells (behind it, negative): the mean, over four cells along the wall about the place met (at, from
 // half a cell one way along it to half a cell the other), of how the wall stands there, a cell further out, level
-// or a cell further in. Along a step it runs from half a cell behind, where the wall has stepped in, to half a cell
+// or a cell further in. Toward a riser it runs to half a cell behind, where the wall has stepped in, or half a cell
 // before, where it steps out, with no break from one cell or one step to the next; the rows are drawn where the
 // ray would meet that.
 fn stepDepth(c: vec3i, n: vec3i, L: u32, at: f32) -> f32 {
   let t = vec3i(n.z, 0, n.x);
   var sum = 0.0;
   let block = c >> vec3u(4u);
-  let near = all(((c - t * 3) >> vec3u(4u)) == block) && all(((c + t * 3) >> vec3u(4u)) == block) && all(((c + n) >> vec3u(4u)) == block);
+  let near = all(((c - t * 2) >> vec3u(4u)) == block) && all(((c + t * 2) >> vec3u(4u)) == block) && all(((c + n) >> vec3u(4u)) == block);
   var entry = 0u;
   var mid = 0u;
   if (near) {
@@ -673,17 +672,17 @@ fn stepDepth(c: vec3i, n: vec3i, L: u32, at: f32) -> f32 {
     if (entry == 0u || (entry & UNIFORM) != 0u) { return 0.0; }
     mid = midOf(entry, pool[entry], pool[entry + 1u], pool[entry + 2u], c);
   }
-  for (var j = -3; j <= 3; j++) {
+  for (var j = -2; j <= 2; j++) {
     if (j == 0) { continue; }
     let a = c + t * j;
     var out = false;
     var here = true;
     if (near) { out = solidInMid(entry, mid, a + n); if (!out) { here = solidInMid(entry, mid, a); } }
     else { out = solidAt(a + n, L); if (!out) { here = solidAt(a, L); } }
-    let share = select(1.0, 0.5 + at * f32(sign(j)), abs(j) == 3);
+    let share = select(1.0, 0.5 + at * f32(sign(j)), abs(j) == 2);
     sum += share * (f32(out) - f32(!here));
   }
-  return sum / 6.0;
+  return sum / 4.0;
 }
 
 fn worldSolid(q: vec3f) -> bool {
@@ -1014,19 +1013,26 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   var rows = 0.0;
   ${world.options.surveyedWalls ? `if (FAR_ROWS && hit.level > 2u && !slope && (hit.kind & 80u) == 0u && (faced || stepped) && abs(n.y) < 0.5 && (stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 14u)) {
     let day = 1.0 - clamp(g.weather.z * 3.0, 0.0, 1.0);
-    if (day > 0.0 && tallWall(hit.cell - lvh.cells, vec3i(n), hit.level, rd)) {
-      let size = f32(1u << hit.level);
-      // (Where the ray would meet the wall's own plane, not the step it met: stepDepth. A riser's own face, lit as
-      // its wall by stepWall, runs from the step's face to a cell behind it: its plane is half way. Only where a
-      // cell's depth moves a row by a twentieth of a storey: a wall seen level needs none of it.)
-      let toward = min(dot(rd, n), -0.15);
-      var before = 0.0;
-      if (size * abs(rd.y) > -toward * 0.05 * ROW_STOREY) {
+    let size = f32(1u << hit.level);
+    let wide = 1.5 * max(hit.t, 1.0) * g.pixel / (ROW_STOREY * max(sqrt(1.0 - rd.y * rd.y), 0.2));
+    // (Where the ray would meet the wall's own plane, not the step it met: stepDepth, which moves a row by half a
+    // cell's depth at most, reach storeys of height. Only where that is a twelfth of a storey: a wall seen level
+    // needs none of it.)
+    let toward = min(dot(rd, n), -0.15);
+    let reach = 0.5 * size * abs(rd.y / toward) / ROW_STOREY;
+    var y = (f32(hit.cell.y) + qc.y) * size / ROW_STOREY;
+    // (The walks are what the rows cost: none where no glass can fall in the pixel, which is half a wall.)
+    let slack = 0.5 * wide + reach;
+    let glassy = slack > ROW_FROM || (fract(y) > ROW_FROM - slack && fract(y) < ROW_FROM + ROW_GLASS_SHARE + slack);
+    if (day > 0.0 && glassy && tallWall(hit.cell - lvh.cells, vec3i(n), hit.level, rd)) {
+      if (reach > 0.04) {
+        // (A riser's own face, lit as its wall by stepWall, runs from the step's face to a cell behind it: its plane is half way.)
+        var before = 0.0;
         if (faced && any(hit.n != n)) { before = 0.5 - (dot(qc - vec3f(0.5), n) + 0.5); }
         else { before = stepDepth(hit.cell - lvh.cells, vec3i(n), hit.level, dot(qc - vec3f(0.5), vec3f(n.z, 0.0, n.x))); }
+        y += before * size * rd.y / (toward * ROW_STOREY);
       }
-      let y = ((f32(hit.cell.y) + qc.y) * size + before * size * rd.y / toward) / ROW_STOREY;
-      rows = farRows(y, 1.5 * max(hit.t, 1.0) * g.pixel / (ROW_STOREY * max(sqrt(1.0 - rd.y * rd.y), 0.2))) * day;
+      rows = farRows(y, wide) * day;
     }
   }` : ''}
   var albedo = paint(paintKind, hit.cell * i32(1u << hit.level), face, select(0.0, 1.0, hit.level == 0u && faced), qc, select(0.0, 1.0 / (max(hit.t, 1.0) * g.pixel), hit.level == 0u && faced));
