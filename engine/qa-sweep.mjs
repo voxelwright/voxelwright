@@ -873,6 +873,13 @@ const SCENARIO_DEFS = [
         return { kmh: Math.abs(tel?.kmh ?? 0), slip: Math.abs(tel?.slip ?? 0), drifting: Boolean(tel?.drifting) }
       })
       await snap('driving-settled', true)
+      // No two storefront signs placed round the car share a slot on a wall (#255, page/sign-slots.ts).
+      const signSlots = await page.evaluate(() => {
+        const n = globalThis.engine.neighborhood
+        if (!n) return null
+        return typeof n.signConflicts === 'function' ? n.signConflicts() : ['neighborhood.signConflicts is missing']
+      })
+      if (signSlots) check(signSlots.length === 0, `placed storefront signs share no slot (${signSlots.length ? signSlots.slice(0, 3).join('; ') : 'clean'})`)
       await page.evaluate(() => {
         const e = globalThis.engine
         e.input.hold('KeyD', true)
@@ -1068,9 +1075,25 @@ const SCENARIO_DEFS = [
               if (oxp > 2 && oyp > 2) overlaps.push(`${idA} x ${idB} (${Math.round(oxp)}x${Math.round(oyp)}px)`)
             }
           }
-          return { ok: overlaps.length === 0, overlaps }
+          // Name tags over interior folk (#255): the "Driver" tag sat on the DOORSMASH PICKUP sign and ran off a portrait screen.
+          const probe = document.body.appendChild(document.createElement('div'))
+          probe.style.cssText = 'position:fixed;visibility:hidden;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)'
+          const pad = getComputedStyle(probe), inset = (side) => parseFloat(pad.getPropertyValue(`padding-${side}`)) || 0
+          const tags = []
+          for (const p of e.interiors.folk?.(v, 1) ?? []) {
+            if (!p.name) continue
+            const s = proj((p.at[0] - ox) / 10, (p.at[1] - oy) / 10 + 2.1, (p.at[2] - oz) / 10)
+            if (!s) continue
+            const w = 9 * p.name.length + 16, t = { minX: s[0] - w / 2, maxX: s[0] + w / 2, minY: s[1] - 14, maxY: s[1] + 14 }
+            const off = t.minX < inset('left') || t.maxX > vw - inset('right') || t.minY < inset('top') || t.maxY > vh - inset('bottom')
+            const over = Object.entries(boxes).filter(([id, b]) => !id.startsWith('lamp-') && Math.min(b.maxX, t.maxX) - Math.max(b.minX, t.minX) > 2 && Math.min(b.maxY, t.maxY) - Math.max(b.minY, t.minY) > 2).map(([id]) => id)
+            if (off || over.length) tags.push(`${p.name}${off ? ' off-screen' : ''}${over.length ? ` over ${over.join(',')}` : ''}`)
+          }
+          probe.remove()
+          return { ok: overlaps.length === 0, overlaps, tags }
         })
         check(signHudCheck.ok, `interior signs & ceiling lamps clear (${signHudCheck.overlaps?.join('; ') || '0 overlaps'})`)
+        if (signHudCheck.tags) check(signHudCheck.tags.length === 0, `interior name tags clear of signs and inside the screen (${signHudCheck.tags.join('; ') || 'clean'})`)
         const interiorHud = await page.evaluate((isPhone) => {
           const e = globalThis.engine
           const sel = '#notices p, [data-panel="phone-toast"].show, [data-panel="store-checklist"], #minimap, [data-panel="phone-trigger"], #where, #ask-row'

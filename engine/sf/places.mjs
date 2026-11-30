@@ -8,6 +8,7 @@
 // deterministically regenerates every storefront signboard, blade sign, plaza kit, and map POI label.
 //
 //   node engine/sf/places.mjs [--out dist-sf/bay/places.json]
+import { settleSlots } from '../page/sign-slots.ts'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -309,6 +310,9 @@ export function buildPlaces({ rawPath = DEFAULT_RAW, brandsPath = DEFAULT_BRANDS
     if (res.name && res.name !== res.short) item.fn = res.name
     shops.push(item)
   }
+  // One sign to a slot on a wall (#255): fascias narrowed or left off where neighbours crowd them, a blade where another's is.
+  settleSlots(shops)
+  for (const sh of shops) if (sh.fw !== undefined) sh.fw = Math.round(sh.fw * 100) / 100
 
   // Merge plazas with configurable archetypes + hero plaza profiles
   const archetypes = plazasCfg.archetypes ?? {}
