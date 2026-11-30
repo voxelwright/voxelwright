@@ -185,9 +185,6 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
     top: calc(env(safe-area-inset-top, 0px) + 14px);
     right: calc(max(14px, env(safe-area-inset-right, 0px) + 14px) + 56px);
   }
-  html.riding.driving:has([data-panel="radio-yt"]:not([hidden])) [data-panel="phone-trigger"] {
-    display: none !important;
-  }
 }
 .ph-trig {
   position: relative;

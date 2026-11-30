@@ -163,6 +163,8 @@
   }
   @media (pointer: coarse) and (orientation: landscape) {
     [data-panel="drive-hud"] { left: calc(max(14px, env(safe-area-inset-left, 0px) + 14px) + 150px); transform: none; }
+    /* (The YouTube player stands in the minimap's place, 216 px wide: the speed stands beside it.) */
+    html:has([data-panel="radio-yt"]:not([hidden])) [data-panel="drive-hud"] { left: calc(max(12px, env(safe-area-inset-left, 0px)) + 228px); }
   }
   /* Driving stunt & combo HUD (stunts.ts): completely hidden until scoring, banking, or busting. */
   [data-panel="stunts"] { position: absolute; left: 50%; top: max(22px, calc(env(safe-area-inset-top, 0px) + 14px)); transform: translateX(-50%); display: none; flex-direction: column; align-items: center; gap: 4px; min-width: 196px; max-width: min(380px, calc(100vw - 32px)); padding: 8px 16px 10px; border-radius: 13px; border: 1px solid rgba(255, 255, 255, 0.14); background: rgba(12, 16, 22, 0.76); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); color: #f4f7fb; pointer-events: none; font-variant-numeric: tabular-nums; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.34); overflow: hidden; opacity: 1; transition: opacity 0.22s ease-out, border-color 0.2s ease-out; }

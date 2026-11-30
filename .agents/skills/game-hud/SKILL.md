@@ -41,8 +41,8 @@ icon-led slim voxel thumb controls bottom-right, and suppresses the redundant fl
 - **Top-right utility rail (`.drive-util`):** solid `44×44` icon-only keys (`Horn`, `Radio`, `Cam`, `Get off`, no `Seat`
   key since Cam cycles through seat, #74) beside the phone key and Settings (`⚙`) on its side, below `drive-hud`, the
   phone key and `⚙` upright. The phone key stays where it is on foot, beside `⚙`, while riding (#255); the speed
-  (`drive-hud`) stands left of it upright and right of the minimap on its side. `Repair` stays hidden while undamaged
-  (Rule 8) and appears below them only when the car takes damage. Drift is lit only while it is held.
+  (`drive-hud`) stands left of it upright and right of the minimap (or the YouTube player) on its side. `Repair` stays hidden while undamaged
+  (Rule 8) and appears below them only when the car takes damage. Drift is not lit at rest (#255); held, it shows pressed.
 - **The seat view (#255):** not offered on an upright screen (no `Seat` key, Cam skips it, V does nothing; turning the
   phone upright in the seat goes back behind): its tall lens showed the dashboard over 60% of the picture.
 - **Cues by touch (#255):** a cue's key shows the touch key's picture, not its name (`[Chute] Parachute` said it twice).
