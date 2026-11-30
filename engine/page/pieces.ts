@@ -521,12 +521,13 @@ fn paneCrack(in: Out) -> vec2f {
   }
   return vec2f(clamp(bestTotal, 0.0, 1.0), bestTilt);
 }
-// A car's glass (a thing of cells finer than the world's) is tinted, grey with a little green (#255). Through a
-// rear window from the chase camera a cabin is dark, as a photograph shows it: a grey kind of glass was no tint at
-// all, and the seats showed through it nearly as bright as in the open. From the seat the eye looks through the
-// windscreen, which lets most light through, as a real one must.
+// A vehicle's glass (one with lamps, street.ts and living.ts: lampAxis is its front, lit or not) is tinted, grey with
+// a little green (#255). Through a rear window from the chase camera a cabin is dark, as a photograph shows it: a grey
+// kind of glass was no tint at all, and the seats showed through it nearly as bright as in the open. From the seat the
+// eye looks through the windscreen, which lets most light through, as a real one must. A lantern's glass, a gem, a
+// house front's panes stay as they were.
 fn carGlass() -> vec3f {
-  if (u.cell >= 1.0) { return vec3f(1.0); }
+  if (u.lampAxis == 0.0 || u.cell >= 1.0) { return vec3f(1.0); }
   return select(vec3f(0.34, 0.38, 0.37), vec3f(0.82, 0.86, 0.85), eyeInsidePiece());
 }
 @fragment fn fs_tint(in: Out) -> @location(0) vec4f {
