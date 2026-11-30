@@ -4,9 +4,13 @@
 
 /** In the page before any of its scripts: what is asked of the device, kept as the last few hundred things, and what it says when it is lost. */
 export const watch = (light = false) => {
-  const log = { t0: performance.now(), ops: [], first: [], written: 0, mostWritten: 0, counts: {}, bytes: 0, texels: 0, live: 0, peak: 0, errors: [], lost: null, losses: [], big: [], devices: 0 }
+  const log = { t0: performance.now(), ops: [], first: [], written: 0, mostWritten: 0, counts: {}, bytes: 0, texels: 0, live: 0, peak: 0, errors: [], rejections: [], mapErrors: [], lost: null, losses: [], big: [], devices: 0 }
   globalThis.__gpuWatch = log
-  const note = (kind, what) => { log.counts[kind] = (log.counts[kind] ?? 0) + 1; const op = [Math.round(performance.now() - log.t0), kind, what]; log.ops.push(op); if (log.ops.length > 400) log.ops.shift(); if (kind !== 'writeBuffer' && kind !== 'dispatch' && kind !== 'configure' && log.first.length < 700) log.first.push(op) }
+  const note = (kind, what) => { log.counts[kind] = (log.counts[kind] ?? 0) + 1; const op = [Math.round(performance.now() - log.t0), kind, what]; log.ops.push(op); if (log.ops.length > 400) log.ops.shift(); if (kind !== 'writeBuffer' && kind !== 'dispatch' && kind !== 'configure' && kind !== 'mapAsync' && kind !== 'unmap' && log.first.length < 700) log.first.push(op) }
+  globalThis.addEventListener?.('unhandledrejection', (e) => {
+    const r = e.reason
+    log.rejections.push([Math.round(performance.now() - log.t0), r instanceof Error ? `${r.name}: ${r.message}` : String(r), r instanceof Error ? String(r.stack ?? '').slice(0, 600) : ''])
+  })
   if (!globalThis.GPUAdapter) return
   const request = GPUAdapter.prototype.requestDevice
   GPUAdapter.prototype.requestDevice = async function (...a) {
@@ -26,12 +30,13 @@ export const watch = (light = false) => {
     const createBuffer = device.createBuffer
     device.createBuffer = function (d) {
       const b = createBuffer.call(this, d)
+      b.__gw = { nth, label: d.label ?? '', size: d.size, usage: d.usage }
       log.bytes += d.size; log.live += d.size; log.peak = Math.max(log.peak, log.live)
       note('createBuffer', `${d.label ?? ''} ${d.size} usage ${d.usage}`)
       if (d.size >= 8 << 20) log.big.push([Math.round(performance.now() - log.t0), nth, 'buffer', d.label ?? '', d.size, d.usage])
       const destroy = b.destroy
       let gone = false
-      b.destroy = function () { if (!gone) { gone = true; log.live -= d.size } return destroy.call(this) }
+      b.destroy = function () { if (!gone) { gone = true; log.live -= d.size; note('destroyBuffer', `${d.label ?? ''} ${d.size}`) } return destroy.call(this) }
       return b
     }
     wrap(device, 'createTexture', (d) => { const s = Array.isArray(d.size) ? d.size : [d.size.width, d.size.height ?? 1, d.size.depthOrArrayLayers ?? 1]; const n = (s[0] ?? 1) * (s[1] ?? 1) * (s[2] ?? 1); log.texels += n; if (n >= 2 << 20) log.big.push([Math.round(performance.now() - log.t0), nth, 'texture', d.label ?? '', s.join('x'), d.format]); return `${d.label ?? ''} ${s.join('x')} ${d.format} ${d.dimension ?? '2d'} mips ${d.mipLevelCount ?? 1}` })
@@ -47,6 +52,27 @@ export const watch = (light = false) => {
   if (globalThis.GPUComputePassEncoder) {
     const dispatch = GPUComputePassEncoder.prototype.dispatchWorkgroups
     GPUComputePassEncoder.prototype.dispatchWorkgroups = function (x, y = 1, z = 1) { note('dispatch', `${this.label ?? ''} ${x}x${y}x${z}`); return dispatch.call(this, x, y, z) }
+  }
+  if (globalThis.GPUBuffer) {
+    const mapAsync = GPUBuffer.prototype.mapAsync
+    GPUBuffer.prototype.mapAsync = function (mode, offset, size) {
+      const info = this.__gw ?? { label: this.label ?? '', size: this.size ?? 0 }
+      const tag = `${info.label} ${info.size} state=${this.mapState} mode=${mode}`
+      note('mapAsync', tag)
+      const p = mapAsync.call(this, mode, offset, size)
+      p.then(() => {}, (err) => {
+        const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err)
+        note('mapAsyncErr', `${tag} -> ${msg.slice(0, 300)}`)
+        log.mapErrors.push([Math.round(performance.now() - log.t0), tag, msg.slice(0, 400), err instanceof Error ? String(err.stack ?? '').slice(0, 400) : ''])
+      })
+      return p
+    }
+    const unmap = GPUBuffer.prototype.unmap
+    GPUBuffer.prototype.unmap = function () {
+      const info = this.__gw ?? { label: this.label ?? '', size: this.size ?? 0 }
+      note('unmap', `${info.label} ${info.size}`)
+      return unmap.call(this)
+    }
   }
   if (globalThis.GPUCanvasContext) {
     const configure = GPUCanvasContext.prototype.configure

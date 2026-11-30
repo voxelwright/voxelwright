@@ -192,8 +192,8 @@ export async function stage(failed: (e: unknown) => void, unsaid = 'scenes/sampl
   }
   const clock = gpu.canTime ? {
     set: device.createQuerySet({ type: 'timestamp', count: 2 }),
-    resolved: device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
-    read: device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
+    resolved: device.createBuffer({ label: 'stage-clock-resolved', size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
+    read: device.createBuffer({ label: 'stage-clock-read', size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
     busy: false,
   } : null
   let gpuMs = 0, cpuMs = 0, frameMs = 16.7, last = performance.now(), frames = 0, screenMs = 16.7, shortest = Infinity
@@ -244,7 +244,7 @@ export async function stage(failed: (e: unknown) => void, unsaid = 'scenes/sampl
         clock.read.unmap()
         clock.busy = false
         if (b > a) gpuMs += (Number(b - a) / 1e6 - gpuMs) * 0.1
-      })
+      }, () => { if (!stopped) clock.busy = false })
     }
     // The first picture drawn with the middle of every box whole is the scene seen. Their edges are still being made
     // then, and fill in behind it.

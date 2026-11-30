@@ -859,8 +859,8 @@ async function main() {
   // open cost a second march the steer knew nothing of, and the page ran at 30 frames a second beside it.
   const clock = gpu.canTime ? {
     set: device.createQuerySet({ type: 'timestamp', count: 18 }),
-    resolved: device.createBuffer({ size: 144, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
-    read: device.createBuffer({ size: 144, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
+    resolved: device.createBuffer({ label: 'frame-clock-resolved', size: 144, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
+    read: device.createBuffer({ label: 'frame-clock-read', size: 144, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
     busy: false,
     phase: 0,
   } : null
@@ -1699,6 +1699,16 @@ async function main() {
         // Both marches as one stretch of the GPU's time, from where the page's own began to where the window's ended: added
         // up, the two overlapped and were counted for more than they took.
         if (b > a) { marchMs = windowed && d > a ? Number(d - a) / 1e6 : Number(b - a) / 1e6; gpuMs += (marchMs - gpuMs) * 0.1 }
+      }, (err) => {
+        // When the device is lost, `gpu.onLost` already reports the loss and stops rendering; avoid leaking a duplicate
+        // unhandled `GPUBuffer.mapAsync` rejection (#255), while still surfacing genuine readback errors on a live device.
+        if (lost) return
+        void Promise.race([device.lost.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 250))]).then((wasLost) => {
+          if (!wasLost) {
+            clock.busy = false
+            gpu.faults.push(`clock mapAsync: ${err instanceof Error ? err.message : String(err)}`)
+          }
+        })
       })
     }
     if (++frames % 15 === 0) {
