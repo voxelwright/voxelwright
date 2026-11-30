@@ -934,7 +934,7 @@ export function eggs(page: EggsPage) {
   line.hidden = true
   line.setAttribute('role', 'group')
   line.setAttribute('aria-label', 'Say something to the city')
-  line.style.cssText = 'position:absolute;left:50%;bottom:calc(max(30px,env(safe-area-inset-bottom)) + 64px);transform:translateX(-50%);display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:6px 10px;pointer-events:auto;font:600 13px/1 var(--vx-font,system-ui);inline-size:min(40rem, calc(100vw - 32px));max-inline-size:calc(100vw - 32px);box-sizing:border-box'
+  line.style.cssText = 'position:absolute;left:50%;bottom:calc(max(30px,env(safe-area-inset-bottom)) + 64px);transform:translateX(-50%);display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:6px 10px;pointer-events:auto;font:600 13px/1 var(--vx-font,system-ui);inline-size:min(640px, calc(100vw - 32px));max-inline-size:calc(100vw - 32px);box-sizing:border-box'
   line.innerHTML = '<span aria-hidden="true">Say</span><span class="vx-well egg-field" style="flex:1 1 24ch;min-inline-size:0"><input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="240" placeholder="Type here, then Enter" aria-label="Say something to the city" aria-describedby="egg-ideas-label" style="font:400 15px/1.2 var(--vx-mono,ui-monospace,monospace)"></span><div class="egg-ideas" role="group" aria-labelledby="egg-ideas-label" style="flex:1 0 100%;display:flex;flex-wrap:wrap;gap:6px;align-items:center"><span id="egg-ideas-label" style="font-weight:400;opacity:0.72">Try</span></div>'
   realm.append(line)
   const field = line.querySelector('input')!, ideasRow = line.querySelector<HTMLElement>('.egg-ideas')!
