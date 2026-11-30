@@ -420,7 +420,7 @@ const placed = (f: Frame, x: number, y: number, z: number, out: number[] | Float
  * whose skirt is `skirt` over the chest and whose crown is `high` over that, sewn of `gores` panels; a line from the
  * foot of every seam to the hands, which hold the risers. (#255: it was a flat disc on two lines, read as a placeholder.)
  */
-export const CHUTE = { across: 36, deep: 30, skirt: 22, high: 13, gores: 12 }
+export const CHUTE = { across: 36, deep: 30, skirt: 30, high: 13, gores: 12 }
 /** The dome's courses, from the skirt (0) to the crown (1), and which colour each is sewn of: 0 the cloth, 1 the band. */
 const COURSES: readonly (readonly [number, number])[] = [[0, 0], [0.18, 0], [0.3, 1], [0.42, 0], [0.74, 1], [0.84, 0], [0.97, 1], [1, 0]]
 /** How wide the dome is at a height (0 skirt, 1 crown), of its widest: an ellipsoid's, but drawn in at the hem by its lines. */
