@@ -309,7 +309,10 @@ html[data-hud].hung #aim, html[data-hud].aim-body #aim, html.choosing #aim, html
 
 /* Active play fade (pointer locked on desktop): fade secondary chrome so San Francisco fills the screen. */
 html:is([data-hud="quiet"], [data-hud="wheel"]).away :is(#realm .fold, #realm .sky, #hud) { opacity: 0 !important; pointer-events: none !important; transition: opacity 0.35s ease-out; }
-html:is([data-hud="quiet"], [data-hud="wheel"]).away #ask:not(.open) { opacity: 0 !important; pointer-events: none !important; }
+/* (The car key, by touch beside ✦, rests and wakes with it: put away in quiet, dimmed with the wheel, #255. Its own
+   selectors, not inside an :is() with #ask, whose weight would beat the rule that puts it away while riding or choosing.) */
+html:is([data-hud="quiet"], [data-hud="wheel"]).away #ask:not(.open),
+html:is([data-hud="quiet"], [data-hud="wheel"]).away [data-panel="summon"] .vx-button { opacity: 0 !important; pointer-events: none !important; }
 html:is([data-hud="quiet"], [data-hud="wheel"]).away:not(.arrived) #where { opacity: 0 !important; transition: opacity 0.4s ease-out; }
 html[data-hud="quiet"] :is(#where, #realm .fold) { transition: opacity 0.25s ease-out; }
 
@@ -479,7 +482,8 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   #realm[data-hud="quiet"].rest .act :is(.use, .up, .down, .walks, .toolkey) { opacity: 0.22; }
   #realm[data-hud="wheel"].rest .act :is(.use, .up, .down, .walks, .toolkey) { opacity: 0.93; }
   html[data-hud="wheel"].away #realm .fold { opacity: 0.86 !important; pointer-events: auto !important; }
-  html[data-hud="wheel"].away #ask:not(.open) { opacity: 0.72 !important; pointer-events: auto !important; }
+  html[data-hud="wheel"].away #ask:not(.open),
+  html[data-hud="wheel"].away [data-panel="summon"] .vx-button { opacity: 0.72 !important; pointer-events: auto !important; }
 
   /* The Settings gear alone in the top right, matching the minimap top-left. (Back to the view is in its panel, #75.) */
   html[data-hud] #realm .fold {
@@ -592,7 +596,6 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
 
   /* On-foot bottom-left utility slot beside ✦ (Summon Car G): vanishes while steering, riding, choosing, or drawer open. */
   html:not(.first)[data-hud] [data-panel="summon"] { display: block; position: absolute; inset: 0; pointer-events: none; }
-  html:not(.first)[data-hud] #realm .foot-summon,
   html:not(.first)[data-hud] [data-panel="summon"] .vx-button {
     position: absolute;
     left: calc(max(14px, env(safe-area-inset-left) + 14px) + 52px);
@@ -606,8 +609,9 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     pointer-events: auto;
     transition: opacity 0.22s ease-out;
   }
-  html:not(.first)[data-hud]:is(.thumb-down, .riding, .drawer, .choosing) :is(#realm .foot-summon, [data-panel="summon"]),
-  html:not(.first)[data-hud]:has(#ask.open) :is(#realm .foot-summon, [data-panel="summon"]) { opacity: 0 !important; pointer-events: none !important; }
+  /* (The key itself too: it takes taps of its own, pointer-events: auto above, and would take one while put away.) */
+  html:not(.first)[data-hud]:is(.thumb-down, .riding, .drawer, .choosing) :is([data-panel="summon"], [data-panel="summon"] .vx-button),
+  html:not(.first)[data-hud]:has(#ask.open) :is([data-panel="summon"], [data-panel="summon"] .vx-button) { opacity: 0 !important; pointer-events: none !important; }
 
   /* Riding keys (living.ts): non-drive schemes sit in a compact bottom-right column. */
   html[data-hud] [data-panel="living"] { right: calc(env(safe-area-inset-right, 0px) + 14px); bottom: calc(env(safe-area-inset-bottom, 0px) + 14px); gap: 8px; }

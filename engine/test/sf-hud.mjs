@@ -294,6 +294,24 @@ try {
         check(p.expected >= 8 && p.slots.length === p.expected && p.slots.every((d) => d <= 1.0), `every tool's picture and name is inside the disc (${p.slots.length}/${p.expected} slots, farthest corner ${Math.max(...p.slots).toFixed(2)} of the radius)`)
         // (By touch: on a desk the held key in the corner, the one E opens it from, still says the tool.)
         if (phone) check(p.twice === 0, `the held tool is said once while the wheel is open (${p.twice} keys besides it say it)`)
+        // No stray dot on the pie (#255): a round mark standing apart from a tool's picture reads as a pip left behind (the
+        // Tennis ball beside slot 13 did). The tool in hand is marked once, and not by a round dot (the one by slot 2).
+        const dots = await page.evaluate(() => {
+          const meets = (a, b) => a.left <= b.right + 0.5 && a.right >= b.left - 0.5 && a.top <= b.bottom + 0.5 && a.bottom >= b.top - 0.5
+          const lone = []
+          for (const slot of document.querySelectorAll('#realm .wheel .slot')) {
+            if (!slot.checkVisibility()) continue
+            const shapes = [...slot.querySelectorAll('svg > *')].map((el) => ({ el, r: el.getBoundingClientRect() }))
+            for (const s of shapes) if (/^(circle|ellipse)$/.test(s.el.tagName) && !shapes.some((o) => o !== s && meets(s.r, o.r))) lone.push(slot.getAttribute('aria-label'))
+          }
+          const mine = document.querySelector('#realm .wheel .slot.mine')
+          const marks = mine ? [mine, ...mine.querySelectorAll('*')].filter((el) => el.checkVisibility()).map((el) => getComputedStyle(el, '::after')).filter((cs) => cs.content !== 'none' && cs.content !== 'normal' && cs.display !== 'none').map((cs) => {
+            const w = parseFloat(cs.width) || 0, h = parseFloat(cs.height) || 0, br = cs.borderTopLeftRadius, rad = br.endsWith('%') ? (parseFloat(br) / 100) * Math.min(w, h) : parseFloat(br) || 0
+            return { w: Math.round(w * 10) / 10, h: Math.round(h * 10) / 10, round: rad >= Math.min(w, h) * 0.4 && Math.max(w, h) < Math.min(w, h) * 1.5 }
+          }) : []
+          return { lone, marks }
+        })
+        check(dots.lone.length === 0 && dots.marks.length === 1 && !dots.marks[0].round, `no stray dot on the pie: every round part of a tool's picture touches the rest of it${dots.lone.length ? ` (apart: ${dots.lone.join(', ')})` : ''}, and the tool in hand is marked once, not by a round dot (${JSON.stringify(dots.marks)})`)
       }
       // (The body as it is in play: where it arrives the eye stands off from it, until it walks (explore.ts, sf-explore.mjs).)
       await page.evaluate(() => { globalThis.engine.me.standOff = 0 })
@@ -333,6 +351,26 @@ try {
         }
       }
       await look('stand', 'standing on the roof')
+      // By touch the car key rests and wakes as ✦ beside it does (#255): with no touch for five seconds (play-hud.ts `idle`)
+      // it is as faint as ✦, a key faded out takes no tap, and a touch brings both back alike. (It stayed whole at rest.)
+      if (phone && gate) {
+        const pair = () => page.evaluate(() => {
+          const eff = (el) => { let o = 1; for (let e = el; e; e = e.parentElement) { const cs = getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden') return 0; o *= parseFloat(cs.opacity) } return o }
+          const car = document.querySelector('[data-panel="summon"] .vx-button'), make = document.querySelector('#ask-row')
+          if (!car || !make) return null
+          const r = car.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+          return { car: Math.round(eff(car) * 100) / 100, make: Math.round(eff(make) * 100) / 100, takes: !!hit && car.contains(hit) }
+        })
+        // (context never rests: nothing hides itself there, and the two keys stay as they are.)
+        const rested = mode === 'context' || await until(page, () => document.documentElement.classList.contains('away'), 9000)
+        await page.waitForTimeout(700)
+        const rest = await pair()
+        await page.evaluate(() => { for (const t of ['pointerdown', 'pointerup']) dispatchEvent(new PointerEvent(t, { pointerId: 9301, pointerType: 'touch' })) })
+        await page.waitForTimeout(700)
+        const woke = await pair()
+        const alike = (s) => !!s && Math.abs(s.car - s.make) < 0.03 && (s.car > 0.05 || !s.takes)
+        check(rested && alike(rest) && alike(woke), `the car key rests and wakes with ✦ beside it (${JSON.stringify({ rested, rest, woke })})`)
+      }
       if (mode === 'default') {
         const toastAudit = await page.evaluate(async (safe) => {
           const e = globalThis.engine
@@ -430,6 +468,16 @@ try {
         if (!got) return
         await page.waitForTimeout(2500)
         await look(`ride-${scheme}`, `riding (${scheme})`)
+        // While riding the car key is put away and takes no tap, at rest too (#255: the rule that rests it beside ✦ must
+        // not outweigh the one that puts it away).
+        if (phone && scheme === 'drive') {
+          const rested = await until(page, () => document.documentElement.classList.contains('away'), 9000)
+          const car = await page.evaluate(() => { const b = document.querySelector('[data-panel="summon"] .vx-button'); return b && { pointer: getComputedStyle(b).pointerEvents, seen: b.checkVisibility({ opacityProperty: true }) } })
+          check(rested && !!car && car.pointer === 'none' && !car.seen, `riding at rest, the car key is put away and takes no tap (${JSON.stringify({ rested, car })})`)
+          // (Woken again for what follows, as a touch would.)
+          await page.evaluate(() => { for (const t of ['pointerdown', 'pointerup']) dispatchEvent(new PointerEvent(t, { pointerId: 9302, pointerType: 'touch' })) })
+          await page.waitForTimeout(500)
+        }
         const shown = await page.evaluate(() => {
           const seen = (el) => !!el && el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
           const keys = [...document.querySelectorAll('[data-panel="living"] [data-act]')].filter(seen).map((el) => { const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, hit = document.elementFromPoint(x, y); return { act: el.dataset.act, w: Math.round(r.width), h: Math.round(r.height), x, y, reached: !!hit && el.contains(hit), kit: el.hasAttribute('data-vx-live') } })
@@ -606,10 +654,30 @@ try {
         if (phone) {
           const k = await page.evaluate(() => { const r = document.querySelector('#realm .toolkey')?.getBoundingClientRect(); return r && [r.left + r.width / 2, r.top + r.height / 2] })
           check(!!k, 'the tool\'s key is there to press')
+          // (The tool key's face, by its words: the kit keeps them on the face as the cap goes down and comes up, kit
+          // stage.js `label`. With the wheel the key is put away while it is open.)
+          const face = () => page.evaluate(() => { const l = document.querySelector('#realm .toolkey .vx-label'); if (!l) return null; const m = new DOMMatrix(getComputedStyle(l).transform); return [m.m41, m.m42] })
+          const apart = (a, b) => (a && b ? Math.hypot(a[0] - b[0], a[1] - b[1]) : null)
           if (k) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: k[0], y: k[1] }] }); await page.waitForTimeout(350) }
-          await look('choose', 'the tool\'s key down', wheel)
+          // (context and quiet: the tap takes the next tool as the finger goes down, and a person lifts it. The picture is of
+          // the key let go and come to rest, its face still over two reads 100 ms apart; the wheel is held open by the finger.)
+          const pressed = wheel ? null : await face()
+          if (k && !wheel) {
+            await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+            let was = await face()
+            for (let t = 0; t < 20; t++) { await page.waitForTimeout(100); const now = await face(); if (t >= 2 && apart(now, was) < 0.05) break; was = now }
+          }
+          await look('choose', wheel ? 'the tool\'s key down' : 'the next tool taken', wheel)
+          const shot = wheel ? null : await face()
           if (wheel) await pie()
-          if (k) await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+          if (k && wheel) await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+          // The next tool's key had come to rest when its picture was taken (#255): caught with the cap still down, "Big
+          // charge" stood a few px off the Settings column above it. Its face does not move once it is left alone.
+          if (!wheel) {
+            await page.waitForTimeout(1500)
+            const still = await face(), moved = apart(shot, still)
+            check(moved !== null && moved < 0.5, `the tool key had come to rest when the choose picture was taken (its face moved ${moved === null ? '?' : moved.toFixed(2)} px after; pressed it stood ${apart(pressed, still)?.toFixed(2)} px off, ${JSON.stringify({ pressed, shot, still })})`)
+          }
         } else {
           await page.keyboard.down('KeyE'); await page.waitForTimeout(350)
           await look('choose', 'E held', wheel)
