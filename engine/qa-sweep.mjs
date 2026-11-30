@@ -1506,22 +1506,22 @@ const SCENARIO_DEFS = [
             e.pose.yaw += dYaw * 0.55
           }
           // Drop a channel buoy over open Bay water (#255: a plain wooden crate read as a stray yellow cube): a red
-          // can 1.4 m across with a white band, a dark lattice tower on it, a red topmark and a lamp, 2.4 m in all.
-          // Its can is wood, so it floats; the tower is a few cells of steel posts.
+          // can 1.4 m across with a white band, a red lattice tower on it, a red topmark and a lamp, 2.4 m in all.
+          // All of it is wood, and its can is a sealed shell two cells thick, as the crate was: a solid can sank.
           let crateId = 0
           if (e.alive?.spawn) {
             const sx = 14, sy = 24, sz = 14
-            const red = 10 | (20 << 8), white = 10 | (1 << 8), dark = 12 | (14 << 8), lamp = 10 | (60 << 8)
+            const red = 10 | (20 << 8), white = 10 | (1 << 8), dark = 10 | (14 << 8), lamp = 10 | (60 << 8)
             const cells = new Int32Array(sx * sy * sz)
             const put = (x, y, z, k) => { cells[x + sx * (z + sz * y)] = k }
             for (let y = 0; y < sy; y++) {
               for (let z = 0; z < sz; z++) {
                 for (let x = 0; x < sx; x++) {
                   const r = Math.hypot(x + 0.5 - sx / 2, z + 0.5 - sz / 2)
-                  if (y <= 8 && r <= 7) put(x, y, z, y === 5 || y === 6 ? white : red)
+                  if (y <= 8 && r <= 7 && (r > 5 || y < 2 || y > 6)) put(x, y, z, y === 5 || y === 6 ? white : red)
                   else if (y === 9 && r <= 5) put(x, y, z, dark)
-                  else if (y >= 10 && y <= 18 && Math.abs(Math.abs(x + 0.5 - sx / 2) - 3) < 0.6 && Math.abs(Math.abs(z + 0.5 - sz / 2) - 3) < 0.6) put(x, y, z, dark)
-                  else if ((y === 14 || y === 18) && r <= 4.3 && r >= 3) put(x, y, z, dark)
+                  else if (y >= 10 && y <= 18 && Math.abs(Math.abs(x + 0.5 - sx / 2) - 3) < 0.6 && Math.abs(Math.abs(z + 0.5 - sz / 2) - 3) < 0.6) put(x, y, z, red)
+                  else if ((y === 14 || y === 18) && r <= 4.3 && r >= 3) put(x, y, z, red)
                   else if (y >= 19 && y <= 21 && r <= 2.2) put(x, y, z, red)
                   else if (y >= 22 && r <= 1.2) put(x, y, z, lamp)
                 }
@@ -1562,7 +1562,7 @@ const SCENARIO_DEFS = [
         return { mode: 'city-pool', hasWater, flowing: Boolean(e.flowing), sampleMat, foundWater: sampleMat === 5, crateAt: [bx, gy - 6, bz] }
       }, target)
       await still(page, { limit: 35_000 }).catch(() => {})
-      if (waterInfo.mode === 'sf-bay') check(waterInfo.crateId > 0, `a channel buoy is afloat in the bay (body ${waterInfo.crateId})`)
+      if (waterInfo.mode === 'sf-bay') check(waterInfo.crateId > 0, `a channel buoy is made in the bay (body ${waterInfo.crateId}; that it floats is seen in the picture)`)
       check(waterInfo.hasWater && waterInfo.foundWater, `water renderer active (${waterInfo.mode}, foundWater=${waterInfo.foundWater}, sampleMat=${waterInfo.sampleMat}, flowing=${waterInfo.flowing})`)
       notes.push(`water mode=${waterInfo.mode} sampleMat=${waterInfo.sampleMat} flowing=${waterInfo.flowing} foundWater=${waterInfo.foundWater} crateId=${waterInfo.crateId ?? '-'} crateAt=${waterInfo.crateAt ? waterInfo.crateAt.join(',') : '-'}`)
       await snap('water-buoyancy', true)
