@@ -180,8 +180,15 @@ try {
     const e = globalThis.engine
     e.strike([Math.round(e.pose.x * 10), Math.round(e.pose.y * 10) - 20, Math.round(e.pose.z * 10) - 60], 12, false)
   })
-  // Wait briefly for mover answer + next heartbeat / immediate write
-  await sleep(600)
+  // Wait until the blast (and Settings, on SF) are written to the breadcrumb, not a fixed time: the mover's answer can
+  // come late under load, and a crash before it was recorded failed this check once (#255).
+  await page.waitForFunction((sf) => {
+    try {
+      const b = JSON.parse(localStorage.getItem('vw.crashbox.v1') ?? 'null')
+      const kinds = (b?.events ?? []).map((e) => e.kind ?? e)
+      return kinds.includes('blast') && (!sf || kinds.includes('settings_opened'))
+    } catch { return false }
+  }, useSf, { timeout: 20_000 }).catch(() => {})
 
   const preCrash = await page.evaluate(() => {
     const raw = localStorage.getItem('vw.crashbox.v1')
