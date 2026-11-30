@@ -1121,8 +1121,9 @@ export function playHud(o: {
     b = body()
     const all = parts()
     // The aim's dot is not laid over the body: where the eye comes in close behind it (a thumb on the body walks it
-    // back, on a phone on its side) the middle of the picture is the body, and the body is the mark then.
-    const dot: Box = { left: vw / 2 - 6, top: vh / 2 - 6, right: vw / 2 + 6, bottom: vh / 2 + 6 }
+    // back, on a phone on its side) the middle of the picture is the body, and the body is the mark then. (The dot as
+    // drawn, index.html #aim: 5 px and its 1 px ring. Standing on a phone on its side the head is 4 px under it.)
+    const dot: Box = { left: vw / 2 - 3.5, top: vh / 2 - 3.5, right: vw / 2 + 3.5, bottom: vh / 2 + 3.5 }
     html.classList.toggle('aim-body', all.some((p) => meets(dot, p)))
     // The tool's name and crisp icon on its keys (and on the mobile Use button).
     const t = current()
