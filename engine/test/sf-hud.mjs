@@ -88,6 +88,35 @@ const panelLaid = (page) => page.evaluate(() => {
 })
 /** Whether a kit control is built in the slim look: its look, its voxels drawn, and its low cap (3 courses, SPEC). */
 const slimKey = (page, sel) => page.evaluate((sel) => { const el = document.querySelector(sel); if (!el) return null; const cs = getComputedStyle(el), cv = el.querySelector(':scope > .vx-canvas'); return { look: cs.getPropertyValue('--vx-look').trim(), live: el.hasAttribute('data-vx-live') && !!cv?.checkVisibility(), faceZ: Number(el.style.getPropertyValue('--vx-face-z')) } }, sel)
+/** The Settings panel's banks of keys (toggle groups): which caps have voxels standing above their face (raised ends),
+ *  which banks' words are out of line (each legend's offset from its own seat, the chosen against the rest, > 1 px),
+ *  how many rows the graphics take, and which words spill out of their seat. */
+const panelBanks = (page) => page.evaluate(async () => {
+  const sheet = document.querySelector('link[href*="kit/voxelmorphism.css"]')?.href
+  const kit = sheet ? await import(sheet.replace('voxelmorphism.css', 'src/index.js')).catch(() => null) : null
+  const groups = [...document.querySelectorAll('#realm .sky .vx-toggle-group[role="radiogroup"]')].filter((g) => g.checkVisibility())
+  if (!groups.length) return null
+  const ears = [], offLine = [], spill = []
+  for (const g of groups) {
+    const name = g.getAttribute('aria-label'), seats = [...g.querySelectorAll(':scope > label')]
+    const l = kit?.live(g)
+    if (l?.model) seats.forEach((_, i) => {
+      const cap = l.model.byName['cap' + i]
+      if (!cap?.count) return
+      let lo = Infinity, hi = -Infinity
+      for (let j = 0; j < cap.count; j++) { const z = cap.rest[j * 3 + 2]; lo = Math.min(lo, z); hi = Math.max(hi, z) }
+      // (A cap is the look's well deep and its travel high: anything above that stands up out of its face.)
+      if (hi - lo > l.look.well + l.look.travel - 1 + 0.25) ears.push(`${name}/${seats[i].textContent.trim()}`)
+    })
+    const at = seats.map((seat) => { const w = seat.querySelector('.vx-label') ?? seat, r = w.getBoundingClientRect(), sr = seat.getBoundingClientRect(); return { y: r.top - sr.top, x: r.left - sr.left - (sr.width - r.width) / 2, inside: r.left >= sr.left - 0.5 && r.right <= sr.right + 0.5, on: !!seat.querySelector('input:checked') } })
+    const ys = at.map((a) => a.y)
+    if (Math.max(...ys) - Math.min(...ys) > 1) offLine.push(`${name}: ${ys.map((y) => y.toFixed(1)).join('/')}`)
+    seats.forEach((seat, i) => { if (!at[i].inside) spill.push(`${name}/${seat.textContent.trim()}`) })
+  }
+  const gfx = document.querySelector('#realm .sky .graphics')
+  const gfxRows = gfx ? new Set([...gfx.querySelectorAll(':scope > label')].map((s) => Math.round(s.getBoundingClientRect().top))).size : 0
+  return { banks: groups.length, kit: !!kit, ears, offLine, gfxRows, spill }
+})
 /** The first view, before going in (default only): its keys in the slim look, and its Settings panel in sections with no control on another. */
 const firstView = async (page, phone, safe) => {
   await page.waitForFunction(() => document.querySelector('#realm .fold')?.hasAttribute('data-vx-live'), null, { timeout: 30_000 }).catch(() => {})
@@ -132,6 +161,10 @@ const firstView = async (page, phone, safe) => {
     check(noticeBehindSky, 'first view (#16): #alpha-notice steps aside while the Settings panel is open')
   }
   await realmShot(page, join(shots, `default-first-sky-${NAMED[phone ? (page.viewportSize().width > page.viewportSize().height ? 'side' : 'phone') : 'wide']}.png`))
+  // The panel's banks of keys (#255): no raised ends on the slim caps (they read as dark brackets), the chosen key's words
+  // in line with the others' (it is lit, not latched down), and Low, Medium and High in one row with their words inside.
+  const banks = await panelBanks(page)
+  check(!!banks && banks.kit && banks.ears.length === 0 && banks.offLine.length === 0 && banks.gfxRows === 1 && banks.spill.length === 0, `first view: the Settings panel's keys have no raised ends, their words in one line, Graphics in one row (${JSON.stringify(banks)})`)
   // Open Credits from Settings: Mapillary lives inside Credits and nothing overflows the card box.
   const cr = await page.evaluate(() => { const b = document.querySelector('#realm .sky .sky-credits-link')?.getBoundingClientRect(); return b && b.width ? [b.left + b.width / 2, b.top + b.height / 2] : null })
   check(!!cr, 'first view: Credits button is inside Settings')

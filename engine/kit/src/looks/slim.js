@@ -377,6 +377,10 @@ defineLook('slim', {
   inlay: true,
   rise: 3,
   travel: 1.5,
+  // A bank of keys (toggle-group.js) stays in one line: the chosen one is lit, not latched down, and its long keys have
+  // no raised ends, which at this cap height read as dark brackets (#255).
+  latch: 0,
+  shoulders: false,
   step: 1,
   slab: 3,
   round: 2,
