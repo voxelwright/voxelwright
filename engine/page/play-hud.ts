@@ -1,7 +1,7 @@
 // The game's controls in play (#450, issue owner's words of November 21): what is over the picture while someone walks,
 // falls and flies, kept off their own body. Three ways to have them, side by side until the owner picks one
-// (`?hud=wheel|context|quiet`). The wheel is what a page with no switch has; `?hud=classic` keeps the realm's controls as
-// they were before (realm-ui.ts, explore.ts), to compare.
+// (`?hud=wheel|context|quiet`). The wheel is what a page with no switch has, and any other `?hud=` (the old `classic`,
+// removed in #255: nobody kept it up, and its keys lay on one another) gets the wheel too.
 // The rules they follow, and where each came from, are in .agents/skills/game-hud.
 //
 //   wheel     At rest: the held tool's key and, by touch, the thumb's keys. E (or that key) opens a pie of the tools
@@ -32,8 +32,8 @@ export interface Box { left: number; top: number; right: number; bottom: number 
 type Kit = { adopt(root?: Element): void; refresh?(el: Element): void }
 
 export interface PlayHud {
-  /** Which way the controls are had, or null for the realm's own. */
-  readonly mode: HudMode | null
+  /** Which way the controls are had. */
+  readonly mode: HudMode
   /** Where the body is on the screen now (CSS px, a box round its every corner, the canopy's too while one is open), or null when it is not seen. */
   body(): Box | null
   /** The same in parts: the figure, and under a canopy its lines and its dome. Nothing may be over any of them. */
@@ -725,7 +725,7 @@ export function playHud(o: {
   vehicle?: () => readonly (readonly [number, number, number])[] | null
 }): PlayHud {
   const asked = new URLSearchParams(location.search).get('hud')
-  const mode = asked === 'classic' ? null : (HUDS as readonly string[]).includes(asked ?? '') ? (asked as HudMode) : 'wheel'
+  const mode: HudMode = (HUDS as readonly string[]).includes(asked ?? '') ? (asked as HudMode) : 'wheel'
   const root = o.ui.root, html = document.documentElement
 
   /** Boxes round what is drawn of the body (CSS px): the figure, and under a canopy its lines and its dome, each turned as it faces. */
@@ -759,8 +759,6 @@ export function playHud(o: {
     const all = parts()
     return all.length ? all.reduce((a, b) => ({ left: Math.min(a.left, b.left), top: Math.min(a.top, b.top), right: Math.max(a.right, b.right), bottom: Math.max(a.bottom, b.bottom) })) : null
   }
-  if (!mode) return { mode, body, parts, choosing: false, choose() {} }
-
   root.dataset.hud = mode
   html.dataset.hud = mode
   const style = document.createElement('style')

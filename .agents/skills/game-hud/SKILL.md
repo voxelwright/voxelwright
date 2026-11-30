@@ -66,8 +66,9 @@ missing, two panel controls meeting, a Back key in the HUD, a Seat key while dri
 first-view key not built slim. It switches street life off: a stopped car beside the body offers E over it.
 
 **Direction (owner, November 22):** the wheel, as the lead recommended. It is what the page has with no switch;
-`?hud=classic` keeps the controls as they were, and `?hud=context` and `?hud=quiet` stay to compare. The wand is a
-tool: it is the wheel's last choice, and has no key of its own with the wheel.
+`?hud=context` and `?hud=quiet` stay to compare. The wand is a tool: it is the wheel's last choice, and has no key of
+its own with the wheel. (`?hud=classic`, the realm's keys as they were, was removed in #255 by the lead's decision: nobody
+kept it up and its keys lay on one another. Asked for, the page has the wheel, and `sf-hud.mjs` checks that.)
 
 **Direction (owner, November 24):** the wheel is a pie over the middle of the picture, as a game's buy wheel is
 (`engine/page/radial.ts`): a dark disc of wedges, each with a white picture and a name, a ring round the middle, an

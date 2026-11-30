@@ -111,7 +111,7 @@ B leaves the body and flies the eye free (`walk` in `engine/page/main.ts`). It s
 
 ### Getting in
 
-Stand within 4.5 m of a parked car (or 3.5 m of a charging depot robotaxi) and the cue says `E  drive the` or `E  Take the` and its paint-aware name (for example `white saloon` or `yellow taxi`). Press E or tap the cue. The three nearest parked cars within 12 m of your feet are woken so they can be entered, at most four at a time (`engine/page/street.ts`). Each drawn parked car is settled onto its four-wheel spring equilibrium stance (matching the physics solver's pitch, roll and suspension sag, and re-settled once its finest terrain tile arrives) and placed directly without an upward hop, while animated wheels reset their suspension state on teleport from the spawn sky (`engine/page/wheels.ts`), so waking causes no visible jump. A stopped live traffic car within 2.8 m on the same level shows `F  Take the` on the desktop play HUD so nearby traffic never steals E from the radial tool wheel (tap the cue on touch, or E in classic mode). Getting off sets you down beside the car. If the car breaks, you are put down where it broke.
+Stand within 4.5 m of a parked car (or 3.5 m of a charging depot robotaxi) and the cue says `E  drive the` or `E  Take the` and its paint-aware name (for example `white saloon` or `yellow taxi`). Press E or tap the cue. The three nearest parked cars within 12 m of your feet are woken so they can be entered, at most four at a time (`engine/page/street.ts`). Each drawn parked car is settled onto its four-wheel spring equilibrium stance (matching the physics solver's pitch, roll and suspension sag, and re-settled once its finest terrain tile arrives) and placed directly without an upward hop, while animated wheels reset their suspension state on teleport from the spawn sky (`engine/page/wheels.ts`), so waking causes no visible jump. A stopped live traffic car within 2.8 m on the same level shows `F  Take the` on the desktop play HUD so nearby traffic never steals E from the radial tool wheel (tap the cue on touch). Getting off sets you down beside the car. If the car breaks, you are put down where it broke.
 
 **Summoning a car.** On foot, G delivers a sports coupe (`engine/page/summon.ts`) to clear asphalt within 60 m, about 5.5 m away when it can. The spot must be at street level (not under a roof), more than 5.5 m from any other living thing, clear above, and on a grade under about 18%. The coupe parks beside the road and faces along it. Only one summoned car stands at a time: G again replaces it unless you are in it, and Reset world removes it. G does nothing in the first view or in a shared world, where it picks things up. `engine.summonCar()` does the same from the console.
 
@@ -235,7 +235,8 @@ Stunts in a row make a **combo**. A stunt of a different kind from the last rais
 
 - `wheel` (the default): E opens a pie of tools over the middle of the picture (`engine/page/radial.ts`). A quick tap leaves it open for a click, arrows, the wheel or a number key. Holding E, pointing and letting go picks the wedge pointed at. Esc closes it unchanged. When the wheel holds more than eight tools, each wedge shows its icon and number cleanly with the full name of the pointed or held tool in the centre ring. The tool in hand has a lit bar under its number.
 - `context` and `quiet`: E and Shift+E step through the tools, and the mouse wheel cycles them on foot.
-- `classic`: the realm's controls without the wheel, for comparing the two.
+
+Any other value, including the old `classic` (removed in #255), gives the wheel.
 
 No control is laid over the body. The aim's dot (`#aim`) is put away while it would sit on the body, as when a thumb on the body walks it back on a phone on its side and the eye comes in close. In `quiet` by touch the minimap is put away with the other controls five seconds after the last touch. The car key beside `✦` rests with `✦`: put away in `quiet`, dimmed with the wheel.
 
@@ -416,7 +417,7 @@ Add these to the page's address. "Realm" means the San Francisco realm, as `./wo
 | `living=car`, `living=finecar` | Both | A test car in the street ahead |
 | `hour=0..24`, `rain=0..1` | Both | Pin the hour and the rain |
 | `haze`, `clouds` | Realm | Scale the realm's haze and clouds |
-| `hud=wheel`, `context`, `quiet`, `classic` | Realm | The style of play controls |
+| `hud=wheel`, `context`, `quiet` | Realm | The style of play controls (anything else gives `wheel`) |
 | `debug=1` | Realm | Show the line of numbers |
 | `studio=1`, `studio=0` | Server | Load (`1`) or suppress (`0`, under `serve.mjs --studio`) the native in-game T3 Studio IDE and Game-Use runtime ([Studio & Game-Use IDE](/studio)); ignored on public static builds |
 | `telemetry=1` | Realm | Enable posting `/api/feedback` and `/api/session` traces on a local realm build |
