@@ -545,8 +545,23 @@ fn sky(rd: vec3f, cloudWeight: f32) -> vec3f {
 // goes on. A wall's own corner (both go on) and a post or a fin (neither does) are lit as they stand.
 fn stepWall(c: vec3i, n: vec3i, L: u32) -> vec3i {
   let t = vec3i(n.z, 0, n.x);
-  let openA = !solidAt(c + t, L);
-  if (openA == !solidAt(c - t, L)) { return n; }
+  let a = c + t;
+  let b = c - t;
+  var openA = false;
+  var openB = false;
+  // (Seven cells in eight have both the cells beside them in their own block of sixteen: one walk down the sector's
+  // tree finds both. Every far wall's pixel asks, so the walk is what this costs.)
+  if (all((a >> vec3u(4u)) == (c >> vec3u(4u))) && all((b >> vec3u(4u)) == (c >> vec3u(4u)))) {
+    let entry = sectorOf(c, L);
+    if (entry == 0u || (entry & UNIFORM) != 0u) { return n; }
+    let mid = midOf(entry, pool[entry], pool[entry + 1u], pool[entry + 2u], c);
+    openA = !solidInMid(entry, mid, a);
+    openB = !solidInMid(entry, mid, b);
+  } else {
+    openA = !solidAt(a, L);
+    openB = !solidAt(b, L);
+  }
+  if (openA == openB) { return n; }
   let n2 = select(-t, t, openA);
   if (solidAt(c - n2, L) && !solidAt(c - n2 + n, L)) { return n; }
   if (!solidAt(c - n, L) || solidAt(c - n + n2, L)) { return n; }
