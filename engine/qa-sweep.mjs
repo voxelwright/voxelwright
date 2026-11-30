@@ -873,6 +873,13 @@ const SCENARIO_DEFS = [
         return { kmh: Math.abs(tel?.kmh ?? 0), slip: Math.abs(tel?.slip ?? 0), drifting: Boolean(tel?.drifting) }
       })
       await snap('driving-settled', true)
+      // No two storefront signs placed round the car share a slot on a wall (#255, page/sign-slots.ts).
+      const signSlots = await page.evaluate(() => {
+        const n = globalThis.engine.neighborhood
+        if (!n) return null
+        return typeof n.signConflicts === 'function' ? n.signConflicts() : ['neighborhood.signConflicts is missing']
+      })
+      if (signSlots) check(signSlots.length === 0, `placed storefront signs share no slot (${signSlots.length ? signSlots.slice(0, 3).join('; ') : 'clean'})`)
       await page.evaluate(() => {
         const e = globalThis.engine
         e.input.hold('KeyD', true)
