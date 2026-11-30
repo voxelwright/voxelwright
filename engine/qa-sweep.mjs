@@ -366,8 +366,8 @@ async function blackHole(page, check, where) {
  * #255: the Transamerica Pyramid's north-west face from a fixed eye 60 m over Columbus Ave, 430 m off, where it is
  * cells of 1.6 m turned from the grid: steps, whose risers took the afternoon sun their wall did not, and the face
  * was striped down its height. The eye flies, so no body is in the picture. `face` is a box well inside that face
- * (tangents of the view). Returns the share of it that is dashes or speckle at two hours: with the face in shade
- * and its risers lit, and with both lit.
+ * (tangents of the view). Returns the share of it that is dashes or speckle at two hours: 14:00, with the face in
+ * shade and its risers lit, and 15:30, with both lit.
  */
 const PYRAMID_EYE = { x: 52308, y: 60, z: 66502, yaw: 2.2, pitch: 0.12 }
 const PYRAMID_FACE = { right: [0.0647, 0.0893], up: [0.0585, 0.197] }
@@ -389,8 +389,8 @@ async function pyramidSpeckle(page) {
     await sleep(1800)
     shares.push(Math.round(speckleShare(await worldPixels(page, { pxPerTan: 650, box: PYRAMID_FACE, pad: 3 })) * 10000) / 10000)
   }
-  await page.evaluate((was) => { globalThis.engine.hour = was }, was)
-  return shares
+  // (Left at the second hour for the caller's picture of it; `back` puts the hour as it was.)
+  return { shares, back: () => page.evaluate((was) => { globalThis.engine.hour = was }, was) }
 }
 
 /** Collects a compact snapshot of live engine health, FPS, memory, and anomalies. */
@@ -1277,9 +1277,10 @@ const SCENARIO_DEFS = [
     title: 'Living City & Pedestrians',
     async run({ page, target, check, notes, snap }) {
       if (target !== 'city') {
-        const speckle = await pyramidSpeckle(page)
+        const { shares: speckle, back } = await pyramidSpeckle(page)
         check(Math.max(...speckle) <= PYRAMID_SPECKLE_MOST, `the Pyramid's face is one tone from 430 m, not striped (speckle ${speckle.join(', ')} of its pixels at 14:00, 15:30; at most ${PYRAMID_SPECKLE_MOST})`)
         await snap('pyramid', false)
+        await back()
       }
       const before = await page.evaluate((target) => {
         const e = globalThis.engine
