@@ -578,8 +578,12 @@ try {
             const r = c.getBoundingClientRect(), meets = (a, b) => a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5
             const round = (o) => [o.left, o.top, o.right, o.bottom].map(Math.round)
             // (And it is a phone to use there: its first app and that app's name stand above its foot, not cut off under it.)
-            const app = c.querySelector('.ph-app-btn')?.getBoundingClientRect(), foot = c.querySelector('.ph-foot')?.getBoundingClientRect()
-            return { phone: round(r), car: round(car), onCar: meets(r, car), onRoad: meets(r, { ...car, top: car.top - road, bottom: car.top }), app: !!app && !!foot && app.height > 0 && app.bottom <= foot.top + 0.5 }
+            // (Whole: under the status line, inside the screen's sides, and its name not cut short with an ellipsis.)
+            const btn = c.querySelector('.ph-app-btn'), name = btn?.querySelector('.ph-app-name'), app = btn?.getBoundingClientRect()
+            const foot = c.querySelector('.ph-foot')?.getBoundingClientRect(), body = c.querySelector('.ph-body')?.getBoundingClientRect()
+            const whole = !!app && !!foot && !!body && !!name && app.height > 0 && app.bottom <= foot.top + 0.5 && app.top >= body.top - 0.5
+              && app.left >= body.left - 0.5 && app.right <= body.right + 0.5 && name.scrollWidth <= name.clientWidth + 0.5
+            return { phone: round(r), car: round(car), onCar: meets(r, car), onRoad: meets(r, { ...car, top: car.top - road, bottom: car.top }), app: whole, appBox: app && round(app), foot: foot && Math.round(foot.top) }
           })
           check(Array.isArray(ph.phone) && !ph.onCar && !ph.onRoad, `drive: the phone opened keeps clear of the car and the road just ahead of it (${JSON.stringify(ph)})`)
           check(!!ph.app, `drive: the phone opened shows its first app whole, above its foot (${JSON.stringify(ph)})`)

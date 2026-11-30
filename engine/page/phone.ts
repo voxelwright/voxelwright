@@ -451,9 +451,16 @@ html.riding.driving [data-panel="phone"] {
 [data-panel="phone"].mobile-drive-dock .ph-screen { border-radius: 15px; }
 [data-panel="phone"].mobile-drive-dock .ph-status { height: 22px; padding: 0 10px; font-size: 10px; }
 [data-panel="phone"].mobile-drive-dock .ph-notch { display: none; }
-[data-panel="phone"].mobile-drive-dock .ph-home { padding: 8px 10px; gap: 8px; }
-[data-panel="phone"].mobile-drive-dock .ph-widget { padding: 8px 10px; border-radius: 12px; }
-[data-panel="phone"].mobile-drive-dock .ph-widget-big { font-size: 15px; }
+/* (Docked, the phone is as tall as the room above the car or beside it, 175 to 190 px: the widget is a line or two and
+   gives way before the apps do, so the first app and its name stand whole above the foot.) */
+[data-panel="phone"].mobile-drive-dock .ph-home { padding: 6px 10px; gap: 6px; }
+[data-panel="phone"].mobile-drive-dock .ph-widget { flex: 0 1 auto; min-height: 0; overflow: hidden; padding: 6px 10px; border-radius: 12px; }
+[data-panel="phone"].mobile-drive-dock .ph-widget-big { font-size: 15px; margin-top: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+[data-panel="phone"].mobile-drive-dock .ph-widget-sub { margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html:not([data-phone-dock="top"]) [data-panel="phone"].mobile-drive-dock .ph-widget-sub { display: none; }
+[data-panel="phone"].mobile-drive-dock .ph-grid { flex: none; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 8px; }
+[data-panel="phone"].mobile-drive-dock .ph-slot-empty ~ .ph-slot-empty { display: none; }
+[data-panel="phone"].mobile-drive-dock .ph-app-name { max-width: 100%; }
 [data-panel="phone"].mobile-drive-dock .ph-app-ic { width: 42px; height: 42px; border-radius: 11px; }
 [data-panel="phone"].mobile-drive-dock .ph-foot { height: 24px; padding: 0 10px 2px; }
 [data-panel="phone"].mobile-drive-dock .ph-homebar { width: 64px; height: 3px; }
