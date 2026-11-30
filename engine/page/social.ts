@@ -1072,6 +1072,7 @@ export function createSocial(opts: SocialOptions): SocialController {
       '#realm .held',
       '[data-panel="summon"] button',
       '[data-panel="phone-trigger"]',
+      '#realm .time-stop-pill',
     ]
     for (const sel of blockerSelectors) {
       const found: Element[] = typeof doc?.querySelectorAll === 'function'

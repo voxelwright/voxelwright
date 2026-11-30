@@ -378,6 +378,18 @@ async function runScenario(ctx, def) {
     check(false, `scenario exception: ${error}`)
     await snap('exception', false).catch(() => {})
   }
+  // A scenario that fails mid-way must not leak stopped time into the next one (#04's stuck Time Stop darkened #10).
+  const leakedTime = await page.evaluate(() => {
+    const r = globalThis.engine?.rewind
+    if (!r || r.state === 'live') return null
+    const was = r.state
+    r.end?.()
+    return was
+  }).catch(() => null)
+  if (leakedTime) {
+    notes.push(`time was left ${leakedTime}; resumed before the next scenario`)
+    await page.waitForFunction(() => globalThis.engine.rewind?.state === 'live', null, { timeout: 6000 }).catch(() => {})
+  }
 
   const postState = await readTelemetry(page)
   const newNetworkErrors = globalState.networkErrors.slice(netBefore)

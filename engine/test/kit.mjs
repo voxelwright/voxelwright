@@ -376,20 +376,34 @@ export async function film(page, seconds, act = async () => {}) {
 export async function shotBuffer(page, { clip, requireCanvas = false } = {}) {
   // Headless Vulkan can omit the swap chain from a browser screenshot. Chrome paints
   // an ordinary image from the same canvas in the right stacking order, including on mobile.
+  // Every canvas that is seen gets the same treatment: the minimap and the kit's own canvases are WebGPU swap chains
+  // too, and were left out (a blank minimap in every QA picture).
   const frame = await page.evaluateHandle(async () => {
-    const canvas = document.querySelector('body > canvas') ?? document.querySelector('canvas')
-    if (!canvas || !canvas.width || !canvas.height) return null
+    const world = document.querySelector('body > canvas') ?? document.querySelector('canvas')
+    if (!world || !world.width || !world.height) return null
     await new Promise((done) => requestAnimationFrame(done))
-    const picture = new Image()
-    picture.src = canvas.toDataURL('image/png')
-    await picture.decode()
-    const box = canvas.getBoundingClientRect()
-    Object.assign(picture.style, {
-      position: 'fixed', left: `${box.left}px`, top: `${box.top}px`,
-      width: `${box.width}px`, height: `${box.height}px`, pointerEvents: 'none',
-    })
-    canvas.after(picture)
-    return picture
+    const pictures = []
+    for (const canvas of document.querySelectorAll('canvas')) {
+      if (!canvas.width || !canvas.height) continue
+      const box = canvas.getBoundingClientRect()
+      if (box.width < 2 || box.height < 2 || box.bottom <= 0 || box.right <= 0 || box.top >= innerHeight || box.left >= innerWidth) continue
+      const style = getComputedStyle(canvas)
+      if (style.display === 'none' || style.visibility === 'hidden') continue
+      const picture = new Image()
+      try { picture.src = canvas.toDataURL('image/png'); await picture.decode() } catch { if (canvas === world) throw Error('world canvas could not be read'); continue }
+      // The world fills the viewport; a HUD canvas sits in its own (possibly transformed) box, so its copy takes the
+      // canvas's place among its siblings rather than the viewport's.
+      const place = canvas === world
+        ? { position: 'fixed', left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px` }
+        : { position: 'absolute', left: `${canvas.offsetLeft}px`, top: `${canvas.offsetTop}px`, width: `${canvas.offsetWidth}px`, height: `${canvas.offsetHeight}px` }
+      Object.assign(picture.style, place, {
+        pointerEvents: 'none', margin: '0', opacity: style.opacity, borderRadius: style.borderRadius,
+        zIndex: style.zIndex === 'auto' ? '' : style.zIndex,
+      })
+      canvas.after(picture)
+      pictures.push(picture)
+    }
+    return pictures
   })
   try {
     const png = await page.screenshot(clip ? { clip } : undefined)
@@ -408,7 +422,7 @@ export async function shotBuffer(page, { clip, requireCanvas = false } = {}) {
     }
     return png
   } finally {
-    await frame.evaluate((picture) => picture?.remove()).catch(() => {})
+    await frame.evaluate((pictures) => { for (const p of pictures ?? []) p.remove() }).catch(() => {})
     await frame.dispose()
   }
 }
