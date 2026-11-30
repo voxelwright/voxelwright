@@ -2312,7 +2312,8 @@ async function main() {
   // The residents go round this person's own body when it is on its feet, and round everyone else who is here.
   const waysFull: (readonly [number, number, number])[] = []
   inTheWay = () => { waysFull.length = 0; const f = me.feet; if (f) waysFull.push(f.at); if (others) for (const at of others.standing()) waysFull.push(at); return waysFull }
-  if (shadow) shadow.onmessage = (e: MessageEvent<Answer>) => { if (!e.data.failed) me.heard(e.data, read(e.data.words)) }
+  // A memory-only note (`wasmOnly`, the crash black box, #255) carries no words: it is not an answer.
+  if (shadow) shadow.onmessage = (e: MessageEvent<Answer>) => { if (!e.data.failed && e.data.words) me.heard(e.data, read(e.data.words)) }
   // In the Bay in tiles the body's own core holds the ground round the eye too, asked again as it moves: without it a
   // person who got down in a shared world fell through a world their core did not have (#526).
   if (STREAM && shadow) { const tell = () => shadow.postMessage({ bay: [Math.round(pose.x * M), Math.round(pose.z * M)] } as never); tell(); setInterval(tell, 500) }
@@ -2785,8 +2786,8 @@ async function main() {
     return { at: target, ...(hit ?? {}) }
   }
 
-  /** The ground under a column for the grass (grass.ts): the height of its surface (the cell over its top), and what its top is made of. */
-  const groundSample = (x: number, z: number) => { const ix = Math.round(x), iz = Math.round(z), top = core.ground_at(ix, iz); return { y: top + 1, kind: core.world_kind(ix, top, iz) } }
+  /** The ground under a column for the grass (grass.ts): the height of its surface (the cell over its top), and what its top is made of (rule-only `top_at`, never building sectors on the main thread). */
+  const groundSample = (x: number, z: number) => { const ix = Math.round(x), iz = Math.round(z), top = core.ground_at(ix, iz); return { y: top + 1, kind: core.top_at(ix, iz) } }
   /** What is heard of the weapons (sound/combat.ts), once there is sound. */
   const combatEars = new Proxy({} as Partial<CombatSound>, { get: (_, name) => (...a: unknown[]) => (ears?.combat as unknown as Record<string, ((...a: unknown[]) => unknown) | undefined> | undefined)?.[name as string]?.(...a) })
   /** Where each grappled anchor sits on its body, in the body's own frame, so that the cable is drawn to it as the body moves. */

@@ -177,6 +177,9 @@ try {
   }
   // The reviewer's own case: the saloon's program of 42df1b38 (nothing said of driving it), made facing each way:
   // nose first (away from its red lamps), on its own wheels, and nothing said of not knowing its front.
+  // Reuse the level street stretch (roadsters above were undone); past x=1800 the street climbs an 8% hill where a
+  // level 4.3 m fine car overhangs 30+ cm at the downhill end and sheds its glass windshield.
+  x = 300
   for (const facing of FACINGS) {
     const car = await stood(SALOON, facing, 'program')
     if (!car) { check(false, `the saloon made facing ${facing} is made (${stood.why})`); continue }
