@@ -807,9 +807,10 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   if (ground && faced && shadows == 1u && abs(n.y) < 0.5) {
     let c = hit.cell - lvh.cells;
     let kerb = ${world.options.surveyedWalls ? 'stuff == 7u && ((kindAt(c + vec3i(n) - vec3i(0, 1, 0), hit.level) & 15u) == 6u || (kindAt(c + vec3i(n) * 2 - vec3i(0, 1, 0), hit.level) & 15u) == 6u)' : 'false'};
-    // (In far cells the ground before the step is two cells deep at least. A tower that draws in as it rises is a
-    // ledge one cell deep every storey or two: lit as ground, each was a bright line across a wall in shade, #255.)
-    let ledge = ${world.options.surveyedWalls && STEP_WALLS ? 'hit.level > 2u && !solidAt(c + vec3i(n) * 2 - vec3i(0, 1, 0), hit.level)' : 'false'};
+    // (In far cells the ground before a step is three cells deep at least: a hill of one in three. A tower that
+    // draws in as it rises is a ledge a cell or two deep every few storeys: lit as ground, each was a bright line
+    // across a wall in shade, #255.)
+    let ledge = ${world.options.surveyedWalls && STEP_WALLS ? 'hit.level > 2u && !(solidAt(c + vec3i(n) * 2 - vec3i(0, 1, 0), hit.level) && solidAt(c + vec3i(n) * 3 - vec3i(0, 1, 0), hit.level))' : 'false'};
     if (!kerb && !ledge && !solidAt(c + vec3i(0, 1, 0), hit.level) && solidAt(c + vec3i(n) - vec3i(0, 1, 0), hit.level)) {
       at = (vec3f(c) + vec3f(0.5, 1.0, 0.5)) / lvh.scale + lvh.boxMin;
       n = vec3f(0.0, 1.0, 0.0);
