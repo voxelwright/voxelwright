@@ -1078,7 +1078,7 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
       timeEl.textContent = formatClock(hr)
       widgetBig.textContent = hr < 11 ? 'Morning rush' : hr < 15 ? 'Lunch rush' : hr < 21 ? 'Dinner peak' : 'Late-night cravings'
       widgetSub.textContent = opts.driving()
-        ? 'First-person dash view active · keep eyes on the road'
+        ? 'Driving · keep eyes on the road'
         : `${apps.size} app${apps.size === 1 ? '' : 's'} installed · press ↑ anytime`
       syncBadges()
     }
