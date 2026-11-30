@@ -851,7 +851,8 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
       category: cat,
       x: shelfX,
       y: 2.04,
-      z: counterZ - 0.10,
+      // On the rack's front face (the rack is 0.65 m deep about counterZ - 0.10, up to 2.04 m): in its own plane its shelves cut the lettering (#255).
+      z: counterZ - 0.10 - 0.325 - 0.03,
       widthM: 1.48,
       heightM: 0.36,
       yaw: 0,
@@ -1081,7 +1082,8 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
         wantedBeacons.set('checkout', { at: [bp.pickupPoint[0], 1.75, bp.pickupPoint[1]], tone: 'emerald' })
       }
     } else if (pk && pk.ready) {
-      wantedBeacons.set('pickup', { at: [bp.pickupPoint[0], 1.85, bp.pickupPoint[1] + 0.45], tone: 'emerald' })
+      // At chest height before the rack, under its banner (from 1.86 m): at 1.85 its 0.48 m diamond floated over the lettering (#255).
+      wantedBeacons.set('pickup', { at: [bp.pickupPoint[0], 1.05, bp.pickupPoint[1] + 0.45], tone: 'emerald' })
     }
 
     // Remove stale beacons
@@ -1734,7 +1736,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
         seed: npc.seed,
         time: seconds + phase,
         glance: Math.sin(seconds * 0.7 + phase) * 0.35,
-        ...(npc.role === 'worker' ? {} : { name: npc.label }),
+        // No name tags indoors (#255): a role is no name, the outfit says it, and a "Driver" tag stood over the pickup sign.
       }
       if (npc.role === 'worker') {
         p.look = {
