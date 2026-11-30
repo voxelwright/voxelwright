@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "voxelwright-audio": {
+      "command": "node",
+      "args": ["engine/sound/workbench/mcp.mjs"]
+    }
+  }
+}

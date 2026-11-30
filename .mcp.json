@@ -3,6 +3,10 @@
     "voxelwright-game": {
       "command": "node",
       "args": ["engine/studio/mcp.mjs"]
+    },
+    "voxelwright-audio": {
+      "command": "node",
+      "args": ["engine/sound/workbench/mcp.mjs"]
     }
   }
 }

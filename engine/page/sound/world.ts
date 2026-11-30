@@ -57,6 +57,13 @@ interface Body { born: { cells: number; faces: Uint32Array } }
 const BLOW = 30
 /** The most blows played as themselves in one telling; the rest go into the rubble's bed. */
 const BLOWS = 5
+/** Acoustic powertrain class for driven vehicles (routes distinct beds, foley, and horns). */
+export type VehiclePowertrain = 'combustion' | 'electric' | 'scooter'
+/** Lifelike exterior & stuck-in-traffic sound events emitted by autonomous Waymo/PayMo robotaxis. */
+export type RobotaxiAudioKind = 'stuck' | 'hazard' | 'lidar' | 'brake' | 'support' | 'reverse' | 'yield'
+
+const POWERTRAIN_CODE: Record<VehiclePowertrain, number> = { combustion: 0, electric: 1, scooter: 2 }
+
 /** The player car's dual-tone horn voices (Ab4 + C5 major third), shared by player and traffic horns. */
 export const HORN_TONES = [
   { pitch: 415, force: 0.75, gain: 0.55 },
@@ -299,8 +306,10 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
   return {
     voice, blast, count, music, radio, combat, sounded, tuned, follows,
     cleave, rewind, blastHush: blastHushed,
-    /** Updates the driven vehicle's continuous engine, tire screech, and road roll beds (null silences them). */
-    drive(v: { rpm: number; load: number; tone: number; slip: number; roll: number; rough: number; boost?: number } | null) {
+    /** Updates the driven vehicle's continuous engine/motor, tire screech, and road roll beds (null silences them). */
+    drive(v: { rpm: number; load: number; tone: number; slip: number; roll: number; rough: number; boost?: number; kind?: VehiclePowertrain } | null) {
+      if (v?.kind) voice.set(SET.engineKind, POWERTRAIN_CODE[v.kind] ?? 0)
+      else if (!v) voice.set(SET.engineKind, 0)
       voice.set(SET.engineRpm, v ? v.rpm : 0)
       voice.set(SET.engineLoad, v ? v.load : 0)
       voice.set(SET.engineTone, v ? v.tone : 0)
@@ -309,10 +318,29 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
       voice.set(SET.roadRough, v ? v.rough : 0)
       voice.set(SET.turboBoost, v?.boost ?? 0)
     },
-    /** Plays a one-shot vehicle foley sound: door thump, ignition bark, upshift burble, exhaust pop, or landing thud. */
-    carEvent(kind: 'door' | 'start' | 'shift' | 'pop' | 'thump', force = 0.75) {
-      const map = { door: WORLD.carDoor, start: WORLD.carStart, shift: WORLD.carShift, pop: WORLD.carPop, thump: WORLD.carThump } as const
-      voice.play(map[kind], { force: Math.min(1, Math.max(0.15, force)) * (0.92 + 0.16 * Math.random()), size: 0.94 + 0.12 * Math.random(), gain: 0.75, room: 0.12 })
+    /** Plays a one-shot vehicle foley sound routed by powertrain (combustion vs electric car vs electric scooter). */
+    carEvent(kind: 'door' | 'start' | 'shift' | 'pop' | 'thump' | 'exit', force = 0.75, powertrain: VehiclePowertrain = 'combustion') {
+      const f = Math.min(1, Math.max(0.15, force)) * (0.92 + 0.16 * Math.random())
+      const sz = 0.94 + 0.12 * Math.random()
+      let patch: Patch | null = null
+      if (powertrain === 'scooter') {
+        if (kind === 'start') patch = WORLD.scooterUnlock
+        else if (kind === 'exit') patch = WORLD.scooterLock
+        else if (kind === 'pop') patch = WORLD.scooterBoost
+        else if (kind === 'thump') patch = WORLD.scooterThump
+        // Electric scooters have no car door or gearbox shift.
+      } else if (powertrain === 'electric') {
+        if (kind === 'door' || kind === 'exit') patch = WORLD.evDoor
+        else if (kind === 'start') patch = WORLD.evStart
+        else if (kind === 'pop') patch = WORLD.evBoost
+        else if (kind === 'thump') patch = WORLD.carThump
+        // Electric cars use direct-drive reduction gears — no combustion shift burble.
+      } else {
+        const map = { door: WORLD.carDoor, exit: WORLD.carDoor, start: WORLD.carStart, shift: WORLD.carShift, pop: WORLD.carPop, thump: WORLD.carThump } as const
+        patch = map[kind]
+      }
+      if (!patch) return
+      voice.play(patch, { force: f, size: sz, gain: 0.75, room: 0.12 })
       if (kind === 'thump' && force > 0.55) radio.duck(force * 0.45, 0.2)
     },
     /** Plays a damped vehicle impact/crash at a world position (chassis thud, sheet-metal crunch at speed, glass shatter when severe). */
@@ -326,9 +354,13 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
       if (speed > 60) voice.play(BREAK.glass, { at, force: Math.min(0.85, (speed - 55) / 90), size: 0.95, reach: 16, travels: false })
       if (speed > 32 || f > 0.45) radio.duck(f, 0.28)
     },
-    /** Holds or releases a punchy dual-tone car horn. */
-    horn(on: boolean) {
+    /** Holds or releases a car horn, or rings a metallic handlebar bell on an electric scooter. */
+    horn(on: boolean, powertrain: VehiclePowertrain = 'combustion') {
       radio.setHorn(on)
+      if (powertrain === 'scooter') {
+        if (on) voice.play(WORLD.scooterBell, { force: 0.85, size: 0.97 + 0.06 * Math.random(), gain: 0.82, room: 0.18, bus: 0 })
+        return
+      }
       if (on && !hornIds.length) {
         for (const t of HORN_TONES) {
           const id = voice.hold(WORLD.carHorn, { ...t, room: 0.2, bus: 0 })
@@ -346,6 +378,33 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
         voice.play(WORLD.carHorn, { ...t, at, dur, reach: 18, travels: false, room: 0.2, bus: 0 })
         if (annoyed) voice.play(WORLD.carHorn, { ...t, at, dur: 0.18, after: 0.21, reach: 18, travels: false, room: 0.2, bus: 0 })
       }
+    },
+    /** Plays a spatialized lifelike autonomous robotaxi (Waymo/PayMo) exterior or stuck-in-traffic cue. */
+    robotaxiEvent(kind: RobotaxiAudioKind, at: readonly [number, number, number]) {
+      const cfg: Record<RobotaxiAudioKind, { patch: Patch; force: number; reach: number }> = {
+        stuck: { patch: WORLD.waymoStuckChime, force: 0.82, reach: 18 },
+        hazard: { patch: WORLD.waymoHazardTick, force: 0.56, reach: 12 },
+        lidar: { patch: WORLD.waymoLidarScan, force: 0.62, reach: 13 },
+        brake: { patch: WORLD.waymoBrakeSigh, force: 0.68, reach: 14 },
+        support: { patch: WORLD.waymoSupportBeep, force: 0.78, reach: 18 },
+        reverse: { patch: WORLD.waymoReverse, force: 0.76, reach: 17 },
+        yield: { patch: WORLD.waymoYield, force: 0.72, reach: 16 },
+      }
+      const c = cfg[kind]
+      voice.play(c.patch, { at, force: c.force * (0.94 + 0.12 * Math.random()), size: 0.96 + 0.08 * Math.random(), reach: c.reach, travels: false, room: 0.18 })
+    },
+    /** Updates the spatialized exterior AVAS hum for the nearest moving/maneuvering Waymo robotaxi in street traffic. */
+    waymoNear(info: { at: readonly [number, number, number]; speed: number; stuck: boolean } | null) {
+      if (!info) {
+        voice.set(SET.waymoAvas, 0)
+        return
+      }
+      const h = voice.hear(info.at, 12)
+      // Audible when gliding at low-to-moderate city speed or hovering/stuttering while stuck.
+      const motion = info.stuck ? 0.52 : Math.min(1, 0.28 + info.speed / 55) * Math.max(0.25, 1 - Math.max(0, info.speed - 95) / 140)
+      const level = Math.min(1, h.gain * motion * 1.35)
+      voice.set(SET.waymoAvas, level < 0.01 ? 0 : level)
+      voice.set(SET.waymoAvasPan, h.pan)
     },
     /** How far the music is leant on now, eased (-1 to 1). */
     get lean() { return leaning },

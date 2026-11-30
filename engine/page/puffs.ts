@@ -95,7 +95,7 @@ const LASTS = 8, KEPT = 384
 /** Numbers a puff as the GPU is told it: where (finest cells from the anchor) and how big; its colour and how much it covers; how hot, its own number, how far through its life. */
 const EACH = 12
 
-const GLOBALS_BYTES = 144 + MAX_LEVELS * 128 + 192 + 512 + 16
+const GLOBALS_BYTES = 144 + MAX_LEVELS * 128 + 192 + 512 + 32
 
 const CODE = /* wgsl */ `
 struct U {

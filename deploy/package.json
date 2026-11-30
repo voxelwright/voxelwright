@@ -6,6 +6,7 @@
   "description": "Two Cloudflare Workers: voxelwright.world (SF realm) and zahynailo.dev (personal page and blog).",
   "scripts": {
     "assemble": "node assemble.mjs",
+    "assemble:audio": "node assemble-audio.mjs",
     "deploy": "cf deploy",
     "release": "node release.mjs",
     "ship": "node ship.mjs",

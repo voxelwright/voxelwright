@@ -130,6 +130,8 @@ Every part must meet these, plain and live:
 - Hit targets are at least 11 voxels (44 px) tall.
 - With `prefers-reduced-motion`, nothing travels: builds and breaks become a short change of scale in place, and keyboard-driven changes never animate.
 - At 390 px wide nothing is cut and nothing scrolls sideways. A long Ukrainian label must fit or wrap.
+- A native select fills the box it is given and ends a long choice in an ellipsis; it never widens a grid cell or a phone-wide column, in WebKit either.
+- On a slim page (`data-vx-look="slim"`) tab seats share the tray's width, and each legend sits above the seat's indicator strip, clear of its descenders.
 - Voxel lettering keeps its words in the DOM, selectable and findable like any heading.
 
 ## Building a part

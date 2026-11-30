@@ -590,6 +590,7 @@ export function buildDeliveryVehicle(vehicleId: DeliveryVehicleId, up: VehicleUp
   const [sx, sy, sz] = sculpted.seat
   return {
     name: def.name,
+    powertrain: vehicleId === 'scooter' ? 'scooter' : vehicleId === 'prius' ? 'electric' : 'combustion',
     cells: Int32Array.from(body.kinds),
     size: body.size,
     controls: 'drive',

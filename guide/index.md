@@ -18,8 +18,9 @@ flowchart LR
     Core["engine/core<br/>Rust, built to core.wasm"]
     Kit["engine/kit<br/>Voxelmorphism controls"]
   end
-  subgraph Cloudflare["deploy/: two Workers"]
+  subgraph Cloudflare["deploy/: three Workers"]
     Realm["voxelwright<br/>static realm, /releases, /bay, /weather"]
+    AudioW["voxelwright-audio<br/>audio.voxelwright.world"]
     SiteW["zahynailo<br/>static site and blog"]
   end
   subgraph Host["Someone's machine"]
