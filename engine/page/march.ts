@@ -15,7 +15,7 @@ import { SIDE, type World } from './world.ts'
 import { grid as marksGrid } from './marks.ts'
 import { createLocalLights, type LocalLights } from './lights.ts'
 import { beamCode, halfGbufCode, patchVelocityCode, restirOcclusionWgsl, sunCode, sunTraceWgsl, visCode, visDepthCode, type TraceCodeDeps } from './march-trace.ts'
-import { shadeCode, type ShadeCodeDeps } from './march-shade.ts'
+import { FAR_ROWS_ON, shadeCode, type ShadeCodeDeps } from './march-shade.ts'
 
 /**
  * A number an address asks for (#81: the measuring knobs, `?workers=`, `?pool=`, `?farfaces=` and the like), kept
@@ -1226,6 +1226,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         USE_GI: useGi && !isUnder && !readback ? 1 : 0,
         USE_RESTIR: useRestir && night && !isUnder && !readback ? 1 : 0,
         AUTOTILE: AUTOTILE_ON ? 1 : 0,
+        FAR_ROWS: FAR_ROWS_ON ? 1 : 0,
       },
       targets: shadeTargets(mirrors, targetFormat, readback),
     },

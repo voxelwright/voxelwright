@@ -9,7 +9,9 @@
 //   node engine/qa-sweep.mjs [--target city|sf|world] [--dist DIR]
 //                            [--viewports desktop,iphone-portrait,iphone-landscape]
 //                            [--out DIR] [--soak-s 4] [--scenarios all|1,2,...]
-//                            [--inbox DIR] [--headed]
+//                            [--inbox DIR] [--headed] [--query 'stepwalls=0&rows=0']
+//
+// `--query` adds to the page's address: the engine's own A/B switches, to see a check fail on what it guards against.
 import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, normalize, relative, resolve, sep } from 'node:path'
@@ -305,21 +307,69 @@ async function worldPixels(page, { pxPerTan, box = null, pad = 0 }) {
 }
 
 /**
- * The share of a picture's pixels (inside `pad`) that stand out from the median of the 7 by 7 round them by more than
- * `by` levels: dashes and speckle, a pixel or two wide, on a face that should be one tone. A soft shadow or a slow
- * gradient across the face gives none.
+ * The share of a picture's pixels (inside `pad`) that stand out from the median of the 7 in their own row (three each
+ * side) by more than `by` levels: dashes, speckle and stripes that cross the rows, on a face whose tone should run
+ * level along each row. Rows of windows give none, being the same all along a row (once they are level: `levelRows`),
+ * nor does a soft shadow or a slow gradient across the face. (Against the 7 by 7 round a pixel, as this was first,
+ * every row of windows counted.)
  */
-export function speckleShare({ w, h, luma }, pad = 3, by = 14) {
+export function dashShare({ w, h, luma }, pad = 3, by = 14) {
   let out = 0, all = 0
-  const win = new Array(49)
+  const win = new Array(7)
   for (let y = pad; y < h - pad; y++) for (let x = pad; x < w - pad; x++) {
-    let n = 0
-    for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) win[n++] = luma[(y + dy) * w + x + dx]
+    for (let dx = -3; dx <= 3; dx++) win[dx + 3] = luma[y * w + x + dx]
     win.sort((a, b) => a - b)
-    if (Math.abs(luma[y * w + x] - win[24]) > by) out++
+    if (Math.abs(luma[y * w + x] - win[3]) > by) out++
     all++
   }
   return all ? out / all : 0
+}
+
+/**
+ * A picture of a wall sheared up and down so that its rows run level. Seen from below, a wall's level lines slope in
+ * the picture, and a sloping row is not the same all along a row of pixels. Tries slopes to 0.4 of a pixel a pixel
+ * each way and keeps the one whose picture is banded most strongly (`rowBands`); `pad` must cover what the shear
+ * brings in at the top and bottom (0.4 of half the width).
+ */
+export function levelRows(face, pad = 3) {
+  const { w, h, luma } = face
+  let best = face, most = rowBands(face, pad)
+  for (let k = -8; k <= 8; k++) {
+    if (k === 0) continue
+    const out = new Array(w * h)
+    for (let x = 0; x < w; x++) {
+      const shift = k * 0.05 * (x - (w - 1) / 2)
+      for (let y = 0; y < h; y++) {
+        const at = Math.min(Math.max(y + shift, 0), h - 1), y0 = Math.floor(at), y1 = Math.min(y0 + 1, h - 1)
+        out[y * w + x] = luma[y0 * w + x] * (1 - (at - y0)) + luma[y1 * w + x] * (at - y0)
+      }
+    }
+    const sheared = { w, h, luma: out }, bands = rowBands(sheared, pad)
+    if (bands > most) { most = bands; best = sheared }
+  }
+  return best
+}
+
+/**
+ * How strongly a picture is banded across (inside `pad`): each row's mean level against the mean of the nine rows
+ * round it, as a root mean square, in levels. A plain face gives under 2; a face with rows of windows a pixel or
+ * more high gives its rows' own contrast.
+ */
+export function rowBands({ w, h, luma }, pad = 3) {
+  const rows = []
+  for (let y = pad; y < h - pad; y++) {
+    let sum = 0
+    for (let x = pad; x < w - pad; x++) sum += luma[y * w + x]
+    rows.push(sum / Math.max(w - 2 * pad, 1))
+  }
+  let squares = 0, n = 0
+  for (let i = 4; i < rows.length - 4; i++) {
+    let round = 0
+    for (let k = -4; k <= 4; k++) round += rows[i + k]
+    squares += (rows[i] - round / 9) ** 2
+    n++
+  }
+  return n ? Math.sqrt(squares / n) : 0
 }
 
 /** The largest patch of joined pixels no channel of which is over `under`, as a share of the picture: a hole of pure black. */
@@ -365,16 +415,18 @@ async function blackHole(page, check, where) {
 /**
  * #255: the Transamerica Pyramid's north-west face from a fixed eye 60 m over Columbus Ave, 430 m off, where it is
  * cells of 1.6 m turned from the grid: steps, whose risers took the afternoon sun their wall did not, and the face
- * was striped down its height. The eye flies, so no body is in the picture. `face` is a box well inside that face
- * (tangents of the view). Returns the share of it that is dashes or speckle, in the light as it is (scenario 8: the
- * realm's own afternoon, which cannot be put back from here once an hour is set), or at each of `hours` (scenario
- * 10, last of the sweep, where the hour is set already): 14:00 has the face in shade and its risers lit, 15:30 both
- * lit, and there the stripes are strong on every viewport.
+ * was striped down its height; and with that mended it was one blank tone, where the building has a row of windows
+ * at every storey. The eye flies, so no body is in the picture. `face` is a box well inside that face (tangents of
+ * the view). Returns, of that box with its rows levelled (`levelRows`), the share that is dashes across the rows
+ * (`dashShare`) and how strongly it is banded (`rowBands`), in the light as it is (scenario 8: the realm's own afternoon, which cannot be put back from
+ * here once an hour is set), or at each of `hours` (scenario 10, last of the sweep, where the hour is set already):
+ * 14:00 has the face in shade and its risers lit, 15:30 both lit, and there the stripes are strong on every viewport.
  */
 const PYRAMID_EYE = { x: 52308, y: 60, z: 66502, yaw: 2.2, pitch: 0.12 }
 const PYRAMID_FACE = { right: [0.0647, 0.0893], up: [0.0585, 0.197] }
-const PYRAMID_SPECKLE_MOST = 0.018
-async function pyramidSpeckle(page, hours = [null]) {
+const PYRAMID_DASHES_MOST = 0.04
+const PYRAMID_BANDS_LEAST = 10
+async function pyramidFace(page, hours = [null]) {
   await page.evaluate((eye) => {
     const e = globalThis.engine
     if (e.alive.riding) e.alive.mount(null)
@@ -382,15 +434,17 @@ async function pyramidSpeckle(page, hours = [null]) {
     Object.assign(e.pose, eye)
   }, PYRAMID_EYE)
   await arrive(page)
-  const shares = []
+  const dashes = [], bands = []
   for (const hour of hours) {
     if (hour !== null) await page.evaluate((h) => { globalThis.engine.hour = h }, hour)
     await sleep(400)
     await still(page, { sun: true, limit: 20_000 }).catch(() => {})
     await sleep(1800)
-    shares.push(Math.round(speckleShare(await worldPixels(page, { pxPerTan: 650, box: PYRAMID_FACE, pad: 3 })) * 10000) / 10000)
+    const face = levelRows(await worldPixels(page, { pxPerTan: 650, box: PYRAMID_FACE, pad: 6 }), 6)
+    dashes.push(Math.round(dashShare(face, 6) * 10000) / 10000)
+    bands.push(Math.round(rowBands(face, 6) * 10) / 10)
   }
-  return shares
+  return { dashes, bands }
 }
 
 /** Collects a compact snapshot of live engine health, FPS, memory, and anomalies. */
@@ -1300,8 +1354,9 @@ const SCENARIO_DEFS = [
     title: 'Living City & Pedestrians',
     async run({ page, target, check, notes, snap }) {
       if (target !== 'city') {
-        const [speckle] = await pyramidSpeckle(page)
-        check(speckle <= PYRAMID_SPECKLE_MOST, `the Pyramid's face is one tone from 430 m, not striped (speckle ${speckle} of its pixels; at most ${PYRAMID_SPECKLE_MOST})`)
+        const { dashes: [dashes], bands: [bands] } = await pyramidFace(page)
+        check(dashes <= PYRAMID_DASHES_MOST, `the Pyramid's face has no dashes across its rows from 430 m (${dashes} of its pixels; at most ${PYRAMID_DASHES_MOST})`)
+        check(bands >= PYRAMID_BANDS_LEAST, `the Pyramid's face shows its rows of windows from 430 m (banded by ${bands} levels; at least ${PYRAMID_BANDS_LEAST})`)
         await snap('pyramid', false)
       }
       const before = await page.evaluate((target) => {
@@ -1756,8 +1811,9 @@ const SCENARIO_DEFS = [
       await snap('post-reset-soak', true)
       if (target !== 'city') {
         // Last of the sweep, the hour set already: the Pyramid's face at the two hours its stripes are strongest.
-        const speckle = await pyramidSpeckle(page, [14, 15.5])
-        check(Math.max(...speckle) <= PYRAMID_SPECKLE_MOST, `the Pyramid's face is one tone in the afternoon's sun (speckle ${speckle.join(', ')} of its pixels at 14:00, 15:30; at most ${PYRAMID_SPECKLE_MOST})`)
+        const { dashes, bands } = await pyramidFace(page, [14, 15.5])
+        check(Math.max(...dashes) <= PYRAMID_DASHES_MOST, `the Pyramid's face has no dashes across its rows in the afternoon's sun (${dashes.join(', ')} of its pixels at 14:00, 15:30; at most ${PYRAMID_DASHES_MOST})`)
+        check(Math.min(...bands) >= PYRAMID_BANDS_LEAST, `the Pyramid's face shows its rows of windows in the afternoon's sun (banded by ${bands.join(', ')} levels at 14:00, 15:30; at least ${PYRAMID_BANDS_LEAST})`)
         await snap('pyramid-afternoon', false)
         await page.evaluate(() => { globalThis.engine.hour = 14 })
       }
@@ -1902,7 +1958,7 @@ export async function runQaSweep(options = {}) {
     }
   }
 
-  const targetUrl = `${baseUrl}${targetPath}`
+  const targetUrl = `${baseUrl}${targetPath}${options.query ? `${targetPath.includes('?') ? '&' : '?'}${options.query}` : ''}`
   const startedAt = Date.now()
   const releaseTurn = await quiet()
   let turnReleased = false
@@ -2146,6 +2202,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     scenarios: arg('scenarios', 'all'),
     inbox: arg('inbox', ''),
     url: arg('url', ''),
+    query: arg('query', ''),
   })
   const t = report.totals
   console.log(`\nQA sweep finished in ${(report.durationMs / 1000).toFixed(1)} s`)

@@ -164,6 +164,22 @@ Nearer, a wall's top cell with ground one cell down in front of it is lit as tha
 
 `?stepwalls=0` lights the steps a face at a time again and the ledges as ground, to compare the two at one camera.
 
+## A tall far wall's rows of windows
+
+To 205 m a building's windows are its own cells of glass. Past 500 m the far model draws each face's windows by its style (`far.ts`). Between the two, in cells of 80 cm and 1.6 m (3.2 m on a phone), a window is smaller than a cell and its wall won the cell, so a tower was a plain mass. The Transamerica Pyramid from Columbus Ave, 430 m off, was a blank white wedge (#255).
+
+From 205 m out, by day, `litPrimary` in `march-shade.ts` gives a tall wall rows of windows (`farRows`): glass across the wall for 42% of each storey of 3.9 m, by height alone. The storey and where the glass begins in it are the far model's `bands` style (`landing/ina/looks.py`), which is the Pyramid's own and within a tenth of a metre of every tall style's storey. The share of glass and its tone were set by eye beside a photograph of the Pyramid; the far model's own are half a storey and darker. Nothing in the rows goes by the cell or by which way a face looks.
+
+- **Filtered, not sampled.** A pixel takes the share of glass in the heights it covers (one and a half pixels of them), worked out exactly from the rows' own shape, so the picture does not depend on where in the pixel a frame's ray falls and nothing crawls as the eye moves. Under about three pixels a storey the rows fade into the wall's mean tone.
+- **On the wall's own plane.** A wall askew to the cells is steps, and seen from below the step nearer the eye shows a row lower in the picture: a row broke at every riser, by a quarter of a storey in a phone's cells. `stepDepth` takes how the wall stands over six cells along it (a cell further out, level, or a cell further in) and the rows are drawn where the ray would meet that plane. It is asked only where a cell's depth moves a row by a twentieth of a storey, so a wall seen level asks nothing.
+- **Tall walls only.** `tallWall` asks 8 m and 16 m down in front of the wall (open air) and as far up behind its face (solid): the wall stands 16 m at least where the cell is. A house, a garden wall and a pitched roof's steps have neither; rows by height on those would run across a hillside of houses like contour lines. The sector's roof height, one read, spares a low street the second lookup.
+- **On what a building is faced with**: concrete, brick, plaster, wood, and the roofing of a tower's ledges. Not steel (a bridge's towers), not glass (a glass tower is its own windows).
+- **By day.** By night a far wall's lit windows are its windows (`nightWall`, on its own grid of 3.1 m), and the rows fade out as those come on.
+
+What it does not do: every tall wall gets the same rows, whatever its own windows are nearer than 205 m. A building with single windows, or a blank side, shows bands past that distance, and where the 205 m line crosses a building the two meet. The far model's Pyramid, past 500 m, is darker than the cells' and its rows fainter.
+
+`?rows=0` draws far walls plain, through the `FAR_ROWS` pipeline override, to compare the two at one camera.
+
 ## The sun's share of a frame
 
 A tile of a sun map is 4,096 rays that each go through everything up-sun of them. Whenever the eye moves, tiles scroll in at the maps' edges and every box that moved wants its tiles drawn again. What a tile takes of the GPU depends on the place and the hour: 0.4 ms in San Francisco at midday, 3.5 ms there with the sun low, 2.5 to 3 ms in the town. In the town, on a GPU that other work was drawing on, eight tiles in a frame made about one frame in twelve late at any speed from 60 km/h, with the page's own thread at 2 ms a frame. With the tiles held to a share, none came late in the same session (#73). On a quiet GPU neither did, and in San Francisco at midday the share changed nothing that was measured.

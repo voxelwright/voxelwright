@@ -17,6 +17,8 @@ import { fineCellWgsl, treeCommonWgsl, VIS_PACK_WGSL } from './march-trace.ts'
 
 /** `?stepwalls=0` (#255): a far wall's steps lit a face at a time, as they were (for A/B at one camera). */
 const STEP_WALLS = new URLSearchParams(globalThis.location?.search ?? '').get('stepwalls') !== '0'
+/** `?rows=0` (#255): a tall far wall drawn plain, without its rows of windows (the `FAR_ROWS` pipeline override; for A/B at one camera). */
+export const FAR_ROWS_ON = new URLSearchParams(globalThis.location?.search ?? '').get('rows') !== '0'
 
 export interface ShadeCodeDeps {
   GLOBALS: string
@@ -106,6 +108,7 @@ override USE_CLUSTER_LIGHTS: bool = false;
 override USE_GI: bool = false;
 override USE_RESTIR: bool = false;
 override AUTOTILE: bool = true;
+override FAR_ROWS: bool = true;
 
 const INDOORS = 0.45;
 const NEAR = 1.0;
@@ -592,6 +595,97 @@ fn stepWall(c: vec3i, n: vec3i, L: u32) -> vec3i {
   return n2;
 }
 
+// A tall wall's rows of windows, past the near fit's reach (#255). To 205 m a building's windows are its own cells of
+// glass; past 500 m the far model draws each face's by its style (far.ts). Between, in cells of 80 cm and 1.6 m, a
+// window is less than a cell and its wall won the cell: a tower was a plain mass, the Pyramid from Columbus Ave a blank
+// white wedge. These are the far model's bands (landing/ina/looks.py STYLES, the Pyramid's own style and within a
+// tenth of a metre of every tall style's storey): glass across the wall for part of each storey of 3.9 m, by height
+// alone. Nothing of it goes by the cell or by the way a face looks, so a wall in steps has no dashes at its risers.
+// How much of a storey is glass and how dark it is were set by eye beside a photograph of the Pyramid (the far
+// model's own are half a storey, and darker).
+const ROW_STOREY = 39.0;
+const ROW_FROM = 0.26;
+const ROW_GLASS_SHARE = 0.42;
+const ROW_GLASS = vec3f(0.06, 0.075, 0.1);
+// How much glass there is from the ground up to a height (in storeys).
+fn rowsBelow(y: f32) -> f32 { return floor(y) * ROW_GLASS_SHARE + clamp(fract(y) - ROW_FROM, 0.0, ROW_GLASS_SHARE); }
+// The share of glass in the heights a pixel covers (wide storeys of them about y): the rows averaged over the
+// pixel exactly, whatever it covers, so the picture is the same wherever in the pixel the frame's ray falls and
+// nothing crawls as the eye moves. Under some three pixels a storey the rows go into the wall's mean tone.
+fn farRows(y: f32, wide: f32) -> f32 {
+  let w = max(wide, 0.0001);
+  let share = (rowsBelow(y + 0.5 * w) - rowsBelow(y - 0.5 * w)) / w;
+  return mix(share, ROW_GLASS_SHARE, smoothstep(0.4, 0.7, w));
+}
+// Whether the wall the cell c is in (it looks the way n) is a tall building's: it stands 16 m at least where the
+// cell is. Asked 8 m and 16 m down before the wall (open air: the cell is that far over the street) and as far up
+// behind its face (solid: that much of the building is over it; only where its sector's roof is that high, which is
+// one read and spares a low street the walk). A house, a garden wall and a pitched roof's steps have neither; rows
+// by height on those would run across a hillside of houses like contour lines.
+fn tallFrom(c: vec3i, n: vec3i, L: u32, k: i32, high: bool) -> bool {
+  let up = vec3i(0, k, 0);
+  let over = c.y >= 2 * k && !solidAt(c + n * 2 - up, L);
+  let under = high && solidAt(c - n * 2 + up, L);
+  if (over && under) { return true; }
+  // (Beside a tower's corner the place asked 16 m off is past the face round the corner, which draws in as it rises:
+  // asked again two cells along the wall each way, or the corner's cells stood plain in every row.)
+  let along = vec3i(n.z, 0, n.x) * 2;
+  if (over) {
+    let low = c + n * 3 - up * 2;
+    return !solidAt(low, L) || !solidAt(low + along, L) || !solidAt(low - along, L);
+  }
+  if (under) {
+    let high2 = c - n * 2 + up * 2;
+    return solidAt(high2, L) || solidAt(high2 + along, L) || solidAt(high2 - along, L);
+  }
+  return false;
+}
+fn tallWall(c: vec3i, n: vec3i, L: u32, rd: vec3f) -> bool {
+  let lv = g.level[L];
+  let k = max(i32(80u >> L), 1);
+  let w = (vec3u(c >> vec3u(6u)) + lv.wrap) & (GRID - 1u);
+  let roof = bitcast<i32>(top[L * STRIDE + ROOFS + w.x + GRID.x * w.z]) - lv.cells.y;
+  if (tallFrom(c, n, L, k, roof - c.y >= 2 * k)) { return true; }
+  // A riser too wide for stepWall looks along its wall, and what is asked before and behind it is the wall's own
+  // face: asked once more as the wall beside it looks, toward the eye. Only under something 8 m higher.
+  if (roof - c.y < k) { return false; }
+  let side = vec3i(n.z, 0, n.x);
+  return tallFrom(c, select(side, -side, dot(vec3f(side), rd) > 0.0), L, k, roof - c.y >= 2 * k);
+}
+
+// A wall askew to the cells is steps, and a row of windows drawn where a ray meets each step is broken at every
+// riser: seen from below, the step nearer the eye shows the row lower in the picture (in cells of 3.2 m, a phone's at
+// 430 m, by a quarter of a storey and more). This is how far before the face of the cell c the wall's own plane
+// stands, in cells (behind it, negative): the mean, over six cells along the wall about the place met (at, from
+// half a cell one way along it to half a cell the other), of how the wall stands there, a cell further out, level
+// or a cell further in. Along a step it runs from half a cell behind, where the wall has stepped in, to half a cell
+// before, where it steps out, with no break from one cell or one step to the next; the rows are drawn where the
+// ray would meet that.
+fn stepDepth(c: vec3i, n: vec3i, L: u32, at: f32) -> f32 {
+  let t = vec3i(n.z, 0, n.x);
+  var sum = 0.0;
+  let block = c >> vec3u(4u);
+  let near = all(((c - t * 3) >> vec3u(4u)) == block) && all(((c + t * 3) >> vec3u(4u)) == block) && all(((c + n) >> vec3u(4u)) == block);
+  var entry = 0u;
+  var mid = 0u;
+  if (near) {
+    entry = sectorOf(c, L);
+    if (entry == 0u || (entry & UNIFORM) != 0u) { return 0.0; }
+    mid = midOf(entry, pool[entry], pool[entry + 1u], pool[entry + 2u], c);
+  }
+  for (var j = -3; j <= 3; j++) {
+    if (j == 0) { continue; }
+    let a = c + t * j;
+    var out = false;
+    var here = true;
+    if (near) { out = solidInMid(entry, mid, a + n); if (!out) { here = solidInMid(entry, mid, a); } }
+    else { out = solidAt(a + n, L); if (!out) { here = solidAt(a, L); } }
+    let share = select(1.0, 0.5 + at * f32(sign(j)), abs(j) == 3);
+    sum += share * (f32(out) - f32(!here));
+  }
+  return sum / 6.0;
+}
+
 fn worldSolid(q: vec3f) -> bool {
   let lv1 = g.level[1];
   let rel1 = (q - lv1.boxMin) * lv1.scale;
@@ -915,11 +1009,32 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       }
     }
   }` : ''}
+  // A tall far wall's rows of windows (farRows), on what a building is faced with, its ledges' roofing too. Not steel:
+  // a bridge's towers are that. They go with the day: by night the wall's lit windows are its windows (nightWall).
+  var rows = 0.0;
+  ${world.options.surveyedWalls ? `if (FAR_ROWS && hit.level > 2u && !slope && (hit.kind & 80u) == 0u && (faced || stepped) && abs(n.y) < 0.5 && (stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 14u)) {
+    let day = 1.0 - clamp(g.weather.z * 3.0, 0.0, 1.0);
+    if (day > 0.0 && tallWall(hit.cell - lvh.cells, vec3i(n), hit.level, rd)) {
+      let size = f32(1u << hit.level);
+      // (Where the ray would meet the wall's own plane, not the step it met: stepDepth. A riser's own face, lit as
+      // its wall by stepWall, runs from the step's face to a cell behind it: its plane is half way. Only where a
+      // cell's depth moves a row by a twentieth of a storey: a wall seen level needs none of it.)
+      let toward = min(dot(rd, n), -0.15);
+      var before = 0.0;
+      if (size * abs(rd.y) > -toward * 0.05 * ROW_STOREY) {
+        if (faced && any(hit.n != n)) { before = 0.5 - (dot(qc - vec3f(0.5), n) + 0.5); }
+        else { before = stepDepth(hit.cell - lvh.cells, vec3i(n), hit.level, dot(qc - vec3f(0.5), vec3f(n.z, 0.0, n.x))); }
+      }
+      let y = ((f32(hit.cell.y) + qc.y) * size + before * size * rd.y / toward) / ROW_STOREY;
+      rows = farRows(y, 1.5 * max(hit.t, 1.0) * g.pixel / (ROW_STOREY * max(sqrt(1.0 - rd.y * rd.y), 0.2))) * day;
+    }
+  }` : ''}
   var albedo = paint(paintKind, hit.cell * i32(1u << hit.level), face, select(0.0, 1.0, hit.level == 0u && faced), qc, select(0.0, 1.0 / (max(hit.t, 1.0) * g.pixel), hit.level == 0u && faced));
   if (AUTOTILE && !slope && faced && hit.level == 0u) { albedo = autotile(albedo, paintKind, hit.cell, hit.level, n, qc, 1.0 / (max(hit.t, 1.0) * g.pixel)); }
   if (seawallWater) { albedo *= 0.84; }
   if ((hit.kind & 16u) != 0u) { albedo = max(albedo, vec3f(0.16)); }
   ${world.options.surveyedWalls ? 'if (stuff == 6u) { albedo = marked(albedo, ro, rd, hit.t); }' : ''}
+  albedo = mix(albedo, ROW_GLASS, rows);
   var direct = max(dot(n, g.sun), 0.0);
   if (shadows > 0u && direct > 0.0) {
     var sunny = -1.0;
@@ -966,7 +1081,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   }
   let ci = select((hit.kind >> 8u) & 255u, 0u, seawallWater);
   let sign = stuff == 15u && ci != 46u;
-  let surfRough = select(m.rough, min(m.rough, 0.22), (hit.kind & 128u) != 0u);
+  let surfRough = mix(select(m.rough, min(m.rough, 0.22), (hit.kind & 128u) != 0u), 0.35, rows);
   let surfMet = select(m.metallic, max(m.metallic, 0.65), stuff == 12u && (((hit.kind & 128u) != 0u) || ci == 0u));
   let linZPrimary = max(hit.t * dot(rd, g.forward), NEAR);
   if (USE_GI && shadows > 0u && (g.flags & 32u) == 0u && stuff != 5u && stuff != 15u && shadeExtra.moonshotInfo.z > 0.001) {
