@@ -62,7 +62,10 @@ ${LOCAL_LIGHTS_STRUCT}
 ${SUNLIT}
 ${LIGHT}
 ${localLightsEval()}
-// Procedural-town street lamps (city.rs 1280x800 block grid, within 3.5 km of HOME); in San Francisco real lamps arrive via localLights.
+// Procedural-town street lamps (city.rs 1280x800 block grid, within 3.5 km of HOME); in San Francisco real lamps arrive
+// via localLights. The world's rule for the same lamps (march-shade.ts): the pool squared, so it falls off between them,
+// and mostly on what faces up (#255: summed straight and on every side, it lit a car's flanks mid-block as bright as paint
+// by day, and the road beside it stayed dark).
 fn pieceTownLamps(at: vec3f, n: vec3f) -> f32 {
   let worldXZ = at.xz + vec2f(g.fog.w, g.fogTint.a);
   let out = (floor(worldXZ / vec2f(1280.0, 800.0)) + 0.5) * vec2f(1280.0, 800.0) - vec2f(700.0, 4070.0);
@@ -71,12 +74,11 @@ fn pieceTownLamps(at: vec3f, n: vec3f) -> f32 {
   var pool = 0.0;
   for (var k = 0; k < 9; k++) {
     let lamp = array<vec2f, 9>(vec2f(23.0, 9.0), vec2f(131.0, 23.0), vec2f(9.0, 117.0), vec2f(117.0, 131.0), vec2f(369.0, 35.0), vec2f(673.0, 105.0), vec2f(977.0, 35.0), vec2f(35.0, 361.0), vec2f(105.0, 581.0))[k];
-    var to = lamp - block;
-    to -= round(to / vec2f(1280.0, 800.0)) * vec2f(1280.0, 800.0);
-    let line = vec3f(to.x, 60.0, to.y);
-    pool += (0.25 + 0.75 * max(dot(n, normalize(line)), 0.0)) / (1.0 + dot(to, to) / 6400.0);
+    var d = abs(block - lamp);
+    d = min(d, vec2f(1280.0, 800.0) - d);
+    pool += 1.0 / (1.0 + dot(d, d) / 6400.0);
   }
-  return min(pool, 1.3);
+  return min(pool * pool, 1.2) * (0.12 + 0.88 * max(n.y, 0.0));
 }
 ${GLASS}
 ${DEFORM_WGSL}
