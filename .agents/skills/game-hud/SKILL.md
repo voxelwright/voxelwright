@@ -50,7 +50,7 @@ icon-led slim voxel thumb controls bottom-right, and suppresses the redundant fl
   the lower picture and its A-pillar drew as loose cubes. `sf-hud.mjs` fails a Seat key or an eye put in the seat.
 - **The phone opened while driving (#255, `phone.ts` `computeMobileDriveDock`):** by touch it keeps clear of the thumbs'
   keys, the keys along the top, the car's box and 48 px of road over it (`ROAD_AHEAD`): upright full width under the top
-  keys, on its side the minimap's corner (minimap, street name and YouTube player step aside) or the right, whichever is
+  keys, on its side the minimap's corner (minimap, speed, street name and YouTube player step aside) or the right, whichever is
   bigger. Docked low in the middle for the seat view, it covered the car from behind. `sf-hud.mjs` opens it at each size.
 - **The phone key (#255):** a slim voxel key beside the gear (`play-hud.ts` adopts it when it is first seen), not a flat
   rounded one.

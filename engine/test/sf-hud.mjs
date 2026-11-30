@@ -577,9 +577,12 @@ try {
             if (!c?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) || !car) return { phone: !!c, car }
             const r = c.getBoundingClientRect(), meets = (a, b) => a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5
             const round = (o) => [o.left, o.top, o.right, o.bottom].map(Math.round)
-            return { phone: round(r), car: round(car), onCar: meets(r, car), onRoad: meets(r, { ...car, top: car.top - road, bottom: car.top }) }
+            // (And it is a phone to use there: its first app and that app's name stand above its foot, not cut off under it.)
+            const app = c.querySelector('.ph-app-btn')?.getBoundingClientRect(), foot = c.querySelector('.ph-foot')?.getBoundingClientRect()
+            return { phone: round(r), car: round(car), onCar: meets(r, car), onRoad: meets(r, { ...car, top: car.top - road, bottom: car.top }), app: !!app && !!foot && app.height > 0 && app.bottom <= foot.top + 0.5 }
           })
           check(Array.isArray(ph.phone) && !ph.onCar && !ph.onRoad, `drive: the phone opened keeps clear of the car and the road just ahead of it (${JSON.stringify(ph)})`)
+          check(!!ph.app, `drive: the phone opened shows its first app whole, above its foot (${JSON.stringify(ph)})`)
           await look('ride-drive-phone', 'driving with the phone open')
           await page.evaluate(() => globalThis.engine.phone.closePhone())
           await page.waitForTimeout(700)

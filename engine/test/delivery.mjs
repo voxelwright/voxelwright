@@ -216,12 +216,13 @@ console.log('3c. Mobile touch dashboard phone dock geometry (portrait & landscap
 {
   const overlaps = (a, b) => a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5
   // (The car where sf-hud's behind camera has it at rest, #255, and the keys along the top: upright the speed, the driving
-  // keys and Settings; on its side the speed and the driving keys and Settings in one row.)
+  // keys and Settings; on its side the driving keys and Settings in one row, the minimap and the speed left out: they step
+  // aside for a phone in their corner.)
   const cases = [
     { name: 'portrait-right', vw: 390, vh: 844, portrait: true, safe: { top: 59, bottom: 34, left: 0, right: 0 }, hand: 'right', car: { left: 122, top: 415, right: 271, bottom: 549 }, top: [{ left: 14, top: 73, right: 145, bottom: 153 }, { left: 197, top: 73, right: 325, bottom: 122 }, { left: 170, top: 131, right: 376, bottom: 175 }] },
-    { name: 'landscape-right', vw: 844, vh: 390, portrait: false, safe: { top: 0, bottom: 21, left: 59, right: 59 }, hand: 'right', car: { left: 325, top: 211, right: 522, bottom: 390 }, top: [{ left: 335, top: 12, right: 455, bottom: 60 }, { left: 478, top: 14, right: 771, bottom: 58 }] },
-    { name: 'landscape-left', vw: 844, vh: 390, portrait: false, safe: { top: 0, bottom: 21, left: 59, right: 59 }, hand: 'left', car: { left: 325, top: 211, right: 522, bottom: 390 }, top: [{ left: 335, top: 12, right: 455, bottom: 60 }, { left: 478, top: 14, right: 771, bottom: 58 }] },
-    { name: 'landscape-no-car', vw: 844, vh: 390, portrait: false, safe: { top: 0, bottom: 21, left: 59, right: 59 }, hand: 'right', car: null, top: [{ left: 335, top: 12, right: 455, bottom: 60 }, { left: 478, top: 14, right: 771, bottom: 58 }] },
+    { name: 'landscape-right', vw: 844, vh: 390, portrait: false, safe: { top: 0, bottom: 21, left: 59, right: 59 }, hand: 'right', car: { left: 325, top: 211, right: 522, bottom: 390 }, top: [{ left: 430, top: 12, right: 771, bottom: 58 }] },
+    { name: 'landscape-left', vw: 844, vh: 390, portrait: false, safe: { top: 0, bottom: 21, left: 59, right: 59 }, hand: 'left', car: { left: 325, top: 211, right: 522, bottom: 390 }, top: [{ left: 430, top: 12, right: 771, bottom: 58 }] },
+    { name: 'landscape-no-car', vw: 844, vh: 390, portrait: false, safe: { top: 0, bottom: 21, left: 59, right: 59 }, hand: 'right', car: null, top: [{ left: 430, top: 12, right: 771, bottom: 58 }] },
   ]
   for (const c of cases) {
     const placed = driveTouchLayout({ ...DRIVE_TOUCH_DEFAULTS, hand: c.hand }, 'arrows', { width: c.vw, height: c.vh, portrait: c.portrait })

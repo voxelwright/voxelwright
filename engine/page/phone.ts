@@ -95,8 +95,8 @@ export const ROAD_AHEAD = 48
  * and the road just ahead of it. It was docked low in the middle for the seat view; with the eye behind the car (the seat
  * is not offered by default) that covered the car, upright and on its side.
  *   upright   full width under the top keys, ending ROAD_AHEAD above the car (or above the middle of the picture);
- *   its side  the bigger of the minimap's corner (left, the minimap and the street's name step aside meanwhile) and the
- *             right, each beside the car and above that side's thumb keys.
+ *   its side  the bigger of the minimap's corner (left: the minimap, the speed and the street's name step aside meanwhile)
+ *             and the right, each beside the car and above that side's thumb keys.
  */
 export function computeMobileDriveDock(opts: {
   vw: number
@@ -104,7 +104,8 @@ export function computeMobileDriveDock(opts: {
   safe: { top: number; bottom: number; left: number; right: number }
   /** The thumbs' driving keys. */
   controls: readonly RectBox[]
-  /** What stands along the top while driving, the minimap and the phone key left out: the speed, the driving keys, Settings. */
+  /** What stands along the top while driving and stays (the phone key is put away while it is out): upright the minimap,
+   *  the speed, the driving keys and Settings; on its side the driving keys and Settings. */
   top: readonly RectBox[]
   /** The car ridden, on the screen, or null when it is not seen. */
   car?: RectBox | null
@@ -456,9 +457,12 @@ html.riding.driving [data-panel="phone"] {
 [data-panel="phone"].mobile-drive-dock .ph-app-ic { width: 42px; height: 42px; border-radius: 11px; }
 [data-panel="phone"].mobile-drive-dock .ph-foot { height: 24px; padding: 0 10px 2px; }
 [data-panel="phone"].mobile-drive-dock .ph-homebar { width: 64px; height: 3px; }
-/* Docked in the minimap's corner on a phone on its side (#255): the minimap, the street's name and the YouTube player
-   that stand there step aside until the phone is put away. */
-html[data-phone-dock="corner"] :is(#minimap, #where, [data-panel="radio-yt"]) { visibility: hidden !important; }
+/* Docked in the minimap's corner on a phone on its side (#255): the minimap, the speed beside it, the street's name and
+   the YouTube player that stand there step aside until the phone is put away. (With the speed kept, the corner left the
+   phone 126 px wide, and the right side only 120 px tall: its home screen was cut off.) */
+html[data-phone-dock="corner"] :is(#minimap, #where, [data-panel="radio-yt"], [data-panel="drive-hud"]) { visibility: hidden !important; }
+/* (Docked, the home screen keeps what matters: the kicker line over the widget goes, so the apps' names clear its foot.) */
+[data-panel="phone"].mobile-drive-dock .ph-widget-kicker { display: none; }
 /* First-person cockpit handheld angle when driving on desktop */
 [data-panel="phone"].driving-hand:not(.mobile-drive-dock) .ph-chassis {
   transform: rotateY(-7deg) rotateX(4deg) rotateZ(-1.4deg);
@@ -957,9 +961,9 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
       return out
     }
     const controls = boxes('[data-panel="living"] .dt-cluster > *')
-    // (The minimap is not among them upright: it is in the top left, and on its side the phone takes its corner.)
+    // (Upright the minimap and the speed are among them; on its side the phone may take their corner, and they step aside.)
     const portrait = innerHeight > innerWidth
-    const top = boxes(`${portrait ? '#minimap, ' : ''}[data-panel="drive-hud"], [data-panel="living"] .drive-util > *, #realm .fold`).filter((r) => r.bottom < innerHeight * 0.48)
+    const top = boxes(`${portrait ? '#minimap, [data-panel="drive-hud"], ' : ''}[data-panel="living"] .drive-util > *, #realm .fold`).filter((r) => r.bottom < innerHeight * 0.48)
     const safe = readSafeInsets()
     const dock = computeMobileDriveDock({ vw: innerWidth, vh: innerHeight, safe, controls, top, car: opts.car?.() ?? null })
     const sig = `${dock.left},${dock.top},${dock.width},${dock.height}`
