@@ -55,68 +55,75 @@ const VALID_VEHICLE_CONTROLS = ['drive', 'ride', 'fly', 'hover']
  * and evaluates pixel entropy (luminance mean, std-dev) + delta against the prior frame buffer.
  */
 async function captureComposite(page, filePath, prevThumb = null) {
-  let compositeOk = true
-  let compositeError = null
+  const holdId = await page.evaluate(() => globalThis.engine?.recorder?.beginHold?.('captureComposite') ?? null).catch(() => null)
   try {
-    await realmShot(page, filePath)
-  } catch (err) {
-    compositeOk = false
-    compositeError = err instanceof Error ? err.message : String(err)
-    await page.screenshot({ path: filePath }).catch(() => {})
-  }
-  const pngBytes = existsSync(filePath) ? readFileSync(filePath) : null
-  if (!pngBytes) {
+    let compositeOk = true
+    let compositeError = null
+    try {
+      await realmShot(page, filePath)
+    } catch (err) {
+      compositeOk = false
+      compositeError = err instanceof Error ? err.message : String(err)
+      await page.screenshot({ path: filePath }).catch(() => {})
+    }
+    const pngBytes = existsSync(filePath) ? readFileSync(filePath) : null
+    if (!pngBytes) {
+      return {
+        path: filePath,
+        compositeOk: false,
+        compositeError: compositeError || 'screenshot missing on disk',
+        mean: 0,
+        std: 0,
+        blank: true,
+        delta: null,
+        thumb: null,
+      }
+    }
+    const b64 = pngBytes.toString('base64')
+    const metrics = await page.evaluate(async ({ b64, prev }) => {
+      const blob = await (await fetch(`data:image/png;base64,${b64}`)).blob()
+      const bmp = await createImageBitmap(blob)
+      const w = 96, h = 54
+      const oc = new OffscreenCanvas(w, h)
+      const ctx = oc.getContext('2d')
+      ctx.drawImage(bmp, 0, 0, w, h)
+      const d = ctx.getImageData(0, 0, w, h).data
+      const n = w * h
+      let sum = 0, sumSq = 0
+      const thumb = new Array(n)
+      for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+        const l = (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114) / 255
+        thumb[p] = Math.round(l * 255)
+        sum += l
+        sumSq += l * l
+      }
+      const mean = sum / n
+      const std = Math.sqrt(Math.max(0, sumSq / n - mean * mean))
+      let delta = null
+      if (Array.isArray(prev) && prev.length === n) {
+        let diff = 0
+        for (let p = 0; p < n; p++) diff += Math.abs(thumb[p] - prev[p]) / 255
+        delta = diff / n
+      }
+      bmp.close()
+      return { mean, std, delta, thumb, width: bmp.width, height: bmp.height }
+    }, { b64, prev: prevThumb }).catch(() => ({ mean: 0, std: 0, delta: null, thumb: null, width: 0, height: 0 }))
+
+    const blank = !compositeOk || metrics.std < 0.015 || metrics.mean < 0.012
     return {
       path: filePath,
-      compositeOk: false,
-      compositeError: compositeError || 'screenshot missing on disk',
-      mean: 0,
-      std: 0,
-      blank: true,
-      delta: null,
-      thumb: null,
+      compositeOk,
+      compositeError,
+      mean: Math.round(metrics.mean * 1000) / 1000,
+      std: Math.round(metrics.std * 1000) / 1000,
+      blank,
+      delta: metrics.delta !== null ? Math.round(metrics.delta * 10000) / 10000 : null,
+      thumb: metrics.thumb,
     }
-  }
-  const b64 = pngBytes.toString('base64')
-  const metrics = await page.evaluate(async ({ b64, prev }) => {
-    const blob = await (await fetch(`data:image/png;base64,${b64}`)).blob()
-    const bmp = await createImageBitmap(blob)
-    const w = 96, h = 54
-    const oc = new OffscreenCanvas(w, h)
-    const ctx = oc.getContext('2d')
-    ctx.drawImage(bmp, 0, 0, w, h)
-    const d = ctx.getImageData(0, 0, w, h).data
-    const n = w * h
-    let sum = 0, sumSq = 0
-    const thumb = new Array(n)
-    for (let i = 0, p = 0; i < d.length; i += 4, p++) {
-      const l = (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114) / 255
-      thumb[p] = Math.round(l * 255)
-      sum += l
-      sumSq += l * l
+  } finally {
+    if (holdId !== null) {
+      await page.evaluate((id) => globalThis.engine?.recorder?.endHold?.(id), holdId).catch(() => {})
     }
-    const mean = sum / n
-    const std = Math.sqrt(Math.max(0, sumSq / n - mean * mean))
-    let delta = null
-    if (Array.isArray(prev) && prev.length === n) {
-      let diff = 0
-      for (let p = 0; p < n; p++) diff += Math.abs(thumb[p] - prev[p]) / 255
-      delta = diff / n
-    }
-    bmp.close()
-    return { mean, std, delta, thumb, width: bmp.width, height: bmp.height }
-  }, { b64, prev: prevThumb }).catch(() => ({ mean: 0, std: 0, delta: null, thumb: null, width: 0, height: 0 }))
-
-  const blank = !compositeOk || metrics.std < 0.015 || metrics.mean < 0.012
-  return {
-    path: filePath,
-    compositeOk,
-    compositeError,
-    mean: Math.round(metrics.mean * 1000) / 1000,
-    std: Math.round(metrics.std * 1000) / 1000,
-    blank,
-    delta: metrics.delta !== null ? Math.round(metrics.delta * 10000) / 10000 : null,
-    thumb: metrics.thumb,
   }
 }
 
