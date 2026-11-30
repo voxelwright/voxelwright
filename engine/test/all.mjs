@@ -68,6 +68,7 @@ let checks = [
   ['landmark-audit', 'node', ['sf/landmark-audit.mjs'], false],
   ['shared', 'node', ['test/shared.mjs'], true],
   ['people', 'node', ['test/people.mjs'], true],
+  ['people-night', 'node', ['test/people-night.mjs'], true],
   ['living', 'node', ['test/living.mjs'], true],
   ['driven', 'node', ['test/driven.mjs'], true],
   ['fine-living', 'node', ['test/fine-living.mjs'], true],
