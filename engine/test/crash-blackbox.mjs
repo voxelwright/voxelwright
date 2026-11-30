@@ -24,6 +24,9 @@ const check = (ok, what) => {
   if (!ok) failures.push(what)
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+// A whole-run watchdog: a crashed target that never answers once held the GPU's turn for 2 h 43 min and stalled every
+// other check (#255). Three boots take well under two minutes; past six, fail and let the turn go.
+setTimeout(() => { console.log('  FAIL the check finished within 6 minutes (it hung)'); process.exit(1) }, 6 * 60_000)
 
 // --- 1. Pure unit checks: GPU allocation ledger + texture byte estimator + tooling ---
 {
@@ -335,3 +338,4 @@ if (failures.length) {
   process.exit(1)
 }
 console.log('crash-blackbox: ok')
+process.exit(0)
