@@ -199,16 +199,20 @@ fn streetEnv(back: vec3f, open: f32, edge: f32) -> vec3f {
   return mix(ground, sky, smoothstep(-edge, edge, back.y));
 }
 fn street(back: vec3f, open: f32) -> vec3f { return streetEnv(back, open, 0.006); }
-// A smooth car's paint: the clear coat mirrors as Schlick says, whatever the angle, the colour under it has a metal's
-// sheen, and the sun is a hard small spot in the coat.
+// A smooth car's paint: the clear coat mirrors as Schlick says, the colour under it has a metal's sheen, and the sun is
+// a hard small spot in the coat. At a glance the coat mirrors no more than about a third (#255): the chase camera sees the
+// roof nearly along it, where Schlick's whole mirror of a blue sky turned a red roof lilac; and what it mirrors there is
+// the sky's light more than its blue, so the paint under it keeps its own colour, as a red car's roof does in a photograph.
 fn clearCoat(col: vec3f, albedo: vec3f, n: vec3f, rd: vec3f, direct: f32, open: f32) -> vec3f {
-  let f = 0.04 + 0.92 * pow(1.0 - clamp(dot(-rd, n), 0.0, 1.0), 5.0);
+  let f = 0.04 + 0.35 * pow(1.0 - clamp(dot(-rd, n), 0.0, 1.0), 5.0);
   let back = reflect(rd, n);
+  let env = street(back, open);
+  let mirrored = mix(env, vec3f(dot(env, vec3f(0.2126, 0.7152, 0.0722))), 0.8);
   let toSun = max(dot(back, u.sun), 0.0);
   let sunScale = g.lightSun.rgb * mix(0.25, 1.25, g.day);
   let sheen = sunScale * (pow(toSun, 22.0) * direct * 0.35 * mix(vec3f(1.0), albedo, 0.55));
   let coat = sunScale * (pow(toSun, 150.0) * direct * 1.8);
-  return col * (1.0 - f) + street(back, open) * f * mix(0.7, 1.0, open) + sheen + coat;
+  return col * (1.0 - f) + mirrored * f * mix(0.7, 1.0, open) + sheen + coat;
 }
 // The colour of a smooth car's paint: as made, with a flake in it a fine cell across, not the town's blotches of wear.
 fn factoryPaint(kind: u32, fine: vec3f) -> vec3f {
@@ -269,7 +273,8 @@ fn vehicleLamp(in: Out, albedo: vec3f) -> vec3f {
       if (amp <= 0.01) { return vec3f(0.0); }
       return vec3f(1.3, 0.10, 0.002) * amp;
     }
-    if (rev > 0.05 && across < 0.62) { return vec3f(0.95, 0.98, 1.0) * (rev * 7.6); }
+    // (Not the middle: a high brake lamp stays red.)
+    if (rev > 0.05 && across > 0.25 && across < 0.62) { return vec3f(0.95, 0.98, 1.0) * (rev * 7.6); }
     let tail = min(head, 1.0) * 2.5;
     let stop = brake * 10.5;
     let redPower = max(tail, stop);

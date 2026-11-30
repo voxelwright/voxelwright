@@ -20,7 +20,8 @@ const kindAt = (x, y, z) => {
 // The shell: the paint and the gloss black of the pillars and frames (car-sculpt.ts COUPE_KINDS), with its paint's polish.
 const tally = new Map()
 for (const k of look.cells) if (k) tally.set(k, (tally.get(k) ?? 0) + 1)
-const paint = [...tally].sort((a, b) => b[1] - a[1])[0][0]
+// Its paint: the commonest polished kind (the commonest of all is near the cabin's liner, #255).
+const paint = [...tally].filter(([k]) => k & 128).sort((a, b) => b[1] - a[1])[0][0]
 const SHELL = new Set([paint, 12 | (14 << 8)])
 let top = 0, inShell = 0, worst = ''
 for (let seed = 0; seed < 200; seed++) {
@@ -37,7 +38,7 @@ for (let seed = 0; seed < 200; seed++) {
     }
   }
 }
-check((paint & 15) === 12 && (paint & 128) !== 0, `the coupe's polished paint is its commonest kind (${paint})`)
+check((paint & 15) === 12 && (paint & 128) !== 0, `the coupe's commonest polished kind is painted steel (${paint})`)
 check(inShell === 0, `no driver's head or shoulders inside the roof, pillars or frames (${inShell} points${worst ? `, first: ${worst}` : ''})`)
 check(top / 10 < 1.2, `the tallest driver's head top ${(top / 10).toFixed(2)} m, under the 1.2 m liner of a ${(H / per / 10).toFixed(2)} m roof`)
 
