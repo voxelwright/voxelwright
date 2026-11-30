@@ -538,33 +538,57 @@ fn sky(rd: vec3f, cloudWeight: f32) -> vec3f {
   return vec3f(col);
 }
 
-// A wall askew to the cells is steps: long faces that look one way, and where it steps a riser one cell wide that looks
-// another. Lit a face at a time, a riser takes the sun its wall does not, and a tower turned nine degrees from the
-// grid was striped down its height (the Pyramid from Columbus Ave, #255). This is the way the wall looks that the
-// face n of the cell c is a step in: the cell's other open side, where the met face ends at this cell and that side's
-// goes on. A wall's own corner (both go on) and a post or a fin (neither does) are lit as they stand.
+// A wall askew to the cells is steps: long faces that look one way, and where it steps a riser a cell or two wide
+// that looks another. Lit a face at a time, a riser takes the sun its wall does not, and a tower turned nine degrees
+// from the grid was striped down its height (the Pyramid from Columbus Ave, #255). This is the way the wall looks
+// that the face n of the cell c is a step in: the way the riser's open end looks, where the riser is one cell wide or
+// two and the wall's face goes on behind that end for longer than the riser is wide. A wall's own corner (both
+// faces go on) and a post or a fin (neither does) are lit as they stand.
 fn stepWall(c: vec3i, n: vec3i, L: u32) -> vec3i {
   let t = vec3i(n.z, 0, n.x);
   let a = c + t;
   let b = c - t;
   var openA = false;
   var openB = false;
-  // (Seven cells in eight have both the cells beside them in their own block of sixteen: one walk down the sector's
-  // tree finds both. Every far wall's pixel asks, so the walk is what this costs.)
-  if (all((a >> vec3u(4u)) == (c >> vec3u(4u))) && all((b >> vec3u(4u)) == (c >> vec3u(4u)))) {
+  // (Whether the wall steps out beside the cell: what is before each neighbour, asked only where both are solid.)
+  var outA = false;
+  var outB = false;
+  // (Four cells in five have the cells beside and before them in their own block of sixteen: one walk down the
+  // sector's tree finds them all. Every far wall's pixel asks, so the walk is what this costs.)
+  let block = c >> vec3u(4u);
+  if (all((a >> vec3u(4u)) == block) && all((b >> vec3u(4u)) == block) && all(((c + n) >> vec3u(4u)) == block)) {
     let entry = sectorOf(c, L);
     if (entry == 0u || (entry & UNIFORM) != 0u) { return n; }
     let mid = midOf(entry, pool[entry], pool[entry + 1u], pool[entry + 2u], c);
     openA = !solidInMid(entry, mid, a);
     openB = !solidInMid(entry, mid, b);
+    if (!openA && !openB) { outA = solidInMid(entry, mid, a + n); outB = solidInMid(entry, mid, b + n); }
   } else {
     openA = !solidAt(a, L);
     openB = !solidAt(b, L);
+    if (!openA && !openB) { outA = solidAt(a + n, L); outB = solidAt(b + n, L); }
   }
-  if (openA == openB) { return n; }
-  let n2 = select(-t, t, openA);
-  if (solidAt(c - n2, L) && !solidAt(c - n2 + n, L)) { return n; }
-  if (!solidAt(c - n, L) || solidAt(c - n + n2, L)) { return n; }
+  // The riser's cell at its open end, the way that end looks, and how wide the riser is.
+  var end = c;
+  var n2 = t;
+  var wide = 1;
+  if (openA != openB) {
+    n2 = select(-t, t, openA);
+    if (solidAt(c - n2, L) && !solidAt(c - n2 + n, L)) {
+      if (solidAt(c - n2 * 2, L) && !solidAt(c - n2 * 2 + n, L)) { return n; }
+      wide = 2;
+    }
+  } else {
+    // The inner cell of a riser two wide: the wall steps out on one side of it, and two cells the other way is open.
+    if (openA || outA == outB) { return n; }
+    n2 = select(t, -t, outA);
+    if (solidAt(c + n2 * 2, L)) { return n; }
+    end = c + n2;
+    wide = 2;
+  }
+  for (var k = 1; k <= wide; k++) {
+    if (!solidAt(end - n * k, L) || solidAt(end - n * k + n2, L)) { return n; }
+  }
   return n2;
 }
 
