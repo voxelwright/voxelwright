@@ -795,8 +795,23 @@ export function street(o: {
   // ── People (delegated to shared deterministic sf-walks.mjs evaluator + Three-Ring AI LOD, #164) ──
   /** Fallback from unloaded fine `feet_at` (`BED + 1 = -29`) or overhead awnings (`f - g > 25`) to coarse terrain ground. */
   const surfaceFoot = (f: number, g: number) => (f - g > 25 || (g > -25 && f < g - 4)) ? g + 1 : f
+  /** Live ground elevation at `(x, z)` cells (`<= -25` means unloaded `BED = -30` square). */
+  const groundAt = (x: number, z: number) => o.land.ground_at(Math.round(x), Math.round(z))
   /** Feet on the ground: the Bay's footing, but never on a roof over the pavement (an arcade, an awning). */
   const feetAt = (x: number, z: number) => { const ix = Math.round(x), iz = Math.round(z); return surfaceFoot(o.land.feet_at(ix, iz), o.land.ground_at(ix, iz)) }
+  /** 3-point foot-height smoothing along `(sx, sz)` that never blends unloaded `BED = -30` (`<= -25`) or steep cliffs into valid ground (#255). */
+  const smoothFeetAt = (x: number, z: number, sx: number, sz: number, centerY: number) => {
+    const g = groundAt(x, z)
+    if (!Number.isFinite(g) || g <= -25) return -30
+    const cf = feetAt(x, z)
+    const c = Number.isFinite(centerY) && centerY > -25 && centerY >= g - 2 ? centerY : cf
+    const f1 = feetAt(x + sx * 2, z + sz * 2)
+    const f2 = feetAt(x - sx * 2, z - sz * 2)
+    const s1 = Number.isFinite(f1) && f1 > -25 && Math.abs(f1 - c) <= 12 ? f1 : c
+    const s2 = Number.isFinite(f2) && f2 > -25 && Math.abs(f2 - c) <= 12 ? f2 : c
+    const avg = (s1 + s2 + c) / 3
+    return avg < g ? Math.max(g + 1, cf) : avg
+  }
   /** Crash-induced shocks for pedestrians (separate from bomb blasts in `o.shocks` so crashes never crater roads or toss unrelated cars). */
   const crashShocks: Shock[] = []
   /** Most recent player horn pulse while driving, for pedestrian startle/step-clear within 14 m. */
@@ -842,6 +857,14 @@ export function street(o: {
     coverSpot?: { x: number; z: number; y: number } | null
     panicAt?: number
     crouched?: boolean
+    /** Rolling net-displacement anchor & speed (cells/s) to catch oscillation and obstacle pinning (#255). */
+    anchorX: number
+    anchorZ: number
+    anchorAt: number
+    netSpeed: number
+    stuckS: number
+    detourSign?: number
+    yieldUntil?: number
   }
   interface ActiveThreat { x: number; y: number; z: number; radius: number; age: number; crash: boolean }
   const crowdAgents = new Map<number, CrowdAgentState>()
@@ -1185,7 +1208,9 @@ export function street(o: {
       const ev = queried.people[idx]
       const { seed, down, flinch, turned, lod } = ev
       let x = ev.x, z = ev.z, y = ev.at[1], yaw = ev.yaw
-      if (y <= -25) continue
+      const gNom = groundAt(x, z)
+      if (!Number.isFinite(y) || y <= -25 || !Number.isFinite(gNom) || gNom <= -25) continue
+      if (y < gNom - 2) y = Math.max(gNom + 1, feetAt(x, z))
       const hx = ev.hx, hz = ev.hz
       let hornFlinch = 0, hornTurn = 0, hornToward = 0, hornGlance = 0
       let rtReact: { car: Car; env: number; toward: number; dist: number } | null = null
@@ -1303,7 +1328,8 @@ export function street(o: {
         st = crowdAgents.get(seed) ?? null
         const distNom = st ? Math.hypot(st.x - nomX, st.z - nomZ) : 0
         const clockJump = st ? Math.abs((t - st.clock) - (seconds - st.seen)) > 1.0 : false
-        const stale = !st || clockJump || seconds - st.seen > 1.5 || seconds < st.seen - 0.5 || distNom > 800
+        const stGround = st ? groundAt(st.x, st.z) : gNom
+        const stale = !st || clockJump || seconds - st.seen > 1.5 || seconds < st.seen - 0.5 || distNom > 800 || !Number.isFinite(stGround) || stGround <= -25
         if (stale) {
           st = {
             x: nomX,
@@ -1314,11 +1340,17 @@ export function street(o: {
             seen: seconds,
             clock: t,
             mode: 'walk',
+            anchorX: nomX,
+            anchorZ: nomZ,
+            anchorAt: seconds,
+            netSpeed: ev.walking > 0.1 ? ev.speed : 0,
+            stuckS: 0,
           }
           crowdAgents.set(seed, st)
         } else {
           st!.seen = seconds
           st!.clock = t
+          if (!Number.isFinite(st!.y) || st!.y < stGround - 2) st!.y = Math.max(stGround + 1, feetAt(st!.x, st!.z))
         }
 
         if (o.shocks.length && down <= 0.3) {
@@ -1337,15 +1369,18 @@ export function street(o: {
         }
         const effDown = Math.max(down, shockDown)
 
-        // Check active nearby blast/crash threat for divergent crowd reactions.
+        // Check active nearby blast/crash threat for divergent crowd reactions (with perimeter hysteresis so fleeing
+        // pedestrians never oscillate back and forth across `th.radius` against the nominal-route pull, #255).
+        let perimeterWait = false
         if (activeThreats.length && effDown <= 0.3) {
-          let bestTh: ActiveThreat | null = null, bestRatio = 1
+          let bestTh: ActiveThreat | null = null, bestRatio = 1, bestDist = Infinity
+          const hysteresisPad = st!.panicAt !== undefined ? 32 : 0
           for (let ti = 0; ti < activeThreats.length; ti++) {
             const th = activeThreats[ti]
             const d = Math.hypot(st!.x - th.x, st!.z - th.z)
-            if (d < th.radius && Math.abs(st!.y - th.y) < 80) {
-              const ratio = d / th.radius
-              if (ratio < bestRatio) { bestRatio = ratio; bestTh = th }
+            if (d < th.radius + hysteresisPad && Math.abs(st!.y - th.y) < 80) {
+              const ratio = d / (th.radius + hysteresisPad)
+              if (ratio < bestRatio) { bestRatio = ratio; bestTh = th; bestDist = d }
             }
           }
           if (bestTh) {
@@ -1359,13 +1394,20 @@ export function street(o: {
             st!.panicAt ??= seconds
 
             if (panicRole === 'flee') {
-              const [fx, fz] = sampleFlow(st!.x, st!.y, st!.z, bestTh)
-              maxSpeed = Math.max(25, ev.speed * 1.7)
-              prefVx = fx * maxSpeed
-              prefVz = fz * maxSpeed
-              // Use cached NavTile wall/crater awareness while fleeing blasts.
-              flags = flowSpansActive > 0 ? 0 : CROWD_FLAG_IGNORE_WORLD
               st!.crouched = false
+              if (bestDist >= bestTh.radius) {
+                // Reached safe perimeter outside `th.radius`: hold breath / watch from safety instead of walking back into danger.
+                prefVx = 0; prefVz = 0; maxSpeed = 10
+                flags = 0
+                perimeterWait = true
+              } else {
+                const [fx, fz] = sampleFlow(st!.x, st!.y, st!.z, bestTh)
+                maxSpeed = Math.max(25, ev.speed * 1.7)
+                prefVx = fx * maxSpeed
+                prefVz = fz * maxSpeed
+                // Use cached NavTile wall/crater awareness while fleeing blasts.
+                flags = flowSpansActive > 0 ? 0 : CROWD_FLAG_IGNORE_WORLD
+              }
             } else if (panicRole === 'shelter') {
               flags = 0
               if (st!.coverSpot === undefined) {
@@ -1462,13 +1504,101 @@ export function street(o: {
           if (effDown > 0.3) {
             prefVx = 0; prefVz = 0; maxSpeed = 0; flags = CROWD_FLAG_STATIC
           } else {
-            const routeVx = !ev.frozen && !rtReact && ev.walking > 0.05 ? hx * ev.speed : 0
-            const routeVz = !ev.frozen && !rtReact && ev.walking > 0.05 ? hz * ev.speed : 0
-            const pull = ev.crossing || ev.kind === 1 ? 5.0 : 3.2
-            prefVx = routeVx + (nomX - st!.x) * pull
-            prefVz = routeVz + (nomZ - st!.z) * pull
-            maxSpeed = distNom > 450 ? Math.max(26, ev.speed * 1.8) : Math.max(16, ev.speed * 1.4)
-            if (lod === 1 && distNom > 3) flags = 0
+            // Never walk straight back into an active blast perimeter when standing safely outside it (#255).
+            let holdOutsideThreat = false
+            for (let ti = 0; ti < activeThreats.length; ti++) {
+              const th = activeThreats[ti]
+              if (Math.abs(st!.y - th.y) >= 80) continue
+              const dSelf = Math.hypot(st!.x - th.x, st!.z - th.z)
+              const dNomTh = Math.hypot(nomX - th.x, nomZ - th.z)
+              if (dSelf < th.radius + 45 && dNomTh < th.radius + 16 && dNomTh < dSelf) {
+                holdOutsideThreat = true
+                break
+              }
+            }
+            if (holdOutsideThreat) {
+              prefVx = 0; prefVz = 0; maxSpeed = 10
+            } else {
+              // Shift a walker's target clear of settled café patrons / gathering crowds so nobody pushes into a patron forever (#255).
+              let goalX = nomX, goalZ = nomZ
+              const keepR = SETTLED_APART + 0.6
+              for (let si = 0; si < settled.length; si++) {
+                const b = settled[si].at
+                if (Math.abs(st!.y - b[1]) > 12) continue
+                const gdx = goalX - b[0], gdz = goalZ - b[2], gd = Math.hypot(gdx, gdz)
+                if (gd < keepR) {
+                  let ux = st!.x - b[0], uz = st!.z - b[2]
+                  const ul = Math.hypot(ux, uz)
+                  if (ul > 1e-3) { ux /= ul; uz /= ul }
+                  else if (gd > 1e-3) { ux = gdx / gd; uz = gdz / gd }
+                  else { ux = Math.cos(seed); uz = Math.sin(seed) }
+                  let candX = b[0] + ux * keepR, candZ = b[2] + uz * keepR
+                  const cfy = feetAt(candX, candZ)
+                  if (cfy > -25 && (o.land.world_kind(Math.round(candX), cfy + 6, Math.round(candZ)) !== 0 || o.land.world_kind(Math.round(candX), cfy + 14, Math.round(candZ)) !== 0)) {
+                    for (const [px, pz] of [[-uz, ux], [uz, -ux], [-ux, -uz]] as const) {
+                      const tx = b[0] + px * keepR, tz = b[2] + pz * keepR
+                      const tfy = feetAt(tx, tz)
+                      if (tfy > -25 && o.land.world_kind(Math.round(tx), tfy + 6, Math.round(tz)) === 0 && o.land.world_kind(Math.round(tx), tfy + 14, Math.round(tz)) === 0) {
+                        candX = tx; candZ = tz; break
+                      }
+                    }
+                  }
+                  goalX = candX; goalZ = candZ
+                }
+              }
+              const routeVx = !ev.frozen && !rtReact && ev.walking > 0.05 ? hx * ev.speed : 0
+              const routeVz = !ev.frozen && !rtReact && ev.walking > 0.05 ? hz * ev.speed : 0
+              const pull = ev.crossing || ev.kind === 1 ? 5.0 : 3.2
+              prefVx = routeVx + (goalX - st!.x) * pull
+              prefVz = routeVz + (goalZ - st!.z) * pull
+              maxSpeed = distNom > 450 ? Math.max(26, ev.speed * 1.8) : Math.max(16, ev.speed * 1.4)
+              if (lod === 1 && distNom > 3) flags = 0
+            }
+          }
+        }
+
+        // Reset progress window on mode transitions so starting a sprint/walk never lags.
+        if (st!.mode !== mode) {
+          st!.anchorX = st!.x
+          st!.anchorZ = st!.z
+          st!.anchorAt = seconds
+          st!.netSpeed = Math.hypot(prefVx, prefVz) > 2 ? Math.min(maxSpeed, Math.hypot(prefVx, prefVz)) : 0
+          st!.stuckS = 0
+          st!.yieldUntil = undefined
+        }
+
+        // Stuck recovery: sidestep around blocking patios/cars/corners first, then yield/idle cleanly if boxed in (#255).
+        if ((flags & CROWD_FLAG_STATIC) === 0 && !perimeterWait) {
+          if (st!.yieldUntil !== undefined && seconds < st!.yieldUntil) {
+            prefVx = 0; prefVz = 0; maxSpeed = 10
+          } else {
+            if (st!.yieldUntil !== undefined) st!.yieldUntil = undefined
+            const pMag = Math.hypot(prefVx, prefVz)
+            if (st!.stuckS >= 2.2 && pMag > 2.0) {
+              st!.yieldUntil = seconds + 2.5
+              st!.stuckS = 0
+              prefVx = 0; prefVz = 0; maxSpeed = 10
+            } else if (st!.stuckS >= 0.9 && pMag > 2.0) {
+              if (st!.detourSign === undefined) {
+                const ux = prefVx / pMag, uz = prefVz / pMag
+                // Probe left vs right 8 cells laterally so sidestep steers away from adjacent building walls.
+                const lx = st!.x - uz * 8, lz = st!.z + ux * 8, lfy = feetAt(lx, lz)
+                const rx = st!.x + uz * 8, rz = st!.z - ux * 8, rfy = feetAt(rx, rz)
+                const lBlocked = lfy <= -25 || o.land.world_kind(Math.round(lx), lfy + 6, Math.round(lz)) !== 0
+                const rBlocked = rfy <= -25 || o.land.world_kind(Math.round(rx), rfy + 6, Math.round(rz)) !== 0
+                st!.detourSign = lBlocked && !rBlocked ? -1 : rBlocked && !lBlocked ? 1 : (chance(seed, 611) < 0.5 ? 1 : -1)
+              } else if (st!.stuckS >= 1.65) {
+                st!.detourSign = -st!.detourSign
+              }
+              const sign = st!.detourSign
+              const ang = sign * 1.25 // ~72 deg tangential steer around obstacle
+              const ca = Math.cos(ang), sa = Math.sin(ang)
+              const nvx = prefVx * ca - prefVz * sa
+              const nvz = prefVx * sa + prefVz * ca
+              prefVx = nvx; prefVz = nvz
+            } else if (st!.stuckS < 0.3) {
+              st!.detourSign = undefined
+            }
           }
         }
 
@@ -1490,8 +1620,14 @@ export function street(o: {
               const pLen = Math.hypot(prefVx, prefVz)
               const clamped = pLen > maxSpeed && pLen > 1e-4 ? maxSpeed / pLen : 1
               st!.vx = prefVx * clamped; st!.vz = prefVz * clamped
-              ;[st!.x, st!.z] = separateFromBodies(st!.x + st!.vx * dt, st!.y, st!.z + st!.vz * dt, seed, panicRole || activeThreats.length ? 32 : 24)
-              st!.y = feetAt(st!.x, st!.z)
+              const [tx, tz] = separateFromBodies(st!.x + st!.vx * dt, st!.y, st!.z + st!.vz * dt, seed, panicRole || activeThreats.length ? 32 : 24)
+              const ng = groundAt(tx, tz)
+              if (Number.isFinite(ng) && ng > -25) {
+                st!.x = tx; st!.z = tz
+                st!.y = surfaceFoot(o.land.feet_at(Math.round(tx), Math.round(tz)), ng)
+              } else {
+                st!.vx = 0; st!.vz = 0
+              }
               movedSpeed = Math.hypot(st!.x - prevX, st!.z - prevZ) / dt
             }
             x = st!.x; z = st!.z; y = st!.y
@@ -1506,7 +1642,7 @@ export function street(o: {
               if (!want && !hdx && !hdz && !rtdx && !rtdz && Math.abs(a.x) + Math.abs(a.z) < 0.05) held.delete(seed)
             }
             ;[x, z] = separateFromBodies(x, y, z, seed, panicRole || activeThreats.length ? 32 : 24)
-            y = (feetAt(x + hx * 2, z + hz * 2) + feetAt(x - hx * 2, z - hz * 2) + feetAt(x, z)) / 3
+            y = smoothFeetAt(x, z, hx, hz, feetAt(x, z))
             st!.x = x; st!.z = z; st!.y = y
           } else {
             st!.x = x; st!.z = z; st!.y = y
@@ -1648,28 +1784,53 @@ export function street(o: {
         if (Number.isFinite(nx) && Number.isFinite(nz)) {
           const minSep = pr.panicRole || activeThreats.length ? 32 : 24
           const [tx, tz] = separateFromBodies(nx, st.y, nz, pr.ev.seed, minSep)
-          // Guard against RVO pushing a pedestrian into solid building walls before their nav tile is baked.
-          const ix = Math.round(tx), iz = Math.round(tz), nfy = feetAt(ix, iz)
-          const hitWall = (o.land.world_kind(ix, nfy + 6, iz) !== 0 || o.land.world_kind(ix, nfy + 14, iz) !== 0)
+          // Guard against RVO pushing a pedestrian onto an unloaded `BED = -30` square or into solid building walls (#255).
+          const ix = Math.round(tx), iz = Math.round(tz)
+          const ng = o.land.ground_at(ix, iz)
+          const nfy = Number.isFinite(ng) && ng > -25 ? surfaceFoot(o.land.feet_at(ix, iz), ng) : -29
+          const unloadedDest = !Number.isFinite(ng) || ng <= -25 || nfy <= -25
+          const hitWall = !unloadedDest
+            && (o.land.world_kind(ix, nfy + 6, iz) !== 0 || o.land.world_kind(ix, nfy + 14, iz) !== 0)
             && o.land.world_kind(Math.round(st.x), Math.round(st.y) + 6, Math.round(st.z)) === 0
-          if (hitWall) {
+          if (unloadedDest || hitWall) {
             st.vx = 0; st.vz = 0
+            const curG = groundAt(st.x, st.z)
+            if (Number.isFinite(curG) && curG > -25 && st.y < curG - 2) st.y = Math.max(curG + 1, feetAt(st.x, st.z))
           } else {
             st.x = tx; st.z = tz
             st.vx = Number.isFinite(vx) ? vx : 0
             st.vz = Number.isFinite(vz) ? vz : 0
             st.y = Math.abs(nfy - st.y) > 12 ? nfy : st.y + (nfy - st.y) * yBlend
+            if (st.y < ng - 2) st.y = Math.max(ng + 1, nfy)
           }
         }
         pr.movedSpeed = dt > 1e-4 ? Math.hypot(st.x - prevX, st.z - prevZ) / dt : Math.hypot(st.vx, st.vz)
+        // Update rolling net-displacement progress window so sub-frame oscillation or obstacle pinning cannot keep walking=1 (#255).
+        if (dt > 1e-4) {
+          const winDt = seconds - st.anchorAt
+          const winDist = Math.hypot(st.x - st.anchorX, st.z - st.anchorZ)
+          if (winDt >= 0.45) {
+            st.netSpeed = winDist / Math.max(0.05, winDt)
+            st.anchorX = st.x; st.anchorZ = st.z; st.anchorAt = seconds
+          } else if (winDist >= 1.5 && winDt > 0.05) {
+            st.netSpeed = Math.max(st.netSpeed, winDist / winDt)
+          }
+          const wantsMove = Math.hypot(pr.prefVx, pr.prefVz) > 2.5 && (pr.flags & CROWD_FLAG_STATIC) === 0
+          if (wantsMove && st.netSpeed < 1.2) {
+            st.stuckS += dt
+          } else if (st.netSpeed >= 1.5 || !wantsMove) {
+            st.stuckS = Math.max(0, st.stuckS - dt * 2)
+          }
+        }
         pr.x = st.x; pr.z = st.z
         if (pr.ev.lod === 1) {
           const spd = Math.hypot(st.vx, st.vz)
           const sx = spd > 1.5 ? st.vx / spd : pr.ev.hx
           const sz = spd > 1.5 ? st.vz / spd : pr.ev.hz
-          pr.y = (feetAt(pr.x + sx * 2, pr.z + sz * 2) + feetAt(pr.x - sx * 2, pr.z - sz * 2) + st.y) / 3
+          pr.y = smoothFeetAt(pr.x, pr.z, sx, sz, st.y)
         } else {
-          pr.y = st.y
+          const g2 = groundAt(pr.x, pr.z)
+          pr.y = Number.isFinite(g2) && g2 > -25 ? Math.max(st.y, g2) : -30
         }
         if (pr.mode === 'rain' && !pr.rainSheltered && st.rainSpot && Math.hypot(st.rainSpot.x - st.x, st.rainSpot.z - st.z) <= 6) {
           pr.rainSheltered = true
@@ -1693,7 +1854,14 @@ export function street(o: {
       const pr = preps[idx]
       const ev = pr.ev
       const { seed, down, flinch, turned, frozen, lod } = ev
-      const { x, y, z, rtReact, hornFlinch, hornTurn, hornToward, hornGlance, panicRole, panicThreat, panicEnv } = pr
+      const { x, z, rtReact, hornFlinch, hornTurn, hornToward, hornGlance, panicRole, panicThreat, panicEnv } = pr
+      const gFinal = groundAt(x, z)
+      if (!Number.isFinite(gFinal) || gFinal <= -25 || !Number.isFinite(pr.y) || pr.y <= -25) {
+        crowdAgents.delete(seed)
+        continue
+      }
+      const y = pr.y < gFinal - 2 ? Math.max(gFinal + 1, feetAt(x, z)) : pr.y
+      if (pr.st && y !== pr.y) pr.st.y = y
       let yaw = pr.yaw
       let glance = 0
 
@@ -1745,9 +1913,9 @@ export function street(o: {
       let paceVal = ev.speed
       let activityVal = ev.activity
       if (panicRole === 'flee') {
-        walkingVal = 1
+        walkingVal = actualSpeed > 1.5 ? 1 : 0
         paceVal = Math.max(24, actualSpeed)
-        activityVal = 'fleeing'
+        activityVal = walkingVal > 0 ? 'fleeing' : 'startled'
       } else if (panicRole === 'shelter') {
         walkingVal = pr.crouched ? 0 : (actualSpeed > 2 ? 1 : 0)
         paceVal = Math.max(ev.speed, actualSpeed)
@@ -1762,8 +1930,10 @@ export function street(o: {
         walkingVal = pr.rainSheltered ? 0 : (actualSpeed > 1.5 ? 1 : 0)
         activityVal = pr.rainSheltered ? 'sheltering' : 'seeking_shelter'
       }
-      if (pr.st && dt > 1e-4 && actualSpeed < 1.5) {
-        walkingVal = 0
+      if (pr.st) {
+        const yielding = pr.st.yieldUntil !== undefined && seconds < pr.st.yieldUntil
+        const stalled = (dt > 1e-4 && actualSpeed < 1.5) || pr.st.netSpeed < 1.2 || pr.st.stuckS >= 1.0 || yielding
+        if (stalled) walkingVal = 0
       }
       p.walking = walkingVal
       p.pace = paceVal

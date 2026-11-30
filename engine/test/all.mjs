@@ -121,6 +121,7 @@ let checks = [
   ['street', 'node', ['test/street.mjs'], true],
   ['neighborhood', 'node', ['test/neighborhood.mjs'], false],
   ['crowd-wiring', 'node', ['test/crowd-wiring.mjs'], false],
+  ['ped-stuck-sunk', 'node', ['test/ped-stuck-sunk.mjs'], false],
   ['traffic-ai', 'node', ['test/traffic-ai.mjs'], false],
   ['traffic-dead-end', 'node', ['test/traffic-dead-end.mjs'], false],
   ['map-search', 'node', ['test/map-search.mjs'], false],

@@ -791,6 +791,17 @@ export function createWalkGraph() {
     return null
   }
 
+  /** 3-point foot-height smoothing along `(hx, hz)` that never blends unloaded `BED = -30` (`<= -25`) or steep cliffs into valid ground (#255). */
+  function smoothFeet(feetAt, x, z, hx, hz) {
+    const c = feetAt(x, z)
+    if (!Number.isFinite(c) || c <= -25) return c
+    const f1 = feetAt(x + hx * 2, z + hz * 2)
+    const f2 = feetAt(x - hx * 2, z - hz * 2)
+    const s1 = Number.isFinite(f1) && f1 > -25 && Math.abs(f1 - c) <= 12 ? f1 : c
+    const s2 = Number.isFinite(f2) && f2 > -25 && Math.abs(f2 - c) <= 12 ? f2 : c
+    return (s1 + s2 + c) / 3
+  }
+
   /**
    * Instantaneous whereabouts of a single SF resident by `seed` and `home` (`[mx, mz, h]`) at `(t, hour, rain)`.
    * Used by `world.mjs` for zero-teleport `take()` and smooth `goingBack()` return.
@@ -809,9 +820,7 @@ export function createWalkGraph() {
       by -= Math.round(by / (Math.PI * 2)) * Math.PI * 2
       yaw += by * st.turned
     }
-    const y = opts.feetAt
-      ? (opts.feetAt(ev.x + ev.hx * 2, ev.z + ev.hz * 2) + opts.feetAt(ev.x - ev.hx * 2, ev.z - ev.hz * 2) + opts.feetAt(ev.x, ev.z)) / 3
-      : 0
+    const y = opts.feetAt ? smoothFeet(opts.feetAt, ev.x, ev.z, ev.hx, ev.hz) : 0
     return {
       ...ev,
       yaw,
@@ -902,8 +911,7 @@ export function createWalkGraph() {
         let y = 0
         if (feetAt) {
           if (lod === 1) {
-            const high = feetAt(ev.x, ev.z)
-            y = (feetAt(ev.x + ev.hx * 2, ev.z + ev.hz * 2) + feetAt(ev.x - ev.hx * 2, ev.z - ev.hz * 2) + high) / 3
+            y = smoothFeet(feetAt, ev.x, ev.z, ev.hx, ev.hz)
           } else if (lod === 2 || opts.ring3Feet) {
             y = feetAt(ev.x, ev.z)
           }
