@@ -12,7 +12,8 @@ const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); 
 const look = car([0, 0, 0]).fine[0], [W, H, D] = look.size, per = look.per, cells = look.cells, n = W * H * D
 const tally = new Map()
 for (const k of cells) if (k) tally.set(k, (tally.get(k) ?? 0) + 1)
-const paint = [...tally].sort((a, b) => b[1] - a[1])[0][0]
+// Its paint: the commonest polished kind (the commonest of all is near the cabin's liner, #255).
+const paint = [...tally].filter(([k]) => k & 128).sort((a, b) => b[1] - a[1])[0][0]
 // What can be seen: every empty cell reached from the box's faces, through empty cells and through glass. The cabin
 // is what of that is reached only through glass (the sealed hollow inside a panel is never seen, nor drawn).
 const at = (x, y, z) => x + W * (z + D * y)

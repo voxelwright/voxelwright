@@ -653,6 +653,44 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     return readPackedBytes(packUrl, relPath).then((bytes) => (bytes && (rec.bytes === undefined || bytes.byteLength === rec.bytes) ? bytes : null))
   }
 
+  // Pace GPU vertex/uniform uploads for unpacked .far tiles across frames by per-frame work budget so teleport/reset
+  // bursts never clump 60 ms into one Worker.onmessage while small coarse tiles still load in batches instead of
+  // stretching 340+ tiles across 5+ seconds at 1 tile/frame (#255).
+  let uploadGate: Promise<void> = Promise.resolve()
+  let uploadFrameStart = -1000
+  let uploadFrameMs = 0
+  let uploadFrameBytes = 0
+  const UPLOAD_BUDGET_MS = 3
+  const UPLOAD_BUDGET_BYTES = 1_500_000
+  const waitUploadFrame = () => new Promise<void>((done) => {
+    let settled = false
+    const finish = () => { if (!settled) { settled = true; done() } }
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(finish)
+    setTimeout(finish, 20)
+  })
+  const withUploadSlot = <T>(bytes: number, work: () => T): Promise<T> => {
+    const run = uploadGate.then(async () => {
+      const now = performance.now()
+      if (now - uploadFrameStart >= 12) {
+        uploadFrameStart = now
+        uploadFrameMs = 0
+        uploadFrameBytes = 0
+      } else if (uploadFrameMs >= UPLOAD_BUDGET_MS || (uploadFrameBytes > 0 && uploadFrameBytes + bytes > UPLOAD_BUDGET_BYTES)) {
+        await waitUploadFrame()
+        uploadFrameStart = performance.now()
+        uploadFrameMs = 0
+        uploadFrameBytes = 0
+      }
+      const t0 = performance.now()
+      const res = work()
+      uploadFrameMs += performance.now() - t0
+      uploadFrameBytes += bytes
+      return res
+    })
+    uploadGate = run.then(() => {}, () => {})
+    return run
+  }
+
   const load = async (t: Tile, band: number) => {
     const rec = t.recs[band]!
     t.held[band] = 'coming'
@@ -665,34 +703,36 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       const raw = inPack ? inPack.slice().buffer : await answer!.arrayBuffer()
       const wireBytes = raw.byteLength
       const { head, faces } = await unpack(raw)
-      // The windows' styles from the first object that has them (a cut's are its bands').
-      if (!styled && head.styles?.length) {
-        const s = new Float32Array(16 * 8)
-        for (const [k, st] of head.styles.slice(0, 16).entries()) s.set([st.storey, st.bay, st.wide, st.tall, ...st.glass.map((c) => (c / 255) ** 2.2), 0], k * 8)
-        device.queue.writeBuffer(windows, 0, s)
-        styled = true
-      }
-      if (head.sun && !sunBaked) sunBaked = head.sun.vector
-      const buffer = device.createBuffer({ label: `far ${t.key}/${band}`, size: Math.max(20, faces.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-      device.queue.writeBuffer(buffer, 0, faces)
-      const sections = head.sections.map((s) => {
-        secF32[0] = s.pos[0] - anchor[0]; secF32[1] = s.pos[1] - anchor[1]; secF32[2] = s.pos[2] - anchor[2]; secF32[3] = s.cell
-        secU32[4] = 0
-        secF32[5] = s.uw?.[0] ?? 0; secF32[6] = s.uw?.[1] ?? 0
-        secU32[7] = s.layer === 'hero' ? 1 : s.layer.includes('crown') ? 2 : 0
-        secF32[8] = s.c0[0]; secF32[9] = s.c0[1]; secF32[10] = s.c0[2]; secF32[11] = 0
-        secF32[12] = s.c2[0]; secF32[13] = s.c2[1]; secF32[14] = s.c2[2]; secF32[15] = 0
-        const slot = allocBlock(secBytes)
-        // The tile's box is what its faces fill, once any are here (a face may reach past its tile).
-        if (!t.bounded) { t.lo = [...s.lo]; t.hi = [...s.hi]; t.bounded = true }
-        for (let a = 0; a < 3; a++) { t.lo[a] = Math.min(t.lo[a], s.lo[a]); t.hi[a] = Math.max(t.hi[a], s.hi[a]) }
-        return { s, slot, mid: [0, 1, 2].map((a) => (s.lo[a] + s.hi[a]) / 2) }
+      await withUploadSlot(faces.byteLength, () => {
+        // The windows' styles from the first object that has them (a cut's are its bands').
+        if (!styled && head.styles?.length) {
+          const s = new Float32Array(16 * 8)
+          for (const [k, st] of head.styles.slice(0, 16).entries()) s.set([st.storey, st.bay, st.wide, st.tall, ...st.glass.map((c) => (c / 255) ** 2.2), 0], k * 8)
+          device.queue.writeBuffer(windows, 0, s)
+          styled = true
+        }
+        if (head.sun && !sunBaked) sunBaked = head.sun.vector
+        const buffer = device.createBuffer({ label: `far ${t.key}/${band}`, size: Math.max(20, faces.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+        device.queue.writeBuffer(buffer, 0, faces)
+        const sections = head.sections.map((s) => {
+          secF32[0] = s.pos[0] - anchor[0]; secF32[1] = s.pos[1] - anchor[1]; secF32[2] = s.pos[2] - anchor[2]; secF32[3] = s.cell
+          secU32[4] = 0
+          secF32[5] = s.uw?.[0] ?? 0; secF32[6] = s.uw?.[1] ?? 0
+          secU32[7] = s.layer === 'hero' ? 1 : s.layer.includes('crown') ? 2 : 0
+          secF32[8] = s.c0[0]; secF32[9] = s.c0[1]; secF32[10] = s.c0[2]; secF32[11] = 0
+          secF32[12] = s.c2[0]; secF32[13] = s.c2[1]; secF32[14] = s.c2[2]; secF32[15] = 0
+          const slot = allocBlock(secBytes)
+          // The tile's box is what its faces fill, once any are here (a face may reach past its tile).
+          if (!t.bounded) { t.lo = [...s.lo]; t.hi = [...s.hi]; t.bounded = true }
+          for (let a = 0; a < 3; a++) { t.lo[a] = Math.min(t.lo[a], s.lo[a]); t.hi[a] = Math.max(t.hi[a], s.hi[a]) }
+          return { s, slot, mid: [0, 1, 2].map((a) => (s.lo[a] + s.hi[a]) / 2) }
+        })
+        t.held[band] = { band, buffer, bytes: faces.byteLength, sections, used: frame }
+        stats.fetched++
+        t.fails[band] = 0
+        if (failedGround.has(t.key) && t.fails.every((f) => f === 0)) failedGround.delete(t.key)
+        stats.fetchedBytes += wireBytes
       })
-      t.held[band] = { band, buffer, bytes: faces.byteLength, sections, used: frame }
-      stats.fetched++
-      t.fails[band] = 0
-      if (failedGround.has(t.key) && t.fails.every((f) => f === 0)) failedGround.delete(t.key)
-      stats.fetchedBytes += wireBytes
     } catch (e) {
       // A listed object that does not come is a load error (release.md): said, left out, and tried again later.
       stats.failed++
