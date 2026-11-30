@@ -11,7 +11,7 @@ import { DEFAULTS as DRIVE_TOUCH_DEFAULTS, layout as driveTouchLayout } from '..
 import { computeMultiStopRoute } from '../page/gps.ts'
 import { buildRoomShellAsset, buildShoppingCartAsset, getInteriorModuleKit } from '../page/interior-modules.ts'
 import { synthesizeInteriorBlueprint } from '../page/interiors.ts'
-import { computeMobileDriveDock } from '../page/phone.ts'
+import { computeMobileDriveDock, ROAD_AHEAD } from '../page/phone.ts'
 import { arg, has, start } from './kit.mjs'
 
 const unitOnly = has('unit-only')
@@ -215,10 +215,13 @@ console.log('3b. Customer drop-off sidewalk snapping (never in the middle of asp
 console.log('3c. Mobile touch dashboard phone dock geometry (portrait & landscape, both hands)')
 {
   const overlaps = (a, b) => a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5
+  // (The car where sf-hud's behind camera has it at rest, #255, and the keys along the top: upright the speed, the driving
+  // keys and Settings; on its side the speed and the driving keys and Settings in one row.)
   const cases = [
-    { name: 'portrait-right', vw: 390, vh: 844, portrait: true, safe: { top: 59, bottom: 34, left: 0, right: 0 }, topHudBottom: 175, hand: 'right' },
-    { name: 'landscape-right', vw: 844, vh: 390, portrait: false, safe: { top: 0, bottom: 21, left: 59, right: 59 }, topHudBottom: 68, hand: 'right' },
-    { name: 'landscape-left', vw: 844, vh: 390, portrait: false, safe: { top: 0, bottom: 21, left: 59, right: 59 }, topHudBottom: 68, hand: 'left' },
+    { name: 'portrait-right', vw: 390, vh: 844, portrait: true, safe: { top: 59, bottom: 34, left: 0, right: 0 }, hand: 'right', car: { left: 122, top: 415, right: 271, bottom: 549 }, top: [{ left: 14, top: 73, right: 145, bottom: 153 }, { left: 197, top: 73, right: 325, bottom: 122 }, { left: 170, top: 131, right: 376, bottom: 175 }] },
+    { name: 'landscape-right', vw: 844, vh: 390, portrait: false, safe: { top: 0, bottom: 21, left: 59, right: 59 }, hand: 'right', car: { left: 325, top: 211, right: 522, bottom: 390 }, top: [{ left: 335, top: 12, right: 455, bottom: 60 }, { left: 478, top: 14, right: 771, bottom: 58 }] },
+    { name: 'landscape-left', vw: 844, vh: 390, portrait: false, safe: { top: 0, bottom: 21, left: 59, right: 59 }, hand: 'left', car: { left: 325, top: 211, right: 522, bottom: 390 }, top: [{ left: 335, top: 12, right: 455, bottom: 60 }, { left: 478, top: 14, right: 771, bottom: 58 }] },
+    { name: 'landscape-no-car', vw: 844, vh: 390, portrait: false, safe: { top: 0, bottom: 21, left: 59, right: 59 }, hand: 'right', car: null, top: [{ left: 335, top: 12, right: 455, bottom: 60 }, { left: 478, top: 14, right: 771, bottom: 58 }] },
   ]
   for (const c of cases) {
     const placed = driveTouchLayout({ ...DRIVE_TOUCH_DEFAULTS, hand: c.hand }, 'arrows', { width: c.vw, height: c.vh, portrait: c.portrait })
@@ -228,13 +231,15 @@ console.log('3c. Mobile touch dashboard phone dock geometry (portrait & landscap
       const left = p.side === 'left' ? c.safe.left + 14 + p.x : c.vw - c.safe.right - 14 - p.x - p.w
       return { left, top, right: left + p.w, bottom }
     })
-    const dock = computeMobileDriveDock({ vw: c.vw, vh: c.vh, safe: c.safe, controls: rects, topHudBottom: c.topHudBottom })
+    const dock = computeMobileDriveDock({ vw: c.vw, vh: c.vh, safe: c.safe, controls: rects, top: c.top, car: c.car })
     const box = { left: dock.left, top: dock.top, right: dock.left + dock.width, bottom: dock.top + dock.height }
-    const hitsControl = rects.some((r) => overlaps(box, r))
+    const hitsControl = rects.some((r) => overlaps(box, r)), hitsTop = c.top.some((r) => overlaps(box, r))
+    // (The car and the road just ahead of it: ROAD_AHEAD px over its box.)
+    const road = c.car && { ...c.car, top: c.car.top - ROAD_AHEAD }
+    const hitsCar = !!road && overlaps(box, road)
     const inSafe = box.left >= c.safe.left && box.right <= c.vw - c.safe.right && box.top >= c.safe.top && box.bottom <= c.vh - c.safe.bottom
-    const windshieldGap = box.top - c.topHudBottom
-    check(!hitsControl && inSafe && dock.width >= 200 && dock.height >= 165 && windshieldGap >= 8,
-      `${c.name}: dock ${dock.width}x${dock.height} at (${dock.left},${dock.top}), zero overlap with controls, windshield clear by ${Math.round(windshieldGap)}px`)
+    check(!hitsControl && !hitsTop && !hitsCar && inSafe && dock.width >= 200 && dock.height >= 165,
+      `${c.name}: dock ${dock.width}x${dock.height} at (${dock.left},${dock.top}) ${dock.side}, clear of the driving keys, the keys along the top${c.car ? ` and the car with ${ROAD_AHEAD} px of road over it` : ''}`)
   }
 }
 

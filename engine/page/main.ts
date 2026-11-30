@@ -3614,6 +3614,7 @@ async function main() {
     blocked: () => Boolean(mapSys?.open || playedHud?.choosing || over.line.open || document.documentElement.classList.contains('drawer')),
     sound: () => ears?.voice ?? null,
     telemetry: () => alive.telemetry ? { kmh: alive.telemetry.kmh, slip: alive.telemetry.slip, drifting: alive.telemetry.drifting } : null,
+    car: () => (alive.riding ? playedHud?.body() ?? null : null),
     onOpenChange: (isOpen, driving) => {
       if (isOpen) {
         me.phoneReading = me.on && !driving
