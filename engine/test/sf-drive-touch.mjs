@@ -18,21 +18,22 @@
 // of each is kept.
 //
 //   node test/sf-drive-touch.mjs [--no-build] [--dist dist-sf] [--shots ~/.village/engine/sf/drive-touch]
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
 import { arg, CHROME, has, here, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 
-const dist = join(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'drive-touch'))
+const dist = resolve(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'drive-touch'))
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 if (!has('no-build')) {
   const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
+if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`missing ${join(dist, 'sf', 'index.html')}: build SF or pass a valid --dist`); process.exit(1) }
 mkdirSync(shots, { recursive: true })
 const site = await plain(dist, '127.0.0.1', 0)
 const back = await turn()
@@ -45,8 +46,11 @@ const until = (page, what, arg, ms = 5000) => page.waitForFunction(what, arg, { 
 
 try {
   let context = await browser.newContext({ viewport: { width: 844, height: 390 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true })
-  // (Once: a kept value that is not a record, as a broken write would leave.)
+  // (Once: a kept value that is not a record, as a broken write would leave. Also suppress real hardware IMU
+  // deviceorientation events on handheld/tablet test hosts so synthetic tilt poses and no-sensor fallback are deterministic.)
+  const muteRealImu = () => { addEventListener('deviceorientation', (e) => { if (e.isTrusted) e.stopImmediatePropagation() }, true) }
   await context.addInitScript(() => { if (!localStorage.getItem('seeded')) { localStorage.setItem('seeded', '1'); localStorage.setItem('vw.drive-touch.v1', '{not json') } })
+  await context.addInitScript(muteRealImu)
   const errors = []
   // (A page and its CDP session: a second one, in the same context and so the same storage, stands for a reload.)
   let page, cdp
@@ -306,6 +310,7 @@ try {
   await context.close()
   ;({ safe: SAFE, width: VW, height: VH } = UPRIGHT)
   context = await browser.newContext({ viewport: { width: VW, height: VH }, deviceScaleFactor: 2, isMobile: true, hasTouch: true })
+  await context.addInitScript(muteRealImu)
   await open()
   await enter()
   await set({ steer: 'arrows', gas: 'pedals', hand: 'right', size: 1 })
@@ -329,7 +334,7 @@ try {
   failures.push(String(e.stack ?? e))
 } finally {
   await browser.close().catch(() => {})
-  site.close?.()
+  site.stop?.()
   back()
 }
 console.log(`pictures in ${shots}`)

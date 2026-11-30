@@ -6,7 +6,7 @@
 //   node test/dents.mjs [--out dir]     with --out: the struck corner, dented and repaired
 import { mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { arg, start, still } from './kit.mjs'
+import { arg, realmShot, shotBuffer, start, still } from './kit.mjs'
 
 const out = arg('out', '') && resolve(arg('out', ''))
 if (out) mkdirSync(out, { recursive: true })
@@ -80,7 +80,7 @@ const camPose = await page.evaluate(() => {
 })
 const aim = () => page.evaluate((p) => { Object.assign(globalThis.engine.pose, p) }, camPose)
 const clip = { x: 440, y: 210, width: 400, height: 300 }
-const shoot = async (name) => { await page.waitForTimeout(700); const png = await page.screenshot({ clip }); if (out) await page.screenshot({ path: join(out, `${name}.png`) }); return png }
+const shoot = async (name) => { await page.waitForTimeout(700); const png = await shotBuffer(page, { clip }); if (out) await realmShot(page, join(out, `${name}.png`)); return png }
 const compare = (a, b) => page.evaluate(async ([a,b]) => {
   const read = async (b64) => {
     const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${b64}`)).blob())
@@ -118,12 +118,12 @@ check(/F\s*repair/i.test(card), `drive card lists F repair ("${card}")`)
 await page.evaluate(() => globalThis.engine.alive.view(true))
 await page.waitForTimeout(500)
 const seatClip = { x: 540, y: 210, width: 200, height: 150 }
-const seatDamaged = await page.screenshot({ clip: seatClip })
-if (out) await page.screenshot({ path: join(out, 'seat-dented.png') })
+const seatDamaged = await shotBuffer(page, { clip: seatClip })
+if (out) await realmShot(page, join(out, 'seat-dented.png'))
 await page.keyboard.down('KeyF'); await page.waitForTimeout(80); await page.keyboard.up('KeyF')
 await page.waitForTimeout(450)
-const seatRepaired = await page.screenshot({ clip: seatClip })
-if (out) await page.screenshot({ path: join(out, 'seat-repaired.png') })
+const seatRepaired = await shotBuffer(page, { clip: seatClip })
+if (out) await realmShot(page, join(out, 'seat-repaired.png'))
 const seatDrift = await differ(seatDamaged, seatRepaired)
 check(seatDrift < 22, `first-person central road sightline stays clear with a cracked windshield (${seatDrift.toFixed(2)} levels/px diff vs repaired)`)
 await page.evaluate(() => { globalThis.engine.alive.view(false); globalThis.engine.alive.mount(null) })
@@ -147,13 +147,13 @@ await page.evaluate(() => {
 })
 await page.waitForTimeout(750)
 const passengerGlass = {x: 730, y: 248, width: 440, height: 150}
-const cracked = await page.screenshot({clip: passengerGlass})
+const cracked = await shotBuffer(page, { clip: passengerGlass })
 const strength = await page.evaluate(() => {
   const cracks = globalThis.engine.alive.damage(globalThis.car).glassCrack
   const strength = Math.max(...cracks); cracks.fill(0); return strength
 })
 await page.waitForTimeout(200)
-const clear = await page.screenshot({clip: passengerGlass})
+const clear = await shotBuffer(page, { clip: passengerGlass })
 const glass = await compare(cracked, clear)
 check(strength > 0 && glass.rowBand < 0.5, `side impact leaves no bright scanlines across the windshield (row contrast ${glass.rowBand.toFixed(2)})`)
 await page.evaluate(() => { const e = globalThis.engine; e.off.delete('puffs'); e.alive.view(false); e.alive.mount(null) })
@@ -213,9 +213,9 @@ await page.evaluate(() => {
     }
     return write.apply(this, arguments)
   }
-  e.smoke.engine = (at, level, dt) => {
+  e.smoke.engine = (at, level, dt, out) => {
     if (level > 0.92) globalThis.burningVent = [...at]
-    emit(at, level, dt)
+    emit(at, level, dt, out)
   }
 })
 for (let i=0; i<4; i++) await hit([19,4,7], [1,0,0.25])
