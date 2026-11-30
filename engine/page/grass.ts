@@ -21,6 +21,13 @@ export const PATCH_TEXELS = 128
 export const CELLS_PER_TEXEL = 5 // 0.5 m per texel
 export const PATCH_CELLS = PATCH_TEXELS * CELLS_PER_TEXEL // 640 cells = 64 m
 export const TILE_CELLS = 512 // 51.2 m toroidal blade tile (strictly inside 64 m terrain patch)
+/**
+ * How tall a blade grows (cells, 10 cm): `base` times its own seed's share (0.52 to 1.55) times the meadow's noise
+ * (0.75 to 1.35), so never over `BLADE_TALLEST`. Shin high at most: #255 found blades of 26 to 80 cm standing
+ * taller than the people in a meadow, seen from behind and below them. A flower's stem is at most `FLOWER_TALLEST`.
+ */
+export const BLADE_BASE = 2.1, BLADE_TALLEST = BLADE_BASE * 1.55 * 1.35
+export const FLOWER_TALLEST = 4.6 * 0.75 * 1.25
 export const GRASS_COUNT = 24000
 export const FLOWER_COUNT = 3000
 const GRASS_SEGS = 3
@@ -296,8 +303,8 @@ struct BladeOut {
   let gKeep = smoothstep(14.0, 32.0, gDist) * (1.0 - smoothstep(175.0, 248.0, gDist + (seed.z - 0.5) * 48.0));
   let grow = smoothstep(0.18, 0.55, grassMask) * (1.0 - 0.78 * burnt) * (1.0 - 0.55 * flattened);
   let hNoise = 0.75 + 0.6 * gNoise2(wmXZ * 0.06 + vec2f(9.0));
-  // 2.6..6.2 cells (26..62 cm) lush blades.
-  let gH = 3.8 * (0.52 + 0.78 * seed.w * seed.w + 0.25 * seed.z) * grow * gKeep * hNoise;
+  // Ankle to shin high blades (BLADE_TALLEST at most).
+  let gH = ${BLADE_BASE.toFixed(2)} * (0.52 + 0.78 * seed.w * seed.w + 0.25 * seed.z) * grow * gKeep * hNoise;
 
   var out: BladeOut;
   if (gH < 0.08) {
@@ -405,7 +412,7 @@ struct StemOut {
   else { fKind = select(1.0, 3.0, fPick < 0.6); }
 
   let baseTall = select(select(select(select(3.8, 3.0, fKind < 3.5), 3.4, fKind < 2.5), 4.2, fKind < 1.5), 4.6, fKind < 0.5);
-  let fTall = baseTall * (0.75 + 0.5 * seed.z) * fThere;
+  let fTall = baseTall * 0.75 * (0.75 + 0.5 * seed.z) * fThere;
 
   var out: StemOut;
   if (fTall < 0.1) {
@@ -493,7 +500,7 @@ fn petalPalette(k: u32) -> vec3f {
   else { fKind = select(1u, 3u, fPick < 0.6); }
 
   let baseTall = array<f32, 5>(4.6, 4.2, 3.4, 3.0, 3.8)[fKind];
-  let fTall = baseTall * (0.75 + 0.5 * seed.z) * fThere;
+  let fTall = baseTall * 0.75 * (0.75 + 0.5 * seed.z) * fThere;
 
   var out: HeadOut;
   if (fTall < 0.1) {

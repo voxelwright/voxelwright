@@ -103,7 +103,7 @@ A realm with no EXPLORE board (`?boards=0`) enters on any key or click on the pi
 
 ## On foot and flying
 
-Your body (`engine/page/person.ts`) runs at 4.5 m/s with Shift and walks at a third of that. It jumps 0.74 m (`AS_IT_IS`). Space in the air opens a canopy when there are 3 m clear below. It sinks at 4 m/s, steers at 7.5 m/s with the walking keys, and folds when your feet touch something (`CANOPY`).
+Your body (`engine/page/person.ts`) runs at 4.5 m/s with Shift and walks at a third of that. It jumps 0.74 m (`AS_IT_IS`). Space in the air opens a canopy when there are 3 m clear below. It sinks at 4 m/s, steers at 7.5 m/s with the walking keys, and folds when your feet touch something (`CANOPY`). It is a round dome 3.6 m across, sewn of twelve panels in orange and cream courses, on twelve lines down to the risers in your hands, and it fills from folded over its first half second (`CHUTE` in `engine/page/people.ts`). A long coat's skirt is two panels that swing with the thighs (`SKIRT_SWING`), and meadow grass grows ankle to shin high (`BLADE_TALLEST` in `engine/page/grass.ts`); `engine/test/world-art.mjs` measures all three.
 
 B leaves the body and flies the eye free (`walk` in `engine/page/main.ts`). It starts at 12 m/s. The mouse wheel multiplies the speed by 1.25 or 0.8, between 1 and 400 m/s, and Shift multiplies it by 5. Above 400 m the eye also speeds up with height, so space is reachable.
 

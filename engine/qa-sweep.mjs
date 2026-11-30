@@ -1318,6 +1318,54 @@ const SCENARIO_DEFS = [
         return { pedGlitches, insideSolid }
       }, target)
       await arrive(page)
+      if (target !== 'city') {
+        // The trolley wires over Columbus Ave stay overhead (#255: they read as ropes run down into the street): every
+        // cell of a wire (dark steel, `street_furniture.py` DARK, with air round it) in a corridor 24 m wide down the
+        // avenue from 10 m behind the eye to 300 m ahead of it stands at least 4.5 m over the ground. It says how far
+        // ahead they go.
+        // (A few million cells asked at once held the page for two seconds, a stall the recorder rightly reported: it
+        // asks a slice of the corridor at a time and lets the page draw between them.)
+        const wires = await page.evaluate(async () => {
+          const e = globalThis.engine
+          const cx = e.pose.x * 10, cz = e.pose.z * 10, fx = Math.sin(e.pose.yaw), fz = -Math.cos(e.pose.yaw)
+          let cells = 0, lowest = Infinity, at = null, farthest = 0
+          const seen = new Set()
+          for (let ahead = -100; ahead <= 3000; ahead += 3) {
+            if ((ahead + 100) % 60 === 0) await new Promise((r) => setTimeout(r, 0))
+            for (let side = -120; side <= 120; side += 3) {
+              const x = Math.round(cx + fx * ahead - fz * side), z = Math.round(cz + fz * ahead + fx * side), key = x * 1e6 + z
+              if (seen.has(key)) continue
+              seen.add(key)
+              const g = Math.round(e.ground(x / 10, z / 10) * 10)
+              if (!Number.isFinite(g)) continue
+              for (let y = g + 2; y <= g + 90; y++) {
+                const k = e.kind(x, y, z)
+                if ((k & 15) !== 12 || (k >> 8 & 255) !== 14) continue
+                // (A wire is a line a cell or two thick with air over and under it: a storefront's dark steel edge under
+                // its overhang is the same colour, 1.8 m up, and is a sheet, not a wire. A line crosses a 5 by 5 patch
+                // in at most 9 cells.)
+                if (e.kind(x, y + 3, z) || e.kind(x, y - 3, z)) continue
+                let sheet = 0
+                for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) if (e.kind(x + dx, y, z + dz) === k) sheet++
+                if (sheet > 10) continue
+                // (And over the street, with nothing but wire for 2 m over it: what is under a building's front is the
+                // building's.)
+                let roofed = false
+                for (let up = 4; up <= 20 && !roofed; up++) { const o = e.kind(x, y + up, z); roofed = o !== 0 && o !== k }
+                if (roofed) continue
+                cells++
+                farthest = Math.max(farthest, ahead)
+                if (y - g < lowest) { lowest = y - g; at = [x, y, z] }
+              }
+            }
+          }
+          return { cells, lowest, at, farthest }
+        })
+        // A warning, not a gate: storefront frames and posts under awnings are the same dark steel with sky over them,
+        // and this cannot tell them from a wire (core/src/bay.rs `aerial_cables_stay_overhead` gates the wires' height).
+        check(wires.cells > 0 && wires.lowest >= 45, `the trolley wires stay overhead: ${wires.cells} dark steel cells that look like wire down 300 m of the avenue, the lowest ${(wires.lowest / 10).toFixed(1)} m over the ground${wires.at ? ` at ${wires.at.join(',')}` : ''} (at least 4.5); they reach ${(wires.farthest / 10).toFixed(0)} m ahead`, true)
+        notes.push(`wires: ${wires.cells} cells, lowest ${wires.lowest} cells over the ground at ${wires.at?.join(',') ?? '-'}, farthest ${wires.farthest} cells ahead`)
+      }
       await page.evaluate(() => {
         const e = globalThis.engine
         const baseX = e.pose.x, baseZ = e.pose.z
@@ -1484,30 +1532,30 @@ const SCENARIO_DEFS = [
             dYaw -= Math.round(dYaw / (Math.PI * 2)) * (Math.PI * 2)
             e.pose.yaw += dYaw * 0.55
           }
-          // Drop a rectangular hollow-framed buoyant wooden crate (14x12x14 cells = 1.4x1.2x1.4 m) over open Bay water.
+          // Drop a channel buoy over open Bay water (#255: a plain wooden crate read as a stray yellow cube): a red
+          // can 1.4 m across with a white band, a red lattice tower on it, a red topmark and a lamp, 2.4 m in all.
+          // All of it is wood, and its can is a sealed shell two cells thick, as the crate was: a solid can sank.
           let crateId = 0
           if (e.alive?.spawn) {
-            const sx = 14, sy = 12, sz = 14
-            const plank = 10 | (50 << 8)
-            const frame = 10 | (43 << 8)
+            const sx = 14, sy = 24, sz = 14
+            const red = 10 | (20 << 8), white = 10 | (1 << 8), lamp = 10 | (60 << 8)
             const cells = new Int32Array(sx * sy * sz)
+            const put = (x, y, z, k) => { cells[x + sx * (z + sz * y)] = k }
             for (let y = 0; y < sy; y++) {
               for (let z = 0; z < sz; z++) {
                 for (let x = 0; x < sx; x++) {
-                  const shell = x < 2 || x >= sx - 2 || y < 2 || y >= sy - 2 || z < 2 || z >= sz - 2
-                  if (!shell) continue
-                  const onX = x <= 1 || x >= sx - 2
-                  const onY = y <= 1 || y >= sy - 2
-                  const onZ = z <= 1 || z >= sz - 2
-                  const isEdge = (onX && onY) || (onX && onZ) || (onY && onZ)
-                  const isBrace = (onX && Math.abs((y * (sz - 1)) - (z * (sy - 1))) <= 12)
-                    || (onZ && Math.abs((y * (sx - 1)) - (x * (sy - 1))) <= 12)
-                  cells[x + sx * (z + sz * y)] = (isEdge || isBrace) ? frame : plank
+                  const r = Math.hypot(x + 0.5 - sx / 2, z + 0.5 - sz / 2)
+                  if (y <= 8 && r <= 7 && (r > 5 || y < 2 || y > 6)) put(x, y, z, y === 5 || y === 6 ? white : red)
+                  else if (y === 9 && r <= 5) put(x, y, z, white)
+                  else if (y >= 10 && y <= 18 && Math.abs(Math.abs(x + 0.5 - sx / 2) - 2.5) < 0.6 && Math.abs(Math.abs(z + 0.5 - sz / 2) - 2.5) < 0.6) put(x, y, z, red)
+                  else if (y === 18 && r <= 3.6) put(x, y, z, red)
+                  else if (y >= 19 && y <= 21 && r <= 2.2) put(x, y, z, red)
+                  else if (y >= 22 && r <= 1.2) put(x, y, z, lamp)
                 }
               }
             }
             const crate = await e.alive.spawn({
-              name: 'Wooden Crate',
+              name: 'Channel Buoy',
               cells,
               size: [sx, sy, sz],
               low: [bx - Math.floor(sx / 2), Math.max(gy + 10, 14), bz - Math.floor(sz / 2)],
@@ -1541,6 +1589,7 @@ const SCENARIO_DEFS = [
         return { mode: 'city-pool', hasWater, flowing: Boolean(e.flowing), sampleMat, foundWater: sampleMat === 5, crateAt: [bx, gy - 6, bz] }
       }, target)
       await still(page, { limit: 35_000 }).catch(() => {})
+      if (waterInfo.mode === 'sf-bay') check(waterInfo.crateId > 0, `a channel buoy is made in the bay (body ${waterInfo.crateId}; that it floats is seen in the picture)`)
       check(waterInfo.hasWater && waterInfo.foundWater, `water renderer active (${waterInfo.mode}, foundWater=${waterInfo.foundWater}, sampleMat=${waterInfo.sampleMat}, flowing=${waterInfo.flowing})`)
       notes.push(`water mode=${waterInfo.mode} sampleMat=${waterInfo.sampleMat} flowing=${waterInfo.flowing} foundWater=${waterInfo.foundWater} crateId=${waterInfo.crateId ?? '-'} crateAt=${waterInfo.crateAt ? waterInfo.crateAt.join(',') : '-'}`)
       await snap('water-buoyancy', true)
