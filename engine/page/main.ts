@@ -1525,6 +1525,8 @@ async function main() {
         if (drawInteriorSigns) interiorSys!.recordSigns(pass)
         if (drawPeople) folk.record(pass)
         if (drawCrumbs) debris.record(pass)
+        // The glass last of all: it lays its nearest pane's depth, and whoever is behind it (the driver) is seen through it.
+        if (drawPieces) falling.recordGlass(pass)
         pass.end()
       }
       smoke.billowsEnabled = billowsAsked && !off.has('billows')
