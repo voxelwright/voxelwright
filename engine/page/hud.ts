@@ -4,7 +4,7 @@
 //
 // Everything shown here that someone typed (a name, a wish, what was said) is put as text, never as markup.
 import type { Ask } from './ask.ts'
-import type { Input } from './input.ts'
+import { written, type Input } from './input.ts'
 import { small } from './picture.ts'
 
 /** Where a place in the world (the finest cells) is on the screen, in CSS pixels, or null if it is behind the eye. */
@@ -249,7 +249,8 @@ export function hud(input: Input): Hud {
   library.addEventListener('click', () => picked.click())
   camera.addEventListener('click', () => taken.click())
   for (const f of [picked, taken]) f.addEventListener('change', () => { const file = f.files?.[0]; f.value = ''; if (file) void self.give(file) })
-  // A picture or an address pasted or dropped anywhere on the page is given to the bar.
+  // A picture or an address pasted or dropped on the page is given to the bar; another field keeps what is put into it.
+  const elsewhere = (target: EventTarget | null) => target !== line && written(target)
   const taking = (data: DataTransfer | null): Blob | string | null => {
     const file = [...(data?.files ?? [])].find((f) => f.type.startsWith('image/'))
     if (file) return file
@@ -257,6 +258,7 @@ export function hud(input: Input): Hud {
     return ADDRESS.test(text) ? text : null
   }
   document.addEventListener('paste', (e) => {
+    if (elsewhere(e.target)) return
     const what = taking(e.clipboardData)
     // Words pasted into the line are words, unless they are nothing but an address.
     if (what === null || !self.onask || (typeof what === 'string' && e.target === line && what.trim() !== ADDRESS.exec(what)?.[0])) return
@@ -264,7 +266,7 @@ export function hud(input: Input): Hud {
     void self.give(what)
   })
   document.addEventListener('dragover', (e) => { if (self.onask) e.preventDefault() })
-  document.addEventListener('drop', (e) => { if (!self.onask) return; e.preventDefault(); const what = taking(e.dataTransfer); if (what !== null) void self.give(what) })
+  document.addEventListener('drop', (e) => { if (!self.onask || elsewhere(e.target)) return; e.preventDefault(); const what = taking(e.dataTransfer); if (what !== null) void self.give(what) })
   // A phone's keyboard covers the bottom of the page: the bar is kept over it.
   visualViewport?.addEventListener('resize', () => { ask.style.setProperty('--lift', `${Math.max(0, innerHeight - visualViewport!.height - visualViewport!.offsetTop)}px`) })
   input.always('Enter', (e) => {

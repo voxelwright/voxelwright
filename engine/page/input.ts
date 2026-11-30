@@ -93,7 +93,7 @@ export interface Input {
 
 /** Whether keys typed there are letters of the page's own DOM (a line someone is writing on). A key, a fader or a radio in focus takes no letters: W still walks (#450). */
 const PRESSED = new Set(['radio', 'checkbox', 'range', 'button'])
-const written = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || (target instanceof HTMLInputElement && !PRESSED.has(target.type)) || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement)
+export const written = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || (target instanceof HTMLInputElement && !PRESSED.has(target.type)) || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement)
 
 export function input(canvas: HTMLCanvasElement, { phone = false, useButton = null as Element | null } = {}): Input {
   const stack: Mode[] = [], down = new Set<string>(), everywhere = new Map<string, (e: KeyboardEvent) => boolean | void>()

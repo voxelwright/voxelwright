@@ -36,7 +36,7 @@ import { OWN_HOUR } from './weather.ts'
 import type { Skies, Weather } from './weather.ts'
 import type { Signs } from './signs.ts'
 import { videoRect, type Clear, type Picture, type WindowEffect } from './eggs-pictures.ts'
-import { fetchYouTubeEgg, mountYouTubeWatchUi, parseYouTubeLink, saveRecentYouTube, startYouTubeSkyline, ytEggBase, type ParsedYouTubeLink, type WatchUi, type YouTubeSkylineSession } from './youtube-skyline.ts'
+import { fetchYouTubeEgg, mountYouTubeForm, parseYouTubeLink, saveRecentYouTube, startYouTubeSkyline, ytEggBase, type ParsedYouTubeLink, type YouTubeSkylineSession } from './youtube-skyline.ts'
 import type { Hud } from './hud.ts'
 import type { Pieces } from './pieces.ts'
 import { things, type ThingId } from './eggs-things.ts'
@@ -408,7 +408,6 @@ export function eggs(page: EggsPage) {
           lastBannerTitle = st.title
           current.ytMeta = { id: st.videoId || parsed.id, title: st.title, url: parsed.url, mode: 'iframe' }
           banner(`Now playing: ${st.title}`)
-          watchUi?.refreshRecents()
         }
         showPlayer()
         if (st.blocked) tell('Playing muted: Unmute on the player brings the sound.')
@@ -434,7 +433,6 @@ export function eggs(page: EggsPage) {
     layoutYouTube(current)
     banner(`Now playing: ${session.state.title}`)
     tell(`Tuning in on the skyscrapers: ${session.state.title}. Esc, or Stop on the player, ends it.`)
-    watchUi?.refreshRecents()
   }
   const playYouTube = async (parsed: ParsedYouTubeLink) => {
     if (parsed.kind !== 'video' || !ytEggBase()) {
@@ -481,7 +479,6 @@ export function eggs(page: EggsPage) {
     fitted = pics.videoRect
     current.ytMeta = { id: parsed.id, title: prepared.title, url: parsed.url, mode: 'egg' }
     saveRecentYouTube({ id: parsed.id, kind: 'video', title: prepared.title, url: parsed.url, shorts: parsed.shorts })
-    watchUi?.refreshRecents()
     current.picture = pics.videoPicture(m, page.aspect, {
       outside: [10, 10, 14, 200],
       contrast: 1.1,
@@ -792,7 +789,7 @@ export function eggs(page: EggsPage) {
   addEventListener('resize', relay)
   new MutationObserver(relay).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
   tuckKey.addEventListener('click', () => { chosen = true; tuck(!tucked); layoutYouTube() })
-  nextKey.addEventListener('click', () => { if (running?.egg === 'youtube') { if (watchUi && page.still()) watchUi.open(); else open() } else act('meme') })
+  nextKey.addEventListener('click', () => { if (running?.egg === 'youtube') { if (locks && page.still()) locks.showLast(); else open() } else act('meme') })
   stopKey.addEventListener('click', () => stop())
   fader.addEventListener('pointerdown', () => { scrubbing = true })
   addEventListener('pointerup', () => { if (!scrubbing) return; scrubbing = false; where() })
@@ -1029,7 +1026,7 @@ export function eggs(page: EggsPage) {
   addEventListener('keydown', (e) => {
     if (typing || e.repeat || (e.target instanceof HTMLElement && e.target.closest('input,textarea,select,[contenteditable]'))) return
     if (e.key === 'Escape') {
-      if (document.querySelector('#yt-cast:popover-open')) return
+      if (document.querySelector('#egg-windows:popover-open')) return
       if (running || shield || moon || saying) { e.preventDefault(); undo() }
       return
     }
@@ -1093,17 +1090,13 @@ export function eggs(page: EggsPage) {
   const LOCKER_TITLES: Record<string, string> = { matrix: 'The Matrix', rickroll: 'Never Gonna Give You Up', apple: 'Bad Apple!!', roll: 'Do a barrel roll', lives: '+30 lives' }
   // (Not without a far model, `?farreach=0`: nothing would light their windows, and the words would be over dark glass.)
   const firstLayer = document.getElementById('first')
-  const watchUi: WatchUi | null = firstLayer ? mountYouTubeWatchUi({
-    layer: firstLayer,
-    corner: firstLayer.querySelector('.corner'),
-    still: page.still,
-    onSubmit: (parsed) => playYouTube(parsed),
-  }) : null
-  const locks = firstLayer && page.far.listing ? lockers({
+  const locks: ReturnType<typeof lockers> | null = firstLayer && page.far.listing ? lockers({
     canvas: page.canvas, view: page.view, still: page.still, far: page.far, layer: firstLayer, corner: firstLayer.querySelector('.corner'), base: page.base,
     title: (egg) => LOCKER_TITLES[egg] ?? MEMES.find((m) => m.id === egg)?.title ?? 'Something',
     // (A meme is known once sf/memes.json has come: one opened before it had plays when it comes.)
     open: (egg) => (LOCKER_TITLES[egg] || egg in VIDEOS ? act(egg) : void memesCame.then(() => act(egg))),
+    // Any YouTube video, by its link: the grid's last square.
+    last: { egg: 'youtube', title: 'Watch YouTube', panel: mountYouTubeForm((parsed) => { locks?.close(); void playYouTube(parsed) }) },
   }) : null
   void memesCame.then(() => locks?.relabel())
 
@@ -1139,7 +1132,6 @@ export function eggs(page: EggsPage) {
     found.frame(performance.now() / 1000)
     taps.frame(dt)
     locks?.frame(dt)
-    watchUi?.frame()
     // The banner's next line, after its plane has been in the picture for 8 s (it flies in from the edge, cloth last).
     if (nextLine && onBanner !== nextLine.after) nextLine = null
     else if (nextLine && !typing && page.planeSeen() && (nextLine.seen += dt) > 8) { const next = nextLine.next; nextLine = null; banner(next) }
