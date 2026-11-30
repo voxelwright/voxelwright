@@ -309,8 +309,10 @@ html[data-hud].hung #aim, html[data-hud].aim-body #aim, html.choosing #aim, html
 
 /* Active play fade (pointer locked on desktop): fade secondary chrome so San Francisco fills the screen. */
 html:is([data-hud="quiet"], [data-hud="wheel"]).away :is(#realm .fold, #realm .sky, #hud) { opacity: 0 !important; pointer-events: none !important; transition: opacity 0.35s ease-out; }
-/* (The car key, by touch beside ✦, rests and wakes with it: put away in quiet, dimmed with the wheel, #255.) */
-html:is([data-hud="quiet"], [data-hud="wheel"]).away :is(#ask:not(.open), [data-panel="summon"] .vx-button) { opacity: 0 !important; pointer-events: none !important; }
+/* (The car key, by touch beside ✦, rests and wakes with it: put away in quiet, dimmed with the wheel, #255. Its own
+   selectors, not inside an :is() with #ask, whose weight would beat the rule that puts it away while riding or choosing.) */
+html:is([data-hud="quiet"], [data-hud="wheel"]).away #ask:not(.open),
+html:is([data-hud="quiet"], [data-hud="wheel"]).away [data-panel="summon"] .vx-button { opacity: 0 !important; pointer-events: none !important; }
 html:is([data-hud="quiet"], [data-hud="wheel"]).away:not(.arrived) #where { opacity: 0 !important; transition: opacity 0.4s ease-out; }
 html[data-hud="quiet"] :is(#where, #realm .fold) { transition: opacity 0.25s ease-out; }
 
@@ -480,7 +482,8 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   #realm[data-hud="quiet"].rest .act :is(.use, .up, .down, .walks, .toolkey) { opacity: 0.22; }
   #realm[data-hud="wheel"].rest .act :is(.use, .up, .down, .walks, .toolkey) { opacity: 0.93; }
   html[data-hud="wheel"].away #realm .fold { opacity: 0.86 !important; pointer-events: auto !important; }
-  html[data-hud="wheel"].away :is(#ask:not(.open), [data-panel="summon"] .vx-button) { opacity: 0.72 !important; pointer-events: auto !important; }
+  html[data-hud="wheel"].away #ask:not(.open),
+  html[data-hud="wheel"].away [data-panel="summon"] .vx-button { opacity: 0.72 !important; pointer-events: auto !important; }
 
   /* The Settings gear alone in the top right, matching the minimap top-left. (Back to the view is in its panel, #75.) */
   html[data-hud] #realm .fold {
