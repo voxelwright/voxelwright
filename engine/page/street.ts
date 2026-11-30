@@ -4079,9 +4079,23 @@ export function street(o: {
   // CABLE_EVERY is a multiple of CYCLE, every car on a line hits lights at the same phase and stays a rule of the clock.
   const cables: Car[] = []
   let cableBases = new Map<Line, number>()
+  let cableCoordAt = -1
+  let cableWaitSince = -1
   const ensureCablePhases = () => {
+    const now = performance.now()
+    // While life squares are actively streaming in, wait briefly (up to 1.2 s) for the batch to settle so we
+    // coordinate cable phases once on a quiet frame instead of 4x stacked on square-ingest work (#255).
+    let streaming = false
+    for (const v of squares.values()) { if (v !== 'held') { streaming = true; break } }
+    if (streaming) {
+      if (cableWaitSince < 0) cableWaitSince = now
+      if (now - cableWaitSince < 1200) return
+    }
     for (const ln of lines) freshLights(ln)
     if (cableBases.size === lines.length) return
+    if (cableCoordAt >= 0 && now - cableCoordAt < 350) return
+    cableWaitSince = -1
+    cableCoordAt = now
     cableBases = coordinateCablePhases(lines, timetable)
   }
   /** A line's departures: shared cycle-aligned period, and its coordinated phase offset. */
@@ -4156,6 +4170,8 @@ export function street(o: {
   const cableCars = (dt: number, t: number, view: View) => {
     const m = ready.get('cable-car')
     if (!m) return
+    ensureCablePhases()
+    if (cableBases.size !== lines.length) return
     const halfL = m.long / 2, halfW = m.wide / 2
     // Collect live post-drive() vehicles (living cars, traffic, depot cars, trams) so cable cars yield cleanly to blocked tracks.
     const railObs: { x: number; z: number; hx: number; hz: number; long: number; wide: number }[] = []
