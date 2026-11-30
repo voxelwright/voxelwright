@@ -73,7 +73,7 @@ try {
   let opened = 0
   const open = async (h, at = '70,17.2,412', look = '0,-25') => {
     // (A new address each time: a page whose address differs only after # is not loaded again, and keeps its helper.)
-    await page.goto(`${server.url}/city?fly=0&shared=1&people=0&name=Ada&at=${at}&look=${look}&n=${++opened}${new URL(h.link).hash}`)
+    await page.goto(`${server.url}/city?fly=0&shared=1&people=0&seat=1&name=Ada&at=${at}&look=${look}&n=${++opened}${new URL(h.link).hash}`)
     await page.waitForFunction(() => globalThis.engine?.kept && engine.asker.known && engine.hud.line.onsubmit, null, { timeout: 90_000 })
     await page.waitForFunction(() => { const s = engine.world.stats; return s.wanted === 0 && s.stale === 0 && s.ready > 0 }, null, { timeout: 120_000 })
   }

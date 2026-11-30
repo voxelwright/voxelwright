@@ -1,5 +1,5 @@
 // The driver's seat is one of the driving camera's views, and every car is seen out of from it (#74). The city page
-// in the installed Chrome with WebGPU, nothing stubbed.
+// in the installed Chrome with WebGPU, nothing stubbed, opened with `?seat=1`: the seat view is off by default (#255).
 //
 // The camera: C (as the touch kit's Cam and a pad's next camera, which press it) goes round every view of
 // drive-cam.ts `DRIVE_CAM_MODES` in turn, the seat among them, the eye in the seat exactly while the camera says
@@ -120,7 +120,7 @@ const follows = (seat, street) => {
 const { city, check, failures, finish } = await start()
 try {
   for (const mirrors of [1, 0]) {
-    const page = await city(`fire=0&sound=0&music=0&people=0&scale=1&hour=11&mirrors=${mirrors}`, { size: [1280, 720], dpr: 1 })
+    const page = await city(`fire=0&sound=0&music=0&people=0&scale=1&hour=11&seat=1&mirrors=${mirrors}`, { size: [1280, 720], dpr: 1 })
     await still(page)
     await page.evaluate(() => { const off = globalThis.engine.off; off.add('puffs'); off.add('crumbs') })
     const tap = async (code) => { await page.keyboard.down(code); await page.waitForTimeout(60); await page.keyboard.up(code); await page.waitForTimeout(150) }
