@@ -366,14 +366,15 @@ async function blackHole(page, check, where) {
  * #255: the Transamerica Pyramid's north-west face from a fixed eye 60 m over Columbus Ave, 430 m off, where it is
  * cells of 1.6 m turned from the grid: steps, whose risers took the afternoon sun their wall did not, and the face
  * was striped down its height. The eye flies, so no body is in the picture. `face` is a box well inside that face
- * (tangents of the view). Returns the share of it that is dashes or speckle, in the light the realm is seen in (its
- * own afternoon, where the stripes were seen): the hour is not touched, since a realm's own light cannot be put back
- * from here once an hour is set.
+ * (tangents of the view). Returns the share of it that is dashes or speckle, in the light as it is (scenario 8: the
+ * realm's own afternoon, which cannot be put back from here once an hour is set), or at each of `hours` (scenario
+ * 10, last of the sweep, where the hour is set already): 14:00 has the face in shade and its risers lit, 15:30 both
+ * lit, and there the stripes are strong on every viewport.
  */
 const PYRAMID_EYE = { x: 52308, y: 60, z: 66502, yaw: 2.2, pitch: 0.12 }
 const PYRAMID_FACE = { right: [0.0647, 0.0893], up: [0.0585, 0.197] }
 const PYRAMID_SPECKLE_MOST = 0.018
-async function pyramidSpeckle(page) {
+async function pyramidSpeckle(page, hours = [null]) {
   await page.evaluate((eye) => {
     const e = globalThis.engine
     if (e.alive.riding) e.alive.mount(null)
@@ -381,9 +382,15 @@ async function pyramidSpeckle(page) {
     Object.assign(e.pose, eye)
   }, PYRAMID_EYE)
   await arrive(page)
-  await still(page, { sun: true, limit: 20_000 }).catch(() => {})
-  await sleep(1800)
-  return Math.round(speckleShare(await worldPixels(page, { pxPerTan: 650, box: PYRAMID_FACE, pad: 3 })) * 10000) / 10000
+  const shares = []
+  for (const hour of hours) {
+    if (hour !== null) await page.evaluate((h) => { globalThis.engine.hour = h }, hour)
+    await sleep(400)
+    await still(page, { sun: true, limit: 20_000 }).catch(() => {})
+    await sleep(1800)
+    shares.push(Math.round(speckleShare(await worldPixels(page, { pxPerTan: 650, box: PYRAMID_FACE, pad: 3 })) * 10000) / 10000)
+  }
+  return shares
 }
 
 /** Collects a compact snapshot of live engine health, FPS, memory, and anomalies. */
@@ -1270,7 +1277,7 @@ const SCENARIO_DEFS = [
     title: 'Living City & Pedestrians',
     async run({ page, target, check, notes, snap }) {
       if (target !== 'city') {
-        const speckle = await pyramidSpeckle(page)
+        const [speckle] = await pyramidSpeckle(page)
         check(speckle <= PYRAMID_SPECKLE_MOST, `the Pyramid's face is one tone from 430 m, not striped (speckle ${speckle} of its pixels; at most ${PYRAMID_SPECKLE_MOST})`)
         await snap('pyramid', false)
       }
@@ -1724,6 +1731,13 @@ const SCENARIO_DEFS = [
         await blackHole(page, check, 'after the resets')
       }
       await snap('post-reset-soak', true)
+      if (target !== 'city') {
+        // Last of the sweep, the hour set already: the Pyramid's face at the two hours its stripes are strongest.
+        const speckle = await pyramidSpeckle(page, [14, 15.5])
+        check(Math.max(...speckle) <= PYRAMID_SPECKLE_MOST, `the Pyramid's face is one tone in the afternoon's sun (speckle ${speckle.join(', ')} of its pixels at 14:00, 15:30; at most ${PYRAMID_SPECKLE_MOST})`)
+        await snap('pyramid-afternoon', false)
+        await page.evaluate(() => { globalThis.engine.hour = 14 })
+      }
     },
   },
 ]
