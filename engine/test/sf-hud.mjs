@@ -88,6 +88,35 @@ const panelLaid = (page) => page.evaluate(() => {
 })
 /** Whether a kit control is built in the slim look: its look, its voxels drawn, and its low cap (3 courses, SPEC). */
 const slimKey = (page, sel) => page.evaluate((sel) => { const el = document.querySelector(sel); if (!el) return null; const cs = getComputedStyle(el), cv = el.querySelector(':scope > .vx-canvas'); return { look: cs.getPropertyValue('--vx-look').trim(), live: el.hasAttribute('data-vx-live') && !!cv?.checkVisibility(), faceZ: Number(el.style.getPropertyValue('--vx-face-z')) } }, sel)
+/** The Settings panel's banks of keys (toggle groups): which caps have voxels standing above their face (raised ends),
+ *  which banks' words are out of line (each legend's offset from its own seat, the chosen against the rest, > 1 px),
+ *  how many rows the graphics take, and which words spill out of their seat. */
+const panelBanks = (page) => page.evaluate(async () => {
+  const sheet = document.querySelector('link[href*="kit/voxelmorphism.css"]')?.href
+  const kit = sheet ? await import(sheet.replace('voxelmorphism.css', 'src/index.js')).catch(() => null) : null
+  const groups = [...document.querySelectorAll('#realm .sky .vx-toggle-group[role="radiogroup"]')].filter((g) => g.checkVisibility())
+  if (!groups.length) return null
+  const ears = [], offLine = [], spill = []
+  for (const g of groups) {
+    const name = g.getAttribute('aria-label'), seats = [...g.querySelectorAll(':scope > label')]
+    const l = kit?.live(g)
+    if (l?.model) seats.forEach((_, i) => {
+      const cap = l.model.byName['cap' + i]
+      if (!cap?.count) return
+      let lo = Infinity, hi = -Infinity
+      for (let j = 0; j < cap.count; j++) { const z = cap.rest[j * 3 + 2]; lo = Math.min(lo, z); hi = Math.max(hi, z) }
+      // (A cap is the look's well deep and its travel high: anything above that stands up out of its face.)
+      if (hi - lo > l.look.well + l.look.travel - 1 + 0.25) ears.push(`${name}/${seats[i].textContent.trim()}`)
+    })
+    const at = seats.map((seat) => { const w = seat.querySelector('.vx-label') ?? seat, r = w.getBoundingClientRect(), sr = seat.getBoundingClientRect(); return { y: r.top - sr.top, x: r.left - sr.left - (sr.width - r.width) / 2, inside: r.left >= sr.left - 0.5 && r.right <= sr.right + 0.5, on: !!seat.querySelector('input:checked') } })
+    const ys = at.map((a) => a.y)
+    if (Math.max(...ys) - Math.min(...ys) > 1) offLine.push(`${name}: ${ys.map((y) => y.toFixed(1)).join('/')}`)
+    seats.forEach((seat, i) => { if (!at[i].inside) spill.push(`${name}/${seat.textContent.trim()}`) })
+  }
+  const gfx = document.querySelector('#realm .sky .graphics')
+  const gfxRows = gfx ? new Set([...gfx.querySelectorAll(':scope > label')].map((s) => Math.round(s.getBoundingClientRect().top))).size : 0
+  return { banks: groups.length, kit: !!kit, ears, offLine, gfxRows, spill }
+})
 /** The first view, before going in (default only): its keys in the slim look, and its Settings panel in sections with no control on another. */
 const firstView = async (page, phone, safe) => {
   await page.waitForFunction(() => document.querySelector('#realm .fold')?.hasAttribute('data-vx-live'), null, { timeout: 30_000 }).catch(() => {})
@@ -132,27 +161,46 @@ const firstView = async (page, phone, safe) => {
     check(noticeBehindSky, 'first view (#16): #alpha-notice steps aside while the Settings panel is open')
   }
   await realmShot(page, join(shots, `default-first-sky-${NAMED[phone ? (page.viewportSize().width > page.viewportSize().height ? 'side' : 'phone') : 'wide']}.png`))
+  // The panel's banks of keys (#255): no raised ends on the slim caps (they read as dark brackets), the chosen key's words
+  // in line with the others' (it is lit, not latched down), and Low, Medium and High in one row with their words inside.
+  const banks = await panelBanks(page)
+  check(!!banks && banks.kit && banks.ears.length === 0 && banks.offLine.length === 0 && banks.gfxRows === 1 && banks.spill.length === 0, `first view: the Settings panel's keys have no raised ends, their words in one line, Graphics in one row (${JSON.stringify(banks)})`)
   // Open Credits from Settings: Mapillary lives inside Credits and nothing overflows the card box.
   const cr = await page.evaluate(() => { const b = document.querySelector('#realm .sky .sky-credits-link')?.getBoundingClientRect(); return b && b.width ? [b.left + b.width / 2, b.top + b.height / 2] : null })
   check(!!cr, 'first view: Credits button is inside Settings')
   if (cr) {
     if (phone) await page.touchscreen.tap(cr[0], cr[1]); else await page.mouse.click(cr[0], cr[1])
     await page.waitForTimeout(400)
-    const card = await page.evaluate(() => {
+    const card = await page.evaluate((safe) => {
       const pop = document.querySelector('#first-credits')
       if (!pop || !pop.matches(':popover-open')) return null
       const scroll = pop.querySelector('.credits-scroll')
-      if (scroll) scroll.scrollTop = scroll.scrollHeight
       const pr = pop.getBoundingClientRect()
+      // (#255: the whole list in sight with nothing scrolled, inside the safe area, and the Settings panel not behind it.)
+      const whole = !!scroll && scroll.scrollHeight <= scroll.clientHeight + 1 && scroll.scrollTop === 0
+      const inSafe = pr.left >= safe.left - 0.5 && pr.right <= innerWidth - safe.right + 0.5 && pr.top >= safe.top - 0.5 && pr.bottom <= innerHeight - safe.bottom + 0.5
+      const panelBehind = !!document.querySelector('#realm .sky')?.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+      const lines = [...pop.querySelectorAll('.credits-scroll li')].map((li) => ({ text: li.textContent.trim(), link: li.querySelector('a[href^="https://"]')?.href ?? null }))
       const overflow = [...pop.querySelectorAll(':scope > :not(.vx-canvas)')].filter((el) => {
         const er = el.getBoundingClientRect()
         return er.width > 0 && (er.left < pr.left - 1 || er.right > pr.right + 1 || er.top < pr.top - 1 || er.bottom > pr.bottom + 1)
       }).map((el) => el.className || el.tagName)
       const mly = pop.querySelector('a[href*="mapillary.com"]')
-      return { overflow, popoverOverflow: getComputedStyle(pop).overflow, inView: pr.top >= 0 && pr.bottom <= innerHeight + 1, hasMapillaryLink: !!mly && !mly.hidden, text: pop.innerText }
-    })
+      return { overflow, popoverOverflow: getComputedStyle(pop).overflow, inView: pr.top >= 0 && pr.bottom <= innerHeight + 1, hasMapillaryLink: !!mly && !mly.hidden, whole, inSafe, panelBehind, lines }
+    }, safe)
     await realmShot(page, join(shots, `default-first-credits-${NAMED[phone ? (page.viewportSize().width > page.viewportSize().height ? 'side' : 'phone') : 'wide']}.png`))
     check(!!card && card.overflow.length === 0 && card.popoverOverflow === 'visible' && card.inView && card.hasMapillaryLink, `first view: Credits card stays inside its box with Mapillary inside (${JSON.stringify(card && { overflow: card.overflow, popoverOverflow: card.popoverOverflow, inView: card.inView, hasMapillaryLink: card.hasMapillaryLink })})`)
+    // The credits (#255): one source to a line, each with its licence and a link, every source the build uses, none cut
+    // in two (a line that starts with "(" or a bare address), none said twice; whole on the screen with the panel away.
+    if (card) {
+      const lines = card.lines, says = (who, licence) => lines.some((l) => l.text.includes(who) && l.text.includes(licence) && l.link)
+      const want = [['OpenStreetMap', 'ODbL'], ['Overture Maps', 'ODbL'], ['DataSF', 'PDDL'], ['Mapterhorn', ''], ['3DEP', 'public domain'], ['Mapillary', 'CC BY-SA 4.0'], ['Frank Schulenburg', 'CC BY-SA 4.0']]
+      const missing = want.filter(([who, licence]) => !says(who, licence)).map(([who]) => who)
+      const cut = lines.filter((l) => /^(\(|https?:)/i.test(l.text)).map((l) => l.text)
+      const twice = lines.filter((l, i) => lines.findIndex((m) => m.text.toLowerCase() === l.text.toLowerCase()) !== i).map((l) => l.text)
+      check(!missing.length && !cut.length && !twice.length, `first view: the credits name every source once, a line each with its licence and link (${lines.length} lines${missing.length ? `, missing: ${missing.join(', ')}` : ''}${cut.length ? `, cut: ${cut.join(' | ')}` : ''}${twice.length ? `, twice: ${twice.join(' | ')}` : ''})`)
+      check(card.whole && card.inSafe && !card.panelBehind, `first view: the credits are whole on the screen, nothing scrolled off, with the Settings panel away (${JSON.stringify({ whole: card.whole, inSafe: card.inSafe, panelBehind: card.panelBehind })})`)
+    }
     await page.keyboard.press('Escape')
     await page.waitForTimeout(300)
   }
@@ -923,6 +971,15 @@ try {
         await press('#realm .sky .say')
         const line = await page.evaluate(() => { const f = document.querySelector('#realm .egg-line input'); return { open: !!f?.closest('.egg-line')?.checkVisibility(), focused: document.activeElement === f, folded: !document.querySelector('#realm .sky')?.checkVisibility() } })
         await look('say', 'the line to say something on')
+        // (#255: where to type shows: a well at least half the card wide, with words in it until something is typed.)
+        const typeHere = await page.evaluate(() => {
+          const f = document.querySelector('#realm .egg-line input'), well = f?.closest('.vx-well'), card = f?.closest('.egg-line')
+          if (!f || !card) return null
+          const wr = (well ?? f).getBoundingClientRect(), cr = card.getBoundingClientRect(), bg = well && getComputedStyle(well).backgroundColor
+          const fits = f.scrollWidth <= f.clientWidth + 1 && (() => { const c = document.createElement('canvas').getContext('2d'); const cs = getComputedStyle(f); c.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`; return c.measureText(f.placeholder).width <= f.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) + 1 })()
+          return { fits, well: !!well?.checkVisibility(), drawn: !!well && (well.hasAttribute('data-vx-live') || !/^(transparent|rgba\(0, 0, 0, 0\))$/.test(bg)), wide: Math.round(wr.width), card: Math.round(cr.width), prompt: !f.value && f.placeholder.trim().length > 0 }
+        })
+        check(!!typeHere && typeHere.well && typeHere.drawn && typeHere.prompt && typeHere.fits && typeHere.wide >= Math.min(160, typeHere.card * 0.5), `the Say line shows where to type: a drawn well ${typeHere?.wide}/${typeHere?.card} px wide with its whole prompt in it (${JSON.stringify(typeHere)})`)
         await page.keyboard.type('iddqd'); await page.keyboard.press('Enter'); await page.waitForTimeout(400)
         const heard = await page.evaluate(() => globalThis.engine.eggs.state)
         check(line.open && line.focused && (!phone || line.folded) && heard.shield && !heard.typing, `the Say key opens the line with the focus in it${phone ? ' and the panel folded' : ''}, and what is typed is heard (${JSON.stringify({ ...line, shield: heard.shield })})`)

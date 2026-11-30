@@ -1434,8 +1434,9 @@ function carBody(low: [number, number, number]): Making {
 export function car(low: [number, number, number]): Making {
   const body = carBody(low), { cells, size } = sculptCoupe({ L: 4.2, H: 1.3, W: 1.8, per: 4, wheels: [0.7, 3.5], wheelY: 0.3, wheelR: 0.3, tyreW: 0.22, eye: [1.9, 1.0, 0.55], paint: kind(STEEL, hue(0, 4)) | POLISHED })
   // The driver's eye over the left front seat, in the body's cells: 1 m over the ground, a little behind the wheel. A seat is where a
-  // sitting rider's feet are drawn, their eye 1.2 m over them (`SITTING_EYE`): low, so that their head is under the roof.
-  return { ...body, name: 'car', fine: [{ size, per: 4, low: [0, 0, 0], cells }], seats: [[19.5, -1.5, 5.5], [19.5, -1.5, 12.5]], eye: [19, 10, 5.5] }
+  // sitting rider's feet are drawn: low, 22 cm under the tyres' line (the feet are in the footwell, under the floor's paint), so that
+  // with the driver leant back (moves.ts `drive`) the tallest head is under the roof's liner (test/driver-headroom.mjs).
+  return { ...body, name: 'car', fine: [{ size, per: 4, low: [0, 0, 0], cells }], seats: [[19.5, -2.2, 5.5], [19.5, -2.2, 12.5]], eye: [19, 10, 5.5] }
 }
 
 /** Alias kept for callers and `?living=finecar` (#61: every car wears a fine look). */

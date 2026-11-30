@@ -33,7 +33,7 @@ export const CHECKS = [
 
   // Host stub tests (no model calls)
   { name: 'host-regressions', cwd: 'host', run: ['npm', 'run', 'regressions'], skip: 'flaky under load, on main too: fake-window-village (a plugin that draws nothing) passes the screenshot gate when the kitchen\'s own motion (tree, candle, leaves) differs between the base and candidate shots; failed 2 of 3 on main and on #85-87 at load 25-46 (run it by name: --only host-regressions)', seconds: 400, local: 'uses the macOS Seatbelt sandbox' },
-  { name: 'host-villager', cwd: 'host', run: ['npm', 'run', 'check-villager'], seconds: 30 },
+  { name: 'host-villager', cwd: 'host', run: ['npm', 'run', 'check-villager'], local: 'flaky on the hosted runner (a network reset, then one of 341 cases, on #282 and #283, 2026-11-30); Village is paused', seconds: 30 },
   { name: 'host-plans', cwd: 'host', run: ['npm', 'run', 'check-plans'], seconds: 30 },
   { name: 'host-promote', cwd: 'host', run: ['npm', 'run', 'check-promote', '--', '--port', '{host}'], serial: true, local: MAC_SANDBOX, seconds: 180 },
   { name: 'host-reminders', cwd: 'host', run: ['npm', 'run', 'check-reminders'], seconds: 5 },
