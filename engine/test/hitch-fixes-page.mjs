@@ -5,7 +5,7 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { arg, here, start, still } from './kit.mjs'
+import { arg, here, shotBuffer, start, still } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 
 const dist = arg('dist', '') || join('/tmp', 'vw-hitch-fixes-page-dist')
@@ -108,6 +108,34 @@ try {
     !f4.walkedMidReset && !f4.finalWalk && f4.returnedToBegan,
     `Finding #4: KeyB during reset frames 0-3 does not spawn a body at the old spot (walkedMidReset=${f4.walkedMidReset}, finalWalk=${f4.finalWalk}, returnedToBegan=${f4.returnedToBegan})`,
   )
+
+  // Post-reset settled state check (#255): once reset() settles, no 'resetting' mode remains on the input stack,
+  // 'moving' is live again, me.frame() advances, and Space opens the parachute canopy in the air.
+  const fResetSettled = await page.evaluate(async () => {
+    const e = globalThis.engine
+    await e.reset()
+    const resettingLive = e.input.live('resetting')
+    const inputTop = e.input.top
+    const movingLive = e.input.live('moving')
+    e.me.walk(false)
+    e.pose.y += 80
+    e.me.walk(true)
+    const deadline = performance.now() + 8000
+    while (performance.now() < deadline && !(e.me.aloft && e.me.feet)) {
+      await new Promise((r) => setTimeout(r, 50))
+    }
+    const aloftBefore = e.me.aloft
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', bubbles: true }))
+    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Space', bubbles: true }))
+    await new Promise((r) => setTimeout(r, 300))
+    const canopyAfter = e.me.canopy
+    e.me.walk(false)
+    return { resettingLive, inputTop, movingLive, aloftBefore, canopyAfter }
+  })
+  check(
+    !fResetSettled.resettingLive && fResetSettled.inputTop !== 'resetting' && fResetSettled.movingLive && fResetSettled.aloftBefore && fResetSettled.canopyAfter,
+    `Post-reset settled: no 'resetting' mode remains, movement is live, and Space opens the canopy (${JSON.stringify(fResetSettled)})`,
+  )
   await page.close()
 
   // ── 2. SF realm lettering board far picture after blast + move away + reset ──
@@ -146,7 +174,7 @@ try {
   }
 
   const countBright = async (where) => {
-    const buf = await sfPage.screenshot()
+    const buf = await shotBuffer(sfPage, { requireCanvas: true })
     return sfPage.evaluate(async ({ b64, w }) => {
       const bmp = await createImageBitmap(await (await fetch(`data:image/png;base64,${b64}`)).blob())
       const c = new OffscreenCanvas(bmp.width, bmp.height)

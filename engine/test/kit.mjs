@@ -421,6 +421,7 @@ export async function shotBuffer(page, { clip, requireCanvas = false } = {}) {
         await image.decode()
         const probe = new OffscreenCanvas(64, 36).getContext('2d')
         probe.drawImage(image, 0, 0, 64, 36)
+        image.src = ''
         const pixels = probe.getImageData(0, 0, 64, 36).data
         for (let i = 3; i < pixels.length; i += 4) {
           if (pixels[i] < 255) throw Error('realm screenshot is missing its opaque world canvas')
@@ -430,7 +431,7 @@ export async function shotBuffer(page, { clip, requireCanvas = false } = {}) {
     return png
   } finally {
     if (frame) {
-      await frame.evaluate((pictures) => { for (const p of pictures ?? []) p.remove() }).catch(() => {})
+      await frame.evaluate((pictures) => { for (const p of pictures ?? []) { p.src = ''; p.remove() } }).catch(() => {})
       await frame.dispose().catch(() => {})
     }
     if (holdId !== null) {

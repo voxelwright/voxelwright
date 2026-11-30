@@ -949,8 +949,9 @@ try {
           await page.waitForTimeout(300)
         }
       }
-      // Falling, then under the canopy: put up in the air over the roof.
-      const up = () => page.evaluate(() => { const e = globalThis.engine, s = e.explore.stand; e.me.walk(false); Object.assign(e.pose, { x: s.x / 10 + 4, y: e.pose.y + 60, z: s.z / 10 + 2 }); e.me.walk(true) })
+      // Falling, then under the canopy: put high enough over the roof (+120 m) that even two 3x-DPR `fall` screenshots
+      // and the canopy settle wait + screenshots never touch the street below before `canopy` is checked (#255).
+      const up = () => page.evaluate(() => { const e = globalThis.engine, s = e.explore.stand; e.me.walk(false); Object.assign(e.pose, { x: s.x / 10 + 4, y: e.pose.y + 120, z: s.z / 10 + 2 }); e.me.walk(true) })
       await up()
       await until(page, () => globalThis.engine.me.aloft && globalThis.engine.me.feet, 10_000)
       await page.waitForTimeout(700)
@@ -970,8 +971,12 @@ try {
         await page.touchscreen.tap(k[0], k[1])
       } else await page.keyboard.press('Space')
       await page.waitForTimeout(1400)
-      const hung = await page.evaluate(() => globalThis.engine.me.canopy)
-      check(hung, 'the canopy opens in the air')
+      const hung = await page.evaluate(() => {
+        const e = globalThis.engine, f = e.me.feet
+        const agl = f ? Math.round((f.at[1] / 10 - e.ground(f.at[0] / 10, f.at[2] / 10)) * 10) / 10 : null
+        return { canopy: e.me.canopy, aloft: e.me.aloft, on: e.me.on, agl, inputTop: e.input.top, resetting: e.input.live('resetting') }
+      })
+      check(hung.canopy && hung.aloft && !hung.resetting, `the canopy opens in the air (${JSON.stringify(hung)})`)
       await look('canopy', 'under the canopy')
       // The Sky panel (the page with no switch), after the fall and the canopy (what the line hears is said over the picture a while): the line to say something to the city on, opened by its Say key (a phone
       // has no Enter or slash), and the graphics presets, kept in this browser.
