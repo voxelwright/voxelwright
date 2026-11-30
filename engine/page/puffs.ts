@@ -117,20 +117,25 @@ ${SUNLIT}
 ${localLightsEval()}
 
 // Procedural town street lamps (matching pieces.ts / march.ts 1280x800 block grid) so town night smoke catches lamp glow.
+// The pool is the world's (march-shade.ts): squared, so smoke mid-block is as dark as the street under it (#255: summed
+// straight, it glowed amber between the lamps). Smoke scatters light every way, so it takes what faces the lamps, not
+// what faces up.
 fn puffTownLamps(at: vec3f, n: vec3f) -> f32 {
   let worldXZ = at.xz + vec2f(g.fog.w, g.fogTint.a);
   let out = (floor(worldXZ / vec2f(1280.0, 800.0)) + 0.5) * vec2f(1280.0, 800.0) - vec2f(700.0, 4070.0);
   if (dot(out, out) >= 35000.0 * 35000.0) { return 0.0; }
   let block = worldXZ - floor(worldXZ / vec2f(1280.0, 800.0)) * vec2f(1280.0, 800.0);
   var pool = 0.0;
+  var aim = 0.0;
   for (var k = 0; k < 9; k++) {
     let lamp = array<vec2f, 9>(vec2f(23.0, 9.0), vec2f(131.0, 23.0), vec2f(9.0, 117.0), vec2f(117.0, 131.0), vec2f(369.0, 35.0), vec2f(673.0, 105.0), vec2f(977.0, 35.0), vec2f(35.0, 361.0), vec2f(105.0, 581.0))[k];
     var to = lamp - block;
     to -= round(to / vec2f(1280.0, 800.0)) * vec2f(1280.0, 800.0);
-    let line = vec3f(to.x, 60.0, to.y);
-    pool += (0.35 + 0.65 * max(dot(n, normalize(line)), 0.0)) / (1.0 + dot(to, to) / 6400.0);
+    let each = 1.0 / (1.0 + dot(to, to) / 6400.0);
+    pool += each;
+    aim += each * (0.35 + 0.65 * max(dot(n, normalize(vec3f(to.x, 60.0, to.y))), 0.0));
   }
-  return min(pool, 1.3);
+  return min(pool * pool, 1.2) * aim / max(pool, 0.0001);
 }
 
 // Forward-scattering silver-lining & wrap-around glow from nearby local lights (fires, blasts, headlights, lamps).
