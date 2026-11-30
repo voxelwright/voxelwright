@@ -163,6 +163,12 @@ fn project(world: vec3f) -> vec4f {
 fn hash3(c: vec3f) -> f32 {
   return fract(sin(dot(c, vec3f(12.9898, 78.233, 37.719))) * 43758.5453);
 }
+// By night, a figure's own light (#255): the fill from the eye's side (irradiance, as on its clothes; the brighter a
+// colour the less of it, so a face, a white shirt or a red bag is not lit up), the cool light on its edges, and the
+// sheen of hair (dark hair by night is its sheen, or a black hole where the head is).
+const PEOPLE_NIGHT_FILL = vec3f(0.62, 0.64, 0.74);
+const PEOPLE_NIGHT_EDGE = vec3f(0.040, 0.048, 0.066);
+const PEOPLE_NIGHT_SHEEN = vec3f(0.012, 0.014, 0.020);
 // The street lamps' light on a face: the same nine places a block as the town's rule and the marcher's (city.rs,
 // march.ts lit), each lamp's head 68 cells over the ground.
 fn lamplight(at: vec3f, n: vec3f, feet: f32) -> f32 {
@@ -265,6 +271,19 @@ struct Lit { @location(0) colour: vec4f, @builtin(frag_depth) depth: f32 }
     col += albedo * vec3f(1.0, 0.78, 0.48) * min(lamplight(lampAt, facing, in.more.z), 1.3) * g.weather.z * 1.5;
     // And what comes start windows and signs all round: without it a street at night is cut-outs.
     col += albedo * vec3f(0.9, 0.8, 0.7) * 0.06 * g.weather.z;
+  }
+  // By night a figure is lit as a film lights its people in the dark: the world's night fill is the sky's and the
+  // town's glow, too little to show a body's form and clothes against a street with its lamps' pools and their gleam
+  // when wet, and the one we play read as a cut-out from behind. A soft fill from the eye's side shows the clothes in
+  // their own colour; a cool light where the body turns away parts it from what is behind, and hair has its sheen. It is
+  // a person's alone (a car by night is lit by the street, not by itself) and the dark's alone: none by day.
+  let night = 1.0 - smoothstep(0.1, 0.5, g.day);
+  if (night > 0.0) {
+    let toEye = max(dot(facing, -rd), 0.0);
+    let bright = max(albedo.r, max(albedo.g, albedo.b));
+    col += albedo / (1.0 + 3.0 * bright) * PEOPLE_NIGHT_FILL * (0.4 + 0.6 * toEye) * open * night;
+    col += (PEOPLE_NIGHT_EDGE + albedo * 0.25) * pow(1.0 - toEye, 2.0) * (0.6 + 0.4 * max(facing.y, 0.0)) * night;
+    if (made == ${HAIR}u) { col += PEOPLE_NIGHT_SHEEN * (0.5 + 0.5 * max(facing.y, 0.0)) * night; }
   }
   if (localLights.info.x > 0u) {
     col += evalLocalLights(seen + u.eye, facing, rd, albedo, rough, 0.0, 0.0);
