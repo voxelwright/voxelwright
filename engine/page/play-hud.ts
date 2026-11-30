@@ -555,7 +555,8 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
 
   /* Wand key (non-wheel modes) & wand bar. */
   /* (Under the street's name, which stands at the top left by touch; 44 px tall to hit, game-hud rule 16.) */
-  html[data-hud] [data-panel="wand-take"] { bottom: auto; top: calc(env(safe-area-inset-top, 0px) + 130px); left: max(14px, calc(env(safe-area-inset-left) + 14px)); }
+  /* (138: the name's pill ends near 125, and the key's raised voxel cap needs a clear gap under it, as on its side.) */
+  html[data-hud] [data-panel="wand-take"] { bottom: auto; top: calc(env(safe-area-inset-top, 0px) + 138px); left: max(14px, calc(env(safe-area-inset-left) + 14px)); }
   html:not(.first)[data-hud] [data-panel="wand-take"] button.vx-button { block-size: 44px; min-block-size: 44px; }
   html[data-hud] [data-panel="wand-take"] .vx-kbd { display: none; }
   /* (Upright with a wand key, context and quiet, under that key; with the wheel, and on its side, where it was: lower it
