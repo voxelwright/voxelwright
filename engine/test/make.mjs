@@ -212,10 +212,12 @@ try {
   // No place near will take it: it is held, and put where the asker says next, or there with the place cleared.
   const markHall = await done()
   const big = { name: 'a hall', size: [64, 30, 64], parts: [['box', 'brick', 'own', 0, 0, 0, 64, 30, 64]] }
-  const shut = await make({ wish: 'a hall', world, where: { from: [700, 172, 3990], toward: [0, -1, -0.01] }, journal, model: kept(big) })
+  // Deep inside the row of houses (more than site()'s 8 m search radius north of the street at z = 4010).
+  const house = { from: [700, 182, 3880], toward: [0, -1, -0.01] }
+  const shut = await make({ wish: 'a hall', world, where: house, journal, model: kept(big) })
   if (shut.state === 'held') {
     check((await done()) === markHall, `a thing no place near will take is held, not thrown away (${say(shut)})`)
-    const here2 = await put({ hold: shut.hold, world, where: { from: [700, 172, 3990], toward: [0, -1, -0.01] }, clear: true, journal })
+    const here2 = await put({ hold: shut.hold, world, where: house, clear: true, journal })
     const inside = here2.origin ? await at(world, [here2.origin[0], here2.origin[1] + 29, here2.origin[2]]) : {}
     check(here2.state === 'there' && inside.material === 8 && (await done()) > markHall + 1, `put there with the place cleared, it stands where the house was (${say(here2)})`)
   } else check(false, `a hall aimed into a house should have been held (${say(shut)})`)

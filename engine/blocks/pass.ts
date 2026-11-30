@@ -9,7 +9,7 @@
 // as the colour it was given. The picture is transparent where nothing is, with colour already times alpha.
 //
 // In the world (`world: true`) a part is placed by the caller's matrix and tested against the world's depth. Its
-// colours are written at 0.8 and go through the world's last pass.
+// colours are scaled by `GLOWS_OVER` and go through the world's last pass.
 //
 // Axes are the kit's: x right, y down, z towards the viewer, z = 0 the page.
 import { DEPTH, GLOWS_OVER, shader } from '../probe/gpu.ts'

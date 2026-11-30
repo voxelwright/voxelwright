@@ -412,6 +412,37 @@ def key_of(chroma):
     return float(best), name
 
 
+def _onset_count(o, sr, hop):
+    """Böck et al. (2012) greedy peak picker matching librosa.onset.onset_detect without numba's gufunc (which segfaults under numpy 2.5/numba 0.68 on arm64)."""
+    x = np.asarray(o, dtype=np.float64)
+    if x.size == 0 or not np.all(np.isfinite(x)):
+        return 0
+    x = x - np.min(x)
+    x = x / (np.max(x) + float(np.finfo(x.dtype).tiny))
+    if not x.any():
+        return 0
+    pre_max = int(np.ceil(0.03 * sr // hop))
+    post_max = int(np.ceil(0.00 * sr // hop + 1))
+    pre_avg = int(np.ceil(0.10 * sr // hop))
+    post_avg = int(np.ceil(0.10 * sr // hop + 1))
+    wait = int(np.ceil(0.03 * sr // hop))
+    delta = 0.07
+    N = x.shape[0]
+    count = 0
+    if x[0] >= np.max(x[: min(post_max, N)]) and x[0] >= np.mean(x[: min(post_avg, N)]) + delta:
+        count += 1
+        n = wait + 1
+    else:
+        n = 1
+    while n < N:
+        if x[n] == np.max(x[max(0, n - pre_max) : min(n + post_max, N)]) and x[n] >= np.mean(x[max(0, n - pre_avg) : min(n + post_avg, N)]) + delta:
+            count += 1
+            n += wait + 1
+        else:
+            n += 1
+    return count
+
+
 def music(yn):
     x = librosa.resample(yn.mean(axis=0), orig_sr=SR, target_sr=22050, res_type="soxr_mq")
     sr, hop = 22050, 512
@@ -443,7 +474,7 @@ def music(yn):
     ac = ac / (ac[0] + EPS)
     lo, hi = int(0.25 * sr / hop), int(2.0 * sr / hop)
     out["pulse"] = float(np.max(ac[lo:hi])) if len(ac) > hi else 0.0
-    out["onsets"] = float(len(librosa.onset.onset_detect(onset_envelope=o, sr=sr, hop_length=hop)) / (len(x) / sr))
+    out["onsets"] = float(_onset_count(o, sr, hop) / (len(x) / sr))
     # Repetition against novelty, from timbre and harmony together in half-second steps.
     M = librosa.feature.mfcc(y=x, sr=sr, n_mfcc=13, hop_length=hop)[1:, : C.shape[1]]
     step = int(0.5 * sr / hop)

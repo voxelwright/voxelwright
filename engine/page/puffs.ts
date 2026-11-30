@@ -476,9 +476,16 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
     const h = Math.imul(cx, 73856093) ^ Math.imul(cy, 19349663) ^ Math.imul(cz, 83492791)
     return (h >>> 0) & 65535
   }
+  let gridSolidsStale = false
   const feedGrid = (at: readonly [number, number, number], density: number, temp: number, vy = 0) => {
     if (!grid || !solidSampler) return
-    if (!grid.isInitialized) grid.recenter(at[0], at[1], at[2], solidSampler)
+    if (!grid.isInitialized || grid.activeCount === 0) {
+      grid.recenter(at[0], at[1], at[2], solidSampler)
+      if (gridSolidsStale) {
+        grid.refreshSolids(solidSampler)
+        gridSolidsStale = false
+      }
+    }
     grid.inject(at[0], at[1], at[2], density, temp, 0, vy, 0)
   }
 
@@ -516,7 +523,10 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       }
     },
     refreshSmokeSolids(bounds) {
-      if (grid && solidSampler && grid.isInitialized) grid.refreshSolids(solidSampler, bounds)
+      if (grid && solidSampler && grid.isInitialized) {
+        if (grid.activeCount > 0) grid.refreshSolids(solidSampler, bounds)
+        else gridSolidsStale = true
+      }
     },
     light(from, isDay) { sun = from; sunLength = Math.hypot(sun[0], sun[1], sun[2]); day = isDay },
     lights(sink) {
@@ -797,8 +807,8 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       if (billowsEnabled && billowsInst.hasWork(view.eye)) {
         billowsInst.draw(encoder, to, view, sun, day)
       }
-      if (grid && solidSampler) grid.recenter(view.eye[0], view.eye[1], view.eye[2], solidSampler)
       const gridActive = !!grid && grid.activeCount > 0
+      if (gridActive && solidSampler) grid!.recenter(view.eye[0], view.eye[1], view.eye[2], solidSampler)
       if (!live && !gridActive) return
       const anchor = view.eye.map((e) => Math.floor(e / 64) * 64)
       // The furthest first: each covers what is behind it.

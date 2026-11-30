@@ -3,18 +3,28 @@
 // an empty folder made for it. Why each flag: .agents/skills/claude-code-headless/SKILL.md.
 import { spawn } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 
 /** Only what the binary needs to find itself and its login: nothing else of the asker's shell goes with it. */
 const ENV = ['HOME', 'PATH', 'USER', 'LOGNAME', 'TMPDIR', 'LANG', 'SHELL']
+
+/** A temp folder whose path does not name the asker (TMPDIR under a user's home falls back to /tmp on POSIX). */
+const neutralTmp = () => {
+  const t = tmpdir()
+  try {
+    const me = userInfo().username
+    if (me && t.includes(me) && process.platform !== 'win32') return '/tmp'
+  } catch { /* no user info */ }
+  return t
+}
 
 /**
  * One reply to one prompt, and to the pictures that come with it ({ type, data: base64 }), if any. Resolves to { text, model, ms, cost, tokens } or throws: on a run that fails, is too
  * slow (it is stopped), says it had a tool or a server after all, or ends without a result.
  */
 export async function reply({ system, prompt, pictures = [], model = 'opus', effort, binary = 'claude', limit = 240_000 }) {
-  const cwd = await mkdtemp(join(tmpdir(), 'thing-'))
+  const cwd = await mkdtemp(join(neutralTmp(), 'thing-'))
   const env = Object.fromEntries(ENV.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]]))
   env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1'
   const args = ['-p', '--model', model, '--system-prompt', system, '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands', '--no-session-persistence', '--output-format', 'stream-json', '--verbose']

@@ -29,7 +29,7 @@ node test/blocks.mjs
 ```
 
 It starts this folder's server on a free port, drives `proof/check.html` in the installed
-Chrome with WebGPU, and prints `ok` or `FAIL` per line, then `PASSED`. It is the `blocks` entry
+Chrome with WebGPU (comparing shaded world colours against `GLOWS_OVER` from `probe/gpu.ts`), and prints `ok` or `FAIL` per line, then `PASSED`. It is the `blocks` entry
 in `npm run check`.
 
 ## See the kit drawn by it

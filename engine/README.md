@@ -119,7 +119,7 @@ node replay.mjs <bundle.json>     # deterministically replay a saved feedback or
 
 Iterate with `--changed`, then run everything once on the head you report. `test/changed.mjs` maps files to checks. Every module of the page comes in through `page/main.ts`, so a change there or in the core runs everything.
 
-Checks that draw share the machine's one GPU, so each waits for a turn (`turn` in `test/kit.mjs`). The page checks run two at a time, so the times they print are not for quoting. Use `test/bench.mjs` or `test/paired.mjs` to measure. Page checks drive the real page in the installed Chrome. `test/make.mjs` puts kept replies in a model's place, so it proves the plumbing, not a model.
+Checks that draw share the machine's one GPU through a renewable lease (`turn` and `quiet` in `test/kit.mjs`, tested by `test/turns.mjs`): holders renew a heartbeat (`ENGINE_TURN_LEASE`, 120 s default) up to a maximum hold (`ENGINE_TURN_MAX`, 3600 s default; long runs like `street` declare a longer `maxMs`). A stale or over-limit turn is reclaimed atomically with a log of who held it, for how long and why, its child test browser is signalled (`ENGINE_TURN_KILL_BROWSER=0` disables), and the old holder fails loudly on its next lock call rather than drawing concurrently. The page checks run two at a time, so the times they print are not for quoting. Use `test/bench.mjs` or `test/paired.mjs` to measure. Page checks drive the real page in the installed Chrome. `test/make.mjs` puts kept replies in a model's place, so it proves the plumbing, not a model.
 
 ## Where to read more
 
