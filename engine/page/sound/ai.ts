@@ -10,6 +10,7 @@
 //   - automatic fallback to AudioWorklet synthesis (`dsp.ts`) for playable instruments, custom realm-rule
 //     patches (`plugins/sound`, `kept/`), custom realm-rule musical modes, and any ungenerated cue.
 
+import { BUDGET, DEVICE } from '../bay.ts'
 import { BUS, CEILING, SET } from './dsp.ts'
 import type { Patch } from './patch.ts'
 
@@ -327,8 +328,11 @@ export function createAiAudio(
   headBusGain.gain.value = 1
   headBusGain.connect(masterGain)
 
-  // Decoded buffer cache, failed-asset memory & in-flight promises (dedupes fetches).
+  // Decoded buffer cache (LRU-bounded by BUDGET.audioCacheBytes so phones never pin hundreds of MB of PCM),
+  // failed-asset memory & in-flight promises (dedupes fetches).
   const buffers = new Map<string, AudioBuffer>()
+  let bufferBytes = 0
+  const audioBytes = (buf: AudioBuffer) => buf.length * Math.max(1, buf.numberOfChannels) * 4
   const loading = new Map<string, Promise<AudioBuffer | null>>()
   const failed = new Set<string>()
   const lastVarIndex = new Map<string, number>()
@@ -340,6 +344,27 @@ export function createAiAudio(
   const stationTrackIndices = new Map<string, number>()
   let trackToken = 0
   let sfxPlayed = 0
+
+  const isBufferInUse = (buf: AudioBuffer): boolean => {
+    for (const b of activeBeds.values()) if (b.source.buffer === buf) return true
+    for (const t of activeTracks.values()) if (t.source.buffer === buf) return true
+    return false
+  }
+  const touchBuffer = (relFile: string): AudioBuffer | undefined => {
+    const cached = buffers.get(relFile)
+    if (cached) { buffers.delete(relFile); buffers.set(relFile, cached) }
+    return cached
+  }
+  const evictBuffers = () => {
+    const cap = BUDGET.audioCacheBytes
+    if (bufferBytes <= cap) return
+    for (const [key, buf] of buffers) {
+      if (bufferBytes <= cap) break
+      if (isBufferInUse(buf)) continue
+      buffers.delete(key)
+      bufferBytes = Math.max(0, bufferBytes - audioBytes(buf))
+    }
+  }
 
   // Cached SET parameter values for smooth cross-parameter beds (cover, engine kind/load/boost, waymo AVAS, fire pan/lp, etc.).
   const setVals = new Float32Array(31)
@@ -353,7 +378,7 @@ export function createAiAudio(
 
   const loadBuffer = (relFile: string): Promise<AudioBuffer | null> => {
     if (!manifestBaseUrl || failed.has(relFile)) return Promise.resolve(null)
-    const cached = buffers.get(relFile)
+    const cached = touchBuffer(relFile)
     if (cached) return Promise.resolve(cached)
     const inflight = loading.get(relFile)
     if (inflight) return inflight
@@ -363,8 +388,14 @@ export function createAiAudio(
       .then((res) => (res.ok ? res.arrayBuffer() : null))
       .then((ab) => (ab ? context.decodeAudioData(ab) : null))
       .then((decoded) => {
-        if (decoded) buffers.set(relFile, decoded)
-        else failed.add(relFile)
+        if (decoded) {
+          const prev = buffers.get(relFile)
+          if (prev) bufferBytes = Math.max(0, bufferBytes - audioBytes(prev))
+          buffers.delete(relFile)
+          buffers.set(relFile, decoded)
+          bufferBytes += audioBytes(decoded)
+          evictBuffers()
+        } else failed.add(relFile)
         loading.delete(relFile)
         return decoded
       })
@@ -589,9 +620,10 @@ export function createAiAudio(
       gain.connect(musicInput)
 
       if (multiTrack) {
-        // Preload the next track in the station playlist so track transitions are gapless.
+        // Preload the next track in the station playlist so track transitions are gapless (skip on phone so two
+        // decoded 35+ MB stereo PCM tracks are not held simultaneously, #255).
         const nextIdx = (desiredIdx + 1) % playlist.length
-        if (playlist[nextIdx]?.file) void loadBuffer(playlist[nextIdx].file)
+        if (DEVICE !== 'phone' && playlist[nextIdx]?.file) void loadBuffer(playlist[nextIdx].file)
         src.onended = () => {
           const still = wantedTracks.get(channel)
           if (!still || still.token !== myToken || mode !== 'ai') return
@@ -604,6 +636,7 @@ export function createAiAudio(
       const active: ActiveTrack = { mood, trackIndex: desiredIdx, source: src, gain, filter, baseBpm }
       applyTrackControls(active, latest.pace, latest.drive)
       activeTracks.set(channel, active)
+      evictBuffers()
     }
 
     const cached = buffers.get(fileToPlay)
@@ -941,12 +974,13 @@ export function createAiAudio(
     lastVarIndex.set(cue, idx)
 
     const file = entry.files[idx]
-    let buf = buffers.get(file)
+    let buf = touchBuffer(file)
     if (!buf) {
-      // Kick off lazy decode for all variations of this cue; fall back to another cached variation if one is ready.
-      for (const f of entry.files) void loadBuffer(f)
+      // On phones decode only the selected variation lazily; desktop/tablet warm all variations of the cue.
+      if (DEVICE === 'phone') void loadBuffer(file)
+      else for (const f of entry.files) void loadBuffer(f)
       for (const f of entry.files) {
-        const alt = buffers.get(f)
+        const alt = touchBuffer(f)
         if (alt) { buf = alt; break }
       }
       if (!buf) return false
@@ -1004,7 +1038,11 @@ export function createAiAudio(
 
   const warmup = (cues: string[] = []) => {
     if (!manifest || mode !== 'ai') return
-    for (const bed of Object.values(manifest.beds)) void loadBuffer(bed.file)
+    // On phones skip eager decode of all ~16 ambient beds (~56 MB uncompressed stereo float32 PCM at boot);
+    // `set()` lazy-loads each bed on demand the moment its level rises above 0.005 (#255).
+    if (DEVICE !== 'phone') {
+      for (const bed of Object.values(manifest.beds)) void loadBuffer(bed.file)
+    }
     for (const cue of cues) {
       const entry = manifest.sfx[cue]
       if (entry?.files?.[0]) void loadBuffer(entry.files[0])

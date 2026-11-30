@@ -30,8 +30,31 @@ const query = new URLSearchParams(globalThis.location?.search ?? '')
 export const PACKS_ENABLED = query.get('packs') !== '0'
 
 const decoder = new TextDecoder()
-const packCache = new Map<string, Promise<Map<string, Uint8Array<ArrayBuffer>> | null>>()
-const MAX_CACHED_PACKS = 24
+interface CachedPack {
+  promise: Promise<Map<string, Uint8Array<ArrayBuffer>> | null>
+  bytes: number
+}
+const packCache = new Map<string, CachedPack>()
+let maxCachedPacks = 24
+let maxCachedBytes = 128 << 20
+let cachedBytes = 0
+
+/** Sets the LRU count and byte ceiling for cached VXPK release packs (called from bay.ts per device tier, #255). */
+export function setPackBudget(packs: number, bytes: number): void {
+  maxCachedPacks = Math.max(1, packs | 0)
+  maxCachedBytes = Math.max(1 << 20, bytes | 0)
+  evictPacks()
+}
+
+function evictPacks(): void {
+  while (packCache.size > maxCachedPacks || (packCache.size > 1 && cachedBytes > maxCachedBytes)) {
+    const oldest = packCache.entries().next().value
+    if (!oldest) break
+    const [url, entry] = oldest
+    cachedBytes -= entry.bytes
+    packCache.delete(url)
+  }
+}
 
 /** Decodes a VXPK binary buffer into a map of member path -> byte view. Throws on malformed input. */
 export function unpack(bytes: Uint8Array<ArrayBuffer>): Map<string, Uint8Array<ArrayBuffer>> {
@@ -52,27 +75,38 @@ export function unpack(bytes: Uint8Array<ArrayBuffer>): Map<string, Uint8Array<A
   return out
 }
 
-/** Fetches and caches a pack by URL (bounded LRU; evicted packs remain in browser/SW cache). Returns null on error. */
+/** Fetches and caches a pack by URL (bounded LRU by count and bytes; evicted packs remain in browser/SW cache). Returns null on error. */
 export function fetchPack(url: string): Promise<Map<string, Uint8Array<ArrayBuffer>> | null> {
   if (!PACKS_ENABLED) return Promise.resolve(null)
-  let p = packCache.get(url)
-  if (p) {
+  const existing = packCache.get(url)
+  if (existing) {
     // Refresh LRU order.
     packCache.delete(url)
-    packCache.set(url, p)
-    return p
+    packCache.set(url, existing)
+    return existing.promise
   }
-  p = fetch(url).then(async (r) => {
+  const entry: CachedPack = { promise: Promise.resolve(null), bytes: 0 }
+  const p = fetch(url).then(async (r) => {
     if (!r.ok) return null
-    const bytes = new Uint8Array(await r.arrayBuffer())
-    return unpack(bytes)
+    const buf = await r.arrayBuffer()
+    const bytes = new Uint8Array(buf)
+    const map = unpack(bytes)
+    if (packCache.get(url) === entry) {
+      entry.bytes = bytes.byteLength
+      cachedBytes += entry.bytes
+      evictPacks()
+    }
+    return map
   }).catch(() => null)
-  packCache.set(url, p)
-  p.then((m) => { if (!m && packCache.get(url) === p) packCache.delete(url) })
-  if (packCache.size > MAX_CACHED_PACKS) {
-    const oldest = packCache.keys().next().value
-    if (oldest !== undefined) packCache.delete(oldest)
-  }
+  entry.promise = p
+  packCache.set(url, entry)
+  p.then((m) => {
+    if (!m && packCache.get(url) === entry) {
+      cachedBytes -= entry.bytes
+      packCache.delete(url)
+    }
+  })
+  evictPacks()
   return p
 }
 

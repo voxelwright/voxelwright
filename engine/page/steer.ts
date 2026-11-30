@@ -26,9 +26,11 @@ export interface SteerInput {
   clocked: boolean
   calm: boolean
   fixed: boolean
+  /** Upper bound on steered render scale (defaults to 1.0; phones cap at BUDGET.maxRenderScale, #255). */
+  maxScale?: number
 }
 
-const quantize = (v: number) => Math.round(Math.max(0.3, Math.min(1, v)) * 20) / 20
+const quantize = (v: number, max = 1) => Math.round(Math.max(0.3, Math.min(max, v)) * 20) / 20
 
 /**
  * Updates `state` in place for one frame and returns `true` when `scale` changed.
@@ -42,7 +44,7 @@ const quantize = (v: number) => Math.round(Math.max(0.3, Math.min(1, v)) * 20) /
  * iOS Metal swapchain backpressure from masquerading as CPU-bound work and locking scale at 1.0 (#155).
  */
 export function steerScale(s: SteerState, input: SteerInput): boolean {
-  const { budget, gap, frameMs, cpuMs, workCpuMs, gpuMs, marchMs, fixedGpuMs = 0, clocked, calm, fixed } = input
+  const { budget, gap, frameMs, cpuMs, workCpuMs, gpuMs, marchMs, fixedGpuMs = 0, clocked, calm, fixed, maxScale = 1 } = input
   const mainCpuMs = workCpuMs ?? cpuMs
   const extraGpu = fixedGpuMs > 0 ? fixedGpuMs : 0
   const marchBudget = Math.max(2, 0.6 * budget - extraGpu)
@@ -52,7 +54,7 @@ export function steerScale(s: SteerState, input: SteerInput): boolean {
 
   if (calm) {
     if (!clocked || gpuMs <= 0 || --s.held > 0) return false
-    const next = quantize(s.scale * Math.sqrt(marchBudget / gpuMs))
+    const next = quantize(s.scale * Math.sqrt(marchBudget / gpuMs), maxScale)
     if (next !== s.scale) { s.scale = next; s.held = 20; return true }
     return false
   }
@@ -63,7 +65,7 @@ export function steerScale(s: SteerState, input: SteerInput): boolean {
   // Two late frames close together with a trustworthy GPU clock saying march + TAA exceeded budget: drop immediately.
   s.lateRun = s.lateRun * 0.85 + (gap > budget * 1.4 ? 1 : 0)
   if (s.lateRun >= 1.4 && clocked && totalMarchMs > budget && s.scale > 0.3) {
-    const fits = quantize(Math.min(s.scale - 0.05, s.scale * Math.sqrt(marchBudget / Math.max(marchMs, 0.1))))
+    const fits = quantize(Math.min(s.scale - 0.05, s.scale * Math.sqrt(marchBudget / Math.max(marchMs, 0.1))), maxScale)
     s.lateRun = 0
     if (fits !== s.scale) { s.scale = fits; s.held = 20; s.sinceDrop = 0; return true }
     return false
@@ -88,7 +90,7 @@ export function steerScale(s: SteerState, input: SteerInput): boolean {
     want = s.scale + 0.05
   }
 
-  const next = quantize(want)
+  const next = quantize(want, maxScale)
   if (next === s.scale) return false
   const dropped = next < s.scale
   s.scale = next

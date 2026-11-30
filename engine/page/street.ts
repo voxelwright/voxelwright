@@ -28,7 +28,8 @@ import { NAMED as NAMED_MOVES } from './moves.ts'
 import { unrun } from './runs.ts'
 import { POLISHED } from './spells.ts'
 import { faces as facesOf } from './fine.ts'
-import { lent } from './lent.ts'
+import { lent, type SharedLent } from './lent.ts'
+import { BUDGET, DEVICE } from './bay.ts'
 import { LOCAL } from './local.ts'
 import { PACKS_ENABLED, readPackedJson, squarePackName } from './pack.ts'
 import { buildLidarDomeBorns, buildRobotaxiModel, buildStationBorns, ROBOTAXI_SERVICES, type RobotaxiModel, type RobotaxiService, type StationBorns } from './robotaxi.ts'
@@ -586,6 +587,7 @@ export interface Street {
   readonly ms: number
   /** Recorded errors from malformed life squares dropped during time-sliced ingestion (#255). */
   readonly ingestErrors: readonly { name: string; error: string }[]
+  readonly squares: number
   readonly ready: boolean
 }
 
@@ -632,18 +634,21 @@ export function street(o: {
   onRobotaxiAudio?: (info: { kind: 'stuck' | 'hazard' | 'lidar' | 'brake' | 'support' | 'reverse' | 'yield'; at: [number, number, number] }) => void
   /** Updated each frame with the nearest audible autonomous robotaxi for spatialized exterior AVAS hum, or null when none are nearby. */
   onWaymoNear?: (info: { at: [number, number, number]; speed: number; stuck: boolean } | null) => void
+  /** Optional shared `streetfaces.ts` lent worker pool (used on phones so two Wasm face workers never coexist, #255). */
+  facePool?: SharedLent | null
 }): Street {
   // ── The graph, a square at a time ──
   const walkGraph: WalkGraph = createWalkGraph()
   const roads = new Map<string, Road>(), roadsFrom = new Map<number, Road[]>(), roadsTo = new Map<number, Road[]>(), ways = new Map<number, Set<number>>()
-  const slots: Slot[] = [], lines: Line[] = []
+  const slots: (Slot | null)[] = [], lines: Line[] = []
+  const freeSlots: number[] = [], freeHeads: number[] = []
   /** The signal heads (sf/life.py): where each post stands, and the road whose lights it shows. */
-  const heads: { key: string; x: number; z: number; piece: Piece | null; shown: string; curbed?: boolean }[] = [], headGrid = new Map<number, number[]>()
+  const heads: ({ key: string; x: number; z: number; piece: Piece | null; shown: string; curbed?: boolean } | null)[] = [], headGrid = new Map<number, number[]>()
   const GRID = 1000
   const roadGrid = new Map<number, Road[]>(), slotGrid = new Map<number, number[]>()
   const cell = (gx: number, gz: number) => gx * 100003 + gz
-  const file = (grid: Map<number, unknown[]>, x0: number, z0: number, x1: number, z1: number, v: unknown) => {
-    for (let gx = Math.floor(x0 / GRID); gx <= Math.floor(x1 / GRID); gx++) for (let gz = Math.floor(z0 / GRID); gz <= Math.floor(z1 / GRID); gz++) { const k = cell(gx, gz); let l = grid.get(k); if (!l) grid.set(k, l = []); l.push(v) }
+  const file = (grid: Map<number, unknown[]>, x0: number, z0: number, x1: number, z1: number, v: unknown, keysOut?: Set<number>) => {
+    for (let gx = Math.floor(x0 / GRID); gx <= Math.floor(x1 / GRID); gx++) for (let gz = Math.floor(z0 / GRID); gz <= Math.floor(z1 / GRID); gz++) { const k = cell(gx, gz); let l = grid.get(k); if (!l) grid.set(k, l = []); l.push(v); if (keysOut) keysOut.add(k) }
   }
   const box = (p: Ring) => { let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity; for (let i = 0; i < p.length; i += 2) { x0 = Math.min(x0, p[i]); x1 = Math.max(x1, p[i]); z0 = Math.min(z0, p[i + 1]); z1 = Math.max(z1, p[i + 1]) } return [x0, z0, x1, z1] as const }
   let index: { life: Record<string, { path: string }>; transit?: { path: string } } | null = null
@@ -653,7 +658,17 @@ export function street(o: {
   const busPieces: BusPiece[] = []
   let routed = false
   const squares = new Map<string, 'asked' | 'held' | 'failed'>()
+  interface SquareRecord {
+    roadList: Road[]
+    roadGridKeys: Set<number>
+    slotIdxs: number[]
+    slotGridKeys: Set<number>
+    headIdxs: number[]
+    headGridKeys: Set<number>
+  }
+  const squareRecords = new Map<string, SquareRecord>()
   const rails: { a: number; b: number; p: Ring }[] = []
+  const railKeys = new Set<string>()
   type LifeSquare = { walk: number[][]; roads: (number | number[])[][]; park: number[]; rail: number[][]; heads?: number[][]; roadTags?: Record<string, { highway?: string; layer?: string | number; bridge?: string; tunnel?: string }> }
   type SquareIngest = { name: string; step: (budgetMs: number) => boolean; cancel: () => void }
   const ingestQueue: { s: LifeSquare; name: string }[] = []
@@ -677,12 +692,16 @@ export function street(o: {
     let roadIdx = 0
     let parkIdx = 0
     const mid = { x: 0, z: 0, tx: 0, tz: 0 }
+    const rec: SquareRecord = { roadList: [], roadGridKeys: new Set(), slotIdxs: [], slotGridKeys: new Set(), headIdxs: [], headGridKeys: new Set() }
     const step = (budgetMs: number): boolean => {
       const deadline = performance.now() + budgetMs
       if (phase === 0) {
         for (const [way, a, b, x, z] of s.heads ?? []) {
-          const n = heads.push({ key: `${way}/${a}/${b}`, x, z, piece: null, shown: '' }) - 1
-          file(headGrid, x, z, x, z, n)
+          const entry = { key: `${way}/${a}/${b}`, x, z, piece: null, shown: '' }
+          const n = freeHeads.length > 0 ? freeHeads.pop()! : heads.length
+          heads[n] = entry
+          rec.headIdxs.push(n)
+          file(headGrid, x, z, x, z, n, rec.headGridKeys)
         }
         phase = 1
       }
@@ -719,11 +738,12 @@ export function street(o: {
             const closedTunnel = tunnel || layer < 0
             const road: Road = { key, way, a, b, lanes: Math.max(1, Math.min(4, lanes)), flags, next: nexts, ctl: isMotorway || isRamp ? 0 : ctl, cls, wired: (flags & 8) !== 0, blocked: false, p, cum, len, open: closedTunnel ? false : null, weight, mx: mid.x, mz: mid.z, highway, bridge, tunnel, layer, hasBridge: bridge || layer > 0 ? true : undefined }
             roads.set(key, road)
+            rec.roadList.push(road)
             let from = roadsFrom.get(a); if (!from) roadsFrom.set(a, from = []); from.push(road)
             let to = roadsTo.get(b); if (!to) roadsTo.set(b, to = []); to.push(road)
             for (const n of [a, b]) { let w = ways.get(n); if (!w) ways.set(n, w = new Set()); w.add(way) }
             const [x0, z0, x1, z1] = box(p)
-            file(roadGrid, x0, z0, x1, z1, road)
+            file(roadGrid, x0, z0, x1, z1, road, rec.roadGridKeys)
           }
           if (roadIdx < s.roads.length && performance.now() >= deadline) return false
         }
@@ -735,22 +755,25 @@ export function street(o: {
           const end = Math.min(s.park.length, parkIdx + 1024)
           for (; parkIdx < end; parkIdx += 4) {
             const px = s.park[parkIdx], pz = s.park[parkIdx + 1]
-            const n = slots.push({ x: px, z: pz, yaw: s.park[parkIdx + 2] / 100, mapped: s.park[parkIdx + 3] === 1, seed: mix(px, pz) }) - 1
-            file(slotGrid, px, pz, px, pz, n)
+            const slot: Slot = { x: px, z: pz, yaw: s.park[parkIdx + 2] / 100, mapped: s.park[parkIdx + 3] === 1, seed: mix(px, pz) }
+            const n = freeSlots.length > 0 ? freeSlots.pop()! : slots.length
+            slots[n] = slot
+            rec.slotIdxs.push(n)
+            file(slotGrid, px, pz, px, pz, n, rec.slotGridKeys)
           }
           if (parkIdx < s.park.length && performance.now() >= deadline) return false
         }
         phase = 4
         if (performance.now() >= deadline) return false
       }
-      for (const r of s.rail) if (r[2] === 1) rails.push({ a: r[0], b: r[1], p: line(r, 3).p })
+      for (const r of s.rail) if (r[2] === 1) { const rk = `${r[0]}/${r[1]}`; if (!railKeys.has(rk)) { railKeys.add(rk); rails.push({ a: r[0], b: r[1], p: line(r, 3).p }) } }
       // (The rail's own joining is only for a release without transit routes.)
       if (!routed) joinRails()
       for (const l of [...tramLines, ...lines]) { l.lights!.length = 0; lightsDone.delete(l) }
       // A junction on a seam is whole only now: walks timed against half of it are timed again, and the cable cars'
       // timetables.
       junctions.clear(); timetables.clear(); cableBases.clear()
-      if (name) squares.set(name, 'held')
+      if (name) { squares.set(name, 'held'); squareRecords.set(name, rec) }
       return true
     }
     return { name, step, cancel: () => { walkStep?.cancel() } }
@@ -839,17 +862,91 @@ export function street(o: {
     }
     return fetch(new URL(relPath, o.life)).then((r) => (r.ok ? (r.json() as Promise<T>) : null), () => null)
   }
+  /** Evicts the furthest held street-life squares beyond `BUDGET.maxStreetSquares` so long drives stay O(1) in JS heap (#255). */
+  const evictFarSquares = (eye: readonly number[]) => {
+    const cap = BUDGET.maxStreetSquares
+    if (squareRecords.size <= cap) return
+    const keepMargin = BUDGET.streetRadius + 2000
+    const candidates: { name: string; d: number }[] = []
+    for (const name of squareRecords.keys()) {
+      const [x0, z0, x1, z1] = squareOf(name)
+      const d = Math.hypot(Math.max(x0 - eye[0], 0, eye[0] - x1), Math.max(z0 - eye[2], 0, eye[2] - z1))
+      if (d > keepMargin) candidates.push({ name, d })
+    }
+    if (!candidates.length) return
+    candidates.sort((a, b) => b.d - a.d)
+    for (const { name } of candidates) {
+      if (squareRecords.size <= cap) break
+      const rec = squareRecords.get(name)
+      if (!rec) continue
+      squareRecords.delete(name)
+      squares.delete(name)
+      walkGraph.removeSquare(name)
+      const dropRoads = new Set(rec.roadList)
+      for (const road of rec.roadList) {
+        if (roads.get(road.key) === road) roads.delete(road.key)
+        const rf = roadsFrom.get(road.a)
+        if (rf) { let w = 0; for (let i = 0; i < rf.length; i++) if (!dropRoads.has(rf[i])) rf[w++] = rf[i]; if (w === 0) roadsFrom.delete(road.a); else rf.length = w }
+        const rt = roadsTo.get(road.b)
+        if (rt) { let w = 0; for (let i = 0; i < rt.length; i++) if (!dropRoads.has(rt[i])) rt[w++] = rt[i]; if (w === 0) roadsTo.delete(road.b); else rt.length = w }
+        if (!roadsFrom.has(road.a) && !roadsTo.has(road.a)) ways.delete(road.a)
+        if (!roadsFrom.has(road.b) && !roadsTo.has(road.b)) ways.delete(road.b)
+      }
+      for (const k of rec.roadGridKeys) {
+        const list = roadGrid.get(k)
+        if (!list) continue
+        let w = 0
+        for (let i = 0; i < list.length; i++) if (!dropRoads.has(list[i])) list[w++] = list[i]
+        if (w === 0) roadGrid.delete(k)
+        else list.length = w
+      }
+      const dropSlots = new Set(rec.slotIdxs)
+      for (const k of rec.slotGridKeys) {
+        const list = slotGrid.get(k)
+        if (!list) continue
+        let w = 0
+        for (let i = 0; i < list.length; i++) if (!dropSlots.has(list[i])) list[w++] = list[i]
+        if (w === 0) slotGrid.delete(k)
+        else list.length = w
+      }
+      for (const idx of rec.slotIdxs) {
+        const pc = parked.get(idx)
+        if (pc) { hide(pc); parked.delete(idx) }
+        gone.delete(idx)
+        slots[idx] = null
+        freeSlots.push(idx)
+      }
+      const dropHeads = new Set(rec.headIdxs)
+      for (const k of rec.headGridKeys) {
+        const list = headGrid.get(k)
+        if (!list) continue
+        let w = 0
+        for (let i = 0; i < list.length; i++) if (!dropHeads.has(list[i])) list[w++] = list[i]
+        if (w === 0) headGrid.delete(k)
+        else list.length = w
+      }
+      for (const idx of rec.headIdxs) {
+        const h = heads[idx]
+        if (h) { h.piece?.destroy(); h.piece = null; headsShown.delete(h) }
+        heads[idx] = null
+        freeHeads.push(idx)
+      }
+      junctions.clear(); timetables.clear(); cableBases.clear()
+    }
+  }
   let wantedEyeX = Infinity, wantedEyeZ = Infinity, wantedAt = -Infinity
   const wanted = (eye: readonly number[]) => {
     if (!index || lifeComing >= LIFE_AT_ONCE) return
     const now = performance.now()
     if (squares.size > 0 && Math.hypot(eye[0] - wantedEyeX, eye[2] - wantedEyeZ) < 100 && now - wantedAt < 250) return
     wantedEyeX = eye[0]; wantedEyeZ = eye[2]; wantedAt = now
+    evictFarSquares(eye)
+    const radius = BUDGET.streetRadius
     const near: { name: string; d: number }[] = []
     for (const name of Object.keys(index.life)) {
       if (squares.has(name)) continue
       const [x0, z0, x1, z1] = squareOf(name), dx = Math.max(x0 - eye[0], 0, eye[0] - x1), dz = Math.max(z0 - eye[2], 0, eye[2] - z1), d = Math.hypot(dx, dz)
-      if (d <= 15000) near.push({ name, d })
+      if (d <= radius) near.push({ name, d })
     }
     near.sort((a, b) => a.d - b.d)
     for (const { name } of near.slice(0, LIFE_AT_ONCE - lifeComing)) {
@@ -2174,7 +2271,28 @@ export function street(o: {
   const faces = new Map<string, Born | 'asked'>()
   // Had only while a look is owed (lent.ts): its core was left holding 111 MB once the street's looks were made.
   let asking = 0
-  const maker = lent(() => { const w = new Worker(new URL('./streetfaces.ts', import.meta.url), { type: 'module' }); w.onmessage = madeFaces; return w }, () => asking > 0 || cellsAsked.size > 0)
+  const madeFaces = (e: MessageEvent<{ key: string | number; faces?: Uint32Array<ArrayBuffer>; smooth?: Uint32Array<ArrayBuffer>; filled?: number; cells?: Uint16Array; error?: string }>) => {
+    if (typeof e.data?.key !== 'string') return
+    if (e.data.error) {
+      if (cellsAsked.delete(e.data.key)) { maker.rest(); return }
+      if (faces.get(e.data.key) === 'asked') { faces.delete(e.data.key); asking = Math.max(0, asking - 1) }
+      if (warmQueue.length) drainWarm()
+      maker.rest()
+      return
+    }
+    if (e.data.cells) { const k = e.data.key; while (fineKept.size >= BUDGET.maxFineKept) fineKept.delete(fineKept.keys().next().value!); fineKept.set(k, Promise.resolve(e.data.cells)); cellsAsked.get(k)?.(e.data.cells); cellsAsked.delete(k); maker.rest(); return }
+    asking = Math.max(0, asking - 1); const look = lookOf(e.data.key); if (look) faces.set(e.data.key, { id: 0, cells: e.data.filled!, size: look.size, com: [0, 0, 0], low: [0, 0, 0], faces: e.data.faces!, smooth: e.data.smooth })
+    if (warmQueue.length) drainWarm()
+    maker.rest()
+  }
+  const resetMaker = () => {
+    asking = 0
+    for (const [k, v] of faces) if (v === 'asked') faces.delete(k)
+    cellsAsked.clear()
+  }
+  const maker = o.facePool
+    ? o.facePool.attach({ busy: () => asking > 0 || cellsAsked.size > 0, onMessage: madeFaces, onError: resetMaker })
+    : lent(() => { const w = new Worker(new URL('./streetfaces.ts', import.meta.url), { type: 'module' }); w.onmessage = madeFaces; return w }, () => asking > 0 || cellsAsked.size > 0, DEVICE === 'phone' ? 1200 : undefined)
   let prewarmOn = false
   const warmQueue: { m: Model; paint: number; i: number }[] = []
   const warmQueued = new Set<string>()
@@ -2206,12 +2324,6 @@ export function street(o: {
     prewarmOn = true
     for (const svc of ROBOTAXI_SERVICES) buildLidarDomeBorns(svc)
     for (const m of ready.values()) enqueueModelWarm(m)
-  }
-  const madeFaces = (e: MessageEvent<{ key: string; faces?: Uint32Array<ArrayBuffer>; smooth?: Uint32Array<ArrayBuffer>; filled?: number; cells?: Uint16Array }>) => {
-    if (e.data.cells) { const k = e.data.key; if (fineKept.size >= 8) fineKept.delete(fineKept.keys().next().value!); fineKept.set(k, Promise.resolve(e.data.cells)); cellsAsked.get(k)?.(e.data.cells); cellsAsked.delete(k); maker.rest(); return }
-    asking--; const look = lookOf(e.data.key); if (look) faces.set(e.data.key, { id: 0, cells: e.data.filled!, size: look.size, com: [0, 0, 0], low: [0, 0, 0], faces: e.data.faces!, smooth: e.data.smooth })
-    if (warmQueue.length) drainWarm()
-    maker.rest()
   }
   /**
    * A look's palette in a colour, with what the library says is the vehicle's paint (sf/cars.mjs `rolesOf`) marked
@@ -2562,8 +2674,8 @@ export function street(o: {
     for (const c of cells) if (c) n++
     return { id: 0, cells: n, size: [W, H, D] as [number, number, number], com: [0, 0, 0] as [number, number, number], low: [0, 0, 0] as [number, number, number], faces: facesOf(cells, [W, H, D]) } satisfies Born
   })
-  const headsShown = new Set<(typeof heads)[number]>()
-  const headsSeenScratch = new Set<(typeof heads)[number]>()
+  const headsShown = new Set<NonNullable<(typeof heads)[number]>>()
+  const headsSeenScratch = new Set<NonNullable<(typeof heads)[number]>>()
   const HEAD_FRONT = { front: 0 } as Model
   /** The heads within 120 m and in view, each showing its road's lights as they are now. */
   const showHeads = (view: View, t: number) => {
@@ -2571,6 +2683,7 @@ export function street(o: {
     seen.clear()
     for (let gx = Math.floor((eye[0] - R) / GRID); gx <= Math.floor((eye[0] + R) / GRID); gx++) for (let gz = Math.floor((eye[2] - R) / GRID); gz <= Math.floor((eye[2] + R) / GRID); gz++) for (const i of headGrid.get(cell(gx, gz)) ?? []) {
       const h = heads[i]
+      if (!h) continue
       const dx = h.x - eye[0], dz = h.z - eye[2]
       if (dx * dx + dz * dz > R2) continue
       const r = roads.get(h.key)
@@ -2687,7 +2800,7 @@ export function street(o: {
     for (let gx = Math.floor((eye[0] - PARKED) / GRID); gx <= Math.floor((eye[0] + PARKED) / GRID); gx++) for (let gz = Math.floor((eye[2] - PARKED) / GRID); gz <= Math.floor((eye[2] + PARKED) / GRID); gz++) {
       for (const i of slotGrid.get(cell(gx, gz)) ?? []) {
         const s = slots[i]
-        if (Math.hypot(s.x - eye[0], s.z - eye[2]) > PARKED || gone.has(i)) continue
+        if (!s || Math.hypot(s.x - eye[0], s.z - eye[2]) > PARKED || gone.has(i)) continue
         seen.add(i)
         const isFine = o.fine ? o.fine(s.x, s.z) : true
         const existing = parked.get(i)
@@ -5735,6 +5848,7 @@ export function street(o: {
     },
     get ms() { return ms + peopleMs },
     get ingestErrors() { return ingestErrors },
+    get squares() { return squares.size },
     get ready() { return roads.size > 0 && ready.size > 0 && robotaxiModels.size === ROBOTAXI_SERVICES.length },
   }
   return self

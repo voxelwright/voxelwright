@@ -577,6 +577,18 @@ impl Ground {
         self.boxes.insert(at, b);
         self.index_edit(at);
         self.latest.push(b);
+        // Phone tier (`keep_limit <= 24`): release old `Runs`/`Rows` payloads past the most recent 400 edits in place
+        // (preserving edit indices for `sector_edits`/`col_edits` and `ours` counts) so long rocket sessions never
+        // ratchet Wasm heap (#255).
+        if self.keep_limit <= 24 && self.edits.len() > 600 && self.edits.len() % 64 == 0 {
+            let cutoff = self.edits.len().saturating_sub(400);
+            for old in &mut self.edits[..cutoff] {
+                match old {
+                    Edit::Runs(r) | Edit::Rows(r) if !r.is_empty() => *r = Vec::new(),
+                    _ => {}
+                }
+            }
+        }
     }
 
     /// Takes back the last edit: the sectors it reached are forgotten again.
@@ -4072,6 +4084,13 @@ impl Bodies {
     /// Like `release_box`, with an explicit downward margin (`below` cells under `at[1]`) so street-level vehicle
     /// impacts bias their scan window upward to catch tall severed tree trunks and canopies without leaving them floating.
     fn release_box_below(&mut self, at: [i32; 3], radius: i32, size: [usize; 3], below: i32, max_bodies: usize) -> usize {
+        // Phone tier (`keep_limit <= 24`): cap every support-analysis box (including secondary fuse blasts and
+        // release_in callers) to 80x112x80 (~716K cells) so mover SupportScratch never blows Wasm linear memory (#255).
+        let size = if self.ground.keep_limit() <= 24 {
+            [size[0].min(80), size[1].min(112), size[2].min(80)]
+        } else {
+            size
+        };
         let side = size[0];
         let low = [at[0] - side as i32 / 2, at[1] - below.min(size[1] as i32 / 2), at[2] - side as i32 / 2];
         let hi = [low[0] + size[0] as i32, low[1] + size[1] as i32, low[2] + size[2] as i32];
@@ -4091,13 +4110,26 @@ impl Bodies {
     /// and GPU uploads stay smooth even during full skyscraper collapse.
     #[inline]
     fn body_limit(&self) -> usize {
-        if self.ground.keep_limit() <= 36 { 240 } else { 320 }
+        if self.ground.keep_limit() <= 24 { 48 } else if self.ground.keep_limit() <= 36 { 240 } else { 320 }
     }
 
     /// Small-fragment budget before new small pieces (`< SMALL` cells) turn directly into dust.
     #[inline]
     fn debris_small_limit(&self) -> usize {
-        if self.ground.keep_limit() <= 36 { 72 } else { DEBRIS }
+        if self.ground.keep_limit() <= 24 { 32 } else if self.ground.keep_limit() <= 36 { 72 } else { DEBRIS }
+    }
+
+    /// Retires the oldest non-living loose debris body to dust so new blasts stay within `body_limit` on phones (#255).
+    fn retire_oldest_debris(&mut self) -> bool {
+        let Some(idx) = self.list.iter().position(|b| b.live.is_none()) else { return false };
+        let old = self.list.remove(idx);
+        self.detach_removed_body(old.id);
+        let mut words = vec![old.id];
+        words.extend(old.pos.iter().chain(old.rot.iter()).map(|v| v.to_bits()));
+        self.record(DUST, &[old.pos[0].to_bits(), old.pos[1].to_bits(), old.pos[2].to_bits(), old.stuff as u32, (old.count as u32).min(6)]);
+        self.record(GONE, &words);
+        self.broadphase_stale = true;
+        true
     }
 
     /// Pieces that have come loose leave the world and are bodies; crumbs of them are dust. A blast throws them.
@@ -4135,11 +4167,21 @@ impl Bodies {
         }
         let mut made = 0;
         let mut debris = self.list.iter().filter(|b| b.live.is_none()).count();
+        let retire_on_cap = self.ground.keep_limit() <= 24;
         for p in pieces {
-            if made >= max_bodies || self.list.len() >= body_cap || (p.cells < SMALL && debris >= small_cap) {
+            if made >= max_bodies || (p.cells < SMALL && debris >= small_cap) {
                 let mid = [((p.low[0] + p.high[0]) as f32 * 0.5).to_bits(), ((p.low[1] + p.high[1]) as f32 * 0.5).to_bits(), ((p.low[2] + p.high[2]) as f32 * 0.5).to_bits()];
                 self.record(DUST, &[mid[0], mid[1], mid[2], p.runs[0].kind as u32, p.cells as u32]);
                 continue;
+            }
+            if self.list.len() >= body_cap {
+                if retire_on_cap && self.retire_oldest_debris() {
+                    debris = debris.saturating_sub(1);
+                } else {
+                    let mid = [((p.low[0] + p.high[0]) as f32 * 0.5).to_bits(), ((p.low[1] + p.high[1]) as f32 * 0.5).to_bits(), ((p.low[2] + p.high[2]) as f32 * 0.5).to_bits()];
+                    self.record(DUST, &[mid[0], mid[1], mid[2], p.runs[0].kind as u32, p.cells as u32]);
+                    continue;
+                }
             }
             made += 1;
             debris += 1;
@@ -4188,7 +4230,8 @@ impl Bodies {
         match self.far.iter_mut().find(|f| f.low == low) {
             Some(waiting) => *waiting = Far { low, wait: FAR_AFTER, found: None },
             None => {
-                if self.far.len() >= 16 {
+                let far_cap = if self.ground.keep_limit() <= 24 { 4 } else { 16 };
+                if self.far.len() >= far_cap {
                     self.far.remove(0);
                 }
                 self.far.push(Far { low, wait: FAR_AFTER, found: None });
@@ -4220,9 +4263,9 @@ impl Bodies {
                 self.far.remove(k);
                 return 0;
             };
-            // Bound `part: Region` memory on tall/wide collapses (5 MB on phone, 12 MB on desktop) by taking
+            // Bound `part: Region` memory on tall/wide collapses (1.2 MB on phone, 5 MB tablet, 12 MB desktop) by taking
             // the bottom vertical slab first and scheduling a follow-up wave immediately above it.
-            let max_far_cells: usize = if self.ground.keep_limit() <= 36 { 2_500_000 } else { 6_000_000 };
+            let max_far_cells: usize = if self.ground.keep_limit() <= 24 { 600_000 } else if self.ground.keep_limit() <= 36 { 2_500_000 } else { 6_000_000 };
             let dx = (hi[0] - lo[0]).max(1) as usize;
             let dz = (hi[2] - lo[2]).max(1) as usize;
             let dy = (hi[1] - lo[1]).max(1) as usize;
@@ -4317,7 +4360,8 @@ impl Bodies {
         let far = radius * 3 + 2;
         let edit = Edit::Ball { centre: at, radius, kind: 0 };
         let (lo, hi) = reach(&edit);
-        let max_side = if self.ground.keep_limit() <= 36 { SETTLE[0].min(128) } else { SETTLE[0] };
+        let max_side = if self.ground.keep_limit() <= 24 { 96 } else if self.ground.keep_limit() <= 36 { SETTLE[0].min(128) } else { SETTLE[0] };
+        let max_y = if self.ground.keep_limit() <= 24 { 144 } else { SETTLE[1] };
         let rel_side = ((radius.max(4) * 8 + 32) as usize).min(max_side);
         let s = SIDE as i32;
 
@@ -4351,10 +4395,10 @@ impl Bodies {
         // and local `release_box` stays tight (`<= 112x144x112`, fitting inside phone `keep_limit = 36` with zero thrash).
         let tall_owned = radius >= FAR_FROM && radius >= 20 && self.ask_tall_far(at, radius);
         let rel_size = if tall_owned {
-            let side = rel_side.min(112);
-            [side, 144, side]
+            let side = rel_side.min(if self.ground.keep_limit() <= 24 { 96 } else { 112 });
+            [side, max_y.min(144), side]
         } else {
-            [rel_side, SETTLE[1], rel_side]
+            [rel_side, max_y, rel_side]
         };
         let rel_low = [at[0] - rel_size[0] as i32 / 2, at[1] - 48.min(rel_size[1] as i32 / 2), at[2] - rel_size[2] as i32 / 2];
         let rel_sbox = (
@@ -4534,7 +4578,8 @@ impl Bodies {
                 }
             }
             None => {
-                if self.tall_far.len() >= 8 {
+                let tall_cap = if self.ground.keep_limit() <= 24 { 3 } else { 8 };
+                if self.tall_far.len() >= tall_cap {
                     // Evict an idle base job first if present, preserving active upward cascades.
                     if let Some(ev) = self.tall_far.iter().position(|f| !f.cascade) {
                         self.tall_far.remove(ev);
@@ -5079,7 +5124,8 @@ impl Bodies {
             }
             self.scars.push(([next_cx, next_y, next_cz], 40));
             if !self.tall_far.iter().any(|f| f.low == next_low) {
-                if self.tall_far.len() >= 8 {
+                let tall_cap = if self.ground.keep_limit() <= 24 { 3 } else { 8 };
+                if self.tall_far.len() >= tall_cap {
                     if let Some(ev) = self.tall_far.iter().position(|f| !f.cascade) {
                         self.tall_far.remove(ev);
                     } else {

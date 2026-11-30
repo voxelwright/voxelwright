@@ -4,6 +4,7 @@
 // motor does the rest. A thing's motor and its control scheme are data, so a model can write
 // them with the thing; nothing here is run.
 import { AHEAD, clearWay, roomAfter, standsBy } from './eye.ts'
+import { BUDGET } from './bay.ts'
 import { cockpit, type CockpitState } from './cockpit.ts'
 import { VehicleDeformation, type DeformState } from './deform.ts'
 import { createDriveCam, DRIVE_CAM_LABELS, nextDriveCam, type DriveCamMode } from './drive-cam.ts'
@@ -950,6 +951,8 @@ export function living(o: {
       thing.alive = false
       things.splice(things.indexOf(thing), 1)
       unwear(thing)
+      thing.fine = undefined
+      thing.finePending = undefined
       if (near === thing) { near = null; cue?.remove(); cue = null; reach(false) }
       o.piece(thing.id)?.destroy()
       o.dropped?.(thing.id)
@@ -967,6 +970,20 @@ export function living(o: {
         if (next) {
           const m = next.making, thing: Thing = { ...m, id: answer.spawned, alive: answer.spawned > 0, seat: m.seats?.[0] ? [m.seats[0][0] - m.size[0] / 2, m.seats[0][1] - m.size[1] / 2, m.seats[0][2] - m.size[2] / 2] : undefined }
           if (thing.alive) {
+            // Hard tier cap on live vehicles/things (#255): retire oldest non-ridden thing first so long play cannot ratchet GPU/JS memory.
+            while (!o.world && things.length >= BUDGET.maxLiving) {
+              const victim = things.find((t) => t !== riding && t.alive)
+              if (!victim) break
+              o.send({ vanish: victim.id })
+              victim.alive = false
+              things.splice(things.indexOf(victim), 1)
+              unwear(victim)
+              victim.fine = undefined
+              victim.finePending = undefined
+              if (near === victim) { near = null; cue?.remove(); cue = null; reach(false) }
+              o.piece(victim.id)?.destroy()
+              o.dropped?.(victim.id)
+            }
             things.push(thing)
             const parts = (m.fine ?? []).flatMap((f) => { const kinds = kindsOf(f); return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low }] : [] })
             if (parts.length) wear(thing, parts)

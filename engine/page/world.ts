@@ -6,7 +6,7 @@
 // words, and tells the shader which part of each box is whole enough to march.
 import { stream, type Edit } from './edits.ts'
 import type { Answer, Ask } from './worker.ts'
-import { BAY, share, silent } from './bay.ts'
+import { BAY, BUDGET, share, silent } from './bay.ts'
 
 export const SIDE = 64
 const UNIFORM = 0x80000000
@@ -267,6 +267,22 @@ export class World {
     if (holdsFiner(e.words)) this.finer()
     this.edits.push(e)
     this.touch(e, true)
+    // Cap edit history on constrained tiers (#255) so 20+ rockets do not grow `this.edits` and `this.reach` without bound.
+    const cap = BUDGET.maxEdits
+    if (Number.isFinite(cap) && this.edits.length > cap) {
+      const dropCount = this.edits.length - cap
+      const dropped = new Set(this.edits.splice(0, dropCount))
+      for (let level = 0; level < this.reach.length; level++) {
+        const byCol = this.reach[level]
+        if (!byCol) continue
+        for (const [col, list] of byCol) {
+          let w = 0
+          for (let i = 0; i < list.length; i++) if (!dropped.has(list[i])) list[w++] = list[i]
+          if (w === 0) byCol.delete(col)
+          else list.length = w
+        }
+      }
+    }
   }
   /** Told when this world first holds finer cells and has turned `bricks` on for itself: whoever draws it makes its shader again. */
   onFine: (() => void) | null = null

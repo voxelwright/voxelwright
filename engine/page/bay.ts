@@ -4,7 +4,7 @@
 // before it is asked anything, so each opens its core through `open`.
 import { releaseCredits } from './release-credits.ts'
 import { LOCAL } from './local.ts'
-import { PACKS_ENABLED, readPackedJson, squarePackName } from './pack.ts'
+import { PACKS_ENABLED, readPackedJson, setPackBudget, squarePackName } from './pack.ts'
 
 /** The squares baked first, whole: what `?bay=551.7_4183.5,550.7_4183.5` names, as the first slice was measured. */
 const query = new URLSearchParams(globalThis.location?.search ?? '')
@@ -283,16 +283,113 @@ export const TIER = typeof navigator === 'undefined' ? 'desktop' : tierOf({ touc
 /** The device class most of the page asks about: a tablet draws as a desktop does, and holds less (`HOLD`, `BUDGET`). */
 export const DEVICE: 'phone' | 'desktop' = TIER === 'phone' ? 'phone' : 'desktop'
 /**
- * What one device class may hold: tiles kept by each core, at each level, and tile bytes the page keeps for its
- * workers; the pool of the world's cells on the GPU (MiB), how many makers of sectors, and the far model's faces.
+ * Fixed per-tier memory map (#255, #450, #81): every major GPU, Wasm, JS cache, streaming, and play cap is owned
+ * here in one place per device class (`phone`, `tablet`, `desktop`).
  */
 export const BUDGETS = {
-  phone: { keep: [12, 4, 4], bytes: 24 << 20, pool: 80, workers: 2, faces: 3_000_000 },
-  tablet: { keep: [20, 8, 6], bytes: 48 << 20, pool: 192, workers: 3, faces: 6_000_000 },
-  desktop: { keep: [28, 12, 8], bytes: 96 << 20, pool: 256, workers: 6, faces: 12_000_000 },
+  phone: {
+    keep: [6, 3, 2],
+    pageKeep: [4, 2, 2],
+    bytes: 16 << 20,
+    packCache: 6,
+    packBytes: 24 << 20,
+    audioCacheBytes: 16 << 20,
+    pool: 44,
+    workers: 1,
+    faces: 1_500_000,
+    maxRenderScale: 0.75,
+    sunSide: 512,
+    dynShadowSize: 512,
+    gi: false,
+    restir: false,
+    froxelDims: [80, 48, 32] as readonly [number, number, number],
+    taaSharp: false,
+    signSlot: [256, 64] as readonly [number, number],
+    peopleSignSlots: [2, 8] as readonly [number, number],
+    mapBldgMinH: 12,
+    mapBldgBoxBelow: 48,
+    mapRasterDiv: 2,
+    mainKeeps: 8,
+    moverKeeps: 16,
+    maxLiving: 6,
+    maxBodies: 48,
+    maxFires: 1_200,
+    maxEdits: 500,
+    maxFineKept: 3,
+    streetRadius: 7_500,
+    maxStreetSquares: 6,
+    namesKept: 8,
+  },
+  tablet: {
+    keep: [16, 6, 4],
+    pageKeep: [10, 4, 4],
+    bytes: 36 << 20,
+    packCache: 8,
+    packBytes: 32 << 20,
+    audioCacheBytes: 48 << 20,
+    pool: 160,
+    workers: 3,
+    faces: 5_000_000,
+    maxRenderScale: 0.85,
+    sunSide: 1024,
+    dynShadowSize: 1024,
+    gi: true,
+    restir: true,
+    froxelDims: [120, 68, 48] as readonly [number, number, number],
+    taaSharp: true,
+    signSlot: [512, 128] as readonly [number, number],
+    peopleSignSlots: [4, 8] as readonly [number, number],
+    mapBldgMinH: 0,
+    mapBldgBoxBelow: 10,
+    mapRasterDiv: 1,
+    mainKeeps: 24,
+    moverKeeps: 48,
+    maxLiving: 16,
+    maxBodies: 120,
+    maxFires: 12_000,
+    maxEdits: 2_000,
+    maxFineKept: 6,
+    streetRadius: 12_000,
+    maxStreetSquares: 12,
+    namesKept: 16,
+  },
+  desktop: {
+    keep: [28, 12, 8],
+    pageKeep: [28, 12, 8],
+    bytes: 96 << 20,
+    packCache: 24,
+    packBytes: 128 << 20,
+    audioCacheBytes: 192 << 20,
+    pool: 256,
+    workers: 6,
+    faces: 12_000_000,
+    maxRenderScale: 1.0,
+    sunSide: 1024,
+    dynShadowSize: 1024,
+    gi: true,
+    restir: true,
+    froxelDims: [160, 90, 64] as readonly [number, number, number],
+    taaSharp: true,
+    signSlot: [512, 128] as readonly [number, number],
+    peopleSignSlots: [4, 8] as readonly [number, number],
+    mapBldgMinH: 0,
+    mapBldgBoxBelow: 0,
+    mapRasterDiv: 1,
+    mainKeeps: 32,
+    moverKeeps: 64,
+    maxLiving: 32,
+    maxBodies: 120,
+    maxFires: 60_000,
+    maxEdits: Infinity,
+    maxFineKept: 8,
+    streetRadius: 15_000,
+    maxStreetSquares: 24,
+    namesKept: 32,
+  },
 } as const
 export const BUDGET = BUDGETS[TIER]
-export const HOLD: { keep: number[]; bytes: number } = { keep: [...BUDGET.keep], bytes: BUDGET.bytes }
+setPackBudget(BUDGET.packCache, BUDGET.packBytes)
+export const HOLD: { keep: number[]; pageKeep: number[]; bytes: number } = { keep: [...BUDGET.keep], pageKeep: [...BUDGET.pageKeep], bytes: BUDGET.bytes }
 
 /** The tiles the page holds for its cores: each fetched once, the last wanted kept up to `HOLD.bytes`. */
 const bytesHeld = new Map<string, { body: Promise<ArrayBuffer | null>; size: number; used: number; hits: number }>()
@@ -717,7 +814,7 @@ const keysOf = (x0: number, z0: number, x1: number, z1: number, level: number, s
  */
 export async function ground(core: object, x0: number, z0: number, x1: number, z1: number, cell: number, within?: number, pins?: object[]): Promise<Unheld | null> {
   if (!STREAM) return null
-  const levels = owns ? (await where()).levels : toldLevels, keep = owns ? HOLD.keep : toldKeep
+  const levels = owns ? (await where()).levels : toldLevels, keep = owns ? HOLD.pageKeep : toldKeep
   const level = cell <= 8 ? 0 : cell <= 16 ? 1 : 2, { size, gstep } = levels[level]
   let mine = held.get(core)
   if (!mine) held.set(core, (mine = new Map()))
@@ -839,7 +936,7 @@ export const dropped = (core: object) => { const at = opened.indexOf(core as Cor
 export async function hold(o: { pointer: string; read: typeof get; passed?: (url: string, body: ArrayBuffer) => void; heroes: Landmark[]; squares: ArrayBuffer | null; kerbs?: ArrayBuffer | null; bridges?: ArrayBuffer | null; taken?: (core: object, x0: number, z0: number, size: number) => void; most?: number }): Promise<Source> {
   get = o.read; passed = o.passed ?? passed; owns = true; taken = o.taken ?? taken; most = o.most ?? most
   asked = '1'; STREAM = true; ON = true
-  Object.assign(HOLD, { keep: [Infinity, Infinity, Infinity], bytes: 0 })
+  Object.assign(HOLD, { keep: [Infinity, Infinity, Infinity], pageKeep: [Infinity, Infinity, Infinity], bytes: 0 })
   // A tile is asked for once, and one that does not come rests before it is asked for again (longer each time): the
   // world answers nothing about that place meanwhile, and nobody waits on it (world.mjs).
   tries = 0; wait = 250; rest = 5000
@@ -892,8 +989,8 @@ export const names = async (nearAt?: readonly [number, number], margin = 1200): 
   return (await Promise.all(wanted.map((e) => loadNames(e.url, e.square, src?.manifest)))).filter((n): n is Names => !!n)
 }
 
-/** How many squares' names `whereabouts` keeps (#81): the nearest; a drive across the city does not hold all 155. */
-export const NAMES_KEPT = 32
+/** How many squares' names `whereabouts` keeps (#81, #255): tier-budgeted so a drive across the city does not hold all 155. */
+export const NAMES_KEPT = BUDGET.namesKept
 /**
  * Lets the squares furthest from (x, z) go once more than `NAMES_KEPT` are held, never one the eye is near (the
  * margin `whereabouts` fetches by): `gone` is told each one's square and address, to forget it was asked.

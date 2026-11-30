@@ -226,13 +226,14 @@ pub extern "C" fn merged_words() -> *const i32 {
 pub extern "C" fn fine_cells(on: u32) {
     INSTANCE.with_borrow_mut(|i| {
         i.scratch.finer = on != 0;
-        // The solver's world is told too (#372): a cell that holds finer cells is to it a cell of the kind most of
-        // them are (with the mark), so what is made of finer cells is stood on, walked into, looked at and broken as
-        // the world's own cells are. Sectors it made before are made again.
-        let g = &mut moving(i).ground;
-        if g.scratch.finer != (on != 0) {
-            g.scratch.finer = on != 0;
-            g.forget_all();
+        // Only update the solver's world if this instance already holds one (#255: sector workers call `fine_cells` on
+        // every column ask and must not allocate a full `Bodies` solver just to store a flag they never use).
+        if let Some(b) = i.bodies.as_mut() {
+            let g = &mut b.ground;
+            if g.scratch.finer != (on != 0) {
+                g.scratch.finer = on != 0;
+                g.forget_all();
+            }
         }
     })
 }

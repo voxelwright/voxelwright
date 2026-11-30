@@ -3,7 +3,7 @@
 // anti-aliased multi-tier vector roads, real 3D extruded SF buildings with architectural shading,
 // and a glowing animated neon-pink GPS route ribbon + 3D destination beacon.
 import { palette } from './march.ts'
-import { TIER } from './bay.ts'
+import { BUDGET } from './bay.ts'
 import type { MapData } from './nav-data.ts'
 import type { GpsRoute } from './gps.ts'
 
@@ -802,22 +802,29 @@ export class MapGpu {
   private uploadRaster(map: MapData) {
     this.rasterTex?.destroy()
     const { rw, rh, raster } = map
-    const rgba = new Uint8Array(rw * rh * 4)
-    for (let i = 0; i < rw * rh; i++) {
-      const b0 = raster[i * 2], b1 = raster[i * 2 + 1]
-      const cls = b0 & 15, hi = (b0 >> 4) & 15
-      rgba[i * 4] = cls === 0 ? 0 : 255 // R: land mask
-      rgba[i * 4 + 1] = cls === 0 ? Math.round((hi / 15) * 255) : 0 // G: shore distance
-      rgba[i * 4 + 2] = cls === 2 ? 255 : cls === 1 && hi > 5 ? 90 : 0 // B: park green
-      rgba[i * 4 + 3] = b1 // A: elevation
+    const div = Math.max(1, BUDGET.mapRasterDiv)
+    const tw = Math.max(1, Math.floor(rw / div)), th = Math.max(1, Math.floor(rh / div))
+    const rgba = new Uint8Array(tw * th * 4)
+    for (let y = 0; y < th; y++) {
+      const sy = y * div
+      for (let x = 0; x < tw; x++) {
+        const si = sy * rw + x * div
+        const di = (y * tw + x) * 4
+        const b0 = raster[si * 2], b1 = raster[si * 2 + 1]
+        const cls = b0 & 15, hi = (b0 >> 4) & 15
+        rgba[di] = cls === 0 ? 0 : 255 // R: land mask
+        rgba[di + 1] = cls === 0 ? Math.round((hi / 15) * 255) : 0 // G: shore distance
+        rgba[di + 2] = cls === 2 ? 255 : cls === 1 && hi > 5 ? 90 : 0 // B: park green
+        rgba[di + 3] = b1 // A: elevation
+      }
     }
     this.rasterTex = this.device.createTexture({
       label: 'map-raster',
-      size: [rw, rh],
+      size: [tw, th],
       format: 'rgba8unorm',
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
     })
-    this.device.queue.writeTexture({ texture: this.rasterTex }, rgba, { bytesPerRow: rw * 4 }, [rw, rh])
+    this.device.queue.writeTexture({ texture: this.rasterTex }, rgba, { bytesPerRow: tw * 4 }, [tw, th])
     this.terrainBind = this.device.createBindGroup({
       layout: this.terrainPipe.getBindGroupLayout(0),
       entries: [
@@ -895,11 +902,10 @@ export class MapGpu {
     const { nBldgs, bldgFirst, bldgCount, bldgColor, bldgFlags, bldgHeight, bldgVerts, x0, z0, spanX, spanZ } = map
     if (nBldgs === 0) return
 
-    // Tier-aware simplification (#83): desktop keeps 100% lossless footprints. On phone/tablet, only simplify
-    // compact, nearly axis-aligned rectangular low-rises (<= 32 m side, polygon area >= 75% of AABB) so angled piers
-    // and L-shaped blocks keep their exact silhouettes without oversized boxes.
-    const minH = TIER === 'phone' ? 4.5 : 0
-    const boxBelow = TIER === 'phone' ? 14 : TIER === 'tablet' ? 10 : 0
+    // Tier-aware simplification (#83, #255): desktop keeps 100% lossless footprints. On phone/tablet, simplify
+    // compact low-rises and skip sub-8m houses that already read crisply on the 1024x1024 base raster.
+    const minH = BUDGET.mapBldgMinH
+    const boxBelow = BUDGET.mapBldgBoxBelow
     const canBox = new Uint8Array(nBldgs)
     const boxBounds = boxBelow > 0 ? new Float32Array(nBldgs * 4) : null
 
@@ -925,13 +931,15 @@ export class MapGpu {
       let vcEff = c
       if (boxBounds && !isGlass && rawH < boxBelow && c > 4) {
         const bw = maxX - minX, bd = maxZ - minZ
-        if (bw > 0.5 && bd > 0.5 && bw <= 32 && bd <= 32) {
+        const maxSpan = minH > 0 ? 64 : 32
+        const minFill = minH > 0 ? 0.55 : 0.75
+        if (bw > 0.5 && bd > 0.5 && bw <= maxSpan && bd <= maxSpan) {
           let area2 = 0
           for (let k = 0; k < c; k++) {
             const k2 = (k + 1) % c
             area2 += bldgVerts[(f + k) * 2] * bldgVerts[(f + k2) * 2 + 1] - bldgVerts[(f + k2) * 2] * bldgVerts[(f + k) * 2 + 1]
           }
-          if (Math.abs(area2) * 0.5 >= bw * bd * 0.75) {
+          if (Math.abs(area2) * 0.5 >= bw * bd * minFill) {
             canBox[i] = 1
             boxBounds[i * 4] = minX; boxBounds[i * 4 + 1] = maxX
             boxBounds[i * 4 + 2] = minZ; boxBounds[i * 4 + 3] = maxZ

@@ -206,37 +206,40 @@ A link, a page that frames the realm and someone else's server can all send the 
 
 ## Device classes and what each holds
 
-`bay.ts` `tierOf` sorts the device into a phone (a touch screen under 600 points on its short side), a tablet (a touch screen under 900 points, or a touch device that reports 4 GB of memory or less) or a desktop. `BUDGETS` says what each class holds. A tablet draws as a desktop does (`DEVICE` is `'desktop'`) and holds less.
+`bay.ts` `tierOf` sorts the device into a phone (a touch screen under 600 points on its short side), a tablet (a touch screen under 900 points, or a touch device that reports 4 GB of memory or less) or a desktop. `BUDGETS` in `bay.ts` is the single fixed memory map per tier—owning GPU pools and render-target scales, Wasm workers and sector caches, VXPK and audio PCM caches, streaming caps, and play caps. A tablet draws as a desktop does (`DEVICE` is `'desktop'`) and holds less.
 
 | | Phone | Tablet | Desktop |
 | --- | --- | --- | --- |
-| Pool of cells on the GPU | 80 MiB | 192 MiB | 256 MiB |
-| Makers of sectors (workers) | 2 | up to 3 | up to 6 |
-| Tile bytes the page keeps for its workers | 24 MiB | 48 MiB | 96 MiB |
-| Far model faces (20 bytes each) | 3,000,000 (about 60 MiB) | 6,000,000 | 12,000,000 |
+| Pool of cells on the GPU (`trees`) | 44 MiB | 160 MiB | 256 MiB |
+| Makers of sectors (workers) | 1 | up to 3 | up to 6 |
+| Main-thread / mover sector cache (`Kept::Cells`) | 8 / 16 | 24 / 48 | 32 / 64 |
+| Tile bytes / VXPK pack cache on the page | 16 MiB / 6 packs (24 MiB) | 36 MiB / 8 packs (32 MiB) | 96 MiB / 24 packs (128 MiB) |
+| Far model faces (20 bytes each) | 1,500,000 (~30 MiB) | 5,000,000 | 12,000,000 |
+| Max render scale / sun map / dyn shadow | 0.75× / 512 / 512 | 0.85× / 1024 / 1024 | 1.0× / 1024 / 1024 |
+| Voxel GI / ReSTIR-DI / Froxel fog | off (unless `?gi=1`/`?restir=1`) / lazy 80×48×32 | on / 120×68×48 | on / 160×90×64 |
+| TAA sharpen / GTAO allocation | off (`?taa_sharp=` overrides) / half-res | on / half-res | on / half-res |
+| Storefront signs / People signs / Map raster | 256×64 slot (4 MiB; interior lazy) / 2×8 (4 MiB) / ½× (1 MiB) | 512×128 / 4×8 / 1× | 512×128 / 4×8 / 1× |
+| Decoded AI audio PCM cache (`sound/ai.ts`) | 16 MiB (beds lazy) | 48 MiB | 192 MiB |
+| Play caps: living / bodies / fires / edits | 6 / 48 / 1,200 / 500 | 16 / 120 / 12,000 / 2,000 | 32 / 120 / 60,000 / unbounded |
+| Street-life radius / max held 1 km squares | 750 m / 6 | 1,200 m / 12 | 1,500 m / 24 |
 
-The canvas draws at most two device pixels to a CSS pixel. A band of the far model that is let go destroys its face buffer and recycles its sections' uniform slots in the shared dynamic-offset buffer; when over budget, the far model drops stale bands first and then trims out-of-view and furthest finer bands so phones and tablets stay within their tier limits. Out-of-view far tiles past 3 km wait to fetch band 0 until the eye turns toward them, and connections advertising `navigator.connection.saveData` or `slow-2g` / `2g` / `3g` default to a 6 km far radius instead of 16 km (`?farthest=` overrides). The 40° chase-camera FOV floor applies only while driving adds a dynamic FOV offset, so the landing view keeps its 25.05° lens and matches the exact landing cut without fetching extra band files.
+The canvas draws at most two device pixels to a CSS pixel, and `steerScale` respects `BUDGET.maxRenderScale` so phones cap internal scene targets (`march-vis0`/`vis1`, `panes`, `visNormal`, `velocity`, `far depth`, `volumetric-clouds`) at 0.75× of the canvas. `gtao.ts` allocates `gtao-raw-ao` and `gtao-denoised-ao` at half-res when `halfRes: true`, `march.ts` allocates `march-half-*` G-buffers lazily only when GI or ReSTIR runs, `taa.ts` allocates `taa-sharp` lazily only when sharpness > 0, `interiors.ts` creates its interior storefront sign atlas only while inside a store and destroys it on exit on phones, `map-gpu.ts` skips sub-12 m buildings, simplifies low-rises below 48 m to boxes, and downsamples `map-raster` 2×2 on phones, and `pieces.ts` uses smaller 16,384-face debris slabs on phones and keeps large non-transient meshes (vehicles, billboards) out of the debris slab pool. A band of the far model that is let go destroys its face buffer and recycles its sections' uniform slots in the shared dynamic-offset buffer; when over budget, the far model drops stale bands first and then trims out-of-view and furthest finer bands so phones and tablets stay within their tier limits. Out-of-view far tiles past 3 km wait to fetch band 0 until the eye turns toward them, and connections advertising `navigator.connection.saveData` or `slow-2g` / `2g` / `3g` default to a 6 km far radius instead of 16 km (`?farthest=` overrides). The 40° chase-camera FOV floor applies only while driving adds a dynamic FOV offset, so the landing view keeps its 25.05° lens and matches the exact landing cut without fetching extra band files.
 
-Street life asks the network for nothing until it first wakes, which is when the visitor leaves the first view. It then fetches the life files' listing, the transit routes, the kept vehicles' listing and each kept vehicle. A visitor who leaves from the landing costs none of these requests. Squares of street life come nearest first, three at a time. A square stays held once it has come: street life does not yet let squares go, because its walks, roads and parked cars refer to one another across squares. The street names under the picture (`whereabouts`) keep the 32 nearest squares and never let go of one the eye is near.
+Street life asks the network for nothing until it first wakes, which is when the visitor leaves the first view. It then fetches the life files' listing, the transit routes, the kept vehicles' listing and each kept vehicle. A visitor who leaves from the landing costs none of these requests. Squares of street life come nearest first, three at a time, within `BUDGET.streetRadius` (750 m on phones, 1.5 km on desktop). When held squares exceed `BUDGET.maxStreetSquares` (6 on phones), `street.ts` evicts the furthest squares past a 200 m hysteresis margin—removing their roads, spatial grid entries, parked-car slots, signal heads, and `sf-walks.mjs` walk-graph entries (`removeSquare`)—so long high-speed drives stay bounded in JS heap. The street names under the picture (`whereabouts`) keep `BUDGET.namesKept` (8 on phones, 32 on desktop) nearest squares and never let go of one the eye is near. On phones, `main.ts`, robotaxi sculpting, and `street.ts` share a single lent `streetfaces.ts` worker (`lent.ts` `sharedLent`) that retires after 1 s idle (4 s per worker elsewhere), so two fine-core Wasm instances never coexist.
 
 ### What the realm holds in memory on a phone
 
-`node engine/test/stress-memory.mjs --dist <an SF build>` plays the San Francisco realm hard in a Chrome shaped like the owner's iPhone (440 by 755 at 3 device pixels, touch, the phone tier) and reads what the page holds every second: each WebAssembly memory (the page's and every worker's, by CDP), the JS heaps, GPU buffers and textures made and not destroyed (by label), canvases, the processes' sizes and what is live in the world. A lap is a fast drive into cars stood in the way, four rockets into a wall, Settings opened twice, and once a change of graphics and resolution. `--heap` adds what holds the page's JS memory. `--guard` is the check that `node engine/test/sf-suite.mjs` runs as `sf-memory`: one lap, failing over the budgets in the script.
+`node engine/test/stress-memory.mjs --dist <an SF build>` plays the San Francisco realm hard in a Chrome shaped like the owner's iPhone (440 by 755 at 3 device pixels, touch, the phone tier) and reads what the page holds every second: each WebAssembly memory (the page's and every worker's, by CDP), the JS heaps (separating non-Wasm JS backing so `totalBytes = gpuBytes + wasm + jsNonWasm` does not double-count `wasmPage`), GPU buffers and textures made and not destroyed (by label), canvases, the processes' sizes and what is live in the world (including held street-life squares, edits, living vehicles, bodies, and fires). It runs a ~2 km fast drive down Van Ness Ave through traffic followed by laps of driving into cars stood in the way, four rockets into a wall, Settings opened twice, and once a change of graphics and resolution. `--heap` adds what holds the page's JS memory. `--guard` is the check that `node engine/test/sf-suite.mjs` runs as `sf-memory`: the 2 km fast drive plus one lap, failing over the tightened `BUDGET` thresholds (GPU, Wasm peak and settled, combined total footprint, canvas pixels, dropped GPU objects, and play/streaming caps).
 
-Measured on 1d98fb69 (#255, the build the phone lost its tab on) and after:
+Measured on `f15b2326` vs after the per-tier fixed memory map (#255) in native Mac Chrome/Metal `--guard` and a 5-minute 20-rocket run:
 
-| | Before | After |
-| --- | --- | --- |
-| WebAssembly memories, most in two laps | 617 MB | 459 MB |
-| WebAssembly memories, settled after two laps | 617 MB | 339 MB |
-| GPU buffers and textures, most (Settings open after a blast) | 785 MB | 720 MB |
-| Workers left once settled | 6 | 4 |
-
-What it found, largest first:
-
-- Two `streetfaces.ts` workers kept their cores for the page's life: 168 MB after the one sculpt of the player's car and 111 MB after the street's looks. They are now lent (`lent.ts`).
-- Opening Settings made 182 MB of textures at once: the kit's stage draws through four samples of colour and depth, kept for four sizes, and the panel's canvas was 1280 by 2304 px at 3x. On a screen past 2x a part that holds more pixels than the window at 2x is now drawn at a lower density, never under two (`engine/kit` `core/stage.js`) and the scratch textures are kept within 96 MB (`engine/blocks/pass.ts`).
-- Not yet reduced: the mover's core grows from 50 MB to about 140 MB over twenty rockets and then stops; each maker's core holds about 70 MB and the page's 51 to 76 MB; the JS heap and typed arrays hold about 300 MB; the pool of cells is 80 MB on the GPU whatever it uses.
+| | Before (`f15b2326` guard) | After (`--guard`) | After (`--minutes 5`) |
+| --- | --- | --- | --- |
+| Combined footprint (`totalBytes`) peak / settled | 1,860 / 1,265 MB | 892 / 667 MB | 913 / 721 MB |
+| GPU buffers + textures peak / settled | 691 / 591 MB | 303 / 227 MB | 271 / 240 MB |
+| WebAssembly memories peak / settled | 540 / 370 MB | 263 / 224 MB | 329 / 212 MB |
+| Held 1 km street-life squares / live bodies / edits | unbounded / 79 / 639 | 6 / 37 / 390 | 6 / 48 / 500 |
+| Decoded AI audio PCM cache (`sound/ai.ts`) | 56+ MB eager at boot | ≤ 16 MiB LRU, lazy beds | ≤ 16 MiB LRU, lazy beds |
 
 ## When it cannot open, or the GPU is lost
 

@@ -545,10 +545,28 @@ impl Bodies {
         caught
     }
 
+    /// Maximum live static burning cells for this tier (`keep_limit <= 24` = phone, `<= 36` = tablet, else desktop).
+    fn fire_cap(&self) -> usize {
+        if self.ground.keep_limit() <= 24 { 1_200 } else if self.ground.keep_limit() <= 36 { 4_000 } else { MOST }
+    }
+
     /// Sets one cell alight if it is there, can burn and is not burning. `late` is how many turns longer it lasts than its material says.
     fn light(&mut self, c: [i32; 3], late: u16) -> bool {
-        if self.fire.alight.len() >= MOST || self.fire.alight.contains_key(&c) || !self.ground.fuel(c[0], c[1], c[2]) {
+        let fire_cap = self.fire_cap();
+        if self.fire.alight.contains_key(&c) || !self.ground.fuel(c[0], c[1], c[2]) {
             return false;
+        }
+        if self.fire.alight.len() >= fire_cap {
+            if self.ground.keep_limit() <= 24 {
+                // Retire the lowest-remaining-fuel ember first so fresh blasts always ignite visible flames within the phone cap (#255).
+                if let Some((&oldest, _)) = self.fire.alight.iter().min_by_key(|&(_, &rem)| rem) {
+                    self.fire.alight.remove(&oldest);
+                } else {
+                    return false;
+                }
+            } else {
+                return false;
+            }
         }
         // Nothing burns under the sea: its weed is leaves, and leaves burn.
         if c[1] <= city::SEA && city::ground(c[0], c[2]) < city::SEA {
@@ -585,29 +603,40 @@ impl Bodies {
                     let _ = self.fire.extinguish_in_water(&self.water, None, 0.0);
                 }
                 let turn = self.fire.turn;
+                let cap = self.fire_cap();
                 let cells: Vec<([i32; 3], u16)> = self.fire.alight.iter().map(|(c, left)| (*c, *left)).collect();
                 let mut gone: Vec<Run> = Vec::new();
                 for (c, left) in cells {
+                    if !self.fire.alight.contains_key(&c) {
+                        continue;
+                    }
                     if !self.ground.solid(c[0], c[1], c[2]) {
                         // Blasted away, or come loose and fallen: its fire is out.
                         self.fire.alight.remove(&c);
                         continue;
                     }
-                    // It may set each neighbour alight: the one above twice as readily, and now and then one two above.
-                    for (i, d) in [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0], [0, 1, 0], [0, 2, 0]].into_iter().enumerate() {
-                        let n = [c[0] + d[0], c[1] + d[1], c[2] + d[2]];
-                        // Most neighbours are air or will not burn: that is asked first, and quickly.
-                        if !self.ground.fuel(n[0], n[1], n[2]) || self.fire.alight.contains_key(&n) {
-                            continue;
-                        }
-                        let (_, catches) = burns(self.ground.fuel_stuff(n[0], n[1], n[2]));
-                        let chance = match i { 5 => catches as u32 * 2, 6 => catches as u32 / 2, 4 => catches as u32 / 2, _ => catches as u32 };
-                        if chance > 0 && hash3(n[0], n[1], n[2], turn.wrapping_mul(7).wrapping_add(i as u32)) % 256 < chance {
-                            self.light(n, 0);
+                    // It may set each neighbour alight (unless already at the tier cap: spread never evicts existing embers).
+                    if self.fire.alight.len() < cap {
+                        for (i, d) in [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0], [0, 1, 0], [0, 2, 0]].into_iter().enumerate() {
+                            if self.fire.alight.len() >= cap {
+                                break;
+                            }
+                            let n = [c[0] + d[0], c[1] + d[1], c[2] + d[2]];
+                            // Most neighbours are air or will not burn: that is asked first, and quickly.
+                            if !self.ground.fuel(n[0], n[1], n[2]) || self.fire.alight.contains_key(&n) {
+                                continue;
+                            }
+                            let (_, catches) = burns(self.ground.fuel_stuff(n[0], n[1], n[2]));
+                            let chance = match i { 5 => catches as u32 * 2, 6 => catches as u32 / 2, 4 => catches as u32 / 2, _ => catches as u32 };
+                            if chance > 0 && hash3(n[0], n[1], n[2], turn.wrapping_mul(7).wrapping_add(i as u32)) % 256 < chance {
+                                self.light(n, 0);
+                            }
                         }
                     }
                     if left > 1 {
-                        self.fire.alight.insert(c, left - 1);
+                        if let Some(rem) = self.fire.alight.get_mut(&c) {
+                            *rem = left - 1;
+                        }
                         continue;
                     }
                     self.fire.alight.remove(&c);
@@ -911,5 +940,34 @@ mod tests {
         assert!(fire.dynamic.is_empty(), "heavy rain should extinguish open dynamic fire");
         assert_eq!(static_steam, 40, "all 40 rained-out static cells should emit steam puffs");
         assert!(dyn_steam >= 4, "rained-out dynamic cells should emit steam puffs (got {dyn_steam})");
+    }
+
+    #[test]
+    fn phone_fire_cap_holds_under_spread() {
+        use super::*;
+        use crate::Edit;
+        use crate::bodies::Bodies;
+        use crate::kinds::{OWN, WOOD};
+
+        let mut bodies = Bodies::new();
+        bodies.ground.set_keep_limit(16);
+        let y0 = city::ground(12, 12).max(city::SEA) + 10;
+        // Build a dense flammable wood block well above sea/ground (24x4x24 = 2,304 cells > phone 1,200 cap).
+        let wood = kind(WOOD, OWN);
+        let mut runs = Vec::new();
+        for y in y0..y0 + 4 {
+            for z in 0..24 {
+                runs.push(Run { x0: 0, x1: 24, y, z, kind: wood });
+            }
+        }
+        bodies.ground.push(Edit::Runs(runs), false, None);
+        // Ignite more than the cap and tick spread 25 times: count must never exceed 1,200.
+        bodies.ignite([12, y0 + 2, 12], 18, false);
+        assert_eq!(bodies.fire.alight.len(), 1_200, "initial ignite should saturate at phone cap");
+        for _ in 0..25 {
+            bodies.burn(TICK);
+            assert!(bodies.fire.alight.len() <= 1_200, "spread exceeded phone cap: {}", bodies.fire.alight.len());
+        }
+        assert!(!bodies.fire.alight.is_empty(), "fire should remain visibly alight under phone cap");
     }
 }
