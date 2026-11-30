@@ -214,7 +214,7 @@ import { createWalkGraph } from '../sf-walks.mjs'
       view: () => ({ eye: [0, 0, 0], forward: [0, 0, 1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.5 }),
       march: { pick: async () => null },
       me: { on: false, feet: null, aloft: false, canopy: false },
-      alive: { riding: null, things: [], where: () => null, telemetry: null, damage: () => null },
+      alive: { riding: null, things: [], struck: [], where: () => null, telemetry: null, damage: () => null },
       street: () => null,
       worldStats: () => ({ wanted: 0, stale: 0, ready: 0, poolUsed: 0, poolWords: 1, full: 0, crashed: 0 }),
       mended: () => ({ movers: 0, makers: 0 }), tileFails: () => 0,
@@ -296,4 +296,52 @@ import { createWalkGraph } from '../sf-walks.mjs'
   assert.ok(crumbsSrc.includes('Math.min(Math.max(0, Math.round(count)), 1024)'), 'crumbs.ts burst() caps particles per burst')
 }
 
-console.log('iphone-perf-fixes: PASS (steerScale, clearWay, deadlock tie-breaker, short-stub & lane-width building clearance, corner-sweep overlap, async JPEG capture, walkGraph culling, demolition Edit::Boxes/tellCore/crumbs)')
+// ── 8. recorder hold windows: harness screenshots suppressed while real stalls still fire (#255) ──
+{
+  const rec = createRecorder({
+    build: 'test', localRealm: null, bay: false,
+    env: () => ({}), release: async () => null, gpuFaults: () => [],
+    input: { top: 'play', held: () => false, stick: [0, 0] },
+    pose: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, fov: () => 60,
+    view: () => ({ eye: [0, 0, 0], forward: [0, 0, 1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.5 }),
+    march: { pick: async () => null },
+    me: { on: false, feet: null, aloft: false, canopy: false },
+    alive: { riding: null, things: [], struck: [], where: () => null, telemetry: null, damage: () => null },
+    street: () => null,
+    worldStats: () => ({ wanted: 0, stale: 0, ready: 0, poolUsed: 0, poolWords: 1, full: 0, crashed: 0 }),
+    mended: () => ({ movers: 0, makers: 0 }), tileFails: () => 0,
+    perf: () => ({ frameMs: 16.7, gpuMs: 8, cpuMs: 6, workCpuMs: 6, presentWaitMs: 0, scale: 0.65, bodies: 0, loose: 0, burning: 0, resting: false, paused: false, mapOpen: false, firstStill: false }),
+    settings: () => ({ hour: 12, rain: 0, fog: 0, graphics: 'high', hud: null }),
+    clock: () => 0, groundAt: () => 0, topAt: () => 0, worldKind: () => 0, whereLabel: () => '',
+    endpointBase: null,
+  })
+  const pastGrace = performance.now() + 5000
+
+  // 8a. Nested beginHold/endHold suppresses stalls during hold AND on the first bridging frame after endHold.
+  const hOuter = rec.beginHold('captureComposite')
+  const hInner = rec.beginHold('shotBuffer')
+  rec.frame(0.1, 320, pastGrace)
+  rec.endHold(hInner)
+  // Outer hold still active -> still suppressed.
+  rec.frame(0.1, 290, pastGrace + 300)
+  rec.endHold(hOuter)
+  // Bridging frame right after outer endHold -> spanned the hold window, so 350 ms gap is not a stall.
+  rec.frame(0.1, 350, pastGrace + 650)
+  assert.equal(rec.anomalies.filter((a) => a.kind === 'frame_stall').length, 0, 'held & bridging frames must not emit frame_stall')
+  assert.equal(rec.summary().stalls, 0, 'held & bridging frames must not increment stalls')
+  assert.equal(rec.summary().worstGapMs, 0, 'held & bridging frames must not pollute worstGapMs')
+
+  // 8b. Unheld frame immediately after the bridging frame still detects real stalls > 150 ms.
+  rec.frame(0.1, 240, pastGrace + 890)
+  assert.equal(rec.anomalies.filter((a) => a.kind === 'frame_stall').length, 1, 'real unheld stall after hold must still emit frame_stall')
+  assert.equal(rec.summary().stalls, 1, 'real unheld stall increments stalls')
+  assert.equal(rec.summary().worstGapMs, 240, 'real unheld stall records worstGapMs')
+
+  // 8c. Timed hold(ms) also suppresses gaps while active.
+  rec.clear()
+  rec.hold(200, 'timed-shot')
+  rec.frame(0.1, 310, pastGrace + 6000)
+  assert.equal(rec.anomalies.filter((a) => a.kind === 'frame_stall').length, 0, 'timed hold(ms) suppresses frame_stall while active')
+}
+
+console.log('iphone-perf-fixes: PASS (steerScale, clearWay, deadlock tie-breaker, short-stub & lane-width building clearance, corner-sweep overlap, async JPEG capture, walkGraph culling, demolition Edit::Boxes/tellCore/crumbs, recorder hold windows)')

@@ -640,6 +640,16 @@ export interface Recorder {
   edit(edit: Omit<ReplayEdit, 't'>): void
   /** Records a structured checkpoint/annotation (used by automated & AI playtesters). */
   mark(name: string, data?: Record<string, unknown>): void
+  /**
+   * Begins a harness-declared stall-suppression window (e.g. screenshot capture). Players never call this.
+   * Returns a numeric token for `endHold(id)`; auto-expires after `maxMs` (default 15 s) so an aborted
+   * script can never permanently mute stall detection.
+   */
+  beginHold(reason?: string, maxMs?: number): number
+  /** Ends a hold started with `beginHold(id)` (or clears all active holds when `id` is omitted). */
+  endHold(id?: number): void
+  /** Convenience timed hold for `ms` milliseconds (clamped to `[0, 60_000]`). */
+  hold(ms: number, reason?: string): void
   /** Captures only the WebGPU `<canvas>` on the next presented frame as a WebP/PNG data URL (never captures HTML DOM). */
   captureCanvas(maxWidth?: number): Promise<string | null>
   /** Raycasts from the current view (or normalized viewport pin [u, v] in 0..1) and resolves material + geo + nearest vehicle. */
@@ -727,6 +737,26 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   let lastPedMs = -Infinity
   let lastMemMs = -Infinity
   let hiddenUntil = 0
+
+  // Harness-declared stall-suppression windows (never called during live play).
+  let nextHoldId = 1
+  const activeHolds = new Map<number, { reason: string; expiresAt: number }>()
+  let holdUntil = 0
+  let holdSpanned = false
+  let lastHoldEndedAt = -Infinity
+
+  const isHeld = (tNow: number): boolean => {
+    for (const [id, h] of activeHolds) {
+      if (tNow >= h.expiresAt) {
+        activeHolds.delete(id)
+        if (h.expiresAt > lastHoldEndedAt) lastHoldEndedAt = h.expiresAt
+      }
+    }
+    if (activeHolds.size > 0) return true
+    if (tNow < holdUntil) return true
+    if (holdUntil > 0 && holdUntil > lastHoldEndedAt) lastHoldEndedAt = holdUntil
+    return false
+  }
 
   // Stuck / solid / overlap / flip / explosion / input-lockup / ped / memory persistence trackers
   let stuckOrigin: [number, number] | null = null
@@ -1616,27 +1646,58 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       if (!enabled) return
       frames++
       const p = deps.perf()
-      const active = !p.paused && !p.resting && !p.mapOpen && now > hiddenUntil
-      if (active) {
-        gaps.push(gapMs)
-        if (gaps.length > GAPS_MAX) gaps.shift()
-        if (gapMs > worstGapMs) worstGapMs = gapMs
-        if (gapMs > STALL_MS && now - startedMs > 3000) {
-          stalls++
-          pushAnomaly(
-            'frame_stall',
-            'medium',
-            `Frame stall ${Math.round(gapMs)} ms (gpu ${p.gpuMs.toFixed(1)} ms, bodies ${p.bodies})`,
-            {
-              gapMs: r1(gapMs), gpuMs: r1(p.gpuMs), cpuMs: r1(p.cpuMs),
-              ...(p.workCpuMs !== undefined ? { workCpuMs: r1(p.workCpuMs) } : {}),
-              ...(p.presentWaitMs !== undefined ? { presentWaitMs: r1(p.presentWaitMs) } : {}),
-              scale: r2(p.scale), bodies: p.bodies, loose: p.loose,
-            },
-            playerCell(),
-            'frame_stall',
-            5000,
-          )
+      const perfNow = performance.now()
+      const heldNow = isHeld(perfNow)
+      if (heldNow) {
+        holdSpanned = true
+      } else {
+        const spanned = holdSpanned
+        holdSpanned = false
+        const active = !p.paused && !p.resting && !p.mapOpen && now > hiddenUntil
+        if (active) {
+          if (spanned) {
+            // First frame after a harness hold ended: its rAF gap spans the held window.
+            // Only report a stall if unheld time *after* the hold itself exceeded STALL_MS.
+            const postHoldMs = Math.min(gapMs, Math.max(0, perfNow - lastHoldEndedAt))
+            if (postHoldMs > STALL_MS && now - startedMs > 3000) {
+              stalls++
+              pushAnomaly(
+                'frame_stall',
+                'medium',
+                `Frame stall ${Math.round(postHoldMs)} ms (gpu ${p.gpuMs.toFixed(1)} ms, bodies ${p.bodies})`,
+                {
+                  gapMs: r1(postHoldMs), gpuMs: r1(p.gpuMs), cpuMs: r1(p.cpuMs),
+                  ...(p.workCpuMs !== undefined ? { workCpuMs: r1(p.workCpuMs) } : {}),
+                  ...(p.presentWaitMs !== undefined ? { presentWaitMs: r1(p.presentWaitMs) } : {}),
+                  scale: r2(p.scale), bodies: p.bodies, loose: p.loose,
+                },
+                playerCell(),
+                'frame_stall',
+                5000,
+              )
+            }
+          } else {
+            gaps.push(gapMs)
+            if (gaps.length > GAPS_MAX) gaps.shift()
+            if (gapMs > worstGapMs) worstGapMs = gapMs
+            if (gapMs > STALL_MS && now - startedMs > 3000) {
+              stalls++
+              pushAnomaly(
+                'frame_stall',
+                'medium',
+                `Frame stall ${Math.round(gapMs)} ms (gpu ${p.gpuMs.toFixed(1)} ms, bodies ${p.bodies})`,
+                {
+                  gapMs: r1(gapMs), gpuMs: r1(p.gpuMs), cpuMs: r1(p.cpuMs),
+                  ...(p.workCpuMs !== undefined ? { workCpuMs: r1(p.workCpuMs) } : {}),
+                  ...(p.presentWaitMs !== undefined ? { presentWaitMs: r1(p.presentWaitMs) } : {}),
+                  scale: r2(p.scale), bodies: p.bodies, loose: p.loose,
+                },
+                playerCell(),
+                'frame_stall',
+                5000,
+              )
+            }
+          }
         }
       }
 
@@ -1802,6 +1863,43 @@ export function createRecorder(deps: RecorderDeps): Recorder {
 
     mark(name, data) {
       pushEvent('marker', { name, ...(data ?? {}) })
+    },
+
+    beginHold(reason = 'harness', maxMs = 15_000) {
+      const id = nextHoldId++
+      const tNow = performance.now()
+      const clamped = Math.max(0, Math.min(60_000, Number.isFinite(maxMs) ? maxMs : 15_000))
+      activeHolds.set(id, { reason, expiresAt: tNow + clamped })
+      holdSpanned = true
+      pushEvent('hold:begin', { id, reason })
+      return id
+    },
+
+    endHold(id) {
+      const tNow = performance.now()
+      if (id === undefined) {
+        if (activeHolds.size > 0 || holdUntil > tNow) {
+          activeHolds.clear()
+          holdUntil = 0
+          lastHoldEndedAt = tNow
+          holdSpanned = true
+        }
+        return
+      }
+      if (activeHolds.delete(id)) {
+        if (activeHolds.size === 0) lastHoldEndedAt = tNow
+        holdSpanned = true
+        pushEvent('hold:end', { id })
+      }
+    },
+
+    hold(ms, reason = 'harness') {
+      const clamped = Math.max(0, Math.min(60_000, Number.isFinite(ms) ? ms : 0))
+      if (clamped <= 0) return
+      const until = performance.now() + clamped
+      if (until > holdUntil) holdUntil = until
+      holdSpanned = true
+      pushEvent('hold:timed', { ms: Math.round(clamped), reason })
     },
 
     captureCanvas(maxWidth = 960) {
@@ -2028,6 +2126,10 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       lastHudMs = -Infinity
       lastPedMs = -Infinity
       lastMemMs = -Infinity
+      activeHolds.clear()
+      holdUntil = 0
+      holdSpanned = false
+      lastHoldEndedAt = -Infinity
     },
   }
 

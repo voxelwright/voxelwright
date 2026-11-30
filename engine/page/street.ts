@@ -312,33 +312,78 @@ export function coordinateCablePhases<L extends { p: ArrayLike<number>; cum: Arr
 ): Map<L, number> {
   const bases = new Map<L, number>()
   if (!lines.length) return bases
-  const placed: { x: number; z: number; tx: number; tz: number }[][][] = []
-  const Q = { x: 0, z: 0, tx: 1, tz: 0 }
-  const sample = (l: L, base: number) => {
-    const tt = timetableAt(l, ((base % cycle) + cycle) % cycle)
-    const frames: { x: number; z: number; tx: number; tz: number }[][] = Array.from({ length: every }, () => [])
-    for (let t = 0; t < every; t++) {
-      for (let dt = ((t - base) % every + every) % every; ; dt += every) {
-        const f = dt / step, i = Math.floor(f)
-        if (i + 1 >= tt.length) break
-        const s = tt[i] + (tt[i + 1] - tt[i]) * (f - i)
-        along(l.p, l.cum, s, Q)
-        frames[t].push({ x: Q.x, z: Q.z, tx: Q.tx, tz: Q.tz })
-      }
+
+  // Precompute 2D AABBs per line so non-intersecting corridors skip O(every * cars^2) checks completely.
+  const bounds = lines.map((l) => {
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
+    const p = l.p
+    for (let i = 0; i < p.length; i += 2) {
+      const x = p[i], z = p[i + 1]
+      if (x < minX) minX = x
+      if (x > maxX) maxX = x
+      if (z < minZ) minZ = z
+      if (z > maxZ) maxZ = z
     }
-    return frames
+    return [minX, maxX, minZ, maxZ] as const
+  })
+
+  // Flat [x, z, tx, tz] per integer second dt = 0..maxSec-1 for a given (line, base % cycle).
+  // Reusing by `base % cycle` shares samples between `base` and `base + cycle`, and a monotonic
+  // segment cursor replaces O(log N) binary search + per-sample object allocation with O(1) flat writes.
+  const sampleFlat = (l: L, left: number): Float32Array => {
+    const tt = timetableAt(l, left)
+    const maxSec = Math.max(0, Math.ceil((tt.length - 1) * step))
+    const flat = new Float32Array(maxSec * 4)
+    const { p, cum } = l
+    const n = cum.length
+    const lastSeg = Math.max(0, n - 2)
+    let seg = 0
+    for (let dt = 0; dt < maxSec; dt++) {
+      const f = dt / step, i = Math.floor(f)
+      if (i + 1 >= tt.length) break
+      const s = tt[i] + (tt[i + 1] - tt[i]) * (f - i)
+      let lo: number, hi: number, frac: number
+      if (s <= 0 || n < 2) {
+        lo = 0; hi = Math.min(1, n - 1); frac = 0
+      } else if (s >= cum[n - 1]) {
+        lo = lastSeg; hi = n - 1; frac = 1
+      } else {
+        while (seg < lastSeg && cum[seg + 1] <= s) seg++
+        while (seg > 0 && cum[seg] > s) seg--
+        lo = seg; hi = seg + 1
+        frac = (s - cum[lo]) / Math.max(1e-6, cum[hi] - cum[lo])
+      }
+      const dx = p[2 * hi] - p[2 * lo], dz = p[2 * hi + 1] - p[2 * lo + 1]
+      const len = Math.hypot(dx, dz) || 1
+      const o = dt * 4
+      flat[o] = p[2 * lo] + dx * frac
+      flat[o + 1] = p[2 * lo + 1] + dz * frac
+      flat[o + 2] = dx / len
+      flat[o + 3] = dz / len
+    }
+    return flat
   }
-  const minGap = (cand: ReturnType<typeof sample>) => {
+
+  const placed: { flat: Float32Array; sec: number; base: number; box: readonly [number, number, number, number] }[] = []
+  const minGap = (candFlat: Float32Array, candBase: number, candBox: readonly [number, number, number, number]) => {
+    const candSec = candFlat.length >> 2
     let worst = Infinity
-    for (const prev of placed) {
+    for (let pi = 0; pi < placed.length; pi++) {
+      const prev = placed[pi]
+      const pb = prev.box
+      if (candBox[1] + 200 < pb[0] || candBox[0] - 200 > pb[1] || candBox[3] + 200 < pb[2] || candBox[2] - 200 > pb[3]) continue
+      const pf = prev.flat, pSec = prev.sec, pBase = prev.base
       for (let t = 0; t < every; t++) {
-        const a = cand[t], b = prev[t]
-        for (let i = 0; i < a.length; i++) {
-          const ci = a[i]
-          for (let j = 0; j < b.length; j++) {
-            const cj = b[j]
-            if (Math.abs(ci.x - cj.x) > 200 || Math.abs(ci.z - cj.z) > 200) continue
-            const g = boxGap(ci.x, ci.z, ci.tx, ci.tz, halfL, halfW, cj.x, cj.z, cj.tx, cj.tz, halfL, halfW)
+        const dt0 = ((t - candBase) % every + every) % every
+        const pdt0 = ((t - pBase) % every + every) % every
+        for (let dt = dt0; dt < candSec; dt += every) {
+          const co = dt * 4
+          const cx = candFlat[co], cz = candFlat[co + 1], ctx = candFlat[co + 2], ctz = candFlat[co + 3]
+          for (let pdt = pdt0; pdt < pSec; pdt += every) {
+            const po = pdt * 4
+            const px = pf[po], pz = pf[po + 1]
+            if (Math.abs(cx - px) > 200 || Math.abs(cz - pz) > 200) continue
+            const g = boxGap(cx, cz, ctx, ctz, halfL, halfW, px, pz, pf[po + 2], pf[po + 3], halfL, halfW)
             if (g < worst) worst = g
           }
         }
@@ -346,33 +391,43 @@ export function coordinateCablePhases<L extends { p: ArrayLike<number>; cum: Arr
     }
     return worst
   }
+
   for (let li = 0; li < lines.length; li++) {
-    const l = lines[li]
+    const l = lines[li], box = bounds[li]
     const seedStart = Math.floor(chance(l.seed, 1) * (every / phaseStep)) * phaseStep
+    const cache = new Map<number, Float32Array>()
+    const flatFor = (base: number) => {
+      const left = ((base % cycle) + cycle) % cycle
+      let f = cache.get(left)
+      if (!f) { f = sampleFlat(l, left); cache.set(left, f) }
+      return f
+    }
     if (li === 0) {
       bases.set(l, seedStart)
-      placed.push(sample(l, seedStart))
+      const f = flatFor(seedStart)
+      placed.push({ flat: f, sec: f.length >> 2, base: seedStart, box })
       continue
     }
-    let bestBase = seedStart, bestGap = -Infinity, bestFrames: ReturnType<typeof sample> | null = null
+    let bestBase = seedStart, bestGap = -Infinity, bestFlat: Float32Array | null = null
     for (let k = 0; k < every; k += phaseStep) {
       const b = (seedStart + k) % every
-      const cand = sample(l, b)
-      const g = minGap(cand)
-      if (g > bestGap) { bestGap = g; bestBase = b; bestFrames = cand }
+      const cand = flatFor(b)
+      const g = minGap(cand, b, box)
+      if (g > bestGap) { bestGap = g; bestBase = b; bestFlat = cand }
     }
     // If coarse search landed tight (< 5 cells), refine +-3 s at 1 s resolution around the best phase.
     if (bestGap < 5 && phaseStep > 1) {
       for (let d = -phaseStep + 1; d < phaseStep; d++) {
         if (d === 0) continue
         const b = ((bestBase + d) % every + every) % every
-        const cand = sample(l, b)
-        const g = minGap(cand)
-        if (g > bestGap) { bestGap = g; bestBase = b; bestFrames = cand }
+        const cand = flatFor(b)
+        const g = minGap(cand, b, box)
+        if (g > bestGap) { bestGap = g; bestBase = b; bestFlat = cand }
       }
     }
     bases.set(l, bestBase)
-    placed.push(bestFrames ?? sample(l, bestBase))
+    const chosen = bestFlat ?? flatFor(bestBase)
+    placed.push({ flat: chosen, sec: chosen.length >> 2, base: bestBase, box })
   }
   return bases
 }
@@ -4048,9 +4103,23 @@ export function street(o: {
   // CABLE_EVERY is a multiple of CYCLE, every car on a line hits lights at the same phase and stays a rule of the clock.
   const cables: Car[] = []
   let cableBases = new Map<Line, number>()
+  let cableCoordAt = -1
+  let cableWaitSince = -1
   const ensureCablePhases = () => {
+    const now = performance.now()
+    // While life squares are actively streaming in, wait briefly (up to 1.2 s) for the batch to settle so we
+    // coordinate cable phases once on a quiet frame instead of 4x stacked on square-ingest work (#255).
+    let streaming = false
+    for (const v of squares.values()) { if (v !== 'held') { streaming = true; break } }
+    if (streaming) {
+      if (cableWaitSince < 0) cableWaitSince = now
+      if (now - cableWaitSince < 1200) return
+    }
     for (const ln of lines) freshLights(ln)
     if (cableBases.size === lines.length) return
+    if (cableCoordAt >= 0 && now - cableCoordAt < 350) return
+    cableWaitSince = -1
+    cableCoordAt = now
     cableBases = coordinateCablePhases(lines, timetable)
   }
   /** A line's departures: shared cycle-aligned period, and its coordinated phase offset. */
@@ -4058,34 +4127,47 @@ export function street(o: {
   /** Cells along the line each quarter second after leaving, for a car leaving at a second of the minute. */
   const timetables = new Map<Line, Map<number, Float32Array>>()
   const STEP = 0.25, CABLE_GATHER = 9, CABLE_BRAKE = 14
+  const ttScratch = new Float32Array(40001)
   const timetable = (l: Line, left: number): Float32Array => {
     let kept = timetables.get(l)
     if (!kept) timetables.set(l, kept = new Map())
     let tt = kept.get(left)
     if (tt) return tt
-    const lights = cableLights ? lightsOf(l as (typeof tramLines)[number]) : [], out: number[] = []
-    let s = 0, v = CABLE_SPEED, tau = 0, braking: (typeof lights)[number] | null = null
-    while (s < l.len && out.length < 40000) {
-      out.push(s)
+    // Pre-resolve each light's junction offset & phase ONCE outside the 0.25 s loop (avoids ~360K uncached junctionOf calls while squares stream, #255).
+    const rawLights = cableLights ? lightsOf(l as (typeof tramLines)[number]) : []
+    const nL = rawLights.length
+    const lS = new Float64Array(nL), lOff = new Float64Array(nL), lShift = new Float64Array(nL)
+    for (let k = 0; k < nL; k++) {
+      const L = rawLights[k]
+      const j = junctionOf(L.node)
+      lS[k] = L.s
+      lOff[k] = j.offset
+      lShift[k] = phaseOf(j, L.dx, L.dz) * (CYCLE / 2)
+    }
+    let s = 0, v = CABLE_SPEED, tau = 0, braking = -1, lightIdx = 0, len = 0
+    while (s < l.len && len < 40000) {
+      ttScratch[len++] = s
       // The nearest light ahead that holds the car at its line (red, or amber where it can stop): every one within
       // reach, since two junctions may stand a few metres apart. Once it brakes for an amber it stops: asked again as
       // it slows, the step it goes in a quarter second would have it run the light.
+      while (lightIdx < nL && lS[lightIdx] < s) lightIdx++
       let stop = Infinity
-      for (const L of lights) {
-        const d = L.s - s
-        if (d < 0) continue
+      for (let i = lightIdx; i < nL; i++) {
+        const d = lS[i] - s
         if (d > 400) break
-        const light = lightFor(junctionOf(L.node), L.dx, L.dz, left + tau)
-        if (light === 'red' || (light === 'amber' && (braking === L || d > (v * v) / (2 * CABLE_BRAKE)))) { stop = d; braking = L; break }
-        if (braking === L) braking = null
+        const u = (((left + tau + lOff[i]) % CYCLE) + CYCLE) % CYCLE - lShift[i]
+        const isGreen = u >= 0 && u < GREEN
+        const isAmber = !isGreen && u >= GREEN && u < GREEN + AMBER
+        if ((!isGreen && !isAmber) || (isAmber && (braking === i || d > (v * v) / (2 * CABLE_BRAKE)))) { stop = d; braking = i; break }
+        if (braking === i) braking = -1
       }
       // Gathers to the cable's speed, and brakes to stand at the line.
       const most = stop === Infinity ? CABLE_SPEED : Math.sqrt(2 * CABLE_BRAKE * Math.max(0, stop - 2))
       v = Math.min(CABLE_SPEED, most, v + CABLE_GATHER * STEP)
       s += v * STEP; tau += STEP
     }
-    out.push(l.len)
-    kept.set(left, tt = Float32Array.from(out))
+    ttScratch[len++] = l.len
+    kept.set(left, tt = ttScratch.slice(0, len))
     return tt
   }
   /**
@@ -4112,6 +4194,8 @@ export function street(o: {
   const cableCars = (dt: number, t: number, view: View) => {
     const m = ready.get('cable-car')
     if (!m) return
+    ensureCablePhases()
+    if (cableBases.size !== lines.length) return
     const halfL = m.long / 2, halfW = m.wide / 2
     // Collect live post-drive() vehicles (living cars, traffic, depot cars, trams) so cable cars yield cleanly to blocked tracks.
     const railObs: { x: number; z: number; hx: number; hz: number; long: number; wide: number }[] = []

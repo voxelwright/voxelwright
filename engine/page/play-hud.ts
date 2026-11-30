@@ -1092,13 +1092,23 @@ export function playHud(o: {
       askWasOpen = askOpen
       if (html.classList.contains('riding')) {
         const driving = html.classList.contains('driving')
-        for (const el of document.querySelectorAll<HTMLElement>('[data-panel="living"] :is(.vx-button, .vx-recess)')) {
-          if (driving && coarse.matches) {
+        const els = document.querySelectorAll<HTMLElement>('[data-panel="living"] :is(.vx-button, .vx-recess)')
+        // Pass 1: icon decoration (DOM writes only) before reading layout to avoid 12x style/layout thrashing on mount (#255).
+        if (driving && coarse.matches) {
+          for (const el of els) {
             const act = el.dataset.act ?? ''
             if (DRIVE_ICONS[act]) decorateAction(el, DRIVE_ICONS[act], el.textContent?.trim() || act)
           }
-          if (!el.hasAttribute('data-vx-live') && el.offsetWidth && el.offsetHeight) o.ui.kit.adopt(el)
         }
+        // Pass 2: budget kit.adopt() to 2 buttons per frame so mounting a vehicle on mobile never stalls the main thread.
+        const toAdopt: HTMLElement[] = []
+        for (const el of els) {
+          if (!el.hasAttribute('data-vx-live') && el.offsetWidth && el.offsetHeight) {
+            toAdopt.push(el)
+            if (toAdopt.length >= 2) break
+          }
+        }
+        for (const el of toAdopt) o.ui.kit.adopt(el)
       } else {
         for (const el of document.querySelectorAll<HTMLElement>('[data-panel="summon"] .vx-button:not([data-vx-live])')) {
           if (el.offsetWidth && el.offsetHeight) o.ui.kit.adopt(el)
