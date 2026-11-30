@@ -1872,6 +1872,7 @@ pub fn sculpt_coupe(buf: &mut FineBuf) -> usize {
 
     buf.cells.clear();
     buf.cells.resize(n, 0);
+    let out_air = &buf.out_air;
     let kinds = &mut buf.cells;
     for y in 0..h {
         for z in 0..d {
@@ -1914,8 +1915,16 @@ pub fn sculpt_coupe(buf: &mut FineBuf) -> usize {
                         }
                     }
                 }
+                // Inside, what faces the cabin is its dark liner, not the paint (#255): through the glass, a roof's
+                // painted underside read as pink streaks over the driver's head.
+                let cabin = |j: usize| depth[j] == 0 && out_air[j] == 0;
+                let faces_cabin = (x > 0 && cabin(i - 1)) || (x + 1 < w && cabin(i + 1))
+                    || (z > 0 && cabin(i - w)) || (z + 1 < d && cabin(i + w))
+                    || (y > 0 && cabin(i - w * d)) || (y + 1 < h && cabin(i + w * d));
                 kinds[i] = if glass != 0 {
                     glass
+                } else if faces_cabin {
+                    COUPE_K.liner
                 } else if first != 0 {
                     first
                 } else {

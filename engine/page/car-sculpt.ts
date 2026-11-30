@@ -289,7 +289,11 @@ export function sculptCoupe(o: CoupeSpec): { cells: Uint16Array; size: [number, 
       if ((kinds[j] & 15) === GLASS) glass = kinds[j]
       else if (!first || (Math.abs(a) + Math.abs(b) + Math.abs(c) === 1)) first = kinds[j]
     }
-    kinds[i] = glass || first || kindAt(x, y, z, solid[i] === 2)
+    // Inside, what faces the cabin is its dark liner, not the paint (#255): through the glass, a roof's painted
+    // underside read as pink streaks over the driver's head.
+    const cabin = (j: number) => !depth[j] && !outside[j]
+    const facesCabin = (x > 0 && cabin(i - 1)) || (x + 1 < w && cabin(i + 1)) || (z > 0 && cabin(i - w)) || (z + 1 < d && cabin(i + w)) || (y > 0 && cabin(i - w * d)) || (y + 1 < h && cabin(i + w * d))
+    kinds[i] = glass || (facesCabin ? K.liner : 0) || first || kindAt(x, y, z, solid[i] === 2)
   }
 
   // Notches the shapes leave where they meet (a splitter's end against a corner): air between two opposite pairs of the skin, filled.
