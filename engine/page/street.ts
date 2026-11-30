@@ -41,6 +41,7 @@ import {
   emitEmergencyFlashers,
   evaluateSirenYield,
   isClosedTunnelApproach,
+  isDeadEndApproach,
   isLaneClear,
   planLocalDetour,
   rainDrivingFactors,
@@ -2702,6 +2703,7 @@ export function street(o: {
   }
   const roadLookup = (k: string) => roads.get(k)
   const leadsToClosedTunnel = (r: Road, depth = 6) => isClosedTunnelApproach(r, roadLookup, depth)
+  const leadsToDeadEnd = (r: Road, depth = 8) => isDeadEndApproach(r, roadLookup, depth)
   const isImmediateTunnelMouth = (r: Road) => r.next.some((k) => { const n = roads.get(k); return !!n && (n.tunnel || n.layer < 0) })
   /** The road a vehicle takes next at a road's end: liking a straight way and a wide one; detours locally around blocked/congested outgoing roads. */
   const choose = (r: Road, kind = 'car'): Road | null => {
@@ -2720,9 +2722,9 @@ export function street(o: {
       if (kind === 'trolley') like *= n.wired ? 50 : 0.02
       else if (kind === 'bus') like *= n.cls >= 3 ? 8 : n.cls === 2 ? 1 : 0.05
       else if (kind === 'truck') like *= n.cls >= 2 ? 3 : n.flags & 4 ? 0.02 : 0.5
-      // Prefer open continuations over closed tunnel dead-ends or canopy-blocked toll lanes when an alternate exit exists,
-      // but never strand cars mid-viaduct when the only continuation ahead enters a tunnel portal (#249).
-      const deadNext = n.next.length > 0 && n.next.every((nk) => { const nn = roads.get(nk); return !!nn && nn.open === false })
+      // Prefer open continuations over closed tunnel dead-ends, bounded cul-de-sacs, or canopy-blocked toll lanes
+      // when an alternate exit exists, while keeping fallback continuations for cars already inside one (#249, #255).
+      const deadNext = leadsToDeadEnd(n) || (n.next.length > 0 && n.next.every((nk) => { const nn = roads.get(nk); return !!nn && nn.open === false }))
       if (leadsToClosedTunnel(n) || deadNext) tunnelOnly.push([n, like, straight])
       else all.push([n, like, straight])
     }
@@ -2848,11 +2850,11 @@ export function street(o: {
    * cars are not asked about: they stand beside the lanes, some a little into them, and a bus has 35 cm to spare
    * each side.)
    */
-  const taken = (x: number, z: number, hx: number, hz: number, halfL: number, halfW: number, room: number, cars = true, y?: number) => {
+  const taken = (x: number, z: number, hx: number, hz: number, halfL: number, halfW: number, room: number, cars = true, y?: number, ignore?: Car) => {
     const far = halfL + 160
     const near = (cx: number, cy: number, cz: number, fx: number, fz: number, long: number, wide: number) => (y === undefined || Math.abs(cy - y) <= 25) && Math.abs(cx - x) < far && Math.abs(cz - z) < far && obbOverlap(x, z, hx, hz, halfL, halfW, cx, cz, fx, fz, long / 2, wide / 2) < room
-    for (const list of cars ? [traffic, depotCars, trams, cables] : [depotCars, trams, cables]) for (const c of list) if (near(c.x, c.y, c.z, Math.cos(c.heading), Math.sin(c.heading), c.model.long, c.model.wide)) return true
-    for (const c of pending.keys()) if (near(c.x, c.y, c.z, Math.cos(c.heading), Math.sin(c.heading), c.model.long, c.model.wide)) return true
+    for (const list of cars ? [traffic, depotCars, trams, cables] : [depotCars, trams, cables]) for (const c of list) if (c !== ignore && near(c.x, c.y, c.z, Math.cos(c.heading), Math.sin(c.heading), c.model.long, c.model.wide)) return true
+    for (const c of pending.keys()) if (c !== ignore && near(c.x, c.y, c.z, Math.cos(c.heading), Math.sin(c.heading), c.model.long, c.model.wide)) return true
     for (const t of o.alive.things) { const w = o.alive.where(t); if (w && near(w.at[0], w.at[1], w.at[2], w.front[0], w.front[2], Math.max(t.size[0], t.size[2]), Math.min(t.size[0], t.size[2]))) return true }
     return false
   }
@@ -2875,12 +2877,13 @@ export function street(o: {
     const cars = carModels()
     const firstRobotaxi = ROBOTAXI_SERVICES.length ? robotaxiModels.get(ROBOTAXI_SERVICES[0].id) : undefined
     if ((!cars.length && !firstRobotaxi) || !total) return
+    const hasEscapeRoad = near.some((cand) => cand.open !== false && !cand.blocked && !cand.tunnel && cand.layer >= 0 && !leadsToDeadEnd(cand))
     for (let tries = 0; tries < (any ? 300 : 6) && traffic.length < want; tries++) {
       const pick = random() * total
       let lo = 0, hi = shares.length - 1
       while (lo < hi) { const m = (lo + hi) >> 1; if (shares[m] < pick) lo = m + 1; else hi = m }
       const r = near[lo]
-      if (!r || !open(r) || leadsToClosedTunnel(r, 2)) continue
+      if (!r || !open(r) || leadsToClosedTunnel(r, 2) || (hasEscapeRoad && leadsToDeadEnd(r))) continue
       const s = random() * r.len, lane = Math.floor(random() * r.lanes)
       lanePoint(r, lane, s, P)
       const sg = o.land.ground_at(Math.round(P.x), Math.round(P.z))
@@ -3662,7 +3665,9 @@ export function street(o: {
       const effBrake = BRAKE / rf.brakeMult
       const effGather = (isRT ? GATHER * 0.86 : GATHER * (0.82 + 0.36 * profile.aggression)) * (isEmergencyActive ? 1.25 : 1)
       const headway = (0.95 + 0.55 * profile.caution) * rf.gapMult
-      const minGap = profile.followGapCells * rf.gapMult
+      // Vehicle-following minGap scales with rain/caution, but stopping at a static road end should pull close to
+      // the end node so turnaround/retirement always triggers instead of stranding 4–7 m short (#255).
+      const minGap = why === 'end' ? Math.min(profile.followGapCells, 16) : profile.followGapCells * rf.gapMult
       const want = minGap + c.v * headway + (c.v * (c.v - lead)) / (2 * Math.sqrt(effGather * effBrake))
       const acc = effGather * (1 - (c.v / Math.max(0.01, v0)) ** 4 - (gap < Infinity ? (Math.max(0, want) / Math.max(1, gap)) ** 2 : 0))
       c.v = Math.max(0, Math.min(v0 * 1.05, c.v + Math.max(-effBrake * 3, acc) * dt))
@@ -3760,7 +3765,7 @@ export function street(o: {
       }
 
       // ── Dynamic Obstruction Detection, Smooth Adjacent Lane-Changing & Single-Lane Overtaking (#164 Phase 3A) ──
-      const leadIsObstruction = !!(leadCar && (leadCar.rtStuck || leadCar.blockedByObstruction || (leadCar.v < 2.5 && !leadCar.queued && (leadCar.stuck ?? 0) > 1.2)))
+      const leadIsObstruction = !!(leadCar && leadCar.wait !== 'end' && (leadCar.rtStuck || leadCar.blockedByObstruction || (leadCar.v < 2.5 && !leadCar.queued && (leadCar.stuck ?? 0) > 1.2)))
       const craterObstruction = (r.blocked && (hitCrater || c.v < 12 || gap < 150)) || (hitCrater && gap < 160)
       const laneObstructed = !c.rtStuck && !held && !syYielding && why !== 'lights' && why !== 'stop sign' && why !== 'bus stop' && why !== 'oncoming' && why !== 'its turn' && (
         craterObstruction ||
@@ -3837,7 +3842,10 @@ export function street(o: {
         latVel += lsStep.vel
       }
       if (c.overtake) {
-        const pastOb = c.overtake.roadKey !== r.key || c.s! >= c.overtake.clearS
+        const blockedOvertake = c.v < 6 && (why === 'car' || why === 'vehicle') && (c.stuck ?? 0) > 0.6
+        const aroundCar = c.overtake.aroundId !== undefined ? traffic.find((o2) => o2.id === c.overtake!.aroundId) : undefined
+        const aroundGone = c.overtake.aroundId !== undefined && (!aroundCar || aroundCar.road !== r)
+        const pastOb = c.overtake.roadKey !== r.key || c.s! >= c.overtake.clearS || blockedOvertake || aroundGone
         if (pastOb) {
           const retShift = -(c.overtakeShift ?? 0)
           if (Math.abs(retShift) < 1 || isLaneClear({ id: c.id, x: c.x, y: c.y, z: c.z, hx, hz, halfL: c.model.long / 2, halfW: c.model.wide / 2, v: c.v, lateralShift: retShift, forwardClear: 28, rearClear: 18, margin: 3.5 }, aiObstacles)) {
@@ -3888,8 +3896,9 @@ export function street(o: {
       }
       // At the end of a road that goes nowhere it may (mapping ends there, or the way on is closed): it turns round,
       // cruises into and retires cleanly at closed tunnel mouths (#249), or clears on one-way stubs where no reverse exists (#129).
-      if (!c.next && c.road!.len - c.s! < 40) {
-        if (isImmediateTunnelMouth(c.road!) && (c.road!.len - c.s! < 14 || c.stuck! > 0.5)) {
+      const endLeft = c.road!.len - c.s!
+      if (!c.next && (endLeft < 40 || (why === 'end' && c.v < 2))) {
+        if (isImmediateTunnelMouth(c.road!) && (endLeft < 14 || c.stuck! > 0.5)) {
           letGo(c); hide(c); traffic.splice(i, 1); continue
         }
         if ((c.road!.flags & 1) !== 0 && c.road!.next.length > 0 && c.stuck! > 1.8) {
@@ -3897,8 +3906,23 @@ export function street(o: {
         }
         if (c.stuck! > 4) {
           const back = roads.get(`${c.road!.way}/${c.road!.b}/${c.road!.a}`)
-          if (back && open(back)) { c.prev = null; c.road = back; c.s = 0; c.lane = Math.min(c.lane!, back.lanes - 1); c.laneShift = 0; c.overtake = undefined; c.overtakeShift = 0; c.route = undefined; c.next = choose(back, c.model.kind); c.stuck = 0; letGo(c) }
-          else if (c.stuck! > 6) { letGo(c); hide(c); traffic.splice(i, 1); continue }
+          if (back && open(back)) {
+            const backLane = Math.min(c.lane!, back.lanes - 1)
+            const ns = Math.max(0, Math.min(Math.max(0, back.len - 1), back.len - c.s!))
+            lanePoint(back, backLane, ns, Q)
+            const bsg = o.land.ground_at(Math.round(Q.x), Math.round(Q.z))
+            const bby = bridgeSurfaceAt(back, Q.x, Q.z)
+            const backY = bby > -1_000_000 ? bby : bsg + 1
+            if (!taken(Q.x, Q.z, Q.tx, Q.tz, c.model.long / 2 + 8, c.model.wide / 2 + 2, 2, true, backY, c)) {
+              c.prev = null; c.road = back; c.s = ns; c.v = 0; c.lane = backLane
+              c.laneShift = 0; c.overtake = undefined; c.overtakeShift = 0; c.route = undefined
+              c.next = choose(back, c.model.kind); c.stuck = 0; letGo(c)
+            } else if (c.stuck! > 7) {
+              letGo(c); hide(c); traffic.splice(i, 1); continue
+            }
+          } else if (c.stuck! > 6) {
+            letGo(c); hide(c); traffic.splice(i, 1); continue
+          }
         }
       }
       while (c.s! >= c.road!.len) {
