@@ -96,6 +96,7 @@ let checks = [
   ['swap', 'node', ['test/swap.mjs'], true],
   ['workshop', 'node', ['test/workshop.mjs'], true],
   ['telemetry', 'node', ['test/telemetry.mjs'], true],
+  ['crash-blackbox', 'node', ['test/crash-blackbox.mjs'], true],
   ['studio', 'node', ['test/studio.mjs'], true],
   ['worker-resilience', 'node', ['test/worker-resilience.mjs'], false],
   ['iphone-perf-fixes', 'node', ['test/iphone-perf-fixes.mjs'], false],

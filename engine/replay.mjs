@@ -14,6 +14,47 @@ import { plain } from './player/serve.mjs'
 import { classifyFeedback } from './scan.mjs'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const fmtMb = (bytes) => (typeof bytes === 'number' && Number.isFinite(bytes) && bytes > 0 ? `${(bytes / 1048576).toFixed(1)} MB` : '0 MB')
+
+/** Extracts the `unclean_exit` anomaly & breadcrumb from a feedback or session bundle, or null. */
+export function readUncleanExit(bundle) {
+  const anomalies = Array.isArray(bundle?.anomalies) ? bundle.anomalies : []
+  const anomaly = anomalies.find((a) => a?.kind === 'unclean_exit') ?? null
+  const breadcrumb = anomaly?.detail?.breadcrumb ?? bundle?.previousCrash ?? null
+  if (!anomaly && !breadcrumb) return null
+  return {
+    summary: anomaly?.summary ?? null,
+    ageMs: anomaly?.detail?.ageMs ?? null,
+    where: anomaly?.where ?? null,
+    breadcrumb,
+  }
+}
+
+/** Formats an `unclean_exit` crash breadcrumb into readable lines for the lead's CLI tools. */
+export function formatUncleanExit(unclean) {
+  if (!unclean?.breadcrumb) return []
+  const b = unclean.breadcrumb
+  const lines = []
+  lines.push(`  unclean_exit: ${unclean.summary || `prev=${b.sessionId}`}`)
+  lines.push(`    session:  ${b.sessionId} · release=${b.release ?? 'none'} · uptime=${b.uptimeS}s · heartbeats=${b.seq ?? '?'} · at=${b.at ? new Date(b.at).toISOString() : '?'}`)
+  lines.push(`    where:    mode=${b.mode} · pos=[${(b.pos || []).join(', ')}]m${b.street ? ` · street="${b.street}"` : ''} · ui=${JSON.stringify(b.ui || {})}`)
+  if (b.perf) lines.push(`    perf:     frame=${b.perf.frameMs}ms · gpu=${b.perf.gpuMs}ms · scale=${b.perf.scale} · graphics=${b.perf.graphics}`)
+  if (b.counts) lines.push(`    counts:   bodies=${b.counts.bodies} debris=${b.counts.debris} loose=${b.counts.loose} fires=${b.counts.fires} smokeGrids=${b.counts.smokeGrids}(${b.counts.smokeCells} cells) cars=${b.counts.cars} blasts=${b.counts.blasts}`)
+  if (b.memory) {
+    const m = b.memory
+    const makers = Array.isArray(m.makerWasm) ? m.makerWasm.map(fmtMb).join(', ') : ''
+    const heap = m.jsHeap ? ` · jsHeap=${fmtMb(m.jsHeap.used)}/${fmtMb(m.jsHeap.limit)}` : ''
+    const gpu = m.gpu ? ` · gpu=${fmtMb(m.gpu.totalBytes)} (buf=${fmtMb(m.gpu.bufBytes)}/${m.gpu.bufs}, tex=${fmtMb(m.gpu.texBytes)}/${m.gpu.texs}, peak=${fmtMb(m.gpu.peakBytes)})` : ''
+    lines.push(`    memory:   wasm=${fmtMb(m.totalWasm)} (page=${fmtMb(m.pageWasm)}, mover=${fmtMb(m.moverWasm)}, makers=[${makers}])${heap}${gpu}`)
+  }
+  if (Array.isArray(b.events) && b.events.length) {
+    lines.push(`    events (${b.events.length}):`)
+    for (const ev of b.events.slice(-10)) {
+      lines.push(`      +${ev.t}ms ${ev.kind}${ev.data ? ` ${JSON.stringify(ev.data)}` : ''}`)
+    }
+  }
+  return lines
+}
 
 /**
  * Replays a saved feedback or session bundle against the live engine in headless Chrome.
@@ -102,10 +143,16 @@ export async function replayBundle(bundlePath, options = {}) {
       await still(page, { limit: 45_000 }).catch(() => {})
     }
 
-    // 2. Visual / Building view repro at the exact rendered camera eye (or fallback to last keyframe pose)
+    // 2. Visual / Building view repro at the exact rendered camera eye (or fallback to unclean_exit pos / last keyframe pose)
+    const uncleanExit = readUncleanExit(bundle)
     const keyframes = Array.isArray(bundle.keyframes) ? bundle.keyframes : []
     const lastKf = keyframes.at(-1) || null
-    const visualPose = Array.isArray(meta.camera) && meta.camera.length >= 5 ? meta.camera : (lastKf?.pose || null)
+    const crashPose = Array.isArray(uncleanExit?.breadcrumb?.pos) && uncleanExit.breadcrumb.pos.length === 3
+      ? [uncleanExit.breadcrumb.pos[0], uncleanExit.breadcrumb.pos[1], uncleanExit.breadcrumb.pos[2], 0, -0.15, 75]
+      : null
+    const visualPose = (bundle.reason === 'unclean_exit' && crashPose)
+      ? crashPose
+      : (Array.isArray(meta.camera) && meta.camera.length >= 5 ? meta.camera : (lastKf?.pose || crashPose || null))
     if (visualPose) {
       await page.evaluate(({ pose, settings }) => {
         const e = globalThis.engine
@@ -251,6 +298,7 @@ export async function replayBundle(bundlePath, options = {}) {
       bundlePath: absBundle,
       bundleId: bundle.id || bundle.sessionId || null,
       feedback: bundle.feedback || null,
+      uncleanExit,
       replayedAt: new Date().toISOString(),
       targetUrl,
       editsReplayed: editsToApply.length,
@@ -285,8 +333,17 @@ export async function replayBundle(bundlePath, options = {}) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const file = process.argv[2]
   if (!file || file.startsWith('--')) {
-    console.error('Usage: node engine/replay.mjs <bundle.json> [--out DIR] [--url URL] [--dist dist-sf] [--headed]')
+    console.error('Usage: node engine/replay.mjs <bundle.json> [--out DIR] [--url URL] [--dist dist-sf] [--inspect] [--headed]')
     process.exit(2)
+  }
+  if (process.argv.includes('--inspect')) {
+    const bundle = JSON.parse(readFileSync(resolve(file), 'utf8'))
+    const unclean = readUncleanExit(bundle)
+    console.log(`Bundle ${bundle.id || bundle.sessionId || file} (${bundle.kind || 'session'}, reason=${bundle.reason || '-'})`)
+    if (bundle.feedback?.message) console.log(`  feedback: "${bundle.feedback.message}"`)
+    if (unclean) for (const line of formatUncleanExit(unclean)) console.log(line)
+    else console.log('  unclean_exit: none')
+    process.exit(0)
   }
   const { report, reportPath } = await replayBundle(file, {
     out: arg('out', ''),
@@ -295,6 +352,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   })
   console.log(`Replay complete -> ${reportPath}`)
   if (report.feedback?.message) console.log(`  feedback: "${report.feedback.message}"`)
+  if (report.uncleanExit) for (const line of formatUncleanExit(report.uncleanExit)) console.log(line)
   console.log(`  visual:   ${report.visual.screenshot}`)
   if (report.visual.pick) {
     const g = report.visual.pick.geo

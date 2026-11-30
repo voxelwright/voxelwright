@@ -35,6 +35,7 @@ export type AnomalyKind =
   | 'pedestrian_glitch'
   | 'input_lockup'
   | 'memory_pressure'
+  | 'unclean_exit'
 
 export interface HudRect {
   name: string
@@ -220,6 +221,73 @@ export interface SessionSummary {
   highCount: number
 }
 
+export interface CrashEvent {
+  t: number
+  kind: string
+  data?: Record<string, unknown>
+}
+
+export interface CrashMemory {
+  /** Page core `WebAssembly.Memory.buffer.byteLength`. */
+  pageWasm: number
+  /** Mover physics worker `WebAssembly.Memory.buffer.byteLength`. */
+  moverWasm: number
+  /** Sector maker workers' `WebAssembly.Memory.buffer.byteLength`. */
+  makerWasm: number[]
+  /** Sum of reported WASM linear memory bytes across page and workers. */
+  totalWasm: number
+  /** Chromium `performance.memory` snapshot where available. */
+  jsHeap?: { used: number; total: number; limit: number }
+  /** Live & peak GPU allocation ledger snapshot (bytes & counts). */
+  gpu?: {
+    bufBytes: number
+    texBytes: number
+    totalBytes: number
+    bufs: number
+    texs: number
+    peakBytes: number
+  }
+}
+
+export interface CrashBreadcrumb {
+  v: 1
+  sessionId: string
+  release: string | null
+  startedAt: number
+  at: number
+  uptimeS: number
+  seq: number
+  clean: boolean
+  mode: 'flying' | 'foot' | 'riding'
+  pos: [number, number, number]
+  cell: [number, number, number]
+  street: string
+  ui: {
+    settings: boolean
+    map: boolean
+    feedback: boolean
+    top: string
+  }
+  perf: {
+    frameMs: number
+    gpuMs: number
+    scale: number
+    graphics: string
+  }
+  counts: {
+    bodies: number
+    debris: number
+    loose: number
+    fires: number
+    smokeGrids: number
+    smokeCells: number
+    cars: number
+    blasts: number
+  }
+  memory: CrashMemory
+  events: CrashEvent[]
+}
+
 export interface SessionTrace {
   version: 1
   kind: 'session' | 'feedback'
@@ -264,10 +332,13 @@ export interface SessionTrace {
   events: TraceEvent[]
   edits: ReplayEdit[]
   anomalies: Anomaly[]
+  /** Breadcrumb recovered from a prior session that ended without a clean exit (#255). */
+  previousCrash?: CrashBreadcrumb | null
   diagnostics?: {
     tiles?: { fetched: number; failed: number; retried: number; timedOut: number; shared: number; water: number; held: number; bytes: number }
-    mover?: { ticking: boolean; waitMs: number; bodies: number; waiting: number }
-    workers?: { busy: number[]; maxAskMs: number; crashed: number; lacking: number }
+    mover?: { ticking: boolean; waitMs: number; bodies: number; waiting: number; wasmBytes?: number }
+    workers?: { busy: number[]; maxAskMs: number; crashed: number; lacking: number; wasmBytes?: number[] }
+    gpu?: { bufferBytes: number; textureBytes: number; totalBytes: number; buffers: number; textures: number; peakBufferBytes: number; peakTextureBytes: number; peakBytes: number }
     spent?: Record<string, number>
     notes?: string[]
   }
@@ -634,6 +705,33 @@ export interface RecorderDeps {
   memory?: () => MemorySample | null
   /** Optional HUD layout reader hook (defaults to throttled DOM query of visible HUD elements). */
   hudLayout?: () => { items: HudRect[]; viewport: [number, number]; safe: SafeInsets } | null
+  /** Live UI, counts, WASM memory and GPU ledger hook for the crash black-box heartbeat (#255). */
+  crashState?: () => {
+    settingsOpen: boolean
+    feedbackOpen: boolean
+    debris: number
+    smokeGrids: number
+    smokeCells: number
+    pageWasm: number
+    moverWasm: number
+    makerWasm: number[]
+    gpu?: {
+      bufferBytes: number
+      textureBytes: number
+      totalBytes: number
+      buffers: number
+      textures: number
+      peakBytes: number
+    } | null
+  }
+  /** Optional callback invoked when the previous session ended uncleanly (for a warm player notice). */
+  onUncleanExit?: (info: { breadcrumb: CrashBreadcrumb; reported: boolean }) => void
+  /** Override crash-box storage (defaults to `localStorage` when `crashState` or `crashBlackbox` is set; `null` disables). */
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null
+  /** Explicitly enable or disable localStorage crash black-box persistence (auto-enabled when `crashState` or `storage` is provided). */
+  crashBlackbox?: boolean
+  /** Override crash heartbeat cadence in ms (defaults to 2000 ms). */
+  heartbeatMs?: number
   endpointBase: string | null
 }
 
@@ -643,6 +741,12 @@ export interface Recorder {
   readonly events: readonly TraceEvent[]
   readonly keyframes: readonly Keyframe[]
   readonly edits: readonly ReplayEdit[]
+  /** Breadcrumb recovered from a prior session that ended without a clean exit (#255), or null. */
+  readonly recoveredCrash: CrashBreadcrumb | null
+  /** Most recently persisted heartbeat breadcrumb for this session, or null. */
+  readonly crashBreadcrumb: CrashBreadcrumb | null
+  /** Number of heartbeat breadcrumbs written to storage during this session. */
+  readonly heartbeats: number
   enabled: boolean
   /** Called once per animation frame in main.ts. */
   frame(dt: number, gapMs: number, now: number): void
@@ -685,6 +789,18 @@ const FAST_WATCH_MS = 100 // 10 Hz fast vehicle overlap / tunneling / solid chec
 const PED_WATCH_MS = 1000 // 1 Hz passive pedestrian glitch check
 const HUD_WATCH_MS = 2000 // 0.5 Hz passive HUD overlap & safe-area check
 const MEM_WATCH_MS = 5000 // 0.2 Hz passive JS heap growth / pressure check
+export const CRASH_STORAGE_KEY = 'vw.crashbox.v1'
+export const CRASH_HEARTBEAT_MS = 2000 // 0.5 Hz crash black-box heartbeat (#255)
+export const CRASH_EVENTS_MAX = 20
+export const CRASH_MAX_AGE_MS = 24 * 3600_000
+const CRASH_MAX_BYTES = 8192
+const IMMEDIATE_CRASH_EVENTS = new Set(['settings_opened', 'graphics_changed', 'device_lost', 'error', 'unhandledrejection'])
+const PROMPT_CRASH_EVENTS = new Set(['blast', 'crash', 'scale_changed', 'gpu_fault', 'worker_lost', 'settings_closed', 'reset'])
+const NOTABLE_CRASH_EVENTS = new Set([
+  'blast', 'crash', 'settings_opened', 'settings_closed', 'graphics_changed', 'scale_changed',
+  'device_lost', 'gpu_fault', 'worker_lost', 'error', 'unhandledrejection', 'mount', 'dismount',
+  'reset', 'feedback', 'summon', 'visibility', 'memory_pressure', 'map_opened',
+])
 const KEYFRAMES_MAX = 150 // 30 seconds at 5 Hz
 const EVENTS_MAX = 300
 const EDITS_MAX = 100
@@ -710,12 +826,13 @@ const HUD_CONTROL_SELECTOR = [
 
 export function createRecorder(deps: RecorderDeps): Recorder {
   const sessionId = `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
-  const startedAt = new Date().toISOString()
+  const startedEpochMs = Date.now()
+  const startedAt = new Date(startedEpochMs).toISOString()
   const startedMs = performance.now()
 
   let enabled = true
   let releaseSha: string | null = null
-  void deps.release().then((r) => { releaseSha = r }, () => {})
+  const releaseReady = Promise.resolve(deps.release()).then((r) => { releaseSha = r }, () => {})
 
   const keyframes: Keyframe[] = []
   const events: TraceEvent[] = []
@@ -723,6 +840,25 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   const anomalies: Anomaly[] = []
   const gaps: number[] = []
   const cooldowns = new Map<string, number>()
+
+  // Crash black-box ring & persistence (#255)
+  const crashBoxEnabled = deps.crashBlackbox !== false && (deps.crashBlackbox === true || deps.crashState !== undefined || deps.storage !== undefined)
+  const crashStorage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null = (() => {
+    if (!crashBoxEnabled) return null
+    if (deps.storage !== undefined) return deps.storage
+    try { return typeof localStorage !== 'undefined' ? localStorage : null } catch { return null }
+  })()
+  const heartbeatIntervalMs = Math.max(100, Number.isFinite(deps.heartbeatMs) ? deps.heartbeatMs! : CRASH_HEARTBEAT_MS)
+  const crashEvents: CrashEvent[] = []
+  let recoveredCrash: CrashBreadcrumb | null = null
+  let recoveredCrashAnomaly: Anomaly | null = null
+  let lastCrashBreadcrumb: CrashBreadcrumb | null = null
+  let heartbeatSeq = 0
+  let lastHeartbeatMs = -Infinity
+  let lastHeartbeatWriteMs = -Infinity
+  let pageClosed = false
+  let pageHidden = typeof document !== 'undefined' && Boolean(document.hidden)
+  let lastNearbyCarsCount = 0
 
   // Counters & state trackers
   let frames = 0
@@ -804,10 +940,158 @@ export function createRecorder(deps: RecorderDeps): Recorder {
 
   const nowT = () => Math.round(performance.now() - startedMs)
 
+  const compactCrashData = (data?: Record<string, unknown>): Record<string, unknown> | undefined => {
+    if (!data) return undefined
+    const out: Record<string, unknown> = {}
+    let count = 0
+    for (const [k, v] of Object.entries(data)) {
+      if (v === undefined) continue
+      if (typeof v === 'string') out[k] = v.slice(0, k === 'stack' ? 360 : 180)
+      else if (typeof v === 'number') out[k] = Number.isFinite(v) ? r2(v) : null
+      else if (typeof v === 'boolean' || v === null) out[k] = v
+      else if (Array.isArray(v) && v.length <= 4 && v.every((x) => typeof x === 'number' && Number.isFinite(x))) out[k] = v.map(r1)
+      else continue
+      if (++count >= 6) break
+    }
+    return count > 0 ? out : undefined
+  }
+
+  const readMemorySample = (): MemorySample | null => {
+    if (deps.memory) return deps.memory()
+    const mem = (performance as Performance & { memory?: MemorySample }).memory
+    if (!mem || !Number.isFinite(mem.usedJSHeapSize) || !Number.isFinite(mem.jsHeapSizeLimit)) return null
+    return { usedJSHeapSize: mem.usedJSHeapSize, totalJSHeapSize: mem.totalJSHeapSize, jsHeapSizeLimit: mem.jsHeapSizeLimit }
+  }
+
+  const playerCell = (): [number, number, number] => {
+    const r = deps.alive.rider
+    if (r) return [r.at[0], r.at[1], r.at[2]]
+    const f = deps.me.feet
+    if (f) return [f.at[0], f.at[1], f.at[2]]
+    return [deps.pose.x * 10, deps.pose.y * 10, deps.pose.z * 10]
+  }
+
+  const buildBreadcrumb = (clean: boolean): CrashBreadcrumb => {
+    const p = deps.perf()
+    const s = deps.settings()
+    const cs = deps.crashState?.()
+    const mem = readMemorySample()
+    const c = playerCell()
+    const riding = deps.alive.riding
+    const mode: 'flying' | 'foot' | 'riding' = riding ? 'riding' : deps.me.on ? 'foot' : 'flying'
+    const pageWasm = cs?.pageWasm ?? 0
+    const moverWasm = cs?.moverWasm ?? 0
+    const makerWasm = cs?.makerWasm ? cs.makerWasm.slice(0, 16) : []
+    let totalWasm = pageWasm + moverWasm
+    for (let i = 0; i < makerWasm.length; i++) totalWasm += makerWasm[i]
+    const g = cs?.gpu
+    const memory: CrashMemory = {
+      pageWasm,
+      moverWasm,
+      makerWasm,
+      totalWasm,
+      ...(mem ? { jsHeap: { used: mem.usedJSHeapSize, total: mem.totalJSHeapSize, limit: mem.jsHeapSizeLimit } } : {}),
+      ...(g ? { gpu: { bufBytes: g.bufferBytes, texBytes: g.textureBytes, totalBytes: g.totalBytes, bufs: g.buffers, texs: g.textures, peakBytes: g.peakBytes } } : {}),
+    }
+    const nowEpoch = Date.now()
+    const cell: [number, number, number] = [
+      Number.isFinite(c[0]) ? Math.round(c[0]) : 0,
+      Number.isFinite(c[1]) ? Math.round(c[1]) : 0,
+      Number.isFinite(c[2]) ? Math.round(c[2]) : 0,
+    ]
+    return {
+      v: 1,
+      sessionId,
+      release: releaseSha,
+      startedAt: startedEpochMs,
+      at: nowEpoch,
+      uptimeS: r1((performance.now() - startedMs) / 1000),
+      seq: heartbeatSeq,
+      clean,
+      mode,
+      pos: [r1(cell[0] / 10), r1(cell[1] / 10), r1(cell[2] / 10)],
+      cell,
+      street: (deps.whereLabel() || '').slice(0, 80),
+      ui: {
+        settings: Boolean(cs?.settingsOpen),
+        map: Boolean(p.mapOpen),
+        feedback: Boolean(cs?.feedbackOpen),
+        top: deps.input.top,
+      },
+      perf: {
+        frameMs: r1(p.frameMs),
+        gpuMs: r1(p.gpuMs),
+        scale: r2(p.scale),
+        graphics: s.graphics,
+      },
+      counts: {
+        bodies: p.bodies,
+        debris: cs?.debris ?? 0,
+        loose: p.loose,
+        fires: p.burning,
+        smokeGrids: cs?.smokeGrids ?? 0,
+        smokeCells: cs?.smokeCells ?? 0,
+        cars: lastNearbyCarsCount,
+        blasts,
+      },
+      memory,
+      events: crashEvents.slice(-CRASH_EVENTS_MAX),
+    }
+  }
+
+  const writeBreadcrumb = (clean: boolean) => {
+    if (!crashStorage) return
+    if (!clean) heartbeatSeq++
+    try {
+      const crumb = buildBreadcrumb(clean)
+      let raw = JSON.stringify(crumb)
+      while (raw.length > CRASH_MAX_BYTES && crumb.events.length > 1) {
+        crumb.events.shift()
+        raw = JSON.stringify(crumb)
+      }
+      crashStorage.setItem(CRASH_STORAGE_KEY, raw)
+      lastCrashBreadcrumb = crumb
+      lastHeartbeatWriteMs = performance.now()
+    } catch {
+      /* storage unavailable, private mode, or quota exceeded */
+    }
+  }
+
+  const readPreviousBreadcrumb = (): { crumb: CrashBreadcrumb; ageMs: number } | null => {
+    if (!crashStorage) return null
+    try {
+      const raw = crashStorage.getItem(CRASH_STORAGE_KEY)
+      if (!raw || raw.length > 64_000) return null
+      const parsed = JSON.parse(raw) as Partial<CrashBreadcrumb> | null
+      if (!parsed || parsed.v !== 1 || typeof parsed.sessionId !== 'string' || parsed.sessionId === sessionId) return null
+      if (parsed.clean !== false) return null
+      if (typeof parsed.at !== 'number' || !Number.isFinite(parsed.at)) return null
+      const ageMs = Date.now() - parsed.at
+      if (ageMs < -60_000 || ageMs > CRASH_MAX_AGE_MS) return null
+      return { crumb: parsed as CrashBreadcrumb, ageMs: Math.max(0, Math.round(ageMs)) }
+    } catch {
+      return null
+    }
+  }
+
+  const pushCrashEvent = (kind: string, data?: Record<string, unknown>) => {
+    if (!enabled) return
+    const compact = compactCrashData(data)
+    crashEvents.push(compact ? { t: nowT(), kind, data: compact } : { t: nowT(), kind })
+    if (crashEvents.length > CRASH_EVENTS_MAX) crashEvents.shift()
+    if (!crashStorage || pageClosed || pageHidden) return
+    if (IMMEDIATE_CRASH_EVENTS.has(kind)) {
+      writeBreadcrumb(false)
+    } else if (PROMPT_CRASH_EVENTS.has(kind) && performance.now() - lastHeartbeatWriteMs >= 250) {
+      writeBreadcrumb(false)
+    }
+  }
+
   const pushEvent = (kind: string, data?: Record<string, unknown>) => {
     if (!enabled) return
     events.push(data ? { t: nowT(), kind, data } : { t: nowT(), kind })
     if (events.length > EVENTS_MAX) events.shift()
+    if (NOTABLE_CRASH_EVENTS.has(kind)) pushCrashEvent(kind, data)
   }
 
   const pushAnomaly = (
@@ -838,14 +1122,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     anomalies.push(a)
     if (anomalies.length > ANOMALIES_MAX) anomalies.shift()
     pushEvent('anomaly', { kind, severity, summary })
-  }
-
-  const playerCell = (): [number, number, number] => {
-    const r = deps.alive.rider
-    if (r) return [r.at[0], r.at[1], r.at[2]]
-    const f = deps.me.feet
-    if (f) return [f.at[0], f.at[1], f.at[2]]
-    return [deps.pose.x * 10, deps.pose.y * 10, deps.pose.z * 10]
+    if (kind === 'memory_pressure') pushCrashEvent('memory_pressure', { reason: detail.reason, usedMb: detail.usedMb })
   }
 
   const sampleVoxelAround = (center: readonly [number, number, number]) => {
@@ -897,14 +1174,18 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         road: '', lane: 0, s: 0, wait: '', stuck: 0, blocked: false, living: true,
       })
     }
+    let livingCount = out.length
     const st = deps.street()
     if (st) {
       const snaps = st.snapshot(center[0], center[2], radius)
+      lastNearbyCarsCount = livingCount + snaps.length
       snaps.sort((a, b) => Math.hypot(a.x - center[0], a.z - center[2]) - Math.hypot(b.x - center[0], b.z - center[2]))
       for (const s of snaps) {
         if (out.length >= 24) break
         out.push(s)
       }
+    } else {
+      lastNearbyCarsCount = livingCount
     }
     return out
   }
@@ -929,21 +1210,31 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     window.addEventListener('error', (e) => {
       const msg = e.message || String(e.error || 'script error')
       const where = e.filename ? `${e.filename}:${e.lineno}:${e.colno}` : ''
-      pushEvent('error', { message: msg.slice(0, 300), source: where.slice(0, 200) })
-      pushAnomaly('runtime_error', 'critical', `Runtime error: ${msg.slice(0, 140)}`, { message: msg.slice(0, 500), source: where, stack: String(e.error?.stack ?? '').slice(0, 800) }, playerCell(), `runtime_error:${msg.slice(0, 80)}`, 3000)
+      const stack = String(e.error?.stack ?? '')
+      pushEvent('error', { message: msg.slice(0, 300), source: where.slice(0, 200), ...(stack ? { stack: stack.slice(0, 360) } : {}) })
+      pushAnomaly('runtime_error', 'critical', `Runtime error: ${msg.slice(0, 140)}`, { message: msg.slice(0, 500), source: where, stack: stack.slice(0, 800) }, playerCell(), `runtime_error:${msg.slice(0, 80)}`, 3000)
     })
     window.addEventListener('unhandledrejection', (e) => {
       const reason = e.reason instanceof Error ? e.reason.message : String(e.reason ?? 'unhandled rejection')
       const stack = e.reason instanceof Error ? String(e.reason.stack ?? '') : ''
-      pushEvent('unhandledrejection', { message: reason.slice(0, 300) })
+      pushEvent('unhandledrejection', { message: reason.slice(0, 300), ...(stack ? { stack: stack.slice(0, 360) } : {}) })
       pushAnomaly('runtime_error', 'critical', `Unhandled rejection: ${reason.slice(0, 140)}`, { message: reason.slice(0, 500), stack: stack.slice(0, 800) }, playerCell(), `rejection:${reason.slice(0, 80)}`, 3000)
     })
     window.addEventListener('resize', () => { cachedSafeInsets = null })
     window.addEventListener('orientationchange', () => { cachedSafeInsets = null })
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) hiddenUntil = performance.now() + 2000
-      else hiddenUntil = performance.now() + 1500
-      pushEvent('visibility', { state: document.visibilityState })
+      if (document.hidden) {
+        hiddenUntil = performance.now() + 2000
+        pageHidden = true
+        pushEvent('visibility', { state: document.visibilityState })
+        writeBreadcrumb(true)
+      } else {
+        hiddenUntil = performance.now() + 1500
+        pageHidden = false
+        pageClosed = false
+        pushEvent('visibility', { state: document.visibilityState })
+        writeBreadcrumb(false)
+      }
     })
     window.addEventListener('voxelwright:crash', (e) => {
       crashes++
@@ -956,8 +1247,17 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       pushEvent('nearmiss', detail ?? {})
     })
     window.addEventListener('pagehide', () => {
+      pageClosed = true
+      writeBreadcrumb(true)
       if (enabled && deps.endpointBase !== null && frames - lastFlushedFrames >= 30 && (frames > 60 || anomalies.length > 0)) {
         void self.flush('pagehide', true)
+      }
+    })
+    window.addEventListener('pageshow', () => {
+      if (pageClosed) {
+        pageClosed = false
+        pageHidden = typeof document !== 'undefined' && Boolean(document.hidden)
+        if (!pageHidden) writeBreadcrumb(false)
       }
     })
   }
@@ -1221,6 +1521,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         pushEvent('impact', { a: s.a, b: s.b, speed: r1(s.speed), push: r1(s.push), flags: s.flags, at: s.at.map(r1) })
         if (riding && s.speed >= 35 && (s.a === riding.id || s.b === riding.id)) {
           crashes++
+          pushCrashEvent('crash', { speed: r1(s.speed), vehicle: riding.name })
         }
       }
     }
@@ -1561,13 +1862,6 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   }
 
   // Passive 0.2 Hz (+ on reset) JS heap memory pressure / leak detector
-  const readMemorySample = (): MemorySample | null => {
-    if (deps.memory) return deps.memory()
-    const mem = (performance as Performance & { memory?: MemorySample }).memory
-    if (!mem || !Number.isFinite(mem.usedJSHeapSize) || !Number.isFinite(mem.jsHeapSizeLimit)) return null
-    return { usedJSHeapSize: mem.usedJSHeapSize, totalJSHeapSize: mem.totalJSHeapSize, jsHeapSizeLimit: mem.jsHeapSizeLimit }
-  }
-
   const checkMemory = (now: number, trigger: 'periodic' | 'reset') => {
     const mem = readMemorySample()
     if (!mem || mem.jsHeapSizeLimit <= 0) return
@@ -1653,6 +1947,9 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     get events() { return events },
     get keyframes() { return keyframes },
     get edits() { return edits },
+    get recoveredCrash() { return recoveredCrash },
+    get crashBreadcrumb() { return lastCrashBreadcrumb },
+    get heartbeats() { return heartbeatSeq },
     get enabled() { return enabled },
     set enabled(v: boolean) { enabled = v },
 
@@ -1811,6 +2108,10 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         lastMemMs = now
         checkMemory(now, 'periodic')
       }
+      if (crashStorage && !pageClosed && !pageHidden && now - lastHeartbeatMs >= heartbeatIntervalMs) {
+        lastHeartbeatMs = now
+        writeBreadcrumb(false)
+      }
     },
 
     onPresented(canvas) {
@@ -1861,13 +2162,17 @@ export function createRecorder(deps: RecorderDeps): Recorder {
 
     edit(e) {
       if (!enabled) return
-      if (e.op === 'strike') blasts++
+      if (e.op === 'strike') {
+        blasts++
+        pushCrashEvent('blast', { r: e.radius, ...(e.at ? { at: [Math.round(e.at[0]), Math.round(e.at[1]), Math.round(e.at[2])] } : {}) })
+      }
       if (e.op === 'reset') {
         resetCount++
         pedTrack.clear()
         pedOverlapStreak.clear()
         lastPedCheckCenter = null
         checkMemory(performance.now(), 'reset')
+        pushCrashEvent('reset')
       }
       const rec: ReplayEdit = { t: nowT(), ...e }
       edits.push(rec)
@@ -2042,7 +2347,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         keyframes: [...keyframes],
         events: [...events],
         edits: [...edits],
-        anomalies: [...anomalies],
+        anomalies: recoveredCrashAnomaly && !anomalies.includes(recoveredCrashAnomaly) ? [recoveredCrashAnomaly, ...anomalies] : [...anomalies],
+        ...(recoveredCrash ? { previousCrash: recoveredCrash } : {}),
         ...(deps.diagnostics ? { diagnostics: deps.diagnostics() } : {}),
       }
     },
@@ -2145,6 +2451,60 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       holdSpanned = false
       lastHoldEndedAt = -Infinity
     },
+  }
+
+  // On boot: check for an unclean exit from the previous session before starting this session's heartbeats (#255).
+  if (crashStorage) {
+    const prior = readPreviousBreadcrumb()
+    if (prior) {
+      const { crumb, ageMs } = prior
+      recoveredCrash = crumb
+      const gpuMb = crumb.memory?.gpu ? Math.round(crumb.memory.gpu.totalBytes / 1048576) : null
+      const wasmMb = crumb.memory ? Math.round(crumb.memory.totalWasm / 1048576) : null
+      const lastEv = crumb.events?.length ? crumb.events[crumb.events.length - 1]?.kind : null
+      const bits: string[] = []
+      if (crumb.street) bits.push(crumb.street)
+      if (crumb.ui?.settings) bits.push('settings open')
+      if (gpuMb !== null && gpuMb > 0) bits.push(`GPU ${gpuMb} MB`)
+      if (wasmMb !== null && wasmMb > 0) bits.push(`WASM ${wasmMb} MB`)
+      if (lastEv) bits.push(`last: ${lastEv}`)
+      const summary = `Previous session (${crumb.sessionId}) ended unexpectedly after ${crumb.uptimeS}s in ${crumb.mode} mode${bits.length ? ` (${bits.join(', ')})` : ''}`
+      const where = Array.isArray(crumb.cell) && crumb.cell.length === 3 ? cellToGeo(crumb.cell, deps.bay, crumb.street || undefined) : undefined
+      const anomaly: Anomaly = {
+        id: `a-1-0`,
+        t: 0,
+        at: new Date().toISOString(),
+        kind: 'unclean_exit',
+        severity: 'critical',
+        summary,
+        ...(where ? { where } : {}),
+        detail: {
+          previousSessionId: crumb.sessionId,
+          ageMs,
+          breadcrumb: crumb,
+        },
+      }
+      recoveredCrashAnomaly = anomaly
+      anomalies.push(anomaly)
+      pushEvent('unclean_exit', { previousSessionId: crumb.sessionId, uptimeS: crumb.uptimeS, lastEvent: lastEv })
+    }
+    // Overwrite storage immediately with the new session's initial heartbeat so a recovered crash is never reported twice.
+    lastHeartbeatMs = performance.now()
+    writeBreadcrumb(pageHidden)
+
+    if (recoveredCrash) {
+      const crumb = recoveredCrash
+      if (deps.endpointBase !== null) {
+        void Promise.race([releaseReady, new Promise<void>((r) => setTimeout(r, 400))])
+          .then(() => self.flush('unclean_exit', false))
+          .then(
+            (reported) => { try { deps.onUncleanExit?.({ breadcrumb: crumb, reported }) } catch { /* ignore */ } },
+            () => { try { deps.onUncleanExit?.({ breadcrumb: crumb, reported: false }) } catch { /* ignore */ } },
+          )
+      } else {
+        queueMicrotask(() => { try { deps.onUncleanExit?.({ breadcrumb: crumb, reported: false }) } catch { /* ignore */ } })
+      }
+    }
   }
 
   return self
