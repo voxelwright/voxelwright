@@ -1069,6 +1069,7 @@ export function playHud(o: {
   let looked = false, floatShown = false, askWasOpen = false, lastTouch = coarse.matches
   const did = { chute: 0, flew: false, landed: 0 }
   let wasOn = true, wasCanopy = false, flyingSince = 0, afootMs = 0, offSince = 0
+  let aimMetAt = -Infinity
   const place = (el: HTMLElement, x: number, y: number) => { el.style.translate = `${Math.round(x)}px ${Math.round(y)}px` }
   o.watch((gap) => {
     flushKit()
@@ -1123,8 +1124,10 @@ export function playHud(o: {
     // The aim's dot is not laid over the body: where the eye comes in close behind it (a thumb on the body walks it
     // back, on a phone on its side) the middle of the picture is the body, and the body is the mark then. (The dot as
     // drawn, index.html #aim: 5 px and its 1 px ring. Standing on a phone on its side the head is 4 px under it.)
+    // It comes back only once clear for 300 ms: walking, the head bobs across it (10 times a second, measured).
     const dot: Box = { left: vw / 2 - 3.5, top: vh / 2 - 3.5, right: vw / 2 + 3.5, bottom: vh / 2 + 3.5 }
-    html.classList.toggle('aim-body', all.some((p) => meets(dot, p)))
+    if (all.some((p) => meets(dot, p))) aimMetAt = now
+    html.classList.toggle('aim-body', now - aimMetAt < 300)
     // The tool's name and crisp icon on its keys (and on the mobile Use button).
     const t = current()
     if (t !== shownTool) {
