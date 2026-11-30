@@ -2957,6 +2957,23 @@ struct FixtureSpan {
     rod: [i32; 8],
 }
 
+/// How high over the ground under it an aerial cable is drawn at the least (cells): every wire the bake lays is 5.4 m
+/// up or more (`street_furniture.py`: trolley 5.7 m, utility 8.6 m, a span from a pole's top), so lower is a span
+/// between poles whose measured tops were short, or a straight stretch cut by the hill it crosses. (#255: a trolley
+/// wire on Columbus Ave came down to 1.8 m and read as running into the street.)
+const CABLE_CLEAR: i32 = 45;
+
+/// Leaves out of a column's thin cables whatever of them is under `CABLE_CLEAR` over its ground `g`.
+fn clear_cables(fixtures: &mut Vec<FixtureSpan>, g: i32) {
+    fixtures.retain_mut(|f| {
+        if f.rod[6] > 3 {
+            return true;
+        }
+        f.low = f.low.max(g + CABLE_CLEAR);
+        f.low <= f.high
+    });
+}
+
 impl FixtureSpan {
     // Rasterize a cable at 2.5 cm inside one L0 column (thin wrapper over `cable_rows_lod`).
     #[cfg(test)]
@@ -3347,6 +3364,7 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
         None
     };
     let mut fixtures = p.fixture_spans(x, z, size);
+    clear_cables(&mut fixtures, g);
     if let Some(soffit) = bridges.lowest_soffit_above(g) {
         fixtures.retain(|f| f.high < soffit - 2);
     }
@@ -3881,6 +3899,7 @@ fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Opt
     let ramped = size == 1 && tread.is_none() && class & 7 != WATER_HERE && !matches!(what, What::In(.., false) | What::Mass(..));
     let road_top4 = ramped.then(|| ((ground_height + 1.0 + kerb as f32) * 4.0).round() as i32);
     let mut fixtures = p.fixture_spans(x, z, size);
+    clear_cables(&mut fixtures, g);
     if let Some(soffit) = bridges.lowest_soffit_above(g) {
         fixtures.retain(|f| f.high < soffit - 2);
     }
@@ -5767,8 +5786,9 @@ mod tests {
     #[test]
     fn aerial_cables_rasterize_slim_and_open_columns_below_them_hit_cache() {
         let mut b = pack();
-        // Add a horizontal trolley wire (rad=3 cm in tile format, steel dark) at y=160 spanning x=60..140, z=50 (over road).
-        let wire: [i32; 8] = [60, 160, 50, 140, 160, 50, 3, kind(STEEL, grey(14)) as i32];
+        // Add a horizontal trolley wire (rad=3 cm in tile format, steel dark) at y=170 (5 m over the road's 120, over
+        // `CABLE_CLEAR`) spanning x=60..140, z=50 (over road).
+        let wire: [i32; 8] = [60, 170, 50, 140, 170, 50, 3, kind(STEEL, grey(14)) as i32];
         b.extend_from_slice(b"SFST");
         b.extend_from_slice(&1u32.to_le_bytes());
         for w in wire { b.extend_from_slice(&w.to_le_bytes()); }
@@ -5779,7 +5799,7 @@ mod tests {
         let p = PACKS.with_borrow(|ps| ps[0].fixture_spans(100, 50, 1));
         assert_eq!(p.len(), 1);
         let mut rows = Vec::new();
-        p[0].cable_rows(100, 50, 128, &mut rows);
+        p[0].cable_rows(100, 50, 138, &mut rows);
         assert!(!rows.is_empty(), "cable must emit fine subcell runs");
         let min_y = rows.iter().map(|r| r.y).min().unwrap();
         let max_y = rows.iter().map(|r| r.y).max().unwrap();
@@ -5789,7 +5809,34 @@ mod tests {
         assert_eq!(material(kind_single(100, g, 50)), ASPHALT);
         assert_eq!(kind_single(100, g + 10, 50), 0);
         assert_eq!(under(100, g + 20, 50, 40), g + 1);
-        assert_eq!(material(kind_single(100, 160, 50)), STEEL, "wire remains visible at wire height");
+        assert_eq!(material(kind_single(100, 170, 50)), STEEL, "wire remains visible at wire height");
+        clear();
+    }
+
+    #[test]
+    fn aerial_cables_stay_overhead() {
+        // #255: a wire that the data brings down near the street is left out under 4.5 m over the ground; over that
+        // it is drawn as it was.
+        let mut b = pack();
+        // (The test pack's road is at 120: the wire comes down from 11 m over it to 1.8 m.)
+        let wire: [i32; 8] = [60, 230, 50, 140, 138, 50, 3, kind(STEEL, grey(14)) as i32];
+        b.extend_from_slice(b"SFST");
+        b.extend_from_slice(&1u32.to_le_bytes());
+        for w in wire { b.extend_from_slice(&w.to_le_bytes()); }
+        let at = room(b.len());
+        unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), at, b.len()) };
+        assert_eq!(load(), 1);
+        for x in [70, 100, 130, 138] {
+            let g = ground(x, 50);
+            let low = (g + 1..g + 200).find(|&y| material(kind_single(x, y, 50)) == STEEL);
+            assert!(low.is_some_and(|y| y >= g + CABLE_CLEAR) || low.is_none(), "at x {x} the wire is {low:?}, ground {g}");
+            if x == 70 { assert!(low.is_some(), "high up, the wire is still drawn"); }
+        }
+        let g = ground(138, 50);
+        let spans = PACKS.with_borrow(|ps| ps[0].fixture_spans(138, 50, 1));
+        let mut spans = spans;
+        clear_cables(&mut spans, g);
+        assert!(spans.iter().all(|f| f.low >= g + CABLE_CLEAR), "no span starts under the clearance");
         clear();
     }
 
@@ -5824,8 +5871,8 @@ mod tests {
     fn aerial_cables_continue_seamlessly_across_l0_l1_l2() {
         use crate::kinds::FINE;
         let mut b = pack();
-        // Diagonal trolley wire over open road at y=160 spanning (60, 160, 40) -> (180, 160, 100).
-        let wire: [i32; 8] = [60, 160, 40, 180, 160, 100, 3, kind(STEEL, grey(14)) as i32];
+        // Diagonal trolley wire over open road at y=170 (5 m up) spanning (60, 170, 40) -> (180, 170, 100).
+        let wire: [i32; 8] = [60, 170, 40, 180, 170, 100, 3, kind(STEEL, grey(14)) as i32];
         b.extend_from_slice(b"SFST");
         b.extend_from_slice(&1u32.to_le_bytes());
         for w in wire { b.extend_from_slice(&w.to_le_bytes()); }

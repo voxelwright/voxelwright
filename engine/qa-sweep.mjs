@@ -1322,14 +1322,16 @@ const SCENARIO_DEFS = [
         // The trolley wires over Columbus Ave stay overhead (#255: they read as ropes run down into the street): every
         // cell of a wire (dark steel, `street_furniture.py` DARK) in a corridor 24 m wide down the avenue from 10 m
         // behind the eye to 300 m ahead of it stands at least 4.5 m over the ground. It says how far ahead they go.
-        // (Held from the recorder as a picture is: a few million cells asked at once is not a stall of the game's.)
-        const wires = await page.evaluate(() => {
-          const e = globalThis.engine, holdId = e.recorder?.beginHold?.('wires') ?? null
-          try {
-            const cx = e.pose.x * 10, cz = e.pose.z * 10, fx = Math.sin(e.pose.yaw), fz = -Math.cos(e.pose.yaw)
-            let cells = 0, lowest = Infinity, at = null, farthest = 0
-            const seen = new Set()
-            for (let ahead = -100; ahead <= 3000; ahead += 3) for (let side = -120; side <= 120; side += 3) {
+        // (A few million cells asked at once held the page for two seconds, a stall the recorder rightly reported: it
+        // asks a slice of the corridor at a time and lets the page draw between them.)
+        const wires = await page.evaluate(async () => {
+          const e = globalThis.engine
+          const cx = e.pose.x * 10, cz = e.pose.z * 10, fx = Math.sin(e.pose.yaw), fz = -Math.cos(e.pose.yaw)
+          let cells = 0, lowest = Infinity, at = null, farthest = 0
+          const seen = new Set()
+          for (let ahead = -100; ahead <= 3000; ahead += 3) {
+            if ((ahead + 100) % 60 === 0) await new Promise((r) => setTimeout(r, 0))
+            for (let side = -120; side <= 120; side += 3) {
               const x = Math.round(cx + fx * ahead - fz * side), z = Math.round(cz + fz * ahead + fx * side), key = x * 1e6 + z
               if (seen.has(key)) continue
               seen.add(key)
@@ -1343,10 +1345,8 @@ const SCENARIO_DEFS = [
                 if (y - g < lowest) { lowest = y - g; at = [x, y, z] }
               }
             }
-            return { cells, lowest, at, farthest }
-          } finally {
-            if (holdId !== null) e.recorder?.endHold?.(holdId)
           }
+          return { cells, lowest, at, farthest }
         })
         check(wires.cells > 0 && wires.lowest >= 45, `the trolley wires stay overhead: ${wires.cells} wire cells down 300 m of the avenue, the lowest ${(wires.lowest / 10).toFixed(1)} m over the ground${wires.at ? ` at ${wires.at.join(',')}` : ''} (at least 4.5); they reach ${(wires.farthest / 10).toFixed(0)} m ahead`)
         notes.push(`wires: ${wires.cells} cells, lowest ${wires.lowest} cells over the ground at ${wires.at?.join(',') ?? '-'}, farthest ${wires.farthest} cells ahead`)
