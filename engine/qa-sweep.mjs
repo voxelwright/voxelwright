@@ -643,7 +643,7 @@ const SCENARIO_DEFS = [
       notes.push(`tools: ${toolAudit.names.join(', ')}${toolAudit.hasWand ? ' + Wand' : ''}`)
       await still(page, { limit: 30_000 }).catch(() => {})
       await page.evaluate(() => { globalThis.engine?.billows?.clear?.() })
-      await sleep(120)
+      await sleep(700)
       await snap('tools-weapons', true)
     },
   },
@@ -887,9 +887,9 @@ const SCENARIO_DEFS = [
         if (e.alive.riding) e.alive.mount(null)
         if (e.me.on) e.me.walk(false)
 
-        // On SF/world targets, fly directly to the real US-101 Central Freeway viaduct framing downtown
+        // On SF/world targets, fly directly onto the elevated US-101 Central Freeway viaduct framing downtown
         if (target !== 'city') {
-          const spot = [52313, 38, 69316]
+          const spot = [52266, 36, 69292]
           const aim = isPortrait ? [53099, 92, 67338] : [53099, 105, 67338]
           const dx = aim[0] - spot[0], dy = aim[1] - spot[1], dz = aim[2] - spot[2]
           const yaw = Math.atan2(dx, -dz)
@@ -988,6 +988,70 @@ const SCENARIO_DEFS = [
         await page.evaluate(() => globalThis.engine.input.hold('KeyW', true))
         await sleep(450)
         await page.evaluate(() => globalThis.engine.input.hold('KeyW', false))
+        const signHudCheck = await page.evaluate(() => {
+          const e = globalThis.engine
+          const bp = e.interiors?.currentBlueprint
+          const place = e.interiors?.currentPlace
+          const v = e.view?.()
+          if (!bp || !place || !v) return { ok: true, skipped: true }
+          const vw = innerWidth || 1280
+          const vh = innerHeight || 720
+          const ox = Math.round(place.x * 10), oy = 4200, oz = Math.round(place.z * 10)
+          const proj = (lx, ly, lz) => {
+            const dx = (ox + lx * 10) - v.eye[0], dy = (oy + ly * 10) - v.eye[1], dz = (oz + lz * 10) - v.eye[2]
+            const ahead = dx * v.forward[0] + dy * v.forward[1] + dz * v.forward[2]
+            if (ahead <= 1) return null
+            const rx = (dx * v.right[0] + dy * v.right[1] + dz * v.right[2]) / (ahead * v.tanHalf * v.aspect)
+            const ry = (dx * v.up[0] + dy * v.up[1] + dz * v.up[2]) / (ahead * v.tanHalf)
+            return [(rx * 0.5 + 0.5) * vw, (0.5 - ry * 0.5) * vh]
+          }
+          const projBox = (pts) => {
+            let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, hits = 0
+            for (const p of pts) {
+              const s = proj(p[0], p[1], p[2])
+              if (!s) continue
+              hits++
+              if (s[0] < minX) minX = s[0]; if (s[0] > maxX) maxX = s[0]
+              if (s[1] < minY) minY = s[1]; if (s[1] > maxY) maxY = s[1]
+            }
+            if (!hits || maxX < 0 || minX > vw || maxY < 0 || minY > vh) return null
+            return { minX, minY, maxX, maxY }
+          }
+          const boxes = {}
+          for (const s of bp.signs ?? []) {
+            const cw = Math.cos(s.yaw ?? 0) * (s.widthM * 0.5), sw = Math.sin(s.yaw ?? 0) * (s.widthM * 0.5), hh = s.heightM * 0.5
+            const b = projBox([
+              [s.x - cw, s.y - hh, s.z - sw], [s.x + cw, s.y - hh, s.z + sw],
+              [s.x - cw, s.y + hh, s.z - sw], [s.x + cw, s.y + hh, s.z + sw],
+            ])
+            if (b) boxes[s.id] = b
+          }
+          for (const m of bp.modules ?? []) {
+            if (!m.id?.startsWith('lamp-')) continue
+            const lh = m.kind === 'lantern_cluster' ? 0.68 : 0.62
+            const b = projBox([
+              [m.x - 0.32, m.y, m.z - 0.32], [m.x + 0.32, m.y, m.z - 0.32],
+              [m.x - 0.32, m.y, m.z + 0.32], [m.x + 0.32, m.y, m.z + 0.32],
+              [m.x - 0.32, m.y + lh, m.z - 0.32], [m.x + 0.32, m.y + lh, m.z - 0.32],
+              [m.x - 0.32, m.y + lh, m.z + 0.32], [m.x + 0.32, m.y + lh, m.z + 0.32],
+            ])
+            if (b) boxes[m.id] = b
+          }
+          const overlaps = []
+          const ids = Object.keys(boxes)
+          for (let i = 0; i < ids.length; i++) {
+            for (let j = i + 1; j < ids.length; j++) {
+              const idA = ids[i], idB = ids[j]
+              if (idA.startsWith('lamp-') && idB.startsWith('lamp-')) continue
+              const a = boxes[idA], b = boxes[idB]
+              const oxp = Math.min(a.maxX, b.maxX) - Math.max(a.minX, b.minX)
+              const oyp = Math.min(a.maxY, b.maxY) - Math.max(a.minY, b.minY)
+              if (oxp > 2 && oyp > 2) overlaps.push(`${idA} x ${idB} (${Math.round(oxp)}x${Math.round(oyp)}px)`)
+            }
+          }
+          return { ok: overlaps.length === 0, overlaps }
+        })
+        check(signHudCheck.ok, `interior signs & ceiling lamps clear (${signHudCheck.overlaps?.join('; ') || '0 overlaps'})`)
         const interiorHud = await page.evaluate((isPhone) => {
           const e = globalThis.engine
           const sel = '#notices p, [data-panel="phone-toast"].show, [data-panel="store-checklist"], #minimap, [data-panel="phone-trigger"], #where, #ask-row'
@@ -1062,8 +1126,8 @@ const SCENARIO_DEFS = [
         const pedGlitches = anoms.filter((a) => a.kind === 'pedestrian_glitch').length
         const insideSolid = anoms.filter((a) => a.kind === 'inside_solid').length
         if (target !== 'city') {
-          // Fly directly down the open Columbus Ave centerline looking SE toward the Transamerica Pyramid so fine tiles settle before walking
-          Object.assign(e.pose, { x: 52243.4, y: 24, z: 66448.8, yaw: 2.26, pitch: -0.05 })
+          // Fly down the open Columbus Ave centerline clear of foreground trees/wires so fine tiles settle before walking
+          Object.assign(e.pose, { x: 52308, y: 24, z: 66502, yaw: 2.20, pitch: -0.04 })
         }
         return { pedGlitches, insideSolid }
       }, target)
@@ -1341,11 +1405,15 @@ const SCENARIO_DEFS = [
           const fx = v?.forward?.[0] ?? Math.sin(e.pose.yaw), fz = v?.forward?.[2] ?? -Math.cos(e.pose.yaw)
           const rx = v?.right?.[0] ?? Math.cos(e.pose.yaw), rz = v?.right?.[2] ?? Math.sin(e.pose.yaw)
           const bx = f?.[0] ?? e.pose.x * 10, bz = f?.[2] ?? e.pose.z * 10
-          const offsets = [[28, 18], [32, -18], [22, 24], [36, 14]]
+          const offsets = [[24, 0], [26, 8], [28, -8], [28, 18], [32, -18], [22, 24], [36, 14]]
           for (const [af, ar] of offsets) {
             const cx = Math.round(bx + fx * af + rx * ar)
             const cz = Math.round(bz + fz * af + rz * ar)
-            const cy = Math.round(e.ground(cx / 10, cz / 10) * 10) + 5
+            const gy = Math.round(e.ground(cx / 10, cz / 10) * 10)
+            const cy = gy + 5
+            const surf = e.kind(cx, gy, cz) & 15
+            const under = e.kind(cx, gy - 1, cz) & 15
+            if (surf !== 6 && under !== 6) continue
             if ((e.kind(cx, cy + 5, cz) & 15) !== 0 || (e.kind(cx, cy + 12, cz) & 15) !== 0) continue
             if (e.street && e.street.cars(cx, cz, 95).length > 0) continue
             const car = await e.alive.spawn(e.fineCar([cx, cy, cz]))

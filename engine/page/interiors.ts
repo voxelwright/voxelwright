@@ -822,25 +822,25 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
       modules.push({ id: 'window-bar', kind: 'stool_bar', x: mx(widthM - 2.0), z: 1.3, yaw: 0 })
     }
 
-    // Hanging overhead lighting fixtures mounted flush against ceiling underside and positioned clearly inside camera view
+    // Hanging overhead lighting fixtures mounted flush against ceiling underside, wide of center signage
     const lampKind: ModuleKind = archetype === 'noodle_ramen_house' ? 'lantern_cluster' : 'pendant_lamp'
-    const lampH = lampKind === 'lantern_cluster' ? 0.95 : 1.25
-    const lampZ = counterZ - 0.55
-    for (const lx of [widthM * 0.26, widthM * 0.74]) {
+    const lampH = lampKind === 'lantern_cluster' ? 0.68 : 0.62
+    const lampZ = Math.max(1.4, counterZ - 1.5)
+    for (const lx of [widthM * 0.14, widthM * 0.86]) {
       modules.push({ id: `lamp-${lx.toFixed(1)}`, kind: lampKind, x: lx, y: heightM - 0.1 - lampH, z: lampZ, yaw: 0 })
     }
 
-    // Crisp 3D Menu Board + DoorSmash Pickup Sign
+    // Crisp 3D Menu Board + DoorSmash Pickup Sign cleanly separated vertically
     signs.push({
       id: 'menu-board',
       title: place.name.toUpperCase(),
       subtitle: cat === 'pizza' ? 'WOOD-FIRED PIES · SLICES' : cat === 'burger' ? 'SMASHBURGERS · FRIES · SHAKES' : cat === 'coffee' ? 'ESPRESSO · POUR OVER · PASTRIES' : 'FRESH KITCHEN · ORDER HERE',
       category: cat,
       x: mx(widthM * 0.50),
-      y: heightM - 0.72,
+      y: heightM - 0.56,
       z: depthM - 0.34,
-      widthM: Math.min(4.4, widthM * 0.52),
-      heightM: 0.96,
+      widthM: Math.min(4.0, widthM * 0.46),
+      heightM: 0.84,
       yaw: 0,
       style,
     })
@@ -850,10 +850,10 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
       subtitle: 'MOBILE ORDERS',
       category: cat,
       x: shelfX,
-      y: 2.68,
-      z: counterZ - 0.15,
-      widthM: 1.75,
-      heightM: 0.52,
+      y: 2.04,
+      z: counterZ - 0.10,
+      widthM: 1.48,
+      heightM: 0.36,
       yaw: 0,
       style: { bg: '#c81928', ink: '#ffffff', accent: '#ffd166', trim: '#7a0d16', font: 'bold', glow: true },
     })
@@ -1313,7 +1313,9 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     })
     opts.onSfx?.('door')
     opts.onEnterChanged?.(true, enterOpts.place)
-    opts.hud.notice(isTouch() ? `Entered ${bp.name}` : `Entered ${bp.name} · WASD to walk · E to interact`, 2600)
+    if (!(isTouch() && (enterOpts.pickupOrder || enterOpts.shopping))) {
+      opts.hud.notice(isTouch() ? `Entered ${bp.name}` : `Entered ${bp.name} · WASD to walk · E to interact`, 2600)
+    }
     return bp
   }
 
@@ -1564,7 +1566,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
       const d = Math.hypot(localX - bp.pickupPoint[0], localZ - bp.pickupPoint[1])
       targets.push({
         id: 'pickup',
-        worldAt: toWorldCells(bp.pickupPoint[0], 2.15, bp.pickupPoint[1] + 0.45),
+        worldAt: toWorldCells(bp.pickupPoint[0], 1.45, bp.pickupPoint[1] + 0.45),
         distM: d,
         label: 'Pickup Rack',
         nearLabel: `Pick up ${pk.label}`,
@@ -1601,7 +1603,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
       el.hidden = false
       const isNear = t.id === nearMarkerId
       el.className = `sm-pin${t.isCheckout ? ' checkout' : ''}${isNear ? ' near' : ''}`
-      const distStr = `${Math.max(1, Math.round(t.distM))}m`
+      const distStr = `${Math.max(1, Math.round(t.distM))}\u00A0m`
       const modeKey = isNear ? `near:${t.nearLabel}` : `far:${t.label}:${distStr}`
       if (el.dataset.mode !== modeKey) {
         el.dataset.mode = modeKey

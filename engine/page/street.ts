@@ -974,6 +974,8 @@ export function street(o: {
       const sx = (dx * view.right[0] + dy * view.right[1] + dz * view.right[2]) / (ahead * view.tanHalf * 1.78)
       const sy = (dx * view.up[0] + dy * view.up[1] + dz * view.up[2]) / (ahead * view.tanHalf)
       if (Math.abs(sx) > 0.88 || Math.abs(sy) > 0.86) return null
+      // Keep world speech pills clear of the center aiming reticle so text never collides with crosshairs.
+      if (Math.abs(sx) < 0.28 && Math.abs(sy) < 0.28) return null
       for (const b of bubblePts) {
         if (Math.hypot(px - b[0], pz - b[1]) <= 44) return null
         if (Math.abs(sx - b[2]) < 0.44 && Math.abs(sy - b[3]) < 0.26) return null
@@ -1023,6 +1025,22 @@ export function street(o: {
         }
       }
       return [sx, sy]
+    }
+
+    const separateFromBodies = (px: number, py: number, pz: number, seed: number, minR: number): [number, number] => {
+      let tx = px, tz = pz
+      for (let bi = 0; bi < bodies.length; bi++) {
+        const b = bodies[bi]
+        if (Math.abs(py - b[1]) > 24) continue
+        const dx = tx - b[0], dz = tz - b[2], d = Math.hypot(dx, dz)
+        if (d < minR) {
+          const ux = d > 1e-3 ? dx / d : Math.cos(seed)
+          const uz = d > 1e-3 ? dz / d : Math.sin(seed)
+          tx = b[0] + ux * minR
+          tz = b[2] + uz * minR
+        }
+      }
+      return [tx, tz]
     }
 
     const timeOf = watching.size
@@ -1398,7 +1416,7 @@ export function street(o: {
               const pLen = Math.hypot(prefVx, prefVz)
               const clamped = pLen > maxSpeed && pLen > 1e-4 ? maxSpeed / pLen : 1
               st!.vx = prefVx * clamped; st!.vz = prefVz * clamped
-              st!.x += st!.vx * dt; st!.z += st!.vz * dt
+              ;[st!.x, st!.z] = separateFromBodies(st!.x + st!.vx * dt, st!.y, st!.z + st!.vz * dt, seed, panicRole || activeThreats.length ? 32 : 24)
               st!.y = feetAt(st!.x, st!.z)
               movedSpeed = Math.hypot(st!.x - prevX, st!.z - prevZ) / dt
             }
@@ -1411,9 +1429,10 @@ export function street(o: {
               const tx = -hz * want + hdx + rtdx, tz = hx * want + hdz + rtdz, k = 1 - Math.exp(-dt * 9), dx = (tx - a.x) * k, dz = (tz - a.z) * k, d = Math.hypot(dx, dz), most = (hdx || hdz || rtdx || rtdz ? 18 : 11) * dt
               a.x += d > most ? (dx * most) / d : dx; a.z += d > most ? (dz * most) / d : dz; a.at = seconds
               x += a.x; z += a.z
-              y = (feetAt(x + hx * 2, z + hz * 2) + feetAt(x - hx * 2, z - hz * 2) + feetAt(x, z)) / 3
               if (!want && !hdx && !hdz && !rtdx && !rtdz && Math.abs(a.x) + Math.abs(a.z) < 0.05) held.delete(seed)
             }
+            ;[x, z] = separateFromBodies(x, y, z, seed, panicRole || activeThreats.length ? 32 : 24)
+            y = (feetAt(x + hx * 2, z + hz * 2) + feetAt(x - hx * 2, z - hz * 2) + feetAt(x, z)) / 3
             st!.x = x; st!.z = z; st!.y = y
           } else {
             st!.x = x; st!.z = z; st!.y = y
@@ -1467,7 +1486,7 @@ export function street(o: {
         soa[CROWD_VEL_Z * cap + totalSlots] = 0
         soa[CROWD_PREF_VX * cap + totalSlots] = 0
         soa[CROWD_PREF_VZ * cap + totalSlots] = 0
-        soa[CROWD_RADIUS * cap + totalSlots] = 3.6
+        soa[CROWD_RADIUS * cap + totalSlots] = activeThreats.length ? 12.0 : 9.0
         soa[CROWD_MAX_SPEED * cap + totalSlots] = 0
         soa[CROWD_FLAGS * cap + totalSlots] = CROWD_FLAG_STATIC
         totalSlots++
@@ -1536,14 +1555,16 @@ export function street(o: {
         const nx = soa[CROWD_POS_X * cap + i], nz = soa[CROWD_POS_Z * cap + i]
         const vx = soa[CROWD_VEL_X * cap + i], vz = soa[CROWD_VEL_Z * cap + i]
         if (Number.isFinite(nx) && Number.isFinite(nz)) {
+          const minSep = pr.panicRole || activeThreats.length ? 32 : 24
+          const [tx, tz] = separateFromBodies(nx, st.y, nz, pr.ev.seed, minSep)
           // Guard against RVO pushing a pedestrian into solid building walls before their nav tile is baked.
-          const ix = Math.round(nx), iz = Math.round(nz), nfy = feetAt(ix, iz)
+          const ix = Math.round(tx), iz = Math.round(tz), nfy = feetAt(ix, iz)
           const hitWall = (o.land.world_kind(ix, nfy + 6, iz) !== 0 || o.land.world_kind(ix, nfy + 14, iz) !== 0)
             && o.land.world_kind(Math.round(st.x), Math.round(st.y) + 6, Math.round(st.z)) === 0
           if (hitWall) {
             st.vx = 0; st.vz = 0
           } else {
-            st.x = nx; st.z = nz
+            st.x = tx; st.z = tz
             st.vx = Number.isFinite(vx) ? vx : 0
             st.vz = Number.isFinite(vz) ? vz : 0
             st.y = Math.abs(nfy - st.y) > 12 ? nfy : st.y + (nfy - st.y) * yBlend
@@ -1663,7 +1684,7 @@ export function street(o: {
       p.move = panicRole === 'shelter' && pr.crouched ? { move: NAMED_MOVES.duck, t: Math.max(0.2, seconds - (pr.st?.panicAt ?? seconds)) } : undefined
       p.name = undefined
       p.says = undefined
-      if (rtReact && !panicRole) {
+      if (rtReact && !panicRole && activeThreats.length === 0) {
         const svc = serviceOf(rtReact.car)
         const isFilmer = chance(seed, 71) < 0.46
         const phaseIdx = Math.floor((nowPerf + chance(seed, 72) * 10) / 5.5)
@@ -2907,8 +2928,11 @@ export function street(o: {
         if (d > DRIVEN || (!any && (d < 1200 || !unseen(P.x, P.z, view)))) continue
         if (traffic.some((c) => c.route?.piece === p && Math.hypot(c.x - P.x, c.z - P.z) < p.apart / 2)) continue
         if (traffic.some((c) => c.road === on.r && Math.abs(c.s! - s) < 150)) continue
-        // (Clear of streetcars, cable cars and what lives; of the traffic by the rule above, as it was: a bus comes where its rule says, and is not tried elsewhere.)
-        if (taken(P.x, P.z, P.tx, P.tz, m.long / 2 + 40, m.wide / 2, 2, false)) continue
+        // Clear of all traffic (including intersecting & opposite-direction roads), streetcars, cable cars, and living bodies at this elevation.
+        const bsg = o.land.ground_at(Math.round(P.x), Math.round(P.z))
+        const bby = bridgeSurfaceAt(on.r, P.x, P.z)
+        const busY = bby > -1_000_000 ? bby : bsg + 1
+        if (taken(P.x, P.z, P.tx, P.tz, m.long / 2 + 40, m.wide / 2, 2, true, busY)) continue
         const c: Car = { id: ids++, model: m, paint: -1, kind: 'traffic', seed: ids, x: P.x, y: 0, z: P.z, heading: 0, pitch: 0, v: limit(on.r) * 0.5, piece: null, shown: '', road: on.r, prev: null, next: null, lane, s, hold: null, stuck: 0, route: { piece: p, i: on.i, served: s } }
         c.next = nextOf(c, on.r)
         pose(c)

@@ -1112,7 +1112,16 @@ export function createSocial(opts: SocialOptions): SocialController {
     const topChromeBottom = topBlockers.length ? Math.max(...topBlockers.map((b) => b.bottom)) : 0
 
     // Try shifting in the bottom lane clear of the player and bottom corner buttons first, then beside/above/below (portrait clear lanes above body & aim), then fallback strictly off bodyBoxes.
+    const portraitShifts: [number, number][] = vh > vw
+      ? [
+          [0, Math.ceil(bottomHit + 8 - box.top)],
+          [Math.round(14 - box.left), Math.ceil(bottomHit + 8 - box.top)],
+          [Math.round(14 - box.left), Math.round(vh * 0.84 - box.top)],
+          [0, Math.round(Math.max(topChromeBottom + 14, vh * 0.22) - box.top)],
+        ]
+      : []
     const shifts: [number, number][] = [
+      ...portraitShifts,
       [Math.ceil(rightHit + 22 - box.left), 0],
       [Math.floor(leftHit - 22 - box.right), 0],
       [Math.ceil(rightHit + 12 - box.left), 0],

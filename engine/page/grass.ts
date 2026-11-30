@@ -292,8 +292,8 @@ struct BladeOut {
   let ember = tap.mask.b;
   let flattened = tap.mask.a;
 
-  // Ragged circular fade toward tile edge so grass thins organically without a hard square edge.
-  let gKeep = 1.0 - smoothstep(175.0, 248.0, gDist + (seed.z - 0.5) * 48.0);
+  // Ragged circular fade toward tile edge and near camera feet so grass stays clear of the bottom frame edge.
+  let gKeep = smoothstep(14.0, 32.0, gDist) * (1.0 - smoothstep(175.0, 248.0, gDist + (seed.z - 0.5) * 48.0));
   let grow = smoothstep(0.18, 0.55, grassMask) * (1.0 - 0.78 * burnt) * (1.0 - 0.55 * flattened);
   let hNoise = 0.75 + 0.6 * gNoise2(wmXZ * 0.06 + vec2f(9.0));
   // 2.6..6.2 cells (26..62 cm) lush blades.
@@ -391,7 +391,7 @@ struct StemOut {
   let wmXZ = gW * 0.1 + u.patchInfo.zw * 0.5;
 
   let tap = samplePatch(gW);
-  let gKeep = 1.0 - smoothstep(160.0, 235.0, gDist + (seed.z - 0.5) * 40.0);
+  let gKeep = smoothstep(14.0, 32.0, gDist) * (1.0 - smoothstep(160.0, 235.0, gDist + (seed.z - 0.5) * 40.0));
   let driftMask = smoothstep(0.32, 0.72, gNoise2(wmXZ * 0.08 + vec2f(53.0)));
   let fThere = step(seed.w, driftMask * 0.85) * tap.mask.r * tap.inside * gKeep
              * (1.0 - smoothstep(0.1, 0.45, tap.mask.g + tap.mask.b)) * (1.0 - 0.75 * tap.mask.a);
@@ -479,7 +479,7 @@ fn petalPalette(k: u32) -> vec3f {
   let wmXZ = gW * 0.1 + u.patchInfo.zw * 0.5;
 
   let tap = samplePatch(gW);
-  let gKeep = 1.0 - smoothstep(160.0, 235.0, gDist + (seed.z - 0.5) * 40.0);
+  let gKeep = smoothstep(14.0, 32.0, gDist) * (1.0 - smoothstep(160.0, 235.0, gDist + (seed.z - 0.5) * 40.0));
   let driftMask = smoothstep(0.32, 0.72, gNoise2(wmXZ * 0.08 + vec2f(53.0)));
   let fThere = step(seed.w, driftMask * 0.85) * tap.mask.r * tap.inside * gKeep
              * (1.0 - smoothstep(0.1, 0.45, tap.mask.g + tap.mask.b)) * (1.0 - 0.75 * tap.mask.a);

@@ -828,12 +828,12 @@ export function getInteriorModuleKit(): Record<ModuleKind, ModuleAsset> {
   })()
 
   const pendant_lamp = (() => {
-    const g = makeGrid(0.64, 1.25, 0.64, 2)
-    g.cylY(0.32, 0.32, 1.18, 1.25, 0.13, IRON)
-    g.cylY(0.32, 0.32, 0.34, 1.20, 0.055, IRON)
-    g.cylY(0.32, 0.32, 0.18, 0.38, 0.26, IRON)
-    g.cylY(0.32, 0.32, 0.15, 0.21, 0.28, OAK)
-    g.cylY(0.32, 0.32, 0.08, 0.20, 0.13, WARM_LAMP)
+    const g = makeGrid(0.64, 0.62, 0.64, 2)
+    g.cylY(0.32, 0.32, 0.56, 0.62, 0.13, IRON)
+    g.cylY(0.32, 0.32, 0.30, 0.58, 0.055, IRON)
+    g.cylY(0.32, 0.32, 0.16, 0.34, 0.26, IRON)
+    g.cylY(0.32, 0.32, 0.12, 0.19, 0.28, OAK)
+    g.cylY(0.32, 0.32, 0.06, 0.17, 0.13, WARM_LAMP)
     return finishModule(g, 0.64, 0.64, false)
   })()
 

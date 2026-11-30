@@ -843,7 +843,7 @@ fn rubbleHash(c: vec3i) -> f32 {
   let e = vec3f(1.0) - abs(in.localUvw);
   let edgeDist = max(min(e.x, e.y), min(max(e.x, e.y), e.z));
   let bevel = 0.78 + 0.22 * smoothstep(0.0, 0.14, edgeDist);
-  let albedo = clamp(in.albedo * bevel * (1.0 + subTone) * mortar * grain, vec3f(0.02), vec3f(1.2));
+  let albedo = clamp(in.albedo * bevel * (1.0 + subTone) * mortar * grain, vec3f(0.16), vec3f(1.2));
 
   var col = vec3f(0.0);
   if (u.hasWorld > 0.5 && g.levels > 0u) {

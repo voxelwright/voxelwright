@@ -573,6 +573,17 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   }
   @media (orientation: landscape) {
     html:not(.first)[data-hud] #where { top: calc(env(safe-area-inset-top, 0px) + 108px) !important; }
+    html:not(.first)[data-hud]:not(.driving):has([data-panel="phone-toast"].show) #where {
+      max-inline-size: min(176px, calc(50vw - max(180px, env(safe-area-inset-left, 0px) + 180px)));
+      overflow: hidden;
+    }
+    html:not(.first)[data-hud]:not(.driving):has([data-panel="phone-toast"].show) #where > div {
+      box-sizing: border-box;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-inline-size: 100%;
+    }
   }
 
   /* On-foot bottom-left utility slot beside ✦ (Summon Car G): vanishes while steering, riding, choosing, or drawer open. */
