@@ -653,8 +653,8 @@ fn tallWall(c: vec3i, n0: vec3i, L: u32, rd: vec3f) -> bool {
 }
 
 // A wall askew to the cells is steps, and a row of windows drawn where a ray meets each step is broken at every
-// riser: seen from below, the step nearer the eye shows the row lower in the picture (in cells of 3.2 m, a phone's at
-// 430 m, by a quarter of a storey and more). This is how far before the face of the cell c the wall's own plane
+// riser: seen from below, the step nearer the eye shows the row lower in the picture (plainly so in a phone's
+// coarser cells at 430 m). This is how far before the face of the cell c the wall's own plane
 // stands, in cells (behind it, negative): the mean, over four cells along the wall about the place met (at, from
 // half a cell one way along it to half a cell the other), of how the wall stands there, a cell further out, level
 // or a cell further in. Toward a riser it runs to half a cell behind, where the wall has stepped in, or half a cell
@@ -1009,7 +1009,8 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     }
   }` : ''}
   // A tall far wall's rows of windows (farRows), on what a building is faced with, its ledges' roofing too. Not steel:
-  // a bridge's towers are that. They go with the day: by night the wall's lit windows are its windows (nightWall).
+  // a bridge's towers are that. They go while the city's lights are off: when those come on (night, and rain, thick
+  // fog or heavy cloud by day: g.weather.z) the wall's lit windows are its windows (nightWall).
   var rows = 0.0;
   ${world.options.surveyedWalls ? `if (FAR_ROWS && hit.level > 2u && !slope && (hit.kind & 80u) == 0u && (faced || stepped) && abs(n.y) < 0.5 && (stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 14u)) {
     let day = 1.0 - clamp(g.weather.z * 3.0, 0.0, 1.0);
@@ -1023,7 +1024,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     var y = (f32(hit.cell.y) + qc.y) * size / ROW_STOREY;
     // (The walks are what the rows cost: none where no glass can fall in the pixel, which is half a wall.)
     let slack = 0.5 * wide + reach;
-    let glassy = slack > ROW_FROM || (fract(y) > ROW_FROM - slack && fract(y) < ROW_FROM + ROW_GLASS_SHARE + slack);
+    let glassy = wide > 0.4 || slack > ROW_FROM || (fract(y) > ROW_FROM - slack && fract(y) < ROW_FROM + ROW_GLASS_SHARE + slack);
     if (day > 0.0 && glassy && tallWall(hit.cell - lvh.cells, vec3i(n), hit.level, rd)) {
       if (reach > 0.04) {
         // (A riser's own face, lit as its wall by stepWall, runs from the step's face to a cell behind it: its plane is half way.)
