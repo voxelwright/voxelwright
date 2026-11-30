@@ -79,6 +79,13 @@ export function anomalySignature(a) {
     const reason = String(d.reason || 'growth')
     return `memory_pressure:${reason}`
   }
+  if (kind === 'unclean_exit') {
+    const crumb = d.breadcrumb || {}
+    const evs = Array.isArray(crumb.events) ? crumb.events : []
+    const lastEv = evs.length ? String(evs[evs.length - 1]?.kind || 'none') : 'none'
+    const ctx = crumb.ui?.settings ? 'settings' : String(crumb.mode || 'unknown')
+    return `unclean_exit:${ctx}:${lastEv}`
+  }
   if (kind === 'vehicle_overlap') {
     const pair = [d.a?.model || '?', d.b?.model || '?'].sort().join('+')
     const loc = d.a?.road || d.b?.road || a.where?.tile || bucketCell(a.where?.cell, 200)
@@ -195,7 +202,7 @@ export function scanInbox(inboxDir = DEFAULT_INBOX, { since = '24h' } = {}) {
     }
   }
 
-  let totalFrames = 0, totalDurationS = 0, totalBlasts = 0, totalCrashes = 0, totalAnomalies = 0
+  let totalFrames = 0, totalDurationS = 0, totalBlasts = 0, totalCrashes = 0, totalAnomalies = 0, uncleanExitCount = 0
   const fpsList = []
   for (const { file, data } of sessions) {
     const s = data.summary || {}
@@ -206,6 +213,7 @@ export function scanInbox(inboxDir = DEFAULT_INBOX, { since = '24h' } = {}) {
     if (s.fpsP50 > 0) fpsList.push(s.fpsP50)
     for (const a of Array.isArray(data.anomalies) ? data.anomalies : []) {
       totalAnomalies++
+      if (a.kind === 'unclean_exit') uncleanExitCount++
       const sig = anomalySignature(a)
       addCluster(sig, {
         source: 'anomaly',
@@ -259,6 +267,7 @@ export function scanInbox(inboxDir = DEFAULT_INBOX, { since = '24h' } = {}) {
       totalBlasts,
       totalCrashes,
       totalAnomalies,
+      uncleanExitCount,
       clusterCount: ranked.length,
     },
     clusters: ranked,
@@ -275,6 +284,13 @@ export function briefForCluster(cluster) {
     ? `cell=${JSON.stringify(cluster.where.cell)}${cluster.where.tile ? ` tile=${quoted(cluster.where.tile, 40)}` : ''}${cluster.where.latLon ? ` latLon=${JSON.stringify(cluster.where.latLon)}` : ''}${cluster.where.street ? ` street=${quoted(cluster.where.street, 80)}` : ''}`
     : 'none'
   const notes = cluster.messages.length ? cluster.messages.map((m) => `  - ${quoted(m, 300)}`).join('\n') : '  (automatic anomaly — no user text)'
+  let crashBlock = ''
+  if (cluster.kind === 'unclean_exit' && cluster.detail?.breadcrumb) {
+    const b = cluster.detail.breadcrumb
+    const mb = (n) => (typeof n === 'number' && n > 0 ? `${Math.round(n / 1048576)} MB` : '0 MB')
+    const evs = Array.isArray(b.events) ? b.events.slice(-8).map((e) => `${e.t}ms:${quoted(String(e.kind || ''), 40)}`).join(', ') : 'none'
+    crashBlock = `\ncrash breadcrumb: prev=${quoted(String(b.sessionId || ''), 64)} uptime=${Number(b.uptimeS || 0)}s mode=${quoted(String(b.mode || ''), 20)} settings=${b.ui?.settings ? 'open' : 'closed'} gfx=${quoted(String(b.perf?.graphics || ''), 20)} scale=${Number(b.perf?.scale || 0)} gpu=${mb(b.memory?.gpu?.totalBytes)} (peak ${mb(b.memory?.gpu?.peakBytes)}) wasm=${mb(b.memory?.totalWasm)} events=[${evs}]`
+  }
 
   return `Investigate and fix a gameplay bug discovered in Voxelwright play sessions (cluster ${cluster.id}).
 
@@ -286,7 +302,7 @@ kind: ${quoted(cluster.kind, 60)}
 severity: ${quoted(cluster.severity, 20)}
 occurrences: ${cluster.count} across ${cluster.sessionCount} session(s)
 summary: ${quoted(cluster.title, 200)}
-where: ${where}
+where: ${where}${crashBlock}
 user notes:
 ${notes}
 >>>
@@ -324,7 +340,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
 
   const t = result.totals
   console.log(`Voxelwright session scan (${inboxDir}, window: ${since})`)
-  console.log(`  feedback: ${t.feedbackCount} · sessions: ${t.sessionCount} (${t.totalDurationS} s, median ${t.medianSessionFps ?? '-'} fps, ${t.totalBlasts} blasts, ${t.totalCrashes} crashes) · anomalies: ${t.totalAnomalies} -> ${t.clusterCount} clusters`)
+  console.log(`  feedback: ${t.feedbackCount} · sessions: ${t.sessionCount} (${t.totalDurationS} s, median ${t.medianSessionFps ?? '-'} fps, ${t.totalBlasts} blasts, ${t.totalCrashes} crashes) · unclean_exit: ${t.uncleanExitCount} · anomalies: ${t.totalAnomalies} -> ${t.clusterCount} clusters`)
   if (!result.clusters.length) {
     console.log('  No feedback or anomalies found in window.')
     process.exit(0)
@@ -340,7 +356,16 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
           ? ` [${c.detail.reason}]`
           : c.kind === 'memory_pressure' && c.detail?.reason
             ? ` [${c.detail.reason}]`
-            : ''
+            : c.kind === 'unclean_exit' && c.detail?.breadcrumb
+              ? (() => {
+                const b = c.detail.breadcrumb
+                const gpuMb = b.memory?.gpu?.totalBytes ? `${Math.round(b.memory.gpu.totalBytes / 1048576)}MB GPU` : ''
+                const wasmMb = b.memory?.totalWasm ? `${Math.round(b.memory.totalWasm / 1048576)}MB WASM` : ''
+                const lastEv = b.events?.length ? `last:${b.events[b.events.length - 1]?.kind}` : ''
+                const parts = [b.ui?.settings ? 'settings:OPEN' : '', gpuMb, wasmMb, lastEv].filter(Boolean)
+                return parts.length ? ` [${parts.join(', ')}]` : ''
+              })()
+              : ''
     console.log(`  [${c.severity.toUpperCase().padEnd(8)}] ${c.id} (x${c.count}, ${c.sessionCount} sess) ${c.title}${tag}${loc}`)
     console.log(`             replay: ${c.replayCmd}`)
     if (c.screenshot) console.log(`             frame:  ${c.screenshot}`)

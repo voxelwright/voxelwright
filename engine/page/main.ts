@@ -217,10 +217,12 @@ async function main() {
   // Open GPU and the page's WASM core in parallel so core compilation overlaps adapter/device creation (#83).
   const [gpu, innerInit] = await Promise.all([openGpu(), open<Core>(new URL('./core.wasm', import.meta.url).href)])
   useFineCore(innerInit)
+  let telemetry: Recorder | null = null
   // The device lost (#81: a GPU reset, a phone short of memory, a long while in the background): the frames stop and
   // the visitor is told, with a key that opens the realm again, rather than a picture that silently stands still.
   gpu.onLost((info) => {
     lost = true
+    telemetry?.event('device_lost', { reason: info.reason, message: info.message.slice(0, 200) })
     report.notes.push(`device lost: ${info.reason}`)
     if (info.reason === 'destroyed') return
     const name = LOCAL?.name ?? 'The world'
@@ -603,6 +605,7 @@ async function main() {
   const clocked = gpu.canTime && navigator.maxTouchPoints === 0
   const steerState: SteerState = { scale, held, lateRun: 0, backoffs: 0, sinceDrop: 999 }
   const steer = (budget: number, gap: number, calm = false) => {
+    const prevScale = scale
     steerState.scale = scale
     steerState.held = held
     // Account for scale-independent full-res / shadow passes (TAA + dynamic shadow maps + volClouds) so steerScale hits target FPS smoothly.
@@ -610,6 +613,7 @@ async function main() {
     steerScale(steerState, { budget, gap, frameMs, cpuMs, workCpuMs, gpuMs, marchMs, fixedGpuMs, clocked, calm, fixed })
     scale = steerState.scale
     held = steerState.held
+    if (Math.abs(scale - prevScale) >= 0.045) telemetry?.event('scale_changed', { scale: Math.round(scale * 100) / 100, auto: true })
   }
   let target: Offscreen | null = null
   const fit = () => {
@@ -813,17 +817,23 @@ async function main() {
   const steered = () => !fixed && held < 1e6
   const keepResolution = () => { try { localStorage.setItem('village.resolution', JSON.stringify({ auto: steered(), scale, target: rate })) } catch { /* this visit only */ } }
   const draws = (p: Preset, keep = true) => {
+    const prev = preset
     preset = p
     flags = (flags & ~(SHADOWS | MIRRORS)) | (PRESETS[p].flags & addressed)
+    if (prev !== p) telemetry?.event('graphics_changed', { from: prev, to: p })
     // (Storage may be refused, a private window: the choice is then this visit's.)
     if (keep) try { localStorage.setItem('village.graphics', p) } catch { /* this visit only */ }
   }
   /** Dynamic resolution and manual scale: `auto` turns dynamic resolution on or off, `target` is the FPS steered for (0: screen max), `scale` pins a manual scale (0.3 to 1 on steer's 0.05 grid). An address's `?scale=` wins over it. */
   const resolve = (to: { scale?: number; auto?: boolean; target?: number }, keep = true) => {
     if (fixed) return
+    const prevScale = scale, prevAuto = steered(), prevRate = rate
     if (to.target !== undefined && (RATES as readonly number[]).includes(to.target)) rate = to.target
     if (to.auto === true) held = 0
     else if (to.auto === false || to.scale !== undefined) { scale = Math.round(Math.max(0.3, Math.min(1, to.scale ?? scale)) * 20) / 20; held = 1e9 }
+    if (scale !== prevScale || steered() !== prevAuto || rate !== prevRate) {
+      telemetry?.event('scale_changed', { scale: Math.round(scale * 100) / 100, auto: steered(), target: rate, manual: true })
+    }
     if (keep) keepResolution()
   }
   // (Taken up again only where the Sky panel is, which can change it: the realm's page, below.)
@@ -927,8 +937,8 @@ async function main() {
 
   const watchers = new Set<(gap: number) => void>()
   let mapSys: MapSystem | null = null
-  let telemetry: Recorder | null = null
   let feedback: FeedbackUi | null = null
+  let realmUiRef: { readonly settingsOpen: boolean } | null = null
   let paused = false, saying = ''
   /** Parts of a frame left out, by name, for finding what a slow frame is spent on: pieces, crumbs, puffs, flames, spoil. */
   const off = new Set<string>()
@@ -1785,7 +1795,7 @@ async function main() {
   // The worker that moves things, hired again if it fails (#450): it ends without a word when a tab runs out of
   // memory, so one that answers none of the page's pings for a while is taken for gone too (`moverLost`, below).
   const heed: { message: ((e: MessageEvent<Answer>) => void) | null; error: ((e: ErrorEvent) => void) | null } = { message: null, error: null }
-  let moverWorker: Worker | null = null, moverLost = () => {}
+  let moverWorker: Worker | null = null, moverLost = () => {}, moverWasmBytes = 0
   /** How long the mover may say nothing, not even to the page's pings (bay.ts `share`), before it is taken for gone, ms. */
   let moverPatience = 10_000
   /** How many times the world was put back (`reset`): an answer about the world before the last is not this world's. */
@@ -1793,11 +1803,14 @@ async function main() {
   const hireMover = () => {
     const w = share(new Worker(new URL(`./mover.ts${BAY}`, import.meta.url), { type: 'module' }))
     w.postMessage({ budget: MOVER_KEEPS })
-    w.onmessage = (e: MessageEvent<Answer>) => heed.message?.(e)
+    w.onmessage = (e: MessageEvent<Answer | { wasmOnly: number }>) => {
+      if (e.data && 'wasmOnly' in e.data) { moverWasmBytes = e.data.wasmOnly; return }
+      heed.message?.(e as MessageEvent<Answer>)
+    }
     w.onerror = (e) => { e.preventDefault(); heed.error?.(e); loseMover(w) }
     return w
   }
-  const loseMover = (w: Worker | null) => { if (!w || w !== moverWorker) return; w.terminate(); moverWorker = hireMover(); moverLost() }
+  const loseMover = (w: Worker | null) => { if (!w || w !== moverWorker) return; moverWasmBytes = 0; w.terminate(); moverWorker = hireMover(); moverLost() }
   if (!far) moverWorker = hireMover()
   const mover: { postMessage(ask: Ask): void; onmessage: ((e: MessageEvent<Answer>) => void) | null; onerror: ((e: ErrorEvent) => void) | null } = far ? (far as never) : {
     postMessage: (ask: Ask) => moverWorker!.postMessage({ ...ask, age: moverAge }),
@@ -1882,6 +1895,7 @@ async function main() {
   const stale = { answers: 0 }
   mover.onmessage = (e: MessageEvent<Answer>) => {
     const answer = e.data, t0 = performance.now()
+    if (typeof answer.wasmBytes === 'number') moverWasmBytes = answer.wasmBytes
     // An answer about the world as it was before it was put back, or arriving mid-reset teardown: never apply to the new world.
     if (!far && (resetInProgress || answer.age !== moverAge)) { stale.answers++; return }
     // A ragdoll made (#166): its id, and nothing else.
@@ -3645,11 +3659,12 @@ async function main() {
     // The realm's controls (#450, realm-ui.ts): the hour, the weather, the tools, reset, and a phone's thumbs.
     keptGraphics()
     const windowEffectSetting = { modes: WINDOW_EFFECTS, get: () => windowEffect, set: (m: WindowEffect) => setWindowEffect(m) }
-    const realmUi = realmControls({ march, controls, hour: () => hour, setHour, east: () => pose.x * M, tools: tools.map((t) => t.name), tool: () => tool, pickTool, reset, watch: (each) => void watchers.add(each), graphics, windowEffect: windowEffectSetting, report: () => void feedback?.open(), driveControls: () => alive.touch.open(), install: pwa.install, say: () => (globalThis as unknown as { engine: { eggs?: { open(): void } } }).engine.eggs?.open(),
+    const realmUi = realmControls({ march, controls, hour: () => hour, setHour, east: () => pose.x * M, tools: tools.map((t) => t.name), tool: () => tool, pickTool, reset, watch: (each) => void watchers.add(each), graphics, windowEffect: windowEffectSetting, report: () => void feedback?.open(), driveControls: () => alive.touch.open(), install: pwa.install, onSettings: (open) => telemetry?.event(open ? 'settings_opened' : 'settings_closed'), say: () => (globalThis as unknown as { engine: { eggs?: { open(): void } } }).engine.eggs?.open(),
       // Light, Dark or San Francisco now (#524): only where the realm is lit as San Francisco is (its own light is the photograph's).
       modes: LOCAL.air?.sun ? { setSky, claim: () => (globalThis as unknown as { engine: { eggs?: { letSkyGo(): void } } }).engine.eggs?.letSkyGo(), weather: new URL('/weather', location.href).href, pinned: query.has('hour') || query.has('rain') || LOCAL.look?.hour !== undefined || LOCAL.look?.rain !== undefined } : undefined, ...(makesHere ? { ai: () => void connecting().then((c) => c.open()) } : {}), ...(query.get('sound') !== '0' ? { radio: () => openRadioPicker() } : {}),
       // The servers (#526, lobbies.ts): where the realm's rule allows lobbies and a master is known, out of any lobby; fetched when first pressed.
       ...(MASTER && !joined ? { servers: () => { if (agreed('list')) void import('./lobbies.ts').then((l) => l.open({ master: MASTER!, hud: over, input: controls, door: null })) } } : {}) })
+    realmUiRef = realmUi
     // Sync mobile status bar & desktop PWA titlebar theme-color to the live sky zenith, and hold Screen Wake Lock in play.
     watchers.add(() => pwa.theme.update({ day: march.day, cloud: march.cloud, fog: march.fog, rain: march.rain, ownSky: march.air.sky?.zenith ?? null }))
     if (first) first.during(() => { pwa.wakeLock.release(); return () => pwa.wakeLock.engage() })
@@ -3924,16 +3939,48 @@ async function main() {
     whereLabel: () => document.querySelector('#where > div')?.textContent?.trim() ?? '',
     diagnostics: () => ({
       tiles: { ...tally },
-      mover: { ticking, waitMs: ticking && tickSentAt > 0 ? Math.round(performance.now() - tickSentAt) : 0, bodies, waiting },
+      mover: { ticking, waitMs: ticking && tickSentAt > 0 ? Math.round(performance.now() - tickSentAt) : 0, bodies, waiting, wasmBytes: moverWasmBytes },
       workers: { ...world.workerHealth(), crashed: world.stats.crashed, lacking: world.stats.lacking },
+      gpu: gpu.ledger.snapshot(),
       spent: Object.fromEntries(Object.entries(spent).map(([k, v]) => [k, Math.round(v * 10) / 10])),
       notes: report.notes.slice(-20),
     }),
+    crashState: () => {
+      const g = gpu.ledger.snapshot()
+      return {
+        settingsOpen: realmUiRef?.settingsOpen ?? false,
+        feedbackOpen: feedback?.isOpen ?? false,
+        debris: debris.live,
+        smokeGrids: smoke.smokeGrid ? 1 : 0,
+        smokeCells: smoke.smokeGrid?.activeCount ?? 0,
+        pageWasm: core.memory.buffer.byteLength,
+        moverWasm: moverWasmBytes,
+        makerWasm: world.workerHealth().wasmBytes,
+        gpu: {
+          bufferBytes: g.bufferBytes,
+          textureBytes: g.textureBytes,
+          totalBytes: g.totalBytes,
+          buffers: g.buffers,
+          textures: g.textures,
+          peakBytes: g.peakBytes,
+        },
+      }
+    },
+    onUncleanExit: ({ reported }) => {
+      const msg = reported
+        ? 'The last session ended suddenly — we sent a note so we can fix it.'
+        : 'The last session ended suddenly — a note is ready if you send a report.'
+      if (first && !first.engaged) {
+        let shown = false
+        first.during(() => () => { if (!shown) { shown = true; over.notice(msg, 6000) } })
+      }
+      over.notice(msg, 6000)
+    },
     endpointBase: !LOCAL || query.get('telemetry') === '1' ? '' : null,
   })
   feedback = feedbackUi({ hud: over, input: controls, recorder: telemetry })
   // Living things, on a line of their own: every lane adds to the line above.
-  Object.assign((globalThis as unknown as { engine: object }).engine, { alive, stunts: stuntHud, social, car, fineCar, me, tempo, shots: streaks, map: mapSys, summonCar: summonCarNow, wheels: carWheels, smoothing: () => smoothing.size, recorder: telemetry, feedback, set: (at: [number, number, number], radius: number, kind: number) => { if (resetInProgress) return; telemetry?.edit({ op: 'set', at, radius, kind }); make(ball(at[0], at[1], at[2], radius, kind), at) }, replayEdit: (e: { op: string; at?: [number, number, number]; radius?: number; spark?: boolean; kind?: number; from?: [number, number, number]; speed?: [number, number, number] }) => { if (resetInProgress) return; if (e.op === 'strike' && e.at) strike(e.at, e.radius ?? force, e.spark ?? sparks); else if (e.op === 'ignite' && e.at) { ticking = true; mover.postMessage({ ignite: e.at, radius: e.radius ?? 4, tick: 0 } satisfies Ask) } else if (e.op === 'shoot' && e.from && e.speed) { mover.postMessage({ ball: { from: e.from, speed: e.speed, radius: e.radius ?? 4, kind: 12 | (5 << 8) } } satisfies Ask); bodies = Math.max(bodies, 1) } else if (e.op === 'cut' && e.at) void cut(e.at, e.radius ?? 44); else if (e.op === 'place' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? (8 | (30 << 8))), e.at); else if (e.op === 'set' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? 0), e.at) } })
+  Object.assign((globalThis as unknown as { engine: object }).engine, { alive, stunts: stuntHud, social, car, fineCar, me, tempo, shots: streaks, map: mapSys, summonCar: summonCarNow, wheels: carWheels, smoothing: () => smoothing.size, recorder: telemetry, feedback, gpuLedger: () => gpu.ledger.snapshot(), set: (at: [number, number, number], radius: number, kind: number) => { if (resetInProgress) return; telemetry?.edit({ op: 'set', at, radius, kind }); make(ball(at[0], at[1], at[2], radius, kind), at) }, replayEdit: (e: { op: string; at?: [number, number, number]; radius?: number; spark?: boolean; kind?: number; from?: [number, number, number]; speed?: [number, number, number] }) => { if (resetInProgress) return; if (e.op === 'strike' && e.at) strike(e.at, e.radius ?? force, e.spark ?? sparks); else if (e.op === 'ignite' && e.at) { ticking = true; mover.postMessage({ ignite: e.at, radius: e.radius ?? 4, tick: 0 } satisfies Ask) } else if (e.op === 'shoot' && e.from && e.speed) { mover.postMessage({ ball: { from: e.from, speed: e.speed, radius: e.radius ?? 4, kind: 12 | (5 << 8) } } satisfies Ask); bodies = Math.max(bodies, 1) } else if (e.op === 'cut' && e.at) void cut(e.at, e.radius ?? 44); else if (e.op === 'place' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? (8 | (30 << 8))), e.at); else if (e.op === 'set' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? 0), e.at) } })
   // Native in-game T3 Studio & Game-Use runtime (#98): local dev only; computed URL keeps it out of static sf/build.mjs deploys.
   const studioWanted = query.get('studio') !== '0' && (query.get('studio') === '1' || /(?:^|#|&)studio=/.test(location.hash) || (!navigator.webdriver && !!document.querySelector('meta[name="vw-studio"]')))
   if (!LOCAL && studioWanted) {

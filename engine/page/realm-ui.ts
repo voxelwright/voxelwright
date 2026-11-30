@@ -52,6 +52,8 @@ export interface RealmPage {
   driveControls?(): void
   /** Unobtrusive PWA install action (pwa.ts): shown in Settings only when installable and not yet installed. */
   install?: { available(): boolean; prompt(): Promise<unknown>; subscribe(fn: () => void): () => void }
+  /** Called when the Settings drawer opens or closes (for telemetry / crash breadcrumbs, #255). */
+  onSettings?(open: boolean): void
 }
 
 const MODE_NAMES: Record<Mode, string> = { light: 'Light', dark: 'Dark', sf: 'SF now' }
@@ -423,7 +425,10 @@ export function realmControls(page: RealmPage) {
   root.querySelector('.say')?.addEventListener('click', () => { if (coarse.matches || root.classList.contains('folds')) folded(true); page.say?.(); const line = root.querySelector('.egg-line:not([hidden])'); if (line && !line.hasAttribute('data-vx-live')) kit?.adopt(line) })
   // On a phone the panel folds away behind its key.
   const folded = (on: boolean) => {
+    const wasOpen = !panel.hidden
     panel.hidden = on; fold.setAttribute('aria-expanded', String(!on)); root.classList.toggle('open', !on)
+    const isOpen = !panel.hidden
+    if (wasOpen !== isOpen) page.onSettings?.(isOpen)
     if (!on && kit) {
       for (const el of panel.querySelectorAll('.vx-slider, .vx-toggle-group, .vx-switch')) if (!el.closest('[hidden]')) kit.refresh?.(el)
       kit.refresh?.(panel)
@@ -495,6 +500,8 @@ export function realmControls(page: RealmPage) {
   }
   return {
     sky, root, get kit() { return kit },
+    /** Whether the Settings panel is currently visible. */
+    get settingsOpen() { return !panel.hidden },
     /** Light, Dark or San Francisco now (modes.ts), where the realm has them. */
     modes: mode,
     /** Folds the hour's panel behind its key, on a wide page too, or opens it. */
