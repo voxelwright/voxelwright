@@ -1837,6 +1837,21 @@ export async function runQaSweep(options = {}) {
         context = booted.ctx
         page = booted.p
 
+        // When scenario #01 is skipped (e.g. `--scenarios 5`), engage past the SF first view first so
+        // gameplay HUD rules (`html:not(.first)`) and street placement are active for subsequent scenarios.
+        if (!booted.failedBoot && !selectedScenarios.some((s) => s.index === 1)) {
+          const needsEnter = await page.evaluate(() => Boolean(globalThis.engine?.explore && globalThis.engine.explore.state !== 'in')).catch(() => false)
+          if (needsEnter) {
+            await page.evaluate(() => { void globalThis.engine.explore.go() }).catch(() => {})
+            await page.waitForFunction(
+              () => globalThis.engine.explore?.state === 'in' && globalThis.engine.me?.feet,
+              null,
+              { timeout: 90_000 },
+            ).catch(() => {})
+            await still(page, { limit: 45_000 }).catch(() => {})
+          }
+        }
+
         const scenarios = []
         for (const def of selectedScenarios) {
           const res = await runScenario({ page, vp, outDir, target, soakS, globalState }, def)
