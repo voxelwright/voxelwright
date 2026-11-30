@@ -836,11 +836,6 @@ export interface MarcherDrawExtra {
   readonly restirReset?: boolean
   /** Monotonic frame counter seeding ReSTIR-DI RNG & Vogel disk jitter. */
   readonly restirFrame?: number
-  /** Optional GPU timestamp writes spanning ReSTIR-DI (RIS start -> Spatial+Shade end). */
-  readonly restirTiming?: {
-    readonly begin?: GPUComputePassTimestampWrites
-    readonly end?: GPUComputePassTimestampWrites
-  }
 }
 
 export interface MarcherExternalPasses {
@@ -2447,12 +2442,6 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
                 reset: Boolean(extra?.restirReset),
                 frameIndex: extra?.restirFrame,
               },
-              extra?.restirTiming
-                ? {
-                    ris: extra.restirTiming.begin,
-                    spatialShade: extra.restirTiming.end,
-                  }
-                : undefined,
             )
             if (restirOut !== boundRestirView) {
               boundRestirView = restirOut
