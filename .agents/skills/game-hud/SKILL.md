@@ -39,12 +39,14 @@ icon-led slim voxel thumb controls bottom-right, and suppresses the redundant fl
   every scheme, hand and size on four phone screens). A cluster is one pad: a thumb sliding from key to key holds the
   key it is on. Everything is let go on touch end or cancel, blur, the page hidden, or anything opened over the keys.
 - **Top-right utility rail (`.drive-util`):** solid `44×44` icon-only keys (`Horn`, `Radio`, `Cam`, `Get off`, no `Seat`
-  key since Cam cycles through seat, #74) beside the phone key and Settings (`⚙`) on its side, below `drive-hud`, the
+  key, #74) beside the phone key and Settings (`⚙`) on its side, below `drive-hud`, the
   phone key and `⚙` upright. The phone key stays where it is on foot, beside `⚙`, while riding (#255); the speed
   (`drive-hud`) stands left of it upright and right of the minimap (or the YouTube player) on its side. `Repair` stays hidden while undamaged
   (Rule 8) and appears below them only when the car takes damage. Drift is not lit at rest (#255); held, it shows pressed.
-- **The seat view (#255):** not offered on an upright screen (no `Seat` key, Cam skips it, V does nothing; turning the
-  phone upright in the seat goes back behind): its tall lens showed the dashboard over 60% of the picture.
+- **The seat view (#255):** not offered unless the page is opened with `?seat=1`, and never on an upright screen (no
+  `Seat` key, Cam and C skip it, V does nothing; turning the phone upright in the seat goes back behind). Upright its
+  tall lens showed the dashboard over 60% of the picture; on a desk and on its side the car's flat gauge hood filled
+  the lower picture and its A-pillar drew as loose cubes. `sf-hud.mjs` fails a Seat key or an eye put in the seat.
 - **Cues by touch (#255):** a cue's key shows the touch key's picture, not its name (`[Chute] Parachute` said it twice).
 - **YouTube mini-player (`[data-panel="radio-yt"]`) by touch:** the bottom corners are the thumbs', so it stands at the
   top left (in the minimap's place on its side, the minimap hidden meanwhile; below it upright), and the keys of that
@@ -124,7 +126,7 @@ source for it. Don't treat an unverified claim as a rule. Measure it in the real
    relevant" (fetched). In Voxelwright the parachute cue shows while falling, the fly cue while standing and never
    flown, and the walk cue just after taking off. A cue goes once it has been used a few times. Riding (#11) is the
    plainest case: the keys of one on foot, the tool's key, the tools and the cues step aside (`html.riding`, set by
-   `living.ts`), and by touch the thing's own keys (Down, Up, what it does once, Seat, Get off) stand where the
+   `living.ts`), and by touch the thing's own keys (Down, Up, what it does once, Get off) stand where the
    thumb's keys stood, a kit key each. By touch the card of keyboard keys is not shown. While riding, the thing
    ridden is the body that nothing may cover (`parts()`), and `sf-hud.mjs` measures it riding a car and a
    hovering thing (`--ride-only` runs just that).

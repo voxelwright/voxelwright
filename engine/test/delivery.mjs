@@ -273,7 +273,7 @@ console.log('4. Multi-stop GPS route calculation & stop reordering')
 if (!unitOnly) {
   console.log('5. Real WebGPU page integration: Phone OS, first-person driving, DoorSmash loop, Prius & 3D Supermarket Interior')
   const kit = await start()
-  const page = await kit.city(shotsDir ? 'walk=1&sound=0&people=1&scale=1' : 'walk=1&sound=0&people=1')
+  const page = await kit.city(shotsDir ? 'walk=1&sound=0&people=1&scale=1&seat=1' : 'walk=1&sound=0&people=1&seat=1')
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
   try {

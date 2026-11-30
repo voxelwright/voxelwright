@@ -305,6 +305,12 @@ export function living(o: {
   made?: () => Things
   /** A body taken out of the solver with nothing told of it (`vanish`): whoever keeps its piece lets it go. */
   dropped?: (id: number) => void
+  /**
+   * Whether the eye may be put in the seat at all (`?seat=1`). Off by default (#255): from the seat the car's own
+   * flat gauge hood filled the lower picture, its A-pillar drew as loose cubes (its inside lies against the glass, and a
+   * face is made only onto air) and its side mirror floated; the view is kept for its work to go on.
+   */
+  seat?: boolean
   /** Dynamic camera lens effects while driving: extra FOV (degrees), roll (radians), speed-energy (0..1), and signed lateral drift blur (-1..1). */
   lens?: (fovAdd: number, rollAdd: number, energy: number, driftBlur?: number) => void
   /** Driving visual FX: tire smoke, exhaust pops, persistent skidmarks, ground light pools, sparks, and weather/surface reads. */
@@ -500,7 +506,7 @@ export function living(o: {
         util.append(radioBtn)
       }
       const camBtn = button('cam', 'Cam', nextView)
-      camBtn.setAttribute('aria-label', 'Next camera view, the seat among them')
+      camBtn.setAttribute('aria-label', offered() ? 'Next camera view, the seat among them' : 'Next camera view')
       util.append(camBtn)
       const leaveBtn = button('leave', 'Get off', () => { once = 'leave' })
       leaveBtn.setAttribute('aria-label', 'Exit vehicle')
@@ -524,7 +530,7 @@ export function living(o: {
     seat = button('seat', 'Seat', () => view(!inside))
     seat.setAttribute('aria-label', 'Look from the seat')
     seat.setAttribute('aria-pressed', String(inside))
-    seat.hidden = upright.matches
+    seat.hidden = !offered()
     buttons.replaceChildren(...rises, ...onces, seat, ...leaves)
   }
   // Beside a thing, E gets on it: a mode that is there only while the cue is, and takes that one key.
@@ -736,14 +742,15 @@ export function living(o: {
     return { size: f.size, per: f.per, low: f.low, kept }
   }
   // The eye in the seat (V while riding): at the driver's eye, turning and leaning with the thing; the head still turns.
-  // Not on an upright screen (#255): its tall lens put the dashboard over 60% of the picture and the road in a strip at
-  // the top, so there the seat is not offered (no Seat key, Cam goes round the other views, V does nothing), and an
-  // eye in the seat when the screen turns upright goes back behind.
+  // Offered only with `o.seat` (#255, `?seat=1`), and never on an upright screen, whose tall lens put the dashboard over
+  // 60% of the picture. Where it is not offered there is no Seat key, Cam goes round the other views, V does nothing,
+  // and an eye in the seat when the screen turns upright goes back behind.
   let inside = false
   const upright = matchMedia('(orientation: portrait)')
+  const offered = () => !!o.seat && !upright.matches
   upright.addEventListener('change', () => {
-    if (seat) seat.hidden = upright.matches
-    if (upright.matches && inside) { view(false); refreshCard?.() }
+    if (seat) seat.hidden = !offered()
+    if (!offered() && inside) { view(false); refreshCard?.() }
   })
   const head = [0, 0]
   /** Where the driver's eye is in a thing's own cells: its `eye`, else its first seat with a sitting person's eye over it, else over its middle. */
@@ -759,7 +766,7 @@ export function living(o: {
   /** Says the ridden thing's keys on its card again (set as it is mounted). */
   let refreshCard: (() => void) | null = null
   const view = (on: boolean, next?: DriveCamMode) => {
-    if (on && upright.matches) return
+    if (on && !offered()) return
     if (on === inside) return
     inside = on && !!riding
     seat?.setAttribute('aria-pressed', String(inside))
@@ -782,7 +789,7 @@ export function living(o: {
   /** C, the touch kit's Cam and a pad's next camera while driving: the next view of the driving camera, in or out of the seat. */
   const nextView = () => {
     let next = nextDriveCam(cam.mode)
-    if (next === 'seat' && upright.matches) next = nextDriveCam(next)
+    if (next === 'seat' && !offered()) next = nextDriveCam(next)
     if (next === 'seat') view(true)
     else if (inside) view(false, next)
     else cam.setMode(next)
@@ -862,7 +869,8 @@ export function living(o: {
     }
     // The card says the keys: by touch the keys are there to be touched instead (on a phone it lay under Credits and Back).
     refreshCard = () => {
-      const extraRows: readonly (readonly [string, string])[] = isDrive ? [['Shift', 'boost'], ['C', `camera · ${cam.label}`], ['V', inside ? `back to ${DRIVE_CAM_LABELS[outside]}` : 'look from the seat'], ['X', 'look back'], ['L', 'lights'], ['H', 'horn'], ['N', 'radio station'], ['R', 'playlists'], ['F', 'repair']] : [['V', 'look from the seat']]
+      const seatRow: readonly (readonly [string, string])[] = offered() ? [['V', inside ? `back to ${DRIVE_CAM_LABELS[outside]}` : 'look from the seat']] : []
+      const extraRows: readonly (readonly [string, string])[] = isDrive ? [['Shift', 'boost'], ['C', `camera · ${cam.label}`], ...seatRow, ['X', 'look back'], ['L', 'lights'], ['H', 'horn'], ['N', 'radio station'], ['R', 'playlists'], ['F', 'repair']] : seatRow
       o.hud.card(riding && scheme && !coarse.matches ? { title: riding.name, note: riding.facts, rows: [...scheme.lines.filter((l) => l.once !== 'leave').map((line) => [line.shown, line.does] as const), ...extraRows, ...scheme.lines.filter((l) => l.once === 'leave').map((line) => [line.shown, line.does] as const)] } : null)
     }
     refreshCard()

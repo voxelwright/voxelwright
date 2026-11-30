@@ -11,7 +11,7 @@ import { arg, start, still } from './kit.mjs'
 const out = arg('out', '') && resolve(arg('out', ''))
 if (out) mkdirSync(out, { recursive: true })
 const { city, check, finish } = await start()
-const page = await city('fire=0&people=0&hour=11', { size: [1280, 720], dpr: 1 })
+const page = await city('fire=0&people=0&hour=11&seat=1', { size: [1280, 720], dpr: 1 })
 await still(page)
 await page.evaluate(async () => {
   const e = globalThis.engine, x = 600, z = 4074, ground = Math.round(e.ground(x / 10, z / 10) * 10)

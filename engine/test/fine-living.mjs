@@ -32,7 +32,7 @@ const state = (page) => page.evaluate(async () => {
 const apart = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
 try {
   // ── The page's own core.
-  const page = await city('fire=0&people=0', { size: [1280, 720], dpr: 1 })
+  const page = await city('fire=0&people=0&seat=1', { size: [1280, 720], dpr: 1 })
   await still(page)
   const made = await page.evaluate(async () => {
     const e = globalThis.engine, x = 760, z = 4074, ground = Math.round(e.ground(x / 10, z / 10) * 10)
@@ -139,7 +139,7 @@ try {
       const context = await browser.newContext({ viewport: { width: 960, height: 540 }, deviceScaleFactor: 1 })
       const p = await context.newPage()
       p.on('pageerror', (e) => failures.push(`page error (${name}): ${e.message}`))
-      await p.goto(`${server.url}/city?fly=0&shared=1&fire=0&people=0&name=${name}`)
+      await p.goto(`${server.url}/city?fly=0&shared=1&fire=0&people=0&seat=1&name=${name}`)
       await p.waitForFunction(() => globalThis.engine, null, { timeout: 90_000 })
       await still(p)
       return p

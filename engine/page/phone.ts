@@ -1,6 +1,7 @@
 // Extensible GTA 6–inspired Handheld Smartphone OS for Voxelwright.
 // Designed so DoorSmash is the flagship app while any future apps/games register cleanly via `registerApp()`.
-// Opening the phone while driving transitions automatically into first-person driver's seat view (`alive.view(true)`)
+// Opening the phone while driving transitions automatically into first-person driver's seat view (`alive.view(true)`, where
+// the seat view is offered: living.ts `seat`)
 // and docks the tilted phone cleanly in the lower-right cockpit hand without blocking driving controls or the road!
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'

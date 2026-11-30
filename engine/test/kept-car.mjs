@@ -47,7 +47,7 @@ try {
   page.on('pageerror', (e) => failures.push(`page error: ${e.message}`))
   const shown = []
   page.on('response', (r) => { if (r.request().method() === 'POST' && new URL(r.url()).pathname === '/kept') void r.json().then((j) => { if (j.id) shown.push(j) }, () => {}) })
-  await page.goto(`${server.url}/city?fly=0&shared=1&people=0&name=Ada&at=70,17.2,412&look=0,-25${new URL(h.link).hash}`)
+  await page.goto(`${server.url}/city?fly=0&shared=1&people=0&seat=1&name=Ada&at=70,17.2,412&look=0,-25${new URL(h.link).hash}`)
   await page.waitForFunction(() => globalThis.engine?.kept && engine.asker.known, null, { timeout: 90_000 })
   await page.waitForFunction(() => { const s = engine.world.stats; return s.wanted === 0 && s.stale === 0 && s.ready > 0 }, null, { timeout: 120_000 })
   const words = 'a toy roadster'

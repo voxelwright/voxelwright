@@ -266,14 +266,14 @@ try {
       }
       const gate = mode !== 'classic', at = {}
       // (`menu`: the Sky panel open is a menu, which the game-hud rules leave out: what is under it is said, not failed.)
-      const look = async (name, what, menu = false, seated = false) => {
+      const look = async (name, what, menu = false) => {
         const file = join(shots, `${mode}${reduced ? '-less' : ''}-${name}-${NAMED[size]}.png`)
         await realmShot(page, file)
         const m = await measure(page, safe)
         at[name] = { body: m.body && Object.fromEntries(Object.entries(m.body).map(([k, v]) => [k, Math.round(v)])), over: m.over.map((s) => s.id), unsafe: m.unsafe.map((s) => s.id), state: m.state }
         await drawn(page, m, join(shots, 'boxes', `${mode}${reduced ? '-less' : ''}-${name}-${NAMED[size]}.png`))
-        check(!!m.body || seated, `${name}: the body is seen (${what})`, gate)
-        check((m.body || seated) && m.over.length === 0, `${name}: nothing over the body${m.over.length ? `: ${[...new Set(m.over.map((s) => s.path || s.id))].join(', ')}` : ''} (${m.seen} things over the picture)`, gate && !menu)
+        check(!!m.body, `${name}: the body is seen (${what})`, gate)
+        check(m.body && m.over.length === 0, `${name}: nothing over the body${m.over.length ? `: ${[...new Set(m.over.map((s) => s.path || s.id))].join(', ')}` : ''} (${m.seen} things over the picture)`, gate && !menu)
         check(m.clash.length === 0, `${name}: no control on another${m.clash.length ? `: ${m.clash.join(', ')}` : ''}`, gate)
         // (#255: on a desk the eye cropped the figure at the knees, its box's bottom at 815 of 720.) Standing, the whole
         // figure is in the picture, and some ground under its feet: 5% of the height clear above the bottom (or the safe area).
@@ -428,8 +428,8 @@ try {
       // Riding (#11): a car got into beside the body on the roof, and then the same as a thing that rises (hover: five keys,
       // the most a scheme has). While riding the keys of one on foot are not shown, the thing's own keys are, each a kit key
       // 44 px a side or more that a touch at its middle reaches; by touch the card of the keyboard's keys is not shown; and
-      // nothing meets the thing, another control or the safe area (`look`). Seat puts the eye in the seat and back (V on a
-      // desk), and Get off sets the body down (E on a desk, which does not open the wheel).
+      // nothing meets the thing, another control or the safe area (`look`). The eye is never put in the seat (#255: no Seat
+      // key, Cam, V and C keep it behind), and Get off sets the body down (E on a desk, which does not open the wheel).
       /** Where the phone key is now (CSS px, rounded), or null when it is not seen. */
       const phoneKey = () => page.evaluate(() => { const el = document.querySelector('[data-panel="phone-trigger"]'); if (!el?.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return null; const r = el.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom].map(Math.round) })
       const ride = async (scheme) => {
@@ -464,17 +464,15 @@ try {
         })
         check(shown.afoot.length === 0, `${scheme}: the keys of one on foot are not shown while riding${shown.afoot.length ? ` (${shown.afoot.join(', ')})` : ''}`)
         if (phone) {
-          // (#255: from the seat an upright phone saw 60% dashboard; upright, the seat is not offered.)
-          const want = scheme === 'hover' ? ['down', 'up', 'roll', ...(upright ? [] : ['seat']), 'leave'] : ['gas', 'brake', 'drift', 'boost', 'horn', 'cam', 'radio', 'leave'], acts = shown.keys.map((k) => k.act)
+          // (#255: from the seat the car's own gauge hood filled the lower picture and its A-pillar drew as loose cubes, on
+          // its side as upright: the seat is not offered on any screen, living.ts `seat`.)
+          const want = scheme === 'hover' ? ['down', 'up', 'roll', 'leave'] : ['gas', 'brake', 'drift', 'boost', 'horn', 'cam', 'radio', 'leave'], acts = shown.keys.map((k) => k.act)
           check(want.every((a) => acts.includes(a)), `${scheme}: the thing's keys are shown (${acts.join(', ')})`)
-          if (upright) {
-            check(!acts.includes('seat'), `${scheme}: upright, no Seat key (${acts.join(', ')})`)
-            const kept = await page.evaluate(async () => { const a = globalThis.engine.alive; a.view(true); await new Promise((r) => setTimeout(r, 200)); const inside = a.inside; a.view(false); return !inside })
-            check(kept, `${scheme}: upright, the eye is not put in the seat (alive.view(true) keeps it behind)`)
-          }
+          check(!acts.includes('seat'), `${scheme}: no Seat key (${acts.join(', ')})`)
+          const kept = await page.evaluate(async () => { const a = globalThis.engine.alive; a.view(true); await new Promise((r) => setTimeout(r, 200)); const inside = a.inside; a.view(false); return !inside })
+          check(kept, `${scheme}: the eye is not put in the seat (alive.view(true) keeps it behind)`)
           // (Driving: no Seat key beside Cam (#74/#75), Repair stays hidden while undamaged, labelled pedals bottom-right, icon-only utilities top-right.)
           if (scheme === 'drive') {
-            check(!acts.includes('seat'), `drive: no Seat key beside Cam (${acts.join(', ')})`)
             check(!acts.includes('repair'), `drive: Repair stays hidden while car is undamaged (${acts.join(', ')})`)
             const erg = await page.evaluate(() => {
               const box = (act) => document.querySelector(`[data-panel="living"] [data-act="${act}"]`)?.getBoundingClientRect()
@@ -561,37 +559,21 @@ try {
             const opened = await until(page, () => document.querySelector('#radio-picker')?.open, 5000)
             check(opened, 'tapping Radio opens the media picker')
             if (opened) await page.locator('#radio-picker .rp-close').tap()
-            if (upright) {
-              // Cam goes round the views; upright it never reaches the seat (five taps: the outside views and back to Close).
-              let seated = false
-              for (let i = 0; i < 5; i++) { await tap('cam'); seated ||= await page.evaluate(() => globalThis.engine.alive.inside) }
-              check(!seated, 'drive: upright, Cam never puts the eye in the seat')
-            }
-          }
-          if (scheme === 'hover' && !upright) {
-            await tap('seat')
-            const inSeat = await page.evaluate(() => globalThis.engine.alive.inside)
-            await look('ride-seat', 'riding, the eye in the seat', false, true)
-            await tap('seat')
-            const behind = await page.evaluate(() => !globalThis.engine.alive.inside)
-            check(inSeat && behind, `${scheme}: Seat puts the eye in the seat, and again behind (${inSeat}, ${behind})`)
-            // In the seat, the phone turned upright: the eye goes back behind and the Seat key goes (and comes back on its side).
-            await tap('seat')
-            await page.setViewportSize({ width: vh, height: vw }); await page.waitForTimeout(600)
-            const turned = await page.evaluate(() => ({ inside: globalThis.engine.alive.inside, seat: !!document.querySelector('[data-panel="living"] [data-act="seat"]')?.checkVisibility() }))
-            await page.setViewportSize({ width: vw, height: vh })
-            await until(page, () => !!document.querySelector('[data-panel="living"] [data-act="seat"]')?.checkVisibility(), 5000)
-            const back = await page.evaluate(() => { const b = document.querySelector('[data-panel="living"] [data-act="seat"]'); return !!b?.checkVisibility() || { n: document.querySelectorAll('[data-panel="living"] [data-act="seat"]').length, hidden: b?.hidden, disp: b && getComputedStyle(b).display, pvis: b?.parentElement?.checkVisibility(), pdisp: b && getComputedStyle(b.parentElement).display, w: innerWidth, h: innerHeight, cls: document.documentElement.className, riding: !!globalThis.engine.alive.riding } })
-            check(!turned.inside && !turned.seat && back === true, `${scheme}: turned upright in the seat, the eye goes back behind and the Seat key goes (${JSON.stringify({ ...turned, back })})`)
+            // Cam goes round the views and never reaches the seat (five taps: the outside views and back to Close).
+            let seated = false
+            for (let i = 0; i < 5; i++) { await tap('cam'); seated ||= await page.evaluate(() => globalThis.engine.alive.inside) }
+            check(!seated, 'drive: Cam never puts the eye in the seat')
           }
           await tap('leave')
         } else {
           check(shown.keys.length === 0 && shown.card, `${scheme}: on a desk the card says the keys, and no keys are shown`)
           check(shown.servers, `${scheme}: the servers key is shown beside the card (measured against it above)`)
+          // (#255: no seat view on a desk either: V does nothing, and C goes round the outside views only.)
           await page.keyboard.press('KeyV'); await page.waitForTimeout(400)
-          const inSeat = await page.evaluate(() => globalThis.engine.alive.inside)
-          await page.keyboard.press('KeyV'); await page.waitForTimeout(400)
-          check(inSeat && await page.evaluate(() => !globalThis.engine.alive.inside), `${scheme}: V puts the eye in the seat, and again behind`)
+          let seated = await page.evaluate(() => globalThis.engine.alive.inside)
+          if (scheme === 'drive') for (let i = 0; i < 6; i++) { await page.keyboard.press('KeyC'); await page.waitForTimeout(150); seated ||= await page.evaluate(() => globalThis.engine.alive.inside) }
+          const card = await page.evaluate(() => document.querySelector('#card')?.textContent ?? '')
+          check(!seated && !/from the seat/.test(card), `${scheme}: V${scheme === 'drive' ? ' and C' : ''} never put the eye in the seat, and the card offers no seat (${seated ? 'seated' : 'behind'})`)
           await page.keyboard.press('KeyE')
         }
         const off = await until(page, () => !globalThis.engine.alive.riding, 3000)
