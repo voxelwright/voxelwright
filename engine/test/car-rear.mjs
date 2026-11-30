@@ -10,8 +10,9 @@
 //   - a chrome badge between the lamps, a black valance across the tail under the bumper, two pipes;
 //   - seen from behind and above, no paint touches the rear glass (a black band rings it).
 // In the real page (Chrome, WebGPU), mounted, from the chase camera:
-//   - at noon, the roof keeps its red: its saturation (HSL, as the photograph is measured) and hue;
-//   - at night, each tail lamp glows over an area, and brighter still while the brakes are held.
+//   - the roof's colour is read as HSL saturation and hue, as the photograph is measured;
+//   - at noon and at five (when the coat turned it lilac), the roof keeps its red;
+//   - at night each tail lamp glows as a round lens, not a strip, and over more while the brakes are held.
 //
 //   node test/car-rear.mjs [--out dir]
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -21,9 +22,9 @@ import { arg, start, still } from './kit.mjs'
 
 /** 6a7b58a6, before (#255): lamps 0.05 m high, none left four times coarser, no badge, pipes 0.075 m across, a valance
  * over 71 % of the tail, 162 cells of paint at the rear glass; a roof of saturation 0.48 at hue 350 degrees at noon
- * and 0.18 at 315 (lilac) at five; lamps lit over 1.35 % of the car each side at night, 7.2 % braking. After: 0.15 m,
- * 7, 14 cells, 0.10 m, 91 %, none; 0.57 at 357 and 0.32 at 346; 2.35 % and 6.7 %. */
-const LAMP_HIGH = 0.09, PIPE_WIDE = 0.095, VALANCE_ACROSS = 0.85, ROOF_SAT = 0.53, DUSK_SAT = 0.25, LIT_AREA = 2
+ * and 0.18 at 315 (lilac) at five; at night a lit strip each side, 0.09 to 0.22 as high as wide. After: 0.15 m, 8,
+ * 10 cells, 0.125 m, 91 %, none; 0.57 at 357 and 0.32 at 346; a round lens 8 % of the car high, 0.89 as high as wide. */
+const LAMP_HIGH = 0.09, PIPE_WIDE = 0.11, VALANCE_ACROSS = 0.85, ROOF_SAT = 0.53, DUSK_SAT = 0.25, LIT_TALL = 0.05, LIT_ROUND = 0.6
 
 const K = COUPE_KINDS, LAMP = 15, PAINT = 12 | (16 << 8) | 128
 const out = arg('out', '') && resolve(arg('out', ''))
@@ -165,14 +166,26 @@ try {
     // of the car's lower two thirds.
     const lit = (data, i) => data[i] >= 250 && data[i] > 2 * data[i + 1] && data[i] > 2 * data[i + 2]
     const area = (data) => { const half = [0, 0]; for (let y = Math.round(y0 + 0.3 * H); y < y1; y++) for (let x = x0; x < x1; x++) if (lit(data, (y * w + x) * 4)) half[x < x0 + W / 2 ? 0 : 1]++; return half.map((v) => (100 * v) / (W * H)) }
-    return { car: [x0, y0, W, H], roof: roof(d), dusk: roof(e.data), night: area(n.data), brake: area(s.data) }
+    // The lit lamp's shape each side: how many rows have three lit pixels or more (of the car's height), and that over
+    // the widest lit row. A round lens is about as tall as it is wide; a strip is far wider.
+    const shape = (data) => [0, 1].map((side) => {
+      let rows = 0, wide = 0
+      for (let y = Math.round(y0 + 0.3 * H); y < y1; y++) {
+        let n = 0, lo = x1, hi = -1
+        for (let x = side ? Math.round(x0 + W / 2) : x0; x < (side ? x1 : x0 + W / 2); x++) if (lit(data, (y * w + x) * 4)) { n++; lo = Math.min(lo, x); hi = Math.max(hi, x) }
+        if (n >= 3) rows++
+        if (n) wide = Math.max(wide, hi - lo + 1)
+      }
+      return { tall: rows / H, round: rows / Math.max(wide, 1) }
+    })
+    return { car: [x0, y0, W, H], roof: roof(d), dusk: roof(e.data), night: area(n.data), lamps: shape(n.data), brake: area(s.data) }
   }, [day, bare, night, brake, dusk])
   console.log(`  the car at ${m.car.join(', ')} (x, y, width, height in pixels); its roof ${m.roof.rgb.join(', ')} over ${m.roof.count} pixels`)
   kit.check(m.car[2] > 200 && m.car[3] > 150 && m.roof.count > 500, 'the car is found in the chase camera\'s picture')
   const red = (hue) => hue > 335 || hue < 15
   kit.check(m.roof.sat >= ROOF_SAT && red(m.roof.hue), `at noon its roof keeps its red: saturation ${m.roof.sat.toFixed(2)} (at least ${ROOF_SAT}), hue ${m.roof.hue.toFixed(0)} degrees (335 to 15)`)
   kit.check(m.dusk.sat >= DUSK_SAT && red(m.dusk.hue), `at five too, not lilac: ${m.dusk.rgb.join(', ')}, saturation ${m.dusk.sat.toFixed(2)} (at least ${DUSK_SAT}), hue ${m.dusk.hue.toFixed(0)} degrees (335 to 15)`)
-  kit.check(Math.min(...m.night) >= LIT_AREA, `at night its tail lamps glow over ${m.night.map((v) => v.toFixed(2)).join(' % and ')} % of the car (at least ${LIT_AREA} % each)`)
-  kit.check([0, 1].every((i) => m.brake[i] >= 2 * m.night[i]), `held on the brakes they glow brighter, over ${m.brake.map((v) => v.toFixed(2)).join(' % and ')} % (at least twice as much)`)
+  kit.check(m.lamps.every((l) => l.tall >= LIT_TALL && l.round >= LIT_ROUND), `at night each tail lamp glows as a round lens: ${m.lamps.map((l) => `${(100 * l.tall).toFixed(1)} % of the car high, ${l.round.toFixed(2)} as high as wide`).join('; ')} (at least ${100 * LIT_TALL} % and ${LIT_ROUND})`)
+  kit.check([0, 1].every((i) => m.brake[i] >= 2 * m.night[i]), `held on the brakes they glow brighter, over ${m.brake.map((v) => v.toFixed(2)).join(' % and ')} % of the car against ${m.night.map((v) => v.toFixed(2)).join(' % and ')} % (at least twice as much)`)
 } catch (e) { kit.check(false, `the page: ${e.message}`) }
 await kit.finish('car-rear')

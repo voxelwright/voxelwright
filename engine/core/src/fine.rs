@@ -1393,7 +1393,7 @@ const COUPE_K: CoupeKinds = CoupeKinds {
     amber: k_kind(LAMP, hue(3, 4)),
     tail: k_kind(LAMP, hue(0, 4)),
     reverse: k_kind(LAMP, grey(4)),
-    plate: k_kind(PLASTER, grey(1)),
+    plate: k_kind(PLASTER, grey(3)),
     seat: k_kind(ROOFING, grey(12)),
     insert: k_kind(ROOFING, grey(10)),
     dash: k_kind(ROOFING, grey(11)),
@@ -1608,7 +1608,8 @@ pub fn sculpt_coupe(buf: &mut FineBuf) -> usize {
     };
     let (tail_low, tail_high, tail_eye_y, tail_eye_q) = (0.595, 0.745, 0.675, 0.79);
     let tail_zone = |y_m: f64, u: f64, b: f64| -> bool { y_m > tail_low && y_m < tail_high && u > b * 0.5 && u < b * 0.975 };
-    let plate_zone = |y_m: f64, u: f64| -> bool { y_m > 0.4 && y_m < 0.52 && u < 0.26 };
+    let plate_zone = |y_m: f64, u: f64| -> bool { y_m > 0.39 && y_m < 0.51 && u < 0.26 };
+    let valance_top = 0.34;
     let diffuser_zone = |y_m: f64, u: f64, b: f64| -> bool { y_m < 0.3 && u < b * 0.78 };
     let strake = |u: f64| -> bool {
         [0.08, 0.24, 0.4, 0.56].iter().any(|&c| (u - c).abs() < 0.013)
@@ -1767,9 +1768,9 @@ pub fn sculpt_coupe(buf: &mut FineBuf) -> usize {
         ((x_m - mx) / 0.075).powi(2) + ((y_m - my) / 0.045).powi(2) + ((u - mu_c) / 0.065).powi(2) <= 1.0
             || ((x_m - mx - 0.02).abs() < 0.014 && (y_m - (my - 0.035)).abs() < 0.014 && u > mu_c - 0.11 && u < mu_c)
     });
-    let pipe_u = b_back * 0.68;
-    let pipe_y = 0.235;
-    let pipe_r = 0.054;
+    let pipe_u = b_back * 0.7;
+    let pipe_y = 0.24;
+    let pipe_r = 0.06;
     add(0.0, 0.25, pipe_y - 0.05, pipe_y + 0.05, &|x_m, y_m, u| {
         x_m > back_fn(y_m, u) - 0.045 && x_m < back_fn(y_m, u) + 0.12 && (y_m - pipe_y).hypot(u - pipe_u) < pipe_r
     });
@@ -1803,10 +1804,10 @@ pub fn sculpt_coupe(buf: &mut FineBuf) -> usize {
         if added {
             if y_m < 0.21 { return COUPE_K.carbon; }
             if (y_m - pipe_y).hypot(u - pipe_u) < pipe_r + 0.006 && x_m < 0.3 {
-                return if (y_m - pipe_y).hypot(u - pipe_u) < pipe_r - 0.02 { COUPE_K.liner } else { COUPE_K.chrome };
+                return if (y_m - pipe_y).hypot(u - pipe_u) < pipe_r - 0.03 { COUPE_K.liner } else { COUPE_K.chrome };
             }
             if x_m < 0.15 {
-                return if u < 0.12 && y_m > deck_y { COUPE_K.smoke } else { COUPE_K.carbon };
+                return if u < 0.12 && y_m > deck_y { COUPE_K.smoke } else { paint };
             }
             let cap = ((x_m - mx) / 0.075).powi(2) + ((y_m - my) / 0.045).powi(2) + ((u - mu_c) / 0.065).powi(2) <= 1.0;
             return if !cap { COUPE_K.gloss } else if x_m < mx - 0.045 { COUPE_K.gloss } else { paint };
@@ -1839,19 +1840,18 @@ pub fn sculpt_coupe(buf: &mut FineBuf) -> usize {
             if tail_zone(y_m, u, b_back) {
                 let q = u / b_back;
                 let r = (y_m - tail_eye_y).hypot(u - b_back * tail_eye_q);
-                if r < 0.046 { return COUPE_K.tail; }
-                if r < 0.068 { return COUPE_K.chrome; }
-                return if q < 0.58 && y_m < tail_eye_y + 0.01 { COUPE_K.reverse } else { COUPE_K.smoke };
+                if r < 0.06 { return COUPE_K.tail; }
+                if r < 0.075 { return COUPE_K.chrome; }
+                return if q < 0.565 && y_m < tail_eye_y { COUPE_K.reverse } else { COUPE_K.smoke };
             }
-            let badge = (y_m - tail_eye_y).abs() / 0.055 + u / 0.08;
-            if badge <= 1.0 {
-                return if badge > 0.5 { COUPE_K.chrome } else { paint };
+            if (y_m - tail_eye_y).abs() / 0.03 + u / 0.1 <= 1.0 {
+                return COUPE_K.chrome;
             }
             if plate_zone(y_m, u) {
-                return if u > 0.235 || y_m < 0.415 || y_m > 0.505 { COUPE_K.liner } else { COUPE_K.plate };
+                return if u > 0.235 || y_m < 0.405 || y_m > 0.495 { COUPE_K.liner } else { COUPE_K.plate };
             }
             if diffuser_zone(y_m, u, b_back) { return COUPE_K.carbon; }
-            if y_m < 0.3 { return COUPE_K.carbon; }
+            if y_m < valance_top { return COUPE_K.carbon; }
         }
         if x_m < 0.16 && y_m > tail_low && y_m < tail_high && u > b - 0.04 {
             return COUPE_K.smoke;
@@ -1860,7 +1860,7 @@ pub fn sculpt_coupe(buf: &mut FineBuf) -> usize {
         if !lower && y_m > belt(x_m) - 0.01 && s > s_t - 0.012 && s < s_c + 0.01 {
             let (f_ahead, f_up, f_out) = facing_5(&solid, w, h, d, x, y, z);
             let g = glasshouse(x_m, y_m);
-            let frit = s > 0.115 && s < s_r - 0.004 && u < g - 0.035;
+            let frit = s > 0.118 && s < s_r - 0.006 && u < g - 0.045;
             if f_up + f_ahead.max(0.0) > f_out * 1.1 {
                 if s > s_h - 0.004 {
                     return if y_m < cowl_y + 0.025 || u > g - 0.04 { COUPE_K.gloss } else { COUPE_K.screen };
