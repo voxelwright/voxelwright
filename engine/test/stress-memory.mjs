@@ -54,8 +54,9 @@ export const BUDGET = {
   wasm: 560,
   /** The same once the play has stopped and settled: a lent worker's core is given back by then. */
   wasmSettled: 400,
-  /** GPU buffers and textures made and not destroyed, at any moment. */
-  gpu: 750,
+  /** GPU buffers and textures made and not destroyed, at any moment. A ceiling against a large regression, not a
+   *  target: both builds measured 697-816 MB (#255), so a tighter number only flaked. */
+  gpu: 850,
   /** All canvases' pixels (four bytes each). */
   canvas: 64,
   /** How much more the GPU may hold, once the play has settled, than before it began (share of the first). */
