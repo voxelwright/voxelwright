@@ -2972,16 +2972,22 @@ impl FixtureSpan {
         let dx = (r[3] - r[0]) as f32;
         let dy = (r[4] - r[1]) as f32;
         let dz = (r[5] - r[2]) as f32;
-        let length2 = (dx * dx + dy * dy + dz * dz).max(1.0);
         let shift = if k == 0 { 2u32 } else { 3u32 };
         let per = 1i32 << shift;
         let step = (1 << k) as f32 / per as f32;
-        // Cap aerial cables to 1.8 cm radius at 2.5 cm pitch (L0/L1) and 0.72 * subcell pitch at L2 (3.6 cm)
-        // so overhead trolley/utility wires stay slim (1-2 subcells) and gap-free along any 3D diagonal.
-        let radius = (r[6] as f32 / 10.0).min(0.18).max(step * 0.72);
-        let radius2 = radius * radius;
-        let seg_y_min = r[1].min(r[4]) as f32 - radius;
-        let seg_y_max = r[1].max(r[4]) as f32 + radius;
+        // One subcell thick: in each slice of subcells across the cable's main axis, the one subcell the cable's
+        // line passes through, and no other. Every slice has exactly one, so the line is whole (each subcell meets
+        // the next at a face, an edge or a corner) at any slant, and 2.5 cm wide at L0/L1 (5 cm at L2). (#255: every
+        // subcell within 1.8 cm of the line drew a trolley wire two subcells thick, a black rope over the street.)
+        let d = [dx, dy, dz];
+        let main = if dx.abs() >= dy.abs() && dx.abs() >= dz.abs() { 0 } else if dy.abs() >= dz.abs() { 1 } else { 2 };
+        if d[main].abs() < 1e-6 {
+            return;
+        }
+        let half = step * 0.5;
+        let reach = half / d[main].abs();
+        let seg_y_min = r[1].min(r[4]) as f32 - step;
+        let seg_y_max = r[1].max(r[4]) as f32 + step;
         let cy_start = ((self.low >> k) - sector_low_y).max(0);
         let cy_end = ((self.high >> k) - sector_low_y).min(SIDE as i32 - 1);
         let wx = cell_x << k;
@@ -3000,8 +3006,13 @@ impl FixtureSpan {
                     let (mut first, mut end) = (per, 0);
                     for sx in 0..per {
                         let ux = (wx - r[0]) as f32 + (sx as f32 + 0.5) * step;
-                        let t = ((ux * dx + uy * dy + uz * dz) / length2).clamp(0.0, 1.0);
-                        if (ux - t * dx).powi(2) + (uy - t * dy).powi(2) + (uz - t * dz).powi(2) <= radius2 {
+                        let u = [ux, uy, uz];
+                        let t = u[main] / d[main];
+                        if t < -reach || t > 1.0 + reach {
+                            continue;
+                        }
+                        let off = |a: usize| u[a] - t * d[a];
+                        if (0..3).all(|a| a == main || (off(a) > -half && off(a) <= half)) {
                             first = first.min(sx);
                             end = sx + 1;
                         }
@@ -5780,6 +5791,33 @@ mod tests {
         assert_eq!(under(100, g + 20, 50, 40), g + 1);
         assert_eq!(material(kind_single(100, 160, 50)), STEEL, "wire remains visible at wire height");
         clear();
+    }
+
+    #[test]
+    fn aerial_cables_are_one_subcell_thick_and_whole() {
+        // #255: a trolley wire was drawn two 2.5 cm subcells thick, a black rope across the view. Along a slanted,
+        // rising wire every slice of subcells across its main axis holds exactly one of it: none missing (a gap),
+        // none doubled (a rope).
+        for rod in [[60, 160, 40, 180, 172, 100, 3, 0], [60, 160, 40, 75, 166, 180, 3, 0], [100, 150, 100, 101, 160, 100, 3, 0]] {
+            let span = FixtureSpan { low: rod[1].min(rod[4]) - 1, high: rod[1].max(rod[4]) + 1, rod };
+            let main = { let d = [(rod[3] - rod[0]).abs(), (rod[4] - rod[1]).abs(), (rod[5] - rod[2]).abs()]; if d[0] >= d[1] && d[0] >= d[2] { 0 } else if d[1] >= d[2] { 1 } else { 2 } };
+            let mut count = std::collections::HashMap::<i32, u32>::new();
+            for x in rod[0].min(rod[3]) - 1..=rod[0].max(rod[3]) + 1 {
+                for z in rod[2].min(rod[5]) - 1..=rod[2].max(rod[5]) + 1 {
+                    let mut rows = Vec::new();
+                    span.cable_rows(x, z, rod[1].min(rod[4]) - 8, &mut rows);
+                    for r in rows {
+                        for sx in r.x0..r.x1 {
+                            *count.entry([sx, r.y, r.z][main]).or_default() += 1;
+                        }
+                    }
+                }
+            }
+            let (from, to) = (rod[main].min(rod[main + 3]) * 4, rod[main].max(rod[main + 3]) * 4);
+            for slice in from..to {
+                assert_eq!(count.get(&slice).copied().unwrap_or(0), 1, "wire {rod:?}: slice {slice} across its main axis must hold one subcell");
+            }
+        }
     }
 
     #[test]
