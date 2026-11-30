@@ -22,6 +22,7 @@
 // ever laid over the body's parts (`parts()`, which test/sf-hud.mjs reads against every element of the page).
 import type { Input } from './input.ts'
 import type { Me } from './person.ts'
+import { CHUTE } from './people.ts'
 import { radial, TOOL_ICONS } from './radial.ts'
 
 export const HUDS = ['wheel', 'context', 'quiet'] as const
@@ -741,6 +742,11 @@ export function playHud(o: {
     if (!f || o.me.view === 'head') return []
     const ax = Math.cos(f.yaw), az = Math.sin(f.yaw), fx = Math.sin(f.yaw), fz = -Math.cos(f.yaw)
     /** A box about the feet (cells: 10 cm): so wide either side, so deep before and behind, from one height to another. */
+    const canopied = () => {
+      const hands = 22, skirt = 10.5 + CHUTE.skirt, wide = CHUTE.across / 2 + 1, deep = CHUTE.deep / 2 + 1, out = [shown(4, 3, -1, 23), shown(wide, deep, skirt, skirt + CHUTE.high + 1.5)]
+      for (let k = 1; k <= 4; k++) out.push(shown(3 + (wide - 3) * k / 4, 3 + (deep - 3) * k / 4, hands + (skirt - hands) * (k - 1) / 4, hands + (skirt - hands) * k / 4))
+      return out
+    }
     const shown = (wide: number, deep: number, lo: number, hi: number): Box | null => {
       let box: Box | null = null
       for (const sw of [-wide, wide]) for (const dy of [lo, hi]) for (const sd of [-deep, deep]) {
@@ -750,9 +756,11 @@ export function playHud(o: {
       }
       return box
     }
-    // Arms and legs out in a fall; under a canopy the arms up to its lines, the lines, and the dome (35 by 25 cells, 3 m up).
+    // Arms and legs out in a fall; under a canopy the arms up to its lines, the lines, and the dome (people.ts
+    // `CHUTE`) over the chest, which hangs about 10.5 cells over the feet. The lines spread from the hands (22 cells
+    // up) to the skirt: four boxes, each as wide as they are at its top, follow them closer than one would.
     // (Measured against pictures of it: standing it is 0.5 m across, in a fall 1.1 m with its arms out.)
-    const boxes = o.me.canopy ? [shown(4, 3, -1, 23), shown(3, 2, 18, 32), shown(18, 12, 33, 47)] : o.me.aloft ? [shown(6, 3, -3, 20)] : [shown(3, 2, -1, 20)]
+    const boxes = o.me.canopy ? canopied() : o.me.aloft ? [shown(6, 3, -3, 20)] : [shown(3, 2, -1, 20)]
     return boxes.filter((b): b is Box => !!b)
   }
   const body = (): Box | null => {

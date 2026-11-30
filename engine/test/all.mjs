@@ -28,6 +28,7 @@ let checks = [
   ['place', 'node', ['test/place.mjs'], false],
   ['placed', 'node', ['test/placed.mjs'], true],
   ['director', 'node', ['test/director.mjs'], false],
+  ['world-art', 'node', ['test/world-art.mjs'], false],
   ['city', 'node', ['test/city.mjs'], true],
   ['blast', 'node', ['test/blast.mjs'], true],
   ['shadows', 'node', ['test/shadows.mjs'], true],
