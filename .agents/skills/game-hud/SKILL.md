@@ -38,9 +38,14 @@ icon-led slim voxel thumb controls bottom-right, and suppresses the redundant fl
   `>= 24px` apart, the driving cluster stays in the lower half at Medium (lower at Small, higher at Large), no key goes under 44 px (`test/drive-touch.mjs` checks
   every scheme, hand and size on four phone screens). A cluster is one pad: a thumb sliding from key to key holds the
   key it is on. Everything is let go on touch end or cancel, blur, the page hidden, or anything opened over the keys.
-- **Top-right utility rail (`.drive-util`):** quiet `44×44` icon-only keys (`Horn`, `Radio`, `Cam`, `Get off`, no `Seat`
-  key since Cam cycles through seat, #74) beside Settings (`⚙`) on its side, below `drive-hud` and `⚙` upright. `Repair`
-  stays hidden while undamaged (Rule 8) and appears below them only when the car takes damage.
+- **Top-right utility rail (`.drive-util`):** solid `44×44` icon-only keys (`Horn`, `Radio`, `Cam`, `Get off`, no `Seat`
+  key since Cam cycles through seat, #74) beside the phone key and Settings (`⚙`) on its side, below `drive-hud`, the
+  phone key and `⚙` upright. The phone key stays where it is on foot, beside `⚙`, while riding (#255); the speed
+  (`drive-hud`) stands left of it upright and right of the minimap on its side. `Repair` stays hidden while undamaged
+  (Rule 8) and appears below them only when the car takes damage. Drift is lit only while it is held.
+- **The seat view (#255):** not offered on an upright screen (no `Seat` key, Cam skips it, V does nothing; turning the
+  phone upright in the seat goes back behind): its tall lens showed the dashboard over 60% of the picture.
+- **Cues by touch (#255):** a cue's key shows the touch key's picture, not its name (`[Chute] Parachute` said it twice).
 - **YouTube mini-player (`[data-panel="radio-yt"]`) by touch:** the bottom corners are the thumbs', so it stands at the
   top left (in the minimap's place on its side, the minimap hidden meanwhile; below it upright), and the keys of that
   corner fit under it (`layout()`'s `below`: the steering keys, with Boost over short arrows or beside a smaller wheel

@@ -275,6 +275,9 @@ try {
         check(!!m.body || seated, `${name}: the body is seen (${what})`, gate)
         check((m.body || seated) && m.over.length === 0, `${name}: nothing over the body${m.over.length ? `: ${[...new Set(m.over.map((s) => s.path || s.id))].join(', ')}` : ''} (${m.seen} things over the picture)`, gate && !menu)
         check(m.clash.length === 0, `${name}: no control on another${m.clash.length ? `: ${m.clash.join(', ')}` : ''}`, gate)
+        // (#255: on a desk the eye cropped the figure at the knees, its box's bottom at 815 of 720.) Standing, the whole
+        // figure is in the picture, and some ground under its feet: 5% of the height clear above the bottom (or the safe area).
+        if (name === 'stand') check(!!m.body && m.body.top >= safe.top && m.body.bottom <= vh - safe.bottom - vh * 0.05, `stand: the whole figure is in the picture with ground under it${m.body ? ` (top ${Math.round(m.body.top)}, bottom ${Math.round(m.body.bottom)} of ${vh - safe.bottom})` : ''}`)
         if (phone) check(m.unsafe.length === 0, `${name}: nothing in the safe area${m.unsafe.length ? `: ${[...new Set(m.unsafe.map((s) => s.path || s.id))].join(', ')}` : ''}`, gate)
       }
       // The wheel is a pie over the middle of the picture (owner, November 24: over the body too, as a game's buy wheel is):
@@ -333,6 +336,22 @@ try {
         }
       }
       await look('stand', 'standing on the roof')
+      if (mode === 'default') {
+        // (#255: a body lying against the eye filled a corner of the picture and covered Fly and Use.) Someone within
+        // arm's reach of the eye is not drawn, as the player's own figure is not: one stood 0.8 m in front of the eye
+        // adds nothing to the figures drawn, and one 6 m off is drawn. (Standing figures; a ragdoll's limbs are measured
+        // the same way in people.ts but no ragdoll is made here.)
+        const near = await page.evaluate(async () => {
+          const e = globalThis.engine, v = e.view(), fl = Math.hypot(v.forward[0], v.forward[2]) || 1, fx = v.forward[0] / fl, fz = v.forward[2] / fl
+          const at = (d) => [v.eye[0] + fx * d, v.eye[1] - 12, v.eye[2] + fz * d]
+          const person = (d, seed) => ({ at: at(d), yaw: Math.atan2(-fx, fz), seed })
+          const frames = (n) => new Promise((r) => { const step = () => (n-- <= 0 ? r() : requestAnimationFrame(step)); requestAnimationFrame(step) })
+          const count = async (list) => { const src = () => list; e.folk.from.push(src); await frames(4); const c = e.folk.drawn.people; e.folk.from.splice(e.folk.from.indexOf(src), 1); return c }
+          const far = await count([person(60, 9001)]), both = await count([person(60, 9001), person(8, 9002)]), none = await count([])
+          return { none, far, both }
+        })
+        check(near.far === near.none + 1 && near.both === near.far, `someone 0.8 m in front of the eye is not drawn, someone 6 m off is (${JSON.stringify(near)})`)
+      }
       if (mode === 'default') {
         const toastAudit = await page.evaluate(async (safe) => {
           const e = globalThis.engine
@@ -411,7 +430,10 @@ try {
       // 44 px a side or more that a touch at its middle reaches; by touch the card of the keyboard's keys is not shown; and
       // nothing meets the thing, another control or the safe area (`look`). Seat puts the eye in the seat and back (V on a
       // desk), and Get off sets the body down (E on a desk, which does not open the wheel).
+      /** Where the phone key is now (CSS px, rounded), or null when it is not seen. */
+      const phoneKey = () => page.evaluate(() => { const el = document.querySelector('[data-panel="phone-trigger"]'); if (!el?.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return null; const r = el.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom].map(Math.round) })
       const ride = async (scheme) => {
+        const keyAfoot = phone ? await phoneKey() : null
         // (On a desk the servers key has the top left corner where a master is known, as on the live site: one stands in for it here.)
         if (!phone) await page.evaluate(() => { const r = document.querySelector('div#realm'); if (r && !r.querySelector('.lobbies')) { const b = Object.assign(document.createElement('button'), { className: 'vx-button lobbies stand-in', type: 'button', textContent: 'Servers' }); r.append(b) } })
         const got = await page.evaluate(async (scheme) => {
@@ -430,6 +452,11 @@ try {
         if (!got) return
         await page.waitForTimeout(2500)
         await look(`ride-${scheme}`, `riding (${scheme})`)
+        if (phone) {
+          // (#255: riding, the phone key jumped from beside Settings to under the minimap.)
+          const keyRiding = await phoneKey()
+          check(!!keyAfoot && !!keyRiding && keyAfoot.every((v, i) => Math.abs(v - keyRiding[i]) <= 1), `${scheme}: the phone key stays where it is on foot (${JSON.stringify(keyAfoot)} on foot, ${JSON.stringify(keyRiding)} riding)`)
+        }
         const shown = await page.evaluate(() => {
           const seen = (el) => !!el && el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
           const keys = [...document.querySelectorAll('[data-panel="living"] [data-act]')].filter(seen).map((el) => { const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, hit = document.elementFromPoint(x, y); return { act: el.dataset.act, w: Math.round(r.width), h: Math.round(r.height), x, y, reached: !!hit && el.contains(hit), kit: el.hasAttribute('data-vx-live') } })
@@ -437,8 +464,14 @@ try {
         })
         check(shown.afoot.length === 0, `${scheme}: the keys of one on foot are not shown while riding${shown.afoot.length ? ` (${shown.afoot.join(', ')})` : ''}`)
         if (phone) {
-          const want = scheme === 'hover' ? ['down', 'up', 'roll', 'seat', 'leave'] : ['gas', 'brake', 'drift', 'boost', 'horn', 'cam', 'radio', 'leave'], acts = shown.keys.map((k) => k.act)
+          // (#255: from the seat an upright phone saw 60% dashboard; upright, the seat is not offered.)
+          const want = scheme === 'hover' ? ['down', 'up', 'roll', ...(upright ? [] : ['seat']), 'leave'] : ['gas', 'brake', 'drift', 'boost', 'horn', 'cam', 'radio', 'leave'], acts = shown.keys.map((k) => k.act)
           check(want.every((a) => acts.includes(a)), `${scheme}: the thing's keys are shown (${acts.join(', ')})`)
+          if (upright) {
+            check(!acts.includes('seat'), `${scheme}: upright, no Seat key (${acts.join(', ')})`)
+            const kept = await page.evaluate(async () => { const a = globalThis.engine.alive; a.view(true); await new Promise((r) => setTimeout(r, 200)); const inside = a.inside; a.view(false); return !inside })
+            check(kept, `${scheme}: upright, the eye is not put in the seat (alive.view(true) keeps it behind)`)
+          }
           // (Driving: no Seat key beside Cam (#74/#75), Repair stays hidden while undamaged, labelled pedals bottom-right, icon-only utilities top-right.)
           if (scheme === 'drive') {
             check(!acts.includes('seat'), `drive: no Seat key beside Cam (${acts.join(', ')})`)
@@ -460,6 +493,19 @@ try {
               }
             })
             check(erg.pedalsLow && erg.gasTall && erg.utilsHigh && erg.pedalLabels === 4 && erg.utilLabels === 0, `drive: ergonomic two-zone layout with labelled pedals and icon-only top utility rail (${JSON.stringify(erg)})`)
+            // (#255: Drift was lit blue standing still, and the utility keys were see-through, more so once the HUD rested.)
+            const lit = await page.evaluate(async () => {
+              const html = document.documentElement, drift = document.querySelector('[data-panel="living"] [data-act="drift"]')
+              const solid = (el) => { let a = 1; for (let n = el; n; n = n.parentElement) a *= Number(getComputedStyle(n).opacity); return Math.round(a * 100) / 100 }
+              const utils = () => [...document.querySelectorAll('[data-panel="living"] .drive-util .vx-button')].filter((el) => el.checkVisibility({ visibilityProperty: true })).map(solid)
+              const awake = utils(), wasAway = html.classList.contains('away')
+              html.classList.add('away'); await new Promise((r) => setTimeout(r, 400))
+              const away = utils()
+              if (!wasAway) html.classList.remove('away')
+              return { kmh: Math.round(globalThis.engine.alive.telemetry?.kmh ?? 0), driftKind: drift?.dataset.vxKind ?? null, driftPressed: drift?.getAttribute('aria-pressed'), awake, away }
+            })
+            check(lit.driftKind !== 'main' && lit.driftPressed !== 'true', `drive: Drift is not lit at rest (${JSON.stringify(lit)})`)
+            check(lit.awake.length >= 4 && [...lit.awake, ...lit.away].every((a) => a === 1), `drive: the utility keys are solid, awake and at rest (${JSON.stringify(lit)})`)
           }
           const bad = shown.keys.filter((k) => !k.reached || k.w < 44 || k.h < 44)
           check(bad.length === 0, `${scheme}: each of its keys is 44 px a side or more, and a touch at its middle reaches it${bad.length ? `: not ${bad.map((k) => `${k.act} ${k.w}x${k.h}${k.reached ? '' : ' (under something)'}`).join(', ')}` : ''}`)
@@ -515,8 +561,14 @@ try {
             const opened = await until(page, () => document.querySelector('#radio-picker')?.open, 5000)
             check(opened, 'tapping Radio opens the media picker')
             if (opened) await page.locator('#radio-picker .rp-close').tap()
+            if (upright) {
+              // Cam goes round the views; upright it never reaches the seat (five taps: the outside views and back to Close).
+              let seated = false
+              for (let i = 0; i < 5; i++) { await tap('cam'); seated ||= await page.evaluate(() => globalThis.engine.alive.inside) }
+              check(!seated, 'drive: upright, Cam never puts the eye in the seat')
+            }
           }
-          if (scheme === 'hover') {
+          if (scheme === 'hover' && !upright) {
             await tap('seat')
             const inSeat = await page.evaluate(() => globalThis.engine.alive.inside)
             await look('ride-seat', 'riding, the eye in the seat', false, true)
@@ -797,6 +849,16 @@ try {
       await until(page, () => globalThis.engine.me.aloft && globalThis.engine.me.feet, 10_000)
       await page.waitForTimeout(700)
       await look('fall', 'falling')
+      {
+        // (#255: by touch the cue read "[Chute] Parachute", the same thing twice.) The cue's key shows the key on a desk
+        // and the Chute key's picture by touch, and it never says a word the cue then says again.
+        const cue = await page.evaluate(() => {
+          const el = document.querySelector('#realm .cue[data-cue="chute"]'), kbd = el?.querySelector('.vx-kbd')
+          return el ? { on: el.classList.contains('on'), key: (kbd?.textContent ?? '').trim(), icon: !!kbd?.querySelector('svg'), named: kbd?.getAttribute('aria-label') ?? null, words: el.querySelector('.words')?.textContent?.trim() ?? '' } : null
+        })
+        const twice = !!cue && !!cue.key && cue.words.toLowerCase().includes(cue.key.toLowerCase())
+        check(!!cue && cue.on && !twice && (phone ? cue.icon && !cue.key && !!cue.named : cue.key === 'Space'), `falling: the parachute cue says it once (${JSON.stringify(cue)})`, gate)
+      }
       if (phone) {
         const k = await page.evaluate(() => { const r = document.querySelector('#realm .act .up').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2] })
         await page.touchscreen.tap(k[0], k[1])

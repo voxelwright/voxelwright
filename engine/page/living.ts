@@ -524,6 +524,7 @@ export function living(o: {
     seat = button('seat', 'Seat', () => view(!inside))
     seat.setAttribute('aria-label', 'Look from the seat')
     seat.setAttribute('aria-pressed', String(inside))
+    seat.hidden = upright.matches
     buttons.replaceChildren(...rises, ...onces, seat, ...leaves)
   }
   // Beside a thing, E gets on it: a mode that is there only while the cue is, and takes that one key.
@@ -735,7 +736,15 @@ export function living(o: {
     return { size: f.size, per: f.per, low: f.low, kept }
   }
   // The eye in the seat (V while riding): at the driver's eye, turning and leaning with the thing; the head still turns.
+  // Not on an upright screen (#255): its tall lens put the dashboard over 60% of the picture and the road in a strip at
+  // the top, so there the seat is not offered (no Seat key, Cam goes round the other views, V does nothing), and an
+  // eye in the seat when the screen turns upright goes back behind.
   let inside = false
+  const upright = matchMedia('(orientation: portrait)')
+  upright.addEventListener('change', () => {
+    if (seat) seat.hidden = upright.matches
+    if (upright.matches && inside) { view(false); refreshCard?.() }
+  })
   const head = [0, 0]
   /** Where the driver's eye is in a thing's own cells: its `eye`, else its first seat with a sitting person's eye over it, else over its middle. */
   const eyeOf = (thing: Thing): [number, number, number] => {
@@ -750,6 +759,7 @@ export function living(o: {
   /** Says the ridden thing's keys on its card again (set as it is mounted). */
   let refreshCard: (() => void) | null = null
   const view = (on: boolean, next?: DriveCamMode) => {
+    if (on && upright.matches) return
     if (on === inside) return
     inside = on && !!riding
     seat?.setAttribute('aria-pressed', String(inside))
@@ -771,7 +781,8 @@ export function living(o: {
   }
   /** C, the touch kit's Cam and a pad's next camera while driving: the next view of the driving camera, in or out of the seat. */
   const nextView = () => {
-    const next = nextDriveCam(cam.mode)
+    let next = nextDriveCam(cam.mode)
+    if (next === 'seat' && upright.matches) next = nextDriveCam(next)
     if (next === 'seat') view(true)
     else if (inside) view(false, next)
     else cam.setMode(next)
