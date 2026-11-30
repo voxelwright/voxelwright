@@ -60,7 +60,7 @@ export const NAMED: Record<string, Move> = {
   sit: { hold: true, keys: [{ t: 0.5, sit: 1, lean: 0.08, liftL: 0.55, bendL: 0.75, liftR: 0.55, bendR: 0.75 }] },
   // At the wheel of a car (the page's own rider, main.ts `seated`): leant back into a low seat, the head held level,
   // the hands forward on the wheel. Upright as on a bench, a tall driver's head stood 1 cm out of a 1.28 m roof (#255).
-  drive: { hold: true, keys: [{ t: 0.5, sit: 1, lean: -0.42, nod: 0.38, liftL: 1.3, bendL: 0.25, outL: -0.05, liftR: 1.3, bendR: 0.25, outR: -0.05 }] },
+  drive: { hold: true, keys: [{ t: 0.5, sit: 1, lean: -0.42, nod: 0.38, liftL: 1.0, bendL: 0.5, outL: -0.25, liftR: 1.0, bendR: 0.5, outR: -0.25 }] },
   jump: { keys: [{ t: 0.14, crouch: 0.55, liftL: -0.5, liftR: -0.5, lean: 0.25 }, { t: 0.34, rise: 6, crouch: 0, liftL: 2.3, liftR: 2.3, lean: 0 }, { t: 0.58, rise: 0, crouch: 0.45, liftL: 0.6, liftR: 0.6 }, { t: 0.8, crouch: 0, liftL: 0, liftR: 0 }] },
   // Up onto something with the hands.
   climb: { keys: [{ t: 0.12, liftL: 2.7, liftR: 2.7, bendL: 0.5, bendR: 0.5, crouch: 0.35, lean: 0.2 }, { t: 0.36, liftL: 1.3, liftR: 1.3, bendL: 1.2, bendR: 1.2, swingR: 1.25, kneeR: 1.5, lean: 0.55, crouch: 0.2 }, { t: 0.62, liftL: 0.3, liftR: 0.3, bendL: 0.3, bendR: 0.3, swingR: 0.2, kneeR: 0.3, lean: 0.15, crouch: 0.1 }] },
