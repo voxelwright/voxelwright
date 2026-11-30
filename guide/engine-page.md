@@ -235,7 +235,7 @@ Measured on 1d98fb69 (#255, the build the phone lost its tab on) and after:
 What it found, largest first:
 
 - Two `streetfaces.ts` workers kept their cores for the page's life: 168 MB after the one sculpt of the player's car and 111 MB after the street's looks. They are now lent (`lent.ts`).
-- Opening Settings made 182 MB of textures at once: the kit's stage draws through four samples of colour and depth, kept for four sizes, and the panel's canvas was 1280 by 2304 px at 3x. A large part is now drawn at two pixels a CSS pixel at most (`engine/kit` `core/stage.js`) and the scratch textures are kept within 96 MB (`engine/blocks/pass.ts`).
+- Opening Settings made 182 MB of textures at once: the kit's stage draws through four samples of colour and depth, kept for four sizes, and the panel's canvas was 1280 by 2304 px at 3x. On a screen past 2x a part that holds more pixels than the window at 2x is now drawn at a lower density, never under two (`engine/kit` `core/stage.js`) and the scratch textures are kept within 96 MB (`engine/blocks/pass.ts`).
 - Not yet reduced: the mover's core grows from 50 MB to about 140 MB over twenty rockets and then stops; each maker's core holds about 70 MB and the page's 51 to 76 MB; the JS heap and typed arrays hold about 300 MB; the pool of cells is 80 MB on the GPU whatever it uses.
 
 ## When it cannot open, or the GPU is lost

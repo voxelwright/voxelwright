@@ -15,7 +15,7 @@
 // Settings (the first time while the rubble still falls), then, on one lap, change graphics and resolution. It writes
 // `samples.jsonl` (one line a second) and `summary.json` (first, most, last of each number), and prints the table.
 //
-//   node test/stress-memory.mjs [--dist <an SF build>] [--minutes 5] [--out <folder>] [--guard] [--heap] [--headed]
+//   node test/stress-memory.mjs [--dist <an SF build>] [--minutes 5] [--out <folder>] [--guard] [--heap] [--shots] [--headed]
 //
 // `--dist`: a folder `node sf/build.mjs` wrote (`--fast --out <dir>` is enough). `--guard` is the check (`npm run sf`
 // runs it as `sf-memory`): one lap (90 s unless `--minutes`) that fails where a number is over its budget (BUDGET
@@ -30,7 +30,7 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { chromium } from 'playwright'
-import { arg, CHROME, has, here, turn } from './kit.mjs'
+import { arg, CHROME, has, here, realmShot, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 
 const MB = 1 << 20
@@ -414,9 +414,12 @@ const gear = async () => {
   return !!at
 }
 const settingsOpen = () => page.evaluate(() => !!document.querySelector('#realm .sky')?.checkVisibility({ visibilityProperty: true, opacityProperty: true }))
+let shot = false
 const settings = async (label) => {
   await gear(); await sleep(1200)
   const opened = await settingsOpen()
+  // (`--shots`: the first Settings panel as it is shown, for whoever looks at what a change to the HUD did to it.)
+  if (opened && has('shots') && !shot) { shot = true; await realmShot(page, join(out, 'settings.png')).catch((e) => console.log(`  no picture of Settings: ${e.message}`)) }
   phase = `${label} settings`; await sleep(1300)
   if (opened) { await gear(); await sleep(500) }
   if (await settingsOpen()) await page.evaluate(() => globalThis.engine.realmControls.fold(true))
