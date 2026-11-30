@@ -154,6 +154,16 @@ Trims are drawn only on cells of the finest box (10 cm), seen directly or throug
 
 `?autotile=0` turns the trims off through the `AUTOTILE` pipeline override, to compare the two at one camera. `node test/autotile.mjs` (in `engine/`) builds a scene cell by cell and checks the picture near, at 10 m and far, with the trims and without.
 
+## A far wall's steps
+
+A wall that runs askew to the cells is steps: long faces that look one way and, where it steps, a riser one cell wide that looks another. To 205 m (cells of 40 cm and finer) `litPrimary` in `march-shade.ts` lights such a wall of concrete, brick or plaster as one plane, from how the solid falls off round the cell. Past that it was lit a face at a time, so a riser took the sun its wall did not, and a tower turned from the grid was striped down its height (#255: the Transamerica Pyramid from Columbus Ave, 430 m off in cells of 1.6 m).
+
+From 205 m out, by day, `stepWall` lights a riser as the wall it is a step in, on concrete, brick, plaster, wood, steel and roofing (a tower that draws in as it rises has a row of roofing at every ledge). A riser is one cell wide or two; it has an open end, and the wall's face goes on behind that end for longer than the riser is wide. A wall's own corner (both faces go on) and a post or a fin (neither does) are lit as they stand. A cell met with no face, because the ray was already inside it where its level's box begins, is first given the face it shows the eye, where before it was lit as if it looked at the eye. No such pixel was found on the Pyramid, so what this changes in a picture is not measured. Most pixels cost one walk down their sector's tree for the cells beside and before them, a riser up to six lookups more. The wall is then lit by its long faces' own direction, so it can be up to 27 degrees off its true plane. Walls nearer 45 degrees, whose two faces are both a cell wide, are as before.
+
+Nearer, a wall's top cell with ground one cell down in front of it is lit as that ground, which smooths a hill's steps. In far cells that needs ground three cells deep (a hill of one in three): a tower's ledges, a cell or two deep every few storeys, were bright lines across its wall.
+
+`?stepwalls=0` lights the steps a face at a time again and the ledges as ground, to compare the two at one camera.
+
 ## The sun's share of a frame
 
 A tile of a sun map is 4,096 rays that each go through everything up-sun of them. Whenever the eye moves, tiles scroll in at the maps' edges and every box that moved wants its tiles drawn again. What a tile takes of the GPU depends on the place and the hour: 0.4 ms in San Francisco at midday, 3.5 ms there with the sun low, 2.5 to 3 ms in the town. In the town, on a GPU that other work was drawing on, eight tiles in a frame made about one frame in twelve late at any speed from 60 km/h, with the page's own thread at 2 ms a frame. With the tiles held to a share, none came late in the same session (#73). On a quiet GPU neither did, and in San Francisco at midday the share changed nothing that was measured.
