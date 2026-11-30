@@ -23,7 +23,7 @@ import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
 import type { Born } from './told.ts'
 import { chance, type Shock } from './residents.ts'
-import { createWalkGraph, DEFAULT_RING_CAPS, hourly, REACH, RING3_RADIUS, type LodStats, type WalkGraph } from '../sf-walks.mjs'
+import { createWalkGraph, DEFAULT_RING_CAPS, hourly, REACH, RING2_RADIUS, RING3_RADIUS, type LodStats, type WalkGraph } from '../sf-walks.mjs'
 import { NAMED as NAMED_MOVES } from './moves.ts'
 import { unrun } from './runs.ts'
 import { POLISHED } from './spells.ts'
@@ -544,6 +544,9 @@ export function street(o: {
   cuts?: readonly { at: readonly [number, number, number]; radius: number }[]
   /** Where everyone else stands (their feet): people go round them, cars wait for them. */
   bodies: () => readonly (readonly [number, number, number])[]
+  /** People who stay put where they are (their feet, cells): neighborhood.ts café patrons and gathering crowds. Walkers
+   * go round them and never stop inside them (#255); they are nobody walkers turn to look at. */
+  settled?: () => readonly { readonly at: readonly [number, number, number] }[]
   /** Where this page's own person stands on foot, or null: what is near is near them. */
   feet: () => readonly [number, number, number] | null
   pieces: Pieces
@@ -766,6 +769,9 @@ export function street(o: {
   const CROWD_PREF_VX = 5, CROWD_PREF_VZ = 6
   const CROWD_RADIUS = 7, CROWD_MAX_SPEED = 8, CROWD_FLAGS = 9
   const PED_RVO_RADIUS = 3.05
+  /** How near a walker comes to someone settled (feet to feet, cells): two walkers' own spacing. */
+  const SETTLED_APART = PED_RVO_RADIUS * 2
+  const NOBODY_SETTLED: readonly { readonly at: readonly [number, number, number] }[] = []
   type PanicRole = 'flee' | 'shelter' | 'film' | 'glance'
   interface CrowdAgentState {
     x: number
@@ -923,6 +929,7 @@ export function street(o: {
     if (!on) { shown.length = 0; return shown }
     begin()
     const t0 = performance.now(), t = o.clock(), hour = o.hour(), rain = o.rain(), eye = view.eye, bodies = o.bodies()
+    const settled = o.settled?.() ?? NOBODY_SETTLED
     const dt = Math.max(0, Math.min(0.1, seconds - lastSeconds))
     lastSeconds = seconds
     wanted(eye)
@@ -1038,6 +1045,17 @@ export function street(o: {
           const uz = d > 1e-3 ? dz / d : Math.sin(seed)
           tx = b[0] + ux * minR
           tz = b[2] + uz * minR
+        }
+      }
+      for (let si = 0; si < settled.length; si++) {
+        const b = settled[si].at
+        if (Math.abs(py - b[1]) > 12) continue
+        const dx = tx - b[0], dz = tz - b[2], d = Math.hypot(dx, dz)
+        if (d < SETTLED_APART) {
+          const ux = d > 1e-3 ? dx / d : Math.cos(seed)
+          const uz = d > 1e-3 ? dz / d : Math.sin(seed)
+          tx = b[0] + ux * SETTLED_APART
+          tz = b[2] + uz * SETTLED_APART
         }
       }
       return [tx, tz]
@@ -1487,6 +1505,23 @@ export function street(o: {
         soa[CROWD_PREF_VX * cap + totalSlots] = 0
         soa[CROWD_PREF_VZ * cap + totalSlots] = 0
         soa[CROWD_RADIUS * cap + totalSlots] = activeThreats.length ? 12.0 : 9.0
+        soa[CROWD_MAX_SPEED * cap + totalSlots] = 0
+        soa[CROWD_FLAGS * cap + totalSlots] = CROWD_FLAG_STATIC
+        totalSlots++
+      }
+      // Settled people (seated patrons, gathering crowds) are still agents a walker's own size: walkers step round them
+      // and one whose walk stops where a patron sits stands beside them instead (#255).
+      for (let si = 0; si < settled.length && totalSlots < cap; si++) {
+        const b = settled[si].at
+        if (Math.abs(b[0] - eye[0]) > RING2_RADIUS + 60 || Math.abs(b[2] - eye[2]) > RING2_RADIUS + 60) continue
+        soa[CROWD_POS_X * cap + totalSlots] = b[0]
+        soa[CROWD_POS_Z * cap + totalSlots] = b[2]
+        soa[CROWD_POS_Y * cap + totalSlots] = b[1]
+        soa[CROWD_VEL_X * cap + totalSlots] = 0
+        soa[CROWD_VEL_Z * cap + totalSlots] = 0
+        soa[CROWD_PREF_VX * cap + totalSlots] = 0
+        soa[CROWD_PREF_VZ * cap + totalSlots] = 0
+        soa[CROWD_RADIUS * cap + totalSlots] = PED_RVO_RADIUS
         soa[CROWD_MAX_SPEED * cap + totalSlots] = 0
         soa[CROWD_FLAGS * cap + totalSlots] = CROWD_FLAG_STATIC
         totalSlots++
