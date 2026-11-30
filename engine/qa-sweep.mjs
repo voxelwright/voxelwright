@@ -1320,7 +1320,7 @@ const SCENARIO_DEFS = [
       await arrive(page)
       if (target !== 'city') {
         // The trolley wires over Columbus Ave stay overhead (#255: they read as ropes run down into the street): every
-        // cell of a wire (dark steel, `street_furniture.py` DARK) in a corridor 24 m wide down the avenue from 10 m
+        // cell of a wire (dark steel, `street_furniture.py` DARK, with air round it) in a corridor 24 m wide down the avenue from 10 m
         // behind the eye to 300 m ahead of it stands at least 4.5 m over the ground. It says how far ahead they go.
         // (A few million cells asked at once held the page for two seconds, a stall the recorder rightly reported: it
         // asks a slice of the corridor at a time and lets the page draw between them.)
@@ -1340,6 +1340,9 @@ const SCENARIO_DEFS = [
               for (let y = g + 2; y <= g + 90; y++) {
                 const k = e.kind(x, y, z)
                 if ((k & 15) !== 12 || (k >> 8 & 255) !== 14) continue
+                // (A wire is a cell or two thick with air over and under it: a storefront's dark steel edge under its
+                // overhang is the same colour, 1.8 m up, and is not a wire.)
+                if (e.kind(x, y + 3, z) || e.kind(x, y - 3, z)) continue
                 cells++
                 farthest = Math.max(farthest, ahead)
                 if (y - g < lowest) { lowest = y - g; at = [x, y, z] }
