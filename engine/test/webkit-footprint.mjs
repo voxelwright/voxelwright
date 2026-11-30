@@ -183,20 +183,17 @@ const startDrive = async ({ route, kmh }) => {
       // The place reached: on to the next.
       const goal = route[d.leg][1]
       if (Math.hypot(goal[0] - x, goal[1] - z) < 1500) { d.leg = (d.leg % (route.length - 1)) + 1; d.place = route[d.leg][0] }
-      // Steer for a point 12 m on (more when fast); slow for a turn within 30 m.
-      const look = 120 + d.kmh * 1.5
-      let t = path.at(-1), run = 0, bend = 0
-      for (let i = 1; i < path.length; i++) {
-        const seg = Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1])
-        run += seg
-        if (run >= look && t === path.at(-1)) t = path[i]
-        if (run < 300 && i + 1 < path.length) { const a = Math.atan2(path[i][1] - path[i - 1][1], path[i][0] - path[i - 1][0]), b = Math.atan2(path[i + 1][1] - path[i][1], path[i + 1][0] - path[i][0]); let db = b - a; db -= Math.round(db / (2 * Math.PI)) * 2 * Math.PI; bend = Math.max(bend, Math.abs(db)) }
-      }
+      // Steer for a point 12 m on (more when fast). Slow for a turn: the way the road goes 25 to 45 m on against the way
+      // it goes here (a kink where two roads join is no turn).
+      const look = 120 + d.kmh * 1.5, at = (m) => { let run = 0; for (let i = 1; i < path.length; i++) { run += Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]); if (run >= m) return path[i] } return path.at(-1) }
+      const t = at(look), here = at(100), p25 = at(250), p45 = at(450)
+      let bend = Math.atan2(p45[1] - p25[1], p45[0] - p25[0]) - Math.atan2(here[1] - z, here[0] - x)
+      bend = Math.abs(bend - Math.round(bend / (2 * Math.PI)) * 2 * Math.PI)
       let err = Math.atan2(t[1] - z, t[0] - x) - Math.atan2(w.front[2], w.front[0])
       err -= Math.round(err / (2 * Math.PI)) * 2 * Math.PI
       steer += Math.max(-1, Math.min(1, err * 3))
       if (steer > 0.5) { steer -= 1; turnTo(1) } else if (steer < -0.5) { steer += 1; turnTo(-1) } else turnTo(0)
-      const want = bend > 0.7 ? 22 : bend > 0.35 ? 32 : kmh
+      const want = bend > 1 ? 20 : bend > 0.5 ? 30 : kmh
       hold('KeyW', d.kmh < want - 3 && Math.abs(err) < 1.2)
       hold('KeyS', d.kmh > want + 10)
       // Stuck: set down on the path 15 m on, facing along it.

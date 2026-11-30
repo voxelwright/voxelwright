@@ -143,6 +143,10 @@
     "AGENTS.md": "lines:^- Look before you score|^reference. A listed defect",
     "engine/kit/tools/physical-specimens.mjs": "lines:^const pageOptions|^async function specimens"
   },
+  ".agents/skills/webkit-footprint/SKILL.md": {
+    "engine/test/webkit/host.swift": "file",
+    "engine/test/webkit-footprint.mjs": "lines:^export const (LIMIT_MB|BUDGET_MB)|^const GUARD_MINUTES"
+  },
   ".agents/skills/village-home-stack/SKILL.md": {
     "home/package.json": [
       "dependencies.three",
