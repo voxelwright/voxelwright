@@ -909,9 +909,9 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     const exact = there && !!cutLook && sz[1] <= cutTall && view.tanHalf <= cutTan.y && view.tanHalf * aspect <= cutTan.x && Math.hypot(ex - landing!.eye[0], ey - landing!.eye[1], ez - landing!.eye[2]) < 10 && view.forward[0] * cutLook[0] + view.forward[1] * cutLook[1] + view.forward[2] * cutLook[2] > 0.99999
     const want: { t: Tile; band: number; d: number; seen: number }[] = []
     cover.fill(0)
-    whole = true
     let short = false
-    let held = 0, heldBytes = 0
+    let held = 0, heldBytes = 0, comingFaces = 0
+    let seenMissingBase = false, seenComing = false, minMissingFiner = Infinity
     /** Whether a tile draws the landing's cut, which holds no face nearer than the reach it was cut for. */
     let onCut = false
     const furthCells = FURTHEST * 10
@@ -931,12 +931,23 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
         const dDetail = d * detailOver10
         for (let k = 0; k < C; k++) needBuf[k] = k === 0 || dDetail < bands[k - 1] * focal
       }
-      let all = true, bandHeld = false, anyHeld = false
+      let all = true, baseAll = true, tileComing = false, tileMinFiner = Infinity, bandHeld = false, anyHeld = false
       for (let k = 0; k < C; k++) {
         const h = t.held[k]
+        if (h === 'coming') comingFaces += (t.recs[k]?.bytes ?? 0) / 20
         if (h && h !== 'coming') anyHeld = true
         if (!t.listed[k]) continue
-        if (needBuf[k] && (h === null || h === 'coming')) all = false
+        if (needBuf[k]) {
+          if (h === 'coming') { all = false; tileComing = true; if (k === 0) baseAll = false }
+          else if (h === null) {
+            all = false
+            if (k === 0) baseAll = false
+            else {
+              const est = (t.recs[k]?.bytes ?? 0) / 20
+              if (est < tileMinFiner) tileMinFiner = est
+            }
+          }
+        }
         if (h && h !== 'coming') {
           held += h.bytes / 20; heldBytes += h.bytes
           if (needBuf[k]) { h.used = frame; bandHeld = true }
@@ -947,6 +958,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       const cut = t.held[C]
       if (((all && !exact) || !there) && cut && cut !== 'coming') { drop(cut); t.held[C] = null }
       const cutNow = t.held[C]
+      if (cutNow === 'coming') comingFaces += (t.recs[C]?.bytes ?? 0) / 20
       if (cutNow && cutNow !== 'coming') anyHeld = true
       t.anyHeld = anyHeld
       const cutHeld = (!all || exact) && there && !!cutNow && cutNow !== 'coming'
@@ -965,7 +977,11 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
         if (k === C && first && (h === 'coming' || !t.fails[k])) short = true
       }
       const hidden = exact && !t.listed[C]
-      if (!all && !(exact && cutHeld) && !hidden && seenBool) whole = false
+      if (!all && !(exact && cutHeld) && !hidden && seenBool) {
+        if (!baseAll) seenMissingBase = true
+        if (tileComing) seenComing = true
+        if (tileMinFiner < minMissingFiner) minMissingFiner = tileMinFiner
+      }
       const replaces = (all && bandHeld) || (exact && (cutHeld || hidden))
       if (replaces && d < furthCells && !changed.has(t.key) && owned.has(t.key)) {
         const bx = t.x - mapX, bz = t.z - mapZ
@@ -977,11 +993,21 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     stats.held = held; stats.heldBytes = heldBytes
     // What the view holds before what it does not; in it the cut, then the coarse band before the finer, the biggest on the screen first.
     want.sort((a, b) => Number(!a.seen) - Number(!b.seen) || (a.seen && b.seen ? a.band - b.band || b.seen - a.seen : 0) || a.d - b.d || a.band - b.band)
+    let reserved = held + comingFaces
+    let startedSeen = false
     for (const w of want) {
       if (stats.coming >= 6) break
-      if (w.band > 0 && held >= BUDGET) continue
+      if (w.band > 0) {
+        const est = (w.t.recs[w.band]?.bytes ?? 0) / 20
+        if (reserved >= BUDGET || reserved + est > BUDGET) continue
+        reserved += est
+      }
+      if (w.seen) startedSeen = true
       void load(w.t, w.band < 0 ? C : w.band)
     }
+    // Whole once every visible tile has its cut (if exact) or its coarse band plus every finer band that fits within BUDGET.
+    const canFitFiner = minMissingFiner < Infinity && reserved < BUDGET && reserved + minMissingFiner <= BUDGET
+    whole = !seenMissingBase && !seenComing && !startedSeen && !canFitFiner
     // Over the budget: drop stale bands first, then finest out-of-view / furthest bands so phone/tablet stay within tier VRAM (#83).
     if (held > BUDGET) {
       const loose = tiles.flatMap((t) => t.held.map((h, k) => ({ t, h, k }))).filter((e) => e.k < C && e.h && e.h !== 'coming' && e.h.used < frame - 120) as { t: Tile; h: Held; k: number }[]
@@ -993,7 +1019,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
           return t.held.map((h, k) => ({ t, h, k, d, vis }))
         }).filter((e) => e.k > 0 && e.k < C && e.h && e.h !== 'coming') as { t: Tile; h: Held; k: number; d: number; vis: number }[]
         finer.sort((a, b) => a.vis - b.vis || b.k - a.k || b.d - a.d)
-        for (const e of finer) { if (held <= BUDGET) break; drop(e.h); e.t.held[e.k] = null; held -= e.h.bytes / 20; heldBytes -= e.h.bytes }
+        for (const e of finer) { if (held <= BUDGET * 0.95) break; drop(e.h); e.t.held[e.k] = null; held -= e.h.bytes / 20; heldBytes -= e.h.bytes }
       }
     }
     stats.held = held; stats.heldBytes = heldBytes

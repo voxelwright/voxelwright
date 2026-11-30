@@ -367,6 +367,7 @@ html:not(.first)[data-hud] #ask.open #ask-row .ask-voxel { display: none; }
 
 /* Street name: appears smoothly on arrival and fades out cleanly with crisp backdrop contrast. */
 html[data-hud] #where { transition: opacity 0.55s ease-out; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.88), 0 0 8px rgba(0, 0, 0, 0.6); }
+html[data-hud] #where > div { box-sizing: border-box; max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 html[data-hud] #where > div:not(:empty) { display: inline-block; padding: 2px 8px; border-radius: 6px; background: rgba(12, 16, 24, 0.48); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); }
 html[data-hud]:not(.arrived) #where { opacity: 0; }
 
@@ -672,7 +673,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     top: calc(env(safe-area-inset-top, 0px) + 124px);
     right: max(14px, calc(env(safe-area-inset-right, 0px) + 14px));
   }
-  /* Keep the street name under the minimap on portrait while driving without overlapping or truncating. */
+  /* Keep the street name under the minimap on portrait while driving, ending in an ellipsis rather than clipped mid-glyph. */
   @media (orientation: portrait) {
     html:not(.first)[data-hud].driving #where {
       display: block;
@@ -682,6 +683,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
       overflow: hidden;
     }
     html:not(.first)[data-hud].driving #where > div {
+      box-sizing: border-box;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
