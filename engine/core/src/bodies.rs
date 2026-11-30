@@ -160,6 +160,25 @@ impl Coarse {
     }
 }
 
+/// Explicit device memory tier passed from `bay.ts` (`TIER_CODE`, #255) so Rust never guesses tier from `keep_limit`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Tier {
+    Desktop = 0,
+    Tablet = 1,
+    Phone = 2,
+}
+
+impl Tier {
+    pub fn from_u32(v: u32) -> Self {
+        match v {
+            2 => Tier::Phone,
+            1 => Tier::Tablet,
+            _ => Tier::Desktop,
+        }
+    }
+}
+
 /// The standing world as a body meets it: solid or not at any cell. Sectors are made when first asked for (the
 /// city's rules, then every edit, as everywhere) and kept as one bit a cell.
 pub struct Ground {
@@ -577,18 +596,6 @@ impl Ground {
         self.boxes.insert(at, b);
         self.index_edit(at);
         self.latest.push(b);
-        // Phone tier (`keep_limit <= 24`): release old `Runs`/`Rows` payloads past the most recent 400 edits in place
-        // (preserving edit indices for `sector_edits`/`col_edits` and `ours` counts) so long rocket sessions never
-        // ratchet Wasm heap (#255).
-        if self.keep_limit <= 24 && self.edits.len() > 600 && self.edits.len() % 64 == 0 {
-            let cutoff = self.edits.len().saturating_sub(400);
-            for old in &mut self.edits[..cutoff] {
-                match old {
-                    Edit::Runs(r) | Edit::Rows(r) if !r.is_empty() => *r = Vec::new(),
-                    _ => {}
-                }
-            }
-        }
     }
 
     /// Takes back the last edit: the sectors it reached are forgotten again.
@@ -3088,6 +3095,10 @@ pub struct Bodies {
     /// How many cells the last cut freed, by the blocks it flooded (whether lifted now, later, or brought down as a
     /// skyscraper): how hard it lands (#254, the page's `stats.much`).
     pub cleft_cells: usize,
+    /// Explicit device tier and play caps passed from `bay.ts` via `world_budget` (#255).
+    pub(crate) tier: Tier,
+    pub(crate) max_bodies: usize,
+    pub(crate) max_fires: usize,
 }
 
 /// A wide box that is to be asked what stands in it (`Bodies::far`): its low corner, how many seconds it still
@@ -3191,7 +3202,34 @@ impl Bodies {
             cleave_boxes: Vec::new(),
             cleave_fine_boxes: 0,
             cleft_cells: 0,
+            tier: Tier::Desktop,
+            max_bodies: 320,
+            max_fires: crate::fire::MOST,
         }
+    }
+
+    /// Sets the explicit device tier, sector cache budget, loose body cap, and static fire cap (#255).
+    pub fn set_budget(&mut self, tier: Tier, keeps: usize, max_bodies: usize, max_fires: usize) {
+        self.ground.set_keep_limit(keeps);
+        self.tier = tier;
+        self.max_bodies = if max_bodies > 0 {
+            max_bodies
+        } else {
+            match tier {
+                Tier::Phone => 48,
+                Tier::Tablet => 240,
+                Tier::Desktop => 320,
+            }
+        };
+        self.max_fires = if max_fires > 0 {
+            max_fires
+        } else {
+            match tier {
+                Tier::Phone => 1_200,
+                Tier::Tablet => 12_000,
+                Tier::Desktop => crate::fire::MOST,
+            }
+        };
     }
 
     /// Rebuilds both the spatial hash and flat BVH over all bodies in `self.list`.
@@ -4084,9 +4122,9 @@ impl Bodies {
     /// Like `release_box`, with an explicit downward margin (`below` cells under `at[1]`) so street-level vehicle
     /// impacts bias their scan window upward to catch tall severed tree trunks and canopies without leaving them floating.
     fn release_box_below(&mut self, at: [i32; 3], radius: i32, size: [usize; 3], below: i32, max_bodies: usize) -> usize {
-        // Phone tier (`keep_limit <= 24`): cap every support-analysis box (including secondary fuse blasts and
+        // Phone tier: cap every support-analysis box (including secondary fuse blasts and
         // release_in callers) to 80x112x80 (~716K cells) so mover SupportScratch never blows Wasm linear memory (#255).
-        let size = if self.ground.keep_limit() <= 24 {
+        let size = if self.tier == Tier::Phone {
             [size[0].min(80), size[1].min(112), size[2].min(80)]
         } else {
             size
@@ -4106,22 +4144,25 @@ impl Bodies {
         self.take(pieces, dust, Some((at, radius)), max_bodies)
     }
 
-    /// Maximum active bodies allowed simultaneously: scaled by device memory tier so physics steps
-    /// and GPU uploads stay smooth even during full skyscraper collapse.
+    /// Maximum active bodies allowed simultaneously (single owner: `BUDGET.maxBodies` via `world_budget`, #255).
     #[inline]
     fn body_limit(&self) -> usize {
-        if self.ground.keep_limit() <= 24 { 48 } else if self.ground.keep_limit() <= 36 { 240 } else { 320 }
+        self.max_bodies
     }
 
     /// Small-fragment budget before new small pieces (`< SMALL` cells) turn directly into dust.
     #[inline]
     fn debris_small_limit(&self) -> usize {
-        if self.ground.keep_limit() <= 24 { 32 } else if self.ground.keep_limit() <= 36 { 72 } else { DEBRIS }
+        match self.tier {
+            Tier::Phone => 32,
+            Tier::Tablet => 72,
+            Tier::Desktop => DEBRIS,
+        }
     }
 
-    /// Retires the oldest non-living loose debris body to dust so new blasts stay within `body_limit` on phones (#255).
+    /// Retires the oldest unheld, unjointed non-living loose debris body to dust so new blasts stay within `body_limit` on phones (#255).
     fn retire_oldest_debris(&mut self) -> bool {
-        let Some(idx) = self.list.iter().position(|b| b.live.is_none()) else { return false };
+        let Some(idx) = self.list.iter().position(|b| b.live.is_none() && !self.held(b.id) && !self.jointed(b.id)) else { return false };
         let old = self.list.remove(idx);
         self.detach_removed_body(old.id);
         let mut words = vec![old.id];
@@ -4167,7 +4208,7 @@ impl Bodies {
         }
         let mut made = 0;
         let mut debris = self.list.iter().filter(|b| b.live.is_none()).count();
-        let retire_on_cap = self.ground.keep_limit() <= 24;
+        let retire_on_cap = self.tier == Tier::Phone;
         for p in pieces {
             if made >= max_bodies || (p.cells < SMALL && debris >= small_cap) {
                 let mid = [((p.low[0] + p.high[0]) as f32 * 0.5).to_bits(), ((p.low[1] + p.high[1]) as f32 * 0.5).to_bits(), ((p.low[2] + p.high[2]) as f32 * 0.5).to_bits()];
@@ -4230,7 +4271,7 @@ impl Bodies {
         match self.far.iter_mut().find(|f| f.low == low) {
             Some(waiting) => *waiting = Far { low, wait: FAR_AFTER, found: None },
             None => {
-                let far_cap = if self.ground.keep_limit() <= 24 { 4 } else { 16 };
+                let far_cap = if self.tier == Tier::Phone { 4 } else { 16 };
                 if self.far.len() >= far_cap {
                     self.far.remove(0);
                 }
@@ -4265,7 +4306,11 @@ impl Bodies {
             };
             // Bound `part: Region` memory on tall/wide collapses (1.2 MB on phone, 5 MB tablet, 12 MB desktop) by taking
             // the bottom vertical slab first and scheduling a follow-up wave immediately above it.
-            let max_far_cells: usize = if self.ground.keep_limit() <= 24 { 600_000 } else if self.ground.keep_limit() <= 36 { 2_500_000 } else { 6_000_000 };
+            let max_far_cells: usize = match self.tier {
+                Tier::Phone => 600_000,
+                Tier::Tablet => 2_500_000,
+                Tier::Desktop => 6_000_000,
+            };
             let dx = (hi[0] - lo[0]).max(1) as usize;
             let dz = (hi[2] - lo[2]).max(1) as usize;
             let dy = (hi[1] - lo[1]).max(1) as usize;
@@ -4360,8 +4405,12 @@ impl Bodies {
         let far = radius * 3 + 2;
         let edit = Edit::Ball { centre: at, radius, kind: 0 };
         let (lo, hi) = reach(&edit);
-        let max_side = if self.ground.keep_limit() <= 24 { 96 } else if self.ground.keep_limit() <= 36 { SETTLE[0].min(128) } else { SETTLE[0] };
-        let max_y = if self.ground.keep_limit() <= 24 { 144 } else { SETTLE[1] };
+        let max_side = match self.tier {
+            Tier::Phone => 96,
+            Tier::Tablet => SETTLE[0].min(128),
+            Tier::Desktop => SETTLE[0],
+        };
+        let max_y = if self.tier == Tier::Phone { 144 } else { SETTLE[1] };
         let rel_side = ((radius.max(4) * 8 + 32) as usize).min(max_side);
         let s = SIDE as i32;
 
@@ -4395,7 +4444,7 @@ impl Bodies {
         // and local `release_box` stays tight (`<= 112x144x112`, fitting inside phone `keep_limit = 36` with zero thrash).
         let tall_owned = radius >= FAR_FROM && radius >= 20 && self.ask_tall_far(at, radius);
         let rel_size = if tall_owned {
-            let side = rel_side.min(if self.ground.keep_limit() <= 24 { 96 } else { 112 });
+            let side = rel_side.min(if self.tier == Tier::Phone { 96 } else { 112 });
             [side, max_y.min(144), side]
         } else {
             [rel_side, max_y, rel_side]
@@ -4578,7 +4627,7 @@ impl Bodies {
                 }
             }
             None => {
-                let tall_cap = if self.ground.keep_limit() <= 24 { 3 } else { 8 };
+                let tall_cap = if self.tier == Tier::Phone { 3 } else { 8 };
                 if self.tall_far.len() >= tall_cap {
                     // Evict an idle base job first if present, preserving active upward cascades.
                     if let Some(ev) = self.tall_far.iter().position(|f| !f.cascade) {
@@ -4622,7 +4671,7 @@ impl Bodies {
         }
         let base_s = low.map(|v| v.div_euclid(s));
         let mut work_cols = 0usize;
-        let max_cols_per_frame = if self.ground.keep_limit() <= 36 { 6 } else { 8 };
+        let max_cols_per_frame = if self.tier == Tier::Desktop { 8 } else { 6 };
         let initial_fills = budget_fills;
         while self.tall_far[k].next_col < total_cols {
             let idx = self.tall_far[k].next_col;
@@ -4925,7 +4974,7 @@ impl Bodies {
         let body_cap = self.body_limit();
         let mut made = 0usize;
         if !perim.is_empty() && self.list.len() < body_cap {
-            let want = (body_cap - self.list.len()).min(if self.ground.keep_limit() <= 36 { 8 } else { 10 });
+            let want = (body_cap - self.list.len()).min(if self.tier == Tier::Desktop { 10 } else { 8 });
             let step = (perim.len() / want.max(1)).max(1);
             for idx in (0..perim.len()).step_by(step).take(want) {
                 let (bx, by, bz, rep_kind) = perim[idx];
@@ -5124,7 +5173,7 @@ impl Bodies {
             }
             self.scars.push(([next_cx, next_y, next_cz], 40));
             if !self.tall_far.iter().any(|f| f.low == next_low) {
-                let tall_cap = if self.ground.keep_limit() <= 24 { 3 } else { 8 };
+                let tall_cap = if self.tier == Tier::Phone { 3 } else { 8 };
                 if self.tall_far.len() >= tall_cap {
                     if let Some(ev) = self.tall_far.iter().position(|f| !f.cascade) {
                         self.tall_far.remove(ev);
@@ -5507,7 +5556,7 @@ impl Bodies {
         self.far(if self.list.len() > 100 { 1 } else { 2 });
         // What a Cleave freed is gathered a few sectors a call, and one fine box it asked about is asked (#254).
         if !self.lifting.is_empty() {
-            let tier = (self.ground.keep_limit() > 36) as usize;
+            let tier = (self.tier == Tier::Desktop) as usize;
             self.lift_step(LIFT_SECTORS[tier][1], LIFT_CELLS[tier][1]);
         } else if !self.cleave_boxes.is_empty() {
             let (low, size, at) = self.cleave_boxes.remove(0);
@@ -5556,7 +5605,7 @@ impl Bodies {
                 self.wake_body_id(bid);
             }
         }
-        let mut rest_budget: usize = if self.ground.keep_limit() <= 36 {
+        let mut rest_budget: usize = if self.tier != Tier::Desktop {
             if self.list.len() > 160 { 2 } else { 3 }
         } else if self.list.len() > 160 {
             3
@@ -7269,7 +7318,7 @@ impl Bodies {
         let reach = reach.min(CLEAVE_REACH);
         let (ct, st) = (theta.cos(), theta.sin());
         let first = self.next;
-        let tier = (self.ground.keep_limit() > 36) as usize;
+        let tier = (self.tier == Tier::Desktop) as usize;
         // How what is over the cut goes: down the sheet if it slopes, along the stroke if it lies flat; lifted straight
         // off the cut, never down (a steep cut parts its halves by less); turning over toward the slide.
         let slide = if dot(slide, slide) > 1e-12 {
@@ -9599,7 +9648,7 @@ mod tests {
     #[test]
     fn cleave_tall_wide_building_and_tree_detach_with_hang() {
         let mut bodies = Bodies::new();
-        bodies.ground.set_keep_limit(36);
+        bodies.set_budget(Tier::Tablet, 36, 240, 12_000);
         let g = city::ground(X, Z);
         let (low, size) = ([X, g + 1, Z], [220, 260, 220]);
         let natural_above = cells_in(&mut bodies, [X, g + 70, Z], [X + 220, g + 261, Z + 220]);
@@ -9699,7 +9748,7 @@ mod tests {
     #[test]
     fn cleave_skyscraper_cascades_smoothly() {
         let mut bodies = Bodies::new();
-        bodies.ground.set_keep_limit(36);
+        bodies.set_budget(Tier::Tablet, 36, 240, 12_000);
         let g = city::ground(X, Z);
         // 48 m across: wider than a flood that stops at `LIFT_TALL` reaches from where it starts.
         let w = 480;
@@ -9721,5 +9770,77 @@ mod tests {
         assert!(tall, "the tower over the cut is the skyscraper collapse's to bring down");
         assert!(left <= natural_above, "{left} cells of the tower still stand in the air over the cut");
         assert!(stump >= 6 * (4 * w as usize - 4) * 2, "the stump under the kerf is not eaten ({stump})");
+    }
+
+    /// B2 (#255): placed and cut edits must survive a full sector rebuild even past 600 edits at phone keep limits.
+    #[test]
+    fn phone_edits_survive_sector_rebuild_past_600() {
+        use crate::kinds::{OWN, STEEL, kind};
+        for keeps in [8usize, 16] {
+            let mut bodies = Bodies::new();
+            bodies.set_budget(Tier::Phone, keeps, 48, 1_200);
+            let (x, z) = (700, 4070);
+            let y = crate::city::ground(x, z).max(crate::city::SEA) + 20;
+            // Placed steel slab (Runs solid) and a cut hole inside an adjacent slab (Runs kind 0).
+            bodies.ground.push(Edit::Runs(vec![Run { x0: x, x1: x + 6, y, z, kind: kind(STEEL, OWN) }]), true, None);
+            bodies.ground.push(Edit::Runs(vec![Run { x0: x + 2, x1: x + 4, y, z, kind: 0 }]), true, None);
+            assert!(bodies.ground.solid(x + 1, y, z), "placed slab present before rebuild");
+            assert!(!bodies.ground.solid(x + 2, y, z), "cut hole open before rebuild");
+            // 650 distant edits (well past old 400/600 pruning threshold).
+            for i in 0..650 {
+                bodies.ground.push(Edit::Runs(vec![Run { x0: 5000 + i, x1: 5001 + i, y, z: 9000, kind: kind(STEEL, OWN) }]), true, None);
+            }
+            bodies.ground.forget_all();
+            assert!(bodies.ground.solid(x + 1, y, z), "keep={keeps}: placed slab disappeared after sector rebuild");
+            assert!(!bodies.ground.solid(x + 2, y, z), "keep={keeps}: cut hole refilled after sector rebuild");
+        }
+    }
+
+    /// S1 (#255): `retire_oldest_debris` on phone tier must skip bodies held in orbit/cleave hang or attached to active joints.
+    #[test]
+    fn retire_oldest_debris_skips_held_and_jointed() {
+        use crate::kinds::{BRICK, OWN, kind};
+        let mut bodies = Bodies::new();
+        bodies.set_budget(Tier::Phone, 16, 4, 1_200);
+        let g = crate::city::ground(700, 4070).max(crate::city::SEA);
+        let mk = |id: u32, x: i32| Body::new(id, vec![kind(BRICK, OWN); 8], [2, 2, 2], [x, g + 20, 4070]);
+        let b1 = mk(1, 700);
+        let b2 = mk(2, 710);
+        let b3 = mk(3, 720);
+        let b4 = mk(4, 730);
+        let b1_pos = b1.pos;
+        let b2_pos = b2.pos;
+        let b3_pos = b3.pos;
+        bodies.list.extend([b1, b2, b3, b4]);
+        bodies.next = 5;
+        // b1 is held in orbit, b2 is held in a cleave hang, b3 is hinged to the world, b4 is plain loose debris.
+        assert_eq!(bodies.capture_orbit(b1_pos, 4.0, 1), 1, "body 1 captured in orbit");
+        bodies.hangs.push((2, CleaveHang::new(b2_pos, [0.0, 2.0, 0.0], [0.0; 3], [0.0; 3])));
+        let jid = bodies.add_hinge(3, 0, b3_pos, [0.0, 1.0, 0.0], [720, g + 19, 4070]);
+        assert!(jid > 0, "hinge joint attached to body 3");
+
+        assert!(bodies.retire_oldest_debris(), "should retire the plain loose body (id=4)");
+        let ids: Vec<u32> = bodies.list.iter().map(|b| b.id).collect();
+        assert_eq!(ids, vec![1, 2, 3], "orbit, cleave-hang, and jointed bodies must survive retirement");
+        assert!(!bodies.retire_oldest_debris(), "must refuse to retire when all remaining bodies are held or jointed");
+        assert_eq!(bodies.list.len(), 3);
+    }
+
+    /// S3 & N2 (#255): explicit tier and caps passed via `set_budget` are honored regardless of `keep_limit`.
+    #[test]
+    fn explicit_tier_and_budget_caps_ignore_keep_limit() {
+        let mut tablet = Bodies::new();
+        // Tablet main core uses keep_limit=24; previously `<= 24` misclassified it as Phone.
+        tablet.set_budget(Tier::Tablet, 24, 240, 12_000);
+        assert_eq!(tablet.tier, Tier::Tablet);
+        assert_eq!(tablet.ground.keep_limit(), 24);
+        assert_eq!(tablet.body_limit(), 240);
+        assert_eq!(tablet.fire_cap(), 12_000);
+
+        let mut custom = Bodies::new();
+        custom.set_budget(Tier::Phone, 16, 37, 777);
+        assert_eq!(custom.tier, Tier::Phone);
+        assert_eq!(custom.body_limit(), 37);
+        assert_eq!(custom.fire_cap(), 777);
     }
 }

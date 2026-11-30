@@ -591,6 +591,33 @@ export interface Street {
   readonly ready: boolean
 }
 
+/**
+ * Picks which loaded 1 km street-life squares to evict as the player drives (#255).
+ * On finite-cap tiers (`Number.isFinite(cap)`), any square further than `keepMargin` (600 m on phones)
+ * is always let go behind the player, and if more than `cap` remain, the furthest squares past `minEvictDist`
+ * are also retired until at most `cap` are held.
+ */
+export function farSquaresToEvict(
+  squares: readonly { name: string; d: number }[],
+  opts: { cap: number; keepMargin: number; minEvictDist?: number },
+): string[] {
+  if (!Number.isFinite(opts.cap)) return []
+  const minEvict = opts.minEvictDist ?? opts.keepMargin
+  const sorted = [...squares].sort((a, b) => b.d - a.d)
+  const out: string[] = []
+  let left = sorted.length
+  for (const s of sorted) {
+    if (s.d > opts.keepMargin) {
+      out.push(s.name)
+      left--
+    } else if (left > opts.cap && s.d > minEvict) {
+      out.push(s.name)
+      left--
+    }
+  }
+  return out
+}
+
 export function street(o: {
   /** Where the life files (`life/index.json`) and the kept vehicles (`cars/index.json`) are. */
   life: URL; cars: URL
@@ -862,21 +889,20 @@ export function street(o: {
     }
     return fetch(new URL(relPath, o.life)).then((r) => (r.ok ? (r.json() as Promise<T>) : null), () => null)
   }
-  /** Evicts the furthest held street-life squares beyond `BUDGET.maxStreetSquares` so long drives stay O(1) in JS heap (#255). */
+  /** Evicts 1 km street-life squares behind the player (`> keepMargin`) and past `BUDGET.maxStreetSquares` so plain driving stays O(1) in JS heap (#255). Distances are in 0.1 m world cells (`4_500 = 450 m`, `6_000 = 600 m` on phones). */
   const evictFarSquares = (eye: readonly number[]) => {
     const cap = BUDGET.maxStreetSquares
-    if (squareRecords.size <= cap) return
-    const keepMargin = BUDGET.streetRadius + 2000
-    const candidates: { name: string; d: number }[] = []
+    if (!Number.isFinite(cap) || squareRecords.size === 0) return
+    const keepMargin = BUDGET.streetRadius + 1500
+    const measured: { name: string; d: number }[] = []
     for (const name of squareRecords.keys()) {
       const [x0, z0, x1, z1] = squareOf(name)
       const d = Math.hypot(Math.max(x0 - eye[0], 0, eye[0] - x1), Math.max(z0 - eye[2], 0, eye[2] - z1))
-      if (d > keepMargin) candidates.push({ name, d })
+      measured.push({ name, d })
     }
-    if (!candidates.length) return
-    candidates.sort((a, b) => b.d - a.d)
-    for (const { name } of candidates) {
-      if (squareRecords.size <= cap) break
+    const drop = farSquaresToEvict(measured, { cap, keepMargin, minEvictDist: DRAWN + 500 })
+    if (!drop.length) return
+    for (const name of drop) {
       const rec = squareRecords.get(name)
       if (!rec) continue
       squareRecords.delete(name)
@@ -911,7 +937,7 @@ export function street(o: {
       }
       for (const idx of rec.slotIdxs) {
         const pc = parked.get(idx)
-        if (pc) { hide(pc); parked.delete(idx) }
+        if (pc) { if (pc.thing && pc.thing !== o.alive.riding) sleep(pc); hide(pc); parked.delete(idx) }
         gone.delete(idx)
         slots[idx] = null
         freeSlots.push(idx)
@@ -932,15 +958,17 @@ export function street(o: {
         freeHeads.push(idx)
       }
       junctions.clear(); timetables.clear(); cableBases.clear()
+      awningCache.clear(); pedNearMissCool.clear()
     }
   }
   let wantedEyeX = Infinity, wantedEyeZ = Infinity, wantedAt = -Infinity
   const wanted = (eye: readonly number[]) => {
-    if (!index || lifeComing >= LIFE_AT_ONCE) return
+    if (!index) return
     const now = performance.now()
     if (squares.size > 0 && Math.hypot(eye[0] - wantedEyeX, eye[2] - wantedEyeZ) < 100 && now - wantedAt < 250) return
     wantedEyeX = eye[0]; wantedEyeZ = eye[2]; wantedAt = now
     evictFarSquares(eye)
+    if (lifeComing >= LIFE_AT_ONCE) return
     const radius = BUDGET.streetRadius
     const near: { name: string; d: number }[] = []
     for (const name of Object.keys(index.life)) {
@@ -2274,13 +2302,30 @@ export function street(o: {
   const madeFaces = (e: MessageEvent<{ key: string | number; faces?: Uint32Array<ArrayBuffer>; smooth?: Uint32Array<ArrayBuffer>; filled?: number; cells?: Uint16Array; error?: string }>) => {
     if (typeof e.data?.key !== 'string') return
     if (e.data.error) {
-      if (cellsAsked.delete(e.data.key)) { maker.rest(); return }
+      const req = cellsAsked.get(e.data.key)
+      if (req) {
+        cellsAsked.delete(e.data.key)
+        fineKept.delete(e.data.key)
+        req.fail(new Error(e.data.error))
+        maker.rest()
+        return
+      }
       if (faces.get(e.data.key) === 'asked') { faces.delete(e.data.key); asking = Math.max(0, asking - 1) }
       if (warmQueue.length) drainWarm()
       maker.rest()
       return
     }
-    if (e.data.cells) { const k = e.data.key; while (fineKept.size >= BUDGET.maxFineKept) fineKept.delete(fineKept.keys().next().value!); fineKept.set(k, Promise.resolve(e.data.cells)); cellsAsked.get(k)?.(e.data.cells); cellsAsked.delete(k); maker.rest(); return }
+    if (e.data.cells) {
+      const k = e.data.key
+      fineKept.delete(k)
+      while (fineKept.size >= BUDGET.maxFineKept) fineKept.delete(fineKept.keys().next().value!)
+      fineKept.set(k, Promise.resolve(e.data.cells))
+      const req = cellsAsked.get(k)
+      cellsAsked.delete(k)
+      req?.done(e.data.cells)
+      maker.rest()
+      return
+    }
     asking = Math.max(0, asking - 1); const look = lookOf(e.data.key); if (look) faces.set(e.data.key, { id: 0, cells: e.data.filled!, size: look.size, com: [0, 0, 0], low: [0, 0, 0], faces: e.data.faces!, smooth: e.data.smooth })
     if (warmQueue.length) drainWarm()
     maker.rest()
@@ -2288,11 +2333,27 @@ export function street(o: {
   const resetMaker = () => {
     asking = 0
     for (const [k, v] of faces) if (v === 'asked') faces.delete(k)
-    cellsAsked.clear()
+    for (const [k, req] of [...cellsAsked.entries()]) {
+      if (req.retries < 1) {
+        req.retries++
+        queueMicrotask(() => {
+          if (cellsAsked.get(k) !== req) return
+          try { req.retry() } catch (err) {
+            cellsAsked.delete(k)
+            fineKept.delete(k)
+            req.fail(err instanceof Error ? err : new Error(String(err)))
+          }
+        })
+      } else {
+        cellsAsked.delete(k)
+        fineKept.delete(k)
+        req.fail(new Error('streetfaces worker reset'))
+      }
+    }
   }
   const maker = o.facePool
     ? o.facePool.attach({ busy: () => asking > 0 || cellsAsked.size > 0, onMessage: madeFaces, onError: resetMaker })
-    : lent(() => { const w = new Worker(new URL('./streetfaces.ts', import.meta.url), { type: 'module' }); w.onmessage = madeFaces; return w }, () => asking > 0 || cellsAsked.size > 0, DEVICE === 'phone' ? 1200 : undefined)
+    : lent(() => { const w = new Worker(new URL('./streetfaces.ts', import.meta.url), { type: 'module' }); w.onmessage = madeFaces; w.onerror = (ev) => { ev.preventDefault?.(); maker.end(); resetMaker() }; return w }, () => asking > 0 || cellsAsked.size > 0, DEVICE === 'phone' ? 1200 : undefined)
   let prewarmOn = false
   const warmQueue: { m: Model; paint: number; i: number }[] = []
   const warmQueued = new Set<string>()
@@ -2870,10 +2931,17 @@ export function street(o: {
     const kinds = c.paint >= 0 ? m.variants[c.paint].body : m.body.palette
     const body = unrun(m.body.runs, m.size[0] * m.size[1] * m.size[2], kinds)
     // Its looks' cells, decoded off the page's thread.
-    const looks = await Promise.all(parts.map(({ i }) => fineCells(m, c.paint, i)))
+    let looks: Uint16Array[]
+    try {
+      looks = await Promise.all(parts.map(({ i }) => fineCells(m, c.paint, i)))
+    } catch {
+      c.waking = false
+      pending.delete(c)
+      return false
+    }
     const fine = parts.map(({ l }, k) => { const cells = looks[k]; o.faces?.(cells, l.size, made[k]!); return { size: l.size, per: l.per, low: l.low, cells } })
     const low: [number, number, number] = [Math.round(c.x - m.size[0] / 2), Math.round(c.y) + SKY, Math.round(c.z - m.size[2] / 2)]
-    const thing = await o.alive.spawn({ name: carName(m, c.paint), powertrain: m.kind === 'robotaxi' ? 'electric' : undefined, cells: Int32Array.from(body), size: m.size, low, motor, controls: m.controls ?? 'drive', seats: m.seats, eye: m.eye, fine })
+    const thing = await o.alive.spawn({ name: carName(m, c.paint), powertrain: m.kind === 'robotaxi' ? 'electric' : undefined, cells: Int32Array.from(body), size: m.size, low, motor, controls: m.controls ?? 'drive', seats: m.seats, eye: m.eye, fine, ambient: true })
     c.waking = false
     if (!thing.alive) { pending.delete(c); return false }
     // Turned as it stood: placed directly at its solved 4-wheel spring equilibrium with no upward hop.
@@ -2904,14 +2972,16 @@ export function street(o: {
   let wakeLag = 0.05
   const wakeLags: number[] = []
   /** A look's cells in a colour, made once and kept: the page's faces for a look are kept by its cells (main.ts), so a second car of a kind makes nothing. */
-  const fineKept = new Map<string, Promise<Uint16Array>>(), cellsAsked = new Map<string, (cells: Uint16Array) => void>()
+  type CellsReq = { done: (cells: Uint16Array) => void; fail: (err: Error) => void; retry: () => void; retries: number }
+  const fineKept = new Map<string, Promise<Uint16Array>>(), cellsAsked = new Map<string, CellsReq>()
   const fineCells = (m: Model, paint: number, i: number): Promise<Uint16Array> => {
     const key = `${m.id}/${paint}/${i}`
     let k = fineKept.get(key)
     if (!k) {
       const l = m.looks[i]
-      fineKept.set(key, k = new Promise((done) => cellsAsked.set(key, done)))
-      maker.get().postMessage({ key, runs: l.runs, kinds: paletteOf(m, paint, i), size: l.size, cells: true })
+      const post = () => maker.get().postMessage({ key, runs: l.runs, kinds: paletteOf(m, paint, i), size: l.size, cells: true })
+      fineKept.set(key, k = new Promise((done, fail) => { cellsAsked.set(key, { done, fail, retry: post, retries: 0 }) }))
+      post()
     }
     return k
   }
@@ -2940,7 +3010,15 @@ export function street(o: {
     for (const c of living) {
       if (!c.thing) { living.delete(c); continue }
       const w = c.thing.alive ? o.alive.where(c.thing) : null
-      if (!w) { if (c.crashed !== undefined) brokeStat++; if (c.landing) { c.landing = false; hide(c) } c.thing = null; living.delete(c); if (c.slot !== undefined) { gone.add(c.slot); parked.delete(c.slot) } continue }
+      if (!w) {
+        const retiredUnmoved = c.thing.retired && !c.thrown
+        if (!retiredUnmoved && c.crashed !== undefined) brokeStat++
+        if (c.landing) { c.landing = false; hide(c) }
+        c.thing = null
+        living.delete(c)
+        if (!retiredUnmoved && c.slot !== undefined) { gone.add(c.slot); parked.delete(c.slot) }
+        continue
+      }
       if (c.thrown) { if (lastEye && Math.hypot(w.at[0] - lastEye[0], w.at[2] - lastEye[2]) > (c.crashed ? 1800 : DRIVEN * 1.5)) sleep(c); continue }
       const moved = Math.hypot(w.at[0] - c.x, w.at[2] - c.z) > 25
       if (moved || o.alive.riding === c.thing) { if (c.slot !== undefined) { gone.add(c.slot); parked.delete(c.slot); c.slot = undefined } continue }

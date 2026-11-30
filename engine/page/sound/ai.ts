@@ -241,11 +241,69 @@ function resolveDefaultManifestUrl(): string {
   return new URL('./ai/manifest.json', import.meta.url).href
 }
 
+export interface AudioBufferLike {
+  readonly length: number
+  readonly numberOfChannels: number
+}
+
+export const audioBufferBytes = (buf: AudioBufferLike): number =>
+  buf.length * Math.max(1, buf.numberOfChannels) * 4
+
+/**
+ * LRU decoded-PCM cache bounded by `capBytes` (#255).
+ * Never evicts the entry being admitted (`protectKey`) or any buffer currently playing (`isInUse`);
+ * evicts idle entries oldest-first and temporarily exceeds `capBytes` rather than dropping active audio.
+ */
+export function createAudioBufferCache<T extends AudioBufferLike>(
+  capBytes: number,
+  isInUse: (buf: T) => boolean,
+) {
+  const map = new Map<string, T>()
+  let totalBytes = 0
+
+  const evict = (protectKey?: string) => {
+    if (totalBytes <= capBytes) return
+    for (const [key, buf] of map) {
+      if (totalBytes <= capBytes) break
+      if (key === protectKey || isInUse(buf)) continue
+      map.delete(key)
+      totalBytes = Math.max(0, totalBytes - audioBufferBytes(buf))
+    }
+  }
+
+  return {
+    get cap() { return capBytes },
+    get size() { return map.size },
+    get bytes() { return totalBytes },
+    has(key: string): boolean { return map.has(key) },
+    get(key: string): T | undefined {
+      const cached = map.get(key)
+      if (cached) { map.delete(key); map.set(key, cached) }
+      return cached
+    },
+    admit(key: string, buf: T) {
+      const prev = map.get(key)
+      if (prev) totalBytes = Math.max(0, totalBytes - audioBufferBytes(prev))
+      map.delete(key)
+      map.set(key, buf)
+      totalBytes += audioBufferBytes(buf)
+      evict(key)
+    },
+    evict,
+    inUseBytes(): number {
+      let used = 0
+      for (const buf of map.values()) if (isInUse(buf)) used += audioBufferBytes(buf)
+      return used
+    },
+  }
+}
+
 export function createAiAudio(
   context: AudioContext,
   opts: {
     manifestUrl?: string
     initialMode?: 'ai' | 'synth'
+    cacheCapBytes?: number
   } = {},
 ): AiAudio {
   const queryMode = (() => {
@@ -330,9 +388,6 @@ export function createAiAudio(
 
   // Decoded buffer cache (LRU-bounded by BUDGET.audioCacheBytes so phones never pin hundreds of MB of PCM),
   // failed-asset memory & in-flight promises (dedupes fetches).
-  const buffers = new Map<string, AudioBuffer>()
-  let bufferBytes = 0
-  const audioBytes = (buf: AudioBuffer) => buf.length * Math.max(1, buf.numberOfChannels) * 4
   const loading = new Map<string, Promise<AudioBuffer | null>>()
   const failed = new Set<string>()
   const lastVarIndex = new Map<string, number>()
@@ -350,21 +405,10 @@ export function createAiAudio(
     for (const t of activeTracks.values()) if (t.source.buffer === buf) return true
     return false
   }
-  const touchBuffer = (relFile: string): AudioBuffer | undefined => {
-    const cached = buffers.get(relFile)
-    if (cached) { buffers.delete(relFile); buffers.set(relFile, cached) }
-    return cached
-  }
-  const evictBuffers = () => {
-    const cap = BUDGET.audioCacheBytes
-    if (bufferBytes <= cap) return
-    for (const [key, buf] of buffers) {
-      if (bufferBytes <= cap) break
-      if (isBufferInUse(buf)) continue
-      buffers.delete(key)
-      bufferBytes = Math.max(0, bufferBytes - audioBytes(buf))
-    }
-  }
+  const cacheCapBytes = opts.cacheCapBytes ?? BUDGET.audioCacheBytes
+  const cache = createAudioBufferCache<AudioBuffer>(cacheCapBytes, isBufferInUse)
+  const touchBuffer = (relFile: string): AudioBuffer | undefined => cache.get(relFile)
+  const evictBuffers = (protectKey?: string) => cache.evict(protectKey)
 
   // Cached SET parameter values for smooth cross-parameter beds (cover, engine kind/load/boost, waymo AVAS, fire pan/lp, etc.).
   const setVals = new Float32Array(31)
@@ -389,12 +433,7 @@ export function createAiAudio(
       .then((ab) => (ab ? context.decodeAudioData(ab) : null))
       .then((decoded) => {
         if (decoded) {
-          const prev = buffers.get(relFile)
-          if (prev) bufferBytes = Math.max(0, bufferBytes - audioBytes(prev))
-          buffers.delete(relFile)
-          buffers.set(relFile, decoded)
-          bufferBytes += audioBytes(decoded)
-          evictBuffers()
+          cache.admit(relFile, decoded)
         } else failed.add(relFile)
         loading.delete(relFile)
         return decoded
@@ -619,11 +658,8 @@ export function createAiAudio(
       filter.connect(gain)
       gain.connect(musicInput)
 
+      const nextIdx = multiTrack ? (desiredIdx + 1) % playlist.length : -1
       if (multiTrack) {
-        // Preload the next track in the station playlist so track transitions are gapless (skip on phone so two
-        // decoded 35+ MB stereo PCM tracks are not held simultaneously, #255).
-        const nextIdx = (desiredIdx + 1) % playlist.length
-        if (DEVICE !== 'phone' && playlist[nextIdx]?.file) void loadBuffer(playlist[nextIdx].file)
         src.onended = () => {
           const still = wantedTracks.get(channel)
           if (!still || still.token !== myToken || mode !== 'ai') return
@@ -637,9 +673,17 @@ export function createAiAudio(
       applyTrackControls(active, latest.pace, latest.drive)
       activeTracks.set(channel, active)
       evictBuffers()
+      // Preload the next track in the station playlist only if its decoded PCM fits in the budget alongside what is playing (#255).
+      if (multiTrack) {
+        const nextItem = playlist[nextIdx]
+        if (nextItem?.file) {
+          const estBytes = Math.ceil(Math.max(1, nextItem.duration || 0) * (context.sampleRate || 48000) * 2 * 4)
+          if (cache.inUseBytes() + estBytes <= cache.cap) void loadBuffer(nextItem.file)
+        }
+      }
     }
 
-    const cached = buffers.get(fileToPlay)
+    const cached = touchBuffer(fileToPlay)
     if (cached) {
       startWithBuffer(cached)
     } else {
@@ -680,6 +724,7 @@ export function createAiAudio(
       activeTracks.delete(channel)
       wantedTracks.set(channel, { mood: null, trackIndex: 0, token: ++trackToken, pace: 0, drive: null, fadeSec })
     }
+    evictBuffers()
   }
 
   const ensureBed = (name: BedName): ActiveBed | null => {
@@ -689,9 +734,9 @@ export function createAiAudio(
     const existing = activeBeds.get(name)
     if (existing) return existing
 
-    const buf = buffers.get(entry.file)
+    const buf = touchBuffer(entry.file)
     if (!buf) {
-      void loadBuffer(entry.file)
+      void loadBuffer(entry.file).then((decoded) => { if (decoded) refreshBeds() })
       return null
     }
 
@@ -735,7 +780,7 @@ export function createAiAudio(
         const load = clamp(setVals[SET.engineLoad], 0, 1)
         if (rpm <= 0.005) return 0
         // If `engine_high` is loaded, equal-power crossfade low cruise out above 0.35 RPM so neither layer stretches > 1.7x.
-        const hasHigh = !!(manifest?.beds.engine_high && buffers.has(manifest.beds.engine_high.file))
+        const hasHigh = !!(manifest?.beds.engine_high && cache.has(manifest.beds.engine_high.file))
         const cross = hasHigh ? Math.cos(clamp((rpm - 0.32) / 0.48, 0, 1) * Math.PI * 0.5) : 1
         return (0.16 + 0.26 * rpm + 0.14 * load) * 0.72 * Math.max(0.18, cross)
       }
@@ -813,7 +858,7 @@ export function createAiAudio(
         const rpm = clamp(setVals[SET.engineRpm], 0, 1)
         const load = clamp(setVals[SET.engineLoad], 0, 1)
         const tone = clamp(setVals[SET.engineTone], 0, 1)
-        const hasHigh = !!(manifest?.beds.engine_high && buffers.has(manifest.beds.engine_high.file))
+        const hasHigh = !!(manifest?.beds.engine_high && cache.has(manifest.beds.engine_high.file))
         // Stay within natural 0.78x..1.38x pitch range when dual-RPM layering is active.
         const rate = hasHigh
           ? 0.78 + 0.58 * clamp(rpm / 0.75, 0, 1) + 0.08 * tone
@@ -946,12 +991,12 @@ export function createAiAudio(
     if (which === SET.engineRpm && value > 0.005 && context.state === 'running') {
       const companion: BedName | null = engineKind === 0 ? 'engine_high' : engineKind === 1 ? 'ev_motor' : 'scooter_roll'
       const comp = companion ? manifest.beds[companion] : undefined
-      if (comp && !buffers.has(comp.file)) void loadBuffer(comp.file).then(() => refreshBeds())
+      if (comp && !cache.has(comp.file)) void loadBuffer(comp.file).then((decoded) => { if (decoded) refreshBeds() })
     }
 
     const entry = manifest.beds[bedName]
-    if (!buffers.has(entry.file)) {
-      if (value > 0.005 && context.state === 'running') void loadBuffer(entry.file).then(() => refreshBeds())
+    if (!cache.has(entry.file)) {
+      if (value > 0.005 && context.state === 'running') void loadBuffer(entry.file).then((decoded) => { if (decoded) refreshBeds() })
       return false
     }
 
@@ -1072,7 +1117,7 @@ export function createAiAudio(
         tracksAvailable: manifest ? Object.keys(manifest.music).length + Object.keys(manifest.radio).length : 0,
         bedsAvailable: manifest ? Object.keys(manifest.beds).length : 0,
         sfxAvailable: manifest ? Object.keys(manifest.sfx).length : 0,
-        decodedBuffers: buffers.size,
+        decodedBuffers: cache.size,
         sfxPlayed,
         activeTracks: [...activeTracks.values()].map((t) => t.mood),
         activeBeds: [...activeBeds.keys()],

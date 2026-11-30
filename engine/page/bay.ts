@@ -280,11 +280,14 @@ export function tierOf(d: { touch: number; short: number; memory?: number }): 'p
   return d.short < 900 || (d.memory !== undefined && d.memory <= 4) ? 'tablet' : 'desktop'
 }
 export const TIER = typeof navigator === 'undefined' ? 'desktop' : tierOf({ touch: navigator.maxTouchPoints ?? 0, short: Math.min(globalThis.screen?.width ?? 1e4, globalThis.screen?.height ?? 1e4), memory: (navigator as Navigator & { deviceMemory?: number }).deviceMemory })
+/** Numeric tier code passed to Rust `world_budget` (`0` desktop, `1` tablet, `2` phone, #255). */
+export const TIER_CODE: 0 | 1 | 2 = TIER === 'phone' ? 2 : TIER === 'tablet' ? 1 : 0
 /** The device class most of the page asks about: a tablet draws as a desktop does, and holds less (`HOLD`, `BUDGET`). */
 export const DEVICE: 'phone' | 'desktop' = TIER === 'phone' ? 'phone' : 'desktop'
 /**
  * Fixed per-tier memory map (#255, #450, #81): every major GPU, Wasm, JS cache, streaming, and play cap is owned
- * here in one place per device class (`phone`, `tablet`, `desktop`).
+ * here in one place per device class (`phone`, `tablet`, `desktop`). Distances (`streetRadius`) are in 0.1 m world
+ * cells (`4_500 = 450 m`, covering the 360 m drawn radius with 90 m lookahead so at most 4 squares overlap the eye).
  */
 export const BUDGETS = {
   phone: {
@@ -314,9 +317,8 @@ export const BUDGETS = {
     maxLiving: 6,
     maxBodies: 48,
     maxFires: 1_200,
-    maxEdits: 500,
     maxFineKept: 3,
-    streetRadius: 7_500,
+    streetRadius: 4_500,
     maxStreetSquares: 6,
     namesKept: 8,
   },
@@ -345,9 +347,8 @@ export const BUDGETS = {
     mainKeeps: 24,
     moverKeeps: 48,
     maxLiving: 16,
-    maxBodies: 120,
+    maxBodies: 240,
     maxFires: 12_000,
-    maxEdits: 2_000,
     maxFineKept: 6,
     streetRadius: 12_000,
     maxStreetSquares: 12,
@@ -377,13 +378,12 @@ export const BUDGETS = {
     mapRasterDiv: 1,
     mainKeeps: 32,
     moverKeeps: 64,
-    maxLiving: 32,
-    maxBodies: 120,
+    maxLiving: Infinity,
+    maxBodies: 320,
     maxFires: 60_000,
-    maxEdits: Infinity,
     maxFineKept: 8,
     streetRadius: 15_000,
-    maxStreetSquares: 24,
+    maxStreetSquares: Infinity,
     namesKept: 32,
   },
 } as const

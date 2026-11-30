@@ -149,6 +149,7 @@ export interface Making {
   /** Its look in finer cells, drawn riding on the body in place of the body's own cells (until it breaks). */ fine?: Fine[]
   /** Off-thread sculpted look that swaps in over the coarse stand-in body as soon as the worker finishes (#255). */ finePending?: Promise<Fine[]>
   /** Where its riders sit, and the driver's eye, in its own cells from its low corner (as `Controls` has them). */ seats?: [number, number, number][]; eye?: [number, number, number]
+  /** True only for ambient street traffic or parked cars woken by street.ts (eligible for tier vehicle caps); kept, summoned, and owned vehicles omit this and are never auto-retired (#255). */ ambient?: boolean
 }
 /** What a thing was asked to do and was measured doing (its record's `facts`, make/alive.mjs): names of numbers. */
 export interface Facts { asked?: Record<string, number>; measured?: Record<string, number> }
@@ -159,7 +160,7 @@ export function factsLine(value: unknown): string {
   const top = pick('top_kmh'), sprint = pick('zero_to_100_s')
   return [top !== undefined ? `${Math.round(top)} km/h` : '', sprint !== undefined ? `0 to 100 in ${sprint.toFixed(1)} s` : ''].filter(Boolean).join(', ')
 }
-export interface Thing extends Making { id: number; alive: boolean; /** One line of what it was measured doing, for its card (`factsLine`). */ facts?: string; /** In a shared world: its look's parts as its record says them, fetched from the world. */ kept?: FineKept[]; /** In a shared world: the id of its record there. */ ref?: string; /** How it is doing, as the solver last said: its speed along its front (cells a second), feet on the ground, touches, what it is told. */ state?: Told['live'][number]; /** Where its first rider sits, from its middle, in its own cells (its record's `seats`): for drawing whoever rides it from this page. */ seat?: [number, number, number]; /** Measured wheel-well dimensions from carving static wheels out of a fine look (wheels.ts). */ wheelProfile?: WheelProfile }
+export interface Thing extends Making { id: number; alive: boolean; /** True when vanished by the ambient vehicle cap rather than broken (so unmoved parked slots are not permanently marked gone, #255). */ retired?: boolean; /** One line of what it was measured doing, for its card (`factsLine`). */ facts?: string; /** In a shared world: its look's parts as its record says them, fetched from the world. */ kept?: FineKept[]; /** In a shared world: the id of its record there. */ ref?: string; /** How it is doing, as the solver last said: its speed along its front (cells a second), feet on the ground, touches, what it is told. */ state?: Told['live'][number]; /** Where its first rider sits, from its middle, in its own cells (its record's `seats`): for drawing whoever rides it from this page. */ seat?: [number, number, number]; /** Measured wheel-well dimensions from carving static wheels out of a fine look (wheels.ts). */ wheelProfile?: WheelProfile }
 
 export interface Living {
   /** Brings a thing to life. Resolves when the solver has made it; its id is 0 if it could not. */
@@ -279,7 +280,46 @@ export function clearEye(eye: readonly number[], front: number, parts: readonly 
   return null
 }
 
+/** Radius (world cells, 25 m) within which an ambient vehicle is considered near the player and never auto-retired (#255). */
+export const AMBIENT_PROTECT_CELLS = 250
+
+/**
+ * Picks the oldest ambient traffic/parked vehicle eligible for retirement when spawning a new ambient vehicle
+ * would exceed `maxAmbient` (#255). Counts and retires ONLY `ambient` vehicles: never kept, summoned, or owned
+ * cars (`!t.ambient`), and never one the player is riding, prompted to enter (`near`), or within `protectCells`.
+ */
+export function pickAmbientVictim<T extends { alive: boolean; ambient?: boolean }>(
+  things: readonly T[],
+  opts: {
+    maxAmbient: number
+    riding: T | null
+    near: T | null
+    playerCell?: readonly [number, number] | null
+    where?: (t: T) => { at: readonly [number, number, number] } | null
+    protectCells?: number
+  },
+): T | null {
+  if (!Number.isFinite(opts.maxAmbient)) return null
+  let ambientCount = 0
+  for (let i = 0; i < things.length; i++) if (things[i].alive && things[i].ambient) ambientCount++
+  if (ambientCount < opts.maxAmbient) return null
+  const protect = opts.protectCells ?? AMBIENT_PROTECT_CELLS
+  const px = opts.playerCell?.[0], pz = opts.playerCell?.[1]
+  for (let i = 0; i < things.length; i++) {
+    const t = things[i]
+    if (!t.alive || !t.ambient || t === opts.riding || t === opts.near) continue
+    if (px !== undefined && pz !== undefined && opts.where) {
+      const w = opts.where(t)
+      if (w && Math.hypot(w.at[0] - px, w.at[2] - pz) < protect) continue
+    }
+    return t
+  }
+  return null
+}
+
 export function living(o: {
+  /** Optional ambient vehicle cap override (defaults to `BUDGET.maxLiving`, #255). */
+  maxAmbient?: number
   send(ask: Ask): void
   /** Says that something is to move, so that the solver is asked for steps again. */
   wake(): void
@@ -842,6 +882,7 @@ export function living(o: {
     if (was && was !== thing) setLamps(was, (was.controls ?? 'drive') === 'drive' ? [0, 0, 0, was.motor.front + 1] : undefined)
     view(false)
     riding = thing?.alive ? thing : null
+    if (riding) riding.ambient = false
     said = ''
     resetDriveState()
     // The world is told who rides what, and a body on foot is taken up or set down.
@@ -970,12 +1011,15 @@ export function living(o: {
         if (next) {
           const m = next.making, thing: Thing = { ...m, id: answer.spawned, alive: answer.spawned > 0, seat: m.seats?.[0] ? [m.seats[0][0] - m.size[0] / 2, m.seats[0][1] - m.size[1] / 2, m.seats[0][2] - m.size[2] / 2] : undefined }
           if (thing.alive) {
-            // Hard tier cap on live vehicles/things (#255): retire oldest non-ridden thing first so long play cannot ratchet GPU/JS memory.
-            while (!o.world && things.length >= BUDGET.maxLiving) {
-              const victim = things.find((t) => t !== riding && t.alive)
+            // Hard tier cap on ambient street vehicles (#255): counts and retires ONLY ambient traffic/parked
+            // cars (never kept, summoned, or owned vehicles, and never one the player is in or near).
+            const maxAmbient = o.maxAmbient ?? BUDGET.maxLiving
+            while (!o.world && thing.ambient) {
+              const victim = pickAmbientVictim(things, { maxAmbient, riding, near, playerCell: [o.pose.x * M, o.pose.z * M], where })
               if (!victim) break
               o.send({ vanish: victim.id })
               victim.alive = false
+              victim.retired = true
               things.splice(things.indexOf(victim), 1)
               unwear(victim)
               victim.fine = undefined

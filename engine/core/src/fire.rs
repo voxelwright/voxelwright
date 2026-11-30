@@ -7,20 +7,21 @@
 //! Fire is part of what the solver holds (bodies.rs): it reads the same standing world and
 //! changes it the same way. Flames and smoke are the page's, drawn where this says cells burn.
 
-use crate::bodies::{Bodies, Body, FIRE, Map};
+use crate::bodies::{Bodies, Body, FIRE, Map, Tier};
 use crate::city;
 use crate::hash::hash3;
 use crate::kinds::{EARTH, GRASS, ROCK, WOOD, burns, grey, kind, material};
 use crate::scratch::Run;
 use crate::tree::Kind;
 use crate::water::Water;
+use std::collections::VecDeque;
 
 /// One turn of the fire, seconds.
 pub const TICK: f32 = 0.1;
 /// The most burning cells told to the page each turn: enough flames to see, whatever the fire's size.
 const SHOWN: usize = 260;
 /// The most cells alight at once: past this nothing new catches until some have burnt out.
-const MOST: usize = 60_000;
+pub(crate) const MOST: usize = 60_000;
 /// Maximum burning cells tracked on a single dynamic body, and across all dynamic bodies.
 const MAX_DYNAMIC_PER_BODY: usize = 2_048;
 const MAX_DYNAMIC_TOTAL: usize = 8_192;
@@ -134,6 +135,8 @@ fn q_back(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
 pub struct Fire {
     /// The cells alight, and how many turns each has left.
     pub(crate) alight: Map<[i32; 3], u16>,
+    /// FIFO ignition queue for O(1) amortised eviction of the oldest burning cell when at the phone fire cap (#255).
+    order: VecDeque<[i32; 3]>,
     /// Burning cells on dynamic bodies.
     pub dynamic: Vec<BodyFire>,
     /// World positions of currently burning dynamic-body voxels, emitted into `FIRE` output.
@@ -214,7 +217,32 @@ impl Fire {
         for c in quenched {
             self.alight.remove(&c);
         }
+        self.compact_order();
         steam
+    }
+
+    /// Evicts the oldest live burning cell in O(1) amortised time (#255).
+    pub(crate) fn evict_oldest(&mut self) -> bool {
+        while let Some(c) = self.order.pop_front() {
+            if self.alight.remove(&c).is_some() {
+                return true;
+            }
+        }
+        if let Some(&c) = self.alight.keys().next() {
+            self.alight.remove(&c);
+            return true;
+        }
+        false
+    }
+
+    /// Prunes stale entries from `order` when it grows well past the live `alight` count.
+    pub(crate) fn compact_order(&mut self) {
+        if self.alight.is_empty() {
+            self.order.clear();
+        } else if self.order.len() > self.alight.len().saturating_mul(2) + 256 {
+            let alight = &self.alight;
+            self.order.retain(|c| alight.contains_key(c));
+        }
     }
 
     /// Steps burning dynamic bodies by `dt` seconds:
@@ -545,30 +573,17 @@ impl Bodies {
         caught
     }
 
-    /// Maximum live static burning cells for this tier (`keep_limit <= 24` = phone, `<= 36` = tablet, else desktop).
-    fn fire_cap(&self) -> usize {
-        if self.ground.keep_limit() <= 24 { 1_200 } else if self.ground.keep_limit() <= 36 { 4_000 } else { MOST }
+    /// Maximum live static burning cells for this core (single owner: `BUDGET.maxFires` via `world_budget`, #255).
+    pub(crate) fn fire_cap(&self) -> usize {
+        self.max_fires
     }
 
     /// Sets one cell alight if it is there, can burn and is not burning. `late` is how many turns longer it lasts than its material says.
     fn light(&mut self, c: [i32; 3], late: u16) -> bool {
-        let fire_cap = self.fire_cap();
         if self.fire.alight.contains_key(&c) || !self.ground.fuel(c[0], c[1], c[2]) {
             return false;
         }
-        if self.fire.alight.len() >= fire_cap {
-            if self.ground.keep_limit() <= 24 {
-                // Retire the lowest-remaining-fuel ember first so fresh blasts always ignite visible flames within the phone cap (#255).
-                if let Some((&oldest, _)) = self.fire.alight.iter().min_by_key(|&(_, &rem)| rem) {
-                    self.fire.alight.remove(&oldest);
-                } else {
-                    return false;
-                }
-            } else {
-                return false;
-            }
-        }
-        // Nothing burns under the sea: its weed is leaves, and leaves burn.
+        // Nothing burns under the sea: its weed is leaves, and leaves burn. Checked before cap eviction (#255).
         if c[1] <= city::SEA && city::ground(c[0], c[2]) < city::SEA {
             return false;
         }
@@ -576,9 +591,20 @@ impl Bodies {
         if lasts == 0 {
             return false;
         }
+        let fire_cap = self.fire_cap();
+        if self.fire.alight.len() >= fire_cap {
+            if self.tier == Tier::Phone {
+                if !self.fire.evict_oldest() {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
         // No two cells burn for quite the same time.
         let own = (hash3(c[0], c[1], c[2], 32) % (lasts as u32 / 2 + 1)) as u16;
         self.fire.alight.insert(c, lasts + own + late);
+        self.fire.order.push_back(c);
         true
     }
 
@@ -653,6 +679,7 @@ impl Bodies {
                     }
                 }
                 self.change(gone);
+                self.fire.compact_order();
             }
             // What the fire ate may have held something up: asked once a second, where it last ate.
             if self.fire.burnt > 40 && self.fire.since > 1.0 {
@@ -950,7 +977,7 @@ mod tests {
         use crate::kinds::{OWN, WOOD};
 
         let mut bodies = Bodies::new();
-        bodies.ground.set_keep_limit(16);
+        bodies.set_budget(Tier::Phone, 16, 48, 1_200);
         let y0 = city::ground(12, 12).max(city::SEA) + 10;
         // Build a dense flammable wood block well above sea/ground (24x4x24 = 2,304 cells > phone 1,200 cap).
         let wood = kind(WOOD, OWN);
@@ -969,5 +996,48 @@ mod tests {
             assert!(bodies.fire.alight.len() <= 1_200, "spread exceeded phone cap: {}", bodies.fire.alight.len());
         }
         assert!(!bodies.fire.alight.is_empty(), "fire should remain visibly alight under phone cap");
+    }
+
+    #[test]
+    fn phone_ignite_at_cap_is_o1_and_undersea_preserves_embers() {
+        use super::*;
+        use crate::Edit;
+        use crate::bodies::{Bodies, Tier};
+        use crate::kinds::{LEAVES, OWN, WOOD};
+
+        let mut bodies = Bodies::new();
+        bodies.set_budget(Tier::Phone, 16, 48, 1_200);
+        let y0 = city::ground(12, 12).max(city::SEA) + 10;
+        let wood = kind(WOOD, OWN);
+        let mut runs = Vec::new();
+        for y in y0..y0 + 24 {
+            for z in 0..48 {
+                runs.push(Run { x0: 0, x1: 48, y, z, kind: wood });
+            }
+        }
+        bodies.ground.push(Edit::Runs(runs), false, None);
+        let t0 = std::time::Instant::now();
+        bodies.ignite([24, y0 + 12, 24], 18, false);
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        eprintln!("S2 fixed phone ignite r18: {ms:.2} ms, alight={}", bodies.fire.alight.len());
+        assert_eq!(bodies.fire.alight.len(), 1_200);
+        // Previously took ~72-180 ms due to O(n) min_by_key scan per cell; O(1) ring/queue stays well under 30 ms.
+        assert!(ms < 30.0, "phone ignite r18 should be O(1) amortised, took {ms:.2} ms");
+
+        // N3: attempting to light flammable seaweed under the sea while at cap must return false without losing an ember.
+        let mut sea_spot = None;
+        'find_sea: for z in (-17_000..-12_000).step_by(230) {
+            for x in (-66_400..-63_000).step_by(230) {
+                if city::ground(x, z) < city::SEA - 4 {
+                    sea_spot = Some([x, city::SEA - 2, z]);
+                    break 'find_sea;
+                }
+            }
+        }
+        let sea = sea_spot.expect("city has a spot under sea level");
+        bodies.ground.push(Edit::Runs(vec![Run { x0: sea[0], x1: sea[0] + 1, y: sea[1], z: sea[2], kind: kind(LEAVES, OWN) }]), false, None);
+        let before = bodies.fire.alight.len();
+        assert!(!bodies.light(sea, 0), "under-sea cell must not ignite");
+        assert_eq!(bodies.fire.alight.len(), before, "failed under-sea light must not evict an existing ember");
     }
 }

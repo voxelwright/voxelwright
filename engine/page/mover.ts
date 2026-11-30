@@ -45,6 +45,7 @@ interface Core {
   world_edit(after: number): void
   world_forget(): void
   world_memory_budget?(keeps: number): void
+  world_budget?(tier: number, keeps: number, maxBodies: number, maxFires: number): void
   bodies_release(x: number, y: number, z: number, radius: number): number
   bodies_throw(x: number, y: number, z: number, vx: number, vy: number, vz: number, radius: number, kind: number): number
   bodies_burning(): number
@@ -111,9 +112,16 @@ const join = (core: Core, j: Joint): number => {
   }
 }
 let ready: Promise<Core> = open<Core>(new URL('./core.wasm', import.meta.url).href)
-/** Optional sector cache cap forwarded from main.ts by device tier so phones never blow Jetsam limits. */
-let keepBudget: number | null = null
-const applyBudget = (p: Promise<Core>): Promise<Core> => p.then((core) => { if (keepBudget !== null) core.world_memory_budget?.(keepBudget); return core })
+/** Explicit device tier, sector cache, body, and fire budget forwarded from main.ts so Rust never guesses tier from keeps (#255). */
+type CoreBudget = { tier: number; keeps: number; maxBodies: number; maxFires: number }
+let coreBudget: CoreBudget | null = null
+const applyBudget = (p: Promise<Core>): Promise<Core> => p.then((core) => {
+  if (coreBudget !== null) {
+    if (core.world_budget) core.world_budget(coreBudget.tier, coreBudget.keeps, coreBudget.maxBodies, coreBudget.maxFires)
+    else core.world_memory_budget?.(coreBudget.keeps)
+  }
+  return core
+})
 /** In the Bay that comes in tiles (#373): initial/teleport tile gate (bounded so a stalled tile never deadlocks physics). */
 let here: Promise<void> = Promise.resolve()
 /** Last tile center told to this mover; nearby streaming updates run in the background without blocking steps. */
@@ -122,9 +130,14 @@ const bounded = (p: Promise<void>, ms: number) => Promise.race([p, new Promise<v
 const post = (answer: Answer, age?: number) => (self as unknown as Worker).postMessage(age === undefined ? answer : { ...answer, age }, [answer.words.buffer])
 
 self.onmessage = async (e: MessageEvent<Ask>) => {
-  const budget = (e.data as unknown as { budget?: number }).budget
+  const budget = (e.data as unknown as { budget?: number | CoreBudget }).budget
   if (typeof budget === 'number' && Number.isFinite(budget)) {
-    keepBudget = budget
+    coreBudget = { tier: 0, keeps: budget, maxBodies: 0, maxFires: 0 }
+    ready = applyBudget(ready)
+    return
+  }
+  if (budget && typeof budget === 'object' && Number.isFinite(budget.keeps)) {
+    coreBudget = budget
     ready = applyBudget(ready)
     return
   }

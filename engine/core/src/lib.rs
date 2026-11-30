@@ -176,10 +176,12 @@ struct Instance {
     nav: nav::NavWorld,
     /// Optional override for how many 512 KB `Ground::kept` sectors this core holds (`world_memory_budget`).
     keep_limit: Option<usize>,
+    /// Explicit tier and play caps set by `world_budget` (`(tier, keeps, max_bodies, max_fires)`, #255).
+    budget: Option<(bodies::Tier, usize, usize, usize)>,
 }
 
 thread_local! {
-    static INSTANCE: RefCell<Instance> = RefCell::new(Instance { scratch: Scratch::new(), tree: Vec::new(), edits: Vec::new(), out: [0; 4], merged: Vec::new(), bodies: None, finer: Vec::new(), finer_of: None, fine_buf: fine::FineBuf::new(), sports: None, nav: nav::NavWorld::new(), keep_limit: None });
+    static INSTANCE: RefCell<Instance> = RefCell::new(Instance { scratch: Scratch::new(), tree: Vec::new(), edits: Vec::new(), out: [0; 4], merged: Vec::new(), bodies: None, finer: Vec::new(), finer_of: None, fine_buf: fine::FineBuf::new(), sports: None, nav: nav::NavWorld::new(), keep_limit: None, budget: None });
 }
 
 /// What a cell of a material weighs against water, set from outside while the core runs (#264: a kernel table as
@@ -457,19 +459,22 @@ pub const ROUNDS: u32 = 12;
 
 // ── Bodies: what has come loose and moves (bodies.rs). One instance, in a worker of its own or the world process. ──
 
+fn make_bodies(finer: bool, keep_limit: Option<usize>, budget: Option<(bodies::Tier, usize, usize, usize)>) -> Box<bodies::Bodies> {
+    let mut b = Box::new(bodies::Bodies::new());
+    b.ground.scratch.finer = finer;
+    if let Some((tier, keeps, max_bodies, max_fires)) = budget {
+        b.set_budget(tier, keeps, max_bodies, max_fires);
+    } else if let Some(limit) = keep_limit {
+        b.ground.set_keep_limit(limit);
+    }
+    b
+}
+
 fn moving(i: &mut Instance) -> &mut bodies::Bodies {
     // A solver made anew (after `world_forget`) is told what the last was: whether cells may hold finer cells,
-    // and any sector cache memory cap set by `world_memory_budget`.
-    let finer = i.scratch.finer;
-    let keep_limit = i.keep_limit;
-    i.bodies.get_or_insert_with(|| {
-        let mut b = Box::new(bodies::Bodies::new());
-        b.ground.scratch.finer = finer;
-        if let Some(limit) = keep_limit {
-            b.ground.set_keep_limit(limit);
-        }
-        b
-    })
+    // and any device tier / sector cache / play cap set by `world_budget` or `world_memory_budget`.
+    let (finer, keep_limit, budget) = (i.scratch.finer, i.keep_limit, i.budget);
+    i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget))
 }
 
 /// Bounds how many full 64³ sectors (`Kept::Cells`, 512 KB each) this core's solver keeps cached in WASM memory
@@ -481,6 +486,21 @@ pub extern "C" fn world_memory_budget(keeps: usize) {
         i.keep_limit = Some(clamped);
         if let Some(b) = i.bodies.as_mut() {
             b.ground.set_keep_limit(clamped);
+        }
+    })
+}
+
+/// Sets the explicit device tier (`0` desktop, `1` tablet, `2` phone), `Kept::Cells` sector cache limit,
+/// loose body cap, and static fire cap (#255) so `bay.ts` `BUDGETS` is the single owner of every tier cap.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_budget(tier: u32, keeps: usize, max_bodies: usize, max_fires: usize) {
+    INSTANCE.with_borrow_mut(|i| {
+        let tier = bodies::Tier::from_u32(tier);
+        let clamped = keeps.clamp(4, 256);
+        i.keep_limit = Some(clamped);
+        i.budget = Some((tier, clamped, max_bodies, max_fires));
+        if let Some(b) = i.bodies.as_mut() {
+            b.set_budget(tier, clamped, max_bodies, max_fires);
         }
     })
 }
@@ -1392,16 +1412,8 @@ pub extern "C" fn nav_tile_portals(tx: i32, tz: i32) -> usize {
 #[unsafe(no_mangle)]
 pub extern "C" fn nav_rebake_budget(fx: f32, fz: f32, max_tiles: usize) -> usize {
     INSTANCE.with_borrow_mut(|i| {
-        let finer = i.scratch.finer;
-        let keep_limit = i.keep_limit;
-        let bodies = i.bodies.get_or_insert_with(|| {
-            let mut b = Box::new(bodies::Bodies::new());
-            b.ground.scratch.finer = finer;
-            if let Some(limit) = keep_limit {
-                b.ground.set_keep_limit(limit);
-            }
-            b
-        });
+        let (finer, keep_limit, budget) = (i.scratch.finer, i.keep_limit, i.budget);
+        let bodies = i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget));
         i.nav.rebake_budget(&mut bodies.ground, fx, fz, max_tiles)
     })
 }
@@ -1410,16 +1422,8 @@ pub extern "C" fn nav_rebake_budget(fx: f32, fz: f32, max_tiles: usize) -> usize
 #[unsafe(no_mangle)]
 pub extern "C" fn nav_bake_area(fx: f32, fz: f32, radius_tiles: i32, max_tiles: usize) -> usize {
     INSTANCE.with_borrow_mut(|i| {
-        let finer = i.scratch.finer;
-        let keep_limit = i.keep_limit;
-        let bodies = i.bodies.get_or_insert_with(|| {
-            let mut b = Box::new(bodies::Bodies::new());
-            b.ground.scratch.finer = finer;
-            if let Some(limit) = keep_limit {
-                b.ground.set_keep_limit(limit);
-            }
-            b
-        });
+        let (finer, keep_limit, budget) = (i.scratch.finer, i.keep_limit, i.budget);
+        let bodies = i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget));
         i.nav.bake_area(&mut bodies.ground, fx, fz, radius_tiles, max_tiles)
     })
 }
@@ -1439,16 +1443,8 @@ pub extern "C" fn nav_find_path(
     flags: u32,
 ) -> usize {
     INSTANCE.with_borrow_mut(|i| {
-        let finer = i.scratch.finer;
-        let keep_limit = i.keep_limit;
-        let bodies = i.bodies.get_or_insert_with(|| {
-            let mut b = Box::new(bodies::Bodies::new());
-            b.ground.scratch.finer = finer;
-            if let Some(limit) = keep_limit {
-                b.ground.set_keep_limit(limit);
-            }
-            b
-        });
+        let (finer, keep_limit, budget) = (i.scratch.finer, i.keep_limit, i.budget);
+        let bodies = i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget));
         i.nav.find_path(&mut bodies.ground, sx, sy, sz, gx, gy, gz, flags)
     })
 }
@@ -1482,16 +1478,8 @@ pub extern "C" fn nav_flow_add_threat(x: f32, y: f32, z: f32, radius: f32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn nav_flow_build() -> usize {
     INSTANCE.with_borrow_mut(|i| {
-        let finer = i.scratch.finer;
-        let keep_limit = i.keep_limit;
-        let bodies = i.bodies.get_or_insert_with(|| {
-            let mut b = Box::new(bodies::Bodies::new());
-            b.ground.scratch.finer = finer;
-            if let Some(limit) = keep_limit {
-                b.ground.set_keep_limit(limit);
-            }
-            b
-        });
+        let (finer, keep_limit, budget) = (i.scratch.finer, i.keep_limit, i.budget);
+        let bodies = i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget));
         i.nav.flow_build(&mut bodies.ground)
     })
 }
