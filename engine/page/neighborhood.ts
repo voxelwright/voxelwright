@@ -41,6 +41,8 @@ export interface RawShop {
   a?: string
   /** Full display name when longer than the storefront sign short label `n`. */
   fn?: string
+  /** The fascia's width its neighbours on the wall leave it, metres; 0: it has none (sign-slots.ts `settleSlots`). */
+  fw?: number
 }
 
 export interface PlazaConfig {
@@ -476,7 +478,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       }
     }
     const measure: WallMeasure = { groundM, centerY: signCenterY, outOffsetM, awningTopM, bldgH }
-    if (wallAnchors >= 2) signs.push(fasciaSpec(s, st, measure))
+    if (wallAnchors >= 2 && signW > 0) signs.push(fasciaSpec(s, st, measure))
 
     // Projecting perpendicular double-sided blade sign (for eateries, cafés, bookshops, florists, bars, corner stores)
     const blade = bladePlace(s, measure)

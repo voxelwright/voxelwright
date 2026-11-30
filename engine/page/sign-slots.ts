@@ -37,7 +37,8 @@ export const shopSeed = (s: RawShop) => hashStr(`${s.n}@${s.x},${s.z}`)
 /** A shop's fascia: its width and height, metres. Only real flagship supermarkets get the oversized anchor fascia. */
 export function fasciaSize(s: RawShop): { w: number; h: number } {
   const anchor = s.c === 'supermarket' && (!!s.br || s.w >= 14)
-  return { w: Math.max(2.1, Math.min(anchor ? 6.2 : 4.4, s.w * 0.68)), h: anchor ? 1.05 : 0.78 }
+  // `fw`: the width its neighbours on the wall leave it (`settleSlots`); 0, none.
+  return { w: s.fw ?? Math.max(2.1, Math.min(anchor ? 6.2 : 4.4, s.w * 0.68)), h: anchor ? 1.05 : 0.78 }
 }
 
 /** What `buildShop` measured of a shop's wall, metres: the ground, the fascia's middle and how far out it stands, the awning's top (0: none), and the building's height. */
@@ -47,6 +48,55 @@ export interface WallMeasure {
   outOffsetM: number
   awningTopM: number
   bldgH: number
+}
+
+/** A plain wall where a shop stands: the ground at 0, no awning, the fascia where buildShop puts it then, 24 cm proud. */
+export function plainWall(s: RawShop): WallMeasure {
+  const anchor = s.c === 'supermarket' && (!!s.br || s.w >= 14)
+  const bldgH = Math.max(4.0, s.h || 8.0), { h } = fasciaSize(s)
+  return { groundM: 0, centerY: Math.min(bldgH - h * 0.65 - 0.3, anchor ? 3.95 : 3.35), outOffsetM: 0.24, awningTopM: 0, bldgH }
+}
+
+/** A shop's signs on a wall as measured: its fascia unless it has none, and its blade where it has room for one. */
+export function shopSpecs(s: RawShop, style: SignStyle, m: WallMeasure): SignSpec[] {
+  const out: SignSpec[] = []
+  if (fasciaSize(s).w > 0) out.push(fasciaSpec(s, style, m))
+  const blade = bladePlace(s, m)
+  if (blade) out.push(bladeSpec(s, style, m, blade))
+  return out
+}
+
+/** The narrowest a fascia is kept before it is left off for its neighbour, metres. */
+const FASCIA_LEAST = 1.6
+
+/**
+ * Gives every shop a slot of its own on its wall, laid out on a plain wall (`plainWall`): where two fascias would
+ * come within `FASCIA_GAP` of each other, both are narrowed to share the wall between them (`fw`), and the smaller
+ * shop's left off when that is under `FASCIA_LEAST`; where two blades would, the second's is left off (`bl`). Run
+ * where the city's places are compiled (sf/places.mjs), so every page draws the same.
+ */
+export function settleSlots<T extends RawShop>(shops: T[]): T[] {
+  const style = { bg: '', ink: '', accent: '', trim: '', font: 'clean', glow: false } as SignStyle
+  for (let pass = 0; pass < 4; pass++) {
+    const specs: SignSpec[] = [], owner: number[] = []
+    shops.forEach((s, i) => { for (const sp of shopSpecs(s, style, plainWall(s))) { specs.push(sp); owner.push(i) } })
+    const pairs = conflictPairs(specs)
+    if (!pairs.length) break
+    for (const [i, j] of pairs) {
+      const a = shops[owner[i]], b = shops[owner[j]], ka = specs[i].kind, kb = specs[j].kind
+      if (ka === 'blade' || kb === 'blade') {
+        // The later blade gives way (a fascia keeps its place over a blade).
+        const loser = ka === 'blade' && kb === 'blade' ? (owner[i] > owner[j] ? a : b) : ka === 'blade' ? a : b
+        loser.bl = 0
+        continue
+      }
+      // Half of each fascia fits in the wall between their middles, less the gap: each as wide as that room at most.
+      const room = Math.abs((b.x - a.x) * a.nz - (b.z - a.z) * a.nx) - FASCIA_GAP - 0.05
+      if (room >= FASCIA_LEAST) for (const s of [a, b]) s.fw = Math.min(fasciaSize(s).w, room)
+      else (a.w >= b.w ? b : a).fw = 0
+    }
+  }
+  return shops
 }
 
 /** The viewer's right as they face the wall from the sidewalk. */
@@ -70,14 +120,25 @@ export function fasciaSpec(s: RawShop, style: SignStyle, m: WallMeasure): SignSp
   }
 }
 
-/** Where a shop's blade sign goes: how far along its wall from its middle, its middle's height, metres. Null when the shop has none. */
+/** How far a blade sign's band keeps from its fascia's, metres; the least a blade's bottom may be over the sidewalk, and under the roof. */
+const BLADE_CLEAR = 0.15, BLADE_HEADROOM = 2.5, BLADE_EAVE = 0.35
+
+/**
+ * Where a shop's blade sign goes: how far along its wall from its middle, its middle's height, metres. Null when the
+ * shop has none, or its wall has no room for one. A blade stands a metre out from the wall, so from along the street
+ * it covers what is beside it on the wall: it hangs in a band of its own, over the fascia (or under it, over the
+ * awning, where the wall is too low), never at the fascia's height beside it (#255: the Caffe Trieste Annex's covered "ANNEX").
+ */
 export function bladePlace(s: RawShop, m: WallMeasure): { along: number; y: number } | null {
   if (!(s.bl && s.sw >= 1.5 && s.w >= 3.2)) return null
-  const { w } = fasciaSize(s)
+  const { w, h } = fasciaSize(s)
   const side = hash01(shopSeed(s), 3) < 0.5 ? 1 : -1
   const along = Math.min(s.w * 0.34, w * 0.45 + 0.35) * side
-  const y = m.awningTopM > 0 && m.centerY > m.awningTopM ? Math.min(m.centerY, m.awningTopM + 0.48) : Math.min(m.centerY - 0.12, m.groundM + 3.0)
-  return { along, y }
+  const over = m.centerY + h / 2 + BLADE_CLEAR + BLADE_H / 2
+  if (over + BLADE_H / 2 + BLADE_EAVE <= m.groundM + m.bldgH) return { along, y: over }
+  const under = m.centerY - h / 2 - BLADE_CLEAR - BLADE_H / 2
+  if (under - BLADE_H / 2 >= Math.max(m.groundM + BLADE_HEADROOM, m.awningTopM + 0.1)) return { along, y: under }
+  return null
 }
 
 /** The shop's blade sign at its place: double-sided, standing out from the wall past the fascia's own offset. */
@@ -170,6 +231,11 @@ function conflict(a: Slot, b: Slot): string | null {
  * whose boards touch anywhere. Signs are bucketed by where they are, so all of a city's can be checked at once.
  */
 export function signConflicts(specs: readonly SignSpec[]): string[] {
+  return conflictPairs(specs).map(([i, j, why]) => `${specs[i].id} × ${specs[j].id}: ${why}`)
+}
+
+/** The pairs of `signConflicts`, by their index in `specs`, and why. */
+export function conflictPairs(specs: readonly SignSpec[]): [number, number, string][] {
   const slots = specs.map(slotOf), cell = 12
   const grid = new Map<string, number[]>()
   slots.forEach((s, i) => {
@@ -178,14 +244,14 @@ export function signConflicts(specs: readonly SignSpec[]): string[] {
     if (!arr) grid.set(k, (arr = []))
     arr.push(i)
   })
-  const out: string[] = []
+  const out: [number, number, string][] = []
   slots.forEach((a, i) => {
     const gx = Math.floor(a.c[0] / cell), gz = Math.floor(a.c[2] / cell)
     for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
       for (const j of grid.get(`${gx + dx},${gz + dz}`) ?? []) {
         if (j <= i) continue
         const why = conflict(a, slots[j])
-        if (why) out.push(`${a.spec.id} × ${slots[j].spec.id}: ${why}`)
+        if (why) out.push([i, j, why])
       }
     }
   })
