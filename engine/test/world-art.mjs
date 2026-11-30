@@ -11,8 +11,6 @@ import { here } from './kit.mjs'
 import { EACH, figure } from '../page/people.ts'
 import * as grass from '../page/grass.ts'
 
-const { BLADE_BASE, BLADE_TALLEST, FLOWER_TALLEST } = grass
-
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 const out = new Float32Array(EACH * 4000), anchor = [0, 0, 0]
@@ -82,12 +80,20 @@ console.log('grass beside a person')
 {
   const stood = boxesOf({ at: [0, 0, 0], yaw: 0, seed: 3 })
   const height = Math.max(...stood.map(highest)), shin = height * 0.28
-  check(BLADE_TALLEST > 0 && BLADE_TALLEST <= shin, `the tallest blade is ${(BLADE_TALLEST / 10).toFixed(2)} m, under the shin of a person ${(height / 10).toFixed(2)} m tall (${(shin / 10).toFixed(2)} m)`)
-  check(FLOWER_TALLEST > 0 && FLOWER_TALLEST <= shin, `the tallest flower is ${(FLOWER_TALLEST / 10).toFixed(2)} m`)
-  // The shader is what is drawn: it must grow blades by the same numbers.
+  // What the shaders grow, read from their own source: a blade is its base times its seed's share (at most
+  // 0.52 + 0.78 + 0.25) times the meadow's noise (at most its two numbers summed); a flower the tallest of its kinds
+  // times its seed's share (at most its two numbers summed).
   const source = readFileSync(join(here, 'page', 'grass.ts'), 'utf8')
-  check(source.includes('let gH = ${BLADE_BASE.toFixed(2)} * (0.52 + 0.78 * seed.w * seed.w + 0.25 * seed.z) * grow * gKeep * hNoise;') && source.includes('let hNoise = 0.75 + 0.6 * gNoise2('), `the blade shader grows by BLADE_BASE (${BLADE_BASE}) and its noise as BLADE_TALLEST counts them`)
-  check((source.match(/let fTall = baseTall \* 0\.75 \* \(0\.75 \+ 0\.5 \* seed\.z\) \* fThere;/g) ?? []).length === 2 && source.includes('4.6, fKind < 0.5)'), 'both flower shaders grow by the numbers FLOWER_TALLEST counts')
+  const value = (text) => text === '${BLADE_BASE.toFixed(2)}' ? grass.BLADE_BASE : Number(text)
+  const blade = /let gH = (\$\{BLADE_BASE\.toFixed\(2\)\}|[\d.]+) \* \(0\.52 \+ 0\.78 \* seed\.w \* seed\.w \+ 0\.25 \* seed\.z\) \* grow \* gKeep \* hNoise;/.exec(source)
+  const noise = /let hNoise = ([\d.]+) \+ ([\d.]+) \* gNoise2\(/.exec(source)
+  const tallest = blade && noise ? value(blade[1]) * 1.55 * (Number(noise[1]) + Number(noise[2])) : NaN
+  check(tallest <= shin, `the tallest blade the shader grows is ${(tallest / 10).toFixed(2)} m, under the shin of a person ${(height / 10).toFixed(2)} m tall (${(shin / 10).toFixed(2)} m)`)
+  check(Math.abs(tallest - (grass.BLADE_TALLEST ?? NaN)) < 1e-6, `grass.ts says so (BLADE_TALLEST ${grass.BLADE_TALLEST})`)
+  const kinds = Math.max(...[...source.matchAll(/let baseTall = (?:select\(|array<f32, 5>\()([^;]+);/g)].flatMap((m) => m[1].match(/\d+\.\d+/g) ?? []).map(Number).filter((v) => v > 1))
+  const flowers = [...source.matchAll(/let fTall = baseTall(?: \* ([\d.]+))? \* \(([\d.]+) \+ ([\d.]+) \* seed\.z\) \* fThere;/g)].map((m) => kinds * Number(m[1] ?? 1) * (Number(m[2]) + Number(m[3])))
+  check(flowers.length === 2 && flowers.every((f) => f <= shin), `the tallest flower stem and head grow to ${flowers.map((f) => (f / 10).toFixed(2)).join(' and ')} m`)
+  check(flowers.every((f) => Math.abs(f - (grass.FLOWER_TALLEST ?? NaN)) < 1e-6), `grass.ts says so (FLOWER_TALLEST ${grass.FLOWER_TALLEST})`)
 }
 
 if (failures.length) { console.log(`\nworld-art: ${failures.length} failed`); process.exit(1) }
