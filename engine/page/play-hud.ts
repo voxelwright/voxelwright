@@ -632,9 +632,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     padding: 0;
     pointer-events: auto;
   }
-  html[data-hud].driving [data-panel="living"] .drive-util .vx-button { opacity: 0.92; transition: opacity 0.2s ease-out; }
-  html[data-hud].driving [data-panel="living"] .vx-button[aria-pressed="true"] { opacity: 1; }
-  html[data-hud="wheel"].away.driving [data-panel="living"] .drive-util .vx-button:not([aria-pressed="true"]) { opacity: 0.78; }
+  /* The utility keys are solid caps, awake or at rest (#255: at 0.78 to 0.92 the street showed through them). */
   html[data-hud].driving [data-panel="living"] .vx-button .vx-label {
     display: inline-flex;
     align-items: center;
@@ -668,21 +666,19 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   html[data-hud].driving [data-panel="living"] .drive-util .vx-button {
     inline-size: 44px;
     block-size: 44px;
-    opacity: 0.88;
   }
   html[data-hud].driving [data-panel="living"] .drive-util [data-act="repair"] {
     position: fixed;
     top: calc(env(safe-area-inset-top, 0px) + 124px);
     right: max(14px, calc(env(safe-area-inset-right, 0px) + 14px));
-    opacity: 0.92;
   }
-  /* Keep street name neatly beside the left Phone button on portrait while driving without overlapping or truncating. */
+  /* Keep the street name under the minimap on portrait while driving without overlapping or truncating. */
   @media (orientation: portrait) {
     html:not(.first)[data-hud].driving #where {
       display: block;
       top: calc(env(safe-area-inset-top, 0px) + 139px) !important;
-      left: calc(max(14px, env(safe-area-inset-left, 0px) + 14px) + 52px) !important;
-      max-inline-size: calc(100vw - 134px);
+      left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px)) !important;
+      max-inline-size: calc(100vw - 82px);
       overflow: hidden;
     }
     html:not(.first)[data-hud].driving #where > div {
@@ -696,7 +692,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     html[data-hud]:not(.driving) [data-panel="living"]:has(> :nth-child(5)) { flex-wrap: wrap-reverse; block-size: calc(3 * 44px + 2 * 10px); inline-size: calc(2 * 96px + 10px); column-gap: 10px; }
     html[data-hud].driving [data-panel="living"] .drive-util {
       top: calc(env(safe-area-inset-top, 0px) + 14px);
-      right: calc(max(14px, env(safe-area-inset-right, 0px) + 14px) + 54px);
+      right: calc(max(14px, env(safe-area-inset-right, 0px) + 14px) + 110px);
     }
     html[data-hud].driving [data-panel="living"] .drive-util [data-act="repair"] {
       top: calc(env(safe-area-inset-top, 0px) + 66px);
@@ -824,12 +820,14 @@ export function playHud(o: {
   const chute = cue('chute'), fly = cue('fly'), land = cue('land')
   kitDo((k) => k.adopt(cues))
   const said = new Map<HTMLElement, string>()
-  const say = (el: HTMLElement, key: string, words: string) => {
-    if (said.get(el) === key + words) return
-    said.set(el, key + words)
+  /** A cue: its key, or by touch (`icon`) the picture on the key to press with `key` as its name, and what it does. */
+  const say = (el: HTMLElement, key: string, words: string, icon?: string) => {
+    if (said.get(el) === key + words + (icon ?? '')) return
+    said.set(el, key + words + (icon ?? ''))
     const kbd = el.querySelector<HTMLElement>('.vx-kbd')!
     const kbdLbl = kbd.querySelector<HTMLElement>(':scope > .vx-label') ?? kbd
-    kbdLbl.textContent = key
+    if (icon) { kbdLbl.innerHTML = icon; kbd.setAttribute('aria-label', `${key} key`) }
+    else { kbdLbl.textContent = key; kbd.removeAttribute('aria-label') }
     el.querySelector('.words')!.textContent = words
     if (o.ui.kit) {
       if (!el.hasAttribute('data-vx-live')) o.ui.kit.adopt(el)
@@ -1188,7 +1186,8 @@ export function playHud(o: {
     if (!inInterior && !o.vehicle?.() && o.me.on && !o.me.aloft) afootMs += Math.min(gap, 100)
     const cueFly = !inInterior && !touch && !o.vehicle?.() && o.me.on && !o.me.aloft && !did.flew && afootMs < 12_000
     const cueLand = !inInterior && !touch && !o.me.on && did.landed < 2 && now - flyingSince < 5000
-    if (cueChute) say(chute, touch ? 'Chute' : 'Space', 'Parachute')
+    // (By touch the Chute key's picture, not its name: "[Chute] Parachute" said the same thing twice, #255.)
+    if (cueChute) say(chute, touch ? 'Chute' : 'Space', 'Parachute', touch ? CHUTE_SVG : undefined)
     if (cueFly) say(fly, 'B', 'Fly')
     if (cueLand) say(land, 'B', 'Walk')
     const drawer = touch && root.classList.contains('open'), free = !open && !drawer && !root.querySelector('.egg-line:not([hidden])') && !document.querySelector('#choice:not([hidden]), #ask.open, #connect[open], #radio-picker[open], #ai-line:not([hidden])')

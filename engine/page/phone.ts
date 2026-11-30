@@ -1,6 +1,7 @@
 // Extensible GTA 6–inspired Handheld Smartphone OS for Voxelwright.
 // Designed so DoorSmash is the flagship app while any future apps/games register cleanly via `registerApp()`.
-// Opening the phone while driving transitions automatically into first-person driver's seat view (`alive.view(true)`)
+// Opening the phone while driving transitions automatically into first-person driver's seat view (`alive.view(true)`, where
+// the seat view is offered: living.ts `seat`)
 // and docks the tilted phone cleanly in the lower-right cockpit hand without blocking driving controls or the road!
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
@@ -178,25 +179,12 @@ html[data-hud="quiet"].away [data-panel="phone-trigger"],
 html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidden])) [data-panel="phone-trigger"] {
   display: none !important;
 }
-/* On touch portrait/landscape, stay cleanly clear of .fold, #minimap, drive-hud, drive-util, and thumb pedals. */
+/* By touch it stands beside Settings (.fold), on foot and riding alike (#255: riding it jumped under the minimap):
+   the speed (drive-hud) and the driving utility keys (.drive-util) leave its place to it. */
 @media (pointer: coarse) {
   [data-panel="phone-trigger"] {
     top: calc(env(safe-area-inset-top, 0px) + 14px);
     right: calc(max(14px, env(safe-area-inset-right, 0px) + 14px) + 56px);
-  }
-  html.riding [data-panel="phone-trigger"] {
-    right: auto;
-    left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px));
-    top: calc(env(safe-area-inset-top, 0px) + 128px);
-  }
-  html.riding.driving:has([data-panel="radio-yt"]:not([hidden])) [data-panel="phone-trigger"] {
-    display: none !important;
-  }
-}
-@media (pointer: coarse) and (orientation: landscape) {
-  html.riding [data-panel="phone-trigger"] {
-    left: calc(max(14px, env(safe-area-inset-left, 0px) + 14px) + 148px);
-    top: calc(env(safe-area-inset-top, 0px) + 14px);
   }
 }
 .ph-trig {
@@ -1090,7 +1078,7 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
       timeEl.textContent = formatClock(hr)
       widgetBig.textContent = hr < 11 ? 'Morning rush' : hr < 15 ? 'Lunch rush' : hr < 21 ? 'Dinner peak' : 'Late-night cravings'
       widgetSub.textContent = opts.driving()
-        ? 'First-person dash view active · keep eyes on the road'
+        ? 'Driving · keep eyes on the road'
         : `${apps.size} app${apps.size === 1 ? '' : 's'} installed · press ↑ anytime`
       syncBadges()
     }

@@ -15,6 +15,20 @@ import { CARRIED, OWN, WORN, named, type Extra, type Look, type Part } from './w
 import { chance, residents, type Land, type Resident, type Shock } from './residents.ts'
 
 /** One person, as whoever draws them is told. Lengths are the world's finest cells (10 cm). */
+/** How near the eye someone else may come and still be drawn, cells: a body's nearest part closer than this is not. */
+const NEAR_EYE = 14
+/** How near the eye a body's nearest part is, cells: a lying body's (`ragdollPose`) by its limbs, a standing one's by the line from its feet to its head. */
+function nearEye(p: Person, eye: readonly number[]): number {
+  const limbs = p.ragdollPose?.limbs
+  if (limbs?.length) {
+    let d = Infinity
+    for (const l of limbs) if (l.visible) d = Math.min(d, Math.hypot(l.com[0] - eye[0], l.com[1] - eye[1], l.com[2] - eye[2]))
+    return d
+  }
+  const tall = 18 * (1 - (p.down ?? 0) * 0.8), up = Math.max(0, Math.min(tall, eye[1] - p.at[1]))
+  return Math.hypot(p.at[0] - eye[0], p.at[1] + up - eye[1], p.at[2] - eye[2])
+}
+
 export interface Person {
   ragdollPose?: RagdollRenderPose
   /** Where the feet are. */
@@ -41,6 +55,8 @@ export interface Person {
   was?: Doing
   /** Whether an umbrella is up over them. */
   umbrella?: boolean
+  /** The page's own body (person.ts), which keeps its own eye clear (its `NEAR`): it is not hidden for being near the eye. */
+  own?: boolean
   /** Which way the head is turned from the body, radians to the right. */
   glance?: number
   /** 0 to 1: shrunk from something, arms over the head. */
@@ -970,6 +986,9 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         const ahead = dx * view.forward[0] + dy * view.forward[1] + dz * view.forward[2], off = Math.hypot(dx, dy, dz)
         // Out of sight behind the eye, or too far to be a pixel.
         if (ahead < -30 || off > 4000) continue
+        // Within arm's reach of the eye, someone else is not drawn (#255: a body lying against the eye filled a corner of
+        // the picture and covered the thumb keys), as the page's own body is not: measured to the nearest part of them.
+        if (!p.own && off < NEAR_EYE + 20 && nearEye(p, view.eye) < NEAR_EYE) continue
         n = figure(p, packed, n, anchor, off > 450 ? 3 : off > 220 ? 2 : off > 60 ? 1 : 0)
         count++
         if ((p.name || p.says) && off < 900 && off > 6 && named < SLOTS[0] * SLOTS[1]) {

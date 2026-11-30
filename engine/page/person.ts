@@ -66,9 +66,11 @@ const FALLING: Move = { hold: true, keys: [{ t: 0.35, liftL: 1.45, liftR: 1.45, 
 const LEG = 6 * 0.6 - 0.5
 /** Where the eye behind stands from the head, cells: back, up and to the right. By touch it stands further back and higher,
  *  over the body's middle: from close behind the shoulder, held upright, the body was where the left thumb rests (x 64 to
- *  171, y 450 to 748 of 390 x 844); from here it is between the thumbs and above them (test/sf-hud.mjs measures it). */
+ *  171, y 450 to 748 of 390 x 844); from here it is between the thumbs and above them (test/sf-hud.mjs measures it).
+ *  On a desk it stands far enough back for the whole figure and the ground under it (#255: from 3.2 m back and 0.6 m
+ *  over the head the picture cut the figure at the knees, its feet at 815 of 720). */
 const BEHIND = {
-  desk: { back: 32, over: 6, aside: 5 },
+  desk: { back: 46, over: 2, aside: 6 },
   touch: { back: 48, over: 10, aside: -1 },
   touchWide: { back: 58, over: 4.5, aside: -1 },
 }
@@ -190,7 +192,7 @@ export function person(o: {
   let downUntil = 0, lying = 0
   let waiting = false, owed = 0, since = 0, awake = true, leave: (() => void) | null = null
   // Nobody's own name is written over their own back: it stood in the middle of the picture the whole time (#367). Others see it over them (presence.ts).
-  const shown: Person = { at: [0, 0, 0], yaw: 0, seed: o.seed }
+  const shown: Person = { at: [0, 0, 0], yaw: 0, seed: o.seed, own: true }
   // What a rule gave the figure (`world.person`: a look, a move): as presence.ts has it for everyone else's. A new
   // move takes over from the one before, and none brings it to rest from whatever it was in. A move begins when this
   // page hears of it: by the world's clock a strike of half a second told a little late began part way through.
