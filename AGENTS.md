@@ -110,40 +110,30 @@ The owner had been first to spot six visible faults in 14 days.
 
 - Never work around a block on a tool, model or account. Ask the owner
   instead.
-- Choose each agent's model by how much the work matters, how ambiguous it is
-  and how hard it is (owner, November 20, 2026):
-  - Claude Opus 5.5 is the default for important work, where reliability,
-    comprehension and quality matter, especially when the task is ambiguous.
-  - GPT-6.2 Astra (or the latest Astra) at high or xhigh is a capable
-    alternative. It gets blocked more easily and needs a precise brief and
-    closer supervision.
-  - Claude Fable 5.2 at medium or high is for the most challenging, complex
-    work. Use higher effort only when earlier runs show it needs more thinking.
-    Fable has its own limit on top of the weekly one: never spend it on
-    mundane work, but do use it.
-  - For well-defined work that smaller models do well, the lead may choose
-    Sonnet, Haiku or GPT-6.2 Sol.
-  - Google's Gemini 4 Neon (November 2026) is on trial, not a default. Try it,
-    by the route in the next rule, on every kind of work,
-    3D, rendering and UI look work included, beside the model the lead would
-    otherwise pick: a trial that skips a kind of work tells us nothing about
-    it. The first hands-on reports put it behind Opus on look work, so
-    expect that and measure it. Vary the effort too. High is the starting
-    point, lower for routine units, and the highest setting only where
-    thoroughness is worth its long wait. Log each trial run in the dispatch
-    log with `"trial": true`, the kind of work, the effort and the time
-    taken, and record whether it finished in its time box, passed its checks
-    at hand-back, followed the brief, and what review found. After about ten
-    runs of a kind, keep it for that kind if it matched the usual model, and
-    drop it there if not.
+- Choose each agent's model by the kind of work, how ambiguous it is, and
+  the thinking level it needs (owner, November 20 & November 28, 2026):
+  - **Claude Opus 5.5** (`claudeAgent`, `claude-opus-5-5`, `effort` tuned to
+    the task) is a first-class default — especially strong on **3D modeling**
+    and visual look work, and reliable when requirements are ambiguous.
+  - **Google Gemini 4 Neon** (`antigravity`, `gemini-4-neon`, `thought_level`
+    tuned to the task) is a first-class default on par with Opus — often
+    stronger on **server, backend, systems logic, QA tooling, and bugfixing**.
+  - **Claude Fable 5.2** (`claudeAgent`, `claude-fable-5-2`, `effort` tuned
+    to the task) is for the most challenging, complex work. Fable has its own
+    limit on top of the weekly one: never spend it on mundane work, but do use
+    it where complexity calls for it.
+  - **Sonnet** and **ChatGPT/Codex (`gpt-6.2-astra`, `gpt-6.2-sol`)** may be
+    used **only** for targeted, very well-specified tasks with no room for
+    assumptions; still avoid ChatGPT/Codex unless genuinely needed or
+    Anthropic/Google capacity requires it.
 - Reach a model only by a route its vendor's terms allow. Delegate to Neon
   through T3 Code's Antigravity provider only (`antigravity`, model
   `gemini-4-neon`, option `thought_level`), and never run or wrap its
   command-line tool yourself.
-- Pace usage to each plan's limits. When one model family runs short, shift
-  work toward another. If no work remains, give Opus or Fable a deep
-  improvement task, such as finding implicit state machines or finding and
-  fixing deep debt.
+- Pace usage across Opus, Neon, and Fable to each plan's limits. When one
+  model family runs short, shift work toward the other active defaults. If no
+  work remains, give Opus, Neon, or Fable a deep improvement task, such as
+  finding implicit state machines or finding and fixing deep debt.
 - Start each unit of work in a fresh thread with a self-contained brief. Do not
   hand new work to a long, finished lane thread.
 - A lead coordinating other agents follows `.agents/skills/lead-orchestration`.

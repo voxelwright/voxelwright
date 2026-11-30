@@ -46,13 +46,13 @@ export interface PlayHud {
 const JUMP_SVG = '<svg class="hud-ic ic-jump" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 15V5"/><path d="M5.5 9.5L10 5l4.5 4.5"/></svg>'
 const CHUTE_SVG = '<svg class="hud-ic ic-chute" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5a7 7 0 0 1 14 0H3z"/><path d="M4.5 10.5L10 16.5l5.5-6"/><path d="M10 10.5v6"/></svg>'
 const FLY_SVG = '<svg class="hud-ic ic-fly" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 13c2.5-5 6-7.5 15-8-1.8 4.2-4.8 7-9.2 7.5"/><path d="M7.5 12.5L5 16.5"/></svg>'
-const WALK_SVG = '<svg class="hud-ic ic-walk" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 4.5v10.5"/><path d="M5.5 10.5L10 15l4.5-4.5"/><path d="M5 17.5h10"/></svg>'
+const WALK_SVG = '<svg class="hud-ic ic-walk" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10.5" cy="4.2" r="1.6"/><path d="M10 6.5l-1 4.5-2.8 5"/><path d="M9.5 10l2.8 2 1.2 4"/><path d="M7 9l3.2-1.5 2.8 1.5"/></svg>'
 const DOWN_SVG = '<svg class="hud-ic" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 5v10"/><path d="M5.5 10.5L10 15l4.5-4.5"/></svg>'
 const DRIVE_ICONS: Record<string, string> = {
-  // Pedals as pedals (#140): each a treaded plate hinged at its foot, seen from the seat; Gas tall and narrow, Brake broad.
-  gas: '<svg class="hud-ic ic-gas" viewBox="0 0 24 30" width="24" height="30" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h10l-1.5 21h-7z"/><path d="M9.5 8h5M9.7 12h4.6M9.9 16h4.2M10.1 20h3.8" stroke-width="1.8"/><path d="M5.5 27h13"/></svg>',
-  brake: '<svg class="hud-ic ic-brake" viewBox="0 0 32 26" width="30" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 5h25l-3 13h-19z"/><path d="M9 8.5l.6 6M14 8.5v6M18 8.5v6M23 8.5l-.6 6" stroke-width="1.8"/><path d="M4.5 22h23"/></svg>',
-  drift: '<svg class="hud-ic" viewBox="0 0 20 20" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 15.5c1.5-5 4.5-7 11-7"/><path d="M12.5 5.5L15.5 8.5 12.5 11.5"/><path d="M4.5 11.5c1-2.5 2.8-4 5.5-4.5" opacity="0.55"/></svg>',
+  // Pedals as pedals (#140): Gas ribbed vertical pedal; Brake disc rotor with caliper arcs; Drift twin skid tracks.
+  gas: '<svg class="hud-ic ic-gas" viewBox="0 0 24 30" width="22" height="26" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h10l-1.5 21h-7z"/><path d="M9.5 8h5M9.7 12h4.6M9.9 16h4.2M10.1 20h3.8" stroke-width="1.8"/><path d="M5.5 27h13"/></svg>',
+  brake: '<svg class="hud-ic ic-brake" viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="2.2"/><path d="M5.5 7.5a8.5 8.5 0 0 1 4-3.8" stroke-width="3"/><path d="M18.5 16.5a8.5 8.5 0 0 1-4 3.8" stroke-width="3"/></svg>',
+  drift: '<svg class="hud-ic ic-drift" viewBox="0 0 22 22" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 17c1-4 3.5-6.5 8-9"/><path d="M9.5 18c1-4 3.5-6.5 8-9"/><path d="M4.5 12.5c.6-2 1.8-3.6 3.5-4.8" opacity="0.55"/></svg>',
   horn: '<svg class="hud-ic" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5h3.2L12 5v10l-5.3-3.5H3.5z"/><path d="M15 7.5a3.5 3.5 0 0 1 0 5"/><path d="M17 5.5a6.5 6.5 0 0 1 0 9" opacity="0.6"/></svg>',
   cam: '<svg class="hud-ic" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="6" width="10.5" height="8" rx="1.5"/><path d="M13 8.8l4.5-2.3v7L13 11.2z"/></svg>',
   seat: '<svg class="hud-ic" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><circle cx="10" cy="10" r="1.6"/><path d="M4 9.5h4.4M11.6 9.5H16M10 11.6V16"/></svg>',
@@ -123,8 +123,8 @@ html:not(.first)[data-hud]:has(#realm.open) :is(#ask:not(.open), #realm .held),
 html:not(.first)[data-hud].choosing #ask:not(.open) { visibility: hidden !important; }
 
 #realm[data-hud] .help, #realm[data-hud] .stick { display: none !important; }
-/* A thing's cue in the world ("E Take the van", hud.ts) is not drawn over the open Settings panel or radial wheel. */
-html[data-hud]:is(:has(#realm.open), .choosing) #over > #cues { visibility: hidden; }
+/* A thing's cue in the world ("E Take the van", hud.ts) is not drawn over the open Settings drawer or radial wheel. */
+html[data-hud]:is(.drawer, .choosing) #over > #cues { visibility: hidden; }
 /* The street's name steps aside while the line to say something on is open (on a phone on its side they share the top). */
 html[data-hud]:has(#realm .egg-line:not([hidden])) #where { visibility: hidden; }
 
@@ -148,6 +148,7 @@ html:not(.first)[data-hud] #realm .act .up.chute {
 
 /* Settings gear button (first view and play): crisp low-profile slim voxel key with inlaid pearl-ivory gear relief. */
 html[data-hud] #realm .fold {
+  position: absolute;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -265,11 +266,44 @@ html:not(.first)[data-hud="wheel"].away #realm .held { opacity: 0.78; }
   color: #f4f7fc;
 }
 #realm .toolkey { touch-action: none; }
+html.in-interior #realm :is(.held, .tools) { display: none !important; }
+html.in-interior #where { display: none !important; }
+html[data-hud] #realm .time-stop-pill {
+  position: absolute;
+  left: 50%;
+  top: max(18px, calc(env(safe-area-inset-top, 0px) + 14px));
+  transform: translateX(-50%);
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-radius: 3px;
+  border: 1.5px solid rgba(160, 200, 255, 0.52);
+  background: rgba(16, 24, 38, 0.84);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: #e6f0ff;
+  font: 700 11.5px/1.1 var(--hud-font);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  pointer-events: auto;
+  cursor: pointer;
+  touch-action: manipulation;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
+  white-space: nowrap;
+  transition: transform 0.1s ease-out, background 0.14s ease-out;
+}
+html[data-hud] #realm .time-stop-pill:active { transform: translateX(-50%) scale(0.97); }
+html[data-hud] #realm .time-stop-pill[hidden] { display: none; }
+@media (pointer: coarse) and (orientation: portrait) {
+  html[data-hud] #realm .time-stop-pill { top: calc(env(safe-area-inset-top, 0px) + 130px); }
+}
 
 /* ── context & quiet ── */
 #realm[data-hud="context"] .tools { left: auto; right: max(16px, env(safe-area-inset-right)); bottom: auto; top: 50%; transform: translateY(-50%); }
 #realm[data-hud="quiet"] .tools { left: auto; right: max(16px, env(safe-area-inset-right)); bottom: auto; top: 50%; transform: translateY(-50%); transition: opacity 0.3s ease-out; }
-html[data-hud].hung #aim, html.choosing #aim, html.drawer #aim, html:has(#ask.open) #aim { visibility: hidden; }
+html[data-hud].hung #aim, html[data-hud].aim-body #aim, html.choosing #aim, html.drawer #aim, html:has(#ask.open) #aim { visibility: hidden; }
 #realm[data-hud="quiet"]:not(.flash) .tools { opacity: 0; pointer-events: none; }
 @media (pointer: fine) { html[data-hud="quiet"]:not(.away) #realm[data-hud="quiet"] .tools { opacity: 1; pointer-events: auto; } }
 
@@ -324,12 +358,13 @@ html:not(.first)[data-hud] #ask.open #ask-row .ask-voxel { display: none; }
     cursor: pointer;
   }
   html:not(.first)[data-hud] #ask:not(.open) :is(#ask-picture, #ask-camera, #ask-which) { display: none; }
-  html:not(.first) #where { bottom: calc(env(safe-area-inset-bottom, 0px) + 176px) !important; left: max(20px, env(safe-area-inset-left)) !important; font-size: 13px !important; letter-spacing: 0.01em; }
-  html[data-hud] [data-panel="wand-take"] { bottom: calc(env(safe-area-inset-bottom, 0px) + 206px); left: max(18px, env(safe-area-inset-left)); }
+  html:not(.first) #where { bottom: calc(env(safe-area-inset-bottom, 0px) + 184px) !important; left: max(20px, env(safe-area-inset-left)) !important; font-size: 13px !important; letter-spacing: 0.01em; }
+  html[data-hud] [data-panel="wand-take"] { bottom: calc(env(safe-area-inset-bottom, 0px) + 214px); left: max(18px, env(safe-area-inset-left)); }
 }
 
-/* Street name: appears smoothly on arrival and fades out cleanly. */
-html[data-hud] #where { transition: opacity 0.55s ease-out; }
+/* Street name: appears smoothly on arrival and fades out cleanly with crisp backdrop contrast. */
+html[data-hud] #where { transition: opacity 0.55s ease-out; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.88), 0 0 8px rgba(0, 0, 0, 0.6); }
+html[data-hud] #where > div:not(:empty) { display: inline-block; padding: 2px 8px; border-radius: 6px; background: rgba(12, 16, 24, 0.48); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); }
 html[data-hud]:not(.arrived) #where { opacity: 0; }
 
 /* The line to say something on (eggs.ts) at the top, in the middle. */
@@ -346,6 +381,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
 @media (pointer: coarse) {
   #realm[data-hud] .act { position: absolute; inset: 0; display: block; pointer-events: none !important; }
   #realm[data-hud] .act .fly { display: contents; }
+  #realm[data-hud] .act :is(.use, .up, .down, .walks) { top: auto; }
   #realm[data-hud] .act :is(.use, .up, .down, .walks, .toolkey) {
     position: absolute;
     right: calc(env(safe-area-inset-right, 0px) + 14px + var(--x) - var(--w) / 2);
@@ -369,7 +405,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     gap: 2px;
   }
   #realm[data-hud] .act .hud-lbl { font: 600 9.5px/1 var(--hud-font); letter-spacing: 0.02em; opacity: 0.9; }
-  html:not(.first)[data-hud] #realm .act .use {
+  #realm[data-hud] .act .use {
     --w: 58px;
     --h: 58px;
     --x: 29px;
@@ -382,6 +418,9 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   #realm[data-hud] .act .up { --y: 94px; }
   #realm[data-hud] .act .walks { --y: 154px; }
   #realm[data-hud] .act .down { --y: 214px; }
+  html.flying #realm[data-hud] .act .down { --y: 94px; }
+  html.flying #realm[data-hud] .act .up { --y: 154px; }
+  html.flying #realm[data-hud] .act .walks { --y: 214px; }
   #realm[data-hud] .act .down[hidden] { display: none; }
 
   /* Contextual icon swapping on mobile action keys. */
@@ -408,9 +447,12 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   @media (orientation: landscape) {
     #realm[data-hud] .act .use { --w: 56px; --h: 56px; --x: 28px; --y: 28px; }
     #realm[data-hud] .act :is(.up, .down, .walks) { --w: 46px; --h: 46px; }
-    #realm[data-hud] .act .up { --x: 90px; --y: 28px; }
-    #realm[data-hud] .act .walks { --x: 28px; --y: 90px; }
-    #realm[data-hud] .act .down { --x: 90px; --y: 90px; }
+    #realm[data-hud] .act .up { --x: 94px; --y: 28px; }
+    #realm[data-hud] .act .walks { --x: 28px; --y: 96px; }
+    #realm[data-hud] .act .down { --x: 94px; --y: 96px; }
+    html.flying #realm[data-hud] .act .up { --x: 94px; --y: 96px; }
+    html.flying #realm[data-hud] .act .down { --x: 94px; --y: 28px; }
+    html.flying #realm[data-hud] .act .walks { --x: 28px; --y: 96px; }
     #realm[data-hud] .act .toolkey {
       --w: 112px;
       --h: 44px;
@@ -425,6 +467,8 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   }
 
   #realm[data-hud].open .act .toolkey { display: none; }
+  html.in-interior #realm[data-hud] .act :is(.use, .up, .down, .walks, .toolkey) { display: none !important; }
+  html.in-interior [data-panel="summon"] { display: none !important; }
   #realm[data-hud].choosing .act .toolkey { opacity: 0; }
   #realm[data-hud].choosing .act :is(.use, .up, .down, .walks) { visibility: hidden; }
   html:not(.first)[data-hud="wheel"] #realm .held,
@@ -433,7 +477,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
 
   /* Contextual auto-dimming when idle so the city shines through. */
   #realm[data-hud="quiet"].rest .act :is(.use, .up, .down, .walks, .toolkey) { opacity: 0.22; }
-  #realm[data-hud="wheel"].rest .act :is(.use, .up, .down, .walks, .toolkey) { opacity: 0.7; }
+  #realm[data-hud="wheel"].rest .act :is(.use, .up, .down, .walks, .toolkey) { opacity: 0.93; }
   html[data-hud="wheel"].away #realm .fold { opacity: 0.86 !important; pointer-events: auto !important; }
   html[data-hud="wheel"].away #ask:not(.open) { opacity: 0.72 !important; pointer-events: auto !important; }
 
@@ -447,10 +491,10 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     min-block-size: 44px;
   }
 
-  /* Servers / lobby tag on touch: tucked cleanly under the top-left minimap. */
+  /* Servers / lobby tag on touch: tucked cleanly under the top-left minimap and street name. */
   html:not(.first)[data-hud] #realm .lobbies,
   html:not(.first)[data-hud] #lobby-tag {
-    top: calc(env(safe-area-inset-top, 0px) + 96px);
+    top: calc(env(safe-area-inset-top, 0px) + 128px);
     left: max(14px, calc(env(safe-area-inset-left) + 14px));
     block-size: 36px;
     min-block-size: 36px;
@@ -491,12 +535,13 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     html:not(.first)[data-hud] #realm .sky,
     html:not(.first)[data-hud] #realm.folds .sky,
     html:not(.first)[data-hud] #realm .sky:has(.part.res) {
-      top: max(18px, calc(env(safe-area-inset-top, 0px) + 12px));
-      left: calc(max(12px, env(safe-area-inset-left, 0px)) + 12px);
+      top: max(14px, calc(env(safe-area-inset-top, 0px) + 10px));
+      left: max(12px, calc(env(safe-area-inset-left, 0px) + 10px));
       right: auto;
-      inline-size: min(calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 96px), 540px);
+      inline-size: min(calc(100vw - max(12px, env(safe-area-inset-left, 0px)) - max(12px, env(safe-area-inset-right, 0px)) - 76px), 636px);
       padding-block: calc(var(--vx) * 2.5);
       gap: calc(var(--vx) * 2);
+      column-gap: calc(var(--vx) * 4);
     }
     html[data-hud] [data-panel="wand"] { top: 68px; }
     html:not(.first)[data-hud] #realm .egg-line {
@@ -510,7 +555,8 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
 
   /* Wand key (non-wheel modes) & wand bar. */
   /* (Under the street's name, which stands at the top left by touch; 44 px tall to hit, game-hud rule 16.) */
-  html[data-hud] [data-panel="wand-take"] { bottom: auto; top: calc(env(safe-area-inset-top, 0px) + 124px); left: max(14px, calc(env(safe-area-inset-left) + 14px)); }
+  /* (138: the name's pill ends near 125, and the key's raised voxel cap needs a clear gap under it, as on its side.) */
+  html[data-hud] [data-panel="wand-take"] { bottom: auto; top: calc(env(safe-area-inset-top, 0px) + 138px); left: max(14px, calc(env(safe-area-inset-left) + 14px)); }
   html:not(.first)[data-hud] [data-panel="wand-take"] button.vx-button { block-size: 44px; min-block-size: 44px; }
   html[data-hud] [data-panel="wand-take"] .vx-kbd { display: none; }
   /* (Upright with a wand key, context and quiet, under that key; with the wheel, and on its side, where it was: lower it
@@ -522,9 +568,26 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   html[data-hud].drawer :is([data-panel="wand-take"], #where, #realm .lobbies, #lobby-tag, #ask:not(.open), #realm .act :is(.use, .up, .down, .walks, .toolkey)) { visibility: hidden; }
   html:not(.first)[data-hud] #where {
     bottom: auto !important;
-    top: calc(env(safe-area-inset-top, 0px) + 94px) !important;
+    top: calc(env(safe-area-inset-top, 0px) + 104px) !important;
     left: max(16px, calc(env(safe-area-inset-left) + 16px)) !important;
     font-size: 12.5px !important;
+  }
+  @media (orientation: landscape) {
+    html:not(.first)[data-hud] #where { top: calc(env(safe-area-inset-top, 0px) + 108px) !important; }
+    /* (The street's name stands 4 px lower on its side, under the wider minimap: the wand key under it goes down with it,
+       and a few px more, so its voxel cap clears the name's pill.) */
+    html[data-hud] [data-panel="wand-take"] { top: calc(env(safe-area-inset-top, 0px) + 142px); }
+    html:not(.first)[data-hud]:not(.driving):has([data-panel="phone-toast"].show) #where {
+      max-inline-size: min(176px, calc(50vw - max(180px, env(safe-area-inset-left, 0px) + 180px)));
+      overflow: hidden;
+    }
+    html:not(.first)[data-hud]:not(.driving):has([data-panel="phone-toast"].show) #where > div {
+      box-sizing: border-box;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-inline-size: 100%;
+    }
   }
 
   /* On-foot bottom-left utility slot beside ✦ (Summon Car G): vanishes while steering, riding, choosing, or drawer open. */
@@ -565,15 +628,25 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     padding: 0;
     pointer-events: auto;
   }
-  html[data-hud].driving [data-panel="living"] .drive-util .vx-button { opacity: 0.82; transition: opacity 0.2s ease-out; }
+  html[data-hud].driving [data-panel="living"] .drive-util .vx-button { opacity: 0.92; transition: opacity 0.2s ease-out; }
   html[data-hud].driving [data-panel="living"] .vx-button[aria-pressed="true"] { opacity: 1; }
-  html[data-hud="wheel"].away.driving [data-panel="living"] .drive-util .vx-button:not([aria-pressed="true"]) { opacity: 0.64; }
+  html[data-hud="wheel"].away.driving [data-panel="living"] .drive-util .vx-button:not([aria-pressed="true"]) { opacity: 0.78; }
   html[data-hud].driving [data-panel="living"] .vx-button .vx-label {
     display: inline-flex;
     align-items: center;
     justify-content: center;
   }
   html[data-hud].driving [data-panel="living"] .vx-button .hud-lbl { display: none; }
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button:is([data-act="gas"], [data-act="brake"], [data-act="drift"], [data-act="boost"]) .vx-label {
+    flex-direction: column;
+    gap: 2px;
+  }
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button:is([data-act="gas"], [data-act="brake"], [data-act="drift"], [data-act="boost"]) .hud-lbl {
+    display: block;
+    font: 700 9px/1 var(--hud-font);
+    letter-spacing: 0.02em;
+    opacity: 0.92;
+  }
   html[data-hud].driving [data-panel="living"] [data-act="seat"] { display: none !important; }
   html[data-hud].driving [data-panel="living"] [data-act="repair"][hidden] { display: none !important; }
 
@@ -591,7 +664,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   html[data-hud].driving [data-panel="living"] .drive-util .vx-button {
     inline-size: 44px;
     block-size: 44px;
-    opacity: 0.76;
+    opacity: 0.88;
   }
   html[data-hud].driving [data-panel="living"] .drive-util [data-act="repair"] {
     position: fixed;
@@ -599,14 +672,20 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     right: max(14px, calc(env(safe-area-inset-right, 0px) + 14px));
     opacity: 0.92;
   }
-  /* Keep street name neatly under the top-left minimap on portrait while driving so it never meets the top-right utility rail. */
+  /* Keep street name neatly beside the left Phone button on portrait while driving without overlapping or truncating. */
   @media (orientation: portrait) {
     html:not(.first)[data-hud].driving #where {
       display: block;
-      max-inline-size: 132px;
+      top: calc(env(safe-area-inset-top, 0px) + 139px) !important;
+      left: calc(max(14px, env(safe-area-inset-left, 0px) + 14px) + 52px) !important;
+      max-inline-size: calc(100vw - 134px);
+      overflow: hidden;
+    }
+    html:not(.first)[data-hud].driving #where > div {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+      max-inline-size: 100%;
     }
   }
   @media (orientation: landscape) {
@@ -770,6 +849,19 @@ export function playHud(o: {
   root.append(held)
   const toolkey = Object.assign(document.createElement('button'), { className: 'vx-button toolkey', type: 'button', innerHTML: '<span class="ic"></span><span class="name"></span>' })
   root.querySelector('.act')?.append(toolkey)
+  const timeStopPill = Object.assign(document.createElement('button'), {
+    type: 'button',
+    className: 'time-stop-pill',
+    hidden: true,
+    textContent: coarse.matches ? 'TIME STOPPED · Tap to resume' : 'TIME STOPPED · T to resume',
+  })
+  timeStopPill.setAttribute('role', 'status')
+  timeStopPill.setAttribute('aria-label', 'Resume time')
+  timeStopPill.addEventListener('click', (e) => {
+    e.stopPropagation()
+    ;(globalThis as { engine?: { rewind?: { end?: () => void } } }).engine?.rewind?.end?.()
+  })
+  root.append(timeStopPill)
   adoptOne(held)
   adoptOne(toolkey)
   const next = (step: number) => { const n = o.tools.length; o.pickTool((((o.tool() + step) % n) + n) % n) }
@@ -978,6 +1070,7 @@ export function playHud(o: {
   let looked = false, floatShown = false, askWasOpen = false, lastTouch = coarse.matches
   const did = { chute: 0, flew: false, landed: 0 }
   let wasOn = true, wasCanopy = false, flyingSince = 0, afootMs = 0, offSince = 0
+  let aimMetAt = -Infinity
   const place = (el: HTMLElement, x: number, y: number) => { el.style.translate = `${Math.round(x)}px ${Math.round(y)}px` }
   o.watch((gap) => {
     flushKit()
@@ -999,13 +1092,23 @@ export function playHud(o: {
       askWasOpen = askOpen
       if (html.classList.contains('riding')) {
         const driving = html.classList.contains('driving')
-        for (const el of document.querySelectorAll<HTMLElement>('[data-panel="living"] :is(.vx-button, .vx-recess)')) {
-          if (driving && coarse.matches) {
+        const els = document.querySelectorAll<HTMLElement>('[data-panel="living"] :is(.vx-button, .vx-recess)')
+        // Pass 1: icon decoration (DOM writes only) before reading layout to avoid 12x style/layout thrashing on mount (#255).
+        if (driving && coarse.matches) {
+          for (const el of els) {
             const act = el.dataset.act ?? ''
             if (DRIVE_ICONS[act]) decorateAction(el, DRIVE_ICONS[act], el.textContent?.trim() || act)
           }
-          if (!el.hasAttribute('data-vx-live') && el.offsetWidth && el.offsetHeight) o.ui.kit.adopt(el)
         }
+        // Pass 2: budget kit.adopt() to 2 buttons per frame so mounting a vehicle on mobile never stalls the main thread.
+        const toAdopt: HTMLElement[] = []
+        for (const el of els) {
+          if (!el.hasAttribute('data-vx-live') && el.offsetWidth && el.offsetHeight) {
+            toAdopt.push(el)
+            if (toAdopt.length >= 2) break
+          }
+        }
+        for (const el of toAdopt) o.ui.kit.adopt(el)
       } else {
         for (const el of document.querySelectorAll<HTMLElement>('[data-panel="summon"] .vx-button:not([data-vx-live])')) {
           if (el.offsetWidth && el.offsetHeight) o.ui.kit.adopt(el)
@@ -1029,6 +1132,13 @@ export function playHud(o: {
     const now = performance.now(), s = safe(), vw = innerWidth, vh = innerHeight, touch = coarse.matches
     b = body()
     const all = parts()
+    // The aim's dot is not laid over the body: where the eye comes in close behind it (a thumb on the body walks it
+    // back, on a phone on its side) the middle of the picture is the body, and the body is the mark then. (The dot as
+    // drawn, index.html #aim: 5 px and its 1 px ring. Standing on a phone on its side the head is 4 px under it.)
+    // It comes back only once clear for 300 ms: walking, the head bobs across it (10 times a second, measured).
+    const dot: Box = { left: vw / 2 - 3.5, top: vh / 2 - 3.5, right: vw / 2 + 3.5, bottom: vh / 2 + 3.5 }
+    if (all.some((p) => meets(dot, p))) aimMetAt = now
+    html.classList.toggle('aim-body', now - aimMetAt < 300)
     // The tool's name and crisp icon on its keys (and on the mobile Use button).
     const t = current()
     if (t !== shownTool) {
@@ -1053,26 +1163,27 @@ export function playHud(o: {
       if (useIc && !useIc.firstElementChild) useIc.innerHTML = toolSvg(name(t))
     }
     // What has been done, for the cues.
+    const inInterior = html.classList.contains('in-interior')
     if (o.me.canopy && !wasCanopy) did.chute++
     wasCanopy = o.me.canopy
     // (Riding takes the body off its feet and puts it down again: that is neither a flight nor a landing.)
-    if (o.vehicle?.()) wasOn = true
+    if (o.vehicle?.() || inInterior) wasOn = true
     else {
       if (!o.me.on && wasOn) { did.flew = true; flyingSince = now }
       if (o.me.on && !wasOn) did.landed++
       wasOn = o.me.on
     }
     // (Off one's feet for more than half a second is a fall; a hop on a roof is over before then.)
-    const off = o.me.on && o.me.aloft && !o.me.canopy
+    const off = !inInterior && o.me.on && o.me.aloft && !o.me.canopy
     if (!off) offSince = 0
     else if (!offSince) offSince = now
     const falling = off && now - offSince > 500
-    const cueChute = falling && did.chute < 3
+    const cueChute = !inInterior && falling && did.chute < 3
     // On mobile the Fly button is already visible in the thumb cluster: no redundant floating banner over the character.
     // On desktop show a brief, subtle [B] Fly cue for 12s of on-foot time on first arrival.
-    if (!o.vehicle?.() && o.me.on && !o.me.aloft) afootMs += Math.min(gap, 100)
-    const cueFly = !touch && !o.vehicle?.() && o.me.on && !o.me.aloft && !did.flew && afootMs < 12_000
-    const cueLand = !touch && !o.me.on && did.landed < 2 && now - flyingSince < 5000
+    if (!inInterior && !o.vehicle?.() && o.me.on && !o.me.aloft) afootMs += Math.min(gap, 100)
+    const cueFly = !inInterior && !touch && !o.vehicle?.() && o.me.on && !o.me.aloft && !did.flew && afootMs < 12_000
+    const cueLand = !inInterior && !touch && !o.me.on && did.landed < 2 && now - flyingSince < 5000
     if (cueChute) say(chute, touch ? 'Chute' : 'Space', 'Parachute')
     if (cueFly) say(fly, 'B', 'Fly')
     if (cueLand) say(land, 'B', 'Walk')
@@ -1098,11 +1209,11 @@ export function playHud(o: {
         if (right >= room || left >= room) {
           x = right >= room ? b.right + up + gap : b.left - bleed - gap - w
           y = Math.max(s.top + 72, Math.min(vh - s.bottom - h - 120, (b.top + b.bottom) / 2 - h))
-        } else { x = (b.left + b.right - w) / 2; y = Math.max(s.top + 88, b.top - h - bleed - 28) }
-      } else { x = (vw - w) / 2; y = vh * 0.62 }
+        } else { x = (b.left + b.right - w) / 2; y = Math.max(s.top + 88 + up, b.top - h - bleed - 56) }
+      } else { x = (vw - w) / 2; y = Math.max(s.top + 72, vh - s.bottom - h - 78) }
       x = Math.max(s.left + 12 + up, Math.min(vw - s.right - 12 - w - bleed, x))
-      // Clear of the keys, minimap and ask pill too: where the cue would meet one, it goes up above them.
-      const keys = [...root.querySelectorAll<HTMLElement>('.act .use, .act .up, .act .down, .act .walks, .act .toolkey, .held'), ...document.querySelectorAll<HTMLElement>('#minimap, #ask-row')].filter((el) => el.offsetParent).map((el) => { const r = el.getBoundingClientRect(), k = solidOf(el); return { left: r.left - k.lift - k.bleed, top: r.top - k.lift - k.bleed, right: r.right + k.bleed, bottom: r.bottom + k.bleed } })
+      // Clear of the keys, minimap, street name, phone trigger and ask pill too: where the cue would meet one, it goes up above them.
+      const keys = [...root.querySelectorAll<HTMLElement>('.act .use, .act .up, .act .down, .act .walks, .act .toolkey, .held'), ...document.querySelectorAll<HTMLElement>('#minimap, #ask-row, #where, [data-panel="phone-trigger"]')].filter((el) => el.offsetParent).map((el) => { const r = el.getBoundingClientRect(), k = solidOf(el); return { left: r.left - k.lift - k.bleed, top: r.top - k.lift - k.bleed, right: r.right + k.bleed, bottom: r.bottom + k.bleed } })
       for (const k of keys) if (x - up < k.right && x + w + bleed > k.left && y - up < k.bottom && y + h + bleed > k.top) y = Math.min(y, k.top - gap - h - bleed)
       y = Math.max(s.top + 20 + up, y)
       place(cues, x, y)
@@ -1160,6 +1271,10 @@ export function playHud(o: {
     html.classList.toggle('arrived', now - arrived < 4500)
     // Under the canopy the middle of the picture is the cloth: the aim's dot is put away until the feet are down.
     html.classList.toggle('hung', o.me.canopy)
+    const frozen = (globalThis as { engine?: { rewind?: { state?: string } } }).engine?.rewind?.state === 'frozen'
+    if (timeStopPill.hidden === frozen) timeStopPill.hidden = !frozen
+    const stopText = touch ? 'TIME STOPPED · Tap to resume' : 'TIME STOPPED · T to resume'
+    if (frozen && timeStopPill.textContent !== stopText) timeStopPill.textContent = stopText
   })
   return { mode, body, parts, get choosing() { return open }, choose: (on) => { byHold = false; choose(on) } }
 }

@@ -1310,6 +1310,7 @@ export interface RestirStats {
 
 export interface RestirDIPass {
   /** Dispatches Pass 1 (RIS + shadow ray), Pass 2 (Temporal reuse), and Pass 3 (Spatial reuse + shade). */
+  /** `timing` is for a bench alone (#255): the page's own frames leave it out, because on Metal a frame whose ReSTIR passes write timestamps can fail as "Insufficient Memory" and take the device with it. */
   dispatch(encoder: GPUCommandEncoder, input: RestirDispatchInput, timing?: RestirTimingWrites): GPUTextureView
   /** Marks temporal history invalid so the next dispatch starts fresh without blending stale history. */
   reset(): void

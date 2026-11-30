@@ -366,6 +366,8 @@ export interface Needs {
   kept?(box: number[] | null): void
   /** How many edits the world holds. */
   done(): number
+  /** Optional list of edits with bounding boxes so distant edits never force distant billboards to rescan voxels (#255). */
+  edits?(): readonly { box: readonly number[] }[]
   kind(x: number, y: number, z: number): number
   /** Where feet would stand at a column and what the ground itself is, cells; what its top is made of. */
   feet(x: number, z: number): number
@@ -439,13 +441,14 @@ export async function boards(o: Needs): Promise<Boards> {
     // Past where the far model's faces take over, a board's cells are not drawn: nor is its screen.
     const reach = o.reach()
     let turned = false
+    let paintedFar = 0
     for (const s of stood.values()) {
       if (!s.shape) continue
       // A lettering board: its cells, or from too far for them its face (`asCells`), painted again if the world changed under it.
       // (Each frame, as a far face is made again when its size changes and a reset lays the boards again.)
       if (s.screen) s.screen.unlit = dark
       if (s.far) s.far.unlit = dark
-      if (s.far) { const face = !asCells(s, view.eye), dusk = (dark ? 'dark ' : '') + (glow.power[s.b.id] ?? []).map((p) => Math.round(Math.min(1, p) * 8)).join(''); if (face !== s.faced) { s.faced = face; turned = true } s.far.hidden = !face; if (face) { const cell = o.cell(s.shape.middle[0], s.shape.middle[1], s.shape.middle[2]); s.far.push = Number.isFinite(cell) ? cell * 1.8 : 0 } if (face && s.stale) paintFar(s, true); else if (face && dusk !== s.dusk) { s.dusk = dusk; inkFar(s) } }
+      if (s.far) { const face = !asCells(s, view.eye), dusk = (dark ? 'dark ' : '') + (glow.power[s.b.id] ?? []).map((p) => Math.round(Math.min(1, p) * 8)).join(''); if (face !== s.faced) { s.faced = face; turned = true } s.far.hidden = !face; if (face) { const cell = o.cell(s.shape.middle[0], s.shape.middle[1], s.shape.middle[2]); s.far.push = Number.isFinite(cell) ? cell * 1.8 : 0 } if (face && s.stale && paintedFar < 1) { paintFar(s, true); paintedFar++ } else if (face && dusk !== s.dusk) { s.dusk = dusk; inkFar(s) } }
       if (!s.screen) continue
       if (s.b.type === 'digital') {
         s.screen.hidden = reach > 0 && Math.hypot(s.shape.middle[0] - view.eye[0], s.shape.middle[2] - view.eye[2]) > reach
@@ -656,12 +659,36 @@ export async function boards(o: Needs): Promise<Boards> {
       cells: l.squares.filter((q) => q.lit).map((q) => [sh.middle[0] + sh.right[0] * (q.along - 0.5), q.y + 0.5, sh.middle[2] + sh.right[2] * (q.along - 0.5)] as [number, number, number]),
     }
   })
-  // What stands of each lettering board's lamp, twice a second when edits have occurred: a halo only over the cells of it that are there.
+  const boxesOverlap = (a: readonly number[], b: readonly number[], pad = 2) =>
+    a[0] <= b[3] + pad && a[3] >= b[0] - pad &&
+    a[1] <= b[4] + pad && a[4] >= b[1] - pad &&
+    a[2] <= b[5] + pad && a[5] >= b[2] - pad
+
+  /** Boards whose voxel box overlaps any edit added between `from` and `to` (empty when edits shrank on world reset). */
+  const touchedBoards = (from: number, to: number): Stood[] => {
+    if (to <= from) return []
+    if (!o.edits) return [...stood.values()]
+    const list = o.edits()
+    const start = Math.max(0, from), end = Math.min(to, list.length)
+    if (start >= end) return []
+    const out: Stood[] = []
+    for (const s of stood.values()) {
+      const box = s.shape?.box
+      if (!box) continue
+      for (let i = start; i < end; i++) {
+        if (boxesOverlap(list[i].box, box)) { out.push(s); break }
+      }
+    }
+    return out
+  }
+
+  // What stands of each lettering board's lamp, twice a second when edits touched it: a halo only over the cells of it that are there.
   setInterval(() => {
     const n = o.done()
     if (n === standingEdits) return
+    const touched = touchedBoards(standingEdits, n)
     standingEdits = n
-    for (const s of stood.values()) {
+    for (const s of touched) {
       const sh = s.shape
       if (s.b.type !== 'lettering' || !sh?.letters) continue
       glow.standing(s.b.id, sh.letters.filter((l): l is Laid => !!l).map((l) => l.squares.filter((q) => q.lit).map(({ along, y }) => (o.kind(Math.floor(sh.middle[0] + sh.right[0] * along - sh.normal[0] * 0.5), Math.floor(y), Math.floor(sh.middle[2] + sh.right[2] * along - sh.normal[2] * 0.5)) & 15) === LAMP)))
@@ -718,8 +745,8 @@ export async function boards(o: Needs): Promise<Boards> {
     return { letters: `${lit}/${n}`, whole: lit === n }
   }
   /** Each tile of a screen shows while the housing behind its middle is there. */
-  const masks = () => {
-    for (const s of stood.values()) {
+  const masks = (only: Iterable<Stood> = stood.values()) => {
+    for (const s of only) {
       if (!s.screen || !s.shape || s.b.type !== 'digital') continue
       const sh = s.shape, [cols, rws] = s.tiles
       let mask = 0
@@ -735,10 +762,18 @@ export async function boards(o: Needs): Promise<Boards> {
       s.screen.mask = mask >>> 0
     }
   }
-  // Asked only when the world has changed since: nothing a frame.
+  // Asked only when edits actually touched a board's box: nothing a frame, and distant blasts never evict main-thread WASM sectors.
   seenEdits = o.done()
   standingEdits = seenEdits
-  setInterval(() => { const n = o.done(); if (n !== seenEdits) { seenEdits = n; masks(); for (const s of stood.values()) if (s.far) s.stale = true } }, 400)
+  setInterval(() => {
+    const n = o.done()
+    if (n === seenEdits) return
+    const touched = touchedBoards(seenEdits, n)
+    seenEdits = n
+    if (!touched.length) return
+    masks(touched)
+    for (const s of touched) if (s.far) s.stale = true
+  }, 400)
 
   // ── The plane and its banner ──
   const whole_ = o.file.banner ?? null, shape0 = o.canvas.getBoundingClientRect()
@@ -1162,7 +1197,7 @@ export async function boards(o: Needs): Promise<Boards> {
   return {
     records,
     get edits() { return laid },
-    relay() { laid = 0; for (const s of stood.values()) stand(s, true); seenEdits = -1 },
+    relay() { laid = 0; for (const s of stood.values()) stand(s, true); seenEdits = o.done(); standingEdits = seenEdits },
     fly, open, where, marks, standing, propose, listed, glow,
     light(id, lit) { const s = stood.get(id); if (!s?.far || (s.lit ?? 0) === lit) return; s.lit = lit; inkFar(s) },
     faced: (id) => stood.get(id)?.faced === true,

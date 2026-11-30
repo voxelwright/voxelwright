@@ -45,6 +45,11 @@ const meant = words.meant as unknown as (text: string, shelf: Entry[]) => { entr
 const shown = seen.shown as unknown as (thing: unknown, facing: string) => Looks, compiled = cores.compiled as unknown as (core: string) => Promise<WebAssembly.Module>
 const served = servedWorld.served as unknown as (address: string, f: (path: string, init?: RequestInit) => Promise<Response>, name: string) => object
 const beside = places.beside as unknown as (rows: Row[]) => V3, bounds = places.bounds as unknown as (rows: Row[]) => [V3, V3], editOf = places.edit as unknown as (rows: Row[], kind?: number, grain?: number) => number[], samples = places.samples as unknown as (rows: Row[]) => number[][]
+const towards = places.towards as unknown as (spot: V3, eye: V3) => string, outOf = places.outOf as unknown as (facing: string) => [number, number]
+/** Afternoon sun direction for San Francisco (sf/realm.json `air.sun`), used to steer wishes out of tall sign shadows into sunlit open space (#9). */
+const SF_SUN: V3 = [-0.54006, 0.82279, 0.17708]
+/** How high above a surface (cells = 10 cm) `pageMaker` checks for overhead obstructions such as rooftop signs, awnings, or bridges. */
+const OVERHEAD_SCAN = 220
 /** What the page lends the maker (main.ts, in the bar's wiring). */
 export interface Seam {
   /** This page's own core: told of every edit it lays. */
@@ -104,6 +109,115 @@ export function pageMaker(seam: Seam): PageMaker {
 
   // ── The world, as the maker asks it (make/maker.mjs `World`) ──
   const kind = (x: number, y: number, z: number) => core.world_kind(x, y, z)
+  /** Whether `own.tops` treats overhead obstructions (elevated signs, beams, awnings) above `from` as taken. */
+  let checkOverhead = true
+  const surfaceAt = (x: number, z: number, fromY: number): { y: number; mat: number } | null => {
+    for (let y = fromY; y >= fromY - 120; y--) {
+      const k = kind(x, y, z)
+      if (k) return { y, mat: k & 15 }
+    }
+    return null
+  }
+  const overheadAt = (x: number, y: number, z: number, startY = y + 18): number => {
+    for (let oy = Math.max(y + 18, startY); oy <= y + OVERHEAD_SCAN; oy += 2) {
+      if (kind(x, oy, z)) return oy
+    }
+    return 0
+  }
+  const sunlitAt = (x: number, y: number, z: number): boolean => {
+    for (let t = 4; t <= 240; t += 3) {
+      if (kind(Math.floor(x + SF_SUN[0] * t), Math.floor(y + 10 + SF_SUN[1] * t), Math.floor(z + SF_SUN[2] * t))) return false
+    }
+    return true
+  }
+  const clearFootprint = (cx: number, cy: number, cz: number, rx = 20, rz = rx): { ok: boolean; flat: boolean } => {
+    const ys: number[] = []
+    for (let dx = -rx; dx <= rx; dx += 4) for (let dz = -rz; dz <= rz; dz += 4) {
+      const sf = surfaceAt(cx + dx, cz + dz, cy + 16)
+      if (!sf || sf.mat === 5 || Math.abs(sf.y - cy) > 8) return { ok: false, flat: false }
+      if (overheadAt(cx + dx, sf.y, cz + dz)) return { ok: false, flat: false }
+      ys.push(sf.y)
+    }
+    ys.sort((a, b) => a - b)
+    const med = ys[ys.length >> 1] ?? cy
+    const maxY = ys[ys.length - 1] ?? cy
+    return { ok: true, flat: maxY <= med + 1 }
+  }
+  /**
+   * When the visitor looks under an overhang, into a rooftop sign's shadow, or at a sign/wall face (#9), steer the
+   * placement ray onto nearby open, sunlit, level ground/roof within the camera's view. Leaves already-open sunlit
+   * targets untouched.
+   */
+  const openToward = (from: { eye: V3; toward: V3; feet?: V3 }, size?: V3): V3 => {
+    const { eye, toward, feet } = from
+    const len = Math.hypot(toward[0], toward[1], toward[2]) || 1
+    const fwd: V3 = [toward[0] / len, toward[1] / len, toward[2] / len]
+    let hit: V3 | null = null
+    for (let far = 2; far <= 600; far += 1) {
+      const x = Math.floor(eye[0] + fwd[0] * far), y = Math.floor(eye[1] + fwd[1] * far), z = Math.floor(eye[2] + fwd[2] * far)
+      if (kind(x, y, z)) { hit = [x, y, z]; break }
+    }
+    if (hit && (!feet || Math.abs(hit[1] - feet[1]) <= 12) && clearFootprint(hit[0], hit[1], hit[2], 20).ok && sunlitAt(hit[0], hit[1], hit[2])) {
+      return toward
+    }
+    if (!feet) return toward
+    const hlen = Math.hypot(fwd[0], fwd[2]) || 1
+    const hf: [number, number] = [fwd[0] / hlen, fwd[2] / hlen]
+    const hr: [number, number] = [-hf[1], hf[0]]
+    const up: V3 = [fwd[1] * -hf[0], hlen, fwd[1] * -hf[1]]
+    const tanH = Math.tan((58 * Math.PI) / 360)
+    const halfW = size ? Math.ceil(size[0] / 2) + 2 : 18
+    const halfD = size ? Math.ceil(size[2] / 2) + 2 : 20
+    const shiftD = size ? Math.ceil(size[2] / 2) : 16
+    let bestSun: { cx: number; cy: number; cz: number; score: number } | null = null
+    let bestOpen: { cx: number; cy: number; cz: number; score: number } | null = null
+    for (let far = 16; far <= 120; far += 6) {
+      for (let deg = -85; deg <= 85; deg += 8) {
+        const a = (deg * Math.PI) / 180
+        const dx = hf[0] * Math.cos(a) + hr[0] * Math.sin(a)
+        const dz = hf[1] * Math.cos(a) + hr[1] * Math.sin(a)
+        const cx = Math.round(feet[0] + dx * far), cz = Math.round(feet[2] + dz * far)
+        const sf = surfaceAt(cx, cz, feet[1] + 16)
+        if (!sf || sf.mat === 5 || Math.abs(sf.y - feet[1]) > 10) continue
+        // Account for `sited()` shifting the thing's centre away from the eye along its cardinal facing.
+        const facing = towards([cx, sf.y, cz], eye)
+        const [ox, oz] = outOf(facing)
+        const across = facing === 'east' || facing === 'west'
+        const rx = across ? halfD : halfW, rz = across ? halfW : halfD
+        const mx = cx - ox * shiftD, mz = cz - oz * shiftD
+        const msf = surfaceAt(mx, mz, sf.y + 12)
+        if (!msf || msf.mat === 5 || Math.abs(msf.y - sf.y) > 8) continue
+        const fp = clearFootprint(mx, msf.y, mz, rx, rz)
+        if (!fp.ok) continue
+        const vx = mx - eye[0], vy = msf.y + 8 - eye[1], vz = mz - eye[2]
+        const depth = vx * fwd[0] + vy * fwd[1] + vz * fwd[2]
+        if (depth < 18) continue
+        const nx = (vx * hr[0] + vz * hr[1]) / (depth * tanH * 1.5)
+        const ny = (vx * up[0] + vy * up[1] + vz * up[2]) / (depth * tanH)
+        if (Math.abs(nx) > 0.85 || Math.abs(ny) > 0.85) continue
+        let ringClear = 0
+        for (let k = 0; k < 8; k++) {
+          const ra = (k * Math.PI) / 4, rxp = Math.round(mx + Math.cos(ra) * 32), rzp = Math.round(mz + Math.sin(ra) * 32)
+          const rsf = surfaceAt(rxp, rzp, msf.y + 12)
+          if (rsf && rsf.mat !== 5 && Math.abs(rsf.y - msf.y) <= 8 && !overheadAt(rxp, rsf.y, rzp)) ringClear++
+        }
+        let sunCount = 0
+        for (const [px, pz] of [[0, 0], [-14, 0], [14, 0], [0, -14], [0, 14]] as const) {
+          if (sunlitAt(mx + px, msf.y, mz + pz)) sunCount++
+        }
+        const score = sunCount * 40 + (fp.flat ? 60 : 0) + ringClear * 8 - Math.hypot(nx * 1.2, ny) * 35 - Math.abs(far - 44) * 0.4
+        if (sunCount >= 4 && (!bestSun || score > bestSun.score)) bestSun = { cx, cy: sf.y, cz, score }
+        if (!bestOpen || score > bestOpen.score) bestOpen = { cx, cy: sf.y, cz, score }
+      }
+    }
+    const chosen = bestSun ?? bestOpen
+    return chosen ? [chosen.cx - eye[0], chosen.cy - eye[1], chosen.cz - eye[2]] : toward
+  }
+  const withoutOverhead = async <T>(fn: () => Promise<T>): Promise<T> => {
+    const prev = checkOverhead
+    checkOverhead = false
+    try { return await fn() } finally { checkOverhead = prev }
+  }
   /** Living things made here, by their record's id; and the looks the maker kept for them, by the name `keepLook` gave. */
   const bodies = new Map<string, Alive>(), looks = new Map<string, Uint16Array>()
   let looked = 0
@@ -148,6 +262,10 @@ export function pageMaker(seam: Seam): PageMaker {
       for (let z = z0; z < z1; z++) for (let x = x0; x < x1; x++) {
         let y = from, k = 0
         for (; y > from - 400 && !(k = kind(x, y, z)); y--);
+        if (k && checkOverhead) {
+          const oh = overheadAt(x, y, z, from + 1)
+          if (oh) { y = oh; k = 1 }
+        }
         for (const b of near) if (Math.hypot(x + 0.5 - b.at[0], z + 0.5 - b.at[2]) <= b.reach && b.top > (k ? y : -Infinity)) { y = Math.min(Math.floor(b.top), from); k = 1 }
         high.push(k ? y : null); material.push(k & 15)
       }
@@ -209,9 +327,9 @@ export function pageMaker(seam: Seam): PageMaker {
   const journal = { note: async (line: Record<string, unknown>) => { lines.push({ at: new Date().toISOString(), ...line }) }, lines: async () => lines }
 
   /** Where an ask goes: what it aims at, from where the eye was when it was asked. */
-  const where = (target: Target | undefined, from: { eye: V3; toward: V3; feet?: V3 }) => {
+  const where = (target: Target | undefined, from: { eye: V3; toward: V3; feet?: V3 }, size?: V3) => {
     const point = target && 'point' in target ? target.point : target && 'box' in target ? [(target.box[0] + target.box[3]) / 2, target.box[1], (target.box[2] + target.box[5]) / 2] : null
-    const toward = point ? point.map((v, a) => v - from.eye[a]) as V3 : from.toward
+    const toward = point ? point.map((v, a) => v - from.eye[a]) as V3 : openToward(from, size)
     return { from: from.eye, toward: Math.hypot(...toward) > 0 ? toward : from.toward, ...(from.feet ? { feet: from.feet } : {}) }
   }
   /** Things made that no place would take, kept a while for the asker to say where. */
@@ -265,7 +383,11 @@ export function pageMaker(seam: Seam): PageMaker {
       const e = g.entry, thing = await thingOf(e.id), from = seam.eye()
       await seam.hold(from.eye[0], from.eye[2])
       const key = `${e.id} ${from.eye.join()} ${from.toward.map((v) => v.toFixed(2)).join()}`
-      if (!places.has(key)) { places.set(key, placing({ world, where: where(undefined, from), thing }).catch((err: Error) => ({ why: err.message }))); if (places.size > 64) places.delete(places.keys().next().value!) }
+      if (!places.has(key)) {
+        const w = where(undefined, from, (thing as { size?: V3 } | null)?.size)
+        places.set(key, placing({ world, where: w, thing }).then((r) => (r.origin || seam.lobby ? r : withoutOverhead(() => placing({ world, where: w, thing })))).catch((err: Error) => ({ why: err.message })))
+        if (places.size > 64) places.delete(places.keys().next().value!)
+      }
       const at = await places.get(key)!
       if (at.why || !at.origin || !at.facing) return { id: e.id, name: e.name, sure: g.sure }
       const s = await look(e.id, at.facing), origin = at.origin
@@ -287,11 +409,13 @@ export function pageMaker(seam: Seam): PageMaker {
         if (not) return refused(not)
         const shelf = (await index()).filter((e) => e.apart === (ask.hand ? 'hand' : ''))
         const entry = ask.wish && !ask.picture && !ask.fresh ? meant(ask.wish, shelf)?.entry : undefined
-        const how = { wish: ask.wish ?? '', world, where: where(target, from), by: seam.by(), journal, core: fresh, say: said(each) }
-        let r
+        let how = { wish: ask.wish ?? '', world, where: where(target, from), by: seam.by(), journal, core: fresh, say: said(each) }
+        let r: Made
         if (entry) {
           each({ stage: 'known', name: entry.name })
           const [kept] = await Promise.all([record(entry.id), seam.hold(from.eye[0], from.eye[2])])
+          const size = Array.isArray(kept.size) && kept.size.length === 3 ? (kept.size as V3) : undefined
+          if (size) how = { ...how, where: where(target, from, size) }
           r = await make({ ...how, ...recalled(kept) })
         } else {
           // Nothing kept answers: the connected model, for what the visitor typed or gave themselves, and nothing else.
@@ -304,6 +428,11 @@ export function pageMaker(seam: Seam): PageMaker {
           // In a lobby the model is asked once for a wish: whether it is asked again would turn on what the host's
           // world answers (where it stands, what falls), and a host never spends a visitor's model.
           r = await make({ ...how, picture: ask.picture, model: asking(model, each), ...(seam.lobby ? { tries: 1 } : {}) })
+        }
+        // If no open-sky spot took it (e.g. deliberate indoor/tunnel wish), fall back once without overhead rejection (never re-asking the model).
+        if (r.state === 'held' && r.hold && !seam.lobby) {
+          const hold = r.hold
+          r = await withoutOverhead(() => putHeld({ hold, world, where: how.where, clear: false, by: seam.by(), journal, core: fresh, say: said(each) }))
         }
         const done = ended(r)
         if (done.state === 'held') asked.set(done, from)

@@ -155,6 +155,8 @@ export interface Neighborhood {
   ): void
   /** Provider function to push into `folk.from` for seated & gathering neighborhood crowds. */
   folk(view: View, seconds: number): readonly Person[]
+  /** The people the last `folk` call gave, who stay where they are: street.ts walkers keep clear of them (#255). */
+  settled(): readonly Person[]
   /** Query loaded storefronts & plazas near (xM, zM) in world metres (for inspection & tests). */
   near(xM: number, zM: number, radiusM?: number): {
     shops: { name: string; category: string; brandId: string | null; parody: boolean; distM: number; x: number; z: number }[]
@@ -313,11 +315,11 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     })
   }
 
-  /** Safe ground elevation in world cells (returns null if chunk terrain isn't loaded yet). */
+  /** Safe ground elevation in world cells (returns null if chunk terrain isn't loaded yet, including BED = -30). */
   const groundCells = (xM: number, zM: number): number | null => {
     const cx = Math.round(xM * M), cz = Math.round(zM * M)
     const g = o.land.ground_at(cx, cz)
-    if (!Number.isFinite(g) || g <= -200 || g > 5000) return null
+    if (!Number.isFinite(g) || g <= -25 || g > 5000) return null
     // Unloaded tiles return ground=0 with top_at=0 (air): wait for terrain tiles to arrive instead of burying props at y=0!
     if (g === 0 && (o.land.top_at(cx, cz) & 15) === 0) return null
     return g
@@ -1220,35 +1222,53 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       if (sp.threshold > activity) return
       const dx = sp.x - eyeX, dz = sp.z - eyeZ
       if (dx * dx + dz * dz > 1400 * 1400) return // 140 m crowd draw radius
+      const gNow = o.land.ground_at(Math.round(sp.x), Math.round(sp.z))
+      if (!Number.isFinite(gNow) || gNow <= -25) return
+      const yNow = sp.y < gNow - 2 ? gNow + 1 : sp.y
+      const ease = (u: number) => {
+        const c = Math.max(0, Math.min(1, u))
+        return c * c * (3 - 2 * c)
+      }
       // React to recent nearby blasts/shocks
       let flinch = 0
+      let down = 0
       for (let i = o.shocks.length - 1; i >= 0; i--) {
         const sh = o.shocks[i]
         const age = nowClk - sh.t
-        if (age > 4) break
+        if (age > 6.5) break
         if (age < 0) continue
         const d = Math.hypot(sp.x - sh.at[0], sp.z - sh.at[2])
-        if (d < sh.radius * 3 + 120) {
+        const d3 = Math.hypot(sp.x - sh.at[0], sp.z - sh.at[2], (yNow + 9) - sh.at[1])
+        const close = sh.radius * 2.5 + 10
+        if (d3 < close) {
+          const held = 4.4 + 1.4 * hash01(sp.seed, 31)
+          if (age < held) {
+            down = Math.max(down, ease(age / 0.3) * (1 - ease((age - held + 1.2) / 1.2)))
+          }
+        } else if (d < sh.radius * 3 + 120 && age <= 4) {
           flinch = Math.max(flinch, Math.max(0, 1 - age / 3.5))
         }
       }
       const phase = hash01(sp.seed, 1) * 12
       const glance = Math.sin(seconds * 0.55 + phase) * 0.32
       const person: Person = {
-        at: [sp.x, sp.y, sp.z],
+        at: [sp.x, yNow, sp.z],
         yaw: sp.yaw,
         seed: sp.seed,
         time: seconds + phase,
         glance,
         ...(rain > 0.25 ? { umbrella: true } : {}),
         ...(flinch > 0.05 ? { flinch } : {}),
+        ...(down > 0.05 ? { down } : {}),
       }
-      if (sp.role === 'sit') {
-        person.move = { move: NAMED.sit, t: 5 }
-        if (hash01(sp.seed, 9) < 0.28) person.reading = 0.85
-      } else if (sp.role === 'perform' && Math.sin(seconds * 0.4 + phase) > 0.55) {
-        // Occasional warm wave while performing on the town square stage
-        person.move = { move: NAMED.wave, t: (seconds + phase) * 0.5 }
+      if (down <= 0.25) {
+        if (sp.role === 'sit') {
+          person.move = { move: NAMED.sit, t: 5 }
+          if (hash01(sp.seed, 9) < 0.28) person.reading = 0.85
+        } else if (sp.role === 'perform' && Math.sin(seconds * 0.4 + phase) > 0.55) {
+          // Occasional warm wave while performing on the town square stage
+          person.move = { move: NAMED.wave, t: (seconds + phase) * 0.5 }
+        }
       }
       folkList.push(person)
     }
@@ -1260,6 +1280,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   }
 
   return {
+    settled: () => folkList,
     get enabled() { return enabled },
     set enabled(on: boolean) {
       if (enabled === on) return

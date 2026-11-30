@@ -3,7 +3,7 @@
 // `/studio/ws/game`, executes every native MCP Game-Use command directly against `globalThis.engine`
 // & `engine.recorder`, detects live human input for instant `SessionControl` takeover, and maintains
 // an optional rolling WebM video ring buffer for `F10` ("What Just Happened?") & `game_record_*`.
-import type { PickInfo } from '../recorder.ts'
+import type { PickInfo, VehicleSnap } from '../recorder.ts'
 import type { StudioExtensionRegistry } from './ext.ts'
 import type { GameBookmark, StudioControlState, StudioCtx, StudioEngineHandle } from './types.ts'
 
@@ -51,6 +51,153 @@ function readEngineExpr(engine: StudioEngineHandle, raw: string): unknown {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const rad = (deg: number) => (deg * Math.PI) / 180
 const deg = (r: number) => (r * 180) / Math.PI
+/** World cells per metre: recorder keyframes, picks and edits are in 10 cm cells; `engine.pose` is in metres. */
+const CELLS_PER_M = 10
+
+/** What the play HUD and the realm's controls offer beyond StudioEngineHandle (types.ts), read only where present. */
+type Box = { left: number; top: number; right: number; bottom: number }
+type PlayEngine = StudioEngineHandle & {
+  playHud?: { mode: string | null; body?(): Box | null; parts?(): Box[] }
+  explore?: { readonly state: string; go(): Promise<void>; back(): Promise<void> }
+  phone?: { readonly open: boolean; readonly activeAppId: string | null; readonly apps: readonly { id: string; name?: string }[]; openPhone(appId?: string): void; closePhone(): void }
+}
+
+/** HUD controls always measured (test/sf-hud.mjs's list, the tool bar, notices and Studio's pill), beside every painted element (`hudElements`). */
+const HUD_CONTROLS = [
+  '#tools > button', '#hud', '#notices > *', '#where', '#minimap', '#card', '#ask-row', '#aim',
+  '#realm .cue.on', '#realm .act :is(.use, .up, .down, .walks, .toolkey)', '#realm .held', '#realm .fold', '#realm .sky', '#realm .tools button',
+  '#realm .egg-line', '#realm .lobbies', '#realm .wheel .slot', '#realm .stick.on',
+  '#first .credits', '#first .corner a',
+  '[data-panel="wand-take"] button', '[data-panel="living"] button', '[data-panel="living"] .vx-recess', '[data-panel="living"] .dt-wheel',
+  '[data-panel="drive-hud"]', '[data-panel="radio-yt"]', '[data-panel="studio"] .vw-studio-pill',
+].join(', ')
+
+/** A short, specific name for an element: its id, else its panel and classes (and which of its siblings it is). */
+function describeElement(el: Element): string {
+  if (el.id) return `#${el.id}`
+  const own = [...el.classList].filter((c) => !c.startsWith('vx-')).map((c) => `.${c}`).join('')
+  const panel = el.closest<HTMLElement>('[data-panel]')?.dataset.panel
+  const holder = el.parentElement?.closest('[id]')?.id
+  const scope = panel ? `[data-panel="${panel}"] ` : holder ? `#${holder} ` : ''
+  const act = el.getAttribute('data-act')
+  const tag = el.tagName.toLowerCase()
+  const siblings = el.parentElement ? [...el.parentElement.children].filter((c) => c.tagName === el.tagName) : []
+  const nth = !own && !act && siblings.length > 1 ? `:nth-of-type(${siblings.indexOf(el) + 1})` : ''
+  return `${scope}${tag}${own}${act ? `[data-act="${act}"]` : ''}${nth}`
+}
+
+/**
+ * What a person sees over the picture, as test/sf-hud.mjs `measure` finds it: every element that paints something of
+ * its own (text, a fill, a border, a shadow, a picture, a voxel kit face), taken as the control it belongs to (its
+ * button or key), plus the named HUD controls. Not the world's canvas, nothing hidden, no layer over most of the
+ * screen, and none of Studio's own panels but its pill.
+ */
+function hudElements(canvas: HTMLCanvasElement): HTMLElement[] {
+  const vw = innerWidth, vh = innerHeight
+  const out = new Set<HTMLElement>()
+  const shows = (el: HTMLElement) => !el.closest('[hidden]') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+  const studio = (el: HTMLElement) => !!el.closest('[data-panel="studio-bug"]') || (!!el.closest('[data-panel="studio"]') && !el.closest('.vw-studio-pill'))
+  for (const el of document.querySelectorAll<HTMLElement>(HUD_CONTROLS)) if (shows(el)) out.add(el)
+  for (const el of document.body.querySelectorAll<HTMLElement>('*')) {
+    if (el === canvas || el.classList.contains('vx-canvas') || ['STYLE', 'SCRIPT', 'LINK', 'TEMPLATE'].includes(el.tagName) || studio(el) || !shows(el)) continue
+    const r = el.getBoundingClientRect()
+    if (r.width < 2 || r.height < 2 || r.right <= 0 || r.bottom <= 0 || r.left >= vw || r.top >= vh || r.width * r.height > vw * vh * 0.4) continue
+    const cs = getComputedStyle(el)
+    const own = el.hasAttribute('data-vx-live') || el.tagName === 'IMG' || el.tagName === 'svg' || el.tagName === 'CANVAS'
+      || [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent?.trim())
+      || cs.backgroundColor !== 'rgba(0, 0, 0, 0)' || cs.backgroundImage !== 'none' || parseFloat(cs.borderTopWidth) > 0 || cs.boxShadow !== 'none'
+    if (!own) continue
+    const control = el.closest<HTMLElement>('button, a, [role="button"], .vx-button, [data-act]')
+    out.add(control && shows(control) ? control : el)
+  }
+  // An element inside another one measured is that one's part, unless it pokes out of it.
+  return [...out].filter((el) => ![...out].some((o) => o !== el && o.contains(el) && (() => {
+    const a = el.getBoundingClientRect(), b = o.getBoundingClientRect()
+    return a.left >= b.left - 0.5 && a.top >= b.top - 0.5 && a.right <= b.right + 0.5 && a.bottom <= b.bottom + 0.5
+  })()))
+}
+
+/** An element's box as it shows: cut by every ancestor that clips or scrolls (the tool bar scrolls on a phone), or null where nothing of it shows. */
+function visibleBox(el: Element): Box | null {
+  const r = el.getBoundingClientRect()
+  // A kit part drawn in voxels stands up and to the left of its face by half its height, a voxel past it all round
+  // (kit SPEC: --vx-face-z, SHEAR 0.5), where its voxel canvas is drawn: as test/sf-hud.mjs measures it.
+  const cv = el.hasAttribute('data-vx-live') ? el.querySelector(':scope > .vx-canvas') : null
+  const live = !!cv && cv.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+  const cs = live ? getComputedStyle(el) : null
+  const vx = cs ? parseFloat(cs.getPropertyValue('--vx')) || 4 : 0
+  const lift = cs ? (parseFloat(cs.getPropertyValue('--vx-face-z')) || 0) * 0.5 * vx : 0
+  let box: Box = { left: r.left - lift - vx, top: r.top - lift - vx, right: r.right + vx, bottom: r.bottom + vx }
+  for (let up = el.parentElement; up && up !== document.body; up = up.parentElement) {
+    const cs = getComputedStyle(up)
+    if (cs.overflowX === 'visible' && cs.overflowY === 'visible') continue
+    const c = up.getBoundingClientRect()
+    if (cs.overflowX !== 'visible') box = { ...box, left: Math.max(box.left, c.left), right: Math.min(box.right, c.right) }
+    if (cs.overflowY !== 'visible') box = { ...box, top: Math.max(box.top, c.top), bottom: Math.min(box.bottom, c.bottom) }
+  }
+  return box.right - box.left > 2 && box.bottom - box.top > 2 ? box : null
+}
+
+/** The safe area as the page's CSS has it (env(safe-area-inset-*)), in CSS px. */
+function safeAreaInsets(): { top: number; right: number; bottom: number; left: number } {
+  const probe = document.createElement('div')
+  probe.style.cssText = 'position:fixed;inset:0;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)'
+  document.body.append(probe)
+  const cs = getComputedStyle(probe)
+  const insets = { top: parseFloat(cs.paddingTop) || 0, right: parseFloat(cs.paddingRight) || 0, bottom: parseFloat(cs.paddingBottom) || 0, left: parseFloat(cs.paddingLeft) || 0 }
+  probe.remove()
+  return insets
+}
+
+/**
+ * The vehicles of a flight-recorder keyframe within `radiusM` of the pose, nearest first (at most 24). Keyframe cars
+ * are in 10 cm cells (recorder.ts VehicleSnap); `at` and `distanceM` are in metres, as `engine.pose` is.
+ */
+export function vehiclesNear(cars: readonly VehicleSnap[], pose: { x: number; z: number }, radiusM: number) {
+  return cars
+    .map((c) => {
+      const x = c.x / CELLS_PER_M, y = c.y / CELLS_PER_M, z = c.z / CELLS_PER_M
+      return {
+        ref: `vehicle:${c.id}`,
+        id: c.id,
+        kind: c.kind,
+        name: c.name,
+        model: c.model,
+        at: [Number(x.toFixed(1)), Number(y.toFixed(1)), Number(z.toFixed(1))],
+        kmh: Number(((c.v / CELLS_PER_M) * 3.6).toFixed(1)), // v is cells a second, as recorder.ts's own km/h has it
+        road: c.road,
+        distanceM: Number(Math.hypot(x - pose.x, z - pose.z).toFixed(1)),
+      }
+    })
+    .filter((v) => v.distanceM <= radiusM)
+    .sort((a, b) => a.distanceM - b.distanceM)
+    .slice(0, 24)
+}
+
+/** The tool bar's names in order (hud.ts writes each button as its number, then its name). */
+function toolNames(): string[] {
+  return [...document.querySelectorAll<HTMLElement>('#tools > button')].map((b) =>
+    [...b.childNodes].filter((n) => !(n instanceof HTMLElement && n.tagName === 'I')).map((n) => n.textContent ?? '').join('').trim(),
+  ).filter(Boolean)
+}
+
+/** A tool by 0-based index, its number as a string, or its name (any case, spaces/dashes/underscores alike). */
+export function resolveToolIndex(tool: unknown, names: readonly string[]): number {
+  const norm = (t: string) => t.toLowerCase().replace(/[\s_-]+/g, ' ').trim()
+  const listed = names.map((n, i) => `${i}: ${n}`).join(', ')
+  if (typeof tool === 'number' || (typeof tool === 'string' && /^\d+$/.test(tool.trim()))) {
+    const i = Number(tool)
+    if (!Number.isInteger(i) || i < 0 || (names.length > 0 && i >= names.length)) throw new Error(`No tool at index ${String(tool)}. Tools: ${listed || 'none listed'}`)
+    return i
+  }
+  if (typeof tool !== 'string' || !tool.trim()) throw new Error(`pickTool needs tool: an index or a name. Tools: ${listed || 'none listed'}`)
+  const want = norm(tool)
+  const exact = names.findIndex((n) => norm(n) === want)
+  if (exact >= 0) return exact
+  const starts = names.map((n, i) => [norm(n), i] as const).filter(([n]) => n.startsWith(want))
+  if (starts.length === 1) return starts[0][1]
+  throw new Error(`Unknown tool "${tool}"${starts.length > 1 ? ' (ambiguous)' : ''}. Tools: ${listed || 'none listed'}`)
+}
 
 function nextAnimationFrame(): Promise<void> {
   return new Promise((r) => requestAnimationFrame(() => r()))
@@ -119,7 +266,20 @@ export function createAgentBridge(opts: {
   onControlChange: (control: StudioControlState) => void
   onAgentActivity: (info: { agentId: string; op: string }) => void
 }): AgentBridgeHandle {
-  const { engine, canvas, bridgeUrl, secret, headless, registry } = opts
+  const { canvas, bridgeUrl, secret, headless, registry } = opts
+  const engine = opts.engine as PlayEngine
+  // Uncaught errors in this page, for a live tab's status (a headless session's are also seen by the hub's browser).
+  const pageErrors: Array<{ at: string; message: string }> = []
+  let pageErrorCount = 0
+  const notePageError = (message: string) => {
+    pageErrorCount++
+    pageErrors.push({ at: new Date().toISOString(), message: message.slice(0, 400) })
+    if (pageErrors.length > 20) pageErrors.shift()
+  }
+  const onWindowError = (e: ErrorEvent) => notePageError(e.message || String(e.error ?? 'error'))
+  const onRejection = (e: PromiseRejectionEvent) => notePageError(`unhandled rejection: ${e.reason instanceof Error ? e.reason.message : String(e.reason)}`)
+  addEventListener('error', onWindowError)
+  addEventListener('unhandledrejection', onRejection)
   let sessionId = opts.requestedSessionId || `local_${crypto.randomUUID().slice(0, 8)}`
   let control: StudioControlState = {
     owner: headless ? null : 'human',
@@ -253,6 +413,7 @@ export function createAgentBridge(opts: {
         pitchDeg: Number(deg(engine.pose.pitch).toFixed(2)),
       },
       tool: engine.tool,
+      tools: toolNames(),
       hour: engine.hour,
       rain: engine.rain,
       fog: engine.fog,
@@ -270,6 +431,12 @@ export function createAgentBridge(opts: {
       anomalies: recSummary?.anomalyCount ?? 0,
       criticalAnomalies: recSummary?.criticalCount ?? 0,
       where: document.querySelector('#where > div')?.textContent?.trim() || null,
+      explore: engine.explore?.state ?? null,
+      phoneOpen: engine.phone?.open ?? null,
+      hudMode: engine.playHud?.mode ?? null,
+      viewport: [innerWidth, innerHeight],
+      pageErrors: pageErrorCount,
+      recentPageErrors: pageErrors.slice(-3),
     }
   }
 
@@ -284,21 +451,7 @@ export function createAgentBridge(opts: {
         const bookmark = captureBookmark()
         const trace = (await engine.recorder?.snapshot?.({ reason: 'mcp-snapshot', pick: false })) ?? null
         const lastKf = trace?.keyframes?.[trace.keyframes.length - 1] ?? null
-        const nearbyVehicles = (lastKf?.cars ?? [])
-          .map((c) => ({
-            ref: `vehicle:${c.id}`,
-            id: c.id,
-            kind: c.kind,
-            name: c.name,
-            model: c.model,
-            at: [Number(c.x.toFixed(1)), Number(c.y.toFixed(1)), Number(c.z.toFixed(1))],
-            kmh: Number((c.v * 3.6).toFixed(1)),
-            road: c.road,
-            distanceM: Number(Math.hypot(c.x - engine.pose.x, c.z - engine.pose.z).toFixed(1)),
-          }))
-          .filter((v) => v.distanceM <= radiusM)
-          .sort((a, b) => a.distanceM - b.distanceM)
-          .slice(0, 24)
+        const nearbyVehicles = vehiclesNear(lastKf?.cars ?? [], engine.pose, radiusM)
 
         const hudButtons = [...document.querySelectorAll<HTMLElement>('button:not([hidden]), [role="button"]:not([hidden])')]
           .filter((el) => el.offsetParent !== null && !el.closest('[data-panel="studio"]'))
@@ -327,7 +480,7 @@ export function createAgentBridge(opts: {
           anomalies: (trace?.anomalies ?? []).slice(-12),
           gpuFaults: (engine.gpu?.faults ?? []).slice(-10),
           worldStats: engine.world?.stats ?? null,
-          ...(imageBase64 ? { imageBase64, imageMimeType: 'image/png' } : {}),
+          ...(imageBase64 ? { imageBase64, imageMimeType: 'image/png', imageKind: 'canvas' } : {}),
         }
       }
 
@@ -401,9 +554,71 @@ export function createAgentBridge(opts: {
           return { ok: true, look: captureBookmark().look }
         }
         if (action === 'pickTool') {
-          const idx = typeof params.tool === 'number' ? params.tool : 0
+          const names = toolNames()
+          const idx = resolveToolIndex(params.tool, names)
           engine.pickTool(idx)
-          return { ok: true, tool: engine.tool }
+          await nextAnimationFrame()
+          return { ok: true, tool: engine.tool, index: idx, tools: names }
+        }
+        if (action === 'tap' || action === 'touchDrag') {
+          // A live tab has no browser to drive: synthetic touch pointer events where the point is (the hub sends a
+          // headless page's taps as real input instead).
+          const point = (uv: unknown, px: unknown): [number, number] | null => {
+            if (Array.isArray(px) && px.length === 2) return [Number(px[0]), Number(px[1])]
+            if (Array.isArray(uv) && uv.length === 2) return [Math.max(0, Math.min(1, Number(uv[0]))) * innerWidth, Math.max(0, Math.min(1, Number(uv[1]))) * innerHeight]
+            return null
+          }
+          let from = point(params.at, params.px)
+          if (typeof params.selector === 'string') {
+            const target = document.querySelector<HTMLElement>(params.selector)
+            if (!target) throw new Error(`HUD element not found: ${params.selector}`)
+            const r = target.getBoundingClientRect()
+            from = [r.left + r.width / 2, r.top + r.height / 2]
+          }
+          from ??= [innerWidth / 2, innerHeight / 2]
+          const send = (type: string, [x, y]: [number, number]) => {
+            const target = document.elementFromPoint(x, y) ?? canvas
+            target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerId: 41, pointerType: 'touch', isPrimary: true, clientX: x, clientY: y, buttons: type === 'pointerup' ? 0 : 1 }))
+            return target
+          }
+          if (action === 'tap') {
+            const target = send('pointerdown', from)
+            send('pointerup', from)
+            target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: from[0], clientY: from[1] }))
+            await nextAnimationFrame()
+            return { ok: true, action, input: 'synthetic', at: from }
+          }
+          const to = point(params.to, params.toPx)
+          if (!to) throw new Error('touchDrag needs an end point: to=[u, v] (0..1) or toPx=[x, y]')
+          const durationMs = Math.max(16, Math.min(10_000, Number(params.durationMs ?? 300)))
+          const steps = Math.max(2, Math.min(120, Math.round(Number(params.steps ?? durationMs / 16))))
+          send('pointerdown', from)
+          for (let i = 1; i <= steps; i++) {
+            send('pointermove', [from[0] + (to[0] - from[0]) * (i / steps), from[1] + (to[1] - from[1]) * (i / steps)])
+            await sleep(durationMs / steps)
+          }
+          send('pointerup', to)
+          return { ok: true, action, input: 'synthetic', from, to, durationMs, steps }
+        }
+        if (action === 'explore') {
+          const way = engine.explore
+          if (!way) throw new Error('This page has no explore (the SF first view): engine.explore is not there yet, or this realm has none.')
+          const timeoutMs = Math.max(100, Math.min(180_000, Number(params.timeoutMs ?? 90_000)))
+          const going = params.back === true ? way.back() : way.go()
+          const arrived = await Promise.race([going.then(() => true), sleep(timeoutMs).then(() => false)])
+          return { ok: arrived, action, state: way.state, arrived, mode: getMode(), bookmark: captureBookmark() }
+        }
+        if (action === 'openPhone' || action === 'closePhone') {
+          const phone = engine.phone
+          if (!phone) throw new Error('This page has no phone (engine.phone).')
+          if (action === 'openPhone') {
+            if (typeof params.appId === 'string' && !phone.apps.some((a) => a.id === params.appId)) {
+              throw new Error(`No phone app "${params.appId}". Apps: ${phone.apps.map((a) => a.id).join(', ')}`)
+            }
+            phone.openPhone(typeof params.appId === 'string' ? params.appId : undefined)
+          } else phone.closePhone()
+          await nextAnimationFrame()
+          return { ok: true, action, open: phone.open, activeAppId: phone.activeAppId, apps: phone.apps.map((a) => a.id) }
         }
         if (action === 'use') {
           engine.input.use()
@@ -570,18 +785,45 @@ export function createAgentBridge(opts: {
           failures.push(`frameMs ${engine.frameMs.toFixed(1)} exceeded ${params.maxFrameMs}`)
         }
         if (params.settled === true && engine.settling) failures.push('World sectors are still settling')
-        if (params.hudClearOfBody === true && engine.playHud?.body) {
-          const box = engine.playHud.body()
-          if (box) {
-            const studioEl = document.querySelector<HTMLElement>('[data-panel="studio"] .vw-studio-pill')
-            if (studioEl && studioEl.offsetParent !== null) {
-              const r = studioEl.getBoundingClientRect()
-              const overlaps = r.left < box.right && r.right > box.left && r.top < box.bottom && r.bottom > box.top
-              if (overlaps) failures.push('Studio HUD pill overlaps character box')
+        let hud: unknown = undefined
+        if (params.hudClearOfBody === true) {
+          const measureHud = () => {
+            const vw = innerWidth, vh = innerHeight
+            const safe = safeAreaInsets()
+            const body = engine.playHud?.body?.() ?? null
+            const parts = engine.playHud?.parts?.() ?? (body ? [body] : [])
+            const meets = (a: Box, b: Box) => a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5
+            const seen = hudElements(canvas)
+            const overBody = new Set<string>(), outside = new Set<string>(), inSafeArea = new Set<string>()
+            const boxes: Array<{ selector: string; rect: [number, number, number, number] }> = []
+            for (const el of seen) {
+              const box = visibleBox(el)
+              if (!box) continue
+              const selector = describeElement(el)
+              boxes.push({ selector, rect: [Math.round(box.left), Math.round(box.top), Math.round(box.right - box.left), Math.round(box.bottom - box.top)] })
+              if (parts.some((p) => meets(box, p))) overBody.add(selector)
+              if (box.left < -0.5 || box.top < -0.5 || box.right > vw + 0.5 || box.bottom > vh + 0.5) outside.add(selector)
+              else if (box.top < safe.top - 0.5 || box.bottom > vh - safe.bottom + 0.5 || box.left < safe.left - 0.5 || box.right > vw - safe.right + 0.5) inSafeArea.add(selector)
             }
+            return { body, parts: parts.length, safe, viewport: [vw, vh], boxes, overBody, outside, inSafeArea }
           }
+          // A HUD being laid out (the first frames after explore, a mode change) can stand anywhere for a moment: what
+          // is still wrong `settleMs` later fails; what was only wrong the first time is reported as transient.
+          const first = measureHud()
+          const faulty = (m: ReturnType<typeof measureHud>) => m.overBody.size + m.outside.size + m.inSafeArea.size > 0
+          let m = first
+          if (faulty(first)) {
+            await sleep(Math.max(0, Math.min(5000, Number(params.settleMs ?? 600))))
+            m = measureHud()
+          }
+          const list = (set: Set<string>) => [...set]
+          if (m.overBody.size) failures.push(`HUD over the body: ${list(m.overBody).join(', ')}`)
+          if (m.outside.size) failures.push(`HUD outside the viewport: ${list(m.outside).join(', ')}`)
+          if (m.inSafeArea.size) failures.push(`HUD in the safe area (${m.safe.top}/${m.safe.right}/${m.safe.bottom}/${m.safe.left} px): ${list(m.inSafeArea).join(', ')}`)
+          const transient = m === first ? [] : [...new Set([...first.overBody, ...first.outside, ...first.inSafeArea])].filter((sel) => !m.overBody.has(sel) && !m.outside.has(sel) && !m.inSafeArea.has(sel))
+          hud = { body: m.body, parts: m.parts, safeArea: m.safe, viewport: m.viewport, controls: m.boxes.length, overBody: list(m.overBody), outside: list(m.outside), inSafeArea: list(m.inSafeArea), transient, boxes: m.boxes.slice(0, 60) }
         }
-        return { passed: failures.length === 0, failures, status: buildStatus() }
+        return { passed: failures.length === 0, failures, status: buildStatus(), ...(hud !== undefined ? { hud } : {}) }
       }
 
       case 'eval': {
@@ -757,6 +999,8 @@ export function createAgentBridge(opts: {
     syncTools: sendRegister,
     dispose() {
       disposed = true
+      removeEventListener('error', onWindowError)
+      removeEventListener('unhandledrejection', onRejection)
       stopRollingVideo()
       unsubRegistry()
       if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null }

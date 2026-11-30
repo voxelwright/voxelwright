@@ -10,13 +10,18 @@ import { chromium, webkit } from 'playwright'
 export const here = new URL('..', import.meta.url).pathname
 export const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
 export const has = (name) => process.argv.includes(`--${name}`)
-export const CHROME = { channel: 'chrome', headless: !has('headed'), args: ['--enable-unsafe-webgpu', '--use-angle=metal'] }
+const linuxVulkan = ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan', '--disable-vulkan-surface']
+const chromeExe = process.env.CHROME_EXECUTABLE_PATH ? { executablePath: process.env.CHROME_EXECUTABLE_PATH }
+  : process.env.CHROME_CHANNEL ? { channel: process.env.CHROME_CHANNEL }
+    : process.platform === 'linux' ? { channel: 'chromium' } : { channel: 'chrome' }
+export const CHROME = {
+  ...chromeExe,
+  headless: !has('headed'),
+  args: process.platform === 'linux' ? linuxVulkan : ['--enable-unsafe-webgpu', '--use-angle=metal'],
+}
 
 // The static realm runs on Metal on the Mac and on the Ally's AMD GPU through headless Vulkan.
-export const REALM_CHROME = process.platform === 'linux' ? {
-  ...CHROME, channel: 'chromium',
-  args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan', '--disable-vulkan-surface'],
-} : CHROME
+export const REALM_CHROME = CHROME
 
 /** The browsers a check may draw with, by name. Take a turn first (`turn`, `quiet`). */
 export const browsers = { chrome: () => chromium.launch(CHROME), webkit: () => webkit.launch({ headless: CHROME.headless }) }
@@ -367,58 +372,98 @@ export async function film(page, seconds, act = async () => {}) {
   return { webm: Buffer.from(webm, 'base64'), frames: gaps.length, p50: gaps[gaps.length >> 1], p95: gaps[Math.floor(gaps.length * 0.95)], worst: gaps.at(-1), long, seconds: at / 1000 }
 }
 
-/** Include the presented WebGPU frame beneath the live HUD in a realm screenshot. */
-export async function realmShot(page, path) {
+/** Captures a PNG screenshot, compositing any presented WebGPU canvas beneath HTML HUD so headless Vulkan frames are non-blank. */
+export async function shotBuffer(page, { clip, requireCanvas = false } = {}) {
   // Headless Vulkan can omit the swap chain from a browser screenshot. Chrome paints
   // an ordinary image from the same canvas in the right stacking order, including on mobile.
-  const frame = await page.evaluateHandle(async () => {
-    const canvas = document.querySelector('body > canvas')
-    await new Promise((done) => requestAnimationFrame(done))
-    const picture = new Image()
-    picture.src = canvas.toDataURL('image/png')
-    await picture.decode()
-    const box = canvas.getBoundingClientRect()
-    Object.assign(picture.style, { position: 'fixed', left: `${box.left}px`, top: `${box.top}px`,
-      width: `${box.width}px`, height: `${box.height}px`, pointerEvents: 'none' })
-    canvas.after(picture)
-    return picture
-  })
+  // Every canvas that is seen gets the same treatment: the minimap and the kit's own canvases are WebGPU swap chains
+  // too, and were left out (a blank minimap in every QA picture).
+  // Declare a harness hold around the capture so synchronous canvas.toDataURL and headless page.screenshot pauses
+  // are never counted as player-facing frame_stall anomalies (#255).
+  const holdId = await page.evaluate(() => globalThis.engine?.recorder?.beginHold?.('shotBuffer') ?? null).catch(() => null)
+  let frame = null
   try {
-    const png = await page.screenshot()
-    await page.evaluate(async (bytes) => {
-      const image = new Image()
-      image.src = 'data:image/png;base64,' + bytes
-      await image.decode()
-      const probe = new OffscreenCanvas(64, 36).getContext('2d')
-      probe.drawImage(image, 0, 0, 64, 36)
-      const pixels = probe.getImageData(0, 0, 64, 36).data
-      for (let i = 3; i < pixels.length; i += 4) {
-        if (pixels[i] < 255) throw Error('realm screenshot is missing its opaque world canvas')
+    frame = await page.evaluateHandle(async () => {
+      const world = document.querySelector('body > canvas') ?? document.querySelector('canvas')
+      if (!world || !world.width || !world.height) return null
+      await new Promise((done) => requestAnimationFrame(done))
+      const pictures = []
+      for (const canvas of document.querySelectorAll('canvas')) {
+        if (!canvas.width || !canvas.height) continue
+        const box = canvas.getBoundingClientRect()
+        if (box.width < 2 || box.height < 2 || box.bottom <= 0 || box.right <= 0 || box.top >= innerHeight || box.left >= innerWidth) continue
+        const style = getComputedStyle(canvas)
+        if (style.display === 'none' || style.visibility === 'hidden') continue
+        const picture = new Image()
+        try { picture.src = canvas.toDataURL('image/png'); await picture.decode() } catch { if (canvas === world) throw Error('world canvas could not be read'); continue }
+        // The world fills the viewport; a HUD canvas sits in its own (possibly transformed) box, so its copy takes the
+        // canvas's place among its siblings rather than the viewport's.
+        const place = canvas === world
+          ? { position: 'fixed', left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px` }
+          : { position: 'absolute', left: `${canvas.offsetLeft}px`, top: `${canvas.offsetTop}px`, width: `${canvas.offsetWidth}px`, height: `${canvas.offsetHeight}px` }
+        Object.assign(picture.style, place, {
+          pointerEvents: 'none', margin: '0', opacity: style.opacity, borderRadius: style.borderRadius,
+          zIndex: style.zIndex === 'auto' ? '' : style.zIndex,
+        })
+        canvas.after(picture)
+        pictures.push(picture)
       }
-    }, png.toString('base64'))
-    writeFileSync(path, png)
+      return pictures
+    })
+    const png = await page.screenshot(clip ? { clip } : undefined)
+    if (requireCanvas) {
+      await page.evaluate(async (bytes) => {
+        const image = new Image()
+        image.src = 'data:image/png;base64,' + bytes
+        await image.decode()
+        const probe = new OffscreenCanvas(64, 36).getContext('2d')
+        probe.drawImage(image, 0, 0, 64, 36)
+        const pixels = probe.getImageData(0, 0, 64, 36).data
+        for (let i = 3; i < pixels.length; i += 4) {
+          if (pixels[i] < 255) throw Error('realm screenshot is missing its opaque world canvas')
+        }
+      }, png.toString('base64'))
+    }
+    return png
   } finally {
-    await frame.evaluate((picture) => picture.remove())
-    await frame.dispose()
+    if (frame) {
+      await frame.evaluate((pictures) => { for (const p of pictures ?? []) p.remove() }).catch(() => {})
+      await frame.dispose().catch(() => {})
+    }
+    if (holdId !== null) {
+      await page.evaluate((id) => globalThis.engine?.recorder?.endHold?.(id), holdId).catch(() => {})
+    }
   }
+}
+
+/** Include the presented WebGPU frame beneath the live HUD in a realm screenshot. */
+export async function realmShot(page, path) {
+  writeFileSync(path, await shotBuffer(page, { requireCanvas: true }))
 }
 
 /** The picture as it is on the screen, made small: how bright on the whole (0 to 1), what share of it is bright, and its mean red, green and blue. */
 export async function seen(page) {
-  const png = (await page.screenshot()).toString('base64')
-  return page.evaluate(async (png) => {
-    const picture = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob())
-    const paper = new OffscreenCanvas(160, 90).getContext('2d')
-    paper.drawImage(picture, 0, 0, 160, 90)
-    const d = paper.getImageData(0, 0, 160, 90).data, n = d.length / 4
-    let sum = 0, bright = 0
-    const rgb = [0, 0, 0]
-    for (let i = 0; i < d.length; i += 4) {
-      const l = (d[i] + d[i + 1] + d[i + 2]) / 765
-      sum += l
-      if (l > 0.45) bright++
-      for (let c = 0; c < 3; c++) rgb[c] += d[i + c] / 255 / n
+  const holdId = await page.evaluate(() => globalThis.engine?.recorder?.beginHold?.('seen') ?? null).catch(() => null)
+  try {
+    const png = (await shotBuffer(page)).toString('base64')
+    return await page.evaluate(async (png) => {
+      const picture = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob())
+      const paper = new OffscreenCanvas(160, 90).getContext('2d')
+      paper.drawImage(picture, 0, 0, 160, 90)
+      const d = paper.getImageData(0, 0, 160, 90).data, n = d.length / 4
+      let sum = 0, bright = 0
+      const rgb = [0, 0, 0]
+      for (let i = 0; i < d.length; i += 4) {
+        const l = (d[i] + d[i + 1] + d[i + 2]) / 765
+        sum += l
+        if (l > 0.45) bright++
+        for (let c = 0; c < 3; c++) rgb[c] += d[i + c] / 255 / n
+      }
+      return { mean: sum / n, bright: bright / n, rgb }
+    }, png)
+  } finally {
+    if (holdId !== null) {
+      await page.evaluate((id) => globalThis.engine?.recorder?.endHold?.(id), holdId).catch(() => {})
     }
-    return { mean: sum / n, bright: bright / n, rgb }
-  }, png)
+  }
 }

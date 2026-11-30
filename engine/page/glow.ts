@@ -110,12 +110,12 @@ fn lastRgb(in: Out) -> vec3f {
     let carD = (in.uv - vec2f(0.5, 0.72)) / vec2f(0.18, 0.20);
     let carMask = smoothstep(0.52, 1.38, dot(carD, carD));
     let sideRoad = smoothstep(0.45, 0.96, in.uv.y) * smoothstep(0.09, 0.28, abs(in.uv.x - 0.5));
-    let radAmt = clamp((smoothstep(0.022, 0.34, dot(rd, rd)) + sideRoad * 0.72) * carMask * energy, 0.0, 1.35);
-    let radVec = rd * radAmt * 0.052;
+    let radAmt = clamp((smoothstep(0.022, 0.34, dot(rd, rd)) + sideRoad * 0.72) * carMask * energy, 0.0, 1.0);
+    let radVec = rd * radAmt * 0.028;
     let driftSign = select(-1.0, 1.0, drift >= 0.0);
     let driftBg = mix(0.65, 1.22, smoothstep(0.84, 0.18, in.uv.y)) * carMask * driftMag;
     let driftDir = vec2f(driftSign, rd.x * 0.14 * driftSign);
-    let driftVec = driftDir * driftBg * 0.030;
+    let driftVec = driftDir * driftBg * 0.018;
     blurVec = radVec + driftVec;
     if (dot(blurVec, blurVec) > 1e-7) {
       var acc = c * 0.22;
@@ -129,9 +129,9 @@ fn lastRgb(in: Out) -> vec3f {
         wSum += w;
       }
       c = acc / wSum;
-      let ca = rd * radAmt * (1.0 - driftMag * 0.85) * 0.0022;
-      c.r = mix(c.r, max(textureSampleLevel(picture, smooth_, clamp((in.uv + ca) * u.uvMax, srcLo, srcHi), 0.0).r, 0.0), 0.35);
-      c.b = mix(c.b, max(textureSampleLevel(picture, smooth_, clamp((in.uv - ca) * u.uvMax, srcLo, srcHi), 0.0).b, 0.0), 0.35);
+      let ca = rd * radAmt * (1.0 - driftMag * 0.85) * 0.0009;
+      c.r = mix(c.r, max(textureSampleLevel(picture, smooth_, clamp((in.uv + ca) * u.uvMax, srcLo, srcHi), 0.0).r, 0.0), 0.22);
+      c.b = mix(c.b, max(textureSampleLevel(picture, smooth_, clamp((in.uv - ca) * u.uvMax, srcLo, srcHi), 0.0).b, 0.0), 0.22);
     }
   }
 

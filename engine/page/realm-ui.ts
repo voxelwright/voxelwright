@@ -171,21 +171,27 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
   #realm .sky .modes { grid-template-columns: repeat(3, 1fr); }
   #realm .sky .modes > label:last-child { grid-column: auto; }
   @media (orientation: portrait) { #realm .sky:has(.modes) .ticks { display: none; } }
-  /* On its side the phone is low: the panel is two columns, the sky's on the left and the graphics and keys on the right. */
+  /* On its side the phone is low: three columns across row 1 (world, graphics, resolution) and action buttons spanning the full foot row 2 so everything fits cleanly above the safe bottom inset. */
   @media (orientation: landscape) {
-    #realm .sky { inline-size: min(calc(100vw - 2 * max(12px, env(safe-area-inset-left)) - 24px), calc(var(--vx) * 150)); grid-template-columns: 1fr 1fr; column-gap: calc(var(--vx) * 6); align-items: start; }
-    /* (With the resolution a third column: the panel as wide as the phone allows.) */
-    #realm .sky:has(.part.res) { left: max(12px, env(safe-area-inset-left)); right: auto; inline-size: min(calc(100vw - max(12px, env(safe-area-inset-left)) - max(12px, env(safe-area-inset-right)) - 68px), calc(var(--vx) * 228)); grid-template-columns: 1fr 1fr 1fr; }
-    #realm .sky .part { display: grid; gap: calc(var(--vx) * 3); align-content: start; }
-    #realm .sky .part.world { grid-column: 1; grid-row: 1 / span 2; }
-    /* (A column a third of the panel: the section's name and the clock kept on one line.) */
-    #realm .sky:has(.part.res) { grid-template-columns: 1.25fr 1fr 1fr; }
-    #realm .sky h2 { font-size: 11.5px; white-space: nowrap; }
-    #realm .sky header > output { font-size: 17px; }
-    #realm .sky .part.acts { grid-column: 2 / -1; grid-row: 2; }
-    #realm .sky .sep { display: none; }
+    html:not(.first) #realm .sky { inline-size: min(calc(100vw - 2 * max(12px, env(safe-area-inset-left)) - 24px), calc(var(--vx) * 150)); grid-template-columns: 1fr 1fr; column-gap: calc(var(--vx) * 5); align-items: start; }
+    /* (With the resolution a third column: the panel as wide as the phone allows, clear of the Settings gear.) */
+    html:not(.first) #realm .sky:has(.part.res) { left: max(12px, env(safe-area-inset-left)); right: auto; inline-size: min(calc(100vw - max(12px, env(safe-area-inset-left)) - max(12px, env(safe-area-inset-right)) - 72px), 636px); grid-template-columns: 1.15fr 1fr 1.1fr; }
+    html:not(.first) #realm .sky .part { display: grid; gap: calc(var(--vx) * 2.5); align-content: start; }
+    html:not(.first) #realm .sky .part.world { grid-column: 1; grid-row: 1; }
+    html:not(.first) #realm .sky .part.gfx { grid-column: 2; grid-row: 1; }
+    html:not(.first) #realm .sky .part.res { grid-column: 3; grid-row: 1; }
+    html:not(.first) #realm .sky h2 { font-size: 11.5px; white-space: nowrap; }
+    html:not(.first) #realm .sky header > output { font-size: 17px; }
+    html:not(.first) #realm .sky .part.acts { grid-column: 1 / -1; grid-row: 2; gap: calc(var(--vx) * 2); }
+    html:not(.first) #realm .sky .part.acts .foot { gap: calc(var(--vx) * 2); }
+    html:not(.first) #realm .sky .part.acts .foot > .vx-button { flex: 1 1 auto; }
+    html:not(.first) #realm .sky .part.acts .foot > .home { flex-basis: auto; }
+    html:not(.first) #realm .sky .part.acts .foot > .reset { flex: 0 0 auto; margin-inline-start: auto; }
+    html:not(.first) #realm .sky .rates { grid-template-columns: 1fr 1fr; }
+    html:not(.first) #realm .sky .rates > label:last-child { grid-column: 1 / -1; }
+    html:not(.first) #realm .sky .sep { display: none; }
     /* (The sky's keys are the first view's here, first.ts: in the realm's own panel a row more runs off the screen.) */
-    #realm .sky .modes { display: none; }
+    html:not(.first) #realm .sky .modes { display: none; }
   }
   #realm .egg-line input { font-size: 16px !important; }
   /* Down the right edge. Held upright, standing on the thumb's key: under the skyline's signs, which are the upper third of an upright
@@ -196,7 +202,7 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
   #realm .tools > label { min-inline-size: calc(var(--vx) * 20); }
   /* Open, the sky's panel is over where the tools and thumb keys stand: they step aside until it is folded. */
   #realm.open :is(.tools, .thumbs) { display: none; }
-  #realm .thumbs { display: block; pointer-events: none; }
+  #realm .thumbs { position: absolute; inset: 0; display: block; pointer-events: none; }
   #realm .thumbs > * { pointer-events: auto; }
   #realm .stick { position: absolute; left: 0; top: 0; inline-size: 132px; block-size: 132px; margin: -66px 0 0 -66px; pointer-events: none !important; transition: opacity 0.2s; opacity: 0.55; }
   #realm .stick.on { opacity: 1; transition: none; }
@@ -210,6 +216,36 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
     #realm .act { grid-template-columns: auto; justify-items: end; gap: 10px; bottom: max(20px, env(safe-area-inset-bottom)); }
     #realm .fly { grid-auto-flow: column; order: 2; }
   }
+}
+/* Short landscape viewports (including fine-pointer windows & mobile emulation <= 520px tall): compact 3-column gameplay Settings panel so Dynamic Resolution, Target FPS and actions never clip off-screen. */
+@media (orientation: landscape) and (max-height: 520px) {
+  html:not(.first) #realm .sky,
+  html:not(.first) #realm.folds .sky {
+    top: max(12px, calc(env(safe-area-inset-top, 0px) + 10px));
+    left: max(12px, calc(env(safe-area-inset-left, 0px) + 10px));
+    right: auto;
+    inline-size: min(calc(100vw - max(12px, env(safe-area-inset-left, 0px)) - max(12px, env(safe-area-inset-right, 0px)) - 76px), 636px);
+    padding: calc(var(--vx) * 2.5) calc(var(--vx) * 4);
+    gap: calc(var(--vx) * 2);
+    column-gap: calc(var(--vx) * 4);
+    grid-template-columns: 1.15fr 1fr 1.1fr;
+    align-items: start;
+  }
+  html:not(.first) #realm .sky .part { display: grid; gap: calc(var(--vx) * 2.5); align-content: start; }
+  html:not(.first) #realm .sky .part.world { grid-column: 1; grid-row: 1; }
+  html:not(.first) #realm .sky .part.gfx { grid-column: 2; grid-row: 1; }
+  html:not(.first) #realm .sky .part.res { grid-column: 3; grid-row: 1; }
+  html:not(.first) #realm .sky .part.acts { grid-column: 1 / -1; grid-row: 2; gap: calc(var(--vx) * 2); }
+  html:not(.first) #realm .sky .part.acts .foot { gap: calc(var(--vx) * 2); }
+  html:not(.first) #realm .sky .part.acts .foot > .vx-button { flex: 1 1 auto; }
+  html:not(.first) #realm .sky .part.acts .foot > .home { flex-basis: auto; }
+  html:not(.first) #realm .sky .part.acts .foot > .reset { flex: 0 0 auto; margin-inline-start: auto; }
+  html:not(.first) #realm .sky .modes,
+  html:not(.first) #realm .sky .sep { display: none; }
+  html:not(.first) #realm .sky .rates { grid-template-columns: 1fr 1fr; }
+  html:not(.first) #realm .sky .rates > label:last-child { grid-column: 1 / -1; }
+  html:not(.first) #realm .sky h2 { font-size: 11.5px; white-space: nowrap; }
+  html:not(.first) #realm .sky header > output { font-size: 17px; }
 }
 `
 

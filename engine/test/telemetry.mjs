@@ -11,7 +11,7 @@
 //      - Session flush to /api/session.
 //   4. Scanner (`scan.mjs`): clusters feedback + session anomalies and produces sanitized agent brief.
 //   5. Replayer (`replay.mjs`): replays saved feedback bundle, restores edits + pose, produces non-blank replay-view.png & matches pick target.
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chrome, serve, still } from './kit.mjs'
@@ -40,6 +40,27 @@ check(parseSince('30m') === 1_800_000 && parseSince('24h') === 86_400_000 && par
 const sigA = anomalySignature({ kind: 'vehicle_overlap', detail: { a: { model: 'sedan', road: 'Market' }, b: { model: 'bus', road: 'Market' } } })
 const sigB = anomalySignature({ kind: 'vehicle_overlap', detail: { a: { model: 'bus', road: 'Market' }, b: { model: 'sedan', road: 'Market' } } })
 check(sigA === sigB, `anomalySignature normalizes vehicle pair order (${sigA})`)
+
+// New anomaly signatures (#255): console_error, hud_overlap, hud_safe_area, pedestrian_glitch, input_lockup, memory_pressure
+const sigCon1 = anomalySignature({ kind: 'console_error', detail: { message: 'WebGPU validation error at bindGroup 42' } })
+const sigCon2 = anomalySignature({ kind: 'console_error', detail: { message: 'WebGPU validation error at bindGroup 99' } })
+check(sigCon1 === sigCon2 && sigCon1.startsWith('console_error:'), `anomalySignature normalizes console_error digits (${sigCon1})`)
+
+const sigHud1 = anomalySignature({ kind: 'hud_overlap', detail: { a: '#tools', b: '#minimap', viewport: [1280, 720] } })
+const sigHud2 = anomalySignature({ kind: 'hud_overlap', detail: { a: '#minimap', b: '#tools', viewport: [1280, 720] } })
+check(sigHud1 === sigHud2 && sigHud1 === 'hud_overlap:#minimap+#tools:1280x720', `anomalySignature normalizes hud_overlap pair order (${sigHud1})`)
+
+const sigSafe = anomalySignature({ kind: 'hud_safe_area', detail: { element: '#tools', edges: ['safe-bottom', 'clip-right'], viewport: [390, 844] } })
+check(sigSafe === 'hud_safe_area:#tools:clip-right,safe-bottom:390x844', `anomalySignature formats hud_safe_area (${sigSafe})`)
+
+const sigPed = anomalySignature({ kind: 'pedestrian_glitch', detail: { subtype: 'sunk' }, where: { tile: '0/1_2', cell: [10, 20, 30] } })
+check(sigPed === 'pedestrian_glitch:sunk:0/1_2', `anomalySignature formats pedestrian_glitch (${sigPed})`)
+
+const sigLock = anomalySignature({ kind: 'input_lockup', detail: { reason: 'zero_pose', inputTop: 'moving' } })
+check(sigLock === 'input_lockup:zero_pose:moving', `anomalySignature formats input_lockup (${sigLock})`)
+
+const sigMem = anomalySignature({ kind: 'memory_pressure', detail: { reason: 'reset_leak' } })
+check(sigMem === 'memory_pressure:reset_leak', `anomalySignature formats memory_pressure (${sigMem})`)
 
 const evilBrief = briefForCluster({
   id: 'deadbeef01',
@@ -142,6 +163,233 @@ try {
   check(mathCheck.tile.tile === '0/1_-1' && typeof mathCheck.tile.square === 'string' && mathCheck.tile.square.includes('_'), `bay tileOf formats tile (${mathCheck.tile.tile}, square=${mathCheck.tile.square})`)
   check(mathCheck.disjoint < 0 && Math.abs(mathCheck.overlap - 10) < 0.01 && mathCheck.rotated > 0, `obbPenetration SAT math accurate (disjoint=${mathCheck.disjoint}, overlap=${mathCheck.overlap.toFixed(1)}, rotated=${mathCheck.rotated.toFixed(1)})`)
 
+  // Verify non-vehicle nearbyVehicles filter (#255) & new passive anomaly detectors in recorder.ts
+  const detectorCheck = await page.evaluate(async () => {
+    const { createRecorder, isLivingVehicle, auditHudLayout, detectPedestrianGlitches } = await import('/page/recorder.ts')
+
+    // 1. isLivingVehicle rejects non-vehicle props/weapons (e.g. knightly longsword) and accepts controllable vehicles
+    const swordOk = !isLivingVehicle({ alive: true, controls: undefined }) && !isLivingVehicle({ alive: true, controls: 'weapon' }) && !isLivingVehicle({ alive: false, controls: 'drive' })
+    const vehiclesOk = ['drive', 'ride', 'fly', 'hover'].every((c) => isLivingVehicle({ alive: true, controls: c }))
+
+    // 2. auditHudLayout catches overlapping controls, reticle collision, and safe-area / viewport clips
+    const hudRes = auditHudLayout(
+      [
+        { name: '#tools', left: 300, top: 680, right: 620, bottom: 730 },
+        { name: '#minimap', left: 580, top: 660, right: 700, bottom: 710 },
+        { name: '#aim', left: 638, top: 358, right: 643, bottom: 363, reticle: true },
+        { name: '#card', left: 620, top: 340, right: 680, bottom: 390 },
+      ],
+      [1280, 720],
+      { top: 59, right: 0, bottom: 34, left: 0 },
+    )
+
+    // 3. detectPedestrianGlitches catches sunk, teleport, stuck, and persistent overlap
+    const prevMap = new Map()
+    const ovMap = new Map()
+    const groundAt = () => 100
+    const topAt = () => 6
+    const f1 = detectPedestrianGlitches(
+      [
+        { seed: 1, at: [10, 80, 10], walking: 1 }, // sunk 2.0 m
+        { seed: 2, at: [20, 100, 20], walking: 1 },
+        { seed: 3, at: [40, 100, 40], walking: 1 },
+        { seed: 4, at: [60, 100, 60], walking: 0 },
+        { seed: 5, at: [60.5, 100, 60.5], walking: 0 },
+        { seed: 1747856039, at: [15, 70, 15], walking: 1 },
+      ],
+      prevMap, ovMap, 1000, groundAt, topAt, [0, 100, 0], 600, 1747856039,
+    )
+    const f2 = detectPedestrianGlitches(
+      [
+        { seed: 2, at: [260, 100, 20], walking: 1 }, // teleport 24 m in 1 s
+        { seed: 3, at: [40.1, 100, 40.1], walking: 1 }, // stuck tick 1
+        { seed: 4, at: [60, 100, 60], walking: 0 },
+        { seed: 5, at: [60.5, 100, 60.5], walking: 0 }, // overlap streak=2
+        { seed: 1747856039, at: [300, 70, 15], walking: 1 },
+      ],
+      prevMap, ovMap, 2000, groundAt, topAt, [0, 100, 0], 600, 1747856039,
+    )
+    let stuckFound = false
+    let nonWalkingStuck = false
+    for (let t = 3000; t <= 8000; t += 1000) {
+      const ft = detectPedestrianGlitches([
+        { seed: 3, at: [40.1, 100, 40.1], walking: 1, pace: 10.4 },
+        { seed: 6, at: [80, 100, 80], walking: 0, pace: 12.7 },
+      ], prevMap, ovMap, t, groundAt, topAt, [0, 100, 0])
+      if (ft.some((x) => x.subtype === 'stuck' && x.detail?.seed === 3)) stuckFound = true
+      if (ft.some((x) => x.subtype === 'stuck' && x.detail?.seed === 6)) nonWalkingStuck = true
+    }
+
+    // 4. Synthetic createRecorder test: sword beside car -> 0 vehicle_overlap; console_error, input_lockup, memory_pressure, hud_overlap, hud_safe_area, pedestrian_glitch all fire
+    const sword = { id: 10, alive: true, name: 'knightly longsword', controls: undefined, size: [2, 12, 2], motor: { front: 0 } }
+    const saloon = { id: 11, alive: true, name: 'blue saloon car', controls: 'drive', size: [42, 14, 18], motor: { front: 0 }, state: { speed: 0 } }
+    let heapUsed = 200 * 1048576
+    let heldW = false
+    let pedX = 100, pedY = 80
+    const mockDeps = {
+      build: 'unit', localRealm: null, bay: false,
+      env: () => ({}), release: async () => null, gpuFaults: () => [],
+      input: {
+        held: (k) => k === 'KeyW' && heldW,
+        turn: () => [0, 0],
+        stick: [0, 0],
+        push: () => () => {},
+        live: () => false,
+        top: 'moving',
+        locked: false,
+        always: () => {},
+        use: () => {},
+        hold: () => {},
+        thumb: null,
+        stickSide: 'left',
+      },
+      pose: { x: 10, y: 12, z: 10, yaw: 0, pitch: 0 },
+      fov: () => 70,
+      view: () => ({ eye: [100, 120, 100], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }),
+      march: { pick: async () => null },
+      me: { on: false, feet: null, aloft: false, canopy: false },
+      alive: {
+        things: [sword, saloon],
+        riding: null,
+        rider: null,
+        struck: [],
+        telemetry: null,
+        damage: () => null,
+        where: (t) => t === sword
+          ? { at: [100, 100, 100], rot: [0, 0, 0, 1], front: [1, 0, 0] }
+          : { at: [102, 100, 100], rot: [0, 0, 0, 1], front: [1, 0, 0] },
+      },
+      street: () => null,
+      worldStats: () => ({ wanted: 0, stale: 0, ready: 10, poolUsed: 100, poolWords: 1000, full: 0, crashed: 0 }),
+      mended: () => ({ movers: 0, makers: 0 }),
+      tileFails: () => 0,
+      perf: () => ({ frameMs: 16, gpuMs: 4, cpuMs: 4, scale: 1, bodies: 0, loose: 0, burning: 0, resting: false, paused: false, mapOpen: false, firstStill: false }),
+      settings: () => ({ hour: 12, rain: 0, fog: 0, graphics: 'high', hud: 'wheel' }),
+      clock: () => 0,
+      groundAt: () => 100,
+      topAt: () => 6,
+      worldKind: () => 0,
+      whereLabel: () => 'Test St',
+      pedestrians: () => [{ seed: 77, at: [pedX, pedY, 100], walking: 1 }],
+      memory: () => ({ usedJSHeapSize: heapUsed, totalJSHeapSize: heapUsed + 32 * 1048576, jsHeapSizeLimit: 1024 * 1048576 }),
+      hudLayout: () => ({
+        items: [
+          { name: '#tools', left: 300, top: 690, right: 620, bottom: 730 },
+          { name: '#minimap', left: 580, top: 670, right: 700, bottom: 715 },
+        ],
+        viewport: [1280, 720],
+        safe: { top: 0, right: 0, bottom: 34, left: 0 },
+      }),
+      endpointBase: null,
+    }
+    const mockRec = createRecorder(mockDeps)
+
+    // Step frames so nearbyVehicles, HUD, pedestrian, and memory detectors run; sword must NOT overlap saloon!
+    mockRec.frame(0.1, 16, 1000)
+    mockRec.frame(0.1, 16, 1200)
+    const snapCars = mockRec.keyframes.at(-1)?.cars ?? []
+    const hasSword = snapCars.some((c) => c.name === 'knightly longsword')
+    const hasSaloon = snapCars.some((c) => c.name === 'blue saloon car')
+    const falseOverlap = mockRec.anomalies.some((a) => a.kind === 'vehicle_overlap')
+
+    // Trigger console_error passively
+    console.error('synthetic WebGPU validation test error 123')
+
+    // Trigger input_lockup (flying mode, holding W with zero pose change for > 2 s)
+    heldW = true
+    for (let ms = 1400; ms <= 4000; ms += 200) mockRec.frame(0.2, 16, ms)
+    heldW = false
+
+    // Trigger memory_pressure across 3 resets (+90 MB leak) and verify reset clears pedestrian tracking (no false teleport on jump)
+    mockRec.edit({ op: 'reset' })
+    pedX = 400
+    pedY = 100
+    mockRec.frame(0.1, 16, 5200)
+    const resetClearedTeleport = !mockRec.anomalies.some((a) => a.kind === 'pedestrian_glitch' && a.detail?.subtype === 'teleport')
+    // Teleporting the camera/pose by > 50 m (1000 cells) also clears pedTrack so distant scenario jumps never blame old ped seeds.
+    mockDeps.pose.x += 100
+    pedX += 1000
+    mockRec.frame(0.1, 16, 6200)
+    const cameraTeleportCleared = !mockRec.anomalies.some((a) => a.kind === 'pedestrian_glitch' && a.detail?.subtype === 'teleport')
+    heapUsed = 250 * 1048576
+    mockRec.edit({ op: 'reset' })
+    heapUsed = 295 * 1048576
+    mockRec.edit({ op: 'reset' })
+
+    const kinds = [...new Set(mockRec.anomalies.map((a) => a.kind))]
+    mockRec.enabled = false
+
+    let spikeHeap = 170 * 1048576
+    const spikeRec = createRecorder({
+      ...mockDeps,
+      memory: () => ({ usedJSHeapSize: spikeHeap, totalJSHeapSize: spikeHeap + 32 * 1048576, jsHeapSizeLimit: 4192 * 1048576 }),
+    })
+    spikeRec.frame(0.1, 16, 1000)
+    spikeHeap = 380 * 1048576
+    spikeRec.frame(0.1, 16, 6200)
+    const coldStartSpike = spikeRec.anomalies.some((a) => a.kind === 'memory_pressure' && a.detail?.reason === 'spike')
+    // Verify 5 rising samples reset cleanly before a 6th rising sample so reset GC sawtooth never fires sustained_growth
+    spikeHeap = 614 * 1048576
+    spikeRec.frame(0.1, 16, 11400)
+    spikeHeap = 872 * 1048576
+    spikeRec.frame(0.1, 16, 16600)
+    const midSawtoothSpike = spikeRec.anomalies.some((a) => a.kind === 'memory_pressure' && a.detail?.reason === 'spike')
+    spikeHeap = 920 * 1048576
+    spikeRec.frame(0.1, 16, 21800)
+    spikeRec.edit({ op: 'reset' })
+    spikeHeap = 1300 * 1048576
+    spikeRec.frame(0.1, 16, 27000)
+    const resetClearedSustained = !spikeRec.anomalies.some((a) => a.kind === 'memory_pressure' && a.detail?.reason === 'sustained_growth')
+    spikeHeap = 1520 * 1048576
+    spikeRec.frame(0.1, 16, 32200)
+    const highWaterSpike = spikeRec.anomalies.some((a) => a.kind === 'memory_pressure' && a.detail?.reason === 'spike')
+    spikeRec.enabled = false
+
+    let severeHeap = 170 * 1048576
+    const severeRec = createRecorder({
+      ...mockDeps,
+      memory: () => ({ usedJSHeapSize: severeHeap, totalJSHeapSize: severeHeap + 32 * 1048576, jsHeapSizeLimit: 4192 * 1048576 }),
+    })
+    severeRec.frame(0.1, 16, 1000)
+    severeHeap = 890 * 1048576
+    severeRec.frame(0.1, 16, 6200)
+    const severeSpike = severeRec.anomalies.some((a) => a.kind === 'memory_pressure' && a.detail?.reason === 'spike')
+    severeRec.enabled = false
+
+    return {
+      swordOk,
+      vehiclesOk,
+      hudOverlaps: hudRes.overlaps.length,
+      hudSafe: hudRes.safeViolations.length,
+      pedSunk: f1.some((x) => x.subtype === 'sunk'),
+      pedTeleport: f2.some((x) => x.subtype === 'teleport'),
+      pedOverlap: f2.some((x) => x.subtype === 'overlap'),
+      pedStuck: stuckFound,
+      nonWalkingStuck,
+      selfExcluded: !f1.some((x) => x.detail?.seed === 1747856039) && !f2.some((x) => x.detail?.seed === 1747856039),
+      resetClearedTeleport,
+      cameraTeleportCleared,
+      coldStartSpike,
+      midSawtoothSpike,
+      resetClearedSustained,
+      highWaterSpike,
+      severeSpike,
+      hasSword,
+      hasSaloon,
+      falseOverlap,
+      kinds,
+    }
+  })
+
+  check(detectorCheck.swordOk && detectorCheck.vehiclesOk, 'isLivingVehicle accepts drive/ride/fly/hover and rejects weapons/props')
+  check(!detectorCheck.hasSword && detectorCheck.hasSaloon && !detectorCheck.falseOverlap, `nearbyVehicles excludes knightly longsword and emits saloon with 0 false vehicle_overlap (sword=${detectorCheck.hasSword}, saloon=${detectorCheck.hasSaloon})`)
+  check(detectorCheck.hudOverlaps >= 2 && detectorCheck.hudSafe >= 1, `auditHudLayout detects overlaps (${detectorCheck.hudOverlaps}) and safe-area violations (${detectorCheck.hudSafe})`)
+  check(detectorCheck.pedSunk && detectorCheck.pedTeleport && detectorCheck.pedOverlap && detectorCheck.pedStuck && !detectorCheck.nonWalkingStuck && detectorCheck.selfExcluded && detectorCheck.resetClearedTeleport && detectorCheck.cameraTeleportCleared, 'detectPedestrianGlitches catches sunk/teleport/overlap/walking stuck, excludes local player seed, ignores non-walking high-pace stationary, and reset/camera teleports clear pedTrack')
+  check(!detectorCheck.coldStartSpike && !detectorCheck.midSawtoothSpike && detectorCheck.resetClearedSustained && detectorCheck.highWaterSpike && detectorCheck.severeSpike, `memory_pressure calibrates periodic spikes (${detectorCheck.coldStartSpike}/${detectorCheck.midSawtoothSpike}/${detectorCheck.highWaterSpike}/${detectorCheck.severeSpike}) and clears periodic window across reset (${detectorCheck.resetClearedSustained})`)
+  for (const expectedKind of ['console_error', 'hud_overlap', 'hud_safe_area', 'pedestrian_glitch', 'input_lockup', 'memory_pressure']) {
+    check(detectorCheck.kinds.includes(expectedKind), `passive recorder emitted ${expectedKind} anomaly`)
+  }
+
   // Verify recorder keyframes + canvas capture produces non-blank WebP/PNG with pixel variance
   const shotStats = await page.evaluate(async () => {
     const e = globalThis.engine
@@ -215,9 +463,11 @@ try {
   }, null, { timeout: 5000 })
 
   // Click thumbnail to place pin, select category, fill message, click Send
-  const wrapBox = await page.locator('[data-panel="feedback"] .fb-shot-wrap').boundingBox()
+  const shotWrapLoc = page.locator('[data-panel="feedback"] .fb-shot-wrap')
+  const wrapBox = await shotWrapLoc.boundingBox()
   check(!!wrapBox && wrapBox.width > 100, 'feedback modal renders canvas thumbnail preview')
-  await page.mouse.click(wrapBox.x + wrapBox.width * 0.52, wrapBox.y + wrapBox.height * 0.48)
+  await shotWrapLoc.click({ position: { x: Math.round(wrapBox.width * 0.52), y: Math.round(wrapBox.height * 0.48) } })
+  await page.waitForSelector('[data-panel="feedback"] .fb-pin:not([hidden])', { timeout: 3000 })
   await page.locator('[data-panel="feedback"] .fb-cats button').first().click()
   await page.locator('[data-panel="feedback"] input.fb-text').fill('Automated UI test: this wall looks off')
   await page.locator('[data-panel="feedback"] button.go').click()
@@ -287,13 +537,32 @@ try {
     if (data.feedback?.message?.includes('Automated UI test')) { uiBundlePath = full; uiBundle = data }
     if (data.feedback?.message?.includes('ask-bar test')) { slashBundle = data }
   }
-  check(!!uiBundle && Array.isArray(uiBundle.feedback?.pin) && !!uiBundle.screenshotFile, 'F8 feedback bundle saved with pin, screenshotFile, and edits')
+  check(!!uiBundle && Array.isArray(uiBundle.feedback?.pin) && !!uiBundle.screenshotFile, `F8 feedback bundle saved with pin, screenshotFile, and edits (pin=${JSON.stringify(uiBundle?.feedback?.pin)}, shot=${uiBundle?.screenshotFile})`)
   check(!!slashBundle, 'ask-bar /bug command saved feedback bundle to inbox')
 
   // --- 4. Scanner (`scan.mjs`) ---
-  const scan = scanInbox(inboxDir, { since: '1h' })
-  check(scan.totals.feedbackCount >= 3 && scan.totals.sessionCount >= 1, `scanInbox read ${scan.totals.feedbackCount} feedback(s) and ${scan.totals.sessionCount} session(s)`)
+  // Seed a synthetic session containing all 6 new anomaly kinds so scanInbox clustering & display are verified end-to-end
+  writeFileSync(join(inboxDir, 'sessions', 'sess-new-detectors.json'), JSON.stringify({
+    version: 1,
+    kind: 'session',
+    sessionId: 'sess-new-detectors',
+    capturedAt: new Date().toISOString(),
+    summary: { frames: 120, durationS: 2.0, fpsP50: 60, blasts: 0, crashes: 0 },
+    anomalies: [
+      { id: 'n1', t: 100, at: new Date().toISOString(), kind: 'console_error', severity: 'critical', summary: 'WebGPU console error: invalid bindGroup 1', detail: { message: 'invalid bindGroup 1', webgpu: true } },
+      { id: 'n2', t: 200, at: new Date().toISOString(), kind: 'hud_overlap', severity: 'high', summary: 'HUD overlap: #aim collides with #card', detail: { a: '#aim', b: '#card', viewport: [1280, 720] } },
+      { id: 'n3', t: 300, at: new Date().toISOString(), kind: 'hud_safe_area', severity: 'medium', summary: 'HUD safe-area violation: #tools (safe-bottom)', detail: { element: '#tools', edges: ['safe-bottom'], viewport: [390, 844] } },
+      { id: 'n4', t: 400, at: new Date().toISOString(), kind: 'pedestrian_glitch', severity: 'medium', summary: 'Pedestrian #77 sunk 2.0 m below ground', where: { cell: [100, 80, 100] }, detail: { subtype: 'sunk', seed: 77 } },
+      { id: 'n5', t: 500, at: new Date().toISOString(), kind: 'input_lockup', severity: 'high', summary: 'Input lockup: sustained movement input with zero pose change', detail: { reason: 'zero_pose', inputTop: 'moving' } },
+      { id: 'n6', t: 600, at: new Date().toISOString(), kind: 'memory_pressure', severity: 'high', summary: 'JS heap grew +90 MB across 3 resets', detail: { reason: 'reset_leak', growthMb: 90 } },
+    ],
+  }))
+  const scan = scanInbox(inboxDir, { since: 'all' })
+  check(scan.totals.feedbackCount >= 3 && scan.totals.sessionCount >= 2, `scanInbox read ${scan.totals.feedbackCount} feedback(s) and ${scan.totals.sessionCount} session(s)`)
   check(scan.clusters.some((c) => c.kind === 'player_stuck'), 'scanInbox clustered passive player_stuck anomaly')
+  for (const kind of ['console_error', 'hud_overlap', 'hud_safe_area', 'pedestrian_glitch', 'input_lockup', 'memory_pressure']) {
+    check(scan.clusters.some((c) => c.kind === kind), `scanInbox clustered ${kind} anomaly`)
+  }
   check(scan.clusters.some((c) => c.source === 'feedback' && c.kind === 'feedback:building'), 'scanInbox clustered F8 building feedback')
   check(scan.clusters[0]?.source === 'feedback', `scanInbox prioritizes user feedback at top (${scan.clusters[0]?.kind})`)
 

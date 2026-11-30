@@ -88,8 +88,9 @@ const RIGHTS = [[0, 0, 1], [0, 0, -1], [-1, 0, 0], [1, 0, 0]] as const
 const MODE_TAU = 0.082
 /** The widest screen (width over height) the chase cameras are framed for; wider ones bring the chase in. */
 const WIDE_ASPECT = 16 / 9
-/** Horizontal shoulder half-width (cells) for multi-ray anti-clipping. */
-const SHOULDER = 4.5
+/** Horizontal inner near-plane clearance and outer shoulder half-widths (cells) for multi-ray anti-clipping. */
+const INNER_SHOULDER = 3.2
+const SHOULDER = 5.5
 /** Cinema shot kinds cycled dynamically. */
 type CinemaKind = 'hero' | 'fender' | 'flyby' | 'heli'
 const CINEMA_ORDER: readonly CinemaKind[] = ['hero', 'fender', 'flyby', 'heli']
@@ -147,28 +148,34 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
   let exitFromYaw = 0, exitFromPitch = -0.14
   let wasCineLookBack = false
 
-  /** Multi-ray probe: center + fanned left/right shoulder rays from `head` to `head + off`. */
+  /** Multi-ray probe: center, top, immediate inner shoulders, and eased outer shoulders from `head` to `head + off`. */
   const clearMulti = (head: readonly [number, number, number], off: readonly [number, number, number], dt: number): number => {
     const horiz = Math.hypot(off[0], off[2])
     const freeC = clearWay(deps.stands, head, off)
-    let free = freeC
+    const freeTop = clearWay(deps.stands, head, [off[0], off[1] + 2.5, off[2]])
+    let hardFree = Math.min(freeC, freeTop)
+    let outerFree = 1
     if (horiz > 2) {
-      const rx = (-off[2] / horiz) * SHOULDER, rz = (off[0] / horiz) * SHOULDER
-      const freeL = clearWay(deps.stands, head, [off[0] - rx, off[1], off[2] - rz])
-      const freeR = clearWay(deps.stands, head, [off[0] + rx, off[1], off[2] + rz])
-      const shoulder = Math.min(freeL, freeR)
-      // Center hit pulls in immediately; shoulder graze pulls in fast without violent snap-jitter.
-      if (freeC < room) room = freeC
-      else if (shoulder < room) room += (shoulder - room) * (1 - Math.exp(-dt * 24))
-      free = Math.min(freeC, shoulder)
-    } else if (freeC < room) {
-      room = freeC
+      const ux = -off[2] / horiz, uz = off[0] / horiz
+      const irx = ux * INNER_SHOULDER, irz = uz * INNER_SHOULDER
+      const innerL = clearWay(deps.stands, head, [off[0] - irx, off[1], off[2] - irz])
+      const innerR = clearWay(deps.stands, head, [off[0] + irx, off[1], off[2] + irz])
+      hardFree = Math.min(hardFree, innerL, innerR)
+
+      const orx = ux * SHOULDER, orz = uz * SHOULDER
+      const outerL = clearWay(deps.stands, head, [off[0] - orx, off[1], off[2] - orz])
+      const outerR = clearWay(deps.stands, head, [off[0] + orx, off[1], off[2] + orz])
+      outerFree = Math.min(outerL, outerR)
     }
+    // Immediate clamp for center, overhead, and inner frustum rays (zero clip frames); outer shoulder eases cleanly.
+    if (hardFree < room) room = hardFree
+    else if (outerFree < room) room += (outerFree - room) * (1 - Math.exp(-dt * 24))
+    const free = Math.min(hardFree, outerFree)
     const going = wasHead && dt > 0 ? [(head[0] - wasHead[0]) / dt * AHEAD, (head[2] - wasHead[2]) / dt * AHEAD] : [0, 0]
     const far = Math.hypot(going[0], going[1])
     wasHead = [head[0], head[1], head[2]]
     const ahead = far > 0.5 && far < 60 ? clearWay(deps.stands, [head[0] + going[0], head[1], head[2] + going[1]], off) : 1
-    room = roomAfter(room, free, ahead, dt)
+    room = Math.min(hardFree, roomAfter(room, free, ahead, dt))
     return room
   }
 
@@ -590,7 +597,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const targetRoll = motion * (chassisRoll + cornerRoll)
       camRoll += (targetRoll - camRoll) * Math.min(1, dt * 7)
 
-      const energyThresh = mode === 'bumper' ? 22 : mode === 'hood' ? 30 : 35
+      const energyThresh = mode === 'bumper' ? 32 : mode === 'hood' ? 36 : 38
       const energyBoost = mode === 'bumper' ? 1.3 : mode === 'hood' ? 1.15 : 1.05
       const targetEnergy = motion * clamp(((Math.abs(fwdSpeed) * 0.36 - energyThresh) / 110) * energyBoost, 0, 1)
       camEnergy += (targetEnergy - camEnergy) * Math.min(1, dt * 5.5)
@@ -608,11 +615,13 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       let finalYaw = wrap(baseYaw + orbitClamped * (1 - lookBackBlend) + lookBackYaw + shakeYaw)
       let finalPitch = clamp(curPitch + orbitPitchClamped * (1 - lookBackBlend) + shakePitch, -1.2, 0.85)
 
-      // Signed lateral/rotational drift motion blur from camera yaw swing + slide angle (zero under reduced-motion).
+      // Signed lateral/rotational drift motion blur from camera yaw swing + slide angle (gated by km/h speed; zero under reduced-motion).
       const yawRate = prevFinalYaw !== null && dt > 1e-4 ? wrap(finalYaw - prevFinalYaw) / dt : 0
       prevFinalYaw = finalYaw
-      const slipDrive = drifting ? clamp(-latSpeed / 58, -1, 1) : clamp(-latSpeed / 120, -0.35, 0.35) * smoothstep01(horizSpeed, 40, 90)
-      const yawDrive = clamp(yawRate * 0.55, -1, 1) * smoothstep01(horizSpeed, 25, 70)
+      const kmh = horizSpeed * 0.36
+      const driftSpeedGate = smoothstep01(kmh, 30, 58)
+      const slipDrive = (drifting ? clamp(-latSpeed / 58, -1, 1) : clamp(-latSpeed / 120, -0.35, 0.35) * smoothstep01(kmh, 35, 70)) * driftSpeedGate
+      const yawDrive = clamp(yawRate * 0.55, -1, 1) * smoothstep01(kmh, 35, 75)
       const targetDriftBlur = motion * (1 - lookBackBlend) * (1 - curMountMix * 0.5) * clamp(slipDrive * 0.72 + yawDrive * 0.58, -1, 1)
       camDriftBlur += (targetDriftBlur - camDriftBlur) * Math.min(1, dt * (Math.abs(targetDriftBlur) > Math.abs(camDriftBlur) ? 7.5 : 5.0))
       if (Math.abs(camDriftBlur) < 0.002) camDriftBlur = 0
@@ -690,6 +699,18 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
         deps.pose.pitch = finalPitch
       } else {
         exitTransition = 0
+      }
+
+      if (curMountMix < 0.99) {
+        const segX = finalPos[0] - headPos[0], segY = finalPos[1] - headPos[1], segZ = finalPos[2] - headPos[2]
+        const blendClear = clearWay(deps.stands, headPos, [segX, segY, segZ])
+        if (blendClear < 1) {
+          finalPos = [
+            headPos[0] + segX * blendClear,
+            headPos[1] + segY * blendClear,
+            headPos[2] + segZ * blendClear,
+          ]
+        }
       }
 
       deps.pose.x = finalPos[0] / M

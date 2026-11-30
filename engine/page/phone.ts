@@ -187,12 +187,11 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   html.riding [data-panel="phone-trigger"] {
     right: auto;
     left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px));
-    top: calc(env(safe-area-inset-top, 0px) + 98px);
+    top: calc(env(safe-area-inset-top, 0px) + 128px);
   }
   html.riding.driving:has([data-panel="radio-yt"]:not([hidden])) [data-panel="phone-trigger"] {
     display: none !important;
   }
-  html.riding [data-panel="phone-trigger"] .ph-trig-kbd { display: none; }
 }
 @media (pointer: coarse) and (orientation: landscape) {
   html.riding [data-panel="phone-trigger"] {
@@ -221,8 +220,8 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   transition: transform 0.14s ease, border-color 0.16s ease, background 0.16s ease;
 }
 @media (pointer: coarse) {
-  .ph-trig { min-width: 44px; min-height: 44px; padding: 0 12px; }
-  .ph-trig-lbl { display: none; }
+  .ph-trig { min-width: 44px; min-height: 44px; padding: 0; justify-content: center; }
+  .ph-trig-lbl, .ph-trig-kbd { display: none; }
 }
 .ph-trig:hover {
   transform: translateY(-1px);
@@ -252,10 +251,10 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   font: 600 10px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-/* ── Dynamic Island Notification Toast (top-right under Phone button so it never overlaps hud.notice) ── */
+/* ── Dynamic Island Notification Toast (top-right under Phone on desktop; safe-area & minimap-clear lane on mobile) ── */
 [data-panel="phone-toast"] {
   position: fixed;
-  top: max(62px, calc(env(safe-area-inset-top, 0px) + 60px));
+  top: max(66px, calc(env(safe-area-inset-top, 0px) + 64px));
   right: max(18px, calc(env(safe-area-inset-right, 0px) + 16px));
   left: auto;
   transform: translateY(-12px) scale(0.95);
@@ -269,6 +268,52 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   pointer-events: auto;
   transform: translateY(0) scale(1);
 }
+@media (pointer: coarse) and (orientation: portrait) {
+  [data-panel="phone-toast"] {
+    top: calc(env(safe-area-inset-top, 0px) + 130px);
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%) translateY(-12px) scale(0.95);
+  }
+  html.riding [data-panel="phone-toast"] {
+    top: calc(env(safe-area-inset-top, 0px) + 182px);
+  }
+  [data-panel="phone-toast"].show {
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
+  [data-panel="phone-toast"] .ph-island {
+    min-width: 0;
+    max-width: min(362px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 28px));
+  }
+  html.in-interior [data-panel="phone-toast"],
+  html.in-interior.riding [data-panel="phone-toast"] {
+    top: auto;
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 198px);
+    transform: translateX(-50%) translateY(12px) scale(0.95);
+  }
+  html.in-interior [data-panel="phone-toast"].show,
+  html.in-interior.riding [data-panel="phone-toast"].show {
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
+}
+@media (pointer: coarse) and (orientation: landscape) {
+  [data-panel="phone-toast"] {
+    top: max(14px, calc(env(safe-area-inset-top, 0px) + 12px));
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%) translateY(-12px) scale(0.95);
+  }
+  html.driving [data-panel="phone-toast"] {
+    top: calc(env(safe-area-inset-top, 0px) + 74px);
+  }
+  [data-panel="phone-toast"].show {
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
+  [data-panel="phone-toast"] .ph-island {
+    min-width: 0;
+    max-width: min(360px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 340px));
+  }
+}
 html.first [data-panel="phone-toast"],
 html.map-open [data-panel="phone-toast"],
 html.phone-open [data-panel="phone-toast"] { display: none !important; }
@@ -276,8 +321,8 @@ html.phone-open [data-panel="phone-toast"] { display: none !important; }
   display: flex;
   align-items: center;
   gap: 10px;
-  min-width: 240px;
-  max-width: min(390px, calc(100vw - 32px));
+  min-width: 220px;
+  max-width: min(360px, calc(100vw - 32px));
   padding: 9px 14px 9px 11px;
   border-radius: 22px;
   border: 1px solid rgba(255, 255, 255, 0.18);

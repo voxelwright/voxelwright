@@ -766,6 +766,15 @@ struct RubbleOut {
   @location(2) localUvw: vec3f,
   @location(3) @interpolate(flat) albedo: vec3f,
   @location(4) @interpolate(flat) ember: f32,
+  @location(5) @interpolate(flat) bodySeed: f32,
+}
+
+fn rubbleHash(c: vec3i) -> f32 {
+  var h = (u32(c.x) * 73856093u) ^ (u32(c.y) * 19349663u) ^ (u32(c.z) * 83492791u);
+  h ^= h >> 16u;
+  h *= 0x45d9f3bu;
+  h ^= h >> 16u;
+  return f32(h & 0xFFFFu) / 65535.0;
 }
 
 @vertex fn vs(
@@ -782,6 +791,7 @@ struct RubbleOut {
     out.localUvw = vec3f(0.0);
     out.albedo = vec3f(0.0);
     out.ember = 0.0;
+    out.bodySeed = 0.0;
     return out;
   }
 
@@ -803,17 +813,37 @@ struct RubbleOut {
   out.localUvw = localPos;
   out.albedo = body.colorMat.rgb;
   out.ember = body.halfExt.w;
+  out.bodySeed = f32(inst % 1024u) * 0.37;
   return out;
 }
 
 @fragment fn fs(in: RubbleOut) -> @location(0) vec4f {
-  let n = normalize(in.norm);
   let rd = normalize(in.worldRel);
-  // Subtle edge wear darkening along box corners so rubble reads crisply as dressed stone/concrete chunks.
+  // Quantize into 4x4x4 sub-voxels, brick mortar courses, and fine surface grain so rubble reads as voxel masonry chunks.
+  let sub = vec3i(clamp(floor((in.localUvw * 0.5 + 0.5) * 4.0), vec3f(0.0), vec3f(3.0)));
+  let seedOff = vec3i(i32(in.bodySeed * 31.0), i32(in.bodySeed * 17.0), i32(in.bodySeed * 53.0));
+  let subTone = (rubbleHash(sub + seedOff) - 0.5) * 0.28;
+  let courseY = fract((in.localUvw.y * 0.5 + 0.5) * 3.0);
+  let row = floor((in.localUvw.y * 0.5 + 0.5) * 3.0);
+  let courseX = fract((in.localUvw.x * 0.5 + 0.5 + in.localUvw.z * 0.5) * 2.0 + row * 0.5);
+  let mortarMask = min(
+    smoothstep(0.0, 0.08, courseY) * smoothstep(0.0, 0.08, 1.0 - courseY),
+    smoothstep(0.0, 0.07, courseX) * smoothstep(0.0, 0.07, 1.0 - courseX)
+  );
+  let mortar = mix(0.74, 1.0, mortarMask);
+  let grainCell = vec3i(floor((in.localUvw * 0.5 + 0.5) * 12.0));
+  let grain = 0.94 + 0.12 * rubbleHash(grainCell + seedOff);
+  let facet = vec3f(
+    rubbleHash(sub + vec3i(11, 0, 0) + seedOff) - 0.5,
+    rubbleHash(sub + vec3i(0, 17, 0) + seedOff) - 0.5,
+    rubbleHash(sub + vec3i(0, 0, 23) + seedOff) - 0.5
+  ) * 0.22;
+  let n = normalize(normalize(in.norm) + facet * (0.45 + 0.55 * (1.0 - mortarMask)));
+
   let e = vec3f(1.0) - abs(in.localUvw);
   let edgeDist = max(min(e.x, e.y), min(max(e.x, e.y), e.z));
   let bevel = 0.78 + 0.22 * smoothstep(0.0, 0.14, edgeDist);
-  let albedo = in.albedo * bevel;
+  let albedo = clamp(in.albedo * bevel * (1.0 + subTone) * mortar * grain, vec3f(0.16), vec3f(1.2));
 
   var col = vec3f(0.0);
   if (u.hasWorld > 0.5 && g.levels > 0u) {
@@ -1177,8 +1207,8 @@ export async function createAvbdRubble(
       const baseCol: readonly [number, number, number] = color ?? [0.42, 0.39, 0.36]
       const ember = options?.emberHeat ?? 0.35
       const speedScale = options?.speedScale ?? 1
-      const minH = options?.halfExtentRange?.[0] ?? 1.6
-      const maxH = options?.halfExtentRange?.[1] ?? 3.4
+      const minH = options?.halfExtentRange?.[0] ?? 1.0
+      const maxH = options?.halfExtentRange?.[1] ?? 2.2
       const friction = options?.friction ?? 0.72
       const spanR = Math.max(2, radius)
 
@@ -1189,9 +1219,11 @@ export async function createAvbdRubble(
       const fillRange = (startSlot: number, len: number) => {
         for (let i = 0; i < len; i++) {
           const o = i * AVBD_BODY_FLOATS
-          const hx = minH + R() * (maxH - minH)
-          const hy = minH * 0.75 + R() * (maxH - minH) * 0.85
-          const hz = minH + R() * (maxH - minH)
+          const shape = R()
+          const baseH = minH + R() * (maxH - minH)
+          const hx = shape < 0.35 ? baseH * 1.25 : shape < 0.7 ? baseH * 0.65 : baseH
+          const hy = shape < 0.35 ? Math.max(0.55, baseH * 0.48) : shape < 0.7 ? baseH * 0.55 : baseH * (0.65 + 0.4 * R())
+          const hz = shape < 0.35 ? baseH * 0.95 : shape < 0.7 ? baseH * 1.22 : baseH * (0.7 + 0.45 * R())
           const maxExt = Math.hypot(hx, hy, hz)
 
           // Distribute uniformly inside sphere/hemisphere above groundY.

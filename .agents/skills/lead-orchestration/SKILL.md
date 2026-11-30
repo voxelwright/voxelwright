@@ -31,15 +31,15 @@ issue #465.
 
 - Choose models as AGENTS.md says. In practice:
   - Opus, medium effort: merges and conflict resolution.
-  - Opus, high: ordinary building.
-  - Opus, xhigh: diagnosis, look-closely passes and retrospectives.
+  - Opus, high/xhigh: **3D modeling**, visual look work, diagnosis,
+    look-closely passes and retrospectives.
+  - Gemini 4 Neon (`antigravity`, `thought_level` tuned to task: `low`/`medium`/`high`/`xhigh`):
+    first-class default on par with Opus; preferred for **server, backend,
+    systems logic, QA tooling, and bugfixing**.
   - Fable, medium or high: the hardest design and engine problems.
-  - Sonnet or Sol: clearly specified, mechanical work.
-  - Astra, high: when Claude usage runs ahead of the reset. Give it a tighter
-    brief.
-  - Gemini 4 Neon: on trial across every kind of work, look work included,
-    at varied effort (start at high), and only through a route Google's
-    terms allow (AGENTS.md). Log the kind, effort, time and outcome.
+  - Sonnet and ChatGPT/Codex (Astra or Sol): use **only** for targeted, very
+    well-specified tasks with no room for assumptions; avoid ChatGPT/Codex
+    unless genuinely needed or capacity requires it.
 - Start each unit in a fresh thread (`delegate_task`). Do not send new orders
   into a long, finished lane thread: a 1,900-item thread carries stale context,
   and the owner stopped one. A completed delegate wakes the lead, so don't poll

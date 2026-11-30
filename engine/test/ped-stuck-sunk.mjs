@@ -1,0 +1,332 @@
+// Deterministic CPU regression tests for SF pedestrian stuck & sunk anomalies (#255).
+// Proves with the real Rust WASM `core.wasm`, `street.ts`, `sf-walks.mjs`, and `detectPedestrianGlitches` (`recorder.ts`):
+//   1. Blast panic-radius boundary chatter: fleeing pedestrians crossing `th.radius` never oscillate back and forth
+//      across the threat edge with `walking = 1` and `movedCells < 0.5`.
+//   2. Café patio / wall confinement & walk-cadence clamp: walkers whose targets sit inside settled patrons' keep-out
+//      circles or who are boxed in between patrons and a wall re-target/sidestep or idle cleanly, never animating
+//      walking in place (including across `dt = 0` static snapshots).
+//   3. Unloaded tile-seam 3-point footing average (`BED = -30` / `feet_at = -29` next to loaded `ground = 51`):
+//      pedestrians walking across a loaded/unloaded pack boundary (`0/208_277 | 0/209_277`) never average `-29` with
+//      `52` to produce `y = -2` (`deltaCells = -53`) or `y = 25` (`deltaCells = -26`), never emit on unloaded squares,
+//      and snap cleanly onto live ground as adjacent tiles stream in.
+//
+//   node engine/test/ped-stuck-sunk.mjs
+import { readFile } from 'node:fs/promises'
+import { createWalkGraph } from '../sf-walks.mjs'
+import { street } from '../page/street.ts'
+import { detectPedestrianGlitches } from '../page/recorder.ts'
+
+const failures = []
+const check = (ok, what) => {
+  console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`)
+  if (!ok) failures.push(what)
+}
+
+const wasmPath = new URL('../page/core.wasm', import.meta.url)
+const wasmBytes = await readFile(wasmPath)
+async function freshCore() {
+  const { instance } = await WebAssembly.instantiate(wasmBytes, {})
+  return instance.exports
+}
+
+function applyRuns(core, runs) {
+  const words = [1, runs.length]
+  for (const r of runs) words.push(r[0], r[1], r[2], r[3], r[4])
+  const ptr = core.edits_room(words.length)
+  new Int32Array(core.memory.buffer, ptr, words.length).set(words)
+  core.world_edit(-1)
+}
+
+async function runStreet(land, { cx = 700, cz = 4070, walks, shocks = [], bodies = [], settled = [], livingThings = [] }, fn) {
+  const origFetch = globalThis.fetch
+  const origWorker = globalThis.Worker
+  const origMatchMedia = globalThis.matchMedia
+  const origDocument = globalThis.document
+  const sq = { walk: walks, roads: [], park: [], rail: [], heads: [] }
+
+  globalThis.Worker = class { postMessage() {} terminate() {} }
+  globalThis.matchMedia = () => ({ matches: false })
+  globalThis.document = { documentElement: { classList: { contains: () => false }, dataset: {} } }
+  globalThis.fetch = async (url) => {
+    const s = String(url)
+    if (s.endsWith('life/index.json')) return new Response(JSON.stringify({ life: { '500.0_4250.0': { path: 'sq.json' } } }), { status: 200 })
+    if (s.endsWith('life/sq.json')) return new Response(JSON.stringify(sq), { status: 200 })
+    if (s.endsWith('cars/index.json')) return new Response(JSON.stringify({ cars: [] }), { status: 200 })
+    return new Response('{}', { status: 404 })
+  }
+
+  let clockSec = 1000
+  const noopPieces = { add: () => ({ pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { low: [0, 0, 0], com: [0, 0, 0], size: [1, 1, 1], faces: new Uint32Array(0), cells: 0 }, destroy() {} }), refit() {} }
+  const noopAlive = {
+    things: livingThings,
+    riding: null,
+    where: (th) => th._where ?? null,
+    spawn: async () => ({ alive: false }),
+    place() {},
+    kick() {},
+    vanish() {},
+    hit() {},
+    mount() {},
+  }
+  const noopHud = { cue: () => ({ remove() {} }), notice() {} }
+  const noopInput = { held: () => false, always: () => () => {}, push: () => () => {} }
+
+  try {
+    const st = street({
+      life: new URL('http://local/life/'),
+      cars: new URL('http://local/cars/'),
+      land,
+      hour: () => 13,
+      rain: () => 0,
+      clock: () => clockSec,
+      shocks,
+      bodies: () => bodies,
+      settled: () => settled,
+      feet: () => null,
+      pieces: noopPieces,
+      alive: noopAlive,
+      hud: noopHud,
+      input: noopInput,
+    })
+    const fy = land.feet_at(cx, cz)
+    const view = { eye: [cx, (fy > -25 ? fy : 50) + 16, cz], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
+    st.warmAt(cx, cz)
+    for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 10))
+    let simSec = 0
+    const step = (dt = 1 / 60) => {
+      simSec += dt
+      clockSec += dt
+      return st.folk(view, simSec)
+    }
+    await fn({ st, view, fy, step, getClock: () => clockSec, getSimSec: () => simSec })
+  } finally {
+    globalThis.fetch = origFetch
+    globalThis.Worker = origWorker
+    globalThis.matchMedia = origMatchMedia
+    globalThis.document = origDocument
+  }
+}
+
+// ── 1. Stuck: Blast panic-radius boundary chatter (60 FPS) ──────────────────
+console.log('1. street.ts fleeing pedestrians never chatter/stick across blast threat radius')
+{
+  const core = await freshCore()
+  const cx = 700, cz = 4070
+  const fy = core.feet_at(cx, cz)
+  const wallRuns = []
+  for (let y = fy; y < fy + 24; y++) {
+    for (let z = cz - 30; z <= cz + 30; z++) wallRuns.push([cx + 10, cx + 16, y, z, 8])
+  }
+  applyRuns(core, wallRuns)
+  core.nav_bake_area(cx, cz, 3, 64)
+
+  const walks = []
+  for (let k = -2; k <= 2; k++) walks.push([100 + k * 2, 101 + k * 2, 0, 100, cx - 200, cz + k * 4, cx + 200, cz + k * 4])
+  const shocks = []
+  const settled = [{ at: [cx - 12, fy, cz - 5] }, { at: [cx - 12, fy, cz + 5] }]
+  const livingThings = [{ alive: true, size: [42, 16, 20], state: { speed: 0 }, _where: { at: [cx + 8, fy + 8, cz], front: [0, 0, 1] } }]
+
+  await runStreet(core, { cx, cz, walks, shocks, settled, livingThings }, async ({ step, getClock, getSimSec }) => {
+    const prevMap = new Map(), overlapMap = new Map()
+    const stuckFindings = [], teleportFindings = []
+    let nextCheck = 1.0
+    const dt = 1 / 60
+    for (let f = 0; f < Math.round(35 / dt); f++) {
+      if (f === 60) shocks.push({ at: [cx + 40, fy, cz], radius: 20, t: getClock() })
+      const list = step(dt)
+      if (getSimSec() >= nextCheck) {
+        nextCheck += 1.0
+        const findings = detectPedestrianGlitches(
+          list, prevMap, overlapMap, getSimSec() * 1000,
+          (x, z) => core.ground_at(x, z), (x, z) => core.top_at(x, z),
+          [cx, fy, cz], 600,
+        )
+        for (const fd of findings) {
+          if (fd.subtype === 'stuck') stuckFindings.push(fd)
+          if (fd.subtype === 'teleport') teleportFindings.push(fd)
+        }
+      }
+    }
+    check(
+      stuckFindings.length === 0,
+      `0 stuck pedestrian glitches across 35 s blast/flee/patio simulation (got ${stuckFindings.length}${stuckFindings[0] ? `: ${stuckFindings[0].summary} ${JSON.stringify(stuckFindings[0].detail)}` : ''})`,
+    )
+    check(
+      teleportFindings.length === 0,
+      `0 pedestrian teleport glitches during stuck recovery (got ${teleportFindings.length})`,
+    )
+  })
+}
+
+// ── 2. Stuck: Settled patio + wall confinement & dt=0 walk-cadence clamp ────
+console.log('2. street.ts walkers boxed in by settled patrons + wall never animate walking in place')
+{
+  const core = await freshCore()
+  const cx = 700, cz = 4070
+  const fy = core.feet_at(cx, cz)
+  const walks = []
+  for (let k = -2; k <= 2; k++) walks.push([200 + k * 2, 201 + k * 2, 0, 100, cx - 180, cz + k * 4, cx + 180, cz + k * 4])
+  const settled = []
+
+  await runStreet(core, { cx, cz, walks, settled }, async ({ step, getSimSec }) => {
+    // Warm up 3 frames to find active Ring-1 walking pedestrians, then box the first 2 in with settled patrons.
+    let list = []
+    for (let f = 0; f < 3; f++) list = step(1 / 30)
+    const walkers = list.filter((p) => p.lod === 1 && (p.walking ?? 0) > 0.5 && !(p.down > 0.3))
+    const boxedSeeds = new Set()
+    for (const w of walkers.slice(0, 2)) {
+      boxedSeeds.add(w.seed)
+      const [wx, wy, wz] = w.at
+      // Surround the walker tightly with 6 settled patrons (radius 7 cells) so it cannot advance along its route.
+      for (let a = 0; a < 6; a++) {
+        const ang = (a * Math.PI * 2) / 6
+        settled.push({ at: [wx + Math.cos(ang) * 7, wy, wz + Math.sin(ang) * 7] })
+      }
+    }
+
+    const prevMap = new Map(), overlapMap = new Map()
+    const stuckFindings = []
+    let minPatronDist = Infinity
+    let dt0WalkingStuck = 0
+    let nextCheck = getSimSec() + 1.0
+    const dt = 1 / 30
+    for (let f = 0; f < Math.round(14 / dt); f++) {
+      list = step(dt)
+      if (f > 5) {
+        for (const p of list) {
+          if (!(p.lod <= 2)) continue
+          for (const s of settled) {
+            if (Math.abs(p.at[1] - s.at[1]) >= 12) continue
+            const d = Math.hypot(p.at[0] - s.at[0], p.at[2] - s.at[2])
+            if (d < minPatronDist) minPatronDist = d
+          }
+        }
+      }
+      if (getSimSec() >= nextCheck) {
+        nextCheck += 1.0
+        // Sample a dt=0 static snapshot right after a live tick: boxed-in walkers must stay walking=0.
+        const snap = step(0)
+        for (const p of snap) {
+          if (!boxedSeeds.has(p.seed)) continue
+          const prev = prevMap.get(p.seed)
+          if (prev && Math.hypot(p.at[0] - prev.x, p.at[2] - prev.z) < 0.4 && (p.walking ?? 0) > 0.5 && !(p.down > 0.3)) {
+            dt0WalkingStuck++
+          }
+        }
+        const findings = detectPedestrianGlitches(
+          snap, prevMap, overlapMap, getSimSec() * 1000,
+          (x, z) => core.ground_at(x, z), (x, z) => core.top_at(x, z),
+          [cx, fy, cz], 600,
+        )
+        for (const fd of findings) if (fd.subtype === 'stuck') stuckFindings.push(fd)
+      }
+    }
+    check(boxedSeeds.size >= 1, `boxed ${boxedSeeds.size} active Ring-1 walker(s) with settled patio ring (>= 1)`)
+    check(
+      stuckFindings.length === 0 && dt0WalkingStuck === 0,
+      `0 stuck walkers in settled patio ring including dt=0 snapshots (stuck=${stuckFindings.length}, dt0Walking=${dt0WalkingStuck})`,
+    )
+    check(
+      minPatronDist >= 5.8,
+      `walkers stayed clear of settled patio patrons (min dist=${minPatronDist.toFixed(2)} >= 5.8)`,
+    )
+  })
+}
+
+// ── 3. Sunk: Unloaded BED = -30 tile seam next to loaded ground = 51 ────────
+console.log('3. sf-walks.mjs & street.ts never average unloaded BED=-30 across tile seam into sunk y=-2 / y=25')
+{
+  const core = await freshCore()
+  const cx = 700, cz = 4070
+  let leftLoaded = false
+  const seamX = cx
+  const groundAtSeam = (x, _z) => (!leftLoaded && x < seamX ? -30 : 51)
+  const feetAtSeam = (x, _z) => (!leftLoaded && x < seamX ? -29 : 52)
+  const topAtSeam = (x, _z) => (!leftLoaded && x < seamX ? 4 : 6)
+
+  // First check sf-walks.mjs directly across the seam: a Ring-1 walker at x = seamX - 0.6 or seamX + 0.2.
+  const wg = createWalkGraph()
+  wg.addSquare('seam', { walk: [[300, 301, 0, 100, cx - 180, cz, cx + 180, cz]], roads: [] })
+  let badSeamAvg = 0
+  for (let t = 1000; t < 1060; t += 0.25) {
+    const q = wg.query([cx + 40, cz], { reach: 350, t, hour: 13, rain: 0, feetAt: (x, z) => feetAtSeam(Math.round(x), Math.round(z)) })
+    for (const p of q.people) {
+      const gx = Math.round(p.at[0]), g = groundAtSeam(gx, Math.round(p.at[2]))
+      if (g > -25 && p.at[1] < g - 2) badSeamAvg++
+      if (g <= -25 && p.at[1] > -25) badSeamAvg++ // leaked unloaded walker past y <= -25 filter!
+    }
+  }
+  check(badSeamAvg === 0, `sf-walks.mjs never blends BED=-29 with loaded ground across tile seam (bad samples=${badSeamAvg})`)
+
+  // Now run full street.ts + WASM RVO across the same loaded/unloaded tile seam, then stream in the left tile!
+  // Place seam dynamically 5 cells ahead of an active Ring-1 walker so the crossing is guaranteed deterministically.
+  let dynamicSeamX = -1e9, unloadedSide = -1 // -1: x < seamX unloaded; +1: x > seamX unloaded
+  const isUnloaded = (x) => !leftLoaded && (unloadedSide < 0 ? x < dynamicSeamX : x > dynamicSeamX)
+  const groundAtDyn = (x, _z) => (isUnloaded(x) ? -30 : 51)
+  const feetAtDyn = (x, _z) => (isUnloaded(x) ? -29 : 52)
+  const topAtDyn = (x, _z) => (isUnloaded(x) ? 4 : 6)
+  const seamLand = {
+    ...core,
+    memory: core.memory,
+    ground_at: (x, z) => groundAtDyn(x, z),
+    feet_at: (x, z) => feetAtDyn(x, z),
+    top_at: (x, z) => topAtDyn(x, z),
+    world_kind: (_x, y, _z) => (y <= 51 ? 6 : 0),
+  }
+
+  const walks = [
+    [400, 401, 0, 100, cx - 180, cz, cx + 180, cz],
+    [402, 403, 0, 100, cx - 180, cz + 6, cx + 180, cz + 6],
+    [404, 405, 0, 100, cx - 180, cz - 6, cx + 180, cz - 6],
+  ]
+  await runStreet(seamLand, { cx: cx + 40, cz, walks }, async ({ step, getSimSec }) => {
+    const prevMap = new Map(), overlapMap = new Map()
+    const sunkFindings = []
+    let unloadedEmitted = 0
+    let belowGroundEmitted = 0
+    let crossedSeam = 0
+    const dt = 0.05
+    // Find any moving Ring-1 walker and place the unloaded tile seam 5 cells directly ahead of them!
+    const list0 = step(dt)
+    const x0BySeed = new Map(list0.map((p) => [p.seed, p.at[0]]))
+    const list1 = step(dt)
+    const mover = list1.find((p) => p.lod === 1 && x0BySeed.has(p.seed) && Math.abs(p.at[0] - x0BySeed.get(p.seed)) > 0.1)
+    if (mover) {
+      const dirX = mover.at[0] - x0BySeed.get(mover.seed)
+      unloadedSide = dirX < 0 ? -1 : 1
+      dynamicSeamX = Math.round(mover.at[0] + unloadedSide * 5)
+    } else {
+      dynamicSeamX = cx
+    }
+    for (let f = 0; f < 300; f++) {
+      const list = step(dt)
+      // Simulate left tile streaming in right after walkers reach the seam!
+      if (f === 160) leftLoaded = true
+      for (const p of list) {
+        const gx = Math.round(p.at[0]), gz = Math.round(p.at[2])
+        if (Math.abs(gx - dynamicSeamX) <= 3) crossedSeam++
+        const g = groundAtDyn(gx, gz)
+        if (g <= -25) unloadedEmitted++
+        else if (p.at[1] < g - 2) belowGroundEmitted++
+      }
+      const findings = detectPedestrianGlitches(
+        list, prevMap, overlapMap, getSimSec() * 1000,
+        (x, z) => groundAtDyn(x, z), (x, z) => topAtDyn(x, z),
+        [cx + 40, 52, cz], 600,
+      )
+      for (const fd of findings) if (fd.subtype === 'sunk') sunkFindings.push(fd)
+    }
+    check(crossedSeam > 0, `Ring-1 walker(s) reached the loaded/unloaded tile seam x=${dynamicSeamX} (samples=${crossedSeam})`)
+    check(
+      sunkFindings.length === 0 && unloadedEmitted === 0 && belowGroundEmitted === 0,
+      `0 sunk/unloaded pedestrians emitted across tile seam & streaming arrival (sunk=${sunkFindings.length}, unloaded=${unloadedEmitted}, belowGround=${belowGroundEmitted}${sunkFindings[0] ? `, first: ${sunkFindings[0].summary} ${JSON.stringify(sunkFindings[0].detail)}` : ''})`,
+    )
+  })
+}
+
+if (failures.length) {
+  console.error(`\nFAILED (${failures.length}):\n  ${failures.join('\n  ')}`)
+  process.exit(1)
+}
+console.log('\nped-stuck-sunk: ok')
+process.exit(0)

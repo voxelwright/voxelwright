@@ -466,9 +466,10 @@ fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, direc
   let skylight = mix(vec3<f16>(0.12h, 0.118h, 0.115h) * f16(g.lightFill.a), fillCol, f16(above));
   let bounce = vec3<f16>(0.24h, 0.2h, 0.15h) * f16(bounceW);
   let room = sunCol * f16(g.lightSun.a * g.weather.w * roomLit * ROOM_LIGHT * roomMask);
-  let baseAmb = (skylight + bounce) * f16(skyLit) + room;
+  let nightFill = vec3<f16>(0.062h, 0.074h, 0.100h) * f16(g.weather.z * (0.55 + 0.45 * ndv));
+  let baseAmb = (skylight + bounce) * f16(skyLit) + room + nightFill;
   let giRgbH = vec3<f16>(min(max(giOverride.rgb, vec3f(0.0)), vec3f(60000.0)));
-  let ambIrrad = select(baseAmb, mix(baseAmb, giRgbH, f16(giOverride.a)), giOverride.a > 0.001);
+  let ambIrrad = select(baseAmb, mix(baseAmb, max(giRgbH, baseAmb * 0.34h), f16(giOverride.a)), giOverride.a > 0.001);
   let fEnv = f0 + (max(vec3<f16>(f16(1.0 - r)), f0) - f0) * f16(omNdv5);
   let kDEnv = (vec3<f16>(1.0h) - fEnv * f16(mix(1.0 - r, 1.0, metallic))) * (1.0h - met);
   let envGround = fillCol * 0.55h + vec3<f16>(0.14h, 0.145h, 0.155h) * f16(g.lightFill.a * 0.35 + g.lightSun.a * 0.95);
@@ -483,14 +484,19 @@ fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, direc
   let skylight = mix(vec3f(0.12, 0.118, 0.115) * g.lightFill.a, g.lightFill.rgb, above);
   let bounce = vec3f(0.24, 0.2, 0.15) * bounceW;
   let room = SUN_LIGHT * g.lightSun.a * g.weather.w * roomLit * ROOM_LIGHT * roomMask;
-  let baseAmb = (skylight + bounce) * skyLit + room;
-  let ambIrrad = select(baseAmb, mix(baseAmb, max(giOverride.rgb, vec3f(0.0)), giOverride.a), giOverride.a > 0.001);
+  let nightOnly = g.weather.z * (1.0 - smoothstep(0.05, 0.35, g.lightSun.a));
+  let nightFill = vec3f(0.85, 0.82, 0.90) * g.weather.z * (0.78 + 0.22 * ndv);
+  let baseAmb = (skylight + bounce) * skyLit + room + nightFill;
+  let ambIrrad = select(baseAmb, mix(baseAmb, max(giOverride.rgb, baseAmb * 0.34), giOverride.a), giOverride.a > 0.001);
   let fEnv = f0 + (max(vec3f(1.0 - r), f0) - f0) * omNdv5;
   let kDEnv = (vec3f(1.0) - fEnv * mix(1.0 - r, 1.0, metallic)) * (1.0 - metallic);
   let envGround = g.lightFill.rgb * 0.55 + vec3f(0.14, 0.145, 0.155) * (g.lightFill.a * 0.35 + g.lightSun.a * 0.95);
   let envSpec = mix(envGround, mix(g.lightFill.rgb, envSky, 1.0 - r * 0.75), envUp) * fEnv * envWeight;
   let ambientLit = albedo * kDEnv * ambIrrad * ambientAo + envSpec * specAo;
-  return directLit + ambientLit + albedo * glow * 3.2;`}
+  let albLum = dot(albedo, vec3f(0.2126, 0.7152, 0.0722));
+  let darkLift = 1.0 - smoothstep(0.05, 0.28, albLum);
+  let nightRim = (vec3f(0.14, 0.155, 0.195) * pow(1.0 - ndv, 1.25) * (0.55 + 0.45 * above) + mix(vec3f(0.025, 0.024, 0.028), vec3f(0.068, 0.056, 0.052) + albedo * 0.65, darkLift) * (0.55 + 0.45 * above)) * nightOnly * max(specAo, 0.65);
+  return directLit + ambientLit + nightRim + albedo * glow * 3.2;`}
 }
 fn shadePbr(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, open: f32, rough: f32, glow: f32, metallic: f32) -> vec3f {
   return shadePbrAo(albedo, n, rd, sun, direct, open, vec3f(open), open, rough, glow, metallic);
@@ -830,11 +836,6 @@ export interface MarcherDrawExtra {
   readonly restirReset?: boolean
   /** Monotonic frame counter seeding ReSTIR-DI RNG & Vogel disk jitter. */
   readonly restirFrame?: number
-  /** Optional GPU timestamp writes spanning ReSTIR-DI (RIS start -> Spatial+Shade end). */
-  readonly restirTiming?: {
-    readonly begin?: GPUComputePassTimestampWrites
-    readonly end?: GPUComputePassTimestampWrites
-  }
 }
 
 export interface MarcherExternalPasses {
@@ -2441,12 +2442,6 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
                 reset: Boolean(extra?.restirReset),
                 frameIndex: extra?.restirFrame,
               },
-              extra?.restirTiming
-                ? {
-                    ris: extra.restirTiming.begin,
-                    spatialShade: extra.restirTiming.end,
-                  }
-                : undefined,
             )
             if (restirOut !== boundRestirView) {
               boundRestirView = restirOut
