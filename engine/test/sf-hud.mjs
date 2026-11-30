@@ -870,6 +870,14 @@ try {
         await press('#realm .sky .say')
         const line = await page.evaluate(() => { const f = document.querySelector('#realm .egg-line input'); return { open: !!f?.closest('.egg-line')?.checkVisibility(), focused: document.activeElement === f, folded: !document.querySelector('#realm .sky')?.checkVisibility() } })
         await look('say', 'the line to say something on')
+        // (#255: where to type shows: a well at least half the card wide, with words in it until something is typed.)
+        const typeHere = await page.evaluate(() => {
+          const f = document.querySelector('#realm .egg-line input'), well = f?.closest('.vx-well'), card = f?.closest('.egg-line')
+          if (!f || !card) return null
+          const wr = (well ?? f).getBoundingClientRect(), cr = card.getBoundingClientRect(), bg = well && getComputedStyle(well).backgroundColor
+          return { well: !!well?.checkVisibility(), drawn: !!well && (well.hasAttribute('data-vx-live') || !/^(transparent|rgba\(0, 0, 0, 0\))$/.test(bg)), wide: Math.round(wr.width), card: Math.round(cr.width), prompt: !f.value && f.placeholder.trim().length > 0 }
+        })
+        check(!!typeHere && typeHere.well && typeHere.drawn && typeHere.prompt && typeHere.wide >= Math.min(160, typeHere.card * 0.5), `the Say line shows where to type: a drawn well ${typeHere?.wide}/${typeHere?.card} px wide with a prompt in it (${JSON.stringify(typeHere)})`)
         await page.keyboard.type('iddqd'); await page.keyboard.press('Enter'); await page.waitForTimeout(400)
         const heard = await page.evaluate(() => globalThis.engine.eggs.state)
         check(line.open && line.focused && (!phone || line.folded) && heard.shield && !heard.typing, `the Say key opens the line with the focus in it${phone ? ' and the panel folded' : ''}, and what is typed is heard (${JSON.stringify({ ...line, shield: heard.shield })})`)

@@ -330,7 +330,7 @@ The words are set in the kit's faces (`engine/page/typeface.ts`): `?face=zakon` 
 
 ## The eggs
 
-Eggs are surprises started by a phrase on the eggs' line (`/`), by a thing in the city, or from the first view. The phrases are `PHRASES` in `engine/page/eggs-said.ts`, and include "wake up neo" (the Matrix's code rain on every window), "do a barrel roll", "shoot the moon", "iddqd" (the city cannot be broken) and "help". The line suggests phrases as you type. The Konami code gives +30 lives. Esc ends any egg.
+Eggs are surprises started by a phrase on the eggs' line (`/`), by a thing in the city, or from the first view. The phrases are `PHRASES` in `engine/page/eggs-said.ts`, and include "wake up neo" (the Matrix's code rain on every window), "do a barrel roll", "shoot the moon", "iddqd" (the city cannot be broken) and "help". The line is a field with "Type here, then Enter" in it until you type, with four phrases to try under it; it suggests phrases as you type. The Konami code gives +30 lives. Esc ends any egg.
 
 - **Things in the city** (`SPOTS` in `engine/page/eggs-things.ts`): a jukebox, a toy plane and a coin viewer on the EXPLORE roof, a fruit cart on the plaza below, an arcade cabinet on the BLOG roof, and a ringing payphone, a golden shield and an old TV in the park. Walk up and press E, or tap the cue.
 - **The first view** (`engine/page/eggs-first.ts`): between showings of the site's name, the banner shows a line for an egg. Tap it to start that egg.
