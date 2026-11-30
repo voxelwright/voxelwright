@@ -3454,7 +3454,7 @@ async function main() {
     if (joined || directLL) realmUi.fold(true)
     Object.assign((globalThis as unknown as { engine: object }).engine, { pwa, realmControls: realmUi, graphics: { get presets() { return graphics.presets }, get preset() { return preset }, set preset(p: string) { graphics.set(p) }, /** The resolution: { scale, auto, target, fixed }; set with any of scale, auto and target, as the panel does. */ get resolution() { return graphics.resolution.get() }, set resolution(to: { scale?: number; auto?: boolean; target?: number }) { resolve(to) }, /** The screen's own frame, ms, as a target of 0 aims at. */ get screenMs() { return fastestMs }, /** Whether the scale is pinned (manual resolution, the address, a check), not the GPU's to steer. */ get pinned() { return fixed || held > 1e6 } } })
     Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'windowEffect', { get: () => windowEffect, set: (m: WindowEffect) => setWindowEffect(m), configurable: true, enumerable: true })
-    // The controls in play, kept off the body (#450, play-hud.ts): the wheel, or `?hud=context|quiet`, or `?hud=classic` for the realm's own as they were.
+    // The controls in play, kept off the body (#450, play-hud.ts): the wheel, or `?hud=context|quiet` (#255: `classic` is gone, and gives the wheel).
     const played = playHud({ ui: realmUi, me, input: controls, project, fine: FINE, tools: tools.map((t) => t.name), tool: () => tool, pickTool, watch: (each) => void watchers.add(each), engaged: () => first?.engaged ?? true, wand: staff, vehicle: () => alive.riding ? (alive.inside ? [] : alive.corners(alive.riding) ?? []) : null })
     playedHud = played
     Object.assign((globalThis as unknown as { engine: object }).engine, { playHud: played })
@@ -3616,6 +3616,7 @@ async function main() {
     blocked: () => Boolean(mapSys?.open || playedHud?.choosing || over.line.open || document.documentElement.classList.contains('drawer')),
     sound: () => ears?.voice ?? null,
     telemetry: () => alive.telemetry ? { kmh: alive.telemetry.kmh, slip: alive.telemetry.slip, drifting: alive.telemetry.drifting } : null,
+    car: () => (alive.riding ? playedHud?.body() ?? null : null),
     onOpenChange: (isOpen, driving) => {
       if (isOpen) {
         me.phoneReading = me.on && !driving

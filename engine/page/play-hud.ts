@@ -1,7 +1,7 @@
 // The game's controls in play (#450, issue owner's words of November 21): what is over the picture while someone walks,
 // falls and flies, kept off their own body. Three ways to have them, side by side until the owner picks one
-// (`?hud=wheel|context|quiet`). The wheel is what a page with no switch has; `?hud=classic` keeps the realm's controls as
-// they were before (realm-ui.ts, explore.ts), to compare.
+// (`?hud=wheel|context|quiet`). The wheel is what a page with no switch has, and any other `?hud=` (the old `classic`,
+// removed in #255: nobody kept it up, and its keys lay on one another) gets the wheel too.
 // The rules they follow, and where each came from, are in .agents/skills/game-hud.
 //
 //   wheel     At rest: the held tool's key and, by touch, the thumb's keys. E (or that key) opens a pie of the tools
@@ -32,8 +32,8 @@ export interface Box { left: number; top: number; right: number; bottom: number 
 type Kit = { adopt(root?: Element): void; refresh?(el: Element): void }
 
 export interface PlayHud {
-  /** Which way the controls are had, or null for the realm's own. */
-  readonly mode: HudMode | null
+  /** Which way the controls are had. */
+  readonly mode: HudMode
   /** Where the body is on the screen now (CSS px, a box round its every corner, the canopy's too while one is open), or null when it is not seen. */
   body(): Box | null
   /** The same in parts: the figure, and under a canopy its lines and its dome. Nothing may be over any of them. */
@@ -102,7 +102,8 @@ html[data-hud] #first .corner .vx-button,
 html:not(.first)[data-hud] #lobby-tag,
 html:not(.first)[data-hud] #ask-row .ask-voxel,
 html:not(.first)[data-hud] [data-panel="living"] .vx-button,
-html:not(.first)[data-hud] [data-panel="wand-take"] .vx-button {
+html:not(.first)[data-hud] [data-panel="wand-take"] .vx-button,
+html:not(.first)[data-hud] [data-panel="phone-trigger"] .vx-button {
   --vx: 2px;
 }
 html[data-hud] #realm .sky {
@@ -305,6 +306,12 @@ html[data-hud] #realm .time-stop-pill[hidden] { display: none; }
 #realm[data-hud="quiet"] .tools { left: auto; right: max(16px, env(safe-area-inset-right)); bottom: auto; top: 50%; transform: translateY(-50%); transition: opacity 0.3s ease-out; }
 html[data-hud].hung #aim, html[data-hud].aim-body #aim, html.choosing #aim, html.drawer #aim, html:has(#ask.open) #aim { visibility: hidden; }
 #realm[data-hud="quiet"]:not(.flash) .tools { opacity: 0; pointer-events: none; }
+/* On a desk the bank stands between Settings and Make, its words in the HUD's face on the Settings panel's 3 px voxels
+   (#255: in the key font's small size they were 8 px tall and thin, and on 4 px voxels the thirteen keys ran under Make). */
+@media (pointer: fine) {
+  #realm:is([data-hud="context"], [data-hud="quiet"]) .tools { --vx: 3px; }
+  #realm:is([data-hud="context"], [data-hud="quiet"]) .tools > label { font: 600 14px/1 var(--hud-font); letter-spacing: 0.01em; }
+}
 @media (pointer: fine) { html[data-hud="quiet"]:not(.away) #realm[data-hud="quiet"] .tools { opacity: 1; pointer-events: auto; } }
 
 /* Active play fade (pointer locked on desktop): fade secondary chrome so San Francisco fills the screen. */
@@ -313,6 +320,9 @@ html:is([data-hud="quiet"], [data-hud="wheel"]).away :is(#realm .fold, #realm .s
    selectors, not inside an :is() with #ask, whose weight would beat the rule that puts it away while riding or choosing.) */
 html:is([data-hud="quiet"], [data-hud="wheel"]).away #ask:not(.open),
 html:is([data-hud="quiet"], [data-hud="wheel"]).away [data-panel="summon"] .vx-button { opacity: 0 !important; pointer-events: none !important; }
+/* (The wand's key, context and quiet only, goes with them in quiet: it stayed whole while all else rested, #255.) */
+html[data-hud="quiet"].away [data-panel="wand-take"],
+html[data-hud="quiet"].away [data-panel="wand-take"] .vx-button { opacity: 0 !important; pointer-events: none !important; }
 html:is([data-hud="quiet"], [data-hud="wheel"]).away:not(.arrived) #where { opacity: 0 !important; transition: opacity 0.4s ease-out; }
 html[data-hud="quiet"] :is(#where, #realm .fold) { transition: opacity 0.25s ease-out; }
 
@@ -480,7 +490,10 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   #realm:is([data-hud="context"], [data-hud="quiet"]) .tools { display: none; }
 
   /* Contextual auto-dimming when idle so the city shines through. */
-  #realm[data-hud="quiet"].rest .act :is(.use, .up, .down, .walks, .toolkey) { opacity: 0.22; }
+  /* (quiet: each key rests at the least that keeps its words 4.5:1 over a white street, game-hud rule 24. At 0.22 Jump and
+     Use could not be read over the crosswalk, #255. The slate keys rest at 0.74, Use's cobalt at 0.93.) */
+  #realm[data-hud="quiet"].rest .act :is(.up, .down, .walks, .toolkey) { opacity: 0.74; }
+  #realm[data-hud="quiet"].rest .act .use { opacity: 0.93; }
   #realm[data-hud="wheel"].rest .act :is(.use, .up, .down, .walks, .toolkey) { opacity: 0.93; }
   html[data-hud="wheel"].away #realm .fold { opacity: 0.86 !important; pointer-events: auto !important; }
   html[data-hud="wheel"].away #ask:not(.open),
@@ -691,7 +704,11 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     }
   }
   @media (orientation: landscape) {
-    html[data-hud]:not(.driving) [data-panel="living"]:has(> :nth-child(5)) { flex-wrap: wrap-reverse; block-size: calc(3 * 44px + 2 * 10px); inline-size: calc(2 * 96px + 10px); column-gap: 10px; }
+    /* (Riding a thing not driven: its keys in a block two rows high from the right edge, Up over Down by the thumb and the
+       rest beside them. Laid by a count that took the hidden Seat for a key, Get off stood alone at the bottom left, #255.) */
+    html[data-hud].riding:not(.driving) [data-panel="living"] { display: grid; grid-auto-flow: column; grid-template-rows: repeat(2, auto); direction: rtl; gap: 10px; }
+    html[data-hud].riding:not(.driving) [data-panel="living"] > * { direction: ltr; }
+    html[data-hud].riding:not(.driving) [data-panel="living"] > [data-act="up"] { order: -1; }
     html[data-hud].driving [data-panel="living"] .drive-util {
       top: calc(env(safe-area-inset-top, 0px) + 14px);
       right: calc(max(14px, env(safe-area-inset-right, 0px) + 14px) + 110px);
@@ -725,7 +742,7 @@ export function playHud(o: {
   vehicle?: () => readonly (readonly [number, number, number])[] | null
 }): PlayHud {
   const asked = new URLSearchParams(location.search).get('hud')
-  const mode = asked === 'classic' ? null : (HUDS as readonly string[]).includes(asked ?? '') ? (asked as HudMode) : 'wheel'
+  const mode: HudMode = (HUDS as readonly string[]).includes(asked ?? '') ? (asked as HudMode) : 'wheel'
   const root = o.ui.root, html = document.documentElement
 
   /** Boxes round what is drawn of the body (CSS px): the figure, and under a canopy its lines and its dome, each turned as it faces. */
@@ -759,8 +776,6 @@ export function playHud(o: {
     const all = parts()
     return all.length ? all.reduce((a, b) => ({ left: Math.min(a.left, b.left), top: Math.min(a.top, b.top), right: Math.max(a.right, b.right), bottom: Math.max(a.bottom, b.bottom) })) : null
   }
-  if (!mode) return { mode, body, parts, choosing: false, choose() {} }
-
   root.dataset.hud = mode
   html.dataset.hud = mode
   const style = document.createElement('style')
@@ -798,7 +813,7 @@ export function playHud(o: {
   }
   const refreshAll = (k: Kit) => {
     for (const el of document.querySelectorAll<HTMLElement>('#realm [data-vx-live], #first [data-vx-live]')) if (el.offsetWidth && el.offsetHeight) k.refresh?.(el)
-    for (const sel of ['#lobby-tag', '#ask-row .ask-voxel', '[data-panel="wand-take"] button', '[data-panel="living"] .vx-button', '[data-panel="summon"] .vx-button']) {
+    for (const sel of ['#lobby-tag', '#ask-row .ask-voxel', '[data-panel="wand-take"] button', '[data-panel="living"] .vx-button', '[data-panel="summon"] .vx-button', '[data-panel="phone-trigger"] .vx-button']) {
       for (const el of document.querySelectorAll<HTMLElement>(sel)) {
         if (!el.hasAttribute('data-vx-live')) k.adopt(el)
         else if (el.offsetWidth && el.offsetHeight) k.refresh?.(el)
@@ -1094,6 +1109,9 @@ export function playHud(o: {
         else if (askWasOpen || lastTouch !== coarse.matches) o.ui.kit.refresh?.(askVoxel)
       }
       askWasOpen = askOpen
+      // The phone key (phone.ts) beside Settings, a slim voxel key as the gear is (#255): it is made after the kit's first
+      // look round, and is shown and put away by display, so it is taken up whenever it is seen and not yet drawn.
+      for (const el of document.querySelectorAll<HTMLElement>('[data-panel="phone-trigger"] .vx-button:not([data-vx-live])')) if (el.offsetWidth && el.offsetHeight) o.ui.kit.adopt(el)
       if (html.classList.contains('riding')) {
         const driving = html.classList.contains('driving')
         const els = document.querySelectorAll<HTMLElement>('[data-panel="living"] :is(.vx-button, .vx-recess)')
