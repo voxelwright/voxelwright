@@ -1484,30 +1484,30 @@ const SCENARIO_DEFS = [
             dYaw -= Math.round(dYaw / (Math.PI * 2)) * (Math.PI * 2)
             e.pose.yaw += dYaw * 0.55
           }
-          // Drop a rectangular hollow-framed buoyant wooden crate (14x12x14 cells = 1.4x1.2x1.4 m) over open Bay water.
+          // Drop a channel buoy over open Bay water (#255: a plain wooden crate read as a stray yellow cube): a red
+          // can 1.4 m across with a white band, a dark lattice tower on it, a red topmark and a lamp, 2.4 m in all.
+          // Its can is wood, so it floats; the tower is a few cells of steel posts.
           let crateId = 0
           if (e.alive?.spawn) {
-            const sx = 14, sy = 12, sz = 14
-            const plank = 10 | (50 << 8)
-            const frame = 10 | (43 << 8)
+            const sx = 14, sy = 24, sz = 14
+            const red = 10 | (20 << 8), white = 10 | (1 << 8), dark = 12 | (14 << 8), lamp = 10 | (60 << 8)
             const cells = new Int32Array(sx * sy * sz)
+            const put = (x, y, z, k) => { cells[x + sx * (z + sz * y)] = k }
             for (let y = 0; y < sy; y++) {
               for (let z = 0; z < sz; z++) {
                 for (let x = 0; x < sx; x++) {
-                  const shell = x < 2 || x >= sx - 2 || y < 2 || y >= sy - 2 || z < 2 || z >= sz - 2
-                  if (!shell) continue
-                  const onX = x <= 1 || x >= sx - 2
-                  const onY = y <= 1 || y >= sy - 2
-                  const onZ = z <= 1 || z >= sz - 2
-                  const isEdge = (onX && onY) || (onX && onZ) || (onY && onZ)
-                  const isBrace = (onX && Math.abs((y * (sz - 1)) - (z * (sy - 1))) <= 12)
-                    || (onZ && Math.abs((y * (sx - 1)) - (x * (sy - 1))) <= 12)
-                  cells[x + sx * (z + sz * y)] = (isEdge || isBrace) ? frame : plank
+                  const r = Math.hypot(x + 0.5 - sx / 2, z + 0.5 - sz / 2)
+                  if (y <= 8 && r <= 7) put(x, y, z, y === 5 || y === 6 ? white : red)
+                  else if (y === 9 && r <= 5) put(x, y, z, dark)
+                  else if (y >= 10 && y <= 18 && Math.abs(Math.abs(x + 0.5 - sx / 2) - 3) < 0.6 && Math.abs(Math.abs(z + 0.5 - sz / 2) - 3) < 0.6) put(x, y, z, dark)
+                  else if ((y === 14 || y === 18) && r <= 4.3 && r >= 3) put(x, y, z, dark)
+                  else if (y >= 19 && y <= 21 && r <= 2.2) put(x, y, z, red)
+                  else if (y >= 22 && r <= 1.2) put(x, y, z, lamp)
                 }
               }
             }
             const crate = await e.alive.spawn({
-              name: 'Wooden Crate',
+              name: 'Channel Buoy',
               cells,
               size: [sx, sy, sz],
               low: [bx - Math.floor(sx / 2), Math.max(gy + 10, 14), bz - Math.floor(sz / 2)],
@@ -1541,6 +1541,7 @@ const SCENARIO_DEFS = [
         return { mode: 'city-pool', hasWater, flowing: Boolean(e.flowing), sampleMat, foundWater: sampleMat === 5, crateAt: [bx, gy - 6, bz] }
       }, target)
       await still(page, { limit: 35_000 }).catch(() => {})
+      if (waterInfo.mode === 'sf-bay') check(waterInfo.crateId > 0, `a channel buoy is afloat in the bay (body ${waterInfo.crateId})`)
       check(waterInfo.hasWater && waterInfo.foundWater, `water renderer active (${waterInfo.mode}, foundWater=${waterInfo.foundWater}, sampleMat=${waterInfo.sampleMat}, flowing=${waterInfo.flowing})`)
       notes.push(`water mode=${waterInfo.mode} sampleMat=${waterInfo.sampleMat} flowing=${waterInfo.flowing} foundWater=${waterInfo.foundWater} crateId=${waterInfo.crateId ?? '-'} crateAt=${waterInfo.crateAt ? waterInfo.crateAt.join(',') : '-'}`)
       await snap('water-buoyancy', true)
