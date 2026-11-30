@@ -644,20 +644,29 @@ try {
         if (phone) {
           const k = await page.evaluate(() => { const r = document.querySelector('#realm .toolkey')?.getBoundingClientRect(); return r && [r.left + r.width / 2, r.top + r.height / 2] })
           check(!!k, 'the tool\'s key is there to press')
-          if (k) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: k[0], y: k[1] }] }); await page.waitForTimeout(350) }
-          await look('choose', 'the tool\'s key down', wheel)
           // (The tool key's face, by its words: the kit keeps them on the face as the cap goes down and comes up, kit
           // stage.js `label`. With the wheel the key is put away while it is open.)
           const face = () => page.evaluate(() => { const l = document.querySelector('#realm .toolkey .vx-label'); if (!l) return null; const m = new DOMMatrix(getComputedStyle(l).transform); return [m.m41, m.m42] })
+          const apart = (a, b) => (a && b ? Math.hypot(a[0] - b[0], a[1] - b[1]) : null)
+          if (k) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: k[0], y: k[1] }] }); await page.waitForTimeout(350) }
+          // (context and quiet: the tap takes the next tool as the finger goes down, and a person lifts it. The picture is of
+          // the key let go and come to rest, its face still over two reads 100 ms apart; the wheel is held open by the finger.)
+          const pressed = wheel ? null : await face()
+          if (k && !wheel) {
+            await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+            let was = await face()
+            for (let t = 0; t < 20; t++) { await page.waitForTimeout(100); const now = await face(); if (t >= 2 && apart(now, was) < 0.05) break; was = now }
+          }
+          await look('choose', wheel ? 'the tool\'s key down' : 'the next tool taken', wheel)
           const shot = wheel ? null : await face()
           if (wheel) await pie()
-          if (k) await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+          if (k && wheel) await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
           // The next tool's key had come to rest when its picture was taken (#255): caught with the cap still down, "Big
           // charge" stood a few px off the Settings column above it. Its face does not move once it is left alone.
           if (!wheel) {
             await page.waitForTimeout(1500)
-            const still = await face(), moved = shot && still ? Math.hypot(still[0] - shot[0], still[1] - shot[1]) : null
-            check(moved !== null && moved < 0.5, `the tool key had come to rest when the choose picture was taken (its face moved ${moved === null ? '?' : moved.toFixed(2)} px after, ${JSON.stringify({ shot, still })})`)
+            const still = await face(), moved = apart(shot, still)
+            check(moved !== null && moved < 0.5, `the tool key had come to rest when the choose picture was taken (its face moved ${moved === null ? '?' : moved.toFixed(2)} px after; pressed it stood ${apart(pressed, still)?.toFixed(2)} px off, ${JSON.stringify({ pressed, shot, still })})`)
           }
         } else {
           await page.keyboard.down('KeyE'); await page.waitForTimeout(350)
