@@ -24,10 +24,8 @@ export const COUPE_KINDS = {
   glass: k(GLASS, grey(12)), screen: k(GLASS, grey(11)), gloss: k(STEEL, grey(13)), carbon: k(ROOFING, grey(12)),
   liner: k(ROOFING, grey(13)), grille: k(STEEL, grey(10)), tyre: k(ROOFING, grey(14)), rim: k(STEEL, grey(3)),
   barrel: k(STEEL, grey(11)), caliper: k(STEEL, hue(4, 3)), chrome: k(STEEL, grey(4)), head: k(LAMP, grey(0)),
-  amber: k(LAMP, hue(3, 4)), tail: k(LAMP, hue(0, 4)), reverse: k(LAMP, grey(4)), plate: k(PLASTER, grey(3)),
+  amber: k(LAMP, hue(3, 4)), tail: k(LAMP, hue(0, 4)), reverse: k(LAMP, grey(7)), plate: k(PLASTER, grey(3)),
   seat: k(ROOFING, grey(12)), insert: k(ROOFING, grey(10)), dash: k(ROOFING, grey(11)), alloy: k(STEEL, grey(6)),
-  /** A tail lamp's smoked lens round its bright eye: a deeper red than any paint, so the lamp reads by day on a red car. */
-  smoke: k(LAMP, hue(0, 6)),
 } as const
 
 export interface CoupeSpec {
@@ -186,7 +184,7 @@ export function sculptCoupeScript(o: CoupeSpec): { cells: Uint16Array; size: [nu
     return ((X - mx) / 0.075) ** 2 + ((Y - my) / 0.045) ** 2 + ((u - c) / 0.065) ** 2 <= 1 || (Math.abs(X - mx - 0.02) < 0.014 && Math.abs(Y - (my - 0.035)) < 0.014 && u > c - 0.11 && u < c)
   }
   add(mx - 0.1, mx + 0.1, my - 0.07, my + 0.06, mirror)
-  const pipeU = B(0.1) * 0.7, pipeY = 0.24, pipeR = 0.06, pipe = (X: number, Y: number, u: number) => X > back(Y, u) - 0.045 && X < back(Y, u) + 0.12 && Math.hypot(Y - pipeY, u - pipeU) < pipeR
+  const pipeU = B(0.1) * 0.7, pipeY = 0.24, pipeR = 0.06, pipe = (X: number, Y: number, u: number) => X > back(Y, u) - 0.025 && X < back(Y, u) + 0.12 && Math.hypot(Y - pipeY, u - pipeU) < pipeR
   add(0, 0.25, pipeY - 0.05, pipeY + 0.05, pipe)
 
   // ── The skin: what is within two cells of the outside air (by edges and corners too), so it holds when made coarser ──
@@ -233,9 +231,9 @@ export function sculptCoupeScript(o: CoupeSpec): { cells: Uint16Array; size: [nu
     const X = (x + 0.5) / S, Y = (y + 0.5) / S, u = Math.abs((z + 0.5) / S - zc), s = X / L, b = B(X)
     if (added) {
       if (Y < 0.21) return K.carbon
-      if (Math.hypot(Y - pipeY, u - pipeU) < pipeR + 0.006 && X < 0.3) return Math.hypot(Y - pipeY, u - pipeU) < pipeR - 0.03 ? K.liner : K.chrome
-      // The ducktail lip in the body's colour, with a high brake lamp, smoked, in its middle.
-      if (X < 0.15) return u < 0.12 && Y > deckY ? K.smoke : paint
+      if (Math.hypot(Y - pipeY, u - pipeU) < pipeR + 0.006 && X < 0.3) return Math.hypot(Y - pipeY, u - pipeU) < pipeR - 0.025 ? K.liner : K.chrome
+      // The ducktail lip in the body's colour over a black line under it, with a high brake lamp in its middle.
+      if (X < 0.15) return Y < deckY + 0.01 ? K.gloss : u < 0.1 ? K.tail : paint
       // A mirror: its cap painted, its glass dark at its back, its arm gloss black.
       const cap = ((X - mx) / 0.075) ** 2 + ((Y - my) / 0.045) ** 2 + ((u - mu(mx)) / 0.065) ** 2 <= 1
       return !cap ? K.gloss : X < mx - 0.045 ? K.gloss : paint
@@ -258,22 +256,18 @@ export function sculptCoupeScript(o: CoupeSpec): { cells: Uint16Array; size: [nu
     if (X < back(Y, u) + 0.15) {
       const bt = B(0.1)
       if (tailZone(Y, u, bt)) {
-        // A round red lens the cluster's height in a chrome bezel towards the corner, in a smoked housing (which glows
-        // less, pieces.ts `vehicleLamp`); a small clear reverse pane at its inboard end.
-        const q = u / bt, r = Math.hypot(Y - tailEyeY, u - bt * tailEyeQ)
-        if (r < 0.06) return K.tail
-        if (r < 0.075) return K.chrome
-        return q < 0.565 && Y < tailEyeY ? K.reverse : K.smoke
+        // A round red lens the cluster's height towards the corner, in a clear housing that is the reverse lamp.
+        return Math.hypot(Y - tailEyeY, u - bt * tailEyeQ) < 0.06 ? K.tail : K.reverse
       }
-      // The badge: a chrome lozenge between the lamps, wider than high.
-      if (Math.abs(Y - tailEyeY) / 0.03 + u / 0.1 <= 1) return K.chrome
+      // A chrome garnish across the tail between the lamps, for a badge.
+      if (Math.abs(Y - tailEyeY) < 0.025 && u < 0.36) return K.chrome
       if (plateZone(Y, u)) return u > 0.235 || Y < 0.405 || Y > 0.495 ? K.liner : K.plate
       if (diffuserZone(Y, u, bt)) return K.carbon
       // The valance under the bumper, across the whole tail: black round the diffuser and the pipes.
       if (Y < valanceTop) return K.carbon
     }
     // The tail lamps wrap round onto the sides a little.
-    if (X < 0.16 && Y > tailLow && Y < tailHigh && u > b - 0.04) return K.smoke
+    if (X < 0.16 && Y > tailLow && Y < tailHigh && u > b - 0.04) return K.reverse
     const lower = Y >= bottom(X) && u <= side(X, Y) && Y <= lowerTop(X, u, b)
     if (!lower && Y > belt(X) - 0.01 && s > sT - 0.012 && s < sC + 0.01) {
       // The glasshouse, by which way its skin faces: the windscreen, the roof and the rear glass on top; the side glass on its sides.

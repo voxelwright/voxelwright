@@ -275,10 +275,10 @@ fn vehicleLamp(in: Out, albedo: vec3f) -> vec3f {
     }
     // (Not the middle: a high brake lamp stays red.)
     if (rev > 0.05 && across > 0.25 && across < 0.62) { return vec3f(0.95, 0.98, 1.0) * (rev * 7.6); }
-    // A lens glows by how red it is: a smoked housing round a lamp's lens (car-sculpt.ts smoke) glows a third as much,
-    // so the lens reads lit inside it, by night and braking.
+    // A lens glows by how red it is: a dark red one a third as much as a bright one. By day a red lens catches the sun
+    // in its reflector and reads ruby, not maroon beside red paint (#255).
     let lens = clamp((albedo.r - 0.06) * 8.0, 0.3, 1.0);
-    let tail = min(head, 1.0) * 2.5 * lens;
+    let tail = max(min(head, 1.0) * 2.5, 0.6 * g.day) * lens;
     let stop = brake * 10.5 * lens;
     let redPower = max(tail, stop);
     if (redPower <= 0.01) { return vec3f(0.0); }

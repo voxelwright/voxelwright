@@ -5,7 +5,7 @@
 //
 // Without a page, on the coupe's cells (page/car-sculpt.ts, the same shape fine.rs `sculpt_coupe` makes):
 //   - the script and the core make the same cells;
-//   - seen from behind, each side has a tail lamp cluster at least 9 cm high, with a round eye, and lamps are left
+//   - seen from behind, each side has a red tail lamp lens at least 9 cm high, and lamps are left
 //     when the look is made four times coarser (a coupe in traffic);
 //   - a chrome badge between the lamps, a black valance across the tail under the bumper, two pipes;
 //   - seen from behind and above, no paint touches the rear glass (a black band rings it).
@@ -22,8 +22,8 @@ import { arg, start, still } from './kit.mjs'
 
 /** 6a7b58a6, before (#255): lamps 0.05 m high, none left four times coarser, no badge, pipes 0.075 m across, a valance
  * over 71 % of the tail, 162 cells of paint at the rear glass; a roof of saturation 0.48 at hue 350 degrees at noon
- * and 0.18 at 315 (lilac) at five; at night a lit strip each side, 0.09 to 0.22 as high as wide. After: 0.15 m, 8,
- * 10 cells, 0.125 m, 91 %, none; 0.57 at 357 and 0.32 at 346; a round lens 8 % of the car high, 0.89 as high as wide. */
+ * and 0.18 at 315 (lilac) at five; at night a lit strip each side, 0.09 to 0.22 as high as wide. After: 0.10 m, 2,
+ * 14 cells, 0.125 m, 91 %, none; 0.57 at 357 and 0.31 at 346; a round lens 8 % of the car high, 0.89 as high as wide. */
 const LAMP_HIGH = 0.09, PIPE_WIDE = 0.11, VALANCE_ACROSS = 0.85, ROOF_SAT = 0.53, DUSK_SAT = 0.25, LIT_TALL = 0.05, LIT_ROUND = 0.6
 
 const K = COUPE_KINDS, LAMP = 15, PAINT = 12 | (16 << 8) | 128
