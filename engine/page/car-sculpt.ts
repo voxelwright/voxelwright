@@ -137,7 +137,7 @@ export function sculptCoupeScript(o: CoupeSpec): { cells: Uint16Array; size: [nu
   const intakeZone = (Y: number, u: number, b: number) => Y > 0.2 && Y < 0.34 && u > b * 0.62 && u < b * 0.88
   // The tail lamps: a cluster each side, from a white reverse lens inboard to the corner, round which it wraps.
   const tailLow = 0.595, tailHigh = 0.745, tailEyeY = 0.675, tailEyeQ = 0.79
-  const tailZone = (Y: number, u: number, b: number) => Y > tailLow && Y < tailHigh && u > b * 0.5 && u < b * 0.975
+  const tailZone = (Y: number, u: number, b: number) => Y > tailLow && Y < tailHigh && u > b * 0.62 && u < b * 0.975
   const plateZone = (Y: number, u: number) => Y > 0.39 && Y < 0.51 && u < 0.26
   const valanceTop = 0.34
   const diffuserZone = (Y: number, u: number, b: number) => Y < 0.3 && u < b * 0.78
@@ -260,7 +260,7 @@ export function sculptCoupeScript(o: CoupeSpec): { cells: Uint16Array; size: [nu
         return Math.hypot(Y - tailEyeY, u - bt * tailEyeQ) < 0.06 ? K.tail : K.reverse
       }
       // A chrome garnish across the tail between the lamps, for a badge.
-      if (Math.abs(Y - tailEyeY) < 0.025 && u < 0.36) return K.chrome
+      if (Math.abs(Y - tailEyeY) < 0.025 && u < 0.24) return K.chrome
       if (plateZone(Y, u)) return u > 0.235 || Y < 0.405 || Y > 0.495 ? K.liner : K.plate
       if (diffuserZone(Y, u, bt)) return K.carbon
       // The valance under the bumper, across the whole tail: black round the diffuser and the pipes.

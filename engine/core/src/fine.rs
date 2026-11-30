@@ -1606,7 +1606,7 @@ pub fn sculpt_coupe(buf: &mut FineBuf) -> usize {
         y_m > 0.2 && y_m < 0.34 && u > b * 0.62 && u < b * 0.88
     };
     let (tail_low, tail_high, tail_eye_y, tail_eye_q) = (0.595, 0.745, 0.675, 0.79);
-    let tail_zone = |y_m: f64, u: f64, b: f64| -> bool { y_m > tail_low && y_m < tail_high && u > b * 0.5 && u < b * 0.975 };
+    let tail_zone = |y_m: f64, u: f64, b: f64| -> bool { y_m > tail_low && y_m < tail_high && u > b * 0.62 && u < b * 0.975 };
     let plate_zone = |y_m: f64, u: f64| -> bool { y_m > 0.39 && y_m < 0.51 && u < 0.26 };
     let valance_top = 0.34;
     let diffuser_zone = |y_m: f64, u: f64, b: f64| -> bool { y_m < 0.3 && u < b * 0.78 };
@@ -1839,7 +1839,7 @@ pub fn sculpt_coupe(buf: &mut FineBuf) -> usize {
             if tail_zone(y_m, u, b_back) {
                 return if (y_m - tail_eye_y).hypot(u - b_back * tail_eye_q) < 0.06 { COUPE_K.tail } else { COUPE_K.reverse };
             }
-            if (y_m - tail_eye_y).abs() < 0.025 && u < 0.36 {
+            if (y_m - tail_eye_y).abs() < 0.025 && u < 0.24 {
                 return COUPE_K.chrome;
             }
             if plate_zone(y_m, u) {
