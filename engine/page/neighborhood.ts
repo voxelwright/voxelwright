@@ -155,6 +155,8 @@ export interface Neighborhood {
   ): void
   /** Provider function to push into `folk.from` for seated & gathering neighborhood crowds. */
   folk(view: View, seconds: number): readonly Person[]
+  /** The people the last `folk` call gave, who stay where they are: street.ts walkers keep clear of them (#255). */
+  settled(): readonly Person[]
   /** Query loaded storefronts & plazas near (xM, zM) in world metres (for inspection & tests). */
   near(xM: number, zM: number, radiusM?: number): {
     shops: { name: string; category: string; brandId: string | null; parody: boolean; distM: number; x: number; z: number }[]
@@ -1275,6 +1277,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   }
 
   return {
+    settled: () => folkList,
     get enabled() { return enabled },
     set enabled(on: boolean) {
       if (enabled === on) return
