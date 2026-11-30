@@ -3,7 +3,7 @@
 // payloads so humans and multimodal agents can open them at full size.
 //
 // Endpoints (same-origin only):
-//   POST /api/feedback   stores feedback/<id>.json (+ <id>.webp|.png if screenshot present) & index.jsonl
+//   POST /api/feedback   stores feedback/<id>.json (+ <id>.jpg|.webp|.png if screenshot present) & index.jsonl
 //   POST /api/session    stores sessions/<id>.json & index.jsonl
 //   GET  /api/inbox      lists recent feedback and session summaries (?limit=50)
 import { randomBytes } from 'node:crypto'
@@ -36,14 +36,14 @@ async function readJsonBody(req, limit = INBOX_BODY_MAX) {
   return { status: 200, body: parsed }
 }
 
-/** Extracts a base64 WebP or PNG data URL into raw bytes + extension. */
+/** Extracts a base64 JPEG, WebP or PNG data URL into raw bytes + extension. */
 function decodeScreenshot(raw) {
   if (typeof raw !== 'string') return null
-  const m = /^data:image\/(webp|png);base64,([A-Za-z0-9+/=]+)$/.exec(raw)
+  const m = /^data:image\/(jpeg|webp|png);base64,([A-Za-z0-9+/=]+)$/.exec(raw)
   if (!m) return null
   const bytes = Buffer.from(m[2], 'base64')
   if (bytes.length < 32 || bytes.length > 3 << 20) return null
-  return { ext: m[1] === 'webp' ? '.webp' : '.png', bytes }
+  return { ext: m[1] === 'jpeg' ? '.jpg' : m[1] === 'webp' ? '.webp' : '.png', bytes }
 }
 
 /** Saves one feedback bundle (and extracted screenshot file) under `<inboxDir>/feedback/`. */

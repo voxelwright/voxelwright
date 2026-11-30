@@ -1755,8 +1755,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           const ctx = out.getContext('2d')
           if (!ctx) { req.resolve(null); continue }
           ctx.drawImage(canvas, 0, 0, dw, dh)
-          // Encode off the rAF critical path using async WebP (browsers without WebP fall back to async PNG,
-          // compatible with inbox.mjs's webp|png extractor while still avoiding synchronous main-thread stalls, #155).
+          // Encode off the rAF critical path as JPEG: every browser encodes it, where iOS Safari has no WebP encoder and
+          // falls back to a second, PNG encode (the stall #155 removed). inbox.mjs keeps .jpg as it keeps .webp/.png.
           setTimeout(() => {
             try {
               if (typeof out.toBlob === 'function') {
@@ -1766,10 +1766,9 @@ export function createRecorder(deps: RecorderDeps): Recorder {
                   reader.onload = () => req.resolve(typeof reader.result === 'string' ? reader.result : null)
                   reader.onerror = () => req.resolve(null)
                   reader.readAsDataURL(blob)
-                }, 'image/webp', 0.84)
+                }, 'image/jpeg', 0.84)
               } else {
-                const webp = out.toDataURL('image/webp', 0.84)
-                req.resolve(webp.startsWith('data:image/webp') ? webp : out.toDataURL('image/png'))
+                req.resolve(out.toDataURL('image/jpeg', 0.84))
               }
             } catch {
               req.resolve(null)

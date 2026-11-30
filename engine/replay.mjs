@@ -7,7 +7,7 @@
 //   node replay.mjs <bundle.json> [--out DIR] [--url http://127.0.0.1:port] [--dist dist-sf] [--headed]
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { arg, chrome, here, serve, still } from './test/kit.mjs'
 import { plain } from './player/serve.mjs'
@@ -29,7 +29,7 @@ export async function replayBundle(bundlePath, options = {}) {
   const origShotSrc = bundle.screenshotFile ? join(dirname(absBundle), bundle.screenshotFile) : null
   let originalScreenshot = null
   if (origShotSrc && existsSync(origShotSrc)) {
-    const ext = origShotSrc.endsWith('.png') ? '.png' : '.webp'
+    const ext = extname(origShotSrc) || '.jpg'
     originalScreenshot = join(outDir, `original${ext}`)
     copyFileSync(origShotSrc, originalScreenshot)
   }
