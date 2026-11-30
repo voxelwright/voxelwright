@@ -908,9 +908,10 @@ try {
           const f = document.querySelector('#realm .egg-line input'), well = f?.closest('.vx-well'), card = f?.closest('.egg-line')
           if (!f || !card) return null
           const wr = (well ?? f).getBoundingClientRect(), cr = card.getBoundingClientRect(), bg = well && getComputedStyle(well).backgroundColor
-          return { well: !!well?.checkVisibility(), drawn: !!well && (well.hasAttribute('data-vx-live') || !/^(transparent|rgba\(0, 0, 0, 0\))$/.test(bg)), wide: Math.round(wr.width), card: Math.round(cr.width), prompt: !f.value && f.placeholder.trim().length > 0 }
+          const fits = f.scrollWidth <= f.clientWidth + 1 && (() => { const c = document.createElement('canvas').getContext('2d'); const cs = getComputedStyle(f); c.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`; return c.measureText(f.placeholder).width <= f.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) + 1 })()
+          return { fits, well: !!well?.checkVisibility(), drawn: !!well && (well.hasAttribute('data-vx-live') || !/^(transparent|rgba\(0, 0, 0, 0\))$/.test(bg)), wide: Math.round(wr.width), card: Math.round(cr.width), prompt: !f.value && f.placeholder.trim().length > 0 }
         })
-        check(!!typeHere && typeHere.well && typeHere.drawn && typeHere.prompt && typeHere.wide >= Math.min(160, typeHere.card * 0.5), `the Say line shows where to type: a drawn well ${typeHere?.wide}/${typeHere?.card} px wide with a prompt in it (${JSON.stringify(typeHere)})`)
+        check(!!typeHere && typeHere.well && typeHere.drawn && typeHere.prompt && typeHere.fits && typeHere.wide >= Math.min(160, typeHere.card * 0.5), `the Say line shows where to type: a drawn well ${typeHere?.wide}/${typeHere?.card} px wide with its whole prompt in it (${JSON.stringify(typeHere)})`)
         await page.keyboard.type('iddqd'); await page.keyboard.press('Enter'); await page.waitForTimeout(400)
         const heard = await page.evaluate(() => globalThis.engine.eggs.state)
         check(line.open && line.focused && (!phone || line.folded) && heard.shield && !heard.typing, `the Say key opens the line with the focus in it${phone ? ' and the panel folded' : ''}, and what is typed is heard (${JSON.stringify({ ...line, shield: heard.shield })})`)

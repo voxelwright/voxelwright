@@ -61,7 +61,7 @@ html.first #realm .sky .part.acts .foot > :not(.sky-credits-link) { display: non
   html.first #realm.folds .sky .weather { grid-column: 1; grid-row: 3 / span 2; }
   html.first #realm.folds .sky header.g { grid-column: 2; grid-row: 3; }
   /* (Low, Medium and High in one row, as everywhere else, #255: the keys a little narrower in their walls to fit.) */
-  html.first #realm.folds .sky .graphics { grid-column: 2; grid-row: 4; }
+  html.first #realm.folds .sky .graphics { grid-column: 2; grid-row: 4; grid-template-columns: auto auto auto; }
   html.first #realm.folds .sky :is(.graphics, .weather) > label { padding-inline: calc(var(--vx) * 1.5); }
   /* (The resolution's and window glow's rows would take the panel down over BLOG on a short landscape phone: in the first view they wait for portrait or the realm's own panel.) */
   html.first #realm.folds .sky :is(.part.res > *, .win-fx) { display: none; }
