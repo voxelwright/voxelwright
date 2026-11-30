@@ -948,7 +948,8 @@ export async function whereabouts(at: () => [number, number], /** Whose else the
   const credits = src?.credits ?? null
   if (!credits && firstBatch.length) await Promise.all(firstBatch)
   const fallbackCredits = credits ?? [...[...loaded.values()].map((s) => s.data.credit), ...(STREAM ? ['© OpenStreetMap contributors, Overture Maps Foundation; terrain: Mapterhorn'] : [])]
-  const each = [...new Set([...fallbackCredits, ...more].flatMap((c) => c.split('; ')))].filter(Boolean)
+  // (Whole, as written: first.ts cuts them where a "; " stands outside brackets, credits.ts.)
+  const each = [...new Set([...fallbackCredits, ...more])].filter(Boolean)
   if (said) said(each); else credit.textContent = each.join('; ')
   const update = () => {
     const [x, z] = at()
