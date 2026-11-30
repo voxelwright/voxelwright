@@ -33,6 +33,7 @@ import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
 import { arg, CHROME, has, here, quiet, realmShot } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
+import { watch } from './gpu-watch.mjs'
 
 const ALPHA_JS = readFileSync(join(here, '..', 'deploy', 'alpha.js'), 'utf8')
 
@@ -227,7 +228,9 @@ try {
     const phone = size !== 'wide', upright = size === 'phone', safe = SAFES[size], { width: vw, height: vh } = SIZES[size].viewport
     browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
     try {
-      let context = await browser.newContext(SIZES[size])
+      const context = await browser.newContext(SIZES[size])
+      // (What the device says if it is lost, #255: the card on the page says only that it was.)
+      await context.addInitScript(watch, true)
       const openModePage = async (ctx, mode) => {
         const page = await ctx.newPage(), errors = [], cErrors = []
         page.on('pageerror', (e) => errors.push(e.message))
@@ -238,22 +241,13 @@ try {
         await page.goto(`${site.url}/sf/index.html${mode === 'default' ? '' : `?hud=${mode}`}`)
         await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || (globalThis.engine?.seen?.whole > 0 && globalThis.engine.explore && globalThis.engine.playHud), null, { timeout: 300_000 })
         const surfaceFailed = await page.evaluate(() => document.documentElement?.dataset?.failed === '1').catch(() => false)
-        const failText = surfaceFailed ? await page.evaluate(() => document.body?.innerText?.trim().replace(/\s+/g, ' ').slice(0, 240) ?? '').catch(() => '') : ''
+        const failText = surfaceFailed ? await page.evaluate(() => { const lost = globalThis.__gpuWatch?.lost; return lost ? `device lost at ${lost.at} ms, ${lost.reason}: ${lost.message.split('\n')[0]}` : document.body?.innerText?.trim().replace(/\s+/g, ' ').slice(0, 240) ?? '' }).catch(() => '') : ''
         return { page, cdp, errors, cErrors, surfaceFailed, failText }
       }
       for (const mode of modes) {
         console.log(`\n${mode} at ${size}`)
-        let boot = await openModePage(context, mode)
-        if (boot.surfaceFailed) {
-          console.log(`  retrying ${mode} at ${size} on fresh browser after transient WebGPU device loss...`)
-          await boot.page.close().catch(() => {})
-          await context.close().catch(() => {})
-          await closeBrowser()
-          browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
-          context = await browser.newContext(SIZES[size])
-          boot = await openModePage(context, mode)
-        }
-        const { page, cdp, errors, cErrors, surfaceFailed, failText } = boot
+        // (Not tried again, #255: a device lost as the page opens is the fault a player sees, "San Francisco stopped drawing".)
+        const { page, cdp, errors, cErrors, surfaceFailed, failText } = await openModePage(context, mode)
         // (The page with no switch has the wheel.)
         const wheel = mode === 'default' || mode === 'wheel'
         check(!surfaceFailed, `WebGPU renderer opened without device loss${failText || cErrors.length ? ` (${failText || cErrors.join(' | ')})` : ''}`)
