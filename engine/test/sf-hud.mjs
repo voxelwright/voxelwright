@@ -468,6 +468,16 @@ try {
         if (!got) return
         await page.waitForTimeout(2500)
         await look(`ride-${scheme}`, `riding (${scheme})`)
+        // While riding the car key is put away and takes no tap, at rest too (#255: the rule that rests it beside ✦ must
+        // not outweigh the one that puts it away).
+        if (phone && scheme === 'drive') {
+          const rested = await until(page, () => document.documentElement.classList.contains('away'), 9000)
+          const car = await page.evaluate(() => { const b = document.querySelector('[data-panel="summon"] .vx-button'); return b && { pointer: getComputedStyle(b).pointerEvents, seen: b.checkVisibility({ opacityProperty: true }) } })
+          check(rested && !!car && car.pointer === 'none' && !car.seen, `riding at rest, the car key is put away and takes no tap (${JSON.stringify({ rested, car })})`)
+          // (Woken again for what follows, as a touch would.)
+          await page.evaluate(() => { for (const t of ['pointerdown', 'pointerup']) dispatchEvent(new PointerEvent(t, { pointerId: 9302, pointerType: 'touch' })) })
+          await page.waitForTimeout(500)
+        }
         const shown = await page.evaluate(() => {
           const seen = (el) => !!el && el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
           const keys = [...document.querySelectorAll('[data-panel="living"] [data-act]')].filter(seen).map((el) => { const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, hit = document.elementFromPoint(x, y); return { act: el.dataset.act, w: Math.round(r.width), h: Math.round(r.height), x, y, reached: !!hit && el.contains(hit), kit: el.hasAttribute('data-vx-live') } })
