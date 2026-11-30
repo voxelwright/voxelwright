@@ -1,0 +1,178 @@
+// The car one drives is seen from behind the whole time (#255), and beside a photograph of a real coupe from behind
+// its tail read as a voxel stand-in: no tail lamps (a strip of red lamp in red paint, 4.5 cm high), no badge, no
+// valance, small pipes, a roof that mirrored the sky lilac from the chase camera, and teeth of paint standing into
+// the rear glass.
+//
+// Without a page, on the coupe's cells (page/car-sculpt.ts, the same shape fine.rs `sculpt_coupe` makes):
+//   - the script and the core make the same cells;
+//   - seen from behind, each side has a tail lamp cluster at least 9 cm high, with a round eye, and lamps are left
+//     when the look is made four times coarser (a coupe in traffic);
+//   - a chrome badge between the lamps, a black valance across the tail under the bumper, two pipes;
+//   - seen from behind and above, no paint touches the rear glass (a black band rings it).
+// In the real page (Chrome, WebGPU), mounted, from the chase camera:
+//   - at noon, the roof keeps its red: its saturation (HSL, as the photograph is measured) and hue;
+//   - at night, each tail lamp glows over an area, and brighter still while the brakes are held.
+//
+//   node test/car-rear.mjs [--out dir]
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { coarser, COUPE_KINDS, GT_COUPE, sculptCoupe, sculptCoupeScript } from '../page/car-sculpt.ts'
+import { arg, start, still } from './kit.mjs'
+
+/** 6a7b58a6, before (#255): lamps 0.05 m high, none left four times coarser, no badge, pipes 0.075 m across, a valance
+ * over 71 % of the tail, 162 cells of paint at the rear glass; a roof of saturation 0.48 at hue 350 degrees at noon
+ * and 0.18 at 315 (lilac) at five; lamps lit over 1.35 % of the car each side at night, 7.2 % braking. After: 0.15 m,
+ * 7, 14 cells, 0.10 m, 91 %, none; 0.57 at 357 and 0.32 at 346; 2.35 % and 6.7 %. */
+const LAMP_HIGH = 0.09, PIPE_WIDE = 0.095, VALANCE_ACROSS = 0.85, ROOF_SAT = 0.53, DUSK_SAT = 0.25, LIT_AREA = 2
+
+const K = COUPE_KINDS, LAMP = 15, PAINT = 12 | (16 << 8) | 128
+const out = arg('out', '') && resolve(arg('out', ''))
+if (out) mkdirSync(out, { recursive: true })
+const kit = await start()
+const { check } = kit
+
+// ── The cells ──
+{
+  const o = { ...GT_COUPE, paint: PAINT }, core = sculptCoupe(o), script = sculptCoupeScript(o)
+  let differ = 0
+  for (let i = 0; i < core.cells.length; i++) if (core.cells[i] !== script.cells[i]) differ++
+  check(differ === 0, `the core's coupe is the script's, cell for cell (${differ} differ)`)
+  const { cells } = script, [w, h, d] = script.size, S = GT_COUPE.per * 10, zc = d / 2
+  // The first cell seen from straight behind, in each row and column.
+  const behind = (y, z) => { for (let x = 0; x < w; x++) { const k = cells[x + w * (z + d * y)]; if (k) return k } return 0 }
+  const red = (k) => (k & 15) === LAMP && ((k >> 8) & 255) >= 16 && ((k >> 8) & 255) < 26
+  for (const side of [-1, 1]) {
+    let lo = h, hi = -1, eye = 0
+    for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) {
+      if (Math.sign(z + 0.5 - zc) !== side) continue
+      const k = behind(y, z)
+      if (red(k) && y / S < 0.8) { lo = Math.min(lo, y); hi = Math.max(hi, y) }
+      if (k === K.tail && y / S < 0.8) eye++
+    }
+    const high = (hi - lo + 1) / S
+    check(high >= LAMP_HIGH && eye >= 6, `the ${side < 0 ? 'left' : 'right'} tail lamp is ${high.toFixed(3)} m high from behind (at least ${LAMP_HIGH}), with an eye of ${eye} cells`)
+  }
+  const coarse = coarser(cells, script.size, 4), [cw, ch, cd] = coarse.size
+  let coarseLamps = 0
+  for (let y = 0; y < ch; y++) for (let z = 0; z < cd; z++) for (let x = 0; x < 3; x++) if (red(coarse.kinds[x + cw * (z + cd * y)])) coarseLamps++
+  check(coarseLamps >= 2, `made four times coarser it keeps ${coarseLamps} cells of tail lamp`)
+  let badge = 0
+  const pipe = [[d, -1], [d, -1]]
+  for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) {
+    const u = Math.abs(z + 0.5 - zc) / S, Y = (y + 0.5) / S, k = behind(y, z)
+    if (k === K.chrome && u < 0.1 && Y > 0.55 && Y < 0.8) badge++
+    if (k === K.chrome && Y < 0.32 && u > 0.3) { const p = pipe[z < zc ? 0 : 1]; p[0] = Math.min(p[0], z); p[1] = Math.max(p[1], z) }
+  }
+  check(badge >= 6, `a chrome badge between the lamps: ${badge} cells`)
+  const bore = pipe.map(([a, b]) => (b - a + 1) / S)
+  check(Math.min(...bore) >= PIPE_WIDE, `two pipes, ${bore.map((v) => v.toFixed(3)).join(' and ')} m across (at least ${PIPE_WIDE})`)
+  // The valance: under the bumper, how much of the tail's width is dark across the rows from 22 to 28 cm.
+  let dark = 0, all = 0
+  for (const Y of [0.225, 0.25, 0.275]) {
+    const y = Math.floor(Y * S)
+    for (let z = 0; z < d; z++) { const k = behind(y, z); if (!k) continue; all++; if (k === K.carbon || k === K.liner || k === K.gloss || k === K.chrome) dark++ }
+  }
+  check(dark / all >= VALANCE_ACROSS, `a black valance across ${(100 * dark / all).toFixed(0)} % of the tail under the bumper (at least ${100 * VALANCE_ACROSS} %)`)
+  // From behind and 22 degrees above, at a cell a pixel: paint beside the rear glass.
+  const up = Math.tan(22 * Math.PI / 180), view = new Map()
+  for (let z = 0; z < d; z++) for (let row = -w; row < h * 2; row++) {
+    // A ray down the car from behind: each cell forward, it falls `up` cells; `row` is where it starts at x = 0.
+    for (let x = 0; x < w; x++) {
+      const y = Math.floor(row - x * up)
+      if (y < 0) break
+      if (y >= h) continue
+      const k = cells[x + w * (z + d * y)]
+      if (k) { view.set(`${z},${row}`, k); break }
+    }
+  }
+  // The rear window: the glass seen down the car's middle, and all the glass that touches it in the view (not the
+  // side windows, which the C-pillars part from it).
+  const four = [[1, 0], [-1, 0], [0, 1], [0, -1]], mid = Math.floor(zc), rear = new Set()
+  const first = [...view].filter(([at, k]) => k === K.glass && Number(at.split(',')[0]) === mid).map(([at]) => at)
+  for (const stack = first.slice(0, 1); stack.length;) {
+    const at = stack.pop()
+    if (rear.has(at)) continue
+    rear.add(at)
+    const [z, row] = at.split(',').map(Number)
+    for (const [a, b] of four) { const next = `${z + a},${row + b}`; if (view.get(next) === K.glass && !rear.has(next)) stack.push(next) }
+  }
+  let teeth = 0
+  for (const [at, k] of view) {
+    if (k !== PAINT) continue
+    const [z, row] = at.split(',').map(Number)
+    if (four.some(([a, b]) => rear.has(`${z + a},${row + b}`))) teeth++
+  }
+  check(rear.size > 500, `the rear window is ${rear.size} cells in the view from behind and above`)
+  check(teeth === 0, `no paint touches the rear glass from behind and above (${teeth} cells do)`)
+}
+
+// ── The page ──
+try {
+  const page = await kit.city('people=0&fire=0&sound=0&music=0&living=finecar&hour=12&scale=1&seat=1&traffic=0', { size: [1280, 720], dpr: 2 })
+  await page.waitForFunction(() => { const e = globalThis.engine; const t = e?.alive?.things?.[0]; return !!t && e.alive.where(t) && e.bodies === 0 && e.alive.look(t).parts.some((p) => p.cell > 0) && e.smoothing?.() === 0 }, null, { timeout: 90_000 })
+  await page.addStyleTag({ content: '#hud, #aim, #boom, #tools, #over, #where, #realm, #first, #drive-hud { display: none !important }' }).catch(() => {})
+  await page.evaluate(() => { const e = globalThis.engine; e.alive.mount(e.alive.things[0]) })
+  await page.waitForFunction(() => globalThis.engine.alive.riding, null, { timeout: 10_000 })
+  await page.waitForTimeout(2500)
+  await still(page, { sun: true }).catch(() => {})
+  await page.waitForTimeout(1500)
+  const shot = async (name) => { await page.waitForTimeout(700); const png = await page.screenshot(); if (out) writeFileSync(`${out}/${name}.png`, png); return png.toString('base64') }
+  const day = await shot('day')
+  await page.evaluate(() => globalThis.engine.off.add('pieces'))
+  const bare = await shot('day-bare')
+  await page.evaluate(() => globalThis.engine.off.delete('pieces'))
+  // At five, with the sky's blue low and bright, is when the coat turned the roof lilac.
+  await page.evaluate(() => { globalThis.engine.hour = 17 })
+  await page.waitForTimeout(2500)
+  const dusk = await shot('dusk')
+  await page.evaluate(() => { globalThis.engine.hour = 22 })
+  await page.waitForTimeout(2500)
+  await still(page, { sun: true }).catch(() => {})
+  const night = await shot('night')
+  await page.keyboard.down('Space')
+  await page.waitForTimeout(600)
+  const brake = await shot('night-brake')
+  await page.keyboard.up('Space')
+  const m = await page.evaluate(async ([day, bare, night, brake, dusk]) => {
+    const read = async (png) => { const b = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob()), c = new OffscreenCanvas(b.width, b.height).getContext('2d'); c.drawImage(b, 0, 0); return c.getImageData(0, 0, b.width, b.height) }
+    const [a, z, n, s, e] = await Promise.all([day, bare, night, brake, dusk].map(read)), w = a.width, h = a.height, d = a.data
+    const L = (data, i) => (data[i] * 0.2126 + data[i + 1] * 0.7152 + data[i + 2] * 0.0722) / 255
+    // The car, as car-speckle.mjs finds it: what goes with the pieces off and is red, in the middle of the picture.
+    const xs = [], ys = []
+    for (let y = Math.floor(h * 0.35); y < h * 0.95; y++) for (let x = Math.floor(w * 0.3); x < w * 0.7; x++) {
+      const i = (y * w + x) * 4
+      if (Math.abs(L(d, i) - L(z.data, i)) > 0.04 && d[i] > 1.5 * d[i + 1] && d[i] > 90) { xs.push(x); ys.push(y) }
+    }
+    xs.sort((p, q) => p - q); ys.sort((p, q) => p - q)
+    const at = (v, f) => v[Math.min(v.length - 1, Math.floor(v.length * f))] ?? 0
+    const x0 = at(xs, 0.005), x1 = at(xs, 0.995), y0 = at(ys, 0.002), y1 = at(ys, 0.998), W = x1 - x0, H = y1 - y0
+    // The roof: the top tenth of the car, its middle half across; the mean of what is of the car there (its colour
+    // changes when the pieces are off: by brightness, a red roof is near the road's) and redder than grey, as HSL.
+    const car = (i) => Math.abs(d[i] - z.data[i]) + Math.abs(d[i + 1] - z.data[i + 1]) + Math.abs(d[i + 2] - z.data[i + 2]) > 60
+    const roof = (p) => {
+      let r = 0, g = 0, b = 0, count = 0
+      for (let y = y0; y < y0 + 0.1 * H; y++) for (let x = Math.round(x0 + 0.25 * W); x < x0 + 0.75 * W; x++) {
+        const i = (y * w + x) * 4
+        if (p[i] > 1.15 * p[i + 1] && p[i] > 50 && car(i)) { r += p[i]; g += p[i + 1]; b += p[i + 2]; count++ }
+      }
+      r /= count * 255; g /= count * 255; b /= count * 255
+      const max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2, sat = max === min ? 0 : (max - min) / (1 - Math.abs(2 * l - 1))
+      let hue = max === r ? 60 * (((g - b) / (max - min)) % 6) : max === g ? 60 * ((b - r) / (max - min) + 2) : 60 * ((r - g) / (max - min) + 4)
+      if (hue < 0) hue += 360
+      return { sat, hue, rgb: [r, g, b].map((v) => Math.round(v * 255)), count }
+    }
+    // A lamp glowing: a red pixel at the top of the scale, which paint lit by night (to about 210) never is; in each half
+    // of the car's lower two thirds.
+    const lit = (data, i) => data[i] >= 250 && data[i] > 2 * data[i + 1] && data[i] > 2 * data[i + 2]
+    const area = (data) => { const half = [0, 0]; for (let y = Math.round(y0 + 0.3 * H); y < y1; y++) for (let x = x0; x < x1; x++) if (lit(data, (y * w + x) * 4)) half[x < x0 + W / 2 ? 0 : 1]++; return half.map((v) => (100 * v) / (W * H)) }
+    return { car: [x0, y0, W, H], roof: roof(d), dusk: roof(e.data), night: area(n.data), brake: area(s.data) }
+  }, [day, bare, night, brake, dusk])
+  console.log(`  the car at ${m.car.join(', ')} (x, y, width, height in pixels); its roof ${m.roof.rgb.join(', ')} over ${m.roof.count} pixels`)
+  kit.check(m.car[2] > 200 && m.car[3] > 150 && m.roof.count > 500, 'the car is found in the chase camera\'s picture')
+  const red = (hue) => hue > 335 || hue < 15
+  kit.check(m.roof.sat >= ROOF_SAT && red(m.roof.hue), `at noon its roof keeps its red: saturation ${m.roof.sat.toFixed(2)} (at least ${ROOF_SAT}), hue ${m.roof.hue.toFixed(0)} degrees (335 to 15)`)
+  kit.check(m.dusk.sat >= DUSK_SAT && red(m.dusk.hue), `at five too, not lilac: ${m.dusk.rgb.join(', ')}, saturation ${m.dusk.sat.toFixed(2)} (at least ${DUSK_SAT}), hue ${m.dusk.hue.toFixed(0)} degrees (335 to 15)`)
+  kit.check(Math.min(...m.night) >= LIT_AREA, `at night its tail lamps glow over ${m.night.map((v) => v.toFixed(2)).join(' % and ')} % of the car (at least ${LIT_AREA} % each)`)
+  kit.check([0, 1].every((i) => m.brake[i] >= 2 * m.night[i]), `held on the brakes they glow brighter, over ${m.brake.map((v) => v.toFixed(2)).join(' % and ')} % (at least twice as much)`)
+} catch (e) { kit.check(false, `the page: ${e.message}`) }
+await kit.finish('car-rear')

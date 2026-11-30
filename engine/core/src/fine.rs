@@ -1374,7 +1374,7 @@ struct CoupeKinds {
     glass: u16, screen: u16, gloss: u16, carbon: u16, liner: u16, grille: u16,
     tyre: u16, rim: u16, barrel: u16, caliper: u16, chrome: u16, head: u16,
     amber: u16, tail: u16, reverse: u16, plate: u16, seat: u16, insert: u16,
-    dash: u16, alloy: u16,
+    dash: u16, alloy: u16, smoke: u16,
 }
 
 const COUPE_K: CoupeKinds = CoupeKinds {
@@ -1392,12 +1392,13 @@ const COUPE_K: CoupeKinds = CoupeKinds {
     head: k_kind(LAMP, grey(0)),
     amber: k_kind(LAMP, hue(3, 4)),
     tail: k_kind(LAMP, hue(0, 4)),
-    reverse: k_kind(LAMP, grey(0)),
+    reverse: k_kind(LAMP, grey(4)),
     plate: k_kind(PLASTER, grey(1)),
     seat: k_kind(ROOFING, grey(12)),
     insert: k_kind(ROOFING, grey(10)),
     dash: k_kind(ROOFING, grey(11)),
     alloy: k_kind(STEEL, grey(6)),
+    smoke: k_kind(LAMP, hue(0, 6)),
 };
 
 /// 2-layer 27-neighbor skin depth marking from solid + outside air.
@@ -1605,7 +1606,8 @@ pub fn sculpt_coupe(buf: &mut FineBuf) -> usize {
     let intake_zone = |y_m: f64, u: f64, b: f64| -> bool {
         y_m > 0.2 && y_m < 0.34 && u > b * 0.62 && u < b * 0.88
     };
-    let tail_zone = |y_m: f64, u: f64, b: f64| -> bool { y_m > 0.66 && y_m < 0.705 && u < b * 0.97 };
+    let (tail_low, tail_high, tail_eye_y, tail_eye_q) = (0.595, 0.745, 0.675, 0.79);
+    let tail_zone = |y_m: f64, u: f64, b: f64| -> bool { y_m > tail_low && y_m < tail_high && u > b * 0.5 && u < b * 0.975 };
     let plate_zone = |y_m: f64, u: f64| -> bool { y_m > 0.4 && y_m < 0.52 && u < 0.26 };
     let diffuser_zone = |y_m: f64, u: f64, b: f64| -> bool { y_m < 0.3 && u < b * 0.78 };
     let strake = |u: f64| -> bool {
@@ -1765,10 +1767,11 @@ pub fn sculpt_coupe(buf: &mut FineBuf) -> usize {
         ((x_m - mx) / 0.075).powi(2) + ((y_m - my) / 0.045).powi(2) + ((u - mu_c) / 0.065).powi(2) <= 1.0
             || ((x_m - mx - 0.02).abs() < 0.014 && (y_m - (my - 0.035)).abs() < 0.014 && u > mu_c - 0.11 && u < mu_c)
     });
-    let pipe_u = b_back * 0.6;
+    let pipe_u = b_back * 0.68;
     let pipe_y = 0.235;
+    let pipe_r = 0.054;
     add(0.0, 0.25, pipe_y - 0.05, pipe_y + 0.05, &|x_m, y_m, u| {
-        x_m > back_fn(y_m, u) - 0.035 && x_m < back_fn(y_m, u) + 0.12 && (y_m - pipe_y).hypot(u - pipe_u) < 0.044
+        x_m > back_fn(y_m, u) - 0.045 && x_m < back_fn(y_m, u) + 0.12 && (y_m - pipe_y).hypot(u - pipe_u) < pipe_r
     });
 
     // 2. Two-cell skin.
@@ -1799,10 +1802,12 @@ pub fn sculpt_coupe(buf: &mut FineBuf) -> usize {
         let b = bs_x[x];
         if added {
             if y_m < 0.21 { return COUPE_K.carbon; }
-            if (y_m - pipe_y).hypot(u - pipe_u) < 0.05 && x_m < 0.3 {
-                return if (y_m - pipe_y).hypot(u - pipe_u) < 0.028 { COUPE_K.liner } else { COUPE_K.chrome };
+            if (y_m - pipe_y).hypot(u - pipe_u) < pipe_r + 0.006 && x_m < 0.3 {
+                return if (y_m - pipe_y).hypot(u - pipe_u) < pipe_r - 0.02 { COUPE_K.liner } else { COUPE_K.chrome };
             }
-            if x_m < 0.15 { return COUPE_K.carbon; }
+            if x_m < 0.15 {
+                return if u < 0.12 && y_m > deck_y { COUPE_K.smoke } else { COUPE_K.carbon };
+            }
             let cap = ((x_m - mx) / 0.075).powi(2) + ((y_m - my) / 0.045).powi(2) + ((u - mu_c) / 0.065).powi(2) <= 1.0;
             return if !cap { COUPE_K.gloss } else if x_m < mx - 0.045 { COUPE_K.gloss } else { paint };
         }
@@ -1832,20 +1837,30 @@ pub fn sculpt_coupe(buf: &mut FineBuf) -> usize {
         }
         if x_m < back_fn(y_m, u) + 0.15 {
             if tail_zone(y_m, u, b_back) {
-                return if u > b_back * 0.14 && u < b_back * 0.28 { COUPE_K.reverse } else { COUPE_K.tail };
+                let q = u / b_back;
+                let r = (y_m - tail_eye_y).hypot(u - b_back * tail_eye_q);
+                if r < 0.046 { return COUPE_K.tail; }
+                if r < 0.068 { return COUPE_K.chrome; }
+                return if q < 0.58 && y_m < tail_eye_y + 0.01 { COUPE_K.reverse } else { COUPE_K.smoke };
+            }
+            let badge = (y_m - tail_eye_y).abs() / 0.055 + u / 0.08;
+            if badge <= 1.0 {
+                return if badge > 0.5 { COUPE_K.chrome } else { paint };
             }
             if plate_zone(y_m, u) {
                 return if u > 0.235 || y_m < 0.415 || y_m > 0.505 { COUPE_K.liner } else { COUPE_K.plate };
             }
             if diffuser_zone(y_m, u, b_back) { return COUPE_K.carbon; }
+            if y_m < 0.3 { return COUPE_K.carbon; }
         }
-        if x_m < 0.16 && y_m > 0.66 && y_m < 0.705 && u > b - 0.04 {
-            return COUPE_K.tail;
+        if x_m < 0.16 && y_m > tail_low && y_m < tail_high && u > b - 0.04 {
+            return COUPE_K.smoke;
         }
         let lower = y_m >= bots_x[x] && u <= side_fn(x_m, y_m) && y_m <= lower_top(x_m, u, b);
         if !lower && y_m > belt(x_m) - 0.01 && s > s_t - 0.012 && s < s_c + 0.01 {
             let (f_ahead, f_up, f_out) = facing_5(&solid, w, h, d, x, y, z);
             let g = glasshouse(x_m, y_m);
+            let frit = s > 0.115 && s < s_r - 0.004 && u < g - 0.035;
             if f_up + f_ahead.max(0.0) > f_out * 1.1 {
                 if s > s_h - 0.004 {
                     return if y_m < cowl_y + 0.025 || u > g - 0.04 { COUPE_K.gloss } else { COUPE_K.screen };
@@ -1853,10 +1868,13 @@ pub fn sculpt_coupe(buf: &mut FineBuf) -> usize {
                 if s < s_r - 0.01 && s > 0.13 && s < 0.315 && u < g - 0.07 {
                     return COUPE_K.glass;
                 }
-                return paint;
+                return if frit { COUPE_K.gloss } else { paint };
             }
             if side_glass(x_m, y_m) {
                 return COUPE_K.glass;
+            }
+            if frit {
+                return COUPE_K.gloss;
             }
             return if s > screen_at(y_m) - 0.045 / len || (s > 0.395 && s < 0.421 && y_m > belt(x_m) + 0.03 && y_m < roof_fn(s) - 0.04) {
                 COUPE_K.gloss

@@ -120,6 +120,7 @@ let checks = [
   ['kept-car', 'node', ['test/kept-car.mjs'], true],
   ['smooth-cars', 'node', ['test/smooth-cars.mjs', '--page'], true],
   ['car-speckle', 'node', ['test/car-speckle.mjs'], true],
+  ['car-rear', 'node', ['test/car-rear.mjs'], true],
   ['street', 'node', ['test/street.mjs'], true],
   ['neighborhood', 'node', ['test/neighborhood.mjs'], false],
   ['storefront-slots', 'node', ['test/storefront-slots.mjs'], false],
