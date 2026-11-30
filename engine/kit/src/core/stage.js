@@ -101,6 +101,12 @@ export class Live {
     let dpr = Math.max(1, window.devicePixelRatio || 1);
     const most = Math.max(cw, ch);
     if (most * dpr > MAX_CANVAS) dpr = Math.max(1, Math.floor(this.vx * MAX_CANVAS / most)) / this.vx;
+    // Nor does it hold more pixels than the window has at two a CSS pixel: a part past that (a
+    // panel that fills a phone's screen at 3x) is drawn at a lower density the same way. Each
+    // pixel is drawn through four samples of colour and of depth, so the Settings panel at
+    // 1280 x 2304 px took 100 MB of the GPU's memory the moment it opened, on a phone.
+    const room = Math.max(1, window.innerWidth * window.innerHeight * 4);
+    if (cw * ch * dpr * dpr > room) dpr = Math.min(dpr, Math.max(1, Math.floor(this.vx * Math.sqrt(room / (cw * ch)))) / this.vx);
     const c = this.canvas;
     this.wpx = Math.round(cw * dpr); this.hpx = Math.round(ch * dpr);
     if (c.width !== this.wpx) c.width = this.wpx;

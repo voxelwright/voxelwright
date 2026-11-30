@@ -86,7 +86,7 @@ The measurements and other WebGPU traps are in the `raw-webgpu` skill, under "Ma
 | Code | `renderer.ts`, `stage.ts`, `pass.ts` and `probe/gpu.ts`: about 53 KB with types stripped, about 15 KB brotli. `world.ts` adds about 7 KB (2.3 KB brotli). |
 | Depth map | One 2048 by 2048 `depth32float` texture, 16 MB, made on first draw. |
 | Cubes | 60 bytes a cube of room, 16,384 cubes to start. A single larger part, or `reserve` in the world, grows it to the next power of two. |
-| Pictures | Sheets and four-sample scratch textures, each kept for the last four sizes asked for. |
+| Pictures | Sheets and four-sample scratch textures, each kept for the last four sizes asked for. The scratch textures (four samples of colour and of depth, 32 bytes a pixel) are kept only while they total 96 MB or less with the one being asked for; the oldest go first. |
 | A lot | 64 parts per draw (the uniform slots). In a page the stage flushes and starts a new lot; in the world the rest of a panel is left out with a warning. |
 | At rest | Four seconds after the last draw the stage lets go of its sheets, scratch textures and the depth map. |
 

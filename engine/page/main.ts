@@ -52,6 +52,7 @@ import { under } from './under.ts'
 import { tracks } from './tracks.ts'
 import { wheels, type WheelVehicle } from './wheels.ts'
 import { restedRows, rowsOf, thing } from './fine.ts'
+import { lent } from './lent.ts'
 import { useFineCore } from './fine-core.ts'
 import { presence, seedOf } from './presence.ts'
 import type { Shock } from './residents.ts'
@@ -2002,9 +2003,8 @@ async function main() {
   type PendingSmooth = { resolve: (ans: FaceAnswer) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }
   const smoothPending = new Map<number, PendingSmooth>()
   const resetSmoother = (reason: string) => {
-    const w = smoother
     smoother = null
-    w?.terminate()
+    smootherLent.end()
     const err = new Error(reason)
     for (const [k, p] of smoothPending) {
       clearTimeout(p.timer)
@@ -2014,12 +2014,11 @@ async function main() {
     smoothKeys.clear()
     smoothing.clear()
   }
-  const ensureSmoother = () => {
-    if (!smoother) {
+  // Had only while something is owed (lent.ts): the sculpt of the player's car left its core holding 168 MB.
+  const smootherLent = lent(() => {
       const w = new Worker(new URL('./streetfaces.ts', import.meta.url), { type: 'module' })
       smoother = w
-      w.onmessage = (e: MessageEvent<FaceAnswer>) => {
-        if (w !== smoother) return
+      const heard = (e: MessageEvent<FaceAnswer>) => {
         const pending = smoothPending.get(e.data.key)
         if (pending) {
           clearTimeout(pending.timer)
@@ -2036,6 +2035,7 @@ async function main() {
         for (const piece of smoothing.get(born) ?? []) falling.refit(piece, e.data.faces, e.data.smooth)
         smoothing.delete(born)
       }
+      w.onmessage = (e: MessageEvent<FaceAnswer>) => { if (w !== smoother) return; heard(e); smootherLent.rest() }
       w.onerror = (e) => {
         e.preventDefault?.()
         if (w === smoother) resetSmoother(`streetfaces worker error: ${e.message || 'unknown'}`)
@@ -2043,13 +2043,14 @@ async function main() {
       w.onmessageerror = () => {
         if (w === smoother) resetSmoother('streetfaces worker messageerror')
       }
-    }
-    return smoother
-  }
+      return w
+  }, () => smoothPending.size > 0 || smoothKeys.size > 0)
+  const ensureSmoother = () => smootherLent.get()
   const askSmoother = (msg: Record<string, unknown>, timeoutMs = 15_000): Promise<FaceAnswer> => new Promise((resolve, reject) => {
     const key = ++smoothAsked
     const timer = setTimeout(() => {
       if (!smoothPending.delete(key)) return
+      smootherLent.rest()
       reject(new Error(`streetfaces worker timed out after ${timeoutMs} ms`))
     }, timeoutMs)
     smoothPending.set(key, { resolve, reject, timer })
