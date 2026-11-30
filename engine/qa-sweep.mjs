@@ -1320,24 +1320,36 @@ const SCENARIO_DEFS = [
       await arrive(page)
       if (target !== 'city') {
         // The trolley wires over Columbus Ave stay overhead (#255: they read as ropes run down into the street): every
-        // cell of a wire (dark steel, `street_furniture.py` DARK) within 25 m stands at least 4.5 m over the ground.
+        // cell of a wire (dark steel, `street_furniture.py` DARK) in a corridor 24 m wide down the avenue from 10 m
+        // behind the eye to 300 m ahead of it stands at least 4.5 m over the ground. It says how far ahead they go.
+        // (Held from the recorder as a picture is: a few million cells asked at once is not a stall of the game's.)
         const wires = await page.evaluate(() => {
-          const e = globalThis.engine, cx = Math.round(e.pose.x * 10), cz = Math.round(e.pose.z * 10)
-          let cells = 0, lowest = Infinity, at = null
-          for (let x = cx - 250; x <= cx + 250; x += 2) for (let z = cz - 250; z <= cz + 250; z += 2) {
-            const g = Math.round(e.ground(x / 10, z / 10) * 10)
-            if (!Number.isFinite(g)) continue
-            for (let y = g + 2; y <= g + 90; y++) {
-              const k = e.kind(x, y, z)
-              if ((k & 15) !== 12 || (k >> 8 & 255) !== 14) continue
-              cells++
-              if (y - g < lowest) { lowest = y - g; at = [x, y, z] }
+          const e = globalThis.engine, holdId = e.recorder?.beginHold?.('wires') ?? null
+          try {
+            const cx = e.pose.x * 10, cz = e.pose.z * 10, fx = Math.sin(e.pose.yaw), fz = -Math.cos(e.pose.yaw)
+            let cells = 0, lowest = Infinity, at = null, farthest = 0
+            const seen = new Set()
+            for (let ahead = -100; ahead <= 3000; ahead += 3) for (let side = -120; side <= 120; side += 3) {
+              const x = Math.round(cx + fx * ahead - fz * side), z = Math.round(cz + fz * ahead + fx * side), key = x * 1e6 + z
+              if (seen.has(key)) continue
+              seen.add(key)
+              const g = Math.round(e.ground(x / 10, z / 10) * 10)
+              if (!Number.isFinite(g)) continue
+              for (let y = g + 2; y <= g + 90; y++) {
+                const k = e.kind(x, y, z)
+                if ((k & 15) !== 12 || (k >> 8 & 255) !== 14) continue
+                cells++
+                farthest = Math.max(farthest, ahead)
+                if (y - g < lowest) { lowest = y - g; at = [x, y, z] }
+              }
             }
+            return { cells, lowest, at, farthest }
+          } finally {
+            if (holdId !== null) e.recorder?.endHold?.(holdId)
           }
-          return { cells, lowest, at }
         })
-        check(wires.cells > 0 && wires.lowest >= 45, `the trolley wires stay overhead: ${wires.cells} wire cells within 25 m, the lowest ${(wires.lowest / 10).toFixed(1)} m over the ground${wires.at ? ` at ${wires.at.join(',')}` : ''} (at least 4.5)`)
-        notes.push(`wires: ${wires.cells} cells, lowest ${wires.lowest} cells over the ground at ${wires.at?.join(',') ?? '-'}`)
+        check(wires.cells > 0 && wires.lowest >= 45, `the trolley wires stay overhead: ${wires.cells} wire cells down 300 m of the avenue, the lowest ${(wires.lowest / 10).toFixed(1)} m over the ground${wires.at ? ` at ${wires.at.join(',')}` : ''} (at least 4.5); they reach ${(wires.farthest / 10).toFixed(0)} m ahead`)
+        notes.push(`wires: ${wires.cells} cells, lowest ${wires.lowest} cells over the ground at ${wires.at?.join(',') ?? '-'}, farthest ${wires.farthest} cells ahead`)
       }
       await page.evaluate(() => {
         const e = globalThis.engine
