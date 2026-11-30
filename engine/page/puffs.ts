@@ -729,9 +729,10 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         puff(smokeAt, 0, rnd(0.35, 0.95), rnd(13, 18), { size: rnd(0.45, 0.64), grow: rnd(1.8, 2.7), life: rnd(1.25, 1.75), heat: 0, cool: 0, rise: 21, drag: 1.35, colour: [grey, grey, grey * 1.03], cover: 0.21, late: 0.0, wind: 0.12, drift: forward(rnd(3.2, 5.0)) })
       }
       // Redraw one attached flame while the engine burns. Smoke alone drifts away.
+      // Do not feed the coarse 0.8 m Eulerian SmokeGrid from a vehicle engine vent: grid cells ignore dynamic
+      // vehicle geometry and advect giant billboards under full world wind back across the hood and windscreen (#92, #255).
       if (burning) {
         puff(at, 0, 0, 0, { size: 1.64 + 0.24 * Math.sin(flamePhase), grow: 0, life: 2, heat: 0.60, cool: 0, rise: 0, drag: 0, colour: [0.06, 0.05, 0.04], cover: 0.22, late: -1 - flamePhase })
-        feedGrid(smokeAt, dt * 0.9, 1.3, 12)
       }
     },
     emitMoltenSparks(at, count = 14, dir, colour) {

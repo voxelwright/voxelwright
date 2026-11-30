@@ -48,6 +48,16 @@ icon-led slim voxel thumb controls bottom-right, and suppresses the redundant fl
   `Seat` key, Cam and C skip it, V does nothing; turning the phone upright in the seat goes back behind). Upright its
   tall lens showed the dashboard over 60% of the picture; on a desk and on its side the car's flat gauge hood filled
   the lower picture and its A-pillar drew as loose cubes. `sf-hud.mjs` fails a Seat key or an eye put in the seat.
+- **The phone opened while driving (#255, `phone.ts` `computeMobileDriveDock`):** by touch it keeps clear of the thumbs'
+  keys, the keys along the top, the car's box and 48 px of road over it (`ROAD_AHEAD`): upright full width under the top
+  keys, on its side the minimap's corner (minimap, speed, street name and YouTube player step aside) or the right, whichever is
+  bigger. Docked low in the middle for the seat view, it covered the car from behind. `sf-hud.mjs` opens it at each size.
+- **The phone key (#255):** a slim voxel key beside the gear (`play-hud.ts` adopts it when it is first seen), not a flat
+  rounded one.
+- **quiet at rest (#255):** the thumb keys rest only as faint as keeps their words 4.5:1 over white (rule 24; slate 0.74,
+  Use's cobalt 0.93: at 0.22 Jump and Use vanished over a crosswalk), and the wand's key goes with ✦ and the car key.
+  On a desk the tools' bank is in the HUD's face at 14 px on 3 px voxels, ending above Make.
+- **Riding a thing not driven, on its side (#255):** its keys are a block two rows high from the right edge, Up over Down.
 - **Cues by touch (#255):** a cue's key shows the touch key's picture, not its name (`[Chute] Parachute` said it twice).
 - **YouTube mini-player (`[data-panel="radio-yt"]`) by touch:** the bottom corners are the thumbs', so it stands at the
   top left (in the minimap's place on its side, the minimap hidden meanwhile; below it upright), and the keys of that
@@ -66,8 +76,9 @@ missing, two panel controls meeting, a Back key in the HUD, a Seat key while dri
 first-view key not built slim. It switches street life off: a stopped car beside the body offers E over it.
 
 **Direction (owner, November 22):** the wheel, as the lead recommended. It is what the page has with no switch;
-`?hud=classic` keeps the controls as they were, and `?hud=context` and `?hud=quiet` stay to compare. The wand is a
-tool: it is the wheel's last choice, and has no key of its own with the wheel.
+`?hud=context` and `?hud=quiet` stay to compare. The wand is a tool: it is the wheel's last choice, and has no key of
+its own with the wheel. (`?hud=classic`, the realm's keys as they were, was removed in #255 by the lead's decision: nobody
+kept it up and its keys lay on one another. Asked for, the page has the wheel, and `sf-hud.mjs` checks that.)
 
 **Direction (owner, November 24):** the wheel is a pie over the middle of the picture, as a game's buy wheel is
 (`engine/page/radial.ts`): a dark disc of wedges, each with a white picture and a name, a ring round the middle, an

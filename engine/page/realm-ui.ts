@@ -392,12 +392,31 @@ export function realmControls(page: RealmPage) {
   for (const g of graphics) g.addEventListener('change', () => { if (g.checked) page.graphics?.set(g.value) })
   for (const fx of windowFx) fx.addEventListener('change', () => { if (fx.checked) page.windowEffect?.set(fx.value as WindowEffect) })
   // Dynamic resolution On/Off: On steers resolution to hold Target FPS; Off pins it where the slider stands.
-  let sizing = false
+  let sizing = false, shownRes = ''
+  const syncRes = () => {
+    if (!res || !resAuto || !resFps || !resManual || !resIn || !resOut) return
+    const r = res.get(), at = String(Math.round(r.scale * 100)), key = `${at},${r.auto},${r.target},${r.fixed}`
+    if (key === shownRes) return
+    const toggled = resFps.hidden !== !r.auto
+    shownRes = key
+    resAuto.checked = r.auto
+    resFps.hidden = !r.auto
+    resManual.hidden = r.auto
+    if (!sizing) resIn.value = at
+    resOut.value = `${at}%`
+    for (const el of rates) el.checked = el.value === String(r.target)
+    for (const el of [resAuto, resIn, ...rates]) el.disabled = r.fixed
+    if (toggled && !panel.hidden && kit) {
+      const shown = r.auto ? resFps.querySelector('.rates') : resManual.querySelector('.vx-slider')
+      if (shown) kit.refresh?.(shown)
+      kit.refresh?.(panel)
+    }
+  }
   resIn?.addEventListener('pointerdown', () => { sizing = true })
   addEventListener('pointerup', () => { sizing = false })
-  resAuto?.addEventListener('change', () => res?.set({ auto: resAuto.checked }))
-  resIn?.addEventListener('input', () => res?.set({ scale: Number(resIn.value) / 100 }))
-  for (const r of rates) r.addEventListener('change', () => { if (r.checked) res?.set({ target: Number(r.value), auto: true }) })
+  resAuto?.addEventListener('change', () => { res?.set({ auto: resAuto.checked }); syncRes() })
+  resIn?.addEventListener('input', () => { res?.set({ scale: Number(resIn.value) / 100 }); syncRes() })
+  for (const r of rates) r.addEventListener('change', () => { if (r.checked) { res?.set({ target: Number(r.value), auto: true }); syncRes() } })
   // The line opens in the same press, so that a phone brings its keyboard up (Safari does only for a focus the hand made).
   // Where the panel is a drawer behind its key, it is folded first: the line is to be read.
   // (The line was hidden when the kit took up the controls, and is drawn as a card of it once it is shown.)
@@ -428,7 +447,7 @@ export function realmControls(page: RealmPage) {
   $<HTMLButtonElement>('.use').addEventListener('click', () => page.controls.use())
 
   // Every frame: the sky goes on towards what was asked, and the controls show what the page has.
-  let shownHour = NaN, shownTool = -1, shownWeather = '', shownGraphics = '', shownWindowFx = '', shownRes = '', shownMode: Mode | null | undefined, night: boolean | null = null, stickAt = ''
+  let shownHour = NaN, shownTool = -1, shownWeather = '', shownGraphics = '', shownWindowFx = '', shownMode: Mode | null | undefined, night: boolean | null = null, stickAt = ''
   page.watch((gap) => {
     sky.step(gap / 1000)
     mode?.step(gap / 1000)
@@ -447,25 +466,7 @@ export function realmControls(page: RealmPage) {
     const fx = page.windowEffect?.get() ?? ''
     if (fx !== shownWindowFx) { shownWindowFx = fx; for (const el of windowFx) el.checked = el.value === fx }
     // Dynamic resolution: On shows the Target FPS bank; Off shows the manual resolution fader.
-    if (res && resAuto && resFps && resManual && resIn && resOut) {
-      const r = res.get(), at = String(Math.round(r.scale * 100)), key = `${at},${r.auto},${r.target},${r.fixed}`
-      if (key !== shownRes) {
-        const toggled = resFps.hidden !== !r.auto
-        shownRes = key
-        resAuto.checked = r.auto
-        resFps.hidden = !r.auto
-        resManual.hidden = r.auto
-        if (!sizing) resIn.value = at
-        resOut.value = `${at}%`
-        for (const el of rates) el.checked = el.value === String(r.target)
-        for (const el of [resAuto, resIn, ...rates]) el.disabled = r.fixed
-        if (toggled && !panel.hidden && kit) {
-          const shown = r.auto ? resFps.querySelector('.rates') : resManual.querySelector('.vx-slider')
-          if (shown) kit.refresh?.(shown)
-          kit.refresh?.(panel)
-        }
-      }
-    }
+    syncRes()
     // The kit's day and night follow the hour (SPEC: a world with a time of day sets data-theme from its clock).
     // (Following San Francisco, by its sun, which sets near five in winter and half past eight in summer.)
     const dark = mode?.showing === 'sf' ? page.march.day < 0.5 : h < 6.5 || h >= 18.5
