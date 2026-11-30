@@ -188,29 +188,25 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 36px;
-  padding: 0 11px 0 9px;
-  border-radius: 9px;
-  border: 1.5px solid rgba(110, 134, 170, 0.45);
-  background: rgba(18, 24, 36, 0.78);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  height: 40px;
+  padding: 0 12px 0 10px;
   color: #f0f4fa;
-  font: 600 12px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", "IBM Plex Sans", system-ui, sans-serif;
+  font: 600 12.5px/1 "IBM Plex Sans", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   letter-spacing: 0.015em;
   cursor: pointer;
   touch-action: manipulation;
-  box-shadow: 0 5px 18px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.14);
-  transition: transform 0.14s ease, border-color 0.16s ease, background 0.16s ease;
 }
+/* A kit voxel key in the slim look beside Settings (#255: it was a flat rounded key beside the voxel gear): play-hud.ts
+   adopts it. Until the kit has drawn it, a plain plate of the same size. */
+.ph-trig:not([data-vx-live]) {
+  border-radius: 4px;
+  border: 1.5px solid rgba(110, 134, 170, 0.45);
+  background: rgba(18, 24, 36, 0.78);
+}
+.ph-trig .vx-label { display: inline-flex; align-items: center; gap: 6px; }
 @media (pointer: coarse) {
-  .ph-trig { min-width: 44px; min-height: 44px; padding: 0; justify-content: center; }
+  .ph-trig { width: 44px; height: 44px; min-width: 44px; min-height: 44px; padding: 0; justify-content: center; }
   .ph-trig-lbl, .ph-trig-kbd { display: none; }
-}
-.ph-trig:hover {
-  transform: translateY(-1px);
-  border-color: rgba(255, 92, 72, 0.78);
-  background: rgba(24, 32, 48, 0.88);
 }
 .ph-trig-badge {
   position: absolute;
@@ -701,7 +697,7 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
   const trigPanel = opts.hud.panel('phone-trigger')
   const trigBtn = document.createElement('button')
   trigBtn.type = 'button'
-  trigBtn.className = 'ph-trig'
+  trigBtn.className = 'vx-button ph-trig'
   trigBtn.setAttribute('aria-label', 'Open Phone (Up Arrow)')
   trigBtn.title = 'Open Phone (↑ / P)'
   trigBtn.innerHTML = `${PHONE_ICON_SVG}<span class="ph-trig-lbl">Phone</span><span class="ph-trig-kbd">↑</span><span class="ph-trig-badge" hidden></span>`

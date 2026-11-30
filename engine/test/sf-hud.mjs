@@ -249,7 +249,7 @@ const measure = (page, safe) => page.evaluate((safe) => {
     }
     return box
   }
-  const controls = [...document.querySelectorAll('#realm .cue.on, #realm .act :is(.use, .up, .down, .walks, .toolkey), #realm .held, #realm .fold, #realm .sky, #realm .egg-line, #realm .lobbies, #first .credits, #first .corner a, #realm .wheel .slot, [data-panel="wand-take"] button, [data-panel="living"] button, [data-panel="living"] .vx-recess, [data-panel="drive-hud"], [data-panel="radio-yt"], [data-panel="phone"].open .ph-chassis, [data-panel="phone-trigger"] .ph-trig, #card, #where, #minimap, #ask-row')].filter((el) => !el.closest('[hidden]') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && el.getBoundingClientRect().width > 2)
+  const controls = [...document.querySelectorAll('#realm .cue.on, #realm .act :is(.use, .up, .down, .walks, .toolkey), #realm .held, #realm .tools, #realm .fold, #realm .sky, #realm .egg-line, #realm .lobbies, #first .credits, #first .corner a, #realm .wheel .slot, [data-panel="wand-take"] button, [data-panel="living"] button, [data-panel="living"] .vx-recess, [data-panel="drive-hud"], [data-panel="radio-yt"], [data-panel="phone"].open .ph-chassis, [data-panel="phone-trigger"] .ph-trig, #card, #where, #minimap, #ask-row')].filter((el) => !el.closest('[hidden]') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && el.getBoundingClientRect().width > 2)
   const name = (el) => el.id ? `#${el.id}` : el.closest('[data-panel]') ? `[data-panel=${el.closest('[data-panel]').dataset.panel}]` : `.${[...el.classList].filter((c) => !c.startsWith('vx-')).join('.')}`
   const clash = []
   for (let i = 0; i < controls.length; i++) for (let j = i + 1; j < controls.length; j++) { const a = controls[i], b = controls[j]; if (a.contains(b) || b.contains(a)) continue; if (meets(solid(a), solid(b))) clash.push(`${name(a)} on ${name(b)}`) }
@@ -401,6 +401,14 @@ try {
         }
       }
       await look('stand', 'standing on the roof')
+      // (#255) The phone key beside Settings is a slim voxel key as the gear is, not a flat rounded one. (Woken first: quiet
+      // puts it away at rest.)
+      {
+        await page.evaluate((touch) => { for (const t of ['pointerdown', 'pointerup']) dispatchEvent(new PointerEvent(t, { pointerId: 9303, pointerType: touch ? 'touch' : 'mouse' })) }, phone)
+        await page.waitForTimeout(500)
+        const k = await slimKey(page, '[data-panel="phone-trigger"] .ph-trig')
+        check(!!k && k.look === 'slim' && k.live && k.faceZ > 0 && k.faceZ <= 3, `stand: the phone key is a slim voxel key, as Settings is (${JSON.stringify(k)})`)
+      }
       // By touch the car key rests and wakes as ✦ beside it does (#255): with no touch for five seconds (play-hud.ts `idle`)
       // it is as faint as ✦, a key faded out takes no tap, and a touch brings both back alike. (It stayed whole at rest.)
       if (phone) {
@@ -415,6 +423,27 @@ try {
         const rested = mode === 'context' || await until(page, () => document.documentElement.classList.contains('away'), 9000)
         await page.waitForTimeout(700)
         const rest = await pair()
+        // (#255) quiet at rest: the thumb keys faded to 0.22, and over the white crosswalk Jump and Use could not be read; and
+        // the wand's key stayed whole while everything else rested. Each key's words against its face, both faded as they
+        // are over white (the worst street), must keep 4.5:1 (game-hud rule 24); the wand's key goes, and takes no tap.
+        if (mode === 'quiet') {
+          const faded = await page.evaluate(() => {
+            const eff = (el) => { let o = 1; for (let e = el; e; e = e.parentElement) { const cs = getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden') return 0; o *= parseFloat(cs.opacity) } return o }
+            const rgb = (c) => { c = c.trim(); if (c.startsWith('#')) { const n = parseInt(c.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255] } return c.match(/[\d.]+/g).slice(0, 3).map(Number) }
+            const lum = (c) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4 }; return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]) }
+            const onWhite = (c, a) => c.map((v) => a * v + (1 - a) * 255)
+            const keys = [...document.querySelectorAll('#realm .act :is(.use, .up, .walks, .toolkey)')].filter((el) => el.checkVisibility({ visibilityProperty: true })).map((el) => {
+              const cs = getComputedStyle(el), words = el.querySelector('.hud-lbl') ?? el, a = eff(el)
+              const face = lum(onWhite(rgb(cs.getPropertyValue(el.dataset.vxKind === 'main' ? '--vx-enamel' : '--vx-key')), a)), ink = lum(onWhite(rgb(getComputedStyle(words).color), eff(words)))
+              return { key: ['use', 'up', 'walks', 'toolkey'].find((c) => el.classList.contains(c)), a: Math.round(a * 100) / 100, ratio: Math.round(((Math.max(face, ink) + 0.05) / (Math.min(face, ink) + 0.05)) * 10) / 10 }
+            })
+            const w = document.querySelector('[data-panel="wand-take"] button'), r = w?.getBoundingClientRect()
+            const hit = r?.width ? document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null
+            return { keys, wand: w ? { a: Math.round(eff(w) * 100) / 100, takes: !!hit && w.contains(hit) } : null }
+          })
+          check(faded.keys.length >= 3 && faded.keys.every((k) => k.ratio >= 4.5), `quiet at rest: the thumb keys' words stay 4.5:1 over a white street (${JSON.stringify(faded.keys)})`)
+          check(!!faded.wand && faded.wand.a < 0.05 && !faded.wand.takes, `quiet at rest: the wand's key is put away as ✦ is, and takes no tap (${JSON.stringify(faded.wand)})`)
+        }
         await page.evaluate(() => { for (const t of ['pointerdown', 'pointerup']) dispatchEvent(new PointerEvent(t, { pointerId: 9301, pointerType: 'touch' })) })
         await page.waitForTimeout(700)
         const woke = await pair()
@@ -582,6 +611,12 @@ try {
           const want = scheme === 'hover' ? ['down', 'up', 'roll', 'leave'] : ['gas', 'brake', 'drift', 'boost', 'horn', 'cam', 'radio', 'leave'], acts = shown.keys.map((k) => k.act)
           check(want.every((a) => acts.includes(a)), `${scheme}: the thing's keys are shown (${acts.join(', ')})`)
           check(!acts.includes('seat'), `${scheme}: no Seat key (${acts.join(', ')})`)
+          // (#255: on its side the hover keys stood in an L, Get off alone at the bottom left where Seat had been.) Its keys
+          // make a whole block, two rows high: as many rows times columns as there are keys.
+          if (scheme === 'hover' && !upright) {
+            const xs = new Set(shown.keys.map((k) => Math.round(k.x / 6))), ys = new Set(shown.keys.map((k) => Math.round(k.y / 6)))
+            check(ys.size <= 2 && xs.size * ys.size === shown.keys.length, `hover: its keys stand in a whole block (${xs.size} columns by ${ys.size} rows for ${shown.keys.length} keys: ${shown.keys.map((k) => `${k.act} ${Math.round(k.x)},${Math.round(k.y)}`).join('; ')})`)
+          }
           const kept = await page.evaluate(async () => { const a = globalThis.engine.alive; a.view(true); await new Promise((r) => setTimeout(r, 200)); const inside = a.inside; a.view(false); return !inside })
           check(kept, `${scheme}: the eye is not put in the seat (alive.view(true) keeps it behind)`)
           // (Driving: no Seat key beside Cam (#74/#75), Repair stays hidden while undamaged, labelled pedals bottom-right, icon-only utilities top-right.)
@@ -708,6 +743,19 @@ try {
         const keyOf = await seen(phone ? '#realm .toolkey' : '#realm .held'), bank = await seen('#realm .tools')
         if (phone || wheel) check(!!keyOf?.on, `the tool's key is shown (${phone ? 'at the top' : 'in the corner'})`)
         if (!phone && mode === 'context') check(!!bank?.on && bank.tall > bank.wide && bank.right > 1280 - 40, 'the tools stand in a column at the right edge')
+        // (#255: the bank's words were 8 px tall in a thin face, and Make covered its last key.) Each tool's words stand 12 px
+        // or more from the top of their capitals to the foot of a g, and the bank's last key ends above Make.
+        if (!phone && !wheel) {
+          const b = await page.evaluate(() => {
+            const bank = document.querySelector('#realm .tools'), make = document.querySelector('#ask-row')?.getBoundingClientRect(), ctx = document.createElement('canvas').getContext('2d')
+            const labels = [...bank.querySelectorAll(':scope > label')], vx = parseFloat(getComputedStyle(bank).getPropertyValue('--vx')) || 4
+            const tall = labels.map((l) => { const words = l.querySelector('.vx-label') ?? l; ctx.font = getComputedStyle(words).font; const m = ctx.measureText('Hg'); return Math.round((m.actualBoundingBoxAscent + m.actualBoundingBoxDescent) * 10) / 10 })
+            const last = labels.at(-1)?.getBoundingClientRect()
+            return { n: labels.length, tall: Math.min(...tall), face: getComputedStyle(labels[0]).fontFamily.split(',')[0], lastBottom: last && Math.round(last.bottom + vx), make: make && Math.round(make.top), seen: labels.every((l) => l.getBoundingClientRect().bottom <= innerHeight) }
+          })
+          check(b.n >= 13 && b.tall >= 12, `the tools' words are 12 px tall or more (${JSON.stringify(b)})`)
+          check(!!b.make && b.lastBottom <= b.make - 4 && b.seen, `the tools' bank ends above Make, every tool seen (${JSON.stringify(b)})`)
+        }
         // (The wheel has no bank; quiet's is put away only while the picture holds the pointer, which a check cannot take.)
         if (!phone && wheel) check(!bank?.on, 'the tools\' bank is put away')
         if (phone) check(!!(await seen('#realm .act .use'))?.on && (await seen('#realm .act .use')).right > vw - safe.right - 40, 'Use is in the right corner')

@@ -48,6 +48,16 @@ icon-led slim voxel thumb controls bottom-right, and suppresses the redundant fl
   `Seat` key, Cam and C skip it, V does nothing; turning the phone upright in the seat goes back behind). Upright its
   tall lens showed the dashboard over 60% of the picture; on a desk and on its side the car's flat gauge hood filled
   the lower picture and its A-pillar drew as loose cubes. `sf-hud.mjs` fails a Seat key or an eye put in the seat.
+- **The phone opened while driving (#255, `phone.ts` `computeMobileDriveDock`):** by touch it keeps clear of the thumbs'
+  keys, the keys along the top, the car's box and 48 px of road over it (`ROAD_AHEAD`): upright full width under the top
+  keys, on its side the minimap's corner (minimap, street name and YouTube player step aside) or the right, whichever is
+  bigger. Docked low in the middle for the seat view, it covered the car from behind. `sf-hud.mjs` opens it at each size.
+- **The phone key (#255):** a slim voxel key beside the gear (`play-hud.ts` adopts it when it is first seen), not a flat
+  rounded one.
+- **quiet at rest (#255):** the thumb keys rest only as faint as keeps their words 4.5:1 over white (rule 24; slate 0.74,
+  Use's cobalt 0.93: at 0.22 Jump and Use vanished over a crosswalk), and the wand's key goes with ✦ and the car key.
+  On a desk the tools' bank is in the HUD's face at 14 px on 3 px voxels, ending above Make.
+- **Riding a thing not driven, on its side (#255):** its keys are a block two rows high from the right edge, Up over Down.
 - **Cues by touch (#255):** a cue's key shows the touch key's picture, not its name (`[Chute] Parachute` said it twice).
 - **YouTube mini-player (`[data-panel="radio-yt"]`) by touch:** the bottom corners are the thumbs', so it stands at the
   top left (in the minimap's place on its side, the minimap hidden meanwhile; below it upright), and the keys of that
