@@ -31,7 +31,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
-import { arg, CHROME, has, here, quiet } from './kit.mjs'
+import { arg, CHROME, has, here, quiet, realmShot } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 
 const ALPHA_JS = readFileSync(join(here, '..', 'deploy', 'alpha.js'), 'utf8')
@@ -130,7 +130,7 @@ const firstView = async (page, phone, safe) => {
     const noticeBehindSky = await page.evaluate(() => !document.querySelector('#alpha-notice')?.checkVisibility({ visibilityProperty: true, opacityProperty: true }))
     check(noticeBehindSky, 'first view (#16): #alpha-notice steps aside while the Settings panel is open')
   }
-  await page.screenshot({ path: join(shots, `default-first-sky-${NAMED[phone ? (page.viewportSize().width > page.viewportSize().height ? 'side' : 'phone') : 'wide']}.png`) })
+  await realmShot(page, join(shots, `default-first-sky-${NAMED[phone ? (page.viewportSize().width > page.viewportSize().height ? 'side' : 'phone') : 'wide']}.png`))
   // Open Credits from Settings: Mapillary lives inside Credits and nothing overflows the card box.
   const cr = await page.evaluate(() => { const b = document.querySelector('#realm .sky .sky-credits-link')?.getBoundingClientRect(); return b && b.width ? [b.left + b.width / 2, b.top + b.height / 2] : null })
   check(!!cr, 'first view: Credits button is inside Settings')
@@ -150,7 +150,7 @@ const firstView = async (page, phone, safe) => {
       const mly = pop.querySelector('a[href*="mapillary.com"]')
       return { overflow, popoverOverflow: getComputedStyle(pop).overflow, inView: pr.top >= 0 && pr.bottom <= innerHeight + 1, hasMapillaryLink: !!mly && !mly.hidden, text: pop.innerText }
     })
-    await page.screenshot({ path: join(shots, `default-first-credits-${NAMED[phone ? (page.viewportSize().width > page.viewportSize().height ? 'side' : 'phone') : 'wide']}.png`) })
+    await realmShot(page, join(shots, `default-first-credits-${NAMED[phone ? (page.viewportSize().width > page.viewportSize().height ? 'side' : 'phone') : 'wide']}.png`))
     check(!!card && card.overflow.length === 0 && card.popoverOverflow === 'visible' && card.inView && card.hasMapillaryLink, `first view: Credits card stays inside its box with Mapillary inside (${JSON.stringify(card && { overflow: card.overflow, popoverOverflow: card.popoverOverflow, inView: card.inView, hasMapillaryLink: card.hasMapillaryLink })})`)
     await page.keyboard.press('Escape')
     await page.waitForTimeout(300)
@@ -217,7 +217,7 @@ const drawn = async (page, m, file) => {
     for (const p of m.parts) box(p, 'rgba(255,40,40,1)')
     document.body.append(layer)
   }, m)
-  await page.screenshot({ path: file })
+  await realmShot(page, file)
   await page.evaluate(() => document.getElementById('hud-boxes')?.remove())
 }
 const results = {}
@@ -274,7 +274,7 @@ try {
       // (`menu`: the Sky panel open is a menu, which the game-hud rules leave out: what is under it is said, not failed.)
       const look = async (name, what, menu = false, seated = false) => {
         const file = join(shots, `${mode}${reduced ? '-less' : ''}-${name}-${NAMED[size]}.png`)
-        await page.screenshot({ path: file })
+        await realmShot(page, file)
         const m = await measure(page, safe)
         at[name] = { body: m.body && Object.fromEntries(Object.entries(m.body).map(([k, v]) => [k, Math.round(v)])), over: m.over.map((s) => s.id), unsafe: m.unsafe.map((s) => s.id), state: m.state }
         await drawn(page, m, join(shots, 'boxes', `${mode}${reduced ? '-less' : ''}-${name}-${NAMED[size]}.png`))
@@ -306,9 +306,13 @@ try {
       await page.waitForTimeout(3500)
       if (mode !== 'classic') {
         // Minimap (including its .mm-ov compass/destination pip bounds) never touches #where, and Phone trigger hides its keyboard ↑ badge on touch viewports.
-        const polish = await page.evaluate(() => {
+        const polish = await page.evaluate((safe) => {
           const vis = (el) => !!el && !el.closest('[hidden]') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
           const mm = document.querySelector('#minimap'), ov = mm?.querySelector('.mm-ov'), wh = document.querySelector('#where')
+          // (quiet puts the minimap away with the other controls a moment after the last touch, minimap.ts `.away`: by design there is no gap to measure then.)
+          const away = document.documentElement.dataset.hud === 'quiet' && document.documentElement.classList.contains('away')
+          const wr0 = vis(wh) ? wh.getBoundingClientRect() : null
+          const whereSafe = !wr0 || (wr0.top >= safe.top - 0.5 && wr0.left >= safe.left - 0.5 && wr0.right <= innerWidth - safe.right + 0.5 && wr0.bottom <= innerHeight - safe.bottom + 0.5)
           let mmWhereClear = true, gap = null
           if (vis(mm) && vis(wh)) {
             const mr = mm.getBoundingClientRect(), or = vis(ov) ? ov.getBoundingClientRect() : mr, wr = wh.getBoundingClientRect()
@@ -319,9 +323,10 @@ try {
             gap = Math.round(wr.top >= mBot ? wr.top - mBot : mTop - wr.bottom)
           }
           const kbd = document.querySelector('[data-panel="phone-trigger"] .ph-trig-kbd')
-          return { mmWhereClear, gap, phoneKbdVisible: vis(kbd) }
-        })
-        check(polish.mmWhereClear && polish.gap !== null && polish.gap >= 2, `stand: #minimap (including compass pip overlay) clears #where (gap ${polish.gap} px)`)
+          return { mmWhereClear, gap, phoneKbdVisible: vis(kbd), away, mmSeen: vis(mm), whereSeen: !!wr0, whereSafe }
+        }, safe)
+        if (polish.away) check(!polish.mmSeen && polish.whereSafe, `stand: quiet has put the minimap away (${polish.mmSeen ? 'still seen' : 'hidden'}), #where ${polish.whereSeen ? 'seen' : 'away'}${polish.whereSafe ? '' : ' and outside the safe area'}`)
+        else check(polish.mmWhereClear && polish.gap !== null && polish.gap >= 2, `stand: #minimap (including compass pip overlay) clears #where (gap ${polish.gap} px)`)
         if (phone) check(!polish.phoneKbdVisible, 'stand: desktop keyboard ↑ badge is hidden inside Phone trigger on touch')
         else check(polish.phoneKbdVisible, 'stand: keyboard ↑ badge is shown inside Phone trigger on desktop')
         if (phone && !upright) {
@@ -398,7 +403,7 @@ try {
             unsafe,
           }
         }, safe)
-        await page.screenshot({ path: join(shots, `default-notices-toast-${NAMED[size]}.png`) })
+        await realmShot(page, join(shots, `default-notices-toast-${NAMED[size]}.png`))
         check(toastAudit.hasNotice && toastAudit.hasToast && toastAudit.overlaps.length === 0 && toastAudit.unsafe.length === 0,
           `stand: simultaneous notice + phone-toast stay inside safe areas with zero overlaps (${JSON.stringify(toastAudit)})`)
         await page.evaluate(async () => {

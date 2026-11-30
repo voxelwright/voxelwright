@@ -303,7 +303,7 @@ html[data-hud] #realm .time-stop-pill[hidden] { display: none; }
 /* ── context & quiet ── */
 #realm[data-hud="context"] .tools { left: auto; right: max(16px, env(safe-area-inset-right)); bottom: auto; top: 50%; transform: translateY(-50%); }
 #realm[data-hud="quiet"] .tools { left: auto; right: max(16px, env(safe-area-inset-right)); bottom: auto; top: 50%; transform: translateY(-50%); transition: opacity 0.3s ease-out; }
-html[data-hud].hung #aim, html.choosing #aim, html.drawer #aim, html:has(#ask.open) #aim { visibility: hidden; }
+html[data-hud].hung #aim, html[data-hud].aim-body #aim, html.choosing #aim, html.drawer #aim, html:has(#ask.open) #aim { visibility: hidden; }
 #realm[data-hud="quiet"]:not(.flash) .tools { opacity: 0; pointer-events: none; }
 @media (pointer: fine) { html[data-hud="quiet"]:not(.away) #realm[data-hud="quiet"] .tools { opacity: 1; pointer-events: auto; } }
 
@@ -573,6 +573,9 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   }
   @media (orientation: landscape) {
     html:not(.first)[data-hud] #where { top: calc(env(safe-area-inset-top, 0px) + 108px) !important; }
+    /* (The street's name stands 4 px lower on its side, under the wider minimap: the wand key under it goes down with it,
+       and a few px more, so its voxel cap clears the name's pill.) */
+    html[data-hud] [data-panel="wand-take"] { top: calc(env(safe-area-inset-top, 0px) + 142px); }
     html:not(.first)[data-hud]:not(.driving):has([data-panel="phone-toast"].show) #where {
       max-inline-size: min(176px, calc(50vw - max(180px, env(safe-area-inset-left, 0px) + 180px)));
       overflow: hidden;
@@ -1117,6 +1120,10 @@ export function playHud(o: {
     const now = performance.now(), s = safe(), vw = innerWidth, vh = innerHeight, touch = coarse.matches
     b = body()
     const all = parts()
+    // The aim's dot is not laid over the body: where the eye comes in close behind it (a thumb on the body walks it
+    // back, on a phone on its side) the middle of the picture is the body, and the body is the mark then.
+    const dot: Box = { left: vw / 2 - 6, top: vh / 2 - 6, right: vw / 2 + 6, bottom: vh / 2 + 6 }
+    html.classList.toggle('aim-body', all.some((p) => meets(dot, p)))
     // The tool's name and crisp icon on its keys (and on the mobile Use button).
     const t = current()
     if (t !== shownTool) {
