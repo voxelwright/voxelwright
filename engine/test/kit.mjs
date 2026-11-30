@@ -10,6 +10,9 @@ import { chromium, webkit } from 'playwright'
 export const here = new URL('..', import.meta.url).pathname
 export const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
 export const has = (name) => process.argv.includes(`--${name}`)
+// Ephemeral Playwright profiles live in `/tmp` and are deleted on browser close, so writing Chromium's GPU shader
+// persistent cache to disk gives zero reuse while exposing Linux/SteamOS tmpfs `usrquota` (`EDQUOT` -> SQLite
+// `SQLITE_IOERR_WRITE` -> `gpu_persistent_cache.cc` `ImmediateCrash` SIGTRAP killing the GPU process, #255).
 const linuxVulkan = ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan', '--disable-vulkan-surface']
 const chromeExe = process.env.CHROME_EXECUTABLE_PATH ? { executablePath: process.env.CHROME_EXECUTABLE_PATH }
   : process.env.CHROME_CHANNEL ? { channel: process.env.CHROME_CHANNEL }
@@ -17,7 +20,7 @@ const chromeExe = process.env.CHROME_EXECUTABLE_PATH ? { executablePath: process
 export const CHROME = {
   ...chromeExe,
   headless: !has('headed'),
-  args: process.platform === 'linux' ? linuxVulkan : ['--enable-unsafe-webgpu', '--use-angle=metal'],
+  args: [...(process.platform === 'linux' ? linuxVulkan : ['--enable-unsafe-webgpu', '--use-angle=metal']), '--disable-gpu-shader-disk-cache'],
 }
 
 // The static realm runs on Metal on the Mac and on the Ally's AMD GPU through headless Vulkan.
