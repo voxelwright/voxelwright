@@ -1004,10 +1004,11 @@ export const ZAKON_SHARED = { А: 'A', В: 'B', Е: 'E', І: 'I', К: 'K', М: '
 const INF = 99;
 export const LOOSE = 0.4;
 export function spaceLikeZakon(font, data = SPACING, loose = LOOSE) {
-  const chars = Object.keys(font.glyphs).filter((c) => c !== ' ');
-  for (const a of chars) for (const b of chars) {
+  // Compute each pair lazily on first lookup (cached in font.pairs) instead of eagerly evaluating all ~6,400 pairs at import time (#255).
+  font.kernPair = (a, b) => {
+    if (a === ' ' || b === ' ') return 0;
     const A = font.glyphs[a], B = font.glyphs[b], ba = data.bearings[a], bb = data.bearings[b];
-    if (!ba || !bb) continue;
+    if (!A || !B || !ba || !bb) return 0;
     // how far b could move toward a before the two shapes touch, looking one row up and down
     let free = INF;
     for (let r = 0; r < A.right.length; r++) {
@@ -1029,8 +1030,8 @@ export function spaceLikeZakon(font, data = SPACING, loose = LOOSE) {
     let facing = 0;
     for (let r = 0; r < A.right.length; r++) if (A.right[r] === 0 && B.left[r] === 0) facing++;
     if (facing >= 4 && font.gap + v < 2) v = 2 - font.gap;
-    if (v) font.kern[a + b] = v; else delete font.kern[a + b];
-  }
+    return v;
+  };
   font.maxKern = 0;
   font.pairs.clear();
   return font;

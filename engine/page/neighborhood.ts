@@ -1099,8 +1099,8 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     }
 
     // 1. Stream nearby Plazas & automatically re-seat if L0 tiles refine ground elevation!
-    // Budget plaza/shop builds per frame after initial hydration so driving into dense retail districts never stalls.
-    let buildBudget = activeShops.size > 0 || activePlazas.size > 0 ? 6 : 16
+    // Budget plaza/shop builds per frame (including post-reset hydration) so dense retail districts never stall a frame (#255).
+    let buildBudget = 4
     let morePending = false
     const wantedPlazas = new Set<string>()
     const pgx0 = Math.floor((eyeXM - PLAZA_RADIUS) / GRID_CELL), pgx1 = Math.floor((eyeXM + PLAZA_RADIUS) / GRID_CELL)

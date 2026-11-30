@@ -146,6 +146,7 @@ export interface Making {
   name: string; cells: Int32Array; size: [number, number, number]; low: [number, number, number]; motor: Motor; controls?: keyof typeof SCHEMES; take?: boolean
   /** Optional explicit powertrain class (defaults via `powertrainOf(thing)` from name). */ powertrain?: Powertrain
   /** Its look in finer cells, drawn riding on the body in place of the body's own cells (until it breaks). */ fine?: Fine[]
+  /** Off-thread sculpted look that swaps in over the coarse stand-in body as soon as the worker finishes (#255). */ finePending?: Promise<Fine[]>
   /** Where its riders sit, and the driver's eye, in its own cells from its low corner (as `Controls` has them). */ seats?: [number, number, number][]; eye?: [number, number, number]
 }
 /** What a thing was asked to do and was measured doing (its record's `facts`, make/alive.mjs): names of numbers. */
@@ -636,7 +637,7 @@ export function living(o: {
   const applyDent = (thing: Thing, hitAt: readonly [number, number, number], worldNormal: readonly [number, number, number] | undefined, speed: number, push: number, pose: Placed | undefined) => {
     const worn = looks.get(thing), body = o.piece(thing.id)
     if (!worn || !body) {
-      if (!worn && (thing.fine?.length || thing.kept?.length)) {
+      if (!worn && (thing.fine?.length || thing.kept?.length || thing.finePending)) {
         const list = pendingDents.get(thing) ?? []
         if (list.length < 6) { list.push({ at: [hitAt[0], hitAt[1], hitAt[2]], normal: worldNormal ? [worldNormal[0], worldNormal[1], worldNormal[2]] : undefined, speed, push, pose }); pendingDents.set(thing, list) }
         if (thing === riding) syncRepairBtn()
@@ -898,7 +899,9 @@ export function living(o: {
         const none = () => { hoped.delete(ref); done({ ...making, id: 0, alive: false }) }
         // Its look's cells are kept by the world first, and its record says where they are: a car's are megabytes, its record a few hundred bytes.
         const world = o.world
-        void Promise.all((making.fine ?? []).map((f) => keep(f).catch(() => null))).then((kept) => {
+        void Promise.resolve(making.fine ?? (making.finePending ? making.finePending.catch(() => []) : [])).then((fineList) =>
+          Promise.all(fineList.map((f) => keep(f).catch(() => null))),
+        ).then((kept) => {
           const fine = kept.filter((f): f is FineKept => f !== null)
           const controls: Controls = { scheme: making.controls ?? 'drive', motor: making.motor, ...(making.seats ? { seats: making.seats, size: making.size } : {}), ...(making.eye ? { eye: making.eye } : {}), ...(fine.length ? { fine } : {}) }
           void world.ask({ edit: [1, r.length / 5, ...r], release: [making.low[0] - 2, making.low[1] + 1, making.low[2]], thing: { id: ref, name: making.name, wish: '', at: [making.low[0] + (making.size[0] >> 1), making.low[1], making.low[2] + (making.size[2] >> 1)], size: making.size, facing: 'east', controls } }).then((taken) => { if (!taken) none() })
@@ -934,7 +937,18 @@ export function living(o: {
         const next = waiting.shift()
         if (next) {
           const m = next.making, thing: Thing = { ...m, id: answer.spawned, alive: answer.spawned > 0, seat: m.seats?.[0] ? [m.seats[0][0] - m.size[0] / 2, m.seats[0][1] - m.size[1] / 2, m.seats[0][2] - m.size[2] / 2] : undefined }
-          if (thing.alive) { things.push(thing); wear(thing, (m.fine ?? []).flatMap((f) => { const kinds = kindsOf(f); return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low }] : [] })) }
+          if (thing.alive) {
+            things.push(thing)
+            const parts = (m.fine ?? []).flatMap((f) => { const kinds = kindsOf(f); return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low }] : [] })
+            if (parts.length) wear(thing, parts)
+            else if (m.finePending) {
+              void m.finePending.then((fine) => {
+                if (!thing.alive || !things.includes(thing)) return
+                thing.fine = fine
+                wear(thing, fine.flatMap((f) => { const kinds = kindsOf(f); return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low }] : [] }))
+              })
+            }
+          }
           next.done(thing)
         }
       }
@@ -1426,16 +1440,52 @@ function carBody(low: [number, number, number]): Making {
   }
 }
 
+/** Default 2.5 cm coupe spec worn by `car()` / `fineCar()` (#39, #61, #255). */
+export const FINE_CAR_SPEC = { L: 4.2, H: 1.3, W: 1.8, per: 4, wheels: [0.7, 3.5] as [number, number], wheelY: 0.3, wheelR: 0.3, tyreW: 0.22, eye: [1.9, 1.0, 0.55] as [number, number, number], paint: kind(STEEL, hue(0, 4)) | POLISHED }
+let cachedFineCar: { cells: Uint16Array; size: [number, number, number] } | null = null
+let fineCarLoader: (() => Promise<{ cells: Uint16Array; size: [number, number, number] }>) | null = null
+let fineCarPending: Promise<Fine[]> | null = null
+
+/** Caches a pre-sculpted `fineCar` look built off the main thread (#255). */
+export function adoptFineCarLook(cells: Uint16Array, size: [number, number, number]): void {
+  cachedFineCar = { cells, size }
+  fineCarPending = null
+}
+
+/** Registers the browser's off-thread worker sculptor for `car()` / `fineCar()` (#255). */
+export function setFineCarLoader(loader: (() => Promise<{ cells: Uint16Array; size: [number, number, number] }>) | null): void {
+  fineCarLoader = loader
+  if (!loader) fineCarPending = null
+}
+
 /**
  * The hand-written car (#245, #61): every car wears a 2.5 cm sculpted coupe look (car-sculpt.ts, #39) at 4.2 m by
  * 1.3 m by 1.8 m, its wheels on `carBody`'s feet, polished paint (spells.ts `POLISHED`), seats, dash and steering
  * wheel inside (V from the seat), so every car dents. About 150,000 filled cells of 630,000.
+ *
+ * When a browser worker loader is registered (`setFineCarLoader`), `car()` never blocks the main thread with a
+ * synchronous WASM sculpt: it reuses the cached off-thread coupe if ready, or spawns the coarse stand-in body at once
+ * and swaps in the sculpted look as soon as the worker finishes (#255).
  */
 export function car(low: [number, number, number]): Making {
-  const body = carBody(low), { cells, size } = sculptCoupe({ L: 4.2, H: 1.3, W: 1.8, per: 4, wheels: [0.7, 3.5], wheelY: 0.3, wheelR: 0.3, tyreW: 0.22, eye: [1.9, 1.0, 0.55], paint: kind(STEEL, hue(0, 4)) | POLISHED })
+  const body = carBody(low)
   // The driver's eye over the left front seat, in the body's cells: 1 m over the ground, a little behind the wheel. A seat is where a
   // sitting rider's feet are drawn, their eye 1.2 m over them (`SITTING_EYE`): low, so that their head is under the roof.
-  return { ...body, name: 'car', fine: [{ size, per: 4, low: [0, 0, 0], cells }], seats: [[19.5, -1.5, 5.5], [19.5, -1.5, 12.5]], eye: [19, 10, 5.5] }
+  const seats: [number, number, number][] = [[19.5, -1.5, 5.5], [19.5, -1.5, 12.5]]
+  const eye: [number, number, number] = [19, 10, 5.5]
+  if (cachedFineCar) {
+    return { ...body, name: 'car', fine: [{ size: cachedFineCar.size, per: 4, low: [0, 0, 0], cells: cachedFineCar.cells }], seats, eye }
+  }
+  if (fineCarLoader) {
+    fineCarPending ??= fineCarLoader().then(({ cells, size }) => {
+      cachedFineCar = { cells, size }
+      return [{ size, per: 4, low: [0, 0, 0] as [number, number, number], cells }]
+    })
+    return { ...body, name: 'car', finePending: fineCarPending, seats, eye }
+  }
+  const { cells, size } = sculptCoupe(FINE_CAR_SPEC)
+  cachedFineCar = { cells, size }
+  return { ...body, name: 'car', fine: [{ size, per: 4, low: [0, 0, 0], cells }], seats, eye }
 }
 
 /** Alias kept for callers and `?living=finecar` (#61: every car wears a fine look). */

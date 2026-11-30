@@ -36,7 +36,7 @@ import { link } from './link.ts'
 import { realms, type Pose } from './realms.ts'
 import { portal } from './portal.ts'
 import { wheel } from './wheel.ts'
-import { car, fineCar, living, type Making } from './living.ts'
+import { adoptFineCarLook, car, FINE_CAR_SPEC, fineCar, living, setFineCarLoader, type Making } from './living.ts'
 import { stunts } from './stunts.ts'
 import { behindAt, person } from './person.ts'
 import { shots } from './shots.ts'
@@ -346,6 +346,7 @@ async function main() {
       (e: unknown) => { console.warn('volClouds resize failed:', e) },
     ).finally(() => { volCloudsGrowing = null })
   }
+  let resetInProgress = false, resetWarmFrames = 0
   // TAA / TSR-lite & Wave 3D-1/3D-2 temporal/timing state (declared before hour/realm hooks and rAF loop to avoid TDZ).
   let taaFrame = 0, taaNeedsReset = true, taaWasActive = false, taaMs = 0, gtaoMs = 0
   let clusterLightsMs = 0, dynShadowsMs = 0, volCloudsMs = 0, froxelFogMs = 0
@@ -1154,13 +1155,25 @@ async function main() {
     ownHold(v)
     lap('steer')
     const indoors = Boolean(interiorSys?.active)
-    fallOn(dt)
-    lap('fallOn')
-    if (!indoors) {
-      streetLife?.frame(dt, v)
-      neighborhood?.frame(v)
+    if (!resetInProgress) {
+      fallOn(dt)
+      lap('fallOn')
+      if (!indoors) {
+        if (resetWarmFrames > 0) {
+          // Stagger post-reset world cut, street repopulation, and neighborhood hydration across frames (#255).
+          if (resetWarmFrames <= 2) streetLife?.frame(dt, v)
+          if (resetWarmFrames <= 1) neighborhood?.frame(v)
+          resetWarmFrames--
+        } else {
+          streetLife?.frame(dt, v)
+          neighborhood?.frame(v)
+        }
+      }
+      lap('street')
+    } else {
+      lap('fallOn')
+      lap('street')
     }
-    lap('street')
     world.update(interiorSys?.streetAnchor ?? ahead ?? v.eye)
     lap('update')
     if (giEditPending && world.stats.stale === 0) { giEditPending = false; giForceFullFrames = Math.max(giForceFullFrames, 8); giSvgfReset = true }
@@ -2014,6 +2027,26 @@ async function main() {
   }
   let smoothAsked = 0
   const smoothKeys = new Map<number, Born>()
+  let fineCarPromise: Promise<{ cells: Uint16Array; size: [number, number, number] }> | null = null
+  /** Sculpts and pre-meshes the default `fineCar` coupe off the main thread in `streetfaces.ts` (#255). */
+  const bakeFineCar = () => (fineCarPromise ??= askSmoother({ sculptCoupe: FINE_CAR_SPEC, coarserBy: 4, reach: 5 }).then((ans) => {
+    const cells = ans.cells!, size = ans.size!
+    if (ans.faces) {
+      const born: Born = {
+        id: 0, cells: ans.filled ?? 0, low: [0, 0, 0],
+        size: [size[0], size[1], size[2]],
+        com: [size[0] / 2, size[1] / 2, size[2] / 2],
+        faces: ans.faces,
+        ...(ans.smooth ? { smooth: ans.smooth } : {}),
+      }
+      let by = lookFaces.get(cells); if (!by) lookFaces.set(cells, by = new Map())
+      by.set(size.join(), born)
+    }
+    adoptFineCarLook(cells, size)
+    return { cells, size }
+  }))
+  setFineCarLoader(bakeFineCar)
+  void firstPicture.then(() => { setTimeout(() => void bakeFineCar(), 250) })
   const alive = living({
     body: () => { const f = me.feet; return f ? [f.at[0], f.at[1] + 10, f.at[2]] : null },
     person: (id) => id !== 0 && id === me.id,
@@ -3200,9 +3233,15 @@ async function main() {
    * parking edges in its place.
    */
   const parked = new Map<string, [number, number, number] | null>()
+  const parkedPending = new Map<string, Promise<[number, number, number] | null>>()
   const kerbside = async (x: number, z: number, size: readonly [number, number, number]): Promise<[number, number, number] | null> => {
     const road = (px: number, pz: number) => (core.top_at(Math.round(px), Math.round(pz)) & 15) === 6
-    const clear = (px: number, pz: number) => { const g = core.ground_at(Math.round(px), Math.round(pz)); for (let y = 2; y <= size[1] + 6; y += 2) if (core.world_kind(Math.round(px), g + y, Math.round(pz))) return false; return true }
+    const clear = (px: number, pz: number) => {
+      const g = core.ground_at(Math.round(px), Math.round(pz))
+      if (g <= -25) return false
+      for (let y = 2; y <= size[1] + 6; y += 2) if (core.world_kind(Math.round(px), g + y, Math.round(pz))) return false
+      return true
+    }
     const half = size[0] / 2 + 4, wide = size[2] / 2 + 3, candidates: { at: [number, number]; far: number }[] = []
     for (const square of await streets([x, z], 3200).catch(() => [])) for (const way of square.ways) for (let i = 1; i < way.line.length; i++) {
       const [ax, az] = way.line[i - 1], [bx, bz] = way.line[i], length = Math.hypot(bx - ax, bz - az)
@@ -3210,43 +3249,79 @@ async function main() {
       for (let d = 0; d <= length; d += 20) { const px = ax + ((bx - ax) * d) / length, pz = az + ((bz - az) * d) / length, far = Math.hypot(px - x, pz - z); if (far < 3000) candidates.push({ at: [px, pz], far }) }
     }
     candidates.sort((a, b) => a.far - b.far)
-    for (const { at: [px, pz] } of candidates) for (const side of [1, -1]) {
-      // Out from the middle of the road to where the asphalt ends: the kerb.
-      let out = 0
-      while (out < 160 && road(px, pz + side * (out + 2))) out += 2
-      if (out < wide * 2 || out >= 160) continue
-      const cz = pz + side * (out - wide), corners = [[-half, -wide], [half, -wide], [-half, wide], [half, wide], [0, 0]]
-      // And 30 m of road ahead of its front (+x) to pull out into.
-      const ahead = Array.from({ length: 15 }, (_, i) => half + 20 * (i + 1))
-      // On a gentle grade (under 1 in 12 along it): the body stands level, and on a steep street one end would be in the hill.
-      const grounds = corners.map(([dx, dz]) => core.ground_at(Math.round(px + dx), Math.round(cz + dz)))
-      if (Math.max(...grounds) - Math.min(...grounds) > (half * 2) / 12) continue
-      if (corners.every(([dx, dz]) => road(px + dx, cz + dz) && clear(px + dx, cz + dz)) && ahead.every((d) => road(px + d, cz) && clear(px + d, cz))) return [Math.round(px), Math.max(...grounds), Math.round(cz)]
+    // Time-slice kerb probing across frames (<= 4 ms/frame) so `setDown()` / `reset()` never stall on 300 m of `world_kind` checks (#255).
+    let deadline = performance.now() + 4
+    const ahead = Array.from({ length: 15 }, (_, i) => half + 20 * (i + 1))
+    for (const { at: [px, pz] } of candidates) {
+      if (performance.now() >= deadline) {
+        await nextFrame()
+        deadline = performance.now() + 4
+      }
+      for (const side of [1, -1]) {
+        // Out from the middle of the road to where the asphalt ends: the kerb.
+        let out = 0
+        while (out < 160 && road(px, pz + side * (out + 2))) out += 2
+        if (out < wide * 2 || out >= 160) continue
+        const cz = pz + side * (out - wide), corners = [[-half, -wide], [half, -wide], [-half, wide], [half, wide], [0, 0]]
+        // On a gentle grade (under 1 in 12 along it): the body stands level, and on a steep street one end would be in the hill.
+        const grounds = corners.map(([dx, dz]) => core.ground_at(Math.round(px + dx), Math.round(cz + dz)))
+        if (Math.min(...grounds) <= -25) continue
+        if (Math.max(...grounds) - Math.min(...grounds) > (half * 2) / 12) continue
+        if (corners.every(([dx, dz]) => road(px + dx, cz + dz) && clear(px + dx, cz + dz)) && ahead.every((d) => road(px + d, cz) && clear(px + d, cz))) return [Math.round(px), Math.max(...grounds), Math.round(cz)]
+      }
     }
     return null
   }
-  const setDown = () => Promise.all((LOCAL?.kept ?? []).map(async (k) => {
-    if (!keptFiles.has(k.file)) keptFiles.set(k.file, fetch(new URL(k.file, location.href)).then((r) => (r.ok ? r.json() : null)).then(async (m: Kept | null) => {
-      if (!m) return null
-      const cells = unrun(m.body, m.size[0] * m.size[1] * m.size[2], Int32Array)
-      const fine = m.fine ? await Promise.all(m.fine.map(async (f, i) => {
-        // Decode high-res fine vehicle cells & faces off the main thread so boot/landing never stalls (#129).
-        const decoded = await askSmoother({ runs: f.runs, kinds: f.palette, size: f.size, cells: true })
-        const fineCells = decoded.cells ?? unrun(f, f.size[0] * f.size[1] * f.size[2], Uint16Array)
-        await prebakeLook(fineCells, f.size, !(i > 0 && f.per > 4))
-        return { size: f.size, per: f.per, low: f.low, cells: fineCells }
-      })) : undefined
-      return { ...m, cells, fine }
-    }, () => null))
-    const making = await keptFiles.get(k.file)
-    if (!making) return null
-    // Over the ground where it stands (bay.ts has the tiles there by now: the realm begins beside it), or at the
-    // kerb of a street near there.
-    const spot = k.kerb ? (parked.get(k.file) ?? parked.set(k.file, await kerbside(k.at[0], k.at[2], making.size)).get(k.file)) : null
-    // A kerb's spot says the highest ground under it.
-    const [x, , z] = spot ?? k.at, low: [number, number, number] = [Math.round(x - making.size[0] / 2), Math.max(k.at[1], (spot ? spot[1] : core.ground_at(x, z)) + 2), Math.round(z - making.size[2] / 2)]
-    return alive.spawn({ ...making, low })
-  }))
+  const kerbSpotOf = (k: { file: string; at: readonly [number, number, number] }, size: readonly [number, number, number]): Promise<[number, number, number] | null> => {
+    if (parked.has(k.file)) return Promise.resolve(parked.get(k.file)!)
+    const inflight = parkedPending.get(k.file)
+    if (inflight) return inflight
+    const run = kerbside(k.at[0], k.at[2], size).then((spot) => {
+      if (spot !== null || core.ground_at(Math.round(k.at[0]), Math.round(k.at[2])) > -25) parked.set(k.file, spot)
+      return spot
+    }).finally(() => { parkedPending.delete(k.file) })
+    parkedPending.set(k.file, run)
+    return run
+  }
+  let resettingNow: Promise<void> | null = null
+  const nextFrame = () => new Promise<void>((done) => {
+    let settled = false
+    const finish = () => { if (!settled) { settled = true; done() } }
+    requestAnimationFrame(finish)
+    setTimeout(finish, 34)
+  })
+  const setDown = async () => {
+    const list = LOCAL?.kept ?? []
+    const out: (Awaited<ReturnType<typeof alive.spawn>> | null)[] = []
+    for (let i = 0; i < list.length; i += 2) {
+      const batch = list.slice(i, i + 2)
+      const spawned = await Promise.all(batch.map(async (k) => {
+        if (!keptFiles.has(k.file)) keptFiles.set(k.file, fetch(new URL(k.file, location.href)).then((r) => (r.ok ? r.json() : null)).then(async (m: Kept | null) => {
+          if (!m) return null
+          const cells = unrun(m.body, m.size[0] * m.size[1] * m.size[2], Int32Array)
+          const fine = m.fine ? await Promise.all(m.fine.map(async (f, idx) => {
+            // Decode high-res fine vehicle cells & faces off the main thread so boot/landing never stalls (#129).
+            const decoded = await askSmoother({ runs: f.runs, kinds: f.palette, size: f.size, cells: true })
+            const fineCells = decoded.cells ?? unrun(f, f.size[0] * f.size[1] * f.size[2], Uint16Array)
+            await prebakeLook(fineCells, f.size, !(idx > 0 && f.per > 4))
+            return { size: f.size, per: f.per, low: f.low, cells: fineCells }
+          })) : undefined
+          return { ...m, cells, fine }
+        }, () => null))
+        const making = await keptFiles.get(k.file)
+        if (!making) return null
+        // Over the ground where it stands (bay.ts has the tiles there by now: the realm begins beside it), or at the
+        // kerb of a street near there.
+        const spot = k.kerb ? await kerbSpotOf(k, making.size) : null
+        // A kerb's spot says the highest ground under it.
+        const [x, , z] = spot ?? k.at, low: [number, number, number] = [Math.round(x - making.size[0] / 2), Math.max(k.at[1], (spot ? spot[1] : core.ground_at(x, z)) + 2), Math.round(z - making.size[2] / 2)]
+        return alive.spawn({ ...making, low })
+      }))
+      out.push(...spawned)
+      if (i + 2 < list.length) await nextFrame()
+    }
+    return out
+  }
   // Defer kept-car spawn (`setDown`) until after `seen.near` so `fine.ts` `thing()` never stalls boot or first control (#83).
   if (LOCAL?.street && lively && !far) {
     const nearMissWhoosh: Patch = { how: 'struck', hard: 0.1, rough: 1, shape: 'lump', pitch: 95, ring: 0.04, damp: 0.95, air: { from: 1800, to: 220, for: 0.28, gain: 0.9, q: 1.1 }, gain: 0.55 }
@@ -3321,6 +3396,8 @@ async function main() {
     back: () => { if (way?.state !== 'in') return false; void way.back(); return true },
   }).catch((e: unknown) => { console.warn(`no billboards: ${e instanceof Error ? e.message : String(e)}`); return null }) : null
   Object.assign((globalThis as unknown as { engine: object }).engine, { boards: signboards, first })
+  // Yield after boards setup so post-board UI construction never stacks on the font import's microtask (#255).
+  await nextFrame()
   // The first view is the picture with the site's name on the banner: until the visitor engages its plane is kept in
   // the picture (boards.ts `call`), and after that it goes round as it will, unless an egg has something to say on it.
   const plane = signboards?.plane
@@ -3357,35 +3434,55 @@ async function main() {
    */
   /** What else is put back with the world (the eggs, eggs.ts). */
   const resetting = new Set<() => void>()
-  const reset = async () => {
-    if (far) return over.notice('A shared world is put back by its keeper, not by one page', 5000)
-    resetTaa()
-    for (const each of resetting) each()
-    const afoot = me.on
-    alive.forget()
-    roadTracks.clear()
-    carWheels.clear()
-    if (afoot) me.walk(false)
-    mover.postMessage({ forget: true } satisfies Ask)
-    moverAge++
-    // What the spells and weapons held of the world before (#226, #166) is let go with it.
-    cleave?.clear(); rewind?.end(); rewind?.forget(); rubble?.clear(); combat?.select(null); ragdolls.clear(); limp.clear(); folkSeen.clear(); wheelsOff.clear(); hangOwed = 0; moverHanging = 0
-    for (const done of ragdollMade.splice(0)) done(0)
-    pickTool(tool)
-    for (const piece of moving.values()) piece.destroy()
-    for (const l of lying) l.piece.destroy()
-    moving.clear(); lying = []; putting = []; asked.length = 0; shocks.length = 0; cuts.length = 0; placedLamps.length = 0
-    heard = 0; waiting = 0; bodies = 0; burning = 0; running = false; ticking = false; owed = 0; flames = new Float32Array(0)
-    spoiled.push(...world.swap([]))
-    farModel.forget()
-    core.world_forget()
-    streetLife?.reset()
-    neighborhood?.reset()
-    Object.assign(pose, began)
-    if (afoot) me.walk(true)
-    await setDown()
-    signboards?.relay()
-    over.notice('The world is as it was', 3000)
+  const reset = () => {
+    if (far) { over.notice('A shared world is put back by its keeper, not by one page', 5000); return Promise.resolve() }
+    if (resettingNow) return resettingNow
+    resettingNow = (async () => {
+      resetInProgress = true
+      try {
+        // Spread teardown and rebuild across frames so Night + Rain + GI resets stay under 33 ms per frame (#255).
+        const afoot = me.on
+        for (const each of resetting) each()
+        alive.forget()
+        roadTracks.clear()
+        carWheels.clear()
+        if (afoot) me.walk(false)
+        mover.postMessage({ forget: true } satisfies Ask)
+        moverAge++
+        // What the spells and weapons held of the world before (#226, #166) is let go with it.
+        cleave?.clear(); rewind?.end(); rewind?.forget(); rubble?.clear(); combat?.select(null); ragdolls.clear(); limp.clear(); folkSeen.clear(); wheelsOff.clear(); hangOwed = 0; moverHanging = 0
+        for (const done of ragdollMade.splice(0)) done(0)
+        pickTool(tool)
+        for (const piece of moving.values()) piece.destroy()
+        for (const l of lying) l.piece.destroy()
+        moving.clear(); lying = []; putting = []; asked.length = 0; shocks.length = 0; cuts.length = 0; placedLamps.length = 0
+        heard = 0; waiting = 0; bodies = 0; burning = 0; running = false; ticking = false; owed = 0; flames = new Float32Array(0)
+        await nextFrame()
+        spoiled.push(...world.swap([]))
+        farModel.forget()
+        core.world_forget()
+        await nextFrame()
+        streetLife?.reset()
+        await nextFrame()
+        neighborhood?.reset()
+        await nextFrame()
+        Object.assign(pose, began)
+        resetTaa()
+        resetWarmFrames = 4
+        resetInProgress = false
+        await nextFrame()
+        if (afoot) me.walk(true)
+        await nextFrame()
+        signboards?.relay()
+        await nextFrame()
+        await setDown()
+        over.notice('The world is as it was', 3000)
+      } finally {
+        resetInProgress = false
+        resettingNow = null
+      }
+    })()
+    return resettingNow
   }
   /**
    * The mover was lost and another hired (#450, `loseMover`): it knows nothing, so it is told every edit the world

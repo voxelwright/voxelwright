@@ -64,6 +64,11 @@ export function kern(font, a, b) {
   if (k in font.kern) return font.kern[k];
   let v = font.pairs.get(k);
   if (v !== undefined) return v;
+  if (font.kernPair) {
+    v = font.kernPair(a, b);
+    font.pairs.set(k, v);
+    return v;
+  }
   const A = font.glyphs[a], B = font.glyphs[b];
   v = 0;
   if (A && B && a !== ' ' && b !== ' ' && !(DIGIT.test(a) && DIGIT.test(b)) && font.maxKern > 0) {
