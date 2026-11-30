@@ -1288,7 +1288,9 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   // ── State ──
   let map: MapData | null = null
   let placesPayload: PlacesPayload | null = null
-  let searchIndex: SearchIndex = buildSearchIndex(null, null)
+  let searchIndex: SearchIndex | null = null
+  let categoryPillsDirty = true
+  const getSearchIndex = (): SearchIndex => (searchIndex ??= buildSearchIndex(map, placesPayload))
   let streetLabels: StreetLabel[] = []
   let engagedOnce = false
   let isOpen = false
@@ -1741,6 +1743,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     closeSearch(true)
     updateHint()
     rebuildChips()
+    if (categoryPillsDirty) rebuildCategoryPills()
     syncRouteCard()
     void wmRoot.offsetWidth
     wmRoot.classList.add('open')
@@ -1827,6 +1830,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         wmCam.span = wmCam.span + (wmCam.tSpan - wmCam.span) * 0.65
       }
       wmCam.vx = 0; wmCam.vz = 0
+      if (categoryPillsDirty) rebuildCategoryPills()
       syncRouteCard()
       void wmRoot.offsetWidth
       wmRoot.classList.add('open')
@@ -2024,10 +2028,12 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   }
 
   const rebuildCategoryPills = () => {
+    categoryPillsDirty = false
+    const idx = getSearchIndex()
     wmCatStrip.replaceChildren()
     for (const cat of SEARCH_CATEGORIES) {
       if (!cat.pill) continue
-      const count = searchIndex.countForCategory(cat.id)
+      const count = idx.countForCategory(cat.id)
       // Once places are loaded (or on non-SF towns), hide empty categories so every pill always delivers real hits!
       if (map && count === 0) continue
       const btn = document.createElement('button')
@@ -2194,7 +2200,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     wmFilterBar.hidden = true
     const q = searchQuery.trim()
     if (q.length > 0) {
-      searchSuggestions = searchIndex.suggest(q, anchor.x, anchor.z, 9)
+      searchSuggestions = getSearchIndex().suggest(q, anchor.x, anchor.z, 9)
       if (searchSuggestions.length === 0) {
         const empty = document.createElement('div')
         empty.className = 'wm-empty'
@@ -2277,7 +2283,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
               if (rec.kind === 'category' && rec.categoryId) {
                 runSearch(rec.label, { categoryId: rec.categoryId, useMapCenter: false, frame: true })
               } else if (rec.kind === 'poi' && typeof rec.x === 'number' && typeof rec.z === 'number') {
-                const match = searchIndex.pois.find((p) => p.name === rec.label && Math.hypot(p.x - rec.x!, p.z - rec.z!) < 15)
+                const match = getSearchIndex().pois.find((p) => p.name === rec.label && Math.hypot(p.x - rec.x!, p.z - rec.z!) < 15)
                 if (match) {
                   selectSearchPoi(match, true)
                 } else {
@@ -2297,7 +2303,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       wmSearchScroll.append(grp)
     }
 
-    const nearby = searchIndex.suggestedNearby(anchor.x, anchor.z, 6)
+    const nearby = getSearchIndex().suggestedNearby(anchor.x, anchor.z, 6)
     if (nearby.length > 0) {
       const head = document.createElement('div')
       head.className = 'wm-sec-head'
@@ -2357,7 +2363,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     const anchor = getSearchAnchor(Boolean(options.useMapCenter))
     searchAnchor = anchor
     const bounds = searchInViewOnly ? getViewportWorldBounds() : null
-    const res = searchIndex.search({
+    const res = getSearchIndex().search({
       query: q,
       categoryId: options.categoryId ?? null,
       anchorX: anchor.x,
@@ -3929,7 +3935,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         count: searchResults.length,
         total: searchTotal,
         clusters: renderedClusters.length,
-        pois: searchIndex.pois.length,
+        pois: getSearchIndex().pois.length,
       }
     },
     camera(): MapCameraSnapshot {
@@ -3955,12 +3961,13 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     setMapData(next: MapData) {
       map = next
       streetLabels = buildStreetLabels(next)
-      searchIndex = buildSearchIndex(map, placesPayload)
+      searchIndex = null
+      categoryPillsDirty = true
       wmSearchInput.placeholder = `Search ${next.title}…`
       gpu.setMap(next)
       wmLoading.hidden = true
       rebuildChips()
-      rebuildCategoryPills()
+      if (isOpen || searchOpen || searchCommitted) rebuildCategoryPills()
       if (searchOpen || searchCommitted) renderSearchList()
       if (entrySession && entryTarget) {
         snapEntryCamera(entryTarget)
@@ -3973,8 +3980,9 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     },
     setPlacesData(places: PlacesPayload) {
       placesPayload = places
-      searchIndex = buildSearchIndex(map, placesPayload)
-      rebuildCategoryPills()
+      searchIndex = null
+      categoryPillsDirty = true
+      if (isOpen || searchOpen || searchCommitted) rebuildCategoryPills()
       if (searchCommitted) {
         runSearch(searchQuery, { categoryId: searchCategoryId, useMapCenter: false, frame: false })
       } else if (searchOpen) {
