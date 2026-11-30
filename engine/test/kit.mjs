@@ -4,7 +4,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { chromium, webkit } from 'playwright'
 
 export const here = new URL('..', import.meta.url).pathname
@@ -30,28 +30,56 @@ export const REALM_CHROME = CHROME
 export const browsers = { chrome: () => chromium.launch(CHROME), webkit: () => webkit.launch({ headless: CHROME.headless }) }
 
 // One GPU, and every thread's checks draw on it. Whatever opens a browser to draw takes a turn first: one of a few
-// places, for this whole machine, held until the process ends. Without it four lanes' checks at once took 90 s to
-// bring a page up and failed for that alone (November 13). A place is a folder (made or not, at once) holding the
-// number of the process that has it, and nothing else, so processes started before a change here still read it; one
-// whose process is gone, or that nobody said they had for ten seconds, is free. Whoever holds a turn says so to what
-// it starts (ENGINE_TURN), and whoever holds every turn says which processes hold them (ENGINE_QUIET), so a check
-// that runs other checks, or a wrapper that holds the GPU for a command, is not waited on by what it started (#450: a
-// check under a private wrapper once waited 90 minutes on its own parent). A wait names who holds the turns and
-// fails after twenty minutes (ENGINE_TURN_WAIT, in seconds), rather than hang.
+// places, for this whole machine, held as a renewable lease until the process ends. Without it four lanes' checks at
+// once took 90 s to bring a page up and failed for that alone (November 13). A place is a folder (made or not, at
+// once) holding `pid` (the holder's process number alone, so processes started before a change here still read it)
+// and `lease` (JSON with a unique token, start time, last heartbeat renewal, lease window and maximum turn length).
+// A live holder renews its lease automatically on a heartbeat; one whose process is gone, that stops renewing past
+// `ENGINE_TURN_LEASE` (120 s), or that holds past its declared `maxMs` (`ENGINE_TURN_MAX`, 3600 s default — generous
+// for `street` at ~35 min; callers may declare longer or shorter via `maxMs`) loses the turn so waiters never wedge
+// behind a hung check (#255). When a lease is lost, the old holder's own next lock call fails loudly rather than
+// drawing concurrently. Whoever holds a turn says so to what it starts (ENGINE_TURN), and whoever holds every turn says
+// which processes hold them (ENGINE_QUIET), so a check that runs other checks, or a wrapper that holds the GPU for a
+// command, is not waited on by what it started (#450: a check under a private wrapper once waited 90 minutes on its own
+// parent). A wait names who holds the turns and fails after twenty minutes (ENGINE_TURN_WAIT, in seconds), rather than hang.
 const TURNS = Number(process.env.ENGINE_TURNS ?? 2), PLACES = join(homedir(), '.village', 'engine', 'turns')
+/** Staging folder for atomic reclaim (`renameSync` out of PLACES so two waiters never race on `rmSync`). */
+const RECLAIMED = join(homedir(), '.village', 'engine', 'turns-reclaimed')
 /** Who wants every turn and waits for them (`quiet`): a file each, named by its process, saying since when. */
 const WANTING = join(homedir(), '.village', 'engine', 'turns-wanted')
 const WAIT = Number(process.env.ENGINE_TURN_WAIT ?? 1200) * 1000
+/** How long a lease stays valid without a heartbeat renewal (ENGINE_TURN_LEASE, seconds). */
+const LEASE = Number(process.env.ENGINE_TURN_LEASE ?? 120) * 1000
+/** Maximum length of one turn even while renewing (ENGINE_TURN_MAX, seconds; callers may declare a longer `maxMs`). */
+const MAX_HOLD = Number(process.env.ENGINE_TURN_MAX ?? 3600) * 1000
+/** Whether reclaiming a live stale holder also signals its child test browser (ENGINE_TURN_KILL_BROWSER=0 disables). */
+const KILL_BROWSER = process.env.ENGINE_TURN_KILL_BROWSER !== '0'
 /** How long one taking a single turn stands aside for one that wants every turn, at most. */
 const YIELD = 10 * 60_000
 /** How long `quiet` holds what it has before it stands aside for a while (ENGINE_TURN_WATCH, seconds: shorter in test/turns.mjs). */
 const WATCH = Number(process.env.ENGINE_TURN_WATCH ?? 120) * 1000
 const running = (pid) => { try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' } }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const fmtDuration = (ms) => {
+  const s = Math.max(0, Math.round(ms / 1000))
+  return s < 120 ? `${s} s` : `${Math.round(s / 60)} min (${s} s)`
+}
+const commandOf = (pid) => {
+  if (!Number.isInteger(pid) || pid <= 0) return '?'
+  const ps = spawnSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' })
+  return (ps.stdout ?? '').trim().replace(/\s+/g, ' ').slice(0, 120) || 'gone'
+}
 /** Clears a place away. Two processes may clear the same abandoned place at once, or one may take it again while another clears it (ENOTEMPTY, ENOENT): then it is simply tried for again. */
 const clear = (place) => { try { rmSync(place, { recursive: true, force: true }) } catch { /* someone else's doing: tried again */ } }
 /** Who has a place: their process number, or NaN where nobody has said yet. */
 const holderOf = (place) => { try { return Number(readFileSync(join(place, 'pid'), 'utf8')) } catch { return NaN } }
+/** Lease metadata for a place, or null if legacy (pid-only) or not yet written. */
+const readLease = (place) => { try { return JSON.parse(readFileSync(join(place, 'lease'), 'utf8')) } catch { return null } }
+const writeLease = (place, lease) => {
+  const tmp = join(place, `lease.${process.pid}.new`)
+  writeFileSync(tmp, JSON.stringify(lease))
+  renameSync(tmp, join(place, 'lease'))
+}
 const placeOf = (n) => join(PLACES, String(n))
 /** When a process started (ms since 1970), asked of `ps` at most every half minute; NaN where it cannot say. */
 const startedAt = new Map()
@@ -65,44 +93,234 @@ const started = (pid) => {
 }
 /** Whether the process that said something at `since` (ms) is still there: alive, and not another that has its number since (started after it said so). */
 const alive = (pid, since) => running(pid) && !(started(pid) > since + 1000)
-/** Frees a taken place whose holder is gone, or that nobody said they had for ten seconds (stopped between taking it and saying so). */
-const reclaim = (place) => {
-  const pid = holderOf(place)
+/**
+ * Signals any test-spawned headless browser process that is a descendant of a stale Node test holder, so a wedged
+ * holder stops drawing on the GPU once its lease is taken back. Never touches unrelated user browsers.
+ */
+const killStaleBrowsers = (holderPid, holderWhat) => {
+  if (!KILL_BROWSER || !Number.isInteger(holderPid) || holderPid <= 0 || holderPid === process.pid) return []
+  if (!/\bnode\b/i.test(holderWhat)) return []
+  const out = spawnSync('ps', ['-axo', 'pid=,ppid=,command='], { encoding: 'utf8' }).stdout ?? ''
+  const children = new Map(), cmds = new Map()
+  for (const line of out.split('\n')) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line)
+    if (!m) continue
+    const pid = Number(m[1]), ppid = Number(m[2]), cmd = m[3]
+    cmds.set(pid, cmd)
+    let list = children.get(ppid)
+    if (!list) { list = []; children.set(ppid, list) }
+    list.push(pid)
+  }
+  const browserRe = /(Google Chrome|Chromium|chrome-headless-shell|WebKit|Playwright)/i
+  const testFlagRe = /(--enable-unsafe-webgpu|--remote-debugging|--headless|playwright)/i
+  const matched = new Set(), queue = [...(children.get(holderPid) ?? [])], visited = new Set([holderPid])
+  while (queue.length) {
+    const cur = queue.shift()
+    if (visited.has(cur)) continue
+    visited.add(cur)
+    const cmd = cmds.get(cur) ?? ''
+    if (browserRe.test(cmd) && testFlagRe.test(cmd)) {
+      // Stop descending once we match the root browser process; signalling it shuts down its GPU/renderer helpers.
+      matched.add(cur)
+      continue
+    }
+    for (const next of children.get(cur) ?? []) queue.push(next)
+  }
+  const signalled = []
+  for (const bpid of matched) {
+    try { process.kill(bpid, 'SIGTERM'); signalled.push(bpid) } catch { /* already gone */ }
+  }
+  return signalled
+}
+/** Why a place's lease is no longer valid, or null if still held by a live holder within its lease and max hold. */
+const expiryOf = (place, now = Date.now()) => {
+  const pid = holderOf(place), lease = readLease(place)
   let said = NaN
   try { said = statSync(join(place, 'pid')).mtimeMs } catch { /* not said yet */ }
-  if (Number.isInteger(pid) && pid > 0) { if (!alive(pid, said)) clear(place); return }
-  try { if (Date.now() - statSync(place).mtimeMs > 10_000) clear(place) } catch { /* gone already */ }
+  const since = Number.isFinite(lease?.since) ? lease.since : said
+  if (!Number.isInteger(pid) || pid <= 0) {
+    try {
+      const age = now - statSync(place).mtimeMs
+      if (age > 10_000) return { pid: NaN, lease, since: statSync(place).mtimeMs, staleLive: false, reason: `abandoned before claiming (${fmtDuration(age)})` }
+    } catch { /* gone already */ }
+    return null
+  }
+  if (!alive(pid, since)) return { pid, lease, since, staleLive: false, reason: 'holder process exited' }
+  if (lease && lease.pid === pid) {
+    const leaseMs = Number(lease.leaseMs) > 0 ? lease.leaseMs : LEASE
+    const maxMs = Number(lease.maxMs) > 0 ? lease.maxMs : MAX_HOLD
+    const renewed = Number.isFinite(lease.renewed) ? lease.renewed : since
+    const staleMs = now - renewed, heldMs = now - since
+    if (staleMs > leaseMs) return { pid, lease, since, staleLive: true, reason: `heartbeat stopped (${fmtDuration(staleMs)} since last renewal, lease ${fmtDuration(leaseMs)})` }
+    if (heldMs > maxMs) return { pid, lease, since, staleLive: true, reason: `exceeded maximum turn length (${fmtDuration(heldMs)} > ${fmtDuration(maxMs)})` }
+    return null
+  }
+  // Legacy holder (pid file only, written by an older kit.mjs): still bounded by MAX_HOLD so it cannot wedge forever.
+  if (Number.isFinite(since) && now - since > MAX_HOLD) {
+    return { pid, lease: null, since, staleLive: true, reason: `exceeded maximum turn length (${fmtDuration(now - since)} > ${fmtDuration(MAX_HOLD)}, legacy holder)` }
+  }
+  return null
+}
+/**
+ * Frees a taken place whose holder is gone, stopped renewing its heartbeat, or held past its maximum turn length.
+ * Uses an atomic `renameSync` out of PLACES so only one waiter reclaims it and never deletes a fresh holder's place.
+ */
+const reclaim = (place) => {
+  const now = Date.now(), exp = expiryOf(place, now)
+  if (!exp) return false
+  // Re-verify the same holder/token is still in place immediately before moving it out.
+  if (Number.isInteger(exp.pid) && holderOf(place) !== exp.pid) return false
+  if (exp.lease?.token && readLease(place)?.token !== exp.lease.token) return false
+  mkdirSync(RECLAIMED, { recursive: true })
+  const trash = join(RECLAIMED, `${basename(place)}-${process.pid}-${now}-${Math.random().toString(36).slice(2, 8)}`)
+  try { renameSync(place, trash) } catch { return false }
+  clear(trash)
+  const what = exp.staleLive ? commandOf(exp.pid) : (exp.lease?.what || (Number.isInteger(exp.pid) ? 'gone' : '?'))
+  const heldFor = Number.isFinite(exp.since) ? fmtDuration(now - exp.since) : 'unknown'
+  const killed = exp.staleLive ? killStaleBrowsers(exp.pid, what) : []
+  console.log(`  reclaimed GPU turn ${basename(place)} from pid ${Number.isInteger(exp.pid) ? exp.pid : '?'} (${what}), held ${heldFor}: ${exp.reason}${killed.length ? `; signalled browser pid ${killed.join(',')}` : ''}`)
+  return true
 }
 /** Every place this process holds, and its wish for every turn, given back however it ends. */
 const holding = new Set()
+/** Active lease entries held by this process (`{ n, place, token, since, leaseMs, maxMs, mine, onLost, timer, lost }`). */
+const activeLeases = new Set()
+/** First lease-loss reason observed by this process's own held (or lent) turn: subsequent lock calls fail loudly. */
+let leaseLost = null
+const markLost = (entry, reason) => {
+  if (entry.lost) return
+  entry.lost = reason
+  if (entry.timer) { clearInterval(entry.timer); entry.timer = null }
+  activeLeases.delete(entry)
+  if (entry.mine || !entry.onLost) {
+    if (!leaseLost) leaseLost = reason
+    if (own?.entry === entry) {
+      own = null
+      delete process.env.ENGINE_TURN
+      delete process.env.ENGINE_TURN_LEASE_REF
+    }
+    if (process.env.ENGINE_QUIET_REF) {
+      try {
+        const refs = JSON.parse(process.env.ENGINE_QUIET_REF)
+        if (Array.isArray(refs) && refs.some((r) => r.token === entry.token)) {
+          delete process.env.ENGINE_QUIET
+          delete process.env.ENGINE_QUIET_REF
+        }
+      } catch { /* ignore */ }
+    }
+  }
+  entry.onLost?.(reason)
+}
+/**
+ * Verifies that every active GPU turn lease held by this process (or lent to it by a parent) is still valid on disk.
+ * Throws loudly if a lease was lost or expired so an old holder never draws concurrently with the new holder.
+ */
+export function assertTurn() {
+  if (leaseLost) throw new Error(leaseLost)
+  const now = Date.now()
+  for (const entry of [...activeLeases]) {
+    const disk = readLease(entry.place)
+    if (!disk || disk.pid !== process.pid || disk.token !== entry.token) {
+      const msg = `GPU turn ${entry.n} lease was lost (reclaimed by ${disk ? `pid ${disk.pid}` : 'another process'})`
+      markLost(entry, msg)
+      if (entry.mine || !entry.onLost) throw new Error(msg)
+      continue
+    }
+    if (now - entry.since > entry.maxMs) {
+      const msg = `GPU turn ${entry.n} lease expired: held ${fmtDuration(now - entry.since)}, past maximum ${fmtDuration(entry.maxMs)}`
+      markLost(entry, msg)
+      if (readLease(entry.place)?.token === entry.token) clear(entry.place)
+      if (entry.mine || !entry.onLost) throw new Error(msg)
+    }
+  }
+  if (process.env.ENGINE_TURN_LEASE_REF && !own) {
+    let ref = null
+    try { ref = JSON.parse(process.env.ENGINE_TURN_LEASE_REF) } catch { /* ignore malformed */ }
+    if (ref && Number.isInteger(ref.n) && ref.token) {
+      const place = placeOf(ref.n), disk = readLease(place)
+      if (!disk || disk.pid !== ref.pid || disk.token !== ref.token) {
+        const msg = `lent GPU turn ${ref.n} lease (from pid ${ref.pid}) was lost (reclaimed by ${disk ? `pid ${disk.pid}` : 'another process'})`
+        leaseLost = msg
+        delete process.env.ENGINE_TURN
+        delete process.env.ENGINE_TURN_LEASE_REF
+        throw new Error(msg)
+      }
+      const maxMs = Number(disk.maxMs) > 0 ? disk.maxMs : MAX_HOLD
+      if (now - disk.since > maxMs) {
+        const msg = `lent GPU turn ${ref.n} lease (from pid ${ref.pid}) expired: held ${fmtDuration(now - disk.since)}, past maximum ${fmtDuration(maxMs)}`
+        leaseLost = msg
+        delete process.env.ENGINE_TURN
+        delete process.env.ENGINE_TURN_LEASE_REF
+        throw new Error(msg)
+      }
+    }
+  }
+}
 process.on('exit', () => { for (const back of holding) back() })
-/** One try at a place nobody has (or whose holder is gone): how to give it back, or null. */
-const take = () => {
+/** One try at a place nobody has (or whose lease expired / holder is gone): how to give it back, or null. */
+const take = ({ mine = true, leaseMs, maxMs, onLost } = {}) => {
   mkdirSync(PLACES, { recursive: true })
+  const effectiveLeaseMs = Math.max(250, leaseMs ?? LEASE)
+  const effectiveMaxMs = Math.max(250, maxMs ?? MAX_HOLD)
+  const what = [basename(process.argv[0] ?? 'node'), ...process.argv.slice(1)].join(' ').slice(0, 120)
   for (let n = 0; n < TURNS; n++) {
     const place = placeOf(n)
     try { mkdirSync(place) } catch { reclaim(place); continue }
-    // (Between making the place and saying who has it, someone who took it for abandoned may clear it away: then it is not had, and is tried for again.)
-    try { writeFileSync(join(place, 'pid'), String(process.pid)) } catch { continue }
+    const since = Date.now()
+    const token = `${process.pid}-${since}-${Math.random().toString(36).slice(2, 10)}`
+    const lease = { pid: process.pid, token, since, renewed: since, leaseMs: effectiveLeaseMs, maxMs: effectiveMaxMs, what }
+    // Write `lease` before `pid` so any reader that sees `pid` also sees the lease; if an abandoned-place sweep cleared
+    // the folder in between, this throws and we simply try again.
+    try { writeLease(place, lease); writeFileSync(join(place, 'pid'), String(process.pid)) } catch { continue }
     let held = true
-    // Given back only while it is still this process's (someone may have taken it for abandoned meanwhile).
-    const back = () => { if (held) { held = false; holding.delete(back); if (holderOf(place) === process.pid) clear(place) } }
+    const entry = { n, place, token, since, leaseMs: effectiveLeaseMs, maxMs: effectiveMaxMs, mine, onLost, timer: null, lost: null }
+    activeLeases.add(entry)
+    const renewEvery = Math.max(100, Math.min(15_000, Math.floor(Math.min(effectiveLeaseMs, effectiveMaxMs) / 4)))
+    entry.timer = setInterval(() => {
+      if (!held) return
+      const now = Date.now(), disk = readLease(place)
+      if (!disk || disk.pid !== process.pid || disk.token !== token) {
+        held = false
+        holding.delete(back)
+        markLost(entry, `GPU turn ${n} lease was lost (reclaimed by ${disk ? `pid ${disk.pid}` : 'another process'})`)
+        return
+      }
+      if (now - since > effectiveMaxMs) {
+        // Stop renewing and mark this process's lease lost; leave the expired folder on disk so the next waiter's
+        // `reclaim()` logs who held it, for how long, and why (or `process.on('exit')` clears it if nobody waited).
+        markLost(entry, `GPU turn ${n} lease expired: held ${fmtDuration(now - since)}, past maximum ${fmtDuration(effectiveMaxMs)}`)
+        return
+      }
+      try { writeLease(place, { ...disk, renewed: now }) } catch { /* reclaimed concurrently */ }
+    }, renewEvery)
+    entry.timer.unref()
+    // Given back only while this exact lease token still owns the place (never delete a new holder's place).
+    const back = () => {
+      if (!held) return
+      held = false
+      if (entry.timer) { clearInterval(entry.timer); entry.timer = null }
+      holding.delete(back)
+      activeLeases.delete(entry)
+      const disk = readLease(place)
+      if (disk ? (disk.pid === process.pid && disk.token === token) : holderOf(place) === process.pid) clear(place)
+    }
+    back.entry = entry
+    back.env = { ENGINE_TURN: '1', ENGINE_TURN_LEASE_REF: JSON.stringify({ n, pid: process.pid, token }) }
     holding.add(back)
     return back
   }
   return null
 }
-/** Who holds the turns now: each place's process, what it runs and since when (the place's pid file, for holders of any version). */
+/** Who holds the turns now: each place's process, what it runs, since when, and lease timings (for holders of any version). */
 export function holders() {
   return Array.from({ length: TURNS }, (_, n) => {
-    const place = placeOf(n), pid = holderOf(place)
+    const place = placeOf(n), pid = holderOf(place), lease = readLease(place)
     let since = null, what = '?'
-    try { since = statSync(join(place, 'pid')).mtime } catch { /* not said yet, or free */ }
-    if (Number.isInteger(pid) && pid > 0) {
-      const ps = spawnSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' })
-      what = (ps.stdout ?? '').trim().replace(/\s+/g, ' ').slice(0, 120) || 'gone'
-    }
-    return { place: String(n), pid, what, since }
+    if (Number.isFinite(lease?.since)) since = new Date(lease.since)
+    else try { since = statSync(join(place, 'pid')).mtime } catch { /* not said yet, or free */ }
+    if (Number.isInteger(pid) && pid > 0) what = commandOf(pid)
+    const renewed = Number.isFinite(lease?.renewed) ? new Date(lease.renewed) : null
+    return { place: String(n), pid, what, since, ...(lease ? { renewed, leaseMs: lease.leaseMs, maxMs: lease.maxMs } : {}) }
   }).filter((h) => h.since || Number.isInteger(h.pid))
 }
 const told = () => holders().map((h) => `pid ${h.pid} (${h.what}) since ${h.since ? h.since.toTimeString().slice(0, 8) : '?'}`).join('; ') || 'nobody'
@@ -154,31 +372,46 @@ const wish = () => {
 }
 /**
  * Whether every turn is this process's already: taken by its own `quiet`, or by processes that started it and still
- * hold every one of them (ENGINE_QUIET: the holders `quiet` had, by number). Only `quiet` says so: a run of checks
- * that holds two turns for two checks (test/all.mjs) does not make either of them alone.
+ * hold every one of them with unexpired leases (ENGINE_QUIET: the holders `quiet` had, by number). Only `quiet` says
+ * so: a run of checks that holds two turns for two checks (test/all.mjs) does not make either of them alone.
  */
 export const hasEveryTurn = () => {
+  if (leaseLost) return false
   const by = (process.env.ENGINE_QUIET ?? '').split(',').map(Number).filter((pid) => Number.isInteger(pid) && pid > 0)
-  return by.length > 0 && held().every((pid) => by.includes(pid) && running(pid))
+  if (!by.length) return false
+  let refs = null
+  if (process.env.ENGINE_QUIET_REF) { try { refs = JSON.parse(process.env.ENGINE_QUIET_REF) } catch { /* ignore */ } }
+  const now = Date.now()
+  for (let n = 0; n < TURNS; n++) {
+    const place = placeOf(n), pid = holderOf(place)
+    if (!by.includes(pid) || !running(pid) || expiryOf(place, now)) return false
+    if (Array.isArray(refs) && refs[n]?.token && readLease(place)?.token !== refs[n].token) return false
+  }
+  return true
 }
 /** The turn this process took for itself (`turn()`): `back` gives it back, or is null while `quiet` has given it back to wait (owed, and taken again before `quiet` returns). */
 let own = null
 /**
- * Waits for a turn on the GPU and takes it. Returns how to give it back (done anyway when the process ends). `mine:
- * false` takes it for a process about to be started, which is then told it has one. While another process waits for
- * every turn (`quiet`), it stands aside for up to ten minutes of that wait, so that a timing is not starved by checks
- * that hand turns on to each other.
+ * Waits for a turn on the GPU and takes it as a renewable lease. Returns how to give it back (done anyway when the
+ * process ends). `mine: false` takes it for a process about to be started, which is then told it has one (via
+ * `back.env`). `maxMs` declares a longer or shorter maximum turn length than `ENGINE_TURN_MAX` (3600 s default);
+ * `leaseMs` overrides `ENGINE_TURN_LEASE` (120 s default). While another process waits for every turn (`quiet`), it
+ * stands aside for up to ten minutes of that wait, so that a timing is not starved by checks that hand turns on to
+ * each other.
  */
-export async function turn({ mine = true } = {}) {
+export async function turn({ mine = true, maxMs, leaseMs, onLost } = {}) {
+  assertTurn()
   if (process.env.ENGINE_TURN || hasEveryTurn()) return () => {}
   const wait = waiter('a turn', WAIT, false)
   for (;;) {
-    const back = wishes().some(([since]) => Date.now() - since < YIELD) ? null : take()
+    assertTurn()
+    const back = wishes().some(([since]) => Date.now() - since < YIELD) ? null : take({ mine, maxMs, leaseMs, onLost })
     if (back) {
       if (!mine) return back
-      own = { back }
+      own = { back, entry: back.entry, maxMs, leaseMs }
       process.env.ENGINE_TURN = '1'
-      return () => { own?.back?.(); own = null; delete process.env.ENGINE_TURN }
+      process.env.ENGINE_TURN_LEASE_REF = back.env.ENGINE_TURN_LEASE_REF
+      return () => { own?.back?.(); own = null; delete process.env.ENGINE_TURN; delete process.env.ENGINE_TURN_LEASE_REF }
     }
     wait()
     await sleep(500)
@@ -195,7 +428,8 @@ export async function turn({ mine = true } = {}) {
  * `within` (ms) it gives up after that and returns null, never having given its own turn back. Either way it keeps
  * nothing it took, and has its own turn again.
  */
-export async function quiet({ within, idle = async () => {} } = {}) {
+export async function quiet({ within, idle = async () => {}, maxMs, leaseMs } = {}) {
+  assertTurn()
   if (hasEveryTurn()) return () => {}
   const lent = !!process.env.ENGINE_TURN && !own, need = TURNS - (lent ? 1 : 0)
   const wait = waiter('every turn', within ?? WAIT, within !== undefined)
@@ -205,18 +439,27 @@ export async function quiet({ within, idle = async () => {} } = {}) {
   const me = wish()
   let idled = false, asideUntil = 0, standAt = Date.now() + WATCH
   /** The process's own turn, if it gave it back, taken again: first, or at any cost on the way out. */
-  const refill = async (more) => { own.back = more; if (idled) { idled = false; await idle(false) } }
+  const refill = async (more) => {
+    own.back = more
+    own.entry = more.entry
+    process.env.ENGINE_TURN = '1'
+    process.env.ENGINE_TURN_LEASE_REF = more.env.ENGINE_TURN_LEASE_REF
+    if (idled) { idled = false; await idle(false) }
+  }
   try {
     for (;;) {
+      assertTurn()
       if (count() >= need) {
         const said = held().join(',')
+        const refs = JSON.stringify(Array.from({ length: TURNS }, (_, n) => { const d = readLease(placeOf(n)); return d ? { n, pid: d.pid, token: d.token } : null }))
         process.env.ENGINE_TURN = '1'
         process.env.ENGINE_QUIET = said
+        process.env.ENGINE_QUIET_REF = refs
         const taken = mine.splice(0)
         return () => {
-          if (process.env.ENGINE_QUIET === said) delete process.env.ENGINE_QUIET
+          if (process.env.ENGINE_QUIET === said) { delete process.env.ENGINE_QUIET; delete process.env.ENGINE_QUIET_REF }
           for (const back of taken) back()
-          if (!own && !lent) delete process.env.ENGINE_TURN
+          if (!own && !lent) { delete process.env.ENGINE_TURN; delete process.env.ENGINE_TURN_LEASE_REF }
         }
       }
       // One that asked first is let through: what this holds is given back to it, and nothing taken. Not by one on a
@@ -227,17 +470,19 @@ export async function quiet({ within, idle = async () => {} } = {}) {
       if (within === undefined && Date.now() > standAt) {
         release()
         asideUntil = Date.now() + (WATCH / 15) * (1 + Math.random()); standAt = asideUntil + WATCH
-        if (own?.back) { idled = true; await idle(true); own.back(); own.back = null }
+        if (own?.back) { idled = true; await idle(true); own.back(); own.back = null; own.entry = null }
       }
-      if (first && within === undefined && own?.back) { idled = true; await idle(true); own.back(); own.back = null }
-      const more = first || Date.now() < asideUntil ? null : take()
+      if (first && within === undefined && own?.back) { idled = true; await idle(true); own.back(); own.back = null; own.entry = null }
+      const more = first || Date.now() < asideUntil ? null : take({ mine: true, maxMs: maxMs ?? own?.maxMs, leaseMs: leaseMs ?? own?.leaseMs })
       if (more && own && !own.back) await refill(more)
       else if (more) mine.push(more)
       else { if (!wait()) { release(); return null } await sleep(200) }
     }
   } catch (e) {
     release()
-    while (own && !own.back) { const back = take(); if (back) await refill(back); else await sleep(500) }
+    if (!leaseLost) {
+      while (own && !own.back) { const back = take({ mine: true, maxMs: maxMs ?? own?.maxMs, leaseMs: leaseMs ?? own?.leaseMs }); if (back) await refill(back); else await sleep(500) }
+    }
     throw e
   } finally { me.done() }
 }
@@ -267,8 +512,8 @@ export async function timed({ check, measure, passes, say, first, firstAlone = f
   } finally { give() }
 }
 /** A browser to draw with: the one a run of all the checks shares, or one of its own. Either way after a turn. */
-export async function chrome() {
-  await turn()
+export async function chrome(opts) {
+  await turn(opts)
   const shared = process.env.ENGINE_KIT ? JSON.parse(process.env.ENGINE_KIT) : null
   return shared ? chromium.connect(shared.ws) : chromium.launch(CHROME)
 }
@@ -288,14 +533,14 @@ export async function serve(reports = '/dev/null', more = []) {
  * `finish(name)` closes what this script started and ends the process, failed if anything did (or with a code and
  * a word of its own, if nothing failed).
  */
-export async function start() {
+export async function start(opts) {
   // ENGINE_SHARED: the check is run in a shared world (world.mjs), on a server of its own that keeps one in a file
   // of its own, and every page it opens is in that world. The checks that break things are run this way too
   // (test/shared.mjs): what holds for the worker in the page must hold for the world behind the server.
   const world = process.env.ENGINE_SHARED ? join(tmpdir(), `engine-world-${process.pid}-${Date.now()}.log`) : null
   const shared = process.env.ENGINE_KIT && !world ? JSON.parse(process.env.ENGINE_KIT) : null
   const server = shared ? null : await serve('/dev/null', world ? ['--world', world] : [])
-  const browser = await chrome()
+  const browser = await chrome(opts)
   const failures = []
   const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
   /** A page that says what goes wrong on it: its errors fail the check, its warnings are printed. */
