@@ -83,11 +83,40 @@ export async function readPackedBytes(packUrl: string, member: string): Promise<
   return slice ? slice.slice() : null
 }
 
+const parseQueue: (() => void)[] = []
+let parseScheduled = false
+let lastParseAt = -1000
+
+/** Yields a macrotask between large JSON decodes from shared VXPK packs so concurrent readers never stack into one frame (#255). */
+function scheduleParse(): Promise<void> {
+  const now = typeof performance !== 'undefined' ? performance.now() : 0
+  if (!parseScheduled && parseQueue.length === 0 && now - lastParseAt >= 12) {
+    lastParseAt = now
+    return Promise.resolve()
+  }
+  return new Promise<void>((resolve) => {
+    parseQueue.push(resolve)
+    if (!parseScheduled) {
+      parseScheduled = true
+      const pump = () => {
+        const next = parseQueue.shift()
+        if (!next) { parseScheduled = false; return }
+        lastParseAt = typeof performance !== 'undefined' ? performance.now() : 0
+        next()
+        if (parseQueue.length) setTimeout(pump, 0)
+        else parseScheduled = false
+      }
+      setTimeout(pump, 0)
+    }
+  })
+}
+
 /** Reads and parses one JSON member from a pack URL, or null on miss/failure. */
 export async function readPackedJson<T>(packUrl: string, member: string): Promise<T | null> {
   const m = await fetchPack(packUrl)
   const slice = m?.get(member)
   if (!slice) return null
+  if (slice.byteLength >= 32_768) await scheduleParse()
   try { return JSON.parse(decoder.decode(slice)) as T } catch { return null }
 }
 

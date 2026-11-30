@@ -583,6 +583,8 @@ export interface Street {
   readonly lod: LodStats
   trace(seed: number, times: number[]): unknown
   readonly ms: number
+  /** Recorded errors from malformed life squares dropped during time-sliced ingestion (#255). */
+  readonly ingestErrors: readonly { name: string; error: string }[]
   readonly ready: boolean
 }
 
@@ -649,53 +651,153 @@ export function street(o: {
   /** The bus and trolleybus routes' pieces (life/transit.json `buses`). */
   const busPieces: BusPiece[] = []
   let routed = false
-  const squares = new Map<string, 'asked' | 'held'>()
+  const squares = new Map<string, 'asked' | 'held' | 'failed'>()
   const rails: { a: number; b: number; p: Ring }[] = []
-  const take = (s: { walk: number[][]; roads: (number | number[])[][]; park: number[]; rail: number[][]; heads?: number[][]; roadTags?: Record<string, { highway?: string; layer?: string | number; bridge?: string; tunnel?: string }> }, name = '') => {
-    for (const [way, a, b, x, z] of s.heads ?? []) { const n = heads.push({ key: `${way}/${a}/${b}`, x, z, piece: null, shown: '' }) - 1; file(headGrid, x, z, x, z, n) }
-    walkGraph.addSquare(name || `sq:${squares.size}`, s)
+  type LifeSquare = { walk: number[][]; roads: (number | number[])[][]; park: number[]; rail: number[][]; heads?: number[][]; roadTags?: Record<string, { highway?: string; layer?: string | number; bridge?: string; tunnel?: string }> }
+  type SquareIngest = { name: string; step: (budgetMs: number) => boolean; cancel: () => void }
+  const ingestQueue: { s: LifeSquare; name: string }[] = []
+  const ingestErrors: { name: string; error: string }[] = []
+  let activeIngest: SquareIngest | null = null
+  let ingestPumpTimer: ReturnType<typeof setTimeout> | null = null
+  let lastFrameIngestAt = 0
+
+  const recordIngestError = (name: string, err: unknown) => {
+    const error = err instanceof Error ? err.message : String(err)
+    ingestErrors.push({ name, error })
+    if (ingestErrors.length > 32) ingestErrors.shift()
+    if (name) squares.set(name, 'failed')
+    console.warn(`street life square ${name || '(unnamed)'} ingest failed: ${error}`)
+  }
+
+  const createSquareIngest = (s: LifeSquare, name: string): SquareIngest => {
     const rtags = s.roadTags ?? {}
-    for (const r of s.roads) {
-      const [way, a, b, lanes, flags, next, ctl] = r as [number, number, number, number, number, number[], number]
-      const { p, cum, len } = line(r as number[], 7)
-      if (len < 1) continue
-      const key = `${way}/${a}/${b}`, nexts: string[] = []
-      for (let i = 0; i < next.length; i += 2) nexts.push(`${next[i]}/${b}/${next[i + 1]}`)
-      const tag = rtags[String(way)]
-      const highway = tag?.highway
-      const bridge = !!(tag?.bridge && tag.bridge !== 'no' && tag.bridge !== 'None')
-      const tunnel = !!(tag?.tunnel && tag.tunnel !== 'no' && tag.tunnel !== 'None')
-      const layer = Number(tag?.layer ?? 0) || 0
-      const isMotorway = highway === 'motorway'
-      const isRamp = highway === 'motorway_link'
-      // How many cars it carries, per cell of its length: by its class (sf/life.py: service, residential, tertiary,
-      // secondary, primary, busway) and its lanes; an alley or a place fewer still.
-      const cls = isMotorway ? 5 : isRamp ? Math.max(flags >> 4, 4) : (flags >> 4)
-      const weight = (isMotorway ? 2.6 : isRamp ? 1.5 : ([0.15, 0.5, 1, 1.5, 2, 0.4][flags >> 4] ?? 0.5)) * (flags & 4 ? 0.5 : 1) * Math.min(3, lanes) / 1000
-      const mid = { x: 0, z: 0, tx: 0, tz: 0 }
-      along(p, cum, len / 2, mid)
-      // Close unexcavated tunnels (layer < 0 or tunnel=yes) via `open = false` (not `blocked`, which is reserved for
-      // dynamic blast craters and drives `activeCongested` detour routing) (#228).
-      const closedTunnel = tunnel || layer < 0
-      const road: Road = { key, way, a, b, lanes: Math.max(1, Math.min(4, lanes)), flags, next: nexts, ctl: isMotorway || isRamp ? 0 : ctl, cls, wired: (flags & 8) !== 0, blocked: false, p, cum, len, open: closedTunnel ? false : null, weight, mx: mid.x, mz: mid.z, highway, bridge, tunnel, layer, hasBridge: bridge || layer > 0 ? true : undefined }
-      roads.set(key, road)
-      let from = roadsFrom.get(a); if (!from) roadsFrom.set(a, from = []); from.push(road)
-      let to = roadsTo.get(b); if (!to) roadsTo.set(b, to = []); to.push(road)
-      for (const n of [a, b]) { let w = ways.get(n); if (!w) ways.set(n, w = new Set()); w.add(way) }
-      const [x0, z0, x1, z1] = box(p)
-      file(roadGrid, x0, z0, x1, z1, road)
+    let walkStep: ReturnType<typeof walkGraph.beginSquare> | undefined
+    let phase = 0
+    let roadIdx = 0
+    let parkIdx = 0
+    const mid = { x: 0, z: 0, tx: 0, tz: 0 }
+    const step = (budgetMs: number): boolean => {
+      const deadline = performance.now() + budgetMs
+      if (phase === 0) {
+        for (const [way, a, b, x, z] of s.heads ?? []) {
+          const n = heads.push({ key: `${way}/${a}/${b}`, x, z, piece: null, shown: '' }) - 1
+          file(headGrid, x, z, x, z, n)
+        }
+        phase = 1
+      }
+      if (phase === 1) {
+        if (walkStep === undefined) walkStep = walkGraph.beginSquare(name || `sq:${squares.size}`, s)
+        if (walkStep && !walkStep(Math.max(0.5, deadline - performance.now()))) return false
+        phase = 2
+        if (performance.now() >= deadline) return false
+      }
+      if (phase === 2) {
+        while (roadIdx < s.roads.length) {
+          const end = Math.min(s.roads.length, roadIdx + 64)
+          for (; roadIdx < end; roadIdx++) {
+            const r = s.roads[roadIdx]
+            const [way, a, b, lanes, flags, next, ctl] = r as [number, number, number, number, number, number[], number]
+            const { p, cum, len } = line(r as number[], 7)
+            if (len < 1) continue
+            const key = `${way}/${a}/${b}`, nexts: string[] = []
+            for (let i = 0; i < next.length; i += 2) nexts.push(`${next[i]}/${b}/${next[i + 1]}`)
+            const tag = rtags[String(way)]
+            const highway = tag?.highway
+            const bridge = !!(tag?.bridge && tag.bridge !== 'no' && tag.bridge !== 'None')
+            const tunnel = !!(tag?.tunnel && tag.tunnel !== 'no' && tag.tunnel !== 'None')
+            const layer = Number(tag?.layer ?? 0) || 0
+            const isMotorway = highway === 'motorway'
+            const isRamp = highway === 'motorway_link'
+            // How many cars it carries, per cell of its length: by its class (sf/life.py: service, residential, tertiary,
+            // secondary, primary, busway) and its lanes; an alley or a place fewer still.
+            const cls = isMotorway ? 5 : isRamp ? Math.max(flags >> 4, 4) : (flags >> 4)
+            const weight = (isMotorway ? 2.6 : isRamp ? 1.5 : ([0.15, 0.5, 1, 1.5, 2, 0.4][flags >> 4] ?? 0.5)) * (flags & 4 ? 0.5 : 1) * Math.min(3, lanes) / 1000
+            along(p, cum, len / 2, mid)
+            // Close unexcavated tunnels (layer < 0 or tunnel=yes) via `open = false` (not `blocked`, which is reserved for
+            // dynamic blast craters and drives `activeCongested` detour routing) (#228).
+            const closedTunnel = tunnel || layer < 0
+            const road: Road = { key, way, a, b, lanes: Math.max(1, Math.min(4, lanes)), flags, next: nexts, ctl: isMotorway || isRamp ? 0 : ctl, cls, wired: (flags & 8) !== 0, blocked: false, p, cum, len, open: closedTunnel ? false : null, weight, mx: mid.x, mz: mid.z, highway, bridge, tunnel, layer, hasBridge: bridge || layer > 0 ? true : undefined }
+            roads.set(key, road)
+            let from = roadsFrom.get(a); if (!from) roadsFrom.set(a, from = []); from.push(road)
+            let to = roadsTo.get(b); if (!to) roadsTo.set(b, to = []); to.push(road)
+            for (const n of [a, b]) { let w = ways.get(n); if (!w) ways.set(n, w = new Set()); w.add(way) }
+            const [x0, z0, x1, z1] = box(p)
+            file(roadGrid, x0, z0, x1, z1, road)
+          }
+          if (roadIdx < s.roads.length && performance.now() >= deadline) return false
+        }
+        phase = 3
+        if (performance.now() >= deadline) return false
+      }
+      if (phase === 3) {
+        while (parkIdx < s.park.length) {
+          const end = Math.min(s.park.length, parkIdx + 1024)
+          for (; parkIdx < end; parkIdx += 4) {
+            const px = s.park[parkIdx], pz = s.park[parkIdx + 1]
+            const n = slots.push({ x: px, z: pz, yaw: s.park[parkIdx + 2] / 100, mapped: s.park[parkIdx + 3] === 1, seed: mix(px, pz) }) - 1
+            file(slotGrid, px, pz, px, pz, n)
+          }
+          if (parkIdx < s.park.length && performance.now() >= deadline) return false
+        }
+        phase = 4
+        if (performance.now() >= deadline) return false
+      }
+      for (const r of s.rail) if (r[2] === 1) rails.push({ a: r[0], b: r[1], p: line(r, 3).p })
+      // (The rail's own joining is only for a release without transit routes.)
+      if (!routed) joinRails()
+      for (const l of [...tramLines, ...lines]) { l.lights!.length = 0; lightsDone.delete(l) }
+      // A junction on a seam is whole only now: walks timed against half of it are timed again, and the cable cars'
+      // timetables.
+      junctions.clear(); timetables.clear(); cableBases.clear()
+      if (name) squares.set(name, 'held')
+      return true
     }
-    for (let i = 0; i < s.park.length; i += 4) {
-      const n = slots.push({ x: s.park[i], z: s.park[i + 1], yaw: s.park[i + 2] / 100, mapped: s.park[i + 3] === 1, seed: mix(s.park[i], s.park[i + 1]) }) - 1
-      file(slotGrid, s.park[i], s.park[i + 1], s.park[i], s.park[i + 1], n)
+    return { name, step, cancel: () => { walkStep?.cancel() } }
+  }
+
+  /** Steps pending life-square ingestion within a strict per-frame time budget so 4 km VXPK unpacks never hitch (#255). */
+  const stepIngest = (budgetMs = 3.5) => {
+    const deadline = performance.now() + budgetMs
+    while (performance.now() < deadline) {
+      if (!activeIngest) {
+        const next = ingestQueue.shift()
+        if (!next) break
+        try {
+          activeIngest = createSquareIngest(next.s, next.name)
+        } catch (err) {
+          activeIngest = null
+          recordIngestError(next.name, err)
+          continue
+        }
+      }
+      const current = activeIngest
+      try {
+        if (current.step(Math.max(0.5, deadline - performance.now()))) {
+          activeIngest = null
+        } else {
+          break
+        }
+      } catch (err) {
+        activeIngest = null
+        current.cancel()
+        recordIngestError(current.name, err)
+      }
     }
-    for (const r of s.rail) if (r[2] === 1) rails.push({ a: r[0], b: r[1], p: line(r, 3).p })
-    // (The rail's own joining is only for a release without transit routes.)
-    if (!routed) joinRails()
-    for (const l of [...tramLines, ...lines]) { l.lights!.length = 0; lightsDone.delete(l) }
-    // A junction on a seam is whole only now: walks timed against half of it are timed again, and the cable cars'
-    // timetables.
-    junctions.clear(); timetables.clear(); cableBases.clear()
+  }
+
+  const scheduleIngestPump = () => {
+    if (ingestPumpTimer !== null) return
+    ingestPumpTimer = setTimeout(() => {
+      ingestPumpTimer = null
+      // When frame() is actively ticking, it drives stepIngest() directly; pump only when prewarming/paused.
+      if (performance.now() - lastFrameIngestAt > 50) stepIngest(3.5)
+      if (activeIngest || ingestQueue.length) scheduleIngestPump()
+    }, 16)
+  }
+
+  const enqueueSquare = (s: LifeSquare, name = '') => {
+    ingestQueue.push({ s, name })
+    scheduleIngestPump()
   }
   /** The cable car lines: track pieces joined end to end where only two meet, longest first. */
   const joinRails = () => {
@@ -754,7 +856,7 @@ export function street(o: {
       lifeComing++
       const packName = lifePacks?.life ? squarePackName('life', name, lifePacks.life) : null
       const packUrl = packName ? new URL(`${lifePacks!.dir ?? 'packs/'}${packName}`, lifeReleaseRoot).href : null
-      void lifeJson<Parameters<typeof take>[0]>(index.life[name].path, packUrl).then((s) => { if (s) { take(s, name); squares.set(name, 'held') } else squares.delete(name) }, () => squares.delete(name)).finally(() => { lifeComing--; wantedAt = -Infinity })
+      void lifeJson<LifeSquare>(index.life[name].path, packUrl).then((s) => { if (s) enqueueSquare(s, name); else squares.delete(name) }, () => squares.delete(name)).finally(() => { lifeComing--; wantedAt = -Infinity })
     }
   }
   /**
@@ -3070,7 +3172,7 @@ export function street(o: {
     if (main) { along(main.p, main.cum, main.len, P); ax = P.tx; az = P.tz; x = P.x; z = P.z }
     j = { x, z, ax, az, offset: chance(idSeed(node), 11) * CYCLE, lights: ins.some((r) => r.ctl >= 2), stops: ins.some((r) => r.ctl === 1), allway: ins.length > 0 && ins.every((r) => r.ctl === 1), size: near.size }
     // (Cached only once its squares are in: a junction on a seam is asked again when the next square comes.)
-    if (squares.size && [...squares.values()].every((v) => v === 'held')) junctions.set(node, j)
+    if (squares.size && [...squares.values()].every((v) => v !== 'asked')) junctions.set(node, j)
     return j
   }
   const busyJunction = (node: number) => junctionOf(node).size >= 3
@@ -4362,7 +4464,7 @@ export function street(o: {
     // While life squares are actively streaming in, wait briefly (up to 1.2 s) for the batch to settle so we
     // coordinate cable phases once on a quiet frame instead of 4x stacked on square-ingest work (#255).
     let streaming = false
-    for (const v of squares.values()) { if (v !== 'held') { streaming = true; break } }
+    for (const v of squares.values()) { if (v === 'asked') { streaming = true; break } }
     if (streaming) {
       if (cableWaitSince < 0) cableWaitSince = now
       if (now - cableWaitSince < 1200) return
@@ -4561,7 +4663,7 @@ export function street(o: {
     }
     l.lights.sort((a, b) => a.s - b.s)
     // (Kept once every square near it is in: a junction on a seam is whole only then.)
-    if (squares.size && [...squares.values()].every((v) => v === 'held')) lightsDone.add(l)
+    if (squares.size && [...squares.values()].every((v) => v !== 'asked')) lightsDone.add(l)
     return l.lights
   }
   /**
@@ -5200,8 +5302,11 @@ export function street(o: {
       if (!on) { for (const c of [...parked.values(), ...traffic, ...depotCars, ...cables, ...trams]) hide(c); hideStations(); for (const h of headsShown) { h.piece?.destroy(); h.piece = null; h.shown = '' } headsShown.clear(); return }
       begin()
       const t0 = performance.now(), eye = view.eye
+      lastFrameIngestAt = t0
+      if (activeIngest || ingestQueue.length) stepIngest(3.5)
       wanted(eye)
-      probes = filled ? 8 : 400
+      // Cap initial road clearance probes per frame so post-reset/teleport frames never stall on 400× land queries (#255).
+      probes = filled ? 8 : 48
       // Moved far at once (a jump, a portal, the checks): the traffic round the new place is there already.
       if (lastEye && Math.hypot(eye[0] - lastEye[0], eye[2] - lastEye[2]) > 1500) { for (const c of [...traffic, ...depotCars, ...trams]) hide(c); traffic.length = 0; depotCars.length = 0; trams.length = 0; holds.clear(); filled = false; parkAt = -Infinity; spawnAt = -Infinity; wantedAt = -Infinity }
       lastEye = [eye[0], eye[1], eye[2]]
@@ -5626,6 +5731,7 @@ export function street(o: {
       emitList(cables)
     },
     get ms() { return ms + peopleMs },
+    get ingestErrors() { return ingestErrors },
     get ready() { return roads.size > 0 && ready.size > 0 && robotaxiModels.size === ROBOTAXI_SERVICES.length },
   }
   return self
