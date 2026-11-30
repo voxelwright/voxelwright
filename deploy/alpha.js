@@ -1,6 +1,8 @@
 // The early-alpha notice added by assemble.mjs to published pages (#450). assemble.mjs
 // adds this script to each page it publishes, so the engine's and the site's own pages stay as they are. One origin,
-// so one dismissal hides it on both. To retire it: delete this file and its tag in assemble.mjs.
+// so one dismissal hides it on both. Beside the words is the owner's sign (alpha-sign.webp, published at
+// /alpha-sign.webp); if it does not load, the words stand alone. To retire the notice: delete both files and their
+// lines in assemble.mjs.
 //
 // It is drawn with the Voxelmorphism kit both pages already load (the realm adds the sheet from its script, so the
 // notice waits for the kit's tokens, up to a few seconds). Storage can be missing or refuse; then it simply shows.
@@ -34,13 +36,16 @@
   inset-inline-end: max(16px, calc(env(safe-area-inset-right, 0px) + 12px));
   inset-block-end: max(16px, calc(env(safe-area-inset-bottom, 0px) + 12px));
   box-sizing: border-box;
-  inline-size: min(21rem, calc(100vw - max(16px, env(safe-area-inset-left, 0px) + 12px) - max(16px, env(safe-area-inset-right, 0px) + 12px)));
+  inline-size: min(var(--alpha-wide, 21rem), calc(100vw - max(16px, env(safe-area-inset-left, 0px) + 12px) - max(16px, env(safe-area-inset-right, 0px) + 12px)));
   margin: 0; padding: calc(var(--vx, 4px) * 4) calc(var(--vx, 4px) * 2) calc(var(--vx, 4px) * 4) calc(var(--vx, 4px) * 5);
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: calc(var(--vx, 4px) * 2);
   font: 400 0.875rem/1.45 var(--vx-font, system-ui, sans-serif); color: var(--vx-ink, #0a0f3d);
   background: var(--vx-reading-plate, var(--vx-chalk, #fbfcff)); border-inline-start: calc(var(--vx, 4px) * 2) solid var(--vx-signal, #fff600);
   box-shadow: calc(var(--vx, 4px) * 1) calc(var(--vx, 4px) * 1.25) 0 var(--vx-shadow, rgb(10 18 97 / 0.3));
   touch-action: manipulation; user-select: text; -webkit-user-select: text; }
+#alpha-notice:has(img) { --alpha-wide: 25rem; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: calc(var(--vx, 4px) * 3); }
+#alpha-notice img { display: block; inline-size: 6rem; block-size: auto; }
+#alpha-notice:has(img) > div { align-self: center; }
 #alpha-notice[hidden],
 html:not(.first)[data-hud] #alpha-notice,
 html:not(.first):has(#realm, #first, #over) #alpha-notice,
@@ -58,6 +63,7 @@ body:has(#realm .sky:not([hidden]), #first-credits:popover-open) #alpha-notice {
     inline-size: auto; max-inline-size: 21rem; margin-inline: auto;
     padding: 10px 8px 10px 12px; font-size: 0.8125rem; line-height: 1.4;
   }
+  #alpha-notice img { inline-size: 4rem; }
   /* On a realm screen, sit at top-left inside safe-area insets and clear of the Settings gear and all bottom thumb keys. */
   html[data-hud] #alpha-notice,
   html.first #alpha-notice,
@@ -75,10 +81,13 @@ body:has(#realm .sky:not([hidden]), #first-credits:popover-open) #alpha-notice {
   const box = document.createElement('aside')
   box.id = 'alpha-notice'
   box.setAttribute('aria-labelledby', 'alpha-notice-title')
-  box.innerHTML = `<div><h2 id="alpha-notice-title">Early alpha</h2>
+  box.innerHTML = `<img src="/alpha-sign.webp" width="288" height="436" alt="Warning: building in public">
+<div><h2 id="alpha-notice-title">Early alpha</h2>
 <p>This realm is in active development. Things may break or change.</p></div>
 <button class="vx-button vx-close" type="button" aria-label="Dismiss the notice">×</button>`
   const close = box.querySelector('button')
+  // A load error does not bubble: caught on the way down. (The page's CSP refuses an onerror attribute.)
+  box.addEventListener('error', (e) => e.target.remove(), true)
   // On a page that scrolls (the blog), room at its foot so the notice never covers its last lines.
   const scrolls = () => getComputedStyle(body).overflowY !== 'hidden'
   const room = (on) => { if (scrolls()) body.style.paddingBlockEnd = on ? `${box.offsetHeight + 32}px` : '' }

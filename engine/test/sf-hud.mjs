@@ -35,6 +35,7 @@ import { plain } from '../player/serve.mjs'
 import { watch } from './gpu-watch.mjs'
 
 const ALPHA_JS = readFileSync(join(here, '..', 'deploy', 'alpha.js'), 'utf8')
+const ALPHA_SIGN = readFileSync(join(here, '..', 'deploy', 'alpha-sign.webp'))
 
 const dist = resolve(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'hud-default'))
 const modes = arg('modes', 'default,context,quiet').split(','), sizes = arg('sizes', 'wide,phone,side').split(',')
@@ -124,8 +125,11 @@ const firstView = async (page, phone, safe) => {
   // stays within safe-area insets, clears the Settings gear and mobile thumb-key zones, and hides in active play.
   if (phone) {
     await page.evaluate(() => { try { localStorage.removeItem('zahynailo-alpha-notice') } catch {} })
+    // The notice's sign is placed by assembly, so the engine's own server has none: serve it, to measure the whole card.
+    await page.route('**/alpha-sign.webp', (route) => route.fulfill({ contentType: 'image/webp', body: ALPHA_SIGN }))
     await page.addScriptTag({ content: ALPHA_JS })
     await page.waitForSelector('#alpha-notice', { timeout: 5000 }).catch(() => {})
+    await page.waitForFunction(() => document.querySelector('#alpha-notice img')?.complete, null, { timeout: 5000 }).catch(() => {})
     await page.waitForTimeout(250)
     const notice = await page.evaluate((safe) => {
       const el = document.querySelector('#alpha-notice'), fold = document.querySelector('#realm .fold')
@@ -138,9 +142,10 @@ const firstView = async (page, phone, safe) => {
       // Bottom mobile thumb-key zones: portrait right column reaches ~260 px above safe bottom; landscape 2x2 reaches ~140 px.
       const thumbTop = vh - safe.bottom - (vh > vw ? 260 : 140)
       const clearOfThumbZone = r.bottom <= thumbTop + 0.5
-      return { shown, inSafe, hitsFold, clearOfThumbZone, rect: [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)], thumbTop: Math.round(thumbTop) }
+      const sign = el.querySelector('img')?.naturalWidth > 0
+      return { sign, shown, inSafe, hitsFold, clearOfThumbZone, rect: [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)], thumbTop: Math.round(thumbTop) }
     }, safe)
-    check(!!notice && notice.shown && notice.inSafe && !notice.hitsFold && notice.clearOfThumbZone, `first view (#16): #alpha-notice is visible, within safe-area insets, and clear of Settings and mobile thumb-key zones (${JSON.stringify(notice)})`)
+    check(!!notice && notice.sign && notice.shown && notice.inSafe && !notice.hitsFold && notice.clearOfThumbZone, `first view (#16): #alpha-notice is visible with its sign, within safe-area insets, and clear of Settings and mobile thumb-key zones (${JSON.stringify(notice)})`)
   }
   const hudNoise = await page.evaluate(() => ({ credits: !!document.querySelector('#first .credits'), mlyCorner: !!document.querySelector('#first .corner a[href*="mapillary"]'), mlyMap: !!document.querySelector('#minimap .mm-mly') }))
   check(!hudNoise.credits && !hudNoise.mlyCorner && !hudNoise.mlyMap, `first view: no Credits button or Mapillary icon in HUD (${JSON.stringify(hudNoise)})`)
