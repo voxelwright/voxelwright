@@ -297,16 +297,15 @@ export function createWalkGraph() {
     return (a.a - b.a) || (a.b - b.b) || (a.seed - b.seed) || (a.mx - b.mx) || (a.mz - b.mz)
   }
 
-  const ingesting = new Set()
+  const ingesting = new Map()
 
   /**
    * Starts incremental, time-sliced ingestion of one `life/<square>.json` object (idempotent by square name).
-   * Returns a `step(budgetMs)` function returning `true` once committed, or `null` if already loaded/ingesting.
+   * Returns a `step(budgetMs)` function (with `.cancel()`) returning `true` once committed, or `null` if already loaded/ingesting.
    * Staging decodes polylines across frames before committing so queries never see a half-loaded square (#255).
    */
   function beginSquare(name, data) {
     if (!data || squares.has(name) || ingesting.has(name)) return null
-    ingesting.add(name)
     const rawWalks = data.walk ?? []
     const rawRoads = data.roads ?? []
     const stagedWalks = []
@@ -314,98 +313,117 @@ export function createWalkGraph() {
     let wiIdx = 0
     let riIdx = 0
     let phase = 0
+    let done = false
     const tmp = { x: 0, z: 0, tx: 1, tz: 0 }
-
-    return (budgetMs = 3.5) => {
-      const deadline = Number.isFinite(budgetMs) ? performance.now() + budgetMs : Infinity
-      if (phase === 0) {
-        while (wiIdx < rawWalks.length) {
-          const end = Math.min(rawWalks.length, wiIdx + 64)
-          for (; wiIdx < end; wiIdx++) {
-            const w = rawWalks[wiIdx]
-            const hasSignal = (w.length & 1) === 1
-            const a = w[0], b = w[1], kind = w[2], busy = w[3], signal = hasSignal ? w[4] : 0
-            const { p, cum, len } = decodeLine(w, hasSignal ? 5 : 4)
-            if (len < 1) continue
-            const per = kind === 1 ? 0 : kind === 2 ? 0.4 : 0.5 + 0.045 * busy
-            const seed = mix(idSeed(a), idSeed(b))
-            const homes = Math.floor((len / 1000) * per + chance(seed, 9))
-            const mx = (p[0] + p[p.length - 2]) / 2
-            const mz = (p[1] + p[p.length - 1]) / 2
-            const box = polylineBox(p)
-            stagedWalks.push({ a, b, kind, busy, signal, p, cum, len, homes, seed, mx, mz, box })
-          }
-          if (wiIdx < rawWalks.length && performance.now() >= deadline) return false
-        }
-        phase = 1
-        if (rawRoads.length > 0 && performance.now() >= deadline) return false
-      }
-      if (phase === 1) {
-        while (riIdx < rawRoads.length) {
-          const end = Math.min(rawRoads.length, riIdx + 64)
-          for (; riIdx < end; riIdx++) {
-            const r = rawRoads[riIdx]
-            const hasCtl = ((r.length - 7) & 1) === 0 && r.length >= 11
-            const way = r[0], a = r[1], b = r[2], flags = r[4], ctl = hasCtl ? r[6] : 0
-            const { p, cum, len } = decodeLine(r, hasCtl ? 7 : 6)
-            if (len < 1) continue
-            along(p, cum, len, tmp)
-            stagedRoads.push({ way, a, b, cls: flags >> 4, len, tx: tmp.tx, tz: tmp.tz, x: tmp.x, z: tmp.z, ctl })
-          }
-          if (riIdx < rawRoads.length && performance.now() >= deadline) return false
-        }
-        phase = 2
-        if (performance.now() >= deadline) return false
-      }
-      if (phase === 2) {
-        const touchedNodes = new Set()
-        for (let i = 0; i < stagedWalks.length; i++) {
-          const sw = stagedWalks[i]
-          const { a, b, kind, busy, signal, p, cum, len, homes, seed, mx, mz, box } = sw
-          const wi = walks.push({ a, b, kind, busy, signal, p, cum, len, homes, seed, mx, mz }) - 1
-          let na = nodes.get(a)
-          if (!na) nodes.set(a, (na = { x: p[0], z: p[1], walks: [] }))
-          na.walks.push(wi)
-          touchedNodes.add(a)
-          let nb = nodes.get(b)
-          if (!nb) nodes.set(b, (nb = { x: p[p.length - 2], z: p[p.length - 1], walks: [] }))
-          nb.walks.push(wi)
-          touchedNodes.add(b)
-          fileGrid(box[0], box[1], box[2], box[3], wi)
-          for (let h = 0; h < homes; h++) {
-            const s = mix(seed, h)
-            const existing = bySeed.get(s)
-            if (!existing) bySeed.set(s, { wi, h })
-            else if (Array.isArray(existing)) existing.push({ wi, h })
-            else bySeed.set(s, [existing, { wi, h }])
-          }
-        }
-        // Keep node adjacency order-independent across arbitrary square loading sequences.
-        for (const id of touchedNodes) {
-          const n = nodes.get(id)
-          if (n && n.walks.length > 1) n.walks.sort(cmpWalkIndex)
-        }
-        for (let i = 0; i < stagedRoads.length; i++) {
-          const sr = stagedRoads[i]
-          let ins = roadsTo.get(sr.b)
-          if (!ins) roadsTo.set(sr.b, (ins = []))
-          ins.push(sr)
-        }
-        ingesting.delete(name)
-        squares.add(name)
-        routes.clear()
-        junctions.clear()
-        phase = 3
-      }
-      return true
+    const cancel = () => {
+      done = true
+      if (ingesting.get(name) === cancel) ingesting.delete(name)
     }
+    ingesting.set(name, cancel)
+
+    const step = (budgetMs = 3.5) => {
+      if (done) return true
+      try {
+        const deadline = Number.isFinite(budgetMs) ? performance.now() + budgetMs : Infinity
+        if (phase === 0) {
+          while (wiIdx < rawWalks.length) {
+            const end = Math.min(rawWalks.length, wiIdx + 64)
+            for (; wiIdx < end; wiIdx++) {
+              const w = rawWalks[wiIdx]
+              const hasSignal = (w.length & 1) === 1
+              const a = w[0], b = w[1], kind = w[2], busy = w[3], signal = hasSignal ? w[4] : 0
+              const { p, cum, len } = decodeLine(w, hasSignal ? 5 : 4)
+              if (len < 1) continue
+              const per = kind === 1 ? 0 : kind === 2 ? 0.4 : 0.5 + 0.045 * busy
+              const seed = mix(idSeed(a), idSeed(b))
+              const homes = Math.floor((len / 1000) * per + chance(seed, 9))
+              const mx = (p[0] + p[p.length - 2]) / 2
+              const mz = (p[1] + p[p.length - 1]) / 2
+              const box = polylineBox(p)
+              stagedWalks.push({ a, b, kind, busy, signal, p, cum, len, homes, seed, mx, mz, box })
+            }
+            if (wiIdx < rawWalks.length && performance.now() >= deadline) return false
+          }
+          phase = 1
+          if (rawRoads.length > 0 && performance.now() >= deadline) return false
+        }
+        if (phase === 1) {
+          while (riIdx < rawRoads.length) {
+            const end = Math.min(rawRoads.length, riIdx + 64)
+            for (; riIdx < end; riIdx++) {
+              const r = rawRoads[riIdx]
+              const hasCtl = ((r.length - 7) & 1) === 0 && r.length >= 11
+              const way = r[0], a = r[1], b = r[2], flags = r[4], ctl = hasCtl ? r[6] : 0
+              const { p, cum, len } = decodeLine(r, hasCtl ? 7 : 6)
+              if (len < 1) continue
+              along(p, cum, len, tmp)
+              stagedRoads.push({ way, a, b, cls: flags >> 4, len, tx: tmp.tx, tz: tmp.tz, x: tmp.x, z: tmp.z, ctl })
+            }
+            if (riIdx < rawRoads.length && performance.now() >= deadline) return false
+          }
+          phase = 2
+          if (performance.now() >= deadline) return false
+        }
+        if (phase === 2) {
+          const touchedNodes = new Set()
+          for (let i = 0; i < stagedWalks.length; i++) {
+            const sw = stagedWalks[i]
+            const { a, b, kind, busy, signal, p, cum, len, homes, seed, mx, mz, box } = sw
+            const wi = walks.push({ a, b, kind, busy, signal, p, cum, len, homes, seed, mx, mz }) - 1
+            let na = nodes.get(a)
+            if (!na) nodes.set(a, (na = { x: p[0], z: p[1], walks: [] }))
+            na.walks.push(wi)
+            touchedNodes.add(a)
+            let nb = nodes.get(b)
+            if (!nb) nodes.set(b, (nb = { x: p[p.length - 2], z: p[p.length - 1], walks: [] }))
+            nb.walks.push(wi)
+            touchedNodes.add(b)
+            fileGrid(box[0], box[1], box[2], box[3], wi)
+            for (let h = 0; h < homes; h++) {
+              const s = mix(seed, h)
+              const existing = bySeed.get(s)
+              if (!existing) bySeed.set(s, { wi, h })
+              else if (Array.isArray(existing)) existing.push({ wi, h })
+              else bySeed.set(s, [existing, { wi, h }])
+            }
+          }
+          // Keep node adjacency order-independent across arbitrary square loading sequences.
+          for (const id of touchedNodes) {
+            const n = nodes.get(id)
+            if (n && n.walks.length > 1) n.walks.sort(cmpWalkIndex)
+          }
+          for (let i = 0; i < stagedRoads.length; i++) {
+            const sr = stagedRoads[i]
+            let ins = roadsTo.get(sr.b)
+            if (!ins) roadsTo.set(sr.b, (ins = []))
+            ins.push(sr)
+          }
+          if (ingesting.get(name) === cancel) ingesting.delete(name)
+          squares.add(name)
+          routes.clear()
+          junctions.clear()
+          phase = 3
+          done = true
+        }
+        return true
+      } catch (err) {
+        cancel()
+        throw err
+      }
+    }
+    step.cancel = cancel
+    return step
   }
 
   /**
    * Ingests one `life/<square>.json` object (idempotent by square name).
    * Accepts `{ walk, roads? }`. Clears route & junction caches so seam junctions are re-timed cleanly.
+   * If `name` is currently staged via `beginSquare()`, supersedes the staged run and commits immediately.
    */
   function addSquare(name, data) {
+    if (!data || squares.has(name)) return false
+    const pendingCancel = ingesting.get(name)
+    if (pendingCancel) pendingCancel()
     const step = beginSquare(name, data)
     if (!step) return false
     while (!step(Infinity)) {}

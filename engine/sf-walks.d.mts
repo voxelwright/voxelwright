@@ -175,7 +175,7 @@ export interface WhereaboutsResult {
 
 export interface WalkGraph {
   addSquare(name: string, data: WalkSquareData): boolean
-  beginSquare(name: string, data: WalkSquareData): ((budgetMs?: number) => boolean) | null
+  beginSquare(name: string, data: WalkSquareData): (((budgetMs?: number) => boolean) & { cancel(): void }) | null
   hasSquare(name: string): boolean
   readonly squareCount: number
   readonly walkCount: number

@@ -347,6 +347,8 @@ async function main() {
     ).finally(() => { volCloudsGrowing = null })
   }
   let resetInProgress = false, resetWarmFrames = 0
+  let resetGen = 0, setDownGen = 0
+  let resetTeardown: Promise<void> | null = null
   // TAA / TSR-lite & Wave 3D-1/3D-2 temporal/timing state (declared before hour/realm hooks and rAF loop to avoid TDZ).
   let taaFrame = 0, taaNeedsReset = true, taaWasActive = false, taaMs = 0, gtaoMs = 0
   let clusterLightsMs = 0, dynShadowsMs = 0, volCloudsMs = 0, froxelFogMs = 0
@@ -1132,7 +1134,7 @@ async function main() {
     controls.poll?.(dt)
     shot?.before?.()
     drawAhead(now)
-    if (!interiorSys?.frame(dt) && !alive.frame(dt) && !me.frame(dt)) walk(dt)
+    if (!resetInProgress && !interiorSys?.frame(dt) && !alive.frame(dt) && !me.frame(dt)) walk(dt)
     stuntHud.frame(dt)
     phoneOs?.frame(dt)
     deliveryCtrl?.frame(dt, (now - started) / 1000)
@@ -1868,8 +1870,8 @@ async function main() {
   const stale = { answers: 0 }
   mover.onmessage = (e: MessageEvent<Answer>) => {
     const answer = e.data, t0 = performance.now()
-    // An answer about the world as it was before it was put back: a blast's cells must not come down in the new one.
-    if (!far && answer.age !== moverAge) { stale.answers++; return }
+    // An answer about the world as it was before it was put back, or arriving mid-reset teardown: never apply to the new world.
+    if (!far && (resetInProgress || answer.age !== moverAge)) { stale.answers++; return }
     // A ragdoll made (#166): its id, and nothing else.
     if (answer.ragdoll !== undefined) { ragdollMade.shift()?.(answer.ragdoll); bodies = Math.max(bodies, answer.bodies); return }
     queueMicrotask(() => { spent.heard += performance.now() - t0 })
@@ -1984,14 +1986,36 @@ async function main() {
   // pieces wearing it are drawn square; then they are given them (pieces.ts `refit`), and so is every later one.
   const smoothing = new Map<Born, Piece[]>()
   let smoother: Worker | null = null
-  type FaceAnswer = { key: number; faces?: Uint32Array<ArrayBuffer>; smooth?: Uint32Array<ArrayBuffer>; cells?: Uint16Array; size?: [number, number, number]; coarseKinds?: Uint16Array; coarseSize?: [number, number, number]; filled?: number }
-  const smoothPending = new Map<number, (ans: FaceAnswer) => void>()
+  type FaceAnswer = { key: number; faces?: Uint32Array<ArrayBuffer>; smooth?: Uint32Array<ArrayBuffer>; cells?: Uint16Array; size?: [number, number, number]; coarseKinds?: Uint16Array; coarseSize?: [number, number, number]; filled?: number; error?: string }
+  type PendingSmooth = { resolve: (ans: FaceAnswer) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }
+  const smoothPending = new Map<number, PendingSmooth>()
+  const resetSmoother = (reason: string) => {
+    const w = smoother
+    smoother = null
+    w?.terminate()
+    const err = new Error(reason)
+    for (const [k, p] of smoothPending) {
+      clearTimeout(p.timer)
+      smoothPending.delete(k)
+      p.reject(err)
+    }
+    smoothKeys.clear()
+    smoothing.clear()
+  }
   const ensureSmoother = () => {
     if (!smoother) {
-      smoother = new Worker(new URL('./streetfaces.ts', import.meta.url), { type: 'module' })
-      smoother.onmessage = (e: MessageEvent<FaceAnswer>) => {
+      const w = new Worker(new URL('./streetfaces.ts', import.meta.url), { type: 'module' })
+      smoother = w
+      w.onmessage = (e: MessageEvent<FaceAnswer>) => {
+        if (w !== smoother) return
         const pending = smoothPending.get(e.data.key)
-        if (pending) { smoothPending.delete(e.data.key); pending(e.data); return }
+        if (pending) {
+          clearTimeout(pending.timer)
+          smoothPending.delete(e.data.key)
+          if (e.data.error) pending.reject(new Error(e.data.error))
+          else pending.resolve(e.data)
+          return
+        }
         const born = smoothKeys.get(e.data.key)
         smoothKeys.delete(e.data.key)
         if (!born || !e.data.faces || !e.data.smooth) return
@@ -2000,13 +2024,30 @@ async function main() {
         for (const piece of smoothing.get(born) ?? []) falling.refit(piece, e.data.faces, e.data.smooth)
         smoothing.delete(born)
       }
+      w.onerror = (e) => {
+        e.preventDefault?.()
+        if (w === smoother) resetSmoother(`streetfaces worker error: ${e.message || 'unknown'}`)
+      }
+      w.onmessageerror = () => {
+        if (w === smoother) resetSmoother('streetfaces worker messageerror')
+      }
     }
     return smoother
   }
-  const askSmoother = (msg: Record<string, unknown>): Promise<FaceAnswer> => new Promise((done) => {
+  const askSmoother = (msg: Record<string, unknown>, timeoutMs = 15_000): Promise<FaceAnswer> => new Promise((resolve, reject) => {
     const key = ++smoothAsked
-    smoothPending.set(key, done)
-    ensureSmoother().postMessage({ key, ...msg })
+    const timer = setTimeout(() => {
+      if (!smoothPending.delete(key)) return
+      reject(new Error(`streetfaces worker timed out after ${timeoutMs} ms`))
+    }, timeoutMs)
+    smoothPending.set(key, { resolve, reject, timer })
+    try {
+      ensureSmoother().postMessage({ key, ...msg })
+    } catch (err) {
+      clearTimeout(timer)
+      smoothPending.delete(key)
+      reject(err instanceof Error ? err : new Error(String(err)))
+    }
   })
   /** Builds a fine look's faces (and optional smooth normals) off the page thread and registers them in `lookFaces` (#129). */
   const prebakeLook = async (kinds: Uint16Array, size: readonly [number, number, number], smooth: boolean): Promise<Born> => {
@@ -2015,7 +2056,8 @@ async function main() {
     const existing = by.get(key)
     if (existing) return existing
     const ans = await askSmoother({ raw: kinds.slice(), size: [size[0], size[1], size[2]], ...(smooth ? { reach: 5 } : {}) })
-    const born: Born = { id: 0, cells: ans.filled ?? 0, low: [0, 0, 0], size: [size[0], size[1], size[2]], com: [size[0] / 2, size[1] / 2, size[2] / 2], faces: ans.faces!, ...(ans.smooth ? { smooth: ans.smooth } : {}) }
+    if (!ans.faces) throw new Error('streetfaces returned no faces')
+    const born: Born = { id: 0, cells: ans.filled ?? 0, low: [0, 0, 0], size: [size[0], size[1], size[2]], com: [size[0] / 2, size[1] / 2, size[2] / 2], faces: ans.faces, ...(ans.smooth ? { smooth: ans.smooth } : {}) }
     by.set(key, born)
     return born
   }
@@ -2029,8 +2071,9 @@ async function main() {
   const smoothKeys = new Map<number, Born>()
   let fineCarPromise: Promise<{ cells: Uint16Array; size: [number, number, number] }> | null = null
   /** Sculpts and pre-meshes the default `fineCar` coupe off the main thread in `streetfaces.ts` (#255). */
-  const bakeFineCar = () => (fineCarPromise ??= askSmoother({ sculptCoupe: FINE_CAR_SPEC, coarserBy: 4, reach: 5 }).then((ans) => {
-    const cells = ans.cells!, size = ans.size!
+  const bakeFineCar = () => (fineCarPromise ??= askSmoother({ sculptCoupe: FINE_CAR_SPEC, coarserBy: 4, reach: 5 }, 10_000).then((ans) => {
+    const cells = ans.cells, size = ans.size
+    if (!cells || !size) throw new Error('streetfaces returned no coupe cells')
     if (ans.faces) {
       const born: Born = {
         id: 0, cells: ans.filled ?? 0, low: [0, 0, 0],
@@ -2044,9 +2087,12 @@ async function main() {
     }
     adoptFineCarLook(cells, size)
     return { cells, size }
+  }, (err) => {
+    fineCarPromise = null
+    throw err
   }))
   setFineCarLoader(bakeFineCar)
-  void firstPicture.then(() => { setTimeout(() => void bakeFineCar(), 250) })
+  void firstPicture.then(() => { setTimeout(() => void bakeFineCar().catch(() => {}), 250) })
   const alive = living({
     body: () => { const f = me.feet; return f ? [f.at[0], f.at[1] + 10, f.at[2]] : null },
     person: (id) => id !== 0 && id === me.id,
@@ -2184,8 +2230,9 @@ async function main() {
 
   /** Breaks what is straight ahead. What it is made of decides how far the break goes (the core's kinds), and what that leaves unheld falls. Returns where, or null for sky. */
   const blast = async (radius = force, spark = sparks) => {
-    const v = view(), hit = await march.pick(v)
-    if (!hit) return null
+    if (resetInProgress) return null
+    const age = moverAge, v = view(), hit = await march.pick(v)
+    if (!hit || resetInProgress || moverAge !== age) return null
     // A little inside the face, so a wall is broken through and not grazed.
     const at = v.eye.map((e, a) => Math.round(e + v.forward[a] * (hit.t + radius * 0.3))) as [number, number, number]
     strike(at, radius, spark)
@@ -2197,6 +2244,7 @@ async function main() {
   }
   /** A blast at a place (the world's finest cells), whatever is or is not there. */
   const strike = (at: readonly [number, number, number], radius = force, spark = sparks) => {
+    if (resetInProgress) return
     telemetry?.edit({ op: 'strike', at: [at[0], at[1], at[2]], radius, spark })
     fell.asks++
     waiting++
@@ -2311,7 +2359,7 @@ async function main() {
     seated.look = me.carry ? { ...(me.limbs.look ?? {}), carry: me.carry } : me.limbs.look
     return [seated]
   })
-  controls.always('KeyB', () => { me.walk(!me.on); return true })
+  controls.always('KeyB', () => { if (resetInProgress) return true; me.walk(!me.on); return true })
   // ── 3D Minimap, Full-Screen Map & GPS Navigation ────────────────────────
   let mapLastX = pose.x, mapLastZ = pose.z, mapLastT = performance.now(), mapSpeed = 0
   let townCenter: [number, number] | null = null
@@ -2346,6 +2394,8 @@ async function main() {
     return (sfMapPromise ??= loadSfMap(3).then((ok) => { if (!ok) sfMapPromise = null; return ok }))
   }
   const classicVisit = async (x: number, z: number, name: string) => {
+    if (resetTeardown) await resetTeardown
+    const gen = resetGen
     const gx = Math.round(x * M), gz = Math.round(z * M)
     over.notice(`Going to ${name}…`, 2500)
     if (alive.riding) alive.mount(null)
@@ -2354,6 +2404,7 @@ async function main() {
       mover.postMessage({ bay: [gx, gz] } as never)
       shadow?.postMessage({ bay: [gx, gz] } as never)
       await Promise.race([underfoot(inner, gx, gz), new Promise((r) => setTimeout(r, 6000))])
+      if (resetGen !== gen) return
       void near(inner, gx, gz)
     }
     const floor = Math.max(core.ground_at(gx, gz), core.feet_at(gx, gz)) / M
@@ -2385,6 +2436,7 @@ async function main() {
     onEngage: () => { void ensureMap() },
     onOpen: () => { entryCtrl?.cancelDive() },
     onVisit: async (x, z, name, cam) => {
+      if (resetTeardown) await resetTeardown
       if (entryCtrl) await entryCtrl.visit(x, z, name, cam)
       else await classicVisit(x, z, name)
     },
@@ -2398,6 +2450,7 @@ async function main() {
     }
   })
   controls.always('KeyM', (e) => {
+    if (resetInProgress) return true
     if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return false
     if (e.shiftKey) { flags ^= MIRRORS; return true }
     if (first && !first.engaged) return false
@@ -2426,7 +2479,7 @@ async function main() {
   const wishes = makesHere ? later(() => import('./maker.ts').then(({ pageMaker }) => pageMaker({
       core, made, alive, eye: gaze, by: () => joined?.you ?? 'visitor', hud: over, ...(joined ? { lobby: { fetch: joined.fetch, may: () => joined.may() } } : {}), shelf: new URL('shelf/', location.href).href, core_url: new URL('./core.wasm', import.meta.url).href, hold: (x, z) => underfoot(inner, x, z), model: () => makingSeam.model,
       // As the page lays its own: finer cells only where every box of the world they reach takes them (`taken`).
-      lay: (edit, at) => { if (edit.words[0] < 3) { make(edit, at); return true } put(); if (!taken(edit)) return false; waiting++; mover.postMessage({ edit: edit.words, after: heard, release: at } satisfies Ask); return true },
+      lay: (edit, at) => { if (resetInProgress) return false; if (edit.words[0] < 3) { make(edit, at); return true } put(); if (!taken(edit)) return false; waiting++; mover.postMessage({ edit: edit.words, after: heard, release: at } satisfies Ask); return true },
     }))) : asker(gaze, () => others?.name ?? 'someone')
   /** The things made in this world, as the world tells of them (things.ts). Without a shared world there are none. */
   const made = things()
@@ -2515,8 +2568,9 @@ async function main() {
 
   /** Sets alight what can burn round what is straight ahead. Returns where, or null for sky. */
   const ignite = async (radius = 4) => {
-    const v = view(), hit = await march.pick(v)
-    if (!hit) return null
+    if (resetInProgress) return null
+    const age = moverAge, v = view(), hit = await march.pick(v)
+    if (!hit || resetInProgress || moverAge !== age) return null
     const at = v.eye.map((e, a) => Math.round(e + v.forward[a] * (hit.t + 1))) as [number, number, number]
     telemetry?.edit({ op: 'ignite', at, radius })
     // The answer says how many cells burn, which is what keeps the mover asked from then on.
@@ -2527,6 +2581,7 @@ async function main() {
 
   /** A cannon's shot: a steel ball 80 cm across, sent the way the eye looks at 42 m a second. What it strikes breaks. */
   const shoot = () => {
+    if (resetInProgress) return
     const v = view()
     const from: [number, number, number] = [v.eye[0] + v.forward[0] * 14, v.eye[1] + v.forward[1] * 14, v.eye[2] + v.forward[2] * 14]
     const vel: [number, number, number] = [v.forward[0] * 420, v.forward[1] * 420, v.forward[2] * 420]
@@ -2538,6 +2593,7 @@ async function main() {
 
   /** An edit of the page's own making, told to the mover, which is then asked what it left unheld round `at`. */
   const make = (edit: Edit, at: [number, number, number]) => {
+    if (resetInProgress) return
     waiting++
     mover.postMessage({ edit: edit.words, after: heard, release: at } satisfies Ask)
     if (far) return
@@ -2547,8 +2603,9 @@ async function main() {
 
   /** Puts a ball of brick a metre across against what is ahead. With nothing under it, it falls. */
   const place = async () => {
-    const v = view(), hit = await march.pick(v)
-    if (!hit) return null
+    if (resetInProgress) return null
+    const age = moverAge, v = view(), hit = await march.pick(v)
+    if (!hit || resetInProgress || moverAge !== age) return null
     const at = v.eye.map((e, a) => Math.round(e + v.forward[a] * (hit.t - 6))) as [number, number, number]
     telemetry?.edit({ op: 'place', at, radius: 5, kind: 8 | (30 << 8) })
     make(ball(at[0], at[1], at[2], 5, 8 | (30 << 8)), at)
@@ -2606,10 +2663,10 @@ async function main() {
     return body ?? world
   }
   /** A weapon's work, told to the mover and answered as a blast is. */
-  const fight = (c: Combat) => { if (far) return; waiting++; mover.postMessage({ combat: c } satisfies Ask); bodies = Math.max(bodies, 1) }
+  const fight = (c: Combat) => { if (far || resetInProgress) return; waiting++; mover.postMessage({ combat: c } satisfies Ask); bodies = Math.max(bodies, 1) }
   /** Emptied cells (x, y, z each, as the melee arena tells them), as one edit of the world. */
   const carveCells = (cells: Int32Array) => {
-    if (far || cells.length < 3) return
+    if (far || resetInProgress || cells.length < 3) return
     const runs: number[] = [], box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]
     for (let i = 0; i + 2 < cells.length; i += 3) {
       const x = cells[i], y = cells[i + 1], z = cells[i + 2]
@@ -2621,8 +2678,8 @@ async function main() {
   }
   /** What a person is told when they go limp (ragdoll-live.ts): made and struck by the mover. */
   const limbs: RagdollMoverCallbacks = {
-    ragdollSpawn: (feet) => far ? 0 : new Promise<number>((done) => { ragdollMade.push(done); mover.postMessage({ ragdoll: [feet[0], feet[1], feet[2]] } satisfies Ask); bodies = Math.max(bodies, 1) }),
-    ragdollHit: (id, bone, impulse, cut) => { mover.postMessage({ ragdollHit: { id, bone, impulse: [impulse[0], impulse[1], impulse[2]], cut } } satisfies Ask); bodies = Math.max(bodies, 1); return true },
+    ragdollSpawn: (feet) => far || resetInProgress ? 0 : new Promise<number>((done) => { ragdollMade.push(done); mover.postMessage({ ragdoll: [feet[0], feet[1], feet[2]] } satisfies Ask); bodies = Math.max(bodies, 1) }),
+    ragdollHit: (id, bone, impulse, cut) => { if (resetInProgress) return false; mover.postMessage({ ragdollHit: { id, bone, impulse: [impulse[0], impulse[1], impulse[2]], cut } } satisfies Ask); bodies = Math.max(bodies, 1); return true },
     onSettled: (npc) => { limp.delete(npc) },
     combatAudio: { bluntHit: (o) => ears?.combat.bluntHit(o) ?? false, bladeStab: (o) => ears?.combat.bladeStab(o) ?? false, shockwaveBoom: (o) => ears?.combat.shockwaveBoom(o) ?? false },
   }
@@ -2663,7 +2720,7 @@ async function main() {
 
   /** The cut made (cleave.ts `onCut`): told to the mover, and its marks on the world beside it. */
   const cleft = (cut: CleaveCut) => {
-    if (far) return
+    if (far || resetInProgress) return
     waiting++
     mover.postMessage({ cleave: cut } satisfies Ask)
     // Where it struck in the middle of the stroke: the road there is closed, the grass laid flat, rubble thrown and people cut down.
@@ -2681,12 +2738,14 @@ async function main() {
   }
   /** A cut through what is ahead, or through `at` (cells), as a player would draw it: a level stroke across the way to it. Resolves with where once the mover has made it. */
   const cut = async (at?: readonly number[], radius = 44) => {
+    if (resetInProgress) return null
+    const age = moverAge
     if (!cleave) await spellsReady
-    if (!cleave) return null
+    if (!cleave || resetInProgress || moverAge !== age) return null
     const v = view()
     let target: V3, hit: Awaited<ReturnType<typeof march.pick>> | null = null
     if (at) target = [Math.round(at[0]), Math.round(at[1]), Math.round(at[2])]
-    else { hit = await march.pick(v); if (!hit) return null; target = v.eye.map((e, a) => Math.round(e + v.forward[a] * (hit!.t + 2))) as V3 }
+    else { hit = await march.pick(v); if (!hit || resetInProgress || moverAge !== age) return null; target = v.eye.map((e, a) => Math.round(e + v.forward[a] * (hit!.t + 2))) as V3 }
     const dist = Math.hypot(target[0] - v.eye[0], target[1] - v.eye[1], target[2] - v.eye[2]), way = dist < 1 ? unitV(v.forward) : unitV([target[0] - v.eye[0], target[1] - v.eye[1], target[2] - v.eye[2]])
     const across = unitV([-way[2], 0, way[0]]), spread = Math.tan(Math.min(0.9, Math.max(0.2, Math.atan2(radius, Math.max(1, dist)))))
     const from = unitV([way[0] - across[0] * spread, way[1], way[2] - across[2] * spread]), to = unitV([way[0] + across[0] * spread, way[1], way[2] + across[2] * spread])
@@ -2734,19 +2793,19 @@ async function main() {
         }
         knock(b, 10, 20, 300)
       },
-      igniteCell: (cell) => { const now = performance.now(); if (far || now - litAt < 200) return; litAt = now; ticking = true; mover.postMessage({ ignite: [cell[0], cell[1], cell[2]], radius: 2, tick: 0 } satisfies Ask) },
+      igniteCell: (cell) => { const now = performance.now(); if (far || resetInProgress || now - litAt < 200) return; litAt = now; ticking = true; mover.postMessage({ ignite: [cell[0], cell[1], cell[2]], radius: 2, tick: 0 } satisfies Ask) },
       ballisticsFire: (caliber, from, dir) => { fight({ op: 'ballistics', caliber, from: [from[0], from[1], from[2]], dir: [dir[0], dir[1], dir[2]] }); shootFolk(from, dir, rayHit(from, dir, 4000)?.dist ?? 4000, 60); return 0 },
       shockwaveBlast: (at, radius, pressure, shrapnel) => { fight({ op: 'shockwave', at: [at[0], at[1], at[2]], radius, pressure, shrapnel }); strike([Math.round(at[0]), Math.round(at[1]), Math.round(at[2])], Math.min(16, Math.round(radius * 0.3)), true); return 1 },
       beamsFire: (from, dir, power, dt) => { fight({ op: 'beams', from: [from[0], from[1], from[2]], dir: [dir[0], dir[1], dir[2]], power, dt }); shootFolk(from, dir, rayHit(from, dir, 512)?.dist ?? 512, 10, 200) },
       jointsAddRope: (a, b, length, breaks) => {
-        if (far) return 0
+        if (far || resetInProgress) return 0
         for (const end of [a, b]) { const p = end.bodyId ? moving.get(end.bodyId) : undefined; if (p) anchored.set(end, turnV([-p.rot[0], -p.rot[1], -p.rot[2], p.rot[3]], [end.pos[0] - p.pos[0], end.pos[1] - p.pos[1], end.pos[2] - p.pos[2]])) }
         const handle = ++jointHandle
         mover.postMessage({ joint: { handle, op: 'rope', a: a.bodyId, b: b.bodyId, at: [a.pos[0], a.pos[1], a.pos[2]], to: [b.pos[0], b.pos[1], b.pos[2]], length, breaks } } satisfies Ask)
         bodies = Math.max(bodies, 1)
         return handle
       },
-      jointsSetWinch: (handle, speed) => { if (far) return false; mover.postMessage({ winch: { handle, speed } } satisfies Ask); bodies = Math.max(bodies, 1); return true },
+      jointsSetWinch: (handle, speed) => { if (far || resetInProgress) return false; mover.postMessage({ winch: { handle, speed } } satisfies Ask); bodies = Math.max(bodies, 1); return true },
       anchorAt: (end) => { if (!end.bodyId) return end.pos; const p = moving.get(end.bodyId), local = anchored.get(end); if (!p || !local) return null; const w = turnV(p.rot, local); return [p.pos[0] + w[0], p.pos[1] + w[1], p.pos[2] + w[2]] },
     }).then((made) => { combat = made; pickTool(tool) }),
   ]).catch((e) => { console.warn('spells: not all could be made', e); report.notes.push(`spells: ${e}`) })
@@ -3284,16 +3343,21 @@ async function main() {
     return run
   }
   let resettingNow: Promise<void> | null = null
+  let resetQueued: Promise<void> | null = null
+  let resetAgain = false
+  let resetWantAfoot: boolean | null = null
+  let releaseResetInput: (() => void) | null = null
   const nextFrame = () => new Promise<void>((done) => {
     let settled = false
     const finish = () => { if (!settled) { settled = true; done() } }
     requestAnimationFrame(finish)
     setTimeout(finish, 34)
   })
-  const setDown = async () => {
+  const setDown = async (gen = ++setDownGen) => {
     const list = LOCAL?.kept ?? []
     const out: (Awaited<ReturnType<typeof alive.spawn>> | null)[] = []
     for (let i = 0; i < list.length; i += 2) {
+      if (gen !== setDownGen) return out
       const batch = list.slice(i, i + 2)
       const spawned = await Promise.all(batch.map(async (k) => {
         if (!keptFiles.has(k.file)) keptFiles.set(k.file, fetch(new URL(k.file, location.href)).then((r) => (r.ok ? r.json() : null)).then(async (m: Kept | null) => {
@@ -3301,22 +3365,26 @@ async function main() {
           const cells = unrun(m.body, m.size[0] * m.size[1] * m.size[2], Int32Array)
           const fine = m.fine ? await Promise.all(m.fine.map(async (f, idx) => {
             // Decode high-res fine vehicle cells & faces off the main thread so boot/landing never stalls (#129).
-            const decoded = await askSmoother({ runs: f.runs, kinds: f.palette, size: f.size, cells: true })
+            const decoded = await askSmoother({ runs: f.runs, kinds: f.palette, size: f.size, cells: true }).catch(() => ({ key: 0 } as FaceAnswer))
             const fineCells = decoded.cells ?? unrun(f, f.size[0] * f.size[1] * f.size[2], Uint16Array)
-            await prebakeLook(fineCells, f.size, !(idx > 0 && f.per > 4))
+            await prebakeLook(fineCells, f.size, !(idx > 0 && f.per > 4)).catch(() => null)
             return { size: f.size, per: f.per, low: f.low, cells: fineCells }
           })) : undefined
           return { ...m, cells, fine }
         }, () => null))
         const making = await keptFiles.get(k.file)
-        if (!making) return null
+        if (!making || gen !== setDownGen) return null
         // Over the ground where it stands (bay.ts has the tiles there by now: the realm begins beside it), or at the
         // kerb of a street near there.
         const spot = k.kerb ? await kerbSpotOf(k, making.size) : null
+        if (gen !== setDownGen) return null
         // A kerb's spot says the highest ground under it.
         const [x, , z] = spot ?? k.at, low: [number, number, number] = [Math.round(x - making.size[0] / 2), Math.max(k.at[1], (spot ? spot[1] : core.ground_at(x, z)) + 2), Math.round(z - making.size[2] / 2)]
-        return alive.spawn({ ...making, low })
+        const thing = await alive.spawn({ ...making, low })
+        if (gen !== setDownGen && thing.alive) { alive.vanish(thing); return null }
+        return thing
       }))
+      if (gen !== setDownGen) return out
       out.push(...spawned)
       if (i + 2 < list.length) await nextFrame()
     }
@@ -3407,7 +3475,10 @@ async function main() {
     signboards?.plane?.begin()
     loading.done()
     tell('ready', { boards: signboards?.listed() ?? [], signs: signs.list().map((s) => ({ id: s.id, kind: s.kind, accepts: s.accepts })) })
-    if (LOCAL?.kept?.length && !far) setTimeout(() => void setDown(), 0)
+    if (LOCAL?.kept?.length && !far) {
+      const bootGen = setDownGen
+      setTimeout(() => { if (setDownGen === bootGen && !resettingNow) void setDown(bootGen) }, 0)
+    }
   })
   /**
    * What the signs' screens cost the GPU here (#450): the march and the far model alone, and with the pass that draws
@@ -3434,30 +3505,52 @@ async function main() {
    */
   /** What else is put back with the world (the eggs, eggs.ts). */
   const resetting = new Set<() => void>()
-  const reset = () => {
+  const reset = (): Promise<void> => {
     if (far) { over.notice('A shared world is put back by its keeper, not by one page', 5000); return Promise.resolve() }
-    if (resettingNow) return resettingNow
+    if (resettingNow) {
+      // A second reset during an active reset (including its setDown() tail) must never falsely resolve with the
+      // earlier reset's promise while leaving post-teardown edits behind: abort any running setDown() and queue a
+      // fresh reset pass (#255).
+      resetAgain = true
+      setDownGen++
+      const next = () => {
+        resetQueued = null
+        resetAgain = false
+        return reset()
+      }
+      return (resetQueued ??= resettingNow.then(next, next))
+    }
+    let finishTeardown!: () => void
+    const teardownDone = new Promise<void>((r) => { finishTeardown = r })
+    resetTeardown = teardownDone
     resettingNow = (async () => {
       resetInProgress = true
+      const myResetGen = ++resetGen
+      setDownGen++
       try {
         // Spread teardown and rebuild across frames so Night + Rain + GI resets stay under 33 ms per frame (#255).
-        const afoot = me.on
+        const afoot = resetWantAfoot ?? me.on
+        resetWantAfoot = afoot
+        entryCtrl?.cancelDive()
         for (const each of resetting) each()
         alive.forget()
         roadTracks.clear()
         carWheels.clear()
-        if (afoot) me.walk(false)
+        if (me.on) me.walk(false)
+        // Keep mover forget, moverAge bump, world swap, farModel forget, and core.world_forget in one atomic turn
+        // so no strike/make/set/answer can land between them and desync mover vs world/core (#255).
         mover.postMessage({ forget: true } satisfies Ask)
         moverAge++
         // What the spells and weapons held of the world before (#226, #166) is let go with it.
         cleave?.clear(); rewind?.end(); rewind?.forget(); rubble?.clear(); combat?.select(null); ragdolls.clear(); limp.clear(); folkSeen.clear(); wheelsOff.clear(); hangOwed = 0; moverHanging = 0
         for (const done of ragdollMade.splice(0)) done(0)
         pickTool(tool)
+        // Push solid input block after pickTool() so movement/tools are blocked during frames 0-3 while Backspace still queues.
+        releaseResetInput ??= controls.push({ name: 'resetting', solid: true, key: (code) => { if (code === 'Backspace') { void reset(); return true } return true } })
         for (const piece of moving.values()) piece.destroy()
         for (const l of lying) l.piece.destroy()
         moving.clear(); lying = []; putting = []; asked.length = 0; shocks.length = 0; cuts.length = 0; placedLamps.length = 0
         heard = 0; waiting = 0; bodies = 0; burning = 0; running = false; ticking = false; owed = 0; flames = new Float32Array(0)
-        await nextFrame()
         spoiled.push(...world.swap([]))
         farModel.forget()
         core.world_forget()
@@ -3470,15 +3563,29 @@ async function main() {
         resetTaa()
         resetWarmFrames = 4
         resetInProgress = false
+        releaseResetInput?.(); releaseResetInput = null
+        finishTeardown()
+        if (resetTeardown === teardownDone) resetTeardown = null
+        if (resetAgain) return
         await nextFrame()
+        if (resetAgain) return
         if (afoot) me.walk(true)
+        resetWantAfoot = null
         await nextFrame()
+        if (resetAgain) return
         signboards?.relay()
         await nextFrame()
-        await setDown()
+        if (resetAgain) return
+        const sdGen = ++setDownGen
+        await setDown(sdGen)
+        if (resetAgain || resetGen !== myResetGen) return
         over.notice('The world is as it was', 3000)
       } finally {
         resetInProgress = false
+        releaseResetInput?.(); releaseResetInput = null
+        finishTeardown()
+        if (resetTeardown === teardownDone) resetTeardown = null
+        if (!resetAgain) resetWantAfoot = null
         resettingNow = null
       }
     })()
@@ -3493,6 +3600,7 @@ async function main() {
   moverLost = () => {
     moversLost++
     moverAge++
+    setDownGen++
     const afoot = me.on
     alive.forget()
     roadTracks.clear()
@@ -3505,8 +3613,10 @@ async function main() {
     if (STREAM) mover.postMessage({ bay: [Math.round(ahead ? ahead[0] : pose.x * M), Math.round(ahead ? ahead[2] : pose.z * M)] } as never)
     const done = world.done()
     if (done.length) mover.postMessage({ edit: stream(done), after: -1 } satisfies Ask)
-    if (afoot) me.walk(true)
-    void setDown()
+    if (!resetInProgress) {
+      if (afoot) me.walk(true)
+      void setDown(setDownGen)
+    }
     over.notice('Something went wrong with what moves: it was set down again', 4000)
   }
   // Defined, not assigned: Object.assign would copy what a getter says once, and drop a setter.
@@ -3653,7 +3763,7 @@ async function main() {
       }
       (data.fine ?? []).forEach((f, i) => {
         if (!(f.cells instanceof Uint16Array)) return
-        void prebakeLook(f.cells, f.size, !(i > 0 && f.per > 4))
+        void prebakeLook(f.cells, f.size, !(i > 0 && f.per > 4)).catch(() => {})
       })
     },
   })
@@ -3756,13 +3866,14 @@ async function main() {
     engaged: () => first?.engaged ?? true,
     sound: () => ears?.voice ?? null,
     hour: () => hour ?? 12,
-    onVehiclePrebake: (kinds, size) => { void prebakeLook(kinds, size, true) },
+    onVehiclePrebake: (kinds, size) => { void prebakeLook(kinds, size, true).catch(() => {}) },
   })
   phoneOs.registerApp(createDoorSmashApp(deliveryCtrl))
   if (query.get('people') !== '0') folk.from.push(observeNpcFolk(deliveryCtrl.folk))
   Object.assign((globalThis as unknown as { engine: object }).engine, { phone: phoneOs, delivery: deliveryCtrl, interiors: interiorSys })
   if (!far) {
     controls.always('KeyP', (e) => {
+      if (resetInProgress) return true
       if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return false
       if (first && !first.engaged) return false
       phoneOs?.toggle()
@@ -3807,7 +3918,7 @@ async function main() {
   })
   feedback = feedbackUi({ hud: over, input: controls, recorder: telemetry })
   // Living things, on a line of their own: every lane adds to the line above.
-  Object.assign((globalThis as unknown as { engine: object }).engine, { alive, stunts: stuntHud, social, car, fineCar, me, tempo, shots: streaks, map: mapSys, summonCar: summonCarNow, wheels: carWheels, smoothing: () => smoothing.size, recorder: telemetry, feedback, set: (at: [number, number, number], radius: number, kind: number) => { telemetry?.edit({ op: 'set', at, radius, kind }); make(ball(at[0], at[1], at[2], radius, kind), at) }, replayEdit: (e: { op: string; at?: [number, number, number]; radius?: number; spark?: boolean; kind?: number; from?: [number, number, number]; speed?: [number, number, number] }) => { if (e.op === 'strike' && e.at) strike(e.at, e.radius ?? force, e.spark ?? sparks); else if (e.op === 'ignite' && e.at) { ticking = true; mover.postMessage({ ignite: e.at, radius: e.radius ?? 4, tick: 0 } satisfies Ask) } else if (e.op === 'shoot' && e.from && e.speed) { mover.postMessage({ ball: { from: e.from, speed: e.speed, radius: e.radius ?? 4, kind: 12 | (5 << 8) } } satisfies Ask); bodies = Math.max(bodies, 1) } else if (e.op === 'cut' && e.at) void cut(e.at, e.radius ?? 44); else if (e.op === 'place' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? (8 | (30 << 8))), e.at); else if (e.op === 'set' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? 0), e.at) } })
+  Object.assign((globalThis as unknown as { engine: object }).engine, { alive, stunts: stuntHud, social, car, fineCar, me, tempo, shots: streaks, map: mapSys, summonCar: summonCarNow, wheels: carWheels, smoothing: () => smoothing.size, recorder: telemetry, feedback, set: (at: [number, number, number], radius: number, kind: number) => { if (resetInProgress) return; telemetry?.edit({ op: 'set', at, radius, kind }); make(ball(at[0], at[1], at[2], radius, kind), at) }, replayEdit: (e: { op: string; at?: [number, number, number]; radius?: number; spark?: boolean; kind?: number; from?: [number, number, number]; speed?: [number, number, number] }) => { if (resetInProgress) return; if (e.op === 'strike' && e.at) strike(e.at, e.radius ?? force, e.spark ?? sparks); else if (e.op === 'ignite' && e.at) { ticking = true; mover.postMessage({ ignite: e.at, radius: e.radius ?? 4, tick: 0 } satisfies Ask) } else if (e.op === 'shoot' && e.from && e.speed) { mover.postMessage({ ball: { from: e.from, speed: e.speed, radius: e.radius ?? 4, kind: 12 | (5 << 8) } } satisfies Ask); bodies = Math.max(bodies, 1) } else if (e.op === 'cut' && e.at) void cut(e.at, e.radius ?? 44); else if (e.op === 'place' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? (8 | (30 << 8))), e.at); else if (e.op === 'set' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? 0), e.at) } })
   // Native in-game T3 Studio & Game-Use runtime (#98): local dev only; computed URL keeps it out of static sf/build.mjs deploys.
   const studioWanted = query.get('studio') !== '0' && (query.get('studio') === '1' || /(?:^|#|&)studio=/.test(location.hash) || (!navigator.webdriver && !!document.querySelector('meta[name="vw-studio"]')))
   if (!LOCAL && studioWanted) {

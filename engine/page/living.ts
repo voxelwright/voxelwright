@@ -639,7 +639,8 @@ export function living(o: {
     if (!worn || !body) {
       if (!worn && (thing.fine?.length || thing.kept?.length || thing.finePending)) {
         const list = pendingDents.get(thing) ?? []
-        if (list.length < 6) { list.push({ at: [hitAt[0], hitAt[1], hitAt[2]], normal: worldNormal ? [worldNormal[0], worldNormal[1], worldNormal[2]] : undefined, speed, push, pose }); pendingDents.set(thing, list) }
+        const snap: Placed | undefined = pose ?? (body ? { id: thing.id, pos: [...body.pos] as [number, number, number], rot: [...body.rot] as [number, number, number, number] } : undefined)
+        if (list.length < 6) { list.push({ at: [hitAt[0], hitAt[1], hitAt[2]], normal: worldNormal ? [worldNormal[0], worldNormal[1], worldNormal[2]] : undefined, speed, push, pose: snap }); pendingDents.set(thing, list) }
         if (thing === riding) syncRepairBtn()
       }
       return
@@ -896,17 +897,26 @@ export function living(o: {
         // In a shared world it is made as any thing is, its record and its cells together, and its controls with them: the world brings it to life.
         const ref = `${making.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 24) || 'thing'}-${Math.random().toString(36).slice(2, 8)}`, r = rows(making)
         hoped.set(ref, done)
-        const none = () => { hoped.delete(ref); done({ ...making, id: 0, alive: false }) }
+        const timeout = setTimeout(() => { none() }, 10_000)
+        const none = () => { if (!hoped.delete(ref)) return; clearTimeout(timeout); done({ ...making, id: 0, alive: false }) }
         // Its look's cells are kept by the world first, and its record says where they are: a car's are megabytes, its record a few hundred bytes.
         const world = o.world
-        void Promise.resolve(making.fine ?? (making.finePending ? making.finePending.catch(() => []) : [])).then((fineList) =>
+        const fineReady: Promise<readonly Fine[]> = making.fine
+          ? Promise.resolve(making.fine)
+          : making.finePending
+            ? Promise.race([
+              making.finePending.catch(() => []),
+              new Promise<Fine[]>((r) => setTimeout(() => r([]), 8_000)),
+            ])
+            : Promise.resolve([])
+        void fineReady.then((fineList) =>
           Promise.all(fineList.map((f) => keep(f).catch(() => null))),
         ).then((kept) => {
+          if (!hoped.has(ref)) return
           const fine = kept.filter((f): f is FineKept => f !== null)
           const controls: Controls = { scheme: making.controls ?? 'drive', motor: making.motor, ...(making.seats ? { seats: making.seats, size: making.size } : {}), ...(making.eye ? { eye: making.eye } : {}), ...(fine.length ? { fine } : {}) }
-          void world.ask({ edit: [1, r.length / 5, ...r], release: [making.low[0] - 2, making.low[1] + 1, making.low[2]], thing: { id: ref, name: making.name, wish: '', at: [making.low[0] + (making.size[0] >> 1), making.low[1], making.low[2] + (making.size[2] >> 1)], size: making.size, facing: 'east', controls } }).then((taken) => { if (!taken) none() })
-          setTimeout(() => { if (hoped.has(ref)) none() }, 10_000)
-        })
+          void world.ask({ edit: [1, r.length / 5, ...r], release: [making.low[0] - 2, making.low[1] + 1, making.low[2]], thing: { id: ref, name: making.name, wish: '', at: [making.low[0] + (making.size[0] >> 1), making.low[1], making.low[2] + (making.size[2] >> 1)], size: making.size, facing: 'east', controls } }).then((taken) => { if (!taken) none() }, () => none())
+        }, () => none())
         return
       }
       waiting.push({ making, done })
@@ -944,8 +954,13 @@ export function living(o: {
             else if (m.finePending) {
               void m.finePending.then((fine) => {
                 if (!thing.alive || !things.includes(thing)) return
+                thing.finePending = undefined
+                if (!fine?.length) { pendingDents.delete(thing); return }
                 thing.fine = fine
                 wear(thing, fine.flatMap((f) => { const kinds = kindsOf(f); return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low }] : [] }))
+              }, () => {
+                thing.finePending = undefined
+                pendingDents.delete(thing)
               })
             }
           }
@@ -980,7 +995,7 @@ export function living(o: {
         if (involvesPerson || s.speed < DENTS_FROM) continue
         for (const id of [s.a, s.b]) {
           const thing = id ? things.find((t) => t.id === id) : undefined
-          if (!thing || (thing.controls ?? 'drive') !== 'drive' || (!looks.has(thing) && !thing.fine?.length && !thing.kept?.length)) continue
+          if (!thing || (thing.controls ?? 'drive') !== 'drive' || (!looks.has(thing) && !thing.fine?.length && !thing.kept?.length && !thing.finePending)) continue
           hardest ??= new Map()
           if ((hardest.get(thing)?.speed ?? 0) < s.speed) hardest.set(thing, s)
         }
@@ -1442,9 +1457,11 @@ function carBody(low: [number, number, number]): Making {
 
 /** Default 2.5 cm coupe spec worn by `car()` / `fineCar()` (#39, #61, #255). */
 export const FINE_CAR_SPEC = { L: 4.2, H: 1.3, W: 1.8, per: 4, wheels: [0.7, 3.5] as [number, number], wheelY: 0.3, wheelR: 0.3, tyreW: 0.22, eye: [1.9, 1.0, 0.55] as [number, number, number], paint: kind(STEEL, hue(0, 4)) | POLISHED }
+const FINE_CAR_TIMEOUT_MS = 10_000
 let cachedFineCar: { cells: Uint16Array; size: [number, number, number] } | null = null
 let fineCarLoader: (() => Promise<{ cells: Uint16Array; size: [number, number, number] }>) | null = null
 let fineCarPending: Promise<Fine[]> | null = null
+let fineCarTimeoutMs = FINE_CAR_TIMEOUT_MS
 
 /** Caches a pre-sculpted `fineCar` look built off the main thread (#255). */
 export function adoptFineCarLook(cells: Uint16Array, size: [number, number, number]): void {
@@ -1453,9 +1470,23 @@ export function adoptFineCarLook(cells: Uint16Array, size: [number, number, numb
 }
 
 /** Registers the browser's off-thread worker sculptor for `car()` / `fineCar()` (#255). */
-export function setFineCarLoader(loader: (() => Promise<{ cells: Uint16Array; size: [number, number, number] }>) | null): void {
+export function setFineCarLoader(
+  loader: (() => Promise<{ cells: Uint16Array; size: [number, number, number] }>) | null,
+  opts?: { timeoutMs?: number; clearCache?: boolean },
+): void {
   fineCarLoader = loader
-  if (!loader) fineCarPending = null
+  if (opts?.timeoutMs !== undefined) fineCarTimeoutMs = Math.max(1, opts.timeoutMs)
+  else if (!loader) fineCarTimeoutMs = FINE_CAR_TIMEOUT_MS
+  if (!loader || opts?.clearCache) {
+    fineCarPending = null
+    if (opts?.clearCache) cachedFineCar = null
+  }
+}
+
+function sculptFineCarSync(): Fine[] {
+  const { cells, size } = cachedFineCar ?? sculptCoupe(FINE_CAR_SPEC)
+  cachedFineCar = { cells, size }
+  return [{ size, per: 4, low: [0, 0, 0], cells }]
 }
 
 /**
@@ -1465,7 +1496,8 @@ export function setFineCarLoader(loader: (() => Promise<{ cells: Uint16Array; si
  *
  * When a browser worker loader is registered (`setFineCarLoader`), `car()` never blocks the main thread with a
  * synchronous WASM sculpt: it reuses the cached off-thread coupe if ready, or spawns the coarse stand-in body at once
- * and swaps in the sculpted look as soon as the worker finishes (#255).
+ * and swaps in the sculpted look as soon as the worker finishes (falling back to synchronous sculpt on worker error or
+ * timeout, #255).
  */
 export function car(low: [number, number, number]): Making {
   const body = carBody(low)
@@ -1477,15 +1509,29 @@ export function car(low: [number, number, number]): Making {
     return { ...body, name: 'car', fine: [{ size: cachedFineCar.size, per: 4, low: [0, 0, 0], cells: cachedFineCar.cells }], seats, eye }
   }
   if (fineCarLoader) {
-    fineCarPending ??= fineCarLoader().then(({ cells, size }) => {
-      cachedFineCar = { cells, size }
-      return [{ size, per: 4, low: [0, 0, 0] as [number, number, number], cells }]
-    })
+    if (!fineCarPending) {
+      const loader = fineCarLoader
+      const timeoutMs = fineCarTimeoutMs
+      fineCarPending = new Promise<{ cells: Uint16Array; size: [number, number, number] }>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`fineCar loader timed out after ${timeoutMs} ms`)), timeoutMs)
+        let run: Promise<{ cells: Uint16Array; size: [number, number, number] }>
+        try { run = Promise.resolve(loader()) } catch (err) { clearTimeout(timer); reject(err); return }
+        run.then(
+          (res) => { clearTimeout(timer); if (res?.cells?.length && res?.size?.length === 3) resolve(res); else reject(new Error('invalid fineCar sculpt result')) },
+          (err) => { clearTimeout(timer); reject(err) },
+        )
+      }).then(({ cells, size }) => {
+        cachedFineCar = { cells, size }
+        fineCarPending = null
+        return [{ size, per: 4, low: [0, 0, 0] as [number, number, number], cells }]
+      }).catch(() => {
+        fineCarPending = null
+        return sculptFineCarSync()
+      })
+    }
     return { ...body, name: 'car', finePending: fineCarPending, seats, eye }
   }
-  const { cells, size } = sculptCoupe(FINE_CAR_SPEC)
-  cachedFineCar = { cells, size }
-  return { ...body, name: 'car', fine: [{ size, per: 4, low: [0, 0, 0], cells }], seats, eye }
+  return { ...body, name: 'car', fine: sculptFineCarSync(), seats, eye }
 }
 
 /** Alias kept for callers and `?living=finecar` (#61: every car wears a fine look). */

@@ -663,7 +663,9 @@ export async function boards(o: Needs): Promise<Boards> {
     if (!reuse) place(s)
     if (b.type === 'lettering') {
       s.faced ??= !asCells(s, [o.pose.x * M, o.pose.y * M, o.pose.z * M])
-      if (!reuse || !s.far || s.stale) { s.stale = false; paintFar(s, false) }
+      // Always repaint the far picture from `shape.runs` on stand/relay so a board whose damaged far face was
+      // already painted (clearing `stale`) before reset never stays broken from afar (#255).
+      paintFar(s, false)
       if (!again) keep()
       glow.board(b.id, litOf(b, s.shape!))
       glow.standing(b.id, (s.shape!.letters ?? []).filter((l): l is Laid => !!l).map((l) => l.squares.filter((q) => q.lit).map(() => true)))
