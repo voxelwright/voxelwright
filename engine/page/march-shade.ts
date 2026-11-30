@@ -15,6 +15,9 @@ import { SKY_LUT_WGSL, skyLutBindings } from './sky-lut.ts'
 import { GTAO_WGSL } from './gtao.ts'
 import { fineCellWgsl, treeCommonWgsl, VIS_PACK_WGSL } from './march-trace.ts'
 
+/** `?stepwalls=0` (#255): a far wall's steps lit a face at a time, as they were (for A/B at one camera). */
+const STEP_WALLS = new URLSearchParams(globalThis.location?.search ?? '').get('stepwalls') !== '0'
+
 export interface ShadeCodeDeps {
   GLOBALS: string
   SCREEN: string
@@ -535,6 +538,21 @@ fn sky(rd: vec3f, cloudWeight: f32) -> vec3f {
   return vec3f(col);
 }
 
+// A wall askew to the cells is steps: long faces that look one way, and where it steps a riser one cell wide that looks
+// another. Lit a face at a time, a riser takes the sun its wall does not, and a tower turned nine degrees from the
+// grid was striped down its height (the Pyramid from Columbus Ave, #255). This is the way the wall looks that the
+// face n of the cell c is a step in: the cell's other open side, where the met face ends at this cell and that side's
+// goes on. A wall's own corner (both go on) and a post or a fin (neither does) are lit as they stand.
+fn stepWall(c: vec3i, n: vec3i, L: u32) -> vec3i {
+  let t = vec3i(n.z, 0, n.x);
+  let openA = !solidAt(c + t, L);
+  if (openA == !solidAt(c - t, L)) { return n; }
+  let n2 = select(-t, t, openA);
+  if (solidAt(c - n2, L) && !solidAt(c - n2 + n, L)) { return n; }
+  if (!solidAt(c - n, L) || solidAt(c - n + n2, L)) { return n; }
+  return n2;
+}
+
 fn worldSolid(q: vec3f) -> bool {
   let lv1 = g.level[1];
   let rel1 = (q - lv1.boxMin) * lv1.scale;
@@ -774,7 +792,10 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   if (ground && faced && shadows == 1u && abs(n.y) < 0.5) {
     let c = hit.cell - lvh.cells;
     let kerb = ${world.options.surveyedWalls ? 'stuff == 7u && ((kindAt(c + vec3i(n) - vec3i(0, 1, 0), hit.level) & 15u) == 6u || (kindAt(c + vec3i(n) * 2 - vec3i(0, 1, 0), hit.level) & 15u) == 6u)' : 'false'};
-    if (!kerb && !solidAt(c + vec3i(0, 1, 0), hit.level) && solidAt(c + vec3i(n) - vec3i(0, 1, 0), hit.level)) {
+    // (In far cells the ground before the step is two cells deep at least. A tower that draws in as it rises is a
+    // ledge one cell deep every storey or two: lit as ground, each was a bright line across a wall in shade, #255.)
+    let ledge = ${world.options.surveyedWalls && STEP_WALLS ? 'hit.level > 2u && !solidAt(c + vec3i(n) * 2 - vec3i(0, 1, 0), hit.level)' : 'false'};
+    if (!kerb && !ledge && !solidAt(c + vec3i(0, 1, 0), hit.level) && solidAt(c + vec3i(n) - vec3i(0, 1, 0), hit.level)) {
       at = (vec3f(c) + vec3f(0.5, 1.0, 0.5)) / lvh.scale + lvh.boxMin;
       n = vec3f(0.0, 1.0, 0.0);
       face = n;
@@ -825,6 +846,33 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       face = n;
       at += n * (0.85/lvh.scale);
       slope = true;
+    }
+  }` : ''}
+  // Past the near fit's reach (cells of 80 cm and more) a step's riser is lit as the wall it is a step in (stepWall).
+  // A cell met with no face (the ray was already in it where its level's box begins, which at 410 m is the Pyramid
+  // from Columbus Ave) was lit as if it looked at the eye, a bright speck on a wall in shade: it is given the face it
+  // shows the eye, its top where that is open and the eye over it, else the open side nearest the eye.
+  // Whatever a building is made of: a tower that draws in as it rises has a row of roofing at every ledge.
+  // By day only: it is the sun that tells the faces apart. Not at a level's very edge, past which a cell reads as air.
+  var stepped = false;
+  ${world.options.surveyedWalls && STEP_WALLS ? `if (!slope && hit.level > 2u && g.sun.y > 0.0 && (hit.kind & 64u) == 0u && (stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u) && (!faced || abs(hit.n.y) < 0.5)) {
+    let c = hit.cell - lvh.cells;
+    if (all(c >= vec3i(1)) && all(c < vec3i(lvh.boxSize) - vec3i(1))) {
+      var met = vec3i(hit.n);
+      if (!faced) {
+        let ax = vec3i(select(1, -1, rd.x > 0.0), 0, 0);
+        let az = vec3i(0, 0, select(1, -1, rd.z > 0.0));
+        let nearer = abs(rd.x) >= abs(rd.z);
+        if (-rd.y > max(abs(rd.x), abs(rd.z)) && !solidAt(c + vec3i(0, 1, 0), hit.level)) { met = vec3i(0, 1, 0); }
+        else if (!solidAt(c + select(az, ax, nearer), hit.level)) { met = select(az, ax, nearer); }
+        else if (!solidAt(c + select(ax, az, nearer), hit.level)) { met = select(ax, az, nearer); }
+      }
+      if (met.y == 0 && any(met != vec3i(0))) { met = stepWall(c, met, hit.level); }
+      if (any(met != vec3i(hit.n)) && any(met != vec3i(0))) {
+        n = vec3f(met);
+        face = n;
+        stepped = true;
+      }
     }
   }` : ''}
   var albedo = paint(paintKind, hit.cell * i32(1u << hit.level), face, select(0.0, 1.0, hit.level == 0u && faced), qc, select(0.0, 1.0 / (max(hit.t, 1.0) * g.pixel), hit.level == 0u && faced));

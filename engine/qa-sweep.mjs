@@ -264,6 +264,135 @@ async function renderContactSheet(browser, tiles, { viewportName, target, outPat
   }
 }
 
+/**
+ * The world's own canvas (no HUD) as luminance and brightest channel, 0 to 255 a pixel, and its mean colour, resampled so that a unit of
+ * the view's tangent is `pxPerTan` pixels: a picture's measure is then the same on a phone as on a desktop. `box`
+ * (tangents from the middle of the view: right and up positive) takes a part of it, `pad` pixels wider each way.
+ */
+async function worldPixels(page, { pxPerTan, box = null, pad = 0 }) {
+  return page.evaluate(async ({ pxPerTan, box, pad }) => {
+    const e = globalThis.engine
+    const holdId = e.recorder?.beginHold?.('worldPixels') ?? null
+    try {
+      const canvas = document.querySelector('body > canvas') ?? document.querySelector('canvas')
+      await new Promise((done) => requestAnimationFrame(done))
+      const picture = new Image()
+      picture.src = canvas.toDataURL('image/png')
+      await picture.decode()
+      const tanHalf = e.view().tanHalf, k = (pxPerTan * 2 * tanHalf) / canvas.height
+      const W = Math.round(canvas.width * k), H = Math.round(canvas.height * k)
+      const oc = new OffscreenCanvas(W, H), ctx = oc.getContext('2d', { willReadFrequently: true })
+      ctx.imageSmoothingQuality = 'high'
+      ctx.drawImage(picture, 0, 0, W, H)
+      const x0 = box ? Math.max(0, Math.round(W / 2 + box.right[0] * pxPerTan) - pad) : 0
+      const x1 = box ? Math.min(W, Math.round(W / 2 + box.right[1] * pxPerTan) + pad) : W
+      const y0 = box ? Math.max(0, Math.round(H / 2 - box.up[1] * pxPerTan) - pad) : 0
+      const y1 = box ? Math.min(H, Math.round(H / 2 - box.up[0] * pxPerTan) + pad) : H
+      const w = x1 - x0, h = y1 - y0
+      if (w < 1 || h < 1) return { w: 0, h: 0, luma: [], peak: [], mean: [0, 0, 0] }
+      const d = ctx.getImageData(x0, y0, w, h).data
+      const luma = new Array(w * h), peak = new Array(w * h), mean = [0, 0, 0]
+      for (let i = 0, q = 0; i < d.length; i += 4, q++) {
+        luma[q] = Math.round(d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114)
+        peak[q] = Math.max(d[i], d[i + 1], d[i + 2])
+        mean[0] += d[i]; mean[1] += d[i + 1]; mean[2] += d[i + 2]
+      }
+      return { w, h, luma, peak, mean: mean.map((v) => Math.round((v / (w * h)) * 10) / 10) }
+    } finally {
+      if (holdId !== null) e.recorder?.endHold?.(holdId)
+    }
+  }, { pxPerTan, box, pad })
+}
+
+/**
+ * The share of a picture's pixels (inside `pad`) that stand out from the median of the 7 by 7 round them by more than
+ * `by` levels: dashes and speckle, a pixel or two wide, on a face that should be one tone. A soft shadow or a slow
+ * gradient across the face gives none.
+ */
+export function speckleShare({ w, h, luma }, pad = 3, by = 14) {
+  let out = 0, all = 0
+  const win = new Array(49)
+  for (let y = pad; y < h - pad; y++) for (let x = pad; x < w - pad; x++) {
+    let n = 0
+    for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) win[n++] = luma[(y + dy) * w + x + dx]
+    win.sort((a, b) => a - b)
+    if (Math.abs(luma[y * w + x] - win[24]) > by) out++
+    all++
+  }
+  return all ? out / all : 0
+}
+
+/** The largest patch of joined pixels no channel of which is over `under`, as a share of the picture: a hole of pure black. */
+export function blackIsland({ w, h, peak }, under = 8) {
+  const seen = new Uint8Array(w * h)
+  let most = 0, at = null
+  const stack = []
+  for (let i = 0; i < w * h; i++) {
+    if (seen[i] || peak[i] > under) continue
+    let size = 0, sx = 0, sy = 0
+    stack.push(i); seen[i] = 1
+    while (stack.length) {
+      const q = stack.pop(), x = q % w, y = (q - x) / w
+      size++; sx += x; sy += y
+      if (x > 0 && !seen[q - 1] && peak[q - 1] <= under) { seen[q - 1] = 1; stack.push(q - 1) }
+      if (x < w - 1 && !seen[q + 1] && peak[q + 1] <= under) { seen[q + 1] = 1; stack.push(q + 1) }
+      if (y > 0 && !seen[q - w] && peak[q - w] <= under) { seen[q - w] = 1; stack.push(q - w) }
+      if (y < h - 1 && !seen[q + w] && peak[q + w] <= under) { seen[q + w] = 1; stack.push(q + w) }
+    }
+    if (size > most) { most = size; at = [Math.round((sx / size / w) * 100) / 100, Math.round((sy / size / h) * 100) / 100] }
+  }
+  return { share: w * h ? most / (w * h) : 0, pixels: most, at }
+}
+
+/**
+ * After the eye is put somewhere else. `still` alone passes at once there: the world has not yet asked for the new
+ * place's sectors (#255: the viaduct's picture was taken half a second after the move, of a world that asked for
+ * 1648 sectors half a second later, and a charcoal building stood in it as a plain black slab). Waits for the world
+ * to ask (a second and a half at most, for a place it holds already), then until it is still.
+ */
+async function arrive(page, limit = 35_000) {
+  await page.waitForFunction(() => globalThis.engine.world.stats.wanted > 0, null, { timeout: 1500 }).catch(() => {})
+  await still(page, { limit }).catch(() => {})
+}
+
+/** The most of a daytime picture one patch of pure black may be: over it, something is unlit or not there (#255). */
+const BLACK_ISLAND_MOST = 0.002
+async function blackHole(page, check, where) {
+  const hole = blackIsland(await worldPixels(page, { pxPerTan: 300 }))
+  check(hole.share <= BLACK_ISLAND_MOST, `no patch of pure black in the world by day, ${where} (largest ${(hole.share * 100).toFixed(3)}% of the picture${hole.at ? ` at ${hole.at.join(', ')}` : ''}; at most ${BLACK_ISLAND_MOST * 100}%)`)
+}
+
+/**
+ * #255: the Transamerica Pyramid's north-west face from a fixed eye 60 m over Columbus Ave, 430 m off, where it is
+ * cells of 1.6 m turned from the grid: steps, whose risers took the afternoon sun their wall did not, and the face
+ * was striped down its height. The eye flies, so no body is in the picture. `face` is a box well inside that face
+ * (tangents of the view). Returns the share of it that is dashes or speckle at two hours: with the face in shade
+ * and its risers lit, and with both lit.
+ */
+const PYRAMID_EYE = { x: 52308, y: 60, z: 66502, yaw: 2.2, pitch: 0.12 }
+const PYRAMID_FACE = { right: [0.0647, 0.0893], up: [0.0585, 0.197] }
+const PYRAMID_SPECKLE_MOST = 0.018
+async function pyramidSpeckle(page) {
+  const was = await page.evaluate((eye) => {
+    const e = globalThis.engine
+    if (e.alive.riding) e.alive.mount(null)
+    if (e.me.on) e.me.walk(false)
+    Object.assign(e.pose, eye)
+    return e.hour
+  }, PYRAMID_EYE)
+  await arrive(page)
+  const shares = []
+  for (const hour of [14, 15.5]) {
+    await page.evaluate((h) => { globalThis.engine.hour = h }, hour)
+    await sleep(400)
+    await still(page, { sun: true, limit: 20_000 }).catch(() => {})
+    await sleep(1800)
+    shares.push(Math.round(speckleShare(await worldPixels(page, { pxPerTan: 650, box: PYRAMID_FACE, pad: 3 })) * 10000) / 10000)
+  }
+  await page.evaluate((was) => { globalThis.engine.hour = was }, was)
+  return shares
+}
+
 /** Collects a compact snapshot of live engine health, FPS, memory, and anomalies. */
 async function readTelemetry(page) {
   return page.evaluate(() => {
@@ -944,7 +1073,7 @@ const SCENARIO_DEFS = [
         return { mode: 'city-viaduct', deckY, groundY: g }
       }, { target, isPortrait: vp.width < vp.height })
 
-      await still(page, { limit: 35_000 }).catch(() => {})
+      await arrive(page)
       await sleep(500)
       const onDeck = await page.evaluate(() => {
         const e = globalThis.engine
@@ -954,6 +1083,16 @@ const SCENARIO_DEFS = [
       check(Number.isFinite(onDeck.poseY) && onDeck.poseY > -100, `elevated highway/viaduct stable (${bridgeRes.mode}, y=${onDeck.poseY})`)
       notes.push(`bridge check mode: ${bridgeRes.mode}`)
       await snap('viaduct-bridge', true)
+      if (target !== 'city') {
+        await blackHole(page, check, 'from the viaduct')
+        // The picture is of the place as it is: nothing more is asked for once it is taken.
+        const after = await page.evaluate(async () => {
+          await new Promise((r) => setTimeout(r, 1200))
+          const s = globalThis.engine.world.stats
+          return { wanted: s.wanted, stale: s.stale }
+        })
+        check(after.wanted === 0 && after.stale === 0, `the viaduct's picture is of a settled world (${after.wanted} sectors asked for and ${after.stale} stale a second after it)`)
+      }
       await page.evaluate(() => { if (globalThis.engine.me.on) globalThis.engine.me.walk(false) })
     },
   },
@@ -1137,6 +1276,11 @@ const SCENARIO_DEFS = [
     id: 'living-city-pedestrians',
     title: 'Living City & Pedestrians',
     async run({ page, target, check, notes, snap }) {
+      if (target !== 'city') {
+        const speckle = await pyramidSpeckle(page)
+        check(Math.max(...speckle) <= PYRAMID_SPECKLE_MOST, `the Pyramid's face is one tone from 430 m, not striped (speckle ${speckle.join(', ')} of its pixels at 14:00, 15:30; at most ${PYRAMID_SPECKLE_MOST})`)
+        await snap('pyramid', false)
+      }
       const before = await page.evaluate((target) => {
         const e = globalThis.engine
         if (e.alive.riding) e.alive.mount(null)
@@ -1150,7 +1294,7 @@ const SCENARIO_DEFS = [
         }
         return { pedGlitches, insideSolid }
       }, target)
-      await still(page, { limit: 35_000 }).catch(() => {})
+      await arrive(page)
       await page.evaluate(() => {
         const e = globalThis.engine
         const baseX = e.pose.x, baseZ = e.pose.z
@@ -1394,7 +1538,7 @@ const SCENARIO_DEFS = [
           if (e.alive.riding) e.alive.mount(null)
           Object.assign(e.pose, { x: 52308, y: 24, z: 66502, yaw: 2.20, pitch: -0.04 })
         })
-        await still(page, { limit: 30_000 }).catch(() => {})
+        await arrive(page, 30_000)
         await page.evaluate(() => {
           const e = globalThis.engine
           const g = e.ground(e.pose.x, e.pose.z)
@@ -1470,6 +1614,25 @@ const SCENARIO_DEFS = [
       }
       const nightShot = await snap('night-rain-gi', true)
       check((nightShot?.mean ?? 0) >= 0.085, `night street lighting stays legible (mean=${nightShot?.mean ?? '-'})`)
+      if (target !== 'city') {
+        // The body hides the street behind it (#255: rain's streaks over the coat read as a body seen through). Its
+        // coat is brown and the wet street by night is grey to blue: the middle of its back is far redder than blue.
+        const back = await page.evaluate(() => {
+          const e = globalThis.engine, b = e.me?.on ? e.playHud?.body?.() : null
+          if (!b) return null
+          const t = e.view().tanHalf, at = (x, y) => [((x / innerWidth) - 0.5) * 2 * t * (innerWidth / innerHeight), (0.5 - y / innerHeight) * 2 * t]
+          const w = b.right - b.left, h = b.bottom - b.top
+          const lo = at(b.left + w * 0.35, b.top + h * 0.5), hi = at(b.left + w * 0.65, b.top + h * 0.28)
+          return { right: [lo[0], hi[0]], up: [lo[1], hi[1]] }
+        })
+        if (back) {
+          const coat = await worldPixels(page, { pxPerTan: 650, box: back })
+          const warm = coat.mean[0] / Math.max(coat.mean[2], 1)
+          check(coat.w > 0 && warm >= 1.25, `the body is opaque by night in rain: its coat's back is its own brown (red over blue ${warm.toFixed(2)}, mean ${coat.mean.join('/')}; a street seen through it is under 1.1)`)
+        } else {
+          notes.push('no body on foot at the night picture: its opacity was not measured')
+        }
+      }
       if (vp.phone) {
         const cueOverlaps = await page.evaluate((requireCue) => {
           const cues = [...document.querySelectorAll('#cues p')].filter((el) => {
@@ -1559,6 +1722,11 @@ const SCENARIO_DEFS = [
       check(postHud.routeStops === 0, `no stale DoorSmash GPS route active post-reset (routeStops=${postHud.routeStops})`)
       notes.push(`soak=${soakS}s resets=${resetCycles} heap=${memBefore ?? '-'}->${memAfter ?? '-'}MB`)
       await checkSocialPromptClearOfBody(page, check, 'post-reset-soak')
+      if (target !== 'city') {
+        const left = await page.evaluate(() => { const s = globalThis.engine.world.stats; return { wanted: s.wanted, stale: s.stale, dropping: globalThis.engine.dropping } })
+        check(left.wanted === 0 && left.stale === 0 && left.dropping === 0, `nothing of the world is left to make after the resets (${left.wanted} sectors asked for, ${left.stale} stale, ${left.dropping} falling)`)
+        await blackHole(page, check, 'after the resets')
+      }
       await snap('post-reset-soak', true)
     },
   },
