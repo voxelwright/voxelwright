@@ -394,9 +394,11 @@ fn pane(in: Out) -> bool { return (in.kind & 15u) == 11u && dot(in.facing, in.se
 // Only the pane nearest the eye is drawn at a pixel (#255): its depth is laid first, and the tint and the glint are
 // drawn only where a face is at it. A curved pane of finer cells is a stair that is jagged across it too, and the
 // faces of every step, and of the far windows seen through the near one, each tinted the picture and each added its
-// mirror again: white dashes and the cabin's far glass glowing through a car's rear window.
+// mirror again: white dashes and the cabin's far glass glowing through a car's rear window. Only from outside the
+// piece: a pane's depth in front of the world tells the TAA (march patchVelocity) a moving thing is there, which keeps
+// no history, and from the seat the whole street through the windscreen shimmered.
 @fragment fn fs_near(in: Out) -> @location(0) vec4f {
-  if (!pane(in)) { discard; }
+  if (!pane(in) || eyeInsidePiece()) { discard; }
   return vec4f(0.0);
 }
 // How much a pane mirrors. In cells finer than the world's a sloping pane is a stair of small faces, half of them seen
