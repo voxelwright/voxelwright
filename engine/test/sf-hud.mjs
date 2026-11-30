@@ -1185,7 +1185,7 @@ try {
         const page = await context.newPage()
         await page.goto(`${site.url}/sf/index.html?hud=classic`)
         const up = await until(page, () => !!globalThis.engine?.playHud, 300_000)
-        const got = up ? await page.evaluate(() => ({ mode: globalThis.engine.playHud.mode, html: document.documentElement.dataset.hud ?? null, realm: document.querySelector('#realm')?.dataset.hud ?? null, wheel: !!document.querySelector('#realm .wheel') })) : null
+        const got = up ? await page.evaluate(() => ({ mode: globalThis.engine.playHud.mode, html: document.documentElement.dataset.hud ?? null, realm: document.querySelector('div#realm')?.dataset.hud ?? null, wheel: !!document.querySelector('#realm .wheel') })) : null
         check(!!got && got.mode === 'wheel' && got.html === 'wheel' && got.realm === 'wheel' && got.wheel, `?hud=classic gives the default HUD, the wheel (${JSON.stringify(got)})`)
         await page.close()
       }
