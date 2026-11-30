@@ -7,7 +7,8 @@
 // its lamps:
 //   - the body is what the picture loses when the people are not drawn, inside the box round its feet and head;
 //   - by night its mean luminance (linear) is over a floor: a figure, its form and its clothes, not a cut-out;
-//   - by night it stays well under the same body by day: readable, not glowing.
+//   - by night it stays well under the same body by day, and its brightest pixels (skin, an edge) stay low: readable,
+//     not glowing.
 //
 //   node test/people-night.mjs [--out dir]
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -15,9 +16,10 @@ import { resolve } from 'node:path'
 import { arg, start, still } from './kit.mjs'
 
 /** eb16f00d, before (#255): by night the body mid-block averaged 0.0048 and 0.0049 (linear luminance, two runs), the
- * street round it 0.0095, the body by day 0.031. After, with a person's own night light (people.ts): 0.0096, 0.30 of
- * its luminance by day. */
-const NIGHT_BODY = 0.0075, NIGHT_MOST = 0.6
+ * street round it 0.0095, the body by day 0.031. After, with a person's own night light (people.ts): 0.0094 to 0.0096,
+ * 0.30 of its luminance by day, and its brightest pixels (the 99th percentile of the brightest channel: the neck, a
+ * hand, an edge) 0.12, against 0.21 by day. */
+const NIGHT_BODY = 0.0075, NIGHT_MOST = 0.45, NIGHT_TOP = 0.16
 
 const out = arg('out', '') && resolve(arg('out', ''))
 if (out) mkdirSync(out, { recursive: true })
@@ -101,11 +103,14 @@ try {
     }
     const stats = (p) => {
       let lum = 0, peak = 0
+      const peaks = []
       for (const i of body) {
         const r = linear(p.data[i]), g = linear(p.data[i + 1]), b = linear(p.data[i + 2])
-        lum += 0.2126 * r + 0.7152 * g + 0.0722 * b; peak += Math.max(r, g, b)
+        lum += 0.2126 * r + 0.7152 * g + 0.0722 * b; peak += Math.max(r, g, b); peaks.push(Math.max(r, g, b))
       }
-      return { lum: lum / Math.max(body.length, 1), peak: peak / Math.max(body.length, 1) }
+      peaks.sort((x, y) => x - y)
+      // The brightest of it: the 99th percentile of each pixel's brightest channel (a neck, a hand, an edge).
+      return { lum: lum / Math.max(body.length, 1), peak: peak / Math.max(body.length, 1), top: peaks[Math.floor(peaks.length * 0.99)] ?? 0 }
     }
     // The street round it by night, for scale: the middle of the picture with the people off.
     let street = 0, count = 0
@@ -115,9 +120,10 @@ try {
     }
     return { pixels: body.length, day: stats(a), night: stats(n), street: street / count }
   }, [box, ...day, ...night])
-  console.log(`  the body over ${m.pixels} pixels: by day luminance ${m.day.lum.toFixed(4)} (brightest ${m.day.peak.toFixed(4)}), by night ${m.night.lum.toFixed(4)} (brightest ${m.night.peak.toFixed(4)}); the street round it by night ${m.street.toFixed(4)}`)
+  console.log(`  the body over ${m.pixels} pixels: by day luminance ${m.day.lum.toFixed(4)} (brightest ${m.day.peak.toFixed(4)}), by night ${m.night.lum.toFixed(4)} (brightest ${m.night.peak.toFixed(4)}, its 99th percentile ${m.night.top.toFixed(4)}, by day ${m.day.top.toFixed(4)}); the street round it by night ${m.street.toFixed(4)}`)
   check(m.pixels > 4000, `the body is found in the chase camera's picture (${m.pixels} pixels)`)
   check(m.night.lum >= NIGHT_BODY, `by night the body reads as a figure: its mean luminance ${m.night.lum.toFixed(4)} (linear, at least ${NIGHT_BODY}), the street round it ${m.street.toFixed(4)}`)
   check(m.night.lum <= NIGHT_MOST * m.day.lum, `and it does not glow: ${(m.night.lum / m.day.lum).toFixed(2)} of its luminance by day (at most ${NIGHT_MOST})`)
+  check(m.night.top <= NIGHT_TOP, `nor does skin or an edge: the brightest of it by night ${m.night.top.toFixed(3)} (99th percentile of the brightest channel, linear, at most ${NIGHT_TOP}; by day ${m.day.top.toFixed(3)})`)
 } catch (e) { check(false, `the page: ${e.message}`) }
 await finish('people-night')

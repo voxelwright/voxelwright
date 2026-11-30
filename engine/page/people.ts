@@ -282,7 +282,7 @@ struct Lit { @location(0) colour: vec4f, @builtin(frag_depth) depth: f32 }
     let toEye = max(dot(facing, -rd), 0.0);
     let bright = max(albedo.r, max(albedo.g, albedo.b));
     col += albedo / (1.0 + 3.0 * bright) * PEOPLE_NIGHT_FILL * (0.4 + 0.6 * toEye) * open * night;
-    col += (PEOPLE_NIGHT_EDGE + albedo * 0.25) * pow(1.0 - toEye, 2.0) * (0.6 + 0.4 * max(facing.y, 0.0)) * night;
+    col += (PEOPLE_NIGHT_EDGE + albedo / (1.0 + 3.0 * bright) * 0.25) * pow(1.0 - toEye, 2.0) * (0.6 + 0.4 * max(facing.y, 0.0)) * night;
     if (made == ${HAIR}u) { col += PEOPLE_NIGHT_SHEEN * (0.5 + 0.5 * max(facing.y, 0.0)) * night; }
   }
   if (localLights.info.x > 0u) {
