@@ -12,7 +12,8 @@
 // In the real page (Chrome, WebGPU), mounted, from the chase camera:
 //   - the roof's colour is read as HSL saturation and hue, as the photograph is measured;
 //   - at noon and at five (when the coat turned it lilac), the roof keeps its red;
-//   - at night each tail lamp glows as a round lens, not a strip, and over more while the brakes are held.
+//   - at night each tail lamp glows as a round lens, not a strip, and over more while the brakes are held;
+//   - at night the paint away from the lamps is dark, as the street it stands in is, braking or not.
 //
 //   node test/car-rear.mjs [--out dir]
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -25,6 +26,10 @@ import { arg, start, still } from './kit.mjs'
  * and 0.18 at 315 (lilac) at five; at night a lit strip each side, 0.09 to 0.22 as high as wide. After: 0.10 m, 2,
  * 14 cells, 0.125 m, 91 %, none; 0.57 at 357 and 0.31 at 346; a round lens 8 % of the car high, 0.89 as high as wide. */
 const LAMP_HIGH = 0.09, PIPE_WIDE = 0.11, VALANCE_ACROSS = 0.85, ROOF_SAT = 0.53, DUSK_SAT = 0.25, LIT_TALL = 0.05, LIT_ROUND = 0.6
+/** bf91001a, before (#255): by night the body away from its lamps shone a flat red, its brightest channel 0.37 on
+ * average (linear), from the bodies' night fill 13 times the world's and the town's lamps summed on every face. With
+ * only the fill put right it was 0.16, with only the lamps 0.33; after both 0.10 (the town's lamps on its top). */
+const NIGHT_PAINT = 0.13
 
 const K = COUPE_KINDS, LAMP = 15, PAINT = 12 | (16 << 8) | 128
 const out = arg('out', '') && resolve(arg('out', ''))
@@ -165,6 +170,22 @@ try {
     // A lamp glowing: a red pixel at the top of the scale, which paint lit by night (to about 210) never is; in each half
     // of the car's lower two thirds.
     const lit = (data, i) => data[i] >= 250 && data[i] > 2 * data[i + 1] && data[i] > 2 * data[i + 2]
+    // The paint by night away from its lamps: what is of the car by day, outside a box round each side's lit lamp
+    // grown by an eighth of the car's width (the lamp's own spill on the paint beside it is wanted); the mean of each
+    // pixel's brightest channel, linear. A car by night is lit by the street, not by itself.
+    const linear = (v) => { const c = v / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4 }
+    const paint = (data) => {
+      const box = [[x1, y1, x0, y0], [x1, y1, x0, y0]], grow = W / 8
+      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (lit(data, (y * w + x) * 4)) { const b = box[x < x0 + W / 2 ? 0 : 1]; b[0] = Math.min(b[0], x); b[1] = Math.min(b[1], y); b[2] = Math.max(b[2], x); b[3] = Math.max(b[3], y) }
+      const near = (x, y) => box.some((b) => b[2] >= b[0] && x >= b[0] - grow && x <= b[2] + grow && y >= b[1] - grow && y <= b[3] + grow)
+      let sum = 0, count = 0
+      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+        const i = (y * w + x) * 4
+        if (!car(i) || near(x, y)) continue
+        sum += Math.max(linear(data[i]), linear(data[i + 1]), linear(data[i + 2])); count++
+      }
+      return { mean: sum / Math.max(count, 1), count }
+    }
     const area = (data) => { const half = [0, 0]; for (let y = Math.round(y0 + 0.3 * H); y < y1; y++) for (let x = x0; x < x1; x++) if (lit(data, (y * w + x) * 4)) half[x < x0 + W / 2 ? 0 : 1]++; return half.map((v) => (100 * v) / (W * H)) }
     // The lit lamp's shape each side: how many rows have three lit pixels or more (of the car's height), and that over
     // the widest lit row. A round lens is about as tall as it is wide; a strip is far wider.
@@ -178,7 +199,7 @@ try {
       }
       return { tall: rows / H, round: rows / Math.max(wide, 1) }
     })
-    return { car: [x0, y0, W, H], roof: roof(d), dusk: roof(e.data), night: area(n.data), lamps: shape(n.data), brake: area(s.data) }
+    return { car: [x0, y0, W, H], roof: roof(d), dusk: roof(e.data), night: area(n.data), lamps: shape(n.data), brake: area(s.data), paint: paint(n.data), braked: paint(s.data) }
   }, [day, bare, night, brake, dusk])
   console.log(`  the car at ${m.car.join(', ')} (x, y, width, height in pixels); its roof ${m.roof.rgb.join(', ')} over ${m.roof.count} pixels`)
   kit.check(m.car[2] > 200 && m.car[3] > 150 && m.roof.count > 500, 'the car is found in the chase camera\'s picture')
@@ -186,6 +207,7 @@ try {
   kit.check(m.roof.sat >= ROOF_SAT && red(m.roof.hue), `at noon its roof keeps its red: saturation ${m.roof.sat.toFixed(2)} (at least ${ROOF_SAT}), hue ${m.roof.hue.toFixed(0)} degrees (335 to 15)`)
   kit.check(m.dusk.sat >= DUSK_SAT && red(m.dusk.hue), `at five too, not lilac: ${m.dusk.rgb.join(', ')}, saturation ${m.dusk.sat.toFixed(2)} (at least ${DUSK_SAT}), hue ${m.dusk.hue.toFixed(0)} degrees (335 to 15)`)
   kit.check(m.lamps.every((l) => l.tall >= LIT_TALL && l.round >= LIT_ROUND), `at night each tail lamp glows as a round lens: ${m.lamps.map((l) => `${(100 * l.tall).toFixed(1)} % of the car high, ${l.round.toFixed(2)} as high as wide`).join('; ')} (at least ${100 * LIT_TALL} % and ${LIT_ROUND})`)
+  kit.check(m.paint.count > 5000 && m.braked.count > 5000 && Math.max(m.paint.mean, m.braked.mean) <= NIGHT_PAINT, `at night the paint away from the lamps is dark: its brightest channel ${m.paint.mean.toFixed(3)} on average, ${m.braked.mean.toFixed(3)} braking (linear, at most ${NIGHT_PAINT}; over ${m.paint.count} and ${m.braked.count} pixels)`)
   kit.check([0, 1].every((i) => m.brake[i] >= 2 * m.night[i]), `held on the brakes they glow brighter, over ${m.brake.map((v) => v.toFixed(2)).join(' % and ')} % of the car against ${m.night.map((v) => v.toFixed(2)).join(' % and ')} % (at least twice as much)`)
 } catch (e) { kit.check(false, `the page: ${e.message}`) }
 await kit.finish('car-rear')
