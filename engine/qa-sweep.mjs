@@ -1520,8 +1520,8 @@ const SCENARIO_DEFS = [
                   const r = Math.hypot(x + 0.5 - sx / 2, z + 0.5 - sz / 2)
                   if (y <= 8 && r <= 7 && (r > 5 || y < 2 || y > 6)) put(x, y, z, y === 5 || y === 6 ? white : red)
                   else if (y === 9 && r <= 5) put(x, y, z, dark)
-                  else if (y >= 10 && y <= 18 && Math.abs(Math.abs(x + 0.5 - sx / 2) - 3) < 0.6 && Math.abs(Math.abs(z + 0.5 - sz / 2) - 3) < 0.6) put(x, y, z, red)
-                  else if ((y === 14 || y === 18) && r <= 4.3 && r >= 3) put(x, y, z, red)
+                  else if (y >= 10 && y <= 18 && Math.abs(Math.abs(x + 0.5 - sx / 2) - 2.5) < 0.6 && Math.abs(Math.abs(z + 0.5 - sz / 2) - 2.5) < 0.6) put(x, y, z, red)
+                  else if (y === 18 && r <= 3.6) put(x, y, z, red)
                   else if (y >= 19 && y <= 21 && r <= 2.2) put(x, y, z, red)
                   else if (y >= 22 && r <= 1.2) put(x, y, z, lamp)
                 }
