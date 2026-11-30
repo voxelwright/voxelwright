@@ -618,8 +618,14 @@ mod tests {
                 } else {
                     (0.0, 0.0)
                 };
-                crowd.field_mut(FIELD_PREF_VX)[i] = pvx;
-                crowd.field_mut(FIELD_PREF_VZ)[i] = pvz;
+                // A ring heading for exact antipodes is a perfect tie that ORCA keeps; x86 and arm round it
+                // differently (10 of 200 crossed on the x86 CI runner, all on arm). As RVO2's own examples do, nudge
+                // each preferred velocity by a tiny fixed amount per agent and step so the tie breaks the same on both.
+                let h = ((i * 7919 + step * 104_729) as u32).wrapping_mul(2_654_435_761);
+                let jx = ((h >> 8) & 0xffff) as f32 * (1.0 / 65_536.0) - 0.5;
+                let jz = ((h >> 24) & 0xff) as f32 * (1.0 / 256.0) - 0.5;
+                crowd.field_mut(FIELD_PREF_VX)[i] = pvx + jx * 0.02;
+                crowd.field_mut(FIELD_PREF_VZ)[i] = pvz + jz * 0.02;
             }
             let t0 = Instant::now();
             crowd.step(n, dt, tau, None);
