@@ -19,14 +19,15 @@ export const TOOL_ICONS: Record<string, string> = {
   Cutter: CLEAVE,
   Brick: '<rect x="4" y="5" width="26" height="10" rx="1.5"/><rect x="33" y="5" width="27" height="10" rx="1.5"/><rect x="4" y="18" width="12" height="10" rx="1.5"/><rect x="19" y="18" width="26" height="10" rx="1.5"/><rect x="48" y="18" width="12" height="10" rx="1.5"/>',
   // The weapons (#166, combat-tools.ts): a hilt and its blade of light; a rifle; a tube on the shoulder; a beam
-  // that bounces; a hook on its line; a racket and its ball, the ball at the head's shoulder (apart from it, it read as a
-  // stray dot on the pie, #255).
+  // that bounces; a hook on its line; a racket and its ball, the ball on its throat (apart from the racket, it read as a
+  // stray dot on the pie, #255). The racket is strung, oval, and joins its handle by a throat: a ring on a stick read as a
+  // magnifying glass (#255).
   Lightsaber: '<rect x="2" y="13" width="16" height="6" rx="2"/><rect x="17" y="12" width="3" height="8" rx="1"/><rect x="21" y="14.5" width="40" height="3" rx="1.5"/><rect x="19" y="13.5" width="43" height="5" rx="2.5" fill-opacity=".35"/>',
   Rifle: '<path d="M2 16l8-4h30v-2h14v2h8v4H40l-4 3h-8l-3 6h-6l2-6H10l-8 3z"/><rect x="28" y="7" width="8" height="3" rx="1"/>',
   Rocket: '<rect x="6" y="11" width="44" height="9" rx="2"/><path d="M50 9h6l4 6.5-4 6.5h-6z"/><rect x="18" y="20" width="5" height="8" rx="1"/><path d="M6 12L1 9v13l5-3z" fill-opacity=".55"/>',
   Laser: '<rect x="2" y="12" width="18" height="8" rx="2"/><path d="M20 15h18l10-10 2 2-10 10 2 2H20z"/><path d="M48 5l12 22" stroke="#fff" stroke-width="2" stroke-linecap="round" fill="none" stroke-opacity=".6"/>',
   Grapple: '<path d="M4 28C14 20 26 14 40 12" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/><path d="M44 4v18M44 22c-5 0-8-3-8-7M44 22c5 0 8-3 8-7M44 4l-4 4M44 4l4 4" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/>',
-  Tennis: '<ellipse cx="27" cy="13" rx="12" ry="10" fill="none" stroke="#fff" stroke-width="3"/><path d="M19 9h16M17 13h20M19 17h16M23 5v16M27 3v20M31 5v16" stroke="#fff" stroke-width="1" stroke-opacity=".6"/><rect x="36" y="20" width="16" height="4" rx="2" transform="rotate(30 36 20)"/><circle cx="45" cy="6.5" r="6"/><path d="M41.2 1.9c2.6 2.4 2.6 6.8 0 9.2" fill="none" stroke="#0c0e14" stroke-width="1.2" stroke-opacity=".5"/>',
+  Tennis: '<ellipse cx="19" cy="15" rx="15" ry="11" fill="none" stroke="#fff" stroke-width="3"/><path d="M11 6.5v17M15 5v20M19 4.5v21M23 5v20M27 6.5v17M7 10h24M5.5 15h27M7 20h24" fill="none" stroke="#fff" stroke-width="1.4" stroke-opacity=".8"/><path d="M32 9.5L42 15l-10 5.5" fill="none" stroke="#fff" stroke-width="2.6" stroke-linejoin="round"/><rect x="41" y="13" width="21" height="4" rx="2"/><rect x="50" y="12" width="12" height="6" rx="2"/><circle cx="45.5" cy="6" r="5"/><path d="M42 3c2.4 1.6 2.4 4.4 0 6" fill="none" stroke="#0c0e14" stroke-width="1.2" stroke-opacity=".5"/>',
   Wand: '<path d="M8 28L40 10" stroke="#fff" stroke-width="4.5" stroke-linecap="round"/><path d="M47 1l2.2 5.8L55 9l-5.8 2.2L47 17l-2.2-5.8L39 9l5.8-2.2z"/><path d="M58 17l1 2.6 2.6 1-2.6 1-1 2.6-1-2.6-2.6-1 2.6-1z"/><path d="M34 2l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/>',
 }
 const ICONS = TOOL_ICONS

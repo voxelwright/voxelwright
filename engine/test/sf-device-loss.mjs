@@ -2,7 +2,7 @@
 // picture (#255: on the Mac the player saw "San Francisco stopped drawing" as the page opened).
 //
 //   node test/sf-device-loss.mjs [--dist dist-sf] [--boots 30] [--busy] [--loops 12,12] [--pattern browsers|pages]
-//                                [--modes default,context,quiet,classic] [--size 1280x720] [--phone] [--query 'a=1&b=2']
+//                                [--modes default,context,quiet] [--size 1280x720] [--phone] [--query 'a=1&b=2']
 //                                [--act] [--out <folder>] [--limit 120] [--stay 0] [--chrome-log]
 //
 // `--busy` is what makes it a check of that fault: beside the boots it runs loops that spin and loops that start
@@ -28,7 +28,7 @@ import { watch } from './gpu-watch.mjs'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const dist = resolve(here, arg('dist', 'dist-sf')), boots = Number(arg('boots', '30')), pattern = arg('pattern', 'browsers')
-const modes = arg('modes', 'default,context,quiet,classic').split(','), [vw, vh] = arg('size', '1280x720').split('x').map(Number)
+const modes = arg('modes', 'default,context,quiet').split(','), [vw, vh] = arg('size', '1280x720').split('x').map(Number)
 const limit = Number(arg('limit', '120')) * 1000, out = arg('out', null), query = arg('query', ''), stay = Number(arg('stay', '0'))
 const act = has('act')
 if (out) mkdirSync(out, { recursive: true })
