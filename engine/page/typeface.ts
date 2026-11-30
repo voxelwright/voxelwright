@@ -43,16 +43,26 @@ export const face: FaceName = known ? (asked as FaceName) : DEFAULT_FACE
 export const lettersAsked: Size | null = ((v) => (v === 'display' || v === 'compact' ? v : null))(query.get('letters'))
 
 const loading = new Map<Size, Promise<Lettering>>()
-/** The chosen face's lettering in one of its sizes, fetched once. */
+let importGate: Promise<void> = Promise.resolve()
+const nextTick = () => new Promise<void>((r) => setTimeout(r, 0))
+
+/** The chosen face's lettering in one of its sizes, fetched once and serialized across macrotasks so cold-boot font imports never stack into one frame (#255). */
 export function lettering(size: Size = 'display'): Promise<Lettering> {
   let got = loading.get(size)
-  if (!got) loading.set(size, (got = (async () => {
-    const chosen = FACES[face][size]
-    const [fonts, module] = await Promise.all([import(new URL('../kit/src/core/fonts/index.js', import.meta.url).href), import(new URL(chosen.at, import.meta.url).href)])
-    const set = module[chosen.set] as GlyphSet
-    if (!set?.glyphs) throw new Error(`${chosen.at} has no glyph set "${chosen.set}"`)
-    return { set, size, layout: (text: string) => fonts.layout(set, text), voxels: (g: Glyph, scale: number) => fonts.voxels(g, scale, true) }
-  })()))
+  if (!got) {
+    const run = importGate.then(async () => {
+      const chosen = FACES[face][size]
+      const fonts = await import(new URL('../kit/src/core/fonts/index.js', import.meta.url).href)
+      await nextTick()
+      const module = await import(new URL(chosen.at, import.meta.url).href)
+      await nextTick()
+      const set = module[chosen.set] as GlyphSet
+      if (!set?.glyphs) throw new Error(`${chosen.at} has no glyph set "${chosen.set}"`)
+      return { set, size, layout: (text: string) => fonts.layout(set, text), voxels: (g: Glyph, scale: number) => fonts.voxels(g, scale, true) }
+    })
+    importGate = run.then(() => nextTick(), () => nextTick())
+    loading.set(size, (got = run))
+  }
   // (One that did not come is asked for again the next time, not kept as failed.)
   got.catch(() => loading.delete(size))
   return got

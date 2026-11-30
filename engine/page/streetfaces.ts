@@ -74,7 +74,14 @@ function handle(data: AskMsg) {
 }
 
 self.onmessage = (e: MessageEvent<AskMsg>) => {
-  if (coreReady) { handle(e.data); return }
   const data = e.data
-  chain = chain.then(() => { handle(data) })
+  const run = () => {
+    try {
+      handle(data)
+    } catch (err) {
+      worker.postMessage({ key: data?.key, error: err instanceof Error ? err.message : String(err) })
+    }
+  }
+  if (coreReady) { run(); return }
+  chain = chain.then(run, run)
 }

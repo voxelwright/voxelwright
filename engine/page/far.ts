@@ -653,6 +653,25 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     return readPackedBytes(packUrl, relPath).then((bytes) => (bytes && (rec.bytes === undefined || bytes.byteLength === rec.bytes) ? bytes : null))
   }
 
+  // Pace GPU vertex/uniform uploads for unpacked .far tiles across frames so teleport/reset bursts never clump 60 ms into one Worker.onmessage (#255).
+  let uploadGate: Promise<void> = Promise.resolve()
+  let lastUploadAt = -1000
+  const paceUpload = () => {
+    const run = uploadGate.then(async () => {
+      if (performance.now() - lastUploadAt < 12) {
+        await new Promise<void>((done) => {
+          let settled = false
+          const finish = () => { if (!settled) { settled = true; done() } }
+          if (typeof requestAnimationFrame === 'function') requestAnimationFrame(finish)
+          setTimeout(finish, 20)
+        })
+      }
+      lastUploadAt = performance.now()
+    })
+    uploadGate = run.catch(() => {})
+    return run
+  }
+
   const load = async (t: Tile, band: number) => {
     const rec = t.recs[band]!
     t.held[band] = 'coming'
@@ -665,6 +684,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       const raw = inPack ? inPack.slice().buffer : await answer!.arrayBuffer()
       const wireBytes = raw.byteLength
       const { head, faces } = await unpack(raw)
+      await paceUpload()
       // The windows' styles from the first object that has them (a cut's are its bands').
       if (!styled && head.styles?.length) {
         const s = new Float32Array(16 * 8)
