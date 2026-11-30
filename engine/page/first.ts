@@ -14,6 +14,7 @@
 //              without it a realm the page runs alone never shows it (main.ts sets `plain` on <html>)
 import { embedded, tell } from './host.ts'
 import { legends } from './typeface.ts'
+import { creditLines } from './credits.ts'
 
 export interface First {
   /** Whether the visitor has engaged: the controls are shown. */
@@ -99,10 +100,18 @@ html.first #realm .tools, html.first #realm .thumbs { translate: 0 10px; }
 @media (pointer: coarse) { #first .corner { bottom: auto; left: max(22px, calc(env(safe-area-inset-left) + 10px)); top: max(20px, calc(env(safe-area-inset-top) + 8px)); } }
 /* On its side (760 px wide and more) a phone's settings panel lies beside the corner: stack items vertically there. */
 @media (pointer: coarse) and (orientation: landscape) and (min-width: 760px) { #first .corner { flex-direction: column; align-items: flex-start; gap: 10px; } }
-/* Keep .vx-popover itself overflow: visible so its live WebGPU slab (.vx-canvas) never clips or scrolls away; scroll the list inside. */
-#first-credits { --vx: 3px; inline-size: min(calc(var(--vx) * 100), calc(100vw - 24px)); background: rgba(15, 21, 32, 0.84); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
-#first-credits .credits-scroll { max-block-size: min(44dvh, 280px); overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--vx-steel) transparent; padding-inline-end: 4px; }
-#first-credits ul { margin: 0; padding: 0; list-style: none; display: grid; gap: calc(var(--vx) * 2.5); font-size: 0.8125rem; line-height: 1.45; color: var(--vx-ink-quiet); }
+/* Keep .vx-popover itself overflow: visible so its live WebGPU slab (.vx-canvas) never clips or scrolls away; scroll the list inside.
+   The credits stand on their own in the middle of the window, in the realm as in the first view, not hung off their key
+   over the Settings panel: the panel steps aside while they are open and comes back as they close (#255). */
+#first-credits { --vx: 3px; --safe-x: calc(env(safe-area-inset-left, 0px) + env(safe-area-inset-right, 0px)); --safe-y: calc(env(safe-area-inset-top, 0px) + env(safe-area-inset-bottom, 0px)); inline-size: min(calc(var(--vx) * 164), calc(100vw - 24px - var(--safe-x))); max-block-size: calc(100dvh - 24px - var(--safe-y)); inset: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px) !important; margin: auto !important; padding: calc(var(--vx) * 4) calc(var(--vx) * 5); gap: calc(var(--vx) * 2.5); background: rgba(15, 21, 32, 0.96); }
+#first-credits::backdrop { background: rgba(8, 12, 20, 0.35); }
+html:has(#first-credits:popover-open) #realm .sky { visibility: hidden; }
+#first-credits .credits-scroll { max-block-size: calc(100dvh - 24px - var(--safe-y) - var(--vx) * 30); overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--vx-steel) transparent; padding-inline-end: 4px; }
+#first-credits ul { margin: 0; padding: 0; list-style: none; display: grid; gap: calc(var(--vx) * 1.5); font-size: 0.8125rem; line-height: 1.4; color: var(--vx-ink-quiet); }
+#first-credits li a { color: var(--vx-ink); text-decoration: none; }
+#first-credits li a:is(:hover, :focus-visible) { text-decoration: underline; }
+#first-credits li .licence { white-space: nowrap; }
+#first-credits li .licence::before { content: ' · '; }
 #first-credits .credits-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; padding-block-start: calc(var(--vx) * 2); border-block-start: 1px solid color-mix(in oklab, var(--vx-steel, #4e5d75) 45%, transparent); }
 #first-credits .credits-foot a { display: inline-flex; align-items: center; gap: 6px; font-size: 0.8125rem; font-weight: 600; color: var(--vx-enamel-top, #6ea0ff); text-decoration: none; }
 #first-credits .credits-foot a:is(:hover, :focus-visible) { text-decoration: underline; }
@@ -181,11 +190,18 @@ export function firstView(on: boolean): First {
     engage,
     back,
     during(start) { starts.push(start); if (!engaged) stops.push(start()) },
-    // (Said once each, however it was written: two releases name the same terrain with a capital and without.)
+    // One line for each source, its name a link and its licence after it; what matches no known source as written (credits.ts).
     credits(said) {
-      const hasMly = said.some(c => c.includes('Mapillary'))
-      mapillary.hidden = !hasMly
-      list.replaceChildren(...said.filter((c, i) => said.findIndex((d) => d.toLowerCase() === c.toLowerCase()) === i).map((c) => Object.assign(document.createElement('li'), { textContent: c })))
+      const { sources, others } = creditLines(said)
+      mapillary.hidden = !sources.some((s) => s.href.includes('mapillary.com'))
+      list.replaceChildren(
+        ...sources.map((s) => {
+          const li = document.createElement('li')
+          li.append(Object.assign(document.createElement('a'), { href: s.href, target: '_blank', rel: 'noopener noreferrer', textContent: s.name }), Object.assign(document.createElement('span'), { className: 'licence', textContent: s.licence }))
+          return li
+        }),
+        ...others.map((c) => Object.assign(document.createElement('li'), { textContent: c })),
+      )
     },
   }
 }

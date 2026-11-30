@@ -138,21 +138,36 @@ const firstView = async (page, phone, safe) => {
   if (cr) {
     if (phone) await page.touchscreen.tap(cr[0], cr[1]); else await page.mouse.click(cr[0], cr[1])
     await page.waitForTimeout(400)
-    const card = await page.evaluate(() => {
+    const card = await page.evaluate((safe) => {
       const pop = document.querySelector('#first-credits')
       if (!pop || !pop.matches(':popover-open')) return null
       const scroll = pop.querySelector('.credits-scroll')
-      if (scroll) scroll.scrollTop = scroll.scrollHeight
       const pr = pop.getBoundingClientRect()
+      // (#255: the whole list in sight with nothing scrolled, inside the safe area, and the Settings panel not behind it.)
+      const whole = !!scroll && scroll.scrollHeight <= scroll.clientHeight + 1 && scroll.scrollTop === 0
+      const inSafe = pr.left >= safe.left - 0.5 && pr.right <= innerWidth - safe.right + 0.5 && pr.top >= safe.top - 0.5 && pr.bottom <= innerHeight - safe.bottom + 0.5
+      const panelBehind = !!document.querySelector('#realm .sky')?.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+      const lines = [...pop.querySelectorAll('.credits-scroll li')].map((li) => ({ text: li.textContent.trim(), link: li.querySelector('a[href^="https://"]')?.href ?? null }))
       const overflow = [...pop.querySelectorAll(':scope > :not(.vx-canvas)')].filter((el) => {
         const er = el.getBoundingClientRect()
         return er.width > 0 && (er.left < pr.left - 1 || er.right > pr.right + 1 || er.top < pr.top - 1 || er.bottom > pr.bottom + 1)
       }).map((el) => el.className || el.tagName)
       const mly = pop.querySelector('a[href*="mapillary.com"]')
-      return { overflow, popoverOverflow: getComputedStyle(pop).overflow, inView: pr.top >= 0 && pr.bottom <= innerHeight + 1, hasMapillaryLink: !!mly && !mly.hidden, text: pop.innerText }
-    })
+      return { overflow, popoverOverflow: getComputedStyle(pop).overflow, inView: pr.top >= 0 && pr.bottom <= innerHeight + 1, hasMapillaryLink: !!mly && !mly.hidden, whole, inSafe, panelBehind, lines }
+    }, safe)
     await realmShot(page, join(shots, `default-first-credits-${NAMED[phone ? (page.viewportSize().width > page.viewportSize().height ? 'side' : 'phone') : 'wide']}.png`))
     check(!!card && card.overflow.length === 0 && card.popoverOverflow === 'visible' && card.inView && card.hasMapillaryLink, `first view: Credits card stays inside its box with Mapillary inside (${JSON.stringify(card && { overflow: card.overflow, popoverOverflow: card.popoverOverflow, inView: card.inView, hasMapillaryLink: card.hasMapillaryLink })})`)
+    // The credits (#255): one source to a line, each with its licence and a link, every source the build uses, none cut
+    // in two (a line that starts with "(" or a bare address), none said twice; whole on the screen with the panel away.
+    if (card) {
+      const lines = card.lines, says = (who, licence) => lines.some((l) => l.text.includes(who) && l.text.includes(licence) && l.link)
+      const want = [['OpenStreetMap', 'ODbL'], ['Overture Maps', 'ODbL'], ['DataSF', 'PDDL'], ['Mapterhorn', ''], ['3DEP', 'public domain'], ['Mapillary', 'CC BY-SA 4.0'], ['Frank Schulenburg', 'CC BY-SA 4.0']]
+      const missing = want.filter(([who, licence]) => !says(who, licence)).map(([who]) => who)
+      const cut = lines.filter((l) => /^(\(|https?:)/i.test(l.text)).map((l) => l.text)
+      const twice = lines.filter((l, i) => lines.findIndex((m) => m.text.toLowerCase() === l.text.toLowerCase()) !== i).map((l) => l.text)
+      check(!missing.length && !cut.length && !twice.length, `first view: the credits name every source once, a line each with its licence and link (${lines.length} lines${missing.length ? `, missing: ${missing.join(', ')}` : ''}${cut.length ? `, cut: ${cut.join(' | ')}` : ''}${twice.length ? `, twice: ${twice.join(' | ')}` : ''})`)
+      check(card.whole && card.inSafe && !card.panelBehind, `first view: the credits are whole on the screen, nothing scrolled off, with the Settings panel away (${JSON.stringify({ whole: card.whole, inSafe: card.inSafe, panelBehind: card.panelBehind })})`)
+    }
     await page.keyboard.press('Escape')
     await page.waitForTimeout(300)
   }
