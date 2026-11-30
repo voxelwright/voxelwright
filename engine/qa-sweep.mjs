@@ -1808,20 +1808,9 @@ export async function runQaSweep(options = {}) {
           return { ctx, p, failedBoot }
         }
 
-        let booted = await openAndBoot(vpBrowser)
-        for (let attempt = 0; attempt < 2 && booted.failedBoot && ownBrowser; attempt++) {
-          console.log(`  retrying ${vp.name} cold boot on fresh browser after transient WebGPU device loss (attempt ${attempt + 1}/2)...`)
-          await booted.p.evaluate(() => { if (globalThis.engine?.recorder) globalThis.engine.recorder.enabled = false }).catch(() => {})
-          await booted.ctx.close().catch(() => {})
-          await closeBrowser(vpBrowser)
-          await sleep(3000 * (attempt + 1))
-          globalState.networkErrors.length = 0
-          globalState.consoleErrors.length = 0
-          globalState.pageErrors.length = 0
-          vpBrowser = await chrome()
-          activeBrowser = vpBrowser
-          booted = await openAndBoot(vpBrowser)
-        }
+        // (No retry on a lost device, #255: a loss at boot is a bug a player meets, so every scenario fails on it with
+        // the device's own message. test/sf-device-loss.mjs counts losses at boot under load.)
+        const booted = await openAndBoot(vpBrowser)
         context = booted.ctx
         page = booted.p
 
