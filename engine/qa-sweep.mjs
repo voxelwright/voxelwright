@@ -1318,6 +1318,27 @@ const SCENARIO_DEFS = [
         return { pedGlitches, insideSolid }
       }, target)
       await arrive(page)
+      if (target !== 'city') {
+        // The trolley wires over Columbus Ave stay overhead (#255: they read as ropes run down into the street): every
+        // cell of a wire (dark steel, `street_furniture.py` DARK) within 25 m stands at least 4.5 m over the ground.
+        const wires = await page.evaluate(() => {
+          const e = globalThis.engine, cx = Math.round(e.pose.x * 10), cz = Math.round(e.pose.z * 10)
+          let cells = 0, lowest = Infinity, at = null
+          for (let x = cx - 250; x <= cx + 250; x += 2) for (let z = cz - 250; z <= cz + 250; z += 2) {
+            const g = Math.round(e.ground(x / 10, z / 10) * 10)
+            if (!Number.isFinite(g)) continue
+            for (let y = g + 2; y <= g + 90; y++) {
+              const k = e.kind(x, y, z)
+              if ((k & 15) !== 12 || (k >> 8 & 255) !== 14) continue
+              cells++
+              if (y - g < lowest) { lowest = y - g; at = [x, y, z] }
+            }
+          }
+          return { cells, lowest, at }
+        })
+        check(wires.cells > 0 && wires.lowest >= 45, `the trolley wires stay overhead: ${wires.cells} wire cells within 25 m, the lowest ${(wires.lowest / 10).toFixed(1)} m over the ground${wires.at ? ` at ${wires.at.join(',')}` : ''} (at least 4.5)`)
+        notes.push(`wires: ${wires.cells} cells, lowest ${wires.lowest} cells over the ground at ${wires.at?.join(',') ?? '-'}`)
+      }
       await page.evaluate(() => {
         const e = globalThis.engine
         const baseX = e.pose.x, baseZ = e.pose.z
