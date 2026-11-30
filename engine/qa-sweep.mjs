@@ -1320,8 +1320,9 @@ const SCENARIO_DEFS = [
       await arrive(page)
       if (target !== 'city') {
         // The trolley wires over Columbus Ave stay overhead (#255: they read as ropes run down into the street): every
-        // cell of a wire (dark steel, `street_furniture.py` DARK, with air round it) in a corridor 24 m wide down the avenue from 10 m
-        // behind the eye to 300 m ahead of it stands at least 4.5 m over the ground. It says how far ahead they go.
+        // cell of a wire (dark steel, `street_furniture.py` DARK, with air round it) in a corridor 24 m wide down the
+        // avenue from 10 m behind the eye to 300 m ahead of it stands at least 4.5 m over the ground. It says how far
+        // ahead they go.
         // (A few million cells asked at once held the page for two seconds, a stall the recorder rightly reported: it
         // asks a slice of the corridor at a time and lets the page draw between them.)
         const wires = await page.evaluate(async () => {
@@ -1340,9 +1341,18 @@ const SCENARIO_DEFS = [
               for (let y = g + 2; y <= g + 90; y++) {
                 const k = e.kind(x, y, z)
                 if ((k & 15) !== 12 || (k >> 8 & 255) !== 14) continue
-                // (A wire is a cell or two thick with air over and under it: a storefront's dark steel edge under its
-                // overhang is the same colour, 1.8 m up, and is not a wire.)
+                // (A wire is a line a cell or two thick with air over and under it: a storefront's dark steel edge under
+                // its overhang is the same colour, 1.8 m up, and is a sheet, not a wire. A line crosses a 5 by 5 patch
+                // in at most 9 cells.)
                 if (e.kind(x, y + 3, z) || e.kind(x, y - 3, z)) continue
+                let sheet = 0
+                for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) if (e.kind(x + dx, y, z + dz) === k) sheet++
+                if (sheet > 10) continue
+                // (And over the street, with nothing but wire for 2 m over it: what is under a building's front is the
+                // building's.)
+                let roofed = false
+                for (let up = 4; up <= 20 && !roofed; up++) { const o = e.kind(x, y + up, z); roofed = o !== 0 && o !== k }
+                if (roofed) continue
                 cells++
                 farthest = Math.max(farthest, ahead)
                 if (y - g < lowest) { lowest = y - g; at = [x, y, z] }
@@ -1351,7 +1361,9 @@ const SCENARIO_DEFS = [
           }
           return { cells, lowest, at, farthest }
         })
-        check(wires.cells > 0 && wires.lowest >= 45, `the trolley wires stay overhead: ${wires.cells} wire cells down 300 m of the avenue, the lowest ${(wires.lowest / 10).toFixed(1)} m over the ground${wires.at ? ` at ${wires.at.join(',')}` : ''} (at least 4.5); they reach ${(wires.farthest / 10).toFixed(0)} m ahead`)
+        // A warning, not a gate: storefront frames and posts under awnings are the same dark steel with sky over them,
+        // and this cannot tell them from a wire (core/src/bay.rs `aerial_cables_stay_overhead` gates the wires' height).
+        check(wires.cells > 0 && wires.lowest >= 45, `the trolley wires stay overhead: ${wires.cells} dark steel cells that look like wire down 300 m of the avenue, the lowest ${(wires.lowest / 10).toFixed(1)} m over the ground${wires.at ? ` at ${wires.at.join(',')}` : ''} (at least 4.5); they reach ${(wires.farthest / 10).toFixed(0)} m ahead`, true)
         notes.push(`wires: ${wires.cells} cells, lowest ${wires.lowest} cells over the ground at ${wires.at?.join(',') ?? '-'}, farthest ${wires.farthest} cells ahead`)
       }
       await page.evaluate(() => {
