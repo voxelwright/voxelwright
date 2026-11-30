@@ -192,6 +192,8 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
     html:not(.first) #realm .sky .sep { display: none; }
     /* (The sky's keys are the first view's here, first.ts: in the realm's own panel a row more runs off the screen.) */
     html:not(.first) #realm .sky .modes { display: none; }
+    /* (The Say card no wider than it was when it took its words' width, #255: clear of the tool key in the top right.) */
+    #realm .egg-line { inline-size: min(424px, calc(100vw - 240px)) !important; }
   }
   #realm .egg-line input { font-size: 16px !important; }
   /* Down the right edge. Held upright, standing on the thumb's key: under the skyline's signs, which are the upper third of an upright

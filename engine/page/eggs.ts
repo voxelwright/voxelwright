@@ -925,7 +925,7 @@ export function eggs(page: EggsPage) {
 
   // ── The line: Enter or / opens it; what is typed shows on the banner as it is typed ──
   // (#255: the field is a well with words in it until something is typed, so that where to type shows before the ideas do.
-  // The card is as wide as what is in it, up to the screen: put at left 50%, it would otherwise shrink to half the screen.)
+  // The card has a width of its own, up to the screen: put at left 50%, it would otherwise shrink to half the screen.)
   // Under it, what there is to say (nobody has to know): four ideas when it opens, a different four each time, and as
   // letters are typed, what they could be the start of, each by the name it goes by. A tap or a click says it, and
   // Enter says the first where what was typed is no phrase of its own.
@@ -934,7 +934,7 @@ export function eggs(page: EggsPage) {
   line.hidden = true
   line.setAttribute('role', 'group')
   line.setAttribute('aria-label', 'Say something to the city')
-  line.style.cssText = 'position:absolute;left:50%;bottom:calc(max(30px,env(safe-area-inset-bottom)) + 64px);transform:translateX(-50%);display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:6px 10px;pointer-events:auto;font:600 13px/1 var(--vx-font,system-ui);inline-size:max-content;max-inline-size:calc(100vw - 32px);box-sizing:border-box'
+  line.style.cssText = 'position:absolute;left:50%;bottom:calc(max(30px,env(safe-area-inset-bottom)) + 64px);transform:translateX(-50%);display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:6px 10px;pointer-events:auto;font:600 13px/1 var(--vx-font,system-ui);inline-size:min(40rem, calc(100vw - 32px));max-inline-size:calc(100vw - 32px);box-sizing:border-box'
   line.innerHTML = '<span aria-hidden="true">Say</span><span class="vx-well egg-field" style="flex:1 1 24ch;min-inline-size:0"><input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="240" placeholder="Type here, then Enter" aria-label="Say something to the city" aria-describedby="egg-ideas-label" style="font:400 15px/1.2 var(--vx-mono,ui-monospace,monospace)"></span><div class="egg-ideas" role="group" aria-labelledby="egg-ideas-label" style="flex:1 0 100%;display:flex;flex-wrap:wrap;gap:6px;align-items:center"><span id="egg-ideas-label" style="font-weight:400;opacity:0.72">Try</span></div>'
   realm.append(line)
   const field = line.querySelector('input')!, ideasRow = line.querySelector<HTMLElement>('.egg-ideas')!
