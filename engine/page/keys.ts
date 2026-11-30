@@ -27,7 +27,8 @@ export const YIELDED: Readonly<Record<string, string>> = {
   KeyE: 'get on a ride, take up an instrument, beside one',
   KeyR: 'rain; open radio while driving', KeyF: 'fire ahead; take a stopped traffic car; repair while driving', KeyH: 'heat', KeyK: 'maps', KeyL: 'shadows',
   KeyN: 'next radio station while driving',
+  KeyI: 'toggle Studio IDE (Cmd/Ctrl+Shift+I)',
 }
 
 /** Handed, in order, to offers that asked for no key: letters the page never listens for. */
-export const FREE: readonly string[] = ['KeyY', 'KeyZ', 'KeyU', 'KeyI', 'KeyJ']
+export const FREE: readonly string[] = ['KeyY', 'KeyZ', 'KeyU', 'KeyJ']

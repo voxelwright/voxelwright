@@ -120,7 +120,7 @@ A model writes text, and nothing more. Each boundary below is enforced by code, 
 **The Claude Code run** (`reply` in `engine/make/model.mjs`):
 
 - Started with `--tools ''`, `--strict-mcp-config` and no MCP servers, `--setting-sources ''`, `--disable-slash-commands` and `--no-session-persistence`.
-- Runs in a new empty temporary folder, with only `HOME`, `PATH`, `USER`, `LOGNAME`, `TMPDIR`, `LANG` and `SHELL` from the environment.
+- Runs in a new empty temporary folder (falling back to `/tmp` on POSIX when `TMPDIR` contains the user's username), with only `HOME`, `PATH`, `USER`, `LOGNAME`, `TMPDIR`, `LANG` and `SHELL` from the environment.
 - Stopped after its time limit. A run that reports having had a tool or a server is refused.
 
 **The browser call** (`engine/page/models.ts`):

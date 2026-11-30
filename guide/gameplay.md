@@ -82,6 +82,7 @@ The letter keys the page owns are listed in `engine/page/keys.ts`, and `node tes
 | Rain on or off | R | Rain, in settings | - |
 | Reset the world | Backspace | Reset world, in settings | - |
 | Report an issue (canvas + last 30 s trace) | F8, `/bug <note>` on the ask bar, or Report in settings | Report, in settings | - |
+| Toggle Studio IDE (local dev only) | Cmd/Ctrl+Shift+I | - | - |
 | Mirrors, shadows, traced shadows, heat view | Shift+M, L, K, H (on foot) | - | - |
 | In a [shared world](/multiplayer): pick up, throw, portal, realm wheel | G, T, P, Tab | - | - |
 
