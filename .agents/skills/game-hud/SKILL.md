@@ -22,9 +22,10 @@ expands into a centered composer only when opened; mobile puts the minimap top-l
 icon-led slim voxel thumb controls bottom-right, and suppresses the redundant floating `Fly` banner.
 
 **Cross-lane slots (November 26):**
-- **On-foot bottom-left utility slot (`[data-panel="summon"] .vx-button` / `.foot-summon`):** `44×44` slim voxel key
+- **On-foot bottom-left utility slot (`[data-panel="summon"] .vx-button`):** `44×44` slim voxel key
   sitting at `left: safe + 66px, bottom: safe + 14px` beside `✦` Make (`SLIM_ICONS.car`), auto-hiding while steering,
-  riding, choosing a tool, or with a drawer/composer open.
+  riding, choosing a tool, or with a drawer/composer open. At rest it goes as `✦` goes (put away in quiet, dimmed with
+  the wheel) and takes no tap while put away (#255).
 - **Touch driving schemes (#140, `engine/page/drive-touch.ts`, `.dt-cluster` in `[data-panel="living"]`):** one way to
   steer and one way to drive, never two at once (#75's stick steered and, with no pedal held, drove too). The left half of
   the picture turns the head while driving (`input.stickSide = null`), except with Slide, where it is a slide that steers

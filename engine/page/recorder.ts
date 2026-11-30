@@ -93,9 +93,23 @@ export interface VehicleSnap {
   lane: number
   s: number
   wait: string
+  /** Set when traffic is legitimately queued behind an unbypassable stopped living/player obstruction. */
+  waitReason?: 'obstruction-no-bypass'
   stuck: number
   blocked: boolean
   living: boolean
+}
+
+const VALID_TRAFFIC_WAITS = new Set(['lights', 'stop sign', 'bus stop', 'blast', 'person', 'queue'])
+/** Normal stall threshold (seconds) vs extended ceiling for legitimately queued traffic behind an unbypassable living obstruction. */
+export const VEHICLE_STUCK_THRESHOLD_S = 12
+export const VEHICLE_OBSTRUCTION_QUEUE_CEILING_S = 45
+
+/** Returns true when a traffic vehicle snapshot should trigger a `vehicle_stuck` anomaly. */
+export function isVehicleStuckAnomaly(a: VehicleSnap): boolean {
+  if (a.kind !== 'traffic' || a.blocked || VALID_TRAFFIC_WAITS.has(a.wait)) return false
+  const threshold = a.waitReason === 'obstruction-no-bypass' ? VEHICLE_OBSTRUCTION_QUEUE_CEILING_S : VEHICLE_STUCK_THRESHOLD_S
+  return a.stuck > threshold
 }
 
 export interface Keyframe {
@@ -1276,12 +1290,12 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       for (let i = 0; i < checkable.length; i++) {
         const a = checkable[i]
         // Traffic car stuck / gridlocked on unblocked road
-        if (a.kind === 'traffic' && a.stuck > 12 && !a.blocked && !['lights', 'stop sign', 'bus stop', 'blast', 'person', 'queue'].includes(a.wait)) {
+        if (isVehicleStuckAnomaly(a)) {
           pushAnomaly(
             'vehicle_stuck',
             'medium',
-            `Traffic ${a.name} stuck ${a.stuck.toFixed(1)} s on road ${a.road || '?'} (wait: ${a.wait || 'none'})`,
-            { id: a.id, name: a.name, model: a.model, road: a.road, lane: a.lane, s: a.s, stuck: a.stuck, wait: a.wait },
+            `Traffic ${a.name} stuck ${a.stuck.toFixed(1)} s on road ${a.road || '?'} (wait: ${a.wait || 'none'}${a.waitReason ? `, reason: ${a.waitReason}` : ''})`,
+            { id: a.id, name: a.name, model: a.model, road: a.road, lane: a.lane, s: a.s, stuck: a.stuck, wait: a.wait, ...(a.waitReason ? { waitReason: a.waitReason } : {}) },
             [a.x, a.y, a.z],
             `vehicle_stuck:${a.id}`,
             15000,
