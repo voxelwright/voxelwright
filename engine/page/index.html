@@ -158,7 +158,8 @@
   }
   /* By touch the speed stands in the top row, clear of the minimap, the phone key and Settings (phone.ts). */
   @media (pointer: coarse) and (orientation: portrait) {
-    [data-panel="drive-hud"] { left: auto; right: calc(max(14px, env(safe-area-inset-right, 0px) + 14px) + 108px); top: calc(env(safe-area-inset-top, 0px) + 14px); transform: none; }
+    [data-panel="drive-hud"] { left: auto; right: calc(max(14px, env(safe-area-inset-right, 0px) + 14px) + 108px); top: calc(env(safe-area-inset-top, 0px) + 14px); transform: none; padding-inline: 6px; }
+    [data-panel="drive-hud"] .dh-top { gap: 4px; }
   }
   @media (pointer: coarse) and (orientation: landscape) {
     [data-panel="drive-hud"] { left: calc(max(14px, env(safe-area-inset-left, 0px) + 14px) + 150px); transform: none; }

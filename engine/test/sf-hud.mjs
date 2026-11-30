@@ -575,6 +575,14 @@ try {
             await tap('seat')
             const behind = await page.evaluate(() => !globalThis.engine.alive.inside)
             check(inSeat && behind, `${scheme}: Seat puts the eye in the seat, and again behind (${inSeat}, ${behind})`)
+            // In the seat, the phone turned upright: the eye goes back behind and the Seat key goes (and comes back on its side).
+            await tap('seat')
+            await page.setViewportSize({ width: vh, height: vw }); await page.waitForTimeout(600)
+            const turned = await page.evaluate(() => ({ inside: globalThis.engine.alive.inside, seat: !!document.querySelector('[data-panel="living"] [data-act="seat"]')?.checkVisibility() }))
+            await page.setViewportSize({ width: vw, height: vh })
+            await until(page, () => !!document.querySelector('[data-panel="living"] [data-act="seat"]')?.checkVisibility(), 5000)
+            const back = await page.evaluate(() => { const b = document.querySelector('[data-panel="living"] [data-act="seat"]'); return !!b?.checkVisibility() || { n: document.querySelectorAll('[data-panel="living"] [data-act="seat"]').length, hidden: b?.hidden, disp: b && getComputedStyle(b).display, pvis: b?.parentElement?.checkVisibility(), pdisp: b && getComputedStyle(b.parentElement).display, w: innerWidth, h: innerHeight, cls: document.documentElement.className, riding: !!globalThis.engine.alive.riding } })
+            check(!turned.inside && !turned.seat && back === true, `${scheme}: turned upright in the seat, the eye goes back behind and the Seat key goes (${JSON.stringify({ ...turned, back })})`)
           }
           await tap('leave')
         } else {
