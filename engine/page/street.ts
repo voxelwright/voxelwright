@@ -4089,35 +4089,47 @@ export function street(o: {
   /** Cells along the line each quarter second after leaving, for a car leaving at a second of the minute. */
   const timetables = new Map<Line, Map<number, Float32Array>>()
   const STEP = 0.25, CABLE_GATHER = 9, CABLE_BRAKE = 14
+  const ttScratch = new Float32Array(40001)
   const timetable = (l: Line, left: number): Float32Array => {
     let kept = timetables.get(l)
     if (!kept) timetables.set(l, kept = new Map())
     let tt = kept.get(left)
     if (tt) return tt
-    const lights = cableLights ? lightsOf(l as (typeof tramLines)[number]) : [], out: number[] = []
-    let s = 0, v = CABLE_SPEED, tau = 0, braking: (typeof lights)[number] | null = null, lightIdx = 0
-    while (s < l.len && out.length < 40000) {
-      out.push(s)
+    // Pre-resolve each light's junction offset & phase ONCE outside the 0.25 s loop (avoids ~360K uncached junctionOf calls while squares stream, #255).
+    const rawLights = cableLights ? lightsOf(l as (typeof tramLines)[number]) : []
+    const nL = rawLights.length
+    const lS = new Float64Array(nL), lOff = new Float64Array(nL), lShift = new Float64Array(nL)
+    for (let k = 0; k < nL; k++) {
+      const L = rawLights[k]
+      const j = junctionOf(L.node)
+      lS[k] = L.s
+      lOff[k] = j.offset
+      lShift[k] = phaseOf(j, L.dx, L.dz) * (CYCLE / 2)
+    }
+    let s = 0, v = CABLE_SPEED, tau = 0, braking = -1, lightIdx = 0, len = 0
+    while (s < l.len && len < 40000) {
+      ttScratch[len++] = s
       // The nearest light ahead that holds the car at its line (red, or amber where it can stop): every one within
       // reach, since two junctions may stand a few metres apart. Once it brakes for an amber it stops: asked again as
       // it slows, the step it goes in a quarter second would have it run the light.
-      while (lightIdx < lights.length && lights[lightIdx].s < s) lightIdx++
+      while (lightIdx < nL && lS[lightIdx] < s) lightIdx++
       let stop = Infinity
-      for (let i = lightIdx; i < lights.length; i++) {
-        const L = lights[i]
-        const d = L.s - s
+      for (let i = lightIdx; i < nL; i++) {
+        const d = lS[i] - s
         if (d > 400) break
-        const light = lightFor(junctionOf(L.node), L.dx, L.dz, left + tau)
-        if (light === 'red' || (light === 'amber' && (braking === L || d > (v * v) / (2 * CABLE_BRAKE)))) { stop = d; braking = L; break }
-        if (braking === L) braking = null
+        const u = (((left + tau + lOff[i]) % CYCLE) + CYCLE) % CYCLE - lShift[i]
+        const isGreen = u >= 0 && u < GREEN
+        const isAmber = !isGreen && u >= GREEN && u < GREEN + AMBER
+        if ((!isGreen && !isAmber) || (isAmber && (braking === i || d > (v * v) / (2 * CABLE_BRAKE)))) { stop = d; braking = i; break }
+        if (braking === i) braking = -1
       }
       // Gathers to the cable's speed, and brakes to stand at the line.
       const most = stop === Infinity ? CABLE_SPEED : Math.sqrt(2 * CABLE_BRAKE * Math.max(0, stop - 2))
       v = Math.min(CABLE_SPEED, most, v + CABLE_GATHER * STEP)
       s += v * STEP; tau += STEP
     }
-    out.push(l.len)
-    kept.set(left, tt = Float32Array.from(out))
+    ttScratch[len++] = l.len
+    kept.set(left, tt = ttScratch.slice(0, len))
     return tt
   }
   /**
