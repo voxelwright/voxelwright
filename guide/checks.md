@@ -30,7 +30,7 @@ Use a name with `npm run check -- --only NAME`. The default CI run excludes loca
 | `host-stop` | local |  |
 | `host-typecheck` | ci |  |
 | `host-village` | local |  |
-| `host-villager` | ci |  |
+| `host-villager` | local |  |
 | `invent` | local |  |
 | `kernel` | local |  |
 | `music` | local |  |
