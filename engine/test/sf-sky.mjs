@@ -16,15 +16,15 @@
 //   - the key folds the panel again, and Low is still chosen after a reload;
 //   - (desk and upright phone) two presses on the EXPLORE board still go in, the panel folded behind the key there,
 //     and the way back comes to the first view with the key shown and the panel folded.
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
 import { arg, CHROME, has, here, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 
-const dist = join(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'landing-sky'))
+const dist = resolve(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'landing-sky'))
 const sizes = arg('sizes', 'desk,phone,side').split(',')
 const failures = [], errors = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -32,6 +32,7 @@ if (!has('no-build')) {
   const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
+if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`missing ${join(dist, 'sf', 'index.html')}: build SF or pass a valid --dist`); process.exit(1) }
 mkdirSync(shots, { recursive: true })
 const site = await plain(dist, '127.0.0.1', 0)
 const back = await turn()
@@ -165,17 +166,21 @@ try {
     await page.evaluate(() => { try { localStorage.removeItem('village.graphics'); localStorage.removeItem('village.resolution') } catch { /* nothing kept */ } })
 
     if (size !== 'side') {
-      // Open the panel, then go in: the panel is folded on the roof. On a desk by two presses on the board (the panel
-      // is clear of it); on an upright phone the open panel is over the board, so by the host's `explore`.
+      // Open the panel, then go in: the panel is folded once in play. On a desk by pressing EXPLORE (opening the 3D
+      // map entry picker, #23/#99) and confirming Start; on an upright phone the open panel is over the board, so by the host's `explore`.
       await press(page, phone, ...(await middle(page, '#realm .fold')))
       await page.waitForTimeout(400)
       check((await look(page)).panel, 'the panel is open as the visitor goes in')
       const board = async () => { const w = await page.evaluate(() => globalThis.engine.boards.where('explore')); return [w.x, w.y] }
       if (phone) await page.evaluate(() => void globalThis.engine.explore.go())
-      else { await press(page, phone, ...(await board())); await page.waitForTimeout(800); await press(page, phone, ...(await board())) }
+      else {
+        await press(page, phone, ...(await board()))
+        const picked = await until(page, () => globalThis.engine.explore.state === 'picking' && !!document.querySelector('#world-map .wm-visit'), 15_000)
+        if (picked) await page.locator('#world-map .wm-visit').click()
+      }
       const went = await until(page, () => globalThis.engine.explore.state === 'in', 60_000)
       const inside = await look(page)
-      check(went && inside.engaged && !inside.first && !inside.panel && inside.key, `${phone ? 'the host\'s explore' : 'two presses on EXPLORE'} still go${phone ? 'es' : ''} in (${inside.state}): the panel folded behind the key there`)
+      check(went && inside.engaged && !inside.first && !inside.panel && inside.key, `${phone ? 'the host\'s explore' : 'EXPLORE -> Start'} still goes in (${inside.state}): the panel folded behind the key there`)
       await page.evaluate(() => globalThis.engine.explore.back())
       const home = await until(page, () => globalThis.engine.explore.state === 'idle' && !globalThis.engine.first.engaged, 60_000)
       await page.waitForTimeout(800)
