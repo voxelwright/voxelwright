@@ -725,6 +725,11 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
       shape(T, side * coatWide / 4 - pivot, -1.9, 0.08, coatWide / 2 + 0.1, skirtLong, 2.9, coat, CLOTH, 6, 0.92, 1, 0, 0)
       if (fine) box(T, side * 0.06 - pivot, -1.7, -1.38, 0.12, skirtLong * 0.84, 0.1, shade(coat, 0.55), CLOTH)
     }
+    // A gore between the panels at the back, swung half way between the thighs: the skirt is one cloth from behind,
+    // not two tubes with a groove down between them.
+    child(T, HIP, 0, 0, 0)
+    pitch(T, rag ? 0 : (left.swing + right.swing) / 2 * SKIRT_SWING)
+    shape(T, 0, -1.9, 0.3, 1.6, skirtLong * 0.98, 2.4, coat, CLOTH, 6, 0.92, 1, 0, 0)
     if (fine) {
       for (const lapel of [-1, 1]) { child(T, CHEST, lapel * 0.62, 4.0, -1.24); roll(T, lapel * 0.42); box(T, 0, 0, 0, 0.7, 1.9, 0.14, shade(coat, 0.82), CLOTH) }
       box(CHEST, 0, 4.55, -1.16, 0.75, 0.9, 0.1, under, CLOTH)
