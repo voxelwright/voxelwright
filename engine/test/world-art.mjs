@@ -56,7 +56,7 @@ console.log('a long coat through a stride')
   for (const seed of [1, 2, 3, 5, 8, 13]) for (const running of [0, 1]) for (let k = 0; k < 20; k++) {
     const p = { at: [0, 0, 0], yaw: 0.4, seed, stride: k / 20, walking: 1, running, pace: running ? 40 : 16, look: { coat, legs: legsHex, wear: ['coat'] } }
     const boxes = boxesOf(p)
-    const skirts = boxes.filter((b) => same(b.colour, coatTint) && Math.abs(b.half[1] - 2.15) < 0.01)
+    const skirts = boxes.filter((b) => same(b.colour, coatTint) && Math.abs(b.half[1] - 2.15) < 0.005)
     const thighs = boxes.filter((b) => same(b.colour, legsTint) && Math.abs(b.half[0] - 0.825) < 0.01)
     if (!skirts.length || thighs.length !== 2) { check(false, `seed ${seed}: found ${skirts.length} skirt panels and ${thighs.length} thighs`); continue }
     for (const t of thighs) for (let s = -0.9; s <= 0.9; s += 0.1) for (const face of [-1, 1]) {

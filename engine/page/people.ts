@@ -422,7 +422,9 @@ const placed = (f: Frame, x: number, y: number, z: number, out: number[] | Float
  */
 export const CHUTE = { across: 36, deep: 30, skirt: 22, high: 13, gores: 12 }
 /** The dome's courses, from the skirt (0) to the crown (1), and which colour each is sewn of: 0 the cloth, 1 the band. */
-const COURSES: readonly (readonly [number, number])[] = [[0, 0], [0.3, 1], [0.42, 0], [0.74, 1], [0.84, 0], [0.97, 1], [1, 0]]
+const COURSES: readonly (readonly [number, number])[] = [[0, 0], [0.18, 0], [0.3, 1], [0.42, 0], [0.74, 1], [0.84, 0], [0.97, 1], [1, 0]]
+/** How wide the dome is at a height (0 skirt, 1 crown), of its widest: an ellipsoid's, but drawn in at the hem by its lines. */
+const swell = (t: number): number => t < 0.18 ? 0.86 + (Math.sqrt(1 - 0.18 * 0.18) - 0.86) * t / 0.18 : Math.sqrt(1 - t * t)
 const CHUTE_CLOTH = tint('#d9482b'), CHUTE_BAND = tint('#ece6d6'), CHUTE_SEAM = tint('#8f2a17'), CHUTE_LINE = tint('#e4ddcb'), CHUTE_WEB = tint('#2a2c30')
 const ROOT = new Float64Array(12), HIP = new Float64Array(12), LEG = new Float64Array(12), SHIN = new Float64Array(12), FOOT = new Float64Array(12)
 const CHEST = new Float64Array(12), HEAD = new Float64Array(12), ARM = new Float64Array(12), FORE = new Float64Array(12), HELD = new Float64Array(12)
@@ -725,11 +727,13 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
       shape(T, side * coatWide / 4 - pivot, -1.9, 0.08, coatWide / 2 + 0.1, skirtLong, 2.9, coat, CLOTH, 6, 0.92, 1, 0, 0)
       if (fine) box(T, side * 0.06 - pivot, -1.7, -1.38, 0.12, skirtLong * 0.84, 0.1, shade(coat, 0.55), CLOTH)
     }
-    // A gore between the panels at the back, swung half way between the thighs: the skirt is one cloth from behind,
-    // not two tubes with a groove down between them.
+    // A gore between the panels at the back, swung half way between the thighs and standing just proud of them: the
+    // skirt is one cloth from behind, with a vent up from its hem, not two tubes with a groove down between them.
+    // (Its top is a hair under the panels', where the hips cover it, so that world-art tells it from them.)
     child(T, HIP, 0, 0, 0)
     pitch(T, rag ? 0 : (left.swing + right.swing) / 2 * SKIRT_SWING)
-    shape(T, 0, -1.9, 0.3, 1.6, skirtLong * 0.98, 2.4, coat, CLOTH, 6, 0.92, 1, 0, 0)
+    shape(T, 0, -1.9 - skirtLong * 0.0025, 0.35, 2.4, skirtLong * 0.995, 2.4, coat, CLOTH, 6, 0.92, 1, 0, 0)
+    if (fine) box(T, 0, -1.9 - skirtLong * 0.3, 1.56, 0.1, skirtLong * 0.4, 0.06, shade(coat, 0.55), CLOTH)
     if (fine) {
       for (const lapel of [-1, 1]) { child(T, CHEST, lapel * 0.62, 4.0, -1.24); roll(T, lapel * 0.42); box(T, 0, 0, 0, 0.7, 1.9, 0.14, shade(coat, 0.82), CLOTH) }
       box(CHEST, 0, 4.55, -1.16, 0.75, 0.9, 0.1, under, CLOTH)
@@ -904,7 +908,7 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
     const reach = (way: number) => 1 / Math.hypot(Math.cos(way) / rx, Math.sin(way) / rz)
     const end = [0, 0, 0]
     for (let k = 0; k < C.gores; k++) {
-      const way = (k + 0.5) * Math.PI * 2 / C.gores, r = reach(way)
+      const way = (k + 0.5) * Math.PI * 2 / C.gores, r = reach(way) * swell(0)
       placed(CAN, Math.cos(way) * r, 0, Math.sin(way) * r, end)
       box(T, 0, 0, 0, 0.18, along(T, end, GRIPS[Math.cos(way) < 0 ? 0 : 1]), 0.18, CHUTE_LINE, CLOTH)
     }
@@ -912,14 +916,16 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
     // over them the seams that join its panels, each a rib across the whole dome through its crown.
     for (let c = 0; c + 1 < COURSES.length; c++) {
       const [t0, band] = COURSES[c], t1 = COURSES[c + 1][0]
-      const r0 = Math.sqrt(1 - t0 * t0), r1 = Math.sqrt(1 - t1 * t1), y = high * (t0 + t1) / 2, h = high * (t1 - t0)
-      shape(CAN, 0, y, 0, 2 * rx * r0, h, 2 * rz * r0, band ? CHUTE_BAND : CHUTE_CLOTH, CLOTH, 2, r1 / r0, 1)
+      // (A course is drawn as wide as its wider end and narrowed to the other: a shape is never wider than its box.)
+      const r0 = swell(t0), r1 = swell(t1), wide = Math.max(r0, r1), y = high * (t0 + t1) / 2, h = high * (t1 - t0)
+      shape(CAN, 0, y, 0, 2 * rx * wide, h, 2 * rz * wide, band ? CHUTE_BAND : CHUTE_CLOTH, CLOTH, 2, r1 / wide, r0 / wide)
       if (!fine) continue
       for (let k = 0; k < C.gores / 2; k++) {
         const way = (k + 0.5) * Math.PI * 2 / C.gores, r = reach(way)
         child(T, CAN, 0, 0, 0)
         turn(T, way)
-        shape(T, 0, y, 0, 2 * (r * r0 + 0.18), h + 0.1, 0.3, CHUTE_SEAM, CLOTH, 0, (r * r1 + 0.18) / (r * r0 + 0.18), 1)
+        const rim = r * wide + 0.18
+        shape(T, 0, y, 0, 2 * rim, h + 0.1, 0.3, CHUTE_SEAM, CLOTH, 0, (r * r1 + 0.18) / rim, (r * r0 + 0.18) / rim)
       }
     }
   }
