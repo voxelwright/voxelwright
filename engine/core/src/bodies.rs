@@ -3237,7 +3237,7 @@ pub struct Bodies {
     stepping: bool,
     /// Whether the origin is left where it is, whatever is awake (`recentre_on` still moves it). So it is in this
     /// crate's own tests unless one says otherwise: they put bodies at places and read them back as raw numbers,
-    /// counted from the world's first cell.
+    /// counted from the world's first cell. (`ORIGIN_FREE=1 cargo test` runs them with it free, to see which do.)
     pub fixed: bool,
     pub list: Vec<Body>,
     next: u32,
@@ -3388,7 +3388,7 @@ impl Bodies {
             ground: Ground::new(),
             origin: Origin::default(),
             stepping: false,
-            fixed: cfg!(test),
+            fixed: cfg!(test) && std::env::var_os("ORIGIN_FREE").is_none(),
             list: Vec::new(),
             next: 1,
             out: Vec::new(),
@@ -8659,25 +8659,29 @@ mod tests {
     /// from the world by a rope; a ragdoll stands and is shot at; and something is held in orbit.
     #[test]
     fn a_scene_goes_the_same_wherever_places_are_counted_from() {
-        let scene = |hops: bool| {
+        let scene = |free: bool, hops: bool| {
             let ground = city::ground(X, Z);
             let mut bodies = Bodies::new();
-            let size = [8, 4, 6];
-            bodies.list.push(Body::new(1, block(size, kind(CONCRETE, OWN)), size, [X, ground + 12, Z]));
-            let plank = [6, 1, 2];
-            bodies.list.push(Body::new(2, block(plank, kind(crate::kinds::WOOD, OWN)), plank, [X + 40, ground + 60, Z]));
-            bodies.list.push(Body::new(3, block([3, 3, 3], kind(crate::kinds::STEEL, OWN)), [3, 3, 3], [X - 30, ground + 1, Z + 8]));
+            bodies.fixed = !free;
+            // The car first: with the origin free it is born with nothing awake, and places are counted from it.
             bodies.next = 4;
+            let car = living::tests::car(&mut bodies, [X - 10, ground + 1, Z + 30]);
+            assert_eq!((car, bodies.origin != Origin::default()), (4, free), "the origin goes to the first thing made, if it is free");
+            let origin = bodies.origin;
+            let size = [8, 4, 6];
+            bodies.list.push(Body::new(1, block(size, kind(CONCRETE, OWN)), size, [X, ground + 12, Z]).seat(origin));
+            let plank = [6, 1, 2];
+            bodies.list.push(Body::new(2, block(plank, kind(crate::kinds::WOOD, OWN)), plank, [X + 40, ground + 60, Z]).seat(origin));
+            bodies.list.push(Body::new(3, block([3, 3, 3], kind(crate::kinds::STEEL, OWN)), [3, 3, 3], [X - 30, ground + 1, Z + 8]).seat(origin));
             let hook = [(X + 43) as f32, (ground + 80) as f32, Z as f32 + 1.0];
             assert_ne!(bodies.add_rope(0, 2, hook, [(X + 43) as f32, (ground + 60) as f32 + 0.5, Z as f32 + 1.0], 20.0, 0.0), 0);
-            let car = living::tests::car(&mut bodies, [X - 10, ground + 1, Z + 30]);
             let limp = bodies.ragdoll_spawn([(X + 20) as f32, (ground + 1) as f32, (Z + 40) as f32], 0.0);
             let (mut put, mut struck) = (Vec::new(), 0);
             for frame in 0..150 {
                 if hops {
                     // Here, a few hundred metres off, and back by the first cell: every place kept has to follow.
                     // (No further: counted from across the city a place is coarse, which is what the origin is for.)
-                    let to = [[X, Z], [X + 3000, Z - 2000], [0, 0], [X - 700, Z + 900]][frame % 4];
+                    let to = [[X + 3000, Z - 2000], [X, Z], [0, 0], [X - 700, Z + 900]][frame % 4];
                     bodies.recentre_on(Origin { x: to[0], z: to[1] });
                 }
                 match frame {
@@ -8702,9 +8706,35 @@ mod tests {
             }
             let places: Vec<(u32, [f64; 3])> = bodies.list.iter().map(|b| (b.id, bodies.place_of(b))).collect();
             let pelvis = bodies.ragdolls.iter().find(|r| r.id == limp).map(|r| bodies.origin.world(r.ragdoll.bones[crate::ragdoll::BoneId::Pelvis.index()].pos)).unwrap();
+            // What the last call told whoever draws is where things are in the world, as near as an `f32` of its cells is.
+            let (mut i, out, mut told) = (0, &bodies.out, 0);
+            while i < out.len() {
+                let (tag, n) = (out[i], out[i + 1] as usize);
+                let said = |k: usize| [0, 1, 2].map(|a| f32::from_bits(out[k + a]) as f64);
+                if tag == MOVES {
+                    for k in (i + 2..i + 2 + n).step_by(8) {
+                        let at = places.iter().find(|p| p.0 == out[k]).expect("a body told of is there").1;
+                        assert!((0..3).all(|a| (said(k + 1)[a] - at[a]).abs() < 1e-3), "body {} is told at {:?} and is at {at:?}", out[k], said(k + 1));
+                        told += 1;
+                    }
+                } else if tag == POSE && out[i + 2] == limp {
+                    assert!((0..3).all(|a| (said(i + 3)[a] - pelvis[a]).abs() < 1e-3), "the ragdoll is told at {:?} and is at {pelvis:?}", said(i + 3));
+                    told += 1;
+                }
+                i += 2 + n;
+            }
+            assert_eq!(told, places.len() + 1, "every body and the ragdoll are told of");
             (put, struck, places, pelvis, hook, ground)
         };
-        let (held, hopped) = (scene(false), scene(true));
+        // Held at the first cell; free, as the page and a world process run it; and moved about by hand.
+        let (held, free, hopped) = (scene(false, false), scene(true, false), scene(false, true));
+        for (a, b) in held.2.iter().zip(&free.2) {
+            let apart = (0..3).map(|k| (a.1[k] - b.1[k]).powi(2)).sum::<f64>().sqrt();
+            assert!(a.0 == b.0 && apart < 1.5, "body {} ends at {:?} with the origin held and body {} at {:?} with it free", a.0, a.1, b.0, b.1);
+        }
+        assert_eq!(held.2.len(), free.2.len(), "the same bodies are left with the origin free");
+        let apart = (0..3).map(|k| (held.3[k] - free.3[k]).powi(2)).sum::<f64>().sqrt();
+        assert!(apart < 1.5 && free.1 > 0, "with the origin free the ragdoll's pelvis ends at {:?}, and held at {:?}; the car was struck {} times", free.3, held.3, free.1);
         // What is put into the world: the same cells, but for the few that a heap's last grains fall one way or the other.
         let cells = |put: &[u32]| put.chunks_exact(5).filter(|r| r[4] != 0).map(|r| (r[1] - r[0]) as i32).sum::<i32>();
         let low = |put: &[u32]| put.chunks_exact(5).filter(|r| r[4] != 0).map(|r| r[2] as i32).min();
@@ -8720,7 +8750,7 @@ mod tests {
         let apart = (0..3).map(|k| (held.3[k] - hopped.3[k]).powi(2)).sum::<f64>().sqrt();
         assert!(apart < 1.5, "the ragdoll's pelvis ends at {:?} and {:?}", held.3, hopped.3);
         // And each is where it should be in the world: the car went up the street, the plank still hangs from its hook.
-        for run in [&held, &hopped] {
+        for run in [&held, &free, &hopped] {
             let car = run.2.iter().find(|p| p.0 == 4).expect("the car is whole").1;
             assert!(car[0] > (X - 10) as f64 + 40.0 && (car[2] - (Z + 30) as f64).abs() < 40.0, "the car drove along x: {car:?}");
             let plank = run.2.iter().find(|p| p.0 == 2).expect("the plank hangs").1;
