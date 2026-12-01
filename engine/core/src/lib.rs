@@ -649,6 +649,18 @@ pub extern "C" fn bodies_advance(dt: f32) -> usize {
     })
 }
 
+/// Emits current body poses, flame positions, and ragdoll poses at `bodies_words` without stepping simulation time
+/// or advancing time-sliced queues (#334).
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_flush() -> usize {
+    INSTANCE.with_borrow_mut(|i| {
+        let b = moving(i);
+        b.out.clear();
+        b.flush();
+        b.out.len()
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_words() -> *const u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).out.as_ptr())

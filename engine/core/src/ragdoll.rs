@@ -33,6 +33,13 @@ use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
 /// Gravity acceleration in Voxelwright cells/s^2 (`1 cell = 10 cm`).
 pub const G: f32 = 98.0;
 
+/// Fixed substep for XPBD ragdoll & detached-limb simulation (240 Hz).
+pub const RAGDOLL_STEP: f32 = 1.0 / 240.0;
+
+/// Maximum per-bone linear velocity (cells/s) and angular velocity (rad/s).
+const MAX_LIN_VEL: f32 = 400.0;
+const MAX_ANG_VEL: f32 = 40.0;
+
 /// Number of bones in the standard humanoid skeleton.
 pub const BONE_COUNT: usize = 13;
 
@@ -1334,6 +1341,7 @@ pub struct DetachedLimb {
     pub joints: Vec<DetachedJoint>,
     /// Subtle passive stiffness so detached chains settle naturally without wet-noodle collapse.
     pub tone_damping: f32,
+    owed: f32,
 }
 
 impl DetachedLimb {
@@ -1368,76 +1376,90 @@ impl DetachedLimb {
         })
     }
 
-    /// Advances the detached limb chain by `dt` seconds against a voxel world.
+    /// Advances the detached limb chain by `dt` seconds against a voxel world using a fixed 240 Hz accumulator.
     pub fn step<F: FnMut([i32; 3]) -> bool>(&mut self, dt: f32, mut solid: F) {
-        if self.bones.is_empty() || dt <= 0.0 {
+        if self.bones.is_empty() || !dt.is_finite() || dt <= 0.0 {
             return;
         }
-        let dt = dt.min(1.0 / 30.0);
-        let substeps = ((dt * 240.0).ceil() as usize).clamp(2, 8);
-        let h = dt / substeps as f32;
+        let step_dt = dt.min(1.0 / 30.0);
+        self.owed = (self.owed + step_dt).min(1.0 / 30.0 + RAGDOLL_STEP);
+        while self.owed >= RAGDOLL_STEP {
+            self.owed -= RAGDOLL_STEP;
+            self.step_substep(RAGDOLL_STEP, &mut solid);
+        }
+    }
+
+    /// Runs one fixed XPBD substep of size `h` seconds on this detached limb chain.
+    pub fn step_substep<F: FnMut([i32; 3]) -> bool>(&mut self, h: f32, mut solid: F) {
+        if self.bones.is_empty() || !h.is_finite() || h <= 0.0 {
+            return;
+        }
         let mut contacts = Vec::with_capacity(self.bones.len() * 3);
-        let mut prev_pos = vec![[0.0f32; 3]; self.bones.len()];
-        let mut prev_rot = vec![QUAT_IDENTITY; self.bones.len()];
+        let mut prev_pos = [[0.0f32; 3]; BONE_COUNT];
+        let mut prev_rot = [QUAT_IDENTITY; BONE_COUNT];
+        let n = self.bones.len().min(BONE_COUNT);
 
-        for _ in 0..substeps {
-            // 1. Gravity + mild passive joint damping.
-            for b in &mut self.bones {
-                b.vel[1] -= G * h;
-            }
-            for j in &self.joints {
-                let (pa, ch) = split_two_mut(&mut self.bones, j.parent_idx, j.child_idx);
-                apply_implicit_pd_motor(pa, ch, QUAT_IDENTITY, 0.0, self.tone_damping, 800.0, h);
-            }
+        // 1. Gravity + mild passive joint damping.
+        for b in &mut self.bones {
+            b.vel[1] -= G * h;
+        }
+        for j in &self.joints {
+            let (pa, ch) = split_two_mut(&mut self.bones, j.parent_idx, j.child_idx);
+            apply_implicit_pd_motor(pa, ch, QUAT_IDENTITY, 0.0, self.tone_damping, 800.0, h);
+        }
 
-            // 2. Predict positions & orientations.
-            for (idx, b) in self.bones.iter_mut().enumerate() {
-                prev_pos[idx] = b.pos;
-                prev_rot[idx] = b.rot;
-                b.pos = v_add(b.pos, v_scale(b.vel, h));
-                b.rot = q_integrate(b.rot, b.ang_vel, h);
-            }
+        // 2. Predict positions & orientations.
+        for (idx, b) in self.bones.iter_mut().enumerate().take(n) {
+            prev_pos[idx] = b.pos;
+            prev_rot[idx] = b.rot;
+            b.pos = v_add(b.pos, v_scale(b.vel, h));
+            b.rot = q_integrate(b.rot, b.ang_vel, h);
+        }
 
-            // 3. Collect voxel contacts once per substep.
-            contacts.clear();
-            for (idx, b) in self.bones.iter().enumerate() {
-                collect_bone_voxel_contacts(idx, b, &mut solid, &mut contacts);
-            }
+        // 3. Collect voxel contacts once per substep.
+        contacts.clear();
+        for (idx, b) in self.bones.iter().enumerate() {
+            collect_bone_voxel_contacts(idx, b, &mut solid, &mut contacts);
+        }
 
-            // 4. XPBD constraint projection.
-            for iter in 0..3 {
-                if iter % 2 == 0 {
-                    for j in &self.joints {
-                        let (pa, ch) = split_two_mut(&mut self.bones, j.parent_idx, j.child_idx);
-                        solve_ball_socket(pa, ch, j.parent_anchor, j.child_anchor);
-                        solve_joint_limit(pa, ch, &j.limit);
-                    }
-                } else {
-                    for j in self.joints.iter().rev() {
-                        let (pa, ch) = split_two_mut(&mut self.bones, j.parent_idx, j.child_idx);
-                        solve_ball_socket(pa, ch, j.parent_anchor, j.child_anchor);
-                        solve_joint_limit(pa, ch, &j.limit);
-                    }
+        // 4. XPBD constraint projection.
+        for iter in 0..3 {
+            if iter % 2 == 0 {
+                for j in &self.joints {
+                    let (pa, ch) = split_two_mut(&mut self.bones, j.parent_idx, j.child_idx);
+                    solve_ball_socket(pa, ch, j.parent_anchor, j.child_anchor);
+                    solve_joint_limit(pa, ch, &j.limit);
                 }
-                for c in &mut contacts {
-                    solve_world_contact_pos(&mut self.bones[c.bone_idx], c);
+            } else {
+                for j in self.joints.iter().rev() {
+                    let (pa, ch) = split_two_mut(&mut self.bones, j.parent_idx, j.child_idx);
+                    solve_ball_socket(pa, ch, j.parent_anchor, j.child_anchor);
+                    solve_joint_limit(pa, ch, &j.limit);
                 }
             }
+            for c in &mut contacts {
+                solve_world_contact_pos(&mut self.bones[c.bone_idx], c);
+            }
+        }
 
-            // 5. Derive velocities & apply Coulomb friction.
-            let inv_h = 1.0 / h;
-            let lin_damp = (-0.5 * h).exp();
-            let ang_damp = (-1.5 * h).exp();
-            for (idx, b) in self.bones.iter_mut().enumerate() {
-                b.vel = v_clamp_len(v_scale(v_sub(b.pos, prev_pos[idx]), inv_h), 400.0);
-                let dq = q_mul(b.rot, q_conj(prev_rot[idx]));
-                b.ang_vel = v_clamp_len(v_scale(q_to_rotvec(dq), inv_h), 40.0);
-                b.vel = v_scale(b.vel, lin_damp);
-                b.ang_vel = v_scale(b.ang_vel, ang_damp);
-            }
-            for c in &contacts {
-                solve_world_contact_vel(&mut self.bones[c.bone_idx], c, h, 0.72);
-            }
+        // 5. Derive velocities & apply Coulomb friction.
+        let inv_h = 1.0 / h;
+        let lin_damp = (-0.5 * h).exp();
+        let ang_damp = (-1.5 * h).exp();
+        for (idx, b) in self.bones.iter_mut().enumerate().take(n) {
+            b.vel = v_clamp_len(v_scale(v_sub(b.pos, prev_pos[idx]), inv_h), MAX_LIN_VEL);
+            let dq = q_mul(b.rot, q_conj(prev_rot[idx]));
+            b.ang_vel = v_clamp_len(v_scale(q_to_rotvec(dq), inv_h), MAX_ANG_VEL);
+            b.vel = v_scale(b.vel, lin_damp);
+            b.ang_vel = v_scale(b.ang_vel, ang_damp);
+        }
+        for c in &contacts {
+            solve_world_contact_vel(&mut self.bones[c.bone_idx], c, h, 0.72);
+        }
+        // Re-clamp after contact velocity impulses so friction/restitution never breaches speed caps (#334).
+        for b in &mut self.bones {
+            b.vel = v_clamp_len(b.vel, MAX_LIN_VEL);
+            b.ang_vel = v_clamp_len(b.ang_vel, MAX_ANG_VEL);
         }
     }
 }
@@ -1872,6 +1894,7 @@ pub struct Ragdoll {
     getup_target_y: f32,
     getup_yaw: f32,
     getup_ground_probed: bool,
+    owed: f32,
 }
 
 impl Ragdoll {
@@ -2197,6 +2220,7 @@ impl Ragdoll {
             getup_target_y: feet_pos[1] + hip_y + 0.45,
             getup_yaw: yaw,
             getup_ground_probed: false,
+            owed: 0.0,
         }
     }
 
@@ -2497,6 +2521,7 @@ impl Ragdoll {
             bones,
             joints,
             tone_damping: 35.0,
+            owed: 0.0,
         }
     }
 
@@ -2799,19 +2824,28 @@ impl Ragdoll {
         }
     }
 
-    /// Advances the active ragdoll by `dt` seconds against a voxel world predicate `solid([ix, iy, iz])`.
-    ///
-    /// Automatically sub-steps to at least `240 Hz` (`2` substeps at `120 Hz`, `4` at `60 Hz`) for
-    /// unconditional PD motor stability, crisp joint drift (`< 0.02` cells), and tunnel-free stair tumbling.
+    /// Advances the active ragdoll by `dt` seconds against a voxel world predicate `solid([ix, iy, iz])`,
+    /// accumulating into a fixed `240 Hz` (`RAGDOLL_STEP`) clock so microsecond remainders and slow motion
+    /// never distort XPBD velocity derivation (#334).
     pub fn step<F: FnMut([i32; 3]) -> bool>(&mut self, dt: f32, mut solid: F) {
-        if dt <= 0.0 || !dt.is_finite() {
+        if !dt.is_finite() || dt <= 0.0 {
             return;
         }
-        let dt = dt.min(1.0 / 30.0);
-        self.update_mode_blending(dt, &mut solid);
+        let step_dt = dt.min(1.0 / 30.0);
+        self.owed = (self.owed + step_dt).min(1.0 / 30.0 + RAGDOLL_STEP);
+        while self.owed >= RAGDOLL_STEP {
+            self.owed -= RAGDOLL_STEP;
+            self.step_substep(RAGDOLL_STEP, &mut solid);
+        }
+    }
 
-        let substeps = ((dt * 240.0).ceil() as usize).clamp(2, 8);
-        let h = dt / substeps as f32;
+    /// Runs one fixed XPBD + implicit PD substep of size `h` seconds against a voxel world predicate.
+    pub fn step_substep<F: FnMut([i32; 3]) -> bool>(&mut self, h: f32, mut solid: F) {
+        if !h.is_finite() || h <= 0.0 {
+            return;
+        }
+        self.update_mode_blending(h, &mut solid);
+
         let active_mass: f32 = BoneId::ALL
             .iter()
             .filter(|&&b| !self.is_missing(b))
@@ -2822,165 +2856,172 @@ impl Ragdoll {
         let mut prev_pos = [[0.0f32; 3]; BONE_COUNT];
         let mut prev_rot = [QUAT_IDENTITY; BONE_COUNT];
 
-        for _ in 0..substeps {
-            // 1. Gravity on intact bones.
-            for b in BoneId::ALL {
-                if !self.is_missing(b) {
-                    self.bones[b.index()].vel[1] -= G * h;
+        // 1. Gravity on intact bones.
+        for b in BoneId::ALL {
+            if !self.is_missing(b) {
+                self.bones[b.index()].vel[1] -= G * h;
+            }
+        }
+
+        // 2. Soft pelvis spring-leg linear & upright angular anchor (Locomotion / HitReaction / GetUp).
+        if self.pelvis_hold_gain > 0.001 && !self.is_missing(BoneId::Pelvis) {
+            let g = self.pelvis_hold_gain;
+            let pel = &mut self.bones[BoneId::Pelvis.index()];
+
+            // Implicit Backward-Euler linear spring + gravity feed-forward.
+            let kp_lin = 14_000.0 * g;
+            let kd_lin = 1_800.0 * g.sqrt();
+            let f_max = 30_000.0 * g;
+            let denom = 1.0 + pel.inv_mass * h * (h * kp_lin + kd_lin);
+            let err_pos = v_sub(self.pelvis_anchor_pos, v_add(pel.pos, v_scale(pel.vel, h)));
+            let err_vel = v_sub(self.pelvis_anchor_vel, pel.vel);
+            let mut f_rhs = v_add(v_scale(err_pos, kp_lin), v_scale(err_vel, kd_lin));
+            f_rhs[1] += active_mass * G * g;
+            let j_lin = v_clamp_len(v_scale(f_rhs, h / denom), h * f_max);
+            pel.vel = v_add(pel.vel, v_scale(j_lin, pel.inv_mass));
+
+            // Implicit 3x3 angular upright PD motor against world target_pose[0].
+            let kp_rot = 50_000.0 * g;
+            let kd_rot = 4_200.0 * g.sqrt();
+            let tau_max = 85_000.0 * g;
+            let q_err = q_mul(self.target_pose[0], q_conj(pel.rot));
+            let e = q_to_rotvec(q_err);
+            let ib = inv_inertia_world_mat(pel.rot, pel.inv_local_inertia_diag);
+            let beta = h * (h * kp_rot + kd_rot);
+            let mut m = [[0.0f32; 3]; 3];
+            for r in 0..3 {
+                for c in 0..3 {
+                    m[r][c] = (if r == c { 1.0 } else { 0.0 }) + beta * ib[r][c];
+                }
+            }
+            let damp_c = h * kp_rot + kd_rot;
+            let rhs = [
+                h * (kp_rot * e[0] - damp_c * pel.ang_vel[0]),
+                h * (kp_rot * e[1] - damp_c * pel.ang_vel[1]),
+                h * (kp_rot * e[2] - damp_c * pel.ang_vel[2]),
+            ];
+            let j_ang = v_clamp_len(solve_spd_3x3(m, rhs), h * tau_max);
+            let dw = inv_inertia_mul(pel.rot, pel.inv_local_inertia_diag, j_ang);
+            pel.ang_vel = v_add(pel.ang_vel, dw);
+        }
+
+        // 3. Implicit 3x3 PD muscle motors across all 12 intact joints.
+        for j in &self.joints {
+            if self.is_missing(j.parent) || self.is_missing(j.child) {
+                continue;
+            }
+            let c_idx = j.child.index();
+            let gain = self.bone_gain[c_idx];
+            let kp_eff = j.kp * gain;
+            let kd_eff = j.kd * gain.max(self.ragdoll_tone_gain);
+            let tau_eff = j.tau_max * gain.max(self.ragdoll_tone_gain);
+            let target_q = self.target_pose[c_idx];
+            let (pa, ch) = split_two_mut(&mut self.bones, j.parent.index(), c_idx);
+            apply_implicit_pd_motor(pa, ch, target_q, kp_eff, kd_eff, tau_eff, h);
+        }
+
+        // 4. Integrate predicted poses.
+        for b in BoneId::ALL {
+            let idx = b.index();
+            if self.is_missing(b) {
+                continue;
+            }
+            prev_pos[idx] = self.bones[idx].pos;
+            prev_rot[idx] = self.bones[idx].rot;
+            self.bones[idx].pos = v_add(self.bones[idx].pos, v_scale(self.bones[idx].vel, h));
+            self.bones[idx].rot = q_integrate(self.bones[idx].rot, self.bones[idx].ang_vel, h);
+        }
+
+        // 5. Collect analytical capsule-vs-voxel-world contacts.
+        contacts.clear();
+        for b in BoneId::ALL {
+            if !self.is_missing(b) {
+                collect_bone_voxel_contacts(b.index(), &self.bones[b.index()], &mut solid, &mut contacts);
+            }
+        }
+
+        // 6. XPBD constraint iterations (alternating top-down / bottom-up sweeps for fast convergence).
+        let self_collide = self.mode == RagdollMode::FullRagdoll;
+        for iter in 0..3 {
+            if iter % 2 == 0 {
+                for j in &self.joints {
+                    if self.is_missing(j.parent) || self.is_missing(j.child) {
+                        continue;
+                    }
+                    let (pa, ch) = split_two_mut(&mut self.bones, j.parent.index(), j.child.index());
+                    solve_ball_socket(pa, ch, j.parent_anchor, j.child_anchor);
+                    solve_joint_limit(pa, ch, &j.limit);
+                }
+            } else {
+                for j in self.joints.iter().rev() {
+                    if self.is_missing(j.parent) || self.is_missing(j.child) {
+                        continue;
+                    }
+                    let (pa, ch) = split_two_mut(&mut self.bones, j.parent.index(), j.child.index());
+                    solve_ball_socket(pa, ch, j.parent_anchor, j.child_anchor);
+                    solve_joint_limit(pa, ch, &j.limit);
                 }
             }
 
-            // 2. Soft pelvis spring-leg linear & upright angular anchor (Locomotion / HitReaction / GetUp).
-            if self.pelvis_hold_gain > 0.001 && !self.is_missing(BoneId::Pelvis) {
-                let g = self.pelvis_hold_gain;
-                let pel = &mut self.bones[BoneId::Pelvis.index()];
+            for c in &mut contacts {
+                solve_world_contact_pos(&mut self.bones[c.bone_idx], c);
+            }
 
-                // Implicit Backward-Euler linear spring + gravity feed-forward.
-                let kp_lin = 14_000.0 * g;
-                let kd_lin = 1_800.0 * g.sqrt();
-                let f_max = 30_000.0 * g;
-                let denom = 1.0 + pel.inv_mass * h * (h * kp_lin + kd_lin);
-                let err_pos = v_sub(self.pelvis_anchor_pos, v_add(pel.pos, v_scale(pel.vel, h)));
-                let err_vel = v_sub(self.pelvis_anchor_vel, pel.vel);
-                let mut f_rhs = v_add(v_scale(err_pos, kp_lin), v_scale(err_vel, kd_lin));
-                f_rhs[1] += active_mass * G * g;
-                let j_lin = v_clamp_len(v_scale(f_rhs, h / denom), h * f_max);
-                pel.vel = v_add(pel.vel, v_scale(j_lin, pel.inv_mass));
-
-                // Implicit 3x3 angular upright PD motor against world target_pose[0].
-                let kp_rot = 50_000.0 * g;
-                let kd_rot = 4_200.0 * g.sqrt();
-                let tau_max = 85_000.0 * g;
-                let q_err = q_mul(self.target_pose[0], q_conj(pel.rot));
-                let e = q_to_rotvec(q_err);
-                let ib = inv_inertia_world_mat(pel.rot, pel.inv_local_inertia_diag);
-                let beta = h * (h * kp_rot + kd_rot);
-                let mut m = [[0.0f32; 3]; 3];
-                for r in 0..3 {
-                    for c in 0..3 {
-                        m[r][c] = (if r == c { 1.0 } else { 0.0 }) + beta * ib[r][c];
+            if self_collide {
+                for &(ia, ib) in &SELF_COLLIDE_PAIRS {
+                    let mask = (1u16 << ia) | (1u16 << ib);
+                    if (self.missing_limbs & mask) == 0 {
+                        let (ba, bb) = split_two_mut(&mut self.bones, ia, ib);
+                        let _ = solve_capsule_pair_pos(ba, bb);
                     }
                 }
-                let damp_c = h * kp_rot + kd_rot;
-                let rhs = [
-                    h * (kp_rot * e[0] - damp_c * pel.ang_vel[0]),
-                    h * (kp_rot * e[1] - damp_c * pel.ang_vel[1]),
-                    h * (kp_rot * e[2] - damp_c * pel.ang_vel[2]),
-                ];
-                let j_ang = v_clamp_len(solve_spd_3x3(m, rhs), h * tau_max);
-                let dw = inv_inertia_mul(pel.rot, pel.inv_local_inertia_diag, j_ang);
-                pel.ang_vel = v_add(pel.ang_vel, dw);
             }
+        }
 
-            // 3. Implicit 3x3 PD muscle motors across all 12 intact joints.
-            for j in &self.joints {
-                if self.is_missing(j.parent) || self.is_missing(j.child) {
-                    continue;
-                }
-                let c_idx = j.child.index();
-                let gain = self.bone_gain[c_idx];
-                let kp_eff = j.kp * gain;
-                let kd_eff = j.kd * gain.max(self.ragdoll_tone_gain);
-                let tau_eff = j.tau_max * gain.max(self.ragdoll_tone_gain);
-                let target_q = self.target_pose[c_idx];
-                let (pa, ch) = split_two_mut(&mut self.bones, j.parent.index(), c_idx);
-                apply_implicit_pd_motor(pa, ch, target_q, kp_eff, kd_eff, tau_eff, h);
+        // Final polish pass on joint limits & ball-sockets so anatomical bounds are strictly respected.
+        for j in &self.joints {
+            if self.is_missing(j.parent) || self.is_missing(j.child) {
+                continue;
             }
+            let (pa, ch) = split_two_mut(&mut self.bones, j.parent.index(), j.child.index());
+            solve_joint_limit(pa, ch, &j.limit);
+            solve_ball_socket(pa, ch, j.parent_anchor, j.child_anchor);
+        }
 
-            // 4. Integrate predicted poses.
-            for b in BoneId::ALL {
-                let idx = b.index();
-                if self.is_missing(b) {
-                    continue;
-                }
-                prev_pos[idx] = self.bones[idx].pos;
-                prev_rot[idx] = self.bones[idx].rot;
-                self.bones[idx].pos = v_add(self.bones[idx].pos, v_scale(self.bones[idx].vel, h));
-                self.bones[idx].rot = q_integrate(self.bones[idx].rot, self.bones[idx].ang_vel, h);
+        // 7. Derive velocities from constrained displacements + subtle air damping.
+        let inv_h = 1.0 / h;
+        let lin_damp = (-0.4 * h).exp();
+        let ang_damp = (-1.2 * h).exp();
+        for b in BoneId::ALL {
+            let idx = b.index();
+            if self.is_missing(b) {
+                continue;
             }
+            let bone = &mut self.bones[idx];
+            bone.vel = v_clamp_len(v_scale(v_sub(bone.pos, prev_pos[idx]), inv_h), MAX_LIN_VEL);
+            let dq = q_mul(bone.rot, q_conj(prev_rot[idx]));
+            bone.ang_vel = v_clamp_len(v_scale(q_to_rotvec(dq), inv_h), MAX_ANG_VEL);
+            bone.vel = v_scale(bone.vel, lin_damp);
+            bone.ang_vel = v_scale(bone.ang_vel, ang_damp);
+        }
 
-            // 5. Collect analytical capsule-vs-voxel-world contacts.
-            contacts.clear();
-            for b in BoneId::ALL {
-                if !self.is_missing(b) {
-                    collect_bone_voxel_contacts(b.index(), &self.bones[b.index()], &mut solid, &mut contacts);
-                }
+        // 8. Coulomb contact friction & restitution, followed by velocity re-clamp (#334).
+        let mu = match self.mode {
+            RagdollMode::FullRagdoll => 0.72,
+            RagdollMode::GetUp => 0.35,
+            _ => 0.85,
+        };
+        for c in &contacts {
+            solve_world_contact_vel(&mut self.bones[c.bone_idx], c, h, mu);
+        }
+        for b in BoneId::ALL {
+            let idx = b.index();
+            if self.is_missing(b) {
+                continue;
             }
-
-            // 6. XPBD constraint iterations (alternating top-down / bottom-up sweeps for fast convergence).
-            let self_collide = self.mode == RagdollMode::FullRagdoll;
-            for iter in 0..3 {
-                if iter % 2 == 0 {
-                    for j in &self.joints {
-                        if self.is_missing(j.parent) || self.is_missing(j.child) {
-                            continue;
-                        }
-                        let (pa, ch) = split_two_mut(&mut self.bones, j.parent.index(), j.child.index());
-                        solve_ball_socket(pa, ch, j.parent_anchor, j.child_anchor);
-                        solve_joint_limit(pa, ch, &j.limit);
-                    }
-                } else {
-                    for j in self.joints.iter().rev() {
-                        if self.is_missing(j.parent) || self.is_missing(j.child) {
-                            continue;
-                        }
-                        let (pa, ch) = split_two_mut(&mut self.bones, j.parent.index(), j.child.index());
-                        solve_ball_socket(pa, ch, j.parent_anchor, j.child_anchor);
-                        solve_joint_limit(pa, ch, &j.limit);
-                    }
-                }
-
-                for c in &mut contacts {
-                    solve_world_contact_pos(&mut self.bones[c.bone_idx], c);
-                }
-
-                if self_collide {
-                    for &(ia, ib) in &SELF_COLLIDE_PAIRS {
-                        let mask = (1u16 << ia) | (1u16 << ib);
-                        if (self.missing_limbs & mask) == 0 {
-                            let (ba, bb) = split_two_mut(&mut self.bones, ia, ib);
-                            let _ = solve_capsule_pair_pos(ba, bb);
-                        }
-                    }
-                }
-            }
-
-            // Final polish pass on joint limits & ball-sockets so anatomical bounds are strictly respected.
-            for j in &self.joints {
-                if self.is_missing(j.parent) || self.is_missing(j.child) {
-                    continue;
-                }
-                let (pa, ch) = split_two_mut(&mut self.bones, j.parent.index(), j.child.index());
-                solve_joint_limit(pa, ch, &j.limit);
-                solve_ball_socket(pa, ch, j.parent_anchor, j.child_anchor);
-            }
-
-            // 7. Derive velocities from constrained displacements + subtle air damping.
-            let inv_h = 1.0 / h;
-            let lin_damp = (-0.4 * h).exp();
-            let ang_damp = (-1.2 * h).exp();
-            for b in BoneId::ALL {
-                let idx = b.index();
-                if self.is_missing(b) {
-                    continue;
-                }
-                let bone = &mut self.bones[idx];
-                bone.vel = v_clamp_len(v_scale(v_sub(bone.pos, prev_pos[idx]), inv_h), 400.0);
-                let dq = q_mul(bone.rot, q_conj(prev_rot[idx]));
-                bone.ang_vel = v_clamp_len(v_scale(q_to_rotvec(dq), inv_h), 40.0);
-                bone.vel = v_scale(bone.vel, lin_damp);
-                bone.ang_vel = v_scale(bone.ang_vel, ang_damp);
-            }
-
-            // 8. Coulomb contact friction & restitution.
-            let mu = match self.mode {
-                RagdollMode::FullRagdoll => 0.72,
-                RagdollMode::GetUp => 0.35,
-                _ => 0.85,
-            };
-            for c in &contacts {
-                solve_world_contact_vel(&mut self.bones[c.bone_idx], c, h, mu);
-            }
+            let bone = &mut self.bones[idx];
+            bone.vel = v_clamp_len(bone.vel, MAX_LIN_VEL);
+            bone.ang_vel = v_clamp_len(bone.ang_vel, MAX_ANG_VEL);
         }
     }
 
@@ -3610,5 +3651,18 @@ mod tests {
             per_tick_ms < 1.5,
             "16 simultaneous active ragdolls exceeded 1.5 ms/tick budget: {per_tick_ms:.3} ms"
         );
+    }
+
+    #[test]
+    fn detached_limb_step_ignores_nan_and_inf_dt() {
+        let mut r = Ragdoll::standing([0.0, 0.0, 0.0], 0.0);
+        let mut limb = r.sever_subtree(BoneId::UpperArmL);
+        let before: Vec<[f32; 3]> = limb.bones.iter().map(|b| b.pos).collect();
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.05] {
+            limb.step(bad, flat_floor);
+        }
+        let after: Vec<[f32; 3]> = limb.bones.iter().map(|b| b.pos).collect();
+        assert!(limb.is_finite(), "detached limb became non-finite on bad dt");
+        assert_eq!(before, after, "detached limb moved on non-finite/negative dt");
     }
 }

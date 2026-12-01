@@ -34,6 +34,8 @@ pub use living::{Foot, Live, Struck};
 pub const G: f32 = 98.0;
 /// One step of the solver, seconds. A cell is 10 cm, so a step is short.
 pub const STEP: f32 = 1.0 / 120.0;
+/// Fixed 60 Hz cadence (`2 * STEP`) for time-sliced queues in `Bodies::advance` (#334).
+const QUEUE_TICK: f32 = 1.0 / 60.0;
 /// The most points a body meets things at.
 const POINTS: usize = 160;
 /// And for a lump that a blast threw out.
@@ -3639,6 +3641,12 @@ pub struct Bodies {
     parted: Vec<(usize, usize, V, f32)>,
     /// Time owed to the solver that was not a whole step.
     owed: f32,
+    /// Fixed 240 Hz ragdoll accumulator (`ragdoll::RAGDOLL_STEP`, #334).
+    ragdoll_owed: f32,
+    /// Fixed 240 Hz ragdoll substep counter (inter-ragdoll collision & sleep run every 4th substep = 60 Hz).
+    ragdoll_substeps: u32,
+    /// Fixed 60 Hz accumulator for per-step queue budgets (`support_jobs`, `far`, `tall_far`, `fuses`, `let_out`, `rest_budget`, #334).
+    queue_owed: f32,
     /// How many steps the last call took, and what was counted in them: for measuring.
     pub steps: u32,
     pub tried: u32,
@@ -3795,6 +3803,9 @@ impl Bodies {
             touches: Vec::new(),
             parted: Vec::new(),
             owed: 0.0,
+            ragdoll_owed: 0.0,
+            ragdoll_substeps: 0,
+            queue_owed: 0.0,
             steps: 0,
             tried: 0,
             paired: 0,
@@ -4506,6 +4517,7 @@ impl Bodies {
         dt: f32,
     ) -> u32 {
         if !dt.is_finite() || dt < 0.0 {
+            self.last_beam = Default::default();
             return 0;
         }
         // A beam is traced in the world's own cells (`Origin`): what it may meet is told to it there, and where it
@@ -6400,19 +6412,64 @@ impl Bodies {
         }
     }
 
+    /// Emits current body poses, live states, and ragdoll poses into `self.out`.
+    fn emit_poses(&mut self) {
+        let mut words: Vec<u32> = Vec::with_capacity(self.list.len() * 8);
+        for b in &self.list {
+            // A ghost is where whoever it stands for is: nobody need be told.
+            if b.live.as_ref().is_some_and(|live| live.ghost) {
+                continue;
+            }
+            words.extend(self.origin.placed(b));
+        }
+        self.record(MOVES, &words);
+        self.tell_live();
+        if !self.ragdolls.is_empty() {
+            let poses: Vec<[u32; 18]> = self.ragdolls.iter().map(|r| pack_pose_words(r.id, &r.ragdoll, self.origin)).collect();
+            for p in &poses {
+                self.record(POSE, p);
+            }
+        }
+    }
+
+    /// Emits current struck events, flame positions, body poses, and ragdoll poses without advancing simulation time
+    /// or pumping any queue (`ignite`, `heal`, and stopped-time `hang_tick` callers use this instead of `advance(0)`).
+    pub fn flush(&mut self) {
+        self.tell_struck();
+        self.tell_fire();
+        self.emit_poses();
+    }
+
     /// Moves every body on by `dt` seconds, in whole steps; what is left over is owed to the next call.
     pub fn advance(&mut self, dt: f32) {
+        if !dt.is_finite() || dt < 0.0 {
+            return;
+        }
+        if dt == 0.0 {
+            self.flush();
+            return;
+        }
+        // Single owner for the simulation step cap (#334): compute one shared clamped `world_dt`
+        // and feed it to every coupled subsystem (rigid bodies, queues, ballistics, ragdolls, fire, water, cooling).
         // With few bodies awake a step costs next to nothing, and a call is given all the time it is owed up to a tenth
         // of a second (#367): held to three steps, a frame of 33 ms moved everything on by 25, so at thirty frames a
         // second a person walked at three quarters of their pace, and at twenty at half.
         let most = if self.list.iter().filter(|b| !b.asleep).take(MANY + 1).count() > MANY { STEPS } else { FEW_STEPS };
-        self.owed = (self.owed + dt).min(STEP * most);
+        let cap = STEP * most;
+        let world_dt = dt.min(cap);
+        self.owed = (self.owed + world_dt).min(cap + STEP);
+        self.queue_owed = (self.queue_owed + world_dt).min(cap + QUEUE_TICK);
+        let mut queue_ticks = 0usize;
+        while self.queue_owed >= QUEUE_TICK {
+            self.queue_owed -= QUEUE_TICK;
+            queue_ticks += 1;
+        }
         self.steps = 0;
         self.tried = 0;
         self.paired = 0;
-        // One time-sliced structural support job advances per call with bounded work (`50_000` ops).
-        if !self.support_jobs.is_empty() {
-            if self.support_jobs[0].step(50_000) {
+        // Time-sliced structural support jobs advance at a fixed 60 Hz budget (`50_000` ops per tick).
+        for _ in 0..queue_ticks {
+            if !self.support_jobs.is_empty() && self.support_jobs[0].step(50_000) {
                 let job = self.support_jobs.remove(0);
                 let (_region, pieces, dust) = job.finish();
                 self.take(pieces, dust, None, MOST);
@@ -6422,34 +6479,38 @@ impl Bodies {
         // Pin sectors touching or immediately under live bodies before `far()` or `step()` so small phone caps never
         // evict collision sectors mid-use (#255).
         self.ground.pin_body_sectors(&self.list, self.origin);
-        // One wide box that has waited its time is asked about (capped to 1-2 sector builds per frame to avoid spikes).
-        for waiting in &mut self.far {
-            waiting.wait -= dt;
-        }
-        self.far(if self.list.len() > 100 { 1 } else { 2 });
-        // What a Cleave freed is gathered a few sectors a call, and one fine box it asked about is asked (#254).
-        if !self.lifting.is_empty() {
-            let tier = (self.tier == Tier::Desktop) as usize;
-            self.lift_step(LIFT_SECTORS[tier][1], LIFT_CELLS[tier][1]);
-        } else if !self.cleave_boxes.is_empty() {
-            let (low, size, at) = self.cleave_boxes.remove(0);
-            self.cleave_box(low, size, at);
-        }
-        // One coarse 64 m skyscraper collapse box (`TallFar`) advances per call.
-        for waiting in &mut self.tall_far {
-            waiting.wait -= dt;
-        }
-        if self.tall_far_step(1) > 0 {
-            // Avoid stacking a world-crush `release_box` onto the same frame a skyscraper collapse wave fires.
-            self.since_crush = 0.0;
-        }
-        // Fuses run down, and the first that has run out goes off.
-        for fuse in &mut self.fuses {
-            fuse.2 -= dt;
-        }
-        if let Some(due) = self.fuses.iter().position(|f| f.2 <= 0.0) {
-            let (at, radius, _) = self.fuses.remove(due);
-            self.went_off(at, radius);
+        // Wide collapse boxes, Cleave lifts/boxes, skyscraper waves, fuses, and flung releases advance on the fixed
+        // 60 Hz queue cadence so collapse/detonation/release pace is independent of caller frame rate (#334).
+        for _ in 0..queue_ticks {
+            for waiting in &mut self.far {
+                waiting.wait -= QUEUE_TICK;
+            }
+            self.far(if self.list.len() > 100 { 1 } else { 2 });
+            // What a Cleave freed is gathered a few sectors a tick, and one fine box it asked about is asked (#254).
+            if !self.lifting.is_empty() {
+                let tier = (self.tier == Tier::Desktop) as usize;
+                self.lift_step(LIFT_SECTORS[tier][1], LIFT_CELLS[tier][1]);
+            } else if !self.cleave_boxes.is_empty() {
+                let (low, size, at) = self.cleave_boxes.remove(0);
+                self.cleave_box(low, size, at);
+            }
+            // One coarse 64 m skyscraper collapse box (`TallFar`) advances per tick.
+            for waiting in &mut self.tall_far {
+                waiting.wait -= QUEUE_TICK;
+            }
+            if self.tall_far_step(1) > 0 {
+                // Avoid stacking a world-crush `release_box` onto the same frame a skyscraper collapse wave fires.
+                self.since_crush = 0.0;
+            }
+            // Fuses run down, and the first that has run out goes off (at most one per 60 Hz tick).
+            for fuse in &mut self.fuses {
+                fuse.2 -= QUEUE_TICK;
+            }
+            if let Some(due) = self.fuses.iter().position(|f| f.2 <= 0.0) {
+                let (at, radius, _) = self.fuses.remove(due);
+                self.went_off(at, radius);
+            }
+            self.let_out();
         }
         // Wake sleeping bodies attached to an active winch or motorized joint before stepping.
         if self.joints.active_count() > 0 {
@@ -6478,14 +6539,14 @@ impl Bodies {
                 self.wake_body_id(bid);
             }
         }
-        let mut rest_budget: usize = if self.tier != Tier::Desktop {
+        let rest_per_tick: usize = if self.tier != Tier::Desktop {
             if self.list.len() > 160 { 2 } else { 3 }
         } else if self.list.len() > 160 {
             3
         } else {
             6
         };
-        self.let_out();
+        let mut rest_budget: usize = rest_per_tick * queue_ticks;
         // What is held (hung by the Cleave, in something's grip) is out of the solver while it steps.
         let held = self.take_held();
         if !held.is_empty() {
@@ -6504,17 +6565,17 @@ impl Bodies {
         if !self.list.iter().any(|b| !b.asleep) {
             self.owed = 0.0;
         }
-        self.step_ballistics(dt);
-        self.step_ragdolls(dt);
+        self.step_ballistics(world_dt);
+        self.step_ragdolls(world_dt);
         if self.beams.warm() > 0 {
-            self.beams.cool(dt);
+            self.beams.cool(world_dt);
         }
         self.tell_struck();
-        self.step_dynamic_fire(dt);
-        self.burn(dt);
+        self.step_dynamic_fire(world_dt);
+        self.burn(world_dt);
         // A fire beside something that goes up sets it off: asked five times a second, of some of what burns, and only
         // once a sector has been made that holds any such thing.
-        self.since_lit += dt;
+        self.since_lit += world_dt;
         if self.ground.charged && self.since_lit >= 0.2 && !self.fire.alight.is_empty() {
             self.since_lit = 0.0;
             let lit: Vec<[i32; 3]> = self.fire.alight.keys().take(600).copied().collect();
@@ -6529,22 +6590,10 @@ impl Bodies {
             }
             self.go_up(&seeds);
         }
-        self.flow(dt);
-        let mut words: Vec<u32> = Vec::with_capacity(self.list.len() * 8);
-        for b in &self.list {
-            // A ghost is where whoever it stands for is: nobody need be told.
-            if b.live.as_ref().is_some_and(|live| live.ghost) {
-                continue;
-            }
-            words.extend(self.origin.placed(b));
-        }
-        self.record(MOVES, &words);
-        self.tell_live();
-        if !self.ragdolls.is_empty() {
-            let poses: Vec<[u32; 18]> = self.ragdolls.iter().map(|r| pack_pose_words(r.id, &r.ragdoll, self.origin)).collect();
-            for p in &poses {
-                self.record(POSE, p);
-            }
+        self.flow(world_dt);
+        self.emit_poses();
+        if self.busy() == 0 && self.outgoing.is_empty() && self.lifting.is_empty() && self.cleave_boxes.is_empty() && self.list.is_empty() {
+            self.queue_owed = 0.0;
         }
     }
 
@@ -6617,76 +6666,89 @@ impl Bodies {
     }
 
     fn step_ragdolls(&mut self, dt: f32) {
-        if self.ragdolls.is_empty() || dt <= 0.0 || !dt.is_finite() {
+        if self.ragdolls.is_empty() {
+            self.ragdoll_owed = 0.0;
+            self.ragdoll_substeps = 0;
             return;
         }
+        if !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
+        const H: f32 = crate::ragdoll::RAGDOLL_STEP;
         let mut touching: Vec<(usize, usize)> = Vec::new();
-        let mut rem = dt.min(0.25);
-        while rem > 1e-6 {
-            let h = rem.min(1.0 / 30.0);
-            rem -= h;
+        let step_dt = dt.min(STEP * FEW_STEPS);
+        self.ragdoll_owed = (self.ragdoll_owed + step_dt).min(STEP * FEW_STEPS + H);
+        while self.ragdoll_owed >= H {
+            self.ragdoll_owed -= H;
+            self.ragdoll_substeps = self.ragdoll_substeps.wrapping_add(1);
             let (ragdolls, ground, o) = (&mut self.ragdolls, &mut self.ground, self.origin);
             for active in ragdolls.iter_mut() {
-                active.quiet += h;
-                active.since_struck += h;
+                active.quiet += H;
+                active.since_struck += H;
                 // What is at rest is left as it lies, as a body asleep is: counted from far off, its bones would
                 // be stepped as coarsely as an `f32` holds them there, and stir.
                 if active.asleep {
                     continue;
                 }
-                active.ragdoll.step(h, |c| { let [x, y, z] = o.out(c); ground.solid(x, y, z) });
+                active.ragdoll.step_substep(H, |c| { let [x, y, z] = o.out(c); ground.solid(x, y, z) });
                 for limb in &mut active.detached {
-                    limb.step(h, |c| { let [x, y, z] = o.out(c); ground.solid(x, y, z) });
+                    limb.step_substep(H, |c| { let [x, y, z] = o.out(c); ground.solid(x, y, z) });
                 }
-                active.watch(h);
+                active.watch(H);
             }
-            for i in 0..ragdolls.len() {
-                let (left, right) = ragdolls.split_at_mut(i + 1);
-                for (k, other) in right.iter_mut().enumerate() {
-                    let a = &mut left[i];
-                    if a.asleep && other.asleep {
-                        continue;
+            if self.ragdoll_substeps % 4 == 0 {
+                touching.clear();
+                for i in 0..self.ragdolls.len() {
+                    let (left, right) = self.ragdolls.split_at_mut(i + 1);
+                    for (k, other) in right.iter_mut().enumerate() {
+                        let a = &mut left[i];
+                        if a.asleep && other.asleep {
+                            continue;
+                        }
+                        if crate::ragdoll::Ragdoll::collide_ragdolls(&mut a.ragdoll, &mut other.ragdoll) > 0 {
+                            // One at rest that is pushed wakes (its bones were moved), and the two rest together.
+                            if a.asleep { a.stir() }
+                            if other.asleep { other.stir() }
+                            touching.push((i, i + 1 + k));
+                        }
                     }
-                    if crate::ragdoll::Ragdoll::collide_ragdolls(&mut a.ragdoll, &mut other.ragdoll) > 0 {
-                        // One at rest that is pushed wakes (its bones were moved), and the two rest together.
-                        if a.asleep { a.stir() }
-                        if other.asleep { other.stir() }
-                        touching.push((i, i + 1 + k));
+                }
+                // Ragdolls that touched rest when every one of them may: one by one, a heap would wake itself forever.
+                let n = self.ragdolls.len();
+                let mut group: Vec<usize> = (0..n).collect();
+                let top = |g: &mut Vec<usize>, mut i: usize| { while g[i] != i { i = g[i] } i };
+                for &(a, b) in &touching {
+                    let (ta, tb) = (top(&mut group, a), top(&mut group, b));
+                    group[ta] = tb;
+                }
+                let tops: Vec<usize> = (0..n).map(|i| top(&mut group, i)).collect();
+                let mut unready = vec![false; n];
+                for (i, r) in self.ragdolls.iter().enumerate() {
+                    unready[tops[i]] |= !r.asleep && !r.ready();
+                }
+                for (i, r) in self.ragdolls.iter_mut().enumerate() {
+                    if !unready[tops[i]] && !r.asleep {
+                        r.asleep = true;
+                        for b in r.ragdoll.bones.iter_mut().chain(r.detached.iter_mut().flat_map(|l| l.bones.iter_mut())) {
+                            (b.vel, b.ang_vel) = ([0.0; 3], [0.0; 3]);
+                        }
                     }
                 }
-            }
-        }
-        // Ragdolls that touched rest when every one of them may: one by one, a heap would wake itself forever.
-        let n = self.ragdolls.len();
-        let mut group: Vec<usize> = (0..n).collect();
-        let top = |g: &mut Vec<usize>, mut i: usize| { while g[i] != i { i = g[i] } i };
-        for &(a, b) in &touching {
-            let (ta, tb) = (top(&mut group, a), top(&mut group, b));
-            group[ta] = tb;
-        }
-        let tops: Vec<usize> = (0..n).map(|i| top(&mut group, i)).collect();
-        let mut unready = vec![false; n];
-        for (i, r) in self.ragdolls.iter().enumerate() {
-            unready[tops[i]] |= !r.asleep && !r.ready();
-        }
-        for (i, r) in self.ragdolls.iter_mut().enumerate() {
-            if !unready[tops[i]] && !r.asleep {
-                r.asleep = true;
-                for b in r.ragdoll.bones.iter_mut().chain(r.detached.iter_mut().flat_map(|l| l.bones.iter_mut())) {
-                    (b.vel, b.ang_vel) = ([0.0; 3], [0.0; 3]);
+                // Nobody draws a ragdoll this long after it was struck, and nothing else is kept of it. What rests on it or
+                // against it wakes, as it would if the ground under it were dug out: it may have held up someone it stood under.
+                let gone: Vec<(V, V)> = self.ragdolls.iter().filter(|r| r.since_struck >= RAGDOLL_RETIRE).map(|r| r.bounds()).collect();
+                self.ragdolls.retain(|r| r.since_struck < RAGDOLL_RETIRE);
+                for (lo, hi) in gone {
+                    self.wake_in_aabb(sub(lo, [1.0; 3]), add(hi, [1.0; 3]));
                 }
             }
-        }
-        // Nobody draws a ragdoll this long after it was struck, and nothing else is kept of it. What rests on it or
-        // against it wakes, as it would if the ground under it were dug out: it may have held up someone it stood under.
-        let gone: Vec<(V, V)> = self.ragdolls.iter().filter(|r| r.since_struck >= RAGDOLL_RETIRE).map(|r| r.bounds()).collect();
-        self.ragdolls.retain(|r| r.since_struck < RAGDOLL_RETIRE);
-        for (lo, hi) in gone {
-            self.wake_in_aabb(sub(lo, [1.0; 3]), add(hi, [1.0; 3]));
         }
     }
 
     fn step_ballistics(&mut self, dt: f32) {
+        if !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
         let has_projectiles = !self.ballistics.projectiles.is_empty();
         let has_sim_waves = self.ballistics.shockwaves.active_waves() > 0
             || self.ballistics.shockwaves.active_shrapnel() > 0;
@@ -6909,7 +6971,18 @@ impl Bodies {
                 );
                 if buoy.submerged_cells > 0 {
                     b.vel = add(b.vel, scale(buoy.force, b.inv_mass * h));
-                    b.spin = add(b.spin, b.turn_resist(scale(buoy.torque, h)));
+                    let other_torque = sub(buoy.torque, buoy.rot_drag_torque);
+                    let d_rot = b.turn_resist(scale(buoy.rot_drag_torque, h));
+                    // Implicit Rayleigh damping factor p / (p + q) guarantees strict energy dissipation against
+                    // the body's real inertia tensor even for slender beams or strided hollow shells (#334).
+                    let p = -dot(b.spin, buoy.rot_drag_torque);
+                    let q = dot(d_rot, buoy.rot_drag_torque);
+                    let spin_drag = if p > 1e-12 && q > 0.0 && p.is_finite() && q.is_finite() {
+                        scale(d_rot, p / (p + q))
+                    } else {
+                        [0.0; 3]
+                    };
+                    b.spin = add(b.spin, add(b.turn_resist(scale(other_torque, h)), spin_drag));
                 }
             }
 
@@ -7493,7 +7566,12 @@ impl Bodies {
             ];
             let q = [q[0] + dq[0], q[1] + dq[1], q[2] + dq[2], q[3] + dq[3]];
             let l = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-            b.rot = [q[0] / l, q[1] / l, q[2] / l, q[3] / l];
+            b.rot = if l > 1e-8 && l.is_finite() {
+                let inv = 1.0 / l;
+                [q[0] * inv, q[1] * inv, q[2] * inv, q[3] * inv]
+            } else {
+                [0.0, 0.0, 0.0, 1.0]
+            };
             // The longer a non-persistent body has been about, the less still it need be: something rocking in a
             // corner is put down. Persistent rigid bodies use strict low-velocity stillness thresholds and sleep
             // together by simulation island in `settle_islands`.
@@ -8231,9 +8309,12 @@ impl Bodies {
     /// slowed): lifted off the cut over its `snap_dur`, held, then let go, sliding and tipping. What is held in orbit
     /// is carried round too. Returns how many bodies still hang. Their poses are told in `advance`'s `MOVES`.
     pub fn hang_tick(&mut self, real_dt: f32) -> usize {
-        self.cleave_clock += real_dt.max(0.0);
-        if real_dt <= 0.0 || (self.hangs.is_empty() && self.orbits.is_empty()) {
+        if !real_dt.is_finite() || real_dt <= 0.0 {
             return self.hangs.len();
+        }
+        self.cleave_clock += real_dt;
+        if self.hangs.is_empty() && self.orbits.is_empty() {
+            return 0;
         }
         let index: Map<u32, usize> = self.list.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
         let lifting = !self.lifting.is_empty();
@@ -8259,8 +8340,14 @@ impl Bodies {
                 k += 1;
             }
         }
-        for (id, o) in &mut self.orbits {
-            let Some(&i) = index.get(id) else { continue };
+        let vel_dt = real_dt.max(STEP);
+        let mut ok = 0;
+        while ok < self.orbits.len() {
+            let (id, o) = &mut self.orbits[ok];
+            let Some(&i) = index.get(id) else {
+                self.orbits.remove(ok);
+                continue;
+            };
             o.t += real_dt;
             o.angle += real_dt * ORBIT_SPEED / o.dist.max(1.0);
             let round = add(o.center, [o.angle.cos() * o.dist, o.height, o.angle.sin() * o.dist]);
@@ -8268,9 +8355,12 @@ impl Bodies {
             let ease = e * e * (3.0 - 2.0 * e);
             let b = &mut self.list[i];
             let to = add(o.from, scale(sub(round, o.from), ease));
-            b.vel = scale(sub(to, b.pos), 1.0 / real_dt);
+            b.vel = scale(sub(to, b.pos), 1.0 / vel_dt);
             b.pos = to;
             b.spin = o.spin;
+            // Orbiting bodies are removed from `Bodies::step()` by `take_held()`, so integrate their orientation here.
+            b.rot = crate::joints::quat_integrate(b.rot, o.spin, real_dt);
+            ok += 1;
         }
         self.broadphase_stale = true;
         self.hangs.len()
@@ -8356,7 +8446,12 @@ impl Bodies {
         let pos = self.origin.heard(pos);
         let Some(i) = self.list.iter().position(|b| b.id == id) else { return false };
         let l = (rot[0] * rot[0] + rot[1] * rot[1] + rot[2] * rot[2] + rot[3] * rot[3]).sqrt();
-        let rot = if l > 1e-6 { [rot[0] / l, rot[1] / l, rot[2] / l, rot[3] / l] } else { [0.0, 0.0, 0.0, 1.0] };
+        let rot = if l > 1e-8 && l.is_finite() {
+            let inv = 1.0 / l;
+            [rot[0] * inv, rot[1] * inv, rot[2] * inv, rot[3] * inv]
+        } else {
+            [0.0, 0.0, 0.0, 1.0]
+        };
         let b = &mut self.list[i];
         (b.pos, b.rot, b.vel, b.spin, b.still, b.apart) = (pos, rot, vel, spin, 0.0, 1.0);
         // Its contact points are turned afresh from its turn on the next step; the joints read its inertia from it.
@@ -8957,9 +9052,9 @@ impl Bodies {
         self.lifting.len() + self.cleave_boxes.len()
     }
 
-    /// What still needs the wall's clock (`hang_tick`): bodies held in the air, and what a cut has yet to lift.
+    /// What still needs the wall's clock (`hang_tick`): bodies held in the air or in orbit, and what a cut has yet to lift.
     pub fn hanging(&self) -> usize {
-        self.hangs.len() + self.cleave_waiting()
+        self.hangs.len() + self.orbits.len() + self.cleave_waiting()
     }
 }
 
@@ -12168,4 +12263,271 @@ mod tests {
         assert_eq!(carved(&bodies.out), vec![true], "and stays so");
     }
 
+    #[test]
+    fn slender_bodies_in_water_decay_spin_without_runaway() {
+        let g = city::ground(X, Z);
+        let sea = (g + 250) as f32;
+        for (size, mat) in [
+            ([1, 1, 16], WOOD),
+            ([1, 1, 16], crate::kinds::STEEL),
+            ([2, 2, 16], crate::kinds::STEEL),
+            ([2, 2, 24], CONCRETE),
+        ] {
+            let mut bodies = Bodies::new();
+            bodies.set_env(Some(sea), 0.0);
+            let y0 = g + 160;
+            let mut b = Body::new(1, block(size, kind(mat, crate::kinds::OWN)), size, [X, y0, Z]);
+            b.pos = bodies.origin.heard([X as f32, y0 as f32, Z as f32]);
+            b.persist_sleep = true;
+            b.spin = [0.5, 0.5, 5.0];
+            let init_mag = dot(b.spin, b.spin).sqrt();
+            bodies.list.push(b);
+            let mut peak = init_mag;
+            for _ in 0..60 {
+                bodies.advance(1.0 / 60.0);
+                let s = bodies.list[0].spin;
+                let m = dot(s, s).sqrt();
+                assert!(m.is_finite(), "slender {size:?} (mat {mat}) spin became non-finite: {s:?}");
+                peak = peak.max(m);
+            }
+            let spin = bodies.list[0].spin;
+            let mag = dot(spin, spin).sqrt();
+            assert!(
+                peak <= init_mag * 1.15 && mag < 1.0,
+                "slender {size:?} (mat {mat}) must damp spin monotonically in water (peak={peak}, final={mag}, spin={spin:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn non_finite_or_negative_dt_guards_do_not_poison_state() {
+        let ground = city::ground(X, Z);
+        let mut bodies = Bodies::new();
+        // Spawn a body, light a static fire, pour water, and spawn a ragdoll.
+        let id = bodies.spawn(block([4, 4, 4], kind(WOOD, crate::kinds::OWN)), [4, 4, 4], [X, ground + 40, Z], false);
+        bodies.water.pour_at(&mut bodies.ground, X + 20, ground + 2, Z + 20, 12.0, crate::water::FRESH);
+        bodies.fire.alight.insert([X, ground, Z], 50);
+        let rid = bodies.ragdoll_spawn([X as f32 + 12.0, (ground + 1) as f32, Z as f32], 0.0);
+        let pos_before = bodies.list.iter().find(|b| b.id == id).unwrap().pos;
+
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.5] {
+            bodies.advance(bad);
+        }
+        assert!(bodies.owed.is_finite() && bodies.owed >= 0.0, "owed poisoned: {}", bodies.owed);
+        assert_eq!(bodies.list.iter().find(|b| b.id == id).unwrap().pos, pos_before, "bad dt moved body");
+
+        // A valid step after bad dts must still emit FLOW (not permanently silenced by NaN water.untold).
+        bodies.out.clear();
+        bodies.advance(0.06);
+        assert!(has_record(&bodies.out, FLOW, 0) || {
+            let mut found = false;
+            let mut i = 0;
+            while i < bodies.out.len() {
+                if bodies.out[i] == FLOW { found = true; break; }
+                i += 2 + bodies.out[i + 1] as usize;
+            }
+            found
+        }, "FLOW was permanently silenced after NaN dt");
+
+        // +Inf dt on beams_fire aimed at the ragdoll must not sever bones.
+        let rpos = bodies.origin.told(bodies.ragdolls.iter().find(|r| r.id == rid).unwrap().ragdoll.bones[crate::ragdoll::BoneId::Chest.index()].pos);
+        for bad in [f32::NAN, f32::INFINITY, -0.1] {
+            bodies.beams_fire([rpos[0] - 10.0, rpos[1], rpos[2]], [1.0, 0.0, 0.0], 200.0, bad);
+        }
+        let r = bodies.ragdolls.iter().find(|r| r.id == rid).unwrap();
+        assert!(r.detached.is_empty(), "non-finite/negative beam dt severed ragdoll limbs");
+        assert!(r.ragdoll.is_finite(), "ragdoll became non-finite");
+    }
+
+    #[test]
+    fn quaternion_renormalisation_guards_zero_and_infinite_inputs() {
+        let ground = city::ground(X, Z);
+        let mut bodies = Bodies::new();
+        let id = bodies.spawn(block([4, 4, 4], kind(WOOD, crate::kinds::OWN)), [4, 4, 4], [X, ground + 80, Z], false);
+        bodies.list.iter_mut().find(|b| b.id == id).unwrap().rot = [0.0, 0.0, 0.0, 0.0];
+        bodies.advance(STEP);
+        let rot = bodies.list.iter().find(|b| b.id == id).unwrap().rot;
+        assert!(rot.iter().all(|v| v.is_finite()), "zero quaternion turned into NaN in step(): {rot:?}");
+        assert!((dot([rot[0], rot[1], rot[2]], [rot[0], rot[1], rot[2]]) + rot[3] * rot[3] - 1.0).abs() < 1e-4);
+
+        let pos = [X as f32, (ground + 80) as f32, Z as f32];
+        assert!(bodies.set_pose(id, pos, [f32::INFINITY, 0.0, 0.0, 1.0], [0.0; 3], [0.0; 3]));
+        let rot2 = bodies.list.iter().find(|b| b.id == id).unwrap().rot;
+        assert_eq!(rot2, [0.0, 0.0, 0.0, 1.0], "infinite rot in set_pose must fall back to identity, got {rot2:?}");
+    }
+
+    #[test]
+    fn ragdoll_microsecond_remainder_does_not_launch_and_slowmo_matches_60hz() {
+        let ground = city::ground(X, Z);
+        let feet = [X as f32 + 0.5, ground as f32, Z as f32 + 0.5];
+
+        // Part A: microsecond remainder after 1/30 s must not launch a settled ragdoll or exceed 40 rad/s.
+        let mut bodies = Bodies::new();
+        let rid = bodies.ragdoll_spawn(feet, 0.0);
+        bodies.ragdoll_hit(rid, crate::ragdoll::BoneId::Chest.index() as u32, [60.0, 5.0, 0.0], 0.0);
+        // Settle onto the street while still awake.
+        for _ in 0..90 {
+            bodies.advance(1.0 / 60.0);
+        }
+        assert!(!bodies.ragdolls[0].resting(), "ragdoll should still be awake at 1.5 s");
+        bodies.advance(0.033336);
+        let r = &bodies.ragdolls[0].ragdoll;
+        let max_v = r.bones.iter().map(|b| dot(b.vel, b.vel).sqrt()).fold(0.0f32, f32::max);
+        let max_w = r.bones.iter().map(|b| dot(b.ang_vel, b.ang_vel).sqrt()).fold(0.0f32, f32::max);
+        assert!(
+            max_v < 30.0 && max_w <= 40.0 + 1e-3,
+            "microsecond remainder launched ragdoll: max_v={max_v:.2}, max_w={max_w:.2}"
+        );
+
+        // Part B: 2 s slow-motion drop (rate = 0.05) must match 60 Hz without skating.
+        let run_drop = |steps: usize, dt: f32| {
+            let mut b = Bodies::new();
+            let id = b.ragdoll_spawn(feet, 0.0);
+            b.ragdoll_hit(id, crate::ragdoll::BoneId::Chest.index() as u32, [40.0, 0.0, 0.0], 0.0);
+            for _ in 0..steps {
+                b.advance(dt);
+            }
+            b.origin.told(b.ragdolls[0].ragdoll.bones[crate::ragdoll::BoneId::Pelvis.index()].pos)
+        };
+        let p_60 = run_drop(120, 1.0 / 60.0);
+        let p_slow = run_drop(2400, (1.0 / 60.0) * 0.05);
+        let drift = dot(sub(p_slow, p_60), sub(p_slow, p_60)).sqrt();
+        assert!(
+            drift < 0.25,
+            "slow-motion ragdoll skated away from 60 Hz: drift={drift:.3} (60hz={p_60:?}, slow={p_slow:?})"
+        );
+    }
+
+    #[test]
+    fn hang_tick_guards_non_finite_dt_rotates_orbits_and_hanging_counts_orbits() {
+        let ground = city::ground(X, Z);
+        let mut bodies = Bodies::new();
+        let mut b = Body::new(1, block([4, 4, 4], kind(WOOD, crate::kinds::OWN)), [4, 4, 4], [X, ground + 40, Z]);
+        b.pos = bodies.origin.heard(b.pos);
+        let id = b.id;
+        bodies.list.push(b);
+        let center = bodies.origin.told(bodies.list[0].pos);
+        assert_eq!(bodies.capture_orbit([center[0] + 10.0, center[1], center[2]], 30.0, 4), 1);
+        assert!(bodies.hanging() >= 1, "hanging() must include active orbits so main.ts keeps ticking");
+
+        // Non-finite and negative real_dt must not poison cleave_clock or body pose.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.5] {
+            let _ = bodies.hang_tick(bad);
+        }
+        assert!(bodies.cleave_clock.is_finite(), "cleave_clock poisoned: {}", bodies.cleave_clock);
+        let b0 = bodies.list.iter().find(|b| b.id == id).unwrap();
+        assert!(b0.pos.iter().all(|v| v.is_finite()) && b0.rot.iter().all(|v| v.is_finite()));
+
+        // Orbiting body must integrate orientation during hang_tick.
+        let rot_before = b0.rot;
+        bodies.hang_tick(0.2);
+        let b1 = bodies.list.iter().find(|b| b.id == id).unwrap();
+        let rot_diff = (0..4).map(|k| (b1.rot[k] - rot_before[k]).abs()).fold(0.0f32, f32::max);
+        assert!(rot_diff > 1e-3, "orbiting body orientation froze during hang_tick: before={rot_before:?} after={:?}", b1.rot);
+
+        // Very short real_dt must floor the velocity divisor to STEP instead of spiking velocity.
+        bodies.hang_tick(1e-6);
+        let b2 = bodies.list.iter().find(|b| b.id == id).unwrap();
+        let speed = dot(b2.vel, b2.vel).sqrt();
+        assert!(speed.is_finite() && speed < 50.0, "short hang_tick spiked orbit velocity to {speed}");
+    }
+
+    #[test]
+    fn coupled_subsystems_share_one_step_cap_under_heavy_load() {
+        let ground = city::ground(X, Z);
+        let mut bodies = Bodies::new();
+        // Spawn MANY + 2 (50) awake bodies so the shared step cap is STEPS * STEP = 0.025 s.
+        for i in 0..(MANY + 2) {
+            let mut b = Body::new(
+                (i + 1) as u32,
+                block([2, 2, 2], kind(WOOD, crate::kinds::OWN)),
+                [2, 2, 2],
+                [X + (i as i32) * 4, ground + 200, Z],
+            );
+            b.pos = bodies.origin.heard(b.pos);
+            bodies.list.push(b);
+        }
+        bodies.fuses.push(([X, ground + 10, Z], 6, 0.10));
+        let rid = bodies.ragdoll_spawn([X as f32, (ground + 1) as f32, Z as f32 + 20.0], 0.0);
+        bodies.ragdoll_hit(rid, crate::ragdoll::BoneId::Chest.index() as u32, [40.0, 0.0, 0.0], 0.0);
+
+        // One large dt = 0.20 s call must advance EVERY coupled subsystem by the same 0.025 s cap.
+        bodies.advance(0.20);
+        assert_eq!(bodies.steps, STEPS as u32, "bodies must take exactly STEPS steps");
+        assert_eq!(bodies.fuses.len(), 1, "fuse with 0.10 s timer must not detonate under 0.025 s cap");
+        assert!(
+            (bodies.fuses[0].2 - 0.075).abs() < 0.02,
+            "fuse timer must advance by shared ~0.025 s cap, remaining={}",
+            bodies.fuses[0].2
+        );
+        assert!(
+            (bodies.ragdolls[0].since_struck - 0.025).abs() < 0.005,
+            "ragdoll clock must match shared 0.025 s cap, got {}",
+            bodies.ragdolls[0].since_struck
+        );
+    }
+
+    #[test]
+    fn advance_zero_flushes_without_pumping_queues_and_queues_scale_with_sim_time() {
+        let ground = city::ground(X, Z);
+        // Part A: advance(0.0) must emit FIRE + MOVES without advancing any queue.
+        {
+            let mut bodies = Bodies::new();
+            let mut b = Body::new(1, block([4, 4, 4], kind(WOOD, crate::kinds::OWN)), [4, 4, 4], [X, ground + 40, Z]);
+            b.pos = bodies.origin.heard(b.pos);
+            bodies.list.push(b);
+            bodies.outgoing.push((1, [10.0, 0.0, 0.0], [0.0; 3], 1.0));
+            bodies.fuses.push(([X, ground + 10, Z], 6, 0.0));
+            bodies.enqueue_support_job([X - 40, ground, Z - 40], [80, 64, 80], None);
+            bodies.fire.alight.insert([X, ground, Z], 50);
+
+            for _ in 0..10 {
+                bodies.out.clear();
+                bodies.advance(0.0);
+            }
+            assert_eq!(bodies.support_jobs.len(), 1);
+            assert_eq!(bodies.support_jobs[0].progress(), 0.0, "advance(0) stepped support_jobs");
+            assert_eq!(bodies.fuses.len(), 1, "advance(0) detonated fuses");
+            assert_eq!(bodies.outgoing.len(), 1, "advance(0) popped outgoing via let_out");
+            let mut saw_moves = false;
+            let mut saw_fire = false;
+            let mut i = 0;
+            while i < bodies.out.len() {
+                if bodies.out[i] == MOVES { saw_moves = true; }
+                if bodies.out[i] == FIRE { saw_fire = true; }
+                i += 2 + bodies.out[i + 1] as usize;
+            }
+            assert!(saw_moves && saw_fire, "advance(0) must still flush MOVES and FIRE records");
+        }
+
+        // Part B: 0.1 s of simulated time must advance support_jobs and fuses identically at 30, 60, and 120 Hz.
+        let run_rate = |hz: usize| {
+            let mut bodies = Bodies::new();
+            bodies.enqueue_support_job([X - 80, ground, Z - 80], [160, 128, 160], None);
+            for k in 0..10 {
+                bodies.fuses.push(([X + k * 2, ground + 20, Z], 2, 0.01));
+            }
+            let steps = hz / 10; // exact 0.1 s for 30, 60, 120 Hz
+            let dt = 1.0 / hz as f32;
+            for _ in 0..steps {
+                bodies.advance(dt);
+            }
+            let prog = bodies.support_jobs.first().map_or(1.0, |j| j.progress());
+            (prog, bodies.fuses.len())
+        };
+        let r30 = run_rate(30);
+        let r60 = run_rate(60);
+        let r120 = run_rate(120);
+        assert!(
+            (r30.0 - r60.0).abs() < 1e-4 && (r120.0 - r60.0).abs() < 1e-4,
+            "support_job progress must not scale with framerate: 30Hz={} 60Hz={} 120Hz={}",
+            r30.0, r60.0, r120.0
+        );
+        assert_eq!(
+            (r30.1, r120.1),
+            (r60.1, r60.1),
+            "due fuse detonations must not scale with framerate: 30Hz={} 60Hz={} 120Hz={}",
+            r30.1, r60.1, r120.1
+        );
+    }
 }

@@ -301,6 +301,9 @@ impl Fire {
         rain_intensity: f32,
     ) -> DynamicFireReport {
         let mut report = DynamicFireReport::default();
+        if !dt.is_finite() || dt <= 0.0 {
+            return report;
+        }
         if bodies.is_empty() {
             self.dynamic.clear();
             self.dynamic_flames.clear();
@@ -739,6 +742,10 @@ impl Bodies {
                 self.light(c, 0);
             }
         }
+        // A step of no time, or not a number, moves no fire on (#334).
+        if !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
         if self.fire.alight.is_empty() && self.fire.dynamic_flames.is_empty() {
             self.fire.owed = 0.0;
             // Out (burnt out, put out, carved off, gone): told once, so whoever keeps the last flames told (`world.mjs`
@@ -825,10 +832,17 @@ impl Bodies {
                 self.release(at, 0);
             }
         }
-        // Where it burns: static cells plus dynamic body flames, a different subset each turn.
+        self.tell_fire();
+    }
+
+    /// Emits the current static + dynamic flame positions as a `FIRE` record without stepping fire clocks.
+    pub(crate) fn tell_fire(&mut self) {
         let n_static = self.fire.alight.len();
         let n_dyn = self.fire.dynamic_flames.len();
         let n = n_static + n_dyn;
+        if n == 0 {
+            return;
+        }
         let skip = n / SHOWN + 1;
         let mut words: Vec<u32> = Vec::with_capacity(SHOWN * 3 + 1);
         words.push(n as u32);

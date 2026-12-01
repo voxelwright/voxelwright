@@ -1204,7 +1204,7 @@ does.set('person', body.person)
 // Blows (rules/blows.mjs): everyone's ghost in the core, what a rule hears of what meets them, and throwing, pushing and putting down.
 // Thrown, what a hand held is a body of its own cells: in the air its record says nobody can hold it (THROWN), and where it comes to rest it is the made thing again (rules/holding.mjs `letGo`, rules/blows.mjs `rested`).
 const THROWN = '(thrown)'
-const blow = blows({ core: () => core, clock: simNow, folk, tell, post: (m) => parentPort.postMessage(m), told: (n) => { told(n, false); nudged = true }, happen: (event, e) => ruled.happen(event, e), hear: (rule, event, e) => ruled.happen(event, e, rule), thing: (bodyId) => { for (const [id, a] of alive) if (a.body === bodyId) return id }, blast: (at, radius, spark) => { shock(at, radius); witness([0, ...at, radius, 0], 'loose'); told(core.bodies_blast(at[0], at[1], at[2], radius, -1, spark ? 1 : 0), true); nudged = true }, ignite: (at, radius) => { core.bodies_ignite(at[0], at[1], at[2], radius); told(core.bodies_advance(0), false); nudged = true } , letGo: (by) => { const h = grasp?.letGo(by); if (!h) return null; const g = grid(h.rows, false); parentPort.postMessage({ echo: { by, thing: { id: h.thing, held: THROWN } } }); return { ...g, thing: h.thing, called: h.called } },
+const blow = blows({ core: () => core, clock: simNow, folk, tell, post: (m) => parentPort.postMessage(m), told: (n) => { told(n, false); nudged = true }, happen: (event, e) => ruled.happen(event, e), hear: (rule, event, e) => ruled.happen(event, e, rule), thing: (bodyId) => { for (const [id, a] of alive) if (a.body === bodyId) return id }, blast: (at, radius, spark) => { shock(at, radius); witness([0, ...at, radius, 0], 'loose'); told(core.bodies_blast(at[0], at[1], at[2], radius, -1, spark ? 1 : 0), true); nudged = true }, ignite: (at, radius) => { core.bodies_ignite(at[0], at[1], at[2], radius); told(core.bodies_flush ? core.bodies_flush() : core.bodies_advance(0), false); nudged = true } , letGo: (by) => { const h = grasp?.letGo(by); if (!h) return null; const g = grid(h.rows, false); parentPort.postMessage({ echo: { by, thing: { id: h.thing, held: THROWN } } }); return { ...g, thing: h.thing, called: h.called } },
   // Come to rest, a thrown thing is the made thing again where it lies (its record says where, and its cells are those rows): it can be picked up again. Broken, or never come to rest, its record goes.
   rested: (id, by, rows) => { const box = boxOf(rows); witness([1, rows.length / 5].concat(Array.from(rows)), 'kept'); parentPort.postMessage({ echo: { by: by ?? 'the world', put: id, at: [(box[0] + box[3]) >> 1, box[1], (box[2] + box[5]) >> 1], edit: [1, rows.length / 5, ...rows], box, thing: { id, held: null, at: [(box[0] + box[3]) >> 1, box[1], (box[2] + box[5]) >> 1] } } }) },
   lost: (id, by) => parentPort.postMessage({ echo: { by: by ?? 'the world', gone: id } }) })
@@ -1540,7 +1540,7 @@ function handle(said) {
     const torn = witness([0, ...ask.blast, ask.radius, 0], 'loose')
     told(core.bodies_blast(ask.blast[0], ask.blast[1], ask.blast[2], ask.radius, -1, ask.spark ? 1 : 0), true, 'loose', torn)
   }
-  else if (ask.ignite) { core.bodies_ignite(ask.ignite[0], ask.ignite[1], ask.ignite[2], ask.radius); told(core.bodies_advance(0), false) }
+  else if (ask.ignite) { core.bodies_ignite(ask.ignite[0], ask.ignite[1], ask.ignite[2], ask.radius); told(core.bodies_flush ? core.bodies_flush() : core.bodies_advance(0), false) }
   else if (ask.ball) told(core.bodies_throw(...ask.ball.from, ...ask.ball.speed, ask.ball.radius, ask.ball.kind), false)
   // Asked to say it was done (`wait`): it was.
   if ((ask.blast || ask.ignite || ask.ball) && id !== undefined) parentPort.postMessage({ id, done: true })
@@ -1820,7 +1820,7 @@ function heal(now) {
     parentPort.postMessage({ echo: { by: 'the world', edit: words, box: boxRound(rows), heal: what } })
     edit(words, 'replay')
     // A page counts an answer for each edit it is told of (page/main.ts `asked`), as for one the world lays itself.
-    told(core.bodies_advance(0), true)
+    told(core.bodies_flush ? core.bodies_flush() : core.bodies_advance(0), true)
   }
   zonesDirty = true
   nudged = true
@@ -1842,13 +1842,14 @@ if (zones) {
 // Its own clock: sixty times a second while anything moves, burns or flows.
 let last = performance.now()
 setInterval(() => {
-  const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000)
+  const now = performance.now(), dt = Math.max(0, (now - last) / 1000)
   last = now
   // Not while the core is being swapped: the old one must say nothing more, and the new one is not whole yet.
   if (swapping) { last = performance.now(); return }
   if (!nudged && !core.bodies_count() && !core.bodies_burning() && !core.bodies_flowing()) { if (fireSeen && !core.bodies_burning()) fireSeen = null; return }
   nudged = false
   // Ghosts are carried on as their people were going (rules/blows.mjs), and all moves by the world's clock, which a rule may slow or quicken (rules/bodies.mjs).
+  // Do not pre-cap `dt` before multiplying by `body.rate`: `Bodies::advance` is the single owner of the step cap (#334).
   blow.track()
   told(core.bodies_advance(dt * body.rate), false)
 }, 16)
