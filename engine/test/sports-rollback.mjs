@@ -8,8 +8,10 @@ import { dirname, join } from 'node:path'
 
 import {
   BALL_RADIUS_CELLS,
+  CourtFrame,
   DeterministicRollbackClient,
   ITF_COURT,
+  ROLLBACK_INVALID_SNAPSHOT,
   SNAPSHOT_BYTES,
   SportsWasm,
   TICK_DT,
@@ -435,10 +437,347 @@ async function testAudioFoleyHook() {
   )
 }
 
+// ── Test 4: San Francisco City-Scale Court Frame, Whole-Cell Voxel Origin & ?fine Rejection ──
+
+async function testSfCityScaleCourtFrameAndOrigin() {
+  const sfOrigin = [516466.6, 859.8, 664022.6]
+
+  // 4a. Slow & medium motion along Z at SF coordinates (z ≈ 664,023 where world f32 1 ULP = 0.0625 cells)
+  // must match the exact same shot at origin [0, 0, 0] to sub-millimetre precision.
+  // Previously: < 15 cells/s froze completely, 20 cells/s travelled 30, 100 cells/s drifted by ~10 cells.
+  for (const vz of [10, 20, 100]) {
+    const runAt = async (origin) => {
+      const wasm = await instantiateSports()
+      const court = new TennisCourtController(wasm, { origin, surface: 'hard' })
+      const startPos = [origin[0], origin[1] + 50, origin[2] - 80]
+      court.spawnBall(startPos, [0, 60, vz], [0, 0, 0], 'near', 'rally')
+      for (let t = 0; t < 120; t++) court.step(1)
+      const end = court.readBall()
+      assert.ok(end && allFinite3(end.pos))
+      return end.pos[2] - startPos[2]
+    }
+    const dzOrigin = await runAt([0, 0, 0])
+    const dzSf = await runAt(sfOrigin)
+    assert.ok(
+      Math.abs(dzSf - dzOrigin) < 1e-3,
+      `SF z-motion at vz=${vz} (${dzSf.toFixed(4)}) must match [0,0,0] (${dzOrigin.toFixed(4)}) within 1e-3 cells`,
+    )
+  }
+
+  // 4b. useWorld voxel collision adds whole-cell world_origin back in core.wasm (`lib.rs`).
+  {
+    const { instance } = await WebAssembly.instantiate(wasmBytes, {})
+    const raw = instance.exports
+    const ox = 705
+    const oz = 4070
+    const groundTop = raw.ground_at(ox, oz)
+    const wasm = SportsWasm.fromInstance(instance)
+    // Analytical court disabled: ball falls solely onto core.wasm's real terrain voxels at (ox, groundTop, oz).
+    const frame = new CourtFrame([ox, groundTop + 1, oz])
+    wasm.setOrigin(frame.cellOrigin)
+    wasm.setCourt('hard', 0, 0, false, 0)
+    const id = wasm.spawn([0, 4.0, 0], [0, -80, 0], [0, 0, 0])
+    let voxelHit = null
+    for (let t = 0; t < 30 && !voxelHit; t++) {
+      wasm.step(1, true)
+      voxelHit = wasm.readImpacts().find((imp) => imp.ballId === id && imp.kind === 'voxel') ?? null
+    }
+    assert.ok(voxelHit, 'ball with useWorld=true must collide against world voxels offset by world_origin')
+    const worldHitY = frame.toWorldPos(voxelHit.pos)[1]
+    assert.ok(
+      Math.abs(worldHitY - (groundTop + 1 + BALL_RADIUS_CELLS)) < 1.5,
+      `voxel hit y (${worldHitY.toFixed(2)}) should match world ground top (${groundTop + 1})`,
+    )
+  }
+
+  // 4c. DeterministicRollbackClient shares CourtFrame at SF coordinates.
+  {
+    const srvWasm = await instantiateSports()
+    const cliWasm = await instantiateSports()
+    const frame = new CourtFrame(sfOrigin)
+    srvWasm.setOrigin(frame.cellOrigin)
+    srvWasm.setCourt('clay', frame.localOrigin[1], frame.localOrigin[2], true, frame.localOrigin[0])
+    const startWorld = [sfOrigin[0], sfOrigin[1] + 14, sfOrigin[2] - 25]
+    const srvId = srvWasm.spawn(frame.toLocalPos(startWorld), [12, 30, 12], [0, 0, 0])
+
+    const client = new DeterministicRollbackClient(cliWasm, { origin: sfOrigin, surface: 'clay' })
+    client.spawnBall(startWorld, [12, 30, 12], [0, 0, 0], 0)
+    for (let t = 1; t <= 12; t++) {
+      srvWasm.step(1, false)
+      client.predictTick()
+    }
+    const srvSnap = srvWasm.writeSnapshot(srvId)
+    assert.ok(srvSnap)
+    const res = client.reconcile(srvSnap)
+    assert.equal(res.status, 'matched', `SF rollback client must match server at tick 12, got ${res.status}`)
+    const ballWorld = client.readBall()
+    assert.ok(ballWorld && ballWorld.pos[2] > startWorld[2] + 0.8, 'SF rollback ball must advance along +Z')
+  }
+
+  // 4d. ?fine=1/2 (`cellScale !== 1`) is rejected loudly.
+  {
+    const wasm = await instantiateSports()
+    assert.throws(() => new TennisCourtController(wasm, { cellScale: 2 }), RangeError)
+    assert.throws(() => new DeterministicRollbackClient(wasm, { cellScale: 4 }), RangeError)
+  }
+
+  console.log('[pass] Test 4: SF city-scale CourtFrame (z≈664,023), voxel world_origin, rollback frame, and ?fine rejection verified')
+}
+
+// ── Test 5: Exact Impact-Driven Line Calls & Contact Classification ─────────
+
+async function testExactImpactsLineCallsAndNoFalseEvents() {
+  // 5a. Exact TOI bounce position for line call (old linear interpolation missed by 1-3 cm on hard court).
+  {
+    const wasm = await instantiateSports()
+    const court = new TennisCourtController(wasm, { surface: 'hard' })
+    // Drop fast low-angle ball from 0.12 cells above contact plane: bounces early in the 1/120 s tick.
+    const z0 = 30.0
+    const vz = 480.0
+    const vy = -120.0
+    const y0 = BALL_RADIUS_CELLS + 0.12
+    court.spawnBall([0, y0, z0], [0, vy, vz], [0, 0, 0], 'near', 'rally')
+    const events = court.step(1)
+    const bounce = events.find((e) => e.type === 'bounce')
+    assert.ok(bounce, 'expected exact bounce event')
+    // Exact TOI time t_hit ≈ 0.12 / 120 = 0.001 s -> z_hit ≈ 30.0 + 480 * 0.001 = 30.48 (minus tiny drag).
+    // Old linear interp used post-bounce slowed horizontal velocity + full tick displacement, erring by >0.15 cells (1.5+ cm).
+    assert.ok(
+      Math.abs(bounce.pos[2] - 30.48) < 0.04,
+      `expected exact TOI bounce z near 30.48, got ${bounce.pos[2].toFixed(4)}`,
+    )
+  }
+
+  // 5b. Ground bounce right near the net must NEVER fire a false 'net' event.
+  {
+    const wasm = await instantiateSports()
+    const court = new TennisCourtController(wasm, { surface: 'clay' })
+    // Heavy backspin bounce at z = -0.35 (just in front of the net, moving toward -Z/checking hard in Z):
+    // causes a large Z velocity delta near the net plane without touching the net.
+    court.spawnBall([0, BALL_RADIUS_CELLS + 0.15, -0.35], [0, -100, -120], [-420, 0, 0], 'far', 'rally')
+    const events = court.step(1)
+    assert.ok(events.some((e) => e.type === 'bounce'), 'expected ground bounce near net')
+    assert.equal(
+      events.some((e) => e.type === 'net'),
+      false,
+      `ground bounce near net must not fire false net event: ${JSON.stringify(events)}`,
+    )
+  }
+
+  // 5c. Ground bounce while a whiff swing is queued nearby must fire 'bounce' and NOT false 'racket'.
+  {
+    const wasm = await instantiateSports()
+    const court = new TennisCourtController(wasm, { surface: 'hard' })
+    court.spawnBall([0, BALL_RADIUS_CELLS + 0.15, -40.0], [0, -120, 20], [0, 0, 0], 'far', 'rally')
+    // Swing passes 2.0 cells away along +Y (misses ball, within old heuristic's broad distance threshold).
+    court.swingRacket(
+      'near',
+      racketPoseFromNormal([0, 2.5, -40.2], [0, 0, 1]),
+      racketPoseFromNormal([0, 2.5, -39.6], [0, 0, 1]),
+    )
+    const events = court.step(1)
+    assert.ok(events.some((e) => e.type === 'bounce'), 'expected bounce event despite nearby whiff swing')
+    assert.equal(
+      events.some((e) => e.type === 'racket'),
+      false,
+      'nearby whiff swing must not hijack ground bounce as a racket hit',
+    )
+  }
+
+  // 5d. Same-tick ground bounce + racket hit must report BOTH events in order.
+  {
+    const wasm = await instantiateSports()
+    const court = new TennisCourtController(wasm, { surface: 'hard' })
+    court.spawnBall([0, BALL_RADIUS_CELLS + 0.15, -20.0], [0, -120, 0], [0, 0, 0], 'far', 'rally')
+    court.swingRacket(
+      'near',
+      racketPoseFromNormal([0, 0.90, -20.0], [0, -1, 0], [0, 0, 1]),
+      racketPoseFromNormal([0, 0.85, -20.0], [0, -1, 0], [0, 0, 1]),
+    )
+    const events = court.step(1)
+    const types = events.map((e) => e.type)
+    assert.ok(types.includes('bounce') && types.includes('racket'), `expected both bounce and racket in same tick, got ${types}`)
+  }
+
+  console.log('[pass] Test 5: Exact TOI line calls, no false net/racket heuristics, and same-tick multi-impact reporting verified')
+}
+
+// ── Test 6: serve() Division Guards & Render Interpolation ──────────────────
+
+async function testServeDivisionGuardsAndInterpolation() {
+  const wasm = await instantiateSports()
+  const court = new TennisCourtController(wasm, { surface: 'hard' })
+
+  // Custom opts.pos sitting directly over the serve target (tLand == 0) must remain finite.
+  court.serve({ server: 'near', pos: [0, 20, 48], targetX: 0, targetDepth: 48 })
+  const overTarget = court.readBall()
+  assert.ok(overTarget && allFinite3(overTarget.pos) && allFinite3(overTarget.vel) && allFinite3(overTarget.spin))
+
+  // Custom opts.pos sitting directly on the net plane (tNet == 0) must remain finite.
+  court.serve({ server: 'near', pos: [0, 20, 0], targetX: 0, targetDepth: 48 })
+  const onNet = court.readBall()
+  assert.ok(onNet && allFinite3(onNet.pos) && allFinite3(onNet.vel) && allFinite3(onNet.spin))
+
+  // Render interpolation blends previous and current tick poses smoothly.
+  court.spawnBall([0, 15, -20], [0, 0, 240], [0, 0, 0], 'near', 'rally')
+  const p0 = court.readBall()
+  court.step(1)
+  const p1 = court.readBall()
+  const pMid = court.readInterpolatedBall(0.5)
+  assert.ok(p0 && p1 && pMid)
+  assert.ok(Math.abs(pMid.pos[2] - 0.5 * (p0.pos[2] + p1.pos[2])) < 1e-4, 'alpha=0.5 must return exact midpoint')
+
+  console.log('[pass] Test 6: serve() tLand/tNet division guards and render interpolation verified')
+}
+
+// ── Test 7: Rollback Edge Cases (Corrected Code, Stale, Hitch Snap, Pending Swing, Shared Wasm) ──
+
+async function testRollbackEdgeCases() {
+  // 7a. Corrected at latest_tick returns 'corrected' (not 'matched'), and stale snapshots are ignored.
+  {
+    const wasm = await instantiateSports()
+    const client = new DeterministicRollbackClient(wasm, { surface: 'hard' })
+    client.spawnBall([0, 12, -20], [0, 0, 100], [0, 0, 0], 0)
+    client.predictTick()
+    const snap1 = client.encodeSnapshot()
+    client.predictTick()
+    client.predictTick()
+    const snap3 = client.encodeSnapshot()
+    assert.ok(snap1 && snap3)
+
+    const mutated3 = decodeBallSnapshot(snap3)
+    mutated3.pos[0] += 0.5
+    const corrRes = client.reconcile(encodeBallSnapshot(mutated3))
+    assert.equal(corrRes.status, 'corrected', `mismatch at latest_tick must report 'corrected', got ${corrRes.status}`)
+    assert.equal(corrRes.replayedTicks, 0)
+    assert.ok(Math.abs(client.readBall().pos[0] - mutated3.pos[0]) < 1e-4)
+
+    // Older snapshot (tick 1 < lastServerTick 3) and duplicate (tick 3) must be ignored as 'stale'.
+    const old1 = decodeBallSnapshot(snap1)
+    old1.pos[0] = -88
+    assert.equal(client.reconcile(encodeBallSnapshot(old1)).status, 'stale')
+    assert.ok(Math.abs(client.readBall().pos[0] - mutated3.pos[0]) < 1e-4, 'stale snapshot must not overwrite state')
+    assert.equal(client.reconcile(encodeBallSnapshot(mutated3)).status, 'stale')
+  }
+
+  // 7b. Hard-snap recovers when the server jumps ahead after a client hitch.
+  {
+    const srvWasm = await instantiateSports()
+    const cliWasm = await instantiateSports()
+    srvWasm.setCourt('hard', 0, 0, true)
+    const srvId = srvWasm.spawn([0, 14, -40], [0, 20, 200], [0, 0, 0])
+    const client = new DeterministicRollbackClient(cliWasm, { surface: 'hard' })
+    client.spawnBall([0, 14, -40], [0, 20, 200], [0, 0, 0], 0)
+
+    // Client hitches (steps 2 ticks) while server advances 40 ticks.
+    client.predictTick()
+    client.predictTick()
+    srvWasm.step(40, false)
+    const aheadSnap = srvWasm.writeSnapshot(srvId)
+    assert.ok(aheadSnap)
+
+    const snapRes = client.reconcile(aheadSnap)
+    assert.equal(snapRes.status, 'snapped', `server ahead must hard-snap, got ${snapRes.status}`)
+    assert.equal(client.tick, 40)
+
+    // Subsequent ticks stay synchronized (no permanent out-of-window).
+    srvWasm.step(1, false)
+    client.predictTick()
+    const nextSnap = srvWasm.writeSnapshot(srvId)
+    assert.ok(nextSnap)
+    assert.equal(client.reconcile(nextSnap).status, 'matched')
+  }
+
+  // 7c. advanceTime retains pendingSwing across zero-tick frames (e.g. 240 Hz display).
+  {
+    const wasm = await instantiateSports()
+    const client = new DeterministicRollbackClient(wasm, { surface: 'hard' })
+    client.spawnBall([0, 10, -79.2], [0, 0, -200], [0, 0, 0], 0)
+    const swing = {
+      prev: racketPoseFromNormal([0, 10, -80.0], [0, 0, 1]),
+      curr: racketPoseFromNormal([0, 10, -79.2], [0, 0, 1]),
+    }
+    const f1 = client.advanceTime(0.003, swing) // < TICK_DT (0.00833s) -> 0 ticks stepped
+    assert.equal(f1.ticksStepped, 0)
+    assert.equal(f1.outgoingInputs.length, 0)
+    assert.ok(f1.alpha > 0.3 && f1.alpha < 0.4)
+
+    const f2 = client.advanceTime(0.006) // accumulator now 0.009s -> 1 tick stepped, deferred swing fires!
+    assert.equal(f2.ticksStepped, 1)
+    assert.equal(f2.outgoingInputs.length, 1)
+    assert.ok(f2.state && f2.state.vel[2] > 0, `deferred swing should hit ball, got vz=${f2.state?.vel[2]}`)
+  }
+
+  // 7d. Extended-RTT fallback compares before replaying AND does not reset/step bystander balls in shared SportsWasm.
+  {
+    const sharedWasm = await instantiateSports()
+    const srvWasm = await instantiateSports()
+    srvWasm.setCourt('hard', 0, 0, true)
+    const srvId = srvWasm.spawn([0, 14, -40], [0, 30, 180], [0, 0, 0])
+
+    const client = new DeterministicRollbackClient(sharedWasm, { surface: 'hard' })
+    client.spawnBall([0, 14, -40], [0, 30, 180], [0, 0, 0], 0)
+    // Spawn an unrelated bystander ball in the SAME SportsWasm instance.
+    const bystanderId = sharedWasm.spawn([20, 18, 10], [5, 0, -40], [0, 0, 0])
+
+    let srvSnap2 = null
+    let srvSnap4 = null
+    for (let t = 1; t <= 22; t++) {
+      srvWasm.step(1, false)
+      client.predictTick()
+      if (t === 2) srvSnap2 = srvWasm.writeSnapshot(srvId)
+      if (t === 4) srvSnap4 = srvWasm.writeSnapshot(srvId)
+    }
+    const bystanderBefore = sharedWasm.readBall(bystanderId)
+    assert.ok(bystanderBefore && srvSnap2 && srvSnap4)
+
+    // Exact matching extended-RTT snapshot (span = 20 > 15): must return 'matched' with 0 replayed ticks!
+    const matchExt = client.reconcile(srvSnap2)
+    assert.equal(matchExt.status, 'matched', `matching long-lag snapshot must not replay, got ${matchExt.status}`)
+    assert.equal(matchExt.replayedTicks, 0)
+    assert.equal(matchExt.usedWasmRollback, false)
+
+    // Mismatched extended-RTT snapshot (span = 18 > 15): must replay ONLY client's ball, keeping bystander intact!
+    const bad4 = decodeBallSnapshot(srvSnap4)
+    bad4.pos[0] += 1.0
+    const repExt = client.reconcile(encodeBallSnapshot(bad4))
+    assert.equal(repExt.status, 'replayed')
+    assert.equal(repExt.replayedTicks, 18)
+    assert.equal(repExt.usedWasmRollback, false)
+
+    const bystanderAfter = sharedWasm.readBall(bystanderId)
+    assert.ok(bystanderAfter, 'bystander ball in shared SportsWasm must not be wiped by extended-RTT fallback')
+    assert.deepEqual(bystanderAfter.pos, bystanderBefore.pos, 'bystander ball must not be stepped by client replay')
+    assert.deepEqual(bystanderAfter.vel, bystanderBefore.vel)
+  }
+
+  // 7e. Raw NaN snapshot rejected at both WASM FFI and client levels without poisoning ball state.
+  {
+    const wasm = await instantiateSports()
+    const client = new DeterministicRollbackClient(wasm, { surface: 'hard' })
+    client.spawnBall([0, 12, -10], [0, 0, 80], [0, 0, 0], 0)
+    client.predictTick()
+    const before = client.readBall()
+    const nanBytes = new Uint8Array(SNAPSHOT_BYTES)
+    const dv = new DataView(nanBytes.buffer)
+    dv.setUint32(0, 1, true)
+    dv.setFloat32(4, Number.NaN, true)
+    assert.equal(wasm.rollback(client.ballId, nanBytes, false), ROLLBACK_INVALID_SNAPSHOT)
+    assert.equal(client.reconcile(nanBytes).status, 'invalid-snapshot')
+    assert.deepEqual(client.readBall().pos, before.pos)
+  }
+
+  console.log('[pass] Test 7: Rollback edge cases (corrected code, stale, hitch snap, zero-tick pendingSwing, shared SportsWasm, NaN guard) verified')
+}
+
 // ── Run All Checks ──────────────────────────────────────────────────────────
 
 await testWireSnapshotParity()
 await testServeRallyAndScoring()
 await testRollbackConvergence()
 await testAudioFoleyHook()
+await testSfCityScaleCourtFrameAndOrigin()
+await testExactImpactsLineCallsAndNoFalseEvents()
+await testServeDivisionGuardsAndInterpolation()
+await testRollbackEdgeCases()
 console.log('ALL SPORTS ROLLBACK & TENNIS CHECKS PASSED')

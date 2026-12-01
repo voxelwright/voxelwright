@@ -45,7 +45,7 @@ pub const SUBSTEPS: u32 = 4;
 pub const SUBSTEP_DT: f32 = TICK_DT / (SUBSTEPS as f32);
 
 /// Maximum continuous TOI bounces resolved within a single 480 Hz substep.
-const MAX_TOI_ITERS: usize = 4;
+const MAX_TOI_ITERS: usize = 8;
 /// Surface separation skin width after resolving an impact (0.01 mm).
 const SKIN_EPS: f32 = 1e-4;
 /// Conservative Advancement convergence tolerance for swept racket TOI (0.01 mm).
@@ -54,6 +54,32 @@ const CA_TOI_EPS: f32 = 1e-4;
 const MAX_CA_ITERS: usize = 64;
 /// Maximum swept-AABB cell count for direct box iteration before chunking along the segment.
 const MAX_DIRECT_VOXELS: i64 = 256;
+/// Maximum chunks evaluated along a single substep voxel sweep (256 × 2 cells = 512 cells/substep).
+const MAX_SWEEP_CHUNKS: i32 = 256;
+/// Maximum voxels checked inside a single chunk bounding box.
+const MAX_CHUNK_BOX_VOXELS: i64 = 512;
+/// Safe coordinate bound for integer voxel indexing (prevents `i32` overflow in `iy + 1`).
+const VOXEL_COORD_LIMIT: f64 = 1_000_000_000.0;
+
+/// Maximum accepted court-local coordinate magnitude at the FFI boundary (100 km in 10 cm cells).
+pub const MAX_POS_CELLS: f32 = 1e6;
+/// Maximum accepted linear velocity component at the FFI boundary (10 km/s in 10 cm cells/s).
+pub const MAX_VEL_CELLS: f32 = 1e5;
+/// Maximum accepted angular velocity component at the FFI boundary (rad/s).
+pub const MAX_SPIN_RAD: f32 = 1e5;
+/// Maximum ticks accepted in a single `sports_step` call (100 s at 120 Hz).
+const MAX_STEP_TICKS: u32 = 12_000;
+/// Maximum packed `ImpactEvent` records retained per `sports_step` call.
+const MAX_IMPACTS_PER_STEP: usize = 256;
+/// Number of 32-bit words per packed impact record in `sports_impacts_ptr`.
+pub const IMPACT_STRIDE: usize = 20;
+
+/// FFI return codes for `sports_rollback` (`> 0` is the number of replayed ticks).
+pub const ROLLBACK_MATCHED: i32 = 0;
+pub const ROLLBACK_OUT_OF_WINDOW: i32 = -1;
+pub const ROLLBACK_INVALID_SNAPSHOT: i32 = -2;
+pub const ROLLBACK_STALE: i32 = -3;
+pub const ROLLBACK_CORRECTED: i32 = -4;
 
 /// Convert metres to world cells (`1 m = 10 cells`).
 #[inline]
@@ -143,9 +169,29 @@ fn len(a: Vec3) -> f32 {
 }
 
 #[inline]
+fn vec3_finite_bounded(v: Vec3, bound: f32) -> bool {
+    v[0].is_finite()
+        && v[1].is_finite()
+        && v[2].is_finite()
+        && v[0].abs() <= bound
+        && v[1].abs() <= bound
+        && v[2].abs() <= bound
+}
+
+#[inline]
+fn quat_finite(q: Quat) -> bool {
+    q[0].is_finite() && q[1].is_finite() && q[2].is_finite() && q[3].is_finite()
+}
+
+#[inline]
+fn flush_subnormal(x: f32) -> f32 {
+    if x.abs() < 1e-12 { 0.0 } else { x }
+}
+
+#[inline]
 fn normalize_or(a: Vec3, fallback: Vec3) -> Vec3 {
     let l2 = dot(a, a);
-    if l2 > 1e-12 {
+    if l2.is_finite() && l2 > 1e-12 {
         scale(a, 1.0 / l2.sqrt())
     } else {
         fallback
@@ -155,7 +201,7 @@ fn normalize_or(a: Vec3, fallback: Vec3) -> Vec3 {
 #[inline]
 fn quat_normalize(q: Quat) -> Quat {
     let l2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
-    if l2 > 1e-12 {
+    if l2.is_finite() && l2 > 1e-12 {
         let inv = 1.0 / l2.sqrt();
         [q[0] * inv, q[1] * inv, q[2] * inv, q[3] * inv]
     } else {
@@ -315,11 +361,13 @@ impl CourtSurface {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Court {
     pub surface: CourtSurface,
-    /// Optional flat ground plane height in cells (`None` when using voxel-only court).
+    /// Optional flat ground plane height in court-local cells (`None` when using voxel-only court).
     pub ground_y: Option<f32>,
     /// Whether the tennis net is active.
     pub net_enabled: bool,
-    /// Z coordinate of the net plane in cells.
+    /// X coordinate of the net center in court-local cells (`0.0` for whole-cell origins).
+    pub net_x: f32,
+    /// Z coordinate of the net plane in court-local cells.
     pub net_z: f32,
     /// Half-span of the net from center to each post (`6.4 m = 64.0` cells).
     pub net_half_span: f32,
@@ -336,12 +384,18 @@ pub struct Court {
 }
 
 impl Court {
-    /// Standard ITF court with plane at `y = ground_y` and net centered at `z = net_z`.
+    /// Standard ITF court with plane at `y = ground_y` and net centered at `(0, z = net_z)`.
     pub const fn regulation(surface: CourtSurface, ground_y: f32, net_z: f32) -> Self {
+        Self::regulation_at(surface, 0.0, ground_y, net_z)
+    }
+
+    /// Standard ITF court with plane at `y = ground_y` and net centered at `(net_x, z = net_z)`.
+    pub const fn regulation_at(surface: CourtSurface, net_x: f32, ground_y: f32, net_z: f32) -> Self {
         Self {
             surface,
             ground_y: Some(ground_y),
             net_enabled: true,
+            net_x,
             net_z,
             net_half_span: 64.0,
             net_center_height: 9.14,
@@ -358,6 +412,7 @@ impl Court {
             surface,
             ground_y: Some(ground_y),
             net_enabled: false,
+            net_x: 0.0,
             net_z: 0.0,
             net_half_span: 64.0,
             net_center_height: 9.14,
@@ -370,7 +425,7 @@ impl Court {
 
     #[inline]
     pub fn net_height_at(&self, x: f32) -> f32 {
-        let frac = (x.abs() / self.net_half_span).min(1.0);
+        let frac = ((x - self.net_x).abs() / self.net_half_span).min(1.0);
         self.net_base_y + self.net_center_height + (self.net_post_height - self.net_center_height) * frac
     }
 }
@@ -437,7 +492,10 @@ impl RacketPose {
     }
 }
 
-/// Swept racket motion across one outer `1/120 s` tick (`prev` at `t=0` to `curr` at `t=1`).
+/// Swept racket motion across one full outer `1/120 s` tick (`prev` at `t = 0` to `curr` at `t = TICK_DT`).
+///
+/// The integrator subdivides `prev -> curr` across the 4 × 480 Hz substeps of the tick, so the
+/// racket head's linear velocity is `(curr.center - prev.center) / TICK_DT` (`* 120`, NOT `* 480`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RacketSwing {
     pub prev: RacketPose,
@@ -505,21 +563,34 @@ impl SportsBall {
 }
 
 /// Diagnostics emitted for impacts resolved during a tick.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
 pub enum ImpactKind {
-    Voxel,
-    Court,
-    NetTape,
-    NetMesh,
-    Racket,
+    Voxel = 0,
+    Court = 1,
+    NetTape = 2,
+    NetMesh = 3,
+    Racket = 4,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ImpactEvent {
     pub kind: ImpactKind,
+    /// Exact TOI ball center position (surface-projected if penetrated at `t = 0`), in court-local cells.
     pub pos: Vec3,
     pub normal: Vec3,
+    /// Incoming normal closing speed (`-vn`, cells/s).
     pub speed_in: f32,
+    /// Magnitude of post-impulse velocity change (`|v_after - v_before|`, cells/s).
+    pub dv_mag: f32,
+    /// Normalized elliptical offset on the racket face (`0` = center, `1` = rim; `0` for non-racket impacts).
+    pub sweet_spot_offset: f32,
+    /// Index into the tick's queued rackets (`>= 0` for `ImpactKind::Racket`, `-1` otherwise).
+    pub racket_idx: i32,
+    /// Ball linear velocity immediately after this impact (cells/s).
+    pub vel_after: Vec3,
+    /// Ball angular velocity immediately after this impact (rad/s).
+    pub spin_after: Vec3,
 }
 
 // ── Cross / Stepanek Aerodynamics ───────────────────────────────────────────
@@ -541,48 +612,93 @@ pub fn lift_coefficient(spin_ratio: f32) -> f32 {
     }
 }
 
-/// Compute aerodynamic linear acceleration (cells/s²) and updated spin after `dt` seconds.
+/// Overflow-safe Euclidean norm of a 3-vector.
+#[inline]
+fn safe_len(v: Vec3) -> f32 {
+    let m = v[0].abs().max(v[1].abs()).max(v[2].abs());
+    if !m.is_finite() || m <= 0.0 {
+        return if m.is_finite() { 0.0 } else { f32::INFINITY };
+    }
+    if m > 1e15 || m < 1e-15 {
+        let inv = 1.0 / m;
+        let s = scale(v, inv);
+        len_sq(s).sqrt() * m
+    } else {
+        len_sq(v).sqrt()
+    }
+}
+
+/// Compute aerodynamic linear velocity and spin after `dt` seconds.
+///
+/// Uses the exact closed-form / implicit quadratic drag update `v / (1 + aero_k * C_d * |v| * dt)`
+/// and rational spin decay `w / (1 + spin_decay * |v| * dt)` so drag never overshoots, reverses
+/// sign, or diverges at extreme speeds.
 #[inline]
 fn integrate_aero_and_gravity(ball: &mut SportsBall, dt: f32) {
+    if !dt.is_finite() || dt <= 0.0 {
+        return;
+    }
     let v = ball.vel;
     let w = ball.spin;
-    let v2 = len_sq(v);
-    let mut acc = [0.0, -G, 0.0];
-
-    if v2 > 1e-8 {
-        let speed = v2.sqrt();
-        let inv_speed = 1.0 / speed;
-        let w2 = len_sq(w);
-
-        let cd = if w2 > 1e-10 {
-            let w_mag = w2.sqrt();
-            let s = ball.spec.radius * w_mag * inv_speed;
-            let cl = lift_coefficient(s);
-            let wxv = cross(w, v);
-            let wxv2 = len_sq(wxv);
-            if cl > 0.0 && wxv2 > 1e-12 {
-                let mag_scale = ball.spec.aero_k * cl * v2 / wxv2.sqrt();
-                acc[0] += wxv[0] * mag_scale;
-                acc[1] += wxv[1] * mag_scale;
-                acc[2] += wxv[2] * mag_scale;
-            }
-            let decay = (ball.spec.spin_decay * speed * dt).min(0.5);
-            let keep = 1.0 - decay;
-            ball.spin = scale(w, keep);
-            drag_coefficient(s)
-        } else {
-            0.55
-        };
-
-        let drag_scale = -ball.spec.aero_k * cd * speed;
-        acc[0] += v[0] * drag_scale;
-        acc[1] += v[1] * drag_scale;
-        acc[2] += v[2] * drag_scale;
+    if !v[0].is_finite() || !v[1].is_finite() || !v[2].is_finite() {
+        ball.vel = [0.0; 3];
+        return;
+    }
+    let speed = safe_len(v);
+    if !speed.is_finite() {
+        ball.vel = [0.0; 3];
+        return;
     }
 
-    ball.vel[0] += acc[0] * dt;
-    ball.vel[1] += acc[1] * dt;
-    ball.vel[2] += acc[2] * dt;
+    let mut next_v = v;
+    if speed > 1e-4 {
+        let inv_speed = 1.0 / speed;
+        let w_valid = w[0].is_finite() && w[1].is_finite() && w[2].is_finite();
+        let w_mag = if w_valid { safe_len(w) } else { 0.0 };
+
+        let (cd, cl) = if w_mag > 1e-5 && w_mag.is_finite() {
+            let s = ball.spec.radius * w_mag * inv_speed;
+            let keep = 1.0 / (1.0 + ball.spec.spin_decay * speed * dt);
+            ball.spin = [
+                flush_subnormal(w[0] * keep),
+                flush_subnormal(w[1] * keep),
+                flush_subnormal(w[2] * keep),
+            ];
+            (drag_coefficient(s), lift_coefficient(s))
+        } else {
+            if !w_valid {
+                ball.spin = [0.0; 3];
+            }
+            (0.55, 0.0)
+        };
+
+        // Exact analytical solution to dv/dt = -k |v| v: unconditionally stable for all speeds.
+        let drag_factor = 1.0 / (1.0 + ball.spec.aero_k * cd * speed * dt);
+        next_v = scale(v, drag_factor);
+
+        // Apply Magnus lift using damped speed so |Δv_magnus| < (cl/cd) * |v_damped| < |v_damped|.
+        if cl > 0.0 && w_mag > 1e-5 && w_mag.is_finite() {
+            let v_unit = scale(v, inv_speed);
+            let w_unit = scale(w, 1.0 / w_mag);
+            let dir = cross(w_unit, v_unit);
+            let dir2 = len_sq(dir);
+            if dir2 > 1e-12 {
+                let speed_damped = speed * drag_factor;
+                let mag_dv = ball.spec.aero_k * cl * speed_damped * speed_damped * dt;
+                let mag_scale = mag_dv / dir2.sqrt();
+                next_v[0] += dir[0] * mag_scale;
+                next_v[1] += dir[1] * mag_scale;
+                next_v[2] += dir[2] * mag_scale;
+            }
+        }
+    }
+
+    next_v[1] -= G * dt;
+    ball.vel = [
+        flush_subnormal(next_v[0]),
+        flush_subnormal(next_v[1]),
+        flush_subnormal(next_v[2]),
+    ];
 }
 
 // ── Cross / Brody Slip-to-Roll Bounce Impulse ───────────────────────────────
@@ -653,6 +769,8 @@ struct ToiCandidate {
     e_n: f32,
     mu: f32,
     penetration: f32,
+    racket_idx: i32,
+    sweet_spot_offset: f32,
 }
 
 /// Fast ray-vs-AABB slab test for ray `p0 + t * d`, `t in [0, t_max]`.
@@ -943,28 +1061,64 @@ fn sweep_voxels(
     solid: &mut impl FnMut([i32; 3]) -> bool,
     best: &mut Option<ToiCandidate>,
 ) {
+    if !p0[0].is_finite()
+        || !p0[1].is_finite()
+        || !p0[2].is_finite()
+        || !d[0].is_finite()
+        || !d[1].is_finite()
+        || !d[2].is_finite()
+        || !r.is_finite()
+        || r < 0.0
+    {
+        return;
+    }
     let (e_n, mu) = surface.params();
-    let pad = r + 1e-4;
+    let pad = (r as f64) + 1e-4;
     let t_limit = best.map_or(1.0, |c| c.t);
+    if !t_limit.is_finite() || t_limit < 0.0 {
+        return;
+    }
     let p1 = add(p0, scale(d, t_limit));
+    if !p1[0].is_finite() || !p1[1].is_finite() || !p1[2].is_finite() {
+        return;
+    }
 
-    let min_x = (p0[0].min(p1[0]) - pad).floor() as i32;
-    let max_x = (p0[0].max(p1[0]) + pad).floor() as i32;
-    let min_y = (p0[1].min(p1[1]) - pad).floor() as i32;
-    let max_y = (p0[1].max(p1[1]) + pad).floor() as i32;
-    let min_z = (p0[2].min(p1[2]) - pad).floor() as i32;
-    let max_z = (p0[2].max(p1[2]) + pad).floor() as i32;
+    let to_cell = |v: f64| -> i64 { v.floor().clamp(-VOXEL_COORD_LIMIT, VOXEL_COORD_LIMIT) as i64 };
+    let min_x = to_cell((p0[0].min(p1[0]) as f64) - pad);
+    let max_x = to_cell((p0[0].max(p1[0]) as f64) + pad);
+    let min_y = to_cell((p0[1].min(p1[1]) as f64) - pad);
+    let max_y = to_cell((p0[1].max(p1[1]) as f64) + pad);
+    let min_z = to_cell((p0[2].min(p1[2]) as f64) - pad);
+    let max_z = to_cell((p0[2].max(p1[2]) as f64) + pad);
 
-    let vol = ((max_x - min_x + 1) as i64)
-        .saturating_mul((max_y - min_y + 1) as i64)
-        .saturating_mul((max_z - min_z + 1) as i64);
+    let span_x = (max_x - min_x).saturating_add(1);
+    let span_y = (max_y - min_y).saturating_add(1);
+    let span_z = (max_z - min_z).saturating_add(1);
+    if span_x <= 0 || span_y <= 0 || span_z <= 0 {
+        return;
+    }
+    let vol = span_x.saturating_mul(span_y).saturating_mul(span_z);
 
     if vol <= MAX_DIRECT_VOXELS {
-        sweep_voxel_box(p0, d, r, [min_x, min_y, min_z], [max_x, max_y, max_z], e_n, mu, solid, best);
+        sweep_voxel_box(
+            p0,
+            d,
+            r,
+            [min_x as i32, min_y as i32, min_z as i32],
+            [max_x as i32, max_y as i32, max_z as i32],
+            e_n,
+            mu,
+            solid,
+            best,
+        );
     } else {
-        // Long supersonic segment: step along chunks of ~2 cells to stay O(length).
-        let seg_len = len(scale(d, t_limit));
-        let chunks = ((seg_len / 2.0).ceil() as i32).max(1);
+        // Long high-speed segment: step along chunks of ~2 cells to stay O(length), strictly capped.
+        let seg = scale(d, t_limit);
+        let seg_len = safe_len(seg);
+        if !seg_len.is_finite() || seg_len <= 0.0 {
+            return;
+        }
+        let chunks = ((seg_len / 2.0).ceil().min(MAX_SWEEP_CHUNKS as f32) as i32).clamp(1, MAX_SWEEP_CHUNKS);
         let inv_chunks = t_limit / (chunks as f32);
         for c in 0..chunks {
             let ta = (c as f32) * inv_chunks;
@@ -976,16 +1130,30 @@ fn sweep_voxels(
             let tb = ((c + 1) as f32) * inv_chunks;
             let pa = add(p0, scale(d, ta));
             let pb = add(p0, scale(d, tb));
-            let lo = [
-                (pa[0].min(pb[0]) - pad).floor() as i32,
-                (pa[1].min(pb[1]) - pad).floor() as i32,
-                (pa[2].min(pb[2]) - pad).floor() as i32,
-            ];
-            let hi = [
-                (pa[0].max(pb[0]) + pad).floor() as i32,
-                (pa[1].max(pb[1]) + pad).floor() as i32,
-                (pa[2].max(pb[2]) + pad).floor() as i32,
-            ];
+            if !pa[0].is_finite()
+                || !pa[1].is_finite()
+                || !pa[2].is_finite()
+                || !pb[0].is_finite()
+                || !pb[1].is_finite()
+                || !pb[2].is_finite()
+            {
+                break;
+            }
+            let c_min_x = to_cell((pa[0].min(pb[0]) as f64) - pad);
+            let c_max_x = to_cell((pa[0].max(pb[0]) as f64) + pad);
+            let c_min_y = to_cell((pa[1].min(pb[1]) as f64) - pad);
+            let c_max_y = to_cell((pa[1].max(pb[1]) as f64) + pad);
+            let c_min_z = to_cell((pa[2].min(pb[2]) as f64) - pad);
+            let c_max_z = to_cell((pa[2].max(pb[2]) as f64) + pad);
+            let c_vol = (c_max_x - c_min_x)
+                .saturating_add(1)
+                .saturating_mul((c_max_y - c_min_y).saturating_add(1))
+                .saturating_mul((c_max_z - c_min_z).saturating_add(1));
+            if c_vol <= 0 || c_vol > MAX_CHUNK_BOX_VOXELS {
+                continue;
+            }
+            let lo = [c_min_x as i32, c_min_y as i32, c_min_z as i32];
+            let hi = [c_max_x as i32, c_max_y as i32, c_max_z as i32];
             sweep_voxel_box(p0, d, r, lo, hi, e_n, mu, solid, best);
         }
     }
@@ -1038,6 +1206,8 @@ fn sweep_voxel_box(
                             e_n,
                             mu,
                             penetration,
+                            racket_idx: -1,
+                            sweet_spot_offset: 0.0,
                         });
                     }
                 }
@@ -1156,6 +1326,8 @@ fn sweep_court(p0: Vec3, d: Vec3, r: f32, court: &Court, best: &mut Option<ToiCa
                     e_n,
                     mu,
                     penetration: pen,
+                    racket_idx: -1,
+                    sweet_spot_offset: 0.0,
                 });
             }
         } else if d[1] < -1e-12 {
@@ -1170,6 +1342,8 @@ fn sweep_court(p0: Vec3, d: Vec3, r: f32, court: &Court, best: &mut Option<ToiCa
                     e_n,
                     mu,
                     penetration: 0.0,
+                    racket_idx: -1,
+                    sweet_spot_offset: 0.0,
                 });
             }
         }
@@ -1186,10 +1360,10 @@ fn sweep_court(p0: Vec3, d: Vec3, r: f32, court: &Court, best: &mut Option<ToiCa
         return;
     }
 
-    // 2. Net top tape (two slightly sloped capsules meeting at center x = 0).
-    let left_post = [-court.net_half_span, court.net_base_y + court.net_post_height, court.net_z];
-    let center_top = [0.0, court.net_base_y + court.net_center_height, court.net_z];
-    let right_post = [court.net_half_span, court.net_base_y + court.net_post_height, court.net_z];
+    // 2. Net top tape (two slightly sloped capsules meeting at center x = net_x).
+    let left_post = [court.net_x - court.net_half_span, court.net_base_y + court.net_post_height, court.net_z];
+    let center_top = [court.net_x, court.net_base_y + court.net_center_height, court.net_z];
+    let right_post = [court.net_x + court.net_half_span, court.net_base_y + court.net_post_height, court.net_z];
     let tape_r = r + court.net_tape_radius;
 
     for (a, b) in [(left_post, center_top), (center_top, right_post)] {
@@ -1204,6 +1378,8 @@ fn sweep_court(p0: Vec3, d: Vec3, r: f32, court: &Court, best: &mut Option<ToiCa
                     e_n: 0.35,
                     mu: 0.30,
                     penetration: pen,
+                    racket_idx: -1,
+                    sweet_spot_offset: 0.0,
                 });
             }
         }
@@ -1215,7 +1391,7 @@ fn sweep_court(p0: Vec3, d: Vec3, r: f32, court: &Court, best: &mut Option<ToiCa
     if dz.abs() < slab_r {
         let n_z = if dz >= 0.0 { 1.0 } else { -1.0 };
         if d[2] * n_z < 0.0
-            && p0[0].abs() <= court.net_half_span + r
+            && (p0[0] - court.net_x).abs() <= court.net_half_span + r
             && p0[1] >= court.net_base_y
             && p0[1] <= court.net_height_at(p0[0]) - court.net_tape_radius * 0.5
         {
@@ -1229,6 +1405,8 @@ fn sweep_court(p0: Vec3, d: Vec3, r: f32, court: &Court, best: &mut Option<ToiCa
                     e_n: 0.08,
                     mu: 0.85,
                     penetration: pen,
+                    racket_idx: -1,
+                    sweet_spot_offset: 0.0,
                 });
             }
         }
@@ -1243,7 +1421,7 @@ fn sweep_court(p0: Vec3, d: Vec3, r: f32, court: &Court, best: &mut Option<ToiCa
         if t >= 0.0 && t <= t_cur {
             let px = p0[0] + t * d[0];
             let py = p0[1] + t * d[1];
-            if px.abs() <= court.net_half_span + r
+            if (px - court.net_x).abs() <= court.net_half_span + r
                 && py >= court.net_base_y
                 && py <= court.net_height_at(px) - court.net_tape_radius * 0.5
             {
@@ -1255,6 +1433,8 @@ fn sweep_court(p0: Vec3, d: Vec3, r: f32, court: &Court, best: &mut Option<ToiCa
                     e_n: 0.08,
                     mu: 0.85,
                     penetration: 0.0,
+                    racket_idx: -1,
+                    sweet_spot_offset: 0.0,
                 });
             }
         }
@@ -1324,6 +1504,7 @@ fn sweep_racket(
     pose1: RacketPose,
     spec: &RacketSpec,
     dt_sub: f32,
+    racket_idx: i32,
     best: &mut Option<ToiCandidate>,
 ) {
     let dc = sub(pose1.center, pose0.center);
@@ -1428,6 +1609,8 @@ fn sweep_racket(
                     e_n,
                     mu: spec.mu_string,
                     penetration: pen,
+                    racket_idx,
+                    sweet_spot_offset: offset_norm,
                 });
             }
             return;
@@ -1458,6 +1641,8 @@ fn sweep_racket(
                     e_n: spec.restitution_at(offset_norm),
                     mu: spec.mu_string,
                     penetration: 0.0,
+                    racket_idx,
+                    sweet_spot_offset: offset_norm,
                 });
             }
         }
@@ -1507,9 +1692,20 @@ pub fn step_ball_tick(
             if !rackets.is_empty() {
                 let ru0 = u0 + frac_elapsed * inv_sub;
                 let ru1 = u1;
-                for swing in rackets {
+                for (ridx, swing) in rackets.iter().enumerate() {
                     let (rp0, rp1) = swing.sub_slice(ru0, ru1);
-                    sweep_racket(p0, d, ball.vel, ball.spec.radius, rp0, rp1, &swing.spec, dt_rem, &mut best);
+                    sweep_racket(
+                        p0,
+                        d,
+                        ball.vel,
+                        ball.spec.radius,
+                        rp0,
+                        rp1,
+                        &swing.spec,
+                        dt_rem,
+                        ridx as i32,
+                        &mut best,
+                    );
                 }
             }
 
@@ -1518,10 +1714,11 @@ pub fn step_ball_tick(
                 break;
             };
 
-            // Advance to exact TOI and depenetrate slightly along contact normal.
-            let push = hit.penetration + SKIN_EPS;
-            ball.pos = add(add(p0, scale(d, hit.t)), scale(hit.normal, push));
+            // Advance to exact surface-projected TOI and depenetrate slightly along contact normal.
+            let toi_pos = add(add(p0, scale(d, hit.t)), scale(hit.normal, hit.penetration));
+            ball.pos = add(toi_pos, scale(hit.normal, SKIN_EPS));
 
+            let v_before = ball.vel;
             let speed_in = apply_slip_to_roll_impulse(ball, hit.normal, hit.surf_vel, hit.e_n, hit.mu);
 
             // Extra compliant energy absorption when slamming into the soft net mesh.
@@ -1533,11 +1730,17 @@ pub fn step_ball_tick(
             }
 
             if let Some(ref mut log) = impacts {
+                let dv_mag = safe_len(sub(ball.vel, v_before));
                 log.push(ImpactEvent {
                     kind: hit.kind,
-                    pos: ball.pos,
+                    pos: toi_pos,
                     normal: hit.normal,
                     speed_in,
+                    dv_mag,
+                    sweet_spot_offset: hit.sweet_spot_offset,
+                    racket_idx: hit.racket_idx,
+                    vel_after: ball.vel,
+                    spin_after: ball.spin,
                 });
             }
 
@@ -1563,10 +1766,15 @@ pub struct BallSnapshot {
 
 /// Encode `f32` into a 21-bit deterministic float: 1 sign + 6 exp (bias 31) + 14 mantissa.
 /// Range ~`±2e9`, relative precision `2⁻¹⁴` (~0.006%, 32× finer than IEEE `f16`).
+/// `NaN` encodes to `0`; `±infinity` saturates to the maximum finite magnitude with matching sign.
 #[inline]
 fn encode_f21(v: f32) -> u32 {
-    if !v.is_finite() {
+    if v.is_nan() {
         return 0;
+    }
+    if !v.is_finite() {
+        let sign = if v.is_sign_negative() { 1u32 } else { 0u32 };
+        return (sign << 20) | (62 << 14) | 0x3FFF;
     }
     let bits = v.to_bits();
     let sign = (bits >> 31) & 1;
@@ -1674,9 +1882,20 @@ impl BallSnapshot {
         }
     }
 
+    /// Validate that all snapshot fields are finite and within physical FFI bounds.
+    #[inline]
+    pub fn is_valid(&self) -> bool {
+        vec3_finite_bounded(self.pos, MAX_POS_CELLS)
+            && vec3_finite_bounded(self.vel, MAX_VEL_CELLS)
+            && vec3_finite_bounded(self.spin, MAX_SPIN_RAD)
+    }
+
     /// Check whether two snapshots agree within position, velocity, and spin tolerances.
     #[inline]
     pub fn within(&self, other: &Self, pos_eps: f32, vel_eps: f32, spin_eps: f32) -> bool {
+        if !self.is_valid() || !other.is_valid() {
+            return false;
+        }
         len_sq(sub(self.pos, other.pos)) <= pos_eps * pos_eps
             && len_sq(sub(self.vel, other.vel)) <= vel_eps * vel_eps
             && len_sq(sub(self.spin, other.spin)) <= spin_eps * spin_eps
@@ -1688,16 +1907,24 @@ impl BallSnapshot {
 pub enum ReconcileResult {
     /// Predicted state at `server_tick` matched within tolerance; no replay performed.
     Matched,
-    /// Mismatch detected: rewound to `server_tick` and deterministically replayed `replayed_ticks`.
+    /// Mismatch at `server_tick == latest_tick`: ball snapped to server state with 0 ticks replayed.
+    Corrected {
+        final_state: BallSnapshot,
+    },
+    /// Mismatch detected: rewound to `server_tick` and deterministically replayed `replayed_ticks` (> 0).
     Replayed {
         replayed_ticks: u32,
         final_state: BallSnapshot,
     },
     /// `server_tick` fell outside the stored ring window (too old or ahead of client).
     OutOfWindow,
+    /// Snapshot contained non-finite or out-of-range values; ignored without modifying ball state.
+    InvalidSnapshot,
+    /// `server_tick <= last_server_tick`; stale or duplicate snapshot ignored.
+    Stale,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct RingSlot<I> {
     valid: bool,
     tick: u32,
@@ -1708,22 +1935,23 @@ struct RingSlot<I> {
 /// Fixed-capacity deterministic rollback ring buffer storing the last `CAP` ticks of ball state
 /// and applied per-tick inputs (`CAP` typically 8 for 4–8 frame rollback or 16 for 100+ ms RTT).
 #[derive(Clone, Debug)]
-pub struct RollbackRing<const CAP: usize, I: Copy + Default> {
+pub struct RollbackRing<const CAP: usize, I: Clone + Default> {
     slots: [RingSlot<I>; CAP],
     latest_tick: u32,
     has_any: bool,
+    last_server_tick: Option<u32>,
 }
 
-impl<const CAP: usize, I: Copy + Default> Default for RollbackRing<CAP, I> {
+impl<const CAP: usize, I: Clone + Default> Default for RollbackRing<CAP, I> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<const CAP: usize, I: Copy + Default> RollbackRing<CAP, I> {
+impl<const CAP: usize, I: Clone + Default> RollbackRing<CAP, I> {
     pub fn new() -> Self {
         assert!(CAP > 0, "RollbackRing capacity must be non-zero");
-        let empty = RingSlot {
+        let slots = core::array::from_fn(|_| RingSlot {
             valid: false,
             tick: 0,
             input: I::default(),
@@ -1733,20 +1961,23 @@ impl<const CAP: usize, I: Copy + Default> RollbackRing<CAP, I> {
                 vel: [0.0; 3],
                 spin: [0.0; 3],
             },
-        };
+        });
         Self {
-            slots: [empty; CAP],
+            slots,
             latest_tick: 0,
             has_any: false,
+            last_server_tick: None,
         }
     }
 
     pub fn clear(&mut self) {
         for s in &mut self.slots {
             s.valid = false;
+            s.input = I::default();
         }
         self.latest_tick = 0;
         self.has_any = false;
+        self.last_server_tick = None;
     }
 
     /// Record the `input` applied to reach `tick` and the resulting `state` at `tick`.
@@ -1779,11 +2010,22 @@ impl<const CAP: usize, I: Copy + Default> RollbackRing<CAP, I> {
         self.has_any.then_some(self.latest_tick)
     }
 
+    /// Last applied authoritative server tick, if any.
+    pub fn last_server_tick(&self) -> Option<u32> {
+        self.last_server_tick
+    }
+
+    /// Explicitly update `last_server_tick` (used after external snap/replay).
+    pub fn set_last_server_tick(&mut self, tick: Option<u32>) {
+        self.last_server_tick = tick;
+    }
+
     /// Reconcile an authoritative `server_snap` at `server_tick` against local prediction history.
     ///
-    /// On mismatch beyond `(pos_eps, vel_eps, spin_eps)`, rewinds `ball` to `server_snap` and
-    /// replays every tick `(server_tick + 1)..=latest_tick` via `replay_fn(&mut ball, tick, &input)`,
-    /// updating the stored ring states along the way.
+    /// Rejects invalid snapshots (non-finite / out-of-range) and stale snapshots at or before
+    /// `last_server_tick`. On mismatch beyond `(pos_eps, vel_eps, spin_eps)`, rewinds `ball` to
+    /// `server_snap` and replays every tick `(server_tick + 1)..=latest_tick` via
+    /// `replay_fn(&mut ball, tick, &input)`, updating the stored ring states along the way.
     pub fn reconcile(
         &mut self,
         ball: &mut SportsBall,
@@ -1794,6 +2036,21 @@ impl<const CAP: usize, I: Copy + Default> RollbackRing<CAP, I> {
         spin_eps: f32,
         mut replay_fn: impl FnMut(&mut SportsBall, u32, &I),
     ) -> ReconcileResult {
+        if !server_snap.is_valid()
+            || !pos_eps.is_finite()
+            || !vel_eps.is_finite()
+            || !spin_eps.is_finite()
+            || pos_eps < 0.0
+            || vel_eps < 0.0
+            || spin_eps < 0.0
+        {
+            return ReconcileResult::InvalidSnapshot;
+        }
+        if let Some(last) = self.last_server_tick {
+            if server_tick <= last {
+                return ReconcileResult::Stale;
+            }
+        }
         if !self.has_any || server_tick > self.latest_tick {
             return ReconcileResult::OutOfWindow;
         }
@@ -1807,18 +2064,26 @@ impl<const CAP: usize, I: Copy + Default> RollbackRing<CAP, I> {
         }
 
         if self.slots[slot_idx].state.within(&server_snap, pos_eps, vel_eps, spin_eps) {
+            self.last_server_tick = Some(server_tick);
             return ReconcileResult::Matched;
         }
 
         // Rewind to authoritative server state at server_tick.
         self.slots[slot_idx].state = server_snap;
         ball.apply_snapshot(&server_snap);
+        self.last_server_tick = Some(server_tick);
+
+        if span == 0 {
+            return ReconcileResult::Corrected {
+                final_state: ball.snapshot(self.latest_tick),
+            };
+        }
 
         // Deterministically replay every subsequent tick up to latest_tick.
         for t in (server_tick + 1)..=self.latest_tick {
             let idx = (t as usize) % CAP;
             let input = if self.slots[idx].valid && self.slots[idx].tick == t {
-                self.slots[idx].input
+                self.slots[idx].input.clone()
             } else {
                 I::default()
             };
@@ -1841,12 +2106,10 @@ impl<const CAP: usize, I: Copy + Default> RollbackRing<CAP, I> {
 
 // ── Multi-Ball World Container (for WASM Instance & Tests) ──────────────────
 
-/// Default per-tick input stored in `SportsWorld`'s rollback ring (at most one active racket
-/// swing per tick in the compact WASM path).
-#[derive(Clone, Copy, Debug, Default)]
+/// Per-tick input stored in `SportsWorld`'s rollback ring (records every racket swing queued for that tick).
+#[derive(Clone, Debug, Default)]
 pub struct TickRacketInput {
-    pub active: bool,
-    pub swing: Option<RacketSwing>,
+    pub swings: Vec<RacketSwing>,
 }
 
 struct BallEntry {
@@ -1860,13 +2123,19 @@ pub struct SportsWorld {
     pub tick: u32,
     pub court: Option<Court>,
     pub voxel_surface: CourtSurface,
+    /// Whole-cell world origin `[ox, oy, oz]` added back on voxel lookups (`lib.rs`).
+    pub world_origin: [i32; 3],
     next_id: u32,
     balls: Vec<BallEntry>,
     pending_rackets: Vec<RacketSwing>,
+    replay_rackets: Vec<RacketSwing>,
     /// Reusable buffer for `sports_ball_read` (`[px, py, pz, vx, vy, vz, wx, wy, wz]`).
     pub read_buf: [f32; 9],
     /// Reusable buffer for 32-byte wire snapshot I/O.
     pub snap_buf: [u8; 32],
+    /// Packed `ImpactEvent` records from the last `step()` call (`IMPACT_STRIDE` u32 words each).
+    impact_words: Vec<u32>,
+    impact_count: usize,
 }
 
 impl Default for SportsWorld {
@@ -1881,11 +2150,15 @@ impl SportsWorld {
             tick: 0,
             court: None,
             voxel_surface: CourtSurface::Hard,
+            world_origin: [0, 0, 0],
             next_id: 1,
             balls: Vec::new(),
             pending_rackets: Vec::new(),
+            replay_rackets: Vec::new(),
             read_buf: [0.0; 9],
             snap_buf: [0u8; 32],
+            impact_words: Vec::new(),
+            impact_count: 0,
         }
     }
 
@@ -1894,18 +2167,53 @@ impl SportsWorld {
         self.next_id = 1;
         self.balls.clear();
         self.pending_rackets.clear();
+        self.replay_rackets.clear();
+        self.impact_words.clear();
+        self.impact_count = 0;
     }
 
-    pub fn set_court(&mut self, surface: CourtSurface, ground_y: f32, net_z: f32, enabled: bool) {
+    /// Set the whole-cell world origin `[ox, oy, oz]` for voxel lookups.
+    pub fn set_origin(&mut self, origin: [i32; 3]) {
+        self.world_origin = origin;
+    }
+
+    pub fn set_court(&mut self, surface: CourtSurface, ground_y: f32, net_z: f32, enabled: bool) -> bool {
+        self.set_court_at(surface, 0.0, ground_y, net_z, enabled)
+    }
+
+    pub fn set_court_at(
+        &mut self,
+        surface: CourtSurface,
+        net_x: f32,
+        ground_y: f32,
+        net_z: f32,
+        enabled: bool,
+    ) -> bool {
+        if !net_x.is_finite()
+            || !ground_y.is_finite()
+            || !net_z.is_finite()
+            || net_x.abs() > MAX_POS_CELLS
+            || ground_y.abs() > MAX_POS_CELLS
+            || net_z.abs() > MAX_POS_CELLS
+        {
+            return false;
+        }
         self.voxel_surface = surface;
         self.court = if enabled {
-            Some(Court::regulation(surface, ground_y, net_z))
+            Some(Court::regulation_at(surface, net_x, ground_y, net_z))
         } else {
             None
         };
+        true
     }
 
     pub fn spawn(&mut self, pos: Vec3, vel: Vec3, spin: Vec3) -> u32 {
+        if !vec3_finite_bounded(pos, MAX_POS_CELLS)
+            || !vec3_finite_bounded(vel, MAX_VEL_CELLS)
+            || !vec3_finite_bounded(spin, MAX_SPIN_RAD)
+        {
+            return 0;
+        }
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(1);
         let ball = SportsBall::new_tennis(pos, vel, spin);
@@ -1928,32 +2236,179 @@ impl SportsWorld {
         self.balls.len()
     }
 
-    pub fn queue_racket(&mut self, swing: RacketSwing) {
+    fn validate_swing(swing: &RacketSwing) -> bool {
+        if !vec3_finite_bounded(swing.prev.center, MAX_POS_CELLS)
+            || !vec3_finite_bounded(swing.curr.center, MAX_POS_CELLS)
+            || !quat_finite(swing.prev.quat)
+            || !quat_finite(swing.curr.quat)
+        {
+            return false;
+        }
+        let max_disp = MAX_VEL_CELLS * TICK_DT;
+        let disp2 = len_sq(sub(swing.curr.center, swing.prev.center));
+        disp2.is_finite() && disp2 <= max_disp * max_disp
+    }
+
+    pub fn queue_racket(&mut self, swing: RacketSwing) -> bool {
+        if !Self::validate_swing(&swing) {
+            return false;
+        }
         self.pending_rackets.push(swing);
+        true
+    }
+
+    pub fn queue_replay_racket(&mut self, swing: RacketSwing) -> bool {
+        if !Self::validate_swing(&swing) {
+            return false;
+        }
+        self.replay_rackets.push(swing);
+        true
+    }
+
+    pub fn clear_replay_rackets(&mut self) {
+        self.replay_rackets.clear();
+    }
+
+    fn push_impact_record(&mut self, ball_id: u32, tick: u32, ev: &ImpactEvent) {
+        if self.impact_count >= MAX_IMPACTS_PER_STEP {
+            return;
+        }
+        self.impact_words.extend_from_slice(&[
+            ball_id,
+            tick,
+            ev.kind as u32,
+            ev.racket_idx as u32,
+            ev.pos[0].to_bits(),
+            ev.pos[1].to_bits(),
+            ev.pos[2].to_bits(),
+            ev.normal[0].to_bits(),
+            ev.normal[1].to_bits(),
+            ev.normal[2].to_bits(),
+            ev.speed_in.to_bits(),
+            ev.dv_mag.to_bits(),
+            ev.sweet_spot_offset.to_bits(),
+            ev.vel_after[0].to_bits(),
+            ev.vel_after[1].to_bits(),
+            ev.vel_after[2].to_bits(),
+            ev.spin_after[0].to_bits(),
+            ev.spin_after[1].to_bits(),
+            ev.spin_after[2].to_bits(),
+            0,
+        ]);
+        self.impact_count += 1;
+    }
+
+    pub fn impacts_ptr(&self) -> *const u32 {
+        if self.impact_count == 0 {
+            core::ptr::null()
+        } else {
+            self.impact_words.as_ptr()
+        }
+    }
+
+    pub fn impacts_count(&self) -> usize {
+        self.impact_count
     }
 
     pub fn step(&mut self, ticks: u32, use_voxels: bool, mut solid: impl FnMut([i32; 3]) -> bool) -> u32 {
+        self.impact_words.clear();
+        self.impact_count = 0;
+        if ticks == 0 {
+            return self.tick;
+        }
+        let ticks = ticks.min(MAX_STEP_TICKS);
+        let first_rackets = core::mem::take(&mut self.pending_rackets);
+        let mut tick_impacts: Vec<ImpactEvent> = Vec::new();
         for step_i in 0..ticks {
             self.tick = self.tick.wrapping_add(1);
             let rackets: &[RacketSwing] = if step_i == 0 {
-                &self.pending_rackets
+                &first_rackets
             } else {
                 &[]
             };
             let input = TickRacketInput {
-                active: !rackets.is_empty(),
-                swing: rackets.first().copied(),
+                swings: if rackets.is_empty() {
+                    Vec::new()
+                } else {
+                    rackets.to_vec()
+                },
             };
-            let court = self.court.as_ref();
+            let court = self.court;
             let surf = self.voxel_surface;
-            for entry in &mut self.balls {
-                step_ball_tick(&mut entry.ball, court, rackets, surf, &mut solid, use_voxels, None);
-                let snap = entry.ball.snapshot(self.tick);
-                entry.ring.record(self.tick, input, snap);
+            let cur_tick = self.tick;
+            for bi in 0..self.balls.len() {
+                tick_impacts.clear();
+                let ball_id = self.balls[bi].id;
+                step_ball_tick(
+                    &mut self.balls[bi].ball,
+                    court.as_ref(),
+                    rackets,
+                    surf,
+                    &mut solid,
+                    use_voxels,
+                    Some(&mut tick_impacts),
+                );
+                let snap = self.balls[bi].ball.snapshot(cur_tick);
+                self.balls[bi].ring.record(cur_tick, input.clone(), snap);
+                for ev in &tick_impacts {
+                    self.push_impact_record(ball_id, cur_tick, ev);
+                }
             }
         }
-        self.pending_rackets.clear();
         self.tick
+    }
+
+    /// Snaps a single ball `id` to `(pos, vel, spin)` and resets only its rollback ring at `snap_tick`,
+    /// without resetting `self.tick`, `self.pending_rackets`, or any other ball in the world.
+    pub fn snap_ball(
+        &mut self,
+        id: u32,
+        snap_tick: u32,
+        pos: Vec3,
+        vel: Vec3,
+        spin: Vec3,
+        mark_server_tick: bool,
+    ) -> bool {
+        if !vec3_finite_bounded(pos, MAX_POS_CELLS)
+            || !vec3_finite_bounded(vel, MAX_VEL_CELLS)
+            || !vec3_finite_bounded(spin, MAX_SPIN_RAD)
+        {
+            return false;
+        }
+        let Some(entry) = self.balls.iter_mut().find(|e| e.id == id) else {
+            return false;
+        };
+        entry.ball.pos = pos;
+        entry.ball.vel = vel;
+        entry.ball.spin = spin;
+        entry.ring.clear();
+        entry.ring.record(snap_tick, TickRacketInput::default(), entry.ball.snapshot(snap_tick));
+        if mark_server_tick {
+            entry.ring.set_last_server_tick(Some(snap_tick));
+        }
+        true
+    }
+
+    /// Replays a single tick on ball `id` only using `self.replay_rackets` (which is consumed),
+    /// recording into `id`'s ring at `record_tick` without advancing `self.tick` or touching other balls.
+    pub fn replay_ball_step(
+        &mut self,
+        id: u32,
+        record_tick: u32,
+        use_voxels: bool,
+        mut solid: impl FnMut([i32; 3]) -> bool,
+    ) -> bool {
+        let rackets = core::mem::take(&mut self.replay_rackets);
+        let court = self.court;
+        let surf = self.voxel_surface;
+        let Some(entry) = self.balls.iter_mut().find(|e| e.id == id) else {
+            return false;
+        };
+        step_ball_tick(&mut entry.ball, court.as_ref(), &rackets, surf, &mut solid, use_voxels, None);
+        let snap = entry.ball.snapshot(record_tick);
+        let input = TickRacketInput { swings: rackets };
+        entry.ring.record(record_tick, input, snap);
+        true
     }
 
     pub fn read_ball(&mut self, id: u32) -> Option<*const f32> {
@@ -1981,10 +2436,13 @@ impl SportsWorld {
 
     pub fn rollback_from_buf(&mut self, id: u32, use_voxels: bool, mut solid: impl FnMut([i32; 3]) -> bool) -> i32 {
         let server_snap = BallSnapshot::from_bytes(self.snap_buf);
+        if !server_snap.is_valid() {
+            return ROLLBACK_INVALID_SNAPSHOT;
+        }
         let court = self.court;
         let surf = self.voxel_surface;
         let Some(entry) = self.balls.iter_mut().find(|e| e.id == id) else {
-            return -1;
+            return ROLLBACK_OUT_OF_WINDOW;
         };
         let res = entry.ring.reconcile(
             &mut entry.ball,
@@ -1994,17 +2452,16 @@ impl SportsWorld {
             5e-2,
             5e-2,
             |b, _t, inp| {
-                let slice: &[RacketSwing] = match &inp.swing {
-                    Some(s) if inp.active => core::slice::from_ref(s),
-                    _ => &[],
-                };
-                step_ball_tick(b, court.as_ref(), slice, surf, &mut solid, use_voxels, None);
+                step_ball_tick(b, court.as_ref(), &inp.swings, surf, &mut solid, use_voxels, None);
             },
         );
         match res {
-            ReconcileResult::Matched => 0,
+            ReconcileResult::Matched => ROLLBACK_MATCHED,
+            ReconcileResult::Corrected { .. } => ROLLBACK_CORRECTED,
             ReconcileResult::Replayed { replayed_ticks, .. } => replayed_ticks as i32,
-            ReconcileResult::OutOfWindow => -1,
+            ReconcileResult::OutOfWindow => ROLLBACK_OUT_OF_WINDOW,
+            ReconcileResult::InvalidSnapshot => ROLLBACK_INVALID_SNAPSHOT,
+            ReconcileResult::Stale => ROLLBACK_STALE,
         }
     }
 }
@@ -2506,19 +2963,284 @@ mod tests {
         assert!(w.write_snapshot(id).is_some());
         let snap_at_2 = w.snap_buf;
 
-        let tick5 = w.step(3, false, |_| false);
+        let tick3 = w.step(1, false, |_| false);
+        assert_eq!(tick3, 3);
+        assert!(w.write_snapshot(id).is_some());
+        let snap_at_3 = w.snap_buf;
+
+        let tick5 = w.step(2, false, |_| false);
         assert_eq!(tick5, 5);
         // Reconciling with exact 32-byte snapshot from tick 2 should match cleanly.
         w.snap_buf = snap_at_2;
-        assert_eq!(w.rollback_from_buf(id, false, |_| false), 0);
+        assert_eq!(w.rollback_from_buf(id, false, |_| false), ROLLBACK_MATCHED);
+        // Re-applying tick 2 (<= last_server_tick) must be ignored as stale.
+        assert_eq!(w.rollback_from_buf(id, false, |_| false), ROLLBACK_STALE);
 
-        // Mutate server state at tick 2 and confirm rollback replays 3 ticks forward to tick 5.
-        let mut mutated = BallSnapshot::from_bytes(snap_at_2);
+        // Mutate server state at tick 3 and confirm rollback replays 2 ticks forward to tick 5.
+        let mut mutated = BallSnapshot::from_bytes(snap_at_3);
         mutated.pos[1] += 0.5;
         w.snap_buf = mutated.to_bytes();
-        assert_eq!(w.rollback_from_buf(id, false, |_| false), 3);
+        assert_eq!(w.rollback_from_buf(id, false, |_| false), 2);
 
         assert!(w.remove(id));
         assert_eq!(w.count(), 0);
+    }
+
+    /// 10. FFI input validation (#317): non-finite or out-of-range inputs are rejected cleanly
+    ///     at set_court, spawn, queue_racket, and rollback_from_buf without poisoning state.
+    #[test]
+    fn ffi_input_validation_rejects_non_finite_and_out_of_range() {
+        let mut w = SportsWorld::new();
+        assert!(w.set_court_at(CourtSurface::Hard, 0.0, 0.0, 0.0, true));
+        let good_court = w.court;
+
+        // Bad court inputs must be rejected and leave the previous court untouched.
+        assert!(!w.set_court_at(CourtSurface::Clay, f32::NAN, 0.0, 0.0, true));
+        assert!(!w.set_court_at(CourtSurface::Clay, 0.0, f32::INFINITY, 0.0, true));
+        assert!(!w.set_court_at(CourtSurface::Clay, 0.0, 0.0, MAX_POS_CELLS * 2.0, true));
+        assert_eq!(w.court, good_court);
+
+        // Bad spawns return 0 and add no balls.
+        assert_eq!(w.spawn([f32::NAN, 10.0, 0.0], [0.0; 3], [0.0; 3]), 0);
+        assert_eq!(w.spawn([0.0, 10.0, 0.0], [f32::INFINITY, 0.0, 0.0], [0.0; 3]), 0);
+        assert_eq!(w.spawn([0.0, 10.0, 0.0], [0.0; 3], [0.0, MAX_SPIN_RAD * 2.0, 0.0]), 0);
+        assert_eq!(w.spawn([MAX_POS_CELLS * 2.0, 0.0, 0.0], [0.0; 3], [0.0; 3]), 0);
+        assert_eq!(w.count(), 0);
+
+        // Bad rackets are rejected.
+        let bad_pose = RacketPose { center: [f32::NAN, 0.0, 0.0], quat: [0.0, 0.0, 0.0, 1.0] };
+        let ok_pose = RacketPose::new([0.0, 10.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
+        assert!(!w.queue_racket(RacketSwing::new(bad_pose, ok_pose)));
+        let bad_quat_pose = RacketPose { center: [0.0, 10.0, 0.0], quat: [f32::NAN, 0.0, 0.0, 1.0] };
+        assert!(!w.queue_racket(RacketSwing::new(bad_quat_pose, ok_pose)));
+        let huge_pose = RacketPose::new([0.0, 10.0, 5000.0], [0.0, 0.0, 0.0, 1.0]);
+        assert!(!w.queue_racket(RacketSwing::new(ok_pose, huge_pose)));
+
+        // Raw NaN snapshot in snap_buf must be rejected and leave the live ball unpoisoned.
+        let id = w.spawn([0.0, 12.0, 0.0], [10.0, 0.0, 20.0], [0.0; 3]);
+        assert_ne!(id, 0);
+        w.step(2, false, |_| false);
+        let before = w.balls[0].ball;
+        let nan_snap = BallSnapshot {
+            tick: 1,
+            pos: [f32::NAN, 12.0, 0.0],
+            vel: [10.0, 0.0, 20.0],
+            spin: [0.0; 3],
+        };
+        w.snap_buf = nan_snap.to_bytes();
+        assert_eq!(w.rollback_from_buf(id, false, |_| false), ROLLBACK_INVALID_SNAPSHOT);
+        assert_eq!(w.balls[0].ball.pos, before.pos);
+        assert!(w.balls[0].ball.pos.iter().all(|v| v.is_finite()));
+    }
+
+    /// 11. Bounded voxel sweep (#317): extreme coordinates/segments never overflow i32 or hang.
+    #[test]
+    fn sweep_voxels_bounded_against_huge_segments_and_i32_overflow() {
+        // Segment spanning > i32::MAX cells (previously overflowed `max_x - min_x + 1` in i32).
+        let mut ball = SportsBall::new_tennis([-1.5e9, 0.0, 0.0], [1.44e12, 0.0, 0.0], [0.0; 3]);
+        let mut probes = 0usize;
+        step_ball_tick(
+            &mut ball,
+            None,
+            &[],
+            CourtSurface::Hard,
+            |_| {
+                probes += 1;
+                false
+            },
+            true,
+            None,
+        );
+        assert!(probes < 100_000, "huge segment must stay bounded, probed {probes} voxels");
+        assert!(ball.pos.iter().all(|v| v.is_finite()));
+        assert!(ball.vel.iter().all(|v| v.is_finite()));
+
+        // High-speed segment exceeding MAX_SWEEP_CHUNKS * 2 cells per substep stays capped.
+        let mut fast = SportsBall::new_tennis([0.0, 10.0, 0.0], [400_000.0, 0.0, 0.0], [0.0; 3]);
+        let mut fast_probes = 0usize;
+        step_ball_tick(
+            &mut fast,
+            None,
+            &[],
+            CourtSurface::Hard,
+            |_| {
+                fast_probes += 1;
+                false
+            },
+            true,
+            None,
+        );
+        assert!(fast_probes < 200_000, "capped chunk sweep probed too many voxels: {fast_probes}");
+    }
+
+    /// 12. Implicit quadratic drag stability (#317): extreme speeds > 4.6e5 cells/s never reverse or diverge.
+    #[test]
+    fn drag_stable_at_extreme_speeds() {
+        let mut ball = SportsBall::new_tennis([0.0, 20.0, 0.0], [600_000.0, 0.0, 0.0], [0.0, 0.0, -500.0]);
+        for _ in 0..4 {
+            step_ball_tick(&mut ball, None, &[], CourtSurface::Hard, |_| false, false, None);
+            assert!(ball.vel.iter().all(|v| v.is_finite()), "velocity became non-finite: {:?}", ball.vel);
+            assert!(ball.spin.iter().all(|v| v.is_finite()), "spin became non-finite: {:?}", ball.spin);
+            assert!(
+                ball.vel[0] > 0.0 && ball.vel[0] < 600_000.0,
+                "drag must slow ball without reversing sign or diverging, got vx={}",
+                ball.vel[0]
+            );
+        }
+    }
+
+    /// 13. Exact impact buffer (#317): SportsWorld::step records every impact (including same-tick
+    ///     court bounce + racket hit) with exact TOI position, speed_in, sweet_spot_offset, and racket_idx.
+    #[test]
+    fn impact_buffer_exposes_exact_impacts_and_multi_hit_tick() {
+        let mut w = SportsWorld::new();
+        w.set_court(CourtSurface::Hard, 0.0, 0.0, true);
+        // Ball just above ground falling fast (-120 cells/s) so it bounces in substep 0 and rises into a racket.
+        let id = w.spawn([0.0, BallSpec::TENNIS.radius + 0.15, -20.0], [0.0, -120.0, 0.0], [0.0; 3]);
+        // Overhead flat racket facing -Y at y = 0.85 catches the rebounding ball in the same tick.
+        let prev = RacketPose::from_normal([0.0, 0.90, -20.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]);
+        let curr = RacketPose::from_normal([0.0, 0.85, -20.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]);
+        assert!(w.queue_racket(RacketSwing::new(prev, curr)));
+
+        w.step(1, false, |_| false);
+        assert!(w.impacts_count() >= 2, "expected both court and racket impacts in same tick, got {}", w.impacts_count());
+
+        let words = unsafe { core::slice::from_raw_parts(w.impacts_ptr(), w.impacts_count() * IMPACT_STRIDE) };
+        let mut court_hits = 0usize;
+        let mut saw_racket = false;
+        for k in 0..w.impacts_count() {
+            let o = k * IMPACT_STRIDE;
+            assert_eq!(words[o], id);
+            assert_eq!(words[o + 1], 1);
+            let kind = words[o + 2];
+            let racket_idx = words[o + 3] as i32;
+            let py = f32::from_bits(words[o + 5]);
+            let speed_in = f32::from_bits(words[o + 10]);
+            let dv_mag = f32::from_bits(words[o + 11]);
+            let offset = f32::from_bits(words[o + 12]);
+            if kind == ImpactKind::Court as u32 {
+                if court_hits == 0 {
+                    assert!(speed_in > 100.0, "first court impact speed_in should exceed 100, got {speed_in}");
+                }
+                court_hits += 1;
+                assert!((py - BallSpec::TENNIS.radius).abs() < 1e-4, "court TOI y should equal radius, got {py}");
+                assert!(speed_in > 10.0);
+                assert_eq!(racket_idx, -1);
+            } else if kind == ImpactKind::Racket as u32 {
+                saw_racket = true;
+                assert_eq!(racket_idx, 0);
+                assert!(dv_mag > 50.0);
+                assert!(offset < 0.1, "center hit should have near-zero offset, got {offset}");
+            }
+        }
+        assert!(court_hits >= 1 && saw_racket, "expected both court ({court_hits}) and racket ({saw_racket}) impacts");
+    }
+
+    /// 14. Rollback ring records every swing of a tick, and step(0) preserves queued swings (#317).
+    #[test]
+    fn rollback_ring_records_all_swings_and_step_zero_preserves_queue() {
+        // Part A: step(0) must NOT clear pending_rackets.
+        let mut w0 = SportsWorld::new();
+        w0.set_court(CourtSurface::Hard, 0.0, 0.0, true);
+        let id0 = w0.spawn([0.0, 10.0, -79.2], [0.0, 0.0, -200.0], [0.0; 3]);
+        let hit_swing = RacketSwing::new(
+            RacketPose::from_normal([0.0, 10.0, -80.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
+            RacketPose::from_normal([0.0, 10.0, -79.2], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
+        );
+        assert!(w0.queue_racket(hit_swing));
+        assert_eq!(w0.step(0, false, |_| false), 0);
+        w0.step(1, false, |_| false);
+        assert!(w0.balls[0].ball.vel[2] > 0.0, "queued swing must survive step(0) and hit on step(1)");
+        assert_eq!(id0, 1);
+
+        // Part B: two swings queued in the same tick (swing 0 misses, swing 1 hits) — replay must keep swing 1.
+        let mut w = SportsWorld::new();
+        w.set_court(CourtSurface::Hard, 0.0, 0.0, true);
+        let id = w.spawn([0.0, 10.0, -79.2], [0.0, 0.0, -200.0], [0.0; 3]);
+        assert!(w.write_snapshot(id).is_some());
+        let snap0 = w.snap_buf;
+
+        let miss_swing = RacketSwing::new(
+            RacketPose::from_normal([40.0, 10.0, -80.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
+            RacketPose::from_normal([40.0, 10.0, -79.2], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
+        );
+        assert!(w.queue_racket(miss_swing));
+        assert!(w.queue_racket(hit_swing));
+        w.step(3, false, |_| false);
+        assert!(w.balls[0].ball.vel[2] > 0.0, "second swing should strike the ball");
+
+        // Trigger rollback from tick 0 with a tiny x perturbation; replay must still apply swing 1.
+        let mut srv0 = BallSnapshot::from_bytes(snap0);
+        srv0.pos[0] += 0.05;
+        w.snap_buf = srv0.to_bytes();
+        assert_eq!(w.rollback_from_buf(id, false, |_| false), 3);
+        assert!(
+            w.balls[0].ball.vel[2] > 0.0,
+            "replay dropped second swing of tick; got vz={}",
+            w.balls[0].ball.vel[2]
+        );
+    }
+
+    /// 15. Rollback return code for corrected-with-no-replay & stale snapshot rejection (#317).
+    #[test]
+    fn rollback_corrected_no_replay_code_and_stale_snapshot_ignored() {
+        let mut w = SportsWorld::new();
+        w.set_court(CourtSurface::Hard, 0.0, 0.0, true);
+        let id = w.spawn([0.0, 12.0, -20.0], [0.0, 0.0, 100.0], [0.0; 3]);
+        w.step(1, false, |_| false);
+        assert!(w.write_snapshot(id).is_some());
+        let snap1 = w.snap_buf;
+
+        w.step(2, false, |_| false);
+        assert_eq!(w.tick, 3);
+        assert!(w.write_snapshot(id).is_some());
+        let mut srv3 = BallSnapshot::from_bytes(w.snap_buf);
+        srv3.pos[0] += 0.75; // Mismatch at server_tick == latest_tick (3).
+        w.snap_buf = srv3.to_bytes();
+
+        // Must return ROLLBACK_CORRECTED (-4), NOT ROLLBACK_MATCHED (0).
+        assert_eq!(w.rollback_from_buf(id, false, |_| false), ROLLBACK_CORRECTED);
+        assert!((w.balls[0].ball.pos[0] - srv3.pos[0]).abs() < 1e-5);
+
+        // Older snapshot (tick 1 < last_server_tick 3) must be ignored as stale without overwriting tick 3.
+        let mut old1 = BallSnapshot::from_bytes(snap1);
+        old1.pos[0] = -99.0;
+        w.snap_buf = old1.to_bytes();
+        assert_eq!(w.rollback_from_buf(id, false, |_| false), ROLLBACK_STALE);
+        assert!((w.balls[0].ball.pos[0] - srv3.pos[0]).abs() < 1e-5);
+
+        // Duplicate snapshot at tick 3 (== last_server_tick) must also be ignored as stale.
+        srv3.pos[0] = -50.0;
+        w.snap_buf = srv3.to_bytes();
+        assert_eq!(w.rollback_from_buf(id, false, |_| false), ROLLBACK_STALE);
+    }
+
+    /// 16. Court `net_x` alignment & single-ball snap/replay isolation (#317).
+    #[test]
+    fn court_net_x_and_single_ball_replay_isolation() {
+        // Net centered at x = 0.4 spans [-63.6, +64.4].
+        let court = Court::regulation_at(CourtSurface::Hard, 0.4, 0.0, 0.0);
+        // Shot at x = 64.2 (inside shifted right post, outside x = 0 net post 64.0) must hit net.
+        let mut ball_in = SportsBall::new_tennis([64.2, 4.0, -2.0], [0.0, 0.0, 400.0], [0.0; 3]);
+        let mut imp_in = Vec::new();
+        for _ in 0..3 {
+            step_ball_tick(&mut ball_in, Some(&court), &[], CourtSurface::Hard, |_| false, false, Some(&mut imp_in));
+        }
+        assert!(imp_in.iter().any(|e| e.kind == ImpactKind::NetMesh), "ball at x=64.2 should hit net centered at x=0.4");
+
+        // Single-ball snap + replay must leave bystander ball and SportsWorld::tick untouched.
+        let mut w = SportsWorld::new();
+        w.set_court(CourtSurface::Hard, 0.0, 0.0, true);
+        let b1 = w.spawn([0.0, 12.0, -20.0], [0.0, 0.0, 100.0], [0.0; 3]);
+        let b2 = w.spawn([10.0, 15.0, 20.0], [5.0, 0.0, -50.0], [0.0; 3]);
+        w.step(5, false, |_| false);
+        let b2_before = w.balls.iter().find(|e| e.id == b2).unwrap().ball;
+        assert!(w.snap_ball(b1, 2, [0.0, 12.0, -18.0], [0.0, 0.0, 120.0], [0.0; 3], true));
+        for t in 3..=5u32 {
+            assert!(w.replay_ball_step(b1, t, false, |_| false));
+        }
+        assert_eq!(w.tick, 5);
+        assert_eq!(w.count(), 2);
+        assert_eq!(w.balls.iter().find(|e| e.id == b2).unwrap().ball, b2_before);
     }
 }

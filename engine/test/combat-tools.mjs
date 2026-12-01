@@ -7,7 +7,7 @@
 //   node engine/test/combat-tools.mjs        (after `npm --prefix engine run core`)
 import { readFileSync } from 'node:fs'
 import { start } from './kit.mjs'
-import { MeleeWasm, createCombatTools, decodeMeleeEvents, eyeFrame, quatTurn } from '../page/combat-tools.ts'
+import { MeleeWasm, RALLY_SPEED, createCombatTools, decodeMeleeEvents, eyeFrame, quatTurn } from '../page/combat-tools.ts'
 import { SportsWasm } from '../page/sports-court.ts'
 
 const bytes = readFileSync(new URL('../page/core.wasm', import.meta.url))
@@ -278,9 +278,10 @@ try {
         }
         if (swungAt >= 0 && events.some((e, i) => i > 0 && e.type === 'bounce' && e.side === 'far' && events.slice(0, i).some((r) => r.type === 'racket' && r.side === 'near' && r.tick > 0))) break
       }
-      const hit = events.find((e) => e.type === 'racket' && e.side === 'near' && swungAt >= 0)
+      const hit = events.find((e) => e.type === 'racket' && e.side === 'near' && e.tick > 0)
       const landed = events.filter((e) => e.type === 'bounce' && e.side === 'far').at(-1)
-      return { nearBounce: nearBounceAt >= 0, hit, landed }
+      const exitHoriz = hit ? Math.hypot(hit.vel[0], hit.vel[2]) : 0
+      return { nearBounce: nearBounceAt >= 0, hit, landed, exitHoriz }
     }
     const r1 = await rally()
     const runs = []
@@ -290,9 +291,53 @@ try {
     const inCourt = struck.filter((r) => r.landed?.inBounds)
     check(returned.length >= 5, `tennis: the far side returns the serve onto the near court (${returned.length}/6)`)
     check(struck.length === returned.length, `tennis: a swing at the returned ball strikes it (${struck.length}/${returned.length}, ${struck.map((r) => (r.hit.speedCellsPerSec * 0.36).toFixed(0)).join(', ')} km/h)`)
-    // Known spread (#166 open): returns leave at 86–150 km/h for the same swing, so some land just past the baseline.
-    check(inCourt.length >= Math.ceil(struck.length * 0.66), `tennis: most returns land in the far court (${inCourt.length}/${struck.length}, z ${struck.map((r) => r.landed?.pos[2].toFixed(0)).join(', ')})`)
+    check(
+      struck.every((r) => r.exitHoriz >= RALLY_SPEED * 0.85 && r.exitHoriz <= RALLY_SPEED * 1.15),
+      `tennis: assisted swing exits near RALLY_SPEED ${RALLY_SPEED} cells/s (got ${struck.map((r) => r.exitHoriz.toFixed(1)).join(', ')})`,
+    )
+    check(inCourt.length === struck.length, `tennis: assisted returns land in the far court (${inCourt.length}/${struck.length}, z ${struck.map((r) => r.landed?.pos[2].toFixed(0)).join(', ')})`)
     tools.destroy()
+
+    // farReturn division guard: ball coinciding with exact return target (dist == 0) must produce finite velocity.
+    {
+      const savedRand = Math.random
+      try {
+        Math.random = () => 0.5 // target = [o[0], o[1], o[2] - ITF_COURT.halfLength * 0.6]
+        const sGuard = SportsWasm.fromInstance(await fresh())
+        const gEvents = []
+        const gTools = await createCombatTools(null, 'rgba16float', { sports: sGuard, groundAt: () => 0, onTennisEvent: (e) => gEvents.push(e) })
+        gTools.select('tennis')
+        gTools.tennisClick(eye, [0, 0, 1]) // serve; origin = [eye[0], 0, eye[2] + ITF_COURT.halfLength]
+        let sawFarBounce = false
+        for (let f = 0; f < 300 && !sawFarBounce; f++) {
+          gTools.update(1 / 120, eye, [0, 0, 1])
+          sawFarBounce = gEvents.some((e) => e.type === 'bounce' && e.side === 'far' && e.inBounds && e.bounceCount === 1)
+        }
+        // Snap ball in court-local coordinates directly onto farReturn's target (x=0, z=-halfLength*0.6).
+        const bid = gTools.state().tennis.ballId
+        sGuard.snapBall(bid, sGuard.tick, [0, 10, -118.85 * 0.6], [0, 0, 0], [0, 0, 0])
+        for (let f = 0; f < 20; f++) gTools.update(1 / 120, eye, [0, 0, 1])
+        const afterRet = sGuard.readBall(gTools.state().tennis.ballId)
+        check(
+          !!afterRet && afterRet.pos.every(Number.isFinite) && afterRet.vel.every(Number.isFinite),
+          'tennis: farReturn at zero horizontal distance stays finite (guarded division)',
+        )
+        gTools.destroy()
+      } finally {
+        Math.random = savedRand
+      }
+    }
+
+    // Non-10 cm cellScale (?fine=1/2) disables tennis loudly.
+    const fineTools = await createCombatTools(
+      null,
+      'rgba16float',
+      { sports: SportsWasm.fromInstance(await fresh()), groundAt: () => 0 },
+      { cellScale: 2 },
+    )
+    fineTools.select('tennis')
+    check(fineTools.tennisSetup(eye) === false && fineTools.tennisClick(eye, [0, 0, 1]) === 'off', 'tennis: cellScale=2 (?fine=1) is rejected cleanly')
+    fineTools.destroy()
   }
 
   // ── 3. The WebGPU pass in headless Chrome ──

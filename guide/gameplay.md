@@ -368,7 +368,7 @@ The tennis mini-game pairs Voxelwright's 480 Hz sports physics core (`engine/cor
 
 ### Court presets and ITF dimensions
 
-`TennisCourtController` lays out an ITF-proportioned court in 10 cm cells (`237.7 × 82.3` cells singles, `109.7` cells doubles, service lines `64.0` cells from the net, net height `9.14` cells at the centre strap and `10.7` cells at the posts) and switches between three surface presets:
+`TennisCourtController` lays out an ITF-proportioned court in 10 cm cells (`237.7 × 82.3` cells singles, `109.7` cells doubles, service lines `64.0` cells from the net, net height `9.14` cells at the centre strap and `10.7` cells at the posts) inside a single shared `CourtFrame` that shifts all three axes by a whole-cell world origin (`sports_set_origin`) so the core WebAssembly module simulates near `(0, 0, 0)` with full `f32` precision at San Francisco coordinates (`z ≈ 664,000`) while adding the whole-cell origin back for voxel lookups. Non-10 cm `?fine=1/2` scales are rejected loudly because the sports core assumes 10 cm cells. It switches between three surface presets:
 
 | Surface | Normal restitution (`e_n`) | Sliding friction (`mu`) | Bounce feel & audio |
 | --- | --- | --- | --- |
@@ -378,17 +378,17 @@ The tennis mini-game pairs Voxelwright's 480 Hz sports physics core (`engine/cor
 
 ### Rackets, rallies and scoring
 
-- **Swept-ellipse rackets**: `swingRacket(side, prevPose, currPose)` submits a moving, rotating elliptic disk prism (`16 cm × 12.5 cm × 1.6 cm`, `1.6 × 1.25 × 0.08` cells) solved via Conservative Advancement so 200+ km/h serves never tunnel. Brushing upward imparts heavy topspin (>200 rad/s) that pulls the ball down via Magnus lift.
-- **Sweet-spot profile & foley**: Apparent restitution peaks at `0.45` in the stringbed centre and drops smoothly to `0.15` at the rim. `TennisCourtController` computes each strike's normalized elliptical offset and drives `combatSound.tennisPop` (clean string pop near centre blending into `tennisFrame` graphite clank off-centre), `combatSound.tennisBounce`, and `combatSound.tennisNet`.
-- **Serves & scoring**: `serve()` launches across the net into the opponent's service box (configurable speed in km/h, topspin RPM, and placement). The controller tracks bounces, net tape/mesh hits, line calls, first/double faults, double-bounces, and standard ITF game scoring (`0`, `15`, `30`, `40`, `Deuce`, `Ad Near` / `Ad Far`, and `Game`, alternating server each game).
+- **Swept-ellipse rackets**: `swingRacket(side, prevPose, currPose)` submits a moving, rotating elliptic disk prism (`16 cm × 12.5 cm × 1.6 cm`, `1.6 × 1.25 × 0.08` cells) spanning one full `1/120 s` outer tick (`v = (curr - prev) * 120`), solved via Conservative Advancement so 200+ km/h serves never tunnel. Brushing upward imparts heavy topspin (>200 rad/s) that pulls the ball down via Magnus lift.
+- **Exact impacts, sweet-spot profile & foley**: Apparent restitution peaks at `0.45` in the stringbed centre and drops smoothly to `0.15` at the rim. The core WebAssembly module exposes every per-tick `ImpactEvent` (`sports_impacts_ptr`, `sports_impacts_count`) with exact TOI position, normal, impact speed, velocity change, and elliptical sweet-spot offset, driving line calls, bounce/net/racket events, and `combatSound.tennisPop` / `tennisFrame` / `tennisBounce` / `tennisNet` without velocity-change heuristics.
+- **Serves & scoring**: `serve()` launches across the net into the opponent's service box (configurable speed in km/h, topspin RPM, and placement). The controller tracks bounces, net tape/mesh hits, line calls, first/double faults, double-bounces, and standard ITF game scoring (`0`, `15`, `30`, `40`, `Deuce`, `Ad Near` / `Ad Far`, and `Game`, alternating server each game), and exposes accumulator-interpolated poses (`readInterpolatedBall(alpha)`) for smooth rendering across display refresh rates.
 
 ### Deterministic multiplayer rollback
 
-`DeterministicRollbackClient` runs local client prediction at `120 Hz` on its own `SportsWasm` WebAssembly instance:
+`DeterministicRollbackClient` runs local client prediction at `120 Hz` in the same `CourtFrame` as `TennisCourtController`:
 
-- **Stamped inputs**: `predictTick(localSwing)` stamps outgoing racket swings with the exact prediction `tick` and buffers them locally.
-- **32-byte wire snapshots**: `encodeBallSnapshot` / `decodeBallSnapshot` match `sports.rs`'s little-endian wire layout byte-for-byte: `tick` (`u32`, 4 B), lossless `pos` (`3 × f32`, 12 B), and `vel` + `spin` packed as `3 × 21-bit` deterministic floats each (16 B).
-- **Late server reconciliation (`4–16` frames / `33–133 ms` RTT)**: `reconcile(snapshotBytes)` writes incoming 32-byte authoritative snapshots into `sports_snapshot_room` and invokes `sports_rollback` inside the core WebAssembly 16-slot rollback ring (`0–15` ticks native WASM rewind, with seamless deterministic input-history replay for `16+` tick RTT spikes), converging client trajectory to the server within `< 1e-2` cells (1 mm).
+- **Stamped inputs**: `predictTick(localSwing)` and `advanceTime(dt, pendingSwing)` retain deferred swings across zero-tick frames, record every swing of a tick in the rollback ring, and stamp outgoing racket swings with the exact prediction `tick`.
+- **32-byte wire snapshots**: `encodeBallSnapshot` / `decodeBallSnapshot` match `sports.rs`'s little-endian wire layout byte-for-byte in court-local coordinates: `tick` (`u32`, 4 B), lossless `pos` (`3 × f32`, 12 B), and `vel` + `spin` packed as `3 × 21-bit` deterministic floats each (16 B).
+- **Late server reconciliation (`4–16` frames / `33–133 ms` RTT)**: `reconcile(snapshotBytes)` rejects non-finite/out-of-range and stale (`<= last_server_tick`) snapshots, hard-snaps when the server jumps ahead after a hitch, and invokes `sports_rollback` inside the 16-slot rollback ring (`0` matched, `> 0` replayed ticks, `-4` corrected at `latest_tick` with no replay) with a compare-before-replay single-ball fallback (`sports_ball_snap` / `sports_ball_replay_step`) that never resets a shared `SportsWasm` instance, converging client trajectory to the server within `< 1e-2` cells (1 mm).
 
 ## Smartphone OS & DoorSmash food delivery
 

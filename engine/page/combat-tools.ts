@@ -230,6 +230,8 @@ export interface CombatToolsOptions {
   /** Plasma colour of the saber (linear RGB; brightness is added by the renderer). */
   saberColor?: Vec3
   courtSurface?: CourtSurface
+  /** World cell scale relative to 10 cm cells (`1` normally; `?fine=1/2` passes `2` or `4` and disables tennis loudly). */
+  cellScale?: number
 }
 
 export interface CombatToolsState {
@@ -705,15 +707,26 @@ export async function createCombatTools(
   }
 
   // ── Tennis ──
+  const cellScale = options.cellScale ?? 1
+  let warnedFineScale = false
+  let ballVisualPos: V3 | null = null
   const tennisSetup = (at: Vec3): boolean => {
     if (!cb.sports) return false
+    if (!Number.isFinite(cellScale) || cellScale !== 1) {
+      if (!warnedFineScale) {
+        warnedFineScale = true
+        console.warn(`tennis: disabled under cellScale=${cellScale} (?fine=1/2); sports core assumes 10 cm cells`)
+      }
+      return false
+    }
     const ground = cb.groundAt ? cb.groundAt(at[0], at[2]) : at[1]
     // The player stands on the near baseline facing +Z; the net is half a court ahead.
     const origin: V3 = [at[0], ground, at[2] + ITF_COURT.halfLength]
     const sound = audio?.tennisPop && audio.tennisBounce ? { tennisPop: audio.tennisPop.bind(audio), tennisBounce: audio.tennisBounce.bind(audio), tennisNet: audio.tennisNet?.bind(audio) } : null
-    court = new TennisCourtController(cb.sports, { origin, surface: options.courtSurface ?? 'hard', sound })
+    court = new TennisCourtController(cb.sports, { origin, surface: options.courtSurface ?? 'hard', cellScale, sound })
     court.resetMatch('near')
     ballTrail.length = 0
+    ballVisualPos = null
     farReturnAt = -1
     return true
   }
@@ -725,6 +738,8 @@ export async function createCombatTools(
     if (phase === 'idle' || phase === 'point-over' || !c.ballId) {
       c.serve({ server: 'near' })
       ballTrail.length = 0
+      const served = c.readBall()
+      ballVisualPos = served ? [...served.pos] as V3 : null
       return 'serve'
     }
     // An assisted swing. With the ball in reach the racket is set so the strings send it deep into the far
@@ -742,16 +757,48 @@ export async function createCombatTools(
     const target: V3 = [o[0] + clamp((from[0] - o[0]) * -0.3, -20, 20), o[1], o[2] + ITF_COURT.halfLength * RALLY_DEPTH]
     const flat = [target[0] - centre[0], target[2] - centre[2]]
     const dist = Math.max(1, Math.hypot(flat[0], flat[1]))
+    const h0 = centre[1] - (o[1] + BALL_RADIUS_CELLS)
+    // Effective downward acceleration under topspin (~2,400 RPM) so a 100 km/h forehand clears the net and dips in.
+    const gEff = 155
     const time = dist / RALLY_SPEED
-    const vy = (0.5 * 98 * time * time - (centre[1] - o[1])) / time
+    let vy = (0.5 * gEff * time * time - h0) / time
+    const distToNet = Math.max(0, o[2] - centre[2])
+    if (distToNet > 1) {
+      const tNet = distToNet / (RALLY_SPEED * 0.92)
+      const minNetH = ITF_COURT.netPostHeight + ITF_COURT.netTapeRadius + BALL_RADIUS_CELLS + 1.5
+      const vyNet = (minNetH - h0 + 0.5 * gEff * tNet * tNet) / tNet
+      vy = Math.max(vy, vyNet)
+    }
     const want: V3 = [flat[0] / dist * RALLY_SPEED, vy, flat[1] / dist * RALLY_SPEED]
-    const change = sub(want, ball.vel)
-    const n = unit(change, [0, 0, 1])
-    const headSpeed = len(change) / (1 + RACKET_SPEC.eCenter) + dot(ball.vel, n)
-    // sports.rs takes the racket's speed as this sweep over the next tick's first 480 Hz substep. The face starts
-    // just clear of the ball: one that starts inside it is pushed apart as well as struck, and flies long.
-    const sweep = mul(n, Math.max(0, headSpeed) / 480)
-    const start = sub(centre, mul(n, BALL_RADIUS_CELLS + 0.06))
+    // Upward forehand brush along the stringbed plane with exact tangential impulse compensation
+    // matching sports.rs's slip-to-roll bounce (`alpha = 2/3`, `1 + 1/alpha = 2.5`).
+    const BRUSH_SPEED = 260
+    let change = sub(want, ball.vel)
+    let n = unit(change, [0, 0, 1])
+    let jn = len(change)
+    let vTanRacket: V3 = [0, 0, 0]
+    for (let it = 0; it < 3; it++) {
+      const upTan = unit(sub([0, 1, 0], mul(n, n[1])), [0, 1, 0])
+      vTanRacket = mul(upTan, BRUSH_SPEED)
+      const vRel = sub(ball.vel, vTanRacket)
+      const vt = sub(vRel, mul(n, dot(vRel, n)))
+      const vc = add(vt, cross(ball.spin, mul(n, -BALL_RADIUS_CELLS)))
+      const jRoll = mul(vc, -1 / 2.5)
+      const jRollMag = len(jRoll)
+      const maxJt = RACKET_SPEC.muString * jn
+      const jt = jRollMag > maxJt && jRollMag > 1e-9 ? mul(jRoll, maxJt / jRollMag) : jRoll
+      change = sub(sub(want, ball.vel), jt)
+      n = unit(change, [0, 0, 1])
+      jn = len(change)
+    }
+    const headSpeed = jn / (1 + RACKET_SPEC.eCenter) + dot(ball.vel, n)
+    // sports.rs reads prev -> curr across one full 1/120 s tick (4 × 480 Hz substeps), so racket head
+    // linear speed is (curr - prev) * 120. Start the face clear of the ball (r + halfThick + gap) so it
+    // meets cleanly via TOI instead of starting penetrated.
+    const SWING_GAP = 0.02
+    const vRacket = add(mul(n, Math.max(0, headSpeed)), vTanRacket)
+    const sweep = mul(vRacket, 1 / 120)
+    const start = sub(centre, mul(n, BALL_RADIUS_CELLS + RACKET_SPEC.halfThick + SWING_GAP))
     const prev = racketPoseFromNormal(start, n)
     const curr = racketPoseFromNormal(add(start, sweep), n)
     c.swingRacket('near', prev, curr)
@@ -768,11 +815,14 @@ export async function createCombatTools(
     const target: V3 = [o[0] + (Math.random() * 2 - 1) * 25, o[1], o[2] - ITF_COURT.halfLength * 0.6]
     const flat = [target[0] - ball.pos[0], target[2] - ball.pos[2]]
     const dist = Math.hypot(flat[0], flat[1])
+    const safeDist = Math.max(1, dist)
+    const dirX = dist > 1e-4 ? flat[0] / dist : 0
+    const dirZ = dist > 1e-4 ? flat[1] / dist : -1
     const horiz = 260
-    const t = dist / horiz
+    const t = safeDist / horiz
     const h = ball.pos[1] - o[1]
     const vy = (0.5 * 98 * t * t - h) / t + 12
-    const vel: V3 = [flat[0] / dist * horiz, vy, flat[1] / dist * horiz]
+    const vel: V3 = [dirX * horiz, vy, dirZ * horiz]
     c.spawnBall([ball.pos[0], Math.max(ball.pos[1], o[1] + 8), ball.pos[2]], vel, [-120, 0, 0], 'far', 'rally')
   }
 
@@ -799,11 +849,18 @@ export async function createCombatTools(
       farReturnAt = -1
       farReturn()
     }
-    const ball = court.readBall()
-    if (ball) {
-      ballTrail.push([...ball.pos] as V3)
-      if (ballTrail.length > 14) ballTrail.shift()
-    } else ballTrail.length = 0
+    const alpha = clamp(tickAcc * 120, 0, 1)
+    const interp = court.readInterpolatedBall(alpha)
+    if (interp) {
+      ballVisualPos = [...interp.pos] as V3
+      if (ticks > 0 || ballTrail.length === 0) {
+        ballTrail.push([...interp.pos] as V3)
+        if (ballTrail.length > 14) ballTrail.shift()
+      }
+    } else {
+      ballVisualPos = null
+      ballTrail.length = 0
+    }
   }
 
   // ── Frame ──
@@ -987,7 +1044,7 @@ export async function createCombatTools(
         const k = i / ballTrail.length
         prim(ballTrail[i - 1], ballTrail[i], 0.12 * k, 0.2 * k, mul(BALL_YELLOW, 0.6 * k), 0, 0, 1.2, 0.2)
       }
-      const ball = ballTrail[ballTrail.length - 1]
+      const ball = ballVisualPos ?? ballTrail[ballTrail.length - 1]
       if (ball) {
         // A real ball is a pixel across at rally distance: a soft optic-yellow glow keeps it in sight.
         sprite(ball, 1.2, mul(BALL_YELLOW, 0.9), 0, 0.25, 2.5)

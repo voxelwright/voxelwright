@@ -27,6 +27,20 @@ export const BALL_RADIUS_CELLS = 0.335
 export const SNAPSHOT_BYTES = 32
 /** Number of tick slots stored inside `core.wasm`'s `RollbackRing<16>`. */
 export const WASM_ROLLBACK_SLOTS = 16
+/** Number of 32-bit words per packed `SportsImpact` record from `sports_impacts_ptr`. */
+export const IMPACT_STRIDE = 20
+
+/** FFI return codes for `sports_rollback` (`> 0` is the number of replayed ticks). */
+export const ROLLBACK_MATCHED = 0
+export const ROLLBACK_OUT_OF_WINDOW = -1
+export const ROLLBACK_INVALID_SNAPSHOT = -2
+export const ROLLBACK_STALE = -3
+export const ROLLBACK_CORRECTED = -4
+
+/** Physical coordinate / velocity / spin bounds accepted by `core.wasm`'s `sports_*` FFI. */
+export const MAX_POS_CELLS = 1e6
+export const MAX_VEL_CELLS = 1e5
+export const MAX_SPIN_RAD = 1e5
 
 export const COURT_SURFACE_CODE: Readonly<Record<CourtSurface, 0 | 1 | 2>> = {
   hard: 0,
@@ -136,33 +150,6 @@ export function quatNormalize(q: Quat): [number, number, number, number] {
   return [0, 0, 0, 1]
 }
 
-function quatInvRotate(q: Quat, v: Vec3): MutableVec3 {
-  const ux = -q[0]
-  const uy = -q[1]
-  const uz = -q[2]
-  const qw = q[3]
-  const tx = 2 * (uy * v[2] - uz * v[1])
-  const ty = 2 * (uz * v[0] - ux * v[2])
-  const tz = 2 * (ux * v[1] - uy * v[0])
-  return [
-    v[0] + qw * tx + (uy * tz - uz * ty),
-    v[1] + qw * ty + (uz * tx - ux * tz),
-    v[2] + qw * tz + (ux * ty - uy * tx),
-  ]
-}
-
-function quatNlerp(q0: Quat, q1: Quat, t: number): [number, number, number, number] {
-  const d = q0[0] * q1[0] + q0[1] * q1[1] + q0[2] * q1[2] + q0[3] * q1[3]
-  const s = d < 0 ? -1 : 1
-  const omt = 1 - t
-  return quatNormalize([
-    omt * q0[0] + t * s * q1[0],
-    omt * q0[1] + t * s * q1[1],
-    omt * q0[2] + t * s * q1[2],
-    omt * q0[3] + t * s * q1[3],
-  ])
-}
-
 /**
  * Purely algebraic Shepperd's method matching `sports.rs::quat_from_normal`.
  * Local +Z points along `normal`, with local +Y aligned toward `upHint`.
@@ -201,9 +188,85 @@ export interface RacketPose {
   readonly quat: Quat
 }
 
+/**
+ * Swept elliptic racket motion spanning one full outer `1/120 s` simulation tick (`TICK_DT`):
+ * `prev` is the pose at `t = 0` and `curr` is the pose at `t = TICK_DT`.
+ *
+ * `sports.rs` subdivides `prev -> curr` across the 4 × 480 Hz substeps of the tick, so the racket
+ * head's linear velocity is `(curr.center - prev.center) / TICK_DT` (`* 120`, NOT `* 480`).
+ */
 export interface RacketSwing {
   readonly prev: RacketPose
   readonly curr: RacketPose
+}
+
+/**
+ * Single owner for the tennis court coordinate frame.
+ *
+ * Shifts all three axes by a whole-cell integer `cellOrigin` so `core.wasm` always simulates near
+ * `(0, 0, 0)` with full `f32` precision (even at San Francisco coordinates `z ≈ 664,000`), while
+ * keeping voxel boundaries aligned with the solver's 10 cm cell grid when `world_origin` is added
+ * back on voxel lookups. Rejects any non-10 cm `cellScale` (e.g. `?fine=1/2`).
+ */
+export class CourtFrame {
+  /** Exact world-space court origin `[centerX, groundY, netZ]` in 10 cm cells (`f64`). */
+  readonly origin: MutableVec3
+  /** Whole-cell integer origin `[ox, oy, oz]` passed to `core.wasm` via `sports_set_origin`. */
+  readonly cellOrigin: [number, number, number]
+  /** Sub-cell offset `origin - cellOrigin` in `[-0.5, 0.5]` passed to `sports_set_court`. */
+  readonly localOrigin: MutableVec3
+  /** Must equal `1` (10 cm cells); `core.wasm`'s sports physics assumes 10 cm cells. */
+  readonly cellScale: number
+
+  constructor(origin: Vec3 = [0, 0, 0], cellScale = 1) {
+    if (!Number.isFinite(cellScale) || cellScale !== 1) {
+      throw new RangeError(
+        `Sports physics assumes 10 cm world cells (cellScale = 1); unsupported cellScale=${cellScale} (?fine=1/2 is not supported)`,
+      )
+    }
+    if (!Number.isFinite(origin[0]) || !Number.isFinite(origin[1]) || !Number.isFinite(origin[2])) {
+      throw new RangeError(`Court origin must be finite, got [${origin[0]}, ${origin[1]}, ${origin[2]}]`)
+    }
+    const LIMIT = 1_000_000_000
+    if (Math.abs(origin[0]) > LIMIT || Math.abs(origin[1]) > LIMIT || Math.abs(origin[2]) > LIMIT) {
+      throw new RangeError(`Court origin exceeds i32 cell bounds: [${origin[0]}, ${origin[1]}, ${origin[2]}]`)
+    }
+    this.cellScale = 1
+    this.origin = [origin[0], origin[1], origin[2]]
+    this.cellOrigin = [Math.round(origin[0]) | 0, Math.round(origin[1]) | 0, Math.round(origin[2]) | 0]
+    this.localOrigin = [
+      origin[0] - this.cellOrigin[0],
+      origin[1] - this.cellOrigin[1],
+      origin[2] - this.cellOrigin[2],
+    ]
+  }
+
+  /** Converts world coordinates to `core.wasm`'s court-local frame (all 3 axes shifted by `cellOrigin`). */
+  toLocalPos(worldPos: Vec3): MutableVec3 {
+    return [
+      worldPos[0] - this.cellOrigin[0],
+      worldPos[1] - this.cellOrigin[1],
+      worldPos[2] - this.cellOrigin[2],
+    ]
+  }
+
+  /** Converts `core.wasm`'s court-local coordinates back to world space (`f64` exact). */
+  toWorldPos(localPos: Vec3): MutableVec3 {
+    return [
+      localPos[0] + this.cellOrigin[0],
+      localPos[1] + this.cellOrigin[1],
+      localPos[2] + this.cellOrigin[2],
+    ]
+  }
+
+  /** Converts `core.wasm`'s court-local coordinates to exact court-centered coordinates (`origin -> [0, 0, 0]`). */
+  toCourtPos(localPos: Vec3): MutableVec3 {
+    return [
+      localPos[0] - this.localOrigin[0],
+      localPos[1] - this.localOrigin[1],
+      localPos[2] - this.localOrigin[2],
+    ]
+  }
 }
 
 export function racketPoseFromNormal(center: Vec3, normal: Vec3, upHint: Vec3 = [0, 1, 0]): RacketPose {
@@ -239,9 +302,14 @@ function bitsToF32(bits: number): number {
 /**
  * Encodes an `f32` into `sports.rs`'s 21-bit deterministic float:
  * 1 sign bit + 6 exponent bits (bias 31) + 14 mantissa bits (round-to-nearest-even).
+ * `NaN` encodes to `0`; `±Infinity` saturates to max finite magnitude with matching sign.
  */
 export function encodeF21(v: number): number {
-  if (!Number.isFinite(v)) return 0
+  if (Number.isNaN(v)) return 0
+  if (!Number.isFinite(v)) {
+    const sign = v < 0 ? 1 : 0
+    return ((sign << 20) | (62 << 14) | 0x3fff) >>> 0
+  }
   const bits = f32ToBits(Math.fround(v))
   const sign = (bits >>> 31) & 1
   const exp32 = (bits >>> 23) & 0xff
@@ -335,18 +403,64 @@ export function decodeBallSnapshot(bytes: Uint8Array): BallSnapshot {
   }
 }
 
-function snapshotIsFinite(snap: BallSnapshot): boolean {
+function snapshotIsValid(snap: BallSnapshot): boolean {
   return (
     Number.isFinite(snap.pos[0]) &&
     Number.isFinite(snap.pos[1]) &&
     Number.isFinite(snap.pos[2]) &&
+    Math.abs(snap.pos[0]) <= MAX_POS_CELLS &&
+    Math.abs(snap.pos[1]) <= MAX_POS_CELLS &&
+    Math.abs(snap.pos[2]) <= MAX_POS_CELLS &&
     Number.isFinite(snap.vel[0]) &&
     Number.isFinite(snap.vel[1]) &&
     Number.isFinite(snap.vel[2]) &&
+    Math.abs(snap.vel[0]) <= MAX_VEL_CELLS &&
+    Math.abs(snap.vel[1]) <= MAX_VEL_CELLS &&
+    Math.abs(snap.vel[2]) <= MAX_VEL_CELLS &&
     Number.isFinite(snap.spin[0]) &&
     Number.isFinite(snap.spin[1]) &&
-    Number.isFinite(snap.spin[2])
+    Number.isFinite(snap.spin[2]) &&
+    Math.abs(snap.spin[0]) <= MAX_SPIN_RAD &&
+    Math.abs(snap.spin[1]) <= MAX_SPIN_RAD &&
+    Math.abs(snap.spin[2]) <= MAX_SPIN_RAD
   )
+}
+
+function snapshotWithin(a: BallSnapshot, b: BallSnapshot, posEps: number, velEps: number, spinEps: number): boolean {
+  const dp = vecSub(a.pos, b.pos)
+  const dv = vecSub(a.vel, b.vel)
+  const dw = vecSub(a.spin, b.spin)
+  return (
+    vecDot(dp, dp) <= posEps * posEps &&
+    vecDot(dv, dv) <= velEps * velEps &&
+    vecDot(dw, dw) <= spinEps * spinEps
+  )
+}
+
+export type SportsImpactKind = 'voxel' | 'court' | 'net-tape' | 'net-mesh' | 'racket'
+
+const IMPACT_KIND_NAMES: readonly SportsImpactKind[] = ['voxel', 'court', 'net-tape', 'net-mesh', 'racket']
+
+/** Exact per-impact record reported by `core.wasm`'s `sports_impacts_ptr` after `sports_step`. */
+export interface SportsImpact {
+  readonly ballId: number
+  readonly tick: number
+  readonly kind: SportsImpactKind
+  /** Index into the tick's queued rackets (`>= 0` for `'racket'`, `-1` otherwise). */
+  readonly racketIdx: number
+  /** Exact surface-projected TOI ball center in court-local cells. */
+  readonly pos: MutableVec3
+  readonly normal: MutableVec3
+  /** Incoming normal closing speed (`-vn`, cells/s). */
+  readonly speedIn: number
+  /** Post-impulse velocity change magnitude (`|v_after - v_before|`, cells/s). */
+  readonly dvMag: number
+  /** Normalized elliptical offset on the racket face (`0` = center, `1` = rim). */
+  readonly sweetSpotOffset: number
+  /** Ball velocity immediately after this impact (cells/s). */
+  readonly velAfter: MutableVec3
+  /** Ball spin immediately after this impact (rad/s). */
+  readonly spinAfter: MutableVec3
 }
 
 // ── Typed WASM Bridge (`SportsWasm`) ────────────────────────────────────────
@@ -354,7 +468,8 @@ function snapshotIsFinite(snap: BallSnapshot): boolean {
 export interface SportsWasmExports {
   readonly memory: WebAssembly.Memory
   sports_reset(): void
-  sports_set_court(surface: number, groundY: number, netZ: number, enabled: number): void
+  sports_set_origin(ox: number, oy: number, oz: number): void
+  sports_set_court(surface: number, groundY: number, netZ: number, enabled: number, netX: number): number
   sports_spawn(
     x: number,
     y: number,
@@ -383,9 +498,42 @@ export interface SportsWasmExports {
     q1y: number,
     q1z: number,
     q1w: number,
-  ): void
+  ): number
   sports_step(ticks: number, useWorld: number): number
+  sports_impacts_ptr(): number
+  sports_impacts_count(): number
   sports_ball_read(id: number): number
+  sports_ball_snap(
+    id: number,
+    snapTick: number,
+    px: number,
+    py: number,
+    pz: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    wx: number,
+    wy: number,
+    wz: number,
+    markServerTick: number,
+  ): number
+  sports_replay_racket_swing(
+    p0x: number,
+    p0y: number,
+    p0z: number,
+    q0x: number,
+    q0y: number,
+    q0z: number,
+    q0w: number,
+    p1x: number,
+    p1y: number,
+    p1z: number,
+    q1x: number,
+    q1y: number,
+    q1z: number,
+    q1w: number,
+  ): number
+  sports_ball_replay_step(id: number, recordTick: number, useWorld: number): number
   sports_snapshot_write(id: number): number
   sports_snapshot_room(): number
   sports_rollback(id: number, useWorld: number): number
@@ -397,13 +545,19 @@ export function hasSportsExports(x: unknown): x is SportsWasmExports {
     !!e &&
     e.memory instanceof WebAssembly.Memory &&
     typeof e.sports_reset === 'function' &&
+    typeof e.sports_set_origin === 'function' &&
     typeof e.sports_set_court === 'function' &&
     typeof e.sports_spawn === 'function' &&
     typeof e.sports_remove === 'function' &&
     typeof e.sports_count === 'function' &&
     typeof e.sports_racket_swing === 'function' &&
     typeof e.sports_step === 'function' &&
+    typeof e.sports_impacts_ptr === 'function' &&
+    typeof e.sports_impacts_count === 'function' &&
     typeof e.sports_ball_read === 'function' &&
+    typeof e.sports_ball_snap === 'function' &&
+    typeof e.sports_replay_racket_swing === 'function' &&
+    typeof e.sports_ball_replay_step === 'function' &&
     typeof e.sports_snapshot_write === 'function' &&
     typeof e.sports_snapshot_room === 'function' &&
     typeof e.sports_rollback === 'function'
@@ -474,9 +628,13 @@ export class SportsWasm {
     this.currentTick = 0
   }
 
-  setCourt(surface: CourtSurface | number, groundY: number, netZ: number, enabled = true): void {
+  setOrigin(origin: readonly [number, number, number]): void {
+    this.raw.sports_set_origin(origin[0] | 0, origin[1] | 0, origin[2] | 0)
+  }
+
+  setCourt(surface: CourtSurface | number, groundY: number, netZ: number, enabled = true, netX = 0): boolean {
     const code = typeof surface === 'number' ? surface : COURT_SURFACE_CODE[surface]
-    this.raw.sports_set_court(code >>> 0, groundY, netZ, enabled ? 1 : 0)
+    return this.raw.sports_set_court(code >>> 0, groundY, netZ, enabled ? 1 : 0, netX) !== 0
   }
 
   spawn(pos: Vec3, vel: Vec3, spin: Vec3 = [0, 0, 0]): number {
@@ -501,22 +659,28 @@ export class SportsWasm {
     return this.raw.sports_count()
   }
 
-  racketSwing(prev: RacketPose, curr: RacketPose): void {
-    this.raw.sports_racket_swing(
-      prev.center[0],
-      prev.center[1],
-      prev.center[2],
-      prev.quat[0],
-      prev.quat[1],
-      prev.quat[2],
-      prev.quat[3],
-      curr.center[0],
-      curr.center[1],
-      curr.center[2],
-      curr.quat[0],
-      curr.quat[1],
-      curr.quat[2],
-      curr.quat[3],
+  /**
+   * Queues a swept elliptic racket motion (`prev` -> `curr` in court-local cells) spanning one
+   * full outer `1/120 s` tick (`TICK_DT`), so racket head speed is `(curr.center - prev.center) * 120`.
+   */
+  racketSwing(prev: RacketPose, curr: RacketPose): boolean {
+    return (
+      this.raw.sports_racket_swing(
+        prev.center[0],
+        prev.center[1],
+        prev.center[2],
+        prev.quat[0],
+        prev.quat[1],
+        prev.quat[2],
+        prev.quat[3],
+        curr.center[0],
+        curr.center[1],
+        curr.center[2],
+        curr.quat[0],
+        curr.quat[1],
+        curr.quat[2],
+        curr.quat[3],
+      ) !== 0
     )
   }
 
@@ -524,6 +688,38 @@ export class SportsWasm {
     const nextTick = this.raw.sports_step(ticks >>> 0, useWorld ? 1 : 0) >>> 0
     this.currentTick = nextTick
     return nextTick
+  }
+
+  /** Reads all exact `ImpactEvent`s produced by the last `step()`, reading `memory.buffer` after WASM calls. */
+  readImpacts(): SportsImpact[] {
+    const n = this.raw.sports_impacts_count()
+    if (n <= 0) return []
+    const ptr = this.raw.sports_impacts_ptr() >>> 0
+    if (!ptr) return []
+    const buf = this.raw.memory.buffer
+    const u32 = new Uint32Array(buf, ptr, n * IMPACT_STRIDE)
+    const i32 = new Int32Array(buf, ptr, n * IMPACT_STRIDE)
+    const f32 = new Float32Array(buf, ptr, n * IMPACT_STRIDE)
+    const out: SportsImpact[] = []
+    for (let k = 0; k < n; k++) {
+      const o = k * IMPACT_STRIDE
+      const kindCode = u32[o + 2]
+      const kind = IMPACT_KIND_NAMES[kindCode] ?? 'voxel'
+      out.push({
+        ballId: u32[o],
+        tick: u32[o + 1],
+        kind,
+        racketIdx: i32[o + 3],
+        pos: [f32[o + 4], f32[o + 5], f32[o + 6]],
+        normal: [f32[o + 7], f32[o + 8], f32[o + 9]],
+        speedIn: f32[o + 10],
+        dvMag: f32[o + 11],
+        sweetSpotOffset: f32[o + 12],
+        velAfter: [f32[o + 13], f32[o + 14], f32[o + 15]],
+        spinAfter: [f32[o + 16], f32[o + 17], f32[o + 18]],
+      })
+    }
+    return out
   }
 
   /** Reads `[pos, vel, spin]` for `id`, reading `memory.buffer` strictly AFTER the WASM call. */
@@ -538,6 +734,60 @@ export class SportsWasm {
     }
   }
 
+  /** Snaps a single ball `id` and resets only its rollback ring without touching `tick` or other balls. */
+  snapBall(
+    id: number,
+    snapTick: number,
+    pos: Vec3,
+    vel: Vec3,
+    spin: Vec3,
+    markServerTick = false,
+  ): boolean {
+    return (
+      this.raw.sports_ball_snap(
+        id >>> 0,
+        snapTick >>> 0,
+        pos[0],
+        pos[1],
+        pos[2],
+        vel[0],
+        vel[1],
+        vel[2],
+        spin[0],
+        spin[1],
+        spin[2],
+        markServerTick ? 1 : 0,
+      ) !== 0
+    )
+  }
+
+  /** Queues a swept racket swing for the next single-ball `replayBallStep` call. */
+  replayRacketSwing(prev: RacketPose, curr: RacketPose): boolean {
+    return (
+      this.raw.sports_replay_racket_swing(
+        prev.center[0],
+        prev.center[1],
+        prev.center[2],
+        prev.quat[0],
+        prev.quat[1],
+        prev.quat[2],
+        prev.quat[3],
+        curr.center[0],
+        curr.center[1],
+        curr.center[2],
+        curr.quat[0],
+        curr.quat[1],
+        curr.quat[2],
+        curr.quat[3],
+      ) !== 0
+    )
+  }
+
+  /** Replays one tick on ball `id` only without advancing `SportsWorld::tick` or other balls. */
+  replayBallStep(id: number, recordTick: number, useWorld = false): boolean {
+    return this.raw.sports_ball_replay_step(id >>> 0, recordTick >>> 0, useWorld ? 1 : 0) !== 0
+  }
+
   /** Encodes ball `id`'s current state into a newly copied 32-byte deterministic wire snapshot. */
   writeSnapshot(id: number): Uint8Array | null {
     const ptr = this.raw.sports_snapshot_write(id >>> 0)
@@ -547,7 +797,9 @@ export class SportsWasm {
 
   /**
    * Copies an incoming 32-byte authoritative snapshot into `sports_snapshot_room()` and calls
-   * `sports_rollback`. Returns `0` (matched), `> 0` (replayed ticks), or `-1` (missing/out of window).
+   * `sports_rollback`. Returns `0` (`ROLLBACK_MATCHED`), `> 0` (replayed ticks), `-4`
+   * (`ROLLBACK_CORRECTED`), `-3` (`ROLLBACK_STALE`), `-2` (`ROLLBACK_INVALID_SNAPSHOT`),
+   * or `-1` (`ROLLBACK_OUT_OF_WINDOW`).
    */
   rollback(id: number, snapshotBytes: Uint8Array, useWorld = false): number {
     if (snapshotBytes.byteLength !== SNAPSHOT_BYTES) {
@@ -722,6 +974,8 @@ export interface TennisCourtConfig {
   readonly surface?: CourtSurface
   /** World-space origin `[centerX, groundY, netZ]` in 10 cm cells (default `[0, 0, 0]`). */
   readonly origin?: Vec3
+  /** Cell scale relative to 10 cm world cells (must be `1`; `?fine=1/2` is rejected loudly). */
+  readonly cellScale?: number
   /** Use doubles sideline width (`109.7` cells) instead of singles (`82.3` cells). Default `false`. */
   readonly doubles?: boolean
   /** Enable swept-sphere collision against `core.wasm`'s 10 cm voxel world. Default `false`. */
@@ -764,6 +1018,7 @@ interface PendingSwing {
  */
 export class TennisCourtController {
   readonly wasm: SportsWasm
+  readonly frame: CourtFrame
   readonly origin: MutableVec3
   readonly doubles: boolean
   readonly useWorld: boolean
@@ -774,6 +1029,7 @@ export class TennisCourtController {
 
   private activeBallId = 0
   private prevState: BallState | null = null
+  private currState: BallState | null = null
   private pendingSwings: PendingSwing[] = []
   private currentPhase: RallyPhase = 'idle'
   private lastHitter: CourtSide = 'near'
@@ -790,14 +1046,26 @@ export class TennisCourtController {
 
   constructor(wasm: SportsWasm, config: TennisCourtConfig = {}) {
     this.wasm = wasm
-    this.origin = config.origin ? [config.origin[0], config.origin[1], config.origin[2]] : [0, 0, 0]
+    this.frame = new CourtFrame(config.origin ?? [0, 0, 0], config.cellScale ?? 1)
+    this.origin = this.frame.origin
     this.doubles = config.doubles ?? false
     this.useWorld = config.useWorld ?? false
     this.currentSurface = config.surface ?? 'hard'
     this.sound = config.sound ?? null
     this.onEvent = config.onEvent ?? null
 
-    this.wasm.setCourt(this.currentSurface, this.origin[1], this.origin[2], true)
+    this.applyCourtToWasm()
+  }
+
+  private applyCourtToWasm(): void {
+    this.wasm.setOrigin(this.frame.cellOrigin)
+    this.wasm.setCourt(
+      this.currentSurface,
+      this.frame.localOrigin[1],
+      this.frame.localOrigin[2],
+      true,
+      this.frame.localOrigin[0],
+    )
   }
 
   get surface(): CourtSurface {
@@ -826,7 +1094,7 @@ export class TennisCourtController {
 
   setSurface(surface: CourtSurface): void {
     this.currentSurface = surface
-    this.wasm.setCourt(surface, this.origin[1], this.origin[2], true)
+    this.applyCourtToWasm()
   }
 
   setSound(sound: TennisAudioSink | null): void {
@@ -850,9 +1118,10 @@ export class TennisCourtController {
 
   resetMatch(server: CourtSide = 'near'): void {
     this.wasm.reset()
-    this.wasm.setCourt(this.currentSurface, this.origin[1], this.origin[2], true)
+    this.applyCourtToWasm()
     this.activeBallId = 0
     this.prevState = null
+    this.currState = null
     this.pendingSwings.length = 0
     this.currentPhase = 'idle'
     this.lastHitter = server
@@ -867,14 +1136,14 @@ export class TennisCourtController {
     this.lastGameWinner = null
   }
 
-  /** Converts a world-space coordinate into `core.wasm`'s court-centered X frame. */
+  /** Converts a world-space coordinate into `core.wasm`'s court-local frame on all three axes. */
   private toLocalPos(worldPos: Vec3): MutableVec3 {
-    return [worldPos[0] - this.origin[0], worldPos[1], worldPos[2]]
+    return this.frame.toLocalPos(worldPos)
   }
 
-  /** Converts a `core.wasm` court-centered coordinate back to world space. */
+  /** Converts a `core.wasm` court-local coordinate back to world space on all three axes. */
   private toWorldPos(localPos: Vec3): MutableVec3 {
-    return [localPos[0] + this.origin[0], localPos[1], localPos[2]]
+    return this.frame.toWorldPos(localPos)
   }
 
   /** Reads the active tennis ball in world coordinates, or `null` if no ball is live. */
@@ -889,6 +1158,28 @@ export class TennisCourtController {
     }
   }
 
+  /**
+   * Reads the active ball's render-interpolated position in world coordinates between the previous
+   * and current 120 Hz physics ticks using accumulator fraction `alpha` in `[0, 1]`.
+   */
+  readInterpolatedBall(alpha: number): BallState | null {
+    if (!this.activeBallId) return null
+    const curr = this.currState ?? this.wasm.readBall(this.activeBallId)
+    if (!curr) return null
+    const prev = this.prevState ?? curr
+    const a = clamp(alpha, 0, 1)
+    const localPos: MutableVec3 = [
+      prev.pos[0] + (curr.pos[0] - prev.pos[0]) * a,
+      prev.pos[1] + (curr.pos[1] - prev.pos[1]) * a,
+      prev.pos[2] + (curr.pos[2] - prev.pos[2]) * a,
+    ]
+    return {
+      pos: this.toWorldPos(localPos),
+      vel: [curr.vel[0], curr.vel[1], curr.vel[2]],
+      spin: [curr.spin[0], curr.spin[1], curr.spin[2]],
+    }
+  }
+
   /** Spawns a custom ball directly onto the court in world coordinates. */
   spawnBall(pos: Vec3, vel: Vec3, spin: Vec3 = [0, 0, 0], hitter: CourtSide = this.currentServer, phase: RallyPhase = 'rally'): number {
     if (this.activeBallId) {
@@ -897,7 +1188,9 @@ export class TennisCourtController {
     const localPos = this.toLocalPos(pos)
     const id = this.wasm.spawn(localPos, vel, spin)
     this.activeBallId = id
-    this.prevState = this.wasm.readBall(id)
+    const initial = id ? this.wasm.readBall(id) : null
+    this.prevState = initial
+    this.currState = initial
     this.pendingSwings.length = 0
     this.lastHitter = hitter
     this.currentPhase = phase
@@ -914,7 +1207,8 @@ export class TennisCourtController {
   serve(opts: ServeOptions = {}): number {
     const server = opts.server ?? this.currentServer
     const dirZ = server === 'near' ? 1 : -1
-    const speedKmh = opts.speedKmh ?? 180
+    const rawSpeedKmh = opts.speedKmh ?? 180
+    const speedKmh = Number.isFinite(rawSpeedKmh) && rawSpeedKmh > 0 ? rawSpeedKmh : 180
     const speedCps = kmhToCellsPerSec(speedKmh)
 
     const defaultPos: MutableVec3 = [
@@ -940,7 +1234,8 @@ export class TennisCourtController {
 
       // Account for Cross aerodynamic drag (exact 1D drag flight time t(d) = (exp(k*d) - 1) / (k*v0))
       // and Magnus topspin downward dip so serves from 100–240 km/h clear the net and land in the box.
-      const spinRad = rpmToRadSec(opts.spinRpm ?? 1400)
+      const rawSpinRpm = opts.spinRpm ?? 1400
+      const spinRad = rpmToRadSec(Number.isFinite(rawSpinRpm) ? rawSpinRpm : 1400)
       // Moving along +Z, topspin has +X angular velocity so (w x v).y = -wx * vz < 0 (downward).
       // Moving along -Z, topspin has -X angular velocity so (w x v).y = -wx * vz < 0 (downward).
       const defaultSpinX = dirZ * spinRad
@@ -948,12 +1243,13 @@ export class TennisCourtController {
 
       const aeroK = (0.5 * 1.225 * CELL_M * CELL_M * CELL_M * Math.PI * BALL_RADIUS_CELLS * BALL_RADIUS_CELLS) / 0.057
       const spinMag = Math.abs(spin[0])
-      const spinRatio = (BALL_RADIUS_CELLS * spinMag) / Math.max(40, speedCps)
+      const safeSpeed = Math.max(40, speedCps)
+      const spinRatio = (BALL_RADIUS_CELLS * spinMag) / safeSpeed
       const cd = 0.55 + (0.35 * spinRatio) / (1 + spinRatio)
       const cl = spinRatio > 1e-4 ? 1 / (2.02 + 0.98 / spinRatio) : 0
       const dragK = aeroK * cd
       const flightTime = (dist: number) =>
-        dragK > 1e-6 ? (Math.exp(dragK * dist) - 1) / (dragK * Math.max(40, speedCps)) : dist / Math.max(40, speedCps)
+        dragK > 1e-6 ? (Math.exp(Math.min(20, dragK * dist)) - 1) / (dragK * safeSpeed) : dist / safeSpeed
 
       const tLand = flightTime(horizDist)
       const startH = pos[1] - (this.origin[1] + BALL_RADIUS_CELLS)
@@ -961,14 +1257,21 @@ export class TennisCourtController {
       const topspinSign = spin[0] * dirZ >= 0 ? 1 : -1
       const magnusDropAccel = topspinSign * 0.72 * aeroK * cl * speedCps * speedCps
       const gEff = Math.max(20, GRAVITY_CELLS + magnusDropAccel)
-      const vyLand = (0.5 * gEff * tLand * tLand - startH) / tLand
+      const vyLand = tLand > 1e-4 ? (0.5 * gEff * tLand * tLand - startH) / tLand : 0
 
-      // Ensure net clearance above center tape (9.14 + 0.25 + 0.335 + 1.3 margin ≈ 11.0 cells).
-      const distToNet = Math.abs(this.origin[2] - pos[2])
-      const tNet = flightTime(distToNet)
-      const minNetY = ITF_COURT.netCenterHeight + ITF_COURT.netTapeRadius + BALL_RADIUS_CELLS + 1.3
-      const vyClearNet = (minNetY - startH + 0.5 * gEff * tNet * tNet) / tNet
-      const vy = Math.max(vyLand, vyClearNet)
+      // Ensure net clearance above center tape (9.14 + 0.25 + 0.335 + 1.3 margin ≈ 11.0 cells)
+      // only when launching from the server's side of the net (guarded against tNet == 0).
+      const distToNet = (this.origin[2] - pos[2]) * dirZ
+      let vyClearNet = -Infinity
+      if (distToNet > 1e-4) {
+        const tNet = flightTime(distToNet)
+        if (tNet > 1e-4) {
+          const minNetY = ITF_COURT.netCenterHeight + ITF_COURT.netTapeRadius + BALL_RADIUS_CELLS + 1.3
+          vyClearNet = (minNetY - startH + 0.5 * gEff * tNet * tNet) / tNet
+        }
+      }
+      const maxVy = Math.max(200, speedCps * 0.95)
+      const vy = clamp(Math.max(vyLand, vyClearNet), -maxVy, maxVy)
 
       const horizSpeed = Math.sqrt(Math.max(100, speedCps * speedCps - vy * vy))
       const invDist = horizDist > 1e-4 ? 1 / horizDist : 0
@@ -997,7 +1300,8 @@ export class TennisCourtController {
 
   /**
    * Queues a swept-ellipse racket swing (`prevPose` -> `currPose` in world space) for `side`
-   * on the next simulation tick.
+   * on the next simulation tick. `prevPose -> currPose` spans one full `1/120 s` tick (`TICK_DT`),
+   * so racket head speed is `(currPose.center - prevPose.center) * 120` (NOT `* 480`).
    */
   swingRacket(side: CourtSide, prevPose: RacketPose, currPose: RacketPose): void {
     const localPrev: RacketPose = {
@@ -1008,13 +1312,15 @@ export class TennisCourtController {
       center: this.toLocalPos(currPose.center),
       quat: quatNormalize(currPose.quat),
     }
-    this.wasm.racketSwing(localPrev, localCurr)
-    this.pendingSwings.push({ side, swing: { prev: localPrev, curr: localCurr } })
+    if (this.wasm.racketSwing(localPrev, localCurr)) {
+      this.pendingSwings.push({ side, swing: { prev: localPrev, curr: localCurr } })
+    }
   }
 
   /**
    * Advances the tennis simulation by `ticks` fixed `1/120 s` ticks (`4` × 480 Hz substeps each),
-   * detecting racket strikes, court bounces, net contacts, faults, and scoring transitions.
+   * driving racket strikes, court bounces, net contacts, line calls, faults, and scoring directly
+   * from `core.wasm`'s exact per-tick `ImpactEvent` buffer.
    */
   step(ticks = 1): TennisCourtEvent[] {
     const events: TennisCourtEvent[] = []
@@ -1022,23 +1328,26 @@ export class TennisCourtController {
 
     for (let i = 0; i < count; i++) {
       const swingsThisTick = i === 0 ? this.pendingSwings.splice(0) : []
-      const before = this.activeBallId ? (this.prevState ?? this.wasm.readBall(this.activeBallId)) : null
+      const before = this.activeBallId ? (this.currState ?? this.wasm.readBall(this.activeBallId)) : null
       const tick = this.wasm.step(1, this.useWorld)
 
       if (!this.activeBallId || !before) continue
+      const impacts = this.wasm.readImpacts().filter((imp) => imp.ballId === this.activeBallId)
       const after = this.wasm.readBall(this.activeBallId)
       if (!after) {
         this.activeBallId = 0
         this.prevState = null
+        this.currState = null
         continue
       }
 
-      const tickEvents = this.inspectTickTransition(tick, before, after, swingsThisTick)
+      const tickEvents = this.inspectTickImpacts(tick, before, after, swingsThisTick, impacts)
       for (const ev of tickEvents) {
         events.push(ev)
         this.emit(ev)
       }
-      this.prevState = after
+      this.prevState = before
+      this.currState = after
     }
 
     return events
@@ -1087,205 +1396,171 @@ export class TennisCourtController {
     this.onEvent?.(ev)
   }
 
-  private netHeightAt(localX: number): number {
-    const frac = Math.min(1, Math.abs(localX) / ITF_COURT.netHalfSpan)
-    return this.origin[1] + ITF_COURT.netCenterHeight + (ITF_COURT.netPostHeight - ITF_COURT.netCenterHeight) * frac
+  private checkNetCrossing(z0: number, z1: number): void {
+    if (
+      (this.lastHitter === 'near' && z0 <= 0 && z1 > 0) ||
+      (this.lastHitter === 'far' && z0 >= 0 && z1 < 0)
+    ) {
+      this.crossedNet = true
+    }
   }
 
-  private inspectTickTransition(
+  private inspectTickImpacts(
     tick: number,
     before: BallState,
     after: BallState,
     swings: readonly PendingSwing[],
+    impacts: readonly SportsImpact[],
   ): TennisCourtEvent[] {
     const out: TennisCourtEvent[] = []
-    const groundY = this.origin[1]
-    const netZ = this.origin[2]
+    let cursorZ = this.frame.toCourtPos(before.pos)[2]
 
-    // 1. Check whether a queued swept racket struck the ball this tick.
-    const dv = vecSub(after.vel, before.vel)
-    // Subtract gravity contribution over 1 tick (~0.82 cells/s) for clean impulse detection.
-    const dvNonGrav: MutableVec3 = [dv[0], dv[1] + GRAVITY_CELLS * TICK_DT, dv[2]]
-    const dvMag = vecLen(dvNonGrav)
-    let hitRacket = false
+    for (const imp of impacts) {
+      const impCourt = this.frame.toCourtPos(imp.pos)
+      this.checkNetCrossing(cursorZ, impCourt[2])
+      cursorZ = impCourt[2]
 
-    if (swings.length > 0 && dvMag > 20) {
-      let bestSwing: PendingSwing | null = null
-      let bestDist = Infinity
-      let bestOffset = 0
-
-      for (const entry of swings) {
-        const { dist, offset } = measureRacketContact(before.pos, after.pos, entry.swing)
-        if (dist < bestDist) {
-          bestDist = dist
-          bestOffset = offset
-          bestSwing = entry
-        }
-      }
-
-      // Swept racket bounding radius is ~1.6 cells + ball radius 0.335 + 1-tick sweep travel.
-      const maxContactDist = RACKET_SPEC.semiA + BALL_RADIUS_CELLS + vecLen(before.vel) * TICK_DT + 1.5
-      if (bestSwing && bestDist <= maxContactDist) {
-        hitRacket = true
-        const sweetSpotOffset = clamp(bestOffset, 0, 1)
+      if (imp.kind === 'racket') {
+        const entry =
+          imp.racketIdx >= 0 && imp.racketIdx < swings.length
+            ? swings[imp.racketIdx]
+            : swings[0]
+        const side: CourtSide = entry ? entry.side : oppositeSide(this.lastHitter)
+        const sweetSpotOffset = clamp(imp.sweetSpotOffset, 0, 1)
         const sweetSpot = 1 - sweetSpotOffset
-        const impactVelocity = clamp(dvMag / 600, 0.08, 1)
-        const worldPos = this.toWorldPos(after.pos)
+        const speedCellsPerSec = imp.dvMag
+        const impactVelocity = clamp(speedCellsPerSec / 600, 0.08, 1)
+        const worldPos = this.toWorldPos(imp.pos)
         this.sound?.tennisPop({ at: worldPos, velocity: impactVelocity, sweetSpot })
         out.push({
           type: 'racket',
-          tick,
-          side: bestSwing.side,
+          tick: imp.tick,
+          side,
           pos: worldPos,
-          vel: [after.vel[0], after.vel[1], after.vel[2]],
-          spin: [after.spin[0], after.spin[1], after.spin[2]],
-          speedCellsPerSec: dvMag,
+          vel: [imp.velAfter[0], imp.velAfter[1], imp.velAfter[2]],
+          spin: [imp.spinAfter[0], imp.spinAfter[1], imp.spinAfter[2]],
+          speedCellsPerSec,
           impactVelocity,
           sweetSpotOffset,
           sweetSpot,
         })
-        this.lastHitter = bestSwing.side
+        this.lastHitter = side
         this.crossedNet = false
         this.bouncesOnSide = 0
         if (this.currentPhase === 'serve' || this.currentPhase === 'idle') {
           this.currentPhase = 'rally'
         }
+        continue
       }
-    }
 
-    // Track net crossing when the ball clears from hitter's half to opponent's half.
-    const beforeDz = before.pos[2] - netZ
-    const afterDz = after.pos[2] - netZ
-    if (
-      (this.lastHitter === 'near' && beforeDz <= 0 && afterDz > 0) ||
-      (this.lastHitter === 'far' && beforeDz >= 0 && afterDz < 0)
-    ) {
-      this.crossedNet = true
-    }
-
-    // 2. Check net tape / mesh collision.
-    if (!hitRacket) {
-      const minNetDist = Math.min(Math.abs(beforeDz), Math.abs(afterDz))
-      const crossedOrNearNet = beforeDz * afterDz <= 0 || minNetDist <= Math.abs(before.vel[2]) * TICK_DT + 1.2
-      const withinNetSpan =
-        Math.abs(after.pos[0]) <= ITF_COURT.netHalfSpan + BALL_RADIUS_CELLS + 1.0 &&
-        Math.min(before.pos[1], after.pos[1]) <= groundY + ITF_COURT.netPostHeight + 1.5
-      const zVelDelta = Math.abs(after.vel[2] - before.vel[2])
-      const zReversed = before.vel[2] * after.vel[2] < 0
-      if (crossedOrNearNet && withinNetSpan && (zReversed || zVelDelta > 35)) {
-        const netTop = this.netHeightAt(after.pos[0])
-        const part: 'tape' | 'mesh' = after.pos[1] >= netTop - 0.85 ? 'tape' : 'mesh'
-        const speed = Math.abs(before.vel[2])
+      if (imp.kind === 'net-tape' || imp.kind === 'net-mesh') {
+        const part: 'tape' | 'mesh' = imp.kind === 'net-tape' ? 'tape' : 'mesh'
+        const speed = imp.speedIn
         const impactVelocity = clamp(speed / 400, 0.08, 1)
-        const worldPos = this.toWorldPos(after.pos)
+        const worldPos = this.toWorldPos(imp.pos)
         this.sound?.tennisNet?.({ at: worldPos, velocity: impactVelocity })
         out.push({
           type: 'net',
-          tick,
+          tick: imp.tick,
           part,
           pos: worldPos,
           speedCellsPerSec: speed,
           impactVelocity,
         })
-      }
-    }
-
-    // 3. Check court ground bounce (downward vy flipped to upward near groundY + radius).
-    const nearGround =
-      Math.min(before.pos[1], after.pos[1]) <=
-      groundY + BALL_RADIUS_CELLS + Math.abs(before.vel[1]) * TICK_DT + 0.6
-    if (!hitRacket && nearGround && before.vel[1] < -0.5 && after.vel[1] > 0.1) {
-      const targetY = groundY + BALL_RADIUS_CELLS
-      const dy = before.pos[1] - targetY
-      const frac = before.vel[1] < -1e-4 ? clamp(dy / (-before.vel[1] * TICK_DT), 0, 1) : 0.5
-      const bounceLocal: MutableVec3 = [
-        before.pos[0] + (after.pos[0] - before.pos[0]) * frac,
-        targetY,
-        before.pos[2] + (after.pos[2] - before.pos[2]) * frac,
-      ]
-      const bounceWorld = this.toWorldPos(bounceLocal)
-      const bounceSide: CourtSide = bounceLocal[2] < netZ ? 'near' : 'far'
-      const speedIn = Math.abs(before.vel[1])
-      const impactVelocity = clamp(speedIn / 180, 0.08, 1)
-
-      const distFromNet = Math.abs(bounceLocal[2] - netZ)
-      const absX = Math.abs(bounceLocal[0])
-      const onOpponentSide = bounceSide !== this.lastHitter
-
-      let inBounds = false
-      let outReason: 'wide' | 'long' | 'short-service' = 'long'
-      if (this.currentPhase === 'serve') {
-        const withinW = absX <= ITF_COURT.singlesHalfWidth + BALL_RADIUS_CELLS
-        const withinD = distFromNet <= ITF_COURT.serviceLineDist + BALL_RADIUS_CELLS
-        inBounds = onOpponentSide && withinW && withinD
-        if (!withinW) outReason = 'wide'
-        else if (!withinD) outReason = 'long'
-        else outReason = 'short-service'
-      } else {
-        const withinW = absX <= this.activeHalfWidth + BALL_RADIUS_CELLS
-        const withinD = distFromNet <= ITF_COURT.halfLength + BALL_RADIUS_CELLS
-        inBounds = onOpponentSide && withinW && withinD
-        if (!withinW) outReason = 'wide'
+        continue
       }
 
-      if (onOpponentSide) {
-        this.bouncesOnSide += 1
-      }
-      const bounceCount = onOpponentSide ? this.bouncesOnSide : 1
+      const isCourtBounce =
+        imp.kind === 'court' || (this.useWorld && imp.kind === 'voxel' && imp.normal[1] > 0.7)
+      // Match sports.rs micro-bounce suppression threshold (0.5 cells/s) so rolling balls do not fire bounces.
+      if (isCourtBounce && imp.speedIn >= 0.5) {
+        const bounceWorld = this.toWorldPos(imp.pos)
+        const bounceSide: CourtSide = impCourt[2] < 0 ? 'near' : 'far'
+        const speedIn = imp.speedIn
+        const impactVelocity = clamp(speedIn / 180, 0.08, 1)
 
-      this.sound?.tennisBounce({
-        at: bounceWorld,
-        surface: this.currentSurface,
-        velocity: impactVelocity,
-      })
-      out.push({
-        type: 'bounce',
-        tick,
-        side: bounceSide,
-        pos: bounceWorld,
-        surface: this.currentSurface,
-        speedCellsPerSec: speedIn,
-        impactVelocity,
-        inBounds,
-        bounceCount,
-      })
+        const distFromNet = Math.abs(impCourt[2])
+        const absX = Math.abs(impCourt[0])
+        const onOpponentSide = bounceSide !== this.lastHitter
 
-      // Apply tennis scoring rules if point is still live.
-      if (this.currentPhase === 'serve' || this.currentPhase === 'rally') {
-        if (!onOpponentSide && !this.crossedNet) {
-          if (this.currentPhase === 'serve') {
-            this.handleServeFault(tick, 'own-side', bounceWorld, out)
-          } else {
-            out.push(this.recordPointInternal(tick, oppositeSide(this.lastHitter), 'own-side'))
+        let inBounds = false
+        let outReason: 'wide' | 'long' | 'short-service' = 'long'
+        if (this.currentPhase === 'serve') {
+          const withinW = absX <= ITF_COURT.singlesHalfWidth + BALL_RADIUS_CELLS
+          const withinD = distFromNet <= ITF_COURT.serviceLineDist + BALL_RADIUS_CELLS
+          inBounds = onOpponentSide && withinW && withinD
+          if (!withinW) outReason = 'wide'
+          else if (!withinD) outReason = 'long'
+          else outReason = 'short-service'
+        } else {
+          const withinW = absX <= this.activeHalfWidth + BALL_RADIUS_CELLS
+          const withinD = distFromNet <= ITF_COURT.halfLength + BALL_RADIUS_CELLS
+          inBounds = onOpponentSide && withinW && withinD
+          if (!withinW) outReason = 'wide'
+        }
+
+        if (onOpponentSide) {
+          this.bouncesOnSide += 1
+        }
+        const bounceCount = onOpponentSide ? this.bouncesOnSide : 1
+
+        this.sound?.tennisBounce({
+          at: bounceWorld,
+          surface: this.currentSurface,
+          velocity: impactVelocity,
+        })
+        out.push({
+          type: 'bounce',
+          tick: imp.tick,
+          side: bounceSide,
+          pos: bounceWorld,
+          surface: this.currentSurface,
+          speedCellsPerSec: speedIn,
+          impactVelocity,
+          inBounds,
+          bounceCount,
+        })
+
+        // Apply tennis scoring rules if point is still live.
+        if (this.currentPhase === 'serve' || this.currentPhase === 'rally') {
+          if (!onOpponentSide && !this.crossedNet) {
+            if (this.currentPhase === 'serve') {
+              this.handleServeFault(imp.tick, 'own-side', bounceWorld, out)
+            } else {
+              out.push(this.recordPointInternal(imp.tick, oppositeSide(this.lastHitter), 'own-side'))
+            }
+          } else if (bounceCount === 1 && !inBounds) {
+            out.push({ type: 'out', tick: imp.tick, side: bounceSide, pos: bounceWorld, reason: outReason })
+            if (this.currentPhase === 'serve') {
+              this.handleServeFault(imp.tick, 'out', bounceWorld, out)
+            } else {
+              out.push(this.recordPointInternal(imp.tick, oppositeSide(this.lastHitter), 'out'))
+            }
+          } else if (bounceCount === 1 && inBounds) {
+            if (this.currentPhase === 'serve') {
+              this.currentPhase = 'rally'
+              this.serveFaults = 0
+            }
+          } else if (bounceCount >= 2) {
+            out.push(this.recordPointInternal(imp.tick, this.lastHitter, 'double-bounce'))
           }
-        } else if (bounceCount === 1 && !inBounds) {
-          out.push({ type: 'out', tick, side: bounceSide, pos: bounceWorld, reason: outReason })
-          if (this.currentPhase === 'serve') {
-            this.handleServeFault(tick, 'out', bounceWorld, out)
-          } else {
-            out.push(this.recordPointInternal(tick, oppositeSide(this.lastHitter), 'out'))
-          }
-        } else if (bounceCount === 1 && inBounds) {
-          if (this.currentPhase === 'serve') {
-            this.currentPhase = 'rally'
-            this.serveFaults = 0
-          }
-        } else if (bounceCount >= 2) {
-          out.push(this.recordPointInternal(tick, this.lastHitter, 'double-bounce'))
         }
       }
     }
 
-    // 4. Out-of-bounds flight escape check.
-    //    - Before the first bounce (`bouncesOnSide === 0`), sailing past the court fence is Out.
-    //    - After a legal in-bounds first bounce (`bouncesOnSide >= 1`), letting the ball fly past
-    //      the back fence unreturned is a winner (ace / unreturned) for `lastHitter`.
+    const afterCourt = this.frame.toCourtPos(after.pos)
+    this.checkNetCrossing(cursorZ, afterCourt[2])
+
+    // Out-of-bounds flight escape check:
+    // - Before the first bounce (`bouncesOnSide === 0`), sailing past the court fence is Out.
+    // - After a legal in-bounds first bounce (`bouncesOnSide >= 1`), letting the ball fly past
+    //   the back fence unreturned is a winner (ace / unreturned) for `lastHitter`.
     if (this.currentPhase === 'serve' || this.currentPhase === 'rally') {
-      const farLong = Math.abs(after.pos[2] - netZ) > ITF_COURT.halfLength + 60
-      const farWide = Math.abs(after.pos[0]) > ITF_COURT.doublesHalfWidth + 60
+      const farLong = Math.abs(afterCourt[2]) > ITF_COURT.halfLength + 60
+      const farWide = Math.abs(afterCourt[0]) > ITF_COURT.doublesHalfWidth + 60
       if (this.bouncesOnSide === 0 && (farLong || farWide)) {
         const worldPos = this.toWorldPos(after.pos)
-        const side: CourtSide = after.pos[2] < netZ ? 'near' : 'far'
+        const side: CourtSide = afterCourt[2] < 0 ? 'near' : 'far'
         out.push({
           type: 'out',
           tick,
@@ -1363,36 +1638,6 @@ export class TennisCourtController {
   }
 }
 
-/**
- * Samples the swept racket motion across the 4 substeps of a tick to estimate closest ball-to-racket
- * distance and normalized elliptical sweet-spot offset (`0` = center, `1` = rim).
- */
-function measureRacketContact(
-  ballBefore: Vec3,
-  ballAfter: Vec3,
-  swing: RacketSwing,
-): { dist: number; offset: number } {
-  let bestDist = Infinity
-  let bestOffset = 0
-  for (let s = 0; s <= SUBSTEPS; s++) {
-    const u = s / SUBSTEPS
-    const bx = ballBefore[0] + (ballAfter[0] - ballBefore[0]) * u
-    const by = ballBefore[1] + (ballAfter[1] - ballBefore[1]) * u
-    const bz = ballBefore[2] + (ballAfter[2] - ballBefore[2]) * u
-    const cx = swing.prev.center[0] + (swing.curr.center[0] - swing.prev.center[0]) * u
-    const cy = swing.prev.center[1] + (swing.curr.center[1] - swing.prev.center[1]) * u
-    const cz = swing.prev.center[2] + (swing.curr.center[2] - swing.prev.center[2]) * u
-    const q = quatNlerp(swing.prev.quat, swing.curr.quat, u)
-    const local = quatInvRotate(q, [bx - cx, by - cy, bz - cz])
-    const dist = Math.hypot(local[0], local[1], local[2])
-    if (dist < bestDist) {
-      bestDist = dist
-      bestOffset = Math.min(1, Math.hypot(local[0] / RACKET_SPEC.semiA, local[1] / RACKET_SPEC.semiB))
-    }
-  }
-  return { dist: bestDist, offset: bestOffset }
-}
-
 // ── Deterministic 120 Hz Client Prediction & Rollback Reconciliation ────────
 
 export interface StampedRacketInput {
@@ -1402,22 +1647,33 @@ export interface StampedRacketInput {
 
 export interface RollbackClientConfig {
   readonly surface?: CourtSurface
+  /** World-space origin `[centerX, groundY, netZ]` in 10 cm cells (overrides `groundY`/`netZ` when provided). */
+  readonly origin?: Vec3
   readonly groundY?: number
   readonly netZ?: number
+  /** Cell scale relative to 10 cm world cells (must be `1`; `?fine=1/2` is rejected loudly). */
+  readonly cellScale?: number
   readonly courtEnabled?: boolean
   readonly useWorld?: boolean
   /** Maximum local ticks of input history retained for extended >15-tick RTT fallbacks (default `64`). */
   readonly maxHistoryTicks?: number
 }
 
-export type RollbackStatus = 'matched' | 'replayed' | 'out-of-window' | 'invalid-snapshot'
+export type RollbackStatus =
+  | 'matched'
+  | 'corrected'
+  | 'replayed'
+  | 'snapped'
+  | 'stale'
+  | 'out-of-window'
+  | 'invalid-snapshot'
 
 export interface RollbackReconcileResult {
   readonly status: RollbackStatus
   readonly serverTick: number
   readonly clientTick: number
   readonly replayedTicks: number
-  /** Used the native in-WASM `sports_rollback` path (`true`) vs extended history rewind (`false`). */
+  /** Used the native in-WASM `sports_rollback` path (`true`) vs extended history rewind/snap (`false`). */
   readonly usedWasmRollback: boolean
   readonly posCorrection: number
   readonly state: BallState | null
@@ -1426,7 +1682,10 @@ export interface RollbackReconcileResult {
 export interface RollbackStats {
   readonly reconciliations: number
   readonly matches: number
+  readonly corrected: number
   readonly replays: number
+  readonly snapped: number
+  readonly stale: number
   readonly outOfWindow: number
   readonly lastReplayedTicks: number
   readonly lastPosCorrection: number
@@ -1434,21 +1693,22 @@ export interface RollbackStats {
 }
 
 /**
- * Deterministic 120 Hz client-prediction & rollback bridge running on its own `core.wasm` instance.
+ * Deterministic 120 Hz client-prediction & rollback bridge sharing `CourtFrame` with `TennisCourtController`.
  *
- * - Steps local physics at fixed `1/120 s` ticks (`4 × 480 Hz` substeps per tick).
- * - Stamps outgoing racket swings with the exact prediction `tick` and buffers them locally.
- * - Reconciles late 32-byte authoritative server snapshots (`4–16+` frames / `33–133+` ms RTT)
- *   via `core.wasm`'s `sports_rollback` (for `0..15` tick RTT) with seamless deterministic replay
- *   fallback for `16..maxHistoryTicks` RTT spikes.
+ * - Public `spawnBall` / `predictTick` / `advanceTime` / `readBall` / `readInterpolatedBall` use world
+ *   coordinates shifted into the court-local frame (`CourtFrame`) for full `f32` precision at city scale.
+ * - Wire snapshots (`encodeSnapshot` / `reconcile`) and `outgoingInput` use the shared court-local frame
+ *   so 32-byte `f32` wire positions never quantize at San Francisco coordinates.
+ * - Reconciles late 32-byte authoritative snapshots (`4–16+` frames / `33–133+` ms RTT) via `sports_rollback`
+ *   (0..15 ticks) with per-ball compare-before-replay fallback (never resetting a shared `SportsWasm`) and
+ *   hard-snap recovery when the server jumps ahead after a client hitch.
  */
 export class DeterministicRollbackClient {
   readonly wasm: SportsWasm
   readonly maxHistoryTicks: number
+  frame: CourtFrame
 
   private surface: CourtSurface
-  private groundY: number
-  private netZ: number
   private courtEnabled: boolean
   private useWorld: boolean
 
@@ -1456,11 +1716,19 @@ export class DeterministicRollbackClient {
   private logicalTick = 0
   private tickOffset = 0
   private accumulator = 0
-  private readonly inputHistory = new Map<number, RacketSwing>()
+  private lastServerTick: number | null = null
+  private prevLocalState: BallState | null = null
+  private currLocalState: BallState | null = null
+  private readonly pendingAdvanceSwings: RacketSwing[] = []
+  private readonly inputHistory = new Map<number, RacketSwing[]>()
+  private readonly stateHistory = new Map<number, BallSnapshot>()
 
   private reconciliations = 0
   private matches = 0
+  private corrected = 0
   private replays = 0
+  private snapped = 0
+  private stale = 0
   private outOfWindow = 0
   private lastReplayedTicks = 0
   private lastPosCorrection = 0
@@ -1469,13 +1737,24 @@ export class DeterministicRollbackClient {
   constructor(wasm: SportsWasm, config: RollbackClientConfig = {}) {
     this.wasm = wasm
     this.surface = config.surface ?? 'hard'
-    this.groundY = config.groundY ?? 0
-    this.netZ = config.netZ ?? 0
+    const origin: Vec3 = config.origin ?? [0, config.groundY ?? 0, config.netZ ?? 0]
+    this.frame = new CourtFrame(origin, config.cellScale ?? 1)
     this.courtEnabled = config.courtEnabled ?? true
     this.useWorld = config.useWorld ?? false
     this.maxHistoryTicks = Math.max(WASM_ROLLBACK_SLOTS, config.maxHistoryTicks ?? 64)
 
-    this.wasm.setCourt(this.surface, this.groundY, this.netZ, this.courtEnabled)
+    this.applyCourtToWasm()
+  }
+
+  private applyCourtToWasm(): void {
+    this.wasm.setOrigin(this.frame.cellOrigin)
+    this.wasm.setCourt(
+      this.surface,
+      this.frame.localOrigin[1],
+      this.frame.localOrigin[2],
+      this.courtEnabled,
+      this.frame.localOrigin[0],
+    )
   }
 
   get tick(): number {
@@ -1486,71 +1765,122 @@ export class DeterministicRollbackClient {
     return this.activeBallId
   }
 
-  configureCourt(surface: CourtSurface, groundY: number, netZ: number, enabled = true): void {
+  get origin(): MutableVec3 {
+    return this.frame.origin
+  }
+
+  configureCourt(surface: CourtSurface, groundY: number, netZ: number, enabled = true, origin?: Vec3): void {
     this.surface = surface
-    this.groundY = groundY
-    this.netZ = netZ
+    this.frame = new CourtFrame(origin ?? [this.frame.origin[0], groundY, netZ], 1)
     this.courtEnabled = enabled
-    this.wasm.setCourt(surface, groundY, netZ, enabled)
+    this.applyCourtToWasm()
+  }
+
+  private toLocalSwing(worldSwing: RacketSwing): RacketSwing {
+    return {
+      prev: {
+        center: this.frame.toLocalPos(worldSwing.prev.center),
+        quat: quatNormalize(worldSwing.prev.quat),
+      },
+      curr: {
+        center: this.frame.toLocalPos(worldSwing.curr.center),
+        quat: quatNormalize(worldSwing.curr.quat),
+      },
+    }
   }
 
   /**
-   * Initializes/resets the local prediction world and spawns the tracked tennis ball at `startTick`.
+   * Spawns (or replaces) ONLY this client's tracked tennis ball at `startTick` in world coordinates
+   * without resetting a shared `SportsWasm` instance.
    */
   spawnBall(pos: Vec3, vel: Vec3, spin: Vec3 = [0, 0, 0], startTick = 0): number {
-    this.wasm.reset()
-    this.wasm.setCourt(this.surface, this.groundY, this.netZ, this.courtEnabled)
-    this.activeBallId = this.wasm.spawn(pos, vel, spin)
+    if (this.activeBallId) {
+      this.wasm.remove(this.activeBallId)
+    }
+    this.applyCourtToWasm()
+    const localPos = this.frame.toLocalPos(pos)
+    this.activeBallId = this.wasm.spawn(localPos, vel, spin)
     this.logicalTick = startTick >>> 0
-    this.tickOffset = this.logicalTick
+    this.tickOffset = this.logicalTick - this.wasm.tick
     this.accumulator = 0
+    this.lastServerTick = null
+    this.pendingAdvanceSwings.length = 0
     this.inputHistory.clear()
+    this.stateHistory.clear()
+    const initLocal = this.activeBallId ? this.wasm.readBall(this.activeBallId) : null
+    this.prevLocalState = initLocal
+    this.currLocalState = initLocal
+    if (initLocal) {
+      this.stateHistory.set(this.logicalTick, {
+        tick: this.logicalTick,
+        pos: [...initLocal.pos],
+        vel: [...initLocal.vel],
+        spin: [...initLocal.spin],
+      })
+    }
     return this.activeBallId
   }
 
   /**
    * Steps local prediction forward by exactly one `1/120 s` tick (`4 × 480 Hz` substeps).
-   * When `localSwing` is provided, stamps it with the resulting `tick`, records it in the
-   * local rollback buffer, and returns it as `outgoingInput` for transmission to the server.
+   * Applies any swings deferred from zero-tick `advanceTime` frames plus optional `localSwing`
+   * (in world coordinates; `prev -> curr` spans one `1/120 s` tick), stamps each with the resulting
+   * `tick`, records them in `inputHistory`, and returns them in court-local coordinates for the server.
    */
   predictTick(localSwing?: RacketSwing | null): {
     readonly tick: number
     readonly state: BallState | null
     readonly outgoingInput: StampedRacketInput | null
+    readonly outgoingInputs: StampedRacketInput[]
   } {
     const nextTick = (this.logicalTick + 1) >>> 0
-    let outgoingInput: StampedRacketInput | null = null
+    const worldSwings = this.pendingAdvanceSwings.splice(0)
+    if (localSwing) worldSwings.push(localSwing)
 
-    if (localSwing) {
-      const normalized: RacketSwing = {
-        prev: {
-          center: [localSwing.prev.center[0], localSwing.prev.center[1], localSwing.prev.center[2]],
-          quat: quatNormalize(localSwing.prev.quat),
-        },
-        curr: {
-          center: [localSwing.curr.center[0], localSwing.curr.center[1], localSwing.curr.center[2]],
-          quat: quatNormalize(localSwing.curr.quat),
-        },
+    const outgoingInputs: StampedRacketInput[] = []
+    const localSwings: RacketSwing[] = []
+    for (const sw of worldSwings) {
+      const normalized = this.toLocalSwing(sw)
+      if (this.wasm.racketSwing(normalized.prev, normalized.curr)) {
+        localSwings.push(normalized)
+        outgoingInputs.push({ tick: nextTick, swing: normalized })
       }
-      this.wasm.racketSwing(normalized.prev, normalized.curr)
-      this.inputHistory.set(nextTick, normalized)
-      outgoingInput = { tick: nextTick, swing: normalized }
+    }
+    if (localSwings.length > 0) {
+      this.inputHistory.set(nextTick, localSwings)
     }
 
+    const beforeLocal = this.activeBallId ? (this.currLocalState ?? this.wasm.readBall(this.activeBallId)) : null
     const wasmTick = this.wasm.step(1, this.useWorld)
     this.logicalTick = (this.tickOffset + wasmTick) >>> 0
+
+    const afterLocal = this.activeBallId ? this.wasm.readBall(this.activeBallId) : null
+    this.prevLocalState = beforeLocal
+    this.currLocalState = afterLocal
+    if (afterLocal) {
+      this.stateHistory.set(this.logicalTick, {
+        tick: this.logicalTick,
+        pos: [...afterLocal.pos],
+        vel: [...afterLocal.vel],
+        spin: [...afterLocal.spin],
+      })
+    }
     this.pruneHistory()
 
     return {
       tick: this.logicalTick,
-      state: this.readBall(),
-      outgoingInput,
+      state: afterLocal
+        ? { pos: this.frame.toWorldPos(afterLocal.pos), vel: afterLocal.vel, spin: afterLocal.spin }
+        : null,
+      outgoingInput: outgoingInputs[0] ?? null,
+      outgoingInputs,
     }
   }
 
   /**
    * Fixed-timestep `120 Hz` accumulator for real-time browser frame loops.
-   * Applies `pendingSwing` on the first stepped tick (if any) and returns all stamped outgoing inputs.
+   * Retains `pendingSwing` across frames that step zero ticks (e.g. 144/240 Hz displays) until
+   * the next tick actually steps, and returns the render interpolation fraction `alpha` in `[0, 1]`.
    */
   advanceTime(
     dtSeconds: number,
@@ -1558,38 +1888,69 @@ export class DeterministicRollbackClient {
   ): {
     readonly ticksStepped: number
     readonly tick: number
+    readonly alpha: number
     readonly state: BallState | null
     readonly outgoingInputs: StampedRacketInput[]
   } {
+    if (pendingSwing) {
+      this.pendingAdvanceSwings.push(pendingSwing)
+    }
     const dt = clamp(dtSeconds, 0, 0.25)
     this.accumulator += dt
     const outgoingInputs: StampedRacketInput[] = []
     let ticksStepped = 0
-    let swingToSend = pendingSwing ?? null
 
     while (this.accumulator + 1e-9 >= TICK_DT) {
       this.accumulator -= TICK_DT
-      const stepRes = this.predictTick(swingToSend)
-      swingToSend = null
+      const stepRes = this.predictTick()
       ticksStepped += 1
-      if (stepRes.outgoingInput) outgoingInputs.push(stepRes.outgoingInput)
+      for (const inp of stepRes.outgoingInputs) outgoingInputs.push(inp)
     }
 
     return {
       ticksStepped,
       tick: this.logicalTick,
+      alpha: clamp(this.accumulator / TICK_DT, 0, 1),
       state: this.readBall(),
       outgoingInputs,
     }
   }
 
-  /** Reads current locally predicted ball state. */
+  /** Reads current locally predicted ball state in world coordinates. */
   readBall(): BallState | null {
     if (!this.activeBallId) return null
-    return this.wasm.readBall(this.activeBallId)
+    const local = this.wasm.readBall(this.activeBallId)
+    if (!local) return null
+    return {
+      pos: this.frame.toWorldPos(local.pos),
+      vel: local.vel,
+      spin: local.spin,
+    }
   }
 
-  /** Encodes the current ball state into a 32-byte `sports.rs` wire snapshot with logical `tick`. */
+  /**
+   * Reads render-interpolated ball state in world coordinates between the previous and current
+   * 120 Hz ticks using `alpha` from `advanceTime()`.
+   */
+  readInterpolatedBall(alpha: number): BallState | null {
+    if (!this.activeBallId) return null
+    const curr = this.currLocalState ?? this.wasm.readBall(this.activeBallId)
+    if (!curr) return null
+    const prev = this.prevLocalState ?? curr
+    const a = clamp(alpha, 0, 1)
+    const localPos: MutableVec3 = [
+      prev.pos[0] + (curr.pos[0] - prev.pos[0]) * a,
+      prev.pos[1] + (curr.pos[1] - prev.pos[1]) * a,
+      prev.pos[2] + (curr.pos[2] - prev.pos[2]) * a,
+    ]
+    return {
+      pos: this.frame.toWorldPos(localPos),
+      vel: [curr.vel[0], curr.vel[1], curr.vel[2]],
+      spin: [curr.spin[0], curr.spin[1], curr.spin[2]],
+    }
+  }
+
+  /** Encodes the current ball state into a 32-byte court-local `sports.rs` wire snapshot with logical `tick`. */
   encodeSnapshot(): Uint8Array | null {
     if (!this.activeBallId) return null
     const bytes = this.wasm.writeSnapshot(this.activeBallId)
@@ -1602,9 +1963,12 @@ export class DeterministicRollbackClient {
   }
 
   /**
-   * Reconciles a late 32-byte authoritative server snapshot against local prediction history.
-   * Uses `core.wasm`'s native `sports_rollback` for `0..15` tick RTTs (0–125 ms) and falls back
-   * seamlessly to deterministic re-simulation from `inputHistory` for `16..maxHistoryTicks` RTTs.
+   * Reconciles a late 32-byte authoritative court-local server snapshot against local prediction history.
+   * - Ignores invalid (non-finite / out-of-range) snapshots and stale snapshots (`serverTick <= lastServerTick`).
+   * - Hard-snaps when the server is ahead after a hitch (`serverTick > logicalTick`).
+   * - Uses `core.wasm`'s native `sports_rollback` for `0..15` tick RTTs (0–125 ms).
+   * - For `16..maxHistoryTicks` RTTs, compares against predicted history first and replays ONLY this
+   *   client's ball without resetting a shared `SportsWasm` instance.
    */
   reconcile(serverSnapshotBytes: Uint8Array): RollbackReconcileResult {
     this.reconciliations += 1
@@ -1621,7 +1985,7 @@ export class DeterministicRollbackClient {
     }
 
     const serverSnap = decodeBallSnapshot(serverSnapshotBytes)
-    if (!snapshotIsFinite(serverSnap)) {
+    if (!snapshotIsValid(serverSnap)) {
       return {
         status: 'invalid-snapshot',
         serverTick: serverSnap.tick,
@@ -1634,41 +1998,174 @@ export class DeterministicRollbackClient {
     }
 
     const serverTick = serverSnap.tick
-    if (serverTick > this.logicalTick) {
-      this.outOfWindow += 1
+    const before = this.readBall()
+
+    // Ignore out-of-order / duplicate snapshots at or before the last applied server tick.
+    if (this.lastServerTick !== null && serverTick <= this.lastServerTick) {
+      this.stale += 1
       return {
-        status: 'out-of-window',
+        status: 'stale',
         serverTick,
         clientTick: this.logicalTick,
         replayedTicks: 0,
         usedWasmRollback: false,
         posCorrection: 0,
-        state: this.readBall(),
+        state: before,
+      }
+    }
+
+    // Server jumped ahead of client (e.g. after a tab hitch): hard-snap ONLY this ball and resync clock.
+    if (serverTick > this.logicalTick) {
+      const snappedOk = this.wasm.snapBall(
+        this.activeBallId,
+        this.wasm.tick,
+        serverSnap.pos,
+        serverSnap.vel,
+        serverSnap.spin,
+        true,
+      )
+      if (!snappedOk) {
+        return {
+          status: 'invalid-snapshot',
+          serverTick,
+          clientTick: this.logicalTick,
+          replayedTicks: 0,
+          usedWasmRollback: false,
+          posCorrection: 0,
+          state: before,
+        }
+      }
+      this.logicalTick = serverTick
+      this.tickOffset = serverTick - this.wasm.tick
+      this.lastServerTick = serverTick
+      this.accumulator = 0
+      this.inputHistory.clear()
+      this.stateHistory.clear()
+      this.stateHistory.set(serverTick, {
+        tick: serverTick,
+        pos: [...serverSnap.pos],
+        vel: [...serverSnap.vel],
+        spin: [...serverSnap.spin],
+      })
+      const afterLocal = this.wasm.readBall(this.activeBallId)
+      this.prevLocalState = afterLocal
+      this.currLocalState = afterLocal
+      const after = afterLocal
+        ? { pos: this.frame.toWorldPos(afterLocal.pos), vel: afterLocal.vel, spin: afterLocal.spin }
+        : null
+      const posCorrection = before && after ? vecLen(vecSub(after.pos, before.pos)) : 0
+      this.snapped += 1
+      this.lastReplayedTicks = 0
+      this.lastPosCorrection = posCorrection
+      if (posCorrection > this.maxPosCorrection) this.maxPosCorrection = posCorrection
+      return {
+        status: 'snapped',
+        serverTick,
+        clientTick: this.logicalTick,
+        replayedTicks: 0,
+        usedWasmRollback: false,
+        posCorrection,
+        state: after,
       }
     }
 
     const span = this.logicalTick - serverTick
-    const before = this.readBall()
 
     // Fast path: inside `core.wasm`'s native 16-slot RollbackRing (`0 <= span < 16`, up to 125 ms RTT).
-    if (span < WASM_ROLLBACK_SLOTS && serverTick >= this.tickOffset) {
+    const wasmServerTick = serverTick - this.tickOffset
+    if (span < WASM_ROLLBACK_SLOTS && wasmServerTick >= 0) {
       let wire = serverSnapshotBytes
       if (this.tickOffset !== 0) {
         wire = serverSnapshotBytes.slice()
         const dv = new DataView(wire.buffer, wire.byteOffset, SNAPSHOT_BYTES)
-        dv.setUint32(0, (serverTick - this.tickOffset) >>> 0, true)
+        dv.setUint32(0, wasmServerTick >>> 0, true)
       }
       const rc = this.wasm.rollback(this.activeBallId, wire, this.useWorld)
-      if (rc >= 0) {
-        const after = this.readBall()
+      if (rc === ROLLBACK_INVALID_SNAPSHOT) {
+        return {
+          status: 'invalid-snapshot',
+          serverTick,
+          clientTick: this.logicalTick,
+          replayedTicks: 0,
+          usedWasmRollback: true,
+          posCorrection: 0,
+          state: before,
+        }
+      }
+      if (rc === ROLLBACK_STALE) {
+        this.stale += 1
+        return {
+          status: 'stale',
+          serverTick,
+          clientTick: this.logicalTick,
+          replayedTicks: 0,
+          usedWasmRollback: true,
+          posCorrection: 0,
+          state: before,
+        }
+      }
+      if (rc === ROLLBACK_MATCHED || rc === ROLLBACK_CORRECTED || rc > 0) {
+        this.lastServerTick = serverTick
+        const afterLocal = this.wasm.readBall(this.activeBallId)
+        this.currLocalState = afterLocal
+        const after = afterLocal
+          ? { pos: this.frame.toWorldPos(afterLocal.pos), vel: afterLocal.vel, spin: afterLocal.spin }
+          : null
         const posCorrection = before && after ? vecLen(vecSub(after.pos, before.pos)) : 0
-        this.lastReplayedTicks = rc
         this.lastPosCorrection = posCorrection
         if (posCorrection > this.maxPosCorrection) this.maxPosCorrection = posCorrection
-        if (rc === 0) this.matches += 1
-        else this.replays += 1
+
+        if (rc === ROLLBACK_MATCHED) {
+          this.matches += 1
+          this.lastReplayedTicks = 0
+          return {
+            status: 'matched',
+            serverTick,
+            clientTick: this.logicalTick,
+            replayedTicks: 0,
+            usedWasmRollback: true,
+            posCorrection,
+            state: after,
+          }
+        }
+
+        // Invalidate stale intermediate stateHistory entries and record authoritative + latest states.
+        for (let t = serverTick + 1; t < this.logicalTick; t++) {
+          this.stateHistory.delete(t)
+        }
+        this.stateHistory.set(serverTick, {
+          tick: serverTick,
+          pos: [...serverSnap.pos],
+          vel: [...serverSnap.vel],
+          spin: [...serverSnap.spin],
+        })
+        if (afterLocal) {
+          this.stateHistory.set(this.logicalTick, {
+            tick: this.logicalTick,
+            pos: [...afterLocal.pos],
+            vel: [...afterLocal.vel],
+            spin: [...afterLocal.spin],
+          })
+        }
+
+        if (rc === ROLLBACK_CORRECTED) {
+          this.corrected += 1
+          this.lastReplayedTicks = 0
+          return {
+            status: 'corrected',
+            serverTick,
+            clientTick: this.logicalTick,
+            replayedTicks: 0,
+            usedWasmRollback: true,
+            posCorrection,
+            state: after,
+          }
+        }
+
+        this.replays += 1
+        this.lastReplayedTicks = rc
         return {
-          status: rc === 0 ? 'matched' : 'replayed',
+          status: 'replayed',
           serverTick,
           clientTick: this.logicalTick,
           replayedTicks: rc,
@@ -1680,28 +2177,107 @@ export class DeterministicRollbackClient {
     }
 
     // Extended RTT fallback (`16 <= span <= maxHistoryTicks`, e.g. 133 ms+ RTT spikes):
-    // rewind WASM cleanly to `serverSnap` and deterministically replay buffered local inputs.
+    // 1. Compare against recorded predicted state first; skip replay if already within tolerance.
+    // 2. On mismatch, snap & replay ONLY this client's ball (never calling `this.wasm.reset()`).
     if (span <= this.maxHistoryTicks) {
-      const targetTick = this.logicalTick
-      this.wasm.reset()
-      this.wasm.setCourt(this.surface, this.groundY, this.netZ, this.courtEnabled)
-      this.activeBallId = this.wasm.spawn(serverSnap.pos, serverSnap.vel, serverSnap.spin)
-      this.tickOffset = serverTick
-
-      for (let t = serverTick + 1; t <= targetTick; t++) {
-        const swing = this.inputHistory.get(t)
-        if (swing) {
-          this.wasm.racketSwing(swing.prev, swing.curr)
+      const predicted = this.stateHistory.get(serverTick)
+      if (predicted && snapshotWithin(predicted, serverSnap, 1e-3, 5e-2, 5e-2)) {
+        this.lastServerTick = serverTick
+        this.matches += 1
+        this.lastReplayedTicks = 0
+        this.lastPosCorrection = 0
+        return {
+          status: 'matched',
+          serverTick,
+          clientTick: this.logicalTick,
+          replayedTicks: 0,
+          usedWasmRollback: false,
+          posCorrection: 0,
+          state: before,
         }
-        this.wasm.step(1, this.useWorld)
       }
+
+      const targetTick = this.logicalTick
+      const wasmBaseTick = Math.max(0, this.wasm.tick - span)
+      const snappedOk = this.wasm.snapBall(
+        this.activeBallId,
+        wasmBaseTick,
+        serverSnap.pos,
+        serverSnap.vel,
+        serverSnap.spin,
+        true,
+      )
+      if (!snappedOk) {
+        return {
+          status: 'invalid-snapshot',
+          serverTick,
+          clientTick: this.logicalTick,
+          replayedTicks: 0,
+          usedWasmRollback: false,
+          posCorrection: 0,
+          state: before,
+        }
+      }
+
+      this.stateHistory.set(serverTick, {
+        tick: serverTick,
+        pos: [...serverSnap.pos],
+        vel: [...serverSnap.vel],
+        spin: [...serverSnap.spin],
+      })
+
+      let prevLocal: BallState | null = this.wasm.readBall(this.activeBallId)
+      for (let i = 1; i <= span; i++) {
+        const t = serverTick + i
+        const swings = this.inputHistory.get(t)
+        if (swings) {
+          for (const sw of swings) {
+            this.wasm.replayRacketSwing(sw.prev, sw.curr)
+          }
+        }
+        const recordTick = (wasmBaseTick + i) >>> 0
+        this.wasm.replayBallStep(this.activeBallId, recordTick, this.useWorld)
+        const stepped = this.wasm.readBall(this.activeBallId)
+        if (stepped) {
+          if (i < span) prevLocal = stepped
+          this.stateHistory.set(t, {
+            tick: t,
+            pos: [...stepped.pos],
+            vel: [...stepped.vel],
+            spin: [...stepped.spin],
+          })
+        }
+      }
+
       this.logicalTick = targetTick
-      const after = this.readBall()
+      this.tickOffset = targetTick - this.wasm.tick
+      this.lastServerTick = serverTick
+      const afterLocal = this.wasm.readBall(this.activeBallId)
+      this.prevLocalState = prevLocal
+      this.currLocalState = afterLocal
+      const after = afterLocal
+        ? { pos: this.frame.toWorldPos(afterLocal.pos), vel: afterLocal.vel, spin: afterLocal.spin }
+        : null
       const posCorrection = before && after ? vecLen(vecSub(after.pos, before.pos)) : 0
-      this.replays += 1
-      this.lastReplayedTicks = span
       this.lastPosCorrection = posCorrection
       if (posCorrection > this.maxPosCorrection) this.maxPosCorrection = posCorrection
+
+      if (span === 0) {
+        this.corrected += 1
+        this.lastReplayedTicks = 0
+        return {
+          status: 'corrected',
+          serverTick,
+          clientTick: this.logicalTick,
+          replayedTicks: 0,
+          usedWasmRollback: false,
+          posCorrection,
+          state: after,
+        }
+      }
+
+      this.replays += 1
+      this.lastReplayedTicks = span
       return {
         status: 'replayed',
         serverTick,
@@ -1729,7 +2305,10 @@ export class DeterministicRollbackClient {
     return {
       reconciliations: this.reconciliations,
       matches: this.matches,
+      corrected: this.corrected,
       replays: this.replays,
+      snapped: this.snapped,
+      stale: this.stale,
       outOfWindow: this.outOfWindow,
       lastReplayedTicks: this.lastReplayedTicks,
       lastPosCorrection: this.lastPosCorrection,
@@ -1742,6 +2321,9 @@ export class DeterministicRollbackClient {
     if (oldestKeep <= 0) return
     for (const k of this.inputHistory.keys()) {
       if (k < oldestKeep) this.inputHistory.delete(k)
+    }
+    for (const k of this.stateHistory.keys()) {
+      if (k < oldestKeep) this.stateHistory.delete(k)
     }
   }
 }
