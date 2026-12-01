@@ -471,7 +471,8 @@ def carriageway(sq, src, network, stats):
     sq.cls[demote] = (sq.cls[demote] & 24) | np.where(leafy[demote], 2, 1).astype(np.uint8)
     stats["carriagewayToPavement"] = int((demote & ~leafy).sum())
     stats["carriagewayToGrass"] = int((demote & leafy).sum())
-    sq.demoted = demote
+    # The paving of paper streets and stairways: what was carriageway, and pavement out of every OSM road's reach.
+    sq.paper = demote | (((sq.cls & 7) == 1) & ~np.asarray(reach))
 
 
 def ground_samples(sq, px):
@@ -488,14 +489,16 @@ def ground_samples(sq, px):
 
 
 def paths(sq, network, stats):
-    """Paper streets and flights of steps smooth to walk (#364). Ground wholly under a former carriageway is eased with
-    its neighbours' mean, and along each of OSM's flights of steps it rises steadily and never falls back, so the
-    core's 10 cm cells make even treads of it; those samples are marked STEPS. No sample a road reaches is moved, so a
+    """Paper streets and flights of steps smooth to walk (#364). Ground wholly under a paper street's paving (a former
+    carriageway, or pavement out of every OSM road's reach) is eased with its neighbours' mean, and marked STEPS where
+    it climbs. Along each of OSM's flights of steps the
+    ground rises steadily and never falls back, so the core's treads are even, and those samples are marked STEPS too. No sample a road reaches is moved, so a
     road's grade is never touched where a flight meets or crosses it."""
     h, n, tw = sq.h, sq.h[5], sq.h[9]
     g = sq.ground.astype(np.float64)
     open_ground = (sq.top == -32768) | ((sq.cls & 8) != 0)
-    eased = ground_samples(sq, getattr(sq, "demoted", np.zeros((tw, tw), bool)) & open_ground) & (sq.ground > -28)
+    paper = getattr(sq, "paper", np.zeros((tw, tw), bool))
+    eased = ground_samples(sq, paper & open_ground) & (sq.ground > -28)
     for _ in range(2):
         total, weight = np.zeros_like(g), np.zeros_like(g)
         for dz in range(-2, 3):
@@ -505,6 +508,11 @@ def paths(sq, network, stats):
                 weight += w
         g = np.where(eased & (weight > 0), total / np.maximum(weight, 1), g)
     stats["pathGroundEased"] = int(np.count_nonzero(eased & (np.rint(g) != sq.ground)))
+    # A paper street that climbs more than one in ten is a stair street: its paving goes up in treads as well, so no car
+    # takes it for a ramp (what is leafy stays planting).
+    dz, dx = np.gradient(g)
+    climbs = np.repeat(np.repeat(np.hypot(dx, dz) > 1.0, 2, 0), 2, 1)[:tw, :tw]
+    terraced = paper & climbs & ((sq.cls & 7) == 1) & open_ground
     movable = ground_samples(sq, ((sq.cls & 7) != 0) & open_ground) & (sq.ground > -28)
     flights = Image.new("1", (tw, tw))
     draw = ImageDraw.Draw(flights)
@@ -552,9 +560,10 @@ def paths(sq, network, stats):
         stats["flightsOfSteps"] += 1
     sq.ground[:] = np.rint(g).astype(np.int16)
     sq.g2 = np.repeat(np.repeat(sq.ground[:-1, :-1], 2, 0), 2, 1)
-    marked = np.asarray(flights) & ((sq.cls & 7) != 0) & open_ground & ((sq.cls & 7) != 5)
+    marked = (np.asarray(flights) & ((sq.cls & 7) != 0) & open_ground & ((sq.cls & 7) != 5)) | terraced
     sq.cls[marked] = (sq.cls[marked] & 24) | 1 | STEPS
     stats["stepSamples"] = int(marked.sum())
+    stats["terracedSamples"] = int(terraced.sum())
 
 
 def streets(sq, network, stats):

@@ -2418,6 +2418,17 @@ impl Pack {
         })
     }
 
+    /// The top of a column's ground in whole cells: the nearest, or on a flight of steps the nearest tread of two cells
+    /// (20 cm), so a flight reads as steps and each riser meets a wheel as a kerb (`living.rs` takes a step of a cell
+    /// and a half at once), where risers of one cell let a car crawl up them as up a ramp (#364).
+    fn ground_cells(&self, x: i32, z: i32, ground_height: f32) -> i32 {
+        if self.cell(x, z).is_some_and(|k| self.class[k] & (7 | STEPS) == PAVEMENT | STEPS) {
+            (ground_height / 2.0 + 0.5).floor() as i32 * 2
+        } else {
+            (ground_height + 0.5).floor() as i32
+        }
+    }
+
     /// Whether a column settled as pavement (`class`) is on a flight of steps: its own sample must be a pavement's
     /// marked STEPS, since a rail's road sample a kerb turns to pavement keeps the same bit.
     fn steps(&self, x: i32, z: i32, class: u8) -> bool {
@@ -3395,7 +3406,7 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
     let p = &packs[pi];
     let tread = tread_ground(&heroes[..hero_n as usize]);
     let ground_height = tread.unwrap_or_else(|| p.ground_height(x, z));
-    let g = (ground_height + 0.5).floor() as i32;
+    let g = p.ground_cells(x, z, ground_height);
     let raw_sdf = signed_distance_in_slice(kerbs, x as f32 + 0.5, z as f32 + 0.5);
     let (mut class, tint, kerb_sdf) = p.surface_with_kerbs(x, z, raw_sdf);
     if class & 7 == ROAD && heroes[..hero_n as usize].iter().flatten().any(|(h, u, w)| {
@@ -3910,7 +3921,7 @@ fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Opt
     };
     let tread = tread_ground(&heroes[..hero_n as usize]);
     let ground_height = tread.unwrap_or_else(|| p.ground_height(x, z));
-    let g = (ground_height + 0.5).floor() as i32;
+    let g = p.ground_cells(x, z, ground_height);
     let raw_class = p.cell(x, z).map_or(GRASS_HERE, |here| p.class[here]);
     let kerb_eligible = size <= 2 && matches!(raw_class & 7, ROAD | PAVEMENT);
     let need_kerbs = kerb_eligible && (min_y.is_none_or(|y| y <= g + 1) || raw_class & CANOPY != 0);
@@ -4475,7 +4486,7 @@ fn footing_uncached(packs: &[Pack], x: i32, z: i32) -> (i32, bool) {
     };
     let tread = tread_ground(&heroes[..hero_n as usize]);
     let ground_height = tread.unwrap_or_else(|| p.ground_height(x, z));
-    let g = (ground_height + 0.5).floor() as i32;
+    let g = p.ground_cells(x, z, ground_height);
     let mut skybridge_bi: Option<usize> = None;
     if let Some((bi, probe)) = p.building_inside(x, z) {
         let b = &p.buildings[bi];
