@@ -21,7 +21,7 @@
 // Deterministic per seed: `--seed S --minutes M` always generates the exact same action plan
 // (`planChaosActions(S, M)`), logged to `actions.json` so any failure replays verbatim.
 //
-//   node test/chaos-soak.mjs [--dist dist-sf] [--seed 1] [--seeds 3] [--minutes 4] [--guard] [--out DIR] [--dry-run] [--headed]
+//   node test/chaos-soak.mjs [--dist dist-sf] [--from <scenario>] [--seed 1] [--seeds 3] [--minutes 4] [--guard] [--out DIR] [--dry-run] [--headed]
 //
 // Default for `sf-suite`: 3 seeds x 4 minutes (`--guard --seeds 3 --minutes 4`).
 // Nightly long soak: `--seeds 3 --minutes 20`.
@@ -31,6 +31,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { arg, has } from './kit.mjs'
 import { mulberry32, SF_DISTRICTS } from './drive-soak.mjs'
+import { SCENARIO_NAMES, setupScenario } from './scenarios.mjs'
 import {
   asciiSeries,
   BUDGET,
@@ -501,11 +502,15 @@ export async function runChaosSeed(options = {}) {
   const seed = Number(options.seed ?? 1)
   const minutes = Number(options.minutes ?? 4)
   const guard = Boolean(options.guard ?? false)
+  const from = options.from ? String(options.from).trim() : ''
+  if (from && !SCENARIO_NAMES.includes(from)) {
+    throw new Error(`Unknown --from scenario "${from}". Available: ${SCENARIO_NAMES.join(', ')}`)
+  }
   const outDir = resolve(options.out || join(tmpdir(), `voxelwright-chaos-s${seed}-${Date.now()}`))
   mkdirSync(outDir, { recursive: true })
 
   const plan = planChaosActions(seed, minutes)
-  writeFileSync(join(outDir, 'plan.json'), JSON.stringify({ seed, minutes, actions: plan }, null, 2))
+  writeFileSync(join(outDir, 'plan.json'), JSON.stringify({ seed, minutes, from: from || null, actions: plan }, null, 2))
 
   const session = await launchPhoneSession({
     dist: options.dist ?? 'dist-sf',
@@ -519,14 +524,24 @@ export async function runChaosSeed(options = {}) {
   for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, onSig)
 
   const actionLog = []
+  let fromSetup = null
   try {
     session.startSampler(1000)
     const device = await session.openSf({ enterCity: true })
     const before = session.samples.at(-1)
     if (options.heap) await session.heapOf('before-chaos')
 
+    if (from) {
+      session.state.phase = `from:${from}`
+      session.state.action = `from:${from}`
+      console.log(`\nPre-seeding chaos soak from scenario "${from}" (seed=${seed})...`)
+      fromSetup = await setupScenario(session.page, from, { seed })
+      writeFileSync(join(outDir, 'from-state.json'), JSON.stringify(fromSetup.state, null, 2))
+      session.say(session.samples.at(-1))
+    }
+
     const deadline = Date.now() + minutes * 60_000
-    console.log(`\n=== Chaos soak seed=${seed}, ${minutes} min (${plan.length} planned actions) ===`)
+    console.log(`\n=== Chaos soak seed=${seed}${from ? ` from=${from}` : ''}, ${minutes} min (${plan.length} planned actions) ===`)
 
     for (const action of plan) {
       if (Date.now() >= deadline) break
@@ -591,6 +606,8 @@ export async function runChaosSeed(options = {}) {
     const last = session.samples.at(-1)
     const summary = {
       scenario: 'chaos-soak',
+      fromScenario: from || null,
+      fromMeta: fromSetup?.meta ?? null,
       seed,
       minutes,
       actionsExecuted: actionLog.length,
@@ -675,6 +692,7 @@ export async function runChaosMultiSeed(options = {}) {
 
   const aggregate = {
     scenario: 'chaos-soak',
+    fromScenario: options.from || null,
     seeds: results.map((r) => r.seed),
     minutes,
     ok: allFailures.length === 0,
@@ -705,13 +723,18 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const seed = Number(arg('seed', '1'))
   const seeds = Number(arg('seeds', guard ? '3' : '1'))
   const minutes = Number(arg('minutes', '4'))
+  const from = arg('from', '')
+  if (from && !SCENARIO_NAMES.includes(from)) {
+    console.error(`Unknown --from scenario "${from}". Available: ${SCENARIO_NAMES.join(', ')}`)
+    process.exit(2)
+  }
 
   if (has('dry-run')) {
     const out = []
     for (let i = 0; i < seeds; i++) {
       const s = seed + i
       const plan = planChaosActions(s, minutes)
-      out.push({ seed: s, minutes, count: plan.length, actions: plan })
+      out.push({ seed: s, minutes, from: from || null, count: plan.length, actions: plan })
     }
     console.log(JSON.stringify(out, null, 2))
     process.exit(0)
@@ -720,6 +743,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const { ok, aggregate } = await runChaosMultiSeed({
     dist: arg('dist', 'dist-sf'),
     url: arg('url', ''),
+    from,
     seed,
     seeds,
     minutes,

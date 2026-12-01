@@ -414,6 +414,7 @@ Add these to the page's address. "Realm" means the San Francisco realm, as `./wo
 | `fov`, `roll` | Both | Lens width and roll, in degrees |
 | `ll=lat,lon` | Both | Start at that place on Earth in a Bay world (not in a shared world). Two finite numbers, or it is ignored |
 | `first=0` | Realm | Skip the first view |
+| `scenario=<name>`, `seed=N` | Realm | Skip the first view and pre-seed a deterministic downtown San Francisco scenario (`pileup-intersection`, `blasted-block`, `rush-hour-rain-night`, `freeway-chain`, `settings-mid-chaos`, `streaming-dash`, `tower-collapse`) via `engine/page/scenarios.ts` |
 | `walk=1` | Both | Start on foot |
 | `living=car`, `living=finecar` | Both | A test car in the street ahead |
 | `hour=0..24`, `rain=0..1` | Both | Pin the hour and the rain |
@@ -474,6 +475,7 @@ Run one from `engine/` with `node test/<name>.mjs`.
 | Tools, Cleave, time, weapons | `engine/page/main.ts`, `engine/page/cleave.ts`, `engine/page/rewind.ts`, `engine/page/combat-tools.ts`, `engine/page/ragdoll-live.ts` | `engine/test/tools.mjs`, `engine/test/combat-tools.mjs`, `engine/test/ragdoll-live.mjs` |
 | Wand, spells | `engine/page/wand.ts`, `engine/page/spells.ts` | `engine/test/wand.mjs`, `engine/test/spells.mjs` |
 | Feedback, telemetry, crash black box, replay & playtests | `engine/page/recorder.ts`, `engine/page/feedback.ts`, `engine/probe/gpu.ts`, `engine/inbox.mjs`, `engine/scan.mjs`, `engine/replay.mjs`, `engine/playtest.mjs` | `engine/test/telemetry.mjs`, `engine/test/crash-blackbox.mjs` |
+| Downtown memory & QA scenarios | `engine/page/scenarios.ts`, `engine/test/scenarios.mjs` | `engine/test/scenarios.mjs --all` (`sf-scenarios`) |
 | Native T3 Studio & Game-Use MCP | `engine/studio/*`, `engine/page/studio/*` | `engine/test/studio.mjs` |
 | Tennis & rollback physics | `engine/page/sports-court.ts`, `engine/core/src/sports.rs`, `engine/page/sound/combat.ts` | `engine/test/sports-rollback.mjs` |
 | Smartphone OS, DoorSmash delivery & modular interiors | `engine/page/phone.ts`, `engine/page/delivery.ts`, `engine/page/delivery-ui.ts`, `engine/page/delivery-cargo.ts`, `engine/page/delivery-vehicles.ts`, `engine/page/delivery-sound.ts`, `engine/page/interiors.ts`, `engine/page/interior-modules.ts` | `engine/test/delivery.mjs` |
