@@ -52,8 +52,8 @@ speed in cells/s × 0.36 is km/h.
 - **Rules hear `tick` twice a second** (`setInterval(..., 500)` in `engine/world.mjs`), only while someone who is not
   an actor is in the world, and not while the core is being swapped. `dt` is clamped to 2 s and multiplied by the
   world's rate (`body.rate`).
-- **The world's own loop runs ten times a second** (`setInterval(..., 100)` in `engine/world.mjs`): actors step,
-  `driven.step`, `driven.watch` (lines and places), `driven.carry`, and `blow.sweep` every tenth turn. It passes
+- **The world's own loop runs ten times a second** (`setInterval(..., 100)` in `engine/world.mjs`): in this order
+  `blow.sweep` every tenth turn, `driven.step`, `driven.watch` (lines and places), `driven.carry`, then actors step. It passes
   `now = Date.now()`, a wall clock, and keeps `simNow()`, the world clock, scaled by `world.clock`.
 - **So the engine owns everything fast.** A rule's `world.drive` is held until changed ("a rule is told the time
   only twice a second and a rider's word lasts one", `things.mjs` header). `crossed` is the world's, with `when`
@@ -88,6 +88,7 @@ once. Bits above the material: `RUBBLE = 16` (holds nothing up), `CHARGED = 32` 
 | grass (3) | 1.0 | 40 | 20, 9 | unbounded | 6 | 60 | 16 | 1 |
 | earth (1), sand (4) | 1.6 | 40 | none | unbounded | 6 | 60 | 16 | 1 |
 | water (5) | 1.0 | 40 | none | unbounded | 6 | 60 | 24 | 1 |
+| lamp (15) | 1.9 | 48 | none | 4 000 | 40 | 500 | 18 | 9 |
 
 - `weighs` is data: `set_weighs` lets whoever runs the core change it (0.05 to 50); "A body already made keeps the
   mass it was made with." `breaks_at` is the knock a *body* of the material takes. Loads in `support.rs` count
@@ -105,10 +106,10 @@ Each is the page's alone unless the Authority section says otherwise. Paths are 
 |---|---|---|---|---|
 | Stunts | `stunts.ts` (`createStuntEngine`, `stunts`); `localStorage` `voxelwright.stunts.v1` | no | no | no hook; `alive.forget` ends the ride, which banks the combo |
 | Delivery | `delivery*.ts`; `localStorage` `vw.doorsmash.v1`; phone on `KeyP` only when `!far` | no | `frame` no; its deadlines and offers are `performance.now()` times and run on | no hook |
-| Combat tools | `combat-tools.ts`; `fight`, `carveCells`, `igniteCell`, `knock`, `shootFolk` in `main.ts` return when `far` | the rocket's crater only (see Authority) | no | `combat.select(null)` |
+| Combat tools | `combat-tools.ts`; `fight`, `carveCells`, `igniteCell` and `knock` in `main.ts` return when `far` (`shootFolk` reaches people only through `knock`) | the rocket's crater only (see Authority) | no | `combat.select(null)` |
 | Tennis | `sports-court.ts`, `core/src/sports.rs`; off unless `FINE === 1`; the court ignores world cells (`useWorld` false) | no | no; `stepFight` passes `dt * worldRate` | no |
 | Wand and spells | `wand.ts`, `spells.ts`; `KeyQ`, not while mounted | edits, blasts and fire: yes; the aim and the fireball's flight: no | no | flights are not emptied; `strike` returns while `resetInProgress` |
-| The Cleave | `cleave.ts`; `cleft` in `main.ts` returns when `far` | no | its own clock | `cleave?.clear()` |
+| The Cleave | `cleave.ts`; `cleft` in `main.ts` returns when `far` | no; stepped by frame `dt` in `stepSpells`, not scaled by `world.clock` | `cleave?.clear()` |
 | Build tools | `build-tools.ts`: a library no page module imports (#226) | n/a | n/a | n/a |
 | Easter eggs | `eggs*.ts`, loaded when `LOCAL` | no | yes: `page.watch` runs with the raw gap | `page.onReset` calls `undo(true)` |
 

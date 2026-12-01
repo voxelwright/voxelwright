@@ -22,7 +22,7 @@ Two of his points matter most for us:
 
 - "Constraints define sensation": objects packed tight make motion clumsy; spread too far, "tuning unimportant". He
   tunes controls in a primitive "garden" first to find the standard spatial unit (a jump's height, a road's width).
-  Our units are given by the city, not designed: a person runs 4.5 m/s and jumps 0.75 m by default (`person.ts`
+  Our units are given by the city, not designed: a person runs 4.5 m/s and jumps 0.74 m by default (`AS_IT_IS.jump` = 7.4 cells) (`person.ts`
   header and `AS_IT_IS`), and streets are as wide as San Francisco made them. A rule that changes `pace` or `jump`
   (`world.person`) changes how the whole city feels. Test such a rule on a real block, not on open ground.
 - Even an on/off button gives rich response through time, combinations and states. Prefer depth in how a verb

@@ -41,7 +41,7 @@ in the house style of `engine/rules/*.mjs` headers. It names:
 
 ## Tuning
 
-- **Strength knobs and flow knobs (Griesemer, Halo 3).** "We didn't touch the Strength Knobs." "So most imbalances
+- **Strength knobs and flow knobs (Griesemer, GDC 2010).** "We didn't touch the Strength Knobs." "So most imbalances
   come from using a weapon outside its role, in which case changing the strength knobs won't fix anything, it will
   just make the weapon worse." "Of the components of flow, cadence is the most flexible, so many problems can be
   fixed by adjusting cadence." Ours: strength is `power`, `top`, `tough`, `BLAST_MOST`; flow is the rates a second

@@ -63,7 +63,7 @@ Anything tested by comparing two samples misses what starts and ends between the
 ### Order of events, and two in one frame
 
 - Write down the order the systems run in each loop: the page's `frame` (input, walk, stunts, phone, delivery,
-  then the rest), the world's 100 ms loop (actors, `driven.step`, `driven.watch`, `driven.carry`), and the core's
+  then the rest), the world's 100 ms loop (`blow.sweep` every tenth turn, `driven.step`, `driven.watch`, `driven.carry`, then actors), and the core's
   step (see `rigid-bodies`). A mechanic that reads another's output in the same tick sees this tick's or last
   tick's value; say which.
 - Two events in one frame: decide whether they merge (`collectImpacts` in `stunts.ts` hands every new impact over as one list), queue (spells send several
