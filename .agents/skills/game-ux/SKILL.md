@@ -49,7 +49,8 @@ their source) is not up for challenge.
 - **Bindings.** Play keys use `KeyboardEvent.code`; dialogs and text use `.key`. `keys.ts` owns letter-key
   ownership (`OWN`, `YIELDED`, `FREE`) and `test/keys.mjs` enforces it; non-letter keys and pad buttons are
   hard-coded across about ten modules.
-- **Menus.** The wheel (`radial.ts`) and native `<dialog>`s are keyboard-complete. Settings (`#realm-sky`), the
+- **Menus.** The wheel (`radial.ts`) and native `<dialog>`s are keyboard-complete, except that `hud.ts`'s global
+  Enter takes the key from focused buttons in dialogs that push no text mode. Settings (`#realm-sky`), the
   phone, the map, feedback, Workshop and the Make bar each manage focus differently, and several do not move
   focus in or give it back.
 - **Feedback and failure.** Loading has five named stages with `role="progressbar"`. `failCard` speaks plainly
@@ -71,7 +72,7 @@ Each rule: why, the chain it prevents, how to spot the root mistake, and when it
    Input requires "in-game actions … instead of keys or buttons". *Chain:* scattered key checks → remapping
    impossible → prompts that name the wrong key after any change (XAG 107: a remap must show "across any hints,
    tips, tutorials") → a key two modes both claim. *Spot:* a literal `'Key…'` or pad index outside the binding
-   table; a prompt string with a key name typed into it (`phone.ts` advertises `↑ / P`, but `P` is the portal's).
+   table; a prompt string with a key name typed into it (the `[B] Fly` cue names a keyboard key that pad B does something else with).
    *Not for us when:* a code path is a debug shortcut that no player is told about.
 2. **Positions by `code`, words by `key`.** MDN: `code` "isn't altered by keyboard layout"; AZERTY's A arrives as
    `KeyQ`. Movement and slots bind by `code`; a prompt shows the label the player's layout prints, and text
