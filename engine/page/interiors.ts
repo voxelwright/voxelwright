@@ -382,7 +382,8 @@ html.choosing [data-panel="store-checklist"] { display: none !important; }
 .sc-card.done .sc-foot { color: #6ee7b7; font-weight: 700; }
 
 /* ── GTA 6–Style In-World Projected Shelf Target Markers & Prompts ── */
-[data-panel="store-markers"] {
+[data-panel="store-markers"],
+[data-panel="walkin-markers"] {
   position: fixed;
   inset: 0;
   z-index: 10;
@@ -390,10 +391,15 @@ html.choosing [data-panel="store-checklist"] { display: none !important; }
   overflow: hidden;
 }
 [data-panel="store-markers"][hidden],
+[data-panel="walkin-markers"][hidden],
 html.first [data-panel="store-markers"],
+html.first [data-panel="walkin-markers"],
 html.map-open [data-panel="store-markers"],
+html.map-open [data-panel="walkin-markers"],
 html.drawer [data-panel="store-markers"],
-html.choosing [data-panel="store-markers"] { display: none !important; }
+html.drawer [data-panel="walkin-markers"],
+html.choosing [data-panel="store-markers"],
+html.choosing [data-panel="walkin-markers"] { display: none !important; }
 .sm-pin {
   position: absolute;
   left: 0;
