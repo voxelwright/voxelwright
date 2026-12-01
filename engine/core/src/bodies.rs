@@ -9311,8 +9311,9 @@ mod tests {
     /// Not this, and not mended: a ball thrown from a whole cell at four thirds of a cell a step, not turning, has
     /// its points on the faces of cells every third step, and which cell such a point is in is the last bit of its
     /// place. With no car in its way this ball first lands in such a step, and it then ends 13 cells away for a
-    /// start 0.00001 cells off, or for an origin 64 cells off (measured). A touch is found only once a point is in a
-    /// cell, a step at a time, 1.3 cells apart at this speed: nothing sweeps the way between (rigid-bodies, rule 11).
+    /// start 0.00001 cells off, or for an origin 64 cells off (measured). That is #390, and the test after this one
+    /// is its bar. A touch is found only once a point is in a cell, a step at a time, 1.3 cells apart at this speed:
+    /// nothing sweeps the way between (rigid-bodies, rule 11).
     #[test]
     fn a_ball_that_bounces_and_stays_whole_goes_the_same_wherever_places_are_counted_from() {
         // `origin`: where places are counted from throughout, or nothing for wherever the solver puts it. `hops`: it
@@ -9362,6 +9363,38 @@ mod tests {
         }
         let (at, _) = scene(Some([0, 0]), false, [0.0; 3]);
         assert!(apart(free, at) < 1.5, "with the origin held at the first cell the ball ends {:.3} cells from where it does with the origin free", apart(free, at));
+    }
+
+    /// The same ball with no car in its way: thrown from a whole cell at four thirds of a cell a step and not
+    /// turning, its points are on the faces of cells every third step, and it first lands in such a step. Which cell
+    /// a point on a face is in is the last bit of its place, which the origin changes: with the origin 64 cells off
+    /// it ends three cells from where it does with the origin free (#390's bar: it fails today).
+    #[test]
+    #[ignore = "#390: a point on an exact cell face goes by the last bit of its place, so a ball thrown from a whole cell ends 3 cells apart between origins 64 cells apart"]
+    fn a_ball_thrown_from_a_whole_cell_goes_the_same_wherever_places_are_counted_from() {
+        let scene = |origin: Option<[i32; 2]>| {
+            let ground = city::ground(X, Z);
+            let mut bodies = Bodies::new();
+            if let Some(o) = origin {
+                bodies.fixed = true;
+                bodies.recentre_on(Origin { x: o[0], z: o[1] });
+            }
+            // The car is made and taken away again: with the origin free, places are counted from where it was.
+            bodies.next = 4;
+            let car = living::tests::car(&mut bodies, [X - 10, ground + 1, Z + 30]);
+            assert!(bodies.vanish(car));
+            for frame in 0..150 {
+                if frame == 10 {
+                    bodies.throw_ball([(X - 4) as f32, (ground + 8) as f32, (Z + 60) as f32], [0.0, 0.0, -160.0], 2, kind(crate::kinds::STEEL, OWN));
+                }
+                bodies.out.clear();
+                bodies.advance(1.0 / 60.0);
+            }
+            bodies.list.iter().find(|b| b.id == 5).map(|b| bodies.place_of(b)).expect("the ball is whole at the end")
+        };
+        let (free, held) = (scene(None), scene(Some([X + 64, Z + 64])));
+        let apart = (0..3).map(|k| (free[k] - held[k]).powi(2)).sum::<f64>().sqrt();
+        assert!(apart < 0.1, "with the origin held 64 cells off the ball ends {apart:.3} cells from where it does with the origin free ({held:?} and {free:?})");
     }
 
     /// What the solver tells of a scene, and where its bodies end, are the same wherever places are counted from

@@ -3,7 +3,8 @@
 //!
 //! The fixes to how bodies touch are in (#354). Those to who is held and who may sleep are not: two reviews found
 //! them not converging, and they are #370's to make, around one owner for "is this body held". Their tests are kept
-//! here as that issue's bar, each ignored with what goes wrong today.
+//! here as that issue's bar, each ignored with what goes wrong today. Three more guard against faults that #354's
+//! own sleeping changes had and main's sleeping does not, and so pass and run: each says so.
 //!
 //!   cargo test --lib contacts
 //!   cargo test --lib contacts -- --ignored      (#370's bar)
@@ -539,6 +540,9 @@ fn what_sleeps_on_a_parked_car_is_not_put_down_on_its_roof_when_they_are_woken()
 /// A plank that swings on a rope goes on swinging: it is not stopped at the end of a swing for being slow there.
 /// What hung on a joint was still when it was slower than a speed that grew with its age, touching nothing; six
 /// seconds old it was stopped 45 degrees off the rope's hook, in the air, and slept there.
+///
+/// (That was #354's own sleeping of what hangs on a joint, which is not in: on main such a body never sleeps, and
+/// this passes. It runs as a guard for #370.)
 #[test]
 fn what_swings_on_a_rope_is_not_stopped_in_its_swing() {
     let mut bodies = Bodies::new();
@@ -661,6 +665,9 @@ fn someone_on_a_car_that_vanishes_comes_down() {
 /// A parked car that someone leans on, so that it is kept awake with its second of quiet long counted, is put
 /// four metres up (`place`), or has the deck it stands on taken away as they go: it falls. In its first step of falling it
 /// is slow yet, and with that second still counted and nothing by it any more to keep it awake, it slept in the air.
+///
+/// (That was #354's own `drowse`, which is not in: on main a living thing's second of quiet starts again each time
+/// it sleeps, and this passes. It runs as a guard for #370.)
 #[test]
 fn a_car_kept_awake_by_what_leans_on_it_falls_when_it_is_put_in_the_air_or_its_deck_goes() {
     for deck in [false, true] {
@@ -717,6 +724,9 @@ fn what_sleeps_on_a_ghost_comes_down_when_the_ghost_moves_away() {
 /// A board lying on a block that lies on the road is put down as cells when the block is: both are the world
 /// again. The board waited on the block (it leant on a body, not on the world), and in the step the block was put
 /// down it was by itself, ready, and put to sleep: a body for good, lying on the cells the block had become.
+///
+/// (That was #354's own `waits`, which is not in: on main the board is put down as the block is, and this passes.
+/// It runs as a guard for #370.)
 #[test]
 fn what_lies_on_a_block_is_put_down_when_the_block_is() {
     let mut bodies = Bodies::new();
