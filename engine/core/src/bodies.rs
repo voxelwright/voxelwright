@@ -2826,6 +2826,116 @@ fn way_back(p: V, cell: [i32; 3], r: V, mut solid: impl FnMut([i32; 3]) -> bool)
     best
 }
 
+/// Extends `way_back`'s 3-cell search to 4..=8 cells for points that penetrated deeper in one fast step
+/// (at 120–150 km/h a car moves 2.8–3.5 cells/step). Called only when `way_back` returns `None`.
+#[inline]
+fn way_deep(p: V, cell: [i32; 3], r: V, mut solid: impl FnMut([i32; 3]) -> bool) -> Option<(V, f32)> {
+    let mut best: Option<(V, f32)> = None;
+    let long = dot(r, r).sqrt() * 0.35;
+    for (a, d) in [(1, 1), (0, 1), (0, -1), (2, 1), (2, -1), (1, -1)] {
+        if long > 0.0 && r[a] * d as f32 > long {
+            continue;
+        }
+        let inside = p[a] - cell[a] as f32;
+        let first = if d > 0 { 1.0 - inside } else { inside };
+        for k in 4..=8 {
+            let far = first + (k - 1) as f32;
+            if best.is_some_and(|(_, d)| d <= far + 1e-4) {
+                break;
+            }
+            let mut c = cell;
+            c[a] += d * k;
+            if !solid(c) {
+                let mut n = [0.0f32; 3];
+                n[a] = d as f32;
+                best = Some((n, far));
+                break;
+            }
+        }
+    }
+    best
+}
+
+/// For a rolling vehicle point `p` inside solid cell `cell`, recovers the smooth outward normal and
+/// perpendicular depth of sloped voxel terrain (hills and ramps up to ~2 cells/cell) instead of snapping to
+/// an axis-aligned 90° riser or falling back to an inward-pinching `unit(-r)` wedge (#364).
+/// Returns `None` for vertical walls, sheer cliffs/barriers (>= 3 cells in 1 cell), ceilings hit from below,
+/// or points buried deeper than 8 cells below the surface.
+fn ride_slope_contact(p: V, cell: [i32; 3], r: V, origin: Origin, ground: &mut Ground) -> Option<(V, f32)> {
+    let at = origin.out(cell);
+    // Do not pull an upper-body point upward through a ceiling or bridge underside hit from below.
+    if r[1] >= 0.0 && (1..=4).any(|d| !ground.solid(at[0], at[1] - d, at[2])) {
+        return None;
+    }
+    // Find the surface top (first air cell) within 8 cells (0.8 m) above `at`. Tall building walls return None.
+    let mut k_top = 0i32;
+    for k in 1..=8 {
+        if !ground.solid(at[0], at[1] + k, at[2]) {
+            k_top = k;
+            break;
+        }
+    }
+    if k_top == 0 {
+        return None;
+    }
+    let y0 = at[1] + k_top;
+    // Surface top at neighbour column `(x, z)` when continuous within ±2 cells vertically.
+    let col_near = |ground: &mut Ground, x: i32, y_ref: i32, z: i32| -> Option<i32> {
+        if ground.solid(x, y_ref, z) {
+            for d in 1..=2 {
+                if !ground.solid(x, y_ref + d, z) {
+                    return Some(y_ref + d);
+                }
+            }
+            None
+        } else {
+            for d in 1..=3 {
+                if ground.solid(x, y_ref - d, z) {
+                    return Some(y_ref - d + 1);
+                }
+            }
+            None
+        }
+    };
+    // Walk up to 3 cells along each horizontal direction while the surface stays continuous (<= 2 cells/step).
+    // If a sheer drop-off (entering a vertical barrier/retaining wall from the side) lies closer horizontally
+    // than the top surface, bail out so `way_back` returns the vertical wall normal.
+    let mut walk = |dx: i32, dz: i32| -> Option<(i32, i32)> {
+        let (mut y, mut span) = (y0, 0i32);
+        for s in 1..=3 {
+            let (nx, nz) = (at[0] + dx * s, at[2] + dz * s);
+            match col_near(ground, nx, y, nz) {
+                Some(ny) => {
+                    y = ny;
+                    span = s;
+                }
+                None => {
+                    if s < k_top && !ground.solid(nx, at[1], nz) {
+                        return None;
+                    }
+                    break;
+                }
+            }
+        }
+        Some((y, span))
+    };
+    let (hx_neg, sx_neg) = walk(-1, 0)?;
+    let (hx_pos, sx_pos) = walk(1, 0)?;
+    let (hz_neg, sz_neg) = walk(0, -1)?;
+    let (hz_pos, sz_pos) = walk(0, 1)?;
+    let (sx, sz) = (sx_neg + sx_pos, sz_neg + sz_pos);
+    if sx == 0 && sz == 0 {
+        return None;
+    }
+    let gx = if sx > 0 { (hx_pos - hx_neg) as f32 / sx as f32 } else { 0.0 };
+    let gz = if sz > 0 { (hz_pos - hz_neg) as f32 / sz as f32 } else { 0.0 };
+    let n = unit([-gx, 1.0, -gz]);
+    let top_local_y = (cell[1] + k_top) as f32;
+    let dy = top_local_y + (p[0] - (cell[0] as f32 + 0.5)) * gx + (p[2] - (cell[2] as f32 + 0.5)) * gz - p[1];
+    let deep = (dy * n[1]).clamp(0.05, 8.0);
+    Some((n, deep))
+}
+
 pub struct Body {
     pub id: u32,
     pub size: [usize; 3],
@@ -7172,14 +7282,39 @@ impl Bodies {
                 }
                 // What rides on feet goes up over the top of a step it meets low down, as a wheel would: pushed back
                 // out of the riser's face, a car at 190 km/h that grazed one with a corner was stopped dead and broke.
-                if r[1] < 0.0 && self.list[i].live.as_ref().is_some_and(|live| live.rides()) && !self.ground.solid(at[0], at[1] + 1, at[2]) {
+                let rides = self.list[i].live.as_ref().is_some_and(|live| live.rides());
+                if r[1] < 0.0 && rides && !self.ground.solid(at[0], at[1] + 1, at[2]) {
                     found.push((r, [0.0; 3], [0.0, 1.0, 0.0], (cell[1] + 1) as f32 - p[1]));
                     continue;
                 }
-                // Shut in deep: out is back towards the body's own middle.
+                // Sloped voxel terrain (hills and ramps): use the continuous surface normal rather than a 90° riser
+                // or a deeply-buried radial `unit(-r)` wedge pinch (#364).
+                if rides {
+                    if let Some((n, deep)) = ride_slope_contact(p, cell, r, origin, &mut self.ground) {
+                        found.push((r, [0.0; 3], n, deep));
+                        continue;
+                    }
+                }
+                // Shut in deep: search up to 3 cells, then 4..=8 for fast vehicles; if still buried, push coherent
+                // opposite velocity for moving vehicles so symmetric corners never pinch inward along Z (#364).
+                let vel = self.list[i].vel;
                 let ground = &mut self.ground;
                 let out_of = if self.list[i].live.is_some() { r } else { [0.0; 3] };
-                let (n, deep) = way_back(p, cell, out_of, |c| { let c = origin.out(c); ground.solid(c[0], c[1], c[2]) }).unwrap_or_else(|| (unit(scale(r, -1.0)), 1.0));
+                let (n, deep) = way_back(p, cell, out_of, |c| { let c = origin.out(c); ground.solid(c[0], c[1], c[2]) })
+                    .or_else(|| rides.then(|| way_deep(p, cell, out_of, |c| { let c = origin.out(c); ground.solid(c[0], c[1], c[2]) })).flatten())
+                    .unwrap_or_else(|| {
+                        let fallback = if rides && dot(vel, vel) > 100.0 && dot(r, vel) > 0.0 {
+                            unit(scale(vel, -1.0))
+                        } else if rides {
+                            let a = if r[0].abs() >= r[1].abs() && r[0].abs() >= r[2].abs() { 0 } else if r[1].abs() >= r[2].abs() { 1 } else { 2 };
+                            let mut n = [0.0f32; 3];
+                            n[a] = if r[a] > 0.0 { -1.0 } else { 1.0 };
+                            n
+                        } else {
+                            unit(scale(r, -1.0))
+                        };
+                        (fallback, 1.0)
+                    });
                 found.push((r, [0.0; 3], n, deep));
             }
             if !found.is_empty() {
