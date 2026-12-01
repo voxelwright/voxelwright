@@ -46,6 +46,7 @@ Use a name with `npm run check -- --only NAME`. The default CI run excludes loca
 | `prop-sandbox` | local |  |
 | `reminders` | local |  |
 | `route-inside` | ci |  |
+| `sf-carriageway` | local | `engine/dist-sf/sf/current.json` |
 | `sketch` | local |  |
 | `skills` | ci |  |
 | `sound` | local |  |

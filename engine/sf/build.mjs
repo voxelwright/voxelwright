@@ -14,7 +14,7 @@
 // street life, cars and the far model), copying its pointer and the one release it names; that release must be the one
 // pinned in sf/pilot/current.json. `--staged` takes another staged folder, so the page follows whichever release its
 // pointer names. `--from` (with `--far`) makes one with sf/release.py, the data lane's one owner of its layout, from
-// the verified output of bay/full_run.py. Every file a host sends is also written Brotli-compressed beside itself
+// the verified output of bay/full_run.py, and points this build at it even before a panel has promoted it. Every file a host sends is also written Brotli-compressed beside itself
 // (`<file>.br`), for a host to send with `Content-Encoding: br` (player/serve.mjs does, as R2 objects stored with that
 // encoding would). A host that does not send the plain file, which is the same release: nothing is lost but bytes.
 //
@@ -358,6 +358,9 @@ if (staged) {
   if (!existsSync(PYTHON)) fail(`${PYTHON} is missing: the Bay's Python environment (bay/README.md)`)
   const made = spawnSync(PYTHON, [join(root, 'sf', 'release.py'), from, join(out, 'sf'), ...(far ? ['--far', far] : [])], { encoding: 'utf8' })
   if (made.status !== 0) fail(`sf/release.py failed:\n${made.stdout}${made.stderr}`)
+  // A candidate no panel has promoted has no pointer yet: this build's own copy points at it as staged.
+  const candidate = /^([0-9a-f]{64}) .*staged/m.exec(made.stdout)?.[1]
+  if (!existsSync(join(out, 'sf', 'current.json')) && candidate) writeFileSync(join(out, 'sf', 'current.json'), JSON.stringify({ version: 1, release: candidate, manifest: `releases/${candidate}/manifest.json` }, null, 2) + '\n')
 }
 const pointer = JSON.parse(readFileSync(join(out, 'sf', 'current.json'), 'utf8'))
 const pinned = JSON.parse(readFileSync(join(root, 'sf', 'pilot', 'current.json'), 'utf8'))

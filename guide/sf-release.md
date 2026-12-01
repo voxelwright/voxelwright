@@ -137,7 +137,7 @@ The body follows at byte 64, in this order:
 | --- | --- | --- |
 | ground | `gw²` × `i16` | Ground height, cells |
 | top | `tw²` × `i16` | Height of what stands (a roof, a crown). `-32768` means nothing stands there. |
-| class | `tw²` × `u8` | What the ground is. Low three bits: 0 road, 1 pavement, 2 grass, 5 water, 6 yard. 8: leaves overhead. 16: a building stands here (coarse packs). On a road 32 is paint and 64 a rail; on pavement 32 is a flush crossing and 128 a kerb. |
+| class | `tw²` × `u8` | What the ground is. Low three bits: 0 road, 1 pavement, 2 grass, 5 water, 6 yard. 8: leaves overhead. 16: a building stands here (coarse packs). On a road 32 is paint and 64 a rail; on pavement 32 is a flush crossing, 64 a flight of steps (drawn as level 10 cm treads, not ramped) and 128 a kerb. |
 | tint | `tw²` × `u8` | A palette colour for the top |
 | walls | `tw²` × `u16` | Only with flag bit 0: the wall kind over each sample, in coarse packs |
 | buildings | count × 6 `int32` | First vertex, vertex count, wall kind, trim kind (bits 16 and up carry what photographs showed of the walls, `Evidence` in `bay.rs`), style bits, base height |
@@ -234,6 +234,9 @@ Machines without `~/.village` (CI and a fresh clone running `./world`) get the p
 <Steps>
 <Step title="Stage">
 Run `release.py ROOT OUT` on a finished `full_run.py` output, or `release.py --restock` to replace only street life, vehicles, far tiles or the first-view cut (`--landing`) of an existing release. Both print the new digest. The [operator procedure](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/release.md) has the commands.
+</Step>
+<Step title="Check the carriageway">
+For new tiles, build the staged release (`node engine/sf/build.mjs --staged OUT --fast --out DIR`) and run `node engine/sf/check-carriageway.mjs --dist DIR`. It fails where steep asphalt lies off any OSM drivable road (#364).
 </Step>
 <Step title="Promote">
 For new tiles, score the 16 places at street level and at 100 m, then rerun with `--panel RECEIPT`. A restock keeps the tiles, so it skips the panel.

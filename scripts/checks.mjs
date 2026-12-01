@@ -2,7 +2,7 @@
 //
 // Fields
 //   name      what you pass to --only
-//   cwd       'home', 'host', or 'street'
+//   cwd       'home', 'host', 'street' or 'engine'
 //   run       argv. Any {name} other than {base} and {scratch} becomes a free port the runner picked (the same
 //             port for the same name within a check), {base} the shared dev
 //             server's URL (needs: 'devServer'), {scratch} a private empty folder.
@@ -50,6 +50,7 @@ export const CHECKS = [
   { name: 'plan-history', cwd: 'home', run: ['node', 'scripts/check-plan-history.mjs'], seconds: 60 },
   { name: 'route-inside', cwd: 'home', run: ['node', 'scripts/check-route-inside.mjs'], seconds: 20 },
   { name: 'engine-no-page', cwd: 'home', run: ['node', 'scripts/check-engine-no-page.mjs'], seconds: 20 },
+  { name: 'sf-carriageway', cwd: 'engine', run: ['node', 'sf/check-carriageway.mjs'], needsFile: 'engine/dist-sf/sf/current.json', local: 'reads the built SF release (engine/dist-sf, 6 GB, not in git) through engine/page/core.wasm (npm --prefix engine run core)', seconds: 90 },
 
   // The street (#118): its world process and page
   { name: 'voxels', cwd: 'home', run: ['node', 'scripts/check-voxels.mjs', '300'], seconds: 20 },
