@@ -1141,7 +1141,11 @@ impl Live {
                     0.0
                 };
                 let base = drive - drag - over_drag;
-                if coast_blend > 0.0 {
+                // Here the wheel rolls the way the driver asks, or stands. Standing with the throttle touched, the
+                // drive alone moves it: a standstill hold at small |go| outweighs the drive below go ≈ 0.15 and left
+                // a dead band (#349 review). Rolling back against the throttle is the brake branch above, which keeps
+                // the hill hold; the coasting drag above walking pace still fades with |go|.
+                if coast_blend > 0.0 && (go == 0.0 || along.abs() >= 6.0) {
                     let hold_mag = if along.abs() < 6.0 {
                         (along.abs() * share).max(self.grip * surf * G * 0.5 * share * h) * coast_blend
                     } else {
@@ -1749,7 +1753,7 @@ impl Bodies {
         live.heading = front[2].atan2(front[0]);
         (live.steer_now, live.steer_rad, live.prev_rolls, live.long_acc, live.lat_acc) = (0.0, 0.0, 0.0, 0.0, 0.0);
         (live.burnout_charge, live.launch_timer, live.launch_power) = (0.0, 0.0, 0.0);
-        (live.boost_ask, live.boost_on, live.boost_cd, live.air_time) = (false, false, 0.0, 0.0);
+        (live.boost_ask, live.boost_on, live.boost_cd, live.air_time, live.overturned) = (false, false, 0.0, 0.0, 0.0);
         (live.surf_cell, live.surf_ground, live.surf_raw, live.surf_base) = ([i32::MIN; 2], 0.0, 1.0, 1.0);
         // What its feet knew of the road was where it stood before.
         for foot in &mut live.feet {
@@ -3657,7 +3661,9 @@ pub mod tests {
             if s != 0 && prev_sign != 0 && s != prev_sign { flips += 1; }
             if s != 0 { prev_sign = s; }
         }
-        assert!(flips == 0 && max_abs_vx < 0.02, "light throttle + handbrake at standstill must not buzz: flips={flips}, max_vx={max_abs_vx:.4}");
+        // The rear handbrake does not hold the front (steering) wheels, so light throttle on an AWD car creeps
+        // (about 0.09 cells/s, 1 cm/s, at go 0.05): allowed, as long as it never flips across zero (#349 review).
+        assert!(flips == 0 && max_abs_vx < 0.5, "light throttle + handbrake at standstill must not buzz: flips={flips}, max_vx={max_abs_vx:.4}");
     }
 
     /// Item 3 (#333 + #307): scooter and moped `upright` follows road slope instead of fighting springs,
@@ -3862,7 +3868,8 @@ pub mod tests {
         let b = the(&bodies, id);
         let speed = dot(b.vel, turn(b.rot, FRONTS[0]));
         eprintln!("scooter downhill speed after 10 s: {speed:.1} cells/s (top 165)");
-        assert!(speed < 215.0, "downhill speed must be bounded by overspeed drag: {speed:.1} (top 165)");
+        // Main, without the overspeed drag, reached 211.7 here; with it the scooter settles near 180.
+        assert!(speed < 195.0, "downhill speed must be bounded by overspeed drag: {speed:.1} (top 165)");
     }
 
     /// Item 9 (#307): no exact `go == 0.0` cliff — tiny analog throttle on a 13% hill must not roll backwards.
@@ -3877,6 +3884,37 @@ pub mod tests {
         let dx = spot(&bodies, id)[0] - x0;
         eprintln!("Prius on 13% hill with go=0.02 for 2 s: dx={dx:.2} cells");
         assert!(dx > -1.0, "tiny analog throttle on 13% hill must not roll backward: dx={dx:.2}");
+    }
+
+    /// #349 review: light throttle moves every fleet vehicle from a standstill on the flat, forward and in reverse,
+    /// and more throttle never takes it less far, from a standstill or already rolling. (A standstill hold that
+    /// outweighed the drive below go ≈ 0.15 left a dead band: the Prius went 0 cells at go 0.04, 34.5 before.)
+    #[test]
+    fn light_throttle_moves_from_standstill_and_more_throttle_never_goes_less_far() {
+        let goes = [0.02f32, 0.04, 0.08, 0.12, 0.16, 0.2, 0.3];
+        for name in ["prius", "turbo", "scooter", "moped"] {
+            for sign in [1.0f32, -1.0] {
+                for start in [0.0f32, 3.0, 50.0] {
+                    let mut last = f32::MIN;
+                    for &go in &goes {
+                        let mut bodies = Bodies::new();
+                        let low = level(&mut bodies);
+                        let id = fleet(&mut bodies, name, low);
+                        run(&mut bodies, 1.0, id, [0.0; 3]);
+                        bodies.list.iter_mut().find(|b| b.id == id).unwrap().vel = [start * sign, 0.0, 0.0];
+                        let x0 = spot(&bodies, id)[0];
+                        run(&mut bodies, 2.0, id, [go * sign, 0.0, 0.0]);
+                        let went = (spot(&bodies, id)[0] - x0) * sign;
+                        eprintln!("{name} sign {sign} start {start} go {go}: {went:.1} cells");
+                        if start == 0.0 && go >= 0.04 {
+                            assert!(went > 2.0, "{name} at go {} from standstill must move: {went:.2} cells", go * sign);
+                        }
+                        assert!(went >= last - 0.5, "{name} at go {} from {start} cells/s went {went:.2}, less than {last:.2} at less throttle", go * sign);
+                        last = went;
+                    }
+                }
+            }
+        }
     }
 
     /// Item 10 (#307): roll-over recovery must not fire mid-tumble, and when lying on its side must roll away from
@@ -3962,10 +4000,15 @@ pub mod tests {
         }
         let g = grass.expect("town has grass");
         let id = fleet(&mut bodies, "prius", [g[0], g[1] + 30, g[2]]);
+        // Put the car's middle at the centre of the grass cell's 4-cell tile, so the drop below stays in that tile
+        // and only the elevation check can change `surf_base` (a cache keyed on the tile alone would keep 1.0).
+        let centre = |v: i32| ((v >> 2) << 2) as f32 + 2.0;
+        assert!(bodies.place(id, [centre(g[0]), g[1] as f32 + 30.0, centre(g[2])], [0.0, 0.0, 0.0, 1.0]));
         // Step once elevated -> caches 1.0.
         bodies.drive(id, 0.0, 0.0, 0.0, false, false);
         bodies.advance(1.0 / 60.0);
         assert!((the(&bodies, id).live.as_ref().unwrap().surf_base - 1.0).abs() < 0.01);
+        let tile = the(&bodies, id).live.as_ref().unwrap().surf_cell;
         // Drop vertically inside the same 4-cell tile without calling place().
         {
             let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
@@ -3975,14 +4018,28 @@ pub mod tests {
         }
         bodies.drive(id, 0.0, 0.0, 0.0, false, false);
         bodies.advance(1.0 / 60.0);
+        assert_eq!(the(&bodies, id).live.as_ref().unwrap().surf_cell, tile, "the drop must stay inside one 4-cell tile");
         assert!((the(&bodies, id).live.as_ref().unwrap().surf_base - 0.64).abs() < 0.01, "dropping into same tile must recompute elevation check: surf_base={}", the(&bodies, id).live.as_ref().unwrap().surf_base);
 
-        // 3. place() preserves boost_fuel instead of refilling it to 1.0.
-        bodies.list.iter_mut().find(|b| b.id == id).unwrap().live.as_mut().unwrap().boost_fuel = 0.25;
+        // 3. place() preserves boost_fuel instead of refilling it to 1.0, and forgets a roll-over in progress
+        // (`overturned` latches once past 0.35 s; a car put down upright must not carry it).
+        {
+            let live = bodies.list.iter_mut().find(|b| b.id == id).unwrap().live.as_mut().unwrap();
+            live.boost_fuel = 0.25;
+            live.overturned = 1.0;
+        }
         let p = spot(&bodies, id);
         assert!(bodies.place(id, p, [0.0, 0.0, 0.0, 1.0]));
         let fuel = the(&bodies, id).live.as_ref().unwrap().boost_fuel;
         assert!((fuel - 0.25).abs() < 1e-4, "place() must preserve boost_fuel: got {fuel}");
+        assert_eq!(the(&bodies, id).live.as_ref().unwrap().overturned, 0.0, "place() must clear a roll-over in progress");
+
+        // 4. A drive_aux call that leaves wetness or surface grip out (NaN, as mover.ts and world.mjs now send them)
+        // keeps what the core held: a boost-only call no longer dries the rain grip (#333 latent).
+        assert!(bodies.drive_aux(id, 0.0, 0.8, 1.2));
+        assert!(bodies.drive_aux(id, 1.0, f32::NAN, f32::NAN));
+        let live = the(&bodies, id).live.as_ref().unwrap();
+        assert!(live.boost_ask && (live.wetness - 0.8).abs() < 1e-6 && (live.surface_grip - 1.2).abs() < 1e-6, "omitted fields keep their values: wet {} grip {}", live.wetness, live.surface_grip);
     }
 
     /// Item 6 (#333): core reports `steer_rad` in LIVE records for rolling vehicles (matching physics angle

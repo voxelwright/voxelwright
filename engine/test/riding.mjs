@@ -180,7 +180,7 @@ console.log('7. core-reported wheel steering angle')
   // 8. AWD burnout spins and smokes only rear (!steers) wheels while holding front (steers) wheels locked (#333 item 7).
   console.log('8. AWD burnout locks front wheels and spins/smokes only rears')
   renderer.clear()
-  renderer.step(1 / 60, [{ ...wv, id: 888, fwdSpeed: 0, burnout: 0.9, steerRad: 0 }], () => road * M)
+  renderer.step(1 / 60, [{ ...wv, id: 888, fwdSpeed: 0, burnout: 0.9, pinned: true, steerRad: 0 }], () => road * M)
   const ws = renderer.state.get(888)?.wheels ?? []
   const rearRolls = ws.filter((_, i) => !making.motor.feet[i].steers).map((w) => w.roll)
   const frontRolls = ws.filter((_, i) => making.motor.feet[i].steers).map((w) => w.roll)
@@ -188,6 +188,12 @@ console.log('7. core-reported wheel steering angle')
     rearRolls.length === 2 && rearRolls.every((r) => r > 0.3) && frontRolls.length === 2 && frontRolls.every((r) => r === 0),
     `AWD burnout spins rears (${rearRolls.map((r) => r.toFixed(2)).join(', ')}) and locks fronts (${frontRolls.map((r) => r.toFixed(2)).join(', ')})`,
   )
+  // The burnout look outlasts the core's own burnout (charge decay, rolling away): once the core lets the front wheels
+  // go they roll with the road again (#349 review).
+  renderer.clear()
+  renderer.step(1 / 60, [{ ...wv, id: 889, fwdSpeed: 30, burnout: 0.9, pinned: false, steerRad: 0 }], () => road * M)
+  const freed = (renderer.state.get(889)?.wheels ?? []).filter((_, i) => making.motor.feet[i].steers).map((w) => w.roll)
+  check(freed.length === 2 && freed.every((r) => r > 0), `front wheels roll once the core ends its burnout (${freed.map((r) => r.toFixed(3)).join(', ')})`)
 
   // Living.ts burnout smoke and skidmarks also fire only for rear (!steers) wheels on AWD Prius.
   const tracks = [], smokes = [], lifted = new Set()

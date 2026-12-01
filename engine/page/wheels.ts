@@ -170,6 +170,8 @@ export interface WheelVehicle {
   slip?: number
   drifting?: boolean
   burnout?: number
+  /** The core is in a burnout itself and pins the steering wheels (living.rs `in_burnout`). */
+  pinned?: boolean
   decel?: number
   /** Bitmask (`0..15`) of detached wheels (`1 << footIndex`); omitted or 0 keeps all wheels rendered. */
   detachedWheels?: number
@@ -826,6 +828,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
         const handbrake = v.handbrake ?? false
         const slip = v.slip ?? 0
         const burnout = v.burnout ?? 0
+        const pinned = v.pinned ?? false
         const decel = v.decel ?? 0
 
         // Use the physics core's reported steering angle (radians) directly; fall back to steerInput * steerLimit
@@ -978,7 +981,8 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
           // During a burnout the core pins front steering brakes and spins only the rear wheels (#333).
           let omega = fwdSpeed / Math.max(1.5, radius)
           if (burnout > 0.05) {
-            omega = !foot.steers ? Math.max(omega, 18 + burnout * 20) : 0
+            if (!foot.steers) omega = Math.max(omega, 18 + burnout * 20)
+            else if (pinned) omega = 0
           } else if (foot.drives && slip > 0.25 && throttle > 0.35) {
             omega += slip * 12 * Math.sign(throttle)
           } else if (!foot.steers && handbrake && throttle <= 0.15) {
