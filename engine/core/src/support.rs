@@ -5200,4 +5200,46 @@ fell.push(format!("at {x} {z}: {unheld} cells of materials {kinds:?} are not hel
             assert_eq!(fell, 0, "a small blast high on a tall tower standing on {name} must not bring it down ({fell} blocks came loose)");
         }
     }
+
+    #[test]
+    fn tall_far_loose_shears_a_tower_on_ground_blocks() {
+        // The other side of the ground face (#332): a tower on real ground blocks (`count == 0`) whose legs are blown
+        // out at floors 13..16 down to 12 of its 36 columns must still come down above the cut. A full ground face keeps
+        // the base from reading as overloaded; it must not keep a severed tower standing.
+        for (ground_mat, name) in [(EARTH, "earth"), (ASPHALT, "asphalt")] {
+            let (nx, ny, nz) = (32usize, 32usize, 32usize);
+            let mut region = Region::new([0, 0, 0], [nx, ny, nz]);
+            let mut count = vec![0u8; nx * ny * nz];
+            let g_kind = crate::kinds::kind(ground_mat, 0);
+            let concrete = crate::kinds::kind(CONCRETE, 1);
+            for i in 0..2 * nx * nz {
+                region.cells[i] = g_kind;
+            }
+            for by in 2..ny {
+                for bz in 6..12 {
+                    for bx in 6..12 {
+                        if (13..16).contains(&by) && (bx + bz) % 3 != 0 {
+                            continue;
+                        }
+                        let i = bx + nx * (bz + nz * by);
+                        region.cells[i] = concrete;
+                        count[i] = 64;
+                    }
+                }
+            }
+            let blocks = Blocks { region, count, by: 8 };
+            let overburden = vec![0u32; nx * nz];
+            let loose = tall_far_loose(&blocks, &overburden, &[([9 * 8, 14 * 8, 9 * 8], 32)]);
+            let (mut n, mut of) = (0, 0);
+            for by in 16..ny {
+                for bz in 6..12 {
+                    for bx in 6..12 {
+                        of += 1;
+                        n += loose[bx + nx * (bz + nz * by)] as usize;
+                    }
+                }
+            }
+            assert_eq!(n, of, "a tower on {name} sheared at floors 13..16 must come down above the cut: {n} of {of} came loose");
+        }
+    }
 }
