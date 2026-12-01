@@ -320,7 +320,7 @@ The panel also has an hour fader, weather buttons, graphics presets (Low, Medium
 The site's navigation stands in the city as things you would see from the park (`engine/sf/boards.json`, read by `engine/page/boards.ts`):
 
 - **Lettering boards** (BLOG, EXPLORE) are cells of the world: panels and posts with lamp letters that strike and warm up one by one at dusk (`engine/page/letterlight.ts`). Every tool breaks them and reset lays them again. Beyond 400 m they are drawn as a picture of their own face so they stay readable.
-- **Logos** are company signs on tower roofs (`engine/page/logos.ts`), lit at night. They are not cells, so nothing breaks them.
+- **Logos** are company signs on tower roofs (`engine/page/logos.ts`), lit at night. They are not cells, so nothing breaks them. X, LinkedIn and Twitch lead to the owner's pages there; GitHub, between Twitch and X, leads to [this repository](https://github.com/voxelwright/voxelwright).
 - **Digital** boards are LED billboards that show words, an image or a video (`engine/page/screens.ts`). `boards.json` lists none.
 - **The banner** is cloth towed by a small plane flying a long round over the bay.
 

@@ -171,6 +171,29 @@
       "mount": "roof"
     },
     {
+      "id": "github",
+      "name": "GitHub",
+      "type": "logo",
+      "logo": "github",
+      "building": [
+        529049,
+        670226
+      ],
+      "at": [
+        529049,
+        1480,
+        670226
+      ],
+      "facing": 0,
+      "turn": 296.1,
+      "size": 27,
+      "content": {
+        "text": "GitHub"
+      },
+      "to": "https://github.com/voxelwright/voxelwright",
+      "mount": "roof"
+    },
+    {
       "id": "explore",
       "name": "Explore",
       "type": "lettering",

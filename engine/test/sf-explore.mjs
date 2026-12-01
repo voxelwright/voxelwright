@@ -87,14 +87,14 @@ const open = async (options, { hosted = false, slow = false, early = false, quer
   return { context, page, realm, lift, from, shown }
 }
 const at = (realm) => realm.evaluate(() => { const w = globalThis.engine.boards.where('explore'); return w && { x: w.x, y: w.y, wide: w.wide, high: w.high, tall: w.tall } })
-/** What of the first view is wholly in the picture (4 px in from its edges): BLOG, the three logos, EXPLORE, the banner's cloth and the Pyramid from 120 m up to its spire's tip, 30 m across (sf-towers.mjs); and whether BLOG is clear of the credits' key. */
+/** What of the first view is wholly in the picture (4 px in from its edges): BLOG, the four logos, EXPLORE, the banner's cloth and the Pyramid from 120 m up to its spire's tip, 30 m across (sf-towers.mjs); and whether BLOG is clear of the credits' key. */
 const framed = async (realm) => realm.evaluate(({ towers }) => {
   const b = globalThis.engine.boards, p = b.plane?.box, key = document.querySelector('#first .credits')?.getBoundingClientRect(), t = towers.landmarks
   const box = (id) => { const w = b.where(id); return w && { x0: w.x - w.wide / 2, y0: w.y - w.high / 2, x1: w.x + w.wide / 2, y1: w.y + w.high / 2 } }
   const whole = (r) => !!r && r.x0 >= 4 && r.y0 >= 4 && r.x1 <= innerWidth - 4 && r.y1 <= innerHeight - 4
   // (TOWERS' box is the middle 10 m of its body, for its windows' light; the body is about 30 m across 120 m up.)
   const pyramid = t.pyramid && t["pyramid's spire"] && { x0: t.pyramid.x0 - (t.pyramid.x1 - t.pyramid.x0), y0: t["pyramid's spire"].y0, x1: t.pyramid.x1 + (t.pyramid.x1 - t.pyramid.x0), y1: t.pyramid.y1 }
-  const all = { blog: box('blog'), x: box('x'), linkedin: box('linkedin'), twitch: box('twitch'), explore: box('explore'), banner: p && { x0: p.x0, y0: p.y0, x1: p.x1, y1: p.y1 }, pyramid }
+  const all = { blog: box('blog'), x: box('x'), linkedin: box('linkedin'), twitch: box('twitch'), github: box('github'), explore: box('explore'), banner: p && { x0: p.x0, y0: p.y0, x1: p.x1, y1: p.y1 }, pyramid }
   const out = Object.entries(all).filter(([, r]) => !whole(r)).map(([id, r]) => (r ? `${id} at ${Math.round(r.x0)},${Math.round(r.y0)} to ${Math.round(r.x1)},${Math.round(r.y1)}` : `${id} not seen`))
   const blog = all.blog, under = !!blog && !!key && blog.x0 < key.right && blog.x1 > key.left && blog.y0 < key.bottom && blog.y1 > key.top
   return { out, under }
@@ -180,7 +180,7 @@ const thereAndBack = async (options, phone) => {
   /** What of the first view a pointer opens: over each board that leads somewhere, and EXPLORE, the picture's cursor is a hand. */
   const clickable = async () => {
     const out = []
-    for (const id of ['blog', 'x', 'linkedin', 'twitch', 'explore']) { const w = await realm.evaluate((id) => globalThis.engine.boards.where(id), id); if (!w) { out.push(`${id} unseen`); continue } await page.mouse.move(w.x, w.y); await page.waitForTimeout(60); if (!(await realm.evaluate(() => document.querySelector('canvas').style.cursor === 'pointer'))) out.push(id) }
+    for (const id of ['blog', 'x', 'linkedin', 'twitch', 'github', 'explore']) { const w = await realm.evaluate((id) => globalThis.engine.boards.where(id), id); if (!w) { out.push(`${id} unseen`); continue } await page.mouse.move(w.x, w.y); await page.waitForTimeout(60); if (!(await realm.evaluate(() => document.querySelector('canvas').style.cursor === 'pointer'))) out.push(id) }
     await page.mouse.move(5, 5)
     return out
   }
@@ -239,7 +239,7 @@ const thereAndBack = async (options, phone) => {
     check(back.first && !back.engaged && back.state === 'idle' && !back.controls.length && back.fold && back.landing && !back.on && back.called && back.cue === null && !back.cues, `the first view again: the controls hidden${back.controls.length ? ` (but ${back.controls.join(', ')})` : ''}, no cue left (${back.cue ?? 'none offered'}, ${back.cues} seen), the settings key there, the first view's mode live: ${back.landing}, no body, the board idle (${back.state}), the banner kept in the picture: ${back.called}`)
     check(words.filter((t) => t === 'engaged').length === 1 && words.filter((t) => t === 'back').length === 1 && words.lastIndexOf('back') > words.lastIndexOf('engaged'), `the host is told \`engaged\` then \`back\` (${words.join(', ')})`)
     const shut = await clickable()
-    check(!shut.length, `the boards a pointer opens are open again: BLOG, X, LinkedIn, Twitch, EXPLORE${shut.length ? ` (not ${shut.join(', ')})` : ''}`)
+    check(!shut.length, `the boards a pointer opens are open again: BLOG, X, LinkedIn, Twitch, GitHub, EXPLORE${shut.length ? ` (not ${shut.join(', ')})` : ''}`)
     const again1 = await settledShot('back-after', before.phase)
     const apart = await differ(before.png, again1.png)
     results[`back-${size}`] = { flight: { frames: out.between, seconds: round(out.took, 2), farM: Math.round(out.far) }, picture: apart }
@@ -753,7 +753,7 @@ try {
       await nf.context.close()
     }
     // The whole first view on the phone, as it was asked for (#450: aa429ad8's cut BLOG at the left, and Twitch and the
-    // Pyramid were out of it): BLOG, the three logos, EXPLORE, the banner and the Pyramid in the picture, and still when a tap leans
+    // Pyramid were out of it): BLOG, the four logos, EXPLORE, the banner and the Pyramid in the picture, and still when a tap leans
     // the eye to the board. (The banner's plane is kept in the picture on its round: waited for, a few seconds at most.)
     await until(realm, () => { const p = globalThis.engine.boards.plane?.box; return !!p && p.x0 >= 4 && p.x1 <= innerWidth - 4 }, 20_000)
     const restP = await framed(realm)
@@ -762,7 +762,7 @@ try {
     const once = await realm.evaluate(() => ({ state: globalThis.engine.explore.state, hint: document.querySelector('#explore-hint').textContent, engaged: globalThis.engine.first.engaged }))
     const leanP = await framed(realm)
     await page.screenshot({ path: join(shots, 'armed-390x844.png') })
-    check(!restP.out.length && !leanP.out.length && !restP.under && !leanP.under, `the phone's first view holds BLOG, X, LinkedIn, Twitch, EXPLORE, the banner and the Pyramid whole${restP.out.length ? `; out of it: ${restP.out.join(', ')}` : ''}${leanP.out.length ? `; leaning to the board, out of it: ${leanP.out.join(', ')}` : ', and so it does leaning to the board'}${restP.under || leanP.under ? '; BLOG is under the credits key' : ''}`)
+    check(!restP.out.length && !leanP.out.length && !restP.under && !leanP.under, `the phone's first view holds BLOG, X, LinkedIn, Twitch, GitHub, EXPLORE, the banner and the Pyramid whole${restP.out.length ? `; out of it: ${restP.out.join(', ')}` : ''}${leanP.out.length ? `; leaning to the board, out of it: ${leanP.out.join(', ')}` : ', and so it does leaning to the board'}${restP.under || leanP.under ? '; BLOG is under the credits key' : ''}`)
     w = await at(realm)
     await page.touchscreen.tap(w.x, w.y)
     const in2 = await until(realm, () => globalThis.engine.explore.state === 'in' && globalThis.engine.me.feet, 60_000)
