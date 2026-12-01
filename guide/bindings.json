@@ -1015,5 +1015,22 @@
     "engine/probe/gpu.ts": "lines:^export const NEAR|^export function (viewProjection|camera|chance)\\(",
     "engine/page/neighborhood.ts": "lines:^function yawQuat\\(",
     "engine/core/src/lib.rs": "lines:pub extern \"C\" fn living_walk\\("
+  },
+  ".agents/skills/game-mechanics/SKILL.md": {
+    "engine/rules/things.mjs": "lines:^const (MADE_MOST|LINES_MOST|WEDGED|COURSE_MOST|TUNE)|^  const over = ",
+    "engine/rules/blows.mjs": "lines:^const (BOX|SPEED|OWN_THROW|PUSH_MOST|BLAST_MOST|CARRIED) ",
+    "engine/rules/hands.mjs": "lines:^const (OFFERS_MOST|GIRTH|ARM|SHOWS_MOST) ",
+    "engine/rules/bodies.mjs": "lines:^export const CAN |^const SLOWEST ",
+    "engine/rules/run.mjs": "lines:^export const (RULES_MOST|SOURCE_MOST) |^const (START_MOST|STRIKES|BEAT) ",
+    "engine/core/src/kinds.rs": "lines:fn (weighs_own|breaks_at|burns|bears|leans)\\(",
+    "engine/page/link.ts": "lines:if \\(!ask\\.blast && !ask\\.ignite"
+  },
+  ".agents/skills/game-design/SKILL.md": {
+    "engine/rules/hands.mjs": "lines:Nothing here knows what an action is for",
+    "engine/rules/bodies.mjs": "lines:^export const CAN ",
+    "engine/make/director.mjs": "lines:^export const WISH ",
+    "engine/make/rules.mjs": "lines:^export const FIRST ",
+    "engine/door.mjs": "lines:^const LIMITS = ",
+    "engine/core/src/kinds.rs": "lines:fn (weighs_own|breaks_at|burns)\\("
   }
 }
