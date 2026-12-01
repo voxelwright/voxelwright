@@ -3260,7 +3260,9 @@ export function street(o: {
         continue
       }
       if (c.thrown) { if (lastEye && Math.hypot(w.at[0] - lastEye[0], w.at[2] - lastEye[2]) > (c.crashed ? 1800 : DRIVEN * 1.5)) sleep(c); continue }
-      const moved = Math.hypot(w.at[0] - c.x, w.at[2] - c.z) > 25
+      // A car cut where it stands (#332) is let go of its slot as one driven off is: put to sleep in it, the slot drew
+      // the whole car there again.
+      const moved = Math.hypot(w.at[0] - c.x, w.at[2] - c.z) > 25 || o.alive.carved(c.thing)
       if (moved || o.alive.riding === c.thing) {
         releaseParkedSlot(c, true)
         // Once the player leaves an ambient street car and moves far away, retire it back to sleep (#255).

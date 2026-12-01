@@ -23,7 +23,7 @@ Key hardware mechanisms:
 
 ## AoS vs SoA, hot/cold splitting, and branches
 
-- **Structure of Arrays (SoA).** When a loop touches 2 fields of a 16-field entity, AoS pulls all 16 fields through L1/L2. SoA keeps each field contiguous so cold arrays are never fetched at all (Fabian `node9.html`). Even better, SoA feeds 4-wide `v128` SIMD directly without gathers or transposes (see `engine/core/src/solver.rs`).
+- **Structure of Arrays (SoA).** When a loop touches 2 fields of a 16-field entity, AoS pulls all 16 fields through L1/L2. SoA keeps each field contiguous so cold arrays are never fetched at all (Fabian `node9.html`). Even better, SoA feeds 4-wide `v128` SIMD directly without gathers or transposes (see `engine/core/src/joints.rs`).
 - **When AoS wins.** If every access touches all fields of one random element at once (e.g. random lookup by ID), AoS keeps all needed fields on one cache line while SoA hits N separate cache lines. Match layout to the dominant access pattern.
 - **Hot/cold splitting.** Keep frequently tested fields (position, bounding radius, active bitset) compact and separate from rare metadata (debug labels, audio tags, spawn provenance).
 - **Branches and polymorphism.** Agner Fog (p. 44): branch mispredictions cost 15–25 cycles. Fabian (`node10.html`) measured **4.40 ms** on random branching vs **1.15 ms** on sorted branching (3.8×), but only **0.80 ms vs 0.76 ms** when the body was trivial enough for the compiler to emit conditional moves — measure before sorting. Casey Muratori (`computerenhance.com`) measured virtual dispatch over pointers at **~35 cycles/shape**, flattened enum + `switch` at **24 cycles/shape** (1.5×), and a data-table branchless form at **3.0–3.5 cycles/shape** (**10×**).
@@ -35,7 +35,7 @@ Key hardware mechanisms:
 - Process 4 items in parallel (`f32x4` / `i32x4` over SoA lanes) rather than packing `[x, y, z, 0]` into one vector, which wastes 25% of lanes and forces horizontal shuffles (Fabian `node9.html`: ~4× speedup on 4-wide particle updates).
 - Reference implementations in our core:
   - `engine/core/src/fine.rs`: `u16x8_eq` + `i32x4_add` for 3D prefix sums.
-  - `engine/core/src/solver.rs` and `engine/core/src/joints.rs`: explicit `f32x4` SoA vector/quaternion kernels gated by `#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]` with bit-compatible scalar fallbacks for native tests.
+  - `engine/core/src/joints.rs`: explicit `f32x4` SoA vector/quaternion kernels gated by `#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]` with bit-compatible scalar fallbacks for native tests.
 
 ## Rust for Wasm: codegen, allocations, and binary size
 

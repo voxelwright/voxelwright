@@ -1,6 +1,6 @@
 ---
 name: claude-code-headless
-description: How Voxelwright runs the official Claude Code binary once, without tools, for a single reply that is treated as data (engine/make/model.mjs, #220). Flags, what the binary adds to the context by itself, the result's form, measured times and costs, and limits. Load before changing how the maker runs a model, or before running `claude -p` from any other Voxelwright code.
+description: "How Voxelwright runs the official Claude Code binary once, without tools, for a single reply that is treated as data (engine/make/model.mjs, #220). Flags, what the binary adds to the context by itself, the result's form, measured times and costs, and limits. Load before changing how the maker runs a model, or before running `claude -p` from any other Voxelwright code."
 ---
 
 # Claude Code, headless, for one reply

@@ -39,8 +39,13 @@ Numbers are from opened sources in [../sources.md](../sources.md) unless marked 
    piece over `APART = 24 000` cells that is not tall and thin is cut by `parts` into Voronoi cells with centres
    `PART = 48` cells apart (a room's width, so walls and floors fall as panels); centres come from `hash3` of
    the grid, so every machine cuts the same way.
-3. **Bodies breaking.** A non-living body breaks when its largest single-touch speed change (`knock`) passes
-   `breaks_at(stuff) × (1 + broken)`; vehicles spend a wear reserve (`crumple`). `shatter` cuts it into
+3. **Bodies breaking.** A non-living body breaks when its hardest knock passes `breaks_at(stuff) × (1 + broken)`.
+   The knock is a face's whole push as a speed change, over how many places carry it (`Body::carried`): 1 for a
+   corner, `EDGE = 2.5` for a whole edge, `FLAT = 3.5` for a whole face, by how much of the body's breadth the
+   touches that pushed span and not by how many they are (a block lying on the road and struck on one corner
+   has its other touches there yet, pushing nothing). Brick breaks landing flat at 150 cells/s, on an edge at 110, on a
+   corner at 50; a 20 × 3 × 20 concrete slab at 220, 190 and 70
+   (`contacts::masonry_breaks_at_the_speeds_it_did_flat_on_an_edge_and_on_a_corner`); vehicles spend a wear reserve (`crumple`). `shatter` cuts it into
    `count / 40` parts, clamped 2 to 5, around seeds chosen by `hash3`; each part gets `v + ω × r` plus 6 cells/s
    outward and the parent's spin; parts under 4 cells, and small parts once the small budget is spent, are dust.
    Nothing under `WHOLE = 12` cells breaks.
@@ -67,7 +72,7 @@ Numbers are from opened sources in [../sources.md](../sources.md) unless marked 
 | Small debris (under `SMALL` cells) | 32 phone, 72 tablet, `DEBRIS = 120` desktop | `debris_small_limit` |
 | Rigid pieces per crush | `CRASH_LUMPS = 3` | `crush` |
 | Bodies turned to cells per call | 2 to 6 by tier and count | `advance` `rest_budget` |
-| Oldest debris retired for new | any unheld, unjointed, non-living | `retire_oldest_debris` |
+| Oldest debris retired for new | any unheld, unjointed, non-living, not made in the same call or cut | `retire_oldest_debris_but` |
 | Put down regardless | `OLD = 8` s if slow, 24 s always | `Bodies::step` |
 | Support work per call | 50 000 ops | `advance` |
 | Page rubble | 16 slabs of 256 boxes, one burst a slab (oldest replaced); asleep sinks from 38 s, gone at 50 s; no readback | `avbd-rubble.ts` |

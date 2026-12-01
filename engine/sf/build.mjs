@@ -508,7 +508,7 @@ put('sf/index.html', page.replace('<title>Village engine</title>', `<title>${rea
 const MEMES = eggOverlay ? memes() : []
 const EGG_VIDEOS = eggOverlay ? [...landingVideos, 'matrix.m4a', ...MEMES.map((m) => `${m.id}.mp4`)] : []
 const lockers = JSON.parse(readFileSync(join(root, 'sf/lockers.json'), 'utf8'))
-put('sf/eggs/lockers.json', JSON.stringify(eggOverlay ? lockers : lockers.filter((l) => ['matrix', 'roll', 'lives'].includes(l.egg))))
+put('sf/eggs/lockers.json', JSON.stringify(eggOverlay ? lockers : lockers.filter((l) => ['matrix', 'roll', 'lives', 'pdoom'].includes(l.egg))))
 put('sf/eggs/memes.json', JSON.stringify(MEMES))
 for (const file of EGG_VIDEOS) copyFileSync(join(eggOverlay, file), join(out, 'sf/eggs', file))
 

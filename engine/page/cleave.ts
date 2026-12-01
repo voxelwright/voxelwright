@@ -406,7 +406,9 @@ export async function createCleave(gpu: Gpu, format: GPUTextureFormat = gpu.scen
       return true
     },
     cancel() { if (phase === 'draw' || phase === 'aim') { phase = 'idle'; path.length = 0; cue('cancel') } },
-    // (a reset or a teleport: whatever was under way, the strike too, is over, and the picture is plain again)
+    // (a reset or a teleport, told by main.ts where it moves the eye by a jump (`jumpEye`), in any phase: whatever was
+    // under way, the strike too, is over, and the picture is plain again. Not guessed from how far the eye went: flying
+    // at speed goes as far, and lost the cut, #332)
     clear() {
       api.cancel()
       phase = 'idle'; t = 0; theta = 0; path.length = 0; cutDone = true; landed = false; ringsDone = true

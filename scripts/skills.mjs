@@ -114,6 +114,61 @@ function cmdLink() {
   console.log(`skills: linked ${linked}, removed ${removed}, ${skills.length} total`)
 }
 
+function frontmatterProblems(text, skillPath) {
+  const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)
+  if (!m) return [`${skillPath}: missing YAML frontmatter`]
+  const errors = []
+  const lines = m[1].split(/\r?\n/)
+  for (let i = 0; i < lines.length; i++) {
+    const match = lines[i].match(/^([A-Za-z0-9_-]+):\s*(.*)$/)
+    if (!match) continue
+    const [, key, raw] = match
+    const value = raw.trim()
+    if (/^[>|][+-]?$/.test(value)) {
+      while (i + 1 < lines.length && (/^\s+/.test(lines[i + 1]) || lines[i + 1].trim() === '')) i++
+      continue
+    }
+    if (value.startsWith('"')) {
+      if (value.length < 2 || !value.endsWith('"')) {
+        errors.push(`${skillPath}: frontmatter ${key} has an unclosed double quote`)
+      } else {
+        const inner = value.slice(1, -1)
+        let escaped = false
+        for (const ch of inner) {
+          if (escaped) { escaped = false; continue }
+          if (ch === '\\') { escaped = true; continue }
+          if (ch === '"') {
+            errors.push(`${skillPath}: frontmatter ${key} contains an unescaped double quote; escape it as \\"`)
+            break
+          }
+        }
+      }
+      continue
+    }
+    if (value.startsWith("'")) {
+      if (value.length < 2 || !value.endsWith("'")) {
+        errors.push(`${skillPath}: frontmatter ${key} has an unclosed single quote`)
+      } else if (value.slice(1, -1).replaceAll("''", '').includes("'")) {
+        errors.push(`${skillPath}: frontmatter ${key} contains an unescaped single quote; double it as '' or use double quotes`)
+      }
+      continue
+    }
+    const parts = value ? [value] : []
+    while (i + 1 < lines.length && /^\s+\S/.test(lines[i + 1])) {
+      i++
+      parts.push(lines[i].trim())
+    }
+    const plain = parts.join(' ').trim()
+    const hasColon = /:(?:\s|$)/.test(plain)
+    const hasHash = /(?:^|\s)#/.test(plain)
+    if (hasColon || hasHash) {
+      const what = hasColon && hasHash ? '": " and " #"' : hasColon ? '": "' : '" #"'
+      errors.push(`${skillPath}: frontmatter ${key} contains unquoted ${what} (YAML rejects or truncates it); wrap the value in double quotes`)
+    }
+  }
+  return errors
+}
+
 function cmdCheck() {
   const skills = listSkillDirs()
   const skillSet = new Set(skills)
@@ -124,13 +179,15 @@ function cmdCheck() {
     if (!existsSync(skillMd)) {
       errors.push(`.agents/skills/${name}: missing SKILL.md`)
     } else {
-      const meta = parseFrontmatter(readFileSync(skillMd, 'utf8'))
-      if (!meta) {
-        errors.push(`.agents/skills/${name}/SKILL.md: missing YAML frontmatter`)
-      } else {
-        if (!meta.name) errors.push(`.agents/skills/${name}/SKILL.md: missing frontmatter name`)
-        else if (meta.name !== name) errors.push(`.agents/skills/${name}/SKILL.md: frontmatter name "${meta.name}" differs from directory "${name}"`)
-        if (!meta.description) errors.push(`.agents/skills/${name}/SKILL.md: missing frontmatter description`)
+      const content = readFileSync(skillMd, 'utf8')
+      const relPath = `.agents/skills/${name}/SKILL.md`
+      const fmErrors = frontmatterProblems(content, relPath)
+      errors.push(...fmErrors)
+      const meta = parseFrontmatter(content)
+      if (meta) {
+        if (!meta.name) errors.push(`${relPath}: missing frontmatter name`)
+        else if (meta.name !== name) errors.push(`${relPath}: frontmatter name "${meta.name}" differs from directory "${name}"`)
+        if (!meta.description) errors.push(`${relPath}: missing frontmatter description`)
       }
     }
 

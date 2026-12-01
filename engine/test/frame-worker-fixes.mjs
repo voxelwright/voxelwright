@@ -998,6 +998,103 @@ await check('D19: told.ts readInto reuses Placed objects and tuples with zero pe
 })
 
 // ── D20: edits.ts clusterBoxes keeps distant rubble in separate batches ───────────────────────
+// ── #332: a carved BORN read off the wire: the top bit of its count of cells says carved, and is not a count ──
+await check('#332: a BORN record with the top bit of its cells set reads as carved, with its true count, through read and readInto', () => {
+  // One record as the core writes it (bodies.rs `born`): id, cells | carved << 31, size, com (floats), low (signed), faces (two words each).
+  const record = (id, cells, carved) => {
+    const w = new Uint32Array(2 + 11 + 2), f = new Float32Array(w.buffer), i = new Int32Array(w.buffer)
+    w.set([2, 13, id, (cells | (carved ? 0x80000000 : 0)) >>> 0, 42, 10, 18])
+    f.set([21.5, 4.25, 9], 7); i.set([690, -155, 4050], 10); w.set([0x01020304, 0x05060708], 13)
+    return w
+  }
+  const both = new Uint32Array([...record(7, 640, true), ...record(8, 900, false)])
+  for (const told of [toldMod.read(both), toldMod.readInto(both, toldMod.createToldScratch())]) {
+    assert.equal(told.born.length, 2)
+    const [cut, whole] = told.born
+    assert.deepEqual({ id: cut.id, cells: cut.cells, carved: cut.carved }, { id: 7, cells: 640, carved: true }, 'the cut one is carved, with 640 cells')
+    assert.deepEqual({ id: whole.id, cells: whole.cells, carved: whole.carved }, { id: 8, cells: 900, carved: false }, 'the other is not')
+    assert.deepEqual([cut.size, cut.com, cut.low, [...cut.faces]], [[42, 10, 18], [21.5, 4.25, 9], [690, -155, 4050], [0x01020304, 0x05060708]], 'and the rest of it reads as it was written')
+  }
+})
+
+// ── #332: a car cut and living on is told as carved on its births: its look goes for good, its rider stays ──
+await check('#332: a car the core tells as carved lets its look go for good, even before the look has come, and for a page that joins later', async () => {
+  const origDoc = globalThis.document
+  const origMatch = globalThis.matchMedia
+  const origAdd = globalThis.addEventListener
+  globalThis.document = makeFakeDoc()
+  globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
+  globalThis.addEventListener = () => {}
+  const hadSize = 'innerWidth' in globalThis
+  if (!hadSize) Object.assign(globalThis, { innerWidth: 1280, innerHeight: 720 })
+  // The sculpted look comes when this test says.
+  let sculpted = () => {}
+  setFineCarLoader(() => new Promise((done) => { sculpted = () => done({ cells: new Uint16Array(8).fill(12), size: [2, 2, 2] }) }), { clearCache: true })
+  try {
+    const pieces = new Map()
+    const piece = (id, cells) => ({ pos: [700, 160, 4060], rot: [0, 0, 0, 1], cell: 1, born: { id, cells, low: [690, 155, 4050], size: [45, 13, 20], com: [22, 6, 10], faces: new Uint32Array(0) }, destroy() {} })
+    const input = { held: () => false, turn: () => [0, 0], stick: [0, 0], push: () => () => {}, live: () => true, top: 'moving', locked: false, always() {}, use() {}, hold() {}, thumb: null, stickSide: 'left' }
+    const needs = (more) => ({
+      body: () => null, kind: () => 0, send: () => {}, wake: () => {}, piece: (id) => pieces.get(id),
+      look: () => ({ pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { id: 0, cells: 1, low: [0, 0, 0], size: [1, 1, 1], com: [0, 0, 0], faces: new Uint32Array(0) }, destroy() {} }),
+      // (riding, the drive hud lights its rows of bars)
+      input, hud: { panel: () => ({ ...makeFakeElement('div'), querySelectorAll: () => Array.from({ length: 12 }, () => makeFakeElement('i')) }), cue: () => ({ remove() {} }), card() {}, notice() {} },
+      pose: { x: 70, y: 18, z: 406, yaw: 0, pitch: 0 }, ground: () => 150, ...more,
+    })
+    const alive = living(needs({}))
+    const told = (extra) => ({ edits: [], born: [], gone: [], dust: [], broke: [], fire: null, moves: [], water: null, bursts: [], struck: [], live: [], figures: [], poses: [], ...extra })
+    const born = (id, cells, carved) => ({ id, cells, carved, size: [45, 13, 20], com: [22, 6, 10], low: [690, 155, 4050], faces: new Uint32Array(0) })
+    const made = async (id) => {
+      const p = alive.spawn(car([700, 160, 4060]))
+      pieces.set(id, piece(id, 900))
+      alive.heard({ words: new Uint32Array(0), spawned: id }, told({ born: [born(id, 900, false)] }))
+      return p
+    }
+    const cut = await made(7), charred = await made(8)
+    alive.mount(cut)
+    assert.equal(alive.riding, cut, 'someone rides the one to be cut')
+    // Cut before its look has come: the core tells it as carved; the other is born again, charred, not carved.
+    alive.heard({ words: new Uint32Array(0) }, told({ born: [born(7, 640, true), born(8, 900, false)] }))
+    assert.ok(alive.carved(cut) && !alive.carved(charred), 'the cut one is carved, the charred one not')
+    sculpted()
+    for (let i = 0; i < 50 && !alive.look(charred).parts.length; i++) await new Promise((r) => setTimeout(r, 10))
+    assert.ok(alive.look(charred).parts.length > 0, 'the charred one wears its look when it comes')
+    assert.equal(alive.look(cut).parts.length, 0, 'the cut car never wears the look of the whole of it')
+    assert.ok(!cut.fine && !cut.kept && !cut.finePending && !cut.wheelProfile, 'nor keeps its parts or wheels as if it might (main.ts reads them as a fine look)')
+    assert.ok(cut.alive && alive.things.includes(cut) && alive.riding === cut, 'it lives on, and its rider rides on')
+    assert.deepEqual(cut.eye, [19, 7, 5.5], 'the eye is under its own roof, not the look\'s')
+    alive.mount(null)
+    // Its piece is made again on its next birth (main.ts, after `heard`): drawn as its own cells, its lamps are the
+    // thing's (off, got off), not left for pieces.ts to light as any lamp.
+    pieces.set(7, piece(7, 640))
+    alive.frame(1 / 60)
+    assert.deepEqual(pieces.get(7).lamps, [0, 0, 0, cut.motor.front + 1], 'the cut car\'s piece made again has its lamps off')
+
+    // A page that joins later hears the world's births before it is told which body is which thing (serve.mjs).
+    let lookFetches = 0
+    const controls = { scheme: 'drive', motor: { front: 0, grip: 1.3, power: 60, top: 200, steer: 0.55, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 120, feet: [] }, seats: [[19.5, -2.2, 5.5]], size: [42, 10, 18], eye: [19, 10, 5.5], bare: { seats: [[19.5, -5.2, 5.5]], eye: [19, 7, 5.5] }, fine: [{ size: [2, 2, 2], per: 4, low: [0, 0, 0], kept: 'a'.repeat(64) }] }
+    let onliving = null
+    const world = { base: '', fetch: async () => { lookFetches++; return { ok: true, arrayBuffer: async () => new Uint16Array(8).fill(12).buffer } }, drive() {}, ride() {}, set onliving(f) { onliving = f } }
+    const joiner = living(needs({ world, made: () => ({ all: new Map([['car-1', { name: 'car', box: [690, 155, 4050, 732, 165, 4068], controls }]]) }) }))
+    pieces.set(21, piece(21, 640))
+    joiner.heard({ words: new Uint32Array(0) }, told({ born: [born(21, 900, false), born(21, 640, true)] }))
+    onliving({ thing: 'car-1', body: 21 })
+    const late = joiner.things.find((t) => t.ref === 'car-1')
+    assert.ok(late && joiner.carved(late), 'the joiner knows its car is carved')
+    await new Promise((r) => setTimeout(r, 30))
+    assert.equal(joiner.look(late).parts.length, 0, 'and does not wear its look')
+    assert.equal(lookFetches, 0, 'nor fetches it')
+    assert.ok(!late.kept, 'nor keeps its parts')
+    assert.deepEqual(late.eye, [19, 7, 5.5], 'its eye is the cut car\'s')
+  } finally {
+    if (!hadSize) { delete globalThis.innerWidth; delete globalThis.innerHeight }
+    setFineCarLoader(null, { clearCache: true })
+    globalThis.document = origDoc
+    globalThis.matchMedia = origMatch
+    globalThis.addEventListener = origAdd
+  }
+})
+
 await check('D20: edits.ts clusterBoxes splits distant rubble while merging nearby rubble', async () => {
   assert.equal(typeof editsMod.clusterBoxes, 'function', 'edits.ts exports clusterBoxes')
   const items = [

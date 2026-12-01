@@ -49,17 +49,24 @@ import {
   BANNER_MESSAGES,
   clothFacingCos,
   clothLengthScale,
+  computeFormationPos,
   FlightTrail,
   FlipWatcher,
   maneuverForText,
   MessageDeck,
   pickSkyscraper,
   planeQuat,
+  planGoblinAttack,
   planNearMiss,
   planPivot,
+  sampleBarrelRoll,
+  sampleClanker,
   sampleClimb,
+  sampleGoblinAttack,
   sampleNearMiss,
   samplePivot,
+  sampleStartupStall,
+  type GoblinAttackPlan,
   type ManeuverKind,
   type NearMissPlan,
   type PivotPlan,
@@ -368,7 +375,21 @@ export interface BannerPlane {
   hold: number | null
   /** Direction along its round: 1 (forward) or -1 (reversed via Pivot). */
   dir: 1 | -1
+  readonly piece: Piece
   readonly cloth: Screen
+  readonly fwd: readonly [number, number, number]
+  readonly rot: readonly [number, number, number, number]
+  readonly baseCell: number
+  /** Current dynamic scale multiplier including distance scaling during tower swoops and Peptides. */
+  readonly currentScale: number
+  /** Temporary speed multiplier (1 normal; boosted by Locked in / Peptides). */
+  speedMul: number
+  /** Temporary visual scale multiplier (1 normal; juiced to 1.6x by Peptides). */
+  scaleMul: number
+  /** Hides the default tow-plane mesh & banner (cell = 0, cloth/line hidden) while a custom craft piece (Goblin glider) flies in its place. */
+  hiddenCraft: boolean
+  /** Optional V-formation assignment (Founder mode): smoothly joins and breaks away from `leader`. */
+  formation: { leader: BannerPlane; slot: 1 | 2; blend: number } | null
   call(on: boolean): void
   readonly called: boolean
   readonly inView: boolean
@@ -386,10 +407,18 @@ export interface BannerPlane {
   readonly readable: boolean
   /** What text is currently shown on the cloth (its own rotating SF-ism or an external sign override), or null for image/video/blank. */
   readonly text: string | null
+  /** Temporarily displays custom text on this plane's cloth (P(doom) countdown, valuation flash), or null to restore its own SF-ism. */
+  overrideText(text: string | null): void
   /** Currently active click maneuver, or null while cruising. */
   readonly maneuver: ManeuverKind | null
-  /** Triggers the click maneuver matching the current banner text (Pivot, Hill climbing, Directionally very bad, or an aileron roll). */
-  trigger(): ManeuverKind
+  /** Normalized progress (0..1) of the active maneuver, or 0 while cruising. */
+  readonly maneuverProgress: number
+  /** Active Goblin mode swoop plan (tower & bomb target) while flying `goblin-swoop`, or null. */
+  readonly goblinPlan: GoblinAttackPlan | null
+  /** Smoke cue driven by active flight maneuvers (Clanker sputter, Startup stall smoke / relight). */
+  readonly smokeHint: 'none' | 'sputter' | 'stall' | 'relight'
+  /** Triggers the click maneuver matching the current banner text (or `forcedKind`, defaulting to a real helical barrel roll). */
+  trigger(forcedKind?: ManeuverKind): ManeuverKind
   /** Starts its round from `start` now: the place is first shown, and where the plane is in the first picture should not be how long the page took to come. */
   begin(): void
 }
@@ -908,7 +937,10 @@ export async function boards(o: Needs): Promise<Boards> {
     | { kind: 'pivot'; t: number; plan: PivotPlan; endPhase: number; flipped: boolean }
     | { kind: 'climb'; t: number; duration: number; height: number }
     | { kind: 'near-miss'; t: number; plan: NearMissPlan; endPhase: number }
-    | { kind: 'roll'; t: number; duration: number }
+    | { kind: 'roll'; t: number; duration: number; radius: number; rollSign: 1 | -1 }
+    | { kind: 'clanker'; t: number; duration: number; step: number }
+    | { kind: 'startup-killed'; t: number; duration: number; drop: number }
+    | { kind: 'goblin-swoop'; t: number; plan: GoblinAttackPlan; endPhase: number }
 
   for (let idx = 0; idx < planeSpecs.length; idx++) {
     const { id, spec: towed, primary } = planeSpecs[idx]
@@ -924,6 +956,7 @@ export async function boards(o: Needs): Promise<Boards> {
 
     const ownContent: { text: string } = { text: initialMsgs[idx] ?? (towed.content && 'text' in towed.content ? towed.content.text : BANNER_MESSAGES[0]) }
     let overridden = false
+    let tempText: string | null = null
     let shownText: string | null = ownContent.text
     let lenScale = 1
     const applyClothContent = (content: Content | null) => {
@@ -932,6 +965,11 @@ export async function boards(o: Needs): Promise<Boards> {
       lenScale = clothLengthScale(txt, isUpright)
       cloth.aspect = lenScale > 1 ? baseAspect * lenScale : 0
       cloth.show(content)
+    }
+    const overrideText = (text: string | null) => {
+      tempText = text
+      if (overridden) return
+      applyClothContent(text === null ? ownContent : { text })
     }
     signs.add({
       id, kind: 'banner',
@@ -944,7 +982,7 @@ export async function boards(o: Needs): Promise<Boards> {
           // Ensure restoring our own text never collides with a message another plane picked while we were overridden.
           const collides = fleet.some((other) => other.id !== id && other.currentText() === ownContent.text)
           if (collides) ownContent.text = pickUnique(id, ownContent.text)
-          applyClothContent(ownContent)
+          applyClothContent(tempText === null ? ownContent : { text: tempText })
         } else {
           overridden = true
           applyClothContent(content)
@@ -1004,12 +1042,14 @@ export async function boards(o: Needs): Promise<Boards> {
     }
     const parts = (phase: number) => [
       point(phase, () => 0),
-      point(phase, (r) => r.body + r.gap),
-      point(phase, (r) => r.body + r.gap + 2 * r.half * lenScale),
+      point(phase, (r) => (r.body + r.gap) * scaleMul),
+      point(phase, (r) => (r.body + r.gap + 2 * r.half * lenScale) * scaleMul),
     ]
-    const trail = new FlightTrail(180)
+    const trail = new FlightTrail(200)
     const flipper = new FlipWatcher()
     let activeManeuver: ActiveManeuver | null = null
+    let activeProgress = 0
+    let smokeHint: 'none' | 'sputter' | 'stall' | 'relight' = 'none'
     let trailFade = 0
     let hoverWave = false
     let maneuverWaveOn = false
@@ -1017,15 +1057,22 @@ export async function boards(o: Needs): Promise<Boards> {
     let looked = 0
     let lastPos: [number, number, number] = [0, 0, 0]
     let lastFwd: [number, number, number] = [1, 0, 0]
+    let lastRot: [number, number, number, number] = [0, 0, 0, 1]
+    let lastScale = 1
+    let speedMul = 1
+    let scaleMul = 1
+    let hiddenCraft = false
+    let formation: { leader: BannerPlane; slot: 1 | 2; blend: number } | null = null
 
     const liveClothBox = () => {
       const rect = o.canvas.getBoundingClientRect(), v = o.view(), aspect = rect.width / Math.max(1, rect.height)
       let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
-      for (const s of [-1, 1]) for (const up of [-1, 1]) {
+      for (const s of [-1, 0, 1]) for (const up of [-1, 1]) {
+        const b = s === 0 ? 1 : 0
         const at = onPicture([
-          cloth.at[0] + cloth.hu[0] * s + cloth.hv[0] * up,
-          cloth.at[1] + cloth.hu[1] * s + cloth.hv[1] * up,
-          cloth.at[2] + cloth.hu[2] * s + cloth.hv[2] * up,
+          cloth.at[0] + cloth.hu[0] * s + cloth.bend[0] * b + cloth.hv[0] * up,
+          cloth.at[1] + cloth.hu[1] * s + cloth.bend[1] * b + cloth.hv[1] * up,
+          cloth.at[2] + cloth.hu[2] * s + cloth.bend[2] * b + cloth.hv[2] * up,
         ], v, aspect)
         if (!at) return null
         const x = rect.left + ((at.x + 1) / 2) * rect.width, y = rect.top + ((1 - at.y) / 2) * rect.height
@@ -1034,7 +1081,7 @@ export async function boards(o: Needs): Promise<Boards> {
       return { x0, y0, x1, y1 }
     }
     const boxAt = (phase: number) => {
-      if (phase === flownPlane.phase && (activeManeuver || trailFade > 0)) return liveClothBox()
+      if (phase === flownPlane.phase && (activeManeuver || trailFade > 0 || (formation && formation.blend > 0.001))) return liveClothBox()
       const [, a, b] = parts(phase), rect = o.canvas.getBoundingClientRect(), v = o.view(), aspect = rect.width / Math.max(1, rect.height)
       let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
       for (const end of [a, b]) for (const up of [-1, 1]) {
@@ -1052,7 +1099,8 @@ export async function boards(o: Needs): Promise<Boards> {
       let x0 = cb ? cb.x0 : Infinity, y0 = cb ? cb.y0 : Infinity, x1 = cb ? cb.x1 : -Infinity, y1 = cb ? cb.y1 : -Infinity
       if (pOn) {
         const px = rect.left + ((pOn.x + 1) / 2) * rect.width, py = rect.top + ((1 - pOn.y) / 2) * rect.height
-        const rad = Math.max(10, ((26 * piece.cell) / pOn.far / (2 * v.tanHalf)) * rect.height)
+        const cellRef = Math.max(piece.cell, now((r) => r.cell) * scaleMul)
+        const rad = Math.max(10, ((26 * cellRef) / pOn.far / (2 * v.tanHalf)) * rect.height)
         x0 = Math.min(x0, px - rad); y0 = Math.min(y0, py - rad); x1 = Math.max(x1, px + rad); y1 = Math.max(y1, py + rad)
       }
       if (!Number.isFinite(x0)) return null
@@ -1068,8 +1116,8 @@ export async function boards(o: Needs): Promise<Boards> {
       return !overlays().some((r) => box.x0 < r.right + 4 && box.x1 > r.left - 4 && box.y0 < r.bottom + 4 && box.y1 > r.top - 4)
     }
     const seedTrailFromOrbit = (d: 1 | -1) => {
-      const span = now((r) => r.body + r.gap + 2 * r.half * lenScale) * 1.35
-      trail.seed((dist) => point(flownPlane.phase, () => dist, d), span, 48)
+      const span = now((r) => r.body + r.gap + 2 * r.half * lenScale) * Math.max(1, scaleMul) * 1.45
+      trail.seed((dist) => point(flownPlane.phase, () => dist, d), span, 56, 0)
     }
     const seedTrailFromCurrent = (prevDir: 1 | -1) => {
       if (activeManeuver || trailFade > 0) {
@@ -1077,9 +1125,9 @@ export async function boards(o: Needs): Promise<Boards> {
       }
       seedTrailFromOrbit(prevDir)
     }
-    const trigger = (): ManeuverKind => {
+    const trigger = (forcedKind?: ManeuverKind): ManeuverKind => {
       if (flownPlane.hold !== null) return 'roll'
-      const kind = maneuverForText(shownText) ?? 'roll'
+      const kind: ManeuverKind = forcedKind ?? maneuverForText(shownText) ?? 'roll'
       const prevDir = dir
       const p0: [number, number, number] = [lastPos[0], lastPos[1], lastPos[2]]
       const fwd0: [number, number, number] = [lastFwd[0], lastFwd[1], lastFwd[2]]
@@ -1094,6 +1142,7 @@ export async function boards(o: Needs): Promise<Boards> {
         const fwd1: [number, number, number] = [(p1Ahead[0] - p1[0]) / f1Len, (p1Ahead[1] - p1[1]) / f1Len, (p1Ahead[2] - p1[2]) / f1Len]
         const plan = planPivot(p0, fwd0, p1, fwd1, now((r) => r.speed), Math.min(now((r) => r.half) * 0.65, 900))
         activeManeuver = { kind: 'pivot', t: 0, plan, endPhase, flipped: false }
+        activeProgress = 0
         trailFade = 1
         return 'pivot'
       }
@@ -1110,6 +1159,7 @@ export async function boards(o: Needs): Promise<Boards> {
           if (room > 600) climbH = Math.max(1200, Math.min(2800, room))
         }
         activeManeuver = { kind: 'climb', t: 0, duration: 8.5, height: climbH }
+        activeProgress = 0
         trailFade = 1
         return 'climb'
       }
@@ -1125,17 +1175,55 @@ export async function boards(o: Needs): Promise<Boards> {
         const tower = pickSkyscraper(p0, eyeNow)
         const plan = planNearMiss(p0, fwd0, rejoinPos, rejoinFwd, eyeNow, tower)
         activeManeuver = { kind: 'near-miss', t: 0, plan, endPhase }
+        activeProgress = 0
         trailFade = 1
         return 'near-miss'
       }
-      activeManeuver = { kind: 'roll', t: 0, duration: 1.1 }
+      if (kind === 'goblin-swoop') {
+        seedTrailFromCurrent(prevDir)
+        const lap = now((r) => r.lap)
+        const endPhase = ((running + dir * (8.6 / lap)) % 1 + 1) % 1
+        const rejoinPos = point(endPhase, () => 0, dir)
+        const rejoinAhead = point(endPhase, (r) => -10 * r.cell, dir)
+        const rfLen = Math.hypot(rejoinAhead[0] - rejoinPos[0], rejoinAhead[1] - rejoinPos[1], rejoinAhead[2] - rejoinPos[2]) || 1
+        const rejoinFwd: [number, number, number] = [(rejoinAhead[0] - rejoinPos[0]) / rfLen, (rejoinAhead[1] - rejoinPos[1]) / rfLen, (rejoinAhead[2] - rejoinPos[2]) / rfLen]
+        const eyeNow = o.view().eye
+        const tower = pickSkyscraper(p0, eyeNow)
+        const plan = planGoblinAttack(p0, fwd0, rejoinPos, rejoinFwd, eyeNow, tower)
+        activeManeuver = { kind: 'goblin-swoop', t: 0, plan, endPhase }
+        activeProgress = 0
+        trailFade = 1
+        return 'goblin-swoop'
+      }
+      if (kind === 'clanker') {
+        seedTrailFromCurrent(prevDir)
+        const step = Math.max(260, Math.min(540, now((r) => r.tall) * 2.1))
+        activeManeuver = { kind: 'clanker', t: 0, duration: 5.8, step }
+        activeProgress = 0
+        trailFade = 1
+        return 'clanker'
+      }
+      if (kind === 'startup-killed') {
+        seedTrailFromCurrent(prevDir)
+        const drop = Math.max(750, Math.min(1450, p0[1] - 3100))
+        activeManeuver = { kind: 'startup-killed', t: 0, duration: 6.0, drop }
+        activeProgress = 0
+        trailFade = 1
+        return 'startup-killed'
+      }
+      // Real 3D helical barrel roll with the banner cloth trailing & twisting smoothly along the corkscrew.
+      seedTrailFromCurrent(prevDir)
+      const radius = Math.max(210, Math.min(440, now((r) => r.tall) * 1.65))
+      activeManeuver = { kind: 'roll', t: 0, duration: 2.4, radius, rollSign: dir }
+      activeProgress = 0
+      trailFade = 1
       return 'roll'
     }
 
     let called = false
     let inView = false
     const summonPlane = () => {
-      if (!called || flownPlane.hold !== null || activeManeuver) { inView = false; return }
+      if (!called || flownPlane.hold !== null || activeManeuver || (formation && formation.blend > 0.01)) { inView = false; return }
       const rect = o.canvas.getBoundingClientRect(), v = o.view(), aspect = rect.width / Math.max(1, rect.height)
       const seenHere = (phase: number, edge: number) => { const [p, a, b] = parts(phase); return [p, a, b, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2] as [number, number, number]].filter((q) => { const at = onPicture([q[0], q[1] - now((r) => r.drop), q[2]], v, aspect); return at && Math.abs(at.x) < edge && Math.abs(at.y) < edge }).length }
       inView = seenHere(flownPlane.phase, 1) > 0
@@ -1167,7 +1255,28 @@ export async function boards(o: Needs): Promise<Boards> {
       hold: null,
       get dir() { return dir },
       set dir(v: 1 | -1) { dir = v },
+      piece,
       cloth,
+      get fwd() { return lastFwd },
+      get rot() { return lastRot },
+      get baseCell() { return now((r) => r.cell) },
+      get currentScale() { return lastScale },
+      get speedMul() { return speedMul },
+      set speedMul(v: number) { speedMul = Math.max(0.1, Math.min(5, v)) },
+      get scaleMul() { return scaleMul },
+      set scaleMul(v: number) { scaleMul = Math.max(0.25, Math.min(3, v)) },
+      get hiddenCraft() { return hiddenCraft },
+      set hiddenCraft(v: boolean) {
+        hiddenCraft = v
+        cloth.hidden = v
+        line.hidden = v
+      },
+      get formation() { return formation },
+      set formation(v) {
+        if (v && !formation) seedTrailFromCurrent(dir)
+        if (!v && formation) trailFade = 1
+        formation = v
+      },
       get called() { return called },
       get inView() { return inView },
       loud: false,
@@ -1178,24 +1287,44 @@ export async function boards(o: Needs): Promise<Boards> {
       get hitBox() { return hitBoxNow() },
       get readable() { return read(this.phase) },
       get text() { return shownText },
+      overrideText,
       get maneuver() { return activeManeuver?.kind ?? null },
+      get maneuverProgress() { return activeProgress },
+      get goblinPlan() { return activeManeuver?.kind === 'goblin-swoop' ? activeManeuver.plan : null },
+      get smokeHint() { return smokeHint },
       trigger,
       begin() {
         running = towed.start ?? 0
         activeManeuver = null
+        activeProgress = 0
+        smokeHint = 'none'
         trailFade = 0
+        speedMul = 1
+        scaleMul = 1
+        hiddenCraft = false
+        cloth.hidden = false
+        line.hidden = false
+        formation = null
+        overrideText(null)
       },
     }
 
     const tick = (dt: number, nowMs: number) => {
       const f = flownPlane
       come = Math.max(0, Math.min(1, come + (f.loud ? dt : -dt) / 5))
+      let phaseRate = speedMul
+      if (activeManeuver?.kind === 'startup-killed') {
+        const uPreview = Math.min(1, activeManeuver.t / activeManeuver.duration)
+        phaseRate *= sampleStartupStall(uPreview, activeManeuver.drop, activeManeuver.duration).speedFactor
+      }
       if (f.hold !== null) {
         activeManeuver = null
+        activeProgress = 0
+        smokeHint = 'none'
         trailFade = 0
         f.phase = f.hold
-      } else if (!activeManeuver || activeManeuver.kind === 'climb' || activeManeuver.kind === 'roll') {
-        running = ((running + dir * dt / now((r) => r.lap)) % 1 + 1) % 1
+      } else if (!activeManeuver || activeManeuver.kind === 'climb' || activeManeuver.kind === 'roll' || activeManeuver.kind === 'clanker' || activeManeuver.kind === 'startup-killed') {
+        running = ((running + dir * dt * phaseRate / now((r) => r.lap)) % 1 + 1) % 1
         f.phase = running
       }
       const targetLift = f.above !== null ? neededLift(f.phase, f.above) : 0
@@ -1209,81 +1338,171 @@ export async function boards(o: Needs): Promise<Boards> {
 
       let at: [number, number, number]
       let yaw: number, pitch = 0, bank = 0
-      let scale = 1, waveBoost = 0
+      let clothRoll = 0
+      let scale = scaleMul, waveBoost = 0
       let useTrail = false
       let forceFlip = false
+      smokeHint = 'none'
 
-      if (activeManeuver && (activeManeuver.kind === 'pivot' || activeManeuver.kind === 'near-miss')) {
+      if (activeManeuver && (activeManeuver.kind === 'pivot' || activeManeuver.kind === 'near-miss' || activeManeuver.kind === 'goblin-swoop')) {
         activeManeuver.t += dt
         const dur = activeManeuver.plan.duration
         const u = Math.min(1, activeManeuver.t / dur)
+        activeProgress = u
         const s = activeManeuver.kind === 'pivot'
           ? samplePivot(activeManeuver.plan, u)
-          : sampleNearMiss(activeManeuver.plan, u, o.view().eye)
+          : activeManeuver.kind === 'near-miss'
+            ? sampleNearMiss(activeManeuver.plan, u, o.view().eye)
+            : sampleGoblinAttack(activeManeuver.plan, u, o.view().eye)
         at = s.pos
-        scale = s.scale
+        scale = s.scale * scaleMul
         waveBoost = s.waveBoost
         const hSpeed = Math.hypot(s.vel[0], s.vel[2])
         const speed3 = Math.hypot(s.vel[0], s.vel[1], s.vel[2]) || 1
         lastFwd = [s.vel[0] / speed3, s.vel[1] / speed3, s.vel[2] / speed3]
         yaw = Math.atan2(-s.vel[2], s.vel[0])
-        pitch = Math.max(-0.55, Math.min(0.62, Math.atan2(s.vel[1], Math.max(1e-3, hSpeed))))
+        pitch = Math.max(-0.62, Math.min(0.65, Math.atan2(s.vel[1], Math.max(1e-3, hSpeed))))
         bank = s.extraBank
-        trail.push(at)
+        clothRoll = bank * 0.45
+        trail.push(at, clothRoll)
         useTrail = true
         if (activeManeuver.kind === 'pivot' && u >= 0.22 && !activeManeuver.flipped) forceFlip = true
         if (u >= 1) {
           running = activeManeuver.endPhase
           f.phase = running
           activeManeuver = null
+          activeProgress = 0
           trailFade = 1
         }
       } else {
         const baseAt = point(f.phase, () => 0), ahead = point(f.phase, (r) => -10 * r.cell)
         const heading = [ahead[0] - baseAt[0], ahead[2] - baseAt[2]]
+        const dh = Math.hypot(heading[0], heading[1]) || 1
+        const hx = heading[0] / dh, hz = heading[1] / dh
+        const rx = -hz, rz = hx
         yaw = Math.atan2(-heading[1], heading[0])
         const next = point(f.phase, (r) => -100 * r.cell), bend = Math.atan2(next[2] - ahead[2], next[0] - ahead[0]) - Math.atan2(heading[1], heading[0])
         bank = Math.max(-0.5, Math.min(0.5, Math.atan2(Math.sin(bend), Math.cos(bend)) * 1.6))
         at = [baseAt[0], baseAt[1], baseAt[2]]
+        const hSpeed = now((r) => r.speed) * phaseRate
+        let vx = hx * hSpeed, vy = 0, vz = hz * hSpeed
+
         if (activeManeuver?.kind === 'climb') {
           activeManeuver.t += dt
           const u = Math.min(1, activeManeuver.t / activeManeuver.duration)
+          activeProgress = u
           const c = sampleClimb(u, activeManeuver.height, activeManeuver.duration)
           at[1] += c.offsetY
-          const hSpeed = now((r) => r.speed)
-          pitch = Math.max(-0.48, Math.min(0.58, Math.atan2(c.velY, Math.max(1, hSpeed))))
+          vy += c.velY
+          pitch = Math.max(-0.48, Math.min(0.58, Math.atan2(vy, Math.max(1, hSpeed))))
           bank += c.extraBank
+          clothRoll = c.extraBank * 0.5
           waveBoost = c.waveBoost
-          trail.push(at)
+          trail.push(at, clothRoll)
           useTrail = true
-          if (u >= 1) {
-            activeManeuver = null
-            trailFade = 1
-          }
+          if (u >= 1) { activeManeuver = null; activeProgress = 0; trailFade = 1 }
         } else if (activeManeuver?.kind === 'roll') {
           activeManeuver.t += dt
           const u = Math.min(1, activeManeuver.t / activeManeuver.duration)
-          const e = u * u * (3 - 2 * u)
-          bank += e * Math.PI * 2
-          waveBoost = 6 * Math.sin(Math.PI * u)
-          if (u >= 1) activeManeuver = null
+          activeProgress = u
+          const r = sampleBarrelRoll(u, activeManeuver.radius, activeManeuver.duration, activeManeuver.rollSign)
+          at[0] += rx * r.offsetRight
+          at[1] += r.offsetUp
+          at[2] += rz * r.offsetRight
+          vx += rx * r.velRight
+          vy += r.velUp
+          vz += rz * r.velRight
+          const hs = Math.hypot(vx, vz)
+          yaw = Math.atan2(-vz, vx)
+          pitch = Math.max(-0.52, Math.min(0.55, Math.atan2(vy, Math.max(1, hs))))
+          bank += r.bank
+          clothRoll = r.clothRoll
+          waveBoost = r.waveBoost
+          trail.push(at, clothRoll)
+          useTrail = true
+          if (u >= 1) { activeManeuver = null; activeProgress = 0; trailFade = 1 }
+        } else if (activeManeuver?.kind === 'clanker') {
+          activeManeuver.t += dt
+          const u = Math.min(1, activeManeuver.t / activeManeuver.duration)
+          activeProgress = u
+          const cl = sampleClanker(u, activeManeuver.step, activeManeuver.duration)
+          at[0] += rx * cl.offsetRight
+          at[1] += cl.offsetUp
+          at[2] += rz * cl.offsetRight
+          vx += rx * cl.velRight
+          vy += cl.velUp
+          vz += rz * cl.velRight
+          const hs = Math.hypot(vx, vz)
+          yaw = Math.atan2(-vz, vx)
+          pitch = Math.max(-0.55, Math.min(0.58, Math.atan2(vy, Math.max(1, hs)) + cl.extraPitch))
+          bank += cl.extraBank
+          clothRoll = cl.extraBank * 0.55
+          waveBoost = cl.waveBoost
+          smokeHint = cl.sputter ? 'sputter' : 'none'
+          trail.push(at, clothRoll)
+          useTrail = true
+          if (u >= 1) { activeManeuver = null; activeProgress = 0; trailFade = 1 }
+        } else if (activeManeuver?.kind === 'startup-killed') {
+          activeManeuver.t += dt
+          const u = Math.min(1, activeManeuver.t / activeManeuver.duration)
+          activeProgress = u
+          const st = sampleStartupStall(u, activeManeuver.drop, activeManeuver.duration)
+          at[1] += st.offsetUp
+          vy += st.velUp
+          pitch = Math.max(-0.78, Math.min(0.62, Math.atan2(vy, Math.max(1, hSpeed)) + st.extraPitch))
+          bank += st.extraBank
+          clothRoll = st.extraBank * 0.5
+          waveBoost = st.waveBoost
+          smokeHint = st.relight ? 'relight' : st.smoking ? 'stall' : 'none'
+          trail.push(at, clothRoll)
+          useTrail = true
+          if (u >= 1) { activeManeuver = null; activeProgress = 0; trailFade = 1 }
         }
-        const dh = Math.hypot(heading[0], heading[1]) || 1
-        const cp = Math.cos(pitch), sp = Math.sin(pitch)
-        lastFwd = [(heading[0] / dh) * cp, sp, (heading[1] / dh) * cp]
+
+        // Founder mode V-formation: smoothly fly in stepped echelon beside/behind the leader plane with clear banner separation.
+        if (formation && formation.blend > 0.001 && !activeManeuver) {
+          const b = formation.blend
+          const spacing = Math.max(520, formation.leader.baseCell * 72)
+          const targetPos = computeFormationPos(formation.leader.at, formation.leader.fwd, formation.slot, spacing)
+          at = [
+            at[0] + (targetPos[0] - at[0]) * b,
+            at[1] + (targetPos[1] - at[1]) * b,
+            at[2] + (targetPos[2] - at[2]) * b,
+          ]
+          const lFwd = formation.leader.fwd
+          const lYaw = Math.atan2(-lFwd[2], lFwd[0])
+          const lPitch = Math.atan2(lFwd[1], Math.max(1e-3, Math.hypot(lFwd[0], lFwd[2])))
+          let dYaw = lYaw - yaw
+          while (dYaw > Math.PI) dYaw -= Math.PI * 2
+          while (dYaw < -Math.PI) dYaw += Math.PI * 2
+          yaw += dYaw * b
+          pitch += (lPitch - pitch) * b
+          const lScale = formation.leader.baseCell / Math.max(0.5, now((r) => r.cell))
+          scale *= 1 + (lScale - 1) * b
+          vx = Math.cos(yaw) * Math.cos(pitch) * hSpeed
+          vy = Math.sin(pitch) * hSpeed
+          vz = -Math.sin(yaw) * Math.cos(pitch) * hSpeed
+          trail.push(at, bank * 0.35)
+          useTrail = true
+        }
+
+        const sp3 = Math.hypot(vx, vy, vz) || 1
+        lastFwd = [vx / sp3, vy / sp3, vz / sp3]
         if (!useTrail && trailFade > 0) {
-          trail.push(at)
-          trailFade = Math.max(0, trailFade - dt / 2.5)
+          trail.push(at, 0)
+          trailFade = Math.max(0, trailFade - dt / 2.6)
         }
       }
 
       lastPos = at
+      lastRot = planeQuat(yaw, pitch, bank)
+      lastScale = scale
       f.at = at
       piece.pos = at
-      piece.cell = now((r) => r.cell) * scale
-      piece.rot = planeQuat(yaw, pitch, bank)
+      piece.cell = hiddenCraft ? 0 : now((r) => r.cell) * scale
+      piece.rot = lastRot
 
-      // Cloth and towline: follow the 3D trail during/right after maneuvers, and the analytical orbit during steady cruise.
+      // Cloth and towline: follow the 3D trail (with 3D curvature bend & helical roll twist) during/after maneuvers.
       const bodyDist = now((r) => r.body) * scale
       const gapDist = now((r) => r.gap) * scale
       const clothLen = now((r) => 2 * r.half * lenScale) * scale
@@ -1292,29 +1511,70 @@ export async function boards(o: Needs): Promise<Boards> {
       const lineThick = now((r) => r.line) * scale
 
       let fromPt: [number, number, number], toPt: [number, number, number], endPt: [number, number, number]
+      let bendVec: [number, number, number] = [0, 0, 0]
+      let midRoll = 0, twist = 0
+
       if (useTrail) {
-        fromPt = trail.back(bodyDist)
-        toPt = trail.back(bodyDist + gapDist)
-        endPt = trail.back(bodyDist + gapDist + clothLen)
+        const trFrom = trail.backWithRoll(bodyDist)
+        const trTo = trail.backWithRoll(bodyDist + gapDist)
+        const trMid = trail.backWithRoll(bodyDist + gapDist + clothLen * 0.5)
+        const trEnd = trail.backWithRoll(bodyDist + gapDist + clothLen)
+        fromPt = trFrom.pos; toPt = trTo.pos; endPt = trEnd.pos
+        bendVec = [
+          trMid.pos[0] - (toPt[0] + endPt[0]) / 2,
+          trMid.pos[1] - (toPt[1] + endPt[1]) / 2,
+          trMid.pos[2] - (toPt[2] + endPt[2]) / 2,
+        ]
+        midRoll = (trTo.roll + trEnd.roll) * 0.5
+        twist = Math.max(-2.4, Math.min(2.4, trTo.roll - trEnd.roll))
       } else {
         const [, anaTo, anaEnd] = parts(f.phase)
-        const anaFrom = point(f.phase, (r) => r.body)
+        const anaFrom = point(f.phase, (r) => r.body * scale)
         if (trailFade > 0 && trail.length >= 2) {
           const tf = trailFade * trailFade * (3 - 2 * trailFade)
-          const trFrom = trail.back(bodyDist), trTo = trail.back(bodyDist + gapDist), trEnd = trail.back(bodyDist + gapDist + clothLen)
+          const trFrom = trail.backWithRoll(bodyDist)
+          const trTo = trail.backWithRoll(bodyDist + gapDist)
+          const trMid = trail.backWithRoll(bodyDist + gapDist + clothLen * 0.5)
+          const trEnd = trail.backWithRoll(bodyDist + gapDist + clothLen)
           const mix3 = (a: [number, number, number], b: [number, number, number]): [number, number, number] => [a[0] + (b[0] - a[0]) * tf, a[1] + (b[1] - a[1]) * tf, a[2] + (b[2] - a[2]) * tf]
-          fromPt = mix3(anaFrom, trFrom); toPt = mix3(anaTo, trTo); endPt = mix3(anaEnd, trEnd)
+          fromPt = mix3(anaFrom, trFrom.pos); toPt = mix3(anaTo, trTo.pos); endPt = mix3(anaEnd, trEnd.pos)
+          bendVec = [
+            (trMid.pos[0] - (trTo.pos[0] + trEnd.pos[0]) / 2) * tf,
+            (trMid.pos[1] - (trTo.pos[1] + trEnd.pos[1]) / 2) * tf,
+            (trMid.pos[2] - (trTo.pos[2] + trEnd.pos[2]) / 2) * tf,
+          ]
+          // Unwrap residual roll modulo 2π toward 0 so fading after a full 360° barrel roll never unwinds backwards!
+          const wrapRoll = (r: number) => Math.atan2(Math.sin(r), Math.cos(r))
+          midRoll = wrapRoll((trTo.roll + trEnd.roll) * 0.5) * tf
+          twist = Math.max(-2.4, Math.min(2.4, trTo.roll - trEnd.roll)) * tf
         } else {
           fromPt = anaFrom; toPt = anaTo; endPt = anaEnd
         }
       }
 
+      const huX = (toPt[0] - endPt[0]) / 2, huY = (toPt[1] - endPt[1]) / 2, huZ = (toPt[2] - endPt[2]) / 2
       cloth.at = [(toPt[0] + endPt[0]) / 2, (toPt[1] + endPt[1]) / 2 - drop, (toPt[2] + endPt[2]) / 2]
-      cloth.hu = [(toPt[0] - endPt[0]) / 2, (toPt[1] - endPt[1]) / 2, (toPt[2] - endPt[2]) / 2]
-      cloth.hv = [0, clothTall / 2, 0]
+      cloth.hu = [huX, huY, huZ]
+      cloth.bend = bendVec
+      cloth.twist = twist
+      if (Math.abs(midRoll) > 1e-4) {
+        const uLen = Math.hypot(huX, huY, huZ) || 1
+        const ux = huX / uLen, uy = huY / uLen, uz = huZ / uLen
+        // Local upright perpendicular to `cloth.hu`, rotated by `midRoll` around `cloth.hu`.
+        let vx0 = -ux * uy, vy0 = 1 - uy * uy, vz0 = -uz * uy
+        const vLen = Math.hypot(vx0, vy0, vz0)
+        if (vLen > 1e-4) { vx0 /= vLen; vy0 /= vLen; vz0 /= vLen } else { vx0 = 0; vy0 = 0; vz0 = 1 }
+        const sx0 = uy * vz0 - uz * vy0, sy0 = uz * vx0 - ux * vz0, sz0 = ux * vy0 - uy * vx0
+        const cr = Math.cos(midRoll), sr = Math.sin(midRoll), hh = clothTall / 2
+        cloth.hv = [(vx0 * cr + sx0 * sr) * hh, (vy0 * cr + sy0 * sr) * hh, (vz0 * cr + sz0 * sr) * hh]
+      } else {
+        cloth.hv = [0, clothTall / 2, 0]
+      }
       line.at = [(fromPt[0] + toPt[0]) / 2, (fromPt[1] + toPt[1] - drop) / 2, (fromPt[2] + toPt[2]) / 2]
       line.hu = [(toPt[0] - fromPt[0]) / 2, (toPt[1] - drop - fromPt[1]) / 2, (toPt[2] - fromPt[2]) / 2]
       line.hv = [0, lineThick, 0]
+      line.bend = [0, 0, 0]
+      line.twist = 0
 
       if (waveBoost > 0.05) {
         cloth.wave = (hoverWave ? 11 : 5) + waveBoost
@@ -1326,7 +1586,7 @@ export async function boards(o: Needs): Promise<Boards> {
 
       // Swap to a fresh non-duplicate SF-ism right at the edge-on sign flip as the plane changes direction.
       const cos = clothFacingCos(cloth.at, cloth.hu, o.view().eye)
-      const canFlip = f.hold === null && !overridden && (!activeManeuver || activeManeuver.kind === 'pivot')
+      const canFlip = f.hold === null && !overridden && tempText === null && (!activeManeuver || activeManeuver.kind === 'pivot') && !(formation && formation.blend > 0.1)
       if (flipper.update(cos, nowMs, canFlip, forceFlip)) {
         if (activeManeuver?.kind === 'pivot') activeManeuver.flipped = true
         ownContent.text = pickUnique(id, ownContent.text)

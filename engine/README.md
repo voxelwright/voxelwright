@@ -8,12 +8,15 @@ Voxelwright's own engine: a world of 10 cm cells, drawn in the browser with raw 
 rustup target add wasm32-unknown-unknown   # once
 cd engine
 npm ci
+npx playwright install chromium   # once on Linux, for page checks
 npm run core     # build core/ to page/core.wasm; a clean, committed core/ is copied from a cache instead
 npm run serve    # the page server on http://127.0.0.1:5740
 npm run dev      # page server + native in-game T3 Studio Bridge + MCP (auto-loads Studio on /city)
 npm run audio    # Audio Workbench dev app + voxelwright-audio MCP on http://127.0.0.1:5750
 npm run studio   # standalone Studio Bridge + Game-Use MCP on http://127.0.0.1:5764
 ```
+
+Install `uv` (`https://docs.astral.sh/uv/`) for the sound judge (`test/judged.mjs`) and the drawn-sheet builder (`make/drawn.mjs`).
 
 To play San Francisco, run `./world` from the repository root instead. It builds the core, fetches the pinned city, builds the realm into `engine/dist-sf` and serves it on port 5760 ([quickstart](../guide/quickstart.md)).
 

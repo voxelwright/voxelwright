@@ -1,5 +1,6 @@
 // Unit tests for the 3-plane SF-isms tow-banner fleet: message pool, zero-duplicate rotation on sign flip,
-// cloth sizing, quaternion orientation, 3D flight trail, and Pivot / Hill climbing / Skyscraper near-miss maneuvers.
+// cloth sizing, quaternion orientation, 3D flight trail with roll twist, real helical barrel roll,
+// SF-ism click egg dispatch, Goblin glider attack & pumpkin bomb arc, Clanker, Startup stall, and V-formation.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -7,17 +8,25 @@ import {
   BANNER_MESSAGES,
   clothFacingCos,
   clothLengthScale,
+  computeFormationPos,
+  eggForText,
   FlightTrail,
   FlipWatcher,
   maneuverForText,
   MessageDeck,
   pickSkyscraper,
   planeQuat,
+  planGoblinAttack,
   planNearMiss,
   planPivot,
+  sampleBarrelRoll,
+  sampleClanker,
   sampleClimb,
+  sampleGoblinAttack,
   sampleNearMiss,
   samplePivot,
+  samplePumpkinBomb,
+  sampleStartupStall,
   SKYSCRAPERS,
 } from '../page/banner-fleet.ts'
 import { wrong } from '../sf/boards.mjs'
@@ -67,15 +76,27 @@ assert.notEqual(boardsFile.banner.content.text, 'zahynailo.dev', 'zahynailo.dev 
 assert.equal(boardsFile.banners?.length, 2, 'boards.json configures 2 extra planes (3 total)')
 assert.equal(new Set(['banner', ...boardsFile.banners.map((b) => b.id)]).size, 3, 'all 3 plane ids are unique')
 
-// 2. Maneuver mapping & dynamic cloth sizing
+// 2. Maneuver & SF-ism click egg mapping & dynamic cloth sizing
 assert.equal(maneuverForText('Pivot'), 'pivot')
 assert.equal(maneuverForText('Hill climbing'), 'climb')
 assert.equal(maneuverForText('Directionally very bad'), 'near-miss')
+assert.equal(maneuverForText('Help, my pilot is a clanker'), 'clanker')
+assert.equal(maneuverForText('Claude just killed your startup'), 'startup-killed')
+assert.equal(maneuverForText('Goblin mode'), 'goblin-swoop')
+assert.equal(eggForText("What's your moat?"), null, 'What\'s your moat? falls back to default helical barrel roll')
+assert.equal(eggForText('What are you building?'), null, 'What are you building? falls back to default helical barrel roll')
+const skipped = new Set(["What's your moat?", 'What are you building?'])
+const mappedEggs = new Set()
 for (const msg of BANNER_MESSAGES) {
-  if (!['Pivot', 'Hill climbing', 'Directionally very bad'].includes(msg)) {
-    assert.equal(maneuverForText(msg), null, `"${msg}" has no special flight maneuver yet`)
+  const egg = eggForText(msg)
+  if (skipped.has(msg)) {
+    assert.equal(egg, null, `"${msg}" explicitly skipped -> default barrel roll`)
+  } else {
+    assert.ok(egg !== null, `"${msg}" maps to a custom SF-ism click egg`)
+    mappedEggs.add(egg)
   }
 }
+assert.equal(mappedEggs.size, 18, 'all 18 non-skipped SF-isms map to unique click easter eggs')
 assert.equal(clothLengthScale('NEW POST', false), 1, 'short text keeps 1.0x length')
 assert.equal(clothLengthScale('Founder mode', false), 1, '12-char text keeps 1.0x length')
 assert.ok(clothLengthScale('Claude just killed your startup', false) > 1.4, 'long text widens cloth on desktop')
@@ -211,15 +232,86 @@ assert.ok(clothLengthScale('Claude just killed your startup', true) > 1.25 && cl
     }
   }
 
-  // FlightTrail arc-length sampling
+  // FlightTrail arc-length & helical roll interpolation
   const trail = new FlightTrail(64)
-  trail.seed((d) => [1000 - d, 500, 200], 400, 40)
-  for (let i = 1; i <= 20; i++) trail.push([1000 + i * 20, 500 + i * 10, 200])
-  const behind0 = trail.back(0)
-  const behind100 = trail.back(100)
-  const segLen = Math.hypot(behind0[0] - behind100[0], behind0[1] - behind100[1], behind0[2] - behind100[2])
+  trail.seed((d) => [1000 - d, 500, 200], 400, 40, 0)
+  for (let i = 1; i <= 20; i++) trail.push([1000 + i * 20, 500 + i * 10, 200], i * 0.25)
+  const behind0 = trail.backWithRoll(0)
+  const behind100 = trail.backWithRoll(100)
+  const segLen = Math.hypot(behind0.pos[0] - behind100.pos[0], behind0.pos[1] - behind100.pos[1], behind0.pos[2] - behind100.pos[2])
   assert.ok(Math.abs(segLen - 100) < 1e-3, `FlightTrail back(100) preserves exact 3D distance (${segLen})`)
-  assert.ok(behind0[1] > behind100[1], 'FlightTrail preserves vertical climb angle for trailing banner')
+  assert.ok(behind0.pos[1] > behind100.pos[1], 'FlightTrail preserves vertical climb angle for trailing banner')
+  assert.ok(behind0.roll > behind100.roll && behind100.roll > 0, 'FlightTrail interpolates trailing roll angle smoothly')
+}
+
+// 7. Real 3D helical barrel roll, Clanker square loop, Startup stall, Goblin glider + pumpkin bomb, Founder V-formation
+{
+  // Real 3D helical barrel roll (positive-1G corkscrew)
+  const r0 = sampleBarrelRoll(0, 300, 2.4, 1)
+  const rQ = sampleBarrelRoll(0.25, 300, 2.4, 1)
+  const rTop = sampleBarrelRoll(0.5, 300, 2.4, 1)
+  const rEnd = sampleBarrelRoll(1, 300, 2.4, 1)
+  assert.equal(r0.offsetRight, 0)
+  assert.equal(r0.offsetUp, 0)
+  assert.equal(r0.velRight, 0)
+  assert.equal(r0.velUp, 0)
+  assert.ok(Math.abs(rTop.offsetUp - 600) < 1e-3, 'barrel roll reaches 2*R apex at u=0.5')
+  assert.ok(Math.abs(rTop.bank - Math.PI) < 1e-6, 'barrel roll is inverted (π rad) at apex')
+  assert.ok(Math.abs(rQ.offsetRight) > 150, 'barrel roll sweeps laterally into a genuine 3D helix')
+  assert.ok(Math.abs(rEnd.offsetRight) < 1e-6 && Math.abs(rEnd.offsetUp) < 1e-6, 'barrel roll closes cleanly at origin')
+  assert.ok(Math.abs(rEnd.bank - Math.PI * 2) < 1e-6 && Math.abs(rEnd.clothRoll - Math.PI * 2) < 1e-6, 'barrel roll completes full 2π roll & clothRoll')
+
+  // Clanker robotic square loop
+  const cl0 = sampleClanker(0, 400, 5.8)
+  const clCorner = sampleClanker(0.5, 400, 5.8)
+  const clEnd = sampleClanker(1, 400, 5.8)
+  assert.equal(cl0.offsetRight, 0)
+  assert.equal(cl0.offsetUp, 0)
+  assert.ok(Math.abs(clCorner.offsetRight - 400) < 1e-3 && Math.abs(clCorner.offsetUp - 400) < 1e-3, 'clanker hits opposite corner of square loop')
+  assert.ok(Math.abs(clEnd.offsetRight) < 1e-3 && Math.abs(clEnd.offsetUp) < 1e-3, 'clanker returns cleanly to orbit')
+
+  // Startup killed stall dive + catch
+  const st0 = sampleStartupStall(0, 1100, 6.0)
+  const stLow = sampleStartupStall(0.64, 1100, 6.0)
+  const stEnd = sampleStartupStall(1, 1100, 6.0)
+  assert.equal(st0.offsetUp, 0)
+  assert.ok(stLow.offsetUp <= -1090 && stLow.smoking && stLow.relight, 'startup stall dives deep, smokes, and relights at bottom')
+  assert.ok(Math.abs(stEnd.offsetUp) < 1e-3, 'startup stall pulls back up cleanly')
+
+  // Goblin glider attack + pumpkin bomb parabolic arc
+  const parkEye = [516466.6, 859.8, 664022.6]
+  const start = [549457, 4850, 672248]
+  const rejoin = [549000, 4850, 672600]
+  for (const tower of SKYSCRAPERS) {
+    const plan = planGoblinAttack(start, [0, 0, 1], rejoin, [0, 0, 1], parkEye, tower)
+    for (let i = 0; i <= 100; i++) {
+      const s = sampleGoblinAttack(plan, i / 100, parkEye)
+      const dXZ = Math.hypot(s.pos[0] - tower.x, s.pos[2] - tower.z)
+      if (s.pos[1] < tower.topY + 220) {
+        assert.ok(dXZ >= tower.safeR - 1e-3, `Goblin glider respects ${tower.name} safe clearance`)
+      }
+    }
+    const throwPos = sampleGoblinAttack(plan, plan.throwU, parkEye).pos
+    const bMid = samplePumpkinBomb(plan, throwPos, (plan.throwU + plan.impactU) / 2)
+    const bHit = samplePumpkinBomb(plan, throwPos, plan.impactU)
+    assert.ok(bMid.active && bMid.pos[1] > Math.min(throwPos[1], plan.impactPos[1]), 'pumpkin bomb arcs aloft mid-flight')
+    assert.ok(Math.hypot(bHit.pos[0] - plan.impactPos[0], bHit.pos[1] - plan.impactPos[1], bHit.pos[2] - plan.impactPos[2]) < 1e-3, 'pumpkin bomb impacts skyscraper facade target')
+  }
+
+  // Founder mode V-formation echelon geometry
+  const leftWing = computeFormationPos([1000, 500, 2000], [1, 0, 0], 1, 520)
+  const rightWing = computeFormationPos([1000, 500, 2000], [1, 0, 0], 2, 520)
+  assert.ok(leftWing[0] < 1000 && rightWing[0] < 1000, 'wingmen trail behind leader')
+  assert.ok(Math.abs(leftWing[0] - rightWing[0]) < 1e-6, 'wingmen sit symmetrically behind leader')
+  assert.ok(Math.abs((leftWing[2] - 2000) + (rightWing[2] - 2000)) < 1e-6 && Math.abs(leftWing[2] - rightWing[2]) > 1400, 'wingmen flank symmetrically with wide banner clearance')
+  assert.ok(leftWing[1] > 500 && rightWing[1] < 500, 'wingmen stagger vertically so banners never overlap')
+
+  // P(doom) window locker present and well-formed in sf/lockers.json
+  const lockersFile = JSON.parse(readFileSync(join(here, 'sf', 'lockers.json'), 'utf8'))
+  const pdoomLocker = lockersFile.find((l) => l.egg === 'pdoom')
+  assert.ok(pdoomLocker, 'sf/lockers.json includes a P(doom) window locker')
+  assert.equal(pdoomLocker.key.length, 4, 'P(doom) locker has a 4-tuple far window key')
+  assert.equal(pdoomLocker.at.length, 3, 'P(doom) locker has 3D world-cell coordinates')
 }
 
 console.log('banner-fleet: all assertions passed')

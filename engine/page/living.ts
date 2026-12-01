@@ -60,6 +60,7 @@ export interface Controls {
   scheme: keyof typeof SCHEMES; motor: Motor
   /** Where its riders sit, each where their feet are, in its own cells from its low corner; and its size in cells, to place them by. */ seats?: [number, number, number][]; size?: [number, number, number]
   /** The driver's eye, in its own cells from its low corner: where the eye is when V puts it in the seat. */ eye?: [number, number, number]
+  /** Where its riders sit, and the eye, when it is drawn as its own cells, cut (#332): its look may be taller than its body. */ bare?: Bare
   /** Its look in finer cells: each part as a `Fine` is, but its cells are kept by the server, under `kept` (`GET /world/fine/<kept>`, the sha256 of the 16-bit kinds). */ fine?: FineKept[]
   rest?: { at: [number, number, number]; rot: [number, number, number, number] }
   /** Written by the world the first time anyone gets on it or drives it, a rider or a rule (#245): kept in its record, so a better version of it never takes its place (make.mjs `asPut`). */ driven?: true
@@ -117,7 +118,8 @@ export function controlsOf(value: unknown): Controls | null {
   const seats = Array.isArray(c.seats) && c.seats.length <= 8 && c.seats.every((s) => finite(s, 3)) && finite(c.size, 3) ? { seats: c.seats.map((s) => [s[0], s[1], s[2]] as [number, number, number]), size: [...c.size!] as [number, number, number] } : {}
   const fine = Array.isArray(c.fine) && c.fine.length <= FINE_PARTS && c.fine.every((f) => f && fineShape(f) && typeof f.kept === 'string' && KEPT.test(f.kept)) && fineWithin(c.fine) ? { fine: c.fine.map((f) => ({ size: [...f.size] as [number, number, number], per: f.per, low: [...f.low] as [number, number, number], kept: f.kept })) } : {}
   const eye = finite(c.eye, 3) ? { eye: [...c.eye] as [number, number, number] } : {}
-  return { scheme: c.scheme, motor, ...seats, ...eye, ...fine, ...(rest ? { rest } : {}), ...(c.driven === true ? { driven: true as const } : {}) }
+  const b = c.bare, bare = b && Array.isArray(b.seats) && b.seats.length <= 8 && b.seats.every((s) => finite(s, 3)) && (b.eye === undefined || finite(b.eye, 3)) ? { bare: { seats: b.seats.map((s) => [s[0], s[1], s[2]] as [number, number, number]), ...(b.eye ? { eye: [b.eye[0], b.eye[1], b.eye[2]] as [number, number, number] } : {}) } } : {}
+  return { scheme: c.scheme, motor, ...seats, ...eye, ...bare, ...fine, ...(rest ? { rest } : {}), ...(c.driven === true ? { driven: true as const } : {}) }
 }
 
 /**
@@ -143,12 +145,15 @@ export function powertrainOf(thing: { name?: string; powertrain?: Powertrain } |
 }
 
 /** A thing to bring to life: its cells (one kind each, laid out x, then z, then y), size and low corner in the world's cells, how it moves and how it is driven. */
+/** Where a thing's riders sit and the driver's eye is, in its own cells from its low corner. */
+export interface Bare { seats: [number, number, number][]; eye?: [number, number, number] }
 export interface Making {
   name: string; cells: Int32Array; size: [number, number, number]; low: [number, number, number]; motor: Motor; controls?: keyof typeof SCHEMES; take?: boolean
   /** Optional explicit powertrain class (defaults via `powertrainOf(thing)` from name). */ powertrain?: Powertrain
   /** Its look in finer cells, drawn riding on the body in place of the body's own cells (until it breaks). */ fine?: Fine[]
   /** Off-thread sculpted look that swaps in over the coarse stand-in body as soon as the worker finishes (#255). */ finePending?: Promise<Fine[]>
   /** Where its riders sit, and the driver's eye, in its own cells from its low corner (as `Controls` has them). */ seats?: [number, number, number][]; eye?: [number, number, number]
+  /** The same when it is drawn as its own cells, cut (#332), if not where its look has them. */ bare?: Bare
   /** True only for ambient street traffic or parked cars woken by street.ts (eligible for tier vehicle caps); kept, summoned, and owned vehicles omit this and are never auto-retired (#255). */ ambient?: boolean
 }
 /** What a thing was asked to do and was measured doing (its record's `facts`, make/alive.mjs): names of numbers. */
@@ -187,6 +192,8 @@ export interface Living {
   place(thing: Thing, at: readonly [number, number, number], rot: readonly [number, number, number, number]): void
   /** Takes a thing out of the world at once, leaving nothing (a parked car that is drawn again where it stood, #450). On this page's own solver only. */
   vanish(thing: Thing): void
+  /** Whether a thing was cut and lives on (#332), as the core said on its last birth: drawn as its own cells, never its look. */
+  carved(thing: Thing): boolean
   /** So much speed given to a thing at once (cells a second): thrown by a blast it was not alive for. On this page's own solver only. */
   kick(thing: Thing, speed: readonly [number, number, number]): void
   readonly things: Thing[]
@@ -657,6 +664,16 @@ export function living(o: {
   const dents = new VehicleDeformation()
   const dentId = (thing: Thing, part: number) => thing.id * FINE_PARTS + part
   const looks = new Map<Thing, Worn[]>()
+  /**
+   * The bodies the core has said are cut and living on (#332), by id: on each birth of a body (`Born.carved`), the
+   * latest of an id deciding, whether or not this page has a thing for it yet (a page that joins hears the world's
+   * births before it is told which body is which thing). The one owner of "this car is carved" on a page: its look,
+   * its look's parts and wheels, its dents and Repair, its lamps and seats, and the street's parked cars ask it.
+   */
+  const carvedBodies = new Set<number>()
+  const isCarved = (thing: Thing) => carvedBodies.has(thing.id)
+  /** The lamps each thing was last given (`setLamps`), for a piece made again under it. */
+  const lampsOf = new WeakMap<Thing, [number, number, number, number] | undefined>()
   /** Impacts on a drivable car before its fine look arrives (#61): replayed as soon as `wear` finishes. */
   const pendingDents = new Map<Thing, { at: readonly [number, number, number]; normal?: readonly [number, number, number]; speed: number; push: number; pose?: Placed }[]>()
   const repairCar = (thing: Thing) => {
@@ -665,7 +682,7 @@ export function living(o: {
     if (thing === riding) syncRepairBtn()
   }
   const wear = (thing: Thing, parts: { kinds: Uint16Array; size: [number, number, number]; per: number; low: [number, number, number] }[]) => {
-    if (!o.look || !thing.alive || !things.includes(thing) || looks.has(thing) || !parts.length) return
+    if (!o.look || !thing.alive || !things.includes(thing) || looks.has(thing) || isCarved(thing) || !parts.length) return
     // Within what a look may be, counted before any of it is made into faces: its sizes, and how many of its cells are filled.
     let filled = 0
     for (const f of parts) filled += filledOf(f.kinds)
@@ -706,6 +723,23 @@ export function living(o: {
     looks.delete(thing)
     thing.fine = undefined
     thing.finePending = undefined
+  }
+  /**
+   * A thing cut, living on (#332): its fine look is of the whole of it and nothing here can cut it as the core cut
+   * the cells (the page is told faces, not cells), so it is let go for good and its own cells, as cut, are drawn. Its
+   * look's parts and the wheels measured on them go too (the wheels are drawn on its feet as on any coarse body), it
+   * keeps no dents (they are a look's), and its riders sit where its own cells have room for them (`bare`).
+   */
+  const cut = (thing: Thing) => {
+    unwear(thing)
+    thing.kept = undefined
+    thing.wheelProfile = undefined
+    if (thing.bare) {
+      thing.seats = thing.bare.seats
+      thing.eye = thing.bare.eye
+      thing.seat = thing.seats[0] ? [thing.seats[0][0] - thing.size[0] / 2, thing.seats[0][1] - thing.size[1] / 2, thing.seats[0][2] - thing.size[2] / 2] : undefined
+    }
+    if (thing === riding) syncRepairBtn()
   }
   /** Where a part of a thing's look is when its body is at `pos` turned `rot` (as `follow` places it). */
   const partAt = (thing: Thing, body: Piece, w: Worn, pos: readonly number[], rot: readonly number[]): [number, number, number] => {
@@ -775,6 +809,7 @@ export function living(o: {
   const dent = (thing: Thing, s: Struck, pose: Placed | undefined) => applyDent(thing, s.at, undefined, s.speed, s.push, pose)
   const setLamps = (thing: Thing | null, lamps?: [number, number, number, number]) => {
     if (!thing) return
+    lampsOf.set(thing, lamps)
     const body = o.piece(thing.id)
     if (body) body.lamps = lamps
     for (const w of looks.get(thing) ?? []) w.piece.lamps = lamps
@@ -788,6 +823,15 @@ export function living(o: {
     else lightMode = 'low'
   }
   const follow = () => {
+    // A cut thing is drawn as its own piece, made again on each of its births (main.ts, after `heard`; for a page that
+    // joins, before the thing is): it is given the lamps the thing has, or theirs off, never left to be lit as any
+    // lamp is (#332).
+    for (const thing of things) {
+      if (!isCarved(thing)) continue
+      const body = o.piece(thing.id)
+      const want = lampsOf.has(thing) ? lampsOf.get(thing) : (thing.controls ?? 'drive') === 'drive' ? [0, 0, 0, thing.motor.front + 1] as [number, number, number, number] : undefined
+      if (body && body.lamps !== want) body.lamps = want
+    }
     const ex = o.pose.x * M, ey = o.pose.y * M, ez = o.pose.z * M
     for (const [thing, worn] of looks) {
       const body = o.piece(thing.id)
@@ -886,9 +930,10 @@ export function living(o: {
     if (was >= 0) { const old = things[was]; old.alive = false; things.splice(was, 1); unwear(old); if (riding === old) mount(null) }
     const record = o.made?.().all.get(ref), controls = controlsOf(record?.controls)
     if (!body || !record || !controls) return
-    const b = record.box, thing: Thing = { id: body, ref, alive: true, name: record.name, cells: new Int32Array(0), size: [b[3] - b[0], b[4] - b[1], b[5] - b[2]], low: [b[0], b[1], b[2]], motor: controls.motor, controls: controls.scheme, seats: controls.seats, eye: controls.eye, kept: controls.fine, facts: factsLine(record.facts) || undefined, seat: controls.seats?.[0] && controls.size ? [controls.seats[0][0] - controls.size[0] / 2, controls.seats[0][1] - controls.size[1] / 2, controls.seats[0][2] - controls.size[2] / 2] : undefined }
+    const b = record.box, thing: Thing = { id: body, ref, alive: true, name: record.name, cells: new Int32Array(0), size: [b[3] - b[0], b[4] - b[1], b[5] - b[2]], low: [b[0], b[1], b[2]], motor: controls.motor, controls: controls.scheme, seats: controls.seats, eye: controls.eye, bare: controls.bare, kept: controls.fine, facts: factsLine(record.facts) || undefined, seat: controls.seats?.[0] && controls.size ? [controls.seats[0][0] - controls.size[0] / 2, controls.seats[0][1] - controls.size[1] / 2, controls.seats[0][2] - controls.size[2] / 2] : undefined }
     things.push(thing)
-    const kept = controls.fine
+    if (isCarved(thing)) cut(thing)
+    const kept = thing.kept
     if (kept?.length && o.look) void Promise.all(kept.map(fetchKinds)).then((all) => wear(thing, kept.flatMap((f, i) => { const kinds = all[i]; return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low }] : [] })))
     hoped.get(ref)?.(thing)
     hoped.delete(ref)
@@ -982,6 +1027,7 @@ export function living(o: {
 
   return {
     things, struck, where, mount, view,
+    carved: isCarved,
     corners: (thing) => {
       const all: [number, number, number][] = []
       for (let i = 0; i < 8; i++) { const p = placeOf(thing, [i & 1 ? thing.size[0] : 0, i & 2 ? thing.size[1] : 0, i & 4 ? thing.size[2] : 0]); if (!p) return null; all.push(p) }
@@ -1031,7 +1077,7 @@ export function living(o: {
         ).then((kept) => {
           if (!hoped.has(ref)) return
           const fine = kept.filter((f): f is FineKept => f !== null)
-          const controls: Controls = { scheme: making.controls ?? 'drive', motor: making.motor, ...(making.seats ? { seats: making.seats, size: making.size } : {}), ...(making.eye ? { eye: making.eye } : {}), ...(fine.length ? { fine } : {}) }
+          const controls: Controls = { scheme: making.controls ?? 'drive', motor: making.motor, ...(making.seats ? { seats: making.seats, size: making.size } : {}), ...(making.eye ? { eye: making.eye } : {}), ...(making.bare ? { bare: making.bare } : {}), ...(fine.length ? { fine } : {}) }
           void world.ask({ edit: [1, r.length / 5, ...r], release: [making.low[0] - 2, making.low[1] + 1, making.low[2]], thing: { id: ref, name: making.name, wish: '', at: [making.low[0] + (making.size[0] >> 1), making.low[1], making.low[2] + (making.size[2] >> 1)], size: making.size, facing: 'east', controls } }).then((taken) => { if (!taken) none() }, () => none())
         }, () => none())
         return
@@ -1056,12 +1102,23 @@ export function living(o: {
     },
     place(thing, at, rot) { if (o.world) return; o.send({ place: { id: thing.id, at: [at[0], at[1], at[2]], rot: [rot[0], rot[1], rot[2], rot[3]] } }); o.wake() },
     forget() {
+      carvedBodies.clear()
       if (riding) mount(null)
       for (const thing of things) { thing.alive = false; unwear(thing) }
       things.length = 0; struck.length = 0; near = null; cue?.remove(); cue = null
       for (const w of waiting.splice(0)) w.done({ ...w.making, id: 0, alive: false })
     },
     heard(answer, told) {
+      // A thing cut and living on is born again under its own id, told as carved (#332): drawn on, its fine look hid
+      // the cut, and what was cut off fell beside a whole car (`cut`). Whoever rides it rides on. What the core says of
+      // each birth is kept by id even with no thing for it yet: a page that joins hears the births first. (Before a thing
+      // made in this answer is: its own birth, not carved, says so of an id a body before it had.)
+      for (const born of told.born) {
+        if (!born.carved) { carvedBodies.delete(born.id); continue }
+        const thing = things.find((t) => t.id === born.id), was = carvedBodies.has(born.id)
+        carvedBodies.add(born.id)
+        if (thing && !was) cut(thing)
+      }
       if (answer.spawned !== undefined && !told.figures.length) {
         const next = waiting.shift()
         if (next) {
@@ -1094,7 +1151,7 @@ export function living(o: {
               void m.finePending.then((fine) => {
                 if (!thing.alive || !things.includes(thing)) return
                 thing.finePending = undefined
-                if (!fine?.length) { pendingDents.delete(thing); return }
+                if (!fine?.length || isCarved(thing)) { pendingDents.delete(thing); return }
                 thing.fine = fine
                 wear(thing, fine.flatMap((f) => { const kinds = kindsOf(f); return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low }] : [] }))
               }, () => {
@@ -1672,8 +1729,11 @@ export function car(low: [number, number, number]): Making {
   // with the driver leant back (moves.ts `drive`) the tallest head is under the roof's liner (test/driver-headroom.mjs).
   const seats: [number, number, number][] = [[19.5, -2.2, 5.5], [19.5, -2.2, 12.5]]
   const eye: [number, number, number] = [19, 10, 5.5]
+  // Cut, it is drawn as `carBody`'s own cells, 3 cells lower than its look (1.0 m to 1.3 m): its riders and the eye
+  // go down with it, the eye under its roof, looking out through its glass (#332).
+  const bare: Bare = { seats: seats.map(([x, y, z]) => [x, y - 3, z]), eye: [eye[0], eye[1] - 3, eye[2]] }
   if (cachedFineCar) {
-    return { ...body, name: 'car', fine: [{ size: cachedFineCar.size, per: 4, low: [0, 0, 0], cells: cachedFineCar.cells }], seats, eye }
+    return { ...body, name: 'car', fine: [{ size: cachedFineCar.size, per: 4, low: [0, 0, 0], cells: cachedFineCar.cells }], seats, eye, bare }
   }
   if (fineCarLoader) {
     if (!fineCarPending) {
@@ -1696,9 +1756,9 @@ export function car(low: [number, number, number]): Making {
         return sculptFineCarSync()
       })
     }
-    return { ...body, name: 'car', finePending: fineCarPending, seats, eye }
+    return { ...body, name: 'car', finePending: fineCarPending, seats, eye, bare }
   }
-  return { ...body, name: 'car', fine: sculptFineCarSync(), seats, eye }
+  return { ...body, name: 'car', fine: sculptFineCarSync(), seats, eye, bare }
 }
 
 /** Alias kept for callers and `?living=finecar` (#61: every car wears a fine look). */

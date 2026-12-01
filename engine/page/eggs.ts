@@ -45,6 +45,10 @@ import { firstTaps, type Spot } from './eggs-first.ts'
 import { lockers } from './eggs-lockers.ts'
 import type { Boards } from './boards.ts'
 import type { Far } from './far.ts'
+import type { Crumbs } from './crumbs.ts'
+import type { Puffs } from './puffs.ts'
+import type { SfismEggKind } from './banner-fleet.ts'
+import { createBannerEggs } from './banner-eggs.ts'
 
 export interface EggsPage {
   device: GPUDevice
@@ -84,7 +88,16 @@ export interface EggsPage {
   base: string
   /** What draws the things that start the eggs, and the cue beside one that is near (eggs-things.ts). */
   pieces: Pieces
+  /** Volumetric puffs & explosion billows for SF-ism banner easter eggs (Goblin bomb, SF is cooked, Clanker, Stall). */
+  smoke?: Puffs
+  /** GPU voxel crumbs & sparks for SF-ism banner easter eggs (Tokenmaxxing rain, fireworks, sparks). */
+  debris?: Crumbs
   hud: Hud
+  /** Camera field-of-view getter/setter for the Locked in focus dolly. */
+  fov?(): number
+  setFov?(deg: number): void
+  /** Temporary render-scale override (0.25 for GPU-poor; null restores previous scale and dynamic-resolution hold). */
+  overrideScale?(scale: number | null): void
   /** The picture, whose taps in the first view start the eggs (eggs-first.ts). */
   canvas: HTMLCanvasElement
   /** Whether the first view is up as it opened: nobody on the way in, the eye where it arrived. */
@@ -193,7 +206,7 @@ export function eggs(page: EggsPage) {
   const tell = (text: string) => { if (status.parentElement !== laidOn()) laidOn().append(status); status.textContent = text }
 
   // ── What is running, and the sky as it was before the first egg ──
-  let running: { egg: Egg; picture: Picture | null; started: number; media?: HTMLVideoElement; youtube?: YouTubeSkylineSession; ytMeta?: { id: string; title: string; url: string; mode: 'egg' | 'iframe' }; abort?: AbortController; aspect?: number; blocked?: boolean; held?: boolean; waiting?: boolean; paused?: boolean } | null = null
+  let running: { egg: Egg; picture: Picture | null; started: number; endsAt?: number; media?: HTMLVideoElement; youtube?: YouTubeSkylineSession; ytMeta?: { id: string; title: string; url: string; mode: 'egg' | 'iframe' }; abort?: AbortController; aspect?: number; blocked?: boolean; held?: boolean; waiting?: boolean; paused?: boolean } | null = null
   let fading: Picture | null = null
   let fadingYt: YouTubeSkylineSession | null = null
   let before: { hour: number | null; weather: Weather } | null = null
@@ -217,10 +230,10 @@ export function eggs(page: EggsPage) {
     // (On its way home to the realm's own light, that is what was before: not the hour the glide had come to.)
     if (!before) before = { hour: goingHome ? null : page.hour(), weather: page.sky.weather }
   }
-  const dress = (egg: Egg) => {
+  const dress = (egg: Egg, customLook?: Look) => {
     keep()
     moonlit = false
-    const look = LOOKS[egg]
+    const look = customLook ?? LOOKS[egg] ?? EVENING
     glideTo(look.hour)
     page.sky.set(look.weather)
     page.mood({ grade: look.grade, tint: look.tint })
@@ -391,17 +404,19 @@ export function eggs(page: EggsPage) {
     march.screen.rect[3] = rect.y + rect.h
     r.youtube.layout(march.screen.rect)
   }
-  const startYouTubePortal = (parsed: ParsedYouTubeLink) => {
+  interface YouTubePlayOpts { look?: Look; title?: string; keepBanner?: boolean; onError?: () => void }
+  const startYouTubePortal = (parsed: ParsedYouTubeLink, opts?: YouTubePlayOpts) => {
     stop(true, false, true)
     if (fadingYt) { fadingYt.destroy(); fadingYt = null }
     const started = ++clock
     let lastBannerTitle = ''
+    const fallbackTitle = opts?.title ?? (parsed.kind === 'playlist' ? 'YouTube Playlist' : `YouTube (${parsed.id})`)
     const current: NonNullable<typeof running> = {
       egg: 'youtube',
       picture: null,
       started: performance.now(),
       aspect: parsed.shorts ? 9 / 16 : 16 / 9,
-      ytMeta: { id: parsed.id, title: parsed.kind === 'playlist' ? 'YouTube Playlist' : `YouTube (${parsed.id})`, url: parsed.url, mode: 'iframe' },
+      ytMeta: { id: parsed.id, title: fallbackTitle, url: parsed.url, mode: 'iframe' },
     }
     const session = startYouTubeSkyline(page.canvas, parsed, {
       onUpdate(st) {
@@ -411,7 +426,7 @@ export function eggs(page: EggsPage) {
         if (st.title && st.title !== lastBannerTitle) {
           lastBannerTitle = st.title
           current.ytMeta = { id: st.videoId || parsed.id, title: st.title, url: parsed.url, mode: 'iframe' }
-          banner(`Now playing: ${st.title}`)
+          if (!opts?.keepBanner) banner(`Now playing: ${st.title}`)
         }
         showPlayer()
         if (st.blocked) tell('Playing muted: Unmute on the player brings the sound.')
@@ -422,6 +437,11 @@ export function eggs(page: EggsPage) {
       },
       onError(msg) {
         if (running !== current || started !== clock) return
+        if (opts?.onError) {
+          stop(true, false, true)
+          opts.onError()
+          return
+        }
         stop(true)
         say(msg, 6000)
       },
@@ -431,16 +451,16 @@ export function eggs(page: EggsPage) {
     march.screen.portal = true
     march.screen.sky = true
     page.setPortal?.(true)
-    dress('youtube')
+    dress('youtube', opts?.look)
     page.hush(true)
     showPlayer()
     layoutYouTube(current)
-    banner(`Now playing: ${session.state.title}`)
-    tell(`Tuning in on the skyscrapers: ${session.state.title}. Esc, or Stop on the player, ends it.`)
+    if (!opts?.keepBanner) banner(`Now playing: ${opts?.title ?? session.state.title}`)
+    tell(`Tuning in on the skyscrapers: ${opts?.title ?? session.state.title}. Esc, or Stop on the player, ends it.`)
   }
-  const playYouTube = async (parsed: ParsedYouTubeLink) => {
+  const playYouTube = async (parsed: ParsedYouTubeLink, opts?: YouTubePlayOpts) => {
     if (parsed.kind !== 'video' || !ytEggBase()) {
-      startYouTubePortal(parsed)
+      startYouTubePortal(parsed, opts)
       return
     }
     stop(true, false, true)
@@ -460,14 +480,14 @@ export function eggs(page: EggsPage) {
       picture: null,
       started: performance.now(),
       media: m,
-      ytMeta: { id: parsed.id, title: `YouTube (${parsed.id})`, url: parsed.url, mode: 'egg' },
+      ytMeta: { id: parsed.id, title: opts?.title ?? `YouTube (${parsed.id})`, url: parsed.url, mode: 'egg' },
       abort,
     }
     running = current
-    dress('youtube')
+    dress('youtube', opts?.look)
     page.hush(true)
     showPlayer()
-    banner('Preparing on skyline…')
+    if (!opts?.keepBanner) banner('Preparing on skyline…')
     tell('Preparing YouTube video for the skyscrapers…')
     const [pics, prepared] = await Promise.all([
       import('./eggs-pictures.ts'),
@@ -476,7 +496,7 @@ export function eggs(page: EggsPage) {
     if (running !== current || started !== clock || abort.signal.aborted) return
     if (!prepared) {
       // Livestream, over duration limit, or transcoder unavailable: seamlessly fall back to YouTube IFrame portal.
-      startYouTubePortal(parsed)
+      startYouTubePortal(parsed, opts)
       return
     }
     wakeAudioFn = pics.wakeVideoAudio
@@ -500,8 +520,19 @@ export function eggs(page: EggsPage) {
     m.pause()
     current.waiting = true
     showPlayer()
-    banner(`Now playing: ${prepared.title}`)
+    if (!opts?.keepBanner) banner(`Now playing: ${prepared.title}`)
     tell(`Tuning in on the skyscrapers: ${prepared.title}. Esc, or Stop on the player, ends it.`)
+  }
+  /** Runs a timed procedural skyline-window `Picture` (such as Feel the AGI's radial wave) without needing a video file. */
+  const startScreenPicture = (pic: Picture, opts: { egg: string; look?: Look; durationSec: number }) => {
+    stop(true, false, true)
+    if (fadingYt) { fadingYt.destroy(); fadingYt = null }
+    march.screen.portal = false
+    page.setPortal?.(false)
+    clock++
+    const nowMs = performance.now()
+    running = { egg: opts.egg, picture: pic, started: nowMs, endsAt: nowMs + opts.durationSec * 1000 }
+    if (opts.look) dress(opts.egg, opts.look)
   }
   /** Ends what is running: quietly, or saying so (`ended`: it played to its end); `staying`: another egg takes the sky as it is. */
   const stop = (quiet = false, ended = false, staying = false) => {
@@ -540,7 +571,8 @@ export function eggs(page: EggsPage) {
         const label = was.youtube?.state.title ?? was.ytMeta?.title ?? 'YouTube'
         tell(ended ? `${label} finished.` : `${label} stopped.`)
       }
-      else tell(ended ? VIDEOS[was.egg].end : `${VIDEOS[was.egg].title} stopped.`)
+      else if (was.egg in VIDEOS) tell(ended ? VIDEOS[was.egg].end : `${VIDEOS[was.egg].title} stopped.`)
+      else tell(`${was.egg} ended.`)
     }
   }
 
@@ -845,16 +877,8 @@ export function eggs(page: EggsPage) {
     march.screen.moon = MOONS[moon]
     say(`Moon size ${moon + 1} of 3.`)
   }
-  /**
-   * A barrel roll: how far through it is (0 to 1), how far the eye has been turned by it (radians) and where it left
-   * the eye last. Turned by steps, so that whoever sets the eye meanwhile is not undone. In the first view it starts
-   * again from nothing while someone else sets the eye: an EXPLORE asked once, leaning back, sets it outright every
-   * frame, which undoes whatever of the turn was done.
-   */
-  let rolling: { t: number; turned: number; left: number } | null = null
-  /** In the first view, the roll done at once: a press or a key while it turns (an EXPLORE asked then leans from a whole eye), or the picture framed again (a key held down in the realm is not one). */
-  const rolled = (e: Event) => { if (!rolling || !page.still() || (e as KeyboardEvent).repeat) return; page.pose.yaw += Math.PI * 2 - rolling.turned; rolling = null; found.spin = 0 }
-  for (const type of ['pointerdown', 'keydown', 'resize']) addEventListener(type, rolled, { capture: true })
+  /** Toy plane prop spin progress (0..1) when triggered in the city; the tow planes themselves fly real 3D helical barrel rolls. */
+  let toySpin: number | null = null
   // Over every other mode a lane puts down (a tool's use goes to the top first): the moon takes a shot at it, and
   // under IDDQD no tool breaks anything.
   // E beside a thing of the city's that starts an egg uses it (a key held down is one use, not one each repeat). Pushed
@@ -869,6 +893,33 @@ export function eggs(page: EggsPage) {
     },
   })
 
+  const sfEggs = createBannerEggs({
+    device,
+    march,
+    pieces: page.pieces,
+    smoke: page.smoke,
+    debris: page.debris,
+    view: page.view,
+    planes: () => page.planes?.() ?? (page.plane() ? [page.plane()!] : []),
+    canvas: page.canvas,
+    laidOn,
+    notice: (text, ms) => say(text, ms),
+    mood: (m) => page.mood(m),
+    sky: page.sky,
+    fov: page.fov,
+    setFov: page.setFov,
+    overrideScale: page.overrideScale,
+    playYouTube: (videoId, opts) => {
+      const parsed = parseYouTubeLink(videoId, { allowBareId: true })
+      if (!parsed) return
+      void playYouTube(parsed, { look: opts.look, title: opts.title, keepBanner: opts.egg === 'pdoom', onError: opts.onError })
+    },
+    dressSky: (look) => dress('sfism', look),
+    undressSky: () => { if (!running) undress() },
+    startScreenPicture,
+    hasRunningEgg: () => !!running,
+  })
+
   // ── What a phrase does ──
   let misses = 0
   const act = (action: string) => {
@@ -878,18 +929,24 @@ export function eggs(page: EggsPage) {
       case 'unplug': return running?.egg === 'matrix' ? stop() : say('Blue pill: you are already in the park.')
       case 'rickroll': return void play('rickroll')
       case 'apple': return void play('apple')
-      case 'stop': return running ? stop() : say('Nothing is playing.')
+      case 'pdoom': return sfEggs.startPdoom(null)
+      case 'stop': return running || sfEggs.active ? undo() : say('Nothing is playing.')
       case 'god':
         shield = !shield
         if (!running) banner(shield ? 'God mode' : null)
         return say(shield ? 'IDDQD on. The city cannot be broken.' : 'IDDQD off. The city can break again.')
       case 'moon': return moonUp()
-      case 'roll':
-        // (With motion reduced the eye stays, and the banner answers: in the first view it is all there is to see.)
+      case 'roll': {
         if (matchMedia('(prefers-reduced-motion: reduce)').matches) { briefly('Rolled, in spirit', 4000); return say('Barrel roll (with motion reduced, in spirit).') }
-        if (rolling) page.pose.yaw += Math.PI * 2 - rolling.turned
-        rolling = { t: 0, turned: 0, left: page.pose.yaw }
+        const list = page.planes?.()
+        if (list?.length) {
+          for (const p of list) p.trigger('roll')
+        } else {
+          page.plane()?.trigger('roll')
+        }
+        toySpin = 0
         return say('Barrel roll.')
+      }
       case 'lives':
         briefly('+30 lives', 8000)
         return say('Tow banner: +30 lives')
@@ -943,7 +1000,7 @@ export function eggs(page: EggsPage) {
   realm.append(line)
   const field = line.querySelector('input')!, ideasRow = line.querySelector<HTMLElement>('.egg-ideas')!
   /** What each egg goes by on the line's ideas (the memes by their titles); what has no name here is not offered. */
-  const NAMES: Record<string, string> = { matrix: 'Wake up, Neo', rickroll: 'Rickroll', apple: 'Bad Apple!!', moon: 'Moon', roll: 'Barrel roll', god: 'IDDQD', meme: 'Surprise me' }
+  const NAMES: Record<string, string> = { matrix: 'Wake up, Neo', rickroll: 'Rickroll', apple: 'Bad Apple!!', pdoom: 'P(doom)', moon: 'Moon', roll: 'Barrel roll', god: 'IDDQD', meme: 'Surprise me' }
   /** (A key on a phone holds about 18 letters: a longer title goes by the longest of its phrases that fits, “Nature documentary”.) */
   const named = (action: string) => {
     if (NAMES[action]) return NAMES[action]
@@ -1033,7 +1090,7 @@ export function eggs(page: EggsPage) {
     if (typing || e.repeat || (e.target instanceof HTMLElement && e.target.closest('input,textarea,select,[contenteditable]'))) return
     if (e.key === 'Escape') {
       if (document.querySelector('#egg-windows:popover-open')) return
-      if (running || shield || moon || saying) { e.preventDefault(); undo() }
+      if (running || shield || moon || saying || sfEggs.active) { e.preventDefault(); undo() }
       return
     }
     if (e.code === KONAMI[konami]) {
@@ -1046,8 +1103,9 @@ export function eggs(page: EggsPage) {
 
   /** Every egg undone: what runs stops, the shield drops, the moon is its own size, the sky as it was. */
   const undo = (quiet = false) => {
-    const any = running || shield || moon || moonlit || saying
+    const any = running || shield || moon || moonlit || saying || sfEggs.active
     stop(true)
+    sfEggs.stopAll()
     shield = false
     moon = 0
     moonlit = false
@@ -1093,7 +1151,7 @@ export function eggs(page: EggsPage) {
 
   // ── The city's windows that hold an egg (eggs-lockers.ts), in the first view ──
   /** What a locker's egg is called once it has been seen (a meme by its title). */
-  const LOCKER_TITLES: Record<string, string> = { matrix: 'The Matrix', rickroll: 'Never Gonna Give You Up', apple: 'Bad Apple!!', roll: 'Do a barrel roll', lives: '+30 lives' }
+  const LOCKER_TITLES: Record<string, string> = { matrix: 'The Matrix', rickroll: 'Never Gonna Give You Up', apple: 'Bad Apple!!', roll: 'Do a barrel roll', lives: '+30 lives', pdoom: 'P(doom)' }
   // (Not without a far model, `?farreach=0`: nothing would light their windows, and the words would be over dark glass.)
   const firstLayer = document.getElementById('first')
   const locks: ReturnType<typeof lockers> | null = firstLayer && page.far.listing ? lockers({
@@ -1117,7 +1175,9 @@ export function eggs(page: EggsPage) {
   }
   const taps = firstTaps({
     hasMedia,
-    canvas: page.canvas, still: page.still, calm: page.calm, plane: page.plane, onPlaneClick: page.onPlaneClick, signs: page.signs,
+    canvas: page.canvas, still: page.still, calm: page.calm, plane: page.plane, onPlaneClick: page.onPlaneClick,
+    planeEgg: (pl) => sfEggs.triggerPlaneEgg(pl),
+    signs: page.signs,
     quiet: () => !on() && !typing,
     // A meme whose title is no longer than the site's name (a line is not: first.ts), not the last one said.
     more: () => {
@@ -1138,6 +1198,8 @@ export function eggs(page: EggsPage) {
     found.frame(performance.now() / 1000)
     taps.frame(dt)
     locks?.frame(dt)
+    sfEggs.frame(dt)
+    if (running?.endsAt && performance.now() >= running.endsAt) stop(true)
     // The banner's next line, after its plane has been in the picture for 8 s (it flies in from the edge, cloth last).
     if (nextLine && onBanner !== nextLine.after) nextLine = null
     else if (nextLine && !typing && page.planeSeen() && (nextLine.seen += dt) > 8) { const next = nextLine.next; nextLine = null; banner(next) }
@@ -1172,15 +1234,11 @@ export function eggs(page: EggsPage) {
     if (goingHome && Math.abs((page.hour() ?? OWN_HOUR) - OWN_HOUR) < 0.02) { goingHome = false; page.ownLight() }
     // (The sky keeps an hour as `h % 24`: 13.45 comes back 13.450000000000003.)
     else if (goingHome && Math.abs((page.sky.hour ?? OWN_HOUR) - OWN_HOUR) > 0.02) goingHome = false
-    if (rolling && page.still() && Math.abs(page.pose.yaw - rolling.left) > 1e-9) Object.assign(rolling, { t: 0, turned: 0, left: page.pose.yaw })
-    else if (rolling) {
-      rolling.t += dt / 0.85
-      const s = Math.min(1, rolling.t), ease = s * s * (3 - 2 * s)
-      page.pose.yaw += ease * Math.PI * 2 - rolling.turned
-      rolling.turned = ease * Math.PI * 2
-      rolling.left = page.pose.yaw
+    if (toySpin !== null) {
+      toySpin += dt / 0.85
+      const s = Math.min(1, toySpin), ease = s * s * (3 - 2 * s)
       found.spin = ease * Math.PI * 2
-      if (s >= 1) { rolling = null; found.spin = 0 }
+      if (s >= 1) { toySpin = null; found.spin = 0 }
     }
     // Four swings of the hour across dusk in four seconds: Bad Apple!!, black and white and black and white.
     const h = page.hour(), dark = h !== null && (h < 6.5 || h >= 18.5), now = performance.now()
@@ -1267,6 +1325,14 @@ export function eggs(page: EggsPage) {
     first: taps,
     /** The windows that hold an egg (eggs-lockers.ts). */
     lockers: locks,
+    /** Triggers any SF-ism click easter egg on a specific fleet plane (by index or id), for QA & Studio inspection. */
+    triggerSfism(which: number | string = 0, kind?: SfismEggKind) {
+      const list = page.planes?.() ?? (page.plane() ? [page.plane()!] : [])
+      const pl = typeof which === 'number' ? list[which] : list.find((p) => p.id === which)
+      if (!pl) return false
+      return sfEggs.triggerPlaneEgg(pl, kind) || (pl.trigger('roll'), true)
+    },
+    get sfismActive() { return sfEggs.active },
     atMoon,
   }
 }
