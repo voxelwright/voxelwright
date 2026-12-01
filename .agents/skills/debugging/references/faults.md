@@ -101,8 +101,9 @@ section when it works.
   records the world sent, with sequence numbers; diff; start at the first difference.
 - **Common causes from those studios.** Uninitialised values (Riot's 1-in-5,000 game bug went to 100% repro once
   the uninitialised floats were set to `FLT_MAX`; Forrest Smith: "one of the most common cases is an uninitialized
-  variable"); dangling pointers reused by the allocator; randomness inside the solver (Fiedler's example of
-  `rand()` ordering constraints). In Rust, uninitialised memory needs `unsafe`; look there and at JS-side buffers
+  variable"); dangling pointers reused by the allocator; randomness inside the solver (Fiedler's example: the
+  Open Dynamics Engine "uses a random number generator inside its solver to randomize the order of constraint
+  processing"). In Rust, uninitialised memory needs `unsafe`; look there and at JS-side buffers
   reused without clearing.
 - **Debuggers time out connections.** Factorio: "placing a breakpoint stops the game, messes up the timers and
   usually times out the connection." Log; do not break.

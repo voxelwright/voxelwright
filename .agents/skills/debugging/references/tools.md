@@ -53,7 +53,8 @@ throttled watchers, never a soak.
 
 A play mechanic (hold T), not a state debugger. It logs poses of moving loose pieces at `RATE = 30` Hz within
 `MOST = 64e6` bytes. Pieces that broke or came to rest as cells cannot come back, edits are never undone
-(`onUndoEdits` is not wired), and it is off in shared worlds. Useful for looking again at the last seconds of a
+(`onUndoEdits` is not wired), and in a shared world it still records and replays poses but never hands them back
+to the mover (`onResumePose` is gated on `!far`). Useful for looking again at the last seconds of a
 collision; useless for reproducing a solver fault.
 
 ## Seeds and scenarios
@@ -100,8 +101,10 @@ How to drive them is in `game-studio`. For debugging:
 - **JS errors.** The recorder listens to `error` and `unhandledrejection` and wraps `console.error`
   (`ensureConsoleErrorHook`; WebGPU-looking messages become critical). `frame()` catches, logs the first error
   once, and keeps drawing; headless sessions also collect `pageerror`, console errors and failed requests.
-- **Workers.** Sector makers, the mover, the shadow and the street-face smoother are terminated and re-hired on
-  `onerror`, on a `{ failed }` reply, or when silent for 10 s (`bay.ts` `share` pings each worker every second).
+- **Workers.** Sector makers and the mover are terminated and re-hired on `onerror`, on a `{ failed }` reply, or
+  when silent for 10 s (`bay.ts` `share` pings each worker every second). The shadow has its own loss path. The
+  street-face smoother has its own watchdogs (`SMOOTHER_HUNG = 20_000`, `SMOOTH_ASK_CAP = 60_000` ms) and answers a
+  failed bake with `{ key, error }` without being re-hired.
   A worker that dies over and over is a fault hidden by recovery: count `worker_lost`.
 - **Wasm panics.** `engine/core/Cargo.toml` sets `panic = "abort"` and there is no panic hook anywhere in
   `engine/core`. A Rust panic reaches JS as `RuntimeError: unreachable` with no message, file or line. Workers
@@ -149,10 +152,15 @@ awake (#321, #331).
 What is missing cannot be bound to the code, so check it again before you rely on it. Each command prints
 nothing while the absence still holds.
 
-| Missing | Re-check |
-|---|---|
-| A Rust panic hook | `grep -rn "set_hook\|panic_hook" engine/core/src` |
-| WebGPU error scopes at run time | `grep -rln pushErrorScope engine/page engine/probe` |
-| A state checksum between client and world | `grep -rniE "checksum\|state_?hash" engine/world.mjs engine/page/link.ts engine/page/told.ts` |
-| 3D debug draw (wireframes, colliders, contacts) | `grep -rniE "debug_?draw\|wireframe\|drawLine" engine/page --include=*.ts` |
-| `memory_pressure` on Safari (`main.ts` passes no `memory`) | `grep -n "memory: " engine/page/main.ts \| grep -i recorder` |
+```sh
+# A Rust panic hook
+grep -rnE "set_hook|panic_hook" engine/core/src
+# WebGPU error scopes at run time (two tests use them; the page and probe should not appear)
+grep -rln pushErrorScope engine/page engine/probe
+# A state checksum between client and world
+grep -rniE "checksum|state_?hash" engine/world.mjs engine/page/link.ts engine/page/told.ts
+# 3D debug draw (wireframes, colliders, contacts)
+grep -rniE "debug_?draw|wireframe|drawLine" engine/page --include=*.ts
+# memory_pressure on Safari: main.ts gives the recorder no memory sampler
+sed -n '/createRecorder({/,/^  })/p' engine/page/main.ts | grep -nE '^\s*memory\s*[:,(]'
+```

@@ -99,8 +99,8 @@ what it is good for:
 - Rewind: a play mechanic; looks again at the last seconds of loose pieces.
 
 Riot's experience is the warning: making a server deterministic for replay "required almost a full year of effort
-from multiple engineers", and the largest single part was unifying clocks so time is "sampled once at the start of
-each frame". If we ever want true replay, that is where to start: one clock, seeded randomness everywhere, inputs
+from multiple engineers", and the largest single part was unifying clocks so time is "sampled at the start of each
+frame". If we ever want true replay, that is where to start: one clock, seeded randomness everywhere, inputs
 recorded per step.
 
 ## Fresh eyes and the audit trail

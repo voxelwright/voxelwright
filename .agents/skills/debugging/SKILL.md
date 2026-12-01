@@ -79,8 +79,8 @@ it does not apply. Case numbers point to [references/cases.md](references/cases.
    can support or refute the hypothesis. Ideally, the prediction would distinguish the hypothesis from likely
    alternatives." Agans: "CHANGE ONE THING AT A TIME". *Why:* two changes at once leave you unable to say which one
    worked. *Chain:* a pile of "fixes" lands, one of them breaks something else, nobody knows which. *Spot:* a fix
-   PR touching several unrelated mechanisms "to be safe". *Ours:* the Ally device loss was proven by an A/B that
-   filled only the tmpfs quota: before 1 of 1 lost, after 0 of 2 (case 6). Write the hypothesis and the
+   PR touching several unrelated mechanisms "to be safe". *Ours:* the Ally device loss was proven by an A/B with the
+   tmpfs quota filled in both arms and only the fix switched: before 1 of 1 lost, after 0 of 2 (case 6). Write the hypothesis and the
    prediction on the issue before the experiment. *Does not apply:* a known-bad mechanism you are replacing
    anyway; say so.
 
