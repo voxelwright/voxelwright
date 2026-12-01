@@ -1,11 +1,19 @@
 import assert from 'node:assert/strict'
+import { execFile, execFileSync, spawnSync } from 'node:child_process'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
+import { promisify } from 'node:util'
 import { component, uncovered } from './doc-coverage.mjs'
 import { navigation, pageProblems, site } from './doc-site.mjs'
 import { mentions } from './doc-mentions.mjs'
 import { fileURLToPath } from 'node:url'
 
-process.chdir(fileURLToPath(new URL('..', import.meta.url)))
+const execFileAsync = promisify(execFile)
+const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url))
+process.chdir(REPO_ROOT)
 
 const bindings = {
   'guide/engine-page.md': {'engine/page/march.ts': 'lines:^export'},
@@ -71,4 +79,517 @@ test('a guide page links pages as /slug and repository files by GitHub URL', () 
     'guide/x.md:3: missing page /no-such-page',
     'guide/x.md:3: missing link no/such.md',
   ])
+})
+
+function git(cwd, ...args) {
+  return execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+    },
+  }).trimEnd()
+}
+
+function writeFile(root, rel, content) {
+  const full = join(root, rel)
+  mkdirSync(dirname(full), { recursive: true })
+  writeFileSync(full, content)
+}
+
+function makeCoverageRepo({ withRemote = true } = {}) {
+  const scratch = mkdtempSync(join(tmpdir(), 'vw-doc-cov-'))
+  const repo = join(scratch, 'repo')
+  mkdirSync(repo, { recursive: true })
+  git(repo, 'init', '-b', 'main')
+  mkdirSync(join(repo, 'scripts'), { recursive: true })
+  copyFileSync(join(REPO_ROOT, 'scripts/doc-coverage.mjs'), join(repo, 'scripts/doc-coverage.mjs'))
+  writeFile(repo, 'guide/bindings.json', JSON.stringify(bindings, null, 2) + '\n')
+  writeFile(repo, 'guide/stamps.json', '{}\n')
+  writeFile(repo, 'guide/engine-page.md', '# Engine page\n')
+  writeFile(repo, 'master/README.md', '# Master\n')
+  writeFile(repo, 'engine/page/march.ts', 'export const a = 1\n')
+  writeFile(repo, 'master/src/config.rs', 'pub const X: u32 = 1;\n')
+  git(repo, 'add', '.')
+  git(repo, 'commit', '-m', 'base')
+  if (withRemote) {
+    const bare = join(scratch, 'origin.git')
+    git(scratch, 'init', '--bare', bare)
+    git(repo, 'remote', 'add', 'origin', bare)
+    git(repo, 'push', '-u', 'origin', 'main')
+  }
+  return { scratch, repo }
+}
+
+function cleanCoverageEnv(env = {}) {
+  const cleanEnv = { ...process.env }
+  for (const key of ['CI', 'GITHUB_ACTIONS', 'GITHUB_EVENT_NAME', 'GITHUB_EVENT_PATH', 'GITHUB_BASE_REF', 'GITHUB_REF', 'GITHUB_REPOSITORY', 'GITHUB_API_URL', 'GITHUB_TOKEN', 'GH_TOKEN']) {
+    delete cleanEnv[key]
+  }
+  return { ...cleanEnv, ...env }
+}
+
+function runCoverage(repo, { args = [], env = {}, scriptPath = join(repo, 'scripts/doc-coverage.mjs') } = {}) {
+  return spawnSync(process.execPath, [scriptPath, ...args], {
+    cwd: repo,
+    encoding: 'utf8',
+    env: cleanCoverageEnv(env),
+  })
+}
+
+async function runCoverageAsync(repo, { args = [], env = {} } = {}) {
+  try {
+    const { stdout, stderr } = await execFileAsync(process.execPath, [join(repo, 'scripts/doc-coverage.mjs'), ...args], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: cleanCoverageEnv(env),
+    })
+    return { status: 0, stdout, stderr }
+  } catch (err) {
+    return { status: err.code ?? 1, stdout: err.stdout ?? '', stderr: err.stderr ?? '' }
+  }
+}
+
+test('pull_request honors Docs-unchanged in a commit message and in the PR body', () => {
+  const { scratch, repo } = makeCoverageRepo()
+  try {
+    const baseSha = git(repo, 'rev-parse', 'HEAD')
+    git(repo, 'checkout', '-b', 'feature/test')
+    writeFile(repo, 'engine/page/sky.ts', 'export const sky = 1\n')
+    git(repo, 'add', 'engine/page/sky.ts')
+    git(repo, 'commit', '-m', '[#375] internal sky tweak\n\nDocs-unchanged: internal helper not documented')
+    const headSha = git(repo, 'rev-parse', 'HEAD')
+    // Simulate GitHub Actions' pull_request merge commit checkout.
+    git(repo, 'checkout', '--detach', baseSha)
+    git(repo, 'merge', '--no-ff', headSha, '-m', `Merge ${headSha} into ${baseSha}`)
+
+    const eventPath = join(scratch, 'pr-event.json')
+    writeFileSync(eventPath, JSON.stringify({
+      pull_request: { body: '', base: { sha: baseSha }, head: { sha: headSha } },
+    }))
+    const res = runCoverage(repo, {
+      env: {
+        CI: 'true',
+        GITHUB_ACTIONS: 'true',
+        GITHUB_EVENT_NAME: 'pull_request',
+        GITHUB_BASE_REF: 'main',
+        GITHUB_EVENT_PATH: eventPath,
+      },
+    })
+    assert.equal(res.status, 0, `expected exit 0, got ${res.status}\nstdout: ${res.stdout}\nstderr: ${res.stderr}`)
+    assert.match(res.stdout, /Docs-unchanged.*engine\/page/)
+
+    // A PR whose commits have no excuse still honors Docs-unchanged in the PR body (including CRLF).
+    git(repo, 'checkout', '-b', 'feature/pr-body-only', baseSha)
+    writeFile(repo, 'engine/page/sky.ts', 'export const sky = 2\n')
+    git(repo, 'add', 'engine/page/sky.ts')
+    git(repo, 'commit', '-m', '[#375] internal sky tweak without commit excuse')
+    const headSha2 = git(repo, 'rev-parse', 'HEAD')
+    git(repo, 'checkout', '--detach', baseSha)
+    git(repo, 'merge', '--no-ff', headSha2, '-m', `Merge ${headSha2} into ${baseSha}`)
+    writeFileSync(eventPath, JSON.stringify({
+      pull_request: { body: 'Summary\r\n\r\nDocs-unchanged: body excuse\r\n', base: { sha: baseSha }, head: { sha: headSha2 } },
+    }))
+    const bodyRes = runCoverage(repo, {
+      env: {
+        CI: 'true',
+        GITHUB_ACTIONS: 'true',
+        GITHUB_EVENT_NAME: 'pull_request',
+        GITHUB_BASE_REF: 'main',
+        GITHUB_EVENT_PATH: eventPath,
+      },
+    })
+    assert.equal(bodyRes.status, 0, `expected PR body excuse to pass\nstdout: ${bodyRes.stdout}\nstderr: ${bodyRes.stderr}`)
+    assert.match(bodyRes.stdout, /Docs-unchanged \(covers engine\/page\): body excuse/)
+
+    // A shallow depth-1 actions/checkout of refs/pull/1/merge still deepens and reads commit excuses.
+    git(repo, 'checkout', '--detach', baseSha)
+    git(repo, 'merge', '--no-ff', headSha, '-m', `Merge ${headSha} into ${baseSha}`)
+    git(repo, 'push', 'origin', 'HEAD:refs/pull/1/merge')
+    const shallowPr = join(scratch, 'shallow-pr')
+    mkdirSync(shallowPr, { recursive: true })
+    git(shallowPr, 'init')
+    git(shallowPr, 'remote', 'add', 'origin', join(scratch, 'origin.git'))
+    git(shallowPr, 'fetch', '--no-tags', '--depth=1', 'origin', '+refs/pull/1/merge:refs/remotes/pull/1/merge')
+    git(shallowPr, 'checkout', '--detach', 'FETCH_HEAD')
+    writeFileSync(eventPath, JSON.stringify({
+      pull_request: { number: 1, body: '', base: { sha: baseSha }, head: { sha: headSha } },
+    }))
+    const shallowRes = runCoverage(shallowPr, {
+      env: {
+        CI: 'true',
+        GITHUB_ACTIONS: 'true',
+        GITHUB_EVENT_NAME: 'pull_request',
+        GITHUB_BASE_REF: 'main',
+        GITHUB_REF: 'refs/pull/1/merge',
+        GITHUB_EVENT_PATH: eventPath,
+      },
+    })
+    assert.equal(shallowRes.status, 0, `expected shallow PR checkout to deepen and pass\nstdout: ${shallowRes.stdout}\nstderr: ${shallowRes.stderr}`)
+    assert.match(shallowRes.stdout, /Docs-unchanged \(covers engine\/page\): internal helper not documented/)
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})
+
+test('push to main compares against the event before commit instead of HEAD', () => {
+  const { scratch, repo } = makeCoverageRepo()
+  try {
+    const beforeSha = git(repo, 'rev-parse', 'HEAD')
+    writeFile(repo, 'engine/page/sky.ts', 'export const sky = 1\n')
+    git(repo, 'add', 'engine/page/sky.ts')
+    git(repo, 'commit', '-m', '[#375] uncovered source change')
+    git(repo, 'push', 'origin', 'main')
+    const afterSha = git(repo, 'rev-parse', 'HEAD')
+
+    const eventPath = join(scratch, 'push-event.json')
+    writeFileSync(eventPath, JSON.stringify({ before: beforeSha, after: afterSha }))
+    const res = runCoverage(repo, {
+      env: {
+        CI: 'true',
+        GITHUB_ACTIONS: 'true',
+        GITHUB_EVENT_NAME: 'push',
+        GITHUB_EVENT_PATH: eventPath,
+      },
+    })
+    assert.equal(res.status, 1, `expected push without docs/excuse to fail\nstdout: ${res.stdout}\nstderr: ${res.stderr}`)
+    assert.match(res.stderr, /engine\/page/)
+
+    // A push whose commit carries Docs-unchanged passes against before.
+    const before2 = afterSha
+    writeFile(repo, 'engine/page/sky.ts', 'export const sky = 2\n')
+    git(repo, 'add', 'engine/page/sky.ts')
+    git(repo, 'commit', '-m', '[#375] internal tweak\n\nDocs-unchanged: push commit excuse')
+    git(repo, 'push', 'origin', 'main')
+    const after2 = git(repo, 'rev-parse', 'HEAD')
+    writeFileSync(eventPath, JSON.stringify({ before: before2, after: after2 }))
+    const excused = runCoverage(repo, {
+      env: {
+        CI: 'true',
+        GITHUB_ACTIONS: 'true',
+        GITHUB_EVENT_NAME: 'push',
+        GITHUB_EVENT_PATH: eventPath,
+      },
+    })
+    assert.equal(excused.status, 0, `expected excused push to pass\nstdout: ${excused.stdout}\nstderr: ${excused.stderr}`)
+    assert.match(excused.stdout, /Docs-unchanged \(covers engine\/page\): push commit excuse/)
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})
+
+test('missing origin/main fails in CI and skips locally', () => {
+  const { scratch, repo } = makeCoverageRepo({ withRemote: false })
+  try {
+    const ci = runCoverage(repo, { env: { CI: 'true' } })
+    assert.equal(ci.status, 1, `expected missing origin/main to fail in CI\nstdout: ${ci.stdout}\nstderr: ${ci.stderr}`)
+    assert.match(ci.stderr, /origin\/main/)
+
+    const local = runCoverage(repo)
+    assert.equal(local.status, 0, `expected missing origin/main to skip locally\nstdout: ${local.stdout}\nstderr: ${local.stderr}`)
+    assert.match(local.stdout, /skipped/i)
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})
+
+test('Docs-unchanged output names every component the excuse covered', () => {
+  const { scratch, repo } = makeCoverageRepo()
+  try {
+    git(repo, 'checkout', '-b', 'feature/multi')
+    writeFile(repo, 'engine/page/sky.ts', 'export const sky = 1\n')
+    writeFile(repo, 'master/src/lib.rs', 'pub fn f() {}\n')
+    git(repo, 'add', '.')
+    git(repo, 'commit', '-m', '[#375] internal changes\n\nDocs-unchanged: internal refactor across two crates')
+
+    const res = runCoverage(repo)
+    assert.equal(res.status, 0, `expected exit 0\nstdout: ${res.stdout}\nstderr: ${res.stderr}`)
+    assert.match(res.stdout, /engine\/page/)
+    assert.match(res.stdout, /master/)
+    assert.match(res.stdout, /internal refactor across two crates/)
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})
+
+test('docs.mjs prints clean help and actionable errors without stack traces', () => {
+  const runDocs = (...args) => spawnSync(process.execPath, [join(REPO_ROOT, 'scripts/docs.mjs'), ...args], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+  })
+
+  const help = runDocs('--help')
+  assert.equal(help.status, 0, `expected --help exit 0, got ${help.status}\nstderr: ${help.stderr}`)
+  assert.match(help.stdout, /node scripts\/docs\.mjs/)
+  assert.doesNotMatch(help.stderr, /\n\s+at /)
+
+  const wrongAction = runDocs('verify', 'guide/checks.md')
+  assert.notEqual(wrongAction.status, 0)
+  assert.doesNotMatch(wrongAction.stderr, /\n\s+at /)
+  assert.match(wrongAction.stderr, /generated/i)
+  assert.match(wrongAction.stderr, /node scripts\/docs\.mjs generate guide\/checks\.md/)
+
+  const wrongGen = runDocs('generate', 'guide/documentation.md')
+  assert.notEqual(wrongGen.status, 0)
+  assert.doesNotMatch(wrongGen.stderr, /\n\s+at /)
+  assert.match(wrongGen.stderr, /node scripts\/docs\.mjs verify guide\/documentation\.md/)
+
+  const unknown = runDocs('bogus')
+  assert.notEqual(unknown.status, 0)
+  assert.doesNotMatch(unknown.stderr, /\n\s+at /)
+  assert.match(unknown.stderr, /node scripts\/docs\.mjs/)
+})
+
+test('docs.mjs inventory includes guide/*.mdx pages', () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'vw-docs-mdx-'))
+  try {
+    git(scratch, 'init', '-b', 'main')
+    mkdirSync(join(scratch, 'scripts'), { recursive: true })
+    for (const file of ['docs.mjs', 'doc-options.mjs', 'doc-mentions.mjs', 'doc-site.mjs']) {
+      copyFileSync(join(REPO_ROOT, 'scripts', file), join(scratch, 'scripts', file))
+    }
+    writeFile(scratch, 'home/package.json', '{}\n')
+    writeFile(scratch, 'guide/bindings.json', '{}\n')
+    writeFile(scratch, 'guide/stamps.json', '{}\n')
+    writeFile(scratch, 'guide/mention-ignores.json', '{}\n')
+    writeFile(scratch, 'guide/docs.json', JSON.stringify({ navigation: { groups: [{ group: 'G', pages: [] }] } }) + '\n')
+    writeFile(scratch, 'guide/sample.mdx', '---\ntitle: Sample\ndescription: A sample mdx page.\n---\n\nText.\n')
+
+    const res = spawnSync(process.execPath, [join(scratch, 'scripts/docs.mjs'), 'mentions'], {
+      cwd: scratch,
+      encoding: 'utf8',
+      env: { ...process.env, NODE_PATH: join(REPO_ROOT, 'home', 'node_modules') },
+    })
+    assert.equal(res.status, 1, `expected unbound guide/sample.mdx to fail inventory\nstdout: ${res.stdout}\nstderr: ${res.stderr}`)
+    assert.match(res.stderr, /guide\/sample\.mdx needs a source in guide\/bindings\.json/)
+    assert.match(res.stderr, /guide\/sample\.mdx is missing from the navigation in guide\/docs\.json/)
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})
+
+test('guide/documentation.md lists all five CI docs checks', () => {
+  const doc = readFileSync(join(REPO_ROOT, 'guide/documentation.md'), 'utf8')
+  assert.doesNotMatch(doc, /Three checks run in `npm run check -- --ci`/i)
+  for (const name of ['skills', 'docs', 'docs-mentions', 'docs-coverage', 'docs-site']) {
+    assert.match(doc, new RegExp(`\\*\\*\\\`${name}\\\`\\*\\*`), `expected guide/documentation.md to list ${name}`)
+  }
+})
+
+test('setup docs include Playwright Chromium on Linux and uv', () => {
+  for (const rel of ['CONTRIBUTING.md', 'engine/README.md']) {
+    const text = readFileSync(join(REPO_ROOT, rel), 'utf8')
+    assert.match(text, /npx playwright install chromium/, `${rel} should document npx playwright install chromium`)
+    assert.match(text, /\buv\b/, `${rel} should document uv`)
+  }
+})
+
+test('sound and bay README commands match their stated working directories', () => {
+  const soundReadme = readFileSync(join(REPO_ROOT, 'engine/page/sound/README.md'), 'utf8')
+  assert.doesNotMatch(soundReadme, /node engine\/sound\/generate-ai-audio\.mjs/)
+  assert.match(soundReadme, /node sound\/generate-ai-audio\.mjs/)
+
+  const bayReadme = readFileSync(join(REPO_ROOT, 'engine/bay/README.md'), 'utf8')
+  assert.doesNotMatch(bayReadme, /`python mapped_water\.py\b/)
+  assert.match(bayReadme, /engine\/bay\/mapped_water\.py/)
+})
+
+test('doc-coverage runs when invoked through a symlinked path (macOS tmpdir)', () => {
+  const { scratch, repo } = makeCoverageRepo()
+  try {
+    git(repo, 'checkout', '-b', 'feature/symlink')
+    writeFile(repo, 'engine/page/sky.ts', 'export const sky = 1\n')
+    git(repo, 'add', 'engine/page/sky.ts')
+    git(repo, 'commit', '-m', '[#375] uncovered change')
+
+    const linkedRepo = join(scratch, 'linked-repo')
+    symlinkSync(repo, linkedRepo)
+    const res = runCoverage(linkedRepo, { scriptPath: join(linkedRepo, 'scripts/doc-coverage.mjs') })
+    assert.equal(res.status, 1, `expected symlinked invocation to run and fail\nstdout: ${res.stdout}\nstderr: ${res.stderr}`)
+    assert.match(res.stderr, /engine\/page/)
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})
+
+test('push and rerun PR checks honor PR-body Docs-unchanged via GitHub API and ignore unmerged PRs', async () => {
+  const { scratch, repo } = makeCoverageRepo()
+  let prResponses = {}
+  const server = createServer((req, res) => {
+    const body = prResponses[req.url]
+    if (body === undefined) {
+      res.writeHead(404)
+      res.end('{}')
+      return
+    }
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(body))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const apiUrl = `http://127.0.0.1:${server.address().port}`
+  try {
+    const beforeSha = git(repo, 'rev-parse', 'HEAD')
+    writeFile(repo, 'engine/page/sky.ts', 'export const sky = 1\n')
+    git(repo, 'add', 'engine/page/sky.ts')
+    git(repo, 'commit', '-m', '[#375] merged commit without commit-message excuse')
+    git(repo, 'push', 'origin', 'main')
+    const afterSha = git(repo, 'rev-parse', 'HEAD')
+
+    const eventPath = join(scratch, 'push-api.json')
+    writeFileSync(eventPath, JSON.stringify({ before: beforeSha, after: afterSha }))
+
+    // An unmerged closed PR cannot excuse a push to main.
+    prResponses = {
+      [`/repos/owner/repo/commits/${afterSha}/pulls`]: [
+        { number: 99, merged_at: null, body: 'Docs-unchanged: unmerged spoof' },
+      ],
+    }
+    const unmerged = await runCoverageAsync(repo, {
+      env: {
+        CI: 'true',
+        GITHUB_ACTIONS: 'true',
+        GITHUB_EVENT_NAME: 'push',
+        GITHUB_EVENT_PATH: eventPath,
+        GITHUB_REPOSITORY: 'owner/repo',
+        GITHUB_API_URL: apiUrl,
+      },
+    })
+    assert.equal(unmerged.status, 1, `expected unmerged PR body to be ignored\nstdout: ${unmerged.stdout}\nstderr: ${unmerged.stderr}`)
+
+    // A merged PR whose body has Docs-unchanged excuses the push to main.
+    prResponses = {
+      [`/repos/owner/repo/commits/${afterSha}/pulls`]: [
+        { number: 100, merged_at: '2026-12-01T00:00:00Z', body: 'Summary\r\nDocs-unchanged: excused in PR body\r\n' },
+      ],
+    }
+    const merged = await runCoverageAsync(repo, {
+      env: {
+        CI: 'true',
+        GITHUB_ACTIONS: 'true',
+        GITHUB_EVENT_NAME: 'push',
+        GITHUB_EVENT_PATH: eventPath,
+        GITHUB_REPOSITORY: 'owner/repo',
+        GITHUB_API_URL: apiUrl,
+      },
+    })
+    assert.equal(merged.status, 0, `expected merged PR body excuse to pass on push\nstdout: ${merged.stdout}\nstderr: ${merged.stderr}`)
+    assert.match(merged.stdout, /Docs-unchanged \(covers engine\/page\): excused in PR body/)
+
+    // A custom-message squash push with an empty PR body still honors a merged PR's commit-message excuse.
+    prResponses = {
+      [`/repos/owner/repo/commits/${afterSha}/pulls`]: [
+        { number: 103, merged_at: '2026-12-01T00:00:00Z', body: 'No excuse in body' },
+      ],
+      '/repos/owner/repo/pulls/103/commits?per_page=100': [
+        { commit: { message: '[#375] work\n\nDocs-unchanged: PR commit excuse' } },
+      ],
+    }
+    const prCommitExcuse = await runCoverageAsync(repo, {
+      env: {
+        CI: 'true',
+        GITHUB_ACTIONS: 'true',
+        GITHUB_EVENT_NAME: 'push',
+        GITHUB_EVENT_PATH: eventPath,
+        GITHUB_REPOSITORY: 'owner/repo',
+        GITHUB_API_URL: apiUrl,
+      },
+    })
+    assert.equal(prCommitExcuse.status, 0, `expected merged PR commit excuse to pass on push\nstdout: ${prCommitExcuse.stdout}\nstderr: ${prCommitExcuse.stderr}`)
+    assert.match(prCommitExcuse.stdout, /Docs-unchanged \(covers engine\/page\): PR commit excuse/)
+
+    // A PR rerun with a stale empty event payload reads the updated PR body from the API.
+    const prEventPath = join(scratch, 'pr-stale.json')
+    writeFileSync(prEventPath, JSON.stringify({
+      pull_request: { number: 101, body: '', base: { sha: beforeSha }, head: { sha: afterSha } },
+    }))
+    prResponses = {
+      '/repos/owner/repo/pulls/101': { number: 101, body: 'Docs-unchanged: added after rerun' },
+    }
+    const prRerun = await runCoverageAsync(repo, {
+      env: {
+        CI: 'true',
+        GITHUB_ACTIONS: 'true',
+        GITHUB_EVENT_NAME: 'pull_request',
+        GITHUB_EVENT_PATH: prEventPath,
+        GITHUB_REPOSITORY: 'owner/repo',
+        GITHUB_API_URL: apiUrl,
+      },
+    })
+    assert.equal(prRerun.status, 0, `expected PR rerun API body lookup to pass\nstdout: ${prRerun.stdout}\nstderr: ${prRerun.stderr}`)
+    assert.match(prRerun.stdout, /Docs-unchanged \(covers engine\/page\): added after rerun/)
+
+    // A PR rerun after REMOVING Docs-unchanged from the PR body fails despite the stale event payload.
+    const prRemovedPath = join(scratch, 'pr-removed.json')
+    writeFileSync(prRemovedPath, JSON.stringify({
+      pull_request: { number: 102, body: 'Docs-unchanged: stale deleted excuse', base: { sha: beforeSha }, head: { sha: afterSha } },
+    }))
+    prResponses = {
+      '/repos/owner/repo/pulls/102': { number: 102, body: 'Excuse removed' },
+    }
+    const prRemoved = await runCoverageAsync(repo, {
+      env: {
+        CI: 'true',
+        GITHUB_ACTIONS: 'true',
+        GITHUB_EVENT_NAME: 'pull_request',
+        GITHUB_EVENT_PATH: prRemovedPath,
+        GITHUB_REPOSITORY: 'owner/repo',
+        GITHUB_API_URL: apiUrl,
+      },
+    })
+    assert.equal(prRemoved.status, 1, `expected removed PR-body excuse to fail on rerun\nstdout: ${prRemoved.stdout}\nstderr: ${prRemoved.stderr}`)
+
+    // On a multi-commit push, an API error on one commit does not abort lookup of another commit's merged PR.
+    writeFile(repo, 'engine/page/sky.ts', 'export const sky = 2\n')
+    git(repo, 'add', 'engine/page/sky.ts')
+    git(repo, 'commit', '-m', '[#375] second commit')
+    git(repo, 'push', 'origin', 'main')
+    const tipSha = git(repo, 'rev-parse', 'HEAD')
+    writeFileSync(eventPath, JSON.stringify({ before: beforeSha, after: tipSha }))
+    prResponses = {
+      // tipSha returns 404 (not in prResponses), while afterSha has the merged excused PR.
+      [`/repos/owner/repo/commits/${afterSha}/pulls`]: [
+        { number: 100, merged_at: '2026-12-01T00:00:00Z', body: 'Docs-unchanged: earlier commit PR excuse' },
+      ],
+    }
+    const partialErr = await runCoverageAsync(repo, {
+      env: {
+        CI: 'true',
+        GITHUB_ACTIONS: 'true',
+        GITHUB_EVENT_NAME: 'push',
+        GITHUB_EVENT_PATH: eventPath,
+        GITHUB_REPOSITORY: 'owner/repo',
+        GITHUB_API_URL: apiUrl,
+      },
+    })
+    assert.equal(partialErr.status, 0, `expected per-commit API error not to block earlier commit PR excuse\nstdout: ${partialErr.stdout}\nstderr: ${partialErr.stderr}`)
+    assert.match(partialErr.stdout, /earlier commit PR excuse/)
+
+    // A shallow depth-1 push checkout deepens to reach event.before and catches uncovered changes.
+    const shallowPush = join(scratch, 'shallow-push')
+    mkdirSync(shallowPush, { recursive: true })
+    git(shallowPush, 'init')
+    git(shallowPush, 'remote', 'add', 'origin', join(scratch, 'origin.git'))
+    git(shallowPush, 'fetch', '--no-tags', '--depth=1', 'origin', 'main')
+    git(shallowPush, 'checkout', '--detach', 'FETCH_HEAD')
+    writeFileSync(eventPath, JSON.stringify({ before: beforeSha, after: tipSha }))
+    const shallowPushRes = runCoverage(shallowPush, {
+      env: {
+        CI: 'true',
+        GITHUB_ACTIONS: 'true',
+        GITHUB_EVENT_NAME: 'push',
+        GITHUB_REF: 'refs/heads/main',
+        GITHUB_EVENT_PATH: eventPath,
+      },
+    })
+    assert.equal(shallowPushRes.status, 1, `expected shallow push checkout to deepen and fail\nstdout: ${shallowPushRes.stdout}\nstderr: ${shallowPushRes.stderr}`)
+    assert.match(shallowPushRes.stderr, /engine\/page/)
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+    rmSync(scratch, { recursive: true, force: true })
+  }
 })

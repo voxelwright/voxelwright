@@ -93,7 +93,7 @@ export function mentions(page, content, fs = workingTree, ignores = {}) {
       } else if (site) {
         // Mintlify publishes guide/ alone: a page is /slug, anything else is on GitHub.
         if (!path.startsWith('/')) fail(path, `link ${path}: link a guide page as /slug and a repository file by its ${REPO} URL`)
-        else if (!fs.file(`guide${path === '/' ? '/index' : path}.md`) && !fs.file('guide' + path)) fail(path, 'missing page ' + path)
+        else if (!fs.file(`guide${path === '/' ? '/index' : path}.md`) && !fs.file(`guide${path === '/' ? '/index' : path}.mdx`) && !fs.file('guide' + path)) fail(path, 'missing page ' + path)
       } else if (!path.startsWith('/') && !find(path, [dirname(page)])) fail(path, 'missing link ' + path)
     }
     const spans = fence || /^ {4}\S/.test(line) ? [line] : inlineExamples(line)
