@@ -269,9 +269,9 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
     if (!c) return
 
     // Collect active ground movers for budgeted rebake & optional ORCA/RVO2 batch avoidance.
-    const movers = []
+    const movers = [], sim = simTime(now)
     for (const p of folk.values()) {
-      if (p.gone || p.asleep || p.aloft || p.leap || p.scales || p.falls || p.can?.fly || p.down > now || (p.climbs ?? 0) > now) continue
+      if (p.gone || p.asleep || p.aloft || p.leap || p.scales || p.falls || p.can?.fly || p.down > sim || (p.climbs ?? 0) > sim) continue
       if (p.follow) towards(p, now)
       if (!p.goal) continue
       movers.push(p)

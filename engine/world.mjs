@@ -1190,7 +1190,7 @@ does.set('think', (rule, w, now, wrong) => minds.ask(rule, w, now, wrong))
 /** A model reads what someone said for the notes a rule wants (mind/think.mjs): nobody answers; the rule hears `read`. */
 does.set('read', (rule, w, now, wrong) => minds.read(rule, w, now, wrong))
 // What a realm puts in a person's hands (rules/hands.mjs): things to do, and what the aim of one who does one met.
-const hand = hands({ folk, tall: TALL, look, text, tell: (m) => parentPort.postMessage(m), hear: (rule, event, e) => ruled.happen(event, e, rule), using: (by) => grasp.of(by) })
+const hand = hands({ folk, tall: TALL, look, text, tell: (m) => parentPort.postMessage(m), hear: (rule, event, e) => ruled.happen(event, e, rule), using: (by) => grasp.of(by) , clock: simNow })
 // Holding a thing (rules/holding.mjs): picked up its cells leave the world, put down they go back where it is said.
 grasp = holding({ folk, kind: (x, y, z) => core.world_kind(x, y, z), hear: (event, e) => happen(event, e), seen: (p) => tell(p), want: (m) => parentPort.postMessage({ want: m }) })
 does.set('give', grasp.give)

@@ -9,6 +9,7 @@
 import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
 import { about } from '../about.mjs'
+import { hands } from '../rules/hands.mjs'
 
 const corePath = fileURLToPath(new URL('../page/core.wasm', import.meta.url))
 const worldUrl = new URL('../world.mjs', import.meta.url)
@@ -132,6 +133,17 @@ try {
   )
 } finally {
   await w.terminate()
+}
+
+// ── 4. `p.down` is read on the same clock it is written on: a look at chest height passes over someone knocked down ──
+{
+  const sim = 5000
+  const folk = new Map([['lying', { by: 'lying', name: 'Lying', at: [0, 0, 10], down: sim + 2000 }]])
+  const h = hands({ folk, tall: 18, look: () => ({}), text: (t) => t, tell: () => {}, hear: () => {}, clock: () => sim })
+  const met = h.meets([0, 10, 0], [0, 0, 1], null, 'r')
+  check(met === null, `a look at chest height passes over someone knocked down on world.clock (met ${met?.name ?? 'nobody'})`)
+  folk.get('lying').down = sim - 1
+  check(h.meets([0, 10, 0], [0, 0, 1], null, 'r')?.name === 'Lying', 'and meets them once they are up again')
 }
 
 if (failures.length) {

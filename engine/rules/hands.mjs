@@ -33,8 +33,9 @@ const COLOUR = /^#[0-9a-f]{6}$/
  * @param tell    says something to the server (the offers as they stand, for pages)
  * @param hear    tells one rule something happened: (rule id, event, e)
  * @param using   what someone holds (rules/holding.mjs): {thing, name}, or nothing
+ * @param clock   the world's clock, ms, that `p.down` is written on (world.mjs `simNow`)
  */
-export function hands({ folk, tall, look, text, tell, hear, using = () => undefined }) {
+export function hands({ folk, tall, look, text, tell, hear, using = () => undefined, clock = () => Date.now() }) {
   /** By rule and id: what is offered. */
   const offers = new Map()
   const acted = new Map()
@@ -122,7 +123,7 @@ export function hands({ folk, tall, look, text, tell, hear, using = () => undefi
       const t = flat > 1e-9 ? (dx * d[0] + dz * d[2]) / flat : (d[1] > 0 ? p.at[1] - from[1] : p.at[1] + tall - from[1]) / d[1]
       if (!(t > 0) || t > (best?.far ?? 800)) continue
       const off = Math.hypot(from[0] + d[0] * t - p.at[0], from[2] + d[2] * t - p.at[2]), high = from[1] + d[1] * t - p.at[1]
-      const height = p.down > Date.now() ? tall / 3 : tall
+      const height = p.down > clock() ? tall / 3 : tall
       if (off > GIRTH || high < 0 || high > height) continue
       best = { kind: p.rule ? 'actor' : p.seat ? 'seat' : 'page', id: p.rule === ruleId ? p.short : p.by, name: p.name, mine: p.rule === ruleId, at: p.at.map(Math.round), far: Math.round(t), up: Number(Math.max(0, Math.min(1, high / tall)).toFixed(2)) }
     }
