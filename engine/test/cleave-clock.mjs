@@ -104,6 +104,12 @@ test('every jump of the eye in main.ts clears the Cleave (#332)', async () => {
   assert.deepEqual(moves.map((m) => m[0]), [], 'nothing else in main.ts puts the eye somewhere else')
   const door = src.slice(src.indexOf('interiorSys = createInteriorSystem('), src.indexOf('walkInSys = '))
   assert.match(door, /onEnterChanged: \(inside\) => \{\s*jumped\(\)/, 'an interior\'s door (in and out) clears it')
+  // (Source-level, #332 third review: a trip from the map is held to clear it from when it is asked for until the eye
+  // is there, by whichever way it goes; the way in's dive is driven for real below.)
+  const visit = src.slice(src.indexOf('onVisit: async'), src.indexOf('interior: () =>', src.indexOf('onVisit: async')))
+  assert.match(visit, /^onVisit: async \([^)]*\) => \{\s*(\/\/[^\n]*\n\s*)*cleave\?\.clear\(\)\s*visiting\+\+\s*try \{[\s\S]*\} finally \{ visiting-- \}/, 'a trip from the map clears the Cleave first, and counts itself under way until it is done, whatever happens')
+  const spells = src.slice(src.indexOf('const stepSpells'), src.indexOf('cleave.step(dt', src.indexOf('const stepSpells')))
+  assert.match(spells, /if \(visiting > 0\) cleave\.clear\(\)/, 'and while one is under way, nothing is struck')
 })
 
 test('every jump of the eye in the way in and the way back clears the Cleave (#332)', async () => {

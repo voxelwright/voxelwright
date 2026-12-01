@@ -2729,7 +2729,7 @@ async function main() {
   let mapLastX = pose.x, mapLastZ = pose.z, mapLastT = performance.now(), mapSpeed = 0
   let townCenter: [number, number] | null = null
   let entryCtrl: import('./entry.ts').EntryController | null = null
-  /** Trips on the map under way without the way in (`classicVisit`): the Cleave is held over while any is (#332). */
+  /** Trips from the map under way (`onVisit`): the Cleave is held over while any is (#332). */
   let visiting = 0
   let sfMapPromise: Promise<boolean> | null = null
   let sfPlacesPromise: Promise<PlacesPayload | null> | null = null
@@ -2761,12 +2761,6 @@ async function main() {
     return (sfMapPromise ??= loadSfMap(3).then((ok) => { if (!ok) sfMapPromise = null; return ok }))
   }
   const classicVisit = async (x: number, z: number, name: string) => {
-    // The trip is asked for: the Cleave is over, and held so until the eye is there (`stepSpells`, #332).
-    cleave?.clear()
-    visiting++
-    try { await visitNow(x, z, name) } finally { visiting-- }
-  }
-  const visitNow = async (x: number, z: number, name: string) => {
     if (resetTeardown) await resetTeardown
     const gen = resetGen
     const gx = Math.round(x * M), gz = Math.round(z * M)
@@ -2809,9 +2803,15 @@ async function main() {
     onEngage: () => { void ensureMap() },
     onOpen: () => { entryCtrl?.cancelDive() },
     onVisit: async (x, z, name, cam) => {
-      if (resetTeardown) await resetTeardown
-      if (entryCtrl) await entryCtrl.visit(x, z, name, cam)
-      else await classicVisit(x, z, name)
+      // The trip is asked for: the Cleave is over, and held so until the eye is there (`stepSpells`, #332). The mover's
+      // world goes ahead to where it ends at once, and the eye follows seconds later (a dive, a still, a plain wait).
+      cleave?.clear()
+      visiting++
+      try {
+        if (resetTeardown) await resetTeardown
+        if (entryCtrl) await entryCtrl.visit(x, z, name, cam)
+        else await classicVisit(x, z, name)
+      } finally { visiting-- }
     },
     interior: () => interiorSys?.indoorMapState() ?? walkInSys?.indoorMapState() ?? null,
   })
@@ -3260,7 +3260,7 @@ async function main() {
     if (cleave) {
       // On a trip (the way in's dive or still, a plain visit): the mover's world has gone ahead to where it ends, and
       // the eye has not, so nothing is struck or cut until it is there (#332).
-      if (visiting > 0 || entryCtrl?.state === 'going') cleave.clear()
+      if (visiting > 0) cleave.clear()
       const s = cleave.step(dt, view(), canvas.width / Math.max(1, canvas.height))
       rate *= s.timeScale; spellFov = s.fovDelta; spellJolt = s.jolt
       // (and for as long as the mover still holds something in the air, or has yet to lift what a cut freed: a
