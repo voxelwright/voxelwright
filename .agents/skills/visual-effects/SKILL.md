@@ -38,7 +38,7 @@ the cost of shading a pixel many times, units, and a person's eyes (flash thresh
 - **Systems.** Crumbs on GPU compute (16,384); puffs on the CPU, sorted (3,072 plus 384 from a 32³ smoke grid);
   billows as icospheres whose every pose is a function of age (8 blasts); combat primitives (8,192); tracks,
   under-car shadows, analytic road marks in the march, grass masks, rain after the tone map. `gpu-particles.ts`'s
-  65,536-particle system is never called.
+  65,536-particle system is never called by the page (only by a test).
 - **Compositing.** All before TAA in linear HDR, except rain. Mixed premultiplied and straight alpha. Puffs and
   combat fade softly against depth by hand; billows do not. No effect writes a motion vector or reactive mask.
 - **Time.** Four clocks: `dt × worldRate`, raw `dt`, wall-clock seconds, and billows' `clock − born`. Rewind scrubs
@@ -134,7 +134,7 @@ the cost of shading a pixel many times, units, and a person's eyes (flash thresh
     *Does not apply:* ambient effects (rain, mist), which have no impact.
 
 13. **Every pool has a budget per tier, an eviction rule and no surprises.** Caps are fixed today, the same on a
-    phone with a 2 GB tab limit as on a desktop. Overwriting the oldest pops something the player may be looking
+    phone whose browser tab dies at 2 GB (`webkit-footprint`, #255) as on a desktop. Overwriting the oldest pops something the player may be looking
     at. *Broken:* a phone that runs out of fill rate or memory in a big blast; the most visible debris vanishes
     because it was spawned first. *Spot:* a new emitter with no cap; a cap not read from `BUDGET`; eviction that
     ignores distance and size. *Does not apply:* pools that never fill in play, if a check proves it.
@@ -162,14 +162,14 @@ the cost of shading a pixel many times, units, and a person's eyes (flash thresh
     `white`, `blaze` or `ink`; shake from `Math.random()`. *Does not apply:* tiny flashes under the area limit.
 
 17. **Name what runs.** `createGpuParticles`, `debris.spark`, the tracks' light spills, the `hole` effect, cleave's
-    `shake` and `exportBitmask` are built and unused; comments claim sparks bloom and puffs skip TAA. *Broken:*
+    `shake` and `exportBitmask` are unused by the page (some only by tests); comments claim sparks bloom and puffs skip TAA. *Broken:*
     builders extend dead code or tune for behaviour that is not there. *Spot:* find the call site of anything a
     comment promises. *Does not apply:* code marked as not wired.
 
 ## Review rubric
 
 This rubric is a floor, not the list of what to look for. Reviewers handed a list in batch 1 found fewer defects
-than those who read the code freely. Read the effect, its spawner and its draw call in `main.ts` first, then check
+than those who read the code freely (#304, status of 2026-12-01: 8 to 10 against 13 and 14). Read the effect, its spawner and its draw call in `main.ts` first, then check
 at least:
 
 1. **Units and clocks.** Every rate, lifetime and acceleration in cells and seconds; which of the four clocks

@@ -25,7 +25,7 @@ Effects step on the page's frame time, not the physics step.
 | Marks | `marks.ts` | road paint and rails, shaded inside the march with footprint filtering | squares of 256 cells | GPU in the march |
 | Grass marks | `grass.ts` | burnt, ember and flattened masks; blast bend `setShock` | 128² patch | GPU |
 | Rain | `glow.ts` `RAIN`; `cockpit.ts` | two additive streak layers after the tone map; windscreen drops on a 2D canvas (`MAX_DROPS = 220`) | | GPU; Canvas2D |
-| Unused | `gpu-particles.ts` `createGpuParticles` | 65,536-particle GPU system | | never called (its culler and frustum helper are) |
+| Unused | `gpu-particles.ts` `createGpuParticles` | 65,536-particle GPU system | | never called by the page, only by `engine/test/gpu-particles.mjs` (its culler and frustum helper are used) |
 
 Fire: the core sends up to 260 burning cells a frame (`engine/core/src/fire.rs` `SHOWN`); the page turns each into
 `smoke.flame` puffs, smoke-grid heat and billow flame sites, and feeds them to GI (`giFlames`). Fire's simulation is
@@ -81,7 +81,7 @@ code does not do that.
   saber core 5, laser `(8, 1.6, 0.8)`, rocket nozzle `(9, 4.5, 1.2)`; rubble embers `(4.2, 1.7, 0.25)`. Crumb sparks
   are clamped to 1.0 (`clamp(tone, vec3f(0.0), vec3f(1.0))`), below the day bloom threshold, despite a comment saying
   they bloom.
-- Lights from effects: `smoke.lights` merges hot puffs (heat ≥ 0.16) into at most 6 flickering lights, power ≤ 5.5,
+- Lights from effects: `smoke.lights` merges hot puffs (heat ≥ 0.16) into at most 6 flickering lights, base power ≤ 5.5 (times a flicker up to 1.04),
   range 95 to 280 cells; a blast flash lives 0.12 s, its heart 1.1 to 1.5 s. Puffs below heat 0.16 (blast glow,
   fire ambient) make no light. Combat and rubble make none. Light budgets by preset: extra lights 3, 8, 14.
 
@@ -120,7 +120,8 @@ code does not do that.
 - Camera shake: `drive-cam.ts` `shake` on impacts and landings; cleave's 30 Hz `jolt`; cleave's own `shake` is
   computed and ignored.
 - Built and never used: `debris.spark` and the spark kinds, `tracks` light spills (`fx.light` is never called), the
-  `hole` effect, `smoke-grid` `exportBitmask` (rebuilt every step anyway).
+  `hole` effect, `smoke-grid` `exportBitmask` (called only by `engine/test/volumetric-bitmasks.mjs`; the bitmask is
+  rebuilt every step anyway).
 
 ## Shared worlds
 

@@ -33,7 +33,7 @@ our code where it is wrong and change this file. What does not bend: float spaci
 
 ## Our ground truth (detail in references/facts.md)
 
-- **Units.** 1 cell = 10 cm. San Francisco is near x 516,000, z 664,000 cells, where an f32 is 0.0625 cells apart.
+- **Units.** 1 cell = 10 cm. San Francisco is near x 516,000, z 664,000 cells, where an f32 is up to 0.0625 cells apart.
   The march is anchor-relative (`floor(eye / 64) * 64` subtracted in f64); `gi.ts`, `fog.ts` and
   `dynamic-shadows.ts` still send absolute f32 positions.
 - **Depth.** `depth24plus`, standard (not reversed) Z, `NEAR = 1`, `FAR = 100000` cells. Only `far.ts` keeps a
@@ -48,7 +48,8 @@ our code where it is wrong and change this file. What does not bend: float spaci
   raster in front of the march gets the sentinel `(2, 2)` and skips TAA history. GI, SVGF, ReSTIR, clouds and froxels
   each keep their own history; GTAO keeps none and relies on TAA.
 - **What runs.** Default preset `high`. Phones get no GI or ReSTIR. `low` turns off GTAO, dynamic shadows, clouds and
-  froxels. Built but unused: the sky's SH irradiance, GI's demand passes and specular, `evalClusterLightGGX`.
+  froxels. Built but unused by the page: the sky's SH irradiance, GI's demand passes and specular,
+  `evalClusterLightGGX`.
 
 ## Rules
 
@@ -131,7 +132,7 @@ our code where it is wrong and change this file. What does not bend: float spaci
 
 11. **Materials read as what they are only within plausible ranges.** Dielectric reflectance 2 to 5 % (water 2 %,
     glass 4 %); non-metal albedo inside 50 to 240 sRGB (Filament, Lagarde); fresh asphalt 0.04 linear, worn 0.12,
-    new concrete 0.55, green grass 0.25 (Lagarde). Metals take their colour as F0 (iron about 0.77, aluminium
+    new concrete 0.55, green grass 0.25 (Lagarde). Metals take their colour as F0 (in sRGB, iron about 0.77, aluminium
     0.91). *Broken:* a too-bright asphalt flattens the street's contrast and blooms at noon; a half-metal steel
     (`metallic 0.24`) reads as grey plastic; water with two different F0 (0.04 in the march, 0.02 in `water.ts`)
     changes as the camera crosses from sea to flowing water. *Spot:* new `materials` rows; metallic values strictly
@@ -146,10 +147,14 @@ our code where it is wrong and change this file. What does not bend: float spaci
 
 13. **Many lights: one falloff, one BRDF, everywhere.** Karis's windowed inverse square
     `saturate(1 − (d/R)⁴)² / (d² + 1)` keeps a light's brightness when its radius changes and was "likely the largest
-    bang for buck takeaway". We have three falloffs and two specular models (`localLightsEval`,
-    `evalClusteredLocalLights` with Blinn-Phong, unused `evalClusterLightGGX`). *Broken:* a street lamp lights a
-    wall one way and a car beside it another; changing the preset changes how bright the street is. *Spot:* a new
-    light evaluation not shared from one WGSL function. *Does not apply:* never; share the function.
+    bang for buck takeaway". Ours keeps one falloff in two copies: `localLightsEval` divides by `1 + d²/dHalf²`, the
+    march's `evalClusteredLocalLights` by `srcR² + d²`, and they agree only because `lights.ts` multiplies each
+    clustered light's colour by `dHalf²` before upload. Local-light specular is Blinn-Phong while the sun's is GGX,
+    and the GGX helper `evalClusterLightGGX` has a third falloff and serves only tests. *Broken:* a change to one copy
+    makes a lamp light a wall one way and a car beside it another, or changes the street's brightness with the
+    preset; a lamp's highlight on wet asphalt has a different shape from the sun's. *Spot:* a new light evaluation
+    not shared from one WGSL function, or a scale applied on the CPU to match a shader. *Does not apply:* never;
+    share the function.
 
 14. **Sky, aerial perspective, fog and clouds are one medium.** Hillaire builds aerial perspective "32 × 32 over the
     screen and 32 depth slices over a depth range of 32 kilometers" so that distant things and the sky behind them
@@ -160,9 +165,9 @@ our code where it is wrong and change this file. What does not bend: float spaci
     handover. *Does not apply:* inside the marine layer, where art direction wins, if it is written down.
 
 15. **Level-of-detail switches are judged in pixels.** A coarser cell first appears where a box ends, at least
-    51.2 × 2^L m away on desktop, so its size there is 0.2 / 51.2 ≈ 0.0039 rad at every level. At 70° vertical field
-    of view a pixel spans 2 tan 35° / H ≈ 1.4 / H rad, so the switch shows 0.0039 H / 1.4 pixels: about 2 at 810
-    render rows, more on phones, whose boxes are half as wide. Hard switches more than about a pixel wide pop when the
+    44.8 × 2^L m away on desktop (boxes snap to whole sectors), so its size there is up to 0.2 / 44.8 ≈ 0.0045 rad at
+    every level. At 70° vertical field of view a pixel spans 2 tan 35° / H ≈ 1.40 / H rad, so the switch shows up to
+    about 2.6 pixels at 810 render rows; phones' boxes reach only 19.2 × 2^L m, about 6 pixels at the same height. Hard switches more than about a pixel wide pop when the
     eye moves. *Spot:* a change to `grid`, `levels`, `farreach` or a new handover; compute the pixels. *Does not
     apply:* where the far model, not cells, draws the distance.
 
@@ -175,7 +180,7 @@ our code where it is wrong and change this file. What does not bend: float spaci
 ## Review rubric
 
 This rubric is a floor, not the list of what to look for. Reviewers handed a list in batch 1 found fewer defects
-than those who read the code freely. Read the whole pass and its caller in `main.ts` first, then check at least:
+than those who read the code freely (#304, status of 2026-12-01: 8 to 10 against 13 and 14). Read the whole pass and its caller in `main.ts` first, then check at least:
 
 1. **Scale and units.** Convert every constant you cite into cells, metres, linear radiance or pixels. Which preset,
    tier and switch does the code run under?

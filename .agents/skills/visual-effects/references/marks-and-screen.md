@@ -27,8 +27,11 @@ Numbers come from opened sources in [../sources.md](../sources.md); our code is 
 ## Screen effects
 
 - Ours (`glow.ts` `PostFx`): cleave rings, dome, seam and fringe; blast ink, white, blaze and shock ring; rewind's
-  desaturation, wave and radial blur; driving's radial and drift blur, chromatic fringe and vignette. They run after
-  bloom and in the tone-map pass, so they act on display values.
+  desaturation, wave and radial blur; driving's radial and drift blur, chromatic fringe and vignette. In `lastFx`, bloom is
+  added first; most of these (seam, wave, fringe, `blaze`, the shock ring, the driving blurs, vignette) then act on
+  linear HDR before `tonemapAgX`, and the blast's `ink` (black and white) and `white` act after it, on display
+  values. A new screen effect must choose its side on purpose: before the tone map it is exposed and compressed
+  with the scene; after it, it is not.
 - Two copies of the driving blur (`lastRgb`, `lastFx`) with different constants mean driving looks different while
   a spell is on. One function, one set of constants.
 
@@ -49,6 +52,7 @@ Numbers come from opened sources in [../sources.md](../sources.md); our code is 
   flash is below the general and red flash thresholds. A general flash is a pair of opposing changes in relative
   luminance of "10% or more of the maximum relative luminance (1.0)" where the darker image is below 0.80. The area
   limit is "a total of .006 steradians within any 10 degree visual field on the screen (25% of any 10 degree visual
-  field on the screen)", about a 341 × 256 rectangle on a 1024 × 768 screen.
+  field on the screen)". WCAG takes a 341 × 256 rectangle on a 1024 × 768 screen as the 10° field, so the limit is a
+  quarter of that, about 21,800 pixels at that size.
 - Where it bites us: chained blasts, automatic fire, muzzle flashes and lightning, each with a full-screen `white` or
   `blaze`. Limit full-screen flashes to three a second whatever the source, and keep small ones small.

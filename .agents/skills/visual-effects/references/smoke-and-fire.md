@@ -8,7 +8,7 @@ simulation belongs to the core lanes (#353); this is about how it looks.
 - Stam (1999) proposed "an unconditionally stable model", and warned it "suffers from too much numerical
   dissipation, i.e., the flow tends to dampen too rapidly".
 - Fedkiw, Stam and Jensen (2001) add vorticity confinement to "inject the energy lost due to numerical dissipation
-  back into the flow": `f_conf = ε h (N × ω)`, with ε > 0 setting how much small-scale detail returns, and the grid
+  back into the fluid": `f_conf = ε h (N × ω)`, with ε > 0 setting how much small-scale detail returns, and the grid
   spacing h keeping it correct as the grid is refined.
 - Harris (GPU Gems ch. 38): semi-Lagrangian advection is "stable for arbitrary time steps and velocities"; Jacobi
   iterations are cheap on a GPU; a box of fluid with no-slip velocity and pure Neumann pressure at its walls. The
@@ -37,7 +37,7 @@ simulation belongs to the core lanes (#353); this is about how it looks.
 ## Fire's look
 
 - Fire is emissive and lights its surroundings. Ours: puffs of fire up to `(9.2, 4.9, 0.85)`, billow fire about
-  `(6.1, 4.9, 2.6)`, flame tongues within 24 m, and up to 6 merged lights from hot puffs (heat ≥ 0.16), plus GI
+  `(6.1, 4.9, 2.7)`, flame tongues within 24 m, and up to 6 merged lights from hot puffs (heat ≥ 0.16), plus GI
   injection from burning cells (`giFlames`).
 - Lights must follow what is seen. A fire's light comes from puffs over the heat cutoff, so slow fires made of cooler
   puffs (heat 0.11) burn with no light, and a blast's light lasts as long as its hottest puff, not its billows.

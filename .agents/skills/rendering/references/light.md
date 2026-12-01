@@ -29,7 +29,8 @@ Numbers come from opened sources in [../sources.md](../sources.md); our code is 
 ## BRDF and materials
 
 - Filament's model: "a GGX normal distribution function, a Smith-GGX height-correlated visibility function, and a
-  Schlick Fresnel function". UE4 uses `α = roughness²` and Schlick's G with `k = α/2`. Ours matches Filament's terms.
+  Schlick Fresnel function". UE4 uses `α = roughness²` and Schlick's G with
+  `k = (roughness + 1)² / 8` for analytic lights and `k = α/2` for image-based light. Ours matches Filament's terms.
 - Energy: single-scattering GGX "can cause a loss of energy at high roughness", which "appears to darken rough
   materials", metals most (Filament). Our `specEnergy` term is a local approximation; check rough metal against a
   photograph before trusting it.
@@ -41,7 +42,7 @@ Numbers come from opened sources in [../sources.md](../sources.md); our code is 
   | Water F0 | 0.02 (n = 1.33) | Lagarde 0.0204; Filament 2 % |
   | Glass, plastic F0 | 0.04 to 0.05 | Filament |
   | Non-metal albedo | 50 to 240 sRGB (30 to 240 tolerant) | Filament, Lagarde |
-  | Metal colour | 170 to 255 sRGB; iron 0.77, aluminium 0.91 | Filament |
+  | Metal colour | 170 to 255 sRGB; iron 0.77, aluminium 0.91 (sRGB values; about 0.56 and 0.81 linear) | Filament |
   | Asphalt | 0.04 fresh, 0.12 worn (linear) | Lagarde |
   | Concrete, new | 0.55 | Lagarde |
   | Green grass | 0.25 | Lagarde |
@@ -89,4 +90,5 @@ Numbers come from opened sources in [../sources.md](../sources.md); our code is 
 - ReSTIR (Bitterli 2020) samples 32 initial candidates, reuses 5 random neighbours "in a 30-pixel radius" (3 for the
   unbiased form) because "deterministically selected neighbors ... lead to distracting artifacts". Ours: 12
   candidates, 3 neighbours within 10 pixels, at half size.
-- Our three falloffs differ in shape near the light and at the edge; one shared WGSL function would fix it.
+- Our two live falloffs agree only through a CPU-side `dHalf²` scale (see facts); one shared WGSL function would
+  remove the coupling, and the unused GGX helper has a third shape.

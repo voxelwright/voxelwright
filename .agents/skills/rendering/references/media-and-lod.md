@@ -47,11 +47,12 @@ Numbers come from opened sources in [../sources.md](../sources.md); our code is 
 
 ## Level of detail on screen
 
-- Each box of cells is 2^L times coarser than the first and reaches at least 51.2 × 2^L m on desktop (25.6 × 2^L on
-  phones). The angle a coarser cell subtends where it first appears is therefore the same at every level:
-  0.2 / 51.2 ≈ 0.0039 rad on desktop, 0.0078 on phones.
+- Each box of cells is 2^L times coarser than the first. Boxes snap to whole 64-cell sectors
+  (`world.ts`: `floor(ex / size) - (g[0] >> 1)`), so the nearest edge is between 44.8 × 2^L and 51.2 × 2^L m from
+  the eye on desktop (19.2 to 25.6 × 2^L on phones). The angle a coarser cell subtends where it first appears is
+  therefore the same at every level: up to 0.2 / 44.8 ≈ 0.0045 rad on desktop, 0.0104 on phones.
 - A pixel subtends about 2 tan(fov/2) / H. At the default 70° and 810 render rows (1080 at 0.75 scale) that is
-  0.0017 rad, so a desktop switch shows cells about 2.3 pixels wide; a phone at the same render height, about 4.6.
+  0.00173 rad, so a desktop switch shows cells 2.3 to 2.6 pixels wide; a phone at the same render height, 4.5 to 6.
   The rays switch hard, with no blend, so cells grow by a factor of two over a line on screen that moves with the eye.
 - What already softens it: footprint filtering of paint and `AUTOTILE` detail between 2.5 and 6.5 pixels, and
   `STEP_WALLS`. What would: switching where the coarser cell is under a pixel, a dithered band of a few metres

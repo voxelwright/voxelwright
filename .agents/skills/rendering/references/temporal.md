@@ -27,13 +27,13 @@ that wrongness to live: TAA, GI's clipmap and SVGF, ReSTIR's reservoirs, the clo
 - The playdead TAA README asks to tag moving meshes "if you want correct motion vectors" and notes that "tagging
   skinned meshes is expensive". Ours tags nothing: `motionVector` is the camera's motion only.
 - Our substitute: `fs_patch_vel` writes `(2, 2)` where a raster pass is nearer than the march, and TAA drops
-  history for |v| > 1.5. Cars and people are then neither smeared nor anti-aliased. That is a choice; its cost is
+  history where both velocity components exceed 1.5. Cars and people are then neither smeared nor anti-aliased. That is a choice; its cost is
   aliased silhouettes on the things players watch most.
 - Translucency. Karis: "Translucency is a poor fit for temporal"; Unreal's "Responsive AA" flag lowers feedback
   where set but "need >0 feedback to prevent visible jittering" and is "Only useful for small particles like
   sparks". FSR 2's documentation names a reactive mask for "particles, or alpha-blended objects which do not write
-  depth or motion vectors", with alpha as "a good proxy" and a cap of about 0.9 (read as a model's summary of the
-  page, not verbatim). We have no reactive mask: smoke and puffs take the vector of what lies behind them.
+  depth or motion vectors", with alpha as "a good proxy" and "clamping the maximum reactive value to around 0.9"
+  (its README). We have no reactive mask: smoke and puffs take the vector of what lies behind them.
 
 ## History rectification
 
