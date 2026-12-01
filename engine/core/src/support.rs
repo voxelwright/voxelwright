@@ -941,9 +941,10 @@ fn loose_bits_pruned(r: &Region, s: &mut SupportScratch) -> (usize, bool) {
     if !any_built || (all_vert_supported && active_ny <= MIN_BEARS) {
         return (active_ny, false);
     }
-    // Every built cell stands straight on the ground, in a column taller than the least any stuff bears: only the full
-    // solver asks whether such a column crushes itself. (Answered here as held, a 320 m glass column stood, #332.)
-    if nv_count == 0 {
+    // A region taller than the least any stuff bears: the pruned path bears only the columns its leaning cells load,
+    // so a column that crushes itself under its own weight is the full solver's to ask. (Answered here as held, a
+    // 320 m glass column stood, with or without a brick beside it, #332.) Every region of a city box is far lower.
+    if nv_count == 0 || active_ny > MIN_BEARS {
         return (FULL, false);
     }
 
@@ -5279,6 +5280,30 @@ fell.push(format!("at {x} {z}: {unheld} cells of materials {kinds:?} are not hel
         assert_eq!(loose(&r), full, "and the fast one agrees");
         let (pieces, dust) = release(&mut r, None);
         assert!(!pieces.is_empty() || !dust.is_empty(), "and what crushed comes loose");
+    }
+
+    #[test]
+    fn a_column_taller_than_glass_bears_crushes_with_a_cell_beside_it() {
+        // #332: one cell not standing straight on the ground kept the region on the pruned path, which bears only the
+        // columns that cell leans on: a brick at the glass column's foot, or off its corner, and the column stood.
+        let h = 3200;
+        for brick in [[3usize, 1, 2], [3, 3, 3], [1, 5, 1]] {
+            let mut r = Region::new([0, 0, 0], [5, h + 16, 5]);
+            for y in 0..h {
+                let i = r.at(2, y, 2);
+                r.cells[i] = if y < 2 { kind(EARTH, OWN) } else { kind(GLASS, OWN) };
+            }
+            let i = r.at(brick[0], brick[1], brick[2]);
+            r.cells[i] = kind(BRICK, OWN);
+            let glass = |r: &Region, l: &[bool]| (0..l.len()).filter(|&i| l[i] && material(r.cells[i]) == GLASS).count();
+            let full = loose_inner(&r, None, false).0;
+            let (full, fast) = (glass(&r, &full), glass(&r, &loose(&r)));
+            assert!(full > 3000, "with a brick at {brick:?} the full solver crushes the column: {full}");
+            assert_eq!(fast, full, "with a brick at {brick:?} the fast one agrees");
+            let (pieces, dust) = release(&mut r, None);
+            let freed = pieces.iter().map(|p| p.cells).sum::<usize>() + dust.iter().map(|d| (d.x1 - d.x0) as usize).sum::<usize>();
+            assert!(freed >= full, "with a brick at {brick:?} what crushed comes loose: {freed} cells");
+        }
     }
 
     #[test]
