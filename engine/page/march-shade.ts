@@ -771,9 +771,27 @@ fn lettered(p: vec3f, n: vec3f, lamp: bool) -> Lettered {
 }
 
 const PANE_LIGHT = ${deps.PANE_LIGHT};
+struct WindowGlow { power: f32, tint: vec3f }
 fn litWindow(fine: vec3i) -> f32 {
   let w = hash3i(vec3i(fine.x >> 4u, fine.y / 30, fine.z >> 4u), 23u);
   return smoothstep(0.7, 0.72, w) * (0.35 + 0.65 * fract(w * 17.0));
+}
+// Coherent per-window night lighting (#352): bay.rs encodes procedural window states in GLASS colour
+// indices 248..255 so every cell of a window shares one on/off state and warmth without world-grid cuts.
+fn windowGlow(ci: u32, fine: vec3i) -> WindowGlow {
+  if (ci >= 248u) {
+    if (ci == 248u) { return WindowGlow(0.0, vec3f(0.0)); }
+    if (ci == 249u) { return WindowGlow(0.45, vec3f(1.0, 0.64, 0.30)); }
+    if (ci == 250u) { return WindowGlow(0.68, vec3f(1.0, 0.68, 0.36)); }
+    if (ci == 251u) { return WindowGlow(0.90, vec3f(1.0, 0.74, 0.42)); }
+    if (ci == 252u) { return WindowGlow(0.78, vec3f(1.0, 0.82, 0.56)); }
+    if (ci == 253u) { return WindowGlow(0.72, vec3f(0.64, 0.80, 1.0)); }
+    if (ci == 254u) { return WindowGlow(0.84, vec3f(1.0, 0.76, 0.46)); }
+    return WindowGlow(1.00, vec3f(1.0, 0.84, 0.58));
+  }
+  let w = max(litWindow(fine), select(0.0, 0.8, ci == 146u));
+  let warm = mix(vec3f(1.0, 0.66, 0.34), vec3f(0.62, 0.78, 1.0), step(0.93, fract(w * 91.0)));
+  return WindowGlow(w, warm);
 }
 fn inBlock(fine: vec3i) -> vec2f {
   return vec2f(f32(fine.x - i32(floor(f32(fine.x) / 1280.0)) * 1280), f32(fine.z - i32(floor(f32(fine.z) / 800.0)) * 800));
@@ -791,12 +809,17 @@ fn leavingShadow(ro: vec3f, rd: vec3f, hit: Hit) -> f32 {
 
 struct PrimaryLit { col: vec3f, n: vec3f, rough: f32, alpha: f32 }
 
-fn nightPanePattern(p: vec3f, n: vec3f, fine: vec3i, dist: f32) -> f32 {
+fn nightPanePattern(p: vec3f, n: vec3f, fine: vec3i, dist: f32, ci: u32) -> f32 {
+  let u = select(p.x, p.z, abs(n.x) > abs(n.z)) * 0.1;
+  let v = p.y * 0.1;
+  // Procedural building windows (ci >= 248) already have real 10 cm voxel mullions from bay.rs:
+  // avoid overlaying misaligned world-grid mullion bars or fine >> 4u curtain cuts (#352).
+  if (ci >= 248u) {
+    return 0.86 + 0.14 * soft(vec2f(u * 0.65, v * 0.65), 31u);
+  }
   let pxM = max(dist, 1.0) * g.pixel * 0.1;
   let bayPx = 0.75 / max(pxM, 1e-4);
   let detail = smoothstep(4.0, 12.0, bayPx);
-  let u = select(p.x, p.z, abs(n.x) > abs(n.z)) * 0.1;
-  let v = p.y * 0.1;
   let bx = fract(u / 0.75);
   let by = fract(v / 1.40);
   let ex = clamp(1.2 * pxM / 0.75, 0.015, 0.12);
@@ -1003,17 +1026,17 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     let block = inBlock(fine);
     let lot = (block.x >= 140.0 && block.y >= 140.0) || ${world.options.surveyedWalls ? 'true' : 'false'};
     if (stuff == 11u && lot) {
-      let w = max(litWindow(fine), select(0.0, 0.8, ci == 146u));
-      let warm = mix(vec3f(1.0, 0.66, 0.34), vec3f(0.62, 0.78, 1.0), step(0.93, fract(w * 91.0)));
-      let paneMod = nightPanePattern(p, n, fine, hit.t);
+      let wg = windowGlow(ci, fine);
+      let paneMod = nightPanePattern(p, n, fine, hit.t, ci);
+      let vGrad = select(1.0 - 0.33 * f32(fine.y % 30) / 30.0, 0.92, ci >= 248u);
       if (portalOn) {
         let inPortal = screenUv.x >= g.portal.x && screenUv.x <= g.portal.z && screenUv.y >= g.portal.y && screenUv.y <= g.portal.w;
         let hole = select(0.0, g.air.z * 0.9, inPortal);
         outAlpha = min(outAlpha, 1.0 - hole);
-        nightAdd += warm * w * dark * mix(1.5, PANE_LIGHT, smoothstep(1.5, 5.0, wide)) * (1.0 - 0.33 * f32(fine.y % 30) / 30.0) * paneMod * (1.0 - hole);
+        nightAdd += wg.tint * wg.power * dark * mix(1.5, PANE_LIGHT, smoothstep(1.5, 5.0, wide)) * vGrad * paneMod * (1.0 - hole);
       } else {
         let pic = screenOf(p);
-        nightAdd += warm * w * dark * mix(1.5, PANE_LIGHT, smoothstep(1.5, 5.0, wide)) * (1.0 - 0.33 * f32(fine.y % 30) / 30.0) * paneMod * (1.0 - pic.a) + pic.rgb * 0.8;
+        nightAdd += wg.tint * wg.power * dark * mix(1.5, PANE_LIGHT, smoothstep(1.5, 5.0, wide)) * vGrad * paneMod * (1.0 - pic.a) + pic.rgb * 0.8;
       }
     }${world.options.surveyedWalls ? `
     if (faced && abs(n.y) < 0.5 && !slope && !board && hit.level >= 2u && (stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u)) {
@@ -1131,11 +1154,11 @@ fn litPane(rd: vec3f, p: vec3f, n: vec3f, kind: u32, level: u32, cell: vec3i, t:
     if (lot) {
       let scale = g.level[level].scale;
       let wide = 1.0 / (scale * max(t, 1.0) * g.pixel);
-      let w = max(litWindow(fine), select(0.0, 0.8, ci == 146u));
-      let warm = mix(vec3f(1.0, 0.66, 0.34), vec3f(0.62, 0.78, 1.0), step(0.93, fract(w * 91.0)));
+      let wg = windowGlow(ci, fine);
       let pic = select(screenOf(p), vec4f(0.0, 0.0, 0.0, g.air.z * 0.9), g.portal.z > g.portal.x);
-      let paneMod = nightPanePattern(p, n, fine, t);
-      col += warm * w * dark * mix(1.5, PANE_LIGHT, smoothstep(1.5, 5.0, wide)) * (1.0 - 0.33 * f32(fine.y % 30) / 30.0) * paneMod * (1.0 - pic.a) + pic.rgb * 0.8;
+      let paneMod = nightPanePattern(p, n, fine, t, ci);
+      let vGrad = select(1.0 - 0.33 * f32(fine.y % 30) / 30.0, 0.92, ci >= 248u);
+      col += wg.tint * wg.power * dark * mix(1.5, PANE_LIGHT, smoothstep(1.5, 5.0, wide)) * vGrad * paneMod * (1.0 - pic.a) + pic.rgb * 0.8;
     }
   }
   if (NIGHT) {
@@ -1161,7 +1184,7 @@ fn litReflect(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
   if (dot(n, n) < 0.5) { n = -rd; }
   let ci = (hit.kind >> 8u) & 255u;
   var albedo = m.colour;
-  if (ci != 0u) { albedo = looks.palette[ci].rgb; }
+  if (ci != 0u && !(stuff == 11u && ci >= 248u)) { albedo = looks.palette[ci].rgb; }
   var direct = max(dot(n, g.sun), 0.0);
   if (shadows > 0u && direct > 0.0 && g.sunMaps != 0u) {
     let sunny = sunlit(p, n, hit.level);
@@ -1179,10 +1202,9 @@ fn litReflect(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
     let block = inBlock(fine);
     let lot = (block.x >= 140.0 && block.y >= 140.0) || ${world.options.surveyedWalls ? 'true' : 'false'};
     if (stuff == 11u && lot) {
-      let w = max(litWindow(fine), select(0.0, 0.8, ci == 146u));
-      let warm = mix(vec3f(1.0, 0.66, 0.34), vec3f(0.62, 0.78, 1.0), step(0.93, fract(w * 91.0)));
-      let paneMod = nightPanePattern(p, n, fine, hit.t);
-      col += warm * w * dark * PANE_LIGHT * paneMod;
+      let wg = windowGlow(ci, fine);
+      let paneMod = nightPanePattern(p, n, fine, hit.t, ci);
+      col += wg.tint * wg.power * dark * PANE_LIGHT * paneMod;
     }
     let own = landmarkLight(p, max(hit.t, 1.0) * g.pixel * 0.1);
     col += (own + landmarkLamp(p)) * clamp(dark * 3.0, 0.0, 1.0);
@@ -1375,7 +1397,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     if (NIGHT && g.weather.z > 0.0) {
       let fine1 = pane1Cell * i32(1u << pane1Level);
       let lot1 = inBlock(fine1);
-      if (((lot1.x >= 140.0 && lot1.y >= 140.0) || ${world.options.surveyedWalls ? 'true' : 'false'}) && (litWindow(fine1) > 0.0 || pCi == 146u)) {
+      if (((lot1.x >= 140.0 && lot1.y >= 140.0) || ${world.options.surveyedWalls ? 'true' : 'false'}) && windowGlow(pCi, fine1).power > 0.0) {
         lamp1 = clamp(g.weather.z * 3.0, 0.0, 1.0);
       }
       if (g.air.z > 0.0) { lamp1 = max(lamp1, screenOf(p1).a); }
@@ -1443,7 +1465,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       if (glass) {
         let fine = hit.cell * i32(1u << hit.level);
         let lot = inBlock(fine);
-        if (NIGHT && g.weather.z > 0.0 && ((lot.x >= 140.0 && lot.y >= 140.0) || ${world.options.surveyedWalls ? 'true' : 'false'}) && (litWindow(fine) > 0.0 || ((hit.kind >> 8u) & 255u) == 146u)) {
+        if (NIGHT && g.weather.z > 0.0 && ((lot.x >= 140.0 && lot.y >= 140.0) || ${world.options.surveyedWalls ? 'true' : 'false'}) && windowGlow((hit.kind >> 8u) & 255u, fine).power > 0.0) {
           lamp = clamp(g.weather.z * 3.0, 0.0, 1.0);
         }
         if (NIGHT && g.air.z > 0.0) { lamp = max(lamp, screenOf(p).a); }

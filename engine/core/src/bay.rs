@@ -2979,10 +2979,41 @@ struct Probe {
     on: [f32; 2],
 }
 
+/// Per-window night lighting state encoded in `GLASS` colour indices `248..=255` (#352).
+/// Daytime `paint()` and `glassTint()` treat `ci >= 248` on `GLASS` identically to `OWN`, while
+/// nighttime shading (`windowGlow()` in `march-shade.ts` and `gi-world.ts`) lights or darkens
+/// every cell of the same `(building, side, floor, bay)` coherently instead of slicing windows
+/// across an arbitrary world grid.
+const WINDOW_UNLIT: u8 = 248;
+
+#[inline]
+fn window_glass(seed: u32, side: u32, floor: i32, bay: i32, storefront: bool) -> Kind {
+    let h = hash3(bay, floor, side as i32, seed ^ 0x517c_c1b7);
+    let pct = h % 100;
+    let lit_chance = if storefront { 48 } else { 32 };
+    if pct >= lit_chance {
+        return kind(GLASS, WINDOW_UNLIT);
+    }
+    let style = (h >> 8) % 100;
+    let ci = if storefront {
+        if style < 55 { 254 } else { 255 }
+    } else if style < 28 {
+        249 // dim warm amber
+    } else if style < 62 {
+        250 // mid warm tungsten
+    } else if style < 82 {
+        251 // bright warm gold
+    } else if style < 93 {
+        252 // soft warm white
+    } else {
+        253 // cool blue-white (TV / daylight lamp)
+    };
+    kind(GLASS, ci)
+}
+
 /// What a front is at one place on it: how its storeys, windows and doors go. `up` is cells above the building's
 /// base, `top` where its wall ends, `deep` how many cells in from the outline, `size` the cell's size.
 fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32, deep: f32, size: i32, pitched: bool) -> Kind {
-    let glass = kind(GLASS, OWN);
     let dark = kind(PLASTER, grey(13));
     let (storey, module) = (b.storey, b.module as f32);
     if b.special == 1 {
@@ -3010,7 +3041,7 @@ fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32, deep: f32
                 if deep < 1.1 && size == 1 {
                     return 0;
                 }
-                return if over_ground > 21 { glass } else { kind(WOOD, grey(9)) };
+                return if over_ground > 21 { window_glass(b.seed, p.side, 0, -1, false) } else { kind(WOOD, grey(9)) };
             }
             return b.wall;
         }
@@ -3051,15 +3082,19 @@ fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32, deep: f32
     // facet rather than risking falling entirely inside a solid pier between continuous ring bays (#60).
     let facet = p.looks & 2 != 0 && p.long >= 8.0 && p.long < module;
     let count = (p.long / module).floor().max(1.0);
-    let (bay, mu, bay_half_cap) = if facet {
-        (0, p.along - p.long * 0.5, (p.long * 0.5 - 2.0).max(2.0))
+    let (bay, mu, bay_half_cap, window_side) = if facet {
+        (0, p.along - p.long * 0.5, (p.long * 0.5 - 2.0).max(2.0), p.side)
+    } else if p.long < module {
+        // A curved wall made of tiny < 0.8 m chords continues its spacing around the ring; key window lighting
+        // by ring-bay index with a shared side id so chord seams never split a single window (#352).
+        let within = p.round.rem_euclid(module);
+        (p.round.div_euclid(module) as i32, within - module / 2.0, module / 2.0 - 2.0, 0)
     } else {
-        // A curved wall made of tiny < 0.8 m chords continues its spacing around the ring.
-        let within = if p.long < module { p.round.rem_euclid(module) } else { p.along - (p.long - count * module) / 2.0 };
+        let within = p.along - (p.long - count * module) / 2.0;
         if within < 0.0 || within >= count * module {
             return b.wall;
         }
-        ((within / module) as i32, within % module - module / 2.0, module / 2.0 - 2.0)
+        ((within / module) as i32, within % module - module / 2.0, module / 2.0 - 2.0, p.side)
     };
     let chance = hash(bay, p.side as i32, b.seed);
     // What the opening is: its half width, its foot and its head, and whether it is a door.
@@ -3114,6 +3149,8 @@ fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32, deep: f32
     if !has_opening || mu.abs() >= half || fy < eff_foot || fy >= eff_head || (over_ground + (fy - eff_foot) < 3 && door == 0) {
         return b.wall;
     }
+    let storefront = floor == 0 && p.looks & 2 != 0 && over_ground < storey && (b.ground_floor == 1 || b.ground_floor == 4 || !b.home);
+    let glass = window_glass(b.seed, window_side, floor, bay, storefront);
     match door {
         4 => if deep < 2.0 * size as f32 { 0 } else { dark },
         3 => if deep < 1.0 { 0 } else { glass },
@@ -4202,10 +4239,167 @@ fn tower_base(b: &Building, p: &Probe, rise: i32, size: i32) -> Option<Kind> {
         else { kind(GLASS, colour(13,9)) })
 }
 
+/// Twin-bore highway tunnel portal built into the base of a straddling portal building (#352).
+/// Replaces street-level retail storefronts with recessed twin concrete arches, central divider pier,
+/// flat carriageway entry, and warm overhead tunnel strip lights while preserving upper stories.
+struct TunnelPortal {
+    px: f32,
+    pz: f32,
+    ux: f32,
+    uz: f32,
+    vx: f32,
+    vz: f32,
+    floor_y: i32,
+    height: i32,
+    depth: f32,
+    w_min: f32,
+    w_max: f32,
+    bore_off: f32,
+    bore_half: f32,
+}
+
+const BROADWAY_PORTALS: [TunnelPortal; 2] = [
+    // Broadway Tunnel East Portal beneath 1490 Mason St (Chinatown Public Health Center, 0/207_266).
+    TunnelPortal {
+        px: 518_304.0,
+        pz: 665_182.6,
+        ux: -0.9862,
+        uz: 0.1658,
+        vx: 0.1658,
+        vz: 0.9862,
+        floor_y: 395,
+        height: 69,
+        depth: 108.0,
+        w_min: -102.0,
+        w_max: 128.0,
+        bore_off: 44.0,
+        bore_half: 34.0,
+    },
+    // Broadway Tunnel West Portal beneath 1200 Broadway ventilation building (0/205_266).
+    // Portal top = 545 + 87 = 632, aligning cleanly with bldg #25's 2nd-floor beltline (base 562 + 2*35).
+    TunnelPortal {
+        px: 512_547.5,
+        pz: 666_156.5,
+        ux: 0.9863,
+        uz: -0.1652,
+        vx: 0.1652,
+        vz: 0.9863,
+        floor_y: 545,
+        height: 87,
+        depth: 108.0,
+        w_min: -100.0,
+        w_max: 100.0,
+        bore_off: 41.0,
+        bore_half: 32.0,
+    },
+];
+
+#[inline]
+fn near_tunnel_portal(x: i32, z: i32) -> bool {
+    BROADWAY_PORTALS.iter().any(|p| (x - p.px as i32).abs() <= 220 && (z - p.pz as i32).abs() <= 220)
+}
+
+#[inline]
+fn sector_near_tunnel_portal(x_min: i32, z_min: i32, x_max: i32, z_max: i32) -> bool {
+    BROADWAY_PORTALS.iter().any(|p| {
+        let px = p.px as i32;
+        let pz = p.pz as i32;
+        x_max >= px - 220 && x_min <= px + 220 && z_max >= pz - 220 && z_min <= pz + 220
+    })
+}
+
+fn tunnel_portal_at(x: i32, mid: i32, z: i32, size: i32) -> Option<Kind> {
+    if !near_tunnel_portal(x, z) {
+        return None;
+    }
+    let xf = x as f32 + 0.5;
+    let zf = z as f32 + 0.5;
+    for p in &BROADWAY_PORTALS {
+        let dx = xf - p.px;
+        let dz = zf - p.pz;
+        let d = dx * p.ux + dz * p.uz;
+        if d < -3.0 || d > p.depth {
+            continue;
+        }
+        let w = dx * p.vx + dz * p.vz;
+        if w < p.w_min || w > p.w_max {
+            continue;
+        }
+        let dy = mid - p.floor_y;
+        if dy > p.height {
+            continue;
+        }
+        let lw = (w.abs() - p.bore_off).abs();
+        let r2 = if dy <= 30 {
+            let rx = lw / p.bore_half;
+            rx * rx
+        } else {
+            let rx = lw / p.bore_half;
+            let ry = (dy - 30) as f32 / 24.0;
+            rx * rx + ry * ry
+        };
+        let in_bore = dy > 0 && dy < 54 && r2 < 1.0;
+
+        // Slight proud architectural relief (cornice + arch ring) just outside the flush building face.
+        if d < 0.0 {
+            if dy >= p.height - 6 && d >= -2.5 {
+                return Some(kind(CONCRETE, grey(2)));
+            }
+            if dy > 0 && dy < 60 && r2 >= 1.0 && r2 <= 1.24 && d >= -2.0 {
+                return Some(kind(CONCRETE, grey(2)));
+            }
+            continue;
+        }
+
+        // Flat asphalt roadway extending into both tunnel bores even where raw DEM rises under the hill.
+        if dy <= 0 {
+            if lw < p.bore_half && d <= p.depth - 6.0 {
+                return Some(if dy >= -2 { kind(ASPHALT, OWN) } else { kind(EARTH, OWN) });
+            }
+            continue;
+        }
+
+        if in_bore {
+            if d >= p.depth - 8.0 {
+                return Some(kind(CONCRETE, grey(14)));
+            }
+            if lw >= p.bore_half - 4.0 && dy <= 4 {
+                return Some(kind(CONCRETE, grey(3)));
+            }
+            if lw <= 3.0 && dy >= 52 && d >= 10.0 && d <= p.depth - 12.0 && (d as i32).rem_euclid(26) < 12 {
+                return Some(kind(LAMP, 46));
+            }
+            return Some(0);
+        }
+
+        // Solid concrete portal facade across the full front face, and concrete vault/wall lining around the bores.
+        let in_vault_shell = w.abs() <= p.bore_off + p.bore_half + 10.0;
+        if d <= 8.0 {
+            if dy >= p.height - 6 {
+                return Some(kind(CONCRETE, grey(2)));
+            }
+            if dy < 60 && r2 >= 1.0 && r2 <= 1.24 && d <= 4.0 {
+                return Some(kind(CONCRETE, grey(2)));
+            }
+            if size == 1 && d < 1.2 && dy % 8 == 0 {
+                return Some(kind(CONCRETE, grey(5)));
+            }
+            return Some(kind(CONCRETE, grey(4)));
+        }
+        if in_vault_shell {
+            return Some(if dy <= 30 { kind(CONCRETE, grey(2)) } else { kind(CONCRETE, grey(5)) });
+        }
+    }
+    None
+}
+
 /// The kind of the cell whose low corner is at height `y` in a column (cells of `size`: `y` is a multiple of it).
 fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
     // A coarse cell is what its middle is.
     let mid = y + size / 2;
+    if let Some(portal) = tunnel_portal_at(x, mid, z, size) {
+        return portal;
+    }
     let s_m = size as f32 * 0.1;
     if mid <= c.g {
         if mid >= c.g - 3 * size.max(2) {
@@ -4381,7 +4575,7 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
             if up >= top - 6 {
                 b.trim
             } else if p.far >= out - 1.2 && fy >= 9 && fy < b.storey - 6 {
-                kind(GLASS, OWN)
+                window_glass(b.seed, p.side, up.div_euclid(b.storey), bay, false)
             } else {
                 b.wall
             }
@@ -4538,7 +4732,7 @@ pub(crate) fn extract_nav_spans(
                 let wx = col_center(tx, cx);
                 let cidx = col_index(cx, cz);
                 let c = column(packs, wx, wz, 1);
-                if c.hero_n == 0 && c.fixtures.is_empty() && c.bridges.is_empty() {
+                if c.hero_n == 0 && c.fixtures.is_empty() && c.bridges.is_empty() && !near_tunnel_portal(wx, wz) {
                     let solid_top: Option<(i32, Kind)> = match &c.what {
                         What::Open => Some((c.g + c.kerb, c.ground)),
                         What::In(b, p, roof, _, _, _, step_below, _, false)
@@ -4896,6 +5090,16 @@ pub fn span(sx: i32, sz: i32, lod: u32) -> (i32, i32) {
                 hi = b_hi;
             }
         });
+        if sector_near_tunnel_portal(x0, z0, x1 - 1, z1 - 1) {
+            for tp in &BROADWAY_PORTALS {
+                let px = tp.px as i32;
+                let pz = tp.pz as i32;
+                if x1 > px - 220 && x0 <= px + 220 && z1 > pz - 220 && z0 <= pz + 220 {
+                    lo = lo.min(tp.floor_y - 4);
+                    hi = hi.max(tp.floor_y + tp.height);
+                }
+            }
+        }
         (lo, hi)
     });
     ((lo - DEEP).div_euclid(size), (hi + 4).div_euclid(size))
@@ -5088,6 +5292,7 @@ pub fn make(s: &mut Scratch) {
 
             let half = size / 2;
             let ground_band = 3 * size.max(2);
+            let sector_portal = sector_near_tunnel_portal(x_min, z_min, x_max, z_max);
             for cz in 0..side {
                 let z = ((s.low[2] + cz) << k) + half;
                 let row_base = (cz as usize) * SIDE;
@@ -5123,7 +5328,7 @@ pub fn make(s: &mut Scratch) {
                     } else {
                         has_fixtures
                     };
-                    if matches!(oc.what, OwnedWhat::Open) && oc.hero_n == 0 && !has_solid_fixture && oc.bridges.is_empty() {
+                    if matches!(oc.what, OwnedWhat::Open) && oc.hero_n == 0 && !has_solid_fixture && oc.bridges.is_empty() && !sector_portal {
                         let top = if size == 1 { oc.g + oc.kerb } else { oc.g };
                         let min_mid = low_y + half;
                         if min_mid > top {
@@ -5144,7 +5349,7 @@ pub fn make(s: &mut Scratch) {
                         }
                         continue;
                     }
-                    let cy_end = if oc.hero_n == 0 && !has_solid_fixture {
+                    let cy_end = if oc.hero_n == 0 && !has_solid_fixture && !sector_portal {
                         let mut max_mid = match oc.what {
                             OwnedWhat::Open => if size == 1 { oc.g + oc.kerb } else { oc.g },
                             OwnedWhat::In(_, _, _, roof, ..) | OwnedWhat::Mass(roof, _, _) => roof.max(oc.g),
@@ -7081,6 +7286,90 @@ mod tests {
                 }
             });
         });
+    }
+
+    #[test]
+    fn procedural_window_panes_keep_coherent_night_lighting_across_every_cell_of_each_window() {
+        let b = Building {
+            first: 0,
+            count: 4,
+            wall: kind(PLASTER, grey(2)),
+            trim: kind(PLASTER, grey(1)),
+            glass: None,
+            storey: 35,
+            module: 42,
+            home: false,
+            special: 0,
+            ground_floor: 0,
+            seed: 210,
+            base: 394,
+            has_surveyed_bays: false,
+            eave_med: 590,
+            low: [0, 0],
+            high: [230, 230],
+        };
+        let top = 196;
+        let long = 229.0;
+        let mut lit_windows = 0;
+        let mut unlit_windows = 0;
+        for floor in 0..5 {
+            for bay in 0..5 {
+                let mut seen: Option<Kind> = None;
+                let bay_start = (long - 5.0 * 42.0) * 0.5 + bay as f32 * 42.0;
+                for dx in 1..41 {
+                    let along = bay_start + dx as f32;
+                    let p = Probe { inside: true, far: 1.5, side: 7, along, long, round: along, looks: 3, on: [0.0, 0.0] };
+                    for dy in 0..35 {
+                        let up = floor * 35 + dy;
+                        let k = front(&b, &p, up, top, up, 1.5, 1, false);
+                        if material(k) == GLASS {
+                            let ci = (k >> 8) as u8;
+                            assert!((248..=255).contains(&ci), "procedural window glass must use coherent ci 248..=255, got {ci}");
+                            match seen {
+                                None => seen = Some(k),
+                                Some(prev) => assert_eq!(k, prev, "window ({floor},{bay}) split across cells: {prev} vs {k}"),
+                            }
+                        }
+                    }
+                }
+                let k = seen.expect("expected glass cells in window");
+                if (k >> 8) as u8 == WINDOW_UNLIT { unlit_windows += 1; } else { lit_windows += 1; }
+            }
+        }
+        assert!(lit_windows > 0 && unlit_windows > 0, "expected mix of lit ({lit_windows}) and unlit ({unlit_windows}) windows");
+    }
+
+    #[test]
+    fn broadway_tunnel_portals_open_twin_arches_under_portal_buildings() {
+        for p in &BROADWAY_PORTALS {
+            let at = |d: f32, w: f32, dy: i32| {
+                let x = (p.px + d * p.ux + w * p.vx).floor() as i32;
+                let z = (p.pz + d * p.uz + w * p.vz).floor() as i32;
+                tunnel_portal_at(x, p.floor_y + dy, z, 1)
+            };
+            // Both bores open cleanly at carriageway height and keep a flat asphalt floor inside the recess.
+            for &w_bore in &[-p.bore_off, p.bore_off] {
+                assert_eq!(at(20.0, w_bore, 20), Some(0), "bore must be open air at clearance height");
+                assert_eq!(at(50.0, w_bore, 48), Some(0), "bore arch crown must remain open");
+                assert_eq!(at(50.0, w_bore, 0).map(material), Some(ASPHALT), "bore floor must be flat asphalt");
+                assert_eq!(at(p.depth - 4.0, w_bore, 20).map(material), Some(CONCRETE), "bore recess must end in solid dark bulkhead");
+            }
+            // Central divider pier and concrete entablature/cornice above the arches are solid concrete.
+            assert_eq!(at(4.0, 0.0, 20).map(material), Some(CONCRETE), "central divider pier must be concrete");
+            assert_eq!(at(2.0, 0.0, p.height - 2).map(material), Some(CONCRETE), "portal cornice must be concrete");
+            assert_eq!(at(-2.0, 0.0, p.height - 2).map(material), Some(CONCRETE), "projecting portal cornice must sit proud of face");
+            // Warm overhead tunnel lamp strips along the crown inside the recess.
+            let mut has_lamp = false;
+            for d in 12..88 {
+                if at(d as f32, p.bore_off, 53) == Some(kind(LAMP, 46)) {
+                    has_lamp = true;
+                    break;
+                }
+            }
+            assert!(has_lamp, "expected warm overhead tunnel lamp strip inside bore crown");
+            // Upper floors of the straddling building above the portal cornice are untouched.
+            assert_eq!(at(4.0, 0.0, p.height + 5), None, "upper floors above portal must defer to normal building facade");
+        }
     }
 }
 
