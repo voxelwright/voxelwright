@@ -2810,6 +2810,7 @@ async function main() {
       visiting++
       try {
         if (resetTeardown) await resetTeardown
+        telemetry?.noteTeleport({ reason: 'visit' })
         if (entryCtrl) await entryCtrl.visit(x, z, name, cam)
         else await classicVisit(x, z, name)
       } finally { visiting-- }
@@ -3805,6 +3806,7 @@ async function main() {
         const grounds = corners.map(([dx, dz]) => core.ground_at(Math.round(px + dx), Math.round(cz + dz)))
         if (Math.min(...grounds) <= -25) continue
         if (Math.max(...grounds) - Math.min(...grounds) > (half * 2) / 12) continue
+        if (streetLife?.inTrack?.(px, cz, wide)) continue
         if (corners.every(([dx, dz]) => road(px + dx, cz + dz) && clear(px + dx, cz + dz)) && ahead.every((d) => road(px + d, cz) && clear(px + d, cz))) return [Math.round(px), Math.max(...grounds), Math.round(cz)]
       }
     }
@@ -4273,6 +4275,7 @@ async function main() {
     },
   })
   const summonCarNow = () => { telemetry?.event('summon'); return carSummon.summon() }
+  watchers.add(() => carSummon.sync())
   own.keys.set('KeyG', () => { if (!alive.riding && !(first && !first.engaged) && !far) void summonCarNow() })
   // Mobile touch trigger for Summon Car (G): sleek 44x44 slim voxel key beside ✦ Make at bottom-left (play-hud.ts).
   const summonPanel = over.panel('summon')

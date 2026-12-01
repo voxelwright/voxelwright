@@ -674,6 +674,7 @@ export function stunts(o: {
   const panel = o.hud.panel('stunts')
   panel.setAttribute('aria-live', 'polite')
   panel.setAttribute('aria-atomic', 'true')
+  panel.dataset.hudClear = ''
 
   // Build crisp minimal DOM once; zero innerHTML churn during driving frames.
   const row = document.createElement('div')

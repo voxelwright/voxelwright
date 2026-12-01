@@ -896,10 +896,24 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
       style: { bg: '#c81928', ink: '#ffffff', accent: '#ffd166', trim: '#7a0d16', font: 'bold', glow: true },
     })
 
-    // NPC Workers behind the counter (yaw 0 faces -z toward customers at the entrance)
-    npcs.push({ id: 'worker-main', role: 'worker', x: mx(counterXRaw), z: counterZ + 0.80, yaw: 0, seed: seed + 9, label: 'Staff', apronColor: style.bg })
+    // NPC Workers behind the counter (yaw 0 faces -z toward customers at the entrance).
+    // Keep worker-cook clearly separated from worker-main (>= 1.25 m) so narrow rooms never stack them (#304).
+    const mainWorkerX = mx(counterXRaw)
+    const mainWorkerZ = counterZ + 0.80
+    npcs.push({ id: 'worker-main', role: 'worker', x: mainWorkerX, z: mainWorkerZ, yaw: 0, seed: seed + 9, label: 'Staff', apronColor: style.bg })
     if (widthM >= 8.2) {
-      npcs.push({ id: 'worker-cook', role: 'worker', x: mx(Math.max(2.60, widthM * 0.35)), z: counterZ + 0.86, yaw: 0, seed: seed + 17, label: 'Chef', apronColor: '#f3f4f6' })
+      let cookXRaw = Math.max(1.35, Math.min(widthM - 1.35, widthM * 0.35))
+      if (Math.abs(cookXRaw - counterXRaw) < 1.35) {
+        const leftCand = counterXRaw - 1.45
+        const rightCand = counterXRaw + 1.45
+        if (leftCand >= 1.15 && (rightCand > widthM - 1.15 || counterXRaw >= widthM * 0.5)) cookXRaw = leftCand
+        else if (rightCand <= widthM - 1.15) cookXRaw = rightCand
+      }
+      const cookX = mx(cookXRaw)
+      const cookZ = Math.min(depthM - 1.05, counterZ + 1.10)
+      if (Math.hypot(cookX - mainWorkerX, cookZ - mainWorkerZ) >= 1.10) {
+        npcs.push({ id: 'worker-cook', role: 'worker', x: cookX, z: cookZ, yaw: 0, seed: seed + 17, label: 'Chef', apronColor: '#f3f4f6' })
+      }
     }
 
     // Waiting NPC delivery driver standing beside the rack (never blocking the rack shelves or under the desktop minimap)
@@ -935,6 +949,23 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
     style: { bg: '#111827', ink: '#6ee7b7', accent: '#10b981', trim: '#064e3b', font: 'bold', glow: true },
   })
 
+  // Guarantee pairwise NPC separation (>= 0.80 m) in every synthesized blueprint (#304).
+  const spacedNpcs: InteriorNpcPlacement[] = []
+  for (const n of npcs) {
+    let nx = n.x, nz = n.z
+    const tooClose = (cx: number, cz: number) => spacedNpcs.some((o) => Math.hypot(cx - o.x, cz - o.z) < 0.80)
+    if (tooClose(nx, nz)) {
+      let placed = false
+      for (const [dx, dz] of [[0.9, 0], [-0.9, 0], [0, -0.9], [0, 0.9], [1.2, -0.6], [-1.2, -0.6]] as const) {
+        const cx = Math.max(0.75, Math.min(widthM - 0.75, nx + dx))
+        const cz = Math.max(1.4, Math.min(depthM - 0.75, nz + dz))
+        if (!tooClose(cx, cz)) { nx = cx; nz = cz; placed = true; break }
+      }
+      if (!placed) continue
+    }
+    spacedNpcs.push({ ...n, x: nx, z: nz })
+  }
+
   return {
     id: `proc:${place.id}`,
     version: 1,
@@ -947,7 +978,7 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
     theme: { floor, wallKind, wainscotKind, floorKindA, floorKindB, ceilingKind, accentKind, trimKind, lightColor, lightIntensity },
     modules,
     signs,
-    npcs,
+    npcs: spacedNpcs,
     shoppingZones,
     pickupPoint,
     exitPoint,
