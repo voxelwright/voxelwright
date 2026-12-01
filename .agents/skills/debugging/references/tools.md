@@ -39,7 +39,10 @@ throttled watchers, never a soak.
 
 - `scan.mjs` reads the inbox (`--since 24h` by file mtime, `--json`, `--brief <clusterId>`), signs each anomaly by
   kind (messages with digits replaced by `#`; places bucketed to 100 to 200 cells), hashes the signature to a
-  10-hex cluster id, and ranks clusters by severity, count, sessions and whether a person reported it.
+  10-hex cluster id, and ranks clusters by severity, count, sessions and whether a person reported it. Sessions
+  tagged `fault-injection` (`recorder.tag`, or `?fault-injection=1`) are skipped unless
+  `--include-fault-injection`: a test that breaks things on purpose must tag itself, or its faults pollute the
+  clusters (#367).
 - `replay.mjs <bundle.json> [--out DIR] [--url URL] [--dist dist-sf] [--inspect]` boots the bundle's place in
   headless Chrome, applies recorded edits, teleports to the camera, screenshots, re-picks, and for stuck or traffic
   faults drives the last 8 s of keyframes with wall-clock sleeps. `reproduced` means the pick landed within 25
@@ -63,6 +66,10 @@ collision; useless for reproducing a solver fault.
   `0x2545f491`) make traffic and scenario choices repeatable.
 - `engine/test/chaos-soak.mjs` is a seeded bot, deterministic per seed in its plan (`--dry-run` prints it), not in
   its physics.
+- `engine/test/drive-soak.mjs --seed <n>` replaces the page's `Math.random` with a seeded generator, seeds
+  `street.rng`, and drives on fixed 20 Hz simulated ticks (`STEP_S = 0.05`). Since #367 three runs of seed 1 drove
+  the same start and first 11 road segments, but not the same distance (2.18, 2.50, 1.86 km): the mover's clamped
+  `owed` and per-tick `dt` under GPU contention still vary. Closer, not exact.
 - Core worldgen hashes are integer-only (`engine/core/src/hash.rs`), the same on every machine. Body motion is
   not: the `bodies.rs` header says so. Determinism levels and their traps are in `simulation-numerics`.
 
