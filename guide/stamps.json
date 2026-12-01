@@ -1,9 +1,11 @@
 {
   ".agents/skills/adversarial-review/SKILL.md": {"verified":"d275af1c4ec25f6efc898f9e37606571023eeed1","sources":{"AGENTS.md":"a675a3991ecb4f59e3910f0cd48c72f3"}},
+  ".agents/skills/agentic-development/SKILL.md": {"verified":"f6c6b401aa7013573b550ded8d5386abcb260369","sources":{".claude/hooks/dispatch-log.mjs":"f6065773293c8ce66dffa1095f17f62e",".claude/settings.json":"973341e3d8e0619e27f3c1ddc94b269a","scripts/skills.mjs":"860bdef0b74680e4fb2fa4cd311f4510","AGENTS.md":"247528b7452e3cb33375a868c7ca9e15"}},
   ".agents/skills/bay-sources/SKILL.md": {"verified":"d275af1c4ec25f6efc898f9e37606571023eeed1","sources":{"engine/bay/fetch.py":"968794059b05a96173d16f1d5077f5f0"}},
   ".agents/skills/cell-engine/SKILL.md": {"verified":"d275af1c4ec25f6efc898f9e37606571023eeed1","sources":{"engine/core/src/tree.rs":"de32709e544145c628a2122a1d3b30a8"}},
   ".agents/skills/claude-agent-sdk/SKILL.md": {"verified":"d275af1c4ec25f6efc898f9e37606571023eeed1","sources":{"host/package.json":"80477c94e5727fdb0f244bdeaab84fd2"}},
   ".agents/skills/claude-code-headless/SKILL.md": {"verified":"d275af1c4ec25f6efc898f9e37606571023eeed1","sources":{"engine/make/model.mjs":"0af33a022d89b946a16c87728a761957"}},
+  ".agents/skills/developer-experience/SKILL.md": {"verified":"f6c6b401aa7013573b550ded8d5386abcb260369","sources":{"package.json":"dd3529f49b26a2ef5e59f70c2ad5152a","engine/package.json":"e0e822c36b472f869d04685360d5797a","scripts/check.mjs":"930d8789ca0e7bc2689d32922329b896","scripts/checks.mjs":"e1475eeefbec4b37187f47bc901d8009","engine/test/changed.mjs":"775d932846cba86d243c89891c5ea19a",".github/workflows/check.yml":"5d4e488512dd1f78c6783f9736c3314b","engine/world.mjs":"43e979c9f8156830e1ea297d9b846886","engine/plugins.mjs":"a83c8c1633e36e6538975662af4e0cc4"}},
   ".agents/skills/documentation-maintenance/SKILL.md": {"verified":"2a747d8235865ec64948fe0b4b777af9026e1c02","sources":{"AGENTS.md":"586f7f55213949251770890796e7ffb0","scripts/doc-coverage.mjs":"8a47788e6a98199f87d5824f414125b2"}},
   ".agents/skills/facade-evidence/SKILL.md": {"verified":"d275af1c4ec25f6efc898f9e37606571023eeed1","sources":{"engine/bay/facade_evidence.py":"4d486d18c9364c919cf7714b41a6ea76"}},
   ".agents/skills/fal-model-api/SKILL.md": {"verified":"d275af1c4ec25f6efc898f9e37606571023eeed1","sources":{"engine/make/drawn.mjs":"18aa0cb97922963b56e484d75f31de20"}},

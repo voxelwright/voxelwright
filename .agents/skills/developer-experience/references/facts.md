@@ -1,0 +1,102 @@
+# Our loop today: facts, read from the code on 2026-12-01
+
+Checked against `main` at `f6c6b401`. The code wins over this page; when they differ, fix the page.
+
+## Two commands called `npm run check`
+
+| Where you run it | What it runs | What it covers |
+|---|---|---|
+| Repository root | `node scripts/check.mjs` (root `package.json`) | The list in `scripts/checks.mjs`: the docs gate (`skills`, `docs`, `docs-mentions`, `docs-coverage`, `docs-site`), then checks of `home/`, `host/` and `street/`, which AGENTS.md lists as paused |
+| `engine/` | `node test/all.mjs` (`engine/package.json`) | `cargo test --release` in `engine/core`, `tsc --noEmit`, then about 150 check scripts (about 100 open the real page in Chrome, the rest are Node only): the active stack |
+
+- `node scripts/check.mjs --list` on this date: 65 checks, 18 eligible for CI, 45 local-only, 2 skipped
+  (`host-regressions` flaky under load; `themes` fails on main).
+- AGENTS.md's "Run `npm run check -- --ci --webgl` on the Mac" names the root runner. For an engine change, the
+  checks that cover it are `npm --prefix engine run check -- --changed`, then the full engine suite once.
+- The root runner keeps each check's whole log in `.check/<name>.log` and prints the last 15 lines of each failure.
+  It exits non-zero when a check named with `--only` was skipped, or when nothing ran: "A check asked for by
+  name and skipped, or a run in which nothing ran, is not a pass."
+- `scripts/checks.mjs` records, per check, why it is `local` or `skip`, with the measurement behind it (for example
+  `host-villager`: "a network reset, then one of 341 cases, on #282 and #283"). That is the flake register for the
+  root runner.
+
+## The engine's runner
+
+- `engine/test/all.mjs`: one command, about 150 checks. `--changed` runs only the checks that cover what the branch
+  changed against `origin/main`, uncommitted files included; `--changed --list` says which and why without running
+  them. The mapping is `RULES` in `engine/test/changed.mjs`; "a file no rule matches runs everything".
+- Paths under `.agents/`, `.claude/`, `docs/` and Markdown files map to no engine check (`RULES`' first entry,
+  `'words'`). Paths outside `engine/` map to none either.
+- Checks that draw share one GPU through a lease (`turn` and `quiet` in `engine/test/kit.mjs`, `ENGINE_TURNS`,
+  default 2). `engine/README.md` documents the lease and says the times page checks print "are not for quoting":
+  measure with `test/bench.mjs` or `test/paired.mjs`.
+- `npm run sf` (`test/sf-suite.mjs`) is the San Francisco realm's suite; `npm run lobby` the lobby's.
+
+## CI (`.github/workflows/check.yml`)
+
+| Job | Runs |
+|---|---|
+| `check` | `npm ci` in `home` and `host`, then `npm run check -- --ci --webgl --timeout 240` at the root |
+| `deploy`, `site` | `npm test` in each |
+| `engine-core` | `cargo test --locked` in `engine/core` |
+| `engine-types` | `npx tsc --noEmit` in `engine` |
+
+None of `engine/test/all.mjs`'s scripts runs in CI, nor `npm run sf` or `npm run lobby`. `master.yml` runs `cargo fmt --check`, clippy with `-D warnings`
+and tests for `master/`.
+
+## The docs gate
+
+- `guide/bindings.json` maps each page (READMEs, skills, guide pages; 109 on this date) to the source it describes,
+  by selector: dotted JSON paths, `lines:<regex>`, `types`, `options`, `checks` or `file`.
+- `guide/stamps.json` records the hashes at the last verification. `node scripts/docs.mjs verify <page>` writes one.
+  A page is stale when a hash differs.
+- `node scripts/doc-coverage.mjs` fails a branch that changes a component's source with no page of that component
+  changed or re-verified, unless a `Docs-unchanged:` line says why.
+- Without `home/node_modules`, `node scripts/docs.mjs` prints (from `scripts/doc-options.mjs`) "Install the docs parser with npm ci --prefix home"
+  and stops. With it, the gate took about 1 s on knz-omarchy for 109 pages; `npm ci --prefix home` took under 1 s
+  with a warm cache.
+- `node scripts/skills.mjs check` verifies every `SKILL.md`'s frontmatter and the `.claude/skills/` links (38 skills,
+  28 ms). `node scripts/skills.mjs for <path>` lists skills whose bound files cover a path: the same path, under it,
+  or in the same directory.
+
+## Local tools
+
+| Command | What it starts |
+|---|---|
+| `npm run dev` (root) | `npm --prefix engine run dev`: `serve.mjs --studio`, the page server with the Studio Bridge and the Game-Use MCP |
+| `npm --prefix engine run studio` | `studio/bridge.mjs` alone |
+| `npm run audio` (root) | The audio workbench and its MCP |
+
+- `.mcp.json` registers two MCP servers: `voxelwright-game` (`engine/studio/mcp.mjs`, 19 `game_*` tools on this date)
+  and `voxelwright-audio`. `game-studio` is the skill for the tools.
+
+## What creators and agents write against
+
+- **Rules** (`engine/rules/`, `engine/world.mjs`): a rule is text, run in QuickJS in a thread of its own
+  (`rules/box.mjs`: 32 MB memory, a call stopped after about 10 ms of interpreter steps). It answers events with
+  `on(event, (world, e) => ...)`: 19 in the guide on this date (`start`, `said`, `spoke`, `tick`, `landed`, `crossed`,
+  `broke`, `arrived`, `ride`, `struck`, `held`, `thrown`, `put`, `act`, `pick`, `near`, `thought`, `read`,
+  `refused`). It asks for things with `world.<name>(...)`, most taking an object, some an id or kind first
+  (`world.actor(id, {...})`). The world checks
+  every field (`obey` in `world.mjs`); a rejected request sets the rule's `error` through `wrong(...)`, shown under
+  `error` in `GET /world/rules` with the last 8 errors (`serve.mjs`'s guide text).
+- The guide a model writes rules from is the `RULES` part of the world's guide in `engine/serve.mjs`, filtered by
+  `guideFor` in `engine/make/rules.mjs`.
+- **Plugins** (`engine/plugins.mjs`, `engine/plugins/<name>/`): `world.mjs` (one file, `export default (world) =>
+  ({does, dropped, state, close, recored})`), optional `page.ts`, `guide.txt` (lines a model is shown) and
+  `check.mjs`. A plugin that fails to load keeps the previous version and says why under `GET /plugins`.
+  `plugins.mjs` rejects a `guide.txt` with a blank line, a capitals heading or a line starting `POST`/`GET`, with a
+  message that says why it matters ("a model writing rules would not be shown it").
+- **The kit** (`engine/kit`, Voxelmorphism): API and parts in `guide/kit.md`; the rule book `engine/kit/SPEC.md`;
+  gates in `engine/kit/HILL.md`.
+
+## Error messages already in the code worth copying
+
+`world.mjs` rule errors name the wrong value, the right form and where to look:
+
+- `aim: nobody called "<name>" has a body here (world.people says who has)`
+- `where to go is to: [x, z] (or [x, y, z] for one that flies), or null to stop`
+- `the world's rules hold <N> residents already: let one go first`
+
+`scripts/check.mjs`: `names go after --only: npm run check -- --only kernel notebook`.
+`scripts/doc-options.mjs`: `Install the docs parser with npm ci --prefix home`.
