@@ -56,6 +56,12 @@ const MANY: usize = 48;
 const STILL_SPEED: f32 = 4.0;
 const STILL_SPIN: f32 = 0.35;
 const STILL_FOR: f32 = 0.3;
+/// What hangs on a joint and touches nothing is at rest under this speed (cells a second: 5 cm/s, Box2D's sleep
+/// threshold) and this spin (radians a second). A weight on a rope is slower than `STILL_SPEED` for longer than
+/// `STILL_FOR` at the end of any swing of under fifteen degrees, and was stopped there; under this for that long,
+/// it is within two degrees of hanging straight (the pull back along its swing is G times the sine of how far off).
+const HUNG_SPEED: f32 = 0.5;
+const HUNG_SPIN: f32 = 0.05;
 /// A body that has not come to rest by now is put down where it is.
 const OLD: f32 = 8.0;
 /// The most bodies at once: past this, what a blast throws out is dust.
@@ -3837,8 +3843,7 @@ impl Bodies {
         }
         for b in &mut self.list {
             if b.island_id == id {
-                b.asleep = false;
-                b.still = 0.0;
+                b.wake();
                 b.island_id = 0;
             }
         }
@@ -3847,8 +3852,7 @@ impl Bodies {
     fn wake_body_and_island(&mut self, idx: usize) {
         let Some(b) = self.list.get_mut(idx) else { return };
         let id = b.island_id;
-        b.asleep = false;
-        b.still = 0.0;
+        b.wake();
         b.island_id = 0;
         if id != 0 {
             self.wake_island_id(id);
@@ -3863,7 +3867,7 @@ impl Bodies {
             if !b.asleep && b.island_id != 0 {
                 woken.push(b.island_id);
                 b.island_id = 0;
-                b.still = 0.0;
+                b.wake();
             }
         }
         for id in woken {
@@ -3951,6 +3955,7 @@ impl Bodies {
             let mut has_dynamic = false;
             let mut all_already_asleep = true;
             let mut all_ready = true;
+            let alone = island.members.len() == 1;
             for &m in &island.members {
                 let b = &self.list[m];
                 if b.live.as_ref().is_some_and(|live| live.ghost) {
@@ -3966,7 +3971,11 @@ impl Bodies {
                 let ready = b.asleep || if b.live.is_some() {
                     Self::drowsy(b)
                 } else {
-                    (b.persist_sleep || b.waits) && b.still >= STILL_FOR
+                    // One that waits and is alone, and hangs on no joint: what it leant on was put down as cells
+                    // in this step, after it was found leaning. It is not ready: in the next step it lies on
+                    // those cells, and is put down as they were. Put to sleep here it stayed a body for good.
+                    let left = b.waits && alone && !(self.joints.active_count() > 0 && self.joints.joints().iter().any(|j| !j.broken && (j.body_a == b.id || j.body_b == b.id)));
+                    (b.persist_sleep || (b.waits && !left)) && b.still >= STILL_FOR
                 };
                 if !ready {
                     all_ready = false;
@@ -3999,7 +4008,7 @@ impl Bodies {
                         continue;
                     }
                     if b.asleep {
-                        b.asleep = false;
+                        b.wake();
                         b.island_id = 0;
                     }
                 }
@@ -6684,6 +6693,11 @@ impl Bodies {
                 continue;
             }
             had_turn[i] = true;
+            // What it touches is found afresh. Not for one woken further on in this step: of its pairs only those
+            // with a body already awake are tried, so what it lay on when it went to sleep stands, and a plank asleep
+            // on a car is still on it in the step it wakes. Cleared then, it leant on nothing for that step and was
+            // put down as cells on the roof (#335).
+            (self.list[i].on_world, self.list[i].on_body) = (false, 0);
             self.meet_world(i, h, water_active, &mut found, &mut ploughed);
         }
         self.plough(&mut ploughed);
@@ -7170,27 +7184,36 @@ impl Bodies {
             let q = [q[0] + dq[0], q[1] + dq[1], q[2] + dq[2], q[3] + dq[3]];
             let l = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
             b.rot = [q[0] / l, q[1] / l, q[2] / l, q[3] / l];
-            // The longer a non-persistent body has been about, the less still it need be: something rocking in a
-            // corner is put down. Persistent rigid bodies use strict low-velocity stillness thresholds and sleep
-            // together by simulation island in `settle_islands`.
-            let ease = if b.persist_sleep { 1.0 } else { 1.0 + (b.age - 2.5).max(0.0) * 0.8 };
+            let jointed = !joint_bodies.is_empty()
+                && self.joints.joints().iter().any(|j| !j.broken && (j.body_a == b.id || j.body_b == b.id));
+            // What hangs on a joint is not put down (the joint would go with it), nor what leans on what may move
+            // off (`leans`): still, each sleeps with its island instead (`settle_islands`).
+            let leans = b.leans();
+            b.waits = b.live.is_none() && !b.persist_sleep && (jointed || leans);
+            // The longer a body that is put down as cells has been about, the less still it need be: something
+            // rocking in a corner is put down. What sleeps instead (persistent bodies, and those that wait) is
+            // stopped where it is and left there, so it is still only when it is slow by the one strict measure.
+            let ease = if b.persist_sleep || b.waits { 1.0 } else { 1.0 + (b.age - 2.5).max(0.0) * 0.8 };
             let slow = dot(b.vel, b.vel) < (STILL_SPEED * ease).powi(2) && dot(b.spin, b.spin) < (STILL_SPIN * ease).powi(2);
             // And it is at rest only if its weight is over what it touches: a chimney starting to go over is slow, not still.
             let f = b.footing;
             // Asked only of big things: a lump lies as it lands, propped on whatever is under it.
             let over = b.count < 1500 || (f[0] <= 0.5 && f[1] >= -0.5 && f[2] <= 0.5 && f[3] >= -0.5);
-            let jointed = !joint_bodies.is_empty()
-                && self.joints.joints().iter().any(|j| !j.broken && (j.body_a == b.id || j.body_b == b.id));
-            // Still is slow and held up: touching something, or hanging on a joint.
+            // Still is slow and held up: touching something, or hanging at rest on a joint. What swings on a rope is
+            // slow at each end of its swing, and none the more at rest for being old: it hangs at rest when it has
+            // all but stopped (`HUNG_SPEED`, held for `STILL_FOR`, is within two degrees of hanging straight down).
             let touching = b.apart < 0.1;
-            b.still = if slow && (jointed || (touching && (over || (!b.persist_sleep && b.age > OLD)))) { b.still + h } else { 0.0 };
+            let hung = jointed && !touching && dot(b.vel, b.vel) < HUNG_SPEED * HUNG_SPEED && dot(b.spin, b.spin) < HUNG_SPIN * HUNG_SPIN;
+            b.still = if slow && (hung || (touching && (jointed || over || (!b.persist_sleep && b.age > OLD)))) { b.still + h } else { 0.0 };
+            // It has been still long enough only in a step that it is held in: `touching` is having touched within a
+            // tenth of a second, which the first steps of a fall are too, slow as they are. One that had long been
+            // still, kept awake by something it touched, slept in the air in the step after that was gone.
+            if !hung && b.apart > 0.0 {
+                b.still = b.still.min(STILL_FOR - h * 0.5);
+            }
             // Old and still on its way (a chimney going over takes its time) is left to it, up to a point. Only
             // what touches something: wood afloat on the sea is slow and old too, and was cells at the waterline.
             let stuck = !b.persist_sleep && b.age >= OLD && touching && dot(b.vel, b.vel) < 400.0 && dot(b.spin, b.spin) < 0.25;
-            // What hangs on a joint is not put down (the joint would go with it), nor what leans on what may move
-            // off (`leans`): still, each sleeps with its island instead (`settle_islands`).
-            let leans = b.leans();
-            b.waits = b.live.is_none() && !b.persist_sleep && (jointed || leans);
             let old = b.age >= OLD * 3.0;
             if b.live.is_some() {
                 Self::drowse(b, h);
@@ -7251,7 +7274,8 @@ impl Bodies {
 
     /// One body's turn against the world in a step: it falls, floats if it is in water, and each of its points that
     /// is in a solid cell is a touch (`found` is the step's scratch, left empty). Cells of rubble that a living
-    /// thing going somewhere drives through are added to `ploughed`.
+    /// thing going somewhere drives through are added to `ploughed`. What it touched before (`on_world`, `on_body`)
+    /// is added to, not cleared: `step` clears it for a body that was awake when the step began.
     fn meet_world(&mut self, i: usize, h: f32, water_active: bool, found: &mut Vec<(V, V, V, f32)>, ploughed: &mut Vec<[i32; 3]>) {
         let origin = self.origin;
         let b = &mut self.list[i];
@@ -7284,7 +7308,6 @@ impl Bodies {
         b.age += h;
         b.apart += h;
         b.knock = 0.0;
-        (b.on_world, b.on_body) = (false, 0);
         b.footing = [f32::MAX, f32::MIN, f32::MAX, f32::MIN];
         let (pos, rot) = (b.pos, b.rot);
         self.list[i].turned.clear();

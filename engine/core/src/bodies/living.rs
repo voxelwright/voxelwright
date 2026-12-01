@@ -630,6 +630,12 @@ impl Live {
         self.heard < HOLD && (self.go != 0.0 || self.rise != 0.0 || self.side != 0.0)
     }
 
+    /// Whether it is held up: it stands on a foot, has touched something within `lag` seconds (none: in its last
+    /// step), or flies.
+    fn held(&self, b: &Body, lag: f32) -> bool {
+        self.on > 0 || b.apart <= lag || ((self.lift > 0.0 || self.hover > 0.0) && self.aloft)
+    }
+
     /// Whether it is told nothing and has nothing left to do.
     fn idle(&self) -> bool {
         (self.heard >= HOLD || (self.go == 0.0 && self.turn == 0.0 && self.rise == 0.0 && self.side == 0.0 && !self.boost_ask)) && !self.hop && self.rolling == 0.0 && self.launch_timer <= 0.0
@@ -1448,6 +1454,19 @@ impl Body {
     }
 }
 
+impl Body {
+    /// Wakes it, by whatever way: it is stepped again, and lies still (or, a living thing, quiet) its whole time
+    /// afresh before it sleeps. One way of waking that left a living thing's second of quiet counted let it sleep
+    /// again in its first step, wherever it then was (#335).
+    pub(super) fn wake(&mut self) {
+        self.asleep = false;
+        self.still = 0.0;
+        if let Some(live) = &mut self.live {
+            live.quiet = 0.0;
+        }
+    }
+}
+
 impl Bodies {
     /// Every living thing that is awake is moved by its motor.
     pub(super) fn motors(&mut self, h: f32) {
@@ -1471,15 +1490,19 @@ impl Bodies {
     /// sleep, and does when everything it touches is ready too (`settle_islands`): it is then not stepped again
     /// until it is told something, struck, or the world near it changes. Putting it down as cells would cut one that
     /// stands askew along the world's cells each time, and a parked car would wear away.
+    ///
+    /// Only what is held up lies quiet (`Live::held`): one that has touched nothing for a tenth of a second is falling.
     pub(super) fn drowse(b: &mut Body, h: f32) {
-        let (slow, still) = (dot(b.vel, b.vel) < 2.25, dot(b.spin, b.spin) < 0.01);
+        let (slow, still, held) = (dot(b.vel, b.vel) < 2.25, dot(b.spin, b.spin) < 0.01, b.live.as_ref().is_some_and(|live| live.held(b, 0.1)));
         let Some(live) = &mut b.live else { return };
-        live.quiet = if live.idle() && slow && still { (live.quiet + h).min(QUIET) } else { 0.0 };
+        live.quiet = if live.idle() && slow && still && held { (live.quiet + h).min(QUIET) } else { 0.0 };
     }
 
-    /// Whether a living thing has lain quiet long enough to sleep.
+    /// Whether a living thing has lain quiet long enough to sleep, and is held up in this very step. One that has
+    /// begun to fall is slow for its first step (0.8 cells a second), and with its second of quiet long counted,
+    /// kept awake until then only by something it touched, it slept in the air where what held it had been (#335).
     pub(super) fn drowsy(b: &Body) -> bool {
-        b.live.as_ref().is_some_and(|live| live.quiet >= QUIET)
+        b.live.as_ref().is_some_and(|live| live.quiet >= QUIET && live.held(b, 0.0))
     }
 
     /// A body has just been put to sleep: woken, a living thing lies quiet its second again before it sleeps.
@@ -1494,7 +1517,7 @@ impl Bodies {
         let (lo, hi) = (self.origin.corner(lo), self.origin.corner(hi));
         for b in &mut self.list {
             if b.asleep && (0..3).all(|a| b.pos[a] + b.radius + 2.0 >= lo[a] && b.pos[a] - b.radius - 2.0 <= hi[a]) {
-                b.asleep = false;
+                b.wake();
             }
         }
     }
@@ -1515,7 +1538,7 @@ impl Bodies {
             if b.live.as_ref().is_none_or(|live| live.ghost) || far > r * 3.0 + b.radius {
                 continue;
             }
-            b.asleep = false;
+            b.wake();
             let push = (30.0 * r * r / (far + r) / (b.count as f32).cbrt()).min(160.0);
             b.vel = add(b.vel, scale(add(unit(away), [0.0, 0.35, 0.0]), push));
             b.spin = add(b.spin, scale(unit(cross([0.0, 1.0, 0.0], away)), (push * 0.05).min(4.0)));
@@ -1586,7 +1609,7 @@ impl Bodies {
             let q = add(*p, com);
             !feet.iter().any(|(at, reach)| q[1] < at[1] && (q[0] - at[0]).abs() <= *reach && (q[2] - at[2]).abs() <= *reach)
         });
-        b.asleep = false;
+        b.wake();
         let hull = b.live.as_ref().unwrap().rides().then(|| Box::new(super::hull::Hull::of(b)));
         if b.live.as_ref().unwrap().rides() {
             let mut live = b.live.take().unwrap();
@@ -1618,7 +1641,7 @@ impl Bodies {
         };
         let detached = live.apply_impact(&self.list[idx], world_point, world_normal, impact_speed, push);
         if !detached.is_empty() {
-            self.list[idx].asleep = false;
+            self.list[idx].wake();
         }
         self.list[idx].live = Some(live);
         detached
@@ -1687,7 +1710,7 @@ impl Bodies {
         }
         live.hop |= jump;
         if !live.idle() {
-            b.asleep = false;
+            b.wake();
         }
         true
     }
@@ -1707,7 +1730,7 @@ impl Bodies {
             live.surface_grip = if surface_grip > 0.0 { surface_grip.clamp(0.3, 1.5) } else { 0.0 };
         }
         if live.boost_ask {
-            b.asleep = false;
+            b.wake();
         }
         true
     }
@@ -1727,7 +1750,16 @@ impl Bodies {
         self.broadphase_stale = true;
         let b = &mut self.list[at];
         let moved = b.pos != pos || b.rot != rot.map(|v| v / long);
-        (b.pos, b.rot, b.vel, b.spin, b.asleep) = (pos, rot.map(|v| v / long), [0.0; 3], [0.0; 3], false);
+        let was = b.aabb();
+        (b.pos, b.rot, b.vel, b.spin) = (pos, rot.map(|v| v / long), [0.0; 3], [0.0; 3]);
+        // Awake, with its second of quiet to lie through again where it has been put: left counted, a car put in
+        // the air slept there in its first step.
+        b.wake();
+        // What sleeps where it was wakes: it may have lain on it, and now lies on nothing. Only when it has moved.
+        if moved {
+            self.wake_about(was, at);
+        }
+        let b = &mut self.list[at];
         if b.live.as_ref().unwrap().ghost {
             // A ghost sleeps where it is put, its points turned as it now stands for whatever comes at it.
             let rot = b.rot;
@@ -1738,13 +1770,7 @@ impl Bodies {
             // walked through every parked car (#335). Only when it has moved: one standing by a car leaves it be.
             if moved {
                 let reach = b.aabb();
-                let near: Vec<usize> = (0..self.list.len()).filter(|&k| {
-                    let o = &self.list[k];
-                    k != at && (o.asleep || o.island_id != 0) && !o.live.as_ref().is_some_and(|live| live.ghost) && o.aabb().intersects(&reach)
-                }).collect();
-                for k in near {
-                    self.wake_body_and_island(k);
-                }
+                self.wake_about(reach, at);
             }
             return true;
         }
@@ -1813,9 +1839,8 @@ impl Bodies {
             return false;
         }
         b.vel = add(b.vel, speed.map(|v| v.clamp(-2000.0, 2000.0)));
-        b.asleep = false;
+        b.wake();
         if let Some(live) = &mut b.live {
-            live.quiet = 0.0;
             // Carried by it for a third of a second: legs that stopped it at once made a blow a twitch.
             live.reel = 0.35;
         }
@@ -1837,17 +1862,33 @@ impl Bodies {
         live.heard = 0.0;
         live.hop |= jump;
         if !live.idle() || turned {
-            live.quiet = 0.0;
-            b.asleep = false;
+            b.wake();
         }
         true
+    }
+
+    /// Wakes what is within a cell of a box (counted as the bodies' places are), and all that sleeps with each: what
+    /// stood there has gone or come, and they may have lain on it or be struck by it. What is awake there has its
+    /// time of stillness to lie through again too. Not ghosts, which sleep always, nor the body at `but`.
+    fn wake_about(&mut self, reach: Aabb, but: usize) {
+        let reach = reach.expand(1.0);
+        let near: Vec<usize> = (0..self.list.len()).filter(|&k| {
+            let o = &self.list[k];
+            k != but && !o.live.as_ref().is_some_and(|live| live.ghost) && o.aabb().intersects(&reach)
+        }).collect();
+        for k in near {
+            self.wake_body_and_island(k);
+        }
     }
 
     /// Takes a living thing out of the world at once, leaving nothing: someone's body when they go.
     pub fn vanish(&mut self, id: u32) -> bool {
         let Some(at) = self.list.iter().position(|b| b.id == id && b.live.is_some()) else { return false };
         // What slept with it wakes (it may have lain on it), and what burned on it or was joined to it is let go.
+        // And what slept on it by itself: someone standing on a car's roof sleeps apart from the car.
         self.wake_body_and_island(at);
+        let reach = self.list[at].aabb();
+        self.wake_about(reach, at);
         let body = self.list.swap_remove(at);
         self.detach_removed_body(body.id);
         self.broadphase_stale = true;
@@ -1864,7 +1905,7 @@ impl Bodies {
         }
         let live = b.live.as_mut().unwrap();
         (live.fall, live.climb) = (fall.clamp(0.0, 3.0), climb.clamp(0.0, 100_000.0));
-        b.asleep = false;
+        b.wake();
         true
     }
 
@@ -1889,7 +1930,7 @@ impl Bodies {
         };
         let live = b.live.as_mut().unwrap();
         (live.base, live.frame, live.cling, live.turning) = (base, base, cling, 0);
-        b.asleep = false;
+        b.wake();
         true
     }
 
@@ -1897,7 +1938,7 @@ impl Bodies {
     pub fn end(&mut self, id: u32) -> bool {
         let Some(b) = self.living(id) else { return false };
         b.live = None;
-        b.asleep = false;
+        b.wake();
         true
     }
 
