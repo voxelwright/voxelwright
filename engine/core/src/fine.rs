@@ -99,16 +99,25 @@ pub struct FineBuf {
     pub smooth: Vec<u32>,
     pub params: Vec<f64>,
     pub filled: usize,
-    // Reusable working arrays for smooth normals & flood fills.
+    // Reusable working arrays for smooth normals & flood fills (`queue` is reused as `slot` after BFS finishes).
     wall: Vec<u8>,
     out_air: Vec<u8>,
     queue: Vec<u32>,
     sum: Vec<i32>,
     shut: Vec<i32>,
-    slot: Vec<u32>,
     known: Vec<[f32; 4]>,
     holes: Vec<u32>,
     pub raw_bytes: Vec<u8>,
+}
+
+/// Resizes a large Wasm scratch `Vec` to `len` without `Vec::resize`'s 2x capacity doubling (#255).
+#[inline]
+fn resize_exact_zero<T: Copy + Default>(v: &mut Vec<T>, len: usize) {
+    v.clear();
+    if v.capacity() < len {
+        v.reserve_exact(len);
+    }
+    v.resize(len, T::default());
 }
 
 impl FineBuf {
@@ -579,8 +588,7 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
     let sy = pw * pd;
 
     // 1. Build padded `wall` (0 air, 1 cell, 2 outer frame, 3 small hole).
-    buf.wall.clear();
-    buf.wall.resize(pn, 0);
+    resize_exact_zero(&mut buf.wall, pn);
     let wall = &mut buf.wall;
     for y in 0..ph {
         for z in 0..pd {
@@ -633,7 +641,7 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
     }
 
     // 3. Outside-air BFS packed directly into `wall` (value 4 = outside air), halving memory bandwidth.
-    buf.queue.resize(pn, 0);
+    resize_exact_zero(&mut buf.queue, pn);
     let queue = &mut buf.queue;
     let mut head = 0usize;
     let mut tail = 0usize;
@@ -666,8 +674,8 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
     }
 
     // 4. `sum` (solid or interior air) and `shut` (with 1-2 cell seams filled), then cache-friendly 3D prefix sums.
-    buf.sum.resize(pn, 0);
-    buf.shut.resize(pn, 0);
+    resize_exact_zero(&mut buf.sum, pn);
+    resize_exact_zero(&mut buf.shut, pn);
     let sum = &mut buf.sum;
     let shut = &mut buf.shut;
     for i in 0..pn {
@@ -727,12 +735,12 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
     }
 
     // 5. Corner lookup stencils + lazy corner normal/openness cache.
+    // Reuse `buf.queue` (dead after BFS step 3) as `slot` to save a full `pn * 4` byte scratch buffer (#255).
     let way = build_lookups(pw, pd, reach);
     let open_size = ((2 * OPEN_REACH).pow(3)) as f64;
-    buf.slot.clear();
-    buf.slot.resize(pn, 0);
+    buf.queue.fill(0);
     buf.known.clear();
-    let slot = &mut buf.slot;
+    let slot = &mut buf.queue;
     let known = &mut buf.known;
     let sum_ref = &buf.sum;
     let shut_ref = &buf.shut;

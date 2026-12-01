@@ -4,7 +4,7 @@
 // before it is asked anything, so each opens its core through `open`.
 import { releaseCredits } from './release-credits.ts'
 import { LOCAL } from './local.ts'
-import { PACKS_ENABLED, readPackedJson, squarePackName } from './pack.ts'
+import { PACKS_ENABLED, readPackedJson, setPackBudget, squarePackName } from './pack.ts'
 
 /** The squares baked first, whole: what `?bay=551.7_4183.5,550.7_4183.5` names, as the first slice was measured. */
 const query = new URLSearchParams(globalThis.location?.search ?? '')
@@ -280,19 +280,119 @@ export function tierOf(d: { touch: number; short: number; memory?: number }): 'p
   return d.short < 900 || (d.memory !== undefined && d.memory <= 4) ? 'tablet' : 'desktop'
 }
 export const TIER = typeof navigator === 'undefined' ? 'desktop' : tierOf({ touch: navigator.maxTouchPoints ?? 0, short: Math.min(globalThis.screen?.width ?? 1e4, globalThis.screen?.height ?? 1e4), memory: (navigator as Navigator & { deviceMemory?: number }).deviceMemory })
+/** Numeric tier code passed to Rust `world_budget` (`0` desktop, `1` tablet, `2` phone, #255). */
+export const TIER_CODE: 0 | 1 | 2 = TIER === 'phone' ? 2 : TIER === 'tablet' ? 1 : 0
 /** The device class most of the page asks about: a tablet draws as a desktop does, and holds less (`HOLD`, `BUDGET`). */
 export const DEVICE: 'phone' | 'desktop' = TIER === 'phone' ? 'phone' : 'desktop'
 /**
- * What one device class may hold: tiles kept by each core, at each level, and tile bytes the page keeps for its
- * workers; the pool of the world's cells on the GPU (MiB), how many makers of sectors, and the far model's faces.
+ * Fixed per-tier memory map (#255, #450, #81): every major GPU, Wasm, JS cache, streaming, and play cap is owned
+ * here in one place per device class (`phone`, `tablet`, `desktop`). Distances (`streetRadius`) are in 0.1 m world
+ * cells (`4_500 = 450 m`, covering the 360 m drawn radius with 90 m lookahead so at most 4 squares overlap the eye).
  */
 export const BUDGETS = {
-  phone: { keep: [12, 4, 4], bytes: 24 << 20, pool: 80, workers: 2, faces: 3_000_000 },
-  tablet: { keep: [20, 8, 6], bytes: 48 << 20, pool: 192, workers: 3, faces: 6_000_000 },
-  desktop: { keep: [28, 12, 8], bytes: 96 << 20, pool: 256, workers: 6, faces: 12_000_000 },
+  phone: {
+    keep: [6, 3, 2],
+    pageKeep: [4, 2, 2],
+    bytes: 16 << 20,
+    packCache: 6,
+    packBytes: 24 << 20,
+    audioCacheBytes: 16 << 20,
+    pool: 44,
+    workers: 1,
+    faces: 1_500_000,
+    maxRenderScale: 0.75,
+    sunSide: 512,
+    dynShadowSize: 512,
+    gi: false,
+    restir: false,
+    froxelDims: [80, 48, 32] as readonly [number, number, number],
+    taaSharp: false,
+    signSlot: [256, 64] as readonly [number, number],
+    peopleSignSlots: [2, 8] as readonly [number, number],
+    mapBldgMinH: 12,
+    mapBldgBoxBelow: 48,
+    mapRasterDiv: 2,
+    mainKeeps: 8,
+    moverKeeps: 16,
+    maxLiving: 6,
+    maxBodies: 48,
+    maxFires: 1_200,
+    maxFineKept: 2,
+    maxStreetFaces: 96,
+    streetRadius: 4_500,
+    maxStreetSquares: 6,
+    namesKept: 8,
+  },
+  tablet: {
+    keep: [16, 6, 4],
+    pageKeep: [10, 4, 4],
+    bytes: 36 << 20,
+    packCache: 8,
+    packBytes: 32 << 20,
+    audioCacheBytes: 48 << 20,
+    pool: 160,
+    workers: 3,
+    faces: 5_000_000,
+    maxRenderScale: 0.85,
+    sunSide: 1024,
+    dynShadowSize: 1024,
+    gi: true,
+    restir: true,
+    froxelDims: [120, 68, 48] as readonly [number, number, number],
+    taaSharp: true,
+    signSlot: [512, 128] as readonly [number, number],
+    peopleSignSlots: [4, 8] as readonly [number, number],
+    mapBldgMinH: 0,
+    mapBldgBoxBelow: 10,
+    mapRasterDiv: 1,
+    mainKeeps: 24,
+    moverKeeps: 48,
+    maxLiving: 16,
+    maxBodies: 240,
+    maxFires: 12_000,
+    maxFineKept: 4,
+    maxStreetFaces: 48,
+    streetRadius: 12_000,
+    maxStreetSquares: 12,
+    namesKept: 16,
+  },
+  desktop: {
+    keep: [28, 12, 8],
+    pageKeep: [28, 12, 8],
+    bytes: 96 << 20,
+    packCache: 24,
+    packBytes: 128 << 20,
+    audioCacheBytes: 192 << 20,
+    pool: 256,
+    workers: 6,
+    faces: 12_000_000,
+    maxRenderScale: 1.0,
+    sunSide: 1024,
+    dynShadowSize: 1024,
+    gi: true,
+    restir: true,
+    froxelDims: [160, 90, 64] as readonly [number, number, number],
+    taaSharp: true,
+    signSlot: [512, 128] as readonly [number, number],
+    peopleSignSlots: [4, 8] as readonly [number, number],
+    mapBldgMinH: 0,
+    mapBldgBoxBelow: 0,
+    mapRasterDiv: 1,
+    mainKeeps: 32,
+    moverKeeps: 64,
+    maxLiving: Infinity,
+    maxBodies: 320,
+    maxFires: 60_000,
+    maxFineKept: 8,
+    maxStreetFaces: 192,
+    streetRadius: 15_000,
+    maxStreetSquares: Infinity,
+    namesKept: 32,
+  },
 } as const
 export const BUDGET = BUDGETS[TIER]
-export const HOLD: { keep: number[]; bytes: number } = { keep: [...BUDGET.keep], bytes: BUDGET.bytes }
+setPackBudget(BUDGET.packCache, BUDGET.packBytes)
+export const HOLD: { keep: number[]; pageKeep: number[]; bytes: number } = { keep: [...BUDGET.keep], pageKeep: [...BUDGET.pageKeep], bytes: BUDGET.bytes }
 
 /** The tiles the page holds for its cores: each fetched once, the last wanted kept up to `HOLD.bytes`. */
 const bytesHeld = new Map<string, { body: Promise<ArrayBuffer | null>; size: number; used: number; hits: number }>()
@@ -689,7 +789,7 @@ function scheduleMainTake(core: Core, body: ArrayBuffer | null, pace: boolean): 
 }
 
 /** What each core holds: a tile by level and place, when it was last wanted, and its coming. */
-interface Held { level: number; x0: number; z0: number; used: number; /** When it was last wanted, ms since 1970. */ seen: number; came: Promise<boolean>; failed?: boolean; /** Whether it has come (as a pack or as water). */ ready?: boolean; /** How many asks wait on it now: such a tile is never let go. */ waiters?: number }
+interface Held { level: number; x0: number; z0: number; used: number; /** When it was last wanted, ms since 1970. */ seen: number; came: Promise<boolean>; failed?: boolean; /** Whether it has come (as a pack or as water). */ ready?: boolean; /** Whether `take` loaded a non-sea pack into the core. */ took?: boolean; /** How many asks wait on it now: such a tile is never let go. */ waiters?: number }
 const held = new WeakMap<object, Map<string, Held>>()
 let clock = 0
 
@@ -717,13 +817,36 @@ const keysOf = (x0: number, z0: number, x1: number, z1: number, level: number, s
  */
 export async function ground(core: object, x0: number, z0: number, x1: number, z1: number, cell: number, within?: number, pins?: object[]): Promise<Unheld | null> {
   if (!STREAM) return null
-  const levels = owns ? (await where()).levels : toldLevels, keep = owns ? HOLD.keep : toldKeep
+  const levels = owns ? (await where()).levels : toldLevels, keep = owns ? HOLD.pageKeep : toldKeep
   const level = cell <= 8 ? 0 : cell <= 16 ? 1 : 2, { size, gstep } = levels[level]
   let mine = held.get(core)
   if (!mine) held.set(core, (mine = new Map()))
   const coming: Promise<boolean>[] = [], wanted: Held[] = [], stamp = ++clock
   let why: Unheld | null = null
-  for (const { key, tx, tz } of keysOf(x0, z0, x1, z1, level, size)) {
+  const reqKeys = keysOf(x0, z0, x1, z1, level, size)
+  // Pre-evict oldest unwanted tiles of this level BEFORE loading incoming packs so Wasm linear memory
+  // reuses freed Pack memory instead of growing to hold old + new packs simultaneously (#255).
+  if (Number.isFinite(keep[level])) {
+    const reqSet = new Set(reqKeys.map((k) => k.key))
+    let neededNew = 0
+    for (const { key } of reqKeys) if (!mine.has(key)) neededNew++
+    if (neededNew > 0) {
+      let curCount = 0
+      for (const t of mine.values()) if (t.level === level) curCount++
+      if (curCount + neededNew > keep[level]) {
+        const dropCand = [...mine]
+          .filter(([k, t]) => t.level === level && !reqSet.has(k) && free(core, k, t))
+          .sort((a, b) => a[1].used - b[1].used)
+        for (let over = curCount + neededNew - keep[level]; over > 0 && dropCand.length; over--) {
+          const [k, t] = dropCand.shift()!
+          mine.delete(k)
+          if (t.ready) { if (t.took) (core as Core).bay_drop(t.x0, t.z0, gstep) }
+          else void t.came.then((took) => took && (core as Core).bay_drop(t.x0, t.z0, gstep))
+        }
+      }
+    }
+  }
+  for (const { key, tx, tz } of reqKeys) {
     let t = mine.get(key)
     // A tile that did not come a moment ago is not asked for again yet: whoever asks there hears so at once.
     if (!t && rest && (resting.get(key) ?? 0) > Date.now()) { why ??= 'resting'; continue }
@@ -740,6 +863,7 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
       entry.came = body.then(async (b) => {
         const pace = owns && level === 0 && mine!.size > 4
         const took = await scheduleMainTake(core as Core, b, pace)
+        entry.took = took
         entry.ready = true; resting.delete(key); restFor.delete(key)
         if (took) taken(core, entry.x0, entry.z0, size)
         return took
@@ -839,7 +963,7 @@ export const dropped = (core: object) => { const at = opened.indexOf(core as Cor
 export async function hold(o: { pointer: string; read: typeof get; passed?: (url: string, body: ArrayBuffer) => void; heroes: Landmark[]; squares: ArrayBuffer | null; kerbs?: ArrayBuffer | null; bridges?: ArrayBuffer | null; taken?: (core: object, x0: number, z0: number, size: number) => void; most?: number }): Promise<Source> {
   get = o.read; passed = o.passed ?? passed; owns = true; taken = o.taken ?? taken; most = o.most ?? most
   asked = '1'; STREAM = true; ON = true
-  Object.assign(HOLD, { keep: [Infinity, Infinity, Infinity], bytes: 0 })
+  Object.assign(HOLD, { keep: [Infinity, Infinity, Infinity], pageKeep: [Infinity, Infinity, Infinity], bytes: 0 })
   // A tile is asked for once, and one that does not come rests before it is asked for again (longer each time): the
   // world answers nothing about that place meanwhile, and nobody waits on it (world.mjs).
   tries = 0; wait = 250; rest = 5000
@@ -892,8 +1016,8 @@ export const names = async (nearAt?: readonly [number, number], margin = 1200): 
   return (await Promise.all(wanted.map((e) => loadNames(e.url, e.square, src?.manifest)))).filter((n): n is Names => !!n)
 }
 
-/** How many squares' names `whereabouts` keeps (#81): the nearest; a drive across the city does not hold all 155. */
-export const NAMES_KEPT = 32
+/** How many squares' names `whereabouts` keeps (#81, #255): tier-budgeted so a drive across the city does not hold all 155. */
+export const NAMES_KEPT = BUDGET.namesKept
 /**
  * Lets the squares furthest from (x, z) go once more than `NAMES_KEPT` are held, never one the eye is near (the
  * margin `whereabouts` fetches by): `gone` is told each one's square and address, to forget it was asked.

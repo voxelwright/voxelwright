@@ -5,6 +5,7 @@
 // Tested against both the raymarched world depth24plus buffer and farModel.depth, realistically
 // shaded by sun & sky in daylight, and warmly self-illuminated at dusk/night.
 import { shader, type Target } from '../probe/gpu.ts'
+import { BUDGET } from './bay.ts'
 import type { View } from './march.ts'
 
 export interface SignStyle {
@@ -61,6 +62,7 @@ export interface StorefrontSigns {
   ): void
   readonly count: number
   clear(): void
+  destroy(): void
 }
 
 const COLS = 4
@@ -417,7 +419,15 @@ function paintSign(pen: OffscreenCanvasRenderingContext2D, spec: SignSpec) {
   }
 }
 
-export async function createStorefrontSigns(device: GPUDevice, format: GPUTextureFormat): Promise<StorefrontSigns> {
+export async function createStorefrontSigns(
+  device: GPUDevice,
+  format: GPUTextureFormat,
+  options?: { slotW?: number; slotH?: number },
+): Promise<StorefrontSigns> {
+  const slotW = options?.slotW ?? BUDGET.signSlot[0]
+  const slotH = options?.slotH ?? BUDGET.signSlot[1]
+  const atlasW = COLS * slotW
+  const atlasH = ROWS * slotH
   const module = await shader(device, 'storefront-signs', CODE)
   const pipeline = await device.createRenderPipelineAsync({
     label: 'storefront-signs',
@@ -446,7 +456,7 @@ export async function createStorefrontSigns(device: GPUDevice, format: GPUTextur
 
   const atlas = device.createTexture({
     label: 'storefront-sign-atlas',
-    size: [ATLAS_W, ATLAS_H],
+    size: [atlasW, atlasH],
     format: 'rgba8unorm',
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
   })
@@ -493,8 +503,10 @@ export async function createStorefrontSigns(device: GPUDevice, format: GPUTextur
     return bound.group
   }
 
-  const paper = new OffscreenCanvas(SLOT_W, SLOT_H)
+  const paper = new OffscreenCanvas(slotW, slotH)
   const pen = paper.getContext('2d')!
+  const scaleX = slotW / SLOT_W
+  const scaleY = slotH / SLOT_H
 
   // LRU-like slot allocation: maps sign id -> slot index [0..MAX_SIGNS-1].
   const MAX_PAINTS_PER_FRAME = 6
@@ -519,13 +531,14 @@ export async function createStorefrontSigns(device: GPUDevice, format: GPUTextur
       if (slot === undefined) continue
       if (!slotPainted[slot]) {
         if (paintedNow < paintBudget) {
+          pen.setTransform(scaleX, 0, 0, scaleY, 0, 0)
           paintSign(pen, spec)
           const col = slot % COLS
           const row = Math.floor(slot / COLS)
           device.queue.copyExternalImageToTexture(
             { source: paper },
-            { texture: atlas, origin: [col * SLOT_W, row * SLOT_H, 0] },
-            [SLOT_W, SLOT_H],
+            { texture: atlas, origin: [col * slotW, row * slotH, 0] },
+            [slotW, slotH],
           )
           slotPainted[slot] = true
           paintedNow++
@@ -537,10 +550,10 @@ export async function createStorefrontSigns(device: GPUDevice, format: GPUTextur
       const col = slot % COLS
       const row = Math.floor(slot / COLS)
       // Inset UV by half a texel so linear filtering never bleeds from neighboring atlas slots.
-      const u0 = (col * SLOT_W + 0.5) / ATLAS_W
-      const v0 = (row * SLOT_H + 0.5) / ATLAS_H
-      const u1 = ((col + 1) * SLOT_W - 0.5) / ATLAS_W
-      const v1 = ((row + 1) * SLOT_H - 0.5) / ATLAS_H
+      const u0 = (col * slotW + 0.5) / atlasW
+      const v0 = (row * slotH + 0.5) / atlasH
+      const u1 = ((col + 1) * slotW - 0.5) / atlasW
+      const v1 = ((row + 1) * slotH - 0.5) / atlasH
 
       const o = outIdx * FLOATS_PER_INST
       instData[o + 0] = spec.at[0]
@@ -584,6 +597,15 @@ export async function createStorefrontSigns(device: GPUDevice, format: GPUTextur
       hasPendingPaints = false
       activeCount = 0
       preparedCount = 0
+    },
+    destroy() {
+      self.clear()
+      atlas.destroy()
+      nothing.destroy()
+      uniforms.destroy()
+      instances.destroy()
+      bound = null
+      preparedBind = null
     },
     sync(specs) {
       const capped = specs.length > MAX_SIGNS ? specs.slice(0, MAX_SIGNS) : specs

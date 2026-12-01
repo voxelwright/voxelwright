@@ -35,3 +35,58 @@ export function lent(make: () => Worker, busy: () => boolean, idle = LENT_IDLE):
     get made() { return made },
   }
 }
+
+export interface SharedLentPeer {
+  busy(): boolean
+  onMessage(e: MessageEvent): void
+  onError?(reason: string): void
+}
+
+export interface SharedLent {
+  attach(peer: SharedLentPeer): Lent
+}
+
+/**
+ * Shares one lent worker across multiple callers (#255) so two stateless Wasm workers (e.g. `main.ts` and
+ * `street.ts` both calling `streetfaces.ts`) never coexist on tight-memory phones. Each peer handles only its
+ * own messages, and the single worker terminates once every peer reports `busy() === false` for `idle` ms.
+ */
+export function sharedLent(make: () => Worker, idle = LENT_IDLE): SharedLent {
+  const peers = new Set<SharedLentPeer>()
+  let worker: Worker | null = null, timer: ReturnType<typeof setTimeout> | undefined, made = 0
+  const anyBusy = () => { for (const p of peers) if (p.busy()) return true; return false }
+  const end = () => { clearTimeout(timer); timer = undefined; worker?.terminate(); worker = null }
+  const rest = () => {
+    clearTimeout(timer)
+    timer = worker && !anyBusy() ? setTimeout(() => { timer = undefined; if (!anyBusy()) end() }, idle) : undefined
+  }
+  const fail = (w: Worker, reason: string) => {
+    if (w !== worker) return
+    end()
+    for (const p of peers) p.onError?.(reason)
+  }
+  const get = () => {
+    clearTimeout(timer); timer = undefined
+    if (!worker) {
+      const w = make()
+      worker = w
+      made++
+      w.onmessage = (e) => { if (w !== worker) return; for (const p of peers) p.onMessage(e); rest() }
+      w.onerror = (e) => { e.preventDefault?.(); fail(w, `shared worker error: ${e.message || 'unknown'}`) }
+      w.onmessageerror = () => fail(w, 'shared worker messageerror')
+    }
+    return worker
+  }
+  return {
+    attach(peer) {
+      peers.add(peer)
+      return {
+        get,
+        rest,
+        end,
+        get live() { return !!worker },
+        get made() { return made },
+      }
+    },
+  }
+}

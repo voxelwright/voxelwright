@@ -187,8 +187,9 @@ const startDrive = async ({ route, kmh }) => {
       // facing along it; where the path has run out, at the start of another road near, one not driven lately.
       still = d.kmh < 3 ? still + 1 : 0
       if (still > 50 || path.length < 2) {
-        if (path.length < 3) {
-          const fresh = e.street.roads(x, z, 1500).filter((r) => r.open !== false && r.line.length >= 6 && !seen.has(r.key))
+        if (path.length < 3 || still > 100) {
+          let fresh = e.street.roads(x, z, 1500).filter((r) => r.open !== false && r.line.length >= 4 && !seen.has(r.key))
+          if (!fresh.length) { seen.clear(); fresh = e.street.roads(x, z, 2500).filter((r) => r.open !== false && r.line.length >= 4) }
           if (fresh.length) { road = fresh[Math.floor(Math.random() * fresh.length)]; seen.add(road.key); path = along(road) }
         }
         if (path.length >= 2) {

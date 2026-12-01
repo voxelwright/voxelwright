@@ -7,6 +7,8 @@
 import { coarser, sculptCoupe, type CoupeSpec } from './car-sculpt.ts'
 import { faces, facesWithSmooth } from './fine.ts'
 import { loadFineCore, wasmSculptCoupeBundle, wasmUnrunAndFaces } from './fine-core.ts'
+import { buildRobotaxiModel } from './robotaxi.ts'
+import { ROBOTAXI_SERVICES } from './robotaxi-services.ts'
 import { unrun } from './runs.ts'
 
 type AskMsg = {
@@ -19,6 +21,7 @@ type AskMsg = {
   reach?: number
   sculptCoupe?: CoupeSpec
   coarserBy?: number
+  buildRobotaxis?: boolean
 }
 
 const worker = self as unknown as Worker
@@ -28,6 +31,11 @@ let chain: Promise<void> = boot.then(() => {})
 
 function handle(data: AskMsg) {
   const { key } = data
+  // Phone tier shares this single lent Wasm worker for robotaxi sculpting too so two fine-core instances never overlap (#255).
+  if (data.buildRobotaxis) {
+    worker.postMessage({ key, robotaxis: ROBOTAXI_SERVICES.map(buildRobotaxiModel) })
+    return
+  }
   // Off-thread sports coupe sculpt + coarse body + smooth faces in one Wasm pass (#139, summon.ts).
   if (data.sculptCoupe) {
     const by = data.coarserBy ?? data.sculptCoupe.per

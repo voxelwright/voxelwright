@@ -3,6 +3,7 @@
 // supports a 1:1 custom override registry (ready for real-life photo/video interior blueprints),
 // populates NPC workers, diners/shoppers & queued delivery drivers, and powers supermarket aisle shopping!
 import type { Target } from '../probe/gpu.ts'
+import { DEVICE } from './bay.ts'
 import type { Hud, Project } from './hud.ts'
 import type { Input } from './input.ts'
 import { LIGHT_EXTRA, type LocalLightSink } from './lights.ts'
@@ -936,14 +937,23 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
 
   const overrides = new Map<string, InteriorBlueprint>()
   let signsPass: StorefrontSigns | null = null
+  let signsOpening: Promise<void> | null = null
   let pendingSigns: SignSpec[] | null = null
-  void createStorefrontSigns(opts.device, opts.format).then((sp) => {
-    signsPass = sp
-    if (pendingSigns) {
-      sp.sync(pendingSigns)
-      pendingSigns = null
-    }
-  }).catch(() => {})
+  const ensureSignsPass = () => {
+    if (signsPass || signsOpening) return
+    signsOpening = createStorefrontSigns(opts.device, opts.format).then((sp) => {
+      signsOpening = null
+      if (!active && DEVICE === 'phone') {
+        sp.destroy()
+        return
+      }
+      signsPass = sp
+      if (pendingSigns) {
+        sp.sync(pendingSigns)
+        pendingSigns = null
+      }
+    }).catch(() => { signsOpening = null })
+  }
   const moduleKit = getInteriorModuleKit()
 
   let active = false
@@ -1042,7 +1052,12 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     if (cartPiece) { cartPiece.destroy(); cartPiece = null }
     cartItemsShown = -1
     pendingSigns = null
-    signsPass?.clear()
+    if (DEVICE === 'phone' && signsPass) {
+      signsPass.destroy()
+      signsPass = null
+    } else {
+      signsPass?.clear()
+    }
     colliders = []
   }
 
@@ -1130,7 +1145,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
       }
     })
     if (signsPass) signsPass.sync(signSpecs)
-    else pendingSigns = signSpecs
+    else { pendingSigns = signSpecs; ensureSignsPass() }
   }
 
   const renderChecklistHud = () => {

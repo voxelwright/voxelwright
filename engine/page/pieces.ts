@@ -19,6 +19,7 @@ import { DEFORM_BYTES, DEFORM_STRUCT, DEFORM_WGSL, packDeformUniforms, type Defo
 import { createIndirectCuller, writeFrustumPlanesFromCamera, type GpuCamera, type IndirectCuller } from './gpu-particles.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
 import { GLASS, GLOBALS, LIGHT, PAINT, SUNLIT, palette, type Marcher, type View } from './march.ts'
+import { DEVICE } from './bay.ts'
 import { LIGHT_EXTRA, LOCAL_LIGHTS_STRUCT, localLightsEval, type LocalLightSink } from './lights.ts'
 import type { Born } from './told.ts'
 
@@ -960,9 +961,11 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     deferDestroy(oldBuf)
   }
 
-  // Pooled vertex-buffer slabs for transient debris faces (24 bytes/face): avoids creating/destroying
+  // Pooled vertex-buffer slabs for transient small/medium debris faces (24 bytes/face): avoids creating/destroying
   // hundreds of GPUBuffers per blast and collapses per-piece `setVertexBuffer` state changes in `record()`.
-  const SLAB_FACES = 65_536
+  // Smaller slabs on phones + excluding large long-lived pieces (`> SLAB_MAX_PIECE`) prevent vehicles/billboards from pinning whole slabs (#255).
+  const SLAB_FACES = DEVICE === 'phone' ? 16_384 : 65_536
+  const SLAB_MAX_PIECE = 8_192
   interface FaceSlab { buffer: GPUBuffer; free: { at: number; size: number }[]; used: number; cap: number }
   const slabs: FaceSlab[] = []
   const allocSlab = (count: number): { slab: FaceSlab; first: number; size: number } | null => {
@@ -1019,7 +1022,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   /** A look's faces on the GPU: the solid ones first, then the glass, each with its corners' smooth words. */
   const upload = (born: Born, deform?: DeformState, openings: readonly CrashOpening[] = [], useSlab = false): Faces => {
     const { sorted, count, glass, hasLamp } = sortFaces(born, deform, openings)
-    if (useSlab && count > 0) {
+    if (useSlab && count > 0 && count <= SLAB_MAX_PIECE) {
       const alloc = allocSlab(count)
       if (alloc) {
         device.queue.writeBuffer(alloc.slab.buffer, alloc.first * 24, sorted)
@@ -1152,6 +1155,9 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
             last.slot = piece.slot
           }
           piece.slot = -1
+          piece.skin = undefined
+          piece.opening = undefined
+          piece.cracks = undefined
           if (piece.bent) { release(piece.bent.mesh); piece.bent = undefined }
           if (--piece.held.users === 0) {
             release(piece.held)

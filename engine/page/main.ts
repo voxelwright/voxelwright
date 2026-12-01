@@ -52,7 +52,7 @@ import { under } from './under.ts'
 import { tracks } from './tracks.ts'
 import { wheels, type WheelVehicle } from './wheels.ts'
 import { restedRows, rowsOf, thing } from './fine.ts'
-import { lent } from './lent.ts'
+import { lent, sharedLent } from './lent.ts'
 import { useFineCore } from './fine-core.ts'
 import { presence, seedOf } from './presence.ts'
 import type { Shock } from './residents.ts'
@@ -69,7 +69,7 @@ import { SIDE, World } from './world.ts'
 import { far as farOf, samePath } from './far.ts'
 import { fog } from './fog.ts'
 import { eggSky } from './eggs-sky.ts'
-import { BAY, BUDGET, DEVICE, HOLD, holds, heroes as landmarksOf, mapData, place as placeOf, placesData, names as streets, ON as BAY_ON, START as BAY_START, STREAM, end, lists, marks as roadMarks, memory, near, open, share, silent, streetLamps, tally, underfoot, warm, water as seaAsked, where, whereabouts, WORLD } from './bay.ts'
+import { BAY, BUDGET, DEVICE, HOLD, holds, heroes as landmarksOf, mapData, place as placeOf, placesData, names as streets, ON as BAY_ON, START as BAY_START, STREAM, TIER_CODE, end, lists, marks as roadMarks, memory, near, need, open, share, silent, streetLamps, tally, underfoot, warm, water as seaAsked, where, whereabouts, WORLD } from './bay.ts'
 import { flight } from './flight.ts'
 import { input, type Mode } from './input.ts'
 import { hud } from './hud.ts'
@@ -215,7 +215,7 @@ async function main() {
     // had the page ask that master and join that server with no click. It asks first now, and says whose it is;
     // until the visitor agrees nothing is sent to either, and the door's code is not fetched.)
     : query.has('lobby') && MASTER && RULES.lobbies === 'preview' && agreed('join') ? await import('./door.ts').then((d) => d.enter({ master: MASTER!, lobby: query.get('lobby')!, name: query.get('name') }).then((door) => { door.ongone = d.notice; door.ontold = (t) => over.notice(`The server says: ${t}`, 6000); return door }, (e: Error) => { d.notice(e.message); return null })) : null
-  type Core = { memory: WebAssembly.Memory; hero_night(sort: number, which: number): number; hero_reach(sort: number, which: number): number; ground_at(x: number, z: number): number; top_at(x: number, z: number): number; feet_at(x: number, z: number): number; bay_bridge_y?(x: number, z: number, layer: number): number; world_edit(after: number): void; world_forget(): void; world_memory_budget?(keeps: number): void; paving_at(x: number, z: number): number; world_kind(x: number, y: number, z: number): number; world_under?(x: number, y: number, z: number, depth: number): number; edits_room(words: number): number; merge_rows(lod: number, x0: number, x1: number, z0: number, z1: number): number; merged_words(): number; fine_cells(on: number): void; fine_refused(): number; make_sector(sx: number, sy: number, sz: number, lod: number): number }
+  type Core = { memory: WebAssembly.Memory; hero_night(sort: number, which: number): number; hero_reach(sort: number, which: number): number; ground_at(x: number, z: number): number; top_at(x: number, z: number): number; feet_at(x: number, z: number): number; bay_bridge_y?(x: number, z: number, layer: number): number; world_edit(after: number): void; world_forget(): void; world_memory_budget?(keeps: number): void; world_budget?(tier: number, keeps: number, maxBodies: number, maxFires: number): void; core_mem_stat?(which: number): number; paving_at(x: number, z: number): number; world_kind(x: number, y: number, z: number): number; world_under?(x: number, y: number, z: number, depth: number): number; edits_room(words: number): number; merge_rows(lod: number, x0: number, x1: number, z0: number, z1: number): number; merged_words(): number; fine_cells(on: number): void; fine_refused(): number; make_sector(sx: number, sy: number, sz: number, lod: number): number }
   // Open GPU and the page's WASM core in parallel so core compilation overlaps adapter/device creation (#83).
   const [gpu, innerInit] = await Promise.all([openGpu(), open<Core>(new URL('./core.wasm', import.meta.url).href)])
   useFineCore(innerInit)
@@ -250,10 +250,22 @@ async function main() {
   // `recore` below): whoever was handed `core`, or one of its functions, goes on using the one that is in.
   let inner = innerInit
   const core = Object.defineProperties({}, Object.fromEntries(Object.keys(inner).map((k) => [k, typeof (inner as never)[k] === 'function' ? { value: (...a: number[]) => (inner as unknown as Record<string, (...a: number[]) => number>)[k](...a) } : { get: () => (inner as never)[k] }]))) as Core
-  // Bound main-thread and mover WASM sector caches by device tier so blasting tall buildings never hits mobile Jetsam limits.
-  const MAIN_KEEPS = phone ? 16 : 32
-  const MOVER_KEEPS = BUDGET.pool <= 80 ? 36 : BUDGET.pool <= 192 ? 48 : 64
-  core.world_memory_budget?.(MAIN_KEEPS)
+  // Bound main-thread and mover WASM sector caches and play caps explicitly by device tier (#255).
+  const MAIN_KEEPS = BUDGET.mainKeeps
+  const MOVER_KEEPS = BUDGET.moverKeeps
+  const MAIN_BUDGET = { tier: TIER_CODE, keeps: MAIN_KEEPS, maxBodies: BUDGET.maxBodies, maxFires: BUDGET.maxFires }
+  const MOVER_BUDGET = { tier: TIER_CODE, keeps: MOVER_KEEPS, maxBodies: BUDGET.maxBodies, maxFires: BUDGET.maxFires }
+  const applyMainBudget = () => {
+    if (typeof inner.world_budget === 'function') inner.world_budget(MAIN_BUDGET.tier, MAIN_BUDGET.keeps, MAIN_BUDGET.maxBodies, MAIN_BUDGET.maxFires)
+    else inner.world_memory_budget?.(MAIN_BUDGET.keeps)
+  }
+  applyMainBudget()
+  // On phones, keep main-thread Bay tiles within `pageKeep` (L0 ±100 m = at most 4 tiles, L1 ±200 m, no L2) so
+  // `wasmPage` never holds 9+ simultaneous downtown packs in linear memory (#255).
+  const nearMain = (c: object, x: number, z: number): Promise<boolean> =>
+    TIER_CODE === 2
+      ? Promise.all([need(c, x - 1000, z - 1000, x + 1000, z + 1000, 1), need(c, x - 2000, z - 2000, x + 2000, z + 2000, 16)]).then((w) => w.every(Boolean))
+      : near(c, x, z)
   // Start on land, a little above a street — resolve arrival coordinates early so tile & release fetches overlap GPU pipeline creation (#83).
   const upright = innerHeight > innerWidth && !query.has('look') ? LOCAL?.upright : undefined
   const directLL = query.has('ll') && !!BAY_START
@@ -298,10 +310,15 @@ async function main() {
     Math.max(1, Math.round((laid.w || innerWidth || 1280) * initDpr)),
     Math.max(1, Math.round((laid.h || innerHeight || 720) * initDpr)),
   ]
+  const initRenderScale = query.has('scale') ? bounded(query.get('scale'), BUDGET.maxRenderScale, 0.25, 1.5) : BUDGET.maxRenderScale
+  const renderMax: [number, number] = [
+    Math.max(1, Math.round(initMax[0] * initRenderScale)),
+    Math.max(1, Math.round(initMax[1] * initRenderScale)),
+  ]
   const hasCompute = typeof device.createComputePipelineAsync === 'function'
   const taaAsked = query.get('taa') !== '0'
   let taaEnabled = taaAsked && hasCompute
-  let taaSharpness = bounded(query.get('taa_sharp'), 0.25, 0, 1)
+  let taaSharpness = query.has('taa_sharp') ? bounded(query.get('taa_sharp'), 0.25, 0, 1) : (BUDGET.taaSharp ? 0.25 : 0)
   const clusterLightsAsked = query.get('cluster_lights') !== '0'
   const dynShadowsAsked = query.get('dyn_shadows') !== '0'
   const skyLutAsked = query.get('sky_lut') !== '0'
@@ -309,23 +326,26 @@ async function main() {
   const froxelFogAsked = query.get('froxel_fog') !== '0'
   const giParam = query.get('gi')
   const restirParam = query.get('restir')
+  const giAlloc = giParam === '1' || (giParam !== '0' && BUDGET.gi)
+  const restirAlloc = restirParam === '1' || (restirParam !== '0' && BUDGET.restir)
   let giOverride: boolean | null = giParam === '1' ? true : giParam === '0' ? false : null
   let restirOverride: boolean | null = restirParam === '1' ? true : restirParam === '0' ? false : null
-  const halfInitMax: [number, number] = [Math.max(1, (initMax[0] + 1) >> 1), Math.max(1, (initMax[1] + 1) >> 1)]
+  const halfInitMax: [number, number] = [Math.max(1, (renderMax[0] + 1) >> 1), Math.max(1, (renderMax[1] + 1) >> 1)]
   let clusterLightsEnabled = clusterLightsAsked && hasCompute
   let dynShadowsEnabled = dynShadowsAsked
   let skyLutEnabled = skyLutAsked && hasCompute
   let volCloudsEnabled = volCloudsAsked && hasCompute
   let froxelFogEnabled = froxelFogAsked && hasCompute
-  const [march, blit, taaPass, dynShadows, skyLut, initVolClouds, froxelFog, giPass, debris, smoke, water, planet, shade, roadTracks, released] = await Promise.all([
-    marcher(device, gpu.sceneFormat, world, false, !!LOCAL?.release, initMax),
+  const [march, blit, taaPass, dynShadows, skyLut, initVolClouds, initFroxelFog, giPass, debris, smoke, water, planet, shade, roadTracks, released] = await Promise.all([
+    marcher(device, gpu.sceneFormat, world, false, !!LOCAL?.release, renderMax),
     glow(gpu),
     taaAsked && hasCompute ? createTaa(device, initMax) : Promise.resolve<TaaPass | null>(null),
-    dynShadowsAsked ? createDynamicShadows(device, 1024).catch((e) => { console.warn('dynShadows init failed:', e); return null }) : Promise.resolve<DynamicShadows | null>(null),
+    dynShadowsAsked ? createDynamicShadows(device, BUDGET.dynShadowSize).catch((e) => { console.warn('dynShadows init failed:', e); return null }) : Promise.resolve<DynamicShadows | null>(null),
     skyLutAsked && hasCompute ? createSkyLut(device).catch((e) => { console.warn('skyLut init failed:', e); return null }) : Promise.resolve<SkyLut | null>(null),
-    volCloudsAsked && hasCompute ? createVolumetricClouds(device, initMax).catch((e) => { console.warn('volClouds init failed:', e); return null }) : Promise.resolve<VolumetricClouds | null>(null),
-    froxelFogAsked && hasCompute ? createFroxelFog(device).catch((e) => { console.warn('froxelFog init failed:', e); return null }) : Promise.resolve<FroxelFogPass | null>(null),
-    giParam !== '0' && hasCompute ? createVoxelGI(device, { maxSize: halfInitMax }).catch((e) => { console.warn('gi init failed:', e); return null }) : Promise.resolve<VoxelGIPass | null>(null),
+    volCloudsAsked && hasCompute ? createVolumetricClouds(device, renderMax).catch((e) => { console.warn('volClouds init failed:', e); return null }) : Promise.resolve<VolumetricClouds | null>(null),
+    // On phones, defer FroxelFog 3D volume allocation until fog/rain/overcast weather actually activates (#255).
+    froxelFogAsked && hasCompute && !phone ? createFroxelFog(device, BUDGET.froxelDims).catch((e) => { console.warn('froxelFog init failed:', e); return null }) : Promise.resolve<FroxelFogPass | null>(null),
+    giAlloc && hasCompute ? createVoxelGI(device, { maxSize: halfInitMax }).catch((e) => { console.warn('gi init failed:', e); return null }) : Promise.resolve<VoxelGIPass | null>(null),
     crumbs(device, gpu.sceneFormat),
     puffs(device, gpu.sceneFormat),
     flowing(device, gpu.sceneFormat),
@@ -334,9 +354,18 @@ async function main() {
     tracks(device, gpu.sceneFormat),
     releasedPromise,
   ])
+  let froxelFog: FroxelFogPass | null = initFroxelFog
+  let froxelFogOpening: Promise<void> | null = null
+  const ensureFroxelFog = () => {
+    if (froxelFog || froxelFogOpening || !froxelFogAsked || !hasCompute) return
+    froxelFogOpening = createFroxelFog(device, BUDGET.froxelDims).then(
+      (pass) => { froxelFog = pass; froxelFogNeedsReset = true },
+      (e: unknown) => { console.warn('froxelFog lazy init failed:', e); froxelFogEnabled = false },
+    ).finally(() => { froxelFogOpening = null })
+  }
   march.setExternalPasses({ dynShadows, skyLut, gi: giPass })
   let volClouds: VolumetricClouds | null = initVolClouds
-  let volCloudsMax: [number, number] = [initMax[0], initMax[1]]
+  let volCloudsMax: [number, number] = [renderMax[0], renderMax[1]]
   let volCloudsGrowing: Promise<void> | null = null
   const ensureVolCloudsSize = (needW: number, needH: number) => {
     if (!volCloudsAsked || !hasCompute || volCloudsGrowing || (needW <= volCloudsMax[0] && needH <= volCloudsMax[1])) return
@@ -406,7 +435,7 @@ async function main() {
     people(device, gpu.sceneFormat, march),
     wand(device, gpu.sceneFormat, march, core, controls, over),
     wheels(device, gpu.sceneFormat, march.localLights.buffer),
-    restirParam !== '0' && hasCompute
+    restirAlloc && hasCompute
       ? createRestirDI(device, {
           maxSize: halfInitMax,
           evalMode: 'scene',
@@ -465,7 +494,7 @@ async function main() {
   // Where the Bay comes in tiles, the ones round the start and round where the page was told to stand come first.
   // Before the first picture only the finest round the start (#450): what is asked of the ground there, first on the
   // line. The coarser ones come after; the makers of sectors ask for what they need themselves.
-  if (STREAM) { const there = query.get('at')?.split(',').map(Number); await underfootPromise; void near(inner, startX, startZ); if (there?.length === 3) await near(inner, Math.round(there[0] * M), Math.round(there[2] * M)) }
+  if (STREAM) { const there = query.get('at')?.split(',').map(Number); await underfootPromise; void nearMain(inner, startX, startZ); if (there?.length === 3) await nearMain(inner, Math.round(there[0] * M), Math.round(there[2] * M)) }
   loading.step('streets')
   while (!BAY_ON && core.ground_at(startX, startZ) < 120 && startX < 400_000) startX += 1280
   // A place given by latitude and longitude may be a roof: the eye starts over what stands there, not inside it.
@@ -613,7 +642,7 @@ async function main() {
     steerState.held = held
     // Account for scale-independent full-res / shadow passes (TAA + dynamic shadow maps + volClouds) so steerScale hits target FPS smoothly.
     const fixedGpuMs = (taaEnabled && taaPass ? taaMs : 0) + (lastDynShadowActive ? dynShadowsMs : 0) + (lastVolCloudsActive ? volCloudsMs : 0)
-    steerScale(steerState, { budget, gap, frameMs, cpuMs, workCpuMs, gpuMs, marchMs, fixedGpuMs, clocked, calm, fixed })
+    steerScale(steerState, { budget, gap, frameMs, cpuMs, workCpuMs, gpuMs, marchMs, fixedGpuMs, clocked, calm, fixed, maxScale: BUDGET.maxRenderScale })
     scale = steerState.scale
     held = steerState.held
     if (Math.abs(scale - prevScale) >= 0.045) telemetry?.event('scale_changed', { scale: Math.round(scale * 100) / 100, auto: true })
@@ -625,12 +654,14 @@ async function main() {
     const w = Math.max(1, Math.round(laid.w * dpr)), h = Math.max(1, Math.round(laid.h * dpr))
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
     const size: [number, number] = [Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale))]
+    const capScale = Math.max(BUDGET.maxRenderScale, scale)
+    const capW = Math.max(size[0], Math.round(w * capScale)), capH = Math.max(size[1], Math.round(h * capScale))
     if (!target) {
-      // Pre-allocate the Linear HDR target at full canvas size so dynamic resolution (`steer`) updates only the active viewport with zero GPU texture reallocations.
-      target = offscreen(gpu, [w, h], gpu.sceneFormat)
+      // Pre-allocate the Linear HDR target at the tier's max render scale so dynamic resolution (`steer`) updates only the active viewport with zero GPU texture reallocations (#255).
+      target = offscreen(gpu, [capW, capH], gpu.sceneFormat)
       target.resize(size)
     } else {
-      if (w > target.allocSize[0] || h > target.allocSize[1]) target.resize([Math.max(w, target.allocSize[0]), Math.max(h, target.allocSize[1])])
+      if (size[0] > target.allocSize[0] || size[1] > target.allocSize[1]) target.resize([Math.max(size[0], target.allocSize[0]), Math.max(size[1], target.allocSize[1])])
       target.resize(size)
     }
     return target
@@ -1264,8 +1295,9 @@ async function main() {
       const dynShadowActive = Boolean(!indoors && dynShadowsEnabled && dynShadows && preset !== 'low' && (flags & SHADOWS) !== 0 && !isDebugOrPlain && !off.has('dynShadows') && march.day > 0.05 && march.sun.s[1] > 0.04)
       const skyLutActive = Boolean(skyLutEnabled && skyLut && !isDebugOrPlain && !off.has('skyLut'))
       const volCloudsActive = Boolean(!indoors && volCloudsEnabled && volClouds && preset !== 'low' && !isDebugOrPlain && !off.has('volClouds') && march.air.clouds > 0.01 && dayFade >= 0.12)
+      if (!indoors && froxelFogEnabled && !froxelFog && preset !== 'low' && !isDebugOrPlain && !off.has('froxelFog') && pose.y <= 2500 && weatherFogActive) ensureFroxelFog()
       const froxelFogActive = Boolean(!indoors && froxelFogEnabled && froxelFog && preset !== 'low' && !isDebugOrPlain && !off.has('froxelFog') && pose.y <= 2500 && weatherFogActive)
-      const giWanted = giOverride !== null ? giOverride : preset === 'high'
+      const giWanted = giOverride !== null ? giOverride : (BUDGET.gi && preset === 'high')
       const giActive = Boolean(giPass && giWanted && !off.has('gi') && !isDebugOrPlain && (flags & (SHADOWS | FLAT)) === SHADOWS)
       if (!volCloudsActive) volCloudsNeedsReset = true
       if (!froxelFogActive) froxelFogNeedsReset = true
@@ -1278,7 +1310,7 @@ async function main() {
 
       // 1. Unified local lights + 512-light GPU compute 3D frustum clustering.
       updateLocalLights(v)
-      const restirWanted = restirOverride !== null ? restirOverride : preset === 'high'
+      const restirWanted = restirOverride !== null ? restirOverride : (BUDGET.restir && preset === 'high')
       const restirActive = Boolean(restirPass && restirWanted && clusterActive && march.localLights.clusterCount > 0 && !off.has('restir') && !isDebugOrPlain)
       if (!restirActive) restirNeedsReset = true
       if (clusterActive && (march.localLights.clusterCount > 0 || clusterHadLights)) {
@@ -1805,7 +1837,7 @@ async function main() {
   let moverAge = 0
   const hireMover = () => {
     const w = share(new Worker(new URL(`./mover.ts${BAY}`, import.meta.url), { type: 'module' }))
-    w.postMessage({ budget: MOVER_KEEPS })
+    w.postMessage({ budget: MOVER_BUDGET })
     w.onmessage = (e: MessageEvent<Answer | { wasmOnly: number }>) => {
       if (e.data && 'wasmOnly' in e.data) { moverWasmBytes = e.data.wasmOnly; return }
       heed.message?.(e as MessageEvent<Answer>)
@@ -1823,7 +1855,7 @@ async function main() {
   /** In a shared world: whose ask each answer that is still to come answers, in order (true for this page's own). */
   const asked: boolean[] = []
   // The Bay in tiles (#373): this page's core and the one that moves things hold what is round the eye, asked again as it moves.
-  if (STREAM) { const tell = () => { const x = Math.round(ahead ? ahead[0] : pose.x * M), z = Math.round(ahead ? ahead[2] : pose.z * M); void near(inner, x, z); mover.postMessage({ bay: [x, z] } as never) }; tell(); setInterval(tell, 500) }
+  if (STREAM) { const tell = () => { const x = Math.round(ahead ? ahead[0] : pose.x * M), z = Math.round(ahead ? ahead[2] : pose.z * M); void nearMain(inner, x, z); mover.postMessage({ bay: [x, z] } as never) }; tell(); setInterval(tell, 500) }
   const moving = new Map<number, Piece>()
   // ── Where a moving thing is drawn (#73) ──
   // The mover is asked once a frame to move things on by the time the last frame took, and what it answers is what the
@@ -2015,7 +2047,7 @@ async function main() {
   // pieces wearing it are drawn square; then they are given them (pieces.ts `refit`), and so is every later one.
   const smoothing = new Map<Born, Piece[]>()
   let smoother: Worker | null = null
-  type FaceAnswer = { key: number; faces?: Uint32Array<ArrayBuffer>; smooth?: Uint32Array<ArrayBuffer>; cells?: Uint16Array; size?: [number, number, number]; coarseKinds?: Uint16Array; coarseSize?: [number, number, number]; filled?: number; error?: string }
+  type FaceAnswer = { key: number; faces?: Uint32Array<ArrayBuffer>; smooth?: Uint32Array<ArrayBuffer>; cells?: Uint16Array; size?: [number, number, number]; coarseKinds?: Uint16Array; coarseSize?: [number, number, number]; filled?: number; robotaxis?: RobotaxiModel[]; error?: string }
   type PendingSmooth = { resolve: (ans: FaceAnswer) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }
   const smoothPending = new Map<number, PendingSmooth>()
   const resetSmoother = (reason: string) => {
@@ -2031,38 +2063,47 @@ async function main() {
     smoothing.clear()
   }
   // Had only while something is owed (lent.ts): the sculpt of the player's car left its core holding 168 MB.
-  const smootherLent = lent(() => {
-      const w = new Worker(new URL('./streetfaces.ts', import.meta.url), { type: 'module' })
-      smoother = w
-      const heard = (e: MessageEvent<FaceAnswer>) => {
-        const pending = smoothPending.get(e.data.key)
-        if (pending) {
-          clearTimeout(pending.timer)
-          smoothPending.delete(e.data.key)
-          if (e.data.error) pending.reject(new Error(e.data.error))
-          else pending.resolve(e.data)
-          return
+  // On phones, share one `streetfaces.ts` worker with `street.ts` so two Wasm instances never coexist (#255).
+  const facePool = DEVICE === 'phone' ? sharedLent(() => new Worker(new URL('./streetfaces.ts', import.meta.url), { type: 'module' }), 1000) : null
+  const heardSmooth = (e: MessageEvent<FaceAnswer>) => {
+    if (typeof e.data?.key !== 'number') return
+    const pending = smoothPending.get(e.data.key)
+    if (pending) {
+      clearTimeout(pending.timer)
+      smoothPending.delete(e.data.key)
+      if (e.data.error) pending.reject(new Error(e.data.error))
+      else pending.resolve(e.data)
+      return
+    }
+    const born = smoothKeys.get(e.data.key)
+    smoothKeys.delete(e.data.key)
+    if (!born || !e.data.faces || !e.data.smooth) return
+    born.faces = e.data.faces
+    born.smooth = e.data.smooth
+    for (const piece of smoothing.get(born) ?? []) falling.refit(piece, e.data.faces, e.data.smooth)
+    smoothing.delete(born)
+  }
+  const smootherLent = facePool
+    ? facePool.attach({
+        busy: () => smoothPending.size > 0 || smoothKeys.size > 0,
+        onMessage: heardSmooth,
+        onError: resetSmoother,
+      })
+    : lent(() => {
+        const w = new Worker(new URL('./streetfaces.ts', import.meta.url), { type: 'module' })
+        smoother = w
+        w.onmessage = (e: MessageEvent<FaceAnswer>) => { if (w !== smoother) return; heardSmooth(e); smootherLent.rest() }
+        w.onerror = (e) => {
+          e.preventDefault?.()
+          if (w === smoother) resetSmoother(`streetfaces worker error: ${e.message || 'unknown'}`)
         }
-        const born = smoothKeys.get(e.data.key)
-        smoothKeys.delete(e.data.key)
-        if (!born || !e.data.faces || !e.data.smooth) return
-        born.faces = e.data.faces
-        born.smooth = e.data.smooth
-        for (const piece of smoothing.get(born) ?? []) falling.refit(piece, e.data.faces, e.data.smooth)
-        smoothing.delete(born)
-      }
-      w.onmessage = (e: MessageEvent<FaceAnswer>) => { if (w !== smoother) return; heard(e); smootherLent.rest() }
-      w.onerror = (e) => {
-        e.preventDefault?.()
-        if (w === smoother) resetSmoother(`streetfaces worker error: ${e.message || 'unknown'}`)
-      }
-      w.onmessageerror = () => {
-        if (w === smoother) resetSmoother('streetfaces worker messageerror')
-      }
-      return w
-  }, () => smoothPending.size > 0 || smoothKeys.size > 0)
+        w.onmessageerror = () => {
+          if (w === smoother) resetSmoother('streetfaces worker messageerror')
+        }
+        return w
+      }, () => smoothPending.size > 0 || smoothKeys.size > 0)
   const ensureSmoother = () => smootherLent.get()
-  const askSmoother = (msg: Record<string, unknown>, timeoutMs = 15_000): Promise<FaceAnswer> => new Promise((resolve, reject) => {
+  const askSmoother = (msg: Record<string, unknown>, timeoutMs = 15_000, transfer?: Transferable[]): Promise<FaceAnswer> => new Promise((resolve, reject) => {
     const key = ++smoothAsked
     const timer = setTimeout(() => {
       if (!smoothPending.delete(key)) return
@@ -2071,7 +2112,7 @@ async function main() {
     }, timeoutMs)
     smoothPending.set(key, { resolve, reject, timer })
     try {
-      ensureSmoother().postMessage({ key, ...msg })
+      ensureSmoother().postMessage({ key, ...msg }, transfer ?? [])
     } catch (err) {
       clearTimeout(timer)
       smoothPending.delete(key)
@@ -2084,7 +2125,8 @@ async function main() {
     let by = lookFaces.get(kinds); if (!by) lookFaces.set(kinds, by = new Map())
     const existing = by.get(key)
     if (existing) return existing
-    const ans = await askSmoother({ raw: kinds.slice(), size: [size[0], size[1], size[2]], ...(smooth ? { reach: 5 } : {}) })
+    const raw = kinds.slice()
+    const ans = await askSmoother({ raw, size: [size[0], size[1], size[2]], ...(smooth ? { reach: 5 } : {}) }, 15_000, [raw.buffer])
     if (!ans.faces) throw new Error('streetfaces returned no faces')
     const born: Born = { id: 0, cells: ans.filled ?? 0, low: [0, 0, 0], size: [size[0], size[1], size[2]], com: [size[0] / 2, size[1] / 2, size[2] / 2], faces: ans.faces, ...(ans.smooth ? { smooth: ans.smooth } : {}) }
     by.set(key, born)
@@ -2094,7 +2136,8 @@ async function main() {
     smoothing.set(born, [])
     const key = ++smoothAsked
     smoothKeys.set(key, born)
-    ensureSmoother().postMessage({ key, raw: kinds.slice(), size: [size[0], size[1], size[2]], reach: 5 })
+    const raw = kinds.slice()
+    ensureSmoother().postMessage({ key, raw, size: [size[0], size[1], size[2]], reach: 5 }, [raw.buffer])
   }
   let smoothAsked = 0
   const smoothKeys = new Map<number, Born>()
@@ -2148,7 +2191,7 @@ async function main() {
         }
       }
       const piece = falling.add({ ...born, com: [...born.com], low: [...born.low] })
-      piece.skin = kinds
+      if (opts?.smooth !== false) piece.skin = kinds
       smoothing.get(born)?.push(piece)
       return piece
     },
@@ -2309,7 +2352,7 @@ async function main() {
   // This page moves it: in the core that moves everything else here, or in a shared world in a core of its own that
   // is told every edit, so that the body walks on the world as it is.
   const shadow = far ? share(new Worker(new URL(`./mover.ts${BAY}`, import.meta.url), { type: 'module' })) : null
-  if (shadow) shadow.postMessage({ budget: MAIN_KEEPS })
+  if (shadow) shadow.postMessage({ budget: MAIN_BUDGET })
   const me = person({ kind: (x, y, z) => core.world_kind(x, y, z), send: (ask) => (shadow ?? mover).postMessage(ask), wake: () => { if (!far) bodies = Math.max(bodies, 1) }, own: !!shadow, input: controls, hud: over, pose, folk, seed: seedOf(others?.name ?? 'me'), name: others?.name })
   // The residents go round this person's own body when it is on its feet, and round everyone else who is here.
   const waysFull: (readonly [number, number, number])[] = []
@@ -2343,7 +2386,7 @@ async function main() {
     const named = host && within(host.x, host.z) && !(landing && Math.hypot(host.x - landing.x, host.z - landing.z) < 1) ? host : null
     const middles = named ? [named, own] : [own]
     for (const m of middles) { mover.postMessage({ bay: [m.x, m.z] } as never); shadow?.postMessage({ bay: [m.x, m.z] } as never) }
-    await Promise.race([Promise.all(middles.map((m) => near(inner, m.x, m.z))), new Promise((r) => setTimeout(r, 20_000))])
+    await Promise.race([Promise.all(middles.map((m) => nearMain(inner, m.x, m.z))), new Promise((r) => setTimeout(r, 20_000))])
     // A moment for where everyone already here stands to be heard; and the first view, if it is up, left.
     await new Promise((r) => setTimeout(r, 800))
     while (first && !first.engaged && arrival.state === 'waiting') await new Promise((r) => setTimeout(r, 200))
@@ -2437,7 +2480,7 @@ async function main() {
       shadow?.postMessage({ bay: [gx, gz] } as never)
       await Promise.race([underfoot(inner, gx, gz), new Promise((r) => setTimeout(r, 6000))])
       if (resetGen !== gen) return
-      void near(inner, gx, gz)
+      void nearMain(inner, gx, gz)
     }
     const floor = Math.max(core.ground_at(gx, gz), core.feet_at(gx, gz)) / M
     Object.assign(pose, { x, y: Math.max(12, floor + 22), z, pitch: -0.22 })
@@ -3095,7 +3138,7 @@ async function main() {
   }, 'Cast')
 
   // For the checks, and for looking round from the console.
-  Object.assign(globalThis, { engine: { world, pose, gpu, input: controls, hud: over, things: made, asker: wishes, ask: wishes.ask, wish, gathering, march, wand: staff, view, feet: (x: number, z: number) => core.feet_at(x, z), /** What the ground's top is made of at a column, by the land's rule (cells). */ top: (x: number, z: number) => core.top_at(Math.round(x), Math.round(z)), /** What a cell is made of as this page has it (0: nothing), for the checks: whether the eye is in something. */ kind: (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)), folk, folkClock, paced, steps, quiet, blast, strike, ignite, shoot, cut, place, set: (at: [number, number, number], radius: number, kind: number) => make(ball(at[0], at[1], at[2], radius, kind), at), pickTool, get tool() { return tools[tool].name }, ground: (x: number, z: number) => core.ground_at(Math.round(x * M), Math.round(z * M)) / M, pick, debris, smoke, get burning() { return burning }, get flowing() { return running }, water, get others() { return others?.count ?? 0 }, say: (text: string) => others?.say(text), shadowsDiffer, fell, get dropping() { return loose() + lying.length + putting.length }, get bodies() { return bodies }, get leaning() { return leaning() }, get hour() { return hour }, set hour(h: number | null) { setHour(h) }, get rain() { return march.rain }, set rain(v: number) { march.rain = v }, get settling() { return waiting > 0 }, /** Whether the page has stopped drawing (#367): set while another page on the same GPU is being timed (test/paired.mjs). */ get resting() { return paused }, set resting(on: boolean) { paused = on }, get gpuMs() { return gpuMs }, get windowMs() { return windowMs }, get cpuMs() { return cpuMs }, off, overlayPasses, spent, laps, get frameMs() { return frameMs }, get scale() { return scale }, set scale(v: number) { scale = v; held = 1e9 }, get flags() { return flags }, set flags(v: number) { flags = v }, taa: { get enabled() { return taaEnabled }, set enabled(v: boolean) { taaEnabled = !!v && !!taaPass; resetTaa() }, get sharpness() { return taaSharpness }, set sharpness(v: number) { taaSharpness = Math.max(0, Math.min(1, Number(v) || 0)) }, reset: resetTaa, stats: () => taaPass?.stats() ?? null, get ms() { return taaMs } }, gtao: { stats: () => march.gtaoStats, get ms() { return gtaoMs } }, sunCompute: { stats: () => march.sunComputeStats }, clusterLights: { get enabled() { return clusterLightsEnabled }, set enabled(v: boolean) { clusterLightsEnabled = !!v && !!march.localLights.clustered }, get active() { return lastClusterActive }, get count() { return march.localLights.clusterCount }, stats: () => march.localLights.clustered?.stats() ?? null, get ms() { return clusterLightsMs } }, dynShadows: { get enabled() { return dynShadowsEnabled }, set enabled(v: boolean) { dynShadowsEnabled = !!v && !!dynShadows }, get active() { return lastDynShadowActive }, stats: () => dynShadows?.stats() ?? null, get ms() { return dynShadowsMs } }, skyLut: { get enabled() { return skyLutEnabled }, set enabled(v: boolean) { skyLutEnabled = !!v && !!skyLut }, get active() { return lastSkyLutActive }, invalidate: () => skyLut?.invalidate(), stats: () => skyLut?.stats() ?? null }, volClouds: { get enabled() { return volCloudsEnabled }, set enabled(v: boolean) { volCloudsEnabled = !!v && !!volClouds; resetVolumetrics() }, get active() { return lastVolCloudsActive }, reset: () => { volCloudsNeedsReset = true; volClouds?.reset() }, stats: () => volClouds?.stats() ?? null, get ms() { return volCloudsMs } }, froxelFog: { get enabled() { return froxelFogEnabled }, set enabled(v: boolean) { froxelFogEnabled = !!v && !!froxelFog; resetVolumetrics() }, get active() { return lastFroxelFogActive }, reset: () => { froxelFogNeedsReset = true; froxelFog?.reset() }, stats: () => froxelFog?.stats() ?? null, get ms() { return froxelFogMs } }, gi: { get enabled() { return giOverride !== null ? giOverride : preset === 'high' }, set enabled(v: boolean) { giOverride = !!v && !!giPass; resetGi() }, get active() { return lastGiActive }, get ms() { return giMs }, get cascadeMs() { return giCascadeMs }, get traceMs() { return giTraceMs }, get svgfMs() { return giSvgfMs }, get resets() { return giPass?.stats().resets ?? 0 }, reset: resetGi, stats: () => giPass?.stats() ?? null }, restir: { get enabled() { return restirOverride !== null ? restirOverride : preset === 'high' }, set enabled(v: boolean) { restirOverride = !!v && !!restirPass; resetRestir() }, get active() { return lastRestirActive }, get lights() { return lastRestirActive ? march.localLights.clusterCount : 0 }, get resets() { return restirPass?.stats().resets ?? 0 }, reset: resetRestir, stats: () => restirPass?.stats() ?? null } } })
+  Object.assign(globalThis, { engine: { world, pose, gpu, input: controls, hud: over, things: made, asker: wishes, ask: wishes.ask, wish, gathering, march, wand: staff, view, feet: (x: number, z: number) => core.feet_at(x, z), /** What the ground's top is made of at a column, by the land's rule (cells). */ top: (x: number, z: number) => core.top_at(Math.round(x), Math.round(z)), /** What a cell is made of as this page has it (0: nothing), for the checks: whether the eye is in something. */ kind: (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)), folk, folkClock, paced, steps, quiet, blast, strike, ignite, shoot, cut, place, set: (at: [number, number, number], radius: number, kind: number) => make(ball(at[0], at[1], at[2], radius, kind), at), pickTool, get tool() { return tools[tool].name }, ground: (x: number, z: number) => core.ground_at(Math.round(x * M), Math.round(z * M)) / M, pick, debris, smoke, get burning() { return burning }, get flowing() { return running }, water, get others() { return others?.count ?? 0 }, say: (text: string) => others?.say(text), shadowsDiffer, fell, get dropping() { return loose() + lying.length + putting.length }, get bodies() { return bodies }, get leaning() { return leaning() }, get hour() { return hour }, set hour(h: number | null) { setHour(h) }, get rain() { return march.rain }, set rain(v: number) { march.rain = v }, get settling() { return waiting > 0 }, /** Whether the page has stopped drawing (#367): set while another page on the same GPU is being timed (test/paired.mjs). */ get resting() { return paused }, set resting(on: boolean) { paused = on }, get gpuMs() { return gpuMs }, get windowMs() { return windowMs }, get cpuMs() { return cpuMs }, off, overlayPasses, spent, laps, get frameMs() { return frameMs }, get scale() { return scale }, set scale(v: number) { scale = v; held = 1e9 }, get flags() { return flags }, set flags(v: number) { flags = v }, taa: { get enabled() { return taaEnabled }, set enabled(v: boolean) { taaEnabled = !!v && !!taaPass; resetTaa() }, get sharpness() { return taaSharpness }, set sharpness(v: number) { taaSharpness = Math.max(0, Math.min(1, Number(v) || 0)) }, reset: resetTaa, stats: () => taaPass?.stats() ?? null, get ms() { return taaMs } }, gtao: { stats: () => march.gtaoStats, get ms() { return gtaoMs } }, sunCompute: { stats: () => march.sunComputeStats }, clusterLights: { get enabled() { return clusterLightsEnabled }, set enabled(v: boolean) { clusterLightsEnabled = !!v && !!march.localLights.clustered }, get active() { return lastClusterActive }, get count() { return march.localLights.clusterCount }, stats: () => march.localLights.clustered?.stats() ?? null, get ms() { return clusterLightsMs } }, dynShadows: { get enabled() { return dynShadowsEnabled }, set enabled(v: boolean) { dynShadowsEnabled = !!v && !!dynShadows }, get active() { return lastDynShadowActive }, stats: () => dynShadows?.stats() ?? null, get ms() { return dynShadowsMs } }, skyLut: { get enabled() { return skyLutEnabled }, set enabled(v: boolean) { skyLutEnabled = !!v && !!skyLut }, get active() { return lastSkyLutActive }, invalidate: () => skyLut?.invalidate(), stats: () => skyLut?.stats() ?? null }, volClouds: { get enabled() { return volCloudsEnabled }, set enabled(v: boolean) { volCloudsEnabled = !!v && !!volClouds; resetVolumetrics() }, get active() { return lastVolCloudsActive }, reset: () => { volCloudsNeedsReset = true; volClouds?.reset() }, stats: () => volClouds?.stats() ?? null, get ms() { return volCloudsMs } }, froxelFog: { get enabled() { return froxelFogEnabled }, set enabled(v: boolean) { froxelFogEnabled = !!v && !!froxelFog; resetVolumetrics() }, get active() { return lastFroxelFogActive }, reset: () => { froxelFogNeedsReset = true; froxelFog?.reset() }, stats: () => froxelFog?.stats() ?? null, get ms() { return froxelFogMs } }, gi: { get enabled() { return giOverride !== null ? giOverride : (BUDGET.gi && preset === 'high') }, set enabled(v: boolean) { giOverride = !!v && !!giPass; resetGi() }, get active() { return lastGiActive }, get ms() { return giMs }, get cascadeMs() { return giCascadeMs }, get traceMs() { return giTraceMs }, get svgfMs() { return giSvgfMs }, get resets() { return giPass?.stats().resets ?? 0 }, reset: resetGi, stats: () => giPass?.stats() ?? null }, restir: { get enabled() { return restirOverride !== null ? restirOverride : (BUDGET.restir && preset === 'high') }, set enabled(v: boolean) { restirOverride = !!v && !!restirPass; resetRestir() }, get active() { return lastRestirActive }, get lights() { return lastRestirActive ? march.localLights.clusterCount : 0 }, get resets() { return restirPass?.stats().resets ?? 0 }, reset: resetRestir, stats: () => restirPass?.stats() ?? null } } })
   Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'ears', { get: () => ears })
   if (joined) Object.assign((globalThis as unknown as { engine: object }).engine, { lobby: joined.lobby, arrival })
   // In a lobby: whose server this is in the corner, who is here, what it says, the way out (lobbies.ts).
@@ -3112,7 +3155,7 @@ async function main() {
   const recore = async (url: string) => {
     const began = performance.now()
     inner = await open<Core>(url)
-    core.world_memory_budget?.(MAIN_KEEPS)
+    applyMainBudget()
     world.recore(url)
     if (shadow) {
       const on = me.on, held = on ? ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight'].filter((code) => controls.held(code)) : []
@@ -3425,15 +3468,24 @@ async function main() {
   // Defer kept-car spawn (`setDown`) until after `seen.near` so `fine.ts` `thing()` never stalls boot or first control (#83).
   if (LOCAL?.street && lively && !far) {
     const nearMissWhoosh: Patch = { how: 'struck', hard: 0.1, rough: 1, shape: 'lump', pitch: 95, ring: 0.04, damp: 0.95, air: { from: 1800, to: 220, for: 0.28, gain: 0.9, q: 1.1 }, gain: 0.55 }
-    // Sculpt robotaxis off the page thread in robotaxi-maker.ts right after first picture (#83).
-    const robotaxis = firstPicture.then(() => new Promise<readonly RobotaxiModel[]>((resolve) => {
-      const w = new Worker(new URL('./robotaxi-maker.ts', import.meta.url), { type: 'module' })
-      w.onmessage = (e: MessageEvent<RobotaxiModel[]>) => { w.terminate(); adoptRobotaxiModels(e.data); resolve(e.data) }
-      w.onerror = () => { w.terminate(); resolve(ROBOTAXI_SERVICES.map(buildRobotaxiModel)) }
-    }))
+    // Sculpt robotaxis off the page thread right after first picture (#83).
+    // On phones (`facePool`), reuse the single shared lent `streetfaces.ts` Wasm worker instead of spawning a
+    // second concurrent fine-core instance (`-100 MB` peak Wasm at first view, #255).
+    const robotaxis = firstPicture.then((): Promise<readonly RobotaxiModel[]> => facePool
+      ? askSmoother({ buildRobotaxis: true }, 20_000).then((ans) => {
+          const models = ans.robotaxis ?? ROBOTAXI_SERVICES.map(buildRobotaxiModel)
+          adoptRobotaxiModels(models)
+          return models
+        }, () => ROBOTAXI_SERVICES.map(buildRobotaxiModel))
+      : new Promise<readonly RobotaxiModel[]>((resolve) => {
+          const w = new Worker(new URL('./robotaxi-maker.ts', import.meta.url), { type: 'module' })
+          w.onmessage = (e: MessageEvent<RobotaxiModel[]>) => { w.terminate(); adoptRobotaxiModels(e.data); resolve(e.data) }
+          w.onerror = () => { w.terminate(); resolve(ROBOTAXI_SERVICES.map(buildRobotaxiModel)) }
+        }))
     const life = streetOf({
       life: new URL(LOCAL.street.life, location.href), cars: new URL(LOCAL.street.cars, location.href), land: core, fine: (x, z) => !STREAM || holds(inner, x - 40, z - 40, x + 40, z + 40, 1), hour: () => hour ?? 11, rain: () => march.rain, lights: () => march.lights, clock: () => folkClock.now(), shocks, taken: takenOff, cuts, bodies: () => inTheWay(), settled: () => neighborhood?.settled() ?? EMPTY_PEOPLE, feet: () => me.feet?.at ?? null, pieces: falling, alive, hud: over, input: controls,
       faces: (kinds, size, born) => { let by = lookFaces.get(kinds); if (!by) lookFaces.set(kinds, by = new Map()); by.set(size.join(), born) },
+      facePool,
       robotaxis,
       onNearMiss: (info) => {
         const intensity = Math.min(1, Math.max(0.35, (info.speedKmh - 55) / 110) * (1.2 - info.clearance * 0.25))
@@ -3712,7 +3764,7 @@ async function main() {
           feet: (x, z) => core.feet_at(x, z),
           // Round the destination: this page's own core and the mover hold it, and the finest tiles the makers of sectors
           // will want there are fetched ahead of them (as far out as the boxes of cells up to 80 cm reach: bay.ts `need`).
-          near: (x, z) => { mover.postMessage({ bay: [x, z] } as never); shadow?.postMessage({ bay: [x, z] } as never); return Promise.all([near(inner, x, z), warm(x, z, (grid[0] * SIDE * 8) / 2 + 96)]).then(([had]) => had) },
+          near: (x, z) => { mover.postMessage({ bay: [x, z] } as never); shadow?.postMessage({ bay: [x, z] } as never); return Promise.all([nearMain(inner, x, z), warm(x, z, (grid[0] * SIDE * 8) / 2 + 96)]).then(([had]) => had) },
           focus: (at) => { ahead = at }, whole: () => world.stats.wanted === 0 && world.stats.stale === 0 && farModel.whole,
           shot: (by) => { shot = by }, watch: (each) => { watchers.add(each); return () => void watchers.delete(each) },
           hush: () => { deaf = true },
@@ -3984,7 +4036,7 @@ async function main() {
   })
   feedback = feedbackUi({ hud: over, input: controls, recorder: telemetry })
   // Living things, on a line of their own: every lane adds to the line above.
-  Object.assign((globalThis as unknown as { engine: object }).engine, { alive, stunts: stuntHud, social, car, fineCar, me, tempo, shots: streaks, map: mapSys, summonCar: summonCarNow, wheels: carWheels, smoothing: () => smoothing.size, recorder: telemetry, feedback, gpuLedger: () => gpu.ledger.snapshot(), bridgeY: (x: number, z: number, layer = 1) => core.bay_bridge_y?.(Math.round(x), Math.round(z), layer) ?? -1_000_000_000, set: (at: [number, number, number], radius: number, kind: number) => { if (resetInProgress) return; telemetry?.edit({ op: 'set', at, radius, kind }); make(ball(at[0], at[1], at[2], radius, kind), at) }, replayEdit: (e: { op: string; at?: [number, number, number]; radius?: number; spark?: boolean; kind?: number; from?: [number, number, number]; speed?: [number, number, number] }) => { if (resetInProgress) return; if (e.op === 'strike' && e.at) strike(e.at, e.radius ?? force, e.spark ?? sparks); else if (e.op === 'ignite' && e.at) { ticking = true; mover.postMessage({ ignite: e.at, radius: e.radius ?? 4, tick: 0 } satisfies Ask) } else if (e.op === 'shoot' && e.from && e.speed) { mover.postMessage({ ball: { from: e.from, speed: e.speed, radius: e.radius ?? 4, kind: 12 | (5 << 8) } } satisfies Ask); bodies = Math.max(bodies, 1) } else if (e.op === 'cut' && e.at) void cut(e.at, e.radius ?? 44); else if (e.op === 'place' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? (8 | (30 << 8))), e.at); else if (e.op === 'set' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? 0), e.at) } })
+  Object.assign((globalThis as unknown as { engine: object }).engine, { alive, stunts: stuntHud, social, car, fineCar, me, tempo, shots: streaks, map: mapSys, summonCar: summonCarNow, wheels: carWheels, smoothing: () => smoothing.size, recorder: telemetry, feedback, gpuLedger: () => gpu.ledger.snapshot(), coreMem: () => typeof inner.core_mem_stat === 'function' ? { packs: inner.core_mem_stat(0), packsBytes: inner.core_mem_stat(1), editsScratchBytes: inner.core_mem_stat(2), groundEditsBytes: inner.core_mem_stat(3), groundBitsSectors: inner.core_mem_stat(4), groundKeptCells: inner.core_mem_stat(5), groundTotalSectors: inner.core_mem_stat(6), fineBufBytes: inner.core_mem_stat(7), wasmBytes: inner.memory.buffer.byteLength } : null, bridgeY: (x: number, z: number, layer = 1) => core.bay_bridge_y?.(Math.round(x), Math.round(z), layer) ?? -1_000_000_000, set: (at: [number, number, number], radius: number, kind: number) => { if (resetInProgress) return; telemetry?.edit({ op: 'set', at, radius, kind }); make(ball(at[0], at[1], at[2], radius, kind), at) }, replayEdit: (e: { op: string; at?: [number, number, number]; radius?: number; spark?: boolean; kind?: number; from?: [number, number, number]; speed?: [number, number, number] }) => { if (resetInProgress) return; if (e.op === 'strike' && e.at) strike(e.at, e.radius ?? force, e.spark ?? sparks); else if (e.op === 'ignite' && e.at) { ticking = true; mover.postMessage({ ignite: e.at, radius: e.radius ?? 4, tick: 0 } satisfies Ask) } else if (e.op === 'shoot' && e.from && e.speed) { mover.postMessage({ ball: { from: e.from, speed: e.speed, radius: e.radius ?? 4, kind: 12 | (5 << 8) } } satisfies Ask); bodies = Math.max(bodies, 1) } else if (e.op === 'cut' && e.at) void cut(e.at, e.radius ?? 44); else if (e.op === 'place' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? (8 | (30 << 8))), e.at); else if (e.op === 'set' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? 0), e.at) } })
   const scenariosApi = createScenarios((globalThis as unknown as { engine: ScenarioEngine }).engine)
   Object.assign((globalThis as unknown as { engine: object }).engine, { scenarios: scenariosApi })
   if (scenarioAsked) {

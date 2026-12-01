@@ -6,6 +6,7 @@
 // with its shadow laid on the ground under it. `figure` is the one place that says what a person
 // looks like and how one moves.
 import { shader, type Target } from '../probe/gpu.ts'
+import { BUDGET } from './bay.ts'
 import { BONE, type RagdollRenderPose } from './ragdoll-bridge.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
 import { GLOBALS, LIGHT, SUNLIT, type Marcher, type View } from './march.ts'
@@ -376,7 +377,7 @@ const FAR = 100000.0;
 }
 `
 /** The sheet of letters: slots of 512 by 128, four across and eight down. */
-const SLOT = [512, 128], SLOTS = [4, 8]
+const SLOT = [512, 128], SLOTS = BUDGET.peopleSignSlots
 
 type V3 = readonly [number, number, number]
 /** A joint's frame: its three axes in the world (right, up, back) and where it is. */

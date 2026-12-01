@@ -269,6 +269,8 @@ export function lightFor(j, dx, dz, t) {
 export function createWalkGraph() {
   const GRID = 1000
   const walks = []
+  const freeWalks = []
+  let liveWalks = 0
   const nodes = new Map()
   const walkGrid = new Map()
   /** Road approaches into each junction node (lightweight subset of life.roads for deterministic signal phase). */
@@ -276,17 +278,20 @@ export function createWalkGraph() {
   const junctions = new Map()
   const routes = new Map()
   const squares = new Set()
+  /** Per-square ingested records so distant street-life squares can be evicted on phones (#255). */
+  const squareData = new Map()
   /** O(1) lookup from resident seed -> `{ wi, h }` (plus array on rare hash collision). */
   const bySeed = new Map()
   const cellKey = (gx, gz) => gx * 100003 + gz
 
-  const fileGrid = (x0, z0, x1, z1, wi) => {
+  const fileGrid = (x0, z0, x1, z1, wi, keysOut) => {
     for (let gx = Math.floor(x0 / GRID); gx <= Math.floor(x1 / GRID); gx++) {
       for (let gz = Math.floor(z0 / GRID); gz <= Math.floor(z1 / GRID); gz++) {
         const k = cellKey(gx, gz)
         let list = walkGrid.get(k)
         if (!list) walkGrid.set(k, (list = []))
         list.push(wi)
+        if (keysOut) keysOut.add(k)
       }
     }
   }
@@ -366,10 +371,22 @@ export function createWalkGraph() {
         }
         if (phase === 2) {
           const touchedNodes = new Set()
+          const walkIds = []
+          const gridKeys = new Set()
+          const roadEntries = []
           for (let i = 0; i < stagedWalks.length; i++) {
             const sw = stagedWalks[i]
             const { a, b, kind, busy, signal, p, cum, len, homes, seed, mx, mz, box } = sw
-            const wi = walks.push({ a, b, kind, busy, signal, p, cum, len, homes, seed, mx, mz }) - 1
+            const edge = { a, b, kind, busy, signal, p, cum, len, homes, seed, mx, mz }
+            let wi
+            if (freeWalks.length > 0) {
+              wi = freeWalks.pop()
+              walks[wi] = edge
+            } else {
+              wi = walks.push(edge) - 1
+            }
+            liveWalks++
+            walkIds.push(wi)
             let na = nodes.get(a)
             if (!na) nodes.set(a, (na = { x: p[0], z: p[1], walks: [] }))
             na.walks.push(wi)
@@ -378,7 +395,7 @@ export function createWalkGraph() {
             if (!nb) nodes.set(b, (nb = { x: p[p.length - 2], z: p[p.length - 1], walks: [] }))
             nb.walks.push(wi)
             touchedNodes.add(b)
-            fileGrid(box[0], box[1], box[2], box[3], wi)
+            fileGrid(box[0], box[1], box[2], box[3], wi, gridKeys)
             for (let h = 0; h < homes; h++) {
               const s = mix(seed, h)
               const existing = bySeed.get(s)
@@ -397,9 +414,11 @@ export function createWalkGraph() {
             let ins = roadsTo.get(sr.b)
             if (!ins) roadsTo.set(sr.b, (ins = []))
             ins.push(sr)
+            roadEntries.push(sr)
           }
           if (ingesting.get(name) === cancel) ingesting.delete(name)
           squares.add(name)
+          squareData.set(name, { walkIds, gridKeys, roadEntries })
           routes.clear()
           junctions.clear()
           phase = 3
@@ -1095,12 +1114,80 @@ export function createWalkGraph() {
     return count
   }
 
+  /**
+   * Evicts a previously ingested square from the walk graph and frees its walk slots and routes (#255).
+   * Returns true if the square was present and removed.
+   */
+  function removeSquare(name) {
+    const pendingCancel = ingesting.get(name)
+    if (pendingCancel) pendingCancel()
+    const rec = squareData.get(name)
+    if (!rec) {
+      squares.delete(name)
+      return false
+    }
+    const dropSet = new Set(rec.walkIds)
+    for (let i = 0; i < rec.walkIds.length; i++) {
+      const wi = rec.walkIds[i]
+      const w = walks[wi]
+      if (!w) continue
+      for (const nid of [w.a, w.b]) {
+        const node = nodes.get(nid)
+        if (!node) continue
+        let wr = 0
+        for (let k = 0; k < node.walks.length; k++) if (!dropSet.has(node.walks[k])) node.walks[wr++] = node.walks[k]
+        if (wr === 0) nodes.delete(nid)
+        else node.walks.length = wr
+      }
+      for (let h = 0; h < w.homes; h++) {
+        const s = mix(w.seed, h)
+        const existing = bySeed.get(s)
+        if (!existing) continue
+        if (Array.isArray(existing)) {
+          const kept = existing.filter((e) => e.wi !== wi)
+          if (kept.length === 0) bySeed.delete(s)
+          else if (kept.length === 1) bySeed.set(s, kept[0])
+          else bySeed.set(s, kept)
+        } else if (existing.wi === wi) {
+          bySeed.delete(s)
+        }
+      }
+      walks[wi] = null
+      freeWalks.push(wi)
+      liveWalks--
+    }
+    for (const k of rec.gridKeys) {
+      const list = walkGrid.get(k)
+      if (!list) continue
+      let wr = 0
+      for (let i = 0; i < list.length; i++) if (!dropSet.has(list[i])) list[wr++] = list[i]
+      if (wr === 0) walkGrid.delete(k)
+      else list.length = wr
+    }
+    const dropRoads = new Set(rec.roadEntries)
+    for (let i = 0; i < rec.roadEntries.length; i++) {
+      const sr = rec.roadEntries[i]
+      const ins = roadsTo.get(sr.b)
+      if (!ins) continue
+      let wr = 0
+      for (let k = 0; k < ins.length; k++) if (!dropRoads.has(ins[k])) ins[wr++] = ins[k]
+      if (wr === 0) roadsTo.delete(sr.b)
+      else ins.length = wr
+    }
+    squareData.delete(name)
+    squares.delete(name)
+    routes.clear()
+    junctions.clear()
+    return true
+  }
+
   return {
     addSquare,
     beginSquare,
+    removeSquare,
     hasSquare: (name) => squares.has(name),
     get squareCount() { return squares.size },
-    get walkCount() { return walks.length },
+    get walkCount() { return liveWalks },
     get residentCount() { return bySeed.size },
     walks,
     junctionOf,
