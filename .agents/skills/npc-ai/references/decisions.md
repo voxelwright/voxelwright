@@ -26,7 +26,7 @@ its intents do not move anyone (see [facts.md](facts.md)). The walkers people se
   Utility System): each consideration maps an input to [0, 1] through a curve and the scores multiply. Ours:
   five curve shapes, vetoes, a 0.12 inertia bonus.
 - **Planning.** Orkin (F.E.A.R., GDC 2006): the machine has three states (`Goto`, `Animate`,
-  `UseSmartObject`), "really just ... two"; a STRIPS-like planner with action costs runs A* over a world state
+  `UseSmartObject`), and the last is a data-driven `Animate`, so "only two states, Goto and Animate"; a STRIPS-like planner with action costs runs A* over a world state
   held as a fixed array of 4-byte values, so an AI "can only reason about one" weapon and one target and
   attention is chosen outside the planner. Squad talk is chosen after the decisions ("all smoke and mirrors").
   Zubek (Game AI Pro 3 ch. 34, Project Highrise) dropped a planner to reach 1 000 NPCs at 60 fps: stereotyped
@@ -55,7 +55,7 @@ its intents do not move anyone (see [facts.md](facts.md)). The walkers people se
 - Unreal AI Perception sight: sight radius, a larger lose-sight radius (hysteresis), peripheral half angle,
   auto-success range near the last seen place, and a max age after which a stimulus is forgotten.
 - Ours: `sight.mjs` checks head and chest from the eyes, `SIGHT = 600` cells, about 203° in front and 25 cells
-  all round, no separate lose-sight radius, rings by distance. `stimulus.mjs` hears through materials along the
+  all round, no separate lose-sight radius; its distance rings are not turned on by either caller. `stimulus.mjs` hears through materials along the
   straight line with linear decay. The Rust versions (`perception.rs`) are unused.
 
 ## Witnesses, memory, gossip

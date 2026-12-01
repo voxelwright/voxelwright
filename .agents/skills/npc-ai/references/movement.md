@@ -40,7 +40,7 @@ cells, and where it bends for us.
   and "a roadmap to guide the agents around obstacles ... is not done in RVO2 Library".
 - **Ours.** `rvo.rs`: 2D half-planes, `linear_program2` then `linear_program3`, up to `MAX_NEIGHBORS = 14`
   (DetourCrowd keeps `DT_CROWDAGENT_MAX_NEIGHBOURS = 6`), time horizon 1.4 s (`street.ts`) or 1.8 s
-  (`about.mjs`), obstacles at `tau.clamp(dt, 0.25)`, walls from nav tiles, then `resolve_overlaps` and
+  (`about.mjs`), obstacles at `tau.min(0.25).max(dt)`, walls from nav tiles, then `resolve_overlaps` and
   `clamp_to_nav_tile`. Walker radius 3.05 cells; walking 11 to 15 cells/s, so a 1.4 s horizon looks 15 to 21
   cells (1.5 to 2 m) ahead.
 - **Where it fails (Sunshine-Hill, Game AI Pro 3 ch. 19).** "ORCA's solver often does not succeed": each
@@ -83,11 +83,11 @@ cells, and where it bends for us.
 
 - **Emerson, Game AI Pro ch. 23 (Supreme Commander 2).** 10 x 10 m sectors with portals; per sector a cost field
   (8-bit, 255 wall), an integration field and a flow field of directions. 50 to 70 % of pathable space shared one
-  static clear cost field. Per-agent A* made "the game ... grind to a halt" with hundreds of units; one field
+  static clear cost field. Rebuilding per-agent A* paths after collisions caused "the game to grind to a halt" across a thousand units; one field
   serves every unit with the same goal and lets them recover from pushes without replanning. Dirty sectors are
   rebuilt over "a fixed number of milliseconds".
 - **Ours.** `flow.rs` builds one field away from threats (panic) on blasts, up to 500 cells, 12 x 12 tiles, and
-  never bakes cold tiles while building. That is Emerson's shape at a smaller scale. Daily movement does not use
+  bakes at most one cold tile, only when no tile is cached. That is Emerson's shape at a smaller scale. Daily movement does not use
   flow fields.
 - **Congestion (Pentheny, Game AI Pro 2 ch. 17).** Local avoidance alone fails at bottlenecks; congestion maps
   route crowds around them, for "tens or hundreds of thousands" of agents.

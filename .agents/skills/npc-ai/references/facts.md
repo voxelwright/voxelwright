@@ -33,11 +33,12 @@ their line numbers move daily. When a fact here and the code disagree, the code 
 | `engine/page/social.ts` | Inline 0 ms barks on local walkers | Calls `POST /world/social`, `GET /world/city` when joined | Re-implements `barks.mjs` for the page |
 | `engine/about.mjs` | No | Yes, every 100 ms | Moves rule actors and seats: straight line, `nav_find_path`, JS A* fallback `way()`, ORCA |
 | `engine/rules/sight.mjs` | No | Yes (`eyes`, player against actor) | `living-city.mjs` runs a second instance, actor against actor |
-| `engine/rules/living-city.mjs` and its `statetree`, `smart-objects`, `stimulus`, `memory`, `dispatch`, `barks` | No | Yes, created lazily on the first stimulus, social call or `/world/city` read | Observes `folk`; its decisions are never fed back into movement |
+| `engine/rules/living-city.mjs` and its `statetree`, `smart-objects`, `stimulus`, `memory`, `dispatch`, `barks` | No | Yes, created lazily on the first stimulus, made thing with affordances, `world.smartObject`, social call or `/world/city` read | Observes `folk`; social calls can make an actor speak (`utter`), but its intents never move anyone |
 | `engine/rules/things.mjs` (`world.drive`) | No | Yes | Rule-driven living vehicles, 10 Hz waypoints |
 | `engine/mind/think.mjs`, `form.mjs`, `door.mjs` | No | Yes / server | A model never runs here |
 | `engine/mind/voice.mjs`, `model.mjs` | No | No: the helper process | Runs the model |
-| `engine/core/src/nav/` heightfield, tiles, `flow.rs`, `rvo.rs` | Through `street.ts` | Through `about.mjs` | |
+| `engine/core/src/nav/` heightfield, tiles, `rvo.rs` | Through `street.ts` | Through `about.mjs` | |
+| `engine/core/src/nav/flow.rs` (panic field) | Through `street.ts` | No: `about.mjs` wraps it in `setThreats`/`fleeVector`, which only a test calls | |
 | `engine/core/src/nav/astar.rs` (`nav_find_path`) | No (`street.ts` never asks for a path) | Through `about.mjs` | |
 | `engine/core/src/perception.rs`, `eqs.rs` | No | No | Exported from `lib.rs`; only `engine/test/eqs-perception.mjs` calls them |
 
@@ -55,10 +56,12 @@ their line numbers move daily. When a fact here and the code disagree, the code 
   (`CYCLE = 60`, `GREEN = 26`, `AMBER = 3`, `WALK = 16` s), with six archetypes and hourly curves. Base speed
   is also 11 to 15 cells/s, scaled per routine and clamped to 8 to 26. Three rings around the eye:
   `RING1_RADIUS = 350`, `RING2_RADIUS = 1100`, `RING3_RADIUS = 3000` cells; rings 1 and 2 get ORCA, ring 3
-  only advances along its route, past 3000 nothing.
+  only advances along its route. The page asks for walkers only to `REACH = 1400` cells; 1400 to 3000 is
+  counted (`countRing3`) for telemetry, not drawn.
 - **Panic.** In `street.ts`, ring 1 and 2 walkers near a blast or crash split by hash into flee (on the flow
-  field from `nav_flow_sample`), shelter (to an awning found by `findAwningNear`), film and glance. Once they
-  split they are stateful (`crowdAgents`) and no longer where `sf-walks.mjs` says they are.
+  field from `nav_flow_sample`), shelter (to an awning found by `findAwningNear`), film and glance. Every ring 1
+  and 2 walker is stateful (`crowdAgents`) for ORCA; calm ones steer back to where `sf-walks.mjs` puts them,
+  panicked or sheltering ones leave it.
 - **ORCA.** `rvo.rs`: `MAX_AGENTS = 512`, `MAX_NEIGHBORS = 14`, `GRID_BUCKETS = 1024`, 2D half-planes with
   `linear_program2`/`linear_program3`, walls from cached nav tiles, then `resolve_overlaps` and
   `clamp_to_nav_tile`. The time horizon is the third argument of `crowd_step`: 1.4 s from `street.ts`, 1.8 s
@@ -91,13 +94,14 @@ their line numbers move daily. When a fact here and the code disagree, the code 
 - Kinematic: cars ride arc length `s` along OSM polylines with lanes `LANE_WIDTH_CELLS = 33` wide, drawn as
   pieces. They become physics bodies (`living.ts`) only when woken: a player on foot near a parked car
   (`FOOT_PARKED_CAP = 4`), entering one, a blast, or a crash (`MAX_CRASH_LIVING = 6`).
-- Speed limits by road (`limit`): 240 cells/s motorway, 130 multi-lane, 110 ordinary, 70 small.
+- Speed limits by road (`limit`): 240 cells/s motorway, 140 motorway link, 130 multi-lane, 110 ordinary, 70
+  small.
 - **Car following is the Intelligent Driver Model** in `drive`, δ = 4, with `GATHER = 18` cells/s² and
   `BRAKE = 30` cells/s² scaled by the driver profile and rain:
   `want = minGap + v·headway + v·(v − lead) / (2·√(a·b))`,
   `acc = a·(1 − (v/v0)^4 − (want/gap)^2)`, then
-  `v = max(0, min(1.05·v0, v + max(−3b, acc)·dt))`, and `if (gap < 5) v = min(v, 2·gap)`. Explicit Euler on
-  the frame `dt`. Trams use the same law with `GATHER * 0.6`.
+  `v = max(0, min(1.05·v0, v + max(−3b, acc)·dt))`, and `if (gap < 5) v = min(v, 2·gap)`. Semi-implicit Euler
+  on the frame `dt` (velocity first, then `s += v·dt`); a clamped stop adds nothing to `s`. Trams use the same law with `GATHER * 0.6`.
 - **Lane changes are not MOBIL.** They start when the lane is blocked (crater, stalled car or robotaxi) for a
   per-driver reaction time; `isLaneClear` checks the target lane with oriented-box gaps and a time to
   collision, `stepLateralShift` slides across. `planLocalDetour` searches a few junctions (budget 16 to 24
@@ -114,7 +118,8 @@ their line numbers move daily. When a fact here and the code disagree, the code 
 - `sight.mjs`: `SIGHT = 600` cells, `WIDE = -0.2` (cosine of the half angle: about 203° in front),
   `NOTICED = 25` cells in any direction, results kept `KEPT = 400` ms. Line of sight marches the world one cell
   a step from eyes (16 cells up) to head and chest; air, water and glass (`kind & 15` 0, 5, 11) are clear.
-  LOD rings at 400 and 1200 cells check every 400 and 1200 ms; beyond, never.
+  `sight.mjs` has optional LOD rings (400 and 1200 cells, checked every 400 and 1200 ms), but neither caller
+  turns them on: `world.mjs` passes no `lod`, and `living-city.mjs` pins every NPC's `lod` to 1.
 - `stimulus.mjs`: a ring buffer of events (`maxEvents = 256`) in 128-cell tiles. `STIMULUS_SPECS` gives each
   kind a radius, loudness, linear decay and threat (blast 900 cells, 8 s, 0.95; horn 340, 2.5 s, 0.22).
   Salience is loudness x `(1 − d/r)^1.5` x `exp(−Σ absorption)` along a one-cell march through
@@ -134,7 +139,7 @@ their line numbers move daily. When a fact here and the code disagree, the code 
   `scanGeometricAffordances` has no caller outside tests.
 - `dispatch.mjs`: witnesses go spotting (1 s), reporting (4 to 8 s, interruptible), reported; police units are
   state records only, no bodies. `memory.mjs`: bounded per-actor memory, trust −10 to 10, two-hop gossip,
-  district heat with a 600 s half-life.
+  district reputation (−10 to 10) with a 600 s half-life; heat (1 to 5) lives on `dispatch.mjs` lookouts.
 
 ## Language models (`engine/mind/`)
 
@@ -144,8 +149,8 @@ their line numbers move daily. When a fact here and the code disagree, the code 
   first sentence back early. The world process never runs a model.
 - Limits: `THOUGHT_MOST = 20_000` ms per thought, 8 in flight and 40 a minute per rule (`think.mjs`); the
   helper refuses past 40 a minute and runs 3 at once, killing a run after 30 s (`model.mjs`); 32 asks queue at
-  the door, which fails in 1 s when no helper is there. Spend is counted (`total_cost_usd`, tokens) but not
-  capped.
+  the door, which fails in 1 s when no helper is there. `voice.mjs` totals tokens; `model.mjs`
+  returns each reply's `total_cost_usd`, which nothing adds up. Neither is capped.
 - Output is data: `form.mjs` quotes every input as JSON under labels, reads only what follows `SAY:`, refuses
   address- or tag-shaped words, and coerces each note to the asked kind or null; `BEHAVIOR_NOTES.intent` is one
   of `stay, flee, follow, report, confront, help, use_object`. `think.mjs` checks again.
@@ -158,4 +163,5 @@ their line numbers move daily. When a fact here and the code disagree, the code 
 `BUDGETS` in `engine/page/bay.ts` by tier (`maxLiving` 6 phone, 16 tablet, unlimited desktop; `streetRadius`
 4 500, 12 000, 15 000 cells). Traffic drives within `TRAFFIC_DRIVEN` (1900 phone, 2600 desktop) cells and caps
 at about 70 to 88 cars. ORCA holds 512 agents, `street.ts` keeps 96 of them for players and vehicles. World:
-`PEOPLE_MOST = 256` actors, `TAKEN_MOST = 128` taken residents.
+`ACTORS_MOST = 64` actors per rule, `PEOPLE_MOST = 256` people a rule is told of, `TAKEN_MOST = 128` taken
+residents.

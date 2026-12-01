@@ -15,15 +15,17 @@ Our traffic is kinematic: cars ride lanes in `street.ts` and become physics bodi
   "realistic values are 0.8 to 2.5 m/s²" (the demo uses 0.3 to provoke waves); b 3.0 m/s² for cars, "realistic
   values are around 2 m/s²".
 - **Integration.** "For the Intelligent-Driver Model, any update time steps below 0.5 seconds will essentially
-  lead to the same result." Ballistic update: `v += a·Δt`, `x += v·Δt + ½·a·Δt²`. The required guard: when
+  lead to the same result." Ballistic update: `x(t+Δt) = x(t) + v(t)·Δt + ½·a·Δt²`, `v(t+Δt) = v(t) + a·Δt` (position from the old
+  speed). The required guard: when
   `v + a·Δt < 0`, the update "will lead to negative speeds", and "real drivers will just keep that somewhat too
-  low gap until the leader drives again rather than driving backwards"; set `v = 0` and `x −= ½·v²/a`.
+  low gap until the leader drives again rather than driving backwards"; `v(t+Δt) = 0` and `x(t+Δt) = x(t) − ½·v(t)²/a` (old speed again).
 - **Lights and stops** are a standing virtual vehicle of length 0 at the stop line.
 - **Ours** (`drive` in `street.ts`): IDM with δ 4, `GATHER = 18` (1.8 m/s², inside the realistic range) and
   `BRAKE = 30` (3.0 m/s², the site's car value), headway `(0.95 + 0.55·caution)·gapMult` (1.17 to 1.72 s with
   caution 0.4 to 1.4 and no rain), jam gap `followGapCells` 18 to 38. Velocity clamped at 0; position
-  `s += v·dt` on the frame `dt`. Stop lines enter as obstacles with lead speed 0 (`line`). Extra clamps the
-  model does not have: deceleration floor `−3·BRAKE`, speed ceiling `1.05·v0`, and `v ≤ 2·gap` under 5 cells.
+  `s += v·dt` with the new speed on the frame `dt` (semi-implicit Euler); a stop adds nothing, with no
+  stopping-point advance. Stop lines enter as obstacles with lead speed 0 (`line`). Extra clamps the
+  model does not have: deceleration floor `−3·effBrake` (`effBrake = BRAKE / rf.brakeMult`), speed ceiling `1.05·v0`, and `v ≤ 2·gap` under 5 cells.
   Rain scales brake and gap through `rainDrivingFactors`.
 
 ## MOBIL lane changes (Kesting, Treiber, Helbing 2007)
@@ -45,7 +47,7 @@ Our traffic is kinematic: cars ride lanes in `street.ts` and become physics bodi
 ## Junctions and gridlock
 
 - Ours: fixed-cycle signals (`lightFor`, 60 s cycle, 26 s green, 3 s amber), an amber rule (stop if the stopping
-  distance at `0.8·BRAKE` fits), stop signs with an occupancy map, left turns yielding to oncoming cars, a local
+  distance at `0.8·effBrake` fits), stop signs with an occupancy map, left turns yielding to oncoming cars, a local
   detour search, and timeouts that recycle stuck cars.
 - What the sources give: lights as standing vehicles (Treiber). No source opened for this skill measures
   junction deadlock handling in games; judge recycling by whether a player can see it (SKILL.md rule 13).

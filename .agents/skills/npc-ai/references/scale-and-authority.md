@@ -15,7 +15,8 @@
   by distance, frustum and a maximum count per level, and feeds three clients: what is drawn, how often it is
   simulated, and what is replicated to each viewer. Mass StateTree wakes on signals rather than ticking.
 - **Ours.** SF walkers in rings at 350, 1100 and 3000 cells, capped at 48, 96 and 240; ring 3 only advances
-  along its route. Sight checks rings at 400 and 1200 cells every 400 and 1200 ms. State-tree states tick every
+  along its route, and the page draws walkers only to 1400 cells. `sight.mjs` has rings at 400 and 1200 cells
+  that no caller turns on. State-tree states tick every
   150 to 600 ms. ORCA holds 512 agents. Tier budgets by device are in `BUDGETS` (`engine/page/bay.ts`). Our
   rings are distance thresholds with caps, which is Sunshine-Hill's warned case; it holds while crowds are
   sparse.

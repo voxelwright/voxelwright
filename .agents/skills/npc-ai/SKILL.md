@@ -59,7 +59,7 @@ them. A reviewer judges what runs, and a claim (a comment, a doc, a test name) t
   | Piece | Solo SF page | Shared world (`world.mjs`) |
   |---|---|---|
   | Traffic, robotaxis, SF walkers, panic (`street.ts`, `traffic-ai.ts`) | Yes | No, and joined pages draw none |
-  | Procedural town walkers (`residents.ts`) | Outside SF | Yes, same rule on server and pages |
+  | Procedural town walkers (`residents.ts`) | Outside SF | Outside SF (no `GROUND`), same rule on server and pages |
   | Rule actors: path, A*, ORCA (`about.mjs`) | No | Yes, 10 Hz |
   | Rule-driven vehicles (`rules/things.mjs`, `world.drive`) | No | Yes |
   | Sight (`rules/sight.mjs`) | No | Yes, player against actor |
@@ -153,8 +153,9 @@ them. A reviewer judges what runs, and a claim (a comment, a doc, a test name) t
 11. **Use the published car-following law, and keep its guards.** IDM: `a·[1 − (v/v0)^4 − (s*/s)^2]`, with
     `s* = s0 + vT + vΔv/(2√(ab))`. Treiber: "any update time steps below 0.5 seconds will essentially lead to
     the same result", so frame `dt` is fine; the one required guard is never driving backwards (clamp v at 0
-    and stop at the stopping point); a red light is a standing vehicle of length 0. Ours does all of that and
-    adds three clamps (`−3b`, `1.05·v0`, `v ≤ 2·gap` under 5 cells). *Broken:* each extra clamp hides a wrong
+    and stop at the stopping point); a red light is a standing vehicle of length 0. Ours clamps v at 0 (without
+    the stopping-point advance), treats stop lines as standing obstacles, and adds clamps the model does not
+    have (`−3·effBrake`, `1.05·v0`, `v ≤ 2·gap` under 5 cells, one for oncoming left turns). *Broken:* each extra clamp hides a wrong
     gap or lead speed; drivers then brake late and stop dead. *Spot:* a new clamp after the IDM line; a gap
     measured centre to centre instead of bumper to bumper. *Does not apply:* robotaxi freezes, which are satire.
 
@@ -186,9 +187,9 @@ them. A reviewer judges what runs, and a claim (a comment, a doc, a test name) t
 
 16. **Perception costs rays: budget them, and do not be omniscient.** Crytek limits active agents to 16 because
     every pair is a ray; Splinter Cell rays to eight bones and fills an awareness meter over time instead of
-    deciding at once, and measures sound by propagation, not straight distance. Ours: rings at 400 and 1200
-    cells checked every 400 and 1200 ms, one-cell marches, sound attenuated by the materials on the straight
-    line (a design choice). *Broken:* frame spikes with crowds; guards that react through walls or before they
+    deciding at once, and measures sound by propagation, not straight distance. Ours: one-cell marches;
+    `sight.mjs` has distance rings (400 and 1200 cells) that no caller turns on today; sound is attenuated by the
+    materials on the straight line (a design choice). *Broken:* frame spikes with crowds; guards that react through walls or before they
     could know. *Spot:* a pair loop without a ring or a cap; AI reading the player's position without a sight
     or a stimulus. *Does not apply:* staged scripted reactions the player is meant to see.
 

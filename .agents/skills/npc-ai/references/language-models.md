@@ -10,7 +10,7 @@ owner's living-city ideas stay design talk until he says otherwise.
   (`voice.mjs`, `model.mjs`, Sonnet by default) and streams the first sentence back. The world never runs a
   model. How the binary is run, its flags and measured times are in `claude-code-headless`.
 - Limits: 20 s a thought; 8 at once and 40 a minute per rule; the helper answers 40 a minute, 3 at once, and
-  kills a run after 30 s. Spend is counted (`total_cost_usd`, tokens), not capped.
+  kills a run after 30 s. Tokens are totalled; each reply's `total_cost_usd` is returned but never added up; neither is capped.
 - The fast path: `talk.rule.js` and `barks.mjs` answer greetings and small talk at once; greeting step 3,
   antagonize steps 2 and 3 and a drawn weapon escalate to a model. Replies are data: inputs are quoted as JSON
   under labels, only text after `SAY:` is read, notes are coerced to the asked kind or null, and `intent` is one
@@ -26,9 +26,10 @@ owner's living-city ideas stay design talk until he says otherwise.
   choice degrading as memory grows, norms the text never stated being broken (several agents in a one-person
   bathroom), and overly formal speech.
 - **Project Sid** (Altera 2024). Ten modules running at once behind one controller that keeps speech and action
-  coherent; "slow mental processes, such as self-reflection or planning, should not block agents from
-  responding to immediate threats ... reflex modules use small, fast non-LLM neural networks". Above 1 000 agents
-  the server could not keep up; the main runs used 500 agents for two hours. Weakness: "lack of vision and
+  coherent. The problem: "slow mental processes, such as self-reflection or planning, should not block agents
+  from responding to immediate threats"; the answer: "reflex modules use small, fast non-LLM neural networks".
+  Above 1 000 agents the Minecraft server could not keep up; single societies used 30 to 100 agents, and the
+  cultural-transmission analysis one 500-agent run of over two hours. Weakness: "lack of vision and
   spatial reasoning".
 - **Voyager** (Wang et al. 2023). The model writes code against Minecraft control primitives instead of
   emitting motor commands; "The GPT-4 API incurs significant costs. It is 15× more expensive than GPT-3.5."
