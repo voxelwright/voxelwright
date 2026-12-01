@@ -182,7 +182,8 @@ was inside the noise between two identical runs); a judge scoring the path, not 
 ### 11. Record what you dispatched
 
 **Why.** Routing improves only from a record: which model, which level, which task, what came back. AGENTS.md asks
-for every dispatch in `.agents/dispatch-log.jsonl`.
+for every dispatch in the local dispatch log, .agents/dispatch-log.jsonl (git-ignored, so each machine keeps
+its own).
 **Spot it.** A delegate with no row; rows with `effort: null` for a level that was set; logs scattered across
 worktrees that nobody gathers.
 **When not.** The hook only sees `delegate_task` and `t3_thread_launch`; a native subagent (the `Agent` tool) leaves
