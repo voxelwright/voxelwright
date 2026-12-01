@@ -218,7 +218,7 @@ seconds and kilograms.
 
 16. **Every debris path has a budget, a lifetime and a way out.** `max_bodies` by tier, `DEBRIS` small ones by tier,
     `CRASH_LUMPS` per crush, `WHOLE` below which nothing breaks, `OLD` after which a body is put down,
-    `rest_budget` per call, `retire_oldest_debris_but` (never a body the same call or cut made: past a phone's cap
+    `rest_budget` per 60 Hz queue slice, `retire_oldest_debris_but` (never a body the same call or cut made: past a phone's cap
     `take` retired the piece it had just made, #332). *Broken:* a new path that skips the budget owner wins on a
     desktop and kills the phone tab (#255). *Spot:* `self.list.push` outside `take`, `shatter`, carve and
     spawn. *Does not apply:* living things, which do not spend the debris budget.

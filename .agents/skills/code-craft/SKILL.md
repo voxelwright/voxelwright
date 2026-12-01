@@ -42,8 +42,8 @@ Checked against the code at `f6c6b401` (2026-12-01). The code wins if it has mov
   overflow checks on). `engine/test/all.mjs` runs `cargo test --release`, which builds without overflow checks.
   **Clippy never runs on `engine/core`**; it runs with `-D warnings` only on `master/`. CI's `engine-types` job
   runs `npx tsc --noEmit` on `engine/`.
-- **The wasm edge.** 206 exports, `#[unsafe(no_mangle)] pub extern "C" fn` over numbers and addresses:
-  172 in `lib.rs`, 17 in `melee_ffi.rs`, 17 in `water_ffi.rs` (one, `melee_pose`, is `pub unsafe extern "C"`
+- **The wasm edge.** 209 exports, `#[unsafe(no_mangle)] pub extern "C" fn` over numbers and addresses:
+  175 in `lib.rs`, 17 in `melee_ffi.rs`, 17 in `water_ffi.rs` (one, `melee_pose`, is `pub unsafe extern "C"`
   with a `# Safety` contract). Most state is one `thread_local!` `RefCell<Instance>` reached by
   `INSTANCE.with_borrow_mut`; about ten more `thread_local!` blocks hold their own state (`bay.rs`'s packs and
   caches, `melee_ffi.rs` `ARENA`, `water_ffi.rs` `ROOM`, scratch buffers). The host writes input into memory the core hands
