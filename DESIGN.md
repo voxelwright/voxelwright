@@ -32,3 +32,10 @@ The controls laid over the realm's picture while someone plays follow their own 
 The corners and edges hold the controls, and tools are chosen from a wheel with the number keys as a
 second route. Read it before changing `engine/page/realm-ui.ts`, `play-hud.ts`, `explore.ts` or
 `input.ts`. `engine/test/sf-hud.mjs` fails a control that meets the character's box.
+
+## The player's experience
+
+Everything else the player meets (the first minutes, keyboard, touch and gamepad and switching between them,
+menus and focus, waiting, errors and recovery, text size, contrast, colour, motion comfort, captions, and making
+by talking) follows the [game UX skill](.agents/skills/game-ux/SKILL.md). Read it with the HUD skill before
+changing a menu, a panel, a prompt or an input path.

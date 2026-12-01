@@ -30,6 +30,14 @@
   ".agents/skills/game-hud/SKILL.md": {
     "engine/page/realm-ui.ts": "lines:^export function realmControls"
   },
+  ".agents/skills/game-ux/SKILL.md": {
+    "engine/page/gamepad.ts": "lines:^export const (STICK_DEADZONE|TRIGGER_DEADZONE|TOUCH_DEADZONE) =",
+    "engine/page/keys.ts": "lines:^export const (OWN|YIELDED|FREE)",
+    "engine/page/loading.ts": "lines:^export type Stage",
+    "engine/page/ask.ts": "lines:^const QUIET =",
+    "engine/page/maker.ts": "lines:^const UNDO =",
+    "engine/page/index.html": "lines:^<meta name=\"viewport\""
+  },
   ".agents/skills/game-sound/SKILL.md": {
     "engine/page/sound/sound.ts": "lines:^export async function sound|^export interface Sound",
     "engine/page/sound/dsp.ts": "lines:^export const (CEILING|NOTE|SET)|^const MV|^if \\(m\\.(define|notes|set|hush|release|glide|place)",
