@@ -40,8 +40,9 @@ simulation belongs to the core lanes (#353); this is about how it looks.
 - Fire is emissive and lights its surroundings. Ours: puffs of fire up to `(9.2, 4.9, 0.85)`, billow fire about
   `(6.1, 4.9, 2.7)`, flame tongues within 24 m, and up to 6 merged lights from hot puffs (heat ≥ 0.16), plus GI
   injection from burning cells (`giFlames`).
-- Lights must follow what is seen. A fire's light comes from puffs over the heat cutoff, so slow fires made of cooler
-  puffs (heat 0.11) burn with no light, and a blast's light lasts as long as its hottest puff, not its billows.
+- Lights must follow what is seen. A fire's light comes from puffs over the heat cutoff: flame puffs spawn at heat 0.62 and
+  light, the occasional ambient glow puff (heat 0.11) does not. A blast's light comes from its flash (heat 1) and
+  heart (0.95), so it lasts as long as those puffs, not as long as its billows.
 - Smoke is lit, fire is not shadowed: puffs sample the sun map and local lights; billows and tongues do neither, so
   billow smoke glows the same in a building's shadow as in the sun.
 

@@ -27,6 +27,9 @@ Effects step on the page's frame time, not the physics step.
 | Rain | `glow.ts` `RAIN`; `cockpit.ts` | two additive streak layers after the tone map; windscreen drops on a 2D canvas (`MAX_DROPS = 220`) | | GPU; Canvas2D |
 | Unused | `gpu-particles.ts` `createGpuParticles` | 65,536-particle GPU system | | never called by the page, only by `engine/test/gpu-particles.mjs` (its culler and frustum helper are used) |
 
+Steam from quenched fires arrives as `DUST` records (kind water and white) and is drawn as falling crumbs; fire
+quenched by water volumes inside `fire.rs` `burn` loses its steam before it is recorded (#353's side).
+
 Fire: the core sends up to 260 burning cells a frame (`engine/core/src/fire.rs` `SHOWN`); the page turns each into
 `smoke.flame` puffs, smoke-grid heat and billow flame sites, and feeds them to GI (`giFlames`). Fire's simulation is
 #353's.
@@ -71,6 +74,8 @@ code does not do that.
   `smoke.spray`), which keep spawning while the world is frozen.
 - On wall-clock seconds: water, marine fog, clouds, froxels, rain, spell drawing.
 - Billows are a pure function of `age = clock - born`; `puffs.setClock` forwards rewind's clock to billows only.
+  That clock (`rewind.ts` `wt`) advances only in `rewind.record`, which `main.ts` calls only while something loose
+  is moving (`r.state === 'live' && moving.size`), so with nothing moving a fireball stands still (#414).
   Puffs, the smoke grid and crumbs freeze instead.
 - Pause returns before stepping and drawing.
 
