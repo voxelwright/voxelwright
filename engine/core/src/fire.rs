@@ -301,6 +301,9 @@ impl Fire {
         rain_intensity: f32,
     ) -> DynamicFireReport {
         let mut report = DynamicFireReport::default();
+        if !dt.is_finite() || dt <= 0.0 {
+            return report;
+        }
         if bodies.is_empty() {
             self.dynamic.clear();
             self.dynamic_flames.clear();
@@ -739,6 +742,10 @@ impl Bodies {
                 self.light(c, 0);
             }
         }
+        // A step of no time, or not a number, moves no fire on (#334).
+        if !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
         if self.fire.alight.is_empty() && self.fire.dynamic_flames.is_empty() {
             self.fire.owed = 0.0;
             // Out (burnt out, put out, carved off, gone): told once, so whoever keeps the last flames told (`world.mjs`
@@ -825,7 +832,12 @@ impl Bodies {
                 self.release(at, 0);
             }
         }
-        // Where it burns: static cells plus dynamic body flames, a different subset each turn.
+        self.tell_fire();
+    }
+
+    /// Emits the current static + dynamic flame positions as a `FIRE` record without stepping fire clocks.
+    /// Emits `FIRE [0]` when `n == 0` so callers (such as `world.mjs` core swap) clear stale flames on burnout.
+    pub(crate) fn tell_fire(&mut self) {
         let n_static = self.fire.alight.len();
         let n_dyn = self.fire.dynamic_flames.len();
         let n = n_static + n_dyn;
@@ -1212,5 +1224,90 @@ mod tests {
         assert!(!bodies.fire.alight.contains_key(&b), "oldest live ember `b` should be evicted first");
         assert!(bodies.fire.alight.contains_key(&c));
         assert!(bodies.fire.alight.contains_key(&d));
+    }
+
+    /// The turn that puts the last fire in the standing world out tells `FIRE [0]`, so `world.mjs` clears `fireSeen`
+    /// while other bodies keep the world awake and burnt-out cells do not light again across a workshop core swap.
+    /// `burn` has always told this; flames on a moving body are `a_body_burning_out_in_the_air_tells_the_fire_is_out`.
+    #[test]
+    fn burn_out_emits_empty_fire_record_for_swap_clear() {
+        use crate::Edit;
+        use crate::bodies::{Bodies, FIRE};
+        use crate::kinds::{LEAVES, OWN, kind};
+        use crate::scratch::Run;
+
+        let mut bodies = Bodies::new();
+        let (x, z) = (700, 4070);
+        let y0 = city::ground(x, z) + 10;
+        bodies.ground.push(
+            Edit::Runs(vec![Run { x0: x, x1: x + 1, y: y0, z, kind: kind(LEAVES, OWN) }]),
+            false,
+            None,
+        );
+        // Keep an unrelated awake body so the world is not idle when the fire burns out.
+        bodies.spawn(vec![kind(crate::kinds::WOOD, OWN); 8], [2, 2, 2], [x + 30, y0 + 20, z], false);
+        assert!(bodies.light([x, y0, z], 0), "single leaf cell ignites");
+        // Set remaining turns to 1 so the very next 0.1 s burn turn extinguishes it.
+        bodies.fire.alight.insert([x, y0, z], 1);
+        bodies.out.clear();
+        bodies.advance(0.1);
+        assert!(bodies.fire.alight.is_empty(), "single 1-turn leaf must burn out after 0.1 s");
+
+        let mut saw_empty_fire = false;
+        let mut i = 0;
+        while i + 2 <= bodies.out.len() {
+            let (tag, n) = (bodies.out[i], bodies.out[i + 1] as usize);
+            if tag == FIRE && n == 1 && bodies.out[i + 2] == 0 {
+                saw_empty_fire = true;
+                break;
+            }
+            i += 2 + n;
+        }
+        assert!(
+            saw_empty_fire,
+            "the turn that extinguishes the last flame must emit FIRE [0] so world.mjs clears fireSeen"
+        );
+    }
+
+    /// #334: flames on a moving body that go out with nothing alight in the standing world still tell `FIRE [0]` on
+    /// that call. `burn` says nothing once both are empty, so without `advance`'s own check the page and `world.mjs`
+    /// kept the last flames of a body that burnt out in the air.
+    #[test]
+    fn a_body_burning_out_in_the_air_tells_the_fire_is_out() {
+        use crate::bodies::{Bodies, FIRE};
+        use crate::kinds::{OWN, WOOD, kind};
+
+        let mut bodies = Bodies::new();
+        let (x, z) = (700, 4070);
+        let y0 = city::ground(x, z) + 200;
+        // One wood cell high in the air, and something else awake so the world is not idle.
+        let id = bodies.spawn(vec![kind(WOOD, OWN)], [1, 1, 1], [x, y0, z], false);
+        bodies.spawn(vec![kind(WOOD, OWN); 8], [2, 2, 2], [x + 30, y0, z], false);
+        assert!(bodies.fire.ignite_body(id, [0, 0, 0], kind(WOOD, OWN)));
+        bodies.fire.dynamic[0].cells[0].1 = 1;
+        let empty_fire = |out: &[u32]| {
+            let mut i = 0;
+            while i + 2 <= out.len() {
+                let (tag, n) = (out[i], out[i + 1] as usize);
+                if tag == FIRE && n == 1 && out[i + 2] == 0 {
+                    return true;
+                }
+                i += 2 + n;
+            }
+            false
+        };
+        let mut lit = false;
+        for _ in 0..60 {
+            let was = !bodies.fire.dynamic_flames.is_empty() || !bodies.fire.dynamic.is_empty();
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            assert!(bodies.fire.alight.is_empty(), "nothing in the standing world caught");
+            lit |= !bodies.fire.dynamic_flames.is_empty();
+            if was && lit && bodies.fire.dynamic_flames.is_empty() && bodies.fire.dynamic.is_empty() {
+                assert!(empty_fire(&bodies.out), "the call the last flame on a body went out told no FIRE [0]");
+                return;
+            }
+        }
+        panic!("the body's flame never went out (lit {lit})");
     }
 }

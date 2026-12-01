@@ -195,10 +195,13 @@ struct Instance {
     rubble_cols: Vec<RubbleCol>,
     /// Reusable solidity output buffer for `world_solid_box` (32 KB for a 32³ smoke grid).
     solid_box: Vec<u8>,
+    /// True when `bodies_hang_tick` emitted `EDIT`/`BORN`/`DUST` records into `bodies.out` waiting for the
+    /// following `bodies_advance`/`bodies_flush` response to deliver them (#334).
+    out_pending: bool,
 }
 
 thread_local! {
-    static INSTANCE: RefCell<Instance> = RefCell::new(Instance { scratch: Scratch::new(), tree: Vec::new(), edits: Vec::new(), out: [0; 4], merged: Vec::new(), bodies: None, finer: Vec::new(), finer_of: None, fine_buf: fine::FineBuf::new(), sports: None, nav: nav::NavWorld::new(), keep_limit: None, budget: None, rubble_heights: Vec::new(), rubble_cols: Vec::new(), solid_box: Vec::new() });
+    static INSTANCE: RefCell<Instance> = RefCell::new(Instance { scratch: Scratch::new(), tree: Vec::new(), edits: Vec::new(), out: [0; 4], merged: Vec::new(), bodies: None, finer: Vec::new(), finer_of: None, fine_buf: fine::FineBuf::new(), sports: None, nav: nav::NavWorld::new(), keep_limit: None, budget: None, rubble_heights: Vec::new(), rubble_cols: Vec::new(), solid_box: Vec::new(), out_pending: false });
 }
 
 /// What a cell of a material weighs against water, set from outside while the core runs (#264: a kernel table as
@@ -536,6 +539,17 @@ fn moving(i: &mut Instance) -> &mut bodies::Bodies {
     i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget))
 }
 
+/// Returns the solver for a call whose return value is `b.out.len()`, clearing `b.out` unless a preceding
+/// `bodies_hang_tick` left `EDIT`/`BORN`/`DUST` records waiting to ride out with this response (#334).
+fn begin_out(i: &mut Instance) -> &mut bodies::Bodies {
+    let pending = std::mem::take(&mut i.out_pending);
+    let b = moving(i);
+    if !pending {
+        b.out.clear();
+    }
+    b
+}
+
 /// Bounds how many full 64³ sectors (`Kept::Cells`, 512 KB each) this core's solver keeps cached in WASM memory
 /// (clamped to `4..=256`), immediately evicting excess cached sectors and `Sector::Bits` slots.
 #[unsafe(no_mangle)]
@@ -605,6 +619,7 @@ pub extern "C" fn world_regrow(x0: i32, z0: i32, x1: i32, z1: i32) {
 pub extern "C" fn world_forget() {
     INSTANCE.with_borrow_mut(|i| {
         i.bodies = None;
+        i.out_pending = false;
         i.nav.reset();
     })
 }
@@ -617,9 +632,8 @@ pub extern "C" fn world_forget() {
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_blast(x: i32, y: i32, z: i32, radius: i32, after: i32, spark: i32) -> usize {
     INSTANCE.with_borrow_mut(|i| {
-        let b = moving(i);
+        let b = begin_out(i);
         let edits_before = b.ground.edits.len();
-        b.out.clear();
         b.blast([x, y, z], radius, if after < 0 { None } else { Some(after as usize) }, spark != 0);
         let out_len = b.out.len();
         let extra: Vec<_> = b.ground.edits[edits_before..].iter().map(bodies::reach).collect();
@@ -642,9 +656,19 @@ pub extern "C" fn bodies_blast(x: i32, y: i32, z: i32, radius: i32, after: i32, 
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_advance(dt: f32) -> usize {
     INSTANCE.with_borrow_mut(|i| {
-        let b = moving(i);
-        b.out.clear();
+        let b = begin_out(i);
         b.advance(dt);
+        b.out.len()
+    })
+}
+
+/// Emits current body poses, flame positions, and ragdoll poses at `bodies_words` without stepping simulation time
+/// or advancing time-sliced queues (#334).
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_flush() -> usize {
+    INSTANCE.with_borrow_mut(|i| {
+        let b = begin_out(i);
+        b.flush();
         b.out.len()
     })
 }
@@ -663,6 +687,13 @@ pub extern "C" fn bodies_count() -> usize {
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_tried() -> u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).tried)
+}
+
+/// The clamped simulation `dt` (seconds) stepped by the most recent `bodies_advance` call (`0.0` after `bodies_flush`),
+/// so hosts advance their own actor/rule timers on the exact same capped clock (#334).
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_last_dt() -> f32 {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0.0, |b| b.last_dt))
 }
 
 /// Sets alight what can burn within `radius` cells of a point. Returns how many cells caught.
@@ -1079,8 +1110,7 @@ pub extern "C" fn bodies_flowing() -> usize {
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_throw(x: f32, y: f32, z: f32, vx: f32, vy: f32, vz: f32, radius: i32, kind: u32) -> usize {
     INSTANCE.with_borrow_mut(|i| {
-        let b = moving(i);
-        b.out.clear();
+        let b = begin_out(i);
         b.throw_ball([x, y, z], [vx, vy, vz], radius, kind as tree::Kind);
         b.out.len()
     })
@@ -1091,8 +1121,7 @@ pub extern "C" fn bodies_throw(x: f32, y: f32, z: f32, vx: f32, vy: f32, vz: f32
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_release(x: i32, y: i32, z: i32, radius: i32) -> usize {
     INSTANCE.with_borrow_mut(|i| {
-        let b = moving(i);
-        b.out.clear();
+        let b = begin_out(i);
         b.release([x, y, z], radius);
         b.out.len()
     })
@@ -1110,8 +1139,7 @@ pub extern "C" fn living_spawn(sx: u32, sy: u32, sz: u32, x: i32, y: i32, z: i32
         let size = [sx as usize, sy as usize, sz as usize];
         let count = size[0].saturating_mul(size[1]).saturating_mul(size[2]);
         let cells: Vec<tree::Kind> = if count <= i.edits.len() { i.edits[..count].iter().map(|&k| k as tree::Kind).collect() } else { Vec::new() };
-        let b = moving(i);
-        b.out.clear();
+        let b = begin_out(i);
         b.spawn(cells, size, [x, y, z], take != 0);
         b.out.len()
     })
@@ -1166,8 +1194,7 @@ pub extern "C" fn living_place(id: u32, x: f32, y: f32, z: f32, qx: f32, qy: f32
 #[unsafe(no_mangle)]
 pub extern "C" fn living_figure(x: i32, y: i32, z: i32, wide: u32, tall: u32, deep: u32) -> usize {
     INSTANCE.with_borrow_mut(|i| {
-        let b = moving(i);
-        b.out.clear();
+        let b = begin_out(i);
         b.figure([wide as usize, tall as usize, deep as usize], [x, y, z]);
         b.out.len()
     })
@@ -1184,8 +1211,7 @@ pub extern "C" fn living_walk(id: u32, heading: f32, go: f32, side: f32, rise: f
 #[unsafe(no_mangle)]
 pub extern "C" fn living_vanish(id: u32) -> usize {
     INSTANCE.with_borrow_mut(|i| {
-        let b = moving(i);
-        b.out.clear();
+        let b = begin_out(i);
         b.vanish(id);
         b.out.len()
     })
@@ -1225,8 +1251,7 @@ pub extern "C" fn bodies_passing(id: u32) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_carve_sphere(body_id: u32, x: f32, y: f32, z: f32, r: f32) -> usize {
     INSTANCE.with_borrow_mut(|i| {
-        let b = moving(i);
-        b.out.clear();
+        let b = begin_out(i);
         b.carve_sphere(body_id, [x, y, z], r);
         b.out.len()
     })
@@ -1246,8 +1271,7 @@ pub extern "C" fn bodies_carve_capsule(
     r: f32,
 ) -> usize {
     INSTANCE.with_borrow_mut(|i| {
-        let b = moving(i);
-        b.out.clear();
+        let b = begin_out(i);
         b.carve_capsule(body_id, [ax, ay, az], [bx, by, bz], r);
         b.out.len()
     })
@@ -1267,8 +1291,7 @@ pub extern "C" fn bodies_carve_plane(
     thick: f32,
 ) -> usize {
     INSTANCE.with_borrow_mut(|i| {
-        let b = moving(i);
-        b.out.clear();
+        let b = begin_out(i);
         b.carve_plane(body_id, [px, py, pz], [nx, ny, nz], thick);
         b.out.len()
     })
@@ -1386,18 +1409,30 @@ pub extern "C" fn bodies_cleave(
     sz: f32,
 ) -> i32 {
     INSTANCE.with_borrow_mut(|i| {
-        let b = moving(i);
-        b.out.clear();
+        let b = begin_out(i);
         b.cleave_wedge([ex, ey, ez], [nx, ny, nz], [e1x, e1y, e1z], [e2x, e2y, e2z], theta, reach, [sx, sy, sz]);
         b.out.len() as i32
     })
 }
 
 /// Moves what the Cleave holds (and what is held in orbit) on by `real_dt` seconds of real time, whatever pace the
-/// world goes at. Returns how many bodies still hang; their poses are told by `bodies_advance`'s `MOVES`.
+/// world goes at, and gathers one wall-clock slice of freed pieces. Returns how many bodies still hang; any
+/// `EDIT`/`BORN`/`DUST` records emitted here ride out with the next `bodies_advance` / `bodies_flush` word stream.
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_hang_tick(real_dt: f32) -> i32 {
-    INSTANCE.with_borrow_mut(|i| moving(i).hang_tick(real_dt) as i32)
+    INSTANCE.with_borrow_mut(|i| {
+        let clear = !i.out_pending;
+        let b = moving(i);
+        if clear {
+            b.out.clear();
+        }
+        let len_before = b.out.len();
+        let hanging = b.hang_tick(real_dt) as i32;
+        if b.out.len() > len_before {
+            i.out_pending = true;
+        }
+        hanging
+    })
 }
 
 /// How many bodies the Cleave holds in the air, and how much it has yet to lift (#254): while this is not 0 the page
@@ -1512,8 +1547,7 @@ pub extern "C" fn beams_fire(
     dt: f32,
 ) -> u32 {
     INSTANCE.with_borrow_mut(|i| {
-        let b = moving(i);
-        b.out.clear();
+        let b = begin_out(i);
         b.beams_fire([ox, oy, oz], [dx, dy, dz], power, dt)
     })
 }
@@ -2869,6 +2903,60 @@ mod tests {
         let street_samples = tile3.iter().filter(|&&h| h < (wgy + 60) as f32).count();
         assert!(wall_samples > 100 && street_samples > 100, "tile near buildings must distinguish walls ({wall_samples}) from streets ({street_samples})");
 
+        world_forget();
+    }
+
+    #[test]
+    fn wasm_hang_tick_preserves_words_across_flush_and_reports_last_dt() {
+        world_forget();
+        let g = ground_at(700, 4070);
+        // Build a concrete tower [700..750, g..g+160, 4070..4120] and slice horizontally at g+60.
+        let mut runs: Vec<i32> = Vec::new();
+        for y in g..g + 160 {
+            for z in 4070..4120 {
+                if z < 4074 || z >= 4116 {
+                    runs.extend([700, 750, y, z, kinds::kind(kinds::CONCRETE, kinds::OWN) as i32]);
+                } else {
+                    runs.extend([700, 704, y, z, kinds::kind(kinds::CONCRETE, kinds::OWN) as i32]);
+                    runs.extend([746, 750, y, z, kinds::kind(kinds::CONCRETE, kinds::OWN) as i32]);
+                }
+            }
+        }
+        let mut words = Vec::with_capacity(2 + runs.len());
+        words.push(1);
+        words.push((runs.len() / 5) as i32);
+        words.extend_from_slice(&runs);
+        let room = edits_room(words.len());
+        unsafe { std::ptr::copy_nonoverlapping(words.as_ptr(), room, words.len()) };
+        world_edit(-1);
+
+        let (c, s) = (0.9f32.cos(), 0.9f32.sin());
+        let _ = bodies_cleave(550.0, (g + 60) as f32, 4095.0, 0.0, 1.0, 0.0, c, 0.0, -s, s, 0.0, c, 1.8, 450.0, 0.0, 0.0, 0.0);
+        assert!(bodies_hanging() > 0, "cleave must queue hang/lift work");
+
+        let mut saw_born = false;
+        let mut saw_edit = false;
+        for _ in 0..80 {
+            let _ = bodies_hang_tick(1.0 / 60.0);
+            let n = bodies_flush();
+            let out = unsafe { std::slice::from_raw_parts(bodies_words(), n) };
+            let mut idx = 0;
+            while idx + 2 <= out.len() {
+                let (tag, len) = (out[idx], out[idx + 1] as usize);
+                if tag == bodies::BORN { saw_born = true; }
+                if tag == bodies::EDIT || tag == bodies::EDIT_BOXES { saw_edit = true; }
+                idx += 2 + len;
+            }
+            if saw_born && saw_edit {
+                break;
+            }
+        }
+        assert!(saw_born && saw_edit, "bodies_hang_tick records must ride out through bodies_flush (born={saw_born}, edit={saw_edit})");
+        assert_eq!(bodies_last_dt(), 0.0, "bodies_flush must report last_dt == 0.0");
+
+        let _ = bodies_advance(0.5);
+        let stepped = bodies_last_dt();
+        assert!((stepped - 0.1).abs() < 1e-4 || (stepped - 0.025).abs() < 1e-4, "bodies_advance must report clamped last_dt, got {stepped}");
         world_forget();
     }
 }

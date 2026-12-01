@@ -971,7 +971,7 @@ fn rebuild_physics(body: &mut Body, sharp: &mut Vec<V>, flat: &mut Vec<V>) {
     }
 
     body.count = count;
-    body.stuff = (0..16).max_by_key(|&m| mat_counts[m]).unwrap_or(0) as u8;
+    body.stuff = super::made_of(&mat_counts);
     let inv_mass = if mass > 0.0 { 1.0 / mass } else { 0.0 };
     let com = scale(sum, inv_mass);
     body.com = com;
@@ -1304,9 +1304,9 @@ mod tests {
         let mut bodies = Bodies::new();
         let size = [10, 10, 10];
         let wood = kind(WOOD, OWN);
-        let crate_body = Body::new(1, hollow_box(size, wood), size, [0, 20, 0]);
+        let crate_body = Body::new(1, hollow_box(size, wood), size, [0, 20, 0]).seat(bodies.origin);
         let initial_count = crate_body.count;
-        let orig_pos = crate_body.pos;
+        let orig_pos = bodies.origin.told(crate_body.pos);
         bodies.next = 2;
         bodies.list.push(crate_body);
 
@@ -1352,15 +1352,16 @@ mod tests {
     #[test]
     fn sphere_carve_destroying_small_body_sets_destroyed_and_emits_gone() {
         let mut bodies = Bodies::new();
-        let small = Body::new(1, solid_box([3, 3, 3], kind(BRICK, OWN)), [3, 3, 3], [10, 10, 10]);
-        let center = small.pos;
+        let small = Body::new(1, solid_box([3, 3, 3], kind(BRICK, OWN)), [3, 3, 3], [10, 10, 10]).seat(bodies.origin);
+        let center = bodies.origin.told(small.pos);
         bodies.next = 2;
         bodies.list.push(small);
 
         // Direct API check on a clone-like fresh body.
         let mut direct = Body::new(9, solid_box([3, 3, 3], kind(BRICK, OWN)), [3, 3, 3], [10, 10, 10]);
+        let direct_pos = direct.pos;
         let mut next_id = 10;
-        let report = carve_sphere(&mut direct, center, 5.0, &mut next_id);
+        let report = carve_sphere(&mut direct, direct_pos, 5.0, &mut next_id);
         assert!(report.destroyed);
         assert_eq!(report.removed, 27);
         assert!(report.split_bodies.is_empty());
@@ -1490,7 +1491,7 @@ mod tests {
     /// Cuts a bar across at its local x `at` (a kerf a cell wide).
     fn cut_across(bodies: &mut Bodies, id: u32, at: f32) -> usize {
         let b = bodies.list.iter().find(|b| b.id == id).unwrap();
-        let point = local_to_world(b, [at, 1.0, 1.0]);
+        let point = bodies.origin.told(local_to_world(b, [at, 1.0, 1.0]));
         let normal = turn(b.rot, [1.0, 0.0, 0.0]);
         bodies.carve_plane(id, point, normal, 1.0)
     }

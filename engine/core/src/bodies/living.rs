@@ -2261,12 +2261,12 @@ pub mod tests {
         run(&mut bodies, 2.0, id, [0.0; 3]);
         assert!(the(&bodies, id).asleep, "left alone it sleeps");
         assert_eq!(bodies.busy(), 0, "and a sleeper asks for no steps");
-        let from = the(&bodies, id).pos;
+        let from = spot(&bodies, id);
         assert!(from[1] - (ground as f32) > 5.0 && tipped(the(&bodies, id)) < 10.0, "it stands on its feet over the street: {from:?}, tipped {}", tipped(the(&bodies, id)));
         // Uphill for four seconds.
         run(&mut bodies, 4.0, id, [1.0, 0.0, 0.0]);
         let b = the(&bodies, id);
-        let went = sub(b.pos, from);
+        let went = sub(spot(&bodies, id), from);
         eprintln!("driven 4 s: went {went:?}, speed {:?}, tipped {:.1}", b.vel, tipped(b));
         assert!(went[0] > 250.0, "it went up the street: {went:?}");
         assert!(went[2].abs() < 20.0 && tipped(b) < 12.0, "straight, and upright");
@@ -2285,9 +2285,9 @@ pub mod tests {
         run(&mut bodies, 4.0, id, [0.0; 3]);
         let b = the(&bodies, id);
         assert!(b.asleep, "it stopped and sleeps: speed {:?}", b.vel);
-        let at = b.pos;
+        let at = spot(&bodies, id);
         run(&mut bodies, 3.0, id, [0.0; 3]);
-        assert_eq!(the(&bodies, id).pos, at, "and does not creep downhill asleep");
+        assert_eq!(spot(&bodies, id), at, "and does not creep downhill asleep");
     }
 
     #[test]
@@ -2359,7 +2359,7 @@ pub mod tests {
         let low = level(&mut bodies);
         let id = car(&mut bodies, low);
         flat_out(&mut bodies, id, 8.0, false);
-        let (from, speed) = (the(&bodies, id).pos, dot(the(&bodies, id).vel, the(&bodies, id).vel).sqrt());
+        let (from, speed) = (spot(&bodies, id), dot(the(&bodies, id).vel, the(&bodies, id).vel).sqrt());
         let mut went = 0.0;
         for _ in 0..600 {
             bodies.drive(id, -1.0, 0.0, 0.0, false, false);
@@ -2368,7 +2368,7 @@ pub mod tests {
             let b = the(&bodies, id);
             // Stopped (before it would start to back away).
             if dot(b.vel, turn(b.rot, FRONTS[0])) < 2.0 {
-                went = sub(b.pos, from).iter().map(|v| v * v).sum::<f32>().sqrt();
+                went = sub(spot(&bodies, id), from).iter().map(|v| v * v).sum::<f32>().sqrt();
                 break;
             }
         }
