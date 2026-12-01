@@ -33,7 +33,7 @@ const check = async (name, fn) => {
 
 const wasmPath = fileURLToPath(new URL('../page/core.wasm', import.meta.url))
 const wasmBytes = readFileSync(wasmPath)
-// Read as text for the parts of D11, D12, D14 and D16 that live in main.ts and are not yet driven in a page (#330): a
+// Read as text for the parts of D2, D11, D12, D14 and D16 that live in main.ts and are not yet driven in a page (#330): a
 // ragdoll pending as the mover is lost needs people struck, the shadow a shared world, the rewind's pose a moving body
 // read between steps, and recore a second core. The PR says which. Everything else is run, here or in the page.
 const mainSource = readFileSync(new URL('../page/main.ts', import.meta.url), 'utf8')
@@ -300,7 +300,10 @@ await check('D2: non-step mover replies never masquerade as step; bare { edit } 
       globalThis.matchMedia = origMatch
     }
 
-    // The page's side (main.ts: an ignite sets no `ticking`, reset() clears `tickSentAt`) is run in the page: frame-worker-page.mjs case 5.
+    // The page's side is run in the page too (frame-worker-page.mjs case 5), but that case does not fail on the base
+    // (aa8cb36d), so it is also read here: an ignite sets no `ticking`, and reset() clears `tickSentAt`.
+    assert.ok(!/ticking\s*=\s*true[^\n;]*[\n;]\s*mover\.postMessage\(\{\s*ignite/.test(mainSource), 'main.ts must not set ticking = true for ignite')
+    assert.ok(mainSource.includes('ticking = false; tickSentAt = 0; owed = 0; flames = new Float32Array(0)'), 'main.ts reset() clears tickSentAt = 0')
   } finally {
     w.restoreFetch()
   }

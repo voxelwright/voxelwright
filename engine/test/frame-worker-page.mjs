@@ -7,10 +7,10 @@
 //   2. Phone, a face worker that is slow: every answer comes 12 s late. A worker answering in turn is not hung, so it
 //      is never ended while it owes an answer (F1: the coupe's 10 s timer killed it, and the street with it).
 //   3. A ragdoll that fails in the mover (`{ ragdoll: 0, failed }`, mover.ts) is a failure: the mover is replaced (M1).
-//   4. A watcher that throws on 120 frames: the frame loop goes on, and the frame's error is noted once (D17, F2).
 //   5. A step in flight when the world is put back, then a fire lit more than the mover's patience later: the mover
 //      is not taken for stalled (D2: an ignite set `ticking` and reset() left the old step's `tickSentAt`).
 //   6. A step in flight while the page's thread stalls 3 s: the mover is not taken for stalled on the next frame (D6).
+//   4. Last, a watcher that throws on 120 frames: the frame loop goes on, and the error is noted once (D17, F2).
 //
 // The street (street.ts) runs only in San Francisco, so the phone cases open a fast build of it (sf/build.mjs --fast).
 //
@@ -55,13 +55,13 @@ const WRAP = () => {
           me.answered.add(e.data?.key)
         })
       } else if (s.includes('/mover.ts')) {
-        const me = { n: t.movers.length, age: 0, ended: false, ticks: 0, tickAt: 0, held: [] }
+        const me = { n: t.movers.length, age: 0, ended: false, ticks: 0, tickAt: 0, open: false, held: [] }
         t.movers.push(me)
         this.__mover = me
         globalThis.__moverWorker = this
         // Held, the mover's answers wait here: a step stays in flight for as long as a check likes.
         super.addEventListener('message', (e) => {
-          if (e.__late || !t.moverHold) return
+          if (e.__late || !t.moverHold) { me.open = false; return }
           e.stopImmediatePropagation()
           me.held.push(e.data)
         })
@@ -70,7 +70,7 @@ const WRAP = () => {
     postMessage(m, tr) {
       if (this.__face && m && m.key !== undefined) this.__face.asked.push({ key: m.key, what: Object.keys(m).filter((k) => k !== 'key')[0], at: performance.now() })
       if (this.__mover && m && typeof m.age === 'number') this.__mover.age = m.age
-      if (this.__mover && m && m.tick !== undefined) { this.__mover.ticks++; this.__mover.tickAt = performance.now() }
+      if (this.__mover && m && m.tick !== undefined) { this.__mover.ticks++; this.__mover.tickAt = performance.now(); this.__mover.open = true }
       return super.postMessage(m, tr)
     }
     terminate() {
@@ -178,33 +178,13 @@ try {
     check(r.after === r.before + 1 && r.moversAfter === r.moversBefore + 1 && r.firstEnded, `a failed ragdoll loses the mover and hires another (mended ${r.before}→${r.after}, movers ${r.moversBefore}→${r.moversAfter})`)
   }
 
-  console.log('4. a watcher throws on 120 frames')
-  {
-    const r = await p.evaluate(async () => {
-      const e = globalThis.engine
-      let frames = 0, thrown = 0
-      const counting = e.watch(() => { frames++ })
-      const throwing = e.watch(() => { if (thrown < 120) { thrown++; throw new Error('a watcher that throws (#330 check)') } })
-      const until = performance.now() + 15_000
-      while (thrown < 120 && performance.now() < until) await new Promise((r) => setTimeout(r, 50))
-      const at = frames
-      await new Promise((r) => setTimeout(r, 1000))
-      const after = frames - at
-      throwing(); counting()
-      const notes = (await e.recorder?.snapshot({ reason: 'check' }))?.diagnostics?.notes ?? null
-      return { thrown, after, frameNotes: notes ? notes.filter((n) => n.startsWith('frame error')).length : -1 }
-    })
-    check(r.thrown === 120 && r.after > 10, `the frame loop goes on through 120 frames that throw (${r.thrown} thrown, ${r.after} frames in the next second)`)
-    check(r.frameNotes === 1, `120 throws of one error leave one note, not 120 (${r.frameNotes})`)
-  }
-
   /** Throws a ball so that something moves and the page asks the mover for steps; resolves once a step is asked. */
   const moving = () => p.evaluate(async () => {
     const e = globalThis.engine, m = globalThis.__moverWorker.__mover
     e.patience = 2000
     const x = Math.round(e.pose.x * 10), z = Math.round(e.pose.z * 10), g = Math.round(e.ground(x / 10, z / 10) * 10)
     const ticks = m.ticks
-    e.replayEdit({ op: 'shoot', from: [x + 40, g + 60, z + 40], speed: [0, -5, 0], radius: 4 })
+    e.replayEdit({ op: 'shoot', from: [x + 40, g + 60, z + 40], speed: [0, 60, 0], radius: 4 })
     const until = performance.now() + 5000
     while (m.ticks === ticks && performance.now() < until) await new Promise((r) => setTimeout(r, 20))
     return { x, z, g, asked: m.ticks > ticks }
@@ -217,8 +197,14 @@ try {
       const e = globalThis.engine, t = globalThis.__workers, m = globalThis.__moverWorker.__mover, before = e.mended.movers
       // Hold the mover's answers until a step is asked whose answer is then held: that step is in flight.
       t.moverHold = true
-      const ticks = m.ticks, until = performance.now() + 5000
-      while (m.ticks === ticks && performance.now() < until) await new Promise((r) => setTimeout(r, 5))
+      // A step asked from now on, or one asked before whose answer has not come, is held: in flight.
+      const ticks = m.open ? m.ticks - 1 : m.ticks, until = performance.now() + 5000
+      let shot = performance.now()
+      while (m.ticks === ticks && performance.now() < until) {
+        await new Promise((r) => setTimeout(r, 5))
+        // Nothing moving, no step asked: throw again (its answer is held, so the page asks steps once it is heard of).
+        if (performance.now() - shot > 1000) { shot = performance.now(); t.moverHold = false; globalThis.__releaseMover(); e.replayEdit({ op: 'shoot', from: [Math.round(e.pose.x * 10) + 40, Math.round(e.ground(e.pose.x, e.pose.z) * 10) + 60, Math.round(e.pose.z * 10) + 40], speed: [0, 60, 0], radius: 4 }); await new Promise((r) => setTimeout(r, 300)); t.moverHold = true }
+      }
       const stepAt = m.tickAt, held = m.ticks > ticks
       const back = e.reset()
       t.moverHold = false
@@ -240,8 +226,14 @@ try {
     const r = await p.evaluate(async () => {
       const e = globalThis.engine, t = globalThis.__workers, m = globalThis.__moverWorker.__mover, before = e.mended.movers
       t.moverHold = true
-      const ticks = m.ticks, until = performance.now() + 5000
-      while (m.ticks === ticks && performance.now() < until) await new Promise((r) => setTimeout(r, 5))
+      // A step asked from now on, or one asked before whose answer has not come, is held: in flight.
+      const ticks = m.open ? m.ticks - 1 : m.ticks, until = performance.now() + 5000
+      let shot = performance.now()
+      while (m.ticks === ticks && performance.now() < until) {
+        await new Promise((r) => setTimeout(r, 5))
+        // Nothing moving, no step asked: throw again (its answer is held, so the page asks steps once it is heard of).
+        if (performance.now() - shot > 1000) { shot = performance.now(); t.moverHold = false; globalThis.__releaseMover(); e.replayEdit({ op: 'shoot', from: [Math.round(e.pose.x * 10) + 40, Math.round(e.ground(e.pose.x, e.pose.z) * 10) + 60, Math.round(e.pose.z * 10) + 40], speed: [0, 60, 0], radius: 4 }); await new Promise((r) => setTimeout(r, 300)); t.moverHold = true }
+      }
       const held = m.ticks > ticks
       const stall = performance.now() + 3000
       while (performance.now() < stall) { /* the page's thread is busy */ }
@@ -256,6 +248,27 @@ try {
     check(at.asked && r.held, `a step was in flight as the thread stalled (asked ${at.asked}, held ${r.held})`)
     check(r.after === r.before, `the frame after the stall did not take the mover for stalled (mended ${r.before}→${r.after}${r.notes.length ? `; ${r.notes.join(' | ')}` : ''})`)
   }
+  // Last: before #330 a frame that threw ended the loop, and nothing after it would run.
+  console.log('4. a watcher throws on 120 frames')
+  {
+    const r = await p.evaluate(async () => {
+      const e = globalThis.engine
+      let frames = 0, thrown = 0
+      const counting = e.watch(() => { frames++ })
+      const throwing = e.watch(() => { if (thrown < 120) { thrown++; throw new Error('a watcher that throws (#330 check)') } })
+      const until = performance.now() + 15_000
+      while (thrown < 120 && performance.now() < until) await new Promise((r) => setTimeout(r, 50))
+      const at = frames
+      await new Promise((r) => setTimeout(r, 1000))
+      const after = frames - at
+      throwing(); counting()
+      const notes = (await e.recorder?.snapshot({ reason: 'check' }))?.diagnostics?.notes ?? null
+      return { thrown, after, frameNotes: notes ? notes.filter((n) => n.startsWith('frame error')).length : -1 }
+    })
+    check(r.thrown === 120 && r.after > 10, `the frame loop goes on through 120 frames that throw (${r.thrown} thrown, ${r.after} frames in the next second)`)
+    check(r.frameNotes === 1, `120 throws of one error leave one note, not 120 (${r.frameNotes})`)
+  }
+
   await p.context().close()
 } catch (err) {
   check(false, `the check ran to the end (${err.message.split('\n')[0]})`)
