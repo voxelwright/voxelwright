@@ -3,8 +3,8 @@
 // drive-soak seed 4 raised `player_stuck` ten times at 145 New Montgomery St: the coupe pressed on a car pinned to a
 // wall, "stuck for 3.0 s", and again with S held. At about 2 frames a second on a busy iGPU the world steps at most
 // 0.1 s a frame (main.ts `fallOn`), so its own clock had moved 0.68 s in that window and 0.17 s while S was held; the
-// core backs such a car 2 cells in 0.25 s (living.rs `pressed_on_a_pinned_car_then_backs_off`). The detector counted
-// the wall's seconds. Here the real recorder is run, riding a car that does not move, with W held:
+// core backs such a car 2 cells in 0.25 s (living.rs `pressed_on_a_pinned_car_then_backs_off`, on the branch
+// scratch/304-anomaly-repro). The detector counted the wall's seconds. Here the real recorder is run, riding a car that does not move, with W held:
 //   - 4 s of the wall at 2 frames a second (0.8 s of the world): nothing is said (said before the fix).
 //   - 3 s at 60 frames a second: stuck is still said, at 2.5 s.
 import { createRecorder } from '../page/recorder.ts'
