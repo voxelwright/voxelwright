@@ -17,7 +17,7 @@ import type { Piece } from './pieces.ts'
 import type { Placed, Struck, Told } from './told.ts'
 import type { Link } from './link.ts'
 import type { Things } from './things.ts'
-import { carveWheelWells, rollsOnCarWheels, type WheelProfile } from './wheels.ts'
+import { carveWheelWells, clearVehicleSteer, rollsOnCarWheels, setVehicleSteer, type WheelProfile } from './wheels.ts'
 import { sculptCoupe } from './car-sculpt.ts'
 import { POLISHED } from './spells.ts'
 
@@ -212,7 +212,7 @@ export interface Living {
   /** Live wheel-animation inputs while driving a wheeled vehicle, or null (wheels.ts). */
   /** How a car is driven by touch (drive-touch.ts): its scheme, its settings and the Controls sheet. */
   readonly touch: DriveTouch
-  readonly wheelDrive: { id: number; steer: number; throttle: number; brake: number; handbrake: boolean; fwdSpeed: number; latSpeed: number; slip: number; drifting: boolean; burnout: number; decel: number } | null
+  readonly wheelDrive: { id: number; steer: number; throttle: number; brake: number; handbrake: boolean; fwdSpeed: number; latSpeed: number; slip: number; drifting: boolean; burnout: number; pinned: boolean; decel: number } | null
   /** Appends the active driven vehicle's dynamic lights (headlights, taillights, brake, reverse, boost) for unified scene lighting. */
   lights(sink: LocalLightSink): void
 }
@@ -700,6 +700,7 @@ export function living(o: {
   }
   const unwear = (thing: Thing) => {
     pendingDents.delete(thing)
+    clearVehicleSteer(thing.id)
     // Its dents go with its look: a body's id may be given to another thing later.
     looks.get(thing)?.forEach((w, i) => { w.piece.destroy(); dents.clearVehicle(dentId(thing, i)) })
     looks.delete(thing)
@@ -1111,7 +1112,18 @@ export function living(o: {
         unwear(thing)
         if (riding === thing) mount(null)
       }
-      for (const state of told.live) { const thing = things.find((t) => t.id === state.id); if (thing) thing.state = state }
+      for (const state of told.live) {
+        const thing = things.find((t) => t.id === state.id)
+        if (thing) {
+          thing.state = state
+          // A rolling vehicle's LIVE frame is [steer_rad, 0, 0, 1] (#333); anything else is a real turn (a body
+          // given its own down), whose x is not a steering angle.
+          const f = state.frame
+          if (thing.motor.feet.length > 0 && !(thing.motor.steer === 0 && thing.motor.upright > 0) && f[1] === 0 && f[2] === 0 && f[3] === 1) {
+            setVehicleSteer(state.id, f[0])
+          }
+        }
+      }
       // The hardest blow each vehicle wearing a look took in this answer (#37): the core tells a pair's meeting each
       // step, and one crash is several of them.
       let hardest: Map<Thing, Struck> | null = null
@@ -1305,9 +1317,18 @@ export function living(o: {
         const slipAngle = horizSpeed > 18 ? Math.abs(Math.atan2(latSpeed, Math.abs(fwdSpeed) + 8)) : 0
         drifting = grounded && horizSpeed > 26 && (slipAngle > 0.17 || (handbraking && Math.abs(axes.turn) > 0.15 && horizSpeed > 28))
         const burnout = grounded && ((handbraking && axes.go > 0.5 && horizSpeed < 38) || burnoutCharge > 0.05) ? Math.min(1, 0.75 + burnoutCharge * 0.25) : 0
+        // The core pins the steering wheels only while it is in a burnout itself (living.rs `in_burnout`): slow, throttle
+        // and handbrake both past half. The page's `burnout` look lasts longer (charge decay, up to 38 cells/s), so the
+        // front-wheel lock follows the core's own test, not the look (#349 review).
+        const pinned = grounded && axes.rise > 0.5 && axes.go > 0.5 && Math.abs(fwdSpeed) < 18
         const launchSlip = grounded && launching ? 0.58 : 0
         const lockup = grounded && braking && Math.abs(fwdSpeed) > 35 && Math.abs(axes.go) > 0.6 ? 0.45 : 0
-        slipAmt = grounded ? Math.max(0, Math.min(1, Math.max(burnout, launchSlip, lockup, (slipAngle - 0.12) * 1.9 + (handbraking && horizSpeed > 24 ? 0.42 : 0)))) : 0
+        const slideSlip = (slipAngle - 0.12) * 1.9
+        const slipRolling = Math.max(launchSlip, lockup, slideSlip + (handbraking && horizSpeed > 24 ? 0.42 : 0))
+        slipAmt = grounded ? Math.max(0, Math.min(1, Math.max(burnout, slipRolling))) : 0
+        // The burnout look belongs to the driven rear wheels; front (steering) wheels show only their own slip.
+        // The handbrake acts on the rear axle only, so its slip is not the front wheels' either.
+        const slipFront = grounded ? Math.max(0, Math.min(1, Math.max(launchSlip, lockup, slideSlip))) : 0
         // 6-speed gearbox + rev limiter for combustion vehicles; smooth single-speed direct-drive curve for EVs & e-scooters.
         const top = Math.max(120, riding.motor.top)
         const RATIOS = [0, 0.21, 0.36, 0.52, 0.69, 0.85, 1.06]
@@ -1445,7 +1466,7 @@ export function living(o: {
         boostEnergyPunch += (motion * (boosting ? 0.35 : 0) - boostEnergyPunch) * Math.min(1, dt * 5.5)
         updateDriveHud(kmh, gear, rpm, drifting, boostFuel, boosting, burnoutCharge)
         telemetryNow = { kmh, gear, rpm, slip: slipAmt, drifting, cam: cam.mode, fovAdd: cam.fovAdd + boostFovPunch, boost: boostFuel, boosting, burnout: burnoutCharge, surface: offroad ? 'offroad' : wet ? 'wet' : 'paved' }
-        wheelDriveNow = { id: riding.id, steer: axes.turn, throttle: axes.go, brake: braking ? Math.min(1, Math.abs(axes.go)) : 0, handbrake: handbraking, fwdSpeed, latSpeed, slip: slipAmt, drifting, burnout, decel: Math.max(0, -longAcc) }
+        wheelDriveNow = { id: riding.id, steer: axes.turn, throttle: axes.go, brake: braking ? Math.min(1, Math.abs(axes.go)) : 0, handbrake: handbraking, fwdSpeed, latSpeed, slip: slipAmt, drifting, burnout, pinned, decel: Math.max(0, -longAcc) }
         // Sync dynamic vehicle lamp emissives (brake, reverse, headlights) on the vehicle body & fine look pieces.
         const dark = o.fx ? Math.max(0, Math.min(1, 1 - o.fx.day() * 1.15)) : 0
         const headLevel = headlightLevel(dark)
@@ -1466,10 +1487,13 @@ export function living(o: {
           for (let i = 0; i < wheels.length; i++) {
             const f = wheels[i], p = placeOf(riding, [f.at[0], f.at[1] - f.reach * 0.72, f.at[2]])
             if (!p || !grounded) { o.fx.lift(i); continue }
-            const markStrength = slipAmt > 0.14 ? Math.min(1, slipAmt * 1.12) : 0
+            // While the core holds a burnout it locks the steering (front) wheels and spins only the rear ones (#333);
+            // as the burnout look fades (charge decay, partial handbrake) the fronts keep only their own slip.
+            const wheelSlip = !f.steers ? slipAmt : pinned ? 0 : slipFront
+            const markStrength = wheelSlip > 0.14 ? Math.min(1, wheelSlip * 1.12) : 0
             if (markStrength > 0) o.fx.track(i, p, markStrength, trackCol)
             else o.fx.lift(i)
-            const puffLevel = Math.max(slipAmt, wet && horizSpeed > 55 ? Math.min(0.55, (horizSpeed - 50) / 140) : 0, !paved && horizSpeed > 30 ? Math.min(0.65, horizSpeed / 120) : 0)
+            const puffLevel = Math.max(wheelSlip, wet && horizSpeed > 55 ? Math.min(0.55, (horizSpeed - 50) / 140) : 0, !paved && horizSpeed > 30 ? Math.min(0.65, horizSpeed / 120) : 0)
             if (emitSmoke && puffLevel > 0.13) o.fx.smoke(p, [-velSm[0] * 0.16, 4.2 + puffLevel * 9, -velSm[2] * 0.16], puffLevel, smokeCol)
           }
         }

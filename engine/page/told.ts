@@ -34,7 +34,7 @@ export interface Told {
   /** Someone's body born (#264): its id, its size in cells and its middle of mass from its own low corner. It is in `moves` as every body is, and drawn by whoever draws people. */
   figures: { id: number; size: [number, number, number]; com: [number, number, number] }[]
   /** How each living thing that is awake is doing (#245): its speed along its front (cells a second), how many feet are on the ground, how many touches it had in the last step, what it is told, whether it is in the air, and vehicle boost/burnout state (#28). */
-  live: { id: number; speed: number; feet: number; touches: number; go: number; turn: number; rise: number; aloft: boolean; boosting: boolean; launching: boolean; boost: number; burnout: number; detachedWheels: number; detachedPanels: number; /** The turn from its own upright to the world's (x, y, z, w): no turn unless its down is not the world's. */ frame: [number, number, number, number] }[]
+  live: { id: number; speed: number; feet: number; touches: number; go: number; turn: number; rise: number; aloft: boolean; boosting: boolean; launching: boolean; boost: number; burnout: number; detachedWheels: number; detachedPanels: number; /** For a walker, the turn from its own upright to the world's (x, y, z, w): no turn unless its down is not the world's. For a rolling vehicle it is not a turn: `frame[0]` is the front wheels' steering angle in radians (#333) and the rest is `[0, 0, 1]`. */ frame: [number, number, number, number] }[]
   /** Active ragdoll 13-bone poses (`POSE = 14`, #166): `ragdollId: u32` followed by 17 `u32` words holding the 67-byte smallest-three packed pose from `ragdoll.rs`. */
   poses: RagdollPoseRecord[]
 }
