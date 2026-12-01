@@ -67,13 +67,12 @@ Two ends for a still body:
   `OLD = 8` s and `stuck` put a slow body down; `OLD × 3` puts anything down. `rest_budget` limits how many become
   cells per call (2 to 6 by tier and count). Then `rest` snaps a nearly square body to the grid or pours masonry
   as a heap.
-- **Sleep as a body** (`persist_sleep`, vehicles and other living things, and bodies that wait: on a joint, or
-  leaning on a living thing or only on bodies). `settle_islands` sleeps an island only when every member is ready;
-  it zeroes `vel` and `spin`. So these use the thresholds as they are, with no age ramp, and a body hanging on a
-  joint that touches nothing is still only under `HUNG_SPEED = 0.5` cells/s and `HUNG_SPIN = 0.05` rad/s: a
-  pendulum is under `STILL_SPEED` for longer than `STILL_FOR` at the end of any swing of less than 16 degrees.
-  A body is ready only in a step it is held in (`apart == 0`, a foot on the ground, or hung): `apart < 0.1`
-  alone is also the first steps of a fall.
+- **Sleep as a body** (`persist_sleep`, vehicles and other living things). `settle_islands` sleeps an island only
+  when every member is ready; it zeroes `vel` and `spin`.
+
+A lump's touch on a body that does not live counts for the lump and not for the body: it is not part of the
+body's `footing` and does not reset its `apart` (#335). With every lump about a storey counted as its footing, one
+that hung out past the wall under it was at rest there. Who is held and who may sleep is #370's to give one owner.
 
 Compare: Box2D sleeps under 0.05 m/s (0.5 cells/s) per body def, by island; Jolt under 0.03 m/s (0.3 cells/s)
 at three points of the body for 0.5 s; PhysX when kinetic energy stays under a threshold "for a certain time".

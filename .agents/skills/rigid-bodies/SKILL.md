@@ -56,7 +56,7 @@ seconds and kilograms.
   pairs from `broadphase.rs` (cell points against the other's cells, or `hull::meet` for two vehicles),
   `keep` keeps all of a body's world touches or a pair's touches up to 16 (`KEPT`); of more it sorts them into
   faces by the way they push and keeps each face's deepest touch and its corners (9 a face, 5 with more than two
-  faces), then what a touch woke meets the world too, then 8 rounds (`ROUNDS`) of sequential impulses with
+  faces), then 8 rounds (`ROUNDS`) of sequential impulses with
   accumulated, clamped normal and friction impulses (`push_touch`), up to 56 more (`PILE_ROUNDS`) for vehicles that
   met, then a position ease that moves bodies without making speed, then breaking, then joints, then integration
   (position, quaternion with renormalising), rest and sleep.
@@ -180,20 +180,15 @@ seconds and kilograms.
 
 12. **Sleep and wake whole islands, and every edit wakes what it touches.** Box2D: "Sleeping must be done per
     island, not per body." `settle_islands` does, from `recent_contacts` (`CONTACT_TTL`) and joints. Any path
-    that removes world cells must call `wake_in_aabb` around them (`change` does, padding by 2 cells). Only
-    `settle_islands` puts a body to sleep, a whole island in one step: a car put to sleep by itself (`drowse`,
-    before #335) was woken in the same step by a neighbour not yet asleep. What a touch wakes has its turn against
-    the world in that step (`meet_world`), and keeps what it lay on (`on_body`) from before it slept. Nothing
-    sleeps, or is put down, except in a step it is held in: `apart == 0` or a foot on the ground (`Live::held`),
-    or hanging on a joint under `HUNG_SPEED`; `apart < 0.1` alone is also the first twelve steps of a fall. A body
-    that waits on another is not put to sleep in the step that other is put down as cells. Every
-    wake goes through `Body::wake`, which starts the time of stillness or quiet again, and what moves or removes
-    a body wakes what was within a cell of it (`wake_about`). *Broken:*
-    a body asleep over a carved floor hangs in the air; one woken alone sinks into its neighbours; one whose
-    support went while a neighbour kept it awake sleeps in the air in its first step of falling. *Does not
-    apply:* non-persistent bodies on the world, which become cells (`rest`) instead of sleeping; one that hangs on
-    a joint, or leans on a living thing or only on bodies (`Body::leans`), waits and sleeps with its island. *Check:* grep every caller
-    of `change` and `Ground::push` in a new path for a `wake_in_aabb` over the edited box.
+    that removes world cells must call `wake_in_aabb` around them (`change` does, padding by 2 cells). *Broken:*
+    a body asleep over a carved floor hangs in the air; one woken alone sinks into its neighbours. *Does not
+    apply:* non-persistent bodies, which become cells (`rest`) instead of sleeping. *Check:* grep every caller
+    of `change` and `Ground::push` in a new path for a `wake_in_aabb` over the edited box. Who is held and who
+    may sleep has no single owner yet (`Live::drowse`, `still` in `step`, `settle_islands` and the wake paths
+    each hold part of it): #370 gives it one, and its bar is the tests marked `#[ignore = "#370: …"]` in
+    `bodies/contacts.rs`. Until then a body at rest on a parked car becomes cells on it, touching parked cars
+    never sleep, and a body on a joint never sleeps. A lump's touch is not the footing of a body that does not
+    live, nor resets its `apart`: only the world and big bodies hold one up.
 
 13. **Solvers that share bodies must not fight.** Contacts, then joints, then integration, then the joints' own
     position pass: a joint can pull a body into the world after contacts were solved, and nothing pushes back
