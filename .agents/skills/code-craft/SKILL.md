@@ -173,9 +173,12 @@ Each rule: why, the chain it prevents, how to spot the root mistake, when it doe
     position. *Spot:* the counts in the ground truth; `JSON.parse(...) as T`. *Does not apply:* a cast that
     narrows what the code just checked, with the check on the line before.
 
-14. **Every promise is awaited, returned, or handed to a named handler.** A rejection nobody handles is logged
-    in a browser and crashes a Node process by default. *Chain:* a fire-and-forget `void load()` fails, the
-    page waits for it forever; in `world.mjs` an unhandled rejection takes the world down for every player.
+14. **Every promise is awaited, returned, or handed to a named handler.** A rejection nobody handles fires
+    `unhandledrejection` in a browser (the flight recorder, `recorder.ts`, logs it on the page's window; the
+    workers have no listener), and since Node 15 is raised as an uncaught
+    exception in Node. *Chain:* a fire-and-forget `void load()` fails, the page waits for it forever; in
+    `world.mjs` an unhandled rejection ends the world thread, and `serve.mjs` marks the world stopped for every
+    player.
     *Spot:* `void f()` where `f` can reject; `.catch(() => {})`; `async` callbacks passed where a sync
     callback is expected (`forEach`, `setInterval`, event handlers); `Promise.all` where one failure should not
     cancel the rest. *Does not apply:* `void` on a promise whose function catches everything itself, said in
