@@ -2444,10 +2444,16 @@ impl Pack {
         class & 7 == PAVEMENT && self.cell(x, z).is_some_and(|k| self.tread(k))
     }
 
-    /// Whether sample `k` is a tread: a pavement's marked STEPS with no road within a metre, so the foot of every
-    /// flight is a ramped pavement with its kerb, and a kerb that settles road beside it never meets a tread's height.
+    /// Whether sample `k` is a tread: a pavement's marked STEPS, among steps, with no road within a metre, so the foot of
+    /// every flight is a ramped pavement with its kerb, and a kerb that settles road beside it never meets a tread.
     fn tread(&self, k: usize) -> bool {
-        self.class[k] & (7 | STEPS) == PAVEMENT | STEPS && !self.road_within(k, 2)
+        let step = |k: usize| self.class[k] & (7 | STEPS) == PAVEMENT | STEPS;
+        let tw = self.tw as usize;
+        let (i, j) = (k % tw, k / tw);
+        // And steps all round it: a lone sample at a flight's edge is paving, not a slab standing out of it.
+        step(k) && i > 0 && j > 0 && i + 1 < tw && j + 1 < tw
+            && [k - tw - 1, k - tw, k - tw + 1, k - 1, k + 1, k + tw - 1, k + tw, k + tw + 1].into_iter().all(step)
+            && !self.road_within(k, 2)
     }
 
     /// What the ground is at a column, and the colour of its top. Road against pavement is settled between samples,
@@ -3594,7 +3600,8 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
             Some(t) if t > g + 4 => {
                 let tall = t - g;
                 let ragged = (hash(x >> 2, z >> 2, 7) % 7) as i32;
-                let on_road = class & 7 == ROAD;
+                // Nothing short grows on a road or a flight of steps, and a tree keeps its height over both (#364).
+                let on_road = class & 7 == ROAD || p.steps(x, z, class);
                 match p.trunk(x, z) {
                     Some((_, stem)) if tall >= 28 && heroes.iter().flatten().any(|(h, _, _)|
                         h.sort == heroes::CONSERVATORY && {
@@ -4169,7 +4176,8 @@ fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Opt
             Some(t) if t > g + 4 => {
                 let tall = t - g;
                 let ragged = (hash(x >> 2, z >> 2, 7) % 7) as i32;
-                let on_road = class & 7 == ROAD;
+                // Nothing short grows on a road or a flight of steps, and a tree keeps its height over both (#364).
+                let on_road = class & 7 == ROAD || p.steps(x, z, class);
                 match p.trunk(x, z) {
                     Some((_, stem)) if tall >= 28 && heroes.iter().flatten().any(|(h, _, _)|
                         h.sort == heroes::CONSERVATORY && {
