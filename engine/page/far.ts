@@ -174,8 +174,9 @@ fn ours(in: Out) -> bool {
   // Nearer than what the march met by more than a pixel's step of this face's depth. The march's rays move by TAA's
   // sub-pixel jitter each frame and these faces do not: where a far roof lies level with the cells' roof, a plain
   // "nearer" went to one and then the other as the jitter moved, and the roof flickered between the two. Level, the
-  // cells keep it.
-  return along < met - stepAlong;
+  // cells keep it. Seen nearly edge on (land at the horizon) a pixel's step is several hundredths of the distance, and
+  // that much gave the land to the sea the march met behind it: no more than half a hundredth, where roofs are.
+  return along < met - min(stepAlong, along * 0.005);
 }
 struct Drawn { @location(0) colour: vec4f }
 struct DrawnPortal { @location(0) colour: vec4f, @location(1) mask: f32 }

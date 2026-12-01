@@ -203,6 +203,9 @@ try {
     page.on('pageerror', (e) => errors.push(e.message))
     await page.goto(`${(await serve(dist)).url}/sf/index.html?hour=1.7`)
     await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0, null, { timeout: 180_000 })
+    // The banner plane is held out of the picture, as in the look: its cloth's letters crawl across the sky and are
+    // not what is asked about here.
+    await page.evaluate(() => { const plane = globalThis.engine.boards?.plane; if (plane) plane.hold = 0.52 })
     await settle(page)
     await page.waitForTimeout(2000)
     const taa = await page.evaluate(() => globalThis.engine.taa.enabled)
@@ -239,8 +242,8 @@ try {
         }
         largest = Math.max(largest, n)
       }
-      // A window or two at the far towers' edge moves with TAA's jitter (180 pixels at most once the roofs were fixed;
-      // 100 with TAA off); the flickering roofs were 735 and 752, of 780 x 1688.
+      // A window or two at the far towers' edge moves with TAA's jitter (a few dozen pixels; 100 with TAA off); the
+      // flickering roofs were 735 and 752, of 780 x 1688.
       const most = Math.round(px * 0.0003)
       console.log(`  ${frames} frames of ${w} x ${h}, TAA ${taa ? 'on' : 'off'}: ${flickering} pixels flicker, the largest piece ${largest} (${webm})`)
       check(taa, 'steady: TAA is on, as it is on a phone')
