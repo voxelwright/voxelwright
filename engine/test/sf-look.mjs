@@ -1,7 +1,7 @@
 // The San Francisco realm's sky (#450), from the static folder: beside test/sf.mjs, which measures
 // the rest of the realm. Served as any host of plain files serves it, opened in Chrome with WebGPU.
 //
-//   node test/sf-look.mjs [--no-build] [--base dist-sf-base] [--only gate,look] [--rounds 5] [--shots ~/.village/engine/sf/look]
+//   node test/sf-look.mjs [--no-build] [--base dist-sf-base] [--only gate,look,steady] [--rounds 5] [--shots ~/.village/engine/sf/look]
 //
 // It says:
 //   - gate: what the march costs on a clear dry day at the park's camera, at street level on Taylor St and 150 m over
@@ -11,21 +11,25 @@
 //     pairs lie apart and 3%.
 //   - look: clear, overcast, fog rolling in, rain and night at the park, each a picture and a number that says it
 //     took (the picture's light and contrast, the march's own state), and a change of weather caught halfway.
+//   - steady: the first view at night on a phone, still, filmed for three seconds with TAA on: no patch of it bigger
+//     than a few windows goes one way and back again frame after frame. The owner filmed the roofs past the BLOG sign
+//     flickering there (December 2026): where a far model's roof lay level with the cells' roof, the cells' rays moved
+//     with TAA's jitter and the faces did not, and the two took the roof in turns (far.ts `ours`).
 // (Its `controls` part measured the realm's bare keys, `?hud=classic`, removed in #255: the controls in play are
 // test/sf-hud.mjs's.)
 //
 // The base folder: `git worktree add /tmp/base <base>; cd /tmp/base/engine; npm ci; npm run core; node sf/build.mjs --out <here>/dist-sf-base`,
 // or from this checkout before the change. Without it the gate fails (`--only look` leaves it out).
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
-import { arg, CHROME, has, here, quiet, turn } from './kit.mjs'
+import { arg, CHROME, film, has, here, quiet, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 
 const dist = join(here, 'dist-sf'), base = join(here, arg('base', 'dist-sf-base')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'look'))
-const only = new Set(arg('only', 'gate,look').split(',')), rounds = Number(arg('rounds', '5'))
+const only = new Set(arg('only', 'gate,look,steady').split(',')), rounds = Number(arg('rounds', '5'))
 const round = (n, to = 2) => Math.round(n * 10 ** to) / 10 ** to
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -187,6 +191,63 @@ try {
     await sky('rain'); await calm(); await page.waitForTimeout(1000)
     await lightOf(page, 'night-rain')
     if (page.errors.length) check(false, `page errors: ${page.errors.slice(0, 3).join(' | ')}`)
+    await context.close()
+  }
+
+  // ── Steady: a still picture holds still ──
+  if (only.has('steady')) {
+    console.log('\nsteady: the first view at night on a phone, filmed still')
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true })
+    const page = await context.newPage()
+    const errors = []
+    page.on('pageerror', (e) => errors.push(e.message))
+    await page.goto(`${(await serve(dist)).url}/sf/index.html?hour=1.7`)
+    await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0, null, { timeout: 180_000 })
+    await settle(page)
+    await page.waitForTimeout(2000)
+    const taa = await page.evaluate(() => globalThis.engine.taa.enabled)
+    const shot = await film(page, 3)
+    const webm = join(shots, 'steady-night.webm')
+    writeFileSync(webm, shot.webm)
+    // Each frame as grey (ffmpeg): a pixel flickers where it moves by more than 20 of 255 in a quarter or more of the
+    // steps from one frame to the next. Of what flickers, the largest piece (pixels touching, corners too).
+    const size = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', webm], { encoding: 'utf8' })
+    const decoded = size.status === 0 ? spawnSync('ffmpeg', ['-v', 'error', '-i', webm, '-fps_mode', 'passthrough', '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], { maxBuffer: 1 << 30 }) : null
+    if (!decoded || decoded.status !== 0) check(false, `steady: the film could not be read (ffprobe and ffmpeg): ${(size.stderr || decoded?.stderr || '').toString().trim()}`)
+    else {
+      const [w, h] = size.stdout.trim().split(',').map(Number), px = w * h
+      // (The first frame aside: the recorder's first is sometimes the page before it drew.)
+      const frames = Math.min(91, Math.floor(decoded.stdout.length / px)) - 1, at = (f, i) => decoded.stdout[(f + 1) * px + i]
+      const moves = new Uint16Array(px)
+      for (let f = 1; f < frames; f++) for (let i = 0; i < px; i++) if (Math.abs(at(f, i) - at(f - 1, i)) > 20) moves[i]++
+      const flickers = new Uint8Array(px)
+      let flickering = 0
+      for (let i = 0; i < px; i++) if (moves[i] >= (frames - 1) / 4) { flickers[i] = 1; flickering++ }
+      let largest = 0
+      const queue = new Int32Array(px)
+      for (let i = 0; i < px; i++) {
+        if (!flickers[i]) continue
+        let head = 0, tail = 0, n = 0
+        queue[tail++] = i; flickers[i] = 0
+        while (head < tail) {
+          const j = queue[head++], x = j % w, y = (j - x) / w
+          n++
+          for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+            const nx = x + dx, ny = y + dy, k = ny * w + nx
+            if (nx >= 0 && nx < w && ny >= 0 && ny < h && flickers[k]) { flickers[k] = 0; queue[tail++] = k }
+          }
+        }
+        largest = Math.max(largest, n)
+      }
+      // A window or two at the far towers' edge moves with TAA's jitter (180 pixels at most once the roofs were fixed;
+      // 100 with TAA off); the flickering roofs were 735 and 752, of 780 x 1688.
+      const most = Math.round(px * 0.0003)
+      console.log(`  ${frames} frames of ${w} x ${h}, TAA ${taa ? 'on' : 'off'}: ${flickering} pixels flicker, the largest piece ${largest} (${webm})`)
+      check(taa, 'steady: TAA is on, as it is on a phone')
+      check(frames >= 40, `steady: the film holds ${frames} frames`)
+      check(largest <= most, `steady: nothing larger than ${most} pixels flickers in a still picture (the largest piece ${largest})`)
+    }
+    if (errors.length) check(false, `steady: page errors: ${errors.slice(0, 3).join(' | ')}`)
     await context.close()
   }
 } finally {

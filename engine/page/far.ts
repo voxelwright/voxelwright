@@ -155,6 +155,8 @@ const FAR = 100000.0;
 // not agree to the metre where they meet, and a look the march hands over must find the far model's faces). Never
 // nearer than the reach against the sky: what stands near the eye is the cells' to say.
 fn ours(in: Out) -> bool {
+  // How much this face's depth changes from one pixel to the next (taken first, while every pixel of the quad is here).
+  let stepAlong = fwidth(dot(in.seen, v.forward));
   // Where the world was changed, the cells hold the change, however far off.
   if (edited(in.seen)) { return false; }
   let dist = length(in.seen);
@@ -169,7 +171,11 @@ fn ours(in: Out) -> bool {
   // the far model drew a building's columns 15 m off across it.
   let metAt = in.seen * (met / max(along, 1e-3));
   if (dist < reach && (dist < reach * 0.9 || length(metAt) < reachAt(metAt, v.reach, v.wedge, v.bear, v.keep0, v.keep1))) { return false; }
-  return along < met;
+  // Nearer than what the march met by more than a pixel's step of this face's depth. The march's rays move by TAA's
+  // sub-pixel jitter each frame and these faces do not: where a far roof lies level with the cells' roof, a plain
+  // "nearer" went to one and then the other as the jitter moved, and the roof flickered between the two. Level, the
+  // cells keep it.
+  return along < met - stepAlong;
 }
 struct Drawn { @location(0) colour: vec4f }
 struct DrawnPortal { @location(0) colour: vec4f, @location(1) mask: f32 }
