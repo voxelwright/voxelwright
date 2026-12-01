@@ -287,6 +287,7 @@ async function runOwnerDrive(page, { durationSec, seed, districts, onProgress, o
       recentImpacts: [],
       pendingPileup: null,
       lastPileupAt: 0,
+      lastPileupDistM: -200,
       steerAccum: 0,
       steering: 0,
       gasHeld: false,
@@ -490,7 +491,7 @@ async function runOwnerDrive(page, { durationSec, seed, districts, onProgress, o
 
       // Check whether a 3+ car pile-up has formed near us (either >= 3 awake/crashed cars within 38 m,
       // or >= 2 recent crashes within 16 s in a 42 m cluster) so the outer loop can fire rockets into it.
-      if (!state.pendingPileup && now - state.lastPileupAt > 28_000) {
+      if (!state.pendingPileup && now - state.lastPileupAt > 28_000 && state.distM - state.lastPileupDistM >= 180) {
         let clusterLive = 0
         for (const t of e.alive.things) {
           if (!t.alive || t === car) continue
@@ -501,6 +502,7 @@ async function runOwnerDrive(page, { durationSec, seed, districts, onProgress, o
         if (clusterLive >= 2 || recentCluster >= 2) {
           state.pileups++
           state.lastPileupAt = now
+          state.lastPileupDistM = state.distM
           state.pendingPileup = [cx, cz]
           releaseAll()
           state.paused = true
@@ -722,10 +724,10 @@ export async function runDriveSoak(options = {}) {
     const driveEndIdx = session.samples.length
     if (session.deviceLost518) throw new Error('Mac Metal Code=518 device loss detected — aborting')
 
-    // Settle after parking/exiting car
+    // Settle after parking/exiting car (rise clear of kerbs so street.ts stops waking parked cars during settle).
     session.state.phase = 'settling'
     session.state.action = 'settling'
-    await session.page.evaluate(() => { const e = globalThis.engine; if (e.alive.riding) e.alive.mount(null); e.pickTool(1) }).catch(() => {})
+    await session.page.evaluate(() => { const e = globalThis.engine; if (e.alive.riding) e.alive.mount(null); e.pickTool(1); e.me.walk(false); e.pose.y += 24 }).catch(() => {})
     await sleep(guard ? 15_000 : 25_000)
     await session.mark('settled', 'settled')
     if (options.heap) await session.heapOf('after-drive')
