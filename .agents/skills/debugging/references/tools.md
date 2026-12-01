@@ -1,0 +1,158 @@
+# Our debugging tools, as they are
+
+Read against `main` on 2026-12-01 (#360). Symbols, not line numbers: the files move daily. The code wins over this
+page; if they disagree, fix this page in the same pull request.
+
+## The flight recorder (`engine/page/recorder.ts`)
+
+Always on: `main.ts` calls `createRecorder` and exposes it as `engine.recorder`. It costs a few small rings and
+throttled watchers, never a soak.
+
+- **Rings.** `KEYFRAMES_MAX = 150` keyframes every `KEYFRAME_MS = 200` (5 Hz, 30 s), `EVENTS_MAX = 300` events,
+  `EDITS_MAX = 100` replayable edits, `ANOMALIES_MAX = 120` anomalies, `GAPS_MAX = 600` frame gaps.
+- **A keyframe** holds the clock, mode (`flying`, `foot`, `riding`), pose in **metres**, held keys and the touch
+  stick, the ridden car (speed, gear, slip, surface, dents), perf (`frameMs`, `gpuMs`, `cpuMs`, `workCpuMs`,
+  `presentWaitMs`, `scale`, pool use, body counts), up to 24 nearby cars in **cells**, and `streetRng`.
+- **23 anomaly kinds** (`AnomalyKind`): `runtime_error`, `gpu_fault`, `worker_lost`, `nan_state`,
+  `player_stuck`, `fell_under_ground`, `inside_solid`, `vehicle_overlap`, `vehicle_stuck`, `vehicle_in_solid`,
+  `vehicle_flipped`, `vehicle_ground_glitch`, `physics_explosion`, `pool_exhausted`, `tile_load_failure`,
+  `frame_stall`, `console_error`, `hud_overlap`, `hud_safe_area`, `pedestrian_glitch`, `input_lockup`,
+  `memory_pressure`, `unclean_exit`. Each has a threshold and a per-key cooldown in `checkAnomalies`,
+  `checkVehiclesFast` (10 Hz), `detectPedestrianGlitches` (1 Hz), `auditHudLayout` (0.5 Hz) or `checkMemory`
+  (0.2 Hz). Examples: `frame_stall` is a gap over `STALL_MS = 150`; `physics_explosion` is a ridden car above
+  1100 cells/s or jumping 200 cells in under 0.25 s.
+- **An anomaly is a symptom detector, not a diagnosis.** `frame_stall` fires for our bug and for a busy machine
+  alike: other load on the same machine shows up as `frame_stall`.
+- **Holds.** Harnesses suppress stalls they cause with `beginHold(reason)`/`endHold` and `hold(ms)`. A check that
+  stalls on purpose and does not hold will be reported as a fault.
+- **Crash black box.** A breadcrumb in `localStorage` (`CRASH_STORAGE_KEY = 'vw.crashbox.v1'`) every
+  `CRASH_HEARTBEAT_MS = 2000`, at most 8 KB and 20 notable events, marked clean on `pagehide` or hidden. A
+  breadcrumb not marked clean becomes a critical `unclean_exit` on the next boot (#296). This is how an iPhone tab
+  killed by jetsam still tells us what led up to it.
+- **Where traces go.** `flush` posts a `SessionTrace` to `/api/session`; `report` (F8, `/bug`) posts a
+  `FeedbackPayload` with a JPEG of the canvas to `/api/feedback`. `engine/inbox.mjs` keeps them under
+  `~/.village/engine/inbox/`. Static `LOCAL` builds send nothing unless `?telemetry=1`.
+- **Gaps.** `memory_pressure` reads `deps.memory` if given, else `performance.memory`, which is Chromium-only;
+  `main.ts` passes no `memory`, so on Safari and therefore on every iPhone it is silent. Use the crash box and `webkit-footprint` there.
+
+## Clustering and replay (`engine/scan.mjs`, `engine/replay.mjs`)
+
+- `scan.mjs` reads the inbox (`--since 24h` by file mtime, `--json`, `--brief <clusterId>`), signs each anomaly by
+  kind (messages with digits replaced by `#`; places bucketed to 100 to 200 cells), hashes the signature to a
+  10-hex cluster id, and ranks clusters by severity, count, sessions and whether a person reported it.
+- `replay.mjs <bundle.json> [--out DIR] [--url URL] [--dist dist-sf] [--inspect]` boots the bundle's place in
+  headless Chrome, applies recorded edits, teleports to the camera, screenshots, re-picks, and for stuck or traffic
+  faults drives the last 8 s of keyframes with wall-clock sleeps. `reproduced` means the pick landed within 25
+  cells, or the physics or traffic check saw the fault again.
+- **Replay is not deterministic.** Inputs are 5 Hz, timing is wall clock, page modules call `Math.random()`
+  unseeded, no state hash is compared, and the richer `replayKeyframes`/`replayUncleanExit` helpers are used by
+  `test/replay-session.mjs` but not by the CLI's `replayBundle`. A replay that does not reproduce proves nothing.
+  A replay that does is a lead, not a minimal case.
+
+## Rewind (`engine/page/rewind.ts`)
+
+A play mechanic (hold T), not a state debugger. It logs poses of moving loose pieces at `RATE = 30` Hz within
+`MOST = 64e6` bytes. Pieces that broke or came to rest as cells cannot come back, edits are never undone
+(`onUndoEdits` is not wired), and it is off in shared worlds. Useful for looking again at the last seconds of a
+collision; useless for reproducing a solver fault.
+
+## Seeds and scenarios
+
+- `?scenario=<name>&seed=<n>` (`engine/page/scenarios.ts`, `mulberry32`) and `street.rng` (reset to
+  `0x2545f491`) make traffic and scenario choices repeatable.
+- `engine/test/chaos-soak.mjs` is a seeded bot, deterministic per seed in its plan (`--dry-run` prints it), not in
+  its physics.
+- Core worldgen hashes are integer-only (`engine/core/src/hash.rs`), the same on every machine. Body motion is
+  not: the `bodies.rs` header says so. Determinism levels and their traps are in `simulation-numerics`.
+
+## The game tools (`engine/studio/`, `voxelwright-game` MCP)
+
+How to drive them is in `game-studio`. For debugging:
+
+- `game_flight_recorder`: the recorder's snapshot (keyframes, last 80 events, anomalies, last 40 edits). Its
+  description still says "16 passive anomaly detectors"; there are 23.
+- `game_debug`: pause, `stepFrames` (1 to 120 frames, then pause again), render flag bits (`shadows` 1,
+  `mirrors` 2, `heat` 4), and `recoreUrl` to hot-swap `core.wasm`. Its description also promises a plugin reload
+  it does not do; `game_worktree_verify` does that.
+- `game_frame` with `mode: 'heat'` (march step count) or `'farIds'` (far building and face ids in false colour).
+- `game_eval`: any JS on a headless session; only dotted paths and comparisons on a live tab.
+- `game_record_start` / `game_record_stop`: WebM of the canvas, 5 to 60 fps.
+- `game_assert`: no GPU faults, no critical anomalies, frame time, HUD clear of the body, no page, console or HTTP
+  errors.
+- In a live tab: F9 "Bug in View" (freeze, annotate, pick) and F10 "What Just Happened?" (30 s trace and a
+  rolling 15 s clip).
+
+## Switches that cut the picture into parts
+
+- `engine.off` is a set of subsystem names checked each frame: `lights`, `taa`, `gi`, `restir`, `dynShadows`,
+  `volClouds`, `froxelFog`, `water`, `grass`, `avbd`, `crumbs`, `billows`, `puffs`, `flames`, `postfx`,
+  `people`, `pieces` and more. Add and remove names with `game_eval` to bisect a wrong picture or a stall by
+  subsystem without a reload.
+- URL flags do the same at boot: `?taa=0`, `?gi=0`, `?restir=0`, `?shadows=0`, `?mirrors=0`, `?heat=1`,
+  `?flat=1`, `?scale=<n>` (locks dynamic resolution), `?ahead=0` (no pose extrapolation), `?people=0`,
+  `?street=0`, `?fire=0`, `?ragdolls=0`, `?sound=0`, `?workers=<n>`, `?pool=<MiB>`, `?debug=1` (the corner HUD
+  on `LOCAL` builds). The march's `PLAIN` bit turns off empty-air skipping, giving a slow reference picture.
+- **Missing:** there is no 3D debug draw: no wireframes, colliders, contact points, normals, nav meshes or AABBs
+  drawn over the game. Diagnose geometry with picks, `game_eval` reads and numbers until one exists.
+
+## Errors, panics and lost devices
+
+- **JS errors.** The recorder listens to `error` and `unhandledrejection` and wraps `console.error`
+  (`ensureConsoleErrorHook`; WebGPU-looking messages become critical). `frame()` catches, logs the first error
+  once, and keeps drawing; headless sessions also collect `pageerror`, console errors and failed requests.
+- **Workers.** Sector makers, the mover, the shadow and the street-face smoother are terminated and re-hired on
+  `onerror`, on a `{ failed }` reply, or when silent for 10 s (`bay.ts` `share` pings each worker every second).
+  A worker that dies over and over is a fault hidden by recovery: count `worker_lost`.
+- **Wasm panics.** `engine/core/Cargo.toml` sets `panic = "abort"` and there is no panic hook anywhere in
+  `engine/core`. A Rust panic reaches JS as `RuntimeError: unreachable` with no message, file or line. Workers
+  catch it and are replaced; on the main thread `frame()` catches it and the instance carries on with whatever
+  state the panic left half-written.
+- **WebGPU.** `probe/gpu.ts` `openGpu` pushes `uncapturederror` messages and `device.lost` reasons to
+  `gpu.faults`; `main.ts` stops drawing on loss and shows a card; there is no device re-creation. Error scopes
+  (`pushErrorScope`/`popErrorScope`) appear only in two tests (`deform.mjs`, `volumetric-bitmasks.mjs`), so a
+  validation error at run time arrives later and names no pass.
+- **Wasm memory views.** No view over `memory.buffer` is cached; each call site calls the growing export first
+  and then makes a fresh view. `test/iphone-perf-fixes.mjs` checks that order in `tellCore` by reading the
+  source. The rule and its traps are in `performance` (rule 9) and `rust-wasm-core`.
+
+## Multiplayer
+
+`engine/world.mjs` runs one authoritative core and streams frames (`frames.ts`: `LOG`, `STATE`, `BODIES`, ...);
+inside them `told.ts` records (`EDIT`, `BORN`, `GONE`, `MOVES`, `LIVE`, ...). `STATE` frames can be skipped when a
+reader is over 1 MiB behind. **There is no state checksum** comparing a client with the world process; the only
+join check compares the SF release string. A desync today is found by eye.
+
+## Checks
+
+- `npm run check` (`scripts/check.mjs`, manifest `scripts/checks.mjs`): repo-level checks; `--only`, `--ci`,
+  `--webgl`, `--list`. It does not run the engine's checks.
+- `cd engine && npm run check` (`engine/test/all.mjs`): `cargo test`, `tsc`, and the `test/*.mjs` list;
+  `--changed` picks checks from `engine/test/changed.mjs` `RULES`; `--only a,b`. Drawing checks take a machine-wide
+  GPU turn (`kit.mjs` `turn`); a drawing check that fails is run once more alone (the log says `again, alone: <name>`)
+  and only the second result counts, so a flake shows only as that line. `npm run sf` and `npm run lobby` are separate suites.
+- A new regression check is `engine/test/<slug>.mjs` registered in `all.mjs` `checks` (and in `changed.mjs` so
+  `--changed` finds it). Good models: `crash-blackbox.mjs` (kills the renderer with CDP `Page.crash`, then checks
+  what survived), `client-security.mjs` (decodes `told.ts` records and fails on the #215 value), `sf-look.mjs
+  --only steady` (counts flickering pixels at night, #320).
+- `engine/test/core-time.mjs` is a timing script with no assertions and is not in `all.mjs`; it guards nothing.
+
+## Units when you read a trace
+
+`engine.pose` and keyframe poses are metres; core, recorder vehicles, picks, rewind and `world.mjs` are cells
+(10 cm, `M = 10`). `G = 98.0` cells/s², `STEP = 1/120` s (`bodies.rs`). San Francisco's arrival is
+`[516466.6, 859.8, 664022.6]` cells (`engine/sf/realm.json`), where an `f32` world coordinate moves in steps of
+1/32 cell in x and 1/16 in z; bodies count from a floating `Origin` kept within `NEAR = 512` cells of what is
+awake (#321, #331).
+
+## Absences, as of 2026-12-01, and how to re-check them
+
+What is missing cannot be bound to the code, so check it again before you rely on it. Each command prints
+nothing while the absence still holds.
+
+| Missing | Re-check |
+|---|---|
+| A Rust panic hook | `grep -rn "set_hook\|panic_hook" engine/core/src` |
+| WebGPU error scopes at run time | `grep -rln pushErrorScope engine/page engine/probe` |
+| A state checksum between client and world | `grep -rniE "checksum\|state_?hash" engine/world.mjs engine/page/link.ts engine/page/told.ts` |
+| 3D debug draw (wireframes, colliders, contacts) | `grep -rniE "debug_?draw\|wireframe\|drawLine" engine/page --include=*.ts` |
+| `memory_pressure` on Safari (`main.ts` passes no `memory`) | `grep -n "memory: " engine/page/main.ts \| grep -i recorder` |

@@ -980,5 +980,13 @@
     ],
     "scripts/skills.mjs": "lines:^function parseFrontmatter",
     "AGENTS.md": "lines:^- Choose each agent's model|^- Reviews are a tool|^- Name states and metrics honestly"
+  },
+  ".agents/skills/debugging/SKILL.md": {
+    "engine/page/recorder.ts": "lines:^export type AnomalyKind =|^\\| '[a-z_]+'$|^const (KEYFRAME_MS|KEYFRAMES_MAX|STALL_MS) =|^export const CRASH_(STORAGE_KEY|HEARTBEAT_MS) =",
+    "engine/core/Cargo.toml": "lines:^panic =",
+    "engine/probe/gpu.ts": "lines:addEventListener\\('uncapturederror'|device\\.lost\\.then",
+    "engine/core/src/bodies.rs": "lines:^pub const (G|STEP):|^const NEAR:",
+    "engine/test/all.mjs": "lines:again, alone",
+    "engine/studio/mcp.mjs": "lines:passive anomaly detectors"
   }
 }
