@@ -217,7 +217,7 @@ async function main() {
     // had the page ask that master and join that server with no click. It asks first now, and says whose it is;
     // until the visitor agrees nothing is sent to either, and the door's code is not fetched.)
     : query.has('lobby') && MASTER && RULES.lobbies === 'preview' && agreed('join') ? await import('./door.ts').then((d) => d.enter({ master: MASTER!, lobby: query.get('lobby')!, name: query.get('name') }).then((door) => { door.ongone = d.notice; door.ontold = (t) => over.notice(`The server says: ${t}`, 6000); return door }, (e: Error) => { d.notice(e.message); return null })) : null
-  type Core = { memory: WebAssembly.Memory; hero_night(sort: number, which: number): number; hero_reach(sort: number, which: number): number; ground_at(x: number, z: number): number; top_at(x: number, z: number): number; feet_at(x: number, z: number): number; bay_bridge_y?(x: number, z: number, layer: number): number; world_edit(after: number): void; world_forget(): void; world_memory_budget?(keeps: number): void; world_budget?(tier: number, keeps: number, maxBodies: number, maxFires: number): void; core_mem_stat?(which: number): number; paving_at(x: number, z: number): number; world_kind(x: number, y: number, z: number): number; world_solid?(x: number, y: number, z: number): number; world_solid_box?(ox: number, oy: number, oz: number, step: number, nx: number, ny: number, nz: number): number; world_under?(x: number, y: number, z: number, depth: number): number; rubble_tile?(x0: number, z0: number, step: number, n: number, fromY: number, depth: number, up: number): number; edits_room(words: number): number; merge_rows(lod: number, x0: number, x1: number, z0: number, z1: number): number; merged_words(): number; fine_cells(on: number): void; fine_refused(): number; make_sector(sx: number, sy: number, sz: number, lod: number): number }
+  type Core = { memory: WebAssembly.Memory; hero_night(sort: number, which: number): number; hero_reach(sort: number, which: number): number; ground_at(x: number, z: number): number; top_at(x: number, z: number): number; feet_at(x: number, z: number): number; bay_bridge_y?(x: number, z: number, layer: number): number; bay_tunnel_y?(x: number, z: number): number; world_edit(after: number): void; world_forget(): void; world_memory_budget?(keeps: number): void; world_budget?(tier: number, keeps: number, maxBodies: number, maxFires: number): void; core_mem_stat?(which: number): number; paving_at(x: number, z: number): number; world_kind(x: number, y: number, z: number): number; world_solid?(x: number, y: number, z: number): number; world_solid_box?(ox: number, oy: number, oz: number, step: number, nx: number, ny: number, nz: number): number; world_under?(x: number, y: number, z: number, depth: number): number; rubble_tile?(x0: number, z0: number, step: number, n: number, fromY: number, depth: number, up: number): number; edits_room(words: number): number; merge_rows(lod: number, x0: number, x1: number, z0: number, z1: number): number; merged_words(): number; fine_cells(on: number): void; fine_refused(): number; make_sector(sx: number, sy: number, sz: number, lod: number): number }
   // Open GPU and the page's WASM core in parallel so core compilation overlaps adapter/device creation (#83).
   const [gpu, innerInit] = await Promise.all([openGpu(), open<Core>(new URL('./core.wasm', import.meta.url).href)])
   useFineCore(innerInit)
@@ -1132,6 +1132,67 @@ async function main() {
       sink.addPoint(l.x, l.y, l.z, l.r * scale, l.g * scale, l.b * scale, l.range, l.range * 0.34, 1.05, 85, LIGHT_EXTRA)
     }
   }
+  // Overhead linear LED & emergency EXIT lights inside the 583.8 m Broadway Tunnel (#352).
+  // Runs both day and night when the eye is within 140 m of the corridor (zero allocation, zero cost elsewhere in SF).
+  const BW_PX = 518304.0, BW_PZ = 665182.6, BW_UX = -0.9859887, BW_UZ = 0.1668122, BW_VX = 0.1668122, BW_VZ = 0.9859887, BW_LEN = 5838.302
+  const bwHermite = (t: number, y0: number, y1: number, m0: number, m1: number, span: number) => {
+    const t2 = t * t, t3 = t2 * t
+    return (2 * t3 - 3 * t2 + 1) * y0 + (t3 - 2 * t2 + t) * (m0 * span) + (-2 * t3 + 3 * t2) * y1 + (t3 - t2) * (m1 * span)
+  }
+  const bwFloorY = (d: number) => {
+    if (d <= 0) return 395.0
+    if (d < 550) return bwHermite(d / 550, 395.0, 393.0, 0, 0, 550)
+    if (d < 1100) return bwHermite((d - 550) / 550, 393.0, 405.0, 0, 0.0315, 550)
+    if (d < 5250) return 405.0 + (d - 1100) * 0.0315
+    if (d < BW_LEN) return bwHermite((d - 5250) / (BW_LEN - 5250), 535.725, 545.0, 0.0315, 0, BW_LEN - 5250)
+    return 545.0
+  }
+  const emitTunnelLights = (sink: LocalLightSink, v: View) => {
+    if (!BAY_ON) return
+    const ex = v.eye[0], ey = v.eye[1], ez = v.eye[2]
+    const ed = (ex - BW_PX) * BW_UX + (ez - BW_PZ) * BW_UZ
+    const ew = (ex - BW_PX) * BW_VX + (ez - BW_PZ) * BW_VZ
+    if (ed < -1400 || ed > BW_LEN + 1400 || Math.abs(ew) > 1400) return
+    const fx = v.forward[0], fy = v.forward[1], fz = v.forward[2]
+    const inBore = ed >= 0 && ed <= BW_LEN && Math.abs(ew) <= 96 && ey <= bwFloorY(ed) + 64
+    const dayBoost = Math.max(0, 1 - march.lights * 2)
+    const addBay = (d: number, threshold: boolean) => {
+      if (Math.abs(d - ed) > 1650) return
+      const t = d / BW_LEN
+      const boreOff = 48 - 1 * t
+      // Omnidirectional point light at 3.95 m (75 cm beneath the 4.7 m flat ventilation ceiling) illuminates
+      // ceiling undersides, coved haunches, beams, cream tile walls, and roadway evenly with zero dark ceiling stipple.
+      const py = bwFloorY(d) + 39.5
+      const power = threshold ? 2.2 + 1.1 * dayBoost : 2.1 + 0.4 * dayBoost
+      const cr = 1.0 * power, cg = 0.90 * power, cb = 0.72 * power
+      for (let s = -1; s <= 1; s += 2) {
+        const w = s * boreOff
+        const px = BW_PX + d * BW_UX + w * BW_VX
+        const pz = BW_PZ + d * BW_UZ + w * BW_VZ
+        const dx = px - ex, dy = py - ey, dz = pz - ez
+        const ahead = dx * fx + dy * fy + dz * fz
+        if (ahead < -260) continue
+        const dist = Math.hypot(dx, dy, dz)
+        const sameBore = inBore && ((ew < 0 && s < 0) || (ew > 0 && s > 0)) ? 45 : 0
+        const prio = sameBore + (95 / (1 + dist * 0.005)) * (ahead > -30 ? 1.0 : 0.45)
+        sink.addPoint(px, py, pz, cr, cg, cb, 200, 82, 0.85, prio, LIGHT_EXTRA)
+      }
+    }
+    for (let d = 24; d <= 348; d += 60) addBay(d, true)
+    for (let d = 408; d <= 5448; d += 120) addBay(d, false)
+    for (let d = 5514; d <= 5814; d += 60) addBay(d, true)
+    for (let d = 900; d <= 5400; d += 900) {
+      if (Math.abs(d - ed) > 700) continue
+      const pierEdge = 9.5
+      const py = bwFloorY(d) + 26.5
+      for (let s = -1; s <= 1; s += 2) {
+        const w = s * pierEdge
+        const px = BW_PX + d * BW_UX + w * BW_VX
+        const pz = BW_PZ + d * BW_UZ + w * BW_VZ
+        sink.addPoint(px, py, pz, 0.14, 1.15, 0.36, 42, 16, 0.9, 75, LIGHT_EXTRA)
+      }
+    }
+  }
   let portalLights: ((sink: LocalLightSink) => void) | null = null
   const updateLocalLights = (v: View) => {
     if (pose.y > SPACE || off.has('lights')) { march.localLights.clear(); return }
@@ -1152,6 +1213,7 @@ async function main() {
     portalLights?.(march.localLights)
     deliveryCtrl?.lights(march.localLights, (performance.now() - started) / 1000)
     emitPlacedLamps(march.localLights)
+    emitTunnelLights(march.localLights, v)
     if (BAY_ON && march.lights > 0.02) {
       const useClust = clusterLightsEnabled && march.localLights.clustered !== null && !off.has('clusterLights')
       const lampRadius = useClust
@@ -3853,7 +3915,7 @@ async function main() {
   if (first && plane) first.during(() => { plane.call(true); return () => plane.call(false) })
   // The page that holds the realm in a frame is told when the place is shown (host.ts), with its boards if it has any.
   if (LOCAL) void nearPicture.then(() => {
-    signboards?.plane?.begin()
+    for (const p of signboards?.planes ?? []) p.begin()
     loading.done()
     tell('ready', { boards: signboards?.listed() ?? [], signs: signs.list().map((s) => ({ id: s.id, kind: s.kind, accepts: s.accepts })) })
     if (LOCAL?.kept?.length && !far) {
@@ -4100,7 +4162,7 @@ async function main() {
           mood: (m) => { if (m) mood.of = { grade: m.grade ? [m.grade[0], m.grade[1]] : null, tint: m.tint ? [m.tint[0], m.tint[1], m.tint[2]] : [1, 1, 1] }; mood.on = !!m },
           notice: (text, ms) => over.notice(text, ms), aspect: () => laid.w / Math.max(1, laid.h),
           watch: (each) => void watchers.add(each), onReset: (each) => void resetting.add(each), base: location.href,
-          canvas, plane: () => signboards?.plane ?? null, calm: () => way?.disarm(), darkBoards: (on) => { if (signboards) signboards.dark = on }, still: firstStill,
+          canvas, plane: () => signboards?.plane ?? null, planes: () => signboards?.planes ?? [], onPlaneClick: (fn) => { if (signboards) signboards.onPlaneClick = fn }, calm: () => way?.disarm(), darkBoards: (on) => { if (signboards) signboards.dark = on }, still: firstStill,
           pieces: falling, hud: over, feet: () => me.feet?.at ?? null, ground: (x, z) => core.feet_at(Math.round(x), Math.round(z)), far: farModel, windowEffect: () => windowEffect, setPortal,
           // The city's sound steps aside for an egg's: taken off the speakers, and put back.
           hush: (on) => {
@@ -4252,6 +4314,8 @@ async function main() {
     map: () => mapSys,
     street: () => streetLife,
     places: () => cachedPlaces,
+    input: controls,
+    view,
     player: () => {
       const r = alive.rider, f = me.feet
       return {
@@ -4304,6 +4368,7 @@ async function main() {
     settings: () => ({ hour, rain: march.rain, fog: marine.strength, graphics: preset, hud: (globalThis as unknown as { engine?: { playHud?: { mode: string | null } } }).engine?.playHud?.mode ?? null }),
     clock: () => folkClock.now(),
     groundAt: (x, z) => core.ground_at(x, z),
+    tunnelY: (x, z) => core.bay_tunnel_y?.(Math.round(x), Math.round(z)) ?? -1_000_000_000,
     topAt: (x, z) => core.top_at(x, z),
     worldKind: (x, y, z) => core.world_kind(x, y, z),
     whereLabel: () => document.querySelector('#where > div')?.textContent?.trim() ?? '',
@@ -4350,7 +4415,7 @@ async function main() {
   })
   feedback = feedbackUi({ hud: over, input: controls, recorder: telemetry })
   // Living things, on a line of their own: every lane adds to the line above.
-  Object.assign((globalThis as unknown as { engine: object }).engine, { alive, stunts: stuntHud, social, car, fineCar, me, tempo, shots: streaks, map: mapSys, summonCar: summonCarNow, wheels: carWheels, smoothing: () => smoothing.size, recorder: telemetry, feedback, gpuLedger: () => gpu.ledger.snapshot(), coreMem: () => typeof inner.core_mem_stat === 'function' ? { packs: inner.core_mem_stat(0), packsBytes: inner.core_mem_stat(1), editsScratchBytes: inner.core_mem_stat(2), groundEditsBytes: inner.core_mem_stat(3), groundBitsSectors: inner.core_mem_stat(4), groundKeptCells: inner.core_mem_stat(5), groundTotalSectors: inner.core_mem_stat(6), fineBufBytes: inner.core_mem_stat(7), wasmBytes: inner.memory.buffer.byteLength } : null, bridgeY: (x: number, z: number, layer = 1) => core.bay_bridge_y?.(Math.round(x), Math.round(z), layer) ?? -1_000_000_000, set: (at: [number, number, number], radius: number, kind: number) => { if (resetInProgress) return; telemetry?.edit({ op: 'set', at, radius, kind }); make(ball(at[0], at[1], at[2], radius, kind), at) }, replayEdit: (e: { op: string; at?: [number, number, number]; radius?: number; spark?: boolean; kind?: number; from?: [number, number, number]; speed?: [number, number, number] }) => { if (resetInProgress) return; if (e.op === 'strike' && e.at) strike(e.at, e.radius ?? force, e.spark ?? sparks); else if (e.op === 'ignite' && e.at) { mover.postMessage({ ignite: e.at, radius: e.radius ?? 4, tick: 0 } satisfies Ask) } else if (e.op === 'shoot' && e.from && e.speed) { mover.postMessage({ ball: { from: e.from, speed: e.speed, radius: e.radius ?? 4, kind: 12 | (5 << 8) } } satisfies Ask); bodies = Math.max(bodies, 1) } else if (e.op === 'cut' && e.at) void cut(e.at, e.radius ?? 44); else if (e.op === 'place' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? (8 | (30 << 8))), e.at); else if (e.op === 'set' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? 0), e.at) } })
+  Object.assign((globalThis as unknown as { engine: object }).engine, { alive, stunts: stuntHud, social, car, fineCar, me, tempo, shots: streaks, map: mapSys, summonCar: summonCarNow, wheels: carWheels, smoothing: () => smoothing.size, recorder: telemetry, feedback, gpuLedger: () => gpu.ledger.snapshot(), coreMem: () => typeof inner.core_mem_stat === 'function' ? { packs: inner.core_mem_stat(0), packsBytes: inner.core_mem_stat(1), editsScratchBytes: inner.core_mem_stat(2), groundEditsBytes: inner.core_mem_stat(3), groundBitsSectors: inner.core_mem_stat(4), groundKeptCells: inner.core_mem_stat(5), groundTotalSectors: inner.core_mem_stat(6), fineBufBytes: inner.core_mem_stat(7), wasmBytes: inner.memory.buffer.byteLength } : null, bridgeY: (x: number, z: number, layer = 1) => core.bay_bridge_y?.(Math.round(x), Math.round(z), layer) ?? -1_000_000_000, tunnelY: (x: number, z: number) => core.bay_tunnel_y?.(Math.round(x), Math.round(z)) ?? -1_000_000_000, set: (at: [number, number, number], radius: number, kind: number) => { if (resetInProgress) return; telemetry?.edit({ op: 'set', at, radius, kind }); make(ball(at[0], at[1], at[2], radius, kind), at) }, replayEdit: (e: { op: string; at?: [number, number, number]; radius?: number; spark?: boolean; kind?: number; from?: [number, number, number]; speed?: [number, number, number] }) => { if (resetInProgress) return; if (e.op === 'strike' && e.at) strike(e.at, e.radius ?? force, e.spark ?? sparks); else if (e.op === 'ignite' && e.at) { mover.postMessage({ ignite: e.at, radius: e.radius ?? 4, tick: 0 } satisfies Ask) } else if (e.op === 'shoot' && e.from && e.speed) { mover.postMessage({ ball: { from: e.from, speed: e.speed, radius: e.radius ?? 4, kind: 12 | (5 << 8) } } satisfies Ask); bodies = Math.max(bodies, 1) } else if (e.op === 'cut' && e.at) void cut(e.at, e.radius ?? 44); else if (e.op === 'place' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? (8 | (30 << 8))), e.at); else if (e.op === 'set' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? 0), e.at) } })
   const scenariosApi = createScenarios((globalThis as unknown as { engine: ScenarioEngine }).engine)
   Object.assign((globalThis as unknown as { engine: object }).engine, { scenarios: scenariosApi })
   if (scenarioAsked) {
@@ -4399,7 +4464,7 @@ async function main() {
     button.type = 'button'; button.textContent = 'Portal'; button.title = 'Open or close a portal (P)'
     button.style.cssText = 'font:600 14px system-ui;padding:10px 14px;border-radius:999px;border:0;background:rgba(20,22,28,.72);color:#fff'
     button.onclick = () => void gate.toggle()
-    // Tab shows the wheel of realms: picking one selects it and opens a window to it; its last entry makes a new realm from words.
+    // Shift+Tab shows the wheel of realms: picking one selects it and opens a window to it; its last entry makes a new realm from words.
     const ring = wheel({
       hud: over, input: controls, realms: realm!, canvas,
       lead: (id) => void gate.lead(id),
@@ -4407,9 +4472,10 @@ async function main() {
     })
     // Stepping in leaves the person free to walk: the line they typed the realm on is put away.
     enterRealm = (id) => { over.line.hide(); realm!.selected = id; void gate.lead(id) }
-    controls.always('Tab', (e) => { e.preventDefault(); void ring.toggle(); return true })
+    // (Shift+Tab: Tab alone is the tool wheel's, play-hud.ts.)
+    controls.always('Tab', (e) => { if (!e.shiftKey) return false; e.preventDefault(); void ring.toggle(); return true })
     const realmsButton = button.cloneNode() as HTMLButtonElement
-    realmsButton.textContent = 'Realms'; realmsButton.title = 'Pick or make a realm (Tab)'
+    realmsButton.textContent = 'Realms'; realmsButton.title = 'Pick or make a realm (Shift+Tab)'
     realmsButton.onclick = () => void ring.toggle()
     // Shown on a desktop too, small in the corner: they say that there are keys for these. Not in a lobby (#526): a
     // door keeps realms for its admins (door.mjs `ROUTES`), who have the keys, and a visitor is shown nothing they

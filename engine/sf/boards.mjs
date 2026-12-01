@@ -87,8 +87,24 @@ export function wrong(raw) {
     if (b.stand !== undefined && !(whole(b.stand) && b.stand.length === 3 && b.does)) say('a board that does something may say where its visitor stands: [x, z] in cells and which way they look, degrees clockwise from north')
   }
   const t = file.banner
-  if (t?.upright !== undefined && (typeof t.upright !== 'object' || 'content' in t.upright)) out.push('the banner\'s upright is the round flown where the picture is taller than wide: any of around, radius, bearing, height, rise, speed, size, start')
-  if (t && !(whole(t.around) && (t.radius > 0 || (whole(t.radius) && t.radius.length === 2 && t.radius.every((v) => v > 0))) && t.height > 0 && t.speed > 0 && whole(t.size) && (typeof t.content?.text === 'string' || typeof t.content?.image === 'string'))) out.push('the banner needs content, around [x, z], radius (one, or [half its length, half its breadth] with a bearing), height, speed and size [long, high]')
+  const checkBanner = (b, label, needsContent) => {
+    if (b?.upright !== undefined && (typeof b.upright !== 'object' || 'content' in b.upright)) out.push(`${label}'s upright is the round flown where the picture is taller than wide: any of around, radius, bearing, height, rise, speed, size, start`)
+    if (b?.dir !== undefined && b.dir !== 1 && b.dir !== -1) out.push(`${label}'s dir is 1 or -1`)
+    if (b?.accent !== undefined && (!Number.isInteger(b.accent) || b.accent < 1 || b.accent > 255)) out.push(`${label}'s accent is a palette colour index (1..255)`)
+    const hasContent = !needsContent || typeof b.content?.text === 'string' || typeof b.content?.image === 'string'
+    if (!(whole(b.around) && (b.radius > 0 || (whole(b.radius) && b.radius.length === 2 && b.radius.every((v) => v > 0))) && b.height > 0 && b.speed > 0 && whole(b.size) && hasContent)) out.push(`${label} needs ${needsContent ? 'content, ' : ''}around [x, z], radius (one, or [half its length, half its breadth] with a bearing), height, speed and size [long, high]`)
+  }
+  if (t) checkBanner(t, 'the banner', true)
+  if (file.banners !== undefined) {
+    if (!Array.isArray(file.banners)) out.push('banners is an array of extra banner planes')
+    else for (const [i, extra] of file.banners.entries()) {
+      const label = `extra banner ${i} (${extra?.id ?? 'no id'})`
+      if (typeof extra?.id !== 'string' || !/^[a-z0-9-]+$/.test(extra.id)) out.push(`${label}: its id is lower-case letters, digits and hyphens`)
+      else if (ids.has(extra.id)) out.push(`${label}: its id is taken`)
+      else ids.add(extra.id)
+      if (extra && typeof extra === 'object') checkBanner(extra, label, false)
+    }
+  }
   return out
 }
 

@@ -46,8 +46,8 @@ coarse pointer exists even while a pad is in hand.
   already reports no held keys in a text mode, and `gamepad.ts` suppresses buttons while `isText()`).
 
 **Spot the root mistake.** A literal `'KeyX'`, `' '` or a pad index outside the table; a prompt string with a
-key name typed into it. Today `phone.ts` titles its key `Open Phone (↑ / P)` while only `ArrowUp` opens it, and
-`P` is `OWN`'s portal.
+key name typed into it. Today `play-hud.ts` `say` prints `[B] Fly` while pad B flies down, and `keys.ts` `OWN`
+still labels `KeyP` as the portal though in San Francisco P opens the phone (`main.ts`, inside `if (!far)`).
 
 ## Remapping
 

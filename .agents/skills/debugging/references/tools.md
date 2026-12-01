@@ -28,7 +28,9 @@ throttled watchers, never a soak.
 - **Crash black box.** A breadcrumb in `localStorage` (`CRASH_STORAGE_KEY = 'vw.crashbox.v1'`) every
   `CRASH_HEARTBEAT_MS = 2000`, at most 8 KB and 20 notable events, marked clean on `pagehide` or hidden. A
   breadcrumb not marked clean becomes a critical `unclean_exit` on the next boot (#296). This is how an iPhone tab
-  killed by jetsam still tells us what led up to it.
+  killed by jetsam *while in view* still tells us what led up to it. A tab killed while hidden was already marked
+  clean when it was hidden, so it leaves no `unclean_exit` (#395). Device loss is not an anomaly either: `frame()`
+  returns on `lost` before the recorder runs (#392).
 - **Where traces go.** `flush` posts a `SessionTrace` to `/api/session`; `report` (F8, `/bug`) posts a
   `FeedbackPayload` with a JPEG of the canvas to `/api/feedback`. `engine/inbox.mjs` keeps them under
   `~/.village/engine/inbox/`. Static `LOCAL` builds send nothing unless `?telemetry=1`.
@@ -82,6 +84,13 @@ How to drive them is in `game-studio`. For debugging:
 - `game_debug`: pause, `stepFrames` (1 to 120 frames, then pause again), render flag bits (`shadows` 1,
   `mirrors` 2, `heat` 4), and `recoreUrl` to hot-swap `core.wasm`. Its description also promises a plugin reload
   it does not do; `game_worktree_verify` does that.
+- **"Settled" means no blast replies pending, not a built world.** `engine.settling` is `waiting > 0`, so
+  `game_wait_for {settled}`, `game_assert {settled}` and `game_session_spawn waitSettled` can pass with sectors
+  still missing (#391). Wait for `world.stats` `wanted === 0 && stale === 0` as `test/kit.mjs` `still()` does.
+- **Verify what a tool says it did.** As of #391, `game_worktree_verify` on a plugins-only change reloads the
+  main checkout's plugins, a hot-swapped core is dropped after three maker failures, `recore` leaves the mover
+  on the old core, and `ignite`/`place` ignore `at` while returning `ok`. Read back the effect (a pick, a stat, a
+  frame) before trusting an `ok`.
 - `game_frame` with `mode: 'heat'` (march step count) or `'farIds'` (far building and face ids in false colour).
 - `game_eval`: any JS on a headless session; only dotted paths and comparisons on a live tab.
 - `game_record_start` / `game_record_stop`: WebM of the canvas, 5 to 60 fps.

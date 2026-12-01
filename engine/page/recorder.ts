@@ -722,6 +722,7 @@ export interface RecorderDeps {
   settings: () => { hour: number | null; rain: number; fog: number; graphics: string; hud: string | null }
   clock: () => number
   groundAt: (x: number, z: number) => number
+  tunnelY?: (x: number, z: number) => number
   topAt: (x: number, z: number) => number
   worldKind: (x: number, y: number, z: number) => number
   whereLabel: () => string
@@ -839,6 +840,28 @@ const ANOMALIES_MAX = 120
 const GAPS_MAX = 600
 const STUCK_SECONDS = 2.5
 const STUCK_CELLS = 3.5 // 0.35 m
+
+/** Where someone holding a move began to go nowhere, and for how long (seconds of the world's own time). */
+export type StuckClock = { origin: [number, number] | null; elapsed: number }
+
+/**
+ * One look at someone holding a move (#304, cluster c8e58faf9b): `seconds` is how much of the world's time went by
+ * since the last look, not the wall's. The world steps at most 0.1 s a frame (main.ts `fallOn`, steer.ts
+ * `stepFrameClock`), so at 2 fps a car pressed for 3 s of the wall's time has been pressed for 0.6 s of its own, and
+ * told back for 1.1 s it has backed for 0.2 s: too soon to call stuck. Says how long, and how far (cells), when it has
+ * gone nowhere for `STUCK_SECONDS`, and starts again; else null.
+ */
+export function stuckFor(s: StuckClock, at: [number, number], seconds: number): { seconds: number; moved: number } | null {
+  if (!s.origin) { s.origin = at; s.elapsed = 0; return null }
+  const moved = Math.hypot(at[0] - s.origin[0], at[1] - s.origin[1])
+  if (moved >= STUCK_CELLS) { s.origin = at; s.elapsed = 0; return null }
+  s.elapsed += seconds
+  if (s.elapsed < STUCK_SECONDS) return null
+  const was = s.elapsed
+  s.origin = at
+  s.elapsed = 0
+  return { seconds: was, moved }
+}
 const INPUT_LOCKUP_FLY_S = 2.0
 const INPUT_LOCKUP_PLAY_S = 3.0
 const STUCK_THUMB_S = 10.0
@@ -948,8 +971,9 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   }
 
   // Stuck / solid / overlap / flip / explosion / input-lockup / ped / memory persistence trackers
-  let stuckOrigin: [number, number] | null = null
-  let stuckElapsed = 0
+  const stuck: StuckClock = { origin: null, elapsed: 0 }
+  // The world's own time since the last watch: the frames' steps, each at most 0.1 s, as the world steps (#304).
+  let worldSinceWatch = 0
   let solidElapsed = 0
   let flippedElapsed = 0
   let lastRidePos: { id: number; at: [number, number, number] } | null = null
@@ -1305,7 +1329,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     })
   }
 
-  const checkAnomalies = (dt: number, now: number, cars: VehicleSnap[]) => {
+  const checkAnomalies = (dt: number, now: number, cars: VehicleSnap[], worldDt = dt) => {
     const p = deps.perf()
     const stats = deps.worldStats()
     const mend = deps.mended()
@@ -1365,9 +1389,11 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     if (f || rw) {
       const cx = Math.round(center[0]), cz = Math.round(center[2])
       const ground = deps.groundAt(cx, cz)
+      const tunnel = deps.tunnelY?.(cx, cz) ?? -1_000_000_000
+      const inTunnel = tunnel > -1_000_000 && center[1] >= tunnel - 15
       const topMat = deps.topAt(cx, cz) & 15
       const isWater = topMat === 13 || ground <= 2
-      if (center[1] < -500 || (!isWater && Number.isFinite(ground) && center[1] < ground - 30)) {
+      if (center[1] < -500 || (!isWater && !inTunnel && Number.isFinite(ground) && center[1] < ground - 30)) {
         pushAnomaly(
           'fell_under_ground',
           'critical',
@@ -1409,45 +1435,30 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       const holdingMove = MOVE_KEYS.some((k) => deps.input.held(k)) || Math.hypot(stick[0], stick[1]) > 0.4
       const handbraking = !!riding && (deps.input.held('Space') || (deps.alive.telemetry?.burnout ?? 0) > 0.1)
       if (holdingMove && !handbraking) {
-        if (!stuckOrigin) {
-          stuckOrigin = [center[0], center[2]]
-          stuckElapsed = 0
-        } else {
-          const moved = Math.hypot(center[0] - stuckOrigin[0], center[2] - stuckOrigin[1])
-          if (moved >= STUCK_CELLS) {
-            stuckOrigin = [center[0], center[2]]
-            stuckElapsed = 0
-          } else {
-            stuckElapsed += dt
-            if (stuckElapsed >= STUCK_SECONDS) {
-              pushAnomaly(
-                'player_stuck',
-                'high',
-                `${riding ? `Vehicle "${riding.name}"` : 'Player'} stuck for ${stuckElapsed.toFixed(1)} s while holding movement input`,
-                {
-                  seconds: r1(stuckElapsed),
-                  movedCells: r1(moved),
-                  riding: !!riding,
-                  vehicle: riding?.name ?? null,
-                  held: TRACKED_KEYS.filter((k) => deps.input.held(k)),
-                  around: sampleVoxelAround(center),
-                },
-                center,
-                'player_stuck',
-                6000,
-              )
-              stuckElapsed = 0
-              stuckOrigin = [center[0], center[2]]
-            }
-          }
+        const went = stuckFor(stuck, [center[0], center[2]], worldDt)
+        if (went) {
+          pushAnomaly(
+            'player_stuck',
+            'high',
+            `${riding ? `Vehicle "${riding.name}"` : 'Player'} stuck for ${went.seconds.toFixed(1)} s while holding movement input`,
+            {
+              seconds: r1(went.seconds),
+              movedCells: r1(went.moved),
+              riding: !!riding,
+              vehicle: riding?.name ?? null,
+              held: TRACKED_KEYS.filter((k) => deps.input.held(k)),
+              around: sampleVoxelAround(center),
+            },
+            center,
+            'player_stuck',
+            6000,
+          )
         }
       } else {
-        stuckOrigin = null
-        stuckElapsed = 0
+        stuck.origin = null
       }
     } else {
-      stuckOrigin = null
-      stuckElapsed = 0
+      stuck.origin = null
     }
 
     // 9. Input lockup detector (sustained movement input with exact zero pose change, stuck touch thumb, or held keys while blurred)
@@ -1681,8 +1692,11 @@ export function createRecorder(deps: RecorderDeps): Recorder {
 
         // Street vehicle floating in mid-air or sunk deep into terrain (ignore unloaded BED = -30 terrain squares)
         if (a.kind === 'traffic' || a.kind === 'parked') {
-          const g = deps.groundAt(Math.round(a.x), Math.round(a.z))
-          const topMat = deps.topAt(Math.round(a.x), Math.round(a.z)) & 15
+          const rx = Math.round(a.x), rz = Math.round(a.z)
+          const rawG = deps.groundAt(rx, rz)
+          const tunY = deps.tunnelY?.(rx, rz) ?? -1_000_000_000
+          const g = tunY > -1_000_000 && a.y < rawG - 10 ? tunY : rawG
+          const topMat = deps.topAt(rx, rz) & 15
           if (Number.isFinite(g) && g > -25 && topMat !== 13) {
             const dy = a.y - g
             if (dy < -8) {
@@ -2021,6 +2035,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     frame(dt, gapMs, now) {
       if (!enabled) return
       frames++
+      worldSinceWatch += dt
       const p = deps.perf()
       const perfNow = performance.now()
       const heldNow = isHeld(perfNow)
@@ -2113,6 +2128,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         }
         if (wantKey) {
           const watchDt = lastWatchMs > 0 ? Math.min(1, (now - lastWatchMs) / 1000) : dt
+          const worldDt = Math.min(watchDt, worldSinceWatch)
+          worldSinceWatch = 0
           lastKeyMs = now
           lastWatchMs = now
           const stats = deps.worldStats()
@@ -2156,7 +2173,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           })
           if (keyframes.length > KEYFRAMES_MAX) keyframes.shift()
 
-          checkAnomalies(watchDt, now, cars)
+          checkAnomalies(watchDt, now, cars, worldDt)
         }
       }
 
@@ -2514,8 +2531,9 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       crashes = 0
       nearMisses = 0
       drivenIds.clear()
-      stuckOrigin = null
-      stuckElapsed = 0
+      stuck.origin = null
+      stuck.elapsed = 0
+      worldSinceWatch = 0
       solidElapsed = 0
       flippedElapsed = 0
       lastRidePos = null

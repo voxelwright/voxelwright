@@ -247,6 +247,12 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
     const fx = ctx.front[0], fz = ctx.front[2]
     const rx = -fz, rz = fx
     const tall = ctx.visualBox[4] - ctx.visualBox[1]
+    // Underground (e.g. Broadway Tunnel beneath Russian Hill): surface `deps.ground` sits tens of metres above the car;
+    // ignore the surface floor clamp so tunnel ceiling/wall collision (`clearMulti`) keeps the lens inside the bore (#352).
+    const floorMin = (x: number, z: number, pad: number) => {
+      const g = deps.ground(x / M, z / M) * M
+      return g > ctx.at[1] + 25 ? -1e9 : g + pad
+    }
     const target: [number, number, number] = [ctx.at[0] + fx * len * 0.08, ctx.at[1] + tall * 0.28, ctx.at[2] + fz * len * 0.08]
 
     if (kind === 'fender') {
@@ -255,8 +261,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const sideDist = (wide * 0.85 + 13) * side
       const x = ctx.at[0] + fx * fwdDist + rx * sideDist
       const z = ctx.at[2] + fz * fwdDist + rz * sideDist
-      const g = deps.ground(x / M, z / M) * M
-      const y = Math.max(ctx.at[1] - tall * 0.06 + 4.5, g + 4.5)
+      const y = Math.max(ctx.at[1] - tall * 0.06 + 4.5, floorMin(x, z, 4.5))
       return { pos: [x, y, z], target: [ctx.at[0] - fx * len * 0.08, ctx.at[1] + tall * 0.24, ctx.at[2] - fz * len * 0.08], fovBias: 2, roll: -0.024 * side }
     }
 
@@ -273,22 +278,23 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const curb = (wide * 0.7 + 34) * side
       const x = ctx.at[0] + vx * lead + vrx * curb
       const z = ctx.at[2] + vz * lead + vrz * curb
-      const g = deps.ground(x / M, z / M) * M
-      const y = Math.max(ctx.at[1] + 8, g + 14)
+      const y = Math.max(ctx.at[1] + 8, floorMin(x, z, 14))
       return { pos: [x, y, z], target, fovBias: -4, roll: 0 }
     }
 
     if (kind === 'heli') {
-      // Sweeping helicopter chase: elevated aerial orbit framing car + SF hills/skyline.
-      const angle = side * (0.42 + (sweep - 0.5) * 0.58)
-      const dist = 165 + len * 1.15
-      const backX = -fx * Math.cos(angle) + rx * Math.sin(angle)
-      const backZ = -fz * Math.cos(angle) + rz * Math.sin(angle)
-      const x = ctx.at[0] + backX * dist
-      const z = ctx.at[2] + backZ * dist
-      const g = deps.ground(x / M, z / M) * M
-      const y = Math.max(ctx.at[1] + 95 + Math.sin(sweep * Math.PI) * 20, g + 65)
-      return { pos: [x, y, z], target: [ctx.at[0] + fx * len * 0.35, ctx.at[1] + tall * 0.2, ctx.at[2] + fz * len * 0.35], fovBias: -6, roll: 0.015 * side }
+      // Sweeping helicopter chase: elevated aerial orbit framing car + SF hills/skyline (stayed low if underground).
+      const underground = deps.ground(ctx.at[0] / M, ctx.at[2] / M) * M > ctx.at[1] + 25
+      if (!underground) {
+        const angle = side * (0.42 + (sweep - 0.5) * 0.58)
+        const dist = 165 + len * 1.15
+        const backX = -fx * Math.cos(angle) + rx * Math.sin(angle)
+        const backZ = -fz * Math.cos(angle) + rz * Math.sin(angle)
+        const x = ctx.at[0] + backX * dist
+        const z = ctx.at[2] + backZ * dist
+        const y = Math.max(ctx.at[1] + 95 + Math.sin(sweep * Math.PI) * 20, floorMin(x, z, 65))
+        return { pos: [x, y, z], target: [ctx.at[0] + fx * len * 0.35, ctx.at[1] + tall * 0.2, ctx.at[2] + fz * len * 0.35], fovBias: -6, roll: 0.015 * side }
+      }
     }
 
     // 'hero': Low, tight rear-quarter sweeping chase framing exhaust, flank, and SF skyline ahead.
@@ -298,8 +304,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
     const backZ = -fz * Math.cos(angle) + rz * Math.sin(angle)
     const x = ctx.at[0] + backX * dist
     const z = ctx.at[2] + backZ * dist
-    const g = deps.ground(x / M, z / M) * M
-    const y = Math.max(ctx.at[1] + tall * 0.36 + 3.2, g + 4.8)
+    const y = Math.max(ctx.at[1] + tall * 0.36 + 3.2, floorMin(x, z, 4.8))
     return { pos: [x, y, z], target: [ctx.at[0] + fx * len * 0.22, ctx.at[1] + tall * 0.32, ctx.at[2] + fz * len * 0.22], fovBias: 0, roll: 0.022 * side }
   }
 
@@ -708,9 +713,11 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const headPos: [number, number, number] = [at[0], at[1] + size[1] / 2 + 5, at[2]]
       const eyeWantX = at[0] - look[0] * backM * M + sideX * chaseSideM * M
       const eyeWantZ = at[2] - look[2] * backM * M + sideZ * chaseSideM * M
+      const chaseSurf = deps.ground(eyeWantX / M, eyeWantZ / M) * M
+      const chaseFloor = chaseSurf > at[1] + 25 ? -1e9 : chaseSurf + 4.5
       const chaseWantY = Math.max(
         at[1] + (curUpOff + roofClear + pivotVertM) * M,
-        deps.ground(eyeWantX / M, eyeWantZ / M) * M + 4.5,
+        chaseFloor,
       )
       const chaseOff: [number, number, number] = [eyeWantX - headPos[0], chaseWantY - headPos[1], eyeWantZ - headPos[2]]
       const chaseRoom = curMountMix < 0.99 ? clearMulti(headPos, chaseOff, dt) : 1
@@ -734,7 +741,8 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
         const local = localPoint(visualBox, frontAxis, mountFwd, mountUp, 0)
         const mounted = ctx.place(local)
         if (mounted) {
-          const minGround = deps.ground(mounted[0] / M, mounted[2] / M) * M + 3.2
+          const mountSurf = deps.ground(mounted[0] / M, mounted[2] / M) * M
+          const minGround = mountSurf > at[1] + 25 ? -1e9 : mountSurf + 3.2
           const mx = mounted[0], my = Math.max(mounted[1], minGround), mz = mounted[2]
           if (curMountMix >= 0.995) {
             finalPos = [mx, my, mz]

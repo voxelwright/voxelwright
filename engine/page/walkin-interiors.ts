@@ -674,11 +674,15 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
 
   const isTouch = () => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
 
+  // While a cue is up, E is a mode over the tools' (pushed with the cue, so it is above them): it never also opens the wheel.
+  let cueKeys: (() => void) | null = null
   const clearCue = () => {
     activeCue?.remove()
     activeCue = null
     cueKey = ''
     lastAction = null
+    cueKeys?.()
+    cueKeys = null
   }
 
   const clearMarkers = () => {
@@ -879,17 +883,6 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     return shop
   }
 
-  // Listen for KeyE interaction while physically standing inside a walk-in store
-  if (typeof window !== 'undefined') {
-    window.addEventListener('keydown', (e) => {
-      if (e.code !== 'KeyE' || e.repeat || !currentInside || !lastAction) return
-      const tag = (e.target as HTMLElement | null)?.tagName
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return
-      e.preventDefault()
-      lastAction()
-    })
-  }
-
   const frame = (
     dt: number,
     player: { x: number; y: number; z: number; yaw: number; onFoot: boolean; driving: boolean },
@@ -1056,6 +1049,14 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
         lastAction = wantAct
         const pos = wantAt, act = wantAct
         activeCue = opts.hud.cue(wantText, () => pos, act)
+        cueKeys = opts.input.push({
+          name: 'walk-in',
+          key: (code, e) => {
+            if (code !== 'KeyE' || e.repeat || !currentInside || !lastAction) return false
+            lastAction()
+            return true
+          },
+        })
       }
     }
   }

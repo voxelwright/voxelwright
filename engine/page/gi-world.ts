@@ -99,9 +99,25 @@ fn voxHash3i(c: vec3i, seed: u32) -> f32 {
   return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0;
 }
 
+struct VoxWindowGlow { power: f32, tint: vec3f }
 fn voxLitWindow(fine: vec3i) -> f32 {
   let w = voxHash3i(vec3i(fine.x >> 4u, fine.y / 30, fine.z >> 4u), 23u);
   return smoothstep(0.7, 0.72, w) * (0.35 + 0.65 * fract(w * 17.0));
+}
+fn voxWindowGlow(ci: u32, fine: vec3i) -> VoxWindowGlow {
+  if (ci >= 248u) {
+    if (ci == 248u) { return VoxWindowGlow(0.0, vec3f(0.0)); }
+    if (ci == 249u) { return VoxWindowGlow(0.45, vec3f(1.0, 0.64, 0.30)); }
+    if (ci == 250u) { return VoxWindowGlow(0.68, vec3f(1.0, 0.68, 0.36)); }
+    if (ci == 251u) { return VoxWindowGlow(0.90, vec3f(1.0, 0.74, 0.42)); }
+    if (ci == 252u) { return VoxWindowGlow(0.78, vec3f(1.0, 0.82, 0.56)); }
+    if (ci == 253u) { return VoxWindowGlow(0.72, vec3f(0.64, 0.80, 1.0)); }
+    if (ci == 254u) { return VoxWindowGlow(0.84, vec3f(1.0, 0.76, 0.46)); }
+    return VoxWindowGlow(1.00, vec3f(1.0, 0.84, 0.58));
+  }
+  let win = max(voxLitWindow(fine), select(0.0, 0.8, ci == 146u));
+  let warm = mix(vec3f(1.0, 0.66, 0.34), vec3f(0.62, 0.78, 1.0), step(0.93, fract(win * 91.0)));
+  return VoxWindowGlow(win, warm);
 }
 
 fn isAirKind(k: u32) -> bool {
@@ -226,15 +242,14 @@ fn cs_voxelize_world(@builtin(global_invocation_id) gid: vec3u) {
             if (st == 0u) { continue; }
             let sci = (sk >> 8u) & 255u;
             let sm = looks.material[st];
-            let sAlb = select(sm.colour, looks.palette[sci].rgb, sci != 0u);
+            let sAlb = select(sm.colour, looks.palette[sci].rgb, sci != 0u && !(st == 11u && sci >= 248u));
             if (st == 11u) {
               if (dark > 0.08) {
                 let sfine = (w * 8) + vec3i(sx * 4 + 2, sy * 4 + 2, sz * 4 + 2);
-                let win = max(voxLitWindow(sfine), select(0.0, 0.8, sci == 146u));
-                if (win > 0.05) {
-                  let warm = mix(vec3f(1.0, 0.66, 0.34), vec3f(0.62, 0.78, 1.0), step(0.93, fract(win * 91.0)));
-                  glassWin = max(glassWin, win);
-                  glassWarm = warm;
+                let vwg = voxWindowGlow(sci, sfine);
+                if (vwg.power > 0.05) {
+                  glassWin = max(glassWin, vwg.power);
+                  glassWarm = vwg.tint;
                 }
               }
             } else {
@@ -280,16 +295,15 @@ fn cs_voxelize_world(@builtin(global_invocation_id) gid: vec3u) {
   if (!handledSub && stuff != 0u) {
     let ci = (kind >> 8u) & 255u;
     let m = looks.material[stuff];
-    albedo = select(m.colour, looks.palette[ci].rgb, ci != 0u);
+    albedo = select(m.colour, looks.palette[ci].rgb, ci != 0u && !(stuff == 11u && ci >= 248u));
     if (stuff == 11u) {
       // Glass: transparent in daytime so sunlit windows pass daylight indoors; warm emissive on lit panes at night.
       if (dark > 0.08) {
         let fine = w * casVoxel;
-        let win = max(voxLitWindow(fine), select(0.0, 0.8, ci == 146u));
-        if (win > 0.05) {
-          let warm = mix(vec3f(1.0, 0.66, 0.34), vec3f(0.62, 0.78, 1.0), step(0.93, fract(win * 91.0)));
+        let vwg = voxWindowGlow(ci, fine);
+        if (vwg.power > 0.05) {
           opacity = 0.9;
-          emissive = warm * (win * dark * 1.35);
+          emissive = vwg.tint * (vwg.power * dark * 1.35);
         }
       }
     } else if (stuff == 15u) {
