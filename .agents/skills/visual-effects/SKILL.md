@@ -16,8 +16,9 @@ draws it is in scope here.
 Every number comes from a source that was opened and is listed in [sources.md](sources.md), or from our code as of
 the date above. Depth lives in `references/`; read only what the task needs:
 
-- [references/facts.md](references/facts.md): every effect system, its caps, draw order, blending, clocks, lights,
-  budgets and switches, by symbol. **Read this first.**
+- [references/facts.md](references/facts.md): what no single effect file tells you: the systems and how they are
+  fed, where each draws relative to the others, which clock each runs on, light and brightness against bloom, state
+  that outlives an effect, and what is unused. **Read this first**, then the code.
 - [references/particles.md](references/particles.md): fill rate, blending, soft particles, sorting, TAA, budgets,
   GPU simulation, collisions.
 - [references/smoke-and-fire.md](references/smoke-and-fire.md): grids and stable fluids, billows, explosions as
