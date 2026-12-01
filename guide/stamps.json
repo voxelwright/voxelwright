@@ -29,6 +29,7 @@
   ".agents/skills/technology-grounding/SKILL.md": {"verified":"d275af1c4ec25f6efc898f9e37606571023eeed1","sources":{"AGENTS.md":"370a8eb9c2a3773ac4ab07277fdce3d6"}},
   ".agents/skills/tsl-stylised-post/SKILL.md": {"verified":"d275af1c4ec25f6efc898f9e37606571023eeed1","sources":{"home/package.json":"d5fdb6e198dee4c3d04f8eca0f9da40c","home/src/plugins/postfx.ts":"c2d3d5e725ae0333786587b01675d2a5"}},
   ".agents/skills/ui-craft/SKILL.md": {"verified":"d275af1c4ec25f6efc898f9e37606571023eeed1","sources":{"AGENTS.md":"e0d62ce46cbc2a9e9e70879b22911108","engine/kit/tools/physical-specimens.mjs":"a8cb2999ab8163ed359f746c79986692"}},
+  ".agents/skills/vehicle-dynamics/SKILL.md": {"verified":"a74e57ff3b292b9191366ee30a677cd422dcf3b8","sources":{"engine/core/src/bodies.rs":"36727ae5cffc7a1662cccf0d0485b928","engine/core/src/bodies/living.rs":"c51f396bceff8a3fd1b9825631909fbb","engine/page/mover.ts":"55ddbff2fc801ee37ac284217a6c9dbd"}},
   ".agents/skills/village-home-stack/SKILL.md": {"verified":"d275af1c4ec25f6efc898f9e37606571023eeed1","sources":{"home/package.json":"d1d16efa99869ae127bb5567d2e41775"}},
   ".agents/skills/voxel-world/SKILL.md": {"verified":"d275af1c4ec25f6efc898f9e37606571023eeed1","sources":{"home/src/engine/voxels.ts":"16888f9938e682ae371e0c72848b40e0"}},
   ".agents/skills/web-audio-voice/SKILL.md": {"verified":"d275af1c4ec25f6efc898f9e37606571023eeed1","sources":{"home/src/voice/context.ts":"38bd4e06255b842bd2fc919b2895a425","home/package.json":"5764d2ed2c14ac63911bbbd72871933c"}},
