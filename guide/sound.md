@@ -310,7 +310,7 @@ When a pre-generated AI audio pack is present in `engine/page/sound/ai/manifest.
   # Preview fal.ai ElevenLabs SFX v3 catalog (~$0.50 for all 16 seamless beds + 101 bespoke SFX)
   node engine/sound/generate-ai-audio.mjs --provider fal --dry-run
 
-  # Generate all beds and SFX via fal.ai (uses FAL_KEY or macOS Keychain `village-fal`)
+  # Generate all beds and SFX via fal.ai (uses FAL_KEY or the OS keyring `village-fal`: macOS Keychain or Linux `secret-tool`)
   node engine/sound/generate-ai-audio.mjs --provider fal
 
   # Generate place music & car radio tracks via Gemini Interactions API (Lyria 3 Clip / Pro)
