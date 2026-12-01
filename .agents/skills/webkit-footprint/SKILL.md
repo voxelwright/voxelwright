@@ -43,16 +43,18 @@ Mac too, WebGPU memory is WebContent's.
 
 - **Footprint of any same-user process:** `proc_pid_rusage(pid, RUSAGE_INFO_V4, …)` gives
   `ri_phys_footprint` and `ri_lifetime_max_phys_footprint` (the true peak between samples). No root.
-  `footprint -p` and `vmmap` need a task port, which WebKit's hardened processes refuse.
+  `footprint -p <pid>` and `vmmap --summary <pid>` also work on a WebContent process without root (probed),
+  and say what the footprint is made of; they are slower, so the host samples by `proc_pid_rusage`.
 - **The WebContent pid:** `WKWebView` key `_webProcessIdentifier` (private, read by KVC). Read it
   again each second; a change means the process ended (`webViewWebContentProcessDidTerminate` says so too).
 - **The GPU pid:** the `com.apple.WebKit.GPU.xpc` process that was not running before the host made its
   first web view. Take the set before `NSApplication` and the web view exist, because the web view may start
   the GPU process when it is made.
 - **A page that keeps drawing:** the window must be on screen (`orderFrontRegardless`, level `.floating`),
-  and the app holds `ProcessInfo.beginActivity(.userInitiated, .latencyCritical)`. An accessory app's
-  `orderFront(nil)` left the window off screen, and `requestAdapter()` gave null in 2 of 3 early probes.
-  With the window on screen, 5 of 5 cold launches got an adapter.
+  and the app holds `ProcessInfo.beginActivity` with system and display sleep disabled. An early probe
+  (an accessory app, `orderFront(nil)`, asking at 3 s) got a null adapter in 2 of 3 runs, for a reason not
+  found. The host as it is got an adapter 12 of 12 times (5 cold launches, 7 boots of SF). The check also
+  asserts that every minute drew frames and that the page was never hidden.
 - **The phone shape:** a document-start user script makes `maxTouchPoints` 5, `hardwareConcurrency` 4,
   `screen` 440 x 956 and `devicePixelRatio` 3, and sets an iPhone user agent. page/bay.ts `tierOf` then
   says `phone`. The window is 440 x 755. CSS `pointer: coarse` stays the Mac's.

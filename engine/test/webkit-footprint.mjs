@@ -34,12 +34,14 @@ const MB = 1 << 20
 /** What jetsam allows a WebContent process on the owner's iPhone (its JetsamEvent, #255). */
 export const LIMIT_MB = 2048
 /**
- * The most the WebContent process may hold at any moment in `--guard` (MiB): 2048 less 408. What the margin is for,
- * measured on main at 6df6de19 (November 30, 2026): one run to the next differs by about 155 MB at the
- * same moment (the most in the first 2.5 minutes was 1577, 1695 and 1731 MB in three runs); ten minutes of driving
- * held 80 MB more than the guard's first minutes did (1695 to 1773 MB, still rising); and about 170 MB is kept for
- * what the Mac's WebKit does not count as the phone's does (its malloc and compositor), which no reading from a
- * phone has yet measured. A build over this is one a phone may lose its tab on within a session.
+ * The most the WebContent process may hold at any moment in `--guard` (MiB): 2048 less 408. Measured on main at
+ * 6df6de19 and on the phone budget fix (4e3b1a88), November 30, 2026: one run to the next differs by about 155 MB
+ * at the same moment (the most in the first 2.5 minutes was 1577, 1695 and 1731 MB in three runs); about 170 MB is
+ * kept for what the Mac's WebKit does not count as the phone's does (its malloc, its compositor), which no reading
+ * from a phone has yet measured; and about 80 MB for the minute or two after the guard's play.
+ * It does not bound the climb with distance: both builds held about 100 MB more for each kilometre driven over the
+ * 4 km measured (main 1413 MB at 1 km to 1769 MB at 3.5 km; the fix 955 to 1175 MB). The guard drives under 2 km;
+ * `--minutes 10` prints the footprint by distance and shows the climb.
  */
 export const BUDGET_MB = 1640
 const GUARD_MINUTES = 4
@@ -267,18 +269,22 @@ while (Date.now() < driveEnd && !page.gone) {
 await page.evaluate(() => globalThis.__drive?.stop?.()).catch(() => {})
 const drove = rows.filter((r) => r.drive).at(-1)?.drive ?? null
 
+let played = null
 if (rockets && !page.gone) {
   phase = 'rockets'
-  await page.evaluate(async () => {
-    const e = globalThis.engine, sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+  played = await page.evaluate(async () => {
+    const e = globalThis.engine, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), blasts0 = e.recorder?.summary?.().blasts ?? 0
+    const shown = () => !!document.querySelector('#realm .sky')?.checkVisibility({ visibilityProperty: true, opacityProperty: true })
     if (e.alive.riding) e.alive.mount(null)
     await sleep(600)
     for (let k = 0; k < 16; k++) { e.pose.yaw = (k * Math.PI * 2) / 16; e.pose.pitch = 0.12; const hit = await e.pick(0, 0).catch(() => null); if (hit && hit.t > 60 && hit.t < 420) break }
     e.pickTool(9)
     for (let i = 0; i < 6; i++) { e.pose.yaw += (Math.random() - 0.5) * 0.25; e.pose.pitch = 0.05 + Math.random() * 0.2; e.input.use(); await sleep(1400) }
     // Settings while the rubble falls, and again once it lies.
-    for (let i = 0; i < 2; i++) { e.realmControls.fold(false); await sleep(1500); e.realmControls.fold(true); await sleep(2500) }
-  }, null, 120_000).catch((x) => console.log(`  rockets: ${x.message}`))
+    let opened = 0
+    for (let i = 0; i < 2; i++) { e.realmControls.fold(false); await sleep(1500); if (shown()) opened++; e.realmControls.fold(true); await sleep(2500) }
+    return { blasts: (e.recorder?.summary?.().blasts ?? 0) - blasts0, opened }
+  }, null, 120_000).catch((x) => ({ error: x.message }))
   say(rows.at(-1))
 }
 phase = 'settled'; await sleep(20_000); say(rows.at(-1))
@@ -312,6 +318,12 @@ const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 check(!page.gone, `the WebContent process lived through the play${page.gone ? ` (it ended at ${page.gone.at})` : ''}`)
 check(!last?.failed, 'the picture kept drawing')
+// A page that stops drawing holds less: every minute drew, and the page was never hidden.
+const minutesOf = new Map()
+for (const r of rows.filter((r) => r.frames != null)) { const k = Math.floor(r.t / 60), was = minutesOf.get(k); minutesOf.set(k, was ? [was[0], r] : [r, r]) }
+const fps = [...minutesOf.values()].filter(([a, b]) => b.t - a.t >= 20).map(([a, b]) => (b.frames - a.frames) / (b.t - a.t))
+check(fps.length > 0 && Math.min(...fps) >= 10 && rows.every((r) => r.visible == null || r.visible === 'visible'), `the page drew all along (${fps.length ? `${Math.round(Math.min(...fps))} to ${Math.round(Math.max(...fps))}` : 'no'} frames a second by the minute, never hidden)`)
+if (rockets) check(!played?.error && played?.blasts >= 4 && played?.opened >= 2, `the rockets were fired and Settings opened (${JSON.stringify(played)})`)
 check((drove?.metres ?? 0) >= minutes * 60 * 3, `the car was driven (${((drove?.metres ?? 0) / 1000).toFixed(2)} km in ${minutes} min, ${drove?.resets ?? 0} times set back on the road; at least ${(minutes * 0.18).toFixed(2)} km)`)
 if (guard) check((peak?.max ?? Infinity) <= BUDGET_MB * MB, `WebContent's footprint at most ${BUDGET_MB} MB at any moment (most ${mb(peak?.max ?? 0)} MB; jetsam's limit ${LIMIT_MB} MB)`)
 if (failures.length) { console.error(`FAILED\n  ${failures.join('\n  ')}`); end(1) } else { console.log('webkit-footprint: ok'); end(0) }

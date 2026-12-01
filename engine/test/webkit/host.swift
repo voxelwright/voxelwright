@@ -41,7 +41,7 @@ let before = gpuPids()
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 // Never napped or throttled: a page in a window no one looks at draws less and so holds less.
-let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled, .latencyCritical], reason: "measuring a page")
+let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled, .idleDisplaySleepDisabled, .latencyCritical], reason: "measuring a page")
 let width = Double(opt("width") ?? "440")!, height = Double(opt("height") ?? "755")!
 let config = WKWebViewConfiguration()
 config.websiteDataStore = .nonPersistent()
