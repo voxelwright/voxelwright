@@ -678,7 +678,7 @@ const SIDE_MOST = 256, BODY_SIDE_MOST = 96, OUT = 8
 /** The most a stranger's whole record may be, bytes of JSON: the fields the maker sends, each well under `FIELD_MOST`. */
 const STRANGER_RECORD_MOST = 24576
 /** What of a living thing's controls a stranger may say (the world's process writes `rest` and `driven`). */
-const CONTROL_KEYS = ['scheme', 'motor', 'seats', 'size', 'eye', 'fine']
+const CONTROL_KEYS = ['scheme', 'motor', 'seats', 'size', 'eye', 'fine', 'bare']
 const within = (v, [lo, hi]) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi
 const near3 = (p, size, out) => Array.isArray(p) && p.length === 3 && p.every((v, a) => within(v, [-out, size[a] + out]))
 /** Why a living thing's controls, as a stranger sent them, are not taken; or null. `body` is its size as its record says it: before it was turned to face, so its feet and seats are held to its footprint either way. */
@@ -692,6 +692,9 @@ function strangerControls(c, body) {
   if (!c.motor.feet.every((f) => near3(f.at, size, OUT) && within(f.reach, [0, 32]))) return `a foot is at most ${OUT} cells outside the body and reaches 0 to 32 cells`
   if (c.seats !== undefined && !(Array.isArray(c.seats) && c.seats.length <= 8 && c.seats.every((p) => near3(p, size, OUT)))) return 'a living thing has at most 8 seats, on its body'
   if (c.eye !== undefined && !near3(c.eye, size, OUT + 12)) return 'a driver\'s eye is on the body'
+  // Where its riders sit and the eye is when it is drawn as its own cells, cut (#332, living.ts `car`): on its body too.
+  const bare = c.bare
+  if (bare !== undefined && !(bare && typeof bare === 'object' && !Array.isArray(bare) && Object.keys(bare).every((k) => k === 'seats' || k === 'eye') && Array.isArray(bare.seats) && bare.seats.length <= 8 && bare.seats.every((p) => near3(p, size, OUT)) && (bare.eye === undefined || near3(bare.eye, size, OUT + 12)))) return 'a cut living thing has at most 8 seats and an eye, on its body'
   if (c.fine !== undefined && !(Array.isArray(c.fine) && controlsOf(c).fine?.length === c.fine.length)) return 'a living thing\'s look is at most 8 parts of kept cells'
   if (c.size !== undefined && !(Array.isArray(c.size) && c.size.length === 3 && c.size.every((v) => within(v, [1, BODY_SIDE_MOST])))) return `a living thing's size is at most ${BODY_SIDE_MOST} cells a side`
   return null

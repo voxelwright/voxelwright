@@ -350,8 +350,9 @@ export function createEntry(o: EntryNeeds): EntryController {
 
   // ── Shared Streaming, Street Placement, Reduced-Motion & Skip Helpers ──
   const openFov = () => (o.canvas.clientHeight > o.canvas.clientWidth ? LENS.upright : LENS.wide)
+  /** Puts the eye somewhere else: every move of it here is made here, and told (`jumped`: the Cleave is called off, #332). */
   const setPose = (atCells: readonly number[], yaw: number, pitch: number) => {
-    Object.assign(pose, { x: atCells[0] / M, y: atCells[1] / M, z: atCells[2] / M, yaw, pitch })
+    o.jumped(); Object.assign(pose, { x: atCells[0] / M, y: atCells[1] / M, z: atCells[2] / M, yaw, pitch })
   }
   const setGoing = (on: boolean) => document.documentElement.classList.toggle('entry-going', on)
 
@@ -392,7 +393,7 @@ export function createEntry(o: EntryNeeds): EntryController {
     resolvedStand = { x: spot.at[0], z: spot.at[2], yaw: spot.yaw }
     if (spot.onFoot) {
       if (o.me.on) o.me.walk(false)
-      Object.assign(pose, { x: spot.at[0] / M, y: (spot.at[1] + EYES + 2) / M, z: spot.at[2] / M, yaw: spot.yaw, pitch: spot.pitch })
+      setPose([spot.at[0], spot.at[1] + EYES + 2, spot.at[2]], spot.yaw, spot.pitch)
       o.me.view = 'behind'
       o.me.standOff = 0
       o.me.walk(true)
@@ -434,6 +435,9 @@ export function createEntry(o: EntryNeeds): EntryController {
 
   // ── 3D Map-to-Reality Optical Dive (World Entry & Map Visit) ──
   const runMapDive = async (target: EntryTarget, fromMap?: MapCameraSnapshot): Promise<void> => {
+    // The trip is asked for: a Cleave under way is over now, not when the eye lands (#332). The mover's world goes
+    // to the place at once (`warmSpot`), and a strike stepped on during the trip cut where it no longer is.
+    o.jumped()
     cancelRun?.()
     if (o.map?.picking) o.map.closeEntry()
     o.prewarmShared?.()
@@ -539,11 +543,7 @@ export function createEntry(o: EntryNeeds): EntryController {
       const { eye } = cameraMatrices(cam, aspect())
       const wantG = sampleGroundM()
       groundM += (wantG - groundM) * 0.12
-      pose.x = eye[0]
-      pose.y = eye[1] + groundM
-      pose.z = eye[2]
-      pose.yaw = cam.yaw
-      pose.pitch = clamp(cam.tilt - Math.PI / 2, -1.48, -0.1)
+      setPose([eye[0] * M, (eye[1] + groundM) * M, eye[2] * M], cam.yaw, clamp(cam.tilt - Math.PI / 2, -1.48, -0.1))
       o.setFov(36)
     }
 

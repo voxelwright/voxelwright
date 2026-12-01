@@ -179,6 +179,9 @@ pub struct Live {
     /// Whether it is a figure: someone's body. It is drawn by whoever draws people, not as cells; nothing breaks
     /// it into pieces, and it breaks nothing by landing.
     pub figure: bool,
+    /// Cut, and living on (#332): fewer cells than it was made of. Told on each of its births (`BORN`, the top bit of
+    /// its count of cells), so every page, and one that joins later, draws its own cells and not the look of it whole.
+    pub carved: bool,
     /// Whether it is a ghost: it stands where it is put for a body that is moved elsewhere (someone at a page,
     /// an actor), so that what is thrown and what falls meets them. It meets bodies and not the world, goes
     /// nowhere, and what a blow would have done to it is told (`TOOK`).
@@ -272,7 +275,7 @@ impl Live {
     pub fn new() -> Live {
         Live {
             front: 0, feet: Vec::new(), grip: 1.0, power: 0.0, top: 0.0, steer: 0.0, hover: 0.0, lift: 0.0, upright: 0.0, turns: 0.0, jump: 0.0, tough: 120.0,
-            go: 0.0, turn: 0.0, rise: 0.0, side: 0.0, figure: false, ghost: false, hop: false, rolling: 0.0, rolled: 0.0, heard: HOLD, heading: 0.0, aloft: false, on: 0, quiet: 0.0, hurt: false, fall: 1.0, climb: 0.0, climbing: None, reel: 0.0, base: None, frame: None, cling: false, turning: 0, lost: 0.0, fresh: 0.0, was: [0.0; 3], jolt: 0.0,
+            go: 0.0, turn: 0.0, rise: 0.0, side: 0.0, figure: false, carved: false, ghost: false, hop: false, rolling: 0.0, rolled: 0.0, heard: HOLD, heading: 0.0, aloft: false, on: 0, quiet: 0.0, hurt: false, fall: 1.0, climb: 0.0, climbing: None, reel: 0.0, base: None, frame: None, cling: false, turning: 0, lost: 0.0, fresh: 0.0, was: [0.0; 3], jolt: 0.0,
             steer_now: 0.0, steer_rad: 0.0, prev_rolls: 0.0, long_acc: 0.0, lat_acc: 0.0,
             burnout_charge: 0.0, launch_timer: 0.0, launch_power: 0.0,
             boost_ask: false, boost_fuel: 1.0, boost_on: false, boost_cd: 0.0, air_time: 0.0, overturned: 0.0,
@@ -1448,6 +1451,20 @@ impl Body {
     }
 }
 
+/// A wheel is where a foot is: the foot carries the thing, and the wheel's own cells under it meet nothing, or they
+/// would catch on every riser of the road as a box's corners do. Its points under its feet are taken away: when it is
+/// given its motor, and whenever its points are made again from its cells (a cut, a char: `carve::after_crop`, #332).
+pub(crate) fn off_the_wheels(b: &mut Body) {
+    let Some(live) = b.live.as_ref() else { return };
+    // (Not under a wheel that is gone, #332: its foot casts no ray, and its floor meets the road by its points.)
+    let feet: Vec<(V, f32)> = live.feet.iter().enumerate().filter(|&(i, _)| !live.wheel_detached(i)).map(|(_, f)| (f.at, f.reach)).collect();
+    let com = b.com;
+    b.points.retain(|p| {
+        let q = add(*p, com);
+        !feet.iter().any(|(at, reach)| q[1] < at[1] && (q[0] - at[0]).abs() <= *reach && (q[2] - at[2]).abs() <= *reach)
+    });
+}
+
 impl Bodies {
     /// Every living thing that is awake is moved by its motor.
     pub(super) fn motors(&mut self, h: f32) {
@@ -1566,14 +1583,7 @@ impl Bodies {
         }
         let front = turn(rot, FRONTS[live.front as usize]);
         live.heading = front[2].atan2(front[0]);
-        // A wheel is where a foot is: the foot carries the thing, and the wheel's own cells under it meet nothing,
-        // or they would catch on every riser of the road as a box's corners do.
-        let feet: Vec<(V, f32)> = live.feet.iter().map(|f| (f.at, f.reach)).collect();
-        let com = b.com;
-        b.points.retain(|p| {
-            let q = add(*p, com);
-            !feet.iter().any(|(at, reach)| q[1] < at[1] && (q[0] - at[0]).abs() <= *reach && (q[2] - at[2]).abs() <= *reach)
-        });
+        off_the_wheels(b);
         b.asleep = false;
         let hull = b.live.as_ref().unwrap().rides().then(|| Box::new(super::hull::Hull::of(b)));
         if b.live.as_ref().unwrap().rides() {

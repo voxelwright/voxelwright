@@ -61,6 +61,21 @@ try {
   const motor = { front: 0, grip: 1, power: 20, top: 10, steer: 1, hover: 0, lift: 0, upright: 1, turns: 1, jump: 0, tough: 20, feet: [] }
   const controls = { scheme: 'drive', motor, fine: [{ size: [1, 1, 1], low: [0, 0, 0], per: 1, kept }] }
   assert.equal((await post({ as, by: 'owner', thing: { id: 'block', controls } })).status, 202)
+  // A lobby page brings its car to life with where its riders sit when it is cut (#332, page/living.ts `car`): taken,
+  // and kept; out of its body, or with more than a cut car says, refused.
+  const carSize = [42, 10, 18]
+  assert.equal((await post({ by: 'owner', edit: [1, 1, 10, 11, 200, 0, 1], release: as.at, thing: { id: 'car', name: 'car', at: as.at, size: carSize, facing: 'north' }, wait: true })).status, 202)
+  const seats = [[19.5, -2.2, 5.5], [19.5, -2.2, 12.5]], eye = [19, 10, 5.5]
+  const bare = { seats: seats.map(([x, y, z]) => [x, y - 3, z]), eye: [eye[0], eye[1] - 3, eye[2]] }
+  const carControls = { scheme: 'drive', motor, seats, eye, size: carSize, bare }
+  const alive = await post({ as, by: 'owner', thing: { id: 'car', controls: carControls } })
+  assert.equal(alive.status, 202, `a car brought to life with its cut seats is taken: ${await alive.text()}`)
+  let record
+  for (let i = 0; i < 100 && !record?.controls?.bare; i++) { record = (await (await fetch(server.url + '/world/things')).json()).find?.((t) => t.id === 'car'); if (!record?.controls?.bare) await new Promise(r => setTimeout(r, 50)) }
+  assert.deepEqual(record?.controls?.bare, bare, 'and kept with them')
+  for (const [why, wrong] of [['a seat off its body', { ...bare, seats: [[19.5, -40, 5.5]] }], ['nine seats', { ...bare, seats: Array(9).fill(bare.seats[0]) }], ['an eye off its body', { ...bare, eye: [19, 60, 5.5] }], ['something else', { ...bare, hat: 1 }], ['no seats', { eye: bare.eye }], ['a list', [bare]], ['null', null]]) {
+    assert.equal((await post({ as, by: 'owner', thing: { id: 'car', controls: { ...carControls, bare: wrong } } })).status, 403, `a cut car's controls with ${why} are refused`)
+  }
   const file = join(dir, 'world.fine', kept + '.gz')
   for (let i = 0; i < 100 && !existsSync(file); i++) await new Promise(r => setTimeout(r, 50))
   assert.ok(existsSync(file))

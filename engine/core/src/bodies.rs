@@ -3048,6 +3048,51 @@ impl Body {
         ([q[0].floor() as i32, q[1].floor() as i32, q[2].floor() as i32], q)
     }
 
+    /// The first solid cell of the body met going from `world` (on or outside its box) the way `dir` points: the
+    /// cell, its kind and its middle (counted as the body's place is). Marched cell by cell through the box.
+    fn first_cell_along(&self, world: V, dir: V) -> Option<([i32; 3], Kind, V)> {
+        let d = back(self.rot, dir);
+        let len = dot(d, d).sqrt();
+        if !(len > 1e-6) {
+            return None;
+        }
+        let d = scale(d, 1.0 / len);
+        // (from a little before where it met the box: on its face, it is on the cell's edge)
+        let q = sub(add(back(self.rot, sub(world, self.pos)), self.com), scale(d, 0.01));
+        let mut c = [q[0].floor() as i32, q[1].floor() as i32, q[2].floor() as i32];
+        let mut step = [0i32; 3];
+        let (mut next, mut each) = ([f32::INFINITY; 3], [f32::INFINITY; 3]);
+        for a in 0..3 {
+            if d[a] > 1e-7 {
+                step[a] = 1;
+                next[a] = (c[a] as f32 + 1.0 - q[a]) / d[a];
+                each[a] = 1.0 / d[a];
+            } else if d[a] < -1e-7 {
+                step[a] = -1;
+                next[a] = (q[a] - c[a] as f32) / -d[a];
+                each[a] = -1.0 / d[a];
+            }
+        }
+        let inside = |c: [i32; 3]| (0..3).all(|a| c[a] >= 0 && (c[a] as usize) < self.size[a]);
+        let mut entered = false;
+        for _ in 0..(self.size[0] + self.size[1] + self.size[2] + 4) {
+            if inside(c) {
+                entered = true;
+                let k = self.cells[self.at(c[0] as usize, c[1] as usize, c[2] as usize)];
+                if k != 0 {
+                    let middle = add(self.pos, turn(self.rot, sub([c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5], self.com)));
+                    return Some((c, k, middle));
+                }
+            } else if entered {
+                return None;
+            }
+            let a = if next[0] <= next[1] && next[0] <= next[2] { 0 } else if next[1] <= next[2] { 1 } else { 2 };
+            c[a] += step[a];
+            next[a] += each[a];
+        }
+        None
+    }
+
     /// Whether this body qualifies for Teardown-style persistent rigid sleeping under the hybrid rest policy:
     /// non-lump structural/prop bodies with `count >= SMALL`, not `passing`, and not small brittle masonry rubble
     /// under `MASONRY_POUR_THRESHOLD` (250) cells.
@@ -3232,7 +3277,7 @@ thread_local! { pub static SPENT: std::cell::RefCell<[f64; 11]> = const { std::c
 
 /// What the solver tells whoever draws: a stream of records, each a tag, how many words follow, and the words.
 pub const EDIT: u32 = 1; // low corner (3), high corner (3), then rows of x0, x1, y, z, kind
-pub const BORN: u32 = 2; // id, cells, size (3), middle of mass (3, as floats), where it was (3), then faces (two words each)
+pub const BORN: u32 = 2; // id, cells (its top bit set: a living thing cut, `Live::carved`, #332), size (3), middle of mass (3, as floats), where it was (3), then faces (two words each)
 pub const GONE: u32 = 3; // id
 pub const DUST: u32 = 4; // where (3, as floats), kind, how much
 pub const MOVES: u32 = 5; // for each body: id, place (3 floats), turn (4 floats)
@@ -3249,6 +3294,10 @@ pub const POSE: u32 = 14; // ragdoll pose: ragdoll_id, followed by 17 u32 words 
 
 /// High-bit tag identifying a ragdoll bone target in `ballistics::DynamicTarget` / `beams::BeamTarget`.
 const RAGDOLL_TARGET_BIT: u32 = 1 << 31;
+
+/// What a beam's held heat in a limb is reckoned against while it cools (`BeamSystem::targets`): the least a joint
+/// takes to cut (`ragdoll.rs` sever thresholds run 55 to 120).
+const LIMB_CUT: f32 = 55.0;
 
 #[inline]
 fn encode_ragdoll_target(ragdoll_id: u32, bone: crate::ragdoll::BoneId) -> u32 {
@@ -3686,6 +3735,9 @@ pub struct Bodies {
     pub(crate) tier: Tier,
     pub(crate) max_bodies: usize,
     pub(crate) max_fires: usize,
+    /// While one cut is under way (`cleave_wedge`): every body it has cut or made, none of which is retired to make
+    /// room for another (`retire_oldest_debris_but`). Each body's own cut spared only its own pieces (#332).
+    cutting: Option<Vec<u32>>,
 }
 
 /// A wide box that is to be asked what stands in it (`Bodies::far`): its low corner, how many seconds it still
@@ -3798,6 +3850,7 @@ impl Bodies {
             tier: Tier::Desktop,
             max_bodies: 320,
             max_fires: crate::fire::MOST,
+            cutting: None,
         }
     }
 
@@ -4125,7 +4178,10 @@ impl Bodies {
     /// How many bodies move, and wide boxes/jobs/ragdolls/projectiles still active: while it is not nothing the solver
     /// is to be called on, for what a charge left standing may yet come loose.
     pub fn busy(&self) -> usize {
+        // A body alight (asleep or not) burns on, and what a beam heated cools, only while the solver is called (#334).
         self.list.iter().filter(|b| !b.asleep).count()
+            + self.fire.dynamic.len()
+            + self.beams.warm()
             + self.far.len()
             + self.tall_far.len()
             + self.fuses.len()
@@ -4449,6 +4505,9 @@ impl Bodies {
         power: f32,
         dt: f32,
     ) -> u32 {
+        if !dt.is_finite() || dt < 0.0 {
+            return 0;
+        }
         // A beam is traced in the world's own cells (`Origin`): what it may meet is told to it there, and where it
         // burns a body is heard back.
         let o = self.origin;
@@ -4463,7 +4522,8 @@ impl Bodies {
         let mut targets: Vec<crate::beams::BeamTarget> =
             Vec::with_capacity(self.list.len() + self.ragdolls.len() * crate::ragdoll::BONE_COUNT);
         for b in &self.list {
-            if b.live.as_ref().is_some_and(|l| l.ghost) || b.count == 0 {
+            // Not a person's own body, nor whoever it stands for: they are not cut as cells are (#332).
+            if b.live.as_ref().is_some_and(|l| l.ghost || l.figure) || b.count == 0 {
                 continue;
             }
             let half = [b.size[0] as f32 * 0.5, b.size[1] as f32 * 0.5, b.size[2] as f32 * 0.5];
@@ -4498,7 +4558,7 @@ impl Bodies {
         };
         let mut ignite_cells: Vec<[i32; 3]> = Vec::new();
         let mut melted_runs: Vec<Run> = Vec::new();
-        let mut dyn_burns: Vec<(u32, [f32; 3], f32, f32)> = Vec::new();
+        let mut dyn_burns: Vec<(u32, [f32; 3], [f32; 3], [f32; 3], f32, f32)> = Vec::new();
         for ev in &result.events {
             match *ev {
                 crate::beams::BeamEvent::IgniteVoxel { cell } => {
@@ -4517,8 +4577,8 @@ impl Bodies {
                         ],
                     );
                 }
-                crate::beams::BeamEvent::DynamicBurn { body_id, pos, energy_delta, sever_power, .. } => {
-                    dyn_burns.push((body_id, o.heard(pos), energy_delta, sever_power));
+                crate::beams::BeamEvent::DynamicBurn { body_id, pos, normal, dir, energy_delta, sever_power } => {
+                    dyn_burns.push((body_id, o.heard(pos), normal, dir, energy_delta, sever_power));
                 }
                 crate::beams::BeamEvent::MirrorBounce { .. } => {}
             }
@@ -4529,27 +4589,33 @@ impl Bodies {
         if !ignite_cells.is_empty() {
             self.ignite_ground_cells(&ignite_cells);
         }
-        for (body_id, pos, energy_delta, sever_power) in dyn_burns {
+        // A frame's share of the beam is little; held on one place of a body or one limb it adds up, and cools as a
+        // wall's cells do (`BeamSystem::targets`), so a beam cuts a crate or a limb at any frame rate (#334).
+        for (body_id, pos, normal, dir, energy_delta, sever_power) in dyn_burns {
             if let Some((rid, bone)) = decode_ragdoll_target(body_id) {
+                // Half a cell in from where it meets the limb's surface.
+                let pos = sub(pos, scale(normal, 0.5));
+                let cut = self.beams.heat_target(body_id, [0; 3], sever_power * dt, LIMB_CUT);
                 if let Some(active) = self.ragdolls.iter_mut().find(|r| r.id == rid) {
-                    active.hit(bone, pos, [0.0; 3], sever_power * dt.max(0.0), true);
+                    active.hit(bone, pos, [0.0; 3], cut, true);
+                    if active.ragdoll.is_missing(bone) {
+                        self.beams.forget_target(body_id, [0; 3]);
+                    }
                 }
             } else if let Some(idx) = self.list.iter().position(|b| b.id == body_id) {
-                let (cell, cell_kind, stuff) = {
-                    let b = &self.list[idx];
-                    let (c, _) = b.cell_at(pos);
-                    let k = if b.solid(c) {
-                        b.cells[b.at(c[0] as usize, c[1] as usize, c[2] as usize)]
-                    } else {
-                        0
-                    };
-                    (c, k, b.stuff)
-                };
-                if cell_kind != 0 && burns(material(cell_kind)).0 != 0 && energy_delta > 0.0 {
+                // The beam met the body's box: what it heats is the first of its cells along the beam from there, so a
+                // hole bores on once the cell at its mouth has gone (#334). Through the box and none met, nothing.
+                let Some((cell, cell_kind, middle)) = self.list[idx].first_cell_along(pos, dir) else { continue };
+                let (stuff, born) = (self.list[idx].stuff, self.list[idx].born);
+                if burns(material(cell_kind)).0 != 0 && energy_delta > 0.0 {
                     self.fire.ignite_body(body_id, [cell[0] as usize, cell[1] as usize, cell[2] as usize], cell_kind);
                 }
-                if energy_delta >= crate::beams::melt_threshold(stuff) {
-                    self.carve_sphere_at(body_id, pos, 0.75);
+                // Kept by where the cell was made (`born`), which a carve's cropping does not move.
+                let at = [born[0] + cell[0], born[1] + cell[1], born[2] + cell[2]];
+                let melts = crate::beams::melt_threshold(stuff);
+                if self.beams.heat_target(body_id, at, energy_delta, melts) >= melts {
+                    self.beams.forget_target(body_id, at);
+                    self.carve_sphere_at(body_id, middle, 0.75);
                 }
             }
         }
@@ -4621,8 +4687,9 @@ impl Bodies {
     }
 
     fn emit_born(&mut self, id: u32, count: usize, size: [usize; 3], com: V, born: [i32; 3], faces: Vec<u32>) {
+        let carved = self.list.iter().find(|b| b.id == id).and_then(|b| b.live.as_ref()).is_some_and(|l| l.carved);
         let mut words = Vec::with_capacity(11 + faces.len());
-        words.extend_from_slice(&[id, count as u32, size[0] as u32, size[1] as u32, size[2] as u32]);
+        words.extend_from_slice(&[id, count as u32 | (carved as u32) << 31, size[0] as u32, size[1] as u32, size[2] as u32]);
         words.extend(com.iter().map(|v| v.to_bits()));
         words.extend(born.iter().map(|&v| v as u32));
         words.extend(faces);
@@ -4669,6 +4736,10 @@ impl Bodies {
         let Some(idx) = self.list.iter().position(|b| b.id == body_id) else {
             return 0;
         };
+        // A person's own body (and whoever it stands for elsewhere) is not cut as cells are (#332).
+        if self.list[idx].live.as_ref().is_some_and(|l| l.figure || l.ghost) {
+            return 0;
+        }
         let (old_pos, old_rot, old_com, old_radius, old_born) = {
             let b = &self.list[idx];
             (b.pos, b.rot, b.com, b.radius, b.born)
@@ -4679,6 +4750,9 @@ impl Bodies {
         if report.removed == 0 {
             return 0;
         }
+        self.broadphase_stale = true;
+        // Its fire is in its old cells: it is taken, and given back to whichever piece each burning cell is now in.
+        let burning = self.fire.take_body(body_id);
         let n = report.removed_cells.len();
         let chunks = (n / 16).clamp(1, 8);
         let step = n.div_ceil(chunks);
@@ -4701,90 +4775,172 @@ impl Bodies {
         if report.destroyed {
             let body = self.list.swap_remove(idx);
             self.detach_removed_body(body.id);
-            let words = self.origin.placed(&body);
-            self.record(GONE, &words);
+            if body.live.is_some() {
+                // A living thing of which nothing is left is told as no more (`BROKE`, nothing born of it, as
+                // `vanish` tells it): what the page's living and the world's records let it go on. Told as `GONE`,
+                // its rider and its record stayed (#332).
+                self.record(BROKE, &[body.id]);
+            } else {
+                let words = self.origin.placed(&body);
+                self.record(GONE, &words);
+            }
             return report.removed;
         }
 
         self.list[idx].asleep = false;
         self.list[idx].still = 0.0;
-        carve::sync_hull_after_carve(&mut self.list[idx]);
-        if self.joints.active_count() > 0 {
-            let (new_born, new_com) = (self.list[idx].born, self.list[idx].com);
-            let born_delta = [new_born[0] - old_born[0], new_born[1] - old_born[1], new_born[2] - old_born[2]];
-            let com_shift = [
-                born_delta[0] as f32 + new_com[0] - old_com[0],
-                born_delta[1] as f32 + new_com[1] - old_com[1],
-                born_delta[2] as f32 + new_com[2] - old_com[2],
-            ];
-            let body_ref = &self.list[idx];
-            let snapped = self.joints.invalidate_body_cells(body_id, |c| {
-                let shifted = [
-                    c[0] as i32 - born_delta[0],
-                    c[1] as i32 - born_delta[1],
-                    c[2] as i32 - born_delta[2],
-                ];
-                body_ref.solid(shifted)
-            });
-            // Keep surviving joints anchored to the same physical voxels after tight cropping.
-            if born_delta != [0, 0, 0] || dot(com_shift, com_shift) > 1e-10 {
-                let mut active_ids: Vec<u32> = Vec::new();
-                for j in self.joints.joints() {
-                    if !j.broken && (j.body_a == body_id || j.body_b == body_id) {
-                        active_ids.push(j.id);
-                    }
-                }
-                for jid in active_ids {
-                    if let Some(j) = self.joints.get_mut(jid) {
-                        if j.body_a == body_id {
-                            j.local_a = sub(j.local_a, com_shift);
-                            if let crate::joints::VoxelAnchorKind::BodyCell { body_id: bid, cell } = j.anchor_a.kind {
-                                if bid == body_id {
-                                    j.anchor_a = crate::joints::VoxelAnchor::body_cell(
-                                        bid,
-                                        [
-                                            (cell[0] as i32 - born_delta[0]).max(0) as usize,
-                                            (cell[1] as i32 - born_delta[1]).max(0) as usize,
-                                            (cell[2] as i32 - born_delta[2]).max(0) as usize,
-                                        ],
-                                    );
-                                }
-                            }
-                        }
-                        if j.body_b == body_id {
-                            j.local_b = sub(j.local_b, com_shift);
-                            if let crate::joints::VoxelAnchorKind::BodyCell { body_id: bid, cell } = j.anchor_b.kind {
-                                if bid == body_id {
-                                    j.anchor_b = crate::joints::VoxelAnchor::body_cell(
-                                        bid,
-                                        [
-                                            (cell[0] as i32 - born_delta[0]).max(0) as usize,
-                                            (cell[1] as i32 - born_delta[1]).max(0) as usize,
-                                            (cell[2] as i32 - born_delta[2]).max(0) as usize,
-                                        ],
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            self.wake_joint_bodies(&snapped);
+        if let Some(live) = self.list[idx].live.as_mut() {
+            live.carved = true;
         }
-        self.record(BROKE, &[body_id]);
+        self.keep_joints_on(idx, old_born, old_com);
+        // It lives on, cut: told as born again under its own id (the page draws it anew, and a car keeps its rider and
+        // its look). It did not break: `BROKE` would tell the page it is no more (#332).
         let (id, count, size, com, born, faces) = {
             let b = &self.list[idx];
             (b.id, b.count, b.size, b.com, b.born, carve::rebuild_faces(b))
         };
         self.emit_born(id, count, size, com, born, faces);
-        for mut island in report.split_bodies {
+        let mut placed: Vec<u32> = Vec::with_capacity(8 * (1 + report.split_bodies.len()));
+        placed.extend(self.origin.placed(&self.list[idx]));
+        let mut kept: Vec<(u32, [i32; 3], [usize; 3])> = vec![(id, born, size)];
+        // What it split into is held to the same budgets as what a blast frees: a crumb is dust, and past the device's
+        // body budget a piece is dust rather than one more body.
+        // The biggest first: when the budget runs short it is the smallest that are dust. Nothing cut here (the body
+        // itself, already told as born, or a piece of it) is let go to make room for another (#332).
+        let (body_cap, small_cap) = (self.body_limit(), self.debris_small_limit());
+        let mut debris = self.list.iter().filter(|b| b.live.is_none()).count();
+        let mut islands = report.split_bodies;
+        islands.sort_by_key(|b| std::cmp::Reverse(b.count));
+        for mut island in islands {
+            let crumb = island.count < 4 || (island.count < SMALL && debris >= small_cap);
+            if crumb || (self.list.len() >= body_cap && !{
+                let spared: Vec<u32> = kept.iter().map(|k| k.0).collect();
+                let retired = self.retire_oldest_debris_but(&spared);
+                debris -= retired as usize;
+                retired
+            }) {
+                let at = self.origin.words(island.pos);
+                let k = island.cells.iter().copied().find(|&k| k != 0).unwrap_or(0);
+                self.record(DUST, &[at[0], at[1], at[2], k as u32, island.count as u32]);
+                continue;
+            }
             island.asleep = false;
             island.still = 0.0;
             let faces = carve::rebuild_faces(&island);
             self.emit_born(island.id, island.count, island.size, island.com, island.born, faces);
+            placed.extend(self.origin.placed(&island));
+            kept.push((island.id, island.born, island.size));
+            debris += 1;
             self.list.push(island);
         }
+        // Where each piece is, told with its birth: drawn otherwise at its first cell's place, unturned, until the next
+        // step says where it is (#332).
+        self.record(MOVES, &placed);
+        if let Some(cut) = self.cutting.as_mut() {
+            cut.extend(kept.iter().map(|k| k.0));
+        }
+        if let Some(cells) = burning {
+            self.give_fire_back(old_born, cells, &kept);
+        }
         report.removed
+    }
+
+    /// After a body's cells changed (carved, cropped, or charred and weighed again), its joints are kept on the cells
+    /// they held: their anchors are counted from its new middle and corner, and those on cells now gone snap.
+    /// `old_born` and `old_com` are its corner and middle before. One owner for carving and fire (#332).
+    fn keep_joints_on(&mut self, idx: usize, old_born: [i32; 3], old_com: V) {
+        if self.joints.active_count() == 0 {
+            return;
+        }
+        let body_id = self.list[idx].id;
+        let (new_born, new_com) = (self.list[idx].born, self.list[idx].com);
+        let born_delta = [new_born[0] - old_born[0], new_born[1] - old_born[1], new_born[2] - old_born[2]];
+        let com_shift = [
+            born_delta[0] as f32 + new_com[0] - old_com[0],
+            born_delta[1] as f32 + new_com[1] - old_com[1],
+            born_delta[2] as f32 + new_com[2] - old_com[2],
+        ];
+        let body_ref = &self.list[idx];
+        let snapped = self.joints.invalidate_body_cells(body_id, |c| {
+            let shifted = [
+                c[0] as i32 - born_delta[0],
+                c[1] as i32 - born_delta[1],
+                c[2] as i32 - born_delta[2],
+            ];
+            body_ref.solid(shifted)
+        });
+        // Keep surviving joints anchored to the same physical voxels after tight cropping.
+        if born_delta != [0, 0, 0] || dot(com_shift, com_shift) > 1e-10 {
+            let mut active_ids: Vec<u32> = Vec::new();
+            for j in self.joints.joints() {
+                if !j.broken && (j.body_a == body_id || j.body_b == body_id) {
+                    active_ids.push(j.id);
+                }
+            }
+            for jid in active_ids {
+                if let Some(j) = self.joints.get_mut(jid) {
+                    if j.body_a == body_id {
+                        j.local_a = sub(j.local_a, com_shift);
+                        if let crate::joints::VoxelAnchorKind::BodyCell { body_id: bid, cell } = j.anchor_a.kind {
+                            if bid == body_id {
+                                j.anchor_a = crate::joints::VoxelAnchor::body_cell(
+                                    bid,
+                                    [
+                                        (cell[0] as i32 - born_delta[0]).max(0) as usize,
+                                        (cell[1] as i32 - born_delta[1]).max(0) as usize,
+                                        (cell[2] as i32 - born_delta[2]).max(0) as usize,
+                                    ],
+                                );
+                            }
+                        }
+                    }
+                    if j.body_b == body_id {
+                        j.local_b = sub(j.local_b, com_shift);
+                        if let crate::joints::VoxelAnchorKind::BodyCell { body_id: bid, cell } = j.anchor_b.kind {
+                            if bid == body_id {
+                                j.anchor_b = crate::joints::VoxelAnchor::body_cell(
+                                    bid,
+                                    [
+                                        (cell[0] as i32 - born_delta[0]).max(0) as usize,
+                                        (cell[1] as i32 - born_delta[1]).max(0) as usize,
+                                        (cell[2] as i32 - born_delta[2]).max(0) as usize,
+                                    ],
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.wake_joint_bodies(&snapped);
+    }
+
+    /// Hands a carved body's fire (`cells`, in its grid before the carve, whose corner was `old_born`) to whichever of
+    /// the pieces it left (`kept`: id, corner and size) now holds each burning cell; a cell carved away goes out.
+    fn give_fire_back(&mut self, old_born: [i32; 3], cells: Vec<([usize; 3], u8)>, kept: &[(u32, [i32; 3], [usize; 3])]) {
+        let mut given: Vec<(u32, Vec<([usize; 3], u8)>)> = Vec::new();
+        for (c, ticks) in cells {
+            let at = [old_born[0] + c[0] as i32, old_born[1] + c[1] as i32, old_born[2] + c[2] as i32];
+            for &(id, born, size) in kept {
+                let local = [at[0] - born[0], at[1] - born[1], at[2] - born[2]];
+                if (0..3).any(|a| local[a] < 0 || local[a] as usize >= size[a]) {
+                    continue;
+                }
+                let Some(b) = self.list.iter().find(|b| b.id == id) else { continue };
+                if !b.solid(local) {
+                    continue;
+                }
+                let local = local.map(|v| v as usize);
+                match given.iter_mut().find(|(gid, _)| *gid == id) {
+                    Some((_, list)) => list.push((local, ticks)),
+                    None => given.push((id, vec![(local, ticks)])),
+                }
+                break;
+            }
+        }
+        for (id, cells) in given {
+            self.fire.put_body(id, cells);
+        }
     }
 
     /// What is no longer held round a point comes loose and is a body. `radius` is how big the blast there was:
@@ -4848,8 +5004,15 @@ impl Bodies {
     }
 
     /// Retires the oldest unheld, unjointed non-living loose debris body to dust so new blasts stay within `body_limit` on phones (#255).
+    #[cfg(test)]
     fn retire_oldest_debris(&mut self) -> bool {
-        let Some(idx) = self.list.iter().position(|b| b.live.is_none() && !self.held(b.id) && !self.jointed(b.id)) else { return false };
+        self.retire_oldest_debris_but(&[])
+    }
+
+    /// The same, never one of `spared`, nor anything the cut under way has cut or made (`cutting`).
+    fn retire_oldest_debris_but(&mut self, spared: &[u32]) -> bool {
+        let cutting = self.cutting.as_deref().unwrap_or(&[]);
+        let Some(idx) = self.list.iter().position(|b| b.live.is_none() && !spared.contains(&b.id) && !cutting.contains(&b.id) && !self.held(b.id) && !self.jointed(b.id)) else { return false };
         let old = self.list.remove(idx);
         self.detach_removed_body(old.id);
         let words = self.origin.placed(&old);
@@ -4899,6 +5062,9 @@ impl Bodies {
         let mut made = 0;
         let mut debris = self.list.iter().filter(|b| b.live.is_none()).count();
         let retire_on_cap = self.tier == Tier::Phone;
+        // Every body made in this call is spared: past the cap, the largest made a moment ago was retired for a smaller
+        // one, and told as born and gone in one answer (#332). What does not fit comes down as dust, the smallest last.
+        let mut made_here: Vec<u32> = Vec::new();
         for p in pieces {
             if made >= max_bodies || (p.cells < SMALL && debris >= small_cap) {
                 let mid = [((p.low[0] + p.high[0]) as f32 * 0.5).to_bits(), ((p.low[1] + p.high[1]) as f32 * 0.5).to_bits(), ((p.low[2] + p.high[2]) as f32 * 0.5).to_bits()];
@@ -4906,7 +5072,7 @@ impl Bodies {
                 continue;
             }
             if self.list.len() >= body_cap {
-                if retire_on_cap && self.retire_oldest_debris() {
+                if retire_on_cap && self.retire_oldest_debris_but(&made_here) {
                     debris = debris.saturating_sub(1);
                 } else {
                     let mid = [((p.low[0] + p.high[0]) as f32 * 0.5).to_bits(), ((p.low[1] + p.high[1]) as f32 * 0.5).to_bits(), ((p.low[2] + p.high[2]) as f32 * 0.5).to_bits()];
@@ -4943,6 +5109,7 @@ impl Bodies {
                 self.throw(&mut body, at, radius);
             }
             self.born(&body);
+            made_here.push(body.id);
             self.list.push(body);
             self.broadphase_stale = true;
         }
@@ -6339,7 +6506,7 @@ impl Bodies {
         }
         self.step_ballistics(dt);
         self.step_ragdolls(dt);
-        if !self.beams.thermal.is_empty() {
+        if self.beams.warm() > 0 {
             self.beams.cool(dt);
         }
         self.tell_struck();
@@ -6383,62 +6550,64 @@ impl Bodies {
 
     fn step_dynamic_fire(&mut self, dt: f32) {
         let steam_kind = crate::kinds::kind(WATER, crate::kinds::WHITE) as u32;
-        if !self.fire.alight.is_empty()
-            && (self.sea_level.is_some() || self.water.wet() > 0 || self.rain_intensity > 0.0)
-        {
-            let steam = self.fire.extinguish_in_water(&self.water, self.sea_level, self.rain_intensity);
-            for p in steam {
-                self.record(DUST, &[p[0].to_bits(), p[1].to_bits(), p[2].to_bits(), steam_kind, 3]);
-            }
-        }
+        // (Rain and water put out the standing world's fire once a turn of it, in `burn`: asked here, once a call, a
+        // fire in the rain went out ten times faster at 120 frames a second than at 30, #334.)
         if self.list.is_empty() {
-            if !self.fire.dynamic.is_empty() || !self.fire.dynamic_flames.is_empty() {
-                self.fire.dynamic.clear();
-                self.fire.dynamic_flames.clear();
-            }
+            self.fire.dynamic.clear();
+            self.fire.dynamic_flames.clear();
             return;
         }
         if self.fire.dynamic.is_empty() && self.fire.alight.is_empty() {
+            // (Its last burning cells gone, the flames go with them: `burn` told them every call after, #332.)
+            self.fire.dynamic_flames.clear();
             return;
         }
         let report = {
             // (the fire is worked out in the world's own cells, where what burns in the standing world is: `Origin`)
+            // A person, and whoever stands for one elsewhere, is no fuel: their box is of wood cells nobody draws, and
+            // is never cut as cells are (`carve_body`), so a fire on it never ended. Left out here, any fire on them
+            // goes out at once and none catches (#332).
             let o = self.origin;
-            let views: Vec<crate::fire::DynamicFireBodyView<'_>> =
-                self.list.iter().map(|b| crate::fire::DynamicFireBodyView { pos: o.told(b.pos), ..crate::fire::DynamicFireBodyView::from_body(b) }).collect();
+            let views: Vec<crate::fire::DynamicFireBodyView<'_>> = self
+                .list
+                .iter()
+                .filter(|b| !b.live.as_ref().is_some_and(|l| l.figure || l.ghost))
+                .map(|b| crate::fire::DynamicFireBodyView { pos: o.told(b.pos), ..crate::fire::DynamicFireBodyView::from_body(b) })
+                .collect();
             self.fire.step_dynamic_bodies(dt, &views, self.sea_level, &self.water, self.rain_intensity)
         };
         for p in &report.steam_puffs {
             self.record(DUST, &[p[0].to_bits(), p[1].to_bits(), p[2].to_bits(), steam_kind, 4]);
         }
         if !report.burnt_out.is_empty() {
-            let mut touched_bodies: Vec<u32> = Vec::new();
+            // What burnt out of a body is carved out of it (#332, #335): it is weighed again, woken, split where it
+            // burnt through, gone when nothing is left, and told to the page. Charred cells alone are told as born.
+            let mut by_body: Vec<(u32, Vec<([usize; 3], Kind)>)> = Vec::new();
             for burnt in &report.burnt_out {
-                if let Some(body) = self.list.iter_mut().find(|b| b.id == burnt.body_id) {
-                    if burnt.cell[0] < body.size[0]
-                        && burnt.cell[1] < body.size[1]
-                        && burnt.cell[2] < body.size[2]
-                    {
-                        let idx = body.at(burnt.cell[0], burnt.cell[1], burnt.cell[2]);
-                        let was_solid = body.cells[idx] != 0;
-                        body.cells[idx] = burnt.replacement;
-                        if was_solid && burnt.replacement == 0 && body.count > 0 {
-                            body.count -= 1;
-                        }
-                        if !touched_bodies.contains(&body.id) {
-                            touched_bodies.push(body.id);
-                        }
-                    }
+                match by_body.iter_mut().find(|(id, _)| *id == burnt.body_id) {
+                    Some((_, cells)) => cells.push((burnt.cell, burnt.replacement)),
+                    None => by_body.push((burnt.body_id, vec![(burnt.cell, burnt.replacement)])),
                 }
             }
-            if self.joints.active_count() > 0 {
-                for bid in touched_bodies {
-                    if let Some(body) = self.list.iter().find(|b| b.id == bid) {
-                        let snapped = self.joints.invalidate_body_cells(bid, |c| {
-                            body.solid([c[0] as i32, c[1] as i32, c[2] as i32])
-                        });
-                        self.wake_joint_bodies(&snapped);
-                    }
+            for (id, cells) in by_body {
+                let Some(before) = self.list.iter().find(|b| b.id == id).map(|b| b.cells.clone()) else { continue };
+                if self.carve_body(id, |b, next| carve::burn_cells(b, &cells, next)) > 0 {
+                    continue;
+                }
+                // Only charred: the same cells, of another kind. Weighed again, its middle moves: its joints are kept
+                // on the cells they held, and the pairs asked again. Told as born again for its new look; where it is,
+                // the step tells after this, so the page draws it on as it went (main.ts keeps its way across).
+                let Some(idx) = self.list.iter().position(|b| b.id == id) else { continue };
+                if self.list[idx].cells != before {
+                    let (old_born, old_com) = (self.list[idx].born, self.list[idx].com);
+                    carve::reweigh(&mut self.list[idx]);
+                    self.keep_joints_on(idx, old_born, old_com);
+                    self.broadphase_stale = true;
+                    self.list[idx].asleep = false;
+                    self.list[idx].still = 0.0;
+                    let b = &self.list[idx];
+                    let faces = carve::rebuild_faces(b);
+                    self.emit_born(b.id, b.count, b.size, b.com, b.born, faces);
                 }
             }
         }
@@ -7443,6 +7612,7 @@ impl Bodies {
     /// A body that has come to rest is cells of the world again, as it lies. One lying nearly square to the world is
     /// put down square, cell for cell; one lying askew is cut along the world's cells, which changes how many it is.
     fn rest(&mut self, mut body: Body) {
+        if !body.passing { self.keep_burning_at_rest(&body); }
         self.detach_removed_body(body.id);
         // What passes leaves nothing where it stops but a little dust.
         if body.passing {
@@ -7478,6 +7648,7 @@ impl Bodies {
         let deep = (hi[2] - lo[2]) as usize;
         if !square && pours(body.stuff) {
             self.pour(&body, lo, hi, stays.as_deref());
+            self.fire_laid(None);
             let words = self.origin.placed(&body);
             self.record(GONE, &words);
             return;
@@ -7514,6 +7685,7 @@ impl Bodies {
         // one beside it was otherwise a drum lying in the street, and the row of them stopped there.
         // Only what a blast threw: a drum that rolls over when it is set down does not.
         let lit: Vec<[i32; 3]> = runs.iter().filter(|r| body.thrown && charged(r.kind)).take(1).map(|r| [r.x0, r.y, r.z]).collect();
+        self.fire_laid(Some(&runs));
         self.change(runs);
         self.go_up(&lit);
         // Where it lies is told once more, so that it is drawn there until the cells are in the picture.
@@ -7561,6 +7733,8 @@ impl Bodies {
     /// sectors 64 cells at a time during vertical drops.
     fn heap(&mut self, loose: &[([i32; 3], Kind)]) {
         if loose.is_empty() {
+            // Nothing laid: none of the fire waiting to be laid with it is lit (#332; `rest` lays what is left of it).
+            self.carry_settled_fire(&[]);
             return;
         }
         let (mut min_x, mut max_x, mut min_z, mut max_z) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
@@ -7576,6 +7750,8 @@ impl Bodies {
         let gd = (max_z - min_z + 2 * pad + 1) as usize;
         let use_grid = gw.saturating_mul(gd) <= 262_144;
         let mut cells: Vec<([i32; 3], Kind)> = Vec::with_capacity(loose.len());
+        // (where each landed, if a fire waits to be lit where one was: `carry_settled_fire`, #334)
+        let (carry, mut landed) = (!self.fire.laying.is_empty(), Vec::new());
         if use_grid {
             let mut cols: Vec<Vec<(i32, Kind)>> = vec![Vec::new(); gw * gd];
             let ground = &mut self.ground;
@@ -7637,6 +7813,7 @@ impl Bodies {
                 let ci = (c[0] - gx0) as usize + gw * (c[2] - gz0) as usize;
                 cols[ci].push((c[1], out_kind));
                 cells.push((c, out_kind));
+                if carry { landed.push((at, c)); }
             }
         } else {
             let mut put: Map<[i32; 3], Kind> = Map::default();
@@ -7677,10 +7854,12 @@ impl Bodies {
                     }
                 }
                 let d = hash3(c[0] >> 2, c[1] >> 1, c[2] >> 1, 91);
+                if carry { landed.push((at, c)); }
                 put.insert(c, crate::kinds::RUBBLE | if d % 100 < 72 { crate::kinds::kind(material(kind), crate::kinds::grey(4 + (d >> 8) as u8 % 3)) } else { kind });
             }
             cells.extend(put);
         }
+        self.carry_settled_fire(&landed);
         cells.sort_unstable_by_key(|&(c, _)| (c[1], c[2], c[0]));
         let mut runs: Vec<Run> = Vec::new();
         for (c, kind) in cells {
@@ -8205,6 +8384,13 @@ impl Bodies {
     /// too, and let go with it. The sheet is kept (`CleavePlane`), so that later questions asked in blocks do not
     /// join across its kerf. Returns how many pieces it lifted at once.
     pub fn cleave_wedge(&mut self, eye: V, normal: V, e1: V, e2: V, theta: f32, reach: f32, slide: V) -> usize {
+        self.cutting = Some(Vec::new());
+        let lifted = self.cleave_wedge_in(eye, normal, e1, e2, theta, reach, slide);
+        self.cutting = None;
+        lifted
+    }
+
+    fn cleave_wedge_in(&mut self, eye: V, normal: V, e1: V, e2: V, theta: f32, reach: f32, slide: V) -> usize {
         if !(theta > 0.0) || !(reach > 0.0) || dot(normal, normal) < 1e-12 || dot(e1, e1) < 1e-12 || dot(e2, e2) < 1e-12 {
             return 0;
         }
@@ -8244,6 +8430,9 @@ impl Bodies {
             .filter(|(b, at)| dot(n, sub(*at, eye)).abs() <= b.radius + KERF && plane.in_wedge(*at, b.radius))
             .map(|(b, _)| b.id)
             .collect();
+        if let Some(cut) = self.cutting.as_mut() {
+            cut.extend_from_slice(&crossed);
+        }
         for &id in &crossed {
             self.carve_plane(id, eye, n, KERF * 2.0);
         }
@@ -8836,7 +9025,7 @@ fn lifting(piece: Flooded, marks: &Map<[i32; 3], u32>, planes: Vec<CleavePlane>,
 }
 
 /// The turn nearest to `q` that keeps the world's axes on the body's, and whether `q` was within a few degrees of it.
-fn squared(q: Q) -> (Q, bool) {
+pub(crate) fn squared(q: Q) -> (Q, bool) {
     // Where the body's axes point, each snapped to the nearest of the world's.
     let axes = [turn(q, [1.0, 0.0, 0.0]), turn(q, [0.0, 1.0, 0.0]), turn(q, [0.0, 0.0, 1.0])];
     let snap = |v: V| {
@@ -10831,7 +11020,9 @@ mod tests {
         bodies.out.clear();
         let hung = bodies.cleave_wedge(eye, [0.0, 1.0, 0.0], [c, 0.0, s], [s, 0.0, -c], 0.4, 60.0, [0.0; 3]);
         assert_eq!(bodies.list.len(), 2, "the block is cut in two");
-        assert!(bodies.out.contains(&BROKE));
+        // Both halves are born, the cut one under its own id; neither broke (#332).
+        assert!(!bodies.out.contains(&BROKE));
+        assert!(bodies.list.iter().all(|b| has_record(&bodies.out, BORN, b.id)));
         assert_eq!(hung, 1, "its upper half is lifted");
         let up = bodies.list.iter().find(|b| bodies.hang_of(b.id).is_some()).unwrap();
         let down = bodies.list.iter().find(|b| bodies.hang_of(b.id).is_none()).unwrap();
@@ -11397,4 +11588,584 @@ mod tests {
             }
         }
     }
+
+    /// A body of `size` cells of `k`, its low corner at `low` in the world, asleep where it was made (#332, #334).
+    fn put_asleep(bodies: &mut Bodies, id: u32, size: [usize; 3], k: Kind, low: [i32; 3]) {
+        let origin = bodies.origin;
+        let mut b = Body::new(id, block(size, k), size, low).seat(origin);
+        b.asleep = true;
+        bodies.next = bodies.next.max(id + 1);
+        bodies.list.push(b);
+    }
+
+    #[test]
+    fn fire_that_burns_through_a_body_splits_it_reweighs_it_and_tells_the_page() {
+        // #332/#335: burnt-out cells were cleared in the core alone: no new mass or points, no wake, an empty body
+        // never went, and the page drew it whole.
+        let ground = city::ground(X, Z);
+        let leaves = kind(crate::kinds::LEAVES, OWN);
+        let mut bodies = Bodies::new();
+        put_asleep(&mut bodies, 1, [9, 1, 1], leaves, [X, ground + 40, Z]);
+        let inv_mass = bodies.list[0].inv_mass;
+        bodies.fire.dynamic.push(crate::fire::BodyFire { body_id: 1, cells: vec![([4, 0, 0], 1)] });
+        bodies.out.clear();
+        bodies.step_dynamic_fire(crate::fire::TICK);
+        assert_eq!(bodies.list.len(), 2, "burnt through, it is two");
+        for b in &bodies.list {
+            assert_eq!(b.count, 4);
+            assert!(!b.asleep, "woken");
+            assert!(b.inv_mass > inv_mass * 1.5, "weighed again: {} against {inv_mass}", b.inv_mass);
+            assert!(has_record(&bodies.out, BORN, b.id), "told to the page");
+        }
+
+        let mut bodies = Bodies::new();
+        put_asleep(&mut bodies, 1, [1, 1, 1], leaves, [X, ground + 40, Z]);
+        bodies.fire.dynamic.push(crate::fire::BodyFire { body_id: 1, cells: vec![([0, 0, 0], 1)] });
+        bodies.out.clear();
+        bodies.step_dynamic_fire(crate::fire::TICK);
+        assert!(bodies.list.is_empty(), "burnt away, it is gone");
+        assert!(has_record(&bodies.out, GONE, 1));
+    }
+
+    /// A block of wood 8 cells each way, 30 cells over the street, set alight in the middle.
+    fn wood_alight(bodies: &mut Bodies) -> usize {
+        let ground = city::ground(X, Z);
+        let runs: Vec<Run> = (0..8).flat_map(|y| (0..8).map(move |z| Run { x0: X, x1: X + 8, y: ground + 30 + y, z: Z + z, kind: kind(crate::kinds::WOOD, OWN) })).collect();
+        bodies.ground.push(Edit::Runs(runs), false, None);
+        bodies.ignite([X + 4, ground + 34, Z + 4], 6, false)
+    }
+
+    #[test]
+    fn rain_puts_fire_out_a_turn_at_a_time_not_a_call_at_a_time() {
+        // #334: rain quenched once per `advance` call: a fire went out at 120 Hz in a second that burnt on at 30 Hz,
+        // and calls of no time at all put it out.
+        let lit = |calls: usize, dt: f32| {
+            let mut bodies = Bodies::new();
+            let caught = wood_alight(&mut bodies);
+            bodies.set_env(None, 1.0);
+            for _ in 0..calls {
+                bodies.advance(dt);
+            }
+            (caught, bodies.fire.alight.len())
+        };
+        let (caught, still) = lit(20, 0.0);
+        assert!(caught > 100, "the wood caught: {caught}");
+        assert_eq!(still, caught, "with no time passing, the rain puts nothing out");
+        let ((_, slow), (_, fast)) = (lit(30, 1.0 / 30.0), lit(120, 1.0 / 120.0));
+        assert!(slow > 20 && (slow as f32 - fast as f32).abs() <= 0.25 * slow as f32, "a second of rain at 30 and 120 frames a second: {slow} and {fast} burn on");
+    }
+
+    #[test]
+    fn a_burning_body_asleep_burns_on_and_is_counted() {
+        // #334: `bodies_burning` counted the world's fire alone (the page then threw the body's flames away), and
+        // `busy` nothing alight, so a body asleep and burning was never stepped again.
+        let ground = city::ground(X, Z);
+        let wood = kind(crate::kinds::WOOD, OWN);
+        let mut bodies = Bodies::new();
+        put_asleep(&mut bodies, 1, [4, 4, 4], wood, [X, ground + 40, Z]);
+        assert_eq!(bodies.busy(), 0);
+        assert!(bodies.fire.ignite_body(1, [0, 0, 0], wood));
+        assert!(bodies.busy() > 0, "a body alight keeps the solver called");
+        assert!(bodies.fire.burning() > 0, "and its fire is counted as burning");
+        let mut flames = 0;
+        for _ in 0..300 {
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            flames = flames.max(bodies.fire.dynamic_cell_count());
+        }
+        assert!(flames > 1, "it burns on, asleep: {flames} cells alight at most");
+    }
+
+    #[test]
+    fn a_wall_a_beam_warmed_cools_while_nothing_else_moves() {
+        // #334: `busy` left out what a beam heated, so once nothing moved it was never cooled, and a tap minutes later
+        // melted a half-melted wall at once.
+        let ground = city::ground(X, Z);
+        let mut bodies = Bodies::new();
+        let runs: Vec<Run> = (0..6).flat_map(|y| (0..6).map(move |z| Run { x0: X + 20, x1: X + 22, y: ground + 30 + y, z: Z + z, kind: kind(BRICK, OWN) })).collect();
+        bodies.ground.push(Edit::Runs(runs), false, None);
+        bodies.beams_fire([X as f32, (ground + 33) as f32, (Z + 3) as f32], [1.0, 0.0, 0.0], 150.0, 0.1);
+        assert!(!bodies.beams.thermal.is_empty(), "the wall was warmed");
+        assert!(bodies.busy() > 0, "and the solver is called while it cools");
+        let mut t = 0.0;
+        while bodies.busy() > 0 && t < 60.0 {
+            bodies.advance(1.0 / 30.0);
+            t += 1.0 / 30.0;
+        }
+        assert!(bodies.beams.thermal.is_empty(), "it cooled in {t:.0} s");
+    }
+
+    #[test]
+    fn a_beam_held_on_a_crate_bores_through_it_at_any_frame_rate() {
+        // #334: a body was melted only by one frame's share of the beam, which never reached what melts a cell. And
+        // once the first cell it met had gone, the beam still met the body's box there, heated the empty cell and cut
+        // nothing more: a crate lost one cell and kept the rest.
+        let ground = city::ground(X, Z);
+        for hz in [30.0f32, 60.0, 120.0] {
+            let mut bodies = Bodies::new();
+            put_asleep(&mut bodies, 1, [4, 4, 4], kind(BRICK, OWN), [X, ground + 40, Z]);
+            // Aimed at the middle of the row of cells y 1, z 1.
+            let (y, z) = (ground + 41, Z + 1);
+            let from = [(X - 20) as f32, y as f32 + 0.5, z as f32 + 0.5];
+            let row = |b: &Bodies| (X..X + 4).filter(|&x| b.list.iter().any(|b| b.solid([x - b.born[0], y - b.born[1], z - b.born[2]]))).count();
+            let mut t = 0.0;
+            while row(&bodies) > 0 && t < 30.0 {
+                bodies.beams_fire(from, [1.0, 0.0, 0.0], 150.0, 1.0 / hz);
+                bodies.beams.cool(1.0 / hz);
+                t += 1.0 / hz;
+            }
+            assert_eq!(row(&bodies), 0, "at {hz} Hz, 30 s of the beam left {} of the row's 4 cells", row(&bodies));
+            let left: usize = bodies.list.iter().map(|b| b.count).sum();
+            assert!(left >= 64 - 4 - 8, "at {hz} Hz it bored a hole, not a trench: {left} cells left");
+        }
+    }
+
+    #[test]
+    fn a_beam_held_on_a_limb_cuts_it_off_at_any_frame_rate() {
+        // #334: a limb was cut only by one frame's share of the beam, never enough.
+        use crate::ragdoll::BoneId;
+        let ground = city::ground(X, Z);
+        for hz in [30.0f32, 60.0, 120.0] {
+            let mut bodies = Bodies::new();
+            let id = bodies.ragdoll_spawn([X as f32, (ground + 1) as f32, Z as f32], 0.0);
+            let r = &bodies.ragdolls.iter().find(|r| r.id == id).unwrap().ragdoll;
+            let mid = |b: BoneId| {
+                let (a, e) = r.bones[b.index()].capsule_endpoints();
+                [(a[0] + e[0]) * 0.5, (a[1] + e[1]) * 0.5, (a[2] + e[2]) * 0.5]
+            };
+            let (arm, chest) = (mid(BoneId::ForearmL), mid(BoneId::Chest));
+            let side = unit([arm[0] - chest[0], 0.0, arm[2] - chest[2]]);
+            let from = bodies.origin.told(add(arm, scale(side, 20.0)));
+            let dir = scale(side, -1.0);
+            let mut t = 0.0;
+            let cut = |b: &Bodies| b.ragdolls.iter().find(|r| r.id == id).unwrap().ragdoll.is_missing(BoneId::ForearmL);
+            while !cut(&bodies) && t < 5.0 {
+                bodies.beams_fire(from, dir, 150.0, 1.0 / hz);
+                bodies.beams.cool(1.0 / hz);
+                t += 1.0 / hz;
+            }
+            assert!(cut(&bodies), "at {hz} Hz, 5 s of the beam did not take the forearm off");
+        }
+    }
+
+    #[test]
+    fn a_burning_crate_that_comes_to_rest_burns_on() {
+        // #334: `rest` laid a body's cells in the world and dropped its fire.
+        let low = living::tests::level(&mut Bodies::new());
+        let mut bodies = Bodies::new();
+        living::tests::level(&mut bodies);
+        let wood = kind(crate::kinds::WOOD, OWN);
+        let origin = bodies.origin;
+        bodies.list.push(Body::new(1, block([6, 6, 6], wood), [6, 6, 6], [low[0], low[1] + 3, low[2]]).seat(origin));
+        bodies.next = 2;
+        for c in [[2, 2, 2], [3, 3, 3], [0, 0, 0]] {
+            assert!(bodies.fire.ignite_body(1, c, wood));
+        }
+        let mut t = 0.0;
+        while !bodies.list.is_empty() && t < 20.0 {
+            bodies.advance(1.0 / 60.0);
+            t += 1.0 / 60.0;
+        }
+        assert!(bodies.list.is_empty(), "the crate came to rest in {t:.1} s");
+        assert!(bodies.fire.burning() > 0 && !bodies.fire.alight.is_empty(), "and burns on where it lies");
+    }
+
+    #[test]
+    fn a_beam_of_no_time_burns_nothing_and_wakes_nobody() {
+        // #334: a beam fired for no time still told its burns, and a burn struck the limb it met: a ragdoll at rest
+        // was woken into a hit reaction, and its clock since it was struck set back.
+        use crate::ragdoll::{BoneId, RagdollMode};
+        let (x, z) = (X + 20, Z + 40);
+        let g = city::ground(x, z);
+        let mut bodies = Bodies::new();
+        let id = bodies.ragdoll_spawn([x as f32, (g + 1) as f32, z as f32], 0.0);
+        for _ in 0..(8 * 60) {
+            bodies.advance(1.0 / 60.0);
+        }
+        let r = bodies.ragdolls.iter().find(|r| r.id == id).unwrap();
+        assert!(r.resting(), "it came to rest");
+        let (since, mode) = (r.since_struck, r.ragdoll.mode);
+        let (a, e) = r.ragdoll.bones[BoneId::Chest.index()].capsule_endpoints();
+        let chest = bodies.origin.told([(a[0] + e[0]) * 0.5, (a[1] + e[1]) * 0.5, (a[2] + e[2]) * 0.5]);
+        let from = [chest[0] - 20.0, chest[1], chest[2]];
+        let segs = bodies.beams_fire(from, [1.0, 0.0, 0.0], 150.0, 0.0);
+        assert!(segs > 0, "the beam is still drawn");
+        let r = bodies.ragdolls.iter().find(|r| r.id == id).unwrap();
+        assert!(r.resting(), "it rests on");
+        assert_eq!(r.since_struck, since, "it was not struck");
+        assert_eq!(r.ragdoll.mode, mode);
+        assert_ne!(r.ragdoll.mode, RagdollMode::HitReaction);
+        assert!(bodies.beams.targets.is_empty(), "nothing was heated");
+    }
+
+    #[test]
+    fn a_beam_passes_through_a_person_unharmed() {
+        // #332: a laser cut the player's own body box. (`carve_body` turns a person away too: what is asked here is
+        // that the beam does not meet them at all.)
+        let ground = city::ground(X, Z);
+        let wood = kind(crate::kinds::WOOD, OWN);
+        let mut bodies = Bodies::new();
+        put_asleep(&mut bodies, 1, [2, 4, 2], wood, [X, ground + 40, Z]);
+        let mut live = living::Live::new();
+        live.figure = true;
+        bodies.list[0].live = Some(Box::new(live));
+        let from = [(X - 20) as f32, (ground + 41) as f32 + 0.5, Z as f32 + 0.5];
+        for _ in 0..120 {
+            bodies.beams_fire(from, [1.0, 0.0, 0.0], 150.0, 1.0 / 60.0);
+        }
+        assert!(bodies.fire.body_fire(1).is_none(), "the person is not set alight");
+        assert!(!bodies.beams.targets.keys().any(|(id, _)| *id == 1), "nor heated");
+        let far = bodies.last_beam.segments.iter().map(|s| s.end[0]).fold(f32::MIN, f32::max);
+        assert!(far > (X + 2) as f32 + 1.0, "the beam goes on past them: it ends at x {far}");
+    }
+
+    #[test]
+    fn a_living_body_carved_away_is_told_as_broken() {
+        // #332: a living body carved to nothing was told as `GONE` (cells again, where it lay), which neither the
+        // page's living nor the world's record reads: its rider and its record stayed.
+        let mut bodies = Bodies::new();
+        let low = living::tests::level(&mut bodies);
+        let id = living::tests::car(&mut bodies, low);
+        bodies.out.clear();
+        let at = bodies.origin.told(bodies.list.iter().find(|b| b.id == id).unwrap().pos);
+        assert!(bodies.carve_sphere(id, at, 200.0) > 0);
+        assert!(!bodies.list.iter().any(|b| b.id == id), "nothing is left of it");
+        assert!(has_record(&bodies.out, BROKE, id), "told as broken");
+        assert!(!has_record(&bodies.out, GONE, id), "not as cells lying somewhere");
+    }
+    #[test]
+    fn charring_a_body_keeps_its_joints_where_they_were() {
+        // #332: a char-only fire turn weighed the body again, which moved its middle, and left its joints' anchors
+        // counted from the old middle: a rope's end crept along the body, and the pairs were not asked again.
+        let ground = city::ground(X, Z);
+        let wood = kind(crate::kinds::WOOD, OWN);
+        let mut bodies = Bodies::new();
+        put_asleep(&mut bodies, 1, [8, 2, 2], wood, [X, ground + 40, Z]);
+        // A cell at the far end that chars (to rock, which is heavier) rather than burning away.
+        let c = (0..2usize)
+            .flat_map(|y| (0..2usize).map(move |z| [7usize, y, z]))
+            .find(|c| hash3(c[0] as i32, c[1] as i32, c[2] as i32, 1u32.wrapping_mul(37).wrapping_add(33)) % 5 < 2)
+            .expect("a cell that chars");
+        let end = {
+            let b = &bodies.list[0];
+            add(b.pos, turn(b.rot, sub([0.5, 1.0, 1.0], b.com)))
+        };
+        let top = add(end, [0.0, 10.0, 0.0]);
+        let (end_w, top_w) = (bodies.origin.told(end), bodies.origin.told(top));
+        let rope = bodies.add_rope(1, 0, end_w, top_w, 10.0, 0.0);
+        assert!(rope > 0);
+        let anchor = |b: &Bodies| {
+            let j = b.joints.get(rope).unwrap();
+            let body = b.list.iter().find(|x| x.id == 1).unwrap();
+            add(body.pos, turn(body.rot, j.local_a))
+        };
+        let before = anchor(&bodies);
+        let com0 = bodies.list[0].com;
+        bodies.fire.dynamic.push(crate::fire::BodyFire { body_id: 1, cells: vec![(c, 1)] });
+        bodies.broadphase_stale = false;
+        bodies.step_dynamic_fire(crate::fire::TICK);
+        let b = &bodies.list[0];
+        assert_eq!(b.count, 32, "charred, not burnt away");
+        assert!(dot(sub(b.com, com0), sub(b.com, com0)) > 1e-4, "its middle moved: {:?} to {:?}", com0, b.com);
+        let after = anchor(&bodies);
+        let drift = dot(sub(after, before), sub(after, before)).sqrt();
+        assert!(drift < 1e-3, "the rope's end stays on the same cell: it moved {drift} cells");
+        assert!(bodies.broadphase_stale, "and the pairs are asked again");
+    }
+
+    #[test]
+    fn an_askew_burning_body_that_pours_keeps_its_fire_where_its_cells_land() {
+        // #334: `keep_burning_at_rest` set alight the world's cells where the burning cells were, but a body of
+        // masonry come to rest askew pours (`pour`, `heap`): its cells land elsewhere, and the fire lit air.
+        let low = living::tests::level(&mut Bodies::new());
+        let mut bodies = Bodies::new();
+        living::tests::level(&mut bodies);
+        let (brick, wood) = (kind(BRICK, OWN), kind(crate::kinds::WOOD, OWN));
+        let size = [6usize, 6, 6];
+        let mut cells = block(size, brick);
+        // A patch of wood on its top.
+        for (x, z) in [(2, 2), (3, 2), (2, 3), (3, 3)] {
+            cells[x + size[0] * (z + size[2] * 5)] = wood;
+        }
+        let origin = bodies.origin;
+        let mut body = Body::new(1, cells, size, [low[0], low[1] + 8, low[2]]).seat(origin);
+        body.rot = [0.0, 0.0, (35f32.to_radians() * 0.5).sin(), (35f32.to_radians() * 0.5).cos()];
+        for (x, z) in [(2, 2), (3, 2), (2, 3), (3, 3)] {
+            assert!(bodies.fire.ignite_body(1, [x, 5, z], wood));
+        }
+        bodies.rest(body);
+        bodies.burn(crate::fire::TICK);
+        let lit = bodies.fire.alight.len();
+        assert!(lit >= 3, "of 4 burning cells, {lit} burn on where they lie");
+        let lit: Vec<[i32; 3]> = bodies.fire.alight.keys().copied().collect();
+        for c in lit {
+            assert!(bodies.ground.fuel(c[0], c[1], c[2]), "the fire at {c:?} is on a cell that burns");
+        }
+    }
+
+    /// Every record of a tag in the words told, each its words after the tag and length.
+    fn told_records(out: &[u32], tag: u32) -> Vec<Vec<u32>> {
+        let (mut all, mut i) = (Vec::new(), 0);
+        while i + 1 < out.len() {
+            let n = out[i + 1] as usize;
+            if out[i] == tag { all.push(out[i + 2..i + 2 + n].to_vec()); }
+            i += 2 + n;
+        }
+        all
+    }
+
+    #[test]
+    fn a_person_set_alight_is_no_fuel_and_the_fire_ends() {
+        // #332 review: a figure is a box of wood cells that nobody draws. Alight, its cells burnt out but were never
+        // carved away (a person is not cut as cells are), so its burning cells lit each other again for ever, and lit
+        // the ground beside it every turn.
+        let mut bodies = Bodies::new();
+        let low = living::tests::level(&mut bodies);
+        let wood = kind(crate::kinds::WOOD, OWN);
+        let id = bodies.figure(living::tests::PERSON, low);
+        let crate_id = bodies.next;
+        put_asleep(&mut bodies, crate_id, [2, 2, 2], wood, [low[0] + 4, low[1], low[2]]);
+        bodies.list.iter_mut().for_each(|b| b.asleep = true);
+        for c in [[1, 1, 1], [1, 5, 1], [2, 10, 1]] {
+            bodies.fire.ignite_body(id, c, wood);
+        }
+        for c in [[0, 0, 0], [1, 1, 1]] {
+            assert!(bodies.fire.ignite_body(crate_id, c, wood));
+        }
+        for _ in 0..1200 {
+            bodies.step_dynamic_fire(crate::fire::TICK);
+        }
+        assert!(bodies.fire.body_fire(id).is_none(), "the person does not burn: {:?}", bodies.fire.body_fire(id).map(|f| f.cells.len()));
+        assert_eq!(bodies.fire.dynamic_cell_count(), 0, "and the crate's fire has burnt out");
+        let fig = bodies.list.iter().find(|b| b.id == id).expect("the person is still there");
+        assert_eq!(fig.count, 4 * 14 * 3, "whole");
+    }
+
+    #[test]
+    fn fire_resting_in_one_call_stays_with_its_own_body() {
+        // #334 review: the fire waiting to be lit where bodies came to rest was one list for every body. A lump of
+        // masonry poured after a burning crate of wood in the same call moved the crate's fire with its own rubble,
+        // which does not burn: the wood lay there whole and unlit.
+        let mut bodies = Bodies::new();
+        let low = living::tests::level(&mut bodies);
+        let (brick, wood) = (kind(BRICK, OWN), kind(crate::kinds::WOOD, OWN));
+        let at = [low[0], 2400, low[2]];
+        let origin = bodies.origin;
+        let w = Body::new(1, block([2, 2, 2], wood), [2, 2, 2], at).seat(origin);
+        for y in 0..2 { for z in 0..2 { for x in 0..2 { assert!(bodies.fire.ignite_body(1, [x, y, z], wood)); } } }
+        // The lump's middle on the crate's, askew.
+        let mut m = Body::new(2, block([4, 4, 4], brick), [4, 4, 4], [at[0] - 1, at[1] - 1, at[2] - 1]).seat(origin);
+        m.rot = [0.0, 0.0, (35f32.to_radians() * 0.5).sin(), (35f32.to_radians() * 0.5).cos()];
+        bodies.next = 3;
+        bodies.rest(w);
+        bodies.rest(m);
+        bodies.burn(crate::fire::TICK);
+        let lit: Vec<[i32; 3]> = bodies.fire.alight.keys().copied().collect();
+        assert!(lit.len() >= 6, "of the crate's 8 burning cells, {} burn on where it lies", lit.len());
+        for c in lit {
+            assert!(bodies.ground.fuel(c[0], c[1], c[2]), "the fire at {c:?} is on a cell that burns");
+        }
+    }
+
+    #[test]
+    fn a_passing_body_leaves_no_fire_where_it_stops() {
+        // #334 review: `rest` took a passing body's fire before it let the body go as dust, and lit where it was.
+        let mut bodies = Bodies::new();
+        let low = living::tests::level(&mut bodies);
+        let wood = kind(crate::kinds::WOOD, OWN);
+        let mut b = Body::new(1, block([2, 2, 1], wood), [2, 2, 1], [low[0], 2400, low[2]]).seat(bodies.origin);
+        b.passing = true;
+        bodies.next = 2;
+        for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            assert!(bodies.fire.ignite_body(1, [x, y, 0], wood));
+        }
+        bodies.rest(b);
+        assert!(bodies.fire.settled.is_empty(), "no fire waits where it stopped: {:?}", bodies.fire.settled);
+        assert_eq!(bodies.fire.burning(), 0);
+    }
+
+    #[test]
+    fn a_cleave_never_retires_what_it_has_just_cut() {
+        // #332 review: the Cleave cut each body it crossed on its own, and each cut spared only its own pieces: past
+        // the budget, the second body's cut retired the first body, cut and told as born a moment before.
+        let ground = city::ground(X, Z);
+        let mut bodies = Bodies::new();
+        bodies.max_bodies = 3;
+        let size = [8, 12, 8];
+        let wood = kind(WOOD, OWN);
+        bodies.list.push(Body::new(1, block(size, wood), size, [X, ground + 300, Z]).seat(bodies.origin));
+        bodies.list.push(Body::new(2, block(size, wood), size, [X + 10, ground + 300, Z]).seat(bodies.origin));
+        bodies.next = 3;
+        let eye = [(X - 30) as f32, (ground + 306) as f32, (Z + 4) as f32];
+        let (c, s) = (0.2f32.cos(), 0.2f32.sin());
+        bodies.out.clear();
+        bodies.cleave_wedge(eye, [0.0, 1.0, 0.0], [c, 0.0, s], [s, 0.0, -c], 0.4, 60.0, [0.0; 3]);
+        let born: Vec<u32> = told_records(&bodies.out, BORN).iter().map(|r| r[0]).collect();
+        let gone: Vec<u32> = told_records(&bodies.out, GONE).iter().map(|r| r[0]).collect();
+        assert!(born.contains(&1) && born.contains(&2), "both are cut: born {born:?}");
+        assert!(gone.iter().all(|g| !born.contains(g)), "nothing it cut is retired: born {born:?}, gone {gone:?}");
+        assert!(born.iter().all(|b| bodies.list.iter().any(|x| x.id == *b)), "everything told as born is there");
+    }
+
+    #[test]
+    fn a_phone_never_retires_a_piece_made_in_the_same_call() {
+        // #332 third review: `take` sorted pieces largest first and, past the phone's cap, each later one retired the
+        // oldest debris: the largest piece it had just made and told as born. It is spared; the smallest goes as dust.
+        let ground = city::ground(X, Z);
+        let mut bodies = Bodies::new();
+        bodies.set_budget(Tier::Phone, 16, 2, 1_200);
+        let brick = kind(BRICK, OWN);
+        let y = ground + 200;
+        let mut runs = Vec::new();
+        for (x0, side) in [(X, 10), (X + 20, 8), (X + 40, 6)] {
+            for dy in 0..side { for z in Z..Z + side { runs.push(Run { x0, x1: x0 + side, y: y + dy, z, kind: brick }); } }
+        }
+        bodies.change(runs);
+        bodies.out.clear();
+        let made = bodies.cleave_box([X - 4, y - 4, Z - 4], [64, 20, 20], f32::NAN);
+        let born: Vec<u32> = told_records(&bodies.out, BORN).iter().map(|r| r[0]).collect();
+        let gone: Vec<u32> = told_records(&bodies.out, GONE).iter().map(|r| r[0]).collect();
+        assert_eq!(made, 2, "two bodies, the phone's cap: born {born:?}, gone {gone:?}");
+        assert!(gone.iter().all(|g| !born.contains(g)), "nothing made in the call is retired: born {born:?}, gone {gone:?}");
+        assert!(born.iter().all(|b| bodies.list.iter().any(|x| x.id == *b)), "everything told as born is there: born {born:?}");
+        let counts: Vec<usize> = bodies.list.iter().map(|b| b.count).collect();
+        assert!(counts.contains(&1000) && counts.contains(&512), "the two largest are kept: {counts:?}");
+        assert!(told_records(&bodies.out, DUST).iter().any(|r| r[4] == 216), "the smallest comes down as dust");
+    }
+
+    #[test]
+    fn flames_go_when_the_last_burning_cells_of_bodies_go() {
+        // #332 third review: once no body cell burnt and none of the world's, `step_dynamic_fire` returned before
+        // clearing the flames, and `burn` told the last ones every call, which `world.mjs` kept to light on a swap.
+        let ground = city::ground(X, Z);
+        let wood = kind(crate::kinds::WOOD, OWN);
+        let mut bodies = Bodies::new();
+        put_asleep(&mut bodies, 1, [4, 2, 2], wood, [X, ground + 40, Z]);
+        put_asleep(&mut bodies, 2, [2, 2, 2], wood, [X + 20, ground + 40, Z]);
+        assert!(bodies.fire.ignite_body(1, [3, 0, 0], wood));
+        bodies.step_dynamic_fire(crate::fire::TICK);
+        bodies.burn(crate::fire::TICK);
+        assert!(!bodies.fire.dynamic_flames.is_empty(), "it burns");
+        assert!(told_records(&bodies.out, FIRE).iter().any(|r| r[0] > 0), "and where is told");
+        // The burning cells go (carved off), and the other body is still there.
+        bodies.fire.dynamic.clear();
+        let (mut fires, mut told) = (Vec::new(), 0);
+        for _ in 0..10 {
+            bodies.out.clear();
+            bodies.step_dynamic_fire(crate::fire::TICK);
+            bodies.burn(crate::fire::TICK);
+            let all = told_records(&bodies.out, FIRE);
+            told += all.iter().filter(|r| r == &&vec![0]).count();
+            fires.extend(all.into_iter().filter(|r| r[0] > 0));
+        }
+        assert!(bodies.fire.dynamic_flames.is_empty(), "no flames are left: {:?}", bodies.fire.dynamic_flames);
+        assert!(fires.is_empty(), "no fire is told where nothing burns: {} records", fires.len());
+        assert_eq!(told, 1, "that none burns is told once, for whoever kept the last flames told");
+
+        // A fire that burns out by itself, another body beside it: its end is told once too.
+        let mut bodies = Bodies::new();
+        put_asleep(&mut bodies, 1, [1, 1, 1], wood, [X, ground + 40, Z]);
+        put_asleep(&mut bodies, 2, [2, 2, 2], wood, [X + 20, ground + 40, Z]);
+        assert!(bodies.fire.ignite_body(1, [0, 0, 0], wood));
+        let (mut last, mut empties) = (None, 0);
+        for _ in 0..2400 {
+            bodies.out.clear();
+            bodies.step_dynamic_fire(crate::fire::TICK);
+            bodies.burn(crate::fire::TICK);
+            for r in told_records(&bodies.out, FIRE) { if r[0] == 0 { empties += 1 } last = Some(r[0]); }
+            if bodies.fire.burning() == 0 && last == Some(0) { break; }
+        }
+        assert_eq!(bodies.fire.burning(), 0, "it burnt out");
+        assert_eq!(last, Some(0), "and the last fire told is none");
+        assert_eq!(empties, 1, "told once");
+    }
+
+    #[test]
+    fn rubble_with_nothing_laid_lights_no_fire() {
+        // #332 third review: an askew masonry body that `sitting` let go of whole (every chunk of it falls on) heaped
+        // nothing, and `rest` laid its fire where it stopped all the same: on whatever burns there.
+        let mut bodies = Bodies::new();
+        let low = living::tests::level(&mut bodies);
+        let (brick, wood) = (kind(BRICK, OWN), kind(crate::kinds::WOOD, OWN));
+        let mut cells = block([9, 9, 9], brick);
+        for x in 0..9 { cells[x] = wood; cells[x + 9] = wood; }
+        let mut b = Body::new(1, cells, [9, 9, 9], [low[0], 2600, low[2]]).seat(bodies.origin);
+        b.rot = [0.0, 0.0, (35f32.to_radians() * 0.5).sin(), (35f32.to_radians() * 0.5).cos()];
+        bodies.next = 2;
+        for x in 0..9 { assert!(bodies.fire.ignite_body(1, [x, 0, 0], wood)); }
+        bodies.rest(b);
+        let laid: Vec<[i32; 3]> = bodies.fire.settled.clone();
+        assert!(laid.iter().all(|c| bodies.ground.fuel(c[0], c[1], c[2])), "fire waits only on what was laid and burns: {laid:?}");
+        assert!(laid.iter().all(|c| bodies.ground.solid(c[0], c[1], c[2])), "and only where something was laid: {laid:?}");
+        bodies.burn(crate::fire::TICK);
+        for c in bodies.fire.alight.keys() {
+            assert!(bodies.ground.solid(c[0], c[1], c[2]), "the fire at {c:?} is on a cell");
+        }
+    }
+
+    #[test]
+    fn a_burning_body_is_told_born_at_most_once_a_second() {
+        // #332 review: every fire turn that burnt a cell out of a body, or charred one, told it as born again with all
+        // its faces, up to ten times a second; a shared world keeps every one of those in its file.
+        let ground = city::ground(X, Z);
+        let wood = kind(crate::kinds::WOOD, OWN);
+        let mut bodies = Bodies::new();
+        put_asleep(&mut bodies, 1, [12, 2, 2], wood, [X, ground + 40, Z]);
+        for y in 0..2 { for z in 0..2 { for x in 0..12 { assert!(bodies.fire.ignite_body(1, [x, y, z], wood)); } } }
+        let mut turns = Vec::new();
+        for turn in 0..300 {
+            bodies.out.clear();
+            bodies.step_dynamic_fire(crate::fire::TICK);
+            if told_records(&bodies.out, BORN).iter().any(|r| r[0] == 1) { turns.push(turn); }
+        }
+        assert!(turns.len() >= 2, "it burns down in more than one turn: {turns:?}");
+        assert!(turns.windows(2).all(|w| w[1] - w[0] >= 10), "told as born at most once a second: on turns {turns:?}");
+    }
+
+    #[test]
+    fn a_carved_car_keeps_its_wheels_off_the_road() {
+        // #332 review: a car's points under its wheels are taken away when it is given its motor (the wheels ride on
+        // its feet); a cut weighed it again from all its cells and gave them back, and the cut car caught on a kerb.
+        let mut bodies = Bodies::new();
+        let low = living::tests::level(&mut bodies);
+        let id = living::tests::car(&mut bodies, low);
+        let under = |bodies: &Bodies| {
+            let b = bodies.list.iter().find(|b| b.id == id).unwrap();
+            let feet: Vec<(V, f32)> = b.live.as_ref().unwrap().feet.iter().map(|f| (f.at, f.reach)).collect();
+            b.points.iter().filter(|p| { let q = add(**p, b.com); feet.iter().any(|(at, r)| q[1] < at[1] && (q[0] - at[0]).abs() <= *r && (q[2] - at[2]).abs() <= *r) }).count()
+        };
+        assert_eq!(under(&bodies), 0);
+        let roof = { let b = bodies.list.iter().find(|b| b.id == id).unwrap(); add(b.pos, turn(b.rot, sub([20.5, 9.5, 8.5], b.com))) };
+        assert!(bodies.carve_sphere(id, bodies.origin.told(roof), 1.0) > 0, "the roof is cut");
+        assert_eq!(under(&bodies), 0, "no point under a wheel came back");
+    }
+
+    #[test]
+    fn a_living_body_cut_is_told_as_carved_on_every_birth() {
+        // #332 review: whether a car was cut was guessed by each page from a birth with fewer cells, which a page
+        // that joins later never sees with its car: it wore the uncut look. The core says it on each birth of it.
+        let mut bodies = Bodies::new();
+        let low = living::tests::level(&mut bodies);
+        let id = living::tests::car(&mut bodies, low);
+        let carved = |out: &[u32]| told_records(out, BORN).iter().filter(|r| r[0] == id).map(|r| r[1] >> 31 == 1).collect::<Vec<bool>>();
+        let reborn = |bodies: &mut Bodies| {
+            let b = bodies.list.iter().find(|b| b.id == id).unwrap();
+            let (count, size, com, born, faces) = (b.count, b.size, b.com, b.born, support::faces_of(&b.cells, b.size));
+            bodies.emit_born(id, count, size, com, born, faces);
+        };
+        bodies.out.clear();
+        reborn(&mut bodies);
+        assert_eq!(carved(&bodies.out), vec![false], "a car not cut is not told as carved");
+        bodies.out.clear();
+        let roof = { let b = bodies.list.iter().find(|b| b.id == id).unwrap(); add(b.pos, turn(b.rot, sub([20.5, 9.5, 8.5], b.com))) };
+        assert!(bodies.carve_sphere(id, bodies.origin.told(roof), 1.0) > 0);
+        assert_eq!(carved(&bodies.out), vec![true], "cut, it is told as carved");
+        let r = told_records(&bodies.out, BORN).into_iter().find(|r| r[0] == id).unwrap();
+        assert_eq!((r[1] & 0x7fff_ffff) as usize, bodies.list.iter().find(|b| b.id == id).unwrap().count, "with its count of cells under the flag");
+        // Born again for any other reason (charred), it is still carved.
+        bodies.out.clear();
+        reborn(&mut bodies);
+        assert_eq!(carved(&bodies.out), vec![true], "and stays so");
+    }
+
 }

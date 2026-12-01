@@ -451,6 +451,12 @@ async function main() {
   if (restirPass) march.setExternalPasses({ restir: restirPass })
   // Small Magic (#226) and the live tools (#166): made off the first frame (`spellsReady`), null until they are there.
   let cleave: Cleave | null = null, rewind: Rewind | null = null, grass: Grass | null = null, rubble: AvbdRubble | null = null, combat: CombatTools | null = null
+  /** The eye was moved by a jump, not gone there (an arrival, a trip on the map, a place the world gives, an interior's
+   * door, a reset): whatever the Cleave had under way where it was, aimed, drawn or struck, is over (#332). Told here
+   * where the eye is moved, not guessed from how far it went: flying goes as far. */
+  const jumped = () => cleave?.clear()
+  /** Puts the eye somewhere else at once: every jump of it in this file is made here. */
+  const jumpEye = (to: Partial<typeof pose>) => { cleave?.clear(); Object.assign(pose, to) }
   // The spells' pass is built ahead of its first use, off the frame.
   void blit.warmFx()
   // Smoke that meets walls (#166, smoke-grid.ts): its 32³ grid knows what is solid via batched `world_solid_box`
@@ -2137,8 +2143,29 @@ async function main() {
       put()
       change(rows(runs, box))
     }
-    // Born first: a shard may be born and break again within the one answer.
-    for (const born of told.born) { moving.set(born.id, falling.add(born)); fell.pieces++; fell.cells += born.cells }
+    // Born first: a shard may be born and break again within the one answer. One born again under an id that is already
+    // drawn (a body cut, or charred by its fire, #332) replaces what was drawn: the old piece is let go, not left frozen.
+    for (const born of told.born) {
+      const was = moving.get(born.id), piece = falling.add(born)
+      if (was) {
+        // The way it was going goes on with it: a body charred by its fire is born again up to ten times a second, and
+        // without it was drawn a step behind each time (#332). Its places are moved by as far as its middle moved in
+        // it (weighed again, or cut), so the next step's way is not one of a jump.
+        const w = went.get(was)
+        if (w) {
+          const k = piece.cell, q = w.toRot
+          const d = [0, 1, 2].map((a) => ((born.low[a] + born.com[a]) - (was.born.low[a] + was.born.com[a])) * k)
+          // (d turned by q: v + 2w(u×v) + 2u×(u×v), u the quaternion's vector part)
+          const tx = 2 * (q[1] * d[2] - q[2] * d[1]), ty = 2 * (q[2] * d[0] - q[0] * d[2]), tz = 2 * (q[0] * d[1] - q[1] * d[0])
+          const s = [d[0] + q[3] * tx + q[1] * tz - q[2] * ty, d[1] + q[3] * ty + q[2] * tx - q[0] * tz, d[2] + q[3] * tz + q[0] * ty - q[1] * tx]
+          for (let a = 0; a < 3; a++) { w.fromPos[a] += s[a]; w.toPos[a] += s[a] }
+          went.set(piece, w)
+          piece.pos = [w.toPos[0], w.toPos[1], w.toPos[2]]; piece.rot = [q[0], q[1], q[2], q[3]]
+        }
+        was.destroy()
+      } else { fell.pieces++; fell.cells += born.cells }
+      moving.set(born.id, piece)
+    }
     // How much a cut cut, for how hard it lands (cleave.ts `stats.much`), and whoever waits for it (`engine.cut`): all
     // it freed, though a wide building or a tower comes loose over later answers.
     if (answer.cleft) { if (cleave) cleave.stats.much = Math.min(1, Math.max(answer.cleftCells ?? 0, told.born.reduce((n, b) => n + b.cells, 0)) / 20000); for (const done of cleftWaiters.splice(0)) done() }
@@ -2169,12 +2196,15 @@ async function main() {
         w.toPos[0] = at.pos[0]; w.toPos[1] = at.pos[1]; w.toPos[2] = at.pos[2]
         w.toRot[0] = at.rot[0]; w.toRot[1] = at.rot[1]; w.toRot[2] = at.rot[2]; w.toRot[3] = at.rot[3]
       } else {
-        if (w.step === stepped - 1) {
-          w.hasFrom = true
-          w.fromPos[0] = w.toPos[0]; w.fromPos[1] = w.toPos[1]; w.fromPos[2] = w.toPos[2]
-          w.fromRot[0] = w.toRot[0]; w.fromRot[1] = w.toRot[1]; w.fromRot[2] = w.toRot[2]; w.fromRot[3] = w.toRot[3]
-        } else {
-          w.hasFrom = false
+        // Told twice in one answer (a cut in the step, then the step's own word): the later place, the way kept.
+        if (w.step !== stepped) {
+          if (w.step === stepped - 1) {
+            w.hasFrom = true
+            w.fromPos[0] = w.toPos[0]; w.fromPos[1] = w.toPos[1]; w.fromPos[2] = w.toPos[2]
+            w.fromRot[0] = w.toRot[0]; w.fromRot[1] = w.toRot[1]; w.fromRot[2] = w.toRot[2]; w.fromRot[3] = w.toRot[3]
+          } else {
+            w.hasFrom = false
+          }
         }
         w.toPos[0] = at.pos[0]; w.toPos[1] = at.pos[1]; w.toPos[2] = at.pos[2]
         w.toRot[0] = at.rot[0]; w.toRot[1] = at.rot[1]; w.toRot[2] = at.rot[2]; w.toRot[3] = at.rot[3]
@@ -2656,7 +2686,7 @@ async function main() {
     if (!found) return arrived('eye')
     const [x, f, z] = found.at
     shadow?.postMessage({ bay: [x, z] } as never)
-    Object.assign(pose, { x: x / M, y: (f + 18.5) / M, z: z / M, yaw: found.yaw, pitch: found.pitch })
+    jumpEye({ x: x / M, y: (f + 18.5) / M, z: z / M, yaw: found.yaw, pitch: found.pitch })
     // The realm's own lens, not the first view's long one: whoever stands beside is in the picture.
     fov = canvas.clientHeight > canvas.clientWidth ? LENS.upright : LENS.wide
     me.view = 'behind'
@@ -2664,7 +2694,7 @@ async function main() {
     // Its feet, once its core has said: where it was set down, or it is taken up and left an eye over that place.
     const stood = () => !!me.feet && Math.abs(me.feet.at[1] - f) <= 10 && Math.hypot(me.feet.at[0] - x, me.feet.at[2] - z) <= 10
     for (const until = performance.now() + 8000; performance.now() < until && !stood();) await new Promise((r) => setTimeout(r, 100))
-    if (!stood()) { me.walk(false); Object.assign(pose, { x: x / M, y: (f + 16.5) / M, z: z / M }); return arrived('eye') }
+    if (!stood()) { me.walk(false); jumpEye({ x: x / M, y: (f + 16.5) / M, z: z / M }); return arrived('eye') }
     // The look from where the eye rides (behind and over the body; higher and further back on a phone held upright):
     // at the ground 10 m ahead of the feet, so that a wish made at once is made there and not down the hill beyond.
     // Where it rides turns on the look itself (person.ts `behindAt`), so the two are found together, from the feet;
@@ -2699,6 +2729,8 @@ async function main() {
   let mapLastX = pose.x, mapLastZ = pose.z, mapLastT = performance.now(), mapSpeed = 0
   let townCenter: [number, number] | null = null
   let entryCtrl: import('./entry.ts').EntryController | null = null
+  /** Trips from the map under way (`onVisit`): the Cleave is held over while any is (#332). */
+  let visiting = 0
   let sfMapPromise: Promise<boolean> | null = null
   let sfPlacesPromise: Promise<PlacesPayload | null> | null = null
   const ensurePlacesPayload = (): Promise<PlacesPayload | null> => {
@@ -2743,7 +2775,7 @@ async function main() {
       void nearMain(inner, gx, gz)
     }
     const floor = Math.max(core.ground_at(gx, gz), core.feet_at(gx, gz)) / M
-    Object.assign(pose, { x, y: Math.max(12, floor + 22), z, pitch: -0.22 })
+    jumpEye({ x, y: Math.max(12, floor + 22), z, pitch: -0.22 })
     over.notice(`Arrived at ${name}`, 3000)
   }
   mapSys = createMapSystem({
@@ -2771,9 +2803,15 @@ async function main() {
     onEngage: () => { void ensureMap() },
     onOpen: () => { entryCtrl?.cancelDive() },
     onVisit: async (x, z, name, cam) => {
-      if (resetTeardown) await resetTeardown
-      if (entryCtrl) await entryCtrl.visit(x, z, name, cam)
-      else await classicVisit(x, z, name)
+      // The trip is asked for: the Cleave is over, and held so until the eye is there (`stepSpells`, #332). The mover's
+      // world goes ahead to where it ends at once, and the eye follows seconds later (a dive, a still, a plain wait).
+      cleave?.clear()
+      visiting++
+      try {
+        if (resetTeardown) await resetTeardown
+        if (entryCtrl) await entryCtrl.visit(x, z, name, cam)
+        else await classicVisit(x, z, name)
+      } finally { visiting-- }
     },
     interior: () => interiorSys?.indoorMapState() ?? walkInSys?.indoorMapState() ?? null,
   })
@@ -2889,7 +2927,7 @@ async function main() {
     },
     came: () => { adopted = false },
     // On foot the body is set down where it is to be, and the eye put back where it rides: it stays there until the body is made.
-    place: (to, body) => { Object.assign(pose, body ?? to); if (afoot) { afoot = false; me.walk(true); for (const code of heldKeys) dispatchEvent(new KeyboardEvent('keydown', { code })) } Object.assign(pose, to) },
+    place: (to, body) => { jumpEye(body ?? to); if (afoot) { afoot = false; me.walk(true); for (const code of heldKeys) dispatchEvent(new KeyboardEvent('keydown', { code })) } jumpEye(to) },
     arrival: (a) => ({ x: a.at[0] / M, y: (a.at.length === 3 ? a.at[1] : core.feet_at(a.at[0], a.at[a.at.length - 1])) / M + 1.65, z: a.at[a.at.length - 1] / M, yaw: a.yaw, pitch: a.pitch }),
     look: (l) => { setHour(l?.hour !== undefined ? l.hour : ownLook.hour); march.rain = l?.rain ?? ownLook.rain; realmLook.grade = l?.grade ?? null; realmLook.tint = l?.tint ?? [1, 1, 1] },
     made: () => ({ shown: far.live && world.levels.every((l) => l.whole.high.every((h, a) => h - l.whole.low[a] >= l.grid[a] / 2)), near: far.live && world.levels.slice(0, 3).every((l) => l.whole.high.every((h, a) => h - l.whole.low[a] === l.grid[a])) && world.stats.stale === 0, whole: far.live && world.stats.wanted === 0 && world.stats.stale === 0, sectors: world.stats.made, edits: world.done().length }),
@@ -3188,7 +3226,8 @@ async function main() {
       // The blade through loose pieces it passes (the world's cells come as the arena's kerf).
       carveCapsule: (a, b, radius) => {
         for (const [id, p] of moving) {
-          const r = Math.hypot(p.born.size[0], p.born.size[1], p.born.size[2]) * p.cell * 0.5 + radius, ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], ap = [p.pos[0] - a[0], p.pos[1] - a[1], p.pos[2] - a[2]]
+          // (a thing wearing its fine look has its own piece hidden, `cell` 0, by living.ts: its cells are still the world's size)
+          const r = Math.hypot(p.born.size[0], p.born.size[1], p.born.size[2]) * (p.cell || 1) * 0.5 + radius, ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], ap = [p.pos[0] - a[0], p.pos[1] - a[1], p.pos[2] - a[2]]
           const k = Math.max(0, Math.min(1, (ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / Math.max(1e-6, ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2])))
           if (Math.hypot(ap[0] - ab[0] * k, ap[1] - ab[1] * k, ap[2] - ab[2] * k) < r) fight({ op: 'carveCapsule', body: id, a: [a[0], a[1], a[2]], b: [b[0], b[1], b[2]], radius })
         }
@@ -3219,6 +3258,9 @@ async function main() {
     let rate = 1
     spellFov = 0; spellJolt = [0, 0, 0]
     if (cleave) {
+      // On a trip (the way in's dive or still, a plain visit): the mover's world has gone ahead to where it ends, and
+      // the eye has not, so nothing is struck or cut until it is there (#332).
+      if (visiting > 0) cleave.clear()
       const s = cleave.step(dt, view(), canvas.width / Math.max(1, canvas.height))
       rate *= s.timeScale; spellFov = s.fovDelta; spellJolt = s.jolt
       // (and for as long as the mover still holds something in the air, or has yet to lift what a cut freed: a
@@ -4002,7 +4044,7 @@ async function main() {
         await nextFrame()
         neighborhood?.reset()
         await nextFrame()
-        Object.assign(pose, began)
+        jumpEye(began)
         resetTaa()
         resetWarmFrames = 4
         resetInProgress = false
@@ -4121,7 +4163,7 @@ async function main() {
       if (first && leads && signboards && !first.engaged) void Promise.all([import('./entry.ts'), lists()]).then(([{ createEntry }, within]) => {
         let sharedWarmed = false
         entryCtrl = createEntry({
-          board: leads, boards: signboards, first, input: controls, canvas, pose, view, me, ui: realmUi, home: firstEye, alight: () => { if (alive.riding) alive.mount(null) },
+          board: leads, boards: signboards, first, input: controls, canvas, pose, view, me, ui: realmUi, home: firstEye, alight: () => { if (alive.riding) alive.mount(null) }, jumped,
           fov: () => fov, setFov: (v) => { fov = v },
           feet: (x, z) => core.feet_at(x, z),
           // Round the destination: this page's own core and the mover hold it, and the finest tiles the makers of sectors
@@ -4295,6 +4337,7 @@ async function main() {
     land: core,
     onSfx: (k) => { void import('./delivery-sound.ts').then((m) => m.playDeliverySfx(ears?.voice, k)) },
     onEnterChanged: (inside) => {
+      jumped()
       if (inside) {
         wasAfootBeforeInterior = me.on
         if (me.on) me.walk(false)

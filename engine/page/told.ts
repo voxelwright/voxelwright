@@ -8,6 +8,9 @@ export type { RagdollPoseRecord } from './ragdoll-bridge.ts'
 /** A body as it came loose: its outside as faces (the core's `support::faces`), its size, its middle of mass from its own low corner, and where that corner was. */
 export interface Born {
   id: number; cells: number; size: [number, number, number]; com: [number, number, number]; low: [number, number, number]; faces: Uint32Array<ArrayBuffer>
+  /** A living thing cut, living on (#332): drawn as its own cells, never its fine look of the whole of it. The core
+   * says it on every birth of the thing (the top bit of its count of cells), so the latest birth of an id decides. */
+  carved?: boolean
   /** Four words for each face (two words of `faces`), one a corner: its smooth normal and how open it is there (fine.ts `facesWithSmooth`, #38). None for the core's bodies. */
   smooth?: Uint32Array<ArrayBuffer>
 }
@@ -20,7 +23,8 @@ export interface Told {
   /** Bodies that are cells again, and where they lay. */
   gone: Placed[]
   dust: { at: [number, number, number]; kind: number; amount: number }[]
-  /** Bodies that broke: they are no more, and what they broke into has been born. */
+  /** Bodies that broke: they are no more, and what they broke into has been born. A body cut and living on is not
+   * told here: it is born again under its own id, and the page draws it anew (#332). */
   broke: number[]
   /** Where it burns, if the fire was moved on: some of the burning cells (x, y, z each, the world's finest cells). */
   fire: Float32Array<ArrayBuffer> | null
@@ -90,7 +94,7 @@ export function readInto(words: Uint32Array<ArrayBuffer>, scratch: ToldScratch):
     if (!fits(tag, n, at, words.length)) break
     if (tag === EDIT) told.edits.push({ box: [i32[at], i32[at + 1], i32[at + 2], i32[at + 3], i32[at + 4], i32[at + 5]], runs: i32.slice(at + 6, at + n) })
     else if (tag === EDIT_BOXES) told.edits.push({ box: [i32[at], i32[at + 1], i32[at + 2], i32[at + 3], i32[at + 4], i32[at + 5]], runs: i32.slice(at + 6, at + n), boxes: true })
-    else if (tag === BORN) told.born.push({ id: words[at], cells: words[at + 1], size: [words[at + 2], words[at + 3], words[at + 4]], com: [f[at + 5], f[at + 6], f[at + 7]], low: [i32[at + 8], i32[at + 9], i32[at + 10]], faces: words.slice(at + 11, at + n) })
+    else if (tag === BORN) told.born.push({ id: words[at], cells: words[at + 1] & 0x7fffffff, carved: words[at + 1] >>> 31 === 1, size: [words[at + 2], words[at + 3], words[at + 4]], com: [f[at + 5], f[at + 6], f[at + 7]], low: [i32[at + 8], i32[at + 9], i32[at + 10]], faces: words.slice(at + 11, at + n) })
     else if (tag === GONE) told.gone.push(placed(at))
     else if (tag === DUST) told.dust.push({ at: [f[at], f[at + 1], f[at + 2]], kind: words[at + 3], amount: words[at + 4] })
     else if (tag === BROKE) told.broke.push(words[at])
