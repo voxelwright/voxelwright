@@ -836,13 +836,11 @@ impl Bodies {
     }
 
     /// Emits the current static + dynamic flame positions as a `FIRE` record without stepping fire clocks.
+    /// Emits `FIRE [0]` when `n == 0` so callers (such as `world.mjs` core swap) clear stale flames on burnout.
     pub(crate) fn tell_fire(&mut self) {
         let n_static = self.fire.alight.len();
         let n_dyn = self.fire.dynamic_flames.len();
         let n = n_static + n_dyn;
-        if n == 0 {
-            return;
-        }
         let skip = n / SHOWN + 1;
         let mut words: Vec<u32> = Vec::with_capacity(SHOWN * 3 + 1);
         words.push(n as u32);
@@ -1226,5 +1224,48 @@ mod tests {
         assert!(!bodies.fire.alight.contains_key(&b), "oldest live ember `b` should be evicted first");
         assert!(bodies.fire.alight.contains_key(&c));
         assert!(bodies.fire.alight.contains_key(&d));
+    }
+
+    /// Flag 7 (#334): the turn that puts the last fire out must still emit `FIRE [0]` so `world.mjs`
+    /// clears `fireSeen` even while other bodies keep the world active, preventing burnt-out cells from
+    /// re-lighting across a workshop core swap.
+    #[test]
+    fn burn_out_emits_empty_fire_record_for_swap_clear() {
+        use crate::Edit;
+        use crate::bodies::{Bodies, FIRE};
+        use crate::kinds::{LEAVES, OWN, kind};
+        use crate::scratch::Run;
+
+        let mut bodies = Bodies::new();
+        let (x, z) = (700, 4070);
+        let y0 = city::ground(x, z) + 10;
+        bodies.ground.push(
+            Edit::Runs(vec![Run { x0: x, x1: x + 1, y: y0, z, kind: kind(LEAVES, OWN) }]),
+            false,
+            None,
+        );
+        // Keep an unrelated awake body so the world is not idle when the fire burns out.
+        bodies.spawn(vec![kind(crate::kinds::WOOD, OWN); 8], [2, 2, 2], [x + 30, y0 + 20, z], false);
+        assert!(bodies.light([x, y0, z], 0), "single leaf cell ignites");
+        // Set remaining turns to 1 so the very next 0.1 s burn turn extinguishes it.
+        bodies.fire.alight.insert([x, y0, z], 1);
+        bodies.out.clear();
+        bodies.advance(0.1);
+        assert!(bodies.fire.alight.is_empty(), "single 1-turn leaf must burn out after 0.1 s");
+
+        let mut saw_empty_fire = false;
+        let mut i = 0;
+        while i + 2 <= bodies.out.len() {
+            let (tag, n) = (bodies.out[i], bodies.out[i + 1] as usize);
+            if tag == FIRE && n == 1 && bodies.out[i + 2] == 0 {
+                saw_empty_fire = true;
+                break;
+            }
+            i += 2 + n;
+        }
+        assert!(
+            saw_empty_fire,
+            "the turn that extinguishes the last flame must emit FIRE [0] so world.mjs clears fireSeen"
+        );
     }
 }

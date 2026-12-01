@@ -276,6 +276,7 @@ function told(n, released, how = 'loose', also = []) {
   }
   const join = (parts) => { const out = new Uint32Array(parts.reduce((sum, p) => sum + p.length, 0)); let at = 0; for (const p of parts) { out.set(p, at); at += p.length } return out }
   const counts = [core.bodies_count(), core.bodies_burning(), core.bodies_flowing(), released ? 1 : 0]
+  if (!counts[1] && fireSeen) fireSeen = null
   if (zones) for (const r of log) if (r[0] === 1) { const rows = new Int32Array(r.length - 6); rows.set([1, (r.length - 8) / 5]); rows.set(new Int32Array(r.buffer, r.byteOffset + 32, r.length - 8), 2); witness(rows, how) }
   if (also.length) log.unshift(rowsRecord(also))
   parentPort.postMessage({ log: join(log), state: join(state), counts })
@@ -470,13 +471,9 @@ const doing = (p, now) => {
   if (whole) { p.move.told = p.move.n; p.move.toldAt = now }
   return { move: { n: p.move.n, since: p.move.since, ...(p.move.name ? { name: p.move.name } : whole ? { keys: p.move.data } : {}), ...(p.move.aim ? { aim: p.move.aim } : {}) } }
 }
-/** Monotonic simulation clock in ms, advancing at `body.rate` (`world.clock`), paused during core hot-swap. */
-let worldClockWall = performance.now(), worldClockMs = 0, rateNow = () => 1
+/** Monotonic simulation clock in ms driven by the physics loop's capped `bodies_last_dt` (`world.clock`), paused during core hot-swap. */
+let worldClockMs = 0
 function simNow() {
-  const wall = performance.now()
-  const dt = Math.max(0, wall - worldClockWall)
-  worldClockWall = wall
-  if (!swapping) worldClockMs += dt * rateNow()
   return worldClockMs
 }
 /** Who holds what (rules/holding.mjs): set where the rules are, below. What a hand carries is part of how its figure looks. */
@@ -922,16 +919,15 @@ function handleSocial(req) {
 }
 
 /** How bodies get about: round what is in the way, after or away from someone, and who is near whom (about.mjs). */
-const getting = about({ folk, footing, kind: (x, y, z) => core.world_kind(x, y, z), tall: TALL, pace: PACE, say: inTheWay, hear: (rule, event, e) => ruled.happen(event, e, rule), rate: () => body.rate, core: () => core, clock: simNow })
-// Ten times a second: bodies with somewhere to go take a step by actual elapsed time, and everyone is told where they are.
-let ticks = 0, actorLast = performance.now()
+const getting = about({ folk, footing, kind: (x, y, z) => core.world_kind(x, y, z), tall: TALL, pace: PACE, say: inTheWay, hear: (rule, event, e) => ruled.happen(event, e, rule), rate: () => 1, core: () => core, clock: simNow })
+// Ten times a second: bodies with somewhere to go take a step by the world's own capped simulation clock, and everyone is told where they are.
+let ticks = 0, actorLastSim = worldClockMs
 setInterval(() => {
-  const perfNow = performance.now()
   // Bodies stand still for the moment a core is swapped: the world under their feet is being put together again.
-  if (swapping) { actorLast = perfNow; return }
-  const stepDt = Math.min(1, Math.max(0, (perfNow - actorLast) / 1000))
-  actorLast = perfNow
+  if (swapping) { actorLastSim = worldClockMs; return }
   const now = Date.now(), sim = simNow()
+  const stepDt = Math.min(1, Math.max(0, (sim - actorLastSim) / 1000))
+  actorLastSim = sim
   ticks++
   rests(now)
   if (ticks % 3 === 0) stepLivingCity(now)
@@ -1199,7 +1195,6 @@ does.set('take', grasp.take)
 const lay = (ask) => { if (!ask || grasp.put(ask)) return; parentPort.postMessage({ echo: ask }); edit(ask.edit); told(core.bodies_release(ask.release[0], ask.release[1], ask.release[2], 0), true, 'kept'); nudged = true }
 // What a person's body can do, and how fast the world goes (rules/bodies.mjs).
 const body = bodies({ folk, tell: (m) => parentPort.postMessage(m), limbs, shown: tell, seated: () => driven.seated(), kept: (by) => away.has(by) })
-rateNow = () => body.rate
 does.set('person', body.person)
 // Blows (rules/blows.mjs): everyone's ghost in the core, what a rule hears of what meets them, and throwing, pushing and putting down.
 // Thrown, what a hand held is a body of its own cells: in the air its record says nobody can hold it (THROWN), and where it comes to rest it is the made thing again (rules/holding.mjs `letGo`, rules/blows.mjs `rested`).
@@ -1379,13 +1374,13 @@ setInterval(() => { const actors = actorsKept(), out = {}; for (const [id, keep]
 /** How many actors a rule has. */
 const actorsOf = (id) => { let n = 0; for (const p of folk.values()) if (p.rule === id) n++; return n }
 // Twice a second, while anyone is there to see: a world with nobody in it asks nothing of its rules.
-let ruleTickLast = performance.now()
+let ruleTickLastSim = worldClockMs
 setInterval(() => {
-  const perfNow = performance.now()
-  if (swapping) { ruleTickLast = perfNow; return }
-  const dt = Math.min(2, Math.max(0, (perfNow - ruleTickLast) / 1000))
-  ruleTickLast = perfNow
-  for (const p of folk.values()) if (!p.rule) return happen('tick', { dt: Number((dt * body.rate).toFixed(3)) })
+  if (swapping) { ruleTickLastSim = worldClockMs; return }
+  const sim = simNow()
+  const dt = Math.min(2, Math.max(0, (sim - ruleTickLastSim) / 1000))
+  ruleTickLastSim = sim
+  for (const p of folk.values()) if (!p.rule) return happen('tick', { dt: Number(dt.toFixed(3)) })
 }, 500)
 
 let nudged = false
@@ -1842,16 +1837,22 @@ if (zones) {
 // Its own clock: sixty times a second while anything moves, burns or flows.
 let last = performance.now()
 setInterval(() => {
-  const now = performance.now(), dt = Math.max(0, (now - last) / 1000)
+  const now = performance.now(), wallDt = Math.min(0.1, Math.max(0, (now - last) / 1000))
   last = now
   // Not while the core is being swapped: the old one must say nothing more, and the new one is not whole yet.
   if (swapping) { last = performance.now(); return }
-  if (!nudged && !core.bodies_count() && !core.bodies_burning() && !core.bodies_flowing()) { if (fireSeen && !core.bodies_burning()) fireSeen = null; return }
+  const askDt = wallDt * body.rate
+  if (!nudged && !core.bodies_count() && !core.bodies_burning() && !core.bodies_flowing()) {
+    if (fireSeen && !core.bodies_burning()) fireSeen = null
+    worldClockMs += Math.min(0.1, askDt) * 1000
+    return
+  }
   nudged = false
   // Ghosts are carried on as their people were going (rules/blows.mjs), and all moves by the world's clock, which a rule may slow or quicken (rules/bodies.mjs).
-  // Do not pre-cap `dt` before multiplying by `body.rate`: `Bodies::advance` is the single owner of the step cap (#334).
   blow.track()
-  told(core.bodies_advance(dt * body.rate), false)
+  told(core.bodies_advance(askDt), false)
+  const stepped = core.bodies_last_dt ? core.bodies_last_dt() : Math.min(askDt, core.bodies_count() > 48 ? 0.025 : 0.1)
+  worldClockMs += stepped * 1000
 }, 16)
 // What cannot be done stops the world, as it always has (serve.mjs says so): never left half done and gone on from.
 // Heard from here on, once everything above is ready to do it; what came meanwhile first, in the order it came.

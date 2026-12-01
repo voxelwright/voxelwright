@@ -191,7 +191,7 @@
     "engine/page/bay.ts": "lines:^export const FRAME|^export function place\\(",
     "engine/page/main.ts": "lines:^const AHEAD_MOST =|^const drawAhead =|^const fallOn =|^const dt = Math\\.min\\(0\\.1,",
     "engine/page/mover.ts": "lines:bodies_advance\\(",
-    "engine/world.mjs": "lines:core\\.bodies_advance\\(dt \\* body\\.rate\\)|const now = performance\\.now\\(\\), dt = Math\\.max\\(0,",
+    "engine/world.mjs": "lines:core\\.bodies_advance\\(askDt\\)|const now = performance\\.now\\(\\), wallDt = Math\\.min\\(0\\.1,|bodies_last_dt",
     "engine/sf/realm.json": [
       "arrive.at"
     ]

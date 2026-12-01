@@ -1382,10 +1382,15 @@ impl DetachedLimb {
             return;
         }
         let step_dt = dt.min(1.0 / 30.0);
-        self.owed = (self.owed + step_dt).min(1.0 / 30.0 + RAGDOLL_STEP);
-        while self.owed >= RAGDOLL_STEP {
+        self.owed = (self.owed + step_dt).min(1.0 / 30.0);
+        let mut substeps = 0usize;
+        while self.owed >= RAGDOLL_STEP && substeps < 8 {
             self.owed -= RAGDOLL_STEP;
             self.step_substep(RAGDOLL_STEP, &mut solid);
+            substeps += 1;
+        }
+        if substeps == 8 && self.owed >= RAGDOLL_STEP {
+            self.owed = 0.0;
         }
     }
 
@@ -2654,7 +2659,9 @@ impl Ragdoll {
                 let wb = bb.inv_mass + inv_inertia_scalar(bb.rot, bb.inv_local_inertia_diag, v_cross(rb, n));
                 let w_sum = wa + wb;
                 if w_sum > 1e-12 {
-                    let p = v_scale(n, pen / w_sum);
+                    // Gentle 240 Hz positional relaxation (0.25 per substep) so inter-ragdoll depenetration does not
+                    // rip ball-socket joints apart and inject phantom `Δpos / h` recoil on the next XPBD substep (#334).
+                    let p = v_scale(n, 0.25 * pen / w_sum);
                     ba.pos = v_sub(ba.pos, v_scale(p, ba.inv_mass));
                     bb.pos = v_add(bb.pos, v_scale(p, bb.inv_mass));
                     ba.rot = q_integrate(ba.rot, inv_inertia_mul(ba.rot, ba.inv_local_inertia_diag, v_cross(ra, v_neg(p))), 1.0);
@@ -2662,11 +2669,31 @@ impl Ragdoll {
 
                     let va = ba.point_velocity(pt_a);
                     let vb = bb.point_velocity(pt_b);
-                    let vn = v_dot(v_sub(vb, va), n);
+                    let v_rel = v_sub(vb, va);
+                    let vn = v_dot(v_rel, n);
                     if vn < 0.0 {
-                        let j = v_scale(n, -1.1 * vn / w_sum);
+                        // Inelastic flesh-on-flesh contact + Coulomb friction: avoids elastic micro-bouncing across
+                        // 240 Hz substeps while preventing tunneling.
+                        let jn = -vn / w_sum;
+                        let j = v_scale(n, jn);
                         ba.apply_impulse_at(pt_a, v_neg(j));
                         bb.apply_impulse_at(pt_b, j);
+
+                        let vt = v_sub(v_rel, v_scale(n, vn));
+                        let st = v_len(vt);
+                        if st > 1e-5 {
+                            let t_dir = v_scale(vt, 1.0 / st);
+                            let wt = ba.inv_mass
+                                + inv_inertia_scalar(ba.rot, ba.inv_local_inertia_diag, v_cross(ra, t_dir))
+                                + bb.inv_mass
+                                + inv_inertia_scalar(bb.rot, bb.inv_local_inertia_diag, v_cross(rb, t_dir));
+                            if wt > 1e-12 {
+                                let jt = (st / wt).min(0.5 * jn);
+                                let ft = v_scale(t_dir, -jt);
+                                ba.apply_impulse_at(pt_a, v_neg(ft));
+                                bb.apply_impulse_at(pt_b, ft);
+                            }
+                        }
                     }
                     hits += 1;
                 }
@@ -2832,10 +2859,15 @@ impl Ragdoll {
             return;
         }
         let step_dt = dt.min(1.0 / 30.0);
-        self.owed = (self.owed + step_dt).min(1.0 / 30.0 + RAGDOLL_STEP);
-        while self.owed >= RAGDOLL_STEP {
+        self.owed = (self.owed + step_dt).min(1.0 / 30.0);
+        let mut substeps = 0usize;
+        while self.owed >= RAGDOLL_STEP && substeps < 8 {
             self.owed -= RAGDOLL_STEP;
             self.step_substep(RAGDOLL_STEP, &mut solid);
+            substeps += 1;
+        }
+        if substeps == 8 && self.owed >= RAGDOLL_STEP {
+            self.owed = 0.0;
         }
     }
 
@@ -3135,6 +3167,46 @@ impl Ragdoll {
 
         for i in 0..BONE_COUNT {
             let bits = pack_quat_smallest_three(self.bones[i].rot);
+            let o = 12 + i * 4;
+            out[o..o + 4].copy_from_slice(&bits.to_le_bytes());
+        }
+
+        out[64..66].copy_from_slice(&self.missing_limbs.to_le_bytes());
+        out[66] = self.mode as u8;
+        out
+    }
+
+    /// Packs a pose interpolated between `(prev_pelvis, prev_rots)` and the current substep by `alpha` (`0..=1`),
+    /// using shortest-arc normalized nlerp on the 13 bone quaternions (#334).
+    pub fn pack_pose_interp(&self, prev_pelvis: Vec3, prev_rots: &[Quat; BONE_COUNT], alpha: f32) -> [u8; POSE_WIRE_BYTES] {
+        let a = alpha.clamp(0.0, 1.0);
+        if a >= 1.0 - 1e-5 {
+            return self.pack_pose();
+        }
+        let b = 1.0 - a;
+        let mut out = [0u8; POSE_WIRE_BYTES];
+        let curr_pel = self.bones[BoneId::Pelvis.index()].pos;
+        let pel = [
+            prev_pelvis[0] * b + curr_pel[0] * a,
+            prev_pelvis[1] * b + curr_pel[1] * a,
+            prev_pelvis[2] * b + curr_pel[2] * a,
+        ];
+        out[0..4].copy_from_slice(&pel[0].to_le_bytes());
+        out[4..8].copy_from_slice(&pel[1].to_le_bytes());
+        out[8..12].copy_from_slice(&pel[2].to_le_bytes());
+
+        for i in 0..BONE_COUNT {
+            let p = prev_rots[i];
+            let q = self.bones[i].rot;
+            let dot = p[0] * q[0] + p[1] * q[1] + p[2] * q[2] + p[3] * q[3];
+            let s = if dot < 0.0 { -a } else { a };
+            let blended = q_norm([
+                p[0] * b + q[0] * s,
+                p[1] * b + q[1] * s,
+                p[2] * b + q[2] * s,
+                p[3] * b + q[3] * s,
+            ]);
+            let bits = pack_quat_smallest_three(blended);
             let o = 12 + i * 4;
             out[o..o + 4].copy_from_slice(&bits.to_le_bytes());
         }

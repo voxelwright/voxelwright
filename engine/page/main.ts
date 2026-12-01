@@ -2529,8 +2529,7 @@ async function main() {
   const loose = () => moving.size - alive.things.reduce((n, t) => n + (moving.has(t.id) ? 1 : 0), 0)
   /** Moves what is loose on by `dt` seconds: the worker is asked once a frame, and not again until it has answered. */
   const fallOn = (dt: number) => {
-    // Accumulate wall time without pre-capping before `tempo.rate * spellRate`; `Bodies::advance` owns the sim-time cap (#334).
-    owed = Math.min(owed + dt, 1.0)
+    owed = Math.min(owed + dt, 0.1)
     if (putting.length && (performance.now() - putSince > 180 || bodies === 0)) put()
     // (Time stopped or wound back, the mover is not stepped: where things are is time's, rewind.ts. What the Cleave
     // holds up is moved on by the wall's clock with the step, `hang`.)

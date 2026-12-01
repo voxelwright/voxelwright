@@ -1469,12 +1469,17 @@ impl Bodies {
             return;
         }
         let mut water = std::mem::take(&mut self.water);
-        let cap = TICK * 6.0;
+        let cap = TICK * 3.0;
         let step_dt = dt.min(cap);
-        water.owed = (water.owed + step_dt).min(cap + TICK);
-        while water.owed >= TICK {
+        water.owed = (water.owed + step_dt).min(cap);
+        let mut ticks = 0usize;
+        while water.owed >= TICK && ticks < 3 {
             water.owed -= TICK;
             water.step(&mut self.ground, TICK);
+            ticks += 1;
+        }
+        if ticks == 3 && water.owed >= TICK {
+            water.owed = 0.0;
         }
         water.untold += step_dt;
         // Still for three seconds with nothing left to come out: it sleeps where it lies until the world changes.

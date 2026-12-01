@@ -2930,7 +2930,15 @@ impl Body {
                 }
             }
         }
-        b.stuff = (0..16).max_by_key(|&m| mat_counts[m]).unwrap_or(0) as u8;
+        // A composite chunk whose cells are at least half brittle masonry (brick + plaster + concrete + roofing +
+        // rock + asphalt) counts as brittle masonry rather than letting split masonry votes hand plurality to wood
+        // (#350). Pure or majority wood/steel bodies keep their non-brittle material and hold together.
+        let masonry: u32 = (0..16).filter(|&m| brittle(m as u8)).map(|m| mat_counts[m]).sum();
+        b.stuff = if masonry.saturating_mul(2) >= b.count as u32 {
+            (0..16).filter(|&m| brittle(m as u8)).max_by_key(|&m| mat_counts[m]).unwrap_or(0) as u8
+        } else {
+            (0..16).max_by_key(|&m| mat_counts[m]).unwrap_or(0) as u8
+        };
         b.com = scale(sum, 1.0 / mass);
         b.inv_mass = 1.0 / mass;
         let mut inertia = [[0.0f32; 3]; 3];
@@ -3370,18 +3378,31 @@ fn decode_ragdoll_target(target_id: u32) -> Option<(u32, crate::ragdoll::BoneId)
 }
 
 #[inline]
-fn pack_pose_words(id: u32, ragdoll: &crate::ragdoll::Ragdoll, origin: Origin) -> [u32; 18] {
-    let bytes = ragdoll.pack_pose();
+fn pack_pose_words(active: &ActiveRagdoll, alpha: f32, origin: Origin) -> [u32; 18] {
+    let curr_pel = active.ragdoll.bones[crate::ragdoll::BoneId::Pelvis.index()].pos;
+    let interp = !active.asleep && alpha < 1.0 - 1e-5;
+    let (bytes, pel) = if interp {
+        let a = alpha.clamp(0.0, 1.0);
+        let b = 1.0 - a;
+        let pel = [
+            active.prev_pelvis[0] * b + curr_pel[0] * a,
+            active.prev_pelvis[1] * b + curr_pel[1] * a,
+            active.prev_pelvis[2] * b + curr_pel[2] * a,
+        ];
+        (active.ragdoll.pack_pose_interp(active.prev_pelvis, &active.prev_rots, a), pel)
+    } else {
+        (active.ragdoll.pack_pose(), curr_pel)
+    };
     let mut padded = [0u8; 68];
     padded[..crate::ragdoll::POSE_WIRE_BYTES].copy_from_slice(&bytes);
     let mut words = [0u32; 18];
-    words[0] = id;
+    words[0] = active.id;
     for k in 0..17 {
         let o = k * 4;
         words[1 + k] = u32::from_le_bytes([padded[o], padded[o + 1], padded[o + 2], padded[o + 3]]);
     }
     // The pose begins with where the pelvis is (ragdoll.rs `pack_pose`): told as the world's cells.
-    words[1..4].copy_from_slice(&origin.words(ragdoll.bones[crate::ragdoll::BoneId::Pelvis.index()].pos));
+    words[1..4].copy_from_slice(&origin.words(pel));
     words
 }
 
@@ -3589,6 +3610,9 @@ pub struct ActiveRagdoll {
     pub id: u32,
     pub ragdoll: crate::ragdoll::Ragdoll,
     pub detached: Vec<crate::ragdoll::DetachedLimb>,
+    /// Previous 240 Hz substep pelvis position and bone rotations for smooth pose interpolation (#334).
+    prev_pelvis: V,
+    prev_rots: [Q; crate::ragdoll::BONE_COUNT],
     /// Whether it is at rest: it is not stepped, and does not keep the origin near it, as a body asleep does not.
     asleep: bool,
     /// How long it has been still (`RAGDOLL_STIRS`), how long since it was woken, struck or made, how long since it
@@ -3604,7 +3628,16 @@ pub struct ActiveRagdoll {
 
 impl ActiveRagdoll {
     fn new(id: u32, ragdoll: crate::ragdoll::Ragdoll) -> Self {
-        Self { id, ragdoll, detached: Vec::new(), asleep: false, still: 0.0, quiet: 0.0, since_struck: 0.0, marks: Vec::new(), marked: 0.0, went: 0.0 }
+        let prev_pelvis = ragdoll.bones[crate::ragdoll::BoneId::Pelvis.index()].pos;
+        let prev_rots = std::array::from_fn(|i| ragdoll.bones[i].rot);
+        Self { id, ragdoll, detached: Vec::new(), prev_pelvis, prev_rots, asleep: false, still: 0.0, quiet: 0.0, since_struck: 0.0, marks: Vec::new(), marked: 0.0, went: 0.0 }
+    }
+
+    fn snapshot_prev(&mut self) {
+        self.prev_pelvis = self.ragdoll.bones[crate::ragdoll::BoneId::Pelvis.index()].pos;
+        for i in 0..crate::ragdoll::BONE_COUNT {
+            self.prev_rots[i] = self.ragdoll.bones[i].rot;
+        }
     }
 
     pub fn resting(&self) -> bool {
@@ -3624,6 +3657,7 @@ impl ActiveRagdoll {
         self.quiet = 0.0;
         self.marks.clear();
         self.marked = 0.0;
+        self.snapshot_prev();
     }
 
     /// A blow on a bone (`Ragdoll::apply_hit`): what it cuts off is kept, and it is struck as of now. A blow on a bone
@@ -3653,6 +3687,7 @@ impl ActiveRagdoll {
     /// Every place it keeps, for whoever counts places from somewhere else (`Origin`).
     fn each_place(&mut self, mut f: impl FnMut(&mut V)) {
         self.ragdoll.each_place(&mut f);
+        f(&mut self.prev_pelvis);
         for limb in &mut self.detached {
             limb.each_place(&mut f);
         }
@@ -3694,12 +3729,16 @@ pub struct Bodies {
     parted: Vec<(usize, usize, V, f32)>,
     /// Time owed to the solver that was not a whole step.
     owed: f32,
-    /// Fixed 240 Hz ragdoll accumulator (`ragdoll::RAGDOLL_STEP`, #334).
+    /// Fixed 240 Hz ragdoll ceil-accumulator (`ragdoll::RAGDOLL_STEP`, in `(-H, 0.0]` after each call, #334).
     ragdoll_owed: f32,
-    /// Fixed 240 Hz ragdoll substep counter (inter-ragdoll collision & sleep run every 4th substep = 60 Hz).
-    ragdoll_substeps: u32,
     /// Fixed 60 Hz accumulator for per-step queue budgets (`support_jobs`, `far`, `tall_far`, `fuses`, `let_out`, `rest_budget`, #334).
     queue_owed: f32,
+    /// Wall-clock 60 Hz accumulator for Cleave gather work (`lift_step`, `cleave_box`, #334).
+    hang_queue_owed: f32,
+    /// Persistent per-queue-tick body rest budget carried across frames so slow-motion high-Hz steps never lose it (#334).
+    rest_budget: usize,
+    /// Clamped simulation `dt` stepped by the last `advance` call (`0.0` after `flush`), for host clock parity (#334).
+    pub last_dt: f32,
     /// How many steps the last call took, and what was counted in them: for measuring.
     pub steps: u32,
     pub tried: u32,
@@ -3861,8 +3900,10 @@ impl Bodies {
             parted: Vec::new(),
             owed: 0.0,
             ragdoll_owed: 0.0,
-            ragdoll_substeps: 0,
             queue_owed: 0.0,
+            hang_queue_owed: 0.0,
+            rest_budget: 0,
+            last_dt: 0.0,
             steps: 0,
             tried: 0,
             paired: 0,
@@ -6501,7 +6542,8 @@ impl Bodies {
         self.record(MOVES, &words);
         self.tell_live();
         if !self.ragdolls.is_empty() {
-            let poses: Vec<[u32; 18]> = self.ragdolls.iter().map(|r| pack_pose_words(r.id, &r.ragdoll, self.origin)).collect();
+            let alpha = (1.0 + self.ragdoll_owed / crate::ragdoll::RAGDOLL_STEP).clamp(0.0, 1.0);
+            let poses: Vec<[u32; 18]> = self.ragdolls.iter().map(|r| pack_pose_words(r, alpha, self.origin)).collect();
             for p in &poses {
                 self.record(POSE, p);
             }
@@ -6511,14 +6553,18 @@ impl Bodies {
     /// Emits current struck events, flame positions, body poses, and ragdoll poses without advancing simulation time
     /// or pumping any queue (`ignite`, `heal`, and stopped-time `hang_tick` callers use this instead of `advance(0)`).
     pub fn flush(&mut self) {
+        self.last_dt = 0.0;
         self.tell_struck();
-        self.tell_fire();
+        if !self.fire.alight.is_empty() || !self.fire.dynamic_flames.is_empty() {
+            self.tell_fire();
+        }
         self.emit_poses();
     }
 
     /// Moves every body on by `dt` seconds, in whole steps; what is left over is owed to the next call.
     pub fn advance(&mut self, dt: f32) {
         if !dt.is_finite() || dt < 0.0 {
+            self.last_dt = 0.0;
             return;
         }
         if dt == 0.0 {
@@ -6533,55 +6579,49 @@ impl Bodies {
         let most = if self.list.iter().filter(|b| !b.asleep).take(MANY + 1).count() > MANY { STEPS } else { FEW_STEPS };
         let cap = STEP * most;
         let world_dt = dt.min(cap);
-        self.owed = (self.owed + world_dt).min(cap + STEP);
-        self.queue_owed = (self.queue_owed + world_dt).min(cap + QUEUE_TICK);
-        let mut queue_ticks = 0usize;
-        while self.queue_owed >= QUEUE_TICK {
+        self.last_dt = world_dt;
+        self.owed = (self.owed + world_dt).min(cap);
+        // Bound per-call queue work to at most one 60 Hz slice (carrying the remainder up to `cap`) so slow
+        // frames never multiply sector/support cost on phones, while >= 60 Hz refresh rates keep exact sim-time fairness.
+        self.queue_owed = (self.queue_owed + world_dt).min(cap);
+        let run_queue = if self.queue_owed >= QUEUE_TICK {
             self.queue_owed -= QUEUE_TICK;
-            queue_ticks += 1;
-        }
+            true
+        } else {
+            false
+        };
         self.steps = 0;
         self.tried = 0;
         self.paired = 0;
-        // Time-sliced structural support jobs advance at a fixed 60 Hz budget (`50_000` ops per tick).
-        for _ in 0..queue_ticks {
-            if !self.support_jobs.is_empty() && self.support_jobs[0].step(50_000) {
-                let job = self.support_jobs.remove(0);
-                let (_region, pieces, dust) = job.finish();
-                self.take(pieces, dust, None, MOST);
-            }
+        // Time-sliced structural support jobs advance at most one slice per call (`50_000` ops per 60 Hz tick).
+        if run_queue && !self.support_jobs.is_empty() && self.support_jobs[0].step(50_000) {
+            let job = self.support_jobs.remove(0);
+            let (_region, pieces, dust) = job.finish();
+            self.take(pieces, dust, None, MOST);
         }
         self.recentre();
         // Pin sectors touching or immediately under live bodies before `far()` or `step()` so small phone caps never
         // evict collision sectors mid-use (#255).
         self.ground.pin_body_sectors(&self.list, self.origin);
-        // Wide collapse boxes, Cleave lifts/boxes, skyscraper waves, fuses, and flung releases advance on the fixed
-        // 60 Hz queue cadence so collapse/detonation/release pace is independent of caller frame rate (#334).
-        for _ in 0..queue_ticks {
-            for waiting in &mut self.far {
-                waiting.wait -= QUEUE_TICK;
-            }
+        // Countdown delay timers by simulated time every call, and pump at most one queue slice per call (#334).
+        // Cleave gathering (`lift_step`/`cleave_box`) lives on the wall clock in `hang_tick(real_dt)`.
+        for waiting in &mut self.far {
+            waiting.wait -= world_dt;
+        }
+        for waiting in &mut self.tall_far {
+            waiting.wait -= world_dt;
+        }
+        for fuse in &mut self.fuses {
+            fuse.2 -= world_dt;
+        }
+        if run_queue {
             self.far(if self.list.len() > 100 { 1 } else { 2 });
-            // What a Cleave freed is gathered a few sectors a tick, and one fine box it asked about is asked (#254).
-            if !self.lifting.is_empty() {
-                let tier = (self.tier == Tier::Desktop) as usize;
-                self.lift_step(LIFT_SECTORS[tier][1], LIFT_CELLS[tier][1]);
-            } else if !self.cleave_boxes.is_empty() {
-                let (low, size, at) = self.cleave_boxes.remove(0);
-                self.cleave_box(low, size, at);
-            }
             // One coarse 64 m skyscraper collapse box (`TallFar`) advances per tick.
-            for waiting in &mut self.tall_far {
-                waiting.wait -= QUEUE_TICK;
-            }
             if self.tall_far_step(1) > 0 {
                 // Avoid stacking a world-crush `release_box` onto the same frame a skyscraper collapse wave fires.
                 self.since_crush = 0.0;
             }
-            // Fuses run down, and the first that has run out goes off (at most one per 60 Hz tick).
-            for fuse in &mut self.fuses {
-                fuse.2 -= QUEUE_TICK;
-            }
+            // The first fuse that has run out goes off (at most one per tick).
             if let Some(due) = self.fuses.iter().position(|f| f.2 <= 0.0) {
                 let (at, radius, _) = self.fuses.remove(due);
                 self.went_off(at, radius);
@@ -6622,24 +6662,32 @@ impl Bodies {
         } else {
             6
         };
-        let mut rest_budget: usize = rest_per_tick * queue_ticks;
+        if run_queue {
+            self.rest_budget = rest_per_tick;
+        }
         // What is held (hung by the Cleave, in something's grip) is out of the solver while it steps.
         let held = self.take_held();
         if !held.is_empty() {
             self.rebuild_broadphase();
         }
-        while self.owed >= STEP && self.list.iter().any(|b| !b.asleep) {
+        let max_steps = most as u32;
+        let mut rest_budget = self.rest_budget;
+        while self.owed >= STEP && self.steps < max_steps && self.list.iter().any(|b| !b.asleep) {
             self.owed -= STEP;
             self.step(STEP, &mut rest_budget);
             self.steps += 1;
+        }
+        self.rest_budget = rest_budget;
+        if self.steps == max_steps && self.owed >= STEP {
+            self.owed = 0.0;
+        }
+        if !self.list.iter().any(|b| !b.asleep) {
+            self.owed = 0.0;
         }
         let any_held = !held.is_empty();
         self.put_held(held);
         if self.steps > 0 || any_held {
             self.rebuild_broadphase();
-        }
-        if !self.list.iter().any(|b| !b.asleep) {
-            self.owed = 0.0;
         }
         self.step_ballistics(world_dt);
         self.step_ragdolls(world_dt);
@@ -6647,7 +6695,11 @@ impl Bodies {
             self.beams.cool(world_dt);
         }
         self.tell_struck();
+        let was_burning = !self.fire.alight.is_empty() || !self.fire.dynamic_flames.is_empty();
         self.step_dynamic_fire(world_dt);
+        if was_burning && self.fire.alight.is_empty() && self.fire.dynamic_flames.is_empty() {
+            self.tell_fire();
+        }
         self.burn(world_dt);
         // A fire beside something that goes up sets it off: asked five times a second, of some of what burns, and only
         // once a sector has been made that holds any such thing.
@@ -6668,8 +6720,16 @@ impl Bodies {
         }
         self.flow(world_dt);
         self.emit_poses();
-        if self.busy() == 0 && self.outgoing.is_empty() && self.lifting.is_empty() && self.cleave_boxes.is_empty() && self.list.is_empty() {
+        let has_awake = self.list.iter().any(|b| !b.asleep);
+        if !has_awake
+            && self.support_jobs.is_empty()
+            && self.far.is_empty()
+            && self.tall_far.is_empty()
+            && self.fuses.is_empty()
+            && self.outgoing.is_empty()
+        {
             self.queue_owed = 0.0;
+            self.rest_budget = 0;
         }
     }
 
@@ -6744,19 +6804,38 @@ impl Bodies {
     fn step_ragdolls(&mut self, dt: f32) {
         if self.ragdolls.is_empty() {
             self.ragdoll_owed = 0.0;
-            self.ragdoll_substeps = 0;
             return;
         }
         if !dt.is_finite() || dt <= 0.0 {
             return;
         }
         const H: f32 = crate::ragdoll::RAGDOLL_STEP;
-        let mut touching: Vec<(usize, usize)> = Vec::new();
+        const MAX_SUBSTEPS: usize = 24;
         let step_dt = dt.min(STEP * FEW_STEPS);
-        self.ragdoll_owed = (self.ragdoll_owed + step_dt).min(STEP * FEW_STEPS + H);
-        while self.ragdoll_owed >= H {
+        // When every ragdoll is asleep, clear any leftover substep debt (no stale debt carried into a later strike)
+        // while advancing retirement clocks so resting ragdolls still retire after `RAGDOLL_RETIRE`.
+        if !self.ragdolls.iter().any(|r| !r.asleep) {
+            self.ragdoll_owed = 0.0;
+            for active in &mut self.ragdolls {
+                active.quiet += step_dt;
+                active.since_struck += step_dt;
+            }
+            let gone: Vec<(V, V)> = self.ragdolls.iter().filter(|r| r.since_struck >= RAGDOLL_RETIRE).map(|r| r.bounds()).collect();
+            self.ragdolls.retain(|r| r.since_struck < RAGDOLL_RETIRE);
+            for (lo, hi) in gone {
+                self.wake_in_aabb(sub(lo, [1.0; 3]), add(hi, [1.0; 3]));
+            }
+            return;
+        }
+        // Ceil-accumulator at fixed 240 Hz (`H`): keep `ragdoll_owed` in `(-H, 0.0]` so `emit_poses` interpolates
+        // smoothly between `prev` and `curr` at `alpha = 1 + ragdoll_owed / H`. Eliminates 144 Hz 2:1 judder,
+        // eliminates the 67 ms startup freeze in 0.05x slow-mo, collides on every substep, and caps at 24 substeps.
+        let mut touching: Vec<(usize, usize)> = Vec::new();
+        self.ragdoll_owed = (self.ragdoll_owed + step_dt).min(STEP * FEW_STEPS);
+        let mut substeps = 0usize;
+        while self.ragdoll_owed > 1e-6 && substeps < MAX_SUBSTEPS {
             self.ragdoll_owed -= H;
-            self.ragdoll_substeps = self.ragdoll_substeps.wrapping_add(1);
+            substeps += 1;
             let (ragdolls, ground, o) = (&mut self.ragdolls, &mut self.ground, self.origin);
             for active in ragdolls.iter_mut() {
                 active.quiet += H;
@@ -6766,58 +6845,65 @@ impl Bodies {
                 if active.asleep {
                     continue;
                 }
+                active.snapshot_prev();
                 active.ragdoll.step_substep(H, |c| { let [x, y, z] = o.out(c); ground.solid(x, y, z) });
                 for limb in &mut active.detached {
                     limb.step_substep(H, |c| { let [x, y, z] = o.out(c); ground.solid(x, y, z) });
                 }
                 active.watch(H);
             }
-            if self.ragdoll_substeps % 4 == 0 {
-                touching.clear();
-                for i in 0..self.ragdolls.len() {
-                    let (left, right) = self.ragdolls.split_at_mut(i + 1);
-                    for (k, other) in right.iter_mut().enumerate() {
-                        let a = &mut left[i];
-                        if a.asleep && other.asleep {
-                            continue;
-                        }
-                        if crate::ragdoll::Ragdoll::collide_ragdolls(&mut a.ragdoll, &mut other.ragdoll) > 0 {
-                            // One at rest that is pushed wakes (its bones were moved), and the two rest together.
-                            if a.asleep { a.stir() }
-                            if other.asleep { other.stir() }
-                            touching.push((i, i + 1 + k));
-                        }
+            touching.clear();
+            for i in 0..self.ragdolls.len() {
+                let (left, right) = self.ragdolls.split_at_mut(i + 1);
+                for (k, other) in right.iter_mut().enumerate() {
+                    let a = &mut left[i];
+                    if a.asleep && other.asleep {
+                        continue;
                     }
-                }
-                // Ragdolls that touched rest when every one of them may: one by one, a heap would wake itself forever.
-                let n = self.ragdolls.len();
-                let mut group: Vec<usize> = (0..n).collect();
-                let top = |g: &mut Vec<usize>, mut i: usize| { while g[i] != i { i = g[i] } i };
-                for &(a, b) in &touching {
-                    let (ta, tb) = (top(&mut group, a), top(&mut group, b));
-                    group[ta] = tb;
-                }
-                let tops: Vec<usize> = (0..n).map(|i| top(&mut group, i)).collect();
-                let mut unready = vec![false; n];
-                for (i, r) in self.ragdolls.iter().enumerate() {
-                    unready[tops[i]] |= !r.asleep && !r.ready();
-                }
-                for (i, r) in self.ragdolls.iter_mut().enumerate() {
-                    if !unready[tops[i]] && !r.asleep {
-                        r.asleep = true;
-                        for b in r.ragdoll.bones.iter_mut().chain(r.detached.iter_mut().flat_map(|l| l.bones.iter_mut())) {
-                            (b.vel, b.ang_vel) = ([0.0; 3], [0.0; 3]);
-                        }
+                    if crate::ragdoll::Ragdoll::collide_ragdolls(&mut a.ragdoll, &mut other.ragdoll) > 0 {
+                        // One at rest that is pushed wakes (its bones were moved), and the two rest together.
+                        if a.asleep { a.stir() }
+                        if other.asleep { other.stir() }
+                        touching.push((i, i + 1 + k));
                     }
-                }
-                // Nobody draws a ragdoll this long after it was struck, and nothing else is kept of it. What rests on it or
-                // against it wakes, as it would if the ground under it were dug out: it may have held up someone it stood under.
-                let gone: Vec<(V, V)> = self.ragdolls.iter().filter(|r| r.since_struck >= RAGDOLL_RETIRE).map(|r| r.bounds()).collect();
-                self.ragdolls.retain(|r| r.since_struck < RAGDOLL_RETIRE);
-                for (lo, hi) in gone {
-                    self.wake_in_aabb(sub(lo, [1.0; 3]), add(hi, [1.0; 3]));
                 }
             }
+            // Ragdolls that touched rest when every one of them may: one by one, a heap would wake itself forever.
+            let n = self.ragdolls.len();
+            let mut group: Vec<usize> = (0..n).collect();
+            let top = |g: &mut Vec<usize>, mut i: usize| { while g[i] != i { i = g[i] } i };
+            for &(a, b) in &touching {
+                let (ta, tb) = (top(&mut group, a), top(&mut group, b));
+                group[ta] = tb;
+            }
+            let tops: Vec<usize> = (0..n).map(|i| top(&mut group, i)).collect();
+            let mut unready = vec![false; n];
+            for (i, r) in self.ragdolls.iter().enumerate() {
+                unready[tops[i]] |= !r.asleep && !r.ready();
+            }
+            for (i, r) in self.ragdolls.iter_mut().enumerate() {
+                if !unready[tops[i]] && !r.asleep {
+                    r.asleep = true;
+                    for b in r.ragdoll.bones.iter_mut().chain(r.detached.iter_mut().flat_map(|l| l.bones.iter_mut())) {
+                        (b.vel, b.ang_vel) = ([0.0; 3], [0.0; 3]);
+                    }
+                    r.snapshot_prev();
+                }
+            }
+            // Nobody draws a ragdoll this long after it was struck, and nothing else is kept of it. What rests on it or
+            // against it wakes, as it would if the ground under it were dug out: it may have held up someone it stood under.
+            let gone: Vec<(V, V)> = self.ragdolls.iter().filter(|r| r.since_struck >= RAGDOLL_RETIRE).map(|r| r.bounds()).collect();
+            self.ragdolls.retain(|r| r.since_struck < RAGDOLL_RETIRE);
+            for (lo, hi) in gone {
+                self.wake_in_aabb(sub(lo, [1.0; 3]), add(hi, [1.0; 3]));
+            }
+            if !self.ragdolls.iter().any(|r| !r.asleep) {
+                self.ragdoll_owed = 0.0;
+                break;
+            }
+        }
+        if substeps == MAX_SUBSTEPS && self.ragdoll_owed > 0.0 {
+            self.ragdoll_owed = 0.0;
         }
     }
 
@@ -7796,9 +7882,8 @@ impl Bodies {
         }
         // (as cells of the world, from here on)
         let (lo, hi) = (self.origin.out(lo.map(|v| (v + 0.01).floor() as i32)), self.origin.out(hi.map(|v| (v - 0.01).ceil() as i32)));
-        // A big piece of masonry (or a whole multi-storey structure that happens to be slightly more wood than plaster)
-        // that has stopped is no one stiff thing: see `sitting`.
-        let stays = if body.broken == 0 && body.count >= BREAKS && (brittle(body.stuff) || body.count >= 16_000) { Some(self.sitting(&body, lo, hi)) } else { None };
+        // A big piece of masonry that has stopped is no one stiff thing: see `sitting`.
+        let stays = if body.broken == 0 && body.count >= BREAKS && brittle(body.stuff) { Some(self.sitting(&body, lo, hi)) } else { None };
         let across = (hi[0] - lo[0]) as usize;
         let deep = (hi[2] - lo[2]) as usize;
         if !square && pours(body.stuff) {
@@ -8390,6 +8475,25 @@ impl Bodies {
             return self.hangs.len();
         }
         self.cleave_clock += real_dt;
+        // Gather what a Cleave freed on the wall clock (`real_dt`), bounded to at most one slice per call so slow
+        // frames never multiply sector scans while slow motion never stalls the Cleave beat (#254, #334).
+        if !self.lifting.is_empty() || !self.cleave_boxes.is_empty() {
+            self.hang_queue_owed = (self.hang_queue_owed + real_dt.min(0.1)).min(QUEUE_TICK * 2.0);
+            if self.hang_queue_owed >= QUEUE_TICK {
+                self.hang_queue_owed -= QUEUE_TICK;
+                self.recentre();
+                self.ground.pin_body_sectors(&self.list, self.origin);
+                if !self.lifting.is_empty() {
+                    let tier = (self.tier == Tier::Desktop) as usize;
+                    self.lift_step(LIFT_SECTORS[tier][1], LIFT_CELLS[tier][1]);
+                } else if !self.cleave_boxes.is_empty() {
+                    let (low, size, at) = self.cleave_boxes.remove(0);
+                    self.cleave_box(low, size, at);
+                }
+            }
+        } else {
+            self.hang_queue_owed = 0.0;
+        }
         if self.hangs.is_empty() && self.orbits.is_empty() {
             return 0;
         }
@@ -10274,22 +10378,25 @@ mod tests {
         assert!(after[1] * 100 > before[1] * 97, "of {} cells built over the ground floor two doors off {} still are", before[1], after[1]);
     }
 
-    /// #350: newly released bodies adjacent to standing walls must not flip `floor(pos + r)` into the standing wall
-    /// across shifted origins, exact depth ties in `way_back`/`keep` must break deterministically, and a whole-building
-    /// wood-framed slab resting over an empty gap must break via `sitting()` rather than freezing in mid-air.
+    /// #350: newly released bodies adjacent to standing walls on BOTH faces must not flip `floor(pos + r)` into
+    /// either wall across shifted origins (`CORNER_INSET`), and equidistant corner tie-breaks in `way_back` must not
+    /// flip normals under a 1-ULP origin shift.
     #[test]
-    fn fresh_body_contacts_and_large_wood_slab_are_origin_invariant() {
+    fn fresh_body_contacts_and_way_back_are_origin_invariant() {
         let ground = city::ground(X, Z);
         let base_y = ground + 20;
         let run_step0 = |ox: i32, oz: i32| {
             let mut bodies = Bodies::with_unshifted_origin();
             bodies.fixed = true;
             bodies.recentre_on(Origin { x: X + ox, z: Z + oz });
-            // Standing wall flush against `z = Z - 1` right next to the newly cut body `[X..X+10, base_y..base_y+12, Z..Z+10]`.
-            let wall: Vec<Run> = (base_y - 4..base_y + 16)
-                .map(|y| Run { x0: X - 2, x1: X + 12, y, z: Z - 1, kind: kind(CONCRETE, OWN) })
-                .collect();
-            bodies.ground.push(Edit::Runs(wall), false, None);
+            // Standing walls flush against BOTH `z = Z - 1` and `z = Z + 10` around `[X..X+10, base_y..base_y+12, Z..Z+10]`.
+            let mut walls: Vec<Run> = Vec::new();
+            for z_wall in [Z - 1, Z + 10] {
+                for y in base_y - 4..base_y + 16 {
+                    walls.push(Run { x0: X - 2, x1: X + 12, y, z: z_wall, kind: kind(CONCRETE, OWN) });
+                }
+            }
+            bodies.ground.push(Edit::Runs(walls), false, None);
             // Non-symmetric L-shaped body so `b.com` is non-integer (triggering exact-integer `born + com - com` ULP flips
             // if corners are not inset into their solid octant).
             let size = [10, 12, 10];
@@ -10310,21 +10417,26 @@ mod tests {
             (bodies.touches.len(), bodies.place_of(&bodies.list[0]), bodies.list[0].vel)
         };
         let (t0, p0, v0) = run_step0(0, 0);
-        assert_eq!(t0, 0, "freshly cut body adjacent to a standing wall must not snag it on step 0");
-        for (ox, oz) in [(36, -23), (37, -23), (38, -23), (-300, 150)] {
+        assert_eq!(t0, 0, "freshly cut body adjacent to standing walls must not snag them on step 0");
+        for (ox, oz) in [(36, -23), (37, -23), (37, 23), (-300, 150), (300, -150)] {
             let (t, p, v) = run_step0(ox, oz);
             assert_eq!(t, 0, "shift ({ox},{oz}) snagged adjacent standing wall with {t} step-0 touches");
             let dp = (0..3).map(|a| (p[a] - p0[a]).abs()).fold(0.0f64, f64::max);
             let dv = (0..3).map(|a| (v[a] - v0[a]).abs()).fold(0.0f32, f32::max);
             assert!(dp < 1e-3 && dv < 1e-3, "shift ({ox},{oz}) diverged on step 0: dp={dp} dv={dv}");
         }
-        // Large wood-framed multi-storey slab (`count >= 16_000`) resting over empty air must drop via `sitting()`.
-        let mut bodies = Bodies::new();
-        let slab_size = [40, 20, 22]; // 17,600 wood cells
-        let slab = Body::new(1, block(slab_size, kind(WOOD, OWN)), slab_size, [X, ground + 60, Z]).seat(bodies.origin);
-        bodies.next = 2;
-        bodies.rest(slab);
-        assert!(!bodies.list.is_empty(), "unsupported 17,600-cell wood-framed building slab must split and fall via sitting()");
+
+        // Direct `way_back` equidistant tie-break check: a point at `(x + 0.7, y + 0.7, z + 0.5)` with both +Y and +X
+        // open is equidistant (0.3 cells) from both faces, so +Y must win consistently even when `x` is shifted by
+        // 300 cells (`300.7f32 - 300.0 = 0.7000122`, which makes `first_x = 0.2999878 < 0.3` without the 1e-4 tie guard).
+        let (n0, _) = way_back([0.7, 0.7, 0.5], [0, 0, 0], [0.0; 3], |c| c == [0, 0, 0]).unwrap();
+        assert_eq!(n0, [0.0, 1.0, 0.0], "unshifted equidistant corner should prefer +Y");
+        for shift_x in [37i32, -37, 300, -300, 1024] {
+            let p = [shift_x as f32 + 0.7, 0.7, 0.5];
+            let cell = [shift_x, 0, 0];
+            let (n, _) = way_back(p, cell, [0.0; 3], |c| c == cell).unwrap();
+            assert_eq!(n, n0, "way_back flipped normal at shift_x={shift_x}: got {n:?}, expected {n0:?}");
+        }
     }
 
     #[test]
@@ -12643,14 +12755,15 @@ mod tests {
             assert!(saw_moves && saw_fire, "advance(0) must still flush MOVES and FIRE records");
         }
 
-        // Part B: 0.1 s of simulated time must advance support_jobs and fuses identically at 30, 60, and 120 Hz.
+        // Part B: 0.1 s of simulated time must advance support_jobs and fuses identically at 60, 120, and 240 Hz
+        // (while slow frames < 60 Hz stay bounded to at most 1 queue slice per call, tested below).
         let run_rate = |hz: usize| {
             let mut bodies = Bodies::new();
             bodies.enqueue_support_job([X - 80, ground, Z - 80], [160, 128, 160], None);
             for k in 0..10 {
                 bodies.fuses.push(([X + k * 2, ground + 20, Z], 2, 0.01));
             }
-            let steps = hz / 10; // exact 0.1 s for 30, 60, 120 Hz
+            let steps = hz / 10; // exact 0.1 s for 60, 120, 240 Hz
             let dt = 1.0 / hz as f32;
             for _ in 0..steps {
                 bodies.advance(dt);
@@ -12658,19 +12771,389 @@ mod tests {
             let prog = bodies.support_jobs.first().map_or(1.0, |j| j.progress());
             (prog, bodies.fuses.len())
         };
-        let r30 = run_rate(30);
         let r60 = run_rate(60);
         let r120 = run_rate(120);
+        let r240 = run_rate(240);
         assert!(
-            (r30.0 - r60.0).abs() < 1e-4 && (r120.0 - r60.0).abs() < 1e-4,
-            "support_job progress must not scale with framerate: 30Hz={} 60Hz={} 120Hz={}",
-            r30.0, r60.0, r120.0
+            (r120.0 - r60.0).abs() < 1e-4 && (r240.0 - r60.0).abs() < 1e-4,
+            "support_job progress must not scale with high refresh rate: 60Hz={} 120Hz={} 240Hz={}",
+            r60.0, r120.0, r240.0
         );
         assert_eq!(
-            (r30.1, r120.1),
+            (r120.1, r240.1),
             (r60.1, r60.1),
-            "due fuse detonations must not scale with framerate: 30Hz={} 60Hz={} 120Hz={}",
-            r30.1, r60.1, r120.1
+            "due fuse detonations must not scale with high refresh rate: 60Hz={} 120Hz={} 240Hz={}",
+            r60.1, r120.1, r240.1
+        );
+    }
+
+    /// Flag 1 (#334): slow frames (20 Hz / 10 Hz) must bound per-call queue work to one tick (carrying the rest)
+    /// and bound water to at most 3 ticks per call so per-call cost never balloons on slow devices.
+    #[test]
+    fn slow_frame_bounds_queue_and_water_ticks_per_call() {
+        let ground = city::ground(X, Z);
+        // 1. One 10 Hz (0.1 s) call must run at most 1 queue tick: at most 1 fuse detonation and 1 support_job slice.
+        let mut bodies = Bodies::new();
+        bodies.enqueue_support_job([X - 80, ground, Z - 80], [160, 128, 160], None);
+        for k in 0..8 {
+            bodies.fuses.push(([X + k * 2, ground + 20, Z], 2, 0.0));
+        }
+        bodies.advance(0.1);
+        assert_eq!(bodies.fuses.len(), 7, "10 Hz call must detonate at most 1 due fuse, left {}", bodies.fuses.len());
+        let prog_10hz_one_call = bodies.support_jobs.first().map_or(1.0, |j| j.progress());
+        let mut ref_bodies = Bodies::new();
+        ref_bodies.enqueue_support_job([X - 80, ground, Z - 80], [160, 128, 160], None);
+        ref_bodies.advance(1.0 / 60.0);
+        let prog_one_tick = ref_bodies.support_jobs.first().map_or(1.0, |j| j.progress());
+        assert!(
+            (prog_10hz_one_call - prog_one_tick).abs() < 1e-4,
+            "10 Hz call must run at most 1 support_job tick ({prog_10hz_one_call} vs {prog_one_tick})"
+        );
+        // Carried queue debt catches up cleanly on subsequent 120 Hz frames (1 tick per call).
+        for _ in 0..5 {
+            bodies.advance(1.0 / 120.0);
+        }
+        assert!(bodies.fuses.len() <= 3, "carried queue debt must drain on faster follow-up frames, left {}", bodies.fuses.len());
+
+        // 2. Water must step at most 3 ticks in a single 0.1 s call (not 6-7 ticks).
+        let mut wb = Bodies::new();
+        wb.water.pour_at(&mut wb.ground, X + 20, ground + 2, Z + 20, 12.0, crate::water::FRESH);
+        wb.advance(0.1);
+        let mut wb3 = Bodies::new();
+        wb3.water.pour_at(&mut wb3.ground, X + 20, ground + 2, Z + 20, 12.0, crate::water::FRESH);
+        for _ in 0..3 {
+            wb3.advance(1.0 / 60.0);
+        }
+        let mut wb6 = Bodies::new();
+        wb6.water.pour_at(&mut wb6.ground, X + 20, ground + 2, Z + 20, 12.0, crate::water::FRESH);
+        for _ in 0..6 {
+            wb6.advance(1.0 / 60.0);
+        }
+        let d3 = (wb.water.held().0 - wb3.water.held().0).abs() + (wb.water.wet() as i32 - wb3.water.wet() as i32).abs() as f32;
+        let d6 = (wb.water.held().0 - wb6.water.held().0).abs() + (wb.water.wet() as i32 - wb6.water.wet() as i32).abs() as f32;
+        assert!(
+            d3 < 1e-2 && d3 < d6,
+            "single 0.1 s call must step water at most 3 ticks (wet={} vs 3-tick={} vs 6-tick={})",
+            wb.water.wet(), wb3.water.wet(), wb6.water.wet()
+        );
+    }
+
+    /// Flag 2 (#334): gathering a Cleave's freed pieces belongs on the wall clock (`hang_tick(real_dt)`),
+    /// not simulated time, so slow motion (0.3 -> 0.16) or stopped world time never stalls the Cleave beat.
+    #[test]
+    fn cleave_gather_runs_on_wall_clock_under_slow_motion() {
+        let setup = || {
+            let mut bodies = Bodies::with_unshifted_origin();
+            bodies.set_budget(Tier::Tablet, 36, 240, 12_000);
+            let g = city::ground(X, Z);
+            cleave_building(&mut bodies, [X, g + 1, Z], [220, 260, 220]);
+            let cut_y = (g + 67) as f32;
+            let eye = [(X - 100) as f32, cut_y, (Z + 110) as f32];
+            let (c, s) = (0.9f32.cos(), 0.9f32.sin());
+            bodies.out.clear();
+            bodies.cleave_wedge(eye, [0.0, 1.0, 0.0], [c, 0.0, -s], [s, 0.0, c], 1.8, 450.0, [0.0; 3]);
+            bodies
+        };
+
+        // Part A: real cleave.ts rate schedule (0.3 for 0.30 s, then 0.16 until 0.80 s, ramping to 1.0 over 0.45 s).
+        let mut bodies = setup();
+        let dt = 1.0f32 / 60.0;
+        let mut since = 0.0f32;
+        let mut frames_sched = 0usize;
+        while bodies.cleave_waiting() > 0 && frames_sched < 300 {
+            let rate = if since < 9.0 / 30.0 {
+                0.3
+            } else if since < 0.8 + 0.45 {
+                let u = ((since - 0.8).max(0.0)) / 0.45;
+                0.16 + 0.84 * u * u
+            } else {
+                1.0
+            };
+            bodies.out.clear();
+            bodies.advance(dt * rate);
+            bodies.hang_tick(dt);
+            since += dt;
+            frames_sched += 1;
+        }
+        let sec_sched = frames_sched as f32 / 60.0;
+        assert!(
+            bodies.cleave_waiting() == 0 && sec_sched <= 1.05,
+            "Cleave gather under real slow-mo schedule took {sec_sched:.2} s ({frames_sched} frames; expected <= 1.05 s)"
+        );
+
+        // Part B: constant 0.16 slow motion must gather in the same wall-clock frames (~50, not 313).
+        let mut bodies = setup();
+        let mut frames_016 = 0usize;
+        while bodies.cleave_waiting() > 0 && frames_016 < 300 {
+            bodies.out.clear();
+            bodies.advance(dt * 0.16);
+            bodies.hang_tick(dt);
+            frames_016 += 1;
+        }
+        assert!(
+            bodies.cleave_waiting() == 0 && frames_016 <= 65,
+            "Cleave gather at constant 0.16 took {frames_016} frames (expected <= 65)"
+        );
+
+        // Part C: stopped world time (`advance(0.0)`) must still gather via `hang_tick(1/60)`.
+        let mut bodies = setup();
+        let mut frames_zero = 0usize;
+        while bodies.cleave_waiting() > 0 && frames_zero < 120 {
+            bodies.out.clear();
+            bodies.hang_tick(dt);
+            bodies.advance(0.0);
+            frames_zero += 1;
+        }
+        assert!(
+            bodies.cleave_waiting() == 0 && frames_zero <= 65,
+            "Cleave gather with world time stopped took {frames_zero} frames (waiting={})",
+            bodies.cleave_waiting()
+        );
+    }
+
+    /// Flag 3 (#350): steel and wood hold together at rest (even >= 16,000 cells), whereas a composite building
+    /// body that is majority brittle masonry (split across brick/plaster/roofing) classifies as masonry, not wood.
+    #[test]
+    fn pure_wood_slab_holds_together_and_masonry_majority_house_is_brittle() {
+        let ground = city::ground(X, Z);
+        // Pure wood 17,600-cell body resting over air must hold together (not be split by `sitting()`).
+        let mut bodies = Bodies::new();
+        let slab_size = [40, 20, 22]; // 17,600 wood cells
+        let slab = Body::new(1, block(slab_size, kind(WOOD, OWN)), slab_size, [X, ground + 60, Z]).seat(bodies.origin);
+        assert_eq!(slab.stuff, WOOD);
+        assert!(!brittle(slab.stuff));
+        bodies.next = 2;
+        bodies.rest(slab);
+        assert!(
+            bodies.list.is_empty(),
+            "pure wood body must hold together per brittle() doc, not split into {} chunks",
+            bodies.list.len()
+        );
+
+        // Composite 66% brittle masonry (30% brick + 20% roofing + 16% plaster) + 34% wood body:
+        // wood has the largest single-enum count, yet masonry is the 66% majority -> must classify as brittle masonry.
+        let mut bodies = Bodies::new();
+        let size = [10, 10, 10]; // 1,000 cells (>= BREAKS)
+        let mut cells = vec![0 as Kind; 1000];
+        for (i, c) in cells.iter_mut().enumerate() {
+            *c = if i < 340 {
+                kind(WOOD, OWN)
+            } else if i < 640 {
+                kind(BRICK, OWN)
+            } else if i < 840 {
+                kind(ROOFING, OWN)
+            } else {
+                kind(PLASTER, OWN)
+            };
+        }
+        let house_chunk = Body::new(1, cells, size, [X, ground + 60, Z]).seat(bodies.origin);
+        assert!(
+            brittle(house_chunk.stuff),
+            "66%-masonry / 34%-wood house chunk must classify as brittle masonry, got stuff={}",
+            house_chunk.stuff
+        );
+        bodies.next = 2;
+        bodies.rest(house_chunk);
+        assert!(
+            !bodies.list.is_empty(),
+            "unsupported 66%-masonry house chunk must split and fall via sitting()"
+        );
+    }
+
+    /// Flag 5 (#334): published ragdoll `POSE` motion at 144 Hz must interpolate smoothly across the 240 Hz
+    /// substep accumulator without 2:1 frame-to-frame judder.
+    #[test]
+    fn ragdoll_144hz_pose_is_smooth_without_two_to_one_judder() {
+        let ground = city::ground(X, Z);
+        let feet = [X as f32 + 0.5, (ground + 80) as f32, Z as f32 + 0.5];
+        let mut bodies = Bodies::new();
+        let rid = bodies.ragdoll_spawn(feet, 0.0);
+        bodies.ragdoll_hit(rid, crate::ragdoll::BoneId::Chest.index() as u32, [450.0, 120.0, 0.0], 0.0);
+        let read_pelvis = |out: &[u32]| -> Option<V> {
+            let mut i = 0;
+            while i + 2 <= out.len() {
+                let (tag, n) = (out[i], out[i + 1] as usize);
+                if tag == POSE && n >= 18 && out[i + 2] == rid {
+                    return Some([f32::from_bits(out[i + 3]), f32::from_bits(out[i + 4]), f32::from_bits(out[i + 5])]);
+                }
+                i += 2 + n;
+            }
+            None
+        };
+        let mut prev = bodies.origin.told(bodies.ragdolls[0].ragdoll.bones[0].pos);
+        let mut deltas = Vec::new();
+        for _ in 0..24 {
+            bodies.out.clear();
+            bodies.advance(1.0 / 144.0);
+            let p = read_pelvis(&bodies.out).expect("POSE record emitted");
+            deltas.push(dot(sub(p, prev), sub(p, prev)).sqrt());
+            prev = p;
+        }
+        // Skip frame 0 (initial impulse settling); adjacent airborne frames must not jump by 2:1.
+        let mut worst_ratio = 1.0f32;
+        for w in deltas[1..18].windows(2) {
+            let hi = w[0].max(w[1]);
+            let lo = w[0].min(w[1]).max(1e-6);
+            worst_ratio = worst_ratio.max(hi / lo);
+        }
+        assert!(
+            worst_ratio < 1.25,
+            "144 Hz ragdoll POSE judders with {worst_ratio:.2}x adjacent-frame step ratio: deltas={:?}",
+            &deltas[..18]
+        );
+    }
+
+    /// Flag 6 (#334): rest budget must persist across calls when solver steps and 60 Hz queue ticks fall on
+    /// different frames (e.g. 120/165 Hz in 0.05x slow motion), and sleeping bodies must not desync `owed`/`queue_owed`.
+    #[test]
+    fn dropped_block_rests_in_slow_motion_at_high_hz_and_sleeper_keeps_clocks_synced() {
+        let ground = city::ground(X, Z);
+        // Part A: sleeping body present must not desync owed and queue_owed.
+        {
+            let mut bodies = Bodies::new();
+            let mut sleeper = Body::new(1, block([4, 4, 4], kind(WOOD, OWN)), [4, 4, 4], [X + 40, ground + 1, Z]).seat(bodies.origin);
+            sleeper.persist_sleep = true;
+            sleeper.asleep = true;
+            bodies.list.push(sleeper);
+            bodies.next = 2;
+            bodies.advance(0.01);
+            assert_eq!(bodies.owed, 0.0);
+            assert_eq!(bodies.queue_owed, 0.0, "sleeping body must not leave stale queue_owed ({})", bodies.queue_owed);
+        }
+
+        // Part B: dropped non-persistent brick block at 120 Hz and 165 Hz in 0.05x slow motion must rest within 12 s.
+        for hz in [120usize, 165] {
+            let mut bodies = Bodies::new();
+            // Include a sleeping body to mirror a street with a parked car.
+            let mut sleeper = Body::new(1, block([4, 4, 4], kind(WOOD, OWN)), [4, 4, 4], [X + 60, ground + 1, Z]).seat(bodies.origin);
+            sleeper.persist_sleep = true;
+            sleeper.asleep = true;
+            bodies.list.push(sleeper);
+            // Offset phase slightly via one idle tick if desynced, then drop block 2 cells above street.
+            let dropped = Body::new(2, block([4, 4, 4], kind(BRICK, OWN)), [4, 4, 4], [X, ground + 3, Z]).seat(bodies.origin);
+            bodies.list.push(dropped);
+            bodies.next = 3;
+            let dt = (1.0 / hz as f32) * 0.05;
+            let max_frames = (12.0 / dt).ceil() as usize;
+            let mut rested = false;
+            for _ in 0..max_frames {
+                bodies.out.clear();
+                bodies.advance(dt);
+                if !bodies.list.iter().any(|b| b.id == 2) {
+                    rested = true;
+                    break;
+                }
+            }
+            assert!(rested, "dropped block at {hz} Hz in 0.05x slow motion never rested within 12 s of sim time");
+        }
+    }
+
+    /// Flag 9 (#334): ragdoll clock clears debt when all ragdolls sleep, moves immediately on a first slow-mo
+    /// frame (`dt < 1/240`), and resolves inter-ragdoll collisions on every substep (no `% 4` delay).
+    #[test]
+    fn ragdoll_clock_clears_asleep_debt_moves_first_slowmo_frame_and_collides_every_substep() {
+        use crate::ragdoll::BoneId;
+        let ground = city::ground(X, Z);
+        let feet = [X as f32 + 0.5, (ground + 1) as f32, Z as f32 + 0.5];
+
+        // 1. All-asleep ragdoll must clear ragdoll_owed (no stale debt carried into a later strike).
+        {
+            let mut bodies = Bodies::new();
+            let rid = bodies.ragdoll_spawn(feet, 0.0);
+            bodies.ragdolls[0].asleep = true;
+            bodies.ragdoll_owed = 0.003;
+            bodies.advance(0.002);
+            assert_eq!(bodies.ragdoll_owed, 0.0, "all-asleep ragdoll retained stale ragdoll_owed={}", bodies.ragdoll_owed);
+            assert!(bodies.ragdoll_hit(rid, BoneId::Chest.index() as u32, [50.0, 0.0, 0.0], 0.0));
+        }
+
+        // 2. First frame in 0.05x slow-motion at 60 Hz (`dt = 1/1200 < 1/240`) must move immediately (no 67 ms freeze).
+        {
+            let mut bodies = Bodies::new();
+            let rid = bodies.ragdoll_spawn([feet[0], feet[1] + 40.0, feet[2]], 0.0);
+            bodies.ragdoll_hit(rid, BoneId::Chest.index() as u32, [600.0, 0.0, 0.0], 0.0);
+            let p0 = bodies.origin.told(bodies.ragdolls[0].ragdoll.bones[0].pos);
+            bodies.out.clear();
+            bodies.advance((1.0 / 60.0) * 0.05);
+            let mut p1 = None;
+            let mut i = 0;
+            while i + 2 <= bodies.out.len() {
+                if bodies.out[i] == POSE && bodies.out[i + 1] >= 18 && bodies.out[i + 2] == rid {
+                    p1 = Some([f32::from_bits(bodies.out[i + 3]), f32::from_bits(bodies.out[i + 4]), f32::from_bits(bodies.out[i + 5])]);
+                    break;
+                }
+                i += 2 + bodies.out[i + 1] as usize;
+            }
+            let p1 = p1.expect("POSE emitted on frame 1");
+            let disp = dot(sub(p1, p0), sub(p1, p0)).sqrt();
+            assert!(disp > 1e-3, "first 0.05x slow-mo frame froze ragdoll (disp={disp})");
+        }
+
+        // 3. An awake ragdoll overlapping a sleeping ragdoll must collide and wake it on substep 1 (no `% 4` lag).
+        {
+            let mut bodies = Bodies::new();
+            let a = bodies.ragdoll_spawn([feet[0], feet[1] + 20.0, feet[2]], 0.0);
+            let _b = bodies.ragdoll_spawn([feet[0] + 0.5, feet[1] + 20.0, feet[2]], 0.0);
+            bodies.ragdolls[1].asleep = true;
+            bodies.ragdoll_hit(a, BoneId::Chest.index() as u32, [50.0, 0.0, 0.0], 0.0);
+            bodies.advance(crate::ragdoll::RAGDOLL_STEP);
+            assert!(
+                !bodies.ragdolls[1].asleep,
+                "overlapping ragdoll must collide and wake on substep 1 instead of publishing 3 uncollided substeps"
+            );
+        }
+    }
+
+    /// Flag 10 (#334): carry-over in accumulators must never allow `STEPS + 1` rigid steps (4 vs 3)
+    /// or `25` ragdoll substeps (25 vs 24) in a single call.
+    #[test]
+    fn carry_over_never_exceeds_max_steps_per_call() {
+        let ground = city::ground(X, Z);
+        // 1. Rigid bodies with > MANY awake: carry-over + large dt must take at most STEPS (3), never 4.
+        let mut bodies = Bodies::new();
+        for i in 0..(MANY + 2) {
+            let b = Body::new(
+                (i + 1) as u32,
+                block([2, 2, 2], kind(WOOD, OWN)),
+                [2, 2, 2],
+                [X + (i as i32) * 4, ground + 200, Z],
+            ).seat(bodies.origin);
+            bodies.list.push(b);
+        }
+        bodies.advance(f32::from_bits(STEP.to_bits() - 1)); // 1 ULP below STEP: `owed + cap` rounds up to `4 * STEP` under `min(cap + STEP)`
+        bodies.advance(0.10);
+        assert!(
+            bodies.steps <= STEPS as u32,
+            "rigid body carry-over ran {} steps (must not exceed STEPS={})",
+            bodies.steps, STEPS as u32
+        );
+
+        // 2. Ragdolls: carry-over + large dt must run at most 24 substeps (0.1 s), never 25.
+        let mut rb = Bodies::new();
+        let rid = rb.ragdoll_spawn([X as f32, (ground + 20) as f32, Z as f32], 0.0);
+        rb.ragdoll_hit(rid, crate::ragdoll::BoneId::Chest.index() as u32, [50.0, 0.0, 0.0], 0.0);
+        rb.advance(f32::from_bits(crate::ragdoll::RAGDOLL_STEP.to_bits() - 1)); // 1 ULP below H: `owed + 24*H` rounds up to `25 * H`
+        let t_before = rb.ragdolls[0].since_struck;
+        rb.advance(0.20);
+        let advanced = rb.ragdolls[0].since_struck - t_before;
+        assert!(
+            advanced <= STEP * FEW_STEPS + 1e-5,
+            "ragdoll carry-over advanced {advanced:.6} s (> 24 substeps = {:.6} s)",
+            STEP * FEW_STEPS
+        );
+
+        // 3. Standalone Ragdoll::step: carry-over + large dt must run at most 8 substeps (1/30 s), never 9.
+        let mut solo = crate::ragdoll::Ragdoll::standing([0.0, 100.0, 0.0], 0.0);
+        let mut calls = 0usize;
+        solo.step(f32::from_bits(crate::ragdoll::RAGDOLL_STEP.to_bits() - 1), |_| false);
+        let vy_before = solo.bones[0].vel[1];
+        solo.step(0.20, |_| { calls += 1; false });
+        // Each substep adds `-G * RAGDOLL_STEP` to free-falling pelvis vy; 8 substeps vs 9 differs by `G * H` (~0.409 cells/s).
+        let dv_y = (vy_before - solo.bones[0].vel[1]).abs();
+        let max_dv_8 = 98.1 * crate::ragdoll::RAGDOLL_STEP * 8.0 + 0.05;
+        assert!(
+            dv_y <= max_dv_8,
+            "standalone Ragdoll::step ran >8 substeps on carry-over (dv_y={dv_y:.3}, 8-step bound={max_dv_8:.3}, solid calls={calls})"
         );
     }
 }

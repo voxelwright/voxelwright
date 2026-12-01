@@ -146,6 +146,123 @@ try {
   check(h.meets([0, 10, 0], [0, 0, 1], null, 'r')?.name === 'Lying', 'and meets them once they are up again')
 }
 
+// ── 5. Flag 7 (#334): burnt-out fire must not come back after a workshop core swap while another body moves ──
+{
+  const w2 = new Worker(worldUrl, { workerData: { core: corePath } })
+  const pending2 = new Map()
+  let nextId2 = 1
+  let readyResolve2
+  const ready2 = new Promise((r) => { readyResolve2 = r })
+  let lastCounts = [0, 0, 0, 0]
+  let sawBurning = false
+  let sawExtinguishedWhileMoving = false
+  w2.on('message', (m) => {
+    if (m.ready === true) readyResolve2()
+    if (m.id !== undefined && pending2.has(m.id)) {
+      const fn = pending2.get(m.id)
+      pending2.delete(m.id)
+      fn(m)
+    }
+    if (Array.isArray(m.counts)) {
+      lastCounts = m.counts
+      if (m.counts[1] > 0) sawBurning = true
+      if (sawBurning && m.counts[1] === 0 && m.counts[0] > 0) sawExtinguishedWhileMoving = true
+    }
+  })
+  const ask2 = (msg) => new Promise((resolve) => {
+    const id = nextId2++
+    pending2.set(id, resolve)
+    w2.postMessage({ ...msg, id })
+  })
+  try {
+    await ready2
+    await ask2({ seat: { op: 'join', by: 'tester', at: [700, 4050] } })
+    w2.postMessage({ ask: { by: 'test', rule: { id: 'fastburn', name: 'Fast burn', source: `on('start', (w) => { w.clock({ rate: 4 }) })` } } })
+    await wait(100)
+    const topRes = await ask2({ tops: { box: [700, 4050, 701, 4051], from: 400 } })
+    const gy = (topRes.high?.[0] ?? 80) + 1
+    // Put one isolated leaves cell (kind 13) standing on the ground so `bodies_release` keeps it anchored, ignite it,
+    // and drop balls high in the air so `bodies_count() > 0` throughout burnout (the worker never hits its idle branch).
+    await ask2({ ask: { by: 'test', edit: [1, 1, 700, 701, gy, 4050, 13], release: [700, gy, 4050] } })
+    await ask2({ ask: { by: 'test', ignite: [700, gy, 4050], radius: 2 } })
+    for (let k = 0; k < 4; k++) {
+      w2.postMessage({ ask: { by: 'test', ball: { from: [740 + k * 8, gy + 600, 4050], speed: [0, 0, 0], radius: 2, kind: 8 } } })
+    }
+    const deadline = Date.now() + 6000
+    while (!sawExtinguishedWhileMoving && Date.now() < deadline) {
+      // Keep a ball airborne if needed while waiting for the single leaf cell to burn out.
+      if (lastCounts[0] === 0) {
+        w2.postMessage({ ask: { by: 'test', ball: { from: [740, gy + 600, 4050], speed: [0, 0, 0], radius: 2, kind: 8 } } })
+      }
+      await wait(40)
+    }
+    check(sawBurning && sawExtinguishedWhileMoving, `isolated leaf burned out while bodies stayed moving (sawBurning=${sawBurning}, extWhileMoving=${sawExtinguishedWhileMoving}, counts=${lastCounts.join(',')})`)
+    const swapReady = await ask2({ swap: corePath })
+    check(!swapReady.ready?.error, `core swap instantiated cleanly (err=${swapReady.ready?.error ?? ''})`)
+    const swapDone = await ask2({ swapped: true })
+    check(
+      swapDone.swapped?.relit === 0,
+      `burnt-out fire must not re-light on core swap while bodies move (relit=${swapDone.swapped?.relit})`,
+    )
+  } finally {
+    await w2.terminate()
+  }
+}
+
+// ── 6. Flag 8 (#334): under rate=4 with > 48 awake bodies, host rule/actor clock follows Bodies::advance cap ──
+{
+  const w3 = new Worker(worldUrl, { workerData: { core: corePath } })
+  const pending3 = new Map()
+  const said3 = []
+  let nextId3 = 1
+  let readyResolve3
+  const ready3 = new Promise((r) => { readyResolve3 = r })
+  w3.on('message', (m) => {
+    if (m.ready === true) readyResolve3()
+    if (m.id !== undefined && pending3.has(m.id)) {
+      const fn = pending3.get(m.id)
+      pending3.delete(m.id)
+      fn(m)
+    }
+    if (m.said?.text) said3.push(m.said.text)
+  })
+  const ask3 = (msg) => new Promise((resolve) => {
+    const id = nextId3++
+    pending3.set(id, resolve)
+    w3.postMessage({ ...msg, id })
+  })
+  const HEAVY_RULE = `
+on('start', (world) => {
+  world.clock({ rate: 4 })
+  world.actor('ref', { name: 'Ref', at: [710, 4050] })
+})
+on('tick', (world, e) => {
+  world.actor('ref', { say: 'heavy dt=' + e.dt })
+})
+`
+  try {
+    await ready3
+    await ask3({ seat: { op: 'join', by: 'watcher', at: [700, 4050] } })
+    const topRes = await ask3({ tops: { box: [700, 4050, 701, 4051], from: 400 } })
+    const gy = (topRes.high?.[0] ?? 80) + 1
+    // Launch 56 airborne bodies (> MANY=48) high enough to stay awake for > 2s at rate=4.
+    for (let k = 0; k < 56; k++) {
+      w3.postMessage({ ask: { by: 'test', ball: { from: [660 + (k % 14) * 8, gy + 700 + Math.floor(k / 14) * 16, 4020 + Math.floor(k / 14) * 8], speed: [0, 0, 0], radius: 2, kind: 8 } } })
+    }
+    w3.postMessage({ ask: { by: 'test', rule: { id: 'heavyclock', name: 'Heavy clock', source: HEAVY_RULE } } })
+    await wait(1200)
+    const dts = said3.filter((t) => /^heavy dt=/.test(t)).map((t) => Number(t.slice('heavy dt='.length))).filter(Number.isFinite)
+    const latestDt = dts.at(-1) ?? NaN
+    // At 60 Hz with >48 bodies, Bodies::advance caps each tick at 0.025s => ~0.78s sim per 0.5s wall (never 2.0s = 4x).
+    check(
+      Number.isFinite(latestDt) && latestDt > 0.2 && latestDt < 1.35,
+      `under rate=4 with >48 awake bodies, rule tick dt follows Bodies::advance cap (<1.35s, got ${latestDt}, all=${dts.join(',')})`,
+    )
+  } finally {
+    await w3.terminate()
+  }
+}
+
 if (failures.length) {
   console.error(`\nhost-timing FAILED (${failures.length}):\n  - ${failures.join('\n  - ')}`)
   process.exit(1)
