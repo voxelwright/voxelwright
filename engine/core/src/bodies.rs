@@ -25,6 +25,8 @@ pub mod carve;
 mod hull;
 mod living;
 #[cfg(test)]
+mod contacts;
+#[cfg(test)]
 mod pileup;
 pub use living::{Foot, Live, Struck};
 
@@ -2832,6 +2834,8 @@ pub struct Body {
     pub persist_sleep: bool,
     /// Non-zero id of the sleeping simulation island this body belongs to (`0` while awake or unassigned).
     island_id: u32,
+    /// How many touches it had in the last step it took.
+    pub(crate) touched: u32,
 }
 
 impl Body {
@@ -2874,7 +2878,7 @@ impl Body {
     pub fn new(id: u32, cells: Vec<Kind>, size: [usize; 3], low: [i32; 3]) -> Body {
         let mut b = Body {
             id, size, cells, count: 0, inv_mass: 0.0, com: [0.0; 3], inv_inertia: [[0.0; 3]; 3], pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0],
-            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, live: None, asleep: false, persist_sleep: false, island_id: 0,
+            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, live: None, asleep: false, persist_sleep: false, island_id: 0, touched: 0,
         };
         let (sx, sy, sz) = (size[0], size[1], size[2]);
         let layer = sx * sz;
@@ -3006,6 +3010,33 @@ impl Body {
         turn(self.rot, mul(&self.inv_inertia, back(self.rot, v)))
     }
 
+    /// Over how many places a push on one of its faces is carried, for how hard a knock that push is (`step`): one
+    /// for a blow on a corner, `EDGE` for one along a whole edge, and `FLAT` for one spread over a whole face. `n` is the
+    /// way the face pushes and `at` where its touches are, from the body's middle. It goes by how much of the
+    /// body's breadth the touches span, along its own two ways across the face, and not by how many they are: that
+    /// is how many of its points were tried and kept (`keep`), which is nothing to do with the blow.
+    fn carried(&self, n: V, at: impl Iterator<Item = V>) -> f32 {
+        // The body's own axis that lies most across the face, and the way square to it and to the face (as `keep`).
+        let flat = |v: V| sub(v, scale(n, dot(v, n)));
+        let t1 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|v| flat(turn(self.rot, v))).into_iter().max_by(|x, y| dot(*x, *x).total_cmp(&dot(*y, *y))).unwrap();
+        let t1 = unit(t1);
+        let ways = [t1, cross(n, t1)];
+        let mut span = [[f32::MAX, f32::MIN]; 2];
+        for r in at {
+            for k in 0..2 {
+                let along = dot(r, ways[k]);
+                span[k] = [span[k][0].min(along), span[k][1].max(along)];
+            }
+        }
+        // How much of its breadth along each way: none for a point, all of it for a face from side to side.
+        let covers = [0, 1].map(|k| {
+            let own = back(self.rot, ways[k]);
+            let breadth = own[0].abs() * self.size[0] as f32 + own[1].abs() * self.size[1] as f32 + own[2].abs() * self.size[2] as f32;
+            ((span[k][1] - span[k][0]) / breadth).clamp(0.0, 1.0)
+        });
+        1.0 + (EDGE - 1.0) * (covers[0] + covers[1]) + (FLAT - 2.0 * EDGE + 1.0) * covers[0] * covers[1]
+    }
+
     /// How fast a point of the body moves, `r` from its middle.
     #[inline]
     fn speed_at(&self, r: V) -> V { add(self.vel, cross(self.spin, r)) }
@@ -3072,47 +3103,132 @@ struct Touch {
     closing: f32,
 }
 const NONE: usize = usize::MAX;
+/// For a touch: its three ways (the way it pushes and two across it), how hard each is to push along, and the spin a
+/// push of one along each gives its two bodies.
+type Way = ([V; 3], [f32; 3], [V; 3], [V; 3]);
+/// How many times over the touches of a step are pushed; how many times more those of vehicles that met are, at
+/// most; and the change of speed in a round (cells a second) under which they have settled.
+const ROUNDS: usize = 8;
+const PILE_ROUNDS: usize = 56;
+const SETTLED: f32 = 0.05;
+/// How many pushes of a touch the rounds more for vehicles that met may make in a step, all told. Three cars in a
+/// row have 17 touches, and all 56 rounds; 32 driven into one another have 290, and three rounds or four. Without
+/// it those 32 cost five times what the eight rounds do, a millisecond a frame and more (pileup.rs
+/// `what_a_pile_of_cars_costs`); with it, two fifths more. A car struck between two others needs two rounds more to
+/// stay in its lane (with one it ends 95 cells out of it): a pile of more than 512 touches, some 56 cars or fewer
+/// with rubble among them, no longer gets those.
+const PILE_WORK: usize = 1024;
 
-/// Of the touches found between one pair, the few that matter: the furthest out each way, and the deepest.
-fn keep(found: &mut Vec<(V, V, V, f32)>, a: usize, b: usize, out: &mut Vec<Touch>) {
+/// Over how many places the push on a whole face is carried, and that along a whole edge, for the knock it gives
+/// (`Body::carried`). Set by how fast masonry has to land to break (`breaks_at` times this, over the speed it lands
+/// at and an eighth more for the bounce): flat, 15 m/s for brick and 22 for concrete, and on an edge 11 and 16. That
+/// is what the solver did before #335, when a face's knock was whatever its first touches took in the first round,
+/// between a quarter and two fifths of the blow.
+const FLAT: f32 = 3.5;
+const EDGE: f32 = 2.5;
+/// A push that changes a body's speed by less than this (cells a second) is no knock: less than glass takes.
+const FAINT: f32 = 12.0;
+
+/// How many touches a pair may have and all be kept; and, of more, how many faces they are sorted into at most, and
+/// how many are kept of each face when there are one or two faces, and when there are more.
+const KEPT: usize = 16;
+const FACES: usize = 6;
+const OF_A_FACE: [usize; 2] = [9, 5];
+
+/// Of the touches found between one pair, the few that matter. More than `KEPT` are sorted by the way each pushes
+/// (its normal) into faces, and of each face the deepest is kept and the furthest out along the ways across that
+/// face: the corners first, then the middles of its edges. Every face that was touched keeps its support, however
+/// few its touches: picked by lever arm alone, a wide body's many touches on the floor took every place and the few
+/// on a post or a kerb were dropped, so it slid through (#335); and of two cars' touches, all pushed one way, those
+/// kept lay to one side, which turned both cars. A tie between touches as far out goes to the one nearest the
+/// middle of the face, whichever was found first: what is kept of a face that is the same either side is so too.
+/// `frame` is how the first body is turned: the ways across a face are its own, so a box's corners are its corners
+/// however it stands.
+fn keep(found: &mut Vec<(V, V, V, f32)>, a: usize, b: usize, frame: Q, out: &mut Vec<Touch>) {
     if found.is_empty() {
         return;
     }
-    const WAYS: [V; 14] = [
-        [1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0],
-        [1.0, 1.0, 1.0], [-1.0, 1.0, 1.0], [1.0, -1.0, 1.0], [-1.0, -1.0, 1.0], [1.0, 1.0, -1.0], [-1.0, 1.0, -1.0], [1.0, -1.0, -1.0], [-1.0, -1.0, -1.0],
-    ];
-    let mut picked: Vec<usize> = Vec::with_capacity(16);
-    let mut pick = |i: usize| { if !picked.contains(&i) { picked.push(i) } };
-    if found.len() <= 16 {
-        (0..found.len()).for_each(&mut pick);
-    } else {
-        for w in WAYS {
-            let mut best = 0;
-            for (i, f) in found.iter().enumerate() {
-                if dot(f.0, w) > dot(found[best].0, w) {
-                    best = i;
+    let mut push = |f: &(V, V, V, f32)| out.push(Touch { a, b, ra: f.0, rb: f.1, n: f.2, depth: f.3, pushed: 0.0, rubbed: [0.0; 2], closing: 0.0 });
+    if found.len() <= KEPT {
+        found.iter().for_each(&mut push);
+        found.clear();
+        return;
+    }
+    // The faces: each touch joins the first whose way is within 37 degrees of its own, or the nearest when there
+    // are `FACES` already. For each, its way, the sum of its touches' places, and how many they are.
+    let mut faces = [([0.0f32; 3], [0.0f32; 3], 0usize); FACES];
+    let mut count = 0;
+    let mut of: Vec<u8> = Vec::with_capacity(found.len());
+    for f in found.iter() {
+        let (mut best, mut near) = (usize::MAX, 0.8);
+        for (k, face) in faces[..count].iter().enumerate() {
+            let d = dot(face.0, f.2);
+            if d >= near {
+                (best, near) = (k, d + 1e-6);
+            }
+        }
+        if best == usize::MAX {
+            if count < FACES {
+                faces[count].0 = f.2;
+                best = count;
+                count += 1;
+            } else {
+                best = (0..FACES).max_by(|&x, &y| dot(faces[x].0, f.2).total_cmp(&dot(faces[y].0, f.2))).unwrap();
+            }
+        }
+        faces[best].1 = add(faces[best].1, f.0);
+        faces[best].2 += 1;
+        of.push(best as u8);
+    }
+    let most = OF_A_FACE[(count > 2) as usize];
+    let axes = [turn(frame, [1.0, 0.0, 0.0]), turn(frame, [0.0, 1.0, 0.0]), turn(frame, [0.0, 0.0, 1.0])];
+    for (k, &(n, sum, many)) in faces[..count].iter().enumerate() {
+        let mine = |i: usize| of[i] == k as u8;
+        if many <= most {
+            (0..found.len()).filter(|&i| mine(i)).for_each(|i| push(&found[i]));
+            continue;
+        }
+        let mid = scale(sum, 1.0 / many as f32);
+        // Two ways across the face: the body's own axis that lies most across it, and the one square to both.
+        let flat = |v: V| sub(v, scale(n, dot(v, n)));
+        let t1 = axes.iter().map(|&v| flat(v)).max_by(|x, y| dot(*x, *x).total_cmp(&dot(*y, *y))).unwrap();
+        let t1 = unit(t1);
+        let t2 = cross(n, t1);
+        let mut picked = [usize::MAX; 9];
+        let mut picks = 0;
+        let mut pick = |i: usize| { if !picked[..picks].contains(&i) && picks < most { picked[picks] = i; picks += 1; } };
+        // The deepest: it is what the pair is eased apart by. (Two vehicles' touches are all as deep, hull.rs.)
+        let (mut deep, mut off) = (usize::MAX, f32::MAX);
+        for i in (0..found.len()).filter(|&i| mine(i)) {
+            let r = sub(found[i].0, mid);
+            let aside = dot(r, r);
+            if deep == usize::MAX || found[i].3 > found[deep].3 + 1e-4 || (found[i].3 > found[deep].3 - 1e-4 && aside < off) {
+                (deep, off) = (i, aside);
+            }
+        }
+        pick(deep);
+        for (u, v) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+            let (w, side) = (add(scale(t1, u), scale(t2, v)), sub(scale(t2, u), scale(t1, v)));
+            let (mut best, mut far, mut off) = (usize::MAX, f32::MIN, f32::MAX);
+            for i in (0..found.len()).filter(|&i| mine(i)) {
+                let r = sub(found[i].0, mid);
+                let (along, aside) = (dot(r, w), dot(r, side).abs());
+                if along > far + 0.01 || (along > far - 0.01 && aside < off) {
+                    (best, far, off) = (i, far.max(along), aside);
                 }
             }
             pick(best);
         }
-        let mut deep = 0;
-        for (i, f) in found.iter().enumerate() {
-            if f.3 > found[deep].3 {
-                deep = i;
-            }
-        }
-        pick(deep);
-    }
-    for i in picked {
-        let (ra, rb, n, depth) = found[i];
-        out.push(Touch { a, b, ra, rb, n, depth, pushed: 0.0, rubbed: [0.0; 2], closing: 0.0 });
+        picked[..picks].iter().for_each(|&i| push(&found[i]));
     }
     found.clear();
 }
 
+// What the steps of this thread's tests spent, for those that measure: seconds in each part of a step (0 to 5), how
+// many touches there were (6), and of the rounds more for vehicles that met: the rounds in all (7), the most in a
+// step (8), the steps that had any (9) and the most pushes in a step (10).
 #[cfg(test)]
-thread_local! { pub static SPENT: std::cell::RefCell<[f64; 8]> = const { std::cell::RefCell::new([0.0; 8]) }; }
+thread_local! { pub static SPENT: std::cell::RefCell<[f64; 11]> = const { std::cell::RefCell::new([0.0; 11]) }; }
 
 /// What the solver tells whoever draws: a stream of records, each a tag, how many words follow, and the words.
 pub const EDIT: u32 = 1; // low corner (3), high corner (3), then rows of x0, x1, y, z, kind
@@ -3506,6 +3622,12 @@ pub struct Bodies {
     broadphase_stale: bool,
     pairs: Vec<(usize, usize)>,
     query_buf: Vec<usize>,
+    /// For the rounds more that vehicles that met are pushed for (`step`): which bodies are of their piles, and
+    /// which touches are pushed again. Kept from step to step, so that a step makes neither anew.
+    piled: Vec<bool>,
+    again: Vec<u32>,
+    /// How many pushes of a touch those rounds may make in a step, all told (`PILE_WORK`).
+    pile_work: usize,
     /// Union-Find simulation island solver and persistent contact-graph memory for island sleeping.
     islands: IslandSolver,
     recent_contacts: Map<(u32, u32), u8>,
@@ -3640,6 +3762,9 @@ impl Bodies {
             broadphase_stale: true,
             pairs: Vec::new(),
             query_buf: Vec::new(),
+            piled: Vec::new(),
+            again: Vec::new(),
+            pile_work: PILE_WORK,
             islands: IslandSolver::new(),
             recent_contacts: Map::default(),
             id_to_idx: Map::default(),
@@ -6022,6 +6147,7 @@ impl Bodies {
         body.vel = speed;
         self.born(&body);
         self.list.push(body);
+        self.broadphase_stale = true;
     }
 
     /// A blast's push on a body: stronger near, and on small things, with a little spin.
@@ -6657,7 +6783,7 @@ impl Bodies {
             if !found.is_empty() {
                 self.list[i].apart = 0.0;
             }
-            keep(&mut found, i, NONE, &mut self.touches);
+            keep(&mut found, i, NONE, rot, &mut self.touches);
         }
         if !ploughed.is_empty() {
             ploughed.sort_unstable();
@@ -6671,7 +6797,7 @@ impl Bodies {
         #[cfg(test)]
         mark(0);
         // Body against body via spatial broadphase (#166): eliminates O(N*M) scanning while preserving exact filters
-        // (lumps vs non-living, sleeping pairs, living hull checks, deterministic ordering).
+        // (small against small, sleeping pairs, living hull checks, deterministic ordering).
         let is_big = |b: &Body| ((b.count >= SMALL || b.persist_sleep) && !b.lump) || b.live.is_some();
         self.rebuild_broadphase_hash();
         let mut pairs = std::mem::take(&mut self.pairs);
@@ -6679,12 +6805,15 @@ impl Bodies {
         for &(p, q) in &pairs {
             let big_p = is_big(&self.list[p]);
             let big_q = is_big(&self.list[q]);
+            // Small against small is not tried (`SMALL`): a lump lands on the world and on big things.
             if !big_p && !big_q {
                 continue;
             }
-            // Keep exact pair orientation: big body first if only one is big, lower index first if both are big.
-            let (i, j) = if big_p { (p, q) } else { (q, p) };
-            if (self.list[j].lump && self.list[i].live.is_none()) || (self.list[i].asleep && self.list[j].asleep) {
+            // Which of a pair is first: the big one if only one is big; of two big ones, the one with the lower id,
+            // whatever their places in the list. Those change when another body is taken out of it, and with them
+            // went which was first, the key its touches were kept under, and so the pushes kept for them.
+            let (i, j) = if big_p && big_q { if self.list[p].id <= self.list[q].id { (p, q) } else { (q, p) } } else if big_p { (p, q) } else { (q, p) };
+            if self.list[i].asleep && self.list[j].asleep {
                 continue;
             }
             let (a, b) = (&self.list[i], &self.list[j]);
@@ -6744,22 +6873,34 @@ impl Bodies {
                 let (id_a, id_b) = (self.list[i].id, self.list[j].id);
                 let edge = if id_a < id_b { (id_a, id_b) } else { (id_b, id_a) };
                 self.recent_contacts.insert(edge, CONTACT_TTL);
+                // A lump on a body that does not live holds neither of the two up: each has touched something, for
+                // whether it is at rest (`apart`, and `footing` below), only by the world and by what is not such a
+                // pair. Lumps met none of these before #335. With every lump about a storey counted as its footing, a
+                // storey that hung out past the wall under it was at rest there, and was put down in the air. And
+                // with the body counted as the lump's, a lump that landed on a raft afloat, or on a crate that sleeps
+                // where it lies, was at rest on it and was made cells of the world there, in the air over the water
+                // or on the crate's roof; the raft, against those, was then at rest too, and was frozen at the
+                // waterline. A lump lies on such a body as a body, and is put down when what is under it is the world.
+                let loose = self.list[j].lump && self.list[i].live.is_none();
                 for k in [i, j] {
-                    self.list[k].apart = 0.0;
+                    if !loose {
+                        self.list[k].apart = 0.0;
+                    }
                     if self.list[k].asleep || self.list[k].island_id != 0 {
                         self.wake_body_and_island(k);
                     }
                 }
             }
-            keep(&mut found, i, j, &mut self.touches);
+            keep(&mut found, i, j, self.list[i].rot, &mut self.touches);
         }
         self.pairs = pairs;
         #[cfg(test)]
         mark(1);
         // What each body stands on: the stretch its touches cover.
         for t in &self.touches {
+            let loose = t.b != NONE && self.list[t.b].lump && self.list[t.a].live.is_none();
             for (who, r) in [(t.a, t.ra), (t.b, t.rb)] {
-                if who != NONE {
+                if who != NONE && !loose {
                     let f = &mut self.list[who].footing;
                     *f = [f[0].min(r[0]), f[1].max(r[0]), f[2].min(r[2]), f[3].max(r[2])];
                 }
@@ -6791,7 +6932,15 @@ impl Bodies {
             let vb = if t.b == NONE { [0.0; 3] } else { self.list[t.b].speed_at(t.rb) };
             t.closing = dot(sub(va, vb), t.n);
         }
-        let ways: Vec<([V; 3], [f32; 3], [V; 3], [V; 3])> = self.touches.iter().map(|t| {
+        // How fast each touch is to leave its two parting: a tenth of how fast vehicles met, an eighth for what
+        // does not live, of what met hard. Worked out here, once, from how they met: worked out in each round from
+        // what closing was left, the round after took the bounce back, and a shot landed dead (#335). Nothing for a
+        // touch of someone's body or anything else on legs: their legs take a landing up, and with an eighth
+        // of it given back as well one who fell ten metres left the ground half as fast again.
+        let lives = |i: usize| i != NONE && self.list[i].live.is_some();
+        let rebounds: Vec<f32> = self.touches.iter().zip(&vehicles).map(|(t, &vehicle)|
+            if vehicle { if t.closing < -50.0 { -t.closing * 0.1 } else { 0.0 } } else if lives(t.a) || lives(t.b) { 0.0 } else if t.closing < -40.0 { -t.closing * 0.12 } else { 0.0 }).collect();
+        let ways: Vec<Way> = self.touches.iter().map(|t| {
             let across = if t.n[1].abs() < 0.9 { unit(cross(t.n, [0.0, 1.0, 0.0])) } else { unit(cross(t.n, [1.0, 0.0, 0.0])) };
             let ds = [t.n, across, cross(t.n, across)];
             let spins_a = ds.map(|d| self.list[t.a].turn_resist(cross(t.ra, d)));
@@ -6805,7 +6954,9 @@ impl Bodies {
             });
             (ds, weights, spins_a, spins_b)
         }).collect();
-        // Warm-start persistent resting rigid contacts from `solver::ManifoldCache` (#166).
+        // Warm-start persistent resting rigid contacts from `solver::ManifoldCache` (#166). A key is loaded once a
+        // step: where a corner of each of a pair's two bodies is at one place, both touches have the one key, and
+        // loaded for each the push of the step before went in twice over.
         let mut manifold_keys: Vec<Option<crate::solver::ManifoldKey>> = Vec::with_capacity(self.touches.len());
         let has_cache = !self.manifold_cache.is_empty();
         for (t_idx, t) in self.touches.iter_mut().enumerate() {
@@ -6822,14 +6973,17 @@ impl Bodies {
             let key = crate::solver::ManifoldKey::new(id_a, id_b, contact_feature_key(local_ra, t.n));
             manifold_keys.push(Some(key));
             if has_cache && t.closing > -40.0 {
-                if let Some(cached) = self.manifold_cache.get(key) {
+                if let Some(cached) = self.manifold_cache.warm(key, self.solver_step) {
                     let s = crate::solver::DEFAULT_WARM_START_SCALE;
                     let jn = (cached.jn * s).max(0.0);
                     let (ds, _, spins_a, spins_b) = &ways[t_idx];
                     let jt_world = add(scale(cached.t1, cached.jt1), scale(cached.t2, cached.jt2));
                     let max_f = rubs[t_idx] * jn;
-                    let jt1 = (dot(jt_world, ds[1]) * s).clamp(-max_f, max_f);
-                    let jt2 = (dot(jt_world, ds[2]) * s).clamp(-max_f, max_f);
+                    let (mut jt1, mut jt2) = (dot(jt_world, ds[1]) * s, dot(jt_world, ds[2]) * s);
+                    let long = (jt1 * jt1 + jt2 * jt2).sqrt();
+                    if long > max_f {
+                        (jt1, jt2) = (jt1 * max_f / long, jt2 * max_f / long);
+                    }
                     t.pushed = jn;
                     t.rubbed = [jt1, jt2];
                     let (a, b) = (t.a, t.b);
@@ -6847,58 +7001,67 @@ impl Bodies {
                 }
             }
         }
-        for round in 0..8 {
+        for _ in 0..ROUNDS {
             for t in 0..self.touches.len() {
-                let (a, b, ra, rb, n) = { let t = &self.touches[t]; (t.a, t.b, t.ra, t.rb, t.n) };
-                let (ds, weights, spins_a, spins_b) = &ways[t];
-                // A push of `by` along the touch's way `k`: on the first body, and back on the second.
-                let push = |list: &mut Vec<Body>, k: usize, by: f32| {
-                    list[a].vel = add(list[a].vel, scale(ds[k], by * list[a].inv_mass));
-                    list[a].spin = add(list[a].spin, scale(spins_a[k], by));
-                    if b != NONE {
-                        list[b].vel = sub(list[b].vel, scale(ds[k], by * list[b].inv_mass));
-                        list[b].spin = sub(list[b].spin, scale(spins_b[k], by));
-                    }
-                };
-                let rel = |list: &Vec<Body>| {
-                    let va = list[a].speed_at(ra);
-                    if b == NONE { va } else { sub(va, list[b].speed_at(rb)) }
-                };
-                let v = rel(&self.list);
-                let closing = dot(v, n);
-                if round == 0 && !vehicles[t] { self.touches[t].closing = closing; }
-                let approach = self.touches[t].closing;
-                // Keep the small crumple rebound as a target through all iterations: recomputing it from
-                // the residual velocity cancels the bounce on the very next pass.
-                let rebound = if vehicles[t] && approach < -50.0 { -approach * 0.1 } else { 0.0 };
-                let bounce = if !vehicles[t] && closing < -40.0 { 0.12 } else { 0.0 };
-                let was = self.touches[t].pushed;
-                let now = (was - ((1.0 + bounce) * closing - rebound) / weights[0]).max(0.0);
-                self.touches[t].pushed = now;
-                let knock = now * self.list[a].inv_mass;
-                self.list[a].knock = self.list[a].knock.max(knock);
-                if b != NONE {
-                    let knock = now * self.list[b].inv_mass;
-                    self.list[b].knock = self.list[b].knock.max(knock);
-                }
-                push(&mut self.list, 0, now - was);
-                if hulls[t] {
-                    for (who, by) in [(a, now - was), (b, was - now)] {
-                        let given = scale(n, by * self.list[who].inv_mass);
-                        let live = self.list[who].live.as_mut().unwrap();
-                        live.given = add(live.given, given);
+                Self::push_touch(&mut self.list, &mut self.touches[t], &ways[t], rubs[t], rebounds[t], hulls[t]);
+            }
+        }
+        // Vehicles that met are pushed on until the pushes settle. Eight rounds do not settle a car between two
+        // others: stopped there, what was left over was a turn, a car struck square from behind went on four
+        // degrees off its line, and which way hung on the order its touches were pushed in (#335).
+        //
+        // Pushed on with them is every touch of their pile: of whatever touches one of them, and whatever touches
+        // that, the world's touches on each among them. (Pushed on without those, a crate between a struck car and a
+        // wall was driven on by the car round after round with nothing of the wall's to stop it, and was left going
+        // into the wall as fast as the car.) And no more pushes than `pile_work` in a step, in whole rounds: a
+        // pile too big for one round more is left as the eight rounds left it.
+        if hulls.iter().any(|&h| h) {
+            let (mut piled, mut again) = (std::mem::take(&mut self.piled), std::mem::take(&mut self.again));
+            piled.clear();
+            piled.resize(self.list.len(), false);
+            for (t, _) in self.touches.iter().zip(&hulls).filter(|(_, h)| **h) {
+                (piled[t.a], piled[t.b]) = (true, true);
+            }
+            // Asked again while another body is found to be of a pile: what touches a body of one is of it.
+            let mut more = true;
+            while more {
+                more = false;
+                for t in &self.touches {
+                    if t.b != NONE && piled[t.a] != piled[t.b] {
+                        (piled[t.a], piled[t.b], more) = (true, true, true);
                     }
                 }
-                // Rubbing, across the touch, no more than the push allows.
-                for k in 0..2 {
-                    let d = ds[k + 1];
-                    let sliding = dot(rel(&self.list), d);
-                    let most = rubs[t] * self.touches[t].pushed;
-                    let was = self.touches[t].rubbed[k];
-                    let now = (was - sliding / weights[k + 1]).clamp(-most, most);
-                    self.touches[t].rubbed[k] = now;
-                    push(&mut self.list, k + 1, now - was);
+            }
+            again.clear();
+            again.extend((0..self.touches.len() as u32).filter(|&t| piled[self.touches[t as usize].a]));
+            let rounds = PILE_ROUNDS.min(self.pile_work / again.len().max(1));
+            #[cfg(test)]
+            let mut ran = 0.0;
+            for _ in 0..rounds {
+                let mut most = 0.0f32;
+                for &t in &again {
+                    let t = t as usize;
+                    most = most.max(Self::push_touch(&mut self.list, &mut self.touches[t], &ways[t], rubs[t], rebounds[t], hulls[t]));
                 }
+                #[cfg(test)]
+                { ran += 1.0; }
+                if most < SETTLED {
+                    break;
+                }
+            }
+            #[cfg(test)]
+            SPENT.with(|s| { let mut s = s.borrow_mut(); (s[7], s[8], s[9], s[10]) = (s[7] + ran, s[8].max(ran), s[9] + 1.0, s[10].max(ran * again.len() as f64)); });
+            (self.piled, self.again) = (piled, again);
+        }
+        for b in &mut self.list {
+            b.touched = 0;
+        }
+        // How many touches each had, kept for what is told of the living (`tell_live`): by then the list has been
+        // shuffled by what broke and what came to rest, and a touch's bodies are no longer where it says.
+        for t in &self.touches {
+            self.list[t.a].touched += 1;
+            if t.b != NONE {
+                self.list[t.b].touched += 1;
             }
         }
         // Persist solved contact impulses into `solver::ManifoldCache` and evict stale contacts.
@@ -6928,24 +7091,78 @@ impl Bodies {
         mark(2);
         #[cfg(test)]
         SPENT.with(|s| s.borrow_mut()[6] += self.touches.len() as f64);
-        // What overlaps is eased apart, without that becoming speed.
-        for t in &self.touches {
-            let ease = ((t.depth - 0.05) * 0.2).clamp(0.0, 0.3);
-            if ease <= 0.0 {
-                continue;
+        // Pair by pair, and for each pair face by face (the touches that push one way, `keep`):
+        //
+        // - What overlaps is eased apart, without that becoming speed: once for a face, by the deepest of its
+        //   touches. Each touch eased for itself, a small box that landed on eight or sixteen of them was lifted that
+        //   many times as far as it was in, and stood in the air over the road (#335).
+        // - The hardest knock each body took, as a change of speed: the push of a face in all, over how many places
+        //   carry it (`Body::carried`): a blow on one corner is hard, and the same blow spread over a face is not.
+        //   (Read touch by touch in each round, as it was, the knock was the first round's, before the rounds after
+        //   shared that push out and took back a bounce that was not kept: more than the blow. And shared among
+        //   however many touches the face had kept, sixteen of them, a block that landed flat never broke.)
+        let mut from = 0;
+        let mut of: Vec<u8> = Vec::new();
+        while from < self.touches.len() {
+            let (a, b) = (self.touches[from].a, self.touches[from].b);
+            // For each face: its way (that of its deepest touch), how far it is eased, its push in all, and how deep
+            // the deepest of its touches that pushed is.
+            let mut faces = [([0.0f32; 3], 0.0f32, 0.0f32, f32::MIN); FACES];
+            let mut count = 0;
+            let mut to = from;
+            of.clear();
+            while to < self.touches.len() && self.touches[to].a == a && self.touches[to].b == b {
+                let t = &self.touches[to];
+                to += 1;
+                let ease = ((t.depth - 0.05) * 0.2).clamp(0.0, 0.3);
+                let mut face = faces[..count].iter().position(|f| dot(f.0, t.n) >= 0.8);
+                if face.is_none() && count == FACES {
+                    face = (0..FACES).max_by(|&x, &y| dot(faces[x].0, t.n).total_cmp(&dot(faces[y].0, t.n)));
+                }
+                let k = face.unwrap_or_else(|| { faces[count].0 = t.n; count += 1; count - 1 });
+                if ease > faces[k].1 {
+                    (faces[k].0, faces[k].1) = (t.n, ease);
+                }
+                faces[k].2 += t.pushed;
+                if t.pushed > 0.0 {
+                    faces[k].3 = faces[k].3.max(t.depth);
+                }
+                of.push(k as u8);
             }
-            if t.b == NONE {
-                self.list[t.a].pos = add(self.list[t.a].pos, scale(t.n, ease));
-            } else {
-                // A ghost stays where it is put: the other body is eased out of it all the way.
-                let still = |b: &Body| b.live.as_ref().is_some_and(|live| live.ghost);
-                let (ma, mb) = (if still(&self.list[t.a]) { 0.0 } else { self.list[t.a].inv_mass }, if still(&self.list[t.b]) { 0.0 } else { self.list[t.b].inv_mass });
-                if ma + mb == 0.0 {
+            for (k, &(n, ease, pushed, deepest)) in faces[..count].iter().enumerate() {
+                // Of the face's touches, those that pushed and are in at least half as far as the deepest of them:
+                // where the blow fell. (One that came down on an edge is by the end of the step in a little way
+                // along the faces either side of it too. And one that lay on the road and was struck down on one
+                // corner has the rest of its touches there yet, pushing nothing: counted, they made a blow on a
+                // corner one spread over the whole face, and brick knocked at 52 cells a second was whole.)
+                let struck = self.touches[from..to].iter().zip(&of).filter(|(t, f)| **f == k as u8 && t.pushed > 0.0 && t.depth >= deepest * 0.5);
+                for (who, second) in [(a, false), (b, true)] {
+                    // Only what does not live breaks by its knock (what lives, by the speed it lost), and nothing
+                    // by less than the weakest stuff takes.
+                    if who == NONE || self.list[who].live.is_some() || pushed * self.list[who].inv_mass < FAINT {
+                        continue;
+                    }
+                    let body = &self.list[who];
+                    let carried = body.carried(n, struck.clone().map(|(t, _)| if second { t.rb } else { t.ra }));
+                    self.list[who].knock = self.list[who].knock.max(pushed * self.list[who].inv_mass / carried);
+                }
+                if ease <= 0.0 {
                     continue;
                 }
-                self.list[t.a].pos = add(self.list[t.a].pos, scale(t.n, ease * ma / (ma + mb)));
-                self.list[t.b].pos = sub(self.list[t.b].pos, scale(t.n, ease * mb / (ma + mb)));
+                if b == NONE {
+                    self.list[a].pos = add(self.list[a].pos, scale(n, ease));
+                } else {
+                    // A ghost stays where it is put: the other body is eased out of it all the way.
+                    let still = |b: &Body| b.live.as_ref().is_some_and(|live| live.ghost);
+                    let (ma, mb) = (if still(&self.list[a]) { 0.0 } else { self.list[a].inv_mass }, if still(&self.list[b]) { 0.0 } else { self.list[b].inv_mass });
+                    if ma + mb == 0.0 {
+                        continue;
+                    }
+                    self.list[a].pos = add(self.list[a].pos, scale(n, ease * ma / (ma + mb)));
+                    self.list[b].pos = sub(self.list[b].pos, scale(n, ease * mb / (ma + mb)));
+                }
             }
+            from = to;
         }
         for &(a, b, n, deep) in &self.parted {
             let (ma, mb) = (self.list[a].inv_mass, self.list[b].inv_mass);
@@ -7172,6 +7389,55 @@ impl Bodies {
         self.stepping = false;
         #[cfg(test)]
         mark(5);
+    }
+
+    /// One touch's turn in a round: it stops what is closing along its way, up to the speed it is to leave the two
+    /// parting at (`rebound`), and rubs against what slides across it, no more than the push allows. Both are kept
+    /// as what has been pushed in all, and it is that which is held within its bounds. Returns the most it changed
+    /// the speed the two meet at, cells a second.
+    fn push_touch(list: &mut [Body], t: &mut Touch, way: &Way, rub: f32, rebound: f32, hull: bool) -> f32 {
+        let (a, b) = (t.a, t.b);
+        let (ds, weights, spins_a, spins_b) = way;
+        // A push of `by` along the touch's way `k`: on the first body, and back on the second.
+        let push = |list: &mut [Body], k: usize, by: f32| {
+            list[a].vel = add(list[a].vel, scale(ds[k], by * list[a].inv_mass));
+            list[a].spin = add(list[a].spin, scale(spins_a[k], by));
+            if b != NONE {
+                list[b].vel = sub(list[b].vel, scale(ds[k], by * list[b].inv_mass));
+                list[b].spin = sub(list[b].spin, scale(spins_b[k], by));
+            }
+        };
+        let rel = |list: &[Body]| {
+            let va = list[a].speed_at(t.ra);
+            if b == NONE { va } else { sub(va, list[b].speed_at(t.rb)) }
+        };
+        let closing = dot(rel(list), t.n);
+        let was = t.pushed;
+        let now = (was - (closing - rebound) / weights[0]).max(0.0);
+        t.pushed = now;
+        push(list, 0, now - was);
+        if hull {
+            for (who, by) in [(a, now - was), (b, was - now)] {
+                let given = scale(t.n, by * list[who].inv_mass);
+                let live = list[who].live.as_mut().unwrap();
+                live.given = add(live.given, given);
+            }
+        }
+        // Rubbing, across the touch: the two ways together are held to what the push allows, a circle. Each way
+        // held to it by itself is a square, and what slid cornerwise across it was held half as hard again (#335).
+        let sliding = rel(list);
+        let most = rub * now;
+        let rubbed = t.rubbed;
+        let mut next = [rubbed[0] - dot(sliding, ds[1]) / weights[1], rubbed[1] - dot(sliding, ds[2]) / weights[2]];
+        let long = (next[0] * next[0] + next[1] * next[1]).sqrt();
+        if long > most {
+            let k = if long > 0.0 { most / long } else { 0.0 };
+            next = [next[0] * k, next[1] * k];
+        }
+        t.rubbed = next;
+        push(list, 1, next[0] - rubbed[0]);
+        push(list, 2, next[1] - rubbed[1]);
+        ((now - was).abs() * weights[0]).max((next[0] - rubbed[0]).abs() * weights[1]).max((next[1] - rubbed[1]).abs() * weights[2])
     }
 
     /// A body that has come to rest is cells of the world again, as it lies. One lying nearly square to the world is
@@ -7703,6 +7969,7 @@ impl Bodies {
             chunk.limit_points(if chunk.count < SMALL { LUMP_POINTS } else { 48 });
             self.born(&chunk);
             self.list.push(chunk);
+            self.broadphase_stale = true;
         }
         chunk_of.iter().map(|&k| k != 0 && sits[k as usize - 1]).collect()
     }
@@ -9078,6 +9345,113 @@ mod tests {
         assert!(!r.resting() && fall > 100.0, "21 s on it is still falling: resting {}, {fall} cells a second", r.resting());
     }
 
+    /// A ball that bounces on and stays whole goes the same wherever places are counted from, as nearly as it goes the
+    /// same at one origin when it is started a hair off (#335, #354's review). A steel ball is thrown at a car that
+    /// is driving, comes off its side and its roof, and goes on down the street corner over corner: eight times it
+    /// lands and leaves again in two and a half seconds, and it does not break.
+    ///
+    /// What was found. Two runs of one scene differ between origins by rounding and nothing else: a place is as
+    /// coarse as an `f32` is at its distance from the origin. That is a start a hair off, and every landing of a small
+    /// body on its corners makes it more: at one origin, a ball started 0.0001 cells along z ends 0.02 cells away,
+    /// one started 0.001 ends 0.09 away (back) or 0.2 (on), and one started 0.001 higher ends nine cells away. So the
+    /// bound is not one on rounding. It is: no origin that the solver may be at moves the ball as far as a
+    /// thousandth of a cell along its way does (within `NEAR` and as far again a place is 0.00006 cells coarse;
+    /// measured, such origins end 0.0007 to 0.017 cells apart), and none by a tenth of a cell.
+    ///
+    /// With the origin held at the world's first cell, 4,100 cells off, as only a test can have it, places are
+    /// 0.0005 cells coarse: a ball in flight at 160 cells a second is put 0.33 of that too far at every step (0.02
+    /// cells a second), is 0.005 cells off after a second, and ends half a cell away. That is held to the cell and a
+    /// half everything in the scene below is.
+    ///
+    /// Not this, and not mended: a ball thrown from a whole cell at four thirds of a cell a step, not turning, has
+    /// its points on the faces of cells every third step, and which cell such a point is in is the last bit of its
+    /// place. With no car in its way this ball first lands in such a step, and it then ends 13 cells away for a
+    /// start 0.00001 cells off, or for an origin 64 cells off (measured). That is #390, and the test after this one
+    /// is its bar. A touch is found only once a point is in a cell, a step at a time, 1.3 cells apart at this speed:
+    /// nothing sweeps the way between (rigid-bodies, rule 11).
+    #[test]
+    fn a_ball_that_bounces_and_stays_whole_goes_the_same_wherever_places_are_counted_from() {
+        // `origin`: where places are counted from throughout, or nothing for wherever the solver puts it. `hops`: it
+        // is moved before every call. `nudge`: how far off the ball is started.
+        let scene = |origin: Option<[i32; 2]>, hops: bool, nudge: V| {
+            let ground = city::ground(X, Z);
+            let mut bodies = Bodies::new();
+            if let Some(o) = origin {
+                bodies.fixed = true;
+                bodies.recentre_on(Origin { x: o[0], z: o[1] });
+            }
+            bodies.next = 4;
+            let car = living::tests::car(&mut bodies, [X - 10, ground + 1, Z + 30]);
+            let (mut landings, mut touching) = (0, false);
+            for frame in 0..150 {
+                if hops {
+                    let to = [[X + 300, Z - 400], [X, Z], [X - 500, Z + 500], [X + 64, Z + 64]][frame % 4];
+                    bodies.recentre_on(Origin { x: to[0], z: to[1] });
+                }
+                if frame == 10 {
+                    bodies.throw_ball([(X - 4) as f32, (ground + 8) as f32, (Z + 60) as f32], [0.0, 0.0, -160.0], 2, kind(crate::kinds::STEEL, OWN));
+                    let b = bodies.list.last_mut().unwrap();
+                    b.pos = add(b.pos, nudge);
+                }
+                bodies.drive(car, 1.0, 0.0, 0.0, false, false);
+                bodies.out.clear();
+                bodies.advance(1.0 / 60.0);
+                if let Some(b) = bodies.list.iter().find(|b| b.id == 5) {
+                    landings += (b.touched > 0 && !touching) as usize;
+                    touching = b.touched > 0;
+                }
+            }
+            let ball = bodies.list.iter().find(|b| b.id == 5).expect("the ball is whole at the end");
+            assert_eq!(ball.count, 33, "and has lost none of its cells");
+            (bodies.place_of(ball), landings)
+        };
+        let apart = |a: [f64; 3], b: [f64; 3]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt();
+        let (free, landings) = scene(None, false, [0.0; 3]);
+        assert!(landings >= 6, "the ball landed and left again {landings} times");
+        // What a start a thousandth of a cell off along the way it is thrown comes to, at one origin.
+        let hair = apart(free, scene(None, false, [0.0, 0.0, 1e-3]).0).min(apart(free, scene(None, false, [0.0, 0.0, -1e-3]).0));
+        assert!(hair > 0.02, "started a thousandth of a cell off, the ball ends {hair:.4} cells away: it no longer makes a hair more at each landing, and the bounds below can be tighter");
+        for (what, origin, hops) in [("held 64 cells off", Some([X + 64, Z + 64]), false), ("held 500 cells off", Some([X + 300, Z - 400]), false), ("held 700 cells off", Some([X - 500, Z + 500]), false), ("moved before every call", None, true)] {
+            let (at, _) = scene(origin, hops, [0.0; 3]);
+            let by = apart(free, at);
+            assert!(by < 0.1 && by < hair, "with the origin {what} the ball ends {by:.4} cells from where it does with the origin free ({at:?} and {free:?}); a start a thousandth of a cell off ends {hair:.4} away");
+        }
+        let (at, _) = scene(Some([0, 0]), false, [0.0; 3]);
+        assert!(apart(free, at) < 1.5, "with the origin held at the first cell the ball ends {:.3} cells from where it does with the origin free", apart(free, at));
+    }
+
+    /// The same ball with no car in its way: thrown from a whole cell at four thirds of a cell a step and not
+    /// turning, its points are on the faces of cells every third step, and it first lands in such a step. Which cell
+    /// a point on a face is in is the last bit of its place, which the origin changes: with the origin 64 cells off
+    /// it ends three cells from where it does with the origin free (#390's bar: it fails today).
+    #[test]
+    #[ignore = "#390: a point on an exact cell face goes by the last bit of its place, so a ball thrown from a whole cell ends 3 cells apart between origins 64 cells apart"]
+    fn a_ball_thrown_from_a_whole_cell_goes_the_same_wherever_places_are_counted_from() {
+        let scene = |origin: Option<[i32; 2]>| {
+            let ground = city::ground(X, Z);
+            let mut bodies = Bodies::new();
+            if let Some(o) = origin {
+                bodies.fixed = true;
+                bodies.recentre_on(Origin { x: o[0], z: o[1] });
+            }
+            // The car is made and taken away again: with the origin free, places are counted from where it was.
+            bodies.next = 4;
+            let car = living::tests::car(&mut bodies, [X - 10, ground + 1, Z + 30]);
+            assert!(bodies.vanish(car));
+            for frame in 0..150 {
+                if frame == 10 {
+                    bodies.throw_ball([(X - 4) as f32, (ground + 8) as f32, (Z + 60) as f32], [0.0, 0.0, -160.0], 2, kind(crate::kinds::STEEL, OWN));
+                }
+                bodies.out.clear();
+                bodies.advance(1.0 / 60.0);
+            }
+            bodies.list.iter().find(|b| b.id == 5).map(|b| bodies.place_of(b)).expect("the ball is whole at the end")
+        };
+        let (free, held) = (scene(None), scene(Some([X + 64, Z + 64])));
+        let apart = (0..3).map(|k| (free[k] - held[k]).powi(2)).sum::<f64>().sqrt();
+        assert!(apart < 0.1, "with the origin held 64 cells off the ball ends {apart:.3} cells from where it does with the origin free ({held:?} and {free:?})");
+    }
+
     /// What the solver tells of a scene, and where its bodies end, are the same wherever places are counted from
     /// (#321): the same scene is run with the origin left at the world's first cell, and with it moved before every
     /// call, near and far (which every place kept has to follow, and every cell asked of the world has to allow for).
@@ -9102,7 +9476,7 @@ mod tests {
             let hook = [(X + 43) as f32, (ground + 80) as f32, Z as f32 + 1.0];
             assert_ne!(bodies.add_rope(0, 2, hook, [(X + 43) as f32, (ground + 60) as f32 + 0.5, Z as f32 + 1.0], 20.0, 0.0), 0);
             let limp = bodies.ragdoll_spawn([(X + 20) as f32, (ground + 1) as f32, (Z + 40) as f32], 0.0);
-            let (mut put, mut struck) = (Vec::new(), 0);
+            let (mut put, mut struck, mut ball) = (Vec::new(), 0, [0.0f64; 3]);
             for frame in 0..150 {
                 if hops {
                     // Here, a few hundred metres off, and back by the first cell: every place kept has to follow.
@@ -9120,6 +9494,9 @@ mod tests {
                 bodies.hang_tick(1.0 / 60.0);
                 bodies.out.clear();
                 bodies.advance(1.0 / 60.0);
+                if frame == 50 {
+                    ball = bodies.list.iter().find(|b| b.id == 5).map(|b| bodies.place_of(b)).expect("the ball is still about");
+                }
                 let (mut i, out) = (0, &bodies.out);
                 while i < out.len() {
                     let (tag, n) = (out[i], out[i + 1] as usize);
@@ -9150,7 +9527,7 @@ mod tests {
                 i += 2 + n;
             }
             assert_eq!(told, places.len() + 1, "every body and the ragdoll are told of");
-            (put, struck, places, pelvis, hook, ground)
+            (put, struck, places, pelvis, hook, ground, ball)
         };
         // Held at the first cell; free, as the page and a world process run it; and moved about by hand.
         let (held, free, hopped) = (scene(false, false), scene(true, false), scene(false, true));
@@ -9158,6 +9535,13 @@ mod tests {
             let apart = (0..3).map(|k| (a.1[k] - b.1[k]).powi(2)).sum::<f64>().sqrt();
             assert!(a.0 == b.0 && apart < 1.5, "body {} ends at {:?} with the origin held and body {} at {:?} with it free", a.0, a.1, b.0, b.1);
         }
+        // The ball (5) bounces off the car (#335: a shot no longer lands dead) and breaks where it next comes down, on
+        // a corner at six metres a second: a knock of 51 cells a second, where brick takes 48 (`FLAT` and `EDGE` do
+        // not come into it, a corner's push is carried by one place). It is held to a tighter bound where it is in
+        // the air between the two. A ball that stays whole and goes on bouncing is the test above.
+        let apart = (0..3).map(|k| (held.6[k] - free.6[k]).powi(2)).sum::<f64>().sqrt();
+        assert!(apart < 0.05, "after it struck the car the ball is at {:?} with the origin held and at {:?} with it free", held.6, free.6);
+        assert!(!held.2.iter().any(|p| p.0 == 5) && !free.2.iter().any(|p| p.0 == 5), "and it has broken on the street by the end");
         assert_eq!(held.2.len(), free.2.len(), "the same bodies are left with the origin free");
         let apart = (0..3).map(|k| (held.3[k] - free.3[k]).powi(2)).sum::<f64>().sqrt();
         assert!(apart < 1.5 && free.1 > 0, "with the origin free the ragdoll's pelvis ends at {:?}, and held at {:?}; the car was struck {} times", free.3, held.3, free.1);
@@ -9221,10 +9605,15 @@ mod tests {
 
     #[test]
     fn a_dropped_block_lies_on_the_street_cell_for_cell() {
-        let ground = city::ground(X, Z);
+        // Over a level stretch of the street. At `X`, `Z` a riser one cell high crosses it cornerwise, and a block
+        // that lands across a riser lies tilted as a real one would, seven to nine degrees: at the edge of what
+        // `squared` takes for square, so which it was hung on how it bounced.
+        let level = |x: i32, z: i32| (-3..11).all(|dx| (-3..9).all(|dz| city::ground(x + dx, z + dz) == city::ground(x, z)));
+        let z = (Z..Z + 400).find(|&z| level(X, z)).expect("a level stretch of the street");
+        let ground = city::ground(X, z);
         let mut bodies = Bodies::new();
         let size = [8, 4, 6];
-        bodies.list.push(Body::new(1, block(size, kind(CONCRETE, OWN)), size, [X, ground + 40, Z]));
+        bodies.list.push(Body::new(1, block(size, kind(CONCRETE, OWN)), size, [X, ground + 40, z]));
         let put = run(&mut bodies, 6.0);
         assert!(bodies.list.is_empty(), "the block did not come to rest in six seconds");
         let cells: i32 = put.iter().map(|r| r.x1 - r.x0).sum();
@@ -9232,6 +9621,47 @@ mod tests {
         let low = put.iter().map(|r| r.y).min().unwrap();
         assert_eq!(low, ground + 1, "it lies on the street, not in it or over it (street at {ground}): {:?}", put.iter().map(|r| r.y).collect::<std::collections::BTreeSet<_>>());
         assert!(put.iter().all(|r| r.y < ground + 10), "it lies flat or on its side, not on end in the air");
+    }
+
+    /// Across the riser at `X`, `Z` (two cells of it, one cell high, under one corner of the block) a block lies
+    /// tilted eight to ten degrees whether it is let fall 30 cm or 4 m: propped on the riser, not thrown askew by its
+    /// bounce (from 4 m it lands at 87 cells a second and leaves at 10, a hop of half a cell). That is more than
+    /// `squared` takes for square, so it is put down as it lies, a heap: whole but for the few cells cut along the
+    /// world's, on the street, with nothing of it left over air.
+    #[test]
+    fn a_block_dropped_across_a_riser_is_put_down_as_it_lies_with_nothing_under_it_empty() {
+        let ground = city::ground(X, Z);
+        assert!((0..8).any(|dx| (0..6).any(|dz| city::ground(X + dx, Z + dz) == ground + 1)), "a riser crosses under the block");
+        for drop in [3, 40] {
+            let mut bodies = Bodies::new();
+            let size = [8, 4, 6];
+            bodies.list.push(Body::new(1, block(size, kind(CONCRETE, OWN)), size, [X, ground + drop, Z]));
+            let mut broke = false;
+            let mut put: Vec<Run> = Vec::new();
+            for _ in 0..360 {
+                bodies.out.clear();
+                bodies.advance(1.0 / 60.0);
+                broke |= has_record(&bodies.out, BROKE, 1);
+                let (mut i, out) = (0, &bodies.out);
+                while i < out.len() {
+                    let (tag, n) = (out[i], out[i + 1] as usize);
+                    if tag == EDIT {
+                        put.extend(out[i + 8..i + 2 + n].chunks_exact(5).filter(|r| r[4] != 0).map(|r| Run { x0: r[0] as i32, x1: r[1] as i32, y: r[2] as i32, z: r[3] as i32, kind: r[4] as Kind }));
+                    }
+                    i += 2 + n;
+                }
+            }
+            assert!(bodies.list.is_empty() && !broke, "let fall {drop} cells: the block came to rest in six seconds ({} bodies are left), whole (broke: {broke})", bodies.list.len());
+            let cells: i32 = put.iter().map(|r| r.x1 - r.x0).sum();
+            assert!((cells - 8 * 4 * 6).abs() <= 8 * 4 * 6 / 10, "let fall {drop} cells: {cells} cells of its 192 are put down");
+            let (low, high) = (put.iter().map(|r| r.y).min().unwrap(), put.iter().map(|r| r.y).max().unwrap());
+            assert!(low == ground + 1 && high <= ground + 6, "let fall {drop} cells: it lies on the street (at {ground}), from {low} to {high}");
+            for r in &put {
+                for x in r.x0..r.x1 {
+                    assert!(bodies.ground.solid(x, r.y - 1, r.z), "let fall {drop} cells: the cell at {x}, {}, {} has nothing under it", r.y, r.z);
+                }
+            }
+        }
     }
 
     /// A wall of brick six metres long that stops leaning a third of the way over lies as a heap: nothing under any

@@ -70,7 +70,7 @@ Store monotonic session clocks in `f64` (53-bit significand: sub-microsecond for
 
 ## Quaternions and angle wrapping
 
-- **First-order update (`bodies.rs:6649`, `solver.rs:700`):** `q' = normalize(q + 0.5·h·[ω, 0]·q)`. Its error is `O((|ω|·h)²)`; at `h = 1/120` s and `|ω| = 10 rad/s`, `|ω|·h = 0.083 rad` (small, safe), but a fast spin (`|ω| = 40 rad/s` → `0.33 rad`) under-rotates unless exact SO(3) `exp` (`joints.rs:239` `quat_integrate`: `[ω̂·sin(θ/2), cos(θ/2)] * q`) is used.
+- **First-order update (`Bodies::step` in `bodies.rs`):** `q' = normalize(q + 0.5·h·[ω, 0]·q)`. Its error is `O((|ω|·h)²)`; at `h = 1/120` s and `|ω| = 10 rad/s`, `|ω|·h = 0.083 rad` (small, safe), but a fast spin (`|ω| = 40 rad/s` → `0.33 rad`) under-rotates unless exact SO(3) `exp` (`joints.rs:239` `quat_integrate`: `[ω̂·sin(θ/2), cos(θ/2)] * q`) is used.
 - **Guarded normalization:** Always guard `len > 1e-9` and fall back to `[0, 0, 0, 1]`. Dividing by `l` without a guard (`bodies.rs:6657`) produces `NaN` if `q` is ever zeroed or overflows to `inf` (`inf / inf = NaN`).
 - **Hemisphere consistency:** `q` and `-q` represent the same 3D rotation. Before blending (`nlerp` / `slerp`) or extracting angular error (`q_curr * conj(q_target)`), flip the sign if `dot(qa, qb) < 0` (or `qe[3] < 0`) to take the short path (`main.ts:1884`, `living.rs:1199`).
 - **Angle wrapping:** Never wrap with `while a > PI { a -= TAU; }` (`joints.rs:260`, `drive-cam.ts:100`): it loops forever on `±INFINITY` and hangs when `|a| ≥ 2²⁴ · TAU ≈ 1.05e8` (where `a - TAU == a` in `f32`). Use:

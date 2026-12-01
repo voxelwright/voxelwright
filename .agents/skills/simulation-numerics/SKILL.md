@@ -56,9 +56,9 @@ for coupled dynamics.
     `most = STEPS` (`3.0` → 25 ms max) when more than `MANY` (`48`) bodies are awake, else `FEW_STEPS` (`12.0` →
     100 ms max). `Bodies::step(STEP, ...)` runs semi-implicit Euler, 8 PGS contact rounds, positional ease, and
     `joints.rs` TGS-Soft/XPBD passes.
-  - `engine/core/src/solver.rs` and `engine/core/src/joints.rs`: Erin Catto TGS-Soft (`SoftParams::new`,
-    `DEFAULT_CONTACT_HZ = 30.0`, `DEFAULT_CONTACT_ZETA = 1.0`, `hz` capped to `0.25 / dt`) and XPBD position
-    projection. `joints::quat_integrate` uses exact SO(3) `exp` when `|ω|·dt ≥ 1e-6`.
+  - `engine/core/src/joints.rs`: Erin Catto TGS-Soft (`Softness::coeffs`, with `Softness::RIGID` at 50 Hz,
+    `CABLE` at 40 Hz and `MOTOR` at 8 Hz, all ζ = 1) and XPBD position projection. Contacts are not soft:
+    `engine/core/src/solver.rs` holds only the warm-start cache (`ManifoldCache`). `joints::quat_integrate` uses exact SO(3) `exp` when `|ω|·dt ≥ 1e-6`.
   - `engine/core/src/ragdoll.rs`: `Ragdoll::step` and `DetachedLimb::step` run XPBD with
     `((dt * 240.0).ceil()).clamp(2, 8)` substeps (`≥ 240 Hz`) and derive velocity from `(pos - prev_pos) / h`.
   - `engine/core/src/water.rs`, `engine/core/src/fire.rs`, `engine/core/src/beams.rs`: water and fire keep fixed
@@ -105,8 +105,9 @@ Each rule: the mechanism, the chain of bugs when broken, how to spot it, and whe
    Explicit Euler (`x += v·h; v += a·h`) adds energy every cycle and blows up on any undamped oscillator at any step
    size (Fiedler; Catto GDC 2011). Semi-implicit (symplectic) Euler (`v += a·h; x += v·h`) preserves a shadow energy
    *(recall: Hairer, Lubich & Wanner)* up to `ω·h < 2` (`f < 38.2 Hz` at `STEP = 1/120` s); Catto asks for at least
-   4 steps per period (`f ≤ 30 Hz` at 120 Hz; `solver.rs` caps `hz` at `0.25 / dt`), PhysX asks `period / dt > 5`
-   (`f < 24 Hz`). Above that, use implicit Euler or TGS-Soft (`SoftParams::new`), which is unconditionally stable.
+   4 steps per period (`f ≤ 30 Hz` at 120 Hz), PhysX asks `period / dt > 5`
+   (`f < 24 Hz`). Above that, use implicit Euler or TGS-Soft (`Softness::coeffs` in `joints.rs`), which is
+   unconditionally stable.
    *Broken:* stiff springs buzz and explode, then damping gets cranked until everything feels like syrup. *Spot:*
    `pos` updated from old `vel` before forces; explicit spring `k` with no check of `2π·√(m/k)` against `STEP`.
    *Does not apply:* constant acceleration with no position-dependent force, where explicit and semi-implicit differ

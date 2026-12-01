@@ -1710,7 +1710,10 @@ impl Bodies {
             return false;
         }
         let pos = self.origin.heard(pos);
-        let Some(b) = self.living(id) else { return false };
+        let Some(at) = self.list.iter().position(|b| b.id == id && b.live.is_some()) else { return false };
+        // It is somewhere else now: what is asked of where bodies are is asked afresh (#335).
+        self.broadphase_stale = true;
+        let b = &mut self.list[at];
         (b.pos, b.rot, b.vel, b.spin, b.asleep) = (pos, rot.map(|v| v / long), [0.0; 3], [0.0; 3], false);
         if b.live.as_ref().unwrap().ghost {
             // A ghost sleeps where it is put, its points turned as it now stands for whatever comes at it.
@@ -1818,6 +1821,9 @@ impl Bodies {
     pub fn vanish(&mut self, id: u32) -> bool {
         let Some(at) = self.list.iter().position(|b| b.id == id && b.live.is_some()) else { return false };
         let body = self.list.swap_remove(at);
+        // What burned on it or was joined to it is let go, and where bodies are is asked afresh (#335).
+        self.detach_removed_body(body.id);
+        self.broadphase_stale = true;
         // Told as a body that is no more, with nothing born of it.
         self.record(BROKE, &[body.id]);
         true
@@ -1937,13 +1943,13 @@ impl Bodies {
     /// Tells how each living thing that is awake is doing: for a readout, for drawing its wheels, and for finding what holds one that will not move.
     pub(super) fn tell_live(&mut self) {
         let mut words: Vec<u32> = Vec::new();
-        for (i, b) in self.list.iter().enumerate() {
+        for b in &self.list {
             let Some(live) = &b.live else { continue };
             if b.asleep {
                 continue;
             }
             let front = turn(b.rot, FRONTS[live.front as usize]);
-            let touches = self.touches.iter().filter(|t| t.a == i || t.b == i).count() as u32;
+            let touches = b.touched;
             let told = if live.heard < HOLD { [live.go, live.turn, live.rise] } else { [0.0; 3] };
             let q = if live.rides() { [live.steer_rad, 0.0, 0.0, 1.0] } else { live.frame.unwrap_or([0.0, 0.0, 0.0, 1.0]) };
             let mut flags = live.aloft as u32;

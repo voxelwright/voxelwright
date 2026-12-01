@@ -133,8 +133,8 @@
     "engine/page/march.ts": "lines:\\[.#8f959c.,"
   },
   ".agents/skills/rigid-bodies/SKILL.md": {
-    "engine/core/src/bodies.rs": "lines:^pub const (G|STEP):|^const (POINTS|LUMP_POINTS|SMALL|CONTACT_TTL|STEPS|FEW_STEPS|MANY|STILL_SPEED|STILL_SPIN|STILL_FOR|OLD|MOST|DEBRIS|CRASH_LUMPS|WHOLE|HARD|APART|PART|BREAKS|CHUNK|TALL_BLOCK):|if found\\.len\\(\\) <= 16|let qx = \\(local_ra\\[0\\] \\* 2\\.0\\)|fn (advance|step|rest|take|shatter|settle_islands|wake_in_aabb|turn_resist|set_budget|debris_small_limit|retire_oldest_debris|keep|contact_feature_key|squared|set_pose)\\(|pub fn new\\(id: u32, cells|for round in 0\\.\\.8|let ease = \\(\\(t\\.depth|let (bounce|rebound) = |b\\.spin = scale\\(b\\.spin, 1\\.0 - 0\\.4|0\\.03 \\} else if vehicles|has_cache && t\\.closing|let s = crate::solver::DEFAULT_WARM_START_SCALE|t\\.pushed > HARD|scale\\(unit\\(r\\), 6\\.0\\)|let parts = \\(whole\\.count / 40\\)|support_jobs\\[0\\]\\.step\\(|Tier::(Phone|Tablet|Desktop) => (32|48|72|240|320|DEBRIS),",
-    "engine/core/src/solver.rs": "lines:^//! Warm-started TGS-Soft|pub fn (warm_hits|warm_misses)\\(|^pub const (DEFAULT_WARM_START_SCALE|DEFAULT_CONTACT_HZ|DEFAULT_ITERATIONS):|^pub struct (TgsContactSolver|ManifoldCache)",
+    "engine/core/src/bodies.rs": "lines:^pub const (G|STEP):|^const (POINTS|LUMP_POINTS|SMALL|CONTACT_TTL|STEPS|FEW_STEPS|MANY|STILL_SPEED|STILL_SPIN|STILL_FOR|FLAT|EDGE|OLD|MOST|DEBRIS|CRASH_LUMPS|WHOLE|HARD|APART|PART|BREAKS|CHUNK|TALL_BLOCK):|^const (KEPT|FACES|OF_A_FACE|ROUNDS|PILE_ROUNDS|SETTLED):|if found\\.len\\(\\) <= KEPT|let rebounds: Vec<f32>|fn (keep|push_touch|carried)\\(|let loose = |let qx = \\(local_ra\\[0\\] \\* 2\\.0\\)|fn (advance|step|rest|take|shatter|settle_islands|wake_in_aabb|turn_resist|set_budget|debris_small_limit|retire_oldest_debris|keep|contact_feature_key|squared|set_pose)\\(|pub fn new\\(id: u32, cells|for round in 0\\.\\.8|let ease = \\(\\(t\\.depth|let (bounce|rebound) = |b\\.spin = scale\\(b\\.spin, 1\\.0 - 0\\.4|0\\.03 \\} else if vehicles|has_cache && t\\.closing|let s = crate::solver::DEFAULT_WARM_START_SCALE|t\\.pushed > HARD|scale\\(unit\\(r\\), 6\\.0\\)|let parts = \\(whole\\.count / 40\\)|support_jobs\\[0\\]\\.step\\(|Tier::(Phone|Tablet|Desktop) => (32|48|72|240|320|DEBRIS),",
+    "engine/core/src/solver.rs": "lines:^//! What the contact solver remembers|pub fn (warm|warm_hits|warm_misses)\\(|^pub const DEFAULT_WARM_START_SCALE:|^pub struct ManifoldCache",
     "engine/core/src/joints.rs": "lines:pub const (RIGID|CABLE|MOTOR): Self|^(velocity_iters|position_iters|warm_start_factor|pos_slop|max_pos_correction|max_ang_correction): |let a1 = 2\\.0 \\* self\\.zeta|pub fn (solve_velocities|solve_positions)\\(",
     "engine/core/src/broadphase.rs": "lines:^pub const (HASH_CELL_SIZE|OVERFLOW_SPAN):|^const MAX_CELLS_PER_BODY",
     "engine/core/src/support.rs": "lines:^const AGAIN|^pub const BLOCK|^pub fn (loose|release)\\(",
@@ -178,8 +178,8 @@
   },
   ".agents/skills/simulation-numerics/SKILL.md": {
     "engine/core/src/bodies.rs": "lines:^pub const (G|STEP):|^const (STEPS|FEW_STEPS|MANY):|^pub fn advance\\(|^fn step\\(|^self\\.owed = \\(self\\.owed|^let ease = \\(\\(t\\.depth - 0\\.05\\)",
-    "engine/core/src/solver.rs": "lines:^pub const DEFAULT_CONTACT_(HZ|ZETA):|^pub fn new\\(hz: f32, zeta: f32, dt: f32\\)",
-    "engine/core/src/joints.rs": "lines:^fn quat_integrate\\(",
+    "engine/core/src/solver.rs": "lines:^//! What the contact solver remembers|^pub struct ManifoldCache",
+    "engine/core/src/joints.rs": "lines:^fn quat_integrate\\(|^pub const (RIGID|CABLE|MOTOR): Self|^pub fn coeffs\\(self, h: f32\\)",
     "engine/core/src/ragdoll.rs": "lines:^let substeps = \\(\\(dt \\* 240\\.0\\)|^bone\\.vel = v_clamp_len\\(",
     "engine/core/src/water.rs": "lines:^const TICK: f32",
     "engine/core/src/fire.rs": "lines:^pub const TICK: f32",

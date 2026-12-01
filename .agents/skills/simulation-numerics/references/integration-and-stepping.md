@@ -13,7 +13,7 @@ For a second-order mechanical system `x' = v`, `v' = a(x, v)` over step `h`:
 | Velocity Verlet | `v_{1/2} = v + ½a·h`; `x += v_{1/2}·h`; recompute `a`; `v = v_{1/2} + ½a·h` | 2nd | Symplectic, time-reversible, bounded energy *(recall: Hairer et al.)* | `ω·h < 2` *(recall)*; costs an extra force eval if `a` depends on `v` | Not used |
 | RK4 (classical Runge-Kutta) | 4 slope evaluations per step | 4th | Not symplectic: slowly damps or drifts energy on long conservative orbits *(recall: Hairer et al.)* | `|ω·h| < 2√2 ≈ 2.83` *(recall)*; 4× force/collision cost, poor fit for non-smooth contact impulses | Not used |
 | Implicit (backward) Euler | `v_{n+1} = v_n + h·a(x_{n+1}, v_{n+1})`; `x_{n+1} = x_n + h·v_{n+1}` | 1st | Artificially damps energy; stronger damping at larger `h` (Catto GDC 2011) | Unconditionally stable for all `h > 0` (Catto GDC 2011) | `ragdoll.rs` implicit PD angular motors; TGS-Soft below |
-| TGS-Soft / Soft Step | Substepped PGS with implicit harmonic-oscillator compliance + zero-bias relaxation (Catto *Solver2D*) | 1st | Stable; relaxation strips bias energy from velocities without shifting positions | Unconditionally stable; Catto caps `hz ≤ 0.25 / h` (Nyquist / 4 steps per period) | `solver.rs` (`SoftParams::new`), `joints.rs` |
+| TGS-Soft / Soft Step | Substepped PGS with implicit harmonic-oscillator compliance + zero-bias relaxation (Catto *Solver2D*) | 1st | Stable; relaxation strips bias energy from velocities without shifting positions | Unconditionally stable; Catto caps `hz ≤ 0.25 / h` (Nyquist / 4 steps per period) | `joints.rs` (`Softness::coeffs`) |
 | Substepped XPBD | Predict `x* = x + h·v`, project constraints directly on positions, `v = (x - x_0)/h` (Macklin et al. 2019) | 1st | Low damping at small `h`; sensitive to world-origin cancellation if `x - x_0` is not stored as `Δx` (Catto *Solver2D*) | Unconditionally stable for compliant constraints (zero compliance behaves infinitely stiff) | `ragdoll.rs` (`≥ 240 Hz`), `joints.rs` position phase |
 
 ### Soft constraint compliance (Catto, *Solver2D* & GDC 2011)
@@ -30,7 +30,7 @@ mass_coeff   = a2 · a3      (dimensionless)
 impulse_coeff = a3          (dimensionless)
 ```
 
-Applied to a PGS constraint row: `Δλ = -mass_coeff · m_eff · (v_n + bias_rate · C) - impulse_coeff · λ_acc`. `engine/core/src/solver.rs` (`SoftParams::new`) implements these exact formulas with `DEFAULT_CONTACT_HZ = 30.0`, `DEFAULT_CONTACT_ZETA = 1.0`, and `hz` capped to `0.25 / dt`. Catto's GDC 2011 proof shows this soft constraint equals the implicit Euler solution of the mass-spring-damper, so it is unconditionally stable while letting designers tune `hz` and `ζ` instead of mass-coupled `(k, c)`.
+Applied to a PGS constraint row: `Δλ = -mass_coeff · m_eff · (v_n + bias_rate · C) - impulse_coeff · λ_acc`. `engine/core/src/joints.rs` (`Softness::coeffs`) implements these exact formulas for joints, with `Softness::RIGID` at 50 Hz, `CABLE` at 40 Hz and `MOTOR` at 8 Hz, all ζ = 1, and no cap on `hz`. (A soft contact solver in `solver.rs` that capped `hz` to `0.25 / dt` was never called, and was deleted in #335.) Catto's GDC 2011 proof shows this soft constraint equals the implicit Euler solution of the mass-spring-damper, so it is unconditionally stable while letting designers tune `hz` and `ζ` instead of mass-coupled `(k, c)`.
 
 ## Substeps vs solver iterations (Macklin et al. 2019; Catto *Solver2D*)
 
