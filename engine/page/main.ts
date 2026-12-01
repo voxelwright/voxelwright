@@ -253,8 +253,8 @@ async function main() {
   const MAIN_BUDGET = { tier: TIER_CODE, keeps: MAIN_KEEPS, maxBodies: BUDGET.maxBodies, maxFires: BUDGET.maxFires }
   const MOVER_BUDGET = { tier: TIER_CODE, keeps: MOVER_KEEPS, maxBodies: BUDGET.maxBodies, maxFires: BUDGET.maxFires }
   const applyMainBudget = () => {
-    if (core.world_budget) core.world_budget(MAIN_BUDGET.tier, MAIN_BUDGET.keeps, MAIN_BUDGET.maxBodies, MAIN_BUDGET.maxFires)
-    else core.world_memory_budget?.(MAIN_BUDGET.keeps)
+    if (typeof inner.world_budget === 'function') inner.world_budget(MAIN_BUDGET.tier, MAIN_BUDGET.keeps, MAIN_BUDGET.maxBodies, MAIN_BUDGET.maxFires)
+    else inner.world_memory_budget?.(MAIN_BUDGET.keeps)
   }
   applyMainBudget()
   // Start on land, a little above a street — resolve arrival coordinates early so tile & release fetches overlap GPU pipeline creation (#83).

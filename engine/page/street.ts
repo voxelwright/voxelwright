@@ -93,7 +93,7 @@ export interface CrowdAiStats {
 
 type Ring = Float64Array
 interface Road { key: string; way: number; a: number; b: number; lanes: number; flags: number; next: string[]; ctl: number; cls: number; wired: boolean; blocked: boolean; p: Ring; cum: Ring; len: number; open: boolean | null; weight: number; mx: number; mz: number; railShift?: number; highway?: string; bridge?: boolean; tunnel?: boolean; layer: number; hasBridge?: boolean }
-interface Slot { x: number; z: number; yaw: number; mapped: boolean; seed: number; y?: number; pitch?: number; ok?: boolean }
+interface Slot { x: number; z: number; yaw: number; mapped: boolean; seed: number; key: string; square: string; y?: number; pitch?: number; ok?: boolean }
 interface Line { p: Ring; cum: Ring; len: number; seed: number; lights?: { s: number; node: number; dx: number; dz: number }[] }
 interface Look { size: [number, number, number]; per: number; low: [number, number, number]; palette: number[]; runs: string; roles?: string[] }
 interface Model { id: string; name: string; kind: string; serviceId?: string; domeOffset?: readonly [number, number, number]; size: [number, number, number]; body: { palette: number[]; runs: string }; motor?: Motor; controls?: Making['controls']; seats?: [number, number, number][]; eye?: [number, number, number]; looks: Look[]; variants: { name: string; body: number[]; looks: number[][] }[]; front: number; long: number; wide: number }
@@ -114,7 +114,7 @@ interface Car {
   overlapTime?: number
   /** The junction it last came to a stop at (a stop sign's), and how long it has waited on a control (lights, a sign, its turn). */
   stopped?: number; held?: number
-  slot?: number; thing?: Thing | null; waking?: boolean
+  slot?: number; slotKey?: string; square?: string; evicted?: boolean; thing?: Thing | null; waking?: boolean
   /** When a blast near it went off (seconds on the page's clock): it stands on its brakes a while. */
   shaken?: number
   /** Thrown by a blast or struck by a driven car: it lives until the street is reset or the eye is far from it, wherever nobody is. */
@@ -618,6 +618,44 @@ export function farSquaresToEvict(
   return out
 }
 
+/** Stable identity for a kerb parking slot across 1 km street-life square evictions and reloads (#255). */
+export const slotKey = (x: number, z: number): string => `${Math.round(x)},${Math.round(z)}`
+
+/**
+ * 2D oriented bounding-box overlap check between a candidate kerb slot and currently live solver vehicles (#255).
+ * Prevents a reloaded square from standing a parked car on top of a vehicle already parked at that kerb.
+ */
+export function overlapsLiveVehicle(
+  slot: { x: number; z: number; yaw: number; long: number; wide: number },
+  live: readonly { x: number; z: number; fx: number; fz: number; halfL: number; halfW: number }[],
+  margin = 3,
+): boolean {
+  const afx = Math.cos(slot.yaw), afz = Math.sin(slot.yaw)
+  const arx = -afz, arz = afx
+  const aL = slot.long * 0.5, aW = slot.wide * 0.5
+  const aRad = Math.hypot(aL, aW)
+  for (let i = 0; i < live.length; i++) {
+    const b = live[i]
+    const dx = b.x - slot.x, dz = b.z - slot.z
+    const rSum = aRad + Math.hypot(b.halfL, b.halfW) + margin
+    if (dx * dx + dz * dz > rSum * rSum) continue
+    const bLen = Math.hypot(b.fx, b.fz) || 1
+    const bfx = b.fx / bLen, bfz = b.fz / bLen
+    const brx = -bfz, brz = bfx
+    let separated = false
+    const axes: readonly (readonly [number, number])[] = [[afx, afz], [arx, arz], [bfx, bfz], [brx, brz]]
+    for (let k = 0; k < 4; k++) {
+      const ux = axes[k][0], uz = axes[k][1]
+      const dist = Math.abs(dx * ux + dz * uz)
+      const projA = aL * Math.abs(afx * ux + afz * uz) + aW * Math.abs(arx * ux + arz * uz)
+      const projB = b.halfL * Math.abs(bfx * ux + bfz * uz) + b.halfW * Math.abs(brx * ux + brz * uz)
+      if (dist > projA + projB + margin) { separated = true; break }
+    }
+    if (!separated) return true
+  }
+  return false
+}
+
 export function street(o: {
   /** Where the life files (`life/index.json`) and the kept vehicles (`cars/index.json`) are. */
   life: URL; cars: URL
@@ -667,8 +705,21 @@ export function street(o: {
   // ── The graph, a square at a time ──
   const walkGraph: WalkGraph = createWalkGraph()
   const roads = new Map<string, Road>(), roadsFrom = new Map<number, Road[]>(), roadsTo = new Map<number, Road[]>(), ways = new Map<number, Set<number>>()
-  const slots: (Slot | null)[] = [], lines: Line[] = []
-  const freeSlots: number[] = [], freeHeads: number[] = []
+  const slots = new Map<number, Slot>(), lines: Line[] = []
+  let nextSlotId = 1
+  const freeHeads: number[] = []
+  /** Kerb slots taken (driven, broken, or blasted) this session, keyed by stable `slotKey(x, z)` so eviction + reload never respawns duplicates (#255). */
+  const takenSlots = new Set<string>()
+  const MAX_TAKEN_SLOTS = 4096
+  const markSlotTaken = (key?: string) => {
+    if (!key) return
+    takenSlots.delete(key)
+    takenSlots.add(key)
+    if (takenSlots.size > MAX_TAKEN_SLOTS) {
+      const oldest = takenSlots.values().next().value
+      if (oldest !== undefined) takenSlots.delete(oldest)
+    }
+  }
   /** The signal heads (sf/life.py): where each post stands, and the road whose lights it shows. */
   const heads: ({ key: string; x: number; z: number; piece: Piece | null; shown: string; curbed?: boolean } | null)[] = [], headGrid = new Map<number, number[]>()
   const GRID = 1000
@@ -782,9 +833,9 @@ export function street(o: {
           const end = Math.min(s.park.length, parkIdx + 1024)
           for (; parkIdx < end; parkIdx += 4) {
             const px = s.park[parkIdx], pz = s.park[parkIdx + 1]
-            const slot: Slot = { x: px, z: pz, yaw: s.park[parkIdx + 2] / 100, mapped: s.park[parkIdx + 3] === 1, seed: mix(px, pz) }
-            const n = freeSlots.length > 0 ? freeSlots.pop()! : slots.length
-            slots[n] = slot
+            const slot: Slot = { x: px, z: pz, yaw: s.park[parkIdx + 2] / 100, mapped: s.park[parkIdx + 3] === 1, seed: mix(px, pz), key: slotKey(px, pz), square: name }
+            const n = nextSlotId++
+            slots.set(n, slot)
             rec.slotIdxs.push(n)
             file(slotGrid, px, pz, px, pz, n, rec.slotGridKeys)
           }
@@ -937,10 +988,28 @@ export function street(o: {
       }
       for (const idx of rec.slotIdxs) {
         const pc = parked.get(idx)
-        if (pc) { if (pc.thing && pc.thing !== o.alive.riding) sleep(pc); hide(pc); parked.delete(idx) }
+        if (pc) {
+          if (pc.thing && pc.thing === o.alive.riding) {
+            markSlotTaken(pc.slotKey)
+            pc.slot = undefined
+            parked.delete(idx)
+          } else {
+            pc.evicted = true
+            pending.delete(pc)
+            if (pc.thing) sleep(pc)
+            hide(pc)
+            parked.delete(idx)
+          }
+        }
         gone.delete(idx)
-        slots[idx] = null
-        freeSlots.push(idx)
+        slots.delete(idx)
+      }
+      for (const c of [...pending.keys()]) {
+        if (c.square === name) {
+          c.evicted = true
+          pending.delete(c)
+          hide(c)
+        }
       }
       const dropHeads = new Set(rec.headIdxs)
       for (const k of rec.headGridKeys) {
@@ -2812,6 +2881,15 @@ export function street(o: {
 
   // ── Parked ──
   const parked = new Map<number, Car>(), gone = new Set<number>()
+  /** Detaches a parked car from its kerb slot, recording permanent removal (`takenSlots`) across eviction/reload (#255). */
+  const releaseParkedSlot = (c: Car, permanent: boolean) => {
+    if (permanent) markSlotTaken(c.slotKey)
+    if (c.slot !== undefined) {
+      gone.add(c.slot)
+      if (parked.get(c.slot) === c) parked.delete(c.slot)
+      c.slot = undefined
+    }
+  }
   let ids = 1
   /** Proximity factor 0..1 to a robotaxi station: 1 inside its core radius, smoothly falling off to 0 at its outer reach. */
   const stationFactorAt = (st: RobotaxiService['station'], x: number, z: number) => {
@@ -2857,11 +2935,26 @@ export function street(o: {
     const now = performance.now()
     if (filled && Math.hypot(eye[0] - parkEyeX, eye[2] - parkEyeZ) < 40 && now - parkAt < 250) return
     parkAt = now; parkEyeX = eye[0]; parkEyeZ = eye[2]
+    const liveBoxes: { x: number; z: number; fx: number; fz: number; halfL: number; halfW: number }[] = []
+    for (const th of o.alive.things) {
+      if (!th.alive) continue
+      const w = o.alive.where(th)
+      if (!w) continue
+      const fl = Math.hypot(w.front[0], w.front[2]) || 1
+      liveBoxes.push({
+        x: w.at[0],
+        z: w.at[2],
+        fx: w.front[0] / fl,
+        fz: w.front[2] / fl,
+        halfL: Math.max(th.size[0], th.size[2]) * 0.5,
+        halfW: Math.min(th.size[0], th.size[2]) * 0.5,
+      })
+    }
     const seen = new Set<number>()
     for (let gx = Math.floor((eye[0] - PARKED) / GRID); gx <= Math.floor((eye[0] + PARKED) / GRID); gx++) for (let gz = Math.floor((eye[2] - PARKED) / GRID); gz <= Math.floor((eye[2] + PARKED) / GRID); gz++) {
       for (const i of slotGrid.get(cell(gx, gz)) ?? []) {
-        const s = slots[i]
-        if (!s || Math.hypot(s.x - eye[0], s.z - eye[2]) > PARKED || gone.has(i)) continue
+        const s = slots.get(i)
+        if (!s || Math.hypot(s.x - eye[0], s.z - eye[2]) > PARKED || gone.has(i) || takenSlots.has(s.key)) continue
         seen.add(i)
         const isFine = o.fine ? o.fine(s.x, s.z) : true
         const existing = parked.get(i)
@@ -2882,7 +2975,8 @@ export function street(o: {
         const g = o.land.ground_at(Math.round(s.x), Math.round(s.z))
         if (g <= -25) continue
         const van = ready.get('van'), m = van && chance(s.seed, 8) < 0.08 ? van : cars[Math.floor(chance(s.seed, 4) * cars.length)], paint = chance(s.seed, 5) < 0.3 ? -1 : Math.floor(chance(s.seed, 6) * m.variants.length)
-        const c: Car = { id: ids++, model: m, paint, kind: 'parked', seed: s.seed, x: s.x, y: 0, z: s.z, heading: s.yaw, pitch: 0, roll: 0, fineGround: isFine, v: 0, piece: null, shown: '', slot: i }
+        if (liveBoxes.length && overlapsLiveVehicle({ x: s.x, z: s.z, yaw: s.yaw, long: m.long, wide: m.wide }, liveBoxes)) continue
+        const c: Car = { id: ids++, model: m, paint, kind: 'parked', seed: s.seed, x: s.x, y: 0, z: s.z, heading: s.yaw, pitch: 0, roll: 0, fineGround: isFine, v: 0, piece: null, shown: '', slot: i, slotKey: s.key, square: s.square }
         settle(c, true)
         // Not on a roof, in an unloaded hole, or on a stair (the footing there is not the street's), and not in what the survey left standing at the kerb.
         if (Math.abs(c.y + (m.looks[0]?.low[1] ?? 0) - g) > 8 || Math.abs(c.pitch) > 0.25 || Math.abs(c.roll ?? 0) > 0.22) { if (isFine) gone.add(i); continue }
@@ -2891,7 +2985,7 @@ export function street(o: {
         parked.set(i, c)
       }
     }
-    for (const [i, c] of parked) if (!seen.has(i) && !c.thing) { hide(c); parked.delete(i) }
+    for (const [i, c] of parked) if (!seen.has(i) && !c.thing) { if (c.waking) { c.evicted = true; pending.delete(c) } hide(c); parked.delete(i) }
   }
 
   // ── Brought to life: what someone on foot can reach ──
@@ -2922,7 +3016,7 @@ export function street(o: {
   }
   const wake = async (c: Car, o2: Waking): Promise<boolean> => {
     const motor = c.model.motor
-    if (c.thing || c.waking || !motor) return !!c.thing
+    if (c.evicted || c.thing || c.waking || !motor) return !!c.thing
     const m = c.model
     const parts = wakeParts(m, o2.inside)
     const made = parts.map(({ i }) => bornOf(m, c.paint, i))
@@ -2939,11 +3033,22 @@ export function street(o: {
       pending.delete(c)
       return false
     }
+    if (c.evicted) {
+      c.waking = false
+      pending.delete(c)
+      hide(c)
+      return false
+    }
     const fine = parts.map(({ l }, k) => { const cells = looks[k]; o.faces?.(cells, l.size, made[k]!); return { size: l.size, per: l.per, low: l.low, cells } })
     const low: [number, number, number] = [Math.round(c.x - m.size[0] / 2), Math.round(c.y) + SKY, Math.round(c.z - m.size[2] / 2)]
     const thing = await o.alive.spawn({ name: carName(m, c.paint), powertrain: m.kind === 'robotaxi' ? 'electric' : undefined, cells: Int32Array.from(body), size: m.size, low, motor, controls: m.controls ?? 'drive', seats: m.seats, eye: m.eye, fine, ambient: true })
     c.waking = false
-    if (!thing.alive) { pending.delete(c); return false }
+    if (c.evicted || !thing.alive) {
+      if (thing.alive) o.alive.vanish(thing)
+      pending.delete(c)
+      hide(c)
+      return false
+    }
     // Turned as it stood: placed directly at its solved 4-wheel spring equilibrium with no upward hop.
     const at = o.alive.where(thing), com = at ? [at.at[0] - low[0], at.at[1] - low[1], at.at[2] - low[2]] : [m.size[0] / 2, m.size[1] / 3, m.size[2] / 2]
     const q = turnOf(m, c.heading, c.pitch, c.roll ?? 0), off = rotate(q, [com[0] - m.size[0] / 2, com[1], com[2] - m.size[2] / 2])
@@ -3016,12 +3121,21 @@ export function street(o: {
         if (c.landing) { c.landing = false; hide(c) }
         c.thing = null
         living.delete(c)
-        if (!retiredUnmoved && c.slot !== undefined) { gone.add(c.slot); parked.delete(c.slot) }
+        if (!retiredUnmoved) releaseParkedSlot(c, true)
         continue
       }
       if (c.thrown) { if (lastEye && Math.hypot(w.at[0] - lastEye[0], w.at[2] - lastEye[2]) > (c.crashed ? 1800 : DRIVEN * 1.5)) sleep(c); continue }
       const moved = Math.hypot(w.at[0] - c.x, w.at[2] - c.z) > 25
-      if (moved || o.alive.riding === c.thing) { if (c.slot !== undefined) { gone.add(c.slot); parked.delete(c.slot); c.slot = undefined } continue }
+      if (moved || o.alive.riding === c.thing) {
+        releaseParkedSlot(c, true)
+        // Once the player leaves an ambient street car and moves far away, retire it back to sleep (#255).
+        if (o.alive.riding !== c.thing) {
+          const ref = feet ?? lastEye
+          const retireDist = Number.isFinite(BUDGET.maxLiving) ? DRIVEN : DRAWN * 1.5
+          if (ref && Math.hypot(w.at[0] - ref[0], w.at[2] - ref[2]) > retireDist) sleep(c)
+        }
+        continue
+      }
       if (!feet || Math.hypot(w.at[0] - feet[0], w.at[2] - feet[2]) > 260) sleep(c)
     }
     // Keep simultaneously awake thrown/crashed traffic cars bounded so multi-car pileups don't stall the mover worker (#155).
@@ -5057,13 +5171,13 @@ export function street(o: {
       // Whatever stands in the blast itself goes, whatever it is (a bus is too big to throw: it is taken off, broken);
       // of the rest, the three nearest that can be are thrown.
       const inside = (c: Car) => Math.hypot(c.x - s.at[0], c.z - s.at[2]) < s.radius + c.model.long / 2 && Math.abs(c.y - s.at[1]) < s.radius + 20
-      for (const c of [...traffic, ...parked.values()]) if (!c.thing && !c.model.motor && inside(c)) { hide(c); if (c.kind === 'traffic') { traffic.splice(traffic.indexOf(c), 1); letGo(c) } if (c.slot !== undefined) { gone.add(c.slot); parked.delete(c.slot) } }
+      for (const c of [...traffic, ...parked.values()]) if (!c.thing && !c.model.motor && inside(c)) { hide(c); if (c.kind === 'traffic') { traffic.splice(traffic.indexOf(c), 1); letGo(c) } releaseParkedSlot(c, true) }
       const candidates = [...parked.values(), ...traffic].filter((c) => !c.thing && !!c.model.motor && Math.hypot(c.x - s.at[0], c.z - s.at[2]) < reach && Math.abs(c.y - s.at[1]) < reach).sort((a, b) => Math.hypot(a.x - s.at[0], a.z - s.at[2]) - Math.hypot(b.x - s.at[0], b.z - s.at[2]))
       const near = candidates.filter((c, i) => i < 3 || inside(c))
       for (const c of near) {
         const dx = c.x - s.at[0], dz = c.z - s.at[2], d = Math.hypot(dx, dz) || 1, k = 1 - d / reach
         if (c.kind === 'traffic') { traffic.splice(traffic.indexOf(c), 1); letGo(c); c.kind = 'parked' }
-        if (c.slot !== undefined) { gone.add(c.slot); parked.delete(c.slot); c.slot = undefined }
+        releaseParkedSlot(c, true)
         pending.set(c, { inside: false, push: [(dx / d) * 160 * k, 60 + 80 * k, (dz / d) * 160 * k] })
       }
       for (const c of traffic) if (Math.hypot(c.x - s.at[0], c.z - s.at[2]) < 800) c.shaken = simTime
@@ -5412,7 +5526,7 @@ export function street(o: {
         const di = depotCars.indexOf(c)
         if (di >= 0) { depotCars.splice(di, 1); c.depot = undefined; c.kind = 'parked' }
         c.rtStuck = undefined
-        if (c.slot !== undefined) { gone.add(c.slot); parked.delete(c.slot); c.slot = undefined }
+        releaseParkedSlot(c, true)
         c.crashed = now
         c.thrown = true
         const relTx = relVx - closing * nx, relTz = relVz - closing * nz
@@ -5576,8 +5690,10 @@ export function street(o: {
       if (o.land.nav_flow_clear) o.land.nav_flow_clear()
       for (const depot of depots) { depot.inGateLift = 0; depot.outGateLift = 0; depot.lastSpawn = -99; depot.arrivals = 0; depot.departures = 0 }
       crashCountStat = 0; nearMissCountStat = 0; hornResponsesStat = 0; sentAwayStat = 0; brokeStat = 0
+      for (const c of parked.values()) c.evicted = true
+      for (const c of pending.keys()) c.evicted = true
       for (const c of living) hide(c)
-      traffic.length = 0; depotCars.length = 0; trams.length = 0; parked.clear(); gone.clear(); holds.clear(); living.clear(); cables.length = 0; pending.clear(); heard = o.shocks.length
+      traffic.length = 0; depotCars.length = 0; trams.length = 0; parked.clear(); gone.clear(); takenSlots.clear(); holds.clear(); living.clear(); cables.length = 0; pending.clear(); heard = o.shocks.length
       cue?.remove(); cue = null; beside?.(); beside = null
       rng = 0x2545f491; filled = false; parkAt = -Infinity; spawnAt = -Infinity; wantedAt = -Infinity
     },
@@ -5834,7 +5950,12 @@ export function street(o: {
       }
       return best
     },
-    get debug() { return { laps: Object.fromEntries(Object.entries(laps).map(([k, v]) => [k, Math.round(v * 100) / 100])), pending: [...pending.keys()].map((c) => ({ name: carName(c.model, c.paint), waking: !!c.waking, thing: !!c.thing })), living: living.size, wakeLag, reactive: { sentAway: sentAwayStat, broke: brokeStat, crashes: crashCountStat, nearMisses: nearMissCountStat, hornResponses: hornResponsesStat, crashLiving: activeCrashLiving() }, faces: [...faces.entries()].map(([k, v]) => `${k}:${v === 'asked' ? 'asked' : 'made'}`), asking } },
+    get debug() {
+      const tracked = new Set<Car>([...parked.values(), ...traffic, ...depotCars, ...cables, ...trams, ...pending.keys(), ...showcase, ...living])
+      let orphanedDrawn = 0
+      for (const c of drawn) if (!tracked.has(c)) orphanedDrawn++
+      return { laps: Object.fromEntries(Object.entries(laps).map(([k, v]) => [k, Math.round(v * 100) / 100])), pending: [...pending.keys()].map((c) => ({ name: carName(c.model, c.paint), waking: !!c.waking, thing: !!c.thing })), living: living.size, parked: parked.size, drawn: drawn.size, orphanedDrawn, takenSlots: takenSlots.size, heldSquares: [...squareRecords.keys()], wakeLag, reactive: { sentAway: sentAwayStat, broke: brokeStat, crashes: crashCountStat, nearMisses: nearMissCountStat, hornResponses: hornResponsesStat, crashLiving: activeCrashLiving() }, faces: [...faces.entries()].map(([k, v]) => `${k}:${v === 'asked' ? 'asked' : 'made'}`), asking }
+    },
     get red() { return shown.filter((p) => { const q = p as { sig?: number; cdx?: number; cdz?: number }; return q.sig && lightFor(junctionOf(q.sig), q.cdx!, q.cdz!, o.clock()) === 'red' }).map((p) => { const q = p as { sig?: number; cdx?: number; cdz?: number }, j = junctionOf(q.sig!); return { seed: p.seed, node: q.sig, u: Math.round(cycleAt(j, o.clock())), phase: phaseOf(j, q.cdx!, q.cdz!), axis: [j.ax, j.az].map((v) => Math.round(v * 100) / 100), dir: [q.cdx!, q.cdz!].map((v) => Math.round(v * 100) / 100), at: [Math.round(p.at[0]), Math.round(p.at[2])], jat: [Math.round(j.x), Math.round(j.z)] } }) },
     lineup(at, heading = 0, gap = 22) {
       for (const c of showcase) hide(c)

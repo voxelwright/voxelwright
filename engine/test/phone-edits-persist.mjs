@@ -67,7 +67,7 @@ try {
     })
     check(editsAfter >= 560, `edit history kept all edits without truncation at 500 (${editsAfter} edits; boards.ts done() advances)`)
 
-    // Teleport 2 km away so the phone's 8x8x8 sector box completely evicts the blasted column, then return to rebuild it.
+    // Teleport 200 m away so the phone's 8x8x8 sector box (128 m wide) completely evicts the blasted column, then return to rebuild it.
     await page.evaluate(() => { globalThis.engine.pose.x += 200 })
     await page.waitForTimeout(300)
     await made()

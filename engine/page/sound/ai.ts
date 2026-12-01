@@ -304,6 +304,7 @@ export function createAiAudio(
     manifestUrl?: string
     initialMode?: 'ai' | 'synth'
     cacheCapBytes?: number
+    sfxCacheCapBytes?: number
   } = {},
 ): AiAudio {
   const queryMode = (() => {
@@ -405,10 +406,21 @@ export function createAiAudio(
     for (const t of activeTracks.values()) if (t.source.buffer === buf) return true
     return false
   }
+  // Dedicated bounded pool for short SFX one-shots outside the beds/music/radio cache (#255):
+  // playing music, radio, or weather/vehicle beds above the stream cap can never squeeze or thrash SFX.
+  const sfxFiles = new Set<string>()
+  const sfxInUseUntil = new WeakMap<AudioBuffer, number>()
+  const isSfxBufferInUse = (buf: AudioBuffer): boolean => (sfxInUseUntil.get(buf) ?? 0) > performance.now()
   const cacheCapBytes = opts.cacheCapBytes ?? BUDGET.audioCacheBytes
+  const sfxCacheCapBytes = opts.sfxCacheCapBytes ?? Math.min(32 << 20, Math.max(4 << 20, Math.floor(cacheCapBytes / 4)))
   const cache = createAudioBufferCache<AudioBuffer>(cacheCapBytes, isBufferInUse)
-  const touchBuffer = (relFile: string): AudioBuffer | undefined => cache.get(relFile)
-  const evictBuffers = (protectKey?: string) => cache.evict(protectKey)
+  const sfxCache = createAudioBufferCache<AudioBuffer>(sfxCacheCapBytes, isSfxBufferInUse)
+  const poolFor = (relFile: string) => (sfxFiles.has(relFile) ? sfxCache : cache)
+  const touchBuffer = (relFile: string): AudioBuffer | undefined => poolFor(relFile).get(relFile)
+  const evictBuffers = (protectKey?: string) => {
+    cache.evict(protectKey)
+    sfxCache.evict(protectKey)
+  }
 
   // Cached SET parameter values for smooth cross-parameter beds (cover, engine kind/load/boost, waymo AVAS, fire pan/lp, etc.).
   const setVals = new Float32Array(31)
@@ -433,7 +445,7 @@ export function createAiAudio(
       .then((ab) => (ab ? context.decodeAudioData(ab) : null))
       .then((decoded) => {
         if (decoded) {
-          cache.admit(relFile, decoded)
+          poolFor(relFile).admit(relFile, decoded)
         } else failed.add(relFile)
         loading.delete(relFile)
         return decoded
@@ -505,6 +517,10 @@ export function createAiAudio(
           sfx: json.sfx ?? {},
         }
         manifestBaseUrl = manifestUrl
+        sfxFiles.clear()
+        for (const entry of Object.values(manifest.sfx)) {
+          for (const f of entry.files) sfxFiles.add(f)
+        }
         manifestLoaded = hasAnyAssets(manifest)
         // Defer MP3 warmup until audio is actually unlocked (`running`) so cold page load stays under the wire budget.
         maybeWarmup()
@@ -1004,33 +1020,9 @@ export function createAiAudio(
     return true
   }
 
-  const playSfx = (cue: string, o: AiSfxPlay): boolean => {
-    if (mode !== 'ai' || !manifest) return false
-    const entry = manifest.sfx[cue]
-    if (!entry || !entry.files.length) return false
+  const SFX_LATE_WINDOW_MS = 350
 
-    // Pick a variation different from the previous hit when multiple variations exist.
-    let idx = 0
-    if (entry.files.length > 1) {
-      const prev = lastVarIndex.get(cue) ?? -1
-      idx = Math.floor(Math.random() * entry.files.length)
-      if (idx === prev) idx = (idx + 1) % entry.files.length
-    }
-    lastVarIndex.set(cue, idx)
-
-    const file = entry.files[idx]
-    let buf = touchBuffer(file)
-    if (!buf) {
-      // On phones decode only the selected variation lazily; desktop/tablet warm all variations of the cue.
-      if (DEVICE === 'phone') void loadBuffer(file)
-      else for (const f of entry.files) void loadBuffer(f)
-      for (const f of entry.files) {
-        const alt = touchBuffer(f)
-        if (alt) { buf = alt; break }
-      }
-      if (!buf) return false
-    }
-
+  const startSfxBuffer = (buf: AudioBuffer, o: AiSfxPlay) => {
     const src = context.createBufferSource()
     src.buffer = buf
 
@@ -1076,8 +1068,54 @@ export function createAiAudio(
       src.stop(stopAt + 0.02)
     }
 
+    // Keep recently played SFX protected in the SFX pool for a short window after playback.
+    const holdMs = Math.max(1500, Math.min(8000, (buf.duration || 0.5) * 1000 + 1000))
+    sfxInUseUntil.set(buf, performance.now() + holdMs)
+
     if (o.bus === BUS.world && level > 0.35) duckMusic(level)
     sfxPlayed++
+  }
+
+  const playSfx = (cue: string, o: AiSfxPlay): boolean => {
+    if (mode !== 'ai' || !manifest) return false
+    const entry = manifest.sfx[cue]
+    if (!entry || !entry.files.length) return false
+
+    // Pick a variation different from the previous hit when multiple variations exist.
+    let idx = 0
+    if (entry.files.length > 1) {
+      const prev = lastVarIndex.get(cue) ?? -1
+      idx = Math.floor(Math.random() * entry.files.length)
+      if (idx === prev) idx = (idx + 1) % entry.files.length
+    }
+    lastVarIndex.set(cue, idx)
+
+    const file = entry.files[idx]
+    let buf = touchBuffer(file)
+    if (!buf) {
+      for (const f of entry.files) {
+        const alt = touchBuffer(f)
+        if (alt) { buf = alt; break }
+      }
+      if (!buf) {
+        if (failed.has(file) || context.state !== 'running') return false
+        // On phones decode only the selected variation lazily; desktop/tablet warm all variations of the cue.
+        const load = loadBuffer(file)
+        if (DEVICE !== 'phone') {
+          for (const f of entry.files) if (f !== file) void loadBuffer(f)
+        }
+        const askedAt = performance.now()
+        const snapshot: AiSfxPlay = { ...o }
+        void load.then((decoded) => {
+          if (!decoded || mode !== 'ai' || context.state !== 'running') return
+          if (performance.now() - askedAt > SFX_LATE_WINDOW_MS) return
+          startSfxBuffer(decoded, snapshot)
+        })
+        return true
+      }
+    }
+
+    startSfxBuffer(buf, o)
     return true
   }
 
@@ -1117,7 +1155,7 @@ export function createAiAudio(
         tracksAvailable: manifest ? Object.keys(manifest.music).length + Object.keys(manifest.radio).length : 0,
         bedsAvailable: manifest ? Object.keys(manifest.beds).length : 0,
         sfxAvailable: manifest ? Object.keys(manifest.sfx).length : 0,
-        decodedBuffers: cache.size,
+        decodedBuffers: cache.size + sfxCache.size,
         sfxPlayed,
         activeTracks: [...activeTracks.values()].map((t) => t.mood),
         activeBeds: [...activeBeds.keys()],

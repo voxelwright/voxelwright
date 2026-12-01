@@ -882,7 +882,6 @@ export function living(o: {
     if (was && was !== thing) setLamps(was, (was.controls ?? 'drive') === 'drive' ? [0, 0, 0, was.motor.front + 1] : undefined)
     view(false)
     riding = thing?.alive ? thing : null
-    if (riding) riding.ambient = false
     said = ''
     resetDriveState()
     // The world is told who rides what, and a body on foot is taken up or set down.
@@ -1015,7 +1014,10 @@ export function living(o: {
             // cars (never kept, summoned, or owned vehicles, and never one the player is in or near).
             const maxAmbient = o.maxAmbient ?? BUDGET.maxLiving
             while (!o.world && thing.ambient) {
-              const victim = pickAmbientVictim(things, { maxAmbient, riding, near, playerCell: [o.pose.x * M, o.pose.z * M], where })
+              const riderAt = riding ? where(riding) : null
+              const bodyAt = !riderAt ? o.body?.() : null
+              const playerCell: [number, number] = riderAt ? [riderAt.at[0], riderAt.at[2]] : bodyAt ? [bodyAt[0], bodyAt[2]] : [o.pose.x * M, o.pose.z * M]
+              const victim = pickAmbientVictim(things, { maxAmbient, riding, near, playerCell, where })
               if (!victim) break
               o.send({ vanish: victim.id })
               victim.alive = false

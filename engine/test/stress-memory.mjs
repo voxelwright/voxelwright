@@ -64,7 +64,7 @@ export const BUDGET = {
   dropped: 48,
   /** Held 1 km street-life squares across a 2 km fast drive (`BUDGETS.phone.maxStreetSquares = 6` loaded + in-flight). */
   streetSquares: 8,
-  /** Live ambient street vehicles (`BUDGETS.phone.maxLiving = 6`; kept/summoned/owned cars are never evicted). */
+  /** Live vehicles on a phone (`BUDGETS.phone.maxLiving = 6` ambient + kept saloon + active margin; N-S1 bounds driven street cars too). */
   living: 8,
   /** Live loose physics bodies (`BUDGETS.phone.maxBodies`). */
   bodies: 64,
@@ -393,7 +393,7 @@ const getIn = (place) => page.evaluate(async ([px, pz]) => {
   Object.assign(e.pose, { x: cx / 10, y: gy / 10 + 3, z: cz / 10, yaw: Math.PI / 2, pitch: 0 })
   e.me.walk(true)
   await new Promise((r) => setTimeout(r, 1500))
-  const car = await e.alive.spawn(e.fineCar([cx, gy, cz]))
+  const car = await e.alive.spawn({ ...e.fineCar([cx, gy, cz]), ambient: true })
   // Three more stood in its way: a crash every hundred metres, as traffic gives a careless driver.
   const stood = []
   for (const ahead of [320, 560, 800]) { const y = Math.round(e.ground((cx + ahead) / 10, cz / 10) * 10) + 5; if (!solid(cx + ahead, y + 8, cz)) stood.push(await e.alive.spawn({ ...e.fineCar([cx + ahead, y, cz]), ambient: true }).then((c) => c.alive, () => false)) }
@@ -477,7 +477,7 @@ const plainDrive = async () => {
       if (d < bestD) { bestD = d; sx = r.line[0]; sz = r.line[1] }
     }
     const gy = Math.round(e.ground(sx / 10, sz / 10) * 10) + 5
-    let car = await e.alive.spawn(e.fineCar([Math.round(sx), gy, Math.round(sz)]))
+    let car = await e.alive.spawn({ ...e.fineCar([Math.round(sx), gy, Math.round(sz)]), ambient: true })
     if (!car.alive) return { ok: false, distM: 0, maxKmh: 0, avgKmh: 0, sec: 0, nudges: 0 }
     const q = [0, -Math.sin(heading / 2), 0, Math.cos(heading / 2)]
     e.alive.place(car, [sx, gy + 4, sz], q)
@@ -493,7 +493,7 @@ const plainDrive = async () => {
         nudges++; stuckSec = 0; paceAt = performance.now()
         const nx = sx + (bestAlong + 400) * ux, nz = sz + (bestAlong + 400) * uz
         const ny = Math.round(e.ground(nx / 10, nz / 10) * 10) + 6
-        car = await e.alive.spawn(e.fineCar([Math.round(nx), ny, Math.round(nz)]))
+        car = await e.alive.spawn({ ...e.fineCar([Math.round(nx), ny, Math.round(nz)]), ambient: true })
         if (!car.alive) break
         e.alive.place(car, [nx, ny + 4, nz], q)
         e.alive.mount(car)
@@ -568,11 +568,111 @@ const plainDrive = async () => {
   return { ...res, firstHalfTotal, secondHalfTotal, checkpoints }
 }
 
+/**
+ * High-speed drive leg (~2 km at 110-150 km/h) down Van Ness Ave to keep exercising streaming, far-model eviction,
+ * and 1 km street-life square eviction at fast driving speeds (#255).
+ */
+const fastDrive = async () => {
+  phase = 'fast drive 2km'
+  const res = await page.evaluate(async () => {
+    const e = globalThis.engine
+    if (e.alive.riding) e.alive.mount(null)
+    const A = [506357, 658309], B = [511392, 689345]
+    const vx = B[0] - A[0], vz = B[1] - A[1], L = Math.hypot(vx, vz)
+    const ux = vx / L, uz = vz / L
+    const heading = Math.atan2(uz, ux)
+    const startX = A[0] + ux * 1500, startZ = A[1] + uz * 1500
+    globalThis.__driveM = 0
+    e.me.walk(false)
+    Object.assign(e.pose, { x: startX / 10, y: Math.max(e.ground(startX / 10, startZ / 10), 2) + 4, z: startZ / 10, yaw: Math.atan2(ux, -uz), pitch: 0 })
+    e.me.walk(true)
+    await new Promise((r) => setTimeout(r, 1800))
+    for (let w = 0; w < 20 && e.street.roads(startX, startZ, 1200).length === 0; w++) await new Promise((r) => setTimeout(r, 150))
+    let sx = startX, sz = startZ, bestD = Infinity
+    for (const r of e.street.roads(startX, startZ, 1200)) {
+      if (r.open !== true || !r.line || r.line.length < 4) continue
+      const dx = r.line[2] - r.line[0], dz = r.line[3] - r.line[1], rl = Math.hypot(dx, dz) || 1
+      if ((dx * ux + dz * uz) / rl < 0.85) continue
+      const d = Math.hypot(r.line[0] - startX, r.line[1] - startZ)
+      if (d < bestD) { bestD = d; sx = r.line[0]; sz = r.line[1] }
+    }
+    const gy = Math.round(e.ground(sx / 10, sz / 10) * 10) + 5
+    let car = await e.alive.spawn({ ...e.fineCar([Math.round(sx), gy, Math.round(sz)]), ambient: true })
+    if (!car.alive) return { ok: false, distM: 0, maxKmh: 0, sec: 0, nudges: 0 }
+    const q = [0, -Math.sin(heading / 2), 0, Math.cos(heading / 2)]
+    e.alive.place(car, [sx, gy + 4, sz], q)
+    e.alive.mount(car)
+    for (let waitW = 0; waitW < 30 && !e.alive.where(car); waitW++) await new Promise((r) => setTimeout(r, 100))
+    e.input.hold('KeyW', true)
+    e.input.hold('ShiftLeft', true)
+    // Rolling highway-entry speed (~125 km/h) so phone headless FPS drives ~2 km at 110-150 km/h through traffic.
+    e.alive.kick(car, [ux * 350, 0, uz * 350])
+    let maxKmh = 0, along = 0, bestAlong = 0, stuckSec = 0, nudges = 0, boostAt = performance.now()
+    const tStart = performance.now()
+    while (along < 20_000 && performance.now() - tStart < 75_000) {
+      if (!car.alive) {
+        nudges++; stuckSec = 0; boostAt = performance.now()
+        const nx = sx + (bestAlong + 450) * ux, nz = sz + (bestAlong + 450) * uz
+        const ny = Math.round(e.ground(nx / 10, nz / 10) * 10) + 6
+        car = await e.alive.spawn({ ...e.fineCar([Math.round(nx), ny, Math.round(nz)]), ambient: true })
+        if (!car.alive) break
+        e.alive.place(car, [nx, ny + 4, nz], q)
+        e.alive.mount(car)
+        for (let waitW = 0; waitW < 20 && !e.alive.where(car); waitW++) await new Promise((r) => setTimeout(r, 100))
+        e.alive.kick(car, [ux * 420, 0, uz * 420])
+        continue
+      }
+      const w = e.alive.where(car)
+      if (!w) { await new Promise((r) => setTimeout(r, 100)); continue }
+      const kmh = Math.abs(e.alive.telemetry?.kmh ?? 0)
+      if (kmh > maxKmh) maxKmh = kmh
+      const relX = w.at[0] - sx, relZ = w.at[2] - sz
+      along = relX * ux + relZ * uz
+      globalThis.__driveM = Math.max(0, Math.round(along / 10))
+      const lat = relX * (-uz) + relZ * ux
+      const progressed = along > bestAlong + 15
+      if (along > bestAlong) bestAlong = along
+      const tx = sx + (along + 350) * ux, tz = sz + (along + 350) * uz
+      const dx = tx - w.at[0], dz = tz - w.at[2], dl = Math.hypot(dx, dz) || 1
+      const cross = w.front[0] * (dz / dl) - w.front[2] * (dx / dl)
+      e.input.hold('KeyD', cross > 0.04)
+      e.input.hold('KeyA', cross < -0.04)
+      const now = performance.now()
+      if ((!progressed && now - tStart > 1200) || Math.abs(lat) > 140) {
+        stuckSec += Math.abs(lat) > 140 ? 0.45 : 0.1
+        if (stuckSec >= 0.6) {
+          stuckSec = 0; nudges++; boostAt = now
+          const nx = sx + (bestAlong + 500) * ux, nz = sz + (bestAlong + 500) * uz
+          const ny = Math.round(e.ground(nx / 10, nz / 10) * 10) + 8
+          e.alive.place(car, [nx, ny, nz], q)
+          e.alive.kick(car, [ux * 450, 0, uz * 450])
+        }
+      } else {
+        stuckSec = 0
+        if (kmh < 130 && now - boostAt > 1200) {
+          boostAt = now
+          e.alive.kick(car, [ux * 450, 0, uz * 450])
+        }
+      }
+      await new Promise((r) => setTimeout(r, 100))
+    }
+    e.input.hold('KeyW', false); e.input.hold('ShiftLeft', false); e.input.hold('KeyA', false); e.input.hold('KeyD', false)
+    if (e.alive.riding) e.alive.mount(null)
+    if (car.alive) e.alive.vanish(car)
+    globalThis.__driveM = null
+    return { ok: true, distM: Math.round(bestAlong / 10), maxKmh: Math.round(maxKmh), sec: Math.round((performance.now() - tStart) / 100) / 10, nudges }
+  })
+  console.log(`  fast drive: ${res.distM} m down Van Ness Ave in ${res.sec} s, peak ${res.maxKmh} km/h (${res.nudges} traffic clearances)`)
+  say(samples.at(-1))
+  return res
+}
+
 const laps = Math.max(1, Math.round((minutes * 60) / 62))
 let rockets = 0, opened = 0, crashes0 = await page.evaluate(() => globalThis.engine.recorder?.summary?.().crashes ?? 0)
 const before = samples.at(-1)
-console.log(`\n1 plain 3 km drive (40-100 km/h, no rockets) + ${laps} laps of about a minute`)
+console.log(`\n1 plain 3 km drive (40-100 km/h, no rockets) + 1 fast 2 km drive (110-150 km/h) + ${laps} laps of about a minute`)
 const distanceDrive = await plainDrive()
+const highSpeedDrive = await fastDrive()
 for (let lap = 0; lap < laps && !errors.includes('the page crashed'); lap++) {
   phase = `lap ${lap + 1} drive`
   const car = await getIn(PLACES[lap % PLACES.length])
@@ -615,7 +715,7 @@ const told = await page.evaluate(() => { const e = globalThis.engine, s = e.reco
 const KEYS = ['totalBytes', 'wasm', 'wasmPage', 'wasmWorkers', 'jsNonWasm', 'js', 'jsPage', 'jsWorkers', 'gpuBytes', 'gpuBufferBytes', 'gpuTextureBytes', 'gpuBuffers', 'gpuTextures', 'gpuDropped', 'gpuDroppedBytes', 'canvasBytes', 'canvases', 'nodes', 'workers', 'rendererRss', 'gpuRss', 'w_squares', 'w_bodies', 'w_rubble', 'w_cells', 'w_burning', 'w_dropping', 'w_living', 'w_ambientLiving', 'w_cars', 'w_tilesHeld', 'w_tileBytes', 'w_sectors', 'w_edits', 'w_rockets']
 const BYTES = new Set(['totalBytes', 'wasm', 'wasmPage', 'wasmWorkers', 'jsNonWasm', 'js', 'jsPage', 'jsWorkers', 'gpuBytes', 'gpuBufferBytes', 'gpuTextureBytes', 'gpuDroppedBytes', 'canvasBytes', 'rendererRss', 'gpuRss', 'w_tilesHeld', 'w_tileBytes'])
 const last = samples.at(-1)
-const summary = { minutes, laps, distanceDrive, rockets, settingsOpened: opened, crashes: (told?.crashes ?? 0) - crashes0, device, told, errors, rows: {}, top, peak, workers: last?.perWorker ?? [] }
+const summary = { minutes, laps, distanceDrive, highSpeedDrive, rockets, settingsOpened: opened, crashes: (told?.crashes ?? 0) - crashes0, device, told, errors, rows: {}, top, peak, workers: last?.perWorker ?? [] }
 console.log(`\n${'what'.padEnd(18)}${'before play'.padStart(13)}${'most'.padStart(13)}${'at (s)'.padStart(9)}${'settled'.padStart(13)}`)
 for (const k of KEYS) {
   const has = samples.filter((s) => typeof s[k] === 'number')
@@ -630,7 +730,7 @@ console.log(`\nand when the GPU held the most (${mb(peak.bytes)} MB at ${peak.t}
 for (const [label, count, bytes] of peak.top) console.log(`  ${mb(bytes).padStart(8)} MB  ${String(count).padStart(4)} x ${label}`)
 console.log('\nworkers at the end:')
 for (const w of summary.workers) console.log(`  ${w.url.padEnd(28)} wasm ${w.wasm.map(mb).join(' + ') || '-'} MB, heap ${mb(w.heap)} MB, typed arrays ${mb(w.backing)} MB`)
-console.log(`\n${distanceDrive.distM} m fast drive (peak ${distanceDrive.maxKmh} km/h), ${rockets} rockets, Settings opened ${opened} times, ${summary.crashes} crashes heard; ${JSON.stringify(told)}`)
+console.log(`\n${distanceDrive.distM} m plain drive (avg ${distanceDrive.avgKmh} km/h), ${highSpeedDrive.distM} m fast drive (peak ${highSpeedDrive.maxKmh} km/h), ${rockets} rockets, Settings opened ${opened} times, ${summary.crashes} crashes heard; ${JSON.stringify(told)}`)
 writeFileSync(join(out, 'samples.jsonl'), samples.map((s) => JSON.stringify(s)).join('\n') + '\n')
 writeFileSync(join(out, 'summary.json'), JSON.stringify(summary, null, 2))
 console.log(`written to ${out}`)
@@ -641,6 +741,7 @@ if (guard) {
   const r = summary.rows
   check(rockets >= 4 && opened >= 2, `the play was played (${rockets} rockets, Settings opened ${opened} times)`)
   check(distanceDrive.distM >= 2600 && distanceDrive.avgKmh >= 40 && distanceDrive.avgKmh <= 105, `plain drive covered ~3 km at 40-100 km/h with no rockets (${distanceDrive.distM} m, avg ${distanceDrive.avgKmh} km/h, peak ${distanceDrive.maxKmh} km/h)`)
+  check(highSpeedDrive.distM >= 1500 && highSpeedDrive.maxKmh >= 110, `fast drive covered at least 1500 m at >= 110 km/h (${highSpeedDrive.distM} m, peak ${highSpeedDrive.maxKmh} km/h)`)
   if (distanceDrive.firstHalfTotal !== null && distanceDrive.secondHalfTotal !== null) {
     check(distanceDrive.secondHalfTotal <= distanceDrive.firstHalfTotal * 1.15 + 48 * MB,
       `plain-drive memory settles rather than rising with distance (0.5-1.5 km median ${mb(distanceDrive.firstHalfTotal)} MB -> 1.8-3.0 km median ${mb(distanceDrive.secondHalfTotal)} MB)`)
@@ -653,7 +754,8 @@ if (guard) {
   check(r.gpuBytes.settled <= r.gpuBytes.before * (1 + BUDGET.back), `GPU buffers and textures come back to within ${Math.round(BUDGET.back * 100)}% of before the play (${mb(r.gpuBytes.before)} MB before, ${mb(r.gpuBytes.settled)} MB after)`)
   check(r.gpuDropped.settled <= BUDGET.dropped, `GPU objects are destroyed, not left for a collection (${r.gpuDropped.settled} dropped, ${mb(r.gpuDroppedBytes.settled)} MB; at most ${BUDGET.dropped})`)
   if (r.w_squares) check(r.w_squares.most <= BUDGET.streetSquares, `held street-life squares at most ${BUDGET.streetSquares} (most ${r.w_squares.most} at ${r.w_squares.mostAt} s, ${r.w_squares.mostPhase})`)
-  if (r.w_ambientLiving) check(r.w_ambientLiving.most <= BUDGET.living, `live ambient vehicles at most ${BUDGET.living} (most ${r.w_ambientLiving.most} at ${r.w_ambientLiving.mostAt} s; total living ${r.w_living?.most ?? '-'})`)
+  if (r.w_living) check(r.w_living.most <= BUDGET.living, `live vehicles (including abandoned driven street cars) at most ${BUDGET.living} (most ${r.w_living.most} at ${r.w_living.mostAt} s, ambient most ${r.w_ambientLiving?.most ?? '-'})`)
+  if (r.w_ambientLiving) check(r.w_ambientLiving.most <= BUDGET.living, `live ambient vehicles at most ${BUDGET.living} (most ${r.w_ambientLiving.most} at ${r.w_ambientLiving.mostAt} s)`)
   if (r.w_bodies) check(r.w_bodies.most <= BUDGET.bodies, `live loose bodies at most ${BUDGET.bodies} (most ${r.w_bodies.most} at ${r.w_bodies.mostAt} s)`)
   if (r.w_burning) check(r.w_burning.most <= BUDGET.burning, `burning static cells at most ${BUDGET.burning} (most ${r.w_burning.most} at ${r.w_burning.mostAt} s)`)
 }
