@@ -873,12 +873,29 @@ export function living(o: {
     }
     return out
   }
+  /**
+   * Where whoever gets off a thing stands, as the eye (metres): beside its right side and then its left, past half its
+   * width across its front (#333), at their own height over the road it stands on, whatever the driving camera was
+   * doing; on top of it if both sides are walled.
+   */
+  const offAt = (thing: Thing, at: { at: readonly number[]; front: readonly number[] }): [number, number, number] => {
+    const across = ((thing.motor.front & 3) < 2 ? thing.size[2] : thing.size[0]) / M / 2 + 1.2
+    const standing = (x: number, z: number) => Math.max(o.ground(x, z) + 1.7, at.at[1] / M + 1.0)
+    for (const side of [1, -1]) {
+      const x = at.at[0] / M - at.front[2] * across * side, z = at.at[2] / M + at.front[0] * across * side, y = standing(x, z)
+      // Clear from the eye down to the knees (a body is 1.4 m tall, its eye 1.65 m over its feet).
+      let clear = true
+      for (let dy = 0; dy <= 1.2 && clear; dy += 0.3) clear = !stands(x * M, (y - dy) * M, z * M)
+      if (clear) return [x, y, z]
+    }
+    return [at.at[0] / M, (at.at[1] + thing.size[1]) / M + 1.7, at.at[2] / M]
+  }
   const mount = (thing: Thing | null) => {
     if (riding && riding !== thing) {
       // Set down beside it, a little above the ground.
       tell(riding, 0, 0, 0)
       const at = where(riding)
-      if (at) { o.pose.x = at.at[0] / M - at.front[2] * (riding.size[2] / M / 2 + 1.2); o.pose.z = at.at[2] / M + at.front[0] * (riding.size[2] / M / 2 + 1.2); o.pose.y = Math.max(o.pose.y, o.ground(o.pose.x, o.pose.z) + 1.7) }
+      if (at) { const off = offAt(riding, at); o.pose.x = off[0]; o.pose.y = off[1]; o.pose.z = off[2] }
     }
     const was = riding
     if (was && was !== thing) setLamps(was, (was.controls ?? 'drive') === 'drive' ? [0, 0, 0, was.motor.front + 1] : undefined)
@@ -944,10 +961,12 @@ export function living(o: {
     get rider() {
       const at = riding && where(riding)
       if (!riding || !at) return null
-      const off = turned(at.rot, riding.seat ?? [0, -3, 0])
+      // On the seat where the body is now (its middle of mass is where the core found it, not the box's middle, #333).
+      const seat = riding.seats?.[0] && placeOf(riding, riding.seats[0])
+      const off = seat ? null : turned(at.rot, riding.seat ?? [0, -3, 0])
       const lf = FRONTS[riding.motor.front] ?? FRONTS[0]
       return {
-        at: [at.at[0] + off[0], at.at[1] + off[1], at.at[2] + off[2]] as [number, number, number],
+        at: seat ?? [at.at[0] + off![0], at.at[1] + off![1], at.at[2] + off![2]] as [number, number, number],
         yaw: Math.atan2(at.front[0], -at.front[2]),
         localYaw: Math.atan2(lf[0], -lf[2]),
         frame: [...at.rot] as [number, number, number, number],
