@@ -912,7 +912,10 @@ export function living(o: {
    */
   const offAt = (thing: Thing, at: { at: readonly number[]; front: readonly number[] }): [number, number, number] => {
     const across = ((thing.motor.front & 3) < 2 ? thing.size[2] : thing.size[0]) / M / 2 + 1.2
-    const standing = (x: number, z: number) => Math.max(o.ground(x, z) + 1.7, at.at[1] / M + 1.0)
+    const standing = (x: number, z: number) => {
+      const g = o.ground(x, z)
+      return g > at.at[1] / M + 3.0 ? at.at[1] / M + 1.0 : Math.max(g + 1.7, at.at[1] / M + 1.0)
+    }
     for (const side of [1, -1]) {
       const x = at.at[0] / M - at.front[2] * across * side, z = at.at[2] / M + at.front[0] * across * side, y = standing(x, z)
       // Clear from the eye down to the knees (a body is 1.4 m tall, its eye 1.65 m over its feet).
@@ -1546,7 +1549,9 @@ export function living(o: {
         // Not through a wall (#367), as the eye on foot (person.ts `clearWay`): from over the thing's middle out to where
         // the eye would ride, as far as the way is clear; in at once, out again slowly. Driven beside house fronts the
         // eye was inside them for 70 frames of 166, and a frame drawn from inside a wall took 50 ms.
-        const head = [at.at[0], at.at[1] + riding.size[1] / 2 + 6, at.at[2]], wantY = Math.max(at.at[1] + (high - look[1] * back) * M, o.ground(at.at[0] / M - look[0] * back, at.at[2] / M - look[2] * back) * M + 4)
+        const head = [at.at[0], at.at[1] + riding.size[1] / 2 + 6, at.at[2]]
+        const surfG = o.ground(at.at[0] / M - look[0] * back, at.at[2] / M - look[2] * back) * M
+        const wantY = Math.max(at.at[1] + (high - look[1] * back) * M, surfG > at.at[1] + 25 ? -1e9 : surfG + 4)
         const off = [-look[0] * back * M, wantY - head[1], -look[2] * back * M], free = clearWay(stands, head, off)
         // Where the thing will be in a third of a second, by how it moved since the last frame.
         const going = was && dt > 0 ? [(head[0] - was[0]) / dt * AHEAD, (head[2] - was[2]) / dt * AHEAD] : [0, 0], far = Math.hypot(going[0], going[1])

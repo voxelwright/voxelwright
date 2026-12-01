@@ -425,6 +425,7 @@ export interface TunnelCheckRoad {
   readonly key: string
   readonly flags: number
   readonly tunnel?: boolean
+  readonly excavatedTunnel?: boolean
   readonly layer?: number
   readonly highway?: string
   readonly next: readonly string[]
@@ -443,7 +444,8 @@ export function isClosedTunnelApproach(
 ): boolean {
   // Only apply to one-way roads (two-way streets can turn around cleanly; one-way freeway approaches cannot).
   if ((road.flags & 1) === 0) return false
-  if (road.tunnel || (road.layer ?? 0) < 0) return true
+  const isClosed = (r: TunnelCheckRoad) => !r.excavatedTunnel && (r.tunnel || (r.layer ?? 0) < 0)
+  if (isClosed(road)) return true
   if (!road.next.length) return false
   let sawTunnel = false
   const visited = new Set<string>([road.key])
@@ -455,7 +457,7 @@ export function isClosedTunnelApproach(
       const n = getRoad(nk)
       // Unloaded frontier (e.g. Golden Gate Bridge heading into Marin): NOT a closed tunnel dead-end!
       if (!n) return false
-      if (n.tunnel || (n.layer ?? 0) < 0) {
+      if (isClosed(n)) {
         sawTunnel = true
         continue
       }
@@ -475,6 +477,7 @@ export interface DeadEndCheckRoad {
   readonly next: readonly string[]
   readonly blocked?: boolean
   readonly tunnel?: boolean
+  readonly excavatedTunnel?: boolean
   readonly layer?: number
   readonly open?: boolean | null
 }
@@ -498,7 +501,7 @@ export function isDeadEndApproach(
     const st = state.get(r.key)
     if (st === 1) return true
     if (st === 2) return false
-    if (r.blocked || r.tunnel || (r.layer ?? 0) < 0) {
+    if (r.blocked || (!r.excavatedTunnel && (r.tunnel || (r.layer ?? 0) < 0))) {
       state.set(r.key, 2)
       return false
     }

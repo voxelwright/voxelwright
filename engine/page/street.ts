@@ -62,6 +62,7 @@ export interface Ground {
   feet_at(x: number, z: number): number
   ground_at(x: number, z: number): number
   bay_bridge_y?(x: number, z: number, layer: number): number
+  bay_tunnel_y?(x: number, z: number): number
   world_kind(x: number, y: number, z: number): number
   world_under?(x: number, y: number, z: number, depth: number): number
   top_at?(x: number, z: number): number
@@ -92,7 +93,7 @@ export interface CrowdAiStats {
 }
 
 type Ring = Float64Array
-interface Road { key: string; way: number; a: number; b: number; lanes: number; flags: number; next: string[]; ctl: number; cls: number; wired: boolean; blocked: boolean; p: Ring; cum: Ring; len: number; open: boolean | null; weight: number; mx: number; mz: number; railShift?: number; highway?: string; bridge?: boolean; tunnel?: boolean; layer: number; hasBridge?: boolean }
+interface Road { key: string; way: number; a: number; b: number; lanes: number; flags: number; next: string[]; ctl: number; cls: number; wired: boolean; blocked: boolean; p: Ring; cum: Ring; len: number; open: boolean | null; weight: number; mx: number; mz: number; railShift?: number; highway?: string; bridge?: boolean; tunnel?: boolean; excavatedTunnel?: boolean; layer: number; hasBridge?: boolean }
 interface Slot { x: number; z: number; yaw: number; mapped: boolean; seed: number; key: string; square: string; y?: number; pitch?: number; ok?: boolean }
 interface Line { p: Ring; cum: Ring; len: number; seed: number; lights?: { s: number; node: number; dx: number; dz: number }[] }
 interface Look { size: [number, number, number]; per: number; low: [number, number, number]; palette: number[]; runs: string; roles?: string[] }
@@ -800,9 +801,9 @@ export function street(o: {
           const end = Math.min(s.roads.length, roadIdx + 64)
           for (; roadIdx < end; roadIdx++) {
             const r = s.roads[roadIdx]
-            const [way, a, b, lanes, flags, next, ctl] = r as [number, number, number, number, number, number[], number]
-            const { p, cum, len } = line(r as number[], 7)
-            if (len < 1) continue
+            let [way, a, b, lanes, flags, next, ctl] = r as [number, number, number, number, number, number[], number]
+            let geom = line(r as number[], 7)
+            if (geom.len < 1) continue
             const key = `${way}/${a}/${b}`, nexts: string[] = []
             for (let i = 0; i < next.length; i += 2) nexts.push(`${next[i]}/${b}/${next[i + 1]}`)
             const tag = rtags[String(way)]
@@ -810,6 +811,29 @@ export function street(o: {
             const bridge = !!(tag?.bridge && tag.bridge !== 'no' && tag.bridge !== 'None')
             const tunnel = !!(tag?.tunnel && tag.tunnel !== 'no' && tag.tunnel !== 'None')
             const layer = Number(tag?.layer ?? 0) || 0
+            // Excavated twin-bore Broadway Tunnel (OSM way 8921175): split westbound into North bore and
+            // eastbound into South bore, with smooth approach/exit flares in the open portal plazas (#352).
+            let excavatedTunnel = false
+            if (o.land.bay_tunnel_y) {
+              const bwPt = (d: number, w: number): [number, number] => [
+                518304.0 + d * -0.9859887 + w * 0.1668122,
+                665182.6 + d * 0.1668122 + w * 0.9859887,
+              ]
+              if (way === 8921175) {
+                excavatedTunnel = true
+                lanes = 1
+                flags |= 1
+                const wb = geom.p[0] > geom.p[geom.p.length - 2]
+                geom = wb
+                  ? line([...bwPt(3, -48.5), ...bwPt(80, -44), ...bwPt(5760, -41), ...bwPt(5860, -42.5)], 0)
+                  : line([...bwPt(5860, 41), ...bwPt(5760, 41), ...bwPt(80, 44), ...bwPt(3, 44)], 0)
+              } else if (way === 26938401 && b === 65364716) {
+                geom = line([geom.p[0], geom.p[1], ...bwPt(6350, -29), ...bwPt(6050, 0), ...bwPt(5860, 24.5)], 0)
+              } else if (way === 133376103 && a === 295186045) {
+                geom = line([...bwPt(3, 27.5), ...bwPt(-65, -2), geom.p[geom.p.length - 2], geom.p[geom.p.length - 1]], 0)
+              }
+            }
+            const { p, cum, len } = geom
             const isMotorway = highway === 'motorway'
             const isRamp = highway === 'motorway_link'
             // How many cars it carries, per cell of its length: by its class (sf/life.py: service, residential, tertiary,
@@ -819,8 +843,8 @@ export function street(o: {
             along(p, cum, len / 2, mid)
             // Close unexcavated tunnels (layer < 0 or tunnel=yes) via `open = false` (not `blocked`, which is reserved for
             // dynamic blast craters and drives `activeCongested` detour routing) (#228).
-            const closedTunnel = tunnel || layer < 0
-            const road: Road = { key, way, a, b, lanes: Math.max(1, Math.min(4, lanes)), flags, next: nexts, ctl: isMotorway || isRamp ? 0 : ctl, cls, wired: (flags & 8) !== 0, blocked: false, p, cum, len, open: closedTunnel ? false : null, weight, mx: mid.x, mz: mid.z, highway, bridge, tunnel, layer, hasBridge: bridge || layer > 0 ? true : undefined }
+            const closedTunnel = !excavatedTunnel && (tunnel || layer < 0)
+            const road: Road = { key, way, a, b, lanes: Math.max(1, Math.min(4, lanes)), flags, next: nexts, ctl: isMotorway || isRamp ? 0 : ctl, cls, wired: (flags & 8) !== 0, blocked: false, p, cum, len, open: closedTunnel ? false : null, weight, mx: mid.x, mz: mid.z, highway, bridge, tunnel, excavatedTunnel: excavatedTunnel || undefined, layer, hasBridge: bridge || layer > 0 ? true : undefined }
             roads.set(key, road)
             rec.roadList.push(road)
             let from = roadsFrom.get(a); if (!from) roadsFrom.set(a, from = []); from.push(road)
@@ -2658,21 +2682,31 @@ export function street(o: {
     for (const s of o.cuts ?? []) if (Math.abs(s.at[0] - x) < s.radius + 60 && Math.abs(s.at[2] - z) < s.radius + 60) return true
     return false
   }
+  /** Elevation of an excavated underground tunnel roadbed at `(x, z)` (#352). */
+  const tunnelSurfaceAt = (r: Road | null | undefined, x: number, z: number): number => {
+    if (!o.land.bay_tunnel_y || !r?.excavatedTunnel) return -1_000_000_000
+    const ty = o.land.bay_tunnel_y(Math.round(x), Math.round(z))
+    return ty > -1_000_000 ? ty : -1_000_000_000
+  }
   /** Elevation of a road surface at `(x, z)` accounting for elevated highway bridges & untagged overpasses (#228). */
   const bridgeSurfaceAt = (r: Road | null | undefined, x: number, z: number): number => {
     if (!o.land.bay_bridge_y || !r || r.tunnel || r.hasBridge === false) return -1_000_000_000
     const by = o.land.bay_bridge_y(Math.round(x), Math.round(z), r.layer)
     return by > -1_000_000 ? by : -1_000_000_000
   }
+  const specialSurfaceAt = (r: Road | null | undefined, x: number, z: number): number => {
+    const ty = tunnelSurfaceAt(r, x, z)
+    return ty > -1_000_000 ? ty : bridgeSurfaceAt(r, x, z)
+  }
   const roadSurfaceAt = (r: Road | null | undefined, x: number, z: number): number => {
-    const by = bridgeSurfaceAt(r, x, z)
-    return by > -1_000_000 ? by : feetAt(x, z)
+    const sy = specialSurfaceAt(r, x, z)
+    return sy > -1_000_000 ? sy : feetAt(x, z)
   }
   const wheelAt = (x: number, z: number, r?: Road | null, r2?: Road | null) => {
     let f = roadSurfaceAt(r, x, z)
     if (r2 && r2 !== r) {
-      const b2 = bridgeSurfaceAt(r2, x, z)
-      if (b2 > f) f = b2
+      const s2 = specialSurfaceAt(r2, x, z)
+      if (s2 > -1_000_000 && (r2.excavatedTunnel || s2 > f)) f = s2
     }
     const ix = Math.round(x), iz = Math.round(z)
     if (!changedNear(x, z)) return f
@@ -2683,8 +2717,8 @@ export function street(o: {
   /** Exact surface height under a wheel ray using `floor` cell coordinates and `world_under`, matching `living.rs::ray`. */
   const roadAt = (x: number, z: number, fromY?: number, r?: Road | null) => {
     const ix = Math.floor(x), iz = Math.floor(z)
-    const by = bridgeSurfaceAt(r, x, z)
-    const base = by > -1_000_000 ? by : surfaceFoot(o.land.feet_at(ix, iz), o.land.ground_at(ix, iz))
+    const sy = specialSurfaceAt(r, x, z)
+    const base = sy > -1_000_000 ? sy : surfaceFoot(o.land.feet_at(ix, iz), o.land.ground_at(ix, iz))
     if (o.land.world_under) {
       const top = fromY !== undefined ? Math.floor(fromY) : base + 12
       const hit = o.land.world_under(ix, top, iz, 36)
@@ -2696,10 +2730,10 @@ export function street(o: {
     for (let y = base - 2; y >= base - 30; y--) if (o.land.world_kind(ix, y, iz)) return y + 1
     return base
   }
-  /** Whether main-core ground (or an elevated bridge deck) is loaded at `(x, z)` (`ground_at <= -25` is unloaded `BED = -30`, #255). */
+  /** Whether main-core ground (or an elevated bridge/tunnel deck) is loaded at `(x, z)` (`ground_at <= -25` is unloaded `BED = -30`, #255). */
   const hasLoadedGround = (x: number, z: number, r?: Road | null, r2?: Road | null): boolean => {
-    if (bridgeSurfaceAt(r, x, z) > -1_000_000) return true
-    if (r2 && r2 !== r && bridgeSurfaceAt(r2, x, z) > -1_000_000) return true
+    if (specialSurfaceAt(r, x, z) > -1_000_000) return true
+    if (r2 && r2 !== r && specialSurfaceAt(r2, x, z) > -1_000_000) return true
     const g = o.land.ground_at(Math.round(x), Math.round(z))
     return Number.isFinite(g) && g > -25
   }
@@ -3287,6 +3321,7 @@ export function street(o: {
    */
   const railShiftOf = (r: Road): number => {
     if (r.railShift !== undefined) return r.railShift
+    if (r.tunnel || r.layer < 0) { r.railShift = 0; return 0 }
     if (!tramLines.length) return 0
     const base0 = (r.flags & 1 ? (0 - (r.lanes - 1) / 2) * 33 : 0.5 * 33)
     const S0 = { x: 0, z: 0, tx: 0, tz: 0 }
@@ -3351,10 +3386,10 @@ export function street(o: {
         const s = curS + (segSpan * k) / steps
         lanePoint(cur, curLane, s, W)
         const cx = W.x - W.tz * shift, cz = W.z + W.tx * shift
-        const by = bridgeSurfaceAt(cur, cx, cz)
-        const gy = by > -1_000_000 ? by : o.land.ground_at(Math.round(cx), Math.round(cz))
+        const sy = specialSurfaceAt(cur, cx, cz)
+        const gy = sy > -1_000_000 ? sy : o.land.ground_at(Math.round(cx), Math.round(cz))
         if (gy <= -25) return false
-        if (by <= -1_000_000 && o.land.feet_at(Math.round(cx), Math.round(cz)) - gy > 30) return false
+        if (sy <= -1_000_000 && o.land.feet_at(Math.round(cx), Math.round(cz)) - gy > 30) return false
         const wy = Math.floor(gy + 8)
         for (const side of [0, -halfW, halfW]) {
           const sx = cx - W.tz * side, sz = cz + W.tx * side
@@ -3380,20 +3415,25 @@ export function street(o: {
     return true
   }
   const open = (r: Road) => {
-    if (r.blocked || r.tunnel || r.layer < 0) return false
+    if (r.blocked || (!r.excavatedTunnel && (r.tunnel || r.layer < 0))) return false
     if (r.open !== null) return r.open
     if (probes <= 0) return false
     probes--
     // Verify centerline and full lane width (±0.9 m) across the entire segment including its endpoint `s = r.len`
     // against roofs and solid building walls; never cache `open = true` while a tile is unloaded (`ground_at <= -25` BED = -30) (#129).
-    // On elevated bridge decks (`bay_bridge_y`), check clearance and grade along the bridge deck rather than bare-earth DEM (#228).
+    // On elevated bridge decks (`bay_bridge_y`) and excavated tunnels (`bay_tunnel_y`), check clearance along the deck/bore (#228, #352).
     const steps = Math.max(1, Math.ceil(r.len / 20))
     let sawBridge = r.hasBridge === true
-    const checkSpot = (x: number, z: number, knownBy?: number): 'ok' | 'unloaded' | 'blocked' => {
+    const checkSpot = (x: number, z: number, knownSy?: number): 'ok' | 'unloaded' | 'blocked' => {
       const ix = Math.round(x), iz = Math.round(z)
       const g = o.land.ground_at(ix, iz)
       if (g <= -25) return 'unloaded'
-      const by = knownBy !== undefined ? knownBy : bridgeSurfaceAt(r, x, z)
+      const ty = r.excavatedTunnel ? (knownSy !== undefined ? knownSy : tunnelSurfaceAt(r, x, z)) : -1_000_000_000
+      if (ty > -1_000_000) {
+        if (isSolidBuildingMat(o.land.world_kind(Math.floor(x), ty + 8, Math.floor(z)) & 15)) return 'blocked'
+        return 'ok'
+      }
+      const by = !r.excavatedTunnel && knownSy !== undefined ? knownSy : bridgeSurfaceAt(r, x, z)
       if (by > -1_000_000) {
         sawBridge = true
         if (isSolidBuildingMat(o.land.world_kind(Math.floor(x), by + 8, Math.floor(z)) & 15)) return 'blocked'
@@ -3405,23 +3445,23 @@ export function street(o: {
     }
     // Trimming `r.lanes` on a one-way road shifts its symmetric `laneOff`, so re-verify until stable.
     const stepLen = r.len / steps
-    const checkCrossSlope = !r.bridge && (r.highway === 'motorway' || r.highway === 'motorway_link' || r.highway === 'primary' || r.highway === 'primary_link' || r.highway === 'secondary' || !r.highway)
+    const checkCrossSlope = !r.bridge && !r.excavatedTunnel && (r.highway === 'motorway' || r.highway === 'motorway_link' || r.highway === 'primary' || r.highway === 'primary_link' || r.highway === 'secondary' || !r.highway)
     for (let attempt = 0; attempt < 4; attempt++) {
       let openLanes = r.lanes
       let prevCenterY: number | null = null
       for (let k = 0; k <= steps; k++) {
         const s = (r.len * k) / steps
         along(r.p, r.cum, s, P)
-        const by = bridgeSurfaceAt(r, P.x, P.z)
-        const centerState = checkSpot(P.x, P.z, by)
+        const sy = specialSurfaceAt(r, P.x, P.z)
+        const centerState = checkSpot(P.x, P.z, sy)
         if (centerState === 'unloaded') return false
         if (centerState === 'blocked') { r.open = false; return false }
         // Reject unnavigable cliff-grade paper streets (>38% longitudinal) or sheer highway embankment cut-slopes (>42% lateral).
-        const cy = by > -1_000_000 ? by : feetAt(P.x, P.z)
+        const cy = sy > -1_000_000 ? sy : feetAt(P.x, P.z)
         if (prevCenterY !== null && stepLen >= 8 && Math.abs(cy - prevCenterY) / stepLen > 0.38) {
           r.open = false; return false
         }
-        if (checkCrossSlope && by <= -1_000_000) {
+        if (checkCrossSlope && sy <= -1_000_000) {
           const gl = o.land.ground_at(Math.round(P.x - P.tz * 12), Math.round(P.z + P.tx * 12))
           const gr = o.land.ground_at(Math.round(P.x + P.tz * 12), Math.round(P.z - P.tx * 12))
           if (gl > -25 && gr > -25 && Math.abs(gl - gr) > 10) {
@@ -3463,7 +3503,7 @@ export function street(o: {
   const roadLookup = (k: string) => roads.get(k)
   const leadsToClosedTunnel = (r: Road, depth = 6) => isClosedTunnelApproach(r, roadLookup, depth)
   const leadsToDeadEnd = (r: Road, depth = 8) => isDeadEndApproach(r, roadLookup, depth)
-  const isImmediateTunnelMouth = (r: Road) => r.next.some((k) => { const n = roads.get(k); return !!n && (n.tunnel || n.layer < 0) })
+  const isImmediateTunnelMouth = (r: Road) => r.next.some((k) => { const n = roads.get(k); return !!n && !n.excavatedTunnel && (n.tunnel || n.layer < 0) })
   /** The road a vehicle takes next at a road's end: liking a straight way and a wide one; detours locally around blocked/congested outgoing roads. */
   const choose = (r: Road, kind = 'car'): Road | null => {
     let anyBlocked = false
@@ -4217,7 +4257,7 @@ export function street(o: {
           hitCrater = !!ob.isCrater
         }
       }
-      if (!r.bridge && !(r.layer > 0)) {
+      if (!r.bridge && !(r.layer > 0) && !r.excavatedTunnel) {
         const d1 = c.model.long * 0.5 + 4
         const d2 = c.model.long * 0.5 + 14
         for (const d of [d1, d2]) {

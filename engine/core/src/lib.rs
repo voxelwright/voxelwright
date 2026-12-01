@@ -417,6 +417,13 @@ pub extern "C" fn bay_bridge_y(x: i32, z: i32, layer: i32) -> i32 {
     bay::bridge_y(x, z, layer)
 }
 
+/// Excavated Broadway Tunnel driving-surface top cell (`floor_g + 1`, matching `feet_at` & `bay_bridge_y`)
+/// when `(x, z)` lies inside either drivable tunnel bore, or `i32::MIN` outside (#352).
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_tunnel_y(x: i32, z: i32) -> i32 {
+    bay::tunnel_y(x, z)
+}
+
 /// Lets go of one pack, named by where its ground starts and how far apart its samples are. Returns how many are held.
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_drop(x0: i32, z0: i32, gstep: i32) -> i32 {
