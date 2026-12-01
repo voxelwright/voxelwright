@@ -188,6 +188,11 @@ console.log('7. core-reported wheel steering angle')
     rearRolls.length === 2 && rearRolls.every((r) => r > 0.3) && frontRolls.length === 2 && frontRolls.every((r) => r === 0),
     `AWD burnout spins rears (${rearRolls.map((r) => r.toFixed(2)).join(', ')}) and locks fronts (${frontRolls.map((r) => r.toFixed(2)).join(', ')})`,
   )
+  // While the core pins them the front wheels stay still even sliding, with no burnout look (#349 review).
+  renderer.clear()
+  renderer.step(1 / 60, [{ ...wv, id: 890, fwdSpeed: 10, latSpeed: 40, throttle: 1, slip: 1, burnout: 0, pinned: true, steerRad: 0 }], () => road * M)
+  const held = (renderer.state.get(890)?.wheels ?? []).filter((_, i) => making.motor.feet[i].steers).map((w) => w.roll)
+  check(held.length === 2 && held.every((r) => r === 0), `pinned front wheels stay still in a slide (${held.map((r) => r.toFixed(3)).join(', ')})`)
   // The burnout look outlasts the core's own burnout (charge decay, rolling away): once the core lets the front wheels
   // go they roll with the road again (#349 review).
   renderer.clear()
@@ -197,8 +202,11 @@ console.log('7. core-reported wheel steering angle')
 
   // Living.ts burnout smoke and skidmarks: while the core pins the fronts (W + Space at a standstill) only the rear
   // wheels smoke and mark; as a released burnout's charge fades (W alone) the still front wheels stay clean too.
-  const fxWith = async (held) => {
+  const fxWith = async (held, speed = 0, burnout = 0.9) => {
     const tracks = [], smokes = [], lifted = new Set()
+    // How far the car has rolled since it was put down, so marks are read against where its wheels are now.
+    let start = null
+    const moved = () => { const p = pieces.get(1); return p && start !== null ? p.pos[0] - start : 0 }
     const pieces = new Map()
     const pose = { x: 0, y: 40, z: 0, yaw: 0, pitch: 0 }
     const aliveFx = live.living({
@@ -212,9 +220,9 @@ console.log('7. core-reported wheel steering angle')
       ground: () => road,
       fx: {
         day: () => 1, rain: () => 0, surface: () => 6,
-        track: (i, p, s) => { tracks.push({ i, x: p[0], s }) },
+        track: (i, p, s) => { tracks.push({ i, x: p[0] - moved(), s }) },
         lift: (i) => { lifted.add(i) },
-        smoke: (p, _v, l) => { smokes.push({ x: p[0], l }) },
+        smoke: (p, _v, l) => { smokes.push({ x: p[0] - moved(), l }) },
         sparks() {}, exhaust() {}, engine() {}, crash() {},
       },
     })
@@ -222,13 +230,15 @@ console.log('7. core-reported wheel steering angle')
     const com = making.size.map((s) => s / 2), at = [x0 + com[0], road * M + com[1], z0 + com[2]]
     pieces.set(1, { pos: [...at], rot: [0, 0, 0, 1], cell: 1, born: { id: 1, cells: 1, low: [...making.low], size: [...making.size], com: [...com], faces: new Uint32Array(0) }, destroy() {} })
     aliveFx.heard(said(1), told)
+    start = pieces.get(1).pos[0]
     const prius = await done
     aliveFx.mount(prius)
     aliveFx.heard(said(0), {
       ...told,
-      live: [{ id: 1, speed: 0, feet: 4, touches: 0, go: 1, turn: 0, rise: held.includes('Space') ? 1 : 0, aloft: false, boosting: false, launching: false, boost: 1, burnout: 0.9, detachedWheels: 0, detachedPanels: 0, frame: [0, 0, 0, 1] }],
+      live: [{ id: 1, speed, feet: 4, touches: 0, go: 1, turn: 0, rise: held.includes('Space') ? 1 : 0, aloft: false, boosting: false, launching: false, boost: 1, burnout, detachedWheels: 0, detachedPanels: 0, frame: [0, 0, 0, 1] }],
     })
-    for (let f = 0; f < 5; f++) aliveFx.frame(1 / 60)
+    // Rolling along x at `speed` cells a second (the page reads the speed from where the piece goes).
+    for (let f = 0; f < 20; f++) { pieces.get(1).pos[0] += speed / 60; aliveFx.frame(1 / 60) }
     const frontX = x0 + 35.0, rearX = x0 + 9.2
     const rearTracks = tracks.filter((t) => Math.abs(t.x - rearX) < 1)
     const frontTracks = tracks.filter((t) => Math.abs(t.x - frontX) < 1)
@@ -245,6 +255,13 @@ console.log('7. core-reported wheel steering angle')
   check(
     fadingFx.frontTracks === 0 && fadingFx.frontSmokes === 0,
     `a fading burnout leaves the front wheels clean (tracks front=${fadingFx.frontTracks}, smoke front=${fadingFx.frontSmokes}; rear ${fadingFx.rearTracks}/${fadingFx.rearSmokes})`,
+  )
+  // Rolling at 30 cells a second with throttle and handbrake: past the core's own burnout (it pins the fronts only
+  // below 18), so the rear handbrake's slip must not smoke or mark the front wheels (#349 review).
+  const rollingFx = await fxWith(['KeyW', 'Space'], 30, 0)
+  check(
+    rollingFx.frontTracks === 0 && rollingFx.frontSmokes === 0,
+    `handbrake at speed leaves the front wheels clean (tracks front=${rollingFx.frontTracks}, smoke front=${rollingFx.frontSmokes}; rear ${rollingFx.rearTracks}/${rollingFx.rearSmokes})`,
   )
 }
 

@@ -1116,8 +1116,11 @@ export function living(o: {
         const thing = things.find((t) => t.id === state.id)
         if (thing) {
           thing.state = state
-          if (thing.motor.feet.length > 0 && !(thing.motor.steer === 0 && thing.motor.upright > 0)) {
-            setVehicleSteer(state.id, state.frame[0])
+          // A rolling vehicle's LIVE frame is [steer_rad, 0, 0, 1] (#333); anything else is a real turn (a body
+          // given its own down), whose x is not a steering angle.
+          const f = state.frame
+          if (thing.motor.feet.length > 0 && !(thing.motor.steer === 0 && thing.motor.upright > 0) && f[1] === 0 && f[2] === 0 && f[3] === 1) {
+            setVehicleSteer(state.id, f[0])
           }
         }
       }
@@ -1320,10 +1323,12 @@ export function living(o: {
         const pinned = grounded && axes.rise > 0.5 && axes.go > 0.5 && Math.abs(fwdSpeed) < 18
         const launchSlip = grounded && launching ? 0.58 : 0
         const lockup = grounded && braking && Math.abs(fwdSpeed) > 35 && Math.abs(axes.go) > 0.6 ? 0.45 : 0
-        const slipRolling = Math.max(launchSlip, lockup, (slipAngle - 0.12) * 1.9 + (handbraking && horizSpeed > 24 ? 0.42 : 0))
+        const slideSlip = (slipAngle - 0.12) * 1.9
+        const slipRolling = Math.max(launchSlip, lockup, slideSlip + (handbraking && horizSpeed > 24 ? 0.42 : 0))
         slipAmt = grounded ? Math.max(0, Math.min(1, Math.max(burnout, slipRolling))) : 0
         // The burnout look belongs to the driven rear wheels; front (steering) wheels show only their own slip.
-        const slipFront = grounded ? Math.max(0, Math.min(1, slipRolling)) : 0
+        // The handbrake acts on the rear axle only, so its slip is not the front wheels' either.
+        const slipFront = grounded ? Math.max(0, Math.min(1, Math.max(launchSlip, lockup, slideSlip))) : 0
         // 6-speed gearbox + rev limiter for combustion vehicles; smooth single-speed direct-drive curve for EVs & e-scooters.
         const top = Math.max(120, riding.motor.top)
         const RATIOS = [0, 0.21, 0.36, 0.52, 0.69, 0.85, 1.06]
@@ -1484,7 +1489,7 @@ export function living(o: {
             if (!p || !grounded) { o.fx.lift(i); continue }
             // While the core holds a burnout it locks the steering (front) wheels and spins only the rear ones (#333);
             // as the burnout look fades (charge decay, partial handbrake) the fronts keep only their own slip.
-            const wheelSlip = !f.steers ? slipAmt : pinned ? 0 : burnout > 0.05 ? slipFront : slipAmt
+            const wheelSlip = !f.steers ? slipAmt : pinned ? 0 : slipFront
             const markStrength = wheelSlip > 0.14 ? Math.min(1, wheelSlip * 1.12) : 0
             if (markStrength > 0) o.fx.track(i, p, markStrength, trackCol)
             else o.fx.lift(i)

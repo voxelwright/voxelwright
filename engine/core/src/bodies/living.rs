@@ -3800,6 +3800,7 @@ pub mod tests {
             prev = live.boost_fuel;
         }
         eprintln!("tilted landing: saw_one_wheel={saw_one_wheel}, max_gain={max_gain:.3}");
+        assert!(saw_one_wheel, "the tilted landing must touch down on one wheel first, or it does not test that path");
         assert!(max_gain >= 0.10, "tilted landing touching one wheel first must still refill boost: gain={max_gain:.3}");
 
         // Case C: time spent upside down on the ground must not count as air time or award jump refill.
@@ -3945,6 +3946,32 @@ pub mod tests {
         }
     }
 
+    /// #333 counter-steer: with the rear sliding out at speed and no steering held, the assist turns the front
+    /// wheels (into the slide), and the handbrake fades it out. Without the assist `steer_rad` stays 0.
+    #[test]
+    fn counter_steer_fires_when_the_rear_slides_and_fades_with_the_handbrake() {
+        let steer_in_slide = |handbrake: f32| {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = fleet(&mut bodies, "prius", low);
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            {
+                let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                b.vel = [120.0, 0.0, 40.0];
+                b.spin = [0.0, 0.0, 0.0];
+            }
+            bodies.drive(id, 0.0, 0.0, handbrake, false, false);
+            bodies.out.clear();
+            bodies.advance(1.0 / 120.0);
+            the(&bodies, id).live.as_ref().unwrap().steer_rad
+        };
+        let free = steer_in_slide(0.0);
+        let held = steer_in_slide(1.0);
+        eprintln!("counter-steer in a slide: {free:.3} rad, with the handbrake {held:.3} rad");
+        assert!(free.abs() > 0.03, "the rear sliding at speed must bring counter-steer: {free:.3} rad");
+        assert!(held.abs() < free.abs() * 0.2, "the handbrake fades counter-steer: {held:.3} against {free:.3} rad");
+    }
+
     /// Item 10 (#307): roll-over recovery must not fire mid-tumble, and when lying on its side must roll away from
     /// the side it lies on even when steering into that side.
     #[test]
@@ -4068,6 +4095,9 @@ pub mod tests {
         assert!(bodies.drive_aux(id, 1.0, f32::NAN, f32::NAN));
         let live = the(&bodies, id).live.as_ref().unwrap();
         assert!(live.boost_ask && (live.wetness - 0.8).abs() < 1e-6 && (live.surface_grip - 1.2).abs() < 1e-6, "omitted fields keep their values: wet {} grip {}", live.wetness, live.surface_grip);
+        // A NaN boost leaves the held boost as it was too.
+        assert!(bodies.drive_aux(id, f32::NAN, f32::NAN, f32::NAN));
+        assert!(the(&bodies, id).live.as_ref().unwrap().boost_ask, "a NaN boost must not clear a held boost");
     }
 
     /// Item 6 (#333): core reports `steer_rad` in LIVE records for rolling vehicles (matching physics angle

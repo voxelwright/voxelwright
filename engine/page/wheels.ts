@@ -770,6 +770,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
     clear() {
       states.clear()
       debugView.clear()
+      clearVehicleSteer()
       active.length = 0
       lastCount = 0
     },
@@ -980,9 +981,11 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
           // Roll integration: road speed + rear burnout/drift wheelspin + handbrake rear lockup.
           // During a burnout the core pins front steering brakes and spins only the rear wheels (#333).
           let omega = fwdSpeed / Math.max(1.5, radius)
-          if (burnout > 0.05) {
+          if (pinned && foot.steers) {
+            // The core holds the steering wheels still whenever it is in a burnout, whatever the burnout look says.
+            omega = 0
+          } else if (burnout > 0.05) {
             if (!foot.steers) omega = Math.max(omega, 18 + burnout * 20)
-            else if (pinned) omega = 0
           } else if (foot.drives && slip > 0.25 && throttle > 0.35) {
             omega += slip * 12 * Math.sign(throttle)
           } else if (!foot.steers && handbrake && throttle <= 0.15) {
