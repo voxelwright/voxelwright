@@ -168,8 +168,8 @@ function holdsFiner(words: Int32Array): boolean {
   return false
 }
 
-/** A maker of sectors as the world keeps it: how many asks it has in hand, which, when each was sent, and how to let it go. */
-interface Maker { worker: Worker; busy: number; asked: Set<number>; askedAt: Map<number, number>; lose: () => void }
+/** A maker of sectors as the world keeps it: how many asks it has in hand, which, when each was sent, its last reported WASM bytes, and how to let it go. */
+interface Maker { worker: Worker; busy: number; asked: Set<number>; askedAt: Map<number, number>; wasmBytes: number; lose: () => void }
 
 export class World {
   levels: Level[]
@@ -208,10 +208,11 @@ export class World {
   /** A maker of sectors (worker.ts). One that fails is let go and another hired: what it was making is asked again. */
   private hire(): Maker {
     const worker = share(new Worker(new URL(`./worker.ts${BAY}`, import.meta.url), { type: 'module' }))
-    const slot: Maker = { worker, busy: 0, asked: new Set<number>(), askedAt: new Map<number, number>(), lose: () => {} }
+    const slot: Maker = { worker, busy: 0, asked: new Set<number>(), askedAt: new Map<number, number>(), wasmBytes: 0, lose: () => {} }
     if (this.core) worker.postMessage({ core: this.core })
     worker.onmessage = (e: MessageEvent<Answer>) => {
       if (e.data.failed) { lose(); return }
+      if (typeof e.data.wasmBytes === 'number') slot.wasmBytes = e.data.wasmBytes
       slot.busy = Math.max(0, slot.busy - 1)
       slot.asked.delete(e.data.id)
       slot.askedAt.delete(e.data.id)
@@ -357,15 +358,15 @@ export class World {
   /** The edits that reach a column of the finest box's sectors, in order. */
   reaching(sx: number, sz: number): readonly Edit[] { return this.reach[0]?.get(column(sx, sz)) ?? [] }
 
-  /** Live maker worker queue depth and oldest in-flight column ask (ms), for diagnostics. */
-  workerHealth(): { busy: number[]; maxAskMs: number } {
+  /** Live maker worker queue depth, oldest in-flight column ask (ms), and each worker's WASM linear memory bytes, for diagnostics. */
+  workerHealth(): { busy: number[]; maxAskMs: number; wasmBytes: number[] } {
     const now = performance.now()
     let maxAskMs = 0
     const busy = this.workers.map((w) => {
       for (const sent of w.askedAt.values()) { const age = now - sent; if (age > maxAskMs) maxAskMs = age }
       return w.busy
     })
-    return { busy, maxAskMs: Math.round(maxAskMs) }
+    return { busy, maxAskMs: Math.round(maxAskMs), wasmBytes: this.workers.map((w) => w.wasmBytes) }
   }
 
   /** Everything done to the world so far, in order. */

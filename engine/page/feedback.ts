@@ -162,6 +162,7 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
     if (frozen.pick?.geo?.street) parts.push(frozen.pick.geo.street)
     if (frozen.pick?.nearVehicle) parts.push(`near ${frozen.pick.nearVehicle.name}`)
     parts.push(`${frozen.keyframes.length} frames · ${frozen.anomalies.length} anomalies`)
+    if (frozen.previousCrash) parts.push('includes previous crash')
     metaLine.textContent = parts.join(' · ')
   }
 

@@ -123,7 +123,7 @@ It works under `~/.village/engine/bay/450-city-paint/`. Workers survey street wi
 | `run-paint.sh`, `paint_service.py`, `city_paint.py`, `city_panel.py`, `paint_*.py`, `facade_paint.py`, `frontage.py`, `frontage_tiles.py`, `panoramas.py` | The facade paint survey |
 | `lookaround.swift` | A probe of Apple Look Around coverage |
 | `facade_evidence.py`, `evidence_*.py` | Facade evidence from photographs |
-| `shot.mjs`, `quiet.mjs` | Pictures of the baked place, and running a command with GPU turns held |
+| `shot.mjs`, `quiet.mjs` | Pictures of the baked place, and running a command asynchronously while holding and renewing GPU turn leases (`maxMs` 90 min) |
 
 ## Check a change
 

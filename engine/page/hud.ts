@@ -276,7 +276,8 @@ export function hud(input: Input): Hud {
     return true
   })
   const notice = (text: string, ms = 4000) => {
-    while (notices.childElementCount >= 1) notices.firstElementChild?.remove()
+    // Bound notice stack to 2 so a pair (e.g. a new rule's name plus its "could not do yet" note) both stay readable.
+    while (notices.childElementCount >= 2) notices.firstElementChild?.remove()
     const n = document.createElement('p')
     n.textContent = text
     // Under what a realm's rules show (page/hands.ts puts their cards where notices go): a notice over a card hid both (seen November 14).

@@ -60,7 +60,7 @@ Never tune on `--held 1` clips: they are there to show that a change did not jus
 | File | What it is |
 | --- | --- |
 | `bench.mjs` | the benchmark: which clips, how each is played (as `page/sound/sound.ts` places sounds and the conductor plays music), and their fixed seeds |
-| `measures.py` | the measures. Level is read on the clip as it is; timbre and music on the clip brought to -23 LUFS |
+| `measures.py` | the measures. Level is read on the clip as it is; timbre and music on the clip brought to -23 LUFS (onset peak picking runs in pure NumPy to avoid numba/numpy ABI crashes) |
 | `judge.py` | runs `measures.py` over a folder |
 | `score.py` | which measures apply to which kind of clip (`APPLIES`), the hard faults (`HARD`), the words for each fault, and the score: 100 less the mean cost of the measures that apply, less 25 per hard fault. A measure outside its range costs how far out it is in range widths, up to one |
 | `ranges.json` | for each group of reference audio (`impact`, `step`, `break`, `blast`, `oneshot`, `bed`, `music`, `mix`, `instrument`, `tone`), how many references it has (`n`) and, for each measure, `[low, high, median]`: the 5th and 95th percentile when there are eight or more references, the extremes otherwise |

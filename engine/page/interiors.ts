@@ -742,12 +742,13 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
         seed: seed + 100 + s * 17,
       })
     }
+    const driverLeadZ = Math.min(3.8, aisleZ - 1.60 - 0.45)
     for (let d = 0; d < Math.min(2, driverQueueCount); d++) {
       npcs.push({
         id: `driver-mkt-${d}`,
         role: 'delivery_driver',
         x: Math.max(1.4, Math.min(widthM - 1.4, pickupPoint[0] + (mirror ? -0.15 : 0.15) * d)),
-        z: Math.max(4.0, 3.8 + d * 0.9),
+        z: Math.max(1.8, driverLeadZ - d * 0.85),
         yaw: mirror ? Math.PI * 0.5 : -Math.PI * 0.5,
         seed: seed + 300 + d * 29,
         label: 'Courier',
@@ -765,10 +766,13 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
       : cat === 'bakery' ? 'bakery_case'
       : cat === 'ice_cream' ? 'ice_cream_case'
       : variant === 0 ? 'counter_wood' : 'counter_marble'
-
-    modules.push({ id: 'main-counter', kind: counterKind, x: mx(widthM * 0.50), z: counterZ, yaw: 0 })
-    // Dedicated DoorSmash pickup rack beside the main counter (pulled inward so signage stays inside desktop/mobile frame)
-    const shelfX = mx(Math.min(widthM - 2.15, widthM * 0.73))
+    const counterHalfX = counterKind === 'bakery_case' || counterKind === 'ice_cream_case' ? 1.10 : counterKind === 'espresso_bar' ? 1.20 : 1.30
+    // Dedicated DoorSmash pickup rack beside the main counter (pulled inward so signage stays inside desktop/mobile frame).
+    // Keep main-counter clear of pickup-rack (halfX 0.80) in narrow rooms too.
+    const shelfXRaw = Math.min(widthM - 2.15, widthM * 0.73)
+    const counterXRaw = Math.min(widthM * 0.50, shelfXRaw - counterHalfX - 0.80 - 0.18)
+    const shelfX = mx(shelfXRaw)
+    modules.push({ id: 'main-counter', kind: counterKind, x: mx(counterXRaw), z: counterZ, yaw: 0 })
     modules.push({ id: 'pickup-rack', kind: 'pickup_shelf', x: shelfX, z: counterZ - 0.1, yaw: 0 })
     pickupPoint = [shelfX, counterZ - 1.25]
 
@@ -861,7 +865,7 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
     })
 
     // NPC Workers behind the counter (yaw 0 faces -z toward customers at the entrance)
-    npcs.push({ id: 'worker-main', role: 'worker', x: mx(widthM * 0.50), z: counterZ + 0.80, yaw: 0, seed: seed + 9, label: 'Staff', apronColor: style.bg })
+    npcs.push({ id: 'worker-main', role: 'worker', x: mx(counterXRaw), z: counterZ + 0.80, yaw: 0, seed: seed + 9, label: 'Staff', apronColor: style.bg })
     if (widthM >= 8.2) {
       npcs.push({ id: 'worker-cook', role: 'worker', x: mx(Math.max(2.60, widthM * 0.35)), z: counterZ + 0.86, yaw: 0, seed: seed + 17, label: 'Chef', apronColor: '#f3f4f6' })
     }

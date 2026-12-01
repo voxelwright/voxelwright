@@ -31,7 +31,7 @@ export interface CleaveAsks {
   captureFling(dir: readonly [number, number, number], speed: number): void
 }
 /** What comes back: the core's words, how long it took, how many bodies still move and how many points it tried against the world. */
-export interface Answer { /** The asking world's age, as the ask said it. */ age?: number; words: Uint32Array<ArrayBuffer>; ms: number; bodies: number; tried: number; released: boolean; /** How many cells are alight. */ burning: number; /** Whether water is flowing, or may. */ flowing: boolean; failed?: string; /** The id of the living thing a `spawn` made, 0 if it could not be. */ spawned?: number; /** The id of the ragdoll a `ragdoll` ask made (#166), 0 if it could not be: such an answer says nothing else. */ ragdoll?: number; /** The answer to a `cleave`. */ cleft?: true; /** How many cells the cut freed (#254), though most come loose in later answers. */ cleftCells?: number; /** What the Cleave still holds in the air or has yet to lift (#254): the page keeps sending `hang` while it is not 0. */ hanging?: number }
+export interface Answer { /** The asking world's age, as the ask said it. */ age?: number; words: Uint32Array<ArrayBuffer>; ms: number; bodies: number; tried: number; released: boolean; /** How many cells are alight. */ burning: number; /** Whether water is flowing, or may. */ flowing: boolean; failed?: string; /** Mover core `WebAssembly.Memory.buffer.byteLength` at answer time (#255). */ wasmBytes?: number; /** The id of the living thing a `spawn` made, 0 if it could not be. */ spawned?: number; /** The id of the ragdoll a `ragdoll` ask made (#166), 0 if it could not be: such an answer says nothing else. */ ragdoll?: number; /** The answer to a `cleave`. */ cleft?: true; /** How many cells the cut freed (#254), though most come loose in later answers. */ cleftCells?: number; /** What the Cleave still holds in the air or has yet to lift (#254): the page keeps sending `hang` while it is not 0. */ hanging?: number }
 
 interface Core {
   memory: WebAssembly.Memory
@@ -111,7 +111,8 @@ const join = (core: Core, j: Joint): number => {
     case 'fixed': return core.joints_add_fixed(j.a, j.b, j.onA[0], j.onA[1], j.onA[2], j.onB[0], j.onB[1], j.onB[2], j.force, j.torque, j.yields, j.bends)
   }
 }
-let ready: Promise<Core> = open<Core>(new URL('./core.wasm', import.meta.url).href)
+const reportMem = (core: Core): Core => { (self as unknown as Worker).postMessage({ wasmOnly: core.memory.buffer.byteLength }); return core }
+let ready: Promise<Core> = open<Core>(new URL('./core.wasm', import.meta.url).href).then(reportMem)
 /** Explicit device tier, sector cache, body, and fire budget forwarded from main.ts so Rust never guesses tier from keeps (#255). */
 type CoreBudget = { tier: number; keeps: number; maxBodies: number; maxFires: number }
 let coreBudget: CoreBudget | null = null
@@ -120,7 +121,7 @@ const applyBudget = (p: Promise<Core>): Promise<Core> => p.then((core) => {
     if (core.world_budget) core.world_budget(coreBudget.tier, coreBudget.keeps, coreBudget.maxBodies, coreBudget.maxFires)
     else core.world_memory_budget?.(coreBudget.keeps)
   }
-  return core
+  return reportMem(core)
 })
 /** In the Bay that comes in tiles (#373): initial/teleport tile gate (bounded so a stalled tile never deadlocks physics). */
 let here: Promise<void> = Promise.resolve()
@@ -147,7 +148,7 @@ self.onmessage = async (e: MessageEvent<Ask>) => {
   if (anew) { ready = applyBudget(open<Core>(anew)); bayAt = null; here = Promise.resolve(); return }
   const bay = (e.data as unknown as { bay?: [number, number] }).bay
   if (bay) {
-    const p = ready.then((core) => near(core, bay[0], bay[1], 8000)).then(() => {}, () => {})
+    const p = ready.then((core) => near(core, bay[0], bay[1], 8000).then(() => { reportMem(core) })).then(() => {}, () => {})
     const jumped = !bayAt || Math.hypot(bay[0] - bayAt[0], bay[1] - bayAt[1]) > 1500
     bayAt = [bay[0], bay[1]]
     if (jumped) here = bounded(p, 3000)
@@ -160,7 +161,7 @@ self.onmessage = async (e: MessageEvent<Ask>) => {
     if (ask.forget) { bayAt = null; here = Promise.resolve(); joints.clear(); core.world_forget(); return }
     if (ask.ragdoll) {
       const ragdoll = core.ragdoll_spawn(ask.ragdoll[0], ask.ragdoll[1], ask.ragdoll[2])
-      post({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, ragdoll }, ask.age)
+      post({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, ragdoll }, ask.age)
       return
     }
     if (ask.drive) {
@@ -197,7 +198,7 @@ self.onmessage = async (e: MessageEvent<Ask>) => {
       const n = core.living_figure(low[0], low[1], low[2], size[0], size[1], size[2]), at = core.bodies_words()
       const words = new Uint32Array(core.memory.buffer, at, n).slice(), spawned = core.living_last()
       if (spawned) motor(spawned, ask.figure.motor)
-      post({ words, ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, spawned }, ask.age)
+      post({ words, ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, spawned }, ask.age)
       return
     }
     if (ask.spawn) {
@@ -210,7 +211,7 @@ self.onmessage = async (e: MessageEvent<Ask>) => {
       room = core.edits_room(motor.length)
       new Float32Array(core.memory.buffer, room, motor.length).set(motor)
       if (spawned) core.living_motor(spawned, motor.length)
-      post({ words, ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, spawned }, ask.age)
+      post({ words, ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, spawned }, ask.age)
       return
     }
     if (ask.ignite) core.bodies_ignite(ask.ignite[0], ask.ignite[1], ask.ignite[2], ask.radius ?? 3)
@@ -223,7 +224,7 @@ self.onmessage = async (e: MessageEvent<Ask>) => {
     const n = ask.cleave ? cleft(ask.cleave) : ask.combat ? fight(core, ask.combat) : ask.ball ? core.bodies_throw(...ask.ball.from, ...ask.ball.speed, ask.ball.radius, ask.ball.kind) : ask.release ? core.bodies_release(ask.release[0], ask.release[1], ask.release[2], 0) : ask.blast ? core.bodies_blast(ask.blast[0], ask.blast[1], ask.blast[2], ask.radius ?? 0, ask.after ?? -1, ask.spark ? 1 : 0) : core.bodies_advance(ask.tick ?? 0)
     // The call first, then the memory: making bodies may have grown it.
     const at = core.bodies_words()
-    post({ words: new Uint32Array(core.memory.buffer, at, n).slice(), ms: performance.now() - t0, bodies: core.bodies_count(), tried: core.bodies_tried(), released, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, hanging: core.bodies_hanging?.() ?? 0, ...(ask.cleave ? { cleft: true as const, cleftCells: core.bodies_cleft_cells?.() ?? 0 } : {}) }, ask.age)
+    post({ words: new Uint32Array(core.memory.buffer, at, n).slice(), ms: performance.now() - t0, bodies: core.bodies_count(), tried: core.bodies_tried(), released, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, hanging: core.bodies_hanging?.() ?? 0, ...(ask.cleave ? { cleft: true as const, cleftCells: core.bodies_cleft_cells?.() ?? 0 } : {}) }, ask.age)
   } catch (failed) {
     // Out of memory, most likely: the page is told, so that a device can report it.
     post({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: 0, tried: 0, released, burning: 0, flowing: false, failed: String(failed) }, ask.age)

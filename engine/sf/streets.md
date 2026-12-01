@@ -48,7 +48,7 @@ The inputs never hold business names or mailing addresses: only the DataSF regis
 
 ## Check the streets
 
-`test/street.mjs` checks the street paint, repainted cars and street shots, and `test/sf-life.mjs` counts people and vehicles and times frames with street life on and off. From the repository root:
+`test/street.mjs` checks the street paint, repainted cars and street shots (`street-shots.mjs` declares a 75 min GPU turn lease ceiling), and `test/sf-life.mjs` counts people and vehicles and times frames with street life on and off. From the repository root:
 
 ```sh
 cd engine

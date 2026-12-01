@@ -47,8 +47,9 @@ const label = (page) => page.evaluate(async ({ W, H }) => {
 const settle = (page) => page.waitForFunction(() => { const s = globalThis.engine.world.stats; return s.wanted === 0 && s.stale === 0 }, null, { timeout: 120_000, polling: 250 }).catch(() => console.log('  not all made in two minutes'))
 const HIDE = '#hud, #aim, #boom, #tools, #over, #where, #realm, #first { display: none !important }'
 
-// Pictures, with nothing timed: one turn on the GPU, like any check (test/kit.mjs).
-const back = await turn()
+// Pictures, with nothing timed: one turn on the GPU, like any check (test/kit.mjs). Declare a generous lease ceiling
+// because all 16 panel cameras plus the SF realm streets run 35+ minutes alone.
+const back = await turn({ maxMs: 4500_000 })
 const browser = await chromium.launch(CHROME)
 const context = await browser.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: 1 })
 const page = await context.newPage()
@@ -70,6 +71,7 @@ const save = async (name, camera) => {
   console.log(`  ${name}: ${grid.length} labelled pixels`)
 }
 
+let site = null
 try {
   if (only !== 'realm') {
     // ── The sixteen panel cameras, a server for each group of packs ──
@@ -97,7 +99,7 @@ try {
     if (!has('no-build')) { const b = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist], { cwd: here, encoding: 'utf8' }); if (b.status !== 0) throw new Error(b.stdout + b.stderr) }
     const graphs = readdirSync(join(here, 'sf/pilot-graph')).map((f) => JSON.parse(readFileSync(join(here, 'sf/pilot-graph', f), 'utf8')))
     const segments = (name) => graphs.flatMap((g) => g.roads.filter((r) => r.name === name).flatMap((r) => r.line.slice(1).map((b, i) => [r.line[i], b])))
-    const site = await plain(dist, '127.0.0.1', 0, {})
+    site = await plain(dist, '127.0.0.1', 0, {})
     await page.goto(`${site.url}/sf/index.html?hour=12.5&street=0&people=0&first=0&scale=1${extra}`)
     await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0, null, { timeout: 300_000 })
     const STREETS = [
@@ -156,10 +158,12 @@ try {
       await page.waitForTimeout(3000)
       await save(name, { x, y, z, yaw: (yaw * Math.PI) / 180, pitch, hour: 12.5 })
     }
-    await site.close?.()
+    site.stop()
+    site = null
   }
 } finally {
-  await browser.close()
+  site?.stop()
+  await Promise.race([browser.close().catch(() => {}), new Promise((r) => setTimeout(r, 5000))])
   back()
 }
 process.exit(0)

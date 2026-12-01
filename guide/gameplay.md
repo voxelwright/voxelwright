@@ -82,6 +82,7 @@ The letter keys the page owns are listed in `engine/page/keys.ts`, and `node tes
 | Rain on or off | R | Rain, in settings | - |
 | Reset the world | Backspace | Reset world, in settings | - |
 | Report an issue (canvas + last 30 s trace) | F8, `/bug <note>` on the ask bar, or Report in settings | Report, in settings | - |
+| Toggle Studio IDE (local dev only) | Cmd/Ctrl+Shift+I | - | - |
 | Mirrors, shadows, traced shadows, heat view | Shift+M, L, K, H (on foot) | - | - |
 | In a [shared world](/multiplayer): pick up, throw, portal, realm wheel | G, T, P, Tab | - | - |
 
@@ -472,7 +473,7 @@ Run one from `engine/` with `node test/<name>.mjs`.
 | Eggs, lockers, YouTube skyline | `engine/page/eggs.ts`, `engine/page/lockers.ts`, `engine/page/youtube-skyline.ts` | `engine/test/sf-eggs.mjs`, `engine/test/sf-lockers.mjs`, `engine/test/youtube-skyline.mjs` |
 | Tools, Cleave, time, weapons | `engine/page/main.ts`, `engine/page/cleave.ts`, `engine/page/rewind.ts`, `engine/page/combat-tools.ts`, `engine/page/ragdoll-live.ts` | `engine/test/tools.mjs`, `engine/test/combat-tools.mjs`, `engine/test/ragdoll-live.mjs` |
 | Wand, spells | `engine/page/wand.ts`, `engine/page/spells.ts` | `engine/test/wand.mjs`, `engine/test/spells.mjs` |
-| Feedback, telemetry, replay & playtests | `engine/page/recorder.ts`, `engine/page/feedback.ts`, `engine/inbox.mjs`, `engine/scan.mjs`, `engine/replay.mjs`, `engine/playtest.mjs` | `engine/test/telemetry.mjs` |
+| Feedback, telemetry, crash black box, replay & playtests | `engine/page/recorder.ts`, `engine/page/feedback.ts`, `engine/probe/gpu.ts`, `engine/inbox.mjs`, `engine/scan.mjs`, `engine/replay.mjs`, `engine/playtest.mjs` | `engine/test/telemetry.mjs`, `engine/test/crash-blackbox.mjs` |
 | Native T3 Studio & Game-Use MCP | `engine/studio/*`, `engine/page/studio/*` | `engine/test/studio.mjs` |
 | Tennis & rollback physics | `engine/page/sports-court.ts`, `engine/core/src/sports.rs`, `engine/page/sound/combat.ts` | `engine/test/sports-rollback.mjs` |
 | Smartphone OS, DoorSmash delivery & modular interiors | `engine/page/phone.ts`, `engine/page/delivery.ts`, `engine/page/delivery-ui.ts`, `engine/page/delivery-cargo.ts`, `engine/page/delivery-vehicles.ts`, `engine/page/delivery-sound.ts`, `engine/page/interiors.ts`, `engine/page/interior-modules.ts` | `engine/test/delivery.mjs` |

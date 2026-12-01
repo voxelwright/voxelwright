@@ -116,7 +116,7 @@ The shapes are `bar`, `plate`, `bell`, `skin`, `string`, `tube`, `pipe`, `hollow
    - loudness: half as loud at `reach` metres, fading to nothing at sixty times `reach`;
    - side: the pan grows from none at your feet to full at 1.5 m, so a thing beside you is all round you;
    - dullness: a low-pass at `400 + 19600 * exp(-metres / 90)` Hz, a little duller behind;
-   - delay: metres / 343 s, so a far blast is heard after it is seen (`travels: false` turns this off);
+   - delay: metres / 343 s, so a far blast (and its trailing rubble rumble) is heard after it is seen (`travels: false` turns this off);
    - room: more of a far sound goes to the reverb.
 3. **The note is twelve numbers** (`NOTE` in `dsp.ts`): when (in frames of the audio clock), patch id, pitch, size, force, hold time, left gain, right gain, low-pass, room send, bus, and a last slot that marks a piece of something breaking or names a held note.
 4. **Notes go once a frame.** `listen(eye, yaw)` moves the ears and sends everything asked for since. Notes on the play bus (an instrument under your fingers) and on the head bus (a spell's own sounds) are sent at once.

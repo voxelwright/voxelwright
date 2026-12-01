@@ -134,6 +134,8 @@ node test/all.mjs --changed   # only the checks that cover your branch's changes
 
 `node test/bench.mjs` (in `engine/`) measures frame cost. Run it before and after a change to the march or the frame.
 
+Checks that draw share the machine's GPU through a renewable turn lease (`engine/test/kit.mjs`, checked by `node test/turns.mjs` in `engine/`). A holder renews its lease on a heartbeat (`ENGINE_TURN_LEASE`, default 120 s) and is bounded by a maximum turn length (`ENGINE_TURN_MAX`, default 3600 s; long checks such as `street` declare a longer `maxMs`). If a holder stops renewing or runs past its maximum, the next waiter atomically reclaims the turn, logs who held it, for how long and why, optionally signals the stale holder's child test browser (`ENGINE_TURN_KILL_BROWSER=0` disables), and the stale holder's own next lock call fails loudly (`assertTurn()`) rather than drawing concurrently.
+
 ### Collect-all QA mega-sweep (`engine/qa-sweep.mjs`)
 
 Run `node engine/qa-sweep.mjs --target city --viewports desktop,iphone-portrait,iphone-landscape --out /tmp/qa-sweep --soak-s 4` to execute all 10 end-to-end QA scenarios in collect-all mode across desktop and mobile viewports (with CDP safe-area insets). It cooperates with `engine/test/kit.mjs` GPU turn arbitration (`turn()`, `quiet()`, `chrome()`, `serve()`, `realmShot()`, `timed()`), enforces network/console/WebGPU/frame-liveness/telemetry invariants per scenario, and writes a structured JSON report, Markdown triage summary, composite milestone/anomaly PNGs, and labeled 4-column contact sheets into the output directory. Pass `--target world|sf --dist <dir>` to sweep a prebuilt static folder (`deploy/dist-world` or an engine SF dist folder).
