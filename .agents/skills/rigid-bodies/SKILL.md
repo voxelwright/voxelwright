@@ -106,7 +106,7 @@ seconds and kilograms.
    to `rot` is unit: normalised in `step` and `set_pose`, built exactly from axes in `squared`.
 
 4. **Damping is a rate with a unit, applied once.** Ours: spin `× (1 − 0.4·h)` per step, about 0.4/s; no linear
-   damping, so only contacts, coasting and surface drag in the `living.rs` wheel loop, and water take speed
+   damping, so only contacts, coasting, surface and overspeed drag in the `living.rs` wheel loop, and water take speed
    away. *Broken:* damping per frame, or in
    two places, changes with frame rate or doubles quietly; damping used to hide jitter hides a solver fault.
    *Spot:* `scale(b.vel, …)` or `scale(b.spin, …)` outside `step`'s gravity line. *Does not apply:* the page rubble's own damping
