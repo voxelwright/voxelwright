@@ -18,7 +18,7 @@ from earth import style
 from street_sources import UTM
 from mapped_water import for_square as square_water, level_of, levelled, mask as water_mask
 from street_graph import cells
-from bake import rings
+from bake import grow, rings
 
 
 class Square:
@@ -355,6 +355,183 @@ def facades(sq, src, detail, stats):
                     stats[name] += 1
 
 
+STEPS = 64  # on a pavement sample: a flight of steps, drawn as level treads (core bay.rs `STEPS`)
+
+
+def half_width(lanes):
+    """Half a road's width in cells from its lanes (both ways): 1.75 m a lane and 3.5 m for kerbside parking, at least
+    7 m. sf/check-carriageway.mjs allows the same plus half a metre."""
+    return max(70, 17.5 * lanes + 35) - 5
+
+
+def chained(edges):
+    """Street graph edges (`id` way/from/to) joined into each way's lines of points, from an end."""
+    ways = {}
+    for e in edges:
+        ways.setdefault(e["id"].split("/")[0], []).append(e)
+    out = []
+    for list_ in ways.values():
+        at = {}
+        for e in list_:
+            for n in e["nodes"]:
+                at.setdefault(n, []).append(e)
+        used = set()
+        for start in sorted(at, key=lambda n: len(at[n])):
+            node, line = start, None
+            while (e := next((e for e in at[node] if id(e) not in used), None)) is not None:
+                used.add(id(e))
+                forward = e["nodes"][0] == node
+                line = line or [e["line"][0 if forward else 1]]
+                line.append(e["line"][1 if forward else 0])
+                node = e["nodes"][1 if forward else 0]
+            if line:
+                out.append(line)
+    return out
+
+
+def carriageway(sq, src, network, stats):
+    """Carriageway only where OSM has a drivable road (#364). The bake grows asphalt out from every DataSF centreline,
+    and paper streets and stair streets have one with no road under it: over raw ground they were lumpy ramps up to
+    300%. Here each road sample belongs to whichever centreline reaches it first through the road, kerbs being walls:
+    an OSM drivable road's, or a DataSF centreline's where it runs more than half a road's width from any OSM road.
+    Within half a road's width of an OSM road stays road whatever reaches it, so a road keeps its edge where a stair
+    street meets it. What else was road becomes pavement, or grass where the aerial picture is leafy."""
+    h, tw = sq.h, sq.h[9]
+
+    def pixel(p):
+        return ((p[0] - h[10]) / 5, (p[1] - h[11]) / 5)
+
+    road = (sq.cls & 7) == 0
+    lanes, ends = Counter(), Counter()
+    for r in network["roads"]:
+        key = tuple(sorted(map(tuple, r["line"])))
+        lanes[key] += r["lanes"]
+    for key in lanes:
+        ends.update(key)
+    near, axis, walls, paper = (Image.new("1", (tw, tw)) for _ in range(4))
+    dn, da, dw, dp = map(ImageDraw.Draw, (near, axis, walls, paper))
+    for (a, b), n in lanes.items():
+        half = half_width(n) / 5
+        dn.line([pixel(a), pixel(b)], fill=1, width=round(2 * half))
+        # Round where segments join; square at a dead end, where a stairway often goes on from the road's end.
+        for end in (a, b):
+            if ends[end] > 1:
+                x, z = pixel(end)
+                dn.ellipse((x - half, z - half, x + half, z + half), fill=1)
+        da.line([pixel(a), pixel(b)], fill=1, width=3)
+    for k in network["kerbs"]:
+        dw.line([pixel(p) for p in k["line"]], fill=1, width=2)
+    for f in json.loads(src.read("streets.geojson"))["features"]:
+        p, g = f["properties"], f["geometry"]
+        if g is None or p.get("active") in (False, "false") or p.get("date_dropped"):
+            continue
+        for line in g["coordinates"] if g["type"] == "MultiLineString" else [g["coordinates"]]:
+            dp.line([pixel(cells(*q[:2])) for q in line], fill=1, width=3)
+    near = np.asarray(near)
+    free = road & ~np.asarray(walls)
+    mine = np.asarray(axis) & road
+    theirs = np.asarray(paper) & ~near & road & ~mine
+    for _ in range(36):  # as far as the bake grows a carriageway (18 m)
+        mine = grow(mine) & free & ~theirs
+        theirs = grow(theirs) & free & ~mine
+    mine = grow(mine) & road & ~theirs  # the kerb line itself is the road's, as in the bake
+    demote = road & ~mine & ~near
+    with src.open("naip.png") as f:
+        red = np.asarray(Image.open(f).convert("RGB"))[:, :, 0].astype(np.float32)
+    with src.open("naip-nir.png") as f:
+        nir = np.asarray(Image.open(f).convert("RGB"))[:, :, 0].astype(np.float32)
+    m = (red.shape[0] - tw) // 2
+    red, nir = red[m : m + tw, m : m + tw], nir[m : m + tw, m : m + tw]
+    leafy = (nir - red) / (nir + red + 1) > 0.12
+    sq.cls[demote] = (sq.cls[demote] & 24) | np.where(leafy[demote], 2, 1).astype(np.uint8)
+    stats["carriagewayToPavement"] = int((demote & ~leafy).sum())
+    stats["carriagewayToGrass"] = int((demote & leafy).sum())
+    sq.demoted = demote
+
+
+def ground_samples(sq, px):
+    """A half-metre mask as the 1 m ground samples whose interpolation reaches only samples of it (core `ground_height`
+    reads samples i and i + 1 for half-metre samples 2i to 2i + 1)."""
+    n = sq.h[5]
+    full = np.zeros((2 * n + 2, 2 * n + 2), bool)
+    full[2 : 2 + px.shape[0], 2 : 2 + px.shape[1]] = px
+    out = np.ones((n, n), bool)
+    for dz in range(4):
+        for dx in range(4):
+            out &= full[dz : dz + 2 * n : 2, dx : dx + 2 * n : 2]
+    return out
+
+
+def paths(sq, network, stats):
+    """Paper streets and flights of steps smooth to walk (#364). Ground wholly under a former carriageway is eased with
+    its neighbours' mean, and along each of OSM's flights of steps it rises steadily and never falls back, so the
+    core's 10 cm cells make even treads of it; those samples are marked STEPS. No sample a road reaches is moved, so a
+    road's grade is never touched where a flight meets or crosses it."""
+    h, n, tw = sq.h, sq.h[5], sq.h[9]
+    g = sq.ground.astype(np.float64)
+    open_ground = (sq.top == -32768) | ((sq.cls & 8) != 0)
+    eased = ground_samples(sq, getattr(sq, "demoted", np.zeros((tw, tw), bool)) & open_ground) & (sq.ground > -28)
+    for _ in range(2):
+        total, weight = np.zeros_like(g), np.zeros_like(g)
+        for dz in range(-2, 3):
+            for dx in range(-2, 3):
+                w = np.roll(np.roll(eased, dz, 0), dx, 1)
+                total += np.where(w, np.roll(np.roll(g, dz, 0), dx, 1), 0)
+                weight += w
+        g = np.where(eased & (weight > 0), total / np.maximum(weight, 1), g)
+    stats["pathGroundEased"] = int(np.count_nonzero(eased & (np.rint(g) != sq.ground)))
+    movable = ground_samples(sq, ((sq.cls & 7) != 0) & open_ground) & (sq.ground > -28)
+    flights = Image.new("1", (tw, tw))
+    draw = ImageDraw.Draw(flights)
+    gx, gz = np.meshgrid(h[6] + np.arange(n) * h[4], h[7] + np.arange(n) * h[4])
+    for line in chained([e for e in network["pavements"] if e["kind"] == "steps"]):
+        pts = np.asarray(line, float)
+        # Every half metre along it, and the ground there.
+        along = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(pts, axis=0).T))])
+        if along[-1] < 20:
+            continue
+        t = np.arange(0, along[-1] + 1e-6, 5.0)
+        x, z = np.interp(t, along, pts[:, 0]), np.interp(t, along, pts[:, 1])
+        fx, fz = np.clip((x - h[6]) / h[4], 0, n - 1.001), np.clip((z - h[7]) / h[4], 0, n - 1.001)
+        i, j = fx.astype(int), fz.astype(int)
+        u, v = fx - i, fz - j
+        y = (g[j, i] * (1 - u) + g[j, i + 1] * u) * (1 - v) + (g[j + 1, i] * (1 - u) + g[j + 1, i + 1] * u) * v
+        # A running median over 5 m, then the nearest profile that only rises (pool adjacent violators).
+        k = 5
+        y = np.array([np.median(y[max(0, s - k) : s + k + 1]) for s in range(len(y))])
+        rising = y[-1] >= y[0]
+        y = y if rising else y[::-1]
+        blocks = []
+        for value in y:
+            blocks.append([value, 1])
+            while len(blocks) > 1 and blocks[-2][0] > blocks[-1][0]:
+                v2, w2 = blocks.pop()
+                blocks[-1] = [(blocks[-1][0] * blocks[-1][1] + v2 * w2) / (blocks[-1][1] + w2), blocks[-1][1] + w2]
+        y = np.concatenate([[v] * w for v, w in blocks])
+        y = y if rising else y[::-1]
+        # Each ground sample within 1.5 m of the flight takes the profile where it is nearest the line.
+        lo, hi = np.floor(pts.min(0) - 20).astype(int), np.ceil(pts.max(0) + 20).astype(int)
+        win = (gx >= lo[0]) & (gx <= hi[0]) & (gz >= lo[1]) & (gz <= hi[1]) & movable
+        sx, sz = gx[win], gz[win]
+        best, at = np.full(sx.shape, np.inf), np.zeros(sx.shape)
+        for (ax, az), (bx, bz), a0, a1 in zip(pts[:-1], pts[1:], along[:-1], along[1:]):
+            d2 = (bx - ax) ** 2 + (bz - az) ** 2
+            s = np.clip(((sx - ax) * (bx - ax) + (sz - az) * (bz - az)) / max(d2, 1e-9), 0, 1)
+            d = np.hypot(sx - ax - s * (bx - ax), sz - az - s * (bz - az))
+            closer = d < best
+            best[closer], at[closer] = d[closer], (a0 + s * (a1 - a0))[closer]
+        on = best <= 15
+        rows, cols = np.nonzero(win)
+        g[rows[on], cols[on]] = np.interp(at[on], t, y)
+        draw.line([pixel for pixel in (((p[0] - h[10]) / 5, (p[1] - h[11]) / 5) for p in line)], fill=1, width=4)
+        stats["flightsOfSteps"] += 1
+    sq.ground[:] = np.rint(g).astype(np.int16)
+    sq.g2 = np.repeat(np.repeat(sq.ground[:-1, :-1], 2, 0), 2, 1)
+    marked = np.asarray(flights) & ((sq.cls & 7) != 0) & open_ground & ((sq.cls & 7) != 5)
+    sq.cls[marked] = (sq.cls[marked] & 24) | 1 | STEPS
+    stats["stepSamples"] = int(marked.sum())
+
+
 def streets(sq, network, stats):
     h = sq.h
 
@@ -508,7 +685,9 @@ def apply(path, archive, sidecar, graph, stage=5, *, public_works_fixtures):
             facades(sq, src, detail, stats)
         if stage >= 4:
             network = json.loads(graph.read_text())
+            carriageway(sq, src, network, stats)
             streets(sq, network, stats)
+            paths(sq, network, stats)
         if stage >= 5:
             survey = None
             if public_works_fixtures:

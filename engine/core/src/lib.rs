@@ -486,6 +486,13 @@ pub extern "C" fn feet_at(x: i32, z: i32) -> i32 {
     city::footing(x, z).0
 }
 
+/// Where the ground's surface is at a column of the Bay, in quarter cells (2.5 cm): what a wheel meets on a graded road
+/// (bay.rs `surface4`). In the town, the top of its top cell.
+#[unsafe(no_mangle)]
+pub extern "C" fn surface4_at(x: i32, z: i32) -> i32 {
+    if bay::on() { bay::surface4(x, z) } else { city::footing(x, z).0 * 4 }
+}
+
 /// What is under someone on foot at a column by the town's rule: the sort of block (0 open country, 1 shore, 2 park,
 /// 3 homes, 4 towers, 5 yard), and 8 more if it is paving.
 #[unsafe(no_mangle)]

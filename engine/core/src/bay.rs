@@ -688,6 +688,9 @@ const YARD: u8 = 6;
 const CANOPY: u8 = 8;
 /// In a pack with no outlines (a coarse one, bay/tiles.py): a building stands over this sample.
 const BUILT: u8 = 16;
+/// On a PAVEMENT sample: a flight of OSM's steps (bay/street_detail.py `paths`, #364). Its ground rises steadily and is
+/// left unramped, so its 10 cm cells are level treads. (On a ROAD sample the same bit is a rail.)
+const STEPS: u8 = 64;
 /// Buildings are found by the patch of 12.8 m they reach into, and what stands is summed in patches of 6.4 m.
 const PATCH: i32 = 7;
 const BLOCK: i32 = 6;
@@ -2402,6 +2405,12 @@ impl Pack {
         (self.top[here] != NONE).then(|| self.top[here] as i32)
     }
 
+    /// Whether a column settled as pavement (`class`) is on a flight of steps: its own sample must be a pavement's
+    /// marked STEPS, since a rail's road sample a kerb turns to pavement keeps the same bit.
+    fn steps(&self, x: i32, z: i32, class: u8) -> bool {
+        class & 7 == PAVEMENT && self.cell(x, z).is_some_and(|k| self.class[k] & (7 | STEPS) == PAVEMENT | STEPS)
+    }
+
     /// What the ground is at a column, and the colour of its top. Road against pavement is settled between samples,
     /// so a kerb runs straight and not in steps of half a metre.
     fn surface(&self, x: i32, z: i32) -> (u8, u8) {
@@ -3542,7 +3551,7 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
         }
         other => other,
     };
-    let ramped = size == 1 && tread.is_none() && class & 7 != WATER_HERE && !matches!(what, OwnedWhat::In(.., false) | OwnedWhat::Mass(..));
+    let ramped = size == 1 && tread.is_none() && class & 7 != WATER_HERE && !p.steps(x, z, class) && !matches!(what, OwnedWhat::In(.., false) | OwnedWhat::Mass(..));
     let road_top4 = ramped.then(|| ((ground_height + 1.0 + kerb as f32) * 4.0).round() as i32);
     let curb = if ramped && !bridges.has_deck() {
         kerb_sdf.filter(|&d| d.abs() < 0.78).map(|_| {
@@ -4086,7 +4095,8 @@ fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Opt
     // The ground's top in quarter cells, for the finest cells' ramp (`grade_rows`): a road's, a pavement's (over its
     // kerb, so the kerb keeps its height up a hill) and a bank's, wherever the ground is open to the sky. Only the
     // measured asphalt had it, and every pavement and bank up Nob Hill and Telegraph Hill was a stair of 10 cm (#450).
-    let ramped = size == 1 && tread.is_none() && class & 7 != WATER_HERE && !matches!(what, What::In(.., false) | What::Mass(..));
+    // A flight of steps is that stair on purpose (#364).
+    let ramped = size == 1 && tread.is_none() && class & 7 != WATER_HERE && !p.steps(x, z, class) && !matches!(what, What::In(.., false) | What::Mass(..));
     let road_top4 = ramped.then(|| ((ground_height + 1.0 + kerb as f32) * 4.0).round() as i32);
     let mut fixtures = p.fixture_spans(x, z, size);
     clear_cables(&mut fixtures, g);
@@ -4672,6 +4682,16 @@ pub(crate) fn extract_nav_spans(
 /// What the ground's top is made of at a column.
 pub fn top(x: i32, z: i32) -> Kind {
     PACKS.with_borrow(|packs| column(packs, x, z, 1).ground)
+}
+
+/// Where the ground's surface is at a column, in quarter cells (2.5 cm): its graded top (`road_top4`, what a wheel or
+/// a foot meets) where it is graded, else the top of its top cell. What sf/check-carriageway.mjs reads a road's grade
+/// from (#364).
+pub fn surface4(x: i32, z: i32) -> i32 {
+    PACKS.with_borrow(|packs| {
+        let c = column(packs, x, z, 1);
+        c.road_top4.unwrap_or((c.g + 1 + c.kerb) * 4)
+    })
 }
 
 /// Fast zero-allocation unedited column summary `(ground_y, built_top_y, built_kind)` for coarse 8-cell skyscraper
