@@ -19,7 +19,7 @@ export interface Meme { id: string; title: string; says: readonly string[]; look
 export const PHRASES: ReadonlyMap<string, string> = new Map([
   ['wake up', 'matrix'], ['wake up neo', 'matrix'], ['neo', 'matrix'], ['red pill', 'red'], ['follow the white rabbit', 'matrix'], ['the matrix', 'matrix'],
   ['blue pill', 'unplug'], ['rickroll', 'rickroll'], ['never gonna give you up', 'rickroll'], ['bad apple', 'apple'],
-  ['iddqd', 'god'], ['moon', 'moon'], ['shoot the moon', 'moon'], ['do a barrel roll', 'roll'],
+  ['iddqd', 'god'], ['moon', 'moon'], ['shoot the moon', 'moon'], ['do a barrel roll', 'roll'], ['pdoom', 'pdoom'], ['p doom', 'pdoom'],
   ['stop', 'stop'], ['help', 'help'], ['hint', 'help'],
   ['meme', 'meme'], ['memes', 'meme'], ['another', 'meme'], ['another one', 'meme'], ['surprise me', 'meme'], ['random', 'meme'], ['tv', 'meme'],
 ])

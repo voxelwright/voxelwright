@@ -25,13 +25,63 @@ export const BANNER_MESSAGES: readonly string[] = [
   'Claude just killed your startup',
 ]
 
-export type ManeuverKind = 'pivot' | 'climb' | 'near-miss' | 'roll'
+export type ManeuverKind = 'pivot' | 'climb' | 'near-miss' | 'roll' | 'clanker' | 'startup-killed' | 'goblin-swoop'
 
-/** Which special click maneuver a banner message triggers, or null for the default click behavior. */
-export function maneuverForText(text: string | null | undefined): 'pivot' | 'climb' | 'near-miss' | null {
+/** All click-triggered SF-ism easter eggs (excluding skipped lines, which perform the default helical barrel roll). */
+export type SfismEggKind =
+  | 'pivot'
+  | 'climb'
+  | 'near-miss'
+  | 'pdoom'
+  | 'demon-time'
+  | 'goblin-mode'
+  | 'tokenmaxxing'
+  | 'sf-cooked'
+  | 'gpu-poor'
+  | 'feel-agi'
+  | 'locked-in'
+  | 'clanker'
+  | 'claude-pilled'
+  | 'startup-killed'
+  | 'raised'
+  | 'pmf'
+  | 'founder-mode'
+  | 'peptides'
+
+const EGG_BY_TEXT: Readonly<Record<string, SfismEggKind>> = {
+  'Pivot': 'pivot',
+  'Hill climbing': 'climb',
+  'Directionally very bad': 'near-miss',
+  'P(doom)': 'pdoom',
+  'Demon time 😈': 'demon-time',
+  'Goblin mode': 'goblin-mode',
+  'Tokenmaxxing': 'tokenmaxxing',
+  'SF is cooked': 'sf-cooked',
+  'GPU-poor': 'gpu-poor',
+  'Feel the AGI': 'feel-agi',
+  'Locked in': 'locked-in',
+  'Help, my pilot is a clanker': 'clanker',
+  'Claude-pilled': 'claude-pilled',
+  'Claude just killed your startup': 'startup-killed',
+  'How much have you raised?': 'raised',
+  'Reaching PMF': 'pmf',
+  'Founder mode': 'founder-mode',
+  'Peptides': 'peptides',
+}
+
+/** Maps a banner message to its SF-ism click easter egg, or null for the default helical barrel roll. */
+export function eggForText(text: string | null | undefined): SfismEggKind | null {
+  return text ? (EGG_BY_TEXT[text] ?? null) : null
+}
+
+/** Which flight-path maneuver a banner message triggers, or null for the default helical barrel roll. */
+export function maneuverForText(text: string | null | undefined): Exclude<ManeuverKind, 'roll'> | null {
   if (text === 'Pivot') return 'pivot'
   if (text === 'Hill climbing') return 'climb'
   if (text === 'Directionally very bad') return 'near-miss'
+  if (text === 'Help, my pilot is a clanker') return 'clanker'
+  if (text === 'Claude just killed your startup') return 'startup-killed'
+  if (text === 'Goblin mode') return 'goblin-swoop'
   return null
 }
 
@@ -501,13 +551,333 @@ export function sampleClimb(
   }
 }
 
+export interface BarrelRollSample {
+  /** Offset along local horizontal right axis (`(-fwdZ, 0, fwdX)`), cells. */
+  readonly offsetRight: number
+  /** Offset along world `+Y` up axis, cells. */
+  readonly offsetUp: number
+  /** Velocity along local right axis, cells/s. */
+  readonly velRight: number
+  /** Velocity along world `+Y`, cells/s. */
+  readonly velUp: number
+  /** Plane bank angle around flight axis, radians (`0 -> ±2π`). */
+  readonly bank: number
+  /** Trailing banner roll angle recorded in `FlightTrail`, radians. */
+  readonly clothRoll: number
+  readonly waveBoost: number
+}
+
 /**
- * 3D arc-length breadcrumb trail behind a plane so its towline and banner cloth whip naturally
- * along climbs, U-turns, and skyscraper near-miss dives.
+ * Evaluates a real 1-G helical barrel roll at normalized progress `u` in `[0, 1]`:
+ * the plane corkscrews around a horizontal barrel axis of radius `radiusCells` while rolling
+ * through a full `2π` so its lift vector points continuously inward toward the barrel center.
+ */
+export function sampleBarrelRoll(
+  u: number,
+  radiusCells: number,
+  duration: number,
+  rollSign: 1 | -1 = 1,
+): BarrelRollSample {
+  const c = Math.max(0, Math.min(1, u))
+  const s = smooth(c)
+  const theta = s * Math.PI * 2
+  const dThetaDt = (6 * c * (1 - c) * Math.PI * 2) / Math.max(1e-4, duration)
+  const sinT = Math.sin(theta)
+  const cosT = Math.cos(theta)
+  const offsetRight = (-rollSign * radiusCells * sinT) || 0
+  const offsetUp = (radiusCells * (1 - cosT)) || 0
+  const velRight = (-rollSign * radiusCells * cosT * dThetaDt) || 0
+  const velUp = (radiusCells * sinT * dThetaDt) || 0
+  const bank = rollSign * theta
+  return {
+    offsetRight,
+    offsetUp,
+    velRight,
+    velUp,
+    bank,
+    clothRoll: bank,
+    waveBoost: 7 * Math.sin(Math.PI * c),
+  }
+}
+
+export interface ClankerSample {
+  readonly offsetRight: number
+  readonly offsetUp: number
+  readonly velRight: number
+  readonly velUp: number
+  readonly extraBank: number
+  readonly extraPitch: number
+  readonly sputter: boolean
+  readonly waveBoost: number
+}
+
+/**
+ * Evaluates the "Help, my pilot is a clanker" robotic maneuver: a quantized 4-sided square loop
+ * with sharp corner snaps, mechanical servo jitter, and engine sputter windows.
+ */
+export function sampleClanker(u: number, stepCells: number, duration: number): ClankerSample {
+  const c = Math.max(0, Math.min(1, u))
+  // Four crisp legs: UP (0..0.24), RIGHT (0.24..0.50), DOWN (0.50..0.74), LEFT back to origin (0.74..1.00).
+  const snap = (t: number) => {
+    const x = Math.max(0, Math.min(1, t))
+    // Crisp mechanical ramp with slight pause at each corner.
+    const y = Math.max(0, Math.min(1, (x - 0.12) / 0.76))
+    return smooth(y)
+  }
+  const posAt = (t: number): [number, number] => {
+    if (t < 0.25) return [0, stepCells * snap(t / 0.25)]
+    if (t < 0.50) return [stepCells * snap((t - 0.25) / 0.25), stepCells]
+    if (t < 0.75) return [stepCells, stepCells * (1 - snap((t - 0.50) / 0.25))]
+    return [stepCells * (1 - snap((t - 0.75) / 0.25)), 0]
+  }
+  const eps = 0.004
+  const [offsetRight, offsetUp] = posAt(c)
+  const [r1, u1] = posAt(Math.min(1, c + eps))
+  const [r0, u0] = posAt(Math.max(0, c - eps))
+  const span = (Math.min(1, c + eps) - Math.max(0, c - eps)) * Math.max(1e-4, duration)
+  const velRight = (r1 - r0) / span
+  const velUp = (u1 - u0) / span
+  // Robotic quantized twitching in roll and pitch.
+  const envelope = Math.sin(Math.PI * c) ** 0.45
+  const tick = Math.floor(c * 28)
+  const twitch = ((tick * 17) % 5 - 2) * 0.16 * envelope
+  const cornerSnap = Math.sin(c * Math.PI * 8) * 0.24 * envelope
+  const sputter = c < 0.85 && (Math.sin(c * 52) > 0.25)
+  return {
+    offsetRight,
+    offsetUp,
+    velRight,
+    velUp,
+    extraBank: twitch + cornerSnap,
+    extraPitch: Math.sin(c * 44) * 0.08 * envelope,
+    sputter,
+    waveBoost: 6 * envelope,
+  }
+}
+
+export interface StartupStallSample {
+  readonly offsetUp: number
+  readonly velUp: number
+  readonly extraPitch: number
+  readonly extraBank: number
+  readonly smoking: boolean
+  readonly relight: boolean
+  readonly speedFactor: number
+  readonly waveBoost: number
+}
+
+/**
+ * Evaluates the "Claude just killed your startup" maneuver: engine cut + sputter (0..0.22),
+ * dramatic nose-down stall dive with wing drop (0.22..0.64), and last-second catch & pull-up recovery (0.64..1.0).
+ */
+export function sampleStartupStall(u: number, dropCells: number, duration: number): StartupStallSample {
+  const c = Math.max(0, Math.min(1, u))
+  const yAt = (t: number): number => {
+    if (t < 0.20) return 90 * Math.sin((t / 0.20) * Math.PI) // brief nose-up bleed before stall break
+    if (t < 0.64) return -dropCells * smooth((t - 0.20) / 0.44)
+    return -dropCells * (1 - smooth((t - 0.64) / 0.36))
+  }
+  const eps = 0.004
+  const offsetUp = yAt(c)
+  const dy = yAt(Math.min(1, c + eps)) - yAt(Math.max(0, c - eps))
+  const span = (Math.min(1, c + eps) - Math.max(0, c - eps)) * Math.max(1e-4, duration)
+  const velUp = dy / span
+  let extraPitch = 0
+  let extraBank = 0
+  let speedFactor = 1
+  if (c < 0.20) {
+    const k = c / 0.20
+    extraPitch = 0.22 * Math.sin(k * Math.PI)
+    extraBank = Math.sin(k * Math.PI * 5) * 0.24
+    speedFactor = 1 - 0.45 * k
+  } else if (c < 0.64) {
+    const k = (c - 0.20) / 0.44
+    extraPitch = -0.32 * Math.sin(k * Math.PI)
+    extraBank = 0.78 * Math.sin(k * Math.PI) + Math.sin(k * Math.PI * 6) * 0.12
+    speedFactor = 0.55 + 0.85 * k
+  } else {
+    const k = (c - 0.64) / 0.36
+    extraPitch = 0.24 * Math.sin(k * Math.PI)
+    extraBank = -0.35 * Math.sin(k * Math.PI)
+    speedFactor = 1.4 - 0.4 * k
+  }
+  return {
+    offsetUp,
+    velUp,
+    extraPitch,
+    extraBank,
+    smoking: c >= 0.05 && c <= 0.74,
+    relight: c >= 0.60 && c <= 0.74,
+    speedFactor,
+    waveBoost: 8 * Math.sin(Math.PI * c),
+  }
+}
+
+export interface GoblinAttackPlan {
+  readonly tower: SkyscraperTarget
+  readonly duration: number
+  readonly pts: readonly Vec3[]
+  readonly swerveSign: 1 | -1
+  readonly startEyeDist: number
+  /** Normalized progress `u` when the Goblin throws the pumpkin bomb. */
+  readonly throwU: number
+  /** Normalized progress `u` when the pumpkin bomb detonates against the skyscraper facade. */
+  readonly impactU: number
+  /** World-cell position where the pumpkin bomb impacts the camera-facing facade. */
+  readonly impactPos: Vec3
+}
+
+/**
+ * Plans the "Goblin mode" swoop: transforms into a Green Goblin on a glider, swoops past the
+ * nearest iconic skyscraper, hurls a glowing pumpkin bomb into its camera-facing facade, and
+ * banks triumphantly back up to rejoin its sky orbit.
+ */
+export function planGoblinAttack(
+  startPos: Vec3,
+  startFwd: Vec3,
+  rejoinPos: Vec3,
+  rejoinFwd: Vec3,
+  eye: readonly [number, number, number],
+  tower: SkyscraperTarget = pickSkyscraper(startPos, eye),
+): GoblinAttackPlan {
+  let tx = eye[0] - tower.x, tz = eye[2] - tower.z
+  const tLen = Math.hypot(tx, tz)
+  if (tLen > 10) { tx /= tLen; tz /= tLen } else { tx = -1; tz = 0 }
+  const sx = -tz, sz = tx
+  const startSide = (startPos[0] - tower.x) * sx + (startPos[2] - tower.z) * sz
+  const dirSign: 1 | -1 = startSide >= 0 ? -1 : 1
+  const lx = sx * dirSign, lz = sz * dirSign
+
+  const r = tower.safeR
+  const p0: Vec3 = [startPos[0], startPos[1], startPos[2]]
+  // W1: sweeping dive into bomb-release altitude well in front of the facade.
+  const approachX = tower.x + tx * (r + 950) - lx * 1050
+  const approachZ = tower.z + tz * (r + 950) - lz * 1050
+  const p1: Vec3 = [
+    p0[0] * 0.42 + approachX * 0.58,
+    p0[1] * 0.35 + (tower.aimY + 420) * 0.65,
+    p0[2] * 0.42 + approachZ * 0.58,
+  ]
+  // W2: bomb release swoop across the tower face, clearly outside safeR.
+  const p2: Vec3 = enforceTowerClearance([
+    tower.x + tx * (r + 560) + lx * (r * 0.25),
+    tower.aimY + 260,
+    tower.z + tz * (r + 560) + lz * (r * 0.25),
+  ], tower)
+  // W3: high-G cackling peel-off climb past the skyscraper crown.
+  const p3: Vec3 = enforceTowerClearance([
+    tower.x + tx * (r + 520) + lx * (r + 1400),
+    tower.topY + 260,
+    tower.z + tz * (r + 520) + lz * (r + 1400),
+  ], tower)
+  const p4: Vec3 = [
+    p3[0] * 0.45 + rejoinPos[0] * 0.55,
+    p3[1] * 0.45 + rejoinPos[1] * 0.55,
+    p3[2] * 0.45 + rejoinPos[2] * 0.55,
+  ]
+  const p5: Vec3 = [rejoinPos[0], rejoinPos[1], rejoinPos[2]]
+  const lead = 650
+  const pre: Vec3 = [p0[0] - startFwd[0] * lead, p0[1] - startFwd[1] * lead, p0[2] - startFwd[2] * lead]
+  const post: Vec3 = [p5[0] + rejoinFwd[0] * lead, p5[1] + rejoinFwd[1] * lead, p5[2] + rejoinFwd[2] * lead]
+  const startEyeDist = Math.max(500, Math.hypot(p0[0] - eye[0], p0[1] - eye[1], p0[2] - eye[2]))
+
+  // Facade hit target facing Ina Coolbrith Park so the fireball & smoke billow read clearly against the tower.
+  const facadeRadius = Math.max(120, r * 0.52)
+  const impactPos: Vec3 = [
+    tower.x + tx * facadeRadius,
+    tower.aimY + 80,
+    tower.z + tz * facadeRadius,
+  ]
+
+  return {
+    tower,
+    duration: 8.6,
+    pts: [pre, p0, p1, p2, p3, p4, p5, post],
+    swerveSign: dirSign,
+    startEyeDist,
+    throwU: 0.36,
+    impactU: 0.56,
+    impactPos,
+  }
+}
+
+/** Evaluates a `GoblinAttackPlan` at normalized progress `u` in `[0, 1]`. */
+export function sampleGoblinAttack(
+  plan: GoblinAttackPlan,
+  u: number,
+  eye: readonly [number, number, number],
+): ManeuverSample {
+  const c = Math.max(0, Math.min(1, u))
+  const eps = 0.004
+  const pos = enforceTowerClearance(catmullRom(plan.pts, c), plan.tower)
+  const ahead = enforceTowerClearance(catmullRom(plan.pts, Math.min(1, c + eps)), plan.tower)
+  const behind = enforceTowerClearance(catmullRom(plan.pts, Math.max(0, c - eps)), plan.tower)
+  const span = (Math.min(1, c + eps) - Math.max(0, c - eps)) * plan.duration
+  const vel: Vec3 = [
+    (ahead[0] - behind[0]) / Math.max(1e-4, span),
+    (ahead[1] - behind[1]) / Math.max(1e-4, span),
+    (ahead[2] - behind[2]) / Math.max(1e-4, span),
+  ]
+  const peel = Math.exp(-(((c - 0.52) / 0.16) ** 2))
+  const swoop = Math.exp(-(((c - 0.22) / 0.14) ** 2)) * 0.5
+  const extraBank = plan.swerveSign * (peel * 1.1 - swoop)
+  const curEyeDist = Math.max(400, Math.hypot(pos[0] - eye[0], pos[1] - eye[1], pos[2] - eye[2]))
+  const distRatio = Math.max(0.45, Math.min(1, curEyeDist / plan.startEyeDist))
+  const blend = Math.sin(Math.PI * c) ** 0.7
+  const scale = 1 - (1 - distRatio) * blend
+  return { pos, vel, extraBank, scale, waveBoost: peel * 8 + swoop * 4 }
+}
+
+/** Evaluates the parabolic trajectory of the Goblin's thrown pumpkin bomb between `throwU` and `impactU`. */
+export function samplePumpkinBomb(
+  plan: GoblinAttackPlan,
+  throwPos: Vec3,
+  u: number,
+): { pos: Vec3; active: boolean; progress: number } {
+  if (u < plan.throwU || u > plan.impactU) {
+    return { pos: plan.impactPos, active: false, progress: u >= plan.impactU ? 1 : 0 }
+  }
+  const t = Math.max(0, Math.min(1, (u - plan.throwU) / Math.max(1e-4, plan.impactU - plan.throwU)))
+  const arcY = 340 * Math.sin(Math.PI * t)
+  return {
+    active: true,
+    progress: t,
+    pos: [
+      throwPos[0] + (plan.impactPos[0] - throwPos[0]) * t,
+      throwPos[1] + (plan.impactPos[1] - throwPos[1]) * t + arcY,
+      throwPos[2] + (plan.impactPos[2] - throwPos[2]) * t,
+    ],
+  }
+}
+
+/** Computes a crisp stepped V-formation wingman position behind, beside, and vertically clear of the leader so towed banners never overlap. */
+export function computeFormationPos(
+  leaderPos: readonly [number, number, number],
+  leaderFwd: readonly [number, number, number],
+  slot: 1 | 2,
+  spacingCells: number,
+): Vec3 {
+  const hLen = Math.hypot(leaderFwd[0], leaderFwd[2]) || 1
+  const fx = leaderFwd[0] / hLen, fz = leaderFwd[2] / hLen
+  const rx = -fz, rz = fx
+  const side = slot === 1 ? -1 : 1
+  const back = spacingCells * 1.45
+  const wing = spacingCells * 1.55
+  const staggerY = slot === 1 ? spacingCells * 0.42 : -spacingCells * 0.42
+  return [
+    leaderPos[0] - fx * back + rx * side * wing,
+    leaderPos[1] + staggerY,
+    leaderPos[2] - fz * back + rz * side * wing,
+  ]
+}
+
+/**
+ * 3D arc-length breadcrumb trail behind a plane so its towline and banner cloth whip, bow, and
+ * corkscrew-twist naturally along barrel rolls, climbs, U-turns, and skyscraper near-miss dives.
  */
 export class FlightTrail {
   private readonly max: number
-  private pts: { x: number; y: number; z: number; s: number }[] = []
+  private pts: { x: number; y: number; z: number; s: number; roll: number }[] = []
 
   constructor(max = 180) {
     this.max = max
@@ -518,38 +888,38 @@ export class FlightTrail {
   }
 
   /** Pre-seeds the trail from oldest (furthest back) to newest (plane nose at dist=0). */
-  seed(sampleBack: (dist: number) => Vec3, spanCells: number, steps = 48): void {
+  seed(sampleBack: (dist: number) => Vec3, spanCells: number, steps = 48, initialRoll = 0): void {
     this.pts = []
     let s = 0
     let prev: Vec3 | null = null
     for (let i = steps; i >= 0; i--) {
       const p = sampleBack((i / steps) * spanCells)
       if (prev) s += Math.hypot(p[0] - prev[0], p[1] - prev[1], p[2] - prev[2])
-      this.pts.push({ x: p[0], y: p[1], z: p[2], s })
+      this.pts.push({ x: p[0], y: p[1], z: p[2], s, roll: initialRoll })
       prev = p
     }
   }
 
-  /** Appends a new plane position if it advanced meaningfully. */
-  push(p: Vec3): void {
+  /** Appends a new plane position and roll angle (radians) if it advanced meaningfully. */
+  push(p: Vec3, roll = 0): void {
     const last = this.pts[this.pts.length - 1]
     if (!last) {
-      this.pts.push({ x: p[0], y: p[1], z: p[2], s: 0 })
+      this.pts.push({ x: p[0], y: p[1], z: p[2], s: 0, roll })
       return
     }
     const step = Math.hypot(p[0] - last.x, p[1] - last.y, p[2] - last.z)
     if (step < 1.5) return
-    this.pts.push({ x: p[0], y: p[1], z: p[2], s: last.s + step })
+    this.pts.push({ x: p[0], y: p[1], z: p[2], s: last.s + step, roll })
     if (this.pts.length > this.max) this.pts.shift()
   }
 
-  /** Returns the interpolated 3D position `dist` cells behind the latest breadcrumb. */
-  back(dist: number): Vec3 {
+  /** Returns the interpolated 3D position and roll angle `dist` cells behind the latest breadcrumb. */
+  backWithRoll(dist: number): { pos: Vec3; roll: number } {
     const n = this.pts.length
-    if (!n) return [0, 0, 0]
+    if (!n) return { pos: [0, 0, 0], roll: 0 }
     if (n === 1 || dist <= 0) {
       const p = this.pts[n - 1]
-      return [p.x, p.y, p.z]
+      return { pos: [p.x, p.y, p.z], roll: p.roll }
     }
     const target = this.pts[n - 1].s - dist
     if (target <= this.pts[0].s) {
@@ -557,11 +927,14 @@ export class FlightTrail {
       const a = this.pts[0], b = this.pts[1]
       const seg = Math.max(1e-4, b.s - a.s)
       const over = a.s - target
-      return [
-        a.x - ((b.x - a.x) / seg) * over,
-        a.y - ((b.y - a.y) / seg) * over,
-        a.z - ((b.z - a.z) / seg) * over,
-      ]
+      return {
+        pos: [
+          a.x - ((b.x - a.x) / seg) * over,
+          a.y - ((b.y - a.y) / seg) * over,
+          a.z - ((b.z - a.z) / seg) * over,
+        ],
+        roll: a.roll,
+      }
     }
     let lo = 0, hi = n - 1
     while (hi - lo > 1) {
@@ -571,10 +944,18 @@ export class FlightTrail {
     }
     const a = this.pts[lo], b = this.pts[hi]
     const f = (target - a.s) / Math.max(1e-6, b.s - a.s)
-    return [
-      a.x + (b.x - a.x) * f,
-      a.y + (b.y - a.y) * f,
-      a.z + (b.z - a.z) * f,
-    ]
+    return {
+      pos: [
+        a.x + (b.x - a.x) * f,
+        a.y + (b.y - a.y) * f,
+        a.z + (b.z - a.z) * f,
+      ],
+      roll: a.roll + (b.roll - a.roll) * f,
+    }
+  }
+
+  /** Returns the interpolated 3D position `dist` cells behind the latest breadcrumb. */
+  back(dist: number): Vec3 {
+    return this.backWithRoll(dist).pos
   }
 }

@@ -4155,6 +4155,7 @@ async function main() {
         else if (askedAct) { askedAct = false; way.act() }
       }).catch((e) => { console.error('entry init failed:', e); noWayIn() })
       void import('./eggs.ts').then(({ eggs }) => {
+        let savedScale: { scale: number; held: number } | null = null
         Object.assign((globalThis as unknown as { engine: object }).engine, { signs, eggs: said = eggs({
           device, march, controls, makes: makesHere, sky: realmUi.sky, ui: realmUi.root, hour: () => hour, setHour, ownLight, view, pose, signs,
           // (In the first view its plane is kept in the picture whatever an egg says: what starts and ends them is tapped there, eggs-first.ts.)
@@ -4163,7 +4164,19 @@ async function main() {
           notice: (text, ms) => over.notice(text, ms), aspect: () => laid.w / Math.max(1, laid.h),
           watch: (each) => void watchers.add(each), onReset: (each) => void resetting.add(each), base: location.href,
           canvas, plane: () => signboards?.plane ?? null, planes: () => signboards?.planes ?? [], onPlaneClick: (fn) => { if (signboards) signboards.onPlaneClick = fn }, calm: () => way?.disarm(), darkBoards: (on) => { if (signboards) signboards.dark = on }, still: firstStill,
-          pieces: falling, hud: over, feet: () => me.feet?.at ?? null, ground: (x, z) => core.feet_at(Math.round(x), Math.round(z)), far: farModel, windowEffect: () => windowEffect, setPortal,
+          pieces: falling, smoke, debris, hud: over, fov: () => fov, setFov: (v) => { fov = v },
+          overrideScale: (next) => {
+            if (next !== null) {
+              if (!savedScale) savedScale = { scale, held }
+              scale = next
+              held = 1e9
+            } else if (savedScale) {
+              scale = savedScale.scale
+              held = savedScale.held
+              savedScale = null
+            }
+          },
+          feet: () => me.feet?.at ?? null, ground: (x, z) => core.feet_at(Math.round(x), Math.round(z)), far: farModel, windowEffect: () => windowEffect, setPortal,
           // The city's sound steps aside for an egg's: taken off the speakers, and put back.
           hush: (on) => {
             const voice = ears?.voice
