@@ -24,6 +24,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 pub mod carve;
 mod hull;
 mod living;
+mod sleep;
 #[cfg(test)]
 mod contacts;
 #[cfg(test)]
@@ -2836,6 +2837,8 @@ pub struct Body {
     island_id: u32,
     /// How many touches it had in the last step it took.
     pub(crate) touched: u32,
+    /// What holds it up (sleep.rs).
+    pub(crate) hold: sleep::Hold,
 }
 
 impl Body {
@@ -2878,7 +2881,7 @@ impl Body {
     pub fn new(id: u32, cells: Vec<Kind>, size: [usize; 3], low: [i32; 3]) -> Body {
         let mut b = Body {
             id, size, cells, count: 0, inv_mass: 0.0, com: [0.0; 3], inv_inertia: [[0.0; 3]; 3], pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0],
-            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, live: None, asleep: false, persist_sleep: false, island_id: 0, touched: 0,
+            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, live: None, asleep: false, persist_sleep: false, island_id: 0, touched: 0, hold: sleep::Hold::default(),
         };
         let (sx, sy, sz) = (size[0], size[1], size[2]);
         let layer = sx * sz;
@@ -3681,6 +3684,10 @@ pub struct Bodies {
     islands: IslandSolver,
     recent_contacts: Map<(u32, u32), u8>,
     id_to_idx: Map<u32, usize>,
+    /// Who is held, as `settle` last found it (kept between steps for its room).
+    held_buf: Vec<bool>,
+    /// The ghosts put somewhere else since the last call of `advance`, each with the box it was in (sleep.rs).
+    ghosts_moved: Vec<(u32, Aabb)>,
     next_island: u32,
     /// Opt-in hybrid rest policy: when true, newly released/shattered bodies qualifying under
     /// `Body::qualifies_for_persist_sleep` sleep in place as oriented rigid bodies while brittle rubble pours.
@@ -3820,6 +3827,8 @@ impl Bodies {
             islands: IslandSolver::new(),
             recent_contacts: Map::default(),
             id_to_idx: Map::default(),
+            held_buf: Vec::new(),
+            ghosts_moved: Vec::new(),
             next_island: 1,
             persist_debris: false,
             joints: crate::joints::JointSet::new(),
@@ -3925,186 +3934,6 @@ impl Bodies {
         }
     }
 
-    fn wake_island_id(&mut self, id: u32) {
-        if id == 0 {
-            return;
-        }
-        for b in &mut self.list {
-            if b.island_id == id {
-                b.asleep = false;
-                b.still = 0.0;
-                b.island_id = 0;
-            }
-        }
-    }
-
-    fn wake_body_and_island(&mut self, idx: usize) {
-        let Some(b) = self.list.get_mut(idx) else { return };
-        let id = b.island_id;
-        b.asleep = false;
-        b.still = 0.0;
-        b.island_id = 0;
-        if id != 0 {
-            self.wake_island_id(id);
-        }
-    }
-
-    /// Propagates any wake triggered externally (e.g. direct `b.asleep = false`, `kick`, `drive`, `stir`, `shove`)
-    /// to every body in the same sleeping simulation island before the step runs.
-    fn propagate_wakes(&mut self) {
-        let mut woken: Vec<u32> = Vec::new();
-        for b in &mut self.list {
-            if !b.asleep && b.island_id != 0 {
-                woken.push(b.island_id);
-                b.island_id = 0;
-                b.still = 0.0;
-            }
-        }
-        for id in woken {
-            self.wake_island_id(id);
-        }
-    }
-
-    /// Wakes what sleeps within `pad` cells of a box of the world's cells (`lo` to `hi`, the high corner outside).
-    pub fn wake_in_cells(&mut self, lo: [i32; 3], hi: [i32; 3], pad: i32) {
-        let o = self.origin;
-        self.wake_in_aabb(o.corner(lo.map(|v| v.saturating_sub(pad))), o.corner(hi.map(|v| v.saturating_add(pad))));
-    }
-
-    /// Wakes every sleeping body intersecting `[lo, hi]` (places, counted as the bodies' are) and immediately wakes
-    /// each hit body's entire sleeping island.
-    pub fn wake_in_aabb(&mut self, lo: [f32; 3], hi: [f32; 3]) {
-        // And every ragdoll at rest there: what it lay on may be gone.
-        for r in self.ragdolls.iter_mut().filter(|r| r.asleep) {
-            let (rlo, rhi) = r.bounds();
-            if (0..3).all(|a| rlo[a] <= hi[a] && rhi[a] >= lo[a]) {
-                r.stir();
-            }
-        }
-        if self.list.is_empty() || !self.list.iter().any(|b| b.asleep || b.island_id != 0) {
-            return;
-        }
-        if self.broadphase_stale || self.broadphase.len() != self.list.len() {
-            self.rebuild_broadphase();
-        }
-        let aabb = Aabb::new(lo, hi);
-        let mut hits = std::mem::take(&mut self.query_buf);
-        self.broadphase.query_aabb(aabb, &mut hits);
-        for &idx in &hits {
-            if let Some(b) = self.list.get(idx) {
-                if b.asleep || b.island_id != 0 {
-                    self.wake_body_and_island(idx);
-                }
-            }
-        }
-        self.query_buf = hits;
-    }
-
-    /// Builds simulation islands over active contacts and applies island-wide sleep: an island sleeps ONLY when every
-    /// non-ghost body in the island meets its stillness threshold for `STILL_FOR` seconds.
-    fn settle_islands(&mut self) {
-        let n = self.list.len();
-        if n == 0 {
-            self.recent_contacts.clear();
-            return;
-        }
-        self.id_to_idx.clear();
-        for (i, b) in self.list.iter().enumerate() {
-            self.id_to_idx.insert(b.id, i);
-        }
-        // Drop contact edges whose bodies disappeared or have separated beyond a 1-cell margin.
-        let list = &self.list;
-        let id_to_idx = &self.id_to_idx;
-        self.recent_contacts.retain(|&(id_a, id_b), _| {
-            let (Some(&ia), Some(&ib)) = (id_to_idx.get(&id_a), id_to_idx.get(&id_b)) else {
-                return false;
-            };
-            list[ia].aabb().expand(1.0).intersects(&list[ib].aabb())
-        });
-        self.islands.reset(n);
-        for &(id_a, id_b) in self.recent_contacts.keys() {
-            if let (Some(&ia), Some(&ib)) = (self.id_to_idx.get(&id_a), self.id_to_idx.get(&id_b)) {
-                self.islands.union(ia, ib);
-            }
-        }
-        if self.joints.active_count() > 0 {
-            for j in self.joints.joints() {
-                if !j.broken && j.body_a != 0 && j.body_b != 0 {
-                    if let (Some(&ia), Some(&ib)) = (self.id_to_idx.get(&j.body_a), self.id_to_idx.get(&j.body_b)) {
-                        self.islands.union(ia, ib);
-                    }
-                }
-            }
-        }
-        let mut next_island = self.next_island;
-        let islands = self.islands.build_islands(n);
-        let mut slept_ids: Vec<u32> = Vec::new();
-        for island in islands {
-            let mut has_dynamic = false;
-            let mut all_already_asleep = true;
-            let mut all_ready = true;
-            for &m in &island.members {
-                let b = &self.list[m];
-                if b.live.as_ref().is_some_and(|live| live.ghost) {
-                    continue;
-                }
-                has_dynamic = true;
-                if !(b.asleep && b.island_id != 0) {
-                    all_already_asleep = false;
-                }
-                let ready = if b.live.is_some() {
-                    b.asleep
-                } else if b.persist_sleep {
-                    b.asleep || b.still >= STILL_FOR
-                } else {
-                    false
-                };
-                if !ready {
-                    all_ready = false;
-                }
-            }
-            if !has_dynamic || all_already_asleep {
-                continue;
-            }
-            if all_ready {
-                let island_id = next_island;
-                next_island = next_island.wrapping_add(1).max(1);
-                for &m in &island.members {
-                    let b = &mut self.list[m];
-                    if b.live.as_ref().is_some_and(|live| live.ghost) {
-                        continue;
-                    }
-                    b.asleep = true;
-                    b.vel = [0.0; 3];
-                    b.spin = [0.0; 3];
-                    b.still = 0.0;
-                    b.island_id = island_id;
-                    slept_ids.push(b.id);
-                }
-            } else {
-                // Keep every dynamic member of an active island awake together.
-                for &m in &island.members {
-                    let b = &mut self.list[m];
-                    if b.live.as_ref().is_some_and(|live| live.ghost) {
-                        continue;
-                    }
-                    if b.asleep {
-                        b.asleep = false;
-                        b.island_id = 0;
-                    }
-                }
-            }
-        }
-        self.next_island = next_island;
-        if !slept_ids.is_empty() {
-            self.recent_contacts.retain(|&(a, b), _| {
-                let a_asleep = self.id_to_idx.get(&a).is_some_and(|&i| self.list[i].asleep);
-                let b_asleep = self.id_to_idx.get(&b).is_some_and(|&i| self.list[i].asleep);
-                !(a_asleep && b_asleep)
-            });
-        }
-    }
-
     /// Where a body's middle of mass is in the world's own cells, to all the places an `f64` holds.
     pub fn place_of(&self, body: &Body) -> [f64; 3] {
         self.origin.world(body.pos)
@@ -4179,7 +4008,9 @@ impl Bodies {
     /// is to be called on, for what a charge left standing may yet come loose.
     pub fn busy(&self) -> usize {
         // A body alight (asleep or not) burns on, and what a beam heated cools, only while the solver is called (#334).
+        // (and a ghost put somewhere else may wake what sleeps there, once the solver is called: sleep.rs)
         self.list.iter().filter(|b| !b.asleep).count()
+            + self.ghosts_moved.len()
             + self.fire.dynamic.len()
             + self.beams.warm()
             + self.far.len()
@@ -4204,16 +4035,6 @@ impl Bodies {
     pub fn enqueue_support_job(&mut self, low: [i32; 3], size: [usize; 3], shove: Option<([i32; 3], i32)>) {
         let region = self.ground.region(low, size);
         self.support_jobs.push(crate::support::SupportJob::new(region, shove));
-    }
-
-    /// Wakes a body by ID along with its entire sleeping simulation island.
-    pub fn wake_body_id(&mut self, body_id: u32) {
-        if body_id == 0 {
-            return;
-        }
-        if let Some(idx) = self.list.iter().position(|b| b.id == body_id) {
-            self.wake_body_and_island(idx);
-        }
     }
 
     fn wake_joint_bodies(&mut self, joint_ids: &[u32]) {
@@ -4773,7 +4594,7 @@ impl Bodies {
         self.stir(center.map(|c| c - reach), center.map(|c| c + reach));
 
         if report.destroyed {
-            let body = self.list.swap_remove(idx);
+            let body = self.take_out(idx, false);
             self.detach_removed_body(body.id);
             if body.live.is_some() {
                 // A living thing of which nothing is left is told as no more (`BROKE`, nothing born of it, as
@@ -4787,8 +4608,7 @@ impl Bodies {
             return report.removed;
         }
 
-        self.list[idx].asleep = false;
-        self.list[idx].still = 0.0;
+        self.list[idx].rouse();
         if let Some(live) = self.list[idx].live.as_mut() {
             live.carved = true;
         }
@@ -4824,8 +4644,7 @@ impl Bodies {
                 self.record(DUST, &[at[0], at[1], at[2], k as u32, island.count as u32]);
                 continue;
             }
-            island.asleep = false;
-            island.still = 0.0;
+            island.rouse();
             let faces = carve::rebuild_faces(&island);
             self.emit_born(island.id, island.count, island.size, island.com, island.born, faces);
             placed.extend(self.origin.placed(&island));
@@ -5013,7 +4832,7 @@ impl Bodies {
     fn retire_oldest_debris_but(&mut self, spared: &[u32]) -> bool {
         let cutting = self.cutting.as_deref().unwrap_or(&[]);
         let Some(idx) = self.list.iter().position(|b| b.live.is_none() && !spared.contains(&b.id) && !cutting.contains(&b.id) && !self.held(b.id) && !self.jointed(b.id)) else { return false };
-        let old = self.list.remove(idx);
+        let old = self.take_out(idx, true);
         self.detach_removed_body(old.id);
         let words = self.origin.placed(&old);
         let at = self.origin.words(old.pos);
@@ -6491,6 +6310,8 @@ impl Bodies {
         if !held.is_empty() {
             self.rebuild_broadphase();
         }
+        // A ghost put somewhere else wakes what slept on it and what it is now in (sleep.rs, #370).
+        self.stir_about_moved();
         while self.owed >= STEP && self.list.iter().any(|b| !b.asleep) {
             self.owed -= STEP;
             self.step(STEP, &mut rest_budget);
@@ -6603,8 +6424,7 @@ impl Bodies {
                     carve::reweigh(&mut self.list[idx]);
                     self.keep_joints_on(idx, old_born, old_com);
                     self.broadphase_stale = true;
-                    self.list[idx].asleep = false;
-                    self.list[idx].still = 0.0;
+                    self.list[idx].rouse();
                     let b = &self.list[idx];
                     let faces = carve::rebuild_faces(b);
                     self.emit_born(b.id, b.count, b.size, b.com, b.born, faces);
@@ -6881,10 +6701,24 @@ impl Bodies {
         let mut found: Vec<(V, V, V, f32)> = Vec::new();
         let mut ploughed: Vec<[i32; 3]> = Vec::new();
         let origin = self.origin;
+        // Body against body via spatial broadphase (#166): eliminates O(N*M) scanning while preserving exact filters
+        // (small against small, sleeping pairs, living hull checks, deterministic ordering).
+        let is_big = |b: &Body| ((b.count >= SMALL || b.persist_sleep) && !b.lump) || b.live.is_some();
+        self.rebuild_broadphase_hash();
+        let mut pairs = std::mem::take(&mut self.pairs);
+        self.broadphase.query_pairs(&mut pairs);
+        // A sleeper that something awake touches wakes, with all that sleeps with it (sleep.rs), and has its turn in
+        // this same step: its own pull, its touches on the world, and its touches on the rest of its island. So
+        // the two that follow are gone through again for whatever the last time through woke (`turn`), until
+        // nothing more wakes. Woken with no turn, a crate struck from above had nothing under it for that step and
+        // was driven into the road, and the one on its roof into it (#335, #370).
+        let mut turn_of: Vec<bool> = self.list.iter().map(|b| !b.asleep).collect();
+        let mut tried_pair = vec![false; pairs.len()];
+        loop {
         for i in 0..self.list.len() {
             let b = &mut self.list[i];
             // What sleeps is not stepped; and a ghost (living.rs) is where it is put, and meets bodies only.
-            if b.asleep || b.live.as_ref().is_some_and(|live| live.ghost) {
+            if !turn_of[i] || b.asleep || b.ghostly() {
                 continue;
             }
             b.vel[1] -= G * h;
@@ -6965,13 +6799,11 @@ impl Bodies {
         }
         #[cfg(test)]
         mark(0);
-        // Body against body via spatial broadphase (#166): eliminates O(N*M) scanning while preserving exact filters
-        // (small against small, sleeping pairs, living hull checks, deterministic ordering).
-        let is_big = |b: &Body| ((b.count >= SMALL || b.persist_sleep) && !b.lump) || b.live.is_some();
-        self.rebuild_broadphase_hash();
-        let mut pairs = std::mem::take(&mut self.pairs);
-        self.broadphase.query_pairs(&mut pairs);
-        for &(p, q) in &pairs {
+        let slept: Vec<bool> = self.list.iter().map(|b| b.asleep && !b.ghostly()).collect();
+        for (at, &(p, q)) in pairs.iter().enumerate() {
+            if tried_pair[at] {
+                continue;
+            }
             let big_p = is_big(&self.list[p]);
             let big_q = is_big(&self.list[q]);
             // Small against small is not tried (`SMALL`): a lump lands on the world and on big things.
@@ -6982,9 +6814,11 @@ impl Bodies {
             // whatever their places in the list. Those change when another body is taken out of it, and with them
             // went which was first, the key its touches were kept under, and so the pushes kept for them.
             let (i, j) = if big_p && big_q { if self.list[p].id <= self.list[q].id { (p, q) } else { (q, p) } } else if big_p { (p, q) } else { (q, p) };
-            if self.list[i].asleep && self.list[j].asleep {
+            // (a ghost waits where it is put: against a sleeper it is one more sleeper, struck or not)
+            if (self.list[i].asleep || self.list[i].ghostly()) && (self.list[j].asleep || self.list[j].ghostly()) {
                 continue;
             }
+            tried_pair[at] = true;
             let (a, b) = (&self.list[i], &self.list[j]);
             let apart = sub(b.pos, a.pos);
             let reach = a.radius + b.radius;
@@ -7062,6 +6896,19 @@ impl Bodies {
             }
             keep(&mut found, i, j, self.list[i].rot, &mut self.touches);
         }
+        // Whoever that woke has its turn: moved by its motor if it lives, then as everything awake was above.
+        let mut woke = false;
+        for i in 0..self.list.len() {
+            turn_of[i] = slept[i] && !self.list[i].asleep;
+            if turn_of[i] {
+                woke = true;
+                self.motor_of(i, h);
+            }
+        }
+        if !woke {
+            break;
+        }
+        }
         self.pairs = pairs;
         #[cfg(test)]
         mark(1);
@@ -7075,6 +6922,7 @@ impl Bodies {
                 }
             }
         }
+        self.holds();
         // Each touch stops what is closing and rubs against what is sliding, a few times over. How hard each touch
         // is to push along its own way and the two ways across it is worked out once: nothing turns while the pushes
         // are shared out, and worked out at every push it was half of all the solver did.
@@ -7395,7 +7243,7 @@ impl Bodies {
             }
             let b = &self.list[i];
             if b.count >= WHOLE && !b.asleep && fails && !b.live.as_ref().is_some_and(|live| live.figure) {
-                let whole = self.list.swap_remove(i);
+                let whole = self.take_out(i, false);
                 self.broke(whole.id, met);
                 self.shatter(whole);
             } else {
@@ -7475,7 +7323,7 @@ impl Bodies {
             // moves the body it stands for, and it waits where it was put.
             if b.live.as_ref().is_some_and(|live| live.ghost) {
                 let (id, took) = (b.id, b.vel);
-                (b.vel, b.spin, b.asleep) = ([0.0; 3], [0.0; 3], true);
+                b.lie_as_a_ghost();
                 if dot(took, took) > 0.01 {
                     self.record(TOOK, &[id, took[0].to_bits(), took[1].to_bits(), took[2].to_bits()]);
                 }
@@ -7494,34 +7342,9 @@ impl Bodies {
             let q = [q[0] + dq[0], q[1] + dq[1], q[2] + dq[2], q[3] + dq[3]];
             let l = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
             b.rot = [q[0] / l, q[1] / l, q[2] / l, q[3] / l];
-            // The longer a non-persistent body has been about, the less still it need be: something rocking in a
-            // corner is put down. Persistent rigid bodies use strict low-velocity stillness thresholds and sleep
-            // together by simulation island in `settle_islands`.
-            let ease = if b.persist_sleep { 1.0 } else { 1.0 + (b.age - 2.5).max(0.0) * 0.8 };
-            let slow = dot(b.vel, b.vel) < (STILL_SPEED * ease).powi(2) && dot(b.spin, b.spin) < (STILL_SPIN * ease).powi(2);
-            // And it is at rest only if its weight is over what it touches: a chimney starting to go over is slow, not still.
-            let f = b.footing;
-            // Asked only of big things: a lump lies as it lands, propped on whatever is under it.
-            let over = b.count < 1500 || (f[0] <= 0.5 && f[1] >= -0.5 && f[2] <= 0.5 && f[3] >= -0.5);
-            b.still = if slow && b.apart < 0.1 && (over || (!b.persist_sleep && b.age > OLD)) { b.still + h } else { 0.0 };
-            // Old and still on its way (a chimney going over takes its time) is left to it, up to a point.
-            let stuck = !b.persist_sleep && b.age >= OLD && dot(b.vel, b.vel) < 400.0 && dot(b.spin, b.spin) < 0.25;
-            let jointed = !joint_bodies.is_empty()
-                && self.joints.joints().iter().any(|j| !j.broken && (j.body_a == b.id || j.body_b == b.id));
-            if b.live.is_some() {
-                Self::drowse(b, h);
-                i += 1;
-            } else if b.persist_sleep || jointed {
-                i += 1;
-            } else if (b.still >= STILL_FOR || stuck || b.age >= OLD * 3.0) && *rest_budget > 0 {
-                let cost = if b.count >= BREAKS { 4 } else { 1 };
-                *rest_budget = rest_budget.saturating_sub(cost);
-                let body = self.list.swap_remove(i);
-                self.rested.push((body.age * 10.0) as u32);
-                self.rest(body);
-            } else {
-                i += 1;
-            }
+            // What it has counted towards being at rest; `settle` decides what becomes of it (sleep.rs).
+            b.tally(h);
+            i += 1;
         }
         // Post-integration XPBD position projection & zero-bias velocity relaxation for active joints.
         if !joint_bodies.is_empty() && self.joints.active_count() > 0 {
@@ -7553,7 +7376,7 @@ impl Bodies {
             }
         }
         self.joint_bodies_buf = joint_bodies;
-        self.settle_islands();
+        self.settle(rest_budget);
         self.broadphase_stale = true;
         self.stepping = false;
         #[cfg(test)]
@@ -8218,11 +8041,8 @@ impl Bodies {
         for _ in 0..OUT {
             let Some((id, vel, spin, _)) = self.outgoing.pop() else { break };
             if let Some(b) = self.list.iter_mut().find(|b| b.id == id) {
-                b.vel = vel;
-                b.spin = spin;
-                b.asleep = false;
-                b.still = 0.0;
-                b.apart = 1.0;
+                b.rouse();
+                (b.vel, b.spin, b.apart) = (vel, spin, 1.0);
             }
         }
     }
@@ -8252,7 +8072,8 @@ impl Bodies {
             // While a cut is still lifting what it freed, what it lifted already waits for it (a second and a half at most).
             let waits = lifting && h.elapsed < h.snap_dur + h.hang_dur + 1.5;
             if h.elapsed >= h.snap_dur + h.hang_dur && !waits {
-                (b.vel, b.spin, b.asleep, b.still, b.apart) = (h.release_vel, h.release_spin, false, 0.0, 1.0);
+                b.rouse();
+                (b.vel, b.spin, b.apart) = (h.release_vel, h.release_spin, 1.0);
                 self.hangs.remove(k);
             } else {
                 (b.vel, b.spin) = ([0.0; 3], [0.0; 3]);
@@ -8943,7 +8764,8 @@ impl Bodies {
             let r = sub(b.pos, pivot);
             let mut vel = add(scale(plane.slide, CLEAVE_SLIDE), cross(plane.spin, r));
             vel[1] += CLEAVE_HOP;
-            (b.vel, b.spin, b.asleep, b.still) = ([0.0; 3], [0.0; 3], false, 0.0);
+            b.rouse();
+            (b.vel, b.spin) = ([0.0; 3], [0.0; 3]);
             let hang = CleaveHang { hang_dur: hold, ..CleaveHang::new(b.pos, plane.lift, vel, plane.spin) };
             let id = b.id;
             self.hangs.retain(|h| h.0 != id);

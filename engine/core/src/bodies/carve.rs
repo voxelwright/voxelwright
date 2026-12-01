@@ -693,6 +693,7 @@ fn finalize_carve(body: &mut Body, removed_cells: Vec<([usize; 3], Kind)>, next_
                     persist_sleep: false,
                     island_id: 0,
                     touched: 0,
+                    hold: Default::default(),
                 };
                 rebuild_physics(&mut island, &mut s.sharp, &mut s.flat);
                 let com_in_parent = [
