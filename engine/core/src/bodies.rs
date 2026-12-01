@@ -8406,6 +8406,53 @@ mod tests {
 
     /// A sector all of one kind is still there to read when 4,096 others have been asked about since the last
     /// clearing out: the clearing out dropped the very sector that was being read (#264).
+    /// Where a body's middle of mass is in the world, to more places than an `f32` of the world's cells holds.
+    fn place(bodies: &Bodies, id: u32) -> [f64; 3] {
+        bodies.list.iter().find(|b| b.id == id).unwrap().pos.map(|v| v as f64)
+    }
+
+    /// How far a block in the air goes along x and z in one second of steps, let go at `low` going `speed` along both.
+    fn flown(low: [i32; 3], speed: f32) -> [f64; 2] {
+        let mut bodies = Bodies::new();
+        let size = [2, 2, 2];
+        let mut body = Body::new(1, block(size, kind(CONCRETE, OWN)), size, low);
+        body.vel = [speed, 0.0, speed];
+        bodies.list.push(body);
+        let from = place(&bodies, 1);
+        let mut steps = 0;
+        for _ in 0..120 {
+            bodies.advance(STEP);
+            steps += bodies.steps;
+        }
+        assert_eq!(steps, 120, "a second is 120 steps");
+        let to = place(&bodies, 1);
+        assert!((from[1] - to[1] - 49.4).abs() < 0.5, "it fell freely, and met nothing: {} cells", from[1] - to[1]);
+        [to[0] - from[0], to[2] - from[2]]
+    }
+
+    /// Slow things move as far in San Francisco as they do by the world's first cell (#321). The city stands half a
+    /// million cells out along x and z, where an `f32` of the world's cells holds a sixteenth of a cell along z and a
+    /// thirty-second along x: a step of anything slower than 3.75 cells a second was rounded away there, and what was
+    /// faster went in jumps of 7.5.
+    #[test]
+    fn slow_things_move_as_far_in_san_francisco_as_at_the_first_cell() {
+        // Where someone arrives (engine/sf/realm.json), and high enough over it to fall for a second.
+        let (sf, near) = ([516_466, 3000, 664_022], [8, 3000, 8]);
+        for speed in [2.0, 3.0, 5.0, 10.0] {
+            let (there, here) = (flown(sf, speed), flown(near, speed));
+            if std::env::var("WATCH").is_ok() {
+                eprintln!("{speed} cells/s: in San Francisco {there:?}, by the first cell {here:?}");
+            }
+        }
+        for speed in [2.0, 3.0, 5.0, 10.0] {
+            let (there, here) = (flown(sf, speed), flown(near, speed));
+            for (a, name) in ["x", "z"].into_iter().enumerate() {
+                assert!((here[a] - speed as f64).abs() < 1e-3, "at {speed} cells/s by the first cell it went {} along {name}", here[a]);
+                assert!((there[a] - here[a]).abs() < 1e-3, "at {speed} cells/s in San Francisco it went {} along {name}, and {} by the first cell", there[a], here[a]);
+            }
+        }
+    }
+
     #[test]
     fn a_sector_asked_for_after_thousands_is_read() {
         let mut b = Bodies::new();
