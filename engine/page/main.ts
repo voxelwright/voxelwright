@@ -4272,6 +4272,7 @@ async function main() {
     },
   })
   const summonCarNow = () => { telemetry?.event('summon'); return carSummon.summon() }
+  watchers.add(() => carSummon.sync())
   own.keys.set('KeyG', () => { if (!alive.riding && !(first && !first.engaged) && !far) void summonCarNow() })
   // Mobile touch trigger for Summon Car (G): sleek 44x44 slim voxel key beside ✦ Make at bottom-left (play-hud.ts).
   const summonPanel = over.panel('summon')

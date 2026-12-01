@@ -491,15 +491,77 @@ if (isMain && !nodeOnly) {
     await still(dPage)
 
     // Summon & mount a sports coupe so #card and [data-panel="drive-hud"] are live while driving!
-    const mounted = await dPage.evaluate(async () => {
+    // Also verify the summon notice wording on desktop and that it clears on mount (#304, PR #419).
+    const mountFlow = await dPage.evaluate(async () => {
       const e = globalThis.engine
       const car = await e.summonCar()
-      if (!car) return false
+      if (!car) return { mounted: false, noticeBefore: '', noticeAfterMount: '' }
+      const noticeBefore = [...document.querySelectorAll('#notices p')].map((p) => p.textContent?.trim() ?? '').join(' | ')
       e.alive.mount(car)
-      return Boolean(e.alive.riding)
+      await new Promise((r) => setTimeout(r, 120))
+      const noticeAfterMount = [...document.querySelectorAll('#notices p')].map((p) => p.textContent?.trim() ?? '').join(' | ')
+      return { mounted: Boolean(e.alive.riding), noticeBefore, noticeAfterMount }
     })
-    check(mounted, 'desktop /city summoned and mounted a car')
-    await dPage.waitForTimeout(800)
+    check(mountFlow.mounted, 'desktop /city summoned and mounted a car')
+    check(
+      mountFlow.noticeBefore.includes('press E to drive'),
+      `desktop summon notice tells player to press E (got ${JSON.stringify(mountFlow.noticeBefore)})`,
+    )
+    check(
+      !mountFlow.noticeAfterMount.includes('Car delivered nearby'),
+      `desktop summon notice clears immediately on mount (remaining: ${JSON.stringify(mountFlow.noticeAfterMount)})`,
+    )
+    await dPage.waitForTimeout(400)
+
+    // Verify driving notices never overlap [data-panel="stunts"] in either order (stunt-first or notice-first).
+    const stuntNotice = await dPage.evaluate(async () => {
+      const e = globalThis.engine
+      const measure = () => {
+        const s = document.querySelector('[data-panel="stunts"]')
+        const n = document.querySelector('#notices p')
+        if (!s || !n) return { vis: false, overlapPx: -1, stunts: null, notice: null }
+        const sVis = s.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) ?? true
+        const nVis = n.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) ?? true
+        const sr = s.getBoundingClientRect()
+        const nr = n.getBoundingClientRect()
+        const ox = Math.max(0, Math.min(sr.right, nr.right) - Math.max(sr.left, nr.left))
+        const oy = Math.max(0, Math.min(sr.bottom, nr.bottom) - Math.max(sr.top, nr.top))
+        return {
+          vis: sVis && nVis && sr.width > 0 && nr.width > 0,
+          overlapPx: Math.round(ox * oy),
+          stunts: [Math.round(sr.left), Math.round(sr.top), Math.round(sr.right), Math.round(sr.bottom)],
+          notice: [Math.round(nr.left), Math.round(nr.top), Math.round(nr.right), Math.round(nr.bottom)],
+        }
+      }
+      // Order 1: stunt active, then notice appears
+      e.stunts.reset()
+      e.stunts.nearMiss({ speedKmh: 96, label: 'Near Miss' })
+      e.hud.notice('Notice during active stunt', 4000)
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      const stuntFirst = measure()
+
+      // Order 2: notice already up, then stunt starts
+      for (const p of document.querySelectorAll('#notices p')) p.remove()
+      e.stunts.reset()
+      await new Promise((r) => requestAnimationFrame(r))
+      e.hud.notice('Notice before active stunt', 4000)
+      await new Promise((r) => requestAnimationFrame(r))
+      e.stunts.nearMiss({ speedKmh: 104, label: 'Close Near Miss!' })
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      const noticeFirst = measure()
+
+      for (const p of document.querySelectorAll('#notices p')) p.remove()
+      e.stunts.reset()
+      return { stuntFirst, noticeFirst }
+    })
+    check(
+      stuntNotice.stuntFirst.vis && stuntNotice.stuntFirst.overlapPx === 0,
+      `desktop /city notice steps below active stunts panel (overlapPx=${stuntNotice.stuntFirst.overlapPx}, stunts=${JSON.stringify(stuntNotice.stuntFirst.stunts)}, notice=${JSON.stringify(stuntNotice.stuntFirst.notice)})`,
+    )
+    check(
+      stuntNotice.noticeFirst.vis && stuntNotice.noticeFirst.overlapPx === 0,
+      `desktop /city existing notice steps below newly active stunts panel (overlapPx=${stuntNotice.noticeFirst.overlapPx}, stunts=${JSON.stringify(stuntNotice.noticeFirst.stunts)}, notice=${JSON.stringify(stuntNotice.noticeFirst.notice)})`,
+    )
 
     if (shotsDir) {
       const buf = await shotBuffer(dPage)
@@ -578,40 +640,59 @@ if (isMain && !nodeOnly) {
         null,
         { timeout: 60_000 },
       )
-      await pPage.waitForTimeout(500)
+      await still(pPage)
 
       // 4b. Trigger falling Parachute cue (.cue.on) on portrait phone and check #aim vs #realm .cue.on!
       const cueCheck = await pPage.evaluate(async () => {
         const e = globalThis.engine
-        // Lift player 45 m into the air on foot so `falling` triggers `.cue.on` (Parachute) while #aim is visible
+        // Lift player 85 m into the air on foot so `falling` triggers `.cue.on` (Parachute) while #aim is visible
         if (e.alive.riding) e.alive.mount(null)
+        const gx = e.pose.x, gy = e.ground(e.pose.x, e.pose.z), gz = e.pose.z
+        const baseY = Number.isFinite(gy) ? gy : e.pose.y
         if (e.me.on) e.me.walk(false)
-        e.pose.y += 45
+        e.pose.y = baseY + 85
+        e.pose.pitch = -0.25
         e.me.walk(true)
-        // Wait up to 3.6 s for `falling` (> 500 ms aloft) to turn `.cue.on` visible, sweeping pitch so the
-        // body passes through screen center near #aim.
+        // Wait up to 6 s for `falling` (> 500 ms aloft) to turn `.cue.on` visible while #aim is shown,
+        // then sweep pitch to check #aim clearance and steady placement when `aim-body` briefly hides #aim.
         let bestOverlap = null
         let cueRect = null, aimRect = null, sawCue = false
-        for (let i = 0; i < 60; i++) {
-          if (i === 12) e.pose.pitch = -0.35
-          if (i === 24) e.pose.pitch = -0.15
+        let shownCueTop = null, hiddenCueTop = null
+        for (let i = 0; i < 100; i++) {
+          if (i === 40) e.pose.pitch = -0.35
+          if (i === 55) e.pose.pitch = -0.15
+          if (i === 70) e.pose.pitch = 0.05
+          if (i === 82) e.pose.pitch = 0.2
           await new Promise((r) => setTimeout(r, 60))
           const aim = document.querySelector('#aim')
           const cue = document.querySelector('#realm .cue.on')
-          if (aim && cue && aim.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && cue.checkVisibility({ visibilityProperty: true, opacityProperty: true })) {
+          const cueVis = Boolean(cue && cue.checkVisibility({ visibilityProperty: true, opacityProperty: true }))
+          if (!cueVis) continue
+          const c = cue.getBoundingClientRect()
+          const a = aim?.getBoundingClientRect()
+          const aimVis = Boolean(aim && aim.checkVisibility({ visibilityProperty: true, opacityProperty: true }))
+          if (aimVis && a) {
             sawCue = true
-            const a = aim.getBoundingClientRect(), c = cue.getBoundingClientRect()
             aimRect = [Math.round(a.left), Math.round(a.top), Math.round(a.right), Math.round(a.bottom)]
             cueRect = [Math.round(c.left), Math.round(c.top), Math.round(c.right), Math.round(c.bottom)]
+            if (shownCueTop === null) shownCueTop = Math.round(c.top)
             const ox = Math.min(a.right, c.right) - Math.max(a.left, c.left)
             const oy = Math.min(a.bottom, c.bottom) - Math.max(a.top, c.top)
             if (ox >= 1 && oy >= 1) {
               bestOverlap = { ox: Math.round(ox), oy: Math.round(oy), aimRect, cueRect }
               break
             }
+          } else if (sawCue && document.documentElement.classList.contains('aim-body') && hiddenCueTop === null) {
+            hiddenCueTop = Math.round(c.top)
           }
         }
-        return { sawCue, bestOverlap, aimRect, cueRect }
+        // Return to ground for summon & minimap checks
+        e.me.walk(false)
+        e.pose.x = gx; e.pose.y = baseY + 2; e.pose.z = gz; e.pose.pitch = -0.1
+        e.me.walk(true)
+        await new Promise((r) => setTimeout(r, 300))
+        const dropOnHidePx = shownCueTop !== null && hiddenCueTop !== null ? hiddenCueTop - shownCueTop : null
+        return { sawCue, bestOverlap, aimRect, cueRect, dropOnHidePx }
       })
       if (shotsDir) {
         const buf = await shotBuffer(pPage)
@@ -620,8 +701,30 @@ if (isMain && !nodeOnly) {
         console.log(`  shot ${outPath}`)
       }
       check(
-        cueCheck.sawCue && cueCheck.bestOverlap === null,
-        `portrait phone #realm .cue.on visible and clears #aim (sawCue=${cueCheck.sawCue}, overlap=${JSON.stringify(cueCheck.bestOverlap)}, aim=${JSON.stringify(cueCheck.aimRect)}, cue=${JSON.stringify(cueCheck.cueRect)})`,
+        cueCheck.sawCue && cueCheck.bestOverlap === null && (cueCheck.dropOnHidePx === null || Math.abs(cueCheck.dropOnHidePx) <= 12),
+        `portrait phone #realm .cue.on visible, clears #aim, and stays steady on aim-body (sawCue=${cueCheck.sawCue}, overlap=${JSON.stringify(cueCheck.bestOverlap)}, dropOnHidePx=${cueCheck.dropOnHidePx}, aim=${JSON.stringify(cueCheck.aimRect)}, cue=${JSON.stringify(cueCheck.cueRect)})`,
+      )
+
+      // 4c. Touch summon notice says "tap to drive" (not "press E") and clears immediately on mount.
+      const phoneSummon = await pPage.evaluate(async () => {
+        const e = globalThis.engine
+        if (e.alive.riding) e.alive.mount(null)
+        const car = await e.summonCar()
+        if (!car) return { summoned: false, noticeBefore: '', noticeAfterMount: '' }
+        const noticeBefore = [...document.querySelectorAll('#notices p')].map((p) => p.textContent?.trim() ?? '').join(' | ')
+        e.alive.mount(car)
+        await new Promise((r) => setTimeout(r, 120))
+        const noticeAfterMount = [...document.querySelectorAll('#notices p')].map((p) => p.textContent?.trim() ?? '').join(' | ')
+        e.alive.mount(null)
+        return { summoned: true, noticeBefore, noticeAfterMount }
+      })
+      check(
+        phoneSummon.summoned && phoneSummon.noticeBefore.toLowerCase().includes('tap') && !phoneSummon.noticeBefore.includes('press E'),
+        `portrait phone summon notice uses touch wording without "press E" (got ${JSON.stringify(phoneSummon.noticeBefore)})`,
+      )
+      check(
+        phoneSummon.summoned && !phoneSummon.noticeAfterMount.includes('Car delivered nearby'),
+        `portrait phone summon notice clears immediately on mount (remaining: ${JSON.stringify(phoneSummon.noticeAfterMount)})`,
       )
 
       // 5. Minimap double (N) compass badge while turning smoothly during shotBuffer!

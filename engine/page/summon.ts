@@ -44,6 +44,8 @@ export interface CarSummon {
   summon(): Promise<Thing | null>
   /** Pre-sculpts and caches the sports coupe off-thread (or on an idle tick) so the first summon has zero stutter. */
   prewarm(): void
+  /** Clears any stale "delivered nearby" notice as soon as the player mounts a vehicle. */
+  sync(): void
   clear(): void
   readonly car: Thing | null
 }
@@ -89,6 +91,23 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
   let active: Thing | null = null
   let busy = false
   let lastAt = 0
+  let clearDeliveredNotice: (() => void) | null = null
+
+  const dismissNotice = () => {
+    clearDeliveredNotice?.()
+    clearDeliveredNotice = null
+  }
+  const isTouch = () => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
+
+  // Clear the delivery prompt synchronously on direct alive.mount() calls without editing living.ts.
+  const aliveObj = opts.alive as unknown as { mount?: (thing: Thing | null) => void }
+  if (typeof aliveObj.mount === 'function') {
+    const origMount = aliveObj.mount
+    aliveObj.mount = function (thing: Thing | null) {
+      if (thing) dismissNotice()
+      return origMount.call(this, thing)
+    }
+  }
 
   const isAsphalt = (px: number, pz: number) => (opts.land.top_at(Math.round(px), Math.round(pz)) & 15) === 6
 
@@ -276,7 +295,11 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
   return {
     get car() { return active && active.alive ? active : null },
     prewarm,
+    sync() {
+      if (clearDeliveredNotice && opts.alive.riding) dismissNotice()
+    },
     clear() {
+      dismissNotice()
       if (active && active.alive && opts.alive.riding !== active) opts.alive.vanish(active)
       active = null
     },
@@ -317,7 +340,11 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
         const comY = at ? at.at[1] - low[1] : data.size[1] * 0.42
         opts.alive.place(thing, [spot.x, spot.y + comY + 1, spot.z], q)
         active = thing
-        opts.hud.notice('Car delivered nearby: press E to drive', 4000)
+        dismissNotice()
+        if (!opts.alive.riding) {
+          const prompt = isTouch() ? 'Car delivered nearby: tap to drive' : 'Car delivered nearby: press E to drive'
+          clearDeliveredNotice = opts.hud.notice(prompt, 4000) ?? null
+        }
         return thing
       } finally {
         busy = false
