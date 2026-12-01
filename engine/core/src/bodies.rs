@@ -4770,8 +4770,15 @@ impl Bodies {
         if report.destroyed {
             let body = self.list.swap_remove(idx);
             self.detach_removed_body(body.id);
-            let words = self.origin.placed(&body);
-            self.record(GONE, &words);
+            if body.live.is_some() {
+                // A living thing of which nothing is left is told as no more (`BROKE`, nothing born of it, as
+                // `vanish` tells it): what the page's living and the world's records let it go on. Told as `GONE`,
+                // its rider and its record stayed (#332).
+                self.record(BROKE, &[body.id]);
+            } else {
+                let words = self.origin.placed(&body);
+                self.record(GONE, &words);
+            }
             return report.removed;
         }
 
@@ -11757,4 +11764,18 @@ mod tests {
         assert!(far > (X + 2) as f32 + 1.0, "the beam goes on past them: it ends at x {far}");
     }
 
+    #[test]
+    fn a_living_body_carved_away_is_told_as_broken() {
+        // #332: a living body carved to nothing was told as `GONE` (cells again, where it lay), which neither the
+        // page's living nor the world's record reads: its rider and its record stayed.
+        let mut bodies = Bodies::new();
+        let low = living::tests::level(&mut bodies);
+        let id = living::tests::car(&mut bodies, low);
+        bodies.out.clear();
+        let at = bodies.origin.told(bodies.list.iter().find(|b| b.id == id).unwrap().pos);
+        assert!(bodies.carve_sphere(id, at, 200.0) > 0);
+        assert!(!bodies.list.iter().any(|b| b.id == id), "nothing is left of it");
+        assert!(has_record(&bodies.out, BROKE, id), "told as broken");
+        assert!(!has_record(&bodies.out, GONE, id), "not as cells lying somewhere");
+    }
 }
