@@ -11,11 +11,14 @@ If a fact here and the code disagree, the code wins: fix this file in the same p
   (0.03125 at x 516,000, which is under 2¹⁹)
   (6.25 mm); past 1,048,576 cells (105 km) it is 0.125 cells (PBRT 4, eq. 6.18: spacing 2^(e−23) in [2^e, 2^(e+1))).
 - The march works in anchor-relative f32: `ancX = Math.floor(v.eye[0] / SIDE) * SIDE` (`SIDE = 64`), subtracted in
-  f64 JavaScript before `g.eye`, box minima, the sea, beacons, `prevViewProj`, local lights, pieces, grass and the far
-  model are written. `ShadeExtra.anchorInfo` carries the anchor to the shader.
-- Absolute f32 world positions still reach the GPU in three places: `gi.ts` (`traceF32[8..10] = input.camera.eye`,
-  from `eye: view.eye` in `march.ts`), `fog.ts` (`new Float32Array([...view.eye, ...])`) and `dynamic-shadows.ts`
-  (`originInvR`, boxes, mesh transforms; `march-shade.ts` samples it at `p + shadeExtra.anchorInfo.xyz`).
+  f64 JavaScript before `g.eye`, box minima, the sea, beacons, `prevViewProj`, local lights and pieces are written.
+  `ShadeExtra.anchorInfo` carries the anchor to the shader. Grass anchors to its own 512-cell tiles
+  (`TILE_CELLS`), and the far model subtracts its own dataset corner, so not every pass shares the march's anchor.
+- Absolute f32 world positions still reach the GPU in at least five places: `gi.ts` (`traceF32[8..10] =
+  input.camera.eye`, from `eye: view.eye` in `march.ts`), `fog.ts` (`new Float32Array([...view.eye, ...])`),
+  `froxel-fog.ts` (`injectF32[0..2]` from `view.eye`), `storefront-signs.ts` (`uData[0..2] = view.eye`; the shader
+  takes `atGlow.xyz - u.eye`) and `dynamic-shadows.ts` (`originInvR`, boxes, mesh transforms; `march-shade.ts`
+  samples it at `p + shadeExtra.anchorInfo.xyz`).
 - Main depth is standard, not reversed: `engine/probe/gpu.ts` `DEPTH = 'depth24plus'`, `NEAR = 1, FAR = 100000`
   (0.1 m to 10 km), `depthCompare: 'less'`; `march-shade.ts` `depthOf` writes it. Only `far.ts` uses reversed-Z
   (`1/d` into its own `depth32float`, cleared to 0, `depthCompare: 'greater'`). Readers decode `to.depth` with
@@ -90,8 +93,10 @@ The scene target is `rg11b10ufloat` where the device can render to it, else `rgb
 - TAA (`taa.ts` `cs_resolve`): 3 × 3 closest-depth velocity, Catmull-Rom history in Karis-weighted space, YCoCg
   variance clip with γ from 1.25 down to 0.75 with speed, intersected with min/max; RCAS sharpening
   (`DEFAULT_SHARPNESS = 0.25`) off on phones.
-- Resets (`main.ts`): `resetTaa` on hour changes, large sky jumps, own light, camera cuts and size changes;
-  `resetVolumetrics` (clouds, froxels), `resetGi`, `resetRestir` on cuts and hour jumps. A world edit only resets
+- Resets: `main.ts` `resetTaa` on hour changes, large sky jumps and own light; camera cuts pass `reset: true` to the
+  resolve; `taa.ts` resets itself when the canvas output size changes, not when the render scale is steered.
+  `resetVolumetrics` (clouds, froxels), `resetGi`, `resetRestir` on cuts and hour jumps; a change of half-size
+  buffers (`halfResized`) resets GI and ReSTIR. A world edit only resets
   GI's SVGF and forces a full voxelise (`giSvgfReset`, `giForceFull`).
 - Histories: GI clipmap (feedback 0.85 passed by `march.ts`; the `gi.ts` header still says 0.65), SVGF temporal
   (`maxHistory = 32`); ReSTIR reservoirs (`maxTemporalM: 20`); clouds (`mix(clampedHist, fresh, 0.90)` for traced
@@ -133,7 +138,7 @@ The scene target is `rg11b10ufloat` where the device can render to it, else `rgb
 | Kind | Colour | Linear (≈) | Rough | Other |
 |---|---|---|---|---|
 | asphalt | `#4c4e54` | 0.07 | 0.92 | |
-| concrete | `#a9a69f` | 0.41, 0.39, 0.35 | 0.85 | |
+| concrete | `#a9a69f` | 0.40, 0.39, 0.35 | 0.85 | |
 | brick | `#a4553d` | 0.38, 0.09, 0.04 | 0.9 | |
 | plaster | `#cfc6b4` | 0.63, 0.57, 0.46 | 0.9 | |
 | grass | `#5f8a3c` | 0.11, 0.26, 0.04 | 0.95 | |

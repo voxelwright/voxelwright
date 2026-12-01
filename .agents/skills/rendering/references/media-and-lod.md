@@ -20,8 +20,8 @@ Numbers come from opened sources in [../sources.md](../sources.md); our code is 
 ## Fog and froxels
 
 - Wronski (2014): volumes of 160 × 90 × 64 or 160 × 90 × 128, "exponential depth distribution", about 1.1 ms in
-  all on that console generation. Ours on desktop: 160 × 90 × 64; tablet 120 × 68 × 48; phone 80 × 48 × 32, created lazily
-  (`ensureFroxelFog`) the first time fog, rain or cloud cover calls for it, not at start.
+  all on that console generation. Ours on desktop: 160 × 90 × 64; tablet 120 × 68 × 48; phone 80 × 48 × 32. Desktops and tablets create
+  the volume at start; phones create it lazily (`ensureFroxelFog`) the first time fog, rain or cloud cover calls for it.
 - Quilez's height fog has a closed form: `(a/b) · exp(−ro.y·b) · (1 − exp(−t·rd.y·b)) / rd.y`, so no marching is
   needed; and colour fog toward the sun with `pow(max(dot(rd, sun), 0), 8)` so it tells where the sun is.
 - Ours has three fog paths: the march's legacy `inFog` (`FOGGY`), `fog.ts`'s marine bank (10 steps) and the
@@ -49,8 +49,8 @@ Numbers come from opened sources in [../sources.md](../sources.md); our code is 
 ## Level of detail on screen
 
 - Each box of cells is 2^L times coarser than the first. Boxes snap to whole 64-cell sectors
-  (`world.ts`: `floor(ex / size) - (g[0] >> 1)`), so the nearest edge is between 44.8 × 2^L and 51.2 × 2^L m from
-  the eye on desktop (19.2 to 25.6 × 2^L on phones). The angle a coarser cell subtends where it first appears is
+  (`world.ts`: `floor(ex / size) - (g[0] >> 1)`), so the nearest horizontal edge is between 44.8 × 2^L and 51.2 × 2^L m from
+  the eye on desktop (19.2 to 25.6 × 2^L on phones; vertically, with 8 sectors, 19.2 to 25.6 × 2^L on both). The angle a coarser cell subtends where it first appears is
   therefore the same at every level: up to 0.2 / 44.8 ≈ 0.0045 rad on desktop, 0.0104 on phones.
 - A pixel subtends about 2 tan(fov/2) / H. At the default 70° and 810 render rows (1080 at 0.75 scale) that is
   0.00173 rad, so a desktop switch shows cells 2.3 to 2.6 pixels wide; a phone at the same render height, 4.5 to 6.

@@ -34,8 +34,8 @@ our code where it is wrong and change this file. What does not bend: float spaci
 ## Our ground truth (detail in references/facts.md)
 
 - **Units.** 1 cell = 10 cm. San Francisco is near x 516,000, z 664,000 cells, where an f32 is up to 0.0625 cells apart.
-  The march is anchor-relative (`floor(eye / 64) * 64` subtracted in f64); `gi.ts`, `fog.ts` and
-  `dynamic-shadows.ts` still send absolute f32 positions.
+  The march is anchor-relative (`floor(eye / 64) * 64` subtracted in f64); `gi.ts`, `fog.ts`, `froxel-fog.ts`,
+  `storefront-signs.ts` and `dynamic-shadows.ts` still send absolute f32 positions.
 - **Depth.** `depth24plus`, standard (not reversed) Z, `NEAR = 1`, `FAR = 100000` cells. Only `far.ts` keeps a
   reversed-Z `depth32float`. A 24-bit step at distance d is about d² × 6e-8 cells: 0.06 cells at 100 m, 1.5 cells at
   500 m (where the far model takes over), 6 cells at 1 km. That is arithmetic, not a measurement.
@@ -80,7 +80,8 @@ our code where it is wrong and change this file. What does not bend: float spaci
    tolerate 0.06 cells; dynamic-shadow texels of about one cell cannot). Same root as #321 on the physics side.
    The converse is the same rule: anything that must stay fixed to the world (noise, ripples, glints, hashes, a
    lookup into another pass's map) must add the anchor back, modulo a power of two, or it jumps every 64 cells the
-   eye moves (`march.ts` `FOG` does; the water's `noise2(p.xz ...)` in `march-shade.ts` does not).
+   eye moves (`march.ts` `FOG` adds it, though without the modulo; `grass.ts` uses `% 1024`; the water's
+   `noise2(p.xz ...)` in `march-shade.ts` does not add it at all).
 
 4. **One depth convention per buffer, decoded by its own function.** Standard Z loses precision with the square
    of the distance; reversed-Z with a float buffer does not. *Broken:* a raster pass depth-tested against

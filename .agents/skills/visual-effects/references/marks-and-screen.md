@@ -27,10 +27,11 @@ Numbers come from opened sources in [../sources.md](../sources.md); our code is 
 ## Screen effects
 
 - Ours (`glow.ts` `PostFx`): cleave rings, dome, seam and fringe; blast ink, white, blaze and shock ring; rewind's
-  desaturation, wave and radial blur; driving's radial and drift blur, chromatic fringe and vignette. In `lastFx`, bloom is
-  added first; most of these (seam, wave, fringe, `blaze`, the shock ring, the driving blurs, vignette) then act on
-  linear HDR before `tonemapAgX`, and the blast's `ink` (black and white) and `white` act after it, on display
-  values. A new screen effect must choose its side on purpose: before the tone map it is exposed and compressed
+  desaturation, wave and radial blur; driving's radial and drift blur, chromatic fringe and vignette. `lastFx` runs in three
+  stages. Before bloom is added: the driving blurs, the colour fringe, the glass ball, the pale day after a cut, the
+  rewind's radial blur and the singularity. After bloom, still in linear HDR: the cut's seam, the hole's ring, the
+  desaturation wave and a blast's light. After `tonemapAgX`, on display values: a blast's `ink` and `white`, the
+  cleave's gold rings and its beats. A new screen effect must choose its side on purpose: before the tone map it is exposed and compressed
   with the scene; after it, it is not.
 - Two copies of the driving blur (`lastRgb`, `lastFx`) with different constants mean driving looks different while
   a spell is on. One function, one set of constants.

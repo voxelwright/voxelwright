@@ -64,7 +64,8 @@ code does not do that.
 
 - Frame clock (`steer.ts` `stepFrameClock`): `dt = Math.min(0.1, gap / 1000)`.
 - `worldRate = tempo.rate * spellRate` (cleave slows to 0.05, 0.3 and so on; rewind gives 0 unless live).
-- On `dt * worldRate`: crumbs (`pendingDt` clamped to 0.1), puffs and the smoke grid (`h = Math.min(dt, 0.1)`),
+- On `dt * worldRate`: crumbs (`pendingDt` clamped to 0.1), puffs (the frame's `dt`, already ≤ 0.1), the smoke grid
+  (`h = Math.min(dt, 0.1)`),
   tracks, grass, rubble (accumulated, at most 1/30 s a call), combat.
 - On raw `dt`: cleave, rewind, gather, `lastBlast.t`, weather, and the fire and spray spawners (`smoke.flame`,
   `smoke.spray`), which keep spawning while the world is frozen.
@@ -92,7 +93,8 @@ code does not do that.
 - Caps are fixed constants, the same on phones as on desktops. Overflow overwrites the oldest: crumbs
   (`(next++) & (MOST - 1)`, a burst at most 1024), puffs (two rings, the first 384 slots for puffs living over
   8 s), billows (`blasts.shift()` past 8), rubble (oldest slab of 256), tracks, combat (oldest sparks past 512).
-- No GPU-to-CPU readback in any effect.
+- No GPU-to-CPU readback in any effect the page runs; `water.ts` `brickForest.poll` has an asynchronous `mapAsync`
+  readback, exercised by `engine/test/water-layers.mjs`.
 - Uploads: crumbs only the new ring slice; puffs `n × 48` bytes a frame; billows `bCount × 64 + tCount × 32`.
 
 ## Motion of effects
@@ -102,7 +104,8 @@ code does not do that.
 - Crumbs: drag on sparks only (`1 - 0.65 * dt`); bounce off the depth buffer (restitution 0.42 debris, 0.62 sparks)
   and a 16 × 16 floor patch. Puffs: linear drag, a constant wind along +x, no collision. Combat sparks: no drag, no
   collision.
-- Smoke grid: buoyancy 8, wind (6, 0) cells/s, velocity damping 0.35, `MAX_VEL = 14`; pressure by
+- Smoke grid: buoyancy 8 and `MAX_VEL = 14` in grid cells (0.8 m), wind (6, 0) in world cells/s (from
+  `puffs.ts`), velocity damping 0.35; pressure by
   Gauss-Seidel SOR, `PRESSURE_ITERS = 3`, `SOR_OMEGA = 1.5`, warm-started at 0.72; semi-Lagrangian advection of
   density and temperature only (velocity is not advected); decay 0.06 and 0.32 per second; solids from the core's
   `world_solid_box`.
@@ -127,7 +130,8 @@ code does not do that.
 
 Effects are simulated per page. In a shared world they are spawned from the world's records (blasts, bursts, dust,
 fire, flows); car effects, gather, cleave and combat are local or switched off (`if (far)`). Gameplay reads no effect
-output; the one coupling is `shocks` (pushed with every blast, read by people and traffic, cleared only on reset).
+output; the one coupling is `shocks` (pushed with every blast, read by people and traffic). `people.ts` drops shocks
+older than 60 s in its own realms; on San Francisco's street they stay until reset or the realm is left.
 
 ## Switches
 
