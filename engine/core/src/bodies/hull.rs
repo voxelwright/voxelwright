@@ -27,6 +27,10 @@ const CLOSING: f32 = 20.0;
 /// The steepest a road rises, as up over along: a vehicle moved along it is raised or lowered by no more (`along`).
 /// San Francisco's steepest streets are a little over three in ten.
 const GRADE: f32 = 0.5;
+/// How far apart the ground is looked for along the way a vehicle is moved (`along`), and the most it may rise or
+/// fall from one look to the next and still be road (cells): a riser of the road and a kerb on it, each one cell.
+const TREAD: f32 = 2.0;
+const KERB: f32 = 2.0;
 
 pub struct Hull {
     /// The box round its cells, in its own axes from its middle of mass: its middle, and half its size.
@@ -283,20 +287,36 @@ impl Bodies {
     /// Moves a vehicle along the road, keeping it as high over the ground as it was: on a hill the road four metres
     /// on is two cells higher, and a car put there at the height it had stood in the road and sprang up out of it.
     ///
-    /// Only by what a road can rise: looked for from inside a wall or a pillar the ground is found at once, eight
-    /// cells over the car's middle, and a car moved to beside one was put up into it by all its height (#332). So a
-    /// look that begins in the solid says nothing, and the rest is held to `GRADE` of how far the car is moved.
+    /// Only by what a road does: it rises a riser at a time, with a kerb here and there, and no steeper than
+    /// `GRADE` over the whole way. The ground is followed a `TREAD` at a time from where the car was, and one that
+    /// is more than `KERB` higher or lower than the last is not road but a wall, or the edge of a drop: the car is
+    /// then moved at the height it had, to be pushed out of what it is put against as anything is. (Looked for only
+    /// where the car was moved to, the top of a wall there was the ground: a car moved to where a wall a metre high
+    /// stood was put up on it, and looked for from inside a taller one the ground was found at once, eight cells
+    /// over the car's middle, #332.)
     fn along(&mut self, at: usize, by: V) {
         let from = self.list[at].pos;
-        let to = add(from, by);
         let o = self.origin;
-        let down = |ground: &mut Ground, p: V| living::ray(ground, o, add(p, [0.0, 8.0, 0.0]), [0.0, -1.0, 0.0], 48.0).filter(|&far| far > 0.0);
-        let most = GRADE * (by[0] * by[0] + by[2] * by[2]).sqrt();
-        let rise = match (down(&mut self.ground, from), down(&mut self.ground, to)) {
-            (Some(was), Some(now)) => (was - now).clamp(-most, most),
-            _ => 0.0,
-        };
-        self.list[at].pos = add(to, [0.0, rise, 0.0]);
+        let far = (by[0] * by[0] + by[2] * by[2]).sqrt();
+        // How high the ground is under a place, looked for from eight cells over it: nothing if the look begins in
+        // the solid, or finds none.
+        let mut top = |p: V| living::ray(&mut self.ground, o, add(p, [0.0, 8.0, 0.0]), [0.0, -1.0, 0.0], 48.0).filter(|&down| down > 0.0).map(|down| p[1] + 8.0 - down);
+        let treads = (far / TREAD).ceil().max(1.0) as usize;
+        let rise = top(from).and_then(|first| {
+            let mut ground = first;
+            for k in 1..=treads {
+                // Looked for from as high over the last tread as the car's middle was over the first.
+                let p = add(from, scale(by, k as f32 / treads as f32));
+                let next = top([p[0], from[1] + ground - first, p[2]])?;
+                if (next - ground).abs() > KERB {
+                    return None;
+                }
+                ground = next;
+            }
+            Some(ground - first)
+        }).unwrap_or(0.0);
+        let most = GRADE * far;
+        self.list[at].pos = add(add(from, by), [0.0, rise.clamp(-most, most), 0.0]);
     }
 
     /// Moves a vehicle that has just been put somewhere out of the vehicles that are coming into that place, ahead
@@ -363,9 +383,37 @@ mod tests {
     /// height over the road: with a wall standing where it is moved to, it is put against the wall's foot, to be
     /// pushed out of it as anything is. The road under where it was moved to was looked for from inside the wall,
     /// found at once, and the car was put up into the wall by all its height over the road and eight cells more
-    /// (#332).
+    /// (#332). And a wall lower than the look began (0.6 m, 1 m, 1.4 m) was itself the road: the car was put up on
+    /// top of it.
     #[test]
-    fn a_car_moved_out_ahead_to_where_a_wall_stands_is_not_put_up_into_it() {
+    fn a_car_moved_out_ahead_to_where_a_wall_stands_is_not_put_up_into_it_or_onto_it() {
+        for high in [3, 6, 10, 14, 20, 40] {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let striker = car(&mut bodies, low);
+            for _ in 0..150 {
+                bodies.out.clear();
+                bodies.advance(1.0 / 60.0);
+            }
+            let at = spot(&bodies, striker);
+            // A wall across the lane, where the middle of a car put ahead of the striker comes.
+            let (x0, x1) = (at[0] as i32 + 34, at[0] as i32 + 52);
+            let wall: Vec<Run> = (2400..2400 + high).flat_map(|y| (low[2] - 6..low[2] + 24).map(move |z| Run { x0, x1, y, z, kind: kind(CONCRETE, OWN) })).collect();
+            bodies.ground.push(Edit::Runs(wall), false, None);
+            let b = bodies.list.iter_mut().find(|b| b.id == striker).unwrap();
+            (b.vel, b.asleep) = ([300.0, 0.0, 0.0], false);
+            let woken = car(&mut bodies, [low[0], low[1] + 60, low[2] + 200]);
+            assert!(bodies.place(woken, [at[0] + 15.0, at[1] + 1.0, at[2]], [0.0, 0.0, 0.0, 1.0]));
+            let put = spot(&bodies, woken);
+            assert!(put[0] - at[0] >= 40.0, "a wall {high} cells high: it is put clear ahead of the striker ({:.1} ahead)", put[0] - at[0]);
+            assert!((put[1] - at[1] - 1.0).abs() < 0.5, "a wall {high} cells high: it is put at the height it had over the road, not up in the wall or on it ({:.1} cells higher)", put[1] - at[1] - 1.0);
+        }
+    }
+
+    /// And moved out ahead up a street that climbs, it is put as high over the road there as it was: the road is
+    /// followed, riser by riser and over a kerb.
+    #[test]
+    fn a_car_moved_out_ahead_up_a_hill_keeps_its_height_over_the_road() {
         let mut bodies = Bodies::new();
         let low = level(&mut bodies);
         let striker = car(&mut bodies, low);
@@ -374,16 +422,21 @@ mod tests {
             bodies.advance(1.0 / 60.0);
         }
         let at = spot(&bodies, striker);
-        // A wall across the lane, four metres high, where the middle of a car put ahead of the striker comes.
-        let (x0, x1) = (at[0] as i32 + 34, at[0] as i32 + 52);
-        let wall: Vec<Run> = (2400..2440).flat_map(|y| (low[2] - 6..low[2] + 24).map(move |z| Run { x0, x1, y, z, kind: kind(CONCRETE, OWN) })).collect();
-        bodies.ground.push(Edit::Runs(wall), false, None);
+        // From ten cells ahead of the striker's middle the road climbs one cell in three, with a kerb's step in it.
+        let from = at[0] as i32 + 10;
+        let hill: Vec<Run> = (0..80).flat_map(|k| {
+            let top = 2400 + (k + 1) / 3 + (k >= 30) as i32;
+            (2400..top).flat_map(move |y| (low[2] - 6..low[2] + 24).map(move |z| Run { x0: from + k, x1: from + k + 1, y, z, kind: kind(CONCRETE, OWN) }))
+        }).collect();
+        bodies.ground.push(Edit::Runs(hill), false, None);
         let b = bodies.list.iter_mut().find(|b| b.id == striker).unwrap();
         (b.vel, b.asleep) = ([300.0, 0.0, 0.0], false);
         let woken = car(&mut bodies, [low[0], low[1] + 60, low[2] + 200]);
         assert!(bodies.place(woken, [at[0] + 15.0, at[1] + 1.0, at[2]], [0.0, 0.0, 0.0, 1.0]));
         let put = spot(&bodies, woken);
-        assert!(put[0] - at[0] >= 40.0, "it is put clear ahead of the striker ({:.1} ahead)", put[0] - at[0]);
-        assert!((put[1] - at[1] - 1.0).abs() < 1.5, "at the height it was put at over the road, not up in the wall ({:.1} cells higher)", put[1] - at[1] - 1.0);
+        let rose = |x: f32| { let k = x as i32 - from; if k < 0 { 0 } else { (k + 1) / 3 + (k >= 30) as i32 } };
+        let (by, road) = (put[1] - at[1] - 1.0, (rose(put[0]) - rose(at[0] + 15.0)) as f32);
+        assert!(put[0] - at[0] >= 40.0 && road >= 8.0, "it is put clear ahead of the striker ({:.1} ahead), where the road is {road} cells higher", put[0] - at[0]);
+        assert!((by - road).abs() < 1.5, "the road there is {road} cells higher, and the car is put {by:.1} higher");
     }
 }
