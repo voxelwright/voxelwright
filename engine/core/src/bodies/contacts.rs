@@ -4,7 +4,7 @@
 //!   cargo test --lib contacts
 use super::living::tests::{car, level, person, spot, the};
 use super::*;
-use crate::kinds::{BRICK, OWN, STEEL, WOOD, kind};
+use crate::kinds::{BRICK, CONCRETE, OWN, STEEL, WOOD, kind};
 
 /// The top of `level`'s road, and a place on it well clear of where its cars go.
 const ROAD: i32 = 2400;
@@ -546,6 +546,46 @@ fn what_swings_on_a_rope_is_not_stopped_in_its_swing() {
         }
     }
     assert!(widest > 30.0 && fastest > 20.0, "after eleven seconds it swings yet: {widest:.0} degrees off at most, {fastest:.0} cells a second");
+}
+
+/// Whether a block of one stuff that comes down at a speed breaks: flat, on a corner (the line from its low corner
+/// to its high one upright), or on an edge (the same of its end face).
+fn lands_and_breaks(size: [usize; 3], stuff: u8, speed: f32, how: &str) -> bool {
+    let mut bodies = Bodies::new();
+    level(&mut bodies);
+    // The road there made a metre and a half thick: what lands fast goes through `level`'s two cells in a step.
+    let bed: Vec<Run> = (ROAD - 15..ROAD).flat_map(|y| (Z - 30..Z + 50).map(move |z| Run { x0: X - 30, x1: X + 50, y, z, kind: kind(crate::kinds::ASPHALT, OWN) })).collect();
+    bodies.ground.push(Edit::Runs(bed), false, None);
+    let id = body(&mut bodies, size, stuff, [X, ROAD + 1, Z]);
+    let b = of(&mut bodies, id);
+    if how != "flat" {
+        let d = unit([size[0] as f32, size[1] as f32, if how == "on an edge" { 0.0 } else { size[2] as f32 }]);
+        let (axis, half) = (unit(cross(d, [0.0, 1.0, 0.0])), d[1].acos() * 0.5);
+        b.rot = [axis[0] * half.sin(), axis[1] * half.sin(), axis[2] * half.sin(), half.cos()];
+    }
+    let lowest = (0..8).map(|k| [0, 1, 2].map(|a| if k >> a & 1 == 0 { 0.0 } else { size[a] as f32 })).map(|c| turn(b.rot, sub(c, b.com))[1]).fold(f32::MAX, f32::min);
+    b.pos[1] = ROAD as f32 + 0.3 - lowest;
+    b.vel = [0.0, -speed, 0.0];
+    (0..10).any(|_| records(&steps(&mut bodies, 1), BROKE).iter().any(|r| r[0] == id))
+}
+
+/// How fast masonry has to come down to break: brick that lands flat at 15 m/s and concrete at 22, on an edge at
+/// 11 and 19, and on a corner at 5 and 7 (before #335: 14 to 16 and 23, 11 to 12 and 16, 5 and 7). The knock a
+/// face took was made its push shared among the touches kept of it, sixteen for any face of a block: brick then
+/// broke at 39 m/s flat or on an edge, and concrete at 40 or, on a corner, not at all.
+#[test]
+fn masonry_breaks_at_the_speeds_it_did_flat_on_an_edge_and_on_a_corner() {
+    // For each way of landing: the fastest it lands and is whole, and the slowest it lands and breaks (cells a second).
+    for (name, size, stuff, flat, edge, corner) in [
+        ("a brick block 8 x 4 x 8", [8usize, 4, 8], BRICK, [130.0, 160.0], [90.0, 120.0], [40.0, 50.0]),
+        ("a brick block 4 x 4 x 4", [4, 4, 4], BRICK, [130.0, 160.0], [90.0, 120.0], [40.0, 50.0]),
+        ("a concrete slab 20 x 3 x 20", [20, 3, 20], CONCRETE, [200.0, 230.0], [160.0, 200.0], [60.0, 70.0]),
+    ] {
+        for (how, [whole, broken]) in [("flat", flat), ("on an edge", edge), ("on a corner", corner)] {
+            assert!(!lands_and_breaks(size, stuff, whole, how), "{name} that lands {how} at {whole} cells a second is whole");
+            assert!(lands_and_breaks(size, stuff, broken, how), "{name} that lands {how} at {broken} cells a second breaks");
+        }
+    }
 }
 
 /// Someone who falls is not thrown back up by the ground. Every touch that met hard was given an eighth of its
