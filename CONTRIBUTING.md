@@ -33,7 +33,7 @@ npm run check -- --ci --webgl --timeout 240
 
 Run it from the repository root and put its result line in the pull request.
 
-- **What it runs.** The checks in `scripts/checks.mjs` that are not marked local-only: the four documentation checks (`docs`, `docs-mentions`, `docs-coverage`, `docs-site`) and 13 checks of the paused Village home and host. The street's checks and most of the home's browser checks are local-only and run without `--ci`. `npm run check -- --list` shows which is which.
+- **What it runs.** The checks in `scripts/checks.mjs` that are not marked local-only: the skills check (`skills`), the four documentation checks (`docs`, `docs-mentions`, `docs-coverage`, `docs-site`) and 13 checks of the paused Village home and host. The street's checks and most of the home's browser checks are local-only and run without `--ci`. `npm run check -- --list` shows which is which.
 - **What it does not run.** None of the engine's, the kit's, the master's, the site's or the deploy's own tests. Run those for the part you changed.
 - **What GitHub runs.** On pull requests and pushes to main (`check.yml`): the same gate, the deploy and site tests, the core's `cargo test` on Rust 1.96 and the engine's `tsc --noEmit`, with no GPU, no city data and no Playwright browser. The master's format, lint and tests on pull requests and pushes that touch `master/` (`master.yml`). The site and deploy tests again before each deploy from main (`deploy.yml`).
 

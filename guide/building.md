@@ -10,7 +10,7 @@ AI agents write most of this repository. One lead agent decides what to build, s
 - **Lead.** The agent that routes work. It follows the playbook in `.agents/skills/lead-orchestration/SKILL.md`: take stock, split work by file, write a brief, land, look closely at the output.
 - **Builder.** An agent given one unit of work, in its own git worktree and its own feature branch, with a stop condition and a time box.
 - **Brief.** The builder's only context: repository, branch, current state with numbers, numbered tasks, the commands that prove the work, files that are off limits and a reply format.
-- **Skill.** A versioned `SKILL.md` under `.agents/skills/<name>/` that holds what was learned about one technology, practice or discipline, from primary sources and short experiments. A new dependency needs one (`.agents/skills/technology-grounding`). A discipline skill, such as `.agents/skills/vehicle-dynamics`, holds the engineering behind an area rather than one library: its rules say what breaking each one costs, and its review rubric is what a sweep review runs. An agent loads the skill for the area it changes before changing it.
+- **Skill.** A versioned `SKILL.md` under `.agents/skills/<name>/` that holds what was learned about one technology, practice or discipline, from primary sources and short experiments. A new dependency needs one (`.agents/skills/technology-grounding`). A discipline skill, such as `.agents/skills/vehicle-dynamics`, holds the engineering behind an area rather than one library: its rules say what breaking each one costs, and its review rubric is what a sweep review runs. Codex and Antigravity discover `.agents/skills/` natively; `node scripts/skills.mjs link` maintains relative symlinks in `.claude/skills/` for Claude Code, verified by the `skills` check. An agent loads the skill for the area it changes before changing it.
 - **Dispatch log.** The local file `.agents/dispatch-log.jsonl`, one JSON line per agent started, with its role, issue, task, provider and model. `.claude/hooks/dispatch-log.mjs` appends a row for each T3 delegation. It is the first dataset for routing work to models.
 - **Gate.** What must pass before a change lands: the changed flow run by hand, its own tests, and `npm run check -- --ci --webgl --timeout 240` on the branch merged with main.
 
@@ -55,7 +55,7 @@ For an agent, before changing code:
 
 1. Read [AGENTS.md](https://github.com/voxelwright/voxelwright/blob/main/AGENTS.md). Read [DESIGN.md](https://github.com/voxelwright/voxelwright/blob/main/DESIGN.md) before UI work.
 2. Read the guide page for the part and its bound sources. The bindings in `guide/bindings.json` show which files the page's claims rest on.
-3. Load the skills for the technology and the discipline you touch, and check their facts against the code. A skill records what was true when it was verified.
+3. Load the skills for the technology and the discipline you touch, and check their facts against the code. Run `node scripts/skills.mjs for <path>...` to find the skills covering the paths you will edit. A skill records what was true when it was verified.
 4. Make the change with its docs in the same pull request. Run `node scripts/docs.mjs`. If a page you did not expect turns red, the change made a claim false: fix the page or the change.
 
 ## Machine hygiene
@@ -80,6 +80,7 @@ If the script cannot check file times, it counts the worktree as changed and kee
 ## Check a change to this process
 
 ```sh
+node scripts/skills.mjs check               # skill frontmatter and .claude/skills symlinks
 node scripts/docs.mjs                       # every page against its sources
 node scripts/docs.mjs mentions              # paths, links and commands only
 node scripts/doc-coverage.mjs               # every changed component has a reviewed page

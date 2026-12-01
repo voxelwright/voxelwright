@@ -1,0 +1,246 @@
+#!/usr/bin/env node
+// Manage and query Voxelwright's agent skills.
+// Single source of truth: .agents/skills/<name>/SKILL.md (read natively by Codex and Antigravity).
+// Claude Code reads .claude/skills/<name>/SKILL.md via relative symlinks created by `link`.
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, unlinkSync } from 'node:fs'
+import { dirname, join, posix, relative, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const SKILLS_DIR = join(ROOT, '.agents', 'skills')
+const CLAUDE_SKILLS_DIR = join(ROOT, '.claude', 'skills')
+const BINDINGS_PATH = join(ROOT, 'guide', 'bindings.json')
+
+const HELP = `Usage:
+  node scripts/skills.mjs link             Sync relative symlinks in .claude/skills/ from .agents/skills/
+  node scripts/skills.mjs check            Verify SKILL.md frontmatter and .claude/skills/ symlinks
+  node scripts/skills.mjs for <path>...    List skills covering one or more repo paths
+
+Tool discovery:
+  .agents/skills/<name>/SKILL.md           Single source (read natively by Codex and Antigravity)
+  .claude/skills/<name>                    Relative symlink to ../../.agents/skills/<name> (for Claude Code)
+
+Area lookup rule (for <path>...):
+  Reads skill bindings from guide/bindings.json. A skill covers a query path when any of its
+  bound files is that path, lies under it, or (for a file path) sits in the same directory.
+`
+
+function parseFrontmatter(text) {
+  const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)
+  if (!m) return null
+  const fields = {}
+  const lines = m[1].split(/\r?\n/)
+  for (let i = 0; i < lines.length; i++) {
+    const match = lines[i].match(/^([A-Za-z0-9_-]+):\s*(.*)$/)
+    if (!match) continue
+    const [, key, raw] = match
+    let value = raw.trim()
+    if (/^[>|][+-]?$/.test(value)) {
+      const block = []
+      while (i + 1 < lines.length && (/^\s+/.test(lines[i + 1]) || lines[i + 1].trim() === '')) {
+        i++
+        block.push(lines[i].trim())
+      }
+      value = block.filter(Boolean).join(' ').trim()
+    } else if (
+      (value.startsWith('"') && value.endsWith('"') && value.length >= 2) ||
+      (value.startsWith("'") && value.endsWith("'") && value.length >= 2)
+    ) {
+      value = value.slice(1, -1).trim()
+    } else {
+      const parts = value ? [value] : []
+      while (i + 1 < lines.length && /^\s+\S/.test(lines[i + 1])) {
+        i++
+        parts.push(lines[i].trim())
+      }
+      value = parts.join(' ').trim()
+    }
+    fields[key] = value
+  }
+  return fields
+}
+
+function listSkillDirs() {
+  if (!existsSync(SKILLS_DIR)) return []
+  return readdirSync(SKILLS_DIR, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && !d.name.startsWith('.'))
+    .map((d) => d.name)
+    .sort()
+}
+
+function expectedTarget(name) {
+  return posix.join('..', '..', '.agents', 'skills', name)
+}
+
+function cmdLink() {
+  mkdirSync(CLAUDE_SKILLS_DIR, { recursive: true })
+  const skills = listSkillDirs()
+  const skillSet = new Set(skills)
+  let linked = 0
+  let removed = 0
+
+  for (const entry of readdirSync(CLAUDE_SKILLS_DIR)) {
+    if (entry.startsWith('.')) continue
+    const linkPath = join(CLAUDE_SKILLS_DIR, entry)
+    const st = lstatSync(linkPath)
+    if (st.isSymbolicLink() && (!existsSync(linkPath) || !skillSet.has(entry))) {
+      unlinkSync(linkPath)
+      removed++
+    }
+  }
+
+  for (const name of skills) {
+    const linkPath = join(CLAUDE_SKILLS_DIR, name)
+    const target = expectedTarget(name)
+    let st = null
+    try {
+      st = lstatSync(linkPath)
+    } catch {
+      // missing
+    }
+    if (st) {
+      if (st.isSymbolicLink()) {
+        if (readlinkSync(linkPath) === target) continue
+        unlinkSync(linkPath)
+      } else {
+        console.error(`.claude/skills/${name}: non-symlink exists; remove it manually before linking`)
+        process.exit(1)
+      }
+    }
+    symlinkSync(target, linkPath)
+    linked++
+  }
+
+  console.log(`skills: linked ${linked}, removed ${removed}, ${skills.length} total`)
+}
+
+function cmdCheck() {
+  const skills = listSkillDirs()
+  const skillSet = new Set(skills)
+  const errors = []
+
+  for (const name of skills) {
+    const skillMd = join(SKILLS_DIR, name, 'SKILL.md')
+    if (!existsSync(skillMd)) {
+      errors.push(`.agents/skills/${name}: missing SKILL.md`)
+    } else {
+      const meta = parseFrontmatter(readFileSync(skillMd, 'utf8'))
+      if (!meta) {
+        errors.push(`.agents/skills/${name}/SKILL.md: missing YAML frontmatter`)
+      } else {
+        if (!meta.name) errors.push(`.agents/skills/${name}/SKILL.md: missing frontmatter name`)
+        else if (meta.name !== name) errors.push(`.agents/skills/${name}/SKILL.md: frontmatter name "${meta.name}" differs from directory "${name}"`)
+        if (!meta.description) errors.push(`.agents/skills/${name}/SKILL.md: missing frontmatter description`)
+      }
+    }
+
+    const linkPath = join(CLAUDE_SKILLS_DIR, name)
+    const target = expectedTarget(name)
+    let st = null
+    try {
+      st = lstatSync(linkPath)
+    } catch {
+      // missing
+    }
+    if (!st) {
+      errors.push(`.claude/skills/${name}: missing symlink (run: node scripts/skills.mjs link)`)
+    } else if (!st.isSymbolicLink()) {
+      errors.push(`.claude/skills/${name}: expected symlink to ${target}, found non-symlink`)
+    } else {
+      const actual = readlinkSync(linkPath)
+      if (actual !== target) errors.push(`.claude/skills/${name}: expected symlink to ${target}, found ${actual}`)
+    }
+  }
+
+  if (existsSync(CLAUDE_SKILLS_DIR)) {
+    for (const entry of readdirSync(CLAUDE_SKILLS_DIR).sort()) {
+      if (entry.startsWith('.')) continue
+      const linkPath = join(CLAUDE_SKILLS_DIR, entry)
+      const st = lstatSync(linkPath)
+      if (st.isSymbolicLink()) {
+        if (!existsSync(linkPath)) {
+          errors.push(`.claude/skills/${entry}: dangling symlink -> ${readlinkSync(linkPath)}`)
+        } else if (!skillSet.has(entry)) {
+          errors.push(`.claude/skills/${entry}: symlink target is not a skill in .agents/skills`)
+        }
+      } else if (!skillSet.has(entry)) {
+        errors.push(`.claude/skills/${entry}: unexpected entry (skills belong in .agents/skills)`)
+      }
+    }
+  }
+
+  if (errors.length) {
+    for (const err of errors) console.error(err)
+    console.error(`skills: ${errors.length} problem(s)`)
+    process.exit(1)
+  }
+  console.log(`skills: ${skills.length} skills ok (.agents/skills -> .claude/skills)`)
+}
+
+function normalizeQuery(raw) {
+  const trailingSlash = raw.endsWith('/') || raw.endsWith('\\')
+  let rel = relative(ROOT, resolve(process.cwd(), raw)).replaceAll('\\', '/')
+  if (rel.startsWith('..')) {
+    rel = raw.replaceAll('\\', '/').replace(/^\.\//, '')
+  }
+  rel = rel.replace(/\/+$/, '') || '.'
+  const abs = resolve(ROOT, rel)
+  const isDir = trailingSlash || rel === '.' || (existsSync(abs) && statSync(abs).isDirectory())
+  return { path: rel, isDir }
+}
+
+function boundCovers(bound, query) {
+  const b = bound.replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/+$/, '')
+  if (query.path === '.') return true
+  if (b === query.path) return true
+  if (b.startsWith(`${query.path}/`)) return true
+  if (!query.isDir && posix.dirname(b) === posix.dirname(query.path)) return true
+  return false
+}
+
+function cmdFor(rawPaths) {
+  if (!rawPaths.length) {
+    console.error('Usage: node scripts/skills.mjs for <path>...')
+    process.exit(2)
+  }
+  const queries = rawPaths.map(normalizeQuery)
+  const bindings = JSON.parse(readFileSync(BINDINGS_PATH, 'utf8'))
+  const matched = new Map()
+
+  for (const [page, sources] of Object.entries(bindings)) {
+    const m = page.match(/^\.agents\/skills\/([^/]+)\/SKILL\.md$/)
+    if (!m) continue
+    const name = m[1]
+    const boundFiles = Object.keys(sources)
+    if (boundFiles.some((b) => queries.some((q) => boundCovers(b, q)))) {
+      const skillMd = join(ROOT, page)
+      const meta = existsSync(skillMd) ? parseFrontmatter(readFileSync(skillMd, 'utf8')) : null
+      matched.set(name, { page, description: meta?.description ?? '(no description)' })
+    }
+  }
+
+  if (!matched.size) {
+    console.log(`No skills cover: ${queries.map((q) => q.path).join(', ')}`)
+    return
+  }
+
+  for (const name of [...matched.keys()].sort()) {
+    const { page, description } = matched.get(name)
+    console.log(`${name}  (${page})`)
+    console.log(`  ${description}`)
+  }
+}
+
+const [cmd, ...rest] = process.argv.slice(2)
+if (!cmd || cmd === '-h' || cmd === '--help' || cmd === 'help') {
+  process.stdout.write(HELP)
+  process.exit(0)
+}
+if (cmd === 'link') cmdLink()
+else if (cmd === 'check') cmdCheck()
+else if (cmd === 'for') cmdFor(rest)
+else {
+  console.error(`Unknown command: ${cmd}\n`)
+  process.stderr.write(HELP)
+  process.exit(2)
+}

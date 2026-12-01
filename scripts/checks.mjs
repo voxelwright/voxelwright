@@ -23,6 +23,7 @@ const SOFTWARE_GL = 'timeouts or time bounds on a hosted Linux runner, in softwa
 
 export const CHECKS = [
   // Static
+  { name: 'skills', cwd: '.', run: ['node', 'scripts/skills.mjs', 'check'], seconds: 1 },
   { name: 'docs', cwd: 'home', run: ['node', '../scripts/docs.mjs'], seconds: 4 },
   { name: 'docs-mentions', cwd: 'home', run: ['node', '--test', '../scripts/doc-mentions.test.mjs', '../scripts/doc-coverage.test.mjs'], seconds: 1 },
   { name: 'docs-coverage', cwd: 'home', run: ['node', '../scripts/doc-coverage.mjs'], seconds: 2 },
