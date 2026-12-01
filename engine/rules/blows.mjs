@@ -25,7 +25,8 @@ const CARRIED = 0.2
 const three = (a) => Array.isArray(a) && a.length === 3 && a.every((v) => Number.isFinite(v) && Math.abs(v) < 2 ** 30)
 
 /**
- * @param core    the world's core (its exports)
+ * @param core    the world's core (its exports, or getter () => core)
+ * @param clock   optional simulation clock () => ms for world.clock-scaled timers (defaults to caller's `now`)
  * @param folk    everyone with a body, by the name the world knows them by: {by, name, at (feet), yaw, rule?, short?, seat, down, gone}
  * @param tell    says where a body is to pages (after a change to `down`)
  * @param post    says something to the server (a blow, for the page whose person it is)
@@ -39,7 +40,9 @@ const three = (a) => Array.isArray(a) && a.length === 3 && a.every((v) => Number
  * @param lost    a held thing that was thrown broke, or never came to rest: (thing id, who threw it) => its record goes
  * @param letGo   what someone holds leaves their hand to be thrown (rules/holding.mjs): (by) => its cells as the core takes a living thing's ({cells, size}), or nothing
  */
-export function blows({ core, folk, tell, post, told, happen, hear, thing, blast, ignite, letGo = () => null, rested = () => {}, lost = () => {} }) {
+export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, hear, thing, blast, ignite, letGo = () => null, rested = () => {}, lost = () => {} }) {
+  const getCore = () => (typeof coreOpt === 'function' ? coreOpt() : coreOpt)
+  const simTime = (now) => (typeof clock === 'function' ? clock() : now)
   /** How many blasts and fires each rule asked for this second. */
   const blasted = new Map(), lit = new Map()
   /** Ghosts by who they stand for, and who by ghost. */
@@ -53,14 +56,15 @@ export function blows({ core, folk, tell, post, told, happen, hear, thing, blast
   const fling = (thrower, from, dir, speed, rule, tag, now) => {
     const g = letGo(thrower.by)
     if (!g) return 'there is nothing in that hand to throw'
+    const c = getCore()
     const low = from.map((v, a) => Math.round(v - g.size[a] / 2 + dir[a] * Math.max(...g.size) / 2))
-    const room = core.edits_room(g.cells.length)
-    new Int32Array(core.memory.buffer, room, g.cells.length).set(g.cells)
-    const born = core.living_spawn(g.size[0], g.size[1], g.size[2], low[0], low[1], low[2], 0), body = core.living_last()
+    const room = c.edits_room(g.cells.length)
+    new Int32Array(c.memory.buffer, room, g.cells.length).set(g.cells)
+    const born = c.living_spawn(g.size[0], g.size[1], g.size[2], low[0], low[1], low[2], 0), body = c.living_last()
     if (!body) return 'there was no room to throw it'
     told(born)
-    core.living_kick(body, dir[0] * speed, dir[1] * speed, dir[2] * speed)
-    core.living_end(body)
+    c.living_kick(body, dir[0] * speed, dir[1] * speed, dir[2] * speed)
+    c.living_end(body)
     thrown.set(body, { rule, from: thrower.by, t: now, hit: new Set(), tag, thing: g.thing, called: g.called })
     return ''
   }
@@ -74,7 +78,7 @@ export function blows({ core, folk, tell, post, told, happen, hear, thing, blast
   const put = (ghost, at, yaw) => {
     // Its front the way they face: a figure's yaw is 0 to the north (-z) and a quarter turn to the east.
     const turn = (Math.PI / 2 - yaw) / 2
-    core.living_place(ghost, at[0], at[1] + BOX[1] / 2, at[2], 0, Math.sin(turn), 0, Math.cos(turn))
+    getCore().living_place(ghost, at[0], at[1] + BOX[1] / 2, at[2], 0, Math.sin(turn), 0, Math.cos(turn))
   }
   /**
    * Between tellings a ghost goes on as its person was going. Someone at a page says where they are ten times a
@@ -90,23 +94,35 @@ export function blows({ core, folk, tell, post, told, happen, hear, thing, blast
   }
   /** Someone was told of: their ghost is put where they stand, or goes with them. */
   function seen(p, now = Date.now()) {
+    const c = getCore()
     let ghost = ghosts.get(p.by)
     // One who rides has no ghost: it would stand inside what they ride and shove it about (a kart went sideways off the street).
-    if (p.gone || p.riding) { if (ghost) { core.living_vanish(ghost); ghosts.delete(p.by); whose.delete(ghost); going.delete(p.by) } return }
+    if (p.gone || p.riding) { if (ghost) { c.living_vanish(ghost); ghosts.delete(p.by); whose.delete(ghost); going.delete(p.by) } return }
     // How fast they are going, from the last telling to this: no faster than anything goes here, and nothing for a jump from place to place.
     const was = going.get(p.by), dt = was ? (now - was.t) / 1000 : 0
     const v = was && dt > 0.02 && dt < 0.5 ? p.at.map((c, a) => (c - was.at[a]) / dt) : [0, 0, 0], fast = Math.hypot(...v)
     going.set(p.by, dt > 0 && dt <= 0.02 ? { ...was, at: [...p.at], yaw: p.yaw } : { at: [...p.at], yaw: p.yaw, t: now, v: fast > 500 ? [0, 0, 0] : v, moving: fast > 2 && fast <= 500 })
     if (!ghost) {
-      ghost = core.living_ghost(Math.round(p.at[0]) - 2, Math.round(p.at[1]), Math.round(p.at[2]) - 1, BOX[0], BOX[1], BOX[2])
+      ghost = c.living_ghost(Math.round(p.at[0]) - 2, Math.round(p.at[1]), Math.round(p.at[2]) - 1, BOX[0], BOX[1], BOX[2])
       if (!ghost) return
       ghosts.set(p.by, ghost); whose.set(ghost, p.by)
     }
     put(ghost, p.at, p.yaw)
   }
+  /** The core was swapped: drop old body ids and put ghosts for everyone here into the new core. */
+  function recored(now = Date.now()) {
+    ghosts.clear()
+    whose.clear()
+    going.clear()
+    lately.clear()
+    for (const t of thrown.values()) if (t.thing && !t.broke) lost(t.thing, t.from)
+    thrown.clear()
+    for (const p of folk.values()) if (!p.gone && !p.riding) seen(p, now)
+  }
   /** Ghosts of those who are no longer there go; what was thrown long ago is forgotten. */
   function sweep(now) {
-    for (const [by, ghost] of ghosts) if (!folk.has(by)) { core.living_vanish(ghost); ghosts.delete(by); whose.delete(ghost); going.delete(by) }
+    const c = getCore()
+    for (const [by, ghost] of ghosts) if (!folk.has(by)) { c.living_vanish(ghost); ghosts.delete(by); whose.delete(ghost); going.delete(by) }
     for (const [body, t] of thrown) if (now - t.t > REMEMBERED) { thrown.delete(body); if (t.thing && !t.broke) lost(t.thing, t.from) }
     for (const [pair, t] of lately) if (now - t > AGAIN) lately.delete(pair)
     threw.clear(); blasted.clear(); lit.clear()
@@ -154,7 +170,7 @@ export function blows({ core, folk, tell, post, told, happen, hear, thing, blast
           reel(p, [p.at[0] - where[0], 0, p.at[2] - where[2]], now)
           // A thing someone held and threw, striking a body the world moves (an actor, a seat), puts it on the ground as a
           // hard push does: a sword thrown at someone is not shrugged off because their rule has no word for it.
-          if (from?.thing && (p.rule || p.seat) && e.speed >= 30) { p.down = now + 2500; p.goal = null; tell(p) }
+          if (from?.thing && (p.rule || p.seat) && e.speed >= 30) { p.down = simTime(now) + 2500; p.goal = null; tell(p) }
           // An actor's own rule hears of it with the id it gave; everyone hears of a person or a seat.
           if (p.rule) hear(p.rule, 'struck', { ...e, whom: { ...e.whom, mine: true } }); else happen('struck', e)
         }
@@ -167,7 +183,7 @@ export function blows({ core, folk, tell, post, told, happen, hear, thing, blast
     }
   }
   return {
-    seen, sweep, heed, track,
+    seen, sweep, heed, track, recored,
     /**
      * Someone throws what they hold themselves, with no rule asking (#246): the way their eyes look, a little up, at
      * a throw's pace. Every rule hears thrown, and landed (there is no rule that threw it). Says why not, or nothing.
@@ -212,12 +228,13 @@ export function blows({ core, folk, tell, post, told, happen, hear, thing, blast
         if (why) wrong(why)
         return
       }
-      const words = core.bodies_throw(from[0], from[1], from[2], dir[0] * speed, dir[1] * speed, dir[2] * speed, size, material)
-      const said = new Uint32Array(core.memory.buffer, core.bodies_words(), words)
+      const c = getCore()
+      const words = c.bodies_throw(from[0], from[1], from[2], dir[0] * speed, dir[1] * speed, dir[2] * speed, size, material)
+      const said = new Uint32Array(c.memory.buffer, c.bodies_words(), words)
       for (let i = 0; i < said.length; i += 2 + said[i + 1]) if (said[i] === 2) {
         thrown.set(said[i + 2], { rule: rule.id, from: thrower?.by, t: now, hit: new Set(), tag: w.tag })
         // Unless it is to stay, it passes: where it stops it is gone, and no street fills with shot.
-        if (!w.stays) core.bodies_passing(said[i + 2])
+        if (!w.stays) c.bodies_passing(said[i + 2])
       }
       told(words)
     },
@@ -248,7 +265,7 @@ export function blows({ core, folk, tell, post, told, happen, hear, thing, blast
       if (!three(w.to) || !w.to.some((v) => v !== 0) || typeof w.speed !== 'number' || !(w.speed > 0 && w.speed <= PUSH_MOST)) return wrong(`a push is along a way, to: [dx, dy, dz], at a speed up to ${PUSH_MOST} cells a second`)
       const long = Math.hypot(...w.to), v = w.to.map((d) => Math.round((d / long) * w.speed * 10) / 10)
       // Someone at a page is moved by their own page; a body the world walks is put on the ground by a hard push.
-      if (w.speed >= 30 && (p.rule || p.seat)) { p.down = now + 2500; p.goal = null }
+      if (w.speed >= 30 && (p.rule || p.seat)) { p.down = simTime(now) + 2500; p.goal = null }
       reel(p, w.to, now)
       if (!p.rule && !p.seat) post({ blow: { by: p.by, push: v } })
     },
@@ -257,7 +274,7 @@ export function blows({ core, folk, tell, post, told, happen, hear, thing, blast
       const p = find(rule, w.id), seconds = w.for ?? 3
       if (!p) return wrong('who is put on the ground is someone: an id of world.people')
       if (typeof seconds !== 'number' || !(seconds >= 0 && seconds <= DOWN_MOST)) return wrong(`someone is on the ground for 0 to ${DOWN_MOST} seconds`)
-      p.down = now + seconds * 1000
+      p.down = simTime(now) + seconds * 1000
       if (seconds > 0) p.goal = null
       if (!p.rule && !p.seat) post({ blow: { by: p.by, down: seconds } })
       tell(p)
