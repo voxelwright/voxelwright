@@ -1020,6 +1020,11 @@ await check('F8: edits.ts clusterBoxes never applies an edit before an earlier o
   const A = { n: 'A', box: box(0, 200) }, B = { n: 'B', box: box(150, 300) }, C = { n: 'C', box: box(160, 190) }
   const order = editsMod.clusterBoxes([A, B, C]).flatMap((c) => c.items.map((i) => i.n))
   assert.ok(order.indexOf('B') < order.indexOf('C'), `B is applied before C, which came after it and overlaps it (${order.join(' ')})`)
+  // The same when the cluster C could join was opened before the one it overlaps: A (0..100), then B (170..180) too far
+  // to join A, then C (150..175), near enough to A and overlapping B. C must not go into A's cluster, applied before B's.
+  const A2 = { n: 'A', box: box(0, 100) }, B2 = { n: 'B', box: box(170, 180) }, C2 = { n: 'C', box: box(150, 175) }
+  const order2 = editsMod.clusterBoxes([A2, B2, C2]).flatMap((c) => c.items.map((i) => i.n))
+  assert.ok(order2.indexOf('B') < order2.indexOf('C'), `B is applied before C when A's cluster came first (${order2.join(' ')})`)
 })
 
 // ── D21: told.ts fits() enforces trailing strides and rejects 0-run EDIT/EDIT_BOXES ───────────
