@@ -278,7 +278,7 @@ export async function createCleave(gpu: Gpu, format: GPUTextureFormat = gpu.scen
   const d0: V3 = [0, 0, -1], d1: V3 = [0, 0, -1], eye: V3 = [0, 0, 0], n: V3 = [0, 1, 0], e1: V3 = [0, 0, -1], e2: V3 = [1, 0, 0]
   const tmp: V3 = [0, 0, 0], tmp2: V3 = [0, 0, 0], side: V3 = [0, 0, 0], cur: V3 = [0, 0, -1]
   let phase: CleavePhase = 'idle', t = 0, theta = 0, seam = 0, cutDone = false, seed = 0, since = -1, realT = 0
-  let aimT = 0, focusK = 0, punch = 0, focus = 0, landed = false
+  let aimT = 0, focusK = 0, punch = 0, focus = 0, landed = false, ringsDone = true
   // While it is aimed the view holds still and the point moves over it: where it is, as turns from the middle of the
   // view (right, up), and the view's own frame when it was taken out.
   const brush = { x: 0, y: 0 }, held = { f: [0, 0, -1] as V3, r: [1, 0, 0] as V3, u: [0, 1, 0] as V3 }
@@ -365,13 +365,18 @@ export async function createCleave(gpu: Gpu, format: GPUTextureFormat = gpu.scen
     return true
   }
   const draws = () => {
-    // pressed again, it draws, from wherever the point is
+    // pressed again, it draws, from wherever the point is (and from where the eye is now: a flick may be let go
+    // before the next frame)
+    if (cam) copy(eye, cam.eye as V3)
     phase = 'draw'; brushDir(d0); copy(d1, d0); theta = 0; path.length = 0; path.push([d0[0], d0[1], d0[2]])
     seed = Math.random() * 100
     cue('draw', 0)
   }
   const letGo = () => {
-    if (sheet() && Math.abs(theta) >= SHORTEST) { path.push([d1[0], d1[1], d1[2]]); phase = 'strike'; t = 0; cutDone = false; landed = false; cue('strike', Math.min(1, Math.abs(theta) / 0.8)) }
+    // (to where the point is now: it may have been carried since the last frame)
+    if (cam) copy(eye, cam.eye as V3)
+    brushDir(d1)
+    if (sheet() && Math.abs(theta) >= SHORTEST) { path.push([d1[0], d1[1], d1[2]]); phase = 'strike'; t = 0; cutDone = false; landed = false; ringsDone = false; cue('strike', Math.min(1, Math.abs(theta) / 0.8)) }
     // (too short a stroke is nothing: the point is still out)
     else { phase = 'aim'; theta = 0; path.length = 0; cue('cancel') }
   }
@@ -401,12 +406,19 @@ export async function createCleave(gpu: Gpu, format: GPUTextureFormat = gpu.scen
       return true
     },
     cancel() { if (phase === 'draw' || phase === 'aim') { phase = 'idle'; path.length = 0; cue('cancel') } },
-    clear() { api.cancel(); seam = 0; ring.age = -1; haze = 0; wind.on = false; quake = 0; gasp = 0; kicks.length = 0; since = -1; punch = 0 },
+    // (a reset or a teleport: whatever was under way, the strike too, is over, and the picture is plain again)
+    clear() {
+      api.cancel()
+      phase = 'idle'; t = 0; theta = 0; path.length = 0; cutDone = true; landed = false; ringsDone = true
+      seam = 0; ring.age = -1; haze = 0; wind.on = false; quake = 0; gasp = 0; kicks.length = 0; since = -1; punch = 0
+      aimT = 0; focus = 0; focusK = 0; seamAt.glow = 0; shown.ribbon = false; shown.glint = false
+      post.mode = 0; post.beat = 0; post.frame = 0; post.circle = 0; post.written = 0; post.split = 0
+    },
     strike(eyeAt, from, to) {
       copy(eye, eyeAt); unit(copy(d0, from)); unit(copy(d1, to)); path.length = 0; path.push([d0[0], d0[1], d0[2]], [d1[0], d1[1], d1[2]])
       if (!sheet()) return
       seed = Math.random() * 100
-      phase = 'strike'; t = 0; cutDone = false; landed = false
+      phase = 'strike'; t = 0; cutDone = false; landed = false; ringsDone = false
       cue('strike', Math.min(1, Math.abs(theta) / 0.8))
     },
     mode() {
@@ -488,7 +500,8 @@ export async function createCleave(gpu: Gpu, format: GPUTextureFormat = gpu.scen
         else if (ft < T.back) { post.mode = 4; post.beat = fb === 10 ? 0.35 : 0.72; post.split = fb === 10 ? 0.6 : 0.25 }
         if (ft >= T.duo && !cutDone) { executeCut = cut(); options.onCut?.(executeCut) }
         if (ft >= T.dark && landed) { landed = false; cue('hit', clamp(stats.much, 0, 1)) }
-        if (ft >= T.rings && ring.age < 0 && cutDone && t < T.rings + F * 2) { ring.age = 0; ring.reached = false; ring.burst = false; kick(1) }
+        // (once a strike, however long the frame that reaches them: a hitch must not skip them)
+        if (ft >= T.rings && cutDone && !ringsDone) { ringsDone = true; ring.age = 0; ring.reached = false; ring.burst = false; kick(1) }
         if (t > T.still + 0.4) phase = 'idle'
       }
       // How fast the world goes: all but stopped while it is aimed; stopped until the first blink of light; from
