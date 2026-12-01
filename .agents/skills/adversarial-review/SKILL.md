@@ -1,6 +1,6 @@
 ---
 name: adversarial-review
-description: Voxelwright's default review for every change. A reviewer examines a frozen commit, and a critic checks the review itself, either agreeing, disagreeing with code evidence, or raising a concern the reviewer must settle with code. Use before a change lands on the integration branch. For privacy, auth, data-model, network, device, firmware or factory-permission changes, use the seven-lens `reviewers` skill instead.
+description: "A reviewer examines a frozen commit and a critic checks the review, agreeing, disagreeing with code evidence, or raising a concern the reviewer must settle with code. Run it when you expect it to find something: a change you cannot fully test, a format others will build on, or anything that handles real people's data (AGENTS.md: reviews are a tool, not a gate). Load before setting up a review of a change before it lands on main. For sweeping an area for defects, see agentic-development."
 ---
 
 # Adversarial review
@@ -59,14 +59,14 @@ meta-reviewer). On SWE-bench Verified it scored 75.2% against 72.6%, at about
 ## Practicalities (Voxelwright)
 
 - Give the reviewer and the critic different models where possible, for
-  example Opus and GPT-6.1 Sol, or two different Sonnet tiers for small
-  changes, to reduce shared blind spots. This is our addition and is not
+  example Opus and Gemini 4 Neon (AGENTS.md routes Codex and Sonnet only to
+  tightly specified tasks), to reduce shared blind spots. This is our addition and is not
   tested in the paper.
 - End both agents when their round is done.
 - Log both dispatches in `.agents/dispatch-log.jsonl`.
 - Record the result in the PR description in about five lines: the SHA, the
   number of rounds, the kept flags and how each was fixed, the dropped flags
   with a reason, and any lead decision.
-- Note in the record any unconfirmed result of this protocol on Voxelwright
-  changes, until we have compared it with the seven-lens review on real
-  changes.
+- Results on Voxelwright so far (#304): #336 needed 3 rounds and a change of
+  approach, #331 needed 2, and #341's critic caught a regression the reviewer
+  missed.

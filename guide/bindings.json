@@ -956,5 +956,29 @@
     "street/src/agents.ts": "lines:^const KEY_HOURS",
     "street/vite.config.ts": "lines:server: \\{ port",
     "scripts/checks.mjs": "lines:cwd: 'street'"
+  },
+  ".agents/skills/developer-experience/SKILL.md": {
+    "package.json": [
+      "scripts.check",
+      "scripts.dev"
+    ],
+    "engine/package.json": [
+      "scripts.check",
+      "scripts.dev"
+    ],
+    "scripts/check.mjs": "lines:^const status = |is not a pass",
+    "scripts/checks.mjs": "checks",
+    "engine/test/changed.mjs": "lines:^export const (EVERY|RULES)|'words'",
+    ".github/workflows/check.yml": "lines:^- run: ",
+    "engine/world.mjs": "lines:^const wrong = ",
+    "engine/plugins.mjs": "lines:^const (NAME|PLUGINS_MOST)"
+  },
+  ".agents/skills/agentic-development/SKILL.md": {
+    ".claude/hooks/dispatch-log.mjs": "lines:^function effortOf|/effort/i",
+    ".claude/settings.json": [
+      "hooks.PostToolUse"
+    ],
+    "scripts/skills.mjs": "lines:^function parseFrontmatter",
+    "AGENTS.md": "lines:^- Choose each agent's model|^- Reviews are a tool|^- Name states and metrics honestly"
   }
 }
