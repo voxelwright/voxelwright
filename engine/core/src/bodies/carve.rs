@@ -971,7 +971,7 @@ fn rebuild_physics(body: &mut Body, sharp: &mut Vec<V>, flat: &mut Vec<V>) {
     }
 
     body.count = count;
-    body.stuff = (0..16).max_by_key(|&m| mat_counts[m]).unwrap_or(0) as u8;
+    body.stuff = super::made_of(&mat_counts);
     let inv_mass = if mass > 0.0 { 1.0 / mass } else { 0.0 };
     let com = scale(sum, inv_mass);
     body.com = com;

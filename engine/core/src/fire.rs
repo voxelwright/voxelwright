@@ -1226,9 +1226,9 @@ mod tests {
         assert!(bodies.fire.alight.contains_key(&d));
     }
 
-    /// Flag 7 (#334): the turn that puts the last fire out must still emit `FIRE [0]` so `world.mjs`
-    /// clears `fireSeen` even while other bodies keep the world active, preventing burnt-out cells from
-    /// re-lighting across a workshop core swap.
+    /// The turn that puts the last fire in the standing world out tells `FIRE [0]`, so `world.mjs` clears `fireSeen`
+    /// while other bodies keep the world awake and burnt-out cells do not light again across a workshop core swap.
+    /// `burn` has always told this; flames on a moving body are `a_body_burning_out_in_the_air_tells_the_fire_is_out`.
     #[test]
     fn burn_out_emits_empty_fire_record_for_swap_clear() {
         use crate::Edit;
@@ -1267,5 +1267,47 @@ mod tests {
             saw_empty_fire,
             "the turn that extinguishes the last flame must emit FIRE [0] so world.mjs clears fireSeen"
         );
+    }
+
+    /// #334: flames on a moving body that go out with nothing alight in the standing world still tell `FIRE [0]` on
+    /// that call. `burn` says nothing once both are empty, so without `advance`'s own check the page and `world.mjs`
+    /// kept the last flames of a body that burnt out in the air.
+    #[test]
+    fn a_body_burning_out_in_the_air_tells_the_fire_is_out() {
+        use crate::bodies::{Bodies, FIRE};
+        use crate::kinds::{OWN, WOOD, kind};
+
+        let mut bodies = Bodies::new();
+        let (x, z) = (700, 4070);
+        let y0 = city::ground(x, z) + 200;
+        // One wood cell high in the air, and something else awake so the world is not idle.
+        let id = bodies.spawn(vec![kind(WOOD, OWN)], [1, 1, 1], [x, y0, z], false);
+        bodies.spawn(vec![kind(WOOD, OWN); 8], [2, 2, 2], [x + 30, y0, z], false);
+        assert!(bodies.fire.ignite_body(id, [0, 0, 0], kind(WOOD, OWN)));
+        bodies.fire.dynamic[0].cells[0].1 = 1;
+        let empty_fire = |out: &[u32]| {
+            let mut i = 0;
+            while i + 2 <= out.len() {
+                let (tag, n) = (out[i], out[i + 1] as usize);
+                if tag == FIRE && n == 1 && out[i + 2] == 0 {
+                    return true;
+                }
+                i += 2 + n;
+            }
+            false
+        };
+        let mut lit = false;
+        for _ in 0..60 {
+            let was = !bodies.fire.dynamic_flames.is_empty() || !bodies.fire.dynamic.is_empty();
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            assert!(bodies.fire.alight.is_empty(), "nothing in the standing world caught");
+            lit |= !bodies.fire.dynamic_flames.is_empty();
+            if was && lit && bodies.fire.dynamic_flames.is_empty() && bodies.fire.dynamic.is_empty() {
+                assert!(empty_fire(&bodies.out), "the call the last flame on a body went out told no FIRE [0]");
+                return;
+            }
+        }
+        panic!("the body's flame never went out (lit {lit})");
     }
 }

@@ -22,6 +22,8 @@ pub const COL: i32 = 2;
 pub const N: usize = 384;
 /// One step of the flow, seconds.
 const TICK: f32 = 1.0 / 60.0;
+/// The most ticks one call steps: the shared step cap of `Bodies::advance` (a tenth of a second) in ticks (#334).
+const MOST_TICKS: usize = 6;
 const G: f32 = 98.0;
 /// Seawater density relative to fresh water (`kinds::weighs` uses fresh water = 1.0):
 /// wood (0.6), leaves (0.15) and grass (1.0) float; earth/masonry/steel (1.6..7.8) sink unless supported by enclosed hull air.
@@ -1469,19 +1471,17 @@ impl Bodies {
             return;
         }
         let mut water = std::mem::take(&mut self.water);
-        let cap = TICK * 3.0;
-        let step_dt = dt.min(cap);
-        water.owed = (water.owed + step_dt).min(cap);
+        // `dt` is the call's share of the one step cap (`Bodies::advance`, at most a tenth of a second), so water flows
+        // at the pace of everything else. A call steps at most `MOST_TICKS`, a tenth of a second of them, and carries
+        // what is left over to the next call (#334).
+        water.owed = (water.owed + dt).min(TICK * (MOST_TICKS + 1) as f32);
         let mut ticks = 0usize;
-        while water.owed >= TICK && ticks < 3 {
+        while water.owed >= TICK && ticks < MOST_TICKS {
             water.owed -= TICK;
             water.step(&mut self.ground, TICK);
             ticks += 1;
         }
-        if ticks == 3 && water.owed >= TICK {
-            water.owed = 0.0;
-        }
-        water.untold += step_dt;
+        water.untold += dt;
         // Still for three seconds with nothing left to come out: it sleeps where it lies until the world changes.
         if water.still > 3.0 {
             water.awake = false;

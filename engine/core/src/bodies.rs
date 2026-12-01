@@ -34,8 +34,14 @@ pub use living::{Foot, Live, Struck};
 pub const G: f32 = 98.0;
 /// One step of the solver, seconds. A cell is 10 cm, so a step is short.
 pub const STEP: f32 = 1.0 / 120.0;
-/// Fixed 60 Hz cadence (`2 * STEP`) for time-sliced queues in `Bodies::advance` (#334).
+/// Fixed 60 Hz cadence (`2 * STEP`) for time-sliced queues in `Bodies::advance` and the Cleave's gathering in
+/// `Bodies::hang_tick` (#334).
 const QUEUE_TICK: f32 = 1.0 / 60.0;
+/// The most `QUEUE_TICK` slices of queued work one call runs. Two keep pace at 30 frames a second; what a slower or
+/// sped-up call owes beyond them is carried to the next call rather than dropped (#334).
+const QUEUE_SLICES: u32 = 2;
+/// The most queued time carried from call to call, seconds: past this, what is owed is let go.
+const QUEUE_BACKLOG: f32 = 0.5;
 /// The most points a body meets things at.
 const POINTS: usize = 160;
 /// And for a lump that a blast threw out.
@@ -2930,15 +2936,7 @@ impl Body {
                 }
             }
         }
-        // A composite chunk whose cells are at least half brittle masonry (brick + plaster + concrete + roofing +
-        // rock + asphalt) counts as brittle masonry rather than letting split masonry votes hand plurality to wood
-        // (#350). Pure or majority wood/steel bodies keep their non-brittle material and hold together.
-        let masonry: u32 = (0..16).filter(|&m| brittle(m as u8)).map(|m| mat_counts[m]).sum();
-        b.stuff = if masonry.saturating_mul(2) >= b.count as u32 {
-            (0..16).filter(|&m| brittle(m as u8)).max_by_key(|&m| mat_counts[m]).unwrap_or(0) as u8
-        } else {
-            (0..16).max_by_key(|&m| mat_counts[m]).unwrap_or(0) as u8
-        };
+        b.stuff = made_of(&mat_counts);
         b.com = scale(sum, 1.0 / mass);
         b.inv_mass = 1.0 / mass;
         let mut inertia = [[0.0f32; 3]; 3];
@@ -3838,9 +3836,10 @@ pub struct Bodies {
     /// While one cut is under way (`cleave_wedge`): every body it has cut or made, none of which is retired to make
     /// room for another (`retire_oldest_debris_but`). Each body's own cut spared only its own pieces (#332).
     cutting: Option<Vec<u32>>,
-    /// Opt-out for the few tests that explicitly set and assert the origin itself (#350).
+    /// The shift a test gives every origin this counts places from, in place of `PROBE_SHIFT`'s: `(0, 0)` for the
+    /// few tests that set and assert the origin itself, or any other to sweep origins in one process (#350).
     #[cfg(test)]
-    no_probe_shift: bool,
+    test_shift: Option<(i32, i32)>,
 }
 
 /// A wide box that is to be asked what stands in it (`Bodies::far`): its low corner, how many seconds it still
@@ -3961,17 +3960,39 @@ impl Bodies {
             max_fires: crate::fire::MOST,
             cutting: None,
             #[cfg(test)]
-            no_probe_shift: false,
+            test_shift: None,
         }
     }
 
     /// Test-only constructor for tests that explicitly set or assert `origin` itself and therefore opt out of `PROBE_SHIFT` (#350).
     #[cfg(test)]
     pub(crate) fn with_unshifted_origin() -> Self {
+        Self::with_origin_shift(0, 0)
+    }
+
+    /// Test-only: every origin this counts places from is shifted by `(dx, dz)` cells, whatever `PROBE_SHIFT` says, so
+    /// one test can run a scene from several origins at once (#350).
+    #[cfg(test)]
+    pub(crate) fn with_origin_shift(dx: i32, dz: i32) -> Self {
         let mut b = Self::new();
-        b.no_probe_shift = true;
-        b.origin = Origin::default();
+        b.test_shift = Some((dx, dz));
+        b.origin = if b.fixed { Origin::default() } else { Origin { x: dx, z: dz } };
         b
+    }
+
+    /// Where an origin this counts from is moved to by a test's shift (`PROBE_SHIFT`, or `with_origin_shift`).
+    #[cfg(test)]
+    fn shift(&self, o: Origin) -> Origin {
+        match self.test_shift {
+            Some((dx, dz)) => Origin { x: o.x.wrapping_add(dx), z: o.z.wrapping_add(dz) },
+            None => probe_shift(o),
+        }
+    }
+
+    #[cfg(not(test))]
+    #[inline]
+    fn shift(&self, o: Origin) -> Origin {
+        o
     }
 
     /// Sets the explicit device tier, sector cache budget, loose body cap, and static fire cap (#255).
@@ -4234,11 +4255,7 @@ impl Bodies {
     /// nothing of a place that ends nearer the origin than it began. What sleeps far off is left as coarse as an
     /// `f32` holds it out there, and is no coarser for being counted from somewhere else again.
     pub fn recentre_on(&mut self, to: Origin) {
-        #[cfg(test)]
-        let skip_shift = self.fixed || self.no_probe_shift;
-        #[cfg(not(test))]
-        let skip_shift = self.fixed;
-        let to = if skip_shift { to } else { probe_shift(to) };
+        let to = if self.fixed { to } else { self.shift(to) };
         let (dx, dz) = (to.x as f64 - self.origin.x as f64, to.z as f64 - self.origin.z as f64);
         if (dx == 0.0 && dz == 0.0) || self.stepping {
             return;
@@ -5800,6 +5817,20 @@ impl Bodies {
             let i = bx + bnx * (bz + bnz * by);
             loose[i] && blocks.count[i] > 0 && !support::is_ground(blocks.region.cells[i])
         };
+        // The middle of what is still loose over this wave: the rest of the tower, which the next wave goes after. A
+        // wave that starts low on rubble ends partway up, where its top layer's middle can be well off the tower's.
+        let (mut up_sx, mut up_sz, mut up_cnt) = (0i64, 0i64, 0i64);
+        for by in slice_hi_by..hi_by {
+            for bz in 0..bnz {
+                for bx in 0..bnx {
+                    if is_loose_built(bx, by, bz) {
+                        up_sx += (low[0] + (bx as i32) * 8 + 4) as i64;
+                        up_sz += (low[2] + (bz as i32) * 8 + 4) as i64;
+                        up_cnt += 1;
+                    }
+                }
+            }
+        }
         for by in lo_by..slice_hi_by {
             let wy = low[1] + (by as i32) * 8 + 4;
             for bz in 0..bnz {
@@ -6147,8 +6178,11 @@ impl Bodies {
 
         // Schedule the next upward progressive pancake wave if more building remains above this slice.
         if hits_top && top_cnt > 0 {
-            let next_cx = (top_sx / top_cnt) as i32;
-            let next_cz = (top_sz / top_cnt) as i32;
+            let (next_cx, next_cz) = if up_cnt > 0 {
+                ((up_sx / up_cnt) as i32, (up_sz / up_cnt) as i32)
+            } else {
+                ((top_sx / top_cnt) as i32, (top_sz / top_cnt) as i32)
+            };
             let next_y = low[1] + (slice_hi_by as i32) * 8;
             // Keep the horizontal footprint aligned to the tower base unless the upper centroid moved significantly,
             // so narrow side wings (e.g. Transamerica Pyramid elevator wings) stay inside the 64 m box.
@@ -6581,29 +6615,31 @@ impl Bodies {
         let world_dt = dt.min(cap);
         self.last_dt = world_dt;
         self.owed = (self.owed + world_dt).min(cap);
-        // Bound per-call queue work to at most one 60 Hz slice (carrying the remainder up to `cap`) so slow
-        // frames never multiply sector/support cost on phones, while >= 60 Hz refresh rates keep exact sim-time fairness.
-        self.queue_owed = (self.queue_owed + world_dt).min(cap);
-        let run_queue = if self.queue_owed >= QUEUE_TICK {
+        // Queued work runs in 60 Hz slices of simulated time, at most `QUEUE_SLICES` a call so a slow frame never
+        // multiplies sector and support cost on a phone; what a call owes beyond that is carried, so 30 frames a second
+        // keep pace and a sped-up clock catches up over the next calls.
+        self.queue_owed = (self.queue_owed + world_dt).min(QUEUE_BACKLOG);
+        let mut slices = 0u32;
+        while self.queue_owed >= QUEUE_TICK && slices < QUEUE_SLICES {
             self.queue_owed -= QUEUE_TICK;
-            true
-        } else {
-            false
-        };
+            slices += 1;
+        }
         self.steps = 0;
         self.tried = 0;
         self.paired = 0;
-        // Time-sliced structural support jobs advance at most one slice per call (`50_000` ops per 60 Hz tick).
-        if run_queue && !self.support_jobs.is_empty() && self.support_jobs[0].step(50_000) {
-            let job = self.support_jobs.remove(0);
-            let (_region, pieces, dust) = job.finish();
-            self.take(pieces, dust, None, MOST);
+        // Time-sliced structural support jobs advance `50_000` ops a slice.
+        for _ in 0..slices {
+            if !self.support_jobs.is_empty() && self.support_jobs[0].step(50_000) {
+                let job = self.support_jobs.remove(0);
+                let (_region, pieces, dust) = job.finish();
+                self.take(pieces, dust, None, MOST);
+            }
         }
         self.recentre();
         // Pin sectors touching or immediately under live bodies before `far()` or `step()` so small phone caps never
         // evict collision sectors mid-use (#255).
         self.ground.pin_body_sectors(&self.list, self.origin);
-        // Countdown delay timers by simulated time every call, and pump at most one queue slice per call (#334).
+        // Countdown delay timers by simulated time every call, and pump the queues once a slice (#334).
         // Cleave gathering (`lift_step`/`cleave_box`) lives on the wall clock in `hang_tick(real_dt)`.
         for waiting in &mut self.far {
             waiting.wait -= world_dt;
@@ -6614,7 +6650,7 @@ impl Bodies {
         for fuse in &mut self.fuses {
             fuse.2 -= world_dt;
         }
-        if run_queue {
+        for _ in 0..slices {
             self.far(if self.list.len() > 100 { 1 } else { 2 });
             // One coarse 64 m skyscraper collapse box (`TallFar`) advances per tick.
             if self.tall_far_step(1) > 0 {
@@ -6662,8 +6698,8 @@ impl Bodies {
         } else {
             6
         };
-        if run_queue {
-            self.rest_budget = rest_per_tick;
+        if slices > 0 {
+            self.rest_budget = rest_per_tick * slices as usize;
         }
         // What is held (hung by the Cleave, in something's grip) is out of the solver while it steps.
         let held = self.take_held();
@@ -8285,6 +8321,13 @@ const BREAKS: usize = 600;
 const CHUNK: i32 = 24;
 
 /// Whether a big body mostly of this breaks up where it is not held up: masonry does, steel and wood hold together.
+/// What a body is made of, from how many of its cells are of each material: the commonest, the higher material on a
+/// tie. The one rule for every body, born whole (`Body::new`) or left after a carve (`carve::carve_body`), so a body
+/// does not change what it is made of because a few of its cells were cut away (#334).
+pub(crate) fn made_of(counts: &[u32; 16]) -> u8 {
+    (0..16).max_by_key(|&m| counts[m]).unwrap_or(0) as u8
+}
+
 fn brittle(material: u8) -> bool {
     matches!(material, BRICK | PLASTER | CONCRETE | ROOFING | ROCK | ASPHALT)
 }
@@ -8475,14 +8518,19 @@ impl Bodies {
             return self.hangs.len();
         }
         self.cleave_clock += real_dt;
-        // Gather what a Cleave freed on the wall clock (`real_dt`), bounded to at most one slice per call so slow
-        // frames never multiply sector scans while slow motion never stalls the Cleave beat (#254, #334).
+        // Gather what a Cleave freed on the wall clock (`real_dt`), so slow motion never stalls the Cleave beat, in 60 Hz
+        // slices: at most `QUEUE_SLICES` a call so a slow frame never multiplies sector scans, with the rest carried so
+        // 30 frames a second keep pace (#254, #334).
         if !self.lifting.is_empty() || !self.cleave_boxes.is_empty() {
-            self.hang_queue_owed = (self.hang_queue_owed + real_dt.min(0.1)).min(QUEUE_TICK * 2.0);
-            if self.hang_queue_owed >= QUEUE_TICK {
+            self.hang_queue_owed = (self.hang_queue_owed + real_dt.min(0.1)).min(QUEUE_BACKLOG);
+            let mut slices = 0u32;
+            while self.hang_queue_owed >= QUEUE_TICK && slices < QUEUE_SLICES && (!self.lifting.is_empty() || !self.cleave_boxes.is_empty()) {
                 self.hang_queue_owed -= QUEUE_TICK;
-                self.recentre();
-                self.ground.pin_body_sectors(&self.list, self.origin);
+                if slices == 0 {
+                    self.recentre();
+                    self.ground.pin_body_sectors(&self.list, self.origin);
+                }
+                slices += 1;
                 if !self.lifting.is_empty() {
                     let tier = (self.tier == Tier::Desktop) as usize;
                     self.lift_step(LIFT_SECTORS[tier][1], LIFT_CELLS[tier][1]);
@@ -10347,35 +10395,65 @@ mod tests {
         assert!(cells > 10 && bits > 10, "{cells} sectors kept as cells and {bits} as bits were looked at");
     }
 
+    /// A house in a row, 7.6 m wide and about 19 m deep: charges at the feet of both its side walls, from the front
+    /// back. The box round each charge is 16 m across and takes its own sides for ground, so by that alone the
+    /// storeys above stand on the neighbours; asked again in a wide box they come down.
+    ///
+    /// The scene is chaotic: from one origin, a `dt` a ten-millionth of a second off moves how much stands as much as
+    /// another origin does, so one run cannot tell a step that depends on the origin from chaos
+    /// (`a_shoved_slab_between_walls_goes_the_same_from_every_origin` and
+    /// `fresh_body_contacts_and_way_back_are_origin_invariant` do that). It runs from twelve origins, at 1/60 s and a
+    /// hair under, and is judged on what holds across them all: the house two doors off stands every time, the
+    /// charged one never stays whole, and on average less than half of it stands. A storey thrown up by the charges
+    /// can wedge between the neighbours' walls and stop there whole when it is mostly wood (#420), which is why one
+    /// run can still leave most of the house up.
     #[test]
     fn a_house_with_its_walls_charged_comes_down_and_the_one_two_doors_off_stands() {
-        // A house in a row, 7.6 m wide and about 19 m deep: charges at the feet of both its side walls, from the front
-        // back. The box round each charge is 16 m across and takes its own sides for ground, so by that alone the
-        // storeys above stand on the neighbours; asked again in a wide box they come down.
         use crate::city::{BLOCK_X, BLOCK_Z, Block, block as what};
         let (bx, bz) = (-12..12).flat_map(|bz| (-12..12).map(move |bx| (bx, bz))).find(|&(bx, bz)| what(bx, bz) == Block::Homes && city::ground(bx * BLOCK_X + 500, bz * BLOCK_Z + 150) > 80).unwrap();
         let (x, z) = (bx * BLOCK_X + 140 + 76 * 4 + 38, bz * BLOCK_Z + 150);
         let ground = city::ground(x, z);
-        let mut bodies = Bodies::new();
-        // What is built 3.5 m or more over the street in a lot: `lot` is how many lots along from the one charged.
-        let up = |bodies: &mut Bodies, lot: i32| {
-            let r = bodies.ground.region([x - 38 + lot * 76, ground + 35, z - 10], [76, 140, 220]);
-            r.cells.iter().filter(|&&k| k != 0 && !support::is_ground(k)).count()
-        };
-        let before = [up(&mut bodies, 0), up(&mut bodies, 2)];
-        for dz in [20, 70, 120, 170] {
-            for dx in [-38, 38] {
-                bodies.blast([x + dx, ground + 15, z + dz], 32, None, false);
-                for _ in 0..30 { bodies.out.clear(); bodies.advance(1.0 / 60.0) }
+        // How much of what is built 3.5 m or more over the street still stands, in the charged lot and two lots along.
+        let run = |(dx, dz): (i32, i32), dt: f32| -> [f64; 2] {
+            let mut bodies = Bodies::with_origin_shift(dx, dz);
+            let up = |bodies: &mut Bodies, lot: i32| {
+                let r = bodies.ground.region([x - 38 + lot * 76, ground + 35, z - 10], [76, 140, 220]);
+                r.cells.iter().filter(|&&k| k != 0 && !support::is_ground(k)).count()
+            };
+            let before = [up(&mut bodies, 0), up(&mut bodies, 2)];
+            for dz in [20, 70, 120, 170] {
+                for dx in [-38, 38] {
+                    bodies.blast([x + dx, ground + 15, z + dz], 32, None, false);
+                    for _ in 0..30 { bodies.out.clear(); bodies.advance(dt) }
+                }
             }
+            let mut t = 0.0;
+            while bodies.busy() > 0 && t < 60.0 { bodies.out.clear(); bodies.advance(dt); t += dt }
+            assert_eq!(bodies.busy(), 0, "from origin ({dx}, {dz}) at {dt} s a call, bodies still move after a minute");
+            let after = [up(&mut bodies, 0), up(&mut bodies, 2)];
+            [after[0] as f64 / before[0] as f64, after[1] as f64 / before[1] as f64]
+        };
+        const ORIGINS: [(i32, i32); 12] = [(0, 0), (37, -23), (-300, 150), (11, 57), (150, -7), (-64, 90), (-5, -200), (233, 41), (-411, -97), (380, 260), (-150, 333), (90, -350)];
+        let cases: Vec<((i32, i32), f32)> = ORIGINS.iter().flat_map(|&o| [(o, 1.0 / 60.0), (o, 1.0 / 60.0 - 1e-7)]).collect();
+        // Each run holds about 130 MB, so eight at a time.
+        let mut shares: Vec<[f64; 2]> = Vec::new();
+        for chunk in cases.chunks(8) {
+            let got: Vec<[f64; 2]> = std::thread::scope(|s| {
+                let handles: Vec<_> = chunk.iter().map(|&(o, dt)| s.spawn(move || run(o, dt))).collect();
+                handles.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            shares.extend(got);
         }
-        let mut t = 0.0;
-        while bodies.busy() > 0 && t < 60.0 { bodies.out.clear(); bodies.advance(1.0 / 60.0); t += 1.0 / 60.0 }
-        assert_eq!(bodies.busy(), 0, "bodies still move after a minute");
-        let after = [up(&mut bodies, 0), up(&mut bodies, 2)];
-        // Its front and back walls stay: the neighbours' walls hold them, within three metres either side.
-        assert!(after[0] * 2 < before[0], "of {} cells built over the charged house's ground floor {} still are", before[0], after[0]);
-        assert!(after[1] * 100 > before[1] * 97, "of {} cells built over the ground floor two doors off {} still are", before[1], after[1]);
+        let mean = shares.iter().map(|s| s[0]).sum::<f64>() / shares.len() as f64;
+        let line = shares.iter().zip(&cases).map(|(s, (o, dt))| format!("{o:?}@{dt}: {:.0}%", 100.0 * s[0])).collect::<Vec<_>>().join(", ");
+        eprintln!("charged house standing, of {} runs: mean {:.1}%; {line}", shares.len(), 100.0 * mean);
+        for (s, (o, dt)) in shares.iter().zip(&cases) {
+            // The house two doors off: its front and back walls are held by the neighbours' walls, within three
+            // metres either side.
+            assert!(s[1] > 0.97, "from origin {o:?} at {dt} s a call, {:.1}% of the house two doors off still stands", 100.0 * s[1]);
+            assert!(s[0] < 0.85, "from origin {o:?} at {dt} s a call, {:.1}% of the charged house still stands", 100.0 * s[0]);
+        }
+        assert!(mean < 0.5, "on average {:.1}% of the charged house still stands: {line}", 100.0 * mean);
     }
 
     /// #350: newly released bodies adjacent to standing walls on BOTH faces must not flip `floor(pos + r)` into
@@ -10436,6 +10514,65 @@ mod tests {
             let cell = [shift_x, 0, 0];
             let (n, _) = way_back(p, cell, [0.0; 3], |c| c == cell).unwrap();
             assert_eq!(n, n0, "way_back flipped normal at shift_x={shift_x}: got {n:?}, expected {n0:?}");
+        }
+    }
+
+    /// #350: a whole run must not depend on where places are counted from. A wood slab cut free flush between two
+    /// walls, a floor and a storey, shoved up as the charges throw the house test's storeys (11.6 cells a second),
+    /// comes to rest as the same cells from origins up to 13,600 cells off, where the house's first bodies were born
+    /// before `aim`. It is small and goes the same way each time, so unlike the house a difference is a step that
+    /// depends on the origin rather than chaos. Taking out `CORNER_INSET` or the `way_back` tie guard does not change
+    /// its end (the snag they prevent is at rest here); `fresh_body_contacts_and_way_back_are_origin_invariant` is the
+    /// check that fails without them.
+    #[test]
+    fn a_shoved_slab_between_walls_goes_the_same_from_every_origin() {
+        let ground = city::ground(X, Z);
+        let base_y = ground + 30;
+        // What a run leaves: the cells of the world round the walls, and where each body still about is.
+        let run = |dx: i32, dz: i32| {
+            let mut bodies = Bodies::with_origin_shift(dx, dz);
+            let mut walls: Vec<Run> = Vec::new();
+            for z_wall in [Z - 1, Z + 10] {
+                for y in base_y - 6..base_y + 18 {
+                    walls.push(Run { x0: X - 2, x1: X + 12, y, z: z_wall, kind: kind(CONCRETE, OWN) });
+                }
+            }
+            // A floor a little under it, and the storey over it, flush on its top.
+            for z in Z - 1..Z + 11 {
+                walls.push(Run { x0: X - 2, x1: X + 12, y: base_y - 3, z, kind: kind(CONCRETE, OWN) });
+                walls.push(Run { x0: X - 2, x1: X + 12, y: base_y + 12, z, kind: kind(CONCRETE, OWN) });
+            }
+            bodies.ground.push(Edit::Runs(walls), false, None);
+            // A wood L, so its middle is not on a whole cell, and it lands whole.
+            let size = [10, 12, 10];
+            let cells: Vec<Kind> = (0..1200).map(|i| { let (x, z) = (i % 10, (i / 10) % 10); if x < 7 || z < 6 { kind(WOOD, OWN) } else { 0 } }).collect();
+            bodies.aim([X, base_y, Z]);
+            let mut slab = Body::new(1, cells, size, [X, base_y, Z]).seat(bodies.origin);
+            slab.vel = [0.0, 11.6, 0.0];
+            bodies.list.push(slab);
+            bodies.next = 2;
+            let mut t = 0.0;
+            while !bodies.list.is_empty() && t < 4.0 {
+                bodies.out.clear();
+                bodies.advance(1.0 / 60.0);
+                t += 1.0 / 60.0;
+            }
+            let mut left: Vec<(usize, [f64; 3])> = bodies.list.iter().map(|b| (b.count, bodies.place_of(b))).collect();
+            left.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            (bodies.ground.region([X - 12, ground - 4, Z - 12], [36, 64, 36]).cells, left)
+        };
+        let (cells, left) = run(0, 0);
+        let wood = cells.iter().filter(|&&k| k != 0 && material(k) == WOOD).count();
+        assert!(wood > 1000, "the slab came to rest as {wood} cells of its 1,056");
+        assert!(left.is_empty(), "something is still about after four seconds");
+        for (dx, dz) in [(36, -23), (37, -23), (37, 23), (-300, 150), (300, -150), (-500, 480), (511, -511), (4000, -4000), (-13600, -9400)] {
+            let (c, l) = run(dx, dz);
+            assert!(c == cells, "from an origin ({dx}, {dz}) cells off, the slab came to rest as other cells");
+            assert_eq!(l.len(), left.len(), "from an origin ({dx}, {dz}) cells off, other bodies are still about");
+            for (a, b) in l.iter().zip(&left) {
+                let off = (0..3).map(|k| (a.1[k] - b.1[k]).abs()).fold(0.0, f64::max);
+                assert!(a.0 == b.0 && off < 1e-3, "from an origin ({dx}, {dz}) cells off, a body of {} cells is {off} cells from where it is otherwise", a.0);
+            }
         }
     }
 
@@ -12756,7 +12893,7 @@ mod tests {
         }
 
         // Part B: 0.1 s of simulated time must advance support_jobs and fuses identically at 60, 120, and 240 Hz
-        // (while slow frames < 60 Hz stay bounded to at most 1 queue slice per call, tested below).
+        // (slow frames are bounded to `QUEUE_SLICES` a call and carry the rest: `slow_frames_keep_pace_with_bounded_calls`).
         let run_rate = |hz: usize| {
             let mut bodies = Bodies::new();
             bodies.enqueue_support_job([X - 80, ground, Z - 80], [160, 128, 160], None);
@@ -12787,55 +12924,111 @@ mod tests {
         );
     }
 
-    /// Flag 1 (#334): slow frames (20 Hz / 10 Hz) must bound per-call queue work to one tick (carrying the rest)
-    /// and bound water to at most 3 ticks per call so per-call cost never balloons on slow devices.
+    /// #334: queued work and water keep the pace of simulated time at 30 frames a second and on a sped-up clock, while
+    /// one call still does a bounded amount: `QUEUE_SLICES` slices of queued work and six water ticks at most, with what
+    /// is owed beyond that carried to the next call. Held to one slice and three ticks a call, at 30 frames a second
+    /// collapses settled at half pace, and water flowed at half pace on calls of a tenth of a second.
     #[test]
-    fn slow_frame_bounds_queue_and_water_ticks_per_call() {
+    fn slow_frames_keep_pace_with_bounded_calls() {
         let ground = city::ground(X, Z);
-        // 1. One 10 Hz (0.1 s) call must run at most 1 queue tick: at most 1 fuse detonation and 1 support_job slice.
+        // Due fuses go off one a slice.
+        let fuses_after = |dt: f32, calls: usize| {
+            let mut bodies = Bodies::new();
+            for k in 0..40 {
+                bodies.fuses.push(([X + k * 4, ground + 30, Z], 1, 0.0));
+            }
+            let mut most = 0;
+            for _ in 0..calls {
+                let before = bodies.fuses.len();
+                bodies.advance(dt);
+                most = most.max(before - bodies.fuses.len());
+            }
+            (40 - bodies.fuses.len(), most)
+        };
+        assert_eq!(fuses_after(0.1, 1), (QUEUE_SLICES as usize, QUEUE_SLICES as usize), "one call of a tenth of a second");
+        let (at60, _) = fuses_after(1.0 / 60.0, 30);
+        assert_eq!(at60, 30, "half a second at 60 frames a second");
+        assert_eq!(fuses_after(1.0 / 30.0, 15), (at60, 2), "half a second at 30 frames a second");
+        // Behind after slow calls, it catches up on the next ones.
         let mut bodies = Bodies::new();
         bodies.enqueue_support_job([X - 80, ground, Z - 80], [160, 128, 160], None);
-        for k in 0..8 {
-            bodies.fuses.push(([X + k * 2, ground + 20, Z], 2, 0.0));
-        }
-        bodies.advance(0.1);
-        assert_eq!(bodies.fuses.len(), 7, "10 Hz call must detonate at most 1 due fuse, left {}", bodies.fuses.len());
-        let prog_10hz_one_call = bodies.support_jobs.first().map_or(1.0, |j| j.progress());
-        let mut ref_bodies = Bodies::new();
-        ref_bodies.enqueue_support_job([X - 80, ground, Z - 80], [160, 128, 160], None);
-        ref_bodies.advance(1.0 / 60.0);
-        let prog_one_tick = ref_bodies.support_jobs.first().map_or(1.0, |j| j.progress());
-        assert!(
-            (prog_10hz_one_call - prog_one_tick).abs() < 1e-4,
-            "10 Hz call must run at most 1 support_job tick ({prog_10hz_one_call} vs {prog_one_tick})"
-        );
-        // Carried queue debt catches up cleanly on subsequent 120 Hz frames (1 tick per call).
-        for _ in 0..5 {
-            bodies.advance(1.0 / 120.0);
-        }
-        assert!(bodies.fuses.len() <= 3, "carried queue debt must drain on faster follow-up frames, left {}", bodies.fuses.len());
-
-        // 2. Water must step at most 3 ticks in a single 0.1 s call (not 6-7 ticks).
-        let mut wb = Bodies::new();
-        wb.water.pour_at(&mut wb.ground, X + 20, ground + 2, Z + 20, 12.0, crate::water::FRESH);
-        wb.advance(0.1);
-        let mut wb3 = Bodies::new();
-        wb3.water.pour_at(&mut wb3.ground, X + 20, ground + 2, Z + 20, 12.0, crate::water::FRESH);
+        let mut paced = Bodies::new();
+        paced.enqueue_support_job([X - 80, ground, Z - 80], [160, 128, 160], None);
         for _ in 0..3 {
-            wb3.advance(1.0 / 60.0);
+            bodies.advance(0.1);
         }
-        let mut wb6 = Bodies::new();
-        wb6.water.pour_at(&mut wb6.ground, X + 20, ground + 2, Z + 20, 12.0, crate::water::FRESH);
-        for _ in 0..6 {
-            wb6.advance(1.0 / 60.0);
+        for _ in 0..18 {
+            paced.advance(1.0 / 60.0);
         }
-        let d3 = (wb.water.held().0 - wb3.water.held().0).abs() + (wb.water.wet() as i32 - wb3.water.wet() as i32).abs() as f32;
-        let d6 = (wb.water.held().0 - wb6.water.held().0).abs() + (wb.water.wet() as i32 - wb6.water.wet() as i32).abs() as f32;
-        assert!(
-            d3 < 1e-2 && d3 < d6,
-            "single 0.1 s call must step water at most 3 ticks (wet={} vs 3-tick={} vs 6-tick={})",
-            wb.water.wet(), wb3.water.wet(), wb6.water.wet()
-        );
+        let progress = |b: &Bodies| b.support_jobs.first().map_or(1.0, |j| j.progress());
+        assert!(progress(&bodies) < progress(&paced), "three calls of a tenth of a second ran more than six slices");
+        for _ in 0..12 {
+            bodies.advance(1.0 / 60.0);
+        }
+        for _ in 0..12 {
+            paced.advance(1.0 / 60.0);
+        }
+        assert!((progress(&bodies) - progress(&paced)).abs() < 1e-4, "what three slow calls owed was not made up: {} against {}", progress(&bodies), progress(&paced));
+
+        // Water steps the ticks its time holds, whatever the frame rate or the clock's rate, and six a call at most.
+        let water_after = |dt: f32, calls: usize| {
+            let mut wb = Bodies::new();
+            wb.water.pour_at(&mut wb.ground, X + 20, ground + 2, Z + 20, 12.0, crate::water::FRESH);
+            let mut most = 0;
+            for _ in 0..calls {
+                let before = wb.water.steps;
+                wb.advance(dt);
+                most = most.max(wb.water.steps - before);
+            }
+            (wb.water.steps, most)
+        };
+        let (at60, _) = water_after(1.0 / 60.0, 60);
+        assert_eq!(at60, 60, "a second of water at 60 frames a second");
+        for (dt, calls, what) in [(1.0 / 30.0, 30, "30 frames a second"), (4.0 / 60.0, 15, "a clock four times as fast"), (0.1, 10, "calls of a tenth of a second")] {
+            let (ticks, most) = water_after(dt, calls);
+            eprintln!("water at {what}: {ticks} ticks in a second against {at60} at 60 frames a second, at most {most} a call");
+            assert!(ticks + 1 >= at60 && ticks <= at60, "a second of water at {what} stepped {ticks} ticks, against {at60}");
+            assert!(most <= 6, "a call at {what} stepped {most} water ticks");
+        }
+    }
+
+    /// Probe (#334): what each call costs after the Cleave through a six-storey building on a phone's budgets, at
+    /// `CLEAVE_HZ` calls a second (60 when unset): the worst call in milliseconds and in words told, from the cut until
+    /// everything it freed is gathered (two seconds at least, ten at most), and how long that took.
+    #[test]
+    #[ignore]
+    fn probe_cleave_call_cost() {
+        let hz: f32 = std::env::var("CLEAVE_HZ").ok().and_then(|v| v.parse().ok()).unwrap_or(60.0);
+        let mut bodies = Bodies::new();
+        bodies.set_budget(Tier::Phone, 16, 120, 1200);
+        let g = city::ground(X, Z);
+        cleave_building(&mut bodies, [X, g + 1, Z], [220, 260, 220]);
+        let cut_y = (g + 67) as f32;
+        let eye = [(X - 100) as f32, cut_y, (Z + 110) as f32];
+        let (c, s) = (0.9f32.cos(), 0.9f32.sin());
+        bodies.out.clear();
+        bodies.cleave_wedge(eye, [0.0, 1.0, 0.0], [c, 0.0, -s], [s, 0.0, c], 1.8, 450.0, [0.0; 3]);
+        let dt = 1.0 / hz;
+        // The worst call (hang_tick and advance together, ms), its share in `hang_tick`, and the words it told.
+        let (mut worst, mut worst_hang, mut worst_words, mut gathered) = (0f32, 0f32, 0usize, None);
+        let mut f = 0;
+        while f < (10.0 * hz) as usize && (f < (2.0 * hz) as usize || gathered.is_none()) {
+            bodies.out.clear();
+            let t = std::time::Instant::now();
+            bodies.hang_tick(dt);
+            let hang = t.elapsed().as_secs_f32() * 1e3;
+            bodies.advance(dt);
+            let ms = t.elapsed().as_secs_f32() * 1e3;
+            if ms > worst {
+                (worst, worst_hang) = (ms, hang);
+            }
+            worst_words = worst_words.max(bodies.out.len());
+            f += 1;
+            if gathered.is_none() && bodies.cleave_waiting() == 0 {
+                gathered = Some(f);
+            }
+        }
+        eprintln!("CLEAVE {hz} Hz phone: worst call {worst:.1} ms ({worst_hang:.1} in hang_tick), {worst_words} words; gathered after {:?} calls = {:?} s", gathered, gathered.map(|f| f as f32 / hz));
     }
 
     /// Flag 2 (#334): gathering a Cleave's freed pieces belongs on the wall clock (`hang_tick(real_dt)`),
@@ -12911,53 +13104,33 @@ mod tests {
         );
     }
 
-    /// Flag 3 (#350): steel and wood hold together at rest (even >= 16,000 cells), whereas a composite building
-    /// body that is majority brittle masonry (split across brick/plaster/roofing) classifies as masonry, not wood.
+    /// #334: a body is made of the commonest material among its cells, by one rule (`made_of`) whether it was born
+    /// whole or is what a carve left. A 1,000-cell chunk of 34% wood, 30% brick, 20% roofing and 16% plaster was born
+    /// brick (a masonry vote in `Body::new`) and turned wood when a carve took three cells out of it. A wood slab still
+    /// holds together where it stops.
     #[test]
-    fn pure_wood_slab_holds_together_and_masonry_majority_house_is_brittle() {
+    fn a_body_is_made_of_the_same_stuff_born_and_carved() {
         let ground = city::ground(X, Z);
-        // Pure wood 17,600-cell body resting over air must hold together (not be split by `sitting()`).
         let mut bodies = Bodies::new();
-        let slab_size = [40, 20, 22]; // 17,600 wood cells
+        let slab_size = [40, 20, 22];
         let slab = Body::new(1, block(slab_size, kind(WOOD, OWN)), slab_size, [X, ground + 60, Z]).seat(bodies.origin);
         assert_eq!(slab.stuff, WOOD);
-        assert!(!brittle(slab.stuff));
         bodies.next = 2;
         bodies.rest(slab);
-        assert!(
-            bodies.list.is_empty(),
-            "pure wood body must hold together per brittle() doc, not split into {} chunks",
-            bodies.list.len()
-        );
+        assert!(bodies.list.is_empty(), "a wood slab came apart into {} bodies where it stopped", bodies.list.len());
 
-        // Composite 66% brittle masonry (30% brick + 20% roofing + 16% plaster) + 34% wood body:
-        // wood has the largest single-enum count, yet masonry is the 66% majority -> must classify as brittle masonry.
-        let mut bodies = Bodies::new();
-        let size = [10, 10, 10]; // 1,000 cells (>= BREAKS)
-        let mut cells = vec![0 as Kind; 1000];
-        for (i, c) in cells.iter_mut().enumerate() {
-            *c = if i < 340 {
-                kind(WOOD, OWN)
-            } else if i < 640 {
-                kind(BRICK, OWN)
-            } else if i < 840 {
-                kind(ROOFING, OWN)
-            } else {
-                kind(PLASTER, OWN)
-            };
-        }
-        let house_chunk = Body::new(1, cells, size, [X, ground + 60, Z]).seat(bodies.origin);
-        assert!(
-            brittle(house_chunk.stuff),
-            "66%-masonry / 34%-wood house chunk must classify as brittle masonry, got stuff={}",
-            house_chunk.stuff
-        );
-        bodies.next = 2;
-        bodies.rest(house_chunk);
-        assert!(
-            !bodies.list.is_empty(),
-            "unsupported 66%-masonry house chunk must split and fall via sitting()"
-        );
+        let size = [10, 10, 10];
+        let cells: Vec<Kind> = (0..1000)
+            .map(|i| if i < 340 { kind(WOOD, OWN) } else if i < 640 { kind(BRICK, OWN) } else if i < 840 { kind(ROOFING, OWN) } else { kind(PLASTER, OWN) })
+            .collect();
+        let mut chunk = Body::new(1, cells, size, [X, ground + 60, Z]);
+        assert_eq!(chunk.stuff, WOOD, "born of 34% wood, 30% brick, 20% roofing and 16% plaster");
+        // A few cells off one top corner (plaster), well short of changing which material is commonest.
+        let corner = add(sub(chunk.pos, chunk.com), [10.0, 10.0, 10.0]);
+        let mut next = 2;
+        let report = carve::carve_sphere(&mut chunk, corner, 1.7, &mut next);
+        assert!(report.removed > 0 && report.removed < 10 && !report.destroyed, "the carve took {} cells", report.removed);
+        assert_eq!(chunk.stuff, WOOD, "a carve that took {} cells changed what the body is made of", report.removed);
     }
 
     /// Flag 5 (#334): published ragdoll `POSE` motion at 144 Hz must interpolate smoothly across the 240 Hz
