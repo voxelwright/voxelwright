@@ -13,7 +13,12 @@ If a fact here and the code disagree, the code wins: fix this file in the same p
 - The march works in anchor-relative f32: `ancX = Math.floor(v.eye[0] / SIDE) * SIDE` (`SIDE = 64`), subtracted in
   f64 JavaScript before `g.eye`, box minima, the sea, beacons, `prevViewProj`, local lights and pieces are written.
   `ShadeExtra.anchorInfo` carries the anchor to the shader. Grass anchors to its own 512-cell tiles
-  (`TILE_CELLS`), and the far model subtracts its own dataset corner, so not every pass shares the march's anchor.
+  (`TILE_CELLS`), and the far model subtracts its own dataset corner, so not every pass shares the march's anchor;
+  grass still passes its own position to the march's `sunlit` (#407).
+- Render targets are allocated once at the tier's largest render scale and drawn into a top-left sub-rectangle
+  (`engine/probe/gpu.ts` `Target`: `size` inside `allocSize`, `uvScale = size / allocSize`). Every pass that samples
+  `to.color` or `to.depth` by screen position must scale by `uvScale` or use the active size; `textureDimensions`
+  gives the allocation, not the picture (`crumbs.ts` `cs_step_crumbs` reads the wrong pixels this way).
 - Absolute f32 world positions still reach the GPU in at least five places: `gi.ts` (`traceF32[8..10] =
   input.camera.eye`, from `eye: view.eye` in `march.ts`), `fog.ts` (`new Float32Array([...view.eye, ...])`),
   `froxel-fog.ts` (`injectF32[0..2]` from `view.eye`), `storefront-signs.ts` (`uData[0..2] = view.eye`; the shader

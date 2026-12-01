@@ -75,12 +75,16 @@ our code where it is wrong and change this file. What does not bend: float spaci
    and every subtraction, depth reconstruction and shadow lookup on top of that loses more. *Broken:* shadows and
    GI that swim or step as the eye moves in San Francisco but not at the origin; edges that crawl; reprojection that
    never quite agrees, so history is rejected or ghosts. *Spot:* `view.eye`, `pos` or a body transform written into a
-   `Float32Array` without the anchor subtracted in f64 first (`gi.ts` `traceF32`, `fog.ts`, `dynamic-shadows.ts`).
-   *Does not apply:* directions, and quantities whose error is far below their own cell (GI's 8-cell voxels can
-   tolerate 0.06 cells; dynamic-shadow texels of about one cell cannot). Same root as #321 on the physics side.
+   `Float32Array` without the anchor subtracted in f64 first (`gi.ts` `traceF32`, `fog.ts`, `dynamic-shadows.ts`);
+   and any epsilon or nudge added to such a position: `gi.ts` `traceClipmapDDA` steps past a boundary by
+   `s * 0.002` = 0.016 cells, under the 0.0625-cell spacing, so rays stall there (#407). *Does not apply:*
+   directions, and quantities whose error and whose every epsilon are far above the spacing; check the epsilons, not
+   only the cell size. Same root as #321 on the physics side.
    The converse is the same rule: anything that must stay fixed to the world (noise, ripples, glints, hashes, a
-   lookup into another pass's map) must add the anchor back, modulo a power of two, or it jumps every 64 cells the
-   eye moves (`march.ts` `FOG` adds it, though without the modulo; `grass.ts` uses `% 1024`; the water's
+   lookup into another pass's map) must add the anchor back, wrapped by a whole number of the pattern's periods
+   (computed in f64 on the CPU), or it jumps every 64 cells the eye moves; a wrap that is not a multiple of the
+   period leaves a seam (`froxel-fog.ts` `fbm3` at every 65,536 cells, #407). A lookup into another pass's map
+   must use that pass's anchor (`grass.ts` hands its 512-cell-relative position to the march's `sunlit`). The eye moves (`march.ts` `FOG` adds it, though without the modulo; `grass.ts` uses `% 1024`; the water's
    `noise2(p.xz ...)` in `march-shade.ts` does not add it at all).
 
 4. **One depth convention per buffer, decoded by its own function.** Standard Z loses precision with the square
