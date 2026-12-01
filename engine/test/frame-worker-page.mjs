@@ -105,7 +105,7 @@ const wrapped = async (where, options, switches) => {
 const PHONE = { size: [390, 844], dpr: 3, phone: true }
 /** San Francisco on a phone, entered at once so that the street starts asking for its cars' faces. */
 const phoneCity = async (switches) => {
-  const p = await wrapped(`${sf.url}/sf/index.html?fire=0&rest=0`, PHONE, switches)
+  const p = await wrapped(`${sf.url}/sf/index.html?fire=0&rest=0&fault-injection=1`, PHONE, switches)
   await p.waitForFunction(() => globalThis.engine?.explore, null, { timeout: 120_000 })
   await p.evaluate(() => void globalThis.engine.explore.go())
   return p
@@ -162,7 +162,7 @@ try {
   }
 
   // ── 3–6 on one desktop city page ──
-  const p = await wrapped(`${url}/city?fly=0&fire=0&people=0&rest=0`, { size: [1280, 720], dpr: 1 }, {})
+  const p = await wrapped(`${url}/city?fly=0&fire=0&people=0&rest=0&fault-injection=1`, { size: [1280, 720], dpr: 1 }, {})
   // Past the page's first 2 s, whose failures main.ts once let by (its limiter began at 0): case 3 is about M1 alone.
   await p.waitForFunction(() => globalThis.engine.world.stats.ready > 0 && performance.now() > 3000, null, { timeout: 120_000 })
 

@@ -198,13 +198,40 @@ const holdKeys = (page, keys, on) => page.evaluate(([ks, v]) => {
 
 const releaseAllInputs = (page) => holdKeys(page, ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'Space'], false)
 
+/**
+ * Holds the eye in the air over `(x, z)` (metres) until the ground there has loaded, as the game's own travel waits
+ * (main.ts `classicVisit`): `engine.ground` reads the bed (BED = -30 cells) until the tile comes, and a body set down
+ * on it is buried 5 m deep once the street streams in round it (#304, cluster 0d3b74b794). Says whether it came.
+ */
+async function groundAt(page, x, z, timeoutMs = 20_000) {
+  return page.evaluate(async ([x, z, timeoutMs]) => {
+    const e = globalThis.engine
+    if (e.me.on) e.me.walk(false)
+    Object.assign(e.pose, { x, y: Math.max(e.pose.y, 60), z })
+    e.street?.warmAt?.(x * 10, z * 10)
+    const until = performance.now() + timeoutMs
+    let held = 0
+    while (performance.now() < until) {
+      await new Promise((r) => setTimeout(r, 250))
+      // Loaded for a second on end: the main core has it, and the mover's core, told the eye's place every 500 ms, too.
+      held = e.ground(x, z) * 10 > -25 ? held + 1 : 0
+      if (held >= 4) return true
+    }
+    return false
+  }, [x, z, timeoutMs]).catch(() => false)
+}
+
 async function spawnAndEnterCar(page, districtIdx, extraCars = 2) {
   const place = SF_DISTRICTS[districtIdx % SF_DISTRICTS.length].at
-  return page.evaluate(async ([px, pz, extra]) => {
+  await page.evaluate(() => {
     const e = globalThis.engine
     if (e.map?.open) e.map.toggle(false)
     if (e.wand?.held) e.wand.held = false
     if (e.alive.riding) e.alive.mount(null)
+  }).catch(() => {})
+  if (!(await groundAt(page, place[0], place[1]))) return { ok: false, blockers: 0, unloaded: true }
+  return page.evaluate(async ([px, pz, extra]) => {
+    const e = globalThis.engine
     const solid = (cx, cy, cz) => { const k = e.kind(cx, cy, cz) & 15; return k !== 0 && k !== 5 }
     const ox = px * 10, oz = pz * 10
     let best = null, bestDist = Infinity
@@ -222,7 +249,9 @@ async function spawnAndEnterCar(page, districtIdx, extraCars = 2) {
         if (d < bestDist) { bestDist = d; best = { x: tx, y: gy0 + 5, z: tz, dx, dz, heading: Math.atan2(dz, dx) } }
       }
     }
-    const spot = best ?? { x: Math.round(ox), y: Math.round(e.ground(ox / 10, oz / 10) * 10) + 6, z: Math.round(oz), dx: 1, dz: 0, heading: 0 }
+    const fallY = Math.round(e.ground(ox / 10, oz / 10) * 10)
+    if (!best && fallY <= -25) return { ok: false, blockers: 0, unloaded: true }
+    const spot = best ?? { x: Math.round(ox), y: fallY + 6, z: Math.round(oz), dx: 1, dz: 0, heading: 0 }
     e.me.walk(false)
     Object.assign(e.pose, { x: spot.x / 10, y: spot.y / 10 + 3, z: spot.z / 10, yaw: Math.atan2(spot.dx, -spot.dz), pitch: 0 })
     e.me.walk(true)
@@ -342,11 +371,19 @@ async function flyToDistrict(page, action) {
       Object.assign(e.pose, { x: nx, y: ny, z: nz, yaw, pitch: -0.18 })
       await new Promise((r) => setTimeout(r, (secs * 1000) / steps))
     }
-    const endG = e.ground(tx, tz)
-    Object.assign(e.pose, { x: tx, y: endG + 3, z: tz, yaw, pitch: 0 })
-    e.me.walk(true)
   }, [dest.at[0], dest.at[1], action.altitudeM, action.seconds]).catch(() => {})
-  return { district: dest.name }
+  // Set down only on ground that has come: else the eye stays in the air over the district (#304).
+  const landed = await groundAt(page, dest.at[0], dest.at[1])
+  if (landed) {
+    await page.evaluate(([tx, tz]) => {
+      const e = globalThis.engine
+      // On a roof where a building stands (`feet`, cells), as the game's own travel does: a district's middle may be a tower.
+      const floor = Math.max(e.ground(tx, tz) * 10, e.feet(Math.round(tx * 10), Math.round(tz * 10))) / 10
+      Object.assign(e.pose, { x: tx, y: floor + 3, z: tz, pitch: 0 })
+      e.me.walk(true)
+    }, dest.at).catch(() => {})
+  }
+  return { district: dest.name, landed }
 }
 
 async function changeGraphicsAndScale(page, presets, scales) {
@@ -518,6 +555,8 @@ export async function runChaosSeed(options = {}) {
     out: outDir,
     headed: Boolean(options.headed),
     maxTurnMs: Math.max(3600_000, (minutes + 5) * 60_000),
+    inbox: options.inbox,
+    captureAnomalies: Boolean(options.captureAnomalies),
   })
 
   const onSig = () => void session.close().finally(() => process.exit(1))
@@ -589,6 +628,19 @@ export async function runChaosSeed(options = {}) {
     await session.stopSampler()
     const top = await session.readTopGpu(16)
     const told = await session.readTold()
+    const recorded = await session.saveSessionTrace({
+      reason: 'soak:chaos',
+      inbox: options.inbox,
+      tags: ['chaos-soak', ...(from ? [`from:${from}`] : [])],
+      soakMeta: {
+        runner: 'chaos-soak',
+        seed,
+        minutes,
+        fromScenario: from || null,
+        actionsExecuted: actionLog.length,
+        actionsPlanned: plan.length,
+      },
+    })
     const rows = summarizeSamples(session.samples, before)
 
     printSummaryTable(rows)
@@ -614,6 +666,9 @@ export async function runChaosSeed(options = {}) {
       actionsPlanned: plan.length,
       device,
       told,
+      inboxSession: recorded.saved ? { id: recorded.saved.id, path: recorded.saved.path, anomalies: recorded.anomaliesCount } : null,
+      gpuQuiet: recorded.gpuQuiet ?? null,
+      gpuPeers: recorded.gpuPeers ?? [],
       errors: session.errors,
       consoleErrors: session.consoleErrors.slice(0, 20),
       rows,
@@ -639,8 +694,14 @@ export async function runChaosSeed(options = {}) {
       checkDriveGrowth: false,
       checkAnomalies: false,
     })
+    // Nobody the soak sets down ends up in the ground (#304): the soak's own placements wait for the ground to come.
+    const byKind = recorded.anomaliesByKind ?? {}
+    const buried = (byKind.fell_under_ground ?? 0) + (byKind.inside_solid ?? 0)
+    const buriedOk = buried === 0
+    console.log(`  ${buriedOk ? 'ok  ' : 'FAIL'} nobody buried (fell_under_ground ${byKind.fell_under_ground ?? 0}, inside_solid ${byKind.inside_solid ?? 0})`)
+    const failures = buriedOk ? verdict.failures : [...verdict.failures, `nobody buried (${buried} fell_under_ground/inside_solid)`]
 
-    return { seed, ok: verdict.ok, failures: verdict.failures, summary, actionLog, outDir }
+    return { seed, ok: verdict.ok && buriedOk, failures, summary, actionLog, outDir }
   } finally {
     for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.off(sig, onSig)
     await session.close()
@@ -749,6 +810,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     minutes,
     guard,
     out: arg('out', ''),
+    inbox: has('no-inbox') ? null : arg('inbox', ''),
+    captureAnomalies: has('capture-anomalies'),
     heap: has('heap'),
     headed: has('headed'),
   })

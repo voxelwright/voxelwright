@@ -191,6 +191,13 @@ export interface Anomaly {
   summary: string
   where?: GeoRef
   detail: Record<string, unknown>
+  /** Optional captured ring context around the anomaly (populated by soak/session archival). */
+  context?: {
+    keyframes?: Keyframe[]
+    events?: TraceEvent[]
+  }
+  /** Optional relative image filename saved beside the session JSON in the inbox. */
+  screenshotFile?: string
 }
 
 export interface PickInfo {
@@ -295,6 +302,8 @@ export interface SessionTrace {
   startedAt: string
   capturedAt: string
   reason: string
+  /** Optional session tags (e.g. `fault-injection` for intentional fault-testing runs). */
+  tags?: string[]
   meta: {
     url: string
     pathname: string
@@ -318,6 +327,8 @@ export interface SessionTrace {
     }
     /** Exact rendered camera eye (metres) and look angles (radians) at snapshot time, including third-person / driving cam offset. */
     camera?: [number, number, number, number, number, number]
+    /** Optional metadata attached by automated soak runners (seed, route, GPU quietness, etc.). */
+    soak?: Record<string, unknown>
   }
   summary: SessionSummary
   pick?: PickInfo | null
@@ -758,6 +769,8 @@ export interface Recorder {
   readonly events: readonly TraceEvent[]
   readonly keyframes: readonly Keyframe[]
   readonly edits: readonly ReplayEdit[]
+  /** Session-level tags persisted on snapshots and flushes (e.g. `fault-injection`). */
+  readonly tags: readonly string[]
   /** Breadcrumb recovered from a prior session that ended without a clean exit (#255), or null. */
   readonly recoveredCrash: CrashBreadcrumb | null
   /** Most recently persisted heartbeat breadcrumb for this session, or null. */
@@ -765,6 +778,8 @@ export interface Recorder {
   /** Number of heartbeat breadcrumbs written to storage during this session. */
   readonly heartbeats: number
   enabled: boolean
+  /** Adds a session-level tag (such as `fault-injection`) carried into snapshots and inbox flushes. */
+  tag(name: string): void
   /** Called once per animation frame in main.ts. */
   frame(dt: number, gapMs: number, now: number): void
   /** Called immediately after `device.queue.submit()` inside main.ts's frame loop so canvas captures are never blank. */
@@ -790,7 +805,7 @@ export interface Recorder {
   /** Raycasts from the current view (or normalized viewport pin [u, v] in 0..1) and resolves material + geo + nearest vehicle. */
   pickAt(pin?: readonly [number, number] | null): Promise<PickInfo | null>
   /** Builds a self-contained SessionTrace snapshot of the current rolling black box. */
-  snapshot(options?: { reason?: string; pick?: boolean; pin?: readonly [number, number] | null; voxelBox?: boolean }): Promise<SessionTrace>
+  snapshot(options?: { reason?: string; pick?: boolean; pin?: readonly [number, number] | null; voxelBox?: boolean; tags?: readonly string[] }): Promise<SessionTrace>
   /** Captures a full FeedbackPayload (canvas screenshot + pick + frozen 30 s black-box trace) and optionally POSTs it to `/api/feedback`. */
   report(message: string, options?: { category?: string; pin?: readonly [number, number] | null; screenshot?: boolean; submit?: boolean; endpoint?: string }): Promise<{ payload: FeedbackPayload; sent: boolean; id?: string; error?: string }>
   /** Flushes the current session summary & trace to `/api/session`. */
@@ -825,6 +840,28 @@ const ANOMALIES_MAX = 120
 const GAPS_MAX = 600
 const STUCK_SECONDS = 2.5
 const STUCK_CELLS = 3.5 // 0.35 m
+
+/** Where someone holding a move began to go nowhere, and for how long (seconds of the world's own time). */
+export type StuckClock = { origin: [number, number] | null; elapsed: number }
+
+/**
+ * One look at someone holding a move (#304, cluster c8e58faf9b): `seconds` is how much of the world's time went by
+ * since the last look, not the wall's. The world steps at most 0.1 s a frame (main.ts `fallOn`, steer.ts
+ * `stepFrameClock`), so at 2 fps a car pressed for 3 s of the wall's time has been pressed for 0.6 s of its own, and
+ * told back for 1.1 s it has backed for 0.2 s: too soon to call stuck. Says how long, and how far (cells), when it has
+ * gone nowhere for `STUCK_SECONDS`, and starts again; else null.
+ */
+export function stuckFor(s: StuckClock, at: [number, number], seconds: number): { seconds: number; moved: number } | null {
+  if (!s.origin) { s.origin = at; s.elapsed = 0; return null }
+  const moved = Math.hypot(at[0] - s.origin[0], at[1] - s.origin[1])
+  if (moved >= STUCK_CELLS) { s.origin = at; s.elapsed = 0; return null }
+  s.elapsed += seconds
+  if (s.elapsed < STUCK_SECONDS) return null
+  const was = s.elapsed
+  s.origin = at
+  s.elapsed = 0
+  return { seconds: was, moved }
+}
 const INPUT_LOCKUP_FLY_S = 2.0
 const INPUT_LOCKUP_PLAY_S = 3.0
 const STUCK_THUMB_S = 10.0
@@ -857,6 +894,14 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   const anomalies: Anomaly[] = []
   const gaps: number[] = []
   const cooldowns = new Map<string, number>()
+  const tags = new Set<string>()
+  let anomalySeq = 0
+  if (typeof location !== 'undefined') {
+    try {
+      const qs = new URLSearchParams(location.search)
+      if (qs.get('fault-injection') === '1' || qs.get('faultInjection') === '1') tags.add('fault-injection')
+    } catch { /* ignore invalid location.search */ }
+  }
 
   // Crash black-box ring & persistence (#255)
   const crashBoxEnabled = deps.crashBlackbox !== false && (deps.crashBlackbox === true || deps.crashState !== undefined || deps.storage !== undefined)
@@ -926,8 +971,9 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   }
 
   // Stuck / solid / overlap / flip / explosion / input-lockup / ped / memory persistence trackers
-  let stuckOrigin: [number, number] | null = null
-  let stuckElapsed = 0
+  const stuck: StuckClock = { origin: null, elapsed: 0 }
+  // The world's own time since the last watch: the frames' steps, each at most 0.1 s, as the world steps (#304).
+  let worldSinceWatch = 0
   let solidElapsed = 0
   let flippedElapsed = 0
   let lastRidePos: { id: number; at: [number, number, number] } | null = null
@@ -1127,7 +1173,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     cooldowns.set(cooldownKey, t)
     const street = deps.whereLabel() || undefined
     const a: Anomaly = {
-      id: `a-${anomalies.length + 1}-${t.toString(36)}`,
+      id: `a-${++anomalySeq}-${t.toString(36)}`,
       t,
       at: new Date().toISOString(),
       kind,
@@ -1229,13 +1275,13 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       const where = e.filename ? `${e.filename}:${e.lineno}:${e.colno}` : ''
       const stack = String(e.error?.stack ?? '')
       pushEvent('error', { message: msg.slice(0, 300), source: where.slice(0, 200), ...(stack ? { stack: stack.slice(0, 360) } : {}) })
-      pushAnomaly('runtime_error', 'critical', `Runtime error: ${msg.slice(0, 140)}`, { message: msg.slice(0, 500), source: where, stack: stack.slice(0, 800) }, playerCell(), `runtime_error:${msg.slice(0, 80)}`, 3000)
+      pushAnomaly('runtime_error', 'critical', `Runtime error: ${msg.slice(0, 140)}`, { message: msg.slice(0, 500), source: where, stack: stack.slice(0, 2400) }, playerCell(), `runtime_error:${msg.slice(0, 80)}`, 3000)
     })
     window.addEventListener('unhandledrejection', (e) => {
       const reason = e.reason instanceof Error ? e.reason.message : String(e.reason ?? 'unhandled rejection')
       const stack = e.reason instanceof Error ? String(e.reason.stack ?? '') : ''
       pushEvent('unhandledrejection', { message: reason.slice(0, 300), ...(stack ? { stack: stack.slice(0, 360) } : {}) })
-      pushAnomaly('runtime_error', 'critical', `Unhandled rejection: ${reason.slice(0, 140)}`, { message: reason.slice(0, 500), stack: stack.slice(0, 800) }, playerCell(), `rejection:${reason.slice(0, 80)}`, 3000)
+      pushAnomaly('runtime_error', 'critical', `Unhandled rejection: ${reason.slice(0, 140)}`, { message: reason.slice(0, 500), stack: stack.slice(0, 2400) }, playerCell(), `rejection:${reason.slice(0, 80)}`, 3000)
     })
     window.addEventListener('resize', () => { cachedSafeInsets = null })
     window.addEventListener('orientationchange', () => { cachedSafeInsets = null })
@@ -1283,7 +1329,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     })
   }
 
-  const checkAnomalies = (dt: number, now: number, cars: VehicleSnap[]) => {
+  const checkAnomalies = (dt: number, now: number, cars: VehicleSnap[], worldDt = dt) => {
     const p = deps.perf()
     const stats = deps.worldStats()
     const mend = deps.mended()
@@ -1389,45 +1435,30 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       const holdingMove = MOVE_KEYS.some((k) => deps.input.held(k)) || Math.hypot(stick[0], stick[1]) > 0.4
       const handbraking = !!riding && (deps.input.held('Space') || (deps.alive.telemetry?.burnout ?? 0) > 0.1)
       if (holdingMove && !handbraking) {
-        if (!stuckOrigin) {
-          stuckOrigin = [center[0], center[2]]
-          stuckElapsed = 0
-        } else {
-          const moved = Math.hypot(center[0] - stuckOrigin[0], center[2] - stuckOrigin[1])
-          if (moved >= STUCK_CELLS) {
-            stuckOrigin = [center[0], center[2]]
-            stuckElapsed = 0
-          } else {
-            stuckElapsed += dt
-            if (stuckElapsed >= STUCK_SECONDS) {
-              pushAnomaly(
-                'player_stuck',
-                'high',
-                `${riding ? `Vehicle "${riding.name}"` : 'Player'} stuck for ${stuckElapsed.toFixed(1)} s while holding movement input`,
-                {
-                  seconds: r1(stuckElapsed),
-                  movedCells: r1(moved),
-                  riding: !!riding,
-                  vehicle: riding?.name ?? null,
-                  held: TRACKED_KEYS.filter((k) => deps.input.held(k)),
-                  around: sampleVoxelAround(center),
-                },
-                center,
-                'player_stuck',
-                6000,
-              )
-              stuckElapsed = 0
-              stuckOrigin = [center[0], center[2]]
-            }
-          }
+        const went = stuckFor(stuck, [center[0], center[2]], worldDt)
+        if (went) {
+          pushAnomaly(
+            'player_stuck',
+            'high',
+            `${riding ? `Vehicle "${riding.name}"` : 'Player'} stuck for ${went.seconds.toFixed(1)} s while holding movement input`,
+            {
+              seconds: r1(went.seconds),
+              movedCells: r1(went.moved),
+              riding: !!riding,
+              vehicle: riding?.name ?? null,
+              held: TRACKED_KEYS.filter((k) => deps.input.held(k)),
+              around: sampleVoxelAround(center),
+            },
+            center,
+            'player_stuck',
+            6000,
+          )
         }
       } else {
-        stuckOrigin = null
-        stuckElapsed = 0
+        stuck.origin = null
       }
     } else {
-      stuckOrigin = null
-      stuckElapsed = 0
+      stuck.origin = null
     }
 
     // 9. Input lockup detector (sustained movement input with exact zero pose change, stuck touch thumb, or held keys while blurred)
@@ -1989,15 +2020,22 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     get events() { return events },
     get keyframes() { return keyframes },
     get edits() { return edits },
+    get tags() { return [...tags] },
     get recoveredCrash() { return recoveredCrash },
     get crashBreadcrumb() { return lastCrashBreadcrumb },
     get heartbeats() { return heartbeatSeq },
     get enabled() { return enabled },
     set enabled(v: boolean) { enabled = v },
 
+    tag(name) {
+      const clean = String(name ?? '').trim().slice(0, 64)
+      if (clean) tags.add(clean)
+    },
+
     frame(dt, gapMs, now) {
       if (!enabled) return
       frames++
+      worldSinceWatch += dt
       const p = deps.perf()
       const perfNow = performance.now()
       const heldNow = isHeld(perfNow)
@@ -2090,6 +2128,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         }
         if (wantKey) {
           const watchDt = lastWatchMs > 0 ? Math.min(1, (now - lastWatchMs) / 1000) : dt
+          const worldDt = Math.min(watchDt, worldSinceWatch)
+          worldSinceWatch = 0
           lastKeyMs = now
           lastWatchMs = now
           const stats = deps.worldStats()
@@ -2133,7 +2173,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           })
           if (keyframes.length > KEYFRAMES_MAX) keyframes.shift()
 
-          checkAnomalies(watchDt, now, cars)
+          checkAnomalies(watchDt, now, cars, worldDt)
         }
       }
 
@@ -2362,6 +2402,13 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       const camPitch = Math.asin(Math.max(-1, Math.min(1, v.forward[1])))
       const pick = options.pick ? await self.pickAt(options.pin ?? null) : null
       const voxelAround = options.voxelBox ? sampleVoxelAround(playerCell()) : null
+      const allTags = new Set<string>(tags)
+      if (Array.isArray(options.tags)) {
+        for (const t of options.tags) {
+          const clean = String(t ?? '').trim().slice(0, 64)
+          if (clean) allTags.add(clean)
+        }
+      }
       return {
         version: 1,
         kind: 'session',
@@ -2369,17 +2416,18 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         startedAt,
         capturedAt: new Date().toISOString(),
         reason: options.reason ?? 'snapshot',
+        ...(allTags.size ? { tags: [...allTags] } : {}),
         meta: {
-          url: location.href,
-          pathname: location.pathname,
-          search: location.search,
+          url: typeof location !== 'undefined' ? location.href : '',
+          pathname: typeof location !== 'undefined' ? location.pathname : '',
+          search: typeof location !== 'undefined' ? location.search : '',
           build: deps.build,
           release: releaseSha,
           frame: deps.bay ? FRAME : null,
           bay: deps.bay,
           localRealm: deps.localRealm,
-          viewport: [innerWidth, innerHeight],
-          dpr: devicePixelRatio,
+          viewport: [typeof innerWidth !== 'undefined' ? innerWidth : 0, typeof innerHeight !== 'undefined' ? innerHeight : 0],
+          dpr: typeof devicePixelRatio !== 'undefined' ? devicePixelRatio : 1,
           env: deps.env(),
           settings: {
             hour: s.hour,
@@ -2483,8 +2531,9 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       crashes = 0
       nearMisses = 0
       drivenIds.clear()
-      stuckOrigin = null
-      stuckElapsed = 0
+      stuck.origin = null
+      stuck.elapsed = 0
+      worldSinceWatch = 0
       solidElapsed = 0
       flippedElapsed = 0
       lastRidePos = null
@@ -2522,7 +2571,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       const summary = `Previous session (${crumb.sessionId}) ended unexpectedly after ${crumb.uptimeS}s in ${crumb.mode} mode${bits.length ? ` (${bits.join(', ')})` : ''}`
       const where = Array.isArray(crumb.cell) && crumb.cell.length === 3 ? cellToGeo(crumb.cell, deps.bay, crumb.street || undefined) : undefined
       const anomaly: Anomaly = {
-        id: `a-1-0`,
+        id: `a-${++anomalySeq}-0`,
         t: 0,
         at: new Date().toISOString(),
         kind: 'unclean_exit',

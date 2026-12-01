@@ -824,6 +824,8 @@ export async function runScenario(name, options = {}) {
     out: outDir,
     headed: Boolean(options.headed),
     maxTurnMs: 1800_000,
+    inbox: options.inbox,
+    captureAnomalies: Boolean(options.captureAnomalies),
   })
 
   const onSig = () => void session.close().finally(() => process.exit(1))
@@ -881,6 +883,17 @@ export async function runScenario(name, options = {}) {
     await session.stopSampler()
     const top = await session.readTopGpu(16)
     const told = await session.readTold()
+    const recorded = await session.saveSessionTrace({
+      reason: `soak:scenario:${name}`,
+      inbox: options.inbox,
+      tags: ['scenarios', `scenario:${name}`],
+      soakMeta: {
+        runner: 'scenarios',
+        scenario: name,
+        location: setupRes.location ?? spec?.location ?? '',
+        seed,
+      },
+    })
     const rows = summarizeSamples(session.samples, before)
     const scenarioRows = summarizeSamples(session.samples.slice(scenarioStartIdx), before)
 
@@ -940,6 +953,9 @@ export async function runScenario(name, options = {}) {
       statePath,
       device,
       told,
+      inboxSession: recorded.saved ? { id: recorded.saved.id, path: recorded.saved.path, anomalies: recorded.anomaliesCount } : null,
+      gpuQuiet: recorded.gpuQuiet ?? null,
+      gpuPeers: recorded.gpuPeers ?? [],
       errors: session.errors,
       consoleErrors: session.consoleErrors.slice(0, 20),
       rows,
@@ -1057,6 +1073,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     seed,
     out: arg('out', ''),
     headed: has('headed'),
+    inbox: has('no-inbox') ? null : arg('inbox', ''),
+    captureAnomalies: has('capture-anomalies'),
     saveState: arg('save-state', ''),
     loadState: arg('load-state', ''),
   }

@@ -102,6 +102,8 @@ let checks = [
   ['swap', 'node', ['test/swap.mjs'], true],
   ['workshop', 'node', ['test/workshop.mjs'], true],
   ['telemetry', 'node', ['test/telemetry.mjs'], true],
+  ['scan-filter', 'node', ['test/scan-filter.mjs'], false],
+  ['stuck-clock', 'node', ['test/stuck-clock.mjs'], false],
   ['crash-blackbox', 'node', ['test/crash-blackbox.mjs'], true],
   ['studio', 'node', ['test/studio.mjs'], true],
   ['worker-resilience', 'node', ['test/worker-resilience.mjs'], false],

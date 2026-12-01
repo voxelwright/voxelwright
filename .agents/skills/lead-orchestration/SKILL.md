@@ -8,7 +8,9 @@ description: How Voxelwright's lead (orchestrator) agent runs many builder agent
 This skill holds what the leads have learned from running Voxelwright's factory
 since November 2026. AGENTS.md has the rules. This skill explains how to follow
 them. The evidence is in the November 20 and 21, 2026 retrospectives and in
-issue #465.
+old-tracker issue 465 (numbers written as `#465` and `#450` below are from the
+tracker before this repository and do not resolve here). Why these rules hold,
+and when to break them, is in `agentic-development`.
 
 ## Taking stock
 

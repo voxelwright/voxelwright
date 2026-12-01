@@ -47,7 +47,7 @@ What does not bend: units, conservation of momentum through contacts, and a fixe
   body's motor: cars, carts, aircraft, boats and people on legs share one function, gated by `rides()`, `legs`
   and `flies`. A change for cars must not move people. `surface_factor` turns the ground's material and the rain
   into a grip factor. The page sends motor numbers with `living_motor` and boost, wetness and surface grip with
-  `living_drive_aux` (`engine/page/mover.ts`).
+  `living_drive_aux` (`engine/page/mover.ts`); an omitted wetness or surface grip goes as `NaN`, which the core leaves as it was.
 - **The rung we are on.** See the ladder below. Today's cars are on rung 1 with hand-written handling layered on
   top (drift, boost, launch, recovery). Name the rung before judging a line.
 
