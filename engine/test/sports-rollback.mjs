@@ -23,6 +23,7 @@ import {
   racketPoseFromNormal,
 } from '../page/sports-court.ts'
 import { COMBAT_PATCHES, combatSound } from '../page/sound/combat.ts'
+import { createCombatTools } from '../page/combat-tools.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const wasmPath = join(here, '..', 'page', 'core.wasm')
@@ -62,14 +63,15 @@ async function testWireSnapshotParity() {
     spin: state.spin,
   })
   assert.equal(tsSnapBytes.byteLength, SNAPSHOT_BYTES)
-  assert.deepEqual(tsSnapBytes, wasmSnapBytes, 'TS 32-byte encoder must match core.wasm byte-for-byte')
+  assert.equal(SNAPSHOT_BYTES, 40)
+  assert.deepEqual(tsSnapBytes, wasmSnapBytes, 'TS 40-byte encoder must match core.wasm byte-for-byte')
 
   const decoded = decodeBallSnapshot(wasmSnapBytes)
   assert.equal(decoded.tick, wasm.tick)
   assert.deepEqual(decoded.pos, state.pos, 'position must round-trip losslessly as f32')
-  assert.ok(dist3(decoded.vel, state.vel) < 0.05, `vel quantization error too large: ${dist3(decoded.vel, state.vel)}`)
-  assert.ok(dist3(decoded.spin, state.spin) < 0.05, `spin quantization error too large: ${dist3(decoded.spin, state.spin)}`)
-  console.log('[pass] Test 0: 32-byte wire codec matches core.wasm byte-for-byte')
+  assert.deepEqual(decoded.vel, state.vel, 'velocity must round-trip losslessly as f32')
+  assert.deepEqual(decoded.spin, state.spin, 'spin must round-trip losslessly as f32')
+  console.log('[pass] Test 0: 40-byte lossless wire codec matches core.wasm byte-for-byte')
 }
 
 // ── Test 1: 200 km/h Serve + Surface Bounces + Topspin Dip + Scoring ────────
@@ -770,6 +772,340 @@ async function testRollbackEdgeCases() {
   console.log('[pass] Test 7: Rollback edge cases (corrected code, stale, hitch snap, zero-tick pendingSwing, shared SportsWasm, NaN guard) verified')
 }
 
+// ── Test 8: Assisted Return Grid (Baseline to Service Box, Both Sides of Centre) ──
+
+async function testAssistedReturnGrid() {
+  const origin = [516466.6, 859.8, 664141.45]
+  const sfEye = [origin[0], origin[1] + 16, origin[2] - ITF_COURT.halfLength]
+  const cellOrigin = origin.map((v) => Math.round(v))
+  let total = 0
+
+  for (const surface of ['hard', 'clay', 'grass']) {
+    for (const pz of [-118.85, -90, -64, -40, -25]) {
+      for (const px of [-35, -20, 0, 20, 35]) {
+        for (const h of [3, 7, 13]) {
+          total++
+          const sports = await instantiateSports()
+          const events = []
+          const tools = await createCombatTools(
+            null,
+            'rgba16float',
+            { sports, groundAt: () => origin[1], onTennisEvent: (e) => events.push(e) },
+            { courtSurface: surface },
+          )
+          tools.select('tennis')
+          tools.tennisClick(sfEye, [0, 0, 1])
+          const bid = tools.state().tennis.ballId
+          const localPos = [
+            origin[0] + px - cellOrigin[0],
+            origin[1] + h - cellOrigin[1],
+            origin[2] + pz - cellOrigin[2],
+          ]
+          sports.snapBall(bid, sports.tick, localPos, [0, -10, -220], [-150, 0, 0])
+          events.length = 0
+          const from = [origin[0] + px, origin[1] + 16, origin[2] + pz - 6]
+          tools.tennisClick(from, [0, 0, 1])
+
+          let hit = null
+          let farBounce = null
+          let sawNet = false
+          let sawOut = false
+          for (let f = 0; f < 360; f++) {
+            tools.update(1 / 120, from, [0, 0, 1])
+            for (const e of events) {
+              if (!hit && e.type === 'racket' && e.side === 'near') hit = e
+              if (e.type === 'net') sawNet = true
+              if (e.type === 'out') sawOut = true
+              if (!farBounce && e.type === 'bounce' && e.side === 'far') farBounce = e
+            }
+            if (farBounce || sawOut) break
+          }
+          tools.destroy()
+
+          assert.ok(hit, `grid (${surface}, pz=${pz}, px=${px}, h=${h}): assisted swing must strike ball`)
+          assert.equal(sawNet, false, `grid (${surface}, pz=${pz}, px=${px}, h=${h}): assisted return must clear net`)
+          assert.ok(
+            farBounce && farBounce.inBounds && !sawOut,
+            `grid (${surface}, pz=${pz}, px=${px}, h=${h}): assisted return must land in far court (zRel=${farBounce ? (farBounce.pos[2] - origin[2]).toFixed(1) : 'none'})`,
+          )
+        }
+      }
+    }
+  }
+
+  console.log(`[pass] Test 8: Assisted return grid (${total}/${total} baseline-to-service-box returns cleared net and landed in far court)`)
+}
+
+// ── Test 9: PR #336 Review Flag Regressions (F1, F2, F3, F4, F5, F7, F8, F9) ──
+
+async function testReviewFlagRegressions() {
+  // F1: Pre-spawn snapshot from previous rally must be rejected as 'stale' without overwriting new serve.
+  {
+    const cw = await instantiateSports()
+    const cl = new DeterministicRollbackClient(cw, { origin: [0, 0, 0] })
+    cl.spawnBall([0, 20, -100], [0, 40, 250], [0, 0, 0], 0)
+    for (let i = 0; i < 500; i++) cl.predictTick()
+    const oldSnap = encodeBallSnapshot({ tick: 495, pos: [3, 1, 90], vel: [0, -5, -30], spin: [0, 0, 0] })
+
+    cl.spawnBall([0, 26.5, -117], [0, -20, 480], [0, 0, 0], 500)
+    for (let i = 0; i < 5; i++) cl.predictTick()
+    const before = cl.readBall()
+    const r = cl.reconcile(oldSnap)
+    assert.equal(r.status, 'stale', `F1: pre-spawn snapshot must be 'stale', got ${r.status}`)
+    assert.equal(r.replayedTicks, 0)
+    assert.equal(r.posCorrection, 0)
+    assert.deepEqual(cl.readBall().pos, before.pos, 'F1: pre-spawn snapshot must leave new ball untouched')
+  }
+
+  // F2: Pre-spawn snapshot on young wasm must never corrupt native ring into the future, and
+  // direct snapBall / replayBallStep reject ticks ahead of wasm.tick.
+  {
+    const cw = await instantiateSports()
+    const cl = new DeterministicRollbackClient(cw, { origin: [0, 0, 0] })
+    cl.spawnBall([0, 20, -100], [0, 40, 250], [0, 0, 0], 1000)
+    for (let i = 0; i < 5; i++) cl.predictTick()
+    assert.equal(cw.snapBall(cl.ballId, cw.tick + 1, [0, 20, -100], [0, 40, 250], [0, 0, 0]), false)
+    assert.equal(cw.replayBallStep(cl.ballId, cw.tick + 1, false), false)
+
+    const r1 = cl.reconcile(encodeBallSnapshot({ tick: 990, pos: [0, 20, -102.1], vel: [0, 41, 250], spin: [0, 0, 0] }))
+    assert.equal(r1.status, 'stale')
+    cl.predictTick()
+    const now = cl.readBall()
+    const r2 = cl.reconcile(
+      encodeBallSnapshot({
+        tick: cl.tick,
+        pos: [now.pos[0] + 0.05, now.pos[1], now.pos[2]],
+        vel: now.vel,
+        spin: now.spin,
+      }),
+    )
+    assert.equal(r2.status, 'corrected', `F2: current-tick correction must return 'corrected', got ${r2.status}`)
+    assert.equal(r2.replayedTicks, 0)
+    assert.ok(Math.abs(r2.posCorrection - 0.05) < 1e-3, `F2: expected posCorrection ~0.05, got ${r2.posCorrection}`)
+  }
+
+  // F3: Hard snap during a hitch followed by advanceTime must not double-count the hitch or push client ahead.
+  {
+    const sv = await instantiateSports()
+    const cw = await instantiateSports()
+    const cl = new DeterministicRollbackClient(cw, { origin: [0, 0, 0] })
+    sv.reset()
+    sv.setCourt('hard', 0, 0, true, 0)
+    const p = [0, 20, -100]
+    const v = [0, 40, 150]
+    const sid = sv.spawn(p, v, [0, 0, 0])
+    cl.spawnBall(p, v, [0, 0, 0], 0)
+    const LAT = 6
+    const q = []
+    let seed = 7
+    const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648)
+    let postHitchNative = 0
+    let postHitchExt = 0
+    for (let t = 1; t <= 600; t++) {
+      sv.step(1)
+      q.push({ at: t + LAT + (rnd() < 0.5 ? 1 : 0), b: sv.writeSnapshot(sid) })
+      const hitchStart = [100, 200, 300].find((s) => t >= s && t <= s + 36)
+      if (hitchStart !== undefined) {
+        if (t === hitchStart + 36) cl.advanceTime(37 / 120)
+      } else {
+        cl.advanceTime(1 / 120)
+      }
+      q.sort((a, b) => a.at - b.at)
+      while (q.length && q[0].at <= t) {
+        const r = cl.reconcile(q.shift().b)
+        if (t > 400) {
+          assert.equal(r.status, 'matched', `F3: post-hitch snapshot at t=${t} must match, got ${r.status}`)
+          if (r.usedWasmRollback) postHitchNative++
+          else postHitchExt++
+        }
+      }
+      if (t % 100 === 50) {
+        assert.ok(
+          Math.abs(cl.tick - sv.tick) <= 1,
+          `F3: client lead at t=${t} must stay near 0 (client=${cl.tick}, server=${sv.tick})`,
+        )
+      }
+    }
+    assert.ok(postHitchNative > 150 && postHitchExt === 0, `F3: post-hitch reconciles must stay in native WASM ring (native=${postHitchNative}, ext=${postHitchExt})`)
+  }
+
+  // F4: After an authoritative velocity correction, lossless 40-byte wire snapshots produce 0 repeat replays.
+  {
+    let repeatCorrections = 0
+    for (let trial = 0; trial < 20; trial++) {
+      const sv = await instantiateSports()
+      const cw = await instantiateSports()
+      sv.reset()
+      const cl = new DeterministicRollbackClient(cw, { origin: [516466.6, 859.6, 664141.4] })
+      const pos = [516466.6 + trial, 859.6 + 20, 664141.4 - 110]
+      const vel = [3 + trial * 0.7, 60, 250 + trial * 3]
+      const spin = [200, 0, trial * 5]
+      cl.spawnBall(pos, vel, spin, 0)
+      const lo = cl.frame.localOrigin
+      sv.setOrigin(cl.frame.cellOrigin)
+      sv.setCourt('hard', lo[1], lo[2], true, lo[0])
+      const sid = sv.spawn(cl.frame.toLocalPos(pos), vel, spin)
+      const queue = []
+      let sawFirst = false
+      for (let t = 1; t <= 150; t++) {
+        if (t === 10) {
+          const b = sv.readBall(sid)
+          sv.snapBall(sid, sv.tick, b.pos, [b.vel[0] + 2, b.vel[1], b.vel[2]], b.spin)
+        }
+        sv.step(1, false)
+        cl.predictTick()
+        queue.push({ at: t + 4, bytes: sv.writeSnapshot(sid) })
+        while (queue.length && queue[0].at <= t) {
+          const r = cl.reconcile(queue.shift().bytes)
+          if (r.status === 'replayed' || r.status === 'corrected') {
+            if (!sawFirst) sawFirst = true
+            else repeatCorrections++
+          }
+        }
+      }
+      assert.equal(sawFirst, true, `F4: trial ${trial} must observe initial perturbation correction`)
+    }
+    assert.equal(repeatCorrections, 0, `F4: expected 0 repeat corrections after lossless wire sync, got ${repeatCorrections}`)
+  }
+
+  // F5: Resting/rolling micro-contacts do not flood the impact buffer, and genuine overflow is reported.
+  {
+    const w = await instantiateSports()
+    w.reset()
+    w.setCourt('hard', 0, 0, true)
+    w.spawn([0, BALL_RADIUS_CELLS + 1e-4, -50], [0, 0, 30], [0, 0, 0])
+    w.step(1)
+    assert.equal(w.readImpacts().length, 0, 'F5: rolling ball must emit 0 resting court impacts')
+
+    w.reset()
+    w.setCourt('hard', 0, 0, true)
+    w.spawn([0, BALL_RADIUS_CELLS + 1e-4, -100], [0, 0, 20], [0, 0, 0])
+    const flying = w.spawn([0, 10, -50], [0, 0, 100], [0, 0, 0])
+    w.step(120)
+    assert.equal(w.impactsDropped(), 0, 'F5: no real impacts should be dropped')
+    const flyingTicks = w.readImpacts().filter((i) => i.ballId === flying).map((i) => i.tick)
+
+    w.reset()
+    w.setCourt('hard', 0, 0, true)
+    w.spawn([0, BALL_RADIUS_CELLS + 1e-4, -100], [0, 0, 20], [0, 0, 0])
+    const flyingRef = w.spawn([0, 10, -50], [0, 0, 100], [0, 0, 0])
+    const refTicks = []
+    for (let k = 0; k < 120; k++) {
+      w.step(1)
+      for (const imp of w.readImpacts()) if (imp.ballId === flyingRef) refTicks.push(imp.tick)
+    }
+    assert.ok(refTicks.length >= 3, `F5: expected >=3 flying impacts, got ${refTicks}`)
+    assert.deepEqual(flyingTicks, refTicks, `F5: step(120) flying impacts (${flyingTicks}) must match step(1)x120 (${refTicks})`)
+
+    w.reset()
+    w.setCourt('hard', 0, 0, true)
+    for (let k = 0; k < 150; k++) w.spawn([k, BALL_RADIUS_CELLS + 0.5, -50], [0, -15, 0], [0, 0, 0])
+    w.step(120)
+    assert.equal(w.readImpacts().length, 256)
+    assert.ok(w.impactsDropped() > 0, `F5: genuine overflow must report impactsDropped() > 0, got ${w.impactsDropped()}`)
+  }
+
+  // F7: configureCourt moving cellOrigin shifts the live ball, native ring, stateHistory, and inputHistory.
+  {
+    const cw = await instantiateSports()
+    const cl = new DeterministicRollbackClient(cw, { origin: [100, 0, 200] })
+    cl.spawnBall([102, 14, 175], [5, 20, 140], [0, 0, 0], 0)
+    for (let t = 1; t <= 4; t++) cl.predictTick()
+    const worldBefore = cl.readBall()
+    assert.ok(worldBefore)
+
+    // Move court origin by whole cells (+15, +2, -30) -> cellOrigin changes.
+    cl.configureCourt('hard', 2, 170, true, [115, 2, 170])
+    const worldAfter = cl.readBall()
+    assert.ok(worldAfter)
+    assert.ok(
+      dist3(worldAfter.pos, worldBefore.pos) < 1e-4,
+      `F7: configureCourt must preserve world ball position (before=${worldBefore.pos}, after=${worldAfter.pos})`,
+    )
+
+    // Snapshot for pre-shift tick 2 in the NEW court-local frame must match the shifted ring without replaying!
+    const shiftedTick2 = cw.readBallAtTick(cl.ballId, 2)
+    assert.ok(shiftedTick2)
+    const snap2NewFrame = encodeBallSnapshot({ tick: 2, pos: shiftedTick2.pos, vel: shiftedTick2.vel, spin: shiftedTick2.spin })
+    const res = cl.reconcile(snap2NewFrame)
+    assert.equal(res.status, 'matched', `F7: shifted ring snapshot at tick 2 must match, got ${res.status}`)
+  }
+
+  // F8: After a native replay, prevLocalState reflects the replayed tick (no stale interpolation lurch)
+  // AND intermediate stateHistory entries are refreshed (not deleted) for later extended-RTT compares.
+  {
+    const sv = await instantiateSports()
+    const cw = await instantiateSports()
+    sv.setCourt('hard', 0, 0, true)
+    const p0 = [0, 14, -40]
+    const v0 = [0, 20, 180]
+    const sid = sv.spawn(p0, v0, [0, 0, 0])
+    const cl = new DeterministicRollbackClient(cw, { origin: [0, 0, 0] })
+    cl.spawnBall(p0, v0, [0, 0, 0], 0)
+
+    const svSnaps = new Map()
+    for (let t = 1; t <= 6; t++) {
+      if (t === 2) {
+        const b = sv.readBall(sid)
+        sv.snapBall(sid, sv.tick, [b.pos[0] + 6, b.pos[1], b.pos[2]], b.vel, b.spin)
+      }
+      sv.step(1, false)
+      cl.predictTick()
+      svSnaps.set(t, sv.writeSnapshot(sid))
+    }
+    const svTick5 = decodeBallSnapshot(svSnaps.get(5))
+    const svTick6 = decodeBallSnapshot(svSnaps.get(6))
+
+    // Trigger native rollback from tick 2 -> replays ticks 3..6.
+    const rep = cl.reconcile(svSnaps.get(2))
+    assert.equal(rep.status, 'replayed')
+    assert.equal(rep.usedWasmRollback, true)
+    assert.equal(rep.replayedTicks, 4)
+
+    // F8.1: Interpolation at alpha=0.5 must be midpoint of replayed tick 5 and tick 6 (x ≈ +6), NOT stale x ≈ 0..3.
+    const mid = cl.readInterpolatedBall(0.5)
+    const expectedMidX = 0.5 * (svTick5.pos[0] + svTick6.pos[0])
+    assert.ok(
+      Math.abs(mid.pos[0] - expectedMidX) < 1e-3,
+      `F8: interpolated midpoint x (${mid.pos[0].toFixed(3)}) must match replayed ticks 5..6 (${expectedMidX.toFixed(3)})`,
+    )
+
+    // F8.2: Step forward so tick 4 falls into extended-RTT window (span >= 16), then reconcile matching tick-4 snapshot.
+    for (let t = 7; t <= 22; t++) {
+      sv.step(1, false)
+      cl.predictTick()
+    }
+    const extMatch = cl.reconcile(svSnaps.get(4))
+    assert.equal(extMatch.status, 'matched', `F8: replayed intermediate tick 4 must match in extended path, got ${extMatch.status}`)
+    assert.equal(extMatch.replayedTicks, 0)
+    assert.equal(extMatch.usedWasmRollback, false)
+  }
+
+  // F9: TennisCourtController.spawnBall clears core's pending_rackets so a 0-tick queued swing cannot hit a new ball.
+  {
+    const w = await instantiateSports()
+    const court = new TennisCourtController(w, { surface: 'hard' })
+    court.spawnBall([0, 10, -79.2], [0, 0, -200], [0, 0, 0], 'far', 'rally')
+    // Queue a swing on a zero-tick frame (no step yet), then spawn a fresh ball at the same spot.
+    court.swingRacket(
+      'near',
+      racketPoseFromNormal([0, 10, -80.0], [0, 0, 1]),
+      racketPoseFromNormal([0, 10, -79.2], [0, 0, 1]),
+    )
+    court.spawnBall([0, 10, -79.2], [0, 0, -200], [0, 0, 0], 'far', 'rally')
+    const evs = court.step(1)
+    assert.equal(
+      evs.some((e) => e.type === 'racket'),
+      false,
+      `F9: stale swing queued before spawnBall must not hit new ball: ${JSON.stringify(evs)}`,
+    )
+    const after = court.readBall()
+    assert.ok(after && after.vel[2] < -150, `F9: new ball must continue along -Z, got vz=${after?.vel[2]}`)
+  }
+
+  console.log('[pass] Test 9: PR #336 review regressions (F1, F2, F3, F4, F5, F7, F8, F9) verified')
+}
+
 // ── Run All Checks ──────────────────────────────────────────────────────────
 
 await testWireSnapshotParity()
@@ -780,4 +1116,6 @@ await testSfCityScaleCourtFrameAndOrigin()
 await testExactImpactsLineCallsAndNoFalseEvents()
 await testServeDivisionGuardsAndInterpolation()
 await testRollbackEdgeCases()
+await testAssistedReturnGrid()
+await testReviewFlagRegressions()
 console.log('ALL SPORTS ROLLBACK & TENNIS CHECKS PASSED')

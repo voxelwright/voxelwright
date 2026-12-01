@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs'
 import { start } from './kit.mjs'
 import { MeleeWasm, RALLY_SPEED, createCombatTools, decodeMeleeEvents, eyeFrame, quatTurn } from '../page/combat-tools.ts'
-import { SportsWasm } from '../page/sports-court.ts'
+import { ITF_COURT, SportsWasm } from '../page/sports-court.ts'
 
 const bytes = readFileSync(new URL('../page/core.wasm', import.meta.url))
 const fresh = async () => (await WebAssembly.instantiate(bytes, {})).instance
@@ -297,6 +297,44 @@ try {
     )
     check(inCourt.length === struck.length, `tennis: assisted returns land in the far court (${inCourt.length}/${struck.length}, z ${struck.map((r) => r.landed?.pos[2].toFixed(0)).join(', ')})`)
     tools.destroy()
+
+    // Mid-court & service-box assisted return grid: baseline to service box on both sides of the centre line.
+    {
+      const sfOrigin = [516466.6, 859.8, 664141.45]
+      const sfEye = [sfOrigin[0], sfOrigin[1] + 16, sfOrigin[2] - ITF_COURT.halfLength]
+      const cellO = sfOrigin.map((v) => Math.round(v))
+      let gridTotal = 0, gridOk = 0
+      for (const pz of [-118.85, -90, -64, -40, -25]) {
+        for (const px of [-35, -20, 0, 20, 35]) {
+          for (const h of [3, 7, 13]) {
+            gridTotal++
+            const sGrid = SportsWasm.fromInstance(await fresh())
+            const gEv = []
+            const gTools = await createCombatTools(null, 'rgba16float', { sports: sGrid, groundAt: () => sfOrigin[1], onTennisEvent: (e) => gEv.push(e) })
+            gTools.select('tennis')
+            gTools.tennisClick(sfEye, [0, 0, 1])
+            sGrid.snapBall(gTools.state().tennis.ballId, sGrid.tick, [sfOrigin[0] + px - cellO[0], sfOrigin[1] + h - cellO[1], sfOrigin[2] + pz - cellO[2]], [0, -10, -220], [-150, 0, 0])
+            gEv.length = 0
+            const from = [sfOrigin[0] + px, sfOrigin[1] + 16, sfOrigin[2] + pz - 6]
+            gTools.tennisClick(from, [0, 0, 1])
+            let hit = false, sawNet = false, farBounce = null, sawOut = false
+            for (let f = 0; f < 360; f++) {
+              gTools.update(1 / 120, from, [0, 0, 1])
+              for (const e of gEv) {
+                if (e.type === 'racket' && e.side === 'near') hit = true
+                if (e.type === 'net') sawNet = true
+                if (e.type === 'out') sawOut = true
+                if (!farBounce && e.type === 'bounce' && e.side === 'far') farBounce = e
+              }
+              if (farBounce || sawOut) break
+            }
+            if (hit && !sawNet && farBounce?.inBounds && !sawOut) gridOk++
+            gTools.destroy()
+          }
+        }
+      }
+      check(gridOk === gridTotal, `tennis: assisted returns from baseline to service box clear net and land in bounds (${gridOk}/${gridTotal})`)
+    }
 
     // farReturn division guard: ball coinciding with exact return target (dist == 0) must produce finite velocity.
     {

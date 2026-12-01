@@ -24,7 +24,7 @@ export const TICK_DT = 1 / TICK_HZ
 export const SUBSTEPS = 4
 export const SUBSTEP_DT = TICK_DT / SUBSTEPS
 export const BALL_RADIUS_CELLS = 0.335
-export const SNAPSHOT_BYTES = 32
+export const SNAPSHOT_BYTES = 40
 /** Number of tick slots stored inside `core.wasm`'s `RollbackRing<16>`. */
 export const WASM_ROLLBACK_SLOTS = 16
 /** Number of 32-bit words per packed `SportsImpact` record from `sports_impacts_ptr`. */
@@ -283,74 +283,14 @@ export interface BallSnapshot extends BallState {
   tick: number
 }
 
-// ── 32-Byte Deterministic Wire Snapshot Codec (Bit-Exact with sports.rs) ────
-
-const f32Scratch = new ArrayBuffer(4)
-const f32View = new Float32Array(f32Scratch)
-const u32View = new Uint32Array(f32Scratch)
-
-function f32ToBits(v: number): number {
-  f32View[0] = v
-  return u32View[0]
-}
-
-function bitsToF32(bits: number): number {
-  u32View[0] = bits >>> 0
-  return f32View[0]
-}
+// ── 40-Byte Lossless Deterministic Wire Snapshot Codec (Bit-Exact with sports.rs) ────
 
 /**
- * Encodes an `f32` into `sports.rs`'s 21-bit deterministic float:
- * 1 sign bit + 6 exponent bits (bias 31) + 14 mantissa bits (round-to-nearest-even).
- * `NaN` encodes to `0`; `±Infinity` saturates to max finite magnitude with matching sign.
- */
-export function encodeF21(v: number): number {
-  if (Number.isNaN(v)) return 0
-  if (!Number.isFinite(v)) {
-    const sign = v < 0 ? 1 : 0
-    return ((sign << 20) | (62 << 14) | 0x3fff) >>> 0
-  }
-  const bits = f32ToBits(Math.fround(v))
-  const sign = (bits >>> 31) & 1
-  const exp32 = (bits >>> 23) & 0xff
-  const mant32 = bits & 0x7fffff
-
-  if (exp32 === 0) return sign << 20
-  const exp21 = exp32 - 96
-  if (exp21 <= 0) return sign << 20
-  if (exp21 >= 63) return (sign << 20) | (62 << 14) | 0x3fff
-
-  const roundBit = (mant32 >>> 8) & 1
-  const sticky = (mant32 & 0xff) !== 0 ? 1 : 0
-  const lsb = (mant32 >>> 9) & 1
-  let mant21 = (mant32 >>> 9) + (roundBit !== 0 && (sticky !== 0 || lsb !== 0) ? 1 : 0)
-  let e = exp21
-  if (mant21 >= 1 << 14) {
-    mant21 = 0
-    e += 1
-    if (e >= 63) return (sign << 20) | (62 << 14) | 0x3fff
-  }
-  return ((sign << 20) | (e << 14) | mant21) >>> 0
-}
-
-/** Decodes a 21-bit deterministic float back to IEEE-754 `f32`. */
-export function decodeF21(bits: number): number {
-  const b = bits >>> 0
-  const sign = (b >>> 20) & 1
-  const exp21 = (b >>> 14) & 0x3f
-  const mant21 = b & 0x3fff
-  if (exp21 === 0) return bitsToF32(sign << 31)
-  const exp32 = exp21 + 96
-  const mant32 = mant21 << 9
-  return bitsToF32(((sign << 31) | (exp32 << 23) | mant32) >>> 0)
-}
-
-/**
- * Encodes a `BallSnapshot` into the exact 32-byte little-endian wire layout used by `sports.rs`:
+ * Encodes a `BallSnapshot` into the exact 40-byte little-endian lossless wire layout used by `sports.rs`:
  * - bytes `0..4`: `tick` (`u32`)
- * - bytes `4..16`: `pos[0..3]` (`f32`, lossless)
- * - bytes `16..24`: `vel[0..3]` (3 × 21-bit floats packed into one `u64`)
- * - bytes `24..32`: `spin[0..3]` (3 × 21-bit floats packed into one `u64`)
+ * - bytes `4..16`: `pos[0..3]` (`f32`)
+ * - bytes `16..28`: `vel[0..3]` (`f32`)
+ * - bytes `28..40`: `spin[0..3]` (`f32`)
  */
 export function encodeBallSnapshot(snap: BallSnapshot): Uint8Array {
   const out = new Uint8Array(SNAPSHOT_BYTES)
@@ -359,47 +299,26 @@ export function encodeBallSnapshot(snap: BallSnapshot): Uint8Array {
   dv.setFloat32(4, snap.pos[0], true)
   dv.setFloat32(8, snap.pos[1], true)
   dv.setFloat32(12, snap.pos[2], true)
-
-  const vPack =
-    BigInt(encodeF21(snap.vel[0])) |
-    (BigInt(encodeF21(snap.vel[1])) << 21n) |
-    (BigInt(encodeF21(snap.vel[2])) << 42n)
-  const wPack =
-    BigInt(encodeF21(snap.spin[0])) |
-    (BigInt(encodeF21(snap.spin[1])) << 21n) |
-    (BigInt(encodeF21(snap.spin[2])) << 42n)
-
-  dv.setBigUint64(16, vPack, true)
-  dv.setBigUint64(24, wPack, true)
+  dv.setFloat32(16, snap.vel[0], true)
+  dv.setFloat32(20, snap.vel[1], true)
+  dv.setFloat32(24, snap.vel[2], true)
+  dv.setFloat32(28, snap.spin[0], true)
+  dv.setFloat32(32, snap.spin[1], true)
+  dv.setFloat32(36, snap.spin[2], true)
   return out
 }
 
-/** Decodes a 32-byte `sports.rs` authoritative wire snapshot. */
+/** Decodes a 40-byte lossless `sports.rs` authoritative wire snapshot. */
 export function decodeBallSnapshot(bytes: Uint8Array): BallSnapshot {
   if (bytes.byteLength !== SNAPSHOT_BYTES) {
     throw new RangeError(`Expected ${SNAPSHOT_BYTES}-byte sports snapshot, got ${bytes.byteLength}`)
   }
   const dv = new DataView(bytes.buffer, bytes.byteOffset, SNAPSHOT_BYTES)
-  const tick = dv.getUint32(0, true)
-  const px = dv.getFloat32(4, true)
-  const py = dv.getFloat32(8, true)
-  const pz = dv.getFloat32(12, true)
-  const vPack = dv.getBigUint64(16, true)
-  const wPack = dv.getBigUint64(24, true)
-  const mask21 = (1n << 21n) - 1n
   return {
-    tick,
-    pos: [px, py, pz],
-    vel: [
-      decodeF21(Number(vPack & mask21)),
-      decodeF21(Number((vPack >> 21n) & mask21)),
-      decodeF21(Number((vPack >> 42n) & mask21)),
-    ],
-    spin: [
-      decodeF21(Number(wPack & mask21)),
-      decodeF21(Number((wPack >> 21n) & mask21)),
-      decodeF21(Number((wPack >> 42n) & mask21)),
-    ],
+    tick: dv.getUint32(0, true),
+    pos: [dv.getFloat32(4, true), dv.getFloat32(8, true), dv.getFloat32(12, true)],
+    vel: [dv.getFloat32(16, true), dv.getFloat32(20, true), dv.getFloat32(24, true)],
+    spin: [dv.getFloat32(28, true), dv.getFloat32(32, true), dv.getFloat32(36, true)],
   }
 }
 
@@ -499,10 +418,14 @@ export interface SportsWasmExports {
     q1z: number,
     q1w: number,
   ): number
+  sports_clear_rackets(): void
   sports_step(ticks: number, useWorld: number): number
   sports_impacts_ptr(): number
   sports_impacts_count(): number
+  sports_impacts_dropped(): number
   sports_ball_read(id: number): number
+  sports_ball_read_ring(id: number, tick: number): number
+  sports_ball_shift(id: number, dx: number, dy: number, dz: number): number
   sports_ball_snap(
     id: number,
     snapTick: number,
@@ -551,10 +474,14 @@ export function hasSportsExports(x: unknown): x is SportsWasmExports {
     typeof e.sports_remove === 'function' &&
     typeof e.sports_count === 'function' &&
     typeof e.sports_racket_swing === 'function' &&
+    typeof e.sports_clear_rackets === 'function' &&
     typeof e.sports_step === 'function' &&
     typeof e.sports_impacts_ptr === 'function' &&
     typeof e.sports_impacts_count === 'function' &&
+    typeof e.sports_impacts_dropped === 'function' &&
     typeof e.sports_ball_read === 'function' &&
+    typeof e.sports_ball_read_ring === 'function' &&
+    typeof e.sports_ball_shift === 'function' &&
     typeof e.sports_ball_snap === 'function' &&
     typeof e.sports_replay_racket_swing === 'function' &&
     typeof e.sports_ball_replay_step === 'function' &&
@@ -684,10 +611,19 @@ export class SportsWasm {
     )
   }
 
+  clearRackets(): void {
+    this.raw.sports_clear_rackets()
+  }
+
   step(ticks = 1, useWorld = false): number {
     const nextTick = this.raw.sports_step(ticks >>> 0, useWorld ? 1 : 0) >>> 0
     this.currentTick = nextTick
     return nextTick
+  }
+
+  /** Number of real impacts dropped during the last `step()` because the 256-record cap was reached. */
+  impactsDropped(): number {
+    return this.raw.sports_impacts_dropped() >>> 0
   }
 
   /** Reads all exact `ImpactEvent`s produced by the last `step()`, reading `memory.buffer` after WASM calls. */
@@ -732,6 +668,23 @@ export class SportsWasm {
       vel: [f[3], f[4], f[5]],
       spin: [f[6], f[7], f[8]],
     }
+  }
+
+  /** Reads `[pos, vel, spin]` for `id` at `tick` from its native rollback ring, or `null` if absent. */
+  readBallAtTick(id: number, tick: number): BallState | null {
+    const ptr = this.raw.sports_ball_read_ring(id >>> 0, tick >>> 0)
+    if (!ptr) return null
+    const f = new Float32Array(this.raw.memory.buffer, ptr, 9)
+    return {
+      pos: [f[0], f[1], f[2]],
+      vel: [f[3], f[4], f[5]],
+      spin: [f[6], f[7], f[8]],
+    }
+  }
+
+  /** Shifts ball `id` and its rollback ring by whole-cell frame delta `[dx, dy, dz]`. */
+  shiftBall(id: number, dx: number, dy: number, dz: number): boolean {
+    return this.raw.sports_ball_shift(id >>> 0, dx | 0, dy | 0, dz | 0) !== 0
   }
 
   /** Snaps a single ball `id` and resets only its rollback ring without touching `tick` or other balls. */
@@ -1192,6 +1145,7 @@ export class TennisCourtController {
     this.prevState = initial
     this.currState = initial
     this.pendingSwings.length = 0
+    this.wasm.clearRackets()
     this.lastHitter = hitter
     this.currentPhase = phase
     this.crossedNet = false
@@ -1714,8 +1668,10 @@ export class DeterministicRollbackClient {
 
   private activeBallId = 0
   private logicalTick = 0
+  private spawnTick = 0
   private tickOffset = 0
   private accumulator = 0
+  private snappedSinceAdvanceTicks = 0
   private lastServerTick: number | null = null
   private prevLocalState: BallState | null = null
   private currLocalState: BallState | null = null
@@ -1770,10 +1726,39 @@ export class DeterministicRollbackClient {
   }
 
   configureCourt(surface: CourtSurface, groundY: number, netZ: number, enabled = true, origin?: Vec3): void {
+    const oldOrigin = this.frame.cellOrigin
+    const nextFrame = new CourtFrame(origin ?? [this.frame.origin[0], groundY, netZ], 1)
+    const dx = oldOrigin[0] - nextFrame.cellOrigin[0]
+    const dy = oldOrigin[1] - nextFrame.cellOrigin[1]
+    const dz = oldOrigin[2] - nextFrame.cellOrigin[2]
+    const movedFrame = dx !== 0 || dy !== 0 || dz !== 0
+    if (movedFrame && this.activeBallId) {
+      if (!this.wasm.shiftBall(this.activeBallId, dx, dy, dz)) {
+        throw new RangeError(`configureCourt shift [${dx}, ${dy}, ${dz}] moved active ball out of bounds`)
+      }
+    }
     this.surface = surface
-    this.frame = new CourtFrame(origin ?? [this.frame.origin[0], groundY, netZ], 1)
+    this.frame = nextFrame
     this.courtEnabled = enabled
     this.applyCourtToWasm()
+    if (movedFrame) {
+      const shiftPos = (p: MutableVec3) => {
+        p[0] += dx
+        p[1] += dy
+        p[2] += dz
+      }
+      if (this.prevLocalState) shiftPos(this.prevLocalState.pos)
+      if (this.currLocalState && this.currLocalState !== this.prevLocalState) shiftPos(this.currLocalState.pos)
+      for (const snap of this.stateHistory.values()) shiftPos(snap.pos)
+      for (const swings of this.inputHistory.values()) {
+        for (const sw of swings) {
+          const prevC = sw.prev.center as MutableVec3
+          const currC = sw.curr.center as MutableVec3
+          shiftPos(prevC)
+          shiftPos(currC)
+        }
+      }
+    }
   }
 
   private toLocalSwing(worldSwing: RacketSwing): RacketSwing {
@@ -1801,8 +1786,10 @@ export class DeterministicRollbackClient {
     const localPos = this.frame.toLocalPos(pos)
     this.activeBallId = this.wasm.spawn(localPos, vel, spin)
     this.logicalTick = startTick >>> 0
+    this.spawnTick = this.logicalTick
     this.tickOffset = this.logicalTick - this.wasm.tick
     this.accumulator = 0
+    this.snappedSinceAdvanceTicks = 0
     this.lastServerTick = null
     this.pendingAdvanceSwings.length = 0
     this.inputHistory.clear()
@@ -1833,6 +1820,7 @@ export class DeterministicRollbackClient {
     readonly outgoingInput: StampedRacketInput | null
     readonly outgoingInputs: StampedRacketInput[]
   } {
+    this.snappedSinceAdvanceTicks = 0
     const nextTick = (this.logicalTick + 1) >>> 0
     const worldSwings = this.pendingAdvanceSwings.splice(0)
     if (localSwing) worldSwings.push(localSwing)
@@ -1895,7 +1883,14 @@ export class DeterministicRollbackClient {
     if (pendingSwing) {
       this.pendingAdvanceSwings.push(pendingSwing)
     }
-    const dt = clamp(dtSeconds, 0, 0.25)
+    const rawDt = Number.isFinite(dtSeconds) ? Math.max(0, dtSeconds) : 0
+    const snapped = this.snappedSinceAdvanceTicks
+    this.snappedSinceAdvanceTicks = 0
+    // Hard snaps during a hitch already advanced logicalTick across wall time that dtSeconds also
+    // includes; subtract that snapped interval so the hitch is not counted twice while preserving
+    // normal progress (up to TICK_DT) on frames immediately following a snap.
+    const adjustedDt = snapped > 0 ? Math.max(Math.min(rawDt, TICK_DT), rawDt - snapped * TICK_DT) : rawDt
+    const dt = clamp(adjustedDt, 0, 0.25)
     this.accumulator += dt
     const outgoingInputs: StampedRacketInput[] = []
     let ticksStepped = 0
@@ -2000,8 +1995,8 @@ export class DeterministicRollbackClient {
     const serverTick = serverSnap.tick
     const before = this.readBall()
 
-    // Ignore out-of-order / duplicate snapshots at or before the last applied server tick.
-    if (this.lastServerTick !== null && serverTick <= this.lastServerTick) {
+    // Ignore snapshots from before this ball was spawned or at/before the last applied server tick.
+    if (serverTick < this.spawnTick || (this.lastServerTick !== null && serverTick <= this.lastServerTick)) {
       this.stale += 1
       return {
         status: 'stale',
@@ -2035,6 +2030,7 @@ export class DeterministicRollbackClient {
           state: before,
         }
       }
+      this.snappedSinceAdvanceTicks += serverTick - this.logicalTick
       this.logicalTick = serverTick
       this.tickOffset = serverTick - this.wasm.tick
       this.lastServerTick = serverTick
@@ -2129,16 +2125,27 @@ export class DeterministicRollbackClient {
           }
         }
 
-        // Invalidate stale intermediate stateHistory entries and record authoritative + latest states.
-        for (let t = serverTick + 1; t < this.logicalTick; t++) {
-          this.stateHistory.delete(t)
-        }
+        // Refresh authoritative + replayed stateHistory from the native ring and update prevLocalState
+        // so interpolation blends along the corrected trajectory and later extended-RTT compares hit.
         this.stateHistory.set(serverTick, {
           tick: serverTick,
           pos: [...serverSnap.pos],
           vel: [...serverSnap.vel],
           spin: [...serverSnap.spin],
         })
+        for (let t = serverTick + 1; t < this.logicalTick; t++) {
+          const replayed = this.wasm.readBallAtTick(this.activeBallId, (t - this.tickOffset) >>> 0)
+          if (replayed) {
+            this.stateHistory.set(t, {
+              tick: t,
+              pos: [...replayed.pos],
+              vel: [...replayed.vel],
+              spin: [...replayed.spin],
+            })
+          } else {
+            this.stateHistory.delete(t)
+          }
+        }
         if (afterLocal) {
           this.stateHistory.set(this.logicalTick, {
             tick: this.logicalTick,
@@ -2146,6 +2153,14 @@ export class DeterministicRollbackClient {
             vel: [...afterLocal.vel],
             spin: [...afterLocal.spin],
           })
+        }
+        if (rc > 0) {
+          const prevSnap = this.stateHistory.get(this.logicalTick - 1)
+          this.prevLocalState = prevSnap
+            ? { pos: [...prevSnap.pos], vel: [...prevSnap.vel], spin: [...prevSnap.spin] }
+            : afterLocal
+        } else if (this.logicalTick === this.spawnTick) {
+          this.prevLocalState = afterLocal
         }
 
         if (rc === ROLLBACK_CORRECTED) {
@@ -2177,9 +2192,11 @@ export class DeterministicRollbackClient {
     }
 
     // Extended RTT fallback (`16 <= span <= maxHistoryTicks`, e.g. 133 ms+ RTT spikes):
-    // 1. Compare against recorded predicted state first; skip replay if already within tolerance.
-    // 2. On mismatch, snap & replay ONLY this client's ball (never calling `this.wasm.reset()`).
-    if (span <= this.maxHistoryTicks) {
+    // 1. Require a valid non-negative wasm base tick (`span <= this.wasm.tick`) so replay never
+    //    writes future ticks ahead of `SportsWorld::tick`.
+    // 2. Compare against recorded predicted state first; skip replay if already within tolerance.
+    // 3. On mismatch, snap & replay ONLY this client's ball (never calling `this.wasm.reset()`).
+    if (span <= this.maxHistoryTicks && span <= this.wasm.tick) {
       const predicted = this.stateHistory.get(serverTick)
       if (predicted && snapshotWithin(predicted, serverSnap, 1e-3, 5e-2, 5e-2)) {
         this.lastServerTick = serverTick
@@ -2198,7 +2215,7 @@ export class DeterministicRollbackClient {
       }
 
       const targetTick = this.logicalTick
-      const wasmBaseTick = Math.max(0, this.wasm.tick - span)
+      const wasmBaseTick = this.wasm.tick - span
       const snappedOk = this.wasm.snapBall(
         this.activeBallId,
         wasmBaseTick,

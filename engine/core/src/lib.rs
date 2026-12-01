@@ -1374,6 +1374,12 @@ pub extern "C" fn sports_racket_swing(
     })
 }
 
+/// Clears any queued racket swings waiting for the next `sports_step` tick.
+#[unsafe(no_mangle)]
+pub extern "C" fn sports_clear_rackets() {
+    INSTANCE.with_borrow_mut(|i| sports_world(i).clear_pending_rackets());
+}
+
 /// Advances all active sports balls by `ticks` fixed `1/120 s` ticks (`4` × 480 Hz substeps each).
 /// When `use_world != 0`, swept-sphere CCD also collides against the solver's 10 cm voxel world
 /// offset by `world_origin`, with coplanar face normal welding. Returns the new simulation tick.
@@ -1418,11 +1424,31 @@ pub extern "C" fn sports_impacts_count() -> usize {
     INSTANCE.with_borrow(|i| i.sports.as_ref().map_or(0, |s| s.impacts_count()))
 }
 
+/// Number of real impacts dropped during the last `sports_step` call due to hitting the buffer cap.
+#[unsafe(no_mangle)]
+pub extern "C" fn sports_impacts_dropped() -> u32 {
+    INSTANCE.with_borrow(|i| i.sports.as_ref().map_or(0, |s| s.impacts_dropped()))
+}
+
 /// Writes `[px, py, pz, vx, vy, vz, wx, wy, wz]` (9 `f32` values) for ball `id` and returns its
 /// pointer in linear memory, or null if not found.
 #[unsafe(no_mangle)]
 pub extern "C" fn sports_ball_read(id: u32) -> *const f32 {
     INSTANCE.with_borrow_mut(|i| sports_world(i).read_ball(id).unwrap_or(core::ptr::null()))
+}
+
+/// Writes `[px, py, pz, vx, vy, vz, wx, wy, wz]` (9 `f32` values) for ball `id`'s rollback-ring
+/// entry at `tick`, or returns null if the ball or tick is not in the ring.
+#[unsafe(no_mangle)]
+pub extern "C" fn sports_ball_read_ring(id: u32, tick: u32) -> *const f32 {
+    INSTANCE.with_borrow_mut(|i| sports_world(i).read_ball_ring(id, tick).unwrap_or(core::ptr::null()))
+}
+
+/// Shifts ball `id` and its rollback-ring positions and swings by whole-cell delta `(dx, dy, dz)`.
+/// Returns `1` on success, `0` if missing or out of bounds.
+#[unsafe(no_mangle)]
+pub extern "C" fn sports_ball_shift(id: u32, dx: i32, dy: i32, dz: i32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| sports_world(i).shift_ball_frame(id, [dx, dy, dz]) as u32)
 }
 
 /// Snaps a single ball `id` to `(px, py, pz, vx, vy, vz, wx, wy, wz)` and resets only its rollback
@@ -1516,21 +1542,21 @@ pub extern "C" fn sports_ball_replay_step(id: u32, record_tick: u32, use_world: 
     })
 }
 
-/// Encodes ball `id`'s current state into a compact 32-byte deterministic wire snapshot and
+/// Encodes ball `id`'s current state into a lossless 40-byte deterministic wire snapshot and
 /// returns its pointer in linear memory, or null if not found.
 #[unsafe(no_mangle)]
 pub extern "C" fn sports_snapshot_write(id: u32) -> *const u8 {
     INSTANCE.with_borrow_mut(|i| sports_world(i).write_snapshot(id).unwrap_or(core::ptr::null()))
 }
 
-/// Returns a mutable pointer to the 32-byte snapshot buffer for writing an incoming server
+/// Returns a mutable pointer to the 40-byte snapshot buffer for writing an incoming server
 /// snapshot before calling `sports_rollback`.
 #[unsafe(no_mangle)]
 pub extern "C" fn sports_snapshot_room() -> *mut u8 {
     INSTANCE.with_borrow_mut(|i| sports_world(i).snap_buf.as_mut_ptr())
 }
 
-/// Reconciles ball `id` against the 32-byte authoritative snapshot written at `sports_snapshot_room`.
+/// Reconciles ball `id` against the 40-byte authoritative snapshot written at `sports_snapshot_room`.
 /// Returns `0` (`ROLLBACK_MATCHED`) if matched, `> 0` for the number of replayed ticks after rewind,
 /// `-4` (`ROLLBACK_CORRECTED`) if corrected at `latest_tick` with 0 ticks replayed, `-3` (`ROLLBACK_STALE`)
 /// if `server_tick <= last_server_tick`, `-2` (`ROLLBACK_INVALID_SNAPSHOT`) if non-finite/out-of-range,

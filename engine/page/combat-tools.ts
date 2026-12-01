@@ -347,7 +347,7 @@ export const REEL_HOLD = 0.25
 export const RESPAWN_GAP = 20
 const RETURN_DELAY = 0.12
 /** An assisted return's ball speed (cells/s, ~100 km/h) and where it lands, as a fraction of the far half-court. */
-export const RALLY_SPEED = 280, RALLY_DEPTH = 0.35
+export const RALLY_SPEED = 280, RALLY_DEPTH = 0.70
 
 /** Floats per drawn primitive: a (xyz, radius), b (xyz, radius), premultiplied colour (rgb, alpha), look (core, falloff, depth softness, 0). */
 export const PRIM_FLOATS = 16
@@ -757,46 +757,143 @@ export async function createCombatTools(
     const target: V3 = [o[0] + clamp((from[0] - o[0]) * -0.3, -20, 20), o[1], o[2] + ITF_COURT.halfLength * RALLY_DEPTH]
     const flat = [target[0] - centre[0], target[2] - centre[2]]
     const dist = Math.max(1, Math.hypot(flat[0], flat[1]))
-    const h0 = centre[1] - (o[1] + BALL_RADIUS_CELLS)
-    // Effective downward acceleration under topspin (~2,400 RPM) so a 100 km/h forehand clears the net and dips in.
-    const gEff = 155
-    const time = dist / RALLY_SPEED
-    let vy = (0.5 * gEff * time * time - h0) / time
-    const distToNet = Math.max(0, o[2] - centre[2])
-    if (distToNet > 1) {
-      const tNet = distToNet / (RALLY_SPEED * 0.92)
-      const minNetH = ITF_COURT.netPostHeight + ITF_COURT.netTapeRadius + BALL_RADIUS_CELLS + 1.5
-      const vyNet = (minNetH - h0 + 0.5 * gEff * tNet * tNet) / tNet
-      vy = Math.max(vy, vyNet)
+    const ux = flat[0] / dist
+    const uz = flat[1] / dist
+    const h0 = Math.max(0.05, centre[1] - (o[1] + BALL_RADIUS_CELLS))
+    // Solve coupled horizontal speed `vh` and vertical velocity `vy` under Cross/Stepanek drag and
+    // Magnus topspin (matching sports.rs's 480 Hz aero step) so the ball both clears the net at its
+    // crossing x and lands at `target` from anywhere on the near side (baseline to service box).
+    const AERO_K = (0.5 * 1.225 * 0.001 * Math.PI * BALL_RADIUS_CELLS * BALL_RADIUS_CELLS) / 0.057
+    const SPIN_DECAY = 0.0005
+    const crossesNet = centre[2] < o[2] - 0.5 && flat[1] > 1e-4
+    const netFrac = crossesNet ? (o[2] - centre[2]) / flat[1] : 0
+    const dNet = dist * netFrac
+    const xNet = centre[0] + flat[0] * netFrac
+    const netSideFrac = Math.min(1, Math.abs(xNet - o[0]) / ITF_COURT.netHalfSpan)
+    const netTopY = ITF_COURT.netCenterHeight + (ITF_COURT.netPostHeight - ITF_COURT.netCenterHeight) * netSideFrac
+    const minNetH = netTopY + ITF_COURT.netTapeRadius + BALL_RADIUS_CELLS + 1.4
+
+    const traceArc = (vHoriz: number, vyInit: number, wTopInit: number) => {
+      let s = 0, y = h0, vs = vHoriz, vy = vyInit, w = wTopInit
+      let hNet = crossesNet ? -Infinity : Infinity
+      const dt = 1 / 60
+      for (let step = 0; step < 240; step++) {
+        const speed = Math.hypot(vs, vy)
+        if (speed > 1e-4) {
+          const wAbs = Math.abs(w)
+          let cd = 0.55, cl = 0
+          if (wAbs > 1e-5) {
+            const sr = (BALL_RADIUS_CELLS * wAbs) / speed
+            w = w / (1 + SPIN_DECAY * speed * dt)
+            cd = 0.55 + (0.35 * sr) / (1 + sr)
+            if (sr > 1e-4) cl = 1 / (2.02 + 0.98 / sr)
+          }
+          const drag = 1 / (1 + AERO_K * cd * speed * dt)
+          const vsD = vs * drag, vyD = vy * drag
+          if (cl > 0 && wAbs > 1e-5) {
+            const speedD = speed * drag
+            const magDv = AERO_K * cl * speedD * speedD * dt * (w >= 0 ? 1 : -1)
+            vs = vsD + (vy / speed) * magDv
+            vy = vyD - (vs / speed) * magDv
+          } else {
+            vs = vsD
+            vy = vyD
+          }
+        }
+        vy -= 98 * dt
+        const ns = s + vs * dt
+        const ny = y + vy * dt
+        if (crossesNet && hNet === -Infinity && ns >= dNet) {
+          const frac = ns > s ? (dNet - s) / (ns - s) : 0
+          hNet = y + (ny - y) * frac
+        }
+        if (ny <= 0) {
+          const frac = y > ny ? y / (y - ny) : 0
+          const landS = s + (ns - s) * frac
+          return { hNet, err: landS - dist }
+        }
+        if (ns >= dist) {
+          const frac = ns > s ? (dist - s) / (ns - s) : 0
+          return { hNet, err: y + (ny - y) * frac }
+        }
+        s = ns
+        y = ny
+      }
+      return { hNet, err: s - dist }
     }
-    const want: V3 = [flat[0] / dist * RALLY_SPEED, vy, flat[1] / dist * RALLY_SPEED]
+
+    const solveVyForTarget = (vHoriz: number, wTop: number) => {
+      let lo = -180, hi = 260
+      let res = traceArc(vHoriz, 0, wTop)
+      for (let it = 0; it < 14; it++) {
+        const mid = 0.5 * (lo + hi)
+        res = traceArc(vHoriz, mid, wTop)
+        if (res.err < 0) lo = mid
+        else hi = mid
+      }
+      const vy = 0.5 * (lo + hi)
+      return { vy, hNet: traceArc(vHoriz, vy, wTop).hNet }
+    }
+
     // Upward forehand brush along the stringbed plane with exact tangential impulse compensation
     // matching sports.rs's slip-to-roll bounce (`alpha = 2/3`, `1 + 1/alpha = 2.5`).
     const BRUSH_SPEED = 260
-    let change = sub(want, ball.vel)
-    let n = unit(change, [0, 0, 1])
-    let jn = len(change)
-    let vTanRacket: V3 = [0, 0, 0]
-    for (let it = 0; it < 3; it++) {
-      const upTan = unit(sub([0, 1, 0], mul(n, n[1])), [0, 1, 0])
-      vTanRacket = mul(upTan, BRUSH_SPEED)
-      const vRel = sub(ball.vel, vTanRacket)
-      const vt = sub(vRel, mul(n, dot(vRel, n)))
-      const vc = add(vt, cross(ball.spin, mul(n, -BALL_RADIUS_CELLS)))
-      const jRoll = mul(vc, -1 / 2.5)
-      const jRollMag = len(jRoll)
-      const maxJt = RACKET_SPEC.muString * jn
-      const jt = jRollMag > maxJt && jRollMag > 1e-9 ? mul(jRoll, maxJt / jRollMag) : jRoll
-      change = sub(sub(want, ball.vel), jt)
-      n = unit(change, [0, 0, 1])
-      jn = len(change)
+    const solveBrush = (wantVel: V3) => {
+      let change = sub(wantVel, ball.vel)
+      let n = unit(change, [0, 0, 1])
+      let jn = len(change)
+      let vTanRacket: V3 = [0, 0, 0]
+      let jt: V3 = [0, 0, 0]
+      for (let it = 0; it < 3; it++) {
+        const upTan = unit(sub([0, 1, 0], mul(n, n[1])), [0, 1, 0])
+        vTanRacket = mul(upTan, BRUSH_SPEED)
+        const vRel = sub(ball.vel, vTanRacket)
+        const vt = sub(vRel, mul(n, dot(vRel, n)))
+        const vc = add(vt, cross(ball.spin, mul(n, -BALL_RADIUS_CELLS)))
+        const jRoll = mul(vc, -1 / 2.5)
+        const jRollMag = len(jRoll)
+        const maxJt = RACKET_SPEC.muString * jn
+        jt = jRollMag > maxJt && jRollMag > 1e-9 ? mul(jRoll, maxJt / jRollMag) : jRoll
+        change = sub(sub(wantVel, ball.vel), jt)
+        n = unit(change, [0, 0, 1])
+        jn = len(change)
+      }
+      const spinAfter = add(ball.spin, mul(cross(jt, n), 1.5 / BALL_RADIUS_CELLS))
+      const wTop = spinAfter[0] * uz - spinAfter[2] * ux
+      return { n, jn, vTanRacket, wTop }
     }
-    const headSpeed = jn / (1 + RACKET_SPEC.eCenter) + dot(ball.vel, n)
+
+    const solveShot = (wTop: number) => {
+      let vh = RALLY_SPEED
+      let sol = solveVyForTarget(vh, wTop)
+      if (crossesNet && sol.hNet < minNetH) {
+        let lo = 25, hi = RALLY_SPEED
+        for (let it = 0; it < 10; it++) {
+          const mid = 0.5 * (lo + hi)
+          if (solveVyForTarget(mid, wTop).hNet >= minNetH) lo = mid
+          else hi = mid
+        }
+        vh = lo
+        sol = solveVyForTarget(vh, wTop)
+      }
+      return { vh, vy: sol.vy }
+    }
+
+    let shot = solveShot(300)
+    let want: V3 = [ux * shot.vh, shot.vy, uz * shot.vh]
+    let brush = solveBrush(want)
+    // Refine once with the exact post-impact topspin imparted by the brush + incoming spin.
+    shot = solveShot(brush.wTop)
+    want = [ux * shot.vh, shot.vy, uz * shot.vh]
+    brush = solveBrush(want)
+    const { n, jn, vTanRacket } = brush
+    const vnBall = dot(ball.vel, n)
+    const headSpeed = Math.max(vnBall + 20, jn / (1 + RACKET_SPEC.eCenter) + vnBall)
     // sports.rs reads prev -> curr across one full 1/120 s tick (4 × 480 Hz substeps), so racket head
     // linear speed is (curr - prev) * 120. Start the face clear of the ball (r + halfThick + gap) so it
     // meets cleanly via TOI instead of starting penetrated.
     const SWING_GAP = 0.02
-    const vRacket = add(mul(n, Math.max(0, headSpeed)), vTanRacket)
+    const vRacket = add(mul(n, headSpeed), vTanRacket)
     const sweep = mul(vRacket, 1 / 120)
     const start = sub(centre, mul(n, BALL_RADIUS_CELLS + RACKET_SPEC.halfThick + SWING_GAP))
     const prev = racketPoseFromNormal(start, n)
