@@ -227,6 +227,13 @@ try {
   await page.waitForTimeout(300)
   const fillmore = await page.evaluate(() => ({ id: globalThis.engine.ears.radio.state.station.id, text: document.querySelector('[data-panel="radio-toast"]')?.textContent?.trim() ?? '' }))
   bcheck(twin === 'twinpeaks' && fillmore.id === 'fillmore' && fillmore.text.includes('FILLMORE FUNK'), `N cycles through Twin Peaks Chill and Fillmore Funk (${fillmore.text})`)
+  // The owner asked for no generator credits on screen ("by Lyria"): the station toast and now-playing line name the music, not how it was made.
+  const credits = /lyria|google ai|procedural|elevenlabs|fal\.ai/i
+  const shown = await page.evaluate(() => {
+    const track = globalThis.engine.ears.radio.state.track
+    return [track?.title, track?.artist, document.querySelector('[data-panel="radio-toast"]')?.textContent].filter(Boolean).join(' | ')
+  })
+  bcheck(!credits.test(bay.text) && !credits.test(shown), `radio toast and now-playing text carry no generator credit (${shown})`)
   if (shotsDir) await page.screenshot({ path: join(shotsDir, 'radio-fillmore.png') })
 
   // Horn ducks radio smoothly, then recovers on release.

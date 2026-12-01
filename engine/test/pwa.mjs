@@ -149,7 +149,7 @@ import {
     playing: true,
     index: 1,
     station: { id: 'baydrive', name: 'Bay Drive FM', freq: '104.7', mood: 'baydrive', accent: '#ff4fa0' },
-    track: { title: 'Bay Drive FM', artist: 'SF Night Synth · Procedural Outrun' },
+    track: { title: 'Bay Drive FM', artist: 'SF Night Synth · Outrun' },
   }
   emit()
   assert.equal(ms.playbackState, 'playing')
