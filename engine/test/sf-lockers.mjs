@@ -32,11 +32,11 @@ if (!has('no-build')) {
 mkdirSync(shots, { recursive: true })
 const LIST = JSON.parse(readFileSync(join(here, 'dist-sf/sf/eggs/lockers.json'), 'utf8'))
 if (LIST.length < 2) { console.error('sf/lockers.json has no lockers: node sf/lockers.mjs'); process.exit(1) }
-// Locked for the check: the third and the fourth, by the payphone and the jukebox.
-const LOCKS = LIST.length === 3 ? { 1: 'payphone' } : { 2: 'payphone', 3: 'jukebox' }
+// Locked for the check: one on small public builds (< 6 lockers), two on full overlay builds (6+ lockers).
+const LOCKS = LIST.length < 6 ? { 1: 'payphone' } : { 2: 'payphone', 3: 'jukebox' }
 const served = LIST.map((l, i) => (LOCKS[i] ? { ...l, find: LOCKS[i], hint: 'by a ringing payphone' } : l))
-// Seen before: the fifth and the sixth.
-const SEEN = LIST.length === 3 ? [LIST[2].egg] : LIST.slice(4, 6).map((l) => l.egg)
+// Seen before: one on small public builds, two on full overlay builds.
+const SEEN = LIST.length < 6 ? [LIST[2].egg] : LIST.slice(4, 6).map((l) => l.egg)
 const site = await plain(join(here, 'dist-sf'), '127.0.0.1')
 const back = await turn()
 const browser = await chromium.launch(CHROME)
@@ -136,7 +136,7 @@ console.log('a desk, 1440 x 900')
 
   // The pointer over a new one, and a click on it.
   s = await lockers(page)
-  const pick = s.lockers.findIndex((l) => l.state === 'new' && !['roll', 'lives'].includes(l.egg))
+  const pick = s.lockers.findIndex((l) => l.state === 'new' && !['roll', 'lives', 'pdoom'].includes(l.egg))
   const it = s.lockers[pick]
   const [before] = await around(page, [it.on])
   await page.mouse.move(it.on.x, it.on.y, { steps: 4 })
@@ -214,7 +214,7 @@ console.log('a phone held upright, 390 x 844')
   const keys = await page.evaluate(() => { const r = (q) => document.querySelector(q)?.getBoundingClientRect(); const c = r('.egg-count'), g = r('#realm .fold'); return { c: c && [c.left, c.top, c.right, c.bottom], g: g && [g.left, g.top, g.right, g.bottom] } })
   const apart = (a, b) => !a || !b || a[2] <= b[0] || b[2] <= a[0] || a[3] <= b[1] || b[3] <= a[1]
   check(keys.c && apart(keys.c, keys.g), `the key stands in the corner, clear of the settings key (${JSON.stringify(keys)})`)
-  const pick = s.lockers.findIndex((l) => l.state === 'new' && !['roll', 'lives'].includes(l.egg))
+  const pick = s.lockers.findIndex((l) => l.state === 'new' && !['roll', 'lives', 'pdoom'].includes(l.egg))
   await page.touchscreen.tap(s.lockers[pick].on.x, s.lockers[pick].on.y)
   const playing = await page.waitForFunction((egg) => globalThis.engine.eggs.state.running === egg && globalThis.engine.eggs.lockers.state.words?.includes('Found!'), s.lockers[pick].egg, { timeout: 30_000 }).then(() => true, () => false)
   s = await lockers(page)

@@ -16,7 +16,6 @@
 // under the same point has it first. Nothing here engages, takes the pointer or moves the eye but the egg itself, and a
 // tap on one of these puts an EXPLORE asked once back as it was, as a click anywhere else of the picture does.
 import type { Boards } from './boards.ts'
-import { maneuverForText } from './banner-fleet.ts'
 import type { Signs } from './signs.ts'
 
 type Plane = NonNullable<Boards['plane']>
@@ -31,6 +30,8 @@ export interface FirstNeeds {
   calm(): void
   plane(): Plane | null
   onPlaneClick?(fn: ((plane: Plane) => boolean) | null): void
+  /** Runs the SF-ism click easter egg matching `plane.text`, returning true if handled (else default helical barrel roll). */
+  planeEgg?(plane: Plane): boolean
   signs: Signs
   /** Whether the banner is free to say a line of its own: no egg on it or running, no line open. */
   quiet(): boolean
@@ -128,20 +129,18 @@ export function firstTaps(o: FirstNeeds) {
 
   // ── Taps and the pointer over them ──
   // Hook into boards.ts plane clicks so all 3 planes share one hit-test chain:
-  // primary banner handles active eggs, egg promo lines, and default first-view barrel roll,
-  // while Pivot / Hill climbing / Directionally very bad and the extra planes run their flight maneuvers.
+  // primary banner stops active skyline eggs or triggers first-view promo lines, while clicking any
+  // SF-ism runs its custom click easter egg (or falls back to the plane's real 3D helical barrel roll).
   o.onPlaneClick?.((clicked) => {
     if (o.still()) o.calm()
-    if (!o.still() || clicked.id !== 'banner') return false
-    if (!o.quiet() || line) {
+    if (o.still() && clicked.id === 'banner' && (!o.quiet() || line)) {
       const said = line?.egg ?? null
       if (said) { quietLine(); waited = 0 }
       o.tap('banner', said)
       return true
     }
-    if (maneuverForText(clicked.text) !== null) return false
-    clicked.trigger()
-    o.tap('banner', null)
+    if (o.planeEgg?.(clicked)) return true
+    clicked.trigger('roll')
     return true
   })
 
