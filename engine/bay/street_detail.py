@@ -477,6 +477,8 @@ def carriageway(sq, src, network, stats):
     stats["carriagewayToGrass"] = int((demote & leafy).sum())
     # The paving of paper streets and stairways: what was carriageway, and pavement out of every OSM road's reach.
     sq.paper = demote | (((sq.cls & 7) == 1) & ~np.asarray(reach))
+    # Within 15 m of a DataSF centreline that runs where no OSM road does: a paper street's right of way and its banks.
+    sq.alongside = grow(np.asarray(paper) & ~near, 30)
 
 
 def ground_samples(sq, px):
@@ -552,17 +554,19 @@ def lay(g, h, mask, lines, reach):
 
 
 def paths(sq, network, stats):
-    """Paper streets and flights of steps smooth to walk (#364). A paper street's paving (a former carriageway, or
-    pavement out of every OSM road's reach) takes its ground from one smooth profile along its own DataSF centreline,
-    so where it climbs more than one in ten (marked STEPS) its treads run straight across it. Along each of OSM's flights
-    of steps elsewhere (a stepped sidewalk, a park's stair) the ground rises steadily and never falls back, and those
-    samples are marked STEPS too. No ground sample a road reaches is moved, so a road's grade is never touched where a
-    flight or a paper street meets it."""
+    """Paper streets and flights of steps smooth to walk (#364). Open paving and planting within 15 m of a paper
+    street's DataSF centreline (one that runs where no OSM road does) takes its ground from one smooth profile along the
+    centreline it is nearest, so where its paving climbs more than one in ten (marked STEPS) the treads run straight
+    across the street, and no tread is cut from raw, lumpy ground. Along each of OSM's flights of steps elsewhere (a
+    park's stair) the ground rises steadily and never falls back, and those samples are marked STEPS too. Nothing within
+    3 m of a road is marked, so a stepped sidewalk along a road keeps its ramp and every flight's foot is a kerbed
+    pavement; and no ground sample a road reaches is moved, so a road's grade is never touched."""
     h, tw = sq.h, sq.h[9]
     g = sq.ground.astype(np.float64)
     open_ground = (sq.top == -32768) | ((sq.cls & 8) != 0)
-    paper = getattr(sq, "paper", np.zeros((tw, tw), bool))
-    laid = ground_samples(sq, paper & open_ground) & (sq.ground > -28)
+    soft = open_ground & np.isin(sq.cls & 7, (1, 2))
+    alongside = getattr(sq, "alongside", np.zeros((tw, tw), bool))
+    laid = ground_samples(sq, soft) & ~ground_samples(sq, ~alongside) & (sq.ground > -28)
     profiles = []
     for line in getattr(sq, "centrelines", []):
         pts, run, t, y = along(line, g, h)
@@ -584,9 +588,10 @@ def paths(sq, network, stats):
     sq.ground[:] = np.rint(g).astype(np.int16)
     sq.g2 = np.repeat(np.repeat(sq.ground[:-1, :-1], 2, 0), 2, 1)
     dz, dx = np.gradient(g)
-    climbs = np.repeat(np.repeat(np.hypot(dx, dz) > 1.0, 2, 0), 2, 1)[:tw, :tw]
-    terraced = paper & climbs & ((sq.cls & 7) == 1) & open_ground
-    marked = (np.asarray(flights) & ((sq.cls & 7) != 0) & open_ground & ((sq.cls & 7) != 5)) | terraced
+    halves = lambda a: np.repeat(np.repeat(a[:-1, :-1], 2, 0), 2, 1)[:tw, :tw]
+    away = ~grow((sq.cls & 7) == 0, 6)
+    terraced = halves(laid & (np.hypot(dx, dz) > 1.0)) & ((sq.cls & 7) == 1) & open_ground & away
+    marked = (np.asarray(flights) & ((sq.cls & 7) != 0) & open_ground & ((sq.cls & 7) != 5) & away) | terraced
     sq.cls[marked] = (sq.cls[marked] & 24) | 1 | STEPS
     stats["stepSamples"] = int(marked.sum())
     stats["terracedSamples"] = int(terraced.sum())
