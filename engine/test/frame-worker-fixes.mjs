@@ -1045,6 +1045,11 @@ await check('#332: a car the core tells as carved lets its look go for good, eve
     assert.ok(cut.alive && alive.things.includes(cut) && alive.riding === cut, 'it lives on, and its rider rides on')
     assert.deepEqual(cut.eye, [19, 7, 5.5], 'the eye is under its own roof, not the look\'s')
     alive.mount(null)
+    // Its piece is made again on its next birth (main.ts, after `heard`): drawn as its own cells, its lamps are the
+    // thing's (off, got off), not left for pieces.ts to light as any lamp.
+    pieces.set(7, piece(7, 640))
+    alive.frame(1 / 60)
+    assert.deepEqual(pieces.get(7).lamps, [0, 0, 0, cut.motor.front + 1], 'the cut car\'s piece made again has its lamps off')
 
     // A page that joins later hears the world's births before it is told which body is which thing (serve.mjs).
     let lookFetches = 0
