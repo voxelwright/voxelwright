@@ -2442,9 +2442,11 @@ mod tests {
         assert!(bodies_throw(700.0, y0, 4070.0, 0.0, 0.0, 0.0, 3, wood) > 0);
         assert!(bodies_throw(760.0, y0, 4070.0, 0.0, 0.0, 0.0, 3, wood) > 0);
         // Body 1 welded to the world five cells to its side, with a tiny yield: its own weight bends it.
+        // Places as the words hold them, in the world's cells: `b.pos` is counted from the origin (#321).
         let (pos, rot) = INSTANCE.with_borrow(|i| {
-            let b = i.bodies.as_ref().unwrap().list.iter().find(|b| b.id == 1).unwrap();
-            (b.pos, b.rot)
+            let bodies = i.bodies.as_ref().unwrap();
+            let b = bodies.list.iter().find(|b| b.id == 1).unwrap();
+            (bodies.origin.told(b.pos), b.rot)
         });
         assert_eq!(rot, [0.0, 0.0, 0.0, 1.0]);
         // (body 1 is unturned: its local offset to the anchor is the world one)
@@ -2471,8 +2473,9 @@ mod tests {
         assert_eq!(bodies_set_pose(2, 760.0, y0 + 10.0, 4070.0, 0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 3.0, 0.0, 0.0, 0.0), 1);
         assert_eq!(bodies_set_pose(999, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), 0);
         let b2 = INSTANCE.with_borrow(|i| {
-            let b = i.bodies.as_ref().unwrap().list.iter().find(|b| b.id == 2).unwrap();
-            (b.pos, b.vel, b.asleep)
+            let bodies = i.bodies.as_ref().unwrap();
+            let b = bodies.list.iter().find(|b| b.id == 2).unwrap();
+            (bodies.origin.told(b.pos), b.vel, b.asleep)
         });
         assert_eq!(b2, ([760.0, y0 + 10.0, 4070.0], [1.0, 2.0, 3.0], false));
 

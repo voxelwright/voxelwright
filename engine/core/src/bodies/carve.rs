@@ -1294,7 +1294,7 @@ mod tests {
         let mut bodies = Bodies::new();
         let low = living::tests::level(&mut bodies);
         let car_id = living::tests::car(&mut bodies, low);
-        let car_pos = bodies.list.iter().find(|b| b.id == car_id).unwrap().pos;
+        let car_pos = living::tests::spot(&bodies, car_id);
         let orig_size_x = bodies.list.iter().find(|b| b.id == car_id).unwrap().size[0];
 
         // Carve away the front half of the car along +X with a plane slice + sphere cleanup.

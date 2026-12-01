@@ -3226,9 +3226,12 @@ const CLEAVE_TIP: f32 = 0.32;
 /// How a ragdoll comes to rest (#321). Its bones never stop stirring (its muscles' tone works against the ground at a
 /// few tenths of a cell a second), so it is watched over `RAGDOLL_LOOK`: when no bone has gone further than
 /// `RAGDOLL_STIRS` in one look, for `RAGDOLL_STILL_FOR`, it may rest. One that keeps stirring may rest anyway
-/// `RAGDOLL_QUIET_MOST` after it was last struck or woken. Ragdolls that touch rest together, or not at all.
+/// `RAGDOLL_QUIET_MOST` after it was last struck or woken, unless a bone went further than `RAGDOLL_GOES` in the last
+/// look: then it is falling or sliding, not stirring, and is not stopped where it is. Ragdolls that touch rest
+/// together, or not at all.
 const RAGDOLL_LOOK: f32 = 0.5;
 const RAGDOLL_STIRS: f32 = 1.0;
+const RAGDOLL_GOES: f32 = 4.0;
 const RAGDOLL_STILL_FOR: f32 = 1.0;
 const RAGDOLL_QUIET_MOST: f32 = 20.0;
 /// A ragdoll is let go this long after it was last struck. The page draws someone as their ragdoll lies for 25 s
@@ -3248,11 +3251,13 @@ pub struct ActiveRagdoll {
     since_struck: f32,
     marks: Vec<V>,
     marked: f32,
+    /// How far its furthest bone went in the last look.
+    went: f32,
 }
 
 impl ActiveRagdoll {
     fn new(id: u32, ragdoll: crate::ragdoll::Ragdoll) -> Self {
-        Self { id, ragdoll, detached: Vec::new(), asleep: false, still: 0.0, quiet: 0.0, since_struck: 0.0, marks: Vec::new(), marked: 0.0 }
+        Self { id, ragdoll, detached: Vec::new(), asleep: false, still: 0.0, quiet: 0.0, since_struck: 0.0, marks: Vec::new(), marked: 0.0, went: 0.0 }
     }
 
     pub fn resting(&self) -> bool {
@@ -3262,7 +3267,7 @@ impl ActiveRagdoll {
     /// Whether it may rest. A blow's reaction and a getting up never may: their clocks have to run.
     fn ready(&self) -> bool {
         use crate::ragdoll::RagdollMode::{GetUp, HitReaction};
-        !matches!(self.ragdoll.mode, HitReaction | GetUp) && (self.still >= RAGDOLL_STILL_FOR || self.quiet >= RAGDOLL_QUIET_MOST)
+        !matches!(self.ragdoll.mode, HitReaction | GetUp) && (self.still >= RAGDOLL_STILL_FOR || (self.quiet >= RAGDOLL_QUIET_MOST && self.went <= RAGDOLL_GOES))
     }
 
     /// Something awake touched it, or what it lies on changed: it wakes, and is watched afresh.
@@ -3274,15 +3279,28 @@ impl ActiveRagdoll {
         self.marked = 0.0;
     }
 
-    /// A blow on a bone (`Ragdoll::apply_hit`): what it cuts off is kept, and it is struck as of now.
+    /// A blow on a bone (`Ragdoll::apply_hit`): what it cuts off is kept, and it is struck as of now. A blow on a bone
+    /// already cut off is no blow: it neither wakes it nor puts off its being let go (a shockwave aims at the chest,
+    /// which a blade has often taken).
     fn hit(&mut self, bone: crate::ragdoll::BoneId, at: V, impulse: V, cut: f32, edged: bool) -> bool {
         let res = self.ragdoll.apply_hit(bone, at, impulse, cut, edged);
         if let Some(limb) = res.detached {
             self.detached.push(limb);
         }
-        self.stir();
-        self.since_struck = 0.0;
+        if res.applied {
+            self.stir();
+            self.since_struck = 0.0;
+        }
         res.applied
+    }
+
+    /// The box round all of it: its body and every limb cut from it.
+    fn bounds(&self) -> (V, V) {
+        let (mut lo, mut hi) = self.ragdoll.aabb();
+        for (blo, bhi) in self.detached.iter().flat_map(|l| l.bones.iter()).map(|b| b.aabb()) {
+            (lo, hi) = (std::array::from_fn(|a| lo[a].min(blo[a])), std::array::from_fn(|a| hi[a].max(bhi[a])));
+        }
+        (lo, hi)
     }
 
     /// Every place it keeps, for whoever counts places from somewhere else (`Origin`).
@@ -3301,7 +3319,8 @@ impl ActiveRagdoll {
             return;
         }
         let now: Vec<V> = self.ragdoll.bones.iter().chain(self.detached.iter().flat_map(|l| l.bones.iter())).map(|b| b.pos).collect();
-        let stirred = now.len() != self.marks.len() || now.iter().zip(&self.marks).any(|(a, b)| crate::ragdoll::v_len(sub(*a, *b)) > RAGDOLL_STIRS);
+        self.went = if now.len() == self.marks.len() { now.iter().zip(&self.marks).map(|(a, b)| crate::ragdoll::v_len(sub(*a, *b))).fold(0.0, f32::max) } else { f32::INFINITY };
+        let stirred = self.went > RAGDOLL_STIRS;
         self.still = if stirred { 0.0 } else { self.still + self.marked };
         self.marks = now;
         self.marked = 0.0;
@@ -3314,9 +3333,10 @@ pub struct Bodies {
     pub origin: Origin,
     /// Whether a step is being taken: the origin stays where it is until it is done.
     stepping: bool,
-    /// Whether the origin is left where it is, whatever is awake (`recentre_on` still moves it). So it is in this
-    /// crate's own tests unless one says otherwise: they put bodies at places and read them back as raw numbers,
-    /// counted from the world's first cell. (`ORIGIN_FREE=1 cargo test` runs them with it free, to see which do.)
+    /// Whether the origin is left where it is, whatever is awake (`recentre_on` still moves it). It is free, as it
+    /// ships, in this crate's tests too, which read places as the world's cells (`place_of`, `origin.world`); a test
+    /// about the origin itself sets it. (`ORIGIN_HELD=1 cargo test` holds it at the world's first cell in every other test,
+    /// as they once ran.)
     pub fixed: bool,
     pub list: Vec<Body>,
     next: u32,
@@ -3467,7 +3487,7 @@ impl Bodies {
             ground: Ground::new(),
             origin: Origin::default(),
             stepping: false,
-            fixed: cfg!(test) && std::env::var_os("ORIGIN_FREE").is_none(),
+            fixed: cfg!(test) && std::env::var_os("ORIGIN_HELD").is_some(),
             list: Vec::new(),
             next: 1,
             out: Vec::new(),
@@ -3651,7 +3671,7 @@ impl Bodies {
     pub fn wake_in_aabb(&mut self, lo: [f32; 3], hi: [f32; 3]) {
         // And every ragdoll at rest there: what it lay on may be gone.
         for r in self.ragdolls.iter_mut().filter(|r| r.asleep) {
-            let (rlo, rhi) = r.ragdoll.aabb();
+            let (rlo, rhi) = r.bounds();
             if (0..3).all(|a| rlo[a] <= hi[a] && rhi[a] >= lo[a]) {
                 r.stir();
             }
@@ -6235,8 +6255,13 @@ impl Bodies {
                 }
             }
         }
-        // Nobody draws a ragdoll this long after it was struck, and nothing else is kept of it.
+        // Nobody draws a ragdoll this long after it was struck, and nothing else is kept of it. What rests on it or
+        // against it wakes, as it would if the ground under it were dug out: it may have held up someone it stood under.
+        let gone: Vec<(V, V)> = self.ragdolls.iter().filter(|r| r.since_struck >= RAGDOLL_RETIRE).map(|r| r.bounds()).collect();
         self.ragdolls.retain(|r| r.since_struck < RAGDOLL_RETIRE);
+        for (lo, hi) in gone {
+            self.wake_in_aabb(sub(lo, [1.0; 3]), add(hi, [1.0; 3]));
+        }
     }
 
     fn step_ballistics(&mut self, dt: f32) {
@@ -8528,7 +8553,7 @@ mod tests {
         let mut bodies = Bodies::new();
         let low = living::tests::level(&mut bodies);
         let id = living::tests::car(&mut bodies, low);
-        let origin = living::tests::the(&bodies, id).pos;
+        let origin = living::tests::spot(&bodies, id);
         let mut previous = 0.0;
         for hit in 0..20 {
             let x = low[0] + 50;
@@ -8554,7 +8579,7 @@ mod tests {
         let mut bodies = Bodies::new();
         let low = living::tests::level(&mut bodies);
         let id = living::tests::car(&mut bodies, low);
-        let pos = living::tests::the(&bodies, id).pos;
+        let pos = living::tests::spot(&bodies, id);
         // Flip the car completely upside down (180 degrees around X) resting on the road.
         assert!(bodies.place(id, [pos[0], low[1] as f32 + 5.5, pos[2]], [1.0, 0.0, 0.0, 0.0]));
         let _ = living::tests::run(&mut bodies, 0.5, id, [0.0, 0.0, 0.0]);
@@ -8723,6 +8748,7 @@ mod tests {
     /// How far a block in the air goes along x and z in one second of steps, let go at `low` going `speed` along both.
     fn flown(low: [i32; 3], speed: f32) -> [f64; 2] {
         let mut bodies = Bodies::new();
+        // Free whatever `ORIGIN_HELD` says: this is about where it goes.
         bodies.fixed = false;
         let size = [2, 2, 2];
         let mut body = Body::new(1, block(size, kind(CONCRETE, OWN)), size, low);
@@ -8775,6 +8801,7 @@ mod tests {
         // Struck as a blow knocks someone down, and as a blade cuts a limb off.
         for (impulse, cut) in [([900.0, 500.0, 300.0], 0.0), ([700.0, 400.0, -300.0], 400.0)] {
             let mut bodies = Bodies::new();
+            // Free whatever `ORIGIN_HELD` says: this is about where it goes.
             bodies.fixed = false;
             let limp = bodies.ragdoll_spawn([sf[0] as f32, (g + 1) as f32, sf[1] as f32], 0.0);
             assert!(bodies.ragdoll_hit(limp, BoneId::Chest.index() as u32, impulse, cut));
@@ -8801,6 +8828,7 @@ mod tests {
         let (x, z) = (516_466, 664_022);
         let g = city::ground(x, z);
         let mut bodies = Bodies::new();
+        // Free whatever `ORIGIN_HELD` says: this is about where it goes.
         bodies.fixed = false;
         let eye = [x as f32 + 0.5, (g + 4) as f32, z as f32 + 0.5];
         // A sheet across x, from the eye along the street and down into the ground.
@@ -8860,6 +8888,67 @@ mod tests {
         run(&mut bodies, 8.0);
         assert!(bodies.ragdolls.is_empty(), "and so was the first");
         assert!(!bodies.ragdoll_hit(a, chest, [0.0, 400.0, 0.0], 0.0), "a ragdoll let go is not there to strike");
+    }
+
+    /// A blow on a bone already cut off is no blow (#321): it does not wake the ragdoll, nor put off its being let go.
+    /// A shockwave aims at the chest, which a blade has often taken, and kept everyone it cut awake 30 s more.
+    #[test]
+    fn a_blow_on_a_bone_cut_off_neither_wakes_nor_keeps_a_ragdoll() {
+        use crate::ragdoll::BoneId;
+        let (x, z) = (X + 20, Z + 40);
+        let mut bodies = Bodies::new();
+        let id = bodies.ragdoll_spawn([x as f32, (city::ground(x, z) + 1) as f32, z as f32], 0.0);
+        let chest = BoneId::Chest.index() as u32;
+        assert!(bodies.ragdoll_hit(id, chest, [700.0, 400.0, -300.0], 400.0), "the blade cuts the chest away");
+        let run = |bodies: &mut Bodies, s: f32| for _ in 0..(s * 60.0) as usize { bodies.advance(1.0 / 60.0) };
+        run(&mut bodies, 25.0);
+        assert!(bodies.ragdolls[0].resting(), "it came to rest");
+        assert!(!bodies.ragdoll_hit(id, chest, [0.0, 400.0, 0.0], 0.0), "the chest is not there to strike");
+        assert!(bodies.ragdolls[0].resting() && bodies.busy() == 0, "and it rests on");
+        run(&mut bodies, 5.5);
+        assert!(bodies.ragdolls.is_empty(), "it is let go 30 s after the blade, not 30 s after the blow that missed");
+    }
+
+    /// A ragdoll let go wakes what rests on it or against it (#321): someone who got up from a light blow left their
+    /// standing ragdoll behind, and one knocked onto it slept in the air when it went.
+    #[test]
+    fn a_ragdoll_let_go_wakes_the_one_resting_against_it() {
+        use crate::ragdoll::BoneId;
+        let (x, z) = (X + 20, Z + 40);
+        let g = city::ground(x, z);
+        let mut bodies = Bodies::new();
+        let feet = [x as f32, (g + 1) as f32, z as f32];
+        let (a, b) = (bodies.ragdoll_spawn(feet, 0.0), bodies.ragdoll_spawn(add(feet, [3.0, 0.0, 0.0]), 0.0));
+        let chest = BoneId::Chest.index() as u32;
+        assert!(bodies.ragdoll_hit(a, chest, [600.0, 300.0, 0.0], 0.0) && bodies.ragdoll_hit(b, chest, [-600.0, 300.0, 0.0], 0.0));
+        for _ in 0..8 * 60 {
+            bodies.advance(1.0 / 60.0);
+        }
+        assert!(bodies.ragdolls.iter().all(|r| r.resting()), "the two came to rest");
+        let ((alo, ahi), (blo, bhi)) = (bodies.ragdolls[0].bounds(), bodies.ragdolls[1].bounds());
+        assert!((0..3).all(|k| alo[k] <= bhi[k] + 1.0 && ahi[k] + 1.0 >= blo[k]), "the two lie against each other");
+        // The second is let go now: the first, which lay against it, wakes.
+        bodies.ragdolls[1].since_struck = RAGDOLL_RETIRE;
+        bodies.advance(1.0 / 60.0);
+        assert_eq!(bodies.ragdolls.iter().map(|r| r.id).collect::<Vec<_>>(), vec![a], "the second was let go");
+        assert!(!bodies.ragdolls[0].resting(), "and the first, which lay against it, woke");
+    }
+
+    /// A ragdoll still falling is not stopped in the air when `RAGDOLL_QUIET_MOST` has gone by (#321): one knocked
+    /// off a height that takes longer than that to fall is still falling, not frozen where it was.
+    #[test]
+    fn a_ragdoll_still_falling_is_not_stopped_in_the_air() {
+        use crate::ragdoll::BoneId;
+        let (x, z) = (X + 20, Z + 40);
+        let mut bodies = Bodies::new();
+        let id = bodies.ragdoll_spawn([x as f32, (city::ground(x, z) + 6000) as f32, z as f32], 0.0);
+        assert!(bodies.ragdoll_hit(id, BoneId::Chest.index() as u32, [600.0, 300.0, 0.0], 0.0));
+        for _ in 0..21 * 60 {
+            bodies.advance(1.0 / 60.0);
+        }
+        let r = &bodies.ragdolls[0];
+        let fall = -r.ragdoll.bones[BoneId::Pelvis.index()].vel[1];
+        assert!(!r.resting() && fall > 100.0, "21 s on it is still falling: resting {}, {fall} cells a second", r.resting());
     }
 
     /// What the solver tells of a scene, and where its bodies end, are the same wherever places are counted from
@@ -9631,8 +9720,9 @@ mod tests {
         assert_eq!(bodies.busy(), 0);
 
         // Verify 0 velocity/position updates while asleep, even when an unrelated awake body elsewhere forces `step()` to run.
-        let saved: Vec<(V, Q)> = bodies.list.iter().map(|b| (b.pos, b.rot)).collect();
-        let mut distant = Body::new(99, block([6, 6, 6], kind(crate::kinds::WOOD, OWN)), [6, 6, 6], [X + 400, ground + 80, Z + 400]);
+        // Read in the world's cells, and the distant body seated by the origin the stack is counted from (#321).
+        let saved: Vec<([f64; 3], Q)> = bodies.list.iter().map(|b| (bodies.place_of(b), b.rot)).collect();
+        let mut distant = Body::new(99, block([6, 6, 6], kind(crate::kinds::WOOD, OWN)), [6, 6, 6], [X + 400, ground + 80, Z + 400]).seat(bodies.origin);
         distant.persist_sleep = true;
         bodies.list.push(distant);
         for _ in 0..30 {
@@ -9642,7 +9732,7 @@ mod tests {
                 assert!(bodies.list[k].asleep, "sleeping stack body {k} must stay asleep");
                 assert_eq!(bodies.list[k].vel, [0.0; 3], "sleeping stack body {k} must have 0 velocity updates");
                 assert_eq!(bodies.list[k].spin, [0.0; 3], "sleeping stack body {k} must have 0 spin updates");
-                assert_eq!(bodies.list[k].pos, pos, "sleeping stack body {k} must not drift while asleep");
+                assert_eq!(bodies.place_of(&bodies.list[k]), pos, "sleeping stack body {k} must not drift while asleep");
                 assert_eq!(bodies.list[k].rot, rot, "sleeping stack body {k} must not rotate while asleep");
             }
         }
@@ -9878,7 +9968,7 @@ mod tests {
         assert_eq!(bodies.ragdolls.len(), 1);
         assert_eq!(bodies.ragdolls[0].ragdoll.mode, RagdollMode::Locomotion);
 
-        let chest = bodies.ragdolls[0].ragdoll.bones[BoneId::Chest.index()].pos;
+        let chest = bodies.origin.told(bodies.ragdolls[0].ragdoll.bones[BoneId::Chest.index()].pos);
         let panel_cell = [X + 10, chest[1].floor() as i32, chest[2].floor() as i32];
         assert!(bodies.ground.solid(panel_cell[0], panel_cell[1], panel_cell[2]), "wood panel must stand before shot");
 
@@ -10163,7 +10253,7 @@ mod tests {
         let e2 = cross(n, e1);
         let e2 = if dot(e2, along) > 0.0 { e2 } else { scale(e2, -1.0) };
         let hung = bodies.cleave_wedge(eye, n, e1, e2, 1.0, 450.0, [0.0; 3]);
-        let biggest = |cx: i32, cz: i32| bodies.list.iter().filter(|b| bodies.hang_of(b.id).is_some() && (b.pos[0] - cx as f32).abs() < 20.0 && (b.pos[2] - cz as f32).abs() < 20.0).map(|b| b.count).max();
+        let biggest = |cx: i32, cz: i32| bodies.list.iter().filter(|b| bodies.hang_of(b.id).is_some() && { let p = bodies.place_of(b); (p[0] - cx as f64).abs() < 20.0 && (p[2] - cz as f64).abs() < 20.0 }).map(|b| b.count).max();
         let chimney = biggest(x, z);
         assert!(chimney.is_some_and(|n| n > 2000), "the chimney's top hangs ({hung} hung, biggest over it {chimney:?})");
         // The pillar (it may come away joined to what stands beside it): gone from the world above the cut, standing below.
