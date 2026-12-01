@@ -8,7 +8,9 @@
 import { readFileSync } from 'node:fs'
 import { start } from './kit.mjs'
 import { MeleeWasm, RALLY_SPEED, createCombatTools, decodeMeleeEvents, eyeFrame, quatTurn } from '../page/combat-tools.ts'
+import { figure, EACH } from '../page/people.ts'
 import { ITF_COURT, SportsWasm } from '../page/sports-court.ts'
+import { WEAPON_CARRY, WEAPON_MUZZLE, weaponPose } from '../page/weapon-pose.ts'
 
 const bytes = readFileSync(new URL('../page/core.wasm', import.meta.url))
 const fresh = async () => (await WebAssembly.instantiate(bytes, {})).instance
@@ -376,6 +378,150 @@ try {
     fineTools.select('tennis')
     check(fineTools.tennisSetup(eye) === false && fineTools.tennisClick(eye, [0, 0, 1]) === 'off', 'tennis: cellScale=2 (?fine=1) is rejected cleanly')
     fineTools.destroy()
+  }
+
+  // ── 2b. Third-person character holding & swinging all six weapons ──
+  {
+    const melee = new MeleeWasm(await fresh())
+    melee.reset()
+    const sports = SportsWasm.fromInstance(await fresh())
+    const audio = recorder(), world = recorder()
+    const feet = [100, 0, 100]
+    const camEye = [100, 18.5, 146] // 46 cells behind the character (standard third-person desk offset)
+    const camDir = [0, 0, -1]
+    const wallZ = 40 // wall 60 cells ahead of the character (106 cells ahead of camera)
+    const raycast = (o, d, max) => {
+      if (d[2] < -1e-6) {
+        const t = (wallZ - o[2]) / d[2]
+        if (t > 0 && t <= max) return { pos: [o[0] + d[0] * t, o[1] + d[1] * t, wallZ], normal: [0, 0, 1], dist: t, hard: true }
+      }
+      return null
+    }
+    const scratch = new Float32Array(256 * EACH)
+    const handR = new Float64Array(12)
+    let activeHolder = null
+    const tools = await createCombatTools(null, 'rgba16float', {
+      holder: () => activeHolder,
+      melee,
+      meleeGround: 'none',
+      sports,
+      raycast,
+      groundAt: () => 0,
+      combatAudio: audio.proxy,
+      ballisticsFire: (...a) => { world.proxy.ballisticsFire(...a); return 1 },
+      beamsFire: (...a) => { world.proxy.beamsFire(...a); return undefined },
+      jointsAddRope: (...a) => { world.proxy.jointsAddRope(...a); return 1 },
+    })
+    const syncAndStep = (dt, aim = camDir, target = [100, 18.5, wallZ], heldFor = 0.5) => {
+      const act = tools.action(dt)
+      const wp = weaponPose(act, feet, 0, aim, target, heldFor)
+      const p = { at: feet, yaw: 0, seed: 7, own: true, handR, look: wp ? { carry: wp.carry } : undefined, move: wp?.move }
+      figure(p, scratch, 0, [0, 0, 0], 0)
+      activeHolder = {
+        feet,
+        handPos: [handR[9], handR[10], handR[11]],
+        handRight: [handR[0], handR[1], handR[2]],
+        handUp: [handR[3], handR[4], handR[5]],
+        handBack: [handR[6], handR[7], handR[8]],
+        yaw: 0,
+      }
+      tools.update(dt, camEye, aim)
+      return wp
+    }
+
+    // Lightsaber: hilt carried in character's hand, blade anchored to character (NOT near camera), sweeps across during swing.
+    tools.select('saber')
+    const wpRetracted = syncAndStep(1 / 60)
+    check(wpRetracted && wpRetracted.carry === WEAPON_CARRY.saber && wpRetracted.strafe === true, '3p saber: character carries hilt model and strafes facing aim')
+    tools.primary(camEye, camDir, true)
+    const tipXs = []
+    let maxHandGap = 0, minCamDist = Infinity
+    for (let f = 0; f < 35; f++) {
+      syncAndStep(1 / 60)
+      const dl = tools.drawList(camEye, camDir)
+      if (dl.count >= 2) {
+        // Primitive 0 is blade halo: endpoints are relative to camEye.
+        const ex = camEye[0] + dl.data[0], ey = camEye[1] + dl.data[1], ez = camEye[2] + dl.data[2]
+        const tx = camEye[0] + dl.data[4]
+        const expectedEmitter = [
+          activeHolder.handPos[0] + activeHolder.handUp[0] * WEAPON_MUZZLE.saber[1],
+          activeHolder.handPos[1] + activeHolder.handUp[1] * WEAPON_MUZZLE.saber[1],
+          activeHolder.handPos[2] + activeHolder.handUp[2] * WEAPON_MUZZLE.saber[1],
+        ]
+        maxHandGap = Math.max(maxHandGap, Math.hypot(ex - expectedEmitter[0], ey - expectedEmitter[1], ez - expectedEmitter[2]))
+        minCamDist = Math.min(minCamDist, Math.hypot(ex - camEye[0], ey - camEye[1], ez - camEye[2]))
+        tipXs.push(tx)
+      }
+    }
+    const sweepSpan = tipXs.length ? Math.max(...tipXs) - Math.min(...tipXs) : 0
+    check(maxHandGap < 0.05, `3p saber: blade emitter stays locked to character hilt (${maxHandGap.toFixed(3)} cells gap)`)
+    check(minCamDist > 30, `3p saber: blade is at the character, not floating in front of the camera (${minCamDist.toFixed(1)} cells from camera)`)
+    check(sweepSpan > 6, `3p saber: character arm swings the blade across a wide arc (${sweepSpan.toFixed(1)} cells X sweep)`)
+
+    // Rifle: shoots from the character's rifle muzzle toward the crosshair target on the wall.
+    tools.select('rifle')
+    const wpRifle = syncAndStep(1 / 60)
+    check(wpRifle && wpRifle.carry === WEAPON_CARRY.rifle && !!wpRifle.move.aim, '3p rifle: character holds rifle and aims at target')
+    tools.primary(camEye, camDir, true)
+    const rifleCall = world.calls.ballisticsFire?.[0]
+    const rifleOriginDistToChar = rifleCall ? Math.hypot(rifleCall[1][0] - feet[0], rifleCall[1][2] - feet[2]) : Infinity
+    const rifleOriginDistToCam = rifleCall ? Math.hypot(rifleCall[1][0] - camEye[0], rifleCall[1][2] - camEye[2]) : 0
+    check(rifleOriginDistToChar < 18 && rifleOriginDistToCam > 35, `3p rifle: shot fires from character muzzle (${rifleOriginDistToChar.toFixed(1)} cells from char, ${rifleOriginDistToCam.toFixed(1)} from cam)`)
+    const rifleAction = tools.action(0.05)
+    check(rifleAction.lastFireTool === 'rifle' && rifleAction.lastFireAge < 0.1, '3p rifle: records fire recoil age for character animation')
+
+    // Rocket: launches from the character's shoulder launcher toward the crosshair target.
+    tools.select('rocket')
+    syncAndStep(1 / 60)
+    tools.primary(camEye, camDir, true)
+    const rocketList = tools.drawList(camEye, camDir)
+    check(tools.state().rocket.inFlight === 1 && rocketList.count > 0, '3p rocket: launches from character shoulder tube')
+    // Muzzle flash is the last sprite before rocket; verify rocket body is near the character, not the camera.
+    let rocketNearChar = false
+    for (let i = 0; i < rocketList.count; i++) {
+      const az = camEye[2] + rocketList.data[i * 16 + 2]
+      if (Math.abs(az - feet[2]) < 20) { rocketNearChar = true; break }
+    }
+    check(rocketNearChar, '3p rocket: rocket spawns at character launcher, not camera eye')
+
+    // Laser: beam originates from the character's held laser cannon and reaches the crosshair wall.
+    tools.select('laser')
+    syncAndStep(1 / 60)
+    tools.primary(camEye, camDir, true)
+    const laserCall = world.calls.beamsFire?.[0]
+    const laserOriginDistToChar = laserCall ? Math.hypot(laserCall[0][0] - feet[0], laserCall[0][2] - feet[2]) : Infinity
+    check(laserOriginDistToChar < 18, `3p laser: beam fires from character emitter (${laserOriginDistToChar.toFixed(1)} cells from char)`)
+    tools.primary(camEye, camDir, false)
+
+    // Grapple: preview cable runs from the anchor to the character's grapple gun, not to the camera eye.
+    tools.select('grapple')
+    syncAndStep(1 / 60)
+    check(tools.grappleClick(camEye, camDir) === 'anchored', '3p grapple: anchors at crosshair target')
+    const gList = tools.drawList(camEye, camDir)
+    let previewToChar = false
+    for (let i = 0; i < gList.count; i++) {
+      const bz = camEye[2] + gList.data[i * 16 + 6]
+      if (Math.abs(bz - feet[2]) < 15) { previewToChar = true; break }
+    }
+    check(previewToChar, '3p grapple: pending cable connects to character hand, not camera eye')
+
+    // Tennis: court is centered around the character's feet (near baseline at z = 100), NOT around the camera (z = 146).
+    tools.select('tennis')
+    syncAndStep(1 / 60)
+    check(tools.tennisClick(camEye, camDir) === 'serve', '3p tennis: serves from character feet')
+    const courtView = tools.drawList([100, 18.5, 50], [0, 0, 1])
+    let nearBaselineZ = Infinity
+    for (let i = 0; i < courtView.count; i++) {
+      const o = i * 16
+      const ax = courtView.data[o], ay = courtView.data[o + 1], az = courtView.data[o + 2]
+      const bx = courtView.data[o + 4], by = courtView.data[o + 5], bz = courtView.data[o + 6]
+      if (Math.abs(ay - by) < 0.01 && Math.abs(az - bz) < 0.01 && Math.abs(ax - bx) > 50) {
+        nearBaselineZ = Math.min(nearBaselineZ, 50 + az)
+      }
+    }
+    check(Math.abs(nearBaselineZ - feet[2]) < 2, `3p tennis: near baseline is at character feet (z ${nearBaselineZ.toFixed(1)}, char z ${feet[2]}, cam z ${camEye[2]})`)
+
+    tools.destroy()
   }
 
   // ── 3. The WebGPU pass in headless Chrome ──
