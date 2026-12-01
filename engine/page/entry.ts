@@ -350,8 +350,9 @@ export function createEntry(o: EntryNeeds): EntryController {
 
   // ── Shared Streaming, Street Placement, Reduced-Motion & Skip Helpers ──
   const openFov = () => (o.canvas.clientHeight > o.canvas.clientWidth ? LENS.upright : LENS.wide)
+  /** Puts the eye somewhere else: every move of it here is made here, and told (`jumped`: the Cleave is called off, #332). */
   const setPose = (atCells: readonly number[], yaw: number, pitch: number) => {
-    Object.assign(pose, { x: atCells[0] / M, y: atCells[1] / M, z: atCells[2] / M, yaw, pitch })
+    o.jumped(); Object.assign(pose, { x: atCells[0] / M, y: atCells[1] / M, z: atCells[2] / M, yaw, pitch })
   }
   const setGoing = (on: boolean) => document.documentElement.classList.toggle('entry-going', on)
 
@@ -392,7 +393,7 @@ export function createEntry(o: EntryNeeds): EntryController {
     resolvedStand = { x: spot.at[0], z: spot.at[2], yaw: spot.yaw }
     if (spot.onFoot) {
       if (o.me.on) o.me.walk(false)
-      Object.assign(pose, { x: spot.at[0] / M, y: (spot.at[1] + EYES + 2) / M, z: spot.at[2] / M, yaw: spot.yaw, pitch: spot.pitch })
+      setPose([spot.at[0], spot.at[1] + EYES + 2, spot.at[2]], spot.yaw, spot.pitch)
       o.me.view = 'behind'
       o.me.standOff = 0
       o.me.walk(true)

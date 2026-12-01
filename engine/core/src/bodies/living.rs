@@ -179,6 +179,9 @@ pub struct Live {
     /// Whether it is a figure: someone's body. It is drawn by whoever draws people, not as cells; nothing breaks
     /// it into pieces, and it breaks nothing by landing.
     pub figure: bool,
+    /// Cut, and living on (#332): fewer cells than it was made of. Told on each of its births (`BORN`, the top bit of
+    /// its count of cells), so every page, and one that joins later, draws its own cells and not the look of it whole.
+    pub carved: bool,
     /// Whether it is a ghost: it stands where it is put for a body that is moved elsewhere (someone at a page,
     /// an actor), so that what is thrown and what falls meets them. It meets bodies and not the world, goes
     /// nowhere, and what a blow would have done to it is told (`TOOK`).
@@ -272,7 +275,7 @@ impl Live {
     pub fn new() -> Live {
         Live {
             front: 0, feet: Vec::new(), grip: 1.0, power: 0.0, top: 0.0, steer: 0.0, hover: 0.0, lift: 0.0, upright: 0.0, turns: 0.0, jump: 0.0, tough: 120.0,
-            go: 0.0, turn: 0.0, rise: 0.0, side: 0.0, figure: false, ghost: false, hop: false, rolling: 0.0, rolled: 0.0, heard: HOLD, heading: 0.0, aloft: false, on: 0, quiet: 0.0, hurt: false, fall: 1.0, climb: 0.0, climbing: None, reel: 0.0, base: None, frame: None, cling: false, turning: 0, lost: 0.0, fresh: 0.0, was: [0.0; 3], jolt: 0.0,
+            go: 0.0, turn: 0.0, rise: 0.0, side: 0.0, figure: false, carved: false, ghost: false, hop: false, rolling: 0.0, rolled: 0.0, heard: HOLD, heading: 0.0, aloft: false, on: 0, quiet: 0.0, hurt: false, fall: 1.0, climb: 0.0, climbing: None, reel: 0.0, base: None, frame: None, cling: false, turning: 0, lost: 0.0, fresh: 0.0, was: [0.0; 3], jolt: 0.0,
             steer_now: 0.0, steer_rad: 0.0, prev_rolls: 0.0, long_acc: 0.0, lat_acc: 0.0,
             burnout_charge: 0.0, launch_timer: 0.0, launch_power: 0.0,
             boost_ask: false, boost_fuel: 1.0, boost_on: false, boost_cd: 0.0, air_time: 0.0, overturned: 0.0,

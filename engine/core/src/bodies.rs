@@ -3277,7 +3277,7 @@ thread_local! { pub static SPENT: std::cell::RefCell<[f64; 11]> = const { std::c
 
 /// What the solver tells whoever draws: a stream of records, each a tag, how many words follow, and the words.
 pub const EDIT: u32 = 1; // low corner (3), high corner (3), then rows of x0, x1, y, z, kind
-pub const BORN: u32 = 2; // id, cells, size (3), middle of mass (3, as floats), where it was (3), then faces (two words each)
+pub const BORN: u32 = 2; // id, cells (its top bit set: a living thing cut, `Live::carved`, #332), size (3), middle of mass (3, as floats), where it was (3), then faces (two words each)
 pub const GONE: u32 = 3; // id
 pub const DUST: u32 = 4; // where (3, as floats), kind, how much
 pub const MOVES: u32 = 5; // for each body: id, place (3 floats), turn (4 floats)
@@ -4687,8 +4687,9 @@ impl Bodies {
     }
 
     fn emit_born(&mut self, id: u32, count: usize, size: [usize; 3], com: V, born: [i32; 3], faces: Vec<u32>) {
+        let carved = self.list.iter().find(|b| b.id == id).and_then(|b| b.live.as_ref()).is_some_and(|l| l.carved);
         let mut words = Vec::with_capacity(11 + faces.len());
-        words.extend_from_slice(&[id, count as u32, size[0] as u32, size[1] as u32, size[2] as u32]);
+        words.extend_from_slice(&[id, count as u32 | (carved as u32) << 31, size[0] as u32, size[1] as u32, size[2] as u32]);
         words.extend(com.iter().map(|v| v.to_bits()));
         words.extend(born.iter().map(|&v| v as u32));
         words.extend(faces);
@@ -4788,6 +4789,9 @@ impl Bodies {
 
         self.list[idx].asleep = false;
         self.list[idx].still = 0.0;
+        if let Some(live) = self.list[idx].live.as_mut() {
+            live.carved = true;
+        }
         self.keep_joints_on(idx, old_born, old_com);
         // It lives on, cut: told as born again under its own id (the page draws it anew, and a car keeps its rider and
         // its look). It did not break: `BROKE` would tell the page it is no more (#332).
@@ -12031,6 +12035,34 @@ mod tests {
         let roof = { let b = bodies.list.iter().find(|b| b.id == id).unwrap(); add(b.pos, turn(b.rot, sub([20.5, 9.5, 8.5], b.com))) };
         assert!(bodies.carve_sphere(id, bodies.origin.told(roof), 1.0) > 0, "the roof is cut");
         assert_eq!(under(&bodies), 0, "no point under a wheel came back");
+    }
+
+    #[test]
+    fn a_living_body_cut_is_told_as_carved_on_every_birth() {
+        // #332 review: whether a car was cut was guessed by each page from a birth with fewer cells, which a page
+        // that joins later never sees with its car: it wore the uncut look. The core says it on each birth of it.
+        let mut bodies = Bodies::new();
+        let low = living::tests::level(&mut bodies);
+        let id = living::tests::car(&mut bodies, low);
+        let carved = |out: &[u32]| told_records(out, BORN).iter().filter(|r| r[0] == id).map(|r| r[1] >> 31 == 1).collect::<Vec<bool>>();
+        let reborn = |bodies: &mut Bodies| {
+            let b = bodies.list.iter().find(|b| b.id == id).unwrap();
+            let (count, size, com, born, faces) = (b.count, b.size, b.com, b.born, support::faces_of(&b.cells, b.size));
+            bodies.emit_born(id, count, size, com, born, faces);
+        };
+        bodies.out.clear();
+        reborn(&mut bodies);
+        assert_eq!(carved(&bodies.out), vec![false], "a car not cut is not told as carved");
+        bodies.out.clear();
+        let roof = { let b = bodies.list.iter().find(|b| b.id == id).unwrap(); add(b.pos, turn(b.rot, sub([20.5, 9.5, 8.5], b.com))) };
+        assert!(bodies.carve_sphere(id, bodies.origin.told(roof), 1.0) > 0);
+        assert_eq!(carved(&bodies.out), vec![true], "cut, it is told as carved");
+        let r = told_records(&bodies.out, BORN).into_iter().find(|r| r[0] == id).unwrap();
+        assert_eq!((r[1] & 0x7fff_ffff) as usize, bodies.list.iter().find(|b| b.id == id).unwrap().count, "with its count of cells under the flag");
+        // Born again for any other reason (charred), it is still carved.
+        bodies.out.clear();
+        reborn(&mut bodies);
+        assert_eq!(carved(&bodies.out), vec![true], "and stays so");
     }
 
 }

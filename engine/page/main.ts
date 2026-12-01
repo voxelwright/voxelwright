@@ -4152,7 +4152,7 @@ async function main() {
       if (first && leads && signboards && !first.engaged) void Promise.all([import('./entry.ts'), lists()]).then(([{ createEntry }, within]) => {
         let sharedWarmed = false
         entryCtrl = createEntry({
-          board: leads, boards: signboards, first, input: controls, canvas, pose, view, me, ui: realmUi, home: firstEye, alight: () => { if (alive.riding) alive.mount(null) },
+          board: leads, boards: signboards, first, input: controls, canvas, pose, view, me, ui: realmUi, home: firstEye, alight: () => { if (alive.riding) alive.mount(null) }, jumped,
           fov: () => fov, setFov: (v) => { fov = v },
           feet: (x, z) => core.feet_at(x, z),
           // Round the destination: this page's own core and the mover hold it, and the finest tiles the makers of sectors

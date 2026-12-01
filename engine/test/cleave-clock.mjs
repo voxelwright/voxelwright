@@ -104,6 +104,22 @@ test('every jump of the eye in main.ts clears the Cleave (#332)', async () => {
   assert.match(door, /onEnterChanged: \(inside\) => \{\s*jumped\(\)/, 'an interior\'s door (in and out) clears it')
 })
 
+test('every jump of the eye in the way in and the way back clears the Cleave (#332)', async () => {
+  // entry.ts and explore.ts move the eye on their own (a trip to a place, the way in to a roof, the way back home):
+  // each moves it in one place, which tells main.ts (`jumped`), and main.ts hands them its own.
+  const { readFile } = await import('node:fs/promises')
+  const main = await readFile(new URL('../page/main.ts', import.meta.url), 'utf8')
+  const entry = main.slice(main.indexOf('entryCtrl = createEntry({'), main.indexOf('entryCtrl = createEntry({') + 3000)
+  assert.match(entry, /\bjumped\b/, 'main.ts hands the way in its jump')
+  for (const file of ['entry.ts', 'explore.ts']) {
+    const src = await readFile(new URL(`../page/${file}`, import.meta.url), 'utf8')
+    const moves = [...src.matchAll(/Object\.assign\(pose, ([^\n]*)\)/g)].filter((m) => !/^\{ yaw: [^}]*\}$/.test(m[1]))
+    assert.equal(moves.length, 1, `${file} puts the eye somewhere else in one place: ${moves.map((m) => m[0]).join('; ')}`)
+    const line = src.slice(src.lastIndexOf('\n', moves[0].index) + 1, src.indexOf('\n', moves[0].index))
+    assert.match(line, /o\.jumped\(\)/, `and there it clears the Cleave (${file}: ${line.trim()})`)
+  }
+})
+
 test('a 90 ms hitch as the rings are due still sends them out, with the wind and the quake', async () => {
   const c = await made()
   c.step(1 / 60, view())
