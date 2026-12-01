@@ -79,10 +79,10 @@ const brandShare = (picture, w, logo, within = 90) => {
  * How big a logo must be on the picture from the park, CSS px. Round 3's were 24 px (X) and 58 x 16 px (LinkedIn's
  * wordmark, its letters 11 px), and the owner could not read them; round 4's marks were 45 px, which he read and
  * then asked to have about 30% smaller (Nov 21): 31 px at 1280 x 720, and the phone's to match (37 px).
- *   - A mark (X, Twitch, LinkedIn's square) is 28 px or more each way at 1280 x 720 and no more than 35: his size,
+ *   - A mark (X, Twitch, LinkedIn's square, GitHub's disc) is 28 px or more each way at 1280 x 720 and no more than 35: his size,
  *     a tenth either way.
  *   - On a phone, the owner's 47 degree lens for an upright phone (Nov 22: it holds the Pyramid, the three logos,
- *     EXPLORE, BLOG and the banner) draws them about 19 px: 17 px or more and no more than 21, a tenth either way.
+ *     EXPLORE, BLOG and the banner; and GitHub's, between Twitch and X, #305) draws them about 19 px: 17 px or more and no more than 21, a tenth either way.
  *     sf-logos.mjs reads each mark at that size. A tap is taken 20 px round a sign under a thumb (boards.ts `under`),
  *     over the 44 px a touch target should be (Apple's guidelines; WCAG 2.5.5), and each is a link by name too.
  */
@@ -97,7 +97,7 @@ const COVERED = () => {
   return { under: out, laid: laid.map((l) => `${l.name} ${Math.round(l.r.left)},${Math.round(l.r.top)} to ${Math.round(l.r.right)},${Math.round(l.r.bottom)}`), ...Object.fromEntries([['logos', (r) => r.type === 'logo'], ['boards', () => true]].map(([name, which]) => [name, b.records.filter(which).map((r) => { const w = b.where(r.id); return w && `${r.id} ${Math.round(w.x - w.wide / 2)},${Math.round(w.y - w.high / 2)} to ${Math.round(w.x + w.wide / 2)},${Math.round(w.y + w.high / 2)}` })])) }
 }
 // (A mark alone, cut out, no plate behind it: X's near-black face and its lit edge, LinkedIn's white word and its blue square, Twitch's purple and its white face.)
-const BRAND = { x: [[13, 13, 13], [255, 255, 255]], linkedin: [[255, 255, 255], [10, 102, 194]], twitch: [[145, 70, 255], [255, 255, 255]] }
+const BRAND = { x: [[13, 13, 13], [255, 255, 255]], linkedin: [[255, 255, 255], [10, 102, 194]], twitch: [[145, 70, 255], [255, 255, 255]], github: [[24, 23, 23], [255, 255, 255]] }
 /** In a page at its first view: watches it for some seconds and says what it shows (each board in the picture, the banner's cloth whole and readable, the keys' boxes) and what lies over what. */
 const COMPOSED = async (ms) => {
   const e = globalThis.engine, b = e.boards, box = (el) => { const r = el.getBoundingClientRect(); return { x0: r.left, y0: r.top, x1: r.right, y1: r.bottom } }

@@ -116,8 +116,8 @@ const grid = async (page, name) => {
     return [...out]
   }, `data:image/png;base64,${png.toString('base64')}`)
 }
-/** The boards whose own light the eggs put out (boards.ts `dark`): the two lettering boards and the three logos. */
-const LIT_BOARDS = ['blog', 'explore', 'x', 'linkedin', 'twitch']
+/** The boards whose own light the eggs put out (boards.ts `dark`): the two lettering boards and the four logos. */
+const LIT_BOARDS = ['blog', 'explore', 'x', 'linkedin', 'twitch', 'github']
 /** How light each board is in the picture now: the mean light (0 to 255) of the pixels in its box, those in the picture. */
 const boardLight = async (page, name) => {
   const boxes = await page.evaluate((ids) => Object.fromEntries(ids.map((id) => [id, globalThis.engine.boards.where(id)])), LIT_BOARDS)
