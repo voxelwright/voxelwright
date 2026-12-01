@@ -1001,5 +1001,19 @@
     "engine/mind/think.mjs": "lines:const (THOUGHT_MOST|TOGETHER_MOST)",
     "engine/page/street.ts": "lines:^const SLOW = 70|const PED_RVO_RADIUS = |const acc = effGather",
     "engine/page/main.ts": "lines:if \\(LOCAL\\?\\.street && lively && !far\\)"
+  },
+  ".agents/skills/code-craft/SKILL.md": {
+    "engine/core/Cargo.toml": "lines:^edition = |^crate-type = |^panic = |^opt-level = ",
+    "engine/tsconfig.json": "lines:\"(strict|erasableSyntaxOnly|verbatimModuleSyntax|allowJs|include)\"",
+    "engine/core/src/lib.rs": "lines:static INSTANCE: RefCell<Instance>|pub extern \"C\" fn edits_room\\(|^pub mod |^mod ",
+    "engine/page/mover.ts": "lines:^interface Core \\{|^self\\.onmessage = |^export interface Ask \\{",
+    "engine/page/main.ts": "lines:now - moverFailedAt > 2000"
+  },
+  ".agents/skills/game-math/SKILL.md": {
+    "engine/core/src/bay.rs": "lines:^//! The frame: a cell is 10 cm",
+    "engine/core/src/hash.rs": "lines:^//! Numbers that are the same|^pub fn (hash|hash3|unit|pick|noise)\\(|let \\(ux, uz\\) = ",
+    "engine/probe/gpu.ts": "lines:^export const NEAR|^export function (viewProjection|camera|chance)\\(",
+    "engine/page/neighborhood.ts": "lines:^function yawQuat\\(",
+    "engine/core/src/lib.rs": "lines:pub extern \"C\" fn living_walk\\("
   }
 }

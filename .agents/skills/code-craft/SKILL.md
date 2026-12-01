@@ -35,7 +35,7 @@ Checked against the code at `f6c6b401` (2026-12-01). The code wins if it has mov
 
 - **The Rust core** (`engine/core`): edition 2024, `crate-type = ["cdylib", "rlib"]`, no dependencies.
   `[profile.release]` sets `panic = "abort"`, `lto`, one codegen unit; it leaves `overflow-checks` and
-  `debug-assertions` at their release defaults (off). There is no `[lints]` table, no `clippy.toml` and no
+  `debug-assertions` at their release defaults (off). There is no `[lints]` table, no Clippy config file and no
   crate-level `#![deny]`/`#![allow]`. About 49,700 lines outside test modules in 37 files; `bodies.rs` alone is
   10,970 lines. 401 `#[test]`s, all unit tests inside the files; no `tests/` directory, no property-test crate.
 - **How it is checked.** CI's `engine-core` job runs `cargo test --locked` (the test profile, `opt-level = 2`,
