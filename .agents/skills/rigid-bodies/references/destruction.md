@@ -70,7 +70,7 @@ Numbers are from opened sources in [../sources.md](../sources.md) unless marked 
 | Oldest debris retired for new | any unheld, unjointed, non-living | `retire_oldest_debris` |
 | Put down regardless | `OLD = 8` s if slow, 24 s always | `Bodies::step` |
 | Support work per call | 50 000 ops | `advance` |
-| Page rubble | 4096 boxes, no readback | `avbd-rubble.ts` |
+| Page rubble | 16 slabs of 256 boxes, one burst a slab (oldest replaced); asleep sinks from 38 s, gone at 50 s; no readback | `avbd-rubble.ts` |
 
 A new source of bodies goes through `take`, `shatter` or carve so it spends the same budget; a new lifetime rule
 goes in `Bodies::step` beside the others.
@@ -92,5 +92,5 @@ What this asks of code:
   the grid are float, so a page that decided them alone would disagree.
 - Float motion may differ between a page running alone and the world process; that is fine because only one is
   believed at a time.
-- Anything a page simulates by itself (`avbd-rubble.ts` with its flat ground at the eye's height and its own
-  gravity, `crash-opening.ts`) never feeds back into collision, damage or scoring.
+- Anything a page simulates by itself (`avbd-rubble.ts` with its floor tiles sampled once
+  when a burst is thrown, `crash-opening.ts`) never feeds back into collision, damage or scoring.

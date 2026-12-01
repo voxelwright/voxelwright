@@ -717,6 +717,186 @@ pub fn top(x: i32, z: i32) -> Kind {
     surface(x, z, ground(x, z)).0
 }
 
+/// Fast analytical surface & building envelope of a procedural-city tile `(x0 + i * step, z0 + j * step)` for GPU
+/// rubble floor tiles (#332): caches block/lot lookups and evaluates smooth terrain height on a quarter-rate grid
+/// (16-cell spacing vs 700-cell shortest town wavelength, with exact fallback on steep cliffs), building zero 64³ sectors.
+pub(crate) fn rubble_tile_cols(x0: i32, z0: i32, step: i32, n: usize, out: &mut [crate::RubbleCol]) {
+    let gn = n / 4 + 1;
+    let mut g_coarse = [0i32; 33 * 33];
+    for gj in 0..gn {
+        let z = z0 + (gj as i32 * 4) * step;
+        let row = gj * gn;
+        for gi in 0..gn {
+            g_coarse[row + gi] = ground(x0 + (gi as i32 * 4) * step, z);
+        }
+    }
+
+    let mut cached_blk_key = (i32::MIN, i32::MIN);
+    let mut cached_country = false;
+    let mut cached_blk = Block::Open;
+    let mut cached_lot_key = (i32::MIN, i32::MIN, -1i32, -1i32);
+    let mut cached_house_or_tower: Option<Built> = None;
+    let mut cached_built_hi = 0i32;
+
+    for j in 0..n {
+        let z = z0 + (j as i32) * step;
+        let bz = z.div_euclid(BLOCK_Z);
+        let lz = z.rem_euclid(BLOCK_Z);
+        let gj = j >> 2;
+        let fj = (j & 3) as i32;
+        let out_row = j * n;
+        let g_row0 = gj * gn;
+        let g_row1 = if fj != 0 { (gj + 1) * gn } else { g_row0 };
+
+        for i in 0..n {
+            let x = x0 + (i as i32) * step;
+            let gi = i >> 2;
+            let fi = (i & 3) as i32;
+            let g = if fi == 0 && fj == 0 {
+                g_coarse[g_row0 + gi]
+            } else {
+                let g00 = g_coarse[g_row0 + gi];
+                let g10 = if fi != 0 { g_coarse[g_row0 + gi + 1] } else { g00 };
+                let g01 = if fj != 0 { g_coarse[g_row1 + gi] } else { g00 };
+                let g11 = if fi != 0 && fj != 0 { g_coarse[g_row1 + gi + 1] } else if fi != 0 { g10 } else { g01 };
+                let lo = g00.min(g10).min(g01.min(g11));
+                let hi = g00.max(g10).max(g01.max(g11));
+                if hi - lo <= 24 {
+                    let w00 = (4 - fi) * (4 - fj);
+                    let w10 = fi * (4 - fj);
+                    let w01 = (4 - fi) * fj;
+                    let w11 = fi * fj;
+                    (g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11 + 8) >> 4
+                } else {
+                    ground(x, z)
+                }
+            };
+
+            let bx = x.div_euclid(BLOCK_X);
+            let lx = x.rem_euclid(BLOCK_X);
+            if (bx, bz) != cached_blk_key {
+                cached_blk_key = (bx, bz);
+                cached_country = is_open(bx, bz);
+                cached_blk = if cached_country { Block::Open } else { block(bx, bz) };
+            }
+
+            let (ground_kind, kerb) = if g < SEA + 6 {
+                (kind(SAND, OWN), 0)
+            } else if cached_country {
+                (kind(GRASS, OWN), 0)
+            } else if lx < STREET || lz < STREET {
+                if lx < STREET && lz < STREET {
+                    (kind(ASPHALT, OWN), 0)
+                } else {
+                    let across = if lx < STREET { lx } else { lz };
+                    if across < PAVEMENT || across >= STREET - PAVEMENT {
+                        (kind(CONCRETE, grey(3)), 1)
+                    } else {
+                        (kind(ASPHALT, OWN), 0)
+                    }
+                }
+            } else {
+                (match cached_blk { Block::Towers => kind(CONCRETE, grey(4)), Block::Yard => kind(ASPHALT, grey(9)), _ => kind(GRASS, OWN) }, 0)
+            };
+
+            let mut col = crate::RubbleCol {
+                ground_top: g + 1 + kerb,
+                ground_kind,
+                build_lo: 0,
+                build_hi: 0,
+                build_kind: 0,
+                deck_lo: 0,
+                deck_hi: 0,
+            };
+
+            if lx >= STREET && lz >= STREET {
+                match cached_blk {
+                    Block::Homes => {
+                        let lot = (lx - STREET) / LOT_WIDE;
+                        if (0..LOTS).contains(&lot) {
+                            let row_id = if lz < BLOCK_Z / 2 { 0 } else { 1 };
+                            if (bx, bz, row_id, lot) != cached_lot_key {
+                                cached_lot_key = (bx, bz, row_id, lot);
+                                cached_house_or_tower = house(bx, bz, row_id, lot);
+                                cached_built_hi = cached_house_or_tower.map_or(0, |h| h.base + house_tall(&h));
+                            }
+                            if let Some(h) = cached_house_or_tower {
+                                if h.holds(x, z) {
+                                    col.build_lo = h.base - 30;
+                                    col.build_hi = cached_built_hi;
+                                    col.build_kind = h.wall;
+                                }
+                            }
+                        }
+                    }
+                    Block::Towers => {
+                        let lot = (lx - STREET) / TOWER_WIDE;
+                        if (0..3).contains(&lot) {
+                            let row_id = if lz < BLOCK_Z / 2 { 0 } else { 1 };
+                            if (bx, bz, row_id + 10, lot) != cached_lot_key {
+                                cached_lot_key = (bx, bz, row_id + 10, lot);
+                                cached_house_or_tower = tower(bx, bz, row_id, lot);
+                                cached_built_hi = cached_house_or_tower.map_or(0, |t| t.base + tower_tall(&t));
+                            }
+                            if let Some(t) = cached_house_or_tower {
+                                if t.holds(x, z) {
+                                    col.build_lo = t.base - 30;
+                                    col.build_hi = cached_built_hi;
+                                    col.build_kind = t.wall;
+                                }
+                            }
+                        }
+                    }
+                    Block::Yard => {
+                        let bx0 = bx * BLOCK_X;
+                        let bz0 = bz * BLOCK_Z;
+                        let (ox, oz) = (bx0 + YARD_OFFICE.0, bz0 + YARD_OFFICE.1);
+                        if x >= ox && x < ox + 120 && z >= oz && z < oz + 100 {
+                            let og = ground(ox + 60, oz + 50);
+                            col.build_lo = og - 40;
+                            col.build_hi = og + 1 + 30 * 6;
+                            col.build_kind = kind(CONCRETE, grey(4));
+                        } else {
+                            let (cx, cz) = (bx0 + YARD_CHIMNEY.0, bz0 + YARD_CHIMNEY.1);
+                            if (x - cx).abs() <= 7 && (z - cz).abs() <= 7 {
+                                let cg = ground(cx, cz);
+                                col.build_lo = cg - 8;
+                                col.build_hi = cg - 8 + 186;
+                                col.build_kind = kind(BRICK, OWN);
+                            } else {
+                                let (kx, kz) = (bx0 + YARD_STACK.0, bz0 + YARD_STACK.1);
+                                if x >= kx && x < kx + 192 && z >= kz && z < kz + 24 {
+                                    let sg = (0..3).map(|k| ground(kx + k * 66 + 30, kz + 12)).max().unwrap() + 1;
+                                    let in_bot = (0..3).any(|k| x >= kx + k * 66 && x < kx + k * 66 + 60);
+                                    let in_top = (0..2).any(|k| x >= kx + 30 + k * 66 && x < kx + 30 + k * 66 + 60);
+                                    if in_top {
+                                        col.build_lo = sg - 2;
+                                        col.build_hi = sg + 52;
+                                        col.build_kind = kind(STEEL, OWN);
+                                    } else if in_bot {
+                                        col.build_lo = sg - 2;
+                                        col.build_hi = sg + 26;
+                                        col.build_kind = kind(STEEL, OWN);
+                                    }
+                                } else {
+                                    let (px, pz) = (bx0 + YARD_CANOPY.0, bz0 + YARD_CANOPY.1);
+                                    if x >= px && x < px + 150 && z >= pz && z < pz + 80 {
+                                        let pg = ground(px + 75, pz + 40);
+                                        col.deck_lo = pg + 36;
+                                        col.deck_hi = pg + 40;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Block::Open | Block::Shore | Block::Park => {}
+                }
+            }
+            out[out_row + i] = col;
+        }
+    }
+}
+
 /// What the ground's top cell is at a column, and how many cells stand on it (a pavement is a kerb above the road).
 fn surface(x: i32, z: i32, g: i32) -> (Kind, i32) {
     let country_here = is_open(x.div_euclid(BLOCK_X), z.div_euclid(BLOCK_Z));
