@@ -147,6 +147,11 @@
     "engine/test/webkit/host.swift": "file",
     "engine/test/webkit-footprint.mjs": "lines:^export const (LIMIT_MB|BUDGET_MB)|^const GUARD_MINUTES"
   },
+  ".agents/skills/vehicle-dynamics/SKILL.md": {
+    "engine/core/src/bodies.rs": "lines:^pub const (G|STEP):|^const (STEPS|FEW_STEPS|MANY):",
+    "engine/core/src/bodies/living.rs": "lines:^const (SAG|DAMP|ROAD|STOP|HILL|GRIPS):|fn (surface_factor|inner|step|rides)\\(|GRASS \\| EARTH \\| SAND",
+    "engine/page/mover.ts": "lines:living_(motor|drive_aux)"
+  },
   ".agents/skills/village-home-stack/SKILL.md": {
     "home/package.json": [
       "dependencies.three",
