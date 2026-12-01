@@ -790,6 +790,8 @@ export interface Recorder {
   edit(edit: Omit<ReplayEdit, 't'>): void
   /** Records a structured checkpoint/annotation (used by automated & AI playtesters). */
   mark(name: string, data?: Record<string, unknown>): void
+  /** Resets jump/teleport baselines (for physics_explosion) on deliberate moves (place, summon, mount, teleport, district jump). */
+  noteTeleport(info?: { thingId?: number; target?: readonly [number, number, number] | null; reason?: string }): void
   /**
    * Begins a harness-declared stall-suppression window (e.g. screenshot capture). Players never call this.
    * Returns a numeric token for `endHold(id)`; auto-expires after `maxMs` (default 15 s) so an aborted
@@ -877,6 +879,9 @@ const HUD_CONTROL_SELECTOR = [
   '[data-panel="living"] button', '[data-panel="drive-hud"]', '[data-panel="stunts"]',
   '[data-panel="radio-yt"]',
 ].join(', ')
+
+const DELIBERATE_MOVE_EVENTS = new Set(['summon', 'mount', 'dismount', 'teleport', 'visit', 'district', 'district_jump', 'reset'])
+const wrappedAliveListeners = new WeakMap<object, Set<(info: { thingId?: number; target?: readonly [number, number, number] | null; reason: string }) => void>>()
 
 export function createRecorder(deps: RecorderDeps): Recorder {
   const sessionId = `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
@@ -977,7 +982,61 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   let solidElapsed = 0
   let flippedElapsed = 0
   let lastRidePos: { id: number; at: [number, number, number] } | null = null
+  let clockNow = 0
+  const pendingPlaces = new Map<number, { target: [number, number, number] | null; expiresAt: number }>()
+  let untargetedTeleportUntil = -Infinity
   const overlapStreak = new Map<string, number>()
+
+  const noteTeleport = (info?: { thingId?: number; target?: readonly [number, number, number] | null; reason?: string }) => {
+    const tNow = clockNow > 0 ? clockNow : performance.now()
+    const rid = deps.alive.riding?.id
+    const targetId = info?.thingId ?? rid
+    if (info?.thingId === undefined || info.thingId === rid || !rid) {
+      lastRidePos = null
+      flippedElapsed = 0
+      stuck.origin = null
+      stuck.elapsed = 0
+      solidElapsed = 0
+      lastDistAt = null
+    }
+    const target: [number, number, number] | null =
+      info?.target && info.target.length >= 3 && info.target.every(Number.isFinite)
+        ? [info.target[0], info.target[1], info.target[2]]
+        : null
+    if (targetId) {
+      pendingPlaces.set(targetId, { target, expiresAt: tNow + 1500 })
+    } else {
+      untargetedTeleportUntil = Math.max(untargetedTeleportUntil, tNow + 1500)
+    }
+  }
+
+  // Passively observe deliberate `alive.place()` and `alive.mount()` calls without mutating living.ts.
+  if (deps.alive && typeof deps.alive === 'object') {
+    let listeners = wrappedAliveListeners.get(deps.alive)
+    if (!listeners) {
+      listeners = new Set()
+      wrappedAliveListeners.set(deps.alive, listeners)
+      const aliveObj = deps.alive as unknown as {
+        place?: (thing: { id: number }, at: readonly [number, number, number], rot: readonly [number, number, number, number]) => void
+        mount?: (thing: { id: number } | null) => void
+      }
+      if (typeof aliveObj.place === 'function') {
+        const origPlace = aliveObj.place
+        aliveObj.place = function (thing, at, rot) {
+          for (const fn of listeners!) fn({ thingId: thing?.id, target: at, reason: 'place' })
+          return origPlace.call(this, thing, at, rot)
+        }
+      }
+      if (typeof aliveObj.mount === 'function') {
+        const origMount = aliveObj.mount
+        aliveObj.mount = function (thing) {
+          for (const fn of listeners!) fn({ thingId: thing?.id, target: null, reason: 'mount' })
+          return origMount.call(this, thing)
+        }
+      }
+    }
+    listeners.add((info) => noteTeleport(info))
+  }
 
   let inputLockupPose: [number, number, number] | null = null
   let inputLockupElapsed = 0
@@ -1582,7 +1641,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   }
 
   // Fast 10 Hz vehicle invariants (overlap / tunneling, 5-point building clipping, floating/sunk, flipped, explosion)
-  const checkVehiclesFast = (fastDt: number, cars: VehicleSnap[]) => {
+  const checkVehiclesFast = (fastDt: number, cars: VehicleSnap[], now: number) => {
       const riding = deps.alive.riding
       const rw = riding ? deps.alive.where(riding) : null
 
@@ -1619,20 +1678,43 @@ export function createRecorder(deps: RecorderDeps): Recorder {
             4000,
           )
         }
+        const pending = pendingPlaces.get(riding.id)
+        if (pending && now > pending.expiresAt) pendingPlaces.delete(riding.id)
+        const activePending = pendingPlaces.get(riding.id)
         if (lastRidePos && lastRidePos.id === riding.id && fastDt > 0 && fastDt < 0.25) {
           const jump = Math.hypot(rw.at[0] - lastRidePos.at[0], rw.at[1] - lastRidePos.at[1], rw.at[2] - lastRidePos.at[2])
           if (jump > 200) { // > 20 m in <= 0.1 s = > 720 km/h instantaneous teleport/launch
-            pushAnomaly(
-              'physics_explosion',
-              'critical',
-              `Vehicle "${riding.name}" jumped ${(jump / 10).toFixed(1)} m in ${Math.round(fastDt * 1000)} ms`,
-              { id: riding.id, name: riding.name, jumpCells: r1(jump), dtMs: Math.round(fastDt * 1000), from: lastRidePos.at.map(r1), to: rw.at.map(r1) },
-              rw.at,
-              `physics_explosion:jump:${riding.id}`,
-              4000,
+            const matchesTargeted = Boolean(
+              activePending
+              && (activePending.target === null
+                || Math.hypot(rw.at[0] - activePending.target[0], rw.at[1] - activePending.target[1], rw.at[2] - activePending.target[2]) <= Math.max(250, jump * 0.5)),
             )
+            const matchesUntargeted = !activePending && now <= untargetedTeleportUntil
+            if (matchesTargeted) {
+              pendingPlaces.delete(riding.id)
+            } else if (matchesUntargeted) {
+              untargetedTeleportUntil = -Infinity
+            } else {
+              pushAnomaly(
+                'physics_explosion',
+                'critical',
+                `Vehicle "${riding.name}" jumped ${(jump / 10).toFixed(1)} m in ${Math.round(fastDt * 1000)} ms`,
+                { id: riding.id, name: riding.name, jumpCells: r1(jump), dtMs: Math.round(fastDt * 1000), from: lastRidePos.at.map(r1), to: rw.at.map(r1) },
+                rw.at,
+                `physics_explosion:jump:${riding.id}`,
+                4000,
+              )
+            }
           }
         }
+        if (activePending?.target) {
+          const toTarget = Math.hypot(rw.at[0] - activePending.target[0], rw.at[1] - activePending.target[1], rw.at[2] - activePending.target[2])
+          if (toTarget <= 120) pendingPlaces.delete(riding.id)
+        } else if (activePending && !lastRidePos) {
+          // Synchronous untargeted teleport/mount already observed at its new pose; clear pending so a subsequent real jump fires.
+          pendingPlaces.delete(riding.id)
+        }
+        if (!lastRidePos && now <= untargetedTeleportUntil) untargetedTeleportUntil = -Infinity
         lastRidePos = { id: riding.id, at: [rw.at[0], rw.at[1], rw.at[2]] }
       } else {
         flippedElapsed = 0
@@ -2092,10 +2174,12 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         }
       }
 
+      clockNow = now
       // Track vehicle mount / dismount transitions
       const riding = deps.alive.riding
       const rid = riding?.id ?? 0
       if (rid !== lastRidingId) {
+        lastRidePos = null
         if (rid && riding) {
           drivenIds.add(rid)
           const w = deps.alive.where(riding)
@@ -2124,7 +2208,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         if (wantFast) {
           const fastDt = lastFastMs > 0 ? Math.min(0.5, (now - lastFastMs) / 1000) : dt
           lastFastMs = now
-          checkVehiclesFast(fastDt, cars)
+          checkVehiclesFast(fastDt, cars, now)
         }
         if (wantKey) {
           const watchDt = lastWatchMs > 0 ? Math.min(1, (now - lastWatchMs) / 1000) : dt
@@ -2248,8 +2332,11 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     },
 
     event(kind, data) {
+      if (DELIBERATE_MOVE_EVENTS.has(kind)) noteTeleport({ reason: kind })
       pushEvent(kind, data)
     },
+
+    noteTeleport,
 
     edit(e) {
       if (!enabled) return
@@ -2259,6 +2346,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       }
       if (e.op === 'reset') {
         resetCount++
+        noteTeleport({ reason: 'reset' })
         pedTrack.clear()
         pedOverlapStreak.clear()
         lastPedCheckCenter = null
@@ -2537,6 +2625,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       solidElapsed = 0
       flippedElapsed = 0
       lastRidePos = null
+      pendingPlaces.clear()
+      untargetedTeleportUntil = -Infinity
       inputLockupPose = null
       inputLockupElapsed = 0
       stuckThumbAt = null

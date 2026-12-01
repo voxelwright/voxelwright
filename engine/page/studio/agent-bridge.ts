@@ -335,6 +335,7 @@ export function createAgentBridge(opts: {
   }
 
   const teleportToBookmark = (b: GameBookmark) => {
+    engine.recorder?.noteTeleport?.({ reason: 'teleport' })
     if (engine.alive?.riding) engine.alive.mount(null)
     if (b.mode === 'flying' && engine.me?.on) engine.me.walk(false)
     engine.pose.x = b.at[0]

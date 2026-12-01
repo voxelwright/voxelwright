@@ -549,6 +549,8 @@ export interface Street {
     readonly reactions: { honks: number; shouts: number; filmers: number; yellers: number }
     triggerStuck(kind?: 'intersection' | 'narrow', serviceId?: string): { id: number; serviceId: string; serviceName: string; kind: 'intersection' | 'narrow'; x: number; y: number; z: number; heading: number } | null
   }
+  /** Whether `(x, z)` with half-width `half` (cells) intrudes into any streetcar or cable-car track envelope. */
+  inTrack(x: number, z: number, half?: number): boolean
   /** The roads near a place, for a driver to follow (the checks). */
   roads(x: number, z: number, r: number): { key: string; name: number; lanes: number; flags: number; next: string[]; line: number[]; open: boolean | null }[]
   /** Vehicles near a place: where each stands, which way it heads, and what it is (`id` is its own for as long as it is there). */
@@ -663,6 +665,44 @@ export function overlapsLiveVehicle(
   return false
 }
 
+/** Streetcar track half-width in 10 cm cells (2.7 m wide streetcar + 25 cm clearance margin). */
+export const TRAM_TRACK_HALF = 16
+/** Cable-car track half-width in 10 cm cells (2.6 m wide cable car + 20 cm clearance margin). */
+export const CABLE_TRACK_HALF = 15
+
+/**
+ * Pure check: whether a circle of radius `half` (10 cm cells) at `(x, z)` intrudes into any
+ * streetcar or cable-car track polyline envelope (`track.half ?? defaultTrackHalf`).
+ */
+export function inTrackEnvelope(
+  x: number,
+  z: number,
+  half: number,
+  tracks: readonly { p: ArrayLike<number>; box?: readonly [number, number, number, number]; half?: number }[],
+  defaultTrackHalf = TRAM_TRACK_HALF,
+): boolean {
+  for (let ti = 0; ti < tracks.length; ti++) {
+    const tr = tracks[ti]
+    const lim = half + (tr.half ?? defaultTrackHalf)
+    if (tr.box) {
+      if (x < tr.box[0] - lim || x > tr.box[2] + lim || z < tr.box[1] - lim || z > tr.box[3] + lim) continue
+    }
+    const lim2 = lim * lim
+    const p = tr.p
+    for (let i = 0; i + 3 < p.length; i += 2) {
+      const ax = p[i], az = p[i + 1], bx = p[i + 2] - ax, bz = p[i + 3] - az
+      const l2 = bx * bx + bz * bz
+      if (l2 < 1e-6) continue
+      let t = ((x - ax) * bx + (z - az) * bz) / l2
+      if (t < 0) t = 0
+      else if (t > 1) t = 1
+      const dx = x - (ax + bx * t), dz = z - (az + bz * t)
+      if (dx * dx + dz * dz < lim2) return true
+    }
+  }
+  return false
+}
+
 export function street(o: {
   /** Where the life files (`life/index.json`) and the kept vehicles (`cars/index.json`) are. */
   life: URL; cars: URL
@@ -731,11 +771,29 @@ export function street(o: {
   const heads: ({ key: string; x: number; z: number; piece: Piece | null; shown: string; curbed?: boolean } | null)[] = [], headGrid = new Map<number, number[]>()
   const GRID = 1000
   const roadGrid = new Map<number, Road[]>(), slotGrid = new Map<number, number[]>()
+  type TrackEntry = { p: Ring; half: number; box: readonly [number, number, number, number] }
+  const trackGrid = new Map<number, TrackEntry[]>()
+  let trackGen = 0
+  let parkedTrackGen = 0
   const cell = (gx: number, gz: number) => gx * 100003 + gz
   const file = (grid: Map<number, unknown[]>, x0: number, z0: number, x1: number, z1: number, v: unknown, keysOut?: Set<number>) => {
     for (let gx = Math.floor(x0 / GRID); gx <= Math.floor(x1 / GRID); gx++) for (let gz = Math.floor(z0 / GRID); gz <= Math.floor(z1 / GRID); gz++) { const k = cell(gx, gz); let l = grid.get(k); if (!l) grid.set(k, l = []); l.push(v); if (keysOut) keysOut.add(k) }
   }
   const box = (p: Ring) => { let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity; for (let i = 0; i < p.length; i += 2) { x0 = Math.min(x0, p[i]); x1 = Math.max(x1, p[i]); z0 = Math.min(z0, p[i + 1]); z1 = Math.max(z1, p[i + 1]) } return [x0, z0, x1, z1] as const }
+  const rebuildTrackGrid = () => {
+    trackGrid.clear()
+    trackGen++
+    const addTracks = (list: readonly Line[], half: number) => {
+      for (const l of list) {
+        if (l.p.length < 4) continue
+        const b = box(l.p)
+        const entry: TrackEntry = { p: l.p, half, box: b }
+        file(trackGrid, b[0] - 50, b[1] - 50, b[2] + 50, b[3] + 50, entry)
+      }
+    }
+    addTracks(tramLines, TRAM_TRACK_HALF)
+    addTracks(lines, CABLE_TRACK_HALF)
+  }
   let index: { life: Record<string, { path: string }>; transit?: { path: string } } | null = null
   /** The streetcar lines (life/transit.json), each a route's pieces of track in its order: driven, stopping at lights and behind cars. */
   const tramLines: (Line & { lights: { s: number; node: number; dx: number; dz: number }[] })[] = []
@@ -956,6 +1014,7 @@ export function street(o: {
       const l = line(pts, 0)
       if (l.len > 3000) lines.push({ ...l, seed: mix(Math.round(pts[0]), Math.round(pts[1])), lights: [] })
     }
+    rebuildTrackGrid()
   }
   const squareOf = (name: string) => { const [e, n] = name.split('_').map((v) => Number(v) * 1000); return [(e - 500000) * 10, (4250000 - n - 1000) * 10, (e + 1000 - 500000) * 10, (4250000 - n) * 10] }
   /** Life files on their way: at most `LIFE_AT_ONCE` (#81), the nearest the eye first, so a jump across the city does not ask for a dozen at once. */
@@ -1126,6 +1185,7 @@ export function street(o: {
           busPieces.push({ keys: p.roads, stops: p.stops, seed, apart: (/muni/i.test(b.operator) ? 8 : 20) * 60 * 70, kind: b.kind === 'trolleybus' ? 'trolley' : 'bus', hours: b.hours, ref: b.ref })
         }
         for (const r of roads.values()) r.railShift = undefined
+        rebuildTrackGrid()
         routed = true
       }, () => {})
     }, () => {})
@@ -3107,9 +3167,17 @@ export function street(o: {
         settle(c, true)
         // Not on a roof, in an unloaded hole, or on a stair (the footing there is not the street's), and not in what the survey left standing at the kerb.
         if (Math.abs(c.y + (m.looks[0]?.low[1] ?? 0) - g) > 8 || Math.abs(c.pitch) > 0.25 || Math.abs(c.roll ?? 0) > 0.22) { if (isFine) gone.add(i); continue }
-        // Never in a lane: no part of it where a lane's cars go (by the lanes as traffic keeps them, laneOff).
-        if (inLane(s.x, s.z, m.wide / 2)) { gone.add(i); inLanes++; continue }
+        // Never in a road lane or a streetcar / cable-car track envelope (#304).
+        if (inLane(s.x, s.z, m.wide / 2) || carInTrack(s.x, s.z, s.yaw, m.long, m.wide)) { gone.add(i); inLanes++; continue }
         parked.set(i, c)
+      }
+    }
+    if (parkedTrackGen !== trackGen) {
+      parkedTrackGen = trackGen
+      for (const [i, c] of parked) {
+        if (!c.thing && !c.waking && carInTrack(c.x, c.z, c.heading, c.model.long, c.model.wide)) {
+          hide(c); parked.delete(i); gone.add(i); inLanes++
+        }
       }
     }
     for (const [i, c] of parked) if (!seen.has(i) && !c.thing) { if (c.waking) { c.evicted = true; pending.delete(c) } hide(c); parked.delete(i) }
@@ -3354,8 +3422,25 @@ export function street(o: {
   /** Whether cars may go along a road: not where its line runs under a roof (a tunnel, or a building over it: the footing there is the roof's). */
   /** How many roads may be looked over in a frame: each costs a few dozen questions of the land. Unknown, a road is not taken this frame. */
   let probes = 0
-  /** Whether something this wide (half its width, cells) standing at a place reaches into any ground-level road's lanes. */
+  /** Whether `(x, z)` with half-width `half` (cells) intrudes into any streetcar or cable-car track envelope. */
+  const inTrack = (x: number, z: number, half = 10) => {
+    if (!trackGrid.size) return false
+    const list = trackGrid.get(cell(Math.floor(x / GRID), Math.floor(z / GRID)))
+    return Boolean(list && inTrackEnvelope(x, z, half, list))
+  }
+  /** Checks a car's full capsule (center + front/rear bumpers) against streetcar and cable-car track envelopes. */
+  const carInTrack = (x: number, z: number, yaw: number, long: number, wide: number) => {
+    if (!trackGrid.size) return false
+    const halfW = wide * 0.5
+    if (inTrack(x, z, halfW)) return true
+    const reach = Math.max(0, long * 0.5 - halfW)
+    if (reach < 2) return false
+    const fx = Math.cos(yaw) * reach, fz = Math.sin(yaw) * reach
+    return inTrack(x + fx, z + fz, halfW) || inTrack(x - fx, z - fz, halfW)
+  }
+  /** Whether something this wide (half its width, cells) standing at a place reaches into any ground-level road's lanes or rail tracks. */
   const inLane = (x: number, z: number, half: number) => {
+    if (inTrack(x, z, half)) return true
     for (const r of roadGrid.get(cell(Math.floor(x / GRID), Math.floor(z / GRID))) ?? []) {
       // Overhead elevated viaducts/bridges and underground tunnels never occupy ground-level street parking lanes (#249).
       if (r.layer > 0 || r.bridge || r.tunnel || r.layer < 0) continue
@@ -5975,6 +6060,9 @@ export function street(o: {
           return { id: target.id, serviceId: actualSvc.id, serviceName: actualSvc.name, kind, x: target.x, y: target.y, z: target.z, heading: target.heading }
         },
       }
+    },
+    inTrack(x, z, half = 10) {
+      return inTrack(x, z, half)
     },
     roads(x, z, r) {
       const out: ReturnType<Street['roads']> = []
