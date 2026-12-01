@@ -165,12 +165,15 @@ fn an_island_that_is_woken_meets_itself_and_the_road_in_the_step_it_wakes() {
 fn someone_standing_on_a_block_does_not_keep_it_a_body() {
     let mut bodies = Bodies::new();
     level(&mut bodies);
-    let block = body(&mut bodies, [12, 4, 12], CONCRETE, [X, ROAD, Z]);
-    let walker = person(&mut bodies, [X + 4, ROAD + 4 + 7, Z + 4], 45.0);
+    // A metre high: their legs, which look for the world alone, do not reach the road through it.
+    let block = body(&mut bodies, [12, 10, 12], CONCRETE, [X, ROAD, Z]);
+    let walker = person(&mut bodies, [X + 4, ROAD + 10, Z + 4], 45.0);
+    steps(&mut bodies, 3);
+    assert!(has(&bodies, block) && bodies.touches.iter().any(|t| t.b != NONE), "they are on the block from the first, while it is a body yet");
     steps(&mut bodies, 600);
-    assert!(!has(&bodies, block) && any_solid(&mut bodies, [X, ROAD, Z], [X + 12, ROAD + 4, Z + 12]), "the block is cells of the world again, with someone standing on it");
+    assert!(!has(&bodies, block) && any_solid(&mut bodies, [X, ROAD, Z], [X + 12, ROAD + 10, Z + 12]), "the block is cells of the world again, with someone standing on it");
     let stood = spot(&bodies, walker)[1];
-    assert!(stood > (ROAD + 4 + 7) as f32 && stood < (ROAD + 4 + 20) as f32 && the(&bodies, walker).asleep, "and they stand on it, at rest (at {stood:.1}, asleep: {})", the(&bodies, walker).asleep);
+    assert!(stood > (ROAD + 10 + 7) as f32 && stood < (ROAD + 10 + 20) as f32 && the(&bodies, walker).asleep, "and they stand on it, at rest (at {stood:.1}, asleep: {})", the(&bodies, walker).asleep);
 }
 
 /// A parked car with a rope to it sleeps, and so does a crate that sleeps in place hung from a rope, once it hangs
@@ -219,9 +222,9 @@ fn what_swings_a_little_on_a_rope_is_not_stopped_off_hanging_straight() {
     }
 }
 
-/// Someone moved from elsewhere (a ghost) who shifts about beside a parked car, never in it, leaves it asleep: every
-/// time they are put somewhere the car is not woken, and nothing is left waiting for the solver. And one who is
-/// put again where they stand wakes nothing even against it.
+/// Someone moved from elsewhere (a ghost) who shifts about against a parked car's side, inside the box round it
+/// but in none of its cells (its wheels stand out a cell past its shell), leaves it asleep: every time they are put
+/// somewhere the car is not woken, and nothing is left waiting for the solver.
 #[test]
 fn a_ghost_that_fidgets_by_a_parked_car_leaves_it_asleep() {
     let mut bodies = Bodies::new();
@@ -231,11 +234,13 @@ fn a_ghost_that_fidgets_by_a_parked_car_leaves_it_asleep() {
     steps(&mut bodies, 300);
     assert!(the(&bodies, id).asleep && bodies.busy() == 0, "the car is parked and asleep");
     let at = spot(&bodies, id);
-    // A cell clear of its side, and from there a cell either way along it and half a cell nearer and further.
+    // Half a cell off its shell amidships, and from there a cell either way along it and up to a cell further off.
     let mut stepped = 0;
     for k in 0..240 {
         let shift = [(k % 7) as f32 * 0.3 - 0.9, 0.0, (k % 5) as f32 * 0.2];
-        assert!(bodies.place(ghost, [at[0] + shift[0], at[1] + 2.0, at[2] + 12.5 + shift[2]], [0.0, 0.0, 0.0, 1.0]));
+        assert!(bodies.place(ghost, [at[0] + shift[0], at[1] + 2.0, at[2] + 9.9 + shift[2]], [0.0, 0.0, 0.0, 1.0]));
+        let (g, c) = (the(&bodies, ghost).aabb(), the(&bodies, id).aabb());
+        assert!(k % 5 > 3 || g.intersects(&c), "the ghost's box reaches into the car's");
         bodies.out.clear();
         bodies.advance(1.0 / 60.0);
         stepped += bodies.steps;

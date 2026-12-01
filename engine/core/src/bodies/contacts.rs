@@ -941,6 +941,10 @@ fn what_a_resting_scene_costs() {
         let driven = car(&mut bodies, [low[0] - 200, low[1], low[2] + 120]);
         let passing = timed(&mut bodies, 360, Some(driven));
         eprintln!("coming to rest: {:.4} ms a call (p95 {:.4}); all asleep ({awake} awake after 4 s): {:.4} (p95 {:.4}); one car driven past: {:.4} (p95 {:.4})", settling.0, settling.1, quiet.0, quiet.1, passing.0, passing.1);
+        // And what asking whether anything sleeps with nothing under it costs, with all 221 there.
+        let start = std::time::Instant::now();
+        let hanging = bodies.asleep_unsupported();
+        eprintln!("asleep_unsupported: {hanging} of {} bodies, {:.4} ms", bodies.list.len(), start.elapsed().as_secs_f64() * 1000.0);
         let now = [settling.0, settling.1, quiet.0, quiet.1, passing.0, passing.1];
         best = Some(best.map_or(now, |b| [0, 1, 2, 3, 4, 5].map(|k| b[k].min(now[k]))));
     }
