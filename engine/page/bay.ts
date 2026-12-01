@@ -318,7 +318,7 @@ export const BUDGETS = {
     maxBodies: 48,
     maxFires: 1_200,
     maxFineKept: 2,
-    maxStreetFaces: 24,
+    maxStreetFaces: 96,
     streetRadius: 4_500,
     maxStreetSquares: 6,
     namesKept: 8,

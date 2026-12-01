@@ -427,28 +427,32 @@ async function runOwnerDrive(page, { durationSec, seed, districts, onProgress, o
 
     const unstickOntoRoad = (car, cx, cz, goalX, goalZ) => {
       refreshRoads(cx, cz, true)
+      const solid = (x, y, z) => { const k = e.kind(x, y, z) & 15; return k !== 0 && k !== 5 }
       const goalAng = Math.atan2(goalZ - cz, goalX - cx)
       let best = null, bestScore = -Infinity
       for (const r of state.roads) {
+        if (r.key === state.currentRoadKey) continue
         const x0 = r.line[0], z0 = r.line[1], x1 = r.line[2], z1 = r.line[3]
         const seg = Math.hypot(x1 - x0, z1 - z0)
-        if (seg < 120) continue
+        if (seg < 150) continue
         const d = Math.hypot(x0 - cx, z0 - cz)
-        if (d < 80 || d > 900) continue
+        if (d < 120 || d > 1200) continue
         const dx = (x1 - x0) / seg, dz = (z1 - z0) / seg
-        const tx = Math.round(x0 + dx * 40 - dz * 16.5), tz = Math.round(z0 + dz * 40 + dx * 16.5)
+        const tx = Math.round(x0 + dx * 45 - dz * 16.5), tz = Math.round(z0 + dz * 45 + dx * 16.5)
         const gy = Math.round(e.ground(tx / 10, tz / 10) * 10)
-        if (gy <= -25) continue
+        if (gy <= -25 || solid(tx, gy + 12, tz)) continue
         const align = Math.cos(wrapAngle(Math.atan2(dz, dx) - goalAng))
-        const score = align * 1.5 - d / 500
+        const score = align * 1.5 - d / 600 + (state.visitedRoads.has(r.key) ? -0.8 : 0.4)
         if (score > bestScore) { bestScore = score; best = { x: tx, y: gy + 8, z: tz, heading: Math.atan2(dz, dx), key: r.key } }
       }
       if (!best) return false
       const own = [0, Math.PI, -Math.PI / 2, Math.PI / 2][car.motor.front] ?? 0
       const q = own - best.heading
       e.alive.place(car, [best.x, best.y, best.z], [0, Math.sin(q / 2), 0, Math.cos(q / 2)])
-      e.alive.kick(car, [Math.cos(best.heading) * 280, 0, Math.sin(best.heading) * 280])
+      e.alive.kick(car, [Math.cos(best.heading) * 320, 0, Math.sin(best.heading) * 320])
       state.currentRoadKey = best.key
+      state.visitedRoads.add(best.key)
+      state.lastPos = [best.x, best.z]
       state.unsticks++
       state.stuckS = 0
       state.recoverTries = 0

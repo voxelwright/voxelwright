@@ -2377,14 +2377,31 @@ export function street(o: {
   const faces = new Map<string, Born | 'asked'>()
   const trimFaces = () => {
     const cap = BUDGET.maxStreetFaces
-    if (!Number.isFinite(cap) || faces.size <= cap) return
+    if (!Number.isFinite(cap)) return
+    const heavyCap = DEVICE === 'phone' ? 12 : Math.floor(cap / 3)
+    const isHeavy = (v: Born) => v.faces.byteLength + (v.smooth?.byteLength ?? 0) >= 262_144
     const active = new Set<string>()
-    for (const c of drawn) if (c.shown) active.add(c.shown)
-    for (const c of pending.keys()) if (c.shown) active.add(c.shown)
-    for (const [k, v] of faces) {
-      if (faces.size <= cap) break
-      if (v === 'asked' || active.has(k)) continue
-      faces.delete(k)
+    for (const c of drawn) if (c.shown) active.add(`${c.model.id}/${c.paint}/${c.shown}`)
+    for (const c of pending.keys()) {
+      if (c.shown) active.add(`${c.model.id}/${c.paint}/${c.shown}`)
+      for (const { i } of wakeParts(c.model, true)) active.add(`${c.model.id}/${c.paint}/${i}`)
+    }
+    let heavyCount = 0
+    for (const v of faces.values()) if (v !== 'asked' && isHeavy(v)) heavyCount++
+    if (heavyCount > heavyCap) {
+      for (const [k, v] of faces) {
+        if (heavyCount <= heavyCap) break
+        if (v === 'asked' || !isHeavy(v) || active.has(k)) continue
+        faces.delete(k)
+        heavyCount--
+      }
+    }
+    if (faces.size > cap) {
+      for (const [k, v] of faces) {
+        if (faces.size <= cap) break
+        if (v === 'asked' || active.has(k)) continue
+        faces.delete(k)
+      }
     }
   }
   // Had only while a look is owed (lent.ts): its core was left holding 111 MB once the street's looks were made.
