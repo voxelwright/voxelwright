@@ -1020,8 +1020,6 @@ export function createAiAudio(
     return true
   }
 
-  const SFX_LATE_WINDOW_MS = 350
-
   const startSfxBuffer = (buf: AudioBuffer, o: AiSfxPlay) => {
     const src = context.createBufferSource()
     src.buffer = buf
@@ -1099,19 +1097,13 @@ export function createAiAudio(
       }
       if (!buf) {
         if (failed.has(file) || context.state !== 'running') return false
-        // On phones decode only the selected variation lazily; desktop/tablet warm all variations of the cue.
-        const load = loadBuffer(file)
+        // Warm lazily in the background and return false so `sound.ts` plays the AudioWorklet synth fallback for this
+        // hit immediately (never silent on slow decodes and never double-played late, #255).
+        void loadBuffer(file)
         if (DEVICE !== 'phone') {
           for (const f of entry.files) if (f !== file) void loadBuffer(f)
         }
-        const askedAt = performance.now()
-        const snapshot: AiSfxPlay = { ...o }
-        void load.then((decoded) => {
-          if (!decoded || mode !== 'ai' || context.state !== 'running') return
-          if (performance.now() - askedAt > SFX_LATE_WINDOW_MS) return
-          startSfxBuffer(decoded, snapshot)
-        })
-        return true
+        return false
       }
     }
 

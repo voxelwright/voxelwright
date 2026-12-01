@@ -54,8 +54,9 @@ globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} }
 const { BUDGET, BUDGETS, DEVICE, TIER } = await import('../page/bay.ts')
 const { SET, BUS } = await import('../page/sound/dsp.ts')
 const { createAiAudio } = await import('../page/sound/ai.ts')
+const { farBandReserve, planFarFetches } = await import('../page/far.ts')
 const { car, living } = await import('../page/living.ts')
-const { farSquaresToEvict, overlapsLiveVehicle, slotKey, street } = await import('../page/street.ts')
+const { TRAFFIC_DRAWN, TRAFFIC_DRIVEN, farSquaresToEvict, overlapsLiveVehicle, slotKey, street } = await import('../page/street.ts')
 
 const failures = []
 const check = (ok, what) => {
@@ -80,6 +81,7 @@ console.log('\n1. B3 & N4: Phone 16 MB audio LRU and conditional radio track pre
     'sfx/hit_brick.mp3': 0.52,
     'sfx/hit_concrete.mp3': 0.56,
     'sfx/car_door.mp3': 0.6,
+    'sfx/cold_hit.mp3': 0.45,
     'radio/fillmore.mp3': 169.91, // ~62 MB > 16 MB phone cap
     'radio/short_a.mp3': 5.0,  // ~1.83 MB
     'radio/short_b.mp3': 5.0,  // ~1.83 MB -> fits alongside short_a in 16 MB
@@ -120,6 +122,7 @@ console.log('\n1. B3 & N4: Phone 16 MB audio LRU and conditional radio track pre
       hit_brick: { files: ['sfx/hit_brick.mp3'], duration: durations['sfx/hit_brick.mp3'] },
       hit_concrete: { files: ['sfx/hit_concrete.mp3'], duration: durations['sfx/hit_concrete.mp3'] },
       world_car_door: { files: ['sfx/car_door.mp3'], duration: durations['sfx/car_door.mp3'] },
+      cold_hit: { files: ['sfx/cold_hit.mp3'], duration: durations['sfx/cold_hit.mp3'] },
     },
   }
 
@@ -251,6 +254,30 @@ console.log('\n1. B3 & N4: Phone 16 MB audio LRU and conditional radio track pre
         const maxDecode = Math.max(...cueDecodes)
         check(returnedTrue >= 18 && actualPlayed >= 18 && maxDecode === 1,
           `N-B1 (${mode}, ${cues.length} cues): alternating SFX never thrashes (returned=${returnedTrue}/20, played=${actualPlayed}/20, decodes=${JSON.stringify(cueDecodes)})`)
+      }
+    }
+
+    // S3 (#255): playSfx returns false while decoding (so sound.ts plays synth fallback immediately), never double-plays
+    // late after decode finishes (whether fast or >350 ms), and plays AI audio on subsequent hits once decoded.
+    {
+      for (const delayMs of [10, 420]) {
+        const delayedCtx = {
+          ...fakeCtx,
+          async decodeAudioData(ab) {
+            await new Promise((r) => setTimeout(r, delayMs))
+            const rel = dec.decode(new Uint8Array(ab))
+            const secs = durations[rel] ?? 1
+            return { rel, length: Math.round(secs * sr), numberOfChannels: 2, duration: secs }
+          },
+        }
+        const aiS3 = createAiAudio(delayedCtx, { manifestUrl: 'http://local.test/ai/manifest.json' })
+        await aiS3.ready
+        const firstHit = aiS3.playSfx('cold_hit', { gain: 1, pan: 0, lp: 20000, when: 0, bus: BUS.world, size: 1, force: 1 })
+        check(firstHit === false, `S3 (${delayMs}ms decode): cold playSfx returns false so synth fallback plays immediately`)
+        await new Promise((r) => setTimeout(r, delayMs + 40))
+        check(aiS3.stats.sfxPlayed === 0, `S3 (${delayMs}ms decode): decoded sample does NOT double-play late after synth fallback (sfxPlayed=${aiS3.stats.sfxPlayed})`)
+        const secondHit = aiS3.playSfx('cold_hit', { gain: 1, pan: 0, lp: 20000, when: 0, bus: BUS.world, size: 1, force: 1 })
+        check(secondHit === true && aiS3.stats.sfxPlayed === 1, `S3 (${delayMs}ms decode): warmed second hit plays AI sample immediately (returned=${secondHit}, sfxPlayed=${aiS3.stats.sfxPlayed})`)
       }
     }
   } finally {
@@ -649,9 +676,200 @@ console.log('\n3. N-S2 & N-S3: Real street() eviction + reload (no duplicates, n
       check(bAfter.length === 1 && n3Pieces.size === 1 && (st3.debug.orphanedDrawn ?? 0) === 0,
         `N-S3: evicted in-flight wake left NO ghost car and did NOT clobber sqB's parked slot (bParked=${bAfter.length}, pieces=${n3Pieces.size}, orphanedDrawn=${st3.debug.orphanedDrawn ?? 0})`)
     }
+
+    // S4 (#255): On phones, moving traffic stays inside nearMain's ±200 m L1 ground window, and any vehicle crossing
+    // unloaded ground (`ground_at <= -25` / `BED = -30`) holds its last good height instead of sinking to `-29` or popping.
+    console.log('\n6. S4: Phone moving traffic ground bounds and unloaded-ground height hold')
+    {
+      check(TRAFFIC_DRIVEN <= 2000 && TRAFFIC_DRAWN <= 2000,
+        `S4: phone moving traffic bounds stay within ±200 m loaded ground (TRAFFIC_DRIVEN=${TRAFFIC_DRIVEN}, TRAFFIC_DRAWN=${TRAFFIC_DRAWN})`)
+
+      const roadY = 120
+      const rx0 = 5200, rz0 = 5200
+      // Long eastbound road segment (0..350 m from eye) + loop back so traffic spawns and drives across 200 m boundary.
+      const sqRoad = {
+        walk: [],
+        roads: [
+          [9001, 1, 2, 2, 0x30, [9002, 3], 0, rx0, rz0, rx0 + 1800, rz0],
+          [9002, 2, 3, 2, 0x30, [9003, 4], 0, rx0 + 1800, rz0, rx0 + 3600, rz0],
+          [9003, 3, 4, 2, 0x30, [9004, 1], 0, rx0 + 3600, rz0, rx0 + 3600, rz0 + 200],
+          [9004, 4, 1, 2, 0x30, [9001, 2], 0, rx0 + 3600, rz0 + 200, rx0, rz0 + 200],
+        ],
+        park: [],
+        rail: [],
+        heads: [],
+      }
+      const origFetchS4 = globalThis.fetch
+      globalThis.fetch = async (url) => {
+        const s = String(url)
+        if (s.endsWith('/life/index.json')) return { ok: true, json: async () => ({ life: { '500_4249': { path: '500_4249.json' } } }) }
+        if (s.endsWith('/life/500_4249.json')) return { ok: true, json: async () => sqRoad }
+        if (s.endsWith('/cars/index.json')) return { ok: true, json: async () => carsIndex }
+        if (s.endsWith('/cars/sedan.json')) return { ok: true, json: async () => testCarModel }
+        return { ok: false }
+      }
+      try {
+        let groundCutX = rx0 + 2000 // loaded ground ends at +200 m east of eye
+        const s4Land = {
+          ground_at: (x) => (x <= groundCutX ? roadY : -30),
+          feet_at: (x) => (x <= groundCutX ? roadY + 1 : -29),
+          world_kind: () => 0,
+        }
+        const s4Pieces = new Set()
+        const s4Eye = [rx0 + 200, roadY + 20, rz0]
+        const s4Feet = [rx0 + 200, roadY, rz0]
+        const st4 = street({
+          life: new URL('http://local.test/life/'),
+          cars: new URL('http://local.test/cars/'),
+          land: s4Land,
+          hour: () => 12,
+          rain: () => 0,
+          clock: () => 0,
+          shocks: [],
+          bodies: () => [],
+          feet: () => s4Feet,
+          pieces: {
+            add(born) {
+              const p = { born: born ?? { com: [0, 0, 0] }, pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, destroy() { s4Pieces.delete(p) } }
+              s4Pieces.add(p)
+              return p
+            },
+          },
+          alive: {
+            things: [],
+            get riding() { return null },
+            mount() {},
+            where: () => null,
+            spawn: async () => ({ id: 999, alive: true }),
+            place() {},
+            kick() {},
+            vanish() {},
+            hit() {},
+            struck: [],
+          },
+          hud: { card() {}, cue() { return { remove() {} } }, note() {}, notice() {}, panel: () => makeEl() },
+          input: { held: () => false, push: () => () => {} },
+          robotaxis: Promise.resolve([]),
+          facePool,
+        })
+        st4.warmAt(s4Eye[0], s4Eye[2])
+        for (let i = 0; i < 25; i++) {
+          st4.frame(0.1, makeView(s4Eye))
+          await new Promise((r) => setTimeout(r, 12))
+        }
+        const trafficBefore = st4.cars(s4Eye[0], s4Eye[2], 5000).filter((c) => c.kind === 'traffic')
+        const maxDistBefore = trafficBefore.reduce((m, c) => Math.max(m, Math.hypot(c.x - s4Eye[0], c.z - s4Eye[2])), 0)
+        const minYBefore = trafficBefore.reduce((m, c) => Math.min(m, c.y), Infinity)
+        check(trafficBefore.length > 0 && maxDistBefore <= TRAFFIC_DRAWN + 10 && minYBefore > roadY - 5,
+          `S4: phone traffic spawns inside ±200 m on loaded ground (count=${trafficBefore.length}, maxDist=${maxDistBefore.toFixed(0)}, minY=${minYBefore.toFixed(1)})`)
+
+        // Suddenly drop main-core ground under all active traffic (`ground_at = -30`, `feet_at = -29`) while vehicles drive.
+        groundCutX = rx0 - 1000
+        for (let i = 0; i < 10; i++) {
+          st4.frame(0.1, makeView(s4Eye))
+          await new Promise((r) => setTimeout(r, 8))
+        }
+        const trafficAfter = st4.cars(s4Eye[0], s4Eye[2], 5000).filter((c) => c.kind === 'traffic')
+        const minYAfter = trafficAfter.reduce((m, c) => Math.min(m, c.y), Infinity)
+        const minPieceY = [...s4Pieces].reduce((m, p) => Math.min(m, p.pos[1]), Infinity)
+        check(trafficAfter.length > 0 && minYAfter > roadY - 5 && minPieceY > roadY - 10,
+          `S4: moving traffic holds last good height across unloaded ground without sinking to -29 (count=${trafficAfter.length}, minY=${minYAfter.toFixed(1)}, minPieceY=${minPieceY.toFixed(1)})`)
+      } finally {
+        globalThis.fetch = origFetchS4
+      }
+    }
   } finally {
     globalThis.fetch = origFetch
   }
+}
+
+// ── S1 & S2: Far model fetch-gate / whole consistency and unseen band-0 thrash guard ───────────────────────────────
+console.log('\n7. S1 & S2: Far model finer-band estimate parity and unseen band-0 budget cap')
+{
+  const budget = BUDGETS.phone.faces // 1_500_000 faces
+  // S1: A visible finer band whose 1x size (80k faces) fits inside remaining budget (100k faces),
+  // but whose 3x reservation (240k faces) exceeds remaining budget: must NOT be admitted AND must NOT leave `whole=false`.
+  const finerBytes = 80_000 * 20
+  const held = budget - 100_000
+  const finerEst = farBandReserve(1, finerBytes)
+  const s1Blocked = planFarFetches(
+    [{ band: 1, seen: 0.25, bytes: finerBytes }],
+    held,
+    0,
+    0,
+    budget,
+    false,
+    false,
+    finerEst,
+  )
+  check(s1Blocked.admit.length === 0 && s1Blocked.canFitFiner === false && s1Blocked.whole === true,
+    `S1: finer band that fits at 1x (80k) but not 3x (${finerEst}) is skipped and sets whole=true (admit=${s1Blocked.admit.length}, canFitFiner=${s1Blocked.canFitFiner}, whole=${s1Blocked.whole})`)
+
+  // S1 converse: When a visible finer band DOES fit at 3x but concurrency is saturated (comingCount=6), whole must stay false.
+  const s1Wait = planFarFetches(
+    [{ band: 1, seen: 0.25, bytes: finerBytes }],
+    budget - 300_000,
+    0,
+    6,
+    budget,
+    false,
+    false,
+    finerEst,
+  )
+  check(s1Wait.admit.length === 0 && s1Wait.canFitFiner === true && s1Wait.whole === false,
+    `S1: finer band fitting at 3x while coming=6 keeps whole=false (canFitFiner=${s1Wait.canFitFiner}, whole=${s1Wait.whole})`)
+
+  // S2: After `left()`, when held exceeds phone BUDGET (or was just trimmed from >1.15x BUDGET down to ~BUDGET),
+  // unseen band-0 tiles must NOT be re-fetched, while visible band-0 tiles still fetch unconditionally.
+  const unseenTileBytes = 50_000 * 20
+  const seenTileBytes = 40_000 * 20
+  const s2Over = planFarFetches(
+    [
+      { band: 0, seen: 0.1, bytes: seenTileBytes, id: 'seen0' },
+      { band: 0, seen: 0, bytes: unseenTileBytes, id: 'unseen0' },
+      { band: 0, seen: 0, bytes: unseenTileBytes, id: 'unseen1' },
+    ],
+    budget + 50_000,
+    0,
+    0,
+    budget,
+    true,
+    false,
+    Infinity,
+  )
+  check(s2Over.admit.length === 1 && s2Over.admit[0].id === 'seen0',
+    `S2: over phone BUDGET, visible band-0 still fetches while unseen band-0 prefetch is suppressed (admitted=${JSON.stringify(s2Over.admit.map((x) => x.id))})`)
+
+  // S2 steady-state simulation: start at 1.2x BUDGET (visible 0.95x + unseen 0.25x), trim unseen down to <= BUDGET,
+  // then run 20 frames of planFarFetches + trim; dropped unseen tiles must never re-enter a drop/refetch loop.
+  let simHeld = budget * 1.20
+  const unseenDropped = [
+    { band: 0, seen: 0, bytes: 150_000 * 20, id: 'uA' },
+    { band: 0, seen: 0, bytes: 150_000 * 20, id: 'uB' },
+    { band: 0, seen: 0, bytes: 75_000 * 20, id: 'uC' },
+  ]
+  // Trim unseen band 0 above 1.15x down to <= BUDGET (mirrors far.ts:1066-1073).
+  const dropped = []
+  for (const t of unseenDropped) {
+    if (simHeld <= budget) break
+    simHeld -= t.bytes / 20
+    dropped.push(t)
+  }
+  let refetches = 0, reDrops = 0
+  for (let f = 0; f < 20; f++) {
+    const p = planFarFetches(dropped, simHeld, 0, 0, budget, false, false, Infinity)
+    for (const a of p.admit) {
+      refetches++
+      simHeld += a.bytes / 20
+      const idx = dropped.indexOf(a)
+      if (idx >= 0) dropped.splice(idx, 1)
+    }
+    if (simHeld > budget * 1.15) {
+      reDrops++
+    }
+  }
+  check(reDrops === 0 && simHeld <= budget,
+    `S2: unseen band-0 never re-triggers the 1.15x trim loop after trimming (refetches=${refetches}, reDrops=${reDrops}, simHeld=${Math.round(simHeld)}/${budget})`)
 }
 
 if (failures.length) {

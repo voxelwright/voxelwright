@@ -658,8 +658,9 @@ export async function launchPhoneSession(options = {}) {
     return s
   }
 
-  const readTold = () => page.evaluate(() => {
+  const readTold = () => page.evaluate(async () => {
     const e = globalThis.engine, s = e.recorder?.summary?.()
+    const snap = e.recorder?.snapshot ? await e.recorder.snapshot({ reason: 'probe', pick: false, voxelBox: false }).catch(() => null) : null
     return {
       blasts: s?.blasts ?? null,
       crashes: s?.crashes ?? null,
@@ -669,6 +670,8 @@ export async function launchPhoneSession(options = {}) {
       highCount: s?.highCount ?? 0,
       gpuFaults: [...(e.gpu?.faults ?? [])].length,
       failed: document.documentElement.dataset.failed === '1',
+      mended: e.mended ?? null,
+      notes: snap?.diagnostics?.notes ?? [],
     }
   }).catch(() => null)
 
