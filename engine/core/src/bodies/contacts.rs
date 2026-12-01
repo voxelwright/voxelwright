@@ -1,13 +1,11 @@
 //! How bodies touch, come to rest and sleep (#335): one test for each fault the #304 sweep found in `Bodies::step`,
 //! `keep`, `settle_islands` and what puts bodies down. Each failed on the code before its fix.
 //!
-//! The fixes to how bodies touch are in (#354). Those to who is held and who may sleep are not: two reviews found
-//! them not converging, and they are #370's to make, around one owner for "is this body held". Their tests are kept
-//! here as that issue's bar, each ignored with what goes wrong today. Three more guard against faults that #354's
-//! own sleeping changes had and main's sleeping does not, and so pass and run: each says so.
+//! The fixes to how bodies touch came first (#354). Those to who is held and who may sleep came with one owner for
+//! both, `sleep.rs` (#370), whose bar the sleeping tests here were: thirteen failed until it was in. Three more
+//! guard against faults that #354's own sleeping changes had: each says so. `sleeping.rs` holds the rest of #370's.
 //!
 //!   cargo test --lib contacts
-//!   cargo test --lib contacts -- --ignored      (#370's bar)
 use super::living::tests::{car, level, person, spot, the};
 use super::*;
 use crate::kinds::{BRICK, CONCRETE, OWN, STEEL, WOOD, kind};
@@ -580,8 +578,8 @@ fn what_sleeps_on_a_parked_car_is_not_put_down_on_its_roof_when_they_are_woken()
 /// What hung on a joint was still when it was slower than a speed that grew with its age, touching nothing; six
 /// seconds old it was stopped 45 degrees off the rope's hook, in the air, and slept there.
 ///
-/// (That was #354's own sleeping of what hangs on a joint, which is not in: on main such a body never sleeps, and
-/// this passes. It runs as a guard for #370.)
+/// (That was #354's own sleeping of what hangs on a joint. What hangs sleeps now only once it is slow enough for
+/// long enough to be at rest, `sleep.rs`: this is its guard, with `sleeping.rs`'s smaller swings.)
 #[test]
 fn what_swings_on_a_rope_is_not_stopped_in_its_swing() {
     let mut bodies = Bodies::new();
@@ -704,8 +702,8 @@ fn someone_on_a_car_that_vanishes_comes_down() {
 /// four metres up (`place`), or has the deck it stands on taken away as they go: it falls. In its first step of falling it
 /// is slow yet, and with that second still counted and nothing by it any more to keep it awake, it slept in the air.
 ///
-/// (That was #354's own `drowse`, which is not in: on main a living thing's second of quiet starts again each time
-/// it sleeps, and this passes. It runs as a guard for #370.)
+/// (That was #354's own `drowse`. Nothing sleeps now unless something holds it in that very step, `sleep.rs`: this
+/// is its guard.)
 #[test]
 fn a_car_kept_awake_by_what_leans_on_it_falls_when_it_is_put_in_the_air_or_its_deck_goes() {
     for deck in [false, true] {
@@ -762,8 +760,8 @@ fn what_sleeps_on_a_ghost_comes_down_when_the_ghost_moves_away() {
 /// again. The board waited on the block (it leant on a body, not on the world), and in the step the block was put
 /// down it was by itself, ready, and put to sleep: a body for good, lying on the cells the block had become.
 ///
-/// (That was #354's own `waits`, which is not in: on main the board is put down as the block is, and this passes.
-/// It runs as a guard for #370.)
+/// (That was #354's own `waits`. A loose piece that lies on the world is put down, and until it is keeps what it
+/// touches awake, `sleep.rs`: this is its guard.)
 #[test]
 fn what_lies_on_a_block_is_put_down_when_the_block_is() {
     let mut bodies = Bodies::new();
@@ -819,7 +817,7 @@ fn a_lump_that_lands_on_a_raft_afloat_lies_on_it_and_neither_is_made_cells() {
     of(&mut bodies, lump).limit_points(LUMP_POINTS);
     let about = ([x - 8, sea - 12, z - 8], [x + 24, sea + 12, z + 24]);
     let mut landed = false;
-    // Three seconds: well under how old a body is put down for being (`OLD`), which is #370's to mend.
+    // Three seconds here; the test after next watches for twelve, past how old a loose piece is put down for being (`OLD`).
     for step in 0..360 {
         steps(&mut bodies, 1);
         assert!(has(&bodies, raft) && has(&bodies, lump) && !any_solid(&mut bodies, about.0, about.1), "after {:.2} s the raft is a body: {}, the lump: {}, and there are cells of the world at the waterline: {}", step as f32 / 120.0, has(&bodies, raft), has(&bodies, lump), any_solid(&mut bodies, about.0, about.1));
