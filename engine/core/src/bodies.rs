@@ -4784,68 +4784,7 @@ impl Bodies {
 
         self.list[idx].asleep = false;
         self.list[idx].still = 0.0;
-        if self.joints.active_count() > 0 {
-            let (new_born, new_com) = (self.list[idx].born, self.list[idx].com);
-            let born_delta = [new_born[0] - old_born[0], new_born[1] - old_born[1], new_born[2] - old_born[2]];
-            let com_shift = [
-                born_delta[0] as f32 + new_com[0] - old_com[0],
-                born_delta[1] as f32 + new_com[1] - old_com[1],
-                born_delta[2] as f32 + new_com[2] - old_com[2],
-            ];
-            let body_ref = &self.list[idx];
-            let snapped = self.joints.invalidate_body_cells(body_id, |c| {
-                let shifted = [
-                    c[0] as i32 - born_delta[0],
-                    c[1] as i32 - born_delta[1],
-                    c[2] as i32 - born_delta[2],
-                ];
-                body_ref.solid(shifted)
-            });
-            // Keep surviving joints anchored to the same physical voxels after tight cropping.
-            if born_delta != [0, 0, 0] || dot(com_shift, com_shift) > 1e-10 {
-                let mut active_ids: Vec<u32> = Vec::new();
-                for j in self.joints.joints() {
-                    if !j.broken && (j.body_a == body_id || j.body_b == body_id) {
-                        active_ids.push(j.id);
-                    }
-                }
-                for jid in active_ids {
-                    if let Some(j) = self.joints.get_mut(jid) {
-                        if j.body_a == body_id {
-                            j.local_a = sub(j.local_a, com_shift);
-                            if let crate::joints::VoxelAnchorKind::BodyCell { body_id: bid, cell } = j.anchor_a.kind {
-                                if bid == body_id {
-                                    j.anchor_a = crate::joints::VoxelAnchor::body_cell(
-                                        bid,
-                                        [
-                                            (cell[0] as i32 - born_delta[0]).max(0) as usize,
-                                            (cell[1] as i32 - born_delta[1]).max(0) as usize,
-                                            (cell[2] as i32 - born_delta[2]).max(0) as usize,
-                                        ],
-                                    );
-                                }
-                            }
-                        }
-                        if j.body_b == body_id {
-                            j.local_b = sub(j.local_b, com_shift);
-                            if let crate::joints::VoxelAnchorKind::BodyCell { body_id: bid, cell } = j.anchor_b.kind {
-                                if bid == body_id {
-                                    j.anchor_b = crate::joints::VoxelAnchor::body_cell(
-                                        bid,
-                                        [
-                                            (cell[0] as i32 - born_delta[0]).max(0) as usize,
-                                            (cell[1] as i32 - born_delta[1]).max(0) as usize,
-                                            (cell[2] as i32 - born_delta[2]).max(0) as usize,
-                                        ],
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            self.wake_joint_bodies(&snapped);
-        }
+        self.keep_joints_on(idx, old_born, old_com);
         // It lives on, cut: told as born again under its own id (the page draws it anew, and a car keeps its rider and
         // its look). It did not break: `BROKE` would tell the page it is no more (#332).
         let (id, count, size, com, born, faces) = {
@@ -4893,6 +4832,76 @@ impl Bodies {
             self.give_fire_back(old_born, cells, &kept);
         }
         report.removed
+    }
+
+    /// After a body's cells changed (carved, cropped, or charred and weighed again), its joints are kept on the cells
+    /// they held: their anchors are counted from its new middle and corner, and those on cells now gone snap.
+    /// `old_born` and `old_com` are its corner and middle before. One owner for carving and fire (#332).
+    fn keep_joints_on(&mut self, idx: usize, old_born: [i32; 3], old_com: V) {
+        if self.joints.active_count() == 0 {
+            return;
+        }
+        let body_id = self.list[idx].id;
+        let (new_born, new_com) = (self.list[idx].born, self.list[idx].com);
+        let born_delta = [new_born[0] - old_born[0], new_born[1] - old_born[1], new_born[2] - old_born[2]];
+        let com_shift = [
+            born_delta[0] as f32 + new_com[0] - old_com[0],
+            born_delta[1] as f32 + new_com[1] - old_com[1],
+            born_delta[2] as f32 + new_com[2] - old_com[2],
+        ];
+        let body_ref = &self.list[idx];
+        let snapped = self.joints.invalidate_body_cells(body_id, |c| {
+            let shifted = [
+                c[0] as i32 - born_delta[0],
+                c[1] as i32 - born_delta[1],
+                c[2] as i32 - born_delta[2],
+            ];
+            body_ref.solid(shifted)
+        });
+        // Keep surviving joints anchored to the same physical voxels after tight cropping.
+        if born_delta != [0, 0, 0] || dot(com_shift, com_shift) > 1e-10 {
+            let mut active_ids: Vec<u32> = Vec::new();
+            for j in self.joints.joints() {
+                if !j.broken && (j.body_a == body_id || j.body_b == body_id) {
+                    active_ids.push(j.id);
+                }
+            }
+            for jid in active_ids {
+                if let Some(j) = self.joints.get_mut(jid) {
+                    if j.body_a == body_id {
+                        j.local_a = sub(j.local_a, com_shift);
+                        if let crate::joints::VoxelAnchorKind::BodyCell { body_id: bid, cell } = j.anchor_a.kind {
+                            if bid == body_id {
+                                j.anchor_a = crate::joints::VoxelAnchor::body_cell(
+                                    bid,
+                                    [
+                                        (cell[0] as i32 - born_delta[0]).max(0) as usize,
+                                        (cell[1] as i32 - born_delta[1]).max(0) as usize,
+                                        (cell[2] as i32 - born_delta[2]).max(0) as usize,
+                                    ],
+                                );
+                            }
+                        }
+                    }
+                    if j.body_b == body_id {
+                        j.local_b = sub(j.local_b, com_shift);
+                        if let crate::joints::VoxelAnchorKind::BodyCell { body_id: bid, cell } = j.anchor_b.kind {
+                            if bid == body_id {
+                                j.anchor_b = crate::joints::VoxelAnchor::body_cell(
+                                    bid,
+                                    [
+                                        (cell[0] as i32 - born_delta[0]).max(0) as usize,
+                                        (cell[1] as i32 - born_delta[1]).max(0) as usize,
+                                        (cell[2] as i32 - born_delta[2]).max(0) as usize,
+                                    ],
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.wake_joint_bodies(&snapped);
     }
 
     /// Hands a carved body's fire (`cells`, in its grid before the carve, whose corner was `old_born`) to whichever of
@@ -6561,17 +6570,20 @@ impl Bodies {
                 if self.carve_body(id, |b, next| carve::burn_cells(b, &cells, next)) > 0 {
                     continue;
                 }
-                // Only charred: the same cells, of another kind.
+                // Only charred: the same cells, of another kind. Weighed again, its middle moves: its joints are kept
+                // on the cells they held, and the pairs asked again. Told as born again for its new look; where it is,
+                // the step tells after this, so the page draws it on as it went (main.ts keeps its way across).
                 let Some(idx) = self.list.iter().position(|b| b.id == id) else { continue };
                 if self.list[idx].cells != before {
+                    let (old_born, old_com) = (self.list[idx].born, self.list[idx].com);
                     carve::reweigh(&mut self.list[idx]);
+                    self.keep_joints_on(idx, old_born, old_com);
+                    self.broadphase_stale = true;
                     self.list[idx].asleep = false;
                     self.list[idx].still = 0.0;
-                    let words = self.origin.placed(&self.list[idx]);
                     let b = &self.list[idx];
                     let faces = carve::rebuild_faces(b);
                     self.emit_born(b.id, b.count, b.size, b.com, b.born, faces);
-                    self.record(MOVES, &words);
                 }
             }
         }
@@ -11778,4 +11790,44 @@ mod tests {
         assert!(has_record(&bodies.out, BROKE, id), "told as broken");
         assert!(!has_record(&bodies.out, GONE, id), "not as cells lying somewhere");
     }
+    #[test]
+    fn charring_a_body_keeps_its_joints_where_they_were() {
+        // #332: a char-only fire turn weighed the body again, which moved its middle, and left its joints' anchors
+        // counted from the old middle: a rope's end crept along the body, and the pairs were not asked again.
+        let ground = city::ground(X, Z);
+        let wood = kind(crate::kinds::WOOD, OWN);
+        let mut bodies = Bodies::new();
+        put_asleep(&mut bodies, 1, [8, 2, 2], wood, [X, ground + 40, Z]);
+        // A cell at the far end that chars (to rock, which is heavier) rather than burning away.
+        let c = (0..2usize)
+            .flat_map(|y| (0..2usize).map(move |z| [7usize, y, z]))
+            .find(|c| hash3(c[0] as i32, c[1] as i32, c[2] as i32, 1u32.wrapping_mul(37).wrapping_add(33)) % 5 < 2)
+            .expect("a cell that chars");
+        let end = {
+            let b = &bodies.list[0];
+            add(b.pos, turn(b.rot, sub([0.5, 1.0, 1.0], b.com)))
+        };
+        let top = add(end, [0.0, 10.0, 0.0]);
+        let (end_w, top_w) = (bodies.origin.told(end), bodies.origin.told(top));
+        let rope = bodies.add_rope(1, 0, end_w, top_w, 10.0, 0.0);
+        assert!(rope > 0);
+        let anchor = |b: &Bodies| {
+            let j = b.joints.get(rope).unwrap();
+            let body = b.list.iter().find(|x| x.id == 1).unwrap();
+            add(body.pos, turn(body.rot, j.local_a))
+        };
+        let before = anchor(&bodies);
+        let com0 = bodies.list[0].com;
+        bodies.fire.dynamic.push(crate::fire::BodyFire { body_id: 1, cells: vec![(c, 1)] });
+        bodies.broadphase_stale = false;
+        bodies.step_dynamic_fire(crate::fire::TICK);
+        let b = &bodies.list[0];
+        assert_eq!(b.count, 32, "charred, not burnt away");
+        assert!(dot(sub(b.com, com0), sub(b.com, com0)) > 1e-4, "its middle moved: {:?} to {:?}", com0, b.com);
+        let after = anchor(&bodies);
+        let drift = dot(sub(after, before), sub(after, before)).sqrt();
+        assert!(drift < 1e-3, "the rope's end stays on the same cell: it moved {drift} cells");
+        assert!(bodies.broadphase_stale, "and the pairs are asked again");
+    }
+
 }

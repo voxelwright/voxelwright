@@ -2140,10 +2140,25 @@ async function main() {
     // Born first: a shard may be born and break again within the one answer. One born again under an id that is already
     // drawn (a body cut, or charred by its fire, #332) replaces what was drawn: the old piece is let go, not left frozen.
     for (const born of told.born) {
-      const was = moving.get(born.id)
-      if (was) was.destroy()
-      else { fell.pieces++; fell.cells += born.cells }
-      moving.set(born.id, falling.add(born))
+      const was = moving.get(born.id), piece = falling.add(born)
+      if (was) {
+        // The way it was going goes on with it: a body charred by its fire is born again up to ten times a second, and
+        // without it was drawn a step behind each time (#332). Its places are moved by as far as its middle moved in
+        // it (weighed again, or cut), so the next step's way is not one of a jump.
+        const w = went.get(was)
+        if (w) {
+          const k = piece.cell, q = w.toRot
+          const d = [0, 1, 2].map((a) => ((born.low[a] + born.com[a]) - (was.born.low[a] + was.born.com[a])) * k)
+          // (d turned by q: v + 2w(u×v) + 2u×(u×v), u the quaternion's vector part)
+          const tx = 2 * (q[1] * d[2] - q[2] * d[1]), ty = 2 * (q[2] * d[0] - q[0] * d[2]), tz = 2 * (q[0] * d[1] - q[1] * d[0])
+          const s = [d[0] + q[3] * tx + q[1] * tz - q[2] * ty, d[1] + q[3] * ty + q[2] * tx - q[0] * tz, d[2] + q[3] * tz + q[0] * ty - q[1] * tx]
+          for (let a = 0; a < 3; a++) { w.fromPos[a] += s[a]; w.toPos[a] += s[a] }
+          went.set(piece, w)
+          piece.pos = [w.toPos[0], w.toPos[1], w.toPos[2]]; piece.rot = [q[0], q[1], q[2], q[3]]
+        }
+        was.destroy()
+      } else { fell.pieces++; fell.cells += born.cells }
+      moving.set(born.id, piece)
     }
     // How much a cut cut, for how hard it lands (cleave.ts `stats.much`), and whoever waits for it (`engine.cut`): all
     // it freed, though a wide building or a tower comes loose over later answers.
@@ -2175,12 +2190,15 @@ async function main() {
         w.toPos[0] = at.pos[0]; w.toPos[1] = at.pos[1]; w.toPos[2] = at.pos[2]
         w.toRot[0] = at.rot[0]; w.toRot[1] = at.rot[1]; w.toRot[2] = at.rot[2]; w.toRot[3] = at.rot[3]
       } else {
-        if (w.step === stepped - 1) {
-          w.hasFrom = true
-          w.fromPos[0] = w.toPos[0]; w.fromPos[1] = w.toPos[1]; w.fromPos[2] = w.toPos[2]
-          w.fromRot[0] = w.toRot[0]; w.fromRot[1] = w.toRot[1]; w.fromRot[2] = w.toRot[2]; w.fromRot[3] = w.toRot[3]
-        } else {
-          w.hasFrom = false
+        // Told twice in one answer (a cut in the step, then the step's own word): the later place, the way kept.
+        if (w.step !== stepped) {
+          if (w.step === stepped - 1) {
+            w.hasFrom = true
+            w.fromPos[0] = w.toPos[0]; w.fromPos[1] = w.toPos[1]; w.fromPos[2] = w.toPos[2]
+            w.fromRot[0] = w.toRot[0]; w.fromRot[1] = w.toRot[1]; w.fromRot[2] = w.toRot[2]; w.fromRot[3] = w.toRot[3]
+          } else {
+            w.hasFrom = false
+          }
         }
         w.toPos[0] = at.pos[0]; w.toPos[1] = at.pos[1]; w.toPos[2] = at.pos[2]
         w.toRot[0] = at.rot[0]; w.toRot[1] = at.rot[1]; w.toRot[2] = at.rot[2]; w.toRot[3] = at.rot[3]
