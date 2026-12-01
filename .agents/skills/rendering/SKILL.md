@@ -118,8 +118,8 @@ our code where it is wrong and change this file. What does not bend: float spaci
 
 9. **One sun, one moon, one direction.** The direction that lights, shadows, scatters in fog and paints the sky's
    bright spot must be the same vector, or the scene contradicts itself. *Broken:* at sunset the march's sun is held
-   at y ≥ 0.06 while the sky's sets, so shadows fall away from the glow; at night the march lights by the moon
-   while clouds and the sky LUTs follow `rawSun`. *Spot:* two copies (`sun`, `rawSun`) feeding different passes. *Does not
+   at y ≥ 0.06 while the sky's sets, so shadows fall away from the glow, while the sky LUTs and clouds (drawn until
+   the day fade drops under 0.12) follow `rawSun`. *Spot:* two copies (`sun`, `rawSun`) feeding different passes. *Does not
    apply:* a deliberate artistic hold, if the sky is held the same way.
 
 10. **Shadows: caster, receiver and bias are decisions; stability beats resolution.** Shadow acne comes from a map
@@ -135,8 +135,8 @@ our code where it is wrong and change this file. What does not bend: float spaci
     new concrete 0.55, green grass 0.25 (Lagarde). Metals take their colour as F0 (in sRGB, iron about 0.77, aluminium
     0.91). *Broken:* a too-bright asphalt flattens the street's contrast and blooms at noon; a half-metal steel
     (`metallic 0.24`) reads as grey plastic; water with two different F0 (0.04 in the march, 0.02 in `water.ts`)
-    changes as the camera crosses from sea to flowing water. *Spot:* new `materials` rows; metallic values strictly
-    between 0 and 1 without a reason. *Does not apply:* a stylised material, if the reason is written beside it.
+    changes as the camera crosses from sea to flowing water. *Spot:* new `materials` rows; a metallic value between 0
+    and 1, which `f0 = mix(0.04, albedo, metallic)` turns into half a metal and half a dielectric, without a reason. *Does not apply:* a stylised material, if the reason is written beside it.
 
 12. **Thin bright highlights need a footprint, not just a clamp.** With one sample per pixel, "high-intensity
     speckles can appear once in many frames", and TAA "usually completely remove such outlier highlights, changing

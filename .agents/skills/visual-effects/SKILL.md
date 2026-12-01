@@ -35,7 +35,7 @@ the cost of shading a pixel many times, units, and a person's eyes (flash thresh
 ## Our ground truth (detail in references/facts.md)
 
 - **Units.** 1 cell = 10 cm; `G = 98` cells/s²; effects step on frame time `dt ≤ 0.1` s, not the physics step.
-- **Systems.** Crumbs on GPU compute (16,384); puffs on the CPU, sorted (3,072 plus 384 from a 32³ smoke grid);
+- **Systems.** Crumbs on GPU compute (16,384); puffs on the CPU, sorted (3,072 in all, of which up to 384 come from a 32³ smoke grid);
   billows as icospheres whose every pose is a function of age (8 blasts); combat primitives (8,192); tracks,
   under-car shadows, analytic road marks in the march, grass masks, rain after the tone map. `gpu-particles.ts`'s
   65,536-particle system is never called by the page (only by a test).

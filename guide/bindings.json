@@ -127,7 +127,10 @@
     "engine/page/dynamic-shadows.ts": "lines:^export const DEFAULT_CASCADE_RADII|depthBiasSlopeScale:",
     "engine/page/gi.ts": "lines:^traceF32\\[(8|9|10)\\] = ",
     "engine/page/main.ts": "lines:^const PRESETS = |let fov = Number\\(",
-    "engine/page/bay.ts": "lines:^(gi|restir|maxRenderScale|froxelDims): "
+    "engine/page/bay.ts": "lines:^(gi|restir|maxRenderScale|froxelDims): ",
+    "engine/page/lights.ts": "lines:const scale = dHalf > 1 \\? dHalf \\* dHalf : 1",
+    "engine/page/march-shade.ts": "lines:let srcR = max\\(l\\.extra\\.x, 1\\.0\\);|let ripple = vec2f\\(noise2\\(p\\.xz",
+    "engine/page/march.ts": "lines:\\[.#8f959c.,"
   },
   ".agents/skills/rigid-bodies/SKILL.md": {
     "engine/core/src/bodies.rs": "lines:^pub const (G|STEP):|^const (POINTS|LUMP_POINTS|SMALL|CONTACT_TTL|STEPS|FEW_STEPS|MANY|STILL_SPEED|STILL_SPIN|STILL_FOR|OLD|MOST|DEBRIS|CRASH_LUMPS|WHOLE|HARD|APART|PART|BREAKS|CHUNK|TALL_BLOCK):|if found\\.len\\(\\) <= 16|let qx = \\(local_ra\\[0\\] \\* 2\\.0\\)|fn (advance|step|rest|take|shatter|settle_islands|wake_in_aabb|turn_resist|set_budget|debris_small_limit|retire_oldest_debris|keep|contact_feature_key|squared|set_pose)\\(|pub fn new\\(id: u32, cells|for round in 0\\.\\.8|let ease = \\(\\(t\\.depth|let (bounce|rebound) = |b\\.spin = scale\\(b\\.spin, 1\\.0 - 0\\.4|0\\.03 \\} else if vehicles|has_cache && t\\.closing|let s = crate::solver::DEFAULT_WARM_START_SCALE|t\\.pushed > HARD|scale\\(unit\\(r\\), 6\\.0\\)|let parts = \\(whole\\.count / 40\\)|support_jobs\\[0\\]\\.step\\(|Tier::(Phone|Tablet|Desktop) => (32|48|72|240|320|DEBRIS),",

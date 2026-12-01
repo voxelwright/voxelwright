@@ -30,7 +30,7 @@ listed in [../rendering/sources.md](../rendering/sources.md) and quoted here fro
 |---|---|---|
 | Jos Stam, *Stable Fluids*, SIGGRAPH 1999, [PDF](https://www.dgp.toronto.edu/public_user/stam/reality/Research/pdf/ns.pdf) | unconditional stability; numerical dissipation | Opened |
 | Fedkiw, Stam, Jensen, *Visual Simulation of Smoke*, SIGGRAPH 2001, [PDF](https://web.stanford.edu/class/cs237d/smoke.pdf) | vorticity confinement `ε h (N × ω)` and why | Opened |
-| Mark Harris, *Fast Fluid Dynamics Simulation on the GPU*, GPU Gems ch. 38, [page](https://developer.nvidia.com/gpugems/gpugems/part-vi-beyond-triangles/chapter-38-fast-fluid-dynamics-simulation-gpu) | stable for any step (verbatim); boundaries (verbatim); 40 to 80 Jacobi iterations, not below 20 | Opened (fetcher) for 38.1 to 38.2.4; Summary for the iteration counts |
+| Mark Harris, *Fast Fluid Dynamics Simulation on the GPU*, GPU Gems ch. 38, [page](https://developer.nvidia.com/gpugems/gpugems/part-vi-beyond-triangles/chapter-38-fast-fluid-dynamics-simulation-gpu) | stable for any step (verbatim); boundaries (verbatim); 40 to 80 Jacobi iterations, not below 20 | Opened (the iteration sentences matched against the page by the author) |
 | Andrew Schneider, *The Real-time Volumetric Cloudscapes of Horizon Zero Dawn*, SIGGRAPH 2015 | Beer's law and powder | Opened (see rendering's sources) |
 
 ## Craft: timing, readability, shake, flashes

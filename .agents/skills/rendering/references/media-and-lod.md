@@ -20,7 +20,8 @@ Numbers come from opened sources in [../sources.md](../sources.md); our code is 
 ## Fog and froxels
 
 - Wronski (2014): volumes of 160 × 90 × 64 or 160 × 90 × 128, "exponential depth distribution", about 1.1 ms in
-  all on that console generation. Ours on desktop: 160 × 90 × 64; tablet 120 × 68 × 48; phone 80 × 48 × 32.
+  all on that console generation. Ours on desktop: 160 × 90 × 64; tablet 120 × 68 × 48; phone 80 × 48 × 32, created lazily
+  (`ensureFroxelFog`) the first time fog, rain or cloud cover calls for it, not at start.
 - Quilez's height fog has a closed form: `(a/b) · exp(−ro.y·b) · (1 − exp(−t·rd.y·b)) / rd.y`, so no marching is
   needed; and colour fog toward the sun with `pow(max(dot(rd, sun), 0), 8)` so it tells where the sun is.
 - Ours has three fog paths: the march's legacy `inFog` (`FOGGY`), `fog.ts`'s marine bank (10 steps) and the

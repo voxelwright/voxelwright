@@ -14,7 +14,7 @@ Effects step on the page's frame time, not the physics step.
 | System | File | What | Cap | Runs on |
 |---|---|---|---|---|
 | Crumbs | `crumbs.ts` | debris cubes, shards, splinters, sparks; carried cubes for `gather.ts` | `MOST = 16384`, `CARRIED_MOST = 4096` | GPU compute `cs_step_crumbs`, `drawIndirect`; CPU fallback |
-| Puffs | `puffs.ts` | eye-facing quads: blast flash, fire, smoke, dust, fireballs, glints, spray, tyre smoke, exhaust | `MOST = 3072` (+ `GRID_PUFFS_MAX = 384` from the smoke grid) | CPU step and sort, GPU draw |
+| Puffs | `puffs.ts` | eye-facing quads: blast flash, fire, smoke, dust, fireballs, glints, spray, tyre smoke, exhaust | `MOST = 3072` in all; up to `GRID_PUFFS_MAX = 384` of them from the smoke grid (`Math.min(GRID_PUFFS_MAX, MOST - n)`) | CPU step and sort, GPU draw |
 | Smoke grid | `smoke-grid.ts` | 32³ MAC grid of 8-cell cells (25.6 m) around fires | densest 384 cells become puffs | CPU |
 | Billows | `billows.ts` | icosphere explosion cap 46, stem 14, skirt 24; fire-column smoke; flame tongues within 240 cells | `MAX_BLASTS = 8`, `MAX_TONGUES = 2048` | CPU packing and sort, GPU shading |
 | Rubble | `avbd-rubble.ts` | glowing-edged boxes (physics is `rigid-bodies`) | `MAX_RUBBLE_BODIES = 4096` | GPU |

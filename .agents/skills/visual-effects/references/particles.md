@@ -14,7 +14,7 @@ Numbers come from opened sources in [../sources.md](../sources.md); our code is 
 - Thomas (AMD, 2014) bins particles into 32 × 32 pixel tiles and sorts per tile, because a GPU "Cannot sort global
   list of particles". On an R9 290X at 1080p with about 35,000 particles: 5.2 ms rasterised against 3.4 ms tiled, and
   27.3 against 6.2 ms in a close smoke view, where overdraw dominates.
-- What this means for us: puffs are large soft quads at render size, up to 3,456 a frame, and phones draw at up to
+- What this means for us: puffs are large soft quads at render size, up to 3,072 a frame, and phones draw at up to
   0.75 scale. A close blast is the worst case, not a far one. Measure a smoke column filling the screen before and
   after any change to puffs (`raw-webgpu` for honest timing).
 
@@ -74,6 +74,6 @@ Numbers come from opened sources in [../sources.md](../sources.md); our code is 
 - Integrate per second with the frame's `dt`, clamped as `steer.ts` does (≤ 0.1 s). Drag as `max(0, 1 − k·dt)` or
   `exp(−k·dt)`. Gravity is the world's 98 cells/s² unless the effect says why not.
 - A GPU simulation that culls and compacts survivors into an indirect draw (crumbs) costs nothing on the CPU per
-  particle; a CPU simulation with a sort (puffs) costs a sort of up to 3,456 items a frame on the main thread.
+  particle; a CPU simulation with a sort (puffs) costs a sort of up to 3,072 items a frame on the main thread.
 - Determinism is optional for effects, but a pure function of age (billows) buys rewind, reproducible checks and
   identical pictures on every client for free. Prefer it for anything large and short-lived.

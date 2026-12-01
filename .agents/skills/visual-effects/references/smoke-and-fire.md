@@ -11,8 +11,9 @@ simulation belongs to the core lanes (#353); this is about how it looks.
   back into the fluid": `f_conf = ε h (N × ω)`, with ε > 0 setting how much small-scale detail returns, and the grid
   spacing h keeping it correct as the grid is refined.
 - Harris (GPU Gems ch. 38): semi-Lagrangian advection is "stable for arbitrary time steps and velocities"; Jacobi
-  iterations are cheap on a GPU; a box of fluid with no-slip velocity and pure Neumann pressure at its walls. The
-  iteration count (40 to 80 for pressure, "not a good idea to go below 20") was seen only in a summary of the page.
+  iterations are cheap on a GPU; a box of fluid with no-slip velocity and pure Neumann pressure at its walls. For
+  pressure, "we typically use 40 to 80 Jacobi iterations", and "It is not a good idea to go below 20 iterations,
+  because the error is noticeable".
 - Ours (`smoke-grid.ts`): 32³ cells of 0.8 m on the CPU, buoyancy, wind, damping 0.35, velocity clamp 14, 3
   Gauss-Seidel SOR iterations at ω = 1.5 warm-started from the last step, advection of density and temperature but
   not of velocity, decay 0.06 and 0.32 per second, solids from the core. That is closer to a buoyant flow field than
