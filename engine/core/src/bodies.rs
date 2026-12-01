@@ -25,6 +25,8 @@ pub mod carve;
 mod hull;
 mod living;
 #[cfg(test)]
+mod contacts;
+#[cfg(test)]
 mod pileup;
 pub use living::{Foot, Live, Struck};
 
@@ -2832,6 +2834,15 @@ pub struct Body {
     pub persist_sleep: bool,
     /// Non-zero id of the sleeping simulation island this body belongs to (`0` while awake or unassigned).
     island_id: u32,
+    /// In the last step it took: whether it touched the standing world, and whether it touched another body (1) or
+    /// a living one (2).
+    pub(crate) on_world: bool,
+    pub(crate) on_body: u8,
+    /// Whether it is not put down as cells for lying still (it hangs on a joint, or leans on what may move off,
+    /// `leans`): still, it sleeps with what it touches instead (`settle_islands`).
+    pub(crate) waits: bool,
+    /// How many touches it had in the last step it took.
+    pub(crate) touched: u32,
 }
 
 impl Body {
@@ -2874,7 +2885,7 @@ impl Body {
     pub fn new(id: u32, cells: Vec<Kind>, size: [usize; 3], low: [i32; 3]) -> Body {
         let mut b = Body {
             id, size, cells, count: 0, inv_mass: 0.0, com: [0.0; 3], inv_inertia: [[0.0; 3]; 3], pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0],
-            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, live: None, asleep: false, persist_sleep: false, island_id: 0,
+            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, live: None, asleep: false, persist_sleep: false, island_id: 0, on_world: false, on_body: 0, waits: false, touched: 0,
         };
         let (sx, sy, sz) = (size[0], size[1], size[2]);
         let layer = sx * sz;
@@ -3006,6 +3017,14 @@ impl Body {
         turn(self.rot, mul(&self.inv_inertia, back(self.rot, v)))
     }
 
+    /// Whether what it lies on may move off: it touches a living thing, or bodies and not the standing world. Put
+    /// down as cells there, it hung in the air when the car under it drove away, or shut the car in; poured as
+    /// rubble, it fell through the car to the road (#335).
+    #[inline]
+    fn leans(&self) -> bool {
+        self.on_body == 2 || (self.on_body == 1 && !self.on_world)
+    }
+
     /// How fast a point of the body moves, `r` from its middle.
     #[inline]
     fn speed_at(&self, r: V) -> V { add(self.vel, cross(self.spin, r)) }
@@ -3072,41 +3091,106 @@ struct Touch {
     closing: f32,
 }
 const NONE: usize = usize::MAX;
+/// For a touch: its three ways (the way it pushes and two across it), how hard each is to push along, and the spin a
+/// push of one along each gives its two bodies.
+type Way = ([V; 3], [f32; 3], [V; 3], [V; 3]);
+/// How many times over the touches of a step are pushed; how many times more those of vehicles that met are, at
+/// most; and the change of speed in a round (cells a second) under which they have settled.
+const ROUNDS: usize = 8;
+const PILE_ROUNDS: usize = 56;
+const SETTLED: f32 = 0.05;
 
-/// Of the touches found between one pair, the few that matter: the furthest out each way, and the deepest.
-fn keep(found: &mut Vec<(V, V, V, f32)>, a: usize, b: usize, out: &mut Vec<Touch>) {
+/// How many touches a pair may have and all be kept; and, of more, how many faces they are sorted into at most, and
+/// how many are kept of each face when there are one or two faces, and when there are more.
+const KEPT: usize = 16;
+const FACES: usize = 6;
+const OF_A_FACE: [usize; 2] = [9, 5];
+
+/// Of the touches found between one pair, the few that matter. More than `KEPT` are sorted by the way each pushes
+/// (its normal) into faces, and of each face the deepest is kept and the furthest out along the ways across that
+/// face: the corners first, then the middles of its edges. Every face that was touched keeps its support, however
+/// few its touches: picked by lever arm alone, a wide body's many touches on the floor took every place and the few
+/// on a post or a kerb were dropped, so it slid through (#335); and of two cars' touches, all pushed one way, those
+/// kept lay to one side, which turned both cars. A tie between touches as far out goes to the one nearest the
+/// middle of the face, whichever was found first: what is kept of a face that is the same either side is so too.
+/// `frame` is how the first body is turned: the ways across a face are its own, so a box's corners are its corners
+/// however it stands.
+fn keep(found: &mut Vec<(V, V, V, f32)>, a: usize, b: usize, frame: Q, out: &mut Vec<Touch>) {
     if found.is_empty() {
         return;
     }
-    const WAYS: [V; 14] = [
-        [1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0],
-        [1.0, 1.0, 1.0], [-1.0, 1.0, 1.0], [1.0, -1.0, 1.0], [-1.0, -1.0, 1.0], [1.0, 1.0, -1.0], [-1.0, 1.0, -1.0], [1.0, -1.0, -1.0], [-1.0, -1.0, -1.0],
-    ];
-    let mut picked: Vec<usize> = Vec::with_capacity(16);
-    let mut pick = |i: usize| { if !picked.contains(&i) { picked.push(i) } };
-    if found.len() <= 16 {
-        (0..found.len()).for_each(&mut pick);
-    } else {
-        for w in WAYS {
-            let mut best = 0;
-            for (i, f) in found.iter().enumerate() {
-                if dot(f.0, w) > dot(found[best].0, w) {
-                    best = i;
+    let mut push = |f: &(V, V, V, f32)| out.push(Touch { a, b, ra: f.0, rb: f.1, n: f.2, depth: f.3, pushed: 0.0, rubbed: [0.0; 2], closing: 0.0 });
+    if found.len() <= KEPT {
+        found.iter().for_each(&mut push);
+        found.clear();
+        return;
+    }
+    // The faces: each touch joins the first whose way is within 37 degrees of its own, or the nearest when there
+    // are `FACES` already. For each, its way, the sum of its touches' places, and how many they are.
+    let mut faces = [([0.0f32; 3], [0.0f32; 3], 0usize); FACES];
+    let mut count = 0;
+    let mut of: Vec<u8> = Vec::with_capacity(found.len());
+    for f in found.iter() {
+        let (mut best, mut near) = (usize::MAX, 0.8);
+        for (k, face) in faces[..count].iter().enumerate() {
+            let d = dot(face.0, f.2);
+            if d >= near {
+                (best, near) = (k, d + 1e-6);
+            }
+        }
+        if best == usize::MAX {
+            if count < FACES {
+                faces[count].0 = f.2;
+                best = count;
+                count += 1;
+            } else {
+                best = (0..FACES).max_by(|&x, &y| dot(faces[x].0, f.2).total_cmp(&dot(faces[y].0, f.2))).unwrap();
+            }
+        }
+        faces[best].1 = add(faces[best].1, f.0);
+        faces[best].2 += 1;
+        of.push(best as u8);
+    }
+    let most = OF_A_FACE[(count > 2) as usize];
+    let axes = [turn(frame, [1.0, 0.0, 0.0]), turn(frame, [0.0, 1.0, 0.0]), turn(frame, [0.0, 0.0, 1.0])];
+    for (k, &(n, sum, many)) in faces[..count].iter().enumerate() {
+        let mine = |i: usize| of[i] == k as u8;
+        if many <= most {
+            (0..found.len()).filter(|&i| mine(i)).for_each(|i| push(&found[i]));
+            continue;
+        }
+        let mid = scale(sum, 1.0 / many as f32);
+        // Two ways across the face: the body's own axis that lies most across it, and the one square to both.
+        let flat = |v: V| sub(v, scale(n, dot(v, n)));
+        let t1 = axes.iter().map(|&v| flat(v)).max_by(|x, y| dot(*x, *x).total_cmp(&dot(*y, *y))).unwrap();
+        let t1 = unit(t1);
+        let t2 = cross(n, t1);
+        let mut picked = [usize::MAX; 9];
+        let mut picks = 0;
+        let mut pick = |i: usize| { if !picked[..picks].contains(&i) && picks < most { picked[picks] = i; picks += 1; } };
+        // The deepest: it is what the pair is eased apart by. (Two vehicles' touches are all as deep, hull.rs.)
+        let (mut deep, mut off) = (usize::MAX, f32::MAX);
+        for i in (0..found.len()).filter(|&i| mine(i)) {
+            let r = sub(found[i].0, mid);
+            let aside = dot(r, r);
+            if deep == usize::MAX || found[i].3 > found[deep].3 + 1e-4 || (found[i].3 > found[deep].3 - 1e-4 && aside < off) {
+                (deep, off) = (i, aside);
+            }
+        }
+        pick(deep);
+        for (u, v) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+            let (w, side) = (add(scale(t1, u), scale(t2, v)), sub(scale(t2, u), scale(t1, v)));
+            let (mut best, mut far, mut off) = (usize::MAX, f32::MIN, f32::MAX);
+            for i in (0..found.len()).filter(|&i| mine(i)) {
+                let r = sub(found[i].0, mid);
+                let (along, aside) = (dot(r, w), dot(r, side).abs());
+                if along > far + 0.01 || (along > far - 0.01 && aside < off) {
+                    (best, far, off) = (i, far.max(along), aside);
                 }
             }
             pick(best);
         }
-        let mut deep = 0;
-        for (i, f) in found.iter().enumerate() {
-            if f.3 > found[deep].3 {
-                deep = i;
-            }
-        }
-        pick(deep);
-    }
-    for i in picked {
-        let (ra, rb, n, depth) = found[i];
-        out.push(Touch { a, b, ra, rb, n, depth, pushed: 0.0, rubbed: [0.0; 2], closing: 0.0 });
+        picked[..picks].iter().for_each(|&i| push(&found[i]));
     }
     found.clear();
 }
@@ -3823,7 +3907,9 @@ impl Bodies {
     }
 
     /// Builds simulation islands over active contacts and applies island-wide sleep: an island sleeps ONLY when every
-    /// non-ghost body in the island meets its stillness threshold for `STILL_FOR` seconds.
+    /// non-ghost body in the island is ready to. All of an island sleeps in the one step, here and nowhere else: a
+    /// living thing put to sleep by itself was woken again in the same step by a neighbour not yet asleep, its
+    /// second of quiet begun again, and two parked cars that touched never slept (#335).
     fn settle_islands(&mut self) {
         let n = self.list.len();
         if n == 0 {
@@ -3874,12 +3960,13 @@ impl Bodies {
                 if !(b.asleep && b.island_id != 0) {
                     all_already_asleep = false;
                 }
-                let ready = if b.live.is_some() {
-                    b.asleep
-                } else if b.persist_sleep {
-                    b.asleep || b.still >= STILL_FOR
+                // What is ready to sleep: a living thing that has lain quiet its time (`drowse`), and a body that
+                // sleeps where it lies (`persist_sleep`) or waits on what it hangs from or leans on (`waits`) and has
+                // been still. Any other body is put down as cells instead, and its island is awake until it is.
+                let ready = b.asleep || if b.live.is_some() {
+                    Self::drowsy(b)
                 } else {
-                    false
+                    (b.persist_sleep || b.waits) && b.still >= STILL_FOR
                 };
                 if !ready {
                     all_ready = false;
@@ -3901,6 +3988,7 @@ impl Bodies {
                     b.spin = [0.0; 3];
                     b.still = 0.0;
                     b.island_id = island_id;
+                    Self::slept(b);
                     slept_ids.push(b.id);
                 }
             } else {
@@ -4725,6 +4813,8 @@ impl Bodies {
     /// Retires the oldest unheld, unjointed non-living loose debris body to dust so new blasts stay within `body_limit` on phones (#255).
     fn retire_oldest_debris(&mut self) -> bool {
         let Some(idx) = self.list.iter().position(|b| b.live.is_none() && !self.held(b.id) && !self.jointed(b.id)) else { return false };
+        // What sleeps with it wakes: it may lie on it.
+        self.wake_body_and_island(idx);
         let old = self.list.remove(idx);
         self.detach_removed_body(old.id);
         let words = self.origin.placed(&old);
@@ -6022,6 +6112,7 @@ impl Bodies {
         body.vel = speed;
         self.born(&body);
         self.list.push(body);
+        self.broadphase_stale = true;
     }
 
     /// A blast's push on a body: stronger near, and on small things, with a little spin.
@@ -6585,93 +6676,21 @@ impl Bodies {
         let water_active = self.sea_level.is_some() || self.water.wet() > 0 || self.water.flowing();
         let mut found: Vec<(V, V, V, f32)> = Vec::new();
         let mut ploughed: Vec<[i32; 3]> = Vec::new();
-        let origin = self.origin;
+        // Which bodies have had their turn against the world this step: what a touch wakes below has it after.
+        let mut had_turn = vec![false; self.list.len()];
         for i in 0..self.list.len() {
-            let b = &mut self.list[i];
             // What sleeps is not stepped; and a ghost (living.rs) is where it is put, and meets bodies only.
-            if b.asleep || b.live.as_ref().is_some_and(|live| live.ghost) {
+            if self.list[i].asleep || self.list[i].live.as_ref().is_some_and(|live| live.ghost) {
                 continue;
             }
-            b.vel[1] -= G * h;
-            b.spin = scale(b.spin, 1.0 - 0.4 * h);
-            if water_active && b.inv_mass > 0.0 {
-                let enclosed_air = if b.live.as_ref().is_some_and(|live| live.hull.is_some()) {
-                    let hollow = (b.size[0] * b.size[1] * b.size[2]).saturating_sub(b.count);
-                    (hollow / 3).min(b.count * 2)
-                } else {
-                    0
-                };
-                let buoy = self.water.compute_buoyancy(
-                    self.origin.told(b.pos),
-                    b.rot,
-                    b.com,
-                    b.size,
-                    &b.cells,
-                    b.vel,
-                    b.spin,
-                    self.sea_level,
-                    enclosed_air,
-                );
-                if buoy.submerged_cells > 0 {
-                    b.vel = add(b.vel, scale(buoy.force, b.inv_mass * h));
-                    b.spin = add(b.spin, b.turn_resist(scale(buoy.torque, h)));
-                }
-            }
-
-            b.age += h;
-            b.apart += h;
-            b.knock = 0.0;
-            b.footing = [f32::MAX, f32::MIN, f32::MAX, f32::MIN];
-            let (pos, rot) = (b.pos, b.rot);
-            self.list[i].turned.clear();
-            for k in 0..self.list[i].points.len() {
-                let r = turn(rot, self.list[i].points[k]);
-                self.list[i].turned.push(r);
-                let p = add(pos, r);
-                // The cell the point is in, counted as the point is (the way out of it is worked out so), and the
-                // cell of the world that is.
-                let cell = [p[0].floor() as i32, p[1].floor() as i32, p[2].floor() as i32];
-                let at = origin.out(cell);
-                self.tried += 1;
-                if !self.ground.solid(at[0], at[1], at[2]) {
-                    continue;
-                }
-                // A living thing that is told to go ploughs through loose rubble, from standing too: a car that broke a wall sat on the heap
-                // with its belly caught on it, and could go neither on nor back.
-                if self.list[i].live.as_ref().is_some_and(|live| live.going() && !live.figure) && ploughed.len() < 48 && rubble(self.ground.kind(at[0], at[1], at[2])) {
-                    ploughed.push(at);
-                    continue;
-                }
-                // What rides on feet goes up over the top of a step it meets low down, as a wheel would: pushed back
-                // out of the riser's face, a car at 190 km/h that grazed one with a corner was stopped dead and broke.
-                if r[1] < 0.0 && self.list[i].live.as_ref().is_some_and(|live| live.rides()) && !self.ground.solid(at[0], at[1] + 1, at[2]) {
-                    found.push((r, [0.0; 3], [0.0, 1.0, 0.0], (cell[1] + 1) as f32 - p[1]));
-                    continue;
-                }
-                // Shut in deep: out is back towards the body's own middle.
-                let ground = &mut self.ground;
-                let out_of = if self.list[i].live.is_some() { r } else { [0.0; 3] };
-                let (n, deep) = way_back(p, cell, out_of, |c| { let c = origin.out(c); ground.solid(c[0], c[1], c[2]) }).unwrap_or_else(|| (unit(scale(r, -1.0)), 1.0));
-                found.push((r, [0.0; 3], n, deep));
-            }
-            if !found.is_empty() {
-                self.list[i].apart = 0.0;
-            }
-            keep(&mut found, i, NONE, &mut self.touches);
+            had_turn[i] = true;
+            self.meet_world(i, h, water_active, &mut found, &mut ploughed);
         }
-        if !ploughed.is_empty() {
-            ploughed.sort_unstable();
-            ploughed.dedup();
-            for c in ploughed.iter().step_by(6) {
-                let kind = self.ground.kind(c[0], c[1], c[2]);
-                self.record(DUST, &[(c[0] as f32 + 0.5).to_bits(), (c[1] as f32 + 0.5).to_bits(), (c[2] as f32 + 0.5).to_bits(), kind as u32, 6]);
-            }
-            self.change(ploughed.iter().map(|c| Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: 0 }).collect());
-        }
+        self.plough(&mut ploughed);
         #[cfg(test)]
         mark(0);
         // Body against body via spatial broadphase (#166): eliminates O(N*M) scanning while preserving exact filters
-        // (lumps vs non-living, sleeping pairs, living hull checks, deterministic ordering).
+        // (small against small, sleeping pairs, living hull checks, deterministic ordering).
         let is_big = |b: &Body| ((b.count >= SMALL || b.persist_sleep) && !b.lump) || b.live.is_some();
         self.rebuild_broadphase_hash();
         let mut pairs = std::mem::take(&mut self.pairs);
@@ -6679,12 +6698,15 @@ impl Bodies {
         for &(p, q) in &pairs {
             let big_p = is_big(&self.list[p]);
             let big_q = is_big(&self.list[q]);
+            // Small against small is not tried (`SMALL`): a lump lands on the world and on big things.
             if !big_p && !big_q {
                 continue;
             }
-            // Keep exact pair orientation: big body first if only one is big, lower index first if both are big.
-            let (i, j) = if big_p { (p, q) } else { (q, p) };
-            if (self.list[j].lump && self.list[i].live.is_none()) || (self.list[i].asleep && self.list[j].asleep) {
+            // Which of a pair is first: the big one if only one is big; of two big ones, the one with the lower id,
+            // whatever their places in the list. Those change when another body is taken out of it, and with them
+            // went which was first, the key its touches were kept under, and so the pushes kept for them.
+            let (i, j) = if big_p && big_q { if self.list[p].id <= self.list[q].id { (p, q) } else { (q, p) } } else if big_p { (p, q) } else { (q, p) };
+            if self.list[i].asleep && self.list[j].asleep {
                 continue;
             }
             let (a, b) = (&self.list[i], &self.list[j]);
@@ -6744,16 +6766,28 @@ impl Bodies {
                 let (id_a, id_b) = (self.list[i].id, self.list[j].id);
                 let edge = if id_a < id_b { (id_a, id_b) } else { (id_b, id_a) };
                 self.recent_contacts.insert(edge, CONTACT_TTL);
-                for k in [i, j] {
+                for (k, other) in [(i, j), (j, i)] {
                     self.list[k].apart = 0.0;
+                    self.list[k].on_body = self.list[k].on_body.max(1 + self.list[other].live.is_some() as u8);
                     if self.list[k].asleep || self.list[k].island_id != 0 {
                         self.wake_body_and_island(k);
                     }
                 }
             }
-            keep(&mut found, i, j, &mut self.touches);
+            keep(&mut found, i, j, self.list[i].rot, &mut self.touches);
         }
         self.pairs = pairs;
+        // What a touch has just woken (and the rest of its island) has its turn now: it falls, is driven and meets
+        // the world in this step, as what struck it does. Left until the step after, a sleeping car under a falling
+        // slab had nothing under it for that step, and was driven into the road (#335).
+        for i in 0..self.list.len() {
+            if had_turn.get(i).copied().unwrap_or(false) || self.list[i].asleep || self.list[i].live.as_ref().is_some_and(|live| live.ghost) {
+                continue;
+            }
+            self.motor_of(i, h);
+            self.meet_world(i, h, water_active, &mut found, &mut ploughed);
+        }
+        self.plough(&mut ploughed);
         #[cfg(test)]
         mark(1);
         // What each body stands on: the stretch its touches cover.
@@ -6791,7 +6825,12 @@ impl Bodies {
             let vb = if t.b == NONE { [0.0; 3] } else { self.list[t.b].speed_at(t.rb) };
             t.closing = dot(sub(va, vb), t.n);
         }
-        let ways: Vec<([V; 3], [f32; 3], [V; 3], [V; 3])> = self.touches.iter().map(|t| {
+        // How fast each touch is to leave its two parting: a tenth of how fast vehicles met, an eighth for the
+        // rest, of what met hard. Worked out here, once, from how they met: worked out in each round from what
+        // closing was left, the round after took the bounce back, and a shot landed dead (#335).
+        let rebounds: Vec<f32> = self.touches.iter().zip(&vehicles).map(|(t, &vehicle)|
+            if vehicle { if t.closing < -50.0 { -t.closing * 0.1 } else { 0.0 } } else if t.closing < -40.0 { -t.closing * 0.12 } else { 0.0 }).collect();
+        let ways: Vec<Way> = self.touches.iter().map(|t| {
             let across = if t.n[1].abs() < 0.9 { unit(cross(t.n, [0.0, 1.0, 0.0])) } else { unit(cross(t.n, [1.0, 0.0, 0.0])) };
             let ds = [t.n, across, cross(t.n, across)];
             let spins_a = ds.map(|d| self.list[t.a].turn_resist(cross(t.ra, d)));
@@ -6805,7 +6844,9 @@ impl Bodies {
             });
             (ds, weights, spins_a, spins_b)
         }).collect();
-        // Warm-start persistent resting rigid contacts from `solver::ManifoldCache` (#166).
+        // Warm-start persistent resting rigid contacts from `solver::ManifoldCache` (#166). A key is loaded once a
+        // step: where a corner of each of a pair's two bodies is at one place, both touches have the one key, and
+        // loaded for each the push of the step before went in twice over.
         let mut manifold_keys: Vec<Option<crate::solver::ManifoldKey>> = Vec::with_capacity(self.touches.len());
         let has_cache = !self.manifold_cache.is_empty();
         for (t_idx, t) in self.touches.iter_mut().enumerate() {
@@ -6822,14 +6863,17 @@ impl Bodies {
             let key = crate::solver::ManifoldKey::new(id_a, id_b, contact_feature_key(local_ra, t.n));
             manifold_keys.push(Some(key));
             if has_cache && t.closing > -40.0 {
-                if let Some(cached) = self.manifold_cache.get(key) {
+                if let Some(cached) = self.manifold_cache.warm(key, self.solver_step) {
                     let s = crate::solver::DEFAULT_WARM_START_SCALE;
                     let jn = (cached.jn * s).max(0.0);
                     let (ds, _, spins_a, spins_b) = &ways[t_idx];
                     let jt_world = add(scale(cached.t1, cached.jt1), scale(cached.t2, cached.jt2));
                     let max_f = rubs[t_idx] * jn;
-                    let jt1 = (dot(jt_world, ds[1]) * s).clamp(-max_f, max_f);
-                    let jt2 = (dot(jt_world, ds[2]) * s).clamp(-max_f, max_f);
+                    let (mut jt1, mut jt2) = (dot(jt_world, ds[1]) * s, dot(jt_world, ds[2]) * s);
+                    let long = (jt1 * jt1 + jt2 * jt2).sqrt();
+                    if long > max_f {
+                        (jt1, jt2) = (jt1 * max_f / long, jt2 * max_f / long);
+                    }
                     t.pushed = jn;
                     t.rubbed = [jt1, jt2];
                     let (a, b) = (t.a, t.b);
@@ -6847,58 +6891,39 @@ impl Bodies {
                 }
             }
         }
-        for round in 0..8 {
+        for _ in 0..ROUNDS {
             for t in 0..self.touches.len() {
-                let (a, b, ra, rb, n) = { let t = &self.touches[t]; (t.a, t.b, t.ra, t.rb, t.n) };
-                let (ds, weights, spins_a, spins_b) = &ways[t];
-                // A push of `by` along the touch's way `k`: on the first body, and back on the second.
-                let push = |list: &mut Vec<Body>, k: usize, by: f32| {
-                    list[a].vel = add(list[a].vel, scale(ds[k], by * list[a].inv_mass));
-                    list[a].spin = add(list[a].spin, scale(spins_a[k], by));
-                    if b != NONE {
-                        list[b].vel = sub(list[b].vel, scale(ds[k], by * list[b].inv_mass));
-                        list[b].spin = sub(list[b].spin, scale(spins_b[k], by));
-                    }
-                };
-                let rel = |list: &Vec<Body>| {
-                    let va = list[a].speed_at(ra);
-                    if b == NONE { va } else { sub(va, list[b].speed_at(rb)) }
-                };
-                let v = rel(&self.list);
-                let closing = dot(v, n);
-                if round == 0 && !vehicles[t] { self.touches[t].closing = closing; }
-                let approach = self.touches[t].closing;
-                // Keep the small crumple rebound as a target through all iterations: recomputing it from
-                // the residual velocity cancels the bounce on the very next pass.
-                let rebound = if vehicles[t] && approach < -50.0 { -approach * 0.1 } else { 0.0 };
-                let bounce = if !vehicles[t] && closing < -40.0 { 0.12 } else { 0.0 };
-                let was = self.touches[t].pushed;
-                let now = (was - ((1.0 + bounce) * closing - rebound) / weights[0]).max(0.0);
-                self.touches[t].pushed = now;
-                let knock = now * self.list[a].inv_mass;
-                self.list[a].knock = self.list[a].knock.max(knock);
-                if b != NONE {
-                    let knock = now * self.list[b].inv_mass;
-                    self.list[b].knock = self.list[b].knock.max(knock);
+                Self::push_touch(&mut self.list, &mut self.touches[t], &ways[t], rubs[t], rebounds[t], hulls[t]);
+            }
+        }
+        // Vehicles that met are pushed on until the pushes settle. Eight rounds do not settle a car between two
+        // others: stopped there, what was left over was a turn, a car struck square from behind went on four
+        // degrees off its line, and which way hung on the order its touches were pushed in (#335).
+        if hulls.iter().any(|&h| h) {
+            let mut piled = vec![false; self.list.len()];
+            for (t, _) in self.touches.iter().zip(&hulls).filter(|(_, h)| **h) {
+                (piled[t.a], piled[t.b]) = (true, true);
+            }
+            let again: Vec<usize> = (0..self.touches.len()).filter(|&t| { let t = &self.touches[t]; piled[t.a] || (t.b != NONE && piled[t.b]) }).collect();
+            for _ in 0..PILE_ROUNDS {
+                let mut most = 0.0f32;
+                for &t in &again {
+                    most = most.max(Self::push_touch(&mut self.list, &mut self.touches[t], &ways[t], rubs[t], rebounds[t], hulls[t]));
                 }
-                push(&mut self.list, 0, now - was);
-                if hulls[t] {
-                    for (who, by) in [(a, now - was), (b, was - now)] {
-                        let given = scale(n, by * self.list[who].inv_mass);
-                        let live = self.list[who].live.as_mut().unwrap();
-                        live.given = add(live.given, given);
-                    }
+                if most < SETTLED {
+                    break;
                 }
-                // Rubbing, across the touch, no more than the push allows.
-                for k in 0..2 {
-                    let d = ds[k + 1];
-                    let sliding = dot(rel(&self.list), d);
-                    let most = rubs[t] * self.touches[t].pushed;
-                    let was = self.touches[t].rubbed[k];
-                    let now = (was - sliding / weights[k + 1]).clamp(-most, most);
-                    self.touches[t].rubbed[k] = now;
-                    push(&mut self.list, k + 1, now - was);
-                }
+            }
+        }
+        for b in &mut self.list {
+            b.touched = 0;
+        }
+        // How many touches each had, kept for what is told of the living (`tell_live`): by then the list has been
+        // shuffled by what broke and what came to rest, and a touch's bodies are no longer where it says.
+        for t in &self.touches {
+            self.list[t.a].touched += 1;
+            if t.b != NONE {
+                self.list[t.b].touched += 1;
             }
         }
         // Persist solved contact impulses into `solver::ManifoldCache` and evict stale contacts.
@@ -6928,23 +6953,60 @@ impl Bodies {
         mark(2);
         #[cfg(test)]
         SPENT.with(|s| s.borrow_mut()[6] += self.touches.len() as f64);
-        // What overlaps is eased apart, without that becoming speed.
-        for t in &self.touches {
-            let ease = ((t.depth - 0.05) * 0.2).clamp(0.0, 0.3);
-            if ease <= 0.0 {
-                continue;
+        // Pair by pair, and for each pair face by face (the touches that push one way, `keep`):
+        //
+        // - What overlaps is eased apart, without that becoming speed: once for a face, by the deepest of its
+        //   touches. Each touch eased for itself, a small box that landed on eight or sixteen of them was lifted that
+        //   many times as far as it was in, and stood in the air over the road (#335).
+        // - The hardest knock each body took, as a change of speed: the push of a face as its touches ended, shared
+        //   among them, so that a blow on one corner is hard and the same blow spread over a face is not. Which touch
+        //   of a face ends with the push is the order they were pushed in, no more. (Read touch by touch in each
+        //   round, as it was, the knock was the first round's, before the rounds after shared that push out and took
+        //   back a bounce that was not kept: more than the blow.)
+        let mut from = 0;
+        while from < self.touches.len() {
+            let (a, b) = (self.touches[from].a, self.touches[from].b);
+            // For each face: its way (that of its deepest touch), how far it is eased, its push in all, its touches.
+            let mut faces = [([0.0f32; 3], 0.0f32, 0.0f32, 0u32); FACES];
+            let mut count = 0;
+            let mut to = from;
+            while to < self.touches.len() && self.touches[to].a == a && self.touches[to].b == b {
+                let t = &self.touches[to];
+                to += 1;
+                let ease = ((t.depth - 0.05) * 0.2).clamp(0.0, 0.3);
+                let mut face = faces[..count].iter().position(|f| dot(f.0, t.n) >= 0.8);
+                if face.is_none() && count == FACES {
+                    face = (0..FACES).max_by(|&x, &y| dot(faces[x].0, t.n).total_cmp(&dot(faces[y].0, t.n)));
+                }
+                let k = face.unwrap_or_else(|| { faces[count].0 = t.n; count += 1; count - 1 });
+                if ease > faces[k].1 {
+                    (faces[k].0, faces[k].1) = (t.n, ease);
+                }
+                faces[k].2 += t.pushed;
+                faces[k].3 += 1;
             }
-            if t.b == NONE {
-                self.list[t.a].pos = add(self.list[t.a].pos, scale(t.n, ease));
-            } else {
-                // A ghost stays where it is put: the other body is eased out of it all the way.
-                let still = |b: &Body| b.live.as_ref().is_some_and(|live| live.ghost);
-                let (ma, mb) = (if still(&self.list[t.a]) { 0.0 } else { self.list[t.a].inv_mass }, if still(&self.list[t.b]) { 0.0 } else { self.list[t.b].inv_mass });
-                if ma + mb == 0.0 {
+            from = to;
+            for &(n, ease, pushed, touches) in &faces[..count] {
+                let share = pushed / touches as f32;
+                self.list[a].knock = self.list[a].knock.max(share * self.list[a].inv_mass);
+                if b != NONE {
+                    self.list[b].knock = self.list[b].knock.max(share * self.list[b].inv_mass);
+                }
+                if ease <= 0.0 {
                     continue;
                 }
-                self.list[t.a].pos = add(self.list[t.a].pos, scale(t.n, ease * ma / (ma + mb)));
-                self.list[t.b].pos = sub(self.list[t.b].pos, scale(t.n, ease * mb / (ma + mb)));
+                if b == NONE {
+                    self.list[a].pos = add(self.list[a].pos, scale(n, ease));
+                } else {
+                    // A ghost stays where it is put: the other body is eased out of it all the way.
+                    let still = |b: &Body| b.live.as_ref().is_some_and(|live| live.ghost);
+                    let (ma, mb) = (if still(&self.list[a]) { 0.0 } else { self.list[a].inv_mass }, if still(&self.list[b]) { 0.0 } else { self.list[b].inv_mass });
+                    if ma + mb == 0.0 {
+                        continue;
+                    }
+                    self.list[a].pos = add(self.list[a].pos, scale(n, ease * ma / (ma + mb)));
+                    self.list[b].pos = sub(self.list[b].pos, scale(n, ease * mb / (ma + mb)));
+                }
             }
         }
         for &(a, b, n, deep) in &self.parted {
@@ -6967,7 +7029,7 @@ impl Bodies {
                 if vehicle && (self.since_crush < 0.32 || t.closing >= -35.0) { continue; }
                 if t.b == NONE && body.count >= 60 && !(body.lump && body.broken > 0) && t.pushed > HARD && body.live.as_ref().is_none_or(|live| t.closing < -15.0 && !live.figure) && worst.as_ref().is_none_or(|w| t.pushed > w.1) {
                     let p = sub(add(body.pos, t.ra), scale(t.n, 0.5));
-                    worst = Some((origin.cell(p), t.pushed, body.id, body.live.is_some().then_some((add(body.pos, t.ra), t.n)), vehicle || body.lump || body.broken > 0));
+                    worst = Some((self.origin.cell(p), t.pushed, body.id, body.live.is_some().then_some((add(body.pos, t.ra), t.n)), vehicle || body.lump || body.broken > 0));
                 }
             }
             // The ground and loose rubble itself are not broken by what lands on it: only intact built structure.
@@ -7117,20 +7179,33 @@ impl Bodies {
             let f = b.footing;
             // Asked only of big things: a lump lies as it lands, propped on whatever is under it.
             let over = b.count < 1500 || (f[0] <= 0.5 && f[1] >= -0.5 && f[2] <= 0.5 && f[3] >= -0.5);
-            b.still = if slow && b.apart < 0.1 && (over || (!b.persist_sleep && b.age > OLD)) { b.still + h } else { 0.0 };
-            // Old and still on its way (a chimney going over takes its time) is left to it, up to a point.
-            let stuck = !b.persist_sleep && b.age >= OLD && dot(b.vel, b.vel) < 400.0 && dot(b.spin, b.spin) < 0.25;
             let jointed = !joint_bodies.is_empty()
                 && self.joints.joints().iter().any(|j| !j.broken && (j.body_a == b.id || j.body_b == b.id));
+            // Still is slow and held up: touching something, or hanging on a joint.
+            let touching = b.apart < 0.1;
+            b.still = if slow && (jointed || (touching && (over || (!b.persist_sleep && b.age > OLD)))) { b.still + h } else { 0.0 };
+            // Old and still on its way (a chimney going over takes its time) is left to it, up to a point. Only
+            // what touches something: wood afloat on the sea is slow and old too, and was cells at the waterline.
+            let stuck = !b.persist_sleep && b.age >= OLD && touching && dot(b.vel, b.vel) < 400.0 && dot(b.spin, b.spin) < 0.25;
+            // What hangs on a joint is not put down (the joint would go with it), nor what leans on what may move
+            // off (`leans`): still, each sleeps with its island instead (`settle_islands`).
+            let leans = b.leans();
+            b.waits = b.live.is_none() && !b.persist_sleep && (jointed || leans);
+            let old = b.age >= OLD * 3.0;
             if b.live.is_some() {
                 Self::drowse(b, h);
                 i += 1;
-            } else if b.persist_sleep || jointed {
+            } else if b.persist_sleep || jointed || (leans && !old) {
                 i += 1;
-            } else if (b.still >= STILL_FOR || stuck || b.age >= OLD * 3.0) && *rest_budget > 0 {
+            } else if (b.still >= STILL_FOR || stuck || old) && *rest_budget > 0 {
                 let cost = if b.count >= BREAKS { 4 } else { 1 };
                 *rest_budget = rest_budget.saturating_sub(cost);
-                let body = self.list.swap_remove(i);
+                let mut body = self.list.swap_remove(i);
+                // Old, and with nothing of the world under it (in the air, afloat, on a car's roof): it is dust, not
+                // cells that would hang there.
+                if leans || !touching {
+                    body.passing = true;
+                }
                 self.rested.push((body.age * 10.0) as u32);
                 self.rest(body);
             } else {
@@ -7172,6 +7247,146 @@ impl Bodies {
         self.stepping = false;
         #[cfg(test)]
         mark(5);
+    }
+
+    /// One body's turn against the world in a step: it falls, floats if it is in water, and each of its points that
+    /// is in a solid cell is a touch (`found` is the step's scratch, left empty). Cells of rubble that a living
+    /// thing going somewhere drives through are added to `ploughed`.
+    fn meet_world(&mut self, i: usize, h: f32, water_active: bool, found: &mut Vec<(V, V, V, f32)>, ploughed: &mut Vec<[i32; 3]>) {
+        let origin = self.origin;
+        let b = &mut self.list[i];
+        b.vel[1] -= G * h;
+        b.spin = scale(b.spin, 1.0 - 0.4 * h);
+        if water_active && b.inv_mass > 0.0 {
+            let enclosed_air = if b.live.as_ref().is_some_and(|live| live.hull.is_some()) {
+                let hollow = (b.size[0] * b.size[1] * b.size[2]).saturating_sub(b.count);
+                (hollow / 3).min(b.count * 2)
+            } else {
+                0
+            };
+            let buoy = self.water.compute_buoyancy(
+                self.origin.told(b.pos),
+                b.rot,
+                b.com,
+                b.size,
+                &b.cells,
+                b.vel,
+                b.spin,
+                self.sea_level,
+                enclosed_air,
+            );
+            if buoy.submerged_cells > 0 {
+                b.vel = add(b.vel, scale(buoy.force, b.inv_mass * h));
+                b.spin = add(b.spin, b.turn_resist(scale(buoy.torque, h)));
+            }
+        }
+
+        b.age += h;
+        b.apart += h;
+        b.knock = 0.0;
+        (b.on_world, b.on_body) = (false, 0);
+        b.footing = [f32::MAX, f32::MIN, f32::MAX, f32::MIN];
+        let (pos, rot) = (b.pos, b.rot);
+        self.list[i].turned.clear();
+        for k in 0..self.list[i].points.len() {
+            let r = turn(rot, self.list[i].points[k]);
+            self.list[i].turned.push(r);
+            let p = add(pos, r);
+            // The cell the point is in, counted as the point is (the way out of it is worked out so), and the
+            // cell of the world that is.
+            let cell = [p[0].floor() as i32, p[1].floor() as i32, p[2].floor() as i32];
+            let at = origin.out(cell);
+            self.tried += 1;
+            if !self.ground.solid(at[0], at[1], at[2]) {
+                continue;
+            }
+            // A living thing that is told to go ploughs through loose rubble, from standing too: a car that broke a wall sat on the heap
+            // with its belly caught on it, and could go neither on nor back.
+            if self.list[i].live.as_ref().is_some_and(|live| live.going() && !live.figure) && ploughed.len() < 48 && rubble(self.ground.kind(at[0], at[1], at[2])) {
+                ploughed.push(at);
+                continue;
+            }
+            // What rides on feet goes up over the top of a step it meets low down, as a wheel would: pushed back
+            // out of the riser's face, a car at 190 km/h that grazed one with a corner was stopped dead and broke.
+            if r[1] < 0.0 && self.list[i].live.as_ref().is_some_and(|live| live.rides()) && !self.ground.solid(at[0], at[1] + 1, at[2]) {
+                found.push((r, [0.0; 3], [0.0, 1.0, 0.0], (cell[1] + 1) as f32 - p[1]));
+                continue;
+            }
+            // Shut in deep: out is back towards the body's own middle.
+            let ground = &mut self.ground;
+            let out_of = if self.list[i].live.is_some() { r } else { [0.0; 3] };
+            let (n, deep) = way_back(p, cell, out_of, |c| { let c = origin.out(c); ground.solid(c[0], c[1], c[2]) }).unwrap_or_else(|| (unit(scale(r, -1.0)), 1.0));
+            found.push((r, [0.0; 3], n, deep));
+        }
+        if !found.is_empty() {
+            self.list[i].apart = 0.0;
+            self.list[i].on_world = true;
+        }
+        keep(found, i, NONE, rot, &mut self.touches);
+    }
+
+    /// The rubble that was driven through this step is gone, a little of it as dust.
+    fn plough(&mut self, ploughed: &mut Vec<[i32; 3]>) {
+        if ploughed.is_empty() {
+            return;
+        }
+        ploughed.sort_unstable();
+        ploughed.dedup();
+        for c in ploughed.iter().step_by(6) {
+            let kind = self.ground.kind(c[0], c[1], c[2]);
+            self.record(DUST, &[(c[0] as f32 + 0.5).to_bits(), (c[1] as f32 + 0.5).to_bits(), (c[2] as f32 + 0.5).to_bits(), kind as u32, 6]);
+        }
+        self.change(ploughed.iter().map(|c| Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: 0 }).collect());
+        ploughed.clear();
+    }
+
+    /// One touch's turn in a round: it stops what is closing along its way, up to the speed it is to leave the two
+    /// parting at (`rebound`), and rubs against what slides across it, no more than the push allows. Both are kept
+    /// as what has been pushed in all, and it is that which is held within its bounds. Returns the most it changed
+    /// the speed the two meet at, cells a second.
+    fn push_touch(list: &mut [Body], t: &mut Touch, way: &Way, rub: f32, rebound: f32, hull: bool) -> f32 {
+        let (a, b) = (t.a, t.b);
+        let (ds, weights, spins_a, spins_b) = way;
+        // A push of `by` along the touch's way `k`: on the first body, and back on the second.
+        let push = |list: &mut [Body], k: usize, by: f32| {
+            list[a].vel = add(list[a].vel, scale(ds[k], by * list[a].inv_mass));
+            list[a].spin = add(list[a].spin, scale(spins_a[k], by));
+            if b != NONE {
+                list[b].vel = sub(list[b].vel, scale(ds[k], by * list[b].inv_mass));
+                list[b].spin = sub(list[b].spin, scale(spins_b[k], by));
+            }
+        };
+        let rel = |list: &[Body]| {
+            let va = list[a].speed_at(t.ra);
+            if b == NONE { va } else { sub(va, list[b].speed_at(t.rb)) }
+        };
+        let closing = dot(rel(list), t.n);
+        let was = t.pushed;
+        let now = (was - (closing - rebound) / weights[0]).max(0.0);
+        t.pushed = now;
+        push(list, 0, now - was);
+        if hull {
+            for (who, by) in [(a, now - was), (b, was - now)] {
+                let given = scale(t.n, by * list[who].inv_mass);
+                let live = list[who].live.as_mut().unwrap();
+                live.given = add(live.given, given);
+            }
+        }
+        // Rubbing, across the touch: the two ways together are held to what the push allows, a circle. Each way
+        // held to it by itself is a square, and what slid cornerwise across it was held half as hard again (#335).
+        let sliding = rel(list);
+        let most = rub * now;
+        let rubbed = t.rubbed;
+        let mut next = [rubbed[0] - dot(sliding, ds[1]) / weights[1], rubbed[1] - dot(sliding, ds[2]) / weights[2]];
+        let long = (next[0] * next[0] + next[1] * next[1]).sqrt();
+        if long > most {
+            let k = if long > 0.0 { most / long } else { 0.0 };
+            next = [next[0] * k, next[1] * k];
+        }
+        t.rubbed = next;
+        push(list, 1, next[0] - rubbed[0]);
+        push(list, 2, next[1] - rubbed[1]);
+        ((now - was).abs() * weights[0]).max((next[0] - rubbed[0]).abs() * weights[1]).max((next[1] - rubbed[1]).abs() * weights[2])
     }
 
     /// A body that has come to rest is cells of the world again, as it lies. One lying nearly square to the world is
@@ -7703,6 +7918,7 @@ impl Bodies {
             chunk.limit_points(if chunk.count < SMALL { LUMP_POINTS } else { 48 });
             self.born(&chunk);
             self.list.push(chunk);
+            self.broadphase_stale = true;
         }
         chunk_of.iter().map(|&k| k != 0 && sits[k as usize - 1]).collect()
     }
@@ -9102,7 +9318,7 @@ mod tests {
             let hook = [(X + 43) as f32, (ground + 80) as f32, Z as f32 + 1.0];
             assert_ne!(bodies.add_rope(0, 2, hook, [(X + 43) as f32, (ground + 60) as f32 + 0.5, Z as f32 + 1.0], 20.0, 0.0), 0);
             let limp = bodies.ragdoll_spawn([(X + 20) as f32, (ground + 1) as f32, (Z + 40) as f32], 0.0);
-            let (mut put, mut struck) = (Vec::new(), 0);
+            let (mut put, mut struck, mut ball) = (Vec::new(), 0, [0.0f64; 3]);
             for frame in 0..150 {
                 if hops {
                     // Here, a few hundred metres off, and back by the first cell: every place kept has to follow.
@@ -9120,6 +9336,9 @@ mod tests {
                 bodies.hang_tick(1.0 / 60.0);
                 bodies.out.clear();
                 bodies.advance(1.0 / 60.0);
+                if frame == 100 {
+                    ball = bodies.list.iter().find(|b| b.id == 5).map(|b| bodies.place_of(b)).expect("the ball is still about");
+                }
                 let (mut i, out) = (0, &bodies.out);
                 while i < out.len() {
                     let (tag, n) = (out[i], out[i + 1] as usize);
@@ -9150,14 +9369,20 @@ mod tests {
                 i += 2 + n;
             }
             assert_eq!(told, places.len() + 1, "every body and the ragdoll are told of");
-            (put, struck, places, pelvis, hook, ground)
+            (put, struck, places, pelvis, hook, ground, ball)
         };
         // Held at the first cell; free, as the page and a world process run it; and moved about by hand.
         let (held, free, hopped) = (scene(false, false), scene(true, false), scene(false, true));
         for (a, b) in held.2.iter().zip(&free.2) {
             let apart = (0..3).map(|k| (a.1[k] - b.1[k]).powi(2)).sum::<f64>().sqrt();
-            assert!(a.0 == b.0 && apart < 1.5, "body {} ends at {:?} with the origin held and body {} at {:?} with it free", a.0, a.1, b.0, b.1);
+            // The ball (5) bounces off the car and then along the street on its corners (#335: a shot no longer lands
+            // dead). Which corner comes down first hangs on the last place of an `f32` counted from the first cell, so
+            // by the end it lies a few cells from where it does with the origin free. It is held to the others' bound
+            // where it is in the air after the car, below, and here only to having stayed by.
+            assert!(a.0 == b.0 && apart < if a.0 == 5 { 12.0 } else { 1.5 }, "body {} ends at {:?} with the origin held and body {} at {:?} with it free", a.0, a.1, b.0, b.1);
         }
+        let apart = (0..3).map(|k| (held.6[k] - free.6[k]).powi(2)).sum::<f64>().sqrt();
+        assert!(apart < 0.5, "after it struck the car the ball is at {:?} with the origin held and at {:?} with it free", held.6, free.6);
         assert_eq!(held.2.len(), free.2.len(), "the same bodies are left with the origin free");
         let apart = (0..3).map(|k| (held.3[k] - free.3[k]).powi(2)).sum::<f64>().sqrt();
         assert!(apart < 1.5 && free.1 > 0, "with the origin free the ragdoll's pelvis ends at {:?}, and held at {:?}; the car was struck {} times", free.3, held.3, free.1);
@@ -9221,10 +9446,15 @@ mod tests {
 
     #[test]
     fn a_dropped_block_lies_on_the_street_cell_for_cell() {
-        let ground = city::ground(X, Z);
+        // Over a level stretch of the street. At `X`, `Z` a riser one cell high crosses it cornerwise, and a block
+        // that lands across a riser lies tilted as a real one would, seven to nine degrees: at the edge of what
+        // `squared` takes for square, so which it was hung on how it bounced.
+        let level = |x: i32, z: i32| (-3..11).all(|dx| (-3..9).all(|dz| city::ground(x + dx, z + dz) == city::ground(x, z)));
+        let z = (Z..Z + 400).find(|&z| level(X, z)).expect("a level stretch of the street");
+        let ground = city::ground(X, z);
         let mut bodies = Bodies::new();
         let size = [8, 4, 6];
-        bodies.list.push(Body::new(1, block(size, kind(CONCRETE, OWN)), size, [X, ground + 40, Z]));
+        bodies.list.push(Body::new(1, block(size, kind(CONCRETE, OWN)), size, [X, ground + 40, z]));
         let put = run(&mut bodies, 6.0);
         assert!(bodies.list.is_empty(), "the block did not come to rest in six seconds");
         let cells: i32 = put.iter().map(|r| r.x1 - r.x0).sum();

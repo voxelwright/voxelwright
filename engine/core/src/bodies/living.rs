@@ -1452,28 +1452,40 @@ impl Bodies {
     /// Every living thing that is awake is moved by its motor.
     pub(super) fn motors(&mut self, h: f32) {
         for i in 0..self.list.len() {
-            if self.list[i].asleep {
-                continue;
+            if !self.list[i].asleep {
+                self.motor_of(i, h);
             }
-            let Some(mut live) = self.list[i].live.take() else { continue };
-            live.step(&mut self.list[i], &mut self.ground, self.origin, h);
-            live.was = self.list[i].vel;
-            self.list[i].live = Some(live);
         }
     }
 
-    /// A living thing that has lain quiet for a second, told nothing, sleeps: it is not stepped again until it is
-    /// told something, struck, or the world near it changes. Putting it down as cells would cut one that stands
-    /// askew along the world's cells each time, and a parked car would wear away.
+    /// One body is moved by its motor, if it is a living thing: its turn in `motors`, and the turn of one that a
+    /// touch woke after `motors` had run (`step`).
+    pub(super) fn motor_of(&mut self, i: usize, h: f32) {
+        let Some(mut live) = self.list[i].live.take() else { return };
+        live.step(&mut self.list[i], &mut self.ground, self.origin, h);
+        live.was = self.list[i].vel;
+        self.list[i].live = Some(live);
+    }
+
+    /// Counts how long a living thing has lain quiet, told nothing. After a second of it (`drowsy`) it is ready to
+    /// sleep, and does when everything it touches is ready too (`settle_islands`): it is then not stepped again
+    /// until it is told something, struck, or the world near it changes. Putting it down as cells would cut one that
+    /// stands askew along the world's cells each time, and a parked car would wear away.
     pub(super) fn drowse(b: &mut Body, h: f32) {
         let (slow, still) = (dot(b.vel, b.vel) < 2.25, dot(b.spin, b.spin) < 0.01);
         let Some(live) = &mut b.live else { return };
-        live.quiet = if live.idle() && slow && still { live.quiet + h } else { 0.0 };
-        if live.quiet >= QUIET {
+        live.quiet = if live.idle() && slow && still { (live.quiet + h).min(QUIET) } else { 0.0 };
+    }
+
+    /// Whether a living thing has lain quiet long enough to sleep.
+    pub(super) fn drowsy(b: &Body) -> bool {
+        b.live.as_ref().is_some_and(|live| live.quiet >= QUIET)
+    }
+
+    /// A body has just been put to sleep: woken, a living thing lies quiet its second again before it sleeps.
+    pub(super) fn slept(b: &mut Body) {
+        if let Some(live) = &mut b.live {
             live.quiet = 0.0;
-            b.asleep = true;
-            b.vel = [0.0; 3];
-            b.spin = [0.0; 3];
         }
     }
 
@@ -1710,13 +1722,30 @@ impl Bodies {
             return false;
         }
         let pos = self.origin.heard(pos);
-        let Some(b) = self.living(id) else { return false };
+        let Some(at) = self.list.iter().position(|b| b.id == id && b.live.is_some()) else { return false };
+        // It is somewhere else now: what is asked of where bodies are is asked afresh.
+        self.broadphase_stale = true;
+        let b = &mut self.list[at];
+        let moved = b.pos != pos || b.rot != rot.map(|v| v / long);
         (b.pos, b.rot, b.vel, b.spin, b.asleep) = (pos, rot.map(|v| v / long), [0.0; 3], [0.0; 3], false);
         if b.live.as_ref().unwrap().ghost {
             // A ghost sleeps where it is put, its points turned as it now stands for whatever comes at it.
             let rot = b.rot;
             b.turned = b.points.iter().map(|&p| turn(rot, p)).collect();
             b.asleep = true;
+            // And what sleeps where it has come wakes, to be struck by it: a ghost is always asleep, two sleepers
+            // are not tried against each other, and nothing steps while all sleep, so someone moved elsewhere
+            // walked through every parked car (#335). Only when it has moved: one standing by a car leaves it be.
+            if moved {
+                let reach = b.aabb();
+                let near: Vec<usize> = (0..self.list.len()).filter(|&k| {
+                    let o = &self.list[k];
+                    k != at && (o.asleep || o.island_id != 0) && !o.live.as_ref().is_some_and(|live| live.ghost) && o.aabb().intersects(&reach)
+                }).collect();
+                for k in near {
+                    self.wake_body_and_island(k);
+                }
+            }
             return true;
         }
         let front = turn(b.rot, FRONTS[b.live.as_ref().unwrap().front as usize]);
@@ -1817,7 +1846,11 @@ impl Bodies {
     /// Takes a living thing out of the world at once, leaving nothing: someone's body when they go.
     pub fn vanish(&mut self, id: u32) -> bool {
         let Some(at) = self.list.iter().position(|b| b.id == id && b.live.is_some()) else { return false };
+        // What slept with it wakes (it may have lain on it), and what burned on it or was joined to it is let go.
+        self.wake_body_and_island(at);
         let body = self.list.swap_remove(at);
+        self.detach_removed_body(body.id);
+        self.broadphase_stale = true;
         // Told as a body that is no more, with nothing born of it.
         self.record(BROKE, &[body.id]);
         true
@@ -1937,13 +1970,13 @@ impl Bodies {
     /// Tells how each living thing that is awake is doing: for a readout, for drawing its wheels, and for finding what holds one that will not move.
     pub(super) fn tell_live(&mut self) {
         let mut words: Vec<u32> = Vec::new();
-        for (i, b) in self.list.iter().enumerate() {
+        for b in &self.list {
             let Some(live) = &b.live else { continue };
             if b.asleep {
                 continue;
             }
             let front = turn(b.rot, FRONTS[live.front as usize]);
-            let touches = self.touches.iter().filter(|t| t.a == i || t.b == i).count() as u32;
+            let touches = b.touched;
             let told = if live.heard < HOLD { [live.go, live.turn, live.rise] } else { [0.0; 3] };
             let q = if live.rides() { [live.steer_rad, 0.0, 0.0, 1.0] } else { live.frame.unwrap_or([0.0, 0.0, 0.0, 1.0]) };
             let mut flags = live.aloft as u32;

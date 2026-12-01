@@ -767,6 +767,9 @@ pub struct Broadphase {
     pub hash: SpatialHash,
     pub bvh: DynamicBvh,
     bvh_ready: bool,
+    /// Whether the hash has been filled by itself since the tree was (`clear_hash_only`): the tree then holds what
+    /// was there before, and `rebuild` fills it again from the hash first.
+    bvh_behind: bool,
 }
 
 impl Broadphase {
@@ -788,6 +791,7 @@ impl Broadphase {
         self.hash.clear();
         self.bvh.clear();
         self.bvh_ready = false;
+        self.bvh_behind = false;
     }
 
     pub fn insert(&mut self, index: usize, aabb: Aabb) {
@@ -800,6 +804,7 @@ impl Broadphase {
     pub fn clear_hash_only(&mut self) {
         self.hash.clear();
         self.bvh_ready = false;
+        self.bvh_behind = true;
     }
 
     #[inline]
@@ -812,9 +817,17 @@ impl Broadphase {
         self.hash.rebuild();
     }
 
-    /// Rebuilds both the spatial hash (if needed) and the flat BVH.
+    /// Rebuilds both the spatial hash (if needed) and the flat BVH. After `clear_hash_only` the tree is filled from
+    /// the hash first: built from what it still held, it answered rays with where things had been.
     pub fn rebuild(&mut self) {
         self.hash.rebuild();
+        if self.bvh_behind {
+            self.bvh.clear();
+            for item in &self.hash.items {
+                self.bvh.insert(item.index, item.aabb);
+            }
+            self.bvh_behind = false;
+        }
         self.bvh.rebuild();
         self.bvh_ready = true;
     }
@@ -1139,5 +1152,25 @@ mod tests {
         eprintln!("broadphase 1000 bodies avg: {avg_ms:.3} ms ({} overlapping pairs)", pairs.len());
         #[cfg(not(debug_assertions))]
         assert!(avg_ms < 1.0, "1,000-body broadphase query_pairs took {avg_ms:.3} ms (>= 1.0 ms budget)");
+    }
+
+    /// The hash filled by itself (`clear_hash_only`, as a step does) and then `rebuild`: rays are answered from where
+    /// things are, not from what the tree held before (#335).
+    #[test]
+    fn a_tree_built_after_the_hash_was_filled_alone_holds_what_the_hash_does() {
+        let mut bp = Broadphase::new();
+        bp.insert(0, Aabb::new([0.0, 0.0, 0.0], [2.0, 2.0, 2.0]));
+        bp.rebuild();
+        // It has moved a long way; only the hash is told.
+        bp.clear_hash_only();
+        bp.insert_hash_only(0, Aabb::new([100.0, 0.0, 0.0], [102.0, 2.0, 2.0]));
+        bp.rebuild_hash();
+        bp.rebuild();
+        let mut hits = Vec::new();
+        let down = [f32::INFINITY, -1.0, f32::INFINITY];
+        bp.raycast([101.0, 10.0, 1.0], down, 20.0, &mut hits);
+        assert_eq!(hits, vec![0], "a ray down onto where it is finds it");
+        bp.raycast([1.0, 10.0, 1.0], down, 20.0, &mut hits);
+        assert!(hits.is_empty(), "and one down onto where it was finds nothing: {hits:?}");
     }
 }

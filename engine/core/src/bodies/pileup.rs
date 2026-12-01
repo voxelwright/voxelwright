@@ -154,8 +154,11 @@ fn a_car_at_150_kmh_into_a_line_of_three_leaves_none_inside_another() {
 /// learns of the touch a frame or three late): 1.5 m in with both standing, and 3.3 m in with the striker still at
 /// 150 km/h, which is further than out through its side (2.2 m). It is put clear ahead of what struck it, in its
 /// lane: not left wedged, not put out sideways into the kerb, not lifted onto the other's roof.
+///
+/// And struck square from behind, it stays in its lane (#335). Of the touches between two cars those kept lay to
+/// one side (`keep`), and eight rounds of pushes do not settle a car between two others: what was left over was a
+/// turn, four and a half degrees on the first blow, and the car rolled 86 cells out of its lane on it.
 #[test]
-#[ignore = "#335: car-to-car contacts are pruned by lever arm with no grouping by normal (`keep`), and the result depends on the order of the solver's rounds. With exact places (#321) the car leaves its lane at every origin; it passed before only by f32 rounding. The contacts fix for #335 must make this pass and remove this ignore."]
 fn a_car_put_down_inside_another_comes_out_along_the_road() {
     for moving in [false, true] {
         let what = if moving { "woken inside a car at 150 km/h" } else { "woken inside a standing car" };
@@ -222,9 +225,8 @@ fn put_down_ends(moving: bool, origin: Origin) -> Vec<[f64; 3]> {
 /// at each of a row of cells through the cars' road and either side of it. Worked out from places counted from the
 /// origin, where two vehicles touch (hull.rs `meet`) was rounded to the step an `f32` keeps at the cars' distance
 /// from it: with the origin at x 760 to 840 or 1320 the woken car ended 86 cells out of its lane, and elsewhere in it,
-/// and a second after it was put the cars were 4 cells apart between origins 0 and 760. It now ends 86 cells out at
-/// every origin, which the test above still fails on: that is the contacts, not the origin. Read a second in, where
-/// origins agree to 0.003 cells; at seven they agree to 0.6, as anything this close to a tipping point drifts.
+/// and a second after it was put the cars were 4 cells apart between origins 0 and 760. With that mended it ended 86
+/// cells out at every origin, which was the contacts and not the origin (#335: the test above). Read a second in.
 #[test]
 fn a_car_put_down_inside_another_ends_the_same_wherever_places_are_counted_from() {
     let origins = [(0, 4055), (400, 4055), (720, 4055), (760, 4055), (800, 4055), (840, 4055), (1000, 4055), (1320, 4055), (800, 3600), (800, 3900), (800, 4300), (1320, 4500)];

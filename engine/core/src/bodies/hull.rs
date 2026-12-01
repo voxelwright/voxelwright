@@ -24,6 +24,9 @@ pub(super) const YIELDS: f32 = 0.2;
 const INSIDE: f32 = 5.0;
 /// How fast one must close on the other along a way for that to be the way it came (cells a second).
 const CLOSING: f32 = 20.0;
+/// The steepest a road rises, as up over along: a vehicle moved along it is raised or lowered by no more (`along`).
+/// San Francisco's steepest streets are a little over three in ten.
+const GRADE: f32 = 0.5;
 
 pub struct Hull {
     /// The box round its cells, in its own axes from its middle of mass: its middle, and half its size.
@@ -279,13 +282,18 @@ pub(super) fn ease(deep: f32) -> f32 {
 impl Bodies {
     /// Moves a vehicle along the road, keeping it as high over the ground as it was: on a hill the road four metres
     /// on is two cells higher, and a car put there at the height it had stood in the road and sprang up out of it.
+    ///
+    /// Only by what a road can rise: looked for from inside a wall or a pillar the ground is found at once, eight
+    /// cells over the car's middle, and a car moved to beside one was put up into it by all its height (#332). So a
+    /// look that begins in the solid says nothing, and the rest is held to `GRADE` of how far the car is moved.
     fn along(&mut self, at: usize, by: V) {
         let from = self.list[at].pos;
         let to = add(from, by);
         let o = self.origin;
-        let down = |ground: &mut Ground, p: V| living::ray(ground, o, add(p, [0.0, 8.0, 0.0]), [0.0, -1.0, 0.0], 48.0);
+        let down = |ground: &mut Ground, p: V| living::ray(ground, o, add(p, [0.0, 8.0, 0.0]), [0.0, -1.0, 0.0], 48.0).filter(|&far| far > 0.0);
+        let most = GRADE * (by[0] * by[0] + by[2] * by[2]).sqrt();
         let rise = match (down(&mut self.ground, from), down(&mut self.ground, to)) {
-            (Some(was), Some(now)) => was - now,
+            (Some(was), Some(now)) => (was - now).clamp(-most, most),
             _ => 0.0,
         };
         self.list[at].pos = add(to, [0.0, rise, 0.0]);
@@ -308,7 +316,11 @@ impl Bodies {
             for k in (0..self.list.len()).filter(|&k| k != at) {
                 let (Some(mine), Some(theirs)) = (boxed(&self.list[at]), boxed(&self.list[k])) else { continue };
                 if let Some((n, far)) = ahead(&mine, &theirs, sub(self.list[k].vel, self.list[at].vel)) {
-                    let by = scale([n[0], 0.0, n[2]], far + 0.5);
+                    // Moved along the road, far enough to be clear along `n`: on a hill `n` leans with the car, and
+                    // its part along the road, taken as it was for the whole way, left the two still in each other
+                    // (by up to three tenths of how far in they were).
+                    let flat = (n[0] * n[0] + n[2] * n[2]).sqrt().max(0.5);
+                    let by = scale([n[0] / flat, 0.0, n[2] / flat], far / flat + 0.5);
                     self.along(at, by);
                     way = add(way, by);
                     moved = true;
@@ -338,5 +350,40 @@ impl Bodies {
             shoved.push(k);
             last = k;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::living::tests::{car, level, spot};
+    use super::*;
+    use crate::kinds::{CONCRETE, OWN, kind};
+
+    /// A car that comes to life where another is coming in is moved out ahead of it along the road, and keeps its
+    /// height over the road: with a wall standing where it is moved to, it is put against the wall's foot, to be
+    /// pushed out of it as anything is. The road under where it was moved to was looked for from inside the wall,
+    /// found at once, and the car was put up into the wall by all its height over the road and eight cells more
+    /// (#332).
+    #[test]
+    fn a_car_moved_out_ahead_to_where_a_wall_stands_is_not_put_up_into_it() {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let striker = car(&mut bodies, low);
+        for _ in 0..150 {
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+        }
+        let at = spot(&bodies, striker);
+        // A wall across the lane, four metres high, where the middle of a car put ahead of the striker comes.
+        let (x0, x1) = (at[0] as i32 + 34, at[0] as i32 + 52);
+        let wall: Vec<Run> = (2400..2440).flat_map(|y| (low[2] - 6..low[2] + 24).map(move |z| Run { x0, x1, y, z, kind: kind(CONCRETE, OWN) })).collect();
+        bodies.ground.push(Edit::Runs(wall), false, None);
+        let b = bodies.list.iter_mut().find(|b| b.id == striker).unwrap();
+        (b.vel, b.asleep) = ([300.0, 0.0, 0.0], false);
+        let woken = car(&mut bodies, [low[0], low[1] + 60, low[2] + 200]);
+        assert!(bodies.place(woken, [at[0] + 15.0, at[1] + 1.0, at[2]], [0.0, 0.0, 0.0, 1.0]));
+        let put = spot(&bodies, woken);
+        assert!(put[0] - at[0] >= 40.0, "it is put clear ahead of the striker ({:.1} ahead)", put[0] - at[0]);
+        assert!((put[1] - at[1] - 1.0).abs() < 1.5, "at the height it was put at over the road, not up in the wall ({:.1} cells higher)", put[1] - at[1] - 1.0);
     }
 }
