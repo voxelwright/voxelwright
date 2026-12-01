@@ -1648,6 +1648,31 @@ mod tests {
     }
 
     #[test]
+    fn a_car_with_a_wheel_cut_off_keeps_its_floor_over_the_road() {
+        // #332 third review: after its front wheels were cut off (all of it from x 31 on), their feet cast no ray, but
+        // `off_the_wheels` still took away the points under them (6 cells round each, more than the 4 `foot_reach`
+        // looks for its wheel): the floor left there, x 29 and 30, met nothing, and the cut end sank into the asphalt.
+        let mut bodies = Bodies::new();
+        let low = living::tests::level(&mut bodies);
+        let id = living::tests::car(&mut bodies, low);
+        let b = bodies.list.iter().find(|b| b.id == id).unwrap();
+        let (point, normal) = (bodies.origin.told(local_to_world(b, [41.0, 5.0, 9.0])), turn(b.rot, [1.0, 0.0, 0.0]));
+        assert!(bodies.carve_plane(id, point, normal, 20.0) > 0);
+        let b = bodies.list.iter().find(|b| b.id == id).unwrap();
+        let live = b.live.as_ref().unwrap();
+        assert!(live.wheel_detached(2) && live.wheel_detached(3), "front wheels are gone: {:#06b}", live.detached_wheels);
+        assert!(!live.wheel_detached(0) && !live.wheel_detached(1), "rear wheels stay: {:#06b}", live.detached_wheels);
+        assert_eq!(b.size[0], 31, "it ends at x 31");
+        // The floor round where the front wheels were, which no foot carries now, meets the road by its points, both sides.
+        let under = |near: bool| b.points.iter().filter(|p| { let q = add(**p, b.com); q[1] <= 2.5 && q[0] >= 29.0 && (q[2] < 9.0) == near }).count();
+        assert!(under(true) > 0 && under(false) > 0, "points under the floor at the cut end: {} and {}", under(true), under(false));
+        for _ in 0..240 { bodies.advance(1.0 / 60.0); }
+        let b = bodies.list.iter().find(|b| b.id == id).expect("the car lives on");
+        let nose = [[31.0, 2.0, 2.0], [31.0, 2.0, 16.0]].map(|c| bodies.origin.told(local_to_world(b, c))[1]);
+        assert!(nose.iter().all(|&y| y >= 2400.0 - 0.05), "its cut end rests on the road, not in it: its floor's corners at {nose:?}");
+    }
+
+    #[test]
     fn a_cut_keeps_a_crushed_hull_crushed() {
         // #332: carving rebuilt the hull from its cells twice and lost whatever `crush_local` had taken.
         let mut bodies = Bodies::new();

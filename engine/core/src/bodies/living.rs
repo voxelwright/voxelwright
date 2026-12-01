@@ -1456,7 +1456,8 @@ impl Body {
 /// given its motor, and whenever its points are made again from its cells (a cut, a char: `carve::after_crop`, #332).
 pub(crate) fn off_the_wheels(b: &mut Body) {
     let Some(live) = b.live.as_ref() else { return };
-    let feet: Vec<(V, f32)> = live.feet.iter().map(|f| (f.at, f.reach)).collect();
+    // (Not under a wheel that is gone, #332: its foot casts no ray, and its floor meets the road by its points.)
+    let feet: Vec<(V, f32)> = live.feet.iter().enumerate().filter(|&(i, _)| !live.wheel_detached(i)).map(|(_, f)| (f.at, f.reach)).collect();
     let com = b.com;
     b.points.retain(|p| {
         let q = add(*p, com);

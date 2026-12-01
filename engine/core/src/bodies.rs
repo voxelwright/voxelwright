@@ -5004,6 +5004,7 @@ impl Bodies {
     }
 
     /// Retires the oldest unheld, unjointed non-living loose debris body to dust so new blasts stay within `body_limit` on phones (#255).
+    #[cfg(test)]
     fn retire_oldest_debris(&mut self) -> bool {
         self.retire_oldest_debris_but(&[])
     }
@@ -5061,6 +5062,9 @@ impl Bodies {
         let mut made = 0;
         let mut debris = self.list.iter().filter(|b| b.live.is_none()).count();
         let retire_on_cap = self.tier == Tier::Phone;
+        // Every body made in this call is spared: past the cap, the largest made a moment ago was retired for a smaller
+        // one, and told as born and gone in one answer (#332). What does not fit comes down as dust, the smallest last.
+        let mut made_here: Vec<u32> = Vec::new();
         for p in pieces {
             if made >= max_bodies || (p.cells < SMALL && debris >= small_cap) {
                 let mid = [((p.low[0] + p.high[0]) as f32 * 0.5).to_bits(), ((p.low[1] + p.high[1]) as f32 * 0.5).to_bits(), ((p.low[2] + p.high[2]) as f32 * 0.5).to_bits()];
@@ -5068,7 +5072,7 @@ impl Bodies {
                 continue;
             }
             if self.list.len() >= body_cap {
-                if retire_on_cap && self.retire_oldest_debris() {
+                if retire_on_cap && self.retire_oldest_debris_but(&made_here) {
                     debris = debris.saturating_sub(1);
                 } else {
                     let mid = [((p.low[0] + p.high[0]) as f32 * 0.5).to_bits(), ((p.low[1] + p.high[1]) as f32 * 0.5).to_bits(), ((p.low[2] + p.high[2]) as f32 * 0.5).to_bits()];
@@ -5105,6 +5109,7 @@ impl Bodies {
                 self.throw(&mut body, at, radius);
             }
             self.born(&body);
+            made_here.push(body.id);
             self.list.push(body);
             self.broadphase_stale = true;
         }
@@ -6543,18 +6548,30 @@ impl Bodies {
         }
     }
 
+    /// No body burns: its flames go, and if nothing of the world burns either, that is told once (`FIRE` of none), so
+    /// whoever keeps the last flames told (`world.mjs` `fireSeen`, lit again on a swap of the core) lets them go (#332).
+    fn flames_out(&mut self) {
+        if self.fire.dynamic_flames.is_empty() {
+            return;
+        }
+        self.fire.dynamic_flames.clear();
+        if self.fire.alight.is_empty() {
+            self.record(FIRE, &[0]);
+        }
+    }
+
     fn step_dynamic_fire(&mut self, dt: f32) {
         let steam_kind = crate::kinds::kind(WATER, crate::kinds::WHITE) as u32;
         // (Rain and water put out the standing world's fire once a turn of it, in `burn`: asked here, once a call, a
         // fire in the rain went out ten times faster at 120 frames a second than at 30, #334.)
         if self.list.is_empty() {
-            if !self.fire.dynamic.is_empty() || !self.fire.dynamic_flames.is_empty() {
-                self.fire.dynamic.clear();
-                self.fire.dynamic_flames.clear();
-            }
+            self.fire.dynamic.clear();
+            self.flames_out();
             return;
         }
         if self.fire.dynamic.is_empty() && self.fire.alight.is_empty() {
+            // (Its last burning cells gone, the flames go with them: `burn` told them every call after, #332.)
+            self.flames_out();
             return;
         }
         let report = {
@@ -7728,6 +7745,8 @@ impl Bodies {
     /// sectors 64 cells at a time during vertical drops.
     fn heap(&mut self, loose: &[([i32; 3], Kind)]) {
         if loose.is_empty() {
+            // Nothing laid: none of the fire waiting to be laid with it is lit (#332; `rest` lays what is left of it).
+            self.carry_settled_fire(&[]);
             return;
         }
         let (mut min_x, mut max_x, mut min_z, mut max_z) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
@@ -11998,6 +12017,83 @@ mod tests {
         assert!(born.contains(&1) && born.contains(&2), "both are cut: born {born:?}");
         assert!(gone.iter().all(|g| !born.contains(g)), "nothing it cut is retired: born {born:?}, gone {gone:?}");
         assert!(born.iter().all(|b| bodies.list.iter().any(|x| x.id == *b)), "everything told as born is there");
+    }
+
+    #[test]
+    fn a_phone_never_retires_a_piece_made_in_the_same_call() {
+        // #332 third review: `take` sorted pieces largest first and, past the phone's cap, each later one retired the
+        // oldest debris: the largest piece it had just made and told as born. It is spared; the smallest goes as dust.
+        let ground = city::ground(X, Z);
+        let mut bodies = Bodies::new();
+        bodies.set_budget(Tier::Phone, 16, 2, 1_200);
+        let brick = kind(BRICK, OWN);
+        let y = ground + 200;
+        let mut runs = Vec::new();
+        for (x0, side) in [(X, 10), (X + 20, 8), (X + 40, 6)] {
+            for dy in 0..side { for z in Z..Z + side { runs.push(Run { x0, x1: x0 + side, y: y + dy, z, kind: brick }); } }
+        }
+        bodies.change(runs);
+        bodies.out.clear();
+        let made = bodies.cleave_box([X - 4, y - 4, Z - 4], [64, 20, 20], f32::NAN);
+        let born: Vec<u32> = told_records(&bodies.out, BORN).iter().map(|r| r[0]).collect();
+        let gone: Vec<u32> = told_records(&bodies.out, GONE).iter().map(|r| r[0]).collect();
+        assert_eq!(made, 2, "two bodies, the phone's cap: born {born:?}, gone {gone:?}");
+        assert!(gone.iter().all(|g| !born.contains(g)), "nothing made in the call is retired: born {born:?}, gone {gone:?}");
+        assert!(born.iter().all(|b| bodies.list.iter().any(|x| x.id == *b)), "everything told as born is there: born {born:?}");
+        let counts: Vec<usize> = bodies.list.iter().map(|b| b.count).collect();
+        assert!(counts.contains(&1000) && counts.contains(&512), "the two largest are kept: {counts:?}");
+        assert!(told_records(&bodies.out, DUST).iter().any(|r| r[4] == 216), "the smallest comes down as dust");
+    }
+
+    #[test]
+    fn flames_go_when_the_last_burning_cells_of_bodies_go() {
+        // #332 third review: once no body cell burnt and none of the world's, `step_dynamic_fire` returned before
+        // clearing the flames, and `burn` told the last ones every call, which `world.mjs` kept to light on a swap.
+        let ground = city::ground(X, Z);
+        let wood = kind(crate::kinds::WOOD, OWN);
+        let mut bodies = Bodies::new();
+        put_asleep(&mut bodies, 1, [4, 2, 2], wood, [X, ground + 40, Z]);
+        put_asleep(&mut bodies, 2, [2, 2, 2], wood, [X + 20, ground + 40, Z]);
+        assert!(bodies.fire.ignite_body(1, [3, 0, 0], wood));
+        bodies.step_dynamic_fire(crate::fire::TICK);
+        assert!(!bodies.fire.dynamic_flames.is_empty(), "it burns");
+        // The burning cells go (carved off), and the other body is still there.
+        bodies.fire.dynamic.clear();
+        let (mut fires, mut told) = (Vec::new(), 0);
+        for _ in 0..10 {
+            bodies.out.clear();
+            bodies.step_dynamic_fire(crate::fire::TICK);
+            bodies.burn(crate::fire::TICK);
+            let all = told_records(&bodies.out, FIRE);
+            told += all.iter().filter(|r| r == &&vec![0]).count();
+            fires.extend(all.into_iter().filter(|r| r[0] > 0));
+        }
+        assert!(bodies.fire.dynamic_flames.is_empty(), "no flames are left: {:?}", bodies.fire.dynamic_flames);
+        assert!(fires.is_empty(), "no fire is told where nothing burns: {} records", fires.len());
+        assert_eq!(told, 1, "that none burns is told once, for whoever kept the last flames told");
+    }
+
+    #[test]
+    fn rubble_with_nothing_laid_lights_no_fire() {
+        // #332 third review: an askew masonry body that `sitting` let go of whole (every chunk of it falls on) heaped
+        // nothing, and `rest` laid its fire where it stopped all the same: on whatever burns there.
+        let mut bodies = Bodies::new();
+        let low = living::tests::level(&mut bodies);
+        let (brick, wood) = (kind(BRICK, OWN), kind(crate::kinds::WOOD, OWN));
+        let mut cells = block([9, 9, 9], brick);
+        for x in 0..9 { cells[x] = wood; cells[x + 9] = wood; }
+        let mut b = Body::new(1, cells, [9, 9, 9], [low[0], 2600, low[2]]).seat(bodies.origin);
+        b.rot = [0.0, 0.0, (35f32.to_radians() * 0.5).sin(), (35f32.to_radians() * 0.5).cos()];
+        bodies.next = 2;
+        for x in 0..9 { assert!(bodies.fire.ignite_body(1, [x, 0, 0], wood)); }
+        bodies.rest(b);
+        let laid: Vec<[i32; 3]> = bodies.fire.settled.clone();
+        assert!(laid.iter().all(|c| bodies.ground.fuel(c[0], c[1], c[2])), "fire waits only on what was laid and burns: {laid:?}");
+        assert!(laid.iter().all(|c| bodies.ground.solid(c[0], c[1], c[2])), "and only where something was laid: {laid:?}");
+        bodies.burn(crate::fire::TICK);
+        for c in bodies.fire.alight.keys() {
+            assert!(bodies.ground.solid(c[0], c[1], c[2]), "the fire at {c:?} is on a cell");
+        }
     }
 
     #[test]
