@@ -4154,6 +4154,53 @@ mod tune {
         }
     }
 
+    /// #304 cluster c8e58faf9b: a car pressed for seconds against a second car pinned on a wall, then told to back
+    /// off, as drive-soak's coupe was on Natoma St. Without the second car (`pinned: false`) it noses the wall itself.
+    /// `cargo test --release pressed_on_a_pinned_car_then_backs_off -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn pressed_on_a_pinned_car_then_backs_off() {
+        use crate::kinds::{BRICK, OWN, kind};
+        const X: i32 = 700;
+        const Z: i32 = 4070;
+        let mut worst = (f32::MAX, String::new());
+        for (yaw, turn) in [(None, 0.0f32), (Some(0.0f32), 0.0), (Some(50.0), 0.0), (Some(90.0), 0.0), (Some(50.0), 1.0), (Some(90.0), 1.0), (Some(130.0), 1.0)] {
+            let ground = city::ground(X, Z);
+            let mut bodies = Bodies::new();
+            let wall = X + 160;
+            let top = city::ground(wall, Z) + 40;
+            let runs: Vec<Run> = (ground - 4..top).flat_map(|y| (Z - 40..Z + 60).map(move |z| Run { x0: wall, x1: wall + 6, y, z, kind: kind(BRICK, OWN) })).collect();
+            bodies.ground.push(Edit::Runs(runs), false, None);
+            let id = car(&mut bodies, [X, ground + 6, Z]);
+            let other = yaw.map(|deg: f32| {
+                let o = car(&mut bodies, [wall - 60, city::ground(wall - 60, Z) + 6, Z]);
+                let t = deg.to_radians();
+                let reach = 21.0 * t.cos().abs() + 9.0 * t.sin().abs();
+                let at = spot(&bodies, o);
+                assert!(bodies.place(o, [wall as f32 - reach - 1.5, at[1], Z as f32 + 9.0], [0.0, (t / 2.0).sin(), 0.0, (t / 2.0).cos()]));
+                o
+            });
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            // Flat out into it for four seconds, as the soak holds W before it reverses.
+            run(&mut bodies, 4.0, id, [1.0, 0.0, 0.0]);
+            let pressed = spot(&bodies, id);
+            let mut line = format!("other at {yaw:?} degrees, reversing with turn {turn}: pressed at x {:.1}", pressed[0] - X as f32);
+            if let Some(o) = other { line += &format!(", the other at x {:.1}", spot(&bodies, o)[0] - X as f32); }
+            let mut back = 0.0;
+            for k in 0..8 {
+                run(&mut bodies, 0.25, id, [-1.0, turn, 0.0]);
+                let b = the(&bodies, id);
+                let now = spot(&bodies, id);
+                back = ((pressed[0] - now[0]).powi(2) + (pressed[2] - now[2]).powi(2)).sqrt();
+                let live = b.live.as_ref().unwrap();
+                line += &format!("\n  {:.2} s back: {back:.1} cells away, vel {:?}, on {}, tipped {:.0}", (k + 1) as f32 * 0.25, b.vel.map(|v| v.round()), live.on, tipped(b));
+            }
+            eprintln!("{line}");
+            if back < worst.0 { worst = (back, line); }
+        }
+        assert!(worst.0 > 10.0, "told back for 2 s after pressing, it went only {:.1} cells:\n{}", worst.0, worst.1);
+    }
+
     /// A car that has broken a block of brick, then told to back off: what holds it.
     /// `cargo test --release stuck_on_rubble -- --ignored --nocapture`
     #[test]
