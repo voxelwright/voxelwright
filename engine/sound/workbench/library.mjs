@@ -1337,10 +1337,10 @@ export class AudioLibraryService {
     const apiKey = !useFal ? (opts.apiKey || resolveApiKey({ keyFile: this.keyFile })) : null
 
     if (useFal && !falKey) {
-      throw new Error('Missing fal.ai API key (set FAL_KEY or add macOS Keychain item "village-fal")')
+      throw new Error('Missing fal.ai API key (set FAL_KEY or add keyring item "village-fal" (macOS Keychain or Linux secret-tool))')
     }
     if (!useFal && !apiKey) {
-      throw new Error('Missing Gemini API key (set GEMINI_API_KEY or add macOS Keychain item "village-gemini")')
+      throw new Error('Missing Gemini API key (set GEMINI_API_KEY or add keyring item "village-gemini" (macOS Keychain or Linux secret-tool))')
     }
 
     const variationIndex = opts.variationIndex !== undefined && opts.variationIndex !== null

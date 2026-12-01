@@ -11,7 +11,7 @@
 // Auth lookup (never prints or writes keys):
 //   1. --key-file <path>
 //   2. GEMINI_API_KEY or GOOGLE_API_KEY env var
-//   3. macOS login Keychain service `village-gemini`
+//   3. OS keyring service `village-gemini` (macOS Keychain, or Linux Secret Service via `secret-tool`)
 
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -41,6 +41,26 @@ const AUDIO_EXTS = new Set(['.mp3', '.wav', '.m4a', '.ogg', '.flac', '.aac', '.w
 
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex')
 
+/**
+ * Reads a secret from the OS keyring: macOS login Keychain (`security`) or, on Linux, the
+ * Secret Service / GNOME Keyring (`secret-tool lookup service <name>`). Returns null if absent.
+ */
+export function readKeyringSecret(service) {
+  const cmd = process.platform === 'darwin'
+    ? ['security', ['find-generic-password', '-s', service, '-w']]
+    : process.platform === 'linux'
+      ? ['secret-tool', ['lookup', 'service', service]]
+      : null
+  if (!cmd) return null
+  try {
+    const value = execFileSync(cmd[0], cmd[1], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }).trim()
+    return value || null
+  } catch {
+    // No keyring entry, or no keyring tool on this machine.
+    return null
+  }
+}
+
 /** Reads the Gemini API key without ever printing or persisting it. */
 export function resolveApiKey({ keyFile = null, env = process.env } = {}) {
   if (keyFile) {
@@ -49,41 +69,17 @@ export function resolveApiKey({ keyFile = null, env = process.env } = {}) {
   }
   if (env.GEMINI_API_KEY?.trim()) return env.GEMINI_API_KEY.trim()
   if (env.GOOGLE_API_KEY?.trim()) return env.GOOGLE_API_KEY.trim()
-  if (process.platform === 'darwin') {
-    try {
-      const fromKeychain = execFileSync(
-        'security',
-        ['find-generic-password', '-s', 'village-gemini', '-w'],
-        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
-      ).trim()
-      if (fromKeychain) return fromKeychain
-    } catch {
-      // No keychain entry present.
-    }
-  }
-  return null
+  return readKeyringSecret('village-gemini')
 }
 
-/** Reads the fal.ai API key (`FAL_KEY` or macOS login Keychain `village-fal`), never printing or persisting it. */
+/** Reads the fal.ai API key (`FAL_KEY` or OS keyring `village-fal`: macOS Keychain or Linux `secret-tool`), never printing or persisting it. */
 export function resolveFalKey({ keyFile = null, env = process.env } = {}) {
   if (keyFile) {
     const raw = readFileSync(keyFile, 'utf8').trim()
     if (raw) return raw
   }
   if (env.FAL_KEY?.trim()) return env.FAL_KEY.trim()
-  if (process.platform === 'darwin') {
-    try {
-      const fromKeychain = execFileSync(
-        'security',
-        ['find-generic-password', '-s', 'village-fal', '-w'],
-        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
-      ).trim()
-      if (fromKeychain) return fromKeychain
-    } catch {
-      // No keychain entry present.
-    }
-  }
-  return null
+  return readKeyringSecret('village-fal')
 }
 
 /**
@@ -677,10 +673,10 @@ export async function generateCatalog({
   }
 
   if (needsGemini && !apiKey) {
-    throw new Error('No Gemini API key available. Provide --key-file <path>, set GEMINI_API_KEY, or add macOS Keychain item "village-gemini".')
+    throw new Error('No Gemini API key available. Provide --key-file <path>, set GEMINI_API_KEY, or add keyring item "village-gemini" (macOS Keychain or Linux secret-tool).')
   }
   if (needsFal && !falKey) {
-    throw new Error('No fal.ai API key available. Provide --fal-key-file <path>, set FAL_KEY, or add macOS Keychain item "village-fal".')
+    throw new Error('No fal.ai API key available. Provide --fal-key-file <path>, set FAL_KEY, or add keyring item "village-fal" (macOS Keychain or Linux secret-tool).')
   }
 
   mkdirSync(rawDir, { recursive: true })
