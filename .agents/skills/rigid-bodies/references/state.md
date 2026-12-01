@@ -70,6 +70,12 @@ Two ends for a still body:
 - **Sleep as a body** (`persist_sleep`, vehicles and other living things). `settle_islands` sleeps an island only
   when every member is ready; it zeroes `vel` and `spin`.
 
+A lump's touch on a body that does not live counts for neither: it is not part of either's `footing` and resets
+neither's `apart` (#335). With every lump about a storey counted as its footing, one that hung out past the wall
+under it was at rest there. With the body counted as the lump's, a lump on a raft afloat or on a sleeping crate
+was made cells of the world there, and the raft, against those cells, was then frozen at the waterline. A lump
+on such a body stays a body until what is under it is the world (or it is `OLD`, which is #370's). Who is held and who may sleep is #370's to give one owner.
+
 Compare: Box2D sleeps under 0.05 m/s (0.5 cells/s) per body def, by island; Jolt under 0.03 m/s (0.3 cells/s)
 at three points of the body for 0.5 s; PhysX when kinetic energy stays under a threshold "for a certain time".
 Our rest thresholds are about ten times looser, which is right for "a heap is the world" and wrong for anything

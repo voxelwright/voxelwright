@@ -26,7 +26,7 @@ import { memes } from './add-egg.mjs'
 const LIST = join(import.meta.dirname, 'lockers.json')
 const shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'lockers'))
 /** The landing's own eggs that show something in the first view (page/eggs.ts `act`), before the memes. */
-export const OWN = ['matrix', 'rickroll', 'apple', 'roll', 'lives']
+export const OWN = ['matrix', 'rickroll', 'apple', 'roll', 'lives', 'pdoom']
 /** How a locker is written: one a line. */
 const save = (list) => writeFileSync(LIST, '[\n' + list.map((l) => '  ' + JSON.stringify(l)).join(',\n') + '\n]\n')
 export const lockers = () => (existsSync(LIST) ? JSON.parse(readFileSync(LIST, 'utf8')) : [])

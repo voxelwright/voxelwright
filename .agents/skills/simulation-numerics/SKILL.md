@@ -52,23 +52,13 @@ for coupled dynamics.
   | Contact slop (`bodies.rs`) | `0.05` cells | `5 mm` |
 
 - **Where the clocks and steppers live.**
-  - `engine/core/src/bodies.rs`: `Bodies::advance(dt)` accumulates into `self.owed`, clamped to `STEP * most`, where
-    `most = STEPS` (`3.0` → 25 ms max) when more than `MANY` (`48`) bodies are awake, else `FEW_STEPS` (`12.0` →
-    100 ms max). `Bodies::step(STEP, ...)` runs semi-implicit Euler, 8 PGS contact rounds, positional ease, and
-    `joints.rs` TGS-Soft/XPBD passes.
-  - `engine/core/src/solver.rs` and `engine/core/src/joints.rs`: Erin Catto TGS-Soft (`SoftParams::new`,
-    `DEFAULT_CONTACT_HZ = 30.0`, `DEFAULT_CONTACT_ZETA = 1.0`, `hz` capped to `0.25 / dt`) and XPBD position
-    projection. `joints::quat_integrate` uses exact SO(3) `exp` when `|ω|·dt ≥ 1e-6`.
-  - `engine/core/src/ragdoll.rs`: `Ragdoll::step` and `DetachedLimb::step` run XPBD with
-    `((dt * 240.0).ceil()).clamp(2, 8)` substeps (`≥ 240 Hz`) and derive velocity from `(pos - prev_pos) / h`.
-  - `engine/core/src/water.rs`, `engine/core/src/fire.rs`, `engine/core/src/beams.rs`: water and fire keep fixed
-    accumulators (`water.owed`, `fire.owed`); `ThermalMap::cool(dt)` uses rational decay `1 / (1 + r·dt)`.
-  - **Callers:** Single-player `engine/page/main.ts` clamps `gap = Math.max(0, now - last)` and `dt = Math.min(0.1, gap / 1000)` via `stepFrameClock` (`engine/page/steer.ts`), accumulates
-    `owed = Math.min(owed + dt, 0.1)` in `fallOn`, posts `{ tick: owed * tempo.rate * spellRate }` to Web Worker
-    `engine/page/mover.ts` (`core.bodies_advance`), and extrapolates poses on the main thread with `drawAhead` / `extrapolatePose` (`engine/page/told.ts`:
-    `AHEAD_MOST = 0.1`, `AHEAD_SPEED = 2000`, `AHEAD_K_MOST = 2`, `AHEAD_MIN_TOOK = 4e-3`). Multiplayer host `engine/world.mjs` runs `core.wasm` in Node on a
-    16 ms `setInterval` with `dt = Math.min(0.1, (now - last) / 1000)` and broadcasts authoritative poses and edits;
-    sector workers (`engine/page/worker.ts`) and `main.ts` run the same `core.wasm` for procedural world + edits.
+  - `engine/core/src/bodies.rs`: `Bodies::advance(dt)` is the single owner of the simulation step cap: it guards non-finite/negative `dt`, delegates `dt == 0` to `Bodies::flush()` (`bodies_flush`, emitting pending poses/events without pumping queues), caps `world_dt = dt.min(STEP * most)` (`most = STEPS = 3` → 25 ms when `> MANY = 48` awake, else `FEW_STEPS = 12` → 100 ms), records `last_dt` (`bodies_last_dt`), and feeds that same `world_dt` to every coupled subsystem (rigid bodies at `STEP = 1/120 s` bounded to `most` steps/call, 60 Hz `QUEUE_TICK` queue slices, at most `QUEUE_SLICES = 2` a call so 30 FPS keeps pace, with what is owed beyond that carried up to `QUEUE_BACKLOG = 0.5 s` and `rest_budget` refilled per slice, ragdolls, ballistics, beams, fire, and water). Cleave gathering (`lift_step`/`cleave_box`) runs on the wall clock in `Bodies::hang_tick(real_dt)` (`bodies_hang_tick`, the same slices: at most 2 a call, the rest carried, preserving emitted words into the next `bodies_advance`/`bodies_flush` response). `Bodies::step(STEP, ...)` runs semi-implicit Euler, 8 PGS contact rounds, positional ease, and `joints.rs` TGS-Soft/XPBD passes.
+  - `engine/core/src/joints.rs`: Erin Catto TGS-Soft (`Softness::coeffs`, with `Softness::RIGID` at 50 Hz,
+    `CABLE` at 40 Hz and `MOTOR` at 8 Hz, all ζ = 1) and XPBD position projection. Contacts are not soft:
+    `engine/core/src/solver.rs` holds only the warm-start cache (`ManifoldCache`). `joints::quat_integrate` uses exact SO(3) `exp` when `|ω|·dt ≥ 1e-6`; `wrap_pi` is O(1) and guards non-finite inputs; XPBD position projection recomputes `inv_inertia_world` from `inv_inertia_local` after every rotation change.
+  - `engine/core/src/ragdoll.rs`: `Ragdoll::step` and `DetachedLimb::step` run fixed-step XPBD accumulators at `RAGDOLL_STEP = 1/240 s` (max 8 substeps/call); `Bodies::step_ragdolls` runs a 240 Hz ceil-accumulator (max 24 substeps/call, clearing debt when all ragdolls sleep, colliding/sleeping/retiring on every substep) and `emit_poses` interpolates published `POSE` records between `prev` and `curr` substeps by `alpha = 1 + ragdoll_owed / H` (`pack_pose_interp`, shortest-arc nlerp), removing 144 Hz 2:1 judder and slow-mo startup freeze while deriving velocity from `(pos - prev_pos) / h`.
+  - `engine/core/src/water.rs`, `engine/core/src/fire.rs`, `engine/core/src/beams.rs`: water and fire keep fixed accumulators (water takes the shared `world_dt` and steps at most `MOST_TICKS = 6` ticks a call, a tenth of a second, carrying what is left; `fire.owed` emitting `FIRE [0]` on burnout/extinguish) and guard non-finite/non-positive `dt`; `compute_buoyancy` builds a sampled 3×3 local inertia tensor and `Bodies::step` applies angular water drag with an implicit Rayleigh factor `p / (p + q)` against real inertia; `ThermalMap::cool(dt)` uses rational decay `1 / (1 + r·dt)`.
+  - **Callers:** Single-player `engine/page/main.ts` clamps `gap = Math.max(0, now - last)` and `dt = Math.min(0.1, gap / 1000)` via `stepFrameClock` (`engine/page/steer.ts`), accumulates wall carry-over `owed = Math.min(owed + dt, 0.1)` in `fallOn`, posts `{ tick: owed * tempo.rate * spellRate, hang }` to Web Worker `engine/page/mover.ts` (which calls `bodies_hang_tick` then `bodies_advance(dt)` for `dt > 0` or `bodies_flush()` for `dt == 0`), and extrapolates poses on the main thread with `drawAhead` / `extrapolatePose` (`engine/page/told.ts`: `AHEAD_MOST = 0.1`, `AHEAD_SPEED = 2000`, `AHEAD_K_MOST = 2`, `AHEAD_MIN_TOOK = 4e-3`). Multiplayer host `engine/world.mjs` runs the core Wasm in Node on a 16 ms `setInterval` with wall-clamped `wallDt = Math.min(0.1, Math.max(0, (now - last) / 1000))` scaled by `body.rate` into `core.bodies_advance`, advances one shared `worldClockMs` (`simNow`, actors, and rule ticks) by `core.bodies_last_dt()` so every host subsystem follows the exact same capped clock, and calls `core.bodies_flush()` for zero-time flushes; sector workers (`engine/page/worker.ts`) and `main.ts` run the same core Wasm for procedural world + edits.
 - **Build and determinism baseline.** `engine/core/.cargo/config.toml` builds `wasm32-unknown-unknown` with
   `+simd128,+bulk-memory` (no `+relaxed-simd`). `engine/core/Cargo.toml` sets `opt-level = 3`, `lto = true`,
   `codegen-units = 1`, `panic = "abort"`. `engine/core/src/hash.rs` provides integer hashes and add/multiply smooth
@@ -105,8 +95,9 @@ Each rule: the mechanism, the chain of bugs when broken, how to spot it, and whe
    Explicit Euler (`x += v·h; v += a·h`) adds energy every cycle and blows up on any undamped oscillator at any step
    size (Fiedler; Catto GDC 2011). Semi-implicit (symplectic) Euler (`v += a·h; x += v·h`) preserves a shadow energy
    *(recall: Hairer, Lubich & Wanner)* up to `ω·h < 2` (`f < 38.2 Hz` at `STEP = 1/120` s); Catto asks for at least
-   4 steps per period (`f ≤ 30 Hz` at 120 Hz; `solver.rs` caps `hz` at `0.25 / dt`), PhysX asks `period / dt > 5`
-   (`f < 24 Hz`). Above that, use implicit Euler or TGS-Soft (`SoftParams::new`), which is unconditionally stable.
+   4 steps per period (`f ≤ 30 Hz` at 120 Hz), PhysX asks `period / dt > 5`
+   (`f < 24 Hz`). Above that, use implicit Euler or TGS-Soft (`Softness::coeffs` in `joints.rs`), which is
+   unconditionally stable.
    *Broken:* stiff springs buzz and explode, then damping gets cranked until everything feels like syrup. *Spot:*
    `pos` updated from old `vel` before forces; explicit spring `k` with no check of `2π·√(m/k)` against `STEP`.
    *Does not apply:* constant acceleration with no position-dependent force, where explicit and semi-implicit differ

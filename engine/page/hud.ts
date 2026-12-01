@@ -59,8 +59,8 @@ export interface Hud {
    * Resolves to which (from 0), or -1 if it was put away with Escape. One question at a time: a second waits.
    */
   choose(text: string, options: readonly string[]): Promise<number>
-  /** A short notice that goes by itself. */
-  notice(text: string, ms?: number): void
+  /** A short notice that goes by itself. Returns a handle to clear it early. */
+  notice(text: string, ms?: number): (() => void) | void
   /** The card of controls (while mounted): a title and pairs of key and what it does. Null takes it away. */
   card(card: { title: string; note?: string; rows: readonly (readonly [string, string])[] } | null): void
   /** A cue beside a place in the world, kept there as the eye moves until it is removed. `at` is asked every frame. With `tap` it can be touched or clicked, and does that: on a phone there is no E. */
@@ -275,18 +275,9 @@ export function hud(input: Input): Hud {
     self.show()
     return true
   })
-  const notice = (text: string, ms = 4000) => {
-    // Bound notice stack to 2 so a pair (e.g. a new rule's name plus its "could not do yet" note) both stay readable.
-    while (notices.childElementCount >= 2) notices.firstElementChild?.remove()
-    const n = document.createElement('p')
-    n.textContent = text
-    // Under what a realm's rules show (page/hands.ts puts their cards where notices go): a notice over a card hid both (seen November 14).
-    // And under what the page lays across the top of the picture (`data-hud-clear`, as an egg's player is on a phone
-    // held wide): a notice over its keys hid them (#134).
-    notices.style.top = ''
-    const cssTop = parseFloat(getComputedStyle(notices).top) || 0
+  const noticeClearTop = () => {
     const cards = panels.get('shown'), mid = innerWidth / 2, half = Math.min(240, innerWidth * 0.42)
-    const under = [...document.querySelectorAll<HTMLElement>('[data-hud-clear]')].filter((e) => !e.hidden && e.offsetParent).map((e) => e.getBoundingClientRect()).filter((r) => r.top < innerHeight / 3 && r.left < mid + half && r.right > mid - half).map((r) => r.bottom + 6)
+    const under = [...document.querySelectorAll<HTMLElement>('[data-hud-clear]')].filter((e) => !e.hidden && e.offsetParent).map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0 && r.top < innerHeight * 0.45 && r.left < mid + half && r.right > mid - half).map((r) => r.bottom + 6)
     const toast = document.querySelector<HTMLElement>('[data-panel="phone-toast"].show')
     if (toast && toast.offsetWidth > 0 && toast.offsetHeight > 0) {
       const cs = getComputedStyle(toast)
@@ -297,10 +288,31 @@ export function hud(input: Input): Hud {
       if (tTop < innerHeight / 2 && tLeft < mid + half && tRight > mid - half) under.push(tTop + toast.offsetHeight + 10)
     }
     if (cards && !cards.hidden && cards.offsetHeight) under.push(cards.offsetTop + cards.offsetHeight + 6)
-    const need = under.length ? Math.max(...under) : 0
+    return under.length ? Math.max(...under) : 0
+  }
+  const notice = (text: string, ms = 4000) => {
+    // Bound notice stack to 2 so a pair (e.g. a new rule's name plus its "could not do yet" note) both stay readable.
+    while (notices.childElementCount >= 2) notices.firstElementChild?.remove()
+    const n = document.createElement('p')
+    n.textContent = text
+    // Under what a realm's rules show (page/hands.ts puts their cards where notices go): a notice over a card hid both (seen November 14).
+    // And under what the page lays across the top of the picture (`data-hud-clear`, as an egg's player is on a phone
+    // held wide, or the driving stunts panel while scoring): a notice over them hid both (#134, #304).
+    notices.style.top = ''
+    const cssTop = parseFloat(getComputedStyle(notices).top) || 0
+    const need = noticeClearTop()
     if (need > cssTop) notices.style.top = `${Math.ceil(need)}px`
     notices.append(n)
-    setTimeout(() => n.remove(), ms)
+    let done = false
+    const clear = () => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      n.remove()
+      if (!notices.childElementCount) notices.style.top = ''
+    }
+    const timer = setTimeout(clear, ms)
+    return clear
   }
   queueMicrotask(draw)
 
@@ -399,6 +411,14 @@ export function hud(input: Input): Hud {
       return p
     },
     frame(project, avoid) {
+      // Keep any live notice clear of top-center [data-hud-clear] panels (such as stunts) that appear or grow while it is up.
+      if (notices.childElementCount > 0) {
+        const need = noticeClearTop()
+        if (need > 0) {
+          const curTop = notices.getBoundingClientRect().top
+          if (need > curTop + 0.5) notices.style.top = `${Math.ceil(need)}px`
+        }
+      }
       if (!shown.size) return
       // What the page lays over the picture and asks cues to keep clear of (`data-hud-clear`, live corner/action
       // chrome, plus any caller-supplied avoidance boxes such as the player's body): a cue that would overlap moves clear or hides.

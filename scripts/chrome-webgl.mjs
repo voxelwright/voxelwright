@@ -3,11 +3,19 @@
 // turns WebGPU off, so the home takes its WebGL2 path (software rendering on a hosted runner).
 import { createRequire } from 'node:module'
 
-const { chromium } = createRequire(`${process.cwd()}/`)('playwright')
-const launch = chromium.launch.bind(chromium)
-const drop = new Set(['--enable-unsafe-webgpu', '--use-angle=metal'])
-chromium.launch = (options = {}) =>
-  launch({
-    ...options,
-    args: [...(options.args ?? []).filter((a) => !drop.has(a)), '--disable-features=WebGPU', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
-  })
+let playwright
+try {
+  playwright = createRequire(`${process.cwd()}/`)('playwright')
+} catch (error) {
+  if (error?.code !== 'MODULE_NOT_FOUND') throw error
+}
+if (playwright) {
+  const { chromium } = playwright
+  const launch = chromium.launch.bind(chromium)
+  const drop = new Set(['--enable-unsafe-webgpu', '--use-angle=metal'])
+  chromium.launch = (options = {}) =>
+    launch({
+      ...options,
+      args: [...(options.args ?? []).filter((a) => !drop.has(a)), '--disable-features=WebGPU', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
+    })
+}

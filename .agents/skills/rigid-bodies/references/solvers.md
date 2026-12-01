@@ -20,16 +20,19 @@ with one iteration each", which also "reduces the chances of missing collisions 
 
 ## What runs in `Bodies::step`
 
-Sequential impulses with accumulated clamping (`pushed ≥ 0`, `rubbed` within `rubs · pushed`), 8 rounds over all
-touches in list order, effective masses (`weights`) and angular responses (`spins_a`, `spins_b`) computed once per
+Sequential impulses with accumulated clamping (`pushed ≥ 0`, the two `rubbed` together within `rubs · pushed`),
+8 rounds (`ROUNDS`) over all touches in list order (`push_touch`), then up to 56 more (`PILE_ROUNDS`) over every
+touch of a pile of vehicles that met (whatever touches one of them, and whatever touches that, with the world's
+touches on each), until a round changes no meeting speed by 0.05 cells/s (`SETTLED`) or `PILE_WORK = 1024` pushes
+have been made in the step (whole rounds: 17 touches get all 56, 290 get 3), effective masses (`weights`) and angular responses (`spins_a`, `spins_b`) computed once per
 step ("nothing turns while the pushes are shared out"). Warm start from `solver::ManifoldCache` at 0.85 for
 non-living pairs approaching slower than 40 cells/s. Position error is then removed by moving bodies (`ease`), not
 by a velocity bias: closest to a one-pass split impulse, translation only.
 
-`solver.rs` also has `TgsContactSolver` (soft contacts at 30 Hz, ζ = 1, 4 iterations plus a relax pass,
+`solver.rs` once also held `TgsContactSolver` (soft contacts at 30 Hz, ζ = 1, 4 iterations plus a relax pass,
 restitution over 10 cells/s, push-out capped at 30 cells/s: Box2D's defaults converted), with tests and SIMD
-kernels. `Bodies::step` does not call it. If contacts move to it, it is a swap of one function, and every number
-in rule 7 and 8 of the skill changes.
+kernels. `Bodies::step` never called it, and it was deleted in #335; it is in the history before that. If
+contacts move to a soft step, every number in rule 7 and 8 of the skill changes.
 
 ## Position error
 
@@ -57,19 +60,22 @@ differ on purpose: Box2D returns zeros (no spring), ours returns a rigid row wit
 - Jolt: `mMinVelocityForRestitution` 1 m/s (10 cells/s).
 - Müller 2020: target `−e·v̄n` from the velocity before the position solve; `e = 0` when `|vn| ≤ 2|g|h`, which at
   our `G` and `STEP` is 1.6 cells/s.
-- Ours: vehicles hold `rebound = −approach · 0.1` over 50 cells/s through all rounds (correct). Everything else
-  computes `bounce = 0.12` from the current round's `closing`, gated at 40 cells/s. Worked by hand for one
-  contact closing at −100 cells/s: round 0 sets the impulse to `112/w`, leaving +12 cells/s; round 1 sees +12,
-  the gate is off, and the impulse falls to `100/w`, leaving 0. Debris never bounces. Fix: compute the target
-  once from `touches[t].closing` before round 0, as the vehicle path does.
+- Ours: `rebounds` holds each touch's target through all rounds, set once from `closing` before warm starting:
+  `−closing · 0.1` for vehicles over 50 cells/s, `−closing · 0.12` over 40 where neither body lives, and nothing
+  for a touch of anything else that lives. Until #335 the
+  second was computed from the current round's `closing`. Worked by hand for one contact closing at −100 cells/s:
+  round 0 set the impulse to `112/w`, leaving +12 cells/s; round 1 saw +12, the gate was off, and the impulse fell
+  to `100/w`, leaving 0. Debris never bounced. `Body::knock` is read after the rounds, as each face's push over how
+  many places carry it (`Body::carried`, by the span of the touches that pushed): shared among the touches kept, up to sixteen of them, a block that
+  landed flat never broke.
 
 ## Friction
 
 Coulomb's limit is a cone, `|λt| ≤ μ·λn`; clamping each of two tangents separately is a pyramid *(recall)*.
 `Bodies::step` builds the tangents from `cross(n, up)` (or `x` for near-vertical normals), so on flat ground they
-are world-aligned, and the pyramid's corners make diagonal slides hold up to √2 times more than axis-aligned ones
-*(recall)*. A cone clamp (scale both tangents down together when their length exceeds `μ·λn`) costs one square
-root per touch per round. PhysX: "TGS applies friction throughout all position and all velocity iterations, while PGS by default applies
+are world-aligned, and a pyramid's corners make diagonal slides hold up to √2 times more than axis-aligned ones
+*(recall)*: ours did until #335. `push_touch` now uses the cone clamp (it scales both tangents down together when
+their length exceeds `μ·λn`), which costs one square root per touch per round. PhysX: "TGS applies friction throughout all position and all velocity iterations, while PGS by default applies
 friction throughout the last 3 position iterations and all velocity iterations". Jolt needs at least 2 velocity steps "in order
 for friction to work (friction is applied using the non-penetration impulse from the previous iteration)".
 

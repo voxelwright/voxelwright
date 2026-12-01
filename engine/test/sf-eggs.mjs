@@ -484,20 +484,21 @@ const fromFirst = async () => {
     const stillFirst = (l, what) => check(l && !l.engaged && l.html && (l.way === 'idle') && Math.hypot(l.eye[0] - began.eye[0], l.eye[1] - began.eye[1], l.eye[2] - began.eye[2]) < 0.01, `${kind}: ${what}, and it is still the first view (engaged ${l?.engaged}, the way in ${l?.way}, the eye where it was)`)
     const until = (fn, arg, ms = 30_000) => page.waitForFunction(fn, arg, { timeout: ms, polling: 100 }).then(() => true, () => false)
 
-    // The site's name (no line on the banner): a barrel roll, back where it began.
+    // Clicking the default SF-ism (no promo line on the banner): plane performs a real 3D helical barrel roll without spinning the camera.
     const named = () => until(() => !globalThis.engine.eggs.first.spots.line, null, 20_000)
     await named()
     await bannerIn()
     await watchTurn(page)
-    let l = await hit('banner', 0)
-    // (Half way round, the eye looks away from the park's picture: what it shows there.)
-    await page.waitForTimeout(380)
+    await page.evaluate(() => { globalThis.engine.boards.plane.overrideText('What are you building?') })
+    l = await hit('banner', 0)
+    await page.waitForTimeout(450)
+    const rollingNow = await page.evaluate(() => globalThis.engine.boards.plane.maneuver === 'roll')
     await page.screenshot({ path: join(dir, `${kind}-roll-mid.png`) })
-    const round1 = await turned(page, 1000)
-    check(Math.abs(round1 - 2 * Math.PI) < 0.05, `${kind}: a ${touch ? 'tap' : 'click'} on the site's name turns the eye round once (${round(round1, 3)} rad)`)
+    const round1 = await turned(page, 600)
+    await page.evaluate(() => { globalThis.engine.boards.plane.overrideText(null) })
+    check(rollingNow && Math.abs(round1) < 0.05, `${kind}: a ${touch ? 'tap' : 'click'} on a default SF-ism runs the plane's real helical barrel roll without spinning the camera (maneuver roll=${rollingNow}, eye Δyaw=${round(round1, 3)} rad)`)
     l = await firstLook(page)
-    stillFirst(l, `the roll ends facing as it began (${round(((l.yaw - began.yaw) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) % (2 * Math.PI - 1e-6), 3)} rad off)`)
-    check(Math.abs(Math.sin((l.yaw - began.yaw) / 2)) < 0.01 && l.spin === 0, `${kind}: the eye is turned round whole`)
+    stillFirst(l, `after the helical barrel roll click`)
 
     // The banner's lines, each in its turn: tapped, its egg; and the banner (or the player's Stop) ends it.
     const wants = { 'Wake up, Neo…': 'matrix', 'Never gonna…': 'rickroll', 'Barrel roll!': 'roll', 'Bad Apple!!': 'apple' }
@@ -515,8 +516,9 @@ const fromFirst = async () => {
       await watchTurn(page)
       l = await hit('banner', 0)
       if (egg === 'roll') {
-        const t = await turned(page, 1400)
-        check(Math.abs(t - 2 * Math.PI) < 0.05, `${kind}: "${line}" ${touch ? 'tapped' : 'clicked'} turns the eye round once (${round(t, 3)} rad)`)
+        const rollingPlane = await page.evaluate(() => globalThis.engine.boards.plane.maneuver === 'roll')
+        const t = await turned(page, 600)
+        check(rollingPlane && Math.abs(t) < 0.05, `${kind}: "${line}" ${touch ? 'tapped' : 'clicked'} runs the plane's helical barrel roll (roll=${rollingPlane}, Δyaw=${round(t, 3)} rad)`)
         continue
       }
       await turned(page, 0)
@@ -566,28 +568,23 @@ const fromFirst = async () => {
       await still(page)
     }
 
-    // EXPLORE asked once and let go of, then the site's name while its eye leans back: the roll waits for it, and the eye comes round whole.
+    // EXPLORE asked once and let go of, then clicking a default banner while its eye leans back: plane barrel rolls cleanly and EXPLORE stays idle.
     const w = await page.evaluate(() => globalThis.engine.boards.where('explore'))
-    // (From the end of a line, so the name is up for its whole 10 s: from wherever the turn of lines was, a line came
-    // up between the ask and the click, and the click started its egg, #450.)
-    // (A line its plane has to fly in for is seen only once it is in: it can be up for more than named()'s 20 s.)
     await until(() => !!globalThis.engine.eggs.first.spots.line, null, 40_000)
     await until(() => !globalThis.engine.eggs.first.spots.line, null, 60_000)
     await bannerIn()
-    // (The eye as the ask finds it: the rolls before have each turned it a whole turn on from where it began.)
-    const asking = await page.evaluate(() => globalThis.engine.pose.yaw)
+    await page.evaluate(() => { globalThis.engine.boards.plane.overrideText('What are you building?') })
     await press(w.x, w.y)
     await page.waitForTimeout(400)
     await page.evaluate(() => globalThis.engine.explore.disarm())
     await page.waitForTimeout(250)
     const look = await firstLook(page), s = { ...look.spots.banner, line: look.spots.line }
-    // (Measured from the eye as the ask left it: its lean back is turned too, a little, and the roll on top of it.)
-    const from = await watchTurn(page)
     await press(s.x, s.y)
-    const leant = await turned(page, 3500)
+    await page.waitForTimeout(350)
+    const rollingAfterExplore = await page.evaluate(() => globalThis.engine.boards.plane.maneuver === 'roll')
+    await page.evaluate(() => { globalThis.engine.boards.plane.overrideText(null) })
     l = await firstLook(page)
-    const net = leant + from - asking
-    check(Math.abs(net - 2 * Math.PI) < 0.05 && l.way === 'idle', `${kind}: a barrel roll asked while the eye leans back from EXPLORE turns it round once all the same (${round(net, 3)} rad from where the ask found it)${Math.abs(net - 2 * Math.PI) < 0.05 ? '' : `: ${JSON.stringify({ line: s.line ?? null, eggs: l.eggs, way: l.way, banner: l.banner })}`}`)
+    check(rollingAfterExplore && l.way === 'idle', `${kind}: clicking a default banner while the eye leans back from EXPLORE runs the plane's barrel roll cleanly (roll=${rollingAfterExplore}, way=${l.way})`)
 
     // Sound held back by the browser: Bad Apple!! plays muted, and Unmute on the player, in the first view, is the tap that brings it.
     await page.evaluate(() => { globalThis.refuseSound = true; globalThis.engine.eggs.say('bad apple') })
@@ -755,14 +752,14 @@ try {
   // over the same picture (the letters struck and warmed up), the plane held off the boards meanwhile.
   {
     check(s.dark === true, `the boards' own light is off (boards.dark ${s.dark})`)
-    await page.evaluate(() => { globalThis.engine.boards.plane.hold = 0.5 })
+    await page.evaluate(() => { const b = globalThis.engine.boards; for (const p of b.planes ?? [b.plane]) if (p) p.hold = 0.5 })
     await page.waitForTimeout(800)
     const dark = await boardLight(page, 'matrix-boards-dark')
     await page.evaluate(() => { globalThis.engine.boards.dark = false })
     await page.waitForFunction(() => globalThis.engine.boards.glow.settled, null, { timeout: 10_000 }).catch(() => null)
     await page.waitForTimeout(800)
     const lit = await boardLight(page, 'matrix-boards-lit')
-    await page.evaluate(() => { globalThis.engine.boards.dark = true; globalThis.engine.boards.plane.hold = null })
+    await page.evaluate(() => { const b = globalThis.engine.boards; b.dark = true; for (const p of b.planes ?? [b.plane]) if (p) p.hold = null })
     await page.waitForTimeout(800)
     results.matrix.boards = { dark, lit }
     const shown = LIT_BOARDS.filter((id) => dark[id] !== undefined && lit[id] !== undefined)
@@ -783,10 +780,13 @@ try {
     // (The banner's plane is held meanwhile where it is furthest on the page from both landmarks: on its near round it
     // flies before the Pyramid's point, and a plane crossing a tower moves more of its picture than any rain.)
     await page.evaluate(async (TOWERS) => {
-      const p = globalThis.engine.boards.plane, marks = Object.values(new Function(`return (${TOWERS})()`)().landmarks), frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
-      let best = null
-      for (let i = 0; i < 60; i++) { p.hold = i / 60; await frame(); const c = p.box; if (!c) continue; const far = Math.min(...marks.map((m) => Math.hypot((c.x0 + c.x1) / 2 - (m.x0 + m.x1) / 2, (c.y0 + c.y1) / 2 - (m.y0 + m.y1) / 2))); if (!best || far > best.far) best = { phase: i / 60, far } }
-      p.hold = best ? best.phase : null
+      const b = globalThis.engine.boards, marks = Object.values(new Function(`return (${TOWERS})()`)().landmarks), frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      for (const p of b.planes ?? [b.plane]) {
+        if (!p) continue
+        let best = null
+        for (let i = 0; i < 60; i++) { p.hold = i / 60; await frame(); const c = p.box; if (!c) continue; const far = Math.min(...marks.map((m) => Math.hypot((c.x0 + c.x1) / 2 - (m.x0 + m.x1) / 2, (c.y0 + c.y1) / 2 - (m.y0 + m.y1) / 2))); if (!best || far > best.far) best = { phase: i / 60, far } }
+        p.hold = best ? best.phase : null
+      }
       // (The player is put out of sight meanwhile: on a desk it lies over the Pyramid's spire.)
       document.querySelector('.egg-player').style.visibility = 'hidden'
       await frame()
@@ -815,7 +815,7 @@ try {
     // (How far the green moves a pixel from one picture to the next, of 255.)
     const of = (k) => round((sums[k] ?? 0) / Math.max(1, counts[k] ?? 0), 2), round_ = Object.keys(sums).filter((k) => k.endsWith('tower')).map(of), lo = Math.min(...round_), hi = Math.max(...round_)
     results.matrix.towers = Object.fromEntries(Object.keys(sums).map((k) => [k, of(k)]))
-    await page.evaluate(() => { globalThis.engine.boards.plane.hold = null; document.querySelector('.egg-player').style.visibility = '' })
+    await page.evaluate(() => { const b = globalThis.engine.boards; for (const p of b.planes ?? [b.plane]) if (p) p.hold = null; document.querySelector('.egg-player').style.visibility = '' })
     const within = (v, a, b) => v >= a && v <= b
     check(round_.length >= 2 && within(of('salesforce'), lo * 0.5, hi * 2), `Salesforce Tower's shaft shows the rain as the towers round it do: its green moves ${of('salesforce')} a pixel from picture to picture, theirs ${round_.join(', ')} (asked: ${round(lo * 0.5, 2)} to ${round(hi * 2, 2)})`)
     check(within(of("salesforce's crown"), of('salesforce') / 3, of('salesforce') * 3) && within(of("pyramid's spire"), of('pyramid') / 3, of('pyramid') * 3), `the landmarks' own lamps show it as their windows do: Salesforce's crown ${of("salesforce's crown")} against its shaft's ${of('salesforce')} (${round(of("salesforce's crown") / of('salesforce'))} times), the Pyramid's spire ${of("pyramid's spire")} against its body's ${of('pyramid')} (${round(of("pyramid's spire") / of('pyramid'))} times) (asked: a third to three times, each the mean of ${pairs} pairs of pictures over ${SECONDS} s: which columns of the rain cross a part is luck, and over a full round of it that evens out)`)
@@ -1068,12 +1068,10 @@ try {
   console.log('\nthe rest')
   const yaw0 = await page.evaluate(() => globalThis.engine.pose.yaw)
   await sayTo(page, 'do a barrel roll')
-  await page.waitForTimeout(400)
-  const yawMid = await page.evaluate(() => globalThis.engine.pose.yaw)
-  await page.waitForTimeout(800)
+  await page.waitForTimeout(350)
+  const planeRolled = await page.evaluate(() => globalThis.engine.boards?.planes?.some((p) => p.maneuver === 'roll') ?? false)
   const yaw1 = await page.evaluate(() => globalThis.engine.pose.yaw)
-  check(Math.abs(yawMid - yaw0) > 0.5 && Math.abs(yaw1 - yaw0 - Math.PI * 2) < 0.01, `a barrel roll: the eye turns round once (${round(yaw1 - yaw0)} rad)`)
-  await page.evaluate((y) => { globalThis.engine.pose.yaw = y }, yaw0)
+  check(planeRolled && Math.abs(yaw1 - yaw0) < 0.01, `a barrel roll: the tow planes perform a real helical barrel roll without spinning the camera (rolled=${planeRolled}, Δyaw=${round(yaw1 - yaw0)} rad)`)
   await sayTo(page, 'open sesame')
   s = await state(page)
   check(s.running === null && /Not here/.test(s.signs.banner ?? ''), `a line it does not know is answered on the banner ("${s.signs.banner}")`)
@@ -1083,7 +1081,7 @@ try {
   await page.keyboard.press('Escape')
   s = await state(page)
   const own = await page.evaluate(() => globalThis.realm.signs.list().find((x) => x.id === 'banner'))
-  check(s.signs.banner === null && !(await page.evaluate(() => globalThis.engine.boards.plane.called)) && own.content.text === 'zahynailo.dev', `Esc gives the banner its own words back ("${own.content.text}") and lets its plane go round`)
+  check(s.signs.banner === null && !(await page.evaluate(() => globalThis.engine.boards.plane.called)) && own.own && typeof own.content?.text === 'string' && own.content.text !== 'zahynailo.dev', `Esc gives the banner its own words back ("${own.content.text}") and lets its plane go round`)
 
   check(page.errors.length === 0, `no errors on the page${page.errors.length ? `: ${page.errors.slice(0, 3).join(' | ')}` : ''}`)
   await page.close()

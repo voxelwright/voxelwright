@@ -1,6 +1,6 @@
 ---
 name: seat-transport
-description: Versions, verified recipes and limits for the seat protocol's transports (WebTransport via @fails-components, WebRTC data channels via node-datachannel, MCP via @modelcontextprotocol/sdk, browser checks via Playwright). Load before building or changing the room server, a seat transport or the agent gateway (issue #81).
+description: "Versions, verified recipes and limits for the seat protocol's transports (WebTransport via @fails-components, WebRTC data channels via node-datachannel, MCP via @modelcontextprotocol/sdk, browser checks via Playwright). Load before building or changing the room server, a seat transport or the agent gateway (issue #81)."
 ---
 
 # Seat transport

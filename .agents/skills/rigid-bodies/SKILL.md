@@ -52,25 +52,28 @@ seconds and kilograms.
 - **The step.** `Bodies::advance` keeps an accumulator (`owed`) and runs `Bodies::step` at `STEP`, at most
   `STEPS = 3` steps a call with more than `MANY = 48` bodies awake and `FEW_STEPS = 12` otherwise; time beyond
   that is dropped and the world slows. In `step`: motors (`living.rs`), gravity and spin damping
-  `1.0 - 0.4 * h`, buoyancy, world touches (each body point inside a solid cell, pushed out by `way_back`), body
+  `1.0 - 0.4 * h`, buoyancy, world touches (each body point inside a solid cell, pushed out by `ride_slope_contact` on sloped terrain for rolling vehicles, then `way_back`, `way_deep` up to 8 cells for fast vehicles, and a pinch-free velocity/axis fallback), body
   pairs from `broadphase.rs` (cell points against the other's cells, or `hull::meet` for two vehicles),
-  `keep` cuts each body's world touches and each pair's touches to 16 (all of them) or at most 15 (extremes along
-  14 directions and the deepest), then 8 rounds of sequential impulses with accumulated, clamped
-  normal and friction impulses (`for round in 0..8`), then a position ease that moves bodies without making speed,
-  then breaking, then joints, then integration (position, quaternion with renormalising), rest and sleep.
+  `keep` keeps all of a body's world touches or a pair's touches up to 16 (`KEPT`); of more it sorts them into
+  faces by the way they push and keeps each face's deepest touch and its corners (9 a face, 5 with more than two
+  faces), then 8 rounds (`ROUNDS`) of sequential impulses with
+  accumulated, clamped normal and friction impulses (`push_touch`), up to 56 more (`PILE_ROUNDS`) for vehicles that
+  met and every touch of their pile, within `PILE_WORK = 1024` pushes a step, then a position ease that moves bodies without making speed, then breaking, then joints, then integration
+  (position, quaternion with renormalising), rest and sleep.
 - **Which solver runs where.**
 
   | What | Where | Step | Method |
   |---|---|---|---|
-  | Debris, props, cars, people (bodies) | `Bodies::step`, `bodies.rs` | `STEP`, fixed | Sequential impulses, 8 rounds, warm start for non-living pairs |
+  | Debris, props, cars, people (bodies) | `Bodies::step`, `bodies.rs` | `STEP`, fixed | Sequential impulses, 8 rounds (up to 56 more for a pile of vehicles, within `PILE_WORK`), warm start for non-living pairs |
   | Joints, ropes, winches, welds | `joints.rs` `solve_velocities` after contacts, `solve_positions` after integration | `STEP` | Soft-step coefficients (Catto) and XPBD-style projection |
-  | Ragdolls | `ragdoll.rs`, from `step_ragdolls` | frame time in 1/30 s chunks, substeps to 240 Hz or more | Its own solver |
-  | Projectiles | `ballistics.rs`, from `step_ballistics` | frame time, substeps | Swept rays |
+  | Ragdolls | `ragdoll.rs`, from `step_ragdolls` | fixed 240 Hz accumulator (`RAGDOLL_STEP = 1/240 s`); inter-ragdoll collisions and sleep checks every 4th substep (60 Hz) | Its own XPBD solver |
+  | Projectiles | `ballistics.rs`, from `step_ballistics` | shared capped `world_dt`, substeps | Swept rays |
   | Eye-candy rubble | `engine/page/avbd-rubble.ts`, GPU | world time owed, stepped once 1/240 s is owed, at most 1/30 s; none while time is stopped | Penalty Jacobi, AVBD-inspired; never read back; a 64 x 64 floor tile per burst |
-  | What stands | `support.rs`, `SupportJob` | 50 000 ops per `advance` | Integer reach and load rule |
+  | What stands | `support.rs`, `SupportJob` | 50 000 ops per 60 Hz queue tick (`QUEUE_TICK = 1/60 s`) | Integer reach and load rule |
 
-  `solver.rs` holds a tested `TgsContactSolver` that `Bodies::step` does not call; only its `ManifoldCache`,
-  `ManifoldKey`, `WORLD_BODY_ID` and `DEFAULT_WARM_START_SCALE` are used. Judge the code that runs.
+  `solver.rs` holds only what the step keeps between steps: `ManifoldCache`, `ManifoldKey`, `WORLD_BODY_ID` and
+  `DEFAULT_WARM_START_SCALE`. (The soft-step contact solver it once held was never called, and was deleted in
+  #335.) Judge the code that runs.
 - **Who owns what.** `Body::new` (and again `carve::rebuild_physics`) owns mass, centre of mass, inverse inertia
   in the body's own axes and contact points; `Body::turn_resist` turns it into the world frame each use.
   `support.rs` decides what falls; `Bodies::take` and `shatter` turn cells into bodies; `Bodies::rest` turns them
@@ -115,8 +118,8 @@ seconds and kilograms.
 5. **Clamp the accumulated impulse, not the increment.** Catto: "When we clamp the impulse, we should clamp the
    total impulse, not the impulse computed for the current iteration." `Bodies::step` does (`pushed`, `rubbed`).
    *Broken:* clamping increments loses the ability to take back an early overshoot; stacks jitter and resting
-   contacts bounce. *Does not apply:* never for inequality contacts. *Check:* the clamp reads `was` plus the
-   increment (`(was - …).max(0.0)`, `.clamp(-most, most)`), never the increment alone.
+   contacts bounce. *Does not apply:* never for inequality contacts. *Check:* in `push_touch` the clamp reads the
+   total (`(was - …).max(0.0)`, and `next` scaled back to `most`), never the increment alone.
 
 6. **Warm start from persistent features, scaled.** Reusing last step's impulse is what lets a few iterations
    hold a stack (Catto 2005: three boxes without caching slid and fell; "With contact caching, a stack of ten
@@ -125,36 +128,49 @@ seconds and kilograms.
    other side the point is the partner's corner in this body's axes, so it changes at least every half cell of sliding. We
    scale by 0.85 and skip living bodies and fresh impacts (`t.closing > -40.0`). *Broken:* a key that changes
    with sub-cell motion starts cold every step; a stale impulse after a load leaves makes things hop (Catto
-   2014). *Does not apply:* living bodies, whose contacts change every step. *Check:* count cache hits on a
-   resting stack (`ManifoldCache::warm_hits` against `warm_misses`).
+   2014). A key is loaded once a step (`ManifoldCache::warm`), and of two big bodies the one with the lower id is
+   first, so a pair's keys outlive a reshuffle of the list. *Does not apply:* living bodies, whose contacts change
+   every step. *Check:* count cache hits on a resting stack (`ManifoldCache::warm_hits` against `warm_misses`; a
+   touch that pushed nothing keeps nothing, and counts as a miss).
 
 7. **Restitution comes from the approach speed before the solve, held as a target.** Box2D stores the normal
    velocity before solving and applies restitution after; Müller 2020 uses "the normal velocity before the PBD
    velocity update"; Jolt and Box2D need 1 m/s (10 cells/s) of approach. *Broken:* computing the bounce from the
    current round's velocity lets the next round cancel it; one contact at −100 cells/s ends round 0 at +12 and
-   round 1 at 0. `bounce` in `Bodies::step` does this for everything but vehicles, whose `rebound` already uses
-   `approach`. *Does not apply:* never; set the bounce to zero instead if dead landings are wanted. *Check:* a
-   test that drops a lump at 100 cells/s and reads its upward speed after the step.
+   round 1 at 0, which `Bodies::step` did for everything but vehicles until #335. `rebounds` is now set once
+   from `closing`, before warm starting: 0.1 for vehicles over 50 cells/s, 0.12 over 40 for touches of bodies
+   that do not live, and none for a touch of anything else that lives (someone's legs take a landing up). *Does
+   not apply:* never; set the bounce to zero instead if dead landings are wanted. *Check:*
+   `contacts::what_lands_hard_bounces` drops a block at 100 cells/s and reads its upward speed;
+   `contacts::someone_who_lands_does_not_bounce_as_a_shot_does` drops a person.
 
 8. **Fix overlap without making speed, with a slop and a cap.** Feeding depth into velocity (Baumgarte) pumps
    energy into deep overlaps; soft step, split impulse or a position pass do not (Catto 2024: soft constraints
    are "an evolution of Baumgarte"). Ours moves `pos` by `(depth − 0.05)·0.2` up to 0.3 cells a step (36 cells/s),
-   translation only. Compare Jolt (slop 0.2 cells, Baumgarte 0.2) and Box2D (push-out at most 30 cells/s).
+   translation only, once for each face of a pair's touches, by the deepest (summed over every touch, a box on
+   eight touches was lifted off the road). Compare Jolt (slop 0.2 cells, Baumgarte 0.2) and Box2D (push-out at
+   most 30 cells/s).
    *Broken:* no rotation in the ease props leaning wedges up by their corners; a cap too low leaves cars inside
    walls, too high launches debris. *Does not apply:* `hull::ease` for vehicle pairs, which has its own cap.
    *Check:* no `depth` or `ease` term feeds `vel` or `spin`; convert the cap to cells/s before comparing.
 
-9. **Friction is bounded by the same touch's normal impulse.** Coulomb: each tangent impulse within μ·λn. Ours
-   clamps two tangents separately (a pyramid), with tangents built from the world's up, so a slide along a
-   diagonal can hold up to √2 times more than along an axis *(recall: the pyramid's known anisotropy)*.
+9. **Friction is bounded by the same touch's normal impulse.** Coulomb: the tangent impulse within μ·λn. Ours
+   holds the two tangents together to that circle (`push_touch`). Clamped one by one they make a pyramid, and a
+   slide along its diagonal holds up to √2 times more than along an axis *(recall: the pyramid's known
+   anisotropy)*, as ours did until #335.
    *Broken:* friction against a stale normal (before this round's push) lets things creep or stick. *Does not
    apply:* `rubs` values (0.7 masonry, 0.24 vehicles, 0.03 people) are tuning, not physics; tyres are in
-   `living.rs`. *Check:* the tangent clamp's `most` reads `touches[t].pushed` after this round's push.
+   `living.rs`. *Check:* the tangent clamp's `most` is `rub * now`, the push after this round's change to it.
 
 10. **Iterations must match the mass ratios that touch.** Catto 2014: iterations for 95 % convergence ≈
     3·ratio + 2, so our 8 rounds cover about 2:1. A car weighs what its cells weigh: the pileup test's steel
-    SUV shell is about 2 600 cells, some 20 t, against a 95 kg brick lump of 50 cells. *Broken:*
-    heavy things sink into light ones, stacks squash and jitter, joints stretch. *Spot:* new pairings across
+    SUV shell is about 2 600 cells, some 20 t, against a 95 kg brick lump of 50 cells. Equal masses in a row are
+    slow too: a car struck between two others kept a turn of 0.2 rad/s after 8 rounds, half that after 16, none
+    after 64, so vehicles that met get up to `PILE_ROUNDS` more, until a round changes no speed by `SETTLED`.
+    Rounds over part of the touches must take every touch of the bodies they move: pushed without the wall's
+    touches, a crate between a struck car and a wall was left going into the wall at 74 cells/s. So the pile is
+    closed over touches, the world's included, and bounded by work: `PILE_WORK` pushes a step, in whole rounds.
+    *Broken:* heavy things sink into light ones, stacks squash and jitter, joints stretch. *Spot:* new pairings across
     classes (`is_big`, `lump`, `live`). *Does not apply:* lumps never meet lumps (`SMALL`, `lump`), which is our
     main defence. Remedies, cheapest first: keep classes apart, substeps (Müller 2020), soft step, AVBD.
 
@@ -170,7 +186,13 @@ seconds and kilograms.
     that removes world cells must call `wake_in_aabb` around them (`change` does, padding by 2 cells). *Broken:*
     a body asleep over a carved floor hangs in the air; one woken alone sinks into its neighbours. *Does not
     apply:* non-persistent bodies, which become cells (`rest`) instead of sleeping. *Check:* grep every caller
-    of `change` and `Ground::push` in a new path for a `wake_in_aabb` over the edited box.
+    of `change` and `Ground::push` in a new path for a `wake_in_aabb` over the edited box. Who is held and who
+    may sleep has no single owner yet (`Live::drowse`, `still` in `step`, `settle_islands` and the wake paths
+    each hold part of it): #370 gives it one, and its bar is the tests marked `#[ignore = "#370: …"]` in
+    `bodies/contacts.rs`. Until then a body at rest on a parked car becomes cells on it, touching parked cars
+    never sleep, and a body on a joint never sleeps. A lump's touch on a body that does not live is footing
+    for neither and resets neither's `apart`: the body is held up only by the world and big bodies, and the lump
+    is put down only once what is under it is the world.
 
 13. **Solvers that share bodies must not fight.** Contacts, then joints, then integration, then the joints' own
     position pass: a joint can pull a body into the world after contacts were solved, and nothing pushes back
@@ -196,12 +218,13 @@ seconds and kilograms.
 
 16. **Every debris path has a budget, a lifetime and a way out.** `max_bodies` by tier, `DEBRIS` small ones by tier,
     `CRASH_LUMPS` per crush, `WHOLE` below which nothing breaks, `OLD` after which a body is put down,
-    `rest_budget` per call, `retire_oldest_debris`. *Broken:* a new path that skips the budget owner wins on a
+    `rest_budget` per 60 Hz queue slice, `retire_oldest_debris_but` (never a body the same call or cut made: past a phone's cap
+    `take` retired the piece it had just made, #332). *Broken:* a new path that skips the budget owner wins on a
     desktop and kills the phone tab (#255). *Spot:* `self.list.push` outside `take`, `shatter`, carve and
     spawn. *Does not apply:* living things, which do not spend the debris budget.
 
-17. **Name the method that runs.** `solver.rs` calls itself a "Warm-started TGS-Soft contact solver"; the step
-    uses sequential impulses. `avbd-rubble.ts` is a penalty Jacobi without AVBD's per-contact stiffness ramp and
+17. **Name the method that runs.** `solver.rs` called itself a "Warm-started TGS-Soft contact solver" while the
+    step used sequential impulses, until the unwired solver was deleted (#335). `avbd-rubble.ts` is a penalty Jacobi without AVBD's per-contact stiffness ramp and
     colouring (AVBD: β = 10, α = 0.95, γ = 0.99, graph-coloured). *Broken:* a reviewer or builder trusts the
     name and tunes the wrong thing. *Spot:* doc comments naming an algorithm that no call site uses. *Does not
     apply:* a comment that says "inspired by" and lists what was left out.

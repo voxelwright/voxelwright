@@ -33,10 +33,11 @@ A thing lives once its record's `controls` has a motor. The motor is numbers, so
 | `motor` | Its feet, power, top speed, grip, steering, lift and how hard a hit it takes (`Motor`) |
 | `seats`, `size` | Where riders sit, in its own cells from its low corner |
 | `eye` | Where the driver's eye is when it looks from the seat |
+| `bare` | Where riders sit and the eye is when it is drawn as its own cells, cut, if its look is taller than its body (the hand-written car's are 3 cells lower) |
 | `fine` | Its look in finer cells (below) |
 | `rest`, `driven` | Written by the world: where it last slept, and whether anyone has got on or driven it |
 
-**A look in finer cells.** The body that moves is 10 cm cells. Every drivable car and kart wears a fine look (2.5 cm or finer, riding on the body in up to eight parts of 4 or 8 cells to one of the body's), and the body's own cells are not drawn; generated streets hold no plain stand-in cars made of world cells. In a shared world the record holds no cells: each part's cells go first to `POST /world/fine`, which keeps them by their sha256, and the record names them under `controls.fine[].kept`. Every page fetches `GET /world/fine/<kept>` once.
+**A look in finer cells.** The body that moves is 10 cm cells. Every drivable car and kart wears a fine look (2.5 cm or finer, riding on the body in up to eight parts of 4 or 8 cells to one of the body's), and the body's own cells are not drawn; generated streets hold no plain stand-in cars made of world cells. In a shared world the record holds no cells: each part's cells go first to `POST /world/fine`, which keeps them by their sha256, and the record names them under `controls.fine[].kept`. Every page fetches `GET /world/fine/<kept>` once. A thing cut by a saber or the Cleave lives on without its look (#332): the core tells it as carved on each of its births, and every page, one that joins later too, draws its own cut cells, wears no look, keeps no dents and offers no Repair for it.
 
 There are five ways a thing comes alive:
 

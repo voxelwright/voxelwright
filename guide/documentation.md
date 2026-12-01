@@ -5,15 +5,18 @@ description: How a page stays true to the code with bindings, stamps, the covera
 
 Every README, skill and guide page names the source it describes. When that source changes, the page turns red until someone reads the change and confirms the page still holds. Change the page in the same pull request as its source.
 
-Three checks run in `npm run check -- --ci`:
+Five checks run in `npm run check -- --ci`:
 
+- **`skills`** checks every skill's YAML frontmatter and its `.claude/skills/` symlink.
 - **`docs`** compares each page with the source it is bound to, and checks every path, link, command and flag it mentions.
+- **`docs-mentions`** runs the unit tests for the docs, coverage, mentions and skills gates.
 - **`docs-coverage`** fails a branch that changes a component's source without touching any of that component's pages.
 - **`docs-site`** builds `guide/` with the Mintlify CLI and checks its links.
 
 Run `npm ci --prefix home` once for the repository's TypeScript parser. Then, from the root:
 
 ```sh
+node scripts/skills.mjs check       # skill frontmatter and symlinks
 node scripts/docs.mjs               # every page against its sources
 node scripts/docs.mjs mentions      # paths, links and commands only
 node scripts/doc-coverage.mjs       # this branch against origin/main

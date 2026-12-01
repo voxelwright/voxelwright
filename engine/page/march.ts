@@ -349,7 +349,7 @@ export const GLASS = /* wgsl */ `
 fn glassTint(kind: u32, thick: f32) -> vec3f {
   let ci = (kind >> 8u) & 255u;
   var base = looks.material[11].colour;
-  if (ci != 0u) { base = looks.palette[ci].rgb; }
+  if (ci != 0u && ci < 248u) { base = looks.palette[ci].rgb; }
   let hue = base / max(max(base.r, base.g), max(base.b, 0.001));
   return pow(mix(vec3f(1.0), hue, 0.25), vec3f(thick));
 }
@@ -527,7 +527,7 @@ fn paint(kind: u32, cell: vec3i, n: vec3f, fine: f32, q: vec3f, sharp: f32) -> v
   let m = looks.material[stuff];
   let ci = (kind >> 8u) & 255u;
   var base = m.colour;
-  if (ci != 0u) { base = looks.palette[ci].rgb; }
+  if (ci != 0u && !(stuff == 11u && ci >= 248u)) { base = looks.palette[ci].rgb; }
   let own = hash3i(cell, 1u);
   let blot = hash3i(cell >> vec3u(2u), 2u);
   var v = 1.0 + ((own - 0.5) * 0.4 * fine + (blot - 0.5) * 0.16) * m.wander;

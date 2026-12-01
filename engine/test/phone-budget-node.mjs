@@ -308,7 +308,7 @@ console.log('\n2. B4 & N5: Vehicle cap counts and retires only ambient traffic (
     ground: () => 0,
   })
 
-  const emptyTold = { born: [], moves: [], gone: [], broke: [], live: [], struck: [], dust: [], bursts: [], poses: [] }
+  const emptyTold = { born: [], moves: [], gone: [], broke: [], live: [], struck: [], dust: [], bursts: [], poses: [], figures: [] }
   const spawnOne = async (name, at, opts = {}) => {
     const base = car([Math.round(at[0]), Math.round(at[1]), Math.round(at[2])])
     const p = alive.spawn({ ...base, name, ...opts })
@@ -488,6 +488,7 @@ console.log('\n3. N-S2 & N-S3: Real street() eviction + reload (no duplicates, n
         thingPos.delete(t.id)
         if (ridingThing === t) ridingThing = null
       },
+      carved: () => false,
       hit() {},
       struck: [],
     }
@@ -616,6 +617,7 @@ console.log('\n3. N-S2 & N-S3: Real street() eviction + reload (no duplicates, n
         place(t, at) { n3Pos.set(t.id, [...at]) },
         kick() {},
         vanish(t) { t.alive = false; const i = n3Things.indexOf(t); if (i >= 0) n3Things.splice(i, 1); n3Pos.delete(t.id) },
+        carved: () => false,
         hit() {},
         struck: [],
       }
@@ -675,6 +677,77 @@ console.log('\n3. N-S2 & N-S3: Real street() eviction + reload (no duplicates, n
       check(leakedCount === 0 && n3Things.length === 0, `N-S3: evicted in-flight wake did NOT leak a stray living body (afterResolve=${leakedCount}, afterTick=${n3Things.length})`)
       check(bAfter.length === 1 && n3Pieces.size === 1 && (st3.debug.orphanedDrawn ?? 0) === 0,
         `N-S3: evicted in-flight wake left NO ghost car and did NOT clobber sqB's parked slot (bParked=${bAfter.length}, pieces=${n3Pieces.size}, orphanedDrawn=${st3.debug.orphanedDrawn ?? 0})`)
+    }
+
+    // N-S4 (#332): a parked car woken and cut where it stands is let go of its slot: put back to sleep in it, the slot
+    // drew the whole car there again over the cut one.
+    {
+      const n4Pieces = new Set()
+      const n4Things = []
+      const n4Pos = new Map()
+      const n4Carved = new Set()
+      let n4NextId = 700
+      const n4Alive = {
+        things: n4Things,
+        get riding() { return null },
+        mount() {},
+        where(t) { const p = n4Pos.get(t.id); return p ? { at: [...p], rot: [0, 0, 0, 1], front: [1, 0, 0] } : null },
+        spawn(m) {
+          const id = n4NextId++
+          const t = { ...m, id, alive: true }
+          n4Things.push(t)
+          n4Pos.set(id, [m.low[0] + m.size[0] / 2, m.low[1], m.low[2] + m.size[2] / 2])
+          return Promise.resolve(t)
+        },
+        place(t, at) { n4Pos.set(t.id, [...at]) },
+        kick() {},
+        vanish(t) { t.alive = false; const i = n4Things.indexOf(t); if (i >= 0) n4Things.splice(i, 1); n4Pos.delete(t.id) },
+        carved: (t) => n4Carved.has(t.id),
+        hit() {},
+        struck: [],
+      }
+      const n4Eye = [ax1, 20, az1], n4Feet = [ax1, 0, az1]
+      const st5 = street({
+        life: new URL('http://local.test/life/'),
+        cars: new URL('http://local.test/cars/'),
+        land,
+        hour: () => 12,
+        rain: () => 0,
+        clock: () => 0,
+        shocks: [],
+        bodies: () => [],
+        feet: () => n4Feet,
+        pieces: {
+          add(born) {
+            const p = { born: born ?? { com: [0, 0, 0] }, pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, destroy() { n4Pieces.delete(p) } }
+            n4Pieces.add(p)
+            return p
+          },
+        },
+        alive: n4Alive,
+        hud: { card() {}, cue() { return { remove() {} } }, note() {}, notice() {}, panel: () => makeEl() },
+        input: { held: () => false, push: () => () => {} },
+        robotaxis: Promise.resolve([]),
+        facePool,
+      })
+      const tick5 = async (n = 8, ms = 10) => {
+        for (let i = 0; i < n; i++) {
+          st5.frame(0.05, makeView(n4Eye))
+          await new Promise((r) => setTimeout(r, ms))
+        }
+      }
+      st5.warmAt(ax1, az1)
+      await tick5(12, 12)
+      const woke = n4Things.find((t) => { const w = n4Alive.where(t); return w && Math.hypot(w.at[0] - ax1, w.at[2] - az1) < 30 })
+      check(!!woke, 'N-S4 setup: the parked car beside the feet woke')
+      if (woke) {
+        // Cut where it stands, then walked away from: not moved, it would be put back to sleep in its slot.
+        n4Carved.add(woke.id)
+        n4Feet[0] = ax1 + 300; n4Eye[0] = ax1 + 300
+        await tick5(8, 12)
+        const slotDrawn = st5.cars(ax1, az1, 30).filter((c) => c.kind === 'parked')
+        check(slotDrawn.length === 0, `N-S4: the cut car's slot is let go and draws no whole car over it (parked at its slot: ${slotDrawn.length}, its body alive: ${woke.alive})`)
+      }
     }
 
     // S4 (#255): On phones, moving traffic stays inside nearMain's ±200 m L1 ground window, and any vehicle crossing
@@ -744,6 +817,7 @@ console.log('\n3. N-S2 & N-S3: Real street() eviction + reload (no duplicates, n
             place() {},
             kick() {},
             vanish() {},
+            carved: () => false,
             hit() {},
             struck: [],
           },

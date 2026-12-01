@@ -636,14 +636,24 @@ export async function shotBuffer(page, { clip, requireCanvas = false } = {}) {
       if (!world || !world.width || !world.height) return null
       await new Promise((done) => requestAnimationFrame(done))
       const pictures = []
+      const clones = []
       for (const canvas of document.querySelectorAll('canvas')) {
         if (!canvas.width || !canvas.height) continue
+        // 2D overlay canvases (such as #minimap .mm-ov and #world-map .wm-ov) are painted directly by Chrome in
+        // screenshots; never probe via getContext('2d') because that permanently locks an uninitialized WebGPU
+        // canvas (such as .mm-gpu before map.bin loads) into a 2D context (#304).
+        if (canvas.matches('.mm-ov, .wm-ov')) continue
         const box = canvas.getBoundingClientRect()
         if (box.width < 2 || box.height < 2 || box.bottom <= 0 || box.right <= 0 || box.top >= innerHeight || box.left >= innerWidth) continue
         const style = getComputedStyle(canvas)
         if (style.display === 'none' || style.visibility === 'hidden') continue
+        let dataUrl
+        try { dataUrl = canvas.toDataURL('image/png') } catch { if (canvas === world) throw Error('world canvas could not be read'); continue }
+        clones.push({ canvas, box, style, dataUrl })
+      }
+      for (const { canvas, box, style, dataUrl } of clones) {
         const picture = new Image()
-        try { picture.src = canvas.toDataURL('image/png'); await picture.decode() } catch { if (canvas === world) throw Error('world canvas could not be read'); continue }
+        try { picture.src = dataUrl; await picture.decode() } catch { if (canvas === world) throw Error('world canvas could not be read'); continue }
         // The world fills the viewport; a HUD canvas sits in its own (possibly transformed) box, so its copy takes the
         // canvas's place among its siblings rather than the viewport's.
         const place = canvas === world
@@ -653,8 +663,10 @@ export async function shotBuffer(page, { clip, requireCanvas = false } = {}) {
           pointerEvents: 'none', margin: '0', opacity: style.opacity, borderRadius: style.borderRadius,
           zIndex: style.zIndex === 'auto' ? '' : style.zIndex,
         })
+        const prevVis = canvas.style.visibility
+        canvas.style.visibility = 'hidden'
         canvas.after(picture)
-        pictures.push(picture)
+        pictures.push({ picture, canvas, prevVis })
       }
       return pictures
     })
@@ -676,7 +688,12 @@ export async function shotBuffer(page, { clip, requireCanvas = false } = {}) {
     return png
   } finally {
     if (frame) {
-      await frame.evaluate((pictures) => { for (const p of pictures ?? []) { p.src = ''; p.remove() } }).catch(() => {})
+      await frame.evaluate((pictures) => {
+        for (const item of pictures ?? []) {
+          if (item.picture) { item.picture.src = ''; item.picture.remove() }
+          if (item.canvas) item.canvas.style.visibility = item.prevVis ?? ''
+        }
+      }).catch(() => {})
       await frame.dispose().catch(() => {})
     }
     if (holdId !== null) {

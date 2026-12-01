@@ -141,7 +141,7 @@ try {
     await at(PARK, 25.05)
     // The banner plane is held where it is out of the park's picture: on its near pass its cloth covers 3% of the
     // sky, and the share of the picture that is bright moved by 1.2 points with where the plane happened to be (#450).
-    await page.evaluate(() => { globalThis.engine.hour = 15; const plane = globalThis.engine.boards?.plane; if (plane) plane.hold = 0.52 })
+    await page.evaluate(() => { globalThis.engine.hour = 15; const b = globalThis.engine.boards; for (const p of b?.planes ?? (b?.plane ? [b.plane] : [])) p.hold = 0.52 })
     await page.waitForTimeout(1500); await settle(page)
     const seen = {}
     for (const w of ['clear', 'overcast', 'fog', 'rain']) {
@@ -205,7 +205,7 @@ try {
     await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0, null, { timeout: 180_000 })
     // The banner plane is held out of the picture, as in the look: its cloth's letters crawl across the sky and are
     // not what is asked about here.
-    await page.evaluate(() => { const plane = globalThis.engine.boards?.plane; if (plane) plane.hold = 0.52 })
+    await page.evaluate(() => { const b = globalThis.engine.boards; for (const p of b?.planes ?? (b?.plane ? [b.plane] : [])) p.hold = 0.52 })
     await settle(page)
     await page.waitForTimeout(2000)
     const taa = await page.evaluate(() => globalThis.engine.taa.enabled)

@@ -170,6 +170,9 @@ pub enum BeamEvent {
         body_id: u32,
         pos: [f32; 3],
         normal: [f32; 3],
+        /// The way the beam was going when it met the target: a body's box is not its cells, so the cell it heats is
+        /// the first solid one along this from `pos` (#334).
+        dir: [f32; 3],
         energy_delta: f32,
         sever_power: f32,
     },
@@ -508,6 +511,10 @@ pub fn quat_axis_angle(axis: [f32; 3], radians: f32) -> [f32; 4] {
 #[derive(Debug, Clone, Default)]
 pub struct BeamSystem {
     pub thermal: ThermalMap,
+    /// Heat a beam has put into moving things, as `thermal` keeps it for the world's cells (#334): by target id (a
+    /// body's, or a ragdoll bone's) and a cell of it, the energy so far and what it takes. A frame's share of a beam
+    /// is far below what melts a cell or cuts a limb; held, it adds up as it does on a wall.
+    pub targets: HashMap<(u32, [i32; 3]), (f32, f32)>,
 }
 
 #[derive(Clone, Copy)]
@@ -528,17 +535,50 @@ impl BeamSystem {
     pub fn new() -> Self {
         Self {
             thermal: ThermalMap::new(),
+            targets: HashMap::new(),
         }
     }
 
     pub fn with_thermal(thermal: ThermalMap) -> Self {
-        Self { thermal }
+        Self { thermal, targets: HashMap::new() }
     }
 
-    /// Passively cools all cells in the thermal map and evicts cold entries.
+    /// Passively cools all cells in the thermal map and every heated target, and evicts cold entries.
     #[inline]
     pub fn cool(&mut self, dt: f32) {
         self.thermal.cool(dt);
+        if self.targets.is_empty() || dt <= 0.0 || !dt.is_finite() {
+            return;
+        }
+        let decay = 1.0 / (1.0 + DEFAULT_COOLING_RATE * dt);
+        let ambient = DEFAULT_AMBIENT_COOL * dt;
+        self.targets.retain(|_, (energy, threshold)| {
+            *energy = (*energy * decay - ambient * *threshold).max(0.0);
+            *threshold > 0.0 && *energy / *threshold >= EVICT_HEAT_THRESHOLD
+        });
+    }
+
+    /// How many cells and targets are still warm: while any are, they are to be cooled.
+    #[inline]
+    pub fn warm(&self) -> usize {
+        self.thermal.len() + self.targets.len()
+    }
+
+    /// Adds `energy` to a target's cell (`threshold` is what it takes to melt or cut) and returns all it now holds.
+    pub fn heat_target(&mut self, id: u32, cell: [i32; 3], energy: f32, threshold: f32) -> f32 {
+        if !energy.is_finite() || energy <= 0.0 {
+            return self.targets.get(&(id, cell)).map_or(0.0, |t| t.0);
+        }
+        let held = self.targets.entry((id, cell)).or_insert((0.0, threshold));
+        held.0 += energy;
+        held.1 = threshold;
+        held.0
+    }
+
+    /// Forgets a target's heated cell (once it melted, or the limb came off).
+    #[inline]
+    pub fn forget_target(&mut self, id: u32, cell: [i32; 3]) {
+        self.targets.remove(&(id, cell));
     }
 
     /// Traces one continuous thermal beam for `dt` seconds across the voxel world and
@@ -748,15 +788,17 @@ impl BeamSystem {
 
                 let absorbed_power = job.power * resp.absorption;
                 if absorbed_power > 0.0 {
-                    let energy_delta = absorbed_power * dt;
-                    let sever_power = absorbed_power / dh.resistance.max(0.1);
-                    out.events.push(BeamEvent::DynamicBurn {
-                        body_id: dh.body_id,
-                        pos: dh.pos,
-                        normal: dh.normal,
-                        energy_delta,
-                        sever_power,
-                    });
+                    // (a step of no time burns nothing, and strikes nobody: it is still drawn, and glows, #334)
+                    if dt > 0.0 {
+                        out.events.push(BeamEvent::DynamicBurn {
+                            body_id: dh.body_id,
+                            pos: dh.pos,
+                            normal: dh.normal,
+                            dir: job.dir,
+                            energy_delta: absorbed_power * dt,
+                            sever_power: absorbed_power / dh.resistance.max(0.1),
+                        });
+                    }
                     let glow_heat = (absorbed_power / 100.0).clamp(0.2, 1.0);
                     out.glows.push(HeatGlow {
                         pos: dh.pos,
@@ -1676,6 +1718,7 @@ mod tests {
                     normal,
                     energy_delta,
                     sever_power,
+                    ..
                 } => Some((body_id, pos, normal, energy_delta, sever_power)),
                 _ => None,
             })

@@ -160,7 +160,7 @@ html.map-open #minimap { opacity: 0; pointer-events: none; }
 html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: none !important; }
 /* The tool bar (index.html #tools, 13 tools since #226) runs under the minimap's corner on a laptop screen: lift the minimap only when #tools is actually visible (not hidden by realm-ui / play-hud). */
 @media (pointer: fine) {
-  html:not([data-hud]):has(body:not(.wand) #tools:not(:empty):not([style*="display: none"]):not([style*="display:none"])) #minimap { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 52px); }
+  html:not([data-hud]):not(.riding):has(body:not(.wand) #tools:not(:empty):not([style*="display: none"]):not([style*="display:none"])) #minimap { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 52px); }
 }
 
 #minimap .mm-clip {
@@ -2839,8 +2839,9 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     if (mmOv.width !== pw || mmOv.height !== ph) { mmOv.width = pw; mmOv.height = ph }
 
     const ctx = mmCtx
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.clearRect(0, 0, mmOv.width, mmOv.height)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    ctx.clearRect(0, 0, ovW, ovH)
 
     const radius = cssW < 160 ? 12 : 14
     const pProj = projectMapPoint(vp, cam.playerX, 0.8, cam.playerZ, cssW, cssH)
@@ -3574,8 +3575,9 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     if (mmOv.width !== pw || mmOv.height !== ph) { mmOv.width = pw; mmOv.height = ph }
 
     const ctx = mmCtx
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.clearRect(0, 0, mmOv.width, mmOv.height)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    ctx.clearRect(0, 0, ovW, ovH)
 
     // Clip to the rounded minimap interior window so we render a crisp GTA 6 store radar cleanly over mmGpu!
     ctx.save()

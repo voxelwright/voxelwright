@@ -92,8 +92,8 @@ const schemas = body => body.replace(schema, (_, file, names) =>
   `{/* schema ${file} ${names} */}\n\`\`\`ts\n${declarations(file, read(file), names.split(',')).join('\n\n')}\n\`\`\``)
 
 function inventory() {
-  const paths = git('ls-files', '--cached', '--others', '--exclude-standard', '--', '*README.md', '.agents/skills/*/SKILL.md', ':(glob)guide/*.md',
-    'AGENTS.md', 'CONTRIBUTING.md', 'DESIGN.md', 'CREDITS.md', 'DATA-LICENSES.md', 'engine/kit/*.md', 'engine/sf/*.md').split('\n')
+  const paths = git('ls-files', '--cached', '--others', '--exclude-standard', '--', '*README.md', '.agents/skills/*/SKILL.md', ':(glob)guide/*.md', ':(glob)guide/*.mdx',
+    'AGENTS.md', 'CONTRIBUTING.md', 'DESIGN.md', 'CREDITS.md', 'DATA-LICENSES.md', 'engine/kit/*.md', 'engine/sf/*.md').split('\n').filter(Boolean)
   const errors = paths.filter(page => !Object.hasOwn(bindings, page)).map(page => `${page} needs a source in guide/bindings.json`)
   errors.push(...Object.keys(stamps).filter(page => !Object.hasOwn(bindings, page))
     .map(page => `${STAMPS} has a stamp for ${page}, which has no binding: delete the line`))
@@ -201,15 +201,51 @@ async function checkPage(page) {
   if (reasons.length) report(page, changed, reasons, Object.keys(sources), base)
 }
 
-if (action === 'mentions' && !target) {
+const HELP = `Usage: ${usage}
+
+  (no arguments)     Check every bound page against its sources, mentions and Mintlify rules
+  mentions           Check paths, links, commands and flags mentioned in every bound page
+  verify PAGE        Re-verify a hand-written page after reading its bound source changes
+  generate PAGE      Regenerate a generated reference page from its source
+`
+
+if (action === '--help' || action === '-h' || action === 'help') {
+  process.stdout.write(HELP)
+  process.exit(0)
+}
+if (action === 'mentions') {
+  if (process.argv.length > 3) {
+    console.error('"mentions" takes no arguments: run `node scripts/docs.mjs mentions`.')
+    process.exit(2)
+  }
   inventory()
   const errors = Object.keys(bindings).flatMap(page => mentions(page, read(page), undefined, ignores[page]))
   if (errors.length) console.error(errors.join('\n'))
   else console.log(`Mentions current: ${Object.keys(bindings).length} pages.`)
   process.exit(errors.length ? 1 : 0)
 }
-if (process.argv.length > 2 && (process.argv.length !== 4 || !Object.hasOwn(bindings, target)
-    || action !== (generators[target] ? 'generate' : 'verify'))) throw Error(usage)
+if (process.argv.length > 2) {
+  if (action !== 'verify' && action !== 'generate') {
+    console.error(`Unknown action "${action}".\nUsage: ${usage}`)
+    process.exit(2)
+  }
+  if (process.argv.length !== 4) {
+    console.error(`"${action}" needs exactly one page path: run \`node scripts/docs.mjs ${action} PAGE\`.`)
+    process.exit(2)
+  }
+  if (!Object.hasOwn(bindings, target)) {
+    console.error(`"${target}" is not in guide/bindings.json: add a binding there before running "${action}".`)
+    process.exit(2)
+  }
+  if (action === 'verify' && generators[target]) {
+    console.error(`"${target}" is a generated page: run \`node scripts/docs.mjs generate ${target}\`.`)
+    process.exit(2)
+  }
+  if (action === 'generate' && !generators[target]) {
+    console.error(`"${target}" is not a generated page: run \`node scripts/docs.mjs verify ${target}\`.`)
+    process.exit(2)
+  }
+}
 inventory()
 for (const page of target ? [target] : Object.keys(bindings)) await checkPage(page)
 if (!process.exitCode) console.log(target ? `Verified ${target}` : `Docs current: ${Object.keys(bindings).length} pages, ${Object.keys(generators).length} generated, 1 example passed.`)

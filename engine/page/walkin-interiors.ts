@@ -378,24 +378,55 @@ export function fitBlueprintToWalkIn(bp: InteriorBlueprint, fit: WalkInPlacement
     }
   })
 
+  const MIN_NPC_SEP = 0.75
+  const hitsBox = (cx: number, cz: number) =>
+    placedBoxes.some((b) => cx + 0.28 > b.x0 && cx - 0.28 < b.x1 && cz + 0.28 > b.z0 && cz - 0.28 < b.z1)
+  const hitsNpc = (cx: number, cz: number) =>
+    npcs.some((o) => Math.hypot(cx - o.x, cz - o.z) < MIN_NPC_SEP)
+  const clampNpcX = (cx: number) => Math.max(0.55, Math.min(fit.widthM - 0.55, cx))
+  const clampNpcZ = (cz: number) => Math.max(1.6, Math.min(fit.depthM - 0.55, cz))
+
   const npcs: InteriorNpcPlacement[] = []
+  let hasWorker = false
   for (const n of bp.npcs) {
     let x = mapX(n.x)
     let z = Math.max(1.6, mapZ(n.z))
-    if (n.role !== 'patron_sit') {
-      const hit = placedBoxes.some((b) => x + 0.28 > b.x0 && x - 0.28 < b.x1 && z + 0.28 > b.z0 && z - 0.28 < b.z1)
-      if (hit) {
-        // Nudge toward center aisle; drop extra patrons if cramped.
-        const nudgedX = fit.doorLocalX
-        const nudgedZ = Math.max(1.8, Math.min(fit.depthM - 1.2, z - 0.6))
-        const stillHit = placedBoxes.some((b) => nudgedX + 0.28 > b.x0 && nudgedX - 0.28 < b.x1 && nudgedZ + 0.28 > b.z0 && nudgedZ - 0.28 < b.z1)
-        if (stillHit && n.role !== 'worker') continue
-        x = nudgedX
-        z = nudgedZ
-      }
-    } else if (fit.widthM < 6.4 || fit.depthM < 6.8) {
+    if (n.role === 'patron_sit') {
+      if (fit.widthM < 6.4 || fit.depthM < 6.8) continue
+      if (hitsNpc(x, z)) continue
+      npcs.push({ ...n, x, z })
       continue
     }
+    if (hitsBox(x, z) || hitsNpc(x, z)) {
+      const nudgedZ = Math.max(1.8, Math.min(fit.depthM - 1.2, z - 0.6))
+      const candidates: [number, number][] = [
+        [clampNpcX(x + 0.85), clampNpcZ(z)],
+        [clampNpcX(x - 0.85), clampNpcZ(z)],
+        [clampNpcX(x + 1.40), clampNpcZ(z)],
+        [clampNpcX(x - 1.40), clampNpcZ(z)],
+        [clampNpcX(fit.doorLocalX), nudgedZ],
+        [clampNpcX(fit.doorLocalX + 0.90), nudgedZ],
+        [clampNpcX(fit.doorLocalX - 0.90), nudgedZ],
+        [clampNpcX(fit.doorLocalX), clampNpcZ(nudgedZ - 0.65)],
+        [clampNpcX(fit.doorLocalX), clampNpcZ(nudgedZ + 0.65)],
+        [clampNpcX(fit.doorLocalX + 1.45), nudgedZ],
+        [clampNpcX(fit.doorLocalX - 1.45), nudgedZ],
+      ]
+      let chosen: [number, number] | null = null
+      for (const [cx, cz] of candidates) {
+        if (!hitsBox(cx, cz) && !hitsNpc(cx, cz)) { chosen = [cx, cz]; break }
+      }
+      // Never stack two NPCs on the same spot; keep at most one fallback worker in cramped rooms, drop extras (#304).
+      if (!chosen && n.role === 'worker' && !hasWorker) {
+        for (const [cx, cz] of candidates) {
+          if (!hitsNpc(cx, cz)) { chosen = [cx, cz]; break }
+        }
+      }
+      if (!chosen) continue
+      x = chosen[0]
+      z = chosen[1]
+    }
+    if (n.role === 'worker') hasWorker = true
     npcs.push({ ...n, x, z })
   }
 
@@ -674,11 +705,15 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
 
   const isTouch = () => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
 
+  // While a cue is up, E is a mode over the tools' (pushed with the cue, so it is above them): it never also opens the wheel.
+  let cueKeys: (() => void) | null = null
   const clearCue = () => {
     activeCue?.remove()
     activeCue = null
     cueKey = ''
     lastAction = null
+    cueKeys?.()
+    cueKeys = null
   }
 
   const clearMarkers = () => {
@@ -879,17 +914,6 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     return shop
   }
 
-  // Listen for KeyE interaction while physically standing inside a walk-in store
-  if (typeof window !== 'undefined') {
-    window.addEventListener('keydown', (e) => {
-      if (e.code !== 'KeyE' || e.repeat || !currentInside || !lastAction) return
-      const tag = (e.target as HTMLElement | null)?.tagName
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return
-      e.preventDefault()
-      lastAction()
-    })
-  }
-
   const frame = (
     dt: number,
     player: { x: number; y: number; z: number; yaw: number; onFoot: boolean; driving: boolean },
@@ -1056,6 +1080,14 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
         lastAction = wantAct
         const pos = wantAt, act = wantAct
         activeCue = opts.hud.cue(wantText, () => pos, act)
+        cueKeys = opts.input.push({
+          name: 'walk-in',
+          key: (code, e) => {
+            if (code !== 'KeyE' || e.repeat || !currentInside || !lastAction) return false
+            lastAction()
+            return true
+          },
+        })
       }
     }
   }

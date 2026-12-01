@@ -10,7 +10,7 @@ along any axis, or touching more than 27 hash cells, goes on an overflow list in
 queries and rays, and `IslandSolver` (union-find). `Bodies::step`
 rebuilds the hash each step (`rebuild_broadphase_hash`) from `Body::world_aabb`, a box round the turned cell box
 plus 0.05 cells. Then per pair: skip if neither is big (`is_big`: at least `SMALL = 160` cells and not a lump, or
-persistent, or living), skip a lump against a non-living body, skip two sleepers, skip if the bounding spheres
+persistent, or living), skip two sleepers, skip if the bounding spheres
 (`radius`) miss.
 
 A grid's cell should be on the order of the objects in it *(recall: Ericson, Real-Time Collision Detection, ch. 7)*.
@@ -20,19 +20,24 @@ debris never pairs, so the hash mostly holds big things.
 ## Voxel point contacts
 
 A body meets the standing world at its `points` (cell corners), each tested with `ground.solid`. Inside a solid
-cell, the way out is `way_out` / `way_back`: the nearest open cell within three along the six axes, so normals are
-always axis-aligned and depth is the distance to that face. For living bodies `way_back` refuses exits along the
-direction the point sticks out from the middle (a car nose half into a wall is pushed back, not on through). A
-point shut in deeper than three cells is pushed toward the body's middle with depth 1. Things that ride step up a
-riser low down instead of being stopped by it.
+cell, the way out for general bodies is `way_out` / `way_back`: the nearest open cell within three along the six axes,
+so normals are axis-aligned and depth is the distance to that face. For living bodies `way_back` refuses exits along
+the direction the point sticks out from the middle (a car nose half into a wall is pushed back, not on through).
+Things that ride step up a 1-cell riser low down instead of being stopped by it. For deeper terrain touches on
+rolling vehicles (`#364`), `ride_slope_contact` samples the local heightfield within 3 cells horizontally (up to 8
+cells below the surface, skipping ceilings hit from below and sheer >= 3-cell vertical walls/barriers) to recover the
+continuous slope normal and perpendicular depth instead of snapping a hill or ramp to a 90° riser; when that returns
+`None`, `way_back` is followed by `way_deep` (4 to 8 cells) and then a coherent opposite-velocity or dominant-axis
+fallback so symmetric front corners never pinch inward along ±Z (`unit(-r)` inflated knock by ~1.2× and turned a 21%
+hill into a wall). Other bodies shut in deeper than three cells still push toward the body's middle with depth 1.
 
 Body against body: each of `a`'s turned points is mapped into `b`'s cells (a rotation matrix built once per pair)
 and pushed out of `b`'s solid the same way. Two vehicles instead meet as hulls (`hull.rs`): a box per height
 range, one normal for the whole pair.
 
-What this buys: any shape, no convex decomposition, cost linear in points. What it costs: normals are only the six
-axes (a body on a 45° slope of cells sees a staircase); contact depth is quantised by the probe; and contacts are
-samples, so nothing finds a contact between samples.
+What this buys: any shape, no convex decomposition, cost linear in points. What it costs: non-vehicle world normals
+are only the six axes (a non-vehicle body on a 45° slope of cells sees a staircase); contact depth is quantised by the
+probe; and contacts are samples, so nothing finds a contact between samples.
 
 ## Manifolds
 
@@ -43,7 +48,12 @@ need "a minimum of four frames" to become stable; one-shot manifolds (clip the t
 one.
 
 Ours: `keep` runs on each body's world touches and on each pair's touches. It keeps all of them when there are
-at most 16, otherwise the furthest along 14 fixed directions (6 axes, 8 diagonals) plus the deepest: at most 15. They are rebuilt from scratch every step; only the
+at most 16 (`KEPT`). Otherwise it sorts them into faces by normal (within 37°, at most 6 faces) and keeps of each
+face its deepest touch and the furthest out along 8 ways across the face, in the first body's own axes: the 4
+corners, then the 4 edge middles (9 a face, or 5 when there are more than two faces). A tie goes to the touch
+nearest the face's middle, so a symmetric face keeps a symmetric set. Until #335 it kept the furthest along 14
+fixed directions plus the deepest with no regard to the normal, which could leave a face one touch at one end.
+They are rebuilt from scratch every step; only the
 warm-start cache (`solver::ManifoldCache`, keyed by body ids and `contact_feature_key` of the body-local point and
 face) carries anything over. Consequences:
 
@@ -51,7 +61,8 @@ face) carries anything over. Consequences:
   that reads a single touch's impulse (`t.pushed > HARD` in the crush test) depends on that count; read the pair's
   sum instead, or the threshold changes whenever `keep` does.
 - Up to 16 points against Gregorius's 4 is more work per iteration and more redundant rows, which converge more
-  slowly in Gauss-Seidel *(recall)*.
+  slowly in Gauss-Seidel *(recall)*. Measured in #335: a car struck between two others, 9 touches a pair, kept a
+  turn of 0.2 rad/s after 8 rounds and none after 64.
 - Living bodies are not warm-started at all.
 - The cache key (`contact_feature_key`) rounds the body-local point to half a cell. A body's own corners sit at
   fixed local places, so their keys hold; a pair touch told from the other side carries the partner's corner in
@@ -91,6 +102,7 @@ over the limit.
 - `Touch::closing`: the approach speed. It is first stored from velocities before any impulse, then overwritten in
   round 0 for non-vehicle touches after warm start and earlier touches have acted. Code that wants the approach
   speed of an impact should read the first value.
-- `Body::knock`: the largest single impulse over mass in the step, as a speed change (cells/s), compared with
+- `Body::knock`: the hardest knock in the step, as a speed change (cells/s): a face's whole push over mass, over
+  how many places carry it (`Body::carried`, 1 for a corner to `FLAT = 3.5` for a whole face), compared with
   `breaks_at` (glass 14 cells/s, steel 500) for non-living bodies.
 - `meetings` and `STRUCK`: what struck what, for sound, damage and the page.

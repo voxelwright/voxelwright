@@ -27,8 +27,10 @@ export const TOWERS = () => {
     signs.push({ x0: w.x - w.wide / 2 - 4, x1: w.x + w.wide / 2 + 4, y0: w.y - w.high / 2 - 4, y1: w.y + w.high / 2 + 10 })
     if (r.type === 'logo' && w.x > 0 && w.x < rect.width) ordinary[`${r.id}'s tower`] = { x0: Math.round(w.x - w.wide * 0.4), x1: Math.round(w.x + w.wide * 0.4), y0: Math.round(w.y + w.high / 2 + 10), y1: Math.round(w.y + w.high / 2 + 70) }
   }
-  const cloth = e.boards.plane?.box
-  if (cloth) signs.push({ x0: cloth.x0 - 6, x1: cloth.x1 + 6, y0: cloth.y0 - 6, y1: cloth.y1 + 6 })
+  for (const p of e.boards.planes ?? (e.boards.plane ? [e.boards.plane] : [])) {
+    const cloth = p.box
+    if (cloth) signs.push({ x0: cloth.x0 - 6, x1: cloth.x1 + 6, y0: cloth.y0 - 6, y1: cloth.y1 + 6 })
+  }
   return { landmarks, ordinary, signs }
 }
 

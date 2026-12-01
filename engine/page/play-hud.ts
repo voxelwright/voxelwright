@@ -4,13 +4,15 @@
 // removed in #255: nobody kept it up, and its keys lay on one another) gets the wheel too.
 // The rules they follow, and where each came from, are in .agents/skills/game-hud.
 //
-//   wheel     At rest: the held tool's key and, by touch, the thumb's keys. E (or that key) opens a pie of the tools
-//             over the middle of the picture (radial.ts): a tap leaves it open until a wedge is clicked; held, letting
-//             go picks the wedge the mouse points at. The numbers, the arrows, Tab and Enter pick too, and Escape
-//             leaves it as it was. By touch a tap on the tool's key opens it for a tap on a wedge, and a slide from
+//   wheel     At rest: the held tool's key and, by touch, the thumb's keys. Tab held opens a pie over the middle of
+//             the picture (radial.ts) and letting go picks the wedge the mouse points at. On a desk kin tools share a
+//             wedge (`KIN`): Q / E or the mouse's wheel go through them in place. A tap of Tab swaps back to the tool
+//             held before (among those a right click on a wedge pinned, when any are), without opening the pie. The
+//             held tool's key, clicked or Enter, opens it for the numbers, the arrows, Tab and Enter; Escape leaves it
+//             as it was. A pad's LB opens and picks. By touch a tap on the tool's key opens it for a tap on a wedge, and a slide from
 //             the key onto a wedge picks where it is let go. While the picture holds the pointer the corner keys
 //             step away; by touch the thumb's keys dim when no thumb has been down for three seconds.
-//   context   At rest: what can be done now. On a desk the tools stand in a column down the right edge, and E and the
+//   context   At rest: what can be done now. On a desk the tools stand in a column down the right edge, and Tab and the
 //             mouse's wheel go to the next; by touch the tool's key does. Nothing hides itself.
 //   quiet     At rest: nothing but the picture. While the pointer is held by the picture every control is put away;
 //             let go of it (Esc), or touch the screen, and they come back. A tool chosen shows its bank a moment.
@@ -24,6 +26,17 @@ import type { Input } from './input.ts'
 import type { Me } from './person.ts'
 import { CHUTE } from './people.ts'
 import { radial, TOOL_ICONS } from './radial.ts'
+
+/** The code a pad's LB sends (gamepad.ts): it opens the tool wheel, and again picks, with no key to hold. */
+export const TOOL_WHEEL = 'ToolWheel'
+/** How long Tab is held before the tool wheel comes; let go sooner, it is a tap (the quick swap). */
+const TAB_HOLD_MS = 180
+/** Tools that share a wedge on a desk's wheel, gone through in place with Q / E or the mouse's wheel. Any other has one of its own. */
+const KIN: Readonly<Record<string, string>> = {
+  Hammer: 'blast', Charge: 'blast', 'Big charge': 'blast', Brick: 'blast',
+  Cannon: 'heavy', Rocket: 'heavy',
+  Rifle: 'guns', Laser: 'guns',
+}
 
 export const HUDS = ['wheel', 'context', 'quiet'] as const
 /** The keys that move the body, let go while a tool is chosen. */
@@ -804,6 +817,7 @@ export function playHud(o: {
   style.textContent = STYLE
   document.head.append(style)
   const coarse = matchMedia('(pointer: coarse)')
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
   const short = (name: string) => name === 'Lightsaber' ? 'Saber' : name
 
   // ── The safe area, as the page has it (env() read through a probe) ──
@@ -884,8 +898,8 @@ export function playHud(o: {
   kitDo((k) => k.adopt(float))
 
   // ── The tool's key: on a desk (wheel) the held tool and its key; by touch, among the thumb's keys ──
-  const held = Object.assign(document.createElement('button'), { className: 'vx-button held', type: 'button', innerHTML: '<kbd class="vx-kbd">E</kbd><span class="ic"></span><span class="name"></span>' })
-  held.title = 'E · Choose tool   T · Rewind time'
+  const held = Object.assign(document.createElement('button'), { className: 'vx-button held', type: 'button', innerHTML: '<kbd class="vx-kbd">Tab</kbd><span class="ic"></span><span class="name"></span>' })
+  held.title = 'Tab (hold) · Choose tool   Tab (tap) · Swap back   T · Rewind time'
   held.setAttribute('aria-haspopup', 'dialog')
   root.append(held)
   const toolkey = Object.assign(document.createElement('button'), { className: 'vx-button toolkey', type: 'button', innerHTML: '<span class="ic"></span><span class="name"></span>' })
@@ -909,7 +923,7 @@ export function playHud(o: {
   // What the wheel chooses from: the tools, and the wand after them (with the wheel it is a tool as they are: Q still
   // takes it up and puts it away). Held, it is what is chosen; any other choice puts it away.
   const WAND = o.wand && mode === 'wheel' ? o.tools.length : -1
-  const choices = WAND < 0 ? [...o.tools] : [...o.tools, 'Wand'], n = choices.length
+  const choices = WAND < 0 ? [...o.tools] : [...o.tools, 'Wand']
   const current = () => (WAND >= 0 && o.wand!.held ? WAND : o.tool())
   const take = (i: number) => { if (i === WAND) { o.wand!.held = true; return } if (o.wand && WAND >= 0) o.wand.held = false; o.pickTool(i) }
   const name = (i: number) => choices[i] ?? ''
@@ -947,24 +961,67 @@ export function playHud(o: {
   // (or Escape, or E again); held, letting go picks the wedge pointed at, and a click while held picks too. A direction
   // points: the mouse's own on a desk (or, while the picture holds the pointer, how far it has moved since the wheel
   // came, shown by a dot), and by touch the finger's over the disc.
-  const pie = radial(choices, 'Choose a tool')
-  const wheel = pie.el
-  wheel.classList.add('wheel')
-  root.append(wheel)
-  const slots = pie.slots
-  let open = false, at = -1, aim: [number, number] = [0, 0], leave: (() => void) | null = null, openedAt = 0, byHold = false, byKeys = false
+  // Two layouts of it: one wedge a tool (by touch, where there is no Q, E or mouse wheel to go through a slot), and on a
+  // desk kin tools in one wedge (`KIN`), what each wedge shows kept (`pickIn`). Which is had is settled as it opens.
+  const layout = (groups: number[][]) => {
+    const pickIn = groups.map((g) => g[0]), pie = radial(pickIn.map(name), 'Choose a tool')
+    pie.el.classList.add('wheel')
+    root.append(pie.el)
+    return { pie, groups, pickIn }
+  }
+  const kin: number[][] = [], kinOf = new Map<string, number>()
+  choices.forEach((c, i) => { const k = KIN[c] ?? c; let g = kinOf.get(k); if (g === undefined) { g = kin.length; kinOf.set(k, g); kin.push([]) } kin[g].push(i) })
+  const flat = layout(choices.map((_, i) => [i])), slotted = kin.length < choices.length ? layout(kin) : flat
+  // (The layout had carries `had`, so a check finds its wedges.)
+  let L = coarse.matches ? flat : slotted, pie = L.pie, wheel = pie.el, slots = pie.slots
+  wheel.classList.add('had')
+  const count = () => L.groups.length
+  /** The wedge a tool is on, in the layout had. */
+  const entryOf = (tool: number) => L.groups.findIndex((g) => g.includes(tool))
+  // The quick swap's tools (a right click on a wedge pins what it shows), kept by name in this browser.
+  const PINS = 'vw.toolPins.v1'
+  const pins = new Set<number>()
+  try { for (const nm of JSON.parse(localStorage.getItem(PINS) ?? '[]') as string[]) { const i = choices.indexOf(nm); if (i >= 0) pins.add(i) } } catch { /* nothing kept */ }
+  const paint = (l: typeof L, e: number) => {
+    const g = l.groups[e], k = g.indexOf(l.pickIn[e])
+    l.pie.set(e, name(l.pickIn[e]), g.length > 1 ? `${k + 1}/${g.length}` : undefined)
+    l.pie.pinned(e, pins.has(l.pickIn[e]))
+  }
+  for (const l of new Set([flat, slotted])) l.groups.forEach((_, e) => paint(l, e))
+  const pin = (e: number) => {
+    const t = L.pickIn[e]
+    if (!pins.delete(t)) pins.add(t)
+    try { localStorage.setItem(PINS, JSON.stringify([...pins].map(name))) } catch { /* not kept */ }
+    for (const l of new Set([flat, slotted])) l.groups.forEach((_, i) => paint(l, i))
+  }
+  /** Goes through the tools of the wedge marked, in place: what letting go then takes. */
+  const cycle = (by: number) => {
+    if (at < 0) return
+    const g = L.groups[at]
+    if (g.length < 2) return
+    L.pickIn[at] = g[(g.indexOf(L.pickIn[at]) + by + g.length) % g.length]
+    paint(L, at)
+  }
+  // The tools held, newest first, for the quick swap (whatever changed it: the wheel, a number, Q for the wand).
+  const recent: number[] = []
+  const swap = () => {
+    const cur = current(), ok = (i: number) => i !== cur && (pins.size === 0 || pins.has(i))
+    const to = recent.find(ok) ?? [...pins].find(ok)
+    if (to !== undefined) take(to)
+  }
+  let open = false, at = -1, aim: [number, number] = [0, 0], leave: (() => void) | null = null, byHold = false, byKeys = false
   /** Where the mouse was when the wheel came (a cursor at rest where the pie appears is no choice), CSS px, and whether it has moved since. */
   let from: [number, number] | null = null, moved = false
   /** How far the mouse may go from the middle while the picture holds it, radians of turn; inside the ring's share of it nothing is marked. */
   const REACH = 0.12, DEAD = REACH * 0.36
   const point = (i: number) => { at = i; pie.mark(i); if (i >= 0 && wheel.contains(document.activeElement)) slots[i].focus() }
-  const step = (by: number) => point((((at < 0 ? current() : at) + by) % n + n) % n)
+  const step = (by: number) => { const n = count(); point((((at < 0 ? entryOf(current()) : at) + by) % n + n) % n) }
   const choose = (on: boolean, pick = false) => {
     if (on === open) return
     // (By touch the sky's panel open hides the tool's key: no wheel until it is folded.)
     if (on && coarse.matches && root.classList.contains('open')) return
     if (!on) {
-      if (pick && at >= 0) take(at)
+      if (pick && at >= 0) take(L.pickIn[at])
       // (The focus was on a tool of the wheel, which is now hidden: it goes back to the key that opened it.)
       const focused = wheel.contains(document.activeElement)
       open = false; pie.show(false); at = -1; root.classList.remove('choosing'); html.classList.remove('choosing'); leave?.(); leave = null; held.setAttribute('aria-expanded', 'false')
@@ -974,8 +1031,13 @@ export function playHud(o: {
       byKeys = false
       return
     }
-    open = true; openedAt = performance.now(); aim = [0, 0]; from = null; moved = false; at = -1
-    pie.held(current()); pie.mark(-1); pie.dot(null); pie.show(true); root.classList.add('choosing'); html.classList.add('choosing'); held.setAttribute('aria-expanded', 'true')
+    // (The layout is the pointer's now: a desk's slots, or by touch a wedge a tool. What is in hand shows on its wedge.)
+    const want = coarse.matches ? flat : slotted
+    if (want !== L) { wheel.classList.remove('had'); L = want; pie = L.pie; wheel = pie.el; slots = pie.slots; wheel.classList.add('had') }
+    const mine = entryOf(current())
+    if (mine >= 0) { L.pickIn[mine] = current(); paint(L, mine) }
+    open = true; aim = [0, 0]; from = null; moved = false; at = -1
+    pie.held(mine); pie.mark(-1); pie.dot(null); pie.show(true); root.classList.add('choosing'); html.classList.add('choosing'); held.setAttribute('aria-expanded', 'true')
     // While it is open the keys and the mouse are its own: the body stands, and the mouse points at a tool.
     leave = o.input.push({
       // Every key is its own while it is open (`every`: Enter, B, Q and the rest mean nothing else meanwhile), and a key
@@ -984,21 +1046,29 @@ export function playHud(o: {
       key(code, e) {
         if (e.repeat) return true
         const d = /^Digit([1-9])$/.exec(code)
-        if (d && Number(d[1]) <= n) { point(Number(d[1]) - 1); choose(false, true); return true }
+        if (d && Number(d[1]) <= count()) { point(Number(d[1]) - 1); choose(false, true); return true }
         if (code === 'ArrowRight' || code === 'ArrowDown') { step(1); return true }
         if (code === 'ArrowLeft' || code === 'ArrowUp') { step(-1); return true }
-        // (Tab goes round the tools and stays in the wheel: the tool focused is always the one marked, which Enter picks.)
-        if (code === 'Tab') { e.preventDefault(); step(e.shiftKey ? -1 : 1); return true }
+        // (Opened by the keys, Tab goes round the wedges and stays in the wheel: the one focused is always the one marked,
+        // which Enter picks. Held open by Tab, Tab is the hold's: its letting go picks.)
+        if (code === 'Tab') { e.preventDefault(); if (!byHold) step(e.shiftKey ? -1 : 1); return true }
+        // Q and E go through the tools of the wedge marked, in place.
+        if (code === 'KeyE' || code === 'KeyQ') { cycle(code === 'KeyE' ? 1 : -1); return true }
+        // A pad's LB again takes what is marked; nothing marked, the wheel goes as it was.
+        if (code === TOOL_WHEEL) { choose(false, true); return true }
         if (code === 'Space') { e.preventDefault(); return true }
-        // (Not Space: by touch the key that jumps sends one, and a jump is not a choice.) E again, or Enter, picks what is
-        // marked; with nothing marked it puts the wheel away as it was.
-        if (code === 'Enter' || code === 'KeyE') { e.preventDefault(); choose(false, true); return true }
+        // (Not Space: by touch the key that jumps sends one, and a jump is not a choice.) Enter picks what is marked;
+        // with nothing marked it puts the wheel away as it was.
+        if (code === 'Enter') { e.preventDefault(); choose(false, true); return true }
         if (code === 'Escape') { choose(false); return true }
         return true
       },
-      // A click while the picture holds the pointer: the wedge pointed at. On none, the wheel stays (it is put away by a choice, Escape or E).
+      // A click while the picture holds the pointer: the wedge pointed at. On none, the wheel stays (it is put away by a choice, Escape or Tab let go).
       use() { if (at >= 0) choose(false, true); return true },
-      wheel(dy) { step(dy > 0 ? 1 : -1); return true },
+      // A right click pins (or unpins) what the wedge pointed at shows, for the quick swap.
+      rightClick() { if (at >= 0) pin(at); return true },
+      // The mouse's wheel goes through the marked wedge's tools; with none marked, round the wedges.
+      wheel(dy) { if (at >= 0 && L.groups[at].length > 1) cycle(dy > 0 ? 1 : -1); else step(dy > 0 ? 1 : -1); return true },
     })
   }
   // The mouse, free (no pointer lock): its direction from the middle marks, once it has moved from where it was when the wheel came.
@@ -1016,7 +1086,9 @@ export function playHud(o: {
   let pressed = -1
   let touchPick: number | null = null
   let discSkipClickUntil = 0
-  const disc = wheel.querySelector<HTMLElement>('.pie')!
+  for (const disc of new Set([flat, slotted].map((l) => l.pie.el.querySelector<HTMLElement>('.pie')!))) {
+  // (The free mouse's right click on a wedge pins it, as the held pointer's does.)
+  disc.addEventListener('contextmenu', (e) => { e.preventDefault(); if (!open) return; const i = pie.at(e.clientX, e.clientY, true); if (i >= 0) { point(i); pin(i) } })
   disc.addEventListener('pointerdown', (e) => {
     pressed = pie.at(e.clientX, e.clientY, true)
     if (e.pointerType === 'touch') {
@@ -1054,23 +1126,29 @@ export function playHud(o: {
     pressed = -1
     if (i >= 0 && i === was) { point(i); choose(false, true) }
   })
-  slots.forEach((s, i) => s.addEventListener('click', (e) => { if (e.detail === 0) { point(i); choose(false, true) } }))
+  }
+  for (const l of new Set([flat, slotted])) l.pie.slots.forEach((s, i) => s.addEventListener('click', (e) => { if (e.detail === 0 && l === L) { point(i); choose(false, true) } }))
   // By touch, a tap away from the disc (not a thumb that steers: a short touch that stays where it was) puts it away as it was.
   const taps = new Map<number, { x: number; y: number; t: number }>()
   let dismissedAt = 0
-  addEventListener('pointerdown', (e) => { dismissedAt = 0; if (open && e.pointerType === 'touch' && !disc.contains(e.target as Node) && !toolkey.contains(e.target as Node)) taps.set(e.pointerId, { x: e.clientX, y: e.clientY, t: performance.now() }) }, true)
+  addEventListener('pointerdown', (e) => { dismissedAt = 0; if (open && e.pointerType === 'touch' && !wheel.querySelector('.pie')!.contains(e.target as Node) && !toolkey.contains(e.target as Node)) taps.set(e.pointerId, { x: e.clientX, y: e.clientY, t: performance.now() }) }, true)
   addEventListener('pointerup', (e) => { const t = taps.get(e.pointerId); taps.delete(e.pointerId); if (open && t && performance.now() - t.t < 350 && Math.hypot(e.clientX - t.x, e.clientY - t.y) < 12) { dismissedAt = performance.now(); choose(false) } }, true)
   addEventListener('click', (e) => { if (performance.now() - dismissedAt < 350) { dismissedAt = 0; e.preventDefault(); e.stopImmediatePropagation() } }, true)
   addEventListener('pointercancel', (e) => taps.delete(e.pointerId), true)
-  // E let go: held and pointed, that is the choice; held a while and pointed at nothing, put away as it was; a tap leaves it open.
+  // Tab let go: before the pie came, a tap, which swaps back; after, what is pointed at is the choice, and nothing pointed
+  // at puts it away as it was.
+  let tabTimer = 0
   addEventListener('keyup', (e) => {
-    if (e.code !== 'KeyE' || !open || !byHold) return
+    if (e.code !== 'Tab') return
+    if (tabTimer) { clearTimeout(tabTimer); tabTimer = 0; swap(); return }
+    if (!open || !byHold) return
     if (at >= 0) choose(false, true)
-    else if (performance.now() - openedAt > 280) choose(false)
-    else byHold = false
+    else choose(false)
   })
+  // (A window left never hears Tab come up: a pie it held open goes as it was.)
+  addEventListener('blur', () => { if (tabTimer) { clearTimeout(tabTimer); tabTimer = 0 } if (open && byHold) choose(false) })
 
-  // Keys: E opens the wheel (wheel) or goes to the next tool (context, quiet); a vehicle or a thing beside takes E first (its mode is over this one).
+  // Keys: Tab opens the wheel when held, swaps back when tapped (wheel), or goes to the next tool (context, quiet).
   const tools = mode === 'wheel' ? null : root.querySelector<HTMLElement>('.tools')
   // (realm-ui lays the bank along the bottom on a desk; here it stands in a column at the right edge.)
   // (Set every frame it is not so, below: realm-ui lays the bank again when the pointer's kind changes.)
@@ -1079,10 +1157,17 @@ export function playHud(o: {
   o.input.push({
     name: 'tools',
     key(code, e) {
-      if (code !== 'KeyE' || e.repeat || !o.engaged()) return false
-      if (mode === 'wheel') { byHold = true; choose(true) } else { next(e.shiftKey ? -1 : 1); flash() }
+      if (!o.engaged()) return false
+      if (code === TOOL_WHEEL) { if (mode === 'wheel') { byHold = false; choose(!open) } else { next(1); flash() } return true }
+      if (code !== 'Tab' || e.altKey || e.ctrlKey || e.metaKey) return false
+      e.preventDefault()
+      if (e.repeat || tabTimer) return true
+      if (mode !== 'wheel') { next(e.shiftKey ? -1 : 1); flash(); return true }
+      // (Opened only once it is held: a tap must not stop the body, which the open pie does.)
+      tabTimer = setTimeout(() => { tabTimer = 0; if (o.engaged() && o.input.live('tools')) { byHold = true; choose(true) } }, TAB_HOLD_MS) as unknown as number
       return true
     },
+    cancel() { if (tabTimer) { clearTimeout(tabTimer); tabTimer = 0 } },
     // On foot the mouse's wheel goes through the tools (flying, it is still the speed).
     wheel(dy) { if (mode === 'wheel' || !o.me.on) return false; next(dy > 0 ? 1 : -1); flash(); return true },
   })
@@ -1098,7 +1183,7 @@ export function playHud(o: {
     if (e.code !== 'Enter') return
     e.preventDefault(); e.stopPropagation()
     if (e.repeat) return
-    byHold = false; byKeys = true; choose(true); point(current()); slots[at].focus()
+    byHold = false; byKeys = true; choose(true); point(entryOf(current())); slots[at]?.focus()
   })
   // By touch: down on the tool's key opens the wheel; a slide onto a wedge and let go picks it, a tap leaves it open for a tap on one.
   let slide: { id: number; x: number; y: number; far: boolean } | null = null
@@ -1146,6 +1231,7 @@ export function playHud(o: {
   const did = { chute: 0, flew: false, landed: 0 }
   let wasOn = true, wasCanopy = false, flyingSince = 0, afootMs = 0, offSince = 0
   let aimMetAt = -Infinity
+  let cuePos: [number, number] | null = null
   const place = (el: HTMLElement, x: number, y: number) => { el.style.translate = `${Math.round(x)}px ${Math.round(y)}px` }
   o.watch((gap) => {
     flushKit()
@@ -1219,12 +1305,13 @@ export function playHud(o: {
     html.classList.toggle('aim-body', now - aimMetAt < 300)
     // The tool's name and crisp icon on its keys (and on the mobile Use button).
     const t = current()
+    if (recent[0] !== t) { const k = recent.indexOf(t); if (k >= 0) recent.splice(k, 1); recent.unshift(t); recent.length = Math.min(recent.length, 16) }
     if (t !== shownTool) {
       shownTool = t
       const label = name(t), ic = toolSvg(label)
       held.querySelector('.ic')!.innerHTML = ic
       held.querySelector('.name')!.textContent = label
-      held.setAttribute('aria-label', `Tool: ${label}. Choose another (E)`)
+      held.setAttribute('aria-label', `Tool: ${label}. Choose another (hold Tab)`)
       toolkey.querySelector('.ic')!.innerHTML = ic
       toolkey.querySelector('.name')!.textContent = short(label)
       toolkey.setAttribute('aria-label', mode === 'wheel' ? `Tool: ${label}. Hold and slide to choose another` : `Tool: ${label}. Tap for the next`)
@@ -1278,6 +1365,7 @@ export function playHud(o: {
       }
     }
     // Beside the body, on the side with more room; with no body seen, in the middle a third of the way up.
+    const frameMs = Math.max(0, Math.min(gap, 100))
     if (cueChute || cueFly || cueLand) {
       const w = cues.offsetWidth, h = cues.offsetHeight
       const shown = [chute, fly, land].find((el) => el.classList.contains('on')) ?? fly, { lift, bleed } = solidOf(shown), up = lift + bleed, gap = 18
@@ -1291,13 +1379,55 @@ export function playHud(o: {
         } else { x = (b.left + b.right - w) / 2; y = Math.max(s.top + 88 + up, b.top - h - bleed - 56) }
       } else { x = (vw - w) / 2; y = Math.max(s.top + 72, vh - s.bottom - h - 78) }
       x = Math.max(s.left + 12 + up, Math.min(vw - s.right - 12 - w - bleed, x))
-      // Clear of the keys, minimap, street name, phone trigger and ask pill too: where the cue would meet one, it goes up above them.
+      // Clear of the keys, minimap, street name, phone trigger, ask pill, and center #aim reticle too (#304):
+      // keep a single crisp 14 px margin around #aim (avoiding double-padding) and hold clearance across transient
+      // `aim-body` reticle hides so the cue stays steady instead of dropping into center screen and hopping back.
       const keys = [...root.querySelectorAll<HTMLElement>('.act .use, .act .up, .act .down, .act .walks, .act .toolkey, .held'), ...document.querySelectorAll<HTMLElement>('#minimap, #ask-row, #where, [data-panel="phone-trigger"]')].filter((el) => el.offsetParent).map((el) => { const r = el.getBoundingClientRect(), k = solidOf(el); return { left: r.left - k.lift - k.bleed, top: r.top - k.lift - k.bleed, right: r.right + k.bleed, bottom: r.bottom + k.bleed } })
-      for (const k of keys) if (x - up < k.right && x + w + bleed > k.left && y - up < k.bottom && y + h + bleed > k.top) y = Math.min(y, k.top - gap - h - bleed)
+      const aimEl = document.querySelector<HTMLElement>('#aim')
+      const aimVisible = Boolean(aimEl && (aimEl.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) ?? true))
+      const aimActive = Boolean(aimEl && (aimVisible || html.classList.contains('aim-body')))
+      const aimClear = 14
+      const aimBox: Box | null = aimActive && aimEl
+        ? (() => { const r = aimEl.getBoundingClientRect(); return r.width > 0 && r.height > 0 ? { left: r.left - aimClear, top: r.top - aimClear, right: r.right + aimClear, bottom: r.bottom + aimClear } : null })()
+        : null
+      const hitsBox = (cx: number, cy: number, box: Box) => cx - up < box.right && cx + w + bleed > box.left && cy - up < box.bottom && cy + h + bleed > box.top
+      const cardAt = (cx: number, cy: number): Box => ({ left: cx - up, top: cy - up, right: cx + w + bleed, bottom: cy + h + bleed })
+      const hitsBody = (cx: number, cy: number) => {
+        const c = cardAt(cx, cy)
+        return all.some((p) => meets(c, { left: p.left - 12, top: p.top - 12, right: p.right + 12, bottom: p.bottom + 12 }))
+      }
+      for (const k of keys) if (hitsBox(x, y, k)) y = Math.min(y, k.top - gap - h - bleed)
+      if (aimBox && hitsBox(x, y, aimBox)) {
+        const aboveY = Math.floor(aimBox.top - h - bleed - 1)
+        const belowY = Math.ceil(aimBox.bottom + up + 1)
+        const fitsY = (cy: number) => cy - up >= s.top + 20 && cy + h + bleed <= vh - s.bottom && !keys.some((k) => hitsBox(x, cy, k)) && !hitsBody(x, cy)
+        if (fitsY(aboveY)) y = aboveY
+        else if (fitsY(belowY)) y = belowY
+        else y = aboveY
+      }
       y = Math.max(s.top + 20 + up, y)
-      place(cues, x, y)
-      const card: Box = { left: x - up, top: y - up, right: x + w + bleed, bottom: y + h + bleed }
-      cues.style.visibility = all.some((p) => meets(card, { left: p.left - 12, top: p.top - 12, right: p.right + 12, bottom: p.bottom + 12 })) || card.top < s.top || card.bottom > vh - s.bottom || card.left < s.left || card.right > vw - s.right ? 'hidden' : ''
+      const isClearAt = (cx: number, cy: number) => {
+        const c = cardAt(cx, cy)
+        return !(aimBox && meets(c, aimBox)) && !keys.some((k) => hitsBox(cx, cy, k)) && !hitsBody(cx, cy) && c.top >= s.top && c.bottom <= vh - s.bottom && c.left >= s.left && c.right <= vw - s.right
+      }
+      let drawX = x, drawY = y
+      if (cuePos && !reducedMotion.matches) {
+        const k = 1 - Math.exp(-frameMs / 70)
+        const sx = cuePos[0] + (x - cuePos[0]) * k
+        const sy = cuePos[1] + (y - cuePos[1]) * k
+        if (Math.hypot(x - sx, y - sy) >= 0.5 && isClearAt(sx, sy)) {
+          drawX = sx
+          drawY = sy
+        }
+      }
+      place(cues, drawX, drawY)
+      const card = cardAt(drawX, drawY)
+      const hitsAim = Boolean(aimBox && meets(card, aimBox))
+      const hideCue = hitsAim || hitsBody(drawX, drawY) || card.top < s.top || card.bottom > vh - s.bottom || card.left < s.left || card.right > vw - s.right
+      cues.style.visibility = hideCue ? 'hidden' : ''
+      cuePos = hideCue ? null : [drawX, drawY]
+    } else {
+      cuePos = null
     }
     // The stick, where the thumb is; not drawn at all where that is over the body (the thumb is the mark then, and the body is seen).
     const th = o.input.thumb, r = 56

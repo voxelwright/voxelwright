@@ -3,7 +3,7 @@
 // clusters anomalies and reports by root signature, ranks them by priority, and can emit
 // a prompt-injection-hardened agent brief (following workshop/route.mjs conventions).
 //
-//   node scan.mjs [--inbox ~/.village/engine/inbox] [--since 24h] [--json] [--brief <clusterId>]
+//   node scan.mjs [--inbox ~/.village/engine/inbox] [--since 24h] [--include-fault-injection] [--json] [--brief <clusterId>]
 import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -124,12 +124,27 @@ function loadJsonDir(dir, sinceCutoff) {
   return out.sort((a, b) => b.mtimeMs - a.mtimeMs)
 }
 
+/** Returns true when a stored session or feedback bundle was tagged as intentional fault injection. */
+export function isFaultInjectionSession(data) {
+  if (!data || typeof data !== 'object') return false
+  if (data.faultInjection === true || data.meta?.faultInjection === true) return true
+  const rawTags = [
+    ...(Array.isArray(data.tags) ? data.tags : []),
+    ...(Array.isArray(data.meta?.tags) ? data.meta.tags : []),
+  ]
+  return rawTags.some((t) => typeof t === 'string' && /^(fault[-_]?injection|synthetic[-_]?fault)$/i.test(t.trim()))
+}
+
 /** Scans `<inboxDir>` and returns structured session stats + prioritized issue clusters. */
-export function scanInbox(inboxDir = DEFAULT_INBOX, { since = '24h' } = {}) {
+export function scanInbox(inboxDir = DEFAULT_INBOX, { since = '24h', includeFaultInjection = false } = {}) {
   const windowMs = parseSince(since)
   const cutoff = Number.isFinite(windowMs) ? Date.now() - windowMs : 0
-  const feedbacks = loadJsonDir(join(inboxDir, 'feedback'), cutoff)
-  const sessions = loadJsonDir(join(inboxDir, 'sessions'), cutoff)
+  const allFeedbacks = loadJsonDir(join(inboxDir, 'feedback'), cutoff)
+  const allSessions = loadJsonDir(join(inboxDir, 'sessions'), cutoff)
+  const feedbacks = includeFaultInjection ? allFeedbacks : allFeedbacks.filter(({ data }) => !isFaultInjectionSession(data))
+  const sessions = includeFaultInjection ? allSessions : allSessions.filter(({ data }) => !isFaultInjectionSession(data))
+  const skippedFaultInjectionFeedback = allFeedbacks.length - feedbacks.length
+  const skippedFaultInjectionSessions = allSessions.length - sessions.length
 
   const clusters = new Map()
   const addCluster = (sig, entry) => {
@@ -215,6 +230,7 @@ export function scanInbox(inboxDir = DEFAULT_INBOX, { since = '24h' } = {}) {
       totalAnomalies++
       if (a.kind === 'unclean_exit') uncleanExitCount++
       const sig = anomalySignature(a)
+      const shotPath = a.screenshotFile ? join(inboxDir, 'sessions', a.screenshotFile) : null
       addCluster(sig, {
         source: 'anomaly',
         kind: a.kind,
@@ -222,6 +238,7 @@ export function scanInbox(inboxDir = DEFAULT_INBOX, { since = '24h' } = {}) {
         title: a.summary || a.kind,
         at: a.at || data.capturedAt || '',
         file,
+        screenshot: shotPath && existsSync(shotPath) ? shotPath : null,
         where: a.where || null,
         detail: a.detail || null,
         sessionId: data.sessionId,
@@ -261,6 +278,8 @@ export function scanInbox(inboxDir = DEFAULT_INBOX, { since = '24h' } = {}) {
     totals: {
       feedbackCount: feedbacks.length,
       sessionCount: sessions.length,
+      skippedFaultInjectionSessions,
+      skippedFaultInjectionFeedback,
       totalDurationS: Math.round(totalDurationS * 10) / 10,
       totalFrames,
       medianSessionFps: fpsList.length ? fpsList[fpsList.length >> 1] : null,
@@ -323,7 +342,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const has = (name) => process.argv.includes(`--${name}`)
   const inboxDir = resolve(arg('inbox', DEFAULT_INBOX))
   const since = arg('since', '24h')
-  const result = scanInbox(inboxDir, { since })
+  const includeFaultInjection = has('include-fault-injection')
+  const result = scanInbox(inboxDir, { since, includeFaultInjection })
 
   const briefId = arg('brief', '')
   if (briefId) {
@@ -339,8 +359,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   }
 
   const t = result.totals
+  const skippedNote = t.skippedFaultInjectionSessions > 0 || t.skippedFaultInjectionFeedback > 0
+    ? ` · skipped fault-injection: ${t.skippedFaultInjectionSessions} sess${t.skippedFaultInjectionFeedback ? `, ${t.skippedFaultInjectionFeedback} fb` : ''} (use --include-fault-injection)`
+    : ''
   console.log(`Voxelwright session scan (${inboxDir}, window: ${since})`)
-  console.log(`  feedback: ${t.feedbackCount} · sessions: ${t.sessionCount} (${t.totalDurationS} s, median ${t.medianSessionFps ?? '-'} fps, ${t.totalBlasts} blasts, ${t.totalCrashes} crashes) · unclean_exit: ${t.uncleanExitCount} · anomalies: ${t.totalAnomalies} -> ${t.clusterCount} clusters`)
+  console.log(`  feedback: ${t.feedbackCount} · sessions: ${t.sessionCount} (${t.totalDurationS} s, median ${t.medianSessionFps ?? '-'} fps, ${t.totalBlasts} blasts, ${t.totalCrashes} crashes) · unclean_exit: ${t.uncleanExitCount} · anomalies: ${t.totalAnomalies} -> ${t.clusterCount} clusters${skippedNote}`)
   if (!result.clusters.length) {
     console.log('  No feedback or anomalies found in window.')
     process.exit(0)

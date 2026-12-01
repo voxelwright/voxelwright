@@ -30,6 +30,7 @@ import {
 import { faces as facesOf } from './fine.ts'
 import { snapToRoad, type GpsStop } from './gps.ts'
 import type { Hud } from './hud.ts'
+import type { Input } from './input.ts'
 import {
   isSupermarketCategory,
   type ActiveShoppingTask,
@@ -229,6 +230,10 @@ export interface DeliveryEngineOptions {
   map: () => MapSystem | null
   street: () => Street | null
   places: () => PlacesPayload | null
+  /** The keys: while a cue outside is up, E is a mode over the tools', so pressing it never also opens the wheel. */
+  input?: Input
+  /** The eye: a store's door takes E only while it is looked at. */
+  view?: () => View
   player: () => { x: number; y: number; z: number; yaw: number; driving: boolean; onFoot: boolean }
   engaged: () => boolean
   sound: () => Sound | null
@@ -786,6 +791,34 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       address: s.a,
       style: st ? { bg: st[0], ink: st[1], accent: st[2], trim: st[3], font: st[4], glow: !!st[5] } : undefined,
     }
+  }
+
+  /** How near a store's front E reaches its door, metres from where the storefront stands. */
+  const DOOR_REACH_M = 3.5
+  /**
+   * Whether E would take this store's door now: within reach, on its street side, and with the middle of the view on the
+   * door (inside the storefront's width and a doorway's height of it, as the eye sees them, and looking in, not along).
+   */
+  const atDoor = (store: StorePlaceMeta, p: { x: number; z: number }): boolean => {
+    const dx = store.x - p.x, dz = store.z - p.z
+    if (Math.hypot(dx, dz) > DOOR_REACH_M) return false
+    const nLen = Math.hypot(store.nx ?? 0, store.nz ?? 0)
+    const nx = nLen > 0 ? store.nx! / nLen : 0, nz = nLen > 0 ? store.nz! / nLen : 0
+    // Round the back or already in is not at the door.
+    if (nLen > 0 && -(dx * nx + dz * nz) < -1) return false
+    const v = opts.view?.()
+    if (!v) return true
+    const f = v.forward, ff = Math.hypot(f[0], f[2])
+    if (ff < 0.2) return false // straight up or at the feet
+    if (nLen > 0 && -(f[0] * nx + f[2] * nz) / ff < 0.35) return false
+    const gy = opts.land.ground_at(Math.round(store.x * M), Math.round(store.z * M))
+    const tx = store.x * M - v.eye[0], ty = gy + 11 - v.eye[1], tz = store.z * M - v.eye[2]
+    const flat = Math.max(1, Math.hypot(tx, tz))
+    const side = Math.acos(Math.max(-1, Math.min(1, (f[0] * tx + f[2] * tz) / (ff * flat))))
+    const halfW = Math.max(1, Math.min(2.5, (store.widthM ?? 4) / 2)) * M
+    if (side > Math.atan2(halfW, flat) + 0.12) return false
+    const up = Math.abs(Math.atan2(f[1], ff) - Math.atan2(ty, flat))
+    return up <= Math.atan2(16, flat) + 0.25
   }
 
   const fallbackStoresNear = (px: number, pz: number): StorePlaceMeta[] => [
@@ -1731,9 +1764,12 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     emit()
   }
 
+  let cueKeys: (() => void) | null = null
   const clearWorldCue = () => {
     worldCue?.remove()
     worldCue = null
+    cueKeys?.()
+    cueKeys = null
   }
 
   // Frame loop: offer dispatch, restaurant delays, customer texts, cargo physics, impacts, beacons, and world cues!
@@ -1982,7 +2018,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
           const d = Math.hypot(ord.store.x - p.x, ord.store.z - p.z)
           if (d < 12) {
             nearbyStore = ord.store
-            if (!opts.walkIn?.isWalkInReady(ord.store.id)) {
+            if (!opts.walkIn?.isWalkInReady(ord.store.id) && atDoor(ord.store, p)) {
               const gy = opts.land.ground_at(Math.round(ord.store.x * M), Math.round(ord.store.z * M))
               bestKey = `enter:${ord.store.id}`
               bestText = `E  Enter ${ord.store.name} (${ord.isSupermarket ? 'Shop' : 'Pickup'})`
@@ -2008,7 +2044,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
           if (bestShop) {
             const meta = rawShopToMeta(bestShop, payload)
             nearbyStore = meta
-            if (!opts.walkIn?.isWalkInReady(meta.id)) {
+            if (!opts.walkIn?.isWalkInReady(meta.id) && atDoor(meta, p)) {
               const gy = opts.land.ground_at(Math.round(meta.x * M), Math.round(meta.z * M))
               bestKey = `enter:${meta.id}`
               bestText = `E  Enter ${meta.name}`
@@ -2041,6 +2077,15 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
           const act = bestAct
           const cue = opts.hud.cue(bestText, () => pos, act)
           worldCue = { key: bestKey, remove: cue.remove, act }
+          // Pushed now, so it is over the tools' mode: E does what the cue says and nothing under it.
+          cueKeys = opts.input?.push({
+            name: 'door',
+            key: (code, e) => {
+              if (code !== 'KeyE' || e.repeat || !worldCue || opts.interiors.active || opts.alive.riding || opts.alive.near) return false
+              worldCue.act()
+              return true
+            },
+          }) ?? null
         }
       }
     } else {
@@ -2051,8 +2096,8 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     void seconds
   }
 
-  // Listen for E when standing by a delivery cue outside
-  if (typeof window !== 'undefined') {
+  // Listen for E when standing by a delivery cue outside (with no input stack to ask: the keys' mode above has it otherwise)
+  if (typeof window !== 'undefined' && !opts.input) {
     window.addEventListener('keydown', (e) => {
       if (e.code !== 'KeyE' || e.repeat || opts.interiors.active || opts.alive.riding || !worldCue) return
       const target = e.target as HTMLElement | null

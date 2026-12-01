@@ -59,7 +59,7 @@ and obey the iOS `WebContent` jetsam ceiling (`2048 MB`, with WebGPU memory char
 - **Where hot code and boundaries live.**
   - Wasm core: `engine/core/src/lib.rs` (`INSTANCE`, `edits_room`, `merge_rows`, `core_mem_stat`),
     `engine/core/src/scratch.rs` (`Scratch`, `BlastBounds`, `FINE_BLOCKS`, `TREE_WORDS`), `engine/core/src/fine.rs`
-    (`i32x4_add`), `engine/core/src/solver.rs` (`f32x4` SoA, `FastMix`), `engine/core/src/joints.rs` (`f32x4`),
+    (`i32x4_add`), `engine/core/src/solver.rs` (`FastMix`), `engine/core/src/joints.rs` (`f32x4`),
     `engine/core/src/broadphase.rs` (`SpatialHash`, `DynamicBvh`, `IslandSolver`).
   - Page & workers: `engine/page/main.ts` (`frame`, `sunMost`, `SUN_SHARE = 1 / 12`, `drawAhead`),
     `engine/page/world.ts` (`World.update`, `replan`, `send`, `tidy`, `take`, `flush`, `Pool`),
@@ -104,7 +104,7 @@ apply.
 
 4. **Vectorize across homogeneous streams (`simd128`), not single 3D vectors.** Packing four entities' `x`, `y`,
    `z` in SoA lets `v128` (`f32x4`, `i32x4`) saturate all 4 lanes (~4× speedup over AoS/naïve SoA, Fabian), as in
-   `solver.rs`, `joints.rs`, and `fine.rs`. Keep `+simd128` in `engine/core/.cargo/config.toml` and pass extra
+   `joints.rs` and `fine.rs`. Keep `+simd128` in `engine/core/.cargo/config.toml` and pass extra
    flags via `cargo --config`, never `RUSTFLAGS` (`engine/core/build.mjs`). *Broken:* packing `[x, y, z, pad]`
    wastes 25% of lanes and adds horizontal shuffle latency. *Spot:* `f32x4` used for one `vec3`, or scalar inner
    loops over >1,000 flat elements. *Does not apply:* branch-heavy or tiny loops where vector setup dominates.
