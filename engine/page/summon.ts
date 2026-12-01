@@ -103,7 +103,16 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
     // Reject anything under a building roof, arcade, or upper deck (true street level only!).
     if (opts.land.feet_at(ix, iz) - g0 > 12) return null
 
-    // Avoid spawning directly on top of another living vehicle.
+    // Avoid spawning directly on top of another living vehicle or inside a streetcar / cable-car track envelope (#304).
+    const stTrack = opts.street()
+    if (stTrack?.inTrack) {
+      const hw = size[2] / 2
+      const fxT = Math.cos(heading), fzT = Math.sin(heading)
+      const reach = Math.max(0, size[0] / 2 - hw)
+      if (stTrack.inTrack(cx, cz, hw) || (reach >= 2 && (stTrack.inTrack(cx + fxT * reach, cz + fzT * reach, hw) || stTrack.inTrack(cx - fxT * reach, cz - fzT * reach, hw)))) {
+        return null
+      }
+    }
     for (const t of opts.alive.things) {
       if (!t.alive || t === active) continue
       const w = opts.alive.where(t)

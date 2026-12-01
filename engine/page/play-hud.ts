@@ -1376,13 +1376,28 @@ export function playHud(o: {
         } else { x = (b.left + b.right - w) / 2; y = Math.max(s.top + 88 + up, b.top - h - bleed - 56) }
       } else { x = (vw - w) / 2; y = Math.max(s.top + 72, vh - s.bottom - h - 78) }
       x = Math.max(s.left + 12 + up, Math.min(vw - s.right - 12 - w - bleed, x))
-      // Clear of the keys, minimap, street name, phone trigger and ask pill too: where the cue would meet one, it goes up above them.
+      // Clear of the keys, minimap, street name, phone trigger, ask pill, and center #aim reticle too (#304):
+      // where the cue would meet one, shift it clear or hide it so .cue.on never crosses #aim.
       const keys = [...root.querySelectorAll<HTMLElement>('.act .use, .act .up, .act .down, .act .walks, .act .toolkey, .held'), ...document.querySelectorAll<HTMLElement>('#minimap, #ask-row, #where, [data-panel="phone-trigger"]')].filter((el) => el.offsetParent).map((el) => { const r = el.getBoundingClientRect(), k = solidOf(el); return { left: r.left - k.lift - k.bleed, top: r.top - k.lift - k.bleed, right: r.right + k.bleed, bottom: r.bottom + k.bleed } })
-      for (const k of keys) if (x - up < k.right && x + w + bleed > k.left && y - up < k.bottom && y + h + bleed > k.top) y = Math.min(y, k.top - gap - h - bleed)
+      const aimEl = document.querySelector<HTMLElement>('#aim')
+      const aimBox: Box | null = aimEl && (aimEl.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) ?? true)
+        ? (() => { const r = aimEl.getBoundingClientRect(); return r.width > 0 && r.height > 0 ? { left: r.left - 18, top: r.top - 18, right: r.right + 18, bottom: r.bottom + 18 } : null })()
+        : null
+      const hitsBox = (cx: number, cy: number, box: Box) => cx - up < box.right && cx + w + bleed > box.left && cy - up < box.bottom && cy + h + bleed > box.top
+      for (const k of keys) if (hitsBox(x, y, k)) y = Math.min(y, k.top - gap - h - bleed)
+      if (aimBox && hitsBox(x, y, aimBox)) {
+        const aboveY = aimBox.top - gap - h - bleed
+        const belowY = aimBox.bottom + gap + up
+        const fitsY = (cy: number) => cy - up >= s.top + 20 && cy + h + bleed <= vh - s.bottom && !keys.some((k) => hitsBox(x, cy, k))
+        if (fitsY(aboveY)) y = aboveY
+        else if (fitsY(belowY)) y = belowY
+        else y = aboveY
+      }
       y = Math.max(s.top + 20 + up, y)
       place(cues, x, y)
       const card: Box = { left: x - up, top: y - up, right: x + w + bleed, bottom: y + h + bleed }
-      cues.style.visibility = all.some((p) => meets(card, { left: p.left - 12, top: p.top - 12, right: p.right + 12, bottom: p.bottom + 12 })) || card.top < s.top || card.bottom > vh - s.bottom || card.left < s.left || card.right > vw - s.right ? 'hidden' : ''
+      const hitsAim = Boolean(aimBox && meets(card, aimBox))
+      cues.style.visibility = hitsAim || all.some((p) => meets(card, { left: p.left - 12, top: p.top - 12, right: p.right + 12, bottom: p.bottom + 12 })) || card.top < s.top || card.bottom > vh - s.bottom || card.left < s.left || card.right > vw - s.right ? 'hidden' : ''
     }
     // The stick, where the thumb is; not drawn at all where that is over the body (the thumb is the mark then, and the body is seen).
     const th = o.input.thumb, r = 56
