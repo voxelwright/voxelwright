@@ -35,6 +35,7 @@ export type AnomalyKind =
   | 'pedestrian_glitch'
   | 'input_lockup'
   | 'memory_pressure'
+  | 'asleep_unsupported'
   | 'unclean_exit'
 
 export interface HudRect {
@@ -718,7 +719,7 @@ export interface RecorderDeps {
   worldStats: () => { wanted: number; stale: number; ready: number; poolUsed: number; poolWords: number; full: number; crashed: number }
   mended: () => { movers: number; makers: number }
   tileFails: () => number
-  perf: () => { frameMs: number; gpuMs: number; cpuMs: number; workCpuMs?: number; presentWaitMs?: number; scale: number; bodies: number; loose: number; burning: number; resting: boolean; paused: boolean; mapOpen: boolean; firstStill: boolean }
+  perf: () => { frameMs: number; gpuMs: number; cpuMs: number; workCpuMs?: number; presentWaitMs?: number; scale: number; bodies: number; loose: number; burning: number; resting: boolean; paused: boolean; mapOpen: boolean; firstStill: boolean; /** Bodies asleep with nothing under them, as the mover's core last counted them (#370). */ asleepUnsupported?: { count: number; id: number; at: readonly [number, number, number] } | null }
   settings: () => { hour: number | null; rain: number; fog: number; graphics: string; hud: string | null }
   clock: () => number
   groundAt: (x: number, z: number) => number
@@ -1334,6 +1335,21 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     const stats = deps.worldStats()
     const mend = deps.mended()
     const center = playerCell()
+
+    // 0. Bodies asleep with nothing under them (#370): the core counts them where each sleeper is against what is
+    // under it (`Bodies::asleep_unsupported`). Nothing sleeps without support, so any at all is a fault.
+    const adrift = p.asleepUnsupported
+    if (adrift && adrift.count > 0) {
+      pushAnomaly(
+        'asleep_unsupported',
+        'high',
+        `${adrift.count} sleeping ${adrift.count === 1 ? 'body has' : 'bodies have'} nothing under ${adrift.count === 1 ? 'it' : 'them'} (first: body ${adrift.id})`,
+        { count: adrift.count, id: adrift.id, at: adrift.at.map(r1) },
+        adrift.at,
+        'asleep_unsupported',
+        5000,
+      )
+    }
 
     // 1. GPU faults
     const gFaults = deps.gpuFaults()

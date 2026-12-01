@@ -660,6 +660,20 @@ pub extern "C" fn bodies_count() -> usize {
     INSTANCE.with_borrow_mut(|i| moving(i).busy())
 }
 
+/// How many bodies sleep with nothing under them (#370, `Bodies::asleep_unsupported`): none, unless something is
+/// wrong. For the flight recorder's `asleep_unsupported`, asked a few times a second at most.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_asleep_unsupported() -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).asleep_unsupported() as u32)
+}
+
+/// The first body the last `bodies_asleep_unsupported` found: its id (`what` 0) or where it is along x, y or z
+/// (`what` 1 to 3), in the world's cells. Nothing (0) when it found none.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_asleep_unsupported_at(what: u32) -> f64 {
+    INSTANCE.with_borrow_mut(|i| moving(i).unsupported_at.map_or(0.0, |(id, at)| match what { 0 => id as f64, 1..=3 => at[what as usize - 1], _ => 0.0 }))
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_tried() -> u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).tried)

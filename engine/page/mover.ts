@@ -31,7 +31,7 @@ export interface CleaveAsks {
   captureFling(dir: readonly [number, number, number], speed: number): void
 }
 /** What comes back: the core's words, how long it took, how many bodies still move and how many points it tried against the world. */
-export interface Answer { /** The asking world's age, as the ask said it. */ age?: number; words: Uint32Array<ArrayBuffer>; ms: number; bodies: number; tried: number; released: boolean; /** True only for real simulation step replies (`fallOn` ticks / hang steps, #330). */ step?: true; /** How many cells are alight. */ burning: number; /** Whether water is flowing, or may. */ flowing: boolean; failed?: string; /** Mover core `WebAssembly.Memory.buffer.byteLength` at answer time (#255). */ wasmBytes?: number; /** The id of the living thing a `spawn` made, 0 if it could not be. */ spawned?: number; /** The id of the person figure a `figure` ask made (#330), 0 if it could not be. */ figure?: number; /** The id of the ragdoll a `ragdoll` ask made (#166), 0 if it could not be: such an answer says nothing else. */ ragdoll?: number; /** The answer to a `cleave`. */ cleft?: true; /** How many cells the cut freed (#254), though most come loose in later answers. */ cleftCells?: number; /** What the Cleave still holds in the air or has yet to lift (#254): the page keeps sending `hang` while it is not 0. */ hanging?: number }
+export interface Answer { /** The asking world's age, as the ask said it. */ age?: number; words: Uint32Array<ArrayBuffer>; ms: number; bodies: number; tried: number; released: boolean; /** True only for real simulation step replies (`fallOn` ticks / hang steps, #330). */ step?: true; /** How many cells are alight. */ burning: number; /** Whether water is flowing, or may. */ flowing: boolean; failed?: string; /** Mover core `WebAssembly.Memory.buffer.byteLength` at answer time (#255). */ wasmBytes?: number; /** The id of the living thing a `spawn` made, 0 if it could not be. */ spawned?: number; /** The id of the person figure a `figure` ask made (#330), 0 if it could not be. */ figure?: number; /** The id of the ragdoll a `ragdoll` ask made (#166), 0 if it could not be: such an answer says nothing else. */ ragdoll?: number; /** The answer to a `cleave`. */ cleft?: true; /** How many cells the cut freed (#254), though most come loose in later answers. */ cleftCells?: number; /** What the Cleave still holds in the air or has yet to lift (#254): the page keeps sending `hang` while it is not 0. */ hanging?: number; /** Bodies asleep with nothing under them (#370): how many, and the first one's id and place. Asked when nothing is left awake, and twice a second while anything is; absent in between. None is the only right answer. */ asleepUnsupported?: { count: number; id: number; at: [number, number, number] } }
 
 interface Core {
   memory: WebAssembly.Memory
@@ -69,6 +69,9 @@ interface Core {
   bodies_hang_tick(realDt: number): number
   /** What the Cleave holds in the air or has yet to lift (#254): while not 0, the page keeps sending `hang`. Missing from an older core. */
   bodies_hanging?(): number
+  /** How many bodies sleep with nothing under them (#370), and the first of them: its id (0) or place (1 to 3). */
+  bodies_asleep_unsupported?(): number
+  bodies_asleep_unsupported_at?(what: number): number
   bodies_cleft_cells?(): number
   bodies_set_pose(id: number, x: number, y: number, z: number, qx: number, qy: number, qz: number, qw: number, vx: number, vy: number, vz: number, wx: number, wy: number, wz: number): number
   bodies_capture_orbit(x: number, y: number, z: number, radius: number, max: number): number
@@ -246,11 +249,23 @@ async function handle(data: Ask): Promise<void> {
     const n = ask.cleave ? cleft(ask.cleave) : ask.combat ? fight(core, ask.combat) : ask.ball ? core.bodies_throw(...ask.ball.from, ...ask.ball.speed, ask.ball.radius, ask.ball.kind) : ask.release ? core.bodies_release(ask.release[0], ask.release[1], ask.release[2], 0) : ask.blast ? core.bodies_blast(ask.blast[0], ask.blast[1], ask.blast[2], ask.radius ?? 0, ask.after ?? -1, ask.spark ? 1 : 0) : core.bodies_advance(ask.tick ?? 0)
     // The call first, then the memory: making bodies may have grown it.
     const at = core.bodies_words()
-    post({ words: new Uint32Array(core.memory.buffer, at, n).slice(), ms: performance.now() - t0, bodies: core.bodies_count(), tried: core.bodies_tried(), released, ...(isStep ? { step: true as const } : {}), burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, hanging: core.bodies_hanging?.() ?? 0, ...(ask.cleave ? { cleft: true as const, cleftCells: core.bodies_cleft_cells?.() ?? 0 } : {}) }, ask.age)
+    post({ words: new Uint32Array(core.memory.buffer, at, n).slice(), ms: performance.now() - t0, bodies: core.bodies_count(), tried: core.bodies_tried(), released, ...(isStep ? { step: true as const } : {}), burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, hanging: core.bodies_hanging?.() ?? 0, ...unsupported(core), ...(ask.cleave ? { cleft: true as const, cleftCells: core.bodies_cleft_cells?.() ?? 0 } : {}) }, ask.age)
   } catch (failed) {
     // Out of memory, most likely: the page is told, so that a device can report it.
     post({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: 0, tried: 0, released, ...(isStep ? { step: true as const } : {}), ...(ask.ragdoll ? { ragdoll: 0 } : {}), burning: 0, flowing: false, failed: String(failed) }, ask.age)
   }
+}
+
+/** What sleeps with nothing under it (#370), asked of the core when nothing is awake (the page then stops asking for
+ *  steps, so this is the last word on the scene as it lies) and at most twice a second while anything is. */
+let unsupportedAskedAt = 0
+const unsupported = (core: Core): Pick<Answer, 'asleepUnsupported'> => {
+  if (!core.bodies_asleep_unsupported) return {}
+  const now = performance.now()
+  if (core.bodies_count() > 0 && now - unsupportedAskedAt < 500) return {}
+  unsupportedAskedAt = now
+  const count = core.bodies_asleep_unsupported(), at = core.bodies_asleep_unsupported_at
+  return { asleepUnsupported: { count, id: count && at ? at(0) : 0, at: count && at ? [at(1), at(2), at(3)] : [0, 0, 0] } }
 }
 
 self.onmessage = (e: MessageEvent<Ask>) => {

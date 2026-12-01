@@ -494,6 +494,7 @@ impl Bodies {
     pub fn asleep_unsupported(&mut self) -> usize {
         let origin = self.origin;
         let mut hanging = 0;
+        self.unsupported_at = None;
         for i in 0..self.list.len() {
             let b = &self.list[i];
             if !b.asleep || b.ghostly() || b.live.as_ref().is_some_and(|live| live.holds_itself_up()) {
@@ -525,6 +526,9 @@ impl Bodies {
                 continue;
             }
             hanging += 1;
+            if self.unsupported_at.is_none() {
+                self.unsupported_at = Some((self.list[i].id, self.place_of(&self.list[i])));
+            }
         }
         hanging
     }

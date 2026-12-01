@@ -3690,6 +3690,8 @@ pub struct Bodies {
     held_buf: Vec<bool>,
     /// The ghosts put somewhere else since the last call of `advance`, each with the box it was in (sleep.rs).
     ghosts_moved: Vec<(u32, Aabb)>,
+    /// The first body `asleep_unsupported` last found asleep with nothing under it, and where it is in the world.
+    pub unsupported_at: Option<(u32, [f64; 3])>,
     next_island: u32,
     /// Opt-in hybrid rest policy: when true, newly released/shattered bodies qualifying under
     /// `Body::qualifies_for_persist_sleep` sleep in place as oriented rigid bodies while brittle rubble pours.
@@ -3831,6 +3833,7 @@ impl Bodies {
             id_to_idx: Map::default(),
             held_buf: Vec::new(),
             ghosts_moved: Vec::new(),
+            unsupported_at: None,
             next_island: 1,
             persist_debris: false,
             joints: crate::joints::JointSet::new(),
@@ -6717,6 +6720,8 @@ impl Bodies {
         let mut turn_of: Vec<bool> = self.list.iter().map(|b| !b.asleep).collect();
         let mut tried_pair = vec![false; pairs.len()];
         loop {
+        // (who sleeps as this time through begins: whoever of them is awake at its end was woken in it)
+        let slept: Vec<bool> = self.list.iter().map(|b| b.asleep && !b.ghostly()).collect();
         for i in 0..self.list.len() {
             let b = &mut self.list[i];
             // What sleeps is not stepped; and a ghost (living.rs) is where it is put, and meets bodies only.
@@ -6798,10 +6803,10 @@ impl Bodies {
                 self.record(DUST, &[(c[0] as f32 + 0.5).to_bits(), (c[1] as f32 + 0.5).to_bits(), (c[2] as f32 + 0.5).to_bits(), kind as u32, 6]);
             }
             self.change(ploughed.iter().map(|c| Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: 0 }).collect());
+            ploughed.clear();
         }
         #[cfg(test)]
         mark(0);
-        let slept: Vec<bool> = self.list.iter().map(|b| b.asleep && !b.ghostly()).collect();
         for (at, &(p, q)) in pairs.iter().enumerate() {
             if tried_pair[at] {
                 continue;
@@ -8187,7 +8192,9 @@ impl Bodies {
         self.hangs.retain(|h| h.0 != id);
         self.orbits.retain(|o| o.0 != id);
         self.outgoing.retain(|o| o.0 != id);
-        self.wake_body_and_island(i);
+        // What slept with it or on it where it was wakes (sleep.rs), and it is awake where it is put.
+        self.lets_go(i);
+        self.list[i].rouse();
         self.broadphase_stale = true;
         true
     }

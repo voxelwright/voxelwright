@@ -94,7 +94,7 @@ export function anomalySignature(a) {
   if (kind === 'vehicle_stuck' || kind === 'vehicle_in_solid' || kind === 'vehicle_ground_glitch' || kind === 'vehicle_flipped') {
     return `${kind}:${d.model || d.name || '?'}:${d.road || a.where?.tile || bucketCell(a.where?.cell, 200)}`
   }
-  if (kind === 'player_stuck' || kind === 'fell_under_ground' || kind === 'inside_solid' || kind === 'physics_explosion') {
+  if (kind === 'player_stuck' || kind === 'fell_under_ground' || kind === 'inside_solid' || kind === 'physics_explosion' || kind === 'asleep_unsupported') {
     return `${kind}:${a.where?.tile || bucketCell(a.where?.cell, 100)}`
   }
   return `${kind}:${a.where?.tile || 'global'}`
