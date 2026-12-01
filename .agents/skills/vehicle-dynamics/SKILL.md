@@ -5,7 +5,7 @@ description: How a car makes and loses grip (tyre slip, the friction circle, loa
 
 # Vehicle dynamics
 
-Version 1, 2026-11-30 (#304). A discipline skill: it holds the physics and the engineering judgment, not one
+Version 2, 2026-11-30 (#304): rules 12 and 13 and the rule 4 variant come from the pilot review. A discipline skill: it holds the physics and the engineering judgment, not one
 library's API. For Jolt's vehicle classes see `jolt-physics`; for wasm hot loops see `rust-wasm-core`; for how a
 drive sounds see `game-sound`; for touch and pad driving controls see `game-hud`.
 
@@ -96,10 +96,12 @@ apply.
 4. **Load transfer has one owner.** Springs at each wheel already move load to the outside and the front when
    forces act above the ground: ΔFz = m·a·h/L along, m·a·h/track across (Beckman, Michelin). *Broken:* adding
    scripted pitch or roll torques from measured acceleration on top of sprung wheels counts the transfer twice:
-   more roll, then roll clamps, then a car that tips or feels floaty depending on which correction wins. *Spot:*
-   torques computed from smoothed acceleration and added to angular velocity while the springs are live; a force
-   application point moved to cure a tip-over. *Does not apply:* body lean drawn on the render side only, which
-   touches no physics state.
+   more roll, then roll clamps, then a car that tips or feels floaty depending on which correction wins. The
+   common variant: the force point is raised to stop tip-overs, which removes most of the real moment, and lean
+   is then scripted back in. The lean now lives in physics state: it moves spring loads and where the hull meets
+   things, the same for a scooter and a bus. *Spot:* torques computed from smoothed acceleration and added to
+   angular velocity while the springs are live; a force application point moved to cure a tip-over. *Does not
+   apply:* body lean drawn on the render side only, which touches no physics state.
 
 5. **Grip per unit load falls as load rises.** Michelin's lateral coefficient drops from about 0.74 to 0.62 as load
    goes from 100 to 600 daN; race-tyre data shows about −12 % when load doubles. That is why load transfer costs
@@ -149,7 +151,19 @@ apply.
     behaviour (shakes, forced pulls) that does not go through the wheels. *Spot:* a damaged car whose handling
     code checks damage flags outside the wheel loop. *Does not apply:* cosmetic damage.
 
-12. **Order must not matter.** Wheels applied one after another each see the body the previous wheel left, and
+12. **Something must take speed away.** Top speed is where drive force meets drag and rolling resistance
+    ([references/chassis.md](references/chassis.md)). If the drive only fades to zero at `top` and nothing else resists, any outside push (boost,
+    a downhill, a blast, a ramp) raises speed for good, and the speedometer's top is a suggestion. *Spot:* a
+    drive term clamped at zero above top speed, drag gated to some surfaces, a solver that damps spin but not
+    velocity. *Does not apply:* never on the ground; in the air, ballistic flight is right.
+
+13. **Inputs are continuous and expire.** A branch keyed on an exact input value (`go == 0.0`) flips behaviour at
+    the first millimetre of an analog trigger: coasting drag and hill hold vanish at once. State set by a side
+    channel (boost held, wetness, a surface override) must expire like the main controls or be reset when the
+    driver leaves, or the next caller inherits it. *Spot:* `== 0.0` on an input; fields set by one call and
+    cleared by none. *Does not apply:* digital-only inputs, until a gamepad or touch slider arrives.
+
+14. **Order must not matter.** Wheels applied one after another each see the body the previous wheel left, and
     the first wheel wins: a car pulls to one side. Gather every wheel's impulse from the same state, apply
     together, then iterate the coupled limits a few times (projected Gauss-Seidel style). `Live::inner` already
     does this; keep it so when changing the loop.
@@ -164,11 +178,13 @@ Run these in order on the code in scope. Read the whole step before judging a li
    in for and what else it touches.
 3. Rule 7: list every place the vehicle code writes `vel`, `spin` or `rot` directly rather than through an
    impulse at a point. For each, say what happens if a contact or another assist acts in the same step.
-4. Rules 8 and 12: stability and order. Compute the spring period at a typical mass and compare with `STEP`.
-5. Rules 9 and 10: compare each grip, brake and top-speed figure with the numbers above after converting units.
+4. Rules 8 and 14: stability and order. Compute the spring period at a typical mass and compare with `STEP`.
+5. Rules 9, 10 and 12: compare each grip, brake and top-speed figure with the numbers above after converting
+   units, and check what stops a car going faster than its top speed.
 6. Hot loop: per-step allocation and libm calls in the wheel loop belong to `rust-wasm-core`; cite that skill,
    don't duplicate it.
-7. Shared code: check that a change for cars leaves `legs` and `flies` paths alone.
+7. Rule 13: trace each input and side channel from the page to the step and back to rest.
+8. Shared code: check that a change for cars leaves `legs` and `flies` paths alone.
 
 Report each finding as: `file:line`, the class, the rule number, the evidence (quote the line), what happens
 in play, and the smallest change that fixes it. Classes:
