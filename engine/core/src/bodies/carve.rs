@@ -1540,6 +1540,58 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_past_the_body_budget_never_lets_go_of_what_it_cut() {
+        // #332: at the body budget, a cut's split retired the oldest debris body to make room: that could be the body
+        // just cut (already told as born, its fire with it) or a piece pushed a moment before.
+        let wood = kind(WOOD, OWN);
+        let mut bodies = Bodies::new();
+        bodies.max_bodies = 1;
+        bar(&mut bodies, 1, 20, wood);
+        assert!(bodies.fire.ignite_body(1, [3, 1, 1], wood));
+        assert!(bodies.fire.ignite_body(1, [15, 1, 1], wood));
+        bodies.out.clear();
+        assert!(cut_across(&mut bodies, 1, 10.0) > 0);
+        assert_eq!(bodies.list.iter().map(|b| b.id).collect::<Vec<_>>(), vec![1], "the body cut is kept; what it freed is dust");
+        assert!(records_of(&bodies.out, GONE).is_empty(), "nothing cut here is let go: {:?}", records_of(&bodies.out, GONE));
+        for r in records_of(&bodies.out, BORN) {
+            assert!(bodies.list.iter().any(|b| b.id == r[0]), "{} was told as born and is no body", r[0]);
+        }
+        assert!(bodies.fire.body_fire(1).is_some_and(|f| !f.cells.is_empty()), "and it burns on");
+
+        // A bar already in two (a gap at x 24) cut at x 10 is three pieces: 40, 52 and 20 cells. With room for two
+        // more bodies after an old piece of debris is let go, the old one goes, and of the new pieces the smallest is dust.
+        for (cap, want) in [(3usize, 3usize), (2, 2)] {
+            let mut bodies = Bodies::new();
+            bodies.max_bodies = cap;
+            let size = [4, 4, 4];
+            let mut old = Body::new(50, solid_box(size, kind(BRICK, OWN)), size, [0, 50, 0]);
+            old.pos = [10.0, 60.0, 10.0];
+            bodies.list.push(old);
+            bar(&mut bodies, 1, 30, wood);
+            let b = bodies.list.iter_mut().find(|b| b.id == 1).unwrap();
+            for y in 0..2 {
+                for z in 0..2 {
+                    let i = b.at(24, y, z);
+                    b.cells[i] = 0;
+                }
+            }
+            b.count -= 4;
+            bodies.out.clear();
+            assert!(cut_across(&mut bodies, 1, 10.5) > 0);
+            let mut counts: Vec<usize> = bodies.list.iter().map(|b| b.count).collect();
+            counts.sort();
+            assert!(!bodies.list.iter().any(|b| b.id == 50), "with room {cap}, the old debris is let go");
+            assert!(bodies.list.iter().any(|b| b.id == 1), "with room {cap}, the body cut is kept");
+            assert_eq!(bodies.list.len(), want.min(cap), "with room {cap}: {counts:?}");
+            if cap == 2 {
+                assert!(counts.iter().all(|&n| n >= 40), "the smallest new piece is the one that is dust: {counts:?}");
+            }
+            let gone: Vec<u32> = records_of(&bodies.out, GONE).iter().map(|r| r[0]).collect();
+            assert_eq!(gone, vec![50], "only the old debris is let go");
+        }
+    }
+
+    #[test]
     fn a_person_is_not_carved() {
         // #332: nothing kept a laser or a carve from cutting the player's own body box.
         let mut bodies = Bodies::new();

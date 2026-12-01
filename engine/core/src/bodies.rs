@@ -4811,10 +4811,20 @@ impl Bodies {
         let mut kept: Vec<(u32, [i32; 3], [usize; 3])> = vec![(id, born, size)];
         // What it split into is held to the same budgets as what a blast frees: a crumb is dust, and past the device's
         // body budget a piece is dust rather than one more body.
+        // The biggest first: when the budget runs short it is the smallest that are dust. Nothing cut here (the body
+        // itself, already told as born, or a piece of it) is let go to make room for another (#332).
         let (body_cap, small_cap) = (self.body_limit(), self.debris_small_limit());
         let mut debris = self.list.iter().filter(|b| b.live.is_none()).count();
-        for mut island in report.split_bodies {
-            if island.count < 4 || (island.count < SMALL && debris >= small_cap) || (self.list.len() >= body_cap && !self.retire_oldest_debris()) {
+        let mut islands = report.split_bodies;
+        islands.sort_by_key(|b| std::cmp::Reverse(b.count));
+        for mut island in islands {
+            let crumb = island.count < 4 || (island.count < SMALL && debris >= small_cap);
+            if crumb || (self.list.len() >= body_cap && !{
+                let spared: Vec<u32> = kept.iter().map(|k| k.0).collect();
+                let retired = self.retire_oldest_debris_but(&spared);
+                debris -= retired as usize;
+                retired
+            }) {
                 let at = self.origin.words(island.pos);
                 let k = island.cells.iter().copied().find(|&k| k != 0).unwrap_or(0);
                 self.record(DUST, &[at[0], at[1], at[2], k as u32, island.count as u32]);
@@ -4928,7 +4938,12 @@ impl Bodies {
 
     /// Retires the oldest unheld, unjointed non-living loose debris body to dust so new blasts stay within `body_limit` on phones (#255).
     fn retire_oldest_debris(&mut self) -> bool {
-        let Some(idx) = self.list.iter().position(|b| b.live.is_none() && !self.held(b.id) && !self.jointed(b.id)) else { return false };
+        self.retire_oldest_debris_but(&[])
+    }
+
+    /// The same, never one of `spared`.
+    fn retire_oldest_debris_but(&mut self, spared: &[u32]) -> bool {
+        let Some(idx) = self.list.iter().position(|b| b.live.is_none() && !spared.contains(&b.id) && !self.held(b.id) && !self.jointed(b.id)) else { return false };
         let old = self.list.remove(idx);
         self.detach_removed_body(old.id);
         let words = self.origin.placed(&old);
