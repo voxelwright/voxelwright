@@ -77,6 +77,9 @@ our code where it is wrong and change this file. What does not bend: float spaci
    `Float32Array` without the anchor subtracted in f64 first (`gi.ts` `traceF32`, `fog.ts`, `dynamic-shadows.ts`).
    *Does not apply:* directions, and quantities whose error is far below their own cell (GI's 8-cell voxels can
    tolerate 0.06 cells; dynamic-shadow texels of about one cell cannot). Same root as #321 on the physics side.
+   The converse is the same rule: anything that must stay fixed to the world (noise, ripples, glints, hashes, a
+   lookup into another pass's map) must add the anchor back, modulo a power of two, or it jumps every 64 cells the
+   eye moves (`march.ts` `FOG` does; the water's `noise2(p.xz ...)` in `march-shade.ts` does not).
 
 4. **One depth convention per buffer, decoded by its own function.** Standard Z loses precision with the square
    of the distance; reversed-Z with a float buffer does not. *Broken:* a raster pass depth-tested against
