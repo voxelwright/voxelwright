@@ -281,6 +281,37 @@ export function clearEye(eye: readonly number[], front: number, parts: readonly 
 }
 
 /** Radius (world cells, 25 m) within which an ambient vehicle is considered near the player and never auto-retired (#255). */
+/** A driven car between leaving the ground and landing: in the air, and its fastest fall meanwhile (cells a second, below 0). */
+export interface Air { up: boolean; fall: number }
+/**
+ * One frame of a landing (#333), from how many wheels touch and its speed up (cells a second). It is in the air from
+ * when no wheel touches until two do, however many frames the wheels between take (a nose-first or tilted landing
+ * goes 0, 1, 2, 4); the fall it lands with is its fastest downward speed meanwhile, not what is left of it by then.
+ * The fall on the frame it lands, else 0.
+ */
+export function landed(air: Air, wheels: number, up: number): number {
+  if (wheels === 0) air.up = true
+  if (!air.up) return 0
+  air.fall = Math.min(air.fall, up)
+  if (wheels < 2) return 0
+  const fall = air.fall
+  air.up = false
+  air.fall = 0
+  return fall
+}
+
+/**
+ * What a car rolls on, as the core reads it for grip (core living.rs `surface_factor`, #333): the top of the
+ * column under its middle, unless its body is more than a metre over the ground (a bridge, a roof), which is
+ * built; earth, grass, sand and leaves are loose, water is wet, and any rain at all wets the road.
+ */
+export function rollingOn(top: number, elevated: boolean, rain: number): { surface: 'paved' | 'wet' | 'offroad'; rough: number } {
+  const mat = elevated ? 0 : top & 15
+  if (mat === 1 || mat === 3 || mat === 4 || mat === 13) return { surface: 'offroad', rough: 0.9 }
+  if (mat === 5) return { surface: 'wet', rough: 0.5 }
+  return rain > 0 ? { surface: 'wet', rough: 0.32 } : { surface: 'paved', rough: 0.05 }
+}
+
 export const AMBIENT_PROTECT_CELLS = 250
 
 /**
@@ -392,7 +423,8 @@ export function living(o: {
     pose: o.pose, ground: o.ground, stands,
     lens: o.lens ? (fovAdd, rollAdd, energy, driftBlur = 0) => o.lens!(fovAdd + boostFovPunch, inside ? seatRoll : rollAdd, Math.min(1, energy + boostEnergyPunch), driftBlur) : undefined,
   })
-  let prevAt: [number, number, number] | null = null, velSm: [number, number, number] = [0, 0, 0], prevFwd = 0, prevOn = 4
+  let prevAt: [number, number, number] | null = null, velSm: [number, number, number] = [0, 0, 0], prevFwd = 0
+  const air: Air = { up: false, fall: 0 }
   let gear = 1, rpm = 0.16, shiftCool = 0, popCool = 0, exhaustFlash = 0, wasThrottle = 0, wasDrifting = false, hornOn = false, smokeAcc = 0, boostAcc = 0, wasBoosting = false, wasLaunching = false
   let lightMode: 'auto' | 'off' | 'low' | 'high' = 'auto'
   const lampState: [number, number, number, number] = [0, 0, 0, 0]
@@ -455,7 +487,7 @@ export function living(o: {
     boostFovPunch = 0; boostEnergyPunch = 0
     clearTimeout(camToastTimer)
     dhCam.hidden = true
-    prevAt = null; velSm = [0, 0, 0]; prevFwd = 0; prevOn = 4
+    prevAt = null; velSm = [0, 0, 0]; prevFwd = 0; air.up = false; air.fall = 0
     gear = 1; rpm = 0.16; shiftCool = 0; popCool = 0; exhaustFlash = 0; wasThrottle = 0; wasDrifting = false; smokeAcc = 0; boostAcc = 0; wasBoosting = false; wasLaunching = false
     lightMode = 'auto'; lampState[0] = lampState[1] = lampState[2] = lampState[3] = 0
     telemetryNow = null
@@ -1257,8 +1289,9 @@ export function living(o: {
         launching = riding.state ? riding.state.launching : false
         burnoutCharge = riding.state ? riding.state.burnout : 0
         // Suspension landing thump, camera punch & bottom-out scrape sparks after cresting an SF hill.
-        if (prevOn === 0 && onWheels >= 2 && velSm[1] < -20) {
-          const drop = Math.min(1, (-velSm[1] - 18) / 70)
+        const fall = landed(air, onWheels, velSm[1])
+        if (fall < -20) {
+          const drop = Math.min(1, (-fall - 18) / 70)
           o.audio?.event('thump', 0.4 + drop * 0.6, pt)
           o.input.pulse?.('land', 0.4 + drop * 0.6)
           cam.shake(0.01 + drop * 0.024)
@@ -1267,7 +1300,6 @@ export function living(o: {
             o.fx?.sparks([at.at[0], at.at[1] - riding.size[1] * 0.45, at.at[2]], 0.35 + drop * 0.55)
           }
         }
-        prevOn = onWheels
         const handbraking = axes.rise > 0.1
         const braking = (axes.go < -0.1 && fwdSpeed > 8) || (axes.go > 0.1 && fwdSpeed < -8)
         const slipAngle = horizSpeed > 18 ? Math.abs(Math.atan2(latSpeed, Math.abs(fwdSpeed) + 8)) : 0
@@ -1393,12 +1425,14 @@ export function living(o: {
         wasThrottle = axes.go
         wasDrifting = drifting
         const kmh = Math.abs(fwdSpeed) * 0.36
-        const mat = o.fx ? o.fx.surface(Math.round(at.at[0]), Math.round(at.at[2])) : 6
-        // Materials 1..4 are earth, rock, grass, sand (earth/grass/sand off-road); 6..12 are asphalt, concrete, brick, etc. (paved).
-        const offroad = mat === 1 || mat === 3 || mat === 4 || mat === 13
+        // The column under its middle and how high its body is over the ground there, as the core reads them.
+        const sx = Math.floor(at.at[0]), sz = Math.floor(at.at[2]), body = o.piece(riding.id)
+        const elevated = !!body && at.at[1] - body.born.com[1] > o.ground(sx / M, sz / M) * M + 10
+        const on = rollingOn(o.fx ? o.fx.surface(sx, sz) : 6, elevated, rainWet)
+        const offroad = on.surface === 'offroad'
         const paved = !offroad
-        const wet = rainWet > 0.2
-        rough = grounded ? (paved ? (wet ? 0.32 : 0.05) : 0.9) : 0
+        const wet = on.surface === 'wet'
+        rough = grounded ? on.rough : 0
         const tone = Math.max(0, Math.min(1, (top - 180) / 360))
         const regenLoad = !isCombustion && braking ? 0.42 : 0
         const load = Math.max(0, Math.min(1, (axes.go > 0.05 ? 0.45 + 0.55 * axes.go : 0.1 + regenLoad) + (drifting || boosting ? 0.25 : 0)))
