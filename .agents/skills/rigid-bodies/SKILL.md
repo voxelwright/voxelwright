@@ -138,9 +138,11 @@ seconds and kilograms.
    velocity update"; Jolt and Box2D need 1 m/s (10 cells/s) of approach. *Broken:* computing the bounce from the
    current round's velocity lets the next round cancel it; one contact at −100 cells/s ends round 0 at +12 and
    round 1 at 0, which `Bodies::step` did for everything but vehicles until #335. `rebounds` is now set once
-   from `closing`, before warm starting: 0.1 for vehicles over 50 cells/s, 0.12 for the rest over 40. *Does not
-   apply:* never; set the bounce to zero instead if dead landings are wanted. *Check:*
-   `contacts::what_lands_hard_bounces` drops a block at 100 cells/s and reads its upward speed.
+   from `closing`, before warm starting: 0.1 for vehicles over 50 cells/s, 0.12 over 40 for touches of bodies
+   that do not live, and none for a touch of anything else that lives (someone's legs take a landing up). *Does
+   not apply:* never; set the bounce to zero instead if dead landings are wanted. *Check:*
+   `contacts::what_lands_hard_bounces` drops a block at 100 cells/s and reads its upward speed;
+   `contacts::someone_who_lands_does_not_bounce_as_a_shot_does` drops a person.
 
 8. **Fix overlap without making speed, with a slop and a cap.** Feeding depth into velocity (Baumgarte) pumps
    energy into deep overlaps; soft step, split impulse or a position pass do not (Catto 2024: soft constraints
@@ -181,8 +183,14 @@ seconds and kilograms.
     that removes world cells must call `wake_in_aabb` around them (`change` does, padding by 2 cells). Only
     `settle_islands` puts a body to sleep, a whole island in one step: a car put to sleep by itself (`drowse`,
     before #335) was woken in the same step by a neighbour not yet asleep. What a touch wakes has its turn against
-    the world in that step (`meet_world`). *Broken:*
-    a body asleep over a carved floor hangs in the air; one woken alone sinks into its neighbours. *Does not
+    the world in that step (`meet_world`), and keeps what it lay on (`on_body`) from before it slept. Nothing
+    sleeps, or is put down, except in a step it is held in: `apart == 0` or a foot on the ground (`Live::held`),
+    or hanging on a joint under `HUNG_SPEED`; `apart < 0.1` alone is also the first twelve steps of a fall. A body
+    that waits on another is not put to sleep in the step that other is put down as cells. Every
+    wake goes through `Body::wake`, which starts the time of stillness or quiet again, and what moves or removes
+    a body wakes what was within a cell of it (`wake_about`). *Broken:*
+    a body asleep over a carved floor hangs in the air; one woken alone sinks into its neighbours; one whose
+    support went while a neighbour kept it awake sleeps in the air in its first step of falling. *Does not
     apply:* non-persistent bodies on the world, which become cells (`rest`) instead of sleeping; one that hangs on
     a joint, or leans on a living thing or only on bodies (`Body::leans`), waits and sleeps with its island. *Check:* grep every caller
     of `change` and `Ground::push` in a new path for a `wake_in_aabb` over the edited box.

@@ -97,6 +97,7 @@ over the limit.
 - `Touch::closing`: the approach speed. It is first stored from velocities before any impulse, then overwritten in
   round 0 for non-vehicle touches after warm start and earlier touches have acted. Code that wants the approach
   speed of an impact should read the first value.
-- `Body::knock`: the largest single impulse over mass in the step, as a speed change (cells/s), compared with
+- `Body::knock`: the hardest knock in the step, as a speed change (cells/s): a face's whole push over mass, over
+  how many places carry it (`Body::carried`, 1 for a corner to `FLAT = 3.5` for a whole face), compared with
   `breaks_at` (glass 14 cells/s, steel 500) for non-living bodies.
 - `meetings` and `STRUCK`: what struck what, for sound, damage and the page.

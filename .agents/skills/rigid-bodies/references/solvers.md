@@ -59,11 +59,13 @@ differ on purpose: Box2D returns zeros (no spring), ours returns a rigid row wit
 - Müller 2020: target `−e·v̄n` from the velocity before the position solve; `e = 0` when `|vn| ≤ 2|g|h`, which at
   our `G` and `STEP` is 1.6 cells/s.
 - Ours: `rebounds` holds each touch's target through all rounds, set once from `closing` before warm starting:
-  `−closing · 0.1` for vehicles over 50 cells/s, `−closing · 0.12` for everything else over 40. Until #335 the
+  `−closing · 0.1` for vehicles over 50 cells/s, `−closing · 0.12` over 40 where neither body lives, and nothing
+  for a touch of anything else that lives. Until #335 the
   second was computed from the current round's `closing`. Worked by hand for one contact closing at −100 cells/s:
   round 0 set the impulse to `112/w`, leaving +12 cells/s; round 1 saw +12, the gate was off, and the impulse fell
-  to `100/w`, leaving 0. Debris never bounced. `Body::knock` is read after the rounds, as each face's push shared
-  among its touches.
+  to `100/w`, leaving 0. Debris never bounced. `Body::knock` is read after the rounds, as each face's push over how
+  many places carry it (`Body::carried`): shared among the touches kept, up to sixteen of them, a block that
+  landed flat never broke.
 
 ## Friction
 
