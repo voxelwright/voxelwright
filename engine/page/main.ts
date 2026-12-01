@@ -451,6 +451,12 @@ async function main() {
   if (restirPass) march.setExternalPasses({ restir: restirPass })
   // Small Magic (#226) and the live tools (#166): made off the first frame (`spellsReady`), null until they are there.
   let cleave: Cleave | null = null, rewind: Rewind | null = null, grass: Grass | null = null, rubble: AvbdRubble | null = null, combat: CombatTools | null = null
+  /** The eye was moved by a jump, not gone there (an arrival, a trip on the map, a place the world gives, an interior's
+   * door, a reset): whatever the Cleave had under way where it was, aimed, drawn or struck, is over (#332). Told here
+   * where the eye is moved, not guessed from how far it went: flying goes as far. */
+  const jumped = () => cleave?.clear()
+  /** Puts the eye somewhere else at once: every jump of it in this file is made here. */
+  const jumpEye = (to: Partial<typeof pose>) => { cleave?.clear(); Object.assign(pose, to) }
   // The spells' pass is built ahead of its first use, off the frame.
   void blit.warmFx()
   // Smoke that meets walls (#166, smoke-grid.ts): its 32³ grid knows what is solid via batched `world_solid_box`
@@ -2680,7 +2686,7 @@ async function main() {
     if (!found) return arrived('eye')
     const [x, f, z] = found.at
     shadow?.postMessage({ bay: [x, z] } as never)
-    Object.assign(pose, { x: x / M, y: (f + 18.5) / M, z: z / M, yaw: found.yaw, pitch: found.pitch })
+    jumpEye({ x: x / M, y: (f + 18.5) / M, z: z / M, yaw: found.yaw, pitch: found.pitch })
     // The realm's own lens, not the first view's long one: whoever stands beside is in the picture.
     fov = canvas.clientHeight > canvas.clientWidth ? LENS.upright : LENS.wide
     me.view = 'behind'
@@ -2688,7 +2694,7 @@ async function main() {
     // Its feet, once its core has said: where it was set down, or it is taken up and left an eye over that place.
     const stood = () => !!me.feet && Math.abs(me.feet.at[1] - f) <= 10 && Math.hypot(me.feet.at[0] - x, me.feet.at[2] - z) <= 10
     for (const until = performance.now() + 8000; performance.now() < until && !stood();) await new Promise((r) => setTimeout(r, 100))
-    if (!stood()) { me.walk(false); Object.assign(pose, { x: x / M, y: (f + 16.5) / M, z: z / M }); return arrived('eye') }
+    if (!stood()) { me.walk(false); jumpEye({ x: x / M, y: (f + 16.5) / M, z: z / M }); return arrived('eye') }
     // The look from where the eye rides (behind and over the body; higher and further back on a phone held upright):
     // at the ground 10 m ahead of the feet, so that a wish made at once is made there and not down the hill beyond.
     // Where it rides turns on the look itself (person.ts `behindAt`), so the two are found together, from the feet;
@@ -2767,7 +2773,7 @@ async function main() {
       void nearMain(inner, gx, gz)
     }
     const floor = Math.max(core.ground_at(gx, gz), core.feet_at(gx, gz)) / M
-    Object.assign(pose, { x, y: Math.max(12, floor + 22), z, pitch: -0.22 })
+    jumpEye({ x, y: Math.max(12, floor + 22), z, pitch: -0.22 })
     over.notice(`Arrived at ${name}`, 3000)
   }
   mapSys = createMapSystem({
@@ -2913,7 +2919,7 @@ async function main() {
     },
     came: () => { adopted = false },
     // On foot the body is set down where it is to be, and the eye put back where it rides: it stays there until the body is made.
-    place: (to, body) => { Object.assign(pose, body ?? to); if (afoot) { afoot = false; me.walk(true); for (const code of heldKeys) dispatchEvent(new KeyboardEvent('keydown', { code })) } Object.assign(pose, to) },
+    place: (to, body) => { jumpEye(body ?? to); if (afoot) { afoot = false; me.walk(true); for (const code of heldKeys) dispatchEvent(new KeyboardEvent('keydown', { code })) } jumpEye(to) },
     arrival: (a) => ({ x: a.at[0] / M, y: (a.at.length === 3 ? a.at[1] : core.feet_at(a.at[0], a.at[a.at.length - 1])) / M + 1.65, z: a.at[a.at.length - 1] / M, yaw: a.yaw, pitch: a.pitch }),
     look: (l) => { setHour(l?.hour !== undefined ? l.hour : ownLook.hour); march.rain = l?.rain ?? ownLook.rain; realmLook.grade = l?.grade ?? null; realmLook.tint = l?.tint ?? [1, 1, 1] },
     made: () => ({ shown: far.live && world.levels.every((l) => l.whole.high.every((h, a) => h - l.whole.low[a] >= l.grid[a] / 2)), near: far.live && world.levels.slice(0, 3).every((l) => l.whole.high.every((h, a) => h - l.whole.low[a] === l.grid[a])) && world.stats.stale === 0, whole: far.live && world.stats.wanted === 0 && world.stats.stale === 0, sectors: world.stats.made, edits: world.done().length }),
@@ -4026,7 +4032,7 @@ async function main() {
         await nextFrame()
         neighborhood?.reset()
         await nextFrame()
-        Object.assign(pose, began)
+        jumpEye(began)
         resetTaa()
         resetWarmFrames = 4
         resetInProgress = false
@@ -4319,6 +4325,7 @@ async function main() {
     land: core,
     onSfx: (k) => { void import('./delivery-sound.ts').then((m) => m.playDeliverySfx(ears?.voice, k)) },
     onEnterChanged: (inside) => {
+      jumped()
       if (inside) {
         wasAfootBeforeInterior = me.on
         if (me.on) me.walk(false)

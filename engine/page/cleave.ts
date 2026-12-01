@@ -282,8 +282,6 @@ export async function createCleave(gpu: Gpu, format: GPUTextureFormat = gpu.scen
   // While it is aimed the view holds still and the point moves over it: where it is, as turns from the middle of the
   // view (right, up), and the view's own frame when it was taken out.
   const brush = { x: 0, y: 0 }, held = { f: [0, 0, -1] as V3, r: [1, 0, 0] as V3, u: [0, 1, 0] as V3 }
-  /** How far the eye may go in a strike before it is taken to have been teleported (cells: 20 m). */
-  const JUMPED = 20 * M
   let cam: View | null = null, aspect = 16 / 9
   // the stroke as it was really drawn: the ways the point has pointed, in order (the cut is the straight of it, end to end)
   const path: V3[] = []
@@ -408,7 +406,9 @@ export async function createCleave(gpu: Gpu, format: GPUTextureFormat = gpu.scen
       return true
     },
     cancel() { if (phase === 'draw' || phase === 'aim') { phase = 'idle'; path.length = 0; cue('cancel') } },
-    // (a reset or a teleport: whatever was under way, the strike too, is over, and the picture is plain again)
+    // (a reset or a teleport, told by main.ts where it moves the eye by a jump (`jumpEye`), in any phase: whatever was
+    // under way, the strike too, is over, and the picture is plain again. Not guessed from how far the eye went: flying
+    // at speed goes as far, and lost the cut, #332)
     clear() {
       api.cancel()
       phase = 'idle'; t = 0; theta = 0; path.length = 0; cutDone = true; landed = false; ringsDone = true
@@ -438,9 +438,6 @@ export async function createCleave(gpu: Gpu, format: GPUTextureFormat = gpu.scen
 
     step(realDt, view, aspectNow) {
       if (view) cam = view
-      // (the eye jumped while the strike was under way: a teleport, which not every way of making one tells the Cleave;
-      // the world is stopped through the strike, so nothing else moves the eye this far, #332)
-      if (phase === 'strike' && cam && Math.hypot(cam.eye[0] - eye[0], cam.eye[1] - eye[1], cam.eye[2] - eye[2]) > JUMPED) api.clear()
       if (aspectNow && aspectNow > 0) aspect = aspectNow
       const dt = Math.min(Math.max(realDt, 0), 0.1)
       let executeCut: CleaveCut | undefined

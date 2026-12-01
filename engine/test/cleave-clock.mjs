@@ -1,7 +1,9 @@
 // The Cleave's clock and gesture (#332, page/cleave.ts), without a page: the GPU is a stand-in that answers every
 // call, since only `step`, the gesture and `postFx` are asked about here.
-//   - Reset during the strike (`clear`, main.ts on a reset), or teleported (the eye jumps): nothing is cut afterwards,
-//     and the picture goes back to plain (no circle, no focus, no seam).
+//   - Reset during the strike (`clear`, main.ts on a reset): nothing is cut afterwards, and the picture goes back to
+//     plain (no circle, no focus, no seam). Cleared while aimed or drawn, likewise.
+//   - Flying fast through the strike: the cut is still made. A teleport is told by main.ts (`jumpEye`), not guessed
+//     from how far the eye went.
 //   - A hitch of 90 ms as the rings are due: the rings, the wind and the quake still come.
 //   - A flick: pressed, carried and let go between two frames, it cuts, from where the eye is.
 //
@@ -45,20 +47,61 @@ test('reset during the strike: nothing is cut after it, and the picture is plain
   assert.equal(out.rings.age, 0)
 })
 
-test('teleported during the strike (no clear asked): nothing is cut at the old place, and the picture is plain again', async () => {
-  const c = await made()
-  c.step(1 / 60, view())
-  c.strike([100, 20, 50], left, right)
-  c.step(0.05, view())
-  // The eye is somewhere else by the next frame (a map jump, a dive in, a place chosen): 2 km away.
-  let cuts = 0
-  for (let i = 0; i < 60; i++) if (c.step(1 / 30, view([20100, 20, 50])).executeCut) cuts++
-  assert.equal(c.phase, 'idle', 'the strike is over once the eye has jumped')
-  assert.equal(cuts, 0, 'no cut is made at the old place')
-  const out = fx()
-  c.postFx(out)
-  assert.equal(out.circle, 0)
-  assert.equal(out.seam.glow, 0)
+test('flying fast through the strike: the cut is still made, and its rings and seam follow', async () => {
+  // #332: a strike was called off when the eye went 20 m from where it was struck, which flying does at 60 m/s (and
+  // faster high up, or at speed on wheels): the cut itself was lost.
+  // 60 m/s, and 300 m/s (as flying goes high up): cells a frame at 30 frames a second.
+  for (const per of [20, 100]) {
+    const c = await made()
+    const eye = [100, 20, 50]
+    c.step(1 / 60, view(eye))
+    c.strike(eye, left, right)
+    let cuts = 0, glow = 0, rings = 0
+    for (let i = 1; i <= 60; i++) {
+      if (c.step(1 / 30, view([100 + i * per, 20, 50])).executeCut) cuts++
+      const out = fx()
+      c.postFx(out)
+      if (cuts) { glow = Math.max(glow, out.seam.glow); rings = Math.max(rings, out.rings.age) }
+    }
+    assert.equal(cuts, 1, `the cut is made once, the eye going ${per * 3} m/s`)
+    assert.ok(glow > 0, `and the seam glows after it, the eye going ${per * 3} m/s`)
+    assert.ok(rings > 0, `and the rings go out, the eye going ${per * 3} m/s`)
+  }
+})
+
+test('cleared while aimed or while drawn (a teleport, a reset): nothing is struck after, and the view is plain', async () => {
+  for (const at of ['aim', 'draw']) {
+    const c = await made()
+    c.step(1 / 60, view())
+    c.pointerDown()
+    if (at === 'draw') { c.pointerDown(); c.steer(0.4, 0) }
+    assert.equal(c.phase, at)
+    c.clear()
+    assert.equal(c.phase, 'idle', `cleared while ${at === 'aim' ? 'aimed' : 'drawn'}`)
+    c.pointerUp()
+    let cuts = 0
+    for (let i = 0; i < 60; i++) if (c.step(1 / 30, view()).executeCut) cuts++
+    assert.equal(cuts, 0, `no cut after a clear while ${at}`)
+    const out = fx()
+    c.postFx(out)
+    assert.equal(out.focus, 0)
+    assert.equal(out.circle, 0)
+  }
+})
+
+test('every jump of the eye in main.ts clears the Cleave (#332)', async () => {
+  // The Cleave is not told the eye jumped by how far it went (flying goes as far); main.ts tells it where it moves
+  // the eye by a jump: an arrival, a trip on the map, a place given by the world, an interior's door, a reset.
+  const { readFile } = await import('node:fs/promises')
+  const src = await readFile(new URL('../page/main.ts', import.meta.url), 'utf8')
+  const jump = src.match(/const jumpEye = [^\n]*\n/)
+  assert.ok(jump, 'main.ts has one function that moves the eye by a jump')
+  assert.match(jump[0], /cleave\?\.clear\(\)/, 'and it clears the Cleave')
+  const rest = src.replace(jump[0], '')
+  const moves = [...rest.matchAll(/Object\.assign\(pose, ([^)]*)\)/g)].filter((m) => !/^\{ yaw: [^}]*\}$/.test(m[1]))
+  assert.deepEqual(moves.map((m) => m[0]), [], 'nothing else in main.ts puts the eye somewhere else')
+  const door = src.slice(src.indexOf('interiorSys = createInteriorSystem('), src.indexOf('walkInSys = '))
+  assert.match(door, /onEnterChanged: \(inside\) => \{\s*jumped\(\)/, 'an interior\'s door (in and out) clears it')
 })
 
 test('a 90 ms hitch as the rings are due still sends them out, with the wind and the quake', async () => {
