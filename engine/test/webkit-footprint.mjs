@@ -183,7 +183,23 @@ const startDrive = async ({ route, kmh }) => {
       let ahead = 0
       for (let i = 1; i < path.length; i++) ahead += Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1])
       for (let n = 0; ahead < 800 && n < 6; n++) { const was = path.length; if (!extend()) break; for (let i = was; i < path.length; i++) ahead += Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]) }
-      if (path.length < 2) { const r = nearest(x, z); if (r) { road = r; path = along(r) } return }
+      // Stuck (five seconds still: a crash, a kerb, a car in the way, a street that ends): set down on the path 15 m on,
+      // facing along it; where the path has run out, at the start of another road near, one not driven lately.
+      still = d.kmh < 3 ? still + 1 : 0
+      if (still > 50 || path.length < 2) {
+        if (path.length < 3) {
+          const fresh = e.street.roads(x, z, 1500).filter((r) => r.open !== false && r.line.length >= 6 && !seen.has(r.key))
+          if (fresh.length) { road = fresh[Math.floor(Math.random() * fresh.length)]; seen.add(road.key); path = along(road) }
+        }
+        if (path.length >= 2) {
+          still = 0; d.resets++
+          let i = 1, r2 = 0
+          while (i < path.length - 1 && r2 < 150) { r2 += Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]); i++ }
+          const p = path[Math.min(i, path.length - 2)], q = path[Math.min(i + 1, path.length - 1)]
+          release(); setDown(p[0], p[1], q[0] - p[0], q[1] - p[1]); last = null
+        }
+        return
+      }
       // The place reached: on to the next.
       const goal = route[d.leg][1]
       if (Math.hypot(goal[0] - x, goal[1] - z) < 1500) { d.leg = (d.leg % (route.length - 1)) + 1; d.place = route[d.leg][0] }
@@ -200,15 +216,6 @@ const startDrive = async ({ route, kmh }) => {
       const want = bend > 1 ? 20 : bend > 0.5 ? 30 : kmh
       hold('KeyW', d.kmh < want - 3 && Math.abs(err) < 1.2)
       hold('KeyS', d.kmh > want + 10)
-      // Stuck: set down on the path 15 m on, facing along it.
-      still = d.kmh < 3 ? still + 1 : 0
-      if (still > 50) {
-        still = 0; d.resets++
-        let i = 1, r2 = 0
-        while (i < path.length - 1 && r2 < 150) { r2 += Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]); i++ }
-        const p = path[Math.min(i, path.length - 2)], q = path[Math.min(i + 1, path.length - 1)]
-        release(); setDown(p[0], p[1], q[0] - p[0], q[1] - p[1]); last = null
-      }
     } catch (x) { d.error = String(x?.stack ?? x).slice(0, 300) }
   }, 100)
   return { car: d.car, road: road.key }
