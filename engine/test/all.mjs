@@ -45,6 +45,7 @@ let checks = [
   ['touch-multitouch', 'node', ['test/touch-multitouch.mjs'], false],
   ['pwa', 'node', ['test/pwa.mjs'], false],
   ['drive-cam', 'node', ['test/drive-cam.mjs'], false],
+  ['riding', 'node', ['test/riding.mjs'], false],
   ['turns', 'node', ['test/turns.mjs'], false],
   ['hands', 'node', ['test/hands.mjs'], true],
   ['hold', 'node', ['test/hold.mjs'], true],
