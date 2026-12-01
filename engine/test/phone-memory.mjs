@@ -13,7 +13,9 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { join, resolve } from 'node:path'
 import { chromium } from 'playwright'
-import { CHROME, here, turn } from './kit.mjs'
+import { CHROME, here, holders, shotBuffer, turn } from './kit.mjs'
+import { DEFAULT_INBOX, saveSession } from '../inbox.mjs'
+import { anomalySignature } from '../scan.mjs'
 import { plain } from '../player/serve.mjs'
 
 export const MB = 1 << 20
@@ -323,6 +325,10 @@ export async function launchPhoneSession(options = {}) {
 
   const site = options.url ? { url: options.url, stop: () => {} } : await plain(distDir, '127.0.0.1', 0)
   const releaseTurn = await turn({ maxMs: options.maxTurnMs })
+  const gpuSnapshot = () => holders()
+    .filter((h) => h.pid !== process.pid)
+    .map((h) => ({ place: h.place, pid: h.pid, what: h.what, since: h.since ? h.since.toISOString() : null }))
+  const gpuAtStart = gpuSnapshot()
   const port = await freePort()
   const browser = await chromium.launch({
     ...CHROME,
@@ -343,6 +349,10 @@ export async function launchPhoneSession(options = {}) {
 
   const context = await browser.newContext(PHONE_CONTEXT)
   await context.addInitScript(inPageProbe)
+  for (const script of options.initScripts ?? []) {
+    if (typeof script === 'function') await context.addInitScript(script)
+    else if (script && typeof script.fn === 'function') await context.addInitScript(script.fn, script.arg)
+  }
   const page = await context.newPage()
   const errors = []
   const consoleErrors = []
@@ -409,6 +419,72 @@ export async function launchPhoneSession(options = {}) {
   let lastDeepStreetRoads = null
   const gpuPeak = { bytes: 0, t: 0, distM: 0, phase: '', action: '', top: [] }
   const peaks = {}
+  const recordedAnomalies = []
+  const seenAnomalyIds = new Set()
+  const capturedAnomalySigs = new Set()
+  const captureAnomalies = Boolean(options.captureAnomalies)
+  const maxAnomalyCaptures = Number(options.maxAnomalyCaptures ?? 24)
+  let anomalyCaptures = 0
+  const gpuPeersSeen = new Map()
+  for (const peer of gpuAtStart) gpuPeersSeen.set(`${peer.pid}:${peer.what}`, peer)
+
+  const recordGpuPeers = () => {
+    for (const peer of gpuSnapshot()) gpuPeersSeen.set(`${peer.pid}:${peer.what}`, peer)
+  }
+
+  /** Pulls any newly-emitted anomalies from `engine.recorder` with surrounding ring context so nothing is dropped past ANOMALIES_MAX. */
+  const collectAnomalies = async ({ capture = captureAnomalies } = {}) => {
+    const known = [...seenAnomalyIds]
+    const fresh = await page.evaluate((already) => {
+      const rec = globalThis.engine?.recorder
+      if (!rec || !Array.isArray(rec.anomalies) || !rec.anomalies.length) return []
+      const seen = new Set(already)
+      const kfs = Array.isArray(rec.keyframes) ? rec.keyframes : []
+      const evs = Array.isArray(rec.events) ? rec.events : []
+      const out = []
+      for (const a of rec.anomalies) {
+        if (!a?.id || seen.has(a.id)) continue
+        const nearbyKfs = kfs.filter((k) => k.t <= a.t + 250).slice(-6).map((k) => ({
+          ...k,
+          cars: Array.isArray(k.cars) ? k.cars.slice(0, 6) : [],
+        }))
+        const nearbyEvs = evs.filter((ev) => ev.t <= a.t + 250).slice(-10)
+        out.push({
+          ...a,
+          context: {
+            keyframes: nearbyKfs,
+            events: nearbyEvs,
+          },
+        })
+      }
+      return out
+    }, known).catch(() => [])
+    if (!fresh.length) return 0
+
+    let needShotFor = null
+    for (const a of fresh) {
+      if (seenAnomalyIds.has(a.id)) continue
+      seenAnomalyIds.add(a.id)
+      recordedAnomalies.push(a)
+      if (capture && anomalyCaptures < maxAnomalyCaptures && !needShotFor) {
+        const sig = anomalySignature(a)
+        if (!capturedAnomalySigs.has(sig)) {
+          capturedAnomalySigs.add(sig)
+          needShotFor = a
+        }
+      }
+    }
+    if (needShotFor) {
+      // Composite presented WebGPU canvases beneath the HTML HUD (via kit.mjs shotBuffer) and hold
+      // frame_stall detection around capture so headless Vulkan frames are non-blank and stall-free.
+      const buf = await shotBuffer(page).catch(() => null)
+      if (buf && buf.length > 0) {
+        needShotFor.screenshot = `data:image/png;base64,${buf.toString('base64')}`
+        anomalyCaptures++
+      }
+    }
+    return fresh.length
+  }
 
   const updatePeaks = (s) => {
     for (const k of SUMMARY_KEYS) {
@@ -521,6 +597,8 @@ export async function launchPhoneSession(options = {}) {
     }
     updatePeaks(s)
     samples.push(s)
+    if (sampleIdx % 5 === 0) recordGpuPeers()
+    if (sampleIdx % 2 === 0) await collectAnomalies().catch(() => {})
     return s
   }
 
@@ -658,31 +736,144 @@ export async function launchPhoneSession(options = {}) {
     return s
   }
 
-  const readTold = () => page.evaluate(async () => {
-    const e = globalThis.engine, s = e.recorder?.summary?.()
-    const snap = e.recorder?.snapshot ? await e.recorder.snapshot({ reason: 'probe', pick: false, voxelBox: false }).catch(() => null) : null
-    return {
-      blasts: s?.blasts ?? null,
-      crashes: s?.crashes ?? null,
-      anomalies: s?.anomaliesByKind ?? null,
-      anomalyCount: s?.anomalyCount ?? 0,
-      criticalCount: s?.criticalCount ?? 0,
-      highCount: s?.highCount ?? 0,
-      gpuFaults: [...(e.gpu?.faults ?? [])].length,
-      failed: document.documentElement.dataset.failed === '1',
-      mended: e.mended ?? null,
-      notes: snap?.diagnostics?.notes ?? [],
+  const summarizeAnomalyList = (list) => {
+    const byKind = {}
+    let criticalCount = 0, highCount = 0
+    for (const a of list) {
+      byKind[a.kind] = (byKind[a.kind] ?? 0) + 1
+      if (a.severity === 'critical') criticalCount++
+      if (a.severity === 'high') highCount++
     }
-  }).catch(() => null)
+    return { byKind, count: list.length, criticalCount, highCount }
+  }
+
+  const readTold = async () => {
+    await collectAnomalies({ capture: false }).catch(() => {})
+    const live = await page.evaluate(async () => {
+      const e = globalThis.engine, s = e.recorder?.summary?.()
+      const snap = e.recorder?.snapshot ? await e.recorder.snapshot({ reason: 'probe', pick: false, voxelBox: false }).catch(() => null) : null
+      return {
+        blasts: s?.blasts ?? null,
+        crashes: s?.crashes ?? null,
+        fpsP50: s?.fpsP50 ?? null,
+        fpsP95: s?.fpsP95 ?? null,
+        worstGapMs: s?.worstGapMs ?? null,
+        frames: s?.frames ?? null,
+        durationS: s?.durationS ?? null,
+        anomalies: s?.anomaliesByKind ?? null,
+        anomalyCount: s?.anomalyCount ?? 0,
+        criticalCount: s?.criticalCount ?? 0,
+        highCount: s?.highCount ?? 0,
+        gpuFaults: [...(e.gpu?.faults ?? [])].length,
+        failed: document.documentElement.dataset.failed === '1',
+        mended: e.mended ?? null,
+        notes: snap?.diagnostics?.notes ?? [],
+      }
+    }).catch(() => null)
+    if (!live) return null
+    if (recordedAnomalies.length > (live.anomalyCount ?? 0)) {
+      const stats = summarizeAnomalyList(recordedAnomalies)
+      live.anomalies = stats.byKind
+      live.anomalyCount = stats.count
+      live.criticalCount = stats.criticalCount
+      live.highCount = stats.highCount
+    }
+    return live
+  }
+
+  /**
+   * Captures the full `SessionTrace` + every anomaly record (with ring context) observed during the soak,
+   * writes `anomalies.jsonl` and `session.json` to `outDir`, and files the session into the local inbox
+   * so `node engine/scan.mjs --since 1h` clusters it immediately.
+   */
+  const saveSessionTrace = async ({ reason = 'soak', inbox = options.inbox, soakMeta = {}, tags = [] } = {}) => {
+    recordGpuPeers()
+    await collectAnomalies({ capture: false }).catch(() => {})
+    const snap = await page.evaluate(async (r) => {
+      const rec = globalThis.engine?.recorder
+      if (!rec?.snapshot) return null
+      return rec.snapshot({ reason: r, pick: false, voxelBox: false })
+    }, reason).catch(() => null)
+    if (!snap) return { trace: null, saved: null, anomaliesCount: recordedAnomalies.length }
+
+    const mergedById = new Map()
+    for (const a of recordedAnomalies) {
+      if (a?.id) mergedById.set(a.id, a)
+    }
+    for (const a of Array.isArray(snap.anomalies) ? snap.anomalies : []) {
+      if (!a?.id) continue
+      if (!mergedById.has(a.id)) mergedById.set(a.id, a)
+    }
+    const mergedAnomalies = [...mergedById.values()].sort((a, b) => (a.t ?? 0) - (b.t ?? 0))
+    const aStats = summarizeAnomalyList(mergedAnomalies)
+    const gpuPeers = [...gpuPeersSeen.values()]
+    const gpuQuiet = gpuPeers.length === 0
+    const combinedTags = [...new Set([...(Array.isArray(snap.tags) ? snap.tags : []), 'soak', ...tags.filter(Boolean)])]
+
+    const trace = {
+      ...snap,
+      reason,
+      tags: combinedTags,
+      meta: {
+        ...(snap.meta ?? {}),
+        soak: {
+          ...soakMeta,
+          gpuQuiet,
+          gpuPeers,
+          fpsP50: snap.summary?.fpsP50 ?? null,
+          fpsP95: snap.summary?.fpsP95 ?? null,
+          worstGapMs: snap.summary?.worstGapMs ?? null,
+        },
+      },
+      summary: {
+        ...(snap.summary ?? {}),
+        anomalyCount: aStats.count,
+        anomaliesByKind: aStats.byKind,
+        criticalCount: aStats.criticalCount,
+        highCount: aStats.highCount,
+      },
+      anomalies: mergedAnomalies,
+    }
+
+    let saved = null
+    const targetInbox = inbox === false || inbox === null ? null : resolve(inbox || DEFAULT_INBOX)
+    if (targetInbox) {
+      saved = await saveSession(targetInbox, trace)
+      console.log(`inbox session: ${saved.path} (${saved.anomalies} anomalies, gpuQuiet=${gpuQuiet})`)
+    }
+
+    if (outDir) {
+      // Strip inline base64 screenshots from outDir artifacts (inbox keeps sibling image files).
+      const cleanAnomalies = mergedAnomalies.map((a) => {
+        if (!('screenshot' in a)) return a
+        const copy = { ...a }
+        delete copy.screenshot
+        return copy
+      })
+      const cleanTrace = { ...trace, anomalies: cleanAnomalies, ...(saved ? { inboxId: saved.id, inboxPath: saved.path } : {}) }
+      writeFileSync(join(outDir, 'anomalies.jsonl'), cleanAnomalies.map((a) => JSON.stringify(a)).join('\n') + (cleanAnomalies.length ? '\n' : ''))
+      writeFileSync(join(outDir, 'session.json'), JSON.stringify(cleanTrace, null, 2))
+    }
+
+    return {
+      trace,
+      saved,
+      anomaliesCount: mergedAnomalies.length,
+      anomaliesByKind: aStats.byKind,
+      gpuQuiet,
+      gpuPeers,
+    }
+  }
 
   const readTopGpu = (n = 16) => page.evaluate((k) => globalThis.__mem?.top?.(k) ?? [], n).catch(() => [])
 
   return {
     page, context, browser, site, chrome, workers,
     samples, state, peaks, gpuPeak, errors, consoleErrors,
+    recordedAnomalies,
     get deviceLost518() { return deviceLost518 },
     until, openSf, sampleOnce, startSampler, stopSampler,
-    mark, say, heapOf, readTold, readTopGpu,
+    mark, say, heapOf, readTold, readTopGpu, collectAnomalies, saveSessionTrace,
     close: cleanup,
   }
 }

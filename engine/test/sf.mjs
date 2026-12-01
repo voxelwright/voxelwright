@@ -326,6 +326,7 @@ try {
   // A mover that dies without a word, as in a tab out of memory: a blast still breaks the world after it.
   ff.mover = await page.evaluate(async (at) => {
     const e = globalThis.engine
+    e.recorder?.tag?.('fault-injection')
     e.kill('mover')
     e.strike(at, 10)
     for (let i = 0; i < 120 && !e.mended.movers; i++) await new Promise((r) => setTimeout(r, 100))

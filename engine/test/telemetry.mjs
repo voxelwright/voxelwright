@@ -500,6 +500,7 @@ try {
   // Verify mover crash/stall recovery replaces worker and on-foot mode still works (#105)
   const recoveryCheck = await page.evaluate(async () => {
     const e = globalThis.engine
+    e.recorder?.tag?.('fault-injection')
     const before = e.mended.movers
     e.patience = 1500
     e.kill('mover')
@@ -557,8 +558,10 @@ try {
       { id: 'n6', t: 600, at: new Date().toISOString(), kind: 'memory_pressure', severity: 'high', summary: 'JS heap grew +90 MB across 3 resets', detail: { reason: 'reset_leak', growthMb: 90 } },
     ],
   }))
-  const scan = scanInbox(inboxDir, { since: 'all' })
-  check(scan.totals.feedbackCount >= 3 && scan.totals.sessionCount >= 2, `scanInbox read ${scan.totals.feedbackCount} feedback(s) and ${scan.totals.sessionCount} session(s)`)
+  const scanDefault = scanInbox(inboxDir, { since: 'all' })
+  check(scanDefault.totals.skippedFaultInjectionSessions >= 1, `scanInbox skips tagged fault-injection session by default (skipped=${scanDefault.totals.skippedFaultInjectionSessions})`)
+  const scan = scanInbox(inboxDir, { since: 'all', includeFaultInjection: true })
+  check(scan.totals.feedbackCount >= 3 && scan.totals.sessionCount >= 2, `scanInbox read ${scan.totals.feedbackCount} feedback(s) and ${scan.totals.sessionCount} session(s) with includeFaultInjection`)
   check(scan.clusters.some((c) => c.kind === 'player_stuck'), 'scanInbox clustered passive player_stuck anomaly')
   for (const kind of ['console_error', 'hud_overlap', 'hud_safe_area', 'pedestrian_glitch', 'input_lockup', 'memory_pressure']) {
     check(scan.clusters.some((c) => c.kind === kind), `scanInbox clustered ${kind} anomaly`)

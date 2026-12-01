@@ -518,6 +518,8 @@ export async function runChaosSeed(options = {}) {
     out: outDir,
     headed: Boolean(options.headed),
     maxTurnMs: Math.max(3600_000, (minutes + 5) * 60_000),
+    inbox: options.inbox,
+    captureAnomalies: Boolean(options.captureAnomalies),
   })
 
   const onSig = () => void session.close().finally(() => process.exit(1))
@@ -589,6 +591,19 @@ export async function runChaosSeed(options = {}) {
     await session.stopSampler()
     const top = await session.readTopGpu(16)
     const told = await session.readTold()
+    const recorded = await session.saveSessionTrace({
+      reason: 'soak:chaos',
+      inbox: options.inbox,
+      tags: ['chaos-soak', ...(from ? [`from:${from}`] : [])],
+      soakMeta: {
+        runner: 'chaos-soak',
+        seed,
+        minutes,
+        fromScenario: from || null,
+        actionsExecuted: actionLog.length,
+        actionsPlanned: plan.length,
+      },
+    })
     const rows = summarizeSamples(session.samples, before)
 
     printSummaryTable(rows)
@@ -614,6 +629,9 @@ export async function runChaosSeed(options = {}) {
       actionsPlanned: plan.length,
       device,
       told,
+      inboxSession: recorded.saved ? { id: recorded.saved.id, path: recorded.saved.path, anomalies: recorded.anomaliesCount } : null,
+      gpuQuiet: recorded.gpuQuiet ?? null,
+      gpuPeers: recorded.gpuPeers ?? [],
       errors: session.errors,
       consoleErrors: session.consoleErrors.slice(0, 20),
       rows,
@@ -749,6 +767,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     minutes,
     guard,
     out: arg('out', ''),
+    inbox: has('no-inbox') ? null : arg('inbox', ''),
+    captureAnomalies: has('capture-anomalies'),
     heap: has('heap'),
     headed: has('headed'),
   })
