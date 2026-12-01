@@ -42,6 +42,7 @@ let checks = [
   ['keys', 'node', ['test/keys.mjs'], false],
   ['gamepad', 'node', ['test/gamepad.mjs'], false],
   ['drive-touch', 'node', ['test/drive-touch.mjs'], false],
+  ['touch-multitouch', 'node', ['test/touch-multitouch.mjs'], false],
   ['pwa', 'node', ['test/pwa.mjs'], false],
   ['drive-cam', 'node', ['test/drive-cam.mjs'], false],
   ['turns', 'node', ['test/turns.mjs'], false],

@@ -303,7 +303,18 @@ export function createEntry(o: EntryNeeds): EntryController {
     let walks = ui.root.querySelector<HTMLButtonElement>('.act .walks')
     if (!walks && up) {
       walks = Object.assign(document.createElement('button'), { className: 'vx-button walks', type: 'button', textContent: 'Fly' })
-      walks.addEventListener('click', () => o.me.walk(!o.me.on))
+      let walksSkipClickUntil = 0
+      walks.addEventListener('pointerdown', (e) => {
+        if (e.pointerType !== 'touch') return
+        e.preventDefault()
+        e.stopPropagation()
+        walksSkipClickUntil = performance.now() + 450
+        o.me.walk(!o.me.on)
+      })
+      walks.addEventListener('click', (e) => {
+        if (performance.now() < walksSkipClickUntil) { walksSkipClickUntil = 0; e.preventDefault(); return }
+        o.me.walk(!o.me.on)
+      })
       up.before(walks)
       up.addEventListener('pointerdown', () => { if (o.me.on) dispatchEvent(new KeyboardEvent('keydown', { code: 'Space' })) })
       const said = { up: '', walks: '' }

@@ -69,8 +69,8 @@ export interface Input {
   always(code: string, act: (e: KeyboardEvent) => boolean | void): void
   /** Does what a click with the pointer held does: for the checks and for buttons a lane adds. */
   use(): void
-  /** Does what the picture's button going down (true) or coming up does, and what a right click does: for the checks and for buttons a lane adds. */
-  press?(down: boolean): void
+  /** Does what the picture's button going down (true) or coming up does, and what a right click does: for the checks and for buttons a lane adds. Returns whether a mode took the press. */
+  press?(down: boolean): boolean
   secondary?(): void
   /** Turns the head by so much (radians: right, up), as the mouse would: a live mode's `move` may take it. For the checks. */
   turnBy?(dx: number, dy: number): void
@@ -95,6 +95,208 @@ export interface Input {
 const PRESSED = new Set(['radio', 'checkbox', 'range', 'button'])
 export const written = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || (target instanceof HTMLInputElement && !PRESSED.has(target.type)) || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement)
 
+/** Selectors for interactive DOM controls that expect a `click` on a touch tap (even while another finger is held down). */
+const MULTI_TOUCH_CLICKABLE = 'button, a[href], label, input:not([type="range"]), select, textarea, summary, [role="button"], [role="option"], [role="tab"], [role="radio"], [role="checkbox"], [role="switch"], [tabindex]:not([tabindex="-1"]), #minimap, #ask-row, .tap, .says, [data-panel="radio-toast"], .ryt-lbl'
+const TAP_SLOP_PX = 24
+const TAP_MAX_MS = 750
+
+/**
+ * Wires an on-screen Use / Shoot button so touch presses fire immediately on `pointerdown`, hold cleanly for
+ * hold-to-use tools (`press(true)` / `press(false)` such as the Laser or Cleave), fall back to `use()` for one-shot
+ * tools, work during multi-touch while running, and never double-fire on single-touch synthetic clicks while keeping
+ * keyboard and programmatic `.click()` working.
+ */
+export function bindUseButton(el: Element, controls: Pick<Input, 'use' | 'press'>): () => void {
+  const pointers = new Set<number>()
+  let heldPress = false
+  let skipClickUntil = 0
+  const release = () => {
+    pointers.clear()
+    if (heldPress) {
+      heldPress = false
+      controls.press?.(false)
+    }
+  }
+  const onDown = (e: Event) => {
+    const pe = e as PointerEvent
+    if (pe.pointerType === 'mouse' && pe.button !== 0) return
+    pe.preventDefault()
+    pe.stopPropagation()
+    try { (el as HTMLElement).setPointerCapture?.(pe.pointerId) } catch { /* synthetic pointer */ }
+    const first = pointers.size === 0
+    pointers.add(pe.pointerId)
+    skipClickUntil = performance.now() + 450
+    if (!first) return
+    if (controls.press?.(true)) {
+      heldPress = true
+    } else {
+      heldPress = false
+      controls.use()
+    }
+  }
+  const onUp = (e: Event) => {
+    const pe = e as PointerEvent
+    if (!pointers.delete(pe.pointerId)) return
+    if (pointers.size === 0 && heldPress) {
+      heldPress = false
+      controls.press?.(false)
+    }
+  }
+  const onClick = (e: Event) => {
+    if (performance.now() < skipClickUntil) {
+      skipClickUntil = 0
+      e.preventDefault()
+      return
+    }
+    controls.use()
+  }
+  const onHidden = () => { if (document.hidden) release() }
+  el.addEventListener('pointerdown', onDown)
+  for (const t of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) el.addEventListener(t, onUp)
+  el.addEventListener('click', onClick)
+  addEventListener('blur', release)
+  document.addEventListener('visibilitychange', onHidden)
+  return () => {
+    release()
+    el.removeEventListener('pointerdown', onDown)
+    for (const t of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) el.removeEventListener(t, onUp)
+    el.removeEventListener('click', onClick)
+    removeEventListener('blur', release)
+    document.removeEventListener('visibilitychange', onHidden)
+  }
+}
+
+const multiTouchCanvases = new WeakSet<Element>()
+let multiTouchInstalled = false
+
+/**
+ * Mobile browsers (iOS Safari, Android Chrome) suppress synthetic `click` events whenever more than one touch is active
+ * (e.g. tapping Fly, Settings, a world cue, Phone, Minimap, or Social while still holding the left-thumb run stick, or
+ * placing a second finger down before the first finger lifts). This bridge watches active touch pointers and dispatches
+ * a standard bubbling `click` for clean multi-touch taps on interactive controls that did not already handle the touch
+ * via `preventDefault()`, while never interfering with single-touch taps, drags, `<canvas>` touches, or double-firing.
+ */
+function enableMultiTouchClicks(canvas: HTMLCanvasElement) {
+  multiTouchCanvases.add(canvas)
+  if (multiTouchInstalled) return
+  multiTouchInstalled = true
+  type TouchTap = {
+    downEvent: PointerEvent
+    target: Element
+    control: Element | null
+    x: number
+    y: number
+    t: number
+    multi: boolean
+    moved: boolean
+  }
+  const active = new Map<number, TouchTap>()
+  const syntheticClicks = new WeakSet<Event>()
+  let swallowNative: { control: Element; until: number } | null = null
+
+  const clickableOf = (target: EventTarget | null): Element | null => {
+    if (!(target instanceof Element)) return null
+    if (multiTouchCanvases.has(target) || target === document.body || target === document.documentElement) return null
+    if (target.closest(':disabled, [aria-disabled="true"]')) return null
+    const control = target.closest(MULTI_TOUCH_CLICKABLE)
+    if (!control || multiTouchCanvases.has(control) || control.matches(':disabled, [aria-disabled="true"]')) return null
+    return control
+  }
+
+  addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'touch') return
+    const target = e.target instanceof Element ? e.target : null
+    const control = clickableOf(target)
+    if (swallowNative && control && (swallowNative.control === control || swallowNative.control.contains(control) || control.contains(swallowNative.control))) {
+      swallowNative = null
+    }
+    const multi = active.size > 0 || !e.isPrimary
+    if (active.size > 0) for (const other of active.values()) other.multi = true
+    if (!target) return
+    active.set(e.pointerId, {
+      downEvent: e,
+      target,
+      control,
+      x: e.clientX,
+      y: e.clientY,
+      t: performance.now(),
+      multi,
+      moved: false,
+    })
+  }, true)
+
+  addEventListener('pointermove', (e) => {
+    if (e.pointerType !== 'touch') return
+    const tap = active.get(e.pointerId)
+    if (!tap || tap.moved) return
+    if (Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > TAP_SLOP_PX) tap.moved = true
+  }, true)
+
+  addEventListener('pointercancel', (e) => {
+    if (e.pointerType !== 'touch') return
+    active.delete(e.pointerId)
+  }, true)
+
+  const pendingUp = new WeakMap<PointerEvent, { tap: TouchTap; control: Element }>()
+
+  addEventListener('pointerup', (e) => {
+    if (e.pointerType !== 'touch') return
+    const tap = active.get(e.pointerId)
+    active.delete(e.pointerId)
+    if (!tap || !tap.control) return
+    const wasMulti = tap.multi || active.size > 0 || !e.isPrimary
+    if (!wasMulti || tap.moved) return
+    if (performance.now() - tap.t > TAP_MAX_MS) return
+    if (Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > TAP_SLOP_PX) return
+    const control = tap.control
+    const rect = control.getBoundingClientRect()
+    if (rect.width > 0 && rect.height > 0) {
+      if (e.clientX < rect.left - 8 || e.clientX > rect.right + 8 || e.clientY < rect.top - 8 || e.clientY > rect.bottom + 8) return
+    }
+    pendingUp.set(e, { tap, control })
+  }, true)
+
+  // Dispatch synchronously in bubble phase so iOS Safari / mobile user-gesture activation stays live (for keyboard focus,
+  // AudioContext wake, etc.) while still letting target `pointerup` handlers preventDefault() or stopPropagation() first.
+  addEventListener('pointerup', (e) => {
+    const pending = pendingUp.get(e)
+    if (!pending) return
+    pendingUp.delete(e)
+    const { tap, control } = pending
+    if (tap.downEvent.defaultPrevented || e.defaultPrevented) return
+    if (!control.isConnected || control.matches(':disabled, [aria-disabled="true"]')) return
+    const dispatchTarget = tap.target.isConnected && control.contains(tap.target) ? tap.target : control
+    swallowNative = { control, until: performance.now() + 350 }
+    const clickEv = new MouseEvent('click', {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      view: window,
+      detail: 1,
+      clientX: e.clientX,
+      clientY: e.clientY,
+    })
+    syntheticClicks.add(clickEv)
+    dispatchTarget.dispatchEvent(clickEv)
+  })
+
+  addEventListener('click', (e) => {
+    if (syntheticClicks.has(e)) return
+    if (!e.isTrusted || !swallowNative) return
+    if (performance.now() >= swallowNative.until) { swallowNative = null; return }
+    const t = e.target
+    if (t instanceof Element && (swallowNative.control === t || swallowNative.control.contains(t) || t.contains(swallowNative.control))) {
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      swallowNative = null
+    }
+  }, true)
+
+  const clear = () => { active.clear(); swallowNative = null }
+  addEventListener('blur', clear)
+  document.addEventListener('visibilitychange', () => { if (document.hidden) clear() })
+}
+
 export function input(canvas: HTMLCanvasElement, { phone = false, useButton = null as Element | null } = {}): Input {
   const stack: Mode[] = [], down = new Set<string>(), everywhere = new Map<string, (e: KeyboardEvent) => boolean | void>()
   let right = 0, up = 0
@@ -116,9 +318,14 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
   /** A press and its release (#226). Whether a mode took the press that is down now: the click that ends it is then not a `use`. */
   let pressTaken = false
   const press = (isDown: boolean) => {
-    if (!isDown) { each((m) => m.pointerUp?.()); return }
+    if (!isDown) {
+      let took = false
+      each((m) => { if (m.pointerUp?.() === true) took = true; return took })
+      return took
+    }
     pressTaken = false
     each((m) => { if (m.pointerDown?.() === true) pressTaken = true; return pressTaken })
+    return pressTaken
   }
   /** A right click: whether a mode took it. */
   const secondary = () => { let took = false; each((m) => { if (m.rightClick?.() === true) took = true; return took }); return took }
@@ -146,8 +353,10 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
     each((m) => m.key?.(e.code, e))
   })
   addEventListener('keyup', (e) => down.delete(e.code))
-  // A window that is left never hears the keys come up.
-  addEventListener('blur', () => { down.clear(); cancel() })
+  // A window that is left never hears the keys or touches come up.
+  const clearAll = () => { down.clear(); touch.move = null; touch.turn = null; cancel() }
+  addEventListener('blur', clearAll)
+  document.addEventListener('visibilitychange', () => { if (document.hidden) clearAll() })
   // Escape with the pointer held lets the pointer go, and a browser may not say the key was pressed: the pointer let go calls off the same.
   document.addEventListener('pointerlockchange', () => { if (document.pointerLockElement !== canvas) cancel() })
   canvas.addEventListener('mousedown', (e) => {
@@ -164,7 +373,8 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
     if (document.pointerLockElement === canvas) { if (pressTaken) pressTaken = false; else use() }
     else void Promise.resolve(canvas.requestPointerLock()).catch(() => {})
   })
-  useButton?.addEventListener('click', use)
+  if (useButton) bindUseButton(useButton, { use, press })
+  enableMultiTouchClicks(canvas)
   addEventListener('mousemove', (e) => {
     if (document.pointerLockElement !== canvas) return
     turned(e.movementX * 0.0022, -e.movementY * 0.0022)
@@ -175,10 +385,13 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
     if (e.pointerType !== 'touch') return
     // A browser may only keep the screen on once it has been touched.
     void (navigator as Navigator & { wakeLock?: { request(kind: 'screen'): Promise<unknown> } }).wakeLock?.request('screen').catch(() => {})
-    canvas.setPointerCapture(e.pointerId)
+    try { canvas.setPointerCapture(e.pointerId) } catch { /* synthetic pointer */ }
     const left = e.clientX < innerWidth / 2
-    if (stickSide && left === (stickSide === 'left')) touch.move = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, dy: 0 }
-    else touch.turn = { id: e.pointerId, x: e.clientX, y: e.clientY }
+    if (stickSide && left === (stickSide === 'left')) {
+      if (!touch.move) touch.move = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, dy: 0 }
+    } else if (!touch.turn) {
+      touch.turn = { id: e.pointerId, x: e.clientX, y: e.clientY }
+    }
   })
   canvas.addEventListener('pointermove', (e) => {
     if (touch.move?.id === e.pointerId) { touch.move.dx = (e.clientX - touch.move.x) / 60; touch.move.dy = (e.clientY - touch.move.y) / 60 }
@@ -191,6 +404,7 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
   const lift = (e: PointerEvent) => { if (touch.move?.id === e.pointerId) touch.move = null; if (touch.turn?.id === e.pointerId) touch.turn = null }
   canvas.addEventListener('pointerup', lift)
   canvas.addEventListener('pointercancel', lift)
+  canvas.addEventListener('lostpointercapture', lift)
 
   return {
     held: (code) => down.has(code) || (!top()?.text && pad.held(code)),
