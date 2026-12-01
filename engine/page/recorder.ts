@@ -722,6 +722,7 @@ export interface RecorderDeps {
   settings: () => { hour: number | null; rain: number; fog: number; graphics: string; hud: string | null }
   clock: () => number
   groundAt: (x: number, z: number) => number
+  tunnelY?: (x: number, z: number) => number
   topAt: (x: number, z: number) => number
   worldKind: (x: number, y: number, z: number) => number
   whereLabel: () => string
@@ -1388,9 +1389,11 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     if (f || rw) {
       const cx = Math.round(center[0]), cz = Math.round(center[2])
       const ground = deps.groundAt(cx, cz)
+      const tunnel = deps.tunnelY?.(cx, cz) ?? -1_000_000_000
+      const inTunnel = tunnel > -1_000_000 && center[1] >= tunnel - 15
       const topMat = deps.topAt(cx, cz) & 15
       const isWater = topMat === 13 || ground <= 2
-      if (center[1] < -500 || (!isWater && Number.isFinite(ground) && center[1] < ground - 30)) {
+      if (center[1] < -500 || (!isWater && !inTunnel && Number.isFinite(ground) && center[1] < ground - 30)) {
         pushAnomaly(
           'fell_under_ground',
           'critical',
@@ -1689,8 +1692,11 @@ export function createRecorder(deps: RecorderDeps): Recorder {
 
         // Street vehicle floating in mid-air or sunk deep into terrain (ignore unloaded BED = -30 terrain squares)
         if (a.kind === 'traffic' || a.kind === 'parked') {
-          const g = deps.groundAt(Math.round(a.x), Math.round(a.z))
-          const topMat = deps.topAt(Math.round(a.x), Math.round(a.z)) & 15
+          const rx = Math.round(a.x), rz = Math.round(a.z)
+          const rawG = deps.groundAt(rx, rz)
+          const tunY = deps.tunnelY?.(rx, rz) ?? -1_000_000_000
+          const g = tunY > -1_000_000 && a.y < rawG - 10 ? tunY : rawG
+          const topMat = deps.topAt(rx, rz) & 15
           if (Number.isFinite(g) && g > -25 && topMat !== 13) {
             const dy = a.y - g
             if (dy < -8) {
