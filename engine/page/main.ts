@@ -4252,6 +4252,8 @@ async function main() {
     map: () => mapSys,
     street: () => streetLife,
     places: () => cachedPlaces,
+    input: controls,
+    view,
     player: () => {
       const r = alive.rider, f = me.feet
       return {
@@ -4399,7 +4401,7 @@ async function main() {
     button.type = 'button'; button.textContent = 'Portal'; button.title = 'Open or close a portal (P)'
     button.style.cssText = 'font:600 14px system-ui;padding:10px 14px;border-radius:999px;border:0;background:rgba(20,22,28,.72);color:#fff'
     button.onclick = () => void gate.toggle()
-    // Tab shows the wheel of realms: picking one selects it and opens a window to it; its last entry makes a new realm from words.
+    // Shift+Tab shows the wheel of realms: picking one selects it and opens a window to it; its last entry makes a new realm from words.
     const ring = wheel({
       hud: over, input: controls, realms: realm!, canvas,
       lead: (id) => void gate.lead(id),
@@ -4407,9 +4409,10 @@ async function main() {
     })
     // Stepping in leaves the person free to walk: the line they typed the realm on is put away.
     enterRealm = (id) => { over.line.hide(); realm!.selected = id; void gate.lead(id) }
-    controls.always('Tab', (e) => { e.preventDefault(); void ring.toggle(); return true })
+    // (Shift+Tab: Tab alone is the tool wheel's, play-hud.ts.)
+    controls.always('Tab', (e) => { if (!e.shiftKey) return false; e.preventDefault(); void ring.toggle(); return true })
     const realmsButton = button.cloneNode() as HTMLButtonElement
-    realmsButton.textContent = 'Realms'; realmsButton.title = 'Pick or make a realm (Tab)'
+    realmsButton.textContent = 'Realms'; realmsButton.title = 'Pick or make a realm (Shift+Tab)'
     realmsButton.onclick = () => void ring.toggle()
     // Shown on a desktop too, small in the corner: they say that there are keys for these. Not in a lobby (#526): a
     // door keeps realms for its admins (door.mjs `ROUTES`), who have the keys, and a visitor is shown nothing they

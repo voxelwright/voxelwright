@@ -1,4 +1,4 @@
-// The wheel of realms (#264): a key shows the realms the server keeps, home among them, the selected one marked,
+// The wheel of realms (#264): Shift+Tab shows the realms the server keeps, home among them, the selected one marked,
 // each with the last picture this browser had of it; picking one selects it and opens a window to it; the last
 // entry hands over to making a new realm from words; and a realm that was made is stepped into by a window.
 //
@@ -51,10 +51,10 @@ try {
   const shot = await page.evaluate(() => globalThis.engine.wheel.shot('home'))
   check(typeof shot === 'string' && shot.startsWith('data:image/jpeg') && shot.length > 2000, `the page keeps a small picture of the realm it is in (${shot ? Math.round(shot.length / 1024) : 0} KB)`)
 
-  await page.keyboard.press('Tab')
+  await page.keyboard.press('Shift+Tab')
   await page.waitForFunction(() => globalThis.engine.wheel.open, null, { timeout: 5000 })
   const shown = await page.evaluate(() => { const p = document.querySelector('[data-panel="wheel"]'); return { entries: globalThis.engine.wheel.entries, names: [...p.querySelectorAll('button .name')].map((n) => n.textContent), whens: [...p.querySelectorAll('button')].map((b) => b.querySelector('.when')?.textContent ?? ''), pictured: [...p.querySelectorAll('button')].map((b) => !!b.style.backgroundImage), here: p.querySelector('button .here')?.parentElement.querySelector('.name').textContent, images: p.querySelectorAll('img').length, bold: p.querySelectorAll('b b').length, pwned: globalThis.pwned === 1, visible: getComputedStyle(p).display } })
-  check(shown.visible === 'flex' && shown.entries[0] === 'home' && shown.entries.at(-1) === '+' && [...shown.entries].sort().join() === '+,dusk,dusk-2,home,odd' && shown.names[0] === 'Home' && shown.names[shown.entries.indexOf('dusk')] === 'Dusk in the east' && shown.names.at(-1) === 'New realm', `Tab shows the wheel: home, the server's realms by name, and a new one (${shown.names.join(' | ')})`)
+  check(shown.visible === 'flex' && shown.entries[0] === 'home' && shown.entries.at(-1) === '+' && [...shown.entries].sort().join() === '+,dusk,dusk-2,home,odd' && shown.names[0] === 'Home' && shown.names[shown.entries.indexOf('dusk')] === 'Dusk in the east' && shown.names.at(-1) === 'New realm', `Shift+Tab shows the wheel: home, the server's realms by name, and a new one (${shown.names.join(' | ')})`)
   const twins = [shown.entries.indexOf('dusk'), shown.entries.indexOf('dusk-2')]
   check(shown.names[twins[0]] === shown.names[twins[1]] && twins.every((i) => /\d{1,2}:\d\d/.test(shown.whens[i])) && shown.whens[0] === '', `two realms of one name each say when they were made, under the name (${twins.map((i) => shown.whens[i]).join(' | ')}); home says none`)
   check(shown.here === 'Home' && shown.pictured[0] && !shown.pictured[1], 'home is marked as where one is and has its last picture; a realm never seen has a colour of its own')
@@ -65,14 +65,14 @@ try {
   check(await page.evaluate(() => !globalThis.engine.wheel.open && !globalThis.engine.portal.gate && globalThis.engine.realms.selected === ''), 'Escape puts it away: nothing is selected and no window opens')
 
   // A number picks: the realm is selected and a window opens to it.
-  await page.keyboard.press('Tab')
+  await page.keyboard.press('Shift+Tab')
   await page.waitForFunction(() => globalThis.engine.wheel.open, null, { timeout: 5000 })
   await page.keyboard.press(`Digit${(await page.evaluate(() => globalThis.engine.wheel.entries.indexOf('dusk'))) + 1}`)
   await page.waitForFunction(() => globalThis.engine.portal.gate && globalThis.engine.portal.to === 'dusk', null, { timeout: 15_000 })
   check(await page.evaluate(() => !globalThis.engine.wheel.open && globalThis.engine.realms.selected === 'dusk'), 'its number picks a realm: it is the selected one, and a window opens to it')
   await page.waitForFunction(() => globalThis.engine.portal.state.passable, null, { timeout: 60_000 })
   // Shown again, the selected one is marked; picking another leads the window there instead.
-  await page.keyboard.press('Tab')
+  await page.keyboard.press('Shift+Tab')
   await page.waitForFunction(() => globalThis.engine.wheel.open, null, { timeout: 5000 })
   const marked = await page.evaluate(() => document.querySelector('[data-panel="wheel"] button.selected .name')?.textContent)
   check(marked === 'Dusk in the east', `shown again, the selected realm is marked (${marked})`)
@@ -89,7 +89,7 @@ try {
   await page.keyboard.press('KeyP')
 
   // The new one: the ask bar opens with the words begun.
-  await page.keyboard.press('Tab')
+  await page.keyboard.press('Shift+Tab')
   await page.waitForFunction(() => globalThis.engine.wheel.open, null, { timeout: 5000 })
   // Typed at once, as someone would: the key that picks it, Enter out of habit, then the words. None of it is lost,
   // none of it is taken for the game's keys (R is rain), and a realm with nothing said of it is not made.
@@ -100,7 +100,7 @@ try {
   const typed = await page.evaluate(() => ({ open: globalThis.engine.hud.line.open, words: document.querySelector('#line')?.value, rain: globalThis.engine.rain, tool: globalThis.engine.tool }))
   check(typed.open && typed.words === 'Create a realm called a rainy harbour' && typed.rain === 0 && asked.length === 0, `the new one, Enter and words typed at once: the line holds them, nothing was made of an empty idea, and no key reached the game (${JSON.stringify(typed)}; ${asked.length} asks of the helper)`)
   await page.keyboard.press('Escape')
-  await page.keyboard.press('Tab')
+  await page.keyboard.press('Shift+Tab')
   await page.waitForFunction(() => globalThis.engine.wheel.open, null, { timeout: 5000 })
   await page.keyboard.press('Digit0')
   await page.waitForFunction(() => globalThis.engine.hud.line.open, null, { timeout: 5000 })
