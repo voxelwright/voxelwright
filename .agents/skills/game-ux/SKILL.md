@@ -109,7 +109,7 @@ Each rule: why, the chain it prevents, how to spot the root mistake, and when it
 10. **State is never colour alone.** WCAG 1.4.1; GAG: red/green deficiency affects "around 8-10% of males". Pair
     hue with shape, position, fill, text or the kit's travel and lit fitting (SPEC §4: an unlit fitting shows
     where the light will come from). *Spot:* a class that only changes `background`/`color` to show on/off,
-    danger, team, or unread. Today: RPM bands, boost against burn, DoorSmash cargo cells, the radio's live dot.
+    danger, team, or unread. Today: RPM bands, boost against burn, DoorSmash's hazard cells and unread dot, the radio's live dot.
 11. **Non-text parts need 3:1.** WCAG 1.4.11 and XAG 102 (also 3:1 for inactive text). Over the city, measure
     against the brightest and darkest backdrops the element meets, not one screenshot.
 
@@ -159,7 +159,7 @@ Each rule: why, the chain it prevents, how to spot the root mistake, and when it
     them on the first screen; GAG asks captions be settable "before the first relevant sound". In Voxelwright the
     gear is shown on the first view, which counts, if its sections hold those settings.
 21. **Settings persist, and a broken store fails soft.** GAG: remember settings so setup "only has to be carried
-    out once". Every `localStorage` access in a `try` (today they are).
+    out once". Every `localStorage` access in a `try`, including the getter itself (today all but `stunts.ts`).
 
 ### Comfort and senses (depth: references/access.md)
 
@@ -183,7 +183,7 @@ Each rule: why, the chain it prevents, how to spot the root mistake, and when it
 ## Review rubric
 
 **This rubric is a floor, not the list of what to look for.** In #304's batch 1, reviewers handed a list found
-less than reviewers who read the code freely. Read the change as a player on each device first, then check:
+less than reviewers who read the code freely (#304, the 2026-12-01 `sports.rs` test). Read the change as a player on each device first, then check:
 
 - [ ] Every new action goes through the binding table, binds by `code`, and its prompt reads the binding.
 - [ ] The change works by keyboard alone, by touch alone and by gamepad alone, or says which is missing.

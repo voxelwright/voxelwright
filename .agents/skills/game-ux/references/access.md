@@ -36,8 +36,8 @@ on one screenshot is a sample of one.
   blur); a `text-shadow` alone (`#where > div` pairs one with a 0.48 plate) depends on the frame behind it.
 - **Worst case, not average.** Check against a white facade and the night sky; `sf-hud.mjs` already checks the
   quiet thumb keys at 4.5:1 over pure white, which is the right shape for more checks.
-- **Respect what the OS says.** `prefers-reduced-transparency` (honoured by `#explore-hint`), `prefers-contrast:
-  more` and `forced-colors: active` (the kit returns its own outline in forced colours). MDN: `prefers-contrast`
+- **Respect what the OS says.** `prefers-reduced-transparency` (only `explore.ts`, which is not loaded, asks for
+  it; no MDN page was opened for it this version), `prefers-contrast: more` and `forced-colors: active` (the kit returns its own outline in forced colours). MDN: `prefers-contrast`
   `custom` matches the palette of `forced-colors: active`.
 
 **Chain.** Alpha tuned on a dusk capture → unreadable at noon on a white wall → the owner reports it → someone
@@ -79,8 +79,10 @@ Voxelwright honours `prefers-reduced-motion` broadly (`drive-cam.ts` sets shake,
 to 0; `cockpit.ts`; rumble; map dives become fades). The gap is a switch in the game: people who get sick from
 one camera's shake but want UI motion, or the reverse, have no choice, and FOV is only `?fov=`.
 
-**When it does not apply.** The kit's press spring stays under reduced motion because "that explains a state"
-(SPEC §10). Feedback that explains is not decoration.
+**When it does not apply.** SPEC §10 says springs still give press feedback under reduced motion because "that
+explains a state". The live key does not do that today: `button.js` `bind` snaps the press (`press.snap`) when
+`reducedMotion()` is set. Either the SPEC or the key is wrong; the principle (feedback that explains is not
+decoration) stands.
 
 ## Sound, captions and haptics
 

@@ -15,8 +15,9 @@ fact that changes during play, not a property of the page.
   button 0 at the "bottom button in right cluster", 1 right, 2 left, 3 top, 4–7 shoulders and triggers, 8–9 the
   centre cluster, 10–11 stick presses, 12–15 the D-pad, 16 the centre button; axes are normalised to `[-1, 1]`.
   `gamepad.ts` follows this and arms polling only after `gamepadconnected`.
-- **Labels are a layout question.** Index 0 is "A" on an Xbox pad, "Cross" on a PlayStation pad and "B" on a
-  Nintendo pad. A prompt that says "A" is wrong for two of three. Prefer a picture of the position (bottom
+- **Labels are a layout question.** The spec names positions, not letters: index 0 is "A/Cross" in `gamepad.ts`'s
+  own comments, and Nintendo pads put a different letter there *(recall)*. A prompt that says "A" is wrong on
+  some pads. Prefer a picture of the position (bottom
   button) or the device's own glyph; Apple's game-controls page asks to "avoid … controller-based naming like A,
   X, or R1 as artwork" for touch keys, which is the same lesson from the other side.
 - **Last device wins, per input.** Steam Input lists "proper controller-specific glyphs" among what a game
