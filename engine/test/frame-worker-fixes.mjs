@@ -1010,6 +1010,15 @@ await check('D20: edits.ts clusterBoxes splits distant rubble while merging near
   assert.deepEqual(clusters[1].box, [1000, 0, 0, 1010, 10, 10], 'distant cluster does not span intervening blocks')
 })
 
+// ── F8: clusterBoxes keeps overlapping put-back edits in the order they came ──────────────────
+await check('F8: edits.ts clusterBoxes never applies an edit before an earlier one it overlaps', async () => {
+  const box = (x0, x1) => [x0, 0, 0, x1, 10, 10]
+  // A spans 0..200; B overlaps A but would push A's cluster past 256 wide; C fits A's cluster and overlaps B.
+  const A = { n: 'A', box: box(0, 200) }, B = { n: 'B', box: box(150, 300) }, C = { n: 'C', box: box(160, 190) }
+  const order = editsMod.clusterBoxes([A, B, C]).flatMap((c) => c.items.map((i) => i.n))
+  assert.ok(order.indexOf('B') < order.indexOf('C'), `B is applied before C, which came after it and overlaps it (${order.join(' ')})`)
+})
+
 // ── D21: told.ts fits() enforces trailing strides and rejects 0-run EDIT/EDIT_BOXES ───────────
 await check('D21: told.ts fits() enforces trailing strides for EDIT/EDIT_BOXES/BORN/FIRE and rejects 0-run edits', async () => {
   // EDIT (tag 1): 6 header + 5*k runs (k >= 1)

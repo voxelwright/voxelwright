@@ -279,7 +279,8 @@ export function person(o: {
       // While the core says a body of its own is awake it is asked on: one in the air told nothing must still come down.
       awake = answer.bodies > 0
       const figId = answer.figure ?? (told.figures.length ? answer.spawned : undefined)
-      if (asked && figId !== undefined) { id = figId; asked = false; askedAt = 0; askRetries = 0; const f = told.figures.find((f) => f.id === id); if (f) { com = f.com; at = null } tellCan() }
+      // A body that could not be made (0) leaves the ask standing (#330), so it is asked again and then given up on.
+      if (asked && figId) { id = figId; asked = false; askedAt = 0; askRetries = 0; const f = told.figures.find((f) => f.id === id); if (f) { com = f.com; at = null } tellCan() }
       if (!id) return
       for (const m of told.moves) if (m.id === id) {
         if (!at) at = [m.pos[0], m.pos[1], m.pos[2]]
