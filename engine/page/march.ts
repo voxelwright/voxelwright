@@ -807,6 +807,8 @@ export interface MarcherDrawExtra {
   readonly dynShadowActive?: boolean
   /** Enables 512-light 3D frustum-clustered local-light shading (`@group(2)`) in `march-shade.ts`. */
   readonly clusterActive?: boolean
+  /** Skips local-light evaluation in `march-shade.ts` when `localLights` is anchored to a different camera frame (e.g. sky-elevated interior room lighting). */
+  readonly skipLocalLights?: boolean
   /** Suppresses legacy `inFog()` in `march-shade.ts` when 3D froxel volumetric fog composites after overlays. */
   readonly froxelFogActive?: boolean
   /** Enables live Voxel-Native 3D Clipmap GI + SVGF (`gi.ts` + `gi-world.ts`). */
@@ -2036,7 +2038,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       const targetFormat: GPUTextureFormat = to.format ?? (isReadback ? pickFormat : format)
       const wantsMirrors = !isReadback && (flags & MIRRORS) !== 0
       const wantsCluster = !isReadback && Boolean(extra?.clusterActive) && localLights.clustered !== null
-      const hasLocal = localLights.count > 0 || (wantsCluster && localLights.clusterCount > 0)
+      const hasLocal = !extra?.skipLocalLights && (localLights.count > 0 || (wantsCluster && localLights.clusterCount > 0))
       const wantNight = !isReadback && (lightsNow() > 0 || screen.up > 0 || hasLocal)
       const wantUnder = !isReadback && (under || (flags & UNDER) !== 0)
       const wantFar = !wantUnder && farMap[3] > 0
@@ -2192,7 +2194,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       shadeExtraBuf[40] = anchor[0]
       shadeExtraBuf[41] = anchor[1]
       shadeExtraBuf[42] = anchor[2]
-      shadeExtraBuf[43] = 0
+      shadeExtraBuf[43] = extra?.skipLocalLights ? 1 : 0
       // Moonshot half-res G-Buffer dims, GI gain, and ReSTIR-DI active flag (floats 44..47).
       shadeExtraBuf[44] = halfW
       shadeExtraBuf[45] = halfH

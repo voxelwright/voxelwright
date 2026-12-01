@@ -10,7 +10,8 @@ import { buildDeliveryVehicle, cargoGridSizeFor, defaultUpgrades, DELIVERY_VEHIC
 import { DEFAULTS as DRIVE_TOUCH_DEFAULTS, layout as driveTouchLayout } from '../page/drive-touch.ts'
 import { computeMultiStopRoute } from '../page/gps.ts'
 import { buildRoomShellAsset, buildShoppingCartAsset, getInteriorModuleKit } from '../page/interior-modules.ts'
-import { synthesizeInteriorBlueprint } from '../page/interiors.ts'
+import { computeInteriorExteriorView, resolveExteriorPortal, synthesizeInteriorBlueprint } from '../page/interiors.ts'
+import { buildWalkInShellEdit, fitBlueprintToWalkIn, fitWalkInFootprint, walkInLocalToWorld, walkInWorldToLocal } from '../page/walkin-interiors.ts'
 import { computeMobileDriveDock, ROAD_AHEAD } from '../page/phone.ts'
 import { arg, has, start } from './kit.mjs'
 
@@ -212,6 +213,111 @@ console.log('3b. Customer drop-off sidewalk snapping (never in the middle of asp
   check(findSidewalkDropoff(unloadedLand, 10, 10, 1, 0) === null, 'unloaded tile returns null instead of committing road coordinates')
 }
 
+console.log('3d. Grounded street-level exterior view through storefront windows (never floating at 420 m)')
+{
+  // Mock street: storefront wall at x <= 100.5 m (1005 cells), open sidewalk at x >= 101.0 m with ground at 40.2 m (402 cells)
+  // plus an adjacent jutting wall at z >= 202.5 m so lateral parallax must clamp before hitting it.
+  const streetLand = {
+    ground_at(cx, cz) {
+      // Gentle uphill slope toward -z (40.2 m at door, rising to 41.0 m at z = 197 m)
+      return Math.round(402 + Math.max(0, (2000 - cz) * 0.25))
+    },
+    top_at: () => 7,
+    world_kind(cx, cy, cz) {
+      if (cx <= 1005 && cy >= 400 && cy <= 500) return 8 // store facade wall
+      if (cz >= 2025 && cy >= 400 && cy <= 500) return 8 // neighboring wall along +z
+      return 0
+    },
+  }
+  // Even if returnPose had a flying altitude (y = 350 m), portal grounds strictly to the loaded sidewalk (40.2 m)
+  const portal = resolveExteriorPortal(
+    { x: 100, z: 200, nx: 1, nz: 0 },
+    { x: 102, y: 350, z: 200, yaw: -Math.PI * 0.5 },
+    streetLand,
+  )
+  check(
+    portal.grounded && portal.x >= 101.1 && Math.abs(portal.groundY - 40.2) < 0.15 && Math.abs(portal.nx - 1) < 1e-6 && Math.abs(portal.nz) < 1e-6,
+    `facade portal grounds to open-air sidewalk (${JSON.stringify(portal)})`,
+  )
+
+  // Room camera at 421.72 m looking straight out storefront glass (-z, pitch -0.3 rad) must project to street eye level (40.2 + 1.72 = 41.92 m) facing +x (nx=1, nz=0)
+  const cp = Math.cos(-0.3), sp = Math.sin(-0.3)
+  const roomView = {
+    eye: [1045, 4217.2, 2010],
+    forward: [0, sp, -cp],
+    right: [1, 0, 0],
+    up: [0, cp, sp],
+    tanHalf: 0.84,
+  }
+  const ext = computeInteriorExteriorView(roomView, 4200, 4.5, 4.5, portal, streetLand, 1)
+  check(
+    Math.abs(ext.eye[1] / 10 - 41.92) < 0.1 && ext.eye[1] / 10 < 100
+    && Math.abs(ext.forward[0] - cp) < 1e-5 && Math.abs(ext.forward[1] - sp) < 1e-5 && Math.abs(ext.forward[2]) < 1e-5
+    && Math.abs(ext.right[2] - 1) < 1e-5,
+    `room camera at 421.72 m maps to grounded street eye ${(ext.eye[1] / 10).toFixed(2)} m facing facade normal [${ext.forward.map((n) => n.toFixed(2)).join(',')}]`,
+  )
+
+  // Walking +4 m right inside the room (toward +z along the east-facing facade) clamps lateral parallax before the z = 202.5 m wall
+  const extLat = computeInteriorExteriorView(roomView, 4200, 8.5, 4.5, portal, streetLand, 1)
+  check(
+    extLat.eye[2] / 10 > 200.5 && extLat.eye[2] / 10 < 202.5,
+    `lateral window parallax shifts cleanly along sidewalk and stops before adjacent wall (z=${(extLat.eye[2] / 10).toFixed(2)} m)`,
+  )
+
+  // Walking -3 m left (uphill toward -z) keeps eye above the rising uphill sidewalk
+  const extUp = computeInteriorExteriorView(roomView, 4200, 1.5, 4.5, portal, streetLand, 1)
+  const uphillGround = streetLand.ground_at(Math.round(extUp.eye[0]), Math.round(extUp.eye[2])) / 10
+  check(
+    extUp.eye[1] / 10 >= uphillGround + 1.65,
+    `uphill sidewalk parallax stays above rising terrain (eye=${(extUp.eye[1] / 10).toFixed(2)} m, ground=${uphillGround.toFixed(2)} m)`,
+  )
+}
+
+console.log('3e. Seamless walk-in street-level interiors (footprint fitting, axis-aligned & angled voxel carving)')
+{
+  // Mock solid building: x in [88..100 m] (880..1000 cells), z in [194..206 m] (1940..2060 cells), height 10 m above ground 40 m (400 cells)
+  const bldgLand = {
+    ground_at: () => 400,
+    top_at: () => 7,
+    world_kind(cx, cy, cz) {
+      if (cx >= 880 && cx <= 1000 && cz >= 1940 && cz <= 2060 && cy >= 400 && cy <= 500) return 8
+      return 0
+    },
+  }
+  const shopMeta = { id: 'walkin-1', name: 'North Beach Slice', category: 'pizza', brandId: 'dominos', x: 100, z: 200, nx: 1, nz: 0, widthM: 9.5, heightM: 10 }
+  const fit = fitWalkInFootprint(shopMeta, bldgLand)
+  check(
+    !!fit && fit.floorYCells === 400 && fit.widthM >= 6 && fit.depthM >= 6 && fit.heightM >= 3.2 && fit.heightM <= 3.8,
+    `axis-aligned building fits walk-in room cleanly (${JSON.stringify(fit && { w: fit.widthM, d: fit.depthM, h: fit.heightM, doorX: fit.doorX })})`,
+  )
+  const baseBp = synthesizeInteriorBlueprint(shopMeta, 2)
+  const fittedBp = fitBlueprintToWalkIn(baseBp, fit)
+  const exitSign = fittedBp.signs.find((s) => s.id === 'exit-sign')
+  const allModulesInside = fittedBp.modules.every((m) => m.x > 0 && m.x < fit.widthM && m.z > 0.5 && m.z < fit.depthM)
+  check(allModulesInside && exitSign?.subtitle === 'WALK OUT TO STREET', 'fitted walk-in blueprint keeps all fixtures inside real walls with WALK OUT TO STREET sign')
+
+  const boxEdit = buildWalkInShellEdit(fittedBp, fit)
+  check(boxEdit.words[0] === 5 && boxEdit.words[1] >= 15, `axis-aligned walk-in shell emits compact Edit::Boxes (${boxEdit.words[1]} boxes)`)
+
+  // Angled street facade (35 deg like Market St): verify coordinate round-trip and sorted Edit::Runs carving
+  const ang = 35 * Math.PI / 180
+  const anx = Math.cos(ang), anz = Math.sin(ang)
+  const angledFit = {
+    doorX: 100, doorZ: 200, floorYCells: 400, nx: anx, nz: anz,
+    widthM: 7.4, depthM: 6.6, heightM: 3.6, doorLocalX: 3.7,
+    box: [900, 397, 1900, 1080, 437, 2080],
+  }
+  const [wx, , wz] = walkInLocalToWorld(angledFit, 5.1, 0, 3.4)
+  const [rlx, rlz] = walkInWorldToLocal(angledFit, wx / 10, wz / 10)
+  check(Math.abs(rlx - 5.1) < 1e-4 && Math.abs(rlz - 3.4) < 1e-4, `angled storefront local<->world transform round-trips cleanly (${rlx.toFixed(3)}, ${rlz.toFixed(3)})`)
+  const runsEdit = buildWalkInShellEdit(fitBlueprintToWalkIn(baseBp, angledFit), angledFit)
+  check(runsEdit.words[0] === 1 && runsEdit.words[1] > 200, `angled street walk-in shell emits sorted Edit::Runs (${runsEdit.words[1]} runs)`)
+
+  // Empty park with no building returns null (falls back cleanly to grounded-window enter)
+  const emptyLand = { ground_at: () => 400, top_at: () => 7, world_kind: () => 0 }
+  check(fitWalkInFootprint(shopMeta, emptyLand) === null, 'storefront with no solid building returns null instead of carving empty air')
+}
+
 console.log('3c. Mobile touch dashboard phone dock geometry (portrait & landscape, both hands)')
 {
   const overlaps = (a, b) => a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5
@@ -371,21 +477,26 @@ if (!unitOnly) {
     check(orderFlow.acc1 && orderFlow.acc2 && orderFlow.activeCount === 2 && orderFlow.reordered && orderFlow.swapped,
       `stacked 2 orders & reordered multi-stop GPS (${JSON.stringify({ active: orderFlow.activeCount, stops: orderFlow.stopsBefore, swapped: orderFlow.swapped })})`)
 
-    // C. Enter modular 3D Supermarket Interior: verify HUD checklist, GTA 6 pink markers, indoor floorplan radar, cart & checkout!
+    // C. Enter modular 3D Supermarket Interior: verify HUD checklist, GTA 6 pink markers, indoor floorplan radar, grounded street window view, cart & checkout!
     await page.evaluate((store) => {
       globalThis.engine.phone.closePhone()
       globalThis.engine.delivery.enterStore(store)
     }, orderFlow.marketStore)
-    await page.waitForTimeout(900)
+    await page.waitForFunction(() => document.querySelectorAll('[data-panel="store-markers"] .sm-pin').length >= 1, null, { timeout: 10_000 })
     if (shotsDir) await page.screenshot({ path: join(shotsDir, '02-supermarket-interior.png') })
 
     const marketHud = await page.evaluate(() => {
-      const int = globalThis.engine.interiors
+      const e = globalThis.engine
+      const int = e.interiors
       const checklistEl = document.querySelector('[data-panel="store-checklist"]')
       const itemsCount = checklistEl ? checklistEl.querySelectorAll('.sc-item').length : 0
       const markersCount = document.querySelectorAll('[data-panel="store-markers"] .sm-pin').length
       const radar = int.indoorMapState()
       const mmVisible = !!document.querySelector('#minimap') && !document.querySelector('#minimap').hidden
+      const roomView = e.view()
+      const extView = int.exteriorView(roomView)
+      const extEyeY = extView ? extView.eye[1] / 10 : null
+      const extGroundY = extView ? e.ground(extView.eye[0] / 10, extView.eye[2] / 10) : null
       return {
         checklistVisible: !!checklistEl && !checklistEl.hidden,
         itemsCount,
@@ -393,12 +504,20 @@ if (!unitOnly) {
         radarFixtures: radar?.fixtures.length ?? 0,
         radarTargets: radar?.targets.length ?? 0,
         mmVisible,
+        roomEyeY: +(roomView.eye[1] / 10).toFixed(2),
+        extEyeY: extEyeY !== null ? +extEyeY.toFixed(2) : null,
+        extGroundY: extGroundY !== null ? +extGroundY.toFixed(2) : null,
       }
     })
     check(
       marketHud.checklistVisible && marketHud.itemsCount >= 4 && marketHud.markersCount >= 1
       && marketHud.radarFixtures >= 5 && marketHud.radarTargets >= 4 && marketHud.mmVisible,
       `supermarket HUD checklist, GTA 6 pink markers & indoor radar minimap active (${JSON.stringify(marketHud)})`,
+    )
+    check(
+      marketHud.roomEyeY > 400 && marketHud.extEyeY !== null && marketHud.extGroundY !== null
+      && marketHud.extEyeY < 200 && Math.abs(marketHud.extEyeY - (marketHud.extGroundY + 1.72)) < 2.5,
+      `interior exterior window view stays grounded at street eye level instead of floating at 420 m (${JSON.stringify({ roomEyeY: marketHud.roomEyeY, extEyeY: marketHud.extEyeY, extGroundY: marketHud.extGroundY })})`,
     )
 
     const marketResult = await page.evaluate((marketOrderId) => {
@@ -441,6 +560,53 @@ if (!unitOnly) {
       await page.evaluate(() => { globalThis.engine.interiors.exit() })
       await page.waitForTimeout(400)
     }
+
+    // C2. Seamless walk-in street-level interior: carve directly into a real building, walk through open doorway with zero teleport!
+    const walkInProof = await page.evaluate(async () => {
+      const e = globalThis.engine
+      if (!e.walkIn) return { available: false }
+      const bx = Math.round(e.pose.x), bz = Math.round(e.pose.z)
+      let fit = null
+      for (let r = 3; r <= 50 && !fit; r++) {
+        for (let dz = -r; dz <= r && !fit; dz++) {
+          for (let dx = -r; dx <= r && !fit; dx++) {
+            if (Math.abs(dx) !== r && Math.abs(dz) !== r) continue
+            const x = bx + dx, z = bz + dz
+            for (const [nx, nz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+              const ox = x + nx * 2, oz = z + nz * 2
+              const og = Math.round(e.ground(ox, oz) * 10)
+              if ((e.kind(ox * 10, og + 16, oz * 10) & 15) !== 0) continue
+              if ((e.kind(ox * 10, og + 55, oz * 10) & 15) !== 0) continue
+              fit = e.walkIn.ensureShop({ id: `test-walkin-${x}-${z}`, name: 'Walk-In Slice', category: 'pizza', brandId: 'dominos', x, z, nx, nz, widthM: 9, heightM: 9 })
+              if (fit) break
+            }
+          }
+        }
+      }
+      if (!fit) return { available: true, fit: null }
+      const floorM = fit.floorYCells / 10
+      const saved = { x: e.pose.x, y: e.pose.y, z: e.pose.z, yaw: e.pose.yaw, walk: e.me.on }
+      e.me.walk(false)
+      // Step directly through the open doorway into the carved street-level shop (no teleport to 420 m!)
+      e.pose.x = fit.doorX - fit.nx * 2.0
+      e.pose.y = floorM + 1.72
+      e.pose.z = fit.doorZ - fit.nz * 2.0
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      const inside = e.walkIn.inside
+      const radar = Boolean(e.walkIn.indoorMapState())
+      const legacyActive = e.interiors.active
+      const grassBlocked = e.walkIn.containsCellXZ(Math.round((fit.doorX - fit.nx * 2.0) * 10), Math.round((fit.doorZ - fit.nz * 2.0) * 10))
+      const poseY = +e.pose.y.toFixed(2)
+      // Step back out onto sidewalk
+      e.pose.x = saved.x; e.pose.y = saved.y; e.pose.z = saved.z; e.pose.yaw = saved.yaw
+      if (saved.walk) e.me.walk(true)
+      return { available: true, fit: { w: fit.widthM, d: fit.depthM, floorM }, inside, radar, legacyActive, grassBlocked, poseY }
+    })
+    check(
+      walkInProof.available && walkInProof.fit && walkInProof.inside && walkInProof.radar
+      && !walkInProof.legacyActive && walkInProof.grassBlocked && walkInProof.poseY < 100,
+      `seamless walk-in street-level shop carves real building & detects entry without 420 m teleport (${JSON.stringify(walkInProof)})`,
+    )
 
     // D. Spawn customized Prius (unlocking via cash + paint + cyber lighting), mount it, open Phone -> auto first-person driving view!
     const drivePhone = await page.evaluate(async () => {

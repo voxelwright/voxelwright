@@ -12,7 +12,8 @@ import { createCleave, type Cleave, type CleaveCut } from './cleave.ts'
 import { createRewind, type Rewind } from './rewind.ts'
 import { createGrass, type Grass } from './grass.ts'
 import { createAvbdRubble, type AvbdRubble } from './avbd-rubble.ts'
-import { createCombatTools, hasMeleeExports, type CableAnchor, type CombatTools, type RayHit, type ToolName } from './combat-tools.ts'
+import { createCombatTools, hasMeleeExports, type CableAnchor, type CombatTools, type RayHit, type ToolName, type WeaponHolder } from './combat-tools.ts'
+import { weaponPose } from './weapon-pose.ts'
 import { SportsWasm } from './sports-court.ts'
 import { RagdollLiveController, type RagdollMoverCallbacks } from './ragdoll-live.ts'
 import { BONE } from './ragdoll-bridge.ts'
@@ -100,6 +101,7 @@ import { initPwa } from './pwa.ts'
 import { createSocial, type SocialCandidate, type SocialController } from './social.ts'
 import { createPhone, type PhoneOS } from './phone.ts'
 import { createInteriorSystem, type InteriorSystem } from './interiors.ts'
+import { createWalkInManager, type WalkInManager } from './walkin-interiors.ts'
 import { createDeliveryEngine, type DeliveryController } from './delivery.ts'
 import { createDoorSmashApp } from './delivery-ui.ts'
 
@@ -691,6 +693,7 @@ async function main() {
   const LIMP_LONGEST = 25
   let phoneOs: PhoneOS | null = null
   let interiorSys: InteriorSystem | null = null
+  let walkInSys: WalkInManager | null = null
   let deliveryCtrl: DeliveryController | null = null
   let cachedPlaces: PlacesPayload | null = null
   const EMPTY_PEOPLE: readonly Person[] = []
@@ -1264,7 +1267,6 @@ async function main() {
       roadTracks.step(dt * worldRate)
       if (!off.has('wheels')) carWheels.step(dt * worldRate, wheelVehicles(), groundUnder)
     }
-    stepFight(dt, v, worldRate)
     lap('step')
     for (const level of world.moved) march.sun.age(level)
     // (Moving: more than a metre a second.)
@@ -1282,7 +1284,8 @@ async function main() {
     const halfNowW = Math.max(1, (to.size[0] + 1) >> 1), halfNowH = Math.max(1, (to.size[1] + 1) >> 1)
     const halfResized = halfNowW !== moonshotPrevHalfW || halfNowH !== moonshotPrevHalfH
     const cameraCut = eyeJumpM > 5 || fwdDot < 0.7 || fovJump > 0.15 || stateChanged
-    const taaActive = Boolean(taaPass && taaEnabled && !off.has('taa') && pose.y <= SPACE && (flags & (PICK | COUNT | HEAT | PLAIN)) === 0)
+    const extView = indoors ? (interiorSys?.exteriorView(v, FINE) ?? v) : v
+    const taaActive = Boolean(!indoors && taaPass && taaEnabled && !off.has('taa') && pose.y <= SPACE && (flags & (PICK | COUNT | HEAT | PLAIN)) === 0)
     let taaReset = false
     let jitter: readonly [number, number] = [0, 0]
     if (taaActive) {
@@ -1307,7 +1310,7 @@ async function main() {
       const overcast = Math.max(march.rain, march.cloud, 0.72 * fogLvl)
       const dayT = Math.max(0, Math.min(1, march.day / 0.22))
       const dayFade = dayT * dayT * (3 - 2 * dayT)
-      const camAltKm = Math.max(0.005, pose.y * 0.001)
+      const camAltKm = Math.max(0.005, (extView.eye[1] / (M * FINE)) * 0.001)
       const physSun = shown.rawSun
       const weatherFogActive = fogLvl >= 0.02 || march.rain >= 0.02 || march.cloud >= 0.15
 
@@ -1359,10 +1362,10 @@ async function main() {
           sunDir: physSun,
           haze: atmoHaze,
           cameraAltitudeKm: altQuantKm,
-          cameraForward: v.forward,
-          cameraRight: v.right,
-          cameraUp: v.up,
-          cameraTanHalfFovY: v.tanHalf,
+          cameraForward: extView.forward,
+          cameraRight: extView.right,
+          cameraUp: extView.up,
+          cameraTanHalfFovY: extView.tanHalf,
           cameraAspect: aspect,
         })
         // Calibrate physical Hillaire radiance to vibrant California clear-day blue (~1.12) and a gentle
@@ -1445,9 +1448,12 @@ async function main() {
         volCloudsRan = true
       }
 
-      // 4. Prepare people before dynamic shadows & march so both dynamic shadows and overlay-tbdr share one pass.
+      // 4. Sync character weapon pose, prepare people (populating `me.handR`), then step combat weapons
+      //    using this frame's exact right-hand transform so blades/muzzles stay locked to the figure with zero lag.
+      syncWeapon(dt, v, worldRate)
       folkSeen.clear()
       const drawPeople = !off.has('people') && folk.prepare(to, v, seconds, dynShadowActive)
+      stepFight(dt, v, worldRate)
 
       // 5. Dynamic-object 2-cascade directional shadow maps (cars/pieces + people -> sampled in march-shade.ts).
       if (dynShadowActive && dynShadows) {
@@ -1472,7 +1478,7 @@ async function main() {
       march.draw(
         encoder,
         to,
-        v,
+        extView,
         flags,
         seconds,
         timed ? { querySet: clock.set, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } : undefined,
@@ -1494,6 +1500,7 @@ async function main() {
           volCloudsActive,
           dynShadowActive: dynShadowActive && (dynShadows?.stats().active ?? false),
           clusterActive,
+          skipLocalLights: indoors,
           froxelFogActive,
           giActive,
           giReset: giDoReset,
@@ -1543,10 +1550,10 @@ async function main() {
       moonshotPrevHalfW = halfNowW
       moonshotPrevHalfH = halfNowH
       windowed = portalDraw?.(encoder, to, v, seconds, timed ? { querySet: clock.set, beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3 } : undefined) === true
-      if (!march.under && !indoors) {
-        farModel.draw(encoder, to, v)
+      if (!march.under) {
+        farModel.draw(encoder, to, extView)
         // Composite volumetric 3D clouds strictly behind marched geometry, farModel skyscrapers, and glass panes.
-        if (volCloudsActive && volClouds) {
+        if (!indoors && volCloudsActive && volClouds) {
           volClouds.compositeSky(encoder, {
             target: to.color,
             format: gpu.sceneFormat,
@@ -1562,12 +1569,16 @@ async function main() {
             aspect,
           })
         }
-        skyEggs.draw(encoder, to, farModel.depth, v, seconds, farModel.portalMask)
-        if (!froxelFogActive) marine.draw(encoder, to, farModel.depth, v, seconds)
+        if (!indoors) skyEggs.draw(encoder, to, farModel.depth, v, seconds, farModel.portalMask)
+        if (!froxelFogActive) marine.draw(encoder, to, farModel.depth, extView, seconds)
       }
-      if (!off.has('water') && !indoors) water.draw(encoder, to, v, seconds)
+      if (!off.has('water')) water.draw(encoder, to, extView, seconds)
       // Grass over the ground and rubble thrown by what broke (#226): depth-tested into the picture.
-      if (grass && !indoors && !off.has('grass')) { grass.update(v.eye, groundSample, { dt: dt * worldRate, pushPos: me.feet?.at ?? null }); grass.draw(encoder, to, v) }
+      if (grass && !indoors && !off.has('grass')) {
+        grass.update(v.eye, groundSample, { dt: dt * worldRate, pushPos: me.feet?.at ?? null, forceRefresh: grassNeedsRefresh })
+        grassNeedsRefresh = false
+        grass.draw(encoder, to, v)
+      }
       if (rubble && !indoors && !off.has('avbd') && rubble.count > 0) { rubble.step(encoder, Math.min(dt * worldRate, 1 / 30)); rubble.drawTo(encoder, to, v) }
       // Shared TBDR overlay pass (#165): run all CPU prep, queue.writeBuffer uploads, and crumbs-compute BEFORE
       // beginning ONE shared GPURenderPassEncoder over (to.color, to.depth) to avoid 6-7 tile load/store flushes.
@@ -1576,6 +1587,7 @@ async function main() {
       const drawWheels = !indoors && !off.has('wheels') && carWheels.prepare(to, v)
       const drawPieces = !off.has('pieces') && falling.prepare(to, v, march.sun.s, (flags & MIRRORS) !== 0, undefined, indoors ? 3800 : undefined)
       const drawSigns = !indoors && !off.has('signs') && (neighborhood?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth) ?? false)
+      const drawWalkInSigns = !indoors && !off.has('signs') && (walkInSys?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog)) ?? false)
       const drawInteriorSigns = !off.has('signs') && (interiorSys?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog)) ?? false)
       let drawCrumbs = false
       if (!indoors && !off.has('crumbs')) {
@@ -1585,15 +1597,24 @@ async function main() {
         debris.draw(encoder, to, v)
         drawCrumbs = debris.ready
       }
-      const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawInteriorSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0)
+      const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0)
       overlayPasses.mask = overlayMask
-      overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawInteriorSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0)
+      overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0)
       overlayPasses.passes = overlayMask ? 1 : 0
       if (overlayMask) {
+        if (indoors) {
+          // Clear street-level world glass panes so exterior buildings never tint interior walls or NPCs via behindPane().
+          encoder.beginRenderPass({
+            label: 'clear-world-panes-indoors',
+            colorAttachments: [{ view: march.panes(to.allocSize ?? to.size), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
+          }).end()
+        }
         const pass = encoder.beginRenderPass({
           label: 'overlay-tbdr',
           colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
-          depthStencilAttachment: { view: to.depth, depthLoadOp: 'load', depthStoreOp: 'store' },
+          // Indoors, the exterior street backdrop was rendered at ground level into to.color; clear depth so the room
+          // geometry at y = 420 m always renders cleanly over it and reveals the street only through storefront glass.
+          depthStencilAttachment: { view: to.depth, depthLoadOp: indoors ? 'clear' : 'load', depthClearValue: 1, depthStoreOp: 'store' },
         })
         pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
         pass.setScissorRect(0, 0, to.size[0], to.size[1])
@@ -1602,6 +1623,7 @@ async function main() {
         if (drawWheels) carWheels.record(pass)
         if (drawPieces) falling.record(pass)
         if (drawSigns) neighborhood!.recordSigns(pass)
+        if (drawWalkInSigns) walkInSys!.recordSigns(pass)
         if (drawInteriorSigns) interiorSys!.recordSigns(pass)
         if (drawPeople) folk.record(pass)
         if (drawCrumbs) debris.record(pass)
@@ -1734,7 +1756,7 @@ async function main() {
           uvClamp: [Math.max(0.5 / to.allocSize[0], (to.size[0] - 0.5) / to.allocSize[0]), Math.max(0.5 / to.allocSize[1], (to.size[1] - 0.5) / to.allocSize[1])] as const,
         }
       : null
-    blit(encoder, blitSrc, backbufferView, march.under || pose.y > SPACE ? 0 : march.rain * (0.35 + 0.65 * march.day) * (alive.inside ? 0.45 : 1), (now - started) / 1000, march.under ? [1.25, 0.35] : realmLook.grade ?? grade, march.under || pose.y > SPACE ? 0 : 1 - march.day, realmLook.tint, driveEnergy, driveDrift, fxNow, fxNow ? to.depth : null, portalMask)
+    blit(encoder, blitSrc, backbufferView, indoors || march.under || pose.y > SPACE ? 0 : march.rain * (0.35 + 0.65 * march.day) * (alive.inside ? 0.45 : 1), (now - started) / 1000, march.under ? [1.25, 0.35] : realmLook.grade ?? grade, march.under || pose.y > SPACE ? 0 : 1 - march.day, realmLook.tint, driveEnergy, driveDrift, fxNow, fxNow ? to.depth : null, portalMask)
     if (timed) { encoder.resolveQuerySet(clock.set, 0, 18, clock.resolved, 0); encoder.copyBufferToBuffer(clock.resolved, 0, clock.read, 0, 144) }
     const subBegan = performance.now()
     device.queue.submit([encoder.finish()])
@@ -1745,6 +1767,7 @@ async function main() {
     lap('draw')
     over.frame(project, playedHud?.parts())
     interiorSys?.projectOverlay(project)
+    walkInSys?.projectOverlay(project)
     social?.frame()
     if (timed) {
       clock.busy = true
@@ -2677,7 +2700,7 @@ async function main() {
       if (entryCtrl) await entryCtrl.visit(x, z, name, cam)
       else await classicVisit(x, z, name)
     },
-    interior: () => interiorSys?.indoorMapState() ?? null,
+    interior: () => interiorSys?.indoorMapState() ?? walkInSys?.indoorMapState() ?? null,
   })
   watchers.add((gap) => {
     mapSys?.frame(gap / 1000)
@@ -2819,8 +2842,22 @@ async function main() {
   const shoot = () => {
     if (resetInProgress) return
     const v = view()
-    const from: [number, number, number] = [v.eye[0] + v.forward[0] * 14, v.eye[1] + v.forward[1] * 14, v.eye[2] + v.forward[2] * 14]
-    const vel: [number, number, number] = [v.forward[0] * 420, v.forward[1] * 420, v.forward[2] * 420]
+    const h = weaponHolder()
+    let from: [number, number, number]
+    let vel: [number, number, number]
+    if (h) {
+      const d = v.forward
+      const minAhead = Math.max(0, (h.feet[0] - v.eye[0]) * d[0] + (h.feet[1] + 13 - v.eye[1]) * d[1] + (h.feet[2] - v.eye[2]) * d[2] + 8)
+      let hit = rayHit(v.eye, d, 1200)
+      if (hit && hit.dist < minAhead) hit = rayHit([v.eye[0] + d[0] * minAhead, v.eye[1] + d[1] * minAhead, v.eye[2] + d[2] * minAhead], d, 1200 - minAhead)
+      const target: V3 = hit ? [hit.pos[0], hit.pos[1], hit.pos[2]] : [v.eye[0] + d[0] * 1200, v.eye[1] + d[1] * 1200, v.eye[2] + d[2] * 1200]
+      from = [h.feet[0] + d[0] * 10, h.feet[1] + 13 + d[1] * 10, h.feet[2] + d[2] * 10]
+      const aimDir = unitV([target[0] - from[0], target[1] - from[1], target[2] - from[2]])
+      vel = [aimDir[0] * 420, aimDir[1] * 420, aimDir[2] * 420]
+    } else {
+      from = [v.eye[0] + v.forward[0] * 14, v.eye[1] + v.forward[1] * 14, v.eye[2] + v.forward[2] * 14]
+      vel = [v.forward[0] * 420, v.forward[1] * 420, v.forward[2] * 420]
+    }
     telemetry?.edit({ op: 'shoot', from, speed: vel, radius: 4 })
     mover.postMessage({ ball: { from, speed: vel, radius: 4, kind: 12 | (5 << 8) } } satisfies Ask)
     // Until the answer says how many bodies there are, there is at least this one to move.
@@ -2992,10 +3029,54 @@ async function main() {
     return { at: target, ...(hit ?? {}) }
   }
 
+  let grassNeedsRefresh = false
   /** The ground under a column for the grass (grass.ts): the height of its surface (the cell over its top), and what its top is made of (rule-only `top_at`, never building sectors on the main thread). */
-  const groundSample = (x: number, z: number) => { const ix = Math.round(x), iz = Math.round(z), top = core.ground_at(ix, iz); return { y: top + 1, kind: core.top_at(ix, iz) } }
+  const groundSample = (x: number, z: number) => { const ix = Math.round(x), iz = Math.round(z), top = core.ground_at(ix, iz); return { y: top + 1, kind: walkInSys?.containsCellXZ(ix, iz) ? 0 : core.top_at(ix, iz) } }
   /** What is heard of the weapons (sound/combat.ts), once there is sound. */
   const combatEars = new Proxy({} as Partial<CombatSound>, { get: (_, name) => (...a: unknown[]) => (ears?.combat as unknown as Record<string, ((...a: unknown[]) => unknown) | undefined> | undefined)?.[name as string]?.(...a) })
+  /** Third-person character holding the equipped weapon when visible; null in first-person, flying or mounted views. */
+  const weaponHolder = (): WeaponHolder | null => {
+    if (off.has('people') || alive.riding || !me.visible) return null
+    const f = me.feet, h = me.handR
+    if (!f || !h) return null
+    return {
+      feet: f.at,
+      handPos: [h[9], h[10], h[11]],
+      handRight: [h[0], h[1], h[2]],
+      handUp: [h[3], h[4], h[5]],
+      handBack: [h[6], h[7], h[8]],
+      yaw: f.yaw,
+    }
+  }
+  let weaponEquipTool: ToolName | null = null, weaponHeldFor = 0
+  /** Keeps the third-person character's carried weapon model and upper-body aim/swing/recoil pose in sync with `combat`. */
+  const syncWeapon = (dt: number, v: View, rate: number) => {
+    const act = combat?.action(dt * rate) ?? null
+    const f = me.feet
+    if (!act?.tool || !f || !me.on || me.view === 'head' || !!f.frame || !!alive.riding) {
+      weaponEquipTool = null
+      weaponHeldFor = 0
+      me.weapon = null
+      return
+    }
+    if (act.tool !== weaponEquipTool) {
+      weaponEquipTool = act.tool
+      weaponHeldFor = 0
+    }
+    weaponHeldFor += dt
+    const d = v.forward
+    let aimTarget: V3 = [v.eye[0] + d[0] * 240, v.eye[1] + d[1] * 240, v.eye[2] + d[2] * 240]
+    if (act.tool !== 'saber' && act.tool !== 'tennis') {
+      const minAhead = Math.max(0, (f.at[0] - v.eye[0]) * d[0] + (f.at[1] + 13 - v.eye[1]) * d[1] + (f.at[2] - v.eye[2]) * d[2] + 8)
+      let hit = rayHit(v.eye, d, 240)
+      if (hit && hit.dist < minAhead && minAhead < 240) {
+        hit = rayHit([v.eye[0] + d[0] * minAhead, v.eye[1] + d[1] * minAhead, v.eye[2] + d[2] * minAhead], d, 240 - minAhead)
+      }
+      if (hit) aimTarget = [hit.pos[0], hit.pos[1], hit.pos[2]]
+    }
+    me.weapon = weaponPose(act, f.at, f.yaw, d, aimTarget, weaponHeldFor)
+  }
+
   /** Where each grappled anchor sits on its body, in the body's own frame, so that the cable is drawn to it as the body moves. */
   const anchored = new WeakMap<CableAnchor, V3>()
   let jointHandle = 0, litAt = 0
@@ -3013,8 +3094,17 @@ async function main() {
     query.get('grass') === '0' || off.has('grass') ? null : createGrass(device, gpu.sceneFormat, march).then((made) => { grass = made; made.light(shown.sun, shown.day) }),
     query.get('avbd') === '0' || off.has('avbd') || !hasCompute ? null : createAvbdRubble(device, gpu.sceneFormat, march, core.rubble_tile ? { fillTile: (x0, z0, step, n, fromY, out) => { const ptr = core.rubble_tile!(x0, z0, step, n, fromY, 96, 64); out.set(new Float32Array(core.memory.buffer, ptr, n * n)) } } : groundUnder).then((made) => { rubble = made; made.light(shown.sun, shown.day) }),
     createCombatTools(device, gpu.sceneFormat, {
+      holder: weaponHolder,
       melee: hasMeleeExports(core) ? core : null,
-      sports: (() => { try { return new SportsWasm(core as never) } catch { return null } })(),
+      sports: (() => {
+        if (FINE !== 1) {
+          const msg = `sports: disabled under ?fine=${FINE_ASKED} (cellScale=${FINE}; sports physics assumes 10 cm cells)`
+          console.warn(msg)
+          report.notes.push(msg)
+          return null
+        }
+        try { return new SportsWasm(core as never) } catch { return null }
+      })(),
       combatAudio: combatEars,
       emitSparks: (at, dir, count, colour) => smoke.emitMoltenSparks(at, count, dir, colour),
       raycast: rayHit,
@@ -3043,7 +3133,7 @@ async function main() {
       },
       jointsSetWinch: (handle, speed) => { if (far || resetInProgress) return false; mover.postMessage({ winch: { handle, speed } } satisfies Ask); bodies = Math.max(bodies, 1); return true },
       anchorAt: (end) => { if (!end.bodyId) return end.pos; const p = moving.get(end.bodyId), local = anchored.get(end); if (!p || !local) return null; const w = turnV(p.rot, local); return [p.pos[0] + w[0], p.pos[1] + w[1], p.pos[2] + w[2]] },
-    }).then((made) => { combat = made; pickTool(tool) }),
+    }, { cellScale: FINE }).then((made) => { combat = made; pickTool(tool) }),
   ]).catch((e) => { console.warn('spells: not all could be made', e); report.notes.push(`spells: ${e}`) })
 
   /** Reusable scratch array + pooled entries for `rewind.record()` so parked/moving bodies allocate nothing per frame (#330). */
@@ -3144,6 +3234,7 @@ async function main() {
     if (name === 'Cleave' && cleave) { putCleaveAway ??= controls.push(cleave.mode()) } else { cleave?.cancel(); putCleaveAway?.(); putCleaveAway = null }
     const weapon = FIGHTS[name] ?? null
     combat?.select(weapon)
+    if (!weapon) { weaponEquipTool = null; weaponHeldFor = 0; me.weapon = null }
     if (weapon && combat) { putWeaponAway ??= controls.push(fighting) } else { putWeaponAway?.(); putWeaponAway = null }
   }
   pickTool(tool)
@@ -3725,7 +3816,7 @@ async function main() {
   // without them if they cannot be made. `?boards=0` leaves them out, `?boards=edit` opens their editor (sf/boards.mjs).
   const signboards = LOCAL?.signs && !far && query.get('boards') !== '0' ? await boards({
     file: LOCAL.signs, device, format: gpu.sceneFormat, passes: pluginDraws, pieces: falling,
-    lay: (edit) => { put(); change(edit, false); mover.postMessage({ edit: edit.words, after: heard } satisfies Ask) },
+    lay: (edit) => { put(); change(edit, false); mover.postMessage({ edit: edit.words, after: heard } satisfies Ask); grassNeedsRefresh = true },
     // Their letters are cells: the far model's wedge, which takes over from 100 m, leaves their box to them.
     kept: (box) => farModel.keep(box),
     lights: () => march.lights, letters: (data) => march.letters(data),
@@ -4113,6 +4204,7 @@ async function main() {
     hud: over,
     input: controls,
     pose,
+    land: core,
     onSfx: (k) => { void import('./delivery-sound.ts').then((m) => m.playDeliverySfx(ears?.voice, k)) },
     onEnterChanged: (inside) => {
       if (inside) {
@@ -4124,6 +4216,18 @@ async function main() {
       }
     },
   })
+  walkInSys = !far ? createWalkInManager({
+    device,
+    format: gpu.sceneFormat,
+    pieces: falling,
+    hud: over,
+    input: controls,
+    land: core,
+    lay: (edit) => { put(); change(edit, false); mover.postMessage({ edit: edit.words, after: heard } satisfies Ask); grassNeedsRefresh = true },
+    blueprintFor: (place, q) => interiorSys!.blueprintFor(place),
+    pushPlayer: (vx, vz) => { if (me.on && !alive.riding) me.push([vx, 0, vz]) },
+    onSfx: (k) => { void import('./delivery-sound.ts').then((m) => m.playDeliverySfx(ears?.voice, k)) },
+  }) : null
   deliveryCtrl = createDeliveryEngine({
     land: core,
     alive,
@@ -4131,6 +4235,7 @@ async function main() {
     pieces: falling,
     phone: phoneOs,
     interiors: interiorSys,
+    walkIn: walkInSys ?? undefined,
     map: () => mapSys,
     street: () => streetLife,
     places: () => cachedPlaces,
@@ -4152,7 +4257,7 @@ async function main() {
   })
   phoneOs.registerApp(createDoorSmashApp(deliveryCtrl))
   if (query.get('people') !== '0') folk.from.push(observeNpcFolk(deliveryCtrl.folk))
-  Object.assign((globalThis as unknown as { engine: object }).engine, { phone: phoneOs, delivery: deliveryCtrl, interiors: interiorSys })
+  Object.assign((globalThis as unknown as { engine: object }).engine, { phone: phoneOs, delivery: deliveryCtrl, interiors: interiorSys, walkIn: walkInSys })
   if (!far) {
     controls.always('KeyP', (e) => {
       if (resetInProgress) return true
@@ -4162,7 +4267,7 @@ async function main() {
       return true
     })
   }
-  resetting.add(() => { carSummon.clear(); if (interiorSys?.active) interiorSys.exit(); telemetry?.edit({ op: 'reset' }) })
+  resetting.add(() => { carSummon.clear(); if (interiorSys?.active) interiorSys.exit(); walkInSys?.reset(); telemetry?.edit({ op: 'reset' }) })
   // Black-box gameplay flight recorder & passive anomaly watchers + F8 / /bug feedback UI (#64).
   telemetry = createRecorder({
     build: 'city-4',
