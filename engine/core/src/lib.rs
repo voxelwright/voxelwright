@@ -193,10 +193,12 @@ struct Instance {
     /// Reusable output & column scratch for `rubble_tile` (#332).
     rubble_heights: Vec<f32>,
     rubble_cols: Vec<RubbleCol>,
+    /// Reusable solidity output buffer for `world_solid_box` (32 KB for a 32³ smoke grid).
+    solid_box: Vec<u8>,
 }
 
 thread_local! {
-    static INSTANCE: RefCell<Instance> = RefCell::new(Instance { scratch: Scratch::new(), tree: Vec::new(), edits: Vec::new(), out: [0; 4], merged: Vec::new(), bodies: None, finer: Vec::new(), finer_of: None, fine_buf: fine::FineBuf::new(), sports: None, nav: nav::NavWorld::new(), keep_limit: None, budget: None, rubble_heights: Vec::new(), rubble_cols: Vec::new() });
+    static INSTANCE: RefCell<Instance> = RefCell::new(Instance { scratch: Scratch::new(), tree: Vec::new(), edits: Vec::new(), out: [0; 4], merged: Vec::new(), bodies: None, finer: Vec::new(), finer_of: None, fine_buf: fine::FineBuf::new(), sports: None, nav: nav::NavWorld::new(), keep_limit: None, budget: None, rubble_heights: Vec::new(), rubble_cols: Vec::new(), solid_box: Vec::new() });
 }
 
 /// What a cell of a material weighs against water, set from outside while the core runs (#264: a kernel table as
@@ -672,6 +674,26 @@ pub extern "C" fn bodies_burning() -> usize {
 #[unsafe(no_mangle)]
 pub extern "C" fn world_kind(x: i32, y: i32, z: i32) -> u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).ground.kind(x, y, z) as u32)
+}
+
+/// Whether a cell of the world is solid (`1`) or air (`0`), edits and all, without allocating 512 KB `Ground::kept` sectors.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_solid(x: i32, y: i32, z: i32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).ground.solid(x, y, z) as u32)
+}
+
+/// Samples a 3D strided grid of solidity flags (`0`/`1`) at `(ox + ix * step, oy + iy * step, oz + iz * step)`
+/// laid out as `ix + nx * (iz + nz * iy)`, returning the byte pointer (or null on invalid/empty bounds).
+#[unsafe(no_mangle)]
+pub extern "C" fn world_solid_box(ox: i32, oy: i32, oz: i32, step: i32, nx: u32, ny: u32, nz: u32) -> *const u8 {
+    INSTANCE.with_borrow_mut(|i| {
+        if i.bodies.is_none() {
+            let _ = moving(i);
+        }
+        let bodies = i.bodies.as_mut().unwrap();
+        bodies.ground.sample_solid_box(ox, oy, oz, step, nx as usize, ny as usize, nz as usize, &mut i.solid_box);
+        if i.solid_box.is_empty() { std::ptr::null() } else { i.solid_box.as_ptr() }
+    })
 }
 
 /// Top solid cell + 1 at or below `y` within `depth` cells (edits and all), or `i32::MIN` if none.

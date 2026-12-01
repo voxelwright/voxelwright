@@ -9,10 +9,10 @@ import { LIGHT_EXTRA, LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsEval, type L
 import { crashOpening } from './crash-opening.ts'
 import type { Piece } from './pieces.ts'
 import { deformPointCpu, type DeformState } from './deform.ts'
-import { SmokeGrid, SMOKE_CELL_SIZE, type SmokeBounds, type SolidSampler } from './smoke-grid.ts'
+import { SmokeGrid, SMOKE_CELL_SIZE, SMOKE_GRID_SIZE, type SmokeBounds, type SolidBoxSampler, type SolidSampler } from './smoke-grid.ts'
 import { createBillows, type Billows } from './billows.ts'
 
-export { SmokeGrid, SMOKE_CELL_SIZE, type SmokeBounds, type SolidSampler }
+export { SmokeGrid, SMOKE_CELL_SIZE, type SmokeBounds, type SolidBoxSampler, type SolidSampler }
 export type { Billows }
 
 type Point = [number, number, number]
@@ -352,8 +352,8 @@ export interface Puffs {
   engine(at: readonly [number, number, number], level: number, dt: number, out?: readonly [number, number, number]): void
   /** Incandescent molten sparks and heat glow for lightsaber cuts, parry clashes, and plasma slag (#166). */
   emitMoltenSparks(at: readonly [number, number, number], count?: number, dir?: readonly [number, number, number], colour?: readonly [number, number, number]): void
-  /** Attaches (or clears) a voxel solidity sampler to drive room-colliding 32^3 volumetric smoke advection (#166). */
-  setSolidSampler(isSolid: SolidSampler | null): void
+  /** Attaches (or clears) a voxel solidity sampler (and optional bulk box sampler) to drive room-colliding 32^3 volumetric smoke advection (#166). */
+  setSolidSampler(isSolid: SolidSampler | null, boxSampler?: SolidBoxSampler | null): void
   /** Resamples obstacle cells in the volumetric smoke grid (e.g. after a blast opens a wall or window). */
   refreshSmokeSolids(bounds?: SmokeBounds): void
   /** Direct access to the internal 32^3 `SmokeGrid` when a solid sampler is attached (null otherwise). */
@@ -466,7 +466,17 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
   let next = 0, lasting = 0, live = 0, flamePhase = 0, smokeAcc = 0
   let sun: readonly number[] = [0.52, 0.62, 0.59], sunLength = Math.hypot(sun[0], sun[1], sun[2]), day = 1
   let solidSampler: SolidSampler | null = null
+  let solidBoxSampler: SolidBoxSampler | null = null
   let grid: SmokeGrid | null = null
+  const GRID_SPAN = SMOKE_GRID_SIZE * SMOKE_CELL_SIZE
+  const GRID_HALF = GRID_SPAN >> 1
+  const GRID_MARGIN = SMOKE_CELL_SIZE * 2
+  const MAX_GRID_VIEW_DIST = 480
+  const CLEAR_GRID_VIEW_DIST = 640
+  const lastEye = new Float64Array(3)
+  let hasEye = false
+  let recenterEpoch = 0
+  let lastRecenterEpoch = -1
 
   const rnd = (lo: number, hi: number) => lo + Math.random() * (hi - lo)
   const cellSeed = (wx: number, wy: number, wz: number): number => {
@@ -477,14 +487,41 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
     return (h >>> 0) & 65535
   }
   let gridSolidsStale = false
-  const feedGrid = (at: readonly [number, number, number], density: number, temp: number, vy = 0) => {
+  const feedGrid = (at: readonly [number, number, number], density: number, temp: number, vy = 0, forceClaim = false) => {
     if (!grid || !solidSampler) return
-    if (!grid.isInitialized || grid.activeCount === 0) {
-      grid.recenter(at[0], at[1], at[2], solidSampler)
-      if (gridSolidsStale) {
-        grid.refreshSolids(solidSampler)
-        gridSolidsStale = false
+    if (
+      hasEye &&
+      (Math.abs(at[0] - lastEye[0]) > MAX_GRID_VIEW_DIST ||
+        Math.abs(at[1] - lastEye[1]) > MAX_GRID_VIEW_DIST ||
+        Math.abs(at[2] - lastEye[2]) > MAX_GRID_VIEW_DIST)
+    ) {
+      return
+    }
+    const inside =
+      grid.isInitialized &&
+      at[0] >= grid.originX + GRID_MARGIN &&
+      at[0] < grid.originX + GRID_SPAN - GRID_MARGIN &&
+      at[1] >= grid.originY + GRID_MARGIN &&
+      at[1] < grid.originY + GRID_SPAN - GRID_MARGIN &&
+      at[2] >= grid.originZ + GRID_MARGIN &&
+      at[2] < grid.originZ + GRID_SPAN - GRID_MARGIN
+    const box = solidBoxSampler ?? undefined
+    if (!grid.isInitialized || (!inside && (grid.activeCount === 0 || forceClaim))) {
+      if (!grid.isInitialized || lastRecenterEpoch !== recenterEpoch) {
+        const wasInit = grid.isInitialized
+        const prevOx = grid.originX, prevOy = grid.originY, prevOz = grid.originZ
+        lastRecenterEpoch = recenterEpoch
+        grid.recenter(at[0], at[1], at[2], solidSampler, box)
+        if (gridSolidsStale) {
+          if (wasInit && grid.originX === prevOx && grid.originY === prevOy && grid.originZ === prevOz) {
+            grid.refreshSolids(solidSampler, undefined, box)
+          }
+          gridSolidsStale = false
+        }
       }
+    } else if (gridSolidsStale) {
+      grid.refreshSolids(solidSampler, undefined, box)
+      gridSolidsStale = false
     }
     grid.inject(at[0], at[1], at[2], density, temp, 0, vy, 0)
   }
@@ -514,8 +551,9 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
     set billowsEnabled(on: boolean) { billowsEnabled = on },
     get clock() { return billowsInst.clock },
     setClock(t) { billowsInst.setClock(t) },
-    setSolidSampler(isSolid) {
+    setSolidSampler(isSolid, boxSampler) {
       solidSampler = isSolid
+      solidBoxSampler = isSolid ? (boxSampler ?? null) : null
       if (isSolid) {
         if (!grid) grid = new SmokeGrid()
       } else {
@@ -524,7 +562,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
     },
     refreshSmokeSolids(bounds) {
       if (grid && solidSampler && grid.isInitialized) {
-        if (grid.activeCount > 0) grid.refreshSolids(solidSampler, bounds)
+        if (grid.activeCount > 0) grid.refreshSolids(solidSampler, bounds, solidBoxSampler ?? undefined)
         else gridSolidsStale = true
       }
     },
@@ -604,7 +642,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         const pale = rnd(0.5, 0.62)
         puff(at, r * 1.2, rnd(4, 14), rnd(4, 10), { size: r * rnd(3, 4.4), grow: r * 0.12, life: rnd(70, 110), heat: 0, cool: 0, rise: 4, drag: 6, colour: [pale, pale * 0.97, pale * 0.92], cover: 0.3 })
       }
-      feedGrid(at, Math.min(2.4, 0.75 + r * 0.08), 2.2, 18)
+      feedGrid(at, Math.min(2.4, 0.75 + r * 0.08), 2.2, 18, true)
       billowsInst.spawnBlast(at, r)
     },
     dust(at, radius, count, colour) {
@@ -799,16 +837,28 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         size[i] = Math.max(0.05, size[i] + grow[i] * dt)
         heat[i] = Math.max(0, heat[i] - cool[i] * dt)
       }
+      recenterEpoch++
       if (grid && solidSampler) grid.step(dt, 6, 0)
       billowsInst.step(dt)
     },
     draw(encoder, to, view) {
+      lastEye[0] = view.eye[0]; lastEye[1] = view.eye[1]; lastEye[2] = view.eye[2]
+      hasEye = true
       // Solid depth-tested explosion billows & close-range 3D flame tongues render before transparent puffs.
       if (billowsEnabled && billowsInst.hasWork(view.eye)) {
         billowsInst.draw(encoder, to, view, sun, day)
       }
+      if (grid && grid.isInitialized && grid.activeCount > 0) {
+        const cx = grid.originX + GRID_HALF, cy = grid.originY + GRID_HALF, cz = grid.originZ + GRID_HALF
+        if (
+          Math.abs(view.eye[0] - cx) > CLEAR_GRID_VIEW_DIST ||
+          Math.abs(view.eye[1] - cy) > CLEAR_GRID_VIEW_DIST ||
+          Math.abs(view.eye[2] - cz) > CLEAR_GRID_VIEW_DIST
+        ) {
+          grid.clear()
+        }
+      }
       const gridActive = !!grid && grid.activeCount > 0
-      if (gridActive && solidSampler) grid!.recenter(view.eye[0], view.eye[1], view.eye[2], solidSampler)
       if (!live && !gridActive) return
       const anchor = view.eye.map((e) => Math.floor(e / 64) * 64)
       // The furthest first: each covers what is behind it.
