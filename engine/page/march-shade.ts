@@ -9,6 +9,7 @@
 // Enables WGSL shader-f16 when gpu.canF16 is supported to cut VGPR footprint on Apple Silicon Metal.
 import type { World } from './world.ts'
 import { MARKS } from './marks.ts'
+import { BROADWAY_WGSL } from './broadway-wgsl.ts'
 import { CLUSTER_LIGHTS_WGSL, LOCAL_LIGHTS_STRUCT, clusterLightsBindings, localLightsEval } from './lights.ts'
 import { DYNAMIC_SHADOW_WGSL, dynamicShadowBindings } from './dynamic-shadows.ts'
 import { SKY_LUT_WGSL, skyLutBindings } from './sky-lut.ts'
@@ -80,6 +81,7 @@ struct ShadeExtra {
 @group(0) @binding(4) var sunMap: texture_2d_array<f32>;
 @group(0) @binding(5) var screen: texture_2d<f32>;
 ${world.options.surveyedWalls ? MARKS : ''}
+${world.options.surveyedWalls ? BROADWAY_WGSL : ''}
 ${LOCAL_LIGHTS_STRUCT}
 @group(0) @binding(7) var<uniform> localLights: LocalLights;
 @group(1) @binding(0) var vis0Tex: texture_2d<u32>;
@@ -942,7 +944,16 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   if (AUTOTILE && !slope && faced && hit.level == 0u) { albedo = autotile(albedo, paintKind, hit.cell, hit.level, n, qc, 1.0 / (max(hit.t, 1.0) * g.pixel)); }
   if (seawallWater) { albedo *= 0.84; }
   if ((hit.kind & 16u) != 0u) { albedo = max(albedo, vec3f(0.16)); }
-  ${world.options.surveyedWalls ? 'if (stuff == 6u) { albedo = marked(albedo, ro, rd, hit.t); }' : ''}
+  var bwRough = 0.0;
+  var bwSmooth = false;
+  var bwAo = 1.0;
+  var bwEmit = 0.0;
+  ${world.options.surveyedWalls ? `let bw = bwSurface(albedo, n, stuff, ro, rd, hit.t, p.y - g.sea, hit.level);
+  albedo = bw.albedo;
+  if (bw.smoothed) { n = bw.n; face = n; slope = true; at = p + n * (1.5 / lvh.scale); bwSmooth = true; bwAo = bw.ao; }
+  bwRough = bw.rough;
+  bwEmit = bw.emit;
+  if (stuff == 6u && !bw.skipMarks) { albedo = marked(albedo, ro, rd, hit.t); }` : ''}
   var direct = max(dot(n, g.sun), 0.0);
   if (shadows > 0u && direct > 0.0) {
     var sunny = -1.0;
@@ -963,7 +974,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     }
     var sunVis = max(sunny, 0.0);
     if (sunVis > 0.001 && shadeExtra.atmoInfo.z > 0.5) {
-      let dynVis = sampleDynamicSunShadow(p + shadeExtra.anchorInfo.xyz, n);
+      let dynVis = sampleDynamicSunShadow(select(p, at, bwSmooth) + shadeExtra.anchorInfo.xyz, n);
       sunVis = min(sunVis, dynVis);
     }
     direct *= sunVis;
@@ -975,7 +986,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   if (USE_GTAO) {
     if (shadows == 1u && (g.flags & 32u) == 0u && stuff != 5u && stuff != 15u) {
       let linZ = max(hit.t * dot(rd, g.forward), NEAR);
-      let ao = sampleGtao(px, linZ);
+      let ao = select(sampleGtao(px, linZ), bwAo, bwSmooth);
       ambientAo = max(gtaoMultiBounce(ao, albedo), vec3f(0.16));
       specAo = mix(ao, 1.0, 0.25);
     }
@@ -984,15 +995,15 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       let o = openness(p, hit.n, hit, ground && hit.n.y > 0.5);
       directOpen = mix(1.0, 0.1 + 0.9 * o * o, clamp(wide - 1.5, 0.0, 1.0));
     }
-    ambientAo = vec3f(directOpen);
-    specAo = directOpen;
+    ambientAo = vec3f(select(directOpen, bwAo, bwSmooth));
+    specAo = select(directOpen, bwAo, bwSmooth);
   }
   let ci = select((hit.kind >> 8u) & 255u, 0u, seawallWater);
   let sign = stuff == 15u && ci != 46u;
-  let surfRough = select(m.rough, min(m.rough, 0.22), (hit.kind & 128u) != 0u);
+  let surfRough = select(select(m.rough, min(m.rough, bwRough), bwRough > 0.0), min(m.rough, 0.22), (hit.kind & 128u) != 0u);
   let surfMet = select(m.metallic, max(m.metallic, 0.65), stuff == 12u && (((hit.kind & 128u) != 0u) || ci == 0u));
   let linZPrimary = max(hit.t * dot(rd, g.forward), NEAR);
-  if (USE_GI && shadows > 0u && (g.flags & 32u) == 0u && stuff != 5u && stuff != 15u && shadeExtra.moonshotInfo.z > 0.001) {
+  if (USE_GI && !bwSmooth && shadows > 0u && (g.flags & 32u) == 0u && stuff != 5u && stuff != 15u && shadeExtra.moonshotInfo.z > 0.001) {
     let giMix = 1.0 - smoothstep(3200.0, 3900.0, hit.t);
     if (giMix > 0.001) {
       let giRaw = sampleHalfBilateral(giTex, px, n, linZPrimary);
@@ -1002,7 +1013,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       ambientAo = mix(ambientAo, mix(vec3f(1.0), ambientAo, 0.76), giMix);
     }
   }
-  ${useF16 ? 'var col = vec3<f16>(min(max(shadePbrAo(albedo, n, rd, g.sun, direct, directOpen, ambientAo, specAo, surfRough, select(m.glow, 0.0, sign), surfMet), vec3f(0.0)), vec3f(60000.0)));' : 'var col = shadePbrAo(albedo, n, rd, g.sun, direct, directOpen, ambientAo, specAo, surfRough, select(m.glow, 0.0, sign), surfMet);'}
+  ${useF16 ? 'var col = vec3<f16>(min(max(shadePbrAo(albedo, n, rd, g.sun, direct, directOpen, ambientAo, specAo, surfRough, max(select(m.glow, 0.0, sign), bwEmit), surfMet), vec3f(0.0)), vec3f(60000.0)));' : 'var col = shadePbrAo(albedo, n, rd, g.sun, direct, directOpen, ambientAo, specAo, surfRough, max(select(m.glow, 0.0, sign), bwEmit), surfMet);'}
   giOverride = vec4f(0.0);
   var outAlpha = 1.0;
   let portalOn = g.portal.z > g.portal.x && g.air.z > 0.0;
@@ -1105,7 +1116,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     ${useF16 ? 'col += vec3<f16>(min(max(nightAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += nightAdd;'}
   }
   if (NIGHT && stuff != 5u) {
-    if (USE_RESTIR) {
+    if (USE_RESTIR && !bwSmooth) {
       if (shadeExtra.anchorInfo.w < 0.5 && shadeExtra.moonshotInfo.w > 0.5 && hit.t < 4000.0) {
         let rs = sampleHalfBilateral(restirTex, px, n, linZPrimary);
         let diffIrr = max(rs.rgb, vec3f(0.0));
@@ -1121,12 +1132,12 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       if (shadeExtra.anchorInfo.w < 0.5 && clusterParams.counts.x > 0u && hit.t < 4000.0) {
         let wetSurf = select(0.0, 1.0, (stuff == 6u || stuff == 7u) && n.y > 0.5);
         let linZ = max(hit.t * dot(rd, g.forward), NEAR);
-        let localAdd = evalClusteredLocalLights(p, n, rd, albedo, surfRough, 0.0, wetSurf, shadows == 1u, hit.t, screenUv, linZ);
+        let localAdd = evalClusteredLocalLights(select(p, at, bwSmooth), n, rd, albedo, surfRough, 0.0, wetSurf, shadows == 1u && !bwSmooth, hit.t, screenUv, linZ);
         ${useF16 ? 'col += vec3<f16>(min(max(localAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += localAdd;'}
       }
     } else if (shadeExtra.anchorInfo.w < 0.5 && localLights.info.x > 0u && hit.t < 1600.0) {
       let wetSurf = select(0.0, 1.0, (stuff == 6u || stuff == 7u) && n.y > 0.5);
-      let localAdd = evalLocalLights(p, n, rd, albedo, surfRough, 0.0, wetSurf, shadows == 1u, hit.t);
+      let localAdd = evalLocalLights(select(p, at, bwSmooth), n, rd, albedo, surfRough, 0.0, wetSurf, shadows == 1u && !bwSmooth, hit.t);
       ${useF16 ? 'col += vec3<f16>(min(max(localAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += localAdd;'}
     }
   }

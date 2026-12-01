@@ -3666,12 +3666,15 @@ fn fast_solid_check(packs: &[Pack], x: i32, y: i32, z: i32) -> Option<bool> {
 /// Fast single-cell kind query for unedited Bay columns (#73). Uses a 2048-entry direct-mapped cache for open columns
 /// and upper-air bounds across non-bridge columns, skips kerb SDF above ground+kerb, and fast-checks open air above roofs/fixtures.
 pub fn kind_single(x: i32, y: i32, z: i32) -> Kind {
-    if let Some(tk) = broadway_tunnel_at(x, y, z, 1) {
-        return tk;
+    let in_tunnel = near_broadway_tunnel(x, z);
+    if in_tunnel {
+        let g = PACKS.with_borrow(|packs| pick(packs, x, z, 1).map(|p| p.ground_height(x, z)));
+        if let Some(tk) = broadway_tunnel_at(x, y, z, 1, g) {
+            return tk;
+        }
     }
     let epoch = PACK_GEN.get();
     let idx = ((x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize) & 2047;
-    let in_tunnel = near_broadway_tunnel(x, z);
     let cached = if in_tunnel {
         None
     } else {
@@ -3791,12 +3794,16 @@ pub(crate) fn nav_barrier_column(x: i32, z: i32, y_hi: i32) -> u8 {
 /// debris never build 262k-cell sectors or pay full `column()` cost in open air or underground.
 #[inline]
 pub fn solid_single(x: i32, y: i32, z: i32) -> bool {
-    if let Some(tk) = broadway_tunnel_at(x, y, z, 1) {
-        return tk != 0;
+    let in_tunnel = near_broadway_tunnel(x, z);
+    if in_tunnel {
+        let g = PACKS.with_borrow(|packs| pick(packs, x, z, 1).map(|p| p.ground_height(x, z)));
+        if let Some(tk) = broadway_tunnel_at(x, y, z, 1, g) {
+            return tk != 0;
+        }
     }
     let epoch = PACK_GEN.get();
     let idx = ((x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize) & 2047;
-    let cached = if near_broadway_tunnel(x, z) {
+    let cached = if in_tunnel {
         None
     } else {
         SOLID_CACHE.with_borrow(|cache| {
@@ -4294,17 +4301,22 @@ const BW_LEN: f32 = 5_838.302;
 const BW_CROWN: i32 = 48;  // 4.8 m clear arch/ceiling height above floor_g
 const BW_EAST_H: i32 = 69; // 395 + 69 = 464 (1490 Mason St 2nd-floor cornice beltline)
 const BW_WEST_H: i32 = 87; // 545 + 87 = 632 (1200 Broadway 2nd-floor cornice beltline)
-// World-space bounding box of the full corridor + margin for O(1) rejection across the rest of SF.
-const BW_X0: i32 = 512_380;
-const BW_X1: i32 = 518_460;
-const BW_Z0: i32 = 665_010;
-const BW_Z1: i32 = 666_350;
+// World-space bounding box of the full corridor + East/West approach plazas for O(1) rejection across SF.
+const BW_X0: i32 = 512_180;
+const BW_X1: i32 = 518_600;
+const BW_Z0: i32 = 664_950;
+const BW_Z1: i32 = 666_420;
+
+#[inline]
+fn broadway_local_f(xf: f32, zf: f32) -> (f32, f32) {
+    let dx = xf - BW_PX_F;
+    let dz = zf - BW_PZ_F;
+    (dx * BW_UX + dz * BW_UZ, dx * BW_VX + dz * BW_VZ)
+}
 
 #[inline]
 fn broadway_local(x: i32, z: i32) -> (f32, f32) {
-    let dx = (x - BW_PX_I) as f32 + (0.5 - BW_PX_F);
-    let dz = (z - BW_PZ_I) as f32 + (0.5 - BW_PZ_F);
-    (dx * BW_UX + dz * BW_UZ, dx * BW_VX + dz * BW_VZ)
+    broadway_local_f((x - BW_PX_I) as f32 + 0.5, (z - BW_PZ_I) as f32 + 0.5)
 }
 
 #[inline]
@@ -4350,7 +4362,7 @@ fn near_broadway_tunnel(x: i32, z: i32) -> bool {
         return false;
     }
     let (d, w) = broadway_local(x, z);
-    (-12.0..=BW_LEN + 12.0).contains(&d) && (-112.0..=136.0).contains(&w)
+    (-210.0..=BW_LEN + 260.0).contains(&d) && (-114.0..=136.0).contains(&w)
 }
 
 #[inline]
@@ -4367,7 +4379,20 @@ fn sector_near_broadway_tunnel(x_min: i32, z_min: i32, x_max: i32, z_max: i32) -
         w_lo = w_lo.min(w);
         w_hi = w_hi.max(w);
     }
-    d_hi >= -12.0 && d_lo <= BW_LEN + 12.0 && w_hi >= -112.0 && w_lo <= 136.0
+    d_hi >= -210.0 && d_lo <= BW_LEN + 260.0 && w_hi >= -114.0 && w_lo <= 136.0
+}
+
+/// Half-width of the raised concrete central median island extending 13.5 m outside each Broadway portal.
+#[inline]
+fn broadway_median_half(dist_out: f32, base_half: f32) -> f32 {
+    if dist_out < 0.0 || dist_out > 135.0 {
+        return -1.0;
+    }
+    if dist_out <= 110.0 {
+        base_half
+    } else {
+        base_half * ((135.0 - dist_out) / 25.0).sqrt()
+    }
 }
 
 #[inline]
@@ -4387,73 +4412,666 @@ fn broadway_tunnel_surface_y(x: i32, z: i32) -> i32 {
     (broadway_floor_y(d) + 0.5).floor() as i32 + 1
 }
 
-/// Dark weathered concrete tunnel roadbed with built-in painted lane markings (using `CONCRETE` rather than
-/// `ASPHALT` so 2D surface cross-street & cable-car marks in `marks.ts` never project onto the underground roadway).
+/// Bare dark concrete roadbed inside the Broadway Tunnel (immune to 2D surface `marks.ts` bleed; crisp
+/// anti-aliased lane markings, yellow/white edge stripes, and tire tracks are shaded analytically in `march-shade.ts`).
 #[inline]
 fn broadway_road_kind(d: f32, u_bore: f32, bore_half: f32, size: i32) -> Kind {
-    if d >= 4.0 && d <= BW_LEN - 4.0 {
-        let di = d as i32;
-        if size == 1 && u_bore >= bore_half - 9.0 && u_bore < bore_half - 7.8 && di.rem_euclid(120) < 6 {
-            return kind(STEEL, grey(11));
-        }
-        if u_bore >= -bore_half + 5.0 && u_bore <= -bore_half + 6.4 {
-            return kind(CONCRETE, colour(4, 4));
-        }
-        if u_bore >= bore_half - 10.6 && u_bore <= bore_half - 9.2 {
-            return kind(CONCRETE, grey(1));
-        }
-        if u_bore >= -2.7 && u_bore <= -1.3 && di.rem_euclid(120) < 35 {
-            return kind(CONCRETE, grey(1));
-        }
-        if (u_bore + 11.0).abs() < 3.5 || (u_bore - 7.0).abs() < 3.5 {
-            return kind(CONCRETE, grey(11));
-        }
+    if size == 1 && (4.0..=BW_LEN - 4.0).contains(&d)
+        && u_bore >= bore_half - 9.0 && u_bore < bore_half - 7.8
+        && (d as i32).rem_euclid(120) < 6
+    {
+        return kind(STEEL, grey(11));
     }
     kind(CONCRETE, grey(10))
 }
 
-/// Quarter-cell (2.5 cm) smooth roadbed grading along the Broadway Tunnel's 3.15% slope so cars ride without
-/// 10 cm voxel stair-steps (#352). Mirrors `grade_rows` / `bridges::grade_rows`.
-fn tunnel_grade_rows(x: i32, z: i32, low_y: i32, rows: &mut Vec<Run>) {
+/// Smooth blended roadway elevation across the Broadway Tunnel and both approach plazas:
+/// flush at 395 / 545 near the portals and C1-blended into the continuous bilinear street height `ground_f`
+/// at the outer East (-200..-30) and West (+170..+245, road only) edges so there is never a cliff step.
+#[inline]
+fn broadway_approach_y(d: f32, w: f32, ground_f: Option<f32>) -> f32 {
+    if d < 0.0 {
+        if let Some(g) = ground_f {
+            let t = ((-d - 30.0) / 170.0).clamp(0.0, 1.0);
+            let s = t * t * (3.0 - 2.0 * t);
+            return 395.0 * (1.0 - s) + g * s;
+        }
+        return 395.0;
+    }
+    if d > BW_LEN {
+        if w.abs() < 74.0 {
+            if let Some(g) = ground_f {
+                let t = (((d - BW_LEN) - 170.0) / 75.0).clamp(0.0, 1.0);
+                let s = t * t * (3.0 - 2.0 * t);
+                return 545.0 * (1.0 - s) + g * s;
+            }
+        }
+        return 545.0;
+    }
+    broadway_floor_y(d)
+}
+
+/// Quarter-cell (2.5 cm) smooth roadbed & curb grading + razor-straight diagonal curbs, walls, cornice haunches,
+/// transverse ceiling beams, overhead luminaires, portal arches, approach medians, wing-walls, and retaining walls (#352).
+fn tunnel_fine_rows(x: i32, z: i32, low_y: i32, ground_f: f32, rows: &mut Vec<Run>) {
     if x < BW_X0 || x > BW_X1 || z < BW_Z0 || z > BW_Z1 {
         return;
     }
     let (d, w) = broadway_local(x, z);
-    if !(0.0..=BW_LEN).contains(&d) {
+    if !(-205.0..=BW_LEN + 250.0).contains(&d) || !(-106.0..=128.0).contains(&w) {
+        return;
+    }
+    let y_hi = low_y + SIDE as i32;
+    let fy = broadway_approach_y(d, w, Some(ground_f));
+    let floor_g = (fy + 0.5).floor() as i32;
+    if floor_g - 2 >= y_hi || floor_g + 112 < low_y {
         return;
     }
     let (bore_off, bore_half) = broadway_bore_dims(d);
     let u_bore = w.abs() - bore_off;
-    // Grade only the drivable carriageway between the inner safety curb and outer pedestrian walkway.
-    if u_bore <= -bore_half + 4.0 || u_bore >= bore_half - 8.0 {
-        return;
+    let lw = u_bore.abs();
+    let bx = (x - BW_PX_I) as f32;
+    let bz = (z - BW_PZ_I) as f32;
+
+    // Helper: emit a quarter-cell (2.5 cm) vertical ramp cell so sloped roadbeds, curbs, and walkways climb smoothly without 10 cm jumps.
+    let emit_ramp = |rows: &mut Vec<Run>, top_f: f32, coarse_top: i32, surf_kind: Kind| {
+        let top4 = ((top_f + 1.0) * 4.0).round() as i32;
+        let y = top4.div_euclid(4);
+        let fill = top4.rem_euclid(4);
+        if fill != 0 && y >= low_y && y < y_hi {
+            let (lo, hi, k) = if y <= coarse_top { (fill, 4, 0) } else { (0, fill, surf_kind) };
+            for sy in lo..hi {
+                for sz in 0..4 {
+                    rows.push(Run { x0: x * 4, x1: x * 4 + 4, y: y * 4 + sy, z: z * 4 + sz, kind: k });
+                }
+            }
+        }
+    };
+
+    // 1. Quarter-cell vertical roadbed & curb/walkway ramps (2.5 cm continuous grade inside bores & on blended approaches).
+    let in_bore_road = (0.0..=BW_LEN).contains(&d) && u_bore > -bore_half + 4.0 && u_bore < bore_half - 8.0;
+    let in_east_road = (-205.0..-3.0).contains(&d) && w.abs() < 78.0 && w.abs() > broadway_median_half(-d, 10.0) + 0.5;
+    let in_west_road = (BW_LEN + 3.0..=BW_LEN + 250.0).contains(&d) && w.abs() < 74.0 && w.abs() > broadway_median_half(d - BW_LEN, 9.0) + 0.5;
+    if in_bore_road {
+        emit_ramp(rows, fy, floor_g, broadway_road_kind(d, u_bore, bore_half, 1));
+    } else if in_east_road || in_west_road {
+        emit_ramp(rows, fy, floor_g, kind(ASPHALT, OWN));
+    } else if (14.5..=BW_LEN - 14.5).contains(&d) {
+        if u_bore > -bore_half + 0.8 && u_bore <= -bore_half + 3.2 {
+            let k = if u_bore >= -bore_half + 2.8 { kind(CONCRETE, colour(4, 3)) } else { kind(CONCRETE, grey(4)) };
+            emit_ramp(rows, fy + 3.0, floor_g + 3, k);
+        } else if u_bore >= bore_half - 7.2 && u_bore < bore_half - 0.8 {
+            let k = if u_bore <= bore_half - 6.6 { kind(CONCRETE, colour(4, 3)) } else { kind(CONCRETE, grey(3)) };
+            emit_ramp(rows, fy + 5.0, floor_g + 5, k);
+        }
     }
-    let fy = broadway_floor_y(d);
-    let floor_g = (fy + 0.5).floor() as i32;
-    let top4 = ((fy + 1.0) * 4.0).round() as i32;
-    let y = top4.div_euclid(4);
-    let fill = top4.rem_euclid(4);
-    if fill == 0 || y < low_y || y >= low_y + SIDE as i32 {
-        return;
+
+    // Helper: emit 4x4 XZ sub-cell column runs over y_a..=y_b where mask bit selects kind_in vs kind_out.
+    let emit_xz_mask = |rows: &mut Vec<Run>, mask: [u8; 4], y_a: i32, y_b: i32, kind_at_y: &dyn Fn(i32) -> (Kind, Kind, Kind)| {
+        let ya = y_a.max(low_y);
+        let yb = y_b.min(y_hi - 1);
+        if ya > yb {
+            return;
+        }
+        let all0 = mask.iter().all(|&m| m == 0);
+        let all1 = mask.iter().all(|&m| m == 0x0f);
+        if all0 || all1 {
+            return;
+        }
+        for y in ya..=yb {
+            let (k_in, k_out, coarse) = kind_at_y(y);
+            if k_in == k_out {
+                continue;
+            }
+            for sz in 0..4usize {
+                let bits = mask[sz];
+                let mut sx = 0usize;
+                while sx < 4 {
+                    let inside = (bits >> sx) & 1 != 0;
+                    let want = if inside { k_in } else { k_out };
+                    let start = sx;
+                    sx += 1;
+                    while sx < 4 && (((bits >> sx) & 1 != 0) == inside) {
+                        sx += 1;
+                    }
+                    if want == coarse {
+                        continue;
+                    }
+                    for sy in 0..4 {
+                        rows.push(Run { x0: x * 4 + start as i32, x1: x * 4 + sx as i32, y: y * 4 + sy, z: z * 4 + sz as i32, kind: want });
+                    }
+                }
+            }
+        }
+    };
+
+    // 2. Interior diagonal boundaries at 2.5 cm precision (inner curb, outer walkway, walls, cornice haunch, beams, luminaires).
+    if (14.5..=BW_LEN - 14.5).contains(&d) {
+        let on_inner_curb = (u_bore - (-bore_half + 4.0)).abs() < 0.78;
+        let on_outer_walk = (u_bore - (bore_half - 8.0)).abs() < 0.78;
+        let on_wall = (lw - bore_half).abs() < 0.78;
+        let on_cornice = (lw - (bore_half - 4.0)).abs() < 0.78;
+        let dm60 = d.rem_euclid(60.0);
+        let on_beam = (24.0..=BW_LEN - 24.0).contains(&d) && lw < bore_half - 4.5 && (dm60 < 1.2 || (dm60 - 4.0).abs() < 1.0 || dm60 > 59.0);
+        let threshold = d <= 360.0 || d >= BW_LEN - 360.0;
+        let (l_per, l_a, l_b) = if threshold { (36.0f32, 0.0f32, 24.0f32) } else { (60.0f32, 18.0f32, 42.0f32) };
+        let ldm = d.rem_euclid(l_per);
+        let on_lamp_d = (ldm >= l_a - 0.9 && ldm <= l_b + 0.9) || (l_a == 0.0 && ldm >= l_per - 0.9);
+        let on_lamp = on_lamp_d && lw <= 4.3 && ((lw - 2.2).abs() < 0.78 || (lw - 3.4).abs() < 0.78 || (ldm - l_a).abs() < 0.9 || (ldm - l_b).abs() < 0.9 || (l_a == 0.0 && ldm >= l_per - 0.9));
+
+        if on_inner_curb || on_outer_walk || on_wall || on_cornice {
+            let mut m_ic = [0u8; 4];
+            let mut m_ow = [0u8; 4];
+            let mut m_wl = [0u8; 4];
+            let mut m_cn = [0u8; 4];
+            for sz in 0..4usize {
+                let zf = bz + (sz as f32 + 0.5) * 0.25;
+                for sx in 0..4usize {
+                    let xf = bx + (sx as f32 + 0.5) * 0.25;
+                    let (ds, ws) = broadway_local_f(xf, zf);
+                    let (bo, bh) = broadway_bore_dims(ds);
+                    let ub = ws.abs() - bo;
+                    if ub <= -bh + 4.0 { m_ic[sz] |= 1 << sx; }
+                    if ub >= bh - 8.0 { m_ow[sz] |= 1 << sx; }
+                    if ub.abs() >= bh { m_wl[sz] |= 1 << sx; }
+                    if ub.abs() >= bh - 4.0 { m_cn[sz] |= 1 << sx; }
+                }
+            }
+            if on_inner_curb {
+                // Continuous 2.5 cm vertical curb top + crisp 2.5 cm diagonal curb face.
+                let top4 = ((fy + 4.0) * 4.0).round() as i32;
+                let y_top = (top4 - 1).div_euclid(4);
+                let ya = (floor_g + 1).max(low_y);
+                let yb = y_top.max(floor_g + 3).min(y_hi - 1);
+                for y in ya..=yb {
+                    let coarse = broadway_tunnel_at(x, y, z, 1, Some(ground_f)).unwrap_or(0);
+                    let top_sub = (top4 - y * 4).clamp(0, 4);
+                    for sy in 0..4i32 {
+                        let k_in = if sy >= top_sub {
+                            0
+                        } else if y * 4 + sy >= top4 - 4 {
+                            kind(CONCRETE, colour(4, 3))
+                        } else {
+                            kind(CONCRETE, grey(6))
+                        };
+                        for sz in 0..4usize {
+                            let bits = m_ic[sz];
+                            let mut sx = 0usize;
+                            while sx < 4 {
+                                let inside = (bits >> sx) & 1 != 0;
+                                let want = if inside { k_in } else { 0 };
+                                let start = sx;
+                                sx += 1;
+                                while sx < 4 && (((bits >> sx) & 1 != 0) == inside) { sx += 1; }
+                                if want == coarse { continue; }
+                                rows.push(Run { x0: x * 4 + start as i32, x1: x * 4 + sx as i32, y: y * 4 + sy, z: z * 4 + sz as i32, kind: want });
+                            }
+                        }
+                    }
+                }
+            }
+            if on_outer_walk {
+                let top4 = ((fy + 6.0) * 4.0).round() as i32;
+                let y_top = (top4 - 1).div_euclid(4);
+                let ya = (floor_g + 1).max(low_y);
+                let yb = y_top.max(floor_g + 5).min(y_hi - 1);
+                for y in ya..=yb {
+                    let coarse = broadway_tunnel_at(x, y, z, 1, Some(ground_f)).unwrap_or(0);
+                    let top_sub = (top4 - y * 4).clamp(0, 4);
+                    for sy in 0..4i32 {
+                        let k_in = if sy >= top_sub {
+                            0
+                        } else if y * 4 + sy >= top4 - 4 {
+                            kind(CONCRETE, colour(4, 3))
+                        } else {
+                            kind(CONCRETE, grey(6))
+                        };
+                        for sz in 0..4usize {
+                            let bits = m_ow[sz];
+                            let mut sx = 0usize;
+                            while sx < 4 {
+                                let inside = (bits >> sx) & 1 != 0;
+                                let want = if inside { k_in } else { 0 };
+                                let start = sx;
+                                sx += 1;
+                                while sx < 4 && (((bits >> sx) & 1 != 0) == inside) { sx += 1; }
+                                if want == coarse { continue; }
+                                rows.push(Run { x0: x * 4 + start as i32, x1: x * 4 + sx as i32, y: y * 4 + sy, z: z * 4 + sz as i32, kind: want });
+                            }
+                        }
+                    }
+                }
+            }
+            if on_wall {
+                let cd = ((d + 450.0) / 900.0).floor() * 900.0;
+                let near_door = (600.0..=BW_LEN - 600.0).contains(&d) && u_bore < 0.0 && (d - cd).abs() <= 13.5;
+                if !near_door {
+                    let seam = (d as i32).rem_euclid(60) == 0;
+                    let dy_lo = if u_bore > 0.0 { 5 } else { 3 };
+                    emit_xz_mask(rows, m_wl, floor_g + dy_lo, floor_g + 43, &|y| {
+                        let dy = y - floor_g;
+                        let k_in = if dy <= 36 {
+                            if seam && dy >= 5 { kind(CONCRETE, grey(6)) }
+                            else if dy == 35 || dy == 36 { kind(CONCRETE, grey(7)) }
+                            else if (u_bore > 0.0 && dy <= 6) || (u_bore <= 0.0 && dy <= 4) { kind(CONCRETE, grey(9)) }
+                            else { kind(PLASTER, colour(3, 0)) }
+                        } else {
+                            kind(CONCRETE, grey(3))
+                        };
+                        (k_in, 0, broadway_tunnel_at(x, y, z, 1, Some(ground_f)).unwrap_or(0))
+                    });
+                }
+            }
+            if on_cornice {
+                let beam = (24.0..=BW_LEN - 24.0).contains(&d) && (d as i32).rem_euclid(60) < 4;
+                let dy_top = if beam { 45 } else { 47 };
+                emit_xz_mask(rows, m_cn, floor_g + 44, floor_g + dy_top, &|y| {
+                    (kind(CONCRETE, grey(5)), 0, broadway_tunnel_at(x, y, z, 1, Some(ground_f)).unwrap_or(0))
+                });
+            }
+        }
+
+        // Crisp 2.5 cm straight transverse 6 m concrete ceiling beams perpendicular to the tunnel axis.
+        if on_beam {
+            let mut m_bm = [0u8; 4];
+            for sz in 0..4usize {
+                let zf = bz + (sz as f32 + 0.5) * 0.25;
+                for sx in 0..4usize {
+                    let xf = bx + (sx as f32 + 0.5) * 0.25;
+                    let (ds, _) = broadway_local_f(xf, zf);
+                    if ds.rem_euclid(60.0) < 4.0 { m_bm[sz] |= 1 << sx; }
+                }
+            }
+            emit_xz_mask(rows, m_bm, floor_g + BW_CROWN - 2, floor_g + BW_CROWN - 1, &|y| {
+                (kind(CONCRETE, grey(5)), 0, broadway_tunnel_at(x, y, z, 1, Some(ground_f)).unwrap_or(0))
+            });
+        }
+
+        // Laser-straight 2.5 cm overhead linear luminaire tubes & anodized bezels (both lateral edges & start/end caps).
+        let y_lamp = floor_g + BW_CROWN - 1;
+        if on_lamp && y_lamp >= low_y && y_lamp < y_hi {
+            let coarse = broadway_tunnel_at(x, y_lamp, z, 1, Some(ground_f)).unwrap_or(0);
+            let mut any_diff = false;
+            let mut grid = [[0u16; 4]; 4];
+            for sz in 0..4usize {
+                let zf = bz + (sz as f32 + 0.5) * 0.25;
+                for sx in 0..4usize {
+                    let xf = bx + (sx as f32 + 0.5) * 0.25;
+                    let (ds, ws) = broadway_local_f(xf, zf);
+                    let (bo, _) = broadway_bore_dims(ds);
+                    let lws = (ws.abs() - bo).abs();
+                    let dms = ds.rem_euclid(l_per);
+                    let in_f = dms >= l_a && dms < l_b;
+                    let k = if in_f && lws <= 2.2 {
+                        kind(LAMP, 46)
+                    } else if in_f && lws <= 3.4 {
+                        kind(STEEL, grey(11))
+                    } else {
+                        0
+                    };
+                    grid[sz][sx] = k;
+                    if k != coarse { any_diff = true; }
+                }
+            }
+            if any_diff {
+                for sz in 0..4usize {
+                    let mut sx = 0usize;
+                    while sx < 4 {
+                        let k = grid[sz][sx];
+                        let start = sx;
+                        sx += 1;
+                        while sx < 4 && grid[sz][sx] == k { sx += 1; }
+                        if k == coarse { continue; }
+                        for sy in 0..4 {
+                            rows.push(Run { x0: x * 4 + start as i32, x1: x * 4 + sx as i32, y: y_lamp * 4 + sy, z: z * 4 + sz as i32, kind: k });
+                        }
+                    }
+                }
+            }
+        }
     }
-    let surf_kind = broadway_road_kind(d, u_bore, bore_half, 1);
-    let (lo, hi, k) = if y <= floor_g { (fill, 4, 0) } else { (0, fill, surf_kind) };
-    for sy in lo..hi {
-        for sz in 0..4 {
-            rows.push(Run { x0: x * 4, x1: x * 4 + 4, y: y * 4 + sy, z: z * 4 + sz, kind: k });
+
+    // 3. Smooth 2.5 cm curved portal arch rings on East & West portal openings (d_face in -2.2..14).
+    let in_east_arch = (-2.4..=14.0).contains(&d);
+    let in_west_arch = (BW_LEN - 14.0..=BW_LEN + 2.4).contains(&d);
+    if in_east_arch || in_west_arch {
+        for y in (floor_g + 26).max(low_y)..=(floor_g + 54).min(y_hi - 1) {
+            let dy = y - floor_g;
+            let rx = lw / bore_half;
+            let ry = ((dy - 28).max(0)) as f32 / 20.0;
+            let r2 = rx * rx + ry * ry;
+            if !(0.76..=1.36).contains(&r2) {
+                continue;
+            }
+            let coarse = broadway_tunnel_at(x, y, z, 1, Some(ground_f)).unwrap_or(0);
+            for sy in 0..4i32 {
+                let dyf = (dy as f32) + (sy as f32 + 0.5) * 0.25 - 0.5;
+                let rys = (dyf - 28.0).max(0.0) / 20.0;
+                let rys2 = rys * rys;
+                for sz in 0..4usize {
+                    let zf = bz + (sz as f32 + 0.5) * 0.25;
+                    let mut row_k = [0u16; 4];
+                    let mut diff = false;
+                    for sx in 0..4usize {
+                        let xf = bx + (sx as f32 + 0.5) * 0.25;
+                        let (ds, ws) = broadway_local_f(xf, zf);
+                        let df_s = if in_east_arch { ds } else { BW_LEN - ds };
+                        let (bo, bh) = broadway_bore_dims(ds);
+                        let rxs = ((ws.abs() - bo).abs()) / bh;
+                        let r2s = rxs * rxs + rys2;
+                        let k = if r2s < 1.0 {
+                            0
+                        } else if r2s <= 1.24 && dyf < 54.0 && df_s >= -2.0 {
+                            if df_s <= 4.0 { kind(CONCRETE, grey(2)) } else { kind(CONCRETE, grey(4)) }
+                        } else if df_s >= -1.2 {
+                            kind(CONCRETE, grey(4))
+                        } else {
+                            0
+                        };
+                        row_k[sx] = k;
+                        if k != coarse { diff = true; }
+                    }
+                    if !diff { continue; }
+                    let mut sx = 0usize;
+                    while sx < 4 {
+                        let k = row_k[sx];
+                        let start = sx;
+                        sx += 1;
+                        while sx < 4 && row_k[sx] == k { sx += 1; }
+                        if k == coarse { continue; }
+                        rows.push(Run { x0: x * 4 + start as i32, x1: x * 4 + sx as i32, y: y * 4 + sy, z: z * 4 + sz as i32, kind: k });
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Smooth 2.5 cm exterior median island edges, East Portal stepped wing-walls, & West Portal concrete retaining walls.
+    if d < 0.0 || d > BW_LEN {
+        let dist_out = if d < 0.0 { -d } else { d - BW_LEN };
+        let med_base = if d < 0.0 { 10.0 } else { 9.0 };
+        let med_h = broadway_median_half(dist_out, med_base);
+        if med_h > 0.0 && (w.abs() - med_h).abs() < 0.9 {
+            let mut m = [0u8; 4];
+            for sz in 0..4usize {
+                let zf = bz + (sz as f32 + 0.5) * 0.25;
+                for sx in 0..4usize {
+                    let xf = bx + (sx as f32 + 0.5) * 0.25;
+                    let (ds, ws) = broadway_local_f(xf, zf);
+                    let do_s = if ds < 0.0 { -ds } else { ds - BW_LEN };
+                    let mh = broadway_median_half(do_s, med_base);
+                    if mh > 0.0 && ws.abs() <= mh { m[sz] |= 1 << sx; }
+                }
+            }
+            emit_xz_mask(rows, m, floor_g + 1, floor_g + 3, &|y| {
+                let dy = y - floor_g;
+                let k_in = if dy == 3 { kind(CONCRETE, colour(4, 3)) } else { kind(CONCRETE, grey(6)) };
+                (k_in, 0, broadway_tunnel_at(x, y, z, 1, Some(ground_f)).unwrap_or(0))
+            });
+        }
+        // Smooth 2.5 cm East Portal concrete wing-walls & outer sidewalk curbs.
+        if d < -3.0 && dist_out <= 116.0 && (77.0..=99.0).contains(&w.abs()) {
+            let wall_h_f = 5.0 + (1.0 - dist_out / 115.0).clamp(0.0, 1.0) * 13.0;
+            let on_curb_edge = (w.abs() - 78.0).abs() < 0.8;
+            let on_wall_in = (w.abs() - 88.0).abs() < 0.8;
+            let on_wall_out = (w.abs() - 98.0).abs() < 0.8;
+            if on_curb_edge || on_wall_in || on_wall_out {
+                let mut m_c = [0u8; 4];
+                let mut m_w = [0u8; 4];
+                for sz in 0..4usize {
+                    let zf = bz + (sz as f32 + 0.5) * 0.25;
+                    for sx in 0..4usize {
+                        let xf = bx + (sx as f32 + 0.5) * 0.25;
+                        let (ds, ws) = broadway_local_f(xf, zf);
+                        if -ds <= 115.0 {
+                            if ws.abs() >= 78.0 && ws.abs() < 88.0 { m_c[sz] |= 1 << sx; }
+                            if ws.abs() >= 88.0 && ws.abs() <= 98.0 { m_w[sz] |= 1 << sx; }
+                        }
+                    }
+                }
+                if on_curb_edge {
+                    emit_xz_mask(rows, m_c, floor_g + 1, floor_g + 5, &|y| {
+                        let dy = y - floor_g;
+                        let k_in = if dy == 5 { kind(CONCRETE, colour(4, 3)) } else { kind(CONCRETE, grey(6)) };
+                        (k_in, 0, broadway_tunnel_at(x, y, z, 1, Some(ground_f)).unwrap_or(0))
+                    });
+                }
+                if on_wall_in || on_wall_out {
+                    let wh = wall_h_f.floor() as i32;
+                    emit_xz_mask(rows, m_w, floor_g + 6, floor_g + wh, &|y| {
+                        let dy = y - floor_g;
+                        let k_in = if dy >= wh - 1 { kind(CONCRETE, grey(2)) } else { kind(CONCRETE, grey(4)) };
+                        (k_in, 0, broadway_tunnel_at(x, y, z, 1, Some(ground_f)).unwrap_or(0))
+                    });
+                }
+            }
+            // Smooth 2.5 cm sloped coping top along the wing-wall balustrade.
+            if (88.0..=98.0).contains(&w.abs()) && dist_out <= 115.0 {
+                let wh = wall_h_f.floor() as i32;
+                emit_ramp(rows, fy + wall_h_f, floor_g + wh, kind(CONCRETE, grey(2)));
+            }
+        }
+        // Smooth 2.5 cm West Portal concrete retaining walls (skip pilasters so fine runs never carve behind pilasters).
+        if d > BW_LEN + 3.0 && d <= BW_LEN + 245.0 && (w.abs() - 82.0).abs() < 0.8 {
+            let dw = d - BW_LEN;
+            let pilaster = dw <= 210.0 && (dw as i32).rem_euclid(60) < 5;
+            if !pilaster {
+                let wall_top = if dw <= 190.0 { 108 } else { 108 - (((dw - 190.0) / 55.0) * 60.0) as i32 };
+                let mut m = [0u8; 4];
+                for sz in 0..4usize {
+                    let zf = bz + (sz as f32 + 0.5) * 0.25;
+                    for sx in 0..4usize {
+                        let xf = bx + (sx as f32 + 0.5) * 0.25;
+                        let (_, ws) = broadway_local_f(xf, zf);
+                        if ws.abs() >= 82.0 { m[sz] |= 1 << sx; }
+                    }
+                }
+                emit_xz_mask(rows, m, floor_g + 6, floor_g + wall_top, &|y| {
+                    let dy = y - floor_g;
+                    let k_in = if dy >= wall_top - 4 { kind(CONCRETE, grey(2)) } else { kind(CONCRETE, grey(4)) };
+                    (k_in, 0, broadway_tunnel_at(x, y, z, 1, Some(ground_f)).unwrap_or(0))
+                });
+            }
         }
     }
 }
 
-fn broadway_tunnel_at(x: i32, mid: i32, z: i32, size: i32) -> Option<Kind> {
+/// 1.25 cm (8x8x8, shift 3) continuous sloped 5 cm galvanized tubular steel pedestrian handrails along both tunnel walkways (#352).
+fn tunnel_rail_rows(x: i32, z: i32, low_y: i32, rows: &mut Vec<Run>) {
+    if x < BW_X0 || x > BW_X1 || z < BW_Z0 || z > BW_Z1 {
+        return;
+    }
+    let (d, w) = broadway_local(x, z);
+    if !(6.0..=BW_LEN - 6.0).contains(&d) {
+        return;
+    }
+    let (bore_off, bore_half) = broadway_bore_dims(d);
+    let u_bore = w.abs() - bore_off;
+    let target = bore_half - 7.45;
+    if (u_bore - target).abs() > 0.85 {
+        return;
+    }
+    let fy = broadway_floor_y(d);
+    let fy8 = ((fy + 1.0) * 8.0).round() as i32;
+    let y8_lo = low_y * 8;
+    let y8_hi = (low_y + SIDE as i32) * 8;
+    let post_lo = (fy8 + 40).max(y8_lo);
+    let top_hi = (fy8 + 112).min(y8_hi);
+    if post_lo >= top_hi {
+        return;
+    }
+    let bx = (x - BW_PX_I) as f32;
+    let bz = (z - BW_PZ_I) as f32;
+    let rail_k = kind(STEEL, grey(3));
+    let mut rail_mask = [0u8; 8];
+    let mut post_mask = [0u8; 8];
+    let mut any_rail = false;
+    let mut any_post = false;
+    for sz in 0..8usize {
+        let zf = bz + (sz as f32 + 0.5) * 0.125;
+        for sx in 0..8usize {
+            let xf = bx + (sx as f32 + 0.5) * 0.125;
+            let (ds, ws) = broadway_local_f(xf, zf);
+            let (bo, bh) = broadway_bore_dims(ds);
+            let ub = ws.abs() - bo;
+            if (ub - (bh - 7.45)).abs() <= 0.26 {
+                rail_mask[sz] |= 1 << sx;
+                any_rail = true;
+                if ds.rem_euclid(24.0) <= 0.65 {
+                    post_mask[sz] |= 1 << sx;
+                    any_post = true;
+                }
+            }
+        }
+    }
+    if !any_rail && !any_post {
+        return;
+    }
+    let emit_span = |rows: &mut Vec<Run>, mask: [u8; 8], a8: i32, b8: i32| {
+        let lo = a8.max(y8_lo);
+        let hi = b8.min(y8_hi);
+        if lo >= hi { return; }
+        for sz in 0..8usize {
+            let bits = mask[sz];
+            if bits == 0 { continue; }
+            let mut sx = 0usize;
+            while sx < 8 {
+                if (bits >> sx) & 1 == 0 { sx += 1; continue; }
+                let start = sx;
+                sx += 1;
+                while sx < 8 && (bits >> sx) & 1 != 0 { sx += 1; }
+                for y8 in lo..hi {
+                    rows.push(Run { x0: x * 8 + start as i32, x1: x * 8 + sx as i32, y: y8, z: z * 8 + sz as i32, kind: rail_k });
+                }
+            }
+        }
+    };
+    if any_rail {
+        // Continuous 5 cm top rail & mid rail smoothly following the 3.15% tunnel slope at 1.25 cm vertical resolution.
+        emit_span(rows, rail_mask, fy8 + 107, fy8 + 111);
+        emit_span(rows, rail_mask, fy8 + 75, fy8 + 79);
+    }
+    if any_post {
+        emit_span(rows, post_mask, fy8 + 40, fy8 + 111);
+    }
+}
+
+fn broadway_tunnel_at(x: i32, mid: i32, z: i32, size: i32, ground_f: Option<f32>) -> Option<Kind> {
     if x < BW_X0 || x > BW_X1 || z < BW_Z0 || z > BW_Z1 {
         return None;
     }
     let (d, w) = broadway_local(x, z);
-    if !(-6.0..=BW_LEN + 6.0).contains(&d) {
+    if !(-205.0..=BW_LEN + 250.0).contains(&d) {
         return None;
     }
-    if !(-102.0..=128.0).contains(&w) {
+    if !(-106.0..=128.0).contains(&w) {
+        return None;
+    }
+
+    let fy = broadway_approach_y(d, w, ground_f);
+    let floor_g = (fy + 0.5).floor() as i32;
+    let dy = mid - floor_g;
+
+    // Exterior East Portal approach plaza (d in -205..-3): C1-blended elevation into real Broadway/Stockton,
+    // raised central median island leading into the dividing pier, architectural concrete wing-walls, and clean asphalt.
+    if d < -3.0 {
+        let dist_out = -d;
+        if dy < -3 || dy > 22 {
+            return None;
+        }
+        let med_h = broadway_median_half(dist_out, 10.0);
+        if med_h > 0.0 && w.abs() <= med_h {
+            if dy <= 0 {
+                return Some(kind(CONCRETE, grey(8)));
+            }
+            if dy <= 3 {
+                if dy == 3 && w.abs() >= med_h - 1.3 {
+                    return Some(kind(CONCRETE, colour(4, 3)));
+                }
+                return Some(if dy == 3 { kind(CONCRETE, grey(3)) } else { kind(CONCRETE, grey(6)) });
+            }
+            if dist_out >= 122.0 && dist_out <= 134.0 && w.abs() <= (med_h - 1.0).max(1.2) && dy <= 8 {
+                return Some(if dy == 6 { kind(STEEL, grey(12)) } else { kind(CONCRETE, colour(4, 4)) });
+            }
+            if dist_out >= 117.0 && dist_out <= 121.0 && w.abs() <= 1.2 && dy <= 14 {
+                return Some(if dy >= 11 { kind(CONCRETE, colour(4, 4)) } else { kind(STEEL, grey(3)) });
+            }
+            return None;
+        }
+        // Architectural stepped concrete portal wing-walls & outer sidewalks framing the tunnel approach.
+        if dist_out <= 115.0 && (78.0..=98.0).contains(&w.abs()) {
+            let wall_h = 5 + ((1.0 - dist_out / 115.0).clamp(0.0, 1.0) * 13.0) as i32;
+            if w.abs() < 88.0 {
+                if dy <= 0 { return Some(kind(CONCRETE, grey(8))); }
+                if dy <= 5 {
+                    if dy == 5 && w.abs() <= 79.4 { return Some(kind(CONCRETE, colour(4, 3))); }
+                    return Some(if dy == 5 { kind(CONCRETE, grey(3)) } else { kind(CONCRETE, grey(6)) });
+                }
+                return Some(0);
+            }
+            if dy <= 0 { return Some(kind(CONCRETE, grey(6))); }
+            if dy <= wall_h {
+                return Some(if dy >= wall_h - 1 { kind(CONCRETE, grey(2)) } else { kind(CONCRETE, grey(4)) });
+            }
+            return None;
+        }
+        // Clean gently-blended asphalt approach plaza across both lanes (2-cell asphalt depth so ramp steps never expose dark sub-slab).
+        if w.abs() < 78.0 {
+            if (-1..=0).contains(&dy) { return Some(kind(ASPHALT, OWN)); }
+            if (-3..-1).contains(&dy) { return Some(kind(CONCRETE, grey(8))); }
+            if (1..=4).contains(&dy) { return Some(0); }
+        }
+        return None;
+    }
+
+    // Exterior West Portal open cut (d in BW_LEN+3..BW_LEN+250): C1-blended elevation, raised central median island,
+    // clean full-width asphalt roadway, and 1952 poured-concrete cut retaining walls.
+    if d > BW_LEN + 3.0 {
+        let dw = d - BW_LEN;
+        if dy < -3 || dy > 112 {
+            return None;
+        }
+        let med_h = broadway_median_half(dw, 9.0);
+        if med_h > 0.0 && w.abs() <= med_h {
+            if dy <= 0 { return Some(kind(CONCRETE, grey(8))); }
+            if dy <= 3 {
+                if dy == 3 && w.abs() >= med_h - 1.3 { return Some(kind(CONCRETE, colour(4, 3))); }
+                return Some(if dy == 3 { kind(CONCRETE, grey(3)) } else { kind(CONCRETE, grey(6)) });
+            }
+            if dw >= 122.0 && dw <= 134.0 && w.abs() <= (med_h - 1.0).max(1.2) && dy <= 8 {
+                return Some(if dy == 6 { kind(STEEL, grey(12)) } else { kind(CONCRETE, colour(4, 4)) });
+            }
+            if dw >= 117.0 && dw <= 121.0 && w.abs() <= 1.2 && dy <= 14 {
+                return Some(if dy >= 11 { kind(CONCRETE, colour(4, 4)) } else { kind(STEEL, grey(3)) });
+            }
+            return None;
+        }
+        if w.abs() < 74.0 {
+            if (-1..=0).contains(&dy) { return Some(kind(ASPHALT, OWN)); }
+            if (-3..-1).contains(&dy) { return Some(kind(CONCRETE, grey(8))); }
+            if (1..=14).contains(&dy) { return Some(0); }
+            return None;
+        }
+        if (74.0..=104.0).contains(&w.abs()) {
+            let wall_top = if dw <= 190.0 { 108 } else { 108 - (((dw - 190.0) / 55.0) * 60.0) as i32 };
+            let pilaster = dw <= 210.0 && (dw as i32).rem_euclid(60) < 5;
+            let wall_inner = if pilaster { 79.5 } else { 82.0 };
+            if w.abs() < wall_inner {
+                if dy <= 0 { return Some(kind(CONCRETE, grey(8))); }
+                if dy <= 5 {
+                    if dy == 5 && w.abs() <= 75.4 { return Some(kind(CONCRETE, colour(4, 3))); }
+                    return Some(if dy == 5 { kind(CONCRETE, grey(3)) } else { kind(CONCRETE, grey(6)) });
+                }
+                if dy <= wall_top { return Some(0); }
+                return None;
+            }
+            if dy <= 0 { return Some(kind(CONCRETE, grey(6))); }
+            if dy <= wall_top {
+                if dy >= wall_top - 4 { return Some(kind(CONCRETE, grey(2))); }
+                if pilaster { return Some(kind(CONCRETE, grey(3))); }
+                return Some(kind(CONCRETE, grey(4)));
+            }
+        }
         return None;
     }
 
@@ -4470,9 +5088,6 @@ fn broadway_tunnel_at(x: i32, mid: i32, z: i32, size: i32) -> Option<Kind> {
         return None;
     }
 
-    let fy = broadway_floor_y(d);
-    let floor_g = (fy + 0.5).floor() as i32;
-    let dy = mid - floor_g;
     let p_h = if in_east_portal { BW_EAST_H } else { BW_WEST_H };
     let max_dy = if in_portal { p_h } else { BW_CROWN + 3 };
     if dy < -4 || dy > max_dy {
@@ -4484,7 +5099,7 @@ fn broadway_tunnel_at(x: i32, mid: i32, z: i32, size: i32) -> Option<Kind> {
     let d_face = if in_east_portal { d } else { BW_LEN - d };
 
     // Portal arches (d_face <= 14) use classic semi-elliptical 1952 concrete arches;
-    // the 584 m interior uses the real Broadway Tunnel flat suspended ventilation ceiling + clean 45 deg coved haunches.
+    // the 584 m interior uses the real Broadway Tunnel flat suspended ventilation ceiling + crisp 40 cm cornice haunch.
     let arch_r2 = if dy <= 28 {
         let rx = lw / bore_half;
         rx * rx
@@ -4496,30 +5111,26 @@ fn broadway_tunnel_at(x: i32, mid: i32, z: i32, size: i32) -> Option<Kind> {
     let in_bore = if d_face <= 14.0 {
         dy >= 1 && dy <= BW_CROWN && arch_r2 < 1.0
     } else {
-        // Real 1952 Broadway Tunnel interior: vertical glazed-tile walls up to dy=43, a single crisp
-        // 40 cm concrete cornice haunch at dy=44..47, and a wide flat suspended ventilation ceiling at dy=48.
         let clear_half = if dy <= 43 { bore_half } else { bore_half - 4.0 };
         dy >= 1 && dy < BW_CROWN && lw < clear_half
     };
 
-    // Smooth flat approach threshold apron (60 cm outside each portal) so driving into either bore has zero edge bump.
+    // Proud architectural portal relief just outside the East (d in -3..0) or West (d in BW_LEN..BW_LEN+3) face.
     if in_portal && d_face < 0.0 {
-        if d_face < -3.0 {
-            if u_bore > -bore_half + 4.0 && u_bore < bore_half - 8.0 {
-                if dy == 0 {
-                    return Some(kind(CONCRETE, grey(10)));
-                }
-                if (1..=3).contains(&dy) {
-                    return Some(0);
-                }
+        if dy <= 0 {
+            if u_bore > -bore_half + 4.0 && u_bore < bore_half - 8.0 && dy == 0 {
+                return Some(kind(ASPHALT, OWN));
+            }
+            if (-3..0).contains(&dy) && w.abs() <= outer_limit {
+                return Some(kind(CONCRETE, grey(8)));
             }
             return None;
         }
-        if dy <= 0 {
-            if u_bore > -bore_half + 4.0 && u_bore < bore_half - 8.0 && dy == 0 {
-                return Some(kind(CONCRETE, grey(10)));
-            }
-            return None;
+        // Central median curb runs right up to the central dividing pier face.
+        let med_base = if in_east_portal { 10.0 } else { 9.0 };
+        if w.abs() <= med_base && dy <= 3 && d_face < -1.2 {
+            if dy == 3 && w.abs() >= med_base - 1.3 { return Some(kind(CONCRETE, colour(4, 3))); }
+            return Some(if dy == 3 { kind(CONCRETE, grey(3)) } else { kind(CONCRETE, grey(6)) });
         }
         // Explicitly clear any protruding facade bay/wall (`What::By`) across the arched portal mouths.
         if in_bore {
@@ -4531,24 +5142,13 @@ fn broadway_tunnel_at(x: i32, mid: i32, z: i32, size: i32) -> Option<Kind> {
         if dy < 54 && arch_r2 >= 1.0 && arch_r2 <= 1.24 && d_face >= -2.0 {
             return Some(kind(CONCRETE, grey(2)));
         }
-        // Centered highway green portal sign over the twin bores.
+        // Centered highway green portal sign over the twin bores (crisp `BROADWAY TUNNEL` lettering shaded in march-shade.ts).
         if w.abs() <= 26.0 && (53..=60).contains(&dy) && d_face >= -1.8 {
-            if w.abs() >= 24.5 || dy == 53 || dy == 60 {
-                return Some(kind(CONCRETE, grey(1)));
-            }
-            if size == 1 && (dy == 57 || dy == 55) && w.abs() <= 20.0 && (w as i32).rem_euclid(5) < 3 {
-                return Some(kind(CONCRETE, grey(1)));
-            }
             return Some(kind(STEEL, colour(9, 5)));
         }
-        // East Portal sculpted patinated-bronze relief frieze flanking the sign (homage to Patti Bowler's Dragon Relief).
-        if in_east_portal && (31.0..=86.0).contains(&w.abs()) && (55..=60).contains(&dy) && d_face >= -2.1 {
-            if (w as i32).rem_euclid(9) < 5 && (56..=59).contains(&dy) {
-                return Some(kind(WOOD, colour(3, 5)));
-            }
-            if d_face >= -1.6 {
-                return Some(kind(WOOD, colour(2, 6)));
-            }
+        // East Portal patinated-bronze frieze band flanking the sign (smooth sculptural relief shaded in march-shade.ts).
+        if in_east_portal && (31.0..=86.0).contains(&w.abs()) && (55..=60).contains(&dy) && d_face >= -1.6 {
+            return Some(kind(CONCRETE, colour(3, 6)));
         }
         // West Portal proud concrete louver fins on the 1952 ventilation headhouse.
         if in_west_portal && w.abs() <= 78.0 && (64..=77).contains(&dy) && d_face >= -1.4
@@ -4556,12 +5156,16 @@ fn broadway_tunnel_at(x: i32, mid: i32, z: i32, size: i32) -> Option<Kind> {
         {
             return Some(if dy % 3 == 0 { kind(STEEL, grey(12)) } else { kind(CONCRETE, grey(3)) });
         }
-        // Solid concrete portal skin to -1.2 so slightly skewed straddling building faces (e.g. 1200 Broadway) never poke through.
+        // Solid concrete portal skin to -1.2 so slightly skewed straddling building faces never poke through.
         if d_face >= -1.2 {
             if size == 1 && dy % 8 == 0 {
                 return Some(kind(CONCRETE, grey(6)));
             }
             return Some(kind(CONCRETE, grey(4)));
+        }
+        // Clear any protruding building bay windows or facade skins directly in front of the portal sign, frieze, and arch face.
+        if w.abs() <= 78.0 && dy > 3 && dy < p_h - 6 {
+            return Some(0);
         }
         return None;
     }
@@ -4581,7 +5185,8 @@ fn broadway_tunnel_at(x: i32, mid: i32, z: i32, size: i32) -> Option<Kind> {
         return None;
     }
 
-    // Open tunnel bores with pedestrian walkways, galvanized handrails, transverse ceiling beams, and overhead luminaires.
+    // Open tunnel bores with pedestrian walkways, transverse ceiling beams, and overhead luminaires.
+    // (Galvanized steel tubular handrails are carved at 1.25 cm via `tunnel_rail_rows` at L0 so they stay sleek and straight.)
     if in_bore {
         // Raised outer pedestrian service walkway (80 cm wide, 50 cm high) with yellow safety curb lip.
         if u_bore >= bore_half - 8.0 && dy <= 5 {
@@ -4593,16 +5198,6 @@ fn broadway_tunnel_at(x: i32, mid: i32, z: i32, size: i32) -> Option<Kind> {
                 });
             }
             return Some(kind(CONCRETE, grey(6)));
-        }
-        // Galvanized steel pedestrian pipe handrail along the outer walkway edge (L0 only so coarse LODs stay clean).
-        if size == 1
-            && (6.0..=BW_LEN - 6.0).contains(&d)
-            && (bore_half - 8.1..=bore_half - 6.9).contains(&u_bore)
-            && (6..=14).contains(&dy)
-        {
-            if dy == 14 || dy == 10 || (d as i32).rem_euclid(24) < 2 {
-                return Some(kind(STEEL, grey(3)));
-            }
         }
         // Raised inner safety curb along the central dividing pier (40 cm wide, 30 cm high).
         if u_bore <= -bore_half + 4.0 && dy <= 3 {
@@ -4741,7 +5336,8 @@ fn broadway_tunnel_at(x: i32, mid: i32, z: i32, size: i32) -> Option<Kind> {
 fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
     // A coarse cell is what its middle is.
     let mid = y + size / 2;
-    if let Some(tunnel) = broadway_tunnel_at(x, mid, z, size) {
+    let gf = c.road_top4.map(|t4| (t4 - c.kerb * 4) as f32 * 0.25 - 1.0).unwrap_or(c.g as f32);
+    if let Some(tunnel) = broadway_tunnel_at(x, mid, z, size, Some(gf)) {
         return tunnel;
     }
     let s_m = size as f32 * 0.1;
@@ -5209,6 +5805,12 @@ pub(crate) fn extract_nav_spans(
 
 /// What the ground's top is made of at a column.
 pub fn top(x: i32, z: i32) -> Kind {
+    if near_broadway_tunnel(x, z) {
+        let (d, w) = broadway_local(x, z);
+        if (-205.0..=BW_LEN + 250.0).contains(&d) && w.abs() <= 104.0 {
+            return kind(ASPHALT, OWN);
+        }
+    }
     PACKS.with_borrow(|packs| column(packs, x, z, 1).ground)
 }
 
@@ -5448,10 +6050,12 @@ pub fn span(sx: i32, sz: i32, lod: u32) -> (i32, i32) {
             if d0 <= 550.0 && d1 >= 550.0 {
                 y_lo = y_lo.min(393.0);
             }
-            let top_add = if d_lo <= 12.0 {
-                BW_EAST_H
-            } else if d_hi >= BW_LEN - 12.0 {
+            let top_add = if d_hi >= BW_LEN + 2.0 {
+                112
+            } else if d_hi >= BW_LEN - 14.0 {
                 BW_WEST_H
+            } else if d_lo <= 14.0 {
+                BW_EAST_H
             } else {
                 BW_CROWN + 4
             };
@@ -5659,22 +6263,30 @@ pub fn make(s: &mut Scratch) {
                     let oc = &cache.cols[row_base + cx as usize];
                     let has_fixtures = !oc.fixtures.is_empty();
                     if fine_l0 {
+                        let oc_gf = oc.road_top4.map(|t4| (t4 - oc.kerb * 4) as f32 * 0.25 - 1.0).unwrap_or(oc.g as f32);
+                        let on_tunnel_surf = sector_tunnel && {
+                            let (td, tw) = broadway_local(x, z);
+                            (-205.0..=BW_LEN + 250.0).contains(&td) && tw.abs() <= 104.0
+                        };
                         let mut carved = false;
-                        if let Some(curb) = oc.curb {
-                            let mut c = oc.as_column(packs);
-                            if has_fixtures { c.fixtures = oc.fixtures.clone(); }
-                            carved = curb_rows(&c, curb, &cache.kerbs, x, z, s.low[1], &mut curbs);
-                        }
-                        if !carved && oc.road_top4.is_some() {
-                            let mut c = oc.as_column(packs);
-                            if has_fixtures { c.fixtures = oc.fixtures.clone(); }
-                            grade_rows(&c, x, z, s.low[1], &mut road);
+                        if !on_tunnel_surf {
+                            if let Some(curb) = oc.curb {
+                                let mut c = oc.as_column(packs);
+                                if has_fixtures { c.fixtures = oc.fixtures.clone(); }
+                                carved = curb_rows(&c, curb, &cache.kerbs, x, z, s.low[1], &mut curbs);
+                            }
+                            if !carved && oc.road_top4.is_some() {
+                                let mut c = oc.as_column(packs);
+                                if has_fixtures { c.fixtures = oc.fixtures.clone(); }
+                                grade_rows(&c, x, z, s.low[1], &mut road);
+                            }
                         }
                         if oc.bridges.has_deck() {
                             bridges::grade_rows(&oc.bridges, oc.g, x, z, s.low[1], &mut road);
                         }
                         if sector_tunnel {
-                            tunnel_grade_rows(x, z, s.low[1], &mut road);
+                            tunnel_fine_rows(x, z, s.low[1], oc_gf, &mut road);
+                            tunnel_rail_rows(x, z, s.low[1], &mut curbs);
                         }
                     }
                     if fine_cables && has_fixtures {
@@ -7706,7 +8318,7 @@ mod tests {
             let x = BW_PX_I + (BW_PX_F + d * BW_UX + w * BW_VX).floor() as i32;
             let z = BW_PZ_I + (BW_PZ_F + d * BW_UZ + w * BW_VZ).floor() as i32;
             let floor_g = (broadway_floor_y(d) + 0.5).floor() as i32;
-            broadway_tunnel_at(x, floor_g + dy, z, 1)
+            broadway_tunnel_at(x, floor_g + dy, z, 1, None)
         };
         // Smooth C1 Hermite grade: flush at both portals, <= 3.3% grade, and strictly below Mason St (y = 452) at d = 450..800.
         assert!((broadway_floor_y(0.0) - 395.0).abs() < 1e-4);
@@ -7741,30 +8353,45 @@ mod tests {
         assert_eq!(material(dado), PLASTER);
         assert_eq!(dado & POLISHED, 0, "ceramic tile dado stays matte/satin without mirror sky-bleed");
         assert_eq!(at_world(mid_d + 25.0, mid_off + mid_half - 3.0, 5).map(material), Some(CONCRETE), "raised outer walkway");
-        assert_eq!(at_world(mid_d + 25.0, mid_off + mid_half - 7.5, 14).map(material), Some(STEEL), "galvanized handrail");
         assert_eq!(at_world(mid_d + 1.0, mid_off, BW_CROWN - 1).map(material), Some(CONCRETE), "6 m concrete ceiling beam");
         assert_eq!(at_world(mid_d + 28.0, mid_off, BW_CROWN - 1), Some(kind(LAMP, 46)), "overhead linear luminaire");
         assert_eq!(at_world(2700.0, mid_off - mid_half - 0.5, 26), Some(kind(LAMP, colour(8, 3))), "green EXIT sign at 90 m cross-passage");
         assert_eq!(at_world(2710.0, mid_off - mid_half - 0.5, 14).map(material), Some(STEEL), "single red fire cabinet beside cross-passage");
         assert_eq!(at_world(2690.0, mid_off - mid_half - 0.5, 14).map(material), Some(PLASTER), "opposite side of cross-passage stays cream tile");
 
-        // Quarter-cell smooth grading emits fine runs along the 3.15% mid-tunnel slope.
+        // 2.5 cm fine grading/walls/curbs/arches and 1.25 cm tubular galvanized handrails emit fine runs.
         let mut fine = Vec::new();
-        for dd in 0..20 {
+        let mut rails = Vec::new();
+        for dd in 0..24 {
             let d = 2500.0 + dd as f32;
-            let (off, _) = broadway_bore_dims(d);
-            let x = BW_PX_I + (BW_PX_F + d * BW_UX + off * BW_VX).floor() as i32;
-            let z = BW_PZ_I + (BW_PZ_F + d * BW_UZ + off * BW_VZ).floor() as i32;
+            let (off, half) = broadway_bore_dims(d);
             let low_y = (broadway_floor_y(d).floor() as i32).div_euclid(SIDE as i32) * SIDE as i32;
-            tunnel_grade_rows(x, z, low_y, &mut fine);
+            for w in [off, off + half, off + half - 7.45] {
+                let x = BW_PX_I + (BW_PX_F + d * BW_UX + w * BW_VX).floor() as i32;
+                let z = BW_PZ_I + (BW_PZ_F + d * BW_UZ + w * BW_VZ).floor() as i32;
+                let g = broadway_floor_y(d);
+                tunnel_fine_rows(x, z, low_y, g, &mut fine);
+                tunnel_rail_rows(x, z, low_y, &mut rails);
+            }
         }
-        assert!(!fine.is_empty(), "expected 2.5 cm quarter-cell grading runs on tunnel slope");
+        assert!(!fine.is_empty(), "expected 2.5 cm fine runs on tunnel slope/walls/curbs");
+        assert!(!rails.is_empty(), "expected 1.25 cm galvanized handrail runs on outer walkway");
+        // bay::top() reports asphalt on West Portal approach (suppressing stray grass tufts on the road).
+        let wx_p = BW_PX_I + (BW_PX_F + (BW_LEN + 100.0) * BW_UX).floor() as i32;
+        let wz_p = BW_PZ_I + (BW_PZ_F + (BW_LEN + 100.0) * BW_UZ).floor() as i32;
+        assert_eq!(material(top(wx_p, wz_p)), ASPHALT, "West Portal approach top() must report asphalt");
 
-        // Portals: cornice, green sign, East bronze frieze, West ventilation louvers, cleared mouth, and untouched upper stories.
+        // Portals & approach layout: raised central medians, wing-walls, retaining walls, cornice, green sign, bronze frieze, louvers.
+        assert_eq!(at_world(-60.0, 0.0, 2).map(material), Some(CONCRETE), "East portal raised central median island");
+        assert_eq!(at_world(-50.0, 92.0, 8).map(material), Some(CONCRETE), "East portal stepped concrete wing-wall");
+        assert_eq!(at_world(-60.0, 44.0, 0).map(material), Some(ASPHALT), "East portal clean asphalt approach lane");
+        assert_eq!(at_world(BW_LEN + 60.0, 0.0, 2).map(material), Some(CONCRETE), "West portal raised central median island");
+        assert_eq!(at_world(BW_LEN + 80.0, 41.0, 0).map(material), Some(ASPHALT), "West portal full-width asphalt approach");
+        assert_eq!(at_world(BW_LEN + 80.0, 90.0, 40).map(material), Some(CONCRETE), "West portal 1952 concrete cut retaining wall");
         assert_eq!(at_world(2.0, 0.0, BW_EAST_H - 2).map(material), Some(CONCRETE));
         assert_eq!(at_world(-2.0, 0.0, BW_EAST_H - 2).map(material), Some(CONCRETE));
         assert_eq!(at_world(-1.0, 0.0, 56).map(material), Some(STEEL), "centered green highway sign on East portal");
-        assert_eq!(at_world(-1.0, 54.0, 57).map(material), Some(WOOD), "patinated bronze frieze on East portal");
+        assert_eq!(at_world(-1.0, 54.0, 57).map(material), Some(CONCRETE), "East portal bronze relief frieze band");
         assert_eq!(at_world(4.0, 0.0, BW_EAST_H + 5), None, "upper floors of 1490 Mason St stay untouched");
         assert_eq!(at_world(BW_LEN - 2.0, 0.0, BW_WEST_H - 2).map(material), Some(CONCRETE));
         assert_eq!(at_world(BW_LEN + 1.0, 41.0, 20), Some(0), "West portal arch mouth clears any protruding building bay");
@@ -7789,6 +8416,24 @@ mod tests {
         let floor_sy = (expected_y - 1).div_euclid(SIDE as i32);
         let ceil_sy = (expected_y + BW_CROWN).div_euclid(SIDE as i32);
         assert!(sy_lo <= floor_sy && sy_hi >= ceil_sy, "span ({sy_lo}..={sy_hi}) must cover tunnel ({floor_sy}..={ceil_sy})");
+        // Sector fine budget check: East Portal, mid-tunnel, West Portal, and West Cut L0 sectors accept every 2.5 cm and 1.25 cm run with zero refusals.
+        let mut s = Scratch::new();
+        s.finer = true;
+        let wx_cut = BW_PX_I + (BW_PX_F + (BW_LEN + 90.0) * BW_UX + 82.0 * BW_VX).floor() as i32;
+        let wz_cut = BW_PZ_I + (BW_PZ_F + (BW_LEN + 90.0) * BW_UZ + 82.0 * BW_VZ).floor() as i32;
+        let wx_port = BW_PX_I + (BW_PX_F + BW_LEN * BW_UX).floor() as i32;
+        let wz_port = BW_PZ_I + (BW_PZ_F + BW_LEN * BW_UZ).floor() as i32;
+        for (sx, sy, sz) in [
+            (mx.div_euclid(SIDE as i32), floor_sy, mz.div_euclid(SIDE as i32)),
+            (BW_PX_I.div_euclid(SIDE as i32), 395i32.div_euclid(SIDE as i32), BW_PZ_I.div_euclid(SIDE as i32)),
+            (wx_port.div_euclid(SIDE as i32), 545i32.div_euclid(SIDE as i32), wz_port.div_euclid(SIDE as i32)),
+            (wx_cut.div_euclid(SIDE as i32), 545i32.div_euclid(SIDE as i32), wz_cut.div_euclid(SIDE as i32)),
+            (wx_cut.div_euclid(SIDE as i32), 609i32.div_euclid(SIDE as i32), wz_cut.div_euclid(SIDE as i32)),
+        ] {
+            s.start(sx, sy, sz, 0);
+            make(&mut s);
+            assert_eq!(s.refused, 0, "tunnel sector ({sx},{sy},{sz}) must not exceed FINE_BLOCKS or TREE_WORDS");
+        }
         clear();
     }
 }

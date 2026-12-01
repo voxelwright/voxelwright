@@ -828,9 +828,9 @@ export function street(o: {
                   ? line([...bwPt(3, -48.5), ...bwPt(80, -44), ...bwPt(5760, -41), ...bwPt(5860, -42.5)], 0)
                   : line([...bwPt(5860, 41), ...bwPt(5760, 41), ...bwPt(80, 44), ...bwPt(3, 44)], 0)
               } else if (way === 26938401 && b === 65364716) {
-                geom = line([geom.p[0], geom.p[1], ...bwPt(6350, -29), ...bwPt(6050, 0), ...bwPt(5860, 24.5)], 0)
+                geom = line([geom.p[0], geom.p[1], ...bwPt(6380, -29), ...bwPt(6080, 18), ...bwPt(5860, 24.5)], 0)
               } else if (way === 133376103 && a === 295186045) {
-                geom = line([...bwPt(3, 27.5), ...bwPt(-65, -2), geom.p[geom.p.length - 2], geom.p[geom.p.length - 1]], 0)
+                geom = line([...bwPt(3, 27.5), ...bwPt(-95, 22), ...bwPt(-155, 6), geom.p[geom.p.length - 2], geom.p[geom.p.length - 1]], 0)
               }
             }
             const { p, cum, len } = geom
