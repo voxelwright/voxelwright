@@ -52,10 +52,12 @@ const WASM_CLIMB_MAX = 64
  * @param rate     optional clock rate multiplier () => number
  * @param core     optional WASM core exports (or getter () => core) providing nav_* / crowd_* fast paths
  * @param memory   optional WebAssembly.Memory override if separate from core.memory
+ * @param clock    optional simulation clock () => ms for world.clock-scaled timers (defaults to caller's `now`)
  */
-export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, core: coreOpt, memory: memoryOpt }) {
+export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, core: coreOpt, memory: memoryOpt, clock }) {
   const getCore = () => (typeof coreOpt === 'function' ? coreOpt() : coreOpt) ?? null
   const getMemory = (c) => memoryOpt ?? c?.memory ?? null
+  const simTime = (now) => (typeof clock === 'function' ? clock() : now)
   // ── Bodies do not pass through each other ──
   // A body the world moves does not step to within a body's width of anyone else with a body: a person, a seat,
   // another actor. Going away from someone is always allowed (two put on one spot can part). Whoever is near the
@@ -267,9 +269,9 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
     if (!c) return
 
     // Collect active ground movers for budgeted rebake & optional ORCA/RVO2 batch avoidance.
-    const movers = []
+    const movers = [], sim = simTime(now)
     for (const p of folk.values()) {
-      if (p.gone || p.asleep || p.aloft || p.leap || p.scales || p.falls || p.can?.fly || p.down > now || (p.climbs ?? 0) > now) continue
+      if (p.gone || p.asleep || p.aloft || p.leap || p.scales || p.falls || p.can?.fly || p.down > sim || (p.climbs ?? 0) > sim) continue
       if (p.follow) towards(p, now)
       if (!p.goal) continue
       movers.push(p)
@@ -446,14 +448,17 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
   }
 
   /**
-   * A tenth of a second of a body's going: along its way if it has one, else straight; stopped, it looks for a way
-   * round. Says whether it moved or changed (so that everyone is told).
+   * Advances a body's going by `stepDt` wall seconds (scaled by `rate`): along its way if it has one, else straight;
+   * stopped, it looks for a way round. Says whether it moved or changed (so that everyone is told).
    */
-  function step(p, now, tick) {
+  function step(p, now, tick, stepDt = 0.1) {
+    const sim = simTime(now)
     if (p.follow) towards(p, now)
-    if (p.down > now || (p.climbs ?? 0) > now) return false
+    if (p.down > sim || (p.climbs ?? 0) > sim) return false
     mind(p)
-    const dt = 0.1 * (rate?.() ?? 1)
+    const rawDt = Number.isFinite(stepDt) && stepDt > 0 ? stepDt : 0
+    const dt = rawDt * (rate?.() ?? 1)
+    if (dt <= 0) return false
     prepareTick(now, tick, dt)
     // In the air: a leap is an arc from where it left to where it lands.
     if (p.leap) {
@@ -535,7 +540,7 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
     }
 
     // By the world's clock, which a rule may slow or quicken (rules/bodies.mjs).
-    for (let left = (p.pace ?? PACE) / 10 * (rate?.() ?? 1); left > 0 && p.goal;) {
+    for (let left = (p.pace ?? PACE) * dt; left > 0 && p.goal;) {
       // A way's next place is cut out when the one after can be walked to straight: the body does not zigzag a grid.
       if (p.path?.length > 1 && p.path[0].length < 3 && p.path[1].length < 3 && (straight(p.at, p.path[1], 48) !== null || Math.hypot(p.path[0][0] - p.at[0], p.path[0][1] - p.at[2]) < GRID)) p.path.shift()
       const to = p.path?.length ? p.path[0] : p.goal
@@ -555,7 +560,7 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
         const rise = to[2] - p.at[1], long = Math.max(0.3, far / going)
         p.leap = { from: [...p.at], to: [to[0], to[2], to[1]], t: 0, long, high: Math.max(3, Math.min(able.jump ?? 7, far / 3), rise > 0 ? rise * 0.4 + 2 : 0) }
         p.yaw = Math.atan2(dx, -dz); p.aloft = true; p.pressed = 0
-        p.move = { n: (p.move?.n ?? 0) + 1, since: now, name: 'jump', long: Math.max(0.6, long), stays: false }
+        p.move = { n: (p.move?.n ?? 0) + 1, since: now, simSince: sim, name: 'jump', long: Math.max(0.6, long), stays: false }
         p.path.shift(); if (!p.path.length) { p.path = undefined; if (Math.hypot(p.goal[0] - to[0], p.goal[1] - to[1]) < GRID * 1.5) p.goal = null }
         break
       }
@@ -575,7 +580,7 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
         if (p.at[1] - at[0] > 30) { p.at = [x, p.at[1], z]; p.falls = { y: at[0], speed: 0 }; p.aloft = true; break }
         p.at = [x, at[0], z]
         // Up onto something with the hands: a moment's climb, and it looks like one.
-        if (at[1]) { p.climbs = now + CLIMB_MS; p.move = { n: (p.move?.n ?? 0) + 1, since: now, name: 'climb', long: 0.7, stays: false }; break }
+        if (at[1]) { p.climbs = sim + CLIMB_MS; p.move = { n: (p.move?.n ?? 0) + 1, since: now, simSince: sim, name: 'climb', long: 0.7, stays: false }; break }
         continue
       }
       // Stopped. Try fast Rust WASM HPA* first (up to WASM_SEARCHES_PER_TICK/tick), then fall back to JS A* (1/tick).
