@@ -50,7 +50,7 @@ What the paper leaves to the implementer, and where copies go wrong:
 | End | a maximum `t` and a maximum number of steps | only a `t` check: a NaN `t` never ends the loop |
 | Origin far from 0 | work in a local origin (`simulation-numerics` rule 7) | `tMax` built from `f32` world positions near 664,000 cells loses the fraction within a cell |
 
-We have at least ten hand-written walks (see SKILL ground truth). A change to one of them is a chance to check it
+We have at least seven hand-written walks (see SKILL ground truth). A change to one of them is a chance to check it
 against this table and against a shared test: rays along each axis both ways, rays through an exact corner, a ray
 starting on a face and at a negative coordinate, and a ray with a zero component.
 

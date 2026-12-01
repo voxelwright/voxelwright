@@ -47,23 +47,24 @@ Checked against the code at `f6c6b401` (2026-12-01). The code wins if it has mov
   | walk heading | `living_walk(heading)` (`lib.rs`), `living.rs` | `(cos a, 0, sin a)` | east (+x) | clockwise (east → south) |
   | `yawQuat(a)` | `neighborhood.ts`, `interiors.ts`, `walkin-interiors.ts` (three copies) | turns north to `(−sin a, 0, −cos a)` | — | counter-clockwise (north → west) |
 
-  Camera yaw and walk heading differ by a quarter turn; `yawQuat` turns the other way from both. Other forms
-  appear (`build-tools.ts` `atan2(fx, fz)`; `boards.ts` `flyTo` `atan2(-along.x, along.z)`).
+  Camera yaw and walk heading differ by a quarter turn; `yawQuat` turns the other way from both. Another form
+  appears in `build-tools.ts` (`atan2(fx, fz)`).
 - **Quaternions** are `[x, y, z, w]`, Hamilton product (`joints.rs` `quat_mul`). Rotate-a-vector helpers are
-  written separately in `bodies.rs` (`turn`), `solver.rs`, `joints.rs`, `ragdoll.rs`, `sports.rs` and
-  `living.rs` (`qmul`); vector helpers (`cross`, `dot`, `unit`, …) are re-declared in 14 Rust files.
+  written separately in at least nine files (`bodies.rs` `turn`, `solver.rs`, `joints.rs`, `ragdoll.rs`,
+  `sports.rs`, `beams.rs`, `fire.rs`, `melee.rs`, `water.rs`), and vector helpers (`cross`, `dot`, `unit`, …) in
+  eleven.
 - **Matrices to the GPU.** `engine/probe/gpu.ts` `viewProjection`: 16 floats **column by column**, a
   right-handed view looking down −z, clip depth **0 at near to 1 at far** (`NEAR = 1`, `FAR = 100000`).
   `camera()` builds `right = cross(forward, +y)`, which is zero when looking straight up or down.
 - **Voxel traversal** (Amanatides and Woo's grid walk) is written separately in at least `ballistics.rs`
-  (`dda_ray_ex`), `perception.rs`, `beams.rs`, `broadphase.rs`, and on the page in `march-trace.ts`, `gi.ts`,
-  `froxel-fog.ts`, `volumetric-clouds.ts`, `models.ts` and `social.ts`.
+  (`dda_ray_ex`), `perception.rs`, `beams.rs`, `broadphase.rs`, and on the page in `march-trace.ts`, `gi.ts`
+  and (in 2D) `volumetric-clouds.ts`.
 - **Hashes and noise.** `engine/core/src/hash.rs`: an integer hash of `(x, z, seed)` (multiply by three
   constants, then two xor-shift-multiply rounds), `unit` = top 24 bits / 2²⁴, `pick` by modulo, and `noise` =
   value noise on an integer lattice with the cubic fade `3t² − 2t³`. Its header: no sine, "whose last digit
   differs between machines". `engine/probe/gpu.ts` `chance` is the same hash in TypeScript but divides all 32
   bits by 2³², so it returns a slightly different number (by less than 2⁻²⁴) from `hash::unit`. WGSL `hash3` in `gpu.ts` `SHADE` is a
-  `fract`-based float hash. `engine/page` calls `Math.random` 87 times.
+  `fract`-based float hash. `engine/page` calls `Math.random()` 123 times.
 
 ## Rules
 
@@ -100,7 +101,7 @@ Each rule: why, the chain it prevents, how to spot the root mistake, when it doe
 5. **Store orientation as a quaternion or a matrix; keep Euler angles at the edges.** Yaw and pitch from input
    and the camera are fine as angles. Composing, interpolating and integrating happen on quaternions. Euler
    triples lose a degree of freedom at gimbal lock. *Chain:* a camera that spins wildly at the top of a loop; a
-   look-at that divides by zero at pitch ±90° (`camera()`'s `cross(forward, +y)`). *Spot:* `atan2`/`asin` to
+   look-at whose basis collapses to zero at pitch ±90° (`camera()`'s `cross(forward, +y)`). *Spot:* `atan2`/`asin` to
    recover angles, change them, and rebuild; `pitch` clamped to exactly ±90 then fed to a look-at. *Does not
    apply:* a first-person camera with pitch clamped short of ±90°.
 
@@ -156,7 +157,8 @@ Each rule: why, the chain it prevents, how to spot the root mistake, when it doe
 ## Review rubric
 
 The rubric is a floor, not the list of what to look for. Read the code as a whole first; in batch 1, reviewers
-handed a checklist found fewer defects than reviewers given none. Then check at least:
+handed a checklist found fewer defects than reviewers given none (#304, the `sports.rs` test of
+2026-12-01). Then check at least:
 
 1. **Frames and units:** for every vector that crosses a function, module, worker or the wasm edge, its frame
    and unit on both sides (rules 1, 2). Write the convention down if the code does not.

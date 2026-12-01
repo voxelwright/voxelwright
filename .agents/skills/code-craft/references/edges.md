@@ -50,8 +50,8 @@ What the code does today (at `f6c6b401`):
 - **Validate at the door.** Every length, count, index and enum value that comes from the host is checked at the
   top of the export, and a bad one returns an error value (`0`, `-1`, or a status the export documents). An
   index into a `Vec` sized by the host is the commonest way for a host bug to become a trap.
-- **One typed view of the exports.** Today `interface Core` is written by hand in `mover.ts`, `worker.ts` and
-  `wand.ts`. A changed Rust signature compiles on both sides and breaks at runtime: the type checker reads the
+- **One typed view of the exports.** Today `interface Core` is written by hand five times: `page/mover.ts`,
+  `page/worker.ts`, `page/wand.ts`, `page/bay.ts` and `player/stage.ts`. A changed Rust signature compiles on both sides and breaks at runtime: the type checker reads the
   hand-written interface, not the wasm. Keep one `Core` type in one module, and when an export changes, change
   it there in the same commit. A small `node` test that instantiates `core.wasm` and compares
   `WebAssembly.Module.exports` names against the type's keys catches drift.

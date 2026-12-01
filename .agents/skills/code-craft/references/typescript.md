@@ -28,7 +28,7 @@ How `serve.mjs` strips types for the browser is in `raw-webgpu`; allocation-free
   imported without `type` is "a value import, which will result in a runtime error". `erasableSyntaxOnly` and
   `verbatimModuleSyntax` in our tsconfig make `tsc` refuse what the stripper would choke on.
 - So the type checker sees the page only in CI (`engine-types`) and `engine/test/all.mjs`. A `.ts` file that
-  type-errors still runs in the browser; a `.mjs` file outside `include` is never checked at all.
+  type-errors still runs in the browser; a `.mjs` file is never checked at all, inside `include` or not, because `checkJs` is off.
 
 ## Unions and exhaustiveness
 
@@ -78,7 +78,7 @@ How `serve.mjs` strips types for the browser is in `raw-webgpu`; allocation-free
   type". `unknown` "is safer because it's not legal to do anything with an unknown value".
 - "Because type assertions are removed at compile-time, there is no runtime checking associated with a type
   assertion." The same for `!`: "this doesn't change the runtime behavior of your code".
-- `as unknown as T` is a double assertion: it converts anything to anything. Each one in `engine/page` (103) is a
+- `as unknown as T` is a double assertion: it converts anything to anything. Each one in `engine/page` (118) is a
   place where a type was claimed, not shown. The common legitimate cases are worker globals
   (`self as unknown as Worker`) and DOM interop; the dangerous ones convert message data, wasm exports or
   parsed JSON.
@@ -112,7 +112,7 @@ How `serve.mjs` strips types for the browser is in `raw-webgpu`; allocation-free
 
 ## Tests
 
-- The engine's tests are `node` scripts in `engine/test/` (259 `.mjs` and `.ts` files) run by `engine/test/all.mjs`; many drive a
+- The engine's tests are `node` scripts in `engine/test/` (about 260 `.mjs` and `.ts` files; `engine/test/all.mjs` runs about 150 of them); many drive a
   real Chrome. Pure logic (conversions, message decoding, angle helpers) is cheaper to test with `node:test`
   directly on the `.ts` module, which Node can import by stripping.
 - Test the failure path: a rejected load, a `failed` answer, a malformed message. The expected result is a

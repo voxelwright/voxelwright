@@ -36,31 +36,34 @@ Checked against the code at `f6c6b401` (2026-12-01). The code wins if it has mov
 - **The Rust core** (`engine/core`): edition 2024, `crate-type = ["cdylib", "rlib"]`, no dependencies.
   `[profile.release]` sets `panic = "abort"`, `lto`, one codegen unit; it leaves `overflow-checks` and
   `debug-assertions` at their release defaults (off). There is no `[lints]` table, no Clippy config file and no
-  crate-level `#![deny]`/`#![allow]`. About 49,700 lines outside test modules in 37 files; `bodies.rs` alone is
-  10,970 lines. 401 `#[test]`s, all unit tests inside the files; no `tests/` directory, no property-test crate.
+  crate-level `#![deny]`/`#![allow]`. About 64,500 lines outside `#[cfg(test)] mod tests` in 37 files;
+  `bodies.rs` alone is 10,970 lines. 401 `#[test]`s, all unit tests inside the files; no `tests/` directory, no property-test crate.
 - **How it is checked.** CI's `engine-core` job runs `cargo test --locked` (the test profile, `opt-level = 2`,
   overflow checks on). `engine/test/all.mjs` runs `cargo test --release`, which builds without overflow checks.
   **Clippy never runs on `engine/core`**; it runs with `-D warnings` only on `master/`. CI's `engine-types` job
   runs `npx tsc --noEmit` on `engine/`.
-- **The wasm edge.** 206 exports, each `#[unsafe(no_mangle)] pub extern "C" fn` over numbers and addresses
-  (`lib.rs`, `melee_ffi.rs`, `water_ffi.rs`, `sports.rs`, `bay.rs`). State is one `thread_local!`
-  `RefCell<Instance>` reached by `INSTANCE.with_borrow_mut`. The host writes input into memory the core hands
+- **The wasm edge.** 206 exports, `#[unsafe(no_mangle)] pub extern "C" fn` over numbers and addresses:
+  172 in `lib.rs`, 17 in `melee_ffi.rs`, 17 in `water_ffi.rs` (one, `melee_pose`, is `pub unsafe extern "C"`
+  with a `# Safety` contract). Most state is one `thread_local!` `RefCell<Instance>` reached by
+  `INSTANCE.with_borrow_mut`; about ten more `thread_local!` blocks hold their own state (`bay.rs`'s packs and
+  caches, `melee_ffi.rs` `ARENA`, `water_ffi.rs` `ROOM`, scratch buffers). The host writes input into memory the core hands
   out (`edits_room` resizes a `Vec` and returns its pointer) and the core parses it (`read_edits`).
-  56 `unsafe { }` blocks; 11 `SAFETY` comments.
-- **Panics in non-test Rust:** 33 `.unwrap()`, no `.expect(`, plus every slice index and every `RefCell` borrow.
-  About 1,900 narrowing `as` casts (`as u8|u16|u32|i32|usize|...`).
-- **The page** (`engine/page`, 192 `.ts` files, about 130,000 lines): served by `engine/serve.mjs` through
+  14 `unsafe { }` blocks outside tests (42 more in tests); all but two (`fine.rs`) have a `// SAFETY:` comment.
+- **Panics in non-test Rust:** about 40 `.unwrap()`, no `.expect(`, plus every slice index and every `RefCell`
+  borrow. About 3,000 `as` casts to 8-, 16- and 32-bit integers and `usize`/`isize`.
+- **The page** (`engine/page`, 197 `.ts` files, about 130,000 lines): served by `engine/serve.mjs` through
   `stripTypeScriptTypes` (Node `v26.12.0` on knz-omarchy), never compiled. `engine/tsconfig.json`: `strict`,
   `erasableSyntaxOnly`, `verbatimModuleSyntax`, `allowImportingTsExtensions`, `allowJs`, `skipLibCheck`; not
   `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noImplicitOverride` or
-  `noFallthroughCasesInSwitch`. Its `include` covers `probe`, `page`, `player`, `landing`, `blocks`,
-  `plugins`, `test` and `serve.mjs`, so **`engine/world.mjs` (the multiplayer host, 1,859 lines),
-  `engine/rules/*.mjs` and the other `engine/*.mjs` are never type-checked.**
-- **Escape hatches in `engine/page`:** 103 `as unknown as`, 19 `as never`, 10 `as any`, 10 `: any`, no
-  `@ts-ignore`; 42 `.catch(() => {})`; 87 `Math.random`.
+  `noFallthroughCasesInSwitch`. `allowJs` is on but `checkJs` is not, and no file has `// @ts-check`, so
+  **no `.mjs` file is type-checked**: not `engine/world.mjs` (the multiplayer host, 1,859 lines), not
+  `engine/rules/*.mjs`, not `serve.mjs` or `engine/test/*.mjs` even though `include` names them.
+- **Escape hatches in `engine/page`:** 118 `as unknown as`, 20 `as never` (19 in `main.ts`), no `as any`, 9
+  `: any` (all in `models.ts`), no `@ts-ignore`; 42 `.catch(() => {})`; 123 `Math.random()` calls.
 - **Worker messages.** `mover.ts` `Ask` is one interface of about 30 optional fields (`blast?`, `tick?`,
   `cleave?`, `spawn?`, ...), and `handle` picks the action with a chain of `ask.x ? … : ask.y ? …`. The wasm
-  exports are typed by hand three times: `interface Core` in `mover.ts`, in `worker.ts` and in `wand.ts`.
+  exports are typed by hand five times: `interface Core` in `page/mover.ts`, `page/worker.ts`, `page/wand.ts`,
+  `page/bay.ts` and `player/stage.ts`, each a different subset.
 - **When a core call fails.** `worker.ts` and `mover.ts` catch around every call and post `{ failed }`.
   `world.ts` `hire` answers a failed sector worker by backing off that column and replacing the worker (and
   stops handing new workers its other `core` URL after three failures). `main.ts` answers a failed mover by replacing
@@ -77,7 +80,7 @@ Each rule: why, the chain it prevents, how to spot the root mistake, when it doe
    hash) is written once and imported. *Why:* two copies agree on the day they are written and drift after.
    *Chain:* the copy that was not updated keeps compiling; the bug shows far from the change, as a mismatch
    between workers, or between Rust and the page. *Spot:* the same signature written by hand in two files
-   (`interface Core` ×3; vector and quaternion helpers re-declared in 14 Rust files and several page files);
+   (`interface Core` ×5; vector and quaternion helpers re-declared in 14 Rust files and several page files);
    a constant copied with a comment "same as in …". *Does not apply:* a two-line helper copied into a hot
    module to keep it free of imports, when a test pins both copies to the same answers.
 
@@ -133,9 +136,10 @@ Each rule: why, the chain it prevents, how to spot the root mistake, when it doe
 8. **`unsafe` carries its proof.** Each `unsafe` block states, in a `// SAFETY:` comment, the invariant that
    makes it sound, and the code around it keeps that invariant. *Chain:* `from_raw_parts` over a pointer into a
    `Vec` that a later call reallocates; a raw copy whose length comes from the host. Undefined behaviour does
-   not fail where it happens. *Spot:* `unsafe` without `SAFETY` (45 of 56 today), pointer + length pairs held
-   across calls that allocate. *Does not apply:* `#[unsafe(no_mangle)]` on an export, which is edition-2024
-   syntax, not an unsafe operation.
+   not fail where it happens. *Spot:* `unsafe` without `SAFETY` (two today, in `fine.rs`), pointer + length pairs held
+   across calls that allocate. `#[unsafe(no_mangle)]` carries a proof obligation too: its symbol name must be
+   unique across everything linked; for us, one crate with no dependencies, that is "no two exports share a
+   name". *Does not apply:* test code, where a wrong `unsafe` fails a test rather than a player.
 
 9. **Keep the crate legible: privacy is the map.** `pub` means "other modules rely on this". Default to private
    or `pub(crate)`; split a file when it holds two responsibilities, not when it is long. *Chain:* every item
@@ -155,7 +159,7 @@ Each rule: why, the chain it prevents, how to spot the root mistake, when it doe
     very likely wrong. *Chain:* every lint ignored now is a finding a human reviewer must make by hand. *Do:*
     add a `[lints]` table to `engine/core/Cargo.toml` with the default groups plus a short list chosen for us
     (see [rust.md](references/rust.md)) and run it in CI. *Does not apply:* `pedantic` wholesale: its cast lints
-    would flag about 1,900 lines, most deliberate, and a lint everyone silences teaches nothing.
+    would flag about 3,000 casts, most deliberate, and a lint everyone silences teaches nothing.
 
 ### TypeScript
 
@@ -185,14 +189,15 @@ Each rule: why, the chain it prevents, how to spot the root mistake, when it doe
     its doc comment.
 
 15. **What the stripper runs is what `tsc` never saw.** Node removes types and checks nothing; only `tsc` in CI
-    checks, and only the files `include` names. *Chain:* a `.mjs` module (`world.mjs`, `rules/*.mjs`) calls a
+    checks, and only the `.ts` files `include` names (`.mjs` is not checked without `checkJs`). *Chain:* a `.mjs` module (`world.mjs`, `rules/*.mjs`) calls a
     page function with the wrong argument order and nothing complains until it runs. *Spot:* new `.mjs` files
     with logic; JSDoc types in `.mjs` that nothing reads. *Does not apply:* small scripts run by hand.
 
 ## Review rubric
 
 The rubric is a floor, not the list of what to look for. Read the code as a whole first; in batch 1, reviewers
-handed a checklist found fewer defects than reviewers given none. Then check at least:
+handed a checklist found fewer defects than reviewers given none (#304, the `sports.rs` test of
+2026-12-01). Then check at least:
 
 1. **Edges:** for each export or message touched, what the host sends, what the core validates, what a trap
    does to the instance, and what the page does with `failed` (rules 3, 4, [edges.md](references/edges.md)).

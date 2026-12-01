@@ -17,8 +17,8 @@ How the crate is built and loaded is `rust-wasm-core`; hot-loop speed is `perfor
   `std::process::abort` runs no destructors, and "panic! and abort are similar" under `panic = "abort"`.
   On wasm the abort is the `unreachable` instruction, which "causes an unconditional trap"; the host sees
   "RuntimeError: unreachable executed" (Rust and WebAssembly book). There is no panic hook in the core, so the
-  message is all the host gets. A `catch_unwind` cannot help: it "will only catch unwinding panics, not those
-  that abort the process" (Rustonomicon).
+  message is all the host gets. A `catch_unwind` cannot help: it "only catches unwinding panics, not those that
+  abort the process" (`std::panic::catch_unwind`).
 - Native tests are different: Cargo's "Tests, benchmarks, build scripts, and proc macros ignore the panic
   setting", so `cargo test` unwinds and reports. A test that passes natively says nothing about whether the
   same input traps the wasm build.
@@ -81,8 +81,12 @@ How the crate is built and loaded is `rust-wasm-core`; hot-loop speed is `perfor
   lifetime. A pointer into a `Vec` is invalid after anything that may grow that `Vec`.
 - Edition 2024: references to `static mut` are denied by default (`static_mut_refs`), `extern` blocks must be
   `unsafe extern`, and `no_mangle` must be written `#[unsafe(no_mangle)]` because symbol names share "a global
-  namespace". The last is why every export carries `unsafe`; it is not an unsafe operation.
+  namespace" and a collision is unsound. Every export carries that obligation: no two exports may share a name.
+  With one crate and no dependencies it is easy to keep, but it is a real proof, not syntax.
 - Not UB, per the Rustonomicon: deadlock, leaks, integer overflow and aborting are "safe". They are still bugs.
+- **Today:** 14 `unsafe { }` blocks outside tests, all but two (in `fine.rs`) with a `// SAFETY:` comment.
+  `water_ffi.rs`'s `water_sdf_build_brick` is a safe `extern "C" fn` that copies into a caller's pointer;
+  `melee_ffi.rs`'s `melee_pose` shows the right shape (`pub unsafe extern "C"` with `# Safety`).
 - **Write:** `// SAFETY:` above each block, naming the invariant (who owns the memory, why the length is right,
   why nothing reallocates meanwhile). Keep the block in a small private function with safe callers.
 

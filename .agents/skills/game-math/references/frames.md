@@ -65,6 +65,8 @@ column, or an `atan2` whose argument order matches none of them.
   and one degree of freedom is lost (gimbal lock, 3D Math Primer). Recovering Euler angles from a rotation near
   that point is ill-conditioned.
 - Yaw and pitch for a camera are fine if pitch stays short of ±90°. A look-at built as `cross(forward, up)`
-  (`gpu.ts` `camera()`) returns a zero vector when `forward` is parallel to `up`; normalising it gives NaN.
+  (`gpu.ts` `camera()`) returns a zero vector when `forward` is parallel to `up`. Its `unit` guards with `|| 1`, so `right` and
+  `up` come back as zero vectors and every point projects to the screen centre, with no error. An unguarded
+  normalise would give NaN instead.
 - Turning a body by changing Euler angles and rebuilding the quaternion is a root mistake: compose the turn as
   a quaternion instead.
