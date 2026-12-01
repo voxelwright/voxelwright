@@ -33,18 +33,29 @@ const baseCtx = (over = {}) => ({
   ...over,
 })
 
-const makeHarness = () => {
+const makeHarness = (ground = () => 0) => {
   const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
   let lens = { fovAdd: 0, rollAdd: 0, energy: 0, driftBlur: 0 }
   const cam = createDriveCam({
     pose,
-    ground: () => 0,
+    ground,
     stands: () => false,
     lens: (fovAdd, rollAdd, energy, driftBlur = 0) => { lens = { fovAdd, rollAdd, energy, driftBlur } },
   })
   cam.sync(0, 0, true)
   return { cam, pose, lens: () => lens }
 }
+
+/** Projects a world point (metres) to normalized vertical screen coord (-1 bottom..+1 top) for yaw=0 camera facing -Z. */
+const projectNdcY = (pose, fovDeg, ptY, ptZ) => {
+  const dy = ptY - pose.y, dz = ptZ - pose.z
+  const fwd = -dz * Math.cos(pose.pitch) + dy * Math.sin(pose.pitch)
+  const up = dz * Math.sin(pose.pitch) + dy * Math.cos(pose.pitch)
+  return (up / fwd) / Math.tan((fovDeg * Math.PI / 180) / 2)
+}
+
+/** Pitch quaternion around +X for a car facing -Z (frontAxis = 3): negative pitch = nose down (downhill). */
+const pitchQuat = (pitchRad) => [Math.sin(pitchRad / 2), 0, 0, Math.cos(pitchRad / 2)]
 
 // 1. Close chase low heroic stance (no pitch-compounding drone height)
 {
@@ -201,6 +212,140 @@ const makeHarness = () => {
   cam2.frame(baseCtx())
   const pullDist = pose2.z - 100
   check(pullDist < 4.5 && !standsShoulder(pose2.x * 10, pose2.y * 10, pose2.z * 10), `inner-shoulder frustum ray clamps immediately on frame 1 (dist=${pullDist.toFixed(2)} m)`)
+}
+
+// 8. Downhill SF slope (-15 deg): camera lifts along the rear arc and angles down so the road ahead stays visible over the roofline
+{
+  const slope = 15 * Math.PI / 180
+  const downhillGround = (_x, z) => (z - 100) * Math.tan(slope)
+  const speed = 190 // ~68 km/h
+  const downCtx = () => baseCtx({
+    at: [1000, 7.5, 1000],
+    rot: pitchQuat(-slope),
+    vel: [0, -Math.sin(slope) * speed, -Math.cos(slope) * speed],
+    fwdSpeed: Math.cos(slope) * speed,
+    horizSpeed: Math.cos(slope) * speed,
+  })
+  const rearRoofY = 0.75 + 0.65 * Math.cos(slope) + 1.1 * Math.sin(slope)
+  const rearRoofZ = 100 + 1.1
+
+  for (const [label, w, h, fov] of [
+    ['portrait phone', 390, 844, 80],
+    ['desktop 16:9', 1280, 720, 58],
+  ]) {
+    globalThis.innerWidth = w
+    globalThis.innerHeight = h
+    const { cam, pose } = makeHarness(downhillGround)
+    for (let i = 0; i < 60; i++) cam.frame(downCtx())
+    const groundBehind = downhillGround(pose.x, pose.z)
+    const eyeAboveGround = pose.y - groundBehind
+    const roofNdc = projectNdcY(pose, fov, rearRoofY, rearRoofZ)
+    const road15Ndc = projectNdcY(pose, fov, downhillGround(100, 85), 85)
+    const road30Ndc = projectNdcY(pose, fov, downhillGround(100, 70), 70)
+    check(
+      pose.pitch < -0.32 && eyeAboveGround > 2.0 && road15Ndc > roofNdc + 0.04 && road30Ndc > road15Ndc,
+      `downhill -15 deg (${label}) clears roofline & keeps road ahead visible (pitch=${pose.pitch.toFixed(3)}, eyeH=${eyeAboveGround.toFixed(2)} m, roof=${roofNdc.toFixed(3)}, r15=${road15Ndc.toFixed(3)}, r30=${road30Ndc.toFixed(3)})`,
+    )
+  }
+  globalThis.innerWidth = 1280
+  globalThis.innerHeight = 720
+}
+
+// 9. Cresting a steep hill (car still level while road ahead drops -15 deg): terrain look-ahead reveals the road ahead
+{
+  globalThis.innerWidth = 390
+  globalThis.innerHeight = 844
+  const slope = 15 * Math.PI / 180
+  const crestGround = (_x, z) => (z >= 98 ? 0 : (z - 98) * Math.tan(slope))
+  const { cam, pose } = makeHarness(crestGround)
+  for (let i = 0; i < 60; i++) {
+    cam.frame(baseCtx({
+      vel: [0, 0, -190],
+      fwdSpeed: 190,
+      horizSpeed: 190,
+    }))
+  }
+  const roofNdc = projectNdcY(pose, 80, 1.40, 101.1)
+  const road15Ndc = projectNdcY(pose, 80, crestGround(100, 85), 85)
+  const road30Ndc = projectNdcY(pose, 80, crestGround(100, 70), 70)
+  check(
+    pose.pitch < -0.32 && pose.y > 4.0 && road15Ndc > roofNdc + 0.04 && road30Ndc > road15Ndc,
+    `hill crest look-ahead reveals downhill road before car noses down (pitch=${pose.pitch.toFixed(3)}, eyeY=${pose.y.toFixed(2)} m, roof=${roofNdc.toFixed(3)}, r15=${road15Ndc.toFixed(3)}, r30=${road30Ndc.toFixed(3)})`,
+  )
+  globalThis.innerWidth = 1280
+  globalThis.innerHeight = 720
+}
+
+// 10. Airborne downward descent (after >0.5s air-cam activation): tilts down to show landing road instead of tilting up at sky
+{
+  const { cam, pose } = makeHarness(() => 0)
+  for (let i = 0; i < 60; i++) {
+    cam.frame(baseCtx({
+      at: [1000, 35, 1000], // 3.5 m airborne above flat landing road
+      vel: [0, -60, -180],  // moving downward (-6 m/s) and forward (18 m/s)
+      fwdSpeed: 180,
+      horizSpeed: 180,
+      feet: 0,
+    }))
+  }
+  const roofNdc = projectNdcY(pose, 58, 3.5 + 0.65, 101.1)
+  const landingRoadNdc = projectNdcY(pose, 58, 0, 85)
+  check(
+    pose.pitch < -0.35 && pose.y > 6.5 && landingRoadNdc > roofNdc + 0.02,
+    `airborne downward descent angles down onto the landing road (pitch=${pose.pitch.toFixed(3)}, eyeY=${pose.y.toFixed(2)} m, roof=${roofNdc.toFixed(3)}, landing=${landingRoadNdc.toFixed(3)})`,
+  )
+}
+
+// 11. Guardrails: uphill never drops below roof, elevated bridge ignores ground far below, reversing downhill respects view direction
+{
+  const upSlope = 14 * Math.PI / 180
+  const uphillGround = (_x, z) => (100 - z) * Math.tan(upSlope)
+  const up = makeHarness(uphillGround)
+  for (let i = 0; i < 60; i++) {
+    up.cam.frame(baseCtx({
+      rot: pitchQuat(upSlope),
+      vel: [0, Math.sin(upSlope) * 140, -Math.cos(upSlope) * 140],
+      fwdSpeed: 140,
+      horizSpeed: 140,
+    }))
+  }
+  check(up.pose.y > 2.1 && up.pose.pitch > -0.02, `uphill +14 deg keeps eye above roof and pitches gently up (eyeY=${up.pose.y.toFixed(2)} m, pitch=${up.pose.pitch.toFixed(3)})`)
+
+  // Elevated bridge/roof 20 m above flat terrain: grounded far above ground(x,z) must keep normal flat pitch
+  const bridge = makeHarness(() => 0)
+  for (let i = 0; i < 60; i++) {
+    bridge.cam.frame(baseCtx({
+      at: [1000, 207.5, 1000],
+      vel: [0, 0, -140],
+      fwdSpeed: 140,
+      horizSpeed: 140,
+      feet: 4,
+    }))
+  }
+  check(bridge.pose.pitch > -0.13 && bridge.pose.pitch < -0.08, `elevated bridge keeps flat-road pitch (pitch=${bridge.pose.pitch.toFixed(3)})`)
+
+  // Reversing downhill with nose pointed uphill: forward view stays pitched uphill; lookBack angles down the slope behind
+  const rev = makeHarness(uphillGround)
+  for (let i = 0; i < 60; i++) {
+    rev.cam.frame(baseCtx({
+      rot: pitchQuat(upSlope),
+      vel: [0, -Math.sin(upSlope) * 60, Math.cos(upSlope) * 60],
+      fwdSpeed: -60,
+      horizSpeed: 60,
+      lookBack: false,
+    }))
+  }
+  check(rev.pose.pitch > -0.02, `reversing downhill without look-back stays pitched uphill (pitch=${rev.pose.pitch.toFixed(3)})`)
+  for (let i = 0; i < 60; i++) {
+    rev.cam.frame(baseCtx({
+      rot: pitchQuat(upSlope),
+      vel: [0, -Math.sin(upSlope) * 60, Math.cos(upSlope) * 60],
+      fwdSpeed: -60,
+      horizSpeed: 60,
+      lookBack: true,
+    }))
+  }
+  check(rev.pose.pitch < -0.30, `reversing downhill with look-back angles down to see the road behind (pitch=${rev.pose.pitch.toFixed(3)})`)
 }
 
 if (failures.length) {

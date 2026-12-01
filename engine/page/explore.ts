@@ -547,7 +547,18 @@ export function explore(o: Needs): Explore {
     // and it is put away); the key that rises is the one that jumps and opens the canopy, and says so.
     const up = ui.root.querySelector<HTMLButtonElement>('.act .up'), down = ui.root.querySelector<HTMLButtonElement>('.act .down')
     const walks = Object.assign(document.createElement('button'), { className: 'vx-button walks', type: 'button', textContent: 'Fly' })
-    walks.addEventListener('click', () => o.me.walk(!o.me.on))
+    let walksSkipClickUntil = 0
+    walks.addEventListener('pointerdown', (e) => {
+      if (e.pointerType !== 'touch') return
+      e.preventDefault()
+      e.stopPropagation()
+      walksSkipClickUntil = performance.now() + 450
+      o.me.walk(!o.me.on)
+    })
+    walks.addEventListener('click', (e) => {
+      if (performance.now() < walksSkipClickUntil) { walksSkipClickUntil = 0; e.preventDefault(); return }
+      o.me.walk(!o.me.on)
+    })
     up?.before(walks)
     // (On its feet that key is Space as a key pressed is, not only held: the body's own mode jumps and opens the canopy by it.)
     up?.addEventListener('pointerdown', () => { if (o.me.on) dispatchEvent(new KeyboardEvent('keydown', { code: 'Space' })) })
