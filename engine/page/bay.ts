@@ -317,7 +317,8 @@ export const BUDGETS = {
     maxLiving: 6,
     maxBodies: 48,
     maxFires: 1_200,
-    maxFineKept: 3,
+    maxFineKept: 2,
+    maxStreetFaces: 24,
     streetRadius: 4_500,
     maxStreetSquares: 6,
     namesKept: 8,
@@ -349,7 +350,8 @@ export const BUDGETS = {
     maxLiving: 16,
     maxBodies: 240,
     maxFires: 12_000,
-    maxFineKept: 6,
+    maxFineKept: 4,
+    maxStreetFaces: 48,
     streetRadius: 12_000,
     maxStreetSquares: 12,
     namesKept: 16,
@@ -382,6 +384,7 @@ export const BUDGETS = {
     maxBodies: 320,
     maxFires: 60_000,
     maxFineKept: 8,
+    maxStreetFaces: 192,
     streetRadius: 15_000,
     maxStreetSquares: Infinity,
     namesKept: 32,
@@ -786,7 +789,7 @@ function scheduleMainTake(core: Core, body: ArrayBuffer | null, pace: boolean): 
 }
 
 /** What each core holds: a tile by level and place, when it was last wanted, and its coming. */
-interface Held { level: number; x0: number; z0: number; used: number; /** When it was last wanted, ms since 1970. */ seen: number; came: Promise<boolean>; failed?: boolean; /** Whether it has come (as a pack or as water). */ ready?: boolean; /** How many asks wait on it now: such a tile is never let go. */ waiters?: number }
+interface Held { level: number; x0: number; z0: number; used: number; /** When it was last wanted, ms since 1970. */ seen: number; came: Promise<boolean>; failed?: boolean; /** Whether it has come (as a pack or as water). */ ready?: boolean; /** Whether `take` loaded a non-sea pack into the core. */ took?: boolean; /** How many asks wait on it now: such a tile is never let go. */ waiters?: number }
 const held = new WeakMap<object, Map<string, Held>>()
 let clock = 0
 
@@ -820,7 +823,30 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
   if (!mine) held.set(core, (mine = new Map()))
   const coming: Promise<boolean>[] = [], wanted: Held[] = [], stamp = ++clock
   let why: Unheld | null = null
-  for (const { key, tx, tz } of keysOf(x0, z0, x1, z1, level, size)) {
+  const reqKeys = keysOf(x0, z0, x1, z1, level, size)
+  // Pre-evict oldest unwanted tiles of this level BEFORE loading incoming packs so Wasm linear memory
+  // reuses freed Pack memory instead of growing to hold old + new packs simultaneously (#255).
+  if (Number.isFinite(keep[level])) {
+    const reqSet = new Set(reqKeys.map((k) => k.key))
+    let neededNew = 0
+    for (const { key } of reqKeys) if (!mine.has(key)) neededNew++
+    if (neededNew > 0) {
+      let curCount = 0
+      for (const t of mine.values()) if (t.level === level) curCount++
+      if (curCount + neededNew > keep[level]) {
+        const dropCand = [...mine]
+          .filter(([k, t]) => t.level === level && !reqSet.has(k) && free(core, k, t))
+          .sort((a, b) => a[1].used - b[1].used)
+        for (let over = curCount + neededNew - keep[level]; over > 0 && dropCand.length; over--) {
+          const [k, t] = dropCand.shift()!
+          mine.delete(k)
+          if (t.ready) { if (t.took) (core as Core).bay_drop(t.x0, t.z0, gstep) }
+          else void t.came.then((took) => took && (core as Core).bay_drop(t.x0, t.z0, gstep))
+        }
+      }
+    }
+  }
+  for (const { key, tx, tz } of reqKeys) {
     let t = mine.get(key)
     // A tile that did not come a moment ago is not asked for again yet: whoever asks there hears so at once.
     if (!t && rest && (resting.get(key) ?? 0) > Date.now()) { why ??= 'resting'; continue }
@@ -837,6 +863,7 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
       entry.came = body.then(async (b) => {
         const pace = owns && level === 0 && mine!.size > 4
         const took = await scheduleMainTake(core as Core, b, pace)
+        entry.took = took
         entry.ready = true; resting.delete(key); restFor.delete(key)
         if (took) taken(core, entry.x0, entry.z0, size)
         return took

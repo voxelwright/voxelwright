@@ -68,7 +68,7 @@ import { SIDE, World } from './world.ts'
 import { far as farOf, samePath } from './far.ts'
 import { fog } from './fog.ts'
 import { eggSky } from './eggs-sky.ts'
-import { BAY, BUDGET, DEVICE, HOLD, holds, heroes as landmarksOf, mapData, place as placeOf, placesData, names as streets, ON as BAY_ON, START as BAY_START, STREAM, TIER_CODE, end, lists, marks as roadMarks, memory, near, open, share, silent, streetLamps, tally, underfoot, warm, water as seaAsked, where, whereabouts, WORLD } from './bay.ts'
+import { BAY, BUDGET, DEVICE, HOLD, holds, heroes as landmarksOf, mapData, place as placeOf, placesData, names as streets, ON as BAY_ON, START as BAY_START, STREAM, TIER_CODE, end, lists, marks as roadMarks, memory, near, need, open, share, silent, streetLamps, tally, underfoot, warm, water as seaAsked, where, whereabouts, WORLD } from './bay.ts'
 import { flight } from './flight.ts'
 import { input, type Mode } from './input.ts'
 import { hud } from './hud.ts'
@@ -214,7 +214,7 @@ async function main() {
     // had the page ask that master and join that server with no click. It asks first now, and says whose it is;
     // until the visitor agrees nothing is sent to either, and the door's code is not fetched.)
     : query.has('lobby') && MASTER && RULES.lobbies === 'preview' && agreed('join') ? await import('./door.ts').then((d) => d.enter({ master: MASTER!, lobby: query.get('lobby')!, name: query.get('name') }).then((door) => { door.ongone = d.notice; door.ontold = (t) => over.notice(`The server says: ${t}`, 6000); return door }, (e: Error) => { d.notice(e.message); return null })) : null
-  type Core = { memory: WebAssembly.Memory; hero_night(sort: number, which: number): number; hero_reach(sort: number, which: number): number; ground_at(x: number, z: number): number; top_at(x: number, z: number): number; feet_at(x: number, z: number): number; bay_bridge_y?(x: number, z: number, layer: number): number; world_edit(after: number): void; world_forget(): void; world_memory_budget?(keeps: number): void; world_budget?(tier: number, keeps: number, maxBodies: number, maxFires: number): void; paving_at(x: number, z: number): number; world_kind(x: number, y: number, z: number): number; world_under?(x: number, y: number, z: number, depth: number): number; edits_room(words: number): number; merge_rows(lod: number, x0: number, x1: number, z0: number, z1: number): number; merged_words(): number; fine_cells(on: number): void; fine_refused(): number; make_sector(sx: number, sy: number, sz: number, lod: number): number }
+  type Core = { memory: WebAssembly.Memory; hero_night(sort: number, which: number): number; hero_reach(sort: number, which: number): number; ground_at(x: number, z: number): number; top_at(x: number, z: number): number; feet_at(x: number, z: number): number; bay_bridge_y?(x: number, z: number, layer: number): number; world_edit(after: number): void; world_forget(): void; world_memory_budget?(keeps: number): void; world_budget?(tier: number, keeps: number, maxBodies: number, maxFires: number): void; core_mem_stat?(which: number): number; paving_at(x: number, z: number): number; world_kind(x: number, y: number, z: number): number; world_under?(x: number, y: number, z: number, depth: number): number; edits_room(words: number): number; merge_rows(lod: number, x0: number, x1: number, z0: number, z1: number): number; merged_words(): number; fine_cells(on: number): void; fine_refused(): number; make_sector(sx: number, sy: number, sz: number, lod: number): number }
   // Open GPU and the page's WASM core in parallel so core compilation overlaps adapter/device creation (#83).
   const [gpu, innerInit] = await Promise.all([openGpu(), open<Core>(new URL('./core.wasm', import.meta.url).href)])
   useFineCore(innerInit)
@@ -259,6 +259,12 @@ async function main() {
     else inner.world_memory_budget?.(MAIN_BUDGET.keeps)
   }
   applyMainBudget()
+  // On phones, keep main-thread Bay tiles within `pageKeep` (L0 ±100 m = at most 4 tiles, L1 ±200 m, no L2) so
+  // `wasmPage` never holds 9+ simultaneous downtown packs in linear memory (#255).
+  const nearMain = (c: object, x: number, z: number): Promise<boolean> =>
+    TIER_CODE === 2
+      ? Promise.all([need(c, x - 1000, z - 1000, x + 1000, z + 1000, 1), need(c, x - 2000, z - 2000, x + 2000, z + 2000, 16)]).then((w) => w.every(Boolean))
+      : near(c, x, z)
   // Start on land, a little above a street — resolve arrival coordinates early so tile & release fetches overlap GPU pipeline creation (#83).
   const upright = innerHeight > innerWidth && !query.has('look') ? LOCAL?.upright : undefined
   const directLL = query.has('ll') && !!BAY_START
@@ -487,7 +493,7 @@ async function main() {
   // Where the Bay comes in tiles, the ones round the start and round where the page was told to stand come first.
   // Before the first picture only the finest round the start (#450): what is asked of the ground there, first on the
   // line. The coarser ones come after; the makers of sectors ask for what they need themselves.
-  if (STREAM) { const there = query.get('at')?.split(',').map(Number); await underfootPromise; void near(inner, startX, startZ); if (there?.length === 3) await near(inner, Math.round(there[0] * M), Math.round(there[2] * M)) }
+  if (STREAM) { const there = query.get('at')?.split(',').map(Number); await underfootPromise; void nearMain(inner, startX, startZ); if (there?.length === 3) await nearMain(inner, Math.round(there[0] * M), Math.round(there[2] * M)) }
   loading.step('streets')
   while (!BAY_ON && core.ground_at(startX, startZ) < 120 && startX < 400_000) startX += 1280
   // A place given by latitude and longitude may be a roof: the eye starts over what stands there, not inside it.
@@ -1847,7 +1853,7 @@ async function main() {
   /** In a shared world: whose ask each answer that is still to come answers, in order (true for this page's own). */
   const asked: boolean[] = []
   // The Bay in tiles (#373): this page's core and the one that moves things hold what is round the eye, asked again as it moves.
-  if (STREAM) { const tell = () => { const x = Math.round(ahead ? ahead[0] : pose.x * M), z = Math.round(ahead ? ahead[2] : pose.z * M); void near(inner, x, z); mover.postMessage({ bay: [x, z] } as never) }; tell(); setInterval(tell, 500) }
+  if (STREAM) { const tell = () => { const x = Math.round(ahead ? ahead[0] : pose.x * M), z = Math.round(ahead ? ahead[2] : pose.z * M); void nearMain(inner, x, z); mover.postMessage({ bay: [x, z] } as never) }; tell(); setInterval(tell, 500) }
   const moving = new Map<number, Piece>()
   // ── Where a moving thing is drawn (#73) ──
   // The mover is asked once a frame to move things on by the time the last frame took, and what it answers is what the
@@ -2183,7 +2189,7 @@ async function main() {
         }
       }
       const piece = falling.add({ ...born, com: [...born.com], low: [...born.low] })
-      piece.skin = kinds
+      if (opts?.smooth !== false) piece.skin = kinds
       smoothing.get(born)?.push(piece)
       return piece
     },
@@ -2378,7 +2384,7 @@ async function main() {
     const named = host && within(host.x, host.z) && !(landing && Math.hypot(host.x - landing.x, host.z - landing.z) < 1) ? host : null
     const middles = named ? [named, own] : [own]
     for (const m of middles) { mover.postMessage({ bay: [m.x, m.z] } as never); shadow?.postMessage({ bay: [m.x, m.z] } as never) }
-    await Promise.race([Promise.all(middles.map((m) => near(inner, m.x, m.z))), new Promise((r) => setTimeout(r, 20_000))])
+    await Promise.race([Promise.all(middles.map((m) => nearMain(inner, m.x, m.z))), new Promise((r) => setTimeout(r, 20_000))])
     // A moment for where everyone already here stands to be heard; and the first view, if it is up, left.
     await new Promise((r) => setTimeout(r, 800))
     while (first && !first.engaged && arrival.state === 'waiting') await new Promise((r) => setTimeout(r, 200))
@@ -2472,7 +2478,7 @@ async function main() {
       shadow?.postMessage({ bay: [gx, gz] } as never)
       await Promise.race([underfoot(inner, gx, gz), new Promise((r) => setTimeout(r, 6000))])
       if (resetGen !== gen) return
-      void near(inner, gx, gz)
+      void nearMain(inner, gx, gz)
     }
     const floor = Math.max(core.ground_at(gx, gz), core.feet_at(gx, gz)) / M
     Object.assign(pose, { x, y: Math.max(12, floor + 22), z, pitch: -0.22 })
@@ -3756,7 +3762,7 @@ async function main() {
           feet: (x, z) => core.feet_at(x, z),
           // Round the destination: this page's own core and the mover hold it, and the finest tiles the makers of sectors
           // will want there are fetched ahead of them (as far out as the boxes of cells up to 80 cm reach: bay.ts `need`).
-          near: (x, z) => { mover.postMessage({ bay: [x, z] } as never); shadow?.postMessage({ bay: [x, z] } as never); return Promise.all([near(inner, x, z), warm(x, z, (grid[0] * SIDE * 8) / 2 + 96)]).then(([had]) => had) },
+          near: (x, z) => { mover.postMessage({ bay: [x, z] } as never); shadow?.postMessage({ bay: [x, z] } as never); return Promise.all([nearMain(inner, x, z), warm(x, z, (grid[0] * SIDE * 8) / 2 + 96)]).then(([had]) => had) },
           focus: (at) => { ahead = at }, whole: () => world.stats.wanted === 0 && world.stats.stale === 0 && farModel.whole,
           shot: (by) => { shot = by }, watch: (each) => { watchers.add(each); return () => void watchers.delete(each) },
           hush: () => { deaf = true },
@@ -4028,7 +4034,7 @@ async function main() {
   })
   feedback = feedbackUi({ hud: over, input: controls, recorder: telemetry })
   // Living things, on a line of their own: every lane adds to the line above.
-  Object.assign((globalThis as unknown as { engine: object }).engine, { alive, stunts: stuntHud, social, car, fineCar, me, tempo, shots: streaks, map: mapSys, summonCar: summonCarNow, wheels: carWheels, smoothing: () => smoothing.size, recorder: telemetry, feedback, gpuLedger: () => gpu.ledger.snapshot(), set: (at: [number, number, number], radius: number, kind: number) => { if (resetInProgress) return; telemetry?.edit({ op: 'set', at, radius, kind }); make(ball(at[0], at[1], at[2], radius, kind), at) }, replayEdit: (e: { op: string; at?: [number, number, number]; radius?: number; spark?: boolean; kind?: number; from?: [number, number, number]; speed?: [number, number, number] }) => { if (resetInProgress) return; if (e.op === 'strike' && e.at) strike(e.at, e.radius ?? force, e.spark ?? sparks); else if (e.op === 'ignite' && e.at) { ticking = true; mover.postMessage({ ignite: e.at, radius: e.radius ?? 4, tick: 0 } satisfies Ask) } else if (e.op === 'shoot' && e.from && e.speed) { mover.postMessage({ ball: { from: e.from, speed: e.speed, radius: e.radius ?? 4, kind: 12 | (5 << 8) } } satisfies Ask); bodies = Math.max(bodies, 1) } else if (e.op === 'cut' && e.at) void cut(e.at, e.radius ?? 44); else if (e.op === 'place' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? (8 | (30 << 8))), e.at); else if (e.op === 'set' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? 0), e.at) } })
+  Object.assign((globalThis as unknown as { engine: object }).engine, { alive, stunts: stuntHud, social, car, fineCar, me, tempo, shots: streaks, map: mapSys, summonCar: summonCarNow, wheels: carWheels, smoothing: () => smoothing.size, recorder: telemetry, feedback, gpuLedger: () => gpu.ledger.snapshot(), coreMem: () => typeof inner.core_mem_stat === 'function' ? { packs: inner.core_mem_stat(0), packsBytes: inner.core_mem_stat(1), editsScratchBytes: inner.core_mem_stat(2), groundEditsBytes: inner.core_mem_stat(3), groundBitsSectors: inner.core_mem_stat(4), groundKeptCells: inner.core_mem_stat(5), groundTotalSectors: inner.core_mem_stat(6), fineBufBytes: inner.core_mem_stat(7), wasmBytes: inner.memory.buffer.byteLength } : null, set: (at: [number, number, number], radius: number, kind: number) => { if (resetInProgress) return; telemetry?.edit({ op: 'set', at, radius, kind }); make(ball(at[0], at[1], at[2], radius, kind), at) }, replayEdit: (e: { op: string; at?: [number, number, number]; radius?: number; spark?: boolean; kind?: number; from?: [number, number, number]; speed?: [number, number, number] }) => { if (resetInProgress) return; if (e.op === 'strike' && e.at) strike(e.at, e.radius ?? force, e.spark ?? sparks); else if (e.op === 'ignite' && e.at) { ticking = true; mover.postMessage({ ignite: e.at, radius: e.radius ?? 4, tick: 0 } satisfies Ask) } else if (e.op === 'shoot' && e.from && e.speed) { mover.postMessage({ ball: { from: e.from, speed: e.speed, radius: e.radius ?? 4, kind: 12 | (5 << 8) } } satisfies Ask); bodies = Math.max(bodies, 1) } else if (e.op === 'cut' && e.at) void cut(e.at, e.radius ?? 44); else if (e.op === 'place' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? (8 | (30 << 8))), e.at); else if (e.op === 'set' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? 0), e.at) } })
   // Native in-game T3 Studio & Game-Use runtime (#98): local dev only; computed URL keeps it out of static sf/build.mjs deploys.
   const studioWanted = query.get('studio') !== '0' && (query.get('studio') === '1' || /(?:^|#|&)studio=/.test(location.hash) || (!navigator.webdriver && !!document.querySelector('meta[name="vw-studio"]')))
   if (!LOCAL && studioWanted) {

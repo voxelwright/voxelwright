@@ -1028,6 +1028,14 @@ export function street(o: {
       }
       junctions.clear(); timetables.clear(); cableBases.clear()
       awningCache.clear(); pedNearMissCool.clear()
+      trimFaces()
+      // Trim idle decoded fine car arrays during driving so WeakMap-shadowed car looks don't accumulate (#255).
+      const idleFineCap = DEVICE === 'phone' ? 1 : BUDGET.maxFineKept
+      for (const k of fineKept.keys()) {
+        if (fineKept.size <= idleFineCap) break
+        if (cellsAsked.has(k)) continue
+        fineKept.delete(k)
+      }
     }
   }
   let wantedEyeX = Infinity, wantedEyeZ = Infinity, wantedAt = -Infinity
@@ -2364,8 +2372,21 @@ export function street(o: {
   // (A body is cut to the cells it fills, so its look may start a cell under it: only its width and length say it is the whole outside.)
   const lodsKept = new Map<Model, { l: Look; i: number }[]>()
   const lods = (m: Model) => { let l = lodsKept.get(m); if (!l) lodsKept.set(m, l = m.looks.map((l, i) => ({ l, i })).filter(({ l }) => Math.abs(l.low[0]) < 0.5 && Math.abs(l.low[2]) < 0.5 && Math.abs(l.size[0] / l.per - m.size[0]) < 2.5 && Math.abs(l.size[2] / l.per - m.size[2]) < 2.5).sort((a, b) => a.l.per - b.l.per)); return l }
-  // Faces, made off the page's thread (streetfaces.ts) and kept: one for each model, colour and look.
+  // Faces, made off the page's thread (streetfaces.ts) and kept (LRU-bounded by `BUDGET.maxStreetFaces`, #255):
+  // one for each model, colour and look; evicts off-screen variants so CPU `faces`+`smooth` ArrayBuffers stay flat.
   const faces = new Map<string, Born | 'asked'>()
+  const trimFaces = () => {
+    const cap = BUDGET.maxStreetFaces
+    if (!Number.isFinite(cap) || faces.size <= cap) return
+    const active = new Set<string>()
+    for (const c of drawn) if (c.shown) active.add(c.shown)
+    for (const c of pending.keys()) if (c.shown) active.add(c.shown)
+    for (const [k, v] of faces) {
+      if (faces.size <= cap) break
+      if (v === 'asked' || active.has(k)) continue
+      faces.delete(k)
+    }
+  }
   // Had only while a look is owed (lent.ts): its core was left holding 111 MB once the street's looks were made.
   let asking = 0
   const madeFaces = (e: MessageEvent<{ key: string | number; faces?: Uint32Array<ArrayBuffer>; smooth?: Uint32Array<ArrayBuffer>; filled?: number; cells?: Uint16Array; error?: string }>) => {
@@ -2395,7 +2416,7 @@ export function street(o: {
       maker.rest()
       return
     }
-    asking = Math.max(0, asking - 1); const look = lookOf(e.data.key); if (look) faces.set(e.data.key, { id: 0, cells: e.data.filled!, size: look.size, com: [0, 0, 0], low: [0, 0, 0], faces: e.data.faces!, smooth: e.data.smooth })
+    asking = Math.max(0, asking - 1); const look = lookOf(e.data.key); if (look) { faces.delete(e.data.key); faces.set(e.data.key, { id: 0, cells: e.data.filled!, size: look.size, com: [0, 0, 0], low: [0, 0, 0], faces: e.data.faces!, smooth: e.data.smooth }); trimFaces() }
     if (warmQueue.length) drainWarm()
     maker.rest()
   }
@@ -2438,9 +2459,9 @@ export function street(o: {
   const enqueueModelWarm = (m: Model) => {
     const ext = lods(m)
     if (!ext.length) return
-    // Warm the sharpest exterior LOD (used close up on landing) and coarsest LOD (for mid-range traffic).
-    const indices = ext.length > 1 ? [ext[ext.length - 1].i, ext[0].i] : [ext[0].i]
-    const paints = m.variants.length > 0 ? [0, ...(m.variants.length > 1 ? [1] : [])] : [-1]
+    // On phones warm only one exterior LOD and one paint so boot stays well inside `BUDGET.maxStreetFaces` (#255).
+    const indices = DEVICE === 'phone' ? [ext[0].i] : ext.length > 1 ? [ext[ext.length - 1].i, ext[0].i] : [ext[0].i]
+    const paints = m.variants.length > 0 ? (DEVICE === 'phone' ? [0] : [0, ...(m.variants.length > 1 ? [1] : [])]) : [-1]
     for (const i of indices) for (const paint of paints) {
       const key = `${m.id}/${paint}/${i}`
       if (faces.has(key) || warmQueued.has(key)) continue
@@ -2466,7 +2487,7 @@ export function street(o: {
   const lookOf = (key: string) => { const [id, , i] = key.split('/'); return ready.get(id)?.looks[Number(i)] }
   const bornOf = (m: Model, paint: number, i: number): Born | null => {
     const key = `${m.id}/${paint}/${i}`, f = faces.get(key)
-    if (f && f !== 'asked') return f
+    if (f && f !== 'asked') { faces.delete(key); faces.set(key, f); return f }
     // An outside look's faces come smooth (#38), measured over as much of the car whatever its cells' size: 12.5 cm.
     if (!f && asking < 2) { faces.set(key, 'asked'); asking++; const l = m.looks[i], outside = lods(m).some((x) => x.i === i); maker.get().postMessage({ key, runs: l.runs, kinds: paletteOf(m, paint, i), size: l.size, reach: outside ? Math.max(2, Math.round((5 * l.per) / 4)) : 0 }) }
     return null
@@ -3031,6 +3052,7 @@ export function street(o: {
     } catch {
       c.waking = false
       pending.delete(c)
+      if (c.evicted || c.slot === undefined) hide(c)
       return false
     }
     if (c.evicted) {
@@ -3082,6 +3104,7 @@ export function street(o: {
   const fineCells = (m: Model, paint: number, i: number): Promise<Uint16Array> => {
     const key = `${m.id}/${paint}/${i}`
     let k = fineKept.get(key)
+    if (k) { fineKept.delete(key); fineKept.set(key, k); return k }
     if (!k) {
       const l = m.looks[i]
       const post = () => maker.get().postMessage({ key, runs: l.runs, kinds: paletteOf(m, paint, i), size: l.size, cells: true })
@@ -3095,8 +3118,12 @@ export function street(o: {
     if (!c.thing) return
     o.alive.vanish(c.thing)
     c.thing = null
+    const wasLanding = !!c.landing
     c.landing = false; c.then = undefined
     living.delete(c)
+    // Detached/thrown/evicted or still-landing cars no longer belong to `parked` or `traffic`: destroy their static
+    // piece immediately so sleeping them never leaves a permanent ghost car in `drawn` (#255).
+    if (wasLanding || c.slot === undefined || c.evicted || parked.get(c.slot) !== c) hide(c)
   }
   /** Draws each car that has just come to life where it stood, until its body is seen on the road: then it is the body that is drawn. */
   const landed = (view: View) => {
@@ -3118,10 +3145,12 @@ export function street(o: {
       if (!w) {
         const retiredUnmoved = c.thing.retired && !c.thrown
         if (!retiredUnmoved && c.crashed !== undefined) brokeStat++
-        if (c.landing) { c.landing = false; hide(c) }
+        const wasLanding = !!c.landing
+        c.landing = false; c.then = undefined
         c.thing = null
         living.delete(c)
         if (!retiredUnmoved) releaseParkedSlot(c, true)
+        if (wasLanding || !retiredUnmoved || c.slot === undefined || c.evicted) hide(c)
         continue
       }
       if (c.thrown) { if (lastEye && Math.hypot(w.at[0] - lastEye[0], w.at[2] - lastEye[2]) > (c.crashed ? 1800 : DRIVEN * 1.5)) sleep(c); continue }
@@ -5303,7 +5332,7 @@ export function street(o: {
       if (victim) { sleep(victim); sentAwayStat++; continue }
       let pendVictim: Car | null = null, oldest = Infinity
       for (const c of pending.keys()) if (c.crashed !== undefined && c.crashed < oldest) { oldest = c.crashed; pendVictim = c }
-      if (pendVictim) { pending.delete(pendVictim); hide(pendVictim); sentAwayStat++; continue }
+      if (pendVictim) { pendVictim.evicted = true; pending.delete(pendVictim); hide(pendVictim); sentAwayStat++; continue }
       return false
     }
     return true

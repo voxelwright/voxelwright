@@ -196,6 +196,9 @@ pub extern "C" fn material_weighs(material: u32, value: f32) -> f32 {
 pub extern "C" fn edits_room(words: usize) -> *mut i32 {
     INSTANCE.with_borrow_mut(|i| {
         i.edits.clear();
+        if i.edits.capacity() > 524_288 && words <= 65_536 {
+            i.edits.shrink_to(65_536);
+        }
         i.edits.resize(words, 0);
         i.edits.as_mut_ptr()
     })
@@ -209,6 +212,10 @@ pub extern "C" fn merge_rows(lod: u32, x0: i32, x1: i32, z0: i32, z1: i32) -> us
     INSTANCE.with_borrow_mut(|i| {
         let rows = scratch::merged(&read_edits(&i.edits), lod, [x0, x1], [z0, z1]);
         i.merged.clear();
+        let need = 2 + rows.len() * 5;
+        if i.merged.capacity() > 524_288 && need <= 65_536 {
+            i.merged.shrink_to(65_536);
+        }
         i.merged.extend([2, rows.len() as i32]);
         for r in rows {
             i.merged.extend([r.x0, r.x1, r.y, r.z, r.kind as i32]);
@@ -220,6 +227,34 @@ pub extern "C" fn merge_rows(lod: u32, x0: i32, x1: i32, z0: i32, z1: i32) -> us
 #[unsafe(no_mangle)]
 pub extern "C" fn merged_words() -> *const i32 {
     INSTANCE.with_borrow(|i| i.merged.as_ptr())
+}
+
+/// Diagnostic counters for Wasm linear-memory ownership (#255):
+/// `0` packs count, `1` packs bytes, `2` edits/merged scratch bytes, `3` ground edits bytes,
+/// `4` ground `Sector::Bits` count, `5` ground `Kept::Cells` count, `6` ground total sectors, `7` `fine_buf` bytes.
+#[unsafe(no_mangle)]
+pub extern "C" fn core_mem_stat(which: u32) -> usize {
+    match which {
+        0 => bay::packs_mem().0,
+        1 => bay::packs_mem().1,
+        2 => INSTANCE.with_borrow(|i| (i.edits.capacity() + i.merged.capacity() + i.tree.capacity()) * 4),
+        3 => INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.ground.mem_stats().0)),
+        4 => INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.ground.mem_stats().1)),
+        5 => INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.ground.mem_stats().2)),
+        6 => INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.ground.mem_stats().3)),
+        7 => INSTANCE.with_borrow(|i| {
+            let fb = &i.fine_buf;
+            fb.cells.capacity() * 2
+                + fb.out_cells.capacity() * 2
+                + fb.bytes.capacity()
+                + fb.palette.capacity() * 2
+                + fb.faces.capacity() * 4
+                + fb.smooth.capacity() * 4
+                + fb.params.capacity() * 8
+                + fb.raw_bytes.capacity()
+        }),
+        _ => 0,
+    }
 }
 
 /// Whether cells may hold finer cells (#259, the page's `bricks`): not, until told. Where they may not, an edit of

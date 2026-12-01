@@ -671,6 +671,8 @@ export function living(o: {
     // Its dents go with its look: a body's id may be given to another thing later.
     looks.get(thing)?.forEach((w, i) => { w.piece.destroy(); dents.clearVehicle(dentId(thing, i)) })
     looks.delete(thing)
+    thing.fine = undefined
+    thing.finePending = undefined
   }
   /** Where a part of a thing's look is when its body is at `pos` turned `rot` (as `follow` places it). */
   const partAt = (thing: Thing, body: Piece, w: Worn, pos: readonly number[], rot: readonly number[]): [number, number, number] => {

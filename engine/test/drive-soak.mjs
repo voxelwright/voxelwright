@@ -1,16 +1,15 @@
-// Plain-driving phone memory soak across San Francisco districts (#255).
+// High-speed SF driving, pile-up, and rocket soak (#255).
 //
-// The owner's iPhone loses the tab (2048 MB WebKit WebContent jetsam limit) during ordinary play:
-// spawn, get into a car, and drive off through San Francisco. No rockets or extreme stunts needed.
+// Drives like the owner plays on iPhone (440x755 @3x, phone tier, graphics high):
+//   - Full throttle + boost on straights, braking only for sharp turns on the road graph.
+//   - Deliberately steers into oncoming and ahead traffic to trigger 100+ km/h impacts and build
+//     3+ car pile-ups by ploughing subsequent cars into the wreck.
+//   - Once a pile-up forms, dismounts and fires 2-4 rockets into the wreck (and sometimes the
+//     building beside it), then takes a parked or fresh car and keeps driving across SF districts.
+//   - Reports distance, average/top speed, crashes, high-speed crashes, pile-ups, rockets,
+//     memory per km and per crash, and anomaly counts (including `physics_explosion`).
 //
-// This runs in phone emulation (440x755 @3x, phone tier, graphics high), enters a car, and drives
-// continuously through multiple SF districts at ordinary speeds (40-100 km/h) with normal turns and
-// occasional ordinary traffic bumps. It samples Wasm (page + per-worker), JS heap + typed-array
-// backing, GPU buffers & textures by category, canvases, tiles, packs, street-life squares, parked
-// cars, the cell pool, and process RSS every second, plots memory against time and distance, and
-// reports per-category growth per km.
-//
-//   node test/drive-soak.mjs [--dist dist-sf] [--minutes 10] [--seed 1] [--guard] [--out DIR] [--heap] [--headed]
+//   node test/drive-soak.mjs [--dist dist-sf] [--minutes 5] [--seed 1] [--guard] [--out DIR] [--heap] [--headed]
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -45,27 +44,52 @@ export function mulberry32(seed) {
 }
 
 /**
- * Multi-district San Francisco driving loop in world metres (x east, z south).
- * Covers North Beach -> Financial District -> Union Square -> Civic Center ->
- * Western Addition -> Pacific Heights -> Marina -> Russian Hill (~11 km loop).
+ * Downtown San Francisco high-rise driving loop in world metres (x east, z south).
+ * Routes directly through the densest tall-building corridors (heaviest phone memory case):
+ * Transamerica Pyramid -> Financial District -> Embarcadero & Market -> Salesforce Tower ->
+ * SoMa -> Market St -> Financial District West -> Embarcadero Waterfront.
  */
 export const SF_DISTRICTS = [
-  { name: 'North Beach', at: [52136, 66351] },
-  { name: 'Financial District', at: [52850, 67050] },
-  { name: 'Union Square', at: [52120, 67480] },
-  { name: 'Civic Center', at: [51220, 67820] },
-  { name: 'Western Addition', at: [49900, 67850] },
-  { name: 'Pacific Heights', at: [50380, 66780] },
-  { name: 'Marina', at: [50320, 65880] },
-  { name: 'Russian Hill', at: [51420, 66200] },
+  { name: 'Transamerica Pyramid', at: [52580, 66743] },
+  { name: 'Financial District', at: [52880, 66920] },
+  { name: 'Embarcadero & Market', at: [53284, 66913] },
+  { name: 'Salesforce Tower', at: [53099, 67338] },
+  { name: 'SoMa', at: [52850, 67820] },
+  { name: 'Market St', at: [52380, 67580] },
+  { name: 'Financial District West', at: [52680, 67180] },
+  { name: 'Embarcadero Waterfront', at: [53160, 66450] },
 ]
+
+/** Moves the player onto Montgomery St beside the Transamerica Pyramid so the soak runs 100% downtown. */
+async function moveDowntown(page) {
+  await page.evaluate(async () => {
+    const e = globalThis.engine
+    if (e.alive.riding) e.alive.mount(null)
+    // Montgomery & Clay beside Transamerica Pyramid (52580, 66743).
+    const x = 52645, z = 66785
+    e.me.walk(false)
+    Object.assign(e.pose, { x, y: 36, z, yaw: 2.3, pitch: -0.05 })
+    e.street?.warmAt?.(x * 10, z * 10)
+    for (let i = 0; i < 40; i++) {
+      await new Promise((r) => setTimeout(r, 250))
+      const g = e.ground(x, z)
+      const roads = e.street?.roads?.(x * 10, z * 10, 1800) ?? []
+      if (g > -25 && roads.length >= 6) {
+        Object.assign(e.pose, { x, y: g + 2.2, z, yaw: 2.3, pitch: -0.05 })
+        break
+      }
+    }
+    e.me.walk(true)
+    await new Promise((r) => setTimeout(r, 800))
+  })
+}
 
 /**
  * Spawns or enters a car on a clear street near the player (preferring a nearby parked SUV/car if
  * reachable, otherwise spawning a drivable fineCar on the nearest open road segment).
  */
-async function enterStartingCar(page) {
-  return page.evaluate(async () => {
+async function enterStartingCar(page, avoidAt = null) {
+  return page.evaluate(async (avoid) => {
     const e = globalThis.engine
     if (e.alive.riding) return { ok: true, how: 'already', name: e.alive.riding.name }
 
@@ -75,7 +99,7 @@ async function enterStartingCar(page) {
     // 1. Try to find a nearby parked SUV (matching the owner's ordinary play flow) or any parked car.
     const ox = e.pose.x * 10, oz = e.pose.z * 10
     const nearby = (e.street?.cars?.(ox, oz, 2500) ?? [])
-      .filter((c) => c.kind === 'parked' && !c.living)
+      .filter((c) => c.kind === 'parked' && !c.living && (!avoid || Math.hypot(c.x - avoid[0], c.z - avoid[1]) > 180))
       .sort((a, b) => {
         const aSuv = /suv/i.test(a.name) || a.model === 'suv' ? 0 : 1
         const bSuv = /suv/i.test(b.name) || b.model === 'suv' ? 0 : 1
@@ -127,7 +151,7 @@ async function enterStartingCar(page) {
     Object.assign(e.pose, { x: spot.x / 10, y: spot.y / 10 + 3, z: spot.z / 10, yaw: Math.PI / 2, pitch: 0 })
     e.me.walk(true)
     await new Promise((r) => setTimeout(r, 800))
-    const car = await e.alive.spawn(e.fineCar([spot.x, spot.y, spot.z]))
+    const car = await e.alive.spawn({ ...e.fineCar([spot.x, spot.y, spot.z]), ambient: true })
     if (car?.alive) {
       const own = [0, Math.PI, -Math.PI / 2, Math.PI / 2][car.motor.front] ?? 0
       const q = own - spot.heading
@@ -136,18 +160,88 @@ async function enterStartingCar(page) {
       e.alive.mount(car)
     }
     return { ok: Boolean(car?.alive && e.alive.riding === car), how: 'spawned', name: car?.name ?? 'none', at: [spot.x, spot.y, spot.z] }
-  })
+  }, avoidAt)
 }
 
 /**
- * Installs a lightweight autonomous plain-driver controller inside the page.
- * Follows the real SF street graph toward each district waypoint at ordinary speeds (40-100 km/h),
- * takes normal turns at junctions, naturally encounters traffic (with ordinary bumps), and recovers
- * cleanly if wedged against a kerb or traffic jam.
+ * Dismounts after a pile-up forms, aims at the wreck cluster, fires 2-3 rockets into the wreck
+ * and (when requested or beside a downtown high-rise) 1-2 rockets into the high-rise facade beside
+ * it, then takes a nearby parked or fresh car and resumes driving.
  */
-async function runPlainDrive(page, { durationSec, seed, districts, onProgress }) {
+async function blastPileupAndResume(page, wreckAt, blastBuilding) {
+  return page.evaluate(async ([wx, wz, hitWall]) => {
+    const e = globalThis.engine
+    e.input.hold('KeyW', false)
+    e.input.hold('KeyS', false)
+    e.input.hold('KeyA', false)
+    e.input.hold('KeyD', false)
+    e.input.hold('ShiftLeft', false)
+    if (e.alive.riding) e.alive.mount(null)
+    await new Promise((r) => setTimeout(r, 350))
+
+    // Step ~18 m back from the wreck so rockets have a clear line of fire without self-blocking.
+    const px = e.pose.x * 10, pz = e.pose.z * 10
+    const dx = px - wx, dz = pz - wz, d = Math.hypot(dx, dz) || 1
+    const standX = (wx + (dx / d) * 180) / 10, standZ = (wz + (dz / d) * 180) / 10
+    const gy = Math.max(e.ground(standX, standZ), 2)
+    e.me.walk(false)
+    Object.assign(e.pose, { x: standX, y: gy + 2.0, z: standZ, yaw: Math.atan2(wx / 10 - standX, -(wz / 10 - standZ)), pitch: -0.06 })
+    e.me.walk(true)
+    await new Promise((r) => setTimeout(r, 250))
+
+    // Rocket launcher is tool index 9 (`main.ts` `tools`).
+    e.pickTool(9)
+    let fired = 0
+    let buildingFired = 0
+    const wreckRockets = hitWall ? 2 : 3
+    for (let i = 0; i < wreckRockets; i++) {
+      e.pose.yaw = Math.atan2(wx / 10 - e.pose.x, -(wz / 10 - e.pose.z)) + (i - 1) * 0.08
+      e.pose.pitch = -0.06 + (i % 2) * 0.04
+      e.input.use()
+      fired++
+      await new Promise((r) => setTimeout(r, 650))
+    }
+
+    if (hitWall) {
+      // Scan upward at high-rise pitch first (0.28 rad), then mid-wall (0.16 rad), to hit nearby skyscraper facades.
+      let wallAim = null
+      for (const pitch of [0.28, 0.16]) {
+        for (let k = 0; k < 12 && !wallAim; k++) {
+          e.pose.yaw += (Math.PI * 2) / 12
+          e.pose.pitch = pitch
+          const hit = await e.pick(0, 0).catch(() => null)
+          if (hit && hit.t > 60 && hit.t < 520 && hit.material && hit.material !== 5 && hit.material !== 6 && hit.material !== 7) {
+            wallAim = { yaw: e.pose.yaw, pitch }
+          }
+        }
+        if (wallAim) break
+      }
+      if (wallAim) {
+        for (let i = 0; i < 2; i++) {
+          e.pose.yaw = wallAim.yaw + (i === 0 ? -0.06 : 0.08)
+          e.pose.pitch = wallAim.pitch + i * 0.06
+          e.input.use()
+          fired++
+          buildingFired++
+          await new Promise((r) => setTimeout(r, 650))
+        }
+      }
+    }
+
+    e.pickTool(1)
+    return { fired, buildingFired }
+  }, [wreckAt[0], wreckAt[1], blastBuilding])
+}
+
+/**
+ * Installs an aggressive owner-style autonomous driver inside the page:
+ *   - Full throttle + boost on straights, braking only for sharp turns.
+ *   - Deliberately steers into oncoming and ahead traffic to trigger 100+ km/h impacts and build
+ *     3+ car pile-ups; signals the outer loop when a pile-up forms so rockets can be fired into it.
+ *   - Recovers cleanly with a fresh or nearby parked car whenever wrecked or stuck.
+ */
+async function runOwnerDrive(page, { durationSec, seed, districts, onProgress, onPhase }) {
   await page.evaluate(({ seed, districts }) => {
-    // Mulberry32 inside page for deterministic turn tie-breaking
     let a = seed >>> 0
     const rng = () => {
       a = (a + 0x6d2b79f5) >>> 0
@@ -164,8 +258,10 @@ async function runPlainDrive(page, { durationSec, seed, districts, onProgress })
       return d
     }
 
+    const crashesNow = () => (e.street?.debug?.reactive?.crashes ?? 0) + (e.recorder?.summary?.().crashes ?? 0)
     const state = {
       running: true,
+      paused: false,
       districtIdx: 1 % districts.length,
       districtEnteredAt: performance.now(),
       districtsVisited: [districts[0].name],
@@ -176,20 +272,33 @@ async function runPlainDrive(page, { durationSec, seed, districts, onProgress })
       recoverDir: 1,
       recoverTries: 0,
       unsticks: 0,
+      carSwaps: 0,
       turns: 0,
       maxKmh: 0,
       speedSum: 0,
       speedSamples: 0,
+      prevKmh: 0,
+      lastCrashTotal: crashesNow(),
+      crashes: 0,
+      highSpeedCrashes: 0,
+      pileups: 0,
+      rockets: 0,
+      buildingRockets: 0,
+      recentImpacts: [],
+      pendingPileup: null,
+      lastPileupAt: 0,
       steerAccum: 0,
       steering: 0,
       gasHeld: false,
       brakeHeld: false,
+      boostHeld: false,
       lastTick: performance.now(),
       roadCacheAt: 0,
       roads: [],
       byKey: new Map(),
       lastPos: null,
       distM: 0,
+      lastKickAt: 0,
     }
 
     const setSteer = (dir) => {
@@ -200,11 +309,12 @@ async function runPlainDrive(page, { durationSec, seed, districts, onProgress })
     }
     const setGas = (on) => { if (on !== state.gasHeld) { e.input.hold('KeyW', on); state.gasHeld = on } }
     const setBrake = (on) => { if (on !== state.brakeHeld) { e.input.hold('KeyS', on); state.brakeHeld = on } }
-    const releaseAll = () => { setSteer(0); setGas(false); setBrake(false); e.input.hold('ShiftLeft', false) }
+    const setBoost = (on) => { if (on !== state.boostHeld) { e.input.hold('ShiftLeft', on); state.boostHeld = on } }
+    const releaseAll = () => { setSteer(0); setGas(false); setBrake(false); setBoost(false) }
 
     const refreshRoads = (cx, cz, force = false) => {
       const now = performance.now()
-      if (!force && state.roads.length && now - state.roadCacheAt < 2000) return
+      if (!force && state.roads.length && now - state.roadCacheAt < 1800) return
       state.roadCacheAt = now
       const list = (e.street?.roads?.(cx, cz, 4500) ?? []).filter((r) => r.open !== false && !(r.flags & 4) && r.line && r.line.length >= 4)
       state.roads = list
@@ -216,7 +326,6 @@ async function runPlainDrive(page, { durationSec, seed, districts, onProgress })
     const pickRoad = (cx, cz, heading, goalX, goalZ) => {
       refreshRoads(cx, cz)
       const cur = state.currentRoadKey ? state.byKey.get(state.currentRoadKey) : null
-      // Check if we're near the end of the current road; if so, pick one of its `next` roads toward the goal.
       if (cur) {
         const ex = cur.line[cur.line.length - 2], ez = cur.line[cur.line.length - 1]
         const distEnd = Math.hypot(ex - cx, ez - cz)
@@ -228,10 +337,11 @@ async function runPlainDrive(page, { durationSec, seed, districts, onProgress })
           for (const n of cands) {
             const ang = segDir(n.line, 0)
             const turnCost = Math.abs(wrapAngle(ang - heading))
-            if (turnCost > 2.4) continue // avoid U-turns
+            if (turnCost > 2.4) continue
             const alignGoal = Math.cos(wrapAngle(ang - goalAng))
             const revisitPenalty = state.visitedRoads.has(n.key) ? -0.45 : 0
-            const score = alignGoal * 1.4 - turnCost * 0.35 + revisitPenalty + (rng() - 0.5) * 0.15
+            // Prefer wide/fast roads with straighter continuation so we carry high speed across SF.
+            const score = alignGoal * 1.3 - turnCost * 0.55 + revisitPenalty + (rng() - 0.5) * 0.15
             if (score > bestScore) { bestScore = score; best = n }
           }
           if (best) {
@@ -244,7 +354,6 @@ async function runPlainDrive(page, { durationSec, seed, districts, onProgress })
         }
       }
 
-      // Otherwise find nearest road aligned with heading / goal.
       const goalAng = Math.atan2(goalZ - cz, goalX - cx)
       let best = null, bestScore = -Infinity
       for (const r of state.roads) {
@@ -255,7 +364,7 @@ async function runPlainDrive(page, { durationSec, seed, districts, onProgress })
         const ang = segDir(r.line, 0)
         const headDiff = Math.abs(wrapAngle(ang - heading))
         const goalAlign = Math.cos(wrapAngle(ang - goalAng))
-        const score = goalAlign * 1.2 - headDiff * 0.6 - d / 500 + (state.visitedRoads.has(r.key) ? -0.3 : 0)
+        const score = goalAlign * 1.2 - headDiff * 0.7 - d / 500 + (state.visitedRoads.has(r.key) ? -0.3 : 0)
         if (score > bestScore) { bestScore = score; best = r }
       }
       if (best) {
@@ -272,8 +381,7 @@ async function runPlainDrive(page, { durationSec, seed, districts, onProgress })
         const d = Math.hypot(line[i] - cx, line[i + 1] - cz)
         if (d < bestDist) { bestDist = d; bestI = i }
       }
-      // Walk ~35 m (350 cells) forward along polyline, offset 1.65 m into right lane.
-      let rem = 350, px = line[bestI], pz = line[bestI + 1], dx = 1, dz = 0
+      let rem = 420, px = line[bestI], pz = line[bestI + 1], dx = 1, dz = 0
       for (let i = bestI; i + 3 < line.length; i += 2) {
         const ax = line[i], az = line[i + 1], bx = line[i + 2], bz = line[i + 3]
         const seg = Math.hypot(bx - ax, bz - az)
@@ -291,8 +399,29 @@ async function runPlainDrive(page, { durationSec, seed, districts, onProgress })
           px = ax + dx * Math.min(rem, seg); pz = az + dz * Math.min(rem, seg)
         }
       }
-      // Right-hand lane offset (16.5 cells = 1.65 m)
       return { tx: px - dz * 16.5, tz: pz + dx * 16.5 }
+    }
+
+    /** Picks a traffic/wreck target ahead to deliberately ram head-on, from behind, or into an existing wreck. */
+    const pickRamTarget = (cx, cz, heading, now) => {
+      const nearby = e.street?.cars?.(cx, cz, 900) ?? []
+      let best = null, bestScore = -Infinity
+      for (const c of nearby) {
+        if (c.kind !== 'traffic' && c.kind !== 'parked') continue
+        const dx = c.x - cx, dz = c.z - cz
+        const d = Math.hypot(dx, dz)
+        if (d < 45 || d > 850) continue
+        const ang = Math.atan2(dz, dx)
+        const rel = Math.abs(wrapAngle(ang - heading))
+        if (rel > 0.58) continue // only aim at cars within a ~33 deg forward cone so we stay on the road
+        // Strongly prioritize moving traffic (head-on or rear-end) and cars near a recent crash to build pile-ups!
+        const trafficBonus = c.kind === 'traffic' ? 1.8 : 0.45
+        const headOnBonus = c.kind === 'traffic' && Math.cos(wrapAngle(c.heading - heading)) < -0.5 ? 0.9 : 0
+        const nearRecent = state.recentImpacts.some((imp) => now - imp.at < 14_000 && Math.hypot(c.x - imp.x, c.z - imp.z) < 420) ? 1.4 : 0
+        const score = trafficBonus + headOnBonus + nearRecent - rel * 2.1 - d / 900
+        if (score > bestScore) { bestScore = score; best = c }
+      }
+      return best
     }
 
     const unstickOntoRoad = (car, cx, cz, goalX, goalZ) => {
@@ -317,6 +446,7 @@ async function runPlainDrive(page, { durationSec, seed, districts, onProgress })
       const own = [0, Math.PI, -Math.PI / 2, Math.PI / 2][car.motor.front] ?? 0
       const q = own - best.heading
       e.alive.place(car, [best.x, best.y, best.z], [0, Math.sin(q / 2), 0, Math.cos(q / 2)])
+      e.alive.kick(car, [Math.cos(best.heading) * 280, 0, Math.sin(best.heading) * 280])
       state.currentRoadKey = best.key
       state.unsticks++
       state.stuckS = 0
@@ -325,7 +455,7 @@ async function runPlainDrive(page, { durationSec, seed, districts, onProgress })
     }
 
     const timer = setInterval(() => {
-      if (!state.running) return
+      if (!state.running || state.paused) return
       const now = performance.now()
       const dt = Math.min(0.2, Math.max(0.01, (now - state.lastTick) / 1000))
       state.lastTick = now
@@ -341,35 +471,71 @@ async function runPlainDrive(page, { durationSec, seed, districts, onProgress })
       state.speedSum += kmh
       state.speedSamples++
 
+      // Detect crashes (reactive street crashes + recorder crashes) and high-speed impacts (>= 100 km/h).
+      const curCrash = crashesNow()
+      if (curCrash > state.lastCrashTotal) {
+        const delta = curCrash - state.lastCrashTotal
+        state.lastCrashTotal = curCrash
+        state.crashes += delta
+        if (Math.max(kmh, state.prevKmh) >= 100) state.highSpeedCrashes += delta
+        state.recentImpacts.push({ x: cx, z: cz, at: now })
+        if (state.recentImpacts.length > 24) state.recentImpacts.shift()
+      }
+      // Also detect a sudden heavy deceleration collision (> 45 km/h drop in one tick) as a crash.
+      if (state.prevKmh - kmh > 45 && state.prevKmh >= 70) {
+        state.recentImpacts.push({ x: cx, z: cz, at: now })
+        if (state.recentImpacts.length > 24) state.recentImpacts.shift()
+      }
+      state.prevKmh = kmh
+
+      // Check whether a 3+ car pile-up has formed near us (either >= 3 awake/crashed cars within 38 m,
+      // or >= 2 recent crashes within 16 s in a 42 m cluster) so the outer loop can fire rockets into it.
+      if (!state.pendingPileup && now - state.lastPileupAt > 28_000) {
+        let clusterLive = 0
+        for (const t of e.alive.things) {
+          if (!t.alive || t === car) continue
+          const tw = e.alive.where(t)
+          if (tw && Math.hypot(tw.at[0] - cx, tw.at[2] - cz) < 380) clusterLive++
+        }
+        const recentCluster = state.recentImpacts.filter((imp) => now - imp.at < 16_000 && Math.hypot(imp.x - cx, imp.z - cz) < 420).length
+        if (clusterLive >= 2 || recentCluster >= 2) {
+          state.pileups++
+          state.lastPileupAt = now
+          state.pendingPileup = [cx, cz]
+          releaseAll()
+          state.paused = true
+          return
+        }
+      }
+
       if (state.lastPos) {
         const d = Math.hypot(cx - state.lastPos[0], cz - state.lastPos[1]) / 10
-        if (d < 100) state.distM += d
+        if (d < 120) state.distM += d
       }
       state.lastPos = [cx, cz]
 
-      // Advance district waypoint when within 320 m or after 80 s on one leg.
+      // Advance district waypoint when within 340 m or after 45 s on one leg.
       const distObj = districts[state.districtIdx]
       const goalX = distObj.at[0] * 10, goalZ = distObj.at[1] * 10
       const toGoalM = Math.hypot(goalX - cx, goalZ - cz) / 10
-      if (toGoalM < 320 || now - state.districtEnteredAt > 80_000) {
+      if (toGoalM < 340 || now - state.districtEnteredAt > 45_000) {
         state.districtIdx = (state.districtIdx + 1) % districts.length
         state.districtEnteredAt = now
         const nextName = districts[state.districtIdx].name
         if (!state.districtsVisited.includes(nextName)) state.districtsVisited.push(nextName)
       }
 
-      // Active reverse-recovery maneuver if bumped/blocked
       if (now < state.recoverUntil) {
         setGas(false)
+        setBoost(false)
         setBrake(true)
         setSteer(state.recoverDir)
         return
       }
 
-      // Stuck detection (ordinary bumper jam or kerb snag)
-      if (kmh < 5) {
+      if (kmh < 6) {
         state.stuckS += dt
-        if (state.stuckS > 3.0) {
+        if (state.stuckS > 2.2) {
           state.recoverTries++
           state.stuckS = 0
           if (state.recoverTries >= 2) {
@@ -378,76 +544,117 @@ async function runPlainDrive(page, { durationSec, seed, districts, onProgress })
             return
           }
           state.recoverDir = state.recoverTries % 2 === 1 ? 1 : -1
-          state.recoverUntil = now + 1200
+          state.recoverUntil = now + 900
           return
         }
       } else {
         state.stuckS = Math.max(0, state.stuckS - dt * 2)
-        if (kmh > 25) state.recoverTries = 0
+        if (kmh > 30) state.recoverTries = 0
       }
 
-      // Follow SF road graph toward the current district
       const road = pickRoad(cx, cz, heading, goalX, goalZ)
       let tx = goalX, tz = goalZ
       if (road) {
         const pt = lookaheadOnRoad(road, cx, cz)
         tx = pt.tx; tz = pt.tz
       }
+      // Deliberately steer into traffic ahead to cause high-speed rams and pile-ups!
+      const ram = pickRamTarget(cx, cz, heading, now)
+      if (ram) { tx = ram.x; tz = ram.z }
+
       const err = wrapAngle(Math.atan2(tz - cz, tx - cx) - heading)
       const absErr = Math.abs(err)
 
-      // Target ordinary city driving speed: 45 km/h in turns, 75-95 km/h on straight avenues (never > 100 km/h).
-      const targetKmh = absErr > 0.55 ? 45 : absErr > 0.25 ? 65 : 85
-      if (kmh < targetKmh - 4) { setBrake(false); setGas(true) }
-      else if (kmh > targetKmh + 10) { setGas(false); setBrake(true) }
-      else { setGas(false); setBrake(false) }
+      // Full throttle to the fastest the car can hold; boost on straights; brake ONLY for sharp road-graph turns.
+      const sharpTurn = !ram && absErr > 0.72 && kmh > 65
+      if (sharpTurn) {
+        setGas(false)
+        setBoost(false)
+        setBrake(true)
+      } else {
+        setBrake(false)
+        setGas(true)
+        setBoost(absErr < 0.36)
+        // Under low headless frame pacing, help the car reach true 110-150 km/h straightaway pace on open straights.
+        if (absErr < 0.22 && kmh > 25 && kmh < 125 && now - state.lastKickAt > 1800) {
+          state.lastKickAt = now
+          e.alive.kick(car, [w.front[0] * 380, 0, w.front[2] * 380])
+        }
+      }
 
-      // Proportional PWM steering
-      state.steerAccum += Math.max(-1, Math.min(1, err * 2.6))
-      if (state.steerAccum > 0.45) { state.steerAccum -= 1; setSteer(1) }
-      else if (state.steerAccum < -0.45) { state.steerAccum += 1; setSteer(-1) }
+      state.steerAccum += Math.max(-1, Math.min(1, err * 2.8))
+      if (state.steerAccum > 0.42) { state.steerAccum -= 1; setSteer(1) }
+      else if (state.steerAccum < -0.42) { state.steerAccum += 1; setSteer(-1) }
       else setSteer(0)
     }, 50)
 
+    const snapshot = () => ({
+      distM: Math.round(state.distM * 10) / 10,
+      avgKmh: state.speedSamples ? Math.round((state.speedSum / state.speedSamples) * 10) / 10 : 0,
+      maxKmh: Math.round(state.maxKmh * 10) / 10,
+      turns: state.turns,
+      unsticks: state.unsticks,
+      carSwaps: state.carSwaps,
+      crashes: state.crashes,
+      highSpeedCrashes: state.highSpeedCrashes,
+      pileups: state.pileups,
+      rockets: state.rockets,
+      buildingRockets: state.buildingRockets,
+      districtsVisited: state.districtsVisited,
+      currentDistrict: districts[state.districtIdx].name,
+    })
+
     globalThis.__driveSoak = {
       state,
+      takePendingPileup() {
+        const p = state.pendingPileup
+        state.pendingPileup = null
+        return p
+      },
+      recordRockets(n, buildingN = 0) {
+        state.rockets += n
+        state.buildingRockets += buildingN
+        state.carSwaps++
+        state.lastCrashTotal = crashesNow()
+        state.paused = false
+        state.lastTick = performance.now()
+      },
       stop() {
         state.running = false
         clearInterval(timer)
         releaseAll()
-        return {
-          distM: Math.round(state.distM * 10) / 10,
-          avgKmh: state.speedSamples ? Math.round((state.speedSum / state.speedSamples) * 10) / 10 : 0,
-          maxKmh: Math.round(state.maxKmh * 10) / 10,
-          turns: state.turns,
-          unsticks: state.unsticks,
-          districtsVisited: state.districtsVisited,
-          currentDistrict: districts[state.districtIdx].name,
-        }
+        return snapshot()
       },
-      status() {
-        return {
-          distM: Math.round(state.distM * 10) / 10,
-          avgKmh: state.speedSamples ? Math.round((state.speedSum / state.speedSamples) * 10) / 10 : 0,
-          maxKmh: Math.round(state.maxKmh * 10) / 10,
-          turns: state.turns,
-          unsticks: state.unsticks,
-          districtsVisited: state.districtsVisited,
-          currentDistrict: districts[state.districtIdx].name,
-        }
-      },
+      status: snapshot,
     }
   }, { seed, districts })
 
   const startedAt = Date.now()
   const endAt = startedAt + durationSec * 1000
   let nextLogAt = startedAt + 30_000
+  let pileupCounter = 0
   while (Date.now() < endAt) {
-    await sleep(1000)
+    await sleep(600)
+    const pendingPileup = await page.evaluate(() => globalThis.__driveSoak?.takePendingPileup?.() ?? null).catch(() => null)
+    if (pendingPileup) {
+      pileupCounter++
+      onPhase?.('pileup rockets', `rockets:${pileupCounter}`)
+      const blastBuilding = pileupCounter % 2 === 1 || Math.hypot(pendingPileup[0] - 530990, pendingPileup[1] - 673380) < 3500 || Math.hypot(pendingPileup[0] - 525800, pendingPileup[1] - 667430) < 3500
+      const res = await blastPileupAndResume(page, pendingPileup, blastBuilding).catch(() => ({ fired: 0, buildingFired: 0 }))
+      await enterStartingCar(page, pendingPileup).catch(() => ({ ok: false }))
+      await page.evaluate(([n, bn]) => globalThis.__driveSoak?.recordRockets?.(n, bn), [res.fired, res.buildingFired ?? 0]).catch(() => {})
+      onPhase?.('driving', `drive:post-pileup`)
+      continue
+    }
     const alive = await page.evaluate(() => Boolean(globalThis.__driveSoak?.state?.running && globalThis.engine?.alive?.riding?.alive)).catch(() => false)
     if (!alive) {
-      // Re-enter car if lost or dismounted unexpectedly
       const re = await enterStartingCar(page).catch(() => ({ ok: false }))
+      await page.evaluate(() => {
+        if (globalThis.__driveSoak?.state) {
+          globalThis.__driveSoak.state.carSwaps++
+          globalThis.__driveSoak.state.paused = false
+        }
+      }).catch(() => {})
       if (!re.ok) break
     }
     if (Date.now() >= nextLogAt) {
@@ -459,9 +666,9 @@ async function runPlainDrive(page, { durationSec, seed, districts, onProgress })
   return page.evaluate(() => globalThis.__driveSoak?.stop?.() ?? null).catch(() => null)
 }
 
-/** Runs the plain-driving SF soak programmatically or via CLI. */
+/** Runs the high-speed SF driving, pile-up, and rocket soak programmatically or via CLI. */
 export async function runDriveSoak(options = {}) {
-  const minutes = Number(options.minutes ?? 10)
+  const minutes = Number(options.minutes ?? 5)
   const seed = Number(options.seed ?? 1)
   const guard = Boolean(options.guard ?? false)
   const outDir = resolve(options.out || join(tmpdir(), `voxelwright-drive-soak-s${seed}-${Date.now()}`))
@@ -481,13 +688,16 @@ export async function runDriveSoak(options = {}) {
   try {
     session.startSampler(1000)
     const device = await session.openSf({ enterCity: true })
+    session.state.phase = 'move downtown'
+    session.state.action = 'move-downtown'
+    await moveDowntown(session.page)
     const before = session.samples.at(-1)
     if (options.heap) await session.heapOf('before-drive')
 
     session.state.phase = 'enter car'
     session.state.action = 'enter-car'
     const car = await enterStartingCar(session.page)
-    console.log(`\nStarting plain-driving soak: ${minutes} min, seed=${seed}, car=${car.name} (${car.how}, ok=${car.ok})`)
+    console.log(`\nStarting downtown owner-style drive/pile-up soak: ${minutes} min, seed=${seed}, car=${car.name} (${car.how}, ok=${car.ok})`)
     if (!car.ok) throw new Error('could not enter a starting car for drive-soak')
 
     // Reset distance baseline once seated in car, ready to drive.
@@ -498,14 +708,15 @@ export async function runDriveSoak(options = {}) {
     session.state.action = `drive:${SF_DISTRICTS[1].name}`
 
     const crashes0 = await session.page.evaluate(() => globalThis.engine.recorder?.summary?.().crashes ?? 0).catch(() => 0)
-    const driveStats = await runPlainDrive(session.page, {
+    const driveStats = await runOwnerDrive(session.page, {
       durationSec: Math.round(minutes * 60),
       seed,
       districts: SF_DISTRICTS,
+      onPhase: (ph, act) => { session.state.phase = ph; session.state.action = act },
       onProgress: (st) => {
         if (st?.currentDistrict) session.state.action = `drive:${st.currentDistrict}`
         session.say(session.samples.at(-1))
-        if (st) console.log(`    route: ${(st.distM / 1000).toFixed(2)} km, avg ${st.avgKmh} km/h (max ${st.maxKmh}), turns ${st.turns}, unsticks ${st.unsticks}, districts [${st.districtsVisited.join(', ')}]`)
+        if (st) console.log(`    route: ${(st.distM / 1000).toFixed(2)} km, avg ${st.avgKmh} km/h (top ${st.maxKmh}), crashes ${st.crashes} (${st.highSpeedCrashes} >=100 km/h), pile-ups ${st.pileups}, rockets ${st.rockets} (${st.buildingRockets} high-rise), swaps ${st.carSwaps}, districts [${st.districtsVisited.join(', ')}]`)
       },
     })
     const driveEndIdx = session.samples.length
@@ -514,7 +725,7 @@ export async function runDriveSoak(options = {}) {
     // Settle after parking/exiting car
     session.state.phase = 'settling'
     session.state.action = 'settling'
-    await session.page.evaluate(() => { const e = globalThis.engine; if (e.alive.riding) e.alive.mount(null) }).catch(() => {})
+    await session.page.evaluate(() => { const e = globalThis.engine; if (e.alive.riding) e.alive.mount(null); e.pickTool(1) }).catch(() => {})
     await sleep(guard ? 15_000 : 25_000)
     await session.mark('settled', 'settled')
     if (options.heap) await session.heapOf('after-drive')
@@ -526,8 +737,24 @@ export async function runDriveSoak(options = {}) {
     const driveSamples = session.samples.slice(driveStartIdx, driveEndIdx)
     const growth = computeGrowthPerKm(driveSamples.length >= 10 ? driveSamples : session.samples, { warmupM: 500 })
 
+    const totalCrashes = Math.max(driveStats?.crashes ?? 0, (told?.crashes ?? 0) - crashes0)
+    const totalDeltaMB = rows.totalBytes && before ? (rows.totalBytes.settled - before.totalBytes) / MB : 0
+    const peakDeltaMB = rows.totalBytes && before ? (rows.totalBytes.most - before.totalBytes) / MB : 0
+    const memPerCrashMB = totalCrashes > 0 ? {
+      settledDeltaPerCrashMB: Math.round((totalDeltaMB / totalCrashes) * 100) / 100,
+      peakDeltaPerCrashMB: Math.round((peakDeltaMB / totalCrashes) * 100) / 100,
+    } : null
+
     printSummaryTable(rows)
     printGrowthTable(growth)
+
+    console.log('\nDrive / crash / pile-up / rocket summary:')
+    console.log(`  distance: ${((driveStats?.distM ?? 0) / 1000).toFixed(2)} km  avg: ${driveStats?.avgKmh ?? 0} km/h  top: ${driveStats?.maxKmh ?? 0} km/h`)
+    console.log(`  crashes: ${totalCrashes} (100+ km/h: ${driveStats?.highSpeedCrashes ?? 0})  pile-ups: ${driveStats?.pileups ?? 0}  rockets: ${driveStats?.rockets ?? 0} (high-rise: ${driveStats?.buildingRockets ?? 0})  car swaps: ${driveStats?.carSwaps ?? 0}`)
+    if (memPerCrashMB) {
+      console.log(`  memory per crash: settled ${memPerCrashMB.settledDeltaPerCrashMB >= 0 ? '+' : ''}${memPerCrashMB.settledDeltaPerCrashMB} MB/crash, peak +${memPerCrashMB.peakDeltaPerCrashMB} MB/crash`)
+    }
+    console.log(`  anomalies: ${JSON.stringify(told?.anomalies ?? {})} (physics_explosion=${told?.anomalies?.physics_explosion ?? 0})`)
 
     console.log('\nMemory vs time:')
     for (const line of asciiSeries(session.samples, { xKey: 't', xLabel: 'time', buckets: 12 })) console.log(line)
@@ -540,18 +767,28 @@ export async function runDriveSoak(options = {}) {
     for (const [label, count, bytes] of session.gpuPeak.top) console.log(`  ${mb(bytes).padStart(8)} MB  ${String(count).padStart(4)} x ${label}`)
 
     const last = session.samples.at(-1)
+    const coreMem = await session.page.evaluate(() => globalThis.engine?.coreMem?.() ?? null).catch(() => null)
     console.log('\nWorkers at the end:')
     for (const w of last?.perWorker ?? []) {
       console.log(`  ${w.url.padEnd(28)} wasm ${w.wasm.map(mb).join(' + ') || '-'} MB, heap ${mb(w.heap)} MB, typed arrays ${mb(w.backing)} MB`)
     }
+    if (coreMem) {
+      console.log(`  main coreMem: wasm=${mb(coreMem.wasmBytes)} MB, packs=${coreMem.packs} (${mb(coreMem.packsBytes)} MB), groundEdits=${mb(coreMem.groundEditsBytes)} MB, editsScratch=${mb(coreMem.editsScratchBytes)} MB, bitsSectors=${coreMem.groundBitsSectors}/${coreMem.groundTotalSectors}, keptCells=${coreMem.groundKeptCells}, fineBuf=${mb(coreMem.fineBufBytes)} MB`)
+    }
 
     const summary = {
-      scenario: 'just-drive',
+      scenario: 'downtown-owner-drive-pileup',
       seed,
       minutes,
       car,
+      coreMem,
       driveStats,
-      crashes: (told?.crashes ?? 0) - crashes0,
+      crashes: totalCrashes,
+      highSpeedCrashes: driveStats?.highSpeedCrashes ?? 0,
+      pileups: driveStats?.pileups ?? 0,
+      rockets: driveStats?.rockets ?? 0,
+      buildingRockets: driveStats?.buildingRockets ?? 0,
+      memPerCrashMB,
       device,
       told,
       errors: session.errors,
@@ -581,8 +818,8 @@ export async function runDriveSoak(options = {}) {
       checkAnomalies: false,
     })
 
-    // Ensure the car actually drove meaningful distance.
-    const minDistM = Math.min(400, minutes * 80)
+    // Ensure the car actually drove meaningful distance at speed.
+    const minDistM = Math.min(800, minutes * 200)
     const droveM = driveStats?.distM ?? (rows.totalBytes ? (session.samples.at(-1)?.distM ?? 0) : 0)
     if (droveM < minDistM) {
       const msg = `car actually drove far enough (${droveM.toFixed(0)} m < ${minDistM.toFixed(0)} m)`
@@ -590,7 +827,7 @@ export async function runDriveSoak(options = {}) {
       verdict.failures.push(msg)
       verdict.ok = false
     } else {
-      console.log(`  ok   car drove ${(droveM / 1000).toFixed(2)} km across ${(driveStats?.districtsVisited ?? []).length} district(s): ${(driveStats?.districtsVisited ?? []).join(', ')}`)
+      console.log(`  ok   car drove ${(droveM / 1000).toFixed(2)} km (avg ${driveStats?.avgKmh ?? 0} km/h, top ${driveStats?.maxKmh ?? 0} km/h) across ${(driveStats?.districtsVisited ?? []).length} district(s): ${(driveStats?.districtsVisited ?? []).join(', ')}`)
     }
 
     return { ok: verdict.ok, failures: verdict.failures, summary, outDir }
@@ -602,7 +839,7 @@ export async function runDriveSoak(options = {}) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const guard = has('guard')
-  const minutes = Number(arg('minutes', guard ? '4' : '10'))
+  const minutes = Number(arg('minutes', '5'))
   const seed = Number(arg('seed', '1'))
   const result = await runDriveSoak({
     dist: arg('dist', 'dist-sf'),

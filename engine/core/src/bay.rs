@@ -811,6 +811,8 @@ pub fn load() -> i32 {
     let bytes = ROOM.with_borrow_mut(std::mem::take);
     let Some(pack) = read(&bytes) else { return -1 };
     let held = PACKS.with_borrow_mut(|p| {
+        // Replace any existing pack covering the exact same `(gx0, gz0, gstep)` so overlapping fetches can never duplicate it (#255).
+        p.retain(|q| (q.gx0, q.gz0, q.gstep) != (pack.gx0, pack.gz0, pack.gstep));
         p.push(pack);
         // The finest first: where two packs cover a place, the one that knows it best answers.
         p.sort_by_key(|p| p.gstep);
@@ -819,6 +821,32 @@ pub fn load() -> i32 {
     ON.set(true);
     bump_gen();
     held
+}
+
+/// Number of packs currently held and their approximate heap footprint in bytes (#255 diagnostics).
+pub fn packs_mem() -> (usize, usize) {
+    PACKS.with_borrow(|packs| {
+        let mut bytes = 0usize;
+        for p in packs {
+            bytes += p.ground.capacity() * 2
+                + p.top.capacity() * 2
+                + p.class.capacity()
+                + p.tint.capacity()
+                + p.under_leaf_road.capacity()
+                + p.walls.capacity() * 2
+                + p.buildings.capacity() * std::mem::size_of::<Building>()
+                + p.verts.capacity() * 12
+                + p.edge_len.capacity() * 4
+                + p.trunks.capacity() * 16
+                + p.near.iter().map(|v| v.capacity() * 4 + 24).sum::<usize>()
+                + p.stems.iter().map(|v| v.capacity() * 4 + 24).sum::<usize>()
+                + p.fixtures.capacity() * 32
+                + p.fixtures_near.iter().map(|v| v.capacity() * std::mem::size_of::<usize>() + 24).sum::<usize>()
+                + p.lows.capacity() * 2
+                + p.highs.capacity() * 2;
+        }
+        (packs.len(), bytes)
+    })
 }
 
 /// Makes the world the Bay's before any pack has come: packs come and go as the eye moves (the page's bay.ts),

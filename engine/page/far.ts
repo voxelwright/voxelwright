@@ -1038,7 +1038,8 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     for (const w of want) {
       if (stats.coming >= 6) break
       if (w.band > 0) {
-        const est = (w.t.recs[w.band]?.bytes ?? 0) / 20
+        // `rec.bytes` is compressed; unpacked faces average ~2.5-3x larger, so reserve conservatively (#255).
+        const est = ((w.t.recs[w.band]?.bytes ?? 0) * 3) / 20
         if (reserved >= BUDGET || reserved + est > BUDGET) continue
         reserved += est
       }
@@ -1048,7 +1049,8 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     // Whole once every visible tile has its cut (if exact) or its coarse band plus every finer band that fits within BUDGET.
     const canFitFiner = minMissingFiner < Infinity && reserved < BUDGET && reserved + minMissingFiner <= BUDGET
     whole = !seenMissingBase && !seenComing && !startedSeen && !canFitFiner
-    // Over the budget: drop stale bands first, then finest out-of-view / furthest bands so phone/tablet stay within tier VRAM (#83).
+    // Over the budget: drop stale bands first, then finest out-of-view / furthest bands, then furthest out-of-view band 0
+    // so phone/tablet stay within tier VRAM and CPU unpack buffers never spike (#83, #255).
     if (held > BUDGET) {
       const loose = tiles.flatMap((t) => t.held.map((h, k) => ({ t, h, k }))).filter((e) => e.k < C && e.h && e.h !== 'coming' && e.h.used < frame - 120) as { t: Tile; h: Held; k: number }[]
       loose.sort((a, b) => a.h.used - b.h.used || b.k - a.k)
@@ -1060,6 +1062,14 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
         }).filter((e) => e.k > 0 && e.k < C && e.h && e.h !== 'coming') as { t: Tile; h: Held; k: number; d: number; vis: number }[]
         finer.sort((a, b) => a.vis - b.vis || b.k - a.k || b.d - a.d)
         for (const e of finer) { if (held <= BUDGET * 0.95) break; drop(e.h); e.t.held[e.k] = null; held -= e.h.bytes / 20; heldBytes -= e.h.bytes }
+      }
+      if (held > BUDGET * 1.15) {
+        const coarse = tiles.flatMap((t) => {
+          const d = t.lastD, vis = t.lastSeen > 0 ? 1 : 0
+          return t.held.map((h, k) => ({ t, h, k, d, vis }))
+        }).filter((e) => e.k === 0 && e.vis === 0 && e.h && e.h !== 'coming') as { t: Tile; h: Held; k: number; d: number; vis: number }[]
+        coarse.sort((a, b) => b.d - a.d || a.h.used - b.h.used)
+        for (const e of coarse) { if (held <= BUDGET) break; drop(e.h); e.t.held[e.k] = null; held -= e.h.bytes / 20; heldBytes -= e.h.bytes }
       }
     }
     stats.held = held; stats.heldBytes = heldBytes

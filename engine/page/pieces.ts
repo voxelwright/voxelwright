@@ -1155,6 +1155,9 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
             last.slot = piece.slot
           }
           piece.slot = -1
+          piece.skin = undefined
+          piece.opening = undefined
+          piece.cracks = undefined
           if (piece.bent) { release(piece.bent.mesh); piece.bent = undefined }
           if (--piece.held.users === 0) {
             release(piece.held)

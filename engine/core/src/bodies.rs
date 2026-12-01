@@ -408,12 +408,62 @@ impl Ground {
             let Some(oldest) = victim else { break };
             self.kept.remove(&oldest);
         }
+        // Also bound uniform entries so driving across kilometers never grows `self.kept` without bound (#255).
+        let uniform_limit = self.keep_limit.saturating_mul(8).max(64);
+        while self.kept.len() > uniform_limit {
+            let Some(oldest) = self
+                .kept
+                .iter()
+                .filter(|(k, v)| Some(**k) != protect && !in_box(k) && !matches!(v.0, Kept::Cells(_)))
+                .min_by_key(|(_, v)| v.1)
+                .map(|(&k, _)| k)
+            else {
+                break;
+            };
+            self.kept.remove(&oldest);
+        }
+    }
+
+    #[inline]
+    fn sector_bits_limit(&self) -> usize {
+        if self.keep_limit <= 8 {
+            32
+        } else if self.keep_limit <= 16 {
+            64
+        } else {
+            self.keep_limit.saturating_mul(4).clamp(128, 320)
+        }
+    }
+
+    /// Diagnostic breakdown of `Ground` memory usage (#255): `(edits_bytes, bits_sectors, kept_cells, total_sectors)`.
+    pub fn mem_stats(&self) -> (usize, usize, usize, usize) {
+        let mut edits_bytes = self.edits.capacity() * std::mem::size_of::<Edit>()
+            + self.boxes.capacity() * 24
+            + self.latest.capacity() * 24;
+        for e in &self.edits {
+            match e {
+                Edit::Runs(r) | Edit::Rows(r) | Edit::Fine(r, _) => {
+                    edits_bytes += r.capacity() * std::mem::size_of::<crate::scratch::Run>();
+                }
+                Edit::Boxes(b) => {
+                    edits_bytes += b.capacity() * std::mem::size_of::<crate::scratch::BoxRun>();
+                }
+                Edit::Ball { .. } => {}
+            }
+        }
+        let bits = self
+            .sectors
+            .values()
+            .filter(|&&slot| matches!(self.slots[slot as usize], Sector::Bits(_, _, _)))
+            .count();
+        let kept_cells = self.kept_cells_count();
+        (edits_bytes, bits, kept_cells, self.sectors.len())
     }
 
     fn evict_sectors(&mut self, protect: Option<[i32; 3]>) {
-        // Keep enough `Sector::Bits` slots for `Bodies::far` (WIDE = 5×4×5 = 100 sectors) plus headroom,
-        // while bounding total `Sector::Bits` (~172 KB each) memory on both phones and desktops.
-        let sector_limit = self.keep_limit.saturating_mul(4).clamp(160, 320);
+        // Keep enough `Sector::Bits` slots for local physics (`32` on phone main keep<=8, `64` on phone mover keep<=16,
+        // `128..320` on tablet/desktop), while bounding total `sectors`/`slots` entries across long drives (#255).
+        let sector_limit = self.sector_bits_limit();
         loop {
             let bits_count = self
                 .sectors
@@ -428,6 +478,25 @@ impl Ground {
                 .iter()
                 .filter(|(k, slot)| {
                     Some(**k) != protect && matches!(self.slots[**slot as usize], Sector::Bits(_, _, _))
+                })
+                .min_by_key(|(_, slot)| self.sector_stamps[**slot as usize])
+            else {
+                break;
+            };
+            self.sectors.remove(&oldest_key);
+            self.slots[oldest_slot as usize] = Sector::Air;
+            self.spare.push(oldest_slot);
+            if self.last.0 == oldest_key {
+                self.last.0 = [i32::MIN; 3];
+            }
+        }
+        let total_limit = sector_limit.saturating_mul(8);
+        while self.sectors.len() > total_limit {
+            let Some((&oldest_key, &oldest_slot)) = self
+                .sectors
+                .iter()
+                .filter(|(k, slot)| {
+                    Some(**k) != protect && !matches!(self.slots[**slot as usize], Sector::Bits(_, _, _))
                 })
                 .min_by_key(|(_, slot)| self.sector_stamps[**slot as usize])
             else {
@@ -2266,7 +2335,7 @@ impl Ground {
                     }
                 };
                 self.sectors.insert(key, slot);
-                if is_bits {
+                if is_bits || self.sectors.len() > self.sector_bits_limit().saturating_mul(8) {
                     self.evict_sectors(Some(key));
                 }
                 slot

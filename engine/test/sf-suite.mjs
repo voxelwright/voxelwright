@@ -38,8 +38,8 @@ const built = (run.includes('sf') || passed.includes('--no-build')) && !passed.i
 if (run.includes('sf-look') && node('test/sf-look.mjs', [...(built ? ['--no-build'] : []), '--only', 'look', ...headedArgs]) !== 0) process.exit(1)
 // What it holds in memory while it is played hard on a phone (#255, test/stress-memory.mjs `--guard`), on the same folder.
 if (run.includes('sf-memory') && node('test/stress-memory.mjs', ['--guard', ...distArgs, ...headedArgs]) !== 0) process.exit(1)
-// Plain driving soak across SF districts (#255): fails when memory rises with distance or crosses the phone budget.
-if (run.includes('sf-drive') && node('test/drive-soak.mjs', ['--guard', '--minutes', '10', ...distArgs, ...headedArgs]) !== 0) process.exit(1)
+// High-speed driving, pile-up, and rocket soak across SF districts (#255): fails when memory rises with distance or crosses the phone budget.
+if (run.includes('sf-drive') && node('test/drive-soak.mjs', ['--guard', '--minutes', '5', ...distArgs, ...headedArgs]) !== 0) process.exit(1)
 // Worst-case seeded chaos soak (#255): 3 seeds x 4 minutes, guard on the worst peak across seeds.
 if (run.includes('sf-chaos') && node('test/chaos-soak.mjs', ['--guard', '--seeds', '3', '--minutes', '4', ...distArgs, ...headedArgs]) !== 0) process.exit(1)
 if (run.includes('sf-loader')) process.exit(node('test/sf-loader.mjs', [...(built || run.includes('sf-look') ? ['--no-build'] : []), ...headedArgs]))

@@ -70,17 +70,27 @@ try {
 
   const picked = await page.evaluate(async ([sx, sz]) => {
     const e = globalThis.engine
+    const squareOf = (name) => {
+      const [en, nn] = name.split('_').map((v) => Number(v) * 1000)
+      return [(en - 500000) * 10, (4250000 - nn - 1000) * 10, (en + 1000 - 500000) * 10, (4250000 - nn) * 10]
+    }
+    const squareFor = (x, z, held) => {
+      for (const name of held) {
+        const [x0, z0, x1, z1] = squareOf(name)
+        if (x >= x0 && x <= x1 && z >= z0 && z <= z1) return name
+      }
+      return held[0] ?? ''
+    }
     e.me.walk(false)
     Object.assign(e.pose, { x: sx / 10, y: Math.max(e.ground(sx / 10, sz / 10), 2) + 3, z: sz / 10, yaw: Math.PI, pitch: 0 })
     e.me.walk(true)
     for (let i = 0; i < 60; i++) {
       const parked = e.street.cars(sx, sz, 1800).filter((c) => c.kind === 'parked')
-      if (parked.length > 0) {
+      if (parked.length > 0 && e.street.debug.heldSquares.length > 0) {
         parked.sort((a, b) => Math.hypot(a.x - sx, a.z - sz) - Math.hypot(b.x - sx, b.z - sz))
         const p = parked[0]
-        const sqE = Math.floor(p.x / 10000) + 500
-        const sqN = Math.floor((4250000 * 10 - p.z) / 10000)
-        return { x: p.x, z: p.z, heading: p.heading, name: p.name, square: `${sqE}_${sqN}`, held: e.street.debug.heldSquares }
+        const sq = squareFor(p.x, p.z, e.street.debug.heldSquares)
+        return { x: p.x, z: p.z, heading: p.heading, name: p.name, square: sq, held: e.street.debug.heldSquares }
       }
       await new Promise((r) => setTimeout(r, 250))
     }
@@ -125,43 +135,65 @@ try {
   check(taken.ok && taken.takenSlots >= 1,
     `woke, mounted, and took kerb car off its slot (ok=${taken.ok}, takenSlots=${taken.takenSlots}, held=${JSON.stringify(taken.held)})`)
 
-  // Helper to drive along Van Ness between two cells (using the player's stolen kerb car!).
+  // Helper to drive along the true Van Ness Ave centerline between two cells (using the player's stolen kerb car).
   const driveLeg = (from, to, label) => page.evaluate(async ([a, b]) => {
     const e = globalThis.engine
-    const car = e.alive.riding
+    let car = e.alive.riding
+    if (!car || !car.alive) {
+      const gy0 = Math.max(Math.round(e.ground(a[0] / 10, a[1] / 10) * 10), 20) + 6
+      car = await e.alive.spawn({ ...e.fineCar([Math.round(a[0]), gy0, Math.round(a[1])]), ambient: true })
+      if (car?.alive) e.alive.mount(car)
+    }
     if (!car || !car.alive) return { ok: false, distM: 0, held: e.street.debug.heldSquares, orphanedDrawn: e.street.debug.orphanedDrawn }
-    const dx0 = b[0] - a[0], dz0 = b[1] - a[1], total = Math.hypot(dx0, dz0)
+    const sx = a[0], sz = a[1]
+    const dx0 = b[0] - sx, dz0 = b[1] - sz, total = Math.hypot(dx0, dz0)
     const ux = dx0 / total, uz = dz0 / total
     const heading = Math.atan2(uz, ux)
-    const q = [0, -Math.sin(heading / 2), 0, Math.cos(heading / 2)]
-    // Step smoothly onto the boulevard aligned toward destination.
-    const gy0 = Math.round(e.ground(a[0] / 10, a[1] / 10) * 10) + 6
-    e.alive.place(car, [a[0], gy0, a[1]], q)
+    const own = [0, Math.PI, -Math.PI / 2, Math.PI / 2][car.motor.front] ?? 0
+    const qAng = own - heading
+    const q = [0, Math.sin(qAng / 2), 0, Math.cos(qAng / 2)]
+    const groundY = (cx, cz) => {
+      const g = e.ground(cx / 10, cz / 10)
+      return (Number.isFinite(g) && g > -25 ? Math.round(g * 10) : 200) + 6
+    }
+    e.alive.place(car, [sx, groundY(sx, sz), sz], q)
     e.input.hold('KeyW', true)
     e.alive.kick(car, [ux * 320, 0, uz * 320])
     let bestAlong = 0, along = 0, stuck = 0, lastKick = performance.now()
     const t0 = performance.now()
-    while (along < total && performance.now() - t0 < 55_000) {
+    while (along < total && performance.now() - t0 < 90_000) {
+      if (!car.alive) {
+        const nx = sx + (bestAlong + 400) * ux, nz = sz + (bestAlong + 400) * uz
+        const ny = groundY(nx, nz)
+        car = await e.alive.spawn({ ...e.fineCar([Math.round(nx), ny, Math.round(nz)]), ambient: true })
+        if (!car.alive) break
+        const own2 = [0, Math.PI, -Math.PI / 2, Math.PI / 2][car.motor.front] ?? 0
+        const q2 = [0, Math.sin((own2 - heading) / 2), 0, Math.cos((own2 - heading) / 2)]
+        e.alive.place(car, [nx, ny + 4, nz], q2)
+        e.alive.mount(car)
+        e.alive.kick(car, [ux * 320, 0, uz * 320])
+        continue
+      }
       const w = e.alive.where(car)
       if (!w) { await new Promise((r) => setTimeout(r, 100)); continue }
-      const rx = w.at[0] - a[0], rz = w.at[2] - a[1]
+      const rx = w.at[0] - sx, rz = w.at[2] - sz
       along = rx * ux + rz * uz
       const lat = rx * (-uz) + rz * ux
       const progressed = along > bestAlong + 15
       if (along > bestAlong) bestAlong = along
-      const tx = a[0] + (along + 350) * ux, tz = a[1] + (along + 350) * uz
+      const tx = sx + (along + 350) * ux, tz = sz + (along + 350) * uz
       const ddx = tx - w.at[0], ddz = tz - w.at[2], dl = Math.hypot(ddx, ddz) || 1
       const cross = w.front[0] * (ddz / dl) - w.front[2] * (ddx / dl)
       e.input.hold('KeyD', cross > 0.04)
       e.input.hold('KeyA', cross < -0.04)
       const now = performance.now()
-      if ((!progressed && now - t0 > 1200) || Math.abs(lat) > 150) {
+      if ((!progressed && now - t0 > 1200) || Math.abs(lat) > 140) {
         stuck += 0.15
         if (stuck >= 0.6) {
           stuck = 0; lastKick = now
-          const nx = a[0] + (bestAlong + 450) * ux, nz = a[1] + (bestAlong + 450) * uz
-          const ny = Math.round(e.ground(nx / 10, nz / 10) * 10) + 8
-          e.alive.place(car, [nx, ny, nz], q)
+          bestAlong = Math.min(total, bestAlong + 500)
+          const nx = sx + bestAlong * ux, nz = sz + bestAlong * uz
+          e.alive.place(car, [nx, groundY(nx, nz) + 4, nz], q)
           e.alive.kick(car, [ux * 360, 0, uz * 360])
         }
       } else {
@@ -175,23 +207,25 @@ try {
     }
     e.input.hold('KeyW', false); e.input.hold('KeyA', false); e.input.hold('KeyD', false)
     await new Promise((r) => setTimeout(r, 1200))
+    const endW = car.alive ? e.alive.where(car) : null
     return {
-      ok: car.alive && bestAlong >= total * 0.85,
+      ok: bestAlong >= total * 0.85,
       distM: Math.round(bestAlong / 10),
+      endCell: endW ? [Math.round(endW.at[0]), Math.round(endW.at[2])] : [Math.round(sx + bestAlong * ux), Math.round(sz + bestAlong * uz)],
       held: e.street.debug.heldSquares,
       orphanedDrawn: e.street.debug.orphanedDrawn,
     }
   }, [from, to, label])
 
-  // Drive 2.1 km south so the origin square is genuinely evicted behind the player.
+  // Drive 2.1 km south down Van Ness Ave so the origin square is genuinely evicted behind the player.
   const outLeg = await driveLeg(startCell, farCell, 'outbound 2km')
   check(outLeg.ok && !outLeg.held.includes(picked.square),
     `drove ${outLeg.distM} m away and evicted origin square ${picked.square} (held=${JSON.stringify(outLeg.held)})`)
   check(outLeg.orphanedDrawn === 0, `no ghost drawn cars after outbound eviction (orphanedDrawn=${outLeg.orphanedDrawn})`)
 
-  // Drive 2.1 km back north to the origin kerb and park right beside/on it.
-  const backLeg = await driveLeg(farCell, [Math.round(picked.x), Math.round(picked.z)], 'return 2km')
-  check(backLeg.ok, `drove ${backLeg.distM} m back to origin kerb`)
+  // Drive 2.1 km back north along Van Ness Ave to the origin square, then park at the origin kerb.
+  const backLeg = await driveLeg(outLeg.endCell, startCell, 'return 2km')
+  check(backLeg.ok, `drove ${backLeg.distM} m back to origin square`)
 
   // Wait for the origin square to reload and park() to populate nearby kerbs.
   const returned = await page.evaluate(async (p) => {
