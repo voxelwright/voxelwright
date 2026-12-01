@@ -406,6 +406,36 @@ const pitchQuat = (pitchRad) => [Math.sin(pitchRad / 2), 0, 0, Math.cos(pitchRad
   check(worst < 0.5, `it moves at most ${worst.toFixed(2)} m in a frame`)
 }
 
+// 14b. #333: the glide between Hood and Bumper goes round the nose, not through the bonnet, on the shipped car looks.
+{
+  const { buildDeliveryVehicle, defaultUpgrades } = await import('../page/delivery-vehicles.ts')
+  const { sculptCoupe } = await import('../page/car-sculpt.ts')
+  const { FINE_CAR_SPEC } = await import('../page/living.ts')
+  const c = sculptCoupe(FINE_CAR_SPEC)
+  const looks = { prius: buildDeliveryVehicle('prius', defaultUpgrades()).fine[0], turbo: buildDeliveryVehicle('turbo', defaultUpgrades()).fine[0], coupe: { cells: c.cells, size: c.size } }
+  for (const [name, f] of Object.entries(looks)) {
+    // Its look in body cells (10 to a metre) with its low corner at the origin, front +x; the camera is kept off the ground only.
+    const [w, h, d] = f.size, per = w / 44.6 > 3 ? 4 : 1, cells = f.cells
+    const solid = (x, y, z) => { const i = Math.floor(x * per), j = Math.floor(y * per), k = Math.floor(z * per); return i >= 0 && j >= 0 && k >= 0 && i < w && j < h && k < d && !!cells[(j * d + k) * w + i] }
+    let x0 = 1e9, x1 = -1, y0 = 1e9, y1 = -1
+    for (let j = 0; j < h; j++) for (let k = 0; k < d; k++) for (let i = 0; i < w; i++) if (cells[(j * d + k) * w + i]) { x0 = Math.min(x0, i); x1 = Math.max(x1, i); y0 = Math.min(y0, j); y1 = Math.max(y1, j) }
+    const box = [x0 / per, y0 / per, 0, (x1 + 1) / per, (y1 + 1) / per, d / per]
+    const size = [w / per, h / per, d / per]
+    const ctx = (over = {}) => baseCtx({ at: [size[0] / 2, size[1] / 2, size[2] / 2], front: [1, 0, 0], frontAxis: 0, size, visualBox: box, place: (l) => [l[0], l[1], l[2]], ...over })
+    const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
+    const cam = createDriveCam({ pose, ground: () => -100, stands: () => false })
+    cam.sync(Math.PI / 2, 0, true)
+    cam.setMode('hood')
+    for (let i = 0; i < 60; i++) cam.frame(ctx())
+    const inside = []
+    for (const to of ['bumper', 'hood']) {
+      cam.setMode(to)
+      for (let i = 0; i < 40; i++) { cam.frame(ctx()); if (solid(pose.x * 10, pose.y * 10, pose.z * 10)) inside.push(`${to} ${i}`) }
+    }
+    check(inside.length === 0, `the ${name}: hood to bumper and back, no frame inside the body (${inside.join(', ') || 'none'})`)
+  }
+}
+
 // 15. #333: letting go of Look-Back in Bumper cuts back to the front; it does not pan into the boot from the rear.
 {
   const { cam, pose } = makeHarness()
