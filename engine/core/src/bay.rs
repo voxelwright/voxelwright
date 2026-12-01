@@ -682,6 +682,15 @@ pub fn on() -> bool {
     ON.get()
 }
 
+/// Whether a fine (`gstep < least_step(16)`) pack is currently loaded for column `(x, z)`.
+/// When `on()` is true and this is false, `solid_single` at `(x, z)` reads either a coarse fallback
+/// pack or the unloaded seabed (`BED`), not the 10 cm world a sleeper came to rest on.
+#[inline]
+pub fn has_fine_pack(x: i32, z: i32) -> bool {
+    let coarse = least_step(16);
+    PACKS.with_borrow(|packs| packs.iter().any(|p| p.gstep < coarse && p.holds(x, z)))
+}
+
 /// No sample: nothing stands here.
 const NONE: i16 = i16::MIN;
 /// The ground where no pack reaches, and under water: three metres down.

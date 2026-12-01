@@ -526,6 +526,15 @@ impl Bodies {
             if self.list.iter().enumerate().any(|(k, c)| k != i && reach.intersects(&c.aabb()) && (lifted(b, c, b, c, -0.75) || lifted(c, b, b, c, 0.75))) {
                 continue;
             }
+            // In a streaming Bay world, a sleeper whose fine tile has been evicted (far from the player) has no
+            // 10 cm ground pack in this core (`ground.solid` falls back to a coarse pack or `BED`), so we cannot
+            // judge ground support there.
+            if crate::bay::on() {
+                let c = origin.cell(b.pos);
+                if !crate::bay::has_fine_pack(c[0], c[2]) {
+                    continue;
+                }
+            }
             hanging += 1;
             if self.unsupported_at.is_none() {
                 self.unsupported_at = Some((self.list[i].id, self.place_of(&self.list[i])));

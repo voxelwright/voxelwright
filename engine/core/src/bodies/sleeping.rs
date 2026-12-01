@@ -354,3 +354,58 @@ fn what_was_put_to_sleep_from_outside_stays_asleep() {
     }
     assert_eq!(bodies.busy(), 0);
 }
+
+/// A minimal flat Bay pack covering `[gx0, gx0 + (gw - 1) * gstep]` with ground at `y`.
+fn flat_bay_pack(gx0: i32, gz0: i32, gstep: i32, gw: i32, y: i16) -> Vec<u8> {
+    let mut b = Vec::with_capacity(64 + (gw * gw) as usize * 2);
+    for v in [0x3159_4142, 0, 0, (gw - 1) * gstep, gstep, gw, gx0, gz0, 0, 0, 0, 0, 0, 0, 0, 0] {
+        b.extend((v as i32).to_le_bytes());
+    }
+    for _ in 0..(gw * gw) {
+        b.extend(y.to_le_bytes());
+    }
+    b
+}
+
+/// In a streaming Bay world, a car parked and asleep on a tile whose fine pack is later evicted (`bay_drop`, when
+/// the player drives away) is not counted by `asleep_unsupported`: without the fine pack, `ground.solid` falls
+/// back to a coarse pack or `BED = -30`, not the 10 cm road the car rests on. While the fine pack is loaded, an
+/// actually unsupported sleeper on it is still counted.
+#[test]
+fn a_sleeper_whose_bay_tile_is_dropped_is_not_counted_unsupported() {
+    struct ClearBay;
+    impl Drop for ClearBay {
+        fn drop(&mut self) {
+            crate::bay::clear();
+        }
+    }
+    let _guard = ClearBay;
+    let load_pack = |bytes: &[u8]| {
+        let ptr = crate::bay::room(bytes.len());
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len()) };
+        assert!(crate::bay::load() > 0);
+    };
+    crate::bay::begin();
+    load_pack(&flat_bay_pack(0, 0, 10, 65, 200));
+    load_pack(&flat_bay_pack(0, 0, 20, 33, 180));
+
+    let mut bodies = Bodies::new();
+    let id = car(&mut bodies, [200, 203, 200]);
+    steps(&mut bodies, 300);
+    assert!(the(&bodies, id).asleep, "the car sleeps on the loaded fine Bay tile");
+    assert_eq!(bodies.asleep_unsupported(), 0, "supported on the loaded fine Bay tile");
+
+    let lost = body(&mut bodies, [4, 4, 4], STEEL, [300, 240, 300]);
+    of(&mut bodies, lost).asleep = true;
+    assert_eq!(bodies.asleep_unsupported(), 1, "an unsupported sleeper on a loaded fine tile is still counted");
+    let lost_idx = bodies.list.iter().position(|b| b.id == lost).unwrap();
+    bodies.take_out(lost_idx, false);
+
+    // Dropping the fine pack leaves only the 2 m-lower coarse pack: not counted as unsupported.
+    assert_eq!(crate::bay::drop(0, 0, 10), 1);
+    assert_eq!(bodies.asleep_unsupported(), 0, "evicting the fine tile does not flag the parked car");
+
+    // Dropping the coarse pack too leaves no pack at all (`BED = -30`): still not counted as unsupported.
+    assert_eq!(crate::bay::drop(0, 0, 20), 0);
+    assert_eq!(bodies.asleep_unsupported(), 0, "evicting all packs for the tile does not flag the parked car");
+}
