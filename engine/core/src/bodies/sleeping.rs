@@ -334,3 +334,23 @@ fn what_sleeps_with_nothing_under_it_is_counted() {
     bodies.broadphase_stale = true;
     assert_eq!(bodies.asleep_unsupported(), 2, "and so is a car asleep four metres up (the plank on its roof has the car under it)");
 }
+
+/// A car that was asleep when it was made (a world started again puts each thing back as it slept) stays asleep
+/// while something else far off is stepped: it is not woken for never having been counted quiet.
+#[test]
+fn what_was_put_to_sleep_from_outside_stays_asleep() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let id = car(&mut bodies, low);
+    steps(&mut bodies, 300);
+    assert!(the(&bodies, id).asleep);
+    // As a restore leaves it: asleep, and of no island.
+    of(&mut bodies, id).island_id = 0;
+    let far = body(&mut bodies, [4, 4, 4], STEEL, [X + 400, ROAD + 30, Z]);
+    of(&mut bodies, far).persist_sleep = true;
+    for _ in 0..240 {
+        steps(&mut bodies, 1);
+        assert!(the(&bodies, id).asleep, "the car sleeps on while a crate falls and comes to rest 40 m off");
+    }
+    assert_eq!(bodies.busy(), 0);
+}

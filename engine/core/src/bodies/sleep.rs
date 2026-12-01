@@ -446,7 +446,8 @@ impl Bodies {
                     None => b.still >= STILL_FOR || (jointed && b.hold.calm >= HUNG_FOR),
                 };
                 let waits = b.loose(jointed) && (b.passing || lies(&self.list, &self.id_to_idx, b, &ties));
-                all_ready &= sleeps || (held[m] && quiet && !waits);
+                // (one that sleeps already is ready, whether or not it has been counted into an island yet)
+                all_ready &= b.asleep || (held[m] && quiet && !waits);
             }
             if !any || all_asleep {
                 continue;
