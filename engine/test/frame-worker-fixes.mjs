@@ -33,6 +33,9 @@ const check = async (name, fn) => {
 
 const wasmPath = fileURLToPath(new URL('../page/core.wasm', import.meta.url))
 const wasmBytes = readFileSync(wasmPath)
+// Read as text for the parts of D11, D12, D14 and D16 that live in main.ts and are not yet driven in a page (#330): a
+// ragdoll pending as the mover is lost needs people struck, the shadow a shared world, the rewind's pose a moving body
+// read between steps, and recore a second core. The PR says which. Everything else is run, here or in the page.
 const mainSource = readFileSync(new URL('../page/main.ts', import.meta.url), 'utf8')
 
 const sha = (buf) => createHash('sha256').update(buf).digest('hex')
@@ -297,9 +300,7 @@ await check('D2: non-step mover replies never masquerade as step; bare { edit } 
       globalThis.matchMedia = origMatch
     }
 
-    // Verify main.ts does not set ticking = true before ignite and resets tickSentAt = 0 in reset().
-    assert.ok(!/ticking\s*=\s*true[^\n;]*[\n;]\s*mover\.postMessage\(\{\s*ignite/.test(mainSource), 'main.ts must not set ticking = true for ignite')
-    assert.ok(mainSource.includes('ticking = false; tickSentAt = 0; owed = 0; flames = new Float32Array(0)'), 'main.ts reset() clears tickSentAt = 0')
+    // The page's side (main.ts: an ignite sets no `ticking`, reset() clears `tickSentAt`) is run in the page: frame-worker-page.mjs case 5.
   } finally {
     w.restoreFetch()
   }
@@ -515,6 +516,66 @@ const treeWords = (n) => {
   return a
 }
 
+// ── F4: { forget } still waits for a jump's tiles, so what a reset spawns after it stands on loaded ground ──
+await check('F4: mover.ts { forget } waits for the tiles of a jump before later asks run', async () => {
+  const res = runFreshWorkerProbe(`
+    import { readFileSync } from 'node:fs'
+    const wasmBytes = readFileSync('./page/core.wasm')
+    const listeners = []
+    const posted = []
+    globalThis.self = {
+      onmessage: null,
+      addEventListener(t, fn) { if (t === 'message') listeners.push(fn) },
+      postMessage(m) { posted.push(m) },
+    }
+    globalThis.location = new URL('http://localhost/page/mover.ts?bay=1')
+    globalThis.fetch = async (url) => String(url).includes('core.wasm')
+      ? new Response(wasmBytes, { status: 200, headers: { 'content-type': 'application/wasm' } })
+      : new Response('', { status: 404 })
+    const dispatch = (data) => {
+      let stopped = false
+      const ev = { data, stopImmediatePropagation() { stopped = true } }
+      for (const fn of listeners) { fn(ev); if (stopped) return }
+      if (!stopped && globalThis.self.onmessage) globalThis.self.onmessage(ev)
+    }
+    const { port1, port2 } = new MessageChannel()
+    port1.onmessage = (m) => {
+      const { id, key } = m.data
+      if (key.startsWith('20_') || key.startsWith('19_') || key.startsWith('21_')) {
+        setTimeout(() => port1.postMessage({ id, body: null }), 300)
+        return
+      }
+      port1.postMessage({ id, body: null })
+    }
+    await import('./page/mover.ts')
+    dispatch({
+      tiles: port2,
+      levels: [{ size: 2500, gstep: 10 }, { size: 10000, gstep: 20 }, { size: 40000, gstep: 160 }],
+      keep: [8, 4, 2],
+      heroes: [], squares: null, kerbs: null, bridges: null,
+    })
+    // Wait for core ready.
+    dispatch({ tick: 0, age: 1 })
+    const wait = (fn) => new Promise((res, rej) => {
+      const end = Date.now() + 3000
+      const iv = setInterval(() => { if (fn()) { clearInterval(iv); res(true) } else if (Date.now() > end) { clearInterval(iv); rej(new Error('timeout')) } }, 10)
+    })
+    await wait(() => posted.some((m) => m.words))
+    // A jump (>1500 cells) whose tiles take 300 ms, then a reset's forget and a thrown ball, with no { bay } between.
+    dispatch({ bay: [50000, 50000] })
+    const t0 = Date.now()
+    dispatch({ forget: true })
+    posted.length = 0
+    dispatch({ ball: { from: [50000, 200, 50000], speed: [0, 0, 0], radius: 3, kind: 12 }, age: 2 })
+    await wait(() => posted.some((m) => m.words))
+    const waited = Date.now() - t0
+    port1.close()
+    console.log(JSON.stringify({ waited }))
+    process.exit(0)
+  `)
+  assert.ok(res.waited >= 250, `the ball after forget waited for the jump's tiles (${res.waited} ms of 300)`)
+})
+
 // ── D5: world.take() defers pool.give() until flush() writes topBuffer, and flush() is public ─
 await check('D5: world.take() defers pool.give() until flush() writes topBuffer; flush() is public', async () => {
   await withMockWorld({ poolWords: 4096, levels: 1 }, async ({ world, workers, writes }) => {
@@ -561,7 +622,7 @@ await check('D6: World.resetWatchdog prevents stale wall-clock kill after tab sl
     world.resetWatchdog(performance.now())
     world.update([0, 0, 0])
     assert.equal(world.stats.crashed, 0, 'worker must NOT be killed after resetWatchdog')
-    assert.ok(mainSource.includes("addEventListener('visibilitychange'"), 'main.ts registers visibilitychange resume handler')
+    // The mover's watchdog in main.ts after a stalled thread is run in the page: frame-worker-page.mjs case 6.
   })
 })
 
@@ -616,6 +677,9 @@ await check('D8: bay.ts where() recovers after transient failure and loadNames()
     if (s.endsWith('551.7_4183.5.json')) {
       nameAttempts++
       if (nameAttempts === 1) return new Response('', { status: 503 })
+      // F6: headers that come with a body that is not JSON, then a body that never comes.
+      if (nameAttempts === 2) return new Response('{"square": "551.7_41', { status: 200 })
+      if (nameAttempts === 3) return { ok: true, status: 200, json: () => new Promise(() => {}) }
       return new Response(JSON.stringify({ square: '551.7_4183.5', at: [0, 0, 0], names: ['Market St'], ways: [], addresses: [], credit: 'test' }), { status: 200 })
     }
     return new Response('', { status: 404 })
@@ -627,8 +691,14 @@ await check('D8: bay.ts where() recovers after transient failure and loadNames()
     assert.equal(src.names.length, 1, 'second where() retries and succeeds')
     const firstNames = await bay.names()
     assert.equal(firstNames.length, 0, 'first names() returns empty on 503')
+    assert.equal((await bay.names()).length, 0, 'a body that is not JSON gives no names')
+    bay.setFetchTimeout(100)
+    const t0 = Date.now()
+    assert.equal((await bay.names()).length, 0, 'a body that never comes gives no names')
+    assert.ok(Date.now() - t0 < 1000, `a body that never comes is given up on in time (${Date.now() - t0} ms)`)
     const secondNames = await bay.names()
-    assert.equal(secondNames.length, 1, 'second names() re-fetches instead of serving cached Promise<null>')
+    assert.equal(nameAttempts, 4, 'each failed read was asked again, none kept')
+    assert.equal(secondNames.length, 1, 'names() re-fetches instead of serving a cached failure')
     assert.equal(secondNames[0].names[0], 'Market St')
   } finally {
     globalThis.document = origDoc
@@ -652,7 +722,8 @@ await check('D9: bay.ts share() starts ping only after port2 transfer and metada
         releaseIndex = () => resolve(new Response(JSON.stringify({ levels: [{ size: 2500, gstep: 10 }, { size: 10000, gstep: 20 }, { size: 40000, gstep: 160 }], tiles: [[], [], []], squares: [] }), { status: 200 }))
       })
     }
-    // Hang heroes.json / marks-squares.bin / kerbs.bin / bridges.bin to test timeout.
+    // heroes.json's headers come and its body never does (F6); marks-squares.bin / kerbs.bin / bridges.bin hang outright.
+    if (s.endsWith('heroes.json')) return { ok: true, status: 200, json: () => new Promise(() => {}) }
     return new Promise((_, rej) => {
       init?.signal?.addEventListener('abort', () => rej(new Error('aborted')), { once: true })
     })
@@ -662,7 +733,7 @@ await check('D9: bay.ts share() starts ping only after port2 transfer and metada
     bay.setFetchTimeout(80)
     const t0 = Date.now()
     const h = await Promise.race([bay.heroes(), new Promise((r) => setTimeout(() => r('hung'), 400))])
-    assert.deepEqual(h, [], 'hung heroes() aborts cleanly to [] (not hung)')
+    assert.deepEqual(h, [], 'heroes() whose body never comes aborts cleanly to [] (not hung)')
     assert.ok(Date.now() - t0 < 400, 'hung heroes() timed out promptly')
 
     let gotPort = false
@@ -863,16 +934,7 @@ await check('D16: worker.ts recore calls dropped(prevCore) and World clears bad 
   assert.ok(recoreSnippet.includes('nearMain('), 'main.ts recore reloads Bay tiles')
 })
 
-// ── D17: main.ts frame() wraps body in try/catch/finally to re-arm requestAnimationFrame ──────
-await check('D17: main.ts frame() wraps body in try/catch/finally and always re-arms rAF', async () => {
-  const idx = mainSource.indexOf('const frame = (now: number) => {')
-  assert.ok(idx > 0, 'found frame() in main.ts')
-  const head = mainSource.slice(idx, idx + 150)
-  assert.ok(head.includes('try {'), 'frame() opens try block')
-  const endIdx = mainSource.indexOf('requestAnimationFrame(frame)', idx)
-  const tail = mainSource.slice(endIdx - 400, endIdx + 60)
-  assert.ok(tail.includes('catch (err)') && tail.includes('finally {'), 'frame() catches errors and re-arms rAF in finally')
-})
+// D17 (the frame loop survives a frame that throws) is run in the page: frame-worker-page.mjs case 4.
 
 // ── D18: World backs off deterministic { failed } columns with a cap while neighbors stream ───
 await check('D18: World backs off deterministic { failed } column with cap while healthy columns stream', async () => {
@@ -880,22 +942,28 @@ await check('D18: World backs off deterministic { failed } column with cap while
     world.update([0, 0, 0])
     const firstAsk = workers[0].sent[0]
     assert.ok(firstAsk, 'first ask sent')
-    const badKey = `${firstAsk.level}:${firstAsk.sx}:${firstAsk.sz}`
+    const { columnKey } = await import('../page/world.ts')
+    const badKey = columnKey(firstAsk.level, firstAsk.sx, firstAsk.sz)
+    const isBad = (m) => m.level === firstAsk.level && m.sx === firstAsk.sx && m.sz === firstAsk.sz
     // Deliver { failed } for badKey.
     workers[0].onmessage({ data: { id: firstAsk.id, level: firstAsk.level, sx: firstAsk.sx, sz: firstAsk.sz, y0: firstAsk.y0, sizes: new Uint32Array(0), words: new Uint32Array(0), ms: 1, refused: 0, failed: 'wasm trap' } })
     const replacement = workers.at(-1)
     assert.notEqual(replacement, workers[0], 'failed worker replaced')
     // Next update must NOT immediately re-send badKey (it is backed off in holdOff), while sending other columns!
     world.update([0, 0, 0])
-    const resentBad = replacement.sent.some((m) => `${m.level}:${m.sx}:${m.sz}` === badKey)
+    const resentBad = replacement.sent.some(isBad)
     assert.equal(resentBad, false, 'failed column must be backed off and not immediately re-sent')
     assert.ok(replacement.sent.length > 0, 'neighboring healthy columns still stream')
-    // Drive 4 more failures to hit MAX_FAIL_TRIES (5) -> permanently capped (due === Infinity).
-    for (let i = 0; i < 4; i++) {
+    // F3: however often it fails, the column is held off at most 30 s and then asked again, never given up for good.
+    for (let i = 0; i < 11; i++) {
       const cur = workers.at(-1)
       cur.onmessage({ data: { id: 999 + i, level: firstAsk.level, sx: firstAsk.sx, sz: firstAsk.sz, y0: firstAsk.y0, sizes: new Uint32Array(0), words: new Uint32Array(0), ms: 1, refused: 0, failed: 'wasm trap' } })
     }
-    assert.equal(world.holdOff.get(badKey), Infinity, 'column is capped at Infinity after 5 deterministic failures')
+    const due = world.holdOff.get(badKey)
+    assert.ok(Number.isFinite(due) && due - performance.now() <= 30_000 && due - performance.now() > 20_000, `a column failed 12 times waits 30 s at most (${due - performance.now()} ms)`)
+    world.holdOff.set(badKey, performance.now() - 1)
+    world.update([0, 0, 0])
+    assert.ok(workers.at(-1).sent.some(isBad), 'once its time has come, the column is asked again')
   })
 })
 
@@ -967,15 +1035,7 @@ await check('D21: told.ts fits() enforces trailing strides for EDIT/EDIT_BOXES/B
   assert.equal(read(new Uint32Array([1, 6, 0, 0, 0, 1, 1, 1])).edits.length, 0, '0-run EDIT produces 0 edits')
 })
 
-// ── D22: main.ts smoother resets on askSmoother timeout, times out smoothen, cleans smoothing on error ──
-await check('D22: main.ts smoother resets on timeout, times out smoothen, and clears smoothing on error', async () => {
-  const idx = mainSource.indexOf('const resetSmoother =')
-  const snippet = mainSource.slice(idx, idx + 5000)
-  assert.ok(snippet.includes('if (born) smoothing.delete(born)'), 'heardSmooth deletes smoothing(born) on error/missing faces')
-  assert.ok(snippet.includes('resetSmoother(`streetfaces worker timed out'), 'askSmoother timeout calls resetSmoother')
-  assert.ok(snippet.includes('resetSmoother(`streetfaces smoothen timed out'), 'smoothen has timeout that calls resetSmoother')
-  assert.ok(snippet.includes('for (const entry of smoothKeys.values()) clearTimeout(entry.timer)'), 'resetSmoother clears smoothen timers')
-})
+// D22 (the smoother given up on when hung, kept when slow) is run in the page on a phone: frame-worker-page.mjs cases 1 and 2.
 
 console.log(`\n${results.filter((r) => r.ok).length}/${results.length} frame-worker-fixes checks passed`)
 if (failures.length) {

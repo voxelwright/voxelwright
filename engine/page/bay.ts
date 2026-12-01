@@ -206,15 +206,18 @@ export interface Source {
 const hex = (b: ArrayBuffer) => [...new Uint8Array(b)].map((v) => v.toString(16).padStart(2, '0')).join('')
 const digest = async (b: ArrayBuffer): Promise<string | null> => (globalThis.crypto?.subtle ? hex(await crypto.subtle.digest('SHA-256', b)) : null)
 
-async function fetchTimed(url: string | URL, init?: RequestInit, ms = fetchTimeout, fetcher: typeof get = fetch): Promise<Response> {
-  if (!(ms > 0 && Number.isFinite(ms)) || typeof AbortController !== 'function') return fetcher(url, init)
+/**
+ * A fetch and the read of its body under one time limit (#330): `fetchTimed`'s ends when the headers come, and a body
+ * that then stalls held whatever waited on it for good (`share`'s metadata, so a worker never got its tiles' port).
+ */
+async function readTimed<T>(url: string | URL, read: (r: Response) => Promise<T> | T, ms = fetchTimeout): Promise<T> {
+  if (!(ms > 0 && Number.isFinite(ms)) || typeof AbortController !== 'function') return read(await fetch(url))
   const ac = new AbortController()
-  let timer: ReturnType<typeof setTimeout> | null = null
-  return new Promise<Response>((resolve, reject) => {
-    timer = setTimeout(() => { const err = new Error('fetch timeout'); ac.abort(err); reject(err) }, ms)
-    fetcher(url, { ...init, signal: ac.signal }).then(
-      (r) => { if (timer !== null) clearTimeout(timer); resolve(r) },
-      (e) => { if (timer !== null) clearTimeout(timer); reject(e) },
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => { const err = new Error('fetch timeout'); ac.abort(err); reject(err) }, ms)
+    fetch(url, { signal: ac.signal }).then(read).then(
+      (v) => { clearTimeout(timer); resolve(v) },
+      (e) => { clearTimeout(timer); reject(e) },
     )
   })
 }
@@ -291,8 +294,7 @@ function records(of: unknown, into = new Map<string, Record>()): Map<string, Rec
   return into
 }
 async function served(): Promise<Source> {
-  const r = await fetchTimed(`${BASE}tiles/index.json`)
-  const i = (r.ok ? await r.json() : { levels: LEVELS, tiles: [[], [], []], squares: [] }) as { levels: Level[]; tiles: [number, number][][]; squares: string[] }
+  const i = await readTimed(`${BASE}tiles/index.json`, (r) => (r.ok ? r.json() : { levels: LEVELS, tiles: [[], [], []], squares: [] })) as { levels: Level[]; tiles: [number, number][][]; squares: string[] }
   const has = i.tiles.map((l) => new Set(BAKED ? l.map(([x, z]) => `${x}_${z}`) : []))
   return {
     levels: i.levels,
@@ -736,8 +738,8 @@ let landmarks: Promise<Landmark[]> | null = null
 export const heroes = () => (landmarks ??= (
   !ON ? Promise.resolve([])
     : Array.isArray(LOCAL?.bay?.heroes) ? Promise.resolve(LOCAL.bay.heroes as Landmark[])
-      : !owns ? portReady.then(() => toldHeroes ?? fetchTimed(`${BASE}heroes.json`).then((r) => (r.ok ? (r.json() as Promise<Landmark[]>) : [])).catch(() => []))
-        : fetchTimed(`${BASE}heroes.json`).then((r) => (r.ok ? (r.json() as Promise<Landmark[]>) : [])).catch(() => [])
+      : !owns ? portReady.then(() => toldHeroes ?? readTimed(`${BASE}heroes.json`, (r) => (r.ok ? (r.json() as Promise<Landmark[]>) : [])).catch(() => []))
+        : readTimed(`${BASE}heroes.json`, (r) => (r.ok ? (r.json() as Promise<Landmark[]>) : [])).catch(() => [])
 ))
 
 /**
@@ -745,7 +747,7 @@ export const heroes = () => (landmarks ??= (
  * are counted in frame 10n4250), so a world in another frame asks for none. Where it is missing or cannot be had, what
  * the roads look like for it is said, not left to be noticed.
  */
-const markFile = (name: string, without: string) => (ON && FRAME === '10n4250' ? fetchTimed(`${BASE}${name}`).then((r) => {
+const markFile = (name: string, without: string) => (ON && FRAME === '10n4250' ? readTimed(`${BASE}${name}`, (r) => {
   if (r.ok) return r.arrayBuffer()
   console.error(`no road marks (${BASE}${name}: ${r.status}): ${without}`)
   return null
@@ -1074,7 +1076,8 @@ const loadNames = (url: string, square?: string, manifestUrl?: string | null): P
     const packName = packKm && square ? squarePackName('names', square, packKm) : null
     const packUrl = packName && manifestUrl ? new URL(`${LOCAL!.packs!.dir ?? 'packs/'}${packName}`, manifestUrl).href : null
     const req = (packUrl ? readPackedJson<Names>(packUrl, `names/${square}.json`) : Promise.resolve(null))
-      .then((packed) => packed ?? fetchTimed(url).then((r) => (r.ok ? (r.json() as Promise<Names>) : null), () => null))
+      // A body that fails to read (cut off, not JSON, too slow) is null too, so the square is asked for again (#330).
+      .then((packed) => packed ?? readTimed(url, (r) => (r.ok ? (r.json() as Promise<Names>) : null)).catch(() => null))
       .then((res) => { if (!res && namedCache.get(url) === req) namedCache.delete(url); return res })
     p = req
     namedCache.set(url, p)

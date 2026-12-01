@@ -12,8 +12,14 @@ export const SIDE = 64
 const UNIFORM = 0x80000000
 /** A slot: nothing wanted yet, asked for but not sent, being made, made, made but changed since (wanted again), changed and being made again. */
 const MISSING = 0, QUEUED = 1, FLYING = 2, READY = 3, STALE = 4, STALE_FLYING = 5
-/** Maximum deterministic `{ failed }` retries per column before stopping respawn churn (#330). */
-const MAX_FAIL_TRIES = 5
+/**
+ * The longest a column that keeps failing (`{ failed }`) waits before it is asked again, ms (#330). It is waited for
+ * 1, 2, 4, 8, 16 s and then this, for as long as it fails, never given up: out of memory is the commonest failure,
+ * and a fresh worker often makes it. One given up on was a hole in the city and a world never whole.
+ */
+const MOST_HOLD_OFF = 30_000
+/** A column's key in the maps of what to hold off and retry: a number, so a replan makes no string for each column. */
+export const columnKey = (level: number, sx: number, sz: number) => level * 4294967296 + (sx & 0xffff) * 65536 + (sz & 0xffff)
 
 export interface WorldOptions {
   /** Sectors a side of every box: across, up, deep. Multiples of 4. */
@@ -223,10 +229,10 @@ export class World {
     if (this.core) worker.postMessage({ core: this.core })
     worker.onmessage = (e: MessageEvent<Answer>) => {
       if (e.data.failed) {
-        const key = `${e.data.level}:${e.data.sx}:${e.data.sz}`
+        const key = columnKey(e.data.level, e.data.sx, e.data.sz)
         const n = (this.failTries.get(key) ?? 0) + 1
         this.failTries.set(key, n)
-        this.holdOff.set(key, n >= MAX_FAIL_TRIES ? Infinity : performance.now() + Math.min(30_000, 1000 * 2 ** (n - 1)))
+        this.holdOff.set(key, performance.now() + Math.min(MOST_HOLD_OFF, 1000 * 2 ** Math.min(n - 1, 15)))
         if (this.core && ++this.coreFails >= 3) this.core = null
         lose()
         return
@@ -286,12 +292,12 @@ export class World {
   private coreFails = 0
   /** Columns made while a tile they need had not come (#450): made again when due, a little later each time. */
   private again: { level: number; sx: number; sz: number; y0: number; y1: number; id: number; due: number }[] = []
-  private tries = new Map<string, number>()
+  private tries = new Map<number, number>()
   /** Per-column `{ failed }` retry counts and backoff timestamps (`Infinity` once capped, #330). */
-  private failTries = new Map<string, number>()
-  private holdOff = new Map<string, number>()
+  private failTries = new Map<number, number>()
+  private holdOff = new Map<number, number>()
   /** Columns held off after `pool.take` returned -1; woken immediately when `drainFreed()` frees words (#330). */
-  private poolFullKeys = new Set<string>()
+  private poolFullKeys = new Set<number>()
   /** Pool ranges waiting for `flush()` to upload updated `topBuffer` before returning to `this.pool` (#330). */
   private freed: { at: number; size: number }[] = []
   private deferFree(at: number, size: number) { this.freed.push({ at, size }) }
@@ -516,7 +522,7 @@ export class World {
       for (let i = 0; i < level.state.length; i++) if (level.state[i] === QUEUED) { level.state[i] = MISSING; changed = true }
       for (let sz = o[2]; sz < o[2] + g[2]; sz++) for (let sx = o[0]; sx < o[0] + g[0]; sx++) {
         if (this.holdOff.size) {
-          const due = this.holdOff.get(`${level.index}:${sx}:${sz}`)
+          const due = this.holdOff.get(columnKey(level.index, sx, sz))
           if (due !== undefined && due > now) continue
         }
         let y0 = Infinity, y1 = -Infinity, stale = false
@@ -644,7 +650,7 @@ export class World {
   /** A worker's answer: keep each sector that is still wanted. */
   private take(answer: Answer) {
     const level = this.levels[answer.level]
-    const colKey = `${answer.level}:${answer.sx}:${answer.sz}`
+    const colKey = columnKey(answer.level, answer.sx, answer.sz)
     this.coreFails = 0
     if (this.failTries.size) this.failTries.delete(colKey)
     if (this.holdOff.size) { this.holdOff.delete(colKey); this.poolFullKeys.delete(colKey) }

@@ -1145,7 +1145,7 @@ async function main() {
     }
     march.localLights.finishFrame()
   }
-  let frameErrored = false
+  let frameErrored = false, lastFrameError = '', frameErrorNotes = 0, frameRan = 0
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) return
@@ -1166,7 +1166,11 @@ async function main() {
     if (resting && now - frameClock.last < REST_MS - 2) return
     const began = mark = performance.now()
     const rawGap = Math.max(0, now - frameClock.last)
-    if (rawGap > 1000) {
+    // A frame's time is when it was scheduled, which can be before a long task held the thread (#330): the gap is also
+    // measured from when the last frame ran, or the watchdogs take a 3 s stall for a stalled worker.
+    const ranGap = frameRan > 0 ? began - frameRan : 0
+    frameRan = began
+    if (rawGap > 1000 || ranGap > 1000) {
       world.resetWatchdog(began)
       if (ticking && tickSentAt > 0) tickSentAt = began
     }
@@ -1810,7 +1814,9 @@ async function main() {
     presentWaitMs += (presentMs - presentWaitMs) * 0.05
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
-      report.notes.push(`frame error: ${msg}`)
+      // A note for each new error, ten at most (#330): a fault that throws every frame would add sixty a second, for good.
+      if (msg !== lastFrameError && frameErrorNotes < 10) { frameErrorNotes++; report.notes.push(`frame error: ${msg}`) }
+      lastFrameError = msg
       if (!frameErrored) {
         frameErrored = true
         console.error('frame error:', err)
@@ -1952,7 +1958,7 @@ async function main() {
   }
   /** Bodies that are cells again, drawn where they lay until those cells are in the picture. */
   let lying: { piece: Piece; shown: number }[] = []
-  let heard = 0, waiting = 0, ticking = false, tickSentAt = 0, moverFailedAt = 0, owed = 0, bodies = 0, burning = 0
+  let heard = 0, waiting = 0, ticking = false, tickSentAt = 0, moverFailedAt = -Infinity, owed = 0, bodies = 0, burning = 0
   /** Whether water is flowing, or may be: after anything is broken the mover is asked once, and says. */
   let running = false
   /** Where it burns, as the mover last said: some of the burning cells. */
@@ -1994,7 +2000,8 @@ async function main() {
     // An answer about the world as it was before it was put back, or arriving mid-reset teardown: never apply to the new world.
     if (!far && (resetInProgress || answer.age !== moverAge)) { stale.answers++; return }
     // A ragdoll made (#166): its id, and nothing else.
-    if (answer.ragdoll !== undefined) { ragdollMade.shift()?.(answer.ragdoll); bodies = Math.max(bodies, answer.bodies); return }
+    // A ragdoll that failed (#330: out of memory, a trap) is answered 0 and then handled as any failure: the mover is lost.
+    if (answer.ragdoll !== undefined) { ragdollMade.shift()?.(answer.ragdoll); if (!answer.failed) { bodies = Math.max(bodies, answer.bodies); return } }
     queueMicrotask(() => { spent.heard += performance.now() - t0 })
     // Explicit `step` flag distinguishes real `fallOn` step replies from ball/ignite/figure/spawn/edit replies (#330).
     const step = !far && ticking && !!answer.step
@@ -2188,17 +2195,39 @@ async function main() {
         return w
       }, () => smoothPending.size > 0 || smoothKeys.size > 0)
   const ensureSmoother = () => smootherLent.get()
+  // The worker is given up on only once it has said nothing, to anyone who shares it, for `SMOOTHER_HUNG` while owed
+  // something (#330). An ask's own time is when that is first looked at: on a phone the robotaxis and the coupe wait
+  // behind a core still loading and the street's faces, and a worker answering others in turn is slow, not hung. A tab
+  // put away stops the worker with its timers, so the quiet is counted again from its return. Given up, a worker
+  // shared with the street is ended through the pool, which tells the street to ask again (lent.ts `fail`).
+  const SMOOTHER_HUNG = 20_000
+  /** How long one ask is waited for while the worker answers others: then it alone is given up, the worker kept. */
+  const SMOOTH_ASK_CAP = 60_000
+  let smootherBack = 0
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => { if (!document.hidden) smootherBack = performance.now() })
+  const giveUpSmoother = (reason: string) => { if (facePool) smootherLent.fail(reason); else resetSmoother(reason) }
+  const watchSmooth = (owed: () => boolean, timeoutMs: number, dropOne: (reason: string) => void, setTimer: (t: ReturnType<typeof setTimeout>) => void) => {
+    const asked = performance.now()
+    const look = () => {
+      if (!owed()) return
+      const now = performance.now()
+      if (typeof document !== 'undefined' && document.hidden) { setTimer(setTimeout(look, 1000)); return }
+      const quiet = Math.min(smootherLent.live ? smootherLent.quiet() : Infinity, now - smootherBack)
+      if (quiet >= SMOOTHER_HUNG) { giveUpSmoother(`streetfaces worker said nothing for ${Math.round(Math.min(quiet, 1e9))} ms`); return }
+      if (now - asked >= SMOOTH_ASK_CAP) { dropOne(`streetfaces ask not answered in ${SMOOTH_ASK_CAP} ms`); smootherLent.rest(); return }
+      setTimer(setTimeout(look, Math.max(500, Math.min(SMOOTHER_HUNG - quiet, SMOOTH_ASK_CAP - (now - asked)))))
+    }
+    return setTimeout(look, timeoutMs)
+  }
   const askSmoother = (msg: Record<string, unknown>, timeoutMs = 15_000, transfer?: Transferable[]): Promise<FaceAnswer> => new Promise((resolve, reject) => {
     const key = ++smoothAsked
-    const timer = setTimeout(() => {
-      if (!smoothPending.has(key)) return
-      resetSmoother(`streetfaces worker timed out after ${timeoutMs} ms`)
-    }, timeoutMs)
-    smoothPending.set(key, { resolve, reject, timer })
+    const pending: PendingSmooth = { resolve, reject, timer: undefined as unknown as ReturnType<typeof setTimeout> }
+    pending.timer = watchSmooth(() => smoothPending.get(key) === pending, timeoutMs, (reason) => { smoothPending.delete(key); reject(new Error(reason)) }, (t) => { pending.timer = t })
+    smoothPending.set(key, pending)
     try {
       ensureSmoother().postMessage({ key, ...msg }, transfer ?? [])
     } catch (err) {
-      clearTimeout(timer)
+      clearTimeout(pending.timer)
       smoothPending.delete(key)
       reject(err instanceof Error ? err : new Error(String(err)))
     }
@@ -2219,16 +2248,14 @@ async function main() {
   const smoothen = (kinds: Uint16Array, size: readonly [number, number, number], born: Born, timeoutMs = 15_000) => {
     smoothing.set(born, [])
     const key = ++smoothAsked
-    const timer = setTimeout(() => {
-      if (!smoothKeys.has(key)) return
-      resetSmoother(`streetfaces smoothen timed out after ${timeoutMs} ms`)
-    }, timeoutMs)
-    smoothKeys.set(key, { born, timer })
+    const entry = { born, timer: undefined as unknown as ReturnType<typeof setTimeout> }
+    entry.timer = watchSmooth(() => smoothKeys.get(key) === entry, timeoutMs, () => { smoothKeys.delete(key); smoothing.delete(born) }, (t) => { entry.timer = t })
+    smoothKeys.set(key, entry)
     const raw = kinds.slice()
     try {
       ensureSmoother().postMessage({ key, raw, size: [size[0], size[1], size[2]], reach: 5 }, [raw.buffer])
     } catch {
-      clearTimeout(timer)
+      clearTimeout(entry.timer)
       smoothKeys.delete(key)
       smoothing.delete(born)
     }
@@ -2447,7 +2474,7 @@ async function main() {
   // This page moves it: in the core that moves everything else here, or in a shared world in a core of its own that
   // is told every edit, so that the body walks on the world as it is.
   let shadow: Worker | null = null
-  let shadowAge = 0, shadowFailedAt = 0, recoreUrl: string | null = null
+  let shadowAge = 0, shadowFailedAt = -Infinity, recoreUrl: string | null = null, shadowLosses = 0
   const hireShadow = () => {
     const w = share(new Worker(new URL(`./mover.ts${BAY}`, import.meta.url), { type: 'module' }))
     w.postMessage({ budget: MAIN_BUDGET })
@@ -2464,25 +2491,33 @@ async function main() {
         else if (ans.words) me.heard(ans, read(ans.words))
         return
       }
-      if (ans.words) me.heard(ans, read(ans.words))
+      if (ans.words) { shadowLosses = 0; me.heard(ans, read(ans.words)) }
     }
     w.onerror = (e) => { e.preventDefault(); report.notes.push(`shadow: ${e.message}`); loseShadow(w) }
     return w
   }
+  // One lost after another, until one answers, is hired again later each time, 30 s apart at most (#330), and a core
+  // from Studio that three in a row failed on is let go, as world.ts lets its makers' go: a shadow that fails every
+  // time was a worker, its core and the Bay's tiles made anew every 2 s for as long as the page lived.
   const loseShadow = (w: Worker | null) => {
     if (!w || w !== shadow) return
     const wasOn = me.on
     w.terminate()
+    shadow = null
     shadowAge++
     if (wasOn) me.walk(false)
-    shadow = hireShadow()
-    if (STREAM) shadow.postMessage({ bay: [Math.round(pose.x * M), Math.round(pose.z * M)] } as never)
-    const done = world.done()
-    if (done.length) shadow.postMessage({ edit: stream(done), after: -1, age: shadowAge } satisfies Ask)
-    if (wasOn) me.walk(true)
+    if (++shadowLosses >= 3) recoreUrl = null
+    setTimeout(() => {
+      if (shadow || lost) return
+      const hired = shadow = hireShadow()
+      if (STREAM) hired.postMessage({ bay: [Math.round(pose.x * M), Math.round(pose.z * M)] } as never)
+      const done = world.done()
+      if (done.length) hired.postMessage({ edit: stream(done), after: -1, age: shadowAge } satisfies Ask)
+      if (wasOn) me.walk(true)
+    }, shadowLosses > 1 ? Math.min(30_000, 1000 * 2 ** (shadowLosses - 2)) : 0)
   }
   if (far) shadow = hireShadow()
-  const me = person({ kind: (x, y, z) => core.world_kind(x, y, z), send: (ask) => shadow ? shadow.postMessage({ ...ask, age: shadowAge }) : mover.postMessage(ask), wake: () => { if (!far) bodies = Math.max(bodies, 1) }, own: !!far, input: controls, hud: over, pose, folk, seed: seedOf(others?.name ?? 'me'), name: others?.name })
+  const me = person({ kind: (x, y, z) => core.world_kind(x, y, z), send: (ask) => far ? shadow?.postMessage({ ...ask, age: shadowAge }) : mover.postMessage(ask), wake: () => { if (!far) bodies = Math.max(bodies, 1) }, own: !!far, input: controls, hud: over, pose, folk, seed: seedOf(others?.name ?? 'me'), name: others?.name })
   // The residents go round this person's own body when it is on its feet, and round everyone else who is here.
   const waysFull: (readonly [number, number, number])[] = []
   inTheWay = () => { waysFull.length = 0; const f = me.feet; if (f) waysFull.push(f.at); if (others) for (const at of others.standing()) waysFull.push(at); return waysFull }

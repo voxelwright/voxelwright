@@ -57,7 +57,7 @@ function handle(data: AskMsg) {
   }
 
   const { runs, kinds, size } = data
-  if (!size) return
+  if (!size) { worker.postMessage({ key, error: 'asked with no size' }); return }
   // Zero-copy Wasm decode + face meshing when runs are sent and raw cells aren't requested.
   if (!data.raw && !data.cells && runs !== undefined && kinds) {
     const fast = wasmUnrunAndFaces(runs, size, kinds, data.reach)
