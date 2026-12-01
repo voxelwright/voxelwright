@@ -171,6 +171,8 @@ export interface WheelVehicle {
   decel?: number
   /** Bitmask (`0..15`) of detached wheels (`1 << footIndex`); omitted or 0 keeps all wheels rendered. */
   detachedWheels?: number
+  /** The vehicle the player rides: its wheels are drawn before any other's. */
+  ridden?: boolean
 }
 
 export interface WheelDebug {
@@ -431,7 +433,33 @@ function buildWheelMesh(): Float32Array<ArrayBuffer> {
 
 // ── Static Wheel-Well Carving for Fine Looks ────────────────────────────────
 
+/**
+ * Which vehicles get wheels this frame when there are more than `max` wheels to draw (#333): the ridden one first,
+ * then the nearest `eye` (cells), each whole or not at all. In the order given otherwise, so one whose wheels are
+ * carved out never goes without because it was made late.
+ */
+export function wheelsFirst<V extends Pick<WheelVehicle, 'pos' | 'feet' | 'ridden'>>(vehicles: readonly V[], eye: readonly number[] | null, max = MAX_WHEELS): V[] {
+  const all = vehicles.filter((v) => v.feet.length >= 2)
+  let wanted = 0
+  for (const v of all) wanted += v.feet.length
+  if (wanted <= max) return all
+  const far = (v: V) => (eye ? (v.pos[0] - eye[0]) ** 2 + (v.pos[1] - eye[1]) ** 2 + (v.pos[2] - eye[2]) ** 2 : 0)
+  const keyed = all.map((v) => ({ v, key: v.ridden ? -1 : far(v) })).sort((a, b) => a.key - b.key)
+  const out: V[] = []
+  let left = max
+  for (const { v } of keyed) if (v.feet.length <= left) { out.push(v); left -= v.feet.length }
+  return out
+}
+
 const carvedCache = new WeakMap<Uint16Array, { kinds: Uint16Array; profile: WheelProfile }>()
+
+/**
+ * Whether a driven thing rolls on car wheels this pass draws (and carves wells for): two or more feet and nothing
+ * keeping it upright. A thing kept upright balances (`upright > 0`): legs (`steer` 0) or a two-wheeler, the
+ * scooter and the moped, whose four physics feet are not four car wheels. Those keep their own sculpted wheels (#333).
+ */
+export const rollsOnCarWheels = (motor: Pick<Motor, 'feet' | 'upright'>, controls: string = 'drive') =>
+  controls === 'drive' && motor.feet.length >= 2 && motor.upright === 0
 
 /**
  * Carves static baked wheel voxels out of a drivable vehicle's outer `fine` look so animated 3D wheels
@@ -446,7 +474,7 @@ export function carveWheelWells(
   motor: Motor,
   thingSize: readonly [number, number, number],
 ): { kinds: Uint16Array; profile: WheelProfile } | null {
-  if (motor.feet.length < 2) return null
+  if (!rollsOnCarWheels(motor)) return null
   // Only carve the full outside shell part, never an interior cabin sub-part.
   const spanX = size[0] / per, spanZ = size[2] / per
   if (spanX < thingSize[0] * 0.72 || spanZ < thingSize[2] * 0.72) return null
@@ -711,6 +739,8 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
   let day = 1
   let tick = 0
   let lastCount = 0
+  /** Where the eye was when the wheels were last drawn (cells): the nearest vehicles get wheels first. */
+  let lastEye: [number, number, number] | null = null
 
   const self: Wheels = {
     get count() { return lastCount },
@@ -737,8 +767,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
       const clampedDt = Math.max(0, Math.min(0.1, dt))
       const calm = reducedMotion?.matches === true
 
-      for (const v of vehicles) {
-        if (v.feet.length < 2) continue
+      for (const v of wheelsFirst(vehicles, lastEye)) {
         const detachedMask = ((v.detachedWheels ?? detachedByVehicle?.get(v.id) ?? 0) | 0) & 0x0f
         let st = states.get(v.id)
         if (!st || st.wheels.length !== v.feet.length) {
@@ -814,7 +843,6 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
         const offZ = (v.bornLow[2] - v.low[2]) + v.bornCom[2]
 
         for (let i = 0; i < v.feet.length; i++) {
-          if (active.length >= MAX_WHEELS) break
           const foot = v.feet[i]
           const ws = st.wheels[i]
           if (isWheelDetached(detachedMask, i)) {
@@ -1026,6 +1054,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
         return false
       }
       const ex = view.eye[0], ey = view.eye[1], ez = view.eye[2]
+      lastEye = [ex, ey, ez]
       const fx = view.forward[0], fy = view.forward[1], fz = view.forward[2]
       const ax0 = Math.floor(ex / 64) * 64
       const ay0 = Math.floor(ey / 64) * 64

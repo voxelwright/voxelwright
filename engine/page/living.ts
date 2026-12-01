@@ -17,7 +17,7 @@ import type { Piece } from './pieces.ts'
 import type { Placed, Struck, Told } from './told.ts'
 import type { Link } from './link.ts'
 import type { Things } from './things.ts'
-import { carveWheelWells, type WheelProfile } from './wheels.ts'
+import { carveWheelWells, rollsOnCarWheels, type WheelProfile } from './wheels.ts'
 import { sculptCoupe } from './car-sculpt.ts'
 import { POLISHED } from './spells.ts'
 
@@ -638,7 +638,7 @@ export function living(o: {
     let filled = 0
     for (const f of parts) filled += filledOf(f.kinds)
     if (!fineWithin(parts) || filled > FINE_FILLED) { console.warn(`a look of ${parts.length} parts with ${filled} filled cells is more than a look may be: the thing is drawn as its own cells`); return }
-    const carveWheels = (thing.controls ?? 'drive') === 'drive' && thing.motor.feet.length >= 2 && !(thing.motor.steer === 0 && thing.motor.upright > 0)
+    const carveWheels = rollsOnCarWheels(thing.motor, thing.controls)
     looks.set(thing, parts.map((f, i) => {
       // High-resolution interior cabin parts (i > 0 && per > 4, e.g. 3.6M-cell 1.25cm seats/dash) need neither wheel-well carving nor smooth shading.
       const interior = i > 0 && f.per > 4
