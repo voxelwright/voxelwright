@@ -152,6 +152,8 @@ pub struct Fire {
     dynamic_owed: f32,
     turn: u32,
     dynamic_turn: u32,
+    /// The last `FIRE` told named somewhere burning: when nothing does any more, that is told once (#332).
+    told_some: bool,
     /// The turn in which cells last burnt out of each body alight (`BURNOUT_TURNS`).
     burnt_at: Map<u32, u32>,
     rain_step: u32,
@@ -739,6 +741,11 @@ impl Bodies {
         }
         if self.fire.alight.is_empty() && self.fire.dynamic_flames.is_empty() {
             self.fire.owed = 0.0;
+            // Out (burnt out, put out, carved off, gone): told once, so whoever keeps the last flames told (`world.mjs`
+            // `fireSeen`, lit again on a swap of the core) lets them go.
+            if std::mem::take(&mut self.fire.told_some) {
+                self.record(FIRE, &[0]);
+            }
             return;
         }
         if !self.fire.alight.is_empty() {
@@ -836,6 +843,7 @@ impl Bodies {
                 words.extend(p.iter().map(|&v| v.to_bits()));
             }
         }
+        self.fire.told_some = n > 0;
         self.record(FIRE, &words);
     }
 }

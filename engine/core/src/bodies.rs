@@ -6548,30 +6548,18 @@ impl Bodies {
         }
     }
 
-    /// No body burns: its flames go, and if nothing of the world burns either, that is told once (`FIRE` of none), so
-    /// whoever keeps the last flames told (`world.mjs` `fireSeen`, lit again on a swap of the core) lets them go (#332).
-    fn flames_out(&mut self) {
-        if self.fire.dynamic_flames.is_empty() {
-            return;
-        }
-        self.fire.dynamic_flames.clear();
-        if self.fire.alight.is_empty() {
-            self.record(FIRE, &[0]);
-        }
-    }
-
     fn step_dynamic_fire(&mut self, dt: f32) {
         let steam_kind = crate::kinds::kind(WATER, crate::kinds::WHITE) as u32;
         // (Rain and water put out the standing world's fire once a turn of it, in `burn`: asked here, once a call, a
         // fire in the rain went out ten times faster at 120 frames a second than at 30, #334.)
         if self.list.is_empty() {
             self.fire.dynamic.clear();
-            self.flames_out();
+            self.fire.dynamic_flames.clear();
             return;
         }
         if self.fire.dynamic.is_empty() && self.fire.alight.is_empty() {
             // (Its last burning cells gone, the flames go with them: `burn` told them every call after, #332.)
-            self.flames_out();
+            self.fire.dynamic_flames.clear();
             return;
         }
         let report = {
@@ -12056,7 +12044,9 @@ mod tests {
         put_asleep(&mut bodies, 2, [2, 2, 2], wood, [X + 20, ground + 40, Z]);
         assert!(bodies.fire.ignite_body(1, [3, 0, 0], wood));
         bodies.step_dynamic_fire(crate::fire::TICK);
+        bodies.burn(crate::fire::TICK);
         assert!(!bodies.fire.dynamic_flames.is_empty(), "it burns");
+        assert!(told_records(&bodies.out, FIRE).iter().any(|r| r[0] > 0), "and where is told");
         // The burning cells go (carved off), and the other body is still there.
         bodies.fire.dynamic.clear();
         let (mut fires, mut told) = (Vec::new(), 0);
@@ -12071,6 +12061,23 @@ mod tests {
         assert!(bodies.fire.dynamic_flames.is_empty(), "no flames are left: {:?}", bodies.fire.dynamic_flames);
         assert!(fires.is_empty(), "no fire is told where nothing burns: {} records", fires.len());
         assert_eq!(told, 1, "that none burns is told once, for whoever kept the last flames told");
+
+        // A fire that burns out by itself, another body beside it: its end is told once too.
+        let mut bodies = Bodies::new();
+        put_asleep(&mut bodies, 1, [1, 1, 1], wood, [X, ground + 40, Z]);
+        put_asleep(&mut bodies, 2, [2, 2, 2], wood, [X + 20, ground + 40, Z]);
+        assert!(bodies.fire.ignite_body(1, [0, 0, 0], wood));
+        let (mut last, mut empties) = (None, 0);
+        for _ in 0..2400 {
+            bodies.out.clear();
+            bodies.step_dynamic_fire(crate::fire::TICK);
+            bodies.burn(crate::fire::TICK);
+            for r in told_records(&bodies.out, FIRE) { if r[0] == 0 { empties += 1 } last = Some(r[0]); }
+            if bodies.fire.burning() == 0 && last == Some(0) { break; }
+        }
+        assert_eq!(bodies.fire.burning(), 0, "it burnt out");
+        assert_eq!(last, Some(0), "and the last fire told is none");
+        assert_eq!(empties, 1, "told once");
     }
 
     #[test]
