@@ -52,7 +52,7 @@ All constants and engine mechanics below come from opened sources in [../sources
 - **Structured clone vs Transferable objects (MDN `Transferable_objects`).**
   - `postMessage(data)` without a transfer list **copies** every `ArrayBuffer` via structured clone.
   - `postMessage(data, [buf])` performs a **zero-copy** ownership move and detaches the sender's buffer (`byteLength === 0`).
-  - TypedArrays (`Uint32Array`, `Int32Array`) are serializable, *not* transferable — pass `arr.buffer` in the transfer list (as `worker.ts:103`, `mover.ts:131`, and `world.ts:498` do).
+  - TypedArrays (`Uint32Array`, `Int32Array`) are serializable, *not* transferable — pass `arr.buffer` in the transfer list (as `worker.ts:103`, `mover.ts:131`, and `world.ts` `World.send` do).
   - Watch cached multi-consumer buffers: `engine/page/bay.ts:611` omits a transfer list when sending cached tile `ArrayBuffer`s to workers because `bytesHeld` retains the buffer for other workers — every worker receives a full byte copy.
 - **`SharedArrayBuffer`, `Atomics`, and Cross-Origin Isolation (MDN `SharedArrayBuffer`, `COEP`, `Atomics`, MDN BCD).**
   - Sharing a `SharedArrayBuffer` or shared `WebAssembly.Memory` across workers requires a secure context + `Cross-Origin-Opener-Policy: same-origin` + `Cross-Origin-Embedder-Policy` (`require-corp` or `credentialless`), verifiable via `self.crossOriginIsolated`.
