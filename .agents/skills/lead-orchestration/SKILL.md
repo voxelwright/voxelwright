@@ -61,7 +61,8 @@ issue #465.
 - A brief is the agent's only context. It contains:
   - the repo, the worktree path and the branch;
   - the current state, with numbers;
-  - the skills for its area, from `node scripts/skills.mjs for <path>...`;
+  - for a builder, the skills for its area, from `node scripts/skills.mjs for <path>...`. A sweep reviewer
+    gets none and is told not to load any; the judge gets the area's facts (#304);
   - a numbered list of tasks;
   - what proves the work, as commands. Iterate with `--changed` checks, and
     run the full suite once, on the head you report. On Nov 21 the full suite

@@ -9,10 +9,10 @@ Version 1, 2026-12-01 (#304). A discipline skill: it holds the numerical methods
 judgment, not one crate's API. For building and calling `engine/core` as Wasm see `rust-wasm-core`; for how the
 voxel world and bodies work see `cell-engine`; for wheeled vehicle physics see `vehicle-dynamics`.
 
-**Tested, and it did not widen reviews.** In a blind A/B on `sports.rs` (#304), reviewers who ran this skill's
-rubric found fewer defects (9 and 10) than reviewers with no skill (13 and 14). What did help was "Our ground
-truth": only reviewers given the San Francisco extent sized the worst precision bug correctly (#317). Treat the
-rules as reference, and don't let the rubric stop you looking past it.
+**Tested as a review aid, and it did not widen reviews.** In a blind A/B on `sports.rs` (#304), reviewers given
+this skill, its checklist or only its ground truth found 8 to 10 defects, against 13 and 14 for reviewers with no
+skill. Only the reviewers given the San Francisco extent sized the worst precision bug correctly (#317). In a
+sweep, reviewers load no skill and the judge gets the facts. Use the rules as reference when building.
 
 Every external number below comes from a source opened and listed in [sources.md](sources.md). Lines marked
 *(recall)* are textbook knowledge not re-read for this version: use them as direction, never as constants.
