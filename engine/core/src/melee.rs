@@ -3016,17 +3016,16 @@ fn resolve_lightsaber_voxels<F>(
         return;
     }
 
+    // Cells of the world, summed in an `f64` (#321): in San Francisco an `f32` sum of them loses cells.
     let mut sum_hardness = 0.0f32;
-    let mut centroid = [0.0f32; 3];
+    let mut sum = [0.0f64; 3];
     for &(cell, k) in &scratch.carved_cells {
         let mat = material(k);
         sum_hardness += breaks_at(mat);
-        centroid[0] += cell[0] as f32 + 0.5;
-        centroid[1] += cell[1] as f32 + 0.5;
-        centroid[2] += cell[2] as f32 + 0.5;
+        (0..3).for_each(|a| sum[a] += cell[a] as f64 + 0.5);
     }
-    let inv_n = (scratch.carved_cells.len() as f32).recip();
-    centroid = scale(centroid, inv_n);
+    let n = scratch.carved_cells.len() as f64;
+    let centroid = sum.map(|v| (v / n) as f32);
 
     // Implicit viscous damping drag proportional to material hardness (`kinds::breaks_at`):
     // Wood/plaster cut smoothly; thick steel produces strong drag requiring sustained push.

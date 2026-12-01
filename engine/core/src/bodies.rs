@@ -7843,11 +7843,13 @@ impl Bodies {
             let chunks = (cut.len() / 16).clamp(1, 8);
             let per = cut.len().div_ceil(chunks);
             for chunk in cut.chunks(per) {
-                let mut sum = [0.0f32; 3];
+                // Cells of the world, summed in an `f64`: in San Francisco an `f32` sum of a few thousand of them is
+                // out by tens of cells.
+                let mut sum = [0.0f64; 3];
                 for (c, _) in chunk {
-                    sum = add(sum, [c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5]);
+                    (0..3).for_each(|a| sum[a] += c[a] as f64 + 0.5);
                 }
-                let p = scale(sum, 1.0 / chunk.len() as f32);
+                let p = sum.map(|v| (v / chunk.len() as f64) as f32);
                 self.record(DUST, &[p[0].to_bits(), p[1].to_bits(), p[2].to_bits(), chunk[0].1 as u32, chunk.len() as u32]);
             }
             let mut runs: Vec<Run> = Vec::new();
@@ -8312,9 +8314,10 @@ impl Bodies {
         if upper.is_empty() {
             return 0;
         }
-        let near_cut: Vec<V> = upper.iter().map(|&i| o.told(self.list[i].pos)).filter(|p| plane.side(*p) < 12.0).collect();
-        let pool: Vec<V> = if near_cut.is_empty() { upper.iter().map(|&i| o.told(self.list[i].pos)).collect() } else { near_cut };
-        let pivot = pivot.unwrap_or_else(|| scale(pool.iter().fold([0.0; 3], |s, p| add(s, *p)), 1.0 / pool.len() as f32));
+        // What it turns about is counted as the bodies' places are: from the origin, not the world's first cell.
+        let near_cut: Vec<V> = upper.iter().map(|&i| self.list[i].pos).filter(|&p| plane.side(o.told(p)) < 12.0).collect();
+        let pool: Vec<V> = if near_cut.is_empty() { upper.iter().map(|&i| self.list[i].pos).collect() } else { near_cut };
+        let pivot = pivot.map(|p| o.heard(p)).unwrap_or_else(|| scale(pool.iter().fold([0.0; 3], |s, p| add(s, *p)), 1.0 / pool.len() as f32));
         let age = self.cleave_clock - plane.at;
         let hold = if age <= 0.0 { 1.0 } else { (1.0 - age).max(0.35) };
         let due = 0.2 + hold;
@@ -8326,7 +8329,7 @@ impl Bodies {
         }
         for &i in &upper {
             let b = &mut self.list[i];
-            let r = sub(o.told(b.pos), pivot);
+            let r = sub(b.pos, pivot);
             let mut vel = add(scale(plane.slide, CLEAVE_SLIDE), cross(plane.spin, r));
             vel[1] += CLEAVE_HOP;
             (b.vel, b.spin, b.asleep, b.still) = ([0.0; 3], [0.0; 3], false, 0.0);
