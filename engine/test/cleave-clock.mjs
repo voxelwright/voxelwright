@@ -6,6 +6,8 @@
 //     from how far the eye went.
 //   - A hitch of 90 ms as the rings are due: the rings, the wind and the quake still come.
 //   - A flick: pressed, carried and let go between two frames, it cuts, from where the eye is.
+//   - A trip on the 3D Map (entry.ts, driven with stubs for the page): the Cleave is over when the trip is asked for,
+//     and a strike while diving is called off by the next frame of the dive.
 //
 //   node test/cleave-clock.mjs
 import assert from 'node:assert/strict'
@@ -148,4 +150,60 @@ test('a flick pressed, carried and let go between two frames cuts, from where th
   for (let i = 0; i < 30 && !cut; i++) cut = c.step(1 / 30, view(eye)).executeCut
   assert.ok(cut, 'the cut is made')
   assert.deepEqual(cut.eye, eye, 'the sheet goes through the eye the stroke was drawn from')
+})
+
+test('a trip on the 3D Map calls the Cleave off when it is asked for, and holds it so on the way (#332)', async () => {
+  // #332 third review: the dive moved the eye frame by frame (`syncWorldToMap`) without telling `jumped`, and the
+  // still way (reduced motion) waited 4.5 s before it did: a strike under way fired mid-trip, after the mover's world
+  // had gone ahead to where the trip ends. Driven through the way in itself (`createEntry`), with a real Cleave.
+  const el = () => {
+    const e = { style: {}, dataset: {}, classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, hidden: false, textContent: '', width: 1, height: 1 }
+    return Object.assign(e, { append() {}, prepend() {}, before() {}, remove() {}, setAttribute() {}, hasAttribute: () => false, addEventListener() {}, querySelector: () => el(), getContext: () => ({ drawImage() {} }), blur() {} })
+  }
+  const saved = { document: globalThis.document, matchMedia: globalThis.matchMedia, addEventListener: globalThis.addEventListener, removeEventListener: globalThis.removeEventListener, requestAnimationFrame: globalThis.requestAnimationFrame, innerWidth: globalThis.innerWidth, innerHeight: globalThis.innerHeight }
+  const realTimeout = globalThis.setTimeout
+  try {
+    for (const still of [false, true]) {
+      Object.assign(globalThis, {
+        document: { createElement: el, getElementById: () => null, querySelector: () => null, head: el(), body: el(), documentElement: el(), activeElement: null },
+        matchMedia: () => ({ matches: still }), addEventListener() {}, removeEventListener() {},
+        requestAnimationFrame: (f) => realTimeout(f, 0), innerWidth: 1280, innerHeight: 720,
+      })
+      const { createEntry } = await import('../page/entry.ts')
+      const c = await made()
+      let frame = null
+      const pose = { x: 100, y: 20, z: 50, yaw: 0, pitch: 0 }
+      const entry = createEntry({
+        board: { id: 'b' }, boards: {}, first: { engaged: true, engage() {}, back() {} }, input: { always() {}, push: () => () => {}, held: () => false }, canvas: { clientWidth: 1280, clientHeight: 720, width: 1280, height: 720 },
+        pose, view: () => view(), fov: () => 60, setFov() {}, me: { on: false, walk() {} }, feet: () => 0,
+        near: () => new Promise(() => {}), hold: () => new Promise(() => {}), focus() {}, whole: () => false, shot: (by) => { frame = by }, hush() {}, watch: () => () => {},
+        ui: null, home: () => ({ at: [0, 0, 0], yaw: 0, pitch: 0, fov: 60 }), alight() {}, jumped: () => c.clear(),
+        map: null, ensureMap: async () => true, leaveFar() {}, ground: {}, terrainAt: () => 100, day: () => 1,
+      })
+      const eye = () => [pose.x * 10, pose.y * 10, pose.z * 10]
+      c.step(1 / 60, view(eye()))
+      c.strike(eye(), left, right)
+      assert.equal(c.phase, 'strike')
+      void entry.visit(52125, 66340, 'North Beach', { cx: 100, cz: 50, yaw: 0, tilt: 0.9, span: 600, extrude: 1 })
+      assert.equal(c.phase, 'idle', `the strike is over once the trip is asked for (${still ? 'still' : 'dive'})`)
+      let cuts = 0, moved = 0
+      const from = eye()
+      for (let i = 0; i < 90; i++) {
+        await new Promise((r) => realTimeout(r, 4))
+        // A strike while diving: the eye moved by the dive the next frame calls it off (main.ts also holds the Cleave
+        // over while the way in is going, `stepSpells`, which covers the still way's wait).
+        if (i === 40 && !still) c.strike(eye(), left, right)
+        frame?.after(1 / 60)
+        if (c.step(1 / 30, view(eye())).executeCut) cuts++
+      }
+      moved = Math.hypot(...eye().map((v, a) => v - from[a]))
+      assert.equal(entry.state, 'going', 'it is still on its way')
+      if (!still) assert.ok(moved > 1000, `the eye went a long way while diving: ${moved.toFixed(0)} cells`)
+      assert.equal(cuts, 0, `nothing is cut on the way (${still ? 'still' : 'dive'})`)
+      entry.cancelDive()
+    }
+  } finally {
+    // (What Node has no own of is left stubbed: the still way's timers still run after this.)
+    for (const [k, v] of Object.entries(saved)) if (v !== undefined) globalThis[k] = v
+  }
 })

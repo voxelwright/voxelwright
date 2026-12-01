@@ -2729,6 +2729,8 @@ async function main() {
   let mapLastX = pose.x, mapLastZ = pose.z, mapLastT = performance.now(), mapSpeed = 0
   let townCenter: [number, number] | null = null
   let entryCtrl: import('./entry.ts').EntryController | null = null
+  /** Trips on the map under way without the way in (`classicVisit`): the Cleave is held over while any is (#332). */
+  let visiting = 0
   let sfMapPromise: Promise<boolean> | null = null
   let sfPlacesPromise: Promise<PlacesPayload | null> | null = null
   const ensurePlacesPayload = (): Promise<PlacesPayload | null> => {
@@ -2759,6 +2761,12 @@ async function main() {
     return (sfMapPromise ??= loadSfMap(3).then((ok) => { if (!ok) sfMapPromise = null; return ok }))
   }
   const classicVisit = async (x: number, z: number, name: string) => {
+    // The trip is asked for: the Cleave is over, and held so until the eye is there (`stepSpells`, #332).
+    cleave?.clear()
+    visiting++
+    try { await visitNow(x, z, name) } finally { visiting-- }
+  }
+  const visitNow = async (x: number, z: number, name: string) => {
     if (resetTeardown) await resetTeardown
     const gen = resetGen
     const gx = Math.round(x * M), gz = Math.round(z * M)
@@ -3250,6 +3258,9 @@ async function main() {
     let rate = 1
     spellFov = 0; spellJolt = [0, 0, 0]
     if (cleave) {
+      // On a trip (the way in's dive or still, a plain visit): the mover's world has gone ahead to where it ends, and
+      // the eye has not, so nothing is struck or cut until it is there (#332).
+      if (visiting > 0 || entryCtrl?.state === 'going') cleave.clear()
       const s = cleave.step(dt, view(), canvas.width / Math.max(1, canvas.height))
       rate *= s.timeScale; spellFov = s.fovDelta; spellJolt = s.jolt
       // (and for as long as the mover still holds something in the air, or has yet to lift what a cut freed: a

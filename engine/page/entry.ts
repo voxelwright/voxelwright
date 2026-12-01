@@ -435,6 +435,9 @@ export function createEntry(o: EntryNeeds): EntryController {
 
   // ── 3D Map-to-Reality Optical Dive (World Entry & Map Visit) ──
   const runMapDive = async (target: EntryTarget, fromMap?: MapCameraSnapshot): Promise<void> => {
+    // The trip is asked for: a Cleave under way is over now, not when the eye lands (#332). The mover's world goes
+    // to the place at once (`warmSpot`), and a strike stepped on during the trip cut where it no longer is.
+    o.jumped()
     cancelRun?.()
     if (o.map?.picking) o.map.closeEntry()
     o.prewarmShared?.()
@@ -540,11 +543,7 @@ export function createEntry(o: EntryNeeds): EntryController {
       const { eye } = cameraMatrices(cam, aspect())
       const wantG = sampleGroundM()
       groundM += (wantG - groundM) * 0.12
-      pose.x = eye[0]
-      pose.y = eye[1] + groundM
-      pose.z = eye[2]
-      pose.yaw = cam.yaw
-      pose.pitch = clamp(cam.tilt - Math.PI / 2, -1.48, -0.1)
+      setPose([eye[0] * M, (eye[1] + groundM) * M, eye[2] * M], cam.yaw, clamp(cam.tilt - Math.PI / 2, -1.48, -0.1))
       o.setFov(36)
     }
 
