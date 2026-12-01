@@ -988,5 +988,18 @@
     "engine/core/src/bodies.rs": "lines:^pub const (G|STEP):|^const NEAR:",
     "engine/test/all.mjs": "lines:again, alone",
     "engine/studio/mcp.mjs": "lines:passive anomaly detectors"
+  },
+  ".agents/skills/npc-ai/SKILL.md": {
+    "engine/core/src/nav/heightfield.rs": "lines:^pub const (TILE_CELLS|NAV_STEP|AGENT_TALL|STEP_MAX|VAULT_MAX|DROP_MAX|CLIMB_MAX):",
+    "engine/core/src/nav/rvo.rs": "lines:^pub const MAX_AGENTS:|^const (MAX_NEIGHBORS|GRID_BUCKETS):",
+    "engine/core/src/nav/astar.rs": "lines:const MAX_(FINE|PORTAL)_EXPANSIONS|^fn string_pull\\(",
+    "engine/rules/sight.mjs": "lines:^export const SIGHT = ",
+    "engine/rules/stimulus.mjs": "lines:^export function createStimulusBus\\(",
+    "engine/rules/statetree.mjs": "lines:inertia = 0\\.12|const rainThreshold = |const rainClear = ",
+    "engine/rules/living-city.mjs": "lines:ready for `world\\.mjs`",
+    "engine/sf-walks.mjs": "lines:^export const (RING[123]_RADIUS|DEFAULT_RING_CAPS) = ",
+    "engine/mind/think.mjs": "lines:const (THOUGHT_MOST|TOGETHER_MOST)",
+    "engine/page/street.ts": "lines:^const SLOW = 70|const PED_RVO_RADIUS = |const acc = effGather",
+    "engine/page/main.ts": "lines:if \\(LOCAL\\?\\.street && lively && !far\\)"
   }
 }
