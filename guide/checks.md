@@ -47,6 +47,7 @@ Use a name with `npm run check -- --only NAME`. The default CI run excludes loca
 | `reminders` | local |  |
 | `route-inside` | ci |  |
 | `sketch` | local |  |
+| `skills` | ci |  |
 | `sound` | local |  |
 | `sound-lab` | local | `home/.sound-lab/manifest.json` |
 | `street-agent` | local |  |
