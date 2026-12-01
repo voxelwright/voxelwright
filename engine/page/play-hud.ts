@@ -684,7 +684,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   /* Top-right quiet utility rail (portrait: clean row below drive-hud & Settings gear; landscape: beside Settings gear). */
   html[data-hud].driving [data-panel="living"] .drive-util {
     position: absolute;
-    top: calc(env(safe-area-inset-top, 0px) + 72px);
+    top: calc(env(safe-area-inset-top, 0px) + 88px);
     right: max(14px, calc(env(safe-area-inset-right, 0px) + 14px));
     display: flex;
     flex-direction: row;
@@ -698,7 +698,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   }
   html[data-hud].driving [data-panel="living"] .drive-util [data-act="repair"] {
     position: fixed;
-    top: calc(env(safe-area-inset-top, 0px) + 124px);
+    top: calc(env(safe-area-inset-top, 0px) + 140px);
     right: max(14px, calc(env(safe-area-inset-right, 0px) + 14px));
   }
   /* Keep the street name under the minimap on portrait while driving, ending in an ellipsis rather than clipped mid-glyph. */

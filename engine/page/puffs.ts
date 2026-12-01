@@ -228,12 +228,13 @@ fn billowAt(uv: vec2f, drift: vec2f, seed: u32) -> f32 {
   let sceneD = textureLoad(depthTex, px, 0);
   let sceneLinearZ = select(FAR, NEAR / max(1.0 - sceneD * ((FAR - NEAR) / FAR), 1e-6), sceneD < 1.0);
   let fragLinearZ = dot(in.seen, u.forward);
-  if (fragLinearZ <= NEAR || fragLinearZ >= sceneLinearZ) { discard; }
+  if (fragLinearZ <= NEAR) { discard; }
 
   let heat = in.more.x;
   let age = in.more.z;
   let seed = u32(in.more.y);
   if (in.more.w < 0.0) {
+    if (fragLinearZ >= sceneLinearZ) { discard; }
     let height = in.uv.y * 0.5 + 0.5;
     let phase = -in.more.w;
     let sway = height * (0.17 * sin(phase + height * 6.0) + 0.09 * sin(2.1 * phase - height * 4.0));
@@ -254,14 +255,23 @@ fn billowAt(uv: vec2f, drift: vec2f, seed: u32) -> f32 {
   // shadow reception, cool sky fill in shadowed undersides, and nearby local fire/lamp lights.
   let r = length(in.uv);
   if (r >= 1.0) { discard; }
+  // Volumetric spherical front-hemisphere soft-particle fade (#347): large blast/fire clouds extend
+  // forward by their front hemisphere so debris standing inside the cloud fades smoothly instead of
+  // punching a razor-sharp flat-plane cutout, while small puffs (<= 0.25 m, e.g. car hood steam/smoke)
+  // keep strict center-plane clipping so smoke never bleeds across foreground metal.
+  let sphereZ = sqrt(max(1.0 - r * r, 0.0));
+  let volBlend = smoothstep(2.5, 8.0, in.radius);
+  let frontSpan = min(in.radius * sphereZ * 0.72, 75.0) * volBlend;
+  let frontZ = max(NEAR, fragLinearZ - frontSpan);
+  if (frontZ >= sceneLinearZ) { discard; }
   let drift = vec2f(f32(seed & 15u), age * 2.4 + f32((seed >> 4u) & 15u));
   let billow = billowAt(in.uv, drift, seed);
   let body = (1.0 - smoothstep(0.42, 0.96, r + (billow - 0.5) * 0.82)) * (1.0 - r * r * r);
   if (body <= 0.004) { discard; }
   // Soft-particle depth fade proportional to puff radius eliminates hard wall/sidewalk billboard cuts
-  // while capping fadeDist so huge lingering clouds stay visible near walls.
-  let fadeDist = clamp(in.radius * 1.4, 1.2, 18.0);
-  let rawSoft = saturate((sceneLinearZ - fragLinearZ) / fadeDist);
+  // while capping back fadeDist so huge lingering clouds stay visible near walls.
+  let fadeDist = clamp(in.radius * 1.4, 1.2, 18.0) + frontSpan;
+  let rawSoft = saturate((sceneLinearZ - frontZ) / fadeDist);
   let softFade = rawSoft * (2.0 - rawSoft);
   if (softFade <= 0.002) { discard; }
   // The smoke a blast leaves comes late (more.w): it shows as the ball of fire goes out, not in front of it.
@@ -270,7 +280,7 @@ fn billowAt(uv: vec2f, drift: vec2f, seed: u32) -> f32 {
   let cover = in.colour.a * body * fade * (1.0 - 0.92 * smoothstep(0.05, 0.6, heat)) * softFade;
   // Directional billow self-shadowing: sample slightly toward the sun in screen space so each lobe
   // has a bright sunlit crest and a cool shadowed underside matching the world's daylight.
-  let round = vec3f(in.uv.x, in.uv.y, sqrt(max(1.0 - r * r, 0.0)));
+  let round = vec3f(in.uv.x, in.uv.y, sphereZ);
   let towards = vec3f(dot(u.sun, u.right), dot(u.sun, u.up), -dot(u.sun, u.forward));
   let sunStep = normalize(towards.xy + vec2f(0.001, 0.001)) * 0.14;
   let billowSun = billowAt(in.uv + sunStep, drift, seed);
