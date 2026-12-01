@@ -3233,6 +3233,11 @@ struct CleavePlane {
     lift: V,
     slide: V,
     spin: V,
+    /// Where the sheet was cut, in it: round each thing it was drawn across (`Bodies::cleave_targets`), the box of
+    /// that thing's cells along `e1` and `e2` from the eye, a block wider each way. Only there do questions asked in
+    /// blocks part across it: what the stroke passed by, or hid behind what it struck, was not cut.
+    boxes: [[f32; 4]; CLEAVE_TARGETS],
+    nbox: u8,
 }
 
 impl CleavePlane {
@@ -3256,19 +3261,27 @@ impl CleavePlane {
         if self.theta <= std::f32::consts::PI { past_start && before_end } else { past_start || before_end }
     }
 
+    /// Whether a point lies where the sheet was cut through something (`boxes`), `slack` cells either side.
+    #[inline]
+    fn in_cut(&self, p: V, slack: f32) -> bool {
+        let v = sub(p, self.eye);
+        let (x, y) = (dot(v, self.e1), dot(v, self.e2));
+        self.boxes[..self.nbox as usize].iter().any(|b| x >= b[0] - slack && x <= b[1] + slack && y >= b[2] - slack && y <= b[3] + slack)
+    }
+
     /// Whether the cut lies between the middles of two neighbouring blocks `a` and `b`: they are either side of the
     /// sheet, and the sheet was cut there.
     #[inline]
     fn parts(&self, a: V, b: V, slack: f32) -> bool {
         let (sa, sb) = (self.side(a), self.side(b));
-        (sa > 0.0) != (sb > 0.0) && self.in_wedge(scale(add(a, b), 0.5), slack)
+        (sa > 0.0) != (sb > 0.0) && self.in_cut(scale(add(a, b), 0.5), slack)
     }
 
     /// Whether a block `by` cells a side with its middle at `mid` straddles the kerf: some of its cells are either side.
     #[inline]
     fn straddles(&self, mid: V, by: f32) -> bool {
         let half = by * 0.5 * (self.up[0].abs() + self.up[1].abs() + self.up[2].abs());
-        self.side(mid).abs() <= half + KERF && self.in_wedge(mid, by)
+        self.side(mid).abs() <= half + KERF && self.in_cut(mid, by)
     }
 }
 
@@ -3341,8 +3354,19 @@ const ORBIT_EASE: f32 = 0.6;
 const ORBIT_SPEED: f32 = 60.0;
 /// The Cleave's kerf: cells whose middle is this near the cut's sheet are cut (2.5 cells across).
 const KERF: f32 = 1.25;
-/// How far a cut reaches at most (cells).
+/// How far a cut reaches at most (cells): what the stroke was drawn across is looked for this far off and cut through
+/// whole, wherever it ends.
 const CLEAVE_REACH: f32 = 1024.0;
+/// How far from the eye the ground under a stroke is cut (cells): a seam in the road before what was struck, as far
+/// as a cut walked every sector of its wedge before it looked for what it was drawn across.
+const CLEAVE_GROUND: f32 = 450.0;
+/// How many things one cut is drawn across at most (more are merged into the last's box), and how many cells of
+/// their slices it cuts in all (a phone, then other machines).
+const CLEAVE_TARGETS: usize = 8;
+const CLEAVE_SLICE: [usize; 2] = [400_000, 1_500_000];
+/// A thing the stroke passed over is one it was drawn across if the stroke crossed at least this share of it as the
+/// eye sees it, or the middle third of the stroke lay over it: one it only touched with its end is left whole.
+const CLEAVE_SHARE: f32 = 0.3;
 /// What is lifted off a cut is lifted this far straight off it (cells, scaled down for a steep cut), slides off at
 /// this speed (cells a second) with this much lift, and tips over at this rate (radians a second).
 const CLEAVE_LIFT: f32 = 24.0;
@@ -7484,6 +7508,12 @@ impl VoronoiGrid {
     }
 }
 
+/// Whether a cell is the ground for a Cleave: earth, rock and paving (support.rs `is_ground`), or the concrete of a kerb
+/// or a pavement at the ground's own height. A cut follows what it was drawn across through anything else.
+fn groundish(c: [i32; 3], kind: Kind) -> bool {
+    support::is_ground(kind) || material(kind) == CONCRETE && c[1] <= city::ground(c[0], c[2]) + 3
+}
+
 /// A piece that came loose, as the parts that fall: itself, or, if it is big and not a tall thin thing (which goes
 /// over whole), its cells shared out among middles scattered one to a box of `PART` cells.
 /// Takes for air every built block of `blocks` that straddles a Cleave's kerf (`CleavePlane::straddles`), so that what
@@ -7502,7 +7532,7 @@ fn sever(blocks: &mut support::Blocks, planes: &[CleavePlane]) -> Vec<(usize, Ki
         .filter(|&k| {
             let p = &planes[k];
             let spread = half[0] * p.up[0].abs() + half[1] * p.up[1].abs() + half[2] * p.up[2].abs();
-            p.side(mid).abs() <= spread + KERF && p.in_wedge(mid, (dot(half, half)).sqrt() + reach)
+            p.side(mid).abs() <= spread + KERF && p.in_cut(mid, (dot(half, half)).sqrt() + reach)
         })
         .collect();
     if near.is_empty() {
@@ -7960,7 +7990,15 @@ impl Bodies {
         let lift_dir = unit([up[0], up[1].max(0.0), up[2]]);
         let lift = scale(lift_dir, CLEAVE_LIFT * (0.35 + 0.65 * up[1].abs()));
         let spin = scale(cross(up, slide), CLEAVE_TIP);
-        let plane = CleavePlane { eye, up, e1, e2, theta, ct, st, reach, at: self.cleave_clock, lift, slide, spin };
+        let mut plane = CleavePlane { eye, up, e1, e2, theta, ct, st, reach, at: self.cleave_clock, lift, slide, spin, boxes: [[0.0; 4]; CLEAVE_TARGETS], nbox: 0 };
+        // What the stroke was drawn across, through and through, and where on the sheet that is.
+        #[cfg(test)]
+        let ts = std::time::Instant::now();
+        let (struck, boxes) = self.cleave_targets(&plane, tier);
+        #[cfg(test)]
+        let target_ms = ts.elapsed().as_secs_f32() * 1e3;
+        plane.nbox = boxes.len() as u8;
+        plane.boxes[..boxes.len()].copy_from_slice(&boxes);
         if self.cleaves.len() >= 8 {
             self.cleaves.remove(0);
         }
@@ -7984,13 +8022,15 @@ impl Bodies {
         // 2. The world's kerf, in sector order, so that what each cell is made of is asked of few sectors at a time.
         #[cfg(test)]
         let (t0, fills0) = (std::time::Instant::now(), self.ground.fills);
-        let kerf = self.kerf_cells(&plane);
+        // The ground under the stroke near the eye is cut where the sheet meets it; of all else, only what the stroke
+        // was drawn across.
+        let kerf = self.kerf_cells(&CleavePlane { reach: reach.min(CLEAVE_GROUND), ..plane });
         #[cfg(test)]
         let t1 = std::time::Instant::now();
-        let mut cut: Vec<([i32; 3], Kind)> = Vec::new();
+        let mut cut: Vec<([i32; 3], Kind)> = struck;
         for c in kerf {
             let kind = self.ground.kind(c[0], c[1], c[2]);
-            if kind != 0 && material(kind) != WATER {
+            if kind != 0 && material(kind) != WATER && groundish(c, kind) {
                 cut.push((c, kind));
             }
         }
@@ -8094,7 +8134,7 @@ impl Bodies {
             if std::env::var("TIMES").is_ok() {
                 let ms = |a: std::time::Instant, b: std::time::Instant| (b - a).as_secs_f32() * 1e3;
                 eprintln!(
-                    "    cleave: kerf {:.0} ms ({} cells), kinds {:.0} ms, flood {:.0} ms ({flooded} blocks, {pieces} pieces), first gather {:.0} ms, {} fine boxes {:.0} ms ({} queued); {} sectors made or kept again",
+                    "    cleave: targets {target_ms:.0} ms, kerf {:.0} ms ({} cells), kinds {:.0} ms, flood {:.0} ms ({flooded} blocks, {pieces} pieces), first gather {:.0} ms, {} fine boxes {:.0} ms ({} queued); {} sectors made or kept again",
                     ms(t0, t1), cut.len(), ms(t1, t2), ms(t2, t3), ms(t3, t4), self.cleave_fine_boxes, t4.elapsed().as_secs_f32() * 1e3, self.cleave_boxes.len(), self.ground.fills - fills0
                 );
             }
@@ -8102,6 +8142,199 @@ impl Bodies {
 
         // 6. Every piece over the sheet that this cut made is lifted off it and held, every one by the same amount.
         self.hang_above(&plane, first, &crossed, None)
+    }
+
+    /// What a Cleave's stroke was drawn across, and its slice of each through and through: the cells to cut, and the
+    /// box round each slice on the sheet (`CleavePlane::boxes`).
+    ///
+    /// Rays are cast from the eye along the sheet across the stroke, out to the cut's reach, as the eye saw it: the
+    /// first thing each meets is something the stroke passed over (the ground, or what stands behind what it struck,
+    /// it did not). From there the sheet is followed through that thing, cell by cell within `KERF` of it, wherever it
+    /// goes: past the reach (to `CLEAVE_REACH`), past the stroke's ends, all of it, but not into the ground, nor across the wall it shares with
+    /// another of the Bay's buildings. A thing is cut if the stroke crossed `CLEAVE_SHARE` of it as the eye sees it,
+    /// or its middle third lay over it; one only touched by the stroke's end is left whole.
+    fn cleave_targets(&mut self, p: &CleavePlane, tier: usize) -> (Vec<([i32; 3], Kind)>, Vec<[f32; 4]>) {
+        let half = p.theta * 0.5;
+        let mid = add(scale(p.e1, half.cos()), scale(p.e2, half.sin()));
+        let across = sub(scale(p.e2, half.cos()), scale(p.e1, half.sin()));
+        // How far round from the stroke's middle a point is, as the eye sees it on the sheet.
+        let angle = |c: [i32; 3]| {
+            let v = sub([c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5], p.eye);
+            dot(v, across).atan2(dot(v, mid))
+        };
+        let rays = ((p.theta / 0.003).ceil() as usize).clamp(24, 720);
+        let step = p.theta / rays as f32;
+        let bay = crate::bay::on();
+
+        // 1. The first thing each ray meets, and which rays met it. A sector that may hold nothing is crossed at once.
+        let mut maybe: Map<[i32; 3], bool> = Map::default();
+        let mut hits: Vec<([i32; 3], Kind, f32)> = Vec::with_capacity(rays);
+        for k in 0..rays {
+            let a = step * (k as f32 + 0.5);
+            let d = add(scale(p.e1, a.cos()), scale(p.e2, a.sin()));
+            let mut t = 0.5f32;
+            while t < p.reach {
+                let q = add(p.eye, scale(d, t));
+                let c = q.map(|v| v.floor() as i32);
+                let key = c.map(|v| v >> 6);
+                let holds = *maybe.entry(key).or_insert_with(|| match self.ground.sectors.get(&key) {
+                    Some(&slot) => !matches!(self.ground.slots[slot as usize], Sector::Air),
+                    None => self.ground.sector_edits.contains_key(&key) || key[1] <= city::span(key[0], key[2], 0).1,
+                });
+                if !holds {
+                    // (on to where the ray leaves the sector)
+                    let mut out = f32::INFINITY;
+                    for i in 0..3 {
+                        if d[i].abs() > 1e-6 {
+                            let wall = if d[i] > 0.0 { ((key[i] + 1) << 6) as f32 } else { (key[i] << 6) as f32 };
+                            out = out.min((wall - q[i]) / d[i]);
+                        }
+                    }
+                    t += out.max(0.0) + 0.01;
+                    continue;
+                }
+                if self.ground.solid(c[0], c[1], c[2]) {
+                    let kind = self.ground.kind(c[0], c[1], c[2]);
+                    if kind != 0 && material(kind) != WATER && !groundish(c, kind) {
+                        hits.push((c, kind, a - half));
+                    }
+                    if kind != 0 {
+                        break;
+                    }
+                }
+                t += 0.5;
+            }
+        }
+
+        #[cfg(test)]
+        let (rays_ms, n_hits, t_rays, fills0) = (0.0f32, hits.len(), std::time::Instant::now(), self.ground.fills);
+        // 2. Each thing met, followed along the sheet from where it was met: its cells in the kerf, joined face to face.
+        struct Slice {
+            from: usize,
+            to: usize,
+            lo: f32,
+            hi: f32,
+            hit_lo: f32,
+            hit_hi: f32,
+            middle: bool,
+        }
+        let mut owner: Map<[i32; 3], u32> = Map::default();
+        let mut cells: Vec<([i32; 3], Kind)> = Vec::new();
+        let mut slices: Vec<Slice> = Vec::new();
+        let mut columns: Map<[i32; 2], Option<u64>> = Map::default();
+        let mut building = |x: i32, z: i32| if bay { *columns.entry([x, z]).or_insert_with(|| crate::bay::building_at(x, z)) } else { None };
+        let far = (CLEAVE_REACH + 64.0) * (CLEAVE_REACH + 64.0);
+        let budget = CLEAVE_SLICE[tier];
+        // (what the stroke's middle met first, so that it is followed whole: anything else is given up once it is
+        // too wide for the stroke to have crossed `CLEAVE_SHARE` of it)
+        hits.sort_by(|a, b| a.2.abs().total_cmp(&b.2.abs()));
+        let widest = (p.theta + step) / CLEAVE_SHARE;
+        const NOT: u32 = u32::MAX;
+        for (seed, seed_kind, a) in hits {
+            let middle = a.abs() <= p.theta / 6.0;
+            if let Some(&o) = owner.get(&seed) {
+                if o != NOT {
+                    let s = &mut slices[o as usize];
+                    (s.hit_lo, s.hit_hi, s.middle) = (s.hit_lo.min(a), s.hit_hi.max(a), s.middle || middle);
+                }
+                continue;
+            }
+            if cells.len() >= budget {
+                continue;
+            }
+            let id = slices.len() as u32;
+            let from = cells.len();
+            let mut whose = building(seed[0], seed[2]);
+            owner.insert(seed, id);
+            cells.push((seed, seed_kind));
+            let (mut lo, mut hi) = (angle(seed), angle(seed));
+            let mut next = from;
+            let mut whole = true;
+            'flood: while next < cells.len() {
+                let c = cells[next].0;
+                next += 1;
+                for o in [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]] {
+                    let n = [c[0] + o[0], c[1] + o[1], c[2] + o[2]];
+                    if owner.contains_key(&n) {
+                        continue;
+                    }
+                    let m = [n[0] as f32 + 0.5, n[1] as f32 + 0.5, n[2] as f32 + 0.5];
+                    let v = sub(m, p.eye);
+                    if p.side(m).abs() > KERF || dot(v, v) > far || !self.ground.solid(n[0], n[1], n[2]) {
+                        owner.insert(n, NOT);
+                        continue;
+                    }
+                    let kind = self.ground.kind(n[0], n[1], n[2]);
+                    if kind == 0 || material(kind) == WATER || groundish(n, kind) {
+                        owner.insert(n, NOT);
+                        continue;
+                    }
+                    // (the next building's cells are left for its own flood)
+                    match (whose, building(n[0], n[2])) {
+                        (Some(w), Some(b)) if w != b => continue,
+                        (None, Some(b)) => whose = Some(b),
+                        _ => {}
+                    }
+                    owner.insert(n, id);
+                    cells.push((n, kind));
+                    let an = angle(n);
+                    (lo, hi) = (lo.min(an), hi.max(an));
+                    if (!middle && hi - lo > widest) || cells.len() >= budget {
+                        whole = middle;
+                        break 'flood;
+                    }
+                }
+            }
+            if !whole {
+                // (too wide for this stroke to have meant it: its cells stay known, so that the rays that meet them
+                // later are not followed again)
+                slices.push(Slice { from, to: from, lo: 0.0, hi: std::f32::consts::TAU, hit_lo: a, hit_hi: a, middle: false });
+                continue;
+            }
+            slices.push(Slice { from, to: cells.len(), lo, hi, hit_lo: a, hit_hi: a, middle });
+        }
+
+        // 3. What the stroke was drawn across: cut through, and boxed on the sheet.
+        let mut struck: Vec<([i32; 3], Kind)> = Vec::new();
+        let mut boxes: Vec<[f32; 4]> = Vec::new();
+        for s in &slices {
+            let span = s.hi - s.lo;
+            let share = (s.hit_hi - s.hit_lo + step) / span.max(step);
+            if !(s.middle || share >= CLEAVE_SHARE) {
+                continue;
+            }
+            let mut b = [f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY];
+            for &(c, kind) in &cells[s.from..s.to] {
+                let v = sub([c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5], p.eye);
+                let (x, y) = (dot(v, p.e1), dot(v, p.e2));
+                b = [b[0].min(x), b[1].max(x), b[2].min(y), b[3].max(y)];
+                struck.push((c, kind));
+            }
+            let pad = support::BLOCK as f32;
+            let b = [b[0] - pad, b[1] + pad, b[2] - pad, b[3] + pad];
+            if boxes.len() < CLEAVE_TARGETS {
+                boxes.push(b);
+            } else {
+                let l = boxes.last_mut().unwrap();
+                *l = [l[0].min(b[0]), l[1].max(b[1]), l[2].min(b[2]), l[3].max(b[3])];
+            }
+        }
+        #[cfg(test)]
+        if std::env::var("TIMES").is_ok() {
+            let _ = rays_ms;
+            eprintln!("    targets: {rays} rays, {n_hits} hits; floods {:.0} ms, {} sectors filled", t_rays.elapsed().as_secs_f32() * 1e3, self.ground.fills - fills0);
+            for s in &slices {
+                eprintln!("    slice: {} cells, seen over {:.3}..{:.3} rad, struck over {:.3}..{:.3}, middle {}", s.to - s.from, s.lo, s.hi, s.hit_lo, s.hit_hi, s.middle);
+                let mut mats = [0usize; 16];
+                let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+                for &(c, k) in &cells[s.from..s.to] {
+                    mats[material(k) as usize] += 1;
+                    for i in 0..3 { lo[i] = lo[i].min(c[i]); hi[i] = hi[i].max(c[i]); }
+                }
+                eprintln!("      materials {mats:?}, box {lo:?}..{hi:?}");
+            }
+        }
+        (struck, boxes)
     }
 
     /// The cells in a Cleave's kerf (#254): every solid cell whose middle is within `KERF` of the sheet and in its
@@ -10627,13 +10860,15 @@ mod tests {
         let before = cells_in(&mut bodies, [X, g + 70, Z], [X + 220, g + 261, Z + 220]);
         assert!(before > 600_000, "the building stands ({before} cells over the cut)");
 
-        // A level cut 6.7 m up, swept from 10 m off the building's -x face across all of it and the tree.
+        // A level cut 6.7 m up, swept from 10 m off the building's +x face across the tree before it and all of the
+        // building behind. (From its -x face the tree stands hidden behind the building: a stroke there is not drawn
+        // across it, and leaves it whole.)
         let cut_y = (g + 67) as f32;
-        let eye = [(X - 100) as f32, cut_y, (Z + 110) as f32];
-        let (c, s) = (0.9f32.cos(), 0.9f32.sin());
+        let eye = [(X + 320) as f32, cut_y, (Z + 110) as f32];
+        let (e1, e2, theta) = stroke([0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], 0.9);
         bodies.out.clear();
         let t0 = std::time::Instant::now();
-        let hung_now = bodies.cleave_wedge(eye, [0.0, 1.0, 0.0], [c, 0.0, -s], [s, 0.0, c], 1.8, 450.0, [0.0; 3]);
+        let hung_now = bodies.cleave_wedge(eye, [0.0, 1.0, 0.0], e1, e2, theta, 450.0, [0.0; 3]);
         let cut_ms = t0.elapsed().as_secs_f32() * 1e3;
         let fine_boxes = bodies.cleave_fine_boxes;
         // The cut says at once how much it freed, though most comes loose on later calls: the page's hit is that hard.
@@ -10696,6 +10931,95 @@ mod tests {
         assert!(spread <= 1, "the big parts were let go over {spread} frames");
         // (d) On a phone's budget the cut asks only a few fine boxes at once.
         assert!(fine_boxes <= 2, "{fine_boxes} fine boxes asked in the cut's own call on a phone");
+    }
+
+    /// A stroke drawn from `eye` across `half` radians either side of `mid` (along the sheet with normal `n`): the
+    /// cut's `e1`, `e2` and `theta`.
+    fn stroke(n: V, mid: V, half: f32) -> (V, V, f32) {
+        let n = unit(n);
+        let m = unit(sub(mid, scale(n, dot(mid, n))));
+        let a = unit(cross(n, m));
+        let (c, s) = (half.cos(), half.sin());
+        (sub(scale(m, c), scale(a, s)), add(scale(m, s), scale(a, c)), 2.0 * half)
+    }
+
+    /// How many cells of the world in the box from `lo` to `hi` lie over the sheet through `eye` facing `n` by more
+    /// than `by` cells (`by` negative: under it by more than `-by`).
+    fn cells_over(bodies: &mut Bodies, lo: [i32; 3], hi: [i32; 3], eye: V, n: V, by: f32) -> usize {
+        let n = unit(n);
+        let mut count = 0;
+        for y in lo[1]..hi[1] {
+            for z in lo[2]..hi[2] {
+                for x in lo[0]..hi[0] {
+                    let s = dot(n, sub([x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5], eye));
+                    if (if by >= 0.0 { s > by } else { s < by }) && bodies.ground.solid(x, y, z) {
+                        count += 1;
+                    }
+                }
+            }
+        }
+        count
+    }
+
+    /// The Cleave goes all the way through what it was drawn across, in the sheet it was drawn in, however far off
+    /// and however deep (#226): a building 30 m deep whose far face is 70 m off (past the page's old 45 m reach) is
+    /// cut through whole by a level stroke and by a sloped one, everything over the sheet goes and nothing under it
+    /// does; and the building beside it, which only the stroke's end touched, is left whole.
+    #[test]
+    fn cleave_cuts_through_what_it_was_drawn_across() {
+        for (tier, slope) in [(Tier::Tablet, 0.0f32), (Tier::Desktop, 0.0), (Tier::Tablet, 0.1), (Tier::Desktop, 0.1)] {
+            let mut bodies = Bodies::new();
+            bodies.set_budget(tier, 36, 240, 12_000);
+            let g = city::ground(X, Z);
+            // A: 30 m deep (along x), 22 m wide, 20 m tall. B: beside it across a 4 m gap.
+            let (a_lo, a_hi) = ([X, g + 1, Z], [X + 300, g + 201, Z + 220]);
+            let (b_lo, b_hi) = ([X, g + 1, Z + 260], [X + 300, g + 201, Z + 480]);
+            let eye = [(X - 400) as f32, (g + 100) as f32 + slope * 400.0 - 30.0 * slope, (Z + 110) as f32];
+            let n = [slope, 1.0, 0.0];
+            let mut empty = Bodies::new();
+            let natural = [cells_over(&mut empty, a_lo, a_hi, eye, n, 2.0), cells_over(&mut empty, a_lo, a_hi, eye, n, -2.0), cells_in(&mut empty, b_lo, b_hi)];
+            cleave_building(&mut bodies, a_lo, [300, 200, 220]);
+            cleave_building(&mut bodies, b_lo, [300, 200, 220]);
+            let (over, under, b_all) = (cells_over(&mut bodies, a_lo, a_hi, eye, n, 2.0), cells_over(&mut bodies, a_lo, a_hi, eye, n, -2.0), cells_in(&mut bodies, b_lo, b_hi));
+            assert!(over > natural[0] + 100_000 && b_all > natural[2] + 100_000, "A and B stand ({over}, {b_all})");
+            // From 0.35 rad on A's -z side to 0.30 on its +z side: past A's near corners (0.27), just into B (from 0.27).
+            let (e1, e2, theta) = stroke(n, [1.0, 0.0, 0.0], 0.325);
+            let turn = -0.025f32;
+            let (e1, e2) = (add(scale(e1, turn.cos()), scale(e2, turn.sin())), add(scale(e2, turn.cos()), scale(e1, -turn.sin())));
+            bodies.out.clear();
+            let t0 = std::time::Instant::now();
+            bodies.cleave_wedge(eye, n, e1, e2, theta, 1024.0, [0.0; 3]);
+            let cut_ms = t0.elapsed().as_secs_f32() * 1e3;
+            let (frames, _, tall) = tick_out_a_cut(&mut bodies, 900, true);
+            let (over_after, under_after, b_after) = (cells_over(&mut bodies, a_lo, a_hi, eye, n, 2.0), cells_over(&mut bodies, a_lo, a_hi, eye, n, -2.0), cells_in(&mut bodies, b_lo, b_hi));
+            eprintln!("{tier:?} slope {slope}: cut in {cut_ms:.0} ms, {frames} frames (tall {tall}); A over {over} -> {over_after} (natural {}), under {under} -> {under_after}; B {b_all} -> {b_after}", natural[0]);
+            assert!(over_after <= natural[0], "{} cells of A still stand over the sheet", over_after - natural[0]);
+            // (what fell from over it may lie on it: none of it went)
+            assert!(under_after >= under && under_after - under < under / 200, "A under the sheet is as it was: {under} -> {under_after}");
+            assert_eq!(b_after, b_all, "B, which the stroke's end only touched, is whole");
+        }
+    }
+
+    /// A stroke that crosses only the middle of a wide building's face still cuts all of it, out past its ends; and
+    /// one from 70 m off still reaches it.
+    #[test]
+    fn cleave_short_far_stroke_cuts_the_whole_building() {
+        let mut bodies = Bodies::new();
+        bodies.set_budget(Tier::Tablet, 36, 240, 12_000);
+        let g = city::ground(X, Z);
+        let (lo, hi) = ([X, g + 1, Z], [X + 200, g + 161, Z + 400]);
+        let eye = [(X - 700) as f32, (g + 67) as f32, (Z + 200) as f32];
+        let n = [0.0, 1.0, 0.0];
+        let natural = cells_over(&mut Bodies::new(), lo, hi, eye, n, 2.0);
+        cleave_building(&mut bodies, lo, [200, 160, 400]);
+        let over = cells_over(&mut bodies, lo, hi, eye, n, 2.0);
+        // The face spans 0.55 rad as the eye sees it; the stroke 0.1 of its middle.
+        let (e1, e2, theta) = stroke(n, [1.0, 0.0, 0.0], 0.05);
+        bodies.cleave_wedge(eye, n, e1, e2, theta, 1024.0, [0.0; 3]);
+        tick_out_a_cut(&mut bodies, 900, true);
+        let left = cells_over(&mut bodies, lo, hi, eye, n, 2.0);
+        eprintln!("short far stroke: over {over} -> {left} (natural {natural})");
+        assert!(left <= natural, "{} cells still stand over the sheet", left - natural);
     }
 
     /// Issue #254: a tower taller than a `TallFar` box over its cut comes down in the skyscraper's progressive
