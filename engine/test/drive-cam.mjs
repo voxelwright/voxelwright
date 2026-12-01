@@ -348,6 +348,114 @@ const pitchQuat = (pitchRad) => [Math.sin(pitchRad / 2), 0, 0, Math.cos(pitchRad
   check(rev.pose.pitch < -0.30, `reversing downhill with look-back angles down to see the road behind (pitch=${rev.pose.pitch.toFixed(3)})`)
 }
 
+// 12. #333: an outer-shoulder graze eases the eye in; it is not clamped to in the same frame.
+{
+  // A pole the outer shoulder rays (5.5 cells either side) cross on their way back and the center and inner (3.2) rays do not.
+  let pole = false
+  const stands = (x, y, z) => pole && x >= 1004 && x < 1005.5 && z >= 1050 && z < 1062
+  const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
+  const cam = createDriveCam({ pose, ground: () => 0, stands })
+  cam.sync(0, 0, true)
+  for (let i = 0; i < 30; i++) cam.frame(baseCtx())
+  const steady = Math.hypot(pose.x * 10 - 1000, pose.z * 10 - 1000)
+  pole = true
+  let worst = 0, last = steady, final = steady
+  for (let i = 0; i < 60; i++) {
+    cam.frame(baseCtx())
+    const d = Math.hypot(pose.x * 10 - 1000, pose.z * 10 - 1000)
+    worst = Math.max(worst, last - d); last = d; final = d
+  }
+  check(final < steady - 3, `the pole the outer shoulder grazes brings the eye in (${steady.toFixed(1)} -> ${final.toFixed(1)} cells)`)
+  check(worst < 4, `and it comes in over frames, not in one (worst step ${worst.toFixed(2)} cells)`)
+}
+
+// 13. #333: the look ahead still sees what the eye will meet at 90 km/h (250 cells a second), not only below 65 km/h.
+{
+  // A low deck over the road ahead: the eye behind the car is clear of it now, and will not be a third of a second on.
+  const z0 = 1000, v = 250
+  const stands = (x, y, z) => y >= 20.5 && y < 60 && z < z0 - 60
+  const run = (speed) => {
+    const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
+    const cam = createDriveCam({ pose, ground: () => 0, stands: speed ? stands : () => false })
+    cam.sync(0, 0, true)
+    let z = z0
+    for (let i = 0; i < 4; i++) {
+      z -= v / 60
+      cam.frame(baseCtx({ at: [1000, 7.5, z], place: (l) => [1000 + l[0] - 9.5, 7.5 + l[1] - 6.5, z + l[2] - 22.5], vel: [0, 0, -v], fwdSpeed: v, horizSpeed: v }))
+    }
+    return Math.hypot(pose.x * 10 - 1000, pose.z * 10 - z)
+  }
+  const open = run(false), under = run(true)
+  check(under < open - 1, `at 90 km/h the eye starts in before the deck passes over (back ${open.toFixed(1)} -> ${under.toFixed(1)} cells)`)
+}
+
+// 14. #333: Hood to Bumper glides down the nose; it is not a one-frame cut.
+{
+  const { cam, pose } = makeHarness()
+  cam.setMode('hood')
+  for (let i = 0; i < 60; i++) cam.frame(baseCtx())
+  cam.setMode('bumper')
+  let worst = 0, was = [pose.x, pose.y, pose.z]
+  for (let i = 0; i < 40; i++) {
+    cam.frame(baseCtx())
+    worst = Math.max(worst, Math.hypot(pose.x - was[0], pose.y - was[1], pose.z - was[2]))
+    was = [pose.x, pose.y, pose.z]
+  }
+  const want = baseCtx().place([9.6, 12.8 * 0.30, 45 * 0.5 - 0.55 * 45])
+  check(Math.hypot(pose.x * 10 - want[0], pose.z * 10 - want[2]) < 0.5, `it ends on the bumper (${(pose.z * 10).toFixed(2)} vs ${want[2].toFixed(2)})`)
+  check(worst < 0.5, `it moves at most ${worst.toFixed(2)} m in a frame`)
+}
+
+// 15. #333: letting go of Look-Back in Bumper cuts back to the front; it does not pan into the boot from the rear.
+{
+  const { cam, pose } = makeHarness()
+  cam.setMode('bumper')
+  for (let i = 0; i < 40; i++) cam.frame(baseCtx())
+  for (let i = 0; i < 20; i++) cam.frame(baseCtx({ lookBack: true }))
+  const behind = pose.z * 10
+  cam.frame(baseCtx())
+  const yawOff = Math.abs(Math.atan2(Math.sin(pose.yaw), Math.cos(pose.yaw)))
+  check(behind > 1000 && pose.z * 10 < 1000 && yawOff < 0.05, `the first frame after letting go looks ahead from the front bumper (z ${behind.toFixed(1)} -> ${(pose.z * 10).toFixed(1)} cells, ${(yawOff * 180 / Math.PI).toFixed(1)} deg off ahead)`)
+}
+
+// 16. #333: Hood and Bumper turn with the car, at any frame rate.
+{
+  for (const hz of [60, 20]) {
+    const { cam, pose } = makeHarness()
+    cam.setMode('hood')
+    let yaw = 0
+    for (let i = 0; i < hz * 2; i++) {
+      yaw += 2.5 / hz
+      const q = [0, Math.sin(-yaw / 2), 0, Math.cos(-yaw / 2)]
+      const front = [Math.sin(yaw), 0, -Math.cos(yaw)]
+      cam.frame(baseCtx({ dt: 1 / hz, rot: q, front, fwdSpeed: 120, horizSpeed: 120, vel: [front[0] * 120, 0, front[2] * 120] }))
+    }
+    const lag = Math.abs(Math.atan2(Math.sin(yaw - pose.yaw), Math.cos(yaw - pose.yaw)))
+    check(lag < 0.01, `at ${hz} Hz turning 2.5 rad/s the hood eye faces where the car does (${(lag * 180 / Math.PI).toFixed(2)} deg behind)`)
+  }
+}
+
+// 17. #333: going into Cinema, the way from the chase eye to the shot is kept out of walls too.
+{
+  const run = (stands) => {
+    const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
+    const cam = createDriveCam({ pose, ground: () => 0, stands })
+    cam.sync(0, 0, true)
+    for (let i = 0; i < 30; i++) cam.frame(baseCtx())
+    cam.setMode('cinema')
+    const path = []
+    for (let i = 0; i < 20; i++) { cam.frame(baseCtx()); path.push([pose.x * 10, pose.y * 10, pose.z * 10]) }
+    return path
+  }
+  // A post where the open blend passes a few frames in, away from the chase eye, the shot, and the way from the car to either.
+  const open = run(() => false), mid = open[2]
+  const post = (x, y, z) => Math.abs(x - mid[0]) < 2.5 && Math.abs(z - mid[2]) < 2.5 && y > mid[1] - 6 && y < mid[1] + 6
+  const walled = run(post)
+  const inside = walled.filter((p) => post(p[0], p[1], p[2])).length
+  check(Math.hypot(open[19][0] - mid[0], open[19][2] - mid[2]) > 8, `the post stands clear of the shot (${Math.hypot(open[19][0] - mid[0], open[19][2] - mid[2]).toFixed(1)} cells)`)
+  check(inside === 0, `no frame of the entry blend is inside the post (${inside} of 20)`)
+}
+
 if (failures.length) {
   console.error(`FAILED\n  ${failures.join('\n  ')}`)
   process.exit(1)
