@@ -12,6 +12,14 @@ export const SIDE = 64
 const UNIFORM = 0x80000000
 /** A slot: nothing wanted yet, asked for but not sent, being made, made, made but changed since (wanted again), changed and being made again. */
 const MISSING = 0, QUEUED = 1, FLYING = 2, READY = 3, STALE = 4, STALE_FLYING = 5
+/**
+ * The longest a column that keeps failing (`{ failed }`) waits before it is asked again, ms (#330). It is waited for
+ * 1, 2, 4, 8, 16 s and then this, for as long as it fails, never given up: out of memory is the commonest failure,
+ * and a fresh worker often makes it. One given up on was a hole in the city and a world never whole.
+ */
+const MOST_HOLD_OFF = 30_000
+/** A column's key in the maps of what to hold off and retry: a number, so a replan makes no string for each column. */
+export const columnKey = (level: number, sx: number, sz: number) => level * 4294967296 + (sx & 0xffff) * 65536 + (sz & 0xffff)
 
 export interface WorldOptions {
   /** Sectors a side of every box: across, up, deep. Multiples of 4. */
@@ -88,6 +96,14 @@ class Level {
    */
   top: Uint32Array<ArrayBuffer>
   dirty = true
+  /** Whether this level's cached slot/word stats need recomputing (#330). */
+  statsDirty = true
+  ready = 0
+  wanted: number
+  flying = 0
+  stale = 0
+  words = 0
+  isWhole = false
   /** The height nothing in the box stands above, in the finest cells: a ray over it and rising has nothing more to meet here. */
   roof = -1e9
   /** The same for each quarter of the box round the eye's own sector (which is in all four): -x -z, +x -z, -x +z, +x +z. */
@@ -100,6 +116,7 @@ class Level {
     this.index = index
     this.grid = grid
     const slots = grid[0] * grid[1] * grid[2]
+    this.wanted = slots
     this.state = new Uint8Array(slots)
     this.key = new Int32Array(slots * 3)
     this.at = new Int32Array(slots).fill(-1)
@@ -211,7 +228,15 @@ export class World {
     const slot: Maker = { worker, busy: 0, asked: new Set<number>(), askedAt: new Map<number, number>(), wasmBytes: 0, lose: () => {} }
     if (this.core) worker.postMessage({ core: this.core })
     worker.onmessage = (e: MessageEvent<Answer>) => {
-      if (e.data.failed) { lose(); return }
+      if (e.data.failed) {
+        const key = columnKey(e.data.level, e.data.sx, e.data.sz)
+        const n = (this.failTries.get(key) ?? 0) + 1
+        this.failTries.set(key, n)
+        this.holdOff.set(key, performance.now() + Math.min(MOST_HOLD_OFF, 1000 * 2 ** Math.min(n - 1, 15)))
+        if (this.core && ++this.coreFails >= 3) this.core = null
+        lose()
+        return
+      }
       if (typeof e.data.wasmBytes === 'number') slot.wasmBytes = e.data.wasmBytes
       slot.busy = Math.max(0, slot.busy - 1)
       slot.asked.delete(e.data.id)
@@ -227,12 +252,18 @@ export class World {
       this.workers[this.workers.indexOf(slot)] = this.hire()
       for (const level of this.levels) for (let i = 0; i < level.state.length; i++) {
         if (!lost.has(level.asked[i])) continue
-        if (level.state[i] === FLYING) level.state[i] = MISSING
-        else if (level.state[i] === STALE_FLYING) level.state[i] = STALE
+        if (level.state[i] === FLYING) { level.state[i] = MISSING; level.statsDirty = true }
+        else if (level.state[i] === STALE_FLYING) { level.state[i] = STALE; level.statsDirty = true }
       }
       this.plan = true
     })
     return slot
+  }
+  /** Resets in-flight column ask timestamps after a tab resume or system sleep so healthy workers are not falsely killed (#330). */
+  resetWatchdog(now = performance.now()) {
+    for (const w of this.workers) {
+      for (const id of w.askedAt.keys()) w.askedAt.set(id, now)
+    }
   }
   /** How long a maker may say nothing, not even to the page's pings (bay.ts `share`), before it is taken for gone, ms. */
   patience = 10_000
@@ -250,17 +281,39 @@ export class World {
       for (let sz = sz0; sz <= sz1; sz++) for (let sx = sx0; sx <= sx1; sx++) {
         for (let sy = o[1]; sy < o[1] + g[1]; sy++) {
           const slot = level.slot(sx, sy, sz)
-          if (level.state[slot] === READY) { level.state[slot] = STALE; this.plan = true }
-          else if (level.state[slot] === FLYING) { level.state[slot] = STALE_FLYING; this.plan = true }
+          if (level.state[slot] === READY) { level.state[slot] = STALE; level.statsDirty = true; this.plan = true }
         }
       }
     }
   }
   /** The core the workers were last told to use (`recore`), for one hired after. */
   private core: string | null = null
+  /** Consecutive `{ failed }` responses while `this.core` is active: caps bad-URL respawn churn (#330). */
+  private coreFails = 0
   /** Columns made while a tile they need had not come (#450): made again when due, a little later each time. */
   private again: { level: number; sx: number; sz: number; y0: number; y1: number; id: number; due: number }[] = []
-  private tries = new Map<string, number>()
+  private tries = new Map<number, number>()
+  /** Per-column `{ failed }` retry counts and backoff timestamps (`Infinity` once capped, #330). */
+  private failTries = new Map<number, number>()
+  private holdOff = new Map<number, number>()
+  /** Columns held off after `pool.take` returned -1; woken immediately when `drainFreed()` frees words (#330). */
+  private poolFullKeys = new Set<number>()
+  /** Pool ranges waiting for `flush()` to upload updated `topBuffer` before returning to `this.pool` (#330). */
+  private freed: { at: number; size: number }[] = []
+  private deferFree(at: number, size: number) { this.freed.push({ at, size }) }
+  private drainFreed() {
+    if (!this.freed.length) return
+    for (let i = 0; i < this.freed.length; i++) {
+      const f = this.freed[i]
+      this.pool.give(f.at, f.size)
+    }
+    this.freed.length = 0
+    if (this.poolFullKeys.size) {
+      for (const k of this.poolFullKeys) this.holdOff.delete(k)
+      this.poolFullKeys.clear()
+      this.plan = true
+    }
+  }
 
   /** Something was done to the world. Every sector it reaches is made again; the old one is shown until then. */
   edit(e: Edit) {
@@ -289,6 +342,9 @@ export class World {
     const old = this.edits
     this.edits = []
     this.reach = []
+    this.failTries.clear()
+    this.holdOff.clear()
+    this.poolFullKeys.clear()
     for (const e of old) this.touch(e, false)
     for (const e of edits) this.edit(e)
     return old
@@ -300,6 +356,8 @@ export class World {
    * draws either binds its buffers again (march.ts `rebind`). Sectors that were being made are asked for again.
    */
   trade(other: World) {
+    this.flush()
+    other.flush()
     for (const key of ['levels', 'pool', 'poolBuffer', 'topBuffer', 'edits', 'reach'] as const) { const mine = this[key]; (this as Record<string, unknown>)[key] = other[key]; (other as unknown as Record<string, unknown>)[key] = mine }
     for (const world of [this, other]) {
       // What each now holds may be finer than it has looked into yet.
@@ -311,6 +369,7 @@ export class World {
           level.asked[i] = 0
         }
         level.dirty = true
+        level.statsDirty = true
       }
       world.plan = true
       world.moved = world.levels.map((l) => l.index)
@@ -323,11 +382,19 @@ export class World {
    */
   recore(url: string) {
     this.core = url
+    this.coreFails = 0
+    this.failTries.clear()
+    this.holdOff.clear()
+    this.poolFullKeys.clear()
     for (const w of this.workers) w.worker.postMessage({ core: url })
-    for (const level of this.levels) for (let slot = 0; slot < level.state.length; slot++) {
-      if (level.state[slot] === READY) level.state[slot] = STALE
-      else if (level.state[slot] === FLYING) level.state[slot] = MISSING
-      else if (level.state[slot] === STALE_FLYING) level.state[slot] = STALE
+    for (const level of this.levels) {
+      let changed = false
+      for (let slot = 0; slot < level.state.length; slot++) {
+        if (level.state[slot] === READY) { level.state[slot] = STALE; changed = true }
+        else if (level.state[slot] === FLYING) { level.state[slot] = MISSING; changed = true }
+        else if (level.state[slot] === STALE_FLYING) { level.state[slot] = STALE; changed = true }
+      }
+      if (changed) level.statsDirty = true
     }
     this.plan = true
   }
@@ -343,14 +410,16 @@ export class World {
         const key = column(sx, sz), list = columns.get(key)
         if (list) list.push(e); else columns.set(key, [e])
       }
+      let changed = false
       for (let sy = lo[1]; sy <= hi[1]; sy++) for (let sz = lo[2]; sz <= hi[2]; sz++) for (let sx = lo[0]; sx <= hi[0]; sx++) {
         if (!level.holds(sx, sy, sz)) continue
         const slot = level.slot(sx, sy, sz)
-        if (level.state[slot] === READY) level.state[slot] = STALE
+        if (level.state[slot] === READY) { level.state[slot] = STALE; changed = true }
         // One being made was asked before this edit: what comes back is already old.
-        else if (level.state[slot] === FLYING) level.state[slot] = MISSING
-        else if (level.state[slot] === STALE_FLYING) level.state[slot] = STALE
+        else if (level.state[slot] === FLYING) { level.state[slot] = MISSING; changed = true }
+        else if (level.state[slot] === STALE_FLYING) { level.state[slot] = STALE; changed = true }
       }
+      if (changed) level.statsDirty = true
     }
     this.plan = true
   }
@@ -373,36 +442,50 @@ export class World {
   done(): readonly Edit[] { return this.edits }
 
   private release(level: Level, slot: number) {
-    if (level.at[slot] >= 0) this.pool.give(level.at[slot], level.size[slot])
+    if (level.at[slot] >= 0) this.deferFree(level.at[slot], level.size[slot])
     level.at[slot] = -1
     level.size[slot] = 0
     level.state[slot] = MISSING
+    level.statsDirty = true
     if (level.top[slot]) level.show(slot, 0, 0)
   }
 
   /** Moves the boxes to be round `eye` (in the finest cells), asks for what is missing, and writes what changed to the GPU. */
   update(eye: readonly [number, number, number]) {
-    this.moved = []
+    this.moved.length = 0
+    const ex = eye[0], ey = eye[1], ez = eye[2]
     for (const level of this.levels) {
-      const size = SIDE << level.index, g = level.grid
-      const origin = eye.map((v, a) => Math.floor(v / size) - (g[a] >> 1)) as [number, number, number]
-      if (origin.every((v, a) => v === level.origin[a])) continue
-      level.origin = origin
+      const size = SIDE << level.index, g = level.grid, o = level.origin
+      const ox = Math.floor(ex / size) - (g[0] >> 1)
+      const oy = Math.floor(ey / size) - (g[1] >> 1)
+      const oz = Math.floor(ez / size) - (g[2] >> 1)
+      if (ox === o[0] && oy === o[1] && oz === o[2]) continue
+      o[0] = ox; o[1] = oy; o[2] = oz
       level.dirty = true
+      level.statsDirty = true
       this.moved.push(level.index)
       this.plan = true
       // Each slot now belongs to one sector of the new box: drop what it held if that was another.
       for (let wy = 0; wy < g[1]; wy++) for (let wz = 0; wz < g[2]; wz++) for (let wx = 0; wx < g[0]; wx++) {
         const slot = wx + g[0] * (wz + g[2] * wy)
-        const sx = origin[0] + mod(wx - origin[0], g[0]), sy = origin[1] + mod(wy - origin[1], g[1]), sz = origin[2] + mod(wz - origin[2], g[2])
-        if (level.key[slot * 3] === sx && level.key[slot * 3 + 1] === sy && level.key[slot * 3 + 2] === sz && level.state[slot] !== MISSING) continue
+        const sx = ox + mod(wx - ox, g[0]), sy = oy + mod(wy - oy, g[1]), sz = oz + mod(wz - oz, g[2])
+        const k = slot * 3
+        if (level.key[k] === sx && level.key[k + 1] === sy && level.key[k + 2] === sz && level.state[slot] !== MISSING) continue
         this.release(level, slot)
-        level.key.set([sx, sy, sz], slot * 3)
+        level.key[k] = sx; level.key[k + 1] = sy; level.key[k + 2] = sz
       }
     }
+    const now = performance.now()
     if (this.again.length) this.retry()
+    if (this.holdOff.size) {
+      let woke = false
+      for (const [k, due] of this.holdOff) {
+        if (due <= now) { this.holdOff.delete(k); this.poolFullKeys.delete(k); woke = true }
+      }
+      if (woke) this.plan = true
+    }
     // A worker that has gone silent, or whose in-flight column ask has stalled past the watchdog, is replaced.
-    const now = performance.now(), askLimit = Math.max(this.patience, 15_000)
+    const askLimit = Math.max(this.patience, 15_000)
     for (const w of this.workers) {
       let stalled = false
       for (const sent of w.askedAt.values()) if (now - sent > askLimit) { stalled = true; break }
@@ -423,7 +506,7 @@ export class World {
       for (let sy = a.y0; sy <= a.y1; sy++) {
         if (!level.holds(a.sx, sy, a.sz)) continue
         const slot = level.slot(a.sx, sy, a.sz)
-        if (level.state[slot] === READY && level.asked[slot] === a.id) { level.state[slot] = STALE; this.plan = true }
+        if (level.state[slot] === READY && level.asked[slot] === a.id) { level.state[slot] = STALE; level.statsDirty = true; this.plan = true }
       }
     }
   }
@@ -432,10 +515,16 @@ export class World {
   private replan(eye: readonly [number, number, number]) {
     this.plan = false
     this.asks = []
+    const now = performance.now()
     for (const level of this.levels) {
       const g = level.grid, o = level.origin, size = SIDE << level.index
-      for (let i = 0; i < level.state.length; i++) if (level.state[i] === QUEUED) level.state[i] = MISSING
+      let changed = false
+      for (let i = 0; i < level.state.length; i++) if (level.state[i] === QUEUED) { level.state[i] = MISSING; changed = true }
       for (let sz = o[2]; sz < o[2] + g[2]; sz++) for (let sx = o[0]; sx < o[0] + g[0]; sx++) {
+        if (this.holdOff.size) {
+          const due = this.holdOff.get(columnKey(level.index, sx, sz))
+          if (due !== undefined && due > now) continue
+        }
         let y0 = Infinity, y1 = -Infinity, stale = false
         for (let sy = o[1]; sy < o[1] + g[1]; sy++) {
           const state = level.state[level.slot(sx, sy, sz)]
@@ -450,9 +539,10 @@ export class World {
         this.asks.push({ level: level.index, sx, sz, y0, y1, rank: stale ? -1 : far - level.index * 0.05 + (level.index >= this.farFrom ? 100 : 0) })
         for (let sy = y0; sy <= y1; sy++) {
           const slot = level.slot(sx, sy, sz)
-          if (level.state[slot] === MISSING) level.state[slot] = QUEUED
+          if (level.state[slot] === MISSING) { level.state[slot] = QUEUED; changed = true }
         }
       }
+      if (changed) level.statsDirty = true
     }
     this.asks.sort((a, b) => b.rank - a.rank)
   }
@@ -471,6 +561,7 @@ export class World {
           level.asked[slot] = this.nextId
         }
         if (!any) continue
+        level.statsDirty = true
         const reach = this.reach[ask.level]?.get(column(ask.sx, ask.sz)) ?? []
         const size = SIDE << ask.level
         if (ask.level >= this.farFrom && reach.length === 0 && this.farCovered?.(ask.sx * size, ask.sz * size, (ask.sx + 1) * size, (ask.sz + 1) * size)) {
@@ -478,7 +569,7 @@ export class World {
           for (let sy = ask.y0; sy <= ask.y1; sy++) {
             const slot = level.slot(ask.sx, sy, ask.sz)
             if (level.state[slot] !== FLYING && level.state[slot] !== STALE_FLYING) continue
-            if (level.at[slot] >= 0) { this.pool.give(level.at[slot], level.size[slot]); level.at[slot] = -1; level.size[slot] = 0 }
+            if (level.at[slot] >= 0) { this.deferFree(level.at[slot], level.size[slot]); level.at[slot] = -1; level.size[slot] = 0 }
             level.state[slot] = READY
             level.show(slot, 0, 0)
             this.stats.made++
@@ -559,7 +650,11 @@ export class World {
   /** A worker's answer: keep each sector that is still wanted. */
   private take(answer: Answer) {
     const level = this.levels[answer.level]
-    let at = 0
+    const colKey = columnKey(answer.level, answer.sx, answer.sz)
+    this.coreFails = 0
+    if (this.failTries.size) this.failTries.delete(colKey)
+    if (this.holdOff.size) { this.holdOff.delete(colKey); this.poolFullKeys.delete(colKey) }
+    let at = 0, hadFull = false
     this.stats.makeMs += answer.ms
     this.stats.refused += answer.refused
     this.stats.boxes[answer.level].ms += answer.ms
@@ -573,44 +668,91 @@ export class World {
       const state = level.state[slot]
       // Asked for again since (an edit reached it while it was being made, or the world became another): this answer is of what it was.
       if ((state !== FLYING && state !== STALE_FLYING) || level.asked[slot] !== answer.id) continue
-      if (level.at[slot] >= 0) { this.pool.give(level.at[slot], level.size[slot]); level.at[slot] = -1; level.size[slot] = 0 }
-      level.state[slot] = READY
-      if (n === 0) { level.show(slot, 0, 0); continue }
-      if (n === 1) { level.show(slot, (UNIFORM | answer.words[from]) >>> 0, SIDE); continue }
-      const room = this.pool.take(n)
-      if (room < 0) { this.stats.full++; level.show(slot, 0, 0); continue }
+      if (n === 0) {
+        if (level.at[slot] >= 0) { this.deferFree(level.at[slot], level.size[slot]); level.at[slot] = -1; level.size[slot] = 0 }
+        level.state[slot] = READY
+        level.show(slot, 0, 0)
+        continue
+      }
+      if (n === 1) {
+        if (level.at[slot] >= 0) { this.deferFree(level.at[slot], level.size[slot]); level.at[slot] = -1; level.size[slot] = 0 }
+        level.state[slot] = READY
+        level.show(slot, (UNIFORM | answer.words[from]) >>> 0, SIDE)
+        continue
+      }
+      let room = this.pool.take(n)
+      if (room < 0 && this.freed.length > 0) {
+        level.dirty = true
+        this.flush()
+        room = this.pool.take(n)
+      }
+      if (room < 0) {
+        this.stats.full++
+        level.state[slot] = state === STALE_FLYING ? STALE : MISSING
+        hadFull = true
+        continue
+      }
+      if (level.at[slot] >= 0) this.deferFree(level.at[slot], level.size[slot])
       level.at[slot] = room
       level.size[slot] = n
+      level.state[slot] = READY
       this.device.queue.writeBuffer(this.poolBuffer, room * 4, answer.words, from, n)
       // The root says which is the highest leaf that holds anything (tree.rs).
       level.show(slot, room, (((answer.words[from + 2] >>> 24) & 15) + 1) * 4)
     }
     level.dirty = true
+    level.statsDirty = true
+    if (hadFull) {
+      this.poolFullKeys.add(colKey)
+      this.holdOff.set(colKey, performance.now() + 2000)
+    }
     if (answer.lacking) {
       this.stats.lacking++
-      const key = `${answer.level}:${answer.sx}:${answer.sz}`, n = (this.tries.get(key) ?? 0) + 1
-      this.tries.set(key, n)
+      const n = (this.tries.get(colKey) ?? 0) + 1
+      this.tries.set(colKey, n)
       this.again.push({ level: answer.level, sx: answer.sx, sz: answer.sz, y0: answer.y0, y1: answer.y0 + answer.sizes.length - 1, id: answer.id, due: performance.now() + Math.min(30_000, 2000 * 2 ** Math.min(n - 1, 4)) })
-    } else if (this.tries.size) this.tries.delete(`${answer.level}:${answer.sx}:${answer.sz}`)
+    } else if (this.tries.size) this.tries.delete(colKey)
     // A sector changed while it was being made is wanted again.
-    this.plan ||= level.state.includes(STALE) || level.state.includes(MISSING)
+    if (!hadFull) this.plan ||= level.state.includes(STALE) || level.state.includes(MISSING)
   }
 
-  /** Writes each changed box to the GPU and works out how much of it is whole. */
-  private flush() {
+  /** Writes each changed box to the GPU, works out how much of it is whole, and returns deferred pool frees (#330). */
+  flush() {
     let ready = 0, wanted = 0, flying = 0, stale = 0, wholeLevels = 0
     for (const level of this.levels) {
-      for (const s of level.state) { if (s >= READY) ready++; else wanted++; if (s === FLYING || s === STALE_FLYING) flying++; if (s >= STALE) stale++ }
-      this.stats.boxes[level.index].words = level.size.reduce((n, v) => n + v, 0)
       if (level.dirty) {
         level.dirty = false
+        level.statsDirty = true
         this.roofs(level)
         this.device.queue.writeBuffer(this.topBuffer, level.index * this.stride * 4, level.top)
         this.grow(level)
+        const w = level.whole, g = level.grid
+        level.isWhole = w.high[0] - w.low[0] === g[0] && w.high[1] - w.low[1] === g[1] && w.high[2] - w.low[2] === g[2]
       }
-      if (level.whole.high[0] - level.whole.low[0] === level.grid[0] && level.whole.high[1] - level.whole.low[1] === level.grid[1] && level.whole.high[2] - level.whole.low[2] === level.grid[2]) wholeLevels++
+      if (level.statsDirty) {
+        level.statsDirty = false
+        let r = 0, wa = 0, fl = 0, st = 0, words = 0
+        const state = level.state, size = level.size
+        for (let i = 0; i < state.length; i++) {
+          const s = state[i]
+          if (s >= READY) r++; else wa++
+          if (s === FLYING || s === STALE_FLYING) fl++
+          if (s >= STALE) st++
+          words += size[i]
+        }
+        level.ready = r; level.wanted = wa; level.flying = fl; level.stale = st; level.words = words
+        this.stats.boxes[level.index].words = words
+      }
+      ready += level.ready; wanted += level.wanted; flying += level.flying; stale += level.stale
+      if (level.isWhole) wholeLevels++
     }
-    Object.assign(this.stats, { ready, wanted, stale, flying, poolUsed: this.pool.used, wholeLevels })
+    this.drainFreed()
+    this.stats.ready = ready
+    this.stats.wanted = wanted
+    this.stats.stale = stale
+    this.stats.flying = flying
+    this.stats.poolUsed = this.pool.used
+    this.stats.wholeLevels = wholeLevels
   }
 
   /** Whether every box is whole but for a layer of sectors at each side: enough to follow the sun's lines through while the edges are still being made. */
@@ -652,8 +794,9 @@ export class World {
       const rx = (((wx - o[0]) % gx) + gx) % gx - (gx >> 1), rz = (((wz - o[2]) % gz) + gz) % gz - (gz >> 1)
       for (let q = 0; q < 4; q++) if ((q & 1 ? rx >= 0 : rx <= 0) && (q & 2 ? rz >= 0 : rz <= 0)) quarters[q] = Math.max(quarters[q], high)
     }
-    level.roof = roof === NONE ? -1e9 : roof * (1 << level.index)
-    level.roofs = quarters.map((high) => (high === NONE ? -1e9 : high * (1 << level.index)))
+    const scale = 1 << level.index
+    level.roof = roof === NONE ? -1e9 : roof * scale
+    for (let q = 0; q < 4; q++) level.roofs[q] = quarters[q] === NONE ? -1e9 : quarters[q] * scale
   }
 
   /** The biggest box round the middle of a level in which every sector is made: from the middle sector, a face at a time, while the layer it would take in is all made. */

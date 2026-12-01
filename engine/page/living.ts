@@ -721,7 +721,7 @@ export function living(o: {
     if (!worn || !body) {
       if (!worn && (thing.fine?.length || thing.kept?.length || thing.finePending)) {
         const list = pendingDents.get(thing) ?? []
-        const snap: Placed | undefined = pose ?? (body ? { id: thing.id, pos: [...body.pos] as [number, number, number], rot: [...body.rot] as [number, number, number, number] } : undefined)
+        const snap: Placed | undefined = pose ? { id: pose.id, pos: [pose.pos[0], pose.pos[1], pose.pos[2]], rot: [pose.rot[0], pose.rot[1], pose.rot[2], pose.rot[3]] } : (body ? { id: thing.id, pos: [...body.pos] as [number, number, number], rot: [...body.rot] as [number, number, number, number] } : undefined)
         if (list.length < 6) { list.push({ at: [hitAt[0], hitAt[1], hitAt[2]], normal: worldNormal ? [worldNormal[0], worldNormal[1], worldNormal[2]] : undefined, speed, push, pose: snap }); pendingDents.set(thing, list) }
         if (thing === riding) syncRepairBtn()
       }
@@ -1058,7 +1058,7 @@ export function living(o: {
       for (const w of waiting.splice(0)) w.done({ ...w.making, id: 0, alive: false })
     },
     heard(answer, told) {
-      if (answer.spawned !== undefined) {
+      if (answer.spawned !== undefined && !told.figures.length) {
         const next = waiting.shift()
         if (next) {
           const m = next.making, thing: Thing = { ...m, id: answer.spawned, alive: answer.spawned > 0, seat: m.seats?.[0] ? [m.seats[0][0] - m.size[0] / 2, m.seats[0][1] - m.size[1] / 2, m.seats[0][2] - m.size[2] / 2] : undefined }

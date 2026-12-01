@@ -36,6 +36,7 @@ import {
   type InteriorSystem,
   type StorePlaceMeta,
 } from './interiors.ts'
+import type { WalkInManager } from './walkin-interiors.ts'
 import type { Living, Thing } from './living.ts'
 import { LIGHT_EXTRA, type LocalLightSink } from './lights.ts'
 import type { View } from './march.ts'
@@ -224,6 +225,7 @@ export interface DeliveryEngineOptions {
   pieces: Pieces
   phone: PhoneOS
   interiors: InteriorSystem
+  walkIn?: WalkInManager
   map: () => MapSystem | null
   street: () => Street | null
   places: () => PlacesPayload | null
@@ -777,6 +779,8 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       brandId: s.br ?? null,
       x: s.x,
       z: s.z,
+      nx: s.nx,
+      nz: s.nz,
       widthM: s.w,
       heightM: s.h,
       address: s.a,
@@ -1291,21 +1295,18 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     })
     sfx('cash')
     if (opts.interiors.active) opts.interiors.updatePickup(undefined)
+    opts.walkIn?.setTask(null)
     emit()
     return true
   }
 
   const syncInteriorTask = (order: DeliveryOrder) => {
-    if (!opts.interiors.active) return
-    if (order.isSupermarket) {
-      const task: ActiveShoppingTask = {
-        orderId: order.id,
-        items: order.shoppingList.map((i) => ({ ...i })),
-        onCollect: (itemId) => collectShoppingItem(order.id, itemId),
-      }
-      opts.interiors.updateShopping(task)
-    }
-    opts.interiors.updatePickup({
+    const shoppingTask: ActiveShoppingTask | undefined = order.isSupermarket ? {
+      orderId: order.id,
+      items: order.shoppingList.map((i) => ({ ...i })),
+      onCollect: (itemId) => collectShoppingItem(order.id, itemId),
+    } : undefined
+    const pickupOrder = {
       orderId: order.id,
       label: `${order.store.name} (${order.code})`,
       ready: order.delayRemaining <= 0 && (!order.isSupermarket || order.shoppingList.every((i) => i.collected)),
@@ -1313,7 +1314,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       delayRemainingS: order.delayRemaining,
       onPickup: () => {
         if (collectOrder(order.id)) {
-          opts.interiors.exit()
+          if (opts.interiors.active) opts.interiors.exit()
           opts.phone.openPhone('doorsmash')
         }
       },
@@ -1330,7 +1331,14 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
         syncInteriorTask(order)
         emit()
       },
-    })
+    }
+    if (opts.interiors.active) {
+      if (shoppingTask) opts.interiors.updateShopping(shoppingTask)
+      opts.interiors.updatePickup(pickupOrder)
+    }
+    if (opts.walkIn) {
+      opts.walkIn.setTask({ placeId: order.store.id, pickupOrder, shopping: shoppingTask })
+    }
   }
 
   const enterStore = (place?: StorePlaceMeta): boolean => {
@@ -1729,6 +1737,10 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
   }
 
   // Frame loop: offer dispatch, restaurant delays, customer texts, cargo physics, impacts, beacons, and world cues!
+  let walkInScanAcc = 0
+  let walkInCandidates: StorePlaceMeta[] = []
+  let walkInSyncedOrderId = ''
+
   const frame = (dt: number, seconds: number) => {
     if (!opts.engaged()) { clearWorldCue(); return }
     ensureLocalHangout()
@@ -1788,7 +1800,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
             sfx('order')
             changed = true
           }
-          if (opts.interiors.active) syncInteriorTask(ord)
+          if (opts.interiors.active || opts.walkIn?.currentPlace?.id === ord.store.id) syncInteriorTask(ord)
         }
       }
       if (ord.status === 'in_transit' && !ord.followUpSent && now - ord.pickedUpAt > 7500) {
@@ -1906,9 +1918,44 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       }
     }
 
-    // 6. Outside street contextual cues (Enter store, Deliver to customer, or Hang out with drivers!)
+    // 5b. Seamless walk-in street-level interiors: carve & hydrate nearby storefronts as you approach (zero teleport!)
+    if (opts.walkIn && !opts.interiors.active) {
+      walkInScanAcc += dt
+      if (walkInScanAcc >= 0.35) {
+        walkInScanAcc = 0
+        walkInCandidates = []
+        const payload = opts.places()
+        if (payload?.shops.length) {
+          for (const s of payload.shops) {
+            if (!FOOD_CATEGORIES.has(s.c)) continue
+            if (Math.abs(s.x - p.x) > 36 || Math.abs(s.z - p.z) > 36) continue
+            if (Math.hypot(s.x - p.x, s.z - p.z) <= 34) walkInCandidates.push(rawShopToMeta(s, payload))
+          }
+        }
+      }
+      const priorityOrd = activeOrders.find((o) => o.status !== 'in_transit' && Math.hypot(o.store.x - p.x, o.store.z - p.z) <= 42)
+      opts.walkIn.frame(dt, p, walkInCandidates, priorityOrd?.store ?? null)
+      const inPlace = opts.walkIn.currentPlace
+      if (inPlace) {
+        const match = activeOrders.find((o) =>
+          (o.status === 'accepted' || o.status === 'shopping' || o.status === 'waiting_delay')
+          && (o.store.id === inPlace.id || Math.hypot(o.store.x - inPlace.x, o.store.z - inPlace.z) < 18)
+        )
+        if (match && walkInSyncedOrderId !== match.id) {
+          walkInSyncedOrderId = match.id
+          syncInteriorTask(match)
+        } else if (!match && walkInSyncedOrderId) {
+          walkInSyncedOrderId = ''
+          opts.walkIn.setTask(null)
+        }
+      } else if (walkInSyncedOrderId) {
+        walkInSyncedOrderId = ''
+      }
+    }
+
+    // 6. Outside street contextual cues (Enter store fallback, Deliver to customer, or Hang out with drivers!)
     nearbyStore = null
-    if (!opts.interiors.active && !ridingNow) {
+    if (!opts.interiors.active && !opts.walkIn?.inside && !ridingNow) {
       let bestKey = ''
       let bestText = ''
       let bestAt: [number, number, number] = [0, 0, 0]
@@ -1928,25 +1975,27 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
         }
       }
 
-      // Priority 2: Active order pickup store within 12 m
+      // Priority 2: Active order pickup store within 12 m (only show Enter prompt if store isn't already open as walk-in!)
       if (!bestKey) {
         for (const ord of activeOrders) {
           if (ord.status === 'in_transit') continue
           const d = Math.hypot(ord.store.x - p.x, ord.store.z - p.z)
           if (d < 12) {
             nearbyStore = ord.store
-            const gy = opts.land.ground_at(Math.round(ord.store.x * M), Math.round(ord.store.z * M))
-            bestKey = `enter:${ord.store.id}`
-            bestText = `E  Enter ${ord.store.name} (${ord.isSupermarket ? 'Shop' : 'Pickup'})`
-            bestAt = [ord.store.x * M, gy + 22, ord.store.z * M]
-            bestAct = () => { enterStore(ord.store) }
+            if (!opts.walkIn?.isWalkInReady(ord.store.id)) {
+              const gy = opts.land.ground_at(Math.round(ord.store.x * M), Math.round(ord.store.z * M))
+              bestKey = `enter:${ord.store.id}`
+              bestText = `E  Enter ${ord.store.name} (${ord.isSupermarket ? 'Shop' : 'Pickup'})`
+              bestAt = [ord.store.x * M, gy + 22, ord.store.z * M]
+              bestAct = () => { enterStore(ord.store) }
+            }
             break
           }
         }
       }
 
-      // Priority 3: Any food/grocery storefront in places.json within 7.5 m!
-      if (!bestKey) {
+      // Priority 3: Any food/grocery storefront in places.json within 7.5 m (skip prompt when already open as walk-in!)
+      if (!bestKey && !nearbyStore) {
         const payload = opts.places()
         if (payload?.shops.length) {
           let bestD = 7.5
@@ -1959,11 +2008,13 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
           if (bestShop) {
             const meta = rawShopToMeta(bestShop, payload)
             nearbyStore = meta
-            const gy = opts.land.ground_at(Math.round(meta.x * M), Math.round(meta.z * M))
-            bestKey = `enter:${meta.id}`
-            bestText = `E  Enter ${meta.name}`
-            bestAt = [meta.x * M, gy + 22, meta.z * M]
-            bestAct = () => { enterStore(meta) }
+            if (!opts.walkIn?.isWalkInReady(meta.id)) {
+              const gy = opts.land.ground_at(Math.round(meta.x * M), Math.round(meta.z * M))
+              bestKey = `enter:${meta.id}`
+              bestText = `E  Enter ${meta.name}`
+              bestAt = [meta.x * M, gy + 22, meta.z * M]
+              bestAct = () => { enterStore(meta) }
+            }
           }
         }
       }
@@ -2013,6 +2064,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
 
   const lights = (sink: LocalLightSink, seconds: number) => {
     opts.interiors.lights(sink)
+    if (!opts.interiors.active) opts.walkIn?.lights(sink)
     if (activeVehicleThing && activeVehicleThing.alive) {
       emitDeliveryVehicleLights(
         sink,
@@ -2033,6 +2085,9 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     folkBuf.length = 0
     if (!opts.engaged()) return folkBuf
     if (opts.interiors.active) return opts.interiors.folk(view, seconds)
+    if (opts.walkIn) {
+      for (const wp of opts.walkIn.folk(view, seconds)) folkBuf.push(wp)
+    }
     const eyeXM = view.eye[0] / M, eyeZM = view.eye[2] / M
 
     // 1. Clusters of NPC delivery guys at SF Hangout Spots (thermal backpacks + helmets + phones!)

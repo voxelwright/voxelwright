@@ -28,7 +28,7 @@ Every non-trivial background job must be **bounded per frame** against the activ
 - **Bounded simulation catch-up (`bodies.rs` `STEPS = 3`, `FEW_STEPS = 12`).** Clamping fixed steps per call prevents the spiral of death (slow frame → more substeps → slower frame): time beyond the cap slows motion instead of freezing the page.
 - **Frame staggering (`main.ts` `resetWarmFrames`).** Spread expensive post-reset hydration (world cut, street repopulation, neighborhood load) across consecutive frames instead of spiking one frame.
 - **Incremental compaction (`world.ts` `World.tidy`).** LSM-style size-tiered compaction avoids O(N²) re-merging of a 100k-run history whenever a few small rubble edits arrive.
-- **Worker queue caps (`world.ts:462` `w.busy < 2`).** Keep worker queues shallow (1–2 in-flight asks) so priority order (`replan`, nearest & stale first) reacts immediately when the camera turns, instead of draining stale tasks queued 3 seconds ago.
+- **Worker queue caps (`world.ts` `World.send`, `w.busy < 2`).** Keep worker queues shallow (1–2 in-flight asks) so priority order (`replan`, nearest & stale first) reacts immediately when the camera turns, instead of draining stale tasks queued 3 seconds ago.
 
 ## High-water-mark reclamation (preventing slow leaks over kilometres)
 
