@@ -100,15 +100,22 @@ const CAND_CAP = ${MAX_CANDIDATES}u;
 const MAX_NEIGH = ${MAX_NEIGHBORS}u;
 const SLAB_SHIFT = ${Math.log2(RUBBLE_SLAB)}u;
 const TILE_LAST = ${TILE_N - 1};
-// A corner further under its floor than this has gone into a wall or a kerb's face, not onto the ground: rubble
-// meets only the ground, so it is not pushed up the wall.
+const TILE_STEP = ${TILE_STEP.toFixed(1)};
+// A corner further under its floor than this has gone into a wall or a kerb's face, not onto the ground: vertical
+// floor pushes stop here and horizontal wallPush takes over so boxes rest at a wall's foot instead of inside it.
 const STEP_UP = 6.0;
 const SLEEP_AT = 0.35;
 const SINK_AT = ${SINK_AT.toFixed(1)};
 const LIFE = ${LIFE.toFixed(1)};
 const SINK = 1.0;
 
-// The ground's height under (x, z) for a box of slab id >> SLAB_SHIFT, between its tile's four nearest samples.
+fn texelFloor(layer: i32, p: vec2i) -> f32 {
+  let c = clamp(p, vec2i(0), vec2i(TILE_LAST));
+  return textureLoad(floors, c, layer, 0).x;
+}
+
+// The ground's height under (x, z) for a box of slab id >> SLAB_SHIFT. Bilinear on smooth hills and craters,
+// nearest-texel across walls or cliffs (> STEP_UP) so tall walls never create ghost ramps on the street (#332).
 fn floorAt(id: u32, xz: vec2f) -> f32 {
   let slab = id >> SLAB_SHIFT;
   let t = sp.tiles[slab];
@@ -121,7 +128,70 @@ fn floorAt(id: u32, xz: vec2f) -> f32 {
   let b = textureLoad(floors, vec2i(i1.x, i0.y), layer, 0).x;
   let c = textureLoad(floors, vec2i(i0.x, i1.y), layer, 0).x;
   let d = textureLoad(floors, i1, layer, 0).x;
+  let lo = min(min(a, b), min(c, d));
+  let hi = max(max(a, b), max(c, d));
+  if (hi - lo > STEP_UP) {
+    return texelFloor(layer, vec2i(round(g)));
+  }
   return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+// When a corner lies inside a wall column (floor > c.y + stepUp), returns (nx, nz, pen) pushing it horizontally
+// out through the nearest open face within 6 texels; otherwise returns vec3f(0.0) (#332).
+fn wallPush(id: u32, c: vec3f, stepUp: f32) -> vec3f {
+  let slab = id >> SLAB_SHIFT;
+  let t = sp.tiles[slab];
+  let layer = i32(slab);
+  let g = (c.xz - t.xy) * t.z;
+  if (g.x < -0.5 || g.y < -0.5 || g.x > f32(TILE_LAST) + 0.5 || g.y > f32(TILE_LAST) + 0.5) {
+    return vec3f(0.0);
+  }
+  let p = clamp(vec2i(round(g)), vec2i(0), vec2i(TILE_LAST));
+  if (texelFloor(layer, p) - c.y < stepUp) {
+    return vec3f(0.0);
+  }
+  var bestPen = 1e9;
+  var bestN = vec2f(0.0);
+  for (var k = 1; k <= 6; k++) {
+    let q = vec2i(p.x - k, p.y);
+    if (q.x < 0) { break; }
+    if (texelFloor(layer, q) - c.y < stepUp) {
+      let pen = c.x - (t.x + (f32(q.x) + 0.5) * TILE_STEP);
+      if (pen > 0.0 && pen < bestPen) { bestPen = pen; bestN = vec2f(-1.0, 0.0); }
+      break;
+    }
+  }
+  for (var k = 1; k <= 6; k++) {
+    let q = vec2i(p.x + k, p.y);
+    if (q.x > TILE_LAST) { break; }
+    if (texelFloor(layer, q) - c.y < stepUp) {
+      let pen = (t.x + (f32(q.x) - 0.5) * TILE_STEP) - c.x;
+      if (pen > 0.0 && pen < bestPen) { bestPen = pen; bestN = vec2f(1.0, 0.0); }
+      break;
+    }
+  }
+  for (var k = 1; k <= 6; k++) {
+    let q = vec2i(p.x, p.y - k);
+    if (q.y < 0) { break; }
+    if (texelFloor(layer, q) - c.y < stepUp) {
+      let pen = c.z - (t.y + (f32(q.y) + 0.5) * TILE_STEP);
+      if (pen > 0.0 && pen < bestPen) { bestPen = pen; bestN = vec2f(0.0, -1.0); }
+      break;
+    }
+  }
+  for (var k = 1; k <= 6; k++) {
+    let q = vec2i(p.x, p.y + k);
+    if (q.y > TILE_LAST) { break; }
+    if (texelFloor(layer, q) - c.y < stepUp) {
+      let pen = (t.y + (f32(q.y) - 0.5) * TILE_STEP) - c.z;
+      if (pen > 0.0 && pen < bestPen) { bestPen = pen; bestN = vec2f(0.0, 1.0); }
+      break;
+    }
+  }
+  if (bestPen < 1e8) {
+    return vec3f(bestN.x, bestN.y, bestPen);
+  }
+  return vec3f(0.0);
 }
 
 // How far the lowest corner is above the ground under it (negative: into it), leaving out corners in a wall.
@@ -249,8 +319,8 @@ fn predictPass(@builtin(global_invocation_id) gid: vec3u) {
   var spin = clampVec3(body.spin.xyz, 36.0);
   let age = body.vel.w + dt;
 
-  // Gone at LIFE, or once it has fallen far under the ground (through a wall's column, which it does not meet).
-  if (age > LIFE || body.pos.y < floorAt(id, body.pos.xz) - 200.0) {
+  // Gone at LIFE, or once it has fallen far below its slab's lowest ground sample (sp.tiles[slab].w).
+  if (age > LIFE || body.pos.y < sp.tiles[id >> SLAB_SHIFT].w) {
     body.pos.w = 0.0;
     bodiesOut[id] = body;
     return;
@@ -602,7 +672,7 @@ fn avbdSolvePass(@builtin(global_invocation_id) gid: vec3u) {
     hA02 * dThetaInert.x + hA12 * dThetaInert.y + hA22 * dThetaInert.z
   );
 
-  // 1. Ground contact at each of the 8 OBB corners, on the ground under that corner + Coulomb friction.
+  // 1. Ground and wall contact at each of the 8 OBB corners + Coulomb friction.
   let kGround = sp.betaGround * mScale;
   // (a box falling fast goes deeper in one step than a kerb is high: what it fell this step is not a wall)
   let stepUp = STEP_UP + max(0.0, -body.vel.y) * dt;
@@ -615,8 +685,41 @@ fn avbdSolvePass(@builtin(global_invocation_id) gid: vec3u) {
     let sz = select(-h.z, h.z, (ci & 4u) != 0u);
     let localC = vec3f(sx, sy, sz);
     let r = R * localC;
-    let worldY = body.pos.y + r.y;
-    let pen = floorAt(id, body.pos.xz + r.xz) - worldY;
+    let worldP = body.pos.xyz + r;
+    let wp = wallPush(id, worldP, stepUp);
+    if (wp.z > 0.0) {
+      let wn = vec3f(wp.x, 0.0, wp.y);
+      let wPen = min(wp.z, 4.0);
+      let fnMag = kGround * wPen;
+      gLin += wn * fnMag;
+      hL00 += kGround * wn.x * wn.x;
+      hL22 += kGround * wn.z * wn.z;
+      let rxn = cross(r, wn);
+      gAng += rxn * fnMag;
+      hA00 += kGround * rxn.x * rxn.x;
+      hA01 += kGround * rxn.x * rxn.y;
+      hA02 += kGround * rxn.x * rxn.z;
+      hA11 += kGround * rxn.y * rxn.y;
+      hA12 += kGround * rxn.y * rxn.z;
+      hA22 += kGround * rxn.z * rxn.z;
+      let prevCorner = body.prevPos.xyz + Rprev * localC;
+      let disp = worldP - prevCorner;
+      let tang = disp - wn * dot(disp, wn);
+      let tangLen = length(tang);
+      if (tangLen > 1e-5) {
+        let kT = kGround * 0.45;
+        let ftMag = min(kT * tangLen, mu * fnMag);
+        let ft = -tang * (ftMag / tangLen);
+        gLin += ft;
+        gAng += cross(r, ft);
+        let kEff = min(kT, (mu * fnMag) / max(tangLen, 1e-3));
+        hL00 += kEff * (1.0 - wn.x * wn.x);
+        hL11 += kEff;
+        hL22 += kEff * (1.0 - wn.z * wn.z);
+      }
+      continue;
+    }
+    let pen = floorAt(id, worldP.xz) - worldP.y;
     if (pen > 0.0 && pen < stepUp) {
       groundHits += 1.0;
       maxGroundPen = max(maxGroundPen, pen);
@@ -632,7 +735,7 @@ fn avbdSolvePass(@builtin(global_invocation_id) gid: vec3u) {
 
       // Coulomb friction opposing horizontal corner slip since start of step.
       let prevCorner = body.prevPos.xyz + Rprev * localC;
-      let slipXZ = (body.pos.xz + r.xz) - prevCorner.xz;
+      let slipXZ = worldP.xz - prevCorner.xz;
       let slipLen = length(slipXZ);
       if (slipLen > 1e-5) {
         let kT = kGround * 0.65;
@@ -748,9 +851,34 @@ fn finalizePass(@builtin(global_invocation_id) gid: vec3u) {
 
   let dt = sp.dt;
   let R = quatMat(body.quat);
+  let stepUp = STEP_UP + max(0.0, -body.vel.y) * dt;
+
+  // Hard horizontal wall guarantee so boxes thrown against a building bounce off and rest at its foot (#332).
+  var pushX = 0.0;
+  var pushZ = 0.0;
+  var wallHit = false;
+  var wallN = vec2f(0.0);
+  let hf = body.halfExt.xyz;
+  for (var ci = 0u; ci < 8u; ci++) {
+    let local = vec3f(select(-hf.x, hf.x, (ci & 1u) != 0u), select(-hf.y, hf.y, (ci & 2u) != 0u), select(-hf.z, hf.z, (ci & 4u) != 0u));
+    let c = body.pos.xyz + R * local;
+    let wp = wallPush(id, c, stepUp);
+    if (wp.z > 0.0) {
+      wallHit = true;
+      let dx = wp.x * (wp.z + 0.02);
+      let dz = wp.y * (wp.z + 0.02);
+      if (abs(dx) > abs(pushX)) { pushX = dx; }
+      if (abs(dz) > abs(pushZ)) { pushZ = dz; }
+      wallN += wp.xy;
+    }
+  }
+  if (wallHit) {
+    body.pos.x += pushX;
+    body.pos.z += pushZ;
+  }
 
   // Hard ground floor guarantee so no corner can tunnel below the ground under it.
-  var gap = floorGap(id, body.pos.xyz, R, body.halfExt.xyz, STEP_UP + max(0.0, -body.vel.y) * dt);
+  var gap = floorGap(id, body.pos.xyz, R, hf, stepUp);
   if (gap < 0.0) {
     body.pos.y -= gap;
     gap = 0.0;
@@ -766,6 +894,20 @@ fn finalizePass(@builtin(global_invocation_id) gid: vec3u) {
     vel *= most / speed;
   }
   var spin = deltaTheta(body.prevQuat, body.quat) * sp.invDt;
+
+  if (wallHit) {
+    let nLen = length(wallN);
+    if (nLen > 1e-4) {
+      let wn = wallN / nLen;
+      let vnPred = dot(vPred.xz, wn);
+      let vn = dot(vel.xz, wn);
+      let minOut = select(0.0, -vnPred * 0.18, vnPred < -10.0);
+      if (vn < minOut) {
+        vel.x += wn.x * (minOut - vn);
+        vel.z += wn.y * (minOut - vn);
+      }
+    }
+  }
 
   let nearGround = gap <= 0.45;
   let onBox = body.prevPos.w > 0.5;
@@ -1022,6 +1164,10 @@ export interface AvbdRubbleStats {
 
 /** The top of what is under (x, z), looked for down from y (cells): what rubble thrown there lands on. */
 export type RubbleGround = (x: number, y: number, z: number) => number
+/** Fills `out` (`n * n`, row-major `j * n + i`) with surface heights at `(x0 + i * step, z0 + j * step)` around
+ *  `fromY` (cells) in one call, avoiding 4,096 per-sample crossings on the page thread (#332). */
+export type RubbleTileFill = (x0: number, z0: number, step: number, n: number, fromY: number, out: Float32Array) => void
+export type RubbleFloorSource = RubbleGround | { readonly fillTile: RubbleTileFill }
 
 export interface AvbdRubble {
   /** Spawns a burst of up to `RUBBLE_SLAB` dynamic rubble boxes around `center` (cells), returning number spawned.
@@ -1034,6 +1180,9 @@ export interface AvbdRubble {
     color?: readonly [number, number, number],
     options?: RubbleBurstOptions,
   ): number
+  /** Marks any live slab whose floor tile overlaps `box` (`[x0, y0, z0, x1, y1, z1]` cells) to re-sample before the
+   *  next step, so craters, cuts and later blasts open under existing or just-thrown rubble (#332). */
+  refresh(box: readonly [number, number, number, number, number, number]): void
   /** Steps GPU compute AVBD solver (`dt` seconds of the world's time) with ZERO CPU readback. Time stopped (`dt` 0)
    *  stops it; slowed, it steps once 1/240 s is owed. */
   step(encoder: GPUCommandEncoder, dt: number): void
@@ -1071,7 +1220,7 @@ export async function createAvbdRubble(
   device: GPUDevice,
   format: GPUTextureFormat,
   march?: Marcher,
-  ground?: RubbleGround,
+  ground?: RubbleFloorSource,
 ): Promise<AvbdRubble> {
   const [compMod, rendMod] = await Promise.all([
     shader(device, 'avbd-rubble-compute', COMPUTE_WGSL),
@@ -1263,6 +1412,11 @@ export async function createAvbdRubble(
   // When each slab was thrown, by the rubble's own clock (seconds stepped), and -Infinity while it is free. Its boxes
   // are gone by LIFE (predictPass), so the slab is free again then, and nothing past the last slab in use is stepped.
   const slabBorn = new Float64Array(SLABS).fill(-Infinity)
+  const slabX0 = new Float32Array(SLABS)
+  const slabZ0 = new Float32Array(SLABS)
+  const slabFrom = new Float32Array(SLABS)
+  const slabGround = new Float32Array(SLABS)
+  let slabDirty = 0
   let clock = 0
   let owed = 0
   // (half a second past LIFE: the step that ages its boxes past it is still dispatched)
@@ -1271,6 +1425,29 @@ export async function createAvbdRubble(
     let top = 0
     for (let k = 0; k < SLABS; k++) if (live(k)) top = k + 1
     highWater = top * RUBBLE_SLAB
+  }
+  const fillTile = ground && typeof ground === 'object' ? ground.fillTile : null
+  const sampleGround = typeof ground === 'function' ? ground : null
+  const fillSlabTile = (slab: number) => {
+    const x0 = slabX0[slab], z0 = slabZ0[slab], from = slabFrom[slab], groundY = slabGround[slab]
+    if (fillTile) {
+      fillTile(x0, z0, TILE_STEP, TILE_N, from, tileHeights)
+    } else if (sampleGround) {
+      for (let j = 0; j < TILE_N; j++) for (let i = 0; i < TILE_N; i++) {
+        const h = sampleGround(x0 + i * TILE_STEP, from, z0 + j * TILE_STEP)
+        tileHeights[j * TILE_N + i] = Number.isFinite(h) ? h : groundY
+      }
+    } else {
+      tileHeights.fill(groundY)
+    }
+    let minFloor = groundY
+    for (let idx = 0; idx < TILE_N * TILE_N; idx++) {
+      const h = tileHeights[idx]
+      if (!Number.isFinite(h)) tileHeights[idx] = groundY
+      else if (h < minFloor) minFloor = h
+    }
+    device.queue.writeTexture({ texture: floors, origin: [0, 0, slab] }, tileHeights, { bytesPerRow: TILE_N * 4, rowsPerImage: TILE_N }, [TILE_N, TILE_N, 1])
+    stepF32.set([x0, z0, 1 / TILE_STEP, minFloor - 200], 8 + slab * 4)
   }
   let stepCount = 0
   let burstSeq = 1
@@ -1330,9 +1507,21 @@ export async function createAvbdRubble(
     clear() {
       highWater = 0
       slabBorn.fill(-Infinity)
+      slabDirty = 0
       owed = 0
       device.queue.writeBuffer(bodiesA, 0, zeroBuf)
       device.queue.writeBuffer(bodiesB, 0, zeroBuf)
+    },
+    refresh(box) {
+      if (highWater === 0 || (!fillTile && !sampleGround)) return
+      const span = TILE_N * TILE_STEP
+      for (let k = 0; k < SLABS; k++) {
+        if (!live(k)) continue
+        const x0 = slabX0[k], z0 = slabZ0[k]
+        if (box[3] > x0 && box[0] < x0 + span && box[5] > z0 && box[2] < z0 + span) {
+          slabDirty |= 1 << k
+        }
+      }
     },
     spawnBurst(center, radius, count, groundY, color, options) {
       const n = Math.max(0, Math.min(RUBBLE_SLAB, Math.floor(count)))
@@ -1349,13 +1538,13 @@ export async function createAvbdRubble(
       // Its floor: the ground under each sample, 25.6 m across round it, looked for from just above the blast, so
       // that the crater it made (as deep as its radius, under it) is in reach of the look down.
       const x0 = Math.round(center[0]) - (TILE_N / 2) * TILE_STEP, z0 = Math.round(center[2]) - (TILE_N / 2) * TILE_STEP
-      const from = center[1] + 8
-      for (let j = 0; j < TILE_N; j++) for (let i = 0; i < TILE_N; i++) {
-        const h = ground ? ground(x0 + i * TILE_STEP, from, z0 + j * TILE_STEP) : groundY
-        tileHeights[j * TILE_N + i] = Number.isFinite(h) ? h : groundY
-      }
-      device.queue.writeTexture({ texture: floors, origin: [0, 0, slab] }, tileHeights, { bytesPerRow: TILE_N * 4, rowsPerImage: TILE_N }, [TILE_N, TILE_N, 1])
-      stepF32.set([x0, z0, 1 / TILE_STEP, 1], 8 + slab * 4)
+      const from = Math.round(center[1]) + 8
+      slabX0[slab] = x0
+      slabZ0[slab] = z0
+      slabFrom[slab] = from
+      slabGround[slab] = groundY
+      slabDirty &= ~(1 << slab)
+      fillSlabTile(slab)
       const floorAt = (x: number, z: number) => {
         const i = Math.max(0, Math.min(TILE_N - 1, Math.round((x - x0) / TILE_STEP)))
         const j = Math.max(0, Math.min(TILE_N - 1, Math.round((z - z0) / TILE_STEP)))
@@ -1372,7 +1561,7 @@ export async function createAvbdRubble(
       const spanR = Math.max(2, radius)
 
       {
-        uploadScratch.fill(0, 0, RUBBLE_SLAB * AVBD_BODY_FLOATS)
+        if (n < RUBBLE_SLAB) uploadScratch.fill(0, n * AVBD_BODY_FLOATS, RUBBLE_SLAB * AVBD_BODY_FLOATS)
         for (let i = 0; i < n; i++) {
           const o = i * AVBD_BODY_FLOATS
           const shape = R()
@@ -1389,11 +1578,19 @@ export async function createAvbdRubble(
             dy = R() * 2 - 1
             dz = R() * 2 - 1
           } while (dx * dx + dy * dy + dz * dz > 1)
-          const px = center[0] + dx * spanR
-          // (above the ground there; not lifted onto a wall's column, which reads higher than the blast)
-          const under = floorAt(center[0] + dx * spanR, center[2] + dz * spanR)
+          let px = center[0] + dx * spanR
+          let pz = center[2] + dz * spanR
+          // Pull spawns that land inside an intact building wall back toward the open blast center (#332).
+          let under = floorAt(px, pz)
+          if (under > center[1] + 6) {
+            for (let shrink = 0.6; shrink >= 0; shrink -= 0.3) {
+              const tx = center[0] + dx * spanR * shrink
+              const tz = center[2] + dz * spanR * shrink
+              const tu = floorAt(tx, tz)
+              if (tu <= center[1] + 6) { px = tx; pz = tz; under = tu; break }
+            }
+          }
           const py = Math.max((under <= center[1] + 6 ? under : groundY) + maxExt + 0.5, center[1] + Math.abs(dy) * spanR)
-          const pz = center[2] + dz * spanR
 
           // Random unit quaternion.
           let qx = R() * 2 - 1, qy = R() * 2 - 1, qz = R() * 2 - 1, qw = R() * 2 - 1
@@ -1447,6 +1644,10 @@ export async function createAvbdRubble(
     },
     step(encoder, dt) {
       if (highWater === 0) return
+      if (slabDirty !== 0) {
+        for (let k = 0; k < SLABS; k++) if ((slabDirty & (1 << k)) !== 0 && live(k)) fillSlabTile(k)
+        slabDirty = 0
+      }
       // Time stopped stops it; slowed, it is stepped once 1/240 s is owed, by what is owed (#332).
       if (dt > 0) owed += dt
       if (owed < 1 / 240) return

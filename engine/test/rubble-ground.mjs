@@ -1,6 +1,10 @@
 // The GPU rubble (#332, page/avbd-rubble.ts) on the ground under it, in headless Chrome's WebGPU, read back:
 //   - thrown on a hill (a 30% grade) and into a crater, each box comes to rest on the ground under itself, not on one
 //     flat floor;
+//   - real Wasm `rubble_tile` fills a 64 x 64 tile under 1 ms per blast (vs 5-17 ms via 4,096 `world_under` calls);
+//   - a fresh blast crater in the core drops rubble into the crater, and `refresh(box)` drops sleeping rubble when a
+//     crater opens beneath it later (Cleave / second blast);
+//   - boxes thrown against a tall building wall or low roof rest at its foot or on top of it, never inside it;
 //   - a box falling at 150 cells/s onto another stops on it, and one falling onto the ground bounces a little;
 //   - a box lying flat on another stays flat and where it is, and both fall asleep;
 //   - time stopped (a step of 0 s) moves nothing;
@@ -88,6 +92,113 @@ try {
       rubble.dispose()
     }
 
+    // 1b. Walls: boxes thrown directly at a tall building wall (x >= 20, y = 200) must bounce off and rest at its foot
+    //     on the street (y = 10) without vanishing or entering the wall; against a low roof (x >= 16, y = 24), all
+    //     boxes must survive and rest either at its foot or on its roof, never inside.
+    {
+      const wallFloor = (x) => (x >= 20 ? 200 : 10)
+      const rubble = await createAvbdRubble(device, 'rgba16float', undefined, (x) => wallFloor(x))
+      rubble.spawnBurst([12, 16, 0], 4, 10, 10, [0.5, 0.45, 0.4], { seed: 11 })
+      place(rubble, Array.from({ length: 10 }, (_, k) => ({ pos: [12, 14, (k - 4.5) * 6], half: [1.5, 1.2, 1.5], vel: [55, 10, 0] })))
+      await run(rubble, 240, 1 / 60, 10)
+      const bs = (await bodiesOf(rubble, 10)).filter((b) => b.alive)
+      const inside = bs.filter((b) => b.pos[0] > 20 && b.pos[1] < 190).length
+      const atFoot = bs.filter((b) => b.pos[0] >= 4 && b.pos[0] <= 20 && Math.abs(Math.min(...corners(b).map((c) => c[1] - 10))) <= 2.0).length
+      out.wall = { alive: bs.length, inside, atFoot }
+      rubble.dispose()
+    }
+    {
+      const roofFloor = (x) => (x >= 16 ? 24 : 10)
+      const rubble = await createAvbdRubble(device, 'rgba16float', undefined, (x) => roofFloor(x))
+      const n = rubble.spawnBurst([8, 18, 0], 6, 160, 10, [0.5, 0.45, 0.4], { seed: 13, speedScale: 1.1 })
+      await run(rubble, 300, 1 / 60, 10)
+      const bs = (await bodiesOf(rubble, n)).filter((b) => b.alive)
+      const inside = bs.filter((b) => b.pos[0] > 17 && b.pos[1] < 22).length
+      const onRoof = bs.filter((b) => b.pos[0] >= 16 && b.pos[1] >= 22 && Math.abs(Math.min(...corners(b).map((c) => c[1] - 24))) <= 2.5).length
+      const onStreet = bs.filter((b) => b.pos[0] < 16 && Math.abs(Math.min(...corners(b).map((c) => c[1] - 10))) <= 2.5).length
+      out.roof = { n, alive: bs.length, inside, onRoof, onStreet }
+      rubble.dispose()
+    }
+
+    // 1c. Real Wasm core: ground fill speed (< 1 ms per blast across fresh sectors on /city slope with fresh crater),
+    //     fresh crater landing, and `refresh(box)` waking & dropping sleeping boxes when a crater opens beneath them.
+    {
+      const { instance } = await WebAssembly.instantiateStreaming(fetch('/page/core.wasm'), {})
+      const core = instance.exports
+      const tellBlast = (x, y, z, r) => {
+        const words = new Int32Array([0, x, y, z, r, 0])
+        const room = core.edits_room(words.length)
+        new Int32Array(core.memory.buffer, room, words.length).set(words)
+        core.world_edit(-1)
+      }
+      const fillTile = (x0, z0, step, n, fromY, dst) => {
+        const ptr = core.rubble_tile(x0, z0, step, n, fromY, 96, 64)
+        dst.set(new Float32Array(core.memory.buffer, ptr, n * n))
+      }
+      const cx = 60, cz = 1820
+      const gy = core.ground_at(cx, cz)
+      // Timing: warm up Wasm/JS tiers, then time 5 fresh-crater bursts stepping across fresh sectors down the slope.
+      const rubble = await createAvbdRubble(device, 'rgba16float', undefined, { fillTile })
+      rubble.spawnBurst([cx, gy + 4, cz], 16, 160, gy, [0.5, 0.45, 0.4], { seed: 21 })
+      rubble.spawnBurst([cx + 20, core.ground_at(cx + 20, cz) + 4, cz], 16, 160, gy, [0.5, 0.45, 0.4], { seed: 22 })
+      const times = []
+      for (let k = 0; k < 5; k++) {
+        const bx = cx + (k + 1) * 64, bz = cz + (k + 1) * 64, bg = core.ground_at(bx, bz)
+        tellBlast(bx, bg, bz, 22)
+        const t0 = performance.now()
+        rubble.spawnBurst([bx, bg + 4, bz], 16, 160, bg, [0.5, 0.45, 0.4], { seed: 30 + k })
+        times.push(performance.now() - t0)
+      }
+      times.sort((a, b) => a - b)
+      const sectorsBuilt = core.core_mem_stat(6)
+      rubble.dispose()
+
+      // Fresh crater in play: core already holds the blast edit when spawnBurst runs -> boxes settle inside the crater.
+      core.world_forget()
+      const cx2 = 1280 + 70, cz2 = 800 + 70 // flat street crossing
+      const gy2 = core.ground_at(cx2, cz2)
+      tellBlast(cx2, gy2, cz2, 22)
+      const rCrater = await createAvbdRubble(device, 'rgba16float', undefined, { fillTile })
+      const nc = rCrater.spawnBurst([cx2, gy2 + 4, cz2], 12, 160, gy2, [0.5, 0.45, 0.4], { seed: 41, speedScale: 0.45 })
+      await run(rCrater, 240, 1 / 60, gy2)
+      const cBodies = (await bodiesOf(rCrater, nc)).filter((b) => b.alive && Math.hypot(b.pos[0] - cx2, b.pos[2] - cz2) <= 14)
+      const inCrater = cBodies.filter((b) => Math.min(...corners(b).map((c) => c[1])) < gy2 - 3).length
+      const hoveringCrater = cBodies.filter((b) => Math.min(...corners(b).map((c) => c[1])) > gy2 - 1).length
+      rCrater.dispose()
+
+      // Refresh after deferred edit (Cleave cut or second blast under sleeping rubble).
+      core.world_forget()
+      const rRef = await createAvbdRubble(device, 'rgba16float', undefined, { fillTile })
+      rRef.spawnBurst([cx2, gy2 + 4, cz2], 4, 8, gy2, undefined, { seed: 42 })
+      place(rRef, [
+        { pos: [cx2 - 2, gy2 + 2.5, cz2], half: [1.5, 1.0, 1.5] },
+        { pos: [cx2 + 2, gy2 + 2.5, cz2], half: [1.5, 1.0, 1.5] },
+        { pos: [cx2, gy2 + 2.5, cz2 - 2], half: [1.5, 1.0, 1.5] },
+        { pos: [cx2, gy2 + 2.5, cz2 + 2], half: [1.5, 1.0, 1.5] },
+      ])
+      await run(rRef, 120, 1 / 60, gy2) // settle & sleep on intact street
+      const beforeSleep = (await bodiesOf(rRef, 4)).map((b) => ({ y: b.pos[1], sleep: b.sleep }))
+      tellBlast(cx2, gy2, cz2, 22)
+      rRef.refresh([cx2 - 60, gy2 - 60, cz2 - 60, cx2 + 60, gy2 + 60, cz2 + 60])
+      await run(rRef, 180, 1 / 60, gy2)
+      const afterDrop = (await bodiesOf(rRef, 4)).map((b) => b.pos[1])
+      rRef.dispose()
+      core.world_forget()
+
+      out.core = {
+        medianMs: times[2],
+        maxMs: times[4],
+        sectorsBuilt,
+        craterNear: cBodies.length,
+        inCrater,
+        hoveringCrater,
+        beforeY: Math.min(...beforeSleep.map((b) => b.y)),
+        beforeSleepMin: Math.min(...beforeSleep.map((b) => b.sleep)),
+        afterDropMax: Math.max(...afterDrop),
+        gy2,
+      }
+    }
+
     // 2. A fast fall onto a box, and onto the ground; 3. a box lying flat on another; 4. time stopped.
     {
       const rubble = await createAvbdRubble(device, 'rgba16float')
@@ -129,6 +240,16 @@ try {
     check(r.sunk === 0 && r.onGround >= r.n * 0.5 && r.hovering <= r.n * 0.05,
       `${name}: boxes rest on the ground under themselves: ${r.onGround} of ${r.n} on it, ${r.sunk} sunk into it, ${r.hovering} above it (piled or hovering)`)
   }
+  check(result.wall.alive === 10 && result.wall.inside === 0 && result.wall.atFoot >= 9,
+    `wall: boxes thrown at a tall building bounce off and rest at its foot, not inside: ${result.wall.alive}/10 alive, ${result.wall.inside} inside, ${result.wall.atFoot} at foot`)
+  check(result.roof.alive === result.roof.n && result.roof.inside === 0 && result.roof.onRoof >= 5 && result.roof.onStreet >= 20,
+    `roof: boxes thrown at a low building all survive at its foot or on its roof, not inside: ${result.roof.alive}/${result.roof.n} alive, ${result.roof.inside} inside, ${result.roof.onRoof} on roof, ${result.roof.onStreet} on street`)
+  check(result.core.medianMs < 1.0 && result.core.sectorsBuilt === 0,
+    `rubble_tile speed: median ${result.core.medianMs.toFixed(2)} ms (max ${result.core.maxMs.toFixed(2)} ms, limit < 1.0 ms), ${result.core.sectorsBuilt} sectors built`)
+  check(result.core.craterNear >= 10 && result.core.inCrater >= result.core.craterNear * 0.7 && result.core.hoveringCrater <= 2,
+    `live crater: ${result.core.inCrater} of ${result.core.craterNear} near-center boxes landed inside crater, ${result.core.hoveringCrater} hovering`)
+  check(result.core.beforeSleepMin > 0.3 && result.core.afterDropMax < result.core.gy2 - 5,
+    `crater refresh: sleepers (sleep ${result.core.beforeSleepMin.toFixed(2)}, y ${result.core.beforeY.toFixed(1)}) woke and dropped into new crater (max y ${result.core.afterDropMax.toFixed(1)} vs street ${result.core.gy2})`)
   check(result.fast.topY > result.fast.underY + 1.5, `a box falling at 150 cells/s stops on the one under it: y ${result.fast.topY.toFixed(2)} over ${result.fast.underY.toFixed(2)}`)
   check(result.fast.bounce > 5, `a box falling at 150 cells/s onto the ground bounces: up to ${result.fast.bounce.toFixed(1)} cells/s`)
   check(result.stack.tilt < 3 && result.stack.drift < 0.5 && result.stack.y > 12.5,
