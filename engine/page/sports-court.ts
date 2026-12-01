@@ -1494,8 +1494,8 @@ export class TennisCourtController {
       }
 
       if (imp.kind === 'net-tape' || imp.kind === 'net-mesh') {
-        // Emit one event and one sound per contact episode with the net; rolling over or resting
-        // on the tape must not fire repeated events until the ball separates from the net.
+        // Emit one event and one sound per contact with the net; same-tick sub-contacts and
+        // resting/rolling contact do not re-fire until the ball physically separates into free flight.
         if (!this.inNetContact) {
           this.inNetContact = true
           const part: 'tape' | 'mesh' = imp.kind === 'net-tape' ? 'tape' : 'mesh'
@@ -1596,15 +1596,24 @@ export class TennisCourtController {
     const afterCourt = this.frame.toCourtPos(after.pos)
     this.checkNetCrossing(cursorZ, afterCourt[2])
     if (this.inNetContact) {
-      const netSep = 2.5
+      // Clear the latch once the ball separates by > 1.5 mm from both the tape capsule and the
+      // mesh slab so genuine airborne tape bounces each emit an event while resting/rolling stays quiet.
+      const netSep = 0.015
       const tapeR = ITF_COURT.netTapeRadius + BALL_RADIUS_CELLS
-      const sideFrac = Math.min(1, Math.abs(afterCourt[0]) / ITF_COURT.netHalfSpan)
+      const meshR = ITF_COURT.netMeshHalfThick + BALL_RADIUS_CELLS
+      const absX = Math.abs(afterCourt[0])
+      const absZ = Math.abs(afterCourt[2])
+      const sideFrac = Math.min(1, absX / ITF_COURT.netHalfSpan)
       const netTopY =
         ITF_COURT.netCenterHeight + (ITF_COURT.netPostHeight - ITF_COURT.netCenterHeight) * sideFrac
+      const tapeClear = Math.hypot(afterCourt[1] - netTopY, absZ) - tapeR
+      const meshClear =
+        afterCourt[1] <= netTopY
+          ? Math.max(absZ - meshR, absX - (ITF_COURT.netHalfSpan + BALL_RADIUS_CELLS))
+          : Math.max(afterCourt[1] - netTopY, absZ - meshR)
       if (
-        Math.abs(afterCourt[2]) > netSep ||
-        Math.abs(afterCourt[0]) > ITF_COURT.netHalfSpan + netSep ||
-        afterCourt[1] > netTopY + tapeR + netSep
+        absX > ITF_COURT.netHalfSpan + tapeR + netSep ||
+        (tapeClear > netSep && meshClear > netSep)
       ) {
         this.inNetContact = false
       }

@@ -1666,6 +1666,8 @@ pub fn step_ball_tick(
     mut impacts: Option<&mut Vec<ImpactEvent>>,
 ) {
     let inv_sub = 1.0 / (SUBSTEPS as f32);
+    // At most one racket contact may apply to a ball within a single 120 Hz tick.
+    let mut racket_hit_applied = false;
 
     for sub_idx in 0..SUBSTEPS {
         let u0 = (sub_idx as f32) * inv_sub;
@@ -1692,7 +1694,7 @@ pub fn step_ball_tick(
             if use_voxels {
                 sweep_voxels(p0, d, ball.spec.radius, voxel_surface, &mut solid, &mut best);
             }
-            if !rackets.is_empty() {
+            if !racket_hit_applied && !rackets.is_empty() {
                 let ru0 = u0 + frac_elapsed * inv_sub;
                 let ru1 = u1;
                 for (ridx, swing) in rackets.iter().enumerate() {
@@ -1716,6 +1718,9 @@ pub fn step_ball_tick(
                 ball.pos = add(p0, d);
                 break;
             };
+            if hit.kind == ImpactKind::Racket {
+                racket_hit_applied = true;
+            }
 
             // Advance to exact surface-projected TOI and depenetrate slightly along contact normal.
             let toi_pos = add(add(p0, scale(d, hit.t)), scale(hit.normal, hit.penetration));
@@ -2045,44 +2050,47 @@ pub struct BallHit {
     pub sweet_spot_offset: f32,
 }
 
+/// Applies at most one direct `BallHit` (the first queued for `ball_id`) on the current tick.
+/// Returns `true` if a direct hit applied so swept racket contacts are suppressed on this ball
+/// for the remainder of the tick.
 fn apply_ball_hits(
     ball_id: u32,
     ball: &mut SportsBall,
     hits: &[BallHit],
-    mut impacts: Option<&mut Vec<ImpactEvent>>,
-) {
-    for (hit_idx, hit) in hits.iter().enumerate() {
-        if hit.ball_id != ball_id {
-            continue;
-        }
-        let v_before = ball.vel;
-        ball.vel = [
-            flush_subnormal(hit.vel[0]),
-            flush_subnormal(hit.vel[1]),
-            flush_subnormal(hit.vel[2]),
-        ];
-        ball.spin = [
-            flush_subnormal(hit.spin[0]),
-            flush_subnormal(hit.spin[1]),
-            flush_subnormal(hit.spin[2]),
-        ];
-        if let Some(ref mut log) = impacts {
-            let dv = sub(ball.vel, v_before);
-            let dv_mag = safe_len(dv);
-            let normal = normalize_or(dv, [0.0, 0.0, 1.0]);
-            log.push(ImpactEvent {
-                kind: ImpactKind::Racket,
-                pos: ball.pos,
-                normal,
-                speed_in: dv_mag,
-                dv_mag,
-                sweet_spot_offset: hit.sweet_spot_offset.clamp(0.0, 1.0),
-                racket_idx: -(hit_idx as i32 + 2),
-                vel_after: ball.vel,
-                spin_after: ball.spin,
-            });
-        }
+    impacts: Option<&mut Vec<ImpactEvent>>,
+) -> bool {
+    let Some(hit) = hits.iter().find(|h| h.ball_id == ball_id) else {
+        return false;
+    };
+    let v_before = ball.vel;
+    ball.vel = [
+        flush_subnormal(hit.vel[0]),
+        flush_subnormal(hit.vel[1]),
+        flush_subnormal(hit.vel[2]),
+    ];
+    ball.spin = [
+        flush_subnormal(hit.spin[0]),
+        flush_subnormal(hit.spin[1]),
+        flush_subnormal(hit.spin[2]),
+    ];
+    if let Some(log) = impacts {
+        let dv = sub(ball.vel, v_before);
+        let dv_mag = safe_len(dv);
+        let normal = normalize_or(dv, [0.0, 0.0, 1.0]);
+        log.push(ImpactEvent {
+            kind: ImpactKind::Racket,
+            pos: ball.pos,
+            normal,
+            speed_in: dv_mag,
+            dv_mag,
+            sweet_spot_offset: hit.sweet_spot_offset.clamp(0.0, 1.0),
+            // Per-ball direct-hit index is always 0 (at most one hit per ball per tick).
+            racket_idx: -2,
+            vel_after: ball.vel,
+            spin_after: ball.spin,
+        });
     }
+    true
 }
 
 /// Per-tick input stored in `SportsWorld`'s rollback ring (records every swept racket swing and
@@ -2408,26 +2416,27 @@ impl SportsWorld {
             for bi in 0..self.balls.len() {
                 tick_impacts.clear();
                 let ball_id = self.balls[bi].id;
-                apply_ball_hits(ball_id, &mut self.balls[bi].ball, hits, Some(&mut tick_impacts));
+                let direct_hit = apply_ball_hits(ball_id, &mut self.balls[bi].ball, hits, Some(&mut tick_impacts));
+                let tick_rackets: &[RacketSwing] = if direct_hit { &[] } else { rackets };
                 step_ball_tick(
                     &mut self.balls[bi].ball,
                     court.as_ref(),
-                    rackets,
+                    tick_rackets,
                     surf,
                     &mut solid,
                     use_voxels,
                     Some(&mut tick_impacts),
                 );
-                let ball_hits: Vec<BallHit> = if hits.is_empty() {
-                    Vec::new()
+                let ball_hits: Vec<BallHit> = if direct_hit {
+                    hits.iter().copied().find(|h| h.ball_id == ball_id).into_iter().collect()
                 } else {
-                    hits.iter().copied().filter(|h| h.ball_id == ball_id).collect()
+                    Vec::new()
                 };
                 let input = TickRacketInput {
-                    swings: if rackets.is_empty() {
+                    swings: if tick_rackets.is_empty() {
                         Vec::new()
                     } else {
-                        rackets.to_vec()
+                        tick_rackets.to_vec()
                     },
                     hits: ball_hits,
                 };
@@ -2495,12 +2504,13 @@ impl SportsWorld {
         let Some(entry) = self.balls.iter_mut().find(|e| e.id == id) else {
             return false;
         };
-        let ball_hits: Vec<BallHit> = hits.into_iter().filter(|h| h.ball_id == id).collect();
-        apply_ball_hits(id, &mut entry.ball, &ball_hits, None);
-        step_ball_tick(&mut entry.ball, court.as_ref(), &rackets, surf, &mut solid, use_voxels, None);
+        let ball_hits: Vec<BallHit> = hits.into_iter().find(|h| h.ball_id == id).into_iter().collect();
+        let direct_hit = apply_ball_hits(id, &mut entry.ball, &ball_hits, None);
+        let tick_rackets: &[RacketSwing] = if direct_hit { &[] } else { &rackets };
+        step_ball_tick(&mut entry.ball, court.as_ref(), tick_rackets, surf, &mut solid, use_voxels, None);
         let snap = entry.ball.snapshot(record_tick);
         let input = TickRacketInput {
-            swings: rackets,
+            swings: if direct_hit { Vec::new() } else { rackets },
             hits: ball_hits,
         };
         entry.ring.record(record_tick, input, snap);
@@ -2587,8 +2597,9 @@ impl SportsWorld {
             5e-2,
             5e-2,
             |b, _t, inp| {
-                apply_ball_hits(ball_id, b, &inp.hits, None);
-                step_ball_tick(b, court.as_ref(), &inp.swings, surf, &mut solid, use_voxels, None);
+                let direct_hit = apply_ball_hits(ball_id, b, &inp.hits, None);
+                let tick_rackets: &[RacketSwing] = if direct_hit { &[] } else { &inp.swings };
+                step_ball_tick(b, court.as_ref(), tick_rackets, surf, &mut solid, use_voxels, None);
             },
         );
         match res {
@@ -3597,6 +3608,87 @@ mod tests {
             w.step(120, false, |_| false);
             assert_eq!(w.impacts_count(), 0, "resting ball on net tape must emit 0 micro-impacts");
             assert_eq!(w.impacts_dropped(), 0);
+        }
+    }
+
+    /// 19. Round 3 F3: at most one hit applies to a ball per tick (direct + swept racket,
+    ///     two direct hits, and two swept rackets), deterministically across live step and rollback.
+    #[test]
+    fn single_hit_per_ball_per_tick() {
+        // Case A: Direct hit + swept racket in the same tick -> only the direct hit applies.
+        {
+            let mut w_combo = SportsWorld::new();
+            let mut w_ref = SportsWorld::new();
+            w_combo.set_court(CourtSurface::Hard, 0.0, 0.0, true);
+            w_ref.set_court(CourtSurface::Hard, 0.0, 0.0, true);
+
+            let id_c = w_combo.spawn([0.0, 30.0, -80.0], [0.0, 0.0, -100.0], [0.0; 3]);
+            let id_r = w_ref.spawn([0.0, 30.0, -80.0], [0.0, 0.0, -100.0], [0.0; 3]);
+            let hit = BallHit { ball_id: id_c, vel: [0.0, 40.0, 280.0], spin: [0.0; 3], sweet_spot_offset: 0.05 };
+            assert!(w_combo.queue_ball_hit(hit));
+            assert!(w_ref.queue_ball_hit(BallHit { ball_id: id_r, ..hit }));
+
+            // Swept racket face directly in front of the ball sweeping -Z.
+            let q = [0.0, 1.0, 0.0, 0.0]; // rotates +Z normal to -Z
+            let c0 = [0.0, 30.0, -80.0 + 0.335 + 0.08 + 0.3];
+            let c1 = [c0[0], c0[1], c0[2] - 0.8];
+            assert!(w_combo.queue_racket(RacketSwing {
+                prev: RacketPose { center: c0, quat: q },
+                curr: RacketPose { center: c1, quat: q },
+                spec: RacketSpec::TENNIS,
+            }));
+
+            w_combo.step(1, false, |_| false);
+            w_ref.step(1, false, |_| false);
+
+            assert_eq!(w_combo.impacts_count(), 1, "direct hit + swept racket must emit exactly 1 impact");
+            let words = unsafe { core::slice::from_raw_parts(w_combo.impacts_ptr(), IMPACT_STRIDE) };
+            assert_eq!(words[2], ImpactKind::Racket as u32);
+            assert_eq!(words[3] as i32, -2);
+            assert_eq!(w_combo.balls[0].ball.pos, w_ref.balls[0].ball.pos);
+            assert_eq!(w_combo.balls[0].ball.vel, w_ref.balls[0].ball.vel);
+            assert!(w_combo.balls[0].ball.vel[2] > 270.0, "swept racket must not overwrite direct hit velocity");
+        }
+
+        // Case B: Two direct hits on the same ball in the same tick -> first wins deterministically.
+        {
+            let mut w = SportsWorld::new();
+            let mut w_ref = SportsWorld::new();
+            w.set_court(CourtSurface::Hard, 0.0, 0.0, true);
+            w_ref.set_court(CourtSurface::Hard, 0.0, 0.0, true);
+
+            let id = w.spawn([0.0, 30.0, -60.0], [0.0, 0.0, -100.0], [0.0; 3]);
+            let id_r = w_ref.spawn([0.0, 30.0, -60.0], [0.0, 0.0, -100.0], [0.0; 3]);
+            let first = BallHit { ball_id: id, vel: [0.0, 40.0, 280.0], spin: [100.0, 0.0, 0.0], sweet_spot_offset: 0.05 };
+            let second = BallHit { ball_id: id, vel: [50.0, 40.0, 280.0], spin: [-50.0, 0.0, 0.0], sweet_spot_offset: 0.4 };
+            assert!(w.queue_ball_hit(first));
+            assert!(w.queue_ball_hit(second));
+            assert!(w_ref.queue_ball_hit(BallHit { ball_id: id_r, ..first }));
+
+            w.step(1, false, |_| false);
+            w_ref.step(1, false, |_| false);
+
+            assert_eq!(w.impacts_count(), 1, "two direct hits in same tick must emit exactly 1 impact");
+            let words = unsafe { core::slice::from_raw_parts(w.impacts_ptr(), IMPACT_STRIDE) };
+            assert_eq!(words[3] as i32, -2);
+            assert_eq!(w.balls[0].ball.pos, w_ref.balls[0].ball.pos);
+            assert_eq!(w.balls[0].ball.vel, w_ref.balls[0].ball.vel);
+            assert_eq!(w.balls[0].ball.spin, w_ref.balls[0].ball.spin);
+        }
+
+        // Case C: Multi-ball direct hits each get per-ball racket_idx = -2 (also fixes F7).
+        {
+            let mut w = SportsWorld::new();
+            w.set_court(CourtSurface::Hard, 0.0, 0.0, true);
+            let b1 = w.spawn([-10.0, 30.0, -60.0], [0.0, 0.0, -100.0], [0.0; 3]);
+            let b2 = w.spawn([10.0, 30.0, -60.0], [0.0, 0.0, -100.0], [0.0; 3]);
+            assert!(w.queue_ball_hit(BallHit { ball_id: b1, vel: [0.0, 40.0, 280.0], spin: [0.0; 3], sweet_spot_offset: 0.05 }));
+            assert!(w.queue_ball_hit(BallHit { ball_id: b2, vel: [0.0, 40.0, 260.0], spin: [0.0; 3], sweet_spot_offset: 0.05 }));
+            w.step(1, false, |_| false);
+            assert_eq!(w.impacts_count(), 2);
+            let words = unsafe { core::slice::from_raw_parts(w.impacts_ptr(), 2 * IMPACT_STRIDE) };
+            assert_eq!(words[3] as i32, -2);
+            assert_eq!(words[IMPACT_STRIDE + 3] as i32, -2);
         }
     }
 }

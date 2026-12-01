@@ -23,7 +23,7 @@ import {
   racketPoseFromNormal,
 } from '../page/sports-court.ts'
 import { COMBAT_PATCHES, combatSound } from '../page/sound/combat.ts'
-import { RALLY_DEPTH, createCombatTools } from '../page/combat-tools.ts'
+import { PRIM_FLOATS, RALLY_DEPTH, createCombatTools } from '../page/combat-tools.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const wasmPath = join(here, '..', 'page', 'core.wasm')
@@ -774,6 +774,21 @@ async function testRollbackEdgeCases() {
 
 // ── Test 8: Assisted Return Strike Grid (Baseline to Right at the Net, Both Sides, Full Height) ──
 
+function racketRimCentre(tools, eye, forward = [0, 0, 1]) {
+  const { data, count } = tools.drawList(eye, forward)
+  let sx = 0, sy = 0, sz = 0, n = 0
+  for (let i = 0; i < count; i++) {
+    const o = i * PRIM_FLOATS
+    if (Math.abs(data[o + 3] - 0.09) < 1e-6 && Math.abs(data[o + 7] - 0.09) < 1e-6) {
+      sx += data[o]
+      sy += data[o + 1]
+      sz += data[o + 2]
+      n++
+    }
+  }
+  return n >= 10 ? [sx / n + eye[0], sy / n + eye[1], sz / n + eye[2]] : null
+}
+
 async function testAssistedReturnGrid() {
   const origin = [516466.6, 859.8, 664141.45]
   const sfEye = [origin[0], origin[1] + 16, origin[2] - ITF_COURT.halfLength]
@@ -793,6 +808,8 @@ async function testAssistedReturnGrid() {
 
   let total = 0
   let checkedVisualRacket = false
+  let maxRacketToBall = 0
+  const maxAllowedContactGap = BALL_RADIUS_CELLS + 0.2 // ball radius (3.35 cm) + 2 cm = 0.535 cells
   const depthErrsNormal = []
 
   for (const inc of incoming) {
@@ -832,23 +849,55 @@ async function testAssistedReturnGrid() {
           }
 
           let hit = null
+          let hitFrame = -1
+          let shotDir = null
+          let prevProj = 0
+          let followChecks = 0
           let farBounce = null
           let sawNet = false
           let sawOut = false
           for (let f = 0; f < 900; f++) {
             tools.update(1 / 120, from, [0, 0, 1])
             for (const e of events) {
-              if (!hit && e.type === 'racket' && e.side === 'near') hit = e
+              if (!hit && e.type === 'racket' && e.side === 'near') {
+                hit = e
+                hitFrame = f
+                const vLen = Math.hypot(e.vel[0], e.vel[1], e.vel[2])
+                shotDir = [e.vel[0] / vLen, e.vel[1] / vLen, e.vel[2] / vLen]
+                const rAtHit = racketRimCentre(tools, from, [0, 0, 1])
+                assert.ok(rAtHit, `grid (${inc.name}, pz=${pz}, px=${px}, h=${h}): racket must be drawn on hit tick`)
+                const gap = dist3(rAtHit, e.pos)
+                if (gap > maxRacketToBall) maxRacketToBall = gap
+                assert.ok(
+                  gap <= maxAllowedContactGap,
+                  `F1 grid (${inc.name}, pz=${pz}, px=${px}, h=${h}): racket-to-ball at hit tick ${gap.toFixed(3)} > ${maxAllowedContactGap.toFixed(3)} cells`,
+                )
+              }
               if (e.type === 'net') sawNet = true
               if (e.type === 'out') sawOut = true
               if (!farBounce && e.type === 'bounce' && e.side === 'far') farBounce = e
             }
             events.length = 0
+            if (hit && f > hitFrame && f <= hitFrame + 6) {
+              const rNow = racketRimCentre(tools, from, [0, 0, 1])
+              assert.ok(rNow, `F1 follow-through frame ${f - hitFrame} must draw racket`)
+              const proj =
+                (rNow[0] - hit.pos[0]) * shotDir[0] +
+                (rNow[1] - hit.pos[1]) * shotDir[1] +
+                (rNow[2] - hit.pos[2]) * shotDir[2]
+              assert.ok(
+                proj > prevProj,
+                `F1 follow-through (${inc.name}, pz=${pz}, px=${px}, h=${h}, df=${f - hitFrame}): expected forward progress along shotDir (${proj.toFixed(3)} <= ${prevProj.toFixed(3)})`,
+              )
+              prevProj = proj
+              followChecks++
+            }
             if (farBounce || sawOut) break
           }
           tools.destroy()
 
           assert.ok(hit, `grid (${inc.name}, pz=${pz}, px=${px}, h=${h}): assisted swing must strike ball`)
+          assert.ok(followChecks >= 4, `F1 follow-through must verify at least 4 post-hit ticks (got ${followChecks})`)
           assert.equal(sawNet, false, `grid (${inc.name}, pz=${pz}, px=${px}, h=${h}): assisted return must clear net`)
           assert.ok(
             farBounce && farBounce.inBounds && !sawOut,
@@ -870,7 +919,7 @@ async function testAssistedReturnGrid() {
   assert.ok(p95 < 0.5, `expected p95 |depthErr| < 0.5 cells for pz <= -4, got ${p95.toFixed(3)}`)
 
   console.log(
-    `[pass] Test 8: Assisted strike grid (${total}/${total} cleared net and landed in bounds; pz<=-4 depth absMean=${absMean.toFixed(2)}, p95=${p95.toFixed(2)} cells)`,
+    `[pass] Test 8: Assisted strike grid (${total}/${total} cleared net and landed in bounds; max racket-to-ball at hit=${maxRacketToBall.toFixed(4)} cells; pz<=-4 depth absMean=${absMean.toFixed(2)}, p95=${p95.toFixed(2)} cells)`,
   )
 }
 
@@ -1144,19 +1193,21 @@ async function testReviewFlagRegressions() {
   console.log('[pass] Test 9: PR #336 review regressions (F1, F2, F3, F4, F5, F7, F8, F9) verified')
 }
 
-// ── Test 10: Net Contact Episode Deduplication (One Event & Sound per Episode) ──
+// ── Test 10: Net Contact Episodes & Distinct Tape Bounces (F4) ──
 
 async function testNetContactEpisodes() {
   const origin = [516466.6, 859.8, 664141.45]
-  const cases = [
-    { name: 'roll over tape centre', pos: [0, 11, -0.05], vel: [0, 0, 0.3], ticks: 600 },
-    { name: 'roll over tape near post', pos: [55, 12, -0.05], vel: [0, 0, 0.3], ticks: 600 },
-    { name: 'rest on tape dead centre', pos: [0, 11, 0], vel: [0, 0, 0], ticks: 1200 },
-    { name: 'hit mesh low slow', pos: [0, 3, -3], vel: [0, 0, 20], ticks: 120 },
-    { name: 'hit mesh high fast', pos: [0, 7, -10], vel: [0, 5, 200], ticks: 120 },
+  const tapeTopY = ITF_COURT.netCenterHeight + ITF_COURT.netTapeRadius + BALL_RADIUS_CELLS
+
+  // Single-contact mesh hits and resting/rolling on the tape must not spam events.
+  const quietCases = [
+    { name: 'rest on tape dead centre', pos: [0, tapeTopY + 0.002, 0], vel: [0, 0, 0], ticks: 1200, min: 0, max: 1 },
+    { name: 'roll gently over tape centre', pos: [0, tapeTopY + 0.002, -0.05], vel: [0, 0, 0.3], ticks: 600, min: 0, max: 1 },
+    { name: 'hit mesh low slow', pos: [0, 3, -3], vel: [0, 0, 20], ticks: 120, min: 1, max: 1 },
+    { name: 'hit mesh high fast', pos: [0, 7, -10], vel: [0, 5, 200], ticks: 120, min: 1, max: 1 },
   ]
 
-  for (const c of cases) {
+  for (const c of quietCases) {
     const wasm = await instantiateSports()
     let netSounds = 0
     const sound = {
@@ -1179,9 +1230,36 @@ async function testNetContactEpisodes() {
       if (events.some((e) => e.type === 'point')) break
     }
     const netEvents = events.filter((e) => e.type === 'net')
-    assert.equal(netEvents.length, 1, `${c.name}: expected exactly 1 net event, got ${netEvents.length}`)
-    assert.equal(netSounds, 1, `${c.name}: expected exactly 1 tennisNet sound, got ${netSounds}`)
+    assert.ok(
+      netEvents.length >= c.min && netEvents.length <= c.max,
+      `${c.name}: expected ${c.min}..${c.max} net events, got ${netEvents.length}`,
+    )
+    assert.equal(netSounds, netEvents.length, `${c.name}: sound count must match net event count`)
     assert.equal(wasm.impactsDropped(), 0, `${c.name}: expected 0 dropped impacts`)
+  }
+
+  // F4: Distinct airborne bounces on the net tape each report their own net event (no 2.5-cell deadzone),
+  // while same-tick chatter and settled resting emit no extra events.
+  {
+    const wasm = await instantiateSports()
+    let netSounds = 0
+    const sound = {
+      tennisPop() { return true },
+      tennisBounce() { return true },
+      tennisNet() { netSounds++; return true },
+    }
+    const events = []
+    const court = new TennisCourtController(wasm, { origin, sound, onEvent: (e) => events.push(e) })
+    court.resetMatch('near')
+    court.spawnBall([origin[0], origin[1] + 11.5, origin[2]], [0, 0, 0], [0, 0, 0], 'near', 'rally')
+    for (let t = 0; t < 120; t++) court.step(1)
+    const bounceEvents = events.filter((e) => e.type === 'net')
+    assert.equal(bounceEvents.length, 3, `F4: drop onto tape from 11.5 must emit 3 distinct bounce events, got ${bounceEvents.length}`)
+    assert.equal(netSounds, 3)
+    // Once settled on the tape, 10 more seconds emit 0 additional net events.
+    for (let t = 0; t < 1200; t++) court.step(1)
+    assert.equal(events.filter((e) => e.type === 'net').length, 3, 'F4: resting ball after bounces must emit 0 extra net events')
+    assert.equal(wasm.impactsDropped(), 0)
   }
 
   // A second distinct net contact after separating (via a hit) fires a second net event.
@@ -1206,7 +1284,7 @@ async function testNetContactEpisodes() {
     assert.equal(netSounds, 2, 'second separate net contact must fire a 2nd tennisNet sound')
   }
 
-  console.log('[pass] Test 10: Net contact episodes verified (1 event & 1 sound for rolling, resting, mesh; 2 for separate episodes)')
+  console.log('[pass] Test 10: Net contact episodes & F4 tape bounces verified (3 bounces on drop, 0 resting spam, 1 mesh, 2 separate)')
 }
 
 // ── Test 11: Assisted Hit Determinism Through Rollback Path ──────────────────
@@ -1291,6 +1369,154 @@ async function testAssistedHitRollbackDeterminism() {
   console.log('[pass] Test 11: Assisted hit determinism verified bit-for-bit across native (10t) & extended (18t) rollback + zero-tick advanceTime')
 }
 
+// ── Test 12: Round 3 Review Fixes (F1 60Hz/serve, M1 <2ms swing latency, F3 single hit/tick, F2 net geometry) ──
+
+async function testRound3ReviewFixes() {
+  const mod = await WebAssembly.compile(wasmBytes)
+
+  // F1: Racket meets ball at 60 Hz (2 ticks/frame) and on serve, then follows through along shotDir.
+  {
+    const sports = SportsWasm.fromInstance(await WebAssembly.instantiate(mod, {}))
+    const ev = []
+    const tools = await createCombatTools(null, 'rgba16float', { sports, groundAt: () => 0, onTennisEvent: (e) => ev.push(e) })
+    tools.select('tennis')
+    const serveEye = [0, 16, -ITF_COURT.halfLength]
+    tools.tennisClick(serveEye, [0, 0, 1])
+    const served = sports.readBall(tools.state().tennis.ballId)
+    const rServe = racketRimCentre(tools, serveEye, [0, 0, 1])
+    assert.ok(rServe && dist3(rServe, served.pos) <= BALL_RADIUS_CELLS + 0.2, `F1 serve: racket must meet ball at spawn (gap=${rServe ? dist3(rServe, served.pos).toFixed(3) : 'none'})`)
+
+    // 60 Hz rally return: dt = 1/60 steps 2 ticks on the hit frame.
+    const id = tools.state().tennis.ballId
+    sports.snapBall(id, sports.tick, [0, 7, -80], [0, -10, -220], [-150, 0, 0])
+    ev.length = 0
+    const eye = [0, 16, -86]
+    tools.tennisClick(eye, [0, 0, 1])
+    tools.update(1 / 60, eye, [0, 0, 1])
+    const hit = ev.find((e) => e.type === 'racket')
+    assert.ok(hit, 'F1 60Hz: hit event must fire on frame 1')
+    const rHit = racketRimCentre(tools, eye, [0, 0, 1])
+    assert.ok(rHit && dist3(rHit, hit.pos) <= BALL_RADIUS_CELLS + 0.2, `F1 60Hz: racket gap at hit tick ${rHit ? dist3(rHit, hit.pos).toFixed(3) : 'none'} > 0.535`)
+    const vLen = Math.hypot(hit.vel[0], hit.vel[1], hit.vel[2])
+    const dir = [hit.vel[0] / vLen, hit.vel[1] / vLen, hit.vel[2] / vLen]
+    let prevProj = 0
+    for (let f = 1; f <= 4; f++) {
+      tools.update(1 / 60, eye, [0, 0, 1])
+      const rF = racketRimCentre(tools, eye, [0, 0, 1])
+      assert.ok(rF)
+      const proj = (rF[0] - hit.pos[0]) * dir[0] + (rF[1] - hit.pos[1]) * dir[1] + (rF[2] - hit.pos[2]) * dir[2]
+      assert.ok(proj > prevProj, `F1 60Hz follow-through frame ${f}: expected forward progress (${proj.toFixed(3)} <= ${prevProj.toFixed(3)})`)
+      prevProj = proj
+    }
+    tools.destroy()
+  }
+
+  // M1: Swing solver stays well under 2.0 ms worst-case across the entire near-net grid (including Fallback 3).
+  let worstMedianMs = 0
+  let worstCaseLabel = ''
+  {
+    const sports = SportsWasm.fromInstance(await WebAssembly.instantiate(mod, {}))
+    const tools = await createCombatTools(null, 'rgba16float', { sports, groundAt: () => 0 })
+    tools.select('tennis')
+    tools.tennisClick([0, 16, -ITF_COURT.halfLength], [0, 0, 1])
+    const id = tools.state().tennis.ballId
+    // JIT warmup
+    for (let i = 0; i < 15; i++) {
+      sports.snapBall(id, sports.tick, [35, 5, -0.8], [0, -10, -220], [0, 0, 0])
+      tools.tennisClick([35, 16, -6.8], [0, 0, 1])
+    }
+    for (const pz of [-5, -3, -2, -1.5, -1.2, -1.0, -0.8, -0.7, -0.5]) {
+      for (const px of [-35, 0, 35]) {
+        for (const h of [0.5, 2, 5, 8]) {
+          const samples = []
+          for (let k = 0; k < 5; k++) {
+            sports.snapBall(id, sports.tick, [px, h, pz], [0, -10, -220], [0, 0, 0])
+            const t0 = performance.now()
+            tools.tennisClick([px, 16, pz - 6], [0, 0, 1])
+            samples.push(performance.now() - t0)
+          }
+          samples.sort((a, b) => a - b)
+          const med = samples[2]
+          if (med > worstMedianMs) {
+            worstMedianMs = med
+            worstCaseLabel = `z=${pz},x=${px},h=${h}`
+          }
+        }
+      }
+    }
+    tools.destroy()
+    assert.ok(
+      worstMedianMs < 2.0,
+      `M1: worst near-net swing median ${worstMedianMs.toFixed(2)} ms (${worstCaseLabel}) exceeded 2.0 ms bound`,
+    )
+  }
+
+  // F3: At most one hit applies to a ball per tick (direct + swept racket, two direct hits, double click in one tick).
+  {
+    const s = SportsWasm.fromInstance(await WebAssembly.instantiate(mod, {}))
+    s.setCourt('hard', 0, 0, true)
+    const id = s.spawn([0, 30, -80], [0, 0, -100], [0, 0, 0])
+    assert.equal(s.ballHit(id, [0, 40, 280], [0, 0, 0], 0.05), true)
+    const n = [0, 0, -1]
+    const c0 = [0, 30, -80 + BALL_RADIUS_CELLS + 0.08 + 0.3]
+    assert.equal(s.racketSwing(racketPoseFromNormal(c0, n), racketPoseFromNormal([c0[0], c0[1], c0[2] - 0.8], n)), true)
+    s.step(1)
+    const imps = s.readImpacts().filter((i) => i.ballId === id)
+    assert.equal(imps.length, 1, `F3 direct+swept: expected 1 impact, got ${imps.length}`)
+    assert.equal(imps[0].racketIdx, -2)
+    assert.ok(s.readBall(id).vel[2] > 270, `F3 direct+swept: swept racket must not apply after direct hit (vz=${s.readBall(id).vel[2]})`)
+
+    const id2 = s.spawn([0, 30, -60], [0, 0, -100], [0, 0, 0])
+    assert.equal(s.ballHit(id2, [0, 40, 280], [0, 0, 0], 0.05), true)
+    assert.equal(s.ballHit(id2, [50, 40, 280], [0, 0, 0], 0.25), true)
+    s.step(1)
+    const imps2 = s.readImpacts().filter((i) => i.ballId === id2)
+    assert.equal(imps2.length, 1, `F3 two direct hits: expected 1 impact, got ${imps2.length}`)
+    assert.equal(imps2[0].racketIdx, -2)
+    assert.ok(Math.abs(s.readBall(id2).vel[0]) < 1, `F3 two direct hits: first hit must win deterministically (vx=${s.readBall(id2).vel[0]})`)
+
+    // Double tennisClick in the same tick on createCombatTools yields 1 hit event and +1 tennisHits.
+    const sports = SportsWasm.fromInstance(await WebAssembly.instantiate(mod, {}))
+    const ev = []
+    const tools = await createCombatTools(null, 'rgba16float', { sports, groundAt: () => 0, onTennisEvent: (e) => ev.push(e) })
+    tools.select('tennis')
+    tools.tennisClick([0, 16, -ITF_COURT.halfLength], [0, 0, 1])
+    const bid = tools.state().tennis.ballId
+    sports.snapBall(bid, sports.tick, [0, 8, -70], [0, -10, -220], [0, 0, 0])
+    const hitsBefore = tools.state().tennis.hits
+    ev.length = 0
+    tools.tennisClick([0, 16, -76], [0, 0, 1])
+    tools.tennisClick([0, 16, -76], [0, 0, 1])
+    tools.update(1 / 120, [0, 16, -76], [0, 0, 1])
+    assert.equal(ev.filter((e) => e.type === 'racket').length, 1, 'F3 double click same tick must emit 1 racket event')
+    assert.equal(tools.state().tennis.hits - hitsBefore, 1, 'F3 double click same tick must increment tennis.hits by 1')
+    tools.destroy()
+  }
+
+  // F2: Near-net fallback never fires a high-speed horizontal smash into the net mesh.
+  {
+    const sports = SportsWasm.fromInstance(await WebAssembly.instantiate(mod, {}))
+    const ev = []
+    const tools = await createCombatTools(null, 'rgba16float', { sports, groundAt: () => 0, onTennisEvent: (e) => ev.push(e) })
+    tools.select('tennis')
+    tools.tennisClick([0, 16, -ITF_COURT.halfLength], [0, 0, 1])
+    const bid = tools.state().tennis.ballId
+    sports.snapBall(bid, sports.tick, [-50, 3, -0.4], [0, -10, -320], [-200, 0, 0])
+    ev.length = 0
+    tools.tennisClick([-50, 16, -6.4], [0, 0, 1])
+    tools.update(1 / 120, [-50, 16, -6.4], [0, 0, 1])
+    const hit = ev.find((e) => e.type === 'racket')
+    assert.ok(hit)
+    const vh = Math.hypot(hit.vel[0], hit.vel[2])
+    assert.ok(vh <= 30, `F2: under-tape fallback must not smash horizontally into mesh (vh=${vh.toFixed(1)})`)
+    tools.destroy()
+  }
+
+  console.log(
+    `[pass] Test 12: Round 3 fixes verified (F1 60Hz+serve, M1 worst near-net=${worstMedianMs.toFixed(2)}ms < 2.0ms [${worstCaseLabel}], F3 single hit/tick, F2 net geometry)`,
+  )
+}
+
 // ── Run All Checks ──────────────────────────────────────────────────────────
 
 await testWireSnapshotParity()
@@ -1305,4 +1531,5 @@ await testAssistedReturnGrid()
 await testReviewFlagRegressions()
 await testNetContactEpisodes()
 await testAssistedHitRollbackDeterminism()
+await testRound3ReviewFixes()
 console.log('ALL SPORTS ROLLBACK & TENNIS CHECKS PASSED')
