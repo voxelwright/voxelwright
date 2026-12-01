@@ -191,6 +191,52 @@ fn a_car_put_down_inside_another_comes_out_along_the_road() {
     }
 }
 
+/// Where each car of `a_car_put_down_inside_another_comes_out_along_the_road`'s scene ends, in the world's cells, with
+/// every place counted from `origin` all the way through.
+fn put_down_ends(moving: bool, origin: Origin) -> Vec<[f64; 3]> {
+    let mut bodies = Bodies::new();
+    bodies.fixed = true;
+    bodies.recentre_on(origin);
+    let low = level(&mut bodies);
+    let ahead = if moving { 15 } else { 33 };
+    let mut ids = vec![suv(&mut bodies, low), suv(&mut bodies, [low[0] + ahead + 56, low[1], low[2]])];
+    settle(&mut bodies, &ids);
+    let at = spot(&bodies, ids[0]);
+    if moving {
+        speed(&mut bodies, ids[0], [420.0, 0.0, 0.0]);
+    }
+    let woken = suv(&mut bodies, [low[0], low[1] + 60, low[2] + 200]);
+    assert!(bodies.place(woken, [at[0] + ahead as f32, at[1] + 1.0, at[2]], [0.0, 0.0, 0.0, 1.0]));
+    if moving {
+        assert!(bodies.kick(woken, [330.0, 6.0, 0.0]));
+    }
+    ids.insert(1, woken);
+    let (mut seen, mut streaks) = (Seen::default(), Vec::new());
+    watch(&mut bodies, &ids, 4.0, if moving { 1.0 } else { 0.0 }, 0.0, &mut seen, &mut streaks);
+    watch(&mut bodies, &ids, 3.0, 0.0, 0.0, &mut seen, &mut streaks);
+    assert_eq!(bodies.origin, origin, "the origin was held");
+    ids.iter().map(|&id| bodies.place_of(the(&bodies, id))).collect()
+}
+
+/// The scene of a car woken inside another ends the same wherever places are counted from (#321), the origin held
+/// at each of a row of cells through the cars' road and either side of it. Worked out from places counted from the
+/// origin, where two vehicles touch (hull.rs `meet`) was rounded to the step an `f32` keeps at the cars' distance
+/// from it: with the origin at x 760 to 840 or 1320 the woken car ended 86 cells out of its lane, and elsewhere in it.
+#[test]
+fn a_car_put_down_inside_another_ends_the_same_wherever_places_are_counted_from() {
+    let origins = [(0, 4055), (400, 4055), (720, 4055), (760, 4055), (800, 4055), (840, 4055), (1000, 4055), (1320, 4055), (800, 3600), (800, 3900), (800, 4300), (1320, 4500)];
+    for moving in [false, true] {
+        let first = put_down_ends(moving, Origin { x: origins[0].0, z: origins[0].1 });
+        for &(x, z) in &origins[1..] {
+            let ends = put_down_ends(moving, Origin { x, z });
+            for (car, (a, b)) in first.iter().zip(&ends).enumerate() {
+                let off = (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt();
+                assert!(off < 1.0, "moving {moving}: with the origin at ({x}, {z}) car {car} ends {off:.1} cells from where it ends with it at {:?}: {b:?} against {a:?}", origins[0]);
+            }
+        }
+    }
+}
+
 /// Struck other ways at 150 km/h: square in the side, half a car's width off its line, and two meeting nose to nose
 /// at 108 km/h each. However they meet, none passes into another and each drives away.
 #[test]
