@@ -33,8 +33,8 @@ Numbers are from opened sources in [../sources.md](../sources.md) unless marked 
    6 000, glass 3 000). Loads count cells, not kilograms: a steel cell and a wooden one weigh the same to a join.
    `AGAIN = 0`: a torn join lets go of all it carried; there is no re-routing, by the file's own account because
    asking again took houses forty rounds and dropped window panes. Integer throughout, "the same on every
-   machine". Time-sliced as a `SupportJob`, 50 000 operations per `advance`. Wide areas are asked in 4-cell
-   blocks (`BLOCK`, `far_loose`, `tall_far_loose`).
+   machine". Time-sliced as a `SupportJob`, 50 000 operations per `advance`. Wide areas are asked in blocks:
+   4 cells (`BLOCK`, `far_loose`), 8 for skyscraper collapse boxes (`TALL_BLOCK`, `tall_far_loose`).
 2. **Cells into bodies** (`Bodies::take`). Loose pieces leave the world as `Body::new`; crumbs become `DUST`. A
    piece over `APART = 24 000` cells that is not tall and thin is cut by `parts` into Voronoi cells with centres
    `PART = 48` cells apart (a room's width, so walls and floors fall as panels); centres come from `hash3` of
@@ -87,8 +87,9 @@ writing its own `atan2f`, and still "does not have roll-back determinism".
 
 What this asks of code:
 
-- Decisions that change the world's cells (support, Voronoi seeds, which cells a body leaves when it rests) stay
-  integer or come from `hash3`, and are made only in the world process in a shared world.
+- Decisions that change the world's cells are made only in the world process in a shared world. The support
+  rule and Voronoi seeds are exact; break triggers (`knock`, `HARD`), where a body rests and how it is cut along
+  the grid are float, so a page that decided them alone would disagree.
 - Float motion may differ between a page running alone and the world process; that is fine because only one is
   believed at a time.
 - Anything a page simulates by itself (`avbd-rubble.ts` with its flat ground at the eye's height and its own

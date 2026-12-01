@@ -2,7 +2,7 @@
 
 Read 2026-12-01 for #304. **Opened** means the text was read (PDFs extracted to text, web pages fetched raw and
 each quote matched against the page). **Snippet** means only a search summary was seen. **Recall** means textbook
-knowledge not re-read for this version. **Not found** means looked for and not reached. Quote only what is Opened;
+knowledge not re-read for this version. **Not found** means looked for and not reached; **Not searched** means no search was run this time. Quote only what is Opened;
 use no number from a Snippet or Recall line as a constant. Box2D and Jolt sources are their `main` and `master`
 branches on the date above and may move.
 
@@ -23,7 +23,7 @@ branches on the date above and may move.
 | [Jolt docs](https://jrouwe.github.io/JoltPhysics/) | Architecture: solver, sleeping, CCD | Snippet (page truncated by the fetcher; not used) |
 | PhysX 5.4.1 [Rigid Body Dynamics](https://nvidia-omniverse.github.io/PhysX/physx/5.4.1/docs/RigidBodyDynamics.html), [Advanced Collision Detection](https://nvidia-omniverse.github.io/PhysX/physx/5.4.1/docs/AdvancedCollisionDetection.html), [Best Practices](https://nvidia-omniverse.github.io/PhysX/physx/5.4.1/docs/BestPractices.html) | Sleep by kinetic energy over time; gyroscopic optional; TGS vs PGS friction; 4 position and 1 velocity iteration default; contact offset 0.02; speculative CCD limits; depenetration velocity; max angular velocity 7 then 100 | Opened |
 | Dirk Gregorius, *Robust Contact Creation for Physics Simulations*, GDC 2015, [PDF](https://media.steampowered.com/apps/valve/2015/DirkGregorius_Contacts.pdf) | Four-point manifolds; incremental vs one-shot; coherent features | Opened |
-| Dirk Gregorius, *The Separating Axis Test between Convex Polyhedra*, GDC 2013 | SAT | Not found |
+| Dirk Gregorius, *The Separating Axis Test between Convex Polyhedra*, GDC 2013 | SAT | Not searched |
 | David Baraff, *Physically Based Modeling: Rigid Body Simulation*, SIGGRAPH course notes D, [PDF](https://www.cs.cmu.edu/~baraff/sigcourse/notesd1.pdf) and [part 2](https://www.cs.cmu.edu/~baraff/sigcourse/notesd2.pdf) | `I = R Ibody Rᵀ` (eq. 2-39), state (eq. 2-42), angular momentum vs velocity (§2.9), quaternion drift and renormalising, block inertia (p. D24); colliding and resting contact | Opened |
 | Macklin, Müller, Chentanez, *XPBD*, MIG 2016, [PDF](https://matthias-research.github.io/pages/publications/XPBD.pdf) | PBD stiffness depends on step and iterations; `α̃ = α/Δt²` | Opened |
 | Müller et al., *Detailed Rigid Body Simulation with Extended Position Based Dynamics*, SCA 2020, [PDF](https://matthias-research.github.io/pages/publications/PBDBodies.pdf) | Most substeps with one iteration each; restitution from pre-solve normal velocity, `e = 0` under `2|g|h` | Opened |
@@ -31,7 +31,7 @@ branches on the date above and may move.
 | Giles, Diaz, Yuksel, *Augmented Vertex Block Descent*, ACM TOG 44(4), SIGGRAPH 2025, [project](https://graphics.cs.utah.edu/research/projects/avbd/) and [PDF](https://graphics.cs.utah.edu/research/projects/avbd/Augmented_VBD-SIGGRAPH25.pdf) | β = 10 stiffness ramp (eq. 12), α = 0.95 (eq. 18), γ = 0.99 warm start (eq. 19), greedy graph colouring, 1/60 s steps; VBD handles mass ratios, AVBD stiffness ratios | Opened |
 | Christer Ericson, *Real-Time Collision Detection* (2005), ch. 7 | Grid cell size against object size | Recall |
 | Pyramid against cone friction; gyroscopic explicit term instability; joints and contacts solved together in Box2D and Jolt | — | Recall |
-| Bullet user manual (CCD threshold, persistent manifold) | — | Not found (GitHub viewer page only) |
+| Bullet user manual (CCD threshold, persistent manifold) | — | Not read (GitHub viewer page only; raw PDF not fetched) |
 
 ## Destruction and networking
 
@@ -41,7 +41,7 @@ branches on the date above and may move.
 | Dennis Gustafsson, [*Cracking destruction*](https://blog.voxagon.se/2014/05/13/cracking-destruction.html) (Smash Hit, 2014) | Break where hit above an impulse threshold; plane slicing; three solves per step | Opened |
 | Dennis Gustafsson, [*Teardown multiplayer*](https://blog.voxagon.se/2026/03/13/teardown-multiplayer.html) (2026) | Deterministic fixed-point destruction plus state sync; destruction as commands; about 1 Mbit per client | Opened |
 | Teardown single-player voxel physics (collision, mass, structure) | — | Not found (no such post on blog.voxagon.se) |
-| Red Faction: Guerrilla structural stress, GDC 2010 | — | Not found |
-| Frostbite / Battlefield destruction talks | — | Not found |
+| Red Faction: Guerrilla structural stress, GDC 2010 | — | Not searched |
+| Frostbite / Battlefield destruction talks | — | Not searched (EA SEED index opened, nothing on destruction) |
 | Glenn Fiedler, [*Fix Your Timestep!*](https://gafferongames.com/post/fix_your_timestep/) | Accumulator; clamp steps per frame and slow down | Opened |
 | Glenn Fiedler, [*State Synchronization*](https://gafferongames.com/post/state_synchronization/), [*Deterministic Lockstep*](https://gafferongames.com/post/deterministic_lockstep/) | State sync needs no perfect determinism; lockstep needs bit-exact floats | Opened |

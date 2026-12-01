@@ -42,17 +42,20 @@ solver likes coherent contact points as this improves stability". Incremental ma
 need "a minimum of four frames" to become stable; one-shot manifolds (clip the touching features) find them in
 one.
 
-Ours: `keep` keeps all touches of a pair when there are at most 16, otherwise the furthest along 14 fixed
-directions (6 axes, 8 diagonals) plus the deepest: at most 15. They are rebuilt from scratch every step; only the
+Ours: `keep` runs on each body's world touches and on each pair's touches. It keeps all of them when there are
+at most 16, otherwise the furthest along 14 fixed directions (6 axes, 8 diagonals) plus the deepest: at most 15. They are rebuilt from scratch every step; only the
 warm-start cache (`solver::ManifoldCache`, keyed by body ids and `contact_feature_key` of the body-local point and
 face) carries anything over. Consequences:
 
 - The number of touches a pair has changes as a body rocks, and with it how a pair's impulse is shared. Anything
   that reads a single touch's impulse (`t.pushed > HARD` in the crush test) depends on that count; read the pair's
   sum instead, or the threshold changes whenever `keep` does.
-- Up to 15 points against Gregorius's 4 is more work per iteration and more redundant rows, which converge more
+- Up to 16 points against Gregorius's 4 is more work per iteration and more redundant rows, which converge more
   slowly in Gauss-Seidel *(recall)*.
 - Living bodies are not warm-started at all.
+- The cache key (`contact_feature_key`) rounds the body-local point to half a cell. A body's own corners sit at
+  fixed local places, so their keys hold; a pair touch told from the other side carries the partner's corner in
+  this body's axes, and its key changes at least every half cell of sliding.
 
 Jolt keeps a contact's warm-start impulse while the point moves under 1 cm (0.1 cells, `mContactPointPreserveLambdaMaxDistSq`)
 and combines manifolds of different sub-shapes of one body pair whose normals are within 5°

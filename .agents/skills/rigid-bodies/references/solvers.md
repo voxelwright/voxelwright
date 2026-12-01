@@ -81,7 +81,8 @@ about 2:1 at that bar; warm starting carries resting loads further. Pairings and
 `weighs`:
 
 - A car against a brick lump of 50 cells (95 kg). A car weighs what its cells weigh (`Body::new`), 7.8 kg a steel
-  cell, so a shell of a few thousand cells is tonnes: tens to one or more.
+  cell: the pileup test's SUV (`shell` of 48×16×22, floor rows and side windows removed) is about 2 600 steel
+  cells, some 20 t, so over 200:1. A real SUV is about 2 t *(recall)*.
 - A person (`figure`) against a car: tens to one; legs handle people's grip, at friction 0.03.
 - Two lumps: never paired (`lump` and `SMALL`), which is what keeps rubble cheap and stable.
 

@@ -111,14 +111,16 @@
     "engine/blocks/renderer.ts": "lines:^export async function renderer"
   },
   ".agents/skills/rigid-bodies/SKILL.md": {
-    "engine/core/src/bodies.rs": "lines:^pub const (G|STEP):|^const (POINTS|LUMP_POINTS|SMALL|CONTACT_TTL|STEPS|FEW_STEPS|MANY|STILL_SPEED|STILL_SPIN|STILL_FOR|OLD|MOST|DEBRIS|CRASH_LUMPS|WHOLE|HARD|APART|PART|BREAKS|CHUNK):|fn (advance|step|rest|take|shatter|settle_islands|wake_in_aabb|turn_resist|set_budget|debris_small_limit|retire_oldest_debris)\\(|pub fn new\\(id: u32, cells|for round in 0\\.\\.8|let ease = \\(\\(t\\.depth|let (bounce|rebound) = |b\\.spin = scale\\(b\\.spin, 1\\.0 - 0\\.4|0\\.03 \\} else if vehicles|has_cache && t\\.closing|let s = crate::solver::DEFAULT_WARM_START_SCALE|t\\.pushed > HARD|scale\\(unit\\(r\\), 6\\.0\\)|let parts = \\(whole\\.count / 40\\)|support_jobs\\[0\\]\\.step\\(|Tier::(Phone|Tablet|Desktop) => (32|48|72|240|320|DEBRIS),",
-    "engine/core/src/solver.rs": "lines:^//! Warm-started TGS-Soft|^pub const (DEFAULT_WARM_START_SCALE|DEFAULT_CONTACT_HZ|DEFAULT_ITERATIONS):|^pub struct (TgsContactSolver|ManifoldCache)",
+    "engine/core/src/bodies.rs": "lines:^pub const (G|STEP):|^const (POINTS|LUMP_POINTS|SMALL|CONTACT_TTL|STEPS|FEW_STEPS|MANY|STILL_SPEED|STILL_SPIN|STILL_FOR|OLD|MOST|DEBRIS|CRASH_LUMPS|WHOLE|HARD|APART|PART|BREAKS|CHUNK|TALL_BLOCK):|if found\\.len\\(\\) <= 16|let qx = \\(local_ra\\[0\\] \\* 2\\.0\\)|fn (advance|step|rest|take|shatter|settle_islands|wake_in_aabb|turn_resist|set_budget|debris_small_limit|retire_oldest_debris|keep|contact_feature_key|squared|set_pose)\\(|pub fn new\\(id: u32, cells|for round in 0\\.\\.8|let ease = \\(\\(t\\.depth|let (bounce|rebound) = |b\\.spin = scale\\(b\\.spin, 1\\.0 - 0\\.4|0\\.03 \\} else if vehicles|has_cache && t\\.closing|let s = crate::solver::DEFAULT_WARM_START_SCALE|t\\.pushed > HARD|scale\\(unit\\(r\\), 6\\.0\\)|let parts = \\(whole\\.count / 40\\)|support_jobs\\[0\\]\\.step\\(|Tier::(Phone|Tablet|Desktop) => (32|48|72|240|320|DEBRIS),",
+    "engine/core/src/solver.rs": "lines:^//! Warm-started TGS-Soft|pub fn (warm_hits|warm_misses)\\(|^pub const (DEFAULT_WARM_START_SCALE|DEFAULT_CONTACT_HZ|DEFAULT_ITERATIONS):|^pub struct (TgsContactSolver|ManifoldCache)",
     "engine/core/src/joints.rs": "lines:pub const (RIGID|CABLE|MOTOR): Self|^(velocity_iters|position_iters|warm_start_factor|pos_slop|max_pos_correction|max_ang_correction): |let a1 = 2\\.0 \\* self\\.zeta|pub fn (solve_velocities|solve_positions)\\(",
     "engine/core/src/broadphase.rs": "lines:^pub const (HASH_CELL_SIZE|OVERFLOW_SPAN):|^const MAX_CELLS_PER_BODY",
     "engine/core/src/support.rs": "lines:^const AGAIN|^pub const BLOCK|^pub fn (loose|release)\\(",
     "engine/core/src/kinds.rs": "lines:fn (weighs_own|spans|carries|bears|breaks_at)\\(|^(STEEL|CONCRETE|WOOD|BRICK|GLASS)( \\| [A-Z]+)* => ",
     "engine/core/src/bodies/carve.rs": "lines:^fn (rebuild_physics|finalize_carve)\\(",
     "engine/core/src/ragdoll.rs": "lines:let substeps = ",
+    "engine/core/src/ballistics.rs": "lines:fn (dda_ray_ex|swept_sphere_dda|step_projectile)\\(",
+    "engine/core/src/bodies/living.rs": "lines:let drag = |let coast = ",
     "engine/page/avbd-rubble.ts": "lines:^export const MAX_RUBBLE_BODIES|^const AVBD_ITERATIONS|stepF32\\[(2|6|7)\\] = |const clampedDt",
     "engine/page/main.ts": "lines:rubble\\.step\\(encoder",
     "engine/world.mjs": "lines:Nobody else decides anything"

@@ -54,7 +54,8 @@ seconds and kilograms.
   that is dropped and the world slows. In `step`: motors (`living.rs`), gravity and spin damping
   `1.0 - 0.4 * h`, buoyancy, world touches (each body point inside a solid cell, pushed out by `way_back`), body
   pairs from `broadphase.rs` (cell points against the other's cells, or `hull::meet` for two vehicles),
-  `keep` reduces each pair to at most 15 touches, then 8 rounds of sequential impulses with accumulated, clamped
+  `keep` cuts each body's world touches and each pair's touches to 16 (all of them) or at most 15 (extremes along
+  14 directions and the deepest), then 8 rounds of sequential impulses with accumulated, clamped
   normal and friction impulses (`for round in 0..8`), then a position ease that moves bodies without making speed,
   then breaking, then joints, then integration (position, quaternion with renormalising), rest and sleep.
 - **Which solver runs where.**
@@ -101,33 +102,39 @@ seconds and kilograms.
    the gyroscopic term: a free plank keeps its spin axis rather than precessing (Baraff: angular momentum "is
    conserved in nature, while angular velocity is not"). *Broken:* adding a naive explicit gyroscopic term
    gains energy and blows up fast spinners *(recall)*. *Does not apply:* our choice is the common stable one
-   (PhysX makes gyroscopic forces optional). Revisit only if tumbling props must precess.
+   (PhysX makes gyroscopic forces optional). Revisit only if tumbling props must precess. *Check:* every write
+   to `rot` is unit: normalised in `step` and `set_pose`, built exactly from axes in `squared`.
 
 4. **Damping is a rate with a unit, applied once.** Ours: spin `× (1 − 0.4·h)` per step, about 0.4/s; no linear
-   damping, so only contacts, drag in `living.rs` and water take speed away. *Broken:* damping per frame, or in
+   damping, so only contacts, coasting and surface drag in the `living.rs` wheel loop, and water take speed
+   away. *Broken:* damping per frame, or in
    two places, changes with frame rate or doubles quietly; damping used to hide jitter hides a solver fault.
-   *Spot:* `*=` on `vel` or `spin` outside `step`'s gravity line. *Does not apply:* the page rubble's own damping
+   *Spot:* `scale(b.vel, …)` or `scale(b.spin, …)` outside `step`'s gravity line. *Does not apply:* the page rubble's own damping
    (`exp(-k·dt)`), which is frame-rate safe and cosmetic.
 
 5. **Clamp the accumulated impulse, not the increment.** Catto: "When we clamp the impulse, we should clamp the
    total impulse, not the impulse computed for the current iteration." `Bodies::step` does (`pushed`, `rubbed`).
    *Broken:* clamping increments loses the ability to take back an early overshoot; stacks jitter and resting
-   contacts bounce. *Does not apply:* never for inequality contacts.
+   contacts bounce. *Does not apply:* never for inequality contacts. *Check:* the clamp reads `was` plus the
+   increment (`(was - …).max(0.0)`, `.clamp(-most, most)`), never the increment alone.
 
 6. **Warm start from persistent features, scaled.** Reusing last step's impulse is what lets a few iterations
    hold a stack (Catto 2005: three boxes without caching slid and fell; "With contact caching, a stack of ten
-   boxes is stable."). The key must survive small motion: we
-   key on the body-local point and face (`contact_feature_key`), scale by 0.85, skip living bodies and fresh
-   impacts (`t.closing > -40.0`). *Broken:* a key that changes when a point moves sub-cell starts cold every
-   step; a stale impulse after a load leaves makes things hop (Catto 2014). *Does not apply:* living bodies,
-   whose contacts change every step.
+   boxes is stable."). The key must survive small motion. `contact_feature_key` rounds the body-local point to
+   half a cell and adds the face; for a body's own corners that is fixed, but for a pair touch told from the
+   other side the point is the partner's corner in this body's axes, so it changes at least every half cell of sliding. We
+   scale by 0.85 and skip living bodies and fresh impacts (`t.closing > -40.0`). *Broken:* a key that changes
+   with sub-cell motion starts cold every step; a stale impulse after a load leaves makes things hop (Catto
+   2014). *Does not apply:* living bodies, whose contacts change every step. *Check:* count cache hits on a
+   resting stack (`ManifoldCache::warm_hits` against `warm_misses`).
 
 7. **Restitution comes from the approach speed before the solve, held as a target.** Box2D stores the normal
    velocity before solving and applies restitution after; Müller 2020 uses "the normal velocity before the PBD
    velocity update"; Jolt and Box2D need 1 m/s (10 cells/s) of approach. *Broken:* computing the bounce from the
    current round's velocity lets the next round cancel it; one contact at −100 cells/s ends round 0 at +12 and
    round 1 at 0. `bounce` in `Bodies::step` does this for everything but vehicles, whose `rebound` already uses
-   `approach`. *Does not apply:* never; set the bounce to zero instead if dead landings are wanted.
+   `approach`. *Does not apply:* never; set the bounce to zero instead if dead landings are wanted. *Check:* a
+   test that drops a lump at 100 cells/s and reads its upward speed after the step.
 
 8. **Fix overlap without making speed, with a slop and a cap.** Feeding depth into velocity (Baumgarte) pumps
    energy into deep overlaps; soft step, split impulse or a position pass do not (Catto 2024: soft constraints
@@ -135,16 +142,18 @@ seconds and kilograms.
    translation only. Compare Jolt (slop 0.2 cells, Baumgarte 0.2) and Box2D (push-out at most 30 cells/s).
    *Broken:* no rotation in the ease props leaning wedges up by their corners; a cap too low leaves cars inside
    walls, too high launches debris. *Does not apply:* `hull::ease` for vehicle pairs, which has its own cap.
+   *Check:* no `depth` or `ease` term feeds `vel` or `spin`; convert the cap to cells/s before comparing.
 
 9. **Friction is bounded by the same touch's normal impulse.** Coulomb: each tangent impulse within μ·λn. Ours
    clamps two tangents separately (a pyramid), with tangents built from the world's up, so a slide along a
    diagonal can hold up to √2 times more than along an axis *(recall: the pyramid's known anisotropy)*.
    *Broken:* friction against a stale normal (before this round's push) lets things creep or stick. *Does not
    apply:* `rubs` values (0.7 masonry, 0.24 vehicles, 0.03 people) are tuning, not physics; tyres are in
-   `living.rs`.
+   `living.rs`. *Check:* the tangent clamp's `most` reads `touches[t].pushed` after this round's push.
 
 10. **Iterations must match the mass ratios that touch.** Catto 2014: iterations for 95 % convergence ≈
-    3·ratio + 2, so our 8 rounds cover about 2:1. A 1500 kg car on a 95 kg brick lump is about 16:1. *Broken:*
+    3·ratio + 2, so our 8 rounds cover about 2:1. A car weighs what its cells weigh: the pileup test's steel
+    SUV shell is about 2 600 cells, some 20 t, against a 95 kg brick lump of 50 cells. *Broken:*
     heavy things sink into light ones, stacks squash and jitter, joints stretch. *Spot:* new pairings across
     classes (`is_big`, `lump`, `live`). *Does not apply:* lumps never meet lumps (`SMALL`, `lump`), which is our
     main defence. Remedies, cheapest first: keep classes apart, substeps (Müller 2020), soft step, AVBD.
@@ -154,13 +163,14 @@ seconds and kilograms.
     sweep or speculative contact in `Bodies::step`. *Broken:* fast debris and cars pass thin walls, glass and
     fences, or `way_back` pushes them out the far side. Speculative contacts fix it at the price of "ghost
     collisions where an object may appear to hit an invisible wall" (Catto 2013). *Does not apply:* slow
-    debris; projectiles, which are swept rays. *Check:* speed × `STEP` against the thinnest wall it can meet.
+    debris; projectiles, which march swept rays and spheres (`dda_ray_ex`, `swept_sphere_dda`). *Check:* speed × `STEP` against the thinnest wall it can meet.
 
 12. **Sleep and wake whole islands, and every edit wakes what it touches.** Box2D: "Sleeping must be done per
     island, not per body." `settle_islands` does, from `recent_contacts` (`CONTACT_TTL`) and joints. Any path
     that removes world cells must call `wake_in_aabb` around them (`change` does, padding by 2 cells). *Broken:*
     a body asleep over a carved floor hangs in the air; one woken alone sinks into its neighbours. *Does not
-    apply:* non-persistent bodies, which become cells (`rest`) instead of sleeping.
+    apply:* non-persistent bodies, which become cells (`rest`) instead of sleeping. *Check:* grep every caller
+    of `change` and `Ground::push` in a new path for a `wake_in_aabb` over the edited box.
 
 13. **Solvers that share bodies must not fight.** Contacts, then joints, then integration, then the joints' own
     position pass: a joint can pull a body into the world after contacts were solved, and nothing pushes back
@@ -168,17 +178,21 @@ seconds and kilograms.
     new constraint type solved in its own loop. *Does not apply:* bodies with no joints. *Check:* a jointed body
     resting on the ground for 10 s keeps its depth under the slop.
 
-14. **Destruction decides in whole numbers; motion is told, not replayed.** What stands is integer
-    (`support.rs`), and fracture seeds come from `hash3` of cell places, so the world process and a page agree.
-    Motion is float, decided once in `world.mjs`, and sent (Fiedler: "Because we send state, we don't need
-    perfect determinism"). Teardown does the same: "destruction done deterministically, while most other things
-    use state synchronization". *Broken:* a client deciding a break from its own float motion diverges for good.
-    *Spot:* gameplay reading anything the page simulates alone (`avbd-rubble.ts`, `crash-opening.ts`).
+14. **Destruction is decided once and told; only the support rule is exact.** What stands is integer
+    (`support.rs`) and fracture seeds come from `hash3`, but what triggers a break is float (`knock > takes`,
+    `t.pushed > HARD`), so a page and the world process can disagree about whether something broke. In a shared
+    world only `world.mjs` decides, and sends cells and bodies (Fiedler: "Because we send state, we don't need
+    perfect determinism"). Teardown goes further and makes the breaking itself exact: "destruction done
+    deterministically, while most other things use state synchronization". *Broken:* a client deciding a break from its own float motion diverges for good.
+    *Spot:* gameplay reading anything the page simulates alone (`avbd-rubble.ts`, `crash-opening.ts`). *Does not
+    apply:* a page alone offline, which is its own world process.
 
 15. **Cells that become a body keep their momentum, unless the code names the energy it adds.** A piece cut from
     a moving body moves at `v + ω × r` and keeps ω (`carve.rs`, `shatter`). `shatter` adds 6 cells/s outward to
     each part: a deliberate source, so say so beside it. *Broken:* pieces born at rest, or at the parent's centre
-    velocity, stop in mid-air or fly off a spinning wreck the wrong way.
+    velocity, stop in mid-air or fly off a spinning wreck the wrong way. *Does not apply:* pieces of the
+    standing world, which start at rest or are thrown by `throw`. *Check:* the carve test that sums linear and
+    angular momentum over the pieces; extend it to any new split.
 
 16. **Every debris path has a budget, a lifetime and a way out.** `max_bodies` by tier, `DEBRIS` small ones by tier,
     `CRASH_LUMPS` per crush, `WHOLE` below which nothing breaks, `OLD` after which a body is put down,
@@ -189,7 +203,8 @@ seconds and kilograms.
 17. **Name the method that runs.** `solver.rs` calls itself a "Warm-started TGS-Soft contact solver"; the step
     uses sequential impulses. `avbd-rubble.ts` is a penalty Jacobi without AVBD's per-contact stiffness ramp and
     colouring (AVBD: β = 10, α = 0.95, γ = 0.99, graph-coloured). *Broken:* a reviewer or builder trusts the
-    name and tunes the wrong thing. *Spot:* doc comments naming an algorithm that no call site uses.
+    name and tunes the wrong thing. *Spot:* doc comments naming an algorithm that no call site uses. *Does not
+    apply:* a comment that says "inspired by" and lists what was left out.
 
 ## Review rubric
 
