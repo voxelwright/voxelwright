@@ -641,6 +641,12 @@ impl Live {
         self.feet.iter().map(|f| (add(b.pos, turn(b.rot, sub(f.at, b.com))), down, f.reach)).collect()
     }
 
+    /// Whether it needs nothing under it: it flies and is in the air, where its motor holds it (a broom left
+    /// hanging), or it feels none of the world's pull (`fall`).
+    pub(super) fn holds_itself_up(&self) -> bool {
+        ((self.lift > 0.0 || self.hover > 0.0) && self.aloft) || self.fall == 0.0
+    }
+
     pub(super) fn idle(&self) -> bool {
         (self.heard >= HOLD || (self.go == 0.0 && self.turn == 0.0 && self.rise == 0.0 && self.side == 0.0 && !self.boost_ask)) && !self.hop && self.rolling == 0.0 && self.launch_timer <= 0.0
     }

@@ -1,0 +1,331 @@
+//! Who is held and who may sleep (#370, `sleep.rs`): one test for each case of a body asleep with nothing under it
+//! that the #354 reviews found and `contacts.rs` did not already hold, and for what the rule itself says. Every
+//! call of `steps` also asks that nothing sleeps with nothing under it (`Bodies::asleep_unsupported`).
+//!
+//!   cargo test --lib sleeping
+use super::contacts::{ROAD, X, Z, any_solid, body, has, of, steps};
+use super::living::tests::{car, level, person, spot, the};
+use super::*;
+use crate::kinds::{BRICK, CONCRETE, OWN, STEEL, WOOD, kind};
+
+/// A floor two cells thick, so far over the road, wide enough for a car: of `kind`, or taken away again with 0.
+fn deck(low: [i32; 3], up: i32, kind: Kind) -> Vec<Run> {
+    (ROAD + up - 2..ROAD + up).flat_map(|y| (low[2] - 30..low[2] + 50).map(move |z| Run { x0: low[0] - 30, x1: low[0] + 80, y, z, kind })).collect()
+}
+
+/// A car parked on a deck four metres over the road, woken there by a plank let fall on its roof or (with no plank)
+/// by a nudge, and how many steps after that it first sleeps (none if it never does in ten seconds). With
+/// `gone_after`, the deck is taken away after so many of those steps. Returns the steps, the car and the plank.
+fn a_car_and_a_plank_on_a_deck(with_plank: bool, gone_after: Option<usize>) -> (Bodies, Option<usize>, u32, u32) {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    bodies.ground.push(Edit::Runs(deck(low, 40, kind(CONCRETE, OWN))), false, None);
+    let id = car(&mut bodies, [low[0], low[1] + 40, low[2]]);
+    steps(&mut bodies, 300);
+    assert!(the(&bodies, id).asleep, "the car is parked on the deck and asleep");
+    let roof = spot(&bodies, id)[1] as i32 + 4;
+    let plank = if with_plank { body(&mut bodies, [10, 2, 6], WOOD, [low[0] + 16, roof + 6, low[2] + 6]) } else { 0 };
+    if !with_plank {
+        assert!(bodies.kick(id, [0.0, 0.0, 3.0]));
+    }
+    let mut slept = None;
+    for step in 0..gone_after.unwrap_or(1200) {
+        steps(&mut bodies, 1);
+        if the(&bodies, id).asleep {
+            slept = Some(step + 1);
+            break;
+        }
+    }
+    if gone_after.is_some() {
+        assert!(slept.is_none(), "the car is awake yet when the deck goes");
+        bodies.change(deck(low, 40, 0));
+    }
+    (bodies, slept, id, plank)
+}
+
+/// A car parked on a deck that is taken away one step before it would sleep, alone or with a plank on its roof:
+/// it falls to the road, and the plank with it. The car had its second of quiet all but counted; in its first step
+/// of falling it was slow yet, and slept where the deck had been, at y 2445.7 over a road at 2405.7 (#370's first
+/// case).
+#[test]
+fn a_car_falls_when_its_deck_goes_a_step_before_it_sleeps_and_the_plank_on_its_roof_with_it() {
+    for with_plank in [false, true] {
+        let (_, slept, ..) = a_car_and_a_plank_on_a_deck(with_plank, None);
+        let slept = slept.expect("left alone, the car sleeps again");
+        let (mut bodies, _, id, plank) = a_car_and_a_plank_on_a_deck(with_plank, Some(slept - 1));
+        let (stood, lay) = (spot(&bodies, id)[1], has(&bodies, plank).then(|| spot(&bodies, plank)[1]));
+        steps(&mut bodies, 600);
+        let now = spot(&bodies, id)[1];
+        assert!(now < stood - 35.0, "its deck gone a step before it would sleep (a plank on its roof: {with_plank}), the car comes down to the road: it stood at {stood:.1} and is at {now:.1}, asleep: {}", the(&bodies, id).asleep);
+        assert!(!with_plank || (lay.is_some() && (!has(&bodies, plank) || spot(&bodies, plank)[1] < lay.unwrap() - 30.0)), "and the plank with it");
+        let low = [760, 2403, 4055];
+        assert!(!any_solid(&mut bodies, [low[0] - 30, ROAD + 12, low[2] - 30], [low[0] + 80, ROAD + 60, low[2] + 50]), "nothing of the world is left where the deck was");
+    }
+}
+
+/// What is under a crate that sleeps in place: a block of brick lying across two stands with nothing between them,
+/// turned a little so that put down it is poured as rubble (`pours`), or a block that passes and leaves nothing.
+/// Returns the crate, and how high it lay.
+fn a_crate_on_a_block(bodies: &mut Bodies, passes: bool) -> (u32, u32, f32) {
+    level(bodies);
+    if !passes {
+        for x0 in [X, X + 24] {
+            let stand: Vec<Run> = (ROAD..ROAD + 12).flat_map(|y| (Z..Z + 12).map(move |z| Run { x0, x1: x0 + 6, y, z, kind: kind(CONCRETE, OWN) })).collect();
+            bodies.ground.push(Edit::Runs(stand), false, None);
+        }
+    }
+    let block = if passes { body(bodies, [10, 4, 10], BRICK, [X, ROAD, Z]) } else { body(bodies, [30, 4, 10], BRICK, [X, ROAD + 12, Z + 1]) };
+    if passes {
+        of(bodies, block).passing = true;
+    } else {
+        // An eighth of a turn about the way up: it lies flat on the stands, and not square to the world's cells.
+        of(bodies, block).rot = [0.0, 0.05, 0.0, 0.99875];
+    }
+    let crate_ = body(bodies, [6, 6, 6], STEEL, if passes { [X + 2, ROAD + 4, Z + 2] } else { [X + 12, ROAD + 16, Z + 3] });
+    of(bodies, crate_).persist_sleep = true;
+    let lay = spot(bodies, crate_)[1];
+    (block, crate_, lay)
+}
+
+/// A crate that lies on a block comes down onto what is left when the block is poured as rubble or passes, and is
+/// not left a sleeping body where the block was. It had long been still when the block went, and in the step after
+/// was slow yet and by itself: it slept there, over nothing.
+#[test]
+fn what_lies_on_a_body_that_is_poured_or_passes_comes_down_onto_what_is_left() {
+    for passes in [false, true] {
+        let mut bodies = Bodies::new();
+        let (block, crate_, lay) = a_crate_on_a_block(&mut bodies, passes);
+        let how = if passes { "passed" } else { "been poured" };
+        let mut gone = None;
+        for step in 0..1200 {
+            steps(&mut bodies, 1);
+            if gone.is_none() && !has(&bodies, block) {
+                gone = Some(step);
+            }
+            let b = the(&bodies, crate_);
+            assert!(gone.is_none() || !b.asleep || spot(&bodies, crate_)[1] < lay - 1.5, "the block has {how}, and the crate sleeps where it lay on it, at {:.2} (it lay at {lay:.2})", spot(&bodies, crate_)[1]);
+        }
+        assert!(gone.is_some(), "the block came to rest and has {how}");
+        let now = spot(&bodies, crate_)[1];
+        assert!(the(&bodies, crate_).asleep && now < lay - 1.5, "the block has {how}: the crate came down onto what is left and sleeps there (from {lay:.2} to {now:.2}, asleep: {})", the(&bodies, crate_).asleep);
+    }
+}
+
+/// And a crate on a block that is put down square, cell for cell, stays where it is and sleeps on the cells the
+/// block now is: what was under it is under it still.
+#[test]
+fn what_lies_on_a_block_that_is_put_down_as_it_lies_sleeps_on_its_cells() {
+    let mut bodies = Bodies::new();
+    level(&mut bodies);
+    let block = body(&mut bodies, [10, 4, 10], CONCRETE, [X, ROAD, Z]);
+    let crate_ = body(&mut bodies, [6, 6, 6], STEEL, [X + 2, ROAD + 4, Z + 2]);
+    of(&mut bodies, crate_).persist_sleep = true;
+    let lay = spot(&bodies, crate_)[1];
+    steps(&mut bodies, 600);
+    assert!(!has(&bodies, block) && any_solid(&mut bodies, [X, ROAD, Z], [X + 10, ROAD + 4, Z + 10]), "the block is cells of the world again");
+    let now = spot(&bodies, crate_)[1];
+    assert!(the(&bodies, crate_).asleep && (now - lay).abs() < 0.5, "and the crate sleeps on them, where it lay (from {lay:.2} to {now:.2}, asleep: {})", the(&bodies, crate_).asleep);
+}
+
+/// Two crates asleep one on the other, and a slab let fall on the upper: woken, each has its turn against what is
+/// under it in that same step, the lower against the road and the upper against the lower. With the road asked of
+/// only for what was awake as the step began, and no pair of two sleepers tried, the upper went half a cell into
+/// the lower at 45 to 60 cells a second, and the lower into the road.
+#[test]
+fn an_island_that_is_woken_meets_itself_and_the_road_in_the_step_it_wakes() {
+    let mut bodies = Bodies::new();
+    level(&mut bodies);
+    let lower = body(&mut bodies, [8, 6, 8], STEEL, [X, ROAD, Z]);
+    let upper = body(&mut bodies, [6, 6, 6], STEEL, [X + 1, ROAD + 6, Z + 1]);
+    for id in [lower, upper] {
+        of(&mut bodies, id).persist_sleep = true;
+    }
+    steps(&mut bodies, 360);
+    assert!(the(&bodies, lower).asleep && the(&bodies, upper).asleep, "the two sleep, one on the other");
+    let (was, gap) = (spot(&bodies, lower)[1], spot(&bodies, upper)[1] - spot(&bodies, lower)[1]);
+    let slab = body(&mut bodies, [10, 4, 10], STEEL, [X - 1, ROAD + 13, Z - 1]);
+    of(&mut bodies, slab).vel = [0.0, -60.0, 0.0];
+    let (mut sunk, mut closed, mut fastest, mut met) = (0.0f32, 0.0f32, 0.0f32, false);
+    for _ in 0..12 {
+        steps(&mut bodies, 1);
+        let (l, u) = (the(&bodies, lower), the(&bodies, upper));
+        met |= !u.asleep;
+        sunk = sunk.max(was - spot(&bodies, lower)[1]);
+        closed = closed.max(gap - (spot(&bodies, upper)[1] - spot(&bodies, lower)[1]));
+        fastest = fastest.min(l.vel[1]).min(u.vel[1]);
+    }
+    assert!(met, "the slab came down on the upper crate and woke the two");
+    assert!(sunk < 0.05 && closed < 0.1 && fastest > -6.0, "the lower was driven {sunk:.3} cells into the road and the upper {closed:.3} into the lower, at {fastest:.1} cells a second at most");
+}
+
+/// Someone standing on a block does not keep the block a body: it lies on the road and is put down, and they stand
+/// on its cells. (Counted as something the block leant on, they kept it waiting for good: #354's `leans`, which is
+/// not in. What holds a body is what is under it, `sleep.rs`.)
+#[test]
+fn someone_standing_on_a_block_does_not_keep_it_a_body() {
+    let mut bodies = Bodies::new();
+    level(&mut bodies);
+    let block = body(&mut bodies, [12, 4, 12], CONCRETE, [X, ROAD, Z]);
+    let walker = person(&mut bodies, [X + 4, ROAD + 4 + 7, Z + 4], 45.0);
+    steps(&mut bodies, 600);
+    assert!(!has(&bodies, block) && any_solid(&mut bodies, [X, ROAD, Z], [X + 12, ROAD + 4, Z + 12]), "the block is cells of the world again, with someone standing on it");
+    let stood = spot(&bodies, walker)[1];
+    assert!(stood > (ROAD + 4 + 7) as f32 && stood < (ROAD + 4 + 20) as f32 && the(&bodies, walker).asleep, "and they stand on it, at rest (at {stood:.1}, asleep: {})", the(&bodies, walker).asleep);
+}
+
+/// A parked car with a rope to it sleeps, and so does a crate that sleeps in place hung from a rope, once it hangs
+/// still: a joint at rest holds. (A crate on a joint was never ready: it touches nothing, and its stillness was
+/// counted only while it touched.)
+#[test]
+fn a_parked_car_on_a_rope_and_a_crate_hung_from_one_sleep() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let id = car(&mut bodies, low);
+    steps(&mut bodies, 30);
+    let at = spot(&bodies, id);
+    assert_ne!(bodies.add_rope(0, id, [at[0], at[1] + 60.0, at[2]], [at[0], at[1] + 4.0, at[2]], 80.0, 0.0), 0);
+    let crate_ = body(&mut bodies, [4, 4, 4], STEEL, [X, ROAD + 60, Z]);
+    of(&mut bodies, crate_).persist_sleep = true;
+    let hook = [(X + 2) as f32, (ROAD + 84) as f32, (Z + 2) as f32];
+    assert_ne!(bodies.add_rope(0, crate_, hook, [(X + 2) as f32, (ROAD + 64) as f32, (Z + 2) as f32], 20.0, 0.0), 0);
+    steps(&mut bodies, 10 * 120);
+    assert!(the(&bodies, id).asleep, "the car on its rope sleeps");
+    let hung = spot(&bodies, crate_)[1];
+    assert!(the(&bodies, crate_).asleep && (hung - (ROAD + 62) as f32).abs() < 2.0, "and the crate hung from its rope (asleep: {}, {:.1} from where it was hung)", the(&bodies, crate_).asleep, hung - (ROAD + 62) as f32);
+    assert_eq!(bodies.busy(), 0, "nothing is left awake");
+}
+
+/// A plank let swing ten degrees or three on a rope is not stopped at the end of a swing, where it is slow: it
+/// sleeps only once it hangs within a degree of straight down. Slow is not at rest (`HUNG_SPEED`, `HUNG_FOR`).
+#[test]
+fn what_swings_a_little_on_a_rope_is_not_stopped_off_hanging_straight() {
+    for degrees in [10.0f32, 3.0] {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let plank = body(&mut bodies, [6, 1, 2], WOOD, [X, ROAD + 60, Z]);
+        let hook = [(X + 3) as f32, (ROAD + 80) as f32, Z as f32 + 1.0];
+        assert_ne!(bodies.add_rope(0, plank, hook, [(X + 3) as f32, (ROAD + 60) as f32 + 0.5, Z as f32 + 1.0], 20.0, 0.0), 0);
+        // The speed at the bottom that carries a weight on 20 cells of rope so far off.
+        of(&mut bodies, plank).vel = [(2.0 * G * 19.5 * (1.0 - degrees.to_radians().cos())).sqrt(), 0.0, 0.0];
+        let mut widest = 0.0f32;
+        for step in 0..20 * 120 {
+            steps(&mut bodies, 1);
+            let from = sub(spot(&bodies, plank), hook);
+            let off = (from[0] * from[0] + from[2] * from[2]).sqrt().atan2(-from[1]).to_degrees();
+            widest = widest.max(off);
+            assert!(!the(&bodies, plank).asleep || off < 1.0, "set swinging {degrees} degrees: after {:.1} seconds it sleeps {off:.1} degrees off hanging straight", step as f32 / 120.0);
+        }
+        assert!(widest > degrees * 0.7, "it swung ({widest:.1} degrees off at most)");
+    }
+}
+
+/// Someone moved from elsewhere (a ghost) who shifts about beside a parked car, never in it, leaves it asleep: every
+/// time they are put somewhere the car is not woken, and nothing is left waiting for the solver. And one who is
+/// put again where they stand wakes nothing even against it.
+#[test]
+fn a_ghost_that_fidgets_by_a_parked_car_leaves_it_asleep() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let id = car(&mut bodies, low);
+    let ghost = bodies.ghost(super::living::tests::PERSON, [low[0], low[1], low[2] + 200]);
+    steps(&mut bodies, 300);
+    assert!(the(&bodies, id).asleep && bodies.busy() == 0, "the car is parked and asleep");
+    let at = spot(&bodies, id);
+    // A cell clear of its side, and from there a cell either way along it and half a cell nearer and further.
+    let mut stepped = 0;
+    for k in 0..240 {
+        let shift = [(k % 7) as f32 * 0.3 - 0.9, 0.0, (k % 5) as f32 * 0.2];
+        assert!(bodies.place(ghost, [at[0] + shift[0], at[1] + 2.0, at[2] + 12.5 + shift[2]], [0.0, 0.0, 0.0, 1.0]));
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+        stepped += bodies.steps;
+        assert!(the(&bodies, id).asleep, "after {k} moves beside it the car is awake");
+    }
+    assert_eq!((stepped, bodies.busy()), (0, 0), "and the solver never stepped for them");
+}
+
+/// A plank that rides on a car's roof while the car creeps along is not made cells of the world over the road,
+/// however old it is: not at eight seconds for being old and slow (`stuck`), nor at twenty-four wherever it is. It
+/// stays a body, and in the end is gone as dust (#335 item 3).
+#[test]
+fn what_rides_on_a_car_that_moves_is_not_made_cells_over_the_road() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let id = car(&mut bodies, low);
+    steps(&mut bodies, 300);
+    let roof = spot(&bodies, id)[1] as i32 + 4;
+    let plank = body(&mut bodies, [10, 2, 6], WOOD, [low[0] + 16, roof + 3, low[2] + 6]);
+    let from = spot(&bodies, id)[0];
+    let (mut rode, mut seconds) = (0.0f32, 0);
+    for second in 0..30 {
+        for step in 0..120 {
+            // A touch of the throttle now and then: a walking pace.
+            let _ = step;
+            bodies.drive(id, if dot(the(&bodies, id).vel, the(&bodies, id).vel) < 16.0 { 0.25 } else { 0.0 }, 0.0, 0.0, false, false);
+            steps(&mut bodies, 1);
+        }
+        let x = spot(&bodies, id)[0] as i32;
+        assert!(!any_solid(&mut bodies, [low[0] - 20, ROAD + 5, low[2] - 10], [x + 80, ROAD + 40, low[2] + 30]), "after {} seconds there are cells of the world over the road the car went along (the plank is a body: {})", second + 1, has(&bodies, plank));
+        if has(&bodies, plank) && spot(&bodies, plank)[1] > (ROAD + 8) as f32 {
+            (rode, seconds) = (spot(&bodies, id)[0] - from, second + 1);
+        }
+    }
+    assert!(seconds >= 10 && rode > 20.0, "the plank rode on the roof for {seconds} seconds and {rode:.0} cells");
+    assert!(!has(&bodies, plank), "thirty seconds old and never on the road, the plank is gone");
+}
+
+/// A plank with one end on the road and the other on a parked car's bonnet is not put down as cells: it lies on
+/// something that may drive off. It sleeps there with the car, a body, and comes down when the car goes.
+#[test]
+fn a_plank_from_the_road_to_a_cars_bonnet_is_not_put_down_there() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let id = car(&mut bodies, low);
+    steps(&mut bodies, 300);
+    // Its bonnet is 6 cells over the road at its front, x 42 from its low corner; the plank comes down across that edge.
+    let plank = body(&mut bodies, [30, 1, 6], WOOD, [low[0] + 34, ROAD + 12, low[2] + 6]);
+    steps(&mut bodies, 720);
+    assert!(has(&bodies, plank), "the plank is a body still, not cells of the world against the car");
+    let b = the(&bodies, plank);
+    let ends: Vec<f32> = [0.0, 30.0].iter().map(|&x| b.pos[1] + turn(b.rot, sub([x, 0.5, 3.0], b.com))[1]).collect();
+    let (lowest, highest) = (ends[0].min(ends[1]), ends[0].max(ends[1]));
+    assert!(lowest < (ROAD + 2) as f32 && highest > (ROAD + 5) as f32, "one end is on the road and one on the bonnet (its ends are {:.1} and {:.1} over the road)", lowest - ROAD as f32, highest - ROAD as f32);
+    assert!(b.asleep && the(&bodies, id).asleep && bodies.busy() == 0, "and it sleeps there with the car");
+    for _ in 0..240 {
+        bodies.drive(id, -1.0, 0.0, 0.0, false, false);
+        steps(&mut bodies, 1);
+    }
+    steps(&mut bodies, 480);
+    assert!(!any_solid(&mut bodies, [low[0] - 300, ROAD + 2, low[2] - 4], [low[0] + 80, ROAD + 30, low[2] + 24]), "the car gone, nothing of the plank is left over the road");
+}
+
+/// The check itself (`Bodies::asleep_unsupported`): a crate and a car asleep on the road, a plank asleep on the
+/// car and a crate asleep on a rope are held; a crate put to sleep in the air, and a car asleep where its deck was,
+/// are counted.
+#[test]
+fn what_sleeps_with_nothing_under_it_is_counted() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let id = car(&mut bodies, low);
+    let crate_ = body(&mut bodies, [6, 6, 6], STEEL, [X, ROAD, Z]);
+    of(&mut bodies, crate_).persist_sleep = true;
+    let hung = body(&mut bodies, [4, 4, 4], STEEL, [X + 60, ROAD + 60, Z]);
+    of(&mut bodies, hung).persist_sleep = true;
+    assert_ne!(bodies.add_rope(0, hung, [(X + 62) as f32, (ROAD + 84) as f32, (Z + 2) as f32], [(X + 62) as f32, (ROAD + 64) as f32, (Z + 2) as f32], 20.0, 0.0), 0);
+    steps(&mut bodies, 300);
+    let roof = spot(&bodies, id)[1] as i32 + 4;
+    let plank = body(&mut bodies, [10, 2, 6], WOOD, [low[0] + 16, roof + 3, low[2] + 6]);
+    steps(&mut bodies, 900);
+    assert!([id, crate_, hung, plank].iter().all(|&id| the(&bodies, id).asleep), "the car, the plank on it, the crate and the crate on a rope all sleep");
+    assert_eq!(bodies.asleep_unsupported(), 0, "and each has something under it or holding it");
+    // One put to sleep in the air, as a fault would leave it.
+    let lost = body(&mut bodies, [4, 4, 4], STEEL, [X + 30, ROAD + 40, Z]);
+    of(&mut bodies, lost).asleep = true;
+    assert_eq!(bodies.asleep_unsupported(), 1, "a crate asleep four metres over the road is counted");
+    // And the car, with the plank on it, as they would be had they slept where a deck was.
+    for id in [id, plank] {
+        of(&mut bodies, id).pos[1] += 40.0;
+    }
+    bodies.broadphase_stale = true;
+    assert_eq!(bodies.asleep_unsupported(), 2, "and so is a car asleep four metres up (the plank on its roof has the car under it)");
+}

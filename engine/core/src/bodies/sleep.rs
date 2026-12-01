@@ -3,7 +3,8 @@
 //! The rule: nothing sleeps without support, and anything that loses its support wakes.
 //!
 //! A body is **held** by the standing world under it, by a body under it that is itself held, or by a joint at
-//! rest. What says so is found afresh in every step it takes (`holds`): the touches of that step that push it up,
+//! rest. (And a living thing that flies and is in the air holds itself up: a broom left hanging sleeps where it
+//! hangs, as it always has. Nothing afloat is held: it does not sleep.) What says so is found afresh in every step it takes (`holds`): the touches of that step that push it up,
 //! and the feet it stands on. Nothing is carried over from a step before, so a floor taken away is known of in the
 //! next step whoever took it. A body that sleeps takes no steps: its hold is kept as it was when it slept, and is
 //! only ever ended by waking it.
@@ -49,6 +50,8 @@ const GHOST_TURNED: f32 = 0.9995;
 pub(crate) struct Hold {
     /// The standing world pushes it up, or a foot of its stands on it.
     ground: bool,
+    /// It lives, and needs nothing under it (`Live::holds_itself_up`).
+    aloft: bool,
     /// The bodies that push it up (ids; 0 is none).
     on: [u32; ON],
     /// How long it has been as slow as what hangs must be to be at rest.
@@ -60,7 +63,7 @@ pub(crate) struct Hold {
 
 impl Default for Hold {
     fn default() -> Self {
-        Hold { ground: false, on: [0; ON], calm: 0.0, at: [f32::MAX; 3], faced: [0.0, 0.0, 0.0, 1.0] }
+        Hold { ground: false, aloft: false, on: [0; ON], calm: 0.0, at: [f32::MAX; 3], faced: [0.0, 0.0, 0.0, 1.0] }
     }
 }
 
@@ -85,7 +88,7 @@ impl Hold {
 
     /// Nothing is known to hold it: asked afresh in its next step.
     fn let_go(&mut self) {
-        (self.ground, self.on, self.calm) = (false, [0; ON], 0.0);
+        (self.ground, self.aloft, self.on, self.calm) = (false, false, [0; ON], 0.0);
     }
 }
 
@@ -295,7 +298,7 @@ impl Bodies {
     pub(super) fn holds(&mut self) {
         for b in &mut self.list {
             if !b.asleep {
-                (b.hold.ground, b.hold.on) = (false, [0; ON]);
+                (b.hold.ground, b.hold.aloft, b.hold.on) = (false, false, [0; ON]);
             }
         }
         for t in &self.touches {
@@ -312,8 +315,8 @@ impl Bodies {
             }
         }
         for b in &mut self.list {
-            if !b.asleep && b.live.as_ref().is_some_and(|live| live.on > 0 && !live.ghost) {
-                b.hold.ground = true;
+            if let Some(live) = b.live.as_ref().filter(|live| !b.asleep && !live.ghost) {
+                (b.hold.ground, b.hold.aloft) = (b.hold.ground || live.on > 0, live.holds_itself_up());
             }
         }
     }
@@ -404,7 +407,7 @@ impl Bodies {
         // that is held. Found from the world up, until nothing more is.
         let mut held = std::mem::take(&mut self.held_buf);
         held.clear();
-        held.extend(self.list.iter().map(|b| b.ghostly() || b.asleep || b.hold.ground));
+        held.extend(self.list.iter().map(|b| b.ghostly() || b.asleep || b.hold.ground || b.hold.aloft));
         loop {
             let mut more = false;
             for i in 0..n {
@@ -493,7 +496,7 @@ impl Bodies {
         let mut hanging = 0;
         for i in 0..self.list.len() {
             let b = &self.list[i];
-            if !b.asleep || b.ghostly() {
+            if !b.asleep || b.ghostly() || b.live.as_ref().is_some_and(|live| live.holds_itself_up()) {
                 continue;
             }
             if self.joints.active_count() > 0 && self.joints.joints().iter().any(|j| !j.broken && (j.body_a == b.id || j.body_b == b.id)) {
@@ -513,11 +516,12 @@ impl Bodies {
             // Another body's cells under one of its points, or one of another's points up in its own.
             let b = &self.list[i];
             let reach = b.aabb().expand(1.0);
-            let lifted = |a: &Body, c: &Body, by: f32| a.points.iter().any(|&p| {
-                let p = add(a.pos, turn(a.rot, p));
-                c.solid(c.cell_at(p).0) || c.solid(c.cell_at([p[0], p[1] + by, p[2]]).0)
+            // (`over` has a point in `under`'s cells, or just over them: on its own underside, or `under`'s top)
+            let lifted = |points_of: &Body, cells_of: &Body, over: &Body, under: &Body, by: f32| points_of.points.iter().any(|&p| {
+                let p = add(points_of.pos, turn(points_of.rot, p));
+                over.pos[1] > p[1] - 0.5 && under.pos[1] < p[1] + 0.5 && (cells_of.solid(cells_of.cell_at(p).0) || cells_of.solid(cells_of.cell_at([p[0], p[1] + by, p[2]]).0))
             });
-            if self.list.iter().enumerate().any(|(k, c)| k != i && reach.intersects(&c.aabb()) && (lifted(b, c, -0.75) || lifted(c, b, 0.75))) {
+            if self.list.iter().enumerate().any(|(k, c)| k != i && reach.intersects(&c.aabb()) && (lifted(b, c, b, c, -0.75) || lifted(c, b, b, c, 0.75))) {
                 continue;
             }
             hanging += 1;

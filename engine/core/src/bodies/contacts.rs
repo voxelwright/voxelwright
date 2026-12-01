@@ -13,33 +13,33 @@ use super::*;
 use crate::kinds::{BRICK, CONCRETE, OWN, STEEL, WOOD, kind};
 
 /// The top of `level`'s road, and a place on it well clear of where its cars go.
-const ROAD: i32 = 2400;
-const X: i32 = 1200;
-const Z: i32 = 4060;
+pub(super) const ROAD: i32 = 2400;
+pub(super) const X: i32 = 1200;
+pub(super) const Z: i32 = 4060;
 
 fn solid(size: [usize; 3], stuff: u8) -> Vec<Kind> {
     vec![kind(stuff, OWN); size[0] * size[1] * size[2]]
 }
 
 /// A body of one stuff with its low corner at a place, not yet moving. Returns its id.
-fn body(bodies: &mut Bodies, size: [usize; 3], stuff: u8, low: [i32; 3]) -> u32 {
+pub(super) fn body(bodies: &mut Bodies, size: [usize; 3], stuff: u8, low: [i32; 3]) -> u32 {
     let id = bodies.next;
     bodies.next += 1;
     bodies.list.push(Body::new(id, solid(size, stuff), size, low).seat(bodies.origin));
     id
 }
 
-fn of(bodies: &mut Bodies, id: u32) -> &mut Body {
+pub(super) fn of(bodies: &mut Bodies, id: u32) -> &mut Body {
     bodies.list.iter_mut().find(|b| b.id == id).expect("the body is there")
 }
 
-fn has(bodies: &Bodies, id: u32) -> bool {
+pub(super) fn has(bodies: &Bodies, id: u32) -> bool {
     bodies.list.iter().any(|b| b.id == id)
 }
 
 /// So many steps, one a call. Returns the records told. And after them nothing sleeps with nothing under it
 /// (`asleep_unsupported`, #370): asked in every test here, whatever else it is about.
-fn steps(bodies: &mut Bodies, n: usize) -> Vec<u32> {
+pub(super) fn steps(bodies: &mut Bodies, n: usize) -> Vec<u32> {
     let mut out = Vec::new();
     for _ in 0..n {
         bodies.out.clear();
@@ -64,7 +64,7 @@ fn records(out: &[u32], tag: u32) -> Vec<Vec<u32>> {
 }
 
 /// Whether any cell of the world is solid in a box.
-fn any_solid(bodies: &mut Bodies, lo: [i32; 3], hi: [i32; 3]) -> bool {
+pub(super) fn any_solid(bodies: &mut Bodies, lo: [i32; 3], hi: [i32; 3]) -> bool {
     (lo[1]..hi[1]).any(|y| (lo[2]..hi[2]).any(|z| (lo[0]..hi[0]).any(|x| bodies.ground.solid(x, y, z))))
 }
 

@@ -29,6 +29,8 @@ mod sleep;
 mod contacts;
 #[cfg(test)]
 mod pileup;
+#[cfg(test)]
+mod sleeping;
 pub use living::{Foot, Live, Struck};
 
 /// How fast things fall faster: cells a second, each second.
