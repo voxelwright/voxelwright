@@ -357,7 +357,6 @@ export function createRadio(
       const st = fmStations[current] ?? STATIONS[0]
       const curated = CURATED_PLAYLISTS.fm.find((c) => c.id === st.id)
       const aiTrack = voice.ai?.currentRadioTrack(st.id) ?? null
-      const aiBacked = !!voice.ai?.hasTrack(st.id)
       if (aiTrack?.title) {
         return {
           id: aiTrack.id,
@@ -367,7 +366,7 @@ export function createRadio(
       }
       return {
         title: st.name,
-        artist: aiBacked ? `${st.freq} FM · Google AI (Lyria)` : (st.subtitle ?? curated?.subtitle ?? `${st.freq} FM · Live Procedural`),
+        artist: st.subtitle ?? curated?.subtitle ?? `${st.freq} FM`,
       }
     }
     const snap = providerMap[activeProvider].snapshot()

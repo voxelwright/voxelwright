@@ -226,6 +226,7 @@ Three things change while you drive.
 
 - The horn ducks the radio by 60%. A hard landing or a crash ducks it for a moment. It never drops below 32%, and it comes back slowly.
 - Getting out turns it off. Getting back in brings the last station back after 0.42 s.
+- The now-playing line and the station toast name the song and the station, never the model or synth that made it; `test/radio.mjs` fails if a generator credit shows.
 - It starts on Bay Drive FM for a person and off when `navigator.webdriver` is set, unless `?radio=` says otherwise.
 
 Open the picker with R while driving, the touch Radio button, or Radio in settings. YouTube plays through its embedded player. Spotify and Apple Music are behind `?radio_providers=all` and require provider configuration. The horn and crashes also duck streaming audio. While driving, `pwa.ts` mirrors the active station or streaming track to `navigator.mediaSession` so lock screens, Control Center and hardware media keys control playback and station or track changes.

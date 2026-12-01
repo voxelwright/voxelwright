@@ -658,7 +658,7 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
       artistEl.textContent = st.driving ? 'Pick an FM station or stream YouTube Music' : 'Hop in a car to cruise with music'
     } else {
       titleEl.textContent = st.station.name
-      artistEl.textContent = st.station.freq ? `${st.station.freq} FM · Live Procedural` : st.provider
+      artistEl.textContent = st.station.freq ? `${st.station.freq} FM` : st.provider
     }
 
     const playBtn = dialog.querySelector<HTMLButtonElement>('.rp-play')!
