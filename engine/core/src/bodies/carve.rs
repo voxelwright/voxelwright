@@ -1491,7 +1491,7 @@ mod tests {
     /// Cuts a bar across at its local x `at` (a kerf a cell wide).
     fn cut_across(bodies: &mut Bodies, id: u32, at: f32) -> usize {
         let b = bodies.list.iter().find(|b| b.id == id).unwrap();
-        let point = local_to_world(b, [at, 1.0, 1.0]);
+        let point = bodies.origin.told(local_to_world(b, [at, 1.0, 1.0]));
         let normal = turn(b.rot, [1.0, 0.0, 0.0]);
         bodies.carve_plane(id, point, normal, 1.0)
     }
