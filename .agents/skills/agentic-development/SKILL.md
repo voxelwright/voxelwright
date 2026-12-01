@@ -30,12 +30,13 @@ runs: observations, not rules. Arithmetic on tokens and counts is not up for deb
 
 Read [references/facts.md](references/facts.md) before judging anything in this area. The load-bearing ones:
 
-- **Skills do not load themselves.** In #304 a fresh Opus agent with every skill linked answered a braking question
+- **A skill did not load itself.** In #304 (one run) a fresh Opus agent with every skill linked answered a braking question
   in `living.rs` without loading `vehicle-dynamics`. Builders get their skills named in the brief from
   `node scripts/skills.mjs for <path>`.
-- **Material handed to reviewers narrowed them.** On `sports.rs`, plain reviewers found 13 and 14 defects; those
-  given the skill, its checklist or only its facts found 8 to 10, and a "host-authoritative" fact made all three
-  miss four rollback-client defects. Only those with facts sized the worst bug right.
+- **Material handed to reviewers narrowed them.** On `sports.rs` and `sports-court.ts` (one run per arm), plain
+  reviewers returned 14 and 13 findings; those given the skill, its checklist or only its facts returned 8 to 10,
+  and all three missed four rollback-client defects. The lead could not tell whether any material read up front
+  narrows a review or one "host-authoritative" fact steered them. Only those with facts sized the worst bug right.
 - **The sweep shape that followed:** two plain reviewers (one Opus, one Neon), then a judge given the area's facts.
   Round 1: 136 findings, 108 defects; the lead re-checked the 14 worst and all were real.
 - **Two different checks are called `npm run check`**: the root one covers the docs gate and the paused
@@ -68,7 +69,8 @@ logic in their prompts" as much as against vague guidance.
 
 **Why.** Models move toward what the prompt suggests. Sharma et al. found that a user suggesting an incorrect
 answer "can reduce accuracy by up to 27%", and that feedback on a text is more positive when the user says they
-wrote it. In #304 one fact in a reviewer's brief steered three reviewers past four real defects.
+wrote it. In #304 three reviewers given facts that called multiplayer host-authoritative all missed four rollback-client
+defects; a steering fact is one of the two explanations the lead could not separate.
 **Chain.** A lead writes "I think the bug is in X" → the reviewer confirms X → the fix lands on X → the real fault
 stays, now with a green review on record.
 **Spot it.** A reviewer or verifier brief that names a suspected cause, says what the builder intended, includes
@@ -145,7 +147,7 @@ reasoning; every finding fixed with no judge, which grows needless code.
 
 ### 8. Tools and messages are interfaces for agents
 
-**Why.** SWE-agent's interface lifted resolution 64% over a plain shell with the same model; its edit linter, which
+**Why.** SWE-agent's interface raised resolution by 64% relative (18.0% against 11.0% on SWE-bench Lite) over a plain shell with the same model; its edit linter, which
 discards edits that break syntax, was worth 3 points on SWE-bench Lite, and an empty result says "Your command ran
 successfully and did not produce any output". Anthropic: "Poka-yoke your tools."
 **Chain.** A tool prints 2,000 lines or nothing → the agent reads all of it or guesses → its context fills or it
@@ -163,7 +165,7 @@ code".
 **Chain.** Process added after each scare → every change pays for the worst one → lanes run long → branches drift
 from main → conflicts and stale context produce the next scare.
 **Spot it.** A review loop on a docs change; a receipt archive for a routine change; a lane past its time box with no
-pivot raised; more than two delegates for one unit.
+pivot raised; more delegates than the unit can use (our charter caps a lane lead at 2 at once, for the machine).
 **When not.** Anything touching real people's data, privacy or authority gets the full treatment regardless.
 
 ### 10. Evaluate early, on small samples, by the end state
@@ -183,7 +185,8 @@ was inside the noise between two identical runs); a judge scoring the path, not 
 for every dispatch in `.agents/dispatch-log.jsonl`.
 **Spot it.** A delegate with no row; rows with `effort: null` for a level that was set; logs scattered across
 worktrees that nobody gathers.
-**When not.** A fork (same model, same context) is not a routing decision.
+**When not.** The hook only sees `delegate_task` and `t3_thread_launch`; a native subagent (the `Agent` tool) leaves
+no row. Note it in the issue when it did work that routing should learn from.
 
 ## What this skill does not cover
 
@@ -194,8 +197,8 @@ Code from our own code: `claude-code-headless`, `claude-agent-sdk`.
 
 ## Review rubric
 
-This rubric is a floor, not the list of what to look for. In #304, reviewers handed a list found less than those
-handed nothing. Read the brief, skill or hook first; use this afterwards to see what you skipped.
+This rubric is a floor, not the list of what to look for. In #304, reviewers given material up front (a skill, a
+checklist, or only facts) returned fewer findings than those given nothing. Read the brief, skill or hook first; use this afterwards to see what you skipped.
 
 - Does each brief state objective, output format, sources, boundaries, a stop condition and a proving command that
   is unambiguous in this repository?

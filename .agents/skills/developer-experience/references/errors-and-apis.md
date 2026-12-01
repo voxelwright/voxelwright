@@ -24,8 +24,8 @@ Applied here, an error from a check, a script, a hook or a world call says:
 3. where to look or what to run next (`world.people says who has`; `npm ci --prefix home`);
 4. once, not once per downstream symptom.
 
-For agents, a fifth part: say something on success. SWE-agent prints "Your command ran successfully and did not
-produce any output" because silence was read as failure or ignored (see `agentic-development`).
+For agents, a fifth part: say something on success. SWE-agent (Yang et al. 2024) prints "Your command ran successfully and did not
+produce any output" when a command prints nothing, "to enhance clarity" (see `agentic-development`).
 
 ## Our rules API as an API
 
@@ -37,7 +37,7 @@ produce any output" because silence was read as failure or ignored (see `agentic
   `errors` in `GET /world/rules`.
 - **Depth.** Ousterhout: "one of the best ways to produce a deep API is to make it general-purpose", and "Push
   complexity down into modules: Let a few module developers suffer, rather than thousands of users". The rules
-  API is narrow at the boundary (three events, one `world` object) and deep behind it (pathing, residents, the
+  API is narrow at the boundary (one `on(event, ...)` form, one `world` object) and deep behind it (pathing, residents, the
   city). Keep it that way: a new capability is a `world.<name>` call with a checked shape, usually as a plugin.
 - **Define errors out of existence.** Where a value can be clamped with no surprise, clamp it (`pace` is clamped to
   `0..PACE_MOST`); where a guess would surprise, refuse with a message that teaches the form.

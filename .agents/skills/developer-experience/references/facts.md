@@ -7,7 +7,7 @@ Checked against `main` at `f6c6b401`. The code wins over this page; when they di
 | Where you run it | What it runs | What it covers |
 |---|---|---|
 | Repository root | `node scripts/check.mjs` (root `package.json`) | The list in `scripts/checks.mjs`: the docs gate (`skills`, `docs`, `docs-mentions`, `docs-coverage`, `docs-site`), then checks of `home/`, `host/` and `street/`, which AGENTS.md lists as paused |
-| `engine/` | `node test/all.mjs` (`engine/package.json`) | `cargo test --release` in `engine/core`, `tsc --noEmit`, then each check of the real page in Chrome: the active stack |
+| `engine/` | `node test/all.mjs` (`engine/package.json`) | `cargo test --release` in `engine/core`, `tsc --noEmit`, then about 150 check scripts (about 100 open the real page in Chrome, the rest are Node only): the active stack |
 
 - `node scripts/check.mjs --list` on this date: 65 checks, 18 eligible for CI, 45 local-only, 2 skipped
   (`host-regressions` flaky under load; `themes` fails on main).
@@ -41,7 +41,7 @@ Checked against `main` at `f6c6b401`. The code wins over this page; when they di
 | `engine-core` | `cargo test --locked` in `engine/core` |
 | `engine-types` | `npx tsc --noEmit` in `engine` |
 
-No engine page check runs in CI: they need a GPU. `master.yml` runs `cargo fmt --check`, clippy with `-D warnings`
+None of `engine/test/all.mjs`'s scripts runs in CI, nor `npm run sf` or `npm run lobby`. `master.yml` runs `cargo fmt --check`, clippy with `-D warnings`
 and tests for `master/`.
 
 ## The docs gate
@@ -52,7 +52,7 @@ and tests for `master/`.
   A page is stale when a hash differs.
 - `node scripts/doc-coverage.mjs` fails a branch that changes a component's source with no page of that component
   changed or re-verified, unless a `Docs-unchanged:` line says why.
-- Without `home/node_modules`, `node scripts/docs.mjs` prints "Install the docs parser with npm ci --prefix home"
+- Without `home/node_modules`, `node scripts/docs.mjs` prints (from `scripts/doc-options.mjs`) "Install the docs parser with npm ci --prefix home"
   and stops. With it, the gate took about 1 s on knz-omarchy for 109 pages; `npm ci --prefix home` took under 1 s
   with a warm cache.
 - `node scripts/skills.mjs check` verifies every `SKILL.md`'s frontmatter and the `.claude/skills/` links (38 skills,
@@ -74,7 +74,10 @@ and tests for `master/`.
 
 - **Rules** (`engine/rules/`, `engine/world.mjs`): a rule is text, run in QuickJS in a thread of its own
   (`rules/box.mjs`: 32 MB memory, a call stopped after about 10 ms of interpreter steps). It answers events with
-  `on('start' | 'tick' | 'said', (world, e) => ...)` and asks for things with `world.<name>({...})`. The world checks
+  `on(event, (world, e) => ...)`: 19 in the guide on this date (`start`, `said`, `spoke`, `tick`, `landed`, `crossed`,
+  `broke`, `arrived`, `ride`, `struck`, `held`, `thrown`, `put`, `act`, `pick`, `near`, `thought`, `read`,
+  `refused`). It asks for things with `world.<name>(...)`, most taking an object, some an id or kind first
+  (`world.actor(id, {...})`). The world checks
   every field (`obey` in `world.mjs`); a rejected request sets the rule's `error` through `wrong(...)`, shown under
   `error` in `GET /world/rules` with the last 8 errors (`serve.mjs`'s guide text).
 - The guide a model writes rules from is the `RULES` part of the world's guide in `engine/serve.mjs`, filtered by
@@ -96,4 +99,4 @@ and tests for `master/`.
 - `the world's rules hold <N> residents already: let one go first`
 
 `scripts/check.mjs`: `names go after --only: npm run check -- --only kernel notebook`.
-`scripts/docs.mjs`: `Install the docs parser with npm ci --prefix home`.
+`scripts/doc-options.mjs`: `Install the docs parser with npm ci --prefix home`.

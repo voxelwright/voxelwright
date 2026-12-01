@@ -21,7 +21,9 @@ Checked against `main` at `f6c6b401`, issue #304 and this machine. The code wins
   reader (`parseFrontmatter`), which does not treat ` #` as a comment. A YAML parser does: an unquoted description
   containing ` #` is cut there. Six skills' descriptions contain ` #` on this date (`claude-code-headless`,
   `facade-evidence`, `fal-model-api`, `lobby-transport`, `master-server`, `seat-transport`), and the session's
-  skill listing showed them cut before the issue number. `skills.mjs check` passes them.
+  skill listing showed them cut before the issue number. `skills.mjs check` passes them. PyYAML's `safe_load` also rejects four more descriptions outright for an unquoted
+  `: ` (`raw-webgpu`, `rust-wasm-core`, `sf-sky`, `site-craft`); Claude Code's listing still shows those whole, so
+  its parser is more lenient there, but other tools may not be.
 - `node scripts/skills.mjs for <path>...` lists the skills bound to a path in `guide/bindings.json`. This is how a
   builder's brief gets its skills (`lead-orchestration`, "Dispatching").
 - Skill sizes vary from 20 lines (`documentation-maintenance`) to 3,209 lines (`cell-engine`). A skill's body
@@ -29,12 +31,14 @@ Checked against `main` at `f6c6b401`, issue #304 and this machine. The code wins
 
 ## What #304 measured (single runs: observations, not rules)
 
-- **Reviewers given material found less.** On `sports.rs`, reviewers given nothing found 13 and 14 defects;
-  reviewers given the full skill, its checklist, or only its facts found 8 to 10. Only those given facts sized the
+- **Reviewers given material found less.** On `sports.rs` and `sports-court.ts`, reviewers given nothing returned 14
+  and 13 findings; reviewers given the full skill, its checklist, or only its facts returned 8 to 10 (one run per
+  arm). Only those given facts sized the
   worst bug right.
-- **A handed fact steered them.** The facts called multiplayer host-authoritative; all three reviewers given them
-  missed four rollback-client defects the no-skill runs found.
-- **Skills don't load themselves.** A fresh Opus agent, asked about braking grip in `living.rs` with every skill
+- **A handed fact may have steered them.** The facts called multiplayer host-authoritative; all three reviewers given
+  them missed four rollback-client defects the no-skill runs found. The lead could not tell this apart from "any
+  material read up front narrows a review".
+- **A skill did not load itself (one run).** A fresh Opus agent, asked about braking grip in `living.rs` with every skill
   linked, did not load `vehicle-dynamics`. It ran three greps and answered in about 20 seconds.
 - **The sweep design that came out of it:** two reviewers per area with no skill loaded (one Opus, one Neon), then a
   judge given the area's facts. Round 1: 136 findings in five areas, 108 defects, 76 wrong in play today; judges
@@ -47,10 +51,10 @@ Checked against `main` at `f6c6b401`, issue #304 and this machine. The code wins
 
 - `.claude/hooks/dispatch-log.mjs`, a PostToolUse hook in `.claude/settings.json`, appends one row per
   `delegate_task` or `t3_thread_launch` to `.agents/dispatch-log.jsonl` in the project directory (`gitignore`d).
-- It is per checkout. On knz-omarchy on this date the rows are spread over nine worktrees' logs (46 rows at 19:30 UTC), and
-  nothing gathers them.
+- It is per checkout. On knz-omarchy at 19:35 UTC on this date the rows were spread over nine worktrees' logs (73
+  rows), and nothing gathers them.
 - It reads effort with `effortOf`, which looks for an option id matching `/effort/i`. Neon's option is
-  `thought_level`, so every Neon row records `effort: null` (34 of 34 at 19:30 UTC, including this lane's two
+  `thought_level`, so every Neon row records `effort: null` (48 of 48 at 19:35 UTC, including this lane's two
   dispatches with `thought_level: high`).
 
 ## Verification as practised

@@ -35,15 +35,18 @@ Read [references/facts.md](references/facts.md) first. The load-bearing ones:
 
 - **Two different `npm run check`s.** At the root: `scripts/check.mjs`, the docs gate plus 60 checks of the paused
   `home/`, `host/` and `street/` (18 run in CI). In `engine/`: `test/all.mjs`, `cargo test`, `tsc` and about 150
-  checks of the real page in Chrome. CI runs neither engine page check; it runs `cargo test` and `tsc` for the engine.
+  check scripts, about 100 of which open the real page in Chrome. CI runs none of those scripts (nor `npm run sf`
+  or `npm run lobby`); for the engine it runs only `cargo test` and `tsc`.
 - **Iterate on what covers the change.** `npm --prefix engine run check -- --changed` (and `--list` to see why),
   then everything once on the head you report. Paths outside `engine/`, and docs and skills, map to no engine check.
 - **The GPU is a lease.** Page checks that draw take turns (`engine/test/kit.mjs`); their printed times "are not for
   quoting". Known flakes under GPU load: `shared`, `falls`, `living`, `water` (#304).
-- **The docs gate** is `node scripts/docs.mjs`, `node scripts/doc-coverage.mjs` and `node scripts/skills.mjs check`,
-  about 1 s together once `npm ci --prefix home` has installed the parser.
-- **Creators write rules** answered with `on('start' | 'tick' | 'said', (world, e) => ...)`, asking with
-  `world.<name>({...})`; the world checks every field and reports a rejection under `error` in `GET /world/rules`.
+- **The docs gate** is five root checks: `skills`, `docs`, `docs-mentions`, `docs-coverage` and `docs-site` (the
+  Mintlify build, about 30 s by its estimate). `node scripts/docs.mjs`, `node scripts/doc-coverage.mjs` and
+  `node scripts/skills.mjs check` take about 1 s together once `npm ci --prefix home` has installed the parser.
+- **Creators write rules** that answer events with `on(event, (world, e) => ...)` (19 events in the world's guide on
+  this date, from `start`, `said` and `tick` to `thought` and `refused`) and ask with `world.<name>(...)` calls; the
+  world checks every field and reports a rejection under `error` in `GET /world/rules`.
 
 ## Rules
 
@@ -65,7 +68,7 @@ which one (`npm --prefix engine run check`).
 
 **Why.** "The slower a test suite, the less frequently it will be run, and the less benefit it provides" and
 "Engineers don't wait for slow tests" (*Software Engineering at Google*). DevEx counts "time it takes to validate a
-local change" among the feedback-loop measures. Ours: on Nov 21 the full engine suite rerun after every change
+local change" (as satisfaction with it) among the feedback-loop measures. Ours: on Nov 21 the full engine suite rerun after every change
 took up to 15.6 of 40.8 lane-hours (`lead-orchestration`).
 **Chain.** Only a full suite exists → agents run it after each edit → lanes slow and the GPU queue grows → page
 checks time out under load → flakes are blamed on the change → people stop running checks at all.
@@ -117,13 +120,14 @@ it misses.
 **Why.** Czaplicki: "Compilers should be assistants, not adversaries"; "Every message has a useful hint." Rust's
 guide: the main message "should be general and able to stand on its own", with fixes in a `help` note. Google:
 "The worst-case scenario is to have an error that just says 'Assertion failed' and a stack trace." For agents this
-is the same rule SWE-agent measured: informative, concise feedback.
+is the rule SWE-agent measured: "Environment feedback should be informative but concise" (see
+`agentic-development`).
 **Chain.** A check fails with `expected true` → the agent guesses at the cause → it edits the wrong file or the
 check → the real fault stays and the check is weakened.
 **Spot it.** Messages with no value, no expected form, no path or no next step; one mistake producing several
 errors; a stack trace as the only output; success that prints nothing.
 **Copy these.** `world.mjs`: `where to go is to: [x, z] (or [x, y, z] for one that flies), or null to stop`;
-`scripts/docs.mjs`: `Install the docs parser with npm ci --prefix home`. More in
+`scripts/doc-options.mjs` (printed by `node scripts/docs.mjs`): `Install the docs parser with npm ci --prefix home`. More in
 [references/errors-and-apis.md](references/errors-and-apis.md).
 **When not.** Errors seen by players are product language (DESIGN.md), not developer hints; keep them warm and
 leave technical detail to the Workshop.
@@ -182,8 +186,8 @@ procedure and Mintlify: `documentation-maintenance`, `mintlify-docs`. The Studio
 
 ## Review rubric
 
-This rubric is a floor, not the list of what to look for. In #304, reviewers handed a list found less than those
-handed nothing. Read the change first; use this afterwards to see what you skipped.
+This rubric is a floor, not the list of what to look for. In #304, reviewers given material up front (a skill, a
+checklist, or only facts) returned fewer findings than those given nothing. Read the change first; use this afterwards to see what you skipped.
 
 - Does every command in a README, guide page or brief run as written, from the directory it implies?
 - Does a new or changed check appear in `engine/test/changed.mjs` or `scripts/checks.mjs` with a time estimate and,

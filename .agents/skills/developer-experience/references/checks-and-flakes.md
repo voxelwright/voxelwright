@@ -9,7 +9,7 @@ Depth for rules 2 to 4 of [SKILL.md](../SKILL.md). Sources in [sources.md](../so
 | Test runs reporting a flaky result | about 1.5% | Micco 2016 |
 | Tests with some flakiness | almost 16% ("more than 1 in 7") | Micco 2016 |
 | Pass-to-fail transitions in post-submit involving a flaky test | about 84% | Micco 2016 |
-| Tests with a flaky run in a week | about 63,000 of 4.2 million (1.65%) | Listfield 2017 |
+| Tests with a flaky run in a week | about 63,000 of 4.2 million ("less than 2%") | Listfield 2017 |
 | Flaky in a week, by size | small 0.5%, medium 1.6%, large 14% | Listfield 2017 |
 | Correlation of flakiness with binary size / RAM | r² 0.82 / 0.76 | Listfield 2017 |
 | Where tests "begin to lose value" | approaching 1% flakiness | *SWE at Google*, ch. 11 |
@@ -18,11 +18,11 @@ Depth for rules 2 to 4 of [SKILL.md](../SKILL.md). Sources in [sources.md](../so
 What follows from it:
 
 - **Size predicts flakiness more than the tool.** Listfield: "binary size accounts for larger deviations in
-  flakiness than the tool you use", and it is "a continuous function rather than a step function". WebDriver tests
-  (10.45% and 18.72% flaky) are mostly large tests. Our page checks are the largest kind: a real Chrome, a real
+  flakiness than the tool you use", and it is "a continuous function rather than a step function". Java and Python
+  WebDriver tests (10.45% and 18.72% flaky) track binary size and RAM like the rest. Our page checks are the largest kind: a real Chrome, a real
   GPU, a server, often a world. Expect them to flake more than `cargo test`, and keep the logic they guard
   testable in small checks too.
-- **Rerun policies hide breakage.** Google's "fails 3 times in a row" marking meant a broken 15-minute test took "3
+- **Rerun policies hide breakage.** In Micco's example, Google's "fails 3 times in a row" marking means a broken 15-minute test takes "3
   executions of the test ... or 45 minutes" to show, and "encourages developers to ignore flakiness".
 - **Quarantine needs a bug.** Their tool "files a bug for developers to reduce the flakiness", and the post warns it
   "could easily mask a real race condition".

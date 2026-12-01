@@ -26,4 +26,4 @@ search summary. Quote only what is Opened. Vendor docs are live pages and may ch
 | Issue #304 comments, 2026-12-01 (batch 1 test, load-by-area test, sweep round 1, handoff) | Reviewers with material found less; facts steered; skills don't self-load; sweep counts; adversarial-review rounds; known flakes |
 | `AGENTS.md` at `f6c6b401` | Pace, Quality, Agents and models, Delivery |
 | `.claude/hooks/dispatch-log.mjs`, `.agents/dispatch-log.jsonl` in nine worktrees on knz-omarchy | Per-checkout log; `effortOf` misses `thought_level` |
-| `scripts/skills.mjs`, every `.agents/skills/*/SKILL.md` frontmatter, PyYAML `safe_load` | Six descriptions cut at ` #` |
+| `scripts/skills.mjs`, every `.agents/skills/*/SKILL.md` frontmatter, PyYAML `safe_load` | Six descriptions cut at ` #`; four more rejected for an unquoted `: ` |
