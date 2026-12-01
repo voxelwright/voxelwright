@@ -548,6 +548,28 @@ fn what_swings_on_a_rope_is_not_stopped_in_its_swing() {
     assert!(widest > 30.0 && fastest > 20.0, "after eleven seconds it swings yet: {widest:.0} degrees off at most, {fastest:.0} cells a second");
 }
 
+/// Someone who falls is not thrown back up by the ground. Every touch that met hard was given an eighth of its
+/// speed back, a shot's bounce, and one who fell ten metres left the ground at 15 cells a second where their legs
+/// alone give 12.
+#[test]
+fn someone_who_lands_does_not_bounce_as_a_shot_does() {
+    for drop in [30, 60, 100] {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = person(&mut bodies, [low[0], ROAD + 7 + drop, low[2]], 45.0);
+        let (mut up, mut landed) = (f32::MIN, false);
+        for _ in 0..360 {
+            steps(&mut bodies, 1);
+            let b = the(&bodies, id);
+            landed |= b.vel[1] > -1.0 && spot(&bodies, id)[1] < (ROAD + 30) as f32;
+            if landed {
+                up = up.max(b.vel[1]);
+            }
+        }
+        assert!(landed && up < 13.0, "let fall {drop} cells, they leave the ground again at {up:.2} cells a second");
+    }
+}
+
 /// Someone standing on the roof of a parked car comes down when the car is taken out of the world: both asleep,
 /// or both kept awake by another who walks into the car's side. Kept awake so, the one on the roof had their second
 /// of quiet long counted: with the car gone they were slow for the first step of their fall, nothing by them kept

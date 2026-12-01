@@ -6839,11 +6839,14 @@ impl Bodies {
             let vb = if t.b == NONE { [0.0; 3] } else { self.list[t.b].speed_at(t.rb) };
             t.closing = dot(sub(va, vb), t.n);
         }
-        // How fast each touch is to leave its two parting: a tenth of how fast vehicles met, an eighth for the
-        // rest, of what met hard. Worked out here, once, from how they met: worked out in each round from what
-        // closing was left, the round after took the bounce back, and a shot landed dead (#335).
+        // How fast each touch is to leave its two parting: a tenth of how fast vehicles met, an eighth for what
+        // does not live, of what met hard. Worked out here, once, from how they met: worked out in each round from
+        // what closing was left, the round after took the bounce back, and a shot landed dead (#335). Nothing for a
+        // touch of someone's body or anything else on legs: their legs take a landing up, and with an eighth
+        // of it given back as well one who fell ten metres left the ground half as fast again.
+        let lives = |i: usize| i != NONE && self.list[i].live.is_some();
         let rebounds: Vec<f32> = self.touches.iter().zip(&vehicles).map(|(t, &vehicle)|
-            if vehicle { if t.closing < -50.0 { -t.closing * 0.1 } else { 0.0 } } else if t.closing < -40.0 { -t.closing * 0.12 } else { 0.0 }).collect();
+            if vehicle { if t.closing < -50.0 { -t.closing * 0.1 } else { 0.0 } } else if lives(t.a) || lives(t.b) { 0.0 } else if t.closing < -40.0 { -t.closing * 0.12 } else { 0.0 }).collect();
         let ways: Vec<Way> = self.touches.iter().map(|t| {
             let across = if t.n[1].abs() < 0.9 { unit(cross(t.n, [0.0, 1.0, 0.0])) } else { unit(cross(t.n, [1.0, 0.0, 0.0])) };
             let ds = [t.n, across, cross(t.n, across)];
