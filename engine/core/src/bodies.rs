@@ -56,12 +56,6 @@ const MANY: usize = 48;
 const STILL_SPEED: f32 = 4.0;
 const STILL_SPIN: f32 = 0.35;
 const STILL_FOR: f32 = 0.3;
-/// What hangs on a joint and touches nothing is at rest under this speed (cells a second: 5 cm/s, Box2D's sleep
-/// threshold) and this spin (radians a second). A weight on a rope is slower than `STILL_SPEED` for longer than
-/// `STILL_FOR` at the end of any swing of under fifteen degrees, and was stopped there; under this for that long,
-/// it is within two degrees of hanging straight (the pull back along its swing is G times the sine of how far off).
-const HUNG_SPEED: f32 = 0.5;
-const HUNG_SPIN: f32 = 0.05;
 /// A body that has not come to rest by now is put down where it is.
 const OLD: f32 = 8.0;
 /// The most bodies at once: past this, what a blast throws out is dust.
@@ -2840,13 +2834,6 @@ pub struct Body {
     pub persist_sleep: bool,
     /// Non-zero id of the sleeping simulation island this body belongs to (`0` while awake or unassigned).
     island_id: u32,
-    /// In the last step it took: whether it touched the standing world, and whether it touched another body (1) or
-    /// a living one (2).
-    pub(crate) on_world: bool,
-    pub(crate) on_body: u8,
-    /// Whether it is not put down as cells for lying still (it hangs on a joint, or leans on what may move off,
-    /// `leans`): still, it sleeps with what it touches instead (`settle_islands`).
-    pub(crate) waits: bool,
     /// How many touches it had in the last step it took.
     pub(crate) touched: u32,
 }
@@ -2891,7 +2878,7 @@ impl Body {
     pub fn new(id: u32, cells: Vec<Kind>, size: [usize; 3], low: [i32; 3]) -> Body {
         let mut b = Body {
             id, size, cells, count: 0, inv_mass: 0.0, com: [0.0; 3], inv_inertia: [[0.0; 3]; 3], pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0],
-            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, live: None, asleep: false, persist_sleep: false, island_id: 0, on_world: false, on_body: 0, waits: false, touched: 0,
+            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, live: None, asleep: false, persist_sleep: false, island_id: 0, touched: 0,
         };
         let (sx, sy, sz) = (size[0], size[1], size[2]);
         let layer = sx * sz;
@@ -3021,14 +3008,6 @@ impl Body {
 
     fn turn_resist(&self, v: V) -> V {
         turn(self.rot, mul(&self.inv_inertia, back(self.rot, v)))
-    }
-
-    /// Whether what it lies on may move off: it touches a living thing, or bodies and not the standing world. Put
-    /// down as cells there, it hung in the air when the car under it drove away, or shut the car in; poured as
-    /// rubble, it fell through the car to the road (#335).
-    #[inline]
-    fn leans(&self) -> bool {
-        self.on_body == 2 || (self.on_body == 1 && !self.on_world)
     }
 
     /// Over how many places a push on one of its faces is carried, for how hard a knock that push is (`step`): one
@@ -3880,7 +3859,8 @@ impl Bodies {
         }
         for b in &mut self.list {
             if b.island_id == id {
-                b.wake();
+                b.asleep = false;
+                b.still = 0.0;
                 b.island_id = 0;
             }
         }
@@ -3889,7 +3869,8 @@ impl Bodies {
     fn wake_body_and_island(&mut self, idx: usize) {
         let Some(b) = self.list.get_mut(idx) else { return };
         let id = b.island_id;
-        b.wake();
+        b.asleep = false;
+        b.still = 0.0;
         b.island_id = 0;
         if id != 0 {
             self.wake_island_id(id);
@@ -3904,7 +3885,7 @@ impl Bodies {
             if !b.asleep && b.island_id != 0 {
                 woken.push(b.island_id);
                 b.island_id = 0;
-                b.wake();
+                b.still = 0.0;
             }
         }
         for id in woken {
@@ -3948,9 +3929,7 @@ impl Bodies {
     }
 
     /// Builds simulation islands over active contacts and applies island-wide sleep: an island sleeps ONLY when every
-    /// non-ghost body in the island is ready to. All of an island sleeps in the one step, here and nowhere else: a
-    /// living thing put to sleep by itself was woken again in the same step by a neighbour not yet asleep, its
-    /// second of quiet begun again, and two parked cars that touched never slept (#335).
+    /// non-ghost body in the island meets its stillness threshold for `STILL_FOR` seconds.
     fn settle_islands(&mut self) {
         let n = self.list.len();
         if n == 0 {
@@ -3992,7 +3971,6 @@ impl Bodies {
             let mut has_dynamic = false;
             let mut all_already_asleep = true;
             let mut all_ready = true;
-            let alone = island.members.len() == 1;
             for &m in &island.members {
                 let b = &self.list[m];
                 if b.live.as_ref().is_some_and(|live| live.ghost) {
@@ -4002,17 +3980,12 @@ impl Bodies {
                 if !(b.asleep && b.island_id != 0) {
                     all_already_asleep = false;
                 }
-                // What is ready to sleep: a living thing that has lain quiet its time (`drowse`), and a body that
-                // sleeps where it lies (`persist_sleep`) or waits on what it hangs from or leans on (`waits`) and has
-                // been still. Any other body is put down as cells instead, and its island is awake until it is.
-                let ready = b.asleep || if b.live.is_some() {
-                    Self::drowsy(b)
+                let ready = if b.live.is_some() {
+                    b.asleep
+                } else if b.persist_sleep {
+                    b.asleep || b.still >= STILL_FOR
                 } else {
-                    // One that waits and is alone, and hangs on no joint: what it leant on was put down as cells
-                    // in this step, after it was found leaning. It is not ready: in the next step it lies on
-                    // those cells, and is put down as they were. Put to sleep here it stayed a body for good.
-                    let left = b.waits && alone && !(self.joints.active_count() > 0 && self.joints.joints().iter().any(|j| !j.broken && (j.body_a == b.id || j.body_b == b.id)));
-                    (b.persist_sleep || (b.waits && !left)) && b.still >= STILL_FOR
+                    false
                 };
                 if !ready {
                     all_ready = false;
@@ -4034,7 +4007,6 @@ impl Bodies {
                     b.spin = [0.0; 3];
                     b.still = 0.0;
                     b.island_id = island_id;
-                    Self::slept(b);
                     slept_ids.push(b.id);
                 }
             } else {
@@ -4045,7 +4017,7 @@ impl Bodies {
                         continue;
                     }
                     if b.asleep {
-                        b.wake();
+                        b.asleep = false;
                         b.island_id = 0;
                     }
                 }
@@ -4859,8 +4831,6 @@ impl Bodies {
     /// Retires the oldest unheld, unjointed non-living loose debris body to dust so new blasts stay within `body_limit` on phones (#255).
     fn retire_oldest_debris(&mut self) -> bool {
         let Some(idx) = self.list.iter().position(|b| b.live.is_none() && !self.held(b.id) && !self.jointed(b.id)) else { return false };
-        // What sleeps with it wakes: it may lie on it.
-        self.wake_body_and_island(idx);
         let old = self.list.remove(idx);
         self.detach_removed_body(old.id);
         let words = self.origin.placed(&old);
@@ -6722,22 +6692,89 @@ impl Bodies {
         let water_active = self.sea_level.is_some() || self.water.wet() > 0 || self.water.flowing();
         let mut found: Vec<(V, V, V, f32)> = Vec::new();
         let mut ploughed: Vec<[i32; 3]> = Vec::new();
-        // Which bodies have had their turn against the world this step: what a touch wakes below has it after.
-        let mut had_turn = vec![false; self.list.len()];
+        let origin = self.origin;
         for i in 0..self.list.len() {
+            let b = &mut self.list[i];
             // What sleeps is not stepped; and a ghost (living.rs) is where it is put, and meets bodies only.
-            if self.list[i].asleep || self.list[i].live.as_ref().is_some_and(|live| live.ghost) {
+            if b.asleep || b.live.as_ref().is_some_and(|live| live.ghost) {
                 continue;
             }
-            had_turn[i] = true;
-            // What it touches is found afresh. Not for one woken further on in this step: of its pairs only those
-            // with a body already awake are tried, so what it lay on when it went to sleep stands, and a plank asleep
-            // on a car is still on it in the step it wakes. Cleared then, it leant on nothing for that step and was
-            // put down as cells on the roof (#335).
-            (self.list[i].on_world, self.list[i].on_body) = (false, 0);
-            self.meet_world(i, h, water_active, &mut found, &mut ploughed);
+            b.vel[1] -= G * h;
+            b.spin = scale(b.spin, 1.0 - 0.4 * h);
+            if water_active && b.inv_mass > 0.0 {
+                let enclosed_air = if b.live.as_ref().is_some_and(|live| live.hull.is_some()) {
+                    let hollow = (b.size[0] * b.size[1] * b.size[2]).saturating_sub(b.count);
+                    (hollow / 3).min(b.count * 2)
+                } else {
+                    0
+                };
+                let buoy = self.water.compute_buoyancy(
+                    self.origin.told(b.pos),
+                    b.rot,
+                    b.com,
+                    b.size,
+                    &b.cells,
+                    b.vel,
+                    b.spin,
+                    self.sea_level,
+                    enclosed_air,
+                );
+                if buoy.submerged_cells > 0 {
+                    b.vel = add(b.vel, scale(buoy.force, b.inv_mass * h));
+                    b.spin = add(b.spin, b.turn_resist(scale(buoy.torque, h)));
+                }
+            }
+
+            b.age += h;
+            b.apart += h;
+            b.knock = 0.0;
+            b.footing = [f32::MAX, f32::MIN, f32::MAX, f32::MIN];
+            let (pos, rot) = (b.pos, b.rot);
+            self.list[i].turned.clear();
+            for k in 0..self.list[i].points.len() {
+                let r = turn(rot, self.list[i].points[k]);
+                self.list[i].turned.push(r);
+                let p = add(pos, r);
+                // The cell the point is in, counted as the point is (the way out of it is worked out so), and the
+                // cell of the world that is.
+                let cell = [p[0].floor() as i32, p[1].floor() as i32, p[2].floor() as i32];
+                let at = origin.out(cell);
+                self.tried += 1;
+                if !self.ground.solid(at[0], at[1], at[2]) {
+                    continue;
+                }
+                // A living thing that is told to go ploughs through loose rubble, from standing too: a car that broke a wall sat on the heap
+                // with its belly caught on it, and could go neither on nor back.
+                if self.list[i].live.as_ref().is_some_and(|live| live.going() && !live.figure) && ploughed.len() < 48 && rubble(self.ground.kind(at[0], at[1], at[2])) {
+                    ploughed.push(at);
+                    continue;
+                }
+                // What rides on feet goes up over the top of a step it meets low down, as a wheel would: pushed back
+                // out of the riser's face, a car at 190 km/h that grazed one with a corner was stopped dead and broke.
+                if r[1] < 0.0 && self.list[i].live.as_ref().is_some_and(|live| live.rides()) && !self.ground.solid(at[0], at[1] + 1, at[2]) {
+                    found.push((r, [0.0; 3], [0.0, 1.0, 0.0], (cell[1] + 1) as f32 - p[1]));
+                    continue;
+                }
+                // Shut in deep: out is back towards the body's own middle.
+                let ground = &mut self.ground;
+                let out_of = if self.list[i].live.is_some() { r } else { [0.0; 3] };
+                let (n, deep) = way_back(p, cell, out_of, |c| { let c = origin.out(c); ground.solid(c[0], c[1], c[2]) }).unwrap_or_else(|| (unit(scale(r, -1.0)), 1.0));
+                found.push((r, [0.0; 3], n, deep));
+            }
+            if !found.is_empty() {
+                self.list[i].apart = 0.0;
+            }
+            keep(&mut found, i, NONE, rot, &mut self.touches);
         }
-        self.plough(&mut ploughed);
+        if !ploughed.is_empty() {
+            ploughed.sort_unstable();
+            ploughed.dedup();
+            for c in ploughed.iter().step_by(6) {
+                let kind = self.ground.kind(c[0], c[1], c[2]);
+                self.record(DUST, &[(c[0] as f32 + 0.5).to_bits(), (c[1] as f32 + 0.5).to_bits(), (c[2] as f32 + 0.5).to_bits(), kind as u32, 6]);
+            }
+            self.change(ploughed.iter().map(|c| Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: 0 }).collect());
+        }
         #[cfg(test)]
         mark(0);
         // Body against body via spatial broadphase (#166): eliminates O(N*M) scanning while preserving exact filters
@@ -6817,9 +6854,15 @@ impl Bodies {
                 let (id_a, id_b) = (self.list[i].id, self.list[j].id);
                 let edge = if id_a < id_b { (id_a, id_b) } else { (id_b, id_a) };
                 self.recent_contacts.insert(edge, CONTACT_TTL);
-                for (k, other) in [(i, j), (j, i)] {
-                    self.list[k].apart = 0.0;
-                    self.list[k].on_body = self.list[k].on_body.max(1 + self.list[other].live.is_some() as u8);
+                // A lump on a body that does not live does not hold it up: the body has touched something, for
+                // whether it is at rest (`apart`, and `footing` below), only by the world and by what is not a lump.
+                // Lumps met none of these before #335, and with every lump about a storey counted as its footing, a
+                // storey that hung out past the wall under it was at rest there, and was put down in the air.
+                let loose = self.list[j].lump && self.list[i].live.is_none();
+                for k in [i, j] {
+                    if !(loose && k == i) {
+                        self.list[k].apart = 0.0;
+                    }
                     if self.list[k].asleep || self.list[k].island_id != 0 {
                         self.wake_body_and_island(k);
                     }
@@ -6828,23 +6871,13 @@ impl Bodies {
             keep(&mut found, i, j, self.list[i].rot, &mut self.touches);
         }
         self.pairs = pairs;
-        // What a touch has just woken (and the rest of its island) has its turn now: it falls, is driven and meets
-        // the world in this step, as what struck it does. Left until the step after, a sleeping car under a falling
-        // slab had nothing under it for that step, and was driven into the road (#335).
-        for i in 0..self.list.len() {
-            if had_turn.get(i).copied().unwrap_or(false) || self.list[i].asleep || self.list[i].live.as_ref().is_some_and(|live| live.ghost) {
-                continue;
-            }
-            self.motor_of(i, h);
-            self.meet_world(i, h, water_active, &mut found, &mut ploughed);
-        }
-        self.plough(&mut ploughed);
         #[cfg(test)]
         mark(1);
         // What each body stands on: the stretch its touches cover.
         for t in &self.touches {
+            let loose = t.b != NONE && self.list[t.b].lump && self.list[t.a].live.is_none();
             for (who, r) in [(t.a, t.ra), (t.b, t.rb)] {
-                if who != NONE {
+                if who != NONE && !(loose && who == t.a) {
                     let f = &mut self.list[who].footing;
                     *f = [f[0].min(r[0]), f[1].max(r[0]), f[2].min(r[2]), f[3].max(r[2])];
                 }
@@ -7096,7 +7129,7 @@ impl Bodies {
                 if vehicle && (self.since_crush < 0.32 || t.closing >= -35.0) { continue; }
                 if t.b == NONE && body.count >= 60 && !(body.lump && body.broken > 0) && t.pushed > HARD && body.live.as_ref().is_none_or(|live| t.closing < -15.0 && !live.figure) && worst.as_ref().is_none_or(|w| t.pushed > w.1) {
                     let p = sub(add(body.pos, t.ra), scale(t.n, 0.5));
-                    worst = Some((self.origin.cell(p), t.pushed, body.id, body.live.is_some().then_some((add(body.pos, t.ra), t.n)), vehicle || body.lump || body.broken > 0));
+                    worst = Some((origin.cell(p), t.pushed, body.id, body.live.is_some().then_some((add(body.pos, t.ra), t.n)), vehicle || body.lump || body.broken > 0));
                 }
             }
             // The ground and loose rubble itself are not broken by what lands on it: only intact built structure.
@@ -7237,51 +7270,29 @@ impl Bodies {
             let q = [q[0] + dq[0], q[1] + dq[1], q[2] + dq[2], q[3] + dq[3]];
             let l = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
             b.rot = [q[0] / l, q[1] / l, q[2] / l, q[3] / l];
-            let jointed = !joint_bodies.is_empty()
-                && self.joints.joints().iter().any(|j| !j.broken && (j.body_a == b.id || j.body_b == b.id));
-            // What hangs on a joint is not put down (the joint would go with it), nor what leans on what may move
-            // off (`leans`): still, each sleeps with its island instead (`settle_islands`).
-            let leans = b.leans();
-            b.waits = b.live.is_none() && !b.persist_sleep && (jointed || leans);
-            // The longer a body that is put down as cells has been about, the less still it need be: something
-            // rocking in a corner is put down. What sleeps instead (persistent bodies, and those that wait) is
-            // stopped where it is and left there, so it is still only when it is slow by the one strict measure.
-            let ease = if b.persist_sleep || b.waits { 1.0 } else { 1.0 + (b.age - 2.5).max(0.0) * 0.8 };
+            // The longer a non-persistent body has been about, the less still it need be: something rocking in a
+            // corner is put down. Persistent rigid bodies use strict low-velocity stillness thresholds and sleep
+            // together by simulation island in `settle_islands`.
+            let ease = if b.persist_sleep { 1.0 } else { 1.0 + (b.age - 2.5).max(0.0) * 0.8 };
             let slow = dot(b.vel, b.vel) < (STILL_SPEED * ease).powi(2) && dot(b.spin, b.spin) < (STILL_SPIN * ease).powi(2);
             // And it is at rest only if its weight is over what it touches: a chimney starting to go over is slow, not still.
             let f = b.footing;
             // Asked only of big things: a lump lies as it lands, propped on whatever is under it.
             let over = b.count < 1500 || (f[0] <= 0.5 && f[1] >= -0.5 && f[2] <= 0.5 && f[3] >= -0.5);
-            // Still is slow and held up: touching something, or hanging at rest on a joint. What swings on a rope is
-            // slow at each end of its swing, and none the more at rest for being old: it hangs at rest when it has
-            // all but stopped (`HUNG_SPEED`, held for `STILL_FOR`, is within two degrees of hanging straight down).
-            let touching = b.apart < 0.1;
-            let hung = jointed && !touching && dot(b.vel, b.vel) < HUNG_SPEED * HUNG_SPEED && dot(b.spin, b.spin) < HUNG_SPIN * HUNG_SPIN;
-            b.still = if slow && (hung || (touching && (jointed || over || (!b.persist_sleep && b.age > OLD)))) { b.still + h } else { 0.0 };
-            // It has been still long enough only in a step that it is held in: `touching` is having touched within a
-            // tenth of a second, which the first steps of a fall are too, slow as they are. One that had long been
-            // still, kept awake by something it touched, slept in the air in the step after that was gone.
-            if !hung && b.apart > 0.0 {
-                b.still = b.still.min(STILL_FOR - h * 0.5);
-            }
-            // Old and still on its way (a chimney going over takes its time) is left to it, up to a point. Only
-            // what touches something: wood afloat on the sea is slow and old too, and was cells at the waterline.
-            let stuck = !b.persist_sleep && b.age >= OLD && touching && dot(b.vel, b.vel) < 400.0 && dot(b.spin, b.spin) < 0.25;
-            let old = b.age >= OLD * 3.0;
+            b.still = if slow && b.apart < 0.1 && (over || (!b.persist_sleep && b.age > OLD)) { b.still + h } else { 0.0 };
+            // Old and still on its way (a chimney going over takes its time) is left to it, up to a point.
+            let stuck = !b.persist_sleep && b.age >= OLD && dot(b.vel, b.vel) < 400.0 && dot(b.spin, b.spin) < 0.25;
+            let jointed = !joint_bodies.is_empty()
+                && self.joints.joints().iter().any(|j| !j.broken && (j.body_a == b.id || j.body_b == b.id));
             if b.live.is_some() {
                 Self::drowse(b, h);
                 i += 1;
-            } else if b.persist_sleep || jointed || (leans && !old) {
+            } else if b.persist_sleep || jointed {
                 i += 1;
-            } else if (b.still >= STILL_FOR || stuck || old) && *rest_budget > 0 {
+            } else if (b.still >= STILL_FOR || stuck || b.age >= OLD * 3.0) && *rest_budget > 0 {
                 let cost = if b.count >= BREAKS { 4 } else { 1 };
                 *rest_budget = rest_budget.saturating_sub(cost);
-                let mut body = self.list.swap_remove(i);
-                // Old, and with nothing of the world under it (in the air, afloat, on a car's roof): it is dust, not
-                // cells that would hang there.
-                if leans || !touching {
-                    body.passing = true;
-                }
+                let body = self.list.swap_remove(i);
                 self.rested.push((body.age * 10.0) as u32);
                 self.rest(body);
             } else {
@@ -7323,97 +7334,6 @@ impl Bodies {
         self.stepping = false;
         #[cfg(test)]
         mark(5);
-    }
-
-    /// One body's turn against the world in a step: it falls, floats if it is in water, and each of its points that
-    /// is in a solid cell is a touch (`found` is the step's scratch, left empty). Cells of rubble that a living
-    /// thing going somewhere drives through are added to `ploughed`. What it touched before (`on_world`, `on_body`)
-    /// is added to, not cleared: `step` clears it for a body that was awake when the step began.
-    fn meet_world(&mut self, i: usize, h: f32, water_active: bool, found: &mut Vec<(V, V, V, f32)>, ploughed: &mut Vec<[i32; 3]>) {
-        let origin = self.origin;
-        let b = &mut self.list[i];
-        b.vel[1] -= G * h;
-        b.spin = scale(b.spin, 1.0 - 0.4 * h);
-        if water_active && b.inv_mass > 0.0 {
-            let enclosed_air = if b.live.as_ref().is_some_and(|live| live.hull.is_some()) {
-                let hollow = (b.size[0] * b.size[1] * b.size[2]).saturating_sub(b.count);
-                (hollow / 3).min(b.count * 2)
-            } else {
-                0
-            };
-            let buoy = self.water.compute_buoyancy(
-                self.origin.told(b.pos),
-                b.rot,
-                b.com,
-                b.size,
-                &b.cells,
-                b.vel,
-                b.spin,
-                self.sea_level,
-                enclosed_air,
-            );
-            if buoy.submerged_cells > 0 {
-                b.vel = add(b.vel, scale(buoy.force, b.inv_mass * h));
-                b.spin = add(b.spin, b.turn_resist(scale(buoy.torque, h)));
-            }
-        }
-
-        b.age += h;
-        b.apart += h;
-        b.knock = 0.0;
-        b.footing = [f32::MAX, f32::MIN, f32::MAX, f32::MIN];
-        let (pos, rot) = (b.pos, b.rot);
-        self.list[i].turned.clear();
-        for k in 0..self.list[i].points.len() {
-            let r = turn(rot, self.list[i].points[k]);
-            self.list[i].turned.push(r);
-            let p = add(pos, r);
-            // The cell the point is in, counted as the point is (the way out of it is worked out so), and the
-            // cell of the world that is.
-            let cell = [p[0].floor() as i32, p[1].floor() as i32, p[2].floor() as i32];
-            let at = origin.out(cell);
-            self.tried += 1;
-            if !self.ground.solid(at[0], at[1], at[2]) {
-                continue;
-            }
-            // A living thing that is told to go ploughs through loose rubble, from standing too: a car that broke a wall sat on the heap
-            // with its belly caught on it, and could go neither on nor back.
-            if self.list[i].live.as_ref().is_some_and(|live| live.going() && !live.figure) && ploughed.len() < 48 && rubble(self.ground.kind(at[0], at[1], at[2])) {
-                ploughed.push(at);
-                continue;
-            }
-            // What rides on feet goes up over the top of a step it meets low down, as a wheel would: pushed back
-            // out of the riser's face, a car at 190 km/h that grazed one with a corner was stopped dead and broke.
-            if r[1] < 0.0 && self.list[i].live.as_ref().is_some_and(|live| live.rides()) && !self.ground.solid(at[0], at[1] + 1, at[2]) {
-                found.push((r, [0.0; 3], [0.0, 1.0, 0.0], (cell[1] + 1) as f32 - p[1]));
-                continue;
-            }
-            // Shut in deep: out is back towards the body's own middle.
-            let ground = &mut self.ground;
-            let out_of = if self.list[i].live.is_some() { r } else { [0.0; 3] };
-            let (n, deep) = way_back(p, cell, out_of, |c| { let c = origin.out(c); ground.solid(c[0], c[1], c[2]) }).unwrap_or_else(|| (unit(scale(r, -1.0)), 1.0));
-            found.push((r, [0.0; 3], n, deep));
-        }
-        if !found.is_empty() {
-            self.list[i].apart = 0.0;
-            self.list[i].on_world = true;
-        }
-        keep(found, i, NONE, rot, &mut self.touches);
-    }
-
-    /// The rubble that was driven through this step is gone, a little of it as dust.
-    fn plough(&mut self, ploughed: &mut Vec<[i32; 3]>) {
-        if ploughed.is_empty() {
-            return;
-        }
-        ploughed.sort_unstable();
-        ploughed.dedup();
-        for c in ploughed.iter().step_by(6) {
-            let kind = self.ground.kind(c[0], c[1], c[2]);
-            self.record(DUST, &[(c[0] as f32 + 0.5).to_bits(), (c[1] as f32 + 0.5).to_bits(), (c[2] as f32 + 0.5).to_bits(), kind as u32, 6]);
-        }
-        self.change(ploughed.iter().map(|c| Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: 0 }).collect());
-        ploughed.clear();
     }
 
     /// One touch's turn in a round: it stops what is closing along its way, up to the speed it is to leave the two

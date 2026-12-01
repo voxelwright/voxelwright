@@ -581,9 +581,6 @@ fn finalize_carve(body: &mut Body, removed_cells: Vec<([usize; 3], Kind)>, next_
                     asleep: false,
                     persist_sleep: false,
                     island_id: 0,
-                    on_world: false,
-                    on_body: 0,
-                    waits: false,
                     touched: 0,
                 };
                 rebuild_physics(&mut island, &mut s.sharp, &mut s.flat);

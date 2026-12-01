@@ -366,7 +366,7 @@ impl Bodies {
             });
             let Some((k, by)) = next else { return };
             self.along(k, scale(way, by));
-            self.list[k].wake();
+            self.list[k].asleep = false;
             shoved.push(k);
             last = k;
         }
