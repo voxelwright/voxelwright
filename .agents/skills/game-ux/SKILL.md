@@ -20,6 +20,8 @@ not a style guide. Every number below comes from a page that was opened and is l
 | What the game is, its verbs and loops, what a Make can do | the game-design lane (#304) |
 | Sculpting and gadget tools | `sdf-sculpting` |
 | Frame time, memory, GPU loss causes | `performance`, `raw-webgpu`, `webkit-footprint` |
+| Finding a fault, device loss and recovery as engineering, the recorder | `debugging` |
+| Error messages and APIs for developers and creators | `developer-experience` |
 
 Depth lives in `references/`. Read only the file the task needs:
 
@@ -78,7 +80,7 @@ Each rule: why, the chain it prevents, how to spot the root mistake, and when it
    `KeyQ`. Movement and slots bind by `code`; a prompt shows the label the player's layout prints, and text
    fields read `key`. *Chain:* `key` for WASD → French players walk with ZQSD dead; `code` in a text field →
    typed letters fire game actions. *Spot:* a `key ===` letter test in a play mode, or a prompt that prints
-   `KeyW`.
+   `KeyW`. *Not for us when:* the input is a word the player types (`/bug`, a Make), which is `key`'s.
 3. **The last device used decides the prompts, per moment, not per page.** Steam Input asks for
    "controller-specific glyphs" and "any mix of mouse, keyboard, or gamepad input simultaneously". *Chain:*
    pointer-media decided once → a tablet with a pad keeps thumb keys over the picture and says "Tap"; a laptop
@@ -86,14 +88,20 @@ Each rule: why, the chain it prevents, how to spot the root mistake, and when it
    words. *Not for us when:* deciding layout density, where the media query is the right signal.
 4. **Every menu works with each device alone.** XAG 112: "fully navigable by keyboard and controller digital
    input alone". *Chain:* a pad player opens the map with View and cannot pan, pick or leave it without
-   reaching for a mouse. *Spot:* a menu whose only exits are a pointer event and `Escape`.
+   reaching for a mouse. *Spot:* a menu whose only exits are a pointer event and `Escape`; a pad that only sends synthetic key codes to
+   play modes, never a click or a focus move (today a pad alone cannot leave the first view, #382). *Not for us
+   when:* owner-only tools (the Workshop) that no player reaches.
 5. **Pointer lock is a gesture the browser can refuse.** MDN: re-requesting right after the user's Escape
    "will fail"; request lock before fullscreen; listen for `pointerlockerror`. *Chain:* an unhandled refusal →
    mouse look silently dead, and the player thinks the game froze. *Spot:* `requestPointerLock()` with no
-   rejection or error path, or a re-lock on the same Escape.
+   rejection or error path, or a re-lock on the same Escape. *Not for us when:* phones, which have no pointer lock and
+   turn the head by touch.
 6. **Remapping and assists are features, not polish.** GAG calls remapping "one of the best value
    accessibility features"; XAG 107 asks for single, non-simultaneous presses in menus. Hold-to-confirm needs a
-   tap route (HUD 6; XAG 115 says not to require holds to confirm destructive actions).
+   tap route (HUD 6; XAG 115 says not to require holds to confirm destructive actions). *Chain:* no remap → a
+   player with one usable hand or a dead key cannot play at all. *Spot:* a timer threshold with no tap route; a
+   binding that is not stored per player. *Not for us when:* rule 1's table does not exist yet: a remap screen
+   over scattered checks shows bindings the code does not obey. Build the table first.
 
 ### Menus, focus and state
 
@@ -102,28 +110,41 @@ Each rule: why, the chain it prevents, how to spot the root mistake, and when it
    round the whole solid (SPEC §10). *Chain:* focus left on the canvas → Space both presses a menu key and
    jumps; a re-render with `replaceChildren()` drops focus to `body` and the next key goes to the world.
    *Spot:* an overlay with `role="dialog"` that is a `div` with no `focus()` in its open path; a list rebuilt
-   wholesale on each state tick.
+   wholesale on each state tick; a global key handler that runs while a button has focus (today `hud.ts`'s
+   `always('Enter')` takes Enter from focused buttons, #383). *Not for us when:* the pointer-locked picture, which
+   owns the keys by design while nothing is open.
 8. **Every overlay has one obvious way out on every device.** NN/g heuristic 3: "a clearly marked emergency
-   exit". Escape, a back control, and the pad's B/Circle. *Spot:* a panel toggled only by its own chip.
+   exit". Escape, a back control, and the pad's B/Circle. *Chain:* a panel opened by mistake with no visible way
+   back → on a pad nothing closes it → reload, losing what was made. *Spot:* a panel toggled only by its own chip.
+   *Not for us when:* the first view's still picture, which is a place, not an overlay.
 9. **Context changes only when the player started it, or the game says why.** XAG 114. *Chain:* a phone
-   toast steals focus mid-drive → the next key press goes to the phone.
+   toast steals focus mid-drive → the next key press goes to the phone. *Spot:* `focus()`, `show()` or
+   `showModal()` called from a timer, a network message or a world event rather than from the player's input.
+   *Not for us when:* a failure that must interrupt (a lost GPU), as Apple's Feedback page says for data loss.
 10. **State is never colour alone.** WCAG 1.4.1; GAG: red/green deficiency affects "around 8-10% of males". Pair
     hue with shape, position, fill, text or the kit's travel and lit fitting (SPEC §4: an unlit fitting shows
     where the light will come from). *Spot:* a class that only changes `background`/`color` to show on/off,
-    danger, team, or unread. Today: RPM bands, boost against burn, DoorSmash's hazard cells and unread dot, the radio's live dot.
+    danger, team, or unread. Today: RPM bands, boost against burn, DoorSmash's hazard cells and unread dot, the radio's live dot. *Chain:* a
+    colour-blind player cannot tell a hot rev band or a hazard cell from a normal one, so the game seems to
+    punish them at random. *Not for us when:* decoration and case lighting, which SPEC §4 keeps off state.
 11. **Non-text parts need 3:1.** WCAG 1.4.11 and XAG 102 (also 3:1 for inactive text). Over the city, measure
-    against the brightest and darkest backdrops the element meets, not one screenshot.
+    against the brightest and darkest backdrops the element meets, not one screenshot. *Chain:* a focus ring or a
+    slider thumb that vanishes over sky → a keyboard player loses their place in the menu. *Spot:* a ring or
+    outline colour with alpha below 1, or chosen against one background. *Not for us when:* parts that carry no
+    state or action.
 
 ### Legibility over a moving picture (depth: references/access.md)
 
 12. **Text sits on its own plate, never on the bare picture.** HUD 24 gives 18 px and 4.5:1; the picture moves,
     so the backdrop is the worst frame, not the average. *Chain:* text-shadow only → readable at dusk, lost on a
     white facade at noon or in fog. *Spot:* `text-shadow` as the only contrast device; a plate whose alpha was
-    tuned on one screenshot.
+    tuned on one screenshot. *Not for us when:* text that is part of the world (signs, boards), which the kit keeps
+    as DOM text for readers (SPEC §10).
 13. **Text scales to 200%, and nothing breaks.** WCAG 1.4.4; XAG 101 includes glyphs. A phone's text in px must
     grow with a setting, and layouts must survive it. *Chain:* px offsets computed from another element's
     assumed height (PR #351 moved `.drive-util` from `+72px` to `+88px` to clear `drive-hud`) → any text size
-    change reopens the overlap. *Spot:* `top: calc(safe + Npx)` that encodes a sibling's height.
+    change reopens the overlap. *Spot:* `top: calc(safe + Npx)` that encodes a sibling's height. *Not for us
+    when:* the thumb keys, whose sizes are `game-hud`'s and checked by `drive-touch.mjs`.
 14. **Do not block zoom, and keep inputs at 16 px or more.** The W3C ACT rule for WCAG 1.4.4 fails
     `user-scalable=no` and `maximum-scale` under 2; MDN notes iOS 10+ ignores both by default, so the setting
     mostly hurts browsers other than iOS Safari. iOS Safari zooms into an input of 15 px or less on focus
@@ -135,19 +156,26 @@ Each rule: why, the chain it prevents, how to spot the root mistake, and when it
 15. **Answer every action within 0.1 s, keep flow under 1 s, hold attention under 10 s.** NN/g's three limits.
     No spinner under 1 s; a looped indicator for 2–10 s; past 10 s, progress with a share done, and let the
     player do something else. *Spot:* a Make cue that says nothing new for tens of seconds; a press with no
-    press state while the world catches up.
+    press state while the world catches up. *Chain:* no press state within 0.1 s → the player presses again →
+    two submits, two Makes. *Not for us when:* the world's physical answer (how a car picks up speed), which is
+    feel, not interface.
 16. **A failure is said in words, says what to do, and keeps the player's work.** NN/g heuristic 9: "plain
     language (no error codes) … constructively suggest a solution"; WCAG 3.3.1. Match the interruption to the
     stakes (Apple HIG Feedback). *Chain:* a 7 s notice the player missed → they wait for something that will
     never come. *Spot:* a failure path that only sets a CSS class, or a timeout that hides the only record.
+    *Not for us when:* a failure the game recovered from with nothing lost, which may stay a passive notice.
 17. **A failed or interrupted action never becomes success, and is never replayed blindly** (AGENTS.md). The UI
-    must show the true state after a worker restart, a dropped server or a lost GPU. *Spot:* an optimistic
-    "made" that is not rolled back on a refusal.
+    must show the true state after a worker restart, a dropped server or a lost GPU. *Chain:* an optimistic result
+    kept after a refusal → the player builds on a thing the server never accepted → a later desync that looks like
+    a different bug. *Spot:* an optimistic "made" that is not rolled back on a refusal; a cancel message written
+    before the cancel is confirmed ("Stopped. Nothing was made." can be followed by a placed Make, #386). *Not for
+    us when:* local cosmetic effects that never touch shared state.
 18. **Anything slow can be stopped; anything made can be undone, visibly.** HAX G8 "efficient dismissal", G9
     "efficient correction"; XAG 115 "review, confirm, and undo". *Chain:* no Stop → the player waits out a
     stuck helper; undo as a hidden typed word → players think a bad Make is permanent and stop experimenting
     (NN/g: getting out of trouble "encourages exploration"). *Spot:* an `AbortController` on one route of a
-    feature and not its twin.
+    feature and not its twin; a destructive key with no confirm or undo (bare Backspace resets the world, #385).
+    *Not for us when:* actions that end within a second, which need undo but not Stop.
 
 ### First minutes and load
 
@@ -155,24 +183,39 @@ Each rule: why, the chain it prevents, how to spot the root mistake, and when it
     punishing states during onboarding"; Apple: people learn by performing the task; XAG 109: a static
     controls screen "should not be considered a tutorial". Cues retire once used (HUD 8). *Spot:* two new
     controls introduced in the same breath; a cue counter that resets on every reload, so veterans are taught
-    forever (today `play-hud.ts` `did` is in memory only).
+    forever (today `play-hud.ts` `did` is in memory only). *Chain:* cues repeated on every visit → players learn
+    to ignore cues → the one that matters is ignored too. *Not for us when:* pacing: no opened source gives
+    timings; playtest them.
 20. **Accessibility settings are reachable before the first thing that needs them.** XAG 112 suggests offering
     them on the first screen; GAG asks captions be settable "before the first relevant sound". In Voxelwright the
-    gear is shown on the first view, which counts, if its sections hold those settings.
+    gear is shown on the first view, which counts, if its sections hold those settings. *Chain:* the setting
+    lives behind play → the player who needs less motion is sick before they find it. *Spot:* an option reachable
+    only in play, or only as a URL parameter (`?fov=`). *Not for us when:* a setting that matters only while
+    driving, which belongs on the driving controls sheet.
 21. **Settings persist, and a broken store fails soft.** GAG: remember settings so setup "only has to be carried
     out once". Every `localStorage` access in a `try`, including the getter itself (today all but `stunts.ts`).
+    *Chain:* the getter throws where storage is blocked → a module fails at start → the page does not open.
+    *Spot:* `localStorage` named outside a `try`. *Not for us when:* drafts and other state meant to last only
+    this visit.
 
 ### Comfort and senses (depth: references/access.md)
 
 22. **The OS preference is a default, not the only switch.** XAG 117: offer switches for shake, bob and blur,
     and adjustable field of view; GAG ties FOV to simulation sickness. Today reduced motion is all-or-nothing
-    and FOV is a URL parameter.
+    and FOV is a URL parameter. *Chain:* one switch for everything → a player turns off all motion to stop camera
+    shake and loses the press motion that explains state. *Spot:* a camera effect gated only by
+    `prefers-reduced-motion`. *Not for us when:* motion that carries information (a shake that says the car was
+    hit) — turning it off needs a non-motion twin, not nothing.
 23. **Flashes stay under three a second.** WCAG 2.3.1; XAG 118 counts a 10% luminance change over about 20% of
     the screen, and saturated red `R/(R+G+B) >= 0.8`. Explosions, lightning and exhaust flashes are in scope.
+    *Chain:* a full-screen strobe above 3 Hz can bring on a seizure. *Spot:* a light whose intensity flips every
+    frame or follows a fast sine or a per-frame random. *Not for us when:* small flashes under XAG 118's area —
+    but measure the area, don't guess it.
 24. **What sound tells, something else tells too.** XAG 103 and 104: speech gets captions with the speaker
     named; important sounds get a visual or haptic cue. *Not for us when:* music and ambience. Phones: iOS Safari
     has no `navigator.vibrate`, and iOS has no gamepad haptics (MDN compatibility data), so never rely on
-    vibration alone.
+    vibration alone. *Chain:* a horn or siren behind the player that only sounds → a deaf player is hit without
+    warning. *Spot:* a sound trigger with no matching visual or haptic event.
 
 ### Creation by talking, as the player meets it
 
@@ -180,6 +223,9 @@ Each rule: why, the chain it prevents, how to spot the root mistake, and when it
     AI "will probably give an incorrect or unexpected output", so "provide paths forward". Every Make has a
     visible stage, a Stop, an undo that is a control (not only a word), and a failure that names a next try.
     What a Make may do is the game-design lane's; how it feels to wait, fail and take back is this skill's.
+    *Chain:* a failure shown only at the Make's place off-screen → the player waits for nothing (#386). *Spot:* a
+    result path that writes only to the world-anchored cue. *Not for us when:* the owner's dev helper, which is not
+    in the shipped realm.
 
 ## Review rubric
 
