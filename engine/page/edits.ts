@@ -57,3 +57,39 @@ export function fineRows(runs: Int32Array, box: readonly [number, number, number
   words.set(runs, 2)
   return { words, box }
 }
+
+/**
+ * Spatially clusters settling rubble edits so distant debris does not merge into one huge union AABB
+ * that dirties untouched intervening columns, sun tiles, and far-model tiles (#330).
+ */
+export function clusterBoxes<T extends { box: readonly [number, number, number, number, number, number] }>(
+  items: readonly T[],
+  maxGap = 64,
+  maxSpan = 256,
+): { items: T[]; box: [number, number, number, number, number, number] }[] {
+  const clusters: { items: T[]; box: [number, number, number, number, number, number] }[] = []
+  for (const item of items) {
+    const b = item.box
+    let best: (typeof clusters)[number] | null = null
+    for (const c of clusters) {
+      const cb = c.box
+      const gx = Math.max(0, b[0] - cb[3], cb[0] - b[3])
+      const gz = Math.max(0, b[2] - cb[5], cb[2] - b[5])
+      if (gx > maxGap || gz > maxGap) continue
+      const ux0 = Math.min(cb[0], b[0]), ux1 = Math.max(cb[3], b[3])
+      const uz0 = Math.min(cb[2], b[2]), uz1 = Math.max(cb[5], b[5])
+      if (ux1 - ux0 > maxSpan || uz1 - uz0 > maxSpan) continue
+      best = c
+      break
+    }
+    if (best) {
+      best.items.push(item)
+      const cb = best.box
+      cb[0] = Math.min(cb[0], b[0]); cb[1] = Math.min(cb[1], b[1]); cb[2] = Math.min(cb[2], b[2])
+      cb[3] = Math.max(cb[3], b[3]); cb[4] = Math.max(cb[4], b[4]); cb[5] = Math.max(cb[5], b[5])
+    } else {
+      clusters.push({ items: [item], box: [b[0], b[1], b[2], b[3], b[4], b[5]] })
+    }
+  }
+  return clusters
+}

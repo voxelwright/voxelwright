@@ -2029,6 +2029,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       return { compiled, ms: performance.now() - began }
     },
     draw(encoder, to, view, flags, time, timing, only, starts, extra) {
+      // Ensure topBuffer matches any poolBuffer writes that arrived between frames or while paused (#330).
+      world.flush()
       const anchor = tell(view, to.size, flags, time, starts)
       const isReadback = (flags & (PICK | COUNT)) !== 0
       const targetFormat: GPUTextureFormat = to.format ?? (isReadback ? pickFormat : format)

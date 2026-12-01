@@ -101,6 +101,7 @@ let checks = [
   ['crash-blackbox', 'node', ['test/crash-blackbox.mjs'], true],
   ['studio', 'node', ['test/studio.mjs'], true],
   ['worker-resilience', 'node', ['test/worker-resilience.mjs'], false],
+  ['frame-worker-fixes', 'node', ['test/frame-worker-fixes.mjs'], false],
   ['phone-budget-node', 'node', ['test/phone-budget-node.mjs'], false],
   ['phone-edits-persist', 'node', ['test/phone-edits-persist.mjs'], true],
   ['iphone-perf-fixes', 'node', ['test/iphone-perf-fixes.mjs'], false],

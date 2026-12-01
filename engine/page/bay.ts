@@ -206,15 +206,60 @@ export interface Source {
 const hex = (b: ArrayBuffer) => [...new Uint8Array(b)].map((v) => v.toString(16).padStart(2, '0')).join('')
 const digest = async (b: ArrayBuffer): Promise<string | null> => (globalThis.crypto?.subtle ? hex(await crypto.subtle.digest('SHA-256', b)) : null)
 
+async function fetchTimed(url: string | URL, init?: RequestInit, ms = fetchTimeout, fetcher: typeof get = fetch): Promise<Response> {
+  if (!(ms > 0 && Number.isFinite(ms)) || typeof AbortController !== 'function') return fetcher(url, init)
+  const ac = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | null = null
+  return new Promise<Response>((resolve, reject) => {
+    timer = setTimeout(() => { const err = new Error('fetch timeout'); ac.abort(err); reject(err) }, ms)
+    fetcher(url, { ...init, signal: ac.signal }).then(
+      (r) => { if (timer !== null) clearTimeout(timer); resolve(r) },
+      (e) => { if (timer !== null) clearTimeout(timer); reject(e) },
+    )
+  })
+}
+
+async function readReleasedBytes(url: URL, init?: RequestInit): Promise<ArrayBuffer> {
+  for (let again = 0; ; again++) {
+    const ac = typeof AbortController === 'function' ? new AbortController() : null
+    let timedOut = false
+    let onAbort: (() => void) | null = null
+    const timer = ac && fetchTimeout > 0 && Number.isFinite(fetchTimeout)
+      ? setTimeout(() => { timedOut = true; ac.abort(new Error('release fetch timeout')) }, fetchTimeout)
+      : null
+    let answer: Response | null = null
+    try {
+      const req = get(url, ac ? { ...init, signal: ac.signal } : init)
+      answer = await (ac
+        ? Promise.race([req, new Promise<never>((_, rej) => { onAbort = () => rej(new Error('release fetch timeout')); ac.signal.addEventListener('abort', onAbort, { once: true }) })])
+        : req)
+      if (answer?.ok) {
+        const read = answer.arrayBuffer()
+        return await (ac
+          ? Promise.race([read, new Promise<never>((_, rej) => { if (ac.signal.aborted) rej(new Error('release fetch timeout')); else ac.signal.addEventListener('abort', () => rej(new Error('release fetch timeout')), { once: true }) })])
+          : read)
+      }
+      if (answer && answer.status >= 400 && answer.status < 500 && answer.status !== 408 && answer.status !== 429) {
+        throw new Error(`${url.pathname}: ${answer.status}`)
+      }
+    } catch (e) {
+      if (answer && answer.status >= 400 && answer.status < 500 && answer.status !== 408 && answer.status !== 429) throw e
+      if (again >= tries) throw (timedOut ? new Error(`${url.pathname}: timeout`) : e instanceof Error ? e : new Error(String(e)))
+    } finally {
+      if (timer !== null) clearTimeout(timer)
+      if (ac && onAbort) ac.signal.removeEventListener('abort', onAbort)
+    }
+    if (again >= tries) throw new Error(`${url.pathname}: ${timedOut ? 'timeout' : answer ? answer.status : 'no answer'}`)
+    await pause(wait * 2 ** again)
+  }
+}
+
 async function released(pointer: URL): Promise<Source> {
   // Asked once a page load, past any cache: the pointer is the one file that changes between releases.
-  const p = await get(pointer, { cache: 'no-cache' })
-  if (!p.ok) throw new Error(`${pointer.pathname}: ${p.status}`)
-  const at = (await p.json()) as { version: number; release: string; manifest: string }
+  const pBytes = await readReleasedBytes(pointer, { cache: 'no-cache' })
+  const at = JSON.parse(new TextDecoder().decode(pBytes)) as { version: number; release: string; manifest: string }
   if (at.version !== 1 || !/^[0-9a-f]{64}$/.test(at.release)) throw new Error(`${pointer.pathname} is not a release pointer this page reads`)
-  const where = new URL(at.manifest, pointer), m = await get(where)
-  if (!m.ok) throw new Error(`${where.pathname}: ${m.status}`)
-  const bytes = await m.arrayBuffer(), sum = await digest(bytes)
+  const where = new URL(at.manifest, pointer), bytes = await readReleasedBytes(where), sum = await digest(bytes)
   if (sum !== null && sum !== at.release) throw new Error(`the manifest is not release ${at.release.slice(0, 12)}`)
   if (sum !== null) passed(where.href, bytes)
   const manifest = JSON.parse(new TextDecoder().decode(bytes)) as Manifest
@@ -246,7 +291,7 @@ function records(of: unknown, into = new Map<string, Record>()): Map<string, Rec
   return into
 }
 async function served(): Promise<Source> {
-  const r = await fetch(`${BASE}tiles/index.json`)
+  const r = await fetchTimed(`${BASE}tiles/index.json`)
   const i = (r.ok ? await r.json() : { levels: LEVELS, tiles: [[], [], []], squares: [] }) as { levels: Level[]; tiles: [number, number][][]; squares: string[] }
   const has = i.tiles.map((l) => new Set(BAKED ? l.map(([x, z]) => `${x}_${z}`) : []))
   return {
@@ -266,8 +311,15 @@ let source: Promise<Source> | null = null
 /** Water keys asked for: in the release's sea list, and past what it lists. */
 let seaKeys = 0, unlisted = 0
 export const water = () => ({ sea: seaKeys, unlisted })
-/** Where the tiles come from, read once: in the page only (a worker is told what it needs by the page). */
-export const where = (): Promise<Source> => (source ??= WORLD?.pointer ? released(new URL(WORLD.pointer, location.href)) : LOCAL?.release ? released(new URL(LOCAL.release, location.href)) : served())
+/** Where the tiles come from, read once: in the page only (a worker is told what it needs by the page). Clears on failure so callers can retry (#330). */
+export const where = (): Promise<Source> => {
+  if (!source) {
+    const p = WORLD?.pointer ? released(new URL(WORLD.pointer, location.href)) : LOCAL?.release ? released(new URL(LOCAL.release, location.href)) : served()
+    source = p
+    p.catch(() => { if (source === p) source = null })
+  }
+  return source
+}
 
 /**
  * How much a device may hold (#450, #81): a phone's tab is killed long before a laptop's, and a tablet's (a touch
@@ -603,6 +655,8 @@ async function fromPage(level: number, key: string): Promise<ArrayBuffer | null>
 export function share(worker: Worker): Worker {
   const { port1, port2 } = new MessageChannel()
   const entry = { port: port1, memory: { bytes: 0 }, owed: false, missed: 0 }
+  let ping: ReturnType<typeof setInterval> | null = null
+  let terminated = false
   port1.onmessage = async (m: MessageEvent<{ id: number; level: number; key: string } | { memory: number } | { pong: number }>) => {
     entry.owed = false; entry.missed = 0
     if ('pong' in m.data) return
@@ -613,21 +667,25 @@ export function share(worker: Worker): Worker {
   const give = (levels: Level[], h: Landmark[], sq: ArrayBuffer | null, kb: ArrayBuffer | null, br: ArrayBuffer | null) =>
     worker.postMessage({ tiles: port2, levels, keep: HOLD.keep, heroes: h, squares: sq, kerbs: kb, bridges: br }, [port2])
   // Hand levels, landmarks, marked squares, surveyed kerbs and elevated bridges once from the page so workers never duplicate /bay/ fetches (#82, #228).
+  // Start the 1 Hz ping watchdog only after `port2` is transferred so slow bootstrap or metadata fetches never kill healthy workers (#330).
   void Promise.all([
     STREAM ? where().then((s) => s.levels, () => LEVELS) : Promise.resolve(LEVELS),
     ON ? heroes() : Promise.resolve([]),
     ON && FRAME === '10n4250' ? markedSquares() : Promise.resolve(null),
     ON && FRAME === '10n4250' ? surveyedKerbs() : Promise.resolve(null),
     ON && FRAME === '10n4250' ? surveyedBridges() : Promise.resolve(null),
-  ]).then(([levels, h, sq, kb, br]) => give(levels, h, sq, kb, br))
-  // Silence is counted in pings gone unanswered, a second apart, not in time: a page whose timers slept (a tab in the
-  // background) or whose own thread stalled sends none meanwhile, so it does not take its workers for gone.
-  const ping = setInterval(() => { if (entry.owed) entry.missed++; entry.owed = true; port1.postMessage({ ping: 1 }) }, 1000)
+  ]).then(([levels, h, sq, kb, br]) => {
+    if (terminated) return
+    give(levels, h, sq, kb, br)
+    // Silence is counted in pings gone unanswered, a second apart, not in time: a page whose timers slept (a tab in the
+    // background) or whose own thread stalled sends none meanwhile, so it does not take its workers for gone.
+    ping = setInterval(() => { if (entry.owed) entry.missed++; entry.owed = true; port1.postMessage({ ping: 1 }) }, 1000)
+  })
   sharing.set(worker, entry)
   // Let go of with the worker.
   const end = worker.terminate.bind(worker)
   ending.set(worker, end)
-  worker.terminate = () => { clearInterval(ping); sharing.delete(worker); port1.close(); end() }
+  worker.terminate = () => { terminated = true; if (ping !== null) { clearInterval(ping); ping = null } sharing.delete(worker); port1.close(); end() }
   return worker
 }
 const ending = new WeakMap<Worker, () => void>()
@@ -678,8 +736,8 @@ let landmarks: Promise<Landmark[]> | null = null
 export const heroes = () => (landmarks ??= (
   !ON ? Promise.resolve([])
     : Array.isArray(LOCAL?.bay?.heroes) ? Promise.resolve(LOCAL.bay.heroes as Landmark[])
-      : !owns ? portReady.then(() => toldHeroes ?? fetch(`${BASE}heroes.json`).then((r) => (r.ok ? (r.json() as Promise<Landmark[]>) : [])).catch(() => []))
-        : fetch(`${BASE}heroes.json`).then((r) => (r.ok ? (r.json() as Promise<Landmark[]>) : [])).catch(() => [])
+      : !owns ? portReady.then(() => toldHeroes ?? fetchTimed(`${BASE}heroes.json`).then((r) => (r.ok ? (r.json() as Promise<Landmark[]>) : [])).catch(() => []))
+        : fetchTimed(`${BASE}heroes.json`).then((r) => (r.ok ? (r.json() as Promise<Landmark[]>) : [])).catch(() => [])
 ))
 
 /**
@@ -687,7 +745,7 @@ export const heroes = () => (landmarks ??= (
  * are counted in frame 10n4250), so a world in another frame asks for none. Where it is missing or cannot be had, what
  * the roads look like for it is said, not left to be noticed.
  */
-const markFile = (name: string, without: string) => (ON && FRAME === '10n4250' ? fetch(`${BASE}${name}`).then((r) => {
+const markFile = (name: string, without: string) => (ON && FRAME === '10n4250' ? fetchTimed(`${BASE}${name}`).then((r) => {
   if (r.ok) return r.arrayBuffer()
   console.error(`no road marks (${BASE}${name}: ${r.status}): ${without}`)
   return null
@@ -774,13 +832,15 @@ function take(core: Core, body: ArrayBuffer | null): boolean {
 /** Main-thread tile-ingest pacing queue: prevents multiple L0 bay_load() calls from stacking in one animation frame while driving. */
 let mainTakeChain: Promise<void> = Promise.resolve()
 let lastMainTakeAt = -1e9
-function scheduleMainTake(core: Core, body: ArrayBuffer | null, pace: boolean): Promise<boolean> {
-  if (!pace || !body || !body.byteLength) return Promise.resolve(take(core, body))
+function scheduleMainTake(core: Core, body: ArrayBuffer | null, pace: boolean, stillWanted: () => boolean): Promise<boolean> {
+  if (!pace || !body || !body.byteLength) return Promise.resolve(stillWanted() ? take(core, body) : false)
   let out = false
   const next = mainTakeChain.then(async () => {
+    if (!stillWanted()) return
     if (performance.now() - lastMainTakeAt < 10) {
       await new Promise<void>((r) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => r()) : setTimeout(r, 0)))
     }
+    if (!stillWanted()) return
     out = take(core, body)
     lastMainTakeAt = performance.now()
   })
@@ -839,9 +899,7 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
           .sort((a, b) => a[1].used - b[1].used)
         for (let over = curCount + neededNew - keep[level]; over > 0 && dropCand.length; over--) {
           const [k, t] = dropCand.shift()!
-          mine.delete(k)
-          if (t.ready) { if (t.took) (core as Core).bay_drop(t.x0, t.z0, gstep) }
-          else void t.came.then((took) => took && (core as Core).bay_drop(t.x0, t.z0, gstep))
+          evict(core, mine, k, t, gstep)
         }
       }
     }
@@ -861,8 +919,13 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
       // Failed, it is let go of (the next ask tries again), and every ask that waited on it hears so: each column made
       // meanwhile is made again (world.ts `lacking`), not only the one that first asked.
       entry.came = body.then(async (b) => {
+        if (mine!.get(key) !== entry) return false
         const pace = owns && level === 0 && mine!.size > 4
-        const took = await scheduleMainTake(core as Core, b, pace)
+        const took = await scheduleMainTake(core as Core, b, pace, () => mine!.get(key) === entry)
+        if (mine!.get(key) !== entry) {
+          if (took && !mine!.has(key)) (core as Core).bay_drop(entry.x0, entry.z0, gstep)
+          return false
+        }
         entry.took = took
         entry.ready = true; resting.delete(key); restFor.delete(key)
         if (took) taken(core, entry.x0, entry.z0, size)
@@ -870,7 +933,7 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
       }).catch(() => {
         if (mine!.get(key) === entry) mine!.delete(key)
         entry.failed = true
-        if (rest) { const r = Math.min(60_000, restFor.get(key) ?? rest); restFor.set(key, r * 2); resting.set(key, Date.now() + r) }
+        if (rest && !mine!.has(key)) { const r = Math.min(60_000, restFor.get(key) ?? rest); restFor.set(key, r * 2); resting.set(key, Date.now() + r) }
         return false
       })
       mine.set(key, (t = entry))
@@ -886,12 +949,11 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
   } finally { if (pins) pins.push(...wanted); else unpin(wanted) }
   if (late) for (const { key } of keysOf(x0, z0, x1, z1, level, size)) { const t = mine.get(key); if (t && !t.ready && rest) resting.set(key, Infinity) }
   why ??= wanted.some((t) => t.failed) ? 'failed' : late && wanted.some((t) => !t.ready) ? 'slow' : null
-  // Let go of the longest unwanted of this level, never one wanted since this ask began.
-  const same = [...mine].filter(([, t]) => t.level === level && t.used < stamp).sort((a, b) => a[1].used - b[1].used)
+  // Let go of the longest unwanted of this level, never one wanted since this ask began, waited on, or owned (#330).
+  const same = [...mine].filter(([k, t]) => t.level === level && t.used < stamp && free(core, k, t)).sort((a, b) => a[1].used - b[1].used)
   for (let over = [...mine.values()].filter((t) => t.level === level).length - keep[level]; over > 0 && same.length; over--) {
     const [key, t] = same.shift()!
-    mine.delete(key)
-    void t.came.then((taken) => taken && (core as Core).bay_drop(t.x0, t.z0, gstep))
+    evict(core, mine, key, t, gstep)
   }
   return why
 }
@@ -905,8 +967,14 @@ const spare = (core: object, mine: Map<string, Held>) => { const keys = own.get(
  * let go, it is dropped from the core as it comes, and no newer ask of the same tile can have taken it meanwhile.
  */
 const free = (core: object, key: string, t: Held) => !t.waiters && !own.get(core)?.has(key)
+/** Evicts a tile from `mine` and drops its WASM pack synchronously if ready, or deferred only if no newer entry reloaded `key` (#330). */
+const evict = (core: object, mine: Map<string, Held>, key: string, t: Held, gstep: number) => {
+  mine.delete(key)
+  if (t.ready) { if (t.took) (core as Core).bay_drop(t.x0, t.z0, gstep) }
+  else void t.came.then((took) => { if (took && !mine.has(key)) (core as Core).bay_drop(t.x0, t.z0, gstep) })
+}
 /** Lets go of a tile: from the core once it has come. */
-const letGo = (core: object, mine: Map<string, Held>, key: string, t: Held) => { mine.delete(key); void t.came.then((took) => took && (core as Core).bay_drop(t.x0, t.z0, (toldLevels[t.level] ?? LEVELS[t.level]).gstep)) }
+const letGo = (core: object, mine: Map<string, Held>, key: string, t: Held) => { evict(core, mine, key, t, (toldLevels[t.level] ?? LEVELS[t.level]).gstep) }
 /** Makes room for one more tile in a core that holds `most` beyond its own: lets go of the least lately wanted that has come, may be let go, and nobody wanted in the last two seconds. */
 function roomIn(core: object, mine: Map<string, Held>, stamp: number): boolean {
   const now = Date.now()
@@ -971,8 +1039,10 @@ export async function hold(o: { pointer: string; read: typeof get; passed?: (url
   squaring = Promise.resolve(o.squares)
   kerbing = Promise.resolve(o.kerbs ?? null)
   bridging = Promise.resolve(o.bridges ?? null)
-  source = released(new URL(o.pointer))
-  const s = await source
+  const p = released(new URL(o.pointer))
+  source = p
+  p.catch(() => { if (source === p) source = null })
+  const s = await p
   toldLevels = s.levels
   return s
 }
@@ -1003,8 +1073,10 @@ const loadNames = (url: string, square?: string, manifestUrl?: string | null): P
     const packKm = PACKS_ENABLED && manifestUrl ? LOCAL?.packs?.names : undefined
     const packName = packKm && square ? squarePackName('names', square, packKm) : null
     const packUrl = packName && manifestUrl ? new URL(`${LOCAL!.packs!.dir ?? 'packs/'}${packName}`, manifestUrl).href : null
-    p = (packUrl ? readPackedJson<Names>(packUrl, `names/${square}.json`) : Promise.resolve(null))
-      .then((packed) => packed ?? fetch(url).then((r) => (r.ok ? (r.json() as Promise<Names>) : null), () => null))
+    const req = (packUrl ? readPackedJson<Names>(packUrl, `names/${square}.json`) : Promise.resolve(null))
+      .then((packed) => packed ?? fetchTimed(url).then((r) => (r.ok ? (r.json() as Promise<Names>) : null), () => null))
+      .then((res) => { if (!res && namedCache.get(url) === req) namedCache.delete(url); return res })
+    p = req
     namedCache.set(url, p)
   }
   return p

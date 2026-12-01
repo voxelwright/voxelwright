@@ -2,7 +2,7 @@
 // of sectors at one coarseness and answers with each sector's tree. It keeps nothing between
 // asks: the edits that reach the column come with the ask.
 
-import { need, open } from './bay.ts'
+import { dropped, need, open } from './bay.ts'
 
 export interface Ask {
   id: number
@@ -62,7 +62,7 @@ let ready: Promise<Core> = open<Core>(new URL('./core.wasm', import.meta.url).hr
 self.onmessage = async (e: MessageEvent<Ask>) => {
   // The core built again (#264, world.ts `recore`): what is asked for from here on is made by the new one.
   const anew = (e.data as unknown as { core?: string }).core
-  if (anew) { ready = open<Core>(anew); return }
+  if (anew) { const prev = ready; ready = open<Core>(anew); void prev.then((c) => dropped(c), () => {}); return }
   const ask = e.data, t0 = performance.now()
   try {
     const core = await ready
