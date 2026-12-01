@@ -48,6 +48,7 @@ for (const file of files(realm)) {
   placeWorld(file, path)
 }
 placeWorld(join(here, 'alpha.js'), 'alpha.js')
+placeWorld(join(here, 'alpha-sign.webp'), 'alpha-sign.webp')
 placeWorld(join(here, 'og-world.png'), 'og.png')
 placeWorld(join(here, 'manifest.webmanifest'), 'manifest.webmanifest')
 for (const icon of ['icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png']) {
@@ -160,6 +161,7 @@ function assemble(folder, entries, headers, world) {
       p === 'manifest.webmanifest' ||
       p === 'favicon.svg' ||
       p === 'alpha.js' ||
+      p === 'alpha-sign.webp' ||
       p === 'page/main.js' ||
       p === 'page/core.wasm' ||
       /^assets\/(?:main|core)-[^/]+\.(?:js|wasm)$/.test(p) ||
