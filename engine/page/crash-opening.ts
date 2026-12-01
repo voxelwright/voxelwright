@@ -47,6 +47,8 @@ export function crashOpening(
       // Keep the complete column, including its cap, out of the driver's survival box.
       if (Math.max(skin, back) + 1 >= cabin[axis] && Math.min(skin, back) <= cabin[axis + 3] &&
           b + 1 >= cabin[across] && b <= cabin[across + 3] && y + 1 >= cabin[1] && y <= cabin[4]) continue
+      // (a skin flush with the grid's edge leaves no depth: nothing is taken, and a liner there would lie on its face)
+      if (skin === back) continue
       for (let a = skin; a !== back; a -= sign) removed.add(address(a, y, b))
       wall(address(back, y, b), axis, sign > 0, COUPE_KINDS.liner)
       // Choose the air inside the lower half of the socket. Its front lip occludes
@@ -93,9 +95,12 @@ export function crashOpening(
     const back = pack(q[0], q[1], q[2])
     if (!removed.has(back) && kind(q[axis], q[1], q[across])) wall(back, axis, sign > 0, COUPE_KINDS.liner)
   }
-  // Cap the edges exposed beside the opening. These faces move and cast shading with the skin.
+  // Cap the edges exposed beside the opening. These faces move and cast shading with the skin. Only beside cells
+  // that were built: inside a hollow car a pocket cell may have been air already, and the cell beside it has its
+  // own face there (#332).
   for (const where of removed) {
     const coord = [where & 1023, (where >>> 10) & 1023, (where >>> 20) & 1023]
+    if (!cells[coord[0] + size[0] * (coord[2] + size[2] * coord[1])]) continue
     for (const edge of [across, 1]) for (const step of [-1, 1]) {
       const next = coord[edge] + step
       if (next < 0 || next >= size[edge]) continue

@@ -2488,7 +2488,9 @@ pub fn tall_far_loose(blocks: &Blocks, overburden: &[u32], scars: &[([i32; 3], i
     let mut join = vec![NONE; active_n];
     let mut load = vec![0u32; active_n];
     let mut order: Vec<u32> = Vec::with_capacity(active_n / 4);
-    const MAX_TALL_COST: usize = 64;
+    // Every material must reach as far as it spans (steel 150): at 64 the coarse steps of 8 stopped at 56, so a
+    // concrete or steel floor more than 5.6 m from what carries it fell at the first blast anywhere near (#332).
+    const MAX_TALL_COST: usize = spans(STEEL) as usize + 1;
     let mut waiting: Vec<Vec<u32>> = vec![Vec::new(); MAX_TALL_COST];
 
     // Seed ground & outer side borders (y == 0, x == 0/nx-1, z == 0/nz-1, plus vertical ground columns).
@@ -2564,17 +2566,26 @@ pub fn tall_far_loose(blocks: &Blocks, overburden: &[u32], scars: &[([i32; 3], i
     }
 
     // Weight of one 8x8x8 block (stored as count_u8 * 8 so 0..=64 maps to 0..=512 cells) + overburden above top layer.
+    // Ground blocks carry `count == 0` because `Blocks` counts only built cells; they bear on their full `by * by` face (#332).
     let block_cells = |i: usize| -> u32 { ((blocks.count[i] as u32) * (by as u32)).max(1) };
-    let block_face = |i: usize| -> u32 { (blocks.count[i] as u32).max(1) };
+    let block_face = |i: usize| -> u32 {
+        if is_ground(cells[i]) { (by * by) as u32 } else { (blocks.count[i] as u32).max(1) }
+    };
     let top_layer_start = if ny > 0 { (ny - 1) * layer } else { 0 };
     for &i in order.iter().rev() {
         let i = i as usize;
         let mut w = block_cells(i);
-        if i >= top_layer_start && i < ny * layer {
-            let col = i - top_layer_start;
-            if col < overburden.len() {
-                w = w.saturating_add(overburden[col]);
-            }
+        // The weight standing above the box comes down on the column's highest block in the top two layers, as
+        // `tall_far_step` measured it: a top layer left empty by a taper or a setback must not drop it (#332).
+        let top_col = if i >= top_layer_start && i < ny * layer {
+            Some(i - top_layer_start)
+        } else if ny >= 2 && i >= top_layer_start - layer && i < top_layer_start && r.cells[i + layer] == 0 {
+            Some(i + layer - top_layer_start)
+        } else {
+            None
+        };
+        if let Some(col) = top_col.filter(|&col| col < overburden.len()) {
+            w = w.saturating_add(overburden[col]);
         }
         load[i] = load[i].saturating_add(w);
         let how = join[i] & 127;
@@ -2596,8 +2607,8 @@ pub fn tall_far_loose(blocks: &Blocks, overburden: &[u32], scars: &[([i32; 3], i
         let over = if how == RESTS {
             let cap = if rubble(cells[h]) && !rubble(cells[i]) {
                 32u32.saturating_mul(block_face(h))
-            } else if mat_h == STEEL {
-                bears(STEEL).saturating_mul(block_face(h))
+            } else if mat_h == STEEL || (ground[h] && is_ground(cells[h])) {
+                bears(mat_h).saturating_mul(block_face(h))
             } else {
                 // Tall masonry/concrete skyscraper columns carry ~2.4x their own 250 m static overburden,
                 // so punching moderate facade holes holds while destroying ~65-75%+ of the base buckles the tower.
@@ -2677,7 +2688,6 @@ pub fn tall_far_loose(blocks: &Blocks, overburden: &[u32], scars: &[([i32; 3], i
             let mut touches_box_edge = false;
             while let Some(col) = q2d.pop() {
                 tower_cols.push(col);
-                tested_cols[col] = true;
                 let cx = col % nx;
                 let cz = col / nx;
                 if cx == 0 || cx + 1 == nx || cz == 0 || cz + 1 == nz {
@@ -2765,6 +2775,11 @@ pub fn tall_far_loose(blocks: &Blocks, overburden: &[u32], scars: &[([i32; 3], i
                 }
                 // Shear when < 35% of the tower's load-bearing cross-section remains intact at `cut_by`.
                 if tower_area >= 20 * 64 && min_support != u64::MAX && min_support * 100 < tower_area * 35 {
+                    // Only a tower that shears is done with: one that held at this scar's floors is asked again at
+                    // a later scar's, which may be floors away (#332).
+                    for &col in &tower_cols {
+                        tested_cols[col] = true;
+                    }
                     // Mark this tower from `cut_by` up via 3D flood-fill within `by >= cut_by` (keeping neighbors untouched).
                     let mut fstack: Vec<u32> = Vec::with_capacity(tower_cols.len() * (active_ny - cut_by));
                     for &col in &tower_cols {
@@ -5029,5 +5044,202 @@ fell.push(format!("at {x} {z}: {unheld} cells of materials {kinds:?} are not hel
             }
         }
         assert_eq!(neighbor_loose, 0, "intact neighboring tower must remain completely untouched");
+    }
+
+    /// A coarse box for `tall_far_loose`, 8 cells a block: full blocks of earth at the two bottom layers (so what
+    /// stands on them bears on a whole face), the rest air.
+    fn tall_box(nx: usize, ny: usize, nz: usize) -> (Region, Vec<u8>) {
+        let mut region = Region::new([0, 0, 0], [nx, ny, nz]);
+        let mut count = vec![0u8; nx * ny * nz];
+        let earth = crate::kinds::kind(EARTH, 0);
+        for i in 0..2 * nx * nz {
+            region.cells[i] = earth;
+            count[i] = 64;
+        }
+        (region, count)
+    }
+
+    /// A tower of 6x6 blocks at x, z = 6..12, from y = 2 up, with only every third column left at `legs_at` (12 of
+    /// 36, each beside every column it lost, so what is above leans one block onto a leg).
+    fn sheared_tower(ny: usize, legs_at: std::ops::Range<usize>) -> Blocks {
+        let (nx, nz) = (32usize, 32usize);
+        let (mut region, mut count) = tall_box(nx, ny, nz);
+        let concrete = crate::kinds::kind(CONCRETE, 1);
+        for by in 2..ny {
+            for bz in 6..12 {
+                for bx in 6..12 {
+                    if legs_at.contains(&by) && (bx + bz) % 3 != 0 {
+                        continue;
+                    }
+                    let i = bx + nx * (bz + nz * by);
+                    region.cells[i] = concrete;
+                    count[i] = 64;
+                }
+            }
+        }
+        Blocks { region, count, by: 8 }
+    }
+
+    #[test]
+    fn tall_far_loose_shears_at_a_later_blast_on_another_floor() {
+        // Blown out at floors 13..16 (`by` blocks) down to 12 of its 36 columns, 10 to 13 blocks above an earlier
+        // blast at floor 3 that left the base whole. Nothing stands above the box, so the legs carry the rest and
+        // only the shear check takes it down. The earlier scar's floors held; the later one must still be asked
+        // about its own (#332).
+        let ny = 32;
+        let blocks = sheared_tower(ny, 13..16);
+        let overburden = vec![0u32; 32 * 32];
+        let (nx, nz) = (32usize, 32usize);
+        let tower_above = |loose: &[bool]| {
+            let (mut n, mut of) = (0, 0);
+            for by in 16..ny {
+                for bz in 6..12 {
+                    for bx in 6..12 {
+                        of += 1;
+                        n += loose[bx + nx * (bz + nz * by)] as usize;
+                    }
+                }
+            }
+            (n, of)
+        };
+        let held = tall_far_loose(&blocks, &overburden, &[([9 * 8, 3 * 8, 9 * 8], 16)]);
+        assert_eq!(tower_above(&held).0, 0, "the blast at floor 3 alone leaves the tower standing");
+        let alone = tall_far_loose(&blocks, &overburden, &[([9 * 8, 14 * 8, 9 * 8], 32)]);
+        let (n, of) = tower_above(&alone);
+        assert_eq!(n, of, "the blast at floor 14 alone shears the tower");
+        let both = tall_far_loose(&blocks, &overburden, &[([9 * 8, 3 * 8, 9 * 8], 16), ([9 * 8, 14 * 8, 9 * 8], 32)]);
+        let (n, of) = tower_above(&both);
+        assert_eq!(n, of, "an earlier blast that held at floor 3 must not keep floor 14 from being asked: {n} of {of} came loose");
+    }
+
+    #[test]
+    fn tall_far_loose_keeps_steel_and_concrete_spans_past_seven_blocks() {
+        // Two posts 18 blocks apart (14.4 m) carry a deck one block deep: its middle lies 9 blocks (cost 72) from
+        // either post. Steel spans 150 and concrete 90, so both decks hold; at a cost cap of 64 they fell (#332).
+        for (stuff, name) in [(STEEL, "steel"), (CONCRETE, "concrete")] {
+            let (nx, ny, nz) = (32usize, 16usize, 16usize);
+            let (mut region, mut count) = tall_box(nx, ny, nz);
+            let k = crate::kinds::kind(stuff, 1);
+            let mut put = |x: usize, y: usize, z: usize| {
+                let i = x + nx * (z + nz * y);
+                region.cells[i] = k;
+                count[i] = 8;
+            };
+            for y in 2..10 {
+                put(6, y, 8);
+                put(24, y, 8);
+            }
+            for x in 6..=24 {
+                put(x, 10, 8);
+            }
+            let blocks = Blocks { region, count, by: 8 };
+            let loose = tall_far_loose(&blocks, &vec![0u32; nx * nz], &[([15 * 8, 10 * 8, 8 * 8], 8)]);
+            let fell: Vec<usize> = (6..=24).filter(|&x| loose[x + nx * (8 + nz * 10)]).collect();
+            assert!(fell.is_empty(), "a {name} deck 9 blocks from its posts must hold, but blocks at x = {fell:?} came loose");
+        }
+    }
+
+    #[test]
+    fn tall_far_loose_takes_overburden_on_a_column_whose_top_layer_is_empty() {
+        // A thin concrete post (8 cells a block) whose top block is one layer under the box's top, which is air
+        // (a setback): the most `tall_far_step` measures above the box, 3,200 cells, must come down on that block
+        // and crush the block it rests on. Only the top layer took it, so the post stood (#332).
+        let (nx, ny, nz) = (16usize, 8usize, 16usize);
+        let (mut region, mut count) = tall_box(nx, ny, nz);
+        let concrete = crate::kinds::kind(CONCRETE, 1);
+        for y in 2..ny - 1 {
+            let i = 8 + nx * (8 + nz * y);
+            region.cells[i] = concrete;
+            count[i] = 8;
+        }
+        let blocks = Blocks { region, count, by: 8 };
+        let mut overburden = vec![0u32; nx * nz];
+        overburden[8 * nx + 8] = 3200 * 64;
+        let loose = tall_far_loose(&blocks, &overburden, &[([8 * 8, 4 * 8, 8 * 8], 8)]);
+        assert!(loose[8 + nx * (8 + nz * (ny - 2))], "the weight above the box must come down on the post's top block");
+    }
+
+    #[test]
+    fn tall_far_loose_small_high_blast_keeps_tower_on_ground_blocks() {
+        // Real ground blocks from `Blocks::of` / `sample_col_coarse8` hold `count == 0` because ground cells are not
+        // built cells. A tall tower standing on earth or asphalt must bear on a full `by * by` ground face, not 1:
+        // otherwise every column over ~11 blocks overloads at y = 2, and any small blast high on the tower marks the
+        // entire tower `struck` and brings it down (#332).
+        for (ground_mat, name) in [(EARTH, "earth"), (ASPHALT, "asphalt")] {
+            let (nx, ny, nz) = (32usize, 28usize, 32usize);
+            let mut region = Region::new([0, 0, 0], [nx, ny, nz]);
+            let mut count = vec![0u8; nx * ny * nz];
+            let g_kind = crate::kinds::kind(ground_mat, 0);
+            let concrete = crate::kinds::kind(CONCRETE, 1);
+            // Realistic ground slab at y = 0..2 with count = 0.
+            for i in 0..2 * nx * nz {
+                region.cells[i] = g_kind;
+            }
+            // Intact 6x24x6 concrete tower at x=6..12, z=6..12, y=2..26, with a small 2-block chip high up at y=18..20.
+            for by in 2..26 {
+                for bz in 6..12 {
+                    for bx in 6..12 {
+                        if (18..20).contains(&by) && bx == 11 && bz == 11 {
+                            continue;
+                        }
+                        let i = bx + nx * (bz + nz * by);
+                        region.cells[i] = concrete;
+                        count[i] = 64;
+                    }
+                }
+            }
+            let blocks = Blocks { region, count, by: 8 };
+            let mut overburden = vec![0u32; nx * nz];
+            for bz in 6..12 {
+                for bx in 6..12 {
+                    overburden[bz * nx + bx] = 800 * 64; // 80 m of tower above the box
+                }
+            }
+            let loose = tall_far_loose(&blocks, &overburden, &[([11 * 8, 18 * 8, 11 * 8], 12)]);
+            let fell = loose.iter().filter(|&&v| v).count();
+            assert_eq!(fell, 0, "a small blast high on a tall tower standing on {name} must not bring it down ({fell} blocks came loose)");
+        }
+    }
+
+    #[test]
+    fn tall_far_loose_shears_a_tower_on_ground_blocks() {
+        // The other side of the ground face (#332): a tower on real ground blocks (`count == 0`) whose legs are blown
+        // out at floors 13..16 down to 12 of its 36 columns must still come down above the cut. A full ground face keeps
+        // the base from reading as overloaded; it must not keep a severed tower standing.
+        for (ground_mat, name) in [(EARTH, "earth"), (ASPHALT, "asphalt")] {
+            let (nx, ny, nz) = (32usize, 32usize, 32usize);
+            let mut region = Region::new([0, 0, 0], [nx, ny, nz]);
+            let mut count = vec![0u8; nx * ny * nz];
+            let g_kind = crate::kinds::kind(ground_mat, 0);
+            let concrete = crate::kinds::kind(CONCRETE, 1);
+            for i in 0..2 * nx * nz {
+                region.cells[i] = g_kind;
+            }
+            for by in 2..ny {
+                for bz in 6..12 {
+                    for bx in 6..12 {
+                        if (13..16).contains(&by) && (bx + bz) % 3 != 0 {
+                            continue;
+                        }
+                        let i = bx + nx * (bz + nz * by);
+                        region.cells[i] = concrete;
+                        count[i] = 64;
+                    }
+                }
+            }
+            let blocks = Blocks { region, count, by: 8 };
+            let overburden = vec![0u32; nx * nz];
+            let loose = tall_far_loose(&blocks, &overburden, &[([9 * 8, 14 * 8, 9 * 8], 32)]);
+            let (mut n, mut of) = (0, 0);
+            for by in 16..ny {
+                for bz in 6..12 {
+                    for bx in 6..12 {
+                        of += 1;
+                        n += loose[bx + nx * (bz + nz * by)] as usize;
+                    }
+                }
+            }
+            assert_eq!(n, of, "a tower on {name} sheared at floors 13..16 must come down above the cut: {n} of {of} came loose");
+        }
     }
 }
