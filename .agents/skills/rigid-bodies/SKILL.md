@@ -66,7 +66,7 @@ seconds and kilograms.
   | Joints, ropes, winches, welds | `joints.rs` `solve_velocities` after contacts, `solve_positions` after integration | `STEP` | Soft-step coefficients (Catto) and XPBD-style projection |
   | Ragdolls | `ragdoll.rs`, from `step_ragdolls` | frame time in 1/30 s chunks, substeps to 240 Hz or more | Its own solver |
   | Projectiles | `ballistics.rs`, from `step_ballistics` | frame time, substeps | Swept rays |
-  | Eye-candy rubble | `engine/page/avbd-rubble.ts`, GPU | frame time clamped to 1/240 to 1/30 s | Penalty Jacobi, AVBD-inspired; never read back |
+  | Eye-candy rubble | `engine/page/avbd-rubble.ts`, GPU | world time owed, stepped once 1/240 s is owed, at most 1/30 s; none while time is stopped | Penalty Jacobi, AVBD-inspired; never read back; a 64 x 64 floor tile per burst |
   | What stands | `support.rs`, `SupportJob` | 50 000 ops per `advance` | Integer reach and load rule |
 
   `solver.rs` holds a tested `TgsContactSolver` that `Bodies::step` does not call; only its `ManifoldCache`,

@@ -155,6 +155,18 @@ pub fn read_edits(words: &[i32]) -> Vec<Edit> {
 
 // ── What a page or a world process calls ────────────────────────────────────
 
+/// Analytical column summary for fast GPU rubble floor tiles (`rubble_tile`, #332).
+#[derive(Clone, Copy)]
+pub(crate) struct RubbleCol {
+    pub ground_top: i32,
+    pub ground_kind: tree::Kind,
+    pub build_lo: i32,
+    pub build_hi: i32,
+    pub build_kind: tree::Kind,
+    pub deck_lo: i32,
+    pub deck_hi: i32,
+}
+
 struct Instance {
     scratch: Scratch,
     tree: Vec<u32>,
@@ -178,10 +190,13 @@ struct Instance {
     keep_limit: Option<usize>,
     /// Explicit tier and play caps set by `world_budget` (`(tier, keeps, max_bodies, max_fires)`, #255).
     budget: Option<(bodies::Tier, usize, usize, usize)>,
+    /// Reusable output & column scratch for `rubble_tile` (#332).
+    rubble_heights: Vec<f32>,
+    rubble_cols: Vec<RubbleCol>,
 }
 
 thread_local! {
-    static INSTANCE: RefCell<Instance> = RefCell::new(Instance { scratch: Scratch::new(), tree: Vec::new(), edits: Vec::new(), out: [0; 4], merged: Vec::new(), bodies: None, finer: Vec::new(), finer_of: None, fine_buf: fine::FineBuf::new(), sports: None, nav: nav::NavWorld::new(), keep_limit: None, budget: None });
+    static INSTANCE: RefCell<Instance> = RefCell::new(Instance { scratch: Scratch::new(), tree: Vec::new(), edits: Vec::new(), out: [0; 4], merged: Vec::new(), bodies: None, finer: Vec::new(), finer_of: None, fine_buf: fine::FineBuf::new(), sports: None, nav: nav::NavWorld::new(), keep_limit: None, budget: None, rubble_heights: Vec::new(), rubble_cols: Vec::new() });
 }
 
 /// What a cell of a material weighs against water, set from outside while the core runs (#264: a kernel table as
@@ -663,6 +678,365 @@ pub extern "C" fn world_kind(x: i32, y: i32, z: i32) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn world_under(x: i32, y: i32, z: i32, depth: i32) -> i32 {
     INSTANCE.with_borrow_mut(|i| moving(i).ground.under(x, y, z, depth))
+}
+
+#[inline]
+fn resolve_rubble_unedited(c: RubbleCol, from_y: i32, depth: i32, up: i32) -> f32 {
+    let y_lo = from_y - depth;
+    let y_hi = from_y + up;
+    let mut solid_top = i32::MIN;
+    if from_y < c.ground_top {
+        solid_top = solid_top.max(c.ground_top);
+    }
+    if c.build_lo < c.build_hi && from_y >= c.build_lo && from_y < c.build_hi {
+        solid_top = solid_top.max(c.build_hi);
+    }
+    if c.deck_lo < c.deck_hi && from_y >= c.deck_lo && from_y < c.deck_hi {
+        solid_top = solid_top.max(c.deck_hi);
+    }
+    if solid_top != i32::MIN {
+        return if solid_top <= y_hi { solid_top as f32 } else { (from_y + 1000) as f32 };
+    }
+    let mut best = i32::MIN;
+    if c.ground_top <= from_y && c.ground_top > y_lo {
+        best = best.max(c.ground_top);
+    }
+    if c.build_lo < c.build_hi && c.build_hi <= from_y && c.build_hi > y_lo {
+        best = best.max(c.build_hi);
+    }
+    if c.deck_lo < c.deck_hi && c.deck_hi <= from_y && c.deck_hi > y_lo {
+        best = best.max(c.deck_hi);
+    }
+    if best != i32::MIN { best as f32 } else { c.ground_top as f32 }
+}
+
+/// Fills an `n x n` grid of surface heights (cells, `f32`) for GPU rubble at `(x0 + i * step, z0 + j * step)` (#332).
+/// Looks down `depth` cells from `from_y`, and if already solid at `from_y` looks up `up` cells (returning
+/// `from_y + 1000` when still solid, so tall walls deflect rubble horizontally while low roofs/uphill slopes return
+/// their true top). Evaluates terrain, buildings and all edits in `Ground::edits` directly per column without
+/// building 64³ sectors. Returns a pointer to `n * n` `f32` values in Wasm linear memory.
+#[unsafe(no_mangle)]
+pub extern "C" fn rubble_tile(x0: i32, z0: i32, step: i32, n: i32, from_y: i32, depth: i32, up: i32) -> *const f32 {
+    INSTANCE.with_borrow_mut(|inst| {
+        let n_u = (n.max(1) as usize).min(128);
+        let step = step.max(1);
+        let depth = depth.clamp(1, 127);
+        let up = up.clamp(0, 64);
+        let span = (depth + up + 1).min(192) as usize;
+        let y_lo = from_y - depth;
+        let y_hi = y_lo + span as i32;
+        let count = n_u * n_u;
+        let empty_col = RubbleCol { ground_top: 0, ground_kind: 0, build_lo: 0, build_hi: 0, build_kind: 0, deck_lo: 0, deck_hi: 0 };
+        inst.rubble_cols.resize(count, empty_col);
+        inst.rubble_heights.resize(count, 0.0);
+
+        if bay::on() {
+            bay::rubble_tile_cols(x0, z0, step, n_u, &mut inst.rubble_cols[..count]);
+        } else {
+            city::rubble_tile_cols(x0, z0, step, n_u, &mut inst.rubble_cols[..count]);
+        }
+
+        let x1_excl = x0 + (n_u as i32 - 1) * step + 1;
+        let z1_excl = z0 + (n_u as i32 - 1) * step + 1;
+        let edits: &[Edit] = inst.bodies.as_ref().map_or(&[], |b| b.ground.edits.as_slice());
+
+        enum TileEdit<'a> {
+            Blast(scratch::BlastBounds),
+            Fill { centre: [i32; 3], r2: i64, r: i32, kind: tree::Kind },
+            Boxes(&'a [scratch::BoxRun]),
+            Runs,
+        }
+
+        let mut active: Vec<TileEdit<'_>> = Vec::new();
+        let mut dirty = [0u64; 256]; // up to 128 * 128 = 16,384 bits
+        let mut any_dirty = false;
+        // (sample_idx, edit_ord, y_off, kind)
+        let mut run_hits: Vec<(u32, u32, u8, tree::Kind)> = Vec::new();
+
+        let mark_rect = |rx0: i32, rx1: i32, rz0: i32, rz1: i32, dirty: &mut [u64; 256], any_dirty: &mut bool| {
+            let i0 = (rx0 - x0 + step - 1).div_euclid(step).max(0) as usize;
+            let i1 = ((rx1 - 1 - x0).div_euclid(step) + 1).min(n_u as i32).max(0) as usize;
+            let j0 = (rz0 - z0 + step - 1).div_euclid(step).max(0) as usize;
+            let j1 = ((rz1 - 1 - z0).div_euclid(step) + 1).min(n_u as i32).max(0) as usize;
+            if i0 < i1 && j0 < j1 {
+                *any_dirty = true;
+                for j in j0..j1 {
+                    let row = j * n_u;
+                    for i in i0..i1 {
+                        let s = row + i;
+                        dirty[s >> 6] |= 1u64 << (s & 63);
+                    }
+                }
+            }
+        };
+
+        for e in edits {
+            let (lo, hi) = bodies::reach(e);
+            if hi[0] <= x0 || lo[0] >= x1_excl || hi[2] <= z0 || lo[2] >= z1_excl || hi[1] <= y_lo || lo[1] >= y_hi {
+                continue;
+            }
+            let ord = active.len() as u32;
+            match e {
+                Edit::Ball { centre, radius, kind: 0 } => {
+                    let bb = scratch::BlastBounds::new(*centre, *radius, scratch::lumps(centre));
+                    let r = bb.max_reach as i32;
+                    let i0 = (centre[0] - r - x0 + step - 1).div_euclid(step).max(0) as usize;
+                    let i1 = ((centre[0] + r - x0).div_euclid(step) + 1).min(n_u as i32).max(0) as usize;
+                    let j0 = (centre[2] - r - z0 + step - 1).div_euclid(step).max(0) as usize;
+                    let j1 = ((centre[2] + r - z0).div_euclid(step) + 1).min(n_u as i32).max(0) as usize;
+                    let mut hit = false;
+                    let earth_r2 = bb.max_r2[kinds::EARTH as usize];
+                    let deck_r2 = bb.max_r2[kinds::CONCRETE as usize];
+                    for j in j0..j1 {
+                        let wz = (z0 + (j as i32) * step) as i64;
+                        let dz = wz - bb.centre[2];
+                        let dz2 = dz.saturating_mul(dz);
+                        if dz2 > bb.max_reach2 {
+                            continue;
+                        }
+                        let row = j * n_u;
+                        for i in i0..i1 {
+                            let wx = (x0 + (i as i32) * step) as i64;
+                            let dx = wx - bb.centre[0];
+                            let dxz2 = dz2.saturating_add(dx.saturating_mul(dx));
+                            if dxz2 > bb.max_reach2 {
+                                continue;
+                            }
+                            let s = row + i;
+                            let c = inst.rubble_cols[s];
+                            let mut col_r2 = earth_r2.max(bb.max_r2[kinds::material(c.ground_kind) as usize]);
+                            if c.build_lo < c.build_hi {
+                                col_r2 = col_r2.max(bb.max_r2[kinds::material(c.build_kind) as usize]);
+                            }
+                            if c.deck_lo < c.deck_hi {
+                                col_r2 = col_r2.max(deck_r2);
+                            }
+                            if dxz2 <= col_r2 {
+                                dirty[s >> 6] |= 1u64 << (s & 63);
+                                hit = true;
+                            }
+                        }
+                    }
+                    if hit {
+                        any_dirty = true;
+                        active.push(TileEdit::Blast(bb));
+                    }
+                }
+                Edit::Ball { centre, radius, kind } => {
+                    let r = *radius;
+                    mark_rect(centre[0] - r, centre[0] + r + 1, centre[2] - r, centre[2] + r + 1, &mut dirty, &mut any_dirty);
+                    active.push(TileEdit::Fill { centre: *centre, r2: (r as i64) * (r as i64), r, kind: scratch::plain(*kind) });
+                }
+                Edit::Boxes(boxes) => {
+                    let mut hit = false;
+                    for bx in boxes {
+                        if bx.x1 <= x0 || bx.x0 >= x1_excl || bx.z1 <= z0 || bx.z0 >= z1_excl || bx.y1 <= y_lo || bx.y0 >= y_hi {
+                            continue;
+                        }
+                        mark_rect(bx.x0, bx.x1, bx.z0, bx.z1, &mut dirty, &mut any_dirty);
+                        hit = true;
+                    }
+                    if hit {
+                        active.push(TileEdit::Boxes(boxes));
+                    }
+                }
+                Edit::Runs(runs) | Edit::Rows(runs) => {
+                    let before = run_hits.len();
+                    for run in runs {
+                        if run.y < y_lo || run.y >= y_hi || run.x1 <= x0 || run.x0 >= x1_excl {
+                            continue;
+                        }
+                        let dz = run.z - z0;
+                        if dz < 0 || dz % step != 0 {
+                            continue;
+                        }
+                        let j = (dz / step) as usize;
+                        if j >= n_u {
+                            continue;
+                        }
+                        let i0 = (run.x0 - x0 + step - 1).div_euclid(step).max(0) as usize;
+                        let i1 = ((run.x1 - 1 - x0).div_euclid(step) + 1).min(n_u as i32).max(0) as usize;
+                        if i0 >= i1 {
+                            continue;
+                        }
+                        let y_off = (run.y - y_lo) as u8;
+                        let k = scratch::plain(run.kind);
+                        let row = j * n_u;
+                        for i in i0..i1 {
+                            let s = row + i;
+                            dirty[s >> 6] |= 1u64 << (s & 63);
+                            run_hits.push((s as u32, ord, y_off, k));
+                        }
+                    }
+                    if run_hits.len() > before {
+                        any_dirty = true;
+                        active.push(TileEdit::Runs);
+                    }
+                }
+                Edit::Fine(_, _) => {}
+            }
+        }
+
+        if !any_dirty {
+            for s in 0..count {
+                inst.rubble_heights[s] = resolve_rubble_unedited(inst.rubble_cols[s], from_y, depth, up);
+            }
+            return inst.rubble_heights.as_ptr();
+        }
+
+        if !run_hits.is_empty() {
+            run_hits.sort_unstable_by_key(|&(s, ord, _, _)| (s, ord));
+        }
+        let mut run_cur = 0usize;
+        let f_idx = depth as usize;
+        let earth_k = kinds::kind(kinds::EARTH, kinds::OWN);
+        let deck_k = kinds::kind(kinds::CONCRETE, kinds::OWN);
+        let mut col_buf = [0u16; 192];
+
+        for s in 0..count {
+            let c = inst.rubble_cols[s];
+            if (dirty[s >> 6] >> (s & 63)) & 1 == 0 {
+                inst.rubble_heights[s] = resolve_rubble_unedited(c, from_y, depth, up);
+                continue;
+            }
+            let x = x0 + ((s % n_u) as i32) * step;
+            let z = z0 + ((s / n_u) as i32) * step;
+            col_buf[..span].fill(0);
+            let g_end = (c.ground_top - y_lo).clamp(0, span as i32) as usize;
+            if g_end > 0 {
+                col_buf[..g_end].fill(earth_k);
+                let top_idx = c.ground_top - 1 - y_lo;
+                if top_idx >= 0 && (top_idx as usize) < span {
+                    col_buf[top_idx as usize] = c.ground_kind;
+                }
+            }
+            let mut col_top = g_end;
+            if c.build_lo < c.build_hi {
+                let b0 = (c.build_lo - y_lo).clamp(0, span as i32) as usize;
+                let b1 = (c.build_hi - y_lo).clamp(0, span as i32) as usize;
+                if b0 < b1 {
+                    col_buf[b0..b1].fill(c.build_kind);
+                    col_top = col_top.max(b1);
+                }
+            }
+            if c.deck_lo < c.deck_hi {
+                let d0 = (c.deck_lo - y_lo).clamp(0, span as i32) as usize;
+                let d1 = (c.deck_hi - y_lo).clamp(0, span as i32) as usize;
+                if d0 < d1 {
+                    col_buf[d0..d1].fill(deck_k);
+                    col_top = col_top.max(d1);
+                }
+            }
+
+            while run_cur < run_hits.len() && (run_hits[run_cur].0 as usize) < s {
+                run_cur += 1;
+            }
+            let s_run_start = run_cur;
+            while run_cur < run_hits.len() && (run_hits[run_cur].0 as usize) == s {
+                run_cur += 1;
+            }
+            let s_runs = &run_hits[s_run_start..run_cur];
+            let mut r_pos = 0usize;
+
+            let (wx, wz) = (x as i64, z as i64);
+            for (ord, te) in active.iter().enumerate() {
+                let ord_u = ord as u32;
+                match te {
+                    TileEdit::Blast(bb) => {
+                        let dx = wx - bb.centre[0];
+                        let dz = wz - bb.centre[2];
+                        let dxz2 = dx.saturating_mul(dx).saturating_add(dz.saturating_mul(dz));
+                        if dxz2 > bb.max_reach2 {
+                            continue;
+                        }
+                        let ry0 = ((bb.centre[1] - bb.max_reach) as i32 - y_lo).clamp(0, col_top as i32) as usize;
+                        let ry1 = ((bb.centre[1] + bb.max_reach + 1) as i32 - y_lo).clamp(0, col_top as i32) as usize;
+                        for k in ry0..ry1 {
+                            let kind = col_buf[k];
+                            if kind != 0 {
+                                let wy = (y_lo + k as i32) as i64;
+                                let dy = wy - bb.centre[1];
+                                let d2 = dxz2.saturating_add(dy.saturating_mul(dy));
+                                if bb.hits(wx, wy, wz, d2, kind) {
+                                    col_buf[k] = 0;
+                                }
+                            }
+                        }
+                    }
+                    TileEdit::Fill { centre, r2, r, kind } => {
+                        let dx = wx - centre[0] as i64;
+                        let dz = wz - centre[2] as i64;
+                        let dxz2 = dx * dx + dz * dz;
+                        if dxz2 > *r2 {
+                            continue;
+                        }
+                        let ry0 = (centre[1] - *r - y_lo).clamp(0, span as i32) as usize;
+                        let ry1 = (centre[1] + *r + 1 - y_lo).clamp(0, span as i32) as usize;
+                        for k in ry0..ry1 {
+                            let dy = (y_lo + k as i32) as i64 - centre[1] as i64;
+                            if dxz2 + dy * dy <= *r2 {
+                                col_buf[k] = *kind;
+                            }
+                        }
+                        if *kind != 0 {
+                            col_top = col_top.max(ry1);
+                        }
+                    }
+                    TileEdit::Boxes(boxes) => {
+                        for bx in *boxes {
+                            if x < bx.x0 || x >= bx.x1 || z < bx.z0 || z >= bx.z1 {
+                                continue;
+                            }
+                            let b0 = (bx.y0 - y_lo).clamp(0, span as i32) as usize;
+                            let b1 = (bx.y1 - y_lo).clamp(0, span as i32) as usize;
+                            if b0 < b1 {
+                                col_buf[b0..b1].fill(bx.kind);
+                                if bx.kind != 0 {
+                                    col_top = col_top.max(b1);
+                                }
+                            }
+                        }
+                    }
+                    TileEdit::Runs => {
+                        while r_pos < s_runs.len() && s_runs[r_pos].1 < ord_u {
+                            r_pos += 1;
+                        }
+                        while r_pos < s_runs.len() && s_runs[r_pos].1 == ord_u {
+                            let k_idx = s_runs[r_pos].2 as usize;
+                            let rk = s_runs[r_pos].3;
+                            col_buf[k_idx] = rk;
+                            if rk != 0 {
+                                col_top = col_top.max(k_idx + 1);
+                            }
+                            r_pos += 1;
+                        }
+                    }
+                }
+            }
+
+            let h = if col_buf[f_idx] != 0 {
+                let mut found = None;
+                for k in (f_idx + 1)..span {
+                    if col_buf[k] == 0 {
+                        found = Some((y_lo + k as i32) as f32);
+                        break;
+                    }
+                }
+                found.unwrap_or((from_y + 1000) as f32)
+            } else {
+                let mut found = None;
+                for k in (0..f_idx).rev() {
+                    if col_buf[k] != 0 {
+                        found = Some((y_lo + k as i32 + 1) as f32);
+                        break;
+                    }
+                }
+                found.unwrap_or(c.ground_top as f32)
+            };
+            inst.rubble_heights[s] = h;
+        }
+        inst.rubble_heights.as_ptr()
+    })
 }
 
 /// Whether water is flowing, or may: 1 while the page should keep asking for time.
@@ -2423,6 +2797,46 @@ mod tests {
 
         // Clean up global thread-local state so other tests remain isolated.
         bodies_set_env(0, 0.0, 0.0);
+        world_forget();
+    }
+
+    #[test]
+    fn rubble_tile_sees_slope_crater_and_walls_without_sector_builds() {
+        world_forget();
+        // The lead's /city 23% slope at (6, 31, 182) m -> (60, 310, 1820) cells.
+        let (cx, cz) = (60, 1820);
+        let gy = ground_at(cx, cz);
+        let (n, step) = (64i32, 4i32);
+        let (x0, z0) = (cx - (n / 2) * step, cz - (n / 2) * step);
+        let from_y = gy + 10;
+
+        // 1. Cold unedited tile: matches ground/buildings and builds ZERO 64³ sectors.
+        let ptr = rubble_tile(x0, z0, step, n, from_y, 96, 64);
+        let tile = unsafe { std::slice::from_raw_parts(ptr, (n * n) as usize) }.to_vec();
+        let center_idx = ((n / 2) * n + (n / 2)) as usize;
+        assert!((tile[center_idx] - (gy + 1) as f32).abs() <= 2.0, "center street height {} vs ground {}", tile[center_idx], gy + 1);
+        assert_eq!(core_mem_stat(6), 0, "rubble_tile must build zero 64³ sectors on cold tiles");
+
+        // 2. Apply a radius-20 blast crater at (cx, gy, cz) via world_edit and verify rubble_tile sees the crater!
+        let blast_words = [0i32, cx, gy, cz, 20, 0];
+        let room = edits_room(blast_words.len());
+        unsafe { std::ptr::copy_nonoverlapping(blast_words.as_ptr(), room, blast_words.len()) };
+        world_edit(-1);
+        let ptr2 = rubble_tile(x0, z0, step, n, from_y, 96, 64);
+        let tile2 = unsafe { std::slice::from_raw_parts(ptr2, (n * n) as usize) }.to_vec();
+        let drop = tile[center_idx] - tile2[center_idx];
+        assert!(drop >= 10.0, "fresh radius-20 blast crater must drop center height by >= 10 cells, got {drop}");
+        assert_eq!(core_mem_stat(6), 0, "rubble_tile must still build zero 64³ sectors with a fresh crater");
+
+        // 3. Adjacent house wall (on Block::Homes beside a street): marks tall walls above from_y + 500.
+        let (wx, wz) = (180, 180); // inside lot 0, row 0 of block (0, 0)
+        let wgy = ground_at(wx, wz);
+        let ptr3 = rubble_tile(wx - 128, wz - 128, step, n, wgy + 10, 96, 64);
+        let tile3 = unsafe { std::slice::from_raw_parts(ptr3, (n * n) as usize) }.to_vec();
+        let wall_samples = tile3.iter().filter(|&&h| h >= (wgy + 10 + 500) as f32).count();
+        let street_samples = tile3.iter().filter(|&&h| h < (wgy + 60) as f32).count();
+        assert!(wall_samples > 100 && street_samples > 100, "tile near buildings must distinguish walls ({wall_samples}) from streets ({street_samples})");
+
         world_forget();
     }
 }
