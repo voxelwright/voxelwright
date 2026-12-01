@@ -160,7 +160,7 @@ export function factsLine(value: unknown): string {
   const top = pick('top_kmh'), sprint = pick('zero_to_100_s')
   return [top !== undefined ? `${Math.round(top)} km/h` : '', sprint !== undefined ? `0 to 100 in ${sprint.toFixed(1)} s` : ''].filter(Boolean).join(', ')
 }
-export interface Thing extends Making { id: number; alive: boolean; /** True when vanished by the ambient vehicle cap rather than broken (so unmoved parked slots are not permanently marked gone, #255). */ retired?: boolean; /** One line of what it was measured doing, for its card (`factsLine`). */ facts?: string; /** In a shared world: its look's parts as its record says them, fetched from the world. */ kept?: FineKept[]; /** In a shared world: the id of its record there. */ ref?: string; /** How it is doing, as the solver last said: its speed along its front (cells a second), feet on the ground, touches, what it is told. */ state?: Told['live'][number]; /** Where its first rider sits, from its middle, in its own cells (its record's `seats`): for drawing whoever rides it from this page. */ seat?: [number, number, number]; /** Measured wheel-well dimensions from carving static wheels out of a fine look (wheels.ts). */ wheelProfile?: WheelProfile }
+export interface Thing extends Making { id: number; alive: boolean; /** True when vanished by the ambient vehicle cap rather than broken (so unmoved parked slots are not permanently marked gone, #255). */ retired?: boolean; /** One line of what it was measured doing, for its card (`factsLine`). */ facts?: string; /** In a shared world: its look's parts as its record says them, fetched from the world. */ kept?: FineKept[]; /** In a shared world: the id of its record there. */ ref?: string; /** How it is doing, as the solver last said: its speed along its front (cells a second), feet on the ground, touches, what it is told. */ state?: Told['live'][number]; /** Where its first rider sits, from its middle, in its own cells (its record's `seats`): for drawing whoever rides it from this page. */ seat?: [number, number, number]; /** Measured wheel-well dimensions from carving static wheels out of a fine look (wheels.ts). */ wheelProfile?: WheelProfile; /** Cut (#332): its fine look, of the whole of it, is let go for good, and its own cells, as cut, are drawn. */ carved?: boolean }
 
 export interface Living {
   /** Brings a thing to life. Resolves when the solver has made it; its id is 0 if it could not. */
@@ -665,7 +665,7 @@ export function living(o: {
     if (thing === riding) syncRepairBtn()
   }
   const wear = (thing: Thing, parts: { kinds: Uint16Array; size: [number, number, number]; per: number; low: [number, number, number] }[]) => {
-    if (!o.look || !thing.alive || !things.includes(thing) || looks.has(thing) || !parts.length) return
+    if (!o.look || !thing.alive || !things.includes(thing) || looks.has(thing) || thing.carved || !parts.length) return
     // Within what a look may be, counted before any of it is made into faces: its sizes, and how many of its cells are filled.
     let filled = 0
     for (const f of parts) filled += filledOf(f.kinds)
@@ -1105,6 +1105,18 @@ export function living(o: {
           }
           next.done(thing)
         }
+      }
+      // A thing cut and living on is born again under its own id, with fewer cells (#332). Its fine look is of the whole
+      // of it, and nothing here can cut it as the core cut the cells (the page is told faces, not cells): drawn on, it
+      // hid the cut, and what was cut off fell beside a whole car. So its look is let go for good and its own cells, as
+      // cut, are drawn; whoever rides it rides on. (Charred by its fire, it is born again with as many cells: its look stays.)
+      // Heard before main.ts puts the new piece in place of the old (`o.piece` is still the old one).
+      for (const born of told.born) {
+        const thing = things.find((t) => t.id === born.id)
+        const was = thing && !thing.carved ? o.piece(thing.id) : undefined
+        if (!thing || !was || was.born.cells === born.cells) continue
+        thing.carved = true
+        unwear(thing)
       }
       for (const id of told.broke) {
         const thing = things.find((t) => t.id === id)
