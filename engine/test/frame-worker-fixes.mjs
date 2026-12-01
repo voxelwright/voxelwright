@@ -998,6 +998,64 @@ await check('D19: told.ts readInto reuses Placed objects and tuples with zero pe
 })
 
 // ── D20: edits.ts clusterBoxes keeps distant rubble in separate batches ───────────────────────
+// ── #332: a car cut and living on is born again under its id: its look goes, its rider stays; charred, it keeps it ──
+await check('#332: a car born again with fewer cells lets its look go for good and keeps its rider; with as many keeps its look', async () => {
+  const origDoc = globalThis.document
+  const origMatch = globalThis.matchMedia
+  const origAdd = globalThis.addEventListener
+  globalThis.document = makeFakeDoc()
+  globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
+  globalThis.addEventListener = () => {}
+  const hadSize = 'innerWidth' in globalThis
+  if (!hadSize) Object.assign(globalThis, { innerWidth: 1280, innerHeight: 720 })
+  let fetches = 0
+  setFineCarLoader(() => { fetches++; return Promise.resolve({ cells: new Uint16Array(8).fill(12), size: [2, 2, 2] }) }, { clearCache: true })
+  try {
+    const pieces = new Map()
+    const piece = (id, cells) => ({ pos: [700, 160, 4060], rot: [0, 0, 0, 1], cell: 1, born: { id, cells, low: [690, 155, 4050], size: [45, 13, 20], com: [22, 6, 10], faces: new Uint32Array(0) }, destroy() {} })
+    const input = { held: () => false, turn: () => [0, 0], stick: [0, 0], push: () => () => {}, live: () => true, top: 'moving', locked: false, always() {}, use() {}, hold() {}, thumb: null, stickSide: 'left' }
+    const alive = living({
+      body: () => null, kind: () => 0, send: () => {}, wake: () => {}, piece: (id) => pieces.get(id),
+      look: () => ({ pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { id: 0, cells: 1, low: [0, 0, 0], size: [1, 1, 1], com: [0, 0, 0], faces: new Uint32Array(0) }, destroy() {} }),
+      // (riding, the drive hud lights its rows of bars)
+      input, hud: { panel: () => ({ ...makeFakeElement('div'), querySelectorAll: () => Array.from({ length: 12 }, () => makeFakeElement('i')) }), cue: () => ({ remove() {} }), card() {}, notice() {} },
+      pose: { x: 70, y: 18, z: 406, yaw: 0, pitch: 0 }, ground: () => 150,
+    })
+    const told = (extra) => ({ edits: [], born: [], gone: [], dust: [], broke: [], fire: null, moves: [], water: null, bursts: [], struck: [], live: [], figures: [], poses: [], ...extra })
+    const made = async (id) => {
+      const p = alive.spawn(car([700, 160, 4060]))
+      pieces.set(id, piece(id, 900))
+      alive.heard({ words: new Uint32Array(0), spawned: id }, told({ born: [{ id, cells: 900, size: [45, 13, 20], com: [22, 6, 10], low: [690, 155, 4050], faces: new Uint32Array(0) }] }))
+      const thing = await p
+      for (let i = 0; i < 50 && !alive.look(thing).parts.length; i++) await new Promise((r) => setTimeout(r, 10))
+      return thing
+    }
+    const cut = await made(7), charred = await made(8)
+    assert.ok(alive.look(cut).parts.length > 0 && alive.look(charred).parts.length > 0, 'both wear their looks')
+    alive.mount(cut)
+    assert.equal(alive.riding, cut, 'someone rides the one to be cut')
+    // Heard before main.ts puts the new piece in place of the old: the old piece is still drawn under the id.
+    alive.heard({ words: new Uint32Array(0) }, told({ born: [{ id: 7, cells: 640, size: [30, 13, 20], com: [15, 6, 10], low: [690, 155, 4050], faces: new Uint32Array(0) }, { id: 8, cells: 900, size: [45, 13, 20], com: [22, 6, 10], low: [690, 155, 4050], faces: new Uint32Array(0) }] }))
+    assert.equal(alive.look(cut).parts.length, 0, 'the cut car no longer wears the look of the whole of it')
+    assert.ok(cut.alive && alive.things.includes(cut), 'it lives on')
+    assert.equal(alive.riding, cut, 'and its rider rides on')
+    assert.ok(alive.look(charred).parts.length > 0, 'the charred one (as many cells) keeps its look')
+    // A look fetched late is not worn again over the cut.
+    const before = fetches
+    alive.heard({ words: new Uint32Array(0) }, told())
+    await new Promise((r) => setTimeout(r, 30))
+    assert.equal(alive.look(cut).parts.length, 0, 'nothing wears the look again')
+    assert.ok(fetches >= before)
+    alive.mount(null)
+  } finally {
+    if (!hadSize) { delete globalThis.innerWidth; delete globalThis.innerHeight }
+    setFineCarLoader(null, { clearCache: true })
+    globalThis.document = origDoc
+    globalThis.matchMedia = origMatch
+    globalThis.addEventListener = origAdd
+  }
+})
+
 await check('D20: edits.ts clusterBoxes splits distant rubble while merging nearby rubble', async () => {
   assert.equal(typeof editsMod.clusterBoxes, 'function', 'edits.ts exports clusterBoxes')
   const items = [
