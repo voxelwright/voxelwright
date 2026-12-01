@@ -14,7 +14,7 @@ Run each command from the repository root.
 
 | Part | Command | What it runs |
 | --- | --- | --- |
-| Engine | `cd engine && npm ci && npm run core && npm run check` | The core's `cargo test`, `tsc`, then the page checks in the installed Chrome. `npm --prefix engine run check -- --changed` runs only the checks that cover the branch. |
+| Engine | `cd engine && npm ci && npm run core && npm run check` | The core's `cargo test`, `tsc`, then the page checks in the installed Chrome. On Linux run `npx playwright install chromium` once in `engine/`, and install `uv` for `test/judged.mjs` and `make/drawn.mjs`. `npm --prefix engine run check -- --changed` runs only the checks that cover the branch. |
 | SF realm | `cd engine && npm run sf` | Builds the realm from the pinned release, then checks its look, controls and loader. Needs the city data under `~/.village`: run `node deploy/data.mjs fetch` once. |
 | Lobbies | `cd engine && npm run lobby` | Every check of joining someone else's server, on ports of its own. Needs the same city data. |
 | City bake | `~/.village/engine/bay/venv/bin/python -m unittest discover -s engine/bay -p 'test_*.py'` | The `test_*.py` files, with the Bay venv's Python, which has shapely and the other bake libraries. |
