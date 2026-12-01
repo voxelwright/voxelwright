@@ -187,11 +187,9 @@ async function handle(data: Ask): Promise<void> {
     }
     if (ask.drive) {
       core.living_drive(ask.drive.id, ask.drive.go, ask.drive.turn, ask.drive.rise, ask.drive.roll ? 1 : 0, ask.drive.jump ? 1 : 0)
-      if (ask.drive.boost !== undefined || ask.drive.wetness !== undefined || ask.drive.surfaceGrip !== undefined) {
-        // An omitted wetness or surface grip is NaN, which the core leaves as it was (`drive_aux`); boost is a held
-        // key, so a drive without it means off (#333).
-        core.living_drive_aux?.(ask.drive.id, ask.drive.boost ? 1 : 0, ask.drive.wetness ?? NaN, ask.drive.surfaceGrip ?? NaN)
-      }
+      // Every drive says whether boost is held (a drive without it means off, as in world.mjs); an omitted wetness or
+      // surface grip is NaN, which the core leaves as it was (`drive_aux`, #333).
+      core.living_drive_aux?.(ask.drive.id, ask.drive.boost ? 1 : 0, ask.drive.wetness ?? NaN, ask.drive.surfaceGrip ?? NaN)
     }
     if (ask.end !== undefined) core.living_end(ask.end)
     if (ask.walk) core.living_walk(ask.walk.id, ask.walk.heading, ask.walk.go, ask.walk.side, ask.walk.rise, ask.walk.jump ? 1 : 0)

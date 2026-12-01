@@ -1110,28 +1110,8 @@ impl Live {
                         -along.signum() * hb_mag.min(along.abs() * share)
                     }
                 }
-            } else if along * go < 0.0 {
-                // Against the way it rolls: a brake, on every foot whichever of them drive, and as hard as the road will
-                // hold whatever the engine (the grip caps it below). Smoothly includes coasting/hill-hold at small |go|.
-                let svc = go.abs() * (self.power * 2.5).max(self.grip * surf * G) * share * h;
-                let coast_mag = if coast_blend > 0.0 {
-                    if along.abs() < 6.0 {
-                        (along.abs() * share).max(self.grip * surf * G * 0.5 * share * h) * coast_blend
-                    } else {
-                        (self.power.max(40.0) * coast * share * h * coast_blend).min(along.abs() * share)
-                    }
-                } else {
-                    0.0
-                };
-                let mag = svc.max(coast_mag);
-                if coast_blend > 0.0 && along.abs() < 6.0 {
-                    -along.signum() * mag.min(along.abs() * share)
-                } else {
-                    -along.signum() * mag
-                }
             } else {
-                // Drive, surface drag, overspeed bleed, and continuous coasting/hill-hold (no exact go == 0.0 cliff).
-                let drag = if rolling && surf < 0.72 { along * 0.06 * (1.0 - surf) * share * h } else { 0.0 };
+                // The engine's push this step, for the drive and for the hold below.
                 let drive = if foot.drives && go != 0.0 {
                     let top = if go > 0.0 { self.top * boost_top } else { self.top * 0.35 };
                     let gear = 2.0 - (along.abs() / 30.0).min(1.0);
@@ -1140,25 +1120,39 @@ impl Live {
                 } else {
                     0.0
                 };
-                let base = drive - drag - over_drag;
-                // Here the wheel rolls the way the driver asks, or stands. Standing with the throttle touched, the
-                // drive alone moves it: a standstill hold at small |go| outweighs the drive below go ≈ 0.15 and left
-                // a dead band (#349 review). Rolling back against the throttle is the brake branch above, which keeps
-                // the hill hold; the coasting drag above walking pace still fades with |go|.
-                if coast_blend > 0.0 && (go == 0.0 || along.abs() >= 6.0) {
-                    let hold_mag = if along.abs() < 6.0 {
-                        (along.abs() * share).max(self.grip * surf * G * 0.5 * share * h) * coast_blend
+                if along * go < 0.0 && !(coast_blend > 0.0 && along.abs() < 6.0) {
+                    // Against the way it rolls: a brake, on every foot whichever of them drive, and as hard as the
+                    // road will hold whatever the engine (the grip caps it below).
+                    let svc = go.abs() * (self.power * 2.5).max(self.grip * surf * G) * share * h;
+                    let coast_mag = if coast_blend > 0.0 {
+                        (self.power.max(40.0) * coast * share * h * coast_blend).min(along.abs() * share)
                     } else {
-                        self.power.max(40.0) * coast * share * h * coast_blend
+                        0.0
                     };
-                    let p_after = along * share + base;
-                    if p_after.abs() <= hold_mag {
-                        -along * share
-                    } else {
-                        base - p_after.signum() * hold_mag
-                    }
+                    -along.signum() * svc.max(coast_mag)
+                } else if along * go < 0.0 {
+                    // Light throttle while slipping back at walking pace (a hill pulls it back before the feet act):
+                    // the hold stops the slip, and the drive takes over as soon as it is the stronger, so a car starts
+                    // uphill at whatever throttle beats the hill and never rolls back below it (#307, #349 review).
+                    let s = go.signum();
+                    s * (s * -along * share).max(s * drive)
                 } else {
-                    base
+                    // Drive, surface drag and overspeed bleed. Standing with no throttle at all, the hold keeps it
+                    // still. Otherwise coasting drag fades out over the first 15% of throttle, and in with speed between
+                    // walking pace (6 cells/s) and twice that, so light throttle rolls freely to walking pace and then
+                    // settles smoothly instead of chattering at a threshold or stopping dead (#349 review).
+                    let drag = if rolling && surf < 0.72 { along * 0.06 * (1.0 - surf) * share * h } else { 0.0 };
+                    let base = drive - drag - over_drag;
+                    if coast_blend > 0.0 && go == 0.0 && along.abs() < 6.0 {
+                        let hold_mag = (along.abs() * share).max(self.grip * surf * G * 0.5 * share * h);
+                        let p_after = along * share + base;
+                        if p_after.abs() <= hold_mag { -along * share } else { base - p_after.signum() * hold_mag }
+                    } else if coast_blend > 0.0 {
+                        let coast_drag = self.power.max(40.0) * coast * share * h * coast_blend * ((along.abs() - 6.0) / 6.0).clamp(0.0, 1.0);
+                        base - along.signum() * coast_drag.min(along.abs() * share)
+                    } else {
+                        base
+                    }
                 }
             };
             pushes.push((at, scale(wheel, push.clamp(-drive_most, drive_most))));
@@ -3917,6 +3911,61 @@ pub mod tests {
         }
     }
 
+    /// #349 review, round 2: on the 13% street a car starts uphill at any throttle that beats the hill and never
+    /// rolls back below it, forward and in reverse (facing downhill), with no jump in distance as throttle grows;
+    /// and on the flat light throttle settles to a steady roll instead of chattering at a speed threshold.
+    #[test]
+    fn light_throttle_starts_uphill_without_a_band_and_rolls_steadily_on_the_flat() {
+        let goes = [0.02f32, 0.04, 0.06, 0.08, 0.1, 0.12, 0.14, 0.15, 0.16, 0.2, 0.3];
+        for name in ["prius", "turbo", "scooter", "moped"] {
+            for sign in [1.0f32, -1.0] {
+                let mut last = f32::MIN;
+                let mut moved_at = None;
+                for &go in &goes {
+                    let mut bodies = Bodies::new();
+                    let id = fleet(&mut bodies, name, [3300, city::ground(3321, 4064) + 4, 4055]);
+                    if sign < 0.0 {
+                        // Facing downhill, reversing up it.
+                        let p = spot(&bodies, id);
+                        assert!(bodies.place(id, p, about(1, std::f32::consts::PI)));
+                    }
+                    run(&mut bodies, 1.5, id, [0.0; 3]);
+                    let x0 = spot(&bodies, id)[0];
+                    run(&mut bodies, 2.0, id, [go * sign, 0.0, 0.0]);
+                    // Uphill is +x either way: forward facing +x, or reversing while facing -x.
+                    let up = spot(&bodies, id)[0] - x0;
+                    eprintln!("{name} {} go {go}: {up:.1} cells uphill", if sign > 0.0 { "forward" } else { "reverse" });
+                    assert!(up > -1.0, "{name} at go {} rolled back down the hill: {up:.2} cells", go * sign);
+                    assert!(up >= last - 1.0, "{name} at go {} went {up:.2} cells uphill, less than {last:.2} at less throttle", go * sign);
+                    if moved_at.is_none() && up > 2.0 { moved_at = Some(go); }
+                    if let Some(first) = moved_at {
+                        // Once throttle beats the hill, the next steps up in throttle add distance gradually: no cliff.
+                        if go > first && last > 2.0 { assert!(up < last * 3.0 + 10.0, "{name} jumped from {last:.1} to {up:.1} cells at go {go}"); }
+                    }
+                    last = up;
+                }
+                assert!(moved_at.is_some_and(|g| g <= 0.12), "{name} {} must start uphill below go 0.12: {moved_at:?}", if sign > 0.0 { "forward" } else { "reverse" });
+            }
+            // Flat, go 0.06 for 4 s: over the last 2 s the speed settles; it does not saw up and down.
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = fleet(&mut bodies, name, low);
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            run(&mut bodies, 2.0, id, [0.06, 0.0, 0.0]);
+            let (mut flips, mut prev_v, mut prev_dv) = (0usize, the(&bodies, id).vel[0], 0.0f32);
+            for _ in 0..120 {
+                run(&mut bodies, 1.0 / 60.0, id, [0.06, 0.0, 0.0]);
+                let v = the(&bodies, id).vel[0];
+                let dv = v - prev_v;
+                if dv.abs() > 0.05 && prev_dv.abs() > 0.05 && dv.signum() != prev_dv.signum() { flips += 1; }
+                if dv.abs() > 0.05 { prev_dv = dv; }
+                prev_v = v;
+            }
+            eprintln!("{name} flat go 0.06: speed {prev_v:.2} cells/s, {flips} reversals of acceleration in 2 s");
+            assert!(prev_v > 0.5 && flips <= 6, "{name} at go 0.06 must roll steadily: speed {prev_v:.2}, {flips} reversals");
+        }
+    }
+
     /// Item 10 (#307): roll-over recovery must not fire mid-tumble, and when lying on its side must roll away from
     /// the side it lies on even when steering into that side.
     #[test]
@@ -4338,6 +4387,34 @@ mod tune {
             let accel_str = if name == "scooter" { format!("N/A (0-50: {t_accel:.2})") } else { format!("{t_accel:.2}") };
             let rec_str = if rec_s.is_nan() { ">10.0".to_string() } else { format!("{rec_s:.2}") };
             eprintln!("| {name} | {accel_str} | {d_brake:.2} | {d_hb:.2} | {d_both:.2} | {top_kmh:.1} | {best_g:.2} | {rec_str} |");
+        }
+    }
+}
+
+#[cfg(test)]
+mod zz_probe_roof {
+    use super::tests::*;
+    use crate::bodies::Bodies;
+    #[test]
+    fn zz_probe_roof() {
+        for settle in [0.6f32, 3.0] {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = fleet(&mut bodies, "prius", low);
+            assert!(bodies.place(id, [low[0] as f32 + 120.0, 2412.0, low[2] as f32 + 9.0], [1.0, 0.0, 0.0, 0.0]));
+            run(&mut bodies, settle, id, [0.0; 3]);
+            let mut rec = None;
+            for step in 1..=360 {
+                bodies.drive(id, 0.0, 1.0, 0.0, false, false);
+                bodies.out.clear();
+                bodies.advance(1.0 / 60.0);
+                let b = the(&bodies, id);
+                let r = b.rot;
+                let up_y = 1.0 - 2.0 * (r[0] * r[0] + r[2] * r[2]);
+                if step % 30 == 0 { eprintln!("settle {settle} t {:.1} up_y {up_y:.2} asleep {} apart {:.2} overturned {:.2}", step as f32 / 60.0, b.asleep, b.apart, b.live.as_ref().unwrap().overturned); }
+                if up_y > 0.85 { rec = Some(step as f32 / 60.0); break; }
+            }
+            eprintln!("settle {settle}: roof recovery {rec:?}");
         }
     }
 }

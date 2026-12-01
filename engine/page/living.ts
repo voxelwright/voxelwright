@@ -1320,7 +1320,10 @@ export function living(o: {
         const pinned = grounded && axes.rise > 0.5 && axes.go > 0.5 && Math.abs(fwdSpeed) < 18
         const launchSlip = grounded && launching ? 0.58 : 0
         const lockup = grounded && braking && Math.abs(fwdSpeed) > 35 && Math.abs(axes.go) > 0.6 ? 0.45 : 0
-        slipAmt = grounded ? Math.max(0, Math.min(1, Math.max(burnout, launchSlip, lockup, (slipAngle - 0.12) * 1.9 + (handbraking && horizSpeed > 24 ? 0.42 : 0)))) : 0
+        const slipRolling = Math.max(launchSlip, lockup, (slipAngle - 0.12) * 1.9 + (handbraking && horizSpeed > 24 ? 0.42 : 0))
+        slipAmt = grounded ? Math.max(0, Math.min(1, Math.max(burnout, slipRolling))) : 0
+        // The burnout look belongs to the driven rear wheels; front (steering) wheels show only their own slip.
+        const slipFront = grounded ? Math.max(0, Math.min(1, slipRolling)) : 0
         // 6-speed gearbox + rev limiter for combustion vehicles; smooth single-speed direct-drive curve for EVs & e-scooters.
         const top = Math.max(120, riding.motor.top)
         const RATIOS = [0, 0.21, 0.36, 0.52, 0.69, 0.85, 1.06]
@@ -1479,8 +1482,9 @@ export function living(o: {
           for (let i = 0; i < wheels.length; i++) {
             const f = wheels[i], p = placeOf(riding, [f.at[0], f.at[1] - f.reach * 0.72, f.at[2]])
             if (!p || !grounded) { o.fx.lift(i); continue }
-            // While the core holds a burnout it locks the steering (front) wheels and spins only the rear ones (#333).
-            const wheelSlip = pinned && f.steers ? 0 : slipAmt
+            // While the core holds a burnout it locks the steering (front) wheels and spins only the rear ones (#333);
+            // as the burnout look fades (charge decay, partial handbrake) the fronts keep only their own slip.
+            const wheelSlip = !f.steers ? slipAmt : pinned ? 0 : burnout > 0.05 ? slipFront : slipAmt
             const markStrength = wheelSlip > 0.14 ? Math.min(1, wheelSlip * 1.12) : 0
             if (markStrength > 0) o.fx.track(i, p, markStrength, trackCol)
             else o.fx.lift(i)

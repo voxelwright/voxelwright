@@ -195,46 +195,56 @@ console.log('7. core-reported wheel steering angle')
   const freed = (renderer.state.get(889)?.wheels ?? []).filter((_, i) => making.motor.feet[i].steers).map((w) => w.roll)
   check(freed.length === 2 && freed.every((r) => r > 0), `front wheels roll once the core ends its burnout (${freed.map((r) => r.toFixed(3)).join(', ')})`)
 
-  // Living.ts burnout smoke and skidmarks also fire only for rear (!steers) wheels on AWD Prius.
-  const tracks = [], smokes = [], lifted = new Set()
-  const pieces = new Map()
-  const pose = { x: 0, y: 40, z: 0, yaw: 0, pitch: 0 }
-  const aliveFx = live.living({
-    body: () => null,
-    kind: (x, y, z) => (y < road * M ? 6 : 0),
-    send: () => {}, wake: () => {},
-    piece: (id) => pieces.get(id),
-    input: { held: (c) => c === 'KeyW' || c === 'Space', turn: () => [0, 0], stick: [0, 0], push: () => () => {}, live: () => true, top: 'moving', locked: false, always() {}, use() {}, hold() {}, thumb: null, stickSide: 'left' },
-    hud: { panel: element, cue: () => ({ remove() {} }), card() {}, notice() {} },
-    pose,
-    ground: () => road,
-    fx: {
-      day: () => 1, rain: () => 0, surface: () => 6,
-      track: (i, p, s) => { tracks.push({ i, x: p[0], s }) },
-      lift: (i) => { lifted.add(i) },
-      smoke: (p, _v, l) => { smokes.push({ x: p[0], l }) },
-      sparks() {}, exhaust() {}, engine() {}, crash() {},
-    },
-  })
-  const done = aliveFx.spawn(making)
-  const com = making.size.map((s) => s / 2), at = [x0 + com[0], road * M + com[1], z0 + com[2]]
-  pieces.set(1, { pos: [...at], rot: [0, 0, 0, 1], cell: 1, born: { id: 1, cells: 1, low: [...making.low], size: [...making.size], com: [...com], faces: new Uint32Array(0) }, destroy() {} })
-  aliveFx.heard(said(1), told)
-  const prius = await done
-  aliveFx.mount(prius)
-  aliveFx.heard(said(0), {
-    ...told,
-    live: [{ id: 1, speed: 0, feet: 4, touches: 0, go: 1, turn: 0, rise: 1, aloft: false, boosting: false, launching: false, boost: 1, burnout: 0.9, detachedWheels: 0, detachedPanels: 0, frame: [0, 0, 0, 1] }],
-  })
-  for (let f = 0; f < 5; f++) aliveFx.frame(1 / 60)
-  const frontX = x0 + 35.0, rearX = x0 + 9.2
-  const rearTracks = tracks.filter((t) => Math.abs(t.x - rearX) < 1)
-  const frontTracks = tracks.filter((t) => Math.abs(t.x - frontX) < 1)
-  const rearSmokes = smokes.filter((s) => Math.abs(s.x - rearX) < 1)
-  const frontSmokes = smokes.filter((s) => Math.abs(s.x - frontX) < 1)
+  // Living.ts burnout smoke and skidmarks: while the core pins the fronts (W + Space at a standstill) only the rear
+  // wheels smoke and mark; as a released burnout's charge fades (W alone) the still front wheels stay clean too.
+  const fxWith = async (held) => {
+    const tracks = [], smokes = [], lifted = new Set()
+    const pieces = new Map()
+    const pose = { x: 0, y: 40, z: 0, yaw: 0, pitch: 0 }
+    const aliveFx = live.living({
+      body: () => null,
+      kind: (x, y, z) => (y < road * M ? 6 : 0),
+      send: () => {}, wake: () => {},
+      piece: (id) => pieces.get(id),
+      input: { held: (c) => held.includes(c), turn: () => [0, 0], stick: [0, 0], push: () => () => {}, live: () => true, top: 'moving', locked: false, always() {}, use() {}, hold() {}, thumb: null, stickSide: 'left' },
+      hud: { panel: element, cue: () => ({ remove() {} }), card() {}, notice() {} },
+      pose,
+      ground: () => road,
+      fx: {
+        day: () => 1, rain: () => 0, surface: () => 6,
+        track: (i, p, s) => { tracks.push({ i, x: p[0], s }) },
+        lift: (i) => { lifted.add(i) },
+        smoke: (p, _v, l) => { smokes.push({ x: p[0], l }) },
+        sparks() {}, exhaust() {}, engine() {}, crash() {},
+      },
+    })
+    const done = aliveFx.spawn(making)
+    const com = making.size.map((s) => s / 2), at = [x0 + com[0], road * M + com[1], z0 + com[2]]
+    pieces.set(1, { pos: [...at], rot: [0, 0, 0, 1], cell: 1, born: { id: 1, cells: 1, low: [...making.low], size: [...making.size], com: [...com], faces: new Uint32Array(0) }, destroy() {} })
+    aliveFx.heard(said(1), told)
+    const prius = await done
+    aliveFx.mount(prius)
+    aliveFx.heard(said(0), {
+      ...told,
+      live: [{ id: 1, speed: 0, feet: 4, touches: 0, go: 1, turn: 0, rise: held.includes('Space') ? 1 : 0, aloft: false, boosting: false, launching: false, boost: 1, burnout: 0.9, detachedWheels: 0, detachedPanels: 0, frame: [0, 0, 0, 1] }],
+    })
+    for (let f = 0; f < 5; f++) aliveFx.frame(1 / 60)
+    const frontX = x0 + 35.0, rearX = x0 + 9.2
+    const rearTracks = tracks.filter((t) => Math.abs(t.x - rearX) < 1)
+    const frontTracks = tracks.filter((t) => Math.abs(t.x - frontX) < 1)
+    const rearSmokes = smokes.filter((s) => Math.abs(s.x - rearX) < 1)
+    const frontSmokes = smokes.filter((s) => Math.abs(s.x - frontX) < 1)
+    return { rearTracks: rearTracks.length, frontTracks: frontTracks.length, rearSmokes: rearSmokes.length, frontSmokes: frontSmokes.length }
+}
+  const pinnedFx = await fxWith(['KeyW', 'Space'])
   check(
-    rearTracks.length > 0 && frontTracks.length === 0 && rearSmokes.length > 0 && frontSmokes.length === 0,
-    `AWD burnout FX on rear wheels only (tracks rear=${rearTracks.length} front=${frontTracks.length}, smoke rear=${rearSmokes.length} front=${frontSmokes.length})`,
+    pinnedFx.rearTracks > 0 && pinnedFx.frontTracks === 0 && pinnedFx.rearSmokes > 0 && pinnedFx.frontSmokes === 0,
+    `AWD burnout FX on rear wheels only (tracks rear=${pinnedFx.rearTracks} front=${pinnedFx.frontTracks}, smoke rear=${pinnedFx.rearSmokes} front=${pinnedFx.frontSmokes})`,
+  )
+  const fadingFx = await fxWith(['KeyW'])
+  check(
+    fadingFx.frontTracks === 0 && fadingFx.frontSmokes === 0,
+    `a fading burnout leaves the front wheels clean (tracks front=${fadingFx.frontTracks}, smoke front=${fadingFx.frontSmokes}; rear ${fadingFx.rearTracks}/${fadingFx.rearSmokes})`,
   )
 }
 
