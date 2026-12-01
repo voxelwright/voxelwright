@@ -5299,6 +5299,43 @@ mod tests {
     }
 
     #[test]
+    fn a_kerb_lays_road_only_beside_road() {
+        // The pack's road ends at z 100 and its pavement runs to z 150. A kerb along z 102 settles the road's edge; one
+        // along z 145, as along a paper street, has the bake's road 4.5 m away and lays none (#364).
+        with_pack(|| {
+            assert_eq!(take_kerbs(&[(false, vec![[0, 102], [600, 102]]), (false, vec![[0, 145], [600, 145]])]), 2);
+            let asphalt = |z: i32| (0..600).filter(|&x| material(top(x, z)) == ASPHALT).count();
+            let (edge, paper) = (asphalt(101), (138..145).map(asphalt).sum::<usize>());
+            println!("asphalt columns on pavement: {edge} beside the road's kerb, {paper} beside the far one");
+            assert!(edge > 500, "the kerb along the road's edge lays its road");
+            assert_eq!(paper, 0, "a kerb with no road beside it laid asphalt on the pavement");
+        });
+        KERBS.with_borrow_mut(|k| *k = Kerbs::default());
+    }
+
+    #[test]
+    fn a_flight_of_steps_rises_in_level_treads_of_two_cells() {
+        // The pack's pavement (z 100 to 150) climbs two cells a metre along x. Marked as steps west of x 320, its top goes
+        // up two cells at a time with level treads a metre deep between; east of it the pavement is ramped (#364).
+        let mut b = pack();
+        let class = 64 + 65 * 65 * 2 + 128 * 128 * 2;
+        for j in 20..30 {
+            for i in 0..64 {
+                b[class + j * 128 + i] |= STEPS;
+            }
+        }
+        unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), room(b.len()), b.len()); }
+        assert_eq!(load(), 1);
+        let flight: Vec<i32> = (5..315).map(|x| surface4(x, 125)).collect();
+        assert!(flight.iter().all(|&y| y % 8 == 0), "a tread between whole pairs of cells");
+        assert!(flight.windows(2).all(|w| w[1] == w[0] || w[1] == w[0] + 8), "each riser two cells up");
+        let risers = flight.windows(2).filter(|w| w[1] != w[0]).count();
+        assert!((29..=32).contains(&risers), "a rise of 62 cells over 31 m makes about 31 risers, not {risers}");
+        assert!((330..600).any(|x| surface4(x, 125) % 4 != 0), "the pavement beyond the flight is ramped");
+        clear();
+    }
+
+    #[test]
     fn marks_say_where_the_bakes_paint_is_not_drawn() {
         // A dashed lane line along x at z = 100 in a square from 0 to 1000: the square is covered, nothing else is.
         assert_eq!(take_marks(&[[0, 100, 400, 100, 2]]), 1);
