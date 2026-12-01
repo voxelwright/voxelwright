@@ -813,9 +813,14 @@ pub fn load() -> i32 {
     let held = PACKS.with_borrow_mut(|p| {
         // Replace any existing pack covering the exact same `(gx0, gz0, gstep)` so overlapping fetches can never duplicate it (#255).
         p.retain(|q| (q.gx0, q.gz0, q.gstep) != (pack.gx0, pack.gz0, pack.gstep));
+        let added_key = (pack.gx0, pack.gz0, pack.gstep);
+        let is_fine = pack.tstep > 0 && pack.tstep <= 10 && !pack.class.is_empty();
         p.push(pack);
         // The finest first: where two packs cover a place, the one that knows it best answers.
         p.sort_by_key(|p| p.gstep);
+        if is_fine {
+            refresh_adjacent_skybridges(p, added_key);
+        }
         p.len() as i32
     });
     ON.set(true);
@@ -1097,26 +1102,106 @@ fn read(b: &[u8]) -> Option<Pack> {
             }
         }
     }
-    p.skybridges = detect_skybridges(&p);
+    p.skybridges = detect_skybridges(&p, &[]);
     Some(p)
 }
 
-/// Detect narrow elevated pedestrian skybridges merged into 2D building footprints (such as Pier 39's L-shaped
-/// footbridge across The Embarcadero). A span is a pair of antiparallel outer-ring edges >= 8 m long separated by
-/// 1.5..5.5 m with open street/plaza/grass on both sides; spans that cross ROAD on both sides (and connected spans
-/// of the same building meeting them within 6.5 m) become elevated skybridges.
-fn detect_skybridges(p: &Pack) -> Vec<Skybridge> {
+/// Re-run `detect_skybridges` on the newly added fine pack and any neighbouring fine pack whose top-grid
+/// bounds sit within 20 m of it, so skybridges straddling a tile seam (e.g. Embarcadero Center over Drumm St
+/// or Davis St, Moscone over Howard St) see road classes from both tiles regardless of load order.
+fn refresh_adjacent_skybridges(packs: &mut [Pack], added_key: (i32, i32, i32)) {
+    let Some(added_idx) = packs.iter().position(|q| (q.gx0, q.gz0, q.gstep) == added_key) else {
+        return;
+    };
+    let bounds = |q: &Pack| -> (i32, i32, i32, i32) {
+        let span = q.tw.saturating_mul(q.tstep);
+        (q.tx0, q.tz0, q.tx0 + span, q.tz0 + span)
+    };
+    let (ax0, az0, ax1, az1) = bounds(&packs[added_idx]);
+    let mut touch: Vec<usize> = Vec::new();
+    for (i, q) in packs.iter().enumerate() {
+        if i == added_idx || q.tstep <= 0 || q.tstep > 10 || q.class.is_empty() {
+            continue;
+        }
+        let (bx0, bz0, bx1, bz1) = bounds(q);
+        if ax0 <= bx1 + 200 && ax1 + 200 >= bx0 && az0 <= bz1 + 200 && az1 + 200 >= bz0 {
+            touch.push(i);
+        }
+    }
+    if touch.is_empty() {
+        return;
+    }
+    touch.push(added_idx);
+    let updated: Vec<(usize, Vec<Skybridge>)> = touch
+        .into_iter()
+        .map(|i| (i, detect_skybridges(&packs[i], packs)))
+        .collect();
+    for (i, sbs) in updated {
+        packs[i].skybridges = sbs;
+    }
+}
+
+/// Detect elevated pedestrian skybridges and street-spanning plaza bridges merged into 2D building footprints
+/// (such as Embarcadero Center over Battery/Front/Davis/Drumm St, Portsmouth Square over Kearny St, Moscone
+/// over Howard St, Pier 39 over The Embarcadero, and Japan Center over Webster St).
+/// Consecutive collinear outer-ring edges are merged first so split footprint walls match their full span.
+/// A span is a pair of antiparallel edges >= 8 m long separated by 1.5..15.0 m with open street/plaza/grass on
+/// both sides; spans that cross ROAD on both sides (with an elevated deck above `SKYBRIDGE_CLEAR`) become
+/// elevated skybridges, and narrow connected spans (<= 5.5 m, e.g. Pier 39's L-shaped legs) propagate at elbows.
+fn detect_skybridges(p: &Pack, others: &[Pack]) -> Vec<Skybridge> {
     if p.tstep <= 0 || p.tstep > 10 || p.buildings.is_empty() || p.class.is_empty() {
         return Vec::new();
     }
-    let cls_at = |x: f32, z: f32| -> u8 {
-        let c = (x.floor() as i32 - p.tx0).div_euclid(p.tstep);
-        let r = (z.floor() as i32 - p.tz0).div_euclid(p.tstep);
-        if c >= 0 && c < p.tw && r >= 0 && r < p.tw {
-            p.class[(r * p.tw + c) as usize] & 7
+    let sample_pack_cls = |q: &Pack, x: f32, z: f32| -> u8 {
+        let c = (x.floor() as i32 - q.tx0).div_euclid(q.tstep);
+        let r = (z.floor() as i32 - q.tz0).div_euclid(q.tstep);
+        if c >= 0 && c < q.tw && r >= 0 && r < q.tw {
+            q.class[(r * q.tw + c) as usize] & 7
         } else {
             255
         }
+    };
+    let cls_at = |x: f32, z: f32| -> u8 {
+        let c = sample_pack_cls(p, x, z);
+        if c != 255 {
+            return c;
+        }
+        for q in others {
+            if q.tstep > 0 && q.tstep <= 10 && !q.class.is_empty() {
+                let c2 = sample_pack_cls(q, x, z);
+                if c2 != 255 {
+                    return c2;
+                }
+            }
+        }
+        255
+    };
+    let sample_pack_h = |q: &Pack, x: f32, z: f32| -> Option<i32> {
+        let xi = x.floor() as i32;
+        let zi = z.floor() as i32;
+        let c = (xi - q.tx0).div_euclid(q.tstep);
+        let r = (zi - q.tz0).div_euclid(q.tstep);
+        if c < 0 || c >= q.tw || r < 0 || r >= q.tw {
+            return None;
+        }
+        let tp = q.top[(r * q.tw + c) as usize] as i32;
+        if tp <= -30000 {
+            return None;
+        }
+        Some(tp - q.ground(xi, zi))
+    };
+    let height_at = |x: f32, z: f32| -> Option<i32> {
+        if let Some(h) = sample_pack_h(p, x, z) {
+            return Some(h);
+        }
+        for q in others {
+            if q.tstep > 0 && q.tstep <= 10 && !q.top.is_empty() {
+                if let Some(h) = sample_pack_h(q, x, z) {
+                    return Some(h);
+                }
+            }
+        }
+        None
     };
     struct Span {
         bldg: usize,
@@ -1131,6 +1216,8 @@ fn detect_skybridges(p: &Pack) -> Vec<Skybridge> {
         cross: bool,
     }
     let mut out = Vec::new();
+    let mut merged: Vec<(f32, f32, f32, f32, f32, f32, f32)> = Vec::new();
+    let mut edges: Vec<(f32, f32, f32, f32, f32, f32, f32)> = Vec::new();
     for (bi, b) in p.buildings.iter().enumerate() {
         let own = &p.verts[b.first..b.first + b.count];
         // Outer ring: up to and including the first vertex with bit 4 set.
@@ -1139,16 +1226,44 @@ fn detect_skybridges(p: &Pack) -> Vec<Skybridge> {
             continue;
         }
         let ring = &own[..ring_end];
-        let mut edges: Vec<(f32, f32, f32, f32, f32, f32, f32)> = Vec::new();
+        // Merge consecutive collinear edges (ignoring degenerate < 1 cell edges) so split skybridge edges
+        // such as Two Embarcadero's 26.4 m + 3.0 m north face over Davis St match their full length.
+        merged.clear();
         for i in 0..ring.len() {
             let a = ring[i];
             let c = ring[(i + 1) % ring.len()];
             let (dx, dz) = ((c[0] - a[0]) as f32, (c[1] - a[1]) as f32);
             let len = (dx * dx + dz * dz).sqrt();
-            if len >= 80.0 {
-                edges.push((a[0] as f32, a[1] as f32, c[0] as f32, c[1] as f32, dx / len, dz / len, len));
+            if len < 1.0 {
+                continue;
+            }
+            let (ux, uz) = (dx / len, dz / len);
+            if let Some(last) = merged.last_mut()
+                && last.4 * ux + last.5 * uz > 0.995
+            {
+                let (dx2, dz2) = (c[0] as f32 - last.0, c[1] as f32 - last.1);
+                let len2 = (dx2 * dx2 + dz2 * dz2).sqrt();
+                if len2 >= 1.0 {
+                    *last = (last.0, last.1, c[0] as f32, c[1] as f32, dx2 / len2, dz2 / len2, len2);
+                }
+                continue;
+            }
+            merged.push((a[0] as f32, a[1] as f32, c[0] as f32, c[1] as f32, ux, uz, len));
+        }
+        if merged.len() > 1 {
+            let first = merged[0];
+            let last = *merged.last().unwrap();
+            if first.4 * last.4 + first.5 * last.5 > 0.995 {
+                let (dx2, dz2) = (first.2 - last.0, first.3 - last.1);
+                let len2 = (dx2 * dx2 + dz2 * dz2).sqrt();
+                if len2 >= 1.0 {
+                    merged[0] = (last.0, last.1, first.2, first.3, dx2 / len2, dz2 / len2, len2);
+                    merged.pop();
+                }
             }
         }
+        edges.clear();
+        edges.extend(merged.iter().copied().filter(|e| e.6 >= 80.0));
         if edges.len() < 2 {
             continue;
         }
@@ -1164,7 +1279,7 @@ fn detect_skybridges(p: &Pack) -> Vec<Skybridge> {
                 let nz = uax;
                 let signed_perp = (cx - ax) * nx + (cz - az) * nz;
                 let perp = signed_perp.abs();
-                if !(15.0..=55.0).contains(&perp) {
+                if !(15.0..=150.0).contains(&perp) {
                     continue;
                 }
                 let t_c = (cx - ax) * uax + (cz - az) * uaz;
@@ -1178,8 +1293,11 @@ fn detect_skybridges(p: &Pack) -> Vec<Skybridge> {
                 let sign = if signed_perp >= 0.0 { 1.0 } else { -1.0 };
                 let (snx, snz) = (sign * nx, sign * nz);
                 let samples = ((ov / 20.0) as i32).max(4);
+                let mut inb = 0i32;
                 let mut both_road = 0i32;
+                let mut both_road_street = 0i32;
                 let mut both_open = 0i32;
+                let mut max_clear_h = i32::MIN;
                 let out_d = perp * 0.5 + 25.0;
                 for s in 0..=samples {
                     let t = lo + ov * (s as f32 / samples as f32);
@@ -1187,30 +1305,54 @@ fn detect_skybridges(p: &Pack) -> Vec<Skybridge> {
                     let mz = az + uaz * t + snz * (perp * 0.5);
                     let c1 = cls_at(mx - snx * out_d, mz - snz * out_d);
                     let c2 = cls_at(mx + snx * out_d, mz + snz * out_d);
+                    if c1 == 255 || c2 == 255 {
+                        continue;
+                    }
+                    inb += 1;
                     if c1 == ROAD && c2 == ROAD {
                         both_road += 1;
+                        let cm = cls_at(mx, mz);
+                        if matches!(cm, ROAD | PAVEMENT) {
+                            both_road_street += 1;
+                        }
+                        if let Some(h) = height_at(mx, mz) {
+                            max_clear_h = max_clear_h.max(h);
+                        }
                     }
                     if matches!(c1, ROAD | PAVEMENT | GRASS_HERE) && matches!(c2, ROAD | PAVEMENT | GRASS_HERE) {
                         both_open += 1;
                     }
                 }
-                if both_open * 10 >= (samples + 1) * 6 {
+                if inb >= 3 && both_open * 10 >= inb * 6 {
+                    // A genuine elevated skybridge must have a deck above SKYBRIDGE_CLEAR, cross >= 2 road samples
+                    // (filtering out single-point corner touches), and for wider spans (> 5.5 m) either sit over public
+                    // street right-of-way (PAVEMENT/ROAD) or span a wide arterial (>= 5 road samples).
+                    let has_deck = max_clear_h >= SKYBRIDGE_CLEAR + 8;
+                    let wide_ok = if perp <= 55.0 {
+                        both_road >= 2
+                    } else if perp <= 100.0 {
+                        both_road >= 2 && (both_road_street >= 2 || both_road >= 5)
+                    } else {
+                        ring.len() > 4 && both_road < inb && (both_road_street >= 2 || both_road >= 5)
+                    };
+                    let cross = has_deck && wide_ok;
                     let p0 = [ax + uax * lo + snx * (perp * 0.5), az + uaz * lo + snz * (perp * 0.5)];
                     let p1 = [ax + uax * hi + snx * (perp * 0.5), az + uaz * hi + snz * (perp * 0.5)];
-                    spans.push(Span { bldg: bi, ax: p0[0], az: p0[1], ux: uax, uz: uaz, len: ov, perp, p0, p1, cross: both_road >= 1 });
+                    spans.push(Span { bldg: bi, ax: p0[0], az: p0[1], ux: uax, uz: uaz, len: ov, perp, p0, p1, cross });
                 }
             }
         }
-        // Propagate to connected spans of the same building (e.g. L-shaped skybridge legs meeting at a corner).
+        // Propagate to connected narrow spans of the same building (e.g. Pier 39's L-shaped skybridge legs
+        // meeting at a corner), without spilling into wide main building wings.
         loop {
             let mut changed = false;
             for i in 0..spans.len() {
-                if spans[i].cross {
+                if spans[i].cross || spans[i].perp > 55.0 {
                     continue;
                 }
                 let (p0, p1) = (spans[i].p0, spans[i].p1);
                 let hits = spans.iter().any(|s| {
-                    s.cross && [p0, p1].iter().any(|a| [s.p0, s.p1].iter().any(|b| {
+                    s.cross && s.perp <= 55.0 && [p0, p1].iter().any(|a| [s.p0, s.p1].iter().any(|b| {
                         let (dx, dz) = (a[0] - b[0], a[1] - b[1]);
                         dx * dx + dz * dz < 65.0 * 65.0
                     }))
@@ -1229,14 +1371,15 @@ fn detect_skybridges(p: &Pack) -> Vec<Skybridge> {
                 continue;
             }
             let s = &spans[i];
-            // Extend any endpoint that meets another skybridge span so L-shaped elbows are seamlessly covered.
+            // Extend any endpoint that meets another narrow skybridge span so L-shaped elbows are seamlessly covered.
             let end_conn = |pt: [f32; 2]| {
-                spans.iter().enumerate().any(|(j, o)| {
-                    j != i && o.cross && [o.p0, o.p1].iter().any(|b| {
-                        let (dx, dz) = (pt[0] - b[0], pt[1] - b[1]);
-                        dx * dx + dz * dz < 65.0 * 65.0
+                s.perp <= 55.0
+                    && spans.iter().enumerate().any(|(j, o)| {
+                        j != i && o.cross && o.perp <= 55.0 && [o.p0, o.p1].iter().any(|b| {
+                            let (dx, dz) = (pt[0] - b[0], pt[1] - b[1]);
+                            dx * dx + dz * dz < 65.0 * 65.0
+                        })
                     })
-                })
             };
             let ext0 = if end_conn(s.p0) { s.perp } else { 0.0 };
             let ext1 = if end_conn(s.p1) { s.perp } else { 0.0 };
@@ -2400,17 +2543,36 @@ impl Pack {
         self.skybridges.iter().any(|s| s.contains(bldg, x, z, margin))
     }
 
-    /// True if `(x, z)` sits inside a skybridge span whose perpendicular neighbours (2.5 m outside both edges) are ROAD.
-    fn skybridge_over_road(&self, bldg: usize, x: i32, z: i32) -> bool {
+    /// True if `(x, z)` sits inside a skybridge span whose perpendicular neighbours (2.2 m outside both edges
+    /// from the span centreline, checking adjacent loaded fine packs across tile seams) are ROAD.
+    fn skybridge_over_road(&self, packs: &[Pack], bldg: usize, x: i32, z: i32) -> bool {
         let (fx, fz) = (x as f32 + 0.5, z as f32 + 0.5);
+        let cls_at = |px: f32, pz: f32| -> u8 {
+            let (xi, zi) = (px.floor() as i32, pz.floor() as i32);
+            if let Some(here) = self.cell(xi, zi) {
+                return self.class[here] & 7;
+            }
+            for q in packs {
+                if q.tstep > 0 && q.tstep <= 10 && !q.class.is_empty() {
+                    if let Some(here) = q.cell(xi, zi) {
+                        return q.class[here] & 7;
+                    }
+                }
+            }
+            self.surface(xi, zi).0 & 7
+        };
         for s in &self.skybridges {
             if !s.contains(bldg, fx, fz, 0.0) {
                 continue;
             }
+            // Project onto the span centreline before stepping perpendicular so wide skybridges (up to 15 m)
+            // always sample outside both opposite faces instead of stepping back inside the span.
+            let t = (fx - s.ax) * s.ux + (fz - s.az) * s.uz;
+            let (mx, mz) = (s.ax + s.ux * t, s.az + s.uz * t);
             let out_d = s.half_w + 22.0;
             let (nx, nz) = (-s.uz, s.ux);
-            let c1 = self.surface((fx - nx * out_d) as i32, (fz - nz * out_d) as i32).0 & 7;
-            let c2 = self.surface((fx + nx * out_d) as i32, (fz + nz * out_d) as i32).0 & 7;
+            let c1 = cls_at(mx - nx * out_d, mz - nz * out_d);
+            let c2 = cls_at(mx + nx * out_d, mz + nz * out_d);
             if c1 == ROAD && c2 == ROAD {
                 return true;
             }
@@ -3299,7 +3461,7 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
                 }
             }
             let skybridge = p.in_skybridge(bi, x as f32 + 0.5, z as f32 + 0.5, 0.0);
-            if skybridge && class & 7 != ROAD && kerb_sdf.is_none() && p.skybridge_over_road(bi, x, z) {
+            if skybridge && class & 7 != ROAD && kerb_sdf.is_none() && p.skybridge_over_road(packs, bi, x, z) {
                 ground = kind(ASPHALT, p.nearby_asphalt(x, z).map(road_grey).unwrap_or(OWN));
                 kerb = 0;
             }
@@ -3835,7 +3997,7 @@ fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Opt
                 }
             }
             let skybridge = p.in_skybridge(bi, x as f32 + 0.5, z as f32 + 0.5, 0.0);
-            if skybridge && class & 7 != ROAD && kerb_sdf.is_none() && p.skybridge_over_road(bi, x, z) {
+            if skybridge && class & 7 != ROAD && kerb_sdf.is_none() && p.skybridge_over_road(packs, bi, x, z) {
                 ground = kind(ASPHALT, p.nearby_asphalt(x, z).map(road_grey).unwrap_or(OWN));
                 kerb = 0;
             }
@@ -4094,10 +4256,14 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
                 return c.ground;
             }
             let clear_y = c.g + SKYBRIDGE_CLEAR;
-            if mid > *roof || *roof < clear_y + 10 || mid < clear_y {
+            if mid > *roof || *roof < clear_y + 4 || mid < clear_y {
                 0
             } else if mid > *roof - size {
-                kind(ROOFING, *tint)
+                if living_roof_foliage(*tint) {
+                    kind(GRASS, *tint)
+                } else {
+                    kind(ROOFING, *tint)
+                }
             } else if mid < clear_y + 4 {
                 kind(CONCRETE, grey(5))
             } else if p.far < 3.0 * size as f32 && size <= 8 {
@@ -4330,7 +4496,7 @@ fn footing_uncached(packs: &[Pack], x: i32, z: i32) -> (i32, bool) {
         class = GRASS_HERE;
     }
     if let Some(bi) = skybridge_bi {
-        if class & 7 != ROAD && kerb_sdf.is_none() && p.skybridge_over_road(bi, x, z) {
+        if class & 7 != ROAD && kerb_sdf.is_none() && p.skybridge_over_road(packs, bi, x, z) {
             return (g + 1, true);
         }
     }
@@ -6217,6 +6383,202 @@ mod tests {
         // 4. Normal 5 m wide house beside road (325, 90): solid down to ground, footing on roof.
         assert_ne!(kind_single(325, 35, 90), 0, "normal narrow house must remain solid at ground floor");
         assert_eq!(footing(325, 90).0, 91, "normal narrow house footing must stay on roof");
+        clear();
+    }
+
+    #[test]
+    fn wide_skybridge_with_split_edge_stays_open_and_paints_asphalt_across_full_width() {
+        // Reproduces Two Embarcadero Center's 9.5 m wide landscaped pedestrian skybridge over Davis St:
+        // - Road runs N-S across x in 120..280 (16 m wide), ground at y = 25.
+        // - Skybridge spans E-W across x in 60..355 (29.5 m long), z in 150..245 (9.5 m wide),
+        //   with a collinear split + duplicate vertex on the north edge (60 -> 325 -> 325 -> 355).
+        // - Middle walkway slab sits at y = 81 (5.6 m above ground) between 8.0 m (y = 105) planter edges.
+        let (gw, gstep, tw, tstep) = (41i32, 10i32, 80i32, 5i32);
+        let verts: &[[i32; 3]] = &[
+            [60, 150, 3],
+            [325, 150, 3],
+            [325, 150, 3],
+            [355, 150, 3],
+            [355, 245, 3],
+            [60, 245, 3 | 4],
+        ];
+        let mut bytes = Vec::new();
+        for w in [0x3159_4142i32, 0, 0, 400, gstep, gw, 0, 0, tstep, tw, 0, 0, 1, verts.len() as i32, 0, 0] {
+            bytes.extend(w.to_le_bytes());
+        }
+        for _ in 0..(gw * gw) { bytes.extend(25i16.to_le_bytes()); }
+        for r in 0..tw {
+            let z = r * tstep;
+            let roof_y: i16 = if (185..215).contains(&z) { 81 } else { 105 };
+            for _ in 0..tw { bytes.extend(roof_y.to_le_bytes()); }
+        }
+        for r in 0..tw {
+            let z = r * tstep;
+            for c in 0..tw {
+                let x = c * tstep;
+                let inside_bridge = (60..355).contains(&x) && (150..245).contains(&z);
+                let cls = if (120..280).contains(&x) && !inside_bridge {
+                    ROAD
+                } else if (80..320).contains(&x) {
+                    PAVEMENT
+                } else {
+                    YARD
+                };
+                bytes.push(cls);
+            }
+        }
+        bytes.extend(vec![4u8; (tw * tw) as usize]);
+        let wall = kind(CONCRETE, grey(5)) as u32;
+        let trim = kind(CONCRETE, grey(4)) as u32;
+        let style = 34u32 | (34u32 << 8);
+        for w in [0i32, verts.len() as i32, wall as i32, trim as i32, style as i32, 25] { bytes.extend(w.to_le_bytes()); }
+        for v in verts { for c in v { bytes.extend(c.to_le_bytes()); } }
+
+        clear();
+        let at = room(bytes.len());
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len()) };
+        assert_eq!(load(), 1);
+
+        // 1. Open air at car/truck height across the entire 9.5 m width, including near edges and the split 3 m tail.
+        for &(x, z) in &[(200, 160), (200, 198), (200, 235), (340, 198)] {
+            assert_eq!(kind_single(x, 40, z), 0, "must be open air at car height at ({x}, {z})");
+            assert_eq!(kind_single(x, 70, z), 0, "must stay clear up to 4.5 m at ({x}, {z})");
+            assert_eq!(footing(x, z).0, 26, "footing under wide skybridge must be road level at ({x}, {z})");
+        }
+        // 2. Both the 5.6 m middle pedestrian walkway deck and the 8.0 m planter edges remain solid overhead.
+        assert_ne!(kind_single(200, 76, 198), 0, "5.6 m pedestrian walkway deck must stay solid (no center slot)");
+        assert_ne!(kind_single(200, 95, 165), 0, "8.0 m raised planter side wall must exist overhead");
+        // 3. Asphalt continues beneath the entire 9.5 m width (including near north/south edges, proving centerline projection).
+        for &z in &[160, 198, 235] {
+            assert_eq!(material(kind_single(200, 25, z)), ASPHALT, "ground under wide skybridge must stay asphalt at z={z}");
+        }
+        clear();
+    }
+
+    #[test]
+    fn skybridge_straddling_tile_seam_opens_in_both_load_orders() {
+        // Two adjacent 20 m tiles split at z = 200 (tile A: z=0..200 with margin to 220; tile B: z=200..400 with margin to 180).
+        // An 8.4 m wide skybridge spans x=30..250, z=185..269 (crossing a N-S road at x=60..220).
+        // Tile A alone cannot see the road south of z=269 (its raster ends at z=220), so cross-pack refresh must open
+        // tile A's northernmost 1.5 m regardless of whether A or B loads first.
+        let make_tile = |gz0: i32, tz0: i32| -> Vec<u8> {
+            let (gw, gstep, tw, tstep) = (21i32, 10i32, 48i32, 5i32); // 200 cells ground, 240 cells top (20 cell margin each side)
+            let verts: &[[i32; 3]] = &[
+                [30, 185, 3],
+                [250, 185, 3],
+                [250, 269, 3],
+                [30, 269, 3 | 4],
+            ];
+            let mut bytes = Vec::new();
+            for w in [0x3159_4142i32, 0, gz0, 200, gstep, gw, 0, gz0, tstep, tw, 0, tz0, 1, verts.len() as i32, 0, 0] {
+                bytes.extend(w.to_le_bytes());
+            }
+            for _ in 0..(gw * gw) { bytes.extend(25i16.to_le_bytes()); }
+            for _ in 0..(tw * tw) { bytes.extend(105i16.to_le_bytes()); }
+            for r in 0..tw {
+                let z = tz0 + r * tstep;
+                for c in 0..tw {
+                    let x = c * tstep;
+                    let inside = (30..250).contains(&x) && (185..269).contains(&z);
+                    let cls = if (60..220).contains(&x) && !inside { ROAD } else { PAVEMENT };
+                    bytes.push(cls);
+                }
+            }
+            bytes.extend(vec![4u8; (tw * tw) as usize]);
+            let wall = kind(CONCRETE, grey(5)) as u32;
+            let trim = kind(CONCRETE, grey(4)) as u32;
+            let style = 34u32 | (34u32 << 8);
+            for w in [0i32, verts.len() as i32, wall as i32, trim as i32, style as i32, 25] { bytes.extend(w.to_le_bytes()); }
+            for v in verts { for c in v { bytes.extend(c.to_le_bytes()); } }
+            bytes
+        };
+        let tile_a = make_tile(0, -20);
+        let tile_b = make_tile(200, 180);
+
+        for order in [[&tile_a, &tile_b], [&tile_b, &tile_a]] {
+            clear();
+            for tile in order {
+                let at = room(tile.len());
+                unsafe { std::ptr::copy_nonoverlapping(tile.as_ptr(), at, tile.len()) };
+                assert!(load() > 0);
+            }
+            // Both sides of the z = 200 tile seam (z = 192 inside tile A, z = 208 inside tile B) stay open and paved.
+            for &z in &[192, 199, 201, 230] {
+                assert_eq!(kind_single(140, 40, z), 0, "seam curtain wall at z={z}");
+                assert_ne!(kind_single(140, 80, z), 0, "elevated deck missing at z={z}");
+                assert_eq!(material(kind_single(140, 25, z)), ASPHALT, "road asphalt missing at z={z}");
+            }
+        }
+        clear();
+    }
+
+    #[test]
+    fn wide_skybridge_detector_keeps_private_lot_and_short_buildings_solid() {
+        // Building 0: 12 m wide private-lot building (YARD underneath) sitting between two parallel roads
+        //   (roads on north & south, touching only at corners/edges) -> must stay solid.
+        // Building 1: Short 4.5 m tall 1-story park clubhouse (10 m wide) flanked by two parallel roads
+        //   -> roof < g + SKYBRIDGE_CLEAR + 8, must stay solid (never evaporate).
+        let (gw, gstep, tw, tstep) = (41i32, 10i32, 80i32, 5i32);
+        let b0_verts: &[[i32; 3]] = &[
+            [40, 100, 3],
+            [180, 100, 3],
+            [180, 220, 3],
+            [40, 220, 3 | 4],
+        ];
+        let b1_verts: &[[i32; 3]] = &[
+            [240, 100, 3],
+            [360, 100, 3],
+            [360, 200, 3],
+            [240, 200, 3 | 4],
+        ];
+        let nv = (b0_verts.len() + b1_verts.len()) as i32;
+        let mut bytes = Vec::new();
+        for w in [0x3159_4142i32, 0, 0, 400, gstep, gw, 0, 0, tstep, tw, 0, 0, 2, nv, 0, 0] {
+            bytes.extend(w.to_le_bytes());
+        }
+        for _ in 0..(gw * gw) { bytes.extend(20i16.to_le_bytes()); }
+        for _r in 0..tw {
+            for c in 0..tw {
+                let x = c * tstep;
+                // Building 0 is 10 m tall (y=120); Building 1 is 4.5 m tall (y=65, below skybridge deck minimum).
+                let roof_y: i16 = if x < 210 { 120 } else { 65 };
+                bytes.extend(roof_y.to_le_bytes());
+            }
+        }
+        for r in 0..tw {
+            let z = r * tstep;
+            for c in 0..tw {
+                let x = c * tstep;
+                let cls = if x < 210 {
+                    // Building 0 sits on a private YARD lot; narrow road touches only near x=40..55 on both sides.
+                    if (40..55).contains(&x) && !(100..220).contains(&z) {
+                        ROAD
+                    } else if (100..220).contains(&z) {
+                        YARD
+                    } else {
+                        PAVEMENT
+                    }
+                } else {
+                    // Building 1 is flanked by parallel roads on both z < 100 and z >= 200.
+                    if !(100..200).contains(&z) { ROAD } else { PAVEMENT }
+                };
+                bytes.push(cls);
+            }
+        }
+        bytes.extend(vec![1u8; (tw * tw) as usize]);
+        let wall = kind(PLASTER, grey(2)) as u32;
+        let trim = kind(PLASTER, grey(1)) as u32;
+        let style = 30u32 | (30u32 << 8);
+        for w in [0i32, b0_verts.len() as i32, wall as i32, trim as i32, style as i32, 20] { bytes.extend(w.to_le_bytes()); }
+        for w in [b0_verts.len() as i32, b1_verts.len() as i32, wall as i32, trim as i32, style as i32, 20] { bytes.extend(w.to_le_bytes()); }
+        for v in b0_verts.iter().chain(b1_verts.iter()) { for c in v { bytes.extend(c.to_le_bytes()); } }
+
+        clear();
+        let at = room(bytes.len());
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len()) };
+        assert_eq!(load(), 1);
+        assert_ne!(kind_single(110, 40, 160), 0, "private-lot building must stay solid at ground floor");
+        assert_ne!(kind_single(300, 40, 150), 0, "short 4.5 m park building must stay solid and never vanish");
         clear();
     }
 
