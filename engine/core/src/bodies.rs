@@ -9290,6 +9290,80 @@ mod tests {
         assert!(!r.resting() && fall > 100.0, "21 s on it is still falling: resting {}, {fall} cells a second", r.resting());
     }
 
+    /// A ball that bounces on and stays whole goes the same wherever places are counted from, as nearly as it goes the
+    /// same at one origin when it is started a hair off (#335, #354's review). A steel ball is thrown at a car that
+    /// is driving, comes off its side and its roof, and goes on down the street corner over corner: eight times it
+    /// lands and leaves again in two and a half seconds, and it does not break.
+    ///
+    /// What was found. Two runs of one scene differ between origins by rounding and nothing else: a place is as
+    /// coarse as an `f32` is at its distance from the origin. That is a start a hair off, and every landing of a small
+    /// body on its corners makes it more: at one origin, a ball started 0.0001 cells along z ends 0.02 cells away,
+    /// one started 0.001 ends 0.09 away (back) or 0.2 (on), and one started 0.001 higher ends nine cells away. So the
+    /// bound is not one on rounding. It is: no origin that the solver may be at moves the ball as far as a
+    /// thousandth of a cell along its way does (within `NEAR` and as far again a place is 0.00006 cells coarse;
+    /// measured, such origins end 0.0007 to 0.017 cells apart), and none by a tenth of a cell.
+    ///
+    /// With the origin held at the world's first cell, 4,100 cells off, as only a test can have it, places are
+    /// 0.0005 cells coarse: a ball in flight at 160 cells a second is put 0.33 of that too far at every step (0.02
+    /// cells a second), is 0.005 cells off after a second, and ends half a cell away. That is held to the cell and a
+    /// half everything in the scene below is.
+    ///
+    /// Not this, and not mended: a ball thrown from a whole cell at four thirds of a cell a step, not turning, has
+    /// its points on the faces of cells every third step, and which cell such a point is in is the last bit of its
+    /// place. With no car in its way this ball first lands in such a step, and it then ends 13 cells away for a
+    /// start 0.00001 cells off, or for an origin 64 cells off (measured). A touch is found only once a point is in a
+    /// cell, a step at a time, 1.3 cells apart at this speed: nothing sweeps the way between (rigid-bodies, rule 11).
+    #[test]
+    fn a_ball_that_bounces_and_stays_whole_goes_the_same_wherever_places_are_counted_from() {
+        // `origin`: where places are counted from throughout, or nothing for wherever the solver puts it. `hops`: it
+        // is moved before every call. `nudge`: how far off the ball is started.
+        let scene = |origin: Option<[i32; 2]>, hops: bool, nudge: V| {
+            let ground = city::ground(X, Z);
+            let mut bodies = Bodies::new();
+            if let Some(o) = origin {
+                bodies.fixed = true;
+                bodies.recentre_on(Origin { x: o[0], z: o[1] });
+            }
+            bodies.next = 4;
+            let car = living::tests::car(&mut bodies, [X - 10, ground + 1, Z + 30]);
+            let (mut landings, mut touching) = (0, false);
+            for frame in 0..150 {
+                if hops {
+                    let to = [[X + 300, Z - 400], [X, Z], [X - 500, Z + 500], [X + 64, Z + 64]][frame % 4];
+                    bodies.recentre_on(Origin { x: to[0], z: to[1] });
+                }
+                if frame == 10 {
+                    bodies.throw_ball([(X - 4) as f32, (ground + 8) as f32, (Z + 60) as f32], [0.0, 0.0, -160.0], 2, kind(crate::kinds::STEEL, OWN));
+                    let b = bodies.list.last_mut().unwrap();
+                    b.pos = add(b.pos, nudge);
+                }
+                bodies.drive(car, 1.0, 0.0, 0.0, false, false);
+                bodies.out.clear();
+                bodies.advance(1.0 / 60.0);
+                if let Some(b) = bodies.list.iter().find(|b| b.id == 5) {
+                    landings += (b.touched > 0 && !touching) as usize;
+                    touching = b.touched > 0;
+                }
+            }
+            let ball = bodies.list.iter().find(|b| b.id == 5).expect("the ball is whole at the end");
+            assert_eq!(ball.count, 33, "and has lost none of its cells");
+            (bodies.place_of(ball), landings)
+        };
+        let apart = |a: [f64; 3], b: [f64; 3]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt();
+        let (free, landings) = scene(None, false, [0.0; 3]);
+        assert!(landings >= 6, "the ball landed and left again {landings} times");
+        // What a start a thousandth of a cell off along the way it is thrown comes to, at one origin.
+        let hair = apart(free, scene(None, false, [0.0, 0.0, 1e-3]).0).min(apart(free, scene(None, false, [0.0, 0.0, -1e-3]).0));
+        assert!(hair > 0.02, "started a thousandth of a cell off, the ball ends {hair:.4} cells away: it no longer makes a hair more at each landing, and the bounds below can be tighter");
+        for (what, origin, hops) in [("held 64 cells off", Some([X + 64, Z + 64]), false), ("held 500 cells off", Some([X + 300, Z - 400]), false), ("held 700 cells off", Some([X - 500, Z + 500]), false), ("moved before every call", None, true)] {
+            let (at, _) = scene(origin, hops, [0.0; 3]);
+            let by = apart(free, at);
+            assert!(by < 0.1 && by < hair, "with the origin {what} the ball ends {by:.4} cells from where it does with the origin free ({at:?} and {free:?}); a start a thousandth of a cell off ends {hair:.4} away");
+        }
+        let (at, _) = scene(Some([0, 0]), false, [0.0; 3]);
+        assert!(apart(free, at) < 1.5, "with the origin held at the first cell the ball ends {:.3} cells from where it does with the origin free", apart(free, at));
+    }
+
     /// What the solver tells of a scene, and where its bodies end, are the same wherever places are counted from
     /// (#321): the same scene is run with the origin left at the world's first cell, and with it moved before every
     /// call, near and far (which every place kept has to follow, and every cell asked of the world has to allow for).
@@ -9376,10 +9450,7 @@ mod tests {
         // The ball (5) bounces off the car (#335: a shot no longer lands dead) and breaks where it next comes down, on
         // a corner at six metres a second: a knock of 51 cells a second, where brick takes 48 (`FLAT` and `EDGE` do
         // not come into it, a corner's push is carried by one place). It is held to a tighter bound where it is in
-        // the air between the two. Where a body lies after it has bounced still hangs on the origin: a ball that
-        // went on along the street whole, corner over corner, was 0.04 cells apart between origin held and free
-        // when it came down a fourth time, on another corner for that, and ended four cells apart. If the ball
-        // is made to last, that is what the bound of 1.5 cells will meet.
+        // the air between the two. A ball that stays whole and goes on bouncing is the test above.
         let apart = (0..3).map(|k| (held.6[k] - free.6[k]).powi(2)).sum::<f64>().sqrt();
         assert!(apart < 0.05, "after it struck the car the ball is at {:?} with the origin held and at {:?} with it free", held.6, free.6);
         assert!(!held.2.iter().any(|p| p.0 == 5) && !free.2.iter().any(|p| p.0 == 5), "and it has broken on the street by the end");
