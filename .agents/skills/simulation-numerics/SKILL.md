@@ -9,6 +9,11 @@ Version 1, 2026-12-01 (#304). A discipline skill: it holds the numerical methods
 judgment, not one crate's API. For building and calling `engine/core` as Wasm see `rust-wasm-core`; for how the
 voxel world and bodies work see `cell-engine`; for wheeled vehicle physics see `vehicle-dynamics`.
 
+**Tested, and it did not widen reviews.** In a blind A/B on `sports.rs` (#304), reviewers who ran this skill's
+rubric found fewer defects (9 and 10) than reviewers with no skill (13 and 14). What did help was "Our ground
+truth": only reviewers given the San Francisco extent sized the worst precision bug correctly (#317). Treat the
+rules as reference, and don't let the rubric stop you looking past it.
+
 Every external number below comes from a source opened and listed in [sources.md](sources.md). Lines marked
 *(recall)* are textbook knowledge not re-read for this version: use them as direction, never as constants.
 Depth lives in `references/`, read only what the task needs:
@@ -177,7 +182,8 @@ Each rule: the mechanism, the chain of bugs when broken, how to spot it, and whe
 
 11. **Know the determinism contract and protect what relies on it.** Four levels exist (Catto; Jolt; Rapier):
     algorithmic, multithreaded, cross-platform, and rollback. Voxelwright is **server-authoritative** for multiplayer
-    physics (`world.mjs` steps bodies and sends poses; rollback is not required) and **cross-platform deterministic**
+    physics (`world.mjs` steps bodies and sends poses; bodies need no rollback; `sports.rs` keeps its own
+    rollback ring for the tennis ball, wired only in tests today, #317) and **cross-platform deterministic**
     for world generation and edit replay (same `core.wasm` in browser workers and Node). Inside `core.wasm`, what
     breaks bit-identical determinism: default `HashMap`/`HashSet` (`RandomState` seeds differently per process — use
     `Mix`/`FastMix`/`IdMap` or `BTreeMap` and never rely on bucket order); native vs Wasm `libm` transcendentals
