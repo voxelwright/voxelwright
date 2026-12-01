@@ -154,7 +154,7 @@ async function moveDowntown(page, startAt, seed) {
       const g = e.ground(x, z)
       const roads = (e.street?.roads?.(x * 10, z * 10, 2600) ?? []).filter((r) => r.open !== false && !(r.flags & 4) && r.line && r.line.length >= 4)
       const wanted = e.world?.stats?.wanted ?? 0
-      if (g > -25 && e.street?.ready && roads.length >= 10 && (wanted === 0 || i >= 24)) {
+      if (g * 10 > -25 && e.street?.ready && roads.length >= 10 && (wanted === 0 || i >= 24)) {
         Object.assign(e.pose, { x, y: g + 2.2, z, yaw: 2.3, pitch: -0.05 })
         break
       }
