@@ -8,7 +8,8 @@ description: How to find and remove a fault in Voxelwright's engine, and how to 
 Version 1, 2026-12-01 (#360, part of #304). A discipline skill: method and judgment, tied to the tools this repo
 has. Driving the game is `game-studio`; float determinism and NaN guards are `simulation-numerics`; device and
 timing traps are `raw-webgpu`; iPhone memory is `webkit-footprint`; memory views and hot loops are `performance`
-and `rust-wasm-core`. This skill points to them rather than repeating them.
+and `rust-wasm-core`; check runners and flaky checks are `developer-experience`; briefing agents and verifying
+their work are `agentic-development`. This skill points to them rather than repeating them.
 
 Every quote and number below comes from a page that was opened, listed in [sources.md](sources.md). Depth lives
 in `references/`; read only the file the task needs:
