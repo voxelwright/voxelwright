@@ -378,6 +378,22 @@ export function isLivingVehicle(t: { alive?: boolean; controls?: unknown } | nul
   return Boolean(t?.alive && typeof t.controls === 'string' && VEHICLE_CONTROLS.has(t.controls))
 }
 
+/**
+ * Effective HUD viewport size for safe-area and clip auditing.
+ * In standalone iOS PWAs (`pwa.ts` `fitStandaloneHeight`), `--app-h` extends `#over` to the full physical
+ * screen height while `window.innerHeight` remains one status bar shorter; use `--app-h` when it falls
+ * within the standalone status-bar delta so bottom-anchored HUD controls aren't falsely flagged.
+ */
+export function effectiveHudViewport(
+  innerW: number,
+  innerH: number,
+  appH?: string | number | null,
+): [number, number] {
+  const parsed = typeof appH === 'number' ? appH : typeof appH === 'string' ? parseFloat(appH) : NaN
+  const h = Number.isFinite(parsed) && parsed > innerH + 1 && parsed < innerH + 140 ? parsed : innerH
+  return [innerW, h]
+}
+
 /** Pure HUD layout audit: returns overlapping control pairs and viewport/safe-area violations. */
 export function auditHudLayout(
   items: readonly HudRect[],
@@ -1223,6 +1239,10 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     window.addEventListener('resize', () => { cachedSafeInsets = null })
     window.addEventListener('orientationchange', () => { cachedSafeInsets = null })
     document.addEventListener('visibilitychange', () => {
+      pedTrack.clear()
+      pedOverlapStreak.clear()
+      lastPedCheckCenter = null
+      latestFolk.fill(null)
       if (document.hidden) {
         hiddenUntil = performance.now() + 2000
         pageHidden = true
@@ -1746,7 +1766,16 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     if (deps.hudLayout) {
       layout = deps.hudLayout()
     } else if (typeof document !== 'undefined' && !document.hidden) {
-      const vw = innerWidth, vh = innerHeight
+      // Skip while a mobile virtual keyboard or page scroll temporarily shifts fixed HUD chrome off-screen
+      if (document.getElementById('ask')?.classList.contains('open')) return
+      if (typeof window !== 'undefined') {
+        if (Math.abs(window.scrollY || 0) > 4) return
+        const vv = window.visualViewport
+        if (vv && innerHeight > 0 && (vv.height < innerHeight * 0.8 || Math.abs(vv.offsetTop) > 4)) return
+      }
+      const appH = getComputedStyle(document.documentElement).getPropertyValue('--app-h')
+        || document.documentElement.style?.getPropertyValue('--app-h')
+      const [vw, vh] = effectiveHudViewport(innerWidth, innerHeight, appH)
       if (vw < 100 || vh < 100) return
       const safe = readSafeInsets()
       const els = [...document.querySelectorAll(HUD_CONTROL_SELECTOR)]
@@ -1831,6 +1860,13 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   const checkPedestrians = (now: number) => {
     const p = deps.perf()
     if (p.paused || p.resting || p.mapOpen || p.firstStill) return
+    if (now <= hiddenUntil) {
+      pedTrack.clear()
+      pedOverlapStreak.clear()
+      lastPedCheckCenter = null
+      latestFolk.fill(null)
+      return
+    }
     const gEng = (globalThis as { engine?: { rewind?: { state?: string }; interiors?: { active?: boolean } } }).engine
     if (gEng?.rewind?.state === 'frozen' || gEng?.interiors?.active) {
       pedTrack.clear()
@@ -2096,7 +2132,16 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       }
 
       // Low-frequency passive detectors (near-zero overhead): 1 Hz pedestrians, 0.5 Hz HUD, 0.2 Hz JS heap
-      if (now - lastPedMs >= PED_WATCH_MS) {
+      // On a > 1.5 s frame stall / suspend resume, `latestFolk` still holds pre-pause snapshots until `folk.draw` runs
+      // later in this frame; clear tracked state and defer the next pedestrian baseline so we never compare stale pre-pause
+      // coordinates against post-pause coordinates 1 s later (#347).
+      if (gapMs > 1500) {
+        pedTrack.clear()
+        pedOverlapStreak.clear()
+        lastPedCheckCenter = null
+        latestFolk.fill(null)
+        lastPedMs = now
+      } else if (now - lastPedMs >= PED_WATCH_MS) {
         lastPedMs = now
         checkPedestrians(now)
       }

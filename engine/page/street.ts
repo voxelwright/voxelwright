@@ -1302,6 +1302,7 @@ export function street(o: {
     return [dx / d, dz / d]
   }
   let lastSeconds = 0
+  let lastFolkClock = 0
   let lastLod: LodStats = { ring1: 0, ring2: 0, ring3: 0, total: 0, capped: 0, suppressedTaken: 0, caps: { ...DEFAULT_RING_CAPS } }
   let macroAt = -99, macroRing3 = 0
   /** Where people were drawn last, for the cars to wait for them on a crossing, plus Ring-1 sidewalk pedestrians for near-miss reactions. */
@@ -1324,8 +1325,12 @@ export function street(o: {
     begin()
     const t0 = performance.now(), t = o.clock(), hour = o.hour(), rain = o.rain(), eye = view.eye, bodies = o.bodies()
     const settled = o.settled?.() ?? NOBODY_SETTLED
+    const prevSeconds = lastSeconds
+    const prevFolkClock = lastFolkClock
     const dt = Math.max(0, Math.min(0.1, seconds - lastSeconds))
+    const pausedGap = prevSeconds > 0 && seconds - prevSeconds > 1.0
     lastSeconds = seconds
+    lastFolkClock = t
     wanted(eye)
     if (o.shocks.length !== lastAwningShockLen) {
       awningCache.clear()
@@ -1642,9 +1647,17 @@ export function street(o: {
       if (lod <= 2) {
         st = crowdAgents.get(seed) ?? null
         const distNom = st ? Math.hypot(st.x - nomX, st.z - nomZ) : 0
-        const clockJump = st ? Math.abs((t - st.clock) - (seconds - st.seen)) > 1.0 : false
+        // Distinguish a real sim-clock jump (e.g. Time Rewind) from a tab-hide / frame-stall pause where `folk()`
+        // stopped running: if the agent was visible just before the pause (`prevSeconds - st.seen <= 1.5`), keep its
+        // live position instead of snapping visible pedestrians 15–60 m back onto their nominal route (#347).
+        const clockJump = st
+          ? (pausedGap
+              ? Math.abs((t - prevFolkClock) - (seconds - prevSeconds)) > 1.5
+              : Math.abs((t - st.clock) - (seconds - st.seen)) > 1.0)
+          : false
+        const gapSinceSeen = st ? (pausedGap ? prevSeconds - st.seen : seconds - st.seen) : Infinity
         const stGround = st ? groundAt(st.x, st.z) : gNom
-        const stale = !st || clockJump || seconds - st.seen > 1.5 || seconds < st.seen - 0.5 || distNom > 800 || !Number.isFinite(stGround) || stGround <= -25
+        const stale = !st || clockJump || gapSinceSeen > 1.5 || seconds < st.seen - 0.5 || distNom > 800 || !Number.isFinite(stGround) || stGround <= -25
         if (stale) {
           st = {
             x: nomX,
@@ -4726,7 +4739,7 @@ export function street(o: {
       // Gone where nobody sees: too far, at a road's end, or stuck a long while out of sight; also recycle mutual car-on-car deadlocks before 12 s (#129) or unbypassable stationary-vehicle stalls.
       const deadCar = why === 'car' ? leadCar : c.sweptCar
       const mutualDeadlock = c.stuck! > 9.5 && !!deadCar && deadCar.v < 2 && !deadCar.queued && !deadCar.rtStuck && (deadCar.stuck ?? 0) > 8 && c.id > deadCar.id
-      const vehicleStall = !c.rtStuck && why === 'vehicle' && c.stuck! > (c.waitReason === 'obstruction-no-bypass' ? 42 : 16)
+      const vehicleStall = !c.rtStuck && why === 'vehicle' && c.stuck! > (c.waitReason === 'obstruction-no-bypass' ? 42 : 11.5)
       if (d > TRAFFIC_RETIRE || (!c.next && c.s! >= c.road!.len - 12 && unseen(c.x, c.z, view)) || (c.stuck! > 10 && unseen(c.x, c.z, view)) || mutualDeadlock || vehicleStall) { letGo(c); hide(c); traffic.splice(i, 1); continue }
       // Someone held a junction a long time without moving (a person stands in front of them): let it go.
       if (c.stuck! > 6) letGo(c)
@@ -4783,6 +4796,10 @@ export function street(o: {
           c.sweptCar = swept.car
           if (swept.car?.waitReason === 'obstruction-no-bypass') c.waitReason = 'obstruction-no-bypass'
           c.stuck = sweptQueued || c.rtStuck ? 0 : prevStuck + dt
+          // Mirror the pre-sweep vehicle-stall recycle check so cars repeatedly reverted by `findSweptBlocker`
+          // against a stationary living/parked vehicle do not accumulate `stuck` past the threshold forever (#347).
+          const sweptVehicleStall = !c.rtStuck && c.wait === 'vehicle' && c.stuck > (c.waitReason === 'obstruction-no-bypass' ? 42 : 11.5)
+          if (sweptVehicleStall || (c.stuck > 10 && unseen(c.x, c.z, view))) { letGo(c); hide(c); traffic.splice(i, 1); continue }
         } else {
           c.sweptCar = undefined
         }
