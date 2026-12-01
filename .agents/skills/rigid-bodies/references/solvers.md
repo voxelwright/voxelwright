@@ -21,8 +21,10 @@ with one iteration each", which also "reduces the chances of missing collisions 
 ## What runs in `Bodies::step`
 
 Sequential impulses with accumulated clamping (`pushed ≥ 0`, the two `rubbed` together within `rubs · pushed`),
-8 rounds (`ROUNDS`) over all touches in list order (`push_touch`), then up to 56 more (`PILE_ROUNDS`) over the
-touches of vehicles that met, until a round changes no meeting speed by 0.05 cells/s (`SETTLED`), effective masses (`weights`) and angular responses (`spins_a`, `spins_b`) computed once per
+8 rounds (`ROUNDS`) over all touches in list order (`push_touch`), then up to 56 more (`PILE_ROUNDS`) over every
+touch of a pile of vehicles that met (whatever touches one of them, and whatever touches that, with the world's
+touches on each), until a round changes no meeting speed by 0.05 cells/s (`SETTLED`) or `PILE_WORK = 1024` pushes
+have been made in the step (whole rounds: 17 touches get all 56, 290 get 3), effective masses (`weights`) and angular responses (`spins_a`, `spins_b`) computed once per
 step ("nothing turns while the pushes are shared out"). Warm start from `solver::ManifoldCache` at 0.85 for
 non-living pairs approaching slower than 40 cells/s. Position error is then removed by moving bodies (`ease`), not
 by a velocity bias: closest to a one-pass split impulse, translation only.
@@ -64,7 +66,7 @@ differ on purpose: Box2D returns zeros (no spring), ours returns a rigid row wit
   second was computed from the current round's `closing`. Worked by hand for one contact closing at −100 cells/s:
   round 0 set the impulse to `112/w`, leaving +12 cells/s; round 1 saw +12, the gate was off, and the impulse fell
   to `100/w`, leaving 0. Debris never bounced. `Body::knock` is read after the rounds, as each face's push over how
-  many places carry it (`Body::carried`): shared among the touches kept, up to sixteen of them, a block that
+  many places carry it (`Body::carried`, by the span of the touches that pushed): shared among the touches kept, up to sixteen of them, a block that
   landed flat never broke.
 
 ## Friction

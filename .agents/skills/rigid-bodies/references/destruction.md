@@ -42,7 +42,8 @@ Numbers are from opened sources in [../sources.md](../sources.md) unless marked 
 3. **Bodies breaking.** A non-living body breaks when its hardest knock passes `breaks_at(stuff) × (1 + broken)`.
    The knock is a face's whole push as a speed change, over how many places carry it (`Body::carried`): 1 for a
    corner, `EDGE = 2.5` for a whole edge, `FLAT = 3.5` for a whole face, by how much of the body's breadth the
-   touches span and not by how many they are. Brick breaks landing flat at 150 cells/s, on an edge at 110, on a
+   touches that pushed span and not by how many they are (a block lying on the road and struck on one corner
+   has its other touches there yet, pushing nothing). Brick breaks landing flat at 150 cells/s, on an edge at 110, on a
    corner at 50; a 20 × 3 × 20 concrete slab at 220, 190 and 70
    (`contacts::masonry_breaks_at_the_speeds_it_did_flat_on_an_edge_and_on_a_corner`); vehicles spend a wear reserve (`crumple`). `shatter` cuts it into
    `count / 40` parts, clamped 2 to 5, around seeds chosen by `hash3`; each part gets `v + ω × r` plus 6 cells/s

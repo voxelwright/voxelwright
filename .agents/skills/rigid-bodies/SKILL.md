@@ -58,13 +58,13 @@ seconds and kilograms.
   faces by the way they push and keeps each face's deepest touch and its corners (9 a face, 5 with more than two
   faces), then 8 rounds (`ROUNDS`) of sequential impulses with
   accumulated, clamped normal and friction impulses (`push_touch`), up to 56 more (`PILE_ROUNDS`) for vehicles that
-  met, then a position ease that moves bodies without making speed, then breaking, then joints, then integration
+  met and every touch of their pile, within `PILE_WORK = 1024` pushes a step, then a position ease that moves bodies without making speed, then breaking, then joints, then integration
   (position, quaternion with renormalising), rest and sleep.
 - **Which solver runs where.**
 
   | What | Where | Step | Method |
   |---|---|---|---|
-  | Debris, props, cars, people (bodies) | `Bodies::step`, `bodies.rs` | `STEP`, fixed | Sequential impulses, 8 rounds (up to 56 more for vehicles that met), warm start for non-living pairs |
+  | Debris, props, cars, people (bodies) | `Bodies::step`, `bodies.rs` | `STEP`, fixed | Sequential impulses, 8 rounds (up to 56 more for a pile of vehicles, within `PILE_WORK`), warm start for non-living pairs |
   | Joints, ropes, winches, welds | `joints.rs` `solve_velocities` after contacts, `solve_positions` after integration | `STEP` | Soft-step coefficients (Catto) and XPBD-style projection |
   | Ragdolls | `ragdoll.rs`, from `step_ragdolls` | frame time in 1/30 s chunks, substeps to 240 Hz or more | Its own solver |
   | Projectiles | `ballistics.rs`, from `step_ballistics` | frame time, substeps | Swept rays |
@@ -167,6 +167,9 @@ seconds and kilograms.
     SUV shell is about 2 600 cells, some 20 t, against a 95 kg brick lump of 50 cells. Equal masses in a row are
     slow too: a car struck between two others kept a turn of 0.2 rad/s after 8 rounds, half that after 16, none
     after 64, so vehicles that met get up to `PILE_ROUNDS` more, until a round changes no speed by `SETTLED`.
+    Rounds over part of the touches must take every touch of the bodies they move: pushed without the wall's
+    touches, a crate between a struck car and a wall was left going into the wall at 74 cells/s. So the pile is
+    closed over touches, the world's included, and bounded by work: `PILE_WORK` pushes a step, in whole rounds.
     *Broken:* heavy things sink into light ones, stacks squash and jitter, joints stretch. *Spot:* new pairings across
     classes (`is_big`, `lump`, `live`). *Does not apply:* lumps never meet lumps (`SMALL`, `lump`), which is our
     main defence. Remedies, cheapest first: keep classes apart, substeps (Müller 2020), soft step, AVBD.
@@ -187,8 +190,9 @@ seconds and kilograms.
     may sleep has no single owner yet (`Live::drowse`, `still` in `step`, `settle_islands` and the wake paths
     each hold part of it): #370 gives it one, and its bar is the tests marked `#[ignore = "#370: …"]` in
     `bodies/contacts.rs`. Until then a body at rest on a parked car becomes cells on it, touching parked cars
-    never sleep, and a body on a joint never sleeps. A lump's touch is not the footing of a body that does not
-    live, nor resets its `apart`: only the world and big bodies hold one up.
+    never sleep, and a body on a joint never sleeps. A lump's touch on a body that does not live is footing
+    for neither and resets neither's `apart`: the body is held up only by the world and big bodies, and the lump
+    is put down only once what is under it is the world.
 
 13. **Solvers that share bodies must not fight.** Contacts, then joints, then integration, then the joints' own
     position pass: a joint can pull a body into the world after contacts were solved, and nothing pushes back

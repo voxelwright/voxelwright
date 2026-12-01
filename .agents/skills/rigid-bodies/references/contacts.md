@@ -10,7 +10,7 @@ along any axis, or touching more than 27 hash cells, goes on an overflow list in
 queries and rays, and `IslandSolver` (union-find). `Bodies::step`
 rebuilds the hash each step (`rebuild_broadphase_hash`) from `Body::world_aabb`, a box round the turned cell box
 plus 0.05 cells. Then per pair: skip if neither is big (`is_big`: at least `SMALL = 160` cells and not a lump, or
-persistent, or living), skip a lump against a non-living body, skip two sleepers, skip if the bounding spheres
+persistent, or living), skip two sleepers, skip if the bounding spheres
 (`radius`) miss.
 
 A grid's cell should be on the order of the objects in it *(recall: Ericson, Real-Time Collision Detection, ch. 7)*.
