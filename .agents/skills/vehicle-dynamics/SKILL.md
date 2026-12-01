@@ -117,7 +117,8 @@ apply.
    (accumulated from ground speed), throttle and brake applied as forces on the body. *Does not apply:* rung 1.
 
 7. **Assists act through inputs or through forces with an owner.** Shipped assists steer, brake one wheel or cut
-   throttle: Forza's stability control "applies braking force to individual wheels"; Edy's steering help steers
+   throttle: in Forza, "The onset of oversteer triggers the stability management system to apply braking force to individual
+   wheels"; Edy's steering help steers
    toward counter-steer (help ratio 0.8 to 0.9 for keyboard and touch). *Broken:* writing the body's velocity or
    spin directly (a lerp toward a wanted yaw rate) bypasses momentum: a car struck mid-drift shrugs off the hit
    or spins in place, contacts gain energy, a networked or replayed run diverges where the override kicks in,
@@ -140,7 +141,8 @@ apply.
    speed term. *Does not apply:* when the game wants rain as mood, not hazard. Say which in the code.
 
 10. **Pin handling to measurements.** The cheapest guard against drift in tuning is a test that measures it:
-    100 to 0 km/h in 35 to 41 m on dry road for modern tyres (ADAC 2024), so a mean of 94 to 110 cells/s². A
+    the best of 16 summer tyres in ADAC's 2024 test stopped from 100 km/h in 35 m on dry road, a mean of about
+    110 cells/s² (the worst, about 41 m, is from a snippet only). A
     test that drives the car and checks stopping distance, top speed, time to 100 km/h and a steady circle stops
     a change to one constant from quietly breaking the feel. *Spot:* tuning constants with no test that reads
     them through the car's motion. *Does not apply:* never; an arcade target is still a number.

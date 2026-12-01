@@ -65,7 +65,8 @@ At 100 km/h drag on a 2 m², cd 0.31 car is about 0.5 × 1.2 × 2 × 0.31 × 27.
 
 | Test | Value | Source |
 |---|---|---|
-| 100 to 0 km/h, dry, modern summer tyres | 35.0 to 40.9 m (best to worst of 16) | ADAC 2024 via Continental and tyrereviews |
-| Implied mean deceleration | about 9.4 to 11.0 m/s² (0.96 to 1.12 g) | derived |
+| 100 to 0 km/h, dry, best of 16 summer tyres | 35 m | ADAC 2024 via Continental (opened) |
+| Implied mean deceleration | about 11.0 m/s² (1.12 g) | derived |
+| Worst of the same 16 | 40.9 m, about 9.4 m/s² | tyrereviews (snippet only; do not use as a constant) |
 
 Convert to cells (× 10) before comparing with the engine.

@@ -60,7 +60,7 @@ choice, not as proof that a choice is right for us.
 ## Assists in shipped games
 
 - Forza Motorsport: normal steering "dampens certain physical effects"; simulation steering removes damping and
-  steering-speed help. Stability control: "the onset of oversteer triggers the stability management system to
+  steering-speed help. Stability control: "The onset of oversteer triggers the stability management system to
   apply braking force to individual wheels". Traction control cuts drive power.
 - Forza Motorsport 7: steering modes from Super Easy (steers by itself) to Simulation.
 - Unreal Chaos Vehicles has arcade controls (`FArcadeControlConfig`, torque, target-rotation and stabilize
