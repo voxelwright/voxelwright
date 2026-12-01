@@ -777,6 +777,8 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       brandId: s.br ?? null,
       x: s.x,
       z: s.z,
+      nx: s.nx,
+      nz: s.nz,
       widthM: s.w,
       heightM: s.h,
       address: s.a,

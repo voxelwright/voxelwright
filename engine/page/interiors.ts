@@ -42,10 +42,32 @@ export interface StorePlaceMeta {
   brandId?: string | null
   x: number
   z: number
+  /** Outward facade normal pointing onto the front sidewalk/street (world XZ unit vector). */
+  nx?: number
+  nz?: number
   widthM?: number
   heightM?: number
   address?: string
   style?: SignStyle
+}
+
+export interface InteriorLand {
+  ground_at(x: number, z: number): number
+  top_at?(x: number, z: number): number
+  world_kind?(x: number, y: number, z: number): number
+}
+
+export interface InteriorExteriorPortal {
+  /** World-metre sidewalk anchor directly outside the storefront glass. */
+  x: number
+  /** Street ground elevation in world metres at the storefront threshold. */
+  groundY: number
+  z: number
+  /** Unit outward facade normal pointing onto the sidewalk/street. */
+  nx: number
+  nz: number
+  /** True once `groundY` and air clearance were confirmed against loaded terrain tiles. */
+  grounded: boolean
 }
 
 export interface ActiveShoppingTask {
@@ -103,6 +125,8 @@ export interface InteriorSystemOptions {
   hud: Hud
   input: Input
   pose: { x: number; y: number; z: number; yaw: number; pitch: number; tilt?: [number, number, number, number] }
+  /** Optional world terrain/voxel sampler so storefront window views stay grounded on the open-air sidewalk. */
+  land?: InteriorLand
   onEnterChanged?: (inside: boolean, place: StorePlaceMeta | null) => void
   onSfx?: (kind: 'door' | 'scan' | 'tap') => void
 }
@@ -113,6 +137,8 @@ export interface InteriorSystem {
   readonly currentPlace: StorePlaceMeta | null
   /** Street-level anchor [x, y, z] in world cells so world streaming stays hot outside while indoors. */
   readonly streetAnchor: readonly [number, number, number] | null
+  /** Grounded street-level exterior camera aligned with the storefront windows so the outside view never floats at 420 m. */
+  exteriorView(roomView: View, fine?: number): View | null
   /** Synthesizes or retrieves a 1:1 override blueprint for any store/restaurant without entering it. */
   blueprintFor(place: StorePlaceMeta): InteriorBlueprint
   /** Registers a custom 1:1 interior blueprint (by place id, brand id, or lowercased name). */
@@ -922,6 +948,175 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
   }
 }
 
+function sampleLoadedGroundM(land: InteriorLand | undefined, xM: number, zM: number): number | null {
+  if (!land) return null
+  const cx = Math.round(xM * M)
+  const cz = Math.round(zM * M)
+  const g = land.ground_at(cx, cz)
+  if (!Number.isFinite(g) || g <= -200 || g > 5000) return null
+  if (g === 0 && land.top_at && (land.top_at(cx, cz) & 15) === 0) return null
+  return g / M
+}
+
+function isClearAir(land: InteriorLand | undefined, xM: number, groundM: number, zM: number): boolean {
+  if (!land?.world_kind) return true
+  const cx = Math.round(xM * M)
+  const cz = Math.round(zM * M)
+  const gCells = Math.round(groundM * M)
+  for (const dy of [10, 17]) {
+    const k0 = land.world_kind(cx, gCells + dy, cz) & 15
+    if (k0 !== 0 && k0 !== 13) return false // 13 = LEAVES
+  }
+  return true
+}
+
+function isOpenSky(land: InteriorLand | undefined, xM: number, groundM: number, zM: number): boolean {
+  if (!land?.world_kind) return true
+  const cx = Math.round(xM * M)
+  const cz = Math.round(zM * M)
+  const gCells = Math.round(groundM * M)
+  for (const dy of [45, 75]) {
+    const k0 = land.world_kind(cx, gCells + dy, cz) & 15
+    if (k0 !== 0 && k0 !== 13) return false
+  }
+  return true
+}
+
+/**
+ * Resolves the grounded street-level sidewalk anchor and outward facade normal right outside a store's front glass.
+ * Keeps the exterior camera on the real street in open air instead of at the room's 420 m sky elevation.
+ */
+export function resolveExteriorPortal(
+  place: Pick<StorePlaceMeta, 'x' | 'z' | 'nx' | 'nz'>,
+  returnPose: { x: number; y: number; z: number; yaw: number },
+  land?: InteriorLand,
+): InteriorExteriorPortal {
+  let nx = 0
+  let nz = -1
+  let hasPlaceNormal = false
+  if (place.nx !== undefined && place.nz !== undefined) {
+    const len = Math.hypot(place.nx, place.nz)
+    if (Number.isFinite(len) && len > 0.1) {
+      nx = place.nx / len
+      nz = place.nz / len
+      hasPlaceNormal = true
+    }
+  }
+  if (!hasPlaceNormal) {
+    const dx = returnPose.x - place.x
+    const dz = returnPose.z - place.z
+    const dist = Math.hypot(dx, dz)
+    if (Number.isFinite(dist) && dist > 0.25) {
+      nx = dx / dist
+      nz = dz / dist
+    } else {
+      const rx = -Math.sin(returnPose.yaw)
+      const rz = Math.cos(returnPose.yaw)
+      const rlen = Math.hypot(rx, rz)
+      if (rlen > 0.1) { nx = rx / rlen; nz = rz / rlen }
+    }
+  }
+
+  const fallbackY = Number.isFinite(returnPose.y) && returnPose.y > -20 && returnPose.y < 300 ? returnPose.y : 0
+
+  if (hasPlaceNormal) {
+    let loadedFallback: { x: number; groundY: number; z: number } | null = null
+    let airFallback: { x: number; groundY: number; z: number } | null = null
+    for (const outDist of [1.2, 1.5, 1.8, 2.1, 2.4, 2.8]) {
+      const cx = place.x + nx * outDist
+      const cz = place.z + nz * outDist
+      const gM = sampleLoadedGroundM(land, cx, cz)
+      if (gM === null) continue
+      if (!loadedFallback) loadedFallback = { x: cx, groundY: gM, z: cz }
+      if (isClearAir(land, cx, gM, cz) && isClearAir(land, cx + nx * 0.35, gM, cz + nz * 0.35)) {
+        if (!airFallback) airFallback = { x: cx, groundY: gM, z: cz }
+        if (isOpenSky(land, cx, gM, cz)) {
+          return { x: cx, groundY: gM, z: cz, nx, nz, grounded: true }
+        }
+      }
+    }
+    if (airFallback) {
+      return { x: airFallback.x, groundY: airFallback.groundY, z: airFallback.z, nx, nz, grounded: true }
+    }
+    if (loadedFallback) {
+      return { x: loadedFallback.x, groundY: loadedFallback.groundY, z: loadedFallback.z, nx, nz, grounded: true }
+    }
+    return { x: place.x + nx * 1.4, groundY: fallbackY, z: place.z + nz * 1.4, nx, nz, grounded: false }
+  }
+
+  const nearReturn = Math.hypot(returnPose.x - place.x, returnPose.z - place.z) <= 16
+  const baseX = nearReturn ? returnPose.x : place.x + nx * 1.4
+  const baseZ = nearReturn ? returnPose.z : place.z + nz * 1.4
+  const baseG = sampleLoadedGroundM(land, baseX, baseZ)
+  if (baseG !== null) {
+    if (isClearAir(land, baseX, baseG, baseZ)) {
+      return { x: baseX, groundY: baseG, z: baseZ, nx, nz, grounded: true }
+    }
+    for (const outDist of [0.6, 1.2, 1.8, 2.4]) {
+      const cx = baseX + nx * outDist
+      const cz = baseZ + nz * outDist
+      const gM = sampleLoadedGroundM(land, cx, cz) ?? baseG
+      if (isClearAir(land, cx, gM, cz)) {
+        return { x: cx, groundY: gM, z: cz, nx, nz, grounded: true }
+      }
+    }
+    return { x: baseX, groundY: baseG, z: baseZ, nx, nz, grounded: true }
+  }
+  return { x: baseX, groundY: fallbackY, z: baseZ, nx, nz, grounded: false }
+}
+
+/**
+ * Projects a room-space camera (`roomView`, at `roomOriginYCells` elevation) onto the grounded street-level
+ * exterior portal so looking out the storefront windows/door shows the real San Francisco street at eye level.
+ */
+export function computeInteriorExteriorView(
+  roomView: View,
+  roomOriginYCells: number,
+  localX: number,
+  exitX: number,
+  portal: InteriorExteriorPortal,
+  land?: InteriorLand,
+  fine = 1,
+): View {
+  const scale = M * fine
+  const eyeH = Math.max(0.6, Math.min(3.5, roomView.eye[1] / scale - roomOriginYCells / M))
+  // Outward unit normal is (nx, nz); room -z maps to (nx, nz), room +x maps to tangent (-nz, nx).
+  const c = -portal.nz
+  const s = portal.nx
+  const tanX = c
+  const tanZ = s
+  const wantLat = Math.max(-4.5, Math.min(4.5, localX - exitX))
+  let lat = 0
+  if (Math.abs(wantLat) > 0.05) {
+    const dir = Math.sign(wantLat)
+    const steps = Math.ceil(Math.abs(wantLat) / 0.5)
+    for (let i = 1; i <= steps; i++) {
+      const cand = dir * Math.min(Math.abs(wantLat), i * 0.5)
+      const tx = portal.x + tanX * cand
+      const tz = portal.z + tanZ * cand
+      const gCand = sampleLoadedGroundM(land, tx, tz) ?? portal.groundY
+      if (!isClearAir(land, tx, Math.max(portal.groundY, gCand), tz)) break
+      lat = cand
+    }
+  }
+  const extX = portal.x + tanX * lat
+  const extZ = portal.z + tanZ * lat
+  const latGround = sampleLoadedGroundM(land, extX, extZ)
+  const baseY = latGround !== null ? Math.max(portal.groundY, latGround) : portal.groundY
+  const rotY = (v: readonly [number, number, number]): readonly [number, number, number] => [
+    v[0] * c - v[2] * s,
+    v[1],
+    v[0] * s + v[2] * c,
+  ]
+  return {
+    eye: [extX * scale, (baseY + eyeH) * scale, extZ * scale],
+    forward: rotY(roomView.forward),
+    right: rotY(roomView.right),
+    up: rotY(roomView.up),
+    tanHalf: roomView.tanHalf,
+  }
+}
+
 export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSystem {
   if (typeof document !== 'undefined' && !document.getElementById('vw-interior-hud-style')) {
     const st = document.createElement('style')
@@ -962,6 +1157,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
   let currentEnter: InteriorEnterOptions | null = null
   let roomOrigin: [number, number, number] = [0, INTERIOR_ALT_CELLS, 0] // world cells
   let streetAnchor: [number, number, number] | null = null
+  let exteriorPortal: InteriorExteriorPortal | null = null
   let spawnedPieces: Piece[] = []
   let beaconPieces = new Map<string, { piece: Piece; baseAt: [number, number, number]; tone: 'pink' | 'emerald' }>()
   let cartPiece: Piece | null = null
@@ -1303,7 +1499,8 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     const eng = (globalThis as { engine?: { me?: { on?: boolean; walk?: (on: boolean) => void } } }).engine
     if (eng?.me && !eng.me.on && typeof eng.me.walk === 'function') eng.me.walk(true)
     roomOrigin = [Math.round(enterOpts.place.x * M), INTERIOR_ALT_CELLS, Math.round(enterOpts.place.z * M)]
-    streetAnchor = [Math.round(enterOpts.returnPose.x * M), Math.round(enterOpts.returnPose.y * M), Math.round(enterOpts.returnPose.z * M)]
+    exteriorPortal = resolveExteriorPortal(enterOpts.place, enterOpts.returnPose, opts.land)
+    streetAnchor = [Math.round(exteriorPortal.x * M), Math.round(exteriorPortal.groundY * M), Math.round(exteriorPortal.z * M)]
     localX = bp.exitPoint[0]
     localZ = Math.min(bp.room.depthM - 1.5, Math.max(0.75, bp.exitPoint[1] - 0.15))
     walkBob = 0
@@ -1353,6 +1550,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     currentPlace = null
     currentEnter = null
     streetAnchor = null
+    exteriorPortal = null
     if (ret) {
       opts.pose.x = ret.x
       opts.pose.y = ret.y
@@ -1797,6 +1995,17 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     get currentBlueprint() { return currentBp },
     get currentPlace() { return currentPlace },
     get streetAnchor() { return streetAnchor },
+    exteriorView(roomView, fine = 1) {
+      if (!active || !currentBp || !currentEnter) return null
+      if (!exteriorPortal || !exteriorPortal.grounded) {
+        const refreshed = resolveExteriorPortal(currentEnter.place, currentEnter.returnPose, opts.land)
+        if (!exteriorPortal || refreshed.grounded) {
+          exteriorPortal = refreshed
+          streetAnchor = [Math.round(refreshed.x * M), Math.round(refreshed.groundY * M), Math.round(refreshed.z * M)]
+        }
+      }
+      return computeInteriorExteriorView(roomView, roomOrigin[1], localX, currentBp.exitPoint[0], exteriorPortal, opts.land, fine)
+    },
     blueprintFor,
     registerOverride(key, bp) {
       overrides.set(key.toLowerCase(), { ...bp, source: bp.source === 'procedural' ? 'custom-1to1' : bp.source })

@@ -1262,7 +1262,8 @@ async function main() {
     const halfNowW = Math.max(1, (to.size[0] + 1) >> 1), halfNowH = Math.max(1, (to.size[1] + 1) >> 1)
     const halfResized = halfNowW !== moonshotPrevHalfW || halfNowH !== moonshotPrevHalfH
     const cameraCut = eyeJumpM > 5 || fwdDot < 0.7 || fovJump > 0.15 || stateChanged
-    const taaActive = Boolean(taaPass && taaEnabled && !off.has('taa') && pose.y <= SPACE && (flags & (PICK | COUNT | HEAT | PLAIN)) === 0)
+    const extView = indoors ? (interiorSys?.exteriorView(v, FINE) ?? v) : v
+    const taaActive = Boolean(!indoors && taaPass && taaEnabled && !off.has('taa') && pose.y <= SPACE && (flags & (PICK | COUNT | HEAT | PLAIN)) === 0)
     let taaReset = false
     let jitter: readonly [number, number] = [0, 0]
     if (taaActive) {
@@ -1287,7 +1288,7 @@ async function main() {
       const overcast = Math.max(march.rain, march.cloud, 0.72 * fogLvl)
       const dayT = Math.max(0, Math.min(1, march.day / 0.22))
       const dayFade = dayT * dayT * (3 - 2 * dayT)
-      const camAltKm = Math.max(0.005, pose.y * 0.001)
+      const camAltKm = Math.max(0.005, (extView.eye[1] / (M * FINE)) * 0.001)
       const physSun = shown.rawSun
       const weatherFogActive = fogLvl >= 0.02 || march.rain >= 0.02 || march.cloud >= 0.15
 
@@ -1339,10 +1340,10 @@ async function main() {
           sunDir: physSun,
           haze: atmoHaze,
           cameraAltitudeKm: altQuantKm,
-          cameraForward: v.forward,
-          cameraRight: v.right,
-          cameraUp: v.up,
-          cameraTanHalfFovY: v.tanHalf,
+          cameraForward: extView.forward,
+          cameraRight: extView.right,
+          cameraUp: extView.up,
+          cameraTanHalfFovY: extView.tanHalf,
           cameraAspect: aspect,
         })
         // Calibrate physical Hillaire radiance to vibrant California clear-day blue (~1.12) and a gentle
@@ -1452,7 +1453,7 @@ async function main() {
       march.draw(
         encoder,
         to,
-        v,
+        extView,
         flags,
         seconds,
         timed ? { querySet: clock.set, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } : undefined,
@@ -1474,6 +1475,7 @@ async function main() {
           volCloudsActive,
           dynShadowActive: dynShadowActive && (dynShadows?.stats().active ?? false),
           clusterActive,
+          skipLocalLights: indoors,
           froxelFogActive,
           giActive,
           giReset: giDoReset,
@@ -1523,10 +1525,10 @@ async function main() {
       moonshotPrevHalfW = halfNowW
       moonshotPrevHalfH = halfNowH
       windowed = portalDraw?.(encoder, to, v, seconds, timed ? { querySet: clock.set, beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3 } : undefined) === true
-      if (!march.under && !indoors) {
-        farModel.draw(encoder, to, v)
+      if (!march.under) {
+        farModel.draw(encoder, to, extView)
         // Composite volumetric 3D clouds strictly behind marched geometry, farModel skyscrapers, and glass panes.
-        if (volCloudsActive && volClouds) {
+        if (!indoors && volCloudsActive && volClouds) {
           volClouds.compositeSky(encoder, {
             target: to.color,
             format: gpu.sceneFormat,
@@ -1542,10 +1544,10 @@ async function main() {
             aspect,
           })
         }
-        skyEggs.draw(encoder, to, farModel.depth, v, seconds, farModel.portalMask)
-        if (!froxelFogActive) marine.draw(encoder, to, farModel.depth, v, seconds)
+        if (!indoors) skyEggs.draw(encoder, to, farModel.depth, v, seconds, farModel.portalMask)
+        if (!froxelFogActive) marine.draw(encoder, to, farModel.depth, extView, seconds)
       }
-      if (!off.has('water') && !indoors) water.draw(encoder, to, v, seconds)
+      if (!off.has('water')) water.draw(encoder, to, extView, seconds)
       // Grass over the ground and rubble thrown by what broke (#226): depth-tested into the picture.
       if (grass && !indoors && !off.has('grass')) { grass.update(v.eye, groundSample, { dt: dt * worldRate, pushPos: me.feet?.at ?? null }); grass.draw(encoder, to, v) }
       if (rubble && !indoors && !off.has('avbd') && rubble.count > 0) { rubble.step(encoder, Math.min(dt * worldRate, 1 / 30)); rubble.drawTo(encoder, to, v) }
@@ -1570,10 +1572,19 @@ async function main() {
       overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawInteriorSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0)
       overlayPasses.passes = overlayMask ? 1 : 0
       if (overlayMask) {
+        if (indoors) {
+          // Clear street-level world glass panes so exterior buildings never tint interior walls or NPCs via behindPane().
+          encoder.beginRenderPass({
+            label: 'clear-world-panes-indoors',
+            colorAttachments: [{ view: march.panes(to.allocSize ?? to.size), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
+          }).end()
+        }
         const pass = encoder.beginRenderPass({
           label: 'overlay-tbdr',
           colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
-          depthStencilAttachment: { view: to.depth, depthLoadOp: 'load', depthStoreOp: 'store' },
+          // Indoors, the exterior street backdrop was rendered at ground level into to.color; clear depth so the room
+          // geometry at y = 420 m always renders cleanly over it and reveals the street only through storefront glass.
+          depthStencilAttachment: { view: to.depth, depthLoadOp: indoors ? 'clear' : 'load', depthClearValue: 1, depthStoreOp: 'store' },
         })
         pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
         pass.setScissorRect(0, 0, to.size[0], to.size[1])
@@ -1714,7 +1725,7 @@ async function main() {
           uvClamp: [Math.max(0.5 / to.allocSize[0], (to.size[0] - 0.5) / to.allocSize[0]), Math.max(0.5 / to.allocSize[1], (to.size[1] - 0.5) / to.allocSize[1])] as const,
         }
       : null
-    blit(encoder, blitSrc, backbufferView, march.under || pose.y > SPACE ? 0 : march.rain * (0.35 + 0.65 * march.day) * (alive.inside ? 0.45 : 1), (now - started) / 1000, march.under ? [1.25, 0.35] : realmLook.grade ?? grade, march.under || pose.y > SPACE ? 0 : 1 - march.day, realmLook.tint, driveEnergy, driveDrift, fxNow, fxNow ? to.depth : null, portalMask)
+    blit(encoder, blitSrc, backbufferView, indoors || march.under || pose.y > SPACE ? 0 : march.rain * (0.35 + 0.65 * march.day) * (alive.inside ? 0.45 : 1), (now - started) / 1000, march.under ? [1.25, 0.35] : realmLook.grade ?? grade, march.under || pose.y > SPACE ? 0 : 1 - march.day, realmLook.tint, driveEnergy, driveDrift, fxNow, fxNow ? to.depth : null, portalMask)
     if (timed) { encoder.resolveQuerySet(clock.set, 0, 18, clock.resolved, 0); encoder.copyBufferToBuffer(clock.resolved, 0, clock.read, 0, 144) }
     const subBegan = performance.now()
     device.queue.submit([encoder.finish()])
@@ -3926,6 +3937,7 @@ async function main() {
     hud: over,
     input: controls,
     pose,
+    land: core,
     onSfx: (k) => { void import('./delivery-sound.ts').then((m) => m.playDeliverySfx(ears?.voice, k)) },
     onEnterChanged: (inside) => {
       if (inside) {
