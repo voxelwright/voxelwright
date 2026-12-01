@@ -3223,10 +3223,87 @@ const CLEAVE_SLIDE: f32 = 6.5;
 const CLEAVE_HOP: f32 = 9.0;
 const CLEAVE_TIP: f32 = 0.32;
 
+/// How a ragdoll comes to rest (#321). Its bones never stop stirring (its muscles' tone works against the ground at a
+/// few tenths of a cell a second), so it is watched over `RAGDOLL_LOOK`: when no bone has gone further than
+/// `RAGDOLL_STIRS` in one look, for `RAGDOLL_STILL_FOR`, it may rest. One that keeps stirring may rest anyway
+/// `RAGDOLL_QUIET_MOST` after it was last struck. Ragdolls that touch rest together, or not at all.
+const RAGDOLL_LOOK: f32 = 0.5;
+const RAGDOLL_STIRS: f32 = 1.0;
+const RAGDOLL_STILL_FOR: f32 = 1.0;
+const RAGDOLL_QUIET_MOST: f32 = 20.0;
+/// A ragdoll is let go this long after it was last struck. The page draws someone as their ragdoll lies for 25 s
+/// at most (main.ts `LIMP_LONGEST`), and strikes them afresh after that.
+const RAGDOLL_RETIRE: f32 = 30.0;
+
 pub struct ActiveRagdoll {
     pub id: u32,
     pub ragdoll: crate::ragdoll::Ragdoll,
     pub detached: Vec<crate::ragdoll::DetachedLimb>,
+    /// Whether it is at rest: it is not stepped, and does not keep the origin near it, as a body asleep does not.
+    asleep: bool,
+    /// How long it has been still (`RAGDOLL_STIRS`), how long since it was struck or made, and where its bones were
+    /// when it was last looked at, and how long ago that was.
+    still: f32,
+    quiet: f32,
+    marks: Vec<V>,
+    marked: f32,
+}
+
+impl ActiveRagdoll {
+    fn new(id: u32, ragdoll: crate::ragdoll::Ragdoll) -> Self {
+        Self { id, ragdoll, detached: Vec::new(), asleep: false, still: 0.0, quiet: 0.0, marks: Vec::new(), marked: 0.0 }
+    }
+
+    pub fn resting(&self) -> bool {
+        self.asleep
+    }
+
+    /// Whether it may rest. A blow's reaction and a getting up never may: their clocks have to run.
+    fn ready(&self) -> bool {
+        use crate::ragdoll::RagdollMode::{GetUp, HitReaction};
+        !matches!(self.ragdoll.mode, HitReaction | GetUp) && (self.still >= RAGDOLL_STILL_FOR || self.quiet >= RAGDOLL_QUIET_MOST)
+    }
+
+    /// Something awake touched it, or what it lies on changed: it wakes, and is watched afresh.
+    fn stir(&mut self) {
+        self.asleep = false;
+        self.still = 0.0;
+        self.marks.clear();
+        self.marked = 0.0;
+    }
+
+    /// A blow on a bone (`Ragdoll::apply_hit`): what it cuts off is kept, and it is struck as of now.
+    fn hit(&mut self, bone: crate::ragdoll::BoneId, at: V, impulse: V, cut: f32, edged: bool) -> bool {
+        let res = self.ragdoll.apply_hit(bone, at, impulse, cut, edged);
+        if let Some(limb) = res.detached {
+            self.detached.push(limb);
+        }
+        self.stir();
+        self.quiet = 0.0;
+        res.applied
+    }
+
+    /// Every place it keeps, for whoever counts places from somewhere else (`Origin`).
+    fn each_place(&mut self, mut f: impl FnMut(&mut V)) {
+        self.ragdoll.each_place(&mut f);
+        for limb in &mut self.detached {
+            limb.each_place(&mut f);
+        }
+        self.marks.iter_mut().for_each(&mut f);
+    }
+
+    /// After it is stepped `dt`: every `RAGDOLL_LOOK`, how far its bones went since the last look.
+    fn watch(&mut self, dt: f32) {
+        self.marked += dt;
+        if self.marked < RAGDOLL_LOOK {
+            return;
+        }
+        let now: Vec<V> = self.ragdoll.bones.iter().chain(self.detached.iter().flat_map(|l| l.bones.iter())).map(|b| b.pos).collect();
+        let stirred = now.len() != self.marks.len() || now.iter().zip(&self.marks).any(|(a, b)| crate::ragdoll::v_len(sub(*a, *b)) > RAGDOLL_STIRS);
+        self.still = if stirred { 0.0 } else { self.still + self.marked };
+        self.marks = now;
+        self.marked = 0.0;
+    }
 }
 
 pub struct Bodies {
@@ -3570,6 +3647,13 @@ impl Bodies {
     /// Wakes every sleeping body intersecting `[lo, hi]` (places, counted as the bodies' are) and immediately wakes
     /// each hit body's entire sleeping island.
     pub fn wake_in_aabb(&mut self, lo: [f32; 3], hi: [f32; 3]) {
+        // And every ragdoll at rest there: what it lay on may be gone.
+        for r in self.ragdolls.iter_mut().filter(|r| r.asleep) {
+            let (rlo, rhi) = r.ragdoll.aabb();
+            if (0..3).all(|a| rlo[a] <= hi[a] && rhi[a] >= lo[a]) {
+                r.stir();
+            }
+        }
         if self.list.is_empty() || !self.list.iter().any(|b| b.asleep || b.island_id != 0) {
             return;
         }
@@ -3714,10 +3798,7 @@ impl Bodies {
         }
         self.joints.each_hold_on_the_world(moved);
         for r in &mut self.ragdolls {
-            r.ragdoll.each_place(moved);
-            for limb in &mut r.detached {
-                limb.each_place(moved);
-            }
+            r.each_place(moved);
         }
         for (_, h) in &mut self.hangs {
             moved(&mut h.start_pos);
@@ -3741,7 +3822,7 @@ impl Bodies {
         }
         let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
         let awake = self.list.iter().filter(|b| !b.asleep).map(|b| b.pos);
-        let limp = self.ragdolls.iter().map(|r| r.ragdoll.bones[crate::ragdoll::BoneId::Pelvis.index()].pos);
+        let limp = self.ragdolls.iter().filter(|r| !r.resting()).map(|r| r.ragdoll.bones[crate::ragdoll::BoneId::Pelvis.index()].pos);
         for p in awake.chain(limp).filter(|p| p[0].is_finite() && p[2].is_finite()) {
             (lo, hi) = ([lo[0].min(p[0]), lo[1].min(p[2])], [hi[0].max(p[0]), hi[1].max(p[2])]);
         }
@@ -3758,7 +3839,7 @@ impl Bodies {
     /// Before something is made at a cell of the world: with nothing awake, places are counted from there, so that
     /// what is made is placed as finely as it can be.
     pub(crate) fn aim(&mut self, at: [i32; 3]) {
-        if self.fixed || self.list.iter().any(|b| !b.asleep) || !self.ragdolls.is_empty() {
+        if self.fixed || self.list.iter().any(|b| !b.asleep) || self.ragdolls.iter().any(|r| !r.resting()) {
             return;
         }
         let far = |a: i32, b: i32| (a as i64 - b as i64).abs() as f32 > NEAR;
@@ -3775,7 +3856,7 @@ impl Bodies {
             + self.tall_far.len()
             + self.fuses.len()
             + self.support_jobs.len()
-            + self.ragdolls.len()
+            + self.ragdolls.iter().filter(|r| !r.resting()).count()
             + self.ballistics.projectiles.len()
             + self.ballistics.shockwaves.active_waves()
             + self.ballistics.shockwaves.active_shrapnel()
@@ -4046,7 +4127,7 @@ impl Bodies {
         self.next_ragdoll = self.next_ragdoll.wrapping_add(1).max(1);
         self.aim(feet_pos.map(|v| v.floor() as i32));
         let ragdoll = crate::ragdoll::Ragdoll::standing(self.origin.heard(feet_pos), yaw);
-        self.ragdolls.push(ActiveRagdoll { id, ragdoll, detached: Vec::new() });
+        self.ragdolls.push(ActiveRagdoll::new(id, ragdoll));
         id
     }
 
@@ -4055,13 +4136,9 @@ impl Bodies {
     pub fn ragdoll_hit(&mut self, id: u32, bone: u32, impulse: [f32; 3], cut_energy: f32) -> bool {
         let Some(bone_id) = crate::ragdoll::BoneId::from_index(bone as usize) else { return false };
         let Some(active) = self.ragdolls.iter_mut().find(|r| r.id == id) else { return false };
-        let world_pos = active.ragdoll.bones[bone_id.index()].pos;
+        let at = active.ragdoll.bones[bone_id.index()].pos;
         let is_edged = cut_energy.is_finite() && cut_energy > 0.0;
-        let res = active.ragdoll.apply_hit(bone_id, world_pos, impulse, cut_energy.max(0.0), is_edged);
-        if let Some(limb) = res.detached {
-            active.detached.push(limb);
-        }
-        res.applied
+        active.hit(bone_id, at, impulse, cut_energy.max(0.0), is_edged)
     }
 
     /// Fires a ballistic projectile of `caliber` from `origin` along `dir`. Returns its projectile ID.
@@ -4181,11 +4258,7 @@ impl Bodies {
         for (body_id, pos, energy_delta, sever_power) in dyn_burns {
             if let Some((rid, bone)) = decode_ragdoll_target(body_id) {
                 if let Some(active) = self.ragdolls.iter_mut().find(|r| r.id == rid) {
-                    let cut = sever_power * dt.max(0.0);
-                    let hit = active.ragdoll.apply_hit(bone, pos, [0.0; 3], cut, true);
-                    if let Some(limb) = hit.detached {
-                        active.detached.push(limb);
-                    }
+                    active.hit(bone, pos, [0.0; 3], sever_power * dt.max(0.0), true);
                 }
             } else if let Some(idx) = self.list.iter().position(|b| b.id == body_id) {
                 let (cell, cell_kind, stuff) = {
@@ -6103,26 +6176,64 @@ impl Bodies {
         if self.ragdolls.is_empty() || dt <= 0.0 || !dt.is_finite() {
             return;
         }
+        let mut touching: Vec<(usize, usize)> = Vec::new();
         let mut rem = dt.min(0.25);
         while rem > 1e-6 {
             let h = rem.min(1.0 / 30.0);
             rem -= h;
             let (ragdolls, ground, o) = (&mut self.ragdolls, &mut self.ground, self.origin);
             for active in ragdolls.iter_mut() {
+                active.quiet += h;
+                // What is at rest is left as it lies, as a body asleep is: counted from far off, its bones would
+                // be stepped as coarsely as an `f32` holds them there, and stir.
+                if active.asleep {
+                    continue;
+                }
                 active.ragdoll.step(h, |c| { let [x, y, z] = o.out(c); ground.solid(x, y, z) });
                 for limb in &mut active.detached {
                     limb.step(h, |c| { let [x, y, z] = o.out(c); ground.solid(x, y, z) });
                 }
+                active.watch(h);
             }
-            if ragdolls.len() > 1 {
-                for i in 0..ragdolls.len() {
-                    let (left, right) = ragdolls.split_at_mut(i + 1);
-                    for other in right.iter_mut() {
-                        crate::ragdoll::Ragdoll::collide_ragdolls(&mut left[i].ragdoll, &mut other.ragdoll);
+            for i in 0..ragdolls.len() {
+                let (left, right) = ragdolls.split_at_mut(i + 1);
+                for (k, other) in right.iter_mut().enumerate() {
+                    let a = &mut left[i];
+                    if a.asleep && other.asleep {
+                        continue;
+                    }
+                    if crate::ragdoll::Ragdoll::collide_ragdolls(&mut a.ragdoll, &mut other.ragdoll) > 0 {
+                        // One at rest that is pushed wakes (its bones were moved), and the two rest together.
+                        if a.asleep { a.stir() }
+                        if other.asleep { other.stir() }
+                        touching.push((i, i + 1 + k));
                     }
                 }
             }
         }
+        // Ragdolls that touched rest when every one of them may: one by one, a heap would wake itself forever.
+        let n = self.ragdolls.len();
+        let mut group: Vec<usize> = (0..n).collect();
+        let top = |g: &mut Vec<usize>, mut i: usize| { while g[i] != i { i = g[i] } i };
+        for &(a, b) in &touching {
+            let (ta, tb) = (top(&mut group, a), top(&mut group, b));
+            group[ta] = tb;
+        }
+        let tops: Vec<usize> = (0..n).map(|i| top(&mut group, i)).collect();
+        let mut unready = vec![false; n];
+        for (i, r) in self.ragdolls.iter().enumerate() {
+            unready[tops[i]] |= !r.asleep && !r.ready();
+        }
+        for (i, r) in self.ragdolls.iter_mut().enumerate() {
+            if !unready[tops[i]] && !r.asleep {
+                r.asleep = true;
+                for b in r.ragdoll.bones.iter_mut().chain(r.detached.iter_mut().flat_map(|l| l.bones.iter_mut())) {
+                    (b.vel, b.ang_vel) = ([0.0; 3], [0.0; 3]);
+                }
+            }
+        }
+        // Nobody draws a ragdoll this long after it was struck, and nothing else is kept of it.
+        self.ragdolls.retain(|r| r.quiet < RAGDOLL_RETIRE);
     }
 
     fn step_ballistics(&mut self, dt: f32) {
@@ -6243,10 +6354,7 @@ impl Bodies {
                     let pos = o.heard(pos);
                     if let Some((rid, bone)) = decode_ragdoll_target(body_id) {
                         if let Some(active) = self.ragdolls.iter_mut().find(|r| r.id == rid) {
-                            let res = active.ragdoll.apply_hit(bone, pos, impulse, 0.0, false);
-                            if let Some(limb) = res.detached {
-                                active.detached.push(limb);
-                            }
+                            active.hit(bone, pos, impulse, 0.0, false);
                         }
                     } else if let Some(idx) = self.list.iter().position(|b| b.id == body_id) {
                         self.wake_body_and_island(idx);
@@ -6276,11 +6384,8 @@ impl Bodies {
                 crate::ballistics::BallisticEvent::ShockwaveHit { target_id, impulse, .. } => {
                     if let Some((rid, bone)) = decode_ragdoll_target(target_id) {
                         if let Some(active) = self.ragdolls.iter_mut().find(|r| r.id == rid) {
-                            let hit_pos = active.ragdoll.bones[bone.index()].pos;
-                            let res = active.ragdoll.apply_hit(bone, hit_pos, impulse, 0.0, false);
-                            if let Some(limb) = res.detached {
-                                active.detached.push(limb);
-                            }
+                            let at = active.ragdoll.bones[bone.index()].pos;
+                            active.hit(bone, at, impulse, 0.0, false);
                         }
                     } else if let Some(idx) = self.list.iter().position(|b| b.id == target_id) {
                         self.wake_body_and_island(idx);
@@ -8650,6 +8755,77 @@ mod tests {
                 assert!((there[a] - here[a]).abs() < 1e-3, "at {speed} cells/s in San Francisco it went {} along {name}, and {} by the first cell", there[a], here[a]);
             }
         }
+    }
+
+    /// A ragdoll at rest no more holds the origin than a body asleep does (#321). Someone struck down by the arrival
+    /// cell lies still; then what is awake is 140,000 cells away along the street, and there a ball going 0.2 cells a
+    /// second goes 0.2 cells in a second. While every ragdoll counted as awake, the origin stayed halfway between,
+    /// where an `f32` holds a 128th of a cell, and the ball went nowhere.
+    #[test]
+    fn a_ragdoll_at_rest_does_not_hold_the_origin() {
+        use crate::ragdoll::BoneId;
+        let sf = [516_466, 664_022];
+        let g = city::ground(sf[0], sf[1]);
+        // Struck as a blow knocks someone down, and as a blade cuts a limb off.
+        for (impulse, cut) in [([900.0, 500.0, 300.0], 0.0), ([700.0, 400.0, -300.0], 400.0)] {
+            let mut bodies = Bodies::new();
+            bodies.fixed = false;
+            let limp = bodies.ragdoll_spawn([sf[0] as f32, (g + 1) as f32, sf[1] as f32], 0.0);
+            assert!(bodies.ragdoll_hit(limp, BoneId::Chest.index() as u32, impulse, cut));
+            for _ in 0..600 {
+                bodies.advance(1.0 / 60.0);
+            }
+            assert!(bodies.ragdolls[0].resting(), "cut {cut}: it came to rest in ten seconds");
+            let far = [(sf[0] + 140_000) as f32, 3000.0, sf[1] as f32];
+            bodies.throw_ball(far, [0.2, 0.0, 0.2], 1, kind(CONCRETE, OWN));
+            let id = bodies.list.last().unwrap().id;
+            let from = place(&bodies, id);
+            for _ in 0..60 {
+                bodies.advance(1.0 / 60.0);
+            }
+            let to = place(&bodies, id);
+            let went = [to[0] - from[0], to[2] - from[2]];
+            assert!(went.iter().all(|w| (w - 0.2).abs() < 1e-3), "cut {cut}: at 0.2 cells/s it went {went:?}, counted from {:?}", bodies.origin);
+        }
+    }
+
+    /// A ragdoll at rest wakes when it is struck, and when the ground under it is blown away (and falls); two that
+    /// lie on each other rest together; and each is let go `RAGDOLL_RETIRE` after it was last struck, when nobody
+    /// draws it any more.
+    #[test]
+    fn ragdolls_at_rest_wake_rest_together_and_are_let_go() {
+        use crate::ragdoll::BoneId;
+        let (x, z) = (X + 20, Z + 40);
+        let g = city::ground(x, z);
+        let mut bodies = Bodies::new();
+        let feet = [x as f32, (g + 1) as f32, z as f32];
+        let (a, b) = (bodies.ragdoll_spawn(feet, 0.0), bodies.ragdoll_spawn(add(feet, [3.0, 0.0, 0.0]), 0.0));
+        let chest = BoneId::Chest.index() as u32;
+        assert!(bodies.ragdoll_hit(a, chest, [600.0, 300.0, 0.0], 0.0) && bodies.ragdoll_hit(b, chest, [-600.0, 300.0, 0.0], 0.0));
+        let run = |bodies: &mut Bodies, s: f32| for _ in 0..(s * 60.0) as usize { bodies.advance(1.0 / 60.0) };
+        run(&mut bodies, 8.0);
+        assert!(bodies.ragdolls.iter().all(|r| r.resting()), "the two came to rest");
+        assert_eq!(bodies.busy(), 0, "nothing at rest keeps the solver going");
+        // Struck again, the first wakes and the second sleeps on.
+        assert!(bodies.ragdoll_hit(a, chest, [0.0, 400.0, 0.0], 0.0));
+        assert!(!bodies.ragdolls[0].resting() && bodies.ragdolls[1].resting());
+        run(&mut bodies, 8.0);
+        assert!(bodies.ragdolls.iter().all(|r| r.resting()), "the two came to rest again");
+        // The street under the second is dug out: it wakes, and falls.
+        let pelvis = |bodies: &Bodies, i: usize| bodies.origin.world(bodies.ragdolls[i].ragdoll.bones[BoneId::Pelvis.index()].pos);
+        let before = pelvis(&bodies, 1);
+        let c = bodies.origin.cell(bodies.ragdolls[1].ragdoll.bones[BoneId::Pelvis.index()].pos);
+        let hole = (c[1] - 12..c[1]).flat_map(|y| (c[2] - 14..c[2] + 14).map(move |z| Run { x0: c[0] - 14, x1: c[0] + 14, y, z, kind: 0 }));
+        bodies.change(hole.collect());
+        assert!(!bodies.ragdolls[1].resting(), "what it lay on was dug out");
+        run(&mut bodies, 1.0);
+        assert!(before[1] - pelvis(&bodies, 1)[1] > 1.0, "it fell into the hole: {before:?} to {:?}", pelvis(&bodies, 1));
+        // Each is let go 30 s after it was last struck: the second, struck first, at 30 s, and the first at 38.
+        run(&mut bodies, 13.5);
+        assert_eq!(bodies.ragdolls.iter().map(|r| r.id).collect::<Vec<_>>(), vec![a], "the second was let go 30 s after it was struck");
+        run(&mut bodies, 8.0);
+        assert!(bodies.ragdolls.is_empty(), "and so was the first");
+        assert!(!bodies.ragdoll_hit(a, chest, [0.0, 400.0, 0.0], 0.0), "a ragdoll let go is not there to strike");
     }
 
     /// What the solver tells of a scene, and where its bodies end, are the same wherever places are counted from

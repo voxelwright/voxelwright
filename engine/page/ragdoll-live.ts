@@ -94,6 +94,15 @@ export class RagdollLiveController {
     }
   }
 
+  /** Forget someone's ragdoll once they are no longer drawn as it lies: the mover lets a ragdoll go 30 s after it
+   * was last struck (bodies.rs `RAGDOLL_RETIRE`), so the next blow makes them a new one where they are. */
+  forget(npcId: number): void {
+    const actor = this.byNpc.get(npcId)
+    if (!actor) return
+    this.byNpc.delete(npcId)
+    for (const [id, a] of this.byRagdoll) if (a === actor) this.byRagdoll.delete(id)
+  }
+
   /** Forget mappings and pending spawns when the mover forgets the world. */
   clear(): void {
     this.byNpc.clear()
