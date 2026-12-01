@@ -68,12 +68,20 @@ try {
       Object.assign(e.pose, { yaw, pitch: 0.12 })
       await new Promise((r) => setTimeout(r, 120))
       const hit = await e.pick(0, 0), f = [Math.sin(yaw) * Math.cos(0.12), Math.sin(0.12), -Math.cos(yaw) * Math.cos(0.12)], eye = [e.pose.x * 10, e.pose.y * 10, e.pose.z * 10]
-      if (hit) out.push({ material: hit.material, inside: eye.map((v, k) => v + f[k] * (hit.t + 0.6)), before: eye.map((v, k) => v + f[k] * (hit.t - 1.6)) })
+      if (hit) out.push({ yaw, t: hit.t, material: hit.material, inside: eye.map((v, k) => v + f[k] * (hit.t + 0.6)), before: eye.map((v, k) => v + f[k] * (hit.t - 1.6)) })
     }
     return out
   })
   let agree = 0
-  for (const m of met) if ((await cell(m.inside)).material === m.material && (await cell(m.before)).material === 0) agree++
+  for (const m of met) {
+    if ((await cell(m.inside)).material === m.material && (await cell(m.before)).material === 0) { agree++; continue }
+    // A look that disagrees says what the page's core and the world have there, now and once both have settled
+    // three seconds more: the same later is a lag, still different is a page that never shows the world's cells.
+    const say = async () => ({ world: [(await cell(m.inside)).material, (await cell(m.before)).material], page: await a.evaluate(async (m) => { const e = globalThis.engine; Object.assign(e.pose, { yaw: m.yaw, pitch: 0.12 }); await new Promise((r) => setTimeout(r, 200)); const hit = await e.pick(0, 0), s = e.world.stats; return { hit: hit && [hit.material, Math.round(hit.t)], core: [e.kind(...m.inside) & 15, e.kind(...m.before) & 15], wanted: s.wanted, stale: s.stale, flying: s.flying, dropping: e.dropping } }, m) })
+    const now = await say()
+    await a.waitForTimeout(3000); await still(a, { limit: 90_000 })
+    console.log(`  look at yaw ${m.yaw} met ${m.material} at ${Math.round(m.t)}: now ${JSON.stringify(now)}; later ${JSON.stringify(await say())}`)
+  }
   const guide = await fetch(`${server.url}/world/`)
   check(met.length >= 4 && agree === met.length && guide.status === 200 && (await guide.text()).includes('/world/ask'), `asked what is where, the world says what a page's looks meet (${agree} of ${met.length}), and tells a stranger how to ask`)
   // Someone with no page has eyes too: a look north from over the street meets a house front, and it is the cell

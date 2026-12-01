@@ -259,7 +259,7 @@ export function person(o: {
       if (id) o.send({ vanish: id })
       // Up from where the body stood, the eye where the head was.
       if (at) { o.pose.x = at[0] / M; o.pose.z = at[2] / M; o.pose.y = (at[1] - com[1] - LEG + EYES) / M }
-      id = 0; at = null; asked = false; askedAt = 0; askRetries = 0; aloft = false; off = false; canopy = false; visible = false; frame = [0, 0, 0, 1]; tilt = [0, 0, 0, 1]; o.pose.tilt = undefined
+      id = 0; at = null; asked = false; askedAt = 0; askRetries = 0; waiting = false; owed = 0; aloft = false; off = false; canopy = false; visible = false; frame = [0, 0, 0, 1]; tilt = [0, 0, 0, 1]; o.pose.tilt = undefined
       return
     }
     // The body is made where the eye is, the eye in its head: from the air it falls to whatever is under it.
@@ -310,14 +310,19 @@ export function person(o: {
     set phoneReading(on) { phoneReading = on },
     edit(words) { if (o.own) o.send({ edit: words }) },
     heard(answer, told) {
-      waiting = false
+      if (!o.own || answer.step || answer.failed) waiting = false
       // While the core says a body of its own is awake it is asked on: one in the air told nothing must still come down.
       awake = answer.bodies > 0
-      if (asked && answer.spawned !== undefined && told.figures.length) { id = answer.spawned; asked = false; askedAt = 0; askRetries = 0; const f = told.figures.find((f) => f.id === id); if (f) { com = f.com; at = null } tellCan() }
+      const figId = answer.figure ?? (told.figures.length ? answer.spawned : undefined)
+      // A body that could not be made (0) leaves the ask standing (#330), so it is asked again and then given up on.
+      if (asked && figId) { id = figId; asked = false; askedAt = 0; askRetries = 0; const f = told.figures.find((f) => f.id === id); if (f) { com = f.com; at = null } tellCan() }
       if (!id) return
-      for (const m of told.moves) if (m.id === id) at = m.pos
+      for (const m of told.moves) if (m.id === id) {
+        if (!at) at = [m.pos[0], m.pos[1], m.pos[2]]
+        else { at[0] = m.pos[0]; at[1] = m.pos[1]; at[2] = m.pos[2] }
+      }
       for (const l of told.live) if (l.id === id) {
-        frame = l.frame
+        frame[0] = l.frame[0]; frame[1] = l.frame[1]; frame[2] = l.frame[2]; frame[3] = l.frame[3]
         if (l.feet === 0 && !off) airborne = performance.now() / 1000
         // Its feet on something, the canopy is done: the air had it and has let it go, or it never took the air at all.
         if (canopy && !l.aloft && (aloft || (l.feet > 0 && performance.now() - opened > 300))) canopy = false

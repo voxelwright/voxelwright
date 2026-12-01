@@ -49,20 +49,39 @@ export interface Struck { a: number; b: number; at: [number, number, number]; sp
 
 const EDIT = 1, BORN = 2, GONE = 3, DUST = 4, MOVES = 5, BROKE = 6, FIRE = 7, FLOW = 8, BURST = 9, STRUCK = 10, LIVE = 11, FIGURE = 12, POSE = POSE_TAG, EDIT_BOXES = 15
 
-/** The fewest words a record of each kind holds, and for kinds that are a list of rows, each row's words. */
+/** The fewest words a record of each kind holds, and for kinds with repeated trailing items, each item's word stride. */
 const LEAST: Record<number, number> = { [EDIT]: 6, [EDIT_BOXES]: 6, [BORN]: 11, [GONE]: 8, [DUST]: 5, [BROKE]: 1, [FIRE]: 1, [FLOW]: 0, [BURST]: 4, [STRUCK]: 10, [LIVE]: 0, [FIGURE]: 7, [MOVES]: 0, [POSE]: POSE_RECORD_WORDS }
-const STRIDE: Record<number, number> = { [LIVE]: 12, [MOVES]: 8, [POSE]: POSE_RECORD_WORDS }
+const STRIDE: Record<number, number> = { [EDIT]: 5, [EDIT_BOXES]: 7, [BORN]: 2, [FIRE]: 3, [LIVE]: 12, [MOVES]: 8, [POSE]: POSE_RECORD_WORDS }
 /** Whether a record of `n` words at `at` lies inside the words and is the shape its kind says. Unknown kinds only need to fit. */
 export function fits(tag: number, n: number, at: number, length: number): boolean {
   if (!Number.isInteger(n) || at > length || n > length - at) return false
-  if (n < (LEAST[tag] ?? 0)) return false
+  const least = LEAST[tag] ?? 0
+  if (n < least) return false
+  if ((tag === EDIT || tag === EDIT_BOXES) && n === least) return false
   const stride = STRIDE[tag]
-  return !stride || n % stride === 0
+  return !stride || (n - least) % stride === 0
 }
 
-export function read(words: Uint32Array<ArrayBuffer>): Told {
+/** Reusable scratch holder for `readInto`, keeping per-frame `moves` decoding allocation-free (#330). */
+export interface ToldScratch {
+  told: Told
+  movePool: Placed[]
+}
+
+export function createToldScratch(): ToldScratch {
+  return {
+    told: { edits: [], born: [], gone: [], dust: [], broke: [], fire: null, moves: [], water: null, bursts: [], struck: [], live: [], figures: [], poses: [] },
+    movePool: [],
+  }
+}
+
+export function readInto(words: Uint32Array<ArrayBuffer>, scratch: ToldScratch): Told {
   const f = new Float32Array(words.buffer, words.byteOffset, words.length), i32 = new Int32Array(words.buffer, words.byteOffset, words.length)
-  const told: Told = { edits: [], born: [], gone: [], dust: [], broke: [], fire: null, moves: [], water: null, bursts: [], struck: [], live: [], figures: [], poses: [] }
+  const told = scratch.told, movePool = scratch.movePool
+  told.edits.length = 0; told.born.length = 0; told.gone.length = 0; told.dust.length = 0; told.broke.length = 0
+  told.fire = null; told.moves.length = 0; told.water = null; told.bursts.length = 0; told.struck.length = 0
+  told.live.length = 0; told.figures.length = 0; told.poses.length = 0
+  let moveCount = 0
   const placed = (at: number): Placed => ({ id: words[at], pos: [f[at + 1], f[at + 2], f[at + 3]], rot: [f[at + 4], f[at + 5], f[at + 6], f[at + 7]] })
   for (let i = 0; i + 2 <= words.length;) {
     const tag = words[i], n = words[i + 1], at = i + 2
@@ -81,9 +100,63 @@ export function read(words: Uint32Array<ArrayBuffer>): Told {
     else if (tag === STRUCK) told.struck.push({ a: words[at], b: words[at + 1], at: [f[at + 2], f[at + 3], f[at + 4]], speed: f[at + 5], push: f[at + 6], kindA: words[at + 7], kindB: words[at + 8], flags: words[at + 9] })
     else if (tag === LIVE) for (let k = at; k < at + n; k += 12) { const flags = words[k + 7]; told.live.push({ id: words[k], speed: f[k + 1], feet: words[k + 2], touches: words[k + 3], go: f[k + 4], turn: f[k + 5], rise: f[k + 6], aloft: (flags & 1) !== 0, boosting: (flags & 2) !== 0, launching: (flags & 4) !== 0, boost: ((flags >>> 8) & 255) / 255, burnout: ((flags >>> 16) & 255) / 255, detachedWheels: (flags >>> 24) & 15, detachedPanels: (flags >>> 28) & 15, frame: [f[k + 8], f[k + 9], f[k + 10], f[k + 11]] }) }
     else if (tag === FIGURE) told.figures.push({ id: words[at], size: [words[at + 1], words[at + 2], words[at + 3]], com: [f[at + 4], f[at + 5], f[at + 6]] })
-    else if (tag === MOVES) for (let k = at; k < at + n; k += 8) told.moves.push(placed(k))
+    else if (tag === MOVES) {
+      for (let k = at; k < at + n; k += 8) {
+        let entry = movePool[moveCount]
+        if (!entry) movePool[moveCount] = entry = { id: 0, pos: [0, 0, 0], rot: [0, 0, 0, 1] }
+        entry.id = words[k]
+        entry.pos[0] = f[k + 1]; entry.pos[1] = f[k + 2]; entry.pos[2] = f[k + 3]
+        entry.rot[0] = f[k + 4]; entry.rot[1] = f[k + 5]; entry.rot[2] = f[k + 6]; entry.rot[3] = f[k + 7]
+        told.moves[moveCount++] = entry
+      }
+    }
     else if (tag === POSE) for (let k = at; k < at + n; k += POSE_RECORD_WORDS) told.poses.push(unpackPoseWords(words, k))
     i = at + n
   }
+  told.moves.length = moveCount
   return told
+}
+
+export function read(words: Uint32Array<ArrayBuffer>): Told {
+  return readInto(words, createToldScratch())
+}
+
+export const AHEAD_MOST = 0.1
+export const AHEAD_SPEED = 2000
+export const AHEAD_K_MOST = 2
+export const AHEAD_MIN_TOOK = 4e-3
+
+/**
+ * Extrapolates a body's pose from `from` -> `to` by `elapsedSec` (clamped by `AHEAD_MOST` and `AHEAD_K_MOST`,
+ * skipping sub-`AHEAD_MIN_TOOK` steps and teleports faster than `AHEAD_SPEED`) into `outPos`/`outRot` in place (#330).
+ * Returns `true` when `outPos`/`outRot` were written.
+ */
+export function extrapolatePose(
+  fromPos: readonly [number, number, number],
+  fromRot: readonly [number, number, number, number],
+  toPos: readonly [number, number, number],
+  toRot: readonly [number, number, number, number],
+  elapsedSec: number,
+  tookSec: number,
+  outPos: [number, number, number],
+  outRot: [number, number, number, number],
+): boolean {
+  if (tookSec < AHEAD_MIN_TOOK) return false
+  const dx = toPos[0] - fromPos[0], dy = toPos[1] - fromPos[1], dz = toPos[2] - fromPos[2]
+  if (Math.hypot(dx, dy, dz) > AHEAD_SPEED * tookSec) return false
+  const k = Math.min(AHEAD_K_MOST, Math.min(AHEAD_MOST, Math.max(0, elapsedSec)) / tookSec)
+  const near = fromRot[0] * toRot[0] + fromRot[1] * toRot[1] + fromRot[2] * toRot[2] + fromRot[3] * toRot[3] < 0 ? -1 : 1
+  const q0 = toRot[0] + (toRot[0] - near * fromRot[0]) * k
+  const q1 = toRot[1] + (toRot[1] - near * fromRot[1]) * k
+  const q2 = toRot[2] + (toRot[2] - near * fromRot[2]) * k
+  const q3 = toRot[3] + (toRot[3] - near * fromRot[3]) * k
+  const invLen = 1 / (Math.hypot(q0, q1, q2, q3) || 1)
+  outPos[0] = toPos[0] + dx * k
+  outPos[1] = toPos[1] + dy * k
+  outPos[2] = toPos[2] + dz * k
+  outRot[0] = q0 * invLen
+  outRot[1] = q1 * invLen
+  outRot[2] = q2 * invLen
+  outRot[3] = q3 * invLen
+  return true
 }

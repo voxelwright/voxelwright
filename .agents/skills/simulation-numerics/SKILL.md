@@ -63,10 +63,10 @@ for coupled dynamics.
     `((dt * 240.0).ceil()).clamp(2, 8)` substeps (`≥ 240 Hz`) and derive velocity from `(pos - prev_pos) / h`.
   - `engine/core/src/water.rs`, `engine/core/src/fire.rs`, `engine/core/src/beams.rs`: water and fire keep fixed
     accumulators (`water.owed`, `fire.owed`); `ThermalMap::cool(dt)` uses rational decay `1 / (1 + r·dt)`.
-  - **Callers:** Single-player `engine/page/main.ts` clamps `dt = Math.min(0.1, (now - last) / 1000)`, accumulates
+  - **Callers:** Single-player `engine/page/main.ts` clamps `gap = Math.max(0, now - last)` and `dt = Math.min(0.1, gap / 1000)` via `stepFrameClock` (`engine/page/steer.ts`), accumulates
     `owed = Math.min(owed + dt, 0.1)` in `fallOn`, posts `{ tick: owed * tempo.rate * spellRate }` to Web Worker
-    `engine/page/mover.ts` (`core.bodies_advance`), and extrapolates poses on the main thread with `drawAhead`
-    (`AHEAD_MOST = 0.1`, `AHEAD_SPEED = 2000`). Multiplayer host `engine/world.mjs` runs `core.wasm` in Node on a
+    `engine/page/mover.ts` (`core.bodies_advance`), and extrapolates poses on the main thread with `drawAhead` / `extrapolatePose` (`engine/page/told.ts`:
+    `AHEAD_MOST = 0.1`, `AHEAD_SPEED = 2000`, `AHEAD_K_MOST = 2`, `AHEAD_MIN_TOOK = 4e-3`). Multiplayer host `engine/world.mjs` runs `core.wasm` in Node on a
     16 ms `setInterval` with `dt = Math.min(0.1, (now - last) / 1000)` and broadcasts authoritative poses and edits;
     sector workers (`engine/page/worker.ts`) and `main.ts` run the same `core.wasm` for procedural world + edits.
 - **Build and determinism baseline.** `engine/core/.cargo/config.toml` builds `wasm32-unknown-unknown` with
