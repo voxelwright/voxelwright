@@ -807,9 +807,13 @@ impl Broadphase {
         self.bvh_behind = true;
     }
 
+    /// Puts one into the hash alone. The tree is behind from then on, as after `clear_hash_only`: rays are answered
+    /// from the hash until `rebuild` has filled the tree from it again.
     #[inline]
     pub fn insert_hash_only(&mut self, index: usize, aabb: Aabb) {
         self.hash.insert(index, aabb);
+        self.bvh_ready = false;
+        self.bvh_behind = true;
     }
 
     #[inline]
@@ -1172,5 +1176,26 @@ mod tests {
         assert_eq!(hits, vec![0], "a ray down onto where it is finds it");
         bp.raycast([1.0, 10.0, 1.0], down, 20.0, &mut hits);
         assert!(hits.is_empty(), "and one down onto where it was finds nothing: {hits:?}");
+    }
+
+    /// One put into the hash alone, with nothing cleared first (`insert_hash_only` by itself), is found by a ray at
+    /// once and after `rebuild`. Only `clear_hash_only` said the tree was behind: the ray was answered from the tree
+    /// as it had been, and `rebuild` built it again from what it held, without the newcomer (#354's review).
+    #[test]
+    fn what_is_put_into_the_hash_alone_is_found_by_a_ray_before_and_after_the_tree_is_built() {
+        let mut bp = Broadphase::new();
+        bp.insert(0, Aabb::new([0.0, 0.0, 0.0], [2.0, 2.0, 2.0]));
+        bp.rebuild();
+        bp.insert_hash_only(1, Aabb::new([100.0, 0.0, 0.0], [102.0, 2.0, 2.0]));
+        bp.rebuild_hash();
+        let mut hits = Vec::new();
+        let down = [f32::INFINITY, -1.0, f32::INFINITY];
+        bp.raycast([101.0, 10.0, 1.0], down, 20.0, &mut hits);
+        assert_eq!(hits, vec![1], "a ray down onto the newcomer finds it before the tree is built again");
+        bp.rebuild();
+        bp.raycast([101.0, 10.0, 1.0], down, 20.0, &mut hits);
+        assert_eq!(hits, vec![1], "and after");
+        bp.raycast([1.0, 10.0, 1.0], down, 20.0, &mut hits);
+        assert_eq!(hits, vec![0], "and the one that was there is there yet");
     }
 }

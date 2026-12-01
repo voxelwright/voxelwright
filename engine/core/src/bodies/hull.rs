@@ -336,9 +336,10 @@ impl Bodies {
             for k in (0..self.list.len()).filter(|&k| k != at) {
                 let (Some(mine), Some(theirs)) = (boxed(&self.list[at]), boxed(&self.list[k])) else { continue };
                 if let Some((n, far)) = ahead(&mine, &theirs, sub(self.list[k].vel, self.list[at].vel)) {
-                    // Moved along the road, far enough to be clear along `n`: on a hill `n` leans with the car, and
-                    // its part along the road, taken as it was for the whole way, left the two still in each other
-                    // (by up to three tenths of how far in they were).
+                    // Moved along the road, far enough to be clear ahead along `n`. On a slope `n` leans with the
+                    // car: moved by its part along the road, and only as far as the two were in each other, it
+                    // stopped short of that (pitched 30 degrees, 35.6 cells on where 42 is clear), apart from the
+                    // other only across the way that one comes.
                     let flat = (n[0] * n[0] + n[2] * n[2]).sqrt().max(0.5);
                     let by = scale([n[0] / flat, 0.0, n[2] / flat], far / flat + 0.5);
                     self.along(at, by);
@@ -471,5 +472,39 @@ mod tests {
         let (by, foot) = (put[1] - at[1] - 1.0, (rose(25) - rose(at[0] as i32 + 15 - from)) as f32);
         assert!(put[0] - at[0] >= 40.0 && put[0] >= (from + 26) as f32, "it is put clear ahead of the striker ({:.1} ahead), where the wall stands", put[0] - at[0]);
         assert!((by - foot).abs() < 1.5, "the road at the wall's foot is {foot} cells higher than where it was, and the car is put {by:.1} higher");
+    }
+
+    /// A car that comes to life pitched up, as one going off a ramp is, with the car behind it coming up the ramp
+    /// into its place: it is moved along the road until it is clear ahead of that car along the way the two lean, a
+    /// car's length from it, which is further along the road than they were in each other. Moved by that way's part
+    /// along the road, and only as far as they were in each other, it stopped short: on a street (17 degrees) the
+    /// tries `clear` makes got it there, but pitched 30 degrees it was put 35.6 cells on where 42 is clear, and at 43
+    /// degrees 29.7, apart from the other only across the way that one comes, under its line (#354's review).
+    #[test]
+    fn a_car_moved_out_ahead_while_pitched_up_is_clear_of_the_one_behind() {
+        for degrees in [17.0f32, 30.0, 43.0] {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let striker = car(&mut bodies, low);
+            for _ in 0..150 {
+                bodies.out.clear();
+                bodies.advance(1.0 / 60.0);
+            }
+            let at = spot(&bodies, striker);
+            // Both pitched up so, nose high, well over the road; the one behind coming on along its own length.
+            let (half, way) = (degrees.to_radians() / 2.0, [degrees.to_radians().cos(), degrees.to_radians().sin(), 0.0]);
+            let rot = [0.0, 0.0, half.sin(), half.cos()];
+            assert!(bodies.place(striker, [at[0], at[1] + 30.0, at[2]], rot));
+            let b = bodies.list.iter_mut().find(|b| b.id == striker).unwrap();
+            (b.vel, b.asleep) = (scale(way, 300.0), false);
+            let woken = car(&mut bodies, [low[0], low[1] + 60, low[2] + 200]);
+            assert!(bodies.place(woken, add([at[0], at[1] + 30.0, at[2]], scale(way, 15.0)), rot));
+            let (mine, theirs) = (bodies.list.iter().find(|b| b.id == woken).unwrap(), bodies.list.iter().find(|b| b.id == striker).unwrap());
+            let boxed = |b: &Body| Boxed::of(b, b.live.as_ref().unwrap().hull.as_ref().unwrap(), mine.pos);
+            let moved = dot(sub(mine.pos, theirs.pos), way);
+            assert!(moved >= 42.0, "pitched {degrees} degrees: it is put {moved:.1} cells ahead of the one behind along the way they lean, and a car is 42 long");
+            let left = ahead(&boxed(mine), &boxed(theirs), sub(theirs.vel, mine.vel));
+            assert!(left.is_none(), "pitched {degrees} degrees: it is still {:.2} cells in the one behind", left.map_or(0.0, |l| l.1));
+        }
     }
 }

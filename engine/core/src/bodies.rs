@@ -3111,6 +3111,13 @@ type Way = ([V; 3], [f32; 3], [V; 3], [V; 3]);
 const ROUNDS: usize = 8;
 const PILE_ROUNDS: usize = 56;
 const SETTLED: f32 = 0.05;
+/// How many pushes of a touch the rounds more for vehicles that met may make in a step, all told. Three cars in a
+/// row have 17 touches, and all 56 rounds; 32 driven into one another have 290, and three rounds or four. Without
+/// it those 32 cost five times what the eight rounds do, a millisecond a frame and more (pileup.rs
+/// `what_a_pile_of_cars_costs`); with it, two fifths more. A car struck between two others needs two rounds more to
+/// stay in its lane (with one it ends 95 cells out of it): a pile of more than 512 touches, some 56 cars or fewer
+/// with rubble among them, no longer gets those.
+const PILE_WORK: usize = 1024;
 
 /// Over how many places the push on a whole face is carried, and that along a whole edge, for the knock it gives
 /// (`Body::carried`). Set by how fast masonry has to land to break (`breaks_at` times this, over the speed it lands
@@ -3217,8 +3224,11 @@ fn keep(found: &mut Vec<(V, V, V, f32)>, a: usize, b: usize, frame: Q, out: &mut
     found.clear();
 }
 
+// What the steps of this thread's tests spent, for those that measure: seconds in each part of a step (0 to 5), how
+// many touches there were (6), and of the rounds more for vehicles that met: the rounds in all (7), the most in a
+// step (8), the steps that had any (9) and the most pushes in a step (10).
 #[cfg(test)]
-thread_local! { pub static SPENT: std::cell::RefCell<[f64; 8]> = const { std::cell::RefCell::new([0.0; 8]) }; }
+thread_local! { pub static SPENT: std::cell::RefCell<[f64; 11]> = const { std::cell::RefCell::new([0.0; 11]) }; }
 
 /// What the solver tells whoever draws: a stream of records, each a tag, how many words follow, and the words.
 pub const EDIT: u32 = 1; // low corner (3), high corner (3), then rows of x0, x1, y, z, kind
@@ -3612,6 +3622,12 @@ pub struct Bodies {
     broadphase_stale: bool,
     pairs: Vec<(usize, usize)>,
     query_buf: Vec<usize>,
+    /// For the rounds more that vehicles that met are pushed for (`step`): which bodies are of their piles, and
+    /// which touches are pushed again. Kept from step to step, so that a step makes neither anew.
+    piled: Vec<bool>,
+    again: Vec<u32>,
+    /// How many pushes of a touch those rounds may make in a step, all told (`PILE_WORK`).
+    pile_work: usize,
     /// Union-Find simulation island solver and persistent contact-graph memory for island sleeping.
     islands: IslandSolver,
     recent_contacts: Map<(u32, u32), u8>,
@@ -3746,6 +3762,9 @@ impl Bodies {
             broadphase_stale: true,
             pairs: Vec::new(),
             query_buf: Vec::new(),
+            piled: Vec::new(),
+            again: Vec::new(),
+            pile_work: PILE_WORK,
             islands: IslandSolver::new(),
             recent_contacts: Map::default(),
             id_to_idx: Map::default(),
@@ -6854,13 +6873,17 @@ impl Bodies {
                 let (id_a, id_b) = (self.list[i].id, self.list[j].id);
                 let edge = if id_a < id_b { (id_a, id_b) } else { (id_b, id_a) };
                 self.recent_contacts.insert(edge, CONTACT_TTL);
-                // A lump on a body that does not live does not hold it up: the body has touched something, for
-                // whether it is at rest (`apart`, and `footing` below), only by the world and by what is not a lump.
-                // Lumps met none of these before #335, and with every lump about a storey counted as its footing, a
-                // storey that hung out past the wall under it was at rest there, and was put down in the air.
+                // A lump on a body that does not live holds neither of the two up: each has touched something, for
+                // whether it is at rest (`apart`, and `footing` below), only by the world and by what is not such a
+                // pair. Lumps met none of these before #335. With every lump about a storey counted as its footing, a
+                // storey that hung out past the wall under it was at rest there, and was put down in the air. And
+                // with the body counted as the lump's, a lump that landed on a raft afloat, or on a crate that sleeps
+                // where it lies, was at rest on it and was made cells of the world there, in the air over the water
+                // or on the crate's roof; the raft, against those, was then at rest too, and was frozen at the
+                // waterline. A lump lies on such a body as a body, and is put down when what is under it is the world.
                 let loose = self.list[j].lump && self.list[i].live.is_none();
                 for k in [i, j] {
-                    if !(loose && k == i) {
+                    if !loose {
                         self.list[k].apart = 0.0;
                     }
                     if self.list[k].asleep || self.list[k].island_id != 0 {
@@ -6877,7 +6900,7 @@ impl Bodies {
         for t in &self.touches {
             let loose = t.b != NONE && self.list[t.b].lump && self.list[t.a].live.is_none();
             for (who, r) in [(t.a, t.ra), (t.b, t.rb)] {
-                if who != NONE && !(loose && who == t.a) {
+                if who != NONE && !loose {
                     let f = &mut self.list[who].footing;
                     *f = [f[0].min(r[0]), f[1].max(r[0]), f[2].min(r[2]), f[3].max(r[2])];
                 }
@@ -6986,21 +7009,49 @@ impl Bodies {
         // Vehicles that met are pushed on until the pushes settle. Eight rounds do not settle a car between two
         // others: stopped there, what was left over was a turn, a car struck square from behind went on four
         // degrees off its line, and which way hung on the order its touches were pushed in (#335).
+        //
+        // Pushed on with them is every touch of their pile: of whatever touches one of them, and whatever touches
+        // that, the world's touches on each among them. (Pushed on without those, a crate between a struck car and a
+        // wall was driven on by the car round after round with nothing of the wall's to stop it, and was left going
+        // into the wall as fast as the car.) And no more pushes than `pile_work` in a step, in whole rounds: a
+        // pile too big for one round more is left as the eight rounds left it.
         if hulls.iter().any(|&h| h) {
-            let mut piled = vec![false; self.list.len()];
+            let (mut piled, mut again) = (std::mem::take(&mut self.piled), std::mem::take(&mut self.again));
+            piled.clear();
+            piled.resize(self.list.len(), false);
             for (t, _) in self.touches.iter().zip(&hulls).filter(|(_, h)| **h) {
                 (piled[t.a], piled[t.b]) = (true, true);
             }
-            let again: Vec<usize> = (0..self.touches.len()).filter(|&t| { let t = &self.touches[t]; piled[t.a] || (t.b != NONE && piled[t.b]) }).collect();
-            for _ in 0..PILE_ROUNDS {
+            // Asked again while another body is found to be of a pile: what touches a body of one is of it.
+            let mut more = true;
+            while more {
+                more = false;
+                for t in &self.touches {
+                    if t.b != NONE && piled[t.a] != piled[t.b] {
+                        (piled[t.a], piled[t.b], more) = (true, true, true);
+                    }
+                }
+            }
+            again.clear();
+            again.extend((0..self.touches.len() as u32).filter(|&t| piled[self.touches[t as usize].a]));
+            let rounds = PILE_ROUNDS.min(self.pile_work / again.len().max(1));
+            #[cfg(test)]
+            let mut ran = 0.0;
+            for _ in 0..rounds {
                 let mut most = 0.0f32;
                 for &t in &again {
+                    let t = t as usize;
                     most = most.max(Self::push_touch(&mut self.list, &mut self.touches[t], &ways[t], rubs[t], rebounds[t], hulls[t]));
                 }
+                #[cfg(test)]
+                { ran += 1.0; }
                 if most < SETTLED {
                     break;
                 }
             }
+            #[cfg(test)]
+            SPENT.with(|s| { let mut s = s.borrow_mut(); (s[7], s[8], s[9], s[10]) = (s[7] + ran, s[8].max(ran), s[9] + 1.0, s[10].max(ran * again.len() as f64)); });
+            (self.piled, self.again) = (piled, again);
         }
         for b in &mut self.list {
             b.touched = 0;
@@ -7055,7 +7106,7 @@ impl Bodies {
         while from < self.touches.len() {
             let (a, b) = (self.touches[from].a, self.touches[from].b);
             // For each face: its way (that of its deepest touch), how far it is eased, its push in all, and how deep
-            // its deepest touch is.
+            // the deepest of its touches that pushed is.
             let mut faces = [([0.0f32; 3], 0.0f32, 0.0f32, f32::MIN); FACES];
             let mut count = 0;
             let mut to = from;
@@ -7073,14 +7124,18 @@ impl Bodies {
                     (faces[k].0, faces[k].1) = (t.n, ease);
                 }
                 faces[k].2 += t.pushed;
-                faces[k].3 = faces[k].3.max(t.depth);
+                if t.pushed > 0.0 {
+                    faces[k].3 = faces[k].3.max(t.depth);
+                }
                 of.push(k as u8);
             }
             for (k, &(n, ease, pushed, deepest)) in faces[..count].iter().enumerate() {
-                // Of the face's touches, those that are in at least half as far as the deepest: where the blow fell.
-                // (One that came down on an edge is by the end of the step in a little way along the faces either
-                // side of it too.)
-                let struck = self.touches[from..to].iter().zip(&of).filter(|(t, f)| **f == k as u8 && t.depth >= deepest * 0.5);
+                // Of the face's touches, those that pushed and are in at least half as far as the deepest of them:
+                // where the blow fell. (One that came down on an edge is by the end of the step in a little way
+                // along the faces either side of it too. And one that lay on the road and was struck down on one
+                // corner has the rest of its touches there yet, pushing nothing: counted, they made a blow on a
+                // corner one spread over the whole face, and brick knocked at 52 cells a second was whole.)
+                let struck = self.touches[from..to].iter().zip(&of).filter(|(t, f)| **f == k as u8 && t.pushed > 0.0 && t.depth >= deepest * 0.5);
                 for (who, second) in [(a, false), (b, true)] {
                     // Only what does not live breaks by its knock (what lives, by the speed it lost), and nothing
                     // by less than the weakest stuff takes.

@@ -330,39 +330,90 @@ fn what_hangs_still_on_a_rope_sleeps() {
     assert!(!has(&bodies, plank) || spot(&bodies, plank)[1] < hung - 20.0, "let go, it falls");
 }
 
+/// A box a cell each way about a place, for asking which bodies are there (`broadphase_query_aabb`).
+fn near(p: V) -> Aabb {
+    Aabb::new([p[0] - 1.0, p[1] - 1.0, p[2] - 1.0], [p[0] + 1.0, p[1] + 1.0, p[2] + 1.0])
+}
+
 /// What is asked of where bodies are (`broadphase_query_aabb`) is answered from where they are now: a living thing
-/// that has been put somewhere else is found there, and after one has been taken away and a ball thrown, the ball
-/// is found where it is. Neither `place`, `vanish` nor `throw_ball` said that what had been built was out of date.
+/// that has been put somewhere else is found there. `place` did not say that what had been built was out of date
+/// (after a call that steps it is not: `advance` builds it again).
 #[test]
-fn where_bodies_are_is_asked_afresh_after_one_is_put_taken_or_thrown() {
+fn where_bodies_are_is_asked_afresh_after_one_is_put_somewhere_else() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let id = car(&mut bodies, low);
+    steps(&mut bodies, 30);
+    let at = spot(&bodies, id);
+    assert!(bodies.place(id, [at[0] + 500.0, at[1], at[2]], [0.0, 0.0, 0.0, 1.0]));
+    let (index, mut hits) = (bodies.list.iter().position(|b| b.id == id).unwrap(), Vec::new());
+    bodies.broadphase_query_aabb(near(the(&bodies, id).pos), &mut hits);
+    assert!(hits.contains(&index), "put 50 m on, the car is found where it is: {hits:?}");
+}
+
+/// And after someone has gone (`vanish`) and someone else has come (`figure`), each is found where they are: the list
+/// is as long as it was and holds other things. `vanish` did not say that what had been built was out of date, and
+/// the newcomer was looked for where the one before had been.
+#[test]
+fn where_bodies_are_is_asked_afresh_after_one_goes_and_another_comes() {
     let mut bodies = Bodies::new();
     let low = level(&mut bodies);
     let walker = person(&mut bodies, [low[0], low[1], low[2] + 60], 45.0);
     let id = car(&mut bodies, low);
     steps(&mut bodies, 30);
-    let mut hits = Vec::new();
-    let near = |p: V| Aabb::new([p[0] - 1.0, p[1] - 1.0, p[2] - 1.0], [p[0] + 1.0, p[1] + 1.0, p[2] + 1.0]);
-    // Put somewhere else.
-    let at = spot(&bodies, id);
-    let to = [at[0] + 500.0, at[1], at[2]];
-    assert!(bodies.place(id, to, [0.0, 0.0, 0.0, 1.0]));
-    let index = bodies.list.iter().position(|b| b.id == id).unwrap();
-    bodies.broadphase_query_aabb(near(the(&bodies, id).pos), &mut hits);
-    assert!(hits.contains(&index), "put 50 m on, the car is found where it is: {hits:?}");
-    steps(&mut bodies, 30);
-    // One taken away, and a ball thrown: the list is as long as it was, and holds other things.
     assert!(bodies.vanish(walker));
-    bodies.throw_ball([to[0], to[1] + 80.0, to[2] + 150.0], [0.0; 3], 2, kind(BRICK, OWN));
-    let (index, ball) = (bodies.list.len() - 1, bodies.list.last().unwrap().pos);
-    bodies.broadphase_query_aabb(near(ball), &mut hits);
-    assert!(hits.contains(&index), "the ball is found where it is: {hits:?}");
+    let comer = bodies.figure(super::living::tests::PERSON, [low[0] + 400, low[1], low[2] + 60]);
+    assert_ne!(comer, 0);
+    let mut hits = Vec::new();
+    for id in [comer, id] {
+        let index = bodies.list.iter().position(|b| b.id == id).unwrap();
+        bodies.broadphase_query_aabb(near(the(&bodies, id).pos), &mut hits);
+        assert_eq!(hits, vec![index], "one went and one came: body {id} is found where it is, and nothing else there");
+    }
 }
 
-/// A living thing taken out of the world lets go of what slept on it and of what was tied to it: the crate on a
-/// car's roof wakes and comes down, and the rope to it is broken. `vanish` left the crate asleep in the air and the
-/// rope whole.
+/// And after a body has been cut away to nothing (`carve_sphere`) and a ball thrown (`throw_ball`), the ball is
+/// found where it is: again the list is as long as it was. `throw_ball` did not say that what had been built was out
+/// of date, and the ball was looked for where another body had been.
 #[test]
-fn a_living_thing_that_vanishes_lets_go_of_what_lay_on_it_and_hung_from_it() {
+fn where_bodies_are_is_asked_afresh_after_one_is_cut_away_and_a_ball_is_thrown() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let block = body(&mut bodies, [3, 3, 3], WOOD, [X, ROAD + 40, Z]);
+    let id = car(&mut bodies, low);
+    steps(&mut bodies, 30);
+    let at = spot(&bodies, block);
+    assert!(bodies.carve_sphere(block, at, 8.0) > 0 && !has(&bodies, block), "the block is cut away, all of it");
+    let from = spot(&bodies, id);
+    bodies.throw_ball([from[0] + 300.0, from[1] + 80.0, from[2] + 100.0], [0.0; 3], 2, kind(BRICK, OWN));
+    let (index, ball) = (bodies.list.len() - 1, bodies.list.last().unwrap().pos);
+    let mut hits = Vec::new();
+    bodies.broadphase_query_aabb(near(ball), &mut hits);
+    assert_eq!(hits, vec![index], "the ball is found where it is, and nothing else there");
+}
+
+/// A living thing taken out of the world lets go of what was tied to it: the rope from a hook to a car is broken
+/// when the car goes. `vanish` left the rope whole, tied to a body that was no more.
+#[test]
+fn a_living_thing_that_vanishes_lets_go_of_the_rope_to_it() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let id = car(&mut bodies, low);
+    steps(&mut bodies, 300);
+    let at = spot(&bodies, id);
+    let rope = bodies.add_rope(0, id, [at[0], at[1] + 60.0, at[2]], [at[0], at[1] + 4.0, at[2]], 80.0, 0.0);
+    assert_ne!(rope, 0);
+    assert!(bodies.joints.get(rope).is_some_and(|j| !j.broken), "the rope holds while the car is there");
+    assert!(bodies.vanish(id));
+    assert!(bodies.joints.get(rope).is_none_or(|j| j.broken), "the car gone, the rope to it is let go");
+}
+
+/// And what slept on it wakes and comes down: a crate asleep on the roof of a sleeping car, when the car is taken
+/// out of the world. `vanish` wakes nothing, and the crate sleeps on in the air where the roof was. (Tied by a rope
+/// first, the car and the crate were awake when it went, the rope having woken them: that hid this.)
+#[test]
+#[ignore = "#370: `vanish` wakes nothing: a crate asleep on a car that is taken away sleeps on in the air (#354 review, round 3 flag 6)"]
+fn what_sleeps_on_a_living_thing_that_vanishes_comes_down() {
     let mut bodies = Bodies::new();
     let low = level(&mut bodies);
     let id = car(&mut bodies, low);
@@ -372,15 +423,10 @@ fn a_living_thing_that_vanishes_lets_go_of_what_lay_on_it_and_hung_from_it() {
     of(&mut bodies, crate_).persist_sleep = true;
     steps(&mut bodies, 480);
     assert!(the(&bodies, crate_).asleep && the(&bodies, id).asleep, "the crate sleeps on the sleeping car");
-    let at = spot(&bodies, id);
-    let rope = bodies.add_rope(0, id, [at[0], at[1] + 60.0, at[2]], [at[0], at[1] + 4.0, at[2]], 80.0, 0.0);
-    assert_ne!(rope, 0);
     let lay = spot(&bodies, crate_)[1];
     assert!(bodies.vanish(id));
-    let let_go = bodies.joints.get(rope).is_none_or(|j| j.broken);
     steps(&mut bodies, 120);
-    let came_down = !has(&bodies, crate_) || spot(&bodies, crate_)[1] < lay - 3.0;
-    assert!(let_go && came_down, "the rope to it is let go: {let_go}; the crate comes down: {came_down}");
+    assert!(!has(&bodies, crate_) || spot(&bodies, crate_)[1] < lay - 3.0, "the car gone, the crate comes down: it lay at {lay:.2} and is at {:.2}, asleep: {}", spot(&bodies, crate_)[1], the(&bodies, crate_).asleep);
 }
 
 /// A lump lands on a big panel that is coming down, as it does on the world (`SMALL`). Every lump was passed
@@ -740,4 +786,123 @@ fn what_lies_on_a_block_is_put_down_when_the_block_is() {
     assert!(!has(&bodies, block), "the block is cells of the world again");
     assert!(!has(&bodies, board), "and the board on it (it sleeps, a body still: {})", has(&bodies, board) && the(&bodies, board).asleep);
     assert!(any_solid(&mut bodies, [X + 2, ROAD + 4, Z + 2], [X + 6, ROAD + 6, Z + 6]), "it lies where it lay, on the block");
+}
+
+/// A brick block lying on the road that is struck down on one corner breaks as one that lands on a corner does:
+/// spun so that one corner is driven into the road at 52 cells a second or 67, it breaks (brick takes 48), and at 45
+/// it is whole. Its other touches on the road are there yet in that step and push nothing; counted among where the
+/// blow fell, they spread it over the whole face, its knock was 15 and 19, and it never broke (#354's review).
+#[test]
+fn a_blow_on_one_corner_of_what_lies_on_the_road_is_not_spread_over_its_face() {
+    for (spin, breaks) in [(30.0, false), (35.0, true), (45.0, true)] {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let id = body(&mut bodies, [8, 4, 8], BRICK, [X, ROAD, Z]);
+        steps(&mut bodies, 12);
+        of(&mut bodies, id).spin = [spin, 0.0, -spin];
+        let weighs = 1.0 / the(&bodies, id).inv_mass;
+        let broke = records(&steps(&mut bodies, 1), BROKE).iter().any(|r| r[0] == id);
+        // The touches of that step are kept until the next: how many there were, and what those that pushed took
+        // from its speed, each and in all.
+        let took: Vec<f32> = bodies.touches.iter().map(|t| t.pushed / weighs).collect();
+        let (blow, pushing) = (took.iter().sum::<f32>(), took.iter().filter(|&&t| t > 0.0).count());
+        assert!(took.len() >= 8 && pushing == 1, "spun at {spin}: of its {} touches on the road {pushing} pushed", took.len());
+        assert_eq!(broke, breaks, "spun at {spin}, one corner took {blow:.1} cells a second from it (brick takes 48): it broke: {broke}");
+    }
+}
+
+/// A lump that lands on a raft afloat lies on it, a body, and the raft floats on: neither is made cells of the world.
+/// Lumps met no body that does not live before #335; met, the raft was the lump's to rest on, and three tenths of a
+/// second after it landed the lump was cells of the world in the air over the sea. The raft touched those, was at
+/// rest against them, and three tenths of a second on was frozen at the waterline (#354's review).
+#[test]
+fn a_lump_that_lands_on_a_raft_afloat_lies_on_it_and_neither_is_made_cells() {
+    let mut bodies = Bodies::new();
+    let (x, z) = (700, 9000);
+    let sea = (-8..24).flat_map(|dx| (-8..24).map(move |dz| city::ground(x + dx, z + dz))).max().unwrap() + 200;
+    bodies.set_env(Some(sea as f32), 0.0);
+    let raft = body(&mut bodies, [12, 3, 12], WOOD, [x, sea - 1, z]);
+    steps(&mut bodies, 120);
+    let lump = body(&mut bodies, [4, 2, 4], WOOD, [x + 4, sea + 6, z + 4]);
+    of(&mut bodies, lump).lump = true;
+    of(&mut bodies, lump).limit_points(LUMP_POINTS);
+    let about = ([x - 8, sea - 12, z - 8], [x + 24, sea + 12, z + 24]);
+    let mut landed = false;
+    // Three seconds: well under how old a body is put down for being (`OLD`), which is #370's to mend.
+    for step in 0..360 {
+        steps(&mut bodies, 1);
+        assert!(has(&bodies, raft) && has(&bodies, lump) && !any_solid(&mut bodies, about.0, about.1), "after {:.2} s the raft is a body: {}, the lump: {}, and there are cells of the world at the waterline: {}", step as f32 / 120.0, has(&bodies, raft), has(&bodies, lump), any_solid(&mut bodies, about.0, about.1));
+        landed |= bodies.touches.iter().any(|t| t.b != NONE);
+    }
+    let over = spot(&bodies, lump)[1] - spot(&bodies, raft)[1];
+    assert!(landed && over > 1.5 && over < 4.0, "the lump landed on the raft: {landed}, and lies on it ({over:.2} cells over its middle)");
+}
+
+/// A brick lump let fall onto a steel crate that sleeps where it lies on the road (`persist_sleep`), watched for so
+/// many seconds: all that while it is a body, and no cells of the world are on the crate's roof. Says how many steps
+/// the crate was awake for, and how high over the roof the lump's middle ends.
+fn a_lump_lies_on_a_crate_that_sleeps(seconds: usize) -> (usize, f32) {
+    let mut bodies = Bodies::new();
+    level(&mut bodies);
+    let crate_ = body(&mut bodies, [10, 6, 10], STEEL, [X, ROAD, Z]);
+    of(&mut bodies, crate_).persist_sleep = true;
+    steps(&mut bodies, 240);
+    assert!(the(&bodies, crate_).asleep, "the crate sleeps on the road");
+    let lump = body(&mut bodies, [4, 4, 4], BRICK, [X + 3, ROAD + 8, Z + 3]);
+    of(&mut bodies, lump).lump = true;
+    of(&mut bodies, lump).limit_points(LUMP_POINTS);
+    let over = ([X - 2, ROAD + 6, Z - 2], [X + 12, ROAD + 14, Z + 12]);
+    let mut awake = 0;
+    for step in 0..seconds * 120 {
+        steps(&mut bodies, 1);
+        awake += !the(&bodies, crate_).asleep as usize;
+        assert!(has(&bodies, lump) && !any_solid(&mut bodies, over.0, over.1), "after {:.2} s the lump is a body: {}, and there are cells of the world on the crate's roof: {} (the crate was awake for {awake} steps)", step as f32 / 120.0, has(&bodies, lump), any_solid(&mut bodies, over.0, over.1));
+    }
+    (awake, spot(&bodies, lump)[1] - (ROAD + 6) as f32)
+}
+
+/// And one that lands on a crate that sleeps where it lies lies on it, a body: the crate is never the world, and
+/// the lump was made cells of the world on its roof half a second after it landed (#354's review). Watched for three
+/// seconds: well under how old a body is put down for being (`OLD`), which is the test after this.
+#[test]
+fn a_lump_that_lands_on_a_crate_that_sleeps_is_not_made_cells_on_its_roof() {
+    let (_, on) = a_lump_lies_on_a_crate_that_sleeps(3);
+    assert!((on - 2.0).abs() < 0.5, "it lies on the crate's roof (its middle {on:.2} cells over it)");
+}
+
+/// And it is not made cells there for being old either, nor keeps the crate awake under it: the two sleep, bodies.
+/// Eight seconds old, a lump that is slow is put down where it is whatever it lies on (`stuck`), and until then the
+/// crate under it is woken by its touch in every step.
+#[test]
+#[ignore = "#370: a lump on a crate that sleeps is put down as cells on its roof at eight seconds old (`stuck`), and keeps the crate awake until then (#354 review, round 3 flag 3)"]
+fn a_lump_that_lies_on_a_crate_that_sleeps_is_not_made_cells_on_its_roof_for_being_old() {
+    let (awake, on) = a_lump_lies_on_a_crate_that_sleeps(12);
+    assert!((on - 2.0).abs() < 0.5 && awake < 240, "it lies on the crate's roof (its middle {on:.2} cells over it), and the crate sleeps again under it (it was awake for {awake} steps of 1,440)");
+}
+
+/// And after a slab has come to rest with one end of it over nothing, that end a body again (`sitting`): the end is
+/// found where it is, and nothing where the rest of the slab lay, which is cells of the world now. As a step puts a
+/// body down, it is taken out of the list first, and the end that does not sit is put in: the list is as long as it
+/// was. `sitting` did not say that what had been built was out of date, and the end was looked for all along where
+/// the slab had been.
+#[test]
+fn where_bodies_are_is_asked_afresh_after_part_of_what_came_to_rest_is_a_body_again() {
+    let mut bodies = Bodies::new();
+    level(&mut bodies);
+    // A stand three metres long and a metre high, and on it a concrete slab four metres long: a metre of it over nothing.
+    let stand: Vec<Run> = (ROAD..ROAD + 10).flat_map(|y| (Z..Z + 8).map(move |z| Run { x0: X, x1: X + 30, y, z, kind: kind(CONCRETE, OWN) })).collect();
+    bodies.ground.push(Edit::Runs(stand), false, None);
+    body(&mut bodies, [3, 3, 3], WOOD, [X - 60, ROAD + 40, Z]);
+    let slab = body(&mut bodies, [40, 5, 8], CONCRETE, [X, ROAD + 10, Z]);
+    bodies.rebuild_broadphase();
+    let lying = bodies.list.swap_remove(bodies.list.iter().position(|b| b.id == slab).unwrap());
+    bodies.rest(lying);
+    assert_eq!(bodies.list.len(), 2, "one end of the slab is a body again, and the list is as long as it was");
+    let end = bodies.list[1].pos;
+    assert!(bodies.origin.told(end)[0] > (X + 30) as f32 && any_solid(&mut bodies, [X, ROAD + 10, Z], [X + 20, ROAD + 15, Z + 8]), "it is the end past the stand, and the rest lies on the stand as cells of the world");
+    let mut hits = Vec::new();
+    bodies.broadphase_query_aabb(near(end), &mut hits);
+    assert_eq!(hits, vec![1], "the end is found where it is");
+    bodies.broadphase_query_aabb(near(bodies.origin.heard([(X + 5) as f32, (ROAD + 12) as f32, (Z + 4) as f32])), &mut hits);
+    assert!(hits.is_empty(), "and no body where the rest of the slab lay: {hits:?}");
 }
