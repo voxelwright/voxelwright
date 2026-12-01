@@ -792,8 +792,10 @@ pub fn loose(r: &Region) -> Vec<bool> {
         let words_x = nx.div_ceil(64);
         let layer_words = words_x * nz;
         let mut out = vec![false; r.cells.len()];
+        let mut full = false;
         SUPPORT_SCRATCH.with_borrow_mut(|s| {
             let (active_ny, any_loose) = loose_bits_pruned(r, s);
+            full = active_ny == FULL;
             if any_loose {
                 let loose_bits = &s.loose_bits[..active_ny * layer_words];
                 for y in 0..active_ny {
@@ -814,7 +816,9 @@ pub fn loose(r: &Region) -> Vec<bool> {
                 }
             }
         });
-        return out;
+        if !full {
+            return out;
+        }
     }
     loose_inner(r, None, false).0
 }
@@ -827,6 +831,9 @@ pub fn loose(r: &Region) -> Vec<bool> {
 /// column bearing check on any vertical `V` column that receives overhanging load.
 /// Writes the resulting bit-packed loose mask into `s.loose_bits[..active_ny * layer_words]`.
 /// Returns `(active_ny, any_loose)`.
+/// What `loose_bits_pruned` answers when the region is to be asked of the full solver (`loose_inner`) instead.
+const FULL: usize = usize::MAX;
+
 fn loose_bits_pruned(r: &Region, s: &mut SupportScratch) -> (usize, bool) {
     let [nx, ny, nz] = r.size;
     let layer = nx * nz;
@@ -931,8 +938,13 @@ fn loose_bits_pruned(r: &Region, s: &mut SupportScratch) -> (usize, bool) {
     }
 
     // Fast-path 1: nothing built, or every built cell stands vertically on ground within `MIN_BEARS`.
-    if !any_built || (all_vert_supported && active_ny <= MIN_BEARS) || nv_count == 0 {
+    if !any_built || (all_vert_supported && active_ny <= MIN_BEARS) {
         return (active_ny, false);
+    }
+    // Every built cell stands straight on the ground, in a column taller than the least any stuff bears: only the full
+    // solver asks whether such a column crushes itself. (Answered here as held, a 320 m glass column stood, #332.)
+    if nv_count == 0 {
+        return (FULL, false);
     }
 
     let sx0 = nx0.saturating_sub(1);
@@ -1319,7 +1331,8 @@ impl Blocks {
                     if region.cells[b] == 0 || rank(k) > rank(region.cells[b]) {
                         region.cells[b] = k;
                     }
-                    count[b] += !is_ground(k) as u8;
+                    // Held at 255: a block 7 or more cells across has more cells than a `u8` counts (#332).
+                    count[b] = count[b].saturating_add(!is_ground(k) as u8);
                 }
             }
         }
@@ -2164,9 +2177,11 @@ fn release_bits_fast(r: &mut Region, shove: Option<([i32; 3], i32)>) -> (Vec<Loo
     let words_x = nx.div_ceil(64);
     let layer_words = words_x * nz;
 
+    let mut full = false;
     let pieces: Vec<Vec<u32>> = SUPPORT_SCRATCH.with_borrow_mut(|s| {
         let (active_ny, mut any_loose) = loose_bits_pruned(r, s);
-        if active_ny == 0 {
+        full = active_ny == FULL;
+        if active_ny == 0 || full {
             return Vec::new();
         }
         let total_words = layer_words * active_ny;
@@ -2436,6 +2451,11 @@ fn release_bits_fast(r: &mut Region, shove: Option<([i32; 3], i32)>) -> (Vec<Loo
         }
         out_pieces
     });
+    if full {
+        let mut is_loose = loose_inner(r, None, false).0;
+        topple_and_adrift_sync(r, shove, &mut is_loose);
+        return taken(r, &is_loose);
+    }
 
     let (mut out, mut dust) = (Vec::new(), Vec::new());
     for mut cells in pieces {
@@ -5241,5 +5261,32 @@ fell.push(format!("at {x} {z}: {unheld} cells of materials {kinds:?} are not hel
             }
             assert_eq!(n, of, "a tower on {name} sheared at floors 13..16 must come down above the cut: {n} of {of} came loose");
         }
+    }
+
+    #[test]
+    fn a_column_taller_than_glass_bears_is_asked_of_the_full_solver() {
+        // #332: the pruned solver took a region whose every built cell stands straight on the ground as held, however
+        // tall, while `MIN_BEARS` says a glass column over 3000 cells crushes itself.
+        let h = 3200;
+        // (with room over it: what reaches the box's top is left alone)
+        let mut r = Region::new([0, 0, 0], [3, h + 16, 3]);
+        for y in 0..h {
+            let i = r.at(1, y, 1);
+            r.cells[i] = if y < 2 { kind(EARTH, OWN) } else { kind(GLASS, OWN) };
+        }
+        let full = loose_inner(&r, None, false).0;
+        assert!(full.iter().any(|&l| l), "the full solver crushes it");
+        assert_eq!(loose(&r), full, "and the fast one agrees");
+        let (pieces, dust) = release(&mut r, None);
+        assert!(!pieces.is_empty() || !dust.is_empty(), "and what crushed comes loose");
+    }
+
+    #[test]
+    fn blocks_of_eight_count_a_full_block_without_wrapping() {
+        // #332: `Blocks::of` counted a block's built cells in a `u8`: 512 cells wrapped (a debug build panicked).
+        let mut r = Region::new([0, 0, 0], [8, 8, 8]);
+        r.cells.iter_mut().for_each(|k| *k = kind(CONCRETE, OWN));
+        let blocks = Blocks::of(&r, 8);
+        assert_eq!(blocks.count, vec![255]);
     }
 }

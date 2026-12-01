@@ -20,7 +20,8 @@ export interface Told {
   /** Bodies that are cells again, and where they lay. */
   gone: Placed[]
   dust: { at: [number, number, number]; kind: number; amount: number }[]
-  /** Bodies that broke: they are no more, and what they broke into has been born. */
+  /** Bodies that broke: they are no more, and what they broke into has been born. A body cut and living on is not
+   * told here: it is born again under its own id, and the page draws it anew (#332). */
   broke: number[]
   /** Where it burns, if the fire was moved on: some of the burning cells (x, y, z each, the world's finest cells). */
   fire: Float32Array<ArrayBuffer> | null

@@ -143,6 +143,128 @@ pub fn sync_hull_after_carve(body: &mut Body) {
     body.refresh_hull();
 }
 
+/// How far round a foot its wheel's cells are looked for (cells): as `Live::wheel_local_box` takes a wheel, and one more.
+#[inline]
+fn foot_reach(foot: &living::Foot) -> f32 {
+    (foot.reach * 0.5).clamp(2.0, 5.0) + 1.0
+}
+
+/// Whether any cell of a grid is solid within `r` of `at` (a box, in the grid's cells).
+fn solid_near(cells: &[Kind], size: [usize; 3], at: V, r: f32) -> bool {
+    let a0 = |a: usize| ((at[a] - r).floor().max(0.0) as usize).min(size[a]);
+    let a1 = |a: usize| ((at[a] + r).ceil().max(0.0) as usize).min(size[a]);
+    for y in a0(1)..a1(1) {
+        for z in a0(2)..a1(2) {
+            let row = size[0] * (z + size[2] * y);
+            if cells[row + a0(0)..row + a1(0)].iter().any(|&k| k != 0) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Which of a living body's first eight feet stood over cells of it before a carve took `removed`: only those can
+/// be carved off. (A foot set where the body has no cells, as some makers place them, is left as it was.)
+fn feet_held(body: &Body, removed: &[([usize; 3], Kind)]) -> u8 {
+    let Some(live) = body.live.as_ref() else { return 0 };
+    let mut held = 0u8;
+    for (i, foot) in live.feet.iter().enumerate().take(8) {
+        let r = foot_reach(foot);
+        let near = |c: &([usize; 3], Kind)| (0..3).all(|a| c.0[a] as f32 + 0.5 >= foot.at[a] - r - 0.5 && c.0[a] as f32 + 0.5 <= foot.at[a] + r + 0.5);
+        if solid_near(&body.cells, body.size, foot.at, r) || removed.iter().any(near) {
+            held |= 1 << i;
+        }
+    }
+    held
+}
+
+/// Weighs a body again after some of its cells changed kind but none went (charred by fire): its mass, middle,
+/// inertia and points, with it left where it was in the world.
+pub fn reweigh(body: &mut Body) {
+    let (old_com, old_hull) = (body.com, crushed_hull(body));
+    SCRATCH.with(|cell| {
+        let s = &mut *cell.borrow_mut();
+        rebuild_physics(body, &mut s.sharp, &mut s.flat);
+    });
+    let r = turn(body.rot, sub(body.com, old_com));
+    body.pos = add(body.pos, r);
+    body.vel = add(body.vel, cross(body.spin, r));
+    after_crop(body, [0; 3], old_com, old_hull, 0);
+}
+
+/// A vehicle's hull before a carve: its box in its own axes from its middle of mass, if it had been crushed in.
+fn crushed_hull(body: &Body) -> Option<(V, V)> {
+    let hull = body.live.as_ref()?.hull.as_ref()?;
+    let (half, orig) = (hull.half(), hull.orig_half());
+    (0..3).any(|a| half[a] < orig[a] - 1e-4).then(|| hull.bounds())
+}
+
+/// What a carve leaves of a body that keeps living, once its cells are cropped from `lo` of the old grid and its
+/// middle of mass is worked out again (`old_com` was the old one):
+/// - feet and hitches are counted from the new corner and middle;
+/// - a foot with no cell of the body left round it is a wheel carved off (#332): it is marked detached, so the motor
+///   casts no ray from it and the car does not ride on a wheel that is not there;
+/// - its hull is made again from its cells, and a crush it had taken stays (`old_hull`, in the old middle's axes).
+fn after_crop(body: &mut Body, lo: [usize; 3], old_com: V, old_hull: Option<(V, V)>, feet_held: u8) {
+    let shift = [lo[0] as f32 + body.com[0] - old_com[0], lo[1] as f32 + body.com[1] - old_com[1], lo[2] as f32 + body.com[2] - old_com[2]];
+    let lo_f = [lo[0] as f32, lo[1] as f32, lo[2] as f32];
+    let (size, cells) = (body.size, &body.cells);
+    if let Some(live) = body.live.as_mut() {
+        let mut gone = 0u8;
+        for (i, foot) in live.feet.iter_mut().enumerate() {
+            foot.at = sub(foot.at, lo_f);
+            if i < 8 && feet_held & (1 << i) != 0 && !solid_near(cells, size, foot.at, foot_reach(foot)) {
+                gone |= 1 << i;
+                foot.pressed = 0.0;
+                foot.road = f32::NAN;
+                foot.rise = 0.0;
+            }
+        }
+        live.detached_wheels |= gone;
+        live.front_hitch.local_anchor = sub(live.front_hitch.local_anchor, shift);
+        live.rear_hitch.local_anchor = sub(live.rear_hitch.local_anchor, shift);
+    }
+    sync_hull_after_carve(body);
+    if let (Some((old_lo, old_hi)), Some(hull)) = (old_hull, body.live.as_mut().and_then(|l| l.hull.as_mut())) {
+        let (old_lo, old_hi) = (sub(old_lo, shift), sub(old_hi, shift));
+        for a in 0..3 {
+            let mut n = [0.0; 3];
+            n[a] = 1.0;
+            let (lo, _) = hull.bounds();
+            if old_lo[a] > lo[a] + 1e-4 {
+                hull.crush_local(lo, n, old_lo[a] - lo[a]);
+            }
+            let (_, hi) = hull.bounds();
+            if old_hi[a] < hi[a] - 1e-4 {
+                hull.crush_local(hi, n, hi[a] - old_hi[a]);
+            }
+        }
+    }
+}
+
+/// Burns cells out of a body (`Fire::step_dynamic_bodies`' burnt-out cells, in its own cells): each becomes its
+/// `replacement` (char, or nothing). What is left is cropped, split and weighed again as a carve leaves it, so a
+/// plank burnt in half is two planks. Charring alone is not a carve: `removed` stays 0.
+pub fn burn_cells(body: &mut Body, burnt: &[([usize; 3], Kind)], next_id: &mut u32) -> CarveReport {
+    let mut removed_cells = Vec::new();
+    for &(c, replacement) in burnt {
+        if (0..3).any(|a| c[a] >= body.size[a]) {
+            continue;
+        }
+        let idx = body.at(c[0], c[1], c[2]);
+        let was = body.cells[idx];
+        if was == 0 {
+            continue;
+        }
+        body.cells[idx] = replacement;
+        if replacement == 0 {
+            removed_cells.push((c, was));
+        }
+    }
+    finalize_carve(body, removed_cells, next_id)
+}
+
 /// Carves a world-space sphere out of `body` (hard geometric carve).
 pub fn carve_sphere(body: &mut Body, world_center: [f32; 3], radius: f32, next_id: &mut u32) -> CarveReport {
     carve_sphere_with(body, world_center, radius, CarveOptions::HARD, next_id)
@@ -401,6 +523,8 @@ fn finalize_carve(body: &mut Body, removed_cells: Vec<([usize; 3], Kind)>, next_
     let total = sx * sy * sz;
     let n_words = total.div_ceil(64);
     let stride_y = sx * sz;
+    let old_hull = crushed_hull(body);
+    let feet_held = feet_held(body, &removed_cells);
 
     SCRATCH.with(|cell| {
         let mut guard = cell.borrow_mut();
@@ -469,15 +593,9 @@ fn finalize_carve(body: &mut Body, removed_cells: Vec<([usize; 3], Kind)>, next_
                     old_born[1] + comp.lo[1] as i32,
                     old_born[2] + comp.lo[2] as i32,
                 ];
-                if let Some(live) = body.live.as_mut() {
-                    for foot in &mut live.feet {
-                        foot.at[0] -= comp.lo[0] as f32;
-                        foot.at[1] -= comp.lo[1] as f32;
-                        foot.at[2] -= comp.lo[2] as f32;
-                    }
-                }
             }
             rebuild_physics(body, &mut s.sharp, &mut s.flat);
+            after_crop(body, comp.lo, old_com, old_hull, feet_held);
             let com_in_parent = [
                 comp.lo[0] as f32 + body.com[0],
                 comp.lo[1] as f32 + body.com[1],
@@ -489,7 +607,6 @@ fn finalize_carve(body: &mut Body, removed_cells: Vec<([usize; 3], Kind)>, next_
             body.spin = old_spin;
             body.still = 0.0;
             body.asleep = false;
-            sync_hull_after_carve(body);
             return CarveReport { removed, removed_cells, split_bodies: Vec::new(), destroyed: false };
         }
 
@@ -524,16 +641,8 @@ fn finalize_carve(body: &mut Body, removed_cells: Vec<([usize; 3], Kind)>, next_
                 body.cells = grid;
                 body.size = new_size;
                 body.born = new_born;
-                if comp.lo != [0, 0, 0] {
-                    if let Some(live) = body.live.as_mut() {
-                        for foot in &mut live.feet {
-                            foot.at[0] -= comp.lo[0] as f32;
-                            foot.at[1] -= comp.lo[1] as f32;
-                            foot.at[2] -= comp.lo[2] as f32;
-                        }
-                    }
-                }
                 rebuild_physics(body, &mut s.sharp, &mut s.flat);
+                after_crop(body, comp.lo, old_com, old_hull, feet_held);
                 let com_in_parent = [
                     comp.lo[0] as f32 + body.com[0],
                     comp.lo[1] as f32 + body.com[1],
@@ -546,7 +655,6 @@ fn finalize_carve(body: &mut Body, removed_cells: Vec<([usize; 3], Kind)>, next_
                 body.spin = old_spin;
                 body.still = 0.0;
                 body.asleep = false;
-                sync_hull_after_carve(body);
             } else {
                 let id = *next_id;
                 *next_id += 1;
@@ -1213,8 +1321,9 @@ mod tests {
         assert_eq!(bodies.list[0].cells[bodies.list[0].at(5, 5, 0)], 0);
         assert_eq!(bodies.list[0].cells[bodies.list[0].at(5, 5, 9)], 0);
         assert_ne!(bodies.list[0].cells[bodies.list[0].at(0, 0, 0)], 0);
-        // Verify BROKE + BORN + DUST records emitted.
-        assert_eq!(records_of(&bodies.out, BROKE).len(), 1);
+        // A body cut and living on is born again under its own id, and not broken (#332): `BROKE` told the page it was
+        // no more, after its new self had been drawn.
+        assert_eq!(records_of(&bodies.out, BROKE).len(), 0);
         assert_eq!(records_of(&bodies.out, BORN).len(), 1);
         assert!(!records_of(&bodies.out, DUST).is_empty());
 
@@ -1356,5 +1465,150 @@ mod tests {
             elapsed_ms < 2.0,
             "32x32x32 carve + CCA split took {elapsed_ms:.3} ms, exceeding 2.0 ms release budget"
         );
+    }
+
+    /// The `MOVES` words told for `id`, if any.
+    fn moved(out: &[u32], id: u32) -> Option<Vec<u32>> {
+        records_of(out, MOVES).into_iter().flat_map(|r| r.chunks(8).map(|c| c.to_vec()).collect::<Vec<_>>()).find(|c| c[0] == id)
+    }
+
+    /// A bar along x of `len` cells of `k`, its low corner at `born`, turned and moving.
+    fn bar(bodies: &mut Bodies, id: u32, len: usize, k: Kind) -> V {
+        let size = [len, 2, 2];
+        let mut b = Body::new(id, solid_box(size, k), size, [100, 50, 200]);
+        b.rot = quat_y(0.4);
+        b.pos = [130.0, 60.0, 220.0];
+        b.vel = [3.0, 0.0, 1.0];
+        bodies.next = bodies.next.max(id + 1);
+        bodies.list.push(b);
+        [130.0, 60.0, 220.0]
+    }
+
+    /// Cuts a bar across at its local x `at` (a kerf a cell wide).
+    fn cut_across(bodies: &mut Bodies, id: u32, at: f32) -> usize {
+        let b = bodies.list.iter().find(|b| b.id == id).unwrap();
+        let point = local_to_world(b, [at, 1.0, 1.0]);
+        let normal = turn(b.rot, [1.0, 0.0, 0.0]);
+        bodies.carve_plane(id, point, normal, 1.0)
+    }
+
+    #[test]
+    fn a_cut_tells_each_piece_where_it_is_with_its_birth() {
+        // #332: a carved body and its split islands were born with no `MOVES`, so the page drew them at their first
+        // cell's place, unturned, for a frame.
+        let mut bodies = Bodies::new();
+        bar(&mut bodies, 1, 20, kind(WOOD, OWN));
+        bodies.out.clear();
+        assert!(cut_across(&mut bodies, 1, 10.0) > 0);
+        assert_eq!(bodies.list.len(), 2, "cut in two");
+        assert_eq!(records_of(&bodies.out, BROKE).len(), 0, "a cut body is not broken");
+        for b in &bodies.list {
+            assert!(has_born(&bodies.out, b.id), "body {} is born", b.id);
+            let words = moved(&bodies.out, b.id).unwrap_or_else(|| panic!("body {} is told where it is", b.id));
+            assert_eq!(words, bodies.origin.placed(b).to_vec(), "and told where it is and how it is turned");
+        }
+        assert!(bodies.broadphase_stale, "the pairs are asked again after a carve (#335)");
+    }
+
+    fn has_born(out: &[u32], id: u32) -> bool {
+        records_of(out, BORN).iter().any(|r| r[0] == id)
+    }
+
+    #[test]
+    fn a_cut_holds_its_crumbs_and_pieces_to_the_budgets() {
+        // #332: every split island was pushed as a body, a crumb of a cell or two too, past the device's body budget.
+        let mut bodies = Bodies::new();
+        bar(&mut bodies, 1, 8, kind(WOOD, OWN));
+        bodies.out.clear();
+        // Half of the bar's end cell-row (x 0) is taken first, so the cut through x 1 leaves a crumb there of 2 cells.
+        let b = &mut bodies.list[0];
+        for (x, y, z) in [(0, 0, 0), (0, 1, 0)] {
+            let i = b.at(x, y, z);
+            b.cells[i] = 0;
+        }
+        b.count -= 2;
+        assert_eq!(cut_across(&mut bodies, 1, 1.5), 4, "the kerf takes x 1 alone");
+        assert_eq!(bodies.list.len(), 1, "a crumb of 2 cells is dust, not a body: {:?}", bodies.list.iter().map(|b| b.count).collect::<Vec<_>>());
+        assert!(!records_of(&bodies.out, DUST).is_empty());
+
+        // At the body budget, what a cut frees is dust.
+        let mut bodies = Bodies::new();
+        bodies.max_bodies = 1;
+        bar(&mut bodies, 1, 20, kind(STEEL, OWN));
+        assert!(cut_across(&mut bodies, 1, 10.0) > 0);
+        assert_eq!(bodies.list.len(), 1, "no body past the budget");
+    }
+
+    #[test]
+    fn a_person_is_not_carved() {
+        // #332: nothing kept a laser or a carve from cutting the player's own body box.
+        let mut bodies = Bodies::new();
+        bar(&mut bodies, 1, 6, kind(WOOD, OWN));
+        let mut live = living::Live::new();
+        live.figure = true;
+        bodies.list[0].live = Some(Box::new(live));
+        let before = bodies.list[0].count;
+        assert_eq!(cut_across(&mut bodies, 1, 3.0), 0);
+        assert_eq!(bodies.list[0].count, before);
+    }
+
+    #[test]
+    fn a_cut_keeps_fire_on_the_cells_that_burn() {
+        // #332: the body's fire stayed in its old cells after a crop, and on the old id after a split.
+        let mut bodies = Bodies::new();
+        bar(&mut bodies, 1, 20, kind(WOOD, OWN));
+        let wood = kind(WOOD, OWN);
+        assert!(bodies.fire.ignite_body(1, [3, 1, 1], wood));
+        assert!(bodies.fire.ignite_body(1, [15, 0, 1], wood));
+        assert!(bodies.fire.ignite_body(1, [10, 0, 0], wood));
+        assert!(cut_across(&mut bodies, 1, 10.0) > 0);
+        assert_eq!(bodies.list.len(), 2);
+        let mut lit: Vec<[i32; 3]> = Vec::new();
+        for b in &bodies.list {
+            for &(c, _) in bodies.fire.body_fire(b.id).map(|f| f.cells.as_slice()).unwrap_or(&[]) {
+                assert!(b.solid([c[0] as i32, c[1] as i32, c[2] as i32]), "fire on body {} at {c:?} is on a cell of it", b.id);
+                lit.push([b.born[0] + c[0] as i32, b.born[1] + c[1] as i32, b.born[2] + c[2] as i32]);
+            }
+        }
+        lit.sort();
+        assert_eq!(lit, vec![[103, 51, 201], [115, 50, 201]], "both still burn where they were; the one cut away is out");
+    }
+
+    #[test]
+    fn a_car_cut_keeps_living_and_its_cut_off_wheels_stop_carrying_it() {
+        // #332: a car's nose carved off left its front feet casting rays from cells that were gone, so it drove on.
+        let mut bodies = Bodies::new();
+        let low = living::tests::level(&mut bodies);
+        let id = living::tests::car(&mut bodies, low);
+        bodies.out.clear();
+        let b = bodies.list.iter().find(|b| b.id == id).unwrap();
+        let (point, normal) = (bodies.origin.told(local_to_world(b, [34.0, 5.0, 9.0])), turn(b.rot, [1.0, 0.0, 0.0]));
+        assert!(bodies.carve_plane(id, point, normal, 20.0) > 0);
+        let b = bodies.list.iter().find(|b| b.id == id).expect("the car lives on");
+        let live = b.live.as_ref().unwrap();
+        assert!(live.wheel_detached(2) && live.wheel_detached(3), "front wheels are gone: {:#06b}", live.detached_wheels);
+        assert!(!live.wheel_detached(0) && !live.wheel_detached(1), "rear wheels stay: {:#06b}", live.detached_wheels);
+        assert_eq!(records_of(&bodies.out, BROKE).len(), 0, "the car is not broken: it keeps its rider and its look");
+        assert!(has_born(&bodies.out, id));
+    }
+
+    #[test]
+    fn a_cut_keeps_a_crushed_hull_crushed() {
+        // #332: carving rebuilt the hull from its cells twice and lost whatever `crush_local` had taken.
+        let mut bodies = Bodies::new();
+        let low = living::tests::level(&mut bodies);
+        let id = living::tests::car(&mut bodies, low);
+        let idx = bodies.list.iter().position(|b| b.id == id).unwrap();
+        let (lo0, _) = bodies.list[idx].live.as_ref().unwrap().hull.as_ref().unwrap().bounds();
+        let hull = bodies.list[idx].live.as_mut().unwrap().hull.as_mut().unwrap();
+        assert!(hull.crush_local(lo0, [1.0, 0.0, 0.0], 4.0) > 3.9);
+        let (crushed, _) = hull.bounds();
+        // A cell or two off the roof: the outline along x is the same.
+        let b = &bodies.list[idx];
+        let top = bodies.origin.told(local_to_world(b, [20.0, 9.5, 9.0]));
+        assert!(bodies.carve_sphere(id, top, 1.0) > 0);
+        let b = bodies.list.iter().find(|b| b.id == id).unwrap();
+        let (lo, _) = b.live.as_ref().unwrap().hull.as_ref().unwrap().bounds();
+        assert!((lo[0] - crushed[0]).abs() < 0.2, "its crushed back stays crushed: {} against {} (uncrushed {})", lo[0], crushed[0], lo0[0]);
     }
 }

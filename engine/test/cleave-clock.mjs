@@ -1,7 +1,7 @@
 // The Cleave's clock and gesture (#332, page/cleave.ts), without a page: the GPU is a stand-in that answers every
 // call, since only `step`, the gesture and `postFx` are asked about here.
-//   - Reset or teleported during the strike (`clear`, main.ts on a reset): nothing is cut afterwards, and the picture
-//     goes back to plain (no circle, no focus, no seam).
+//   - Reset during the strike (`clear`, main.ts on a reset), or teleported (the eye jumps): nothing is cut afterwards,
+//     and the picture goes back to plain (no circle, no focus, no seam).
 //   - A hitch of 90 ms as the rings are due: the rings, the wind and the quake still come.
 //   - A flick: pressed, carried and let go between two frames, it cuts, from where the eye is.
 //
@@ -43,6 +43,22 @@ test('reset during the strike: nothing is cut after it, and the picture is plain
   assert.equal(out.focus, 0)
   assert.equal(out.seam.glow, 0)
   assert.equal(out.rings.age, 0)
+})
+
+test('teleported during the strike (no clear asked): nothing is cut at the old place, and the picture is plain again', async () => {
+  const c = await made()
+  c.step(1 / 60, view())
+  c.strike([100, 20, 50], left, right)
+  c.step(0.05, view())
+  // The eye is somewhere else by the next frame (a map jump, a dive in, a place chosen): 2 km away.
+  let cuts = 0
+  for (let i = 0; i < 60; i++) if (c.step(1 / 30, view([20100, 20, 50])).executeCut) cuts++
+  assert.equal(c.phase, 'idle', 'the strike is over once the eye has jumped')
+  assert.equal(cuts, 0, 'no cut is made at the old place')
+  const out = fx()
+  c.postFx(out)
+  assert.equal(out.circle, 0)
+  assert.equal(out.seam.glow, 0)
 })
 
 test('a 90 ms hitch as the rings are due still sends them out, with the wind and the quake', async () => {

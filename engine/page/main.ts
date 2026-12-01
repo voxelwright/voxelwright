@@ -2137,8 +2137,14 @@ async function main() {
       put()
       change(rows(runs, box))
     }
-    // Born first: a shard may be born and break again within the one answer.
-    for (const born of told.born) { moving.set(born.id, falling.add(born)); fell.pieces++; fell.cells += born.cells }
+    // Born first: a shard may be born and break again within the one answer. One born again under an id that is already
+    // drawn (a body cut, or charred by its fire, #332) replaces what was drawn: the old piece is let go, not left frozen.
+    for (const born of told.born) {
+      const was = moving.get(born.id)
+      if (was) was.destroy()
+      else { fell.pieces++; fell.cells += born.cells }
+      moving.set(born.id, falling.add(born))
+    }
     // How much a cut cut, for how hard it lands (cleave.ts `stats.much`), and whoever waits for it (`engine.cut`): all
     // it freed, though a wide building or a tower comes loose over later answers.
     if (answer.cleft) { if (cleave) cleave.stats.much = Math.min(1, Math.max(answer.cleftCells ?? 0, told.born.reduce((n, b) => n + b.cells, 0)) / 20000); for (const done of cleftWaiters.splice(0)) done() }

@@ -7,7 +7,7 @@
 //! Fire is part of what the solver holds (bodies.rs): it reads the same standing world and
 //! changes it the same way. Flames and smoke are the page's, drawn where this says cells burn.
 
-use crate::bodies::{Bodies, Body, FIRE, Map, Tier};
+use crate::bodies::{Bodies, Body, DUST, FIRE, Map, Tier};
 use crate::city;
 use crate::hash::hash3;
 use crate::kinds::{EARTH, GRASS, ROCK, WOOD, burns, grey, kind, material};
@@ -149,6 +149,8 @@ pub struct Fire {
     turn: u32,
     dynamic_turn: u32,
     rain_step: u32,
+    /// Cells of the world a burning body came to rest in, to be set alight once its cells are there (`keep_burning_at_rest`).
+    settled: Vec<[i32; 3]>,
     /// Cells burnt away since what they held was last asked about, and where the last of them was.
     burnt: usize,
     last: [i32; 3],
@@ -156,6 +158,11 @@ pub struct Fire {
 }
 
 impl Fire {
+    /// Everything alight: cells of the world, cells of moving bodies, and those of bodies just come to rest.
+    pub fn burning(&self) -> usize {
+        self.alight.len() + self.dynamic_cell_count() + self.settled.len()
+    }
+
     /// Total number of currently burning dynamic-body cells across all bodies.
     pub fn dynamic_cell_count(&self) -> usize {
         self.dynamic.iter().map(|b| b.cells.len()).sum()
@@ -169,6 +176,20 @@ impl Fire {
     /// Remove all burning state for a body that broke, settled, or despawned.
     pub fn remove_body(&mut self, body_id: u32) {
         self.dynamic.retain(|b| b.body_id != body_id);
+    }
+
+    /// Takes a body's burning cells (each with the turns of fuel it has left), leaving it unlit.
+    pub fn take_body(&mut self, body_id: u32) -> Option<Vec<([usize; 3], u8)>> {
+        let at = self.dynamic.iter().position(|b| b.body_id == body_id)?;
+        Some(self.dynamic.swap_remove(at).cells)
+    }
+
+    /// Sets a body's burning cells to `cells` (as `take_body` took them, moved to where they now are in it).
+    pub fn put_body(&mut self, body_id: u32, cells: Vec<([usize; 3], u8)>) {
+        self.dynamic.retain(|b| b.body_id != body_id);
+        if !cells.is_empty() {
+            self.dynamic.push(BodyFire { body_id, cells });
+        }
     }
 
     /// Ignites one local voxel on a dynamic body if its material can burn and it is not already alight.
@@ -624,8 +645,30 @@ impl Bodies {
         cells.iter().map(|&c| self.light(c, 0) as usize).sum()
     }
 
+    /// A body alight that comes to rest keeps burning (#334): each of its burning cells is the world's cell it now lies
+    /// in, set alight once `rest` has put its cells there (on the next `burn`). The one hook `rest` calls, first, while
+    /// the body still holds its fire; it reckons where the body lies as `rest` will, squared to the world's cells.
+    pub(crate) fn keep_burning_at_rest(&mut self, body: &Body) {
+        let Some(cells) = self.fire.take_body(body.id) else { return };
+        let (rot, square) = crate::bodies::squared(body.rot);
+        let mut pos = body.pos;
+        if square {
+            let lever = q_turn(rot, body.com);
+            pos = std::array::from_fn(|a| pos[a] + (pos[a] - lever[a]).round() - (pos[a] - lever[a]));
+        }
+        for (c, _) in cells {
+            let at = q_turn(rot, std::array::from_fn(|a| c[a] as f32 + 0.5 - body.com[a]));
+            self.fire.settled.push(self.origin.cell(std::array::from_fn(|a| pos[a] + at[a])));
+        }
+    }
+
     /// Moves the fire on by `dt` seconds, in whole turns. Tells the page where it burns.
     pub(crate) fn burn(&mut self, dt: f32) {
+        if !self.fire.settled.is_empty() {
+            for c in std::mem::take(&mut self.fire.settled) {
+                self.light(c, 0);
+            }
+        }
         if self.fire.alight.is_empty() && self.fire.dynamic_flames.is_empty() {
             self.fire.owed = 0.0;
             return;
@@ -636,8 +679,13 @@ impl Bodies {
             while self.fire.owed >= TICK {
                 self.fire.owed -= TICK;
                 self.fire.turn += 1;
-                if self.water.wet() > 0 {
-                    let _ = self.fire.extinguish_in_water(&self.water, None, 0.0);
+                // Water, the sea and rain put it out a turn at a time, whatever the frame rate (#334).
+                if self.sea_level.is_some() || self.water.wet() > 0 || self.rain_intensity > 0.0 {
+                    let steam = self.fire.extinguish_in_water(&self.water, self.sea_level, self.rain_intensity);
+                    let steam_kind = kind(crate::kinds::WATER, crate::kinds::WHITE) as u32;
+                    for p in steam {
+                        self.record(DUST, &[p[0].to_bits(), p[1].to_bits(), p[2].to_bits(), steam_kind, 3]);
+                    }
                 }
                 let turn = self.fire.turn;
                 let cap = self.fire_cap();

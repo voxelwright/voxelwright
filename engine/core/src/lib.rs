@@ -674,7 +674,7 @@ pub extern "C" fn bodies_ignite(x: i32, y: i32, z: i32, radius: i32) -> usize {
 /// How many cells are alight.
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_burning() -> usize {
-    INSTANCE.with_borrow_mut(|i| moving(i).fire.alight.len())
+    INSTANCE.with_borrow_mut(|i| moving(i).fire.burning())
 }
 
 /// What a cell of the world the solver moves in is made of, edits and all: 0 for air (kinds.rs for the rest).
