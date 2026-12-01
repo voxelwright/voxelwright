@@ -4739,6 +4739,128 @@ pub fn column_built(x: i32, z: i32) -> (i32, i32, Kind) {
     })
 }
 
+/// Fills an `n * n` grid of analytical Bay columns `(x0 + i * step, z0 + j * step)` for GPU rubble floor tiles (#332),
+/// borrowing `PACKS`, `BRIDGES` and `HEROES` once per tile and building zero 64³ sectors.
+pub(crate) fn rubble_tile_cols(x0: i32, z0: i32, step: i32, n: usize, out: &mut [crate::RubbleCol]) {
+    let x1 = x0 + (n.saturating_sub(1) as i32) * step;
+    let z1 = z0 + (n.saturating_sub(1) as i32) * step;
+    let has_bridges = BRIDGES.with_borrow(|br| {
+        let (segs, piers) = br.for_box(x0, z0, x1 + 1, z1 + 1);
+        !segs.is_empty() || !piers.is_empty()
+    });
+    let has_heroes = LANDMARKS.get()
+        && HEROES.with_borrow(|all| all.iter().any(|h| h.high[0] >= x0 && h.low[0] <= x1 && h.high[1] >= z0 && h.low[1] <= z1));
+    PACKS.with_borrow(|packs| {
+        for j in 0..n {
+            let z = z0 + (j as i32) * step;
+            let row = j * n;
+            for i in 0..n {
+                let x = x0 + (i as i32) * step;
+                let mut col = crate::RubbleCol {
+                    ground_top: BED + 1,
+                    ground_kind: kind(SAND, OWN),
+                    build_lo: 0,
+                    build_hi: 0,
+                    build_kind: 0,
+                    deck_lo: 0,
+                    deck_hi: 0,
+                };
+                if let Some(p) = pick(packs, x, z, 1) {
+                    let g = p.ground(x, z);
+                    let (mut kerb, mut gk) = (0i32, kind(ASPHALT, OWN));
+                    if let Some(here) = p.cell(x, z) {
+                        let cls = p.class[here] & 7;
+                        if cls == PAVEMENT {
+                            kerb = 1;
+                            gk = kind(CONCRETE, grey(3));
+                        } else if cls == GRASS_HERE {
+                            gk = kind(GRASS, OWN);
+                        } else if cls == WATER_HERE {
+                            gk = kind(SAND, OWN);
+                        }
+                    }
+                    col.ground_top = g + 1 + kerb;
+                    col.ground_kind = gk;
+                    match p.building_idx(x, z) {
+                        Some((bi, probe)) if probe.inside && !p.in_skybridge(bi, x as f32 + 0.5, z as f32 + 0.5, 0.0) => {
+                            let b = &p.buildings[bi];
+                            let mut roof = p.roof_raster(b, x, z);
+                            if probe.looks & 128 != 0 && probe.far < 15.0 {
+                                let eave = (probe.looks >> 8) as i16 as i32;
+                                roof = roof.max(eave + 3);
+                            }
+                            let top = roof.max(g + 22);
+                            col.build_lo = g;
+                            col.build_hi = top + 1;
+                            col.build_kind = b.wall;
+                        }
+                        _ => {
+                            if let Some(here) = p.cell(x, z) {
+                                if p.class[here] & BUILT != 0 {
+                                    if let Some(roof) = p.top(x, z) {
+                                        if roof > g {
+                                            let w = match p.walls.get(here) {
+                                                Some(&w) if w != 0 => w as Kind,
+                                                _ => kind(PLASTER, OWN),
+                                            };
+                                            col.build_lo = g;
+                                            col.build_hi = roof + 1;
+                                            col.build_kind = w;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if has_bridges {
+                        let cb = BRIDGES.with_borrow(|b| b.eval_point(x as f32 + 0.5, z as f32 + 0.5, 1));
+                        for di in 0..cb.deck_n as usize {
+                            if let Some(d) = cb.decks[di] {
+                                let hi = d.top_solid(g) + 1;
+                                if hi > col.deck_hi {
+                                    col.deck_lo = d.soffit;
+                                    col.deck_hi = hi;
+                                }
+                            }
+                        }
+                        for pi in 0..cb.pier_n as usize {
+                            if let Some(pr) = cb.piers[pi] {
+                                if pr.y_top + 1 > col.build_hi {
+                                    col.build_lo = if col.build_lo < col.build_hi { col.build_lo.min(pr.y_bot) } else { pr.y_bot };
+                                    col.build_hi = pr.y_top + 1;
+                                    col.build_kind = kind(CONCRETE, grey(5));
+                                }
+                            }
+                        }
+                    }
+                    if has_heroes {
+                        let (heroes, hero_n) = heroes_at(x, z, 1);
+                        if hero_n > 0 {
+                            if let Some(tg) = tread_ground(&heroes[..hero_n as usize]) {
+                                col.ground_top = (tg + 0.5).floor() as i32 + 1;
+                            }
+                            for slot in heroes.iter().take(hero_n as usize) {
+                                if let Some((h, _, _)) = slot {
+                                    if let Some(r) = heroes::reach(h.sort) {
+                                        let hi = h.at[1] + (r[4] * 10.0) as i32 + 1;
+                                        let lo = h.at[1] + (r[1] * 10.0) as i32;
+                                        if hi > col.build_hi {
+                                            col.build_lo = lo;
+                                            col.build_hi = hi;
+                                            col.build_kind = kind(CONCRETE, WHITE);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                out[row + i] = col;
+            }
+        }
+    });
+}
+
 /// Which sectors of a column of sectors are worth making: below the first is all earth, above the last all air.
 pub fn span(sx: i32, sz: i32, lod: u32) -> (i32, i32) {
     let size = (SIDE as i32) << lod;
