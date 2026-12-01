@@ -633,11 +633,11 @@ impl Live {
 
     /// Effective surface grip multiplier: 1.0 dry asphalt/paved, 0.78 wet rain, 0.64 off-road grass/earth/sand.
     /// Uses fast O(1) `city::top` cached per 4-cell tile (never sector-building `Ground::kind`), or an explicit override.
-    fn surface_factor(&mut self, b: &Body) -> f32 {
+    fn surface_factor(&mut self, b: &Body, o: Origin) -> f32 {
         if self.surface_grip > 0.0 {
             return self.surface_grip.clamp(0.3, 1.5);
         }
-        let (ix, iz) = (b.pos[0].floor() as i32, b.pos[2].floor() as i32);
+        let [ix, _, iz] = o.cell(b.pos);
         let cell = [ix >> 2, iz >> 2];
         if cell != self.surf_cell {
             self.surf_cell = cell;
@@ -690,12 +690,12 @@ fn kick(b: &mut Body, r: V, j: V) {
 }
 
 /// How far along a line from `p` the standing world begins, within `reach`: none if it does not.
-pub(super) fn ray(ground: &mut Ground, p: V, way: V, reach: f32) -> Option<f32> {
+pub(super) fn ray(ground: &mut Ground, o: Origin, p: V, way: V, reach: f32) -> Option<f32> {
     let steps = (reach * 4.0).ceil() as i32;
     for k in 0..=steps {
         let s = (k as f32 * 0.25).min(reach);
         let q = add(p, scale(way, s));
-        let cell = [q[0].floor() as i32, q[1].floor() as i32, q[2].floor() as i32];
+        let cell = o.cell(q);
         if ground.solid(cell[0], cell[1], cell[2]) {
             // Going mostly down, it is the top of that cell that was met, wherever between two tries.
             if way[1] < -0.5 && k > 0 {
@@ -713,7 +713,7 @@ pub(super) fn ray(ground: &mut Ground, p: V, way: V, reach: f32) -> Option<f32> 
 impl Live {
     /// One step of the motor on its body: the feet carry and grip, it is driven as it was told, kept upright if it
     /// is that sort of thing, and held in the air if it flies.
-    fn step(&mut self, b: &mut Body, ground: &mut Ground, h: f32) {
+    fn step(&mut self, b: &mut Body, ground: &mut Ground, o: Origin, h: f32) {
         // What it found last step turns its frame a quarter turn about its own right: a face ahead becomes its
         // floor, or the face round the edge it walked over does. Long with no floor, it is as it was set again.
         let round = self.turning < 0;
@@ -729,7 +729,7 @@ impl Live {
         } else if self.cling && self.lost > 0.6 && self.frame != self.base {
             self.frame = self.base;
         }
-        let Some(q) = self.frame else { return self.inner(b, ground, h, None) };
+        let Some(q) = self.frame else { return self.inner(b, ground, o, h, None) };
         // The world's pull (which the solver gives everything after this) is taken off, and its own is given in its
         // own frame: there the body's speed, spin and turn are as if its down were the world's.
         let back = [-q[0], -q[1], -q[2], q[3]];
@@ -744,11 +744,11 @@ impl Live {
             let on = dot(b.vel, ahead);
             b.vel = add(b.vel, scale(ahead, (self.top * 0.4 - on).max(0.0)));
         }
-        self.inner(b, ground, h, Some(q));
+        self.inner(b, ground, o, h, Some(q));
         (b.vel, b.spin, b.rot) = (turn(q, b.vel), turn(q, b.spin), qmul(q, b.rot));
     }
 
-    fn inner(&mut self, b: &mut Body, ground: &mut Ground, h: f32, frame: Option<Q>) {
+    fn inner(&mut self, b: &mut Body, ground: &mut Ground, o: Origin, h: f32, frame: Option<Q>) {
         // Out of its own frame into the world's: for where a ray starts and which way it goes.
         let w = |v: V| frame.map_or(v, |q| turn(q, v));
         self.heard += h;
@@ -800,7 +800,7 @@ impl Live {
         // For what rolls and does not fly, `rise > 0` is the handbrake (Space / touch Drift): unlocks the rear to drift.
         let handbrake = if rolling && !flies { rise.clamp(0.0, 1.0) } else { 0.0 };
         let boost_req = rolling && !flies && told && self.boost_ask;
-        let surf = if rolling { self.surface_factor(b) } else { 1.0 };
+        let surf = if rolling { self.surface_factor(b, o) } else { 1.0 };
         // Handling archetypes derived from motor stats: high-speed sports cars get sharper turn-in & playful
         // power-oversteer; heavy long-wheelbase buses/trucks get planted low-roll weight & stronger momentum.
         let sport = if rolling {
@@ -920,7 +920,7 @@ impl Live {
                 continue;
             }
             let r = turn(b.rot, sub(foot.at, b.com));
-            let far = ray(ground, add(b.pos, w(r)), w(down), foot.reach);
+            let far = ray(ground, o, add(b.pos, w(r)), w(down), foot.reach);
             let Some(far) = far else {
                 foot.pressed += (0.0 - foot.pressed) * (h * 30.0).min(1.0);
                 foot.road = f32::NAN;
@@ -1223,7 +1223,7 @@ impl Live {
                 // The ground under its middle, or under its bow if that is nearer: a long hull met a rising beach with
                 // its bow while its middle was still well clear, and dug in.
                 let bow = add(b.pos, w(scale([self.heading.cos(), 0.0, self.heading.sin()], b.radius * 0.7 * if go < 0.0 { -1.0 } else { 1.0 })));
-                let land = match (ray(ground, b.pos, w([0.0, -1.0, 0.0]), reach), ray(ground, bow, w([0.0, -1.0, 0.0]), reach)) { (Some(m), Some(f)) => Some(m.min(f)), (m, f) => m.or(f) };
+                let land = match (ray(ground, o, b.pos, w([0.0, -1.0, 0.0]), reach), ray(ground, o, bow, w([0.0, -1.0, 0.0]), reach)) { (Some(m), Some(f)) => Some(m.min(f)), (m, f) => m.or(f) };
                 let far = if frame.is_none() && sea >= 0.0 && sea <= reach { Some(land.map_or(sea, |l| l.min(sea))) } else { land };
                 if let Some(far) = far {
                     climb = ((self.hover + under - far) * 4.0).clamp(-fastest, fastest);
@@ -1247,7 +1247,7 @@ impl Live {
         if legs && self.climb > 0.0 && go > 0.0 && !(flies && self.aloft) {
             let reach = b.radius.min(4.0) + 2.5;
             let low = add(b.pos, w(scale(down, b.com[1] + 2.0)));
-            let wall = ray(ground, b.pos, w(ahead), reach).is_some() || ray(ground, low, w(ahead), reach).is_some();
+            let wall = ray(ground, o, b.pos, w(ahead), reach).is_some() || ray(ground, o, low, w(ahead), reach).is_some();
             if self.on > 0 && self.climbing.is_none_or(|from| b.pos[1] < from) {
                 self.climbing = Some(b.pos[1]);
             }
@@ -1271,9 +1271,9 @@ impl Live {
         if legs && self.cling && go > 0.0 && !(flies && self.aloft) {
             let under = b.com[1] + 4.0;
             let reach = b.radius.min(4.0) + 1.5;
-            if self.on > 0 && ray(ground, b.pos, w(ahead), reach).is_some() {
+            if self.on > 0 && ray(ground, o, b.pos, w(ahead), reach).is_some() {
                 self.turning = 1;
-            } else if ray(ground, b.pos, w(ahead), reach + 4.0).is_none() && ray(ground, add(b.pos, w([0.0, -under + 3.0, 0.0])), w(ahead), reach + 1.0).is_some() {
+            } else if ray(ground, o, b.pos, w(ahead), reach + 4.0).is_none() && ray(ground, o, add(b.pos, w([0.0, -under + 3.0, 0.0])), w(ahead), reach + 1.0).is_some() {
                 // Something in its way that is lower than its middle (a sill, a lintel, a kerb too high to step):
                 // it goes over it, as one who climbs goes up a wall, and its floor stays its floor.
                 // Up no faster than it needs and on at its pace: thrown up off a wall it lost the wall and fell.
@@ -1282,7 +1282,7 @@ impl Live {
                 self.lost = 0.0;
             } else if self.on == 0 && (0.0..0.25).contains(&self.lost) {
                 let from = add(b.pos, w(add(scale(ahead, 5.0), [0.0, -under - 2.0, 0.0])));
-                if ray(ground, from, w(scale(ahead, -1.0)), 9.0).is_some_and(|far| far > 0.0) {
+                if ray(ground, o, from, w(scale(ahead, -1.0)), 9.0).is_some_and(|far| far > 0.0) {
                     self.turning = -1;
                 }
             }
@@ -1345,7 +1345,7 @@ impl Bodies {
                 continue;
             }
             let Some(mut live) = self.list[i].live.take() else { continue };
-            live.step(&mut self.list[i], &mut self.ground, h);
+            live.step(&mut self.list[i], &mut self.ground, self.origin, h);
             live.was = self.list[i].vel;
             self.list[i].live = Some(live);
         }
@@ -1368,8 +1368,9 @@ impl Bodies {
 
     /// Wakes every sleeper whose reach touches a box of the world that has changed.
     pub(super) fn stir(&mut self, lo: [i32; 3], hi: [i32; 3]) {
+        let (lo, hi) = (self.origin.corner(lo), self.origin.corner(hi));
         for b in &mut self.list {
-            if b.asleep && (0..3).all(|a| b.pos[a] + b.radius + 2.0 >= lo[a] as f32 && b.pos[a] - b.radius - 2.0 <= hi[a] as f32) {
+            if b.asleep && (0..3).all(|a| b.pos[a] + b.radius + 2.0 >= lo[a] && b.pos[a] - b.radius - 2.0 <= hi[a]) {
                 b.asleep = false;
             }
         }
@@ -1383,7 +1384,7 @@ impl Bodies {
 
     /// A blast's push on the living things near it: thrown as what it loosens is, and one that it reaches is broken.
     pub(super) fn shove(&mut self, at: [i32; 3], radius: i32) {
-        let centre = [at[0] as f32, at[1] as f32, at[2] as f32];
+        let centre = self.origin.corner(at);
         let r = radius as f32;
         for b in &mut self.list {
             let away = sub(b.pos, centre);
@@ -1411,6 +1412,7 @@ impl Bodies {
         if cells.len() != size[0] * size[1] * size[2] || cells.iter().all(|&k| k == 0) || size.iter().any(|&s| s > 96) {
             return 0;
         }
+        self.aim(low);
         if take {
             let mut runs: Vec<Run> = Vec::new();
             for y in 0..size[1] {
@@ -1428,7 +1430,7 @@ impl Bodies {
             }
             self.change(runs);
         }
-        let mut body = Body::new(self.next, cells, size, low);
+        let mut body = Body::new(self.next, cells, size, low).seat(self.origin);
         self.next += 1;
         let mut live = Live::new();
         live.heading = 0.0;
@@ -1535,7 +1537,7 @@ impl Bodies {
             src.born[1] + lo[1] as i32,
             src.born[2] + lo[2] as i32,
         ];
-        let mut body = Body::new(self.next, grid, size, born);
+        let mut body = Body::new(self.next, grid, size, born).seat(self.origin);
         self.next += 1;
         body.pos = part.world_pos;
         body.rot = part.rot;
@@ -1594,6 +1596,7 @@ impl Bodies {
         if !(long > 0.5 && long < 2.0) || pos.iter().any(|v| !v.is_finite()) {
             return false;
         }
+        let pos = self.origin.heard(pos);
         let Some(b) = self.living(id) else { return false };
         (b.pos, b.rot, b.vel, b.spin, b.asleep) = (pos, rot.map(|v| v / long), [0.0; 3], [0.0; 3], false);
         if b.live.as_ref().unwrap().ghost {
@@ -1627,7 +1630,8 @@ impl Bodies {
         if size.iter().any(|&s| s == 0 || s > 32) {
             return 0;
         }
-        let mut body = Body::new(self.next, vec![crate::kinds::kind(crate::kinds::WOOD, crate::kinds::OWN); size[0] * size[1] * size[2]], size, low);
+        self.aim(low);
+        let mut body = Body::new(self.next, vec![crate::kinds::kind(crate::kinds::WOOD, crate::kinds::OWN); size[0] * size[1] * size[2]], size, low).seat(self.origin);
         self.next += 1;
         let mut live = Live::new();
         live.figure = true;
@@ -1647,7 +1651,8 @@ impl Bodies {
         if size.iter().any(|&s| s == 0 || s > 32) {
             return 0;
         }
-        let mut body = Body::new(self.next, vec![crate::kinds::kind(crate::kinds::WOOD, crate::kinds::OWN); size[0] * size[1] * size[2]], size, low);
+        self.aim(low);
+        let mut body = Body::new(self.next, vec![crate::kinds::kind(crate::kinds::WOOD, crate::kinds::OWN); size[0] * size[1] * size[2]], size, low).seat(self.origin);
         self.next += 1;
         let mut live = Live::new();
         (live.figure, live.ghost) = (true, true);
@@ -1803,7 +1808,8 @@ impl Bodies {
     /// The cell of the standing world that a touch at `p`, pushed out along `n`, was against: a little back into
     /// it, for the touch has been eased out by now, and not far, for a thin wall is soon passed.
     pub(super) fn met(&mut self, p: V, n: V) -> Option<[i32; 3]> {
-        [0.3, 0.0, 0.6, 1.0].into_iter().map(|deep| sub(p, scale(n, deep)).map(|v| v.floor() as i32)).find(|c| self.ground.solid(c[0], c[1], c[2]))
+        let o = self.origin;
+        [0.3, 0.0, 0.6, 1.0].into_iter().map(|deep| o.cell(sub(p, scale(n, deep)))).find(|c| self.ground.solid(c[0], c[1], c[2]))
     }
 
     /// Marks the meetings of this step that a thing was in as ones that broke something.
@@ -1848,7 +1854,8 @@ impl Bodies {
         let mut struck = std::mem::take(&mut self.struck);
         struck.sort_unstable_by(|x, y| y.push.total_cmp(&x.push));
         for s in struck.iter().take(STRUCK_MOST) {
-            self.record(STRUCK, &[s.a, s.b, s.at[0].to_bits(), s.at[1].to_bits(), s.at[2].to_bits(), s.speed.to_bits(), s.push.to_bits(), s.kinds[0] as u32, s.kinds[1] as u32, s.flags]);
+            let at = self.origin.words(s.at);
+            self.record(STRUCK, &[s.a, s.b, at[0], at[1], at[2], s.speed.to_bits(), s.push.to_bits(), s.kinds[0] as u32, s.kinds[1] as u32, s.flags]);
         }
     }
 }

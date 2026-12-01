@@ -18,6 +18,16 @@ In frame `10n4250` (`engine/core/src/bay.rs`, `engine/page/bay.ts`), `1 cell = 1
 | **All of SF `z`** (`615k..765k`, arrive `664,022.6`) | `664,022.6` | `[2¹⁹, 2²⁰)` | **`0.0625`** | **`6.25`** | **`3.75` cells/s (`0.375 m/s`)** | **`7.50` cells/s (`0.750 m/s`)** |
 | `?bay=earth` frame `z` max (250 km) | `2,500,000` | `[2²¹, 2²²)` | `0.25` | `25.0` | `15.0` cells/s (`1.50 m/s`) | `30.0` cells/s (`3.00 m/s`) |
 
+### What #321 changed (December 1, 2026)
+
+`Bodies` no longer keeps the places it steps in world cells. `Origin` (`engine/core/src/bodies.rs`) is one whole cell of the world along x and z; body positions, joints' holds on the world, ragdoll bones, Cleave hangs and capture orbits are `f32` offsets from it, and `advance` moves it to the middle of what is awake when that is more than `NEAR` (512 cells) away. Within about 1,000 cells of the origin 1 ULP is at most `6.1e-5` cells. Check a claim below against the code before repeating it:
+
+- Failure mode 1 (stall in the body integrator) and the contact-slop part of 3 no longer apply to bodies inside `Bodies`. The test is `slow_things_move_as_far_in_san_francisco_as_at_the_first_cell`.
+- Failure mode 2: `Ragdoll` and `DetachedLimb` are stepped by `Bodies` in the origin's frame, so their position differences are small numbers. `ragdoll.rs` itself is unchanged, and a ragdoll stepped on its own in world cells still has the fault.
+- Still in world cells as `f32`, and as coarse as the table says: shots and shockwaves (`ballistics.rs`), beams (`beams.rs`), fire on bodies (`fire.rs`), the Cleave's sheets, melee weapons (`melee_ffi.rs`), sports (`sports.rs`, #317), every place in the words the core writes (`told.ts`), and the page's own drawing of pieces (`pieces.ts` subtracts the eye from the place in `f32`).
+- One origin serves a whole solver. With things awake far apart (a world process with players across the city), each is as coarse as its distance from the middle makes it.
+- Heights are not rebased.
+
 ### Concrete failure modes at San Francisco coordinates
 
 1. **Slow-motion stall in semi-implicit Euler:** At `z = 664,022.625_f32`, adding `3.7 / 120.0 = 0.03083` rounds straight back to `664,022.625_f32`. Any `z` motion slower than `3.75` cells/s (`1.35 km/h`) cannot move a body at 120 Hz; `STILL_SPEED = 4.0` cells/s (`bodies.rs:54`) sits just barely above this cliff. At `?bay=earth` (`z = 2.5M`), walking speed (`~15` cells/s) stalls completely.

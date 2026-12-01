@@ -71,6 +71,10 @@ const HARD: f32 = 8000.0;
 const FAR_FROM: i32 = 12;
 const FAR_AFTER: f32 = 0.25;
 
+/// How far what is awake may be from where places are counted from (`Origin`), in cells, before they are counted
+/// from nearer: within it and a little past, a place holds a ten-thousandth of a cell.
+const NEAR: f32 = 512.0;
+
 type V = [f32; 3];
 type Q = [f32; 4];
 
@@ -96,6 +100,59 @@ fn turn(q: Q, v: V) -> V {
 #[inline]
 fn back(q: Q, v: V) -> V { turn([-q[0], -q[1], -q[2], q[3]], v) }
 fn mul(m: &[V; 3], v: V) -> V { [dot(m[0], v), dot(m[1], v), dot(m[2], v)] }
+
+/// Where what moves is counted from (#321): a whole cell of the world, along x and z. The places a `Bodies` steps
+/// (a body's middle, a joint's hold on the world, a ragdoll's bones, what is hung or held) are kept as `f32`s so far
+/// from this cell, and every cell it keeps as whole numbers is a cell of the world. Counted from the world's first cell, a place in San
+/// Francisco, half a million cells out, held a sixteenth of a cell and no finer: a step of anything slower than 3.75
+/// cells a second was rounded away. The origin is kept near what is awake (`Bodies::recentre`), so a place holds a
+/// ten-thousandth of a cell wherever the city is. Heights are small and are counted as they are.
+///
+/// What is not stepped slowly keeps the world's own cells in its `f32`s, as coarse as they are out there: shots and
+/// shockwaves (ballistics.rs), beams (beams.rs), the fire on bodies (fire.rs) and the Cleave's sheets. Where one of
+/// those meets a body, the body's place is `told` to it and the place it answers with is `heard`.
+///
+/// Its calls are the only way between the two: a place is never added to the origin's cell as an `f32`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Origin {
+    pub x: i32,
+    pub z: i32,
+}
+
+impl Origin {
+    /// The cell of the world a place is in.
+    #[inline]
+    pub fn cell(self, p: V) -> [i32; 3] { self.out([p[0].floor() as i32, p[1].floor() as i32, p[2].floor() as i32]) }
+    /// A cell counted from the origin, as a cell of the world; and back.
+    #[inline]
+    pub fn out(self, c: [i32; 3]) -> [i32; 3] { [c[0].wrapping_add(self.x), c[1], c[2].wrapping_add(self.z)] }
+    #[inline]
+    pub fn within(self, c: [i32; 3]) -> [i32; 3] { [c[0].wrapping_sub(self.x), c[1], c[2].wrapping_sub(self.z)] }
+    /// The low corner of a cell of the world, as a place; and its middle.
+    #[inline]
+    pub fn corner(self, c: [i32; 3]) -> V { let c = self.within(c); [c[0] as f32, c[1] as f32, c[2] as f32] }
+    #[inline]
+    pub fn middle(self, c: [i32; 3]) -> V { add(self.corner(c), [0.5; 3]) }
+    /// A place in the world's own cells, to all the places an `f64` holds; and back.
+    #[inline]
+    pub fn world(self, p: V) -> [f64; 3] { [p[0] as f64 + self.x as f64, p[1] as f64, p[2] as f64 + self.z as f64] }
+    #[inline]
+    pub fn local(self, p: [f64; 3]) -> V { [(p[0] - self.x as f64) as f32, p[1] as f32, (p[2] - self.z as f64) as f32] }
+    /// A place as whoever is outside the solver says it and hears it: the world's cells in an `f32`, which is what the
+    /// words hold (told.ts). It is as coarse out there as it ever was; nothing is worked out from it in here.
+    #[inline]
+    pub fn told(self, p: V) -> V { self.world(p).map(|v| v as f32) }
+    #[inline]
+    pub fn heard(self, p: V) -> V { self.local(p.map(|v| v as f64)) }
+    /// The same as the words hold it.
+    #[inline]
+    pub fn words(self, p: V) -> [u32; 3] { self.told(p).map(f32::to_bits) }
+    /// Where a body is, as the words hold it: its id, its middle of mass and its turn.
+    fn placed(self, b: &Body) -> [u32; 8] {
+        let (p, q) = (self.words(b.pos), b.rot.map(f32::to_bits));
+        [b.id, p[0], p[1], p[2], q[0], q[1], q[2], q[3]]
+    }
+}
 
 /// A hasher for sector places: the standard one is safe against strangers, which these keys are not.
 #[derive(Default, Clone, Copy)]
@@ -502,11 +559,11 @@ impl Ground {
         }
     }
 
-    fn pin_body_sectors(&mut self, bodies: &[Body]) {
+    fn pin_body_sectors(&mut self, bodies: &[Body], origin: Origin) {
         self.pinned_body_sectors.clear();
         let s = SIDE as i32;
         for b in bodies {
-            let aabb = b.world_aabb();
+            let aabb = b.aabb();
             if !(aabb.min[0].is_finite()
                 && aabb.min[1].is_finite()
                 && aabb.min[2].is_finite()
@@ -516,13 +573,14 @@ impl Ground {
             {
                 continue;
             }
-            let sx0 = (aabb.min[0].floor() as i32 - 1).div_euclid(s);
-            let sx1 = (aabb.max[0].ceil() as i32 + 1).div_euclid(s);
+            let (lo, hi) = (origin.cell(aabb.min), origin.cell(aabb.max));
+            let sx0 = (lo[0] - 1).div_euclid(s);
+            let sx1 = (hi[0] + 2).div_euclid(s);
             // Include 16 cells (1.6 m) below each body so wheel suspension rays and landing footing stay pinned.
-            let sy0 = (aabb.min[1].floor() as i32 - 16).div_euclid(s);
-            let sy1 = (aabb.max[1].ceil() as i32 + 1).div_euclid(s);
-            let sz0 = (aabb.min[2].floor() as i32 - 1).div_euclid(s);
-            let sz1 = (aabb.max[2].ceil() as i32 + 1).div_euclid(s);
+            let sy0 = (lo[1] - 16).div_euclid(s);
+            let sy1 = (hi[1] + 2).div_euclid(s);
+            let sz0 = (lo[2] - 1).div_euclid(s);
+            let sz1 = (hi[2] + 2).div_euclid(s);
             let vol = (sx1 as i64 - sx0 as i64 + 1)
                 .saturating_mul(sy1 as i64 - sy0 as i64 + 1)
                 .saturating_mul(sz1 as i64 - sz0 as i64 + 1);
@@ -2607,7 +2665,7 @@ pub struct Body {
     pub com: V,
     /// What resists its turning, inverted, in its own axes.
     pub(crate) inv_inertia: [V; 3],
-    /// Where its middle of mass is in the world, and how it is turned.
+    /// Where its middle of mass is, counted from the `Origin` of the `Bodies` it is in, and how it is turned.
     pub pos: V,
     pub rot: Q,
     pub vel: V,
@@ -2683,7 +2741,8 @@ impl Body {
         knock > tough * 1.2 || self.wear >= 1.0
     }
 
-    /// A body from a box of cells whose low corner is at `low` in the world.
+    /// A body from a box of cells whose low corner is at `low` in the world, placed as counted from the world's first
+    /// cell: `seat` counts it from another.
     /// Single-pass mass, CoM, dominant material, and inertia via the Parallel Axis Theorem.
     pub fn new(id: u32, cells: Vec<Kind>, size: [usize; 3], low: [i32; 3]) -> Body {
         let mut b = Body {
@@ -2810,6 +2869,12 @@ impl Body {
     }
 
     #[inline]
+    /// Puts it where it was born, counted from `origin`.
+    pub(crate) fn seat(mut self, origin: Origin) -> Body {
+        self.pos = add(origin.corner(self.born), self.com);
+        self
+    }
+
     fn turn_resist(&self, v: V) -> V {
         turn(self.rot, mul(&self.inv_inertia, back(self.rot, v)))
     }
@@ -2818,7 +2883,7 @@ impl Body {
     #[inline]
     fn speed_at(&self, r: V) -> V { add(self.vel, cross(self.spin, r)) }
 
-    /// A point of the world as the body's own cell, if it is in one.
+    /// A place (counted as the body's is) as the body's own cell, if it is in one.
     #[inline]
     fn cell_at(&self, world: V) -> ([i32; 3], V) {
         let q = add(back(self.rot, sub(world, self.pos)), self.com);
@@ -2836,9 +2901,10 @@ impl Body {
             && !(brittle(self.stuff) && self.count < MASONRY_POUR_THRESHOLD)
     }
 
-    /// Conservative world-space AABB enclosing every solid cell and hull point of this oriented body.
+    /// Conservative AABB enclosing every solid cell and hull point of this oriented body, counted as its
+    /// place is.
     #[inline]
-    pub fn world_aabb(&self) -> Aabb {
+    pub fn aabb(&self) -> Aabb {
         let half = [self.size[0] as f32 * 0.5, self.size[1] as f32 * 0.5, self.size[2] as f32 * 0.5];
         let local_mid = [half[0] - self.com[0], half[1] - self.com[1], half[2] - self.com[2]];
         let mid = add(self.pos, turn(self.rot, local_mid));
@@ -2957,7 +3023,7 @@ fn decode_ragdoll_target(target_id: u32) -> Option<(u32, crate::ragdoll::BoneId)
 }
 
 #[inline]
-fn pack_pose_words(id: u32, ragdoll: &crate::ragdoll::Ragdoll) -> [u32; 18] {
+fn pack_pose_words(id: u32, ragdoll: &crate::ragdoll::Ragdoll, origin: Origin) -> [u32; 18] {
     let bytes = ragdoll.pack_pose();
     let mut padded = [0u8; 68];
     padded[..crate::ragdoll::POSE_WIRE_BYTES].copy_from_slice(&bytes);
@@ -2967,6 +3033,8 @@ fn pack_pose_words(id: u32, ragdoll: &crate::ragdoll::Ragdoll) -> [u32; 18] {
         let o = k * 4;
         words[1 + k] = u32::from_le_bytes([padded[o], padded[o + 1], padded[o + 2], padded[o + 3]]);
     }
+    // The pose begins with where the pelvis is (ragdoll.rs `pack_pose`): told as the world's cells.
+    words[1..4].copy_from_slice(&origin.words(ragdoll.bones[crate::ragdoll::BoneId::Pelvis.index()].pos));
     words
 }
 
@@ -3163,6 +3231,14 @@ pub struct ActiveRagdoll {
 
 pub struct Bodies {
     pub ground: Ground,
+    /// Where every place kept here is counted from (#321): moved by `recentre` and `aim`, between steps.
+    pub origin: Origin,
+    /// Whether a step is being taken: the origin stays where it is until it is done.
+    stepping: bool,
+    /// Whether the origin is left where it is, whatever is awake (`recentre_on` still moves it). So it is in this
+    /// crate's own tests unless one says otherwise: they put bodies at places and read them back as raw numbers,
+    /// counted from the world's first cell.
+    pub fixed: bool,
     pub list: Vec<Body>,
     next: u32,
     pub out: Vec<u32>,
@@ -3310,6 +3386,9 @@ impl Bodies {
     pub fn new() -> Self {
         Bodies {
             ground: Ground::new(),
+            origin: Origin::default(),
+            stepping: false,
+            fixed: cfg!(test),
             list: Vec::new(),
             next: 1,
             out: Vec::new(),
@@ -3399,7 +3478,7 @@ impl Bodies {
     pub fn rebuild_broadphase(&mut self) {
         self.broadphase.clear();
         for (i, b) in self.list.iter().enumerate() {
-            self.broadphase.insert(i, b.world_aabb());
+            self.broadphase.insert(i, b.aabb());
         }
         self.broadphase.rebuild();
         self.broadphase_stale = false;
@@ -3409,7 +3488,7 @@ impl Bodies {
     fn rebuild_broadphase_hash(&mut self) {
         self.broadphase.clear_hash_only();
         for (i, b) in self.list.iter().enumerate() {
-            self.broadphase.insert_hash_only(i, b.world_aabb());
+            self.broadphase.insert_hash_only(i, b.aabb());
         }
         self.broadphase.rebuild_hash();
     }
@@ -3421,7 +3500,7 @@ impl Bodies {
         } else {
             out.clear();
             for (i, b) in self.list.iter().enumerate() {
-                if b.world_aabb().intersects(&aabb) {
+                if b.aabb().intersects(&aabb) {
                     out.push(i);
                 }
             }
@@ -3435,7 +3514,7 @@ impl Bodies {
         } else {
             out.clear();
             for (i, b) in self.list.iter().enumerate() {
-                if b.world_aabb().ray_hit(origin, inv_dir, max_t).is_some() {
+                if b.aabb().ray_hit(origin, inv_dir, max_t).is_some() {
                     out.push(i);
                 }
             }
@@ -3482,7 +3561,14 @@ impl Bodies {
         }
     }
 
-    /// Wakes every sleeping body intersecting `[lo, hi]` and immediately wakes each hit body's entire sleeping island.
+    /// Wakes what sleeps within `pad` cells of a box of the world's cells (`lo` to `hi`, the high corner outside).
+    pub fn wake_in_cells(&mut self, lo: [i32; 3], hi: [i32; 3], pad: i32) {
+        let o = self.origin;
+        self.wake_in_aabb(o.corner(lo.map(|v| v.saturating_sub(pad))), o.corner(hi.map(|v| v.saturating_add(pad))));
+    }
+
+    /// Wakes every sleeping body intersecting `[lo, hi]` (places, counted as the bodies' are) and immediately wakes
+    /// each hit body's entire sleeping island.
     pub fn wake_in_aabb(&mut self, lo: [f32; 3], hi: [f32; 3]) {
         if self.list.is_empty() || !self.list.iter().any(|b| b.asleep || b.island_id != 0) {
             return;
@@ -3522,7 +3608,7 @@ impl Bodies {
             let (Some(&ia), Some(&ib)) = (id_to_idx.get(&id_a), id_to_idx.get(&id_b)) else {
                 return false;
             };
-            list[ia].world_aabb().expand(1.0).intersects(&list[ib].world_aabb())
+            list[ia].aabb().expand(1.0).intersects(&list[ib].aabb())
         });
         self.islands.reset(n);
         for &(id_a, id_b) in self.recent_contacts.keys() {
@@ -3605,6 +3691,79 @@ impl Bodies {
                 let b_asleep = self.id_to_idx.get(&b).is_some_and(|&i| self.list[i].asleep);
                 !(a_asleep && b_asleep)
             });
+        }
+    }
+
+    /// Where a body's middle of mass is in the world's own cells, to all the places an `f64` holds.
+    pub fn place_of(&self, body: &Body) -> [f64; 3] {
+        self.origin.world(body.pos)
+    }
+
+    /// Counts every place kept here from `to` instead: each is moved by the whole cells between the two, which loses
+    /// nothing of a place that ends nearer the origin than it began. What sleeps far off is left as coarse as an
+    /// `f32` holds it out there, and is no coarser for being counted from somewhere else again.
+    pub fn recentre_on(&mut self, to: Origin) {
+        let (dx, dz) = (to.x as f64 - self.origin.x as f64, to.z as f64 - self.origin.z as f64);
+        if (dx == 0.0 && dz == 0.0) || self.stepping {
+            return;
+        }
+        self.origin = to;
+        let moved = |p: &mut V| *p = [(p[0] as f64 - dx) as f32, p[1], (p[2] as f64 - dz) as f32];
+        for b in &mut self.list {
+            moved(&mut b.pos);
+        }
+        self.joints.each_hold_on_the_world(moved);
+        for r in &mut self.ragdolls {
+            r.ragdoll.each_place(moved);
+            for limb in &mut r.detached {
+                limb.each_place(moved);
+            }
+        }
+        for (_, h) in &mut self.hangs {
+            moved(&mut h.start_pos);
+        }
+        for (_, o) in &mut self.orbits {
+            moved(&mut o.center);
+            moved(&mut o.from);
+        }
+        for s in &mut self.struck {
+            moved(&mut s.at);
+        }
+        self.broadphase_stale = true;
+    }
+
+    /// Keeps the origin near what is awake: when the middle of it is more than `NEAR` away, places are counted from
+    /// there. Asked before a call's steps, never in one. With things awake far apart (a world process with people
+    /// across the city) the origin is between them, and each is as coarse as its distance from it makes it.
+    fn recentre(&mut self) {
+        if self.fixed {
+            return;
+        }
+        let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+        let awake = self.list.iter().filter(|b| !b.asleep).map(|b| b.pos);
+        let limp = self.ragdolls.iter().map(|r| r.ragdoll.bones[crate::ragdoll::BoneId::Pelvis.index()].pos);
+        for p in awake.chain(limp).filter(|p| p[0].is_finite() && p[2].is_finite()) {
+            (lo, hi) = ([lo[0].min(p[0]), lo[1].min(p[2])], [hi[0].max(p[0]), hi[1].max(p[2])]);
+        }
+        if lo[0] > hi[0] {
+            return;
+        }
+        let mid = [lo[0] * 0.5 + hi[0] * 0.5, 0.0, lo[1] * 0.5 + hi[1] * 0.5];
+        if mid[0].abs() > NEAR || mid[2].abs() > NEAR {
+            let at = self.origin.cell(mid);
+            self.recentre_on(Origin { x: at[0], z: at[2] });
+        }
+    }
+
+    /// Before something is made at a cell of the world: with nothing awake, places are counted from there, so that
+    /// what is made is placed as finely as it can be.
+    pub(crate) fn aim(&mut self, at: [i32; 3]) {
+        if self.fixed || self.list.iter().any(|b| !b.asleep) || !self.ragdolls.is_empty() {
+            return;
+        }
+        let far = |a: i32, b: i32| (a as i64 - b as i64).abs() as f32 > NEAR;
+        if far(at[0], self.origin.x) || far(at[2], self.origin.z) {
+            self.recentre_on(Origin { x: at[0], z: at[2] });
         }
     }
 
@@ -3708,6 +3867,7 @@ impl Bodies {
             for anchor in [j.anchor_a, j.anchor_b] {
                 if let crate::joints::VoxelAnchorKind::WorldCell(c) = anchor.kind {
                     if !checked.iter().any(|&(p, _)| p == c) {
+                        // (a joint's hold on a cell of the world names the world's own cell)
                         let solid = self.ground.solid(c[0], c[1], c[2]);
                         checked.push((c, solid));
                     }
@@ -3724,6 +3884,7 @@ impl Bodies {
         snapped
     }
 
+    /// A place (counted as the bodies' are) from a body's middle in its own axes; for the world (`0`), itself.
     fn world_point_to_body_local(&self, body_id: u32, world: [f32; 3]) -> Option<[f32; 3]> {
         if body_id == 0 {
             return Some(world);
@@ -3754,6 +3915,7 @@ impl Bodies {
         if a == 0 && b == 0 {
             return 0;
         }
+        let pivot = self.origin.heard(pivot);
         let Some(local_a) = self.world_point_to_body_local(a, pivot) else { return 0 };
         let Some(local_b) = self.world_point_to_body_local(b, pivot) else { return 0 };
         let Some(axis_a) = self.world_dir_to_body_local(a, axis) else { return 0 };
@@ -3779,7 +3941,7 @@ impl Bodies {
     }
 
     /// Adds a breakable weld between `a` and `b` (`0` = static world) anchored at `local_a` on `a` and `local_b` on
-    /// `b`, each from that body's middle of mass in its own frame (world coordinates for the static world), holding the
+    /// `b`, each from that body's middle of mass in its own frame (the world's cells for the static world), holding the
     /// two as they are turned now. `break_force` / `break_torque` (`<= 0` or not finite: unbreakable);
     /// `yield_torque` makes it plastic (it bends past it and stays bent) and `break_bend` is how far it bends before it
     /// snaps (`<= 0` or not finite: never). Returns the joint ID, or `0` if an endpoint body was not found.
@@ -3801,6 +3963,8 @@ impl Bodies {
         let rot_of = |id: u32| if id == 0 { Some([0.0, 0.0, 0.0, 1.0]) } else { self.list.iter().find(|x| x.id == id).map(|x| x.rot) };
         let (Some(qa), Some(qb)) = (rot_of(a), rot_of(b)) else { return 0 };
         let limit = |v: f32| if v.is_finite() && v > 0.0 { v } else { f32::INFINITY };
+        // A hold on the world is a place, said as the world's cells and kept as the bodies' places are.
+        let (local_a, local_b) = (if a == 0 { self.origin.heard(local_a) } else { local_a }, if b == 0 { self.origin.heard(local_b) } else { local_b });
         let rel = crate::joints::quat_mul(crate::joints::quat_conj(qa), qb);
         let cfg = crate::joints::FixedJoint::default().with_rel_rot(rel).plastic(limit(yield_torque), limit(break_bend));
         let joint = crate::joints::Joint::fixed(a, b, local_a, local_b, cfg).with_break(limit(break_force), limit(break_torque));
@@ -3836,6 +4000,7 @@ impl Bodies {
         if a == 0 && b == 0 {
             return 0;
         }
+        let (world_a, world_b) = (self.origin.heard(world_a), self.origin.heard(world_b));
         let Some(local_a) = self.world_point_to_body_local(a, world_a) else { return 0 };
         let Some(local_b) = self.world_point_to_body_local(b, world_b) else { return 0 };
         let max_dist = if max_len.is_finite() && max_len > 0.0 {
@@ -3879,7 +4044,8 @@ impl Bodies {
     pub fn ragdoll_spawn(&mut self, feet_pos: [f32; 3], yaw: f32) -> u32 {
         let id = self.next_ragdoll;
         self.next_ragdoll = self.next_ragdoll.wrapping_add(1).max(1);
-        let ragdoll = crate::ragdoll::Ragdoll::standing(feet_pos, yaw);
+        self.aim(feet_pos.map(|v| v.floor() as i32));
+        let ragdoll = crate::ragdoll::Ragdoll::standing(self.origin.heard(feet_pos), yaw);
         self.ragdolls.push(ActiveRagdoll { id, ragdoll, detached: Vec::new() });
         id
     }
@@ -3932,6 +4098,9 @@ impl Bodies {
         power: f32,
         dt: f32,
     ) -> u32 {
+        // A beam is traced in the world's own cells (`Origin`): what it may meet is told to it there, and where it
+        // burns a body is heard back.
+        let o = self.origin;
         let spec = crate::beams::BeamSpec {
             origin,
             dir,
@@ -3955,7 +4124,7 @@ impl Bodies {
                 .copied()
                 .find(|&k| k & crate::kinds::POLISHED != 0)
                 .unwrap_or_else(|| crate::kinds::kind(b.stuff, crate::kinds::OWN));
-            targets.push(crate::beams::BeamTarget::obb(b.id, center, half, b.rot, rep_kind));
+            targets.push(crate::beams::BeamTarget::obb(b.id, o.told(center), half, b.rot, rep_kind));
         }
         for r in &self.ragdolls {
             for bone in crate::ragdoll::BoneId::ALL {
@@ -3966,8 +4135,8 @@ impl Bodies {
                 let (a, b_end) = bs.capsule_endpoints();
                 targets.push(crate::beams::BeamTarget::capsule(
                     encode_ragdoll_target(r.id, bone),
-                    a,
-                    b_end,
+                    o.told(a),
+                    o.told(b_end),
                     bs.radius,
                 ));
             }
@@ -3998,7 +4167,7 @@ impl Bodies {
                     );
                 }
                 crate::beams::BeamEvent::DynamicBurn { body_id, pos, energy_delta, sever_power, .. } => {
-                    dyn_burns.push((body_id, pos, energy_delta, sever_power));
+                    dyn_burns.push((body_id, o.heard(pos), energy_delta, sever_power));
                 }
                 crate::beams::BeamEvent::MirrorBounce { .. } => {}
             }
@@ -4033,7 +4202,7 @@ impl Bodies {
                     self.fire.ignite_body(body_id, [cell[0] as usize, cell[1] as usize, cell[2] as usize], cell_kind);
                 }
                 if energy_delta >= crate::beams::melt_threshold(stuff) {
-                    self.carve_sphere(body_id, pos, 0.75);
+                    self.carve_sphere_at(body_id, pos, 0.75);
                 }
             }
         }
@@ -4071,7 +4240,7 @@ impl Bodies {
         }
         let emptied = runs.iter().any(|r| r.kind == 0);
         self.record(EDIT, &words);
-        self.wake_in_aabb(lo.map(|v| v as f32 - 2.0), hi.map(|v| v as f32 + 2.0));
+        self.wake_in_cells(lo, hi, 2);
         self.stir(lo, hi);
         self.ground.push(Edit::Runs(runs), true, None);
         if emptied && self.joints.active_count() > 0 {
@@ -4096,7 +4265,7 @@ impl Bodies {
         }
         let emptied = boxes.iter().any(|b| b.kind == 0);
         self.record(EDIT_BOXES, &words);
-        self.wake_in_aabb(lo.map(|v| v as f32 - 2.0), hi.map(|v| v as f32 + 2.0));
+        self.wake_in_cells(lo, hi, 2);
         self.stir(lo, hi);
         self.ground.push(Edit::Boxes(boxes), true, None);
         if emptied && self.joints.active_count() > 0 {
@@ -4119,25 +4288,33 @@ impl Bodies {
     }
 
     /// Carves a world-space sphere out of a moving body, updating or splitting it in place.
-    /// Returns the number of cells removed.
+    /// Returns the number of cells removed. (These four are asked from outside, in the world's cells.)
     pub fn carve_sphere(&mut self, body_id: u32, center: [f32; 3], radius: f32) -> usize {
+        self.carve_sphere_at(body_id, self.origin.heard(center), radius)
+    }
+
+    /// The same, of a place counted as the bodies' are.
+    fn carve_sphere_at(&mut self, body_id: u32, center: V, radius: f32) -> usize {
         self.carve_body(body_id, |b, next| carve::carve_sphere(b, center, radius, next))
     }
 
     /// Carves a world-space sphere out of a moving body with material-resistance options.
     pub fn carve_sphere_with(&mut self, body_id: u32, center: [f32; 3], radius: f32, opts: carve::CarveOptions) -> usize {
+        let center = self.origin.heard(center);
         self.carve_body(body_id, |b, next| carve::carve_sphere_with(b, center, radius, opts, next))
     }
 
     /// Carves a world-space capsule (swept blade or bullet tunnel) out of a moving body.
     /// Returns the number of cells removed.
     pub fn carve_capsule(&mut self, body_id: u32, a: [f32; 3], b: [f32; 3], radius: f32) -> usize {
+        let (a, b) = (self.origin.heard(a), self.origin.heard(b));
         self.carve_body(body_id, |body, next| carve::carve_capsule(body, a, b, radius, next))
     }
 
     /// Slices a moving body along a world-space plane of given kerf thickness.
     /// Returns the number of cells removed.
     pub fn carve_plane(&mut self, body_id: u32, point: [f32; 3], normal: [f32; 3], thickness: f32) -> usize {
+        let point = self.origin.heard(point);
         self.carve_body(body_id, |body, next| carve::carve_plane(body, point, normal, thickness, next))
     }
 
@@ -4167,17 +4344,17 @@ impl Bodies {
             }
             let p = scale(sum, 1.0 / chunk.len() as f32);
             let kind = chunk[0].1;
-            self.record(DUST, &[p[0].to_bits(), p[1].to_bits(), p[2].to_bits(), kind as u32, chunk.len() as u32]);
+            let p = self.origin.words(p);
+            self.record(DUST, &[p[0], p[1], p[2], kind as u32, chunk.len() as u32]);
         }
         let reach = old_radius.ceil() as i32 + 2;
-        let center = old_pos.map(|v| v.round() as i32);
+        let center = self.origin.cell(old_pos);
         self.stir(center.map(|c| c - reach), center.map(|c| c + reach));
 
         if report.destroyed {
             let body = self.list.swap_remove(idx);
             self.detach_removed_body(body.id);
-            let mut words = vec![body.id];
-            words.extend(body.pos.iter().chain(body.rot.iter()).map(|v| v.to_bits()));
+            let words = self.origin.placed(&body);
             self.record(GONE, &words);
             return report.removed;
         }
@@ -4295,7 +4472,7 @@ impl Bodies {
         let side = size[0];
         let low = [at[0] - side as i32 / 2, at[1] - below.min(size[1] as i32 / 2), at[2] - side as i32 / 2];
         let hi = [low[0] + size[0] as i32, low[1] + size[1] as i32, low[2] + size[2] as i32];
-        self.wake_in_aabb(low.map(|v| v as f32 - 2.0), hi.map(|v| v as f32 + 2.0));
+        self.wake_in_cells(low, hi, 2);
         #[cfg(test)]
         let t0 = std::time::Instant::now();
         let mut region = self.ground.region(low, size);
@@ -4328,9 +4505,9 @@ impl Bodies {
         let Some(idx) = self.list.iter().position(|b| b.live.is_none() && !self.held(b.id) && !self.jointed(b.id)) else { return false };
         let old = self.list.remove(idx);
         self.detach_removed_body(old.id);
-        let mut words = vec![old.id];
-        words.extend(old.pos.iter().chain(old.rot.iter()).map(|v| v.to_bits()));
-        self.record(DUST, &[old.pos[0].to_bits(), old.pos[1].to_bits(), old.pos[2].to_bits(), old.stuff as u32, (old.count as u32).min(6)]);
+        let words = self.origin.placed(&old);
+        let at = self.origin.words(old.pos);
+        self.record(DUST, &[at[0], at[1], at[2], old.stuff as u32, (old.count as u32).min(6)]);
         self.record(GONE, &words);
         self.broadphase_stale = true;
         true
@@ -4338,6 +4515,9 @@ impl Bodies {
 
     /// Pieces that have come loose leave the world and are bodies; crumbs of them are dust. A blast throws them.
     fn take(&mut self, pieces: Vec<support::Loose>, dust: Vec<Run>, thrown: Option<([i32; 3], i32)>, max_bodies: usize) -> usize {
+        if let Some(p) = pieces.first() {
+            self.aim(p.low);
+        }
         let mut taken: Vec<Run> = Vec::new();
         for r in dust.iter().chain(pieces.iter().flat_map(|p| p.runs.iter())) {
             taken.push(Run { kind: 0, ..*r });
@@ -4390,7 +4570,7 @@ impl Bodies {
             made += 1;
             debris += 1;
             let size = [(p.high[0] - p.low[0]) as usize, (p.high[1] - p.low[1]) as usize, (p.high[2] - p.low[2]) as usize];
-            let mut body = Body::new(self.next, support::grid_of(&p.runs, p.low, size), size, p.low);
+            let mut body = Body::new(self.next, support::grid_of(&p.runs, p.low, size), size, p.low).seat(self.origin);
             self.next += 1;
             if max_bodies != usize::MAX {
                 body.limit_points(LUMP_POINTS);
@@ -4702,7 +4882,7 @@ impl Bodies {
             self.go_up(&caught_seeds);
         }
         self.invalidate_joint_world_anchors();
-        self.wake_in_aabb(at.map(|c| (c - far) as f32), at.map(|c| (c + far + 1) as f32));
+        self.wake_in_cells(at, at.map(|c| c + 1), far);
         self.shove(at, radius);
         let made = self.lumps_from_map(lumps, loose, at, radius, usize::MAX);
         #[cfg(test)]
@@ -5173,12 +5353,13 @@ impl Bodies {
                 if solid_n < 16 {
                     continue;
                 }
-                let mut body = Body::new(self.next, grid, [cw, ch, cd], [wx0, wy0, wz0]);
+                let mut body = Body::new(self.next, grid, [cw, ch, cd], [wx0, wy0, wz0]).seat(self.origin);
                 self.next += 1;
                 body.limit_points(LUMP_POINTS);
                 body.lump = true;
                 body.broken = 1;
-                let out = unit([body.pos[0] - center[0], 0.0, body.pos[2] - center[2]]);
+                let from = self.origin.told(body.pos);
+                let out = unit([from[0] - center[0], 0.0, from[2] - center[2]]);
                 let h = |seed: u32| hash3(wx0, wy0, wz0, seed) as f32 / u32::MAX as f32 - 0.5;
                 body.vel = [out[0] * (22.0 + h(1) * 18.0), -20.0 + h(2) * 16.0, out[2] * (22.0 + h(3) * 18.0)];
                 body.spin = [h(4) * 3.0, h(5) * 2.5, h(6) * 3.0];
@@ -5401,7 +5582,7 @@ impl Bodies {
             for (c, kind) in cells {
                 grid[(c[0] - lo[0]) as usize + size[0] * ((c[2] - lo[2]) as usize + size[2] * (c[1] - lo[1]) as usize)] = *kind;
             }
-            let mut body = Body::new(self.next, grid, size, lo);
+            let mut body = Body::new(self.next, grid, size, lo).seat(self.origin);
             self.next += 1;
             body.lump = true;
             // A lump meets only the world, and lies where it lands: a few points do. With all a body's size allows
@@ -5449,7 +5630,7 @@ impl Bodies {
     fn crush(&mut self, at: [i32; 3], push: f32, fragments: bool) {
         let radius = ((push / 500.0).cbrt() as i32).clamp(2, 6);
         let far = radius * 3 + 4;
-        self.wake_in_aabb(at.map(|c| (c - far) as f32), at.map(|c| (c + far + 1) as f32));
+        self.wake_in_cells(at, at.map(|c| c + 1), far);
         let hit_mat = material(self.ground.kind(at[0], at[1], at[2]));
         // Detect street/park trees (leaves at impact or canopy above a struck wood trunk) so a severed trunk
         // uses a tall upward-biased support box and does not leave its crown hovering in mid-air, without
@@ -5613,7 +5794,8 @@ impl Bodies {
             }
         }
         let low = [from[0].round() as i32 - radius, from[1].round() as i32 - radius, from[2].round() as i32 - radius];
-        let mut body = Body::new(self.next, grid, [side; 3], low);
+        self.aim(low);
+        let mut body = Body::new(self.next, grid, [side; 3], low).seat(self.origin);
         self.next += 1;
         body.vel = speed;
         self.born(&body);
@@ -5622,7 +5804,7 @@ impl Bodies {
 
     /// A blast's push on a body: stronger near, and on small things, with a little spin.
     fn throw(&self, body: &mut Body, at: [i32; 3], radius: i32) {
-        let away = sub(body.pos, [at[0] as f32, at[1] as f32, at[2] as f32]);
+        let away = sub(body.pos, self.origin.corner(at));
         let far = dot(away, away).sqrt();
         let r = radius as f32;
         // What a blast throws out lands near: flung as far as it was, a wall lay thinly across the whole street and
@@ -5664,8 +5846,8 @@ impl Bodies {
             let r = turn(whole.rot, sub(scale(middle, 1.0 / share.len().max(1) as f32), whole.com));
             if share.len() < 4 || (share.len() < SMALL && debris >= small_cap) || self.list.len() >= body_cap {
                 if let Some(c) = share.first() {
-                    let p = add(whole.pos, r);
-                    self.record(DUST, &[p[0].to_bits(), p[1].to_bits(), p[2].to_bits(), whole.cells[whole.at(c[0], c[1], c[2])] as u32, share.len() as u32]);
+                    let p = self.origin.words(add(whole.pos, r));
+                    self.record(DUST, &[p[0], p[1], p[2], whole.cells[whole.at(c[0], c[1], c[2])] as u32, share.len() as u32]);
                 }
                 continue;
             }
@@ -5680,7 +5862,7 @@ impl Bodies {
                 grid[c[0] - lo[0] + size[0] * (c[2] - lo[2] + size[2] * (c[1] - lo[1]))] = cell_kind;
             }
             let born = [whole.born[0] + lo[0] as i32, whole.born[1] + lo[1] as i32, whole.born[2] + lo[2] as i32];
-            let mut body = Body::new(self.next, grid, size, born);
+            let mut body = Body::new(self.next, grid, size, born).seat(self.origin);
             self.next += 1;
             // Its own middle of mass, as it sat in the whole.
             let own = turn(whole.rot, sub(add([lo[0] as f32, lo[1] as f32, lo[2] as f32], body.com), whole.com));
@@ -5721,9 +5903,10 @@ impl Bodies {
                 self.take(pieces, dust, None, MOST);
             }
         }
+        self.recentre();
         // Pin sectors touching or immediately under live bodies before `far()` or `step()` so small phone caps never
         // evict collision sectors mid-use (#255).
-        self.ground.pin_body_sectors(&self.list);
+        self.ground.pin_body_sectors(&self.list, self.origin);
         // One wide box that has waited its time is asked about (capped to 1-2 sector builds per frame to avoid spikes).
         for waiting in &mut self.far {
             waiting.wait -= dt;
@@ -5838,13 +6021,12 @@ impl Bodies {
             if b.live.as_ref().is_some_and(|live| live.ghost) {
                 continue;
             }
-            words.push(b.id);
-            words.extend(b.pos.iter().chain(b.rot.iter()).map(|v| v.to_bits()));
+            words.extend(self.origin.placed(b));
         }
         self.record(MOVES, &words);
         self.tell_live();
         if !self.ragdolls.is_empty() {
-            let poses: Vec<[u32; 18]> = self.ragdolls.iter().map(|r| pack_pose_words(r.id, &r.ragdoll)).collect();
+            let poses: Vec<[u32; 18]> = self.ragdolls.iter().map(|r| pack_pose_words(r.id, &r.ragdoll, self.origin)).collect();
             for p in &poses {
                 self.record(POSE, p);
             }
@@ -5872,8 +6054,10 @@ impl Bodies {
             return;
         }
         let report = {
+            // (the fire is worked out in the world's own cells, where what burns in the standing world is: `Origin`)
+            let o = self.origin;
             let views: Vec<crate::fire::DynamicFireBodyView<'_>> =
-                self.list.iter().map(crate::fire::DynamicFireBodyView::from_body).collect();
+                self.list.iter().map(|b| crate::fire::DynamicFireBodyView { pos: o.told(b.pos), ..crate::fire::DynamicFireBodyView::from_body(b) }).collect();
             self.fire.step_dynamic_bodies(dt, &views, self.sea_level, &self.water, self.rain_intensity)
         };
         for p in &report.steam_puffs {
@@ -5923,11 +6107,11 @@ impl Bodies {
         while rem > 1e-6 {
             let h = rem.min(1.0 / 30.0);
             rem -= h;
-            let (ragdolls, ground) = (&mut self.ragdolls, &mut self.ground);
+            let (ragdolls, ground, o) = (&mut self.ragdolls, &mut self.ground, self.origin);
             for active in ragdolls.iter_mut() {
-                active.ragdoll.step(h, |[x, y, z]| ground.solid(x, y, z));
+                active.ragdoll.step(h, |c| { let [x, y, z] = o.out(c); ground.solid(x, y, z) });
                 for limb in &mut active.detached {
-                    limb.step(h, |[x, y, z]| ground.solid(x, y, z));
+                    limb.step(h, |c| { let [x, y, z] = o.out(c); ground.solid(x, y, z) });
                 }
             }
             if ragdolls.len() > 1 {
@@ -5958,15 +6142,17 @@ impl Bodies {
         events.clear();
         events.extend(self.ballistics.events.drain(..));
 
+        // Shots and shockwaves fly in the world's own cells (`Origin`): what they may hit is told to them there.
+        let o = self.origin;
         for b in &self.list {
             if b.live.as_ref().is_some_and(|l| l.ghost) || b.count == 0 {
                 continue;
             }
-            let aabb = b.world_aabb();
+            let aabb = b.aabb();
             let tgt = crate::ballistics::DynamicTarget {
                 id: b.id,
-                min: aabb.min,
-                max: aabb.max,
+                min: o.told(aabb.min),
+                max: o.told(aabb.max),
                 material: b.stuff,
                 mass: if b.inv_mass > 0.0 { 1.0 / b.inv_mass } else { 1e9 },
             };
@@ -5977,8 +6163,8 @@ impl Bodies {
             let (rlo, rhi) = r.ragdoll.aabb();
             shock_targets.push(crate::ballistics::DynamicTarget {
                 id: encode_ragdoll_target(r.id, crate::ragdoll::BoneId::Chest),
-                min: rlo,
-                max: rhi,
+                min: o.told(rlo),
+                max: o.told(rhi),
                 material: WOOD,
                 mass: r.ragdoll.active_mass().max(1.0),
             });
@@ -5990,8 +6176,8 @@ impl Bodies {
                 let (min, max) = bs.aabb();
                 proj_targets.push(crate::ballistics::DynamicTarget {
                     id: encode_ragdoll_target(r.id, bone),
-                    min,
-                    max,
+                    min: o.told(min),
+                    max: o.told(max),
                     material: WOOD,
                     mass: bs.mass,
                 });
@@ -6054,6 +6240,7 @@ impl Bodies {
                     );
                 }
                 crate::ballistics::BallisticEvent::BodyHit { body_id, pos, impulse, .. } => {
+                    let pos = o.heard(pos);
                     if let Some((rid, bone)) = decode_ragdoll_target(body_id) {
                         if let Some(active) = self.ragdolls.iter_mut().find(|r| r.id == rid) {
                             let res = active.ragdoll.apply_hit(bone, pos, impulse, 0.0, false);
@@ -6080,6 +6267,7 @@ impl Bodies {
                     for c in jet_cells {
                         chip_runs.push(Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: 0 });
                     }
+                    let pos = o.heard(pos);
                     self.wake_in_aabb(
                         [pos[0] - radius, pos[1] - radius, pos[2] - radius],
                         [pos[0] + radius, pos[1] + radius, pos[2] + radius],
@@ -6118,6 +6306,7 @@ impl Bodies {
     }
 
     fn step(&mut self, h: f32, rest_budget: &mut usize) {
+        self.stepping = true;
         #[cfg(test)]
         let mut lap = std::time::Instant::now();
         #[cfg(test)]
@@ -6136,6 +6325,7 @@ impl Bodies {
         let water_active = self.sea_level.is_some() || self.water.wet() > 0 || self.water.flowing();
         let mut found: Vec<(V, V, V, f32)> = Vec::new();
         let mut ploughed: Vec<[i32; 3]> = Vec::new();
+        let origin = self.origin;
         for i in 0..self.list.len() {
             let b = &mut self.list[i];
             // What sleeps is not stepped; and a ghost (living.rs) is where it is put, and meets bodies only.
@@ -6152,7 +6342,7 @@ impl Bodies {
                     0
                 };
                 let buoy = self.water.compute_buoyancy(
-                    b.pos,
+                    self.origin.told(b.pos),
                     b.rot,
                     b.com,
                     b.size,
@@ -6178,27 +6368,30 @@ impl Bodies {
                 let r = turn(rot, self.list[i].points[k]);
                 self.list[i].turned.push(r);
                 let p = add(pos, r);
+                // The cell the point is in, counted as the point is (the way out of it is worked out so), and the
+                // cell of the world that is.
                 let cell = [p[0].floor() as i32, p[1].floor() as i32, p[2].floor() as i32];
+                let at = origin.out(cell);
                 self.tried += 1;
-                if !self.ground.solid(cell[0], cell[1], cell[2]) {
+                if !self.ground.solid(at[0], at[1], at[2]) {
                     continue;
                 }
                 // A living thing that is told to go ploughs through loose rubble, from standing too: a car that broke a wall sat on the heap
                 // with its belly caught on it, and could go neither on nor back.
-                if self.list[i].live.as_ref().is_some_and(|live| live.going() && !live.figure) && ploughed.len() < 48 && rubble(self.ground.kind(cell[0], cell[1], cell[2])) {
-                    ploughed.push(cell);
+                if self.list[i].live.as_ref().is_some_and(|live| live.going() && !live.figure) && ploughed.len() < 48 && rubble(self.ground.kind(at[0], at[1], at[2])) {
+                    ploughed.push(at);
                     continue;
                 }
                 // What rides on feet goes up over the top of a step it meets low down, as a wheel would: pushed back
                 // out of the riser's face, a car at 190 km/h that grazed one with a corner was stopped dead and broke.
-                if r[1] < 0.0 && self.list[i].live.as_ref().is_some_and(|live| live.rides()) && !self.ground.solid(cell[0], cell[1] + 1, cell[2]) {
+                if r[1] < 0.0 && self.list[i].live.as_ref().is_some_and(|live| live.rides()) && !self.ground.solid(at[0], at[1] + 1, at[2]) {
                     found.push((r, [0.0; 3], [0.0, 1.0, 0.0], (cell[1] + 1) as f32 - p[1]));
                     continue;
                 }
                 // Shut in deep: out is back towards the body's own middle.
                 let ground = &mut self.ground;
                 let out_of = if self.list[i].live.is_some() { r } else { [0.0; 3] };
-                let (n, deep) = way_back(p, cell, out_of, |c| ground.solid(c[0], c[1], c[2])).unwrap_or_else(|| (unit(scale(r, -1.0)), 1.0));
+                let (n, deep) = way_back(p, cell, out_of, |c| { let c = origin.out(c); ground.solid(c[0], c[1], c[2]) }).unwrap_or_else(|| (unit(scale(r, -1.0)), 1.0));
                 found.push((r, [0.0; 3], n, deep));
             }
             if !found.is_empty() {
@@ -6514,7 +6707,7 @@ impl Bodies {
                 if vehicle && (self.since_crush < 0.32 || t.closing >= -35.0) { continue; }
                 if t.b == NONE && body.count >= 60 && !(body.lump && body.broken > 0) && t.pushed > HARD && body.live.as_ref().is_none_or(|live| t.closing < -15.0 && !live.figure) && worst.as_ref().is_none_or(|w| t.pushed > w.1) {
                     let p = sub(add(body.pos, t.ra), scale(t.n, 0.5));
-                    worst = Some(([p[0].floor() as i32, p[1].floor() as i32, p[2].floor() as i32], t.pushed, body.id, body.live.is_some().then_some((add(body.pos, t.ra), t.n)), vehicle || body.lump || body.broken > 0));
+                    worst = Some((origin.cell(p), t.pushed, body.id, body.live.is_some().then_some((add(body.pos, t.ra), t.n)), vehicle || body.lump || body.broken > 0));
                 }
             }
             // The ground and loose rubble itself are not broken by what lands on it: only intact built structure.
@@ -6716,6 +6909,7 @@ impl Bodies {
         self.joint_bodies_buf = joint_bodies;
         self.settle_islands();
         self.broadphase_stale = true;
+        self.stepping = false;
         #[cfg(test)]
         mark(5);
     }
@@ -6726,9 +6920,9 @@ impl Bodies {
         self.detach_removed_body(body.id);
         // What passes leaves nothing where it stops but a little dust.
         if body.passing {
-            let mut words = vec![body.id];
-            words.extend(body.pos.iter().chain(body.rot.iter()).map(|v| v.to_bits()));
-            self.record(DUST, &[body.pos[0].to_bits(), body.pos[1].to_bits(), body.pos[2].to_bits(), body.stuff as u32, (body.count as u32).min(6)]);
+            let words = self.origin.placed(&body);
+            let at = self.origin.words(body.pos);
+            self.record(DUST, &[at[0], at[1], at[2], body.stuff as u32, (body.count as u32).min(6)]);
             self.record(GONE, &words);
             return;
         }
@@ -6750,15 +6944,15 @@ impl Bodies {
                 hi[a] = hi[a].max(w[a]);
             }
         }
-        let (lo, hi) = (lo.map(|v| (v + 0.01).floor() as i32), hi.map(|v| (v - 0.01).ceil() as i32));
+        // (as cells of the world, from here on)
+        let (lo, hi) = (self.origin.out(lo.map(|v| (v + 0.01).floor() as i32)), self.origin.out(hi.map(|v| (v - 0.01).ceil() as i32)));
         // A big piece of masonry that has stopped is no one stiff thing: see `sitting`.
         let stays = if body.broken == 0 && body.count >= BREAKS && brittle(body.stuff) { Some(self.sitting(&body, lo, hi)) } else { None };
         let across = (hi[0] - lo[0]) as usize;
         let deep = (hi[2] - lo[2]) as usize;
         if !square && pours(body.stuff) {
             self.pour(&body, lo, hi, stays.as_deref());
-            let mut words = vec![body.id];
-            words.extend(body.pos.iter().chain(body.rot.iter()).map(|v| v.to_bits()));
+            let words = self.origin.placed(&body);
             self.record(GONE, &words);
             return;
         }
@@ -6767,7 +6961,7 @@ impl Bodies {
             for z in lo[2]..hi[2] {
                 let mut open: Option<Run> = None;
                 for x in lo[0]..hi[0] {
-                    let (cell, _) = body.cell_at([x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5]);
+                    let (cell, _) = body.cell_at(self.origin.middle([x, y, z]));
                     let here = match &stays {
                         Some(stays) => stays[(x - lo[0]) as usize + across * ((z - lo[2]) as usize + deep * (y - lo[1]) as usize)],
                         None => true,
@@ -6797,8 +6991,7 @@ impl Bodies {
         self.change(runs);
         self.go_up(&lit);
         // Where it lies is told once more, so that it is drawn there until the cells are in the picture.
-        let mut words = vec![body.id];
-        words.extend(body.pos.iter().chain(body.rot.iter()).map(|v| v.to_bits()));
+        let words = self.origin.placed(&body);
         self.record(GONE, &words);
     }
 }
@@ -6826,7 +7019,7 @@ impl Bodies {
         for y in lo[1]..hi[1] {
             for z in lo[2]..hi[2] {
                 for x in lo[0]..hi[0] {
-                    let (cell, _) = body.cell_at([x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5]);
+                    let (cell, _) = body.cell_at(self.origin.middle([x, y, z]));
                     let here = stays.is_none_or(|stays| stays[(x - lo[0]) as usize + across * ((z - lo[2]) as usize + deep * (y - lo[1]) as usize)]);
                     if here && body.solid(cell) {
                         loose.push(([x, y, z], body.cells[body.at(cell[0] as usize, cell[1] as usize, cell[2] as usize)]));
@@ -7169,7 +7362,7 @@ impl Bodies {
         for y in lo[1]..hi[1] {
             for z in lo[2]..hi[2] {
                 for x in lo[0]..hi[0] {
-                    let (cell, _) = body.cell_at([x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5]);
+                    let (cell, _) = body.cell_at(self.origin.middle([x, y, z]));
                     if !body.solid(cell) || self.ground.solid(x, y, z) {
                         continue;
                     }
@@ -7243,7 +7436,7 @@ impl Bodies {
             for c in cells {
                 grid[(c[0] - low[0]) as usize + part[0] * ((c[2] - low[2]) as usize + part[2] * (c[1] - low[1]) as usize)] = kinds[at(c[0], c[1], c[2])];
             }
-            let mut chunk = Body::new(self.next, grid, part, low);
+            let mut chunk = Body::new(self.next, grid, part, low).seat(self.origin);
             self.next += 1;
             chunk.broken = 1;
             chunk.lump = chunk.count < 400;
@@ -7381,6 +7574,7 @@ impl Bodies {
     /// (nor more than `HOLD` in all): each is lifted out of the solver and carried round the middle by `hang_tick`.
     /// Living things and jointed bodies are left alone. Returns how many were taken.
     pub fn capture_orbit(&mut self, center: V, radius: f32, max_count: usize) -> usize {
+        let center = self.origin.heard(center);
         let room = HOLD.saturating_sub(self.captured()).min(max_count);
         if room == 0 || radius <= 0.0 {
             return 0;
@@ -7453,6 +7647,7 @@ impl Bodies {
     /// Puts a body where it was (a rewind, resumed): its place, turn, speed and spin, awake. A hold on it is let go.
     /// Returns false if there is no such body.
     pub fn set_pose(&mut self, id: u32, pos: V, rot: Q, vel: V, spin: V) -> bool {
+        let pos = self.origin.heard(pos);
         let Some(i) = self.list.iter().position(|b| b.id == id) else { return false };
         let l = (rot[0] * rot[0] + rot[1] * rot[1] + rot[2] * rot[2] + rot[3] * rot[3]).sqrt();
         let rot = if l > 1e-6 { [rot[0] / l, rot[1] / l, rot[2] / l, rot[3] / l] } else { [0.0, 0.0, 0.0, 1.0] };
@@ -7518,8 +7713,9 @@ impl Bodies {
             .list
             .iter()
             .filter(|b| b.live.is_none() && b.count > 0 && !self.held(b.id))
-            .filter(|b| dot(n, sub(b.pos, eye)).abs() <= b.radius + KERF && plane.in_wedge(b.pos, b.radius))
-            .map(|b| b.id)
+            .map(|b| (b, self.origin.told(b.pos)))
+            .filter(|(b, at)| dot(n, sub(*at, eye)).abs() <= b.radius + KERF && plane.in_wedge(*at, b.radius))
+            .map(|(b, _)| b.id)
             .collect();
         for &id in &crossed {
             self.carve_plane(id, eye, n, KERF * 2.0);
@@ -7940,7 +8136,7 @@ impl Bodies {
             let first = self.next;
             let (plane, pivot) = (self.lifting[0].planes[self.lifting[0].plane], self.lifting[0].pivot);
             if !batch.is_empty() {
-                self.wake_in_aabb(low.map(|v| v as f32 - 2.0), high.map(|v| v as f32 + 2.0));
+                self.wake_in_cells(low, high, 2);
                 made += self.take(batch, Vec::new(), None, usize::MAX);
                 self.hang_above(&plane, first, &[], pivot);
             }
@@ -7952,7 +8148,7 @@ impl Bodies {
     /// cut (`at`, if it is still kept) is held in the air with what the cut lifted.
     fn cleave_box(&mut self, low: [i32; 3], size: [usize; 3], at: f32) -> usize {
         let top = [low[0] + size[0] as i32, low[1] + size[1] as i32, low[2] + size[2] as i32];
-        self.wake_in_aabb(low.map(|v| v as f32 - 2.0), top.map(|v| v as f32 + 2.0));
+        self.wake_in_cells(low, top, 2);
         let first = self.next;
         let mut region = self.ground.region(low, size);
         let (pieces, dust) = support::release(&mut region, None);
@@ -8000,17 +8196,19 @@ impl Bodies {
     /// after the cut is held for what is left of the cut's hold, at least a third of a second; whatever is held
     /// already is held as long, so that all of it is let go at once. Returns how many it held.
     fn hang_above(&mut self, plane: &CleavePlane, first: u32, crossed: &[u32], pivot: Option<V>) -> usize {
+        // (the sheet and the pivot are in the world's own cells, `Origin`: each body's place is told to them)
+        let o = self.origin;
         let upper: Vec<usize> = (0..self.list.len())
             .filter(|&i| {
                 let b = &self.list[i];
-                (b.id >= first || crossed.contains(&b.id)) && b.live.is_none() && plane.side(b.pos) > 0.0
+                (b.id >= first || crossed.contains(&b.id)) && b.live.is_none() && plane.side(o.told(b.pos)) > 0.0
             })
             .collect();
         if upper.is_empty() {
             return 0;
         }
-        let near_cut: Vec<V> = upper.iter().map(|&i| self.list[i].pos).filter(|p| plane.side(*p) < 12.0).collect();
-        let pool: Vec<V> = if near_cut.is_empty() { upper.iter().map(|&i| self.list[i].pos).collect() } else { near_cut };
+        let near_cut: Vec<V> = upper.iter().map(|&i| o.told(self.list[i].pos)).filter(|p| plane.side(*p) < 12.0).collect();
+        let pool: Vec<V> = if near_cut.is_empty() { upper.iter().map(|&i| o.told(self.list[i].pos)).collect() } else { near_cut };
         let pivot = pivot.unwrap_or_else(|| scale(pool.iter().fold([0.0; 3], |s, p| add(s, *p)), 1.0 / pool.len() as f32));
         let age = self.cleave_clock - plane.at;
         let hold = if age <= 0.0 { 1.0 } else { (1.0 - age).max(0.35) };
@@ -8023,7 +8221,7 @@ impl Bodies {
         }
         for &i in &upper {
             let b = &mut self.list[i];
-            let r = sub(b.pos, pivot);
+            let r = sub(o.told(b.pos), pivot);
             let mut vel = add(scale(plane.slide, CLEAVE_SLIDE), cross(plane.spin, r));
             vel[1] += CLEAVE_HOP;
             (b.vel, b.spin, b.asleep, b.still) = ([0.0; 3], [0.0; 3], false, 0.0);
@@ -8408,12 +8606,13 @@ mod tests {
     /// clearing out: the clearing out dropped the very sector that was being read (#264).
     /// Where a body's middle of mass is in the world, to more places than an `f32` of the world's cells holds.
     fn place(bodies: &Bodies, id: u32) -> [f64; 3] {
-        bodies.list.iter().find(|b| b.id == id).unwrap().pos.map(|v| v as f64)
+        bodies.place_of(bodies.list.iter().find(|b| b.id == id).unwrap())
     }
 
     /// How far a block in the air goes along x and z in one second of steps, let go at `low` going `speed` along both.
     fn flown(low: [i32; 3], speed: f32) -> [f64; 2] {
         let mut bodies = Bodies::new();
+        bodies.fixed = false;
         let size = [2, 2, 2];
         let mut body = Body::new(1, block(size, kind(CONCRETE, OWN)), size, low);
         body.vel = [speed, 0.0, speed];
@@ -8450,6 +8649,83 @@ mod tests {
                 assert!((here[a] - speed as f64).abs() < 1e-3, "at {speed} cells/s by the first cell it went {} along {name}", here[a]);
                 assert!((there[a] - here[a]).abs() < 1e-3, "at {speed} cells/s in San Francisco it went {} along {name}, and {} by the first cell", there[a], here[a]);
             }
+        }
+    }
+
+    /// What the solver tells of a scene, and where its bodies end, are the same wherever places are counted from
+    /// (#321): the same scene is run with the origin left at the world's first cell, and with it moved before every
+    /// call, near and far (which every place kept has to follow, and every cell asked of the world has to allow for).
+    /// A block is dropped on the street and lies down as cells; a car is driven, and struck by a ball; a plank hangs
+    /// from the world by a rope; a ragdoll stands and is shot at; and something is held in orbit.
+    #[test]
+    fn a_scene_goes_the_same_wherever_places_are_counted_from() {
+        let scene = |hops: bool| {
+            let ground = city::ground(X, Z);
+            let mut bodies = Bodies::new();
+            let size = [8, 4, 6];
+            bodies.list.push(Body::new(1, block(size, kind(CONCRETE, OWN)), size, [X, ground + 12, Z]));
+            let plank = [6, 1, 2];
+            bodies.list.push(Body::new(2, block(plank, kind(crate::kinds::WOOD, OWN)), plank, [X + 40, ground + 60, Z]));
+            bodies.list.push(Body::new(3, block([3, 3, 3], kind(crate::kinds::STEEL, OWN)), [3, 3, 3], [X - 30, ground + 1, Z + 8]));
+            bodies.next = 4;
+            let hook = [(X + 43) as f32, (ground + 80) as f32, Z as f32 + 1.0];
+            assert_ne!(bodies.add_rope(0, 2, hook, [(X + 43) as f32, (ground + 60) as f32 + 0.5, Z as f32 + 1.0], 20.0, 0.0), 0);
+            let car = living::tests::car(&mut bodies, [X - 10, ground + 1, Z + 30]);
+            let limp = bodies.ragdoll_spawn([(X + 20) as f32, (ground + 1) as f32, (Z + 40) as f32], 0.0);
+            let (mut put, mut struck) = (Vec::new(), 0);
+            for frame in 0..150 {
+                if hops {
+                    // Here, a few hundred metres off, and back by the first cell: every place kept has to follow.
+                    // (No further: counted from across the city a place is coarse, which is what the origin is for.)
+                    let to = [[X, Z], [X + 3000, Z - 2000], [0, 0], [X - 700, Z + 900]][frame % 4];
+                    bodies.recentre_on(Origin { x: to[0], z: to[1] });
+                }
+                match frame {
+                    5 => assert_eq!(bodies.capture_orbit([(X - 30) as f32, (ground + 2) as f32, (Z + 8) as f32], 6.0, 4), 1, "the steel is taken hold of"),
+                    10 => bodies.throw_ball([(X - 4) as f32, (ground + 8) as f32, (Z + 60) as f32], [0.0, 0.0, -160.0], 2, kind(BRICK, OWN)),
+                    20 => { bodies.ballistics_fire(crate::ballistics::Caliber::Rifle556, [(X + 20) as f32, (ground + 12) as f32, (Z + 90) as f32], [0.0, 0.0, -1.0]); }
+                    _ => {}
+                }
+                bodies.drive(car, 1.0, 0.0, 0.0, false, false);
+                bodies.hang_tick(1.0 / 60.0);
+                bodies.out.clear();
+                bodies.advance(1.0 / 60.0);
+                let (mut i, out) = (0, &bodies.out);
+                while i < out.len() {
+                    let (tag, n) = (out[i], out[i + 1] as usize);
+                    if tag == EDIT {
+                        put.extend(out[i + 8..i + 2 + n].iter().copied());
+                    }
+                    struck += (tag == STRUCK) as usize;
+                    i += 2 + n;
+                }
+            }
+            let places: Vec<(u32, [f64; 3])> = bodies.list.iter().map(|b| (b.id, bodies.place_of(b))).collect();
+            let pelvis = bodies.ragdolls.iter().find(|r| r.id == limp).map(|r| bodies.origin.world(r.ragdoll.bones[crate::ragdoll::BoneId::Pelvis.index()].pos)).unwrap();
+            (put, struck, places, pelvis, hook, ground)
+        };
+        let (held, hopped) = (scene(false), scene(true));
+        // What is put into the world: the same cells, but for the few that a heap's last grains fall one way or the other.
+        let cells = |put: &[u32]| put.chunks_exact(5).filter(|r| r[4] != 0).map(|r| (r[1] - r[0]) as i32).sum::<i32>();
+        let low = |put: &[u32]| put.chunks_exact(5).filter(|r| r[4] != 0).map(|r| r[2] as i32).min();
+        assert!(cells(&held.0) >= 8 * 4 * 6 / 2, "the block lay down as cells: {}", cells(&held.0));
+        assert!((cells(&held.0) - cells(&hopped.0)).abs() <= cells(&held.0) / 10 && low(&held.0) == low(&hopped.0), "as many cells are put into the world, on the same ground: {} from {:?} and {} from {:?}", cells(&held.0), low(&held.0), cells(&hopped.0), low(&hopped.0));
+        assert_eq!(low(&held.0), Some(held.5 + 1), "on the street");
+        assert!(held.1 > 0 && hopped.1 > 0, "the ball struck the car: {} and {}", held.1, hopped.1);
+        assert_eq!(held.2.iter().map(|p| p.0).collect::<Vec<_>>(), hopped.2.iter().map(|p| p.0).collect::<Vec<_>>(), "the same bodies are left");
+        for (a, b) in held.2.iter().zip(&hopped.2) {
+            let apart = (0..3).map(|k| (a.1[k] - b.1[k]).powi(2)).sum::<f64>().sqrt();
+            assert!(apart < 1.5, "body {} ends at {:?} with the origin held and {:?} with it moved", a.0, a.1, b.1);
+        }
+        let apart = (0..3).map(|k| (held.3[k] - hopped.3[k]).powi(2)).sum::<f64>().sqrt();
+        assert!(apart < 1.5, "the ragdoll's pelvis ends at {:?} and {:?}", held.3, hopped.3);
+        // And each is where it should be in the world: the car went up the street, the plank still hangs from its hook.
+        for run in [&held, &hopped] {
+            let car = run.2.iter().find(|p| p.0 == 4).expect("the car is whole").1;
+            assert!(car[0] > (X - 10) as f64 + 40.0 && (car[2] - (Z + 30) as f64).abs() < 40.0, "the car drove along x: {car:?}");
+            let plank = run.2.iter().find(|p| p.0 == 2).expect("the plank hangs").1;
+            let from_hook = (0..3).map(|k| (plank[k] - run.4[k] as f64).powi(2)).sum::<f64>().sqrt();
+            assert!(from_hook < 26.0 && plank[1] > run.5 as f64 + 30.0, "the plank hangs from its hook: {plank:?}, {from_hook} from it");
         }
     }
 
@@ -9133,11 +9409,11 @@ mod tests {
         bodies.list.pop();
 
         // Wake ONLY the bottom body via `wake_in_aabb` covering strictly the bottom half of body 0 (well below body 1 & 2).
-        let bottom_aabb = bodies.list[0].world_aabb();
+        let bottom_aabb = bodies.list[0].aabb();
         let bottom_lo = bottom_aabb.min;
         let bottom_hi = [bottom_aabb.max[0], bottom_aabb.min[1] + 1.0, bottom_aabb.max[2]];
-        assert!(!bodies.list[1].world_aabb().intersects(&Aabb::new(bottom_lo, bottom_hi)), "query box must not touch middle body");
-        assert!(!bodies.list[2].world_aabb().intersects(&Aabb::new(bottom_lo, bottom_hi)), "query box must not touch top body");
+        assert!(!bodies.list[1].aabb().intersects(&Aabb::new(bottom_lo, bottom_hi)), "query box must not touch middle body");
+        assert!(!bodies.list[2].aabb().intersects(&Aabb::new(bottom_lo, bottom_hi)), "query box must not touch top body");
         bodies.wake_in_aabb(bottom_lo, bottom_hi);
         assert!(bodies.list.iter().all(|b| !b.asleep), "waking the bottom body must wake all 3 bodies in its island immediately");
 
@@ -10168,7 +10444,7 @@ mod tests {
         );
         let body = Body::new(1, vec![kind(BRICK, OWN); 8], [2, 2, 2], body_pos);
         live.list.push(body);
-        live.ground.pin_body_sectors(&live.list);
+        live.ground.pin_body_sectors(&live.list, live.origin);
         assert!(live.ground.solid(body_pos[0], body_pos[1] - 4, body_pos[2]));
         assert!(live.ground.sectors.contains_key(&body_sector));
 

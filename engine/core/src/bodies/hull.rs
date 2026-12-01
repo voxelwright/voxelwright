@@ -276,7 +276,8 @@ impl Bodies {
     fn along(&mut self, at: usize, by: V) {
         let from = self.list[at].pos;
         let to = add(from, by);
-        let down = |ground: &mut Ground, p: V| living::ray(ground, add(p, [0.0, 8.0, 0.0]), [0.0, -1.0, 0.0], 48.0);
+        let o = self.origin;
+        let down = |ground: &mut Ground, p: V| living::ray(ground, o, add(p, [0.0, 8.0, 0.0]), [0.0, -1.0, 0.0], 48.0);
         let rise = match (down(&mut self.ground, from), down(&mut self.ground, to)) {
             (Some(was), Some(now)) => was - now,
             _ => 0.0,

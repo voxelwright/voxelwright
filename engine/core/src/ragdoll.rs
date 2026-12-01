@@ -1337,6 +1337,13 @@ pub struct DetachedLimb {
 }
 
 impl DetachedLimb {
+    /// Calls `f` on every place it keeps: for whoever counts places from somewhere else (bodies.rs `Origin`).
+    pub fn each_place(&mut self, mut f: impl FnMut(&mut Vec3)) {
+        for b in &mut self.bones {
+            f(&mut b.pos);
+        }
+    }
+
     /// Total mass (kg) of all bones in this detached chain.
     pub fn total_mass(&self) -> f32 {
         self.bones.iter().map(|b| b.mass).sum()
@@ -1868,6 +1875,14 @@ pub struct Ragdoll {
 }
 
 impl Ragdoll {
+    /// Calls `f` on every place it keeps: for whoever counts places from somewhere else (bodies.rs `Origin`).
+    pub fn each_place(&mut self, mut f: impl FnMut(&mut Vec3)) {
+        for b in &mut self.bones {
+            f(&mut b.pos);
+        }
+        f(&mut self.pelvis_anchor_pos);
+    }
+
     /// Spawns an upright standing active ragdoll at `feet_pos` facing `yaw` (radians, `0 = -Z` north)
     /// with nominal `people.ts` proportions (`tall = 1.0, broad = 1.0`, standing height ~18.1 cells).
     pub fn standing(feet_pos: Vec3, yaw: f32) -> Self {

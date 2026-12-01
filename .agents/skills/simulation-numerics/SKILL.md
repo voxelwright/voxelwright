@@ -151,6 +151,9 @@ Each rule: the mechanism, the chain of bugs when broken, how to spot it, and whe
    every unit test at `(0, 0, 0)`. *Spot:* `(pos - prev_pos) / h` on world coordinates; small `f32` increments added
    to world `pos` at 120–240 Hz; tests spawning only at the origin. *Does not apply:* values already shifted to
    body-local or sector-local coordinates.
+   Since #321 `Bodies` keeps what it steps as offsets from `Origin` (`engine/core/src/bodies.rs`), near what is
+   awake: new solver state belongs in that frame, converted only through `Origin`'s calls. What is still in world
+   cells is listed in [references/floating-point-at-scale.md](references/floating-point-at-scale.md).
 
 8. **Compare floats by scale and avoid catastrophic cancellation.** Never use `a == b` on computed floats or bare
    `f32::EPSILON` (`1.19e-7`) on world-scale values (Dawson; Goldberg): in SF `z`, `1e-5` is 6,250× smaller than 1

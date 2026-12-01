@@ -555,7 +555,7 @@ pub extern "C" fn world_edit(after: i32) {
         for e in edits {
             // Whatever sleeps where the world has changed is stepped again, and sleeps again if nothing reached it.
             let (lo, hi) = bodies::reach(&e);
-            b.wake_in_aabb(lo.map(|v| v as f32 - 2.0), hi.map(|v| v as f32 + 2.0));
+            b.wake_in_cells(lo, hi, 2);
             b.stir_edit(&e);
             b.ground.push(e, false, if after < 0 { None } else { Some(after as usize) });
         }
