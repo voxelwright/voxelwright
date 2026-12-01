@@ -170,6 +170,9 @@ pub enum BeamEvent {
         body_id: u32,
         pos: [f32; 3],
         normal: [f32; 3],
+        /// The way the beam was going when it met the target: a body's box is not its cells, so the cell it heats is
+        /// the first solid one along this from `pos` (#334).
+        dir: [f32; 3],
         energy_delta: f32,
         sever_power: f32,
     },
@@ -785,15 +788,17 @@ impl BeamSystem {
 
                 let absorbed_power = job.power * resp.absorption;
                 if absorbed_power > 0.0 {
-                    let energy_delta = absorbed_power * dt;
-                    let sever_power = absorbed_power / dh.resistance.max(0.1);
-                    out.events.push(BeamEvent::DynamicBurn {
-                        body_id: dh.body_id,
-                        pos: dh.pos,
-                        normal: dh.normal,
-                        energy_delta,
-                        sever_power,
-                    });
+                    // (a step of no time burns nothing, and strikes nobody: it is still drawn, and glows, #334)
+                    if dt > 0.0 {
+                        out.events.push(BeamEvent::DynamicBurn {
+                            body_id: dh.body_id,
+                            pos: dh.pos,
+                            normal: dh.normal,
+                            dir: job.dir,
+                            energy_delta: absorbed_power * dt,
+                            sever_power: absorbed_power / dh.resistance.max(0.1),
+                        });
+                    }
                     let glow_heat = (absorbed_power / 100.0).clamp(0.2, 1.0);
                     out.glows.push(HeatGlow {
                         pos: dh.pos,
@@ -1713,6 +1718,7 @@ mod tests {
                     normal,
                     energy_delta,
                     sever_power,
+                    ..
                 } => Some((body_id, pos, normal, energy_delta, sever_power)),
                 _ => None,
             })

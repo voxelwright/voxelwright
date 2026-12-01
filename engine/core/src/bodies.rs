@@ -3048,6 +3048,51 @@ impl Body {
         ([q[0].floor() as i32, q[1].floor() as i32, q[2].floor() as i32], q)
     }
 
+    /// The first solid cell of the body met going from `world` (on or outside its box) the way `dir` points: the
+    /// cell, its kind and its middle (counted as the body's place is). Marched cell by cell through the box.
+    fn first_cell_along(&self, world: V, dir: V) -> Option<([i32; 3], Kind, V)> {
+        let d = back(self.rot, dir);
+        let len = dot(d, d).sqrt();
+        if !(len > 1e-6) {
+            return None;
+        }
+        let d = scale(d, 1.0 / len);
+        // (from a little before where it met the box: on its face, it is on the cell's edge)
+        let q = sub(add(back(self.rot, sub(world, self.pos)), self.com), scale(d, 0.01));
+        let mut c = [q[0].floor() as i32, q[1].floor() as i32, q[2].floor() as i32];
+        let mut step = [0i32; 3];
+        let (mut next, mut each) = ([f32::INFINITY; 3], [f32::INFINITY; 3]);
+        for a in 0..3 {
+            if d[a] > 1e-7 {
+                step[a] = 1;
+                next[a] = (c[a] as f32 + 1.0 - q[a]) / d[a];
+                each[a] = 1.0 / d[a];
+            } else if d[a] < -1e-7 {
+                step[a] = -1;
+                next[a] = (q[a] - c[a] as f32) / -d[a];
+                each[a] = -1.0 / d[a];
+            }
+        }
+        let inside = |c: [i32; 3]| (0..3).all(|a| c[a] >= 0 && (c[a] as usize) < self.size[a]);
+        let mut entered = false;
+        for _ in 0..(self.size[0] + self.size[1] + self.size[2] + 4) {
+            if inside(c) {
+                entered = true;
+                let k = self.cells[self.at(c[0] as usize, c[1] as usize, c[2] as usize)];
+                if k != 0 {
+                    let middle = add(self.pos, turn(self.rot, sub([c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5], self.com)));
+                    return Some((c, k, middle));
+                }
+            } else if entered {
+                return None;
+            }
+            let a = if next[0] <= next[1] && next[0] <= next[2] { 0 } else if next[1] <= next[2] { 1 } else { 2 };
+            c[a] += step[a];
+            next[a] += each[a];
+        }
+        None
+    }
+
     /// Whether this body qualifies for Teardown-style persistent rigid sleeping under the hybrid rest policy:
     /// non-lump structural/prop bodies with `count >= SMALL`, not `passing`, and not small brittle masonry rubble
     /// under `MASONRY_POUR_THRESHOLD` (250) cells.
@@ -4509,7 +4554,7 @@ impl Bodies {
         };
         let mut ignite_cells: Vec<[i32; 3]> = Vec::new();
         let mut melted_runs: Vec<Run> = Vec::new();
-        let mut dyn_burns: Vec<(u32, [f32; 3], f32, f32)> = Vec::new();
+        let mut dyn_burns: Vec<(u32, [f32; 3], [f32; 3], [f32; 3], f32, f32)> = Vec::new();
         for ev in &result.events {
             match *ev {
                 crate::beams::BeamEvent::IgniteVoxel { cell } => {
@@ -4528,9 +4573,8 @@ impl Bodies {
                         ],
                     );
                 }
-                crate::beams::BeamEvent::DynamicBurn { body_id, pos, normal, energy_delta, sever_power } => {
-                    // Half a cell in from where it meets the surface: the cell it heats, which a corner hit is not in.
-                    dyn_burns.push((body_id, o.heard(sub(pos, scale(normal, 0.5))), energy_delta, sever_power));
+                crate::beams::BeamEvent::DynamicBurn { body_id, pos, normal, dir, energy_delta, sever_power } => {
+                    dyn_burns.push((body_id, o.heard(pos), normal, dir, energy_delta, sever_power));
                 }
                 crate::beams::BeamEvent::MirrorBounce { .. } => {}
             }
@@ -4543,8 +4587,10 @@ impl Bodies {
         }
         // A frame's share of the beam is little; held on one place of a body or one limb it adds up, and cools as a
         // wall's cells do (`BeamSystem::targets`), so a beam cuts a crate or a limb at any frame rate (#334).
-        for (body_id, pos, energy_delta, sever_power) in dyn_burns {
+        for (body_id, pos, normal, dir, energy_delta, sever_power) in dyn_burns {
             if let Some((rid, bone)) = decode_ragdoll_target(body_id) {
+                // Half a cell in from where it meets the limb's surface.
+                let pos = sub(pos, scale(normal, 0.5));
                 let cut = self.beams.heat_target(body_id, [0; 3], sever_power * dt, LIMB_CUT);
                 if let Some(active) = self.ragdolls.iter_mut().find(|r| r.id == rid) {
                     active.hit(bone, pos, [0.0; 3], cut, true);
@@ -4553,17 +4599,11 @@ impl Bodies {
                     }
                 }
             } else if let Some(idx) = self.list.iter().position(|b| b.id == body_id) {
-                let (cell, cell_kind, stuff, born) = {
-                    let b = &self.list[idx];
-                    let (c, _) = b.cell_at(pos);
-                    let k = if b.solid(c) {
-                        b.cells[b.at(c[0] as usize, c[1] as usize, c[2] as usize)]
-                    } else {
-                        0
-                    };
-                    (c, k, b.stuff, b.born)
-                };
-                if cell_kind != 0 && burns(material(cell_kind)).0 != 0 && energy_delta > 0.0 {
+                // The beam met the body's box: what it heats is the first of its cells along the beam from there, so a
+                // hole bores on once the cell at its mouth has gone (#334). Through the box and none met, nothing.
+                let Some((cell, cell_kind, middle)) = self.list[idx].first_cell_along(pos, dir) else { continue };
+                let (stuff, born) = (self.list[idx].stuff, self.list[idx].born);
+                if burns(material(cell_kind)).0 != 0 && energy_delta > 0.0 {
                     self.fire.ignite_body(body_id, [cell[0] as usize, cell[1] as usize, cell[2] as usize], cell_kind);
                 }
                 // Kept by where the cell was made (`born`), which a carve's cropping does not move.
@@ -4571,7 +4611,7 @@ impl Bodies {
                 let melts = crate::beams::melt_threshold(stuff);
                 if self.beams.heat_target(body_id, at, energy_delta, melts) >= melts {
                     self.beams.forget_target(body_id, at);
-                    self.carve_sphere_at(body_id, pos, 0.75);
+                    self.carve_sphere_at(body_id, middle, 0.75);
                 }
             }
         }
@@ -11594,20 +11634,27 @@ mod tests {
     }
 
     #[test]
-    fn a_beam_held_on_a_crate_cuts_it_at_any_frame_rate() {
-        // #334: a body was melted only by one frame's share of the beam, which never reached what melts a cell.
+    fn a_beam_held_on_a_crate_bores_through_it_at_any_frame_rate() {
+        // #334: a body was melted only by one frame's share of the beam, which never reached what melts a cell. And
+        // once the first cell it met had gone, the beam still met the body's box there, heated the empty cell and cut
+        // nothing more: a crate lost one cell and kept the rest.
         let ground = city::ground(X, Z);
         for hz in [30.0f32, 60.0, 120.0] {
             let mut bodies = Bodies::new();
             put_asleep(&mut bodies, 1, [4, 4, 4], kind(BRICK, OWN), [X, ground + 40, Z]);
-            let from = [(X - 20) as f32, (ground + 42) as f32, Z as f32 + 2.0];
+            // Aimed at the middle of the row of cells y 1, z 1.
+            let (y, z) = (ground + 41, Z + 1);
+            let from = [(X - 20) as f32, y as f32 + 0.5, z as f32 + 0.5];
+            let row = |b: &Bodies| (X..X + 4).filter(|&x| b.list.iter().any(|b| b.solid([x - b.born[0], y - b.born[1], z - b.born[2]]))).count();
             let mut t = 0.0;
-            while bodies.list.first().is_some_and(|b| b.count == 64) && t < 5.0 {
+            while row(&bodies) > 0 && t < 30.0 {
                 bodies.beams_fire(from, [1.0, 0.0, 0.0], 150.0, 1.0 / hz);
                 bodies.beams.cool(1.0 / hz);
                 t += 1.0 / hz;
             }
-            assert!(bodies.list.first().is_none_or(|b| b.count < 64), "at {hz} Hz, 5 s of the beam cut nothing");
+            assert_eq!(row(&bodies), 0, "at {hz} Hz, 30 s of the beam left {} of the row's 4 cells", row(&bodies));
+            let left: usize = bodies.list.iter().map(|b| b.count).sum();
+            assert!(left >= 64 - 4 - 8, "at {hz} Hz it bored a hole, not a trench: {left} cells left");
         }
     }
 
@@ -11660,4 +11707,54 @@ mod tests {
         assert!(bodies.list.is_empty(), "the crate came to rest in {t:.1} s");
         assert!(bodies.fire.burning() > 0 && !bodies.fire.alight.is_empty(), "and burns on where it lies");
     }
+
+    #[test]
+    fn a_beam_of_no_time_burns_nothing_and_wakes_nobody() {
+        // #334: a beam fired for no time still told its burns, and a burn struck the limb it met: a ragdoll at rest
+        // was woken into a hit reaction, and its clock since it was struck set back.
+        use crate::ragdoll::{BoneId, RagdollMode};
+        let (x, z) = (X + 20, Z + 40);
+        let g = city::ground(x, z);
+        let mut bodies = Bodies::new();
+        let id = bodies.ragdoll_spawn([x as f32, (g + 1) as f32, z as f32], 0.0);
+        for _ in 0..(8 * 60) {
+            bodies.advance(1.0 / 60.0);
+        }
+        let r = bodies.ragdolls.iter().find(|r| r.id == id).unwrap();
+        assert!(r.resting(), "it came to rest");
+        let (since, mode) = (r.since_struck, r.ragdoll.mode);
+        let (a, e) = r.ragdoll.bones[BoneId::Chest.index()].capsule_endpoints();
+        let chest = bodies.origin.told([(a[0] + e[0]) * 0.5, (a[1] + e[1]) * 0.5, (a[2] + e[2]) * 0.5]);
+        let from = [chest[0] - 20.0, chest[1], chest[2]];
+        let segs = bodies.beams_fire(from, [1.0, 0.0, 0.0], 150.0, 0.0);
+        assert!(segs > 0, "the beam is still drawn");
+        let r = bodies.ragdolls.iter().find(|r| r.id == id).unwrap();
+        assert!(r.resting(), "it rests on");
+        assert_eq!(r.since_struck, since, "it was not struck");
+        assert_eq!(r.ragdoll.mode, mode);
+        assert_ne!(r.ragdoll.mode, RagdollMode::HitReaction);
+        assert!(bodies.beams.targets.is_empty(), "nothing was heated");
+    }
+
+    #[test]
+    fn a_beam_passes_through_a_person_unharmed() {
+        // #332: a laser cut the player's own body box. (`carve_body` turns a person away too: what is asked here is
+        // that the beam does not meet them at all.)
+        let ground = city::ground(X, Z);
+        let wood = kind(crate::kinds::WOOD, OWN);
+        let mut bodies = Bodies::new();
+        put_asleep(&mut bodies, 1, [2, 4, 2], wood, [X, ground + 40, Z]);
+        let mut live = living::Live::new();
+        live.figure = true;
+        bodies.list[0].live = Some(Box::new(live));
+        let from = [(X - 20) as f32, (ground + 41) as f32 + 0.5, Z as f32 + 0.5];
+        for _ in 0..120 {
+            bodies.beams_fire(from, [1.0, 0.0, 0.0], 150.0, 1.0 / 60.0);
+        }
+        assert!(bodies.fire.body_fire(1).is_none(), "the person is not set alight");
+        assert!(!bodies.beams.targets.keys().any(|(id, _)| *id == 1), "nor heated");
+        let far = bodies.last_beam.segments.iter().map(|s| s.end[0]).fold(f32::MIN, f32::max);
+        assert!(far > (X + 2) as f32 + 1.0, "the beam goes on past them: it ends at x {far}");
+    }
+
 }
