@@ -62,7 +62,7 @@ Checked against the code at `f6c6b401` (2026-12-01). The code wins if it has mov
   constants, then two xor-shift-multiply rounds), `unit` = top 24 bits / 2²⁴, `pick` by modulo, and `noise` =
   value noise on an integer lattice with the cubic fade `3t² − 2t³`. Its header: no sine, "whose last digit
   differs between machines". `engine/probe/gpu.ts` `chance` is the same hash in TypeScript but divides all 32
-  bits by 2³², so it does **not** return the same number as `hash::unit`. WGSL `hash3` in `gpu.ts` `SHADE` is a
+  bits by 2³², so it returns a slightly different number (by less than 2⁻²⁴) from `hash::unit`. WGSL `hash3` in `gpu.ts` `SHADE` is a
   `fract`-based float hash. `engine/page` calls `Math.random` 87 times.
 
 ## Rules
@@ -138,9 +138,9 @@ Each rule: why, the chain it prevents, how to spot the root mistake, when it doe
 11. **Noise is a design: lattice, fade, octaves, hash.** Value noise shows its grid; a cubic fade has a jump in
     the second derivative that shows in lighting from noise normals; octaves summed at a fixed ratio show the
     ratio. For anything that must match across machines, hash integers (as `hash.rs` does). *Chain:* terrain
-    whose slopes show the lattice; a GPU `fract(sin(…))` hash that differs by vendor so two players see
-    different trees. *Spot:* `sin` inside a hash; noise sampled at integer coordinates only (always 0 for
-    gradient noise). *Does not apply:* cosmetic shimmer nobody compares.
+    whose slopes show the lattice; a `sin`-based hash with no cross-machine promise deciding where trees
+    stand, so two players may see different trees. *Spot:* `sin` inside a hash that feeds world content; a
+    `3t² − 2t³` fade under noise whose slope is shaded. *Does not apply:* cosmetic shimmer nobody compares.
 
 12. **Randomness is a function of a seed and a place, not a hidden state.** For anything that must repeat
     (generation, replays, two players), draw from `hash(position, seed)`; `Math.random` has no seed. Map to a
