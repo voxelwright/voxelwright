@@ -3003,8 +3003,9 @@ async function main() {
   // The Cleave (tool 6), time stopped and wound back (T), grass, thrown rubble, and the weapons after the first
   // seven tools. Each is made off the first frame and does nothing until it is there.
   type V3 = [number, number, number]
-  /** How far a cut reaches (cells): 45 m, so that a cut is made in a frame or two and still parts a whole building. */
-  const CLEAVE_REACH = 450
+  /** How far off a cut looks for what it was drawn across (cells): 102 m, the core's most. What it finds it cuts through
+   * whole (bodies.rs `cleave_targets`); the ground under the stroke is cut only to 45 m. */
+  const CLEAVE_REACH = 1024
   /** How fast the world goes for the spells this frame (the Cleave's slowing times time's stopping), and the wall's seconds owed to what the Cleave holds up. */
   let spellRate = 1, hangOwed = 0, moverHanging = 0, envTold = ''
   /** T went down for time while the hands held nothing to throw (hands.ts takes T then): held, time is wound back. */
@@ -3117,10 +3118,10 @@ async function main() {
     cuts.push({ at, radius: 44 })
     grass?.setShock(at, 600, 1.4)
     if (rubble && !off.has('avbd')) rubble.spawnBurst(at, 30, 96, core.ground_at(at[0], at[2]), [0.55, 0.5, 0.42], { emberHeat: 0.9, speedScale: 1.4 })
-    // (whoever the sheet passed through: within a metre and a half of it, inside its reach)
+    // (whoever the sheet passed through: within a metre and a half of it, within 45 m)
     for (const p of folkSeen.values()) {
       const o = [p.at[0] - cut.eye[0], p.at[1] + 9 - cut.eye[1], p.at[2] - cut.eye[2]], off = Math.abs(o[0] * cut.normal[0] + o[1] * cut.normal[1] + o[2] * cut.normal[2])
-      if (off < 15 && Math.hypot(o[0], o[1], o[2]) < cut.reach) knock([p.at[0], p.at[1] + 9 - cut.normal[1] * 4, p.at[2]], 6, 30, 400)
+      if (off < 15 && Math.hypot(o[0], o[1], o[2]) < Math.min(cut.reach, 450)) knock([p.at[0], p.at[1] + 9 - cut.normal[1] * 4, p.at[2]], 6, 30, 400)
     }
   }
   /** A cut through what is ahead, or through `at` (cells), as a player would draw it: a level stroke across the way to it. Resolves with where once the mover has made it. */
