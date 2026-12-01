@@ -56,6 +56,8 @@ const STYLE = /* css */ `
 .radial .slot.mine .label { position: relative; }
 .radial .slot.mine .label::after { content: ''; position: absolute; left: 50%; top: 100%; translate: -50% 0; margin-top: 0.3em; inline-size: 1.6em; block-size: 2px; border-radius: 1px; background: var(--vx-enamel-top, #5f6dff); box-shadow: 0 0 4px var(--vx-enamel-top, #5f6dff); }
 .radial .pie.dense .slot { max-inline-size: 13cqi; gap: 0.5cqi; }
+.radial .slot .of { margin-top: 0.4em; font-size: 0.74em; font-weight: 500; line-height: 1; color: rgb(255 255 255 / 0.55); }
+.radial .slot.pinned .label::before { content: ''; align-self: center; inline-size: 0.45em; block-size: 0.45em; border-radius: 50%; background: var(--vx-enamel-top, #5f6dff); box-shadow: 0 0 4px var(--vx-enamel-top, #5f6dff); }
 .radial .pie.dense .slot svg { inline-size: 11.5cqi; block-size: 5.75cqi; }
 .radial .pie.dense .slot .glyph { inline-size: 5.75cqi; block-size: 5.75cqi; font-size: 2.8cqi; }
 .radial .pie.dense .slot .label { gap: 0; line-height: 1; }
@@ -88,6 +90,10 @@ export interface Radial {
   readonly geometry: { x: number; y: number; r: number }
   /** A dot that shows where a hand with no pointer of its own points (x right, y down, 0 to 1 of the radius), or null to hide it. */
   dot(at: [number, number] | null): void
+  /** Shows another entry on a wedge (a slot whose tools are gone through in place): its picture and name, and where it is among them ("2/3"), or none. */
+  set(i: number, name: string, of?: string): void
+  /** Marks a wedge's entry as one the quick swap goes between (a lit dot before its number). */
+  pinned(i: number, on: boolean): void
 }
 
 let styled = false
@@ -104,7 +110,7 @@ export function radial(names: readonly string[], label = 'Choose'): Radial {
   el.setAttribute('role', 'dialog')
   el.setAttribute('aria-label', label)
   const pie = document.createElement('div')
-  pie.className = n > 8 ? 'pie dense' : 'pie'
+  pie.className = n > 9 ? 'pie dense' : 'pie'
   el.append(pie)
 
   // The disc in a box of 200 (radius 100, the middle at 0 0).
@@ -140,20 +146,26 @@ export function radial(names: readonly string[], label = 'Choose'): Radial {
   dotEl.className = 'dot'
   pie.append(dotEl)
 
-  // Each entry's picture and name (or compact icon + number on dense >8-slot wheels, with the full name in the middle).
-  const band = n > 8 ? 0.73 : (HOLE + 1) / 2 + 0.02
-  const slots = names.map((name, i) => {
+  // Each entry's picture and name (or compact icon + number on dense wheels of more than nine, with the full name in the middle).
+  const band = n > 9 ? 0.73 : (HOLE + 1) / 2 + 0.02
+  const shown = [...names], ofs: (string | undefined)[] = names.map(() => undefined)
+  const paint = (b: HTMLButtonElement, i: number) => {
+    const name = shown[i], of = ofs[i], icon = ICONS[name]
+    b.setAttribute('aria-label', of ? `${name}, ${of}` : name)
+    const pic = icon ? `<svg viewBox="0 0 64 32" aria-hidden="true">${icon}</svg>` : `<span class="glyph" aria-hidden="true"></span>`
+    // (Where it is among its slot's tools goes on a line of its own under the name: beside it, it widened the wedge's label into its neighbour's.)
+    b.innerHTML = `${pic}<span class="label"><span class="n">${i + 1}</span><span class="name"></span></span>${of ? '<span class="of"></span>' : ''}`
+    b.querySelector('.name')!.textContent = name
+    if (of) b.querySelector('.of')!.textContent = of
+    if (!icon) b.querySelector('.glyph')!.textContent = name.slice(0, 1).toUpperCase()
+  }
+  const slots = names.map((_, i) => {
     const b = document.createElement('button')
     b.type = 'button'
     b.className = 'slot'
     b.dataset.i = String(i)
-    b.setAttribute('aria-label', name)
     b.setAttribute('aria-keyshortcuts', i < 9 ? String(i + 1) : '')
-    const icon = ICONS[name]
-    const pic = icon ? `<svg viewBox="0 0 64 32" aria-hidden="true">${icon}</svg>` : `<span class="glyph" aria-hidden="true"></span>`
-    b.innerHTML = `${pic}<span class="label"><span class="n">${i + 1}</span><span class="name"></span></span>`
-    b.querySelector('.name')!.textContent = name
-    if (!icon) b.querySelector('.glyph')!.textContent = name.slice(0, 1).toUpperCase()
+    paint(b, i)
     b.style.left = `${50 + Math.cos(mid(i)) * band * 50}%`
     b.style.top = `${50 + Math.sin(mid(i)) * band * 50}%`
     pie.append(b)
@@ -163,8 +175,8 @@ export function radial(names: readonly string[], label = 'Choose'): Radial {
   let marked = -1, inHand = -1
   const tell = () => {
     const i = marked >= 0 ? marked : inHand
-    word.textContent = names[i] ?? ''
-    hint.textContent = marked >= 0 && marked !== inHand ? `Take · ${marked + 1}` : 'In hand'
+    word.textContent = shown[i] ?? ''
+    hint.textContent = (marked >= 0 && marked !== inHand ? `Take · ${marked + 1}` : 'In hand') + (marked >= 0 && ofs[marked] ? ` · ${ofs[marked]} · Q E` : '')
   }
   const mark = (i: number) => {
     if (i === marked) return
@@ -199,5 +211,10 @@ export function radial(names: readonly string[], label = 'Choose'): Radial {
       dotEl.classList.toggle('on', !!at)
       if (at) dotEl.style.translate = `${(at[0] * 50).toFixed(2)}cqi ${(at[1] * 50).toFixed(2)}cqi`
     },
+    set(i, name, of) {
+      if (shown[i] === name && ofs[i] === of) return
+      shown[i] = name; ofs[i] = of; paint(slots[i], i); tell()
+    },
+    pinned(i, on) { slots[i]?.classList.toggle('pinned', on) },
   }
 }

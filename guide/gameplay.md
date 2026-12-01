@@ -38,8 +38,11 @@ The letter keys the page owns are listed in `engine/page/keys.ts`, and `node tes
 | Up and down | Space, and C or Left Ctrl | Up and Down keys | A / Cross, and B / Circle or LT |
 | Faster | Hold Shift (5 times); the wheel sets the speed | - | Hold LB or L3 |
 | **Tools** | | | |
-| Open the tool wheel | E: tap to keep it open, or hold, point and let go to pick | Tool key | - |
-| Pick a tool | 1 to 9, or a wedge of the wheel | A wedge of the wheel | - |
+| Open the tool wheel | Hold Tab, point at a slot and let go to pick | Tool key | LB / L1 (press again to pick) |
+| Go through the tools in a slot | While holding Tab, point at the slot and use Q / E or the mouse wheel | - | - |
+| Swap back to the previous tool | Tap Tab (only among pinned tools once any are pinned) | - | - |
+| Pin a tool for the quick swap | Right click its slot in the wheel (again to unpin) | - | - |
+| Pick a tool | 1 to 9 (in the open wheel, its slots), or a wedge of the wheel | A wedge of the wheel | - |
 | Use the tool | Click | Use key | RT, X / Square or RB |
 | Draw a Cleave (tool 6) | Click to take the point out, then press, drag and let go; right click or Esc puts it away | Use key three times: point, begin, let go | - |
 | Stop time, wind it back | T (when nothing is held): tap to stop, hold to wind back, tap again to let go | - | - |
@@ -76,7 +79,7 @@ The letter keys the page owns are listed in `engine/page/keys.ts`, and `node tes
 | End an egg | Esc | Tap the banner (first view) | - |
 | Open the billboard ahead | O | Tap the board | - |
 | Pull up or stow the smartphone (DoorSmash & apps) | Up Arrow, or P (solo) | Tap the Phone button | - |
-| Enter a store or restaurant, grab aisle item, or deliver | E, at the door, shelf, or drop-off | Tap its cue | - |
+| Enter a store or restaurant, grab aisle item, or deliver | E, at the shelf or drop-off, or within 3.5 m of a store's front while looking at its door (the cue shows only then) | Tap its cue | - |
 | Back to the first view | Backquote (under Esc) | Back to the view, in settings | - |
 | Hour back or forward 30 minutes | [ and ] | Hour fader, in settings | - |
 | Rain on or off | R | Rain, in settings | - |
@@ -84,7 +87,7 @@ The letter keys the page owns are listed in `engine/page/keys.ts`, and `node tes
 | Report an issue (canvas + last 30 s trace) | F8, `/bug <note>` on the ask bar, or Report in settings | Report, in settings | - |
 | Toggle Studio IDE (local dev only) | Cmd/Ctrl+Shift+I | - | - |
 | Mirrors, shadows, traced shadows, heat view | Shift+M, L, K, H (on foot) | - | - |
-| In a [shared world](/multiplayer): pick up, throw, portal, realm wheel | G, T, P, Tab | - | - |
+| In a [shared world](/multiplayer): pick up, throw, portal, realm wheel | G, T, P, Shift+Tab | - | - |
 
 While you drive, the car's mode is solid. Keys the page hears before any mode still work (Enter, `/`, O, M and Shift+M among them), but the hour, rain, reset, K, G and Backquote wait until you are out; F repairs the car you are driving instead of lighting a fire.
 
@@ -112,7 +115,7 @@ B leaves the body and flies the eye free (`walk` in `engine/page/main.ts`). It s
 
 ### Getting in
 
-Stand within 4.5 m of a parked car (or 3.5 m of a charging depot robotaxi) and the cue says `E  drive the` or `E  Take the` and its paint-aware name (for example `white saloon` or `yellow taxi`). Press E or tap the cue. The three nearest parked cars within 12 m of your feet are woken so they can be entered, at most four at a time (`engine/page/street.ts`). Each drawn parked car is settled onto its four-wheel spring equilibrium stance (matching the physics solver's pitch, roll and suspension sag, and re-settled once its finest terrain tile arrives) and placed directly without an upward hop, while animated wheels reset their suspension state on teleport from the spawn sky (`engine/page/wheels.ts`), so waking causes no visible jump. A stopped live traffic car within 2.8 m on the same level shows `F  Take the` on the desktop play HUD so nearby traffic never steals E from the radial tool wheel (tap the cue on touch). Getting off sets you down beside the car. If the car breaks, you are put down where it broke.
+Stand within 4.5 m of a parked car (or 3.5 m of a charging depot robotaxi) and the cue says `E  drive the` or `E  Take the` and its paint-aware name (for example `white saloon` or `yellow taxi`). Press E or tap the cue. The three nearest parked cars within 12 m of your feet are woken so they can be entered, at most four at a time (`engine/page/street.ts`). Each drawn parked car is settled onto its four-wheel spring equilibrium stance (matching the physics solver's pitch, roll and suspension sag, and re-settled once its finest terrain tile arrives) and placed directly without an upward hop, while animated wheels reset their suspension state on teleport from the spawn sky (`engine/page/wheels.ts`), so waking causes no visible jump. A stopped live traffic car within 2.8 m on the same level shows `F  Take the` on the desktop play HUD so nearby traffic never steals E from getting into a parked car (tap the cue on touch). Getting off sets you down beside the car. If the car breaks, you are put down where it broke.
 
 **Summoning a car.** On foot, G delivers a sports coupe (`engine/page/summon.ts`) to clear asphalt within 60 m, about 5.5 m away when it can. The spot must be at street level (not under a roof), more than 5.5 m from any other living thing, clear above, and on a grade under about 18%. The coupe parks beside the road and faces along it. Only one summoned car stands at a time: G again replaces it unless you are in it, and Reset world removes it. G does nothing in the first view or in a shared world, where it picks things up. `engine.summonCar()` does the same from the console.
 
@@ -236,8 +239,8 @@ Stunts in a row make a **combo**. A stunt of a different kind from the last rais
 
 `engine/page/hud.ts` is the one layer of HTML over the picture: the status line, the ask bar, the last few lines people said, cues, the controls card and notices. `engine/page/play-hud.ts` lays out the play controls on top of it, in one of three styles chosen by `?hud=`:
 
-- `wheel` (the default): E opens a pie of tools over the middle of the picture (`engine/page/radial.ts`). A quick tap leaves it open for a click, arrows, the wheel or a number key. Holding E, pointing and letting go picks the wedge pointed at. Esc closes it unchanged. When the wheel holds more than eight tools, each wedge shows its icon and number cleanly with the full name of the pointed or held tool in the centre ring. The tool in hand has a lit bar under its number.
-- `context` and `quiet`: E and Shift+E step through the tools, and the mouse wheel cycles them on foot.
+- `wheel` (the default): holding Tab for 180 ms opens a pie over the middle of the picture (`engine/page/radial.ts`), and letting go picks the wedge pointed at; let go pointing at nothing, it closes unchanged. On a desk related tools share a slot (`KIN` in `play-hud.ts`: Hammer, Charge, Big charge and Brick; Cannon and Rocket; Rifle and Laser), and every other tool has a slot of its own. Each slot shows which of its tools it is on (`2/3`), and Q / E or the mouse wheel go through them while the slot is pointed at. A quick tap of Tab never opens the pie: it swaps back to the tool held before. Right clicking a slot pins the tool it shows, with a lit dot, and once any are pinned the tap swaps only among them (kept in `localStorage` as `vw.toolPins.v1`). While it is held open, a click, the arrows with Enter, or a number pick too, and Esc closes it unchanged. The held tool's key, clicked or with Enter, opens it latched for the keyboard. By touch the pie keeps one tool per wedge, as there is no Q, E or mouse wheel to go through a slot. A gamepad's LB opens it, and LB again picks. When the wheel holds more than nine wedges (the phone's one-tool-a-wedge pie), each wedge shows its icon and number cleanly with the full name of the pointed or held tool in the centre ring. The tool in hand has a lit bar under its number.
+- `context` and `quiet`: Tab and Shift+Tab step through the tools, and the mouse wheel cycles them on foot.
 
 Any other value, including the old `classic` (removed in #255), gives the wheel.
 

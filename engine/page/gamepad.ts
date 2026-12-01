@@ -377,7 +377,7 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
       edge(1)
       const eX = edge(2)
       const eY = edge(3)
-      edge(4)
+      const eLB = edge(4)
       const eRB = edge(5)
       edge(6)
       const eRT = edge(7)
@@ -411,6 +411,8 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
         if (eRT || eX || eRB) fireUse()
         // Walk/fly toggle (D-pad Down -> KeyB)
         if (eDown) fireKey('KeyB')
+        // Tool wheel (LB/L1): opens it, and again picks what is marked (play-hud.ts `TOOL_WHEEL`; a pad sends no key up to hold Tab by)
+        if (eLB) fireKey('ToolWheel')
       }
 
       // Right stick camera orbit.
