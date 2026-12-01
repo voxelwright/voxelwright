@@ -206,7 +206,7 @@ A face is five `u32` words, as the vertex shader in `far.ts` reads them:
 | --- | --- | --- |
 | `<out>/bay/marks.bin` | `int32` words: `MARK` (`0x4b52414d`), square count, segment count, each square as x0, z0, x1, z1, each segment as x0, z0, x1, z1, style | `bay.rs` `marks` and `page/marks.ts`: lane lines, crossings and rails |
 | `<out>/bay/marks-squares.bin` | The same with no segments | Every core, before it makes a sector |
-| `<out>/bay/kerbs.bin` | `KERB` (`0x4252454b`), version 1, polyline and vertex counts, quarter-cell int16-delta oriented kerb polylines | `bay.rs` `kerbs` (`bay_kerbs`): straight block edges and smooth rounded corners at 1.25 cm sub-cell precision. Written by `sf/kerbs.mjs`. |
+| `<out>/bay/kerbs.bin` | `KERB` (`0x4252454b`), version 1, polyline and vertex counts, quarter-cell int16-delta oriented kerb polylines | `bay.rs` `kerbs` (`bay_kerbs`): straight block edges and smooth rounded corners at 1.25 cm sub-cell precision. A kerb lays no road on a pavement sample with no road sample within a metre (a paper street's kerbs). Written by `sf/kerbs.mjs`. |
 | `<out>/bay/bridges.bin` | `BRDG` (`0x47445242`), version 1, span count, vertex count, pier count, span records, quarter-cell vertices with asymmetric widths and barrier-suppression flags, and pier records | `bay.rs` / `bridges.rs` (`bay_bridges`, `bay_bridge_y`): elevated highway viaducts, flyover ramps and bridges with smooth decks, lane markings, Jersey barriers, box-girder soffits and concrete piers. Compiled from `sf/bridges-survey.json.br` by `sf/bridges.mjs`. |
 | `<out>/bay/map.bin` | `MAP1` (`0x3150414d`), version 1 or 2 | `parseMap` in `page/nav-data.ts`: the minimap and GPS. Written by `sf/map.mjs`. |
 | `<out>/bay/places.json` | JSON (served Brotli-compressed via `worker.mjs`) | `page/neighborhood.ts`: street-snapped storefronts (with configurable parody brands from `sf/brands.json`) and civic plazas (`sf/plazas.json`). Written by `sf/places.mjs`. |
@@ -236,7 +236,7 @@ Machines without `~/.village` (CI and a fresh clone running `./world`) get the p
 Run `release.py ROOT OUT` on a finished `full_run.py` output, or `release.py --restock` to replace only street life, vehicles, far tiles or the first-view cut (`--landing`) of an existing release. Both print the new digest. The [operator procedure](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/release.md) has the commands.
 </Step>
 <Step title="Check the carriageway">
-For new tiles, build the staged release (`node engine/sf/build.mjs --staged OUT --fast --out DIR`) and run `node engine/sf/check-carriageway.mjs --dist DIR`. It fails where steep asphalt lies off any OSM drivable road (#364).
+For new tiles, build the candidate (`node engine/sf/build.mjs --from ROOT --fast --out DIR`, which stages it and points DIR at it before any panel) and run `node engine/sf/check-carriageway.mjs --dist DIR`. It fails where steep asphalt lies off any OSM drivable road (#364).
 </Step>
 <Step title="Promote">
 For new tiles, score the 16 places at street level and at 100 m, then rerun with `--panel RECEIPT`. A restock keeps the tiles, so it skips the panel.
