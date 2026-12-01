@@ -165,7 +165,7 @@ Each is the page's alone unless the Authority section says otherwise. Paths are 
 | Rule build × people | `ROUND`, `UNDER`, `OVER`, `LIVING` in `built.mjs` | handled | `plugins/build/check.mjs` | world |
 | Rule build × another rule's build | `put` in `built.mjs` refuses cells another rule's build holds | handled | `plugins/build/check.mjs` | world |
 | Rule's tuning × things it did not bring | `made.get(id) === rule.id` in `things.mjs` | refused by design | none found (`engine/test/tough.mjs` covers ranges and timing) | world |
-| Rule taken out × what it set | `drop` in `world.mjs` calls `.dropped` on hands, plugins, about, bodies, things and builds, and `minds.drop` | handled for those; `blows.mjs` has no `dropped`, so a `world.down` it set runs its time | `engine/test/powers.mjs`, `brings.mjs` | world |
+| Rule taken out × what it set | `drop` in `world.mjs` calls `.dropped` on hands, plugins, about, bodies, things and builds, and `minds.drop` | partly: `blows.mjs` has no `dropped`, so a `world.down` it set runs its time; `bodies.mjs` keeps one rule id per person (`can`), so with two rules on one person dropping either is wrong; the matter plugin has no `dropped`, so weights outlive the rule (#410) | `engine/test/powers.mjs`, `brings.mjs` | world |
 | Carving (Cleave) × support | `cleave` ask to the mover; `cleft` returns when `far` | page only | `engine/test/cleave-clock.mjs` (gesture only) | page |
 | Rocket × shared world | `strike` posts `{ blast }` | crater shared, shockwave not | not checked | world for the crater |
 | Stunts, delivery × crash | `voxelwright:crash`, `alive.struck` | page only; see Page mechanics for today's units and list | `engine/test/stunts.mjs`, `delivery.mjs` | page |
