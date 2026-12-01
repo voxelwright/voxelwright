@@ -9,7 +9,7 @@
 // checks set the same things, and every frame what is shown is read back from the page.
 import { OWN_HOUR, skies, UNSET, WEATHERS, type Weather } from './weather.ts'
 import { modes, MODES, type Mode, type ModesPage } from './modes.ts'
-import type { Input } from './input.ts'
+import { bindUseButton, type Input } from './input.ts'
 import type { Marcher } from './march.ts'
 import type { WindowEffect } from './eggs-pictures.ts'
 import { legends } from './typeface.ts'
@@ -212,6 +212,7 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
   #realm .stick.on { opacity: 1; transition: none; }
   #realm .stick .cap { position: absolute; left: 50%; top: 50%; inline-size: 52px; block-size: 52px; margin: -26px 0 0 -26px; min-inline-size: 0; padding: 0; pointer-events: none; }
   #realm .act { position: absolute; right: max(16px, env(safe-area-inset-right)); bottom: calc(max(20px, env(safe-area-inset-bottom)) + 64px); display: grid; grid-template-columns: auto auto; align-items: end; gap: 14px; }
+  #realm .act .vx-button, #realm .fold { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
   #realm .fly { display: grid; gap: 10px; }
   #realm .fly .vx-button { min-inline-size: 60px; justify-content: center; }
   #realm .use { --vx: 6px; min-inline-size: 96px; min-block-size: 96px; justify-content: center; }
@@ -440,16 +441,28 @@ export function realmControls(page: RealmPage) {
   const lay = () => { $<HTMLElement>('.tools').dataset.vxWay = coarse.matches ? 'down' : ''; if (!coarse.matches) delete $<HTMLElement>('.tools').dataset.vxWay }
   lay()
   coarse.addEventListener('change', () => { lay(); folded(coarse.matches || root.classList.contains('folds')); kit?.refresh?.($<HTMLElement>('.tools')) })
-  // Up and down are held, as Space and C are; Use does what a tap of the old round key did.
+  // Up and down are held, as Space and C are; Use fires immediately on press and holds for hold-to-use weapons/tools.
   const holding = (el: HTMLElement, code: string) => {
-    const on = (e: PointerEvent) => { e.preventDefault(); el.setPointerCapture(e.pointerId); page.controls.hold(code, true) }
-    const off = () => page.controls.hold(code, false)
+    const pointers = new Set<number>()
+    const on = (e: PointerEvent) => {
+      e.preventDefault()
+      e.stopPropagation()
+      try { el.setPointerCapture(e.pointerId) } catch { /* synthetic pointer */ }
+      pointers.add(e.pointerId)
+      page.controls.hold(code, true)
+    }
+    const off = (e: PointerEvent) => {
+      if (!pointers.delete(e.pointerId)) return
+      if (pointers.size === 0) page.controls.hold(code, false)
+    }
+    const clear = () => { if (pointers.size) { pointers.clear(); page.controls.hold(code, false) } }
     el.addEventListener('pointerdown', on)
-    for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(t, off)
+    for (const t of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) el.addEventListener(t, off)
+    addEventListener('blur', clear)
   }
   holding($('.up'), 'Space')
   holding($('.down'), 'KeyC')
-  $<HTMLButtonElement>('.use').addEventListener('click', () => page.controls.use())
+  bindUseButton($<HTMLButtonElement>('.use'), page.controls)
 
   // Every frame: the sky goes on towards what was asked, and the controls show what the page has.
   let shownHour = NaN, shownTool = -1, shownWeather = '', shownGraphics = '', shownWindowFx = '', shownMode: Mode | null | undefined, night: boolean | null = null, stickAt = ''

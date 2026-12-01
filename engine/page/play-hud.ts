@@ -410,6 +410,10 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     align-items: center;
     justify-content: center;
     pointer-events: auto;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
     transition: opacity 0.28s ease-out, bottom 0.2s cubic-bezier(0.23, 1, 0.32, 1);
   }
   #realm[data-hud] .act :is(.use, .up, .down, .walks, .toolkey) .vx-label {
@@ -508,6 +512,10 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     block-size: 44px;
     min-inline-size: 44px;
     min-block-size: 44px;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
   }
 
   /* Servers / lobby tag on touch: tucked cleanly under the top-left minimap and street name. */
@@ -519,6 +527,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     min-block-size: 36px;
     padding: 0 12px;
     font-size: 12px;
+    touch-action: none;
   }
 
   /* Ask bar on touch: compact 44x44 slim voxel sparkle button at bottom-left, vanishing while thumb steers! */
@@ -622,8 +631,13 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     padding: 0;
     --vx: 2px;
     pointer-events: auto;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
     transition: opacity 0.22s ease-out;
   }
+  html:not(.first)[data-hud] [data-panel="phone-trigger"] .vx-button { touch-action: none; }
   /* (The key itself too: it takes taps of its own, pointer-events: auto above, and would take one while put away.) */
   html:not(.first)[data-hud]:is(.thumb-down, .riding, .drawer, .choosing) :is([data-panel="summon"], [data-panel="summon"] .vx-button),
   html:not(.first)[data-hud]:has(#ask.open) :is([data-panel="summon"], [data-panel="summon"] .vx-button) { opacity: 0 !important; pointer-events: none !important; }
@@ -998,11 +1012,44 @@ export function playHud(o: {
   })
   // A click or a tap on a wedge picks it where it was pressed: a tap on the tool's key opens the wheel, and the click of
   // that tap is no choice. (A click from the keys has no press, detail 0: the focused slot's own, below.)
+  // By touch, handle wedge selection directly on pointerdown -> pointerup so picking works while the other thumb is running.
   let pressed = -1
+  let touchPick: number | null = null
+  let discSkipClickUntil = 0
   const disc = wheel.querySelector<HTMLElement>('.pie')!
-  disc.addEventListener('pointerdown', (e) => { pressed = pie.at(e.clientX, e.clientY, true); if (e.pointerType === 'touch' && pressed >= 0) point(pressed) })
+  disc.addEventListener('pointerdown', (e) => {
+    pressed = pie.at(e.clientX, e.clientY, true)
+    if (e.pointerType === 'touch') {
+      e.preventDefault()
+      e.stopPropagation()
+      touchPick = e.pointerId
+      try { disc.setPointerCapture(e.pointerId) } catch { /* synthetic pointer */ }
+      if (pressed >= 0) point(pressed)
+    }
+  })
+  disc.addEventListener('pointermove', (e) => {
+    if (touchPick === null || e.pointerId !== touchPick) return
+    const i = pie.at(e.clientX, e.clientY, true)
+    if (i !== at) point(i)
+  })
+  disc.addEventListener('pointerup', (e) => {
+    if (touchPick === null || e.pointerId !== touchPick) return
+    e.preventDefault()
+    e.stopPropagation()
+    touchPick = null
+    const i = pie.at(e.clientX, e.clientY, true)
+    pressed = -1
+    discSkipClickUntil = performance.now() + 400
+    if (i >= 0) { dismissedAt = performance.now(); point(i); choose(false, true) }
+  })
+  for (const ev of ['pointercancel', 'lostpointercapture'] as const) {
+    disc.addEventListener(ev, (e) => {
+      if (touchPick !== null && e.pointerId === touchPick) { touchPick = null; pressed = -1 }
+    })
+  }
   disc.addEventListener('click', (e) => {
     if (e.detail === 0) return
+    if (performance.now() < discSkipClickUntil) { discSkipClickUntil = 0; e.preventDefault(); return }
     const i = pie.at(e.clientX, e.clientY, true), was = pressed
     pressed = -1
     if (i >= 0 && i === was) { point(i); choose(false, true) }
@@ -1011,9 +1058,9 @@ export function playHud(o: {
   // By touch, a tap away from the disc (not a thumb that steers: a short touch that stays where it was) puts it away as it was.
   const taps = new Map<number, { x: number; y: number; t: number }>()
   let dismissedAt = 0
-  addEventListener('pointerdown', (e) => { if (open && e.pointerType === 'touch' && !disc.contains(e.target as Node) && e.target !== toolkey) taps.set(e.pointerId, { x: e.clientX, y: e.clientY, t: performance.now() }) }, true)
+  addEventListener('pointerdown', (e) => { dismissedAt = 0; if (open && e.pointerType === 'touch' && !disc.contains(e.target as Node) && !toolkey.contains(e.target as Node)) taps.set(e.pointerId, { x: e.clientX, y: e.clientY, t: performance.now() }) }, true)
   addEventListener('pointerup', (e) => { const t = taps.get(e.pointerId); taps.delete(e.pointerId); if (open && t && performance.now() - t.t < 350 && Math.hypot(e.clientX - t.x, e.clientY - t.y) < 12) { dismissedAt = performance.now(); choose(false) } }, true)
-  addEventListener('click', (e) => { if (performance.now() - dismissedAt < 350) { e.preventDefault(); e.stopImmediatePropagation() } }, true)
+  addEventListener('click', (e) => { if (performance.now() - dismissedAt < 350) { dismissedAt = 0; e.preventDefault(); e.stopImmediatePropagation() } }, true)
   addEventListener('pointercancel', (e) => taps.delete(e.pointerId), true)
   // E let go: held and pointed, that is the choice; held a while and pointed at nothing, put away as it was; a tap leaves it open.
   addEventListener('keyup', (e) => {
@@ -1059,7 +1106,8 @@ export function playHud(o: {
     e.preventDefault()
     if (mode !== 'wheel') { next(1); flash(); return }
     if (open) { choose(false); return }
-    toolkey.setPointerCapture(e.pointerId); byHold = false; slide = { id: e.pointerId, x: e.clientX, y: e.clientY, far: false }; choose(true)
+    try { toolkey.setPointerCapture(e.pointerId) } catch { /* synthetic pointer */ }
+    byHold = false; slide = { id: e.pointerId, x: e.clientX, y: e.clientY, far: false }; choose(true)
   })
   // (Over the disc only: the key is off to one side of it, and a twitch of the finger there is no direction.)
   toolkey.addEventListener('pointermove', (e) => {
