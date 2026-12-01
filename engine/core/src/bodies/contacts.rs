@@ -644,7 +644,7 @@ fn someone_on_a_car_that_vanishes_comes_down() {
 }
 
 /// A parked car that someone leans on, so that it is kept awake with its second of quiet long counted, is put
-/// four metres up (`place`), or has the deck it stands on taken away: it falls. In its first step of falling it
+/// four metres up (`place`), or has the deck it stands on taken away as they go: it falls. In its first step of falling it
 /// is slow yet, and with that second still counted and nothing by it any more to keep it awake, it slept in the air.
 #[test]
 fn a_car_kept_awake_by_what_leans_on_it_falls_when_it_is_put_in_the_air_or_its_deck_goes() {
@@ -667,6 +667,8 @@ fn a_car_kept_awake_by_what_leans_on_it_falls_when_it_is_put_in_the_air_or_its_d
         let stood = spot(&bodies, id);
         assert!(!the(&bodies, id).asleep && the(&bodies, id).on_body > 0, "the car is kept awake by the one who walks into it");
         if deck {
+            // The one who leant on it goes as the deck does: left there, they fall beside it and keep it awake.
+            assert!(bodies.vanish(walker));
             bodies.change(floor(0));
         } else {
             assert!(bodies.place(id, [stood[0], stood[1] + 40.0, stood[2]], the(&bodies, id).rot));
