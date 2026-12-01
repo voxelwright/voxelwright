@@ -17,7 +17,7 @@
 //!   and stringbed tangential bite.
 //! - **Bit-deterministic algebraic math**: `+`, `-`, `*`, `/`, and `sqrt` only (zero platform-
 //!   dependent trig or `powf`) so WASM, Node, and native clients agree.
-//! - **Compact 32-byte snapshots & `RollbackRing`**: fixed-size client prediction ring buffer
+//! - **Lossless 40-byte snapshots & `RollbackRing`**: fixed-size client prediction ring buffer
 //!   with deterministic server reconciliation and replay.
 
 use core::f32::consts::PI;
@@ -587,7 +587,8 @@ pub struct ImpactEvent {
     pub dv_mag: f32,
     /// Normalized elliptical offset on the racket face (`0` = center, `1` = rim; `0` for non-racket impacts).
     pub sweet_spot_offset: f32,
-    /// Index into the tick's queued rackets (`>= 0` for `ImpactKind::Racket`, `-1` otherwise).
+    /// Index into the tick's queued inputs (`>= 0` for swept `RacketSwing`, `<= -2` for direct
+    /// `BallHit` encoded as `-(hit_idx + 2)`, `-1` for non-racket impacts).
     pub racket_idx: i32,
     /// Ball linear velocity immediately after this impact (cells/s).
     pub vel_after: Vec3,
@@ -1732,10 +1733,12 @@ pub fn step_ball_tick(
             }
 
             if let Some(ref mut log) = impacts {
-                // Skip resting/rolling court & voxel micro-contacts (where e_eff == 0) so rolling
-                // balls never flood the per-step impact buffer and drop real bounces or hits.
-                let is_resting_micro = matches!(hit.kind, ImpactKind::Court | ImpactKind::Voxel)
-                    && speed_in < MICRO_BOUNCE_SPEED;
+                // Skip resting/rolling micro-contacts (where e_eff == 0) so balls rolling on the
+                // court or resting on the net tape never flood the per-step impact buffer.
+                let is_resting_micro = matches!(
+                    hit.kind,
+                    ImpactKind::Court | ImpactKind::Voxel | ImpactKind::NetTape | ImpactKind::NetMesh
+                ) && speed_in < MICRO_BOUNCE_SPEED;
                 if !is_resting_micro {
                     let dv_mag = safe_len(sub(ball.vel, v_before));
                     log.push(ImpactEvent {
@@ -2031,10 +2034,63 @@ impl<const CAP: usize, I: Clone + Default> RollbackRing<CAP, I> {
 
 // ── Multi-Ball World Container (for WASM Instance & Tests) ──────────────────
 
-/// Per-tick input stored in `SportsWorld`'s rollback ring (records every racket swing queued for that tick).
+/// Direct deterministic ball strike (used by assisted swings) applied at the start of a tick,
+/// recorded in `TickRacketInput` so rollback replay reproduces the hit bit-for-bit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BallHit {
+    pub ball_id: u32,
+    pub vel: Vec3,
+    pub spin: Vec3,
+    /// Normalized elliptical offset on the racket face (`0` = sweet-spot center, `1` = rim) for foley.
+    pub sweet_spot_offset: f32,
+}
+
+fn apply_ball_hits(
+    ball_id: u32,
+    ball: &mut SportsBall,
+    hits: &[BallHit],
+    mut impacts: Option<&mut Vec<ImpactEvent>>,
+) {
+    for (hit_idx, hit) in hits.iter().enumerate() {
+        if hit.ball_id != ball_id {
+            continue;
+        }
+        let v_before = ball.vel;
+        ball.vel = [
+            flush_subnormal(hit.vel[0]),
+            flush_subnormal(hit.vel[1]),
+            flush_subnormal(hit.vel[2]),
+        ];
+        ball.spin = [
+            flush_subnormal(hit.spin[0]),
+            flush_subnormal(hit.spin[1]),
+            flush_subnormal(hit.spin[2]),
+        ];
+        if let Some(ref mut log) = impacts {
+            let dv = sub(ball.vel, v_before);
+            let dv_mag = safe_len(dv);
+            let normal = normalize_or(dv, [0.0, 0.0, 1.0]);
+            log.push(ImpactEvent {
+                kind: ImpactKind::Racket,
+                pos: ball.pos,
+                normal,
+                speed_in: dv_mag,
+                dv_mag,
+                sweet_spot_offset: hit.sweet_spot_offset.clamp(0.0, 1.0),
+                racket_idx: -(hit_idx as i32 + 2),
+                vel_after: ball.vel,
+                spin_after: ball.spin,
+            });
+        }
+    }
+}
+
+/// Per-tick input stored in `SportsWorld`'s rollback ring (records every swept racket swing and
+/// direct assisted hit queued for that tick).
 #[derive(Clone, Debug, Default)]
 pub struct TickRacketInput {
     pub swings: Vec<RacketSwing>,
+    pub hits: Vec<BallHit>,
 }
 
 impl<const CAP: usize> RollbackRing<CAP, TickRacketInput> {
@@ -2092,6 +2148,8 @@ pub struct SportsWorld {
     balls: Vec<BallEntry>,
     pending_rackets: Vec<RacketSwing>,
     replay_rackets: Vec<RacketSwing>,
+    pending_hits: Vec<BallHit>,
+    replay_hits: Vec<BallHit>,
     /// Reusable buffer for `sports_ball_read` (`[px, py, pz, vx, vy, vz, wx, wy, wz]`).
     pub read_buf: [f32; 9],
     /// Reusable buffer for 40-byte lossless wire snapshot I/O.
@@ -2120,6 +2178,8 @@ impl SportsWorld {
             balls: Vec::new(),
             pending_rackets: Vec::new(),
             replay_rackets: Vec::new(),
+            pending_hits: Vec::new(),
+            replay_hits: Vec::new(),
             read_buf: [0.0; 9],
             snap_buf: [0u8; 40],
             impact_words: Vec::new(),
@@ -2134,6 +2194,8 @@ impl SportsWorld {
         self.balls.clear();
         self.pending_rackets.clear();
         self.replay_rackets.clear();
+        self.pending_hits.clear();
+        self.replay_hits.clear();
         self.impact_words.clear();
         self.impact_count = 0;
         self.impact_overflow = 0;
@@ -2216,6 +2278,13 @@ impl SportsWorld {
         disp2.is_finite() && disp2 <= max_disp * max_disp
     }
 
+    fn validate_hit(hit: &BallHit) -> bool {
+        hit.ball_id != 0
+            && vec3_finite_bounded(hit.vel, MAX_VEL_CELLS)
+            && vec3_finite_bounded(hit.spin, MAX_SPIN_RAD)
+            && hit.sweet_spot_offset.is_finite()
+    }
+
     pub fn queue_racket(&mut self, swing: RacketSwing) -> bool {
         if !Self::validate_swing(&swing) {
             return false;
@@ -2232,12 +2301,36 @@ impl SportsWorld {
         true
     }
 
+    /// Queues a direct deterministic velocity/spin strike on ball `hit.ball_id` for the next
+    /// `step` tick (recorded in that ball's rollback ring for exact deterministic replay).
+    pub fn queue_ball_hit(&mut self, mut hit: BallHit) -> bool {
+        if !Self::validate_hit(&hit) || !self.balls.iter().any(|e| e.id == hit.ball_id) {
+            return false;
+        }
+        hit.sweet_spot_offset = hit.sweet_spot_offset.clamp(0.0, 1.0);
+        self.pending_hits.push(hit);
+        true
+    }
+
+    /// Queues a direct deterministic strike on ball `hit.ball_id` for the next single-ball
+    /// `replay_ball_step` call without touching `pending_hits`.
+    pub fn queue_replay_ball_hit(&mut self, mut hit: BallHit) -> bool {
+        if !Self::validate_hit(&hit) || !self.balls.iter().any(|e| e.id == hit.ball_id) {
+            return false;
+        }
+        hit.sweet_spot_offset = hit.sweet_spot_offset.clamp(0.0, 1.0);
+        self.replay_hits.push(hit);
+        true
+    }
+
     pub fn clear_pending_rackets(&mut self) {
         self.pending_rackets.clear();
+        self.pending_hits.clear();
     }
 
     pub fn clear_replay_rackets(&mut self) {
         self.replay_rackets.clear();
+        self.replay_hits.clear();
     }
 
     fn push_impact_record(&mut self, ball_id: u32, tick: u32, ev: &ImpactEvent) {
@@ -2295,6 +2388,7 @@ impl SportsWorld {
         }
         let ticks = ticks.min(MAX_STEP_TICKS);
         let first_rackets = core::mem::take(&mut self.pending_rackets);
+        let first_hits = core::mem::take(&mut self.pending_hits);
         let mut tick_impacts: Vec<ImpactEvent> = Vec::new();
         for step_i in 0..ticks {
             self.tick = self.tick.wrapping_add(1);
@@ -2303,12 +2397,10 @@ impl SportsWorld {
             } else {
                 &[]
             };
-            let input = TickRacketInput {
-                swings: if rackets.is_empty() {
-                    Vec::new()
-                } else {
-                    rackets.to_vec()
-                },
+            let hits: &[BallHit] = if step_i == 0 {
+                &first_hits
+            } else {
+                &[]
             };
             let court = self.court;
             let surf = self.voxel_surface;
@@ -2316,6 +2408,7 @@ impl SportsWorld {
             for bi in 0..self.balls.len() {
                 tick_impacts.clear();
                 let ball_id = self.balls[bi].id;
+                apply_ball_hits(ball_id, &mut self.balls[bi].ball, hits, Some(&mut tick_impacts));
                 step_ball_tick(
                     &mut self.balls[bi].ball,
                     court.as_ref(),
@@ -2325,8 +2418,21 @@ impl SportsWorld {
                     use_voxels,
                     Some(&mut tick_impacts),
                 );
+                let ball_hits: Vec<BallHit> = if hits.is_empty() {
+                    Vec::new()
+                } else {
+                    hits.iter().copied().filter(|h| h.ball_id == ball_id).collect()
+                };
+                let input = TickRacketInput {
+                    swings: if rackets.is_empty() {
+                        Vec::new()
+                    } else {
+                        rackets.to_vec()
+                    },
+                    hits: ball_hits,
+                };
                 let snap = self.balls[bi].ball.snapshot(cur_tick);
-                self.balls[bi].ring.record(cur_tick, input.clone(), snap);
+                self.balls[bi].ring.record(cur_tick, input, snap);
                 for ev in &tick_impacts {
                     self.push_impact_record(ball_id, cur_tick, ev);
                 }
@@ -2368,9 +2474,10 @@ impl SportsWorld {
         true
     }
 
-    /// Replays a single tick on ball `id` only using `self.replay_rackets` (which is consumed),
-    /// recording into `id`'s ring at `record_tick` without advancing `self.tick` or touching other balls.
-    /// Rejects `record_tick > self.tick` so replay can never leave the ring ahead of `SportsWorld::tick`.
+    /// Replays a single tick on ball `id` only using `self.replay_rackets` and `self.replay_hits`
+    /// (both consumed), recording into `id`'s ring at `record_tick` without advancing `self.tick`
+    /// or touching other balls. Rejects `record_tick > self.tick` so replay can never leave the
+    /// ring ahead of `SportsWorld::tick`.
     pub fn replay_ball_step(
         &mut self,
         id: u32,
@@ -2379,6 +2486,7 @@ impl SportsWorld {
         mut solid: impl FnMut([i32; 3]) -> bool,
     ) -> bool {
         let rackets = core::mem::take(&mut self.replay_rackets);
+        let hits = core::mem::take(&mut self.replay_hits);
         if record_tick > self.tick {
             return false;
         }
@@ -2387,9 +2495,14 @@ impl SportsWorld {
         let Some(entry) = self.balls.iter_mut().find(|e| e.id == id) else {
             return false;
         };
+        let ball_hits: Vec<BallHit> = hits.into_iter().filter(|h| h.ball_id == id).collect();
+        apply_ball_hits(id, &mut entry.ball, &ball_hits, None);
         step_ball_tick(&mut entry.ball, court.as_ref(), &rackets, surf, &mut solid, use_voxels, None);
         let snap = entry.ball.snapshot(record_tick);
-        let input = TickRacketInput { swings: rackets };
+        let input = TickRacketInput {
+            swings: rackets,
+            hits: ball_hits,
+        };
         entry.ring.record(record_tick, input, snap);
         true
     }
@@ -2465,6 +2578,7 @@ impl SportsWorld {
         let Some(entry) = self.balls.iter_mut().find(|e| e.id == id) else {
             return ROLLBACK_OUT_OF_WINDOW;
         };
+        let ball_id = entry.id;
         let res = entry.ring.reconcile(
             &mut entry.ball,
             server_snap.tick,
@@ -2473,6 +2587,7 @@ impl SportsWorld {
             5e-2,
             5e-2,
             |b, _t, inp| {
+                apply_ball_hits(ball_id, b, &inp.hits, None);
                 step_ball_tick(b, court.as_ref(), &inp.swings, surf, &mut solid, use_voxels, None);
             },
         );
@@ -2836,7 +2951,7 @@ mod tests {
     /// 7. Rollback convergence test:
     ///    Simulate 100 ms RTT (12 ticks at 120 Hz) with a client-predicted hit vs server-confirmed
     ///    correction — verify deterministic convergence to the exact server trajectory (both for
-    ///    in-memory snapshots and 32-byte wire snapshots).
+    ///    in-memory snapshots and 40-byte wire snapshots).
     #[test]
     fn rollback_100ms_rtt_deterministic_convergence() {
         let court = Court::regulation(CourtSurface::Clay, 0.0, 0.0);
@@ -2967,7 +3082,7 @@ mod tests {
         }
     }
 
-    /// 9. SportsWorld container lifecycle (spawn, swing, step, 32-byte snapshot, rollback, remove).
+    /// 9. SportsWorld container lifecycle (spawn, swing, step, 40-byte snapshot, rollback, remove).
     #[test]
     fn sports_world_api_lifecycle() {
         let mut w = SportsWorld::new();
@@ -2988,7 +3103,7 @@ mod tests {
 
         let tick5 = w.step(2, false, |_| false);
         assert_eq!(tick5, 5);
-        // Reconciling with exact 32-byte snapshot from tick 2 should match cleanly.
+        // Reconciling with exact 40-byte snapshot from tick 2 should match cleanly.
         w.snap_buf = snap_at_2;
         assert_eq!(w.rollback_from_buf(id, false, |_| false), ROLLBACK_MATCHED);
         // Re-applying tick 2 (<= last_server_tick) must be ignored as stale.
@@ -3369,6 +3484,119 @@ mod tests {
             w.step(1, false, |_| false);
             let b2 = w.balls.iter().find(|e| e.id == id2).unwrap().ball;
             assert!(b2.vel[2] < -150.0, "cleared racket must not strike newly spawned ball, got vz={}", b2.vel[2]);
+        }
+    }
+
+    /// 18. Direct assisted ball hit determinism, rollback replay parity, and net tape micro-contact
+    ///     suppression (#317).
+    #[test]
+    fn direct_ball_hit_determinism_and_net_micro_suppression() {
+        // Input validation: non-finite, out-of-range, or unknown ball id are rejected cleanly.
+        {
+            let mut w = SportsWorld::new();
+            w.set_court(CourtSurface::Hard, 0.0, 0.0, true);
+            let id = w.spawn([0.0, 10.0, -80.0], [0.0, -10.0, -200.0], [0.0; 3]);
+            assert!(!w.queue_ball_hit(BallHit { ball_id: 0, vel: [0.0, 40.0, 280.0], spin: [220.0, 0.0, 0.0], sweet_spot_offset: 0.05 }));
+            assert!(!w.queue_ball_hit(BallHit { ball_id: 99, vel: [0.0, 40.0, 280.0], spin: [220.0, 0.0, 0.0], sweet_spot_offset: 0.05 }));
+            assert!(!w.queue_ball_hit(BallHit { ball_id: id, vel: [f32::NAN, 40.0, 280.0], spin: [220.0, 0.0, 0.0], sweet_spot_offset: 0.05 }));
+            assert!(!w.queue_ball_hit(BallHit { ball_id: id, vel: [MAX_VEL_CELLS * 2.0, 0.0, 0.0], spin: [0.0; 3], sweet_spot_offset: 0.05 }));
+            assert!(!w.queue_ball_hit(BallHit { ball_id: id, vel: [0.0, 40.0, 280.0], spin: [0.0; 3], sweet_spot_offset: f32::NAN }));
+        }
+
+        // Native rollback reproduces a direct BallHit bit-for-bit across a 10-tick RTT window,
+        // and step(0) preserves queued direct hits.
+        {
+            let mut srv = SportsWorld::new();
+            let mut cli = SportsWorld::new();
+            srv.set_court(CourtSurface::Hard, 0.0, 0.0, true);
+            cli.set_court(CourtSurface::Hard, 0.0, 0.0, true);
+
+            let init_pos = [0.0, 10.0, -80.0];
+            let init_vel = [0.0, -10.0, -220.0];
+            let init_spin = [-150.0, 0.0, 0.0];
+            let sid = srv.spawn(init_pos, init_vel, init_spin);
+            let cid = cli.spawn(init_pos, init_vel, init_spin);
+
+            let hit_vel = [18.0, 52.0, 278.0];
+            let hit_spin = [219.0, 0.0, -14.0];
+            let mut snap_at_2 = [0u8; 40];
+
+            for t in 1..=12u32 {
+                if t == 2 {
+                    // Server perturbation at tick 2 (unknown to client until tick 12).
+                    let b = srv.balls[0].ball;
+                    srv.snap_ball(sid, srv.tick, [b.pos[0] + 1.5, b.pos[1], b.pos[2]], b.vel, b.spin, false);
+                }
+                if t == 5 {
+                    assert!(srv.queue_ball_hit(BallHit { ball_id: sid, vel: hit_vel, spin: hit_spin, sweet_spot_offset: 0.04 }));
+                    assert!(cli.queue_ball_hit(BallHit { ball_id: cid, vel: hit_vel, spin: hit_spin, sweet_spot_offset: 0.04 }));
+                    // step(0) must keep pending direct hits intact.
+                    assert_eq!(cli.step(0, false, |_| false), 4);
+                }
+                srv.step(1, false, |_| false);
+                cli.step(1, false, |_| false);
+                if t == 5 {
+                    assert_eq!(cli.impacts_count(), 1);
+                    let w = unsafe { core::slice::from_raw_parts(cli.impacts_ptr(), IMPACT_STRIDE) };
+                    assert_eq!(w[2], ImpactKind::Racket as u32);
+                    assert_eq!(w[3] as i32, -2);
+                }
+                if t == 2 {
+                    assert!(srv.write_snapshot(sid).is_some());
+                    snap_at_2 = srv.snap_buf;
+                }
+            }
+
+            assert_ne!(cli.balls[0].ball.pos, srv.balls[0].ball.pos);
+            cli.snap_buf = snap_at_2;
+            let rc = cli.rollback_from_buf(cid, false, |_| false);
+            assert_eq!(rc, 10, "expected 10 replayed ticks across tick-5 BallHit");
+            assert_eq!(cli.balls[0].ball.pos, srv.balls[0].ball.pos, "pos must match bit-for-bit after BallHit rollback");
+            assert_eq!(cli.balls[0].ball.vel, srv.balls[0].ball.vel, "vel must match bit-for-bit after BallHit rollback");
+            assert_eq!(cli.balls[0].ball.spin, srv.balls[0].ball.spin, "spin must match bit-for-bit after BallHit rollback");
+        }
+
+        // Extended single-ball replay_ball_step with queue_replay_ball_hit matches live step bit-for-bit.
+        {
+            let mut srv = SportsWorld::new();
+            let mut cli = SportsWorld::new();
+            srv.set_court(CourtSurface::Clay, 0.0, 0.0, true);
+            cli.set_court(CourtSurface::Clay, 0.0, 0.0, true);
+            let sid = srv.spawn([0.0, 8.0, -40.0], [0.0, -5.0, -180.0], [0.0; 3]);
+            let cid = cli.spawn([0.0, 8.0, -40.0], [0.0, -5.0, -180.0], [0.0; 3]);
+            let hit = BallHit { ball_id: cid, vel: [-12.0, 68.0, 260.0], spin: [200.0, 0.0, 10.0], sweet_spot_offset: 0.05 };
+            for t in 1..=20u32 {
+                if t == 8 {
+                    assert!(srv.queue_ball_hit(BallHit { ball_id: sid, ..hit }));
+                }
+                srv.step(1, false, |_| false);
+                cli.step(1, false, |_| false);
+            }
+            assert!(cli.snap_ball(cid, 0, [0.0, 8.0, -40.0], [0.0, -5.0, -180.0], [0.0; 3], true));
+            for t in 1..=20u32 {
+                if t == 8 {
+                    assert!(cli.queue_replay_ball_hit(hit));
+                }
+                assert!(cli.replay_ball_step(cid, t, false, |_| false));
+            }
+            assert_eq!(cli.balls[0].ball.pos, srv.balls[0].ball.pos);
+            assert_eq!(cli.balls[0].ball.vel, srv.balls[0].ball.vel);
+            assert_eq!(cli.balls[0].ball.spin, srv.balls[0].ball.spin);
+        }
+
+        // Resting ball dropped onto dead-centre net tape stops emitting micro-contacts once settled
+        // (zero impact buffer overflow over multi-tick stepping).
+        {
+            let mut w = SportsWorld::new();
+            w.set_court(CourtSurface::Hard, 0.0, 0.0, true);
+            w.spawn([0.0, 11.0, 0.0], [0.0, 0.0, 0.0], [0.0; 3]);
+            // Let it bounce down to rest on the tape (~1 s).
+            w.step(120, false, |_| false);
+            assert_eq!(w.impacts_dropped(), 0);
+            // Once resting on the tape, another full second emits 0 net micro-impacts.
+            w.step(120, false, |_| false);
+            assert_eq!(w.impacts_count(), 0, "resting ball on net tape must emit 0 micro-impacts");
+            assert_eq!(w.impacts_dropped(), 0);
         }
     }
 }

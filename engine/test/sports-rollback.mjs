@@ -23,7 +23,7 @@ import {
   racketPoseFromNormal,
 } from '../page/sports-court.ts'
 import { COMBAT_PATCHES, combatSound } from '../page/sound/combat.ts'
-import { createCombatTools } from '../page/combat-tools.ts'
+import { RALLY_DEPTH, createCombatTools } from '../page/combat-tools.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const wasmPath = join(here, '..', 'page', 'core.wasm')
@@ -42,7 +42,7 @@ function allFinite3(v) {
   return Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2])
 }
 
-// ── Test 0: 32-Byte Wire Snapshot Codec Parity with core.wasm ───────────────
+// ── Test 0: 40-Byte Wire Snapshot Codec Parity with core.wasm ───────────────
 
 async function testWireSnapshotParity() {
   const wasm = await instantiateSports()
@@ -290,7 +290,7 @@ async function testRollbackConvergence() {
     const prePosErr = dist3(clientBefore.pos, serverNow.pos)
     assert.ok(prePosErr > 20.0, `expected large pre-rollback divergence for RTT=${rttTicks}, got ${prePosErr.toFixed(2)}`)
 
-    // Late 32-byte server snapshot from tick 2 arrives after `rttTicks` delay!
+    // Late 40-byte server snapshot from tick 2 arrives after `rttTicks` delay!
     const res = client.reconcile(serverSnapAtTick2)
     assert.equal(res.status, 'replayed')
     assert.equal(res.serverTick, 2)
@@ -772,26 +772,40 @@ async function testRollbackEdgeCases() {
   console.log('[pass] Test 7: Rollback edge cases (corrected code, stale, hitch snap, zero-tick pendingSwing, shared SportsWasm, NaN guard) verified')
 }
 
-// ── Test 8: Assisted Return Grid (Baseline to Service Box, Both Sides of Centre) ──
+// ── Test 8: Assisted Return Strike Grid (Baseline to Right at the Net, Both Sides, Full Height) ──
 
 async function testAssistedReturnGrid() {
   const origin = [516466.6, 859.8, 664141.45]
   const sfEye = [origin[0], origin[1] + 16, origin[2] - ITF_COURT.halfLength]
   const cellOrigin = origin.map((v) => Math.round(v))
-  let total = 0
+  const targetZRel = ITF_COURT.halfLength * RALLY_DEPTH
+  const mod = await WebAssembly.compile(wasmBytes)
 
-  for (const surface of ['hard', 'clay', 'grass']) {
-    for (const pz of [-118.85, -90, -64, -40, -25]) {
-      for (const px of [-35, -20, 0, 20, 35]) {
-        for (const h of [3, 7, 13]) {
+  const pzs = [-135, -118.85, -90, -64, -40, -20, -10, -6, -4, -2, -1.5, -1.0, -0.7]
+  const pxs = [-52, -45, -25, 0, 25, 45, 52]
+  const hs = [0.5, 1, 2, 4, 8, 14, 24]
+  const incoming = [
+    { name: 'rally', vel: [0, -10, -220], spin: [-150, 0, 0] },
+    { name: 'fast', vel: [0, -60, -420], spin: [-300, 0, 0] },
+    { name: 'cross', vel: [60, -30, -180], spin: [0, 250, 0] },
+    { name: 'away', vel: [0, 15, 120], spin: [150, 0, 0] },
+  ]
+
+  let total = 0
+  let checkedVisualRacket = false
+  const depthErrsNormal = []
+
+  for (const inc of incoming) {
+    for (const pz of pzs) {
+      for (const px of pxs) {
+        for (const h of hs) {
           total++
-          const sports = await instantiateSports()
+          const sports = SportsWasm.fromInstance(await WebAssembly.instantiate(mod, {}))
           const events = []
           const tools = await createCombatTools(
             null,
             'rgba16float',
             { sports, groundAt: () => origin[1], onTennisEvent: (e) => events.push(e) },
-            { courtSurface: surface },
           )
           tools.select('tennis')
           tools.tennisClick(sfEye, [0, 0, 1])
@@ -801,16 +815,27 @@ async function testAssistedReturnGrid() {
             origin[1] + h - cellOrigin[1],
             origin[2] + pz - cellOrigin[2],
           ]
-          sports.snapBall(bid, sports.tick, localPos, [0, -10, -220], [-150, 0, 0])
+          sports.snapBall(bid, sports.tick, localPos, inc.vel, inc.spin)
           events.length = 0
-          const from = [origin[0] + px, origin[1] + 16, origin[2] + pz - 6]
+          const from = [origin[0] + px, origin[1] + h + 10, origin[2] + pz - 6]
+          const checkVisual = !checkedVisualRacket && pz === -90 && px === 0 && h === 8
+          const primsBeforeSwing = checkVisual ? tools.drawList(from, [0, -0.3, 1]).count : 0
           tools.tennisClick(from, [0, 0, 1])
+
+          if (checkVisual) {
+            checkedVisualRacket = true
+            const primsDuringSwing = tools.drawList(from, [0, -0.3, 1]).count
+            assert.ok(
+              primsDuringSwing >= primsBeforeSwing + 14,
+              `visual racket should draw during swing (before=${primsBeforeSwing}, during=${primsDuringSwing})`,
+            )
+          }
 
           let hit = null
           let farBounce = null
           let sawNet = false
           let sawOut = false
-          for (let f = 0; f < 360; f++) {
+          for (let f = 0; f < 900; f++) {
             tools.update(1 / 120, from, [0, 0, 1])
             for (const e of events) {
               if (!hit && e.type === 'racket' && e.side === 'near') hit = e
@@ -818,22 +843,35 @@ async function testAssistedReturnGrid() {
               if (e.type === 'out') sawOut = true
               if (!farBounce && e.type === 'bounce' && e.side === 'far') farBounce = e
             }
+            events.length = 0
             if (farBounce || sawOut) break
           }
           tools.destroy()
 
-          assert.ok(hit, `grid (${surface}, pz=${pz}, px=${px}, h=${h}): assisted swing must strike ball`)
-          assert.equal(sawNet, false, `grid (${surface}, pz=${pz}, px=${px}, h=${h}): assisted return must clear net`)
+          assert.ok(hit, `grid (${inc.name}, pz=${pz}, px=${px}, h=${h}): assisted swing must strike ball`)
+          assert.equal(sawNet, false, `grid (${inc.name}, pz=${pz}, px=${px}, h=${h}): assisted return must clear net`)
           assert.ok(
             farBounce && farBounce.inBounds && !sawOut,
-            `grid (${surface}, pz=${pz}, px=${px}, h=${h}): assisted return must land in far court (zRel=${farBounce ? (farBounce.pos[2] - origin[2]).toFixed(1) : 'none'})`,
+            `grid (${inc.name}, pz=${pz}, px=${px}, h=${h}): assisted return must land in far court (zRel=${farBounce ? (farBounce.pos[2] - origin[2]).toFixed(1) : 'none'})`,
           )
+          if (pz <= -4) {
+            depthErrsNormal.push(farBounce.pos[2] - origin[2] - targetZRel)
+          }
         }
       }
     }
   }
 
-  console.log(`[pass] Test 8: Assisted return grid (${total}/${total} baseline-to-service-box returns cleared net and landed in far court)`)
+  assert.equal(checkedVisualRacket, true)
+  const absSorted = depthErrsNormal.map((e) => Math.abs(e)).sort((a, b) => a - b)
+  const absMean = absSorted.reduce((a, b) => a + b, 0) / absSorted.length
+  const p95 = absSorted[Math.floor(absSorted.length * 0.95)]
+  assert.ok(absMean < 0.5, `expected mean |depthErr| < 0.5 cells for pz <= -4, got ${absMean.toFixed(3)}`)
+  assert.ok(p95 < 0.5, `expected p95 |depthErr| < 0.5 cells for pz <= -4, got ${p95.toFixed(3)}`)
+
+  console.log(
+    `[pass] Test 8: Assisted strike grid (${total}/${total} cleared net and landed in bounds; pz<=-4 depth absMean=${absMean.toFixed(2)}, p95=${p95.toFixed(2)} cells)`,
+  )
 }
 
 // ── Test 9: PR #336 Review Flag Regressions (F1, F2, F3, F4, F5, F7, F8, F9) ──
@@ -1106,6 +1144,153 @@ async function testReviewFlagRegressions() {
   console.log('[pass] Test 9: PR #336 review regressions (F1, F2, F3, F4, F5, F7, F8, F9) verified')
 }
 
+// ── Test 10: Net Contact Episode Deduplication (One Event & Sound per Episode) ──
+
+async function testNetContactEpisodes() {
+  const origin = [516466.6, 859.8, 664141.45]
+  const cases = [
+    { name: 'roll over tape centre', pos: [0, 11, -0.05], vel: [0, 0, 0.3], ticks: 600 },
+    { name: 'roll over tape near post', pos: [55, 12, -0.05], vel: [0, 0, 0.3], ticks: 600 },
+    { name: 'rest on tape dead centre', pos: [0, 11, 0], vel: [0, 0, 0], ticks: 1200 },
+    { name: 'hit mesh low slow', pos: [0, 3, -3], vel: [0, 0, 20], ticks: 120 },
+    { name: 'hit mesh high fast', pos: [0, 7, -10], vel: [0, 5, 200], ticks: 120 },
+  ]
+
+  for (const c of cases) {
+    const wasm = await instantiateSports()
+    let netSounds = 0
+    const sound = {
+      tennisPop() { return true },
+      tennisBounce() { return true },
+      tennisNet() { netSounds++; return true },
+    }
+    const events = []
+    const court = new TennisCourtController(wasm, { origin, sound, onEvent: (e) => events.push(e) })
+    court.resetMatch('near')
+    court.spawnBall(
+      [origin[0] + c.pos[0], origin[1] + c.pos[1], origin[2] + c.pos[2]],
+      c.vel,
+      [0, 0, 0],
+      'near',
+      'rally',
+    )
+    for (let t = 0; t < c.ticks; t++) {
+      court.step(1)
+      if (events.some((e) => e.type === 'point')) break
+    }
+    const netEvents = events.filter((e) => e.type === 'net')
+    assert.equal(netEvents.length, 1, `${c.name}: expected exactly 1 net event, got ${netEvents.length}`)
+    assert.equal(netSounds, 1, `${c.name}: expected exactly 1 tennisNet sound, got ${netSounds}`)
+    assert.equal(wasm.impactsDropped(), 0, `${c.name}: expected 0 dropped impacts`)
+  }
+
+  // A second distinct net contact after separating (via a hit) fires a second net event.
+  {
+    const wasm = await instantiateSports()
+    let netSounds = 0
+    const sound = {
+      tennisPop() { return true },
+      tennisBounce() { return true },
+      tennisNet() { netSounds++; return true },
+    }
+    const events = []
+    const court = new TennisCourtController(wasm, { origin, sound, onEvent: (e) => events.push(e) })
+    court.resetMatch('near')
+    court.spawnBall([origin[0], origin[1] + 5, origin[2] - 4], [0, 0, 120], [0, 0, 0], 'near', 'rally')
+    for (let t = 0; t < 30; t++) court.step(1)
+    assert.equal(events.filter((e) => e.type === 'net').length, 1, 'first net hit must fire 1 net event')
+    // Player strikes the rebounding ball straight into the net again.
+    court.hitBall('near', [0, 0, 150], [0, 0, 0], 0.05)
+    for (let t = 0; t < 30; t++) court.step(1)
+    assert.equal(events.filter((e) => e.type === 'net').length, 2, 'second separate net contact must fire a 2nd net event')
+    assert.equal(netSounds, 2, 'second separate net contact must fire a 2nd tennisNet sound')
+  }
+
+  console.log('[pass] Test 10: Net contact episodes verified (1 event & 1 sound for rolling, resting, mesh; 2 for separate episodes)')
+}
+
+// ── Test 11: Assisted Hit Determinism Through Rollback Path ──────────────────
+
+async function testAssistedHitRollbackDeterminism() {
+  const sfOrigin = [516466.6, 859.8, 664141.45]
+
+  async function runAssistedRollback(rttTicks, expectNativeWasm) {
+    const srvWasm = await instantiateSports()
+    const cliWasm = await instantiateSports()
+    const client = new DeterministicRollbackClient(cliWasm, { origin: sfOrigin, surface: 'hard' })
+
+    const initWorldPos = [sfOrigin[0], sfOrigin[1] + 10, sfOrigin[2] - 80]
+    const initVel = [0, -10, -220]
+    const initSpin = [-150, 0, 0]
+
+    const lo = client.frame.localOrigin
+    srvWasm.setOrigin(client.frame.cellOrigin)
+    srvWasm.setCourt('hard', lo[1], lo[2], true, lo[0])
+    const srvBallId = srvWasm.spawn(client.frame.toLocalPos(initWorldPos), initVel, initSpin)
+    client.spawnBall(initWorldPos, initVel, initSpin, 0)
+
+    const assistedHit = { vel: [16.5, 58.2, 279.5], spin: [219.6, 0, -12.9], sweetSpotOffset: 0.05 }
+    const hitTick = 5
+    const totalTicks = 2 + rttTicks
+    let srvSnap2 = null
+
+    for (let t = 1; t <= totalTicks; t++) {
+      if (t === 2) {
+        // Server-side perturbation at tick 2 (unknown to client until RTT elapses).
+        const b = srvWasm.readBall(srvBallId)
+        srvWasm.snapBall(srvBallId, srvWasm.tick, [b.pos[0] + 1.25, b.pos[1] + 0.4, b.pos[2]], b.vel, b.spin)
+      }
+      const pred = client.predictTick(null, t === hitTick ? assistedHit : null)
+      if (t === hitTick) {
+        assert.ok(pred.outgoingHit && pred.outgoingHit.tick === hitTick)
+        assert.ok(
+          srvWasm.ballHit(
+            srvBallId,
+            pred.outgoingHit.hit.vel,
+            pred.outgoingHit.hit.spin,
+            pred.outgoingHit.hit.sweetSpotOffset,
+          ),
+        )
+      }
+      srvWasm.step(1, false)
+      if (t === 2) srvSnap2 = srvWasm.writeSnapshot(srvBallId)
+    }
+
+    const srvNow = srvWasm.readBall(srvBallId)
+    const srvNowWorld = client.frame.toWorldPos(srvNow.pos)
+    const before = client.readBall()
+    assert.ok(dist3(before.pos, srvNowWorld) > 1.0, 'expected pre-rollback divergence')
+
+    const res = client.reconcile(srvSnap2)
+    assert.equal(res.status, 'replayed')
+    assert.equal(res.replayedTicks, rttTicks)
+    assert.equal(res.usedWasmRollback, expectNativeWasm)
+    assert.deepEqual(res.state.pos, srvNowWorld, `RTT=${rttTicks}: assisted hit pos must reproduce bit-for-bit`)
+    assert.deepEqual(res.state.vel, srvNow.vel, `RTT=${rttTicks}: assisted hit vel must reproduce bit-for-bit`)
+    assert.deepEqual(res.state.spin, srvNow.spin, `RTT=${rttTicks}: assisted hit spin must reproduce bit-for-bit`)
+  }
+
+  await runAssistedRollback(10, true)  // 83 ms RTT: native WASM rollback ring
+  await runAssistedRollback(18, false) // 150 ms RTT: extended single-ball replay
+
+  // Zero-tick advanceTime retains pendingHit until the next tick steps.
+  {
+    const wasm = await instantiateSports()
+    const client = new DeterministicRollbackClient(wasm, { origin: sfOrigin, surface: 'hard' })
+    client.spawnBall([sfOrigin[0], sfOrigin[1] + 10, sfOrigin[2] - 60], [0, 0, -200], [0, 0, 0], 0)
+    const hit = { vel: [0, 60, 280], spin: [220, 0, 0], sweetSpotOffset: 0.05 }
+    const f1 = client.advanceTime(0.003, null, hit)
+    assert.equal(f1.ticksStepped, 0)
+    assert.equal(f1.outgoingHits.length, 0)
+    const f2 = client.advanceTime(0.006)
+    assert.equal(f2.ticksStepped, 1)
+    assert.equal(f2.outgoingHits.length, 1)
+    assert.ok(f2.state && f2.state.vel[2] > 270, `deferred assisted hit must apply on next tick, got vz=${f2.state?.vel[2]}`)
+  }
+
+  console.log('[pass] Test 11: Assisted hit determinism verified bit-for-bit across native (10t) & extended (18t) rollback + zero-tick advanceTime')
+}
+
 // ── Run All Checks ──────────────────────────────────────────────────────────
 
 await testWireSnapshotParity()
@@ -1118,4 +1303,6 @@ await testServeDivisionGuardsAndInterpolation()
 await testRollbackEdgeCases()
 await testAssistedReturnGrid()
 await testReviewFlagRegressions()
+await testNetContactEpisodes()
+await testAssistedHitRollbackDeterminism()
 console.log('ALL SPORTS ROLLBACK & TENNIS CHECKS PASSED')

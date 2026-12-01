@@ -1374,7 +1374,32 @@ pub extern "C" fn sports_racket_swing(
     })
 }
 
-/// Clears any queued racket swings waiting for the next `sports_step` tick.
+/// Queues a direct deterministic velocity/spin strike on ball `id` for the next `sports_step` tick
+/// (used by assisted swings so the hit sits in the rollback input history and replays identically).
+/// Returns `1` if accepted, `0` if the ball is missing or any value is non-finite / out of range.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn sports_ball_hit(
+    id: u32,
+    vx: f32,
+    vy: f32,
+    vz: f32,
+    wx: f32,
+    wy: f32,
+    wz: f32,
+    sweet_spot_offset: f32,
+) -> u32 {
+    INSTANCE.with_borrow_mut(|i| {
+        sports_world(i).queue_ball_hit(sports::BallHit {
+            ball_id: id,
+            vel: [vx, vy, vz],
+            spin: [wx, wy, wz],
+            sweet_spot_offset,
+        }) as u32
+    })
+}
+
+/// Clears any queued racket swings and direct ball hits waiting for the next `sports_step` tick.
 #[unsafe(no_mangle)]
 pub extern "C" fn sports_clear_rackets() {
     INSTANCE.with_borrow_mut(|i| sports_world(i).clear_pending_rackets());
@@ -1512,8 +1537,33 @@ pub extern "C" fn sports_replay_racket_swing(
     })
 }
 
-/// Replays one tick on ball `id` only using swings queued via `sports_replay_racket_swing`,
-/// recording into `id`'s ring at `record_tick` without advancing `SportsWorld::tick` or other balls.
+/// Queues a direct deterministic velocity/spin strike on ball `id` for the next single-ball
+/// `sports_ball_replay_step` call without touching `pending_hits`. Returns `1` if accepted, `0` otherwise.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn sports_replay_ball_hit(
+    id: u32,
+    vx: f32,
+    vy: f32,
+    vz: f32,
+    wx: f32,
+    wy: f32,
+    wz: f32,
+    sweet_spot_offset: f32,
+) -> u32 {
+    INSTANCE.with_borrow_mut(|i| {
+        sports_world(i).queue_replay_ball_hit(sports::BallHit {
+            ball_id: id,
+            vel: [vx, vy, vz],
+            spin: [wx, wy, wz],
+            sweet_spot_offset,
+        }) as u32
+    })
+}
+
+/// Replays one tick on ball `id` only using swings and direct hits queued via
+/// `sports_replay_racket_swing` / `sports_replay_ball_hit`, recording into `id`'s ring at
+/// `record_tick` without advancing `SportsWorld::tick` or other balls.
 #[unsafe(no_mangle)]
 pub extern "C" fn sports_ball_replay_step(id: u32, record_tick: u32, use_world: u32) -> u32 {
     INSTANCE.with_borrow_mut(|i| {

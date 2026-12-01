@@ -419,6 +419,7 @@ export async function createCombatTools(
   // Tennis
   let court: TennisCourtController | null = null
   const ballTrail: V3[] = []
+  let visualRacket: { start: V3; end: V3; normal: V3; up: V3; born: number; life: number } | null = null
   let tennisHits = 0, tennisBounces = 0
   let tickAcc = 0
   let farReturnAt = -1
@@ -727,6 +728,7 @@ export async function createCombatTools(
     court.resetMatch('near')
     ballTrail.length = 0
     ballVisualPos = null
+    visualRacket = null
     farReturnAt = -1
     return true
   }
@@ -740,44 +742,70 @@ export async function createCombatTools(
       ballTrail.length = 0
       const served = c.readBall()
       ballVisualPos = served ? [...served.pos] as V3 : null
+      if (served) {
+        const n = unit(served.vel, [0, 0, 1])
+        const u = unit(sub([0, 1, 0], mul(n, n[1])), [0, 1, 0])
+        visualRacket = {
+          start: sub(served.pos, add(mul(n, 2.5), mul(u, 1.5))),
+          end: add(served.pos, add(mul(n, 3.5), mul(u, 1.5))),
+          normal: n,
+          up: u,
+          born: now,
+          life: 0.22,
+        }
+      }
       return 'serve'
     }
-    // An assisted swing. With the ball in reach the racket is set so the strings send it deep into the far
-    // court: the impulse along the face's normal n is (1 + e)(v_racket - v_ball)·n, so n points along the change
-    // of velocity wanted and the head moves through the ball just fast enough to make it.
     const ball = c.readBall()
     const d = unit(dir)
     if (!ball || len(sub(ball.pos, from)) >= 30) {
       const at = add(from, mul(d, 8))
-      c.swingRacket('near', racketPoseFromNormal(sub(at, [0, 0, 0.04]), [0, 0, 1]), racketPoseFromNormal(add(at, [0, 0, 0.04]), [0, 0, 1]))
+      const n: V3 = [0, 0, 1]
+      const u: V3 = [0, 1, 0]
+      visualRacket = { start: sub(at, [0, 0.8, 2.5]), end: add(at, [0, 1.2, 2.5]), normal: n, up: u, born: now, life: 0.2 }
+      c.swingRacket('near', racketPoseFromNormal(sub(at, [0, 0, 0.04]), n), racketPoseFromNormal(add(at, [0, 0, 0.04]), n))
       return 'swing'
     }
+
+    // Assisted swing: solve the desired outgoing velocity and topspin directly under Cross/Stepanek
+    // drag and Magnus lift (matching sports.rs's 480 Hz aero step) with net clearance checked against
+    // the net's front face plus ball radius from any near-side position, then apply deterministically
+    // in the core via `hitBall` so the hit sits in the rollback input history. The racket animation
+    // is drawn for show only and does not push the ball.
     const o = c.origin
+    const halfW = c.activeHalfWidth
+    const halfL = ITF_COURT.halfLength
     const centre: V3 = [ball.pos[0], ball.pos[1], ball.pos[2]]
-    const target: V3 = [o[0] + clamp((from[0] - o[0]) * -0.3, -20, 20), o[1], o[2] + ITF_COURT.halfLength * RALLY_DEPTH]
-    const flat = [target[0] - centre[0], target[2] - centre[2]]
-    const dist = Math.max(1, Math.hypot(flat[0], flat[1]))
-    const ux = flat[0] / dist
-    const uz = flat[1] / dist
-    const h0 = Math.max(0.05, centre[1] - (o[1] + BALL_RADIUS_CELLS))
-    // Solve coupled horizontal speed `vh` and vertical velocity `vy` under Cross/Stepanek drag and
-    // Magnus topspin (matching sports.rs's 480 Hz aero step) so the ball both clears the net at its
-    // crossing x and lands at `target` from anywhere on the near side (baseline to service box).
+    const x0 = centre[0] - o[0]
+    const y0 = Math.max(BALL_RADIUS_CELLS + 1e-3, centre[1] - o[1])
+    const z0 = centre[2] - o[2]
+
     const AERO_K = (0.5 * 1.225 * 0.001 * Math.PI * BALL_RADIUS_CELLS * BALL_RADIUS_CELLS) / 0.057
     const SPIN_DECAY = 0.0005
-    const crossesNet = centre[2] < o[2] - 0.5 && flat[1] > 1e-4
-    const netFrac = crossesNet ? (o[2] - centre[2]) / flat[1] : 0
-    const dNet = dist * netFrac
-    const xNet = centre[0] + flat[0] * netFrac
-    const netSideFrac = Math.min(1, Math.abs(xNet - o[0]) / ITF_COURT.netHalfSpan)
-    const netTopY = ITF_COURT.netCenterHeight + (ITF_COURT.netPostHeight - ITF_COURT.netCenterHeight) * netSideFrac
-    const minNetH = netTopY + ITF_COURT.netTapeRadius + BALL_RADIUS_CELLS + 1.4
+    const SUBSTEP_DT = 1 / 480
+    const TAPE_R = ITF_COURT.netTapeRadius + BALL_RADIUS_CELLS
+    const TOPSPIN_BASE = 220
+    const netTopAt = (x: number) =>
+      ITF_COURT.netCenterHeight +
+      (ITF_COURT.netPostHeight - ITF_COURT.netCenterHeight) * Math.min(1, Math.abs(x) / ITF_COURT.netHalfSpan)
 
-    const traceArc = (vHoriz: number, vyInit: number, wTopInit: number) => {
-      let s = 0, y = h0, vs = vHoriz, vy = vyInit, w = wTopInit
-      let hNet = crossesNet ? -Infinity : Infinity
-      const dt = 1 / 60
-      for (let step = 0; step < 240; step++) {
+    const traceArc = (
+      ux: number,
+      uz: number,
+      dist: number,
+      vHoriz: number,
+      vyInit: number,
+      wTopInit: number,
+      dt = SUBSTEP_DT,
+    ) => {
+      let s = 0, y = y0, vs = vHoriz, vy = vyInit, w = wTopInit
+      const crossesNet = z0 < 0 && uz > 1e-4
+      const zFront = -TAPE_R
+      const zBack = TAPE_R
+      let minNetClear = Infinity
+      let reachedNet = !crossesNet
+      const maxSteps = Math.ceil(5 / dt)
+      for (let step = 0; step < maxSteps; step++) {
         const speed = Math.hypot(vs, vy)
         if (speed > 1e-4) {
           const wAbs = Math.abs(w)
@@ -803,102 +831,181 @@ export async function createCombatTools(
         vy -= 98 * dt
         const ns = s + vs * dt
         const ny = y + vy * dt
-        if (crossesNet && hNet === -Infinity && ns >= dNet) {
-          const frac = ns > s ? (dNet - s) / (ns - s) : 0
-          hNet = y + (ny - y) * frac
+        if (crossesNet) {
+          const zA = z0 + uz * s
+          const zB = z0 + uz * ns
+          if (zB >= zFront && zA <= zBack) {
+            const dz = zB - zA
+            if (zA <= zFront && zB >= zFront) {
+              const f = dz > 1e-9 ? (zFront - zA) / dz : 0
+              const xf = x0 + ux * (s + (ns - s) * f)
+              const yf = y + (ny - y) * f
+              if (Math.abs(xf) <= ITF_COURT.netHalfSpan + TAPE_R) {
+                const cFront = yf - (netTopAt(xf) + TAPE_R)
+                if (cFront < minNetClear) minNetClear = cFront
+              }
+            }
+            if (zA <= 0 && zB >= 0) {
+              const f = dz > 1e-9 ? -zA / dz : 0
+              const xc = x0 + ux * (s + (ns - s) * f)
+              const yc = y + (ny - y) * f
+              if (Math.abs(xc) <= ITF_COURT.netHalfSpan + TAPE_R) {
+                const cCenter = yc - (netTopAt(xc) + TAPE_R)
+                if (cCenter < minNetClear) minNetClear = cCenter
+              }
+            }
+            const xB = x0 + ux * ns
+            if (zB >= zFront && zB <= zBack && Math.abs(xB) <= ITF_COURT.netHalfSpan + TAPE_R) {
+              const yTape = netTopAt(xB)
+              const cStep = ny <= yTape ? ny - (yTape + TAPE_R) : Math.hypot(ny - yTape, zB) - TAPE_R
+              if (cStep < minNetClear) minNetClear = cStep
+            }
+          }
+          if (zB >= zBack) reachedNet = true
         }
-        if (ny <= 0) {
-          const frac = y > ny ? y / (y - ny) : 0
+        if (ny <= BALL_RADIUS_CELLS) {
+          const frac = y > ny ? (y - BALL_RADIUS_CELLS) / (y - ny) : 0
           const landS = s + (ns - s) * frac
-          return { hNet, err: landS - dist }
-        }
-        if (ns >= dist) {
-          const frac = ns > s ? (dist - s) / (ns - s) : 0
-          return { hNet, err: y + (ny - y) * frac }
+          const landX = x0 + ux * landS
+          const landZ = z0 + uz * landS
+          if (crossesNet && !reachedNet) minNetClear = Math.min(minNetClear, -10)
+          return { landS, landX, landZ, err: landS - dist, netClear: minNetClear }
         }
         s = ns
         y = ny
       }
-      return { hNet, err: s - dist }
+      return { landS: s, landX: x0 + ux * s, landZ: z0 + uz * s, err: s - dist, netClear: reachedNet ? minNetClear : -10 }
     }
 
-    const solveVyForTarget = (vHoriz: number, wTop: number) => {
-      let lo = -180, hi = 260
-      let res = traceArc(vHoriz, 0, wTop)
-      for (let it = 0; it < 14; it++) {
-        const mid = 0.5 * (lo + hi)
-        res = traceArc(vHoriz, mid, wTop)
-        if (res.err < 0) lo = mid
-        else hi = mid
-      }
-      const vy = 0.5 * (lo + hi)
-      return { vy, hNet: traceArc(vHoriz, vy, wTop).hNet }
-    }
+    type SolvedShot = { ux: number; uz: number; vh: number; vy: number; wTop: number; landX: number; landZ: number; netClear: number }
+    const COARSE_DT = 1 / 120
 
-    // Upward forehand brush along the stringbed plane with exact tangential impulse compensation
-    // matching sports.rs's slip-to-roll bounce (`alpha = 2/3`, `1 + 1/alpha = 2.5`).
-    const BRUSH_SPEED = 260
-    const solveBrush = (wantVel: V3) => {
-      let change = sub(wantVel, ball.vel)
-      let n = unit(change, [0, 0, 1])
-      let jn = len(change)
-      let vTanRacket: V3 = [0, 0, 0]
-      let jt: V3 = [0, 0, 0]
-      for (let it = 0; it < 3; it++) {
-        const upTan = unit(sub([0, 1, 0], mul(n, n[1])), [0, 1, 0])
-        vTanRacket = mul(upTan, BRUSH_SPEED)
-        const vRel = sub(ball.vel, vTanRacket)
-        const vt = sub(vRel, mul(n, dot(vRel, n)))
-        const vc = add(vt, cross(ball.spin, mul(n, -BALL_RADIUS_CELLS)))
-        const jRoll = mul(vc, -1 / 2.5)
-        const jRollMag = len(jRoll)
-        const maxJt = RACKET_SPEC.muString * jn
-        jt = jRollMag > maxJt && jRollMag > 1e-9 ? mul(jRoll, maxJt / jRollMag) : jRoll
-        change = sub(sub(wantVel, ball.vel), jt)
-        n = unit(change, [0, 0, 1])
-        jn = len(change)
-      }
-      const spinAfter = add(ball.spin, mul(cross(jt, n), 1.5 / BALL_RADIUS_CELLS))
-      const wTop = spinAfter[0] * uz - spinAfter[2] * ux
-      return { n, jn, vTanRacket, wTop }
-    }
+    const solveForTarget = (tx: number, tz: number, vhMax: number, minClear: number): SolvedShot | null => {
+      const fx = tx - x0
+      const fz = tz - z0
+      const dist = Math.hypot(fx, fz)
+      if (dist < 0.5) return null
+      const ux = fx / dist
+      const uz = fz / dist
+      const crossesNet = z0 < 0 && uz > 1e-4
 
-    const solveShot = (wTop: number) => {
-      let vh = RALLY_SPEED
-      let sol = solveVyForTarget(vh, wTop)
-      if (crossesNet && sol.hNet < minNetH) {
-        let lo = 25, hi = RALLY_SPEED
-        for (let it = 0; it < 10; it++) {
+      const tryVh = (vh: number, exact: boolean) => {
+        const wTop = TOPSPIN_BASE * clamp(vh / RALLY_SPEED, 0, 1)
+        let lo = -200, hi = 340
+        for (let it = 0; it < 13; it++) {
           const mid = 0.5 * (lo + hi)
-          if (solveVyForTarget(mid, wTop).hNet >= minNetH) lo = mid
+          if (traceArc(ux, uz, dist, vh, mid, wTop, COARSE_DT).err < 0) lo = mid
           else hi = mid
         }
-        vh = lo
-        sol = solveVyForTarget(vh, wTop)
+        let vy = 0.5 * (lo + hi)
+        let res = traceArc(ux, uz, dist, vh, vy, wTop, exact ? SUBSTEP_DT : COARSE_DT)
+        if (exact) {
+          let pLo = vy - 8, pHi = vy + 8
+          for (let it = 0; it < 8; it++) {
+            const mid = 0.5 * (pLo + pHi)
+            if (traceArc(ux, uz, dist, vh, mid, wTop, SUBSTEP_DT).err < 0) pLo = mid
+            else pHi = mid
+          }
+          vy = 0.5 * (pLo + pHi)
+          res = traceArc(ux, uz, dist, vh, vy, wTop, SUBSTEP_DT)
+        }
+        const inCourt = res.landZ > 0.4 && res.landZ <= halfL - 0.5 && Math.abs(res.landX) <= halfW - 0.5
+        const ok = Math.abs(res.err) <= 1.2 && inCourt && (!crossesNet || res.netClear >= minClear)
+        return { ux, uz, vh, vy, wTop, landX: res.landX, landZ: res.landZ, netClear: res.netClear, ok }
       }
-      return { vh, vy: sol.vy }
+
+      const fast = tryVh(vhMax, true)
+      if (fast.ok) return fast
+
+      const ladder = [220, 160, 110, 75, 50, 32, 20, 12, 6, 3, 1.5, 0.5]
+      let hiFail = vhMax
+      let bestPass: ReturnType<typeof tryVh> | null = null
+      for (const cand of ladder) {
+        if (cand >= vhMax) continue
+        const r = tryVh(cand, false)
+        if (r.ok) {
+          bestPass = r
+          break
+        }
+        hiFail = cand
+      }
+      if (!bestPass) return null
+      let loPass = bestPass.vh
+      let hi = hiFail
+      for (let it = 0; it < 7; it++) {
+        const mid = 0.5 * (loPass + hi)
+        const r = tryVh(mid, false)
+        if (r.ok) {
+          loPass = mid
+          bestPass = r
+        } else {
+          hi = mid
+        }
+      }
+      const exactBest = tryVh(loPass, true)
+      if (exactBest.ok) return exactBest
+      // If 120 Hz barely cleared while 480 Hz was slightly under minClear, step down slightly.
+      const safer = tryVh(Math.max(0.5, loPass * 0.92), true)
+      return safer.ok ? safer : null
     }
 
-    let shot = solveShot(300)
-    let want: V3 = [ux * shot.vh, shot.vy, uz * shot.vh]
-    let brush = solveBrush(want)
-    // Refine once with the exact post-impact topspin imparted by the brush + incoming spin.
-    shot = solveShot(brush.wTop)
-    want = [ux * shot.vh, shot.vy, uz * shot.vh]
-    brush = solveBrush(want)
-    const { n, jn, vTanRacket } = brush
-    const vnBall = dot(ball.vel, n)
-    const headSpeed = Math.max(vnBall + 20, jn / (1 + RACKET_SPEC.eCenter) + vnBall)
-    // sports.rs reads prev -> curr across one full 1/120 s tick (4 × 480 Hz substeps), so racket head
-    // linear speed is (curr - prev) * 120. Start the face clear of the ball (r + halfThick + gap) so it
-    // meets cleanly via TOI instead of starting penetrated.
-    const SWING_GAP = 0.02
-    const vRacket = add(mul(n, headSpeed), vTanRacket)
-    const sweep = mul(vRacket, 1 / 120)
-    const start = sub(centre, mul(n, BALL_RADIUS_CELLS + RACKET_SPEC.halfThick + SWING_GAP))
-    const prev = racketPoseFromNormal(start, n)
-    const curr = racketPoseFromNormal(add(start, sweep), n)
-    c.swingRacket('near', prev, curr)
+    const targetX = clamp((from[0] - o[0]) * -0.3, -20, 20)
+    const targetZ = halfL * RALLY_DEPTH
+    // 1. Primary target at RALLY_DEPTH (slows down smoothly when near the net to clear the front face).
+    let solved = solveForTarget(targetX, targetZ, RALLY_SPEED, 0.8)
+
+    // 2. When too low and too close for RALLY_DEPTH, lift it over into the deepest legal far-court spot.
+    if (!solved) {
+      const liftX = clamp(x0 * 0.4, -(halfW - 6), halfW - 6)
+      for (const candZ of [64, 48, 32, 20, 12, 6, 3]) {
+        solved = solveForTarget(liftX, candZ, RALLY_SPEED, 0.35)
+        if (solved) break
+      }
+    }
+
+    // 3. When no legal in-bounds shot exists at all, choose the nearest miss OVER the net, never into it.
+    if (!solved) {
+      const aimX = clamp(x0 * 0.3, -20, 20)
+      const fx = aimX - x0
+      const fz = Math.max(4, 24 - z0)
+      const dist = Math.max(1, Math.hypot(fx, fz))
+      const ux = fx / dist
+      const uz = fz / dist
+      let bestOver: { shot: SolvedShot; missDist: number } | null = null
+      let bestClear: SolvedShot | null = null
+      for (const vy of [160, 220, 280, 340]) {
+        for (const vh of [0.5, 2, 5, 12, 25, 50, 90, 140, 200]) {
+          const res = traceArc(ux, uz, dist, vh, vy, 0)
+          const cand: SolvedShot = { ux, uz, vh, vy, wTop: 0, landX: res.landX, landZ: res.landZ, netClear: res.netClear }
+          if (!bestClear || cand.netClear > bestClear.netClear) bestClear = cand
+          if (cand.netClear > 0.1) {
+            const dxOut = Math.max(0, Math.abs(res.landX) - halfW)
+            const dzOut = res.landZ < 0 ? -res.landZ : Math.max(0, res.landZ - halfL)
+            const missDist = Math.hypot(dxOut, dzOut)
+            if (!bestOver || missDist < bestOver.missDist) bestOver = { shot: cand, missDist }
+          }
+        }
+      }
+      solved = bestOver?.shot ?? bestClear ?? { ux: 0, uz: 1, vh: 5, vy: 280, wTop: 0, landX: x0, landZ: 10, netClear: 0 }
+    }
+
+    const want: V3 = [solved.ux * solved.vh, solved.vy, solved.uz * solved.vh]
+    // Topspin vector perpendicular to the shot plane: (w x u).y = -wTop < 0 (pure vertical Magnus dip).
+    const wantSpin: V3 = [solved.uz * solved.wTop, 0, -solved.ux * solved.wTop]
+    c.hitBall('near', want, wantSpin, 0.05)
+
+    // Visual-only racket swing pose and follow-through matching the shot (never pushes the ball).
+    const shotDir = unit(want, [0, 0, 1])
+    const faceNormal = unit(add(shotDir, [0, 0.12, 0]), [0, 0, 1])
+    const faceUp = unit(sub([0, 1, 0], mul(faceNormal, faceNormal[1])), [0, 1, 0])
+    visualRacket = {
+      start: sub(centre, add(mul(faceNormal, 3.0), mul(faceUp, 1.8))),
+      end: add(centre, add(mul(faceNormal, 3.5), mul(faceUp, 2.4))),
+      normal: faceNormal,
+      up: faceUp,
+      born: now,
+      life: 0.22,
+    }
     return 'swing'
   }
 
@@ -1146,6 +1253,44 @@ export async function createCombatTools(
         // A real ball is a pixel across at rally distance: a soft optic-yellow glow keeps it in sight.
         sprite(ball, 1.2, mul(BALL_YELLOW, 0.9), 0, 0.25, 2.5)
         sprite(ball, 0.335, BALL_YELLOW, 1, 0, 0.12)
+      }
+      // Visual-only racket swing matching the shot pose and follow-through (never pushes the ball).
+      if (visualRacket) {
+        const age = now - visualRacket.born
+        if (age >= 0 && age <= visualRacket.life) {
+          const t = clamp(age / visualRacket.life, 0, 1)
+          const ease = 1 - (1 - t) * (1 - t)
+          const fade = 1 - t * t
+          const cPos = lerp(visualRacket.start, visualRacket.end, ease)
+          const trailPos = lerp(visualRacket.start, visualRacket.end, Math.max(0, ease - 0.35))
+          const rn = visualRacket.normal
+          const ru = visualRacket.up
+          const rr = unit(cross(ru, rn), [1, 0, 0])
+          const semiA = RACKET_SPEC.semiA
+          const semiB = RACKET_SPEC.semiB
+          const rimPt = (ang: number): V3 =>
+            add(cPos, add(mul(rr, semiB * Math.cos(ang)), mul(ru, semiA * Math.sin(ang))))
+          const segs = 12
+          let prevPt = rimPt(0)
+          for (let i = 1; i <= segs; i++) {
+            const pt = rimPt((i / segs) * Math.PI * 2)
+            prim(prevPt, pt, 0.09, 0.09, [0.16, 0.18, 0.22], fade, 0, 0.15, 0.05)
+            prevPt = pt
+          }
+          // Cross strings and handle throat.
+          prim(add(cPos, mul(ru, -semiA)), add(cPos, mul(ru, semiA)), 0.03, 0.03, [0.85, 0.86, 0.82], 0.55 * fade, 0, 0.2, 0.05)
+          prim(add(cPos, mul(rr, -semiB)), add(cPos, mul(rr, semiB)), 0.03, 0.03, [0.85, 0.86, 0.82], 0.55 * fade, 0, 0.2, 0.05)
+          const neckL = rimPt(-Math.PI * 0.62)
+          const neckR = rimPt(-Math.PI * 0.38)
+          const throat = add(cPos, mul(ru, -semiA - 1.0))
+          const grip = add(cPos, mul(ru, -semiA - 3.0))
+          prim(neckL, throat, 0.08, 0.08, [0.16, 0.18, 0.22], fade, 0, 0.15, 0.05)
+          prim(neckR, throat, 0.08, 0.08, [0.16, 0.18, 0.22], fade, 0, 0.15, 0.05)
+          prim(throat, grip, 0.12, 0.13, [0.12, 0.12, 0.14], fade, 0, 0.12, 0.05)
+          prim(trailPos, cPos, 0.25, 0.08, mul([0.9, 0.95, 1.0], 0.45 * fade), 0, 0.2 * fade, 1.4, 0.2)
+        } else {
+          visualRacket = null
+        }
       }
     }
     return { data: list, count }

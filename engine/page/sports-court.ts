@@ -4,7 +4,7 @@
 // Wraps `engine/core/src/sports.rs`'s `sports_*` exports with safe post-call WASM memory
 // reads (never caching `memory.buffer` across calls), drives an ITF-proportioned court
 // (`hard`, `clay`, `grass`) coupled to `combatSound`'s modal tennis foley, and reconciles
-// compact 32-byte authoritative snapshots across 4–16+ frame (33–133+ ms) RTT delays.
+// lossless 40-byte authoritative snapshots across 4–16+ frame (33–133+ ms) RTT delays.
 import type { CombatSound, CourtSurface } from './sound/combat.ts'
 
 export type { CourtSurface }
@@ -365,7 +365,7 @@ export interface SportsImpact {
   readonly ballId: number
   readonly tick: number
   readonly kind: SportsImpactKind
-  /** Index into the tick's queued rackets (`>= 0` for `'racket'`, `-1` otherwise). */
+  /** Index into the tick's queued inputs (`>= 0` for swept swings, `<= -2` for direct hits as `-idx - 2`, `-1` otherwise). */
   readonly racketIdx: number
   /** Exact surface-projected TOI ball center in court-local cells. */
   readonly pos: MutableVec3
@@ -418,6 +418,16 @@ export interface SportsWasmExports {
     q1z: number,
     q1w: number,
   ): number
+  sports_ball_hit(
+    id: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    wx: number,
+    wy: number,
+    wz: number,
+    sweetSpotOffset: number,
+  ): number
   sports_clear_rackets(): void
   sports_step(ticks: number, useWorld: number): number
   sports_impacts_ptr(): number
@@ -456,6 +466,16 @@ export interface SportsWasmExports {
     q1z: number,
     q1w: number,
   ): number
+  sports_replay_ball_hit(
+    id: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    wx: number,
+    wy: number,
+    wz: number,
+    sweetSpotOffset: number,
+  ): number
   sports_ball_replay_step(id: number, recordTick: number, useWorld: number): number
   sports_snapshot_write(id: number): number
   sports_snapshot_room(): number
@@ -474,6 +494,7 @@ export function hasSportsExports(x: unknown): x is SportsWasmExports {
     typeof e.sports_remove === 'function' &&
     typeof e.sports_count === 'function' &&
     typeof e.sports_racket_swing === 'function' &&
+    typeof e.sports_ball_hit === 'function' &&
     typeof e.sports_clear_rackets === 'function' &&
     typeof e.sports_step === 'function' &&
     typeof e.sports_impacts_ptr === 'function' &&
@@ -484,6 +505,7 @@ export function hasSportsExports(x: unknown): x is SportsWasmExports {
     typeof e.sports_ball_shift === 'function' &&
     typeof e.sports_ball_snap === 'function' &&
     typeof e.sports_replay_racket_swing === 'function' &&
+    typeof e.sports_replay_ball_hit === 'function' &&
     typeof e.sports_ball_replay_step === 'function' &&
     typeof e.sports_snapshot_write === 'function' &&
     typeof e.sports_snapshot_room === 'function' &&
@@ -607,6 +629,25 @@ export class SportsWasm {
         curr.quat[1],
         curr.quat[2],
         curr.quat[3],
+      ) !== 0
+    )
+  }
+
+  /**
+   * Queues a direct deterministic velocity/spin strike on ball `id` for the next `step` tick
+   * (recorded in `core.wasm`'s rollback ring so replay reproduces the hit bit-for-bit).
+   */
+  ballHit(id: number, vel: Vec3, spin: Vec3 = [0, 0, 0], sweetSpotOffset = 0): boolean {
+    return (
+      this.raw.sports_ball_hit(
+        id >>> 0,
+        vel[0],
+        vel[1],
+        vel[2],
+        spin[0],
+        spin[1],
+        spin[2],
+        sweetSpotOffset,
       ) !== 0
     )
   }
@@ -736,12 +777,28 @@ export class SportsWasm {
     )
   }
 
+  /** Queues a direct deterministic strike on ball `id` for the next single-ball `replayBallStep` call. */
+  replayBallHit(id: number, vel: Vec3, spin: Vec3 = [0, 0, 0], sweetSpotOffset = 0): boolean {
+    return (
+      this.raw.sports_replay_ball_hit(
+        id >>> 0,
+        vel[0],
+        vel[1],
+        vel[2],
+        spin[0],
+        spin[1],
+        spin[2],
+        sweetSpotOffset,
+      ) !== 0
+    )
+  }
+
   /** Replays one tick on ball `id` only without advancing `SportsWorld::tick` or other balls. */
   replayBallStep(id: number, recordTick: number, useWorld = false): boolean {
     return this.raw.sports_ball_replay_step(id >>> 0, recordTick >>> 0, useWorld ? 1 : 0) !== 0
   }
 
-  /** Encodes ball `id`'s current state into a newly copied 32-byte deterministic wire snapshot. */
+  /** Encodes ball `id`'s current state into a newly copied 40-byte deterministic wire snapshot. */
   writeSnapshot(id: number): Uint8Array | null {
     const ptr = this.raw.sports_snapshot_write(id >>> 0)
     if (!ptr) return null
@@ -749,7 +806,7 @@ export class SportsWasm {
   }
 
   /**
-   * Copies an incoming 32-byte authoritative snapshot into `sports_snapshot_room()` and calls
+   * Copies an incoming 40-byte authoritative snapshot into `sports_snapshot_room()` and calls
    * `sports_rollback`. Returns `0` (`ROLLBACK_MATCHED`), `> 0` (replayed ticks), `-4`
    * (`ROLLBACK_CORRECTED`), `-3` (`ROLLBACK_STALE`), `-2` (`ROLLBACK_INVALID_SNAPSHOT`),
    * or `-1` (`ROLLBACK_OUT_OF_WINDOW`).
@@ -984,6 +1041,8 @@ export class TennisCourtController {
   private prevState: BallState | null = null
   private currState: BallState | null = null
   private pendingSwings: PendingSwing[] = []
+  private pendingHits: CourtSide[] = []
+  private inNetContact = false
   private currentPhase: RallyPhase = 'idle'
   private lastHitter: CourtSide = 'near'
   private crossedNet = false
@@ -1076,6 +1135,8 @@ export class TennisCourtController {
     this.prevState = null
     this.currState = null
     this.pendingSwings.length = 0
+    this.pendingHits.length = 0
+    this.inNetContact = false
     this.currentPhase = 'idle'
     this.lastHitter = server
     this.crossedNet = false
@@ -1145,6 +1206,8 @@ export class TennisCourtController {
     this.prevState = initial
     this.currState = initial
     this.pendingSwings.length = 0
+    this.pendingHits.length = 0
+    this.inNetContact = false
     this.wasm.clearRackets()
     this.lastHitter = hitter
     this.currentPhase = phase
@@ -1272,6 +1335,20 @@ export class TennisCourtController {
   }
 
   /**
+   * Queues a direct deterministic velocity/spin strike on the active ball for `side` on the next
+   * simulation tick (used by assisted swings so the outgoing shot matches the trajectory solver
+   * exactly and replays identically through the core rollback ring).
+   */
+  hitBall(side: CourtSide, vel: Vec3, spin: Vec3 = [0, 0, 0], sweetSpotOffset = 0): boolean {
+    if (!this.activeBallId) return false
+    if (this.wasm.ballHit(this.activeBallId, vel, spin, sweetSpotOffset)) {
+      this.pendingHits.push(side)
+      return true
+    }
+    return false
+  }
+
+  /**
    * Advances the tennis simulation by `ticks` fixed `1/120 s` ticks (`4` × 480 Hz substeps each),
    * driving racket strikes, court bounces, net contacts, line calls, faults, and scoring directly
    * from `core.wasm`'s exact per-tick `ImpactEvent` buffer.
@@ -1282,6 +1359,7 @@ export class TennisCourtController {
 
     for (let i = 0; i < count; i++) {
       const swingsThisTick = i === 0 ? this.pendingSwings.splice(0) : []
+      const hitsThisTick = i === 0 ? this.pendingHits.splice(0) : []
       const before = this.activeBallId ? (this.currState ?? this.wasm.readBall(this.activeBallId)) : null
       const tick = this.wasm.step(1, this.useWorld)
 
@@ -1295,7 +1373,7 @@ export class TennisCourtController {
         continue
       }
 
-      const tickEvents = this.inspectTickImpacts(tick, before, after, swingsThisTick, impacts)
+      const tickEvents = this.inspectTickImpacts(tick, before, after, swingsThisTick, hitsThisTick, impacts)
       for (const ev of tickEvents) {
         events.push(ev)
         this.emit(ev)
@@ -1364,6 +1442,7 @@ export class TennisCourtController {
     before: BallState,
     after: BallState,
     swings: readonly PendingSwing[],
+    hits: readonly CourtSide[],
     impacts: readonly SportsImpact[],
   ): TennisCourtEvent[] {
     const out: TennisCourtEvent[] = []
@@ -1375,11 +1454,17 @@ export class TennisCourtController {
       cursorZ = impCourt[2]
 
       if (imp.kind === 'racket') {
-        const entry =
-          imp.racketIdx >= 0 && imp.racketIdx < swings.length
-            ? swings[imp.racketIdx]
-            : swings[0]
-        const side: CourtSide = entry ? entry.side : oppositeSide(this.lastHitter)
+        let side: CourtSide
+        if (imp.racketIdx <= -2) {
+          const hitIdx = -imp.racketIdx - 2
+          side = hitIdx >= 0 && hitIdx < hits.length ? hits[hitIdx] : (hits[0] ?? oppositeSide(this.lastHitter))
+        } else {
+          const entry =
+            imp.racketIdx >= 0 && imp.racketIdx < swings.length
+              ? swings[imp.racketIdx]
+              : swings[0]
+          side = entry ? entry.side : oppositeSide(this.lastHitter)
+        }
         const sweetSpotOffset = clamp(imp.sweetSpotOffset, 0, 1)
         const sweetSpot = 1 - sweetSpotOffset
         const speedCellsPerSec = imp.dvMag
@@ -1401,6 +1486,7 @@ export class TennisCourtController {
         this.lastHitter = side
         this.crossedNet = false
         this.bouncesOnSide = 0
+        this.inNetContact = false
         if (this.currentPhase === 'serve' || this.currentPhase === 'idle') {
           this.currentPhase = 'rally'
         }
@@ -1408,19 +1494,24 @@ export class TennisCourtController {
       }
 
       if (imp.kind === 'net-tape' || imp.kind === 'net-mesh') {
-        const part: 'tape' | 'mesh' = imp.kind === 'net-tape' ? 'tape' : 'mesh'
-        const speed = imp.speedIn
-        const impactVelocity = clamp(speed / 400, 0.08, 1)
-        const worldPos = this.toWorldPos(imp.pos)
-        this.sound?.tennisNet?.({ at: worldPos, velocity: impactVelocity })
-        out.push({
-          type: 'net',
-          tick: imp.tick,
-          part,
-          pos: worldPos,
-          speedCellsPerSec: speed,
-          impactVelocity,
-        })
+        // Emit one event and one sound per contact episode with the net; rolling over or resting
+        // on the tape must not fire repeated events until the ball separates from the net.
+        if (!this.inNetContact) {
+          this.inNetContact = true
+          const part: 'tape' | 'mesh' = imp.kind === 'net-tape' ? 'tape' : 'mesh'
+          const speed = imp.speedIn
+          const impactVelocity = clamp(speed / 400, 0.08, 1)
+          const worldPos = this.toWorldPos(imp.pos)
+          this.sound?.tennisNet?.({ at: worldPos, velocity: impactVelocity })
+          out.push({
+            type: 'net',
+            tick: imp.tick,
+            part,
+            pos: worldPos,
+            speedCellsPerSec: speed,
+            impactVelocity,
+          })
+        }
         continue
       }
 
@@ -1504,6 +1595,20 @@ export class TennisCourtController {
 
     const afterCourt = this.frame.toCourtPos(after.pos)
     this.checkNetCrossing(cursorZ, afterCourt[2])
+    if (this.inNetContact) {
+      const netSep = 2.5
+      const tapeR = ITF_COURT.netTapeRadius + BALL_RADIUS_CELLS
+      const sideFrac = Math.min(1, Math.abs(afterCourt[0]) / ITF_COURT.netHalfSpan)
+      const netTopY =
+        ITF_COURT.netCenterHeight + (ITF_COURT.netPostHeight - ITF_COURT.netCenterHeight) * sideFrac
+      if (
+        Math.abs(afterCourt[2]) > netSep ||
+        Math.abs(afterCourt[0]) > ITF_COURT.netHalfSpan + netSep ||
+        afterCourt[1] > netTopY + tapeR + netSep
+      ) {
+        this.inNetContact = false
+      }
+    }
 
     // Out-of-bounds flight escape check:
     // - Before the first bounce (`bouncesOnSide === 0`), sailing past the court fence is Out.
@@ -1599,6 +1704,17 @@ export interface StampedRacketInput {
   readonly swing: RacketSwing
 }
 
+export interface BallHitInput {
+  readonly vel: Vec3
+  readonly spin: Vec3
+  readonly sweetSpotOffset?: number
+}
+
+export interface StampedBallHit {
+  readonly tick: number
+  readonly hit: BallHitInput
+}
+
 export interface RollbackClientConfig {
   readonly surface?: CourtSurface
   /** World-space origin `[centerX, groundY, netZ]` in 10 cm cells (overrides `groundY`/`netZ` when provided). */
@@ -1652,8 +1768,8 @@ export interface RollbackStats {
  * - Public `spawnBall` / `predictTick` / `advanceTime` / `readBall` / `readInterpolatedBall` use world
  *   coordinates shifted into the court-local frame (`CourtFrame`) for full `f32` precision at city scale.
  * - Wire snapshots (`encodeSnapshot` / `reconcile`) and `outgoingInput` use the shared court-local frame
- *   so 32-byte `f32` wire positions never quantize at San Francisco coordinates.
- * - Reconciles late 32-byte authoritative snapshots (`4–16+` frames / `33–133+` ms RTT) via `sports_rollback`
+ *   so 40-byte lossless `f32` wire positions never quantize at San Francisco coordinates.
+ * - Reconciles late 40-byte authoritative snapshots (`4–16+` frames / `33–133+` ms RTT) via `sports_rollback`
  *   (0..15 ticks) with per-ball compare-before-replay fallback (never resetting a shared `SportsWasm`) and
  *   hard-snap recovery when the server jumps ahead after a client hitch.
  */
@@ -1676,7 +1792,9 @@ export class DeterministicRollbackClient {
   private prevLocalState: BallState | null = null
   private currLocalState: BallState | null = null
   private readonly pendingAdvanceSwings: RacketSwing[] = []
+  private readonly pendingAdvanceHits: BallHitInput[] = []
   private readonly inputHistory = new Map<number, RacketSwing[]>()
+  private readonly hitHistory = new Map<number, BallHitInput[]>()
   private readonly stateHistory = new Map<number, BallSnapshot>()
 
   private reconciliations = 0
@@ -1792,7 +1910,9 @@ export class DeterministicRollbackClient {
     this.snappedSinceAdvanceTicks = 0
     this.lastServerTick = null
     this.pendingAdvanceSwings.length = 0
+    this.pendingAdvanceHits.length = 0
     this.inputHistory.clear()
+    this.hitHistory.clear()
     this.stateHistory.clear()
     const initLocal = this.activeBallId ? this.wasm.readBall(this.activeBallId) : null
     this.prevLocalState = initLocal
@@ -1810,20 +1930,27 @@ export class DeterministicRollbackClient {
 
   /**
    * Steps local prediction forward by exactly one `1/120 s` tick (`4 × 480 Hz` substeps).
-   * Applies any swings deferred from zero-tick `advanceTime` frames plus optional `localSwing`
-   * (in world coordinates; `prev -> curr` spans one `1/120 s` tick), stamps each with the resulting
-   * `tick`, records them in `inputHistory`, and returns them in court-local coordinates for the server.
+   * Applies any swings or direct assisted hits deferred from zero-tick `advanceTime` frames plus
+   * optional `localSwing` / `localHit`, stamps each with the resulting `tick`, records them in
+   * history, and returns them in court-local coordinates for the server.
    */
-  predictTick(localSwing?: RacketSwing | null): {
+  predictTick(
+    localSwing?: RacketSwing | null,
+    localHit?: BallHitInput | null,
+  ): {
     readonly tick: number
     readonly state: BallState | null
     readonly outgoingInput: StampedRacketInput | null
     readonly outgoingInputs: StampedRacketInput[]
+    readonly outgoingHit: StampedBallHit | null
+    readonly outgoingHits: StampedBallHit[]
   } {
     this.snappedSinceAdvanceTicks = 0
     const nextTick = (this.logicalTick + 1) >>> 0
     const worldSwings = this.pendingAdvanceSwings.splice(0)
     if (localSwing) worldSwings.push(localSwing)
+    const pendingHits = this.pendingAdvanceHits.splice(0)
+    if (localHit) pendingHits.push(localHit)
 
     const outgoingInputs: StampedRacketInput[] = []
     const localSwings: RacketSwing[] = []
@@ -1836,6 +1963,25 @@ export class DeterministicRollbackClient {
     }
     if (localSwings.length > 0) {
       this.inputHistory.set(nextTick, localSwings)
+    }
+
+    const outgoingHits: StampedBallHit[] = []
+    const localHits: BallHitInput[] = []
+    if (this.activeBallId) {
+      for (const hit of pendingHits) {
+        const normalized: BallHitInput = {
+          vel: [hit.vel[0], hit.vel[1], hit.vel[2]],
+          spin: [hit.spin[0], hit.spin[1], hit.spin[2]],
+          sweetSpotOffset: hit.sweetSpotOffset ?? 0,
+        }
+        if (this.wasm.ballHit(this.activeBallId, normalized.vel, normalized.spin, normalized.sweetSpotOffset)) {
+          localHits.push(normalized)
+          outgoingHits.push({ tick: nextTick, hit: normalized })
+        }
+      }
+    }
+    if (localHits.length > 0) {
+      this.hitHistory.set(nextTick, localHits)
     }
 
     const beforeLocal = this.activeBallId ? (this.currLocalState ?? this.wasm.readBall(this.activeBallId)) : null
@@ -1862,26 +2008,34 @@ export class DeterministicRollbackClient {
         : null,
       outgoingInput: outgoingInputs[0] ?? null,
       outgoingInputs,
+      outgoingHit: outgoingHits[0] ?? null,
+      outgoingHits,
     }
   }
 
   /**
    * Fixed-timestep `120 Hz` accumulator for real-time browser frame loops.
-   * Retains `pendingSwing` across frames that step zero ticks (e.g. 144/240 Hz displays) until
-   * the next tick actually steps, and returns the render interpolation fraction `alpha` in `[0, 1]`.
+   * Retains `pendingSwing` / `pendingHit` across frames that step zero ticks (e.g. 144/240 Hz
+   * displays) until the next tick actually steps, and returns the render interpolation fraction
+   * `alpha` in `[0, 1]`.
    */
   advanceTime(
     dtSeconds: number,
     pendingSwing?: RacketSwing | null,
+    pendingHit?: BallHitInput | null,
   ): {
     readonly ticksStepped: number
     readonly tick: number
     readonly alpha: number
     readonly state: BallState | null
     readonly outgoingInputs: StampedRacketInput[]
+    readonly outgoingHits: StampedBallHit[]
   } {
     if (pendingSwing) {
       this.pendingAdvanceSwings.push(pendingSwing)
+    }
+    if (pendingHit) {
+      this.pendingAdvanceHits.push(pendingHit)
     }
     const rawDt = Number.isFinite(dtSeconds) ? Math.max(0, dtSeconds) : 0
     const snapped = this.snappedSinceAdvanceTicks
@@ -1893,6 +2047,7 @@ export class DeterministicRollbackClient {
     const dt = clamp(adjustedDt, 0, 0.25)
     this.accumulator += dt
     const outgoingInputs: StampedRacketInput[] = []
+    const outgoingHits: StampedBallHit[] = []
     let ticksStepped = 0
 
     while (this.accumulator + 1e-9 >= TICK_DT) {
@@ -1900,6 +2055,7 @@ export class DeterministicRollbackClient {
       const stepRes = this.predictTick()
       ticksStepped += 1
       for (const inp of stepRes.outgoingInputs) outgoingInputs.push(inp)
+      for (const hit of stepRes.outgoingHits) outgoingHits.push(hit)
     }
 
     return {
@@ -1908,6 +2064,7 @@ export class DeterministicRollbackClient {
       alpha: clamp(this.accumulator / TICK_DT, 0, 1),
       state: this.readBall(),
       outgoingInputs,
+      outgoingHits,
     }
   }
 
@@ -1945,7 +2102,7 @@ export class DeterministicRollbackClient {
     }
   }
 
-  /** Encodes the current ball state into a 32-byte court-local `sports.rs` wire snapshot with logical `tick`. */
+  /** Encodes the current ball state into a 40-byte court-local `sports.rs` wire snapshot with logical `tick`. */
   encodeSnapshot(): Uint8Array | null {
     if (!this.activeBallId) return null
     const bytes = this.wasm.writeSnapshot(this.activeBallId)
@@ -1958,7 +2115,7 @@ export class DeterministicRollbackClient {
   }
 
   /**
-   * Reconciles a late 32-byte authoritative court-local server snapshot against local prediction history.
+   * Reconciles a late 40-byte authoritative court-local server snapshot against local prediction history.
    * - Ignores invalid (non-finite / out-of-range) snapshots and stale snapshots (`serverTick <= lastServerTick`).
    * - Hard-snaps when the server is ahead after a hitch (`serverTick > logicalTick`).
    * - Uses `core.wasm`'s native `sports_rollback` for `0..15` tick RTTs (0–125 ms).
@@ -2036,6 +2193,7 @@ export class DeterministicRollbackClient {
       this.lastServerTick = serverTick
       this.accumulator = 0
       this.inputHistory.clear()
+      this.hitHistory.clear()
       this.stateHistory.clear()
       this.stateHistory.set(serverTick, {
         tick: serverTick,
@@ -2252,6 +2410,12 @@ export class DeterministicRollbackClient {
             this.wasm.replayRacketSwing(sw.prev, sw.curr)
           }
         }
+        const hits = this.hitHistory.get(t)
+        if (hits) {
+          for (const hit of hits) {
+            this.wasm.replayBallHit(this.activeBallId, hit.vel, hit.spin, hit.sweetSpotOffset ?? 0)
+          }
+        }
         const recordTick = (wasmBaseTick + i) >>> 0
         this.wasm.replayBallStep(this.activeBallId, recordTick, this.useWorld)
         const stepped = this.wasm.readBall(this.activeBallId)
@@ -2338,6 +2502,9 @@ export class DeterministicRollbackClient {
     if (oldestKeep <= 0) return
     for (const k of this.inputHistory.keys()) {
       if (k < oldestKeep) this.inputHistory.delete(k)
+    }
+    for (const k of this.hitHistory.keys()) {
+      if (k < oldestKeep) this.hitHistory.delete(k)
     }
     for (const k of this.stateHistory.keys()) {
       if (k < oldestKeep) this.stateHistory.delete(k)
