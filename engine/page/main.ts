@@ -12,7 +12,8 @@ import { createCleave, type Cleave, type CleaveCut } from './cleave.ts'
 import { createRewind, type Rewind } from './rewind.ts'
 import { createGrass, type Grass } from './grass.ts'
 import { createAvbdRubble, type AvbdRubble } from './avbd-rubble.ts'
-import { createCombatTools, hasMeleeExports, type CableAnchor, type CombatTools, type RayHit, type ToolName } from './combat-tools.ts'
+import { createCombatTools, hasMeleeExports, type CableAnchor, type CombatTools, type RayHit, type ToolName, type WeaponHolder } from './combat-tools.ts'
+import { weaponPose } from './weapon-pose.ts'
 import { SportsWasm } from './sports-court.ts'
 import { RagdollLiveController, type RagdollMoverCallbacks } from './ragdoll-live.ts'
 import { BONE } from './ragdoll-bridge.ts'
@@ -1244,7 +1245,6 @@ async function main() {
       roadTracks.step(dt * worldRate)
       if (!off.has('wheels')) carWheels.step(dt * worldRate, wheelVehicles(), groundUnder)
     }
-    stepFight(dt, v, worldRate)
     lap('step')
     for (const level of world.moved) march.sun.age(level)
     // (Moving: more than a metre a second.)
@@ -1425,9 +1425,12 @@ async function main() {
         volCloudsRan = true
       }
 
-      // 4. Prepare people before dynamic shadows & march so both dynamic shadows and overlay-tbdr share one pass.
+      // 4. Sync character weapon pose, prepare people (populating `me.handR`), then step combat weapons
+      //    using this frame's exact right-hand transform so blades/muzzles stay locked to the figure with zero lag.
+      syncWeapon(dt, v, worldRate)
       folkSeen.clear()
       const drawPeople = !off.has('people') && folk.prepare(to, v, seconds, dynShadowActive)
+      stepFight(dt, v, worldRate)
 
       // 5. Dynamic-object 2-cascade directional shadow maps (cars/pieces + people -> sampled in march-shade.ts).
       if (dynShadowActive && dynShadows) {
@@ -2658,8 +2661,22 @@ async function main() {
   const shoot = () => {
     if (resetInProgress) return
     const v = view()
-    const from: [number, number, number] = [v.eye[0] + v.forward[0] * 14, v.eye[1] + v.forward[1] * 14, v.eye[2] + v.forward[2] * 14]
-    const vel: [number, number, number] = [v.forward[0] * 420, v.forward[1] * 420, v.forward[2] * 420]
+    const h = weaponHolder()
+    let from: [number, number, number]
+    let vel: [number, number, number]
+    if (h) {
+      const d = v.forward
+      const minAhead = Math.max(0, (h.feet[0] - v.eye[0]) * d[0] + (h.feet[1] + 13 - v.eye[1]) * d[1] + (h.feet[2] - v.eye[2]) * d[2] + 8)
+      let hit = rayHit(v.eye, d, 1200)
+      if (hit && hit.dist < minAhead) hit = rayHit([v.eye[0] + d[0] * minAhead, v.eye[1] + d[1] * minAhead, v.eye[2] + d[2] * minAhead], d, 1200 - minAhead)
+      const target: V3 = hit ? [hit.pos[0], hit.pos[1], hit.pos[2]] : [v.eye[0] + d[0] * 1200, v.eye[1] + d[1] * 1200, v.eye[2] + d[2] * 1200]
+      from = [h.feet[0] + d[0] * 10, h.feet[1] + 13 + d[1] * 10, h.feet[2] + d[2] * 10]
+      const aimDir = unitV([target[0] - from[0], target[1] - from[1], target[2] - from[2]])
+      vel = [aimDir[0] * 420, aimDir[1] * 420, aimDir[2] * 420]
+    } else {
+      from = [v.eye[0] + v.forward[0] * 14, v.eye[1] + v.forward[1] * 14, v.eye[2] + v.forward[2] * 14]
+      vel = [v.forward[0] * 420, v.forward[1] * 420, v.forward[2] * 420]
+    }
     telemetry?.edit({ op: 'shoot', from, speed: vel, radius: 4 })
     mover.postMessage({ ball: { from, speed: vel, radius: 4, kind: 12 | (5 << 8) } } satisfies Ask)
     // Until the answer says how many bodies there are, there is at least this one to move.
@@ -2835,6 +2852,49 @@ async function main() {
   const groundSample = (x: number, z: number) => { const ix = Math.round(x), iz = Math.round(z), top = core.ground_at(ix, iz); return { y: top + 1, kind: core.top_at(ix, iz) } }
   /** What is heard of the weapons (sound/combat.ts), once there is sound. */
   const combatEars = new Proxy({} as Partial<CombatSound>, { get: (_, name) => (...a: unknown[]) => (ears?.combat as unknown as Record<string, ((...a: unknown[]) => unknown) | undefined> | undefined)?.[name as string]?.(...a) })
+  /** Third-person character holding the equipped weapon when visible; null in first-person, flying or mounted views. */
+  const weaponHolder = (): WeaponHolder | null => {
+    if (off.has('people') || alive.riding || !me.visible) return null
+    const f = me.feet, h = me.handR
+    if (!f || !h) return null
+    return {
+      feet: f.at,
+      handPos: [h[9], h[10], h[11]],
+      handRight: [h[0], h[1], h[2]],
+      handUp: [h[3], h[4], h[5]],
+      handBack: [h[6], h[7], h[8]],
+      yaw: f.yaw,
+    }
+  }
+  let weaponEquipTool: ToolName | null = null, weaponHeldFor = 0
+  /** Keeps the third-person character's carried weapon model and upper-body aim/swing/recoil pose in sync with `combat`. */
+  const syncWeapon = (dt: number, v: View, rate: number) => {
+    const act = combat?.action(dt * rate) ?? null
+    const f = me.feet
+    if (!act?.tool || !f || !me.on || me.view === 'head' || !!f.frame || !!alive.riding) {
+      weaponEquipTool = null
+      weaponHeldFor = 0
+      me.weapon = null
+      return
+    }
+    if (act.tool !== weaponEquipTool) {
+      weaponEquipTool = act.tool
+      weaponHeldFor = 0
+    }
+    weaponHeldFor += dt
+    const d = v.forward
+    let aimTarget: V3 = [v.eye[0] + d[0] * 240, v.eye[1] + d[1] * 240, v.eye[2] + d[2] * 240]
+    if (act.tool !== 'saber' && act.tool !== 'tennis') {
+      const minAhead = Math.max(0, (f.at[0] - v.eye[0]) * d[0] + (f.at[1] + 13 - v.eye[1]) * d[1] + (f.at[2] - v.eye[2]) * d[2] + 8)
+      let hit = rayHit(v.eye, d, 240)
+      if (hit && hit.dist < minAhead && minAhead < 240) {
+        hit = rayHit([v.eye[0] + d[0] * minAhead, v.eye[1] + d[1] * minAhead, v.eye[2] + d[2] * minAhead], d, 240 - minAhead)
+      }
+      if (hit) aimTarget = [hit.pos[0], hit.pos[1], hit.pos[2]]
+    }
+    me.weapon = weaponPose(act, f.at, f.yaw, d, aimTarget, weaponHeldFor)
+  }
+
   /** Where each grappled anchor sits on its body, in the body's own frame, so that the cable is drawn to it as the body moves. */
   const anchored = new WeakMap<CableAnchor, V3>()
   let jointHandle = 0, litAt = 0
@@ -2852,6 +2912,7 @@ async function main() {
     query.get('grass') === '0' || off.has('grass') ? null : createGrass(device, gpu.sceneFormat, march).then((made) => { grass = made; made.light(shown.sun, shown.day) }),
     query.get('avbd') === '0' || off.has('avbd') || !hasCompute ? null : createAvbdRubble(device, gpu.sceneFormat, march, core.rubble_tile ? { fillTile: (x0, z0, step, n, fromY, out) => { const ptr = core.rubble_tile!(x0, z0, step, n, fromY, 96, 64); out.set(new Float32Array(core.memory.buffer, ptr, n * n)) } } : groundUnder).then((made) => { rubble = made; made.light(shown.sun, shown.day) }),
     createCombatTools(device, gpu.sceneFormat, {
+      holder: weaponHolder,
       melee: hasMeleeExports(core) ? core : null,
       sports: (() => {
         if (FINE !== 1) {
@@ -2973,6 +3034,7 @@ async function main() {
     if (name === 'Cleave' && cleave) { putCleaveAway ??= controls.push(cleave.mode()) } else { cleave?.cancel(); putCleaveAway?.(); putCleaveAway = null }
     const weapon = FIGHTS[name] ?? null
     combat?.select(weapon)
+    if (!weapon) { weaponEquipTool = null; weaponHeldFor = 0; me.weapon = null }
     if (weapon && combat) { putWeaponAway ??= controls.push(fighting) } else { putWeaponAway?.(); putWeaponAway = null }
   }
   pickTool(tool)

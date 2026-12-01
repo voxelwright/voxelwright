@@ -79,6 +79,8 @@ export interface Person {
   /** Their name, shown over their head, and what they are saying now, under it. Both are text someone typed: drawn as letters, nothing more. */
   name?: string
   says?: string
+  /** World-space right-hand attachment frame (12 floats: right[0..2], up[3..5], back[6..8], handR origin[9..11]), populated by `figure()`. */
+  handR?: Float64Array
 }
 
 /** A move under way: how far in (seconds), and what it is aimed at. */
@@ -884,6 +886,10 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
     }
     shape(FORE, 0, -1.3, 0, 1.24, 3.7, 1.34, coat, CLOTH, 2.6, 1, 0.8, 0.28, 0)
     placed(FORE, 0, -3.55, -0.05, GRIPS[side < 0 ? 0 : 1])
+    if (side > 0 && p.handR && p.handR.length >= 12) {
+      for (let i = 0; i < 9; i++) p.handR[i] = FORE[i]
+      for (let a = 0; a < 3; a++) p.handR[9 + a] = FORE[9 + a] + FORE[3 + a] * -3.5
+    }
     if (fine) {
       // A hand: a palm that narrows to the fingers, and a thumb.
       shape(FORE, 0, -3.6, -0.05, 0.55, 1.2, 0.95, hands, SKIN, 3, 1, 0.8, 0, 0.4)
