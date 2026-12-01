@@ -2566,8 +2566,11 @@ pub fn tall_far_loose(blocks: &Blocks, overburden: &[u32], scars: &[([i32; 3], i
     }
 
     // Weight of one 8x8x8 block (stored as count_u8 * 8 so 0..=64 maps to 0..=512 cells) + overburden above top layer.
+    // Ground blocks carry `count == 0` because `Blocks` counts only built cells; they bear on their full `by * by` face (#332).
     let block_cells = |i: usize| -> u32 { ((blocks.count[i] as u32) * (by as u32)).max(1) };
-    let block_face = |i: usize| -> u32 { (blocks.count[i] as u32).max(1) };
+    let block_face = |i: usize| -> u32 {
+        if is_ground(cells[i]) { (by * by) as u32 } else { (blocks.count[i] as u32).max(1) }
+    };
     let top_layer_start = if ny > 0 { (ny - 1) * layer } else { 0 };
     for &i in order.iter().rev() {
         let i = i as usize;
@@ -2604,8 +2607,8 @@ pub fn tall_far_loose(blocks: &Blocks, overburden: &[u32], scars: &[([i32; 3], i
         let over = if how == RESTS {
             let cap = if rubble(cells[h]) && !rubble(cells[i]) {
                 32u32.saturating_mul(block_face(h))
-            } else if mat_h == STEEL {
-                bears(STEEL).saturating_mul(block_face(h))
+            } else if mat_h == STEEL || (ground[h] && is_ground(cells[h])) {
+                bears(mat_h).saturating_mul(block_face(h))
             } else {
                 // Tall masonry/concrete skyscraper columns carry ~2.4x their own 250 m static overburden,
                 // so punching moderate facade holes holds while destroying ~65-75%+ of the base buckles the tower.
@@ -5154,5 +5157,47 @@ fell.push(format!("at {x} {z}: {unheld} cells of materials {kinds:?} are not hel
         overburden[8 * nx + 8] = 3200 * 64;
         let loose = tall_far_loose(&blocks, &overburden, &[([8 * 8, 4 * 8, 8 * 8], 8)]);
         assert!(loose[8 + nx * (8 + nz * (ny - 2))], "the weight above the box must come down on the post's top block");
+    }
+
+    #[test]
+    fn tall_far_loose_small_high_blast_keeps_tower_on_ground_blocks() {
+        // Real ground blocks from `Blocks::of` / `sample_col_coarse8` hold `count == 0` because ground cells are not
+        // built cells. A tall tower standing on earth or asphalt must bear on a full `by * by` ground face, not 1:
+        // otherwise every column over ~11 blocks overloads at y = 2, and any small blast high on the tower marks the
+        // entire tower `struck` and brings it down (#332).
+        for (ground_mat, name) in [(EARTH, "earth"), (ASPHALT, "asphalt")] {
+            let (nx, ny, nz) = (32usize, 28usize, 32usize);
+            let mut region = Region::new([0, 0, 0], [nx, ny, nz]);
+            let mut count = vec![0u8; nx * ny * nz];
+            let g_kind = crate::kinds::kind(ground_mat, 0);
+            let concrete = crate::kinds::kind(CONCRETE, 1);
+            // Realistic ground slab at y = 0..2 with count = 0.
+            for i in 0..2 * nx * nz {
+                region.cells[i] = g_kind;
+            }
+            // Intact 6x24x6 concrete tower at x=6..12, z=6..12, y=2..26, with a small 2-block chip high up at y=18..20.
+            for by in 2..26 {
+                for bz in 6..12 {
+                    for bx in 6..12 {
+                        if (18..20).contains(&by) && bx == 11 && bz == 11 {
+                            continue;
+                        }
+                        let i = bx + nx * (bz + nz * by);
+                        region.cells[i] = concrete;
+                        count[i] = 64;
+                    }
+                }
+            }
+            let blocks = Blocks { region, count, by: 8 };
+            let mut overburden = vec![0u32; nx * nz];
+            for bz in 6..12 {
+                for bx in 6..12 {
+                    overburden[bz * nx + bx] = 800 * 64; // 80 m of tower above the box
+                }
+            }
+            let loose = tall_far_loose(&blocks, &overburden, &[([11 * 8, 18 * 8, 11 * 8], 12)]);
+            let fell = loose.iter().filter(|&&v| v).count();
+            assert_eq!(fell, 0, "a small blast high on a tall tower standing on {name} must not bring it down ({fell} blocks came loose)");
+        }
     }
 }
