@@ -14,8 +14,9 @@ screenshot-and-score loop in `ui-craft`. Particles, smoke, explosions, decals an
 Every number below comes from a source that was opened and is listed in [sources.md](sources.md), or from our code
 as of the date above. Depth lives in `references/`; read only the file the task needs:
 
-- [references/facts.md](references/facts.md): the frame in order, what runs on which preset and tier, colour,
-  history, shadows, lights, materials and LOD, with the symbols they live in. **Read this first.**
+- [references/facts.md](references/facts.md): what no single file tells you: what runs on which preset and tier,
+  the frame in order, which anchor and depth each pass uses, the light scale across files, histories and their
+  resets, shadow casters and receivers, LOD geometry, and what is unused. **Read this first**, then the code.
 - [references/temporal.md](references/temporal.md): jitter, motion vectors, TAA, and every other history (GI, SVGF,
   ReSTIR, clouds, froxels), with what each source used and what goes wrong.
 - [references/light.md](references/light.md): light scale, exposure, tone mapping, BRDF and materials, shadows,
