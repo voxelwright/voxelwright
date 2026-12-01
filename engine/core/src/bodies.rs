@@ -7722,6 +7722,8 @@ impl Bodies {
         let gd = (max_z - min_z + 2 * pad + 1) as usize;
         let use_grid = gw.saturating_mul(gd) <= 262_144;
         let mut cells: Vec<([i32; 3], Kind)> = Vec::with_capacity(loose.len());
+        // (where each landed, if a fire waits to be lit where one was: `carry_settled_fire`, #334)
+        let (carry, mut landed) = (!self.fire.settled.is_empty(), Vec::new());
         if use_grid {
             let mut cols: Vec<Vec<(i32, Kind)>> = vec![Vec::new(); gw * gd];
             let ground = &mut self.ground;
@@ -7783,6 +7785,7 @@ impl Bodies {
                 let ci = (c[0] - gx0) as usize + gw * (c[2] - gz0) as usize;
                 cols[ci].push((c[1], out_kind));
                 cells.push((c, out_kind));
+                if carry { landed.push((at, c)); }
             }
         } else {
             let mut put: Map<[i32; 3], Kind> = Map::default();
@@ -7823,10 +7826,12 @@ impl Bodies {
                     }
                 }
                 let d = hash3(c[0] >> 2, c[1] >> 1, c[2] >> 1, 91);
+                if carry { landed.push((at, c)); }
                 put.insert(c, crate::kinds::RUBBLE | if d % 100 < 72 { crate::kinds::kind(material(kind), crate::kinds::grey(4 + (d >> 8) as u8 % 3)) } else { kind });
             }
             cells.extend(put);
         }
+        self.carry_settled_fire(loose, &landed);
         cells.sort_unstable_by_key(|&(c, _)| (c[1], c[2], c[0]));
         let mut runs: Vec<Run> = Vec::new();
         for (c, kind) in cells {
@@ -11828,6 +11833,36 @@ mod tests {
         let drift = dot(sub(after, before), sub(after, before)).sqrt();
         assert!(drift < 1e-3, "the rope's end stays on the same cell: it moved {drift} cells");
         assert!(bodies.broadphase_stale, "and the pairs are asked again");
+    }
+
+    #[test]
+    fn an_askew_burning_body_that_pours_keeps_its_fire_where_its_cells_land() {
+        // #334: `keep_burning_at_rest` set alight the world's cells where the burning cells were, but a body of
+        // masonry come to rest askew pours (`pour`, `heap`): its cells land elsewhere, and the fire lit air.
+        let low = living::tests::level(&mut Bodies::new());
+        let mut bodies = Bodies::new();
+        living::tests::level(&mut bodies);
+        let (brick, wood) = (kind(BRICK, OWN), kind(crate::kinds::WOOD, OWN));
+        let size = [6usize, 6, 6];
+        let mut cells = block(size, brick);
+        // A patch of wood on its top.
+        for (x, z) in [(2, 2), (3, 2), (2, 3), (3, 3)] {
+            cells[x + size[0] * (z + size[2] * 5)] = wood;
+        }
+        let origin = bodies.origin;
+        let mut body = Body::new(1, cells, size, [low[0], low[1] + 8, low[2]]).seat(origin);
+        body.rot = [0.0, 0.0, (35f32.to_radians() * 0.5).sin(), (35f32.to_radians() * 0.5).cos()];
+        for (x, z) in [(2, 2), (3, 2), (2, 3), (3, 3)] {
+            assert!(bodies.fire.ignite_body(1, [x, 5, z], wood));
+        }
+        bodies.rest(body);
+        bodies.burn(crate::fire::TICK);
+        let lit = bodies.fire.alight.len();
+        assert!(lit >= 3, "of 4 burning cells, {lit} burn on where they lie");
+        let lit: Vec<[i32; 3]> = bodies.fire.alight.keys().copied().collect();
+        for c in lit {
+            assert!(bodies.ground.fuel(c[0], c[1], c[2]), "the fire at {c:?} is on a cell that burns");
+        }
     }
 
 }

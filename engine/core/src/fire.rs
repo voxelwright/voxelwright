@@ -150,7 +150,7 @@ pub struct Fire {
     dynamic_turn: u32,
     rain_step: u32,
     /// Cells of the world a burning body came to rest in, to be set alight once its cells are there (`keep_burning_at_rest`).
-    settled: Vec<[i32; 3]>,
+    pub(crate) settled: Vec<[i32; 3]>,
     /// Cells burnt away since what they held was last asked about, and where the last of them was.
     burnt: usize,
     last: [i32; 3],
@@ -648,6 +648,10 @@ impl Bodies {
     /// A body alight that comes to rest keeps burning (#334): each of its burning cells is the world's cell it now lies
     /// in, set alight once `rest` has put its cells there (on the next `burn`). The one hook `rest` calls, first, while
     /// the body still holds its fire; it reckons where the body lies as `rest` will, squared to the world's cells.
+    /// `rest` and `pour` lay a body down by asking of each of the world's cells which of its cells that cell's middle
+    /// is in: the same is asked here of the world's cells round each burning cell, so that its fire is where it is
+    /// laid (askew, that may be the cell beside its middle, or two cells, or none). Rubble poured is moved on in `heap`
+    /// (`carry_settled_fire`).
     pub(crate) fn keep_burning_at_rest(&mut self, body: &Body) {
         let Some(cells) = self.fire.take_body(body.id) else { return };
         let (rot, square) = crate::bodies::squared(body.rot);
@@ -656,10 +660,42 @@ impl Bodies {
             let lever = q_turn(rot, body.com);
             pos = std::array::from_fn(|a| pos[a] + (pos[a] - lever[a]).round() - (pos[a] - lever[a]));
         }
+        let back = [-rot[0], -rot[1], -rot[2], rot[3]];
         for (c, _) in cells {
             let at = q_turn(rot, std::array::from_fn(|a| c[a] as f32 + 0.5 - body.com[a]));
-            self.fire.settled.push(self.origin.cell(std::array::from_fn(|a| pos[a] + at[a])));
+            let near = self.origin.cell(std::array::from_fn(|a| pos[a] + at[a]));
+            let mut laid = false;
+            for d in 0..27 {
+                let n = [near[0] + d % 3 - 1, near[1] + d / 3 % 3 - 1, near[2] + d / 9 - 1];
+                let m = self.origin.middle(n);
+                let q = q_turn(back, std::array::from_fn(|a| m[a] - pos[a]));
+                if (0..3).all(|a| (q[a] + body.com[a]).floor() as i32 == c[a] as i32) {
+                    self.fire.settled.push(n);
+                    laid = true;
+                }
+            }
+            if !laid {
+                self.fire.settled.push(near);
+            }
         }
+    }
+
+    /// `heap` laid loose cells (`loose`, each where it was) down where they landed (`landed`: from, to): fire waiting
+    /// to be lit (`keep_burning_at_rest`) where one of them was is lit where it landed, and none where one was let
+    /// go of (#334).
+    pub(crate) fn carry_settled_fire(&mut self, loose: &[([i32; 3], crate::tree::Kind)], landed: &[([i32; 3], [i32; 3])]) {
+        if self.fire.settled.is_empty() {
+            return;
+        }
+        let to: Map<[i32; 3], [i32; 3]> = landed.iter().copied().collect();
+        let was: Map<[i32; 3], ()> = loose.iter().map(|&(c, _)| (c, ())).collect();
+        self.fire.settled.retain_mut(|c| match to.get(c) {
+            Some(&t) => {
+                *c = t;
+                true
+            }
+            None => !was.contains_key(c),
+        });
     }
 
     /// Moves the fire on by `dt` seconds, in whole turns. Tells the page where it burns.
