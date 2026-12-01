@@ -118,6 +118,17 @@
   ".agents/skills/raw-webgpu/SKILL.md": {
     "engine/blocks/renderer.ts": "lines:^export async function renderer"
   },
+  ".agents/skills/rendering/SKILL.md": {
+    "engine/probe/gpu.ts": "lines:^export const (NEAR|DEPTH|GLOWS_OVER)\\b",
+    "engine/page/glow.ts": "lines:^const (DAY_EXPOSURE|NIGHT_EXPOSURE) =|let threshold = mix\\(",
+    "engine/page/taa.ts": "lines:^export const HALTON_COUNT",
+    "engine/page/march-trace.ts": "lines:if \\(finalD < staticD",
+    "engine/page/sky-lut.ts": "lines:^(planetRadiusKm|atmosphereRadiusKm|aerialMaxDistanceKm|sunIlluminance):",
+    "engine/page/dynamic-shadows.ts": "lines:^export const DEFAULT_CASCADE_RADII|depthBiasSlopeScale:",
+    "engine/page/gi.ts": "lines:^traceF32\\[(8|9|10)\\] = ",
+    "engine/page/main.ts": "lines:^const PRESETS = |let fov = Number\\(",
+    "engine/page/bay.ts": "lines:^(gi|restir|maxRenderScale|froxelDims): "
+  },
   ".agents/skills/rigid-bodies/SKILL.md": {
     "engine/core/src/bodies.rs": "lines:^pub const (G|STEP):|^const (POINTS|LUMP_POINTS|SMALL|CONTACT_TTL|STEPS|FEW_STEPS|MANY|STILL_SPEED|STILL_SPIN|STILL_FOR|OLD|MOST|DEBRIS|CRASH_LUMPS|WHOLE|HARD|APART|PART|BREAKS|CHUNK|TALL_BLOCK):|if found\\.len\\(\\) <= 16|let qx = \\(local_ra\\[0\\] \\* 2\\.0\\)|fn (advance|step|rest|take|shatter|settle_islands|wake_in_aabb|turn_resist|set_budget|debris_small_limit|retire_oldest_debris|keep|contact_feature_key|squared|set_pose)\\(|pub fn new\\(id: u32, cells|for round in 0\\.\\.8|let ease = \\(\\(t\\.depth|let (bounce|rebound) = |b\\.spin = scale\\(b\\.spin, 1\\.0 - 0\\.4|0\\.03 \\} else if vehicles|has_cache && t\\.closing|let s = crate::solver::DEFAULT_WARM_START_SCALE|t\\.pushed > HARD|scale\\(unit\\(r\\), 6\\.0\\)|let parts = \\(whole\\.count / 40\\)|support_jobs\\[0\\]\\.step\\(|Tier::(Phone|Tablet|Desktop) => (32|48|72|240|320|DEBRIS),",
     "engine/core/src/solver.rs": "lines:^//! Warm-started TGS-Soft|pub fn (warm_hits|warm_misses)\\(|^pub const (DEFAULT_WARM_START_SCALE|DEFAULT_CONTACT_HZ|DEFAULT_ITERATIONS):|^pub struct (TgsContactSolver|ManifoldCache)",
@@ -203,6 +214,15 @@
   ".agents/skills/ui-craft/SKILL.md": {
     "AGENTS.md": "lines:^- Look before you score|^reference. A listed defect",
     "engine/kit/tools/physical-specimens.mjs": "lines:^const pageOptions|^async function specimens"
+  },
+  ".agents/skills/visual-effects/SKILL.md": {
+    "engine/page/crumbs.ts": "lines:^const (MOST|CARRIED_MOST) =|return vec4f\\(clamp\\(tone, vec3f\\(0\\.0\\), vec3f\\(1\\.0\\)\\), 1\\.0\\);|let gravity = select\\(",
+    "engine/page/puffs.ts": "lines:^const (MOST|GRID_PUFFS_MAX) =|if \\(h < 0\\.16\\) continue",
+    "engine/page/smoke-grid.ts": "lines:^export const SMOKE_(GRID|CELL)_SIZE|^const (PRESSURE_ITERS|SOR_OMEGA)",
+    "engine/page/billows.ts": "lines:^const (MAX_BLASTS|MAX_BLAST_AGE)\\b",
+    "engine/page/steer.ts": "lines:const dt = Math\\.min\\(0\\.1",
+    "engine/page/march-trace.ts": "lines:if \\(finalD < staticD",
+    "engine/page/main.ts": "lines:^const OVERLAY_STAGES = "
   },
   ".agents/skills/webkit-footprint/SKILL.md": {
     "engine/test/webkit/host.swift": "file",

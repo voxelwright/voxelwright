@@ -1,0 +1,200 @@
+---
+name: rendering
+description: How Voxelwright's engine makes the picture of its world of cells, as a discipline (light scale and exposure, tone mapping and colour, camera-relative precision and depth, jitter, motion vectors and every pass that keeps history, sun maps and dynamic shadows, sky, fog, clouds and water as one medium, AO, voxel GI, ReSTIR and many lights, materials that read as brick, plaster, glass, metal, asphalt and grass, and level of detail as it shows on screen), with the root mistakes that grow into chains of visual bugs and a review rubric. Load before writing, tuning or reviewing engine/page's march, march-shade, march-trace, sun, sun-compute, sky-lut, gi, gi-world, restir, gtao, taa, fog, froxel-fog, volumetric-clouds, lights, lights-cluster, dynamic-shadows, water, weather, grass, glow or far, or before judging how a frame looks.
+---
+
+# Rendering the world of cells
+
+Version 1, 2026-12-01 (#357, #304). A discipline skill: the light transport, sampling and colour judgment behind
+our passes, not an API guide. WebGPU traps and honest GPU timing are in `raw-webgpu`; how the world of cells is
+held, traced and what its look cost to reach is in `cell-engine`; frame budgets and uploads in `performance`; the
+screenshot-and-score loop in `ui-craft`. Particles, smoke, explosions, decals and screen effects are in
+`visual-effects`. Fire's simulation belongs to the core lanes (#353). The paused `home/` uses `tsl-stylised-post`.
+
+Every number below comes from a source that was opened and is listed in [sources.md](sources.md), or from our code
+as of the date above. Depth lives in `references/`; read only the file the task needs:
+
+- [references/facts.md](references/facts.md): the frame in order, what runs on which preset and tier, colour,
+  history, shadows, lights, materials and LOD, with the symbols they live in. **Read this first.**
+- [references/temporal.md](references/temporal.md): jitter, motion vectors, TAA, and every other history (GI, SVGF,
+  ReSTIR, clouds, froxels), with what each source used and what goes wrong.
+- [references/light.md](references/light.md): light scale, exposure, tone mapping, BRDF and materials, shadows,
+  AO and GI, many lights.
+- [references/media-and-lod.md](references/media-and-lod.md): sky, fog, froxels, clouds, water, weather, and how
+  levels of cells and the far model meet on screen.
+
+## Not a rulebook
+
+What shipped engines and papers do (Unreal, Frostbite, Filament, Horizon) is evidence, not law. We trace rays
+through a tree of 10 cm cells, in a browser, on phones, at San Francisco's coordinates, with most code written by
+agents. Each rule says what breaking it costs and when it does not apply to us. To challenge one, show the case in
+our code where it is wrong and change this file. What does not bend: float spacing, depth-buffer precision, energy
+(no surface returns more light than reaches it unless it is a light), and the maths of sampling.
+
+## Our ground truth (detail in references/facts.md)
+
+- **Units.** 1 cell = 10 cm. San Francisco is near x 516,000, z 664,000 cells, where an f32 is 0.0625 cells apart.
+  The march is anchor-relative (`floor(eye / 64) * 64` subtracted in f64); `gi.ts`, `fog.ts` and
+  `dynamic-shadows.ts` still send absolute f32 positions.
+- **Depth.** `depth24plus`, standard (not reversed) Z, `NEAR = 1`, `FAR = 100000` cells. Only `far.ts` keeps a
+  reversed-Z `depth32float`. A 24-bit step at distance d is about d² × 6e-8 cells: 0.06 cells at 100 m, 1.5 cells at
+  500 m (where the far model takes over), 6 cells at 1 km. That is arithmetic, not a measurement.
+- **Light scale.** No physical units and no auto-exposure. Exposure is fixed: `DAY_EXPOSURE = 1.08`,
+  `NIGHT_EXPOSURE = 0.70`. The march scales the direct sun by 3.6, the sky LUT has `sunIlluminance` 20 and its own
+  `skyExposure`, GI injects sun at 7.2, and lamps and headlights are numbers tuned by eye.
+- **Colour.** Linear HDR (`rg11b10ufloat` or `rgba16float`), bloom, then AgX (ACES on `?tonemap=aces`), then grade and
+  tint in display space, written to a non-sRGB swapchain with no dither. Rain streaks go on after the tone map.
+- **Time.** 16-sample Halton(2, 3) jitter on the march only. Motion vectors are camera-only; anything drawn by
+  raster in front of the march gets the sentinel `(2, 2)` and skips TAA history. GI, SVGF, ReSTIR, clouds and froxels
+  each keep their own history; GTAO keeps none and relies on TAA.
+- **What runs.** Default preset `high`. Phones get no GI or ReSTIR. `low` turns off GTAO, dynamic shadows, clouds and
+  froxels. Built but unused: the sky's SH irradiance, GI's demand passes and specular, `evalClusterLightGGX`.
+
+## Rules
+
+1. **One light scale, with one owner.** Every source of light (sun, sky, GI's sun, lamps, emissives, fog's
+   in-scatter, clouds) must be stated against the same reference, so that a change to one does not quietly
+   relight the rest. Filament puts everything in photometric units: sun 100,000 to 110,000 lx, exposure
+   `1 / (2^EV100 × 1.2)`. *Broken:* each pass gets its own multiplier; the sky drifts from the ground it lights,
+   fog glows brighter than the sky behind it, GI outshines direct light after a tweak, and bloom thresholds stop
+   meaning anything. *Spot:* a new bare constant multiplying radiance (`* 7.2`, `* 3.6`, `* 10.5`) or a second
+   exposure (`skyExposure` and its 0.68 fallback). *Does not apply:* we need not adopt lux; a fixed exposure makes
+   relative scales enough. Adding auto-exposure would change that, because absolute values then decide what is
+   seen.
+
+2. **Shade in linear, tone map once, encode once, dither before 8 bits.** Lighting, blending, bloom and TAA work in
+   linear HDR. Display encoding happens once, at the end. *Broken:* a pass drawn after `glow.ts` (rain today) skips
+   exposure, bloom and TAA, so at night it is as bright as at noon; a colour authored in sRGB but used undecoded is
+   too light and desaturated; dark sky and fog gradients band in 8 bits. Wronski: dithering is "deliberate adding of
+   some noise to signal to prevent large-scale / low resolution errors that come from quantization". *Spot:* a
+   pass that writes `gpu.format` after the tone map; hex colours not decoded through `** 2.2`; no noise added before
+   `glow.ts` writes. *Does not apply:* grade and tint after the tone map are deliberate looks, not encoding.
+
+3. **Nothing far from the eye goes to the GPU as an absolute f32.** At 664,000 cells the spacing is 0.0625 cells,
+   and every subtraction, depth reconstruction and shadow lookup on top of that loses more. *Broken:* shadows and
+   GI that swim or step as the eye moves in San Francisco but not at the origin; edges that crawl; reprojection that
+   never quite agrees, so history is rejected or ghosts. *Spot:* `view.eye`, `pos` or a body transform written into a
+   `Float32Array` without the anchor subtracted in f64 first (`gi.ts` `traceF32`, `fog.ts`, `dynamic-shadows.ts`).
+   *Does not apply:* directions, and quantities whose error is far below their own cell (GI's 8-cell voxels can
+   tolerate 0.06 cells; dynamic-shadow texels of about one cell cannot). Same root as #321 on the physics side.
+
+4. **One depth convention per buffer, decoded by its own function.** Standard Z loses precision with the square
+   of the distance; reversed-Z with a float buffer does not. *Broken:* a raster pass depth-tested against
+   `to.depth` past a few hundred metres z-fights; a pass that decodes the far model's `1/w` with the march's formula
+   puts fog or water at the wrong distance. *Spot:* a new reader of `to.depth` or `farModel.depth`; hard-coded
+   `NEAR`/`FAR`; comparing raw depths from two buffers. *Does not apply:* the march itself, which knows its own t.
+
+5. **Every pixel in a temporal pass has a true motion vector, or says it has none.** Karis: "Need velocity (motion
+   vectors) for everything – Motion without correct velocity will smear". Ours: camera-only vectors, and a sentinel
+   that switches history off where raster draws in front. *Broken:* anything new that moves but writes neither
+   (smoke, water, rubble drawn without depth) inherits the surface behind's vector and ghosts; anything given the
+   sentinel is never anti-aliased and shimmers. *Spot:* a new draw into `to.color` before TAA; ask what velocity
+   its pixels end with. *Does not apply:* passes drawn after TAA, which then must not need anti-aliasing.
+
+6. **Everything in the jittered image is jittered the same way.** Karis used Halton(2, 3); we use 16 of them.
+   A pass that draws unjittered over a jittered one disagrees with it by up to half a pixel, every frame
+   differently. *Broken:* depth fighting at seams (the far model's margin in `ours` exists for this), edges that
+   crawl at the overlap. *Spot:* a raster pass whose projection lacks `haltonJitterNdc`. *Does not apply:* passes
+   that skip history by the sentinel, as long as that stays deliberate.
+
+7. **Every history is reprojected, validated, bounded and reset.** For each accumulator say how it finds last
+   frame's sample, how it rejects a wrong one, how much it can weigh, and what resets it. SVGF discards history at
+   disocclusion by depth, normal and mesh ID; ReSTIR clamps M to "at most 20× of the current frame's" because it
+   "can in theory grow unbounded"; Salvi's variance clip uses γ = 1, where "Larger gammas produced more temporally
+   stable results at the cost of increased ghosting". *Broken:* light from a blasted wall lingers, a lamp switched
+   off keeps lighting the street, fog trails behind a car, a cut leaves a frame of the old place. *Spot:* a new
+   history without all four; an exponential blend with no clamp (froxels, `temporalAlpha = 0.10`); a world edit
+   that resets only one of the five. *Does not apply:* never.
+
+8. **A pass that relies on TAA to converge says so, and degrades when TAA is off.** GTAO's paper integrates
+   "almost 100 samples per pixel while computing only one each frame" by its own temporal reprojection; ours has
+   none and leans on TAA. *Broken:* with `?taa=0`, or on pixels that bypass history, the noise freezes or
+   flickers; a sharpening pass then amplifies it. *Spot:* a per-frame rotation (`gtaoFrame`, R2, blue noise) in a
+   pass with no history of its own. *Does not apply:* passes whose noise is below a pixel's contrast.
+
+9. **One sun, one moon, one direction.** The direction that lights, shadows, scatters in fog and paints the sky's
+   bright spot must be the same vector, or the scene contradicts itself. *Broken:* at sunset the march's sun is held
+   at y ≥ 0.06 while the sky's sets, so shadows fall away from the glow; at night the march lights by the moon
+   while clouds and the sky LUTs follow `rawSun`. *Spot:* two copies (`sun`, `rawSun`) feeding different passes. *Does not
+   apply:* a deliberate artistic hold, if the sky is held the same way.
+
+10. **Shadows: caster, receiver and bias are decisions; stability beats resolution.** Shadow acne comes from a map
+    that "quantizes the depth over an entire texel"; Peter Panning "results when the depth offset used is too
+    large"; shimmer happens because "the light projection matrix is being recalculated every time the camera
+    moves", fixed by snapping to texel increments (Microsoft). *Broken:* a new moving thing casts on the world but
+    not on cars beside it; a car never darkens under a bridge's dynamic shadow; a new bias fixes acne at noon and
+    lifts every shadow at dusk. *Spot:* the caster list (`falling`, `folk`) against the receiver list (the march
+    only); bias constants changed without a low-sun check. *Does not apply:* the sun maps, whose texel is the cell.
+
+11. **Materials read as what they are only within plausible ranges.** Dielectric reflectance 2 to 5 % (water 2 %,
+    glass 4 %); non-metal albedo inside 50 to 240 sRGB (Filament, Lagarde); fresh asphalt 0.04 linear, worn 0.12,
+    new concrete 0.55, green grass 0.25 (Lagarde). Metals take their colour as F0 (iron about 0.77, aluminium
+    0.91). *Broken:* a too-bright asphalt flattens the street's contrast and blooms at noon; a half-metal steel
+    (`metallic 0.24`) reads as grey plastic; water with two different F0 (0.04 in the march, 0.02 in `water.ts`)
+    changes as the camera crosses from sea to flowing water. *Spot:* new `materials` rows; metallic values strictly
+    between 0 and 1 without a reason. *Does not apply:* a stylised material, if the reason is written beside it.
+
+12. **Thin bright highlights need a footprint, not just a clamp.** With one sample per pixel, "high-intensity
+    speckles can appear once in many frames", and TAA "usually completely remove such outlier highlights, changing
+    the material appearance" (Tokuyoshi and Kaplanyan). We clamp roughness at 0.045 (Frostbite's value, per
+    Filament) and cap `D·Vis` at 16; glass is 0.05 and the sea 0.06. *Broken:* windows and wet roads sparkle at a
+    distance or lose their gleam entirely. *Spot:* low roughness on materials seen at grazing angles far away,
+    with no widening of the lobe by pixel footprint. *Does not apply:* surfaces near the eye.
+
+13. **Many lights: one falloff, one BRDF, everywhere.** Karis's windowed inverse square
+    `saturate(1 − (d/R)⁴)² / (d² + 1)` keeps a light's brightness when its radius changes and was "likely the largest
+    bang for buck takeaway". We have three falloffs and two specular models (`localLightsEval`,
+    `evalClusteredLocalLights` with Blinn-Phong, unused `evalClusterLightGGX`). *Broken:* a street lamp lights a
+    wall one way and a car beside it another; changing the preset changes how bright the street is. *Spot:* a new
+    light evaluation not shared from one WGSL function. *Does not apply:* never; share the function.
+
+14. **Sky, aerial perspective, fog and clouds are one medium.** Hillaire builds aerial perspective "32 × 32 over the
+    screen and 32 depth slices over a depth range of 32 kilometers" so that distant things and the sky behind them
+    are lit by the same air. Every far surface must get the same in-scatter as the sky behind it, and the handovers
+    (froxels to aerial perspective, marine fog to froxels, legacy fog off) must not show seams. *Broken:* towers
+    darker or bluer than the sky at their tops; a visible ring where froxels end; fog that ignores the city's
+    shadows. *Spot:* a new medium or a changed `maxDist`, `heightTop` or scale height; check both sides of each
+    handover. *Does not apply:* inside the marine layer, where art direction wins, if it is written down.
+
+15. **Level-of-detail switches are judged in pixels.** A coarser cell first appears where a box ends, at least
+    51.2 × 2^L m away on desktop, so its size there is 0.2 / 51.2 ≈ 0.0039 rad at every level. At 70° vertical field
+    of view a pixel spans 2 tan 35° / H ≈ 1.4 / H rad, so the switch shows 0.0039 H / 1.4 pixels: about 2 at 810
+    render rows, more on phones, whose boxes are half as wide. Hard switches more than about a pixel wide pop when the
+    eye moves. *Spot:* a change to `grid`, `levels`, `farreach` or a new handover; compute the pixels. *Does not
+    apply:* where the far model, not cells, draws the distance.
+
+16. **Name what runs; measure what you claim.** Headers here promise SH ambient, demand-driven GI, specular GI, a
+    65,536-particle system and costs "< 0.5 ms" that nothing calls or measured. *Broken:* a builder tunes a pass that
+    is not used or trusts a cost that was never timed, and the frame budget is spent twice. *Spot:* a comment naming
+    an algorithm, a feedback value or a cost: find the call site and the measurement (`raw-webgpu` says how to time).
+    *Does not apply:* "planned" or "not wired", if it says so.
+
+## Review rubric
+
+This rubric is a floor, not the list of what to look for. Reviewers handed a list in batch 1 found fewer defects
+than those who read the code freely. Read the whole pass and its caller in `main.ts` first, then check at least:
+
+1. **Scale and units.** Convert every constant you cite into cells, metres, linear radiance or pixels. Which preset,
+   tier and switch does the code run under?
+2. **Rules 1, 2.** Every multiplier on light: whose scale is it, and where else must it change with it? Is
+   anything drawn after `glow.ts` or encoded twice?
+3. **Rules 3, 4.** Every position sent to the GPU: relative to what, in what precision? Every depth read: which
+   buffer, which decode?
+4. **Rules 5 to 8.** For each pixel the change touches: its jitter, its motion vector, every history it enters,
+   and that history's reproject, reject, bound and reset. Does it still work with `?taa=0`?
+5. **Rules 9 to 13.** Sun direction, casters and receivers, bias, material ranges, highlights at a distance, and
+   which light falloff runs.
+6. **Rules 14, 15.** Each handover in distance or medium: compute where it sits and what a pixel sees there.
+7. **Rule 16.** Every claim in a comment or PR: the call site, and a measurement made as `raw-webgpu` says.
+8. Look, if the change is visible: full-size frames, before and after, at the same camera, beside a photograph when
+   one exists (AGENTS.md "Quality"; `ui-craft`). Per-frame allocations and uploads belong to `performance`.
+
+Report each finding as `file` and symbol, the class, the rule, the evidence (quote the line), what a player would
+see and where, the smallest fix, and how sure you are. Classes:
+
+- **bug**: wrong now, visible or measurable in play on a preset and tier that people use.
+- **chain risk**: works now, and is the kind of shortcut that breaks with the next feature (a new light, a new
+  pass, San Francisco's coordinates, a phone, an edit to the world).
+- **design choice**: a deliberate simplification worth revisiting; name what would replace it and what it costs.
+
+A finding you could not tie to a line is a question, not a finding.

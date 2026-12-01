@@ -1,0 +1,54 @@
+# Marks, rain, screen effects, shake and flashes
+
+Numbers come from opened sources in [../sources.md](../sources.md); our code is in [facts.md](facts.md).
+
+## Marks and decals
+
+- The best mark is shaded as part of the surface. `marks.ts` does this: each pixel on the road takes the share of
+  its footprint that a mark's band covers, so near lines have a pixel's blur and far ones fade into the road instead
+  of breaking into dots. Use the same approach (analytic, footprint-filtered, in the march) for any mark on cells.
+- Marks drawn as geometry (tracks' ribbons, `under`'s quads) sit near a surface and need a depth offset or a
+  test against the surface below; with standard 24-bit depth the step at 500 m is about 1.5 cells, so far marks
+  flicker unless they fade out first.
+- Every mark has a lifetime and a cap. Tracks: 18 s, 1,024 segments. Scorch and flattening: never recover inside the
+  64 m grass patch, and vanish when it scrolls away (so they come back unburnt). Blast bend: never decays. Decide
+  whether a mark is a world fact (then the world owns it as cells or records, the same for every player) or a
+  passing effect (then it fades).
+
+## Rain
+
+- Ours: two additive streak layers drawn after the tone map, scaled by day and halved inside; wet roads darken, mirror
+  and ripple inside the march; a windscreen canvas with drops and wipers in cars.
+- After the tone map, rain is not exposed, not bloomed and not anti-aliased, and its brightness does not follow the
+  scene: by night it is as bright as by day except for its own `day` factor. Draw it before TAA in linear HDR if it
+  must belong to the scene, or keep it after and say why.
+- Lightning and thunder do not exist yet. When they come, they are flashes (below).
+
+## Screen effects
+
+- Ours (`glow.ts` `PostFx`): cleave rings, dome, seam and fringe; blast ink, white, blaze and shock ring; rewind's
+  desaturation, wave and radial blur; driving's radial and drift blur, chromatic fringe and vignette. They run after
+  bloom and in the tone-map pass, so they act on display values.
+- Two copies of the driving blur (`lastRgb`, `lastFx`) with different constants mean driving looks different while
+  a spell is on. One function, one set of constants.
+
+## Camera shake
+
+- Eiserloh's GDC 2016 talk (not opened; its ideas as the Bevy example implements them, credited "by Squirrel
+  Eiserloh"): shake depends on a "trauma" value between 0 and 1 that "automatically decays over time", raised to a
+  power ("Camera shakes don't feel punchy when they go up linearly, so we use an exponent of 2.0"), with offsets from
+  smooth noise, and limits on rotation and translation at full trauma.
+- Ours: `drive-cam.ts` `shake` on impacts and landings, and cleave's 30 Hz `jolt`. Check that shake is noise, decays,
+  is capped, adds rather than replaces between sources, and never moves the point the player aims at.
+- Motion comfort: give large shakes, radial blur and roll a switch, and keep them off when a player asks for
+  reduced motion.
+
+## Flashes
+
+- WCAG 2.2, success criterion 2.3.1: nothing "flashes more than three times in any one second period", unless the
+  flash is below the general and red flash thresholds. A general flash is a pair of opposing changes in relative
+  luminance of "10% or more of the maximum relative luminance (1.0)" where the darker image is below 0.80. The area
+  limit is "a total of .006 steradians within any 10 degree visual field on the screen (25% of any 10 degree visual
+  field on the screen)", about a 341 × 256 rectangle on a 1024 × 768 screen.
+- Where it bites us: chained blasts, automatic fire, muzzle flashes and lightning, each with a full-screen `white` or
+  `blaze`. Limit full-screen flashes to three a second whatever the source, and keep small ones small.
