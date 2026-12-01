@@ -53,6 +53,7 @@ let checks = [
   ['conjure', 'node', ['test/conjure.mjs'], true],
   ['judged', 'node', ['test/judged.mjs'], false],
   ['sounded', 'node', ['test/sounded.mjs'], true],
+  ['drive-quiet', 'node', ['test/drive-quiet.mjs'], true],
   ['tuned', 'node', ['test/tuned.mjs'], true],
   ['inrealm', 'node', ['test/inrealm.mjs'], true],
   ['follows', 'node', ['test/follows.mjs'], true],

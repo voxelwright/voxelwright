@@ -82,6 +82,9 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
   let things: ReturnType<typeof played> | null = null
   const seen = new Map<number, { x: number; y: number; z: number; vx: number; vy: number; vz: number; t: number; quiet: number }>()
   const struckQuiet = new Map<number, number>()
+  /** Living things (driven cars, people) by when the solver last told of them as alive: their meetings are heard from
+   * `struck`, so their own speeding up and braking must never be read as a blow (a driven car rang like a steel plate). */
+  const living = new Map<number, number>()
   let hornIds: number[] = []
   const eye = [0, 0, 0] as [number, number, number]
   let yaw = 0, last = [0, 0, 0], walked = 0, foot = 0, shore = { level: 0, pan: 0 }, looked = 0, grind = 0, grindPan = 0, loose = 0, clock = 0
@@ -442,6 +445,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
       for (const b of told.bursts) blast(b.at, b.radius)
       for (const d of told.dust) if ((d.kind & 15) === 11 && d.amount > 2) voice.play(BREAK.glass, { at: d.at, force: Math.min(1, 0.4 + d.amount / 40), reach: 8 })
       // Real impacts reported by the core for living things (people bumping into cars/walls, or cars hitting walls, kerbs, props, or each other).
+      for (const l of told.live) living.set(l.id, now)
       for (const s of told.struck) {
         if ((s.flags & 3) === 0) continue
         const isPerson = (s.flags & 24) !== 0 || !!(scene.person?.(s.a) || (s.b !== 0 && scene.person?.(s.b)))
@@ -478,6 +482,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
       if (struckQuiet.size > 256) struckQuiet.clear()
       const blows: { at: [number, number, number]; hard: number; cells: number; kind: number }[] = []
       for (const m of told.moves) {
+        if (now - (living.get(m.id) ?? -Infinity) < 2) { seen.delete(m.id); continue }
         const was = seen.get(m.id)
         if (!was) { seen.set(m.id, { x: m.pos[0], y: m.pos[1], z: m.pos[2], vx: 0, vy: 0, vz: 0, t: now, quiet: now + 0.15 }); continue }
         const dt = now - was.t
@@ -495,6 +500,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
       for (const g of told.gone) seen.delete(g.id)
       for (const id of told.broke) seen.delete(id)
       if (seen.size > 4096) seen.clear()
+      if (living.size > 256) for (const [id, at] of living) if (now - at > 2) living.delete(id)
       // The heaviest blows are heard as themselves; the rest are the grinding of the heap.
       blows.sort((a, b) => b.hard * b.cells - a.hard * a.cells)
       for (let i = 0; i < blows.length; i++) {
