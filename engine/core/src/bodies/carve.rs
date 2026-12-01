@@ -241,6 +241,9 @@ fn after_crop(body: &mut Body, lo: [usize; 3], old_com: V, old_hull: Option<(V, 
             }
         }
     }
+    // Its points were made again from all its cells: those under its wheels are taken away again, as its motor took
+    // them (`living::off_the_wheels`). Given back, a cut car caught on every kerb (#332).
+    super::living::off_the_wheels(body);
 }
 
 /// Burns cells out of a body (`Fire::step_dynamic_bodies`' burnt-out cells, in its own cells): each becomes its

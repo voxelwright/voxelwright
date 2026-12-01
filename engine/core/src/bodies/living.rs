@@ -1448,6 +1448,19 @@ impl Body {
     }
 }
 
+/// A wheel is where a foot is: the foot carries the thing, and the wheel's own cells under it meet nothing, or they
+/// would catch on every riser of the road as a box's corners do. Its points under its feet are taken away: when it is
+/// given its motor, and whenever its points are made again from its cells (a cut, a char: `carve::after_crop`, #332).
+pub(crate) fn off_the_wheels(b: &mut Body) {
+    let Some(live) = b.live.as_ref() else { return };
+    let feet: Vec<(V, f32)> = live.feet.iter().map(|f| (f.at, f.reach)).collect();
+    let com = b.com;
+    b.points.retain(|p| {
+        let q = add(*p, com);
+        !feet.iter().any(|(at, reach)| q[1] < at[1] && (q[0] - at[0]).abs() <= *reach && (q[2] - at[2]).abs() <= *reach)
+    });
+}
+
 impl Bodies {
     /// Every living thing that is awake is moved by its motor.
     pub(super) fn motors(&mut self, h: f32) {
@@ -1566,14 +1579,7 @@ impl Bodies {
         }
         let front = turn(rot, FRONTS[live.front as usize]);
         live.heading = front[2].atan2(front[0]);
-        // A wheel is where a foot is: the foot carries the thing, and the wheel's own cells under it meet nothing,
-        // or they would catch on every riser of the road as a box's corners do.
-        let feet: Vec<(V, f32)> = live.feet.iter().map(|f| (f.at, f.reach)).collect();
-        let com = b.com;
-        b.points.retain(|p| {
-            let q = add(*p, com);
-            !feet.iter().any(|(at, reach)| q[1] < at[1] && (q[0] - at[0]).abs() <= *reach && (q[2] - at[2]).abs() <= *reach)
-        });
+        off_the_wheels(b);
         b.asleep = false;
         let hull = b.live.as_ref().unwrap().rides().then(|| Box::new(super::hull::Hull::of(b)));
         if b.live.as_ref().unwrap().rides() {

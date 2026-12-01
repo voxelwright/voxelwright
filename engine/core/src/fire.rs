@@ -25,6 +25,10 @@ pub(crate) const MOST: usize = 60_000;
 /// Maximum burning cells tracked on a single dynamic body, and across all dynamic bodies.
 const MAX_DYNAMIC_PER_BODY: usize = 2_048;
 const MAX_DYNAMIC_TOTAL: usize = 8_192;
+/// The fewest turns between two in which cells burn out of one body (a second): each such turn carves the body or
+/// weighs it again, and tells it to every page as born again with all its faces, which a shared world keeps in its
+/// file. A cell whose fuel is spent before then burns on at its last turn (#332).
+const BURNOUT_TURNS: u32 = 10;
 
 /// World-space position where water, sea, or rain extinguished a flame (for steam emission).
 pub type SteamPuff = [f32; 3];
@@ -148,9 +152,14 @@ pub struct Fire {
     dynamic_owed: f32,
     turn: u32,
     dynamic_turn: u32,
+    /// The turn in which cells last burnt out of each body alight (`BURNOUT_TURNS`).
+    burnt_at: Map<u32, u32>,
     rain_step: u32,
-    /// Cells of the world a burning body came to rest in, to be set alight once its cells are there (`keep_burning_at_rest`).
+    /// Cells of the world burning bodies came to rest in, to be set alight on the next turn (their cells are there).
     pub(crate) settled: Vec<[i32; 3]>,
+    /// The fire of the one body `rest` is laying down, kept apart from every other body's until its own cells are
+    /// laid (`keep_burning_at_rest`, `carry_settled_fire`, `fire_laid`): shared, the rubble of one moved another's (#334).
+    pub(crate) laying: Vec<[i32; 3]>,
     /// Cells burnt away since what they held was last asked about, and where the last of them was.
     burnt: usize,
     last: [i32; 3],
@@ -160,7 +169,7 @@ pub struct Fire {
 impl Fire {
     /// Everything alight: cells of the world, cells of moving bodies, and those of bodies just come to rest.
     pub fn burning(&self) -> usize {
-        self.alight.len() + self.dynamic_cell_count() + self.settled.len()
+        self.alight.len() + self.dynamic_cell_count() + self.settled.len() + self.laying.len()
     }
 
     /// Total number of currently burning dynamic-body cells across all bodies.
@@ -299,6 +308,10 @@ impl Fire {
 
         // Prune fire records for bodies that are no longer present.
         self.dynamic.retain(|bf| bodies.iter().any(|b| b.id == bf.body_id));
+        if !self.burnt_at.is_empty() {
+            let dynamic = &self.dynamic;
+            self.burnt_at.retain(|id, _| dynamic.iter().any(|bf| bf.body_id == *id));
+        }
 
         // Immediately quench any dynamic flame cells that entered water or sea on this frame.
         for bf in &mut self.dynamic {
@@ -348,6 +361,9 @@ impl Fire {
 
                 // Local-space direction corresponding to world +Y, so flames climb upward on tilted bodies.
                 let local_up = q_back(view.rot, [0.0, 1.0, 0.0]);
+                // Whether cells may burn out of it this turn: at most once a second (`BURNOUT_TURNS`).
+                let due = self.burnt_at.get(&body_id).is_none_or(|&t| turn.wrapping_sub(t) >= BURNOUT_TURNS);
+                let mut burnt = false;
                 let existing = std::mem::take(&mut self.dynamic[body_idx].cells);
                 let mut active: Map<[usize; 3], ()> = Map::default();
                 for &(c, _) in &existing {
@@ -457,10 +473,13 @@ impl Fire {
                         }
                     }
 
-                    // Consume fuel tick or burn out / char.
+                    // Consume fuel tick or burn out / char, on its body's burnout turn: till then it burns on.
                     if left > 1 {
                         next_cells.push((cell, left - 1));
+                    } else if !due {
+                        next_cells.push((cell, 1));
                     } else {
+                        burnt = true;
                         let replacement = match mat {
                             GRASS => kind(EARTH, grey(3)),
                             WOOD if hash3(cell[0] as i32, cell[1] as i32, cell[2] as i32, body_id.wrapping_mul(37).wrapping_add(33)) % 5 < 2 => {
@@ -472,6 +491,9 @@ impl Fire {
                     }
                 }
 
+                if burnt {
+                    self.burnt_at.insert(body_id, turn);
+                }
                 next_cells.extend(newly_lit);
                 if next_cells.is_empty() {
                     self.dynamic.swap_remove(body_idx);
@@ -646,8 +668,9 @@ impl Bodies {
     }
 
     /// A body alight that comes to rest keeps burning (#334): each of its burning cells is the world's cell it now lies
-    /// in, set alight once `rest` has put its cells there (on the next `burn`). The one hook `rest` calls, first, while
-    /// the body still holds its fire; it reckons where the body lies as `rest` will, squared to the world's cells.
+    /// in, set alight once `rest` has put its cells there (on the next `burn`). The hook `rest` calls first, while the
+    /// body still holds its fire (not for one passing, which leaves nothing); it reckons where the body lies as `rest`
+    /// will, squared to the world's cells. They wait in `laying`, this body's alone, until `fire_laid`.
     /// `rest` and `pour` lay a body down by asking of each of the world's cells which of its cells that cell's middle
     /// is in: the same is asked here of the world's cells round each burning cell, so that its fire is where it is
     /// laid (askew, that may be the cell beside its middle, or two cells, or none). Rubble poured is moved on in `heap`
@@ -670,32 +693,41 @@ impl Bodies {
                 let m = self.origin.middle(n);
                 let q = q_turn(back, std::array::from_fn(|a| m[a] - pos[a]));
                 if (0..3).all(|a| (q[a] + body.com[a]).floor() as i32 == c[a] as i32) {
-                    self.fire.settled.push(n);
+                    self.fire.laying.push(n);
                     laid = true;
                 }
             }
             if !laid {
-                self.fire.settled.push(near);
+                self.fire.laying.push(near);
             }
         }
     }
 
-    /// `heap` laid loose cells (`loose`, each where it was) down where they landed (`landed`: from, to): fire waiting
-    /// to be lit (`keep_burning_at_rest`) where one of them was is lit where it landed, and none where one was let
-    /// go of (#334).
-    pub(crate) fn carry_settled_fire(&mut self, loose: &[([i32; 3], crate::tree::Kind)], landed: &[([i32; 3], [i32; 3])]) {
-        if self.fire.settled.is_empty() {
+    /// `heap` laid the cells of the body `rest` is laying down where they landed (`landed`: from, to): its fire
+    /// (`laying`, this body's alone) is lit where each burning cell landed, and none where one was let go of (#334).
+    /// Another body's fire is not moved by its rubble: theirs is already in `settled`.
+    pub(crate) fn carry_settled_fire(&mut self, landed: &[([i32; 3], [i32; 3])]) {
+        if self.fire.laying.is_empty() {
             return;
         }
         let to: Map<[i32; 3], [i32; 3]> = landed.iter().copied().collect();
-        let was: Map<[i32; 3], ()> = loose.iter().map(|&(c, _)| (c, ())).collect();
-        self.fire.settled.retain_mut(|c| match to.get(c) {
+        self.fire.laying.retain_mut(|c| match to.get(c) {
             Some(&t) => {
                 *c = t;
                 true
             }
-            None => !was.contains_key(c),
+            None => false,
         });
+    }
+
+    /// `rest` has laid the body's cells: its fire is lit on the next turn, where they are. Laid as rows (`runs`), a
+    /// burning cell where the world was solid already was not laid, and is not lit (#334).
+    pub(crate) fn fire_laid(&mut self, runs: Option<&[Run]>) {
+        let mut laying = std::mem::take(&mut self.fire.laying);
+        if let Some(runs) = runs {
+            laying.retain(|c| runs.iter().any(|r| r.y == c[1] && r.z == c[2] && r.x0 <= c[0] && c[0] < r.x1));
+        }
+        self.fire.settled.append(&mut laying);
     }
 
     /// Moves the fire on by `dt` seconds, in whole turns. Tells the page where it burns.
