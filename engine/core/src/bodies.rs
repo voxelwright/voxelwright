@@ -10997,22 +10997,33 @@ mod tests {
     }
 
     /// How many cells of the world in the box from `lo` to `hi` lie over the sheet through `eye` facing `n` by more
-    /// than `by` cells (`by` negative: under it by more than `-by`), standing: rubble that came down on it is not
-    /// counted.
-    fn cells_over(bodies: &mut Bodies, lo: [i32; 3], hi: [i32; 3], eye: V, n: V, by: f32) -> usize {
+    /// than `by` cells (`by` negative: under it by more than `-by`). With `standing`, rubble that came down on it is
+    /// not counted.
+    fn cells_over_of(bodies: &mut Bodies, lo: [i32; 3], hi: [i32; 3], eye: V, n: V, by: f32, standing: bool) -> usize {
         let n = unit(n);
         let mut count = 0;
-        for y in lo[1]..hi[1] {
-            for z in lo[2]..hi[2] {
-                for x in lo[0]..hi[0] {
-                    let s = dot(n, sub([x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5], eye));
-                    if (if by >= 0.0 { s > by } else { s < by }) && bodies.ground.solid(x, y, z) && !rubble(bodies.ground.kind(x, y, z)) {
-                        count += 1;
+        // (a sector at a time: a box wider than the sectors kept would make each again for every row)
+        for sy in lo[1] >> 6..=(hi[1] - 1) >> 6 {
+            for sz in lo[2] >> 6..=(hi[2] - 1) >> 6 {
+                for sx in lo[0] >> 6..=(hi[0] - 1) >> 6 {
+                    for y in lo[1].max(sy << 6)..hi[1].min((sy + 1) << 6) {
+                        for z in lo[2].max(sz << 6)..hi[2].min((sz + 1) << 6) {
+                            for x in lo[0].max(sx << 6)..hi[0].min((sx + 1) << 6) {
+                                let s = dot(n, sub([x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5], eye));
+                                if (if by >= 0.0 { s > by } else { s < by }) && bodies.ground.solid(x, y, z) && (!standing || !rubble(bodies.ground.kind(x, y, z))) {
+                                    count += 1;
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
         count
+    }
+
+    fn cells_over(bodies: &mut Bodies, lo: [i32; 3], hi: [i32; 3], eye: V, n: V, by: f32) -> usize {
+        cells_over_of(bodies, lo, hi, eye, n, by, false)
     }
 
     /// The Cleave goes all the way through what it was drawn across, in the sheet it was drawn in, however far off
@@ -11082,7 +11093,7 @@ mod tests {
             bodies.cleave_wedge(eye, n, e1, e2, theta, 1024.0, [0.0; 3]);
             let ms = t0.elapsed().as_secs_f32() * 1e3;
             let (frames, _, _) = tick_out_a_cut(&mut bodies, 900, true);
-            let (left, under_after) = (cells_over(&mut bodies, lo, hi, eye, n, 2.0), cells_over(&mut bodies, lo, hi, eye, n, -2.0));
+            let (left, under_after) = (cells_over_of(&mut bodies, lo, hi, eye, n, 2.0, true), cells_over(&mut bodies, lo, hi, eye, n, -2.0));
             eprintln!("{tier:?} filled 50 m building: cut in {ms:.0} ms, {frames} frames; over the sheet {left} left (natural {natural}), under {under} -> {under_after}");
             let most = if tier == Tier::Desktop { natural } else { natural + (over - natural) / 10 };
             assert!(left <= most, "{} cells of the filled building's {over} still stand over the sheet", left - natural);
