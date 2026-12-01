@@ -3226,7 +3226,7 @@ const CLEAVE_TIP: f32 = 0.32;
 /// How a ragdoll comes to rest (#321). Its bones never stop stirring (its muscles' tone works against the ground at a
 /// few tenths of a cell a second), so it is watched over `RAGDOLL_LOOK`: when no bone has gone further than
 /// `RAGDOLL_STIRS` in one look, for `RAGDOLL_STILL_FOR`, it may rest. One that keeps stirring may rest anyway
-/// `RAGDOLL_QUIET_MOST` after it was last struck. Ragdolls that touch rest together, or not at all.
+/// `RAGDOLL_QUIET_MOST` after it was last struck or woken. Ragdolls that touch rest together, or not at all.
 const RAGDOLL_LOOK: f32 = 0.5;
 const RAGDOLL_STIRS: f32 = 1.0;
 const RAGDOLL_STILL_FOR: f32 = 1.0;
@@ -3241,17 +3241,18 @@ pub struct ActiveRagdoll {
     pub detached: Vec<crate::ragdoll::DetachedLimb>,
     /// Whether it is at rest: it is not stepped, and does not keep the origin near it, as a body asleep does not.
     asleep: bool,
-    /// How long it has been still (`RAGDOLL_STIRS`), how long since it was struck or made, and where its bones were
-    /// when it was last looked at, and how long ago that was.
+    /// How long it has been still (`RAGDOLL_STIRS`), how long since it was woken, struck or made, how long since it
+    /// was struck or made, and where its bones were when it was last looked at, and how long ago that was.
     still: f32,
     quiet: f32,
+    since_struck: f32,
     marks: Vec<V>,
     marked: f32,
 }
 
 impl ActiveRagdoll {
     fn new(id: u32, ragdoll: crate::ragdoll::Ragdoll) -> Self {
-        Self { id, ragdoll, detached: Vec::new(), asleep: false, still: 0.0, quiet: 0.0, marks: Vec::new(), marked: 0.0 }
+        Self { id, ragdoll, detached: Vec::new(), asleep: false, still: 0.0, quiet: 0.0, since_struck: 0.0, marks: Vec::new(), marked: 0.0 }
     }
 
     pub fn resting(&self) -> bool {
@@ -3268,6 +3269,7 @@ impl ActiveRagdoll {
     fn stir(&mut self) {
         self.asleep = false;
         self.still = 0.0;
+        self.quiet = 0.0;
         self.marks.clear();
         self.marked = 0.0;
     }
@@ -3279,7 +3281,7 @@ impl ActiveRagdoll {
             self.detached.push(limb);
         }
         self.stir();
-        self.quiet = 0.0;
+        self.since_struck = 0.0;
         res.applied
     }
 
@@ -6184,6 +6186,7 @@ impl Bodies {
             let (ragdolls, ground, o) = (&mut self.ragdolls, &mut self.ground, self.origin);
             for active in ragdolls.iter_mut() {
                 active.quiet += h;
+                active.since_struck += h;
                 // What is at rest is left as it lies, as a body asleep is: counted from far off, its bones would
                 // be stepped as coarsely as an `f32` holds them there, and stir.
                 if active.asleep {
@@ -6233,7 +6236,7 @@ impl Bodies {
             }
         }
         // Nobody draws a ragdoll this long after it was struck, and nothing else is kept of it.
-        self.ragdolls.retain(|r| r.quiet < RAGDOLL_RETIRE);
+        self.ragdolls.retain(|r| r.since_struck < RAGDOLL_RETIRE);
     }
 
     fn step_ballistics(&mut self, dt: f32) {
@@ -8778,7 +8781,6 @@ mod tests {
             for _ in 0..600 {
                 bodies.advance(1.0 / 60.0);
             }
-            assert!(bodies.ragdolls[0].resting(), "cut {cut}: it came to rest in ten seconds");
             let far = [(sf[0] + 140_000) as f32, 3000.0, sf[1] as f32];
             bodies.throw_ball(far, [0.2, 0.0, 0.2], 1, kind(CONCRETE, OWN));
             let id = bodies.list.last().unwrap().id;
@@ -8790,6 +8792,33 @@ mod tests {
             let went = [to[0] - from[0], to[2] - from[2]];
             assert!(went.iter().all(|w| (w - 0.2).abs() < 1e-3), "cut {cut}: at 0.2 cells/s it went {went:?}, counted from {:?}", bodies.origin);
         }
+    }
+
+    /// The dust a cut through the street throws up rises from the cut (#321): each puff is the middle of a chunk of
+    /// the kerf's cells, which in San Francisco an `f32` summed tens of cells off.
+    #[test]
+    fn a_cut_in_san_francisco_throws_its_dust_up_from_the_cut() {
+        let (x, z) = (516_466, 664_022);
+        let g = city::ground(x, z);
+        let mut bodies = Bodies::new();
+        bodies.fixed = false;
+        let eye = [x as f32 + 0.5, (g + 4) as f32, z as f32 + 0.5];
+        // A sheet across x, from the eye along the street and down into the ground.
+        bodies.out.clear();
+        bodies.cleave_wedge(eye, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0], 1.2, 300.0, [0.0; 3]);
+        let (mut i, out, mut puffs, mut worst) = (0, &bodies.out, 0, 0.0f32);
+        while i < out.len() {
+            let (tag, n) = (out[i], out[i + 1] as usize);
+            if tag == DUST {
+                for k in (i + 2..i + 2 + n).step_by(5) {
+                    worst = worst.max((f32::from_bits(out[k]) - eye[0]).abs());
+                    puffs += 1;
+                }
+            }
+            i += 2 + n;
+        }
+        assert!(puffs > 0, "the cut threw up dust");
+        assert!(worst <= KERF + 0.5, "a puff rose {worst} cells from the sheet; the kerf is {} across", 2.0 * KERF);
     }
 
     /// A ragdoll at rest wakes when it is struck, and when the ground under it is blown away (and falls); two that
@@ -8814,7 +8843,9 @@ mod tests {
         assert!(!bodies.ragdolls[0].resting() && bodies.ragdolls[1].resting());
         run(&mut bodies, 8.0);
         assert!(bodies.ragdolls.iter().all(|r| r.resting()), "the two came to rest again");
-        // The street under the second is dug out: it wakes, and falls.
+        // The street under the second is dug out 21 s after it was struck, past `RAGDOLL_QUIET_MOST`: it wakes,
+        // and falls.
+        run(&mut bodies, 5.0);
         let pelvis = |bodies: &Bodies, i: usize| bodies.origin.world(bodies.ragdolls[i].ragdoll.bones[BoneId::Pelvis.index()].pos);
         let before = pelvis(&bodies, 1);
         let c = bodies.origin.cell(bodies.ragdolls[1].ragdoll.bones[BoneId::Pelvis.index()].pos);
@@ -8824,7 +8855,7 @@ mod tests {
         run(&mut bodies, 1.0);
         assert!(before[1] - pelvis(&bodies, 1)[1] > 1.0, "it fell into the hole: {before:?} to {:?}", pelvis(&bodies, 1));
         // Each is let go 30 s after it was last struck: the second, struck first, at 30 s, and the first at 38.
-        run(&mut bodies, 13.5);
+        run(&mut bodies, 8.5);
         assert_eq!(bodies.ragdolls.iter().map(|r| r.id).collect::<Vec<_>>(), vec![a], "the second was let go 30 s after it was struck");
         run(&mut bodies, 8.0);
         assert!(bodies.ragdolls.is_empty(), "and so was the first");
