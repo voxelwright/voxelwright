@@ -125,13 +125,13 @@ fn floorAt(id: u32, xz: vec2f) -> f32 {
 }
 
 // How far the lowest corner is above the ground under it (negative: into it), leaving out corners in a wall.
-fn floorGap(id: u32, pos: vec3f, R: mat3x3f, h: vec3f) -> f32 {
+fn floorGap(id: u32, pos: vec3f, R: mat3x3f, h: vec3f, stepUp: f32) -> f32 {
   var gap = 1e9;
   for (var ci = 0u; ci < 8u; ci++) {
     let local = vec3f(select(-h.x, h.x, (ci & 1u) != 0u), select(-h.y, h.y, (ci & 2u) != 0u), select(-h.z, h.z, (ci & 4u) != 0u));
     let c = pos + R * local;
     let g = c.y - floorAt(id, c.xz);
-    if (g > -STEP_UP) { gap = min(gap, g); }
+    if (g > -stepUp) { gap = min(gap, g); }
   }
   return gap;
 }
@@ -549,7 +549,7 @@ fn avbdSolvePass(@builtin(global_invocation_id) gid: vec3u) {
     // it up any longer (no ground under it and no box under it).
     if (ip.iterIndex == 0u) {
       let Rs = quatMat(body.quat);
-      var held = floorGap(id, body.pos.xyz, Rs, body.halfExt.xyz) <= 0.45;
+      var held = floorGap(id, body.pos.xyz, Rs, body.halfExt.xyz, STEP_UP) <= 0.45;
       var wake = false;
       let sCount = min(neighborCounts[id], MAX_NEIGH);
       for (var ni = 0u; ni < sCount; ni++) {
@@ -604,6 +604,8 @@ fn avbdSolvePass(@builtin(global_invocation_id) gid: vec3u) {
 
   // 1. Ground contact at each of the 8 OBB corners, on the ground under that corner + Coulomb friction.
   let kGround = sp.betaGround * mScale;
+  // (a box falling fast goes deeper in one step than a kerb is high: what it fell this step is not a wall)
+  let stepUp = STEP_UP + max(0.0, -body.vel.y) * dt;
   var groundDual = body.inertPos.w;
   var maxGroundPen = 0.0;
   var groundHits = 0.0;
@@ -615,7 +617,7 @@ fn avbdSolvePass(@builtin(global_invocation_id) gid: vec3u) {
     let r = R * localC;
     let worldY = body.pos.y + r.y;
     let pen = floorAt(id, body.pos.xz + r.xz) - worldY;
-    if (pen > 0.0 && pen < STEP_UP) {
+    if (pen > 0.0 && pen < stepUp) {
       groundHits += 1.0;
       maxGroundPen = max(maxGroundPen, pen);
       let fnMag = min(groundDual * 0.25 + kGround * pen, kGround * 4.0);
@@ -748,7 +750,7 @@ fn finalizePass(@builtin(global_invocation_id) gid: vec3u) {
   let R = quatMat(body.quat);
 
   // Hard ground floor guarantee so no corner can tunnel below the ground under it.
-  var gap = floorGap(id, body.pos.xyz, R, body.halfExt.xyz);
+  var gap = floorGap(id, body.pos.xyz, R, body.halfExt.xyz, STEP_UP + max(0.0, -body.vel.y) * dt);
   if (gap < 0.0) {
     body.pos.y -= gap;
     gap = 0.0;
@@ -1344,9 +1346,10 @@ export async function createAvbdRubble(
       }
       if (slab < 0) slab = oldest
       slabBorn[slab] = clock
-      // Its floor: the ground under each sample, looked for from above the burst, 25.6 m across round it.
+      // Its floor: the ground under each sample, 25.6 m across round it, looked for from just above the blast, so
+      // that the crater it made (as deep as its radius, under it) is in reach of the look down.
       const x0 = Math.round(center[0]) - (TILE_N / 2) * TILE_STEP, z0 = Math.round(center[2]) - (TILE_N / 2) * TILE_STEP
-      const from = center[1] + Math.max(2, radius) + 24
+      const from = center[1] + 8
       for (let j = 0; j < TILE_N; j++) for (let i = 0; i < TILE_N; i++) {
         const h = ground ? ground(x0 + i * TILE_STEP, from, z0 + j * TILE_STEP) : groundY
         tileHeights[j * TILE_N + i] = Number.isFinite(h) ? h : groundY
@@ -1387,7 +1390,9 @@ export async function createAvbdRubble(
             dz = R() * 2 - 1
           } while (dx * dx + dy * dy + dz * dz > 1)
           const px = center[0] + dx * spanR
-          const py = Math.max(floorAt(center[0] + dx * spanR, center[2] + dz * spanR) + maxExt + 0.5, center[1] + Math.abs(dy) * spanR)
+          // (above the ground there; not lifted onto a wall's column, which reads higher than the blast)
+          const under = floorAt(center[0] + dx * spanR, center[2] + dz * spanR)
+          const py = Math.max((under <= center[1] + 6 ? under : groundY) + maxExt + 0.5, center[1] + Math.abs(dy) * spanR)
           const pz = center[2] + dz * spanR
 
           // Random unit quaternion.
