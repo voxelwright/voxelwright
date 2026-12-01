@@ -755,14 +755,14 @@ try {
   // over the same picture (the letters struck and warmed up), the plane held off the boards meanwhile.
   {
     check(s.dark === true, `the boards' own light is off (boards.dark ${s.dark})`)
-    await page.evaluate(() => { globalThis.engine.boards.plane.hold = 0.5 })
+    await page.evaluate(() => { const b = globalThis.engine.boards; for (const p of b.planes ?? [b.plane]) if (p) p.hold = 0.5 })
     await page.waitForTimeout(800)
     const dark = await boardLight(page, 'matrix-boards-dark')
     await page.evaluate(() => { globalThis.engine.boards.dark = false })
     await page.waitForFunction(() => globalThis.engine.boards.glow.settled, null, { timeout: 10_000 }).catch(() => null)
     await page.waitForTimeout(800)
     const lit = await boardLight(page, 'matrix-boards-lit')
-    await page.evaluate(() => { globalThis.engine.boards.dark = true; globalThis.engine.boards.plane.hold = null })
+    await page.evaluate(() => { const b = globalThis.engine.boards; b.dark = true; for (const p of b.planes ?? [b.plane]) if (p) p.hold = null })
     await page.waitForTimeout(800)
     results.matrix.boards = { dark, lit }
     const shown = LIT_BOARDS.filter((id) => dark[id] !== undefined && lit[id] !== undefined)
@@ -783,10 +783,13 @@ try {
     // (The banner's plane is held meanwhile where it is furthest on the page from both landmarks: on its near round it
     // flies before the Pyramid's point, and a plane crossing a tower moves more of its picture than any rain.)
     await page.evaluate(async (TOWERS) => {
-      const p = globalThis.engine.boards.plane, marks = Object.values(new Function(`return (${TOWERS})()`)().landmarks), frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
-      let best = null
-      for (let i = 0; i < 60; i++) { p.hold = i / 60; await frame(); const c = p.box; if (!c) continue; const far = Math.min(...marks.map((m) => Math.hypot((c.x0 + c.x1) / 2 - (m.x0 + m.x1) / 2, (c.y0 + c.y1) / 2 - (m.y0 + m.y1) / 2))); if (!best || far > best.far) best = { phase: i / 60, far } }
-      p.hold = best ? best.phase : null
+      const b = globalThis.engine.boards, marks = Object.values(new Function(`return (${TOWERS})()`)().landmarks), frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      for (const p of b.planes ?? [b.plane]) {
+        if (!p) continue
+        let best = null
+        for (let i = 0; i < 60; i++) { p.hold = i / 60; await frame(); const c = p.box; if (!c) continue; const far = Math.min(...marks.map((m) => Math.hypot((c.x0 + c.x1) / 2 - (m.x0 + m.x1) / 2, (c.y0 + c.y1) / 2 - (m.y0 + m.y1) / 2))); if (!best || far > best.far) best = { phase: i / 60, far } }
+        p.hold = best ? best.phase : null
+      }
       // (The player is put out of sight meanwhile: on a desk it lies over the Pyramid's spire.)
       document.querySelector('.egg-player').style.visibility = 'hidden'
       await frame()
@@ -815,7 +818,7 @@ try {
     // (How far the green moves a pixel from one picture to the next, of 255.)
     const of = (k) => round((sums[k] ?? 0) / Math.max(1, counts[k] ?? 0), 2), round_ = Object.keys(sums).filter((k) => k.endsWith('tower')).map(of), lo = Math.min(...round_), hi = Math.max(...round_)
     results.matrix.towers = Object.fromEntries(Object.keys(sums).map((k) => [k, of(k)]))
-    await page.evaluate(() => { globalThis.engine.boards.plane.hold = null; document.querySelector('.egg-player').style.visibility = '' })
+    await page.evaluate(() => { const b = globalThis.engine.boards; for (const p of b.planes ?? [b.plane]) if (p) p.hold = null; document.querySelector('.egg-player').style.visibility = '' })
     const within = (v, a, b) => v >= a && v <= b
     check(round_.length >= 2 && within(of('salesforce'), lo * 0.5, hi * 2), `Salesforce Tower's shaft shows the rain as the towers round it do: its green moves ${of('salesforce')} a pixel from picture to picture, theirs ${round_.join(', ')} (asked: ${round(lo * 0.5, 2)} to ${round(hi * 2, 2)})`)
     check(within(of("salesforce's crown"), of('salesforce') / 3, of('salesforce') * 3) && within(of("pyramid's spire"), of('pyramid') / 3, of('pyramid') * 3), `the landmarks' own lamps show it as their windows do: Salesforce's crown ${of("salesforce's crown")} against its shaft's ${of('salesforce')} (${round(of("salesforce's crown") / of('salesforce'))} times), the Pyramid's spire ${of("pyramid's spire")} against its body's ${of('pyramid')} (${round(of("pyramid's spire") / of('pyramid'))} times) (asked: a third to three times, each the mean of ${pairs} pairs of pictures over ${SECONDS} s: which columns of the rain cross a part is luck, and over a full round of it that evens out)`)
@@ -1083,7 +1086,7 @@ try {
   await page.keyboard.press('Escape')
   s = await state(page)
   const own = await page.evaluate(() => globalThis.realm.signs.list().find((x) => x.id === 'banner'))
-  check(s.signs.banner === null && !(await page.evaluate(() => globalThis.engine.boards.plane.called)) && own.content.text === 'zahynailo.dev', `Esc gives the banner its own words back ("${own.content.text}") and lets its plane go round`)
+  check(s.signs.banner === null && !(await page.evaluate(() => globalThis.engine.boards.plane.called)) && own.own && typeof own.content?.text === 'string' && own.content.text !== 'zahynailo.dev', `Esc gives the banner its own words back ("${own.content.text}") and lets its plane go round`)
 
   check(page.errors.length === 0, `no errors on the page${page.errors.length ? `: ${page.errors.slice(0, 3).join(' | ')}` : ''}`)
   await page.close()

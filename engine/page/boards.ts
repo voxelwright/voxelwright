@@ -45,6 +45,25 @@ import { MARKS, sign as signOf } from './logos.ts'
 import { DISPLAY_CAP, lettering as letteringFace, lettersAsked, type Lettering, type Size } from './typeface.ts'
 import { DEVICE } from './bay.ts'
 import { ARMS, letterLight, type LetterLight, type LitLetter } from './letterlight.ts'
+import {
+  BANNER_MESSAGES,
+  clothFacingCos,
+  clothLengthScale,
+  FlightTrail,
+  FlipWatcher,
+  maneuverForText,
+  MessageDeck,
+  pickSkyscraper,
+  planeQuat,
+  planNearMiss,
+  planPivot,
+  sampleClimb,
+  sampleNearMiss,
+  samplePivot,
+  type ManeuverKind,
+  type NearMissPlan,
+  type PivotPlan,
+} from './banner-fleet.ts'
 import type { Target } from '../probe/gpu.ts'
 
 export interface Board {
@@ -82,7 +101,8 @@ export interface Board {
   stand?: [number, number, number]
 }
 export interface Banner {
-  content: { text: string } | { image: string }
+  id?: string
+  content?: { text: string } | { image: string }
   /** The middle of the plane's round, cells. */
   around: [number, number]
   /** How wide the round is, m: a circle's radius, or half the length and half the breadth of a long round. */
@@ -98,6 +118,10 @@ export interface Banner {
   size: [number, number]
   /** Where on its round it is as the place is first shown, 0 to 1. */
   start?: number
+  /** Direction along the round: 1 (default) or -1 (reversed). */
+  dir?: 1 | -1
+  /** Palette colour index (1..255) for the plane's stripe, wingtips and fin (20 crimson where not said). */
+  accent?: number
   /** How big the plane is: the size of its cells, in the world's (2 where not said: a plane 8.4 m long). A round flown far off wants a bigger one to be seen at all. */
   craft?: number
   /**
@@ -113,7 +137,7 @@ export interface Banner {
    */
   upright?: Partial<Omit<Banner, 'content' | 'upright'>>
 }
-export interface SignsFile { version: 1; banner?: Banner; boards: Board[] }
+export interface SignsFile { version: 1; banner?: Banner; banners?: Banner[]; boards: Board[] }
 
 const M = 10
 const PLASTER = 9, WOOD = 10, STEEL = 12, LAMP = 15
@@ -317,24 +341,57 @@ export function shape(b: Board, text = 'text' in b.content ? b.content.text : ''
 }
 
 /** The plane: a small high-winged one, its nose along +x, in cells of 20 cm. */
-function plane(): { kinds: Uint16Array; size: [number, number, number] } {
+function plane(accent = 20): { kinds: Uint16Array; size: [number, number, number] } {
   const size: [number, number, number] = [42, 14, 52], kinds = new Uint16Array(size[0] * size[1] * size[2])
-  const white = STEEL | (1 << 8), red = STEEL | (20 << 8), dark = STEEL | (13 << 8), glass = 11
+  const white = STEEL | (1 << 8), stripe = STEEL | ((accent & 255) << 8), dark = STEEL | (13 << 8), glass = 11
   const set = (x: number, y: number, z: number, k: number) => { if (x >= 0 && y >= 0 && z >= 0 && x < size[0] && y < size[1] && z < size[2]) kinds[x + size[0] * (z + size[2] * y)] = k }
   const mid = size[2] / 2
-  // The body, narrowing to the tail; a red stripe along it; glass round the seats.
+  // The body, narrowing to the tail; a coloured stripe along it; glass round the seats.
   for (let x = 0; x < 40; x++) {
     const taper = x < 18 ? 1 - (18 - x) / 26 : 1, half = Math.max(1, Math.round(3 * taper)), low = x < 18 ? Math.round(4 - 2 * taper) + 1 : 3, top = x < 18 ? low + Math.max(2, Math.round(5 * taper)) : x > 34 ? 7 : 8
-    for (let y = low; y < top; y++) for (let z = mid - half; z < mid + half; z++) set(x, y, z, x > 37 ? dark : x >= 24 && x < 31 && y >= 6 ? glass : y === 5 ? red : white)
+    for (let y = low; y < top; y++) for (let z = mid - half; z < mid + half; z++) set(x, y, z, x > 37 ? dark : x >= 24 && x < 31 && y >= 6 ? glass : y === 5 ? stripe : white)
   }
-  // The wing over the seats, red at its tips; the tailplane and the fin.
-  for (let z = 1; z < size[2] - 1; z++) for (let x = 22; x < 31; x++) set(x, 8, z, z < 5 || z >= size[2] - 5 ? red : white)
+  // The wing over the seats, accented at its tips; the tailplane and the fin.
+  for (let z = 1; z < size[2] - 1; z++) for (let x = 22; x < 31; x++) set(x, 8, z, z < 5 || z >= size[2] - 5 ? stripe : white)
   for (let z = mid - 8; z < mid + 8; z++) for (let x = 1; x < 6; x++) set(x, 6, z, white)
-  for (let x = 0; x < 7; x++) for (let y = 6; y < 13 - Math.max(0, x - 3); y++) set(x, y, mid, x < 2 ? red : white)
+  for (let x = 0; x < 7; x++) for (let y = 6; y < 13 - Math.max(0, x - 3); y++) set(x, y, mid, x < 2 ? stripe : white)
   // The airscrew as it turns, a dark disc; the wheels on their legs.
   for (let y = 2; y < 10; y++) for (let z = mid - 4; z < mid + 4; z++) if ((y - 5.5) ** 2 + (z - mid + 0.5) ** 2 < 17) set(40, y, z, dark)
   for (const z of [mid - 6, mid + 5]) { for (let y = 1; y < 4; y++) set(27, y, z, dark); for (let x = 26; x < 29; x++) for (let y = 0; y < 2; y++) set(x, y, z, dark) }
   return { kinds, size }
+}
+
+export interface BannerPlane {
+  readonly id: string
+  at: [number, number, number]
+  phase: number
+  hold: number | null
+  /** Direction along its round: 1 (forward) or -1 (reversed via Pivot). */
+  dir: 1 | -1
+  readonly cloth: Screen
+  call(on: boolean): void
+  readonly called: boolean
+  readonly inView: boolean
+  /** It has something to say: it comes in to its near round over some seconds, and goes back out when this is false again. */
+  loud: boolean
+  /** Normalized screen-Y ceiling (0 top, 1 bottom) the plane and its banner fly above while the sky-gap drone swarm is up (eggs.ts / eggs-sky.ts), or null for its normal round altitude. */
+  above: number | null
+  /** How far it has come in: 0 on its own round, 1 on the near one. */
+  readonly come: number
+  /** The cloth's box on the page now (client px), or null where any of it is behind the eye. */
+  readonly box: { x0: number; y0: number; x1: number; y1: number } | null
+  /** Clickable box covering both the plane and its towed cloth (client px), or null where behind the eye. */
+  readonly hitBox: { x0: number; y0: number; x1: number; y1: number } | null
+  /** Whether its words can be read now: the whole cloth in the picture, seen more from before it than along it, and under nothing the page lays over the picture (the hour's panel, the keys, a notice). */
+  readonly readable: boolean
+  /** What text is currently shown on the cloth (its own rotating SF-ism or an external sign override), or null for image/video/blank. */
+  readonly text: string | null
+  /** Currently active click maneuver, or null while cruising. */
+  readonly maneuver: ManeuverKind | null
+  /** Triggers the click maneuver matching the current banner text (Pivot, Hill climbing, Directionally very bad, or an aileron roll). */
+  trigger(): ManeuverKind
+  /** Starts its round from `start` now: the place is first shown, and where the plane is in the first picture should not be how long the page took to come. */
+  begin(): void
 }
 
 export interface Boards {
@@ -375,25 +432,16 @@ export interface Boards {
   /** Roofs a board could stand on, seen from where the realm begins, best first. An offer to the editor: the file decides. */
   propose(count?: number, size?: number): Omit<Board, 'id' | 'name' | 'content' | 'to'>[]
   /**
-   * The plane: where it is (cells), and its place on its round (0 to 1), which the checks may hold still. `call(true)`
-   * keeps it in the picture for whoever has something to say on its banner (the eggs): whenever it is out of sight, it
-   * is put, unseen, just short of where it comes into the picture on its nearest pass, and flies in. `call(false)` lets it go round.
+   * The primary banner plane (`id: "banner"`): where it is (cells), and its place on its round (0 to 1), which the
+   * checks may hold still. `call(true)` keeps it in the picture for whoever has something to say on its banner (the
+   * eggs): whenever it is out of sight, it is put, unseen, just short of where it comes into the picture on its
+   * nearest pass, and flies in. `call(false)` lets it go round.
    */
-  readonly plane: {
-    at: [number, number, number]; phase: number; hold: number | null; readonly cloth: Screen; call(on: boolean): void; readonly called: boolean; readonly inView: boolean
-    /** It has something to say: it comes in to its near round over some seconds, and goes back out when this is false again. */
-    loud: boolean
-    /** Normalized screen-Y ceiling (0 top, 1 bottom) the plane and its banner fly above while the sky-gap drone swarm is up (eggs.ts / eggs-sky.ts), or null for its normal round altitude. */
-    above: number | null
-    /** How far it has come in: 0 on its own round, 1 on the near one. */
-    readonly come: number
-    /** The cloth's box on the page now (client px), or null where any of it is behind the eye. */
-    readonly box: { x0: number; y0: number; x1: number; y1: number } | null
-    /** Whether its words can be read now: the whole cloth in the picture, seen more from before it than along it, and under nothing the page lays over the picture (the hour's panel, the keys, a notice). */
-    readonly readable: boolean
-    /** Starts its round from `start` now: the place is first shown, and where the plane is in the first picture should not be how long the page took to come. */
-    begin(): void
-  } | null
+  readonly plane: BannerPlane | null
+  /** Every banner plane in the sky (the primary plane first, followed by extra fleet planes). */
+  readonly planes: readonly BannerPlane[]
+  /** Optional first-view click interceptor (eggs-first.ts): returns true if it handled clicking that plane. */
+  onPlaneClick: ((plane: BannerPlane) => boolean) | null
   /** The editor, in `?boards=edit`. */
   readonly editor: { add(b: Board): void; change(id: string, to: Partial<Board>): void; remove(id: string): void; file(): SignsFile; save(): Promise<string>; select(id: string): void; readonly selected: string | null } | null
 }
@@ -806,66 +854,136 @@ export async function boards(o: Needs): Promise<Boards> {
     for (const s of touched) if (s.far) s.stale = true
   }, 400)
 
-  // ── The plane and its banner ──
-  const whole_ = o.file.banner ?? null, shape0 = o.canvas.getBoundingClientRect()
-  const towed: Banner | null = whole_ ? (whole_.upright && shape0.height > shape0.width ? { ...whole_, ...whole_.upright } : whole_) : null
-  let flown: { piece: Piece; cloth: Screen; line: Screen; at: [number, number, number]; phase: number; hold: number | null; call(on: boolean): void; called: boolean; inView: boolean; loud: boolean; above: number | null; readonly come: number; readonly box: { x0: number; y0: number; x1: number; y1: number } | null; readonly readable: boolean; begin(): void } | null = null
-  /** Keeps a called plane in the picture (below, where the picture's projection is): every frame of its flight. */
-  let summon: (() => void) | null = null
-  let boxAt: (phase: number) => { x0: number; y0: number; x1: number; y1: number } | null = () => null, read: (phase: number) => boolean = () => false
-  if (towed) {
-    const model = plane(), born = thing(model.kinds, model.size)
+  const onPicture = (p: readonly [number, number, number], v: View, aspect: number) => {
+    const d = [p[0] - v.eye[0], p[1] - v.eye[1], p[2] - v.eye[2]], far = d[0] * v.forward[0] + d[1] * v.forward[1] + d[2] * v.forward[2]
+    return far > 1 ? { x: (d[0] * v.right[0] + d[1] * v.right[1] + d[2] * v.right[2]) / (v.tanHalf * aspect * far), y: (d[0] * v.up[0] + d[1] * v.up[1] + d[2] * v.up[2]) / (v.tanHalf * far), far } : null
+  }
+  const thumb = matchMedia('(pointer: coarse)')
+
+  // ── The planes and their banners ──
+  const whole_ = o.file.banner ?? null, extras_ = o.file.banners ?? [], shape0 = o.canvas.getBoundingClientRect()
+  const isUpright = shape0.height > shape0.width
+  const planeSpecs: { id: string; spec: Banner; primary: boolean }[] = []
+  if (whole_) {
+    const resolved = whole_.upright && isUpright ? { ...whole_, ...whole_.upright } : whole_
+    planeSpecs.push({ id: 'banner', spec: resolved, primary: true })
+  }
+  for (let i = 0; i < extras_.length; i++) {
+    const raw = extras_[i]
+    const resolved = raw.upright && isUpright ? { ...raw, ...raw.upright } : raw
+    planeSpecs.push({ id: raw.id ?? `banner-${i + 2}`, spec: resolved, primary: false })
+  }
+  /** What the page lays over the picture, as boxes of the page: asked for four times a second. */
+  let laidOverlays: DOMRect[] = [], laidOverlaysAt = -1e9
+  const overlays = () => {
+    if (performance.now() - laidOverlaysAt < 250) return laidOverlays
+    laidOverlaysAt = performance.now()
+    laidOverlays = [...document.querySelectorAll<HTMLElement>('#realm .sky, #realm .fold, #realm .tools, #hud, #notices p, #first .corner > button')].filter((el) => el.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) ?? true).map((el) => el.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0)
+    return laidOverlays
+  }
+  const reduced = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null
+  const deck = new MessageDeck(BANNER_MESSAGES)
+  const initialMsgs = deck.deal(planeSpecs.length)
+  interface FleetEntry {
+    readonly id: string
+    readonly plane: BannerPlane
+    readonly tick: (dt: number, nowMs: number) => void
+    readonly currentText: () => string | null
+    readonly setHover: (on: boolean) => void
+    readonly hitTest: (x: number, y: number) => boolean
+  }
+  const fleet: FleetEntry[] = []
+  /** Picks a fresh SF-ism guaranteed not displayed by any plane (nor equal to this plane's previous text). */
+  const pickUnique = (skipId: string, prevText: string | null): string => {
+    const used = new Set<string>()
+    if (prevText) used.add(prevText)
+    for (const f of fleet) {
+      if (f.id === skipId) continue
+      const t = f.currentText()
+      if (t) used.add(t)
+    }
+    return deck.pick(used)
+  }
+  type ActiveManeuver =
+    | { kind: 'pivot'; t: number; plan: PivotPlan; endPhase: number; flipped: boolean }
+    | { kind: 'climb'; t: number; duration: number; height: number }
+    | { kind: 'near-miss'; t: number; plan: NearMissPlan; endPhase: number }
+    | { kind: 'roll'; t: number; duration: number }
+
+  for (let idx = 0; idx < planeSpecs.length; idx++) {
+    const { id, spec: towed, primary } = planeSpecs[idx]
+    const model = plane(towed.accent ?? 20), born = thing(model.kinds, model.size)
     born.com = [model.size[0] / 2, model.size[1] / 2, model.size[2] / 2]
     const piece = o.pieces.add(born)
     const [long, tall] = towed.size
+    const baseAspect = long / tall
     const cloth = drawn.add({ pixels: [1024, Math.max(64, Math.round((1024 * tall) / long / 4) * 4)], both: true, style: CLOTH })
     cloth.wave = 5
     const line = drawn.add({ pixels: [4, 4], both: true, style: { ground: '#2a2a2a', ink: '#2a2a2a', glows: false } })
     line.show(null)
-    signs.add({ id: 'banner', kind: 'banner', name: 'The banner a plane tows', accepts: ['text', 'image', 'video'], own: towed.content, show: (content) => cloth.show(content) })
-    /**
-     * A round: a circle, or a long round (an ellipse) lying along `bearing`, higher on one long side than the other.
-     * Flown at one speed: where it is after so many cells is looked up in the round's own lengths. With it, the sizes
-     * of what flies it there (cells): the plane's cell and half its length, the line's length, drop and thickness (as
-     * the plane is big), half the cloth's length and its height.
-     */
+
+    const ownContent: { text: string } = { text: initialMsgs[idx] ?? (towed.content && 'text' in towed.content ? towed.content.text : BANNER_MESSAGES[0]) }
+    let overridden = false
+    let shownText: string | null = ownContent.text
+    let lenScale = 1
+    const applyClothContent = (content: Content | null) => {
+      const txt = content && 'text' in content ? content.text : null
+      shownText = txt
+      lenScale = clothLengthScale(txt, isUpright)
+      cloth.aspect = lenScale > 1 ? baseAspect * lenScale : 0
+      cloth.show(content)
+    }
+    signs.add({
+      id, kind: 'banner',
+      name: primary ? 'The banner a plane tows' : `Banner plane ${idx + 1}`,
+      accepts: ['text', 'image', 'video'],
+      own: ownContent,
+      show: (content) => {
+        if (content === ownContent) {
+          overridden = false
+          // Ensure restoring our own text never collides with a message another plane picked while we were overridden.
+          const collides = fleet.some((other) => other.id !== id && other.currentText() === ownContent.text)
+          if (collides) ownContent.text = pickUnique(id, ownContent.text)
+          applyClothContent(ownContent)
+        } else {
+          overridden = true
+          applyClothContent(content)
+        }
+      },
+    })
+
     const roundOf = (b: Omit<Banner, 'content' | 'upright' | 'near'>) => {
       const [A, B] = (typeof b.radius === 'number' ? [b.radius, b.radius] : b.radius).map((r) => r * M), lie = ((b.bearing ?? 0) * Math.PI) / 180, rise = (b.rise ?? 0) * M
       const on = (a: number): [number, number, number] => { const u = A * Math.cos(a), v = B * Math.sin(a); return [b.around[0] + u * Math.cos(lie) - v * Math.sin(lie), b.height * M + rise * Math.sin(a), b.around[1] + u * Math.sin(lie) + v * Math.cos(lie)] }
       const STEPS = 720, lengths = new Float64Array(STEPS + 1)
       for (let i = 1, last = on(0); i <= STEPS; i++) { const p = on((i / STEPS) * 2 * Math.PI); lengths[i] = lengths[i - 1] + Math.hypot(p[0] - last[0], p[2] - last[2]); last = p }
       const whole = lengths[STEPS], cell = b.craft ?? 2, big = cell / 2
-      /** Where it is `s` cells along its round. */
       const along = (s: number): [number, number, number] => {
         const d = ((s % whole) + whole) % whole
         let lo = 0, hi = STEPS
         while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (lengths[mid] <= d) lo = mid; else hi = mid }
         return on(((lo + (d - lengths[lo]) / Math.max(1e-6, lengths[hi] - lengths[lo])) / STEPS) * 2 * Math.PI)
       }
-      return { along, whole, lap: whole / (b.speed * M), cell, body: (model.size[0] * cell) / 2, gap: 12 * M * big, drop: 12 * big, line: 0.8 * big, half: (b.size[0] * M) / 2, tall: b.size[1] * M }
+      return { along, whole, lap: whole / (b.speed * M), speed: b.speed * M, cell, body: (model.size[0] * cell) / 2, gap: 12 * M * big, drop: 12 * big, line: 0.8 * big, half: (b.size[0] * M) / 2, tall: b.size[1] * M }
     }
     type Round = ReturnType<typeof roundOf>
     const own = roundOf(towed), near = towed.near ? roundOf({ ...towed, ...towed.near }) : own
-    /** How far it has come in to say something (0 on its own round, 1 on the near one), eased. */
     let come = 0
     const eased = () => come * come * (3 - 2 * come)
-    /** A size of what flies, as far in as it has come. */
     const now = (pick: (r: Round) => number) => { const a = pick(own); return near === own || come === 0 ? a : a + (pick(near) - a) * eased() }
-    /** A point of what flies at a place on the round (0 to 1), `back` cells behind the plane's middle along it, before any altitude lift. */
-    const basePoint = (phase: number, back: (r: Round) => number): [number, number, number] => {
-      const p = own.along(phase * own.whole - back(own))
+    let dir: 1 | -1 = towed.dir ?? 1
+    const basePoint = (phase: number, back: (r: Round) => number, d: 1 | -1 = dir): [number, number, number] => {
+      const p = own.along(phase * own.whole - d * back(own))
       if (near === own || come === 0) return p
-      const q = near.along(phase * near.whole - back(near)), e = eased()
+      const q = near.along(phase * near.whole - d * back(near)), e = eased()
       return [p[0] + (q[0] - p[0]) * e, p[1] + (q[1] - p[1]) * e, p[2] + (q[2] - p[2]) * e]
     }
-    /** Extra altitude (cells) so the plane and its cloth fly above the sky-gap drone swarm when `above` is set. */
     let lift = 0
     const ABOVE_MARGIN = 0.03
-    const reduced = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null
     const neededLift = (phase: number, ceiling: number): number => {
       const v = o.view(), targetNdcY = 1 - 2 * Math.max(-0.5, ceiling - ABOVE_MARGIN)
       const drop = now((r) => r.drop), halfTall = now((r) => r.tall) / 2, planeHalf = 7 * now((r) => r.cell)
-      const pts = [basePoint(phase, () => 0), basePoint(phase, (r) => r.body + r.gap), basePoint(phase, (r) => r.body + r.gap + 2 * r.half)]
+      const pts = [basePoint(phase, () => 0), basePoint(phase, (r) => r.body + r.gap), basePoint(phase, (r) => r.body + r.gap + 2 * r.half * lenScale)]
       let need = 0
       for (let i = 0; i < pts.length; i++) {
         const p = pts[i], py = i === 0 ? p[1] - planeHalf : p[1] - drop - halfTall
@@ -880,19 +998,43 @@ export async function boards(o: Needs): Promise<Boards> {
       }
       return Math.min(need, 20000)
     }
-    /** A point of what flies at a place on the round (0 to 1), `back` cells behind the plane's middle along it: between the two rounds as far in as it has come, lifted when flying above drones. */
-    const point = (phase: number, back: (r: Round) => number): [number, number, number] => {
-      const p = basePoint(phase, back)
+    const point = (phase: number, back: (r: Round) => number, d: 1 | -1 = dir): [number, number, number] => {
+      const p = basePoint(phase, back, d)
       return lift ? [p[0], p[1] + lift, p[2]] : p
     }
-    /** Where on its round it is as it flies on, 0 to 1 (held, `flown.phase` is where it is held). */
-    let running = towed.start ?? 0, last = performance.now()
-    flown = { piece, cloth, line, at: [0, 0, 0], phase: 0, hold: null, called: false, inView: false, loud: false, above: null, get come() { return come }, call(on) { this.called = on }, get box() { return boxAt(this.phase) }, get readable() { return read(this.phase) }, begin() { running = towed.start ?? 0; last = performance.now() } }
-    /** Where the plane is and where its cloth's two ends are, at a place on its round (0 to 1). */
-    const parts = (phase: number) => [point(phase, () => 0), point(phase, (r) => r.body + r.gap), point(phase, (r) => r.body + r.gap + 2 * r.half)]
+    const parts = (phase: number) => [
+      point(phase, () => 0),
+      point(phase, (r) => r.body + r.gap),
+      point(phase, (r) => r.body + r.gap + 2 * r.half * lenScale),
+    ]
+    const trail = new FlightTrail(180)
+    const flipper = new FlipWatcher()
+    let activeManeuver: ActiveManeuver | null = null
+    let trailFade = 0
+    let hoverWave = false
+    let maneuverWaveOn = false
+    let running = towed.start ?? 0
     let looked = 0
-    /** The cloth's box on the page at a place on its round, as `fly` hangs it there (client px); null where any corner is behind the eye. */
-    boxAt = (phase: number) => {
+    let lastPos: [number, number, number] = [0, 0, 0]
+    let lastFwd: [number, number, number] = [1, 0, 0]
+
+    const liveClothBox = () => {
+      const rect = o.canvas.getBoundingClientRect(), v = o.view(), aspect = rect.width / Math.max(1, rect.height)
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+      for (const s of [-1, 1]) for (const up of [-1, 1]) {
+        const at = onPicture([
+          cloth.at[0] + cloth.hu[0] * s + cloth.hv[0] * up,
+          cloth.at[1] + cloth.hu[1] * s + cloth.hv[1] * up,
+          cloth.at[2] + cloth.hu[2] * s + cloth.hv[2] * up,
+        ], v, aspect)
+        if (!at) return null
+        const x = rect.left + ((at.x + 1) / 2) * rect.width, y = rect.top + ((1 - at.y) / 2) * rect.height
+        x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y)
+      }
+      return { x0, y0, x1, y1 }
+    }
+    const boxAt = (phase: number) => {
+      if (phase === flownPlane.phase && (activeManeuver || trailFade > 0)) return liveClothBox()
       const [, a, b] = parts(phase), rect = o.canvas.getBoundingClientRect(), v = o.view(), aspect = rect.width / Math.max(1, rect.height)
       let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
       for (const end of [a, b]) for (const up of [-1, 1]) {
@@ -903,60 +1045,159 @@ export async function boards(o: Needs): Promise<Boards> {
       }
       return { x0, y0, x1, y1 }
     }
-    /** What the page lays over the picture, as boxes of the page: asked for four times a second. */
-    let laid: DOMRect[] = [], laidAt = -1e9
-    const overlays = () => {
-      if (performance.now() - laidAt < 250) return laid
-      laidAt = performance.now()
-      laid = [...document.querySelectorAll<HTMLElement>('#realm .sky, #realm .fold, #realm .tools, #hud, #notices p, #first .corner > button')].filter((el) => el.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) ?? true).map((el) => el.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0)
-      return laid
+    const hitBoxNow = () => {
+      const cb = boxAt(flownPlane.phase)
+      const rect = o.canvas.getBoundingClientRect(), v = o.view(), aspect = rect.width / Math.max(1, rect.height)
+      const pOn = onPicture(flownPlane.at, v, aspect)
+      let x0 = cb ? cb.x0 : Infinity, y0 = cb ? cb.y0 : Infinity, x1 = cb ? cb.x1 : -Infinity, y1 = cb ? cb.y1 : -Infinity
+      if (pOn) {
+        const px = rect.left + ((pOn.x + 1) / 2) * rect.width, py = rect.top + ((1 - pOn.y) / 2) * rect.height
+        const rad = Math.max(10, ((26 * piece.cell) / pOn.far / (2 * v.tanHalf)) * rect.height)
+        x0 = Math.min(x0, px - rad); y0 = Math.min(y0, py - rad); x1 = Math.max(x1, px + rad); y1 = Math.max(y1, py + rad)
+      }
+      if (!Number.isFinite(x0)) return null
+      const w = x1 - x0, h = y1 - y0, least = thumb.matches ? 44 : 24
+      const gx = Math.max(6, (least - w) / 2), gy = Math.max(6, (least - h) / 2)
+      return { x0: x0 - gx, y0: y0 - gy, x1: x1 + gx, y1: y1 + gy }
     }
-    read = (phase: number) => {
+    const read = (phase: number) => {
       const box = boxAt(phase), rect = o.canvas.getBoundingClientRect()
       if (!box || box.x0 < rect.left || box.y0 < rect.top || box.x1 > rect.right || box.y1 > rect.bottom) return false
-      // As long on the page as half of what it is seen square on from there: turning at an end of its round it is seen along.
       const [, a, b] = parts(phase), v = o.view(), far = Math.hypot((a[0] + b[0]) / 2 - v.eye[0], (a[1] + b[1]) / 2 - v.eye[1], (a[2] + b[2]) / 2 - v.eye[2])
-      if (box.x1 - box.x0 < 0.5 * (now((r) => 2 * r.half) / far / (2 * v.tanHalf)) * rect.height) return false
+      if (box.x1 - box.x0 < 0.5 * (now((r) => 2 * r.half * lenScale) / far / (2 * v.tanHalf)) * rect.height) return false
       return !overlays().some((r) => box.x0 < r.right + 4 && box.x1 > r.left - 4 && box.y0 < r.bottom + 4 && box.y1 > r.top - 4)
     }
-    // (Run from its flight, which first runs before `onPicture` below is made: it is not called before an egg calls it.)
-    summon = () => {
-      const f = flown!
-      if (!f.called || f.hold !== null) { f.inView = false; return }
+    const seedTrailFromOrbit = (d: 1 | -1) => {
+      const span = now((r) => r.body + r.gap + 2 * r.half * lenScale) * 1.35
+      trail.seed((dist) => point(flownPlane.phase, () => dist, d), span, 48)
+    }
+    const seedTrailFromCurrent = (prevDir: 1 | -1) => {
+      if (activeManeuver || trailFade > 0) {
+        if (trail.length >= 2) return
+      }
+      seedTrailFromOrbit(prevDir)
+    }
+    const trigger = (): ManeuverKind => {
+      if (flownPlane.hold !== null) return 'roll'
+      const kind = maneuverForText(shownText) ?? 'roll'
+      const prevDir = dir
+      const p0: [number, number, number] = [lastPos[0], lastPos[1], lastPos[2]]
+      const fwd0: [number, number, number] = [lastFwd[0], lastFwd[1], lastFwd[2]]
+      if (kind === 'pivot') {
+        seedTrailFromCurrent(prevDir)
+        dir = dir === 1 ? -1 : 1
+        const lap = now((r) => r.lap)
+        const endPhase = ((running + dir * (1.2 / lap)) % 1 + 1) % 1
+        const p1 = point(endPhase, () => 0, dir)
+        const p1Ahead = point(endPhase, (r) => -10 * r.cell, dir)
+        const f1Len = Math.hypot(p1Ahead[0] - p1[0], p1Ahead[1] - p1[1], p1Ahead[2] - p1[2]) || 1
+        const fwd1: [number, number, number] = [(p1Ahead[0] - p1[0]) / f1Len, (p1Ahead[1] - p1[1]) / f1Len, (p1Ahead[2] - p1[2]) / f1Len]
+        const plan = planPivot(p0, fwd0, p1, fwd1, now((r) => r.speed), Math.min(now((r) => r.half) * 0.65, 900))
+        activeManeuver = { kind: 'pivot', t: 0, plan, endPhase, flipped: false }
+        trailFade = 1
+        return 'pivot'
+      }
+      if (kind === 'climb') {
+        seedTrailFromCurrent(prevDir)
+        // Climb high toward the upper sky while remaining clearly in frame from Ina Coolbrith Park.
+        const v = o.view(), rect = o.canvas.getBoundingClientRect(), aspect = rect.width / Math.max(1, rect.height)
+        const curOn = onPicture(p0, v, aspect)
+        let climbH = isUpright ? 2400 : 2100
+        if (curOn) {
+          const far = curOn.far
+          const targetNdcY = isUpright ? 0.80 : 0.84
+          const room = (targetNdcY - curOn.y) * v.tanHalf * far
+          if (room > 600) climbH = Math.max(1200, Math.min(2800, room))
+        }
+        activeManeuver = { kind: 'climb', t: 0, duration: 8.5, height: climbH }
+        trailFade = 1
+        return 'climb'
+      }
+      if (kind === 'near-miss') {
+        seedTrailFromCurrent(prevDir)
+        const lap = now((r) => r.lap)
+        const endPhase = ((running + dir * (8.2 / lap)) % 1 + 1) % 1
+        const rejoinPos = point(endPhase, () => 0, dir)
+        const rejoinAhead = point(endPhase, (r) => -10 * r.cell, dir)
+        const rfLen = Math.hypot(rejoinAhead[0] - rejoinPos[0], rejoinAhead[1] - rejoinPos[1], rejoinAhead[2] - rejoinPos[2]) || 1
+        const rejoinFwd: [number, number, number] = [(rejoinAhead[0] - rejoinPos[0]) / rfLen, (rejoinAhead[1] - rejoinPos[1]) / rfLen, (rejoinAhead[2] - rejoinPos[2]) / rfLen]
+        const eyeNow = o.view().eye
+        const tower = pickSkyscraper(p0, eyeNow)
+        const plan = planNearMiss(p0, fwd0, rejoinPos, rejoinFwd, eyeNow, tower)
+        activeManeuver = { kind: 'near-miss', t: 0, plan, endPhase }
+        trailFade = 1
+        return 'near-miss'
+      }
+      activeManeuver = { kind: 'roll', t: 0, duration: 1.1 }
+      return 'roll'
+    }
+
+    let called = false
+    let inView = false
+    const summonPlane = () => {
+      if (!called || flownPlane.hold !== null || activeManeuver) { inView = false; return }
       const rect = o.canvas.getBoundingClientRect(), v = o.view(), aspect = rect.width / Math.max(1, rect.height)
-      /** How much of it is on the picture at a place on its round: the plane, the cloth's ends, its middle. */
-      const seen = (phase: number, edge: number) => { const [p, a, b] = parts(phase); return [p, a, b, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2] as [number, number, number]].filter((q) => { const at = onPicture([q[0], q[1] - now((r) => r.drop), q[2]], v, aspect); return at && Math.abs(at.x) < edge && Math.abs(at.y) < edge }).length }
-      f.inView = seen(f.phase, 1) > 0
-      // Out of sight, and not looked for in the last second (from where nothing of the round is seen, it waits).
-      if (f.inView || performance.now() - looked < 1000) return
+      const seenHere = (phase: number, edge: number) => { const [p, a, b] = parts(phase); return [p, a, b, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2] as [number, number, number]].filter((q) => { const at = onPicture([q[0], q[1] - now((r) => r.drop), q[2]], v, aspect); return at && Math.abs(at.x) < edge && Math.abs(at.y) < edge }).length }
+      inView = seenHere(flownPlane.phase, 1) > 0
+      if (inView || performance.now() - looked < 1000) return
       looked = performance.now()
-      // Each stretch of the round where its cloth can be read (whole in the picture, under nothing), and how near it passes there: the nearest.
       const STEP = 1 / 360
       let best: { from: number; far: number } | null = null
       for (let i = 0; i < 360; i++) {
-        const phase = (f.phase + i * STEP) % 1
+        const phase = ((flownPlane.phase + dir * i * STEP) % 1 + 1) % 1
         if (!read(phase)) continue
         const [, a, b] = parts(phase), far = Math.hypot((a[0] + b[0]) / 2 - v.eye[0], (a[1] + b[1]) / 2 - v.eye[1], (a[2] + b[2]) / 2 - v.eye[2])
-        // Back along the round to where nothing of it was in the picture yet, and a second more.
         if (!best || far < best.far * 0.8) {
           let from = phase
-          for (let k = 0; k < 360 && seen(from, 1.05) > 0; k++) from = (from - STEP + 1) % 1
-          best = { from: (from - 1 / now((r) => r.lap) + 1) % 1, far }
+          for (let k = 0; k < 360 && seenHere(from, 1.05) > 0; k++) from = ((from - dir * STEP) % 1 + 1) % 1
+          best = { from: ((from - dir / now((r) => r.lap)) % 1 + 1) % 1, far }
         }
       }
       if (!best) return
-      running = f.phase = best.from
-      if (f.above !== null) lift = neededLift(f.phase, f.above)
-      // It is out of sight there and comes in within a second or two: not looked for again until it has.
+      running = flownPlane.phase = best.from
+      trailFade = 0
+      if (flownPlane.above !== null) lift = neededLift(flownPlane.phase, flownPlane.above)
       looked = performance.now() + 5000
     }
-    const fly = () => {
-      const f = flown!, t = performance.now(), dt = Math.min(0.1, (t - last) / 1000)
-      last = t
-      // It comes in over five seconds when it has something to say, and goes back out as slowly.
+
+    const flownPlane: BannerPlane = {
+      id,
+      at: [0, 0, 0],
+      phase: running,
+      hold: null,
+      get dir() { return dir },
+      set dir(v: 1 | -1) { dir = v },
+      cloth,
+      get called() { return called },
+      get inView() { return inView },
+      loud: false,
+      above: null,
+      get come() { return come },
+      call(on) { called = on },
+      get box() { return boxAt(this.phase) },
+      get hitBox() { return hitBoxNow() },
+      get readable() { return read(this.phase) },
+      get text() { return shownText },
+      get maneuver() { return activeManeuver?.kind ?? null },
+      trigger,
+      begin() {
+        running = towed.start ?? 0
+        activeManeuver = null
+        trailFade = 0
+      },
+    }
+
+    const tick = (dt: number, nowMs: number) => {
+      const f = flownPlane
       come = Math.max(0, Math.min(1, come + (f.loud ? dt : -dt) / 5))
-      running = (running + dt / now((r) => r.lap)) % 1
-      f.phase = f.hold ?? running
+      if (f.hold !== null) {
+        activeManeuver = null
+        trailFade = 0
+        f.phase = f.hold
+      } else if (!activeManeuver || activeManeuver.kind === 'climb' || activeManeuver.kind === 'roll') {
+        running = ((running + dir * dt / now((r) => r.lap)) % 1 + 1) % 1
+        f.phase = running
+      }
       const targetLift = f.above !== null ? neededLift(f.phase, f.above) : 0
       if (reduced?.matches) lift = targetLift
       else {
@@ -964,36 +1205,174 @@ export async function boards(o: Needs): Promise<Boards> {
         lift += (targetLift - lift) * (1 - Math.exp(-dt * rate))
         if (targetLift === 0 && Math.abs(lift) < 0.5) lift = 0
       }
-      summon?.()
-      const at = point(f.phase, () => 0), ahead = point(f.phase, (r) => -10 * r.cell), heading = [ahead[0] - at[0], ahead[2] - at[2]], turn = Math.atan2(-heading[1], heading[0])
+      summonPlane()
+
+      let at: [number, number, number]
+      let yaw: number, pitch = 0, bank = 0
+      let scale = 1, waveBoost = 0
+      let useTrail = false
+      let forceFlip = false
+
+      if (activeManeuver && (activeManeuver.kind === 'pivot' || activeManeuver.kind === 'near-miss')) {
+        activeManeuver.t += dt
+        const dur = activeManeuver.plan.duration
+        const u = Math.min(1, activeManeuver.t / dur)
+        const s = activeManeuver.kind === 'pivot'
+          ? samplePivot(activeManeuver.plan, u)
+          : sampleNearMiss(activeManeuver.plan, u, o.view().eye)
+        at = s.pos
+        scale = s.scale
+        waveBoost = s.waveBoost
+        const hSpeed = Math.hypot(s.vel[0], s.vel[2])
+        const speed3 = Math.hypot(s.vel[0], s.vel[1], s.vel[2]) || 1
+        lastFwd = [s.vel[0] / speed3, s.vel[1] / speed3, s.vel[2] / speed3]
+        yaw = Math.atan2(-s.vel[2], s.vel[0])
+        pitch = Math.max(-0.55, Math.min(0.62, Math.atan2(s.vel[1], Math.max(1e-3, hSpeed))))
+        bank = s.extraBank
+        trail.push(at)
+        useTrail = true
+        if (activeManeuver.kind === 'pivot' && u >= 0.22 && !activeManeuver.flipped) forceFlip = true
+        if (u >= 1) {
+          running = activeManeuver.endPhase
+          f.phase = running
+          activeManeuver = null
+          trailFade = 1
+        }
+      } else {
+        const baseAt = point(f.phase, () => 0), ahead = point(f.phase, (r) => -10 * r.cell)
+        const heading = [ahead[0] - baseAt[0], ahead[2] - baseAt[2]]
+        yaw = Math.atan2(-heading[1], heading[0])
+        const next = point(f.phase, (r) => -100 * r.cell), bend = Math.atan2(next[2] - ahead[2], next[0] - ahead[0]) - Math.atan2(heading[1], heading[0])
+        bank = Math.max(-0.5, Math.min(0.5, Math.atan2(Math.sin(bend), Math.cos(bend)) * 1.6))
+        at = [baseAt[0], baseAt[1], baseAt[2]]
+        if (activeManeuver?.kind === 'climb') {
+          activeManeuver.t += dt
+          const u = Math.min(1, activeManeuver.t / activeManeuver.duration)
+          const c = sampleClimb(u, activeManeuver.height, activeManeuver.duration)
+          at[1] += c.offsetY
+          const hSpeed = now((r) => r.speed)
+          pitch = Math.max(-0.48, Math.min(0.58, Math.atan2(c.velY, Math.max(1, hSpeed))))
+          bank += c.extraBank
+          waveBoost = c.waveBoost
+          trail.push(at)
+          useTrail = true
+          if (u >= 1) {
+            activeManeuver = null
+            trailFade = 1
+          }
+        } else if (activeManeuver?.kind === 'roll') {
+          activeManeuver.t += dt
+          const u = Math.min(1, activeManeuver.t / activeManeuver.duration)
+          const e = u * u * (3 - 2 * u)
+          bank += e * Math.PI * 2
+          waveBoost = 6 * Math.sin(Math.PI * u)
+          if (u >= 1) activeManeuver = null
+        }
+        const dh = Math.hypot(heading[0], heading[1]) || 1
+        const cp = Math.cos(pitch), sp = Math.sin(pitch)
+        lastFwd = [(heading[0] / dh) * cp, sp, (heading[1] / dh) * cp]
+        if (!useTrail && trailFade > 0) {
+          trail.push(at)
+          trailFade = Math.max(0, trailFade - dt / 2.5)
+        }
+      }
+
+      lastPos = at
       f.at = at
-      piece.pos = f.at
-      piece.cell = now((r) => r.cell)
-      // Its nose along its way, banked into the round by how hard it is turning there.
-      const next = point(f.phase, (r) => -100 * r.cell), bend = Math.atan2(next[2] - ahead[2], next[0] - ahead[0]) - Math.atan2(heading[1], heading[0])
-      const bank = Math.max(-0.5, Math.min(0.5, Math.atan2(Math.sin(bend), Math.cos(bend)) * 1.6)), sn = Math.sin(turn / 2), c = Math.cos(turn / 2), sb = Math.sin(bank / 2), cb = Math.cos(bank / 2)
-      piece.rot = [c * sb, sn * cb, -sn * sb, c * cb]
-      // The cloth behind it along the round, its leading edge first, a little under its tail; the line from the tail to that edge.
-      const [, to, end] = parts(f.phase), from = point(f.phase, (r) => r.body), drop = now((r) => r.drop)
-      cloth.at = [(to[0] + end[0]) / 2, (to[1] + end[1]) / 2 - drop, (to[2] + end[2]) / 2]
-      cloth.hu = [(to[0] - end[0]) / 2, (to[1] - end[1]) / 2, (to[2] - end[2]) / 2]
-      cloth.hv = [0, now((r) => r.tall) / 2, 0]
-      line.at = [(from[0] + to[0]) / 2, (from[1] + to[1] - drop) / 2, (from[2] + to[2]) / 2]
-      line.hu = [(to[0] - from[0]) / 2, (to[1] - drop - from[1]) / 2, (to[2] - from[2]) / 2]
-      line.hv = [0, now((r) => r.line), 0]
-      requestAnimationFrame(fly)
+      piece.pos = at
+      piece.cell = now((r) => r.cell) * scale
+      piece.rot = planeQuat(yaw, pitch, bank)
+
+      // Cloth and towline: follow the 3D trail during/right after maneuvers, and the analytical orbit during steady cruise.
+      const bodyDist = now((r) => r.body) * scale
+      const gapDist = now((r) => r.gap) * scale
+      const clothLen = now((r) => 2 * r.half * lenScale) * scale
+      const drop = now((r) => r.drop) * scale
+      const clothTall = now((r) => r.tall) * scale
+      const lineThick = now((r) => r.line) * scale
+
+      let fromPt: [number, number, number], toPt: [number, number, number], endPt: [number, number, number]
+      if (useTrail) {
+        fromPt = trail.back(bodyDist)
+        toPt = trail.back(bodyDist + gapDist)
+        endPt = trail.back(bodyDist + gapDist + clothLen)
+      } else {
+        const [, anaTo, anaEnd] = parts(f.phase)
+        const anaFrom = point(f.phase, (r) => r.body)
+        if (trailFade > 0 && trail.length >= 2) {
+          const tf = trailFade * trailFade * (3 - 2 * trailFade)
+          const trFrom = trail.back(bodyDist), trTo = trail.back(bodyDist + gapDist), trEnd = trail.back(bodyDist + gapDist + clothLen)
+          const mix3 = (a: [number, number, number], b: [number, number, number]): [number, number, number] => [a[0] + (b[0] - a[0]) * tf, a[1] + (b[1] - a[1]) * tf, a[2] + (b[2] - a[2]) * tf]
+          fromPt = mix3(anaFrom, trFrom); toPt = mix3(anaTo, trTo); endPt = mix3(anaEnd, trEnd)
+        } else {
+          fromPt = anaFrom; toPt = anaTo; endPt = anaEnd
+        }
+      }
+
+      cloth.at = [(toPt[0] + endPt[0]) / 2, (toPt[1] + endPt[1]) / 2 - drop, (toPt[2] + endPt[2]) / 2]
+      cloth.hu = [(toPt[0] - endPt[0]) / 2, (toPt[1] - endPt[1]) / 2, (toPt[2] - endPt[2]) / 2]
+      cloth.hv = [0, clothTall / 2, 0]
+      line.at = [(fromPt[0] + toPt[0]) / 2, (fromPt[1] + toPt[1] - drop) / 2, (fromPt[2] + toPt[2]) / 2]
+      line.hu = [(toPt[0] - fromPt[0]) / 2, (toPt[1] - drop - fromPt[1]) / 2, (toPt[2] - fromPt[2]) / 2]
+      line.hv = [0, lineThick, 0]
+
+      if (waveBoost > 0.05) {
+        cloth.wave = (hoverWave ? 11 : 5) + waveBoost
+        maneuverWaveOn = true
+      } else if (maneuverWaveOn) {
+        cloth.wave = hoverWave ? 11 : 5
+        maneuverWaveOn = false
+      }
+
+      // Swap to a fresh non-duplicate SF-ism right at the edge-on sign flip as the plane changes direction.
+      const cos = clothFacingCos(cloth.at, cloth.hu, o.view().eye)
+      const canFlip = f.hold === null && !overridden && (!activeManeuver || activeManeuver.kind === 'pivot')
+      if (flipper.update(cos, nowMs, canFlip, forceFlip)) {
+        if (activeManeuver?.kind === 'pivot') activeManeuver.flipped = true
+        ownContent.text = pickUnique(id, ownContent.text)
+        applyClothContent(ownContent)
+      }
     }
-    fly()
+
+    fleet.push({
+      id,
+      plane: flownPlane,
+      tick,
+      currentText: () => shownText,
+      setHover: (on) => {
+        if (on === hoverWave) return
+        hoverWave = on
+        if (!maneuverWaveOn) cloth.wave = on ? 11 : 5
+      },
+      hitTest: (x, y) => {
+        const b = hitBoxNow()
+        return !!b && x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1
+      },
+    })
+  }
+
+  const flown: BannerPlane | null = fleet[0]?.plane ?? null
+  const planes: readonly BannerPlane[] = fleet.map((f) => f.plane)
+  let onPlaneClick: ((plane: BannerPlane) => boolean) | null = null
+  const planeAt = (x: number, y: number): FleetEntry | null => {
+    for (const entry of fleet) if (entry.hitTest(x, y)) return entry
+    return null
+  }
+  if (fleet.length) {
+    let lastFly = performance.now()
+    const flyFleet = () => {
+      const t = performance.now(), dt = Math.min(0.1, (t - lastFly) / 1000)
+      lastFly = t
+      for (const entry of fleet) entry.tick(dt, t)
+      requestAnimationFrame(flyFleet)
+    }
+    flyFleet()
   }
 
   // ── Where a board is on the picture, and the flight to it ──
   const corners = (sh: Shape, grow = 0): [number, number, number][] => {
     const hw = sh.wide / 2 + grow, hh = sh.high / 2 + grow
     return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([i, j]) => [sh.middle[0] + sh.right[0] * hw * i, sh.middle[1] + hh * j, sh.middle[2] + sh.right[2] * hw * i])
-  }
-  const onPicture = (p: readonly [number, number, number], v: View, aspect: number) => {
-    const d = [p[0] - v.eye[0], p[1] - v.eye[1], p[2] - v.eye[2]], far = d[0] * v.forward[0] + d[1] * v.forward[1] + d[2] * v.forward[2]
-    return far > 1 ? { x: (d[0] * v.right[0] + d[1] * v.right[1] + d[2] * v.right[2]) / (v.tanHalf * aspect * far), y: (d[0] * v.up[0] + d[1] * v.up[1] + d[2] * v.up[2]) / (v.tanHalf * far), far } : null
   }
   const where = (id: string) => {
     const s = stood.get(id), rect = o.canvas.getBoundingClientRect()
@@ -1006,7 +1385,6 @@ export async function boards(o: Needs): Promise<Boards> {
     return { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2, wide: Math.max(...xs) - Math.min(...xs), high: Math.max(...ys) - Math.min(...ys), tall, far: ps[0]!.far / M }
   }
   /** The board a point of the page is on (client px): the nearest of those whose face it is inside, a little grown. */
-  const thumb = matchMedia('(pointer: coarse)')
   const under = (x: number, y: number): Stood | null => {
     const rect = o.canvas.getBoundingClientRect(), v = o.view(), mx = ((x - rect.left) / rect.width) * 2 - 1, my = 1 - ((y - rect.top) / rect.height) * 2
     let best: Stood | null = null, nearest = Infinity
@@ -1096,16 +1474,31 @@ export async function boards(o: Needs): Promise<Boards> {
     close() { void card?.then((c) => c.close()) },
   }
 
-  // A click or tap on a board while the pointer is free: before the picture takes the pointer for itself (input.ts).
+  // A click or tap on a board or banner plane while the pointer is free: before the picture takes the pointer for itself (input.ts).
   addEventListener('click', (e) => {
     if (e.target !== o.canvas || o.input.locked) return
     const s = under(e.clientX, e.clientY)
-    if (!s || (!editor && s.b.does && !o.does?.(s.b))) return
+    if (s && (editor || !s.b.does || o.does?.(s.b))) {
+      e.stopImmediatePropagation(); e.preventDefault()
+      if (editor) editor.select(s.b.id); else if (!s.b.does) void visit(s.b.id)
+      return
+    }
+    if (editor) return
+    const hit = planeAt(e.clientX, e.clientY)
+    if (!hit) return
     e.stopImmediatePropagation(); e.preventDefault()
-    if (editor) editor.select(s.b.id); else if (!s.b.does) void visit(s.b.id)
+    if (!onPlaneClick?.(hit.plane)) hit.plane.trigger()
   }, true)
-  // A board under the pointer is brightened, as one with the focus is (its link, below).
-  addEventListener('mousemove', (e) => { if (o.input.locked) return; const s = e.target === o.canvas ? under(e.clientX, e.clientY) : null; o.canvas.style.cursor = s ? 'pointer' : ''; if (!document.activeElement?.closest?.('nav[aria-label="Billboards"]')) glow.hot = s?.b.id ?? null })
+  // A board under the pointer is brightened; a banner plane under it gets a hand cursor and waves harder as in a gust.
+  addEventListener('mousemove', (e) => {
+    if (o.input.locked) return
+    const s = e.target === o.canvas ? under(e.clientX, e.clientY) : null
+    const p = !s && !editor && e.target === o.canvas ? planeAt(e.clientX, e.clientY) : null
+    o.canvas.style.cursor = s || p ? 'pointer' : ''
+    for (const entry of fleet) entry.setHover(entry === p)
+    if (!document.activeElement?.closest?.('nav[aria-label="Billboards"]')) glow.hot = s?.b.id ?? null
+  })
+  o.canvas.addEventListener('pointerleave', () => { for (const entry of fleet) entry.setHover(false) })
   /** The board straight ahead, within 90 m: flying free, O opens it. */
   const ahead = (): Stood | null => {
     const v = o.view()
@@ -1197,7 +1590,7 @@ export async function boards(o: Needs): Promise<Boards> {
   }
 
   // ── The editor (`?boards=edit`): boards added, moved, sized and turned where they stand, and the file saved ──
-  const file = (): SignsFile => ({ version: 1, ...(whole_ ? { banner: whole_ } : {}), boards: records.map((b) => ({ ...b })) })
+  const file = (): SignsFile => ({ version: 1, ...(whole_ ? { banner: whole_ } : {}), ...(extras_.length ? { banners: extras_ } : {}), boards: records.map((b) => ({ ...b })) })
   const change = (id: string, to: Partial<Board>) => {
     const at = records.findIndex((b) => b.id === id)
     if (at < 0) return
@@ -1271,6 +1664,9 @@ export async function boards(o: Needs): Promise<Boards> {
     },
 
     get plane() { return flown },
+    get planes() { return planes },
+    get onPlaneClick() { return onPlaneClick },
+    set onPlaneClick(fn) { onPlaneClick = fn },
     get logos() { return [...stood.values()].some((s) => s.b.type === 'logo' && !s.screen?.hidden) },
     set logos(on: boolean) { for (const s of stood.values()) if (s.b.type === 'logo' && s.screen) s.screen.hidden = !on },
     get dark() { return dark },

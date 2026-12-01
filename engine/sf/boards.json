@@ -2,7 +2,7 @@
   "version": 1,
   "banner": {
     "content": {
-      "text": "zahynailo.dev"
+      "text": "Founder mode"
     },
     "around": [
       549457,
@@ -80,6 +80,94 @@
       }
     }
   },
+  "banners": [
+    {
+      "id": "banner-2",
+      "around": [
+        546400,
+        679400
+      ],
+      "radius": [
+        285,
+        270
+      ],
+      "bearing": 112,
+      "height": 625,
+      "rise": -32,
+      "speed": 44,
+      "size": [
+        246,
+        40
+      ],
+      "craft": 11,
+      "start": 0.22,
+      "dir": -1,
+      "accent": 40,
+      "upright": {
+        "around": [
+          540000,
+          674900
+        ],
+        "radius": [
+          210,
+          220
+        ],
+        "bearing": 120,
+        "height": 985,
+        "rise": -25,
+        "speed": 36,
+        "size": [
+          285,
+          46.4
+        ],
+        "craft": 15,
+        "start": 0.14
+      }
+    },
+    {
+      "id": "banner-3",
+      "around": [
+        539400,
+        687600
+      ],
+      "radius": [
+        255,
+        255
+      ],
+      "bearing": 120,
+      "height": 445,
+      "rise": -28,
+      "speed": 54,
+      "size": [
+        236,
+        38.4
+      ],
+      "craft": 10.5,
+      "start": 0.32,
+      "dir": 1,
+      "accent": 161,
+      "upright": {
+        "around": [
+          539400,
+          678100
+        ],
+        "radius": [
+          200,
+          215
+        ],
+        "bearing": 120,
+        "height": 1245,
+        "rise": -30,
+        "speed": 43,
+        "size": [
+          285,
+          46.4
+        ],
+        "craft": 15,
+        "start": 0.38
+      }
+    }
+  ],
   "boards": [
     {
       "id": "blog",

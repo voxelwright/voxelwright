@@ -102,6 +102,8 @@ export interface Screen {
   wave: number
   /** Extra depth bias towards the eye, cells: clears coarse marched voxels of the board itself when shown from far. */
   push: number
+  /** World width/height ratio for text layout when a banner changes length dynamically (0: use texture pixel ratio). */
+  aspect: number
   show(content: Content | null): void
   /** Shows what `draw` draws on its picture (clear where nothing is: the face is cut to it). */
   paint(draw: (pen: OffscreenCanvasRenderingContext2D, wide: number, high: number) => void): void
@@ -168,19 +170,24 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
       }
       const words = (text: string) => {
         ground()
-        const lines = text.split('\n').slice(0, 4), room = [pixels[0] * 0.92, pixels[1] * 0.84]
+        const stretch = held.aspect > 0 ? held.aspect / (pixels[0] / pixels[1]) : 1
+        const vWide = pixels[0] * stretch
+        const lines = text.split('\n').slice(0, 4), room = [vWide * 0.92, pixels[1] * 0.84]
         // The biggest letters that fit, every line the same.
         let size = room[1] / lines.length
         pen.font = `800 ${size}px "Helvetica Neue", Arial, sans-serif`
         const widest = Math.max(1, ...lines.map((l) => pen.measureText(l).width))
         size *= Math.min(1, room[0] / widest)
+        pen.save()
+        if (stretch !== 1) pen.scale(1 / stretch, 1)
         pen.font = `800 ${size}px "Helvetica Neue", Arial, sans-serif`
         pen.fillStyle = style.ink; pen.textAlign = 'center'; pen.textBaseline = 'middle'
-        lines.forEach((l, i) => pen.fillText(l, pixels[0] / 2, pixels[1] / 2 + (i - (lines.length - 1) / 2) * size * 1.05))
+        lines.forEach((l, i) => pen.fillText(l, vWide / 2, pixels[1] / 2 + (i - (lines.length - 1) / 2) * size * 1.05))
+        pen.restore()
       }
       let video: HTMLVideoElement | null = null, frame = -1, asked = 0, showing = { kind: 'nothing', ready: false }
       const held: Held = {
-        at: [0, 0, 0], hu: [1, 0, 0], hv: [0, 1, 0], mask: 0xffffffff, hidden: false, unlit: false, wave: 0, push: 0, uniforms, bind, tiles, both, leds: leds ? pixels : [0, 0], style,
+        at: [0, 0, 0], hu: [1, 0, 0], hv: [0, 1, 0], mask: 0xffffffff, hidden: false, unlit: false, wave: 0, push: 0, aspect: 0, uniforms, bind, tiles, both, leds: leds ? pixels : [0, 0], style,
         get showing() { return showing },
         show(content) {
           const mine = ++asked
