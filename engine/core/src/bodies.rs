@@ -123,6 +123,30 @@ pub struct Origin {
     pub z: i32,
 }
 
+/// Test-only origin shift hook (`PROBE_SHIFT=dx,dz`, #350): shifts every automatic origin (`Bodies::new`, `recentre`,
+/// `aim`) by `(dx, dz)` so CI and tests catch any step whose outcome depends on where places are counted from.
+#[cfg(test)]
+fn probe_shift(o: Origin) -> Origin {
+    static SHIFT: std::sync::OnceLock<Option<(i32, i32)>> = std::sync::OnceLock::new();
+    let shift = *SHIFT.get_or_init(|| {
+        let v = std::env::var("PROBE_SHIFT").ok()?;
+        let mut parts = v.split(',');
+        let dx: i32 = parts.next()?.trim().parse().ok()?;
+        let dz: i32 = parts.next()?.trim().parse().ok()?;
+        Some((dx, dz))
+    });
+    match shift {
+        Some((dx, dz)) => Origin { x: o.x.wrapping_add(dx), z: o.z.wrapping_add(dz) },
+        None => o,
+    }
+}
+
+#[cfg(not(test))]
+#[inline]
+fn probe_shift(o: Origin) -> Origin {
+    o
+}
+
 impl Origin {
     /// The cell of the world a place is in.
     #[inline]
@@ -2769,7 +2793,7 @@ fn way_back(p: V, cell: [i32; 3], r: V, mut solid: impl FnMut([i32; 3]) -> bool)
         let first = if d > 0 { 1.0 - inside } else { inside };
         for k in 1..=3 {
             let far = first + (k - 1) as f32;
-            if best.is_some_and(|(_, d)| d <= far) {
+            if best.is_some_and(|(_, d)| d <= far + 1e-4) {
                 break;
             }
             let mut c = cell;
@@ -2933,7 +2957,12 @@ impl Body {
         }
         b.inv_inertia = invert(&inertia);
         b.pos = add([low[0] as f32, low[1] as f32, low[2] as f32], b.com);
-        // Where it meets things. Accumulate 8-corner solid counts in one pass over solid cells instead of 8*(sx+1)*(sy+1)*(sz+1) lookups.
+        // Where it meets things. Accumulate 8-corner solid octant masks in one pass over solid cells instead of
+        // 8*(sx+1)*(sy+1)*(sz+1) lookups. Bit `dx | (dy << 1) | (dz << 2)` is set when cell `(vx-dx, vy-dy, vz-dz)`
+        // is solid (`dx=0` => cell lies toward +X from the corner, `dx=1` => toward -X). Each corner is inset by
+        // `CORNER_INSET` toward its owning solid cells so newly born pieces never sit on exact integer cell
+        // boundaries where `floor(pos + r)` flips into adjacent standing walls on a 1-ULP origin shift (#350).
+        const CORNER_INSET: f32 = 1e-3;
         let (vx, vy, vz) = (sx + 1, sy + 1, sz + 1);
         let v_layer = vx * vz;
         let mut corners = vec![0u8; vx * vy * vz];
@@ -2947,14 +2976,14 @@ impl Body {
                 let vz1 = vz0 + vx;
                 for x in 0..sx {
                     if b.cells[row + x] != 0 {
-                        corners[vy0 + vz0 + x] += 1;
-                        corners[vy0 + vz0 + x + 1] += 1;
-                        corners[vy0 + vz1 + x] += 1;
-                        corners[vy0 + vz1 + x + 1] += 1;
-                        corners[vy1 + vz0 + x] += 1;
-                        corners[vy1 + vz0 + x + 1] += 1;
-                        corners[vy1 + vz1 + x] += 1;
-                        corners[vy1 + vz1 + x + 1] += 1;
+                        corners[vy0 + vz0 + x] |= 1 << 0;
+                        corners[vy0 + vz0 + x + 1] |= 1 << 1;
+                        corners[vy0 + vz1 + x] |= 1 << 4;
+                        corners[vy0 + vz1 + x + 1] |= 1 << 5;
+                        corners[vy1 + vz0 + x] |= 1 << 2;
+                        corners[vy1 + vz0 + x + 1] |= 1 << 3;
+                        corners[vy1 + vz1 + x] |= 1 << 6;
+                        corners[vy1 + vz1 + x + 1] |= 1 << 7;
                     }
                 }
             }
@@ -2962,20 +2991,44 @@ impl Body {
         let (mut sharp, mut flat): (Vec<V>, Vec<V>) = (Vec::new(), Vec::new());
         let mut max_r2 = 0.0f32;
         for y in 0..vy {
-            let py = y as f32 - b.com[1];
-            let py2 = py * py;
+            let py_base = y as f32 - b.com[1];
             let vy_off = y * v_layer;
             for z in 0..vz {
-                let pz = z as f32 - b.com[2];
-                let pyz2 = py2 + pz * pz;
+                let pz_base = z as f32 - b.com[2];
                 let vr_off = vy_off + z * vx;
                 for x in 0..vx {
-                    let n = corners[vr_off + x];
-                    if n == 0 || n == 8 {
+                    let mask = corners[vr_off + x];
+                    if mask == 0 || mask == 0xFF {
                         continue;
                     }
-                    let px = x as f32 - b.com[0];
-                    let r2 = pyz2 + px * px;
+                    let n = mask.count_ones();
+                    let dx = (mask & 0b0101_0101).count_ones() as i32 - (mask & 0b1010_1010).count_ones() as i32;
+                    let dy = (mask & 0b0011_0011).count_ones() as i32 - (mask & 0b1100_1100).count_ones() as i32;
+                    let dz = (mask & 0b0000_1111).count_ones() as i32 - (mask & 0b1111_0000).count_ones() as i32;
+                    // Pick an actual solid octant at this corner aligned with `(dx, dy, dz)` so every point lies
+                    // strictly inside a solid cell of the body and at least `CORNER_INSET` from all three integer
+                    // grid planes (even on flat faces or saddles where `dx`, `dy`, or `dz` is 0).
+                    let (mut best_score, mut best_com, mut ix, mut iy, mut iz) = (i32::MIN, f32::NEG_INFINITY, 1i32, 1i32, 1i32);
+                    let to_com = [b.com[0] - x as f32, b.com[1] - y as f32, b.com[2] - z as f32];
+                    for oct in 0..8u8 {
+                        if (mask & (1 << oct)) == 0 {
+                            continue;
+                        }
+                        let sx_o = if oct & 1 == 0 { 1 } else { -1 };
+                        let sy_o = if oct & 2 == 0 { 1 } else { -1 };
+                        let sz_o = if oct & 4 == 0 { 1 } else { -1 };
+                        let score = sx_o * dx + sy_o * dy + sz_o * dz;
+                        let com_align = (sx_o as f32) * to_com[0] + (sy_o as f32) * to_com[1] + (sz_o as f32) * to_com[2];
+                        if score > best_score || (score == best_score && com_align > best_com) {
+                            best_score = score;
+                            best_com = com_align;
+                            (ix, iy, iz) = (sx_o, sy_o, sz_o);
+                        }
+                    }
+                    let px = x as f32 - b.com[0] + (ix as f32) * CORNER_INSET;
+                    let py = py_base + (iy as f32) * CORNER_INSET;
+                    let pz = pz_base + (iz as f32) * CORNER_INSET;
+                    let r2 = px * px + py * py + pz * pz;
                     if r2 > max_r2 {
                         max_r2 = r2;
                     }
@@ -3746,6 +3799,9 @@ pub struct Bodies {
     /// While one cut is under way (`cleave_wedge`): every body it has cut or made, none of which is retired to make
     /// room for another (`retire_oldest_debris_but`). Each body's own cut spared only its own pieces (#332).
     cutting: Option<Vec<u32>>,
+    /// Opt-out for the few tests that explicitly set and assert the origin itself (#350).
+    #[cfg(test)]
+    no_probe_shift: bool,
 }
 
 /// A wide box that is to be asked what stands in it (`Bodies::far`): its low corner, how many seconds it still
@@ -3792,11 +3848,12 @@ struct TallFar {
 
 impl Bodies {
     pub fn new() -> Self {
+        let fixed = cfg!(test) && std::env::var_os("ORIGIN_HELD").is_some();
         Bodies {
             ground: Ground::new(),
-            origin: Origin::default(),
+            origin: if fixed { Origin::default() } else { probe_shift(Origin::default()) },
             stepping: false,
-            fixed: cfg!(test) && std::env::var_os("ORIGIN_HELD").is_some(),
+            fixed,
             list: Vec::new(),
             next: 1,
             out: Vec::new(),
@@ -3862,7 +3919,18 @@ impl Bodies {
             max_bodies: 320,
             max_fires: crate::fire::MOST,
             cutting: None,
+            #[cfg(test)]
+            no_probe_shift: false,
         }
+    }
+
+    /// Test-only constructor for tests that explicitly set or assert `origin` itself and therefore opt out of `PROBE_SHIFT` (#350).
+    #[cfg(test)]
+    pub(crate) fn with_unshifted_origin() -> Self {
+        let mut b = Self::new();
+        b.no_probe_shift = true;
+        b.origin = Origin::default();
+        b
     }
 
     /// Sets the explicit device tier, sector cache budget, loose body cap, and static fire cap (#255).
@@ -4125,6 +4193,11 @@ impl Bodies {
     /// nothing of a place that ends nearer the origin than it began. What sleeps far off is left as coarse as an
     /// `f32` holds it out there, and is no coarser for being counted from somewhere else again.
     pub fn recentre_on(&mut self, to: Origin) {
+        #[cfg(test)]
+        let skip_shift = self.fixed || self.no_probe_shift;
+        #[cfg(not(test))]
+        let skip_shift = self.fixed;
+        let to = if skip_shift { to } else { probe_shift(to) };
         let (dx, dz) = (to.x as f64 - self.origin.x as f64, to.z as f64 - self.origin.z as f64);
         if (dx == 0.0 && dz == 0.0) || self.stepping {
             return;
@@ -6080,6 +6153,9 @@ impl Bodies {
     ) -> usize {
         let mut keys: Vec<[i32; 3]> = lumps.keys().copied().collect();
         keys.sort_unstable();
+        if !keys.is_empty() {
+            self.aim(at);
+        }
         let body_cap = self.body_limit();
         let small_cap = self.debris_small_limit();
         let mut made = 0;
@@ -7720,8 +7796,9 @@ impl Bodies {
         }
         // (as cells of the world, from here on)
         let (lo, hi) = (self.origin.out(lo.map(|v| (v + 0.01).floor() as i32)), self.origin.out(hi.map(|v| (v - 0.01).ceil() as i32)));
-        // A big piece of masonry that has stopped is no one stiff thing: see `sitting`.
-        let stays = if body.broken == 0 && body.count >= BREAKS && brittle(body.stuff) { Some(self.sitting(&body, lo, hi)) } else { None };
+        // A big piece of masonry (or a whole multi-storey structure that happens to be slightly more wood than plaster)
+        // that has stopped is no one stiff thing: see `sitting`.
+        let stays = if body.broken == 0 && body.count >= BREAKS && (brittle(body.stuff) || body.count >= 16_000) { Some(self.sitting(&body, lo, hi)) } else { None };
         let across = (hi[0] - lo[0]) as usize;
         let deep = (hi[2] - lo[2]) as usize;
         if !square && pours(body.stuff) {
@@ -9425,11 +9502,12 @@ mod tests {
 
     /// How far a block in the air goes along x and z in one second of steps, let go at `low` going `speed` along both.
     fn flown(low: [i32; 3], speed: f32) -> [f64; 2] {
-        let mut bodies = Bodies::new();
+        // Explicitly sets/tests automatic origin centering itself (#350).
+        let mut bodies = Bodies::with_unshifted_origin();
         // Free whatever `ORIGIN_HELD` says: this is about where it goes.
         bodies.fixed = false;
         let size = [2, 2, 2];
-        let mut body = Body::new(1, block(size, kind(CONCRETE, OWN)), size, low);
+        let mut body = Body::new(1, block(size, kind(CONCRETE, OWN)), size, low).seat(bodies.origin);
         body.vel = [speed, 0.0, speed];
         bodies.list.push(body);
         let from = place(&bodies, 1);
@@ -9478,7 +9556,8 @@ mod tests {
         let g = city::ground(sf[0], sf[1]);
         // Struck as a blow knocks someone down, and as a blade cuts a limb off.
         for (impulse, cut) in [([900.0, 500.0, 300.0], 0.0), ([700.0, 400.0, -300.0], 400.0)] {
-            let mut bodies = Bodies::new();
+            // Explicitly sets/tests automatic origin centering itself (#350).
+            let mut bodies = Bodies::with_unshifted_origin();
             // Free whatever `ORIGIN_HELD` says: this is about where it goes.
             bodies.fixed = false;
             let limp = bodies.ragdoll_spawn([sf[0] as f32, (g + 1) as f32, sf[1] as f32], 0.0);
@@ -9745,7 +9824,8 @@ mod tests {
     fn a_scene_goes_the_same_wherever_places_are_counted_from() {
         let scene = |free: bool, hops: bool| {
             let ground = city::ground(X, Z);
-            let mut bodies = Bodies::new();
+            // Explicitly sets/tests Origin::default() vs free vs hopped origins itself (#350).
+            let mut bodies = Bodies::with_unshifted_origin();
             bodies.fixed = !free;
             // The car first: with the origin free it is born with nothing awake, and places are counted from it.
             bodies.next = 4;
@@ -9897,7 +9977,7 @@ mod tests {
         let ground = city::ground(X, z);
         let mut bodies = Bodies::new();
         let size = [8, 4, 6];
-        bodies.list.push(Body::new(1, block(size, kind(CONCRETE, OWN)), size, [X, ground + 40, z]));
+        bodies.list.push(Body::new(1, block(size, kind(CONCRETE, OWN)), size, [X, ground + 40, z]).seat(bodies.origin));
         let put = run(&mut bodies, 6.0);
         assert!(bodies.list.is_empty(), "the block did not come to rest in six seconds");
         let cells: i32 = put.iter().map(|r| r.x1 - r.x0).sum();
@@ -9956,7 +10036,7 @@ mod tests {
         let ground = city::ground(X, Z);
         let mut bodies = Bodies::new();
         let size = [60, 30, 6];
-        let mut wall = Body::new(1, block(size, kind(BRICK, OWN)), size, [X - 30, ground + 1, Z]);
+        let mut wall = Body::new(1, block(size, kind(BRICK, OWN)), size, [X - 30, ground + 1, Z]).seat(bodies.origin);
         // Turned about its length, and a little about the way up, with its lowest corner on the street.
         let (a, b) = (0.3f32, 0.1f32);
         wall.rot = [a.sin(), b.sin(), 0.0, a.cos() * b.cos()];
@@ -10043,8 +10123,8 @@ mod tests {
         let ground = city::ground(X, Z);
         let mut bodies = Bodies::new();
         let size = [10, 4, 10];
-        bodies.list.push(Body::new(1, block(size, kind(CONCRETE, OWN)), size, [X, ground + 2, Z]));
-        bodies.list.push(Body::new(2, block(size, kind(BRICK, OWN)), size, [X + 2, ground + 30, Z + 1]));
+        bodies.list.push(Body::new(1, block(size, kind(CONCRETE, OWN)), size, [X, ground + 2, Z]).seat(bodies.origin));
+        bodies.list.push(Body::new(2, block(size, kind(BRICK, OWN)), size, [X + 2, ground + 30, Z + 1]).seat(bodies.origin));
         let put = run(&mut bodies, 8.0);
         assert!(bodies.list.is_empty(), "the blocks did not come to rest in eight seconds: {:?}", bodies.list.iter().map(|b| (b.id, b.pos, b.vel, b.spin, b.rot, b.apart, b.still)).collect::<Vec<_>>());
         let cells: i32 = put.iter().map(|r| r.x1 - r.x0).sum();
@@ -10192,6 +10272,59 @@ mod tests {
         // Its front and back walls stay: the neighbours' walls hold them, within three metres either side.
         assert!(after[0] * 2 < before[0], "of {} cells built over the charged house's ground floor {} still are", before[0], after[0]);
         assert!(after[1] * 100 > before[1] * 97, "of {} cells built over the ground floor two doors off {} still are", before[1], after[1]);
+    }
+
+    /// #350: newly released bodies adjacent to standing walls must not flip `floor(pos + r)` into the standing wall
+    /// across shifted origins, exact depth ties in `way_back`/`keep` must break deterministically, and a whole-building
+    /// wood-framed slab resting over an empty gap must break via `sitting()` rather than freezing in mid-air.
+    #[test]
+    fn fresh_body_contacts_and_large_wood_slab_are_origin_invariant() {
+        let ground = city::ground(X, Z);
+        let base_y = ground + 20;
+        let run_step0 = |ox: i32, oz: i32| {
+            let mut bodies = Bodies::with_unshifted_origin();
+            bodies.fixed = true;
+            bodies.recentre_on(Origin { x: X + ox, z: Z + oz });
+            // Standing wall flush against `z = Z - 1` right next to the newly cut body `[X..X+10, base_y..base_y+12, Z..Z+10]`.
+            let wall: Vec<Run> = (base_y - 4..base_y + 16)
+                .map(|y| Run { x0: X - 2, x1: X + 12, y, z: Z - 1, kind: kind(CONCRETE, OWN) })
+                .collect();
+            bodies.ground.push(Edit::Runs(wall), false, None);
+            // Non-symmetric L-shaped body so `b.com` is non-integer (triggering exact-integer `born + com - com` ULP flips
+            // if corners are not inset into their solid octant).
+            let size = [10, 12, 10];
+            let mut cells = vec![0 as Kind; size[0] * size[1] * size[2]];
+            for y in 0..size[1] {
+                for z in 0..size[2] {
+                    for x in 0..size[0] {
+                        if x < 7 || z < 6 {
+                            cells[x + size[0] * (z + size[2] * y)] = kind(BRICK, OWN);
+                        }
+                    }
+                }
+            }
+            let body = Body::new(1, cells, size, [X, base_y, Z]).seat(bodies.origin);
+            bodies.list.push(body);
+            let mut rb = 16usize;
+            bodies.step(STEP, &mut rb);
+            (bodies.touches.len(), bodies.place_of(&bodies.list[0]), bodies.list[0].vel)
+        };
+        let (t0, p0, v0) = run_step0(0, 0);
+        assert_eq!(t0, 0, "freshly cut body adjacent to a standing wall must not snag it on step 0");
+        for (ox, oz) in [(36, -23), (37, -23), (38, -23), (-300, 150)] {
+            let (t, p, v) = run_step0(ox, oz);
+            assert_eq!(t, 0, "shift ({ox},{oz}) snagged adjacent standing wall with {t} step-0 touches");
+            let dp = (0..3).map(|a| (p[a] - p0[a]).abs()).fold(0.0f64, f64::max);
+            let dv = (0..3).map(|a| (v[a] - v0[a]).abs()).fold(0.0f32, f32::max);
+            assert!(dp < 1e-3 && dv < 1e-3, "shift ({ox},{oz}) diverged on step 0: dp={dp} dv={dv}");
+        }
+        // Large wood-framed multi-storey slab (`count >= 16_000`) resting over empty air must drop via `sitting()`.
+        let mut bodies = Bodies::new();
+        let slab_size = [40, 20, 22]; // 17,600 wood cells
+        let slab = Body::new(1, block(slab_size, kind(WOOD, OWN)), slab_size, [X, ground + 60, Z]).seat(bodies.origin);
+        bodies.next = 2;
+        bodies.rest(slab);
+        assert!(!bodies.list.is_empty(), "unsupported 17,600-cell wood-framed building slab must split and fall via sitting()");
     }
 
     #[test]
@@ -10542,7 +10675,7 @@ mod tests {
         let mut bodies = Bodies::new();
         let size = [10, 4, 10];
         for level in 0..3 {
-            let mut b = Body::new(level + 1, block(size, kind(crate::kinds::WOOD, OWN)), size, [X, ground + 1 + level as i32 * 4, Z]);
+            let mut b = Body::new(level + 1, block(size, kind(crate::kinds::WOOD, OWN)), size, [X, ground + 1 + level as i32 * 4, Z]).seat(bodies.origin);
             b.persist_sleep = true;
             bodies.list.push(b);
         }
@@ -10562,6 +10695,7 @@ mod tests {
 
         // Verify 0 velocity/position updates while asleep, even when an unrelated awake body elsewhere forces `step()` to run.
         // Read in the world's cells, and the distant body seated by the origin the stack is counted from (#321).
+        let saved_origin = bodies.origin;
         let saved: Vec<([f64; 3], Q)> = bodies.list.iter().map(|b| (bodies.place_of(b), b.rot)).collect();
         let mut distant = Body::new(99, block([6, 6, 6], kind(crate::kinds::WOOD, OWN)), [6, 6, 6], [X + 400, ground + 80, Z + 400]).seat(bodies.origin);
         distant.persist_sleep = true;
@@ -10573,7 +10707,12 @@ mod tests {
                 assert!(bodies.list[k].asleep, "sleeping stack body {k} must stay asleep");
                 assert_eq!(bodies.list[k].vel, [0.0; 3], "sleeping stack body {k} must have 0 velocity updates");
                 assert_eq!(bodies.list[k].spin, [0.0; 3], "sleeping stack body {k} must have 0 spin updates");
-                assert_eq!(bodies.place_of(&bodies.list[k]), pos, "sleeping stack body {k} must not drift while asleep");
+                let now = bodies.place_of(&bodies.list[k]);
+                if bodies.origin == saved_origin {
+                    assert_eq!(now, pos, "sleeping stack body {k} must not drift while asleep");
+                } else {
+                    assert!((0..3).all(|a| (now[a] - pos[a]).abs() < 1e-4), "sleeping stack body {k} drifted across origin recentre: {now:?} vs {pos:?}");
+                }
                 assert_eq!(bodies.list[k].rot, rot, "sleeping stack body {k} must not rotate while asleep");
             }
         }
@@ -10684,7 +10823,7 @@ mod tests {
 
         // Spawn a wooden door panel beside the post with open air underneath it.
         let door_size = [8, 12, 2];
-        let door = Body::new(1, block(door_size, kind(WOOD, OWN)), door_size, [X + 2, y0 + 2, Z]);
+        let door = Body::new(1, block(door_size, kind(WOOD, OWN)), door_size, [X + 2, y0 + 2, Z]).seat(bodies.origin);
         let initial_y = door.pos[1];
         bodies.list.push(door);
         bodies.next = 2;
@@ -11108,7 +11247,7 @@ mod tests {
         let ground = city::ground(X, Z);
         let mut bodies = Bodies::new();
         let size = [8, 12, 8];
-        bodies.list.push(Body::new(1, block(size, kind(WOOD, OWN)), size, [X, ground + 300, Z]));
+        bodies.list.push(Body::new(1, block(size, kind(WOOD, OWN)), size, [X, ground + 300, Z]).seat(bodies.origin));
         bodies.next = 2;
         let eye = [(X - 30) as f32, (ground + 306) as f32, (Z + 4) as f32];
         let (c, s) = (0.2f32.cos(), 0.2f32.sin());
@@ -11132,14 +11271,17 @@ mod tests {
         let mut id = 1;
         for i in 0..14 {
             for k in 0..12 {
-                bodies.list.push(Body::new(id, block([2, 2, 2], kind(WOOD, OWN)), [2, 2, 2], [X + i * 6, y, Z + k * 6]));
+                bodies.list.push(Body::new(id, block([2, 2, 2], kind(WOOD, OWN)), [2, 2, 2], [X + i * 6, y, Z + k * 6]).seat(bodies.origin));
                 id += 1;
             }
         }
         let center = [X as f32 + 40.0, y as f32, Z as f32 + 33.0];
         assert_eq!(bodies.capture_orbit(center, 10.0, 3), 3, "no more than asked");
         let taken: Vec<u32> = bodies.orbits.iter().map(|o| o.0).collect();
-        let nearest = |b: &Body| dot(sub(b.pos, center), sub(b.pos, center));
+        let nearest = |b: &Body| {
+            let d = sub(bodies.origin.told(b.pos), center);
+            dot(d, d)
+        };
         let worst_taken = taken.iter().map(|t| nearest(bodies.list.iter().find(|b| b.id == *t).unwrap())).fold(0.0, f32::max);
         let closer_left = bodies.list.iter().filter(|b| !taken.contains(&b.id)).any(|b| nearest(b) < worst_taken - 1e-3);
         assert!(!closer_left, "the nearest are taken first");
@@ -11169,15 +11311,16 @@ mod tests {
     fn set_pose_puts_a_body_back_awake_and_lets_go_of_a_hold() {
         let ground = city::ground(X, Z);
         let mut bodies = Bodies::new();
-        bodies.list.push(Body::new(1, block([4, 4, 4], kind(WOOD, OWN)), [4, 4, 4], [X, ground + 100, Z]));
+        bodies.list.push(Body::new(1, block([4, 4, 4], kind(WOOD, OWN)), [4, 4, 4], [X, ground + 100, Z]).seat(bodies.origin));
         bodies.list[0].asleep = true;
-        assert_eq!(bodies.capture_orbit(bodies.list[0].pos, 20.0, 1), 1);
+        let world_pos = bodies.origin.told(bodies.list[0].pos);
+        assert_eq!(bodies.capture_orbit(world_pos, 20.0, 1), 1);
         let to = [X as f32, (ground + 120) as f32, Z as f32];
         let l = (0.7f32 * 0.7 + 1.7 * 1.7).sqrt();
         let q = [0.0, 0.7 / l, 0.0, 1.7 / l];
         assert!(bodies.set_pose(1, to, [0.0, 0.7, 0.0, 1.7], [1.0, 2.0, 3.0], [0.0, 0.5, 0.0]));
         let b = &bodies.list[0];
-        assert_eq!((b.pos, b.vel, b.spin, b.asleep), (to, [1.0, 2.0, 3.0], [0.0, 0.5, 0.0], false));
+        assert_eq!((bodies.origin.told(b.pos), b.vel, b.spin, b.asleep), (to, [1.0, 2.0, 3.0], [0.0, 0.5, 0.0], false));
         assert!(b.rot.iter().zip(q).all(|(a, b)| (a - b).abs() < 1e-5), "its turn is put, made whole: {:?}", b.rot);
         assert_eq!(bodies.captured(), 0, "a body put from outside is let go");
         assert!(!bodies.set_pose(99, to, q, [0.0; 3], [0.0; 3]));
@@ -11474,20 +11617,20 @@ mod tests {
         let mut bodies = Bodies::new();
         bodies.set_budget(Tier::Phone, 16, 4, 1_200);
         let g = crate::city::ground(700, 4070).max(crate::city::SEA);
-        let mk = |id: u32, x: i32| Body::new(id, vec![kind(BRICK, OWN); 8], [2, 2, 2], [x, g + 20, 4070]);
+        let mk = |id: u32, x: i32| Body::new(id, vec![kind(BRICK, OWN); 8], [2, 2, 2], [x, g + 20, 4070]).seat(bodies.origin);
         let b1 = mk(1, 700);
         let b2 = mk(2, 710);
         let b3 = mk(3, 720);
         let b4 = mk(4, 730);
-        let b1_pos = b1.pos;
-        let b2_pos = b2.pos;
-        let b3_pos = b3.pos;
+        let b1_world = bodies.origin.told(b1.pos);
+        let b2_local = b2.pos;
+        let b3_world = bodies.origin.told(b3.pos);
         bodies.list.extend([b1, b2, b3, b4]);
         bodies.next = 5;
         // b1 is held in orbit, b2 is held in a cleave hang, b3 is hinged to the world, b4 is plain loose debris.
-        assert_eq!(bodies.capture_orbit(b1_pos, 4.0, 1), 1, "body 1 captured in orbit");
-        bodies.hangs.push((2, CleaveHang::new(b2_pos, [0.0, 2.0, 0.0], [0.0; 3], [0.0; 3])));
-        let jid = bodies.add_hinge(3, 0, b3_pos, [0.0, 1.0, 0.0], [720, g + 19, 4070]);
+        assert_eq!(bodies.capture_orbit(b1_world, 4.0, 1), 1, "body 1 captured in orbit");
+        bodies.hangs.push((2, CleaveHang::new(b2_local, [0.0, 2.0, 0.0], [0.0; 3], [0.0; 3])));
+        let jid = bodies.add_hinge(3, 0, b3_world, [0.0, 1.0, 0.0], [720, g + 19, 4070]);
         assert!(jid > 0, "hinge joint attached to body 3");
 
         assert!(bodies.retire_oldest_debris(), "should retire the plain loose body (id=4)");
@@ -11615,7 +11758,7 @@ mod tests {
             false,
             None,
         );
-        let body = Body::new(1, vec![kind(BRICK, OWN); 8], [2, 2, 2], body_pos);
+        let body = Body::new(1, vec![kind(BRICK, OWN); 8], [2, 2, 2], body_pos).seat(live.origin);
         live.list.push(body);
         live.ground.pin_body_sectors(&live.list, live.origin);
         assert!(live.ground.solid(body_pos[0], body_pos[1] - 4, body_pos[2]));

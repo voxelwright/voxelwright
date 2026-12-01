@@ -1304,9 +1304,9 @@ mod tests {
         let mut bodies = Bodies::new();
         let size = [10, 10, 10];
         let wood = kind(WOOD, OWN);
-        let crate_body = Body::new(1, hollow_box(size, wood), size, [0, 20, 0]);
+        let crate_body = Body::new(1, hollow_box(size, wood), size, [0, 20, 0]).seat(bodies.origin);
         let initial_count = crate_body.count;
-        let orig_pos = crate_body.pos;
+        let orig_pos = bodies.origin.told(crate_body.pos);
         bodies.next = 2;
         bodies.list.push(crate_body);
 
@@ -1352,15 +1352,16 @@ mod tests {
     #[test]
     fn sphere_carve_destroying_small_body_sets_destroyed_and_emits_gone() {
         let mut bodies = Bodies::new();
-        let small = Body::new(1, solid_box([3, 3, 3], kind(BRICK, OWN)), [3, 3, 3], [10, 10, 10]);
-        let center = small.pos;
+        let small = Body::new(1, solid_box([3, 3, 3], kind(BRICK, OWN)), [3, 3, 3], [10, 10, 10]).seat(bodies.origin);
+        let center = bodies.origin.told(small.pos);
         bodies.next = 2;
         bodies.list.push(small);
 
         // Direct API check on a clone-like fresh body.
         let mut direct = Body::new(9, solid_box([3, 3, 3], kind(BRICK, OWN)), [3, 3, 3], [10, 10, 10]);
+        let direct_pos = direct.pos;
         let mut next_id = 10;
-        let report = carve_sphere(&mut direct, center, 5.0, &mut next_id);
+        let report = carve_sphere(&mut direct, direct_pos, 5.0, &mut next_id);
         assert!(report.destroyed);
         assert_eq!(report.removed, 27);
         assert!(report.split_bodies.is_empty());

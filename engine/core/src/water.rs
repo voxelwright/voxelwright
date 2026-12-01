@@ -89,6 +89,7 @@ fn invert_sym_3x3(m: &[[f32; 3]; 3]) -> [[f32; 3]; 3] {
 
 #[inline]
 fn v_add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { [a[0] + b[0], a[1] + b[1], a[2] + b[2]] }
+#[cfg(test)]
 #[inline]
 fn v_sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
 #[inline]

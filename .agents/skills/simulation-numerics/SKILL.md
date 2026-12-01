@@ -52,23 +52,13 @@ for coupled dynamics.
   | Contact slop (`bodies.rs`) | `0.05` cells | `5 mm` |
 
 - **Where the clocks and steppers live.**
-  - `engine/core/src/bodies.rs`: `Bodies::advance(dt)` accumulates into `self.owed`, clamped to `STEP * most`, where
-    `most = STEPS` (`3.0` → 25 ms max) when more than `MANY` (`48`) bodies are awake, else `FEW_STEPS` (`12.0` →
-    100 ms max). `Bodies::step(STEP, ...)` runs semi-implicit Euler, 8 PGS contact rounds, positional ease, and
-    `joints.rs` TGS-Soft/XPBD passes.
+  - `engine/core/src/bodies.rs`: `Bodies::advance(dt)` is the single owner of the step cap: it guards non-finite/negative `dt`, delegates `dt == 0` to `Bodies::flush()` (`bodies_flush`, emitting pending poses/events without pumping queues), caps `world_dt = dt.min(STEP * most)` (`most = STEPS = 3` → 25 ms when `> MANY = 48` awake, else `FEW_STEPS = 12` → 100 ms), and feeds that same `world_dt` to every coupled subsystem (rigid bodies at `STEP = 1/120 s`, 60 Hz `QUEUE_TICK` queue budgets, ragdolls, ballistics, beams, fire, and water). `Bodies::step(STEP, ...)` runs semi-implicit Euler, 8 PGS contact rounds, positional ease, and `joints.rs` TGS-Soft/XPBD passes.
   - `engine/core/src/joints.rs`: Erin Catto TGS-Soft (`Softness::coeffs`, with `Softness::RIGID` at 50 Hz,
     `CABLE` at 40 Hz and `MOTOR` at 8 Hz, all ζ = 1) and XPBD position projection. Contacts are not soft:
     `engine/core/src/solver.rs` holds only the warm-start cache (`ManifoldCache`). `joints::quat_integrate` uses exact SO(3) `exp` when `|ω|·dt ≥ 1e-6`.
-  - `engine/core/src/ragdoll.rs`: `Ragdoll::step` and `DetachedLimb::step` run XPBD with
-    `((dt * 240.0).ceil()).clamp(2, 8)` substeps (`≥ 240 Hz`) and derive velocity from `(pos - prev_pos) / h`.
-  - `engine/core/src/water.rs`, `engine/core/src/fire.rs`, `engine/core/src/beams.rs`: water and fire keep fixed
-    accumulators (`water.owed`, `fire.owed`); `ThermalMap::cool(dt)` uses rational decay `1 / (1 + r·dt)`.
-  - **Callers:** Single-player `engine/page/main.ts` clamps `gap = Math.max(0, now - last)` and `dt = Math.min(0.1, gap / 1000)` via `stepFrameClock` (`engine/page/steer.ts`), accumulates
-    `owed = Math.min(owed + dt, 0.1)` in `fallOn`, posts `{ tick: owed * tempo.rate * spellRate }` to Web Worker
-    `engine/page/mover.ts` (`core.bodies_advance`), and extrapolates poses on the main thread with `drawAhead` / `extrapolatePose` (`engine/page/told.ts`:
-    `AHEAD_MOST = 0.1`, `AHEAD_SPEED = 2000`, `AHEAD_K_MOST = 2`, `AHEAD_MIN_TOOK = 4e-3`). Multiplayer host `engine/world.mjs` runs `core.wasm` in Node on a
-    16 ms `setInterval` with `dt = Math.min(0.1, (now - last) / 1000)` and broadcasts authoritative poses and edits;
-    sector workers (`engine/page/worker.ts`) and `main.ts` run the same `core.wasm` for procedural world + edits.
+  - `engine/core/src/ragdoll.rs`: `Ragdoll::step` and `DetachedLimb::step` run fixed-step XPBD accumulators at `RAGDOLL_STEP = 1/240 s` (`Bodies::step_ragdolls` drives all ragdolls in lockstep 240 Hz substeps and runs inter-ragdoll collisions/sleep/retire every 4th substep = 60 Hz), deriving velocity from `(pos - prev_pos) / h` and re-clamping after world-contact impulses.
+  - `engine/core/src/water.rs`, `engine/core/src/fire.rs`, `engine/core/src/beams.rs`: water and fire keep fixed accumulators (`water.owed` capped at `6 * TICK = 100 ms`, `fire.owed`) and guard non-finite/non-positive `dt`; `compute_buoyancy` builds a sampled 3×3 local inertia tensor and `Bodies::step` applies angular water drag with an implicit Rayleigh factor `p / (p + q)` against real inertia; `ThermalMap::cool(dt)` uses rational decay `1 / (1 + r·dt)`.
+  - **Callers:** Single-player `engine/page/main.ts` clamps `gap = Math.max(0, now - last)` and `dt = Math.min(0.1, gap / 1000)` via `stepFrameClock` (`engine/page/steer.ts`), accumulates `owed = Math.min(owed + dt, 1.0)` in `fallOn` (leaving the step cap to `Bodies::advance` after scaling by `tempo.rate * spellRate`), posts `{ tick: owed * tempo.rate * spellRate }` to Web Worker `engine/page/mover.ts` (which calls `bodies_advance(dt)` for `dt > 0` and `bodies_flush()` for `dt == 0`), and extrapolates poses on the main thread with `drawAhead` / `extrapolatePose` (`engine/page/told.ts`: `AHEAD_MOST = 0.1`, `AHEAD_SPEED = 2000`, `AHEAD_K_MOST = 2`, `AHEAD_MIN_TOOK = 4e-3`). Multiplayer host `engine/world.mjs` runs the core Wasm in Node on a 16 ms `setInterval` with unclamped `dt = Math.max(0, (now - last) / 1000)` scaled by `body.rate` into `core.bodies_advance` (and calls `core.bodies_flush()` for zero-time flushes) and broadcasts authoritative poses and edits; sector workers (`engine/page/worker.ts`) and `main.ts` run the same core Wasm for procedural world + edits.
 - **Build and determinism baseline.** `engine/core/.cargo/config.toml` builds `wasm32-unknown-unknown` with
   `+simd128,+bulk-memory` (no `+relaxed-simd`). `engine/core/Cargo.toml` sets `opt-level = 3`, `lto = true`,
   `codegen-units = 1`, `panic = "abort"`. `engine/core/src/hash.rs` provides integer hashes and add/multiply smooth
