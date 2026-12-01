@@ -1468,9 +1468,11 @@ pub struct Joint {
     pub id: u32,
     pub body_a: u32,
     pub body_b: u32,
-    /// Anchor offset in body A's local frame (or world coordinates when `body_a == 0`).
+    /// Anchor offset in body A's local frame (or, when `body_a == 0`, a place in the frame the solver bodies'
+    /// positions are in: bodies.rs counts both from its `Origin`).
     pub local_a: [f32; 3],
-    /// Anchor offset in body B's local frame (or world coordinates when `body_b == 0`).
+    /// Anchor offset in body B's local frame (or, when `body_b == 0`, a place in the frame the solver bodies'
+    /// positions are in: bodies.rs counts both from its `Origin`).
     pub local_b: [f32; 3],
     /// Optional voxel backing for endpoint A.
     pub anchor_a: VoxelAnchor,
@@ -1781,6 +1783,19 @@ impl JointSet {
 
     pub fn joints(&self) -> &[Joint] {
         &self.joints
+    }
+
+    /// Calls `f` on every anchor that is a place and not an offset in a body: an end held by the static world (`0`).
+    /// For whoever counts places from somewhere else (bodies.rs `Origin`).
+    pub fn each_hold_on_the_world(&mut self, mut f: impl FnMut(&mut [f32; 3])) {
+        for j in &mut self.joints {
+            if j.body_a == 0 {
+                f(&mut j.local_a);
+            }
+            if j.body_b == 0 {
+                f(&mut j.local_b);
+            }
+        }
     }
 
     pub fn active_count(&self) -> usize {

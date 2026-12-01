@@ -633,11 +633,11 @@ impl Live {
 
     /// Effective surface grip multiplier: 1.0 dry asphalt/paved, 0.78 wet rain, 0.64 off-road grass/earth/sand.
     /// Uses fast O(1) `city::top` cached per 4-cell tile (never sector-building `Ground::kind`), or an explicit override.
-    fn surface_factor(&mut self, b: &Body) -> f32 {
+    fn surface_factor(&mut self, b: &Body, o: Origin) -> f32 {
         if self.surface_grip > 0.0 {
             return self.surface_grip.clamp(0.3, 1.5);
         }
-        let (ix, iz) = (b.pos[0].floor() as i32, b.pos[2].floor() as i32);
+        let [ix, _, iz] = o.cell(b.pos);
         let cell = [ix >> 2, iz >> 2];
         if cell != self.surf_cell {
             self.surf_cell = cell;
@@ -690,12 +690,12 @@ fn kick(b: &mut Body, r: V, j: V) {
 }
 
 /// How far along a line from `p` the standing world begins, within `reach`: none if it does not.
-pub(super) fn ray(ground: &mut Ground, p: V, way: V, reach: f32) -> Option<f32> {
+pub(super) fn ray(ground: &mut Ground, o: Origin, p: V, way: V, reach: f32) -> Option<f32> {
     let steps = (reach * 4.0).ceil() as i32;
     for k in 0..=steps {
         let s = (k as f32 * 0.25).min(reach);
         let q = add(p, scale(way, s));
-        let cell = [q[0].floor() as i32, q[1].floor() as i32, q[2].floor() as i32];
+        let cell = o.cell(q);
         if ground.solid(cell[0], cell[1], cell[2]) {
             // Going mostly down, it is the top of that cell that was met, wherever between two tries.
             if way[1] < -0.5 && k > 0 {
@@ -713,7 +713,7 @@ pub(super) fn ray(ground: &mut Ground, p: V, way: V, reach: f32) -> Option<f32> 
 impl Live {
     /// One step of the motor on its body: the feet carry and grip, it is driven as it was told, kept upright if it
     /// is that sort of thing, and held in the air if it flies.
-    fn step(&mut self, b: &mut Body, ground: &mut Ground, h: f32) {
+    fn step(&mut self, b: &mut Body, ground: &mut Ground, o: Origin, h: f32) {
         // What it found last step turns its frame a quarter turn about its own right: a face ahead becomes its
         // floor, or the face round the edge it walked over does. Long with no floor, it is as it was set again.
         let round = self.turning < 0;
@@ -729,7 +729,7 @@ impl Live {
         } else if self.cling && self.lost > 0.6 && self.frame != self.base {
             self.frame = self.base;
         }
-        let Some(q) = self.frame else { return self.inner(b, ground, h, None) };
+        let Some(q) = self.frame else { return self.inner(b, ground, o, h, None) };
         // The world's pull (which the solver gives everything after this) is taken off, and its own is given in its
         // own frame: there the body's speed, spin and turn are as if its down were the world's.
         let back = [-q[0], -q[1], -q[2], q[3]];
@@ -744,11 +744,11 @@ impl Live {
             let on = dot(b.vel, ahead);
             b.vel = add(b.vel, scale(ahead, (self.top * 0.4 - on).max(0.0)));
         }
-        self.inner(b, ground, h, Some(q));
+        self.inner(b, ground, o, h, Some(q));
         (b.vel, b.spin, b.rot) = (turn(q, b.vel), turn(q, b.spin), qmul(q, b.rot));
     }
 
-    fn inner(&mut self, b: &mut Body, ground: &mut Ground, h: f32, frame: Option<Q>) {
+    fn inner(&mut self, b: &mut Body, ground: &mut Ground, o: Origin, h: f32, frame: Option<Q>) {
         // Out of its own frame into the world's: for where a ray starts and which way it goes.
         let w = |v: V| frame.map_or(v, |q| turn(q, v));
         self.heard += h;
@@ -800,7 +800,7 @@ impl Live {
         // For what rolls and does not fly, `rise > 0` is the handbrake (Space / touch Drift): unlocks the rear to drift.
         let handbrake = if rolling && !flies { rise.clamp(0.0, 1.0) } else { 0.0 };
         let boost_req = rolling && !flies && told && self.boost_ask;
-        let surf = if rolling { self.surface_factor(b) } else { 1.0 };
+        let surf = if rolling { self.surface_factor(b, o) } else { 1.0 };
         // Handling archetypes derived from motor stats: high-speed sports cars get sharper turn-in & playful
         // power-oversteer; heavy long-wheelbase buses/trucks get planted low-roll weight & stronger momentum.
         let sport = if rolling {
@@ -920,7 +920,7 @@ impl Live {
                 continue;
             }
             let r = turn(b.rot, sub(foot.at, b.com));
-            let far = ray(ground, add(b.pos, w(r)), w(down), foot.reach);
+            let far = ray(ground, o, add(b.pos, w(r)), w(down), foot.reach);
             let Some(far) = far else {
                 foot.pressed += (0.0 - foot.pressed) * (h * 30.0).min(1.0);
                 foot.road = f32::NAN;
@@ -1223,7 +1223,7 @@ impl Live {
                 // The ground under its middle, or under its bow if that is nearer: a long hull met a rising beach with
                 // its bow while its middle was still well clear, and dug in.
                 let bow = add(b.pos, w(scale([self.heading.cos(), 0.0, self.heading.sin()], b.radius * 0.7 * if go < 0.0 { -1.0 } else { 1.0 })));
-                let land = match (ray(ground, b.pos, w([0.0, -1.0, 0.0]), reach), ray(ground, bow, w([0.0, -1.0, 0.0]), reach)) { (Some(m), Some(f)) => Some(m.min(f)), (m, f) => m.or(f) };
+                let land = match (ray(ground, o, b.pos, w([0.0, -1.0, 0.0]), reach), ray(ground, o, bow, w([0.0, -1.0, 0.0]), reach)) { (Some(m), Some(f)) => Some(m.min(f)), (m, f) => m.or(f) };
                 let far = if frame.is_none() && sea >= 0.0 && sea <= reach { Some(land.map_or(sea, |l| l.min(sea))) } else { land };
                 if let Some(far) = far {
                     climb = ((self.hover + under - far) * 4.0).clamp(-fastest, fastest);
@@ -1247,7 +1247,7 @@ impl Live {
         if legs && self.climb > 0.0 && go > 0.0 && !(flies && self.aloft) {
             let reach = b.radius.min(4.0) + 2.5;
             let low = add(b.pos, w(scale(down, b.com[1] + 2.0)));
-            let wall = ray(ground, b.pos, w(ahead), reach).is_some() || ray(ground, low, w(ahead), reach).is_some();
+            let wall = ray(ground, o, b.pos, w(ahead), reach).is_some() || ray(ground, o, low, w(ahead), reach).is_some();
             if self.on > 0 && self.climbing.is_none_or(|from| b.pos[1] < from) {
                 self.climbing = Some(b.pos[1]);
             }
@@ -1271,9 +1271,9 @@ impl Live {
         if legs && self.cling && go > 0.0 && !(flies && self.aloft) {
             let under = b.com[1] + 4.0;
             let reach = b.radius.min(4.0) + 1.5;
-            if self.on > 0 && ray(ground, b.pos, w(ahead), reach).is_some() {
+            if self.on > 0 && ray(ground, o, b.pos, w(ahead), reach).is_some() {
                 self.turning = 1;
-            } else if ray(ground, b.pos, w(ahead), reach + 4.0).is_none() && ray(ground, add(b.pos, w([0.0, -under + 3.0, 0.0])), w(ahead), reach + 1.0).is_some() {
+            } else if ray(ground, o, b.pos, w(ahead), reach + 4.0).is_none() && ray(ground, o, add(b.pos, w([0.0, -under + 3.0, 0.0])), w(ahead), reach + 1.0).is_some() {
                 // Something in its way that is lower than its middle (a sill, a lintel, a kerb too high to step):
                 // it goes over it, as one who climbs goes up a wall, and its floor stays its floor.
                 // Up no faster than it needs and on at its pace: thrown up off a wall it lost the wall and fell.
@@ -1282,7 +1282,7 @@ impl Live {
                 self.lost = 0.0;
             } else if self.on == 0 && (0.0..0.25).contains(&self.lost) {
                 let from = add(b.pos, w(add(scale(ahead, 5.0), [0.0, -under - 2.0, 0.0])));
-                if ray(ground, from, w(scale(ahead, -1.0)), 9.0).is_some_and(|far| far > 0.0) {
+                if ray(ground, o, from, w(scale(ahead, -1.0)), 9.0).is_some_and(|far| far > 0.0) {
                     self.turning = -1;
                 }
             }
@@ -1345,7 +1345,7 @@ impl Bodies {
                 continue;
             }
             let Some(mut live) = self.list[i].live.take() else { continue };
-            live.step(&mut self.list[i], &mut self.ground, h);
+            live.step(&mut self.list[i], &mut self.ground, self.origin, h);
             live.was = self.list[i].vel;
             self.list[i].live = Some(live);
         }
@@ -1368,8 +1368,9 @@ impl Bodies {
 
     /// Wakes every sleeper whose reach touches a box of the world that has changed.
     pub(super) fn stir(&mut self, lo: [i32; 3], hi: [i32; 3]) {
+        let (lo, hi) = (self.origin.corner(lo), self.origin.corner(hi));
         for b in &mut self.list {
-            if b.asleep && (0..3).all(|a| b.pos[a] + b.radius + 2.0 >= lo[a] as f32 && b.pos[a] - b.radius - 2.0 <= hi[a] as f32) {
+            if b.asleep && (0..3).all(|a| b.pos[a] + b.radius + 2.0 >= lo[a] && b.pos[a] - b.radius - 2.0 <= hi[a]) {
                 b.asleep = false;
             }
         }
@@ -1383,7 +1384,7 @@ impl Bodies {
 
     /// A blast's push on the living things near it: thrown as what it loosens is, and one that it reaches is broken.
     pub(super) fn shove(&mut self, at: [i32; 3], radius: i32) {
-        let centre = [at[0] as f32, at[1] as f32, at[2] as f32];
+        let centre = self.origin.corner(at);
         let r = radius as f32;
         for b in &mut self.list {
             let away = sub(b.pos, centre);
@@ -1411,6 +1412,7 @@ impl Bodies {
         if cells.len() != size[0] * size[1] * size[2] || cells.iter().all(|&k| k == 0) || size.iter().any(|&s| s > 96) {
             return 0;
         }
+        self.aim(low);
         if take {
             let mut runs: Vec<Run> = Vec::new();
             for y in 0..size[1] {
@@ -1428,7 +1430,7 @@ impl Bodies {
             }
             self.change(runs);
         }
-        let mut body = Body::new(self.next, cells, size, low);
+        let mut body = Body::new(self.next, cells, size, low).seat(self.origin);
         self.next += 1;
         let mut live = Live::new();
         live.heading = 0.0;
@@ -1535,7 +1537,7 @@ impl Bodies {
             src.born[1] + lo[1] as i32,
             src.born[2] + lo[2] as i32,
         ];
-        let mut body = Body::new(self.next, grid, size, born);
+        let mut body = Body::new(self.next, grid, size, born).seat(self.origin);
         self.next += 1;
         body.pos = part.world_pos;
         body.rot = part.rot;
@@ -1594,6 +1596,7 @@ impl Bodies {
         if !(long > 0.5 && long < 2.0) || pos.iter().any(|v| !v.is_finite()) {
             return false;
         }
+        let pos = self.origin.heard(pos);
         let Some(b) = self.living(id) else { return false };
         (b.pos, b.rot, b.vel, b.spin, b.asleep) = (pos, rot.map(|v| v / long), [0.0; 3], [0.0; 3], false);
         if b.live.as_ref().unwrap().ghost {
@@ -1627,7 +1630,8 @@ impl Bodies {
         if size.iter().any(|&s| s == 0 || s > 32) {
             return 0;
         }
-        let mut body = Body::new(self.next, vec![crate::kinds::kind(crate::kinds::WOOD, crate::kinds::OWN); size[0] * size[1] * size[2]], size, low);
+        self.aim(low);
+        let mut body = Body::new(self.next, vec![crate::kinds::kind(crate::kinds::WOOD, crate::kinds::OWN); size[0] * size[1] * size[2]], size, low).seat(self.origin);
         self.next += 1;
         let mut live = Live::new();
         live.figure = true;
@@ -1647,7 +1651,8 @@ impl Bodies {
         if size.iter().any(|&s| s == 0 || s > 32) {
             return 0;
         }
-        let mut body = Body::new(self.next, vec![crate::kinds::kind(crate::kinds::WOOD, crate::kinds::OWN); size[0] * size[1] * size[2]], size, low);
+        self.aim(low);
+        let mut body = Body::new(self.next, vec![crate::kinds::kind(crate::kinds::WOOD, crate::kinds::OWN); size[0] * size[1] * size[2]], size, low).seat(self.origin);
         self.next += 1;
         let mut live = Live::new();
         (live.figure, live.ghost) = (true, true);
@@ -1803,7 +1808,8 @@ impl Bodies {
     /// The cell of the standing world that a touch at `p`, pushed out along `n`, was against: a little back into
     /// it, for the touch has been eased out by now, and not far, for a thin wall is soon passed.
     pub(super) fn met(&mut self, p: V, n: V) -> Option<[i32; 3]> {
-        [0.3, 0.0, 0.6, 1.0].into_iter().map(|deep| sub(p, scale(n, deep)).map(|v| v.floor() as i32)).find(|c| self.ground.solid(c[0], c[1], c[2]))
+        let o = self.origin;
+        [0.3, 0.0, 0.6, 1.0].into_iter().map(|deep| o.cell(sub(p, scale(n, deep)))).find(|c| self.ground.solid(c[0], c[1], c[2]))
     }
 
     /// Marks the meetings of this step that a thing was in as ones that broke something.
@@ -1848,7 +1854,8 @@ impl Bodies {
         let mut struck = std::mem::take(&mut self.struck);
         struck.sort_unstable_by(|x, y| y.push.total_cmp(&x.push));
         for s in struck.iter().take(STRUCK_MOST) {
-            self.record(STRUCK, &[s.a, s.b, s.at[0].to_bits(), s.at[1].to_bits(), s.at[2].to_bits(), s.speed.to_bits(), s.push.to_bits(), s.kinds[0] as u32, s.kinds[1] as u32, s.flags]);
+            let at = self.origin.words(s.at);
+            self.record(STRUCK, &[s.a, s.b, at[0], at[1], at[2], s.speed.to_bits(), s.push.to_bits(), s.kinds[0] as u32, s.kinds[1] as u32, s.flags]);
         }
     }
 }
@@ -1963,8 +1970,9 @@ pub mod tests {
     pub fn clearance(bodies: &mut Bodies, id: u32) -> f32 {
         let b = bodies.list.iter().find(|b| b.id == id).unwrap();
         let points: Vec<V> = b.points.iter().map(|&p| add(b.pos, turn(b.rot, p))).collect();
+        let origin = bodies.origin;
         points.iter().map(|p| {
-            let (x, z) = (p[0].floor() as i32, p[2].floor() as i32);
+            let [x, _, z] = origin.cell(*p);
             let mut y = p[1].floor() as i32 + 2;
             while y > p[1] as i32 - 40 && !bodies.ground.solid(x, y, z) { y -= 1; }
             p[1] - (y + 1) as f32
@@ -1985,7 +1993,7 @@ pub mod tests {
     /// Left to stand for 2 s, then flat out along +x for so many seconds, told no turn. With `say`, a line a second.
     pub fn flat_out(bodies: &mut Bodies, id: u32, seconds: f32, say: bool) -> Drove {
         run(bodies, 2.0, id, [0.0; 3]);
-        let (rest, stands, from) = (clearance(bodies, id), pressed(bodies, id), the(bodies, id).pos);
+        let (rest, stands, from) = (clearance(bodies, id), pressed(bodies, id), spot(bodies, id));
         let mut d = Drove { fastest: 0.0, went: 0.0, seconds: 0.0, lowest: rest, rest, sank: 0.0, struck: 0, broke: false, off: 0.0 };
         let mut sunk = Vec::new();
         for k in 1..=(seconds * 60.0) as usize {
@@ -2007,11 +2015,12 @@ pub mod tests {
             let b = the(bodies, id);
             let speed = dot(b.vel, b.vel).sqrt();
             d.fastest = d.fastest.max(speed);
-            d.off = d.off.max((b.pos[2] - from[2]).abs());
-            d.went = b.pos[0] - from[0];
+            let at = spot(bodies, id);
+            d.off = d.off.max((at[2] - from[2]).abs());
+            d.went = at[0] - from[0];
             if say && k % 60 == 0 {
                 let feet: Vec<f32> = b.live.as_ref().unwrap().feet.iter().map(|f| (f.pressed * 10.0).round() / 10.0).collect();
-                eprintln!("  {:4.0} s: {:4.0} km/h at x {:5.0}, its lowest point {low:.2} over the road, {:5.1} off its line, feet pressed {feet:?}, tipped {:.1}, {} strikes", d.seconds, speed * 0.36, b.pos[0], b.pos[2] - from[2], tipped(b), d.struck);
+                eprintln!("  {:4.0} s: {:4.0} km/h at x {:5.0}, its lowest point {low:.2} over the road, {:5.1} off its line, feet pressed {feet:?}, tipped {:.1}, {} strikes", d.seconds, speed * 0.36, at[0], at[2] - from[2], tipped(b), d.struck);
             }
         }
         d
@@ -2049,6 +2058,13 @@ pub mod tests {
         bodies.list.iter().find(|b| b.id == id).expect("the thing is still a body")
     }
 
+    /// Where a body's middle of mass is in the world's cells (`Bodies::place_of`), as an `f32`: what a test compares
+    /// with the world's cells, measures across a move of the origin, and hands to calls that take the world's cells
+    /// (`place`, `throw_ball`). `b.pos` is counted from the origin, which moves with what is awake (#321).
+    pub fn spot(bodies: &Bodies, id: u32) -> V {
+        bodies.place_of(the(bodies, id)).map(|v| v as f32)
+    }
+
     #[test]
     fn a_hull_rides_the_street_and_the_sea() {
         // An open steel hull 5 m by 2.4 m, as a craft would be: hover 5, no lift.
@@ -2064,12 +2080,11 @@ pub mod tests {
         let mut bodies = Bodies::new();
         let id = hull(&mut bodies, [X, ground + 12, Z - 12]);
         run(&mut bodies, 3.0, id, [0.0; 3]);
-        let b = the(&bodies, id);
-        let over = b.pos[1] - b.com[1] - city::ground(b.pos[0] as i32, b.pos[2] as i32) as f32;
+        let (b, from) = (the(&bodies, id), spot(&bodies, id));
+        let over = from[1] - b.com[1] - city::ground(from[0] as i32, from[2] as i32) as f32;
         eprintln!("the hull over the street: {over:.1} (com {:?}), speed {:?}", b.com, b.vel);
-        let from = b.pos;
         run(&mut bodies, 2.0, id, [1.0, 0.0, 0.0]);
-        let went = sub(the(&bodies, id).pos, from);
+        let went = sub(spot(&bodies, id), from);
         eprintln!("driven two seconds over the street it went {went:?}");
         assert!((over - 5.0).abs() < 3.0 && went[0] > 80.0, "it rides half a metre over the street and goes along it: {over}, {went:?}");
         // Out at sea: found by going west until the land is under the sea's level.
@@ -2083,10 +2098,10 @@ pub mod tests {
         let over = b.pos[1] - b.com[1];
         eprintln!("at sea (x {x}, the floor at {floor}): the hull's bottom {over:.1} over the water, speed {:?}", b.vel);
         assert!(over > 2.0 && over < 8.0, "it rides the sea's top, not its floor: {over}");
-        let from = b.pos;
+        let from = spot(&bodies, id);
         run(&mut bodies, 2.0, id, [1.0, 0.0, 0.0]);
         let b = the(&bodies, id);
-        let went = sub(b.pos, from);
+        let went = sub(spot(&bodies, id), from);
         eprintln!("driven two seconds at sea it went {went:?}");
         assert!(went[0] > 100.0 && (b.pos[1] - b.com[1]) > 2.0, "and goes over it: {went:?}");
         // Up a beach: from the sea 30 m off the shore, east until it is over land.
@@ -2103,10 +2118,10 @@ pub mod tests {
         let id = hull(&mut bodies, [shore - 300, 14, at - 12]);
         run(&mut bodies, 1.0, id, [0.0; 3]);
         run(&mut bodies, 8.0, id, [1.0, 0.0, 0.0]);
-        let b = the(&bodies, id);
-        let under = city::ground(b.pos[0] as i32, b.pos[2] as i32);
-        eprintln!("from the sea towards the shore at x {shore}: it is at {:?}, the land there at {under}, tipped {:.0}", b.pos, tipped(b));
-        assert!(b.pos[0] > shore as f32 + 60.0 && under > 0 && b.pos[1] - b.com[1] > under as f32 && tipped(b) < 30.0, "it comes up the beach onto the land, whole and upright");
+        let (b, p) = (the(&bodies, id), spot(&bodies, id));
+        let under = city::ground(p[0] as i32, p[2] as i32);
+        eprintln!("from the sea towards the shore at x {shore}: it is at {p:?}, the land there at {under}, tipped {:.0}", tipped(b));
+        assert!(p[0] > shore as f32 + 60.0 && under > 0 && p[1] - b.com[1] > under as f32 && tipped(b) < 30.0, "it comes up the beach onto the land, whole and upright");
     }
 
     #[test]
@@ -2159,7 +2174,8 @@ pub mod tests {
         }
         let b = the(&bodies, id);
         assert!(b.asleep, "a thing whose driver has gone stops: speed {:?}", b.vel);
-        assert!(b.pos[0] - (X as f32 + 21.0) < 120.0, "within a few metres: {:?}", b.pos);
+        let at = spot(&bodies, id);
+        assert!(at[0] - (X as f32 + 21.0) < 120.0, "within a few metres: {at:?}");
     }
 
     #[test]
@@ -2383,15 +2399,15 @@ pub mod tests {
         eprintln!("parked 30 s in {:.2} ms", t0.elapsed().as_secs_f64() * 1e3);
         assert_eq!(bodies.crushes, 0, "its weight breaks nothing");
         assert!(records(&out, EDIT).is_empty() && the(&bodies, id).asleep);
-        let at = the(&bodies, id).pos;
+        let at = spot(&bodies, id);
         // A ball thrown at its side.
         bodies.throw_ball([at[0], at[1], at[2] + 60.0], [0.0, 0.0, -300.0], 4, kind(STEEL, OWN));
         let out = run(&mut bodies, 1.0, id, [0.0; 3]);
-        let b = the(&bodies, id);
-        assert!(sub(b.pos, at)[2] < -0.5, "the ball moved it: {:?}", sub(b.pos, at));
+        let moved = sub(spot(&bodies, id), at);
+        assert!(moved[2] < -0.5, "the ball moved it: {moved:?}");
         assert!(records(&out, STRUCK).iter().any(|s| s[1] == id || s[0] == id), "and that is told");
         // A charge under it.
-        let p = the(&bodies, id).pos.map(|v| v as i32);
+        let p = spot(&bodies, id).map(|v| v as i32);
         bodies.out.clear();
         bodies.blast([p[0], p[1] - 4, p[2]], 12, None, false);
         run(&mut bodies, 0.5, id, [0.0; 3]);
@@ -2406,14 +2422,13 @@ pub mod tests {
         let id = bodies.spawn(vec![kind(WOOD, OWN); 80], size, [X, ground + 30, Z], false);
         assert!(bodies.motor(id, &[0.0, 1.0, 120.0, 150.0, 0.0, 10.0, 80.0, 20.0, 2.0, 0.0, 150.0]));
         run(&mut bodies, 3.0, id, [0.0; 3]);
-        let b = the(&bodies, id);
-        let over = b.pos[1] - 1.0 - city::ground(b.pos[0] as i32, b.pos[2] as i32) as f32;
-        eprintln!("hovering {over:.1} over the street, speed {:?}", b.vel);
+        let from = spot(&bodies, id);
+        let over = from[1] - 1.0 - city::ground(from[0] as i32, from[2] as i32) as f32;
+        eprintln!("hovering {over:.1} over the street, speed {:?}", the(&bodies, id).vel);
         assert!((over - 10.0).abs() < 2.5, "it hangs a metre over the street: {over}");
         // Forward and up.
-        let from = b.pos;
         run(&mut bodies, 2.0, id, [1.0, 0.0, 1.0]);
-        let went = sub(the(&bodies, id).pos, from);
+        let went = sub(spot(&bodies, id), from);
         assert!(went[0] > 150.0 && went[1] > 100.0, "it flew forward and up: {went:?}");
         // Round to the right.
         run(&mut bodies, 1.0, id, [0.0, 1.0, 0.0]);
@@ -2451,7 +2466,10 @@ pub mod tests {
     fn a_person_walks_up_the_street_steps_aside_jumps_and_is_stopped_by_a_wall() {
         let ground = city::ground(X, Z);
         let mut bodies = Bodies::new();
-        let id = person(&mut bodies, [X, ground + 5, Z + 9], 45.0);
+        // Set down in the middle of a tread of the street, 12 cells from either riser. At X, its middle stood on the
+        // riser at x 702 (#321): whether its feet came to rest on the upper tread or the lower turned on how an `f32`
+        // rounded its place, which moved with the origin.
+        let id = person(&mut bodies, [X - 14, ground + 5, Z + 9], 45.0);
         let walk = |bodies: &mut Bodies, seconds: f32, heading: f32, go: f32, side: f32| {
             for _ in 0..(seconds * 60.0) as usize {
                 bodies.walk(id, heading, go, side, 0.0, false);
@@ -2460,21 +2478,21 @@ pub mod tests {
             }
         };
         walk(&mut bodies, 2.0, 0.0, 0.0, 0.0);
-        let stood = the(&bodies, id);
-        let feet = stood.pos[1] - stood.com[1] - 3.6;
+        let (stood, p) = (the(&bodies, id), spot(&bodies, id));
+        let (feet, under) = (p[1] - stood.com[1] - 3.6, city::ground(p[0] as i32, p[2] as i32));
         assert!(stood.asleep && tipped(stood) < 3.0, "it stands, upright, and sleeps");
-        assert!((feet - (ground as f32 + 1.0)).abs() < 1.2, "with its feet on the street: {feet} over {ground}");
+        assert!((feet - (under as f32 + 1.0)).abs() < 1.2, "with its feet on the street: {feet} over {under}");
         // Up the street, which rises a cell at a time: three seconds at 4.5 m/s.
-        let from = the(&bodies, id).pos;
+        let from = spot(&bodies, id);
         walk(&mut bodies, 3.0, 0.0, 1.0, 0.0);
-        let went = sub(the(&bodies, id).pos, from);
+        let went = sub(spot(&bodies, id), from);
         eprintln!("walked {went:?}, speed {:?}", the(&bodies, id).vel);
         assert!(went[0] > 110.0 && went[0] < 140.0 && went[2].abs() < 3.0, "it ran up the street at its pace: {went:?}");
         assert!(went[1] > 3.0, "and up the steps of the road with it");
         // Sideways, facing the same way.
-        let from = the(&bodies, id).pos;
+        let from = spot(&bodies, id);
         walk(&mut bodies, 1.0, 0.0, 0.0, 1.0);
-        let went = sub(the(&bodies, id).pos, from);
+        let went = sub(spot(&bodies, id), from);
         assert!(went[2] > 30.0 && tipped(the(&bodies, id)) < 6.0, "it stepped to its right: {went:?}");
         // Stops when told nothing.
         walk(&mut bodies, 2.5, 0.0, 0.0, 0.0);
@@ -2490,22 +2508,22 @@ pub mod tests {
         }
         assert!(high > 5.0 && (the(&bodies, id).pos[1] - was).abs() < 1.0, "it jumped {high} cells and came down");
         // A wall across its way stops it, and breaks nothing.
-        let at = the(&bodies, id).pos;
+        let at = spot(&bodies, id);
         let wall = at[0] as i32 + 40;
         let runs: Vec<Run> = (ground - 2..ground + 60).flat_map(|y| (at[2] as i32 - 30..at[2] as i32 + 30).map(move |z| Run { x0: wall, x1: wall + 2, y, z, kind: kind(BRICK, OWN) })).collect();
         bodies.ground.push(Edit::Runs(runs), false, None);
         walk(&mut bodies, 3.0, 0.0, 1.0, 0.0);
-        let b = the(&bodies, id);
-        assert!(b.pos[0] < wall as f32 && b.pos[0] > wall as f32 - 6.0, "the wall stops it: at {} before {wall}", b.pos[0]);
+        let x = spot(&bodies, id)[0];
+        assert!(x < wall as f32 && x > wall as f32 - 6.0, "the wall stops it: at {x} before {wall}");
         assert_eq!(bodies.crushes, 0, "and it breaks nothing");
         // Met at a slant, a wall is gone along (#367): turned 30 degrees off square to it (it stopped dead at that, its
         // body rubbing on the brick), it goes along the wall at its pace's share that way, and no nearer.
-        let from = the(&bodies, id).pos;
+        let from = spot(&bodies, id);
         walk(&mut bodies, 1.0, 30f32.to_radians(), 1.0, 0.0);
-        let b = the(&bodies, id);
-        let went = sub(b.pos, from);
+        let (b, to) = (the(&bodies, id), spot(&bodies, id));
+        let went = sub(to, from);
         eprintln!("along the wall {went:?}");
-        assert!(went[2] > 15.0 && b.pos[0] < wall as f32, "it goes along a wall met at a slant: {went:?} in a second (22 would be all of it)");
+        assert!(went[2] > 15.0 && to[0] < wall as f32, "it goes along a wall met at a slant: {went:?} in a second (22 would be all of it)");
         assert!(tipped(b) < 6.0 && bodies.crushes == 0, "upright, and breaking nothing");
         // Off a drop it falls, and lands on its feet.
         assert!(bodies.vanish(id) && !bodies.list.iter().any(|b| b.id == id), "and it can be taken out of the world");
@@ -2524,7 +2542,7 @@ pub mod tests {
                 bodies.out.clear();
                 bodies.advance(1.0 / per);
             }
-            the(&bodies, id).pos[0] - X as f32
+            spot(&bodies, id)[0] - X as f32
         };
         let (sixty, thirty, fifteen) = (far(60.0), far(30.0), far(15.0));
         eprintln!("ran {sixty} at 60 a second, {thirty} at 30, {fifteen} at 15");
@@ -2537,11 +2555,12 @@ pub mod tests {
         let mut bodies = Bodies::new();
         let id = person(&mut bodies, [X + 100, ground + 5, Z + 9], 45.0);
         run(&mut bodies, 1.5, id, [0.0; 3]);
-        let at = the(&bodies, id).pos;
+        let at = spot(&bodies, id);
         bodies.throw_ball([at[0], at[1], at[2] + 40.0], [0.0, 0.0, -300.0], 2, kind(STEEL, OWN));
         let out = run(&mut bodies, 1.0, id, [0.0; 3]);
         assert!(records(&out, STRUCK).iter().any(|s| (s[1] == id || s[0] == id) && (s[9] & 24) != 0), "a ball that hits a person is told as a blow with a figure flag");
-        assert!(sub(the(&bodies, id).pos, at)[2] < -1.0, "and moves them: {:?}", sub(the(&bodies, id).pos, at));
+        let moved = sub(spot(&bodies, id), at);
+        assert!(moved[2] < -1.0, "and moves them: {moved:?}");
         // A car driven into them.
         let other = person(&mut bodies, [X + 120, ground + 5, Z + 7], 45.0);
         let c = car(&mut bodies, [X, ground + 6, Z]);
@@ -2578,13 +2597,13 @@ pub mod tests {
         wall_of(&mut bodies, X + 40, 40);
         let id = person(&mut bodies, [X, ground + 5, Z + 9], 45.0);
         run(&mut bodies, 1.5, id, [0.0; 3]);
-        let stood = the(&bodies, id).pos[1];
+        let stood = spot(&bodies, id)[1];
         go(&mut bodies, id, 4.0, false);
-        assert!(the(&bodies, id).pos[0] < X as f32 + 40.0 && the(&bodies, id).pos[1] - stood < 3.0, "a wall stops one who cannot climb");
+        assert!(spot(&bodies, id)[0] < X as f32 + 40.0 && spot(&bodies, id)[1] - stood < 3.0, "a wall stops one who cannot climb");
         // Told it climbs two metres, it gets up no wall of four; told it climbs any, it goes up and stands on top.
         assert!(bodies.ways(id, 1.0, 20.0));
         let high = go(&mut bodies, id, 4.0, false);
-        assert!(high - stood > 12.0 && high - stood < 30.0 && the(&bodies, id).pos[0] < X as f32 + 40.0, "one who climbs two metres gets that far up and no further: {}", high - stood);
+        assert!(high - stood > 12.0 && high - stood < 30.0 && spot(&bodies, id)[0] < X as f32 + 40.0, "one who climbs two metres gets that far up and no further: {}", high - stood);
         run(&mut bodies, 1.5, id, [0.0; 3]);
         assert!(bodies.ways(id, 1.0, 1000.0));
         // At a walk, a third of its pace: it climbs as it walks.
@@ -2592,8 +2611,8 @@ pub mod tests {
         let high = go(&mut bodies, id, 12.0, false);
         pace.set(1.0);
         let b = the(&bodies, id);
-        eprintln!("climbed {} to {:?}", high - stood, b.pos);
-        assert!(high - stood > 38.0 && b.pos[0] > X as f32 + 72.0 && tipped(b) < 8.0, "one who climbs any wall goes up it, over it and down the far side: {} up, at {:?}", high - stood, b.pos);
+        eprintln!("climbed {} to {:?}", high - stood, spot(&bodies, id));
+        assert!(high - stood > 38.0 && spot(&bodies, id)[0] > X as f32 + 72.0 && tipped(b) < 8.0, "one who climbs any wall goes up it, over it and down the far side: {} up, at {:?}", high - stood, spot(&bodies, id));
         // How it falls: off the far side as everything falls, and again feeling a fifth of the pull.
         let mut times = Vec::new();
         for fall in [1.0f32, 0.2] {
@@ -2601,7 +2620,7 @@ pub mod tests {
             let id = person(&mut bodies, [X, ground + 60, Z + 9], 45.0);
             assert!(bodies.ways(id, fall, 0.0));
             let mut t = 0.0;
-            while the(&bodies, id).pos[1] > ground as f32 + 14.0 && t < 10.0 {
+            while spot(&bodies, id)[1] > ground as f32 + 14.0 && t < 10.0 {
                 bodies.walk(id, 0.0, 0.0, 0.0, 0.0, false);
                 bodies.out.clear();
                 bodies.advance(1.0 / 60.0);
@@ -2616,27 +2635,27 @@ pub mod tests {
         let id = bodies.figure(PERSON, [X, ground + 5, Z + 9]);
         assert!(bodies.motor(id, &[0.0, 1.5, 600.0, 120.0, 0.0, 0.0, 0.0, 30.0, 8.0, 100.0, 2000.0, 2.0, 0.5, 1.5, 6.0, 0.0, 1.0]));
         run(&mut bodies, 1.5, id, [0.0; 3]);
-        let (from, stood) = (the(&bodies, id).pos[0], the(&bodies, id).pos[1]);
+        let (from, stood) = (spot(&bodies, id)[0], spot(&bodies, id)[1]);
         go(&mut bodies, id, 0.6, false);
         let high = go(&mut bodies, id, 2.2, true);
-        eprintln!("a jump at 100: {} cells up, {} cells on", high - stood, the(&bodies, id).pos[0] - from);
-        assert!(high - stood > 40.0 && the(&bodies, id).pos[0] - from > 250.0, "a jump of 5 m at 12 m/s crosses a street");
+        eprintln!("a jump at 100: {} cells up, {} cells on", high - stood, spot(&bodies, id)[0] - from);
+        assert!(high - stood > 40.0 && spot(&bodies, id)[0] - from > 250.0, "a jump of 5 m at 12 m/s crosses a street");
         // It flies when its motor lifts: up, on, and down again to its feet.
         assert!(bodies.motor(id, &[0.0, 1.5, 300.0, 45.0, 0.0, 0.0, 80.0, 30.0, 8.0, 38.0, 2000.0, 2.0, 0.5, 1.5, 6.0, 0.0, 1.0]));
-        let was = the(&bodies, id).pos;
+        let was = spot(&bodies, id);
         for _ in 0..120 {
             bodies.walk(id, 0.0, 1.0, 0.0, 1.0, false);
             bodies.out.clear();
             bodies.advance(1.0 / 60.0);
         }
-        let up = sub(the(&bodies, id).pos, was);
+        let up = sub(spot(&bodies, id), was);
         assert!(up[1] > 100.0 && up[0] > 50.0, "told to rise and go, one who flies does: {up:?}");
         for _ in 0..60 {
             bodies.walk(id, 0.0, 0.0, 0.0, 0.0, false);
             bodies.out.clear();
             bodies.advance(1.0 / 60.0);
         }
-        assert!((the(&bodies, id).pos[1] - was[1] - up[1]).abs() < 12.0, "told nothing it hangs where it is");
+        assert!((spot(&bodies, id)[1] - was[1] - up[1]).abs() < 12.0, "told nothing it hangs where it is");
     }
 
     #[test]
@@ -2645,7 +2664,7 @@ pub mod tests {
         let mut bodies = Bodies::new();
         let id = bodies.ghost(PERSON, [X, ground + 4, Z + 9]);
         assert!(id > 0 && bodies.busy() == 0, "a ghost asks for no steps");
-        let at = the(&bodies, id).pos;
+        let at = spot(&bodies, id);
         let tick = |bodies: &mut Bodies, seconds: f32| {
             let mut out = Vec::new();
             for _ in 0..(seconds * 60.0) as usize {
@@ -2665,7 +2684,7 @@ pub mod tests {
             eprintln!("a ball of {radius} at {speed}: {} blows on the ghost, took {:?}", struck.iter().filter(|s| s[0] == id || s[1] == id).count(), took.first().map(|t| [f32::from_bits(t[1]), f32::from_bits(t[2]), f32::from_bits(t[3])]));
             assert!(struck.iter().any(|s| (s[0] == ball && s[1] == id) || (s[0] == id && s[1] == ball)), "a ball of {radius} at {speed} cells a second meets the ghost, and that is told");
             assert!(took.iter().any(|t| t[0] == id && f32::from_bits(t[3]) < -0.5), "and the speed it would give is told, the way the ball went");
-            assert_eq!(the(&bodies, id).pos, at, "the ghost has not moved");
+            assert_eq!(spot(&bodies, id), at, "the ghost has not moved");
             assert!(records(&out, MOVES).iter().all(|m| m.chunks(8).all(|b| b[0] != id)), "and is in nobody's moves");
             tick(&mut bodies, 3.0);
         }
@@ -2680,10 +2699,10 @@ pub mod tests {
         // A kick is speed, at once.
         let p = person(&mut bodies, [X + 300, ground + 5, Z + 9], 45.0);
         run(&mut bodies, 1.5, p, [0.0; 3]);
-        let was = the(&bodies, p).pos;
+        let was = spot(&bodies, p);
         assert!(bodies.kick(p, [0.0, 30.0, 60.0]));
         tick(&mut bodies, 0.4);
-        assert!(the(&bodies, p).pos[2] - was[2] > 6.0, "a kicked body goes the way it was kicked");
+        assert!(spot(&bodies, p)[2] - was[2] > 6.0, "a kicked body goes the way it was kicked");
     }
 
     #[test]
@@ -2728,34 +2747,34 @@ pub mod tests {
         assert!(bodies.down(id, [1.0, 0.0, 0.0], false));
         walk(&mut bodies, id, 2.0, 0.0, 0.0);
         let b = the(&bodies, id);
-        eprintln!("down to the east: at {:?}, its up {:?}", b.pos, up_of(b));
-        assert!((X as f32 + 40.0 - b.pos[0] - 10.1).abs() < 1.5 && up_of(b)[0] < -0.95, "it stands on the wall's face, a body's length out from it, head to the west");
-        let stood = b.pos;
+        eprintln!("down to the east: at {:?}, its up {:?}", spot(&bodies, id), up_of(b));
+        assert!((X as f32 + 40.0 - spot(&bodies, id)[0] - 10.1).abs() < 1.5 && up_of(b)[0] < -0.95, "it stands on the wall's face, a body's length out from it, head to the west");
+        let stood = spot(&bodies, id);
         // Forward for it is up the wall; a quarter turn is along it.
         walk(&mut bodies, id, 1.0, 0.0, 1.0);
-        let up = sub(the(&bodies, id).pos, stood);
+        let up = sub(spot(&bodies, id), stood);
         assert!(up[1] > 30.0 && up[0].abs() < 2.0, "told to go, it runs up the wall: {up:?}");
-        let from = the(&bodies, id).pos;
+        let from = spot(&bodies, id);
         walk(&mut bodies, id, 1.0, std::f32::consts::FRAC_PI_2, 1.0);
-        let along = sub(the(&bodies, id).pos, from);
+        let along = sub(spot(&bodies, id), from);
         eprintln!("ran up {up:?}, then along {along:?}");
         assert!(along[2] > 30.0 && along[1].abs() < 6.0 && along[0].abs() < 2.0, "turned a quarter, it runs sideways along the wall, no higher and no lower: {along:?}");
         // And a jump is away from the wall, and it comes back to it.
         walk(&mut bodies, id, 1.5, std::f32::consts::FRAC_PI_2, 0.0);
-        let on = the(&bodies, id).pos[0];
+        let on = spot(&bodies, id)[0];
         bodies.walk(id, std::f32::consts::FRAC_PI_2, 0.0, 0.0, 0.0, true);
         let mut out = f32::MAX;
         for _ in 0..90 {
             bodies.out.clear();
             bodies.advance(1.0 / 60.0);
-            out = out.min(the(&bodies, id).pos[0]);
+            out = out.min(spot(&bodies, id)[0]);
         }
-        assert!(on - out > 5.0 && (the(&bodies, id).pos[0] - on).abs() < 1.0, "a jump takes it off the wall, to the west, and it lands on the wall again");
+        assert!(on - out > 5.0 && (spot(&bodies, id)[0] - on).abs() < 1.0, "a jump takes it off the wall, to the west, and it lands on the wall again");
         // Down put back, it falls to the street and stands as anyone.
         assert!(bodies.down(id, [0.0, 0.0, 0.0], false));
         walk(&mut bodies, id, 3.0, 0.0, 0.0);
         let b = the(&bodies, id);
-        assert!(up_of(b)[1] > 0.97 && b.pos[1] < ground as f32 + 16.0, "its down the world's again, it is on the street, upright: {:?}", b.pos);
+        assert!(up_of(b)[1] > 0.97 && spot(&bodies, id)[1] < ground as f32 + 16.0, "its down the world's again, it is on the street, upright: {:?}", spot(&bodies, id));
 
         // One who clings: walked at the wall, up it, over the top and on along the roof.
         let mut bodies = Bodies::new();
@@ -2771,10 +2790,10 @@ pub mod tests {
             bodies.out.clear();
             bodies.advance(1.0 / 60.0);
             let b = the(&bodies, id);
-            let (up, high) = (up_of(b), b.pos[1] - ground as f32);
-            seen[0] |= up[0] < -0.9 && high > 60.0 && b.pos[0] < X as f32 + 40.0;
+            let (up, high) = (up_of(b), spot(&bodies, id)[1] - ground as f32);
+            seen[0] |= up[0] < -0.9 && high > 60.0 && spot(&bodies, id)[0] < X as f32 + 40.0;
             seen[1] |= seen[0] && up[1] > 0.95 && high > 150.0;
-            seen[2] |= seen[1] && up[0] > 0.9 && high < 120.0 && b.pos[0] > X as f32 + 70.0;
+            seen[2] |= seen[1] && up[0] > 0.9 && high < 120.0 && spot(&bodies, id)[0] > X as f32 + 70.0;
         }
         assert!(seen[0], "walked at the wall, it goes up its face with its head out from the wall");
         assert!(seen[1], "over the top, it stands upright on the roof and goes on");
@@ -2793,7 +2812,7 @@ pub mod tests {
             bodies.advance(1.0 / 60.0);
             let b = the(&bodies, id);
             let up = up_of(b);
-            past |= up[1] > 0.95 && b.pos[0] > X as f32 + 75.0 && b.pos[1] < ground as f32 + 16.0;
+            past |= up[1] > 0.95 && spot(&bodies, id)[0] > X as f32 + 75.0 && spot(&bodies, id)[1] < ground as f32 + 16.0;
         }
         assert!(past, "a low thin wall is gone up, over and down to the street beyond");
     }
@@ -2803,10 +2822,11 @@ pub mod tests {
         let ground = city::ground(X, Z);
         let mut bodies = Bodies::new();
         let size = [4, 2, 3];
-        let id = bodies.spawn(vec![kind(crate::kinds::LEAVES, OWN); 24], size, [X, ground + 2, Z + 8], false);
+        // In the middle of a tread, as the person above: at X it sat across the riser at x 702 (#321).
+        let id = bodies.spawn(vec![kind(crate::kinds::LEAVES, OWN); 24], size, [X - 14, ground + 2, Z + 8], false);
         assert!(bodies.motor(id, &[0.0, 1.0, 0.0, 25.0, 0.0, 0.0, 0.0, 20.0, 4.0, 30.0, 400.0]));
         run(&mut bodies, 1.0, id, [0.0; 3]);
-        let from = the(&bodies, id).pos;
+        let from = spot(&bodies, id);
         let mut high = 0.0f32;
         for hop in 0..3 {
             bodies.drive(id, 1.0, 0.0, 0.0, false, true);
@@ -2814,12 +2834,12 @@ pub mod tests {
                 bodies.drive(id, 1.0, 0.0, 0.0, false, false);
                 bodies.out.clear();
                 bodies.advance(1.0 / 60.0);
-                high = high.max(the(&bodies, id).pos[1] - from[1]);
+                high = high.max(spot(&bodies, id)[1] - from[1]);
             }
-            eprintln!("hop {hop}: at {:?}", sub(the(&bodies, id).pos, from));
+            eprintln!("hop {hop}: at {:?}", sub(spot(&bodies, id), from));
         }
         let b = the(&bodies, id);
-        let went = sub(b.pos, from);
+        let went = sub(spot(&bodies, id), from);
         assert!(went[0] > 20.0 && high > 3.0, "three hops took it forward, off the ground: {went:?}, {high} up");
         assert!(tipped(b) < 15.0, "and it lands on its feet");
     }

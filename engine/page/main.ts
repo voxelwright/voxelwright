@@ -3188,7 +3188,7 @@ async function main() {
       }
     }
     if (lastBlast) { lastBlast.t += dt; if (lastBlast.t > 0.7) lastBlast = null }
-    if (limp.size) { const now = performance.now(); for (const [seed, at] of limp) if (now - at > LIMP_LONGEST * 1000) limp.delete(seed) }
+    if (limp.size) { const now = performance.now(); for (const [seed, at] of limp) if (now - at > LIMP_LONGEST * 1000) { limp.delete(seed); ragdolls.forget(seed) } }
     spellRate = rate
   }
   /** The weapons moved on, by the world's time, with the eye where it is. */
