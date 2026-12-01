@@ -230,6 +230,8 @@ export interface CombatToolsOptions {
   /** Plasma colour of the saber (linear RGB; brightness is added by the renderer). */
   saberColor?: Vec3
   courtSurface?: CourtSurface
+  /** World cell scale relative to 10 cm cells (`1` normally; `?fine=1/2` passes `2` or `4` and disables tennis loudly). */
+  cellScale?: number
 }
 
 export interface CombatToolsState {
@@ -345,7 +347,7 @@ export const REEL_HOLD = 0.25
 export const RESPAWN_GAP = 20
 const RETURN_DELAY = 0.12
 /** An assisted return's ball speed (cells/s, ~100 km/h) and where it lands, as a fraction of the far half-court. */
-export const RALLY_SPEED = 280, RALLY_DEPTH = 0.35
+export const RALLY_SPEED = 280, RALLY_DEPTH = 0.70
 
 /** Floats per drawn primitive: a (xyz, radius), b (xyz, radius), premultiplied colour (rgb, alpha), look (core, falloff, depth softness, 0). */
 export const PRIM_FLOATS = 16
@@ -417,6 +419,7 @@ export async function createCombatTools(
   // Tennis
   let court: TennisCourtController | null = null
   const ballTrail: V3[] = []
+  let visualRacket: { start: V3; end: V3; backswing: V3; normal: V3; up: V3; born: number; life: number; awaitingHit: boolean } | null = null
   let tennisHits = 0, tennisBounces = 0
   let tickAcc = 0
   let farReturnAt = -1
@@ -705,15 +708,27 @@ export async function createCombatTools(
   }
 
   // ── Tennis ──
+  const cellScale = options.cellScale ?? 1
+  let warnedFineScale = false
+  let ballVisualPos: V3 | null = null
   const tennisSetup = (at: Vec3): boolean => {
     if (!cb.sports) return false
+    if (!Number.isFinite(cellScale) || cellScale !== 1) {
+      if (!warnedFineScale) {
+        warnedFineScale = true
+        console.warn(`tennis: disabled under cellScale=${cellScale} (?fine=1/2); sports core assumes 10 cm cells`)
+      }
+      return false
+    }
     const ground = cb.groundAt ? cb.groundAt(at[0], at[2]) : at[1]
     // The player stands on the near baseline facing +Z; the net is half a court ahead.
     const origin: V3 = [at[0], ground, at[2] + ITF_COURT.halfLength]
     const sound = audio?.tennisPop && audio.tennisBounce ? { tennisPop: audio.tennisPop.bind(audio), tennisBounce: audio.tennisBounce.bind(audio), tennisNet: audio.tennisNet?.bind(audio) } : null
-    court = new TennisCourtController(cb.sports, { origin, surface: options.courtSurface ?? 'hard', sound })
+    court = new TennisCourtController(cb.sports, { origin, surface: options.courtSurface ?? 'hard', cellScale, sound })
     court.resetMatch('near')
     ballTrail.length = 0
+    ballVisualPos = null
+    visualRacket = null
     farReturnAt = -1
     return true
   }
@@ -725,36 +740,435 @@ export async function createCombatTools(
     if (phase === 'idle' || phase === 'point-over' || !c.ballId) {
       c.serve({ server: 'near' })
       ballTrail.length = 0
+      const served = c.readBall()
+      ballVisualPos = served ? [...served.pos] as V3 : null
+      if (served) {
+        const n = unit(served.vel, [0, 0, 1])
+        const u = unit(sub([0, 1, 0], mul(n, n[1])), [0, 1, 0])
+        visualRacket = {
+          start: [...served.pos] as V3,
+          end: add(served.pos, add(mul(n, 3.8), mul(u, 1.8))),
+          backswing: sub(served.pos, add(mul(n, 2.5), mul(u, 1.5))),
+          normal: n,
+          up: u,
+          born: now,
+          life: 0.22,
+          awaitingHit: false,
+        }
+      }
       return 'serve'
     }
-    // An assisted swing. With the ball in reach the racket is set so the strings send it deep into the far
-    // court: the impulse along the face's normal n is (1 + e)(v_racket - v_ball)·n, so n points along the change
-    // of velocity wanted and the head moves through the ball just fast enough to make it.
     const ball = c.readBall()
     const d = unit(dir)
     if (!ball || len(sub(ball.pos, from)) >= 30) {
       const at = add(from, mul(d, 8))
-      c.swingRacket('near', racketPoseFromNormal(sub(at, [0, 0, 0.04]), [0, 0, 1]), racketPoseFromNormal(add(at, [0, 0, 0.04]), [0, 0, 1]))
+      const n: V3 = [0, 0, 1]
+      const u: V3 = [0, 1, 0]
+      visualRacket = {
+        start: at,
+        end: add(at, [0, 1.2, 2.5]),
+        backswing: sub(at, [0, 0.8, 2.5]),
+        normal: n,
+        up: u,
+        born: now,
+        life: 0.2,
+        awaitingHit: false,
+      }
+      c.swingRacket('near', racketPoseFromNormal(sub(at, [0, 0, 0.04]), n), racketPoseFromNormal(add(at, [0, 0, 0.04]), n))
       return 'swing'
     }
+
+    // Assisted swing: solve the desired outgoing velocity and topspin directly under Cross/Stepanek
+    // drag and Magnus lift (matching sports.rs's 480 Hz aero step) with net clearance checked against
+    // the exact top-tape capsule and mesh slab from any near-side position, then apply deterministically
+    // in the core via `hitBall` so the hit sits in the rollback input history. The racket animation
+    // starts at the ball on the hit tick and sweeps through follow-through without pushing the ball.
     const o = c.origin
+    const halfW = c.activeHalfWidth
+    const halfL = ITF_COURT.halfLength
     const centre: V3 = [ball.pos[0], ball.pos[1], ball.pos[2]]
-    const target: V3 = [o[0] + clamp((from[0] - o[0]) * -0.3, -20, 20), o[1], o[2] + ITF_COURT.halfLength * RALLY_DEPTH]
-    const flat = [target[0] - centre[0], target[2] - centre[2]]
-    const dist = Math.max(1, Math.hypot(flat[0], flat[1]))
-    const time = dist / RALLY_SPEED
-    const vy = (0.5 * 98 * time * time - (centre[1] - o[1])) / time
-    const want: V3 = [flat[0] / dist * RALLY_SPEED, vy, flat[1] / dist * RALLY_SPEED]
-    const change = sub(want, ball.vel)
-    const n = unit(change, [0, 0, 1])
-    const headSpeed = len(change) / (1 + RACKET_SPEC.eCenter) + dot(ball.vel, n)
-    // sports.rs takes the racket's speed as this sweep over the next tick's first 480 Hz substep. The face starts
-    // just clear of the ball: one that starts inside it is pushed apart as well as struck, and flies long.
-    const sweep = mul(n, Math.max(0, headSpeed) / 480)
-    const start = sub(centre, mul(n, BALL_RADIUS_CELLS + 0.06))
-    const prev = racketPoseFromNormal(start, n)
-    const curr = racketPoseFromNormal(add(start, sweep), n)
-    c.swingRacket('near', prev, curr)
+    const x0 = centre[0] - o[0]
+    const y0 = Math.max(BALL_RADIUS_CELLS + 1e-3, centre[1] - o[1])
+    const z0 = centre[2] - o[2]
+
+    const AERO_K = (0.5 * 1.225 * 0.001 * Math.PI * BALL_RADIUS_CELLS * BALL_RADIUS_CELLS) / 0.057
+    const SPIN_DECAY = 0.0005
+    const SUBSTEP_DT = 1 / 480
+    const COARSE_DT = 1 / 40
+    const TAPE_R = ITF_COURT.netTapeRadius + BALL_RADIUS_CELLS
+    const MESH_R = ITF_COURT.netMeshHalfThick + BALL_RADIUS_CELLS
+    const NET_HALF_SPAN = ITF_COURT.netHalfSpan
+    const NET_SPAN_TAPE = NET_HALF_SPAN + TAPE_R
+    const NET_SPAN_MESH = NET_HALF_SPAN + BALL_RADIUS_CELLS
+    const NET_CENTER_H = ITF_COURT.netCenterHeight
+    const NET_SLOPE = (ITF_COURT.netPostHeight - NET_CENTER_H) / NET_HALF_SPAN
+    const TOPSPIN_BASE = 220
+    const VH_MIN = 0.2
+    const netTopAt = (x: number) => {
+      const ax = x < 0 ? -x : x
+      return NET_CENTER_H + NET_SLOPE * (ax < NET_HALF_SPAN ? ax : NET_HALF_SPAN)
+    }
+
+    // Exact signed clearance of segment (xA, yA, zA) -> (xB, yB, zB) against core's net geometry:
+    // top tape capsule (radius TAPE_R at z=0, y=netTopAt(x)) and mesh slab (|z|<=MESH_R, y<=netTopAt(x)).
+    const segNetClear = (xA: number, yA: number, zA: number, xB: number, yB: number, zB: number): number => {
+      let cMin = Infinity
+      const dx = xB - xA
+      const dy = yB - yA
+      const dz = zB - zA
+      const tZ0 = dz > 1e-9 ? clamp(-zA / dz, 0, 1) : 0
+      const xAtZ0 = xA + dx * tZ0
+      if (Math.abs(xAtZ0) <= NET_SPAN_TAPE || Math.abs(xA) <= NET_SPAN_TAPE || Math.abs(xB) <= NET_SPAN_TAPE) {
+        const yTape0 = netTopAt(xAtZ0)
+        // Closest point on segment (zA, yA)->(zB, yB) to tape center (0, yTape0).
+        const d2 = dz * dz + dy * dy
+        const tTape = d2 > 1e-12 ? clamp((-zA * dz + (yTape0 - yA) * dy) / d2, 0, 1) : 0
+        const cx = xA + dx * tTape
+        if (Math.abs(cx) <= NET_SPAN_TAPE) {
+          const cz = zA + dz * tTape
+          const cy = yA + dy * tTape
+          const cTape = Math.sqrt(cz * cz + (cy - netTopAt(cx)) * (cy - netTopAt(cx))) - TAPE_R
+          if (cTape < cMin) cMin = cTape
+        }
+        // Crossing z = 0 must pass OVER the tape, never underneath.
+        if (zA <= 0 && zB >= 0 && Math.abs(xAtZ0) <= NET_SPAN_TAPE) {
+          const yAtZ0 = yA + dy * tZ0
+          const cCenter = yAtZ0 - (yTape0 + TAPE_R)
+          if (cCenter < cMin) cMin = cCenter
+        }
+        // Net mesh slab (|z| <= MESH_R, y <= yTape).
+        if (zB >= -MESH_R && zA <= MESH_R) {
+          if (zA <= -MESH_R) {
+            const fM = dz > 1e-9 ? (-MESH_R - zA) / dz : 0
+            const xm = xA + dx * fM
+            if (Math.abs(xm) <= NET_SPAN_MESH) {
+              const ym = yA + dy * fM
+              const yT = netTopAt(xm)
+              if (ym <= yT) {
+                const cMesh = ym - yT
+                if (cMesh < cMin) cMin = cMesh
+              }
+            }
+          } else if (Math.abs(xA) <= NET_SPAN_MESH) {
+            const yT = netTopAt(xA)
+            if (yA <= yT) {
+              const cMesh = yA - yT
+              if (cMesh < cMin) cMin = cMesh
+            }
+          }
+          if (zB >= -MESH_R && zB <= MESH_R && Math.abs(xB) <= NET_SPAN_MESH) {
+            const yT = netTopAt(xB)
+            if (yB <= yT) {
+              const cMesh = yB - yT
+              if (cMesh < cMin) cMin = cMesh
+            }
+          }
+        }
+      }
+      return cMin
+    }
+
+    // Allocation-free trace output registers.
+    let trLandS = 0, trLandX = 0, trLandZ = 0, trErr = 0, trNetClear = Infinity, trHitNet = false, trHitNetRising = false
+
+    const traceArc = (
+      ux: number,
+      uz: number,
+      dist: number,
+      vHoriz: number,
+      vyInit: number,
+      wTopInit: number,
+      dt = SUBSTEP_DT,
+      stopAtNet = false,
+      abortNetBelow = -Infinity,
+      stopAtOvershoot = false,
+    ): void => {
+      let s = 0, y = y0, vs = vHoriz, vy = vyInit, w = wTopInit
+      const crossesNet = z0 < 0 && uz > 1e-4
+      const zFront = -TAPE_R
+      const zBack = TAPE_R
+      let minNetClear = Infinity
+      let reachedNet = !crossesNet
+      trHitNet = false
+      trHitNetRising = false
+      const maxSteps = Math.ceil(5 / dt)
+      for (let step = 0; step < maxSteps; step++) {
+        const speed = Math.sqrt(vs * vs + vy * vy)
+        if (speed > 1e-4) {
+          const wAbs = w < 0 ? -w : w
+          let cd = 0.55, cl = 0
+          if (wAbs > 1e-5) {
+            const sr = (BALL_RADIUS_CELLS * wAbs) / speed
+            w = w / (1 + SPIN_DECAY * speed * dt)
+            cd = 0.55 + (0.35 * sr) / (1 + sr)
+            if (sr > 1e-4) cl = 1 / (2.02 + 0.98 / sr)
+          }
+          const drag = 1 / (1 + AERO_K * cd * speed * dt)
+          const vsD = vs * drag, vyD = vy * drag
+          if (cl > 0 && wAbs > 1e-5) {
+            const speedD = speed * drag
+            const magDv = AERO_K * cl * speedD * speedD * dt * (w >= 0 ? 1 : -1)
+            const invSpeed = 1 / speed
+            vs = vsD + vy * invSpeed * magDv
+            vy = vyD - vs * invSpeed * magDv
+          } else {
+            vs = vsD
+            vy = vyD
+          }
+        }
+        vy -= 98 * dt
+        const ns = s + vs * dt
+        const ny = y + vy * dt
+        if (crossesNet && !reachedNet) {
+          const zA = z0 + uz * s
+          const zB = z0 + uz * ns
+          if (zB >= zFront && zA <= zBack) {
+            const c = segNetClear(x0 + ux * s, y, zA, x0 + ux * ns, ny, zB)
+            if (c < minNetClear) {
+              minNetClear = c
+              if (minNetClear < abortNetBelow) {
+                trHitNet = true
+                trHitNetRising = vy >= 0
+                trLandS = ns
+                trLandX = x0 + ux * ns
+                trLandZ = zB
+                trErr = ns - dist
+                trNetClear = minNetClear
+                return
+              }
+            }
+          }
+          if (zB >= zBack) {
+            reachedNet = true
+            if (stopAtNet) {
+              trLandS = ns
+              trLandX = x0 + ux * ns
+              trLandZ = zB
+              trErr = ns - dist
+              trNetClear = minNetClear
+              return
+            }
+          }
+        }
+        if (ny <= BALL_RADIUS_CELLS) {
+          const frac = y > ny ? (y - BALL_RADIUS_CELLS) / (y - ny) : 0
+          const landS = s + (ns - s) * frac
+          trLandS = landS
+          trLandX = x0 + ux * landS
+          trLandZ = z0 + uz * landS
+          trErr = landS - dist
+          trNetClear = crossesNet && !reachedNet ? Math.min(minNetClear, -10) : minNetClear
+          return
+        }
+        if (stopAtOvershoot && ns >= dist && vs > 2) {
+          trLandS = ns
+          trLandX = x0 + ux * ns
+          trLandZ = z0 + uz * ns
+          trErr = ns - dist + 1
+          trNetClear = minNetClear
+          return
+        }
+        s = ns
+        y = ny
+      }
+      trLandS = s
+      trLandX = x0 + ux * s
+      trLandZ = z0 + uz * s
+      trErr = s - dist
+      trNetClear = reachedNet ? minNetClear : -10
+    }
+
+    type SolvedShot = { ux: number; uz: number; vh: number; vy: number; wTop: number; landX: number; landZ: number; netClear: number }
+
+    const solveForTarget = (tx: number, tz: number, vhMax: number, minClear: number): SolvedShot | null => {
+      const fx = tx - x0
+      const fz = tz - z0
+      const dist = Math.sqrt(fx * fx + fz * fz)
+      if (dist < 0.5) return null
+      const ux = fx / dist
+      const uz = fz / dist
+      const crossesNet = z0 < 0 && uz > 1e-4
+
+      // Fast net-only pre-bound on vh (stops immediately on net clip or right after the tape).
+      // Hitting the net while rising (`trHitNetRising`) means vh is too fast; hitting on the way
+      // down (`vy < 0`) or falling short means vh is too slow.
+      const netDt = z0 > -0.8 ? 1 / 120 : COARSE_DT
+      let vhCap = vhMax
+      if (crossesNet) {
+        const wMax = TOPSPIN_BASE * clamp(vhMax / RALLY_SPEED, 0, 1)
+        traceArc(ux, uz, dist, vhMax, 340, wMax, netDt, true, minClear)
+        if (trHitNetRising) {
+          const vhLo = z0 < -1.0 ? 2.0 : VH_MIN
+          traceArc(ux, uz, dist, vhLo, 340, TOPSPIN_BASE * (vhLo / RALLY_SPEED), netDt, true, minClear)
+          if (trHitNetRising) return null
+          let loV = vhLo, hiV = vhMax
+          for (let it = 0; it < 8; it++) {
+            const mid = 0.5 * (loV + hiV)
+            traceArc(ux, uz, dist, mid, 340, TOPSPIN_BASE * clamp(mid / RALLY_SPEED, 0, 1), netDt, true, minClear)
+            if (trHitNetRising) hiV = mid
+            else loV = mid
+          }
+          vhCap = loV
+        }
+      }
+
+      const tryVh = (vh: number, exact: boolean, seedVy?: number) => {
+        const wTop = TOPSPIN_BASE * clamp(vh / RALLY_SPEED, 0, 1)
+        let vy = seedVy ?? 0
+        if (seedVy === undefined) {
+          // For low vh (<= 25), range increases monotonically up to vy = 340; skip bisection if 340 falls short.
+          if (!exact && vh <= 25) {
+            traceArc(ux, uz, dist, vh, 340, wTop, COARSE_DT, false, -Infinity, true)
+            if (trErr < -1.2) {
+              return { ux, uz, vh, vy: 340, wTop, landX: trLandX, landZ: trLandZ, err: trErr, netClear: trNetClear, ok: false }
+            }
+          }
+          let lo = y0 < 12 ? -60 : -200
+          let hi = 340
+          for (let it = 0; it < 9; it++) {
+            const mid = 0.5 * (lo + hi)
+            traceArc(ux, uz, dist, vh, mid, wTop, COARSE_DT, false, -Infinity, true)
+            if (trErr < 0) lo = mid
+            else hi = mid
+          }
+          vy = 0.5 * (lo + hi)
+        }
+        traceArc(ux, uz, dist, vh, vy, wTop, exact ? SUBSTEP_DT : COARSE_DT)
+        if (exact && Math.abs(trErr) > 0.12) {
+          // Secant refinement at 480 Hz (typically 1-2 traces instead of 7 bisection traces).
+          // Keep vy <= 340 so hang time stays under 5 s.
+          let v0 = vy, e0 = trErr
+          let v1 = clamp(vy + (e0 < 0 ? 1.5 : -1.5), -200, 340)
+          traceArc(ux, uz, dist, vh, v1, wTop, SUBSTEP_DT)
+          let e1 = trErr
+          vy = v1
+          for (let it = 0; it < 3 && Math.abs(e1) > 0.08; it++) {
+            const denom = e1 - e0
+            const next = Math.abs(denom) > 1e-5
+              ? clamp(v1 - (e1 * (v1 - v0)) / denom, v1 - 6, v1 + 6)
+              : clamp(v1 + (e1 < 0 ? 0.5 : -0.5), -200, 340)
+            const vNext = clamp(next, -200, 340)
+            traceArc(ux, uz, dist, vh, vNext, wTop, SUBSTEP_DT)
+            v0 = v1; e0 = e1
+            v1 = vNext; e1 = trErr
+            vy = v1
+          }
+        }
+        const inCourt = trLandZ > 0.4 && trLandZ <= halfL - 0.5 && Math.abs(trLandX) <= halfW - 0.5
+        const ok = Math.abs(trErr) <= 1.2 && inCourt && (!crossesNet || trNetClear >= minClear)
+        return { ux, uz, vh, vy, wTop, landX: trLandX, landZ: trLandZ, err: trErr, netClear: trNetClear, ok }
+      }
+
+      // 1. Try the fastest net-feasible speed at coarse dt first; only pay 480 Hz refinement if it passes.
+      const fastCoarse = tryVh(vhCap, false)
+      if (fastCoarse.ok) {
+        const fastExact = tryVh(vhCap, true, fastCoarse.vy)
+        if (fastExact.ok) return fastExact
+      }
+      // For low vh (<= 25), if even vhCap falls short at vy ≈ 340, slower horizontal speeds cannot reach it.
+      if (vhCap <= 25 && fastCoarse.err < -1.2 && fastCoarse.vy > 320) return null
+
+      const ladder = [220, 160, 110, 75, 50, 32, 20, 12, 6, 3, 1.5, 0.5, VH_MIN]
+      let hiFail = vhCap
+      let bestPass: ReturnType<typeof tryVh> | null = null
+      for (const cand of ladder) {
+        if (cand >= vhCap) continue
+        const r = tryVh(cand, false)
+        if (r.ok) {
+          bestPass = r
+          break
+        }
+        if (cand <= 25 && r.err < -1.2 && r.vy > 320) break
+        hiFail = cand
+      }
+      if (!bestPass) return null
+      let loPass = bestPass.vh
+      let hi = hiFail
+      for (let it = 0; it < 5; it++) {
+        const mid = 0.5 * (loPass + hi)
+        const r = tryVh(mid, false)
+        if (r.ok) {
+          loPass = mid
+          bestPass = r
+        } else {
+          hi = mid
+        }
+      }
+      const exactBest = tryVh(loPass, true, bestPass.vy)
+      if (exactBest.ok) return exactBest
+      // If 40 Hz barely cleared while 480 Hz was slightly under minClear, step down slightly.
+      for (const scale of [0.92, 0.82]) {
+        const safer = tryVh(Math.max(VH_MIN, loPass * scale), true)
+        if (safer.ok) return safer
+      }
+      return null
+    }
+
+    const targetX = clamp((from[0] - o[0]) * -0.3, -20, 20)
+    const targetZ = halfL * RALLY_DEPTH
+    // 1. Primary target at RALLY_DEPTH (slows down smoothly when near the net to clear the tape).
+    let solved = solveForTarget(targetX, targetZ, RALLY_SPEED, 0.8)
+
+    // 2. When too low and too close for RALLY_DEPTH, lift it over into the deepest legal far-court spot.
+    if (!solved) {
+      const availClear = z0 < -TAPE_R ? -z0 - TAPE_R : 0.35
+      const liftClear = clamp(availClear * 0.5, 0.004, 0.35)
+      const liftX = clamp(x0 * 0.4, -(halfW - 6), halfW - 6)
+      for (const candZ of [64, 48, 32, 20, 12, 6, 3]) {
+        solved = solveForTarget(liftX, candZ, RALLY_SPEED, liftClear)
+        if (solved) break
+      }
+    }
+
+    // 3. When no legal in-bounds shot exists at all, choose the nearest miss OVER the net, never into it.
+    if (!solved) {
+      const aimX = clamp(x0 * 0.3, -20, 20)
+      const fx = aimX - x0
+      const fz = Math.max(4, 24 - z0)
+      const dist = Math.max(1, Math.sqrt(fx * fx + fz * fz))
+      const ux = fx / dist
+      const uz = fz / dist
+      let bestOver: { shot: SolvedShot; missDist: number } | null = null
+      let bestClear: SolvedShot | null = null
+      const fbDt = z0 > -0.7 && z0 <= -TAPE_R ? 1 / 120 : COARSE_DT
+      for (const vy of [180, 240, 300, 340]) {
+        for (const vh of [0.5, 0.65, 1, 2, 5, 12, 20, 35, 65, 110]) {
+          traceArc(ux, uz, dist, vh, vy, 0, fbDt, false, bestOver ? 0.001 : -Infinity)
+          const cand: SolvedShot = { ux, uz, vh, vy, wTop: 0, landX: trLandX, landZ: trLandZ, netClear: trNetClear }
+          if (vh <= 25 && (!bestClear || cand.netClear > bestClear.netClear)) bestClear = cand
+          if (cand.netClear > 0.001) {
+            const dxOut = Math.max(0, Math.abs(trLandX) - halfW)
+            const dzOut = trLandZ < 0 ? -trLandZ : Math.max(0, trLandZ - halfL)
+            const missDist = Math.sqrt(dxOut * dxOut + dzOut * dzOut)
+            if (!bestOver || missDist < bestOver.missDist) {
+              if (cand.netClear < 0.15) traceArc(ux, uz, dist, vh, vy, 0, SUBSTEP_DT, true, 0.001)
+              if (!trHitNet && trNetClear > 0.001) bestOver = { shot: cand, missDist }
+            }
+          }
+        }
+      }
+      solved = bestOver?.shot ?? bestClear ?? { ux: 0, uz: 1, vh: 5, vy: 280, wTop: 0, landX: x0, landZ: 10, netClear: 0 }
+    }
+
+    const want: V3 = [solved.ux * solved.vh, solved.vy, solved.uz * solved.vh]
+    // Topspin vector perpendicular to the shot plane: (w x u).y = -wTop < 0 (pure vertical Magnus dip).
+    const wantSpin: V3 = [solved.uz * solved.wTop, 0, -solved.ux * solved.wTop]
+    c.hitBall('near', want, wantSpin, 0.05)
+
+    // Visual-only racket pose anchored at the ball on the hit tick, sweeping into follow-through along the shot.
+    const shotDir = unit(want, [0, 0, 1])
+    const faceNormal = unit(add(shotDir, [0, 0.12, 0]), [0, 0, 1])
+    const faceUp = unit(sub([0, 1, 0], mul(faceNormal, faceNormal[1])), [0, 1, 0])
+    visualRacket = {
+      start: [centre[0], centre[1], centre[2]],
+      end: add(centre, add(mul(shotDir, 3.8), mul(faceUp, 2.0))),
+      backswing: sub(centre, add(mul(shotDir, 3.0), mul(faceUp, 1.8))),
+      normal: faceNormal,
+      up: faceUp,
+      born: now,
+      life: 0.22,
+      awaitingHit: true,
+    }
     return 'swing'
   }
 
@@ -768,18 +1182,35 @@ export async function createCombatTools(
     const target: V3 = [o[0] + (Math.random() * 2 - 1) * 25, o[1], o[2] - ITF_COURT.halfLength * 0.6]
     const flat = [target[0] - ball.pos[0], target[2] - ball.pos[2]]
     const dist = Math.hypot(flat[0], flat[1])
+    const safeDist = Math.max(1, dist)
+    const dirX = dist > 1e-4 ? flat[0] / dist : 0
+    const dirZ = dist > 1e-4 ? flat[1] / dist : -1
     const horiz = 260
-    const t = dist / horiz
+    const t = safeDist / horiz
     const h = ball.pos[1] - o[1]
     const vy = (0.5 * 98 * t * t - h) / t + 12
-    const vel: V3 = [flat[0] / dist * horiz, vy, flat[1] / dist * horiz]
+    const vel: V3 = [dirX * horiz, vy, dirZ * horiz]
     c.spawnBall([ball.pos[0], Math.max(ball.pos[1], o[1] + 8), ball.pos[2]], vel, [-120, 0, 0], 'far', 'rally')
   }
 
   const handleTennis = (events: TennisCourtEvent[]) => {
     for (const e of events) {
       cb.onTennisEvent?.(e)
-      if (e.type === 'racket') tennisHits++
+      if (e.type === 'racket') {
+        tennisHits++
+        if (visualRacket?.awaitingHit) {
+          visualRacket.awaitingHit = false
+          visualRacket.born = now
+          const dx = e.pos[0] - visualRacket.start[0]
+          const dy = e.pos[1] - visualRacket.start[1]
+          const dz = e.pos[2] - visualRacket.start[2]
+          if (dx !== 0 || dy !== 0 || dz !== 0) {
+            visualRacket.start = [e.pos[0], e.pos[1], e.pos[2]]
+            visualRacket.end = [visualRacket.end[0] + dx, visualRacket.end[1] + dy, visualRacket.end[2] + dz]
+            visualRacket.backswing = [visualRacket.backswing[0] + dx, visualRacket.backswing[1] + dy, visualRacket.backswing[2] + dz]
+          }
+        }
+      }
       if (e.type === 'bounce') {
         tennisBounces++
         if (e.side === 'far' && e.inBounds && e.bounceCount === 1) farReturnAt = now + RETURN_DELAY
@@ -799,11 +1230,18 @@ export async function createCombatTools(
       farReturnAt = -1
       farReturn()
     }
-    const ball = court.readBall()
-    if (ball) {
-      ballTrail.push([...ball.pos] as V3)
-      if (ballTrail.length > 14) ballTrail.shift()
-    } else ballTrail.length = 0
+    const alpha = clamp(tickAcc * 120, 0, 1)
+    const interp = court.readInterpolatedBall(alpha)
+    if (interp) {
+      ballVisualPos = [...interp.pos] as V3
+      if (ticks > 0 || ballTrail.length === 0) {
+        ballTrail.push([...interp.pos] as V3)
+        if (ballTrail.length > 14) ballTrail.shift()
+      }
+    } else {
+      ballVisualPos = null
+      ballTrail.length = 0
+    }
   }
 
   // ── Frame ──
@@ -987,11 +1425,52 @@ export async function createCombatTools(
         const k = i / ballTrail.length
         prim(ballTrail[i - 1], ballTrail[i], 0.12 * k, 0.2 * k, mul(BALL_YELLOW, 0.6 * k), 0, 0, 1.2, 0.2)
       }
-      const ball = ballTrail[ballTrail.length - 1]
+      const ball = ballVisualPos ?? ballTrail[ballTrail.length - 1]
       if (ball) {
         // A real ball is a pixel across at rally distance: a soft optic-yellow glow keeps it in sight.
         sprite(ball, 1.2, mul(BALL_YELLOW, 0.9), 0, 0.25, 2.5)
         sprite(ball, 0.335, BALL_YELLOW, 1, 0, 0.12)
+      }
+      // Visual-only racket swing anchored at contact and sweeping through follow-through (never pushes the ball).
+      if (visualRacket) {
+        const rawAge = now - visualRacket.born
+        if (rawAge >= 0 && rawAge <= visualRacket.life) {
+          const age = visualRacket.awaitingHit ? 0 : rawAge
+          const t = clamp(age / visualRacket.life, 0, 1)
+          const ease = 1 - (1 - t) * (1 - t)
+          const fade = 1 - t * t
+          const cPos = lerp(visualRacket.start, visualRacket.end, ease)
+          const trailPos = ease < 0.35
+            ? lerp(visualRacket.backswing, visualRacket.start, ease / 0.35)
+            : lerp(visualRacket.start, visualRacket.end, ease - 0.35)
+          const rn = visualRacket.normal
+          const ru = visualRacket.up
+          const rr = unit(cross(ru, rn), [1, 0, 0])
+          const semiA = RACKET_SPEC.semiA
+          const semiB = RACKET_SPEC.semiB
+          const rimPt = (ang: number): V3 =>
+            add(cPos, add(mul(rr, semiB * Math.cos(ang)), mul(ru, semiA * Math.sin(ang))))
+          const segs = 12
+          let prevPt = rimPt(0)
+          for (let i = 1; i <= segs; i++) {
+            const pt = rimPt((i / segs) * Math.PI * 2)
+            prim(prevPt, pt, 0.09, 0.09, [0.16, 0.18, 0.22], fade, 0, 0.15, 0.05)
+            prevPt = pt
+          }
+          // Cross strings and handle throat.
+          prim(add(cPos, mul(ru, -semiA)), add(cPos, mul(ru, semiA)), 0.03, 0.03, [0.85, 0.86, 0.82], 0.55 * fade, 0, 0.2, 0.05)
+          prim(add(cPos, mul(rr, -semiB)), add(cPos, mul(rr, semiB)), 0.03, 0.03, [0.85, 0.86, 0.82], 0.55 * fade, 0, 0.2, 0.05)
+          const neckL = rimPt(-Math.PI * 0.62)
+          const neckR = rimPt(-Math.PI * 0.38)
+          const throat = add(cPos, mul(ru, -semiA - 1.0))
+          const grip = add(cPos, mul(ru, -semiA - 3.0))
+          prim(neckL, throat, 0.08, 0.08, [0.16, 0.18, 0.22], fade, 0, 0.15, 0.05)
+          prim(neckR, throat, 0.08, 0.08, [0.16, 0.18, 0.22], fade, 0, 0.15, 0.05)
+          prim(throat, grip, 0.12, 0.13, [0.12, 0.12, 0.14], fade, 0, 0.12, 0.05)
+          prim(trailPos, cPos, 0.25, 0.08, mul([0.9, 0.95, 1.0], 0.45 * fade), 0, 0.2 * fade, 1.4, 0.2)
+        } else {
+          visualRacket = null
+        }
       }
     }
     return { data: list, count }

@@ -2853,7 +2853,15 @@ async function main() {
     query.get('avbd') === '0' || off.has('avbd') || !hasCompute ? null : createAvbdRubble(device, gpu.sceneFormat, march, core.rubble_tile ? { fillTile: (x0, z0, step, n, fromY, out) => { const ptr = core.rubble_tile!(x0, z0, step, n, fromY, 96, 64); out.set(new Float32Array(core.memory.buffer, ptr, n * n)) } } : groundUnder).then((made) => { rubble = made; made.light(shown.sun, shown.day) }),
     createCombatTools(device, gpu.sceneFormat, {
       melee: hasMeleeExports(core) ? core : null,
-      sports: (() => { try { return new SportsWasm(core as never) } catch { return null } })(),
+      sports: (() => {
+        if (FINE !== 1) {
+          const msg = `sports: disabled under ?fine=${FINE_ASKED} (cellScale=${FINE}; sports physics assumes 10 cm cells)`
+          console.warn(msg)
+          report.notes.push(msg)
+          return null
+        }
+        try { return new SportsWasm(core as never) } catch { return null }
+      })(),
       combatAudio: combatEars,
       emitSparks: (at, dir, count, colour) => smoke.emitMoltenSparks(at, count, dir, colour),
       raycast: rayHit,
@@ -2882,7 +2890,7 @@ async function main() {
       },
       jointsSetWinch: (handle, speed) => { if (far || resetInProgress) return false; mover.postMessage({ winch: { handle, speed } } satisfies Ask); bodies = Math.max(bodies, 1); return true },
       anchorAt: (end) => { if (!end.bodyId) return end.pos; const p = moving.get(end.bodyId), local = anchored.get(end); if (!p || !local) return null; const w = turnV(p.rot, local); return [p.pos[0] + w[0], p.pos[1] + w[1], p.pos[2] + w[2]] },
-    }).then((made) => { combat = made; pickTool(tool) }),
+    }, { cellScale: FINE }).then((made) => { combat = made; pickTool(tool) }),
   ]).catch((e) => { console.warn('spells: not all could be made', e); report.notes.push(`spells: ${e}`) })
 
   /** The spells, each frame, before the eye is placed: the Cleave's slowing and its hold on the view, and time's key. */
