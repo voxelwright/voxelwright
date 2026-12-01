@@ -50,7 +50,7 @@ import { NAMED } from './moves.ts'
 import { pieces, type Piece } from './pieces.ts'
 import { under } from './under.ts'
 import { tracks } from './tracks.ts'
-import { wheels, type WheelVehicle } from './wheels.ts'
+import { rollsOnCarWheels, wheels, type WheelVehicle } from './wheels.ts'
 import { restedRows, rowsOf, thing } from './fine.ts'
 import { lent, sharedLent } from './lent.ts'
 import { useFineCore } from './fine-core.ts'
@@ -2244,7 +2244,7 @@ async function main() {
     const out: WheelVehicle[] = []
     const drive = alive.wheelDrive
     for (const t of alive.things) {
-      if (!t.alive || t.motor.feet.length < 2 || (t.controls ?? 'drive') !== 'drive' || (t.motor.steer === 0 && t.motor.upright > 0)) continue
+      if (!t.alive || !rollsOnCarWheels(t.motor, t.controls)) continue
       const piece = moving.get(t.id)
       if (!piece) continue
       const active = drive && drive.id === t.id ? drive : null
@@ -2253,7 +2253,7 @@ async function main() {
       const deform = alive.damage(t)
       const look0 = deform && deform.dentCount > 0 ? (t.fine?.[0] ?? t.kept?.[0]) : undefined
       out.push({
-        id: t.id, pos: piece.pos, rot: piece.rot, size: t.size, low: t.low,
+        id: t.id, pos: piece.pos, rot: piece.rot, size: t.size, low: t.low, ridden: t === alive.riding,
         bornLow: piece.born.low, bornCom: piece.born.com,
         front: t.motor.front, steerLimit: t.motor.steer, topSpeed: t.motor.top, detachedWheels: wheelsOff.get(t.id) ?? 0,
         feet: t.motor.feet, hasFine: !!(t.fine?.length || t.kept?.length), profile: t.wheelProfile,
