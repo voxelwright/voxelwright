@@ -239,6 +239,25 @@ What it found, largest first:
 - Opening Settings made 182 MB of textures at once: the kit's stage draws through four samples of colour and depth, kept for four sizes, and the panel's canvas was 1280 by 2304 px at 3x. On a screen past 2x a part that holds more pixels than the window at 2x is now drawn at a lower density, never under two (`engine/kit` `core/stage.js`) and the scratch textures are kept within 96 MB (`engine/blocks/pass.ts`).
 - Not yet reduced: the mover's core grows from 50 MB to about 140 MB over twenty rockets and then stops; each maker's core holds about 70 MB and the page's 51 to 76 MB; the JS heap and typed arrays hold about 300 MB; the pool of cells is 80 MB on the GPU whatever it uses.
 
+### What a phone's tab holds, as jetsam counts it
+
+The owner's iPhone killed the tab at 2048 MB of the WebContent process's `phys_footprint` (its JetsamEvent: `per-process-limit`, the GPU process at 278 MB). WebGPU's buffers and textures are charged to WebContent. `stress-memory.mjs` counts only part of that footprint.
+
+`node engine/test/webkit-footprint.mjs --dist <an SF build> [--minutes 10] [--rockets]` plays the realm in this Mac's own WebKit. The host is a window holding a `WKWebView` (`engine/test/webkit/host.swift`, built by `swiftc`), shaped like the phone. Each second it reads the WebContent process's footprint by `proc_pid_rusage`, beside the page's GPU ledger and every WebAssembly memory. The play is the owner's: a summoned car driven at town speeds from Union Square past the Ferry Building, the Embarcadero, North Beach and Chinatown toward the Western Addition and the Castro, along the street graph. It prints the footprint against time and against distance driven. `--guard` is the check that `npm run sf` runs as `sf-webkit`: four minutes of the drive and a minute of rockets and Settings, failing where the footprint is ever over `BUDGET_MB` (1640, which is 2048 less a margin the script explains). It is skipped off macOS or without `swiftc`. The iOS Simulator's Safari gives no WebGPU adapter (iOS 26.5 and 27.2), and Playwright's WebKit has no WebGPU, so neither can host it. `.agents/skills/webkit-footprint` has the probes.
+
+Ten minutes of driving on main at 6df6de19:
+
+| | WebContent footprint | Counted: GPU + Wasm | Unseen by our counters |
+| --- | --- | --- | --- |
+| Entering the city | 1695 MB | 892 MB | 660 MB |
+| Driving, 0.5 to 2.5 km | 1396 to 1515 MB | 850 to 915 MB | 505 to 610 MB |
+| Most, at 3.6 km (9.5 min) | 1773 MB | 910 MB | 858 MB |
+| Settled after | 1622 MB | 907 MB | 714 MB |
+
+The GPU process held 140 to 268 MB, as on the phone. The unseen part (WebKit's own, the JS heap, which WebKit does not let the page read, malloc's slack) is 400 to 860 MB, and it is what grows late in a drive: 300 MB more at about 3.5 km that did not come back.
+
+The same ten minutes on `feature/255-phone-budget-fix` (4e3b1a88) held at most 1177 MB, and its counters at most 290 MB of GPU and 198 MB of WebAssembly. Its footprint still climbs as the car goes on: 777 MB as the drive began, about 1000 MB at 1.5 km, 1134 MB at 2.5 km and 1175 MB at 3.5 km, 1060 MB settled. The climb is in the unseen part (181 to 696 MB).
+
 ## When it cannot open, or the GPU is lost
 
 When the realm cannot open, `loading.fail()` dims the first view and sets `data-failed="1"` on the `<html>` element, so that no site notice is shown over the reason. `main.ts` `failCard` shows a card in the middle of the page:

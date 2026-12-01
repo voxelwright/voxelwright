@@ -34,12 +34,14 @@ const MB = 1 << 20
 /** What jetsam allows a WebContent process on the owner's iPhone (its JetsamEvent, #255). */
 export const LIMIT_MB = 2048
 /**
- * The most the WebContent process may hold at any moment in `--guard` (MiB). The margin below 2048 is for what this
- * check does not play: it is shorter than a session (the footprint still climbs at its end, `--minutes 10` says by
- * how much), it is the Mac's WebKit and not the phone's (its malloc, its compositor), and one run differs from the
- * next. See guide/engine-page.md for the measurements it is set from.
+ * The most the WebContent process may hold at any moment in `--guard` (MiB): 2048 less 408. What the margin is for,
+ * measured on main at 6df6de19 (November 30, 2026): one run to the next differs by about 155 MB at the
+ * same moment (the most in the first 2.5 minutes was 1577, 1695 and 1731 MB in three runs); ten minutes of driving
+ * held 80 MB more than the guard's first minutes did (1695 to 1773 MB, still rising); and about 170 MB is kept for
+ * what the Mac's WebKit does not count as the phone's does (its malloc and compositor), which no reading from a
+ * phone has yet measured. A build over this is one a phone may lose its tab on within a session.
  */
-export const BUDGET_MB = 1536
+export const BUDGET_MB = 1640
 const GUARD_MINUTES = 4
 
 const guard = has('guard')
@@ -297,6 +299,11 @@ const summary = {
   crossed2048: crossed ? { t: crossed.t, km: crossed.drive ? crossed.drive.metres / 1000 : null } : null,
   gpuProcessMostMB: +mb(Math.max(...rows.map((r) => r.gpuProcess ?? 0))),
 }
+// The footprint against the distance driven: the most at each half kilometre.
+const byKm = new Map()
+for (const r of rows) if (r.drive && r.phase === 'drive') { const k = Math.floor(r.drive.metres / 500) / 2; byKm.set(k, Math.max(byKm.get(k) ?? 0, r.footprint)) }
+console.log(`\nWebContent's footprint by distance driven (the most in each half kilometre):\n  ${[...byKm].map(([k, b]) => `${k.toFixed(1)} km ${mb(b)} MB`).join(', ')}`)
+summary.byKm = Object.fromEntries([...byKm].map(([k, b]) => [k.toFixed(1), +mb(b)]))
 writeFileSync(join(out, 'samples.jsonl'), rows.map((r) => JSON.stringify(r)).join('\n') + '\n')
 writeFileSync(join(out, 'summary.json'), JSON.stringify(summary, null, 2))
 console.log(`\n${JSON.stringify(summary, null, 2)}\nwritten to ${out}`)
