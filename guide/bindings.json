@@ -82,6 +82,24 @@
     "scripts/mint.mjs": "lines:^const MINT|mint validate",
     "scripts/doc-site.mjs": "lines:errors.push\\(`"
   },
+  ".agents/skills/performance/SKILL.md": {
+    "engine/core/Cargo.toml": "lines:^edition|^crate-type|^opt-level|^lto|^codegen-units|^panic",
+    "engine/core/.cargo/config.toml": "file",
+    "engine/core/build.mjs": "lines:^const REMAPPED|target\\.wasm32-unknown-unknown\\.rustflags|COPYFILE_FICLONE",
+    "engine/core/src/scratch.rs": "lines:^pub const (FINE_BLOCKS|TREE_WORDS):|^const KEPT_BLOCKS:|pub fn start_raw\\(|pub\\(crate\\) struct BlastBounds",
+    "engine/core/src/lib.rs": "lines:^static INSTANCE:|pub extern \"C\" fn (edits_room|merge_rows|core_mem_stat)\\(",
+    "engine/page/main.ts": "lines:^const (SUN_SHARE|REST_MS) =|^const sunMost =|^const clocked =|steerScale\\(steerState",
+    "engine/page/steer.ts": "lines:^export function steerScale|^const marchBudget =|^const late =|^const cpuBound =",
+    "engine/page/bay.ts": "lines:^export function tierOf|^export const BUDGETS =|^export function share\\(",
+    "engine/page/world.ts": "lines:^class Pool|^update\\(eye:|^private (replan|send|tidy|take|flush)\\(",
+    "engine/page/worker.ts": "lines:edits_room\\(|make_sector\\(|postMessage\\(answer",
+    "engine/page/mover.ts": "lines:world_budget|edits_room\\(|bodies_words\\(|postMessage\\(",
+    "engine/page/march.ts": "lines:^const (warmVis|requireVisPipeline|warmShade|requireShadePipeline) =|tend\\(encoder",
+    "engine/probe/gpu.ts": "lines:^export async function (openGpu|pace|passTime)|^export function (attachGpuLedger|offscreen)",
+    "engine/test/bench.mjs": "lines:^const SLOWER =",
+    "engine/test/webkit-footprint.mjs": "lines:^export const (LIMIT_MB|BUDGET_MB) =",
+    "engine/serve.mjs": "lines:^const HEADERS ="
+  },
   ".agents/skills/quickjs-sandbox/SKILL.md": {
     "home/package.json": [
       "dependencies.@jitl/quickjs-wasmfile-release-sync",
