@@ -16,6 +16,7 @@
 // under the same point has it first. Nothing here engages, takes the pointer or moves the eye but the egg itself, and a
 // tap on one of these puts an EXPLORE asked once back as it was, as a click anywhere else of the picture does.
 import type { Boards } from './boards.ts'
+import { maneuverForText } from './banner-fleet.ts'
 import type { Signs } from './signs.ts'
 
 type Plane = NonNullable<Boards['plane']>
@@ -29,6 +30,7 @@ export interface FirstNeeds {
   /** An EXPLORE asked once is put back as it was (explore.ts `disarm`). */
   calm(): void
   plane(): Plane | null
+  onPlaneClick?(fn: ((plane: Plane) => boolean) | null): void
   signs: Signs
   /** Whether the banner is free to say a line of its own: no egg on it or running, no line open. */
   quiet(): boolean
@@ -125,9 +127,27 @@ export function firstTaps(o: FirstNeeds) {
   }
 
   // ── Taps and the pointer over them ──
+  // Hook into boards.ts plane clicks so all 3 planes share one hit-test chain:
+  // primary banner handles active eggs, egg promo lines, and default first-view barrel roll,
+  // while Pivot / Hill climbing / Directionally very bad and the extra planes run their flight maneuvers.
+  o.onPlaneClick?.((clicked) => {
+    if (o.still()) o.calm()
+    if (!o.still() || clicked.id !== 'banner') return false
+    if (!o.quiet() || line) {
+      const said = line?.egg ?? null
+      if (said) { quietLine(); waited = 0 }
+      o.tap('banner', said)
+      return true
+    }
+    if (maneuverForText(clicked.text) !== null) return false
+    clicked.trigger()
+    o.tap('banner', null)
+    return true
+  })
+
   addEventListener('click', (e) => {
     if (e.target !== o.canvas) return
-    const spot = spotAt(e.clientX, e.clientY)
+    const spot = o.onPlaneClick ? null : spotAt(e.clientX, e.clientY)
     const locker = spot ? null : o.lockers?.at(e.clientX, e.clientY) ?? null
     if (!spot && locker === null) return
     e.stopImmediatePropagation(); e.preventDefault()
@@ -144,10 +164,10 @@ export function firstTaps(o: FirstNeeds) {
   let mouse = !touch.matches
   for (const type of ['pointerdown', 'pointermove']) addEventListener(type, (e) => { mouse = (e as PointerEvent).pointerType === 'mouse' }, true)
   addEventListener('mousemove', (e) => {
-    // (The boards' own listener ran first and set the cursor for this move: a board under the pointer has it. Where
+    // (The boards' own listener ran first and set the cursor & cloth wave for boards and all planes. Where
     // there are no boards, the cursor is this listener's alone, and put back here.)
     const boards = !!o.plane(), free = e.target === o.canvas && !(boards && o.canvas.style.cursor === 'pointer')
-    const spot = free ? spotAt(e.clientX, e.clientY) : null
+    const spot = free && !o.onPlaneClick ? spotAt(e.clientX, e.clientY) : null
     // (A window under it only where nothing else is.)
     const locker = free && !spot && mouse ? o.lockers?.at(e.clientX, e.clientY) ?? null : null
     if (spot || locker !== null) o.canvas.style.cursor = 'pointer'
@@ -155,9 +175,10 @@ export function firstTaps(o: FirstNeeds) {
     if (locker !== hotLocker) { hotLocker = locker; o.lockers?.hover(locker) }
     if (spot === hot) return
     hot = spot
-    // The banner under the pointer waves harder, as a cloth caught by a gust.
-    const p = o.plane()
-    if (p) p.cloth.wave = spot === 'banner' ? 11 : 5
+    if (!o.onPlaneClick) {
+      const p = o.plane()
+      if (p) p.cloth.wave = spot === 'banner' ? 11 : 5
+    }
   })
 
   o.canvas.addEventListener('pointerleave', () => {

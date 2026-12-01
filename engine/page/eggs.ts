@@ -95,6 +95,10 @@ export interface EggsPage {
   darkBoards(on: boolean): void
   /** The banner's plane (boards.ts), or null. */
   plane(): Boards['plane']
+  /** Every banner plane in the sky (boards.ts), if present. */
+  planes?(): Boards['planes']
+  /** Registers a first-view click handler on banner planes (boards.ts `onPlaneClick`). */
+  onPlaneClick?(fn: Boards['onPlaneClick']): void
   /** Where the feet are (world cells), or null flying as an eye; and where feet would stand at a column. */
   feet(): readonly number[] | null
   ground(x: number, z: number): number
@@ -1113,7 +1117,7 @@ export function eggs(page: EggsPage) {
   }
   const taps = firstTaps({
     hasMedia,
-    canvas: page.canvas, still: page.still, calm: page.calm, plane: page.plane, signs: page.signs,
+    canvas: page.canvas, still: page.still, calm: page.calm, plane: page.plane, onPlaneClick: page.onPlaneClick, signs: page.signs,
     quiet: () => !on() && !typing,
     // A meme whose title is no longer than the site's name (a line is not: first.ts), not the last one said.
     more: () => {
@@ -1157,9 +1161,11 @@ export function eggs(page: EggsPage) {
     }
     if (march.screen.up === 0 && fading) { fading.dispose(); fading = null; march.screen.sky = false }
     if (march.screen.up === 0 && fadingYt) { fadingYt.destroy(); fadingYt = null; march.screen.portal = false; march.screen.sky = false; page.setPortal?.(false) }
-    // Fly the tow plane and banner above the sky-gap drone swarm while it is active.
-    const plane = page.plane()
-    if (plane) plane.above = march.screen.sky && march.screen.up > 0 ? march.screen.rect[1] : null
+    // Fly all tow planes and banners above the sky-gap drone swarm while it is active.
+    const aboveDrones = march.screen.sky && march.screen.up > 0 ? march.screen.rect[1] : null
+    const allPlanes = page.planes?.()
+    if (allPlanes?.length) { for (const p of allPlanes) p.above = aboveDrones }
+    else { const plane = page.plane(); if (plane) plane.above = aboveDrones }
     if (pending !== null) { page.sky.glide(pending); pending = null }
     // The hour goes home once the fog an egg left has thinned, or after four seconds of waiting for it.
     if (leaving && (march.fog < 0.12 || performance.now() - leaving.since > 4000)) { const hour = leaving.hour; leaving = null; home(hour) }
