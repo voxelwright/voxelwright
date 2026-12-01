@@ -6,11 +6,13 @@
 // and landmarks under `bay/`) through the core, as the page makes its cells, and checks two things over every lidar
 // square (or the box, in cells):
 //
-// (a) No asphalt top more than half a road's width from the centreline of an OSM drivable road (the release's street
-//     graphs, bridges and tunnels included). Half a width is generous: 1.75 m for each lane of the whole road and
-//     3.5 m for kerbside parking, at least 7 m. Samples go every 2 m; off-road ones are gathered in 40 m squares, and
-//     a square with `CLUSTER` of them fails. Stairs and paths that cross or meet a road are not asphalt, so they
-//     cannot trip it.
+// (a) No steep asphalt more than half a road's width from the centreline of an OSM drivable road (the release's
+//     street graphs, bridges and tunnels included). Half a width is generous: 1.75 m for each lane of the whole road
+//     and 3.5 m for kerbside parking, at least 7 m, and 6 m more for an OSM line drawn off the middle of its kerbs.
+//     Samples go every 2 m. An off-road one is steep where the surface
+//     rises more than `STEEP` over 2 m either way along x or z; a 40 m square with `CLUSTER` of them fails (the
+//     issue's own scan). Flat off-road asphalt (a car park, a wide corner, The Embarcadero's edge) is counted and
+//     shown, not failed. Stairs and paths that cross or meet a road are not asphalt, so they cannot trip it.
 // (b) Along every drivable way on the ground (no bridge, no tunnel), sampled every metre where the top is asphalt:
 //     the rise over 3 m stays under `GRADE`, and the bump stays under `BUMP`. A bump is the second difference of the
 //     surface over 3 m steps scaled to a metre (cm): how far one 3 m stretch's grade differs from the next's. A metre
@@ -28,7 +30,8 @@ const dist = resolve(here, arg('dist', 'dist-sf'))
 const box = arg('box', null)?.split(',').map(Number) ?? null
 const STEP = 20 // cells between samples for (a)
 const ASPHALT = 6
-const CLUSTER = 3 // off-road samples in one 40 m square: 12 m² of asphalt
+const CLUSTER = 3 // steep off-road samples in one 40 m square: 12 m² of asphalt
+const STEEP = 0.25
 const GRADE = 0.35
 const BUMP = 4 // cm
 const ROAD = 0, PAVEMENT = 1
@@ -53,7 +56,8 @@ for (const name of Object.keys(manifest.graph)) {
   }
 }
 const roads = [...segments.values()]
-for (const r of roads) r.half = Math.max(70, 17.5 * r.lanes + 35)
+// Plus 6 m: OSM draws some roads a few metres off the middle of the kerbs (Van Ness Avenue's west carriageway).
+for (const r of roads) r.half = Math.max(70, 17.5 * r.lanes + 35) + 60
 const BUCKET = 400
 const buckets = new Map()
 const bucketKey = (i, j) => i * 100003 + j
@@ -143,7 +147,7 @@ for (const [x0, z0] of box ? [[box[0], box[1]]] : squares) {
   for (let i = Math.floor(x0 / size); i * size < x1; i++) for (let j = Math.floor(z0 / size); j * size < z1; j++) if (level0.tiles[`${i}_${j}`]) keys.add(`${i}_${j}`)
 }
 const clusters = new Map() // 40 m square -> { n, x, z, far }
-let samples = 0, offRoad = 0
+let samples = 0, offRoad = 0, steep = 0
 const excess = new Map()
 for (const key of [...keys].sort()) {
   const [i, j] = key.split('_').map(Number)
@@ -161,19 +165,23 @@ for (const key of [...keys].sort()) {
       offRoad++
       const bin = Math.min(30, Math.ceil(out / 10))
       excess.set(bin, (excess.get(bin) ?? 0) + 1)
+      const rise = Math.max(Math.abs(api.surface4_at(x + 20, z) - api.surface4_at(x - 20, z)), Math.abs(api.surface4_at(x, z + 20) - api.surface4_at(x, z - 20))) / 4 / 40
+      if (rise <= STEEP) continue
+      steep++
       const k = `${Math.floor(x / 400)}_${Math.floor(z / 400)}`
-      const cell = clusters.get(k) ?? { n: 0, x, z, far: 0 }
+      const cell = clusters.get(k) ?? { n: 0, x, z, far: 0, rise: 0 }
       cell.n++
       cell.far = Math.max(cell.far, out)
+      cell.rise = Math.max(cell.rise, rise)
       clusters.set(k, cell)
     }
   }
 }
 const failingA = [...clusters.values()].filter((c) => c.n >= CLUSTER).sort((a, b) => b.n - a.n)
-console.log(`(a) ${keys.size} tiles, ${samples} asphalt samples every ${STEP / 10} m, ${offRoad} more than half a road's width from an OSM drivable road`)
+console.log(`(a) ${keys.size} tiles, ${samples} asphalt samples every ${STEP / 10} m; ${offRoad} more than half a road's width from an OSM drivable road, ${steep} of them steeper than ${STEEP * 100}%`)
 if (process.argv.includes('--excess')) console.log(`(a) metres beyond half the width: ${[...excess].sort((p, q) => p[0] - q[0]).map(([m, n]) => `${m}:${n}`).join(' ')}`)
-console.log(`(a) ${failingA.length} squares of 40 m with ${CLUSTER} or more (${failingA.reduce((s, c) => s + c.n, 0) * (STEP / 10) ** 2} m² of asphalt):`)
-for (const c of failingA) console.log(`    ${c.n} at [${c.x}, ${c.z}] (cells x, z), up to ${(c.far / 10).toFixed(0)} m beyond half a road's width`)
+console.log(`(a) ${failingA.length} squares of 40 m with ${CLUSTER} or more steep off-road samples (${failingA.reduce((s, c) => s + c.n, 0) * (STEP / 10) ** 2} m² of asphalt):`)
+for (const c of failingA) console.log(`    ${c.n} at [${c.x}, ${c.z}] (cells x, z), up to ${(c.far / 10).toFixed(0)} m beyond half a road's width, up to ${(c.rise * 100).toFixed(0)}%`)
 
 // ── (b) Each drivable way on the ground, as one line through its segments, every metre.
 const ways = new Map()

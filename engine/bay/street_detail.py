@@ -360,8 +360,15 @@ STEPS = 64  # on a pavement sample: a flight of steps, drawn as level treads (co
 
 def half_width(lanes):
     """Half a road's width in cells from its lanes (both ways): 1.75 m a lane and 3.5 m for kerbside parking, at least
-    7 m. sf/check-carriageway.mjs allows the same plus half a metre."""
+    7 m, less half a metre. Within it a road is always road."""
     return max(70, 17.5 * lanes + 35) - 5
+
+
+def furthest(lanes):
+    """How far from an OSM road's centreline its carriageway may reach at all (cells): half its width and 6 m more, for
+    a line OSM draws off the middle of the kerbs, less a metre and a half for a surveyed kerb to settle the edge.
+    sf/check-carriageway.mjs allows half the width and 6 m."""
+    return max(70, 17.5 * lanes + 35) + 45
 
 
 def chained(edges):
@@ -394,31 +401,48 @@ def carriageway(sq, src, network, stats):
     and paper streets and stair streets have one with no road under it: over raw ground they were lumpy ramps up to
     300%. Here each road sample belongs to whichever centreline reaches it first through the road, kerbs being walls:
     an OSM drivable road's, or a DataSF centreline's where it runs more than half a road's width from any OSM road.
-    Within half a road's width of an OSM road stays road whatever reaches it, so a road keeps its edge where a stair
-    street meets it. What else was road becomes pavement, or grass where the aerial picture is leafy."""
+    Nothing grows past the end of an OSM road that no road carries straight on from (a dead end, the stem of a T, the
+    foot of Kearny Street's steps), nor `furthest` from its centreline. Within half a road's width of an OSM road stays
+    road whatever reaches it, so a road keeps its edge where a stair street meets it. What else was road becomes pavement, or grass where the aerial
+    picture is leafy."""
     h, tw = sq.h, sq.h[9]
 
     def pixel(p):
         return ((p[0] - h[10]) / 5, (p[1] - h[11]) / 5)
 
     road = (sq.cls & 7) == 0
-    lanes, ends = Counter(), Counter()
+    lanes, joins = Counter(), {}
     for r in network["roads"]:
         key = tuple(sorted(map(tuple, r["line"])))
         lanes[key] += r["lanes"]
-    for key in lanes:
-        ends.update(key)
-    near, axis, walls, paper = (Image.new("1", (tw, tw)) for _ in range(4))
-    dn, da, dw, dp = map(ImageDraw.Draw, (near, axis, walls, paper))
+    for a, b in lanes:
+        joins.setdefault(a, []).append(b)
+        joins.setdefault(b, []).append(a)
+    walked = np.array([p for e in network["pavements"] for p in e["line"]] or [[0, 0]], float)
+    inside = lambda p: h[1] - 50 <= p[0] <= h[1] + h[3] + 50 and h[2] - 50 <= p[1] <= h[2] + h[3] + 50
+    near, axis, walls, paper, past, reach = (Image.new("1", (tw, tw)) for _ in range(6))
+    dn, da, dw, dp, dpast, dr = map(ImageDraw.Draw, (near, axis, walls, paper, past, reach))
     for (a, b), n in lanes.items():
-        half = half_width(n) / 5
+        half, most = half_width(n) / 5, furthest(n) / 5
         dn.line([pixel(a), pixel(b)], fill=1, width=round(2 * half))
-        # Round where segments join; square at a dead end, where a stairway often goes on from the road's end.
-        for end in (a, b):
-            if ends[end] > 1:
-                x, z = pixel(end)
-                dn.ellipse((x - half, z - half, x + half, z + half), fill=1)
+        dr.line([pixel(a), pixel(b)], fill=1, width=round(2 * most))
+        for x, z in (pixel(a), pixel(b)):
+            dr.ellipse((x - most, z - most, x + most, z + most), fill=1)
         da.line([pixel(a), pixel(b)], fill=1, width=3)
+        for end, other in ((a, b), (b, a)):
+            x, z = pixel(end)
+            ux, uz = end[0] - other[0], end[1] - other[1]
+            length = max(np.hypot(ux, uz), 1e-6)
+            ux, uz = ux / length, uz / length
+            # Square where a stairway or path goes on from a dead end (Greenwich Street's top), else round.
+            if len(joins[end]) > 1 or np.hypot(*(walked - end).T).min() > 50:
+                dn.ellipse((x - half, z - half, x + half, z + half), fill=1)
+            ahead = any((f[0] - end[0]) * ux + (f[1] - end[1]) * uz > 0.5 * np.hypot(f[0] - end[0], f[1] - end[1]) for f in joins[end] if f != other)
+            if ahead or not inside(end):
+                continue
+            side = half + 4
+            dpast.polygon([(x - uz * side, z + ux * side), (x + uz * side, z - ux * side),
+                           (x + uz * side + ux * 36, z - ux * side + uz * 36), (x - uz * side + ux * 36, z + ux * side + uz * 36)], fill=1)
     for k in network["kerbs"]:
         dw.line([pixel(p) for p in k["line"]], fill=1, width=2)
     for f in json.loads(src.read("streets.geojson"))["features"]:
@@ -428,13 +452,14 @@ def carriageway(sq, src, network, stats):
         for line in g["coordinates"] if g["type"] == "MultiLineString" else [g["coordinates"]]:
             dp.line([pixel(cells(*q[:2])) for q in line], fill=1, width=3)
     near = np.asarray(near)
-    free = road & ~np.asarray(walls)
+    past = np.asarray(past) & ~near
+    free = road & ~np.asarray(walls) & np.asarray(reach)
     mine = np.asarray(axis) & road
     theirs = np.asarray(paper) & ~near & road & ~mine
     for _ in range(36):  # as far as the bake grows a carriageway (18 m)
-        mine = grow(mine) & free & ~theirs
+        mine = grow(mine) & free & ~theirs & ~past
         theirs = grow(theirs) & free & ~mine
-    mine = grow(mine) & road & ~theirs  # the kerb line itself is the road's, as in the bake
+    mine = grow(mine) & road & np.asarray(reach) & ~theirs & ~past  # the kerb line itself is the road's, as in the bake
     demote = road & ~mine & ~near
     with src.open("naip.png") as f:
         red = np.asarray(Image.open(f).convert("RGB"))[:, :, 0].astype(np.float32)

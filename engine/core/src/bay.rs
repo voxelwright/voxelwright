@@ -2405,6 +2405,19 @@ impl Pack {
         (self.top[here] != NONE).then(|| self.top[here] as i32)
     }
 
+    /// Whether a ROAD sample lies within `reach` samples of sample `here` (a square round it).
+    fn road_within(&self, here: usize, reach: i32) -> bool {
+        let tw = self.tw as usize;
+        let (i, j) = ((here % tw) as i32, (here / tw) as i32);
+        (-reach..=reach).any(|dj| {
+            let nj = j + dj;
+            nj >= 0 && nj < self.tw && (-reach..=reach).any(|di| {
+                let ni = i + di;
+                ni >= 0 && ni < self.tw && self.class[nj as usize * tw + ni as usize] & 7 == ROAD
+            })
+        })
+    }
+
     /// Whether a column settled as pavement (`class`) is on a flight of steps: its own sample must be a pavement's
     /// marked STEPS, since a rail's road sample a kerb turns to pavement keeps the same bit.
     fn steps(&self, x: i32, z: i32, class: u8) -> bool {
@@ -2428,6 +2441,9 @@ impl Pack {
         let Some(here) = self.cell(x, z) else { return (GRASS_HERE, 0, None) };
         let (c, tint) = (self.class[here], self.tint[here]);
         let sort = c & 7;
+        // A kerb settles where road meets pavement. It never lays road where the bake has none within a metre, as along
+        // the kerbs of a paper street or a stairway (#364).
+        let kerb_sdf = kerb_sdf.filter(|_| sort != PAVEMENT || self.road_within(here, 2));
         // Street kerb override (`ROAD <-> PAVEMENT`) owns the kerb strip (`sdf < 1.0`).
         // Past 1 cell inside the sidewalk (`sdf >= 1.0`) or without a kerb, smooth diagonal
         // `PAVEMENT <-> GRASS_HERE / YARD` plaza/park borders at 10 cm cell precision instead of 50 cm staircases.
