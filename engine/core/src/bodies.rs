@@ -2489,6 +2489,133 @@ impl Ground {
         }
     }
 
+    /// Samples a 3D strided grid of solidity flags (`0` air, `1` solid) at world cells
+    /// `(ox + ix * step, oy + iy * step, oz + iz * step)` for `ix in 0..nx, iz in 0..nz, iy in 0..ny`,
+    /// writing `out[ix + nx * (iz + nz * iy)]`.
+    ///
+    /// Iterates sector-by-sector (`64³`) so each overlapping sector is visited at most once and never
+    /// touches the 512 KB `Ground::kept` cache. Unedited Bay sectors answer directly via `bay::solid_single`
+    /// in column-major `(iz, ix, iy)` order to hit `SOLID_CACHE` without allocating `Sector::Bits` slots.
+    pub fn sample_solid_box(
+        &mut self,
+        ox: i32,
+        oy: i32,
+        oz: i32,
+        step: i32,
+        nx: usize,
+        ny: usize,
+        nz: usize,
+        out: &mut Vec<u8>,
+    ) {
+        out.clear();
+        if step <= 0 || nx == 0 || ny == 0 || nz == 0 {
+            return;
+        }
+        let Some(total) = nx.checked_mul(ny).and_then(|v| v.checked_mul(nz)) else {
+            return;
+        };
+        if total > 262_144 {
+            return;
+        }
+        if out.capacity() > 65_536 && total <= 32_768 {
+            out.shrink_to(32_768);
+        }
+        out.resize(total, 0);
+
+        let step64 = step as i64;
+        let axis_range = |o: i32, n: usize, s: i32| -> Option<(usize, usize)> {
+            let o64 = o as i64;
+            let lo = (s as i64) << 6;
+            let hi = lo + 63;
+            if hi < o64 {
+                return None;
+            }
+            let i0 = if lo <= o64 { 0 } else { ((lo - o64 + step64 - 1) / step64) as usize };
+            let i1 = (((hi - o64) / step64) as usize).min(n - 1);
+            (i0 <= i1).then_some((i0, i1))
+        };
+
+        let x_max = (ox as i64 + (nx as i64 - 1) * step64) as i32;
+        let y_max = (oy as i64 + (ny as i64 - 1) * step64) as i32;
+        let z_max = (oz as i64 + (nz as i64 - 1) * step64) as i32;
+        let (sx0, sx1) = (ox >> 6, x_max >> 6);
+        let (sy0, sy1) = (oy >> 6, y_max >> 6);
+        let (sz0, sz1) = (oz >> 6, z_max >> 6);
+        let plane = nx * nz;
+        let bay_on = crate::bay::on();
+
+        for sy in sy0..=sy1 {
+            let Some((iy0, iy1)) = axis_range(oy, ny, sy) else { continue };
+            for sz in sz0..=sz1 {
+                let Some((iz0, iz1)) = axis_range(oz, nz, sz) else { continue };
+                for sx in sx0..=sx1 {
+                    let Some((ix0, ix1)) = axis_range(ox, nx, sx) else { continue };
+                    let key = [sx, sy, sz];
+                    let existing = if key == self.last.0 {
+                        Some(self.last.1 as usize)
+                    } else if let Some(&s) = self.sectors.get(&key) {
+                        self.asked = self.asked.wrapping_add(1);
+                        self.sector_stamps[s as usize] = self.asked;
+                        self.last = (key, s);
+                        Some(s as usize)
+                    } else {
+                        None
+                    };
+
+                    if existing.is_none() && bay_on && !self.sector_edits.contains_key(&key) {
+                        // Column-major order keeps `bay::SOLID_CACHE` hot for every vertical sample.
+                        for iz in iz0..=iz1 {
+                            let wz = oz + (iz as i32) * step;
+                            let z_off = iz * nx;
+                            for ix in ix0..=ix1 {
+                                let wx = ox + (ix as i32) * step;
+                                let col_off = z_off + ix;
+                                for iy in iy0..=iy1 {
+                                    let wy = oy + (iy as i32) * step;
+                                    if crate::bay::solid_single(wx, wy, wz) {
+                                        out[iy * plane + col_off] = 1;
+                                    }
+                                }
+                            }
+                        }
+                        continue;
+                    }
+
+                    let slot = existing.unwrap_or_else(|| self.slot(key));
+                    match &self.slots[slot] {
+                        Sector::Air => {}
+                        Sector::Solid => {
+                            for iy in iy0..=iy1 {
+                                let y_off = iy * plane;
+                                for iz in iz0..=iz1 {
+                                    let row = y_off + iz * nx;
+                                    out[row + ix0..=row + ix1].fill(1);
+                                }
+                            }
+                        }
+                        Sector::Bits(bits, _, _) => {
+                            for iy in iy0..=iy1 {
+                                let ly = ((oy + (iy as i32) * step) & 63) as usize;
+                                let y_off = iy * plane;
+                                for iz in iz0..=iz1 {
+                                    let lz = ((oz + (iz as i32) * step) & 63) as usize;
+                                    let row = y_off + iz * nx;
+                                    for ix in ix0..=ix1 {
+                                        let lx = ((ox + (ix as i32) * step) & 63) as usize;
+                                        let i = at(lx, ly, lz);
+                                        if (bits[i >> 6] >> (i & 63)) & 1 != 0 {
+                                            out[row + ix] = 1;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Whether the cell is there and is of something that burns. As quick as `solid`: a fire asks it of every neighbour.
     #[inline]
     pub fn fuel(&mut self, x: i32, y: i32, z: i32) -> bool {
@@ -10145,5 +10272,46 @@ mod tests {
             live.ground.sectors.contains_key(&body_sector),
             "sector touching live body was evicted during blocks() cleanup"
         );
+    }
+
+    #[test]
+    fn sample_solid_box_parity_and_zero_kept_allocations() {
+        let mut bodies = Bodies::new();
+        bodies.set_budget(Tier::Phone, 8, 48, 1_200);
+        // Apply a blast cut and a solid placement across sector boundaries, including negative coords.
+        let g = crate::city::ground(700, 4070).max(crate::city::SEA);
+        bodies.ground.push(
+            Edit::Ball { centre: [700, g + 8, 4070], radius: 24, kind: 0 },
+            false,
+            None,
+        );
+        bodies.ground.push(
+            Edit::Ball { centre: [-20, 12, -20], radius: 14, kind: crate::kinds::kind(crate::kinds::BRICK, crate::kinds::OWN) },
+            false,
+            None,
+        );
+
+        let mut out = Vec::new();
+        for (ox, oy, oz, step, nx, ny, nz) in [
+            (636, g - 28, 4006, 8, 16, 12, 16),
+            (-60, -20, -60, 8, 14, 10, 14),
+        ] {
+            bodies.ground.sample_solid_box(ox, oy, oz, step, nx, ny, nz, &mut out);
+            assert_eq!(out.len(), nx * ny * nz);
+            assert_eq!(bodies.ground.kept_cells_count(), 0, "sample_solid_box must not allocate 512 KB Ground::kept sectors");
+            let plane = nx * nz;
+            for iy in 0..ny {
+                let wy = oy + (iy as i32) * step;
+                for iz in 0..nz {
+                    let wz = oz + (iz as i32) * step;
+                    for ix in 0..nx {
+                        let wx = ox + (ix as i32) * step;
+                        let got = out[iy * plane + iz * nx + ix] != 0;
+                        let want = bodies.ground.solid(wx, wy, wz);
+                        assert_eq!(got, want, "mismatch at ({wx},{wy},{wz})");
+                    }
+                }
+            }
+        }
     }
 }

@@ -29,6 +29,21 @@ const MIN_VISIBLE_DENSITY = 0.02
 
 export type SolidSampler = (wx: number, wy: number, wz: number) => boolean
 
+/**
+ * Bulk 3D solidity sampler filling `out[ix + nx * (iz + nz * iy)]` with `0` (air) or `1` (solid)
+ * at `(ox + ix * step, oy + iy * step, oz + iz * step)` in one batched Wasm call.
+ */
+export type SolidBoxSampler = (
+  ox: number,
+  oy: number,
+  oz: number,
+  step: number,
+  nx: number,
+  ny: number,
+  nz: number,
+  out: Uint8Array,
+) => void
+
 export interface SmokePuffSample {
   x: number
   y: number
@@ -71,6 +86,7 @@ export class SmokeGrid {
   private vyNext: Float32Array<ArrayBuffer> = new Float32Array(TOTAL)
   private vzNext: Float32Array<ArrayBuffer> = new Float32Array(TOTAL)
   private solidNext: Uint8Array<ArrayBuffer> = new Uint8Array(TOTAL)
+  private solidScratch: Uint8Array<ArrayBuffer> = new Uint8Array(TOTAL)
   private div: Float32Array<ArrayBuffer> = new Float32Array(TOTAL)
   private pressure: Float32Array<ArrayBuffer> = new Float32Array(TOTAL)
   private invOpen: Float32Array<ArrayBuffer> = new Float32Array(TOTAL)
@@ -230,31 +246,97 @@ export class SmokeGrid {
     this.rebuildInvOpen()
   }
 
+  private fillSolidSlab(
+    boxSampler: SolidBoxSampler,
+    dst: Uint8Array,
+    ox: number,
+    oy: number,
+    oz: number,
+    x0: number,
+    x1: number,
+    y0: number,
+    y1: number,
+    z0: number,
+    z1: number,
+    clearOccupied: boolean,
+  ): void {
+    const nx = x1 - x0 + 1
+    const ny = y1 - y0 + 1
+    const nz = z1 - z0 + 1
+    if (nx <= 0 || ny <= 0 || nz <= 0) return
+    const total = nx * ny * nz
+    const scratch = this.solidScratch.subarray(0, total)
+    const wx0 = Math.floor(ox + (x0 + 0.5) * SMOKE_CELL_SIZE)
+    const wy0 = Math.floor(oy + (y0 + 0.5) * SMOKE_CELL_SIZE)
+    const wz0 = Math.floor(oz + (z0 + 0.5) * SMOKE_CELL_SIZE)
+    boxSampler(wx0, wy0, wz0, SMOKE_CELL_SIZE, nx, ny, nz, scratch)
+    const plane = nx * nz
+    if (clearOccupied) {
+      for (let iy = 0; iy < ny; iy++) {
+        const dstY = (y0 + iy) << 10
+        const srcY = iy * plane
+        for (let iz = 0; iz < nz; iz++) {
+          const dstRow = dstY + ((z0 + iz) << 5) + x0
+          const srcRow = srcY + iz * nx
+          for (let ix = 0; ix < nx; ix++) {
+            const s = scratch[srcRow + ix] ? 1 : 0
+            const idx = dstRow + ix
+            dst[idx] = s
+            if (s) {
+              this.density[idx] = 0
+              this.temp[idx] = 0
+              this.pressure[idx] = 0
+            }
+          }
+        }
+      }
+    } else if (nx === N && nz === N) {
+      dst.set(scratch, y0 << 10)
+    } else {
+      for (let iy = 0; iy < ny; iy++) {
+        const dstY = (y0 + iy) << 10
+        const srcY = iy * plane
+        for (let iz = 0; iz < nz; iz++) {
+          const dstRow = dstY + ((z0 + iz) << 5) + x0
+          const srcRow = srcY + iz * nx
+          for (let ix = 0; ix < nx; ix++) {
+            dst[dstRow + ix] = scratch[srcRow + ix] ? 1 : 0
+          }
+        }
+      }
+    }
+  }
+
   /** Resamples obstacle solidity for the whole grid or a world-cell bounding box (e.g. after a blast opens a wall). */
-  refreshSolids(isSolid: SolidSampler, bounds?: SmokeBounds): void {
-    this.maskDirty = true
+  refreshSolids(isSolid: SolidSampler, bounds?: SmokeBounds, boxSampler?: SolidBoxSampler): void {
     const x0 = bounds ? Math.max(0, Math.floor((bounds.minX - this.originX) / SMOKE_CELL_SIZE)) : 0
     const x1 = bounds ? Math.min(N - 1, Math.floor((bounds.maxX - this.originX) / SMOKE_CELL_SIZE)) : N - 1
     const y0 = bounds ? Math.max(0, Math.floor((bounds.minY - this.originY) / SMOKE_CELL_SIZE)) : 0
     const y1 = bounds ? Math.min(N - 1, Math.floor((bounds.maxY - this.originY) / SMOKE_CELL_SIZE)) : N - 1
     const z0 = bounds ? Math.max(0, Math.floor((bounds.minZ - this.originZ) / SMOKE_CELL_SIZE)) : 0
     const z1 = bounds ? Math.min(N - 1, Math.floor((bounds.maxZ - this.originZ) / SMOKE_CELL_SIZE)) : N - 1
+    if (x0 > x1 || y0 > y1 || z0 > z1) return
+    this.maskDirty = true
     const solid = this.solid
     const ox = this.originX, oy = this.originY, oz = this.originZ
-    for (let y = y0; y <= y1; y++) {
-      const wy = oy + (y + 0.5) * SMOKE_CELL_SIZE
-      const yOff = y << 10
-      for (let z = z0; z <= z1; z++) {
-        const wz = oz + (z + 0.5) * SMOKE_CELL_SIZE
-        const row = yOff + (z << 5)
-        for (let x = x0; x <= x1; x++) {
-          const idx = row + x
-          const s = isSolid(ox + (x + 0.5) * SMOKE_CELL_SIZE, wy, wz) ? 1 : 0
-          solid[idx] = s
-          if (s) {
-            this.density[idx] = 0
-            this.temp[idx] = 0
-            this.pressure[idx] = 0
+    if (boxSampler) {
+      this.fillSolidSlab(boxSampler, solid, ox, oy, oz, x0, x1, y0, y1, z0, z1, true)
+    } else {
+      for (let y = y0; y <= y1; y++) {
+        const wy = oy + (y + 0.5) * SMOKE_CELL_SIZE
+        const yOff = y << 10
+        for (let z = z0; z <= z1; z++) {
+          const wz = oz + (z + 0.5) * SMOKE_CELL_SIZE
+          const row = yOff + (z << 5)
+          for (let x = x0; x <= x1; x++) {
+            const idx = row + x
+            const s = isSolid(ox + (x + 0.5) * SMOKE_CELL_SIZE, wy, wz) ? 1 : 0
+            solid[idx] = s
+            if (s) {
+              this.density[idx] = 0
+              this.temp[idx] = 0
+              this.pressure[idx] = 0
+            }
           }
         }
       }
@@ -265,9 +347,9 @@ export class SmokeGrid {
 
   /**
    * Recenters the grid around `(worldX, worldY, worldZ)` snapped to an 8-cell boundary.
-   * Overlapping smoke cells are preserved in place; only newly entered cells query `isSolid`.
+   * Overlapping smoke cells are preserved in place; only newly entered cells query `isSolid` (or `boxSampler`).
    */
-  recenter(worldX: number, worldY: number, worldZ: number, isSolid: SolidSampler): void {
+  recenter(worldX: number, worldY: number, worldZ: number, isSolid: SolidSampler, boxSampler?: SolidBoxSampler): void {
     const newOx = Math.floor((worldX - HALF_SPAN) / SMOKE_CELL_SIZE) * SMOKE_CELL_SIZE
     const newOy = Math.floor((worldY - HALF_SPAN) / SMOKE_CELL_SIZE) * SMOKE_CELL_SIZE
     const newOz = Math.floor((worldZ - HALF_SPAN) / SMOKE_CELL_SIZE) * SMOKE_CELL_SIZE
@@ -278,7 +360,7 @@ export class SmokeGrid {
       this.originZ = newOz
       this.initialized = true
       this.clear()
-      this.refreshSolids(isSolid)
+      this.refreshSolids(isSolid, undefined, boxSampler)
       return
     }
 
@@ -293,7 +375,7 @@ export class SmokeGrid {
 
     if (Math.abs(dx) >= N || Math.abs(dy) >= N || Math.abs(dz) >= N) {
       this.clear()
-      this.refreshSolids(isSolid)
+      this.refreshSolids(isSolid, undefined, boxSampler)
       return
     }
 
@@ -307,44 +389,96 @@ export class SmokeGrid {
 
     let activeCount = 0
     let minX = N, maxX = -1, minY = N, maxY = -1, minZ = N, maxZ = -1
-    for (let y = 0; y < N; y++) {
-      const oy = y + dy
-      const wy = newOy + (y + 0.5) * SMOKE_CELL_SIZE
-      const dstY = y << 10
-      const yIn = oy >= 0 && oy < N
-      const srcY = oy << 10
-      for (let z = 0; z < N; z++) {
-        const oz = z + dz
-        const wz = newOz + (z + 0.5) * SMOKE_CELL_SIZE
-        const dstRow = dstY + (z << 5)
-        const yzIn = yIn && oz >= 0 && oz < N
-        const srcRow = srcY + (oz << 5)
-        for (let x = 0; x < N; x++) {
-          const dst = dstRow + x
-          const ox = x + dx
-          if (yzIn && ox >= 0 && ox < N) {
-            const src = srcRow + ox
-            const d = dSrc[src]
-            const t = tSrc[src]
-            dDst[dst] = d
-            tDst[dst] = t
-            vxDst[dst] = vxSrc[src]
-            vyDst[dst] = vySrc[src]
-            vzDst[dst] = vzSrc[src]
-            sDst[dst] = sSrc[src]
-            if (d > 0.005) activeCount++
-            if (d > 1e-4 || t > 1e-4) {
-              if (x < minX) minX = x; if (x > maxX) maxX = x
-              if (y < minY) minY = y; if (y > maxY) maxY = y
-              if (z < minZ) minZ = z; if (z > maxZ) maxZ = z
+    if (boxSampler) {
+      for (let y = 0; y < N; y++) {
+        const oy = y + dy
+        const dstY = y << 10
+        const yIn = oy >= 0 && oy < N
+        const srcY = oy << 10
+        for (let z = 0; z < N; z++) {
+          const oz = z + dz
+          const dstRow = dstY + (z << 5)
+          const yzIn = yIn && oz >= 0 && oz < N
+          const srcRow = srcY + (oz << 5)
+          for (let x = 0; x < N; x++) {
+            const dst = dstRow + x
+            const ox = x + dx
+            if (yzIn && ox >= 0 && ox < N) {
+              const src = srcRow + ox
+              const d = dSrc[src]
+              const t = tSrc[src]
+              dDst[dst] = d
+              tDst[dst] = t
+              vxDst[dst] = vxSrc[src]
+              vyDst[dst] = vySrc[src]
+              vzDst[dst] = vzSrc[src]
+              sDst[dst] = sSrc[src]
+              if (d > 0.005) activeCount++
+              if (d > 1e-4 || t > 1e-4) {
+                if (x < minX) minX = x; if (x > maxX) maxX = x
+                if (y < minY) minY = y; if (y > maxY) maxY = y
+                if (z < minZ) minZ = z; if (z > maxZ) maxZ = z
+              }
+            } else {
+              dDst[dst] = 0
+              tDst[dst] = 0
+              vxDst[dst] = 0
+              vyDst[dst] = 0
+              vzDst[dst] = 0
+              sDst[dst] = 0
             }
-          } else {
-            dDst[dst] = 0
-            tDst[dst] = 0
-            vxDst[dst] = 0
-            vyDst[dst] = 0
-            vzDst[dst] = 0
-            sDst[dst] = isSolid(newOx + (x + 0.5) * SMOKE_CELL_SIZE, wy, wz) ? 1 : 0
+          }
+        }
+      }
+      // Sample only the newly entered cells in at most 3 disjoint slabs.
+      const yOv0 = Math.max(0, -dy), yOv1 = Math.min(N - 1, N - 1 - dy)
+      const zOv0 = Math.max(0, -dz), zOv1 = Math.min(N - 1, N - 1 - dz)
+      if (dy > 0) this.fillSolidSlab(boxSampler, sDst, newOx, newOy, newOz, 0, N - 1, N - dy, N - 1, 0, N - 1, false)
+      else if (dy < 0) this.fillSolidSlab(boxSampler, sDst, newOx, newOy, newOz, 0, N - 1, 0, -dy - 1, 0, N - 1, false)
+      if (dz > 0 && yOv0 <= yOv1) this.fillSolidSlab(boxSampler, sDst, newOx, newOy, newOz, 0, N - 1, yOv0, yOv1, N - dz, N - 1, false)
+      else if (dz < 0 && yOv0 <= yOv1) this.fillSolidSlab(boxSampler, sDst, newOx, newOy, newOz, 0, N - 1, yOv0, yOv1, 0, -dz - 1, false)
+      if (dx > 0 && yOv0 <= yOv1 && zOv0 <= zOv1) this.fillSolidSlab(boxSampler, sDst, newOx, newOy, newOz, N - dx, N - 1, yOv0, yOv1, zOv0, zOv1, false)
+      else if (dx < 0 && yOv0 <= yOv1 && zOv0 <= zOv1) this.fillSolidSlab(boxSampler, sDst, newOx, newOy, newOz, 0, -dx - 1, yOv0, yOv1, zOv0, zOv1, false)
+    } else {
+      for (let y = 0; y < N; y++) {
+        const oy = y + dy
+        const wy = newOy + (y + 0.5) * SMOKE_CELL_SIZE
+        const dstY = y << 10
+        const yIn = oy >= 0 && oy < N
+        const srcY = oy << 10
+        for (let z = 0; z < N; z++) {
+          const oz = z + dz
+          const wz = newOz + (z + 0.5) * SMOKE_CELL_SIZE
+          const dstRow = dstY + (z << 5)
+          const yzIn = yIn && oz >= 0 && oz < N
+          const srcRow = srcY + (oz << 5)
+          for (let x = 0; x < N; x++) {
+            const dst = dstRow + x
+            const ox = x + dx
+            if (yzIn && ox >= 0 && ox < N) {
+              const src = srcRow + ox
+              const d = dSrc[src]
+              const t = tSrc[src]
+              dDst[dst] = d
+              tDst[dst] = t
+              vxDst[dst] = vxSrc[src]
+              vyDst[dst] = vySrc[src]
+              vzDst[dst] = vzSrc[src]
+              sDst[dst] = sSrc[src]
+              if (d > 0.005) activeCount++
+              if (d > 1e-4 || t > 1e-4) {
+                if (x < minX) minX = x; if (x > maxX) maxX = x
+                if (y < minY) minY = y; if (y > maxY) maxY = y
+                if (z < minZ) minZ = z; if (z > maxZ) maxZ = z
+              }
+            } else {
+              dDst[dst] = 0
+              tDst[dst] = 0
+              vxDst[dst] = 0
+              vyDst[dst] = 0
+              vzDst[dst] = 0
+              sDst[dst] = isSolid(newOx + (x + 0.5) * SMOKE_CELL_SIZE, wy, wz) ? 1 : 0
+            }
           }
         }
       }
