@@ -92,7 +92,7 @@ The servers and tools at the top level:
 | `text.mjs` | The one rule for showing text people or models wrote |
 | `inbox.mjs` | Same-origin `/api/feedback`, `/api/session` and `/api/inbox` storage: writes feedback bundles, sibling canvas screenshots and session traces under `~/.village/engine/inbox` |
 | `scan.mjs` | Scans recent feedback and play sessions in the local inbox, clusters anomalies by root signature and prints prompt-injection-hardened agent briefs (`--brief <id>`) |
-| `replay.mjs` | Replays a saved feedback or session bundle in Chrome with WebGPU, restoring world edits, exact camera pose, foot/driving inputs and traffic PRNG |
+| `replay.mjs` | Replays a saved feedback or session bundle in Chrome with WebGPU, restoring world edits, exact camera pose, foot/driving inputs, traffic PRNG, and `unclean_exit` crash breadcrumbs (`replayKeyframes`, `replayUncleanExit`) |
 | `playtest.mjs` | Automated & AI-scriptable (`--script actions.json`) open-world GTA-style playtester (destroying buildings, stealing/driving/crashing cars, rubble parkour) that flushes telemetry to the inbox |
 | `live.mjs` | Serves main from a checkout of its own after each merge |
 
@@ -104,11 +104,14 @@ npm run check                     # every check: cargo test, tsc, then each chec
 npm run check -- --changed        # only the checks that cover what the branch changed against origin/main
 npm run check -- --changed --list # which checks cover the change, and why, without running them
 node test/all.mjs --only falls,blast
-npm run sf                        # the San Francisco realm from static files, its look and its loader
+npm run sf                        # the San Francisco realm from static files, its look, phone memory soaks and its loader
 npm run lobby                     # every check of playing in someone else's server
 npm run typecheck
 node test/bench.mjs               # how fast the march is against test/baseline.json
 node test/drive-smooth.mjs --curve    # what going at 0, 60, 120 and 180 km/h costs a frame (--sf <folder> for San Francisco)
+node test/drive-soak.mjs --dist dist-sf --guard       # 10 min plain-driving phone memory soak and MB/km leak guard
+node test/chaos-soak.mjs --dist dist-sf --seeds 3 --minutes 4 --guard  # seeded worst-case chaos soak (--minutes 20 for nightly)
+node test/replay-session.mjs --all --dist dist-sf --guard              # replay anonymized Report JSON & crash fixtures on phone tier
 node test/paired.mjs --b 'bricks=1'   # what a change costs the march, A and B measured turn about
 node test/look.mjs --out file.png --at 0,40,0 --look 20,-8   # one picture with given settings
 node test/read.mjs                # the device reports the server kept
