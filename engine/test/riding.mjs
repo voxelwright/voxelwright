@@ -24,7 +24,7 @@ const element = () => {
   }
   return el
 }
-globalThis.document = { documentElement: element(), head: element(), body: element(), createElement: element, getElementById: () => null, addEventListener() {}, removeEventListener() {}, hidden: false }
+globalThis.document = { documentElement: element(), head: element(), body: element(), createElement: element, getElementById: () => null, querySelector: () => null, addEventListener() {}, removeEventListener() {}, hidden: false }
 globalThis.window = globalThis
 globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
 globalThis.addEventListener = () => {}
@@ -139,6 +139,97 @@ console.log('6. the road under the wheels')
   check(on(5, false, 0) === 'wet', `shallow water is wet (${on(5, false, 0)})`)
   check(on(6, false, 0.1) === 'wet', `light rain wets the road, as it cuts grip in the core (${on(6, false, 0.1)})`)
   check(on(6, false, 0) === 'paved', `dry asphalt is paved (${on(6, false, 0)})`)
+}
+
+// 7. Drawn wheel steering uses the physics core's reported steer_rad without re-deriving or clipping at 0.58 (#333 item 6).
+console.log('7. core-reported wheel steering angle')
+{
+  Object.assign(globalThis, {
+    GPUShaderStage: { VERTEX: 1, FRAGMENT: 2 },
+    GPUBufferUsage: { VERTEX: 1, COPY_DST: 2, UNIFORM: 4 },
+  })
+  const noop = () => ({})
+  const renderer = await wheels.wheels({
+    createShaderModule: () => ({ getCompilationInfo: () => ({ messages: [] }) }),
+    createBindGroupLayout: noop, createPipelineLayout: noop, createRenderPipelineAsync: noop,
+    createBuffer: noop, createBindGroup: noop, queue: { writeBuffer: noop },
+  }, 'rgba8unorm', {})
+  const h = harness()
+  const making = { ...buildDeliveryVehicle('prius', defaultUpgrades()), low: low() }
+  const thing = await h.spawn(making, making.size.map((s) => s / 2), [x0 + 22, road * M + 7, z0 + 9])
+  // Simulate LIVE telemetry from core reporting steer_rad = 0.21 rad at top speed (vs steerInput = 1.0).
+  h.alive.heard(said(0), {
+    ...told,
+    live: [{ id: thing.id, speed: 435, feet: 4, touches: 0, go: 1, turn: 1, rise: 0, aloft: false, boosting: false, launching: false, boost: 1, burnout: 0, detachedWheels: 0, detachedPanels: 0, frame: [0.21, 0, 0, 1] }],
+  })
+  const wv = {
+    id: thing.id, pos: [x0 + 22, road * M + 7, z0 + 9], rot: [0, 0, 0, 1],
+    size: making.size, low: making.low, bornLow: making.low, bornCom: making.size.map((s) => s / 2),
+    front: making.motor.front, steerLimit: making.motor.steer, topSpeed: making.motor.top,
+    feet: making.motor.feet, hasFine: false, steerInput: 1, fwdSpeed: 435, latSpeed: 40, drifting: true,
+  }
+  renderer.step(1 / 60, [wv], () => road * M)
+  const gotPrius = renderer.state.get(thing.id)?.steer ?? NaN
+  check(Math.abs(gotPrius - 0.21) < 1e-4, `Prius drawn wheels follow core steer_rad 0.21 directly (got ${gotPrius.toFixed(4)})`)
+
+  // Full 0.68 rad scooter-class steering angle is not clipped to 0.58 rad.
+  renderer.step(1 / 60, [{ ...wv, id: 777, steerLimit: 0.68, steerRad: 0.68 }], () => road * M)
+  const gotWide = renderer.state.get(777)?.steer ?? NaN
+  check(Math.abs(gotWide - 0.68) < 1e-4, `wide 0.68 rad steering is not clipped to 0.58 (got ${gotWide.toFixed(4)})`)
+
+  // 8. AWD burnout spins and smokes only rear (!steers) wheels while holding front (steers) wheels locked (#333 item 7).
+  console.log('8. AWD burnout locks front wheels and spins/smokes only rears')
+  renderer.clear()
+  renderer.step(1 / 60, [{ ...wv, id: 888, fwdSpeed: 0, burnout: 0.9, steerRad: 0 }], () => road * M)
+  const ws = renderer.state.get(888)?.wheels ?? []
+  const rearRolls = ws.filter((_, i) => !making.motor.feet[i].steers).map((w) => w.roll)
+  const frontRolls = ws.filter((_, i) => making.motor.feet[i].steers).map((w) => w.roll)
+  check(
+    rearRolls.length === 2 && rearRolls.every((r) => r > 0.3) && frontRolls.length === 2 && frontRolls.every((r) => r === 0),
+    `AWD burnout spins rears (${rearRolls.map((r) => r.toFixed(2)).join(', ')}) and locks fronts (${frontRolls.map((r) => r.toFixed(2)).join(', ')})`,
+  )
+
+  // Living.ts burnout smoke and skidmarks also fire only for rear (!steers) wheels on AWD Prius.
+  const tracks = [], smokes = [], lifted = new Set()
+  const pieces = new Map()
+  const pose = { x: 0, y: 40, z: 0, yaw: 0, pitch: 0 }
+  const aliveFx = live.living({
+    body: () => null,
+    kind: (x, y, z) => (y < road * M ? 6 : 0),
+    send: () => {}, wake: () => {},
+    piece: (id) => pieces.get(id),
+    input: { held: (c) => c === 'KeyW' || c === 'Space', turn: () => [0, 0], stick: [0, 0], push: () => () => {}, live: () => true, top: 'moving', locked: false, always() {}, use() {}, hold() {}, thumb: null, stickSide: 'left' },
+    hud: { panel: element, cue: () => ({ remove() {} }), card() {}, notice() {} },
+    pose,
+    ground: () => road,
+    fx: {
+      day: () => 1, rain: () => 0, surface: () => 6,
+      track: (i, p, s) => { tracks.push({ i, x: p[0], s }) },
+      lift: (i) => { lifted.add(i) },
+      smoke: (p, _v, l) => { smokes.push({ x: p[0], l }) },
+      sparks() {}, exhaust() {}, engine() {}, crash() {},
+    },
+  })
+  const done = aliveFx.spawn(making)
+  const com = making.size.map((s) => s / 2), at = [x0 + com[0], road * M + com[1], z0 + com[2]]
+  pieces.set(1, { pos: [...at], rot: [0, 0, 0, 1], cell: 1, born: { id: 1, cells: 1, low: [...making.low], size: [...making.size], com: [...com], faces: new Uint32Array(0) }, destroy() {} })
+  aliveFx.heard(said(1), told)
+  const prius = await done
+  aliveFx.mount(prius)
+  aliveFx.heard(said(0), {
+    ...told,
+    live: [{ id: 1, speed: 0, feet: 4, touches: 0, go: 1, turn: 0, rise: 1, aloft: false, boosting: false, launching: false, boost: 1, burnout: 0.9, detachedWheels: 0, detachedPanels: 0, frame: [0, 0, 0, 1] }],
+  })
+  for (let f = 0; f < 5; f++) aliveFx.frame(1 / 60)
+  const frontX = x0 + 35.0, rearX = x0 + 9.2
+  const rearTracks = tracks.filter((t) => Math.abs(t.x - rearX) < 1)
+  const frontTracks = tracks.filter((t) => Math.abs(t.x - frontX) < 1)
+  const rearSmokes = smokes.filter((s) => Math.abs(s.x - rearX) < 1)
+  const frontSmokes = smokes.filter((s) => Math.abs(s.x - frontX) < 1)
+  check(
+    rearTracks.length > 0 && frontTracks.length === 0 && rearSmokes.length > 0 && frontSmokes.length === 0,
+    `AWD burnout FX on rear wheels only (tracks rear=${rearTracks.length} front=${frontTracks.length}, smoke rear=${rearSmokes.length} front=${frontSmokes.length})`,
+  )
 }
 
 if (failures.length) {

@@ -17,7 +17,7 @@ import type { Piece } from './pieces.ts'
 import type { Placed, Struck, Told } from './told.ts'
 import type { Link } from './link.ts'
 import type { Things } from './things.ts'
-import { carveWheelWells, rollsOnCarWheels, type WheelProfile } from './wheels.ts'
+import { carveWheelWells, clearVehicleSteer, rollsOnCarWheels, setVehicleSteer, type WheelProfile } from './wheels.ts'
 import { sculptCoupe } from './car-sculpt.ts'
 import { POLISHED } from './spells.ts'
 
@@ -700,6 +700,7 @@ export function living(o: {
   }
   const unwear = (thing: Thing) => {
     pendingDents.delete(thing)
+    clearVehicleSteer(thing.id)
     // Its dents go with its look: a body's id may be given to another thing later.
     looks.get(thing)?.forEach((w, i) => { w.piece.destroy(); dents.clearVehicle(dentId(thing, i)) })
     looks.delete(thing)
@@ -1111,7 +1112,15 @@ export function living(o: {
         unwear(thing)
         if (riding === thing) mount(null)
       }
-      for (const state of told.live) { const thing = things.find((t) => t.id === state.id); if (thing) thing.state = state }
+      for (const state of told.live) {
+        const thing = things.find((t) => t.id === state.id)
+        if (thing) {
+          thing.state = state
+          if (thing.motor.feet.length > 0 && !(thing.motor.steer === 0 && thing.motor.upright > 0)) {
+            setVehicleSteer(state.id, state.frame[0])
+          }
+        }
+      }
       // The hardest blow each vehicle wearing a look took in this answer (#37): the core tells a pair's meeting each
       // step, and one crash is several of them.
       let hardest: Map<Thing, Struck> | null = null
@@ -1466,10 +1475,12 @@ export function living(o: {
           for (let i = 0; i < wheels.length; i++) {
             const f = wheels[i], p = placeOf(riding, [f.at[0], f.at[1] - f.reach * 0.72, f.at[2]])
             if (!p || !grounded) { o.fx.lift(i); continue }
-            const markStrength = slipAmt > 0.14 ? Math.min(1, slipAmt * 1.12) : 0
+            // During a burnout the core locks steering (front) wheels and spins only rear wheels (#333).
+            const wheelSlip = burnout > 0.05 && f.steers ? 0 : slipAmt
+            const markStrength = wheelSlip > 0.14 ? Math.min(1, wheelSlip * 1.12) : 0
             if (markStrength > 0) o.fx.track(i, p, markStrength, trackCol)
             else o.fx.lift(i)
-            const puffLevel = Math.max(slipAmt, wet && horizSpeed > 55 ? Math.min(0.55, (horizSpeed - 50) / 140) : 0, !paved && horizSpeed > 30 ? Math.min(0.65, horizSpeed / 120) : 0)
+            const puffLevel = Math.max(wheelSlip, wet && horizSpeed > 55 ? Math.min(0.55, (horizSpeed - 50) / 140) : 0, !paved && horizSpeed > 30 ? Math.min(0.65, horizSpeed / 120) : 0)
             if (emitSmoke && puffLevel > 0.13) o.fx.smoke(p, [-velSm[0] * 0.16, 4.2 + puffLevel * 9, -velSm[2] * 0.16], puffLevel, smokeCol)
           }
         }
