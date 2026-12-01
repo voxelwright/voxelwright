@@ -165,8 +165,12 @@ impl Hull {
 struct Boxed { mid: V, ways: [V; 3], half: V }
 
 impl Boxed {
-    fn of(b: &Body, hull: &Hull) -> Boxed {
-        Boxed { mid: add(b.pos, turn(b.rot, hull.mid)), ways: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|w| turn(b.rot, w)), half: hull.half }
+    /// Counted from `from`: a place near both of a pair, never the origin, so that what is worked out from it is as
+    /// fine wherever the origin is (#321). Counted from the origin, every corner and middle was rounded to the step an
+    /// `f32` keeps at the body's distance from it, and a point on a face fell one side of it or the other with the
+    /// origin.
+    fn of(b: &Body, hull: &Hull, from: V) -> Boxed {
+        Boxed { mid: add(sub(b.pos, from), turn(b.rot, hull.mid)), ways: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|w| turn(b.rot, w)), half: hull.half }
     }
 
     /// How far it reaches from its middle along a way.
@@ -245,19 +249,21 @@ fn ahead(a: &Boxed, b: &Boxed, vel: V) -> Option<(V, f32)> {
 /// Where two vehicles touch: the points of each that are inside the other's hull, every one pushed the pair's one
 /// way, as `(ra, rb, n, depth)` with the first pushed along `n`. Returns that way and how far to ease them apart.
 pub(super) fn meet(a: &Body, ha: &Hull, b: &Body, hb: &Hull, found: &mut Vec<(V, V, V, f32)>) -> Option<(V, f32)> {
-    let (ba, bb) = (Boxed::of(a, ha), Boxed::of(b, hb));
-    let (n, over) = part(&ba, &bb, false, sub(a.vel, b.vel))?;
+    // Each point is worked out from its own body's middle, and from the other's by the one difference between the
+    // two middles: never by way of a place counted from the origin (#321).
+    let (n, over) = part(&Boxed::of(a, ha, a.pos), &Boxed::of(b, hb, a.pos), false, sub(a.vel, b.vel))?;
     let mut deepest = 0.0f32;
-    for (one, mine, other, hull, boxed, flip) in [(a, &ba, b, hb, &bb, false), (b, &bb, a, ha, &ba, true)] {
+    for (one, mine, other, theirs, flip) in [(a, ha, b, hb, false), (b, hb, a, ha, true)] {
         // The one whose point it is leaves the other along `out`.
         let out = if flip { scale(n, -1.0) } else { n };
-        for p in one.turned.iter().map(|&r| add(one.pos, r)).chain(mine.outer()) {
-            let r = sub(p, one.pos);
-            let from = sub(p, other.pos);
-            if dot(from, from) > other.radius * other.radius || !hull.holds(other, other.cell_at(p).0) {
+        let (own, boxed, apart) = (Boxed::of(one, mine, one.pos), Boxed::of(other, theirs, other.pos), sub(one.pos, other.pos));
+        for r in one.turned.iter().copied().chain(own.outer()) {
+            let from = add(apart, r);
+            let cell = add(back(other.rot, from), other.com).map(|v| v.floor() as i32);
+            if dot(from, from) > other.radius * other.radius || !theirs.holds(other, cell) {
                 continue;
             }
-            deepest = deepest.max((boxed.reach(out) - dot(sub(p, boxed.mid), out)).clamp(0.0, over));
+            deepest = deepest.max((boxed.reach(out) - dot(sub(from, boxed.mid), out)).clamp(0.0, over));
             // Eased as a pair (`ease`), so no touch of it is eased again for its own depth.
             found.push(if flip { (from, r, n, 0.0) } else { (r, from, n, 0.0) });
         }
@@ -292,8 +298,10 @@ impl Bodies {
     /// stands in the place it was put, with nothing coming, is not moved out of: the two are eased apart as any pair
     /// is. One put where nothing is, is not moved.
     pub(super) fn clear(&mut self, id: u32) {
-        let boxed = |b: &Body| b.live.as_ref().and_then(|live| live.hull.as_ref()).map(|hull| Boxed::of(b, hull));
         let Some(at) = self.list.iter().position(|b| b.id == id) else { return };
+        // Every box is counted from where it was put (#321).
+        let put = self.list[at].pos;
+        let boxed = |b: &Body| b.live.as_ref().and_then(|live| live.hull.as_ref()).map(|hull| Boxed::of(b, hull, put));
         let mut way = [0.0; 3];
         for _ in 0..4 {
             let mut moved = false;
