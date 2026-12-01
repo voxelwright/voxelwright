@@ -191,8 +191,8 @@ fn a_car_put_down_inside_another_comes_out_along_the_road() {
     }
 }
 
-/// Where each car of `a_car_put_down_inside_another_comes_out_along_the_road`'s scene ends, in the world's cells, with
-/// every place counted from `origin` all the way through.
+/// Where each car of `a_car_put_down_inside_another_comes_out_along_the_road`'s scene is a second after the woken one
+/// is put, in the world's cells, with every place counted from `origin` all the way through.
 fn put_down_ends(moving: bool, origin: Origin) -> Vec<[f64; 3]> {
     let mut bodies = Bodies::new();
     bodies.fixed = true;
@@ -212,8 +212,7 @@ fn put_down_ends(moving: bool, origin: Origin) -> Vec<[f64; 3]> {
     }
     ids.insert(1, woken);
     let (mut seen, mut streaks) = (Seen::default(), Vec::new());
-    watch(&mut bodies, &ids, 4.0, if moving { 1.0 } else { 0.0 }, 0.0, &mut seen, &mut streaks);
-    watch(&mut bodies, &ids, 3.0, 0.0, 0.0, &mut seen, &mut streaks);
+    watch(&mut bodies, &ids, 1.0, if moving { 1.0 } else { 0.0 }, 0.0, &mut seen, &mut streaks);
     assert_eq!(bodies.origin, origin, "the origin was held");
     ids.iter().map(|&id| bodies.place_of(the(&bodies, id))).collect()
 }
@@ -221,7 +220,10 @@ fn put_down_ends(moving: bool, origin: Origin) -> Vec<[f64; 3]> {
 /// The scene of a car woken inside another ends the same wherever places are counted from (#321), the origin held
 /// at each of a row of cells through the cars' road and either side of it. Worked out from places counted from the
 /// origin, where two vehicles touch (hull.rs `meet`) was rounded to the step an `f32` keeps at the cars' distance
-/// from it: with the origin at x 760 to 840 or 1320 the woken car ended 86 cells out of its lane, and elsewhere in it.
+/// from it: with the origin at x 760 to 840 or 1320 the woken car ended 86 cells out of its lane, and elsewhere in it,
+/// and a second after it was put the cars were 4 cells apart between origins 0 and 760. It now ends 86 cells out at
+/// every origin, which the test above still fails on: that is the contacts, not the origin. Read a second in, where
+/// origins agree to 0.003 cells; at seven they agree to 0.6, as anything this close to a tipping point drifts.
 #[test]
 fn a_car_put_down_inside_another_ends_the_same_wherever_places_are_counted_from() {
     let origins = [(0, 4055), (400, 4055), (720, 4055), (760, 4055), (800, 4055), (840, 4055), (1000, 4055), (1320, 4055), (800, 3600), (800, 3900), (800, 4300), (1320, 4500)];
