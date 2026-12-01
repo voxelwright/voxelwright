@@ -43,7 +43,7 @@ What the code does today (at `f6c6b401`):
 | `worker.ts` (sector maker) | `catch` posts `{ failed }`; `world.ts` `hire` backs off that column, terminates the worker and hires a new one | none known: the instance is replaced |
 | `mover.ts` (bodies) | `catch` posts `{ failed }`; `main.ts` notes it and calls `loseMover` only if 2 s passed since the last replacement (`moverFailedAt`) | a mover that traps within 2 s of being hired is kept, poisoned, until a failure after the window; meanwhile nothing moves and only `report.notes` says why |
 | `mover.ts` `onmessage` | `queue.then(() => handle(...)).catch(() => {})` | an error thrown outside `handle`'s own `try` is dropped |
-| `world.mjs` (multiplayer host) | `fail` sets `stopped` and rethrows; `serve.mjs` logs "the world stopped" on the thread's `error` | deliberate: the world stops rather than run on a poisoned core. A fail-stop is honest; it is a design choice to revisit when worlds must stay up |
+| `world.mjs` (multiplayer host) | `fail` sets `stopped` and rethrows; `serve.mjs` logs "the world stopped" on the thread's `error` | stopping is deliberate (better than running on a poisoned core), but questions already sent to the thread are never answered and the realm never counts as idle, so it answers 503 until the server restarts (#398) |
 
 ## Rules for the edge
 
