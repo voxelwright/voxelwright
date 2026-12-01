@@ -51,14 +51,6 @@ const motorOf = (can: Can, flying: boolean, canopy = false): Motor => {
  * when the feet are on something. A fall of 20 m is at 20 m/s in two seconds; under it the same roof is five seconds away.
  */
 export const CANOPY = { glide: 75, sink: 40, room: 30 }
-const CLOTH = '#d9482b', LINE = '#ece6d6'
-/** What is seen of it: a dome over the head, four lines down to the shoulders and the pack they come from. On the chest, which is what hangs. */
-const RIG: Extra[] = [
-  { on: 'chest', at: [0, 31, 0.5], size: [34, 8, 24], colour: CLOTH, form: [3, 1, 1, 0.9, 0] },
-  { on: 'chest', at: [0, 27.4, 0.5], size: [34.6, 0.8, 24.6], colour: LINE, form: [3, 1, 1, 0, 0] },
-  ...[[-2.4, -1], [2.4, -1], [-2.4, 2], [2.4, 2]].map(([x, z]): Extra => ({ on: 'chest', at: [x, 16, z], size: [0.25, 23, 0.25], colour: LINE })),
-  { on: 'chest', at: [0, 3.1, 1.75], size: [3.1, 4.2, 1.5], colour: '#2a2c30' },
-]
 /** Hung from it by the hands; and falling free, arms and legs out to the air. */
 const HUNG: Move = { hold: true, keys: [{ t: 0.3, liftL: 2.7, liftR: 2.7, outL: 0.3, outR: 0.3, bendL: 0.45, bendR: 0.45 }] }
 const FALLING: Move = { hold: true, keys: [{ t: 0.35, liftL: 1.45, liftR: 1.45, outL: 1.05, outR: 1.05, lean: 0.4 }] }
@@ -66,12 +58,21 @@ const FALLING: Move = { hold: true, keys: [{ t: 0.35, liftL: 1.45, liftR: 1.45, 
 const LEG = 6 * 0.6 - 0.5
 /** Where the eye behind stands from the head, cells: back, up and to the right. By touch it stands further back and higher,
  *  over the body's middle: from close behind the shoulder, held upright, the body was where the left thumb rests (x 64 to
- *  171, y 450 to 748 of 390 x 844); from here it is between the thumbs and above them (test/sf-hud.mjs measures it). */
-const BEHIND = { desk: { back: 32, over: 6, aside: 5 }, touch: { back: 48, over: 10, aside: -1 } }
+ *  171, y 450 to 748 of 390 x 844); from here it is between the thumbs and above them (test/sf-hud.mjs measures it).
+ *  On a desk it stands far enough back for the whole figure and the ground under it (#255: from 3.2 m back and 0.6 m
+ *  over the head the picture cut the figure at the knees, its feet at 815 of 720). */
+const BEHIND = {
+  desk: { back: 46, over: 2, aside: 6 },
+  touch: { back: 48, over: 10, aside: -1 },
+  touchWide: { back: 58, over: 4.5, aside: -1 },
+}
 /** The page's pointer, asked once; `.matches` follows it when a page changes from one to the other. */
 let coarse: MediaQueryList | undefined
 /** The eye's place behind for this page's pointer. */
-const behind = () => ((coarse ??= matchMedia('(pointer: coarse)')).matches ? BEHIND.touch : BEHIND.desk)
+const behind = () => {
+  if (!(coarse ??= matchMedia('(pointer: coarse)')).matches) return BEHIND.desk
+  return innerWidth > innerHeight * 1.65 ? BEHIND.touchWide : BEHIND.touch
+}
 /** How much further back, higher and to the right the eye behind is when it stands off (`standOff`), cells. */
 const STAND_OFF = { back: 170, over: 70, aside: 0 }
 /** Where the eye behind a body stands on level ground with all the room it wants, cells: its feet at `feet`, looking `yaw` and `pitch` (radians), stood off by `standOff` (`Me.standOff`). */
@@ -183,7 +184,7 @@ export function person(o: {
   let downUntil = 0, lying = 0
   let waiting = false, owed = 0, since = 0, awake = true, leave: (() => void) | null = null
   // Nobody's own name is written over their own back: it stood in the middle of the picture the whole time (#367). Others see it over them (presence.ts).
-  const shown: Person = { at: [0, 0, 0], yaw: 0, seed: o.seed }
+  const shown: Person = { at: [0, 0, 0], yaw: 0, seed: o.seed, own: true }
   // What a rule gave the figure (`world.person`: a look, a move): as presence.ts has it for everyone else's. A new
   // move takes over from the one before, and none brings it to rest from whatever it was in. A move begins when this
   // page hears of it: by the world's clock a strike of half a second told a little late began part way through.
@@ -206,14 +207,15 @@ export function person(o: {
     // In the air its limbs are the air's: hung from a canopy, or out to a fall of more than a jump's.
     // (Only one who does not fly, and whom no rule has given a move: theirs are theirs.)
     const air: Under | null = canopy ? { n: -2, move: HUNG, since: airborne } : off && sinking > 60 && can.fly === 0 && (!doing || doing.move === REST) ? { n: -3, move: FALLING, since: airborne } : null
-    Object.assign(shown, { at: [at[0] + d[0], at[1] + d[1], at[2] + d[2]], yaw: heading + Math.PI / 2, frame: tilted() ? frame : undefined, stride, walking: air ? 0 : walking, running: runningAt(speed), pace: speed, down: lying, reading: phoneReading && !air ? 0.92 : 0, time: seconds, look: dressed(), move: air ? part(air, now) : doing ? part(doing, now) : undefined, was: air ? undefined : before && doing ? part(before, now) : undefined })
+    // The canopy is drawn by people.ts (`CHUTE`): it fills from folded to whole over its first half second.
+    Object.assign(shown, { at: [at[0] + d[0], at[1] + d[1], at[2] + d[2]], yaw: heading + Math.PI / 2, frame: tilted() ? frame : undefined, canopy: canopy ? Math.min(1, (performance.now() - opened) / 500) : 0, stride, walking: air ? 0 : walking, running: runningAt(speed), pace: speed, down: lying, reading: phoneReading && !air ? 0.92 : 0, time: seconds, look: dressed(), move: air ? part(air, now) : doing ? part(doing, now) : undefined, was: air ? undefined : before && doing ? part(before, now) : undefined })
     return [shown]
   })
-  // What it has on: a rule's look, what its hand carries, and its canopy while one is open. Made again only when one of them is another.
-  let worn: { of: Limbs['look']; carry: Extra[] | undefined; canopy: boolean; look: Limbs['look'] } | null = null
+  // What it has on: a rule's look, and what its hand carries. Made again only when one of them is another.
+  let worn: { of: Limbs['look']; carry: Extra[] | undefined; look: Limbs['look'] } | null = null
   const dressed = () => {
-    if (worn && worn.of === limbs.look && worn.carry === carry && worn.canopy === canopy) return worn.look
-    worn = { of: limbs.look, carry, canopy, look: carry || canopy ? { ...(limbs.look ?? {}), ...(carry ? { carry } : {}), ...(canopy ? { extra: [...(limbs.look?.extra ?? []), ...RIG] } : {}) } : limbs.look }
+    if (worn && worn.of === limbs.look && worn.carry === carry) return worn.look
+    worn = { of: limbs.look, carry, look: carry ? { ...(limbs.look ?? {}), carry } : limbs.look }
     return worn.look
   }
   const feet = () => { if (!at) return null; const d = turned(frame, [0, -(com[1] + LEG), 0]); return { at: [at[0] + d[0], at[1] + d[1], at[2] + d[2]] as [number, number, number], yaw: heading + Math.PI / 2, speed, frame: tilted() ? frame : undefined } }

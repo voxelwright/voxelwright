@@ -22,8 +22,10 @@ for (const outcome of ['ready', 'failed', 'reshaded']) {
       }
       return Promise.resolve(pipeline(label))
     },
-    createTexture: () => ({ createView: empty }), createPipelineLayout: empty,
-    createBindGroupLayout: empty, createBuffer: empty, createBindGroup: empty, queue: { writeBuffer() {} },
+    createTexture: () => ({ createView: empty }), createSampler: empty, createPipelineLayout: empty,
+    createBindGroupLayout: empty, createBuffer: empty, createBindGroup: empty,
+    createCommandEncoder: () => ({ beginRenderPass: () => ({ end() {} }), finish: empty }),
+    queue: { writeBuffer() {}, writeTexture() {}, submit() {} },
   }
   const scene = await marcher(device, 'rgba8unorm', world, false, true)
   let last

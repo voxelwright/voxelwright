@@ -38,7 +38,7 @@ Cloudflare runs a zone's Single Redirect rules before either Worker. Then each W
 
 - **`deploy/dist`** is `site/dist` as it is: the front page at `/`, the blog under `/blog/`, `/robots.txt`, `/404.html` and the site's `_headers`. See [the site](/site).
 - **`deploy/dist-world`** is `engine/dist-sf` with its `sf/` folder lifted to the root, beside the engine's own folders. Assembly then:
-  - adds the early-alpha notice (`alpha.js`) to every HTML page through [notice.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/notice.mjs);
+  - adds the early-alpha notice (`alpha.js`) to every HTML page through [notice.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/notice.mjs), and publishes the sign it shows, `deploy/alpha-sign.webp`, at `/alpha-sign.webp`;
   - gives `index.html` the title `Voxelwright — San Francisco`, a description, the site's favicon (`/favicon.svg`, from the site build), its canonical and Open Graph and X tags, and points its `/blog/` links at zahynailo.dev;
   - publishes the world's own share card, `deploy/og-world.png` (1200 × 630, the voxel skyline under the Voxelwright plate), at `/og.png`;
   - adds the PWA manifest (`/manifest.webmanifest`, `display: "fullscreen"` with `standalone` fallback, `focus-existing` launch handler, and Explore / Night Drive / Golden Hour shortcuts), Voxelmorphism PNG icons under `/icons/` (`192`, `512`, `maskable` and `apple-touch-icon`), iOS/mobile web-app meta tags and a build-stamped `/sw.js` service worker (precaching the engine shell, caching visited `/releases/*` tiles in a bounded LRU bucket with a 12 s fetch timeout and single-pass buffering that prunes superseded releases when `/current.json` advances, serving `/bay/*` stale-while-revalidate and keeping `/weather` cached for offline fallback);
@@ -47,7 +47,7 @@ Cloudflare runs a zone's Single Redirect rules before either Worker. Then each W
   - drops the plain copy of a `.bay`, `.far`, `.bin` or `.pack` file under those folders when its `.br` copy exists;
   - leaves out the release's street graphs (`releases/<pin>/graph/`), which no page code reads.
 
-The early-alpha notice says the realm is in active development. It never shows over the realm's failure screen: when the page sets `data-failed` on `<html>`, the notice is not added, or leaves.
+The early-alpha notice (`alpha.js`) says the realm is in active development, beside the owner's "Warning: building in public" sign. If the sign does not load, the words show alone. It never shows over the realm's failure screen: when the page sets `data-failed` on `<html>`, the notice is not added, or leaves. On narrow and touch screens it respects all four `env(safe-area-inset-*)` insets and sits top-left clear of the Settings gear and mobile thumb-key zones when shown on the realm landing view. Once active gameplay starts (the landing `.first` class is removed, or map picking, diving, or riding begins), the notice hides automatically while remaining visible on the landing view and non-realm pages (such as `/404.html`).
 
 ### Headers on voxelwright.world
 

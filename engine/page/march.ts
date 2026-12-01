@@ -3,7 +3,8 @@
 // GGX Metallic/Roughness PBR shading pass (march-shade.ts) that writes linear HDR color, frag_depth,
 // rg16float analytic motion vectors (prevUV - curUV), rgba16float world normals, and rgba16float panes.
 import { FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
-import { SUN_SIDE, SUN_TILE, SunMaps } from './sun.ts'
+import { BUDGET, DEVICE } from './bay.ts'
+import { SUN_AROUND, SUN_SIDE, SUN_TILE, SunMaps } from './sun.ts'
 import { createComputeSunUpdater, MAX_SUN_TILES, prepareSunTiles, type ComputeSunUpdater, type SunComputeStats } from './sun-compute.ts'
 import { createGtao, type GtaoPass, type GtaoStats, type GtaoTimestampWrites } from './gtao.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
@@ -37,8 +38,9 @@ const BEAM_ON = new URLSearchParams(globalThis.location?.search ?? '').get('beam
 const SUN_COMPUTE_ON = new URLSearchParams(globalThis.location?.search ?? '').get('sun_compute') !== '0'
 /** Diagnostic override: `?gtao=0` falls back to legacy 4-tree-walk `openness()` AO. */
 const GTAO_ON = new URLSearchParams(globalThis.location?.search ?? '').get('gtao') !== '0'
-/** Diagnostic override: `?gi=0` disables voxel-native 3D clipmap GI + SVGF allocation and warmup. */
-const GI_ON = new URLSearchParams(globalThis.location?.search ?? '').get('gi') !== '0'
+/** Diagnostic override: `?gi=0` disables voxel-native 3D clipmap GI + SVGF allocation and warmup; `?gi=1` forces it on phones. */
+const giQuery = new URLSearchParams(globalThis.location?.search ?? '').get('gi')
+const GI_ON = giQuery === '1' || (giQuery !== '0' && BUDGET.gi)
 
 /** The colours every thing in the world shares: 0 is the material's own, 1 to 15 white to black, then 24 hues in ten tones (kinds.rs). */
 export function palette(): Float32Array<ArrayBuffer> {
@@ -311,7 +313,7 @@ fn sunlit(p: vec3f, n: vec3f, level: u32) -> f32 {
     let q = p + n * (0.6 * texel);
     let uv = vec2f(dot(q, g.sunU), dot(q, g.sunV)) / texel;
     let eye = vec2f(dot(g.eye, g.sunU), dot(g.eye, g.sunV)) / texel;
-    if (any(abs(uv - eye) > vec2f(${7 * SUN_TILE - 2}.0))) { continue; }
+    if (any(abs(uv - eye) > vec2f(${SUN_AROUND * SUN_TILE - 2}.0))) { continue; }
     let sl = g.sunLevel[L];
     let wrap = vec2i(${SUN_SIDE - 1});
     let at = (vec2i(floor(uv + sl.base)) + ${SUN_SIDE}) & wrap;
@@ -418,6 +420,11 @@ fn air(col: vec3f, rd: vec3f, dist: f32) -> vec3f { return mix(col, hazeColour(r
  */
 const lightWgsl = (useF16: boolean) => /* wgsl */ `
 const ROOM_LIGHT = 1.6;
+// The light of the night sky and the town's glow on a face (#255), the one rule for both precisions. The bodies, the
+// people and the far model are shaded in f32 and the world in f16 where the GPU has it: when the f32 copy was 13 times
+// the f16 one, with a lift of the paint's own colour for anything of low luminance, a red car shone flat red by night
+// beside the street it stood on.
+fn nightFill(ndv: f32) -> vec3f { return vec3f(0.062, 0.074, 0.100) * g.weather.z * (0.55 + 0.45 * ndv); }
 var<private> roomLit: f32 = 1.0;
 var<private> skyLit: f32 = 1.0;
 var<private> giOverride: vec4f = vec4f(0.0);
@@ -466,9 +473,9 @@ fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, direc
   let skylight = mix(vec3<f16>(0.12h, 0.118h, 0.115h) * f16(g.lightFill.a), fillCol, f16(above));
   let bounce = vec3<f16>(0.24h, 0.2h, 0.15h) * f16(bounceW);
   let room = sunCol * f16(g.lightSun.a * g.weather.w * roomLit * ROOM_LIGHT * roomMask);
-  let baseAmb = (skylight + bounce) * f16(skyLit) + room;
+  let baseAmb = (skylight + bounce) * f16(skyLit) + room + vec3<f16>(nightFill(ndv));
   let giRgbH = vec3<f16>(min(max(giOverride.rgb, vec3f(0.0)), vec3f(60000.0)));
-  let ambIrrad = select(baseAmb, mix(baseAmb, giRgbH, f16(giOverride.a)), giOverride.a > 0.001);
+  let ambIrrad = select(baseAmb, mix(baseAmb, max(giRgbH, baseAmb * 0.34h), f16(giOverride.a)), giOverride.a > 0.001);
   let fEnv = f0 + (max(vec3<f16>(f16(1.0 - r)), f0) - f0) * f16(omNdv5);
   let kDEnv = (vec3<f16>(1.0h) - fEnv * f16(mix(1.0 - r, 1.0, metallic))) * (1.0h - met);
   let envGround = fillCol * 0.55h + vec3<f16>(0.14h, 0.145h, 0.155h) * f16(g.lightFill.a * 0.35 + g.lightSun.a * 0.95);
@@ -483,8 +490,8 @@ fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, direc
   let skylight = mix(vec3f(0.12, 0.118, 0.115) * g.lightFill.a, g.lightFill.rgb, above);
   let bounce = vec3f(0.24, 0.2, 0.15) * bounceW;
   let room = SUN_LIGHT * g.lightSun.a * g.weather.w * roomLit * ROOM_LIGHT * roomMask;
-  let baseAmb = (skylight + bounce) * skyLit + room;
-  let ambIrrad = select(baseAmb, mix(baseAmb, max(giOverride.rgb, vec3f(0.0)), giOverride.a), giOverride.a > 0.001);
+  let baseAmb = (skylight + bounce) * skyLit + room + nightFill(ndv);
+  let ambIrrad = select(baseAmb, mix(baseAmb, max(giOverride.rgb, baseAmb * 0.34), giOverride.a), giOverride.a > 0.001);
   let fEnv = f0 + (max(vec3f(1.0 - r), f0) - f0) * omNdv5;
   let kDEnv = (vec3f(1.0) - fEnv * mix(1.0 - r, 1.0, metallic)) * (1.0 - metallic);
   let envGround = g.lightFill.rgb * 0.55 + vec3f(0.14, 0.145, 0.155) * (g.lightFill.a * 0.35 + g.lightSun.a * 0.95);
@@ -830,11 +837,6 @@ export interface MarcherDrawExtra {
   readonly restirReset?: boolean
   /** Monotonic frame counter seeding ReSTIR-DI RNG & Vogel disk jitter. */
   readonly restirFrame?: number
-  /** Optional GPU timestamp writes spanning ReSTIR-DI (RIS start -> Spatial+Shade end). */
-  readonly restirTiming?: {
-    readonly begin?: GPUComputePassTimestampWrites
-    readonly end?: GPUComputePassTimestampWrites
-  }
 }
 
 export interface MarcherExternalPasses {
@@ -1250,7 +1252,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     makeHalfGbufPipeline(initMods.halfGbufMod),
     makePatchVelPipeline(initMods.patchVelMod),
     makeSunUpdater(),
-    gtaoWanted ? createGtao(device, gtaoMax) : Promise.resolve<GtaoPass | null>(null),
+    gtaoWanted ? createGtao(device, gtaoMax, { halfRes: true }) : Promise.resolve<GtaoPass | null>(null),
     makeVoxelizer(),
   ])
 
@@ -1396,7 +1398,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   const ensureGtaoSize = (needW: number, needH: number) => {
     if (!gtaoWanted || gtaoGrowing || (needW <= gtaoMax[0] && needH <= gtaoMax[1])) return
     const nextMax: [number, number] = [Math.max(gtaoMax[0], needW), Math.max(gtaoMax[1], needH)]
-    gtaoGrowing = createGtao(device, nextMax).then(
+    gtaoGrowing = createGtao(device, nextMax, { halfRes: true }).then(
       (nextPass) => {
         gtaoPass?.destroy()
         gtaoPass = nextPass
@@ -1407,36 +1409,43 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     ).finally(() => { gtaoGrowing = null })
   }
 
-  const ensureVisTextures = (w: number, h: number) => {
-    const needW = Math.max(1, w), needH = Math.max(1, h)
-    if (needW <= visAllocW && needH <= visAllocH && beamTex && vis0Tex && vis1Tex && halfDepthTex && halfGeomTex && halfVelTex && halfMatTex) return
-    visAllocW = Math.max(visAllocW, needW)
-    visAllocH = Math.max(visAllocH, needH)
-    const bw = Math.max(1, Math.ceil(visAllocW / 4))
-    const bh = Math.max(1, Math.ceil(visAllocH / 4))
-    halfAllocW = Math.max(1, (visAllocW + 1) >> 1)
-    halfAllocH = Math.max(1, (visAllocH + 1) >> 1)
-    beamTex?.destroy()
-    vis0Tex?.destroy()
-    vis1Tex?.destroy()
+  const ensureHalfGbufTextures = (w: number, h: number) => {
+    const needHalfW = Math.max(1, (w + 1) >> 1)
+    const needHalfH = Math.max(1, (h + 1) >> 1)
+    if (needHalfW <= halfAllocW && needHalfH <= halfAllocH && halfDepthTex && halfGeomTex && halfVelTex && halfMatTex) return
+    halfAllocW = Math.max(halfAllocW, needHalfW)
+    halfAllocH = Math.max(halfAllocH, needHalfH)
     halfDepthTex?.destroy()
     halfGeomTex?.destroy()
     halfVelTex?.destroy()
     halfMatTex?.destroy()
-    beamTex = device.createTexture({ label: 'march-beam', size: [bw, bh], format: 'r32float', usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING })
-    vis0Tex = device.createTexture({ label: 'march-vis0', size: [visAllocW, visAllocH], format: 'rgba32uint', usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING })
-    vis1Tex = device.createTexture({ label: 'march-vis1', size: [visAllocW, visAllocH], format: 'rgba32float', usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING })
     halfDepthTex = device.createTexture({ label: 'march-half-depth', size: [halfAllocW, halfAllocH], format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
     halfGeomTex = device.createTexture({ label: 'march-half-geom', size: [halfAllocW, halfAllocH], format: VIS_NORMAL_FORMAT, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
     halfVelTex = device.createTexture({ label: 'march-half-vel', size: [halfAllocW, halfAllocH], format: VELOCITY_FORMAT, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
     halfMatTex = device.createTexture({ label: 'march-half-mat', size: [halfAllocW, halfAllocH], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
-    beamView = beamTex.createView()
-    vis0View = vis0Tex.createView()
-    vis1View = vis1Tex.createView()
     halfDepthView = halfDepthTex.createView()
     halfGeomView = halfGeomTex.createView()
     halfVelView = halfVelTex.createView()
     halfMatView = halfMatTex.createView()
+    rebuildShadeBind1()
+  }
+
+  const ensureVisTextures = (w: number, h: number) => {
+    const needW = Math.max(1, w), needH = Math.max(1, h)
+    if (needW <= visAllocW && needH <= visAllocH && beamTex && vis0Tex && vis1Tex) return
+    visAllocW = Math.max(visAllocW, needW)
+    visAllocH = Math.max(visAllocH, needH)
+    const bw = Math.max(1, Math.ceil(visAllocW / 4))
+    const bh = Math.max(1, Math.ceil(visAllocH / 4))
+    beamTex?.destroy()
+    vis0Tex?.destroy()
+    vis1Tex?.destroy()
+    beamTex = device.createTexture({ label: 'march-beam', size: [bw, bh], format: 'r32float', usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING })
+    vis0Tex = device.createTexture({ label: 'march-vis0', size: [visAllocW, visAllocH], format: 'rgba32uint', usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING })
+    vis1Tex = device.createTexture({ label: 'march-vis1', size: [visAllocW, visAllocH], format: 'rgba32float', usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING })
+    beamView = beamTex.createView()
+    vis0View = vis0Tex.createView()
+    vis1View = vis1Tex.createView()
     beamBind1 = device.createBindGroup({
       layout: beamLayout1,
       entries: [{ binding: 0, resource: { buffer: traceParams } }, { binding: 1, resource: beamView }],
@@ -1466,6 +1475,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         { binding: 2, resource: vis1View },
       ],
     })
+    if (halfDepthTex) ensureHalfGbufTextures(visAllocW, visAllocH)
     rebuildShadeBind1()
   }
   ensureVisTextures(1, 1)
@@ -1473,12 +1483,13 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   // Per-allocSize MRT auxiliary cache (panes + velocity + visNormal): matches exact target attachment dimensions
   // while causing 0 reallocs on dynamic resolution scaling (`steer`), since `to.allocSize` is grow-only.
   const auxKept = new Map<string, TargetAux>()
+  const auxMax = DEVICE === 'phone' ? 2 : 4
   const auxFor = (size: readonly [number, number]): TargetAux => {
     const w = Math.max(1, size[0]), h = Math.max(1, size[1])
     const key = `${w}x${h}`
     let a = auxKept.get(key)
     if (!a) {
-      if (auxKept.size >= 4) {
+      if (auxKept.size >= auxMax) {
         const [oldest, gone] = auxKept.entries().next().value!
         gone.panes.destroy()
         gone.velocity.destroy()
@@ -2290,6 +2301,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
 
         // Pass 1.5b: Shared half-res G-Buffer (depth24plus, normal+linZ, velocity, rough/metal/wet) for live GI & ReSTIR-DI.
         if ((runGi || runRestir) && halfGbufPipeline && halfGbufBind1) {
+          ensureHalfGbufTextures(visAllocW, visAllocH)
           const hgPass = encoder.beginRenderPass({
             label: 'march-half-gbuf',
             colorAttachments: [
@@ -2441,12 +2453,6 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
                 reset: Boolean(extra?.restirReset),
                 frameIndex: extra?.restirFrame,
               },
-              extra?.restirTiming
-                ? {
-                    ris: extra.restirTiming.begin,
-                    spatialShade: extra.restirTiming.end,
-                  }
-                : undefined,
             )
             if (restirOut !== boundRestirView) {
               boundRestirView = restirOut

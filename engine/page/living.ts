@@ -4,6 +4,7 @@
 // motor does the rest. A thing's motor and its control scheme are data, so a model can write
 // them with the thing; nothing here is run.
 import { AHEAD, clearWay, roomAfter, standsBy } from './eye.ts'
+import { BUDGET } from './bay.ts'
 import { cockpit, type CockpitState } from './cockpit.ts'
 import { VehicleDeformation, type DeformState } from './deform.ts'
 import { createDriveCam, DRIVE_CAM_LABELS, nextDriveCam, type DriveCamMode } from './drive-cam.ts'
@@ -146,7 +147,9 @@ export interface Making {
   name: string; cells: Int32Array; size: [number, number, number]; low: [number, number, number]; motor: Motor; controls?: keyof typeof SCHEMES; take?: boolean
   /** Optional explicit powertrain class (defaults via `powertrainOf(thing)` from name). */ powertrain?: Powertrain
   /** Its look in finer cells, drawn riding on the body in place of the body's own cells (until it breaks). */ fine?: Fine[]
+  /** Off-thread sculpted look that swaps in over the coarse stand-in body as soon as the worker finishes (#255). */ finePending?: Promise<Fine[]>
   /** Where its riders sit, and the driver's eye, in its own cells from its low corner (as `Controls` has them). */ seats?: [number, number, number][]; eye?: [number, number, number]
+  /** True only for ambient street traffic or parked cars woken by street.ts (eligible for tier vehicle caps); kept, summoned, and owned vehicles omit this and are never auto-retired (#255). */ ambient?: boolean
 }
 /** What a thing was asked to do and was measured doing (its record's `facts`, make/alive.mjs): names of numbers. */
 export interface Facts { asked?: Record<string, number>; measured?: Record<string, number> }
@@ -157,7 +160,7 @@ export function factsLine(value: unknown): string {
   const top = pick('top_kmh'), sprint = pick('zero_to_100_s')
   return [top !== undefined ? `${Math.round(top)} km/h` : '', sprint !== undefined ? `0 to 100 in ${sprint.toFixed(1)} s` : ''].filter(Boolean).join(', ')
 }
-export interface Thing extends Making { id: number; alive: boolean; /** One line of what it was measured doing, for its card (`factsLine`). */ facts?: string; /** In a shared world: its look's parts as its record says them, fetched from the world. */ kept?: FineKept[]; /** In a shared world: the id of its record there. */ ref?: string; /** How it is doing, as the solver last said: its speed along its front (cells a second), feet on the ground, touches, what it is told. */ state?: Told['live'][number]; /** Where its first rider sits, from its middle, in its own cells (its record's `seats`): for drawing whoever rides it from this page. */ seat?: [number, number, number]; /** Measured wheel-well dimensions from carving static wheels out of a fine look (wheels.ts). */ wheelProfile?: WheelProfile }
+export interface Thing extends Making { id: number; alive: boolean; /** True when vanished by the ambient vehicle cap rather than broken (so unmoved parked slots are not permanently marked gone, #255). */ retired?: boolean; /** One line of what it was measured doing, for its card (`factsLine`). */ facts?: string; /** In a shared world: its look's parts as its record says them, fetched from the world. */ kept?: FineKept[]; /** In a shared world: the id of its record there. */ ref?: string; /** How it is doing, as the solver last said: its speed along its front (cells a second), feet on the ground, touches, what it is told. */ state?: Told['live'][number]; /** Where its first rider sits, from its middle, in its own cells (its record's `seats`): for drawing whoever rides it from this page. */ seat?: [number, number, number]; /** Measured wheel-well dimensions from carving static wheels out of a fine look (wheels.ts). */ wheelProfile?: WheelProfile }
 
 export interface Living {
   /** Brings a thing to life. Resolves when the solver has made it; its id is 0 if it could not. */
@@ -277,7 +280,46 @@ export function clearEye(eye: readonly number[], front: number, parts: readonly 
   return null
 }
 
+/** Radius (world cells, 25 m) within which an ambient vehicle is considered near the player and never auto-retired (#255). */
+export const AMBIENT_PROTECT_CELLS = 250
+
+/**
+ * Picks the oldest ambient traffic/parked vehicle eligible for retirement when spawning a new ambient vehicle
+ * would exceed `maxAmbient` (#255). Counts and retires ONLY `ambient` vehicles: never kept, summoned, or owned
+ * cars (`!t.ambient`), and never one the player is riding, prompted to enter (`near`), or within `protectCells`.
+ */
+export function pickAmbientVictim<T extends { alive: boolean; ambient?: boolean }>(
+  things: readonly T[],
+  opts: {
+    maxAmbient: number
+    riding: T | null
+    near: T | null
+    playerCell?: readonly [number, number] | null
+    where?: (t: T) => { at: readonly [number, number, number] } | null
+    protectCells?: number
+  },
+): T | null {
+  if (!Number.isFinite(opts.maxAmbient)) return null
+  let ambientCount = 0
+  for (let i = 0; i < things.length; i++) if (things[i].alive && things[i].ambient) ambientCount++
+  if (ambientCount < opts.maxAmbient) return null
+  const protect = opts.protectCells ?? AMBIENT_PROTECT_CELLS
+  const px = opts.playerCell?.[0], pz = opts.playerCell?.[1]
+  for (let i = 0; i < things.length; i++) {
+    const t = things[i]
+    if (!t.alive || !t.ambient || t === opts.riding || t === opts.near) continue
+    if (px !== undefined && pz !== undefined && opts.where) {
+      const w = opts.where(t)
+      if (w && Math.hypot(w.at[0] - px, w.at[2] - pz) < protect) continue
+    }
+    return t
+  }
+  return null
+}
+
 export function living(o: {
+  /** Optional ambient vehicle cap override (defaults to `BUDGET.maxLiving`, #255). */
+  maxAmbient?: number
   send(ask: Ask): void
   /** Says that something is to move, so that the solver is asked for steps again. */
   wake(): void
@@ -305,6 +347,12 @@ export function living(o: {
   made?: () => Things
   /** A body taken out of the solver with nothing told of it (`vanish`): whoever keeps its piece lets it go. */
   dropped?: (id: number) => void
+  /**
+   * Whether the eye may be put in the seat at all (`?seat=1`). Off by default (#255): from the seat the car's own
+   * flat gauge hood filled the lower picture, its A-pillar drew as loose cubes (its inside lies against the glass, and a
+   * face is made only onto air) and its side mirror floated; the view is kept for its work to go on.
+   */
+  seat?: boolean
   /** Dynamic camera lens effects while driving: extra FOV (degrees), roll (radians), speed-energy (0..1), and signed lateral drift blur (-1..1). */
   lens?: (fovAdd: number, rollAdd: number, energy: number, driftBlur?: number) => void
   /** Driving visual FX: tire smoke, exhaust pops, persistent skidmarks, ground light pools, sparks, and weather/surface reads. */
@@ -500,7 +548,7 @@ export function living(o: {
         util.append(radioBtn)
       }
       const camBtn = button('cam', 'Cam', nextView)
-      camBtn.setAttribute('aria-label', 'Next camera view, the seat among them')
+      camBtn.setAttribute('aria-label', offered() ? 'Next camera view, the seat among them' : 'Next camera view')
       util.append(camBtn)
       const leaveBtn = button('leave', 'Get off', () => { once = 'leave' })
       leaveBtn.setAttribute('aria-label', 'Exit vehicle')
@@ -524,6 +572,7 @@ export function living(o: {
     seat = button('seat', 'Seat', () => view(!inside))
     seat.setAttribute('aria-label', 'Look from the seat')
     seat.setAttribute('aria-pressed', String(inside))
+    seat.hidden = !offered()
     buttons.replaceChildren(...rises, ...onces, seat, ...leaves)
   }
   // Beside a thing, E gets on it: a mode that is there only while the cue is, and takes that one key.
@@ -622,6 +671,8 @@ export function living(o: {
     // Its dents go with its look: a body's id may be given to another thing later.
     looks.get(thing)?.forEach((w, i) => { w.piece.destroy(); dents.clearVehicle(dentId(thing, i)) })
     looks.delete(thing)
+    thing.fine = undefined
+    thing.finePending = undefined
   }
   /** Where a part of a thing's look is when its body is at `pos` turned `rot` (as `follow` places it). */
   const partAt = (thing: Thing, body: Piece, w: Worn, pos: readonly number[], rot: readonly number[]): [number, number, number] => {
@@ -636,9 +687,10 @@ export function living(o: {
   const applyDent = (thing: Thing, hitAt: readonly [number, number, number], worldNormal: readonly [number, number, number] | undefined, speed: number, push: number, pose: Placed | undefined) => {
     const worn = looks.get(thing), body = o.piece(thing.id)
     if (!worn || !body) {
-      if (!worn && (thing.fine?.length || thing.kept?.length)) {
+      if (!worn && (thing.fine?.length || thing.kept?.length || thing.finePending)) {
         const list = pendingDents.get(thing) ?? []
-        if (list.length < 6) { list.push({ at: [hitAt[0], hitAt[1], hitAt[2]], normal: worldNormal ? [worldNormal[0], worldNormal[1], worldNormal[2]] : undefined, speed, push, pose }); pendingDents.set(thing, list) }
+        const snap: Placed | undefined = pose ?? (body ? { id: thing.id, pos: [...body.pos] as [number, number, number], rot: [...body.rot] as [number, number, number, number] } : undefined)
+        if (list.length < 6) { list.push({ at: [hitAt[0], hitAt[1], hitAt[2]], normal: worldNormal ? [worldNormal[0], worldNormal[1], worldNormal[2]] : undefined, speed, push, pose: snap }); pendingDents.set(thing, list) }
         if (thing === riding) syncRepairBtn()
       }
       return
@@ -735,7 +787,16 @@ export function living(o: {
     return { size: f.size, per: f.per, low: f.low, kept }
   }
   // The eye in the seat (V while riding): at the driver's eye, turning and leaning with the thing; the head still turns.
+  // Offered only with `o.seat` (#255, `?seat=1`), and never on an upright screen, whose tall lens put the dashboard over
+  // 60% of the picture. Where it is not offered there is no Seat key, Cam goes round the other views, V does nothing,
+  // and an eye in the seat when the screen turns upright goes back behind.
   let inside = false
+  const upright = matchMedia('(orientation: portrait)')
+  const offered = () => !!o.seat && !upright.matches
+  upright.addEventListener('change', () => {
+    if (seat) seat.hidden = !offered()
+    if (!offered() && inside) { view(false); refreshCard?.() }
+  })
   const head = [0, 0]
   /** Where the driver's eye is in a thing's own cells: its `eye`, else its first seat with a sitting person's eye over it, else over its middle. */
   const eyeOf = (thing: Thing): [number, number, number] => {
@@ -750,6 +811,7 @@ export function living(o: {
   /** Says the ridden thing's keys on its card again (set as it is mounted). */
   let refreshCard: (() => void) | null = null
   const view = (on: boolean, next?: DriveCamMode) => {
+    if (on && !offered()) return
     if (on === inside) return
     inside = on && !!riding
     seat?.setAttribute('aria-pressed', String(inside))
@@ -771,7 +833,8 @@ export function living(o: {
   }
   /** C, the touch kit's Cam and a pad's next camera while driving: the next view of the driving camera, in or out of the seat. */
   const nextView = () => {
-    const next = nextDriveCam(cam.mode)
+    let next = nextDriveCam(cam.mode)
+    if (next === 'seat' && !offered()) next = nextDriveCam(next)
     if (next === 'seat') view(true)
     else if (inside) view(false, next)
     else cam.setMode(next)
@@ -851,14 +914,15 @@ export function living(o: {
     }
     // The card says the keys: by touch the keys are there to be touched instead (on a phone it lay under Credits and Back).
     refreshCard = () => {
-      const extraRows: readonly (readonly [string, string])[] = isDrive ? [['Shift', 'boost'], ['C', `camera · ${cam.label}`], ['V', inside ? `back to ${DRIVE_CAM_LABELS[outside]}` : 'look from the seat'], ['X', 'look back'], ['L', 'lights'], ['H', 'horn'], ['N', 'radio station'], ['R', 'playlists'], ['F', 'repair']] : [['V', 'look from the seat']]
+      const seatRow: readonly (readonly [string, string])[] = offered() ? [['V', inside ? `back to ${DRIVE_CAM_LABELS[outside]}` : 'look from the seat']] : []
+      const extraRows: readonly (readonly [string, string])[] = isDrive ? [['Shift', 'boost'], ['C', `camera · ${cam.label}`], ...seatRow, ['X', 'look back'], ['L', 'lights'], ['H', 'horn'], ['N', 'radio station'], ['R', 'playlists'], ['F', 'repair']] : seatRow
       o.hud.card(riding && scheme && !coarse.matches ? { title: riding.name, note: riding.facts, rows: [...scheme.lines.filter((l) => l.once !== 'leave').map((line) => [line.shown, line.does] as const), ...extraRows, ...scheme.lines.filter((l) => l.once === 'leave').map((line) => [line.shown, line.does] as const)] } : null)
     }
     refreshCard()
     // Riding is a mode of its own: the keys and the look are the thing's, and the keys that are pressed once are taken here.
     leave?.()
     reach(false)
-    leave = scheme ? o.input.push({ name: 'mounted', solid: true, key: (code, e) => { if (code === 'KeyV') { view(!inside); if (isDrive) { showCamToast(); refreshCard?.() } return true } if (isDrive && code === 'KeyC') { nextView(); return true } if (isDrive && code === 'KeyL') { if (!e?.repeat) cycleLights(); return true } if (isDrive && code === 'KeyN') { if (!e?.repeat) o.audio?.radio?.(e?.shiftKey ? 'open' : 'cycle'); return true } if (isDrive && code === 'KeyR') { if (!e?.repeat) o.audio?.radio?.('open'); return true } if (isDrive && code === 'Period') { if (!e?.repeat) o.audio?.radio?.('next'); return true } if (isDrive && code === 'Comma') { if (!e?.repeat) o.audio?.radio?.('prev'); return true } if (isDrive && code === 'KeyF') { if (!e?.repeat && riding) repairCar(riding); return true } if (isDrive && (code === 'KeyX' || code === 'KeyH')) return true; const line = scheme.lines.find((l) => l.once && l.keys[0] === code); if (line) once = line.once; return !!line } }) : null
+    leave = scheme ? o.input.push({ name: 'mounted', solid: true, key: (code, e) => { if (code === 'KeyV') { if (!offered()) return true; view(!inside); if (isDrive) { showCamToast(); refreshCard?.() } return true } if (isDrive && code === 'KeyC') { nextView(); return true } if (isDrive && code === 'KeyL') { if (!e?.repeat) cycleLights(); return true } if (isDrive && code === 'KeyN') { if (!e?.repeat) o.audio?.radio?.(e?.shiftKey ? 'open' : 'cycle'); return true } if (isDrive && code === 'KeyR') { if (!e?.repeat) o.audio?.radio?.('open'); return true } if (isDrive && code === 'Period') { if (!e?.repeat) o.audio?.radio?.('next'); return true } if (isDrive && code === 'Comma') { if (!e?.repeat) o.audio?.radio?.('prev'); return true } if (isDrive && code === 'KeyF') { if (!e?.repeat && riding) repairCar(riding); return true } if (isDrive && (code === 'KeyX' || code === 'KeyH')) return true; const line = scheme.lines.find((l) => l.once && l.keys[0] === code); if (line) once = line.once; return !!line } }) : null
     once = undefined
     showButtons(scheme || null)
   }
@@ -895,15 +959,26 @@ export function living(o: {
         // In a shared world it is made as any thing is, its record and its cells together, and its controls with them: the world brings it to life.
         const ref = `${making.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 24) || 'thing'}-${Math.random().toString(36).slice(2, 8)}`, r = rows(making)
         hoped.set(ref, done)
-        const none = () => { hoped.delete(ref); done({ ...making, id: 0, alive: false }) }
+        const timeout = setTimeout(() => { none() }, 10_000)
+        const none = () => { if (!hoped.delete(ref)) return; clearTimeout(timeout); done({ ...making, id: 0, alive: false }) }
         // Its look's cells are kept by the world first, and its record says where they are: a car's are megabytes, its record a few hundred bytes.
         const world = o.world
-        void Promise.all((making.fine ?? []).map((f) => keep(f).catch(() => null))).then((kept) => {
+        const fineReady: Promise<readonly Fine[]> = making.fine
+          ? Promise.resolve(making.fine)
+          : making.finePending
+            ? Promise.race([
+              making.finePending.catch(() => []),
+              new Promise<Fine[]>((r) => setTimeout(() => r([]), 8_000)),
+            ])
+            : Promise.resolve([])
+        void fineReady.then((fineList) =>
+          Promise.all(fineList.map((f) => keep(f).catch(() => null))),
+        ).then((kept) => {
+          if (!hoped.has(ref)) return
           const fine = kept.filter((f): f is FineKept => f !== null)
           const controls: Controls = { scheme: making.controls ?? 'drive', motor: making.motor, ...(making.seats ? { seats: making.seats, size: making.size } : {}), ...(making.eye ? { eye: making.eye } : {}), ...(fine.length ? { fine } : {}) }
-          void world.ask({ edit: [1, r.length / 5, ...r], release: [making.low[0] - 2, making.low[1] + 1, making.low[2]], thing: { id: ref, name: making.name, wish: '', at: [making.low[0] + (making.size[0] >> 1), making.low[1], making.low[2] + (making.size[2] >> 1)], size: making.size, facing: 'east', controls } }).then((taken) => { if (!taken) none() })
-          setTimeout(() => { if (hoped.has(ref)) none() }, 10_000)
-        })
+          void world.ask({ edit: [1, r.length / 5, ...r], release: [making.low[0] - 2, making.low[1] + 1, making.low[2]], thing: { id: ref, name: making.name, wish: '', at: [making.low[0] + (making.size[0] >> 1), making.low[1], making.low[2] + (making.size[2] >> 1)], size: making.size, facing: 'east', controls } }).then((taken) => { if (!taken) none() }, () => none())
+        }, () => none())
         return
       }
       waiting.push({ making, done })
@@ -918,6 +993,8 @@ export function living(o: {
       thing.alive = false
       things.splice(things.indexOf(thing), 1)
       unwear(thing)
+      thing.fine = undefined
+      thing.finePending = undefined
       if (near === thing) { near = null; cue?.remove(); cue = null; reach(false) }
       o.piece(thing.id)?.destroy()
       o.dropped?.(thing.id)
@@ -934,7 +1011,43 @@ export function living(o: {
         const next = waiting.shift()
         if (next) {
           const m = next.making, thing: Thing = { ...m, id: answer.spawned, alive: answer.spawned > 0, seat: m.seats?.[0] ? [m.seats[0][0] - m.size[0] / 2, m.seats[0][1] - m.size[1] / 2, m.seats[0][2] - m.size[2] / 2] : undefined }
-          if (thing.alive) { things.push(thing); wear(thing, (m.fine ?? []).flatMap((f) => { const kinds = kindsOf(f); return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low }] : [] })) }
+          if (thing.alive) {
+            // Hard tier cap on ambient street vehicles (#255): counts and retires ONLY ambient traffic/parked
+            // cars (never kept, summoned, or owned vehicles, and never one the player is in or near).
+            const maxAmbient = o.maxAmbient ?? BUDGET.maxLiving
+            while (!o.world && thing.ambient) {
+              const riderAt = riding ? where(riding) : null
+              const bodyAt = !riderAt ? o.body?.() : null
+              const playerCell: [number, number] = riderAt ? [riderAt.at[0], riderAt.at[2]] : bodyAt ? [bodyAt[0], bodyAt[2]] : [o.pose.x * M, o.pose.z * M]
+              const victim = pickAmbientVictim(things, { maxAmbient, riding, near, playerCell, where })
+              if (!victim) break
+              o.send({ vanish: victim.id })
+              victim.alive = false
+              victim.retired = true
+              things.splice(things.indexOf(victim), 1)
+              unwear(victim)
+              victim.fine = undefined
+              victim.finePending = undefined
+              if (near === victim) { near = null; cue?.remove(); cue = null; reach(false) }
+              o.piece(victim.id)?.destroy()
+              o.dropped?.(victim.id)
+            }
+            things.push(thing)
+            const parts = (m.fine ?? []).flatMap((f) => { const kinds = kindsOf(f); return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low }] : [] })
+            if (parts.length) wear(thing, parts)
+            else if (m.finePending) {
+              void m.finePending.then((fine) => {
+                if (!thing.alive || !things.includes(thing)) return
+                thing.finePending = undefined
+                if (!fine?.length) { pendingDents.delete(thing); return }
+                thing.fine = fine
+                wear(thing, fine.flatMap((f) => { const kinds = kindsOf(f); return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low }] : [] }))
+              }, () => {
+                thing.finePending = undefined
+                pendingDents.delete(thing)
+              })
+            }
+          }
           next.done(thing)
         }
       }
@@ -966,7 +1079,7 @@ export function living(o: {
         if (involvesPerson || s.speed < DENTS_FROM) continue
         for (const id of [s.a, s.b]) {
           const thing = id ? things.find((t) => t.id === id) : undefined
-          if (!thing || (thing.controls ?? 'drive') !== 'drive' || (!looks.has(thing) && !thing.fine?.length && !thing.kept?.length)) continue
+          if (!thing || (thing.controls ?? 'drive') !== 'drive' || (!looks.has(thing) && !thing.fine?.length && !thing.kept?.length && !thing.finePending)) continue
           hardest ??= new Map()
           if ((hardest.get(thing)?.speed ?? 0) < s.speed) hardest.set(thing, s)
         }
@@ -1426,16 +1539,84 @@ function carBody(low: [number, number, number]): Making {
   }
 }
 
+/** Default 2.5 cm coupe spec worn by `car()` / `fineCar()` (#39, #61, #255). */
+export const FINE_CAR_SPEC = { L: 4.2, H: 1.3, W: 1.8, per: 4, wheels: [0.7, 3.5] as [number, number], wheelY: 0.3, wheelR: 0.3, tyreW: 0.22, eye: [1.9, 1.0, 0.55] as [number, number, number], paint: kind(STEEL, hue(0, 4)) | POLISHED }
+const FINE_CAR_TIMEOUT_MS = 10_000
+let cachedFineCar: { cells: Uint16Array; size: [number, number, number] } | null = null
+let fineCarLoader: (() => Promise<{ cells: Uint16Array; size: [number, number, number] }>) | null = null
+let fineCarPending: Promise<Fine[]> | null = null
+let fineCarTimeoutMs = FINE_CAR_TIMEOUT_MS
+
+/** Caches a pre-sculpted `fineCar` look built off the main thread (#255). */
+export function adoptFineCarLook(cells: Uint16Array, size: [number, number, number]): void {
+  cachedFineCar = { cells, size }
+  fineCarPending = null
+}
+
+/** Registers the browser's off-thread worker sculptor for `car()` / `fineCar()` (#255). */
+export function setFineCarLoader(
+  loader: (() => Promise<{ cells: Uint16Array; size: [number, number, number] }>) | null,
+  opts?: { timeoutMs?: number; clearCache?: boolean },
+): void {
+  fineCarLoader = loader
+  if (opts?.timeoutMs !== undefined) fineCarTimeoutMs = Math.max(1, opts.timeoutMs)
+  else if (!loader) fineCarTimeoutMs = FINE_CAR_TIMEOUT_MS
+  if (!loader || opts?.clearCache) {
+    fineCarPending = null
+    if (opts?.clearCache) cachedFineCar = null
+  }
+}
+
+function sculptFineCarSync(): Fine[] {
+  const { cells, size } = cachedFineCar ?? sculptCoupe(FINE_CAR_SPEC)
+  cachedFineCar = { cells, size }
+  return [{ size, per: 4, low: [0, 0, 0], cells }]
+}
+
 /**
  * The hand-written car (#245, #61): every car wears a 2.5 cm sculpted coupe look (car-sculpt.ts, #39) at 4.2 m by
  * 1.3 m by 1.8 m, its wheels on `carBody`'s feet, polished paint (spells.ts `POLISHED`), seats, dash and steering
  * wheel inside (V from the seat), so every car dents. About 150,000 filled cells of 630,000.
+ *
+ * When a browser worker loader is registered (`setFineCarLoader`), `car()` never blocks the main thread with a
+ * synchronous WASM sculpt: it reuses the cached off-thread coupe if ready, or spawns the coarse stand-in body at once
+ * and swaps in the sculpted look as soon as the worker finishes (falling back to synchronous sculpt on worker error or
+ * timeout, #255).
  */
 export function car(low: [number, number, number]): Making {
-  const body = carBody(low), { cells, size } = sculptCoupe({ L: 4.2, H: 1.3, W: 1.8, per: 4, wheels: [0.7, 3.5], wheelY: 0.3, wheelR: 0.3, tyreW: 0.22, eye: [1.9, 1.0, 0.55], paint: kind(STEEL, hue(0, 4)) | POLISHED })
+  const body = carBody(low)
   // The driver's eye over the left front seat, in the body's cells: 1 m over the ground, a little behind the wheel. A seat is where a
-  // sitting rider's feet are drawn, their eye 1.2 m over them (`SITTING_EYE`): low, so that their head is under the roof.
-  return { ...body, name: 'car', fine: [{ size, per: 4, low: [0, 0, 0], cells }], seats: [[19.5, -1.5, 5.5], [19.5, -1.5, 12.5]], eye: [19, 10, 5.5] }
+  // sitting rider's feet are drawn: low, 22 cm under the tyres' line (the feet are in the footwell, under the floor's paint), so that
+  // with the driver leant back (moves.ts `drive`) the tallest head is under the roof's liner (test/driver-headroom.mjs).
+  const seats: [number, number, number][] = [[19.5, -2.2, 5.5], [19.5, -2.2, 12.5]]
+  const eye: [number, number, number] = [19, 10, 5.5]
+  if (cachedFineCar) {
+    return { ...body, name: 'car', fine: [{ size: cachedFineCar.size, per: 4, low: [0, 0, 0], cells: cachedFineCar.cells }], seats, eye }
+  }
+  if (fineCarLoader) {
+    if (!fineCarPending) {
+      const loader = fineCarLoader
+      const timeoutMs = fineCarTimeoutMs
+      fineCarPending = new Promise<{ cells: Uint16Array; size: [number, number, number] }>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`fineCar loader timed out after ${timeoutMs} ms`)), timeoutMs)
+        let run: Promise<{ cells: Uint16Array; size: [number, number, number] }>
+        try { run = Promise.resolve(loader()) } catch (err) { clearTimeout(timer); reject(err); return }
+        run.then(
+          (res) => { clearTimeout(timer); if (res?.cells?.length && res?.size?.length === 3) resolve(res); else reject(new Error('invalid fineCar sculpt result')) },
+          (err) => { clearTimeout(timer); reject(err) },
+        )
+      }).then(({ cells, size }) => {
+        cachedFineCar = { cells, size }
+        fineCarPending = null
+        return [{ size, per: 4, low: [0, 0, 0] as [number, number, number], cells }]
+      }).catch(() => {
+        fineCarPending = null
+        return sculptFineCarSync()
+      })
+    }
+    return { ...body, name: 'car', finePending: fineCarPending, seats, eye }
+  }
+  return { ...body, name: 'car', fine: sculptFineCarSync(), seats, eye }
 }
 
 /** Alias kept for callers and `?living=finecar` (#61: every car wears a fine look). */

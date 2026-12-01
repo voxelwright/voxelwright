@@ -160,7 +160,7 @@ if (has('page')) {
     const page = await kit.page({ size: [1280, 720], dpr: 1 })
     page.on('console', (m) => { if (m.type() === 'error' || (m.type() === 'warning' && /WebGPU|validation|shader|WGSL/i.test(m.text()))) gpu.push(m.text()) })
     page.on('pageerror', (e) => gpu.push(e.message))
-    await page.goto(`${kit.url}/city?fly=0&fire=0&people=0&sound=0&music=0&living=finecar&hour=12&scale=1`)
+    await page.goto(`${kit.url}/city?fly=0&fire=0&people=0&sound=0&music=0&living=finecar&hour=12&scale=1&seat=1`)
     // (Its look is drawn square at once and smooth once the worker has made its smooth faces: main.ts `smoothen`.)
     await page.waitForFunction(() => { const e = globalThis.engine; const t = e?.alive?.things?.[0]; return !!t && e.alive.where(t) && e.bodies === 0 && e.alive.look(t).parts.some((p) => p.cell > 0) && e.smoothing?.() === 0 }, null, { timeout: 90_000 })
     await page.addStyleTag({ content: '#hud, #aim, #boom, #tools, #over, #where, #realm, #first { display: none !important }' }).catch(() => {})

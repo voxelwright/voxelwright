@@ -117,20 +117,25 @@ ${SUNLIT}
 ${localLightsEval()}
 
 // Procedural town street lamps (matching pieces.ts / march.ts 1280x800 block grid) so town night smoke catches lamp glow.
+// The pool is the world's (march-shade.ts): squared, so smoke mid-block is as dark as the street under it (#255: summed
+// straight, it glowed amber between the lamps). Smoke scatters light every way, so it takes what faces the lamps, not
+// what faces up.
 fn puffTownLamps(at: vec3f, n: vec3f) -> f32 {
   let worldXZ = at.xz + vec2f(g.fog.w, g.fogTint.a);
   let out = (floor(worldXZ / vec2f(1280.0, 800.0)) + 0.5) * vec2f(1280.0, 800.0) - vec2f(700.0, 4070.0);
   if (dot(out, out) >= 35000.0 * 35000.0) { return 0.0; }
   let block = worldXZ - floor(worldXZ / vec2f(1280.0, 800.0)) * vec2f(1280.0, 800.0);
   var pool = 0.0;
+  var aim = 0.0;
   for (var k = 0; k < 9; k++) {
     let lamp = array<vec2f, 9>(vec2f(23.0, 9.0), vec2f(131.0, 23.0), vec2f(9.0, 117.0), vec2f(117.0, 131.0), vec2f(369.0, 35.0), vec2f(673.0, 105.0), vec2f(977.0, 35.0), vec2f(35.0, 361.0), vec2f(105.0, 581.0))[k];
     var to = lamp - block;
     to -= round(to / vec2f(1280.0, 800.0)) * vec2f(1280.0, 800.0);
-    let line = vec3f(to.x, 60.0, to.y);
-    pool += (0.35 + 0.65 * max(dot(n, normalize(line)), 0.0)) / (1.0 + dot(to, to) / 6400.0);
+    let each = 1.0 / (1.0 + dot(to, to) / 6400.0);
+    pool += each;
+    aim += each * (0.35 + 0.65 * max(dot(n, normalize(vec3f(to.x, 60.0, to.y))), 0.0));
   }
-  return min(pool, 1.3);
+  return min(pool * pool, 1.2) * aim / max(pool, 0.0001);
 }
 
 // Forward-scattering silver-lining & wrap-around glow from nearby local lights (fires, blasts, headlights, lamps).
@@ -471,9 +476,16 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
     const h = Math.imul(cx, 73856093) ^ Math.imul(cy, 19349663) ^ Math.imul(cz, 83492791)
     return (h >>> 0) & 65535
   }
+  let gridSolidsStale = false
   const feedGrid = (at: readonly [number, number, number], density: number, temp: number, vy = 0) => {
     if (!grid || !solidSampler) return
-    if (!grid.isInitialized) grid.recenter(at[0], at[1], at[2], solidSampler)
+    if (!grid.isInitialized || grid.activeCount === 0) {
+      grid.recenter(at[0], at[1], at[2], solidSampler)
+      if (gridSolidsStale) {
+        grid.refreshSolids(solidSampler)
+        gridSolidsStale = false
+      }
+    }
     grid.inject(at[0], at[1], at[2], density, temp, 0, vy, 0)
   }
 
@@ -511,7 +523,10 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       }
     },
     refreshSmokeSolids(bounds) {
-      if (grid && solidSampler && grid.isInitialized) grid.refreshSolids(solidSampler, bounds)
+      if (grid && solidSampler && grid.isInitialized) {
+        if (grid.activeCount > 0) grid.refreshSolids(solidSampler, bounds)
+        else gridSolidsStale = true
+      }
     },
     light(from, isDay) { sun = from; sunLength = Math.hypot(sun[0], sun[1], sun[2]); day = isDay },
     lights(sink) {
@@ -729,9 +744,10 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         puff(smokeAt, 0, rnd(0.35, 0.95), rnd(13, 18), { size: rnd(0.45, 0.64), grow: rnd(1.8, 2.7), life: rnd(1.25, 1.75), heat: 0, cool: 0, rise: 21, drag: 1.35, colour: [grey, grey, grey * 1.03], cover: 0.21, late: 0.0, wind: 0.12, drift: forward(rnd(3.2, 5.0)) })
       }
       // Redraw one attached flame while the engine burns. Smoke alone drifts away.
+      // Do not feed the coarse 0.8 m Eulerian SmokeGrid from a vehicle engine vent: grid cells ignore dynamic
+      // vehicle geometry and advect giant billboards under full world wind back across the hood and windscreen (#92, #255).
       if (burning) {
         puff(at, 0, 0, 0, { size: 1.64 + 0.24 * Math.sin(flamePhase), grow: 0, life: 2, heat: 0.60, cool: 0, rise: 0, drag: 0, colour: [0.06, 0.05, 0.04], cover: 0.22, late: -1 - flamePhase })
-        feedGrid(smokeAt, dt * 0.9, 1.3, 12)
       }
     },
     emitMoltenSparks(at, count = 14, dir, colour) {
@@ -791,8 +807,8 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       if (billowsEnabled && billowsInst.hasWork(view.eye)) {
         billowsInst.draw(encoder, to, view, sun, day)
       }
-      if (grid && solidSampler) grid.recenter(view.eye[0], view.eye[1], view.eye[2], solidSampler)
       const gridActive = !!grid && grid.activeCount > 0
+      if (gridActive && solidSampler) grid!.recenter(view.eye[0], view.eye[1], view.eye[2], solidSampler)
       if (!live && !gridActive) return
       const anchor = view.eye.map((e) => Math.floor(e / 64) * 64)
       // The furthest first: each covers what is behind it.

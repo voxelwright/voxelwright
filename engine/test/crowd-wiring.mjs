@@ -11,6 +11,8 @@
 //      `{ flee, shelter, film, glance }` roles.
 //   5. `street.ts` geometric rain-awning shelter seeking when `rain > 0.3` and smooth recovery
 //      when rain clears.
+//   6. `street.ts` walkers keep clear of people who stay put (neighborhood.ts café patrons and gathering crowds,
+//      `settled`): a walker who stops where a patron sits no longer stands inside them (#255).
 //
 //   node engine/test/crowd-wiring.mjs
 import { readFile } from 'node:fs/promises'
@@ -310,7 +312,7 @@ function buildDenseSfSquare(cx, cz) {
   return { walk, roads: [], park: [], rail: [], heads: [] }
 }
 
-async function runStreetWasm(core, { cx = 700, cz = 4070, rain = 0, shocks = [], bodies = [] }, fn) {
+async function runStreetWasm(core, { cx = 700, cz = 4070, rain = 0, shocks = [], bodies = [], settled = [] }, fn) {
   const origFetch = globalThis.fetch
   const origWorker = globalThis.Worker
   const origMatchMedia = globalThis.matchMedia
@@ -345,6 +347,7 @@ async function runStreetWasm(core, { cx = 700, cz = 4070, rain = 0, shocks = [],
       clock: () => clockSec,
       shocks,
       bodies: () => bodies,
+      settled: () => settled,
       feet: () => (bodies.length ? bodies[0] : null),
       pieces: noopPieces,
       alive: noopAlive,
@@ -545,6 +548,37 @@ console.log('5. street.ts geometric rain-awning shelter seeking (rain > 0.3)')
     for (let f = 0; f < 20; f++) stepFolk(0.05)
     const clearedStats = st.crowdAiStats()
     check(clearedStats.rainSheltered === 0, `clearing rain released sheltered pedestrians (rainSheltered=${clearedStats.rainSheltered})`)
+  })
+}
+
+// ── 6. `street.ts` Walkers Keep Clear Of Settled People (#255) ─────────────────
+// The QA sweep (#255) found SF walkers standing 0.1 m from seated café patrons for 10 s and more on Columbus Ave: a
+// walker pausing at home or browsing a storefront stopped right where neighborhood.ts sat a patron, and the street
+// crowd never knew the patron was there. Here a settled person is put exactly where each standing walker stands.
+console.log('6. street.ts walkers keep clear of settled patrons (neighborhood crowds)')
+{
+  const core = await freshCore()
+  const cx = 700, cz = 4070
+  const settled = []
+  await runStreetWasm(core, { cx, cz, settled }, async ({ stepFolk }) => {
+    let list = []
+    for (let f = 0; f < 3; f++) list = stepFolk(0.05)
+    const standing = list.filter((p) => p.lod <= 2 && !(p.down > 0.3) && p.walking < 0.05)
+    for (const p of standing.slice(0, 8)) settled.push({ at: [p.at[0], p.at[1], p.at[2]] })
+    let minD = Infinity, worst = null
+    for (let f = 0; f < 60; f++) {
+      list = stepFolk(0.05)
+      for (const p of list) {
+        if (!(p.lod <= 2)) continue
+        for (const s of settled) {
+          if (Math.abs(p.at[1] - s.at[1]) >= 12) continue
+          const d = Math.hypot(p.at[0] - s.at[0], p.at[2] - s.at[2])
+          if (d < minD) { minD = d; worst = { seed: p.seed, frame: f } }
+        }
+      }
+    }
+    check(settled.length >= 3, `${settled.length} standing walkers had a settled patron put where they stood (>= 3)`)
+    check(minD >= 5.8, `walkers kept clear of settled patrons (min walker-patron=${minD.toFixed(2)} cells >= 5.8${minD < 5.8 ? `, worst #${worst.seed} at frame ${worst.frame}` : ''})`)
   })
 }
 

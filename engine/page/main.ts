@@ -36,7 +36,7 @@ import { link } from './link.ts'
 import { realms, type Pose } from './realms.ts'
 import { portal } from './portal.ts'
 import { wheel } from './wheel.ts'
-import { car, fineCar, living, type Making } from './living.ts'
+import { adoptFineCarLook, car, FINE_CAR_SPEC, fineCar, living, setFineCarLoader, type Making } from './living.ts'
 import { stunts } from './stunts.ts'
 import { behindAt, person } from './person.ts'
 import { shots } from './shots.ts'
@@ -52,6 +52,7 @@ import { under } from './under.ts'
 import { tracks } from './tracks.ts'
 import { wheels, type WheelVehicle } from './wheels.ts'
 import { restedRows, rowsOf, thing } from './fine.ts'
+import { lent, sharedLent } from './lent.ts'
 import { useFineCore } from './fine-core.ts'
 import { presence, seedOf } from './presence.ts'
 import type { Shock } from './residents.ts'
@@ -62,12 +63,13 @@ import { hands } from './hands.ts'
 import { before as beforeEye, block, inHand as carried } from './held.ts'
 import { passes as pluginPasses, plugins } from './plugins.ts'
 import { workshop } from './workshop.ts'
+import { createScenarios, type ScenarioEngine } from './scenarios.ts'
 import { LIBRARY, caster, known, type Spell } from './spells.ts'
 import { SIDE, World } from './world.ts'
 import { far as farOf, samePath } from './far.ts'
 import { fog } from './fog.ts'
 import { eggSky } from './eggs-sky.ts'
-import { BAY, BUDGET, DEVICE, HOLD, holds, heroes as landmarksOf, mapData, place as placeOf, placesData, names as streets, ON as BAY_ON, START as BAY_START, STREAM, end, lists, marks as roadMarks, memory, near, open, share, silent, streetLamps, tally, underfoot, warm, water as seaAsked, where, whereabouts, WORLD } from './bay.ts'
+import { BAY, BUDGET, DEVICE, HOLD, holds, heroes as landmarksOf, mapData, place as placeOf, placesData, names as streets, ON as BAY_ON, START as BAY_START, STREAM, TIER_CODE, end, lists, marks as roadMarks, memory, near, need, open, share, silent, streetLamps, tally, underfoot, warm, water as seaAsked, where, whereabouts, WORLD } from './bay.ts'
 import { flight } from './flight.ts'
 import { input, type Mode } from './input.ts'
 import { hud } from './hud.ts'
@@ -213,14 +215,16 @@ async function main() {
     // had the page ask that master and join that server with no click. It asks first now, and says whose it is;
     // until the visitor agrees nothing is sent to either, and the door's code is not fetched.)
     : query.has('lobby') && MASTER && RULES.lobbies === 'preview' && agreed('join') ? await import('./door.ts').then((d) => d.enter({ master: MASTER!, lobby: query.get('lobby')!, name: query.get('name') }).then((door) => { door.ongone = d.notice; door.ontold = (t) => over.notice(`The server says: ${t}`, 6000); return door }, (e: Error) => { d.notice(e.message); return null })) : null
-  type Core = { memory: WebAssembly.Memory; hero_night(sort: number, which: number): number; hero_reach(sort: number, which: number): number; ground_at(x: number, z: number): number; top_at(x: number, z: number): number; feet_at(x: number, z: number): number; bay_bridge_y?(x: number, z: number, layer: number): number; world_edit(after: number): void; world_forget(): void; world_memory_budget?(keeps: number): void; paving_at(x: number, z: number): number; world_kind(x: number, y: number, z: number): number; world_under?(x: number, y: number, z: number, depth: number): number; edits_room(words: number): number; merge_rows(lod: number, x0: number, x1: number, z0: number, z1: number): number; merged_words(): number; fine_cells(on: number): void; fine_refused(): number; make_sector(sx: number, sy: number, sz: number, lod: number): number }
+  type Core = { memory: WebAssembly.Memory; hero_night(sort: number, which: number): number; hero_reach(sort: number, which: number): number; ground_at(x: number, z: number): number; top_at(x: number, z: number): number; feet_at(x: number, z: number): number; bay_bridge_y?(x: number, z: number, layer: number): number; world_edit(after: number): void; world_forget(): void; world_memory_budget?(keeps: number): void; world_budget?(tier: number, keeps: number, maxBodies: number, maxFires: number): void; core_mem_stat?(which: number): number; paving_at(x: number, z: number): number; world_kind(x: number, y: number, z: number): number; world_under?(x: number, y: number, z: number, depth: number): number; edits_room(words: number): number; merge_rows(lod: number, x0: number, x1: number, z0: number, z1: number): number; merged_words(): number; fine_cells(on: number): void; fine_refused(): number; make_sector(sx: number, sy: number, sz: number, lod: number): number }
   // Open GPU and the page's WASM core in parallel so core compilation overlaps adapter/device creation (#83).
   const [gpu, innerInit] = await Promise.all([openGpu(), open<Core>(new URL('./core.wasm', import.meta.url).href)])
   useFineCore(innerInit)
+  let telemetry: Recorder | null = null
   // The device lost (#81: a GPU reset, a phone short of memory, a long while in the background): the frames stop and
   // the visitor is told, with a key that opens the realm again, rather than a picture that silently stands still.
   gpu.onLost((info) => {
     lost = true
+    telemetry?.event('device_lost', { reason: info.reason, message: info.message.slice(0, 200) })
     report.notes.push(`device lost: ${info.reason}`)
     if (info.reason === 'destroyed') return
     const name = LOCAL?.name ?? 'The world'
@@ -246,10 +250,22 @@ async function main() {
   // `recore` below): whoever was handed `core`, or one of its functions, goes on using the one that is in.
   let inner = innerInit
   const core = Object.defineProperties({}, Object.fromEntries(Object.keys(inner).map((k) => [k, typeof (inner as never)[k] === 'function' ? { value: (...a: number[]) => (inner as unknown as Record<string, (...a: number[]) => number>)[k](...a) } : { get: () => (inner as never)[k] }]))) as Core
-  // Bound main-thread and mover WASM sector caches by device tier so blasting tall buildings never hits mobile Jetsam limits.
-  const MAIN_KEEPS = phone ? 16 : 32
-  const MOVER_KEEPS = BUDGET.pool <= 80 ? 36 : BUDGET.pool <= 192 ? 48 : 64
-  core.world_memory_budget?.(MAIN_KEEPS)
+  // Bound main-thread and mover WASM sector caches and play caps explicitly by device tier (#255).
+  const MAIN_KEEPS = BUDGET.mainKeeps
+  const MOVER_KEEPS = BUDGET.moverKeeps
+  const MAIN_BUDGET = { tier: TIER_CODE, keeps: MAIN_KEEPS, maxBodies: BUDGET.maxBodies, maxFires: BUDGET.maxFires }
+  const MOVER_BUDGET = { tier: TIER_CODE, keeps: MOVER_KEEPS, maxBodies: BUDGET.maxBodies, maxFires: BUDGET.maxFires }
+  const applyMainBudget = () => {
+    if (typeof inner.world_budget === 'function') inner.world_budget(MAIN_BUDGET.tier, MAIN_BUDGET.keeps, MAIN_BUDGET.maxBodies, MAIN_BUDGET.maxFires)
+    else inner.world_memory_budget?.(MAIN_BUDGET.keeps)
+  }
+  applyMainBudget()
+  // On phones, keep main-thread Bay tiles within `pageKeep` (L0 ±100 m = at most 4 tiles, L1 ±200 m, no L2) so
+  // `wasmPage` never holds 9+ simultaneous downtown packs in linear memory (#255).
+  const nearMain = (c: object, x: number, z: number): Promise<boolean> =>
+    TIER_CODE === 2
+      ? Promise.all([need(c, x - 1000, z - 1000, x + 1000, z + 1000, 1), need(c, x - 2000, z - 2000, x + 2000, z + 2000, 16)]).then((w) => w.every(Boolean))
+      : near(c, x, z)
   // Start on land, a little above a street — resolve arrival coordinates early so tile & release fetches overlap GPU pipeline creation (#83).
   const upright = innerHeight > innerWidth && !query.has('look') ? LOCAL?.upright : undefined
   const directLL = query.has('ll') && !!BAY_START
@@ -294,10 +310,15 @@ async function main() {
     Math.max(1, Math.round((laid.w || innerWidth || 1280) * initDpr)),
     Math.max(1, Math.round((laid.h || innerHeight || 720) * initDpr)),
   ]
+  const initRenderScale = query.has('scale') ? bounded(query.get('scale'), BUDGET.maxRenderScale, 0.25, 1.5) : BUDGET.maxRenderScale
+  const renderMax: [number, number] = [
+    Math.max(1, Math.round(initMax[0] * initRenderScale)),
+    Math.max(1, Math.round(initMax[1] * initRenderScale)),
+  ]
   const hasCompute = typeof device.createComputePipelineAsync === 'function'
   const taaAsked = query.get('taa') !== '0'
   let taaEnabled = taaAsked && hasCompute
-  let taaSharpness = bounded(query.get('taa_sharp'), 0.25, 0, 1)
+  let taaSharpness = query.has('taa_sharp') ? bounded(query.get('taa_sharp'), 0.25, 0, 1) : (BUDGET.taaSharp ? 0.25 : 0)
   const clusterLightsAsked = query.get('cluster_lights') !== '0'
   const dynShadowsAsked = query.get('dyn_shadows') !== '0'
   const skyLutAsked = query.get('sky_lut') !== '0'
@@ -305,23 +326,26 @@ async function main() {
   const froxelFogAsked = query.get('froxel_fog') !== '0'
   const giParam = query.get('gi')
   const restirParam = query.get('restir')
+  const giAlloc = giParam === '1' || (giParam !== '0' && BUDGET.gi)
+  const restirAlloc = restirParam === '1' || (restirParam !== '0' && BUDGET.restir)
   let giOverride: boolean | null = giParam === '1' ? true : giParam === '0' ? false : null
   let restirOverride: boolean | null = restirParam === '1' ? true : restirParam === '0' ? false : null
-  const halfInitMax: [number, number] = [Math.max(1, (initMax[0] + 1) >> 1), Math.max(1, (initMax[1] + 1) >> 1)]
+  const halfInitMax: [number, number] = [Math.max(1, (renderMax[0] + 1) >> 1), Math.max(1, (renderMax[1] + 1) >> 1)]
   let clusterLightsEnabled = clusterLightsAsked && hasCompute
   let dynShadowsEnabled = dynShadowsAsked
   let skyLutEnabled = skyLutAsked && hasCompute
   let volCloudsEnabled = volCloudsAsked && hasCompute
   let froxelFogEnabled = froxelFogAsked && hasCompute
-  const [march, blit, taaPass, dynShadows, skyLut, initVolClouds, froxelFog, giPass, debris, smoke, water, planet, shade, roadTracks, released] = await Promise.all([
-    marcher(device, gpu.sceneFormat, world, false, !!LOCAL?.release, initMax),
+  const [march, blit, taaPass, dynShadows, skyLut, initVolClouds, initFroxelFog, giPass, debris, smoke, water, planet, shade, roadTracks, released] = await Promise.all([
+    marcher(device, gpu.sceneFormat, world, false, !!LOCAL?.release, renderMax),
     glow(gpu),
     taaAsked && hasCompute ? createTaa(device, initMax) : Promise.resolve<TaaPass | null>(null),
-    dynShadowsAsked ? createDynamicShadows(device, 1024).catch((e) => { console.warn('dynShadows init failed:', e); return null }) : Promise.resolve<DynamicShadows | null>(null),
+    dynShadowsAsked ? createDynamicShadows(device, BUDGET.dynShadowSize).catch((e) => { console.warn('dynShadows init failed:', e); return null }) : Promise.resolve<DynamicShadows | null>(null),
     skyLutAsked && hasCompute ? createSkyLut(device).catch((e) => { console.warn('skyLut init failed:', e); return null }) : Promise.resolve<SkyLut | null>(null),
-    volCloudsAsked && hasCompute ? createVolumetricClouds(device, initMax).catch((e) => { console.warn('volClouds init failed:', e); return null }) : Promise.resolve<VolumetricClouds | null>(null),
-    froxelFogAsked && hasCompute ? createFroxelFog(device).catch((e) => { console.warn('froxelFog init failed:', e); return null }) : Promise.resolve<FroxelFogPass | null>(null),
-    giParam !== '0' && hasCompute ? createVoxelGI(device, { maxSize: halfInitMax }).catch((e) => { console.warn('gi init failed:', e); return null }) : Promise.resolve<VoxelGIPass | null>(null),
+    volCloudsAsked && hasCompute ? createVolumetricClouds(device, renderMax).catch((e) => { console.warn('volClouds init failed:', e); return null }) : Promise.resolve<VolumetricClouds | null>(null),
+    // On phones, defer FroxelFog 3D volume allocation until fog/rain/overcast weather actually activates (#255).
+    froxelFogAsked && hasCompute && !phone ? createFroxelFog(device, BUDGET.froxelDims).catch((e) => { console.warn('froxelFog init failed:', e); return null }) : Promise.resolve<FroxelFogPass | null>(null),
+    giAlloc && hasCompute ? createVoxelGI(device, { maxSize: halfInitMax }).catch((e) => { console.warn('gi init failed:', e); return null }) : Promise.resolve<VoxelGIPass | null>(null),
     crumbs(device, gpu.sceneFormat),
     puffs(device, gpu.sceneFormat),
     flowing(device, gpu.sceneFormat),
@@ -330,9 +354,18 @@ async function main() {
     tracks(device, gpu.sceneFormat),
     releasedPromise,
   ])
+  let froxelFog: FroxelFogPass | null = initFroxelFog
+  let froxelFogOpening: Promise<void> | null = null
+  const ensureFroxelFog = () => {
+    if (froxelFog || froxelFogOpening || !froxelFogAsked || !hasCompute) return
+    froxelFogOpening = createFroxelFog(device, BUDGET.froxelDims).then(
+      (pass) => { froxelFog = pass; froxelFogNeedsReset = true },
+      (e: unknown) => { console.warn('froxelFog lazy init failed:', e); froxelFogEnabled = false },
+    ).finally(() => { froxelFogOpening = null })
+  }
   march.setExternalPasses({ dynShadows, skyLut, gi: giPass })
   let volClouds: VolumetricClouds | null = initVolClouds
-  let volCloudsMax: [number, number] = [initMax[0], initMax[1]]
+  let volCloudsMax: [number, number] = [renderMax[0], renderMax[1]]
   let volCloudsGrowing: Promise<void> | null = null
   const ensureVolCloudsSize = (needW: number, needH: number) => {
     if (!volCloudsAsked || !hasCompute || volCloudsGrowing || (needW <= volCloudsMax[0] && needH <= volCloudsMax[1])) return
@@ -346,10 +379,13 @@ async function main() {
       (e: unknown) => { console.warn('volClouds resize failed:', e) },
     ).finally(() => { volCloudsGrowing = null })
   }
+  let resetInProgress = false, resetWarmFrames = 0
+  let resetGen = 0, setDownGen = 0
+  let resetTeardown: Promise<void> | null = null
   // TAA / TSR-lite & Wave 3D-1/3D-2 temporal/timing state (declared before hour/realm hooks and rAF loop to avoid TDZ).
   let taaFrame = 0, taaNeedsReset = true, taaWasActive = false, taaMs = 0, gtaoMs = 0
   let clusterLightsMs = 0, dynShadowsMs = 0, volCloudsMs = 0, froxelFogMs = 0
-  let giMs = 0, giCascadeMs = 0, giTraceMs = 0, giSvgfMs = 0, restirMs = 0
+  let giMs = 0, giCascadeMs = 0, giTraceMs = 0, giSvgfMs = 0
   let lastClusterActive = false, lastDynShadowActive = false, lastSkyLutActive = false, lastVolCloudsActive = false, lastFroxelFogActive = false
   let lastGiActive = false, lastRestirActive = false
   let clusterHadLights = false, volCloudsNeedsReset = true, froxelFogNeedsReset = true
@@ -399,7 +435,7 @@ async function main() {
     people(device, gpu.sceneFormat, march),
     wand(device, gpu.sceneFormat, march, core, controls, over),
     wheels(device, gpu.sceneFormat, march.localLights.buffer),
-    restirParam !== '0' && hasCompute
+    restirAlloc && hasCompute
       ? createRestirDI(device, {
           maxSize: halfInitMax,
           evalMode: 'scene',
@@ -458,7 +494,7 @@ async function main() {
   // Where the Bay comes in tiles, the ones round the start and round where the page was told to stand come first.
   // Before the first picture only the finest round the start (#450): what is asked of the ground there, first on the
   // line. The coarser ones come after; the makers of sectors ask for what they need themselves.
-  if (STREAM) { const there = query.get('at')?.split(',').map(Number); await underfootPromise; void near(inner, startX, startZ); if (there?.length === 3) await near(inner, Math.round(there[0] * M), Math.round(there[2] * M)) }
+  if (STREAM) { const there = query.get('at')?.split(',').map(Number); await underfootPromise; void nearMain(inner, startX, startZ); if (there?.length === 3) await nearMain(inner, Math.round(there[0] * M), Math.round(there[2] * M)) }
   loading.step('streets')
   while (!BAY_ON && core.ground_at(startX, startZ) < 120 && startX < 400_000) startX += 1280
   // A place given by latitude and longitude may be a roof: the eye starts over what stands there, not inside it.
@@ -482,7 +518,8 @@ async function main() {
   // Not after a join the visitor chose (#526: the list's ticket, or the question answered yes in this load): they asked
   // to be in that world, and are. An address alone never skips it, nor does a join that failed.
   const chosen = !!joined && (!!ticket || askedYes)
-  const first = LOCAL ? firstView(!chosen && !directLL && query.get('first') !== '0' && query.get('boards') !== 'edit') : null
+  const scenarioAsked = query.get('scenario')?.trim() || ''
+  const first = LOCAL ? firstView(!chosen && !directLL && !scenarioAsked && query.get('first') !== '0' && query.get('boards') !== 'edit') : null
   // The line of numbers is for whoever measures: a realm the page runs alone shows it only when asked (`?debug=1`; first.ts hides it).
   if (LOCAL && query.get('debug') !== '1') document.documentElement.classList.add('plain')
   if (BAY_ON) void whereabouts(() => [Math.round(pose.x * M), Math.round(pose.z * M)], farModel.listing?.credit ? [farModel.listing.credit] : [], first ? (credits) => first.credits(credits) : undefined)
@@ -600,13 +637,15 @@ async function main() {
   const clocked = gpu.canTime && navigator.maxTouchPoints === 0
   const steerState: SteerState = { scale, held, lateRun: 0, backoffs: 0, sinceDrop: 999 }
   const steer = (budget: number, gap: number, calm = false) => {
+    const prevScale = scale
     steerState.scale = scale
     steerState.held = held
     // Account for scale-independent full-res / shadow passes (TAA + dynamic shadow maps + volClouds) so steerScale hits target FPS smoothly.
     const fixedGpuMs = (taaEnabled && taaPass ? taaMs : 0) + (lastDynShadowActive ? dynShadowsMs : 0) + (lastVolCloudsActive ? volCloudsMs : 0)
-    steerScale(steerState, { budget, gap, frameMs, cpuMs, workCpuMs, gpuMs, marchMs, fixedGpuMs, clocked, calm, fixed })
+    steerScale(steerState, { budget, gap, frameMs, cpuMs, workCpuMs, gpuMs, marchMs, fixedGpuMs, clocked, calm, fixed, maxScale: BUDGET.maxRenderScale })
     scale = steerState.scale
     held = steerState.held
+    if (Math.abs(scale - prevScale) >= 0.045) telemetry?.event('scale_changed', { scale: Math.round(scale * 100) / 100, auto: true })
   }
   let target: Offscreen | null = null
   const fit = () => {
@@ -615,12 +654,14 @@ async function main() {
     const w = Math.max(1, Math.round(laid.w * dpr)), h = Math.max(1, Math.round(laid.h * dpr))
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
     const size: [number, number] = [Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale))]
+    const capScale = Math.max(BUDGET.maxRenderScale, scale)
+    const capW = Math.max(size[0], Math.round(w * capScale)), capH = Math.max(size[1], Math.round(h * capScale))
     if (!target) {
-      // Pre-allocate the Linear HDR target at full canvas size so dynamic resolution (`steer`) updates only the active viewport with zero GPU texture reallocations.
-      target = offscreen(gpu, [w, h], gpu.sceneFormat)
+      // Pre-allocate the Linear HDR target at the tier's max render scale so dynamic resolution (`steer`) updates only the active viewport with zero GPU texture reallocations (#255).
+      target = offscreen(gpu, [capW, capH], gpu.sceneFormat)
       target.resize(size)
     } else {
-      if (w > target.allocSize[0] || h > target.allocSize[1]) target.resize([Math.max(w, target.allocSize[0]), Math.max(h, target.allocSize[1])])
+      if (size[0] > target.allocSize[0] || size[1] > target.allocSize[1]) target.resize([Math.max(size[0], target.allocSize[0]), Math.max(size[1], target.allocSize[1])])
       target.resize(size)
     }
     return target
@@ -810,17 +851,23 @@ async function main() {
   const steered = () => !fixed && held < 1e6
   const keepResolution = () => { try { localStorage.setItem('village.resolution', JSON.stringify({ auto: steered(), scale, target: rate })) } catch { /* this visit only */ } }
   const draws = (p: Preset, keep = true) => {
+    const prev = preset
     preset = p
     flags = (flags & ~(SHADOWS | MIRRORS)) | (PRESETS[p].flags & addressed)
+    if (prev !== p) telemetry?.event('graphics_changed', { from: prev, to: p })
     // (Storage may be refused, a private window: the choice is then this visit's.)
     if (keep) try { localStorage.setItem('village.graphics', p) } catch { /* this visit only */ }
   }
   /** Dynamic resolution and manual scale: `auto` turns dynamic resolution on or off, `target` is the FPS steered for (0: screen max), `scale` pins a manual scale (0.3 to 1 on steer's 0.05 grid). An address's `?scale=` wins over it. */
   const resolve = (to: { scale?: number; auto?: boolean; target?: number }, keep = true) => {
     if (fixed) return
+    const prevScale = scale, prevAuto = steered(), prevRate = rate
     if (to.target !== undefined && (RATES as readonly number[]).includes(to.target)) rate = to.target
     if (to.auto === true) held = 0
     else if (to.auto === false || to.scale !== undefined) { scale = Math.round(Math.max(0.3, Math.min(1, to.scale ?? scale)) * 20) / 20; held = 1e9 }
+    if (scale !== prevScale || steered() !== prevAuto || rate !== prevRate) {
+      telemetry?.event('scale_changed', { scale: Math.round(scale * 100) / 100, auto: steered(), target: rate, manual: true })
+    }
     if (keep) keepResolution()
   }
   // (Taken up again only where the Sky panel is, which can change it: the realm's page, below.)
@@ -859,8 +906,8 @@ async function main() {
   // open cost a second march the steer knew nothing of, and the page ran at 30 frames a second beside it.
   const clock = gpu.canTime ? {
     set: device.createQuerySet({ type: 'timestamp', count: 18 }),
-    resolved: device.createBuffer({ size: 144, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
-    read: device.createBuffer({ size: 144, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
+    resolved: device.createBuffer({ label: 'frame-clock-resolved', size: 144, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
+    read: device.createBuffer({ label: 'frame-clock-read', size: 144, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
     busy: false,
     phase: 0,
   } : null
@@ -924,8 +971,8 @@ async function main() {
 
   const watchers = new Set<(gap: number) => void>()
   let mapSys: MapSystem | null = null
-  let telemetry: Recorder | null = null
   let feedback: FeedbackUi | null = null
+  let realmUiRef: { readonly settingsOpen: boolean } | null = null
   let paused = false, saying = ''
   /** Parts of a frame left out, by name, for finding what a slow frame is spent on: pieces, crumbs, puffs, flames, spoil. */
   const off = new Set<string>()
@@ -1131,7 +1178,7 @@ async function main() {
     controls.poll?.(dt)
     shot?.before?.()
     drawAhead(now)
-    if (!interiorSys?.frame(dt) && !alive.frame(dt) && !me.frame(dt)) walk(dt)
+    if (!resetInProgress && !interiorSys?.frame(dt) && !alive.frame(dt) && !me.frame(dt)) walk(dt)
     stuntHud.frame(dt)
     phoneOs?.frame(dt)
     deliveryCtrl?.frame(dt, (now - started) / 1000)
@@ -1154,13 +1201,25 @@ async function main() {
     ownHold(v)
     lap('steer')
     const indoors = Boolean(interiorSys?.active)
-    fallOn(dt)
-    lap('fallOn')
-    if (!indoors) {
-      streetLife?.frame(dt, v)
-      neighborhood?.frame(v)
+    if (!resetInProgress) {
+      fallOn(dt)
+      lap('fallOn')
+      if (!indoors) {
+        if (resetWarmFrames > 0) {
+          // Stagger post-reset world cut, street repopulation, and neighborhood hydration across frames (#255).
+          if (resetWarmFrames <= 2) streetLife?.frame(dt, v)
+          if (resetWarmFrames <= 1) neighborhood?.frame(v)
+          resetWarmFrames--
+        } else {
+          streetLife?.frame(dt, v)
+          neighborhood?.frame(v)
+        }
+      }
+      lap('street')
+    } else {
+      lap('fallOn')
+      lap('street')
     }
-    lap('street')
     world.update(interiorSys?.streetAnchor ?? ahead ?? v.eye)
     lap('update')
     if (giEditPending && world.stats.stale === 0) { giEditPending = false; giForceFullFrames = Math.max(giForceFullFrames, 8); giSvgfReset = true }
@@ -1216,7 +1275,7 @@ async function main() {
       march.localLights.clear()
       lastClusterActive = false; lastDynShadowActive = false; lastSkyLutActive = false; lastVolCloudsActive = false; lastFroxelFogActive = false
       lastGiActive = false; lastRestirActive = false
-      giMs = 0; giCascadeMs = 0; giTraceMs = 0; giSvgfMs = 0; restirMs = 0
+      giMs = 0; giCascadeMs = 0; giTraceMs = 0; giSvgfMs = 0
       overlayPasses.passes = 0; overlayPasses.merged = 0; overlayPasses.mask = 0
       // Where the page starts is the land's middle (land.rs HOME), 70 m east and 407 m south of the world's corner.
       planet.draw(encoder, to, v, pose.y / 1000, [(pose.x - 70) / 1000, (pose.z - 407) / 1000], march.sun.s, march.day, (now - started) / 1000, timed ? { querySet: clock.set, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } : undefined)
@@ -1236,8 +1295,9 @@ async function main() {
       const dynShadowActive = Boolean(!indoors && dynShadowsEnabled && dynShadows && preset !== 'low' && (flags & SHADOWS) !== 0 && !isDebugOrPlain && !off.has('dynShadows') && march.day > 0.05 && march.sun.s[1] > 0.04)
       const skyLutActive = Boolean(skyLutEnabled && skyLut && !isDebugOrPlain && !off.has('skyLut'))
       const volCloudsActive = Boolean(!indoors && volCloudsEnabled && volClouds && preset !== 'low' && !isDebugOrPlain && !off.has('volClouds') && march.air.clouds > 0.01 && dayFade >= 0.12)
+      if (!indoors && froxelFogEnabled && !froxelFog && preset !== 'low' && !isDebugOrPlain && !off.has('froxelFog') && pose.y <= 2500 && weatherFogActive) ensureFroxelFog()
       const froxelFogActive = Boolean(!indoors && froxelFogEnabled && froxelFog && preset !== 'low' && !isDebugOrPlain && !off.has('froxelFog') && pose.y <= 2500 && weatherFogActive)
-      const giWanted = giOverride !== null ? giOverride : preset === 'high'
+      const giWanted = giOverride !== null ? giOverride : (BUDGET.gi && preset === 'high')
       const giActive = Boolean(giPass && giWanted && !off.has('gi') && !isDebugOrPlain && (flags & (SHADOWS | FLAT)) === SHADOWS)
       if (!volCloudsActive) volCloudsNeedsReset = true
       if (!froxelFogActive) froxelFogNeedsReset = true
@@ -1250,9 +1310,9 @@ async function main() {
 
       // 1. Unified local lights + 512-light GPU compute 3D frustum clustering.
       updateLocalLights(v)
-      const restirWanted = restirOverride !== null ? restirOverride : preset === 'high'
+      const restirWanted = restirOverride !== null ? restirOverride : (BUDGET.restir && preset === 'high')
       const restirActive = Boolean(restirPass && restirWanted && clusterActive && march.localLights.clusterCount > 0 && !off.has('restir') && !isDebugOrPlain)
-      if (!restirActive) { restirNeedsReset = true; restirMs = 0 }
+      if (!restirActive) restirNeedsReset = true
       if (clusterActive && (march.localLights.clusterCount > 0 || clusterHadLights)) {
         march.localLights.dispatchCluster(
           encoder,
@@ -1441,12 +1501,9 @@ async function main() {
           restirActive,
           restirReset: restirDoReset,
           restirFrame,
-          restirTiming: timedPhase === 1
-            ? {
-                begin: { querySet: clock!.set, beginningOfPassWriteIndex: 8 },
-                end: { querySet: clock!.set, endOfPassWriteIndex: 9 },
-              }
-            : undefined,
+          // (ReSTIR is not timed, #255: with timestamps written on its passes, a Mac busy with other work lost the
+          // device in the first frames with a lamp in view, about one boot in ten. Metal failed the frame's command buffer
+          // as "Insufficient Memory", though almost nothing was held. test/sf-device-loss.mjs counts it.)
         },
       )
       gtaoRan = march.gtaoRan
@@ -1528,6 +1585,8 @@ async function main() {
         if (drawInteriorSigns) interiorSys!.recordSigns(pass)
         if (drawPeople) folk.record(pass)
         if (drawCrumbs) debris.record(pass)
+        // The glass last of all: it lays its nearest pane's depth, and whoever is behind it (the driver) is seen through it.
+        if (drawPieces) falling.recordGlass(pass)
         pass.end()
       }
       smoke.billowsEnabled = billowsAsked && !off.has('billows')
@@ -1670,7 +1729,7 @@ async function main() {
     if (timed) {
       clock.busy = true
       const sampledPhase = timedPhase
-      clock.phase = giRan ? ((clock.phase + 1) & 3) : restirRan ? (clock.phase === 0 ? 1 : 0) : 0
+      clock.phase = giRan ? ((clock.phase + 1) & 3) : 0
       void clock.read.mapAsync(GPUMapMode.READ).then(() => {
         const [a, b, c, d, e, f, g0, g1, t0, t1, cl0, cl1, ds0, ds1, vc0, vc1, ff0, ff1] = new BigUint64Array(clock.read.getMappedRange().slice(0))
         clock.read.unmap()
@@ -1688,7 +1747,6 @@ async function main() {
           if (froxelFogRan && ff1 > ff0) { const ms = Number(ff1 - ff0) / 1e6; froxelFogMs = froxelFogMs ? froxelFogMs + (ms - froxelFogMs) * 0.2 : ms }
         } else if (sampledPhase === 1) {
           if (giRan && g1 > g0) { const ms = Number(g1 - g0) / 1e6; giMs = giMs ? giMs + (ms - giMs) * 0.2 : ms }
-          if (restirRan && t1 > t0) { const ms = Number(t1 - t0) / 1e6; restirMs = restirMs ? restirMs + (ms - restirMs) * 0.2 : ms }
         } else if (sampledPhase === 2) {
           if (giRan && g1 > g0) { const ms = Number(g1 - g0) / 1e6; giCascadeMs = giCascadeMs ? giCascadeMs + (ms - giCascadeMs) * 0.2 : ms }
         } else if (sampledPhase === 3) {
@@ -1703,6 +1761,16 @@ async function main() {
         // Both marches as one stretch of the GPU's time, from where the page's own began to where the window's ended: added
         // up, the two overlapped and were counted for more than they took.
         if (b > a) { marchMs = windowed && d > a ? Number(d - a) / 1e6 : Number(b - a) / 1e6; gpuMs += (marchMs - gpuMs) * 0.1 }
+      }, (err) => {
+        // When the device is lost, `gpu.onLost` already reports the loss and stops rendering; avoid leaking a duplicate
+        // unhandled `GPUBuffer.mapAsync` rejection (#255), while still surfacing genuine readback errors on a live device.
+        if (lost) return
+        void Promise.race([device.lost.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 250))]).then((wasLost) => {
+          if (!wasLost) {
+            clock.busy = false
+            gpu.faults.push(`clock mapAsync: ${err instanceof Error ? err.message : String(err)}`)
+          }
+        })
       })
     }
     if (++frames % 15 === 0) {
@@ -1762,19 +1830,22 @@ async function main() {
   // The worker that moves things, hired again if it fails (#450): it ends without a word when a tab runs out of
   // memory, so one that answers none of the page's pings for a while is taken for gone too (`moverLost`, below).
   const heed: { message: ((e: MessageEvent<Answer>) => void) | null; error: ((e: ErrorEvent) => void) | null } = { message: null, error: null }
-  let moverWorker: Worker | null = null, moverLost = () => {}
+  let moverWorker: Worker | null = null, moverLost = () => {}, moverWasmBytes = 0
   /** How long the mover may say nothing, not even to the page's pings (bay.ts `share`), before it is taken for gone, ms. */
   let moverPatience = 10_000
   /** How many times the world was put back (`reset`): an answer about the world before the last is not this world's. */
   let moverAge = 0
   const hireMover = () => {
     const w = share(new Worker(new URL(`./mover.ts${BAY}`, import.meta.url), { type: 'module' }))
-    w.postMessage({ budget: MOVER_KEEPS })
-    w.onmessage = (e: MessageEvent<Answer>) => heed.message?.(e)
+    w.postMessage({ budget: MOVER_BUDGET })
+    w.onmessage = (e: MessageEvent<Answer | { wasmOnly: number }>) => {
+      if (e.data && 'wasmOnly' in e.data) { moverWasmBytes = e.data.wasmOnly; return }
+      heed.message?.(e as MessageEvent<Answer>)
+    }
     w.onerror = (e) => { e.preventDefault(); heed.error?.(e); loseMover(w) }
     return w
   }
-  const loseMover = (w: Worker | null) => { if (!w || w !== moverWorker) return; w.terminate(); moverWorker = hireMover(); moverLost() }
+  const loseMover = (w: Worker | null) => { if (!w || w !== moverWorker) return; moverWasmBytes = 0; w.terminate(); moverWorker = hireMover(); moverLost() }
   if (!far) moverWorker = hireMover()
   const mover: { postMessage(ask: Ask): void; onmessage: ((e: MessageEvent<Answer>) => void) | null; onerror: ((e: ErrorEvent) => void) | null } = far ? (far as never) : {
     postMessage: (ask: Ask) => moverWorker!.postMessage({ ...ask, age: moverAge }),
@@ -1784,7 +1855,7 @@ async function main() {
   /** In a shared world: whose ask each answer that is still to come answers, in order (true for this page's own). */
   const asked: boolean[] = []
   // The Bay in tiles (#373): this page's core and the one that moves things hold what is round the eye, asked again as it moves.
-  if (STREAM) { const tell = () => { const x = Math.round(ahead ? ahead[0] : pose.x * M), z = Math.round(ahead ? ahead[2] : pose.z * M); void near(inner, x, z); mover.postMessage({ bay: [x, z] } as never) }; tell(); setInterval(tell, 500) }
+  if (STREAM) { const tell = () => { const x = Math.round(ahead ? ahead[0] : pose.x * M), z = Math.round(ahead ? ahead[2] : pose.z * M); void nearMain(inner, x, z); mover.postMessage({ bay: [x, z] } as never) }; tell(); setInterval(tell, 500) }
   const moving = new Map<number, Piece>()
   // ── Where a moving thing is drawn (#73) ──
   // The mover is asked once a frame to move things on by the time the last frame took, and what it answers is what the
@@ -1859,8 +1930,9 @@ async function main() {
   const stale = { answers: 0 }
   mover.onmessage = (e: MessageEvent<Answer>) => {
     const answer = e.data, t0 = performance.now()
-    // An answer about the world as it was before it was put back: a blast's cells must not come down in the new one.
-    if (!far && answer.age !== moverAge) { stale.answers++; return }
+    if (typeof answer.wasmBytes === 'number') moverWasmBytes = answer.wasmBytes
+    // An answer about the world as it was before it was put back, or arriving mid-reset teardown: never apply to the new world.
+    if (!far && (resetInProgress || answer.age !== moverAge)) { stale.answers++; return }
     // A ragdoll made (#166): its id, and nothing else.
     if (answer.ragdoll !== undefined) { ragdollMade.shift()?.(answer.ragdoll); bodies = Math.max(bodies, answer.bodies); return }
     queueMicrotask(() => { spent.heard += performance.now() - t0 })
@@ -1975,29 +2047,77 @@ async function main() {
   // pieces wearing it are drawn square; then they are given them (pieces.ts `refit`), and so is every later one.
   const smoothing = new Map<Born, Piece[]>()
   let smoother: Worker | null = null
-  type FaceAnswer = { key: number; faces?: Uint32Array<ArrayBuffer>; smooth?: Uint32Array<ArrayBuffer>; cells?: Uint16Array; size?: [number, number, number]; coarseKinds?: Uint16Array; coarseSize?: [number, number, number]; filled?: number }
-  const smoothPending = new Map<number, (ans: FaceAnswer) => void>()
-  const ensureSmoother = () => {
-    if (!smoother) {
-      smoother = new Worker(new URL('./streetfaces.ts', import.meta.url), { type: 'module' })
-      smoother.onmessage = (e: MessageEvent<FaceAnswer>) => {
-        const pending = smoothPending.get(e.data.key)
-        if (pending) { smoothPending.delete(e.data.key); pending(e.data); return }
-        const born = smoothKeys.get(e.data.key)
-        smoothKeys.delete(e.data.key)
-        if (!born || !e.data.faces || !e.data.smooth) return
-        born.faces = e.data.faces
-        born.smooth = e.data.smooth
-        for (const piece of smoothing.get(born) ?? []) falling.refit(piece, e.data.faces, e.data.smooth)
-        smoothing.delete(born)
-      }
+  type FaceAnswer = { key: number; faces?: Uint32Array<ArrayBuffer>; smooth?: Uint32Array<ArrayBuffer>; cells?: Uint16Array; size?: [number, number, number]; coarseKinds?: Uint16Array; coarseSize?: [number, number, number]; filled?: number; robotaxis?: RobotaxiModel[]; error?: string }
+  type PendingSmooth = { resolve: (ans: FaceAnswer) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }
+  const smoothPending = new Map<number, PendingSmooth>()
+  const resetSmoother = (reason: string) => {
+    smoother = null
+    smootherLent.end()
+    const err = new Error(reason)
+    for (const [k, p] of smoothPending) {
+      clearTimeout(p.timer)
+      smoothPending.delete(k)
+      p.reject(err)
     }
-    return smoother
+    smoothKeys.clear()
+    smoothing.clear()
   }
-  const askSmoother = (msg: Record<string, unknown>): Promise<FaceAnswer> => new Promise((done) => {
+  // Had only while something is owed (lent.ts): the sculpt of the player's car left its core holding 168 MB.
+  // On phones, share one `streetfaces.ts` worker with `street.ts` so two Wasm instances never coexist (#255).
+  const facePool = DEVICE === 'phone' ? sharedLent(() => new Worker(new URL('./streetfaces.ts', import.meta.url), { type: 'module' }), 1000) : null
+  const heardSmooth = (e: MessageEvent<FaceAnswer>) => {
+    if (typeof e.data?.key !== 'number') return
+    const pending = smoothPending.get(e.data.key)
+    if (pending) {
+      clearTimeout(pending.timer)
+      smoothPending.delete(e.data.key)
+      if (e.data.error) pending.reject(new Error(e.data.error))
+      else pending.resolve(e.data)
+      return
+    }
+    const born = smoothKeys.get(e.data.key)
+    smoothKeys.delete(e.data.key)
+    if (!born || !e.data.faces || !e.data.smooth) return
+    born.faces = e.data.faces
+    born.smooth = e.data.smooth
+    for (const piece of smoothing.get(born) ?? []) falling.refit(piece, e.data.faces, e.data.smooth)
+    smoothing.delete(born)
+  }
+  const smootherLent = facePool
+    ? facePool.attach({
+        busy: () => smoothPending.size > 0 || smoothKeys.size > 0,
+        onMessage: heardSmooth,
+        onError: resetSmoother,
+      })
+    : lent(() => {
+        const w = new Worker(new URL('./streetfaces.ts', import.meta.url), { type: 'module' })
+        smoother = w
+        w.onmessage = (e: MessageEvent<FaceAnswer>) => { if (w !== smoother) return; heardSmooth(e); smootherLent.rest() }
+        w.onerror = (e) => {
+          e.preventDefault?.()
+          if (w === smoother) resetSmoother(`streetfaces worker error: ${e.message || 'unknown'}`)
+        }
+        w.onmessageerror = () => {
+          if (w === smoother) resetSmoother('streetfaces worker messageerror')
+        }
+        return w
+      }, () => smoothPending.size > 0 || smoothKeys.size > 0)
+  const ensureSmoother = () => smootherLent.get()
+  const askSmoother = (msg: Record<string, unknown>, timeoutMs = 15_000, transfer?: Transferable[]): Promise<FaceAnswer> => new Promise((resolve, reject) => {
     const key = ++smoothAsked
-    smoothPending.set(key, done)
-    ensureSmoother().postMessage({ key, ...msg })
+    const timer = setTimeout(() => {
+      if (!smoothPending.delete(key)) return
+      smootherLent.rest()
+      reject(new Error(`streetfaces worker timed out after ${timeoutMs} ms`))
+    }, timeoutMs)
+    smoothPending.set(key, { resolve, reject, timer })
+    try {
+      ensureSmoother().postMessage({ key, ...msg }, transfer ?? [])
+    } catch (err) {
+      clearTimeout(timer)
+      smoothPending.delete(key)
+      reject(err instanceof Error ? err : new Error(String(err)))
+    }
   })
   /** Builds a fine look's faces (and optional smooth normals) off the page thread and registers them in `lookFaces` (#129). */
   const prebakeLook = async (kinds: Uint16Array, size: readonly [number, number, number], smooth: boolean): Promise<Born> => {
@@ -2005,8 +2125,10 @@ async function main() {
     let by = lookFaces.get(kinds); if (!by) lookFaces.set(kinds, by = new Map())
     const existing = by.get(key)
     if (existing) return existing
-    const ans = await askSmoother({ raw: kinds.slice(), size: [size[0], size[1], size[2]], ...(smooth ? { reach: 5 } : {}) })
-    const born: Born = { id: 0, cells: ans.filled ?? 0, low: [0, 0, 0], size: [size[0], size[1], size[2]], com: [size[0] / 2, size[1] / 2, size[2] / 2], faces: ans.faces!, ...(ans.smooth ? { smooth: ans.smooth } : {}) }
+    const raw = kinds.slice()
+    const ans = await askSmoother({ raw, size: [size[0], size[1], size[2]], ...(smooth ? { reach: 5 } : {}) }, 15_000, [raw.buffer])
+    if (!ans.faces) throw new Error('streetfaces returned no faces')
+    const born: Born = { id: 0, cells: ans.filled ?? 0, low: [0, 0, 0], size: [size[0], size[1], size[2]], com: [size[0] / 2, size[1] / 2, size[2] / 2], faces: ans.faces, ...(ans.smooth ? { smooth: ans.smooth } : {}) }
     by.set(key, born)
     return born
   }
@@ -2014,10 +2136,35 @@ async function main() {
     smoothing.set(born, [])
     const key = ++smoothAsked
     smoothKeys.set(key, born)
-    ensureSmoother().postMessage({ key, raw: kinds.slice(), size: [size[0], size[1], size[2]], reach: 5 })
+    const raw = kinds.slice()
+    ensureSmoother().postMessage({ key, raw, size: [size[0], size[1], size[2]], reach: 5 }, [raw.buffer])
   }
   let smoothAsked = 0
   const smoothKeys = new Map<number, Born>()
+  let fineCarPromise: Promise<{ cells: Uint16Array; size: [number, number, number] }> | null = null
+  /** Sculpts and pre-meshes the default `fineCar` coupe off the main thread in `streetfaces.ts` (#255). */
+  const bakeFineCar = () => (fineCarPromise ??= askSmoother({ sculptCoupe: FINE_CAR_SPEC, coarserBy: 4, reach: 5 }, 10_000).then((ans) => {
+    const cells = ans.cells, size = ans.size
+    if (!cells || !size) throw new Error('streetfaces returned no coupe cells')
+    if (ans.faces) {
+      const born: Born = {
+        id: 0, cells: ans.filled ?? 0, low: [0, 0, 0],
+        size: [size[0], size[1], size[2]],
+        com: [size[0] / 2, size[1] / 2, size[2] / 2],
+        faces: ans.faces,
+        ...(ans.smooth ? { smooth: ans.smooth } : {}),
+      }
+      let by = lookFaces.get(cells); if (!by) lookFaces.set(cells, by = new Map())
+      by.set(size.join(), born)
+    }
+    adoptFineCarLook(cells, size)
+    return { cells, size }
+  }, (err) => {
+    fineCarPromise = null
+    throw err
+  }))
+  setFineCarLoader(bakeFineCar)
+  void firstPicture.then(() => { setTimeout(() => void bakeFineCar().catch(() => {}), 250) })
   const alive = living({
     body: () => { const f = me.feet; return f ? [f.at[0], f.at[1] + 10, f.at[2]] : null },
     person: (id) => id !== 0 && id === me.id,
@@ -2044,7 +2191,7 @@ async function main() {
         }
       }
       const piece = falling.add({ ...born, com: [...born.com], low: [...born.low] })
-      piece.skin = kinds
+      if (opts?.smooth !== false) piece.skin = kinds
       smoothing.get(born)?.push(piece)
       return piece
     },
@@ -2053,6 +2200,8 @@ async function main() {
     world: far, made: () => made,
     ridden: (on) => { if (on) { wasAfoot = me.on; if (wasAfoot) me.walk(false) } else if (wasAfoot) { wasAfoot = false; me.walk(true) } },
     dropped: (id) => moving.delete(id),
+    // (The seat view is off unless asked for, #255: see living.ts `seat`.)
+    seat: query.get('seat') === '1',
     lens: (fovAdd, rollAdd, energy, driftBlur = 0) => { driveFov = fovAdd; driveRoll = rollAdd; driveEnergy = energy; driveDrift = driftBlur },
     fx: {
       smoke: (at, vel, intensity, colour) => smoke.tireSmoke(at, vel, intensity, colour),
@@ -2155,8 +2304,9 @@ async function main() {
 
   /** Breaks what is straight ahead. What it is made of decides how far the break goes (the core's kinds), and what that leaves unheld falls. Returns where, or null for sky. */
   const blast = async (radius = force, spark = sparks) => {
-    const v = view(), hit = await march.pick(v)
-    if (!hit) return null
+    if (resetInProgress) return null
+    const age = moverAge, v = view(), hit = await march.pick(v)
+    if (!hit || resetInProgress || moverAge !== age) return null
     // A little inside the face, so a wall is broken through and not grazed.
     const at = v.eye.map((e, a) => Math.round(e + v.forward[a] * (hit.t + radius * 0.3))) as [number, number, number]
     strike(at, radius, spark)
@@ -2168,6 +2318,7 @@ async function main() {
   }
   /** A blast at a place (the world's finest cells), whatever is or is not there. */
   const strike = (at: readonly [number, number, number], radius = force, spark = sparks) => {
+    if (resetInProgress) return
     telemetry?.edit({ op: 'strike', at: [at[0], at[1], at[2]], radius, spark })
     fell.asks++
     waiting++
@@ -2201,12 +2352,13 @@ async function main() {
   // This page moves it: in the core that moves everything else here, or in a shared world in a core of its own that
   // is told every edit, so that the body walks on the world as it is.
   const shadow = far ? share(new Worker(new URL(`./mover.ts${BAY}`, import.meta.url), { type: 'module' })) : null
-  if (shadow) shadow.postMessage({ budget: MAIN_KEEPS })
+  if (shadow) shadow.postMessage({ budget: MAIN_BUDGET })
   const me = person({ kind: (x, y, z) => core.world_kind(x, y, z), send: (ask) => (shadow ?? mover).postMessage(ask), wake: () => { if (!far) bodies = Math.max(bodies, 1) }, own: !!shadow, input: controls, hud: over, pose, folk, seed: seedOf(others?.name ?? 'me'), name: others?.name })
   // The residents go round this person's own body when it is on its feet, and round everyone else who is here.
   const waysFull: (readonly [number, number, number])[] = []
   inTheWay = () => { waysFull.length = 0; const f = me.feet; if (f) waysFull.push(f.at); if (others) for (const at of others.standing()) waysFull.push(at); return waysFull }
-  if (shadow) shadow.onmessage = (e: MessageEvent<Answer>) => { if (!e.data.failed) me.heard(e.data, read(e.data.words)) }
+  // A memory-only note (`wasmOnly`, the crash black box, #255) carries no words: it is not an answer.
+  if (shadow) shadow.onmessage = (e: MessageEvent<Answer>) => { if (!e.data.failed && e.data.words) me.heard(e.data, read(e.data.words)) }
   // In the Bay in tiles the body's own core holds the ground round the eye too, asked again as it moves: without it a
   // person who got down in a shared world fell through a world their core did not have (#526).
   if (STREAM && shadow) { const tell = () => shadow.postMessage({ bay: [Math.round(pose.x * M), Math.round(pose.z * M)] } as never); tell(); setInterval(tell, 500) }
@@ -2234,7 +2386,7 @@ async function main() {
     const named = host && within(host.x, host.z) && !(landing && Math.hypot(host.x - landing.x, host.z - landing.z) < 1) ? host : null
     const middles = named ? [named, own] : [own]
     for (const m of middles) { mover.postMessage({ bay: [m.x, m.z] } as never); shadow?.postMessage({ bay: [m.x, m.z] } as never) }
-    await Promise.race([Promise.all(middles.map((m) => near(inner, m.x, m.z))), new Promise((r) => setTimeout(r, 20_000))])
+    await Promise.race([Promise.all(middles.map((m) => nearMain(inner, m.x, m.z))), new Promise((r) => setTimeout(r, 20_000))])
     // A moment for where everyone already here stands to be heard; and the first view, if it is up, left.
     await new Promise((r) => setTimeout(r, 800))
     while (first && !first.engaged && arrival.state === 'waiting') await new Promise((r) => setTimeout(r, 200))
@@ -2269,7 +2421,7 @@ async function main() {
   }
   // Whoever rides from this page is seen in their seat (#367): from behind, the kart went up the street with nobody in it.
   // The page places its own rider each frame where the thing is, so they are not the tenth of a second behind that others see them.
-  const seated: Person = { at: [0, 0, 0], yaw: 0, seed: seedOf(others?.name ?? 'me'), move: { move: NAMED.sit, t: 10 } }
+  const seated: Person = { at: [0, 0, 0], yaw: 0, seed: seedOf(others?.name ?? 'me'), move: { move: NAMED.drive, t: 10 }, own: true }
   folk.from.push((_view, seconds) => {
     const r = alive.rider
     if (!r || alive.inside) return []
@@ -2282,7 +2434,7 @@ async function main() {
     seated.look = me.carry ? { ...(me.limbs.look ?? {}), carry: me.carry } : me.limbs.look
     return [seated]
   })
-  controls.always('KeyB', () => { me.walk(!me.on); return true })
+  controls.always('KeyB', () => { if (resetInProgress) return true; me.walk(!me.on); return true })
   // ── 3D Minimap, Full-Screen Map & GPS Navigation ────────────────────────
   let mapLastX = pose.x, mapLastZ = pose.z, mapLastT = performance.now(), mapSpeed = 0
   let townCenter: [number, number] | null = null
@@ -2317,6 +2469,8 @@ async function main() {
     return (sfMapPromise ??= loadSfMap(3).then((ok) => { if (!ok) sfMapPromise = null; return ok }))
   }
   const classicVisit = async (x: number, z: number, name: string) => {
+    if (resetTeardown) await resetTeardown
+    const gen = resetGen
     const gx = Math.round(x * M), gz = Math.round(z * M)
     over.notice(`Going to ${name}…`, 2500)
     if (alive.riding) alive.mount(null)
@@ -2325,7 +2479,8 @@ async function main() {
       mover.postMessage({ bay: [gx, gz] } as never)
       shadow?.postMessage({ bay: [gx, gz] } as never)
       await Promise.race([underfoot(inner, gx, gz), new Promise((r) => setTimeout(r, 6000))])
-      void near(inner, gx, gz)
+      if (resetGen !== gen) return
+      void nearMain(inner, gx, gz)
     }
     const floor = Math.max(core.ground_at(gx, gz), core.feet_at(gx, gz)) / M
     Object.assign(pose, { x, y: Math.max(12, floor + 22), z, pitch: -0.22 })
@@ -2356,6 +2511,7 @@ async function main() {
     onEngage: () => { void ensureMap() },
     onOpen: () => { entryCtrl?.cancelDive() },
     onVisit: async (x, z, name, cam) => {
+      if (resetTeardown) await resetTeardown
       if (entryCtrl) await entryCtrl.visit(x, z, name, cam)
       else await classicVisit(x, z, name)
     },
@@ -2369,6 +2525,7 @@ async function main() {
     }
   })
   controls.always('KeyM', (e) => {
+    if (resetInProgress) return true
     if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return false
     if (e.shiftKey) { flags ^= MIRRORS; return true }
     if (first && !first.engaged) return false
@@ -2397,7 +2554,7 @@ async function main() {
   const wishes = makesHere ? later(() => import('./maker.ts').then(({ pageMaker }) => pageMaker({
       core, made, alive, eye: gaze, by: () => joined?.you ?? 'visitor', hud: over, ...(joined ? { lobby: { fetch: joined.fetch, may: () => joined.may() } } : {}), shelf: new URL('shelf/', location.href).href, core_url: new URL('./core.wasm', import.meta.url).href, hold: (x, z) => underfoot(inner, x, z), model: () => makingSeam.model,
       // As the page lays its own: finer cells only where every box of the world they reach takes them (`taken`).
-      lay: (edit, at) => { if (edit.words[0] < 3) { make(edit, at); return true } put(); if (!taken(edit)) return false; waiting++; mover.postMessage({ edit: edit.words, after: heard, release: at } satisfies Ask); return true },
+      lay: (edit, at) => { if (resetInProgress) return false; if (edit.words[0] < 3) { make(edit, at); return true } put(); if (!taken(edit)) return false; waiting++; mover.postMessage({ edit: edit.words, after: heard, release: at } satisfies Ask); return true },
     }))) : asker(gaze, () => others?.name ?? 'someone')
   /** The things made in this world, as the world tells of them (things.ts). Without a shared world there are none. */
   const made = things()
@@ -2486,8 +2643,9 @@ async function main() {
 
   /** Sets alight what can burn round what is straight ahead. Returns where, or null for sky. */
   const ignite = async (radius = 4) => {
-    const v = view(), hit = await march.pick(v)
-    if (!hit) return null
+    if (resetInProgress) return null
+    const age = moverAge, v = view(), hit = await march.pick(v)
+    if (!hit || resetInProgress || moverAge !== age) return null
     const at = v.eye.map((e, a) => Math.round(e + v.forward[a] * (hit.t + 1))) as [number, number, number]
     telemetry?.edit({ op: 'ignite', at, radius })
     // The answer says how many cells burn, which is what keeps the mover asked from then on.
@@ -2498,6 +2656,7 @@ async function main() {
 
   /** A cannon's shot: a steel ball 80 cm across, sent the way the eye looks at 42 m a second. What it strikes breaks. */
   const shoot = () => {
+    if (resetInProgress) return
     const v = view()
     const from: [number, number, number] = [v.eye[0] + v.forward[0] * 14, v.eye[1] + v.forward[1] * 14, v.eye[2] + v.forward[2] * 14]
     const vel: [number, number, number] = [v.forward[0] * 420, v.forward[1] * 420, v.forward[2] * 420]
@@ -2509,6 +2668,7 @@ async function main() {
 
   /** An edit of the page's own making, told to the mover, which is then asked what it left unheld round `at`. */
   const make = (edit: Edit, at: [number, number, number]) => {
+    if (resetInProgress) return
     waiting++
     mover.postMessage({ edit: edit.words, after: heard, release: at } satisfies Ask)
     if (far) return
@@ -2518,8 +2678,9 @@ async function main() {
 
   /** Puts a ball of brick a metre across against what is ahead. With nothing under it, it falls. */
   const place = async () => {
-    const v = view(), hit = await march.pick(v)
-    if (!hit) return null
+    if (resetInProgress) return null
+    const age = moverAge, v = view(), hit = await march.pick(v)
+    if (!hit || resetInProgress || moverAge !== age) return null
     const at = v.eye.map((e, a) => Math.round(e + v.forward[a] * (hit.t - 6))) as [number, number, number]
     telemetry?.edit({ op: 'place', at, radius: 5, kind: 8 | (30 << 8) })
     make(ball(at[0], at[1], at[2], 5, 8 | (30 << 8)), at)
@@ -2577,10 +2738,10 @@ async function main() {
     return body ?? world
   }
   /** A weapon's work, told to the mover and answered as a blast is. */
-  const fight = (c: Combat) => { if (far) return; waiting++; mover.postMessage({ combat: c } satisfies Ask); bodies = Math.max(bodies, 1) }
+  const fight = (c: Combat) => { if (far || resetInProgress) return; waiting++; mover.postMessage({ combat: c } satisfies Ask); bodies = Math.max(bodies, 1) }
   /** Emptied cells (x, y, z each, as the melee arena tells them), as one edit of the world. */
   const carveCells = (cells: Int32Array) => {
-    if (far || cells.length < 3) return
+    if (far || resetInProgress || cells.length < 3) return
     const runs: number[] = [], box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]
     for (let i = 0; i + 2 < cells.length; i += 3) {
       const x = cells[i], y = cells[i + 1], z = cells[i + 2]
@@ -2592,8 +2753,8 @@ async function main() {
   }
   /** What a person is told when they go limp (ragdoll-live.ts): made and struck by the mover. */
   const limbs: RagdollMoverCallbacks = {
-    ragdollSpawn: (feet) => far ? 0 : new Promise<number>((done) => { ragdollMade.push(done); mover.postMessage({ ragdoll: [feet[0], feet[1], feet[2]] } satisfies Ask); bodies = Math.max(bodies, 1) }),
-    ragdollHit: (id, bone, impulse, cut) => { mover.postMessage({ ragdollHit: { id, bone, impulse: [impulse[0], impulse[1], impulse[2]], cut } } satisfies Ask); bodies = Math.max(bodies, 1); return true },
+    ragdollSpawn: (feet) => far || resetInProgress ? 0 : new Promise<number>((done) => { ragdollMade.push(done); mover.postMessage({ ragdoll: [feet[0], feet[1], feet[2]] } satisfies Ask); bodies = Math.max(bodies, 1) }),
+    ragdollHit: (id, bone, impulse, cut) => { if (resetInProgress) return false; mover.postMessage({ ragdollHit: { id, bone, impulse: [impulse[0], impulse[1], impulse[2]], cut } } satisfies Ask); bodies = Math.max(bodies, 1); return true },
     onSettled: (npc) => { limp.delete(npc) },
     combatAudio: { bluntHit: (o) => ears?.combat.bluntHit(o) ?? false, bladeStab: (o) => ears?.combat.bladeStab(o) ?? false, shockwaveBoom: (o) => ears?.combat.shockwaveBoom(o) ?? false },
   }
@@ -2634,7 +2795,7 @@ async function main() {
 
   /** The cut made (cleave.ts `onCut`): told to the mover, and its marks on the world beside it. */
   const cleft = (cut: CleaveCut) => {
-    if (far) return
+    if (far || resetInProgress) return
     waiting++
     mover.postMessage({ cleave: cut } satisfies Ask)
     // Where it struck in the middle of the stroke: the road there is closed, the grass laid flat, rubble thrown and people cut down.
@@ -2652,12 +2813,14 @@ async function main() {
   }
   /** A cut through what is ahead, or through `at` (cells), as a player would draw it: a level stroke across the way to it. Resolves with where once the mover has made it. */
   const cut = async (at?: readonly number[], radius = 44) => {
+    if (resetInProgress) return null
+    const age = moverAge
     if (!cleave) await spellsReady
-    if (!cleave) return null
+    if (!cleave || resetInProgress || moverAge !== age) return null
     const v = view()
     let target: V3, hit: Awaited<ReturnType<typeof march.pick>> | null = null
     if (at) target = [Math.round(at[0]), Math.round(at[1]), Math.round(at[2])]
-    else { hit = await march.pick(v); if (!hit) return null; target = v.eye.map((e, a) => Math.round(e + v.forward[a] * (hit!.t + 2))) as V3 }
+    else { hit = await march.pick(v); if (!hit || resetInProgress || moverAge !== age) return null; target = v.eye.map((e, a) => Math.round(e + v.forward[a] * (hit!.t + 2))) as V3 }
     const dist = Math.hypot(target[0] - v.eye[0], target[1] - v.eye[1], target[2] - v.eye[2]), way = dist < 1 ? unitV(v.forward) : unitV([target[0] - v.eye[0], target[1] - v.eye[1], target[2] - v.eye[2]])
     const across = unitV([-way[2], 0, way[0]]), spread = Math.tan(Math.min(0.9, Math.max(0.2, Math.atan2(radius, Math.max(1, dist)))))
     const from = unitV([way[0] - across[0] * spread, way[1], way[2] - across[2] * spread]), to = unitV([way[0] + across[0] * spread, way[1], way[2] + across[2] * spread])
@@ -2668,8 +2831,8 @@ async function main() {
     return { at: target, ...(hit ?? {}) }
   }
 
-  /** The ground under a column for the grass (grass.ts): the height of its surface (the cell over its top), and what its top is made of. */
-  const groundSample = (x: number, z: number) => { const ix = Math.round(x), iz = Math.round(z), top = core.ground_at(ix, iz); return { y: top + 1, kind: core.world_kind(ix, top, iz) } }
+  /** The ground under a column for the grass (grass.ts): the height of its surface (the cell over its top), and what its top is made of (rule-only `top_at`, never building sectors on the main thread). */
+  const groundSample = (x: number, z: number) => { const ix = Math.round(x), iz = Math.round(z), top = core.ground_at(ix, iz); return { y: top + 1, kind: core.top_at(ix, iz) } }
   /** What is heard of the weapons (sound/combat.ts), once there is sound. */
   const combatEars = new Proxy({} as Partial<CombatSound>, { get: (_, name) => (...a: unknown[]) => (ears?.combat as unknown as Record<string, ((...a: unknown[]) => unknown) | undefined> | undefined)?.[name as string]?.(...a) })
   /** Where each grappled anchor sits on its body, in the body's own frame, so that the cable is drawn to it as the body moves. */
@@ -2705,19 +2868,19 @@ async function main() {
         }
         knock(b, 10, 20, 300)
       },
-      igniteCell: (cell) => { const now = performance.now(); if (far || now - litAt < 200) return; litAt = now; ticking = true; mover.postMessage({ ignite: [cell[0], cell[1], cell[2]], radius: 2, tick: 0 } satisfies Ask) },
+      igniteCell: (cell) => { const now = performance.now(); if (far || resetInProgress || now - litAt < 200) return; litAt = now; ticking = true; mover.postMessage({ ignite: [cell[0], cell[1], cell[2]], radius: 2, tick: 0 } satisfies Ask) },
       ballisticsFire: (caliber, from, dir) => { fight({ op: 'ballistics', caliber, from: [from[0], from[1], from[2]], dir: [dir[0], dir[1], dir[2]] }); shootFolk(from, dir, rayHit(from, dir, 4000)?.dist ?? 4000, 60); return 0 },
       shockwaveBlast: (at, radius, pressure, shrapnel) => { fight({ op: 'shockwave', at: [at[0], at[1], at[2]], radius, pressure, shrapnel }); strike([Math.round(at[0]), Math.round(at[1]), Math.round(at[2])], Math.min(16, Math.round(radius * 0.3)), true); return 1 },
       beamsFire: (from, dir, power, dt) => { fight({ op: 'beams', from: [from[0], from[1], from[2]], dir: [dir[0], dir[1], dir[2]], power, dt }); shootFolk(from, dir, rayHit(from, dir, 512)?.dist ?? 512, 10, 200) },
       jointsAddRope: (a, b, length, breaks) => {
-        if (far) return 0
+        if (far || resetInProgress) return 0
         for (const end of [a, b]) { const p = end.bodyId ? moving.get(end.bodyId) : undefined; if (p) anchored.set(end, turnV([-p.rot[0], -p.rot[1], -p.rot[2], p.rot[3]], [end.pos[0] - p.pos[0], end.pos[1] - p.pos[1], end.pos[2] - p.pos[2]])) }
         const handle = ++jointHandle
         mover.postMessage({ joint: { handle, op: 'rope', a: a.bodyId, b: b.bodyId, at: [a.pos[0], a.pos[1], a.pos[2]], to: [b.pos[0], b.pos[1], b.pos[2]], length, breaks } } satisfies Ask)
         bodies = Math.max(bodies, 1)
         return handle
       },
-      jointsSetWinch: (handle, speed) => { if (far) return false; mover.postMessage({ winch: { handle, speed } } satisfies Ask); bodies = Math.max(bodies, 1); return true },
+      jointsSetWinch: (handle, speed) => { if (far || resetInProgress) return false; mover.postMessage({ winch: { handle, speed } } satisfies Ask); bodies = Math.max(bodies, 1); return true },
       anchorAt: (end) => { if (!end.bodyId) return end.pos; const p = moving.get(end.bodyId), local = anchored.get(end); if (!p || !local) return null; const w = turnV(p.rot, local); return [p.pos[0] + w[0], p.pos[1] + w[1], p.pos[2] + w[2]] },
     }).then((made) => { combat = made; pickTool(tool) }),
   ]).catch((e) => { console.warn('spells: not all could be made', e); report.notes.push(`spells: ${e}`) })
@@ -2975,7 +3138,7 @@ async function main() {
   }, 'Cast')
 
   // For the checks, and for looking round from the console.
-  Object.assign(globalThis, { engine: { world, pose, gpu, input: controls, hud: over, things: made, asker: wishes, ask: wishes.ask, wish, gathering, march, wand: staff, view, feet: (x: number, z: number) => core.feet_at(x, z), /** What the ground's top is made of at a column, by the land's rule (cells). */ top: (x: number, z: number) => core.top_at(Math.round(x), Math.round(z)), /** What a cell is made of as this page has it (0: nothing), for the checks: whether the eye is in something. */ kind: (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)), folk, folkClock, paced, steps, quiet, blast, strike, ignite, shoot, cut, place, set: (at: [number, number, number], radius: number, kind: number) => make(ball(at[0], at[1], at[2], radius, kind), at), pickTool, get tool() { return tools[tool].name }, ground: (x: number, z: number) => core.ground_at(Math.round(x * M), Math.round(z * M)) / M, pick, debris, smoke, get burning() { return burning }, get flowing() { return running }, water, get others() { return others?.count ?? 0 }, say: (text: string) => others?.say(text), shadowsDiffer, fell, get dropping() { return loose() + lying.length + putting.length }, get bodies() { return bodies }, get leaning() { return leaning() }, get hour() { return hour }, set hour(h: number | null) { setHour(h) }, get rain() { return march.rain }, set rain(v: number) { march.rain = v }, get settling() { return waiting > 0 }, /** Whether the page has stopped drawing (#367): set while another page on the same GPU is being timed (test/paired.mjs). */ get resting() { return paused }, set resting(on: boolean) { paused = on }, get gpuMs() { return gpuMs }, get windowMs() { return windowMs }, get cpuMs() { return cpuMs }, off, overlayPasses, spent, laps, get frameMs() { return frameMs }, get scale() { return scale }, set scale(v: number) { scale = v; held = 1e9 }, get flags() { return flags }, set flags(v: number) { flags = v }, taa: { get enabled() { return taaEnabled }, set enabled(v: boolean) { taaEnabled = !!v && !!taaPass; resetTaa() }, get sharpness() { return taaSharpness }, set sharpness(v: number) { taaSharpness = Math.max(0, Math.min(1, Number(v) || 0)) }, reset: resetTaa, stats: () => taaPass?.stats() ?? null, get ms() { return taaMs } }, gtao: { stats: () => march.gtaoStats, get ms() { return gtaoMs } }, sunCompute: { stats: () => march.sunComputeStats }, clusterLights: { get enabled() { return clusterLightsEnabled }, set enabled(v: boolean) { clusterLightsEnabled = !!v && !!march.localLights.clustered }, get active() { return lastClusterActive }, get count() { return march.localLights.clusterCount }, stats: () => march.localLights.clustered?.stats() ?? null, get ms() { return clusterLightsMs } }, dynShadows: { get enabled() { return dynShadowsEnabled }, set enabled(v: boolean) { dynShadowsEnabled = !!v && !!dynShadows }, get active() { return lastDynShadowActive }, stats: () => dynShadows?.stats() ?? null, get ms() { return dynShadowsMs } }, skyLut: { get enabled() { return skyLutEnabled }, set enabled(v: boolean) { skyLutEnabled = !!v && !!skyLut }, get active() { return lastSkyLutActive }, invalidate: () => skyLut?.invalidate(), stats: () => skyLut?.stats() ?? null }, volClouds: { get enabled() { return volCloudsEnabled }, set enabled(v: boolean) { volCloudsEnabled = !!v && !!volClouds; resetVolumetrics() }, get active() { return lastVolCloudsActive }, reset: () => { volCloudsNeedsReset = true; volClouds?.reset() }, stats: () => volClouds?.stats() ?? null, get ms() { return volCloudsMs } }, froxelFog: { get enabled() { return froxelFogEnabled }, set enabled(v: boolean) { froxelFogEnabled = !!v && !!froxelFog; resetVolumetrics() }, get active() { return lastFroxelFogActive }, reset: () => { froxelFogNeedsReset = true; froxelFog?.reset() }, stats: () => froxelFog?.stats() ?? null, get ms() { return froxelFogMs } }, gi: { get enabled() { return giOverride !== null ? giOverride : preset === 'high' }, set enabled(v: boolean) { giOverride = !!v && !!giPass; resetGi() }, get active() { return lastGiActive }, get ms() { return giMs }, get cascadeMs() { return giCascadeMs }, get traceMs() { return giTraceMs }, get svgfMs() { return giSvgfMs }, get resets() { return giPass?.stats().resets ?? 0 }, reset: resetGi, stats: () => giPass?.stats() ?? null }, restir: { get enabled() { return restirOverride !== null ? restirOverride : preset === 'high' }, set enabled(v: boolean) { restirOverride = !!v && !!restirPass; resetRestir() }, get active() { return lastRestirActive }, get lights() { return lastRestirActive ? march.localLights.clusterCount : 0 }, get ms() { return restirMs }, get resets() { return restirPass?.stats().resets ?? 0 }, reset: resetRestir, stats: () => restirPass?.stats() ?? null } } })
+  Object.assign(globalThis, { engine: { world, pose, gpu, input: controls, hud: over, things: made, asker: wishes, ask: wishes.ask, wish, gathering, march, wand: staff, view, feet: (x: number, z: number) => core.feet_at(x, z), /** What the ground's top is made of at a column, by the land's rule (cells). */ top: (x: number, z: number) => core.top_at(Math.round(x), Math.round(z)), /** What a cell is made of as this page has it (0: nothing), for the checks: whether the eye is in something. */ kind: (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)), folk, folkClock, paced, steps, quiet, blast, strike, ignite, shoot, cut, place, set: (at: [number, number, number], radius: number, kind: number) => make(ball(at[0], at[1], at[2], radius, kind), at), pickTool, get tool() { return tools[tool].name }, ground: (x: number, z: number) => core.ground_at(Math.round(x * M), Math.round(z * M)) / M, pick, debris, smoke, get burning() { return burning }, get flowing() { return running }, water, get others() { return others?.count ?? 0 }, say: (text: string) => others?.say(text), shadowsDiffer, fell, get dropping() { return loose() + lying.length + putting.length }, get bodies() { return bodies }, get leaning() { return leaning() }, get hour() { return hour }, set hour(h: number | null) { setHour(h) }, get rain() { return march.rain }, set rain(v: number) { march.rain = v }, get settling() { return waiting > 0 }, /** Whether the page has stopped drawing (#367): set while another page on the same GPU is being timed (test/paired.mjs). */ get resting() { return paused }, set resting(on: boolean) { paused = on }, get gpuMs() { return gpuMs }, get windowMs() { return windowMs }, get cpuMs() { return cpuMs }, off, overlayPasses, spent, laps, get frameMs() { return frameMs }, get scale() { return scale }, set scale(v: number) { scale = v; held = 1e9 }, get flags() { return flags }, set flags(v: number) { flags = v }, taa: { get enabled() { return taaEnabled }, set enabled(v: boolean) { taaEnabled = !!v && !!taaPass; resetTaa() }, get sharpness() { return taaSharpness }, set sharpness(v: number) { taaSharpness = Math.max(0, Math.min(1, Number(v) || 0)) }, reset: resetTaa, stats: () => taaPass?.stats() ?? null, get ms() { return taaMs } }, gtao: { stats: () => march.gtaoStats, get ms() { return gtaoMs } }, sunCompute: { stats: () => march.sunComputeStats }, clusterLights: { get enabled() { return clusterLightsEnabled }, set enabled(v: boolean) { clusterLightsEnabled = !!v && !!march.localLights.clustered }, get active() { return lastClusterActive }, get count() { return march.localLights.clusterCount }, stats: () => march.localLights.clustered?.stats() ?? null, get ms() { return clusterLightsMs } }, dynShadows: { get enabled() { return dynShadowsEnabled }, set enabled(v: boolean) { dynShadowsEnabled = !!v && !!dynShadows }, get active() { return lastDynShadowActive }, stats: () => dynShadows?.stats() ?? null, get ms() { return dynShadowsMs } }, skyLut: { get enabled() { return skyLutEnabled }, set enabled(v: boolean) { skyLutEnabled = !!v && !!skyLut }, get active() { return lastSkyLutActive }, invalidate: () => skyLut?.invalidate(), stats: () => skyLut?.stats() ?? null }, volClouds: { get enabled() { return volCloudsEnabled }, set enabled(v: boolean) { volCloudsEnabled = !!v && !!volClouds; resetVolumetrics() }, get active() { return lastVolCloudsActive }, reset: () => { volCloudsNeedsReset = true; volClouds?.reset() }, stats: () => volClouds?.stats() ?? null, get ms() { return volCloudsMs } }, froxelFog: { get enabled() { return froxelFogEnabled }, set enabled(v: boolean) { froxelFogEnabled = !!v && !!froxelFog; resetVolumetrics() }, get active() { return lastFroxelFogActive }, reset: () => { froxelFogNeedsReset = true; froxelFog?.reset() }, stats: () => froxelFog?.stats() ?? null, get ms() { return froxelFogMs } }, gi: { get enabled() { return giOverride !== null ? giOverride : (BUDGET.gi && preset === 'high') }, set enabled(v: boolean) { giOverride = !!v && !!giPass; resetGi() }, get active() { return lastGiActive }, get ms() { return giMs }, get cascadeMs() { return giCascadeMs }, get traceMs() { return giTraceMs }, get svgfMs() { return giSvgfMs }, get resets() { return giPass?.stats().resets ?? 0 }, reset: resetGi, stats: () => giPass?.stats() ?? null }, restir: { get enabled() { return restirOverride !== null ? restirOverride : (BUDGET.restir && preset === 'high') }, set enabled(v: boolean) { restirOverride = !!v && !!restirPass; resetRestir() }, get active() { return lastRestirActive }, get lights() { return lastRestirActive ? march.localLights.clusterCount : 0 }, get resets() { return restirPass?.stats().resets ?? 0 }, reset: resetRestir, stats: () => restirPass?.stats() ?? null } } })
   Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'ears', { get: () => ears })
   if (joined) Object.assign((globalThis as unknown as { engine: object }).engine, { lobby: joined.lobby, arrival })
   // In a lobby: whose server this is in the corner, who is here, what it says, the way out (lobbies.ts).
@@ -2992,7 +3155,7 @@ async function main() {
   const recore = async (url: string) => {
     const began = performance.now()
     inner = await open<Core>(url)
-    core.world_memory_budget?.(MAIN_KEEPS)
+    applyMainBudget()
     world.recore(url)
     if (shadow) {
       const on = me.on, held = on ? ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight'].filter((code) => controls.held(code)) : []
@@ -3204,9 +3367,15 @@ async function main() {
    * parking edges in its place.
    */
   const parked = new Map<string, [number, number, number] | null>()
+  const parkedPending = new Map<string, Promise<[number, number, number] | null>>()
   const kerbside = async (x: number, z: number, size: readonly [number, number, number]): Promise<[number, number, number] | null> => {
     const road = (px: number, pz: number) => (core.top_at(Math.round(px), Math.round(pz)) & 15) === 6
-    const clear = (px: number, pz: number) => { const g = core.ground_at(Math.round(px), Math.round(pz)); for (let y = 2; y <= size[1] + 6; y += 2) if (core.world_kind(Math.round(px), g + y, Math.round(pz))) return false; return true }
+    const clear = (px: number, pz: number) => {
+      const g = core.ground_at(Math.round(px), Math.round(pz))
+      if (g <= -25) return false
+      for (let y = 2; y <= size[1] + 6; y += 2) if (core.world_kind(Math.round(px), g + y, Math.round(pz))) return false
+      return true
+    }
     const half = size[0] / 2 + 4, wide = size[2] / 2 + 3, candidates: { at: [number, number]; far: number }[] = []
     for (const square of await streets([x, z], 3200).catch(() => [])) for (const way of square.ways) for (let i = 1; i < way.line.length; i++) {
       const [ax, az] = way.line[i - 1], [bx, bz] = way.line[i], length = Math.hypot(bx - ax, bz - az)
@@ -3214,55 +3383,109 @@ async function main() {
       for (let d = 0; d <= length; d += 20) { const px = ax + ((bx - ax) * d) / length, pz = az + ((bz - az) * d) / length, far = Math.hypot(px - x, pz - z); if (far < 3000) candidates.push({ at: [px, pz], far }) }
     }
     candidates.sort((a, b) => a.far - b.far)
-    for (const { at: [px, pz] } of candidates) for (const side of [1, -1]) {
-      // Out from the middle of the road to where the asphalt ends: the kerb.
-      let out = 0
-      while (out < 160 && road(px, pz + side * (out + 2))) out += 2
-      if (out < wide * 2 || out >= 160) continue
-      const cz = pz + side * (out - wide), corners = [[-half, -wide], [half, -wide], [-half, wide], [half, wide], [0, 0]]
-      // And 30 m of road ahead of its front (+x) to pull out into.
-      const ahead = Array.from({ length: 15 }, (_, i) => half + 20 * (i + 1))
-      // On a gentle grade (under 1 in 12 along it): the body stands level, and on a steep street one end would be in the hill.
-      const grounds = corners.map(([dx, dz]) => core.ground_at(Math.round(px + dx), Math.round(cz + dz)))
-      if (Math.max(...grounds) - Math.min(...grounds) > (half * 2) / 12) continue
-      if (corners.every(([dx, dz]) => road(px + dx, cz + dz) && clear(px + dx, cz + dz)) && ahead.every((d) => road(px + d, cz) && clear(px + d, cz))) return [Math.round(px), Math.max(...grounds), Math.round(cz)]
+    // Time-slice kerb probing across frames (<= 4 ms/frame) so `setDown()` / `reset()` never stall on 300 m of `world_kind` checks (#255).
+    let deadline = performance.now() + 4
+    const ahead = Array.from({ length: 15 }, (_, i) => half + 20 * (i + 1))
+    for (const { at: [px, pz] } of candidates) {
+      if (performance.now() >= deadline) {
+        await nextFrame()
+        deadline = performance.now() + 4
+      }
+      for (const side of [1, -1]) {
+        // Out from the middle of the road to where the asphalt ends: the kerb.
+        let out = 0
+        while (out < 160 && road(px, pz + side * (out + 2))) out += 2
+        if (out < wide * 2 || out >= 160) continue
+        const cz = pz + side * (out - wide), corners = [[-half, -wide], [half, -wide], [-half, wide], [half, wide], [0, 0]]
+        // On a gentle grade (under 1 in 12 along it): the body stands level, and on a steep street one end would be in the hill.
+        const grounds = corners.map(([dx, dz]) => core.ground_at(Math.round(px + dx), Math.round(cz + dz)))
+        if (Math.min(...grounds) <= -25) continue
+        if (Math.max(...grounds) - Math.min(...grounds) > (half * 2) / 12) continue
+        if (corners.every(([dx, dz]) => road(px + dx, cz + dz) && clear(px + dx, cz + dz)) && ahead.every((d) => road(px + d, cz) && clear(px + d, cz))) return [Math.round(px), Math.max(...grounds), Math.round(cz)]
+      }
     }
     return null
   }
-  const setDown = () => Promise.all((LOCAL?.kept ?? []).map(async (k) => {
-    if (!keptFiles.has(k.file)) keptFiles.set(k.file, fetch(new URL(k.file, location.href)).then((r) => (r.ok ? r.json() : null)).then(async (m: Kept | null) => {
-      if (!m) return null
-      const cells = unrun(m.body, m.size[0] * m.size[1] * m.size[2], Int32Array)
-      const fine = m.fine ? await Promise.all(m.fine.map(async (f, i) => {
-        // Decode high-res fine vehicle cells & faces off the main thread so boot/landing never stalls (#129).
-        const decoded = await askSmoother({ runs: f.runs, kinds: f.palette, size: f.size, cells: true })
-        const fineCells = decoded.cells ?? unrun(f, f.size[0] * f.size[1] * f.size[2], Uint16Array)
-        await prebakeLook(fineCells, f.size, !(i > 0 && f.per > 4))
-        return { size: f.size, per: f.per, low: f.low, cells: fineCells }
-      })) : undefined
-      return { ...m, cells, fine }
-    }, () => null))
-    const making = await keptFiles.get(k.file)
-    if (!making) return null
-    // Over the ground where it stands (bay.ts has the tiles there by now: the realm begins beside it), or at the
-    // kerb of a street near there.
-    const spot = k.kerb ? (parked.get(k.file) ?? parked.set(k.file, await kerbside(k.at[0], k.at[2], making.size)).get(k.file)) : null
-    // A kerb's spot says the highest ground under it.
-    const [x, , z] = spot ?? k.at, low: [number, number, number] = [Math.round(x - making.size[0] / 2), Math.max(k.at[1], (spot ? spot[1] : core.ground_at(x, z)) + 2), Math.round(z - making.size[2] / 2)]
-    return alive.spawn({ ...making, low })
-  }))
+  const kerbSpotOf = (k: { file: string; at: readonly [number, number, number] }, size: readonly [number, number, number]): Promise<[number, number, number] | null> => {
+    if (parked.has(k.file)) return Promise.resolve(parked.get(k.file)!)
+    const inflight = parkedPending.get(k.file)
+    if (inflight) return inflight
+    const run = kerbside(k.at[0], k.at[2], size).then((spot) => {
+      if (spot !== null || core.ground_at(Math.round(k.at[0]), Math.round(k.at[2])) > -25) parked.set(k.file, spot)
+      return spot
+    }).finally(() => { parkedPending.delete(k.file) })
+    parkedPending.set(k.file, run)
+    return run
+  }
+  let resettingNow: Promise<void> | null = null
+  let resetQueued: Promise<void> | null = null
+  let resetAgain = false
+  let resetWantAfoot: boolean | null = null
+  let releaseResetInput: (() => void) | null = null
+  const nextFrame = () => new Promise<void>((done) => {
+    let settled = false
+    const finish = () => { if (!settled) { settled = true; done() } }
+    requestAnimationFrame(finish)
+    setTimeout(finish, 34)
+  })
+  const setDown = async (gen = ++setDownGen) => {
+    const list = LOCAL?.kept ?? []
+    const out: (Awaited<ReturnType<typeof alive.spawn>> | null)[] = []
+    for (let i = 0; i < list.length; i += 2) {
+      if (gen !== setDownGen) return out
+      const batch = list.slice(i, i + 2)
+      const spawned = await Promise.all(batch.map(async (k) => {
+        if (!keptFiles.has(k.file)) keptFiles.set(k.file, fetch(new URL(k.file, location.href)).then((r) => (r.ok ? r.json() : null)).then(async (m: Kept | null) => {
+          if (!m) return null
+          const cells = unrun(m.body, m.size[0] * m.size[1] * m.size[2], Int32Array)
+          const fine = m.fine ? await Promise.all(m.fine.map(async (f, idx) => {
+            // Decode high-res fine vehicle cells & faces off the main thread so boot/landing never stalls (#129).
+            const decoded = await askSmoother({ runs: f.runs, kinds: f.palette, size: f.size, cells: true }).catch(() => ({ key: 0 } as FaceAnswer))
+            const fineCells = decoded.cells ?? unrun(f, f.size[0] * f.size[1] * f.size[2], Uint16Array)
+            await prebakeLook(fineCells, f.size, !(idx > 0 && f.per > 4)).catch(() => null)
+            return { size: f.size, per: f.per, low: f.low, cells: fineCells }
+          })) : undefined
+          return { ...m, cells, fine }
+        }, () => null))
+        const making = await keptFiles.get(k.file)
+        if (!making || gen !== setDownGen) return null
+        // Over the ground where it stands (bay.ts has the tiles there by now: the realm begins beside it), or at the
+        // kerb of a street near there.
+        const spot = k.kerb ? await kerbSpotOf(k, making.size) : null
+        if (gen !== setDownGen) return null
+        // A kerb's spot says the highest ground under it.
+        const [x, , z] = spot ?? k.at, low: [number, number, number] = [Math.round(x - making.size[0] / 2), Math.max(k.at[1], (spot ? spot[1] : core.ground_at(x, z)) + 2), Math.round(z - making.size[2] / 2)]
+        const thing = await alive.spawn({ ...making, low })
+        if (gen !== setDownGen && thing.alive) { alive.vanish(thing); return null }
+        return thing
+      }))
+      if (gen !== setDownGen) return out
+      out.push(...spawned)
+      if (i + 2 < list.length) await nextFrame()
+    }
+    return out
+  }
   // Defer kept-car spawn (`setDown`) until after `seen.near` so `fine.ts` `thing()` never stalls boot or first control (#83).
   if (LOCAL?.street && lively && !far) {
     const nearMissWhoosh: Patch = { how: 'struck', hard: 0.1, rough: 1, shape: 'lump', pitch: 95, ring: 0.04, damp: 0.95, air: { from: 1800, to: 220, for: 0.28, gain: 0.9, q: 1.1 }, gain: 0.55 }
-    // Sculpt robotaxis off the page thread in robotaxi-maker.ts right after first picture (#83).
-    const robotaxis = firstPicture.then(() => new Promise<readonly RobotaxiModel[]>((resolve) => {
-      const w = new Worker(new URL('./robotaxi-maker.ts', import.meta.url), { type: 'module' })
-      w.onmessage = (e: MessageEvent<RobotaxiModel[]>) => { w.terminate(); adoptRobotaxiModels(e.data); resolve(e.data) }
-      w.onerror = () => { w.terminate(); resolve(ROBOTAXI_SERVICES.map(buildRobotaxiModel)) }
-    }))
+    // Sculpt robotaxis off the page thread right after first picture (#83).
+    // On phones (`facePool`), reuse the single shared lent `streetfaces.ts` Wasm worker instead of spawning a
+    // second concurrent fine-core instance (`-100 MB` peak Wasm at first view, #255).
+    const robotaxis = firstPicture.then((): Promise<readonly RobotaxiModel[]> => facePool
+      ? askSmoother({ buildRobotaxis: true }, 20_000).then((ans) => {
+          const models = ans.robotaxis ?? ROBOTAXI_SERVICES.map(buildRobotaxiModel)
+          adoptRobotaxiModels(models)
+          return models
+        }, () => ROBOTAXI_SERVICES.map(buildRobotaxiModel))
+      : new Promise<readonly RobotaxiModel[]>((resolve) => {
+          const w = new Worker(new URL('./robotaxi-maker.ts', import.meta.url), { type: 'module' })
+          w.onmessage = (e: MessageEvent<RobotaxiModel[]>) => { w.terminate(); adoptRobotaxiModels(e.data); resolve(e.data) }
+          w.onerror = () => { w.terminate(); resolve(ROBOTAXI_SERVICES.map(buildRobotaxiModel)) }
+        }))
     const life = streetOf({
-      life: new URL(LOCAL.street.life, location.href), cars: new URL(LOCAL.street.cars, location.href), land: core, fine: (x, z) => !STREAM || holds(inner, x - 40, z - 40, x + 40, z + 40, 1), hour: () => hour ?? 11, rain: () => march.rain, lights: () => march.lights, clock: () => folkClock.now(), shocks, taken: takenOff, cuts, bodies: () => inTheWay(), feet: () => me.feet?.at ?? null, pieces: falling, alive, hud: over, input: controls,
+      life: new URL(LOCAL.street.life, location.href), cars: new URL(LOCAL.street.cars, location.href), land: core, fine: (x, z) => !STREAM || holds(inner, x - 40, z - 40, x + 40, z + 40, 1), hour: () => hour ?? 11, rain: () => march.rain, lights: () => march.lights, clock: () => folkClock.now(), shocks, taken: takenOff, cuts, bodies: () => inTheWay(), settled: () => neighborhood?.settled() ?? EMPTY_PEOPLE, feet: () => me.feet?.at ?? null, pieces: falling, alive, hud: over, input: controls,
       faces: (kinds, size, born) => { let by = lookFaces.get(kinds); if (!by) lookFaces.set(kinds, by = new Map()); by.set(size.join(), born) },
+      facePool,
       robotaxis,
       onNearMiss: (info) => {
         const intensity = Math.min(1, Math.max(0.35, (info.speedKmh - 55) / 110) * (1.2 - info.clearance * 0.25))
@@ -3316,6 +3539,7 @@ async function main() {
     reach: () => farModel.reach * M, handover: (x, z) => (farModel.reach > 0 ? farModel.handover(x, z) : Infinity),
     cell: (x, y, z) => { const p = [x, y, z]; for (const l of world.levels) { const size = SIDE << l.index; if (p.every((v, a) => v >= l.origin[a] * size && v < (l.origin[a] + l.grid[a]) * size)) return 1 << l.index } return Infinity },
     done: () => world.done().length,
+    edits: () => world.done(),
     kind: (x, y, z) => core.world_kind(x, y, z), feet: (x, z) => core.feet_at(x, z), ground: (x, z) => core.ground_at(x, z), top: (x, z) => core.top_at(x, z),
     pose, began, view, canvas, input: controls, hud: over, day: () => march.day, dull: () => Math.max(march.rain, march.cloud, 0.2 * march.fog), faced: () => farModel.depth, pick: () => march.pick(view()),
     aloft: () => { if (me.on) me.walk(false) }, edit: query.get('boards') === 'edit',
@@ -3324,6 +3548,8 @@ async function main() {
     back: () => { if (way?.state !== 'in') return false; void way.back(); return true },
   }).catch((e: unknown) => { console.warn(`no billboards: ${e instanceof Error ? e.message : String(e)}`); return null }) : null
   Object.assign((globalThis as unknown as { engine: object }).engine, { boards: signboards, first })
+  // Yield after boards setup so post-board UI construction never stacks on the font import's microtask (#255).
+  await nextFrame()
   // The first view is the picture with the site's name on the banner: until the visitor engages its plane is kept in
   // the picture (boards.ts `call`), and after that it goes round as it will, unless an egg has something to say on it.
   const plane = signboards?.plane
@@ -3333,7 +3559,10 @@ async function main() {
     signboards?.plane?.begin()
     loading.done()
     tell('ready', { boards: signboards?.listed() ?? [], signs: signs.list().map((s) => ({ id: s.id, kind: s.kind, accepts: s.accepts })) })
-    if (LOCAL?.kept?.length && !far) setTimeout(() => void setDown(), 0)
+    if (LOCAL?.kept?.length && !far) {
+      const bootGen = setDownGen
+      setTimeout(() => { if (setDownGen === bootGen && !resettingNow) void setDown(bootGen) }, 0)
+    }
   })
   /**
    * What the signs' screens cost the GPU here (#450): the march and the far model alone, and with the pass that draws
@@ -3360,35 +3589,91 @@ async function main() {
    */
   /** What else is put back with the world (the eggs, eggs.ts). */
   const resetting = new Set<() => void>()
-  const reset = async () => {
-    if (far) return over.notice('A shared world is put back by its keeper, not by one page', 5000)
-    resetTaa()
-    for (const each of resetting) each()
-    const afoot = me.on
-    alive.forget()
-    roadTracks.clear()
-    carWheels.clear()
-    if (afoot) me.walk(false)
-    mover.postMessage({ forget: true } satisfies Ask)
-    moverAge++
-    // What the spells and weapons held of the world before (#226, #166) is let go with it.
-    cleave?.clear(); rewind?.end(); rewind?.forget(); rubble?.clear(); combat?.select(null); ragdolls.clear(); limp.clear(); folkSeen.clear(); wheelsOff.clear(); hangOwed = 0; moverHanging = 0
-    for (const done of ragdollMade.splice(0)) done(0)
-    pickTool(tool)
-    for (const piece of moving.values()) piece.destroy()
-    for (const l of lying) l.piece.destroy()
-    moving.clear(); lying = []; putting = []; asked.length = 0; shocks.length = 0; cuts.length = 0; placedLamps.length = 0
-    heard = 0; waiting = 0; bodies = 0; burning = 0; running = false; ticking = false; owed = 0; flames = new Float32Array(0)
-    spoiled.push(...world.swap([]))
-    farModel.forget()
-    core.world_forget()
-    streetLife?.reset()
-    neighborhood?.reset()
-    Object.assign(pose, began)
-    if (afoot) me.walk(true)
-    await setDown()
-    signboards?.relay()
-    over.notice('The world is as it was', 3000)
+  const reset = (): Promise<void> => {
+    if (far) { over.notice('A shared world is put back by its keeper, not by one page', 5000); return Promise.resolve() }
+    if (resettingNow) {
+      // A second reset during an active reset (including its setDown() tail) must never falsely resolve with the
+      // earlier reset's promise while leaving post-teardown edits behind: abort any running setDown() and queue a
+      // fresh reset pass (#255).
+      resetAgain = true
+      setDownGen++
+      const next = () => {
+        resetQueued = null
+        resetAgain = false
+        return reset()
+      }
+      return (resetQueued ??= resettingNow.then(next, next))
+    }
+    let finishTeardown!: () => void
+    const teardownDone = new Promise<void>((r) => { finishTeardown = r })
+    resetTeardown = teardownDone
+    resettingNow = (async () => {
+      resetInProgress = true
+      const myResetGen = ++resetGen
+      setDownGen++
+      try {
+        // Spread teardown and rebuild across frames so Night + Rain + GI resets stay under 33 ms per frame (#255).
+        const afoot = resetWantAfoot ?? me.on
+        resetWantAfoot = afoot
+        entryCtrl?.cancelDive()
+        for (const each of resetting) each()
+        alive.forget()
+        roadTracks.clear()
+        carWheels.clear()
+        if (me.on) me.walk(false)
+        // Keep mover forget, moverAge bump, world swap, farModel forget, and core.world_forget in one atomic turn
+        // so no strike/make/set/answer can land between them and desync mover vs world/core (#255).
+        mover.postMessage({ forget: true } satisfies Ask)
+        moverAge++
+        // What the spells and weapons held of the world before (#226, #166) is let go with it.
+        cleave?.clear(); rewind?.end(); rewind?.forget(); rubble?.clear(); combat?.select(null); ragdolls.clear(); limp.clear(); folkSeen.clear(); wheelsOff.clear(); hangOwed = 0; moverHanging = 0
+        for (const done of ragdollMade.splice(0)) done(0)
+        pickTool(tool)
+        // Push solid input block after pickTool() so movement/tools are blocked during frames 0-3 while Backspace still queues.
+        releaseResetInput ??= controls.push({ name: 'resetting', solid: true, key: (code) => { if (code === 'Backspace') { void reset(); return true } return true } })
+        for (const piece of moving.values()) piece.destroy()
+        for (const l of lying) l.piece.destroy()
+        moving.clear(); lying = []; putting = []; asked.length = 0; shocks.length = 0; cuts.length = 0; placedLamps.length = 0
+        heard = 0; waiting = 0; bodies = 0; burning = 0; running = false; ticking = false; owed = 0; flames = new Float32Array(0)
+        spoiled.push(...world.swap([]))
+        farModel.forget()
+        core.world_forget()
+        await nextFrame()
+        streetLife?.reset()
+        await nextFrame()
+        neighborhood?.reset()
+        await nextFrame()
+        Object.assign(pose, began)
+        resetTaa()
+        resetWarmFrames = 4
+        resetInProgress = false
+        releaseResetInput?.(); releaseResetInput = null
+        finishTeardown()
+        if (resetTeardown === teardownDone) resetTeardown = null
+        if (resetAgain) return
+        await nextFrame()
+        if (resetAgain) return
+        if (afoot) me.walk(true)
+        resetWantAfoot = null
+        await nextFrame()
+        if (resetAgain) return
+        signboards?.relay()
+        await nextFrame()
+        if (resetAgain) return
+        const sdGen = ++setDownGen
+        await setDown(sdGen)
+        if (resetAgain || resetGen !== myResetGen) return
+        over.notice('The world is as it was', 3000)
+      } finally {
+        resetInProgress = false
+        releaseResetInput?.(); releaseResetInput = null
+        finishTeardown()
+        if (resetTeardown === teardownDone) resetTeardown = null
+        if (!resetAgain) resetWantAfoot = null
+        resettingNow = null
+      }
+    })()
+    return resettingNow
   }
   /**
    * The mover was lost and another hired (#450, `loseMover`): it knows nothing, so it is told every edit the world
@@ -3399,6 +3684,7 @@ async function main() {
   moverLost = () => {
     moversLost++
     moverAge++
+    setDownGen++
     const afoot = me.on
     alive.forget()
     roadTracks.clear()
@@ -3411,8 +3697,10 @@ async function main() {
     if (STREAM) mover.postMessage({ bay: [Math.round(ahead ? ahead[0] : pose.x * M), Math.round(ahead ? ahead[2] : pose.z * M)] } as never)
     const done = world.done()
     if (done.length) mover.postMessage({ edit: stream(done), after: -1 } satisfies Ask)
-    if (afoot) me.walk(true)
-    void setDown()
+    if (!resetInProgress) {
+      if (afoot) me.walk(true)
+      void setDown(setDownGen)
+    }
     over.notice('Something went wrong with what moves: it was set down again', 4000)
   }
   // Defined, not assigned: Object.assign would copy what a getter says once, and drop a setter.
@@ -3427,11 +3715,12 @@ async function main() {
     // The realm's controls (#450, realm-ui.ts): the hour, the weather, the tools, reset, and a phone's thumbs.
     keptGraphics()
     const windowEffectSetting = { modes: WINDOW_EFFECTS, get: () => windowEffect, set: (m: WindowEffect) => setWindowEffect(m) }
-    const realmUi = realmControls({ march, controls, hour: () => hour, setHour, east: () => pose.x * M, tools: tools.map((t) => t.name), tool: () => tool, pickTool, reset, watch: (each) => void watchers.add(each), graphics, windowEffect: windowEffectSetting, report: () => void feedback?.open(), driveControls: () => alive.touch.open(), install: pwa.install, say: () => (globalThis as unknown as { engine: { eggs?: { open(): void } } }).engine.eggs?.open(),
+    const realmUi = realmControls({ march, controls, hour: () => hour, setHour, east: () => pose.x * M, tools: tools.map((t) => t.name), tool: () => tool, pickTool, reset, watch: (each) => void watchers.add(each), graphics, windowEffect: windowEffectSetting, report: () => void feedback?.open(), driveControls: () => alive.touch.open(), install: pwa.install, onSettings: (open) => telemetry?.event(open ? 'settings_opened' : 'settings_closed'), say: () => (globalThis as unknown as { engine: { eggs?: { open(): void } } }).engine.eggs?.open(),
       // Light, Dark or San Francisco now (#524): only where the realm is lit as San Francisco is (its own light is the photograph's).
       modes: LOCAL.air?.sun ? { setSky, claim: () => (globalThis as unknown as { engine: { eggs?: { letSkyGo(): void } } }).engine.eggs?.letSkyGo(), weather: new URL('/weather', location.href).href, pinned: query.has('hour') || query.has('rain') || LOCAL.look?.hour !== undefined || LOCAL.look?.rain !== undefined } : undefined, ...(makesHere ? { ai: () => void connecting().then((c) => c.open()) } : {}), ...(query.get('sound') !== '0' ? { radio: () => openRadioPicker() } : {}),
       // The servers (#526, lobbies.ts): where the realm's rule allows lobbies and a master is known, out of any lobby; fetched when first pressed.
       ...(MASTER && !joined ? { servers: () => { if (agreed('list')) void import('./lobbies.ts').then((l) => l.open({ master: MASTER!, hud: over, input: controls, door: null })) } } : {}) })
+    realmUiRef = realmUi
     // Sync mobile status bar & desktop PWA titlebar theme-color to the live sky zenith, and hold Screen Wake Lock in play.
     watchers.add(() => pwa.theme.update({ day: march.day, cloud: march.cloud, fog: march.fog, rain: march.rain, ownSky: march.air.sky?.zenith ?? null }))
     if (first) first.during(() => { pwa.wakeLock.release(); return () => pwa.wakeLock.engage() })
@@ -3443,7 +3732,7 @@ async function main() {
     if (joined || directLL) realmUi.fold(true)
     Object.assign((globalThis as unknown as { engine: object }).engine, { pwa, realmControls: realmUi, graphics: { get presets() { return graphics.presets }, get preset() { return preset }, set preset(p: string) { graphics.set(p) }, /** The resolution: { scale, auto, target, fixed }; set with any of scale, auto and target, as the panel does. */ get resolution() { return graphics.resolution.get() }, set resolution(to: { scale?: number; auto?: boolean; target?: number }) { resolve(to) }, /** The screen's own frame, ms, as a target of 0 aims at. */ get screenMs() { return fastestMs }, /** Whether the scale is pinned (manual resolution, the address, a check), not the GPU's to steer. */ get pinned() { return fixed || held > 1e6 } } })
     Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'windowEffect', { get: () => windowEffect, set: (m: WindowEffect) => setWindowEffect(m), configurable: true, enumerable: true })
-    // The controls in play, kept off the body (#450, play-hud.ts): the wheel, or `?hud=context|quiet`, or `?hud=classic` for the realm's own as they were.
+    // The controls in play, kept off the body (#450, play-hud.ts): the wheel, or `?hud=context|quiet` (#255: `classic` is gone, and gives the wheel).
     const played = playHud({ ui: realmUi, me, input: controls, project, fine: FINE, tools: tools.map((t) => t.name), tool: () => tool, pickTool, watch: (each) => void watchers.add(each), engaged: () => first?.engaged ?? true, wand: staff, vehicle: () => alive.riding ? (alive.inside ? [] : alive.corners(alive.riding) ?? []) : null })
     playedHud = played
     Object.assign((globalThis as unknown as { engine: object }).engine, { playHud: played })
@@ -3475,7 +3764,7 @@ async function main() {
           feet: (x, z) => core.feet_at(x, z),
           // Round the destination: this page's own core and the mover hold it, and the finest tiles the makers of sectors
           // will want there are fetched ahead of them (as far out as the boxes of cells up to 80 cm reach: bay.ts `need`).
-          near: (x, z) => { mover.postMessage({ bay: [x, z] } as never); shadow?.postMessage({ bay: [x, z] } as never); return Promise.all([near(inner, x, z), warm(x, z, (grid[0] * SIDE * 8) / 2 + 96)]).then(([had]) => had) },
+          near: (x, z) => { mover.postMessage({ bay: [x, z] } as never); shadow?.postMessage({ bay: [x, z] } as never); return Promise.all([nearMain(inner, x, z), warm(x, z, (grid[0] * SIDE * 8) / 2 + 96)]).then(([had]) => had) },
           focus: (at) => { ahead = at }, whole: () => world.stats.wanted === 0 && world.stats.stale === 0 && farModel.whole,
           shot: (by) => { shot = by }, watch: (each) => { watchers.add(each); return () => void watchers.delete(each) },
           hush: () => { deaf = true },
@@ -3559,7 +3848,7 @@ async function main() {
       }
       (data.fine ?? []).forEach((f, i) => {
         if (!(f.cells instanceof Uint16Array)) return
-        void prebakeLook(f.cells, f.size, !(i > 0 && f.per > 4))
+        void prebakeLook(f.cells, f.size, !(i > 0 && f.per > 4)).catch(() => {})
       })
     },
   })
@@ -3605,6 +3894,7 @@ async function main() {
     blocked: () => Boolean(mapSys?.open || playedHud?.choosing || over.line.open || document.documentElement.classList.contains('drawer')),
     sound: () => ears?.voice ?? null,
     telemetry: () => alive.telemetry ? { kmh: alive.telemetry.kmh, slip: alive.telemetry.slip, drifting: alive.telemetry.drifting } : null,
+    car: () => (alive.riding ? playedHud?.body() ?? null : null),
     onOpenChange: (isOpen, driving) => {
       if (isOpen) {
         me.phoneReading = me.on && !driving
@@ -3662,13 +3952,14 @@ async function main() {
     engaged: () => first?.engaged ?? true,
     sound: () => ears?.voice ?? null,
     hour: () => hour ?? 12,
-    onVehiclePrebake: (kinds, size) => { void prebakeLook(kinds, size, true) },
+    onVehiclePrebake: (kinds, size) => { void prebakeLook(kinds, size, true).catch(() => {}) },
   })
   phoneOs.registerApp(createDoorSmashApp(deliveryCtrl))
   if (query.get('people') !== '0') folk.from.push(observeNpcFolk(deliveryCtrl.folk))
   Object.assign((globalThis as unknown as { engine: object }).engine, { phone: phoneOs, delivery: deliveryCtrl, interiors: interiorSys })
   if (!far) {
     controls.always('KeyP', (e) => {
+      if (resetInProgress) return true
       if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return false
       if (first && !first.engaged) return false
       phoneOs?.toggle()
@@ -3704,16 +3995,62 @@ async function main() {
     whereLabel: () => document.querySelector('#where > div')?.textContent?.trim() ?? '',
     diagnostics: () => ({
       tiles: { ...tally },
-      mover: { ticking, waitMs: ticking && tickSentAt > 0 ? Math.round(performance.now() - tickSentAt) : 0, bodies, waiting },
+      mover: { ticking, waitMs: ticking && tickSentAt > 0 ? Math.round(performance.now() - tickSentAt) : 0, bodies, waiting, wasmBytes: moverWasmBytes },
       workers: { ...world.workerHealth(), crashed: world.stats.crashed, lacking: world.stats.lacking },
+      gpu: gpu.ledger.snapshot(),
       spent: Object.fromEntries(Object.entries(spent).map(([k, v]) => [k, Math.round(v * 10) / 10])),
       notes: report.notes.slice(-20),
     }),
+    crashState: () => {
+      const g = gpu.ledger.snapshot()
+      return {
+        settingsOpen: realmUiRef?.settingsOpen ?? false,
+        feedbackOpen: feedback?.isOpen ?? false,
+        debris: debris.live,
+        smokeGrids: smoke.smokeGrid ? 1 : 0,
+        smokeCells: smoke.smokeGrid?.activeCount ?? 0,
+        pageWasm: core.memory.buffer.byteLength,
+        moverWasm: moverWasmBytes,
+        makerWasm: world.workerHealth().wasmBytes,
+        gpu: {
+          bufferBytes: g.bufferBytes,
+          textureBytes: g.textureBytes,
+          totalBytes: g.totalBytes,
+          buffers: g.buffers,
+          textures: g.textures,
+          peakBytes: g.peakBytes,
+        },
+      }
+    },
+    onUncleanExit: ({ reported }) => {
+      const msg = reported
+        ? 'The last session ended suddenly — we sent a note so we can fix it.'
+        : 'The last session ended suddenly — a note is ready if you send a report.'
+      if (first && !first.engaged) {
+        let shown = false
+        first.during(() => () => { if (!shown) { shown = true; over.notice(msg, 6000) } })
+      }
+      over.notice(msg, 6000)
+    },
     endpointBase: !LOCAL || query.get('telemetry') === '1' ? '' : null,
   })
   feedback = feedbackUi({ hud: over, input: controls, recorder: telemetry })
   // Living things, on a line of their own: every lane adds to the line above.
-  Object.assign((globalThis as unknown as { engine: object }).engine, { alive, stunts: stuntHud, social, car, fineCar, me, tempo, shots: streaks, map: mapSys, summonCar: summonCarNow, wheels: carWheels, smoothing: () => smoothing.size, recorder: telemetry, feedback, set: (at: [number, number, number], radius: number, kind: number) => { telemetry?.edit({ op: 'set', at, radius, kind }); make(ball(at[0], at[1], at[2], radius, kind), at) }, replayEdit: (e: { op: string; at?: [number, number, number]; radius?: number; spark?: boolean; kind?: number; from?: [number, number, number]; speed?: [number, number, number] }) => { if (e.op === 'strike' && e.at) strike(e.at, e.radius ?? force, e.spark ?? sparks); else if (e.op === 'ignite' && e.at) { ticking = true; mover.postMessage({ ignite: e.at, radius: e.radius ?? 4, tick: 0 } satisfies Ask) } else if (e.op === 'shoot' && e.from && e.speed) { mover.postMessage({ ball: { from: e.from, speed: e.speed, radius: e.radius ?? 4, kind: 12 | (5 << 8) } } satisfies Ask); bodies = Math.max(bodies, 1) } else if (e.op === 'cut' && e.at) void cut(e.at, e.radius ?? 44); else if (e.op === 'place' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? (8 | (30 << 8))), e.at); else if (e.op === 'set' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? 0), e.at) } })
+  Object.assign((globalThis as unknown as { engine: object }).engine, { alive, stunts: stuntHud, social, car, fineCar, me, tempo, shots: streaks, map: mapSys, summonCar: summonCarNow, wheels: carWheels, smoothing: () => smoothing.size, recorder: telemetry, feedback, gpuLedger: () => gpu.ledger.snapshot(), coreMem: () => typeof inner.core_mem_stat === 'function' ? { packs: inner.core_mem_stat(0), packsBytes: inner.core_mem_stat(1), editsScratchBytes: inner.core_mem_stat(2), groundEditsBytes: inner.core_mem_stat(3), groundBitsSectors: inner.core_mem_stat(4), groundKeptCells: inner.core_mem_stat(5), groundTotalSectors: inner.core_mem_stat(6), fineBufBytes: inner.core_mem_stat(7), wasmBytes: inner.memory.buffer.byteLength } : null, bridgeY: (x: number, z: number, layer = 1) => core.bay_bridge_y?.(Math.round(x), Math.round(z), layer) ?? -1_000_000_000, set: (at: [number, number, number], radius: number, kind: number) => { if (resetInProgress) return; telemetry?.edit({ op: 'set', at, radius, kind }); make(ball(at[0], at[1], at[2], radius, kind), at) }, replayEdit: (e: { op: string; at?: [number, number, number]; radius?: number; spark?: boolean; kind?: number; from?: [number, number, number]; speed?: [number, number, number] }) => { if (resetInProgress) return; if (e.op === 'strike' && e.at) strike(e.at, e.radius ?? force, e.spark ?? sparks); else if (e.op === 'ignite' && e.at) { ticking = true; mover.postMessage({ ignite: e.at, radius: e.radius ?? 4, tick: 0 } satisfies Ask) } else if (e.op === 'shoot' && e.from && e.speed) { mover.postMessage({ ball: { from: e.from, speed: e.speed, radius: e.radius ?? 4, kind: 12 | (5 << 8) } } satisfies Ask); bodies = Math.max(bodies, 1) } else if (e.op === 'cut' && e.at) void cut(e.at, e.radius ?? 44); else if (e.op === 'place' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? (8 | (30 << 8))), e.at); else if (e.op === 'set' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? 0), e.at) } })
+  const scenariosApi = createScenarios((globalThis as unknown as { engine: ScenarioEngine }).engine)
+  Object.assign((globalThis as unknown as { engine: object }).engine, { scenarios: scenariosApi })
+  if (scenarioAsked) {
+    const scenarioSeed = Number(query.get('seed') ?? '1') || 1
+    void firstPicture.then(async () => {
+      try {
+        const res = await scenariosApi.setup(scenarioAsked, { seed: scenarioSeed })
+        over.notice(`Scenario: ${res.name} (seed ${res.seed})`, 5000)
+      } catch (err) {
+        console.warn(`scenario "${scenarioAsked}":`, err)
+        over.notice(`Unknown scenario: ${scenarioAsked}`, 5000)
+      }
+    })
+  }
   // Native in-game T3 Studio & Game-Use runtime (#98): local dev only; computed URL keeps it out of static sf/build.mjs deploys.
   const studioWanted = query.get('studio') !== '0' && (query.get('studio') === '1' || /(?:^|#|&)studio=/.test(location.hash) || (!navigator.webdriver && !!document.querySelector('meta[name="vw-studio"]')))
   if (!LOCAL && studioWanted) {

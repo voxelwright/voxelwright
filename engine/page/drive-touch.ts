@@ -43,7 +43,7 @@ export interface DriveTouchSettings {
 }
 
 /** The scheme a phone starts with: arrows under the left thumb, gas and brake under the right. */
-export const DEFAULTS: Readonly<DriveTouchSettings> = Object.freeze({ steer: 'arrows', gas: 'pedals', hand: 'right', size: 1, opacity: 0.82, sens: 1, tiltZero: 0 })
+export const DEFAULTS: Readonly<DriveTouchSettings> = Object.freeze({ steer: 'arrows', gas: 'pedals', hand: 'right', size: 1, opacity: 0.94, sens: 1, tiltZero: 0 })
 export const STEERS: readonly Steer[] = ['arrows', 'wheel', 'slide', 'tilt']
 export const GASES: readonly Gas[] = ['pedals', 'auto']
 const KEY = 'vw.drive-touch.v1'
@@ -157,7 +157,7 @@ export function layout(s: DriveTouchSettings, steer: Steer, view: { width: numbe
     return driving + steering
   }
   const room = view.width - 28 - (view.portrait ? 0 : 118) - 24
-  let k = s.size * (view.portrait ? 0.84 : 1)
+  let k = s.size * (view.portrait ? 0.84 : 0.86)
   if (widths(k) > room) k *= room / widths(k)
   // And low: the driving thumb's cluster (108 + 10 + 56 tall) within the lower half at Medium, a little lower at
   // Small and a little higher at Large (or on a short screen the sizes would all be one), allowing 35 px of safe area
@@ -235,8 +235,10 @@ export function layout(s: DriveTouchSettings, steer: Steer, view: { width: numbe
 const STYLE = /* css */ `
 [data-panel="living"] .dt-cluster { position: fixed; inset: 0; pointer-events: none; }
 [data-panel="living"] .dt-cluster > * { position: absolute; pointer-events: auto; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-[data-panel="living"] .dt-cluster .vx-button { min-inline-size: 0; min-block-size: 0; padding: 0; display: inline-flex; align-items: center; justify-content: center; opacity: var(--dt-alpha, 0.82); transition: opacity 0.15s ease-out; }
+[data-panel="living"] .dt-cluster .vx-button { min-inline-size: 0; min-block-size: 0; padding: 0; display: inline-flex; align-items: center; justify-content: center; opacity: var(--dt-alpha, 0.94); transition: opacity 0.15s ease-out; }
 [data-panel="living"] .dt-cluster .vx-button[aria-pressed="true"] { opacity: 1; transition: none; }
+/* A riding key that does nothing here (the Seat key on an upright screen, living.ts) is not shown. */
+[data-panel="living"] .vx-button[hidden] { display: none !important; }
 [data-panel="living"] .dt-cluster [data-act="tilt-on"] { font: 600 12px/1 var(--hud-font, -apple-system, system-ui, sans-serif); letter-spacing: 0.02em; }
 [data-panel="living"] .dt-cluster [data-act="tilt-on"] .hud-lbl { display: inline !important; }
 [data-panel="living"] .dt-cluster [data-act="boost"] .hud-ic { inline-size: 26px; block-size: 26px; }
@@ -248,7 +250,7 @@ const STYLE = /* css */ `
   html:not([data-hud]).driving [data-panel="living"] .drive-util { position: absolute; top: max(14px, env(safe-area-inset-top)); right: max(14px, env(safe-area-inset-right)); display: flex; gap: 8px; pointer-events: auto; }
 }
 /* The wheel: a recess the thumb turns, and the cap on its rim where the wheel's top is. */
-[data-panel="living"] .dt-cluster .dt-wheel { border-radius: 50%; opacity: var(--dt-alpha, 0.82); }
+[data-panel="living"] .dt-cluster .dt-wheel { border-radius: 50%; opacity: var(--dt-alpha, 0.94); }
 [data-panel="living"] .dt-cluster .dt-wheel[aria-pressed="true"] { opacity: 1; }
 /* Where the slide comes, before the thumb has found it this time in the car. */
 [data-panel="living"] .dt-cluster .dt-ghost { pointer-events: none; display: flex; align-items: center; justify-content: center; gap: 8px; inline-size: 168px; block-size: 52px; border-radius: 26px; border: 1.5px dashed rgba(232, 236, 241, 0.5); background: rgba(12, 16, 22, 0.42); color: rgba(242, 245, 249, 0.9); font: 600 11px/1 var(--hud-font, -apple-system, system-ui, sans-serif); letter-spacing: 0.06em; text-transform: uppercase; transition: opacity 0.3s ease-out; }
@@ -483,7 +485,6 @@ export function driveTouch(o: {
         const [label, aria] = LABELS[p.act] ?? [p.act, p.act]
         el = key(p.act, label)
         el.setAttribute('aria-label', aria)
-        if (p.act === 'drift') el.dataset.vxKind = 'main'
         if (p.act === 'tilt-on') { el.innerHTML = `<span class="hud-lbl">${label}</span>`; el.dataset.vxKind = 'main' }
       }
       el.style.inlineSize = `${p.w}px`

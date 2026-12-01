@@ -99,16 +99,25 @@ pub struct FineBuf {
     pub smooth: Vec<u32>,
     pub params: Vec<f64>,
     pub filled: usize,
-    // Reusable working arrays for smooth normals & flood fills.
+    // Reusable working arrays for smooth normals & flood fills (`queue` is reused as `slot` after BFS finishes).
     wall: Vec<u8>,
     out_air: Vec<u8>,
     queue: Vec<u32>,
     sum: Vec<i32>,
     shut: Vec<i32>,
-    slot: Vec<u32>,
     known: Vec<[f32; 4]>,
     holes: Vec<u32>,
     pub raw_bytes: Vec<u8>,
+}
+
+/// Resizes a large Wasm scratch `Vec` to `len` without `Vec::resize`'s 2x capacity doubling (#255).
+#[inline]
+fn resize_exact_zero<T: Copy + Default>(v: &mut Vec<T>, len: usize) {
+    v.clear();
+    if v.capacity() < len {
+        v.reserve_exact(len);
+    }
+    v.resize(len, T::default());
 }
 
 impl FineBuf {
@@ -579,8 +588,7 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
     let sy = pw * pd;
 
     // 1. Build padded `wall` (0 air, 1 cell, 2 outer frame, 3 small hole).
-    buf.wall.clear();
-    buf.wall.resize(pn, 0);
+    resize_exact_zero(&mut buf.wall, pn);
     let wall = &mut buf.wall;
     for y in 0..ph {
         for z in 0..pd {
@@ -633,7 +641,7 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
     }
 
     // 3. Outside-air BFS packed directly into `wall` (value 4 = outside air), halving memory bandwidth.
-    buf.queue.resize(pn, 0);
+    resize_exact_zero(&mut buf.queue, pn);
     let queue = &mut buf.queue;
     let mut head = 0usize;
     let mut tail = 0usize;
@@ -666,8 +674,8 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
     }
 
     // 4. `sum` (solid or interior air) and `shut` (with 1-2 cell seams filled), then cache-friendly 3D prefix sums.
-    buf.sum.resize(pn, 0);
-    buf.shut.resize(pn, 0);
+    resize_exact_zero(&mut buf.sum, pn);
+    resize_exact_zero(&mut buf.shut, pn);
     let sum = &mut buf.sum;
     let shut = &mut buf.shut;
     for i in 0..pn {
@@ -727,12 +735,12 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
     }
 
     // 5. Corner lookup stencils + lazy corner normal/openness cache.
+    // Reuse `buf.queue` (dead after BFS step 3) as `slot` to save a full `pn * 4` byte scratch buffer (#255).
     let way = build_lookups(pw, pd, reach);
     let open_size = ((2 * OPEN_REACH).pow(3)) as f64;
-    buf.slot.clear();
-    buf.slot.resize(pn, 0);
+    buf.queue.fill(0);
     buf.known.clear();
-    let slot = &mut buf.slot;
+    let slot = &mut buf.queue;
     let known = &mut buf.known;
     let sum_ref = &buf.sum;
     let shut_ref = &buf.shut;
@@ -1392,8 +1400,8 @@ const COUPE_K: CoupeKinds = CoupeKinds {
     head: k_kind(LAMP, grey(0)),
     amber: k_kind(LAMP, hue(3, 4)),
     tail: k_kind(LAMP, hue(0, 4)),
-    reverse: k_kind(LAMP, grey(0)),
-    plate: k_kind(PLASTER, grey(1)),
+    reverse: k_kind(LAMP, grey(7)),
+    plate: k_kind(PLASTER, grey(3)),
     seat: k_kind(ROOFING, grey(12)),
     insert: k_kind(ROOFING, grey(10)),
     dash: k_kind(ROOFING, grey(11)),
@@ -1605,8 +1613,10 @@ pub fn sculpt_coupe(buf: &mut FineBuf) -> usize {
     let intake_zone = |y_m: f64, u: f64, b: f64| -> bool {
         y_m > 0.2 && y_m < 0.34 && u > b * 0.62 && u < b * 0.88
     };
-    let tail_zone = |y_m: f64, u: f64, b: f64| -> bool { y_m > 0.66 && y_m < 0.705 && u < b * 0.97 };
-    let plate_zone = |y_m: f64, u: f64| -> bool { y_m > 0.4 && y_m < 0.52 && u < 0.26 };
+    let (tail_low, tail_high, tail_eye_y, tail_eye_q) = (0.595, 0.745, 0.675, 0.79);
+    let tail_zone = |y_m: f64, u: f64, b: f64| -> bool { y_m > tail_low && y_m < tail_high && u > b * 0.62 && u < b * 0.975 };
+    let plate_zone = |y_m: f64, u: f64| -> bool { y_m > 0.39 && y_m < 0.51 && u < 0.26 };
+    let valance_top = 0.34;
     let diffuser_zone = |y_m: f64, u: f64, b: f64| -> bool { y_m < 0.3 && u < b * 0.78 };
     let strake = |u: f64| -> bool {
         [0.08, 0.24, 0.4, 0.56].iter().any(|&c| (u - c).abs() < 0.013)
@@ -1765,10 +1775,11 @@ pub fn sculpt_coupe(buf: &mut FineBuf) -> usize {
         ((x_m - mx) / 0.075).powi(2) + ((y_m - my) / 0.045).powi(2) + ((u - mu_c) / 0.065).powi(2) <= 1.0
             || ((x_m - mx - 0.02).abs() < 0.014 && (y_m - (my - 0.035)).abs() < 0.014 && u > mu_c - 0.11 && u < mu_c)
     });
-    let pipe_u = b_back * 0.6;
-    let pipe_y = 0.235;
+    let pipe_u = b_back * 0.7;
+    let pipe_y = 0.24;
+    let pipe_r = 0.06;
     add(0.0, 0.25, pipe_y - 0.05, pipe_y + 0.05, &|x_m, y_m, u| {
-        x_m > back_fn(y_m, u) - 0.035 && x_m < back_fn(y_m, u) + 0.12 && (y_m - pipe_y).hypot(u - pipe_u) < 0.044
+        x_m > back_fn(y_m, u) - 0.025 && x_m < back_fn(y_m, u) + 0.12 && (y_m - pipe_y).hypot(u - pipe_u) < pipe_r
     });
 
     // 2. Two-cell skin.
@@ -1799,10 +1810,12 @@ pub fn sculpt_coupe(buf: &mut FineBuf) -> usize {
         let b = bs_x[x];
         if added {
             if y_m < 0.21 { return COUPE_K.carbon; }
-            if (y_m - pipe_y).hypot(u - pipe_u) < 0.05 && x_m < 0.3 {
-                return if (y_m - pipe_y).hypot(u - pipe_u) < 0.028 { COUPE_K.liner } else { COUPE_K.chrome };
+            if (y_m - pipe_y).hypot(u - pipe_u) < pipe_r + 0.006 && x_m < 0.3 {
+                return if (y_m - pipe_y).hypot(u - pipe_u) < pipe_r - 0.025 { COUPE_K.liner } else { COUPE_K.chrome };
             }
-            if x_m < 0.15 { return COUPE_K.carbon; }
+            if x_m < 0.15 {
+                return if y_m < deck_y + 0.01 { COUPE_K.gloss } else if u < 0.1 { COUPE_K.tail } else { paint };
+            }
             let cap = ((x_m - mx) / 0.075).powi(2) + ((y_m - my) / 0.045).powi(2) + ((u - mu_c) / 0.065).powi(2) <= 1.0;
             return if !cap { COUPE_K.gloss } else if x_m < mx - 0.045 { COUPE_K.gloss } else { paint };
         }
@@ -1832,20 +1845,25 @@ pub fn sculpt_coupe(buf: &mut FineBuf) -> usize {
         }
         if x_m < back_fn(y_m, u) + 0.15 {
             if tail_zone(y_m, u, b_back) {
-                return if u > b_back * 0.14 && u < b_back * 0.28 { COUPE_K.reverse } else { COUPE_K.tail };
+                return if (y_m - tail_eye_y).hypot(u - b_back * tail_eye_q) < 0.06 { COUPE_K.tail } else { COUPE_K.reverse };
+            }
+            if (y_m - tail_eye_y).abs() < 0.025 && u < 0.24 {
+                return COUPE_K.chrome;
             }
             if plate_zone(y_m, u) {
-                return if u > 0.235 || y_m < 0.415 || y_m > 0.505 { COUPE_K.liner } else { COUPE_K.plate };
+                return if u > 0.235 || y_m < 0.405 || y_m > 0.495 { COUPE_K.liner } else { COUPE_K.plate };
             }
             if diffuser_zone(y_m, u, b_back) { return COUPE_K.carbon; }
+            if y_m < valance_top { return COUPE_K.carbon; }
         }
-        if x_m < 0.16 && y_m > 0.66 && y_m < 0.705 && u > b - 0.04 {
-            return COUPE_K.tail;
+        if x_m < 0.16 && y_m > tail_low && y_m < tail_high && u > b - 0.04 {
+            return COUPE_K.reverse;
         }
         let lower = y_m >= bots_x[x] && u <= side_fn(x_m, y_m) && y_m <= lower_top(x_m, u, b);
         if !lower && y_m > belt(x_m) - 0.01 && s > s_t - 0.012 && s < s_c + 0.01 {
             let (f_ahead, f_up, f_out) = facing_5(&solid, w, h, d, x, y, z);
             let g = glasshouse(x_m, y_m);
+            let frit = s > 0.118 && s < s_r - 0.006 && u < g - 0.045;
             if f_up + f_ahead.max(0.0) > f_out * 1.1 {
                 if s > s_h - 0.004 {
                     return if y_m < cowl_y + 0.025 || u > g - 0.04 { COUPE_K.gloss } else { COUPE_K.screen };
@@ -1853,10 +1871,13 @@ pub fn sculpt_coupe(buf: &mut FineBuf) -> usize {
                 if s < s_r - 0.01 && s > 0.13 && s < 0.315 && u < g - 0.07 {
                     return COUPE_K.glass;
                 }
-                return paint;
+                return if frit { COUPE_K.gloss } else { paint };
             }
             if side_glass(x_m, y_m) {
                 return COUPE_K.glass;
+            }
+            if frit {
+                return COUPE_K.gloss;
             }
             return if s > screen_at(y_m) - 0.045 / len || (s > 0.395 && s < 0.421 && y_m > belt(x_m) + 0.03 && y_m < roof_fn(s) - 0.04) {
                 COUPE_K.gloss
@@ -1872,6 +1893,7 @@ pub fn sculpt_coupe(buf: &mut FineBuf) -> usize {
 
     buf.cells.clear();
     buf.cells.resize(n, 0);
+    let out_air = &buf.out_air;
     let kinds = &mut buf.cells;
     for y in 0..h {
         for z in 0..d {
@@ -1914,8 +1936,16 @@ pub fn sculpt_coupe(buf: &mut FineBuf) -> usize {
                         }
                     }
                 }
+                // Inside, what faces the cabin is its dark liner, not the paint (#255): through the glass, a roof's
+                // painted underside read as pink streaks over the driver's head.
+                let cabin = |j: usize| depth[j] == 0 && out_air[j] == 0;
+                let faces_cabin = (x > 0 && cabin(i - 1)) || (x + 1 < w && cabin(i + 1))
+                    || (z > 0 && cabin(i - w)) || (z + 1 < d && cabin(i + w))
+                    || (y > 0 && cabin(i - w * d)) || (y + 1 < h && cabin(i + w * d));
                 kinds[i] = if glass != 0 {
                     glass
+                } else if faces_cabin {
+                    COUPE_K.liner
                 } else if first != 0 {
                     first
                 } else {

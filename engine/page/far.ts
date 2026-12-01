@@ -427,6 +427,47 @@ type Rec = { path: string; bytes: number; sha256: string }
 /** A partial or legacy pack may draw faces over the cells without owning the surrounding ground. */
 export const grounded = (listing: Listing): Set<string> => new Set(listing.ground ?? [])
 
+/** Conservative face-count reservation for a listed band record: 3x for finer bands (`band > 0`) to leave headroom, 1x for coarse/cut (#255). */
+export const farBandReserve = (band: number, bytes: number): number => (band > 0 ? (bytes * 3) / 20 : bytes / 20)
+
+/**
+ * Pure admission & `whole` gate for `far.ts` (#255):
+ * - S1: uses the same `farBandReserve` for both finer-band admission and `canFitFiner` so `whole` never hangs waiting
+ *   for a finer band the fetch gate refuses.
+ * - S2: unseen band-0 prefetches (`band === 0 && !seen`) are gated against `budget` so they never fight the
+ *   `held > budget * 1.15` unseen band-0 trim in a drop/refetch loop after `left()`.
+ */
+export function planFarFetches<T extends { band: number; seen: number; bytes: number }>(
+  want: readonly T[],
+  held: number,
+  comingFaces: number,
+  comingCount: number,
+  budget: number,
+  seenMissingBase: boolean,
+  seenComing: boolean,
+  minMissingFiner: number,
+  maxComing = 6,
+): { admit: T[]; reserved: number; startedSeen: boolean; canFitFiner: boolean; whole: boolean } {
+  let reserved = held + comingFaces
+  let coming = comingCount
+  let startedSeen = false
+  const admit: T[] = []
+  for (const w of want) {
+    if (coming >= maxComing) break
+    const est = farBandReserve(w.band, w.bytes)
+    if (w.band > 0 || (w.band === 0 && !w.seen)) {
+      if (reserved >= budget || reserved + est > budget) continue
+    }
+    if (w.band >= 0) reserved += est
+    coming++
+    if (w.seen) startedSeen = true
+    admit.push(w)
+  }
+  const canFitFiner = minMissingFiner < Infinity && reserved < budget && reserved + minMissingFiner <= budget
+  const whole = !seenMissingBase && !seenComing && !startedSeen && !canFitFiner
+  return { admit, reserved, startedSeen, canFitFiner, whole }
+}
+
 interface Landing { eye: [number, number, number]; tiles: Record<string, Rec>; reach?: number; fov?: number; size?: [number, number]; yaw?: number; pitch?: number; heights?: number[] }
 interface Section { layer: string; pos: [number, number, number]; cell: number; c0: number[]; c2: number[]; uw: [number, number]; start: number; count: number; runs: { way: number; start: number; count: number; lods: number[] }[]; lo: number[]; hi: number[] }
 interface Head { sections: Section[]; styles: { storey: number; bay: number; wide: number; tall: number; glass: number[] }[]; sun: { vector: [number, number, number] } | null; grouped: boolean }
@@ -653,6 +694,44 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     return readPackedBytes(packUrl, relPath).then((bytes) => (bytes && (rec.bytes === undefined || bytes.byteLength === rec.bytes) ? bytes : null))
   }
 
+  // Pace GPU vertex/uniform uploads for unpacked .far tiles across frames by per-frame work budget so teleport/reset
+  // bursts never clump 60 ms into one Worker.onmessage while small coarse tiles still load in batches instead of
+  // stretching 340+ tiles across 5+ seconds at 1 tile/frame (#255).
+  let uploadGate: Promise<void> = Promise.resolve()
+  let uploadFrameStart = -1000
+  let uploadFrameMs = 0
+  let uploadFrameBytes = 0
+  const UPLOAD_BUDGET_MS = 3
+  const UPLOAD_BUDGET_BYTES = 1_500_000
+  const waitUploadFrame = () => new Promise<void>((done) => {
+    let settled = false
+    const finish = () => { if (!settled) { settled = true; done() } }
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(finish)
+    setTimeout(finish, 20)
+  })
+  const withUploadSlot = <T>(bytes: number, work: () => T): Promise<T> => {
+    const run = uploadGate.then(async () => {
+      const now = performance.now()
+      if (now - uploadFrameStart >= 12) {
+        uploadFrameStart = now
+        uploadFrameMs = 0
+        uploadFrameBytes = 0
+      } else if (uploadFrameMs >= UPLOAD_BUDGET_MS || (uploadFrameBytes > 0 && uploadFrameBytes + bytes > UPLOAD_BUDGET_BYTES)) {
+        await waitUploadFrame()
+        uploadFrameStart = performance.now()
+        uploadFrameMs = 0
+        uploadFrameBytes = 0
+      }
+      const t0 = performance.now()
+      const res = work()
+      uploadFrameMs += performance.now() - t0
+      uploadFrameBytes += bytes
+      return res
+    })
+    uploadGate = run.then(() => {}, () => {})
+    return run
+  }
+
   const load = async (t: Tile, band: number) => {
     const rec = t.recs[band]!
     t.held[band] = 'coming'
@@ -665,34 +744,36 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       const raw = inPack ? inPack.slice().buffer : await answer!.arrayBuffer()
       const wireBytes = raw.byteLength
       const { head, faces } = await unpack(raw)
-      // The windows' styles from the first object that has them (a cut's are its bands').
-      if (!styled && head.styles?.length) {
-        const s = new Float32Array(16 * 8)
-        for (const [k, st] of head.styles.slice(0, 16).entries()) s.set([st.storey, st.bay, st.wide, st.tall, ...st.glass.map((c) => (c / 255) ** 2.2), 0], k * 8)
-        device.queue.writeBuffer(windows, 0, s)
-        styled = true
-      }
-      if (head.sun && !sunBaked) sunBaked = head.sun.vector
-      const buffer = device.createBuffer({ label: `far ${t.key}/${band}`, size: Math.max(20, faces.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-      device.queue.writeBuffer(buffer, 0, faces)
-      const sections = head.sections.map((s) => {
-        secF32[0] = s.pos[0] - anchor[0]; secF32[1] = s.pos[1] - anchor[1]; secF32[2] = s.pos[2] - anchor[2]; secF32[3] = s.cell
-        secU32[4] = 0
-        secF32[5] = s.uw?.[0] ?? 0; secF32[6] = s.uw?.[1] ?? 0
-        secU32[7] = s.layer === 'hero' ? 1 : s.layer.includes('crown') ? 2 : 0
-        secF32[8] = s.c0[0]; secF32[9] = s.c0[1]; secF32[10] = s.c0[2]; secF32[11] = 0
-        secF32[12] = s.c2[0]; secF32[13] = s.c2[1]; secF32[14] = s.c2[2]; secF32[15] = 0
-        const slot = allocBlock(secBytes)
-        // The tile's box is what its faces fill, once any are here (a face may reach past its tile).
-        if (!t.bounded) { t.lo = [...s.lo]; t.hi = [...s.hi]; t.bounded = true }
-        for (let a = 0; a < 3; a++) { t.lo[a] = Math.min(t.lo[a], s.lo[a]); t.hi[a] = Math.max(t.hi[a], s.hi[a]) }
-        return { s, slot, mid: [0, 1, 2].map((a) => (s.lo[a] + s.hi[a]) / 2) }
+      await withUploadSlot(faces.byteLength, () => {
+        // The windows' styles from the first object that has them (a cut's are its bands').
+        if (!styled && head.styles?.length) {
+          const s = new Float32Array(16 * 8)
+          for (const [k, st] of head.styles.slice(0, 16).entries()) s.set([st.storey, st.bay, st.wide, st.tall, ...st.glass.map((c) => (c / 255) ** 2.2), 0], k * 8)
+          device.queue.writeBuffer(windows, 0, s)
+          styled = true
+        }
+        if (head.sun && !sunBaked) sunBaked = head.sun.vector
+        const buffer = device.createBuffer({ label: `far ${t.key}/${band}`, size: Math.max(20, faces.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+        device.queue.writeBuffer(buffer, 0, faces)
+        const sections = head.sections.map((s) => {
+          secF32[0] = s.pos[0] - anchor[0]; secF32[1] = s.pos[1] - anchor[1]; secF32[2] = s.pos[2] - anchor[2]; secF32[3] = s.cell
+          secU32[4] = 0
+          secF32[5] = s.uw?.[0] ?? 0; secF32[6] = s.uw?.[1] ?? 0
+          secU32[7] = s.layer === 'hero' ? 1 : s.layer.includes('crown') ? 2 : 0
+          secF32[8] = s.c0[0]; secF32[9] = s.c0[1]; secF32[10] = s.c0[2]; secF32[11] = 0
+          secF32[12] = s.c2[0]; secF32[13] = s.c2[1]; secF32[14] = s.c2[2]; secF32[15] = 0
+          const slot = allocBlock(secBytes)
+          // The tile's box is what its faces fill, once any are here (a face may reach past its tile).
+          if (!t.bounded) { t.lo = [...s.lo]; t.hi = [...s.hi]; t.bounded = true }
+          for (let a = 0; a < 3; a++) { t.lo[a] = Math.min(t.lo[a], s.lo[a]); t.hi[a] = Math.max(t.hi[a], s.hi[a]) }
+          return { s, slot, mid: [0, 1, 2].map((a) => (s.lo[a] + s.hi[a]) / 2) }
+        })
+        t.held[band] = { band, buffer, bytes: faces.byteLength, sections, used: frame }
+        stats.fetched++
+        t.fails[band] = 0
+        if (failedGround.has(t.key) && t.fails.every((f) => f === 0)) failedGround.delete(t.key)
+        stats.fetchedBytes += wireBytes
       })
-      t.held[band] = { band, buffer, bytes: faces.byteLength, sections, used: frame }
-      stats.fetched++
-      t.fails[band] = 0
-      if (failedGround.has(t.key) && t.fails.every((f) => f === 0)) failedGround.delete(t.key)
-      stats.fetchedBytes += wireBytes
     } catch (e) {
       // A listed object that does not come is a load error (release.md): said, left out, and tried again later.
       stats.failed++
@@ -907,11 +988,11 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     const shaded = sunBaked && march.sun.s ? sunBaked[0] * march.sun.s[0] + sunBaked[1] * march.sun.s[1] + sunBaked[2] * march.sun.s[2] > 0.999 : false
     const there = !!landing && Math.hypot(ex - landing.eye[0], ey - landing.eye[1], ez - landing.eye[2]) < LANDED
     const exact = there && !!cutLook && sz[1] <= cutTall && view.tanHalf <= cutTan.y && view.tanHalf * aspect <= cutTan.x && Math.hypot(ex - landing!.eye[0], ey - landing!.eye[1], ez - landing!.eye[2]) < 10 && view.forward[0] * cutLook[0] + view.forward[1] * cutLook[1] + view.forward[2] * cutLook[2] > 0.99999
-    const want: { t: Tile; band: number; d: number; seen: number }[] = []
+    const want: { t: Tile; band: number; d: number; seen: number; bytes: number }[] = []
     cover.fill(0)
-    whole = true
     let short = false
-    let held = 0, heldBytes = 0
+    let held = 0, heldBytes = 0, comingFaces = 0
+    let seenMissingBase = false, seenComing = false, minMissingFiner = Infinity
     /** Whether a tile draws the landing's cut, which holds no face nearer than the reach it was cut for. */
     let onCut = false
     const furthCells = FURTHEST * 10
@@ -931,12 +1012,23 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
         const dDetail = d * detailOver10
         for (let k = 0; k < C; k++) needBuf[k] = k === 0 || dDetail < bands[k - 1] * focal
       }
-      let all = true, bandHeld = false, anyHeld = false
+      let all = true, baseAll = true, tileComing = false, tileMinFiner = Infinity, bandHeld = false, anyHeld = false
       for (let k = 0; k < C; k++) {
         const h = t.held[k]
+        if (h === 'coming') comingFaces += (t.recs[k]?.bytes ?? 0) / 20
         if (h && h !== 'coming') anyHeld = true
         if (!t.listed[k]) continue
-        if (needBuf[k] && (h === null || h === 'coming')) all = false
+        if (needBuf[k]) {
+          if (h === 'coming') { all = false; tileComing = true; if (k === 0) baseAll = false }
+          else if (h === null) {
+            all = false
+            if (k === 0) baseAll = false
+            else if (nowPerf >= t.retry[k]) {
+              const est = farBandReserve(k, t.recs[k]?.bytes ?? 0)
+              if (est < tileMinFiner) tileMinFiner = est
+            }
+          }
+        }
         if (h && h !== 'coming') {
           held += h.bytes / 20; heldBytes += h.bytes
           if (needBuf[k]) { h.used = frame; bandHeld = true }
@@ -947,6 +1039,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       const cut = t.held[C]
       if (((all && !exact) || !there) && cut && cut !== 'coming') { drop(cut); t.held[C] = null }
       const cutNow = t.held[C]
+      if (cutNow === 'coming') comingFaces += (t.recs[C]?.bytes ?? 0) / 20
       if (cutNow && cutNow !== 'coming') anyHeld = true
       t.anyHeld = anyHeld
       const cutHeld = (!all || exact) && there && !!cutNow && cutNow !== 'coming'
@@ -961,11 +1054,15 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       for (let k = 0; k <= C; k++) {
         const h = t.held[k]
         if (!fetchBuf[k] || !t.listed[k] || (h !== null && h !== 'coming')) continue
-        if (h === null && nowPerf >= t.retry[k]) want.push({ t, band: k === C ? -1 : k, d, seen })
+        if (h === null && nowPerf >= t.retry[k]) want.push({ t, band: k === C ? -1 : k, d, seen, bytes: t.recs[k]?.bytes ?? 0 })
         if (k === C && first && (h === 'coming' || !t.fails[k])) short = true
       }
       const hidden = exact && !t.listed[C]
-      if (!all && !(exact && cutHeld) && !hidden && seenBool) whole = false
+      if (!all && !(exact && cutHeld) && !hidden && seenBool) {
+        if (!baseAll) seenMissingBase = true
+        if (tileComing) seenComing = true
+        if (tileMinFiner < minMissingFiner) minMissingFiner = tileMinFiner
+      }
       const replaces = (all && bandHeld) || (exact && (cutHeld || hidden))
       if (replaces && d < furthCells && !changed.has(t.key) && owned.has(t.key)) {
         const bx = t.x - mapX, bz = t.z - mapZ
@@ -977,12 +1074,12 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     stats.held = held; stats.heldBytes = heldBytes
     // What the view holds before what it does not; in it the cut, then the coarse band before the finer, the biggest on the screen first.
     want.sort((a, b) => Number(!a.seen) - Number(!b.seen) || (a.seen && b.seen ? a.band - b.band || b.seen - a.seen : 0) || a.d - b.d || a.band - b.band)
-    for (const w of want) {
-      if (stats.coming >= 6) break
-      if (w.band > 0 && held >= BUDGET) continue
-      void load(w.t, w.band < 0 ? C : w.band)
-    }
-    // Over the budget: drop stale bands first, then finest out-of-view / furthest bands so phone/tablet stay within tier VRAM (#83).
+    const plan = planFarFetches(want, held, comingFaces, stats.coming, BUDGET, seenMissingBase, seenComing, minMissingFiner)
+    for (const w of plan.admit) void load(w.t, w.band < 0 ? C : w.band)
+    // Whole once every visible tile has its cut (if exact) or its coarse band plus every finer band that fits within BUDGET.
+    whole = plan.whole
+    // Over the budget: drop stale bands first, then finest out-of-view / furthest bands, then furthest out-of-view band 0
+    // so phone/tablet stay within tier VRAM and CPU unpack buffers never spike (#83, #255).
     if (held > BUDGET) {
       const loose = tiles.flatMap((t) => t.held.map((h, k) => ({ t, h, k }))).filter((e) => e.k < C && e.h && e.h !== 'coming' && e.h.used < frame - 120) as { t: Tile; h: Held; k: number }[]
       loose.sort((a, b) => a.h.used - b.h.used || b.k - a.k)
@@ -993,7 +1090,15 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
           return t.held.map((h, k) => ({ t, h, k, d, vis }))
         }).filter((e) => e.k > 0 && e.k < C && e.h && e.h !== 'coming') as { t: Tile; h: Held; k: number; d: number; vis: number }[]
         finer.sort((a, b) => a.vis - b.vis || b.k - a.k || b.d - a.d)
-        for (const e of finer) { if (held <= BUDGET) break; drop(e.h); e.t.held[e.k] = null; held -= e.h.bytes / 20; heldBytes -= e.h.bytes }
+        for (const e of finer) { if (held <= BUDGET * 0.95) break; drop(e.h); e.t.held[e.k] = null; held -= e.h.bytes / 20; heldBytes -= e.h.bytes }
+      }
+      if (held > BUDGET * 1.15) {
+        const coarse = tiles.flatMap((t) => {
+          const d = t.lastD, vis = t.lastSeen > 0 ? 1 : 0
+          return t.held.map((h, k) => ({ t, h, k, d, vis }))
+        }).filter((e) => e.k === 0 && e.vis === 0 && e.h && e.h !== 'coming') as { t: Tile; h: Held; k: number; d: number; vis: number }[]
+        coarse.sort((a, b) => b.d - a.d || a.h.used - b.h.used)
+        for (const e of coarse) { if (held <= BUDGET) break; drop(e.h); e.t.held[e.k] = null; held -= e.h.bytes / 20; heldBytes -= e.h.bytes }
       }
     }
     stats.held = held; stats.heldBytes = heldBytes

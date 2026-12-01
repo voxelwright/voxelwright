@@ -3,6 +3,7 @@
 // supports a 1:1 custom override registry (ready for real-life photo/video interior blueprints),
 // populates NPC workers, diners/shoppers & queued delivery drivers, and powers supermarket aisle shopping!
 import type { Target } from '../probe/gpu.ts'
+import { DEVICE } from './bay.ts'
 import type { Hud, Project } from './hud.ts'
 import type { Input } from './input.ts'
 import { LIGHT_EXTRA, type LocalLightSink } from './lights.ts'
@@ -227,12 +228,13 @@ const INTERIOR_HUD_STYLE = /* css */ `
   top: max(18px, calc(env(safe-area-inset-top, 0px) + 14px));
   left: max(18px, calc(env(safe-area-inset-left, 0px) + 14px));
   z-index: 12;
-  width: min(276px, calc(100vw - 36px));
+  width: min(246px, calc(100vw - 36px));
   pointer-events: auto;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "IBM Plex Sans", system-ui, sans-serif;
   color: #f3f6fb;
   user-select: none;
   -webkit-user-select: none;
+  transition: top 0.18s ease-out;
 }
 [data-panel="store-checklist"][hidden],
 html.first [data-panel="store-checklist"],
@@ -244,16 +246,34 @@ html.choosing [data-panel="store-checklist"] { display: none !important; }
 }
 @media (pointer: coarse) {
   [data-panel="store-checklist"] {
-    top: calc(env(safe-area-inset-top, 0px) + 96px);
+    top: calc(env(safe-area-inset-top, 0px) + 128px);
     left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px));
     width: min(232px, calc(100vw - 28px));
   }
   html.phone-open [data-panel="store-checklist"] { display: none !important; }
 }
+@media (pointer: coarse) and (orientation: portrait) {
+  [data-panel="store-checklist"] {
+    top: auto;
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 76px);
+    left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px));
+    width: min(264px, calc(100vw - 28px));
+  }
+  html:has(#notices p) [data-panel="store-checklist"] {
+    top: auto;
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 88px);
+  }
+}
 @media (pointer: coarse) and (orientation: landscape) {
   [data-panel="store-checklist"] {
-    top: calc(env(safe-area-inset-top, 0px) + 98px);
-    width: min(216px, 34vw);
+    top: auto;
+    left: auto;
+    right: max(14px, calc(env(safe-area-inset-right, 0px) + 14px));
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
+    width: min(242px, 30vw);
+  }
+  html:has(#notices p) [data-panel="store-checklist"] {
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 72px);
   }
 }
 .sc-card {
@@ -383,6 +403,7 @@ html.choosing [data-panel="store-markers"] { display: none !important; }
 }
 @media (pointer: coarse) {
   .sm-pin.near { min-height: 44px; padding: 8px 15px 8px 10px; }
+  .sm-pin.near .sm-key { display: none; }
 }
 .sm-key {
   display: inline-flex;
@@ -517,7 +538,7 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
   } else if (cat === 'bar') {
     archetype = 'sf_neighborhood_tavern'
     floor = 'wood'
-    wallKind = k(BRICK, hue(0, 7))
+    wallKind = k(BRICK, hue(1, 6))
     wainscotKind = k(WOOD, hue(2, 8))
     floorKindA = k(WOOD, hue(2, 8))
     floorKindB = k(WOOD, hue(1, 9))
@@ -721,12 +742,13 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
         seed: seed + 100 + s * 17,
       })
     }
+    const driverLeadZ = Math.min(3.8, aisleZ - 1.60 - 0.45)
     for (let d = 0; d < Math.min(2, driverQueueCount); d++) {
       npcs.push({
         id: `driver-mkt-${d}`,
         role: 'delivery_driver',
         x: Math.max(1.4, Math.min(widthM - 1.4, pickupPoint[0] + (mirror ? -0.15 : 0.15) * d)),
-        z: 2.35 + d * 0.95,
+        z: Math.max(1.8, driverLeadZ - d * 0.85),
         yaw: mirror ? Math.PI * 0.5 : -Math.PI * 0.5,
         seed: seed + 300 + d * 29,
         label: 'Courier',
@@ -736,7 +758,7 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
   } else {
     // ── Non-Cookie-Cutter Restaurant / Pizzeria / Diner / Cafe / Bakery / Gelato Layout ──
     // Leave a full walkable kitchen aisle behind the counter (deeper for the 1.9 m wood-fired pizza oven).
-    const counterZ = cat === 'pizza' ? depthM - 3.35 : depthM - 2.65
+    const counterZ = cat === 'pizza' ? Math.max(5.8, depthM - 3.20) : Math.max(5.6, depthM - 2.60)
     const counterKind: ModuleKind =
       cat === 'coffee' ? 'espresso_bar'
       : cat === 'burger' ? 'counter_steel'
@@ -744,16 +766,19 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
       : cat === 'bakery' ? 'bakery_case'
       : cat === 'ice_cream' ? 'ice_cream_case'
       : variant === 0 ? 'counter_wood' : 'counter_marble'
-
-    modules.push({ id: 'main-counter', kind: counterKind, x: mx(widthM * 0.42), z: counterZ, yaw: 0 })
-    // Dedicated DoorSmash pickup rack beside the main counter
-    const shelfX = mx(widthM - 1.65)
+    const counterHalfX = counterKind === 'bakery_case' || counterKind === 'ice_cream_case' ? 1.10 : counterKind === 'espresso_bar' ? 1.20 : 1.30
+    // Dedicated DoorSmash pickup rack beside the main counter (pulled inward so signage stays inside desktop/mobile frame).
+    // Keep main-counter clear of pickup-rack (halfX 0.80) in narrow rooms too.
+    const shelfXRaw = Math.min(widthM - 2.15, widthM * 0.73)
+    const counterXRaw = Math.min(widthM * 0.50, shelfXRaw - counterHalfX - 0.80 - 0.18)
+    const shelfX = mx(shelfXRaw)
+    modules.push({ id: 'main-counter', kind: counterKind, x: mx(counterXRaw), z: counterZ, yaw: 0 })
     modules.push({ id: 'pickup-rack', kind: 'pickup_shelf', x: shelfX, z: counterZ - 0.1, yaw: 0 })
-    pickupPoint = [shelfX, counterZ - 1.35]
+    pickupPoint = [shelfX, counterZ - 1.25]
 
-    // Signature kitchen centerpiece behind the counter!
+    // Signature kitchen centerpiece behind the counter (pulled inward so oven/chef remain framed cleanly)!
     if (cat === 'pizza') {
-      modules.push({ id: 'hero-oven', kind: 'pizza_oven', x: mx(widthM * 0.34), z: depthM - 1.10, yaw: 0 })
+      modules.push({ id: 'hero-oven', kind: 'pizza_oven', x: mx(Math.max(2.20, widthM * 0.31)), z: depthM - 1.05, yaw: 0 })
       modules.push({ id: 'wine-wall', kind: 'wine_rack', x: mx(widthM - 1.2), z: depthM - 0.55, yaw: 0 })
     } else if (cat === 'coffee' || cat === 'bakery') {
       modules.push({ id: 'back-case', kind: cat === 'coffee' ? 'bakery_case' : 'espresso_bar', x: mx(widthM * 0.72), z: depthM - 0.90, yaw: 0 })
@@ -768,7 +793,7 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
     const seatWallX = mx(1.35)
     if (cat === 'burger' || cat === 'pizza' || variant === 1) {
       for (let b = 0; b < 2; b++) {
-        const bz = 3.2 + b * 2.55
+        const bz = 4.1 + b * 2.55
         if (bz < counterZ - 1.8) {
           modules.push({ id: `booth-${b}`, kind: boothKind, x: seatWallX, z: bz, yaw: 0 })
           npcs.push({
@@ -783,7 +808,7 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
       }
     } else {
       for (let t = 0; t < 2; t++) {
-        const tz = 3.0 + t * 2.4
+        const tz = 3.6 + t * 2.4
         if (tz < counterZ - 1.8) {
           modules.push({ id: `bistro-${t}`, kind: 'table_bistro', x: mx(1.85), z: tz, yaw: 0 })
           npcs.push({
@@ -802,23 +827,25 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
       modules.push({ id: 'window-bar', kind: 'stool_bar', x: mx(widthM - 2.0), z: 1.3, yaw: 0 })
     }
 
-    // Hanging overhead lighting fixtures (lanterns for ramen/noodle/taco spots, industrial pendants elsewhere)
+    // Hanging overhead lighting fixtures mounted flush against ceiling underside, wide of center signage
     const lampKind: ModuleKind = archetype === 'noodle_ramen_house' ? 'lantern_cluster' : 'pendant_lamp'
-    for (const lx of [widthM * 0.30, widthM * 0.68]) {
-      modules.push({ id: `lamp-${lx.toFixed(1)}`, kind: lampKind, x: lx, y: heightM - 1.05, z: depthM * 0.45, yaw: 0 })
+    const lampH = lampKind === 'lantern_cluster' ? 0.68 : 0.62
+    const lampZ = Math.max(1.4, counterZ - 1.5)
+    for (const lx of [widthM * 0.14, widthM * 0.86]) {
+      modules.push({ id: `lamp-${lx.toFixed(1)}`, kind: lampKind, x: lx, y: heightM - 0.1 - lampH, z: lampZ, yaw: 0 })
     }
 
-    // Crisp 3D Menu Board + DoorSmash Pickup Sign
+    // Crisp 3D Menu Board + DoorSmash Pickup Sign cleanly separated vertically
     signs.push({
       id: 'menu-board',
       title: place.name.toUpperCase(),
       subtitle: cat === 'pizza' ? 'WOOD-FIRED PIES · SLICES' : cat === 'burger' ? 'SMASHBURGERS · FRIES · SHAKES' : cat === 'coffee' ? 'ESPRESSO · POUR OVER · PASTRIES' : 'FRESH KITCHEN · ORDER HERE',
       category: cat,
-      x: mx(widthM * 0.42),
-      y: heightM - 1.02,
+      x: mx(widthM * 0.50),
+      y: heightM - 0.56,
       z: depthM - 0.34,
-      widthM: Math.min(4.4, widthM * 0.52),
-      heightM: 0.96,
+      widthM: Math.min(4.0, widthM * 0.46),
+      heightM: 0.84,
       yaw: 0,
       style,
     })
@@ -828,34 +855,35 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
       subtitle: 'MOBILE ORDERS',
       category: cat,
       x: shelfX,
-      y: 2.68,
-      z: counterZ - 0.15,
-      widthM: 1.95,
-      heightM: 0.54,
+      y: 2.04,
+      // On the rack's front face (the rack is 0.65 m deep about counterZ - 0.10, up to 2.04 m): in its own plane its shelves cut the lettering (#255).
+      z: counterZ - 0.10 - 0.325 - 0.03,
+      widthM: 1.48,
+      heightM: 0.36,
       yaw: 0,
       style: { bg: '#c81928', ink: '#ffffff', accent: '#ffd166', trim: '#7a0d16', font: 'bold', glow: true },
     })
 
     // NPC Workers behind the counter (yaw 0 faces -z toward customers at the entrance)
-    npcs.push({ id: 'worker-main', role: 'worker', x: mx(widthM * 0.42), z: counterZ + 0.80, yaw: 0, seed: seed + 9, label: 'Staff', apronColor: style.bg })
+    npcs.push({ id: 'worker-main', role: 'worker', x: mx(counterXRaw), z: counterZ + 0.80, yaw: 0, seed: seed + 9, label: 'Staff', apronColor: style.bg })
     if (widthM >= 8.2) {
-      npcs.push({ id: 'worker-cook', role: 'worker', x: mx(widthM * 0.28), z: counterZ + 0.86, yaw: 0, seed: seed + 17, label: 'Chef', apronColor: '#f3f4f6' })
+      npcs.push({ id: 'worker-cook', role: 'worker', x: mx(Math.max(2.60, widthM * 0.35)), z: counterZ + 0.86, yaw: 0, seed: seed + 17, label: 'Chef', apronColor: '#f3f4f6' })
     }
 
-    // Line of waiting NPC delivery drivers holding phones beside the pickup rack (staggered so labels stay crisp!)
-    const qCount = Math.max(1, Math.min(4, driverQueueCount))
-    for (let d = 0; d < qCount; d++) {
-      const qx = Math.max(1.2, Math.min(widthM - 1.2, shelfX + (mirror ? 0.55 : -0.55) + (d % 2 === 0 ? 0.35 : -0.35)))
-      const qz = Math.max(2.3, counterZ - 1.35 - d * 0.95)
+    // Waiting NPC delivery driver standing beside the rack (never blocking the rack shelves or under the desktop minimap)
+    if (driverQueueCount > 0) {
+      const sideSign = shelfX >= widthM * 0.5 ? 1 : -1
+      const qx = Math.max(0.95, Math.min(widthM - 0.95, shelfX + sideSign * 1.15))
+      const qz = Math.min(depthM - 1.2, counterZ + (shelfX < widthM * 0.5 && qx < 2.2 ? 0.25 : 0.15))
       npcs.push({
-        id: `queue-driver-${d}`,
+        id: 'queue-driver-0',
         role: 'delivery_driver',
         x: qx,
         z: qz,
-        yaw: Math.PI,
-        seed: seed + 200 + d * 31,
-        label: d === 0 ? 'Driver' : undefined,
-        packColor: d % 3 === 0 ? '#e63946' : d % 3 === 1 ? '#f59e0b' : '#2ec4b6',
+        yaw: sideSign > 0 ? -Math.PI * 0.5 : Math.PI * 0.5,
+        seed: seed + 200,
+        label: 'Driver',
+        packColor: '#e63946',
       })
     }
   }
@@ -909,14 +937,23 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
 
   const overrides = new Map<string, InteriorBlueprint>()
   let signsPass: StorefrontSigns | null = null
+  let signsOpening: Promise<void> | null = null
   let pendingSigns: SignSpec[] | null = null
-  void createStorefrontSigns(opts.device, opts.format).then((sp) => {
-    signsPass = sp
-    if (pendingSigns) {
-      sp.sync(pendingSigns)
-      pendingSigns = null
-    }
-  }).catch(() => {})
+  const ensureSignsPass = () => {
+    if (signsPass || signsOpening) return
+    signsOpening = createStorefrontSigns(opts.device, opts.format).then((sp) => {
+      signsOpening = null
+      if (!active && DEVICE === 'phone') {
+        sp.destroy()
+        return
+      }
+      signsPass = sp
+      if (pendingSigns) {
+        sp.sync(pendingSigns)
+        pendingSigns = null
+      }
+    }).catch(() => { signsOpening = null })
+  }
   const moduleKit = getInteriorModuleKit()
 
   let active = false
@@ -1015,7 +1052,12 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     if (cartPiece) { cartPiece.destroy(); cartPiece = null }
     cartItemsShown = -1
     pendingSigns = null
-    signsPass?.clear()
+    if (DEVICE === 'phone' && signsPass) {
+      signsPass.destroy()
+      signsPass = null
+    } else {
+      signsPass?.clear()
+    }
     colliders = []
   }
 
@@ -1059,7 +1101,8 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
         wantedBeacons.set('checkout', { at: [bp.pickupPoint[0], 1.75, bp.pickupPoint[1]], tone: 'emerald' })
       }
     } else if (pk && pk.ready) {
-      wantedBeacons.set('pickup', { at: [bp.pickupPoint[0], 1.85, bp.pickupPoint[1] + 0.45], tone: 'emerald' })
+      // At chest height before the rack, under its banner (from 1.86 m): at 1.85 its 0.48 m diamond floated over the lettering (#255).
+      wantedBeacons.set('pickup', { at: [bp.pickupPoint[0], 1.05, bp.pickupPoint[1] + 0.45], tone: 'emerald' })
     }
 
     // Remove stale beacons
@@ -1102,7 +1145,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
       }
     })
     if (signsPass) signsPass.sync(signSpecs)
-    else pendingSigns = signSpecs
+    else { pendingSigns = signSpecs; ensureSignsPass() }
   }
 
   const renderChecklistHud = () => {
@@ -1174,9 +1217,11 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
         listEl.append(row)
       }
       const foot = card.querySelector('.sc-foot')!
+      const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
+      const chkDistM = Math.max(1, Math.round(chkDist))
       foot.textContent = allDone
-        ? `→ Head to Checkout Lane (${Math.max(1, Math.round(chkDist))} m) · Press E`
-        : 'Follow pink markers & store radar · Press E at shelf'
+        ? (touch ? (chkDist < 2.6 ? 'Tap checkout prompt' : `Walk to Checkout Lane (${chkDistM}\u00A0m)`) : `→ Head to Checkout Lane (${chkDistM}\u00A0m) · Press E`)
+        : (touch ? 'Walk to pink shelf markers to collect' : 'Follow pink markers · Press E at shelf')
       checklistPanel.replaceChildren(card)
       return
     }
@@ -1184,23 +1229,29 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     // Restaurant Pickup Status Card (clean 2-line HUD summary!)
     if (pk) {
       const ready = pk.ready
-      const d = Math.max(1, Math.round(Math.hypot(localX - bp.pickupPoint[0], localZ - bp.pickupPoint[1])))
+      const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
+      const distPk = Math.hypot(localX - bp.pickupPoint[0], localZ - bp.pickupPoint[1])
+      const d = Math.max(1, Math.round(distPk))
+      const m = pk.label.match(/^(.*?)\s*\((#[^)]+)\)$/)
+      const storeLabel = m ? m[1] : pk.label
+      const orderCode = m ? ` · ${m[2]}` : ''
       const card = document.createElement('div')
       card.className = `sc-card ${ready ? 'done' : ''}`
       card.innerHTML = `
         <div class="sc-head">
           <div class="sc-title-wrap">
-            <div class="sc-kicker">${ready ? 'ORDER READY' : 'KITCHEN PREPPING'}</div>
+            <div class="sc-kicker"></div>
             <div class="sc-store"></div>
           </div>
-          <span class="sc-count">${ready ? `${d} m` : `${Math.max(1, Math.ceil(pk.delayRemainingS ?? 5))}s`}</span>
+          <span class="sc-count">${ready ? `${d}\u00A0m` : `${Math.max(1, Math.ceil(pk.delayRemainingS ?? 5))}s`}</span>
         </div>
         <div class="sc-foot"></div>
       `
-      card.querySelector('.sc-store')!.textContent = pk.label
+      card.querySelector('.sc-kicker')!.textContent = `${ready ? 'ORDER READY' : 'KITCHEN PREPPING'}${orderCode}`
+      card.querySelector('.sc-store')!.textContent = storeLabel
       card.querySelector('.sc-foot')!.textContent = ready
-        ? 'Head to the DoorSmash Pickup Rack · Press E'
-        : `${pk.delayReason ?? 'Still prepping'} · Press E at counter to nudge`
+        ? (touch ? (distPk < 2.6 ? 'Tap pickup prompt at rack' : `Walk to DoorSmash Pickup Rack (${d}\u00A0m)`) : 'Head to the DoorSmash Pickup Rack · Press E')
+        : `${pk.delayReason ?? 'Still prepping'} · ${touch ? (distPk < 2.6 ? 'Tap counter prompt to nudge' : 'Walk to counter to nudge') : 'Press E at counter to nudge'}`
       checklistPanel.replaceChildren(card)
     }
   }
@@ -1239,6 +1290,8 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     renderChecklistHud()
   }
 
+  const isTouch = () => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
+
   const enter = (enterOpts: InteriorEnterOptions): InteriorBlueprint => {
     if (active) exit()
     const bp = blueprintFor(enterOpts.place, enterOpts.driverQueueCount ?? 2)
@@ -1246,10 +1299,13 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     currentPlace = enterOpts.place
     currentEnter = enterOpts
     active = true
+    if (typeof document !== 'undefined') document.documentElement.classList.toggle('in-interior', true)
+    const eng = (globalThis as { engine?: { me?: { on?: boolean; walk?: (on: boolean) => void } } }).engine
+    if (eng?.me && !eng.me.on && typeof eng.me.walk === 'function') eng.me.walk(true)
     roomOrigin = [Math.round(enterOpts.place.x * M), INTERIOR_ALT_CELLS, Math.round(enterOpts.place.z * M)]
     streetAnchor = [Math.round(enterOpts.returnPose.x * M), Math.round(enterOpts.returnPose.y * M), Math.round(enterOpts.returnPose.z * M)]
     localX = bp.exitPoint[0]
-    localZ = Math.min(bp.room.depthM - 1.5, bp.exitPoint[1] + 0.55)
+    localZ = Math.min(bp.room.depthM - 1.5, Math.max(0.75, bp.exitPoint[1] - 0.15))
     walkBob = 0
     buildScene(bp)
 
@@ -1278,7 +1334,9 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     })
     opts.onSfx?.('door')
     opts.onEnterChanged?.(true, enterOpts.place)
-    opts.hud.notice(`Entered ${bp.name} · walk with WASD · E to interact`, 3800)
+    if (!(isTouch() && (enterOpts.pickupOrder || enterOpts.shopping))) {
+      opts.hud.notice(isTouch() ? `Entered ${bp.name}` : `Entered ${bp.name} · WASD to walk · E to interact`, 2600)
+    }
     return bp
   }
 
@@ -1287,6 +1345,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     const ret = currentEnter?.returnPose
     const cb = currentEnter?.onExit
     active = false
+    if (typeof document !== 'undefined') document.documentElement.classList.toggle('in-interior', false)
     leaveInput?.()
     leaveInput = null
     clearScene()
@@ -1355,13 +1414,21 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     opts.pose.y = (roomOrigin[1] + (1.72 + bobY) * M) / M
     opts.pose.z = (roomOrigin[2] + localZ * M) / M
 
-    // Update rolling 3D shopping cart slightly ahead of the player in supermarkets!
+    // Park rolling 3D cart cleanly beside entrance aisle when just inside, and ahead-right when deep in aisles so bottom-center view stays clear.
     if (cartPiece) {
-      const fx = Math.sin(opts.pose.yaw), fz = -Math.cos(opts.pose.yaw)
-      const cx = Math.max(0.7, Math.min(currentBp.room.widthM - 0.7, localX + fx * 1.15))
-      const cz = Math.max(0.7, Math.min(currentBp.room.depthM - 0.7, localZ + fz * 1.15))
-      cartPiece.pos = toWorldCells(cx, 0.1, cz)
-      cartPiece.rot = yawQuat(-opts.pose.yaw + Math.PI * 0.5)
+      const enterDist = Math.hypot(localX - currentBp.exitPoint[0], localZ - (currentBp.exitPoint[1] + 0.55))
+      if (enterDist < 0.8) {
+        const parkX = Math.min(currentBp.room.widthM - 1.1, currentBp.exitPoint[0] + 1.45)
+        cartPiece.pos = toWorldCells(parkX, 0.1, currentBp.exitPoint[1] + 1.9)
+        cartPiece.rot = yawQuat(-Math.PI * 0.5)
+      } else {
+        const fx = Math.sin(opts.pose.yaw), fz = -Math.cos(opts.pose.yaw)
+        const rx = Math.cos(opts.pose.yaw), rz = Math.sin(opts.pose.yaw)
+        const cx = Math.max(0.7, Math.min(currentBp.room.widthM - 0.7, localX + fx * 1.65 + rx * 0.55))
+        const cz = Math.max(0.7, Math.min(currentBp.room.depthM - 0.7, localZ + fz * 1.65 + rz * 0.55))
+        cartPiece.pos = toWorldCells(cx, 0.1, cz)
+        cartPiece.rot = yawQuat(-opts.pose.yaw + Math.PI * 0.5)
+      }
     }
 
     // Periodically update live distances in the in-store HUD checklist while walking
@@ -1382,7 +1449,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     const distExit = Math.hypot(localX - currentBp.exitPoint[0], localZ - currentBp.exitPoint[1])
     if (distExit < 1.95) {
       wantKey = 'exit'
-      wantText = `E  Exit ${currentBp.name}`
+      wantText = `${isTouch() ? '' : 'E  '}Exit ${currentBp.name}`
       wantAt = toWorldCells(currentBp.exitPoint[0], 1.75, 0.45)
       wantAct = exit
     }
@@ -1405,7 +1472,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
           wantKey = `shop:${pending.id}`
           nearMarkerId = `item:${pending.id}`
           handledByMarker = true
-          wantText = `E  ${pending.name}${pending.price ? ` ($${pending.price})` : ''}`
+          wantText = `${isTouch() ? '' : 'E  '}${pending.name}${pending.price ? ` ($${pending.price})` : ''}`
           wantAt = toWorldCells(sAt[0], sAt[1], sAt[2])
           wantAct = () => {
             opts.onSfx?.('scan')
@@ -1427,13 +1494,15 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
             nearMarkerId = 'checkout'
             handledByMarker = true
           }
-          wantText = shopTask ? `E  Checkout & Load Cart (${pk.label})` : `E  Pick up ${pk.label}`
+          const keyPrefix = isTouch() ? '' : 'E  '
+          wantText = shopTask ? `${keyPrefix}Checkout & Load Cart (${pk.label})` : `${keyPrefix}Pick up ${pk.label}`
           wantAt = toWorldCells(currentBp.pickupPoint[0], 1.55, currentBp.pickupPoint[1] + 0.5)
           wantAct = pk.onPickup
         } else {
           const secs = Math.max(1, Math.ceil(pk.delayRemainingS ?? 5))
           wantKey = `pickup:${pk.orderId}:wait:${secs}`
-          wantText = `E  Ask staff (${pk.delayReason ?? 'Still prepping'} · ${secs}s)`
+          const keyPrefix = isTouch() ? '' : 'E  '
+          wantText = `${keyPrefix}Ask staff (${pk.delayReason ?? 'Still prepping'} · ${secs}s)`
           wantAt = toWorldCells(currentBp.pickupPoint[0], 1.55, currentBp.pickupPoint[1] + 0.5)
           wantAct = () => pk.onNudge?.()
         }
@@ -1518,7 +1587,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
       const d = Math.hypot(localX - bp.pickupPoint[0], localZ - bp.pickupPoint[1])
       targets.push({
         id: 'pickup',
-        worldAt: toWorldCells(bp.pickupPoint[0], 1.65, bp.pickupPoint[1] + 0.45),
+        worldAt: toWorldCells(bp.pickupPoint[0], 1.45, bp.pickupPoint[1] + 0.45),
         distM: d,
         label: 'Pickup Rack',
         nearLabel: `Pick up ${pk.label}`,
@@ -1555,7 +1624,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
       el.hidden = false
       const isNear = t.id === nearMarkerId
       el.className = `sm-pin${t.isCheckout ? ' checkout' : ''}${isNear ? ' near' : ''}`
-      const distStr = `${Math.max(1, Math.round(t.distM))}m`
+      const distStr = `${Math.max(1, Math.round(t.distM))}\u00A0m`
       const modeKey = isNear ? `near:${t.nearLabel}` : `far:${t.label}:${distStr}`
       if (el.dataset.mode !== modeKey) {
         el.dataset.mode = modeKey
@@ -1675,7 +1744,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     }
   }
 
-  const folk = (_view: View, seconds: number): readonly Person[] => {
+  const folk = (view: View, seconds: number): readonly Person[] => {
     folkBuf.length = 0
     if (!active || !currentBp) return folkBuf
     for (const npc of currentBp.npcs) {
@@ -1686,14 +1755,11 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
         seed: npc.seed,
         time: seconds + phase,
         glance: Math.sin(seconds * 0.7 + phase) * 0.35,
-        name: npc.label,
+        // No name tags indoors (#255): a role is no name, the outfit says it, and a "Driver" tag stood over the pickup sign.
       }
       if (npc.role === 'worker') {
         p.look = {
           wear: ['shirt #f4f4f0', `apron ${npc.apronColor ?? '#1f2937'}`, 'cap #111827'],
-        }
-        if (currentEnter?.pickupOrder && !currentEnter.pickupOrder.ready && npc.id === 'worker-main') {
-          p.says = currentEnter.pickupOrder.delayReason ?? 'Just 2 more mins, bro!'
         }
       } else if (npc.role === 'delivery_driver') {
         p.reading = 0.92
@@ -1705,9 +1771,6 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
             // Oversized insulated DoorSmash thermal backpack!
             { on: 'chest', at: [0, 2.7, 2.25], size: [3.6, 4.4, 2.4], colour: npc.packColor ?? '#e63946', shiny: true },
           ],
-        }
-        if (currentEnter?.pickupOrder && !currentEnter.pickupOrder.ready && npc.id.endsWith('-0')) {
-          p.says = 'Been waiting 10 mins...'
         }
       } else if (npc.role === 'patron_sit') {
         p.move = { move: NAMED.sit, t: 5 }

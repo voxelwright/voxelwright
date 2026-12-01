@@ -4,7 +4,8 @@
 // old radio are. The slot is cut into the surface in a steel bezel; each seat holds a keycap that
 // stands up out of it. The chosen one is latched down, its face level with the bezel, on its
 // light; choosing another lets it up again. The checkbox and the radio are the same latch, one
-// key to a collar. Underneath it is real radio buttons, so the browser gives it one tab stop, the
+// key to a collar. A look may set `latch` (how far down the chosen key stays; its travel when
+// unset) and `shoulders: false` (no raised ends on long keys). Underneath it is real radio buttons, so the browser gives it one tab stop, the
 // arrow keys and a form's value, with no script.
 //   <div class="vx-toggle-group" role="radiogroup" aria-label="View">
 //     <label><input type="radio" name="view" value="list" checked>List</label>
@@ -101,7 +102,8 @@ export const toggleGroup = {
       capOf(cap, 0, 0, 1 - D, w - 2, h - 4, D + look.travel, off ? 'steel' : 'key');
       // Rounded shoulders at the ends of a long bank key catch the key
       // light. Keep the reading face broad on narrow single-letter keys.
-      if (!off && w >= 12 && h >= 10) {
+      // (A look may leave them off: on the slim look's low caps they read as dark brackets, #255.)
+      if (!off && look.shoulders !== false && w >= 12 && h >= 10) {
         for (const end of [1, w - 4]) cap.box(end, 2, top, 1, h - 8, 1, 'key');
       }
       cap.tx = x + 1; cap.ty = y + 1;
@@ -122,11 +124,13 @@ export const toggleGroup = {
   pose(live) {
     const s = live.state;
     if (!s.caps) return;
-    const travel = live.look.travel;
+    // How far the chosen key latches down: the look's travel, unless the look says otherwise (the slim look keeps the
+    // bank's faces and legends in one line and shows the choice by its light alone, #255).
+    const latch = live.look.latch ?? live.look.travel;
     let lit = 0;
     s.caps.forEach((cap, i) => {
       const on = live.spring('on' + i).x;
-      cap.tz = -travel * on + live.spring('hold' + i).x;
+      cap.tz = -latch * on + live.spring('hold' + i).x;
       // its light comes on as it passes half way down, and only on one that can be changed
       const shown = on > 0.5 && !s.inputs[i]?.matches(':disabled');
       s.indicators[i](s.inputs[i]?.matches(':disabled') ? 0 : on);

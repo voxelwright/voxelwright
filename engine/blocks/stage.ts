@@ -45,7 +45,8 @@ async function openDevice(): Promise<{ device: GPUDevice; format: GPUTextureForm
 export async function pageStage(): Promise<PageStage | null> {
   // The sheet parts are drawn onto together is at most SHEET pixels each way, unless one part is larger; REST ms
   // after the last part was drawn, the textures parts are drawn through are let go.
-  const began = performance.now(), SHEET = 1024, REST = 4000
+  const phone = typeof navigator !== 'undefined' && (navigator.maxTouchPoints ?? 0) > 0 && Math.min(globalThis.screen?.width ?? 1e4, globalThis.screen?.height ?? 1e4) < 600
+  const began = performance.now(), SHEET = phone ? 768 : 1024, REST = phone ? 1500 : 4000, MAX_SHEETS = phone ? 1 : 4
   const stats: Stats = { draws: 0, drawMs: 0, flushes: 0, flushMs: 0, first: 0, opened: 0, ready: 0, lost: 0, faults: [] }
   interface Held { device: GPUDevice; format: GPUTextureFormat; most: number; pass: Blocks }
   let held: Held | null = null, closed = false
@@ -56,7 +57,7 @@ export async function pageStage(): Promise<PageStage | null> {
     stats.opened ||= performance.now() - began
     const { device } = got
     device.addEventListener('uncapturederror', (e) => stats.faults.push((e as GPUUncapturedErrorEvent).error.message))
-    const made: Held = { ...got, pass: await blocks(device, got.format) }
+    const made: Held = { ...got, pass: await blocks(device, got.format, phone ? { mapSize: 1024, scratchBytes: 24 << 20, scratchMax: 1 } : {}) }
     // A lost device takes every picture with it. Whoever put the parts is told once there is a new one, and puts
     // them again; until then `put` takes parts and shows nothing, so nobody goes on asking every frame.
     void device.lost.then(async (info) => {
@@ -87,7 +88,7 @@ export async function pageStage(): Promise<PageStage | null> {
     const W = Math.min(h.most, up(w)), H = Math.min(h.most, up(ht))
     const at = sheets.findIndex((t) => t.width === W && t.height === H)
     if (at >= 0) { const [found] = sheets.splice(at, 1); sheets.push(found); return found }
-    if (sheets.length === 4) sheets.shift()!.destroy()
+    if (sheets.length >= MAX_SHEETS) sheets.shift()!.destroy()
     const made = h.device.createTexture({ size: [W, H], format: h.format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
     sheets.push(made)
     return made

@@ -470,6 +470,55 @@ export function isClosedTunnelApproach(
   return sawTunnel
 }
 
+export interface DeadEndCheckRoad {
+  readonly key: string
+  readonly next: readonly string[]
+  readonly blocked?: boolean
+  readonly tunnel?: boolean
+  readonly layer?: number
+  readonly open?: boolean | null
+}
+
+/**
+ * Detects whether entering `road` commits a vehicle to a bounded structural dead-end cul-de-sac
+ * (all reachable continuations within `maxDepth` hops terminate at `next.length === 0` or
+ * blocked/tunnel segments, with no cycle and no unloaded map frontier).
+ * Unloaded frontiers (`!getRoad(k)`, e.g. Golden Gate Bridge -> Marin or an unloaded square)
+ * and cycles (closed city blocks / traffic circles) return `false`.
+ */
+export function isDeadEndApproach(
+  road: DeadEndCheckRoad,
+  getRoad: (key: string) => DeadEndCheckRoad | undefined,
+  maxDepth = 8,
+  maxVisits = 24,
+): boolean {
+  const state = new Map<string, 1 | 2>()
+  let visits = 0
+  const canEscape = (r: DeadEndCheckRoad, depth: number): boolean => {
+    const st = state.get(r.key)
+    if (st === 1) return true
+    if (st === 2) return false
+    if (r.blocked || r.tunnel || (r.layer ?? 0) < 0) {
+      state.set(r.key, 2)
+      return false
+    }
+    if (depth >= maxDepth || ++visits > maxVisits) return true
+    if (!r.next.length) {
+      state.set(r.key, 2)
+      return false
+    }
+    state.set(r.key, 1)
+    for (let i = 0; i < r.next.length; i++) {
+      const n = getRoad(r.next[i])
+      if (!n) return true
+      if (canEscape(n, depth + 1)) return true
+    }
+    state.set(r.key, 2)
+    return false
+  }
+  return !canEscape(road, 0)
+}
+
 /** Canonical cache signature for the currently blocked/congested road set. */
 export function blockedSetKey(blocked: ReadonlySet<string>): string {
   if (blocked.size === 0) return ''

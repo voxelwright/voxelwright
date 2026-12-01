@@ -605,10 +605,13 @@ fn denoiseMain(@builtin(global_invocation_id) gid: vec3u) {
 
 const ceilDiv = (n: number, d: number) => Math.max(1, Math.ceil(n / d))
 
-/** Creates a persistent, zero-GC WebGPU compute GTAO pass allocated once at `maxSize`. */
-export async function createGtao(device: GPUDevice, maxSize: readonly [number, number]): Promise<GtaoPass> {
+/** Creates a persistent, zero-GC WebGPU compute GTAO pass allocated once at `maxSize`. When `options.halfRes` is true, AO textures allocate at half `maxSize` (saving 75% VRAM, #255). */
+export async function createGtao(device: GPUDevice, maxSize: readonly [number, number], options?: { halfRes?: boolean }): Promise<GtaoPass> {
   const maxW = Math.max(16, Math.floor(maxSize[0]))
   const maxH = Math.max(16, Math.floor(maxSize[1]))
+  const halfAlloc = options?.halfRes === true
+  const aoMaxW = halfAlloc ? Math.max(8, (maxW + 1) >> 1) : maxW
+  const aoMaxH = halfAlloc ? Math.max(8, (maxH + 1) >> 1) : maxH
   const reportedMax: readonly [number, number] = [Math.max(1, Math.floor(maxSize[0])), Math.max(1, Math.floor(maxSize[1]))]
 
   const [prefilterModule, prefilter4Module, horizonModule, denoiseModule] = await Promise.all([
@@ -712,7 +715,7 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
 
   const rawTexture = device.createTexture({
     label: 'gtao-raw-ao',
-    size: [maxW, maxH, 1],
+    size: [aoMaxW, aoMaxH, 1],
     format: 'rgba16float',
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
   })
@@ -720,7 +723,7 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
 
   const denoisedTexture = device.createTexture({
     label: 'gtao-denoised-ao',
-    size: [maxW, maxH, 1],
+    size: [aoMaxW, aoMaxH, 1],
     format: 'rgba16float',
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
   })
@@ -830,7 +833,7 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
       const allocH = Math.max(1, Math.min(maxH, Math.floor(options.allocSize[1])))
       const renderW = Math.max(1, Math.min(allocW, Math.floor(options.renderSize[0])))
       const renderH = Math.max(1, Math.min(allocH, Math.floor(options.renderSize[1])))
-      const halfRes = options.halfRes === true
+      const halfRes = halfAlloc || options.halfRes === true
       const aoW = halfRes ? Math.max(1, (renderW + 1) >> 1) : renderW
       const aoH = halfRes ? Math.max(1, (renderH + 1) >> 1) : renderH
 

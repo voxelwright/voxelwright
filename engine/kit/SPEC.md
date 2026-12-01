@@ -46,7 +46,9 @@ low-profile hardware tier suited to live gameplay HUDs over a 3D scene:
 
 - Keys rise 3 courses (1.5-course travel) with no outer collar, using `--vx: 2px` so cabinet
   overhang stays within a few CSS pixels while chamfered octagonal silhouettes and backlit
-  under-rings remain legible.
+  under-rings remain legible. A bank of keys (toggle group) keeps its caps and legends in one line:
+  the chosen key shows its lamp and lit legend and stays up (`latch: 0`), and long keys have no
+  raised shoulders (`shoulders: false`), which at this cap height read as dark brackets.
 - Smoked translucent polycarbonate (`chalk`, `key`, `transmission: 0.14–0.15`) lets the world
   breathe through with physical Fresnel edge gleam while holding contrast over both bright sky and
   dark streets; primary/active keys use deep cobalt enamel (`transmission: 0.06`) with an optional

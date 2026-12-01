@@ -664,6 +664,24 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       }
     },
     addSpot(px, py, pz, dx, dy, dz, cr, cg, cb, range, dHalf, cosOuter, cosInner, focus, shadow, spec, priority, kind = LIGHT_EXTRA) {
+      if (kind === LIGHT_EXTRA) {
+        const peak = Math.max(cr, cg, cb)
+        const minC = Math.min(cr, cg, cb)
+        const satRatio = peak > 1e-4 ? (peak - minC) / peak : 0
+        // Saturated chromatic street spotlights (traffic signals) keep crisp wet-road glint without flooding buildings/trucks.
+        if (satRatio > 0.72 && range >= 70) {
+          const lum = cr * 0.299 + cg * 0.587 + cb * 0.114
+          const scale = 0.28
+          cr = (cr * 0.82 + lum * 0.18) * scale
+          cg = (cg * 0.82 + lum * 0.18) * scale
+          cb = (cb * 0.82 + lum * 0.18) * scale
+          range = Math.min(range, 72)
+          dHalf = Math.min(dHalf, 16)
+          cosOuter = Math.max(cosOuter, 0.35)
+          cosInner = Math.max(cosInner, cosOuter + 0.35)
+          spec = Math.min(spec * 1.45, 1.8)
+        }
+      }
       const vx = px - frameEyeX, vy = py - frameEyeY, vz = pz - frameEyeZ
       const dist = Math.hypot(vx, vy, vz)
       const reach = kind === LIGHT_CAR ? frameTier.carReach : kind === LIGHT_STREET ? frameTier.streetReach : frameTier.extraReach
@@ -766,20 +784,20 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         const braking = stop > 0.05
         const nightFade = Math.min(1, frameDark * 1.4)
         const brakeDayScale = 0.15 + 0.85 * nightFade
-        const power = Math.max(tail * 2.2, stop * 4.6 * brakeDayScale)
+        const power = Math.max(tail * 1.35, stop * 2.35 * brakeDayScale)
         if (power > 0.12) {
           const backOff = halfLen + 1.4
           const d0x = -fx - ux * 0.20, d0y = -fy - uy * 0.20, d0z = -fz - uz * 0.20
           const inv0 = 1 / (Math.hypot(d0x, d0y, d0z) || 1)
-          const brakeRange = braking ? Math.round(70 + 95 * nightFade) : 120
-          const brakeHalf = braking ? Math.round(22 + 22 * nightFade) : 34
+          const brakeRange = braking ? Math.round(52 + 54 * nightFade) : 88
+          const brakeHalf = braking ? Math.round(14 + 14 * nightFade) : 24
           pushEmit(
             tailUniform, tailCluster,
             bx - fx * backOff + ux * tailY, by - fy * backOff + uy * tailY, bz - fz * backOff + uz * tailY,
             d0x * inv0, d0y * inv0, d0z * inv0,
             1.0 * power, (braking ? 0.045 : 0.035) * power, 0.012 * power,
-            brakeRange, brakeHalf, 0.0, 0.68,
-            0.0, 0.0, braking ? 1.25 : 1.0, baseScore * (braking ? 1.15 : 0.85), LIGHT_CAR,
+            brakeRange, brakeHalf, 0.24, 0.76,
+            0.0, 0.0, braking ? 1.35 : 1.05, baseScore * (braking ? 1.15 : 0.85), LIGHT_CAR,
           )
         }
       }

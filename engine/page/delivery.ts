@@ -806,7 +806,15 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       }
       if (candidates.length) {
         candidates.sort((a, b) => a.d - b.d)
-        const pool = candidates.slice(0, Math.min(28, candidates.length))
+        let filtered = candidates
+        if (wantPizza) {
+          const foodNamed = candidates.filter(({ shop }) => {
+            const label = shop.fn || shop.n
+            return Boolean(shop.br) || /\b(pizza|pizzeria|slice|pie|trattoria|napoletana|pizzetta|domino'?s|dominoes|pasta|italian|kitchen|bistro|cafe|deli|grill|house|bar|bakery|market|boys?|brothers|bros|corner|express|oven)\b/i.test(label)
+          })
+          if (foodNamed.length) filtered = foodNamed
+        }
+        const pool = filtered.slice(0, Math.min(28, filtered.length))
         const picked = pool[Math.floor(rand() * pool.length)]
         return rawShopToMeta(picked.shop, payload)
       }
@@ -839,7 +847,16 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
           tz = verified.z
           curbVerified = true
         }
-        const streetName = picked.a || (opts.map()?.data ? snapToRoad(opts.map()!.data!, tx, tz, 80)?.street : '') || 'Columbus Ave'
+        const formatStreetName = (raw: string): string => {
+          const s = raw.trim()
+          if (!s || s !== s.toUpperCase() || !/[A-Z]{3}/.test(s)) return s
+          return s.split(/\s+/).map((w) => {
+            if (/^(?:SF|US|NW|NE|SW|SE)$/.test(w)) return w
+            if (/^\d+(?:ST|ND|RD|TH)$/.test(w)) return w.toLowerCase()
+            return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()
+          }).join(' ')
+        }
+        const streetName = formatStreetName(picked.a || (opts.map()?.data ? snapToRoad(opts.map()!.data!, tx, tz, 80)?.street : '') || 'Columbus Ave')
         const address = /^\d/.test(streetName) ? streetName : `${100 + Math.floor(rand() * 2600)} ${streetName}`
         return {
           x: Math.round(tx * 10) / 10,
@@ -877,7 +894,11 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
         const curbOffset = cls === 0 ? 6.0 : cls === 1 ? 7.2 : 8.8
         tx = snap.x + roadNx * curbOffset
         tz = snap.z + roadNz * curbOffset
-        address = `${100 + Math.floor(rand() * 2800)} ${snap.street || 'Columbus Ave'}`
+        const streetRaw = snap.street || 'Columbus Ave'
+        const prettyStreet = streetRaw === streetRaw.toUpperCase() && /[A-Z]{3}/.test(streetRaw)
+          ? streetRaw.trim().split(/\s+/).map((w) => (/^(?:SF|US|NW|NE|SW|SE)$/.test(w) ? w : /^\d+(?:ST|ND|RD|TH)$/.test(w) ? w.toLowerCase() : w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())).join(' ')
+          : streetRaw
+        address = `${100 + Math.floor(rand() * 2800)} ${prettyStreet}`
       }
     }
     let curbVerified = false
@@ -951,7 +972,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
 
   const generateOffer = (gOpts?: { supermarket?: boolean; obnoxious?: boolean; pizza?: boolean; soup?: boolean }): DeliveryOrder => {
     const p = opts.player()
-    const wantMarket = gOpts?.supermarket ?? (rand() < 0.24)
+    const wantMarket = gOpts?.supermarket ?? (gOpts?.pizza ? false : rand() < 0.24)
     const store = pickStoreNear(p.x, p.z, wantMarket, gOpts?.pizza)
     const dropoff = pickDropoffFrom(store.x, store.z)
     const distToStore = Math.hypot(store.x - p.x, store.z - p.z)
@@ -1027,8 +1048,8 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     offers = [order, ...offers].slice(0, MAX_OFFERS)
     notifyDriver({
       appId: 'doorsmash',
-      title: `New ${order.isSupermarket ? 'Shop & Deliver' : 'Order'} · $${(order.basePay + order.upfrontTip).toFixed(2)}`,
-      body: `${order.store.name} → ${order.dropoff.address}${order.upfrontTip > 0 ? ` (+$${order.upfrontTip.toFixed(0)} tip)` : ' (tip after)'}`,
+      title: `New ${order.isSupermarket ? 'Shop & Deliver' : 'Order'} · $${(order.basePay + order.upfrontTip).toFixed(2)}${order.upfrontTip > 0 ? ` (+$${order.upfrontTip.toFixed(0)}\u00A0tip)` : ''}`,
+      body: `${order.store.name} → ${order.dropoff.address}`,
       accent: order.isSupermarket ? '#38bdf8' : '#ff4d3d',
       sound: 'order',
     })
@@ -1077,6 +1098,10 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     lastShiftSummary = summary
     offers = []
     opts.phone.dismissNotification?.()
+    if (activeOrders.length === 0) {
+      routeStops = []
+      syncGpsFromStops()
+    }
     sfx('tap')
     opts.hud.notice('Signed off DoorSmash shift — notifications silenced', 2800)
     emit()
@@ -2018,6 +2043,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
         const px = h.x + Math.cos(ang) * 2.1
         const pz = h.z + Math.sin(ang) * 2.1
         const gy = opts.land.ground_at(Math.round(px * M), Math.round(pz * M))
+        if (!Number.isFinite(gy) || gy <= -25) continue
         const packCol = i % 3 === 0 ? '#e63946' : i % 3 === 1 ? '#f59e0b' : '#2ec4b6'
         folkBuf.push({
           at: [px * M, gy, pz * M],
@@ -2046,6 +2072,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
           const px = ord.store.x + 1.8 + i * 1.15
           const pz = ord.store.z + 1.4
           const gy = opts.land.ground_at(Math.round(px * M), Math.round(pz * M))
+          if (!Number.isFinite(gy) || gy <= -25) continue
           folkBuf.push({
             at: [px * M, gy, pz * M],
             yaw: -Math.PI * 0.5,
@@ -2065,6 +2092,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       if (ord.status === 'in_transit' && Math.hypot(ord.dropoff.x - eyeXM, ord.dropoff.z - eyeZM) < 110) {
         const cx = Math.round(ord.dropoff.x * M), cz = Math.round(ord.dropoff.z * M)
         const g = opts.land.ground_at(cx, cz)
+        if (!Number.isFinite(g) || g <= -25) continue
         const f = opts.land.feet_at(cx, cz)
         const gy = f - g > 20 ? g : Math.max(g, f)
         folkBuf.push({

@@ -85,6 +85,8 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
   let hornIds: number[] = []
   const eye = [0, 0, 0] as [number, number, number]
   let yaw = 0, last = [0, 0, 0], walked = 0, foot = 0, shore = { level: 0, pan: 0 }, looked = 0, grind = 0, grindPan = 0, loose = 0, clock = 0
+  const pendingGrind: { due: number; level: number; pan: number }[] = []
+  const audioNow = () => (typeof voice.context?.currentTime === 'number' && voice.context.currentTime > 0 ? voice.context.currentTime : clock)
   /** What it has played: blows heard as themselves, blows folded into the heap's grinding. */
   const count = { blows: 0, folded: 0, tellings: 0, moved: 0, rules: 0, spoken: 0, followed: 0 }
   const stuff = (kind: number) => MATERIALS[kind & 15] ?? 'brick'
@@ -98,9 +100,14 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
     const reach = 6 * radius
     voice.play(WORLD.crack, { at, force: 1, size: 0.6 + radius / 20, reach: reach * 0.35 })
     voice.play(WORLD.boom, { at, force: 1, size: 0.7 + radius / 16, reach })
-    grind = Math.max(grind, Math.min(0.5, radius / 50)); grindPan = voice.hear(at).pan
+    const h = voice.hear(at, reach)
+    const rumbleLevel = Math.min(0.5, radius / 50) * h.gain
+    if (rumbleLevel > 0.01) {
+      if (h.late > 0.02) pendingGrind.push({ due: audioNow() + h.late, level: rumbleLevel, pan: h.pan })
+      else { grind = Math.max(grind, rumbleLevel); grindPan = h.pan }
+    }
     // A charge near by is danger; a hammer blow is not, nor a blast a long way off.
-    if (radius >= 10) threat = Math.max(threat, Math.min(1, voice.hear(at, reach).gain * 3))
+    if (radius >= 10) threat = Math.max(threat, Math.min(1, h.gain * 3))
   }
 
   // ── The Cleave and Time (#226) ──────────────────────────────────────────
@@ -539,6 +546,16 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
       voice.set(SET.surf, under ? 0 : shore.level)
       voice.set(SET.surfPan, shore.pan)
       // The heap grinding: what blows were too many to play, dying away.
+      if (pendingGrind.length) {
+        const now = audioNow()
+        let keep = 0
+        for (let i = 0; i < pendingGrind.length; i++) {
+          const p = pendingGrind[i]
+          if (p.due <= now) { grind = Math.max(grind, p.level); grindPan = p.pan }
+          else pendingGrind[keep++] = p
+        }
+        pendingGrind.length = keep
+      }
       grind = Math.max(grind * Math.exp(-dt * 1.2), Math.min(0.5, loose / 10))
       loose *= Math.exp(-dt * 8)
       voice.set(SET.rumble, scene.bodies() > 0 || grind > 0.02 ? Math.min(0.55, grind + Math.min(0.15, scene.bodies() / 3000)) : 0)

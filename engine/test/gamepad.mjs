@@ -322,7 +322,7 @@ if (process.argv.includes('--browser')) {
   if (out) mkdirSync(out, { recursive: true })
   const { city, finish } = await start()
   try {
-    const page = await city('fire=0&people=0&living=finecar', { size: [1280, 720], dpr: 1 })
+    const page = await city('fire=0&people=0&living=finecar&seat=1', { size: [1280, 720], dpr: 1 })
     await page.waitForFunction(() => globalThis.engine?.alive?.things?.length === 1 && globalThis.engine.alive.where(globalThis.engine.alive.things[0]), null, { timeout: 30_000 })
     await still(page)
 

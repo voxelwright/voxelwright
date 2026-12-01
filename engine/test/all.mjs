@@ -28,6 +28,7 @@ let checks = [
   ['place', 'node', ['test/place.mjs'], false],
   ['placed', 'node', ['test/placed.mjs'], true],
   ['director', 'node', ['test/director.mjs'], false],
+  ['world-art', 'node', ['test/world-art.mjs'], false],
   ['city', 'node', ['test/city.mjs'], true],
   ['blast', 'node', ['test/blast.mjs'], true],
   ['shadows', 'node', ['test/shadows.mjs'], true],
@@ -67,6 +68,7 @@ let checks = [
   ['landmark-audit', 'node', ['sf/landmark-audit.mjs'], false],
   ['shared', 'node', ['test/shared.mjs'], true],
   ['people', 'node', ['test/people.mjs'], true],
+  ['people-night', 'node', ['test/people-night.mjs'], true],
   ['living', 'node', ['test/living.mjs'], true],
   ['driven', 'node', ['test/driven.mjs'], true],
   ['fine-living', 'node', ['test/fine-living.mjs'], true],
@@ -89,22 +91,26 @@ let checks = [
   ['rules', 'node', ['test/rules.mjs'], true],
   ['realms', 'node', ['test/realms.mjs'], false],
   ['arrival', 'node', ['test/arrival.mjs'], false],
-  ['plugged', 'node', ['test/plugged.mjs'], false],
+  ['plugged', 'node', ['test/plugged.mjs'], true],
   ['plugins', 'node', ['test/plugins.mjs'], true],
   ['swap', 'node', ['test/swap.mjs'], true],
   ['workshop', 'node', ['test/workshop.mjs'], true],
   ['telemetry', 'node', ['test/telemetry.mjs'], true],
+  ['crash-blackbox', 'node', ['test/crash-blackbox.mjs'], true],
   ['studio', 'node', ['test/studio.mjs'], true],
   ['worker-resilience', 'node', ['test/worker-resilience.mjs'], false],
+  ['phone-budget-node', 'node', ['test/phone-budget-node.mjs'], false],
+  ['phone-edits-persist', 'node', ['test/phone-edits-persist.mjs'], true],
   ['iphone-perf-fixes', 'node', ['test/iphone-perf-fixes.mjs'], false],
+  ['hitch-fixes-node', 'node', ['test/hitch-fixes-node.mjs'], false],
   ['cable-overlap', 'node', ['test/cable-overlap.mjs'], false],
   ['taken', 'node', ['test/taken.mjs'], true],
   ['moves', 'node', ['test/moves.mjs'], true],
   ['step', 'node', ['test/step.mjs'], true],
   ['about', 'node', ['test/about.mjs'], false],
-  ['apart', 'node', ['test/apart.mjs'], false],
+  ['apart', 'node', ['test/apart.mjs'], true],
   ['blocks', 'node', ['test/blocks.mjs'], true],
-  ['upright', 'node', ['test/upright.mjs'], false],
+  ['upright', 'node', ['test/upright.mjs'], true],
   ['able', 'node', ['test/able.mjs'], false],
   ['mind', 'node', ['test/mind.mjs'], true],
   ['portal', 'node', ['test/portal.mjs'], true],
@@ -118,8 +124,18 @@ let checks = [
   ['kept', 'node', ['test/kept.mjs'], true],
   ['kept-car', 'node', ['test/kept-car.mjs'], true],
   ['smooth-cars', 'node', ['test/smooth-cars.mjs', '--page'], true],
-  ['street', 'node', ['test/street.mjs'], true],
+  ['car-speckle', 'node', ['test/car-speckle.mjs'], true],
+  ['car-rear', 'node', ['test/car-rear.mjs'], true],
+  ['street', 'node', ['test/street.mjs'], true, here, { maxMs: 4500_000 }],
   ['neighborhood', 'node', ['test/neighborhood.mjs'], false],
+  ['storefront-slots', 'node', ['test/storefront-slots.mjs'], false],
+  ['driver-headroom', 'node', ['test/driver-headroom.mjs'], false],
+  ['coupe-liner', 'node', ['test/coupe-liner.mjs'], false],
+  ['pickup-banner', 'node', ['test/pickup-banner.mjs'], false],
+  ['crowd-wiring', 'node', ['test/crowd-wiring.mjs'], false],
+  ['ped-stuck-sunk', 'node', ['test/ped-stuck-sunk.mjs'], false],
+  ['traffic-ai', 'node', ['test/traffic-ai.mjs'], false],
+  ['traffic-dead-end', 'node', ['test/traffic-dead-end.mjs'], false],
   ['map-search', 'node', ['test/map-search.mjs'], false],
   ['made-cars', 'node', ['test/made-cars.mjs'], true],
   ['drawn', 'node', ['test/drawn.mjs'], true],
@@ -132,8 +148,8 @@ let checks = [
   ['rulewrite', 'node', ['test/rulewrite.mjs'], false],
   ['sound', 'node', ['test/sound.mjs'], false],
   ['sound-combat', 'node', ['test/sound-combat.mjs'], false],
-  ['ai-audio', 'node', ['test/ai-audio.mjs'], false],
-  ['audio-workbench', 'node', ['test/audio-workbench.mjs'], false],
+  ['ai-audio', 'node', ['test/ai-audio.mjs'], true],
+  ['audio-workbench', 'node', ['test/audio-workbench.mjs'], true],
   ['smoke-grid', 'node', ['test/smoke-grid.mjs'], false],
   ['volumetric-bitmasks', 'node', ['test/volumetric-bitmasks.mjs'], true],
   ['autotile', 'node', ['test/autotile.mjs'], true],
@@ -163,20 +179,27 @@ if (built.status !== 0) { console.error(built.stdout + built.stderr); console.er
 const server = await serve(), browser = await chromium.launchServer(CHROME)
 const env = { ...process.env, ENGINE_KIT: JSON.stringify({ url: server.url, ws: browser.wsEndpoint() }) }
 
-const run = async ([name, command, args, draws, cwd = here]) => {
+const run = async ([name, command, args, draws, cwd = here, turnOpts = {}]) => {
   // What draws waits its turn on the GPU with every other thread's checks (kit.mjs `turn`), and is told it has one. A
   // wait that gives up (it names who held the turns) fails this check, and the run goes on to close what it started.
-  let back = () => {}
-  try { if (draws) back = await turn({ mine: false }) } catch (e) { console.log(`FAILED ${name.padEnd(8)} ${e.message}`); return false }
+  let back = () => {}, child = null, lostReason = null
+  const onLost = (reason) => {
+    lostReason = reason
+    console.log(`FAILED ${name.padEnd(8)} ${reason}`)
+    try { child?.kill('SIGTERM') } catch { /* already gone */ }
+  }
+  try { if (draws) back = await turn({ mine: false, ...turnOpts, onLost }) } catch (e) { console.log(`FAILED ${name.padEnd(8)} ${e.message}`); return false }
   return new Promise((resolve) => {
-  const began = Date.now(), child = spawn(command, args, { cwd, env: draws ? { ...env, ENGINE_TURN: '1' } : env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const began = Date.now()
+  child = spawn(command, args, { cwd, env: draws ? { ...env, ...(back.env ?? { ENGINE_TURN: '1' }) } : env, stdio: ['ignore', 'pipe', 'pipe'] })
   let out = ''
   child.stdout.on('data', (d) => { out += d })
   child.stderr.on('data', (d) => { out += d })
   child.on('exit', (code) => {
-    const ok = code === 0
+    const ok = code === 0 && !lostReason
     console.log(`${ok ? 'ok    ' : 'FAILED'} ${name.padEnd(8)} ${((Date.now() - began) / 1000).toFixed(0)} s`)
     if (!ok) {
+      if (lostReason) out += `\n${lostReason}\n`
       console.log(out.split('\n').slice(-40).map((l) => `    ${l}`).join('\n'))
       // All of what it said is kept: a check that fails beside the others and passes alone leaves nothing else to go on.
       const kept = join(tmpdir(), `engine-check-${name}-${Date.now()}.log`)
@@ -188,10 +211,14 @@ const run = async ([name, command, args, draws, cwd = here]) => {
   })
   })
 }
-// What does not draw runs beside what does; what draws takes turns, a few at a time.
-const drawing = checks.filter((c) => c[3]), results = checks.filter((c) => !c[3]).map(run)
-let next = 0
+// What does not draw runs in a bounded CPU pool beside what draws (spawning 50+ checks at once starves CPU-timed
+// checks like music, traffic-ai and local servers); what draws takes GPU turns, a few at a time.
+const nonDrawing = checks.filter((c) => !c[3]), drawing = checks.filter((c) => c[3])
+const cpuJobs = Math.max(2, Math.min(4, Number(arg('cpu-jobs', '4'))))
+let nextCpu = 0, next = 0
+const cpuLane = async () => { const mine = []; while (nextCpu < nonDrawing.length) { const i = nextCpu++; mine.push([i, await run(nonDrawing[i])]) } return mine }
 const lane = async () => { const mine = []; while (next < drawing.length) { const i = next++; mine.push([i, await run(drawing[i])]) } return mine }
+const resultsPromise = Promise.all(Array.from({ length: Math.min(cpuJobs, nonDrawing.length) }, cpuLane)).then((r) => r.flat().sort((a, b) => a[0] - b[0]).map((x) => x[1]))
 const lanes = (await Promise.all(Array.from({ length: jobs }, lane))).flat().sort((a, b) => a[0] - b[0]).map((r) => r[1])
 // A check that draws and failed beside others is run once more with the GPU to itself: some of them time things.
 for (const [i, ok] of lanes.entries()) {
@@ -199,7 +226,7 @@ for (const [i, ok] of lanes.entries()) {
   console.log(`again, alone: ${drawing[i][0]}`)
   lanes[i] = await run(drawing[i])
 }
-const all = [...(await Promise.all(results)), ...lanes]
+const all = [...(await resultsPromise), ...lanes]
 await browser.close()
 server.stop()
 const failed = all.filter((ok) => !ok).length

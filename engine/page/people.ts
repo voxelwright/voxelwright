@@ -6,6 +6,7 @@
 // with its shadow laid on the ground under it. `figure` is the one place that says what a person
 // looks like and how one moves.
 import { shader, type Target } from '../probe/gpu.ts'
+import { BUDGET } from './bay.ts'
 import { BONE, type RagdollRenderPose } from './ragdoll-bridge.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
 import { GLOBALS, LIGHT, SUNLIT, type Marcher, type View } from './march.ts'
@@ -15,6 +16,20 @@ import { CARRIED, OWN, WORN, named, type Extra, type Look, type Part } from './w
 import { chance, residents, type Land, type Resident, type Shock } from './residents.ts'
 
 /** One person, as whoever draws them is told. Lengths are the world's finest cells (10 cm). */
+/** How near the eye someone else may come and still be drawn, cells: a body's nearest part closer than this is not. */
+const NEAR_EYE = 14
+/** How near the eye a body's nearest part is, cells: a lying body's (`ragdollPose`) by its limbs, a standing one's by the line from its feet to its head. */
+function nearEye(p: Person, eye: readonly number[]): number {
+  const limbs = p.ragdollPose?.limbs
+  if (limbs?.length) {
+    let d = Infinity
+    for (const l of limbs) if (l.visible) d = Math.min(d, Math.hypot(l.com[0] - eye[0], l.com[1] - eye[1], l.com[2] - eye[2]))
+    return d
+  }
+  const tall = 18 * (1 - (p.down ?? 0) * 0.8), up = Math.max(0, Math.min(tall, eye[1] - p.at[1]))
+  return Math.hypot(p.at[0] - eye[0], p.at[1] + up - eye[1], p.at[2] - eye[2])
+}
+
 export interface Person {
   ragdollPose?: RagdollRenderPose
   /** Where the feet are. */
@@ -41,6 +56,8 @@ export interface Person {
   was?: Doing
   /** Whether an umbrella is up over them. */
   umbrella?: boolean
+  /** The page's own body (person.ts), which keeps its own eye clear (its `NEAR`): it is not hidden for being near the eye. */
+  own?: boolean
   /** Which way the head is turned from the body, radians to the right. */
   glance?: number
   /** 0 to 1: shrunk from something, arms over the head. */
@@ -57,6 +74,8 @@ export interface Person {
   robotaxiId?: number
   /** Seconds, for what a body does while it stands: it shifts and breathes. */
   time?: number
+  /** How far a canopy over them is open, 0 (none) to 1 (`CHUTE`): it fills from folded to whole as it opens. */
+  canopy?: number
   /** Their name, shown over their head, and what they are saying now, under it. Both are text someone typed: drawn as letters, nothing more. */
   name?: string
   says?: string
@@ -145,6 +164,12 @@ fn project(world: vec3f) -> vec4f {
 fn hash3(c: vec3f) -> f32 {
   return fract(sin(dot(c, vec3f(12.9898, 78.233, 37.719))) * 43758.5453);
 }
+// By night, a figure's own light (#255): the fill from the eye's side (irradiance, as on its clothes; the brighter a
+// colour the less of it, so a face, a white shirt or a red bag is not lit up), the cool light on its edges, and the
+// sheen of hair (dark hair by night is its sheen, or a black hole where the head is).
+const PEOPLE_NIGHT_FILL = vec3f(0.62, 0.64, 0.74);
+const PEOPLE_NIGHT_EDGE = vec3f(0.040, 0.048, 0.066);
+const PEOPLE_NIGHT_SHEEN = vec3f(0.012, 0.014, 0.020);
 // The street lamps' light on a face: the same nine places a block as the town's rule and the marcher's (city.rs,
 // march.ts lit), each lamp's head 68 cells over the ground.
 fn lamplight(at: vec3f, n: vec3f, feet: f32) -> f32 {
@@ -248,6 +273,19 @@ struct Lit { @location(0) colour: vec4f, @builtin(frag_depth) depth: f32 }
     // And what comes start windows and signs all round: without it a street at night is cut-outs.
     col += albedo * vec3f(0.9, 0.8, 0.7) * 0.06 * g.weather.z;
   }
+  // By night a figure is lit as a film lights its people in the dark: the world's night fill is the sky's and the
+  // town's glow, too little to show a body's form and clothes against a street with its lamps' pools and their gleam
+  // when wet, and the one we play read as a cut-out from behind. A soft fill from the eye's side shows the clothes in
+  // their own colour; a cool light where the body turns away parts it from what is behind, and hair has its sheen. It is
+  // a person's alone (a car by night is lit by the street, not by itself) and the dark's alone: none by day.
+  let night = 1.0 - smoothstep(0.1, 0.5, g.day);
+  if (night > 0.0) {
+    let toEye = max(dot(facing, -rd), 0.0);
+    let bright = max(albedo.r, max(albedo.g, albedo.b));
+    col += albedo / (1.0 + 3.0 * bright) * PEOPLE_NIGHT_FILL * (0.4 + 0.6 * toEye) * open * night;
+    col += (PEOPLE_NIGHT_EDGE + albedo / (1.0 + 3.0 * bright) * 0.25) * pow(1.0 - toEye, 2.0) * (0.6 + 0.4 * max(facing.y, 0.0)) * night;
+    if (made == ${HAIR}u) { col += PEOPLE_NIGHT_SHEEN * (0.5 + 0.5 * max(facing.y, 0.0)) * night; }
+  }
   if (localLights.info.x > 0u) {
     col += evalLocalLights(seen + u.eye, facing, rd, albedo, rough, 0.0, 0.0);
   }
@@ -339,7 +377,7 @@ const FAR = 100000.0;
 }
 `
 /** The sheet of letters: slots of 512 by 128, four across and eight down. */
-const SLOT = [512, 128], SLOTS = [4, 8]
+const SLOT = [512, 128], SLOTS = BUDGET.peopleSignSlots
 
 type V3 = readonly [number, number, number]
 /** A joint's frame: its three axes in the world (right, up, back) and where it is. */
@@ -377,7 +415,37 @@ const roll = (f: Frame, by: number) => {
   for (let a = 0; a < 3; a++) { const x = f[a], y = f[3 + a]; f[a] = x * c - y * s; f[3 + a] = y * c + x * s }
 }
 
-const T = new Float64Array(12), AX = new Float64Array(12), TOES = [0, 0]
+const T = new Float64Array(12), AX = new Float64Array(12), TOES = [0, 0], CAN = new Float64Array(12), GRIPS = [new Float64Array(3), new Float64Array(3)]
+/** A frame whose up runs from one point (the world's cells) to another, its middle half way: for a line, a strap. */
+const along = (out: Frame, a: ArrayLike<number>, b: ArrayLike<number>): number => {
+  const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], long = Math.hypot(dx, dy, dz) || 1
+  const yx = dx / long, yy = dy / long, yz = dz / long
+  // Its right is across the line and level (or the world's east, for a line straight up), its back the third.
+  let xx = yz, xz = -yx
+  const flat = Math.hypot(xx, xz)
+  if (flat < 1e-4) { xx = 1; xz = 0 } else { xx /= flat; xz /= flat }
+  out[0] = xx; out[1] = 0; out[2] = xz
+  out[3] = yx; out[4] = yy; out[5] = yz
+  out[6] = -yy * xz; out[7] = xz * yx - xx * yz; out[8] = xx * yy
+  out[9] = (a[0] + b[0]) / 2; out[10] = (a[1] + b[1]) / 2; out[11] = (a[2] + b[2]) / 2
+  return long
+}
+/** Where a point of a frame (its own cells) is in the world. */
+const placed = (f: Frame, x: number, y: number, z: number, out: number[] | Float64Array = [0, 0, 0]) => {
+  for (let a = 0; a < 3; a++) out[a] = f[9 + a] + f[a] * x + f[3 + a] * y + f[6 + a] * z
+  return out
+}
+/**
+ * A canopy (person.ts `CANOPY`), open over its chest (cells, from the chest's own middle): a dome `across` by `deep`
+ * whose skirt is `skirt` over the chest and whose crown is `high` over that, sewn of `gores` panels; a line from the
+ * foot of every seam to the hands, which hold the risers. (#255: it was a flat disc on two lines, read as a placeholder.)
+ */
+export const CHUTE = { across: 36, deep: 30, skirt: 30, high: 13, gores: 12 }
+/** The dome's courses, from the skirt (0) to the crown (1), and which colour each is sewn of: 0 the cloth, 1 the band. */
+const COURSES: readonly (readonly [number, number])[] = [[0, 0], [0.18, 0], [0.3, 1], [0.42, 0], [0.74, 1], [0.84, 0], [0.97, 1], [1, 0]]
+/** How wide the dome is at a height (0 skirt, 1 crown), of its widest: an ellipsoid's, but drawn in at the hem by its lines. */
+const swell = (t: number): number => t < 0.18 ? 0.86 + (Math.sqrt(1 - 0.18 * 0.18) - 0.86) * t / 0.18 : Math.sqrt(1 - t * t)
+const CHUTE_CLOTH = tint('#d9482b'), CHUTE_BAND = tint('#ece6d6'), CHUTE_SEAM = tint('#8f2a17'), CHUTE_LINE = tint('#e4ddcb'), CHUTE_WEB = tint('#2a2c30')
 const ROOT = new Float64Array(12), HIP = new Float64Array(12), LEG = new Float64Array(12), SHIN = new Float64Array(12), FOOT = new Float64Array(12)
 const CHEST = new Float64Array(12), HEAD = new Float64Array(12), ARM = new Float64Array(12), FORE = new Float64Array(12), HELD = new Float64Array(12)
 /** How long a pair of steps is, in cells: the feet then stay where they are put. */
@@ -385,6 +453,8 @@ export const STRIDE = 14.4
 /** The cells a figure is made of: a quarter of the world's (2.5 cm). */
 const CELL = 0.25
 const THIGH = 4.5, CALF = 4, SOLE = 0.5
+/** How much of its thigh's swing each panel of a long coat's skirt takes: enough that the thigh never leaves it. */
+export const SKIRT_SWING = 0.92
 
 /** Where each joint is in a pose (moves.ts CHANNELS). */
 const J = Object.fromEntries(CHANNELS.map((c, i) => [c, i])) as Record<Channel, number>
@@ -665,10 +735,26 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
   const across = 3.8 * broad * shoulders
   shape(CHEST, 0, 2.4, 0, across, 5, 2.25, coat, CLOTH, 4, 1, waist, 0.16, 0)
   if (long) {
-    // A long coat hangs to the knee and opens a little as the legs move; its collar stands, its front is buttoned.
-    shape(HIP, 0, -1.9, 0.08, 4.05 * broad * hips, 4.3 * (1 - sit * 0.6), 2.6 + walking * 0.5, coat, CLOTH, 6, 0.92, 1, 0, 0)
+    // A long coat hangs to the knee, its collar stands, its front is buttoned. Its skirt is two panels split at the
+    // front and the back, each hung from the hip joint on its side and swung most of the way with that thigh: the
+    // leg stays inside its panel through a stride, and the coat opens between them as the legs part. (#255: hung
+    // stiff from the hips as one box, the forward thigh came out through it mid-stride.)
+    const coatWide = 4.05 * broad * hips, skirtLong = 4.3 * (1 - sit * 0.6)
+    for (const side of [-1, 1]) {
+      const pivot = side * 1.02 * broad * hips
+      child(T, HIP, pivot, 0, 0)
+      pitch(T, rag ? 0 : (side < 0 ? left : right).swing * SKIRT_SWING)
+      shape(T, side * coatWide / 4 - pivot, -1.9, 0.08, coatWide / 2 + 0.1, skirtLong, 2.9, coat, CLOTH, 6, 0.92, 1, 0, 0)
+      if (fine) box(T, side * 0.06 - pivot, -1.7, -1.38, 0.12, skirtLong * 0.84, 0.1, shade(coat, 0.55), CLOTH)
+    }
+    // A gore between the panels at the back, swung half way between the thighs and standing just proud of them: the
+    // skirt is one cloth from behind, with a vent up from its hem, not two tubes with a groove down between them.
+    // (Its top is a hair under the panels', where the hips cover it, so that world-art tells it from them.)
+    child(T, HIP, 0, 0, 0)
+    pitch(T, rag ? 0 : (left.swing + right.swing) / 2 * SKIRT_SWING)
+    shape(T, 0, -1.9 - skirtLong * 0.0025, 0.35, 2.4, skirtLong * 0.995, 2.4, coat, CLOTH, 6, 0.92, 1, 0, 0)
+    if (fine) box(T, 0, -1.9 - skirtLong * 0.3, 1.56, 0.1, skirtLong * 0.4, 0.06, shade(coat, 0.55), CLOTH)
     if (fine) {
-      box(HIP, 0, -1.7, -1.36 - walking * 0.25, 0.12, 3.6 * (1 - sit * 0.6), 0.1, shade(coat, 0.55), CLOTH)
       for (const lapel of [-1, 1]) { child(T, CHEST, lapel * 0.62, 4.0, -1.24); roll(T, lapel * 0.42); box(T, 0, 0, 0, 0.7, 1.9, 0.14, shade(coat, 0.82), CLOTH) }
       box(CHEST, 0, 4.55, -1.16, 0.75, 0.9, 0.1, under, CLOTH)
       if (near) for (let k = 0; k < 3; k++) box(CHEST, 0.45, 2.7 - k * 1.05, -1.25, 0.25, 0.25, 0.1, shade(coat, 0.45), LEATHER)
@@ -797,6 +883,7 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
       FORE.set(forearm.frame)
     }
     shape(FORE, 0, -1.3, 0, 1.24, 3.7, 1.34, coat, CLOTH, 2.6, 1, 0.8, 0.28, 0)
+    placed(FORE, 0, -3.55, -0.05, GRIPS[side < 0 ? 0 : 1])
     if (fine) {
       // A hand: a palm that narrows to the fingers, and a thumb.
       shape(FORE, 0, -3.6, -0.05, 0.55, 1.2, 0.95, hands, SKIN, 3, 1, 0.8, 0, 0.4)
@@ -822,6 +909,44 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
       box(HELD, 0.22, 1.32, -0.34, 0.26, 0.26, 0.08, [1.0, 0.18, 0.10], SCREEN)
     } else if (holds && fine) {
       box(FORE, 0, -3.9, -0.5, 0.75, 1.5, 0.2, SHOES[0], LEATHER)
+    }
+  }
+  if ((p.canopy ?? 0) > 0 && !rag) {
+    // A canopy: the harness on the chest, the risers from the shoulders to the hands, a line from the foot of every
+    // seam to the hand on its side, and the dome, upright over the chest whatever the chest does, filling as it opens.
+    const open = smooth(p.canopy!), wide = 0.3 + 0.7 * open, C = CHUTE
+    const rx = C.across / 2 * wide, rz = C.deep / 2 * wide, high = C.high * (0.55 + 0.45 * open)
+    box(CHEST, 0, 3.1, 1.75, 3.1, 4.2, 1.5, CHUTE_WEB, CLOTH)
+    box(CHEST, 0, 2.2, 0, across + 0.2, 0.4, 2.45, CHUTE_WEB, CLOTH)
+    for (const side of [-1, 1]) {
+      const grip = GRIPS[side < 0 ? 0 : 1], shoulder = placed(CHEST, side * 1.25 * broad, 4.85, 0.35)
+      box(T, 0, 0, 0, 0.4, along(T, shoulder, grip), 0.16, CHUTE_WEB, CLOTH)
+    }
+    CAN.set(ROOT)
+    for (let a = 0; a < 3; a++) CAN[9 + a] = CHEST[9 + a] + ROOT[3 + a] * C.skirt
+    // Its radius at a way round (radians from its right towards its back): an ellipse `across` by `deep`.
+    const reach = (way: number) => 1 / Math.hypot(Math.cos(way) / rx, Math.sin(way) / rz)
+    const end = [0, 0, 0]
+    for (let k = 0; k < C.gores; k++) {
+      const way = (k + 0.5) * Math.PI * 2 / C.gores, r = reach(way) * swell(0)
+      placed(CAN, Math.cos(way) * r, 0, Math.sin(way) * r, end)
+      box(T, 0, 0, 0, 0.18, along(T, end, GRIPS[Math.cos(way) < 0 ? 0 : 1]), 0.18, CHUTE_LINE, CLOTH)
+    }
+    // The courses, each a ring of the dome between two heights (round as an ellipsoid is, from skirt to crown), and
+    // over them the seams that join its panels, each a rib across the whole dome through its crown.
+    for (let c = 0; c + 1 < COURSES.length; c++) {
+      const [t0, band] = COURSES[c], t1 = COURSES[c + 1][0]
+      // (A course is drawn as wide as its wider end and narrowed to the other: a shape is never wider than its box.)
+      const r0 = swell(t0), r1 = swell(t1), wide = Math.max(r0, r1), y = high * (t0 + t1) / 2, h = high * (t1 - t0)
+      shape(CAN, 0, y, 0, 2 * rx * wide, h, 2 * rz * wide, band ? CHUTE_BAND : CHUTE_CLOTH, CLOTH, 2, r1 / wide, r0 / wide)
+      if (!fine) continue
+      for (let k = 0; k < C.gores / 2; k++) {
+        const way = (k + 0.5) * Math.PI * 2 / C.gores, r = reach(way)
+        child(T, CAN, 0, 0, 0)
+        turn(T, way)
+        const rim = r * wide + 0.18
+        shape(T, 0, y, 0, 2 * rim, h + 0.1, 0.3, CHUTE_SEAM, CLOTH, 0, (r * r1 + 0.18) / rim, (r * r0 + 0.18) / rim)
+      }
     }
   }
   return n
@@ -970,6 +1095,9 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         const ahead = dx * view.forward[0] + dy * view.forward[1] + dz * view.forward[2], off = Math.hypot(dx, dy, dz)
         // Out of sight behind the eye, or too far to be a pixel.
         if (ahead < -30 || off > 4000) continue
+        // Within arm's reach of the eye, someone else is not drawn (#255: a body lying against the eye filled a corner of
+        // the picture and covered the thumb keys), as the page's own body is not: measured to the nearest part of them.
+        if (!p.own && off < NEAR_EYE + 20 && nearEye(p, view.eye) < NEAR_EYE) continue
         n = figure(p, packed, n, anchor, off > 450 ? 3 : off > 220 ? 2 : off > 60 ? 1 : 0)
         count++
         if ((p.name || p.says) && off < 900 && off > 6 && named < SLOTS[0] * SLOTS[1]) {

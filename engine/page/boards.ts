@@ -139,10 +139,44 @@ interface Laid { ch: string; k0: number; pitch: number; mid: number; /** How wid
 interface Shape { runs: Int32Array<ArrayBuffer>; box: Edit['box']; middle: [number, number, number]; right: [number, number, number]; normal: [number, number, number]; wide: number; high: number; letters?: (Laid | null)[]; cap?: number; /** A lettering board: world cells a cell of its face. */ px?: number }
 
 /** Cells as rows: sorted by y, then z, then x, neighbours of one kind joined. */
-function asRows(cells: number[][]): Int32Array<ArrayBuffer> {
-  cells.sort((a, b) => a[1] - b[1] || a[2] - b[2] || a[0] - b[0])
+function asRowsFlat(xs: Int32Array, ys: Int32Array, zs: Int32Array, ks: Uint16Array, count: number, box: readonly [number, number, number, number, number, number]): Int32Array<ArrayBuffer> {
+  if (!count) return new Int32Array(0)
+  const [x0, y0, z0, x1, y1, z1] = box
+  const sx = x1 - x0, sy = y1 - y0, sz = z1 - z0
+  const vol = sx * sy * sz
+  // Dense 3D scan for compact boards (every lettering board and typical digital cabinet): zero per-cell objects, no comparison sort.
+  if (vol > 0 && vol <= 4_000_000) {
+    const grid = new Uint16Array(vol)
+    const yStride = sx * sz
+    for (let i = 0; i < count; i++) {
+      grid[(ys[i] - y0) * yStride + (zs[i] - z0) * sx + (xs[i] - x0)] = ks[i]
+    }
+    const out: number[] = []
+    for (let y = 0; y < sy; y++) {
+      const yOff = y * yStride
+      const wy = y0 + y
+      for (let z = 0; z < sz; z++) {
+        const zOff = yOff + z * sx
+        const wz = z0 + z
+        let x = 0
+        while (x < sx) {
+          const k = grid[zOff + x]
+          if (!k) { x++; continue }
+          const start = x++
+          while (x < sx && grid[zOff + x] === k) x++
+          out.push(x0 + start, x0 + x, wy, wz, k)
+        }
+      }
+    }
+    return Int32Array.from(out)
+  }
+  // Sparse fallback for very deep digital boards with long diagonal braces: sort flat indices without allocating per-cell arrays.
+  const idx = new Uint32Array(count)
+  for (let i = 0; i < count; i++) idx[i] = i
+  idx.sort((a, b) => ys[a] - ys[b] || zs[a] - zs[b] || xs[a] - xs[b])
   const out: number[] = []
-  for (const [x, y, z, k] of cells) {
+  for (let t = 0; t < count; t++) {
+    const i = idx[t], x = xs[i], y = ys[i], z = zs[i], k = ks[i]
     const n = out.length
     if (n && out[n - 3] === y && out[n - 2] === z && out[n - 1] === k && out[n - 4] === x) out[n - 4] = x + 1
     else out.push(x, x + 1, y, z, k)
@@ -165,13 +199,28 @@ export function shape(b: Board, text = 'text' in b.content ? b.content.text : ''
   const [nx, nz] = NORMALS[b.facing], rx = nz, rz = -nx, snap = (v: number) => Math.round(v / 8) * 8
   // (Its face on a plane of 16: the coarsest cells it is seen in, on a phone, are that big.)
   const cx = nx ? Math.round(b.at[0] / 16) * 16 : snap(b.at[0]), cz = nz ? Math.round(b.at[2] / 16) * 16 : snap(b.at[2]), foot = Math.round(b.at[1]), y0 = Math.ceil((foot + (b.lift ?? (b.type === 'digital' ? DIGITAL_LIFT : 1.6)) * M) / 8) * 8
-  const cells: number[][] = []
+  let capCells = 4096, count = 0
+  let xs = new Int32Array(capCells), ys = new Int32Array(capCells), zs = new Int32Array(capCells), ks = new Uint16Array(capCells)
+  let bx0 = Infinity, by0 = Infinity, bz0 = Infinity, bx1 = -Infinity, by1 = -Infinity, bz1 = -Infinity
+  const grow = () => {
+    const next = capCells * 2
+    const nxs = new Int32Array(next); nxs.set(xs); xs = nxs
+    const nys = new Int32Array(next); nys.set(ys); ys = nys
+    const nzs = new Int32Array(next); nzs.set(zs); zs = nzs
+    const nks = new Uint16Array(next); nks.set(ks); ks = nks
+    capCells = next
+  }
   /** A cell `k` along the face from its left edge, `d` behind it, at height `y`, when the face is `wide` across. */
   const put = (wide: number, k: number, d: number, y: number, kind: number) => {
     const along = k - wide / 2
     const x = rx ? cx + rx * along - (rx < 0 ? 1 : 0) : nx > 0 ? cx - 1 - d : cx + d
     const z = rz ? cz + rz * along - (rz < 0 ? 1 : 0) : nz > 0 ? cz - 1 - d : cz + d
-    cells.push([x, y, z, kind])
+    if (count === capCells) grow()
+    xs[count] = x; ys[count] = y; zs[count] = z; ks[count] = kind
+    count++
+    if (x < bx0) bx0 = x; if (x + 1 > bx1) bx1 = x + 1
+    if (y < by0) by0 = y; if (y + 1 > by1) by1 = y + 1
+    if (z < bz0) bz0 = z; if (z + 1 > bz1) bz1 = z + 1
   }
   let wide: number, high: number
   let letters: (Laid | null)[] | undefined, cap: number | undefined, cell: number | undefined
@@ -263,10 +312,8 @@ export function shape(b: Board, text = 'text' in b.content ? b.content.text : ''
     }
     if (tall >= 16) for (let k = posts[0]; k < posts[posts.length - 1]; k++) for (let d = 2; d < 4; d++) for (let y = 0; y < 2; y++) put(wide, k, d, foot - 2 + Math.floor(tall / 2) + y, POST)
   }
-  const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]
-  for (const [x, y, z] of cells) { box[0] = Math.min(box[0], x); box[1] = Math.min(box[1], y); box[2] = Math.min(box[2], z); box[3] = Math.max(box[3], x + 1); box[4] = Math.max(box[4], y + 1); box[5] = Math.max(box[5], z + 1) }
-  if (!cells.length) box.splice(0, 6, cx, y0, cz, cx + 1, y0 + 1, cz + 1)
-  return { runs: asRows(cells), box: box as unknown as Edit['box'], middle: [cx, y0 + high / 2, cz], right: [rx, 0, rz], normal: [nx, 0, nz], wide, high, letters, cap, px: cell }
+  const box: Edit['box'] = count ? [bx0, by0, bz0, bx1, by1, bz1] : [cx, y0, cz, cx + 1, y0 + 1, cz + 1]
+  return { runs: asRowsFlat(xs, ys, zs, ks, count, box), box, middle: [cx, y0 + high / 2, cz], right: [rx, 0, rz], normal: [nx, 0, nz], wide, high, letters, cap, px: cell }
 }
 
 /** The plane: a small high-winged one, its nose along +x, in cells of 20 cm. */
@@ -366,6 +413,8 @@ export interface Needs {
   kept?(box: number[] | null): void
   /** How many edits the world holds. */
   done(): number
+  /** Optional list of edits with bounding boxes so distant edits never force distant billboards to rescan voxels (#255). */
+  edits?(): readonly { box: readonly number[] }[]
   kind(x: number, y: number, z: number): number
   /** Where feet would stand at a column and what the ground itself is, cells; what its top is made of. */
   feet(x: number, z: number): number
@@ -435,33 +484,6 @@ export async function boards(o: Needs): Promise<Boards> {
   const lights = () => (dark ? 0 : o.lights?.() ?? 0)
   const [drawn, glow, faces] = await Promise.all([screensOf(o.device, o.format), letterLight(o.device, o.format, lights), Promise.all(sizes.map((z) => letteringFace(z))).then((got) => new Map(sizes.map((z, i) => [z, got[i]]))).catch((e: unknown) => { console.warn(`no lettering boards: their face did not come (${e instanceof Error ? e.message : String(e)})`); return null })])
   const faceOf = (b: Board) => faces?.get(sizeOf(b)) ?? null
-  o.passes.add('signs', (encoder, to, view, time) => {
-    // Past where the far model's faces take over, a board's cells are not drawn: nor is its screen.
-    const reach = o.reach()
-    let turned = false
-    for (const s of stood.values()) {
-      if (!s.shape) continue
-      // A lettering board: its cells, or from too far for them its face (`asCells`), painted again if the world changed under it.
-      // (Each frame, as a far face is made again when its size changes and a reset lays the boards again.)
-      if (s.screen) s.screen.unlit = dark
-      if (s.far) s.far.unlit = dark
-      if (s.far) { const face = !asCells(s, view.eye), dusk = (dark ? 'dark ' : '') + (glow.power[s.b.id] ?? []).map((p) => Math.round(Math.min(1, p) * 8)).join(''); if (face !== s.faced) { s.faced = face; turned = true } s.far.hidden = !face; if (face) { const cell = o.cell(s.shape.middle[0], s.shape.middle[1], s.shape.middle[2]); s.far.push = Number.isFinite(cell) ? cell * 1.8 : 0 } if (face && s.stale) paintFar(s, true); else if (face && dusk !== s.dusk) { s.dusk = dusk; inkFar(s) } }
-      if (!s.screen) continue
-      if (s.b.type === 'digital') {
-        s.screen.hidden = reach > 0 && Math.hypot(s.shape.middle[0] - view.eye[0], s.shape.middle[2] - view.eye[2]) > reach
-        if (!s.screen.hidden) { const cell = o.cell(s.shape.middle[0], s.shape.middle[1], s.shape.middle[2]); s.screen.push = Number.isFinite(cell) ? cell * 1.8 : 0 }
-      }
-      else if (s.b.type === 'logo') { seat(s, view.eye); sharpen(s, view, to.size) }
-    }
-    if (turned) keep()
-    // The letters' own light: the march is told it for the next frame, and their halos are drawn over this one.
-    // (Dark, the lamps on arms are said to be off too: the march washes no panel with them and lights no bulb of theirs.)
-    const told = glow.step(lights(), seen)
-    if (dark) told[7] = -1
-    o.letters?.(told)
-    drawn.draw(encoder, to, view, time, o.day(), o.dull(), o.faced())
-    glow.draw(encoder, to, view, o.faced())
-  })
   /** Whether a board is in the picture now (its middle before the eye and on the picture). */
   const seen = (id: string) => { const w = where(id), r = o.canvas.getBoundingClientRect(); return !!w && w.x > r.left && w.x < r.right && w.y > r.top && w.y < r.bottom }
   const records: Board[] = o.file.boards.map((b) => ({ ...b }))
@@ -633,15 +655,20 @@ export async function boards(o: Needs): Promise<Boards> {
     const b = s.b, face = faceOf(b), text = b.type === 'lettering' ? lettered(s.content && 'text' in s.content ? s.content.text : '', face!) : ''
     if (!again && s.shape && s.text === text) return
     if (!again && s.shape) lay(emptied(s.shape))
-    s.shape = shape(b, text, face ?? undefined); s.text = text
-    if (s.shape.runs.length) lay(rows(s.shape.runs, s.shape.box))
-    place(s)
+    const reuse = again && !!s.shape && s.text === text
+    if (!reuse) {
+      s.shape = shape(b, text, face ?? undefined); s.text = text
+    }
+    if (s.shape!.runs.length) lay(rows(s.shape!.runs, s.shape!.box))
+    if (!reuse) place(s)
     if (b.type === 'lettering') {
       s.faced ??= !asCells(s, [o.pose.x * M, o.pose.y * M, o.pose.z * M])
+      // Always repaint the far picture from `shape.runs` on stand/relay so a board whose damaged far face was
+      // already painted (clearing `stale`) before reset never stays broken from afar (#255).
       paintFar(s, false)
-      keep()
-      glow.board(b.id, litOf(b, s.shape))
-      glow.standing(b.id, (s.shape.letters ?? []).filter((l): l is Laid => !!l).map((l) => l.squares.filter((q) => q.lit).map(() => true)))
+      if (!again) keep()
+      glow.board(b.id, litOf(b, s.shape!))
+      glow.standing(b.id, (s.shape!.letters ?? []).filter((l): l is Laid => !!l).map((l) => l.squares.filter((q) => q.lit).map(() => true)))
     }
     seenEdits = o.done()
     standingEdits = seenEdits
@@ -656,12 +683,36 @@ export async function boards(o: Needs): Promise<Boards> {
       cells: l.squares.filter((q) => q.lit).map((q) => [sh.middle[0] + sh.right[0] * (q.along - 0.5), q.y + 0.5, sh.middle[2] + sh.right[2] * (q.along - 0.5)] as [number, number, number]),
     }
   })
-  // What stands of each lettering board's lamp, twice a second when edits have occurred: a halo only over the cells of it that are there.
+  const boxesOverlap = (a: readonly number[], b: readonly number[], pad = 2) =>
+    a[0] <= b[3] + pad && a[3] >= b[0] - pad &&
+    a[1] <= b[4] + pad && a[4] >= b[1] - pad &&
+    a[2] <= b[5] + pad && a[5] >= b[2] - pad
+
+  /** Boards whose voxel box overlaps any edit added between `from` and `to` (empty when edits shrank on world reset). */
+  const touchedBoards = (from: number, to: number): Stood[] => {
+    if (to <= from) return []
+    if (!o.edits) return [...stood.values()]
+    const list = o.edits()
+    const start = Math.max(0, from), end = Math.min(to, list.length)
+    if (start >= end) return []
+    const out: Stood[] = []
+    for (const s of stood.values()) {
+      const box = s.shape?.box
+      if (!box) continue
+      for (let i = start; i < end; i++) {
+        if (boxesOverlap(list[i].box, box)) { out.push(s); break }
+      }
+    }
+    return out
+  }
+
+  // What stands of each lettering board's lamp, twice a second when edits touched it: a halo only over the cells of it that are there.
   setInterval(() => {
     const n = o.done()
     if (n === standingEdits) return
+    const touched = touchedBoards(standingEdits, n)
     standingEdits = n
-    for (const s of stood.values()) {
+    for (const s of touched) {
       const sh = s.shape
       if (s.b.type !== 'lettering' || !sh?.letters) continue
       glow.standing(s.b.id, sh.letters.filter((l): l is Laid => !!l).map((l) => l.squares.filter((q) => q.lit).map(({ along, y }) => (o.kind(Math.floor(sh.middle[0] + sh.right[0] * along - sh.normal[0] * 0.5), Math.floor(y), Math.floor(sh.middle[2] + sh.right[2] * along - sh.normal[2] * 0.5)) & 15) === LAMP)))
@@ -694,7 +745,14 @@ export async function boards(o: Needs): Promise<Boards> {
     s.gone = signs.add({ id: b.id, kind: b.type, name: b.name, accepts: b.type === 'lettering' ? ['text'] : ['text', 'image', 'video'], own: b.content, show: (content) => { s.content = content; if (b.type === 'lettering') stand(s); else { if (!s.shape) stand(s); s.screen!.show(content) } } })
   }
   const drop = (id: string) => { const s = stood.get(id); if (!s) return; if (s.shape) lay(emptied(s.shape)); s.screen?.destroy(); s.far?.destroy(); s.gone(); stood.delete(id); keep(); glow.board(id, null) }
-  for (const b of records) bring(b)
+  let bringSlice = performance.now()
+  for (const b of records) {
+    bring(b)
+    if (performance.now() - bringSlice > 6) {
+      await new Promise<void>((r) => setTimeout(r, 0))
+      bringSlice = performance.now()
+    }
+  }
 
   // ── What still stands: a letter by its lamp, a screen's tile by the housing behind it ──
   const letterStands = (s: Stood, i: number) => {
@@ -718,8 +776,8 @@ export async function boards(o: Needs): Promise<Boards> {
     return { letters: `${lit}/${n}`, whole: lit === n }
   }
   /** Each tile of a screen shows while the housing behind its middle is there. */
-  const masks = () => {
-    for (const s of stood.values()) {
+  const masks = (only: Iterable<Stood> = stood.values()) => {
+    for (const s of only) {
       if (!s.screen || !s.shape || s.b.type !== 'digital') continue
       const sh = s.shape, [cols, rws] = s.tiles
       let mask = 0
@@ -735,10 +793,18 @@ export async function boards(o: Needs): Promise<Boards> {
       s.screen.mask = mask >>> 0
     }
   }
-  // Asked only when the world has changed since: nothing a frame.
+  // Asked only when edits actually touched a board's box: nothing a frame, and distant blasts never evict main-thread WASM sectors.
   seenEdits = o.done()
   standingEdits = seenEdits
-  setInterval(() => { const n = o.done(); if (n !== seenEdits) { seenEdits = n; masks(); for (const s of stood.values()) if (s.far) s.stale = true } }, 400)
+  setInterval(() => {
+    const n = o.done()
+    if (n === seenEdits) return
+    const touched = touchedBoards(seenEdits, n)
+    seenEdits = n
+    if (!touched.length) return
+    masks(touched)
+    for (const s of touched) if (s.far) s.stale = true
+  }, 400)
 
   // ── The plane and its banner ──
   const whole_ = o.file.banner ?? null, shape0 = o.canvas.getBoundingClientRect()
@@ -1159,10 +1225,40 @@ export async function boards(o: Needs): Promise<Boards> {
   // (Defined, not spread: the panel says which board is selected as it is asked.)
   const editor = o.edit ? Object.defineProperties(editing, Object.getOwnPropertyDescriptors((await import('./boards-edit.ts')).panel({ records, editing, propose, pick: o.pick, view: o.view, feet: o.feet, input: o.input, fly: (id) => void fly(id) }))) as typeof editing & { select(id: string): void; readonly selected: string | null } : null
 
+  // Register the render pass only after every board binding (`stood`, `where`, `keep`, `seen`) is initialized (#255).
+  o.passes.add('signs', (encoder, to, view, time) => {
+    // Past where the far model's faces take over, a board's cells are not drawn: nor is its screen.
+    const reach = o.reach()
+    let turned = false
+    let paintedFar = 0
+    for (const s of stood.values()) {
+      if (!s.shape) continue
+      // A lettering board: its cells, or from too far for them its face (`asCells`), painted again if the world changed under it.
+      // (Each frame, as a far face is made again when its size changes and a reset lays the boards again.)
+      if (s.screen) s.screen.unlit = dark
+      if (s.far) s.far.unlit = dark
+      if (s.far) { const face = !asCells(s, view.eye), dusk = (dark ? 'dark ' : '') + (glow.power[s.b.id] ?? []).map((p) => Math.round(Math.min(1, p) * 8)).join(''); if (face !== s.faced) { s.faced = face; turned = true } s.far.hidden = !face; if (face) { const cell = o.cell(s.shape.middle[0], s.shape.middle[1], s.shape.middle[2]); s.far.push = Number.isFinite(cell) ? cell * 1.8 : 0 } if (face && s.stale && paintedFar < 1) { paintFar(s, true); paintedFar++ } else if (face && dusk !== s.dusk) { s.dusk = dusk; inkFar(s) } }
+      if (!s.screen) continue
+      if (s.b.type === 'digital') {
+        s.screen.hidden = reach > 0 && Math.hypot(s.shape.middle[0] - view.eye[0], s.shape.middle[2] - view.eye[2]) > reach
+        if (!s.screen.hidden) { const cell = o.cell(s.shape.middle[0], s.shape.middle[1], s.shape.middle[2]); s.screen.push = Number.isFinite(cell) ? cell * 1.8 : 0 }
+      }
+      else if (s.b.type === 'logo') { seat(s, view.eye); sharpen(s, view, to.size) }
+    }
+    if (turned) keep()
+    // The letters' own light: the march is told it for the next frame, and their halos are drawn over this one.
+    // (Dark, the lamps on arms are said to be off too: the march washes no panel with them and lights no bulb of theirs.)
+    const told = glow.step(lights(), seen)
+    if (dark) told[7] = -1
+    o.letters?.(told)
+    drawn.draw(encoder, to, view, time, o.day(), o.dull(), o.faced())
+    glow.draw(encoder, to, view, o.faced())
+  })
+
   return {
     records,
     get edits() { return laid },
-    relay() { laid = 0; for (const s of stood.values()) stand(s, true); seenEdits = -1 },
+    relay() { laid = 0; for (const s of stood.values()) stand(s, true); keep(); seenEdits = o.done(); standingEdits = seenEdits },
     fly, open, where, marks, standing, propose, listed, glow,
     light(id, lit) { const s = stood.get(id); if (!s?.far || (s.lit ?? 0) === lit) return; s.lit = lit; inkFar(s) },
     faced: (id) => stood.get(id)?.faced === true,

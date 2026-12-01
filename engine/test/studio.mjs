@@ -15,15 +15,23 @@
 //      (19 core + dynamic extension tools), game_session_spawn, game_status, game_snapshot (saved
 //      non-blank PNG), game_frame (color + heat), game_pick, game_camera, game_world, game_debug,
 //      game_perf, game_flight_recorder, game_assert, game_eval, dynamic extension tool, close.
+//   6. Release QA (#255): the generated regression script imports only kit.mjs exports and runs green, pickTool by
+//      name, vehicle units (cells -> metres), composite HUD+canvas snapshots, console/page/HTTP error tracking, a
+//      url's query kept, the iPhone device preset (size, DPR, touch, safe area, tap/drag, HUD assert), and the
+//      SF landmarks (verified targets, framings aimed at them).
 //
 // Pass `--shots <dir>` to also save full-size UI inspection PNGs (collapsed, drawer, lab, F9 bug).
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { arg, chrome, serve } from './kit.mjs'
-import { createStudioBridge } from '../studio/bridge.mjs'
+import * as kit from './kit.mjs'
+import { buildRegressionTestSource, createStudioBridge } from '../studio/bridge.mjs'
+import { DEVICE_PRESETS } from '../studio/game-hub.mjs'
+import { resolveToolIndex, vehiclesNear } from '../page/studio/agent-bridge.ts'
+import { SF_LANDMARKS } from '../page/studio/extensions.ts'
 import { createDpopProof, dpopThumbprint, generateDpopKeyPair, importDpopKeyPair, normalizeDpopHtu } from '../studio/dpop.mjs'
 import { SessionControl } from '../studio/session-control.mjs'
 import { buildGameMessageContext, SOCKET_FRAME_PART_PREFIX } from '../studio/t3-client.mjs'
@@ -96,6 +104,35 @@ mkdirSync(workDir, { recursive: true })
   const NAMED = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|new URL\(\s*)(['"`])(\.{1,2}\/[^'"`?$]+?)\.(ts|mjs)\b/g
   const studioMatches = [...mainSrc.matchAll(NAMED)].filter((m) => m[3].includes('studio'))
   check(studioMatches.length === 0, 'sf/build.mjs NAMED import walker reaches 0 Studio files from page/main.ts')
+
+
+  // ── Release QA units (#255) ──
+  {
+    const src = buildRegressionTestSource({ slug: 'unit-slug', title: 'Unit\nline', bookmark: { at: [10, 42, -8], look: [15, -10], hour: 12, weather: 'rain' } })
+    const imported = (/import \{([^}]+)\} from '\.\/kit\.mjs'/.exec(src)?.[1] ?? '').split(',').map((n) => n.trim()).filter(Boolean)
+    check(imported.length > 0 && imported.every((n) => typeof kit[n] === 'function'), `generated regression imports only real kit.mjs exports (${imported.join(', ')})`)
+    check(src.includes('ROUTE = "/city?fly=0&at=10,42,-8&look=15,-10&hour=12&weather=rain"') && src.trimEnd().endsWith('await finish(SLUG)') && !src.includes('Unit\nline'), 'generated regression opens the bookmarked route and ends with finish()')
+
+    const names = ['Hammer', 'Charge', 'Big charge', 'Cannon', 'Torch', 'Cleave', 'Brick']
+    const threw = (fn) => { try { fn(); return null } catch (e) { return e.message } }
+    check(resolveToolIndex('torch', names) === 4 && resolveToolIndex('BIG CHARGE', names) === 2 && resolveToolIndex('big-charge', names) === 2 && resolveToolIndex(3, names) === 3 && resolveToolIndex('6', names) === 6, 'pickTool resolves names case-insensitively, indices and numeric strings')
+    const unknown = threw(() => resolveToolIndex('laser', names)), outOfRange = threw(() => resolveToolIndex(9, names)), ambiguous = threw(() => resolveToolIndex('c', names))
+    check(unknown?.includes('Unknown tool "laser"') && unknown.includes('4: Torch') && outOfRange?.includes('No tool at index 9') && ambiguous?.includes('ambiguous'), 'pickTool refuses unknown, ambiguous and out-of-range tools with the tool list')
+
+    const car = (id, x, z, v = 0) => ({ id, kind: 'traffic', model: 'm', name: `c${id}`, x, y: 50, z, heading: 0, v, long: 40, wide: 18, road: 'r', lane: 0, s: 0, wait: '', stuck: 0, blocked: false, living: false })
+    const near = vehiclesNear([car(1, 1300, 2400, 100), car(2, 1000, 2000), car(3, 10_000, 2000)], { x: 100, z: 200 }, 60)
+    check(near.length === 2 && near[0].id === 2 && near[0].distanceM === 0 && near[1].distanceM === 50 && near[1].at[0] === 130 && near[1].at[1] === 5 && near[1].kmh === 36, `nearby vehicles convert cells to metres for at, distance and km/h (${JSON.stringify(near.map((v) => [v.id, v.distanceM, v.kmh]))})`)
+
+    check(DEVICE_PRESETS['iphone-portrait'].viewport.join('x') === '390x844' && DEVICE_PRESETS['iphone-portrait'].safeArea.top === 59 && DEVICE_PRESETS['iphone-landscape'].safeArea.left === 59 && DEVICE_PRESETS.desktop.touch === false, 'device presets carry iPhone sizes and safe areas')
+
+    const spec = { salesforce: [53099, 24, 67338, 139], transamerica: [52580, 24, 66743, 90], ferry: [53402, 23, 66697, 143], goldengate: [45893, 20, 64055, -6], baybridge: [54772, 20, 66394, 40], sutro: [48198, 274, 71200, 90], civic: [51142, 38, 68516, 170], palace: [48557, 22, 65907, 90], ladies: [49954, 81, 68856, 171], coit: [52309, 135, 65943], saloon: [51604.6, 30, 66390.0], embarcadero: [53284, 30, 66913], columbus: [51985, 25, 66155], viaduct: [52313, 35, 69316], taylorgreen: [51599, 60, 66346] }
+    const wrong = Object.entries(spec).filter(([key, [x, y, z, yaw]]) => { const lm = SF_LANDMARKS[key]; return !lm || lm.target?.join() !== [x, y, z].join() || (yaw !== undefined && lm.yaw !== yaw) })
+    const a = SF_LANDMARKS.arrive
+    check(wrong.length === 0 && a.at.join() === '51646.7,86,66402.3' && a.look.join() === '120.21,-0.52', `SF landmarks hold the verified UTM 10N targets and the arrival view${wrong.length ? ` (wrong: ${wrong.map(([k]) => k).join(', ')})` : ''}`)
+    // Every framing stands within 2 km of its landmark, in the city's bounds, and looks no steeper than 40 degrees.
+    const off = Object.entries(SF_LANDMARKS).filter(([, lm]) => { const t = lm.target ?? lm.at; return Math.hypot(lm.at[0] - t[0], lm.at[2] - t[2]) > 2000 || lm.at[0] < 40_000 || lm.at[0] > 60_000 || lm.at[2] < 60_000 || lm.at[2] > 75_000 || Math.abs(lm.look[1]) > 40 })
+    check(off.length === 0, `SF landmark framings stay near their landmarks with sane pitch${off.length ? ` (${off.map(([k]) => k).join(', ')})` : ''}`)
+  }
 
   // Default MCP auto-registration across Claude Code, Antigravity, and Codex
   const repoRoot = new URL('../..', import.meta.url)
@@ -443,6 +480,26 @@ try {
   const regJson = await regRes.json()
   check(regRes.ok && regJson.filename === 'engine/test/roof-seam.mjs' && regJson.source.includes('at=10,42,-8'), 'Regression test generator creates runnable engine/test/*.mjs')
 
+  // The generated check runs green as it is written: an ordinary engine check on its own server and Chrome.
+  {
+    const slug = `studio-regress-${process.pid}`
+    const file = new URL(`./${slug}.mjs`, import.meta.url)
+    writeFileSync(file, buildRegressionTestSource({ slug, title: 'Studio test regression', bookmark: { at: [12, 46, -18], look: [30, -12], hour: 12 }, assert: { maxFrameMs: 2000 } }))
+    try {
+      const ran = await new Promise((done) => {
+        const child = spawn(process.execPath, [file.pathname, '--shots', workDir], { cwd: new URL('..', import.meta.url), stdio: ['ignore', 'pipe', 'pipe'] })
+        let out = ''
+        child.stdout.on('data', (d) => { out += d })
+        child.stderr.on('data', (d) => { out += d })
+        const timer = setTimeout(() => child.kill('SIGTERM'), 240_000)
+        child.on('exit', (code) => { clearTimeout(timer); done({ code, out }) })
+      })
+      check(ran.code === 0 && ran.out.includes(`${slug}: ok`) && existsSync(join(workDir, `${slug}.png`)), `generated regression check runs green via node test/<slug>.mjs (exit ${ran.code}${ran.code ? `: ${ran.out.slice(-400)}` : ''})`)
+    } finally {
+      rmSync(file, { force: true })
+    }
+  }
+
   // ── 3. Default Game Page (NO ?studio=1) Loads ZERO Studio Code or DOM ──────
   const cleanCtx = await browser.newContext({ viewport: { width: 1280, height: 720 } })
   const cleanPage = await cleanCtx.newPage()
@@ -563,12 +620,11 @@ try {
 
   // Spawn dedicated headless WebGPU Chrome session via MCP!
   const spawned = await mcpTool('game_session_spawn', {
-    url: `${gameServer.url}/city?fly=0`,
-    width: 960,
-    height: 540,
+    url: `${gameServer.url}/city?fly=0&hour=7`,
   })
   const headlessId = spawned.data.sessionId
   check(typeof headlessId === 'string' && spawned.data.kind === 'headless', `MCP game_session_spawn booted headless WebGPU Chrome (${headlessId})`)
+  check(spawned.data.url.includes('/city?') && spawned.data.url.includes('hour=7'), `game_session_spawn keeps the url's own path and query (${spawned.data.url})`)
 
   const stRes = await mcpTool('game_status', { sessionId: headlessId })
   check(stRes.data.headless === true && stRes.data.gpuFaults === 0, 'MCP game_status reports clean headless WebGPU state')
@@ -577,6 +633,17 @@ try {
   const hasImgPart = snapMcp.raw.content.some((c) => c.type === 'image' && c.mimeType === 'image/png' && c.data.length > 500)
   const savedPngPath = snapMcp.data.screenshotPath
   check(hasImgPart && savedPngPath && existsSync(savedPngPath) && statSync(savedPngPath).size > 2000, `MCP game_snapshot returns inline PNG & saves non-blank file (${savedPngPath})`)
+
+  const pngSize = (path) => { const b = readFileSync(path); return [b.readUInt32BE(16), b.readUInt32BE(20)] }
+  check(snapMcp.data.imageKind === 'composite' && pngSize(savedPngPath).join('x') === '1280x720', `game_snapshot captures the composite viewport, HUD over canvas (${snapMcp.data.imageKind}, ${pngSize(savedPngPath).join('x')})`)
+  const canvasOnly = await mcpTool('game_snapshot', { sessionId: headlessId, save: true, canvasOnly: true })
+  check(canvasOnly.data.imageKind === 'canvas' && existsSync(canvasOnly.data.screenshotPath), 'game_snapshot canvasOnly=true captures the bare canvas')
+
+  const byName = await mcpTool('game_act', { sessionId: headlessId, action: 'pickTool', tool: 'TORCH' })
+  const byIndex = await mcpTool('game_act', { sessionId: headlessId, action: 'pickTool', tool: 2 })
+  let badTool = ''
+  try { await mcpTool('game_act', { sessionId: headlessId, action: 'pickTool', tool: 'flux capacitor' }) } catch (e) { badTool = e.message }
+  check(byName.data.tool === 'Torch' && byIndex.data.tool === byIndex.data.tools[2] && badTool.includes('Unknown tool "flux capacitor"') && badTool.includes('Torch'), `game_act pickTool by name and index, unknown names refused (${byName.data.tool}, ${byIndex.data.tool}; ${badTool.slice(0, 80)})`)
 
   const heatFrame = await mcpTool('game_frame', { sessionId: headlessId, mode: 'heat' })
   check(heatFrame.data.mode === 'heat' && heatFrame.raw.content.some((c) => c.type === 'image'), 'MCP game_frame(mode=heat) captures raymarch step heatmap')
@@ -600,8 +667,8 @@ try {
   const recMcp = await mcpTool('game_flight_recorder', { sessionId: headlessId, maxKeyframes: 10 })
   check(recMcp.data.available === true && Array.isArray(recMcp.data.keyframes), `MCP game_flight_recorder returns trace (${recMcp.data.keyframes.length} kf)`)
 
-  const assertMcp = await mcpTool('game_assert', { sessionId: headlessId, noGpuFaults: true, noCriticalAnomalies: true })
-  check(assertMcp.data.passed === true, 'MCP game_assert passes on healthy headless session')
+  const assertMcp = await mcpTool('game_assert', { sessionId: headlessId, noGpuFaults: true, noCriticalAnomalies: true, hudClearOfBody: true })
+  check(assertMcp.data.passed === true && assertMcp.data.hud?.controls > 0, `MCP game_assert passes on healthy headless session, HUD measured (${assertMcp.data.hud?.controls} controls${assertMcp.data.failures.length ? `: ${assertMcp.data.failures.join('; ')}` : ''})`)
 
   const evalMcp = await mcpTool('game_eval', { sessionId: headlessId, expression: 'Math.round(engine.pose.x)' })
   check(evalMcp.data.value === 12, `MCP game_eval reads engine.pose.x (${evalMcp.data.value})`)
@@ -611,10 +678,44 @@ try {
   check(typeof extCol.data.ground === 'number' && Array.isArray(extCol.data.samples), `Dynamic extension MCP tool sample_column works (ground=${extCol.data.ground})`)
 
   const extTp = await mcpTool('game_ext_city_tiles_teleport_landmark', { sessionId: headlessId, landmark: 'coit' })
-  check(extTp.data.landmark === 'coit' && Math.abs(extTp.data.bookmark.at[0] + 420) < 1, 'Dynamic extension MCP tool teleport_landmark moves headless camera')
+  const coit = SF_LANDMARKS.coit
+  check(extTp.data.landmark === 'coit' && extTp.data.target?.join() === '52309,135,65943' && Math.abs(extTp.data.bookmark.at[0] - coit.at[0]) < 1 && Math.abs(extTp.data.bookmark.at[2] - coit.at[2]) < 1 && extTp.data.bookmark.at[1] >= coit.at[1] - 0.5, `Dynamic extension MCP tool teleport_landmark frames Coit Tower (${extTp.data.bookmark.at.join(', ')}, raised ${extTp.data.raisedM} m)`)
+
+  // Last, since the page's own recorder counts a thrown error as a critical anomaly.
+  await mcpTool('game_eval', { sessionId: headlessId, expression: "(setTimeout(() => { throw new Error('studio-test-boom') }), console.error('studio-test-console'), fetch('/studio-test-missing.json').then((r) => r.status))" })
+  await sleep(400)
+  const diag = (await mcpTool('game_status', { sessionId: headlessId })).data.diagnostics
+  check(diag?.pageErrors >= 1 && diag.consoleErrors >= 1 && diag.httpErrors >= 1 && diag.recent.pageErrors.some((e) => e.message.includes('studio-test-boom')) && diag.recent.httpErrors.some((e) => e.status === 404 && e.url.includes('studio-test-missing')), `game_status reports page, console and HTTP errors (${diag?.pageErrors}/${diag?.consoleErrors}/${diag?.httpErrors})`)
+  const strict = await mcpTool('game_assert', { sessionId: headlessId, noPageErrors: true, noHttpErrors: true })
+  check(strict.data.passed === false && strict.data.failures.some((f) => f.includes('page errors')), 'game_assert noPageErrors fails once the page has thrown')
 
   const closedMcp = await mcpTool('game_session_close', { sessionId: headlessId })
   check(closedMcp.data.closed === true, 'MCP game_session_close tears down headless Chrome cleanly')
+
+  // An upright iPhone: its size, density, touch and safe area, real taps and drags, and the HUD measured against them.
+  const phone = await mcpTool('game_session_spawn', { url: `${gameServer.url}/city?fly=0`, device: 'iphone-portrait' })
+  const phoneId = phone.data.sessionId
+  try {
+    const st = (await mcpTool('game_status', { sessionId: phoneId })).data
+    const env = (await mcpTool('game_eval', { sessionId: phoneId, expression: "({ dpr: devicePixelRatio, coarse: matchMedia('(pointer: coarse)').matches, touch: navigator.maxTouchPoints > 0 })" })).data.value
+    check(st.viewport?.join('x') === '390x844' && env.dpr === 3 && env.coarse && env.touch && phone.data.device === 'iphone-portrait', `device iphone-portrait is 390x844 @3x with touch (${st.viewport?.join('x')} @${env.dpr}x)`)
+    const tap = await mcpTool('game_act', { sessionId: phoneId, action: 'tap', at: [0.5, 0.4] })
+    const drag = await mcpTool('game_act', { sessionId: phoneId, action: 'touchDrag', at: [0.3, 0.5], to: [0.7, 0.5], durationMs: 200 })
+    check(tap.data.input === 'touch' && drag.data.input === 'touch' && drag.data.steps >= 2, 'game_act tap and touchDrag drive real touch input on a phone session')
+    const hud = await mcpTool('game_assert', { sessionId: phoneId, hudClearOfBody: true })
+    check(hud.data.hud?.safeArea?.top === 59 && hud.data.hud.safeArea.bottom === 34 && hud.data.hud.viewport.join('x') === '390x844', `hudClearOfBody reads the emulated safe area (${JSON.stringify(hud.data.hud?.safeArea)}; ${hud.data.failures.join('; ') || 'clear'})`)
+    // It must be able to fail: a key put into the notch's 59 px, and one off the right edge, are both named.
+    await mcpTool('game_eval', { sessionId: phoneId, expression: "(() => { for (const [id, css] of [['studio-test-notch', 'top:12px;left:120px'], ['studio-test-edge', 'top:300px;left:360px']]) { const b = document.createElement('button'); b.id = id; b.textContent = 'x'; b.style.cssText = `position:fixed;${css};width:80px;height:30px;background:#c33;z-index:9`; document.body.append(b) } return true })()" })
+    const bad = await mcpTool('game_assert', { sessionId: phoneId, hudClearOfBody: true, settleMs: 0 })
+    await mcpTool('game_eval', { sessionId: phoneId, expression: "(document.querySelectorAll('#studio-test-notch, #studio-test-edge').forEach((b) => b.remove()), true)" })
+    check(bad.data.passed === false && bad.data.hud.inSafeArea.includes('#studio-test-notch') && bad.data.hud.outside.includes('#studio-test-edge'), `hudClearOfBody fails on a control in the safe area and one off screen (${bad.data.failures.join('; ')})`)
+    const shot = await mcpTool('game_snapshot', { sessionId: phoneId, save: true })
+    check(shot.data.imageKind === 'composite' && pngSize(shot.data.screenshotPath).join('x') === '390x844', `phone composite snapshot is CSS-sized (${pngSize(shot.data.screenshotPath).join('x')})`)
+    if (shotsDir) writeFileSync(join(shotsDir, 'game-snapshot-iphone-portrait.png'), readFileSync(shot.data.screenshotPath))
+  } finally {
+    const closedPhone = await mcpTool('game_session_close', { sessionId: phoneId })
+    check(closedPhone.data.closed === true && !bridge.hub.listSessions().some((x) => x.sessionId === phoneId), 'phone session closes cleanly')
+  }
 
   await liveCtx.close()
 } finally {

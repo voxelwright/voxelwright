@@ -18,7 +18,7 @@ const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); 
 const run = (body, env = {}) => {
   const home = mkdtempSync(join(tmpdir(), 'engine-turns-'))
   try {
-    const head = `import { turn, quiet, holders } from ${JSON.stringify(kit)}
+    const head = `import { assertTurn, turn, quiet, holders } from ${JSON.stringify(kit)}
 import { readdirSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 const within = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(() => r(null), ms))])
@@ -27,11 +27,13 @@ const places = () => { try { return readdirSync(${JSON.stringify(join(home, '.vi
 const begin = (code, env = {}) => spawn('sh', ['-c', 'exec "$0" --input-type=module -e "$1"', process.execPath, HEAD + code], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'inherit'] })
 const last = (s) => { try { return JSON.parse(s.trim().split('\\n').at(-1)) } catch { return null } }
 const ready = (child) => new Promise((done) => { let out = ''; child.stdout.on('data', (d) => { out += d; if (out.includes('ready')) done(out) }) })
+const exited = (child) => (child.exitCode !== null || child.signalCode !== null ? Promise.resolve() : new Promise((r) => child.once('exit', r)))
 `
     const code = `${head}const HEAD = ${JSON.stringify(head + 'const HEAD = "";\n')}\n${body}\nprocess.exit(0)`
-    const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { env: { ...process.env, HOME: home, ENGINE_TURN: '', ENGINE_QUIET: '', ENGINE_TURNS: '2', ...env }, encoding: 'utf8', timeout: 60_000 })
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { env: { ...process.env, HOME: home, ENGINE_TURN: '', ENGINE_TURN_LEASE_REF: '', ENGINE_QUIET: '', ENGINE_QUIET_REF: '', ENGINE_TURNS: '2', ...env }, encoding: 'utf8', timeout: 60_000 })
     if (r.status !== 0) throw new Error(r.stderr || `ended ${r.status}`)
-    return JSON.parse(r.stdout.trim().split('\n').at(-1))
+    const lines = r.stdout.trim().split('\n')
+    return Object.assign(JSON.parse(lines.at(-1)), { _log: lines.slice(0, -1).join('\n') })
   } finally { rmSync(home, { recursive: true, force: true }) }
 }
 
@@ -204,6 +206,98 @@ const later = begin(\`const q = await quiet(); console.log(JSON.stringify({ at: 
 for (const [name, c] of [['earlier', earlier], ['later', later]]) { let s = ''; c.stdout.on('data', (d) => { s += d }); times[name] = new Promise((r) => c.on('exit', () => r((last(s)?.at ?? 0) - t0))) }
 console.log(JSON.stringify({ earlier: await times.earlier, later: await times.later }))`, { ENGINE_TURN_WATCH: '6' })
 check(order.earlier > 0 && order.earlier < 5000 && order.later > order.earlier, `the earlier waiter with a turn of its own has the GPU alone first (${order.earlier} ms), the later one with none after (${order.later} ms)`)
+
+// A holder whose heartbeat stops (frozen with SIGSTOP: PID still alive, event loop stopped) loses its lease within
+// ENGINE_TURN_LEASE + a little; the waiter takes the turn, logs who held it, for how long and why, and once resumed
+// the old holder's next lock calls fail loudly instead of drawing concurrently (#255).
+const frozen = run(`const { writeFileSync } = await import('node:fs')
+const flag = process.env.HOME + '/wake'
+const holder = begin(\`
+  const { existsSync } = await import('node:fs')
+  await quiet()
+  console.log('ready')
+  while (!existsSync(\${JSON.stringify(flag)})) await new Promise((r) => setTimeout(r, 40))
+  const errs = []
+  for (const [name, fn] of [['turn', () => turn()], ['quiet', () => quiet()], ['assertTurn', () => assertTurn()]]) {
+    try { await fn(); errs.push(name + ':OK') } catch (e) { errs.push(name + ':' + e.message) }
+  }
+  console.log(JSON.stringify({ errs }))
+\`)
+let holderOut = ''; holder.stdout.on('data', (d) => { holderOut += d })
+await ready(holder)
+holder.kill('SIGSTOP')
+const t0 = Date.now()
+const got = await within(turn(), 8000), waited = Date.now() - t0
+const heldNow = ours()
+writeFileSync(flag, '1')
+holder.kill('SIGCONT')
+await new Promise((r) => holder.on('exit', r))
+const stillOurs = ours()
+got?.()
+console.log(JSON.stringify({ holderPid: holder.pid, had: !!got, waited, heldNow, stillOurs, after: places().length, holder: last(holderOut) ?? {} }))`, { ENGINE_TURN_LEASE: '2', ENGINE_TURN_MAX: '30', ENGINE_TURN_WAIT: '10' })
+check(frozen.had && frozen.waited >= 1800 && frozen.waited < 5000, `frozen holder that stops renewing loses its turn within lease + margin (${frozen.waited} ms for 2 s lease)`)
+check(frozen._log.includes(`pid ${frozen.holderPid}`) && frozen._log.includes('held ') && frozen._log.includes('heartbeat stopped'), `reclaim prints who held the turn, for how long, and why (${frozen._log.trim().split('\n')[0] ?? 'none'})`)
+check(frozen.heldNow === 1 && frozen.stillOurs === 1 && frozen.after === 0, 'the new holder keeps its turn even after the stale holder wakes and exits, and leaves nothing behind')
+check(frozen.holder.errs?.length === 3 && frozen.holder.errs.every((e) => /lease (was lost|expired)/.test(e)), `resumed old holder fails loudly on its next lock calls (${JSON.stringify(frozen.holder.errs)})`)
+
+// A live holder that keeps renewing past the lease window keeps its turn (current behavior preserved for live holders).
+const liveRenew = run(`const t0 = Date.now()
+const holder = begin(\`const q = await quiet(); console.log('ready'); await new Promise((r) => setTimeout(r, 2500)); q(); console.log(JSON.stringify({ released: Date.now() }))\`)
+let holderOut = ''; holder.stdout.on('data', (d) => { holderOut += d })
+await ready(holder)
+const got = await within(turn(), 8000), tookAt = Date.now()
+got?.()
+await exited(holder)
+const released = last(holderOut)?.released ?? 0
+console.log(JSON.stringify({ had: !!got, tookMs: tookAt - t0, afterRelease: tookAt >= released - 50, reclaimed: false }))`, { ENGINE_TURN_LEASE: '1', ENGINE_TURN_MAX: '15', ENGINE_TURN_WAIT: '10' })
+check(liveRenew.had && liveRenew.afterRelease && !liveRenew._log.includes('reclaimed GPU turn'), `live holder renewing past its 1 s lease keeps its turn for 2.5 s until normal release (${liveRenew.tookMs} ms)`)
+
+// A live holder that keeps renewing past ENGINE_TURN_MAX loses its turn and fails loudly on its next lock call.
+const tooLong = run(`const holder = begin(\`
+  await quiet()
+  console.log('ready')
+  await new Promise((r) => setTimeout(r, 3200))
+  let err = null
+  try { await turn() } catch (e) { err = e.message }
+  console.log(JSON.stringify({ err }))
+\`)
+let holderOut = ''; holder.stdout.on('data', (d) => { holderOut += d })
+await ready(holder)
+const t0 = Date.now()
+const got = await within(turn(), 8000), waited = Date.now() - t0
+got?.()
+await exited(holder)
+console.log(JSON.stringify({ holderPid: holder.pid, had: !!got, waited, err: last(holderOut)?.err ?? null }))`, { ENGINE_TURN_LEASE: '10', ENGINE_TURN_MAX: '2', ENGINE_TURN_WAIT: '10' })
+check(tooLong.had && tooLong.waited >= 1800 && tooLong.waited < 5000, `holder past maximum turn length loses its turn even while renewing (${tooLong.waited} ms for 2 s max)`)
+check(tooLong._log.includes(`pid ${tooLong.holderPid}`) && tooLong._log.includes('maximum turn length'), `max-hold reclaim prints holder, duration and reason (${tooLong._log.trim().split('\n')[0] ?? 'none'})`)
+check(!!tooLong.err && /lease (was lost|expired)/.test(tooLong.err), `holder past max length fails loudly on its next lock call (${tooLong.err})`)
+
+// A check may declare a longer maxMs than the default ENGINE_TURN_MAX (e.g. street): it is not reclaimed early.
+const declared = run(`const t0 = Date.now()
+const holder = begin(\`const q = await quiet({ maxMs: 6000 }); console.log('ready'); await new Promise((r) => setTimeout(r, 2200)); q(); console.log(JSON.stringify({ released: Date.now() }))\`)
+let holderOut = ''; holder.stdout.on('data', (d) => { holderOut += d })
+await ready(holder)
+const got = await within(turn(), 8000), tookAt = Date.now()
+got?.()
+await exited(holder)
+const released = last(holderOut)?.released ?? 0
+console.log(JSON.stringify({ had: !!got, tookMs: tookAt - t0, afterRelease: tookAt >= released - 50 }))`, { ENGINE_TURN_LEASE: '10', ENGINE_TURN_MAX: '1', ENGINE_TURN_WAIT: '10' })
+check(declared.had && declared.afterRelease && !declared._log.includes('reclaimed GPU turn'), `holder declaring maxMs: 6000 is not reclaimed at default 1 s max (${declared.tookMs} ms)`)
+
+// A child running on a lent turn (ENGINE_TURN_LEASE_REF) also fails loudly if its parent's lease is lost.
+const lentLost = run(`let lostNotified = null
+const back = await turn({ mine: false, maxMs: 1200, onLost: (r) => { lostNotified = r } })
+const child = begin(\`
+  await new Promise((r) => setTimeout(r, 1800))
+  let err = null
+  try { await turn() } catch (e) { err = e.message }
+  console.log(JSON.stringify({ err }))
+\`, back.env)
+let childOut = ''; child.stdout.on('data', (d) => { childOut += d })
+await exited(child)
+back()
+console.log(JSON.stringify({ lostNotified, childErr: last(childOut)?.err ?? null }))`, { ENGINE_TURN_LEASE: '10', ENGINE_TURN_MAX: '10' })
+check(!!lentLost.lostNotified && !!lentLost.childErr && /lease .*?(was lost|expired)/.test(lentLost.childErr), `child on a lent turn fails loudly once its lease expires (${lentLost.childErr})`)
 
 if (failures.length) { console.error(`FAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
 console.log('turns: ok')

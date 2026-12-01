@@ -8,7 +8,7 @@ import test from 'node:test'
 import cloudflareConfig from './cloudflare.config.ts'
 import { securityHeaders } from './worker.mjs'
 
-const DEPLOY_FILES = ['assemble.mjs', 'alpha.js', 'notice.mjs', 'worker.mjs', 'encoding.mjs', 'og-world.png', 'manifest.webmanifest', 'sw.js', 'icons']
+const DEPLOY_FILES = ['assemble.mjs', 'alpha.js', 'alpha-sign.webp', 'notice.mjs', 'worker.mjs', 'encoding.mjs', 'og-world.png', 'manifest.webmanifest', 'sw.js', 'icons']
 
 test('assemble separates zahynailo.dev (site only, no alpha notice) from voxelwright.world (realm only)', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'world-assembly-'))
@@ -56,7 +56,7 @@ test('assemble separates zahynailo.dev (site only, no alpha notice) from voxelwr
   assert.equal(read('dist/404.html'), '<html><body>Not found</body></html>')
   assert.equal(read('dist/robots.txt'), 'personal robots')
   assert.equal(read('dist/_headers'), '/blog/*\n  Example: personal\n')
-  for (const absent of ['dist/alpha.js', 'dist/eggs', 'dist/releases']) {
+  for (const absent of ['dist/alpha.js', 'dist/alpha-sign.webp', 'dist/eggs', 'dist/releases']) {
     assert.equal(existsSync(join(root, absent)), false, `${absent} must not be in dist`)
   }
   for (const html of ['dist/index.html', 'dist/blog/index.html', 'dist/404.html']) {
@@ -85,6 +85,7 @@ test('assemble separates zahynailo.dev (site only, no alpha notice) from voxelwr
   assert.equal(read('dist-world/bay/map.bin.br'), 'compressed map')
   assert.equal(read('dist-world/bay/plain-only.bin'), 'plain only')
   assert.equal(existsSync(join(root, 'dist-world/alpha.js')), true)
+  assert.deepEqual(readFileSync(join(root, 'dist-world/alpha-sign.webp')), readFileSync(new URL('alpha-sign.webp', import.meta.url)))
 
   // the street graphs stay out, plain and Brotli
   assert.equal(existsSync(join(root, 'dist-world/releases/p/graph')), false)
@@ -158,6 +159,7 @@ test('assemble separates zahynailo.dev (site only, no alpha notice) from voxelwr
   assert.ok(sw.includes('"/assets/core-cafebabe.wasm"'), 'sw precaches content-hashed core wasm')
   assert.ok(sw.includes('"/kit/voxelmorphism-12345678.css"'), 'sw precaches content-hashed kit stylesheet')
   assert.ok(sw.includes('"/manifest.webmanifest"'), 'sw precaches manifest')
+  assert.ok(sw.includes('"/alpha-sign.webp"'), 'sw precaches the notice\'s sign')
   assert.doesNotMatch(sw, /clip\.mp4/, 'sw never precaches egg video clips')
 })
 

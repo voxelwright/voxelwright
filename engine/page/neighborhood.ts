@@ -12,6 +12,7 @@ import type { Person } from './people.ts'
 import type { Piece, Pieces } from './pieces.ts'
 import type { Shock } from './residents.ts'
 import { createStorefrontSigns, type SignSpec, type SignStyle, type StorefrontSigns } from './storefront-signs.ts'
+import { BLADE_H, bladePlace, bladeSpec, fasciaSize, fasciaSpec, hash01, hashStr, shopSeed, signConflicts, type WallMeasure } from './sign-slots.ts'
 
 const M = 10 // 10 world cells per metre
 const GRID_CELL = 100 // 100 m spatial index bucket
@@ -40,6 +41,8 @@ export interface RawShop {
   a?: string
   /** Full display name when longer than the storefront sign short label `n`. */
   fn?: string
+  /** The fascia's width its neighbours on the wall leave it, metres; 0: it has none (sign-slots.ts `settleSlots`). */
+  fw?: number
 }
 
 export interface PlazaConfig {
@@ -155,37 +158,21 @@ export interface Neighborhood {
   ): void
   /** Provider function to push into `folk.from` for seated & gathering neighborhood crowds. */
   folk(view: View, seconds: number): readonly Person[]
+  /** The people the last `folk` call gave, who stay where they are: street.ts walkers keep clear of them (#255). */
+  settled(): readonly Person[]
   /** Query loaded storefronts & plazas near (xM, zM) in world metres (for inspection & tests). */
   near(xM: number, zM: number, radiusM?: number): {
     shops: { name: string; category: string; brandId: string | null; parody: boolean; distM: number; x: number; z: number }[]
     plazas: { name: string; id: string; archetype: string; distM: number; benches: number; x: number; z: number }[]
   }
   visibleSigns(): { id: string; title: string; kind: SignSpec['kind']; category: string }[]
+  /** Every pair of the placed signs that share a slot on a wall (sign-slots.ts `signConflicts`): none, when all is well. */
+  signConflicts(): string[]
   inspect(): {
     plazas: { id: string; name: string; groundM: number; propMinYM: number; propMaxYM: number; signCount: number; roadPropHits: number }[]
     shops: { name: string; brandId: string | null; groundM: number; signYM: number; outOffsetM: number; clearedAwning: boolean; roadPropHits: number }[]
   }
   reset(): void
-}
-
-// Deterministic hash [0, 1)
-function hashStr(s: string): number {
-  let h = 2166136261 >>> 0
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i)
-    h = Math.imul(h, 16777619)
-  }
-  return h >>> 0
-}
-
-function hash01(seed: number, salt: number): number {
-  let x = (seed ^ Math.imul(salt + 1, 0x9e3779b1)) >>> 0
-  x ^= x >>> 16
-  x = Math.imul(x, 0x85ebca6b) >>> 0
-  x ^= x >>> 13
-  x = Math.imul(x, 0xc2b2ae35) >>> 0
-  x ^= x >>> 16
-  return (x >>> 0) / 4294967296
 }
 
 function yawQuat(yaw: number): [number, number, number, number] {
@@ -313,11 +300,11 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     })
   }
 
-  /** Safe ground elevation in world cells (returns null if chunk terrain isn't loaded yet). */
+  /** Safe ground elevation in world cells (returns null if chunk terrain isn't loaded yet, including BED = -30). */
   const groundCells = (xM: number, zM: number): number | null => {
     const cx = Math.round(xM * M), cz = Math.round(zM * M)
     const g = o.land.ground_at(cx, cz)
-    if (!Number.isFinite(g) || g <= -200 || g > 5000) return null
+    if (!Number.isFinite(g) || g <= -25 || g > 5000) return null
     // Unloaded tiles return ground=0 with top_at=0 (air): wait for terrain tiles to arrive instead of burying props at y=0!
     if (g === 0 && (o.land.top_at(cx, cz) & 15) === 0) return null
     return g
@@ -402,7 +389,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     if (gWall === null) return null
     const kkit = getKit()
     const st: SignStyle = styles[s.s] ?? { bg: '#24303c', ink: '#f8f2e4', accent: '#e09c48', trim: '#141b22', font: 'clean', glow: false }
-    const seed = hashStr(`${s.n}@${s.x},${s.z}`)
+    const seed = shopSeed(s)
     const pieces: Piece[] = []
     const signs: SignSpec[] = []
     const crowd: CrowdSpot[] = []
@@ -419,8 +406,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     // Only real flagship supermarkets (branded chains or wide buildings >= 14m) get oversized anchor fascias.
     const isAnchor = s.c === 'supermarket' && (!!s.br || s.w >= 14)
     const bldgH = Math.max(4.0, s.h || 8.0)
-    const signH = isAnchor ? 1.05 : 0.78
-    const signW = Math.max(2.1, Math.min(isAnchor ? 6.2 : 4.4, s.w * 0.68))
+    const { w: signW, h: signH } = fasciaSize(s)
 
     // Probe voxel wall protrusion at (uOff, yM) along outward normal up to 1.5 m (skipping leaves 13).
     const wallExtentAt = (uOff: number, yM: number): number => {
@@ -491,53 +477,24 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
         wallAnchors++
       }
     }
-    if (wallAnchors >= 2) {
-      signs.push({
-        id: `f:${s.x}:${s.z}:${s.n}`,
-        title: s.n,
-        subtitle: s.t || undefined,
-        category: s.c,
-        kind: 'fascia',
-        at: [(s.x + s.nx * outOffsetM) * M, signCenterY * M, (s.z + s.nz * outOffsetM) * M],
-        hu: [rx * signW * 0.5 * M, 0, rz * signW * 0.5 * M],
-        hv: [0, signH * 0.5 * M, 0],
-        normal: [s.nx, 0, s.nz],
-        both: false,
-        style: st,
-      })
-    }
+    const measure: WallMeasure = { groundM, centerY: signCenterY, outOffsetM, awningTopM, bldgH }
+    if (wallAnchors >= 2 && signW > 0) signs.push(fasciaSpec(s, st, measure))
 
     // Projecting perpendicular double-sided blade sign (for eateries, cafés, bookshops, florists, bars, corner stores)
-    if (s.bl && s.sw >= 1.5 && s.w >= 3.2) {
-      const sideSign = hash01(seed, 3) < 0.5 ? 1 : -1
-      const shiftAlong = Math.min(s.w * 0.34, signW * 0.45 + 0.35) * sideSign
-      const bxWall = s.x + rx * shiftAlong
-      const bzWall = s.z + rz * shiftAlong
-      const bladeY = awningTopM > 0 && signCenterY > awningTopM ? Math.min(signCenterY, awningTopM + 0.48) : Math.min(signCenterY - 0.12, groundM + 3.0)
+    const blade = bladePlace(s, measure)
+    if (blade) {
+      const bxWall = s.x + rx * blade.along
+      const bzWall = s.z + rz * blade.along
+      const bladeY = blade.y
       if (hasWallBacking(bxWall, bladeY, bzWall, s.nx, s.nz, outOffsetM) || hasWallBacking(bxWall, bladeY + 0.3, bzWall, s.nx, s.nz, outOffsetM)) {
-        const bladeW = 0.92
-        const bladeH = 0.48
         // Bracket mounted flush at wall, projecting outward along (nx, nz)
         const bracket = o.pieces.add(kkit.bladeBracket.born, true)
         bracket.cell = kkit.bladeBracket.cell
-        bracket.pos = [(bxWall + s.nx * (outOffsetM - 0.10)) * M, (bladeY + bladeH * 0.5 + 0.08) * M, (bzWall + s.nz * (outOffsetM - 0.10)) * M]
+        bracket.pos = [(bxWall + s.nx * (outOffsetM - 0.10)) * M, (bladeY + BLADE_H * 0.5 + 0.08) * M, (bzWall + s.nz * (outOffsetM - 0.10)) * M]
         // bladeBracket extends along +X; rotate +X to (nx, nz) via yaw = atan2(-nz, nx)
         bracket.rot = yawQuat(Math.atan2(-s.nz, s.nx))
         pieces.push(bracket)
-
-        const bMidOut = outOffsetM + 0.48
-        signs.push({
-          id: `b:${s.x}:${s.z}:${s.n}`,
-          title: s.n,
-          category: s.c,
-          kind: 'blade',
-          at: [(bxWall + s.nx * bMidOut) * M, bladeY * M, (bzWall + s.nz * bMidOut) * M],
-          hu: [s.nx * bladeW * 0.5 * M, 0, s.nz * bladeW * 0.5 * M],
-          hv: [0, bladeH * 0.5 * M, 0],
-          normal: [rx, 0, rz],
-          both: true,
-          style: st,
-        })
+        signs.push(bladeSpec(s, st, measure, blade))
       }
     }
 
@@ -1097,8 +1054,8 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     }
 
     // 1. Stream nearby Plazas & automatically re-seat if L0 tiles refine ground elevation!
-    // Budget plaza/shop builds per frame after initial hydration so driving into dense retail districts never stalls.
-    let buildBudget = activeShops.size > 0 || activePlazas.size > 0 ? 6 : 16
+    // Budget plaza/shop builds per frame (including post-reset hydration) so dense retail districts never stall a frame (#255).
+    let buildBudget = 4
     let morePending = false
     const wantedPlazas = new Set<string>()
     const pgx0 = Math.floor((eyeXM - PLAZA_RADIUS) / GRID_CELL), pgx1 = Math.floor((eyeXM + PLAZA_RADIUS) / GRID_CELL)
@@ -1220,35 +1177,53 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       if (sp.threshold > activity) return
       const dx = sp.x - eyeX, dz = sp.z - eyeZ
       if (dx * dx + dz * dz > 1400 * 1400) return // 140 m crowd draw radius
+      const gNow = o.land.ground_at(Math.round(sp.x), Math.round(sp.z))
+      if (!Number.isFinite(gNow) || gNow <= -25) return
+      const yNow = sp.y < gNow - 2 ? gNow + 1 : sp.y
+      const ease = (u: number) => {
+        const c = Math.max(0, Math.min(1, u))
+        return c * c * (3 - 2 * c)
+      }
       // React to recent nearby blasts/shocks
       let flinch = 0
+      let down = 0
       for (let i = o.shocks.length - 1; i >= 0; i--) {
         const sh = o.shocks[i]
         const age = nowClk - sh.t
-        if (age > 4) break
+        if (age > 6.5) break
         if (age < 0) continue
         const d = Math.hypot(sp.x - sh.at[0], sp.z - sh.at[2])
-        if (d < sh.radius * 3 + 120) {
+        const d3 = Math.hypot(sp.x - sh.at[0], sp.z - sh.at[2], (yNow + 9) - sh.at[1])
+        const close = sh.radius * 2.5 + 10
+        if (d3 < close) {
+          const held = 4.4 + 1.4 * hash01(sp.seed, 31)
+          if (age < held) {
+            down = Math.max(down, ease(age / 0.3) * (1 - ease((age - held + 1.2) / 1.2)))
+          }
+        } else if (d < sh.radius * 3 + 120 && age <= 4) {
           flinch = Math.max(flinch, Math.max(0, 1 - age / 3.5))
         }
       }
       const phase = hash01(sp.seed, 1) * 12
       const glance = Math.sin(seconds * 0.55 + phase) * 0.32
       const person: Person = {
-        at: [sp.x, sp.y, sp.z],
+        at: [sp.x, yNow, sp.z],
         yaw: sp.yaw,
         seed: sp.seed,
         time: seconds + phase,
         glance,
         ...(rain > 0.25 ? { umbrella: true } : {}),
         ...(flinch > 0.05 ? { flinch } : {}),
+        ...(down > 0.05 ? { down } : {}),
       }
-      if (sp.role === 'sit') {
-        person.move = { move: NAMED.sit, t: 5 }
-        if (hash01(sp.seed, 9) < 0.28) person.reading = 0.85
-      } else if (sp.role === 'perform' && Math.sin(seconds * 0.4 + phase) > 0.55) {
-        // Occasional warm wave while performing on the town square stage
-        person.move = { move: NAMED.wave, t: (seconds + phase) * 0.5 }
+      if (down <= 0.25) {
+        if (sp.role === 'sit') {
+          person.move = { move: NAMED.sit, t: 5 }
+          if (hash01(sp.seed, 9) < 0.28) person.reading = 0.85
+        } else if (sp.role === 'perform' && Math.sin(seconds * 0.4 + phase) > 0.55) {
+          // Occasional warm wave while performing on the town square stage
+          person.move = { move: NAMED.wave, t: (seconds + phase) * 0.5 }
+        }
       }
       folkList.push(person)
     }
@@ -1260,6 +1235,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   }
 
   return {
+    settled: () => folkList,
     get enabled() { return enabled },
     set enabled(on: boolean) {
       if (enabled === on) return
@@ -1319,6 +1295,9 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     },
     visibleSigns() {
       return activeSignSpecs.map((s) => ({ id: s.id, title: s.title, kind: s.kind, category: s.category }))
+    },
+    signConflicts() {
+      return signConflicts(activeSignSpecs)
     },
     inspect() {
       const onRoad = (pc: Piece) => (o.land.top_at(Math.round(pc.pos[0]), Math.round(pc.pos[2])) & 15) === 6

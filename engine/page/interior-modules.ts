@@ -236,7 +236,7 @@ const SLATE = k(CONCRETE, grey(11))
 const STEEL_BRT = k(STEEL, grey(4))
 const IRON = k(STEEL, grey(13))
 const BRICK_WARM = k(BRICK, hue(1, 5))
-const BRICK_DARK = k(BRICK, hue(0, 7))
+const BRICK_DARK = k(BRICK, hue(1, 9))
 const GLASS_CLR = k(GLASS, grey(10))
 const EMBER = k(LAMP, hue(2, 4))
 const WARM_LAMP = k(LAMP, hue(3, 1))
@@ -600,18 +600,32 @@ export function getInteriorModuleKit(): Record<ModuleKind, ModuleAsset> {
 
   const pizza_oven = (() => {
     const g = makeGrid(2.2, 2.35, 1.9, 2)
-    // Brick hearth base
+    // Sculpt rounded beehive terracotta plaster dome first so the slate hearth & base slice cleanly underneath
+    g.ellipsoid(1.1, 1.08, 0.98, 0.88, 0.90, 0.84, k(PLASTER, hue(1, 5)))
     g.box(0.1, 2.1, 0, 0.95, 0.1, 1.8, BRICK_WARM)
-    g.box(0.05, 2.15, 0.95, 1.05, 0.05, 1.85, SLATE)
-    // Domed brick oven body
-    g.cylY(1.1, 0.98, 1.05, 1.65, 0.88, BRICK_WARM)
-    g.cylY(1.1, 0.98, 1.65, 1.98, 0.68, BRICK_DARK)
-    // Chimney flue
-    g.cylY(1.1, 0.98, 1.95, 2.35, 0.24, IRON)
-    // Dark fire mouth + glowing embers inside!
-    g.box(0.70, 1.50, 1.06, 1.52, 0.05, 0.60, IRON)
-    g.box(0.76, 1.44, 1.07, 1.24, 0.25, 0.65, EMBER)
-    // Stacked firewood logs underneath
+    g.box(0.05, 2.15, 0.95, 1.06, 0.05, 1.85, SLATE)
+    // Chimney collar & iron flue
+    g.cylY(1.1, 0.98, 1.90, 1.98, 0.30, SLATE)
+    g.cylY(1.1, 0.98, 1.96, 2.35, 0.21, IRON)
+    // Arched dark iron fire mouth + soot chamber + layered coals, logs & flame peaks
+    g.box(0.64, 1.56, 1.06, 1.56, 0.06, 0.28, SLATE)
+    g.box(0.76, 1.44, 1.08, 1.38, 0.05, 0.56, 0)
+    g.ellipsoid(1.10, 1.38, 0.30, 0.34, 0.22, 0.26, 0)
+    g.box(0.76, 1.44, 1.08, 1.46, 0.56, 0.72, IRON)
+    // Crossed charred firewood logs inside mouth
+    g.box(0.84, 1.36, 1.07, 1.14, 0.26, 0.44, WALNUT)
+    g.box(0.92, 1.28, 1.12, 1.18, 0.22, 0.50, CEDAR)
+    // Multi-hue glowing coal bed + staggered orange/gold flame peaks
+    const coalRed = k(LAMP, hue(0, 4))
+    const flameOrange = k(LAMP, hue(2, 4))
+    g.ellipsoid(0.96, 1.14, 0.36, 0.14, 0.08, 0.14, coalRed)
+    g.ellipsoid(1.22, 1.14, 0.38, 0.15, 0.08, 0.14, coalRed)
+    g.ellipsoid(1.10, 1.16, 0.40, 0.18, 0.10, 0.15, flameOrange)
+    g.box(0.89, 0.96, 1.14, 1.28, 0.32, 0.42, flameOrange)
+    g.box(1.05, 1.15, 1.15, 1.38, 0.34, 0.44, flameOrange)
+    g.box(1.23, 1.30, 1.14, 1.29, 0.32, 0.42, flameOrange)
+    g.box(1.07, 1.13, 1.15, 1.28, 0.35, 0.43, EMBER)
+    // Stacked firewood logs in hearth arch underneath
     g.box(0.45, 1.75, 0.08, 0.55, 0.12, 0.65, CEDAR)
     return finishModule(g, 2.2, 1.9)
   })()
@@ -814,19 +828,22 @@ export function getInteriorModuleKit(): Record<ModuleKind, ModuleAsset> {
   })()
 
   const pendant_lamp = (() => {
-    const g = makeGrid(0.55, 0.85, 0.55, 2)
-    g.cylY(0.275, 0.275, 0.32, 0.85, 0.03, IRON)
-    g.cylY(0.275, 0.275, 0.14, 0.34, 0.22, IRON)
-    g.cylY(0.275, 0.275, 0.04, 0.18, 0.14, WARM_LAMP)
-    return finishModule(g, 0.55, 0.55, false)
+    const g = makeGrid(0.64, 0.62, 0.64, 2)
+    g.cylY(0.32, 0.32, 0.56, 0.62, 0.13, IRON)
+    g.cylY(0.32, 0.32, 0.30, 0.58, 0.055, IRON)
+    g.cylY(0.32, 0.32, 0.16, 0.34, 0.26, IRON)
+    g.cylY(0.32, 0.32, 0.12, 0.19, 0.28, OAK)
+    g.cylY(0.32, 0.32, 0.06, 0.17, 0.13, WARM_LAMP)
+    return finishModule(g, 0.64, 0.64, false)
   })()
 
   const lantern_cluster = (() => {
     const g = makeGrid(0.75, 0.95, 0.75, 2)
-    g.cylY(0.375, 0.375, 0.48, 0.95, 0.025, IRON)
+    g.cylY(0.375, 0.375, 0.88, 0.95, 0.13, IRON)
+    g.cylY(0.375, 0.375, 0.52, 0.95, 0.055, IRON)
     g.cylY(0.375, 0.375, 0.08, 0.52, 0.24, EMBER)
-    g.cylY(0.375, 0.375, 0.50, 0.56, 0.14, IRON)
-    g.cylY(0.375, 0.375, 0.04, 0.10, 0.14, IRON)
+    g.cylY(0.375, 0.375, 0.50, 0.56, 0.16, IRON)
+    g.cylY(0.375, 0.375, 0.04, 0.10, 0.16, IRON)
     return finishModule(g, 0.75, 0.75, false)
   })()
 
@@ -914,14 +931,12 @@ export function buildRoomShellAsset(bp: InteriorBlueprint): { born: Born; cell: 
     }
   }
 
-  // 2. Ceiling + architectural beams + recessed lighting coves (y = H - 2 .. H - 1)
+  // 2. Ceiling + architectural beams + flush recessed lighting coves (y = H - 2 .. H - 1)
   for (let z = 0; z < D; z++) {
     for (let x = 0; x < W; x++) {
-      set(x, H - 1, z, ceilingKind)
+      const recessedLight = (x === Math.floor(W * 0.3) || x === Math.floor(W * 0.7)) && z > 8 && z < D - 8 && (z % 18) < 6
+      set(x, H - 1, z, recessedLight ? WARM_LAMP : ceilingKind)
       if (z % 26 === 0 || z % 26 === 1) set(x, H - 2, z, trimKind)
-      if ((x === Math.floor(W * 0.3) || x === Math.floor(W * 0.7)) && z > 8 && z < D - 8 && (z % 18) < 6) {
-        set(x, H - 2, z, WARM_LAMP)
-      }
     }
   }
 

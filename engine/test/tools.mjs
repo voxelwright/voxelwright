@@ -5,12 +5,12 @@
 // tree alight. The weapons (#166) follow the first seven on the bar.
 //
 //   node test/tools.mjs
-import { start, still } from './kit.mjs'
+import { shotBuffer, start, still } from './kit.mjs'
 
 const { city, check, failures, finish } = await start()
 /** How coloured the middle of the picture is (mean of each pixel's max less its min channel, 0 to 1), clear of the HUD. */
 const chroma = async (page) => {
-  const png = (await page.screenshot({ clip: { x: 280, y: 60, width: 720, height: 480 } })).toString('base64')
+  const png = (await shotBuffer(page, { clip: { x: 280, y: 60, width: 720, height: 480 } })).toString('base64')
   return page.evaluate(async (png) => {
     const paper = new OffscreenCanvas(180, 120).getContext('2d')
     paper.drawImage(await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob()), 0, 0, 180, 120)

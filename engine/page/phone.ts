@@ -1,7 +1,8 @@
 // Extensible GTA 6–inspired Handheld Smartphone OS for Voxelwright.
 // Designed so DoorSmash is the flagship app while any future apps/games register cleanly via `registerApp()`.
-// Opening the phone while driving transitions automatically into first-person driver's seat view (`alive.view(true)`)
-// and docks the tilted phone cleanly in the lower-right cockpit hand without blocking driving controls or the road!
+// Opening the phone while driving puts the eye in the driver's seat where the seat view is offered (`alive.view(true)`,
+// living.ts `seat`, `?seat=1`); by touch it docks clear of the driving keys, the car and the road ahead of it
+// (`computeMobileDriveDock`, #255).
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
 import { playDeliverySfx, type DeliverySfx } from './delivery-sound.ts'
@@ -63,6 +64,8 @@ export interface PhoneOptions {
   sound?: () => Sound | null
   /** Optional driving telemetry getter for subtle cockpit phone vibration & corner sway. */
   telemetry?: () => { kmh: number; slip: number; drifting: boolean } | null
+  /** The car ridden, on the screen (CSS px), which the phone docked by touch keeps clear (#255). */
+  car?: () => RectBox | null
 }
 
 export interface RectBox {
@@ -78,66 +81,61 @@ export interface MobileDriveDock {
   width: number
   height: number
   orientation: 'portrait' | 'landscape'
+  /** Where it stands: under the top keys (upright), or in the minimap's corner or the right one (on its side). */
+  side: 'top' | 'corner' | 'right'
 }
 
+/** How much road just ahead of the car the docked phone leaves clear above the car's box on the screen, CSS px (#255).
+ *  In the behind camera the street to the horizon is a thin band over the car: about this much upright (car at 415,
+ *  horizon near 367 of 844) and on its side (car at 211, horizon near 181 of 390). */
+export const ROAD_AHEAD = 48
+
 /**
- * Computes a dashboard car-mount placement for the smartphone on mobile touch while driving
- * so steering & pedal controls stay 100% uncovered AND the windshield road sightline stays open!
+ * Where the phone opened while driving stands by touch (#255): clear of the thumbs' keys, the keys along the top, the car
+ * and the road just ahead of it. It was docked low in the middle for the seat view; with the eye behind the car (the seat
+ * is not offered by default) that covered the car, upright and on its side.
+ *   upright   full width under the top keys, ending ROAD_AHEAD above the car (or above the middle of the picture);
+ *   its side  the bigger of the minimap's corner (left: the minimap, the speed and the street's name step aside meanwhile)
+ *             and the right, each beside the car and above that side's thumb keys.
  */
 export function computeMobileDriveDock(opts: {
   vw: number
   vh: number
   safe: { top: number; bottom: number; left: number; right: number }
+  /** The thumbs' driving keys. */
   controls: readonly RectBox[]
-  topHudBottom: number
+  /** What stands along the top while driving and stays (the phone key is put away while it is out): upright the minimap,
+   *  the speed, the driving keys and Settings; on its side the driving keys and Settings. */
+  top: readonly RectBox[]
+  /** The car ridden, on the screen, or null when it is not seen. */
+  car?: RectBox | null
 }): MobileDriveDock {
-  const { vw, vh, safe, controls, topHudBottom } = opts
-  const portrait = vh > vw
-  if (portrait) {
+  const { vw, vh, safe, controls, top, car } = opts
+  const topBottom = top.reduce((m, r) => Math.max(m, r.bottom), safe.top)
+  if (vh > vw) {
     let clusterTop = vh - safe.bottom - 186
-    for (const r of controls) {
-      if ((r.top + r.bottom) * 0.5 >= vh * 0.45 && r.top < clusterTop) clusterTop = r.top
-    }
-    const topClear = Math.max(safe.top + 82, topHudBottom + 8)
-    const avail = Math.max(140, clusterTop - 10 - topClear)
-    // Keep upper ~44% of the clear band open for the first-person windshield road view!
-    const height = Math.round(Math.min(avail - 4, Math.max(170, Math.min(248, avail * 0.56))))
+    for (const r of controls) if ((r.top + r.bottom) * 0.5 >= vh * 0.45 && r.top < clusterTop) clusterTop = r.top
+    const from = Math.round(Math.max(safe.top + 14, topBottom + 8))
+    const to = Math.min(clusterTop - 10, (car ? car.top : vh * 0.49) - ROAD_AHEAD)
+    const height = Math.round(Math.max(120, Math.min(248, to - from)))
     const width = Math.round(Math.max(220, Math.min(342, vw - safe.left - safe.right - 24)))
     const left = Math.round(safe.left + (vw - safe.left - safe.right - width) / 2)
-    const top = Math.round(Math.max(topClear, clusterTop - 10 - height))
-    return { left, top, width, height, orientation: 'portrait' }
+    return { left, top: from, width, height, orientation: 'portrait', side: 'top' }
   }
-
-  // Landscape: dock neatly in the open dashboard gap BETWEEN the left & right thumb driving clusters!
-  let leftLimit = safe.left + 14
-  let rightLimit = vw - safe.right - 14
-  let clusterTop = vh - safe.bottom - 170
-  for (const r of controls) {
-    const midY = (r.top + r.bottom) * 0.5
-    if (midY < vh * 0.32) continue
-    if (r.top < clusterTop) clusterTop = r.top
-    const midX = (r.left + r.right) * 0.5
-    if (midX < vw * 0.5) leftLimit = Math.max(leftLimit, r.right + 10)
-    else rightLimit = Math.min(rightLimit, r.left - 10)
-  }
-  const topClear = Math.max(safe.top + 62, topHudBottom + 8)
-  const gapW = rightLimit - leftLimit
-  if (gapW >= 186) {
-    const width = Math.round(Math.min(316, gapW))
-    const left = Math.round(leftLimit + (gapW - width) / 2)
-    const bottomEdge = vh - safe.bottom - 10
-    const availH = Math.max(140, bottomEdge - topClear)
-    const height = Math.round(Math.min(availH, Math.max(172, Math.min(232, availH * 0.80))))
-    const top = Math.round(bottomEdge - height)
-    return { left, top, width, height, orientation: 'landscape' }
-  }
-  // Fallback on very cramped landscape screens: dock cleanly above the thumb controls
-  const width = Math.round(Math.max(220, Math.min(320, vw - safe.left - safe.right - 28)))
-  const left = Math.round(safe.left + (vw - safe.left - safe.right - width) / 2)
-  const availH = Math.max(120, clusterTop - 8 - topClear)
-  const height = Math.round(Math.min(200, availH))
-  const top = Math.round(Math.max(topClear, clusterTop - 8 - height))
-  return { left, top, width, height, orientation: 'landscape' }
+  // On its side: one candidate each side of the car (its box and the road over it), above that side's thumb keys.
+  const carLeft = car ? car.left : vw * 0.38, carRight = car ? car.right : vw * 0.62
+  const clusterTop = (side: 'left' | 'right') => controls.filter((r) => ((r.left + r.right) / 2 < vw / 2) === (side === 'left')).reduce((m, r) => Math.min(m, r.top), vh - safe.bottom - 170)
+  // The minimap's corner: from the top, up to the first key along the top to its right.
+  const cl = safe.left + 14, ct = safe.top + 14
+  const cr = Math.min(carLeft - 12, ...top.filter((r) => r.left > cl + 60).map((r) => r.left - 10))
+  const corner = { left: cl, top: ct, width: cr - cl, height: clusterTop('left') - 10 - ct }
+  // The right: under the keys along the top, beside the car.
+  const rl = carRight + 12, rr = vw - safe.right - 14, rt = topBottom + 8
+  const right = { left: rl, top: rt, width: rr - rl, height: clusterTop('right') - 10 - rt }
+  const area = (b: { width: number; height: number }) => Math.max(0, b.width) * Math.max(0, b.height)
+  const pick = area(corner) >= area(right) ? { ...corner, side: 'corner' as const } : { ...right, side: 'right' as const }
+  const width = Math.round(Math.min(316, pick.width)), height = Math.round(Math.min(232, pick.height))
+  return { left: Math.round(pick.left), top: Math.round(pick.top), width, height, orientation: 'landscape', side: pick.side }
 }
 
 export interface PhoneOS {
@@ -178,26 +176,12 @@ html[data-hud="quiet"].away [data-panel="phone-trigger"],
 html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidden])) [data-panel="phone-trigger"] {
   display: none !important;
 }
-/* On touch portrait/landscape, stay cleanly clear of .fold, #minimap, drive-hud, drive-util, and thumb pedals. */
+/* By touch it stands beside Settings (.fold), on foot and riding alike (#255: riding it jumped under the minimap):
+   the speed (drive-hud) and the driving utility keys (.drive-util) leave its place to it. */
 @media (pointer: coarse) {
   [data-panel="phone-trigger"] {
     top: calc(env(safe-area-inset-top, 0px) + 14px);
     right: calc(max(14px, env(safe-area-inset-right, 0px) + 14px) + 56px);
-  }
-  html.riding [data-panel="phone-trigger"] {
-    right: auto;
-    left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px));
-    top: calc(env(safe-area-inset-top, 0px) + 98px);
-  }
-  html.riding.driving:has([data-panel="radio-yt"]:not([hidden])) [data-panel="phone-trigger"] {
-    display: none !important;
-  }
-  html.riding [data-panel="phone-trigger"] .ph-trig-kbd { display: none; }
-}
-@media (pointer: coarse) and (orientation: landscape) {
-  html.riding [data-panel="phone-trigger"] {
-    left: calc(max(14px, env(safe-area-inset-left, 0px) + 14px) + 148px);
-    top: calc(env(safe-area-inset-top, 0px) + 14px);
   }
 }
 .ph-trig {
@@ -205,29 +189,25 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 36px;
-  padding: 0 11px 0 9px;
-  border-radius: 9px;
-  border: 1.5px solid rgba(110, 134, 170, 0.45);
-  background: rgba(18, 24, 36, 0.78);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  height: 40px;
+  padding: 0 12px 0 10px;
   color: #f0f4fa;
-  font: 600 12px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", "IBM Plex Sans", system-ui, sans-serif;
+  font: 600 12.5px/1 "IBM Plex Sans", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   letter-spacing: 0.015em;
   cursor: pointer;
   touch-action: manipulation;
-  box-shadow: 0 5px 18px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.14);
-  transition: transform 0.14s ease, border-color 0.16s ease, background 0.16s ease;
 }
+/* A kit voxel key in the slim look beside Settings (#255: it was a flat rounded key beside the voxel gear): play-hud.ts
+   adopts it. Until the kit has drawn it, a plain plate of the same size. */
+.ph-trig:not([data-vx-live]) {
+  border-radius: 4px;
+  border: 1.5px solid rgba(110, 134, 170, 0.45);
+  background: rgba(18, 24, 36, 0.78);
+}
+.ph-trig .vx-label { display: inline-flex; align-items: center; gap: 6px; }
 @media (pointer: coarse) {
-  .ph-trig { min-width: 44px; min-height: 44px; padding: 0 12px; }
-  .ph-trig-lbl { display: none; }
-}
-.ph-trig:hover {
-  transform: translateY(-1px);
-  border-color: rgba(255, 92, 72, 0.78);
-  background: rgba(24, 32, 48, 0.88);
+  .ph-trig { width: 44px; height: 44px; min-width: 44px; min-height: 44px; padding: 0; justify-content: center; }
+  .ph-trig-lbl, .ph-trig-kbd { display: none; }
 }
 .ph-trig-badge {
   position: absolute;
@@ -252,10 +232,10 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   font: 600 10px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-/* ── Dynamic Island Notification Toast (top-right under Phone button so it never overlaps hud.notice) ── */
+/* ── Dynamic Island Notification Toast (top-right under Phone on desktop; safe-area & minimap-clear lane on mobile) ── */
 [data-panel="phone-toast"] {
   position: fixed;
-  top: max(62px, calc(env(safe-area-inset-top, 0px) + 60px));
+  top: max(66px, calc(env(safe-area-inset-top, 0px) + 64px));
   right: max(18px, calc(env(safe-area-inset-right, 0px) + 16px));
   left: auto;
   transform: translateY(-12px) scale(0.95);
@@ -269,6 +249,52 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   pointer-events: auto;
   transform: translateY(0) scale(1);
 }
+@media (pointer: coarse) and (orientation: portrait) {
+  [data-panel="phone-toast"] {
+    top: calc(env(safe-area-inset-top, 0px) + 130px);
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%) translateY(-12px) scale(0.95);
+  }
+  html.riding [data-panel="phone-toast"] {
+    top: calc(env(safe-area-inset-top, 0px) + 182px);
+  }
+  [data-panel="phone-toast"].show {
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
+  [data-panel="phone-toast"] .ph-island {
+    min-width: 0;
+    max-width: min(362px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 28px));
+  }
+  html.in-interior [data-panel="phone-toast"],
+  html.in-interior.riding [data-panel="phone-toast"] {
+    top: auto;
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 198px);
+    transform: translateX(-50%) translateY(12px) scale(0.95);
+  }
+  html.in-interior [data-panel="phone-toast"].show,
+  html.in-interior.riding [data-panel="phone-toast"].show {
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
+}
+@media (pointer: coarse) and (orientation: landscape) {
+  [data-panel="phone-toast"] {
+    top: max(14px, calc(env(safe-area-inset-top, 0px) + 12px));
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%) translateY(-12px) scale(0.95);
+  }
+  html.driving [data-panel="phone-toast"] {
+    top: calc(env(safe-area-inset-top, 0px) + 74px);
+  }
+  [data-panel="phone-toast"].show {
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
+  [data-panel="phone-toast"] .ph-island {
+    min-width: 0;
+    max-width: min(360px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 340px));
+  }
+}
 html.first [data-panel="phone-toast"],
 html.map-open [data-panel="phone-toast"],
 html.phone-open [data-panel="phone-toast"] { display: none !important; }
@@ -276,8 +302,8 @@ html.phone-open [data-panel="phone-toast"] { display: none !important; }
   display: flex;
   align-items: center;
   gap: 10px;
-  min-width: 240px;
-  max-width: min(390px, calc(100vw - 32px));
+  min-width: 220px;
+  max-width: min(360px, calc(100vw - 32px));
   padding: 9px 14px 9px 11px;
   border-radius: 22px;
   border: 1px solid rgba(255, 255, 255, 0.18);
@@ -425,12 +451,25 @@ html.riding.driving [data-panel="phone"] {
 [data-panel="phone"].mobile-drive-dock .ph-screen { border-radius: 15px; }
 [data-panel="phone"].mobile-drive-dock .ph-status { height: 22px; padding: 0 10px; font-size: 10px; }
 [data-panel="phone"].mobile-drive-dock .ph-notch { display: none; }
-[data-panel="phone"].mobile-drive-dock .ph-home { padding: 8px 10px; gap: 8px; }
-[data-panel="phone"].mobile-drive-dock .ph-widget { padding: 8px 10px; border-radius: 12px; }
-[data-panel="phone"].mobile-drive-dock .ph-widget-big { font-size: 15px; }
+/* (Docked, the phone is as tall as the room above the car or beside it, 175 to 190 px: the widget is a line or two and
+   gives way before the apps do, so the first app and its name stand whole above the foot.) */
+[data-panel="phone"].mobile-drive-dock .ph-home { padding: 6px 10px; gap: 6px; }
+[data-panel="phone"].mobile-drive-dock .ph-widget { flex: 0 1 auto; min-height: 0; overflow: hidden; padding: 6px 10px; border-radius: 12px; }
+[data-panel="phone"].mobile-drive-dock .ph-widget-big { font-size: 15px; margin-top: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+[data-panel="phone"].mobile-drive-dock .ph-widget-sub { margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html:not([data-phone-dock="top"]) [data-panel="phone"].mobile-drive-dock .ph-widget-sub { display: none; }
+[data-panel="phone"].mobile-drive-dock .ph-grid { flex: none; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 8px; }
+[data-panel="phone"].mobile-drive-dock .ph-slot-empty ~ .ph-slot-empty { display: none; }
+[data-panel="phone"].mobile-drive-dock .ph-app-name { max-width: 100%; }
 [data-panel="phone"].mobile-drive-dock .ph-app-ic { width: 42px; height: 42px; border-radius: 11px; }
 [data-panel="phone"].mobile-drive-dock .ph-foot { height: 24px; padding: 0 10px 2px; }
 [data-panel="phone"].mobile-drive-dock .ph-homebar { width: 64px; height: 3px; }
+/* Docked in the minimap's corner on a phone on its side (#255): the minimap, the speed beside it, the street's name and
+   the YouTube player that stand there step aside until the phone is put away. (With the speed kept, the corner left the
+   phone 126 px wide, and the right side only 120 px tall: its home screen was cut off.) */
+html[data-phone-dock="corner"] :is(#minimap, #where, [data-panel="radio-yt"], [data-panel="drive-hud"]) { visibility: hidden !important; }
+/* (Docked, the home screen keeps what matters: the kicker line over the widget goes, so the apps' names clear its foot.) */
+[data-panel="phone"].mobile-drive-dock .ph-widget-kicker { display: none; }
 /* First-person cockpit handheld angle when driving on desktop */
 [data-panel="phone"].driving-hand:not(.mobile-drive-dock) .ph-chassis {
   transform: rotateY(-7deg) rotateX(4deg) rotateZ(-1.4deg);
@@ -669,7 +708,7 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
   const trigPanel = opts.hud.panel('phone-trigger')
   const trigBtn = document.createElement('button')
   trigBtn.type = 'button'
-  trigBtn.className = 'ph-trig'
+  trigBtn.className = 'vx-button ph-trig'
   trigBtn.setAttribute('aria-label', 'Open Phone (Up Arrow)')
   trigBtn.title = 'Open Phone (↑ / P)'
   trigBtn.innerHTML = `${PHONE_ICON_SVG}<span class="ph-trig-lbl">Phone</span><span class="ph-trig-kbd">↑</span><span class="ph-trig-badge" hidden></span>`
@@ -882,7 +921,7 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
 
   islandBtn.addEventListener('click', () => toastAction?.())
 
-  let lastDockSig = ''
+  let lastDockSig = '', lastDockSize = ''
   const isTouchViewport = () => typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches
 
   const readSafeInsets = () => {
@@ -903,6 +942,8 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
     if (!panel.classList.contains('mobile-drive-dock') && !lastDockSig) return
     panel.classList.remove('mobile-drive-dock')
     document.documentElement.classList.remove('phone-drive-dock')
+    delete document.documentElement.dataset.phoneDock
+    lastDockSize = ''
     panel.style.left = ''
     panel.style.top = ''
     chassis.style.width = ''
@@ -915,23 +956,28 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
       clearMobileDock()
       return
     }
-    const controls: RectBox[] = []
-    for (const el of document.querySelectorAll<HTMLElement>('[data-panel="living"] .dt-cluster > *')) {
-      if (!el.checkVisibility?.({ visibilityProperty: true, opacityProperty: true })) continue
-      const r = el.getBoundingClientRect()
-      if (r.width > 2 && r.height > 2) controls.push({ left: r.left, top: r.top, right: r.right, bottom: r.bottom })
+    // (Placed once as it docks, and again when the screen turns: the car's box moves a little every frame, the phone does not.)
+    if (lastDockSig && lastDockSize === `${innerWidth}x${innerHeight}`) return
+    const boxes = (sel: string) => {
+      const out: RectBox[] = []
+      for (const el of document.querySelectorAll<HTMLElement>(sel)) {
+        if (el.hidden || !el.checkVisibility?.({ visibilityProperty: true, opacityProperty: true })) continue
+        const r = el.getBoundingClientRect()
+        if (r.width > 2 && r.height > 2) out.push({ left: r.left, top: r.top, right: r.right, bottom: r.bottom })
+      }
+      return out
     }
-    let topHudBottom = 0
-    for (const el of document.querySelectorAll<HTMLElement>('#minimap, [data-panel="drive-hud"], [data-panel="living"] .drive-util, #realm .fold')) {
-      if (el.hidden || !el.checkVisibility?.({ visibilityProperty: true, opacityProperty: true })) continue
-      const r = el.getBoundingClientRect()
-      if (r.width > 2 && r.height > 2 && r.bottom < innerHeight * 0.48) topHudBottom = Math.max(topHudBottom, r.bottom)
-    }
+    const controls = boxes('[data-panel="living"] .dt-cluster > *')
+    // (Upright the minimap and the speed are among them; on its side the phone may take their corner, and they step aside.)
+    const portrait = innerHeight > innerWidth
+    const top = boxes(`${portrait ? '#minimap, [data-panel="drive-hud"], ' : ''}[data-panel="living"] .drive-util > *, #realm .fold`).filter((r) => r.bottom < innerHeight * 0.48)
     const safe = readSafeInsets()
-    const dock = computeMobileDriveDock({ vw: innerWidth, vh: innerHeight, safe, controls, topHudBottom })
+    const dock = computeMobileDriveDock({ vw: innerWidth, vh: innerHeight, safe, controls, top, car: opts.car?.() ?? null })
     const sig = `${dock.left},${dock.top},${dock.width},${dock.height}`
+    lastDockSize = `${innerWidth}x${innerHeight}`
     panel.classList.add('mobile-drive-dock')
     document.documentElement.classList.add('phone-drive-dock')
+    document.documentElement.dataset.phoneDock = dock.side
     if (sig !== lastDockSig) {
       lastDockSig = sig
       panel.style.left = `${dock.left}px`
@@ -1045,7 +1091,7 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
       timeEl.textContent = formatClock(hr)
       widgetBig.textContent = hr < 11 ? 'Morning rush' : hr < 15 ? 'Lunch rush' : hr < 21 ? 'Dinner peak' : 'Late-night cravings'
       widgetSub.textContent = opts.driving()
-        ? 'First-person dash view active · keep eyes on the road'
+        ? 'Driving · keep eyes on the road'
         : `${apps.size} app${apps.size === 1 ? '' : 's'} installed · press ↑ anytime`
       syncBadges()
     }

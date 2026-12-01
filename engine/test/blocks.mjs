@@ -12,6 +12,7 @@
 //   node test/blocks.mjs
 import { chrome } from './kit.mjs'
 import { serve } from '../blocks/serve.mjs'
+import { GLOWS_OVER } from '../probe/gpu.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -30,8 +31,8 @@ try {
     check(Object.entries(expected).every(([side, value]) => Math.abs(said.cube[side] - value) <= 2), `a cube keeps its face colour and its chamfer follows the light (${JSON.stringify(said.cube)})`)
     check(said.turnedApart.every(delta => delta <= 2), `quarter turns about x, y and z leave the lit edges in place (differences ${said.turnedApart})`)
     check(said.flatFace.every(delta => delta <= 1), `a no-seam cube or a zero-seam light leaves the whole face flat (differences ${said.flatFace})`)
-    const [left, middle, right] = said.worldEdges
-    check(said.worldSmall === 0 && Math.abs(said.worldMiddle - 160) <= 2 && left > middle + 5 && right < middle - 5, `world edges disappear at 3 px (middle ${said.worldMiddle}, difference ${said.worldSmall}) and face the light at 8 px (${said.worldEdges})`)
+    const [left, middle, right] = said.worldEdges, worldExpected = Math.round(expected.middle * GLOWS_OVER)
+    check(said.worldSmall === 0 && Math.abs(said.worldMiddle - worldExpected) <= 2 && left > middle + 5 && right < middle - 5, `world edges disappear at 3 px (middle ${said.worldMiddle}, difference ${said.worldSmall}) and face the light at 8 px (${said.worldEdges})`)
     const [legacy, matte, muted, shiny] = said.finishes, spread = values => Math.max(...values) - Math.min(...values)
     check(said.spareIgnored === 0 && said.occludedApart[0] > 5 && said.occludedApart[1] === 0 && legacy.every((value, index) => value === said.oldEdge[index]), 'old frames ignore the finish bytes; 255/0 retains the old edge and corner occlusion')
     check(spread(matte) <= 1 && spread(muted) > spread(matte) && spread(muted) < spread(legacy), `at 4 px the green-channel range responds to the chamfer byte: ${[matte, muted, legacy].map(spread)}`)

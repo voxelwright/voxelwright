@@ -24,7 +24,7 @@ export const COUPE_KINDS = {
   glass: k(GLASS, grey(12)), screen: k(GLASS, grey(11)), gloss: k(STEEL, grey(13)), carbon: k(ROOFING, grey(12)),
   liner: k(ROOFING, grey(13)), grille: k(STEEL, grey(10)), tyre: k(ROOFING, grey(14)), rim: k(STEEL, grey(3)),
   barrel: k(STEEL, grey(11)), caliper: k(STEEL, hue(4, 3)), chrome: k(STEEL, grey(4)), head: k(LAMP, grey(0)),
-  amber: k(LAMP, hue(3, 4)), tail: k(LAMP, hue(0, 4)), reverse: k(LAMP, grey(0)), plate: k(PLASTER, grey(1)),
+  amber: k(LAMP, hue(3, 4)), tail: k(LAMP, hue(0, 4)), reverse: k(LAMP, grey(7)), plate: k(PLASTER, grey(3)),
   seat: k(ROOFING, grey(12)), insert: k(ROOFING, grey(10)), dash: k(ROOFING, grey(11)), alloy: k(STEEL, grey(6)),
 } as const
 
@@ -56,8 +56,11 @@ const through = (pts: readonly (readonly [number, number])[]) => (s: number) => 
 
 /** The coupe's cells: `{ cells, size }`. */
 export function sculptCoupe(o: CoupeSpec): { cells: Uint16Array; size: [number, number, number] } {
-  const fast = wasmSculptCoupe(o)
-  if (fast) return fast
+  return wasmSculptCoupe(o) ?? sculptCoupeScript(o)
+}
+
+/** The coupe as this file says it, never the core's port of it (fine.rs `sculpt_coupe`): the two are kept in agreement (test/car-rear.mjs). */
+export function sculptCoupeScript(o: CoupeSpec): { cells: Uint16Array; size: [number, number, number] } {
   const { L, H, W, per, wheels: [xr, xf], wheelY, wheelR: R, tyreW, paint } = o, K = COUPE_KINDS
   const S = per * 10, w = Math.ceil(L * S), h = Math.ceil(H * S), d = Math.ceil(W * S), zc = d / (2 * S)
   const n = w * h * d, kinds = new Uint16Array(n)
@@ -132,8 +135,11 @@ export function sculptCoupe(o: CoupeSpec): { cells: Uint16Array; size: [number, 
   const lampZone = (Y: number, u: number, b: number) => { const q = u / b, hi = 0.512 + 0.035 * clamp((q - 0.5) / 0.45); return q > 0.47 && q < 0.95 && Y > lampLow(q) && Y < hi - 0.03 * clamp((0.62 - q) / 0.15) }
   const grilleZone = (Y: number, u: number, b: number) => Y > 0.215 && Y < 0.41 && u < b * (0.36 + 0.16 * (0.41 - Y) / 0.195)
   const intakeZone = (Y: number, u: number, b: number) => Y > 0.2 && Y < 0.34 && u > b * 0.62 && u < b * 0.88
-  const tailZone = (Y: number, u: number, b: number) => Y > 0.66 && Y < 0.705 && u < b * 0.97
-  const plateZone = (Y: number, u: number) => Y > 0.4 && Y < 0.52 && u < 0.26
+  // The tail lamps: a cluster each side, from a white reverse lens inboard to the corner, round which it wraps.
+  const tailLow = 0.595, tailHigh = 0.745, tailEyeY = 0.675, tailEyeQ = 0.79
+  const tailZone = (Y: number, u: number, b: number) => Y > tailLow && Y < tailHigh && u > b * 0.62 && u < b * 0.975
+  const plateZone = (Y: number, u: number) => Y > 0.39 && Y < 0.51 && u < 0.26
+  const valanceTop = 0.34
   const diffuserZone = (Y: number, u: number, b: number) => Y < 0.3 && u < b * 0.78
   const strake = (u: number) => [0.08, 0.24, 0.4, 0.56].some((c) => Math.abs(u - c) < 0.013)
   /** How deep the recess at a point of the nose or the tail is (metres in from the skin), or 0. */
@@ -178,7 +184,7 @@ export function sculptCoupe(o: CoupeSpec): { cells: Uint16Array; size: [number, 
     return ((X - mx) / 0.075) ** 2 + ((Y - my) / 0.045) ** 2 + ((u - c) / 0.065) ** 2 <= 1 || (Math.abs(X - mx - 0.02) < 0.014 && Math.abs(Y - (my - 0.035)) < 0.014 && u > c - 0.11 && u < c)
   }
   add(mx - 0.1, mx + 0.1, my - 0.07, my + 0.06, mirror)
-  const pipeU = B(0.1) * 0.6, pipeY = 0.235, pipe = (X: number, Y: number, u: number) => X > back(Y, u) - 0.035 && X < back(Y, u) + 0.12 && Math.hypot(Y - pipeY, u - pipeU) < 0.044
+  const pipeU = B(0.1) * 0.7, pipeY = 0.24, pipeR = 0.06, pipe = (X: number, Y: number, u: number) => X > back(Y, u) - 0.025 && X < back(Y, u) + 0.12 && Math.hypot(Y - pipeY, u - pipeU) < pipeR
   add(0, 0.25, pipeY - 0.05, pipeY + 0.05, pipe)
 
   // ── The skin: what is within two cells of the outside air (by edges and corners too), so it holds when made coarser ──
@@ -225,8 +231,9 @@ export function sculptCoupe(o: CoupeSpec): { cells: Uint16Array; size: [number, 
     const X = (x + 0.5) / S, Y = (y + 0.5) / S, u = Math.abs((z + 0.5) / S - zc), s = X / L, b = B(X)
     if (added) {
       if (Y < 0.21) return K.carbon
-      if (Math.hypot(Y - pipeY, u - pipeU) < 0.05 && X < 0.3) return Math.hypot(Y - pipeY, u - pipeU) < 0.028 ? K.liner : K.chrome
-      if (X < 0.15) return K.carbon
+      if (Math.hypot(Y - pipeY, u - pipeU) < pipeR + 0.006 && X < 0.3) return Math.hypot(Y - pipeY, u - pipeU) < pipeR - 0.025 ? K.liner : K.chrome
+      // The ducktail lip in the body's colour over a black line under it, with a high brake lamp in its middle.
+      if (X < 0.15) return Y < deckY + 0.01 ? K.gloss : u < 0.1 ? K.tail : paint
       // A mirror: its cap painted, its glass dark at its back, its arm gloss black.
       const cap = ((X - mx) / 0.075) ** 2 + ((Y - my) / 0.045) ** 2 + ((u - mu(mx)) / 0.065) ** 2 <= 1
       return !cap ? K.gloss : X < mx - 0.045 ? K.gloss : paint
@@ -248,22 +255,33 @@ export function sculptCoupe(o: CoupeSpec): { cells: Uint16Array; size: [number, 
     // The tail.
     if (X < back(Y, u) + 0.15) {
       const bt = B(0.1)
-      if (tailZone(Y, u, bt)) return u > bt * 0.14 && u < bt * 0.28 ? K.reverse : K.tail
-      if (plateZone(Y, u)) return u > 0.235 || Y < 0.415 || Y > 0.505 ? K.liner : K.plate
+      if (tailZone(Y, u, bt)) {
+        // A round red lens the cluster's height towards the corner, in a clear housing that is the reverse lamp.
+        return Math.hypot(Y - tailEyeY, u - bt * tailEyeQ) < 0.06 ? K.tail : K.reverse
+      }
+      // A chrome garnish across the tail between the lamps, for a badge.
+      if (Math.abs(Y - tailEyeY) < 0.025 && u < 0.24) return K.chrome
+      if (plateZone(Y, u)) return u > 0.235 || Y < 0.405 || Y > 0.495 ? K.liner : K.plate
       if (diffuserZone(Y, u, bt)) return K.carbon
+      // The valance under the bumper, across the whole tail: black round the diffuser and the pipes.
+      if (Y < valanceTop) return K.carbon
     }
     // The tail lamps wrap round onto the sides a little.
-    if (X < 0.16 && Y > 0.66 && Y < 0.705 && u > b - 0.04) return K.tail
+    if (X < 0.16 && Y > tailLow && Y < tailHigh && u > b - 0.04) return K.reverse
     const lower = Y >= bottom(X) && u <= side(X, Y) && Y <= lowerTop(X, u, b)
     if (!lower && Y > belt(X) - 0.01 && s > sT - 0.012 && s < sC + 0.01) {
       // The glasshouse, by which way its skin faces: the windscreen, the roof and the rear glass on top; the side glass on its sides.
       const f = facing(x, y, z), g = glasshouse(X, Y)
+      // A band of black round the rear glass, as a real one's frit: the glass's edge, a stair of cells, is dark on dark,
+      // and no tooth of paint stands into it where the skin turns from facing up to facing out.
+      const frit = s > 0.118 && s < sR - 0.006 && u < g - 0.045
       if (f.up + Math.max(0, f.ahead) > f.out * 1.1) {
         if (s > sH - 0.004) return Y < cowlY + 0.025 || u > g - 0.04 ? K.gloss : K.screen
         if (s < sR - 0.01 && s > 0.13 && s < 0.315 && u < g - 0.07) return K.glass
-        return paint
+        return frit ? K.gloss : paint
       }
       if (sideGlass(X, Y)) return K.glass
+      if (frit) return K.gloss
       // The A-pillars and the B-pillar gloss black; above and behind the glass, paint.
       return s > screenAt(Y) - 0.045 / L || (s > 0.395 && s < 0.421 && Y > belt(X) + 0.03 && Y < roof(s) - 0.04) ? K.gloss : paint
     }
@@ -289,7 +307,11 @@ export function sculptCoupe(o: CoupeSpec): { cells: Uint16Array; size: [number, 
       if ((kinds[j] & 15) === GLASS) glass = kinds[j]
       else if (!first || (Math.abs(a) + Math.abs(b) + Math.abs(c) === 1)) first = kinds[j]
     }
-    kinds[i] = glass || first || kindAt(x, y, z, solid[i] === 2)
+    // Inside, what faces the cabin is its dark liner, not the paint (#255): through the glass, a roof's painted
+    // underside read as pink streaks over the driver's head.
+    const cabin = (j: number) => !depth[j] && !outside[j]
+    const facesCabin = (x > 0 && cabin(i - 1)) || (x + 1 < w && cabin(i + 1)) || (z > 0 && cabin(i - w)) || (z + 1 < d && cabin(i + w)) || (y > 0 && cabin(i - w * d)) || (y + 1 < h && cabin(i + w * d))
+    kinds[i] = glass || (facesCabin ? K.liner : 0) || first || kindAt(x, y, z, solid[i] === 2)
   }
 
   // Notches the shapes leave where they meet (a splitter's end against a corner): air between two opposite pairs of the skin, filled.

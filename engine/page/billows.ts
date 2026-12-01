@@ -223,7 +223,7 @@ struct BillowOut {
   if (kind < 0.5) {
     centre = iCenter.xyz + vec3f(0.0, H, 0.0) + vec3f(iA.x, iA.y * 0.6, iA.z) * (R * 0.66 * forth);
   } else if (kind < 1.5) {
-    centre = iCenter.xyz + vec3f(iA.x * R * 0.13, H * iB.w * forth, iA.z * R * 0.13);
+    centre = iCenter.xyz + vec3f(iA.x * R * 0.16, H * 0.55 * iB.w * forth, iA.z * R * 0.16);
   } else {
     // Ground skirt expands outward and lifts gently as it rolls.
     let horiz = R * (0.5 + 0.62 * iB.w) * forth + age * 16.0;
@@ -241,10 +241,10 @@ struct BillowOut {
   let ca = cos(ang);
   let sa = sin(ang);
   let q = n * ca + cross(axis, n) * sa + axis * dot(axis, n) * (1.0 - ca);
-  let w = centre + n * (rad * (0.72 + 0.56 * lumps(q, seed)));
+  let w = centre + select(n, vec3f(n.x, n.y * 1.1, n.z), kind > 0.5 && kind < 1.5) * (rad * (0.72 + 0.56 * lumps(q, seed)));
 
   let mineAge = max(age - iB.y, 0.0);
-  let coolMult = select(select(1.0, 1.25, kind > 0.5), 1.7, kind > 1.5);
+  let coolMult = select(select(1.0, 1.95, kind > 0.5), 1.7, kind > 1.5);
   let heat = exp(-mineAge * (0.42 + 0.4 * fract(seed * 3.3)) * coolMult);
 
   let rel = w - u.eye;
@@ -273,9 +273,16 @@ struct BillowOut {
   let mine = in.bInfo.w;
   let N = normalize(in.norm);
 
+  let eyeVec = u.eye - in.worldPos;
+  let eyeDist = length(eyeVec);
+  let eyeDistM = eyeDist * 0.1;
+  let toEye = eyeVec / max(eyeDist, 1e-4);
+  let ndv = dot(N, toEye);
+  // Draw only the front-facing hemisphere per icosphere so soft alpha blending never double-darkens backfaces.
+  if (ndv <= 0.01) { discard; }
+
   // World position in metres (10 cells = 1 m) for physical noise & tear-open frequencies.
   let wm = in.worldPos * 0.1;
-  let eyeDistM = distance(u.eye, in.worldPos) * 0.1;
 
   // Swellings and finer folds on the overturning billow surface.
   let lump = lumps(in.qRot, seed) + (bNoise3(in.qRot * 9.5 + vec3f(seed * 7.0)) - 0.5) * 0.16;
@@ -287,14 +294,15 @@ struct BillowOut {
   let startAge = select(select(4.2, 3.2, kind > 0.5), 1.3, kind > 1.5);
   let endAge = select(select(9.4, 7.4, kind > 0.5), 3.6, kind > 1.5);
   let gone = smoothstep(startAge, endAge, age + (seed - 0.5) * 1.6);
-  if (drift * 0.75 + lump * 0.25 < gone * 1.08) { discard; }
+  let dissolveVal = drift * 0.75 + lump * 0.25;
+  let dissolveAlpha = smoothstep(gone * 1.08 - 0.18, gone * 1.08 + 0.16, dissolveVal);
 
   // World-space cracked crust and camera-proximity tear-open so walking inside never clips hollow.
   let w1 = bNoise3(wm * 0.8 + vec3f(0.0, -age * 0.35, 0.0) + vec3f(seed * 5.0));
   let w2 = bNoise3(wm * 2.1 + vec3f(0.0, -age * 0.5, 0.0) + vec3f(seed * 3.0));
   let w3 = bNoise3(wm * 5.0 + vec3f(seed * 11.0));
   let tearThreshold = 0.1 + 0.98 * smoothstep(1.5, 10.0, eyeDistM);
-  if (w2 * 0.65 + w3 * 0.35 > tearThreshold) { discard; }
+  let tearAlpha = 1.0 - smoothstep(tearThreshold - 0.16, tearThreshold + 0.12, w2 * 0.65 + w3 * 0.35);
 
   // Side facing the blast heart stays hotter.
   let heartPos = vec3f(in.centerAge.x, in.centerAge.y + in.ballH * 0.7, in.centerAge.z);
@@ -314,17 +322,32 @@ struct BillowOut {
   temp += crack * heat * 0.95 + ((w2 - 0.5) * 0.45 + (w3 - 0.5) * 0.25 * seen) * heat;
 
   let aa = fwidth(temp) * 1.2 + 0.006;
-  let tone = 0.17 + 0.33 * smoothstep(0.52 - aa, 0.52 + aa, temp) + 0.36 * smoothstep(0.86 - aa, 0.86 + aa, temp);
+  let toneAa = aa * 1.8 + 0.03;
+  let tone = 0.17 + 0.33 * smoothstep(0.52 - toneAa, 0.52 + toneAa, temp) + 0.36 * smoothstep(0.86 - toneAa, 0.86 + toneAa, temp);
 
-  // Cooled soot crust lit by sun + daylight ambient so dark smoke never glows unnaturally at night.
-  let sunLit = max(dot(N, u.sun), 0.0) * 0.45 + N.y * 0.35;
-  let litTerm = smoothstep(0.46, 0.56, sunLit + 0.3 * drift + 0.3 * lump + 0.12 + (w2 - 0.5) * 0.35 + (w3 - 0.5) * 0.2 * seen);
-  let dayScale = mix(0.08, 1.0, u.day);
-  var smoke = mix(vec3f(0.018, 0.016, 0.018), mix(vec3f(0.14, 0.13, 0.135), vec3f(0.32, 0.31, 0.33), gone), litTerm) * dayScale;
-  smoke = mix(smoke, vec3f(0.65, 0.12, 0.025), smoothstep(0.04, 0.12, heat) * smoothstep(0.38, 0.62, inner));
+  let edgeNoise = (lump - 0.5) * 0.40 + (w2 - 0.5) * 0.22;
+  let edgeSoft = smoothstep(0.10, 0.68, ndv + edgeNoise);
+  let smokeAlpha = dissolveAlpha * tearAlpha * edgeSoft * mix(0.66, 0.30, gone);
+  let fireAlpha = smoothstep(0.24, 0.60, temp) * smoothstep(0.06, 0.38, ndv + edgeNoise * 0.5) * tearAlpha;
+  let alpha = clamp(max(smokeAlpha, fireAlpha), 0.0, 0.90);
+  if (alpha < 0.015) { discard; }
 
-  let col = mix(smoke, fireCol(tone), smoothstep(0.24 - aa, 0.24 + aa, temp));
-  return vec4f(col, 1.0);
+  // Smooth volumetric wrap sunlight, cool sky fill, and backlit Fresnel rim scattering on billowing smoke.
+  let wrapSun = clamp((dot(N, u.sun) + 0.55) / 1.55, 0.0, 1.0);
+  let skyFill = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
+  let lit = clamp(wrapSun * 0.54 + skyFill * 0.30 + (0.5 * lump + 0.5 * drift - 0.35) * 0.42 + (w2 - 0.5) * 0.22 + (w3 - 0.5) * 0.12 * seen, 0.0, 1.0);
+  let dayScale = mix(0.12, 1.0, u.day);
+  let darkSmoke = mix(vec3f(0.11, 0.115, 0.135), vec3f(0.24, 0.25, 0.28), gone);
+  let lightSmoke = mix(vec3f(0.36, 0.34, 0.33), vec3f(0.56, 0.55, 0.54), gone);
+  var smoke = mix(darkSmoke, lightSmoke, smoothstep(0.08, 0.92, lit)) * dayScale;
+  let rim = pow(1.0 - max(ndv, 0.0), 2.4) * (0.35 + 0.65 * wrapSun) * 0.16 * u.day;
+  smoke += vec3f(0.68, 0.67, 0.70) * rim;
+  smoke = mix(smoke, vec3f(0.72, 0.18, 0.04), smoothstep(0.04, 0.14, heat) * smoothstep(0.34, 0.68, inner));
+  let hazeT = smoothstep(55.0, 280.0, eyeDistM) * 0.42 * u.day;
+  smoke = mix(smoke, vec3f(0.58, 0.65, 0.74), hazeT);
+
+  let col = mix(smoke, fireCol(tone), smoothstep(0.18, 0.44, temp));
+  return vec4f(col, alpha);
 }
 `
 
@@ -501,7 +524,7 @@ function makeBlastAttrs(seed: number): { iA: Float32Array<ArrayBuffer>; iB: Floa
       iB.set([0.26 + 0.17 * R(), 0.34 * R(), R(), R()], i * 4)
     } else if (kind === 1) {
       iA.set([R() * 2 - 1, 0, R() * 2 - 1, 1], i * 4)
-      iB.set([0.15 + 0.09 * R(), 0.05 + 0.25 * R(), R(), 0.06 + 0.78 * ((i - CAP) / STEM)], i * 4)
+      iB.set([0.18 + 0.11 * R(), 0.05 + 0.25 * R(), R(), 0.06 + 0.78 * ((i - CAP) / STEM)], i * 4)
     } else {
       iA.set([Math.cos(a), 0, Math.sin(a), 2], i * 4)
       iB.set([0.11 + 0.1 * R(), 0.24 * R(), R(), R()], i * 4)
@@ -556,10 +579,16 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat)
       fragment: {
         module: billowMod,
         entryPoint: 'fs',
-        targets: [{ format }],
+        targets: [{
+          format,
+          blend: {
+            color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
+            alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
+          },
+        }],
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
+      depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'less' },
     }),
     device.createRenderPipelineAsync({
       label: 'flame-tongues-solid',
@@ -621,10 +650,14 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat)
 
   const viewF32 = new Float32Array(new ArrayBuffer(80))
   const billowCpu = new Float32Array(new ArrayBuffer(MAX_BILLOW_INSTANCES * BILLOW_INST_FLOATS * 4))
+  const billowScratch = new Float32Array(new ArrayBuffer(MAX_BILLOW_INSTANCES * BILLOW_INST_FLOATS * 4))
+  const sortDistSq = new Float32Array(MAX_BILLOW_INSTANCES)
+  const sortOrder = new Int32Array(MAX_BILLOW_INSTANCES)
   const tongueCpu = new Float32Array(new ArrayBuffer(MAX_TONGUES * TONGUE_INST_FLOATS * 4))
 
   const blasts: BlastEvent[] = []
   const flameSites = new Map<number, FlameSite>()
+  const closeSites: FlameSite[] = []
   let blastSeq = 1
   let clock = 0
   let lastBillowInstances = 0
@@ -720,51 +753,146 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat)
       // 1. Pack stateless explosion billow instances from active blasts at current `clock`.
       let bCount = 0
       let liveBlasts = 0
+      let minBlastAge = Infinity
       for (let bi = 0; bi < blasts.length; bi++) {
         const ev = blasts[bi]
         const age = clock - ev.born
         if (age < 0 || age > MAX_BLAST_AGE) continue
         liveBlasts++
-        // Expanding fireball width R and buoyant climb height H (in cells).
-        const R = ev.radius * (0.45 + 1.15 * (1 - Math.exp(-age * 2.2)) + 0.14 * age)
-        const H = ev.radius * (0.25 + 1.55 * (1 - Math.exp(-age * 0.72)) + 0.28 * age)
+        if (age < minBlastAge) minBlastAge = age
+        // Expanding fireball width R and buoyant climb height H (in cells), capped to keep columns grounded in wide scenes.
+        const R = Math.min(46, ev.radius * (0.45 + 1.05 * (1 - Math.exp(-age * 2.2)) + 0.10 * age))
+        const H = Math.min(48, ev.radius * (0.25 + 1.05 * (1 - Math.exp(-age * 0.72)) + 0.14 * age))
         const cx = ev.x - anchorX
         const cy = ev.y - anchorY
         const cz = ev.z - anchorZ
         for (let i = 0; i < PER_BLAST && bCount < MAX_BILLOW_INSTANCES; i++) {
           const o = bCount * BILLOW_INST_FLOATS
           const i4 = i * 4
-          billowCpu[o] = ev.iA[i4]
-          billowCpu[o + 1] = ev.iA[i4 + 1]
-          billowCpu[o + 2] = ev.iA[i4 + 2]
-          billowCpu[o + 3] = ev.iA[i4 + 3]
-          billowCpu[o + 4] = ev.iB[i4]
-          billowCpu[o + 5] = ev.iB[i4 + 1]
-          billowCpu[o + 6] = ev.iB[i4 + 2]
-          billowCpu[o + 7] = ev.iB[i4 + 3]
-          billowCpu[o + 8] = cx
-          billowCpu[o + 9] = cy
-          billowCpu[o + 10] = cz
-          billowCpu[o + 11] = R
-          billowCpu[o + 12] = H
-          billowCpu[o + 13] = age
-          billowCpu[o + 14] = 0
-          billowCpu[o + 15] = 0
+          const iax = ev.iA[i4], iay = ev.iA[i4 + 1], iaz = ev.iA[i4 + 2], kind = ev.iA[i4 + 3]
+          const delay = ev.iB[i4 + 1], hFrac = ev.iB[i4 + 3]
+          const forth = Math.max(0, Math.min(1, (age - delay) / 0.4))
+          const sForth = forth * forth * (3 - 2 * forth)
+          let wx = ev.x, wy = ev.y, wz = ev.z
+          if (kind < 0.5) {
+            wx += iax * R * 0.66 * sForth; wy += H + iay * 0.6 * R * 0.66 * sForth; wz += iaz * R * 0.66 * sForth
+          } else if (kind < 1.5) {
+            wx += iax * R * 0.16; wy += H * 0.55 * hFrac * sForth; wz += iaz * R * 0.16
+          } else {
+            const horiz = R * (0.5 + 0.62 * hFrac) * sForth + age * 16.0
+            wx += iax * horiz; wy += 7.0 + R * 0.06 + hFrac * 10.0 + age * 5.0; wz += iaz * horiz
+          }
+          const dx = wx - view.eye[0], dy = wy - view.eye[1], dz = wz - view.eye[2]
+          sortDistSq[bCount] = dx * dx + dy * dy + dz * dz
+          sortOrder[bCount] = bCount
+          billowScratch[o] = iax
+          billowScratch[o + 1] = iay
+          billowScratch[o + 2] = iaz
+          billowScratch[o + 3] = kind
+          billowScratch[o + 4] = ev.iB[i4]
+          billowScratch[o + 5] = delay
+          billowScratch[o + 6] = ev.iB[i4 + 2]
+          billowScratch[o + 7] = hFrac
+          billowScratch[o + 8] = cx
+          billowScratch[o + 9] = cy
+          billowScratch[o + 10] = cz
+          billowScratch[o + 11] = R
+          billowScratch[o + 12] = H
+          billowScratch[o + 13] = age
+          billowScratch[o + 14] = 0
+          billowScratch[o + 15] = 0
           bCount++
         }
+      }
+      // 1b. Pack continuous looping buoyant smoke billows above deduplicated horizontal fire columns.
+      closeSites.length = 0
+      for (const s of flameSites.values()) {
+        const d = Math.hypot(s.x - view.eye[0], s.z - view.eye[2])
+        if (d <= FLAME_MAX_DIST) closeSites.push(s)
+      }
+      if (minBlastAge >= 2.2 && closeSites.length > 0 && bCount < MAX_BILLOW_INSTANCES) {
+        // Keep only the lowest flame site per 1.4 m (14-cell) horizontal XZ column so burning walls never stack a vertical fire tower.
+        const colMap = new Map<string, typeof closeSites[number]>()
+        for (const s of closeSites) {
+          const ck = `${Math.floor(s.x / 14)},${Math.floor(s.z / 14)}`
+          const cur = colMap.get(ck)
+          if (!cur || s.y < cur.y) colMap.set(ck, s)
+        }
+        const cols = [...colMap.values()]
+        const stride = Math.max(1, Math.floor(cols.length / 12))
+        for (let si = 0; si < cols.length && bCount < MAX_BILLOW_INSTANCES; si += stride) {
+          const s = cols[si]
+          const baseY = s.y + 4.0
+          const cx = s.x - anchorX
+          const cy = baseY - anchorY
+          const cz = s.z - anchorZ
+          for (let bi = 0; bi < 4 && bCount < MAX_BILLOW_INSTANCES; bi++) {
+            const h1 = frac(Math.sin(s.seed * 19.3 + bi * 127.1) * 43758.5453)
+            const h2 = frac(Math.sin(s.seed * 47.7 + bi * 269.5) * 43758.5453)
+            const h3 = frac(Math.sin(s.seed * 83.1 + bi * 419.2) * 43758.5453)
+            const h4 = frac(Math.sin(s.seed * 11.9 + bi * 91.7) * 43758.5453)
+            const cycle = 4.0 + 1.4 * h1
+            const phase = ((clock / cycle + h2) % 1 + 1) % 1
+            const age = 2.8 + phase * 4.2
+            const R = (9.5 + 2.8 * s.heat) * (0.75 + 0.35 * phase)
+            const H = 4.5 + 11.5 * phase
+            const kind = 0.0
+            const ang = h3 * Math.PI * 2
+            const iax = Math.cos(ang) * 0.85
+            const iay = (h4 - 0.2) * 0.7
+            const iaz = Math.sin(ang) * 0.85
+            const radFrac = 0.26 + 0.12 * h3
+            const hFrac = h4
+            const forth = 1.0
+            const wx = s.x + iax * R * 0.66 * forth
+            const wy = baseY + H + iay * 0.6 * R * 0.66 * forth
+            const wz = s.z + iaz * R * 0.66 * forth
+            const dx = wx - view.eye[0], dy = wy - view.eye[1], dz = wz - view.eye[2]
+            sortDistSq[bCount] = dx * dx + dy * dy + dz * dz
+            sortOrder[bCount] = bCount
+            const o = bCount * BILLOW_INST_FLOATS
+            billowScratch[o] = iax
+            billowScratch[o + 1] = iay
+            billowScratch[o + 2] = iaz
+            billowScratch[o + 3] = kind
+            billowScratch[o + 4] = radFrac
+            billowScratch[o + 5] = 0
+            billowScratch[o + 6] = h1
+            billowScratch[o + 7] = hFrac
+            billowScratch[o + 8] = cx
+            billowScratch[o + 9] = cy
+            billowScratch[o + 10] = cz
+            billowScratch[o + 11] = R
+            billowScratch[o + 12] = H
+            billowScratch[o + 13] = age
+            billowScratch[o + 14] = 0
+            billowScratch[o + 15] = 0
+            bCount++
+          }
+        }
+      }
+      if (bCount > 1) {
+        sortOrder.subarray(0, bCount).sort((a, b) => sortDistSq[b] - sortDistSq[a])
+      }
+      for (let k = 0; k < bCount; k++) {
+        const src = sortOrder[k] * BILLOW_INST_FLOATS
+        billowCpu.set(billowScratch.subarray(src, src + BILLOW_INST_FLOATS), k * BILLOW_INST_FLOATS)
       }
       lastActiveBlasts = liveBlasts
       lastBillowInstances = bCount
 
-      // 2. Pack close-range 3D flame tongue instances (< 240 cells = 24 m from eye).
+      // 2. Pack close-range 3D ember/flame tongue instances (< 240 cells = 24 m from eye), deduplicated per 18-cell column.
       let tCount = 0
-      for (const s of flameSites.values()) {
+      const seenCols = new Map<number, number>()
+      for (const s of closeSites) {
         if (tCount >= MAX_TONGUES) break
+        const colKey = (Math.floor(s.x / 18) * 73856093) ^ (Math.floor(s.z / 18) * 19349663)
+        const colUsed = seenCols.get(colKey) ?? 0
+        if (colUsed >= 2) continue
         const d = Math.hypot(s.x - view.eye[0], s.z - view.eye[2])
-        if (d > FLAME_MAX_DIST) continue
-        const kCount = Math.max(1, Math.ceil(3 * (d < 90 ? 1 : 1 - (d - 90) / (FLAME_MAX_DIST - 90))))
+        const kCount = Math.min(2 - colUsed, Math.max(1, Math.ceil(2 * (d < 90 ? 1 : 1 - (d - 90) / (FLAME_MAX_DIST - 90)))))
         const sd = s.seed
-        const spread = 3.2 // 0.32 m scatter around burning cell
+        const spread = 3.6 // 0.36 m scatter around burning cell
         for (let j = 0; j < kCount && tCount < MAX_TONGUES; j++) {
           const h1 = frac(Math.sin(sd * 127.1 + j * 311.7) * 43758.5453)
           const h2 = frac(Math.sin(sd * 269.5 + j * 183.3) * 43758.5453)
@@ -773,12 +901,13 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat)
           tongueCpu[o] = s.x - anchorX + (h1 - 0.5) * 2 * spread
           tongueCpu[o + 1] = s.y - anchorY + 0.5
           tongueCpu[o + 2] = s.z - anchorZ + (h2 - 0.5) * 2 * spread
-          tongueCpu[o + 3] = s.heat
+          tongueCpu[o + 3] = Math.min(0.85, s.heat)
           tongueCpu[o + 4] = h1 * 7.3 + h2 + j
-          tongueCpu[o + 5] = s.height * (0.75 + 0.45 * h3)
-          tongueCpu[o + 6] = 1.1 + 1.5 * h3 * h3 // radius in cells (11..26 cm)
+          tongueCpu[o + 5] = Math.min(4.2, s.height * (0.48 + 0.25 * h3))
+          tongueCpu[o + 6] = 0.95 + 1.15 * h3 * h3 // radius in cells (9.5..21 cm)
           tongueCpu[o + 7] = 0.6 + 0.8 * h2
           tCount++
+          seenCols.set(colKey, (seenCols.get(colKey) ?? 0) + 1)
         }
       }
       lastTongueInstances = tCount

@@ -84,11 +84,11 @@ The measurements and other WebGPU traps are in the `raw-webgpu` skill, under "Ma
 | Resource | Size |
 | --- | --- |
 | Code | `renderer.ts`, `stage.ts`, `pass.ts` and `probe/gpu.ts`: about 53 KB with types stripped, about 15 KB brotli. `world.ts` adds about 7 KB (2.3 KB brotli). |
-| Depth map | One 2048 by 2048 `depth32float` texture, 16 MB, made on first draw. |
+| Depth map | One 2048 by 2048 `depth32float` texture (16 MB) on desktop/tablet, or 1024 by 1024 (4 MB) on phones, made on first draw. |
 | Cubes | 60 bytes a cube of room, 16,384 cubes to start. A single larger part, or `reserve` in the world, grows it to the next power of two. |
-| Pictures | Sheets and four-sample scratch textures, each kept for the last four sizes asked for. |
+| Pictures | Sheets and four-sample scratch textures, kept for the last four sizes asked for on desktop/tablet (96 MB scratch cap, up to 1024 px sheets), or at most one cached size on phones (24 MB scratch cap, 768 px sheets); the oldest go first. |
 | A lot | 64 parts per draw (the uniform slots). In a page the stage flushes and starts a new lot; in the world the rest of a panel is left out with a warning. |
-| At rest | Four seconds after the last draw the stage lets go of its sheets, scratch textures and the depth map. |
+| At rest | Four seconds after the last draw (1.5 s on phones) the stage lets go of its sheets, scratch textures and the depth map. |
 
 The renderer's check, `engine/test/blocks.mjs`, reports the memory it sees: on the last run, about 69 MB held while drawing and 0.9 MB after the rest.
 

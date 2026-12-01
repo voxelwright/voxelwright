@@ -107,7 +107,7 @@ try {
   page.on('response', (r) => { if (r.request().method() === 'POST' && new URL(r.url()).pathname === '/ask') void r.text().then((t) => answered.push(...t.split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l) } catch { return { stage: 'unread', text: l } } })), () => {}) })
   let opened = 0
   const open = async (h, at = '70,17.2,412', look = '0,-25') => {
-    await page.goto(`${server.url}/city?fly=0&shared=1&people=0&name=Ada&at=${at}&look=${look}&n=${++opened}${new URL(h.link).hash}`)
+    await page.goto(`${server.url}/city?fly=0&shared=1&people=0&seat=1&name=Ada&at=${at}&look=${look}&n=${++opened}${new URL(h.link).hash}`)
     await page.waitForFunction(() => globalThis.engine?.kept && engine.asker.known && engine.hud.line.onsubmit, null, { timeout: 90_000 })
     await page.waitForFunction(() => { const s = engine.world.stats; return s.wanted === 0 && s.stale === 0 && s.ready > 0 }, null, { timeout: 120_000 })
   }

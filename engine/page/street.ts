@@ -23,11 +23,13 @@ import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
 import type { Born } from './told.ts'
 import { chance, type Shock } from './residents.ts'
-import { createWalkGraph, DEFAULT_RING_CAPS, hourly, REACH, RING3_RADIUS, type LodStats, type WalkGraph } from '../sf-walks.mjs'
+import { createWalkGraph, DEFAULT_RING_CAPS, hourly, REACH, RING2_RADIUS, RING3_RADIUS, type LodStats, type WalkGraph } from '../sf-walks.mjs'
 import { NAMED as NAMED_MOVES } from './moves.ts'
 import { unrun } from './runs.ts'
 import { POLISHED } from './spells.ts'
 import { faces as facesOf } from './fine.ts'
+import { lent, type SharedLent } from './lent.ts'
+import { BUDGET, DEVICE } from './bay.ts'
 import { LOCAL } from './local.ts'
 import { PACKS_ENABLED, readPackedJson, squarePackName } from './pack.ts'
 import { buildLidarDomeBorns, buildRobotaxiModel, buildStationBorns, ROBOTAXI_SERVICES, type RobotaxiModel, type RobotaxiService, type StationBorns } from './robotaxi.ts'
@@ -41,6 +43,7 @@ import {
   emitEmergencyFlashers,
   evaluateSirenYield,
   isClosedTunnelApproach,
+  isDeadEndApproach,
   isLaneClear,
   planLocalDetour,
   rainDrivingFactors,
@@ -90,7 +93,7 @@ export interface CrowdAiStats {
 
 type Ring = Float64Array
 interface Road { key: string; way: number; a: number; b: number; lanes: number; flags: number; next: string[]; ctl: number; cls: number; wired: boolean; blocked: boolean; p: Ring; cum: Ring; len: number; open: boolean | null; weight: number; mx: number; mz: number; railShift?: number; highway?: string; bridge?: boolean; tunnel?: boolean; layer: number; hasBridge?: boolean }
-interface Slot { x: number; z: number; yaw: number; mapped: boolean; seed: number; y?: number; pitch?: number; ok?: boolean }
+interface Slot { x: number; z: number; yaw: number; mapped: boolean; seed: number; key: string; square: string; y?: number; pitch?: number; ok?: boolean }
 interface Line { p: Ring; cum: Ring; len: number; seed: number; lights?: { s: number; node: number; dx: number; dz: number }[] }
 interface Look { size: [number, number, number]; per: number; low: [number, number, number]; palette: number[]; runs: string; roles?: string[] }
 interface Model { id: string; name: string; kind: string; serviceId?: string; domeOffset?: readonly [number, number, number]; size: [number, number, number]; body: { palette: number[]; runs: string }; motor?: Motor; controls?: Making['controls']; seats?: [number, number, number][]; eye?: [number, number, number]; looks: Look[]; variants: { name: string; body: number[]; looks: number[][] }[]; front: number; long: number; wide: number }
@@ -103,6 +106,9 @@ interface Car {
   x: number; y: number; z: number; heading: number; pitch: number; roll?: number; v: number
   /** Whether this parked car was settled after the finest terrain tiles covering its wheels had arrived. */
   fineGround?: boolean
+  /** Whether this vehicle has ever settled onto loaded main-core ground (`ground_at > -25` or bridge deck, #255). */
+  hasGround?: boolean
+  placed?: boolean
   piece: Piece | null; shown: string
   // Driving: the road, its lane, how far along, the road before (for the corner) and the one after.
   road?: Road; prev?: Road | null; next?: Road | null; lane?: number; s?: number; hold?: number | null; stuck?: number; queued?: boolean
@@ -110,7 +116,7 @@ interface Car {
   overlapTime?: number
   /** The junction it last came to a stop at (a stop sign's), and how long it has waited on a control (lights, a sign, its turn). */
   stopped?: number; held?: number
-  slot?: number; thing?: Thing | null; waking?: boolean
+  slot?: number; slotKey?: string; square?: string; evicted?: boolean; thing?: Thing | null; waking?: boolean
   /** When a blast near it went off (seconds on the page's clock): it stands on its brakes a while. */
   shaken?: number
   /** Thrown by a blast or struck by a driven car: it lives until the street is reset or the eye is far from it, wherever nobody is. */
@@ -130,6 +136,10 @@ interface Car {
   honkedBack?: number
   /** What it last waited for, if it is held up: a car, a person, a turn at a junction, the end of the road. */
   wait?: string
+  /** Set when queued behind an unbypassable stopped living/player obstruction with no safe lane change or overtake. */
+  waitReason?: 'obstruction-no-bypass'
+  /** Last traffic car that triggered the corner-sweep OBB guard, so mutual deadlocks resolve symmetrically. */
+  sweptCar?: Car
   /** A bus's route (OSM's, sf/life.py): the piece it runs, which of its roads it is on, the stop it last served there, and until when it stands at one. */
   route?: { piece: BusPiece; i: number; served: number; dwell?: number }
   /** Robotaxi spinning roof LiDAR turret piece, mode ('normal' | 'stuck'), and spin phase (radians). */
@@ -191,6 +201,10 @@ const idSeed = (n: number) => mix(n % 2147483647, Math.floor(n / 2147483647))
 
 /** Cars are drawn this far off, and driven round the eye this far; parked ones are set down this far. */
 const DRAWN = 3600, DRIVEN = 2600, PARKED = 2200, CURVE = 60
+/** Moving traffic spawn/retire/draw bounds (cells): stays inside phone `nearMain`'s ±200 m L1 loaded ground window (#255). */
+export const TRAFFIC_DRIVEN = DEVICE === 'phone' ? 1900 : DRIVEN
+export const TRAFFIC_DRAWN = DEVICE === 'phone' ? 2000 : DRAWN
+const TRAFFIC_RETIRE = DEVICE === 'phone' ? 2000 : DRIVEN * 1.25
 /** A junction's lights (seconds): one cycle, each phase's green and amber, and how long a walking sign shows at the start of a green. */
 const CYCLE = 60, GREEN = 26, AMBER = 3, WALK = 16
 /** Cells a second: a car's top speed on a small street, an ordinary one and a wide one; how fast it gathers and stops. */
@@ -310,33 +324,78 @@ export function coordinateCablePhases<L extends { p: ArrayLike<number>; cum: Arr
 ): Map<L, number> {
   const bases = new Map<L, number>()
   if (!lines.length) return bases
-  const placed: { x: number; z: number; tx: number; tz: number }[][][] = []
-  const Q = { x: 0, z: 0, tx: 1, tz: 0 }
-  const sample = (l: L, base: number) => {
-    const tt = timetableAt(l, ((base % cycle) + cycle) % cycle)
-    const frames: { x: number; z: number; tx: number; tz: number }[][] = Array.from({ length: every }, () => [])
-    for (let t = 0; t < every; t++) {
-      for (let dt = ((t - base) % every + every) % every; ; dt += every) {
-        const f = dt / step, i = Math.floor(f)
-        if (i + 1 >= tt.length) break
-        const s = tt[i] + (tt[i + 1] - tt[i]) * (f - i)
-        along(l.p, l.cum, s, Q)
-        frames[t].push({ x: Q.x, z: Q.z, tx: Q.tx, tz: Q.tz })
-      }
+
+  // Precompute 2D AABBs per line so non-intersecting corridors skip O(every * cars^2) checks completely.
+  const bounds = lines.map((l) => {
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
+    const p = l.p
+    for (let i = 0; i < p.length; i += 2) {
+      const x = p[i], z = p[i + 1]
+      if (x < minX) minX = x
+      if (x > maxX) maxX = x
+      if (z < minZ) minZ = z
+      if (z > maxZ) maxZ = z
     }
-    return frames
+    return [minX, maxX, minZ, maxZ] as const
+  })
+
+  // Flat [x, z, tx, tz] per integer second dt = 0..maxSec-1 for a given (line, base % cycle).
+  // Reusing by `base % cycle` shares samples between `base` and `base + cycle`, and a monotonic
+  // segment cursor replaces O(log N) binary search + per-sample object allocation with O(1) flat writes.
+  const sampleFlat = (l: L, left: number): Float32Array => {
+    const tt = timetableAt(l, left)
+    const maxSec = Math.max(0, Math.ceil((tt.length - 1) * step))
+    const flat = new Float32Array(maxSec * 4)
+    const { p, cum } = l
+    const n = cum.length
+    const lastSeg = Math.max(0, n - 2)
+    let seg = 0
+    for (let dt = 0; dt < maxSec; dt++) {
+      const f = dt / step, i = Math.floor(f)
+      if (i + 1 >= tt.length) break
+      const s = tt[i] + (tt[i + 1] - tt[i]) * (f - i)
+      let lo: number, hi: number, frac: number
+      if (s <= 0 || n < 2) {
+        lo = 0; hi = Math.min(1, n - 1); frac = 0
+      } else if (s >= cum[n - 1]) {
+        lo = lastSeg; hi = n - 1; frac = 1
+      } else {
+        while (seg < lastSeg && cum[seg + 1] <= s) seg++
+        while (seg > 0 && cum[seg] > s) seg--
+        lo = seg; hi = seg + 1
+        frac = (s - cum[lo]) / Math.max(1e-6, cum[hi] - cum[lo])
+      }
+      const dx = p[2 * hi] - p[2 * lo], dz = p[2 * hi + 1] - p[2 * lo + 1]
+      const len = Math.hypot(dx, dz) || 1
+      const o = dt * 4
+      flat[o] = p[2 * lo] + dx * frac
+      flat[o + 1] = p[2 * lo + 1] + dz * frac
+      flat[o + 2] = dx / len
+      flat[o + 3] = dz / len
+    }
+    return flat
   }
-  const minGap = (cand: ReturnType<typeof sample>) => {
+
+  const placed: { flat: Float32Array; sec: number; base: number; box: readonly [number, number, number, number] }[] = []
+  const minGap = (candFlat: Float32Array, candBase: number, candBox: readonly [number, number, number, number]) => {
+    const candSec = candFlat.length >> 2
     let worst = Infinity
-    for (const prev of placed) {
+    for (let pi = 0; pi < placed.length; pi++) {
+      const prev = placed[pi]
+      const pb = prev.box
+      if (candBox[1] + 200 < pb[0] || candBox[0] - 200 > pb[1] || candBox[3] + 200 < pb[2] || candBox[2] - 200 > pb[3]) continue
+      const pf = prev.flat, pSec = prev.sec, pBase = prev.base
       for (let t = 0; t < every; t++) {
-        const a = cand[t], b = prev[t]
-        for (let i = 0; i < a.length; i++) {
-          const ci = a[i]
-          for (let j = 0; j < b.length; j++) {
-            const cj = b[j]
-            if (Math.abs(ci.x - cj.x) > 200 || Math.abs(ci.z - cj.z) > 200) continue
-            const g = boxGap(ci.x, ci.z, ci.tx, ci.tz, halfL, halfW, cj.x, cj.z, cj.tx, cj.tz, halfL, halfW)
+        const dt0 = ((t - candBase) % every + every) % every
+        const pdt0 = ((t - pBase) % every + every) % every
+        for (let dt = dt0; dt < candSec; dt += every) {
+          const co = dt * 4
+          const cx = candFlat[co], cz = candFlat[co + 1], ctx = candFlat[co + 2], ctz = candFlat[co + 3]
+          for (let pdt = pdt0; pdt < pSec; pdt += every) {
+            const po = pdt * 4
+            const px = pf[po], pz = pf[po + 1]
+            if (Math.abs(cx - px) > 200 || Math.abs(cz - pz) > 200) continue
+            const g = boxGap(cx, cz, ctx, ctz, halfL, halfW, px, pz, pf[po + 2], pf[po + 3], halfL, halfW)
             if (g < worst) worst = g
           }
         }
@@ -344,33 +403,43 @@ export function coordinateCablePhases<L extends { p: ArrayLike<number>; cum: Arr
     }
     return worst
   }
+
   for (let li = 0; li < lines.length; li++) {
-    const l = lines[li]
+    const l = lines[li], box = bounds[li]
     const seedStart = Math.floor(chance(l.seed, 1) * (every / phaseStep)) * phaseStep
+    const cache = new Map<number, Float32Array>()
+    const flatFor = (base: number) => {
+      const left = ((base % cycle) + cycle) % cycle
+      let f = cache.get(left)
+      if (!f) { f = sampleFlat(l, left); cache.set(left, f) }
+      return f
+    }
     if (li === 0) {
       bases.set(l, seedStart)
-      placed.push(sample(l, seedStart))
+      const f = flatFor(seedStart)
+      placed.push({ flat: f, sec: f.length >> 2, base: seedStart, box })
       continue
     }
-    let bestBase = seedStart, bestGap = -Infinity, bestFrames: ReturnType<typeof sample> | null = null
+    let bestBase = seedStart, bestGap = -Infinity, bestFlat: Float32Array | null = null
     for (let k = 0; k < every; k += phaseStep) {
       const b = (seedStart + k) % every
-      const cand = sample(l, b)
-      const g = minGap(cand)
-      if (g > bestGap) { bestGap = g; bestBase = b; bestFrames = cand }
+      const cand = flatFor(b)
+      const g = minGap(cand, b, box)
+      if (g > bestGap) { bestGap = g; bestBase = b; bestFlat = cand }
     }
     // If coarse search landed tight (< 5 cells), refine +-3 s at 1 s resolution around the best phase.
     if (bestGap < 5 && phaseStep > 1) {
       for (let d = -phaseStep + 1; d < phaseStep; d++) {
         if (d === 0) continue
         const b = ((bestBase + d) % every + every) % every
-        const cand = sample(l, b)
-        const g = minGap(cand)
-        if (g > bestGap) { bestGap = g; bestBase = b; bestFrames = cand }
+        const cand = flatFor(b)
+        const g = minGap(cand, b, box)
+        if (g > bestGap) { bestGap = g; bestBase = b; bestFlat = cand }
       }
     }
     bases.set(l, bestBase)
-    placed.push(bestFrames ?? sample(l, bestBase))
+    const chosen = bestFlat ?? flatFor(bestBase)
+    placed.push({ flat: chosen, sec: chosen.length >> 2, base: bestBase, box })
   }
   return bases
 }
@@ -484,7 +553,7 @@ export interface Street {
   /** Vehicles near a place: where each stands, which way it heads, and what it is (`id` is its own for as long as it is there). */
   cars(x: number, z: number, r: number): { id: number; kind: Car['kind']; model: string; service: string; x: number; y: number; z: number; heading: number; name: string; v: number; living: boolean; wait: string; stuck: number }[]
   /** Full vehicle state snapshot within `r` cells for black-box telemetry, overlap detection, and replay. */
-  snapshot(x: number, z: number, r: number): { id: number; kind: Car['kind']; model: string; name: string; x: number; y: number; z: number; heading: number; v: number; long: number; wide: number; road: string; lane: number; s: number; wait: string; stuck: number; blocked: boolean; living: boolean; emergency?: EmergencyKind; archetype?: string; laneShift?: number; sirenYieldShift?: number }[]
+  snapshot(x: number, z: number, r: number): { id: number; kind: Car['kind']; model: string; name: string; x: number; y: number; z: number; heading: number; v: number; long: number; wide: number; road: string; lane: number; s: number; wait: string; waitReason?: 'obstruction-no-bypass'; stuck: number; blocked: boolean; living: boolean; emergency?: EmergencyKind; archetype?: string; laneShift?: number; sirenYieldShift?: number }[]
   /** Traffic AI telemetry counters (#164 Phase 3A). */
   trafficAiStats(): TrafficAiStats
   /** Crowd AI telemetry counters (WASM ORCA/RVO2, panic flow fields, divergent roles & rain shelter, #164). */
@@ -522,7 +591,75 @@ export interface Street {
   readonly lod: LodStats
   trace(seed: number, times: number[]): unknown
   readonly ms: number
+  /** Recorded errors from malformed life squares dropped during time-sliced ingestion (#255). */
+  readonly ingestErrors: readonly { name: string; error: string }[]
+  readonly squares: number
   readonly ready: boolean
+}
+
+/**
+ * Picks which loaded 1 km street-life squares to evict as the player drives (#255).
+ * On finite-cap tiers (`Number.isFinite(cap)`), any square further than `keepMargin` (600 m on phones)
+ * is always let go behind the player, and if more than `cap` remain, the furthest squares past `minEvictDist`
+ * are also retired until at most `cap` are held.
+ */
+export function farSquaresToEvict(
+  squares: readonly { name: string; d: number }[],
+  opts: { cap: number; keepMargin: number; minEvictDist?: number },
+): string[] {
+  if (!Number.isFinite(opts.cap)) return []
+  const minEvict = opts.minEvictDist ?? opts.keepMargin
+  const sorted = [...squares].sort((a, b) => b.d - a.d)
+  const out: string[] = []
+  let left = sorted.length
+  for (const s of sorted) {
+    if (s.d > opts.keepMargin) {
+      out.push(s.name)
+      left--
+    } else if (left > opts.cap && s.d > minEvict) {
+      out.push(s.name)
+      left--
+    }
+  }
+  return out
+}
+
+/** Stable identity for a kerb parking slot across 1 km street-life square evictions and reloads (#255). */
+export const slotKey = (x: number, z: number): string => `${Math.round(x)},${Math.round(z)}`
+
+/**
+ * 2D oriented bounding-box overlap check between a candidate kerb slot and currently live solver vehicles (#255).
+ * Prevents a reloaded square from standing a parked car on top of a vehicle already parked at that kerb.
+ */
+export function overlapsLiveVehicle(
+  slot: { x: number; z: number; yaw: number; long: number; wide: number },
+  live: readonly { x: number; z: number; fx: number; fz: number; halfL: number; halfW: number }[],
+  margin = 3,
+): boolean {
+  const afx = Math.cos(slot.yaw), afz = Math.sin(slot.yaw)
+  const arx = -afz, arz = afx
+  const aL = slot.long * 0.5, aW = slot.wide * 0.5
+  const aRad = Math.hypot(aL, aW)
+  for (let i = 0; i < live.length; i++) {
+    const b = live[i]
+    const dx = b.x - slot.x, dz = b.z - slot.z
+    const rSum = aRad + Math.hypot(b.halfL, b.halfW) + margin
+    if (dx * dx + dz * dz > rSum * rSum) continue
+    const bLen = Math.hypot(b.fx, b.fz) || 1
+    const bfx = b.fx / bLen, bfz = b.fz / bLen
+    const brx = -bfz, brz = bfx
+    let separated = false
+    const axes: readonly (readonly [number, number])[] = [[afx, afz], [arx, arz], [bfx, bfz], [brx, brz]]
+    for (let k = 0; k < 4; k++) {
+      const ux = axes[k][0], uz = axes[k][1]
+      const dist = Math.abs(dx * ux + dz * uz)
+      const projA = aL * Math.abs(afx * ux + afz * uz) + aW * Math.abs(arx * ux + arz * uz)
+      const projB = b.halfL * Math.abs(bfx * ux + bfz * uz) + b.halfW * Math.abs(brx * ux + brz * uz)
+      if (dist > projA + projB + margin) { separated = true; break }
+    }
+    if (!separated) return true
+  }
+  return false
 }
 
 export function street(o: {
@@ -543,6 +680,9 @@ export function street(o: {
   cuts?: readonly { at: readonly [number, number, number]; radius: number }[]
   /** Where everyone else stands (their feet): people go round them, cars wait for them. */
   bodies: () => readonly (readonly [number, number, number])[]
+  /** People who stay put where they are (their feet, cells): neighborhood.ts café patrons and gathering crowds. Walkers
+   * go round them and never stop inside them (#255); they are nobody walkers turn to look at. */
+  settled?: () => readonly { readonly at: readonly [number, number, number] }[]
   /** Where this page's own person stands on foot, or null: what is near is near them. */
   feet: () => readonly [number, number, number] | null
   pieces: Pieces
@@ -565,18 +705,34 @@ export function street(o: {
   onRobotaxiAudio?: (info: { kind: 'stuck' | 'hazard' | 'lidar' | 'brake' | 'support' | 'reverse' | 'yield'; at: [number, number, number] }) => void
   /** Updated each frame with the nearest audible autonomous robotaxi for spatialized exterior AVAS hum, or null when none are nearby. */
   onWaymoNear?: (info: { at: [number, number, number]; speed: number; stuck: boolean } | null) => void
+  /** Optional shared `streetfaces.ts` lent worker pool (used on phones so two Wasm face workers never coexist, #255). */
+  facePool?: SharedLent | null
 }): Street {
   // ── The graph, a square at a time ──
   const walkGraph: WalkGraph = createWalkGraph()
   const roads = new Map<string, Road>(), roadsFrom = new Map<number, Road[]>(), roadsTo = new Map<number, Road[]>(), ways = new Map<number, Set<number>>()
-  const slots: Slot[] = [], lines: Line[] = []
+  const slots = new Map<number, Slot>(), lines: Line[] = []
+  let nextSlotId = 1
+  const freeHeads: number[] = []
+  /** Kerb slots taken (driven, broken, or blasted) this session, keyed by stable `slotKey(x, z)` so eviction + reload never respawns duplicates (#255). */
+  const takenSlots = new Set<string>()
+  const MAX_TAKEN_SLOTS = 4096
+  const markSlotTaken = (key?: string) => {
+    if (!key) return
+    takenSlots.delete(key)
+    takenSlots.add(key)
+    if (takenSlots.size > MAX_TAKEN_SLOTS) {
+      const oldest = takenSlots.values().next().value
+      if (oldest !== undefined) takenSlots.delete(oldest)
+    }
+  }
   /** The signal heads (sf/life.py): where each post stands, and the road whose lights it shows. */
-  const heads: { key: string; x: number; z: number; piece: Piece | null; shown: string; curbed?: boolean }[] = [], headGrid = new Map<number, number[]>()
+  const heads: ({ key: string; x: number; z: number; piece: Piece | null; shown: string; curbed?: boolean } | null)[] = [], headGrid = new Map<number, number[]>()
   const GRID = 1000
   const roadGrid = new Map<number, Road[]>(), slotGrid = new Map<number, number[]>()
   const cell = (gx: number, gz: number) => gx * 100003 + gz
-  const file = (grid: Map<number, unknown[]>, x0: number, z0: number, x1: number, z1: number, v: unknown) => {
-    for (let gx = Math.floor(x0 / GRID); gx <= Math.floor(x1 / GRID); gx++) for (let gz = Math.floor(z0 / GRID); gz <= Math.floor(z1 / GRID); gz++) { const k = cell(gx, gz); let l = grid.get(k); if (!l) grid.set(k, l = []); l.push(v) }
+  const file = (grid: Map<number, unknown[]>, x0: number, z0: number, x1: number, z1: number, v: unknown, keysOut?: Set<number>) => {
+    for (let gx = Math.floor(x0 / GRID); gx <= Math.floor(x1 / GRID); gx++) for (let gz = Math.floor(z0 / GRID); gz <= Math.floor(z1 / GRID); gz++) { const k = cell(gx, gz); let l = grid.get(k); if (!l) grid.set(k, l = []); l.push(v); if (keysOut) keysOut.add(k) }
   }
   const box = (p: Ring) => { let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity; for (let i = 0; i < p.length; i += 2) { x0 = Math.min(x0, p[i]); x1 = Math.max(x1, p[i]); z0 = Math.min(z0, p[i + 1]); z1 = Math.max(z1, p[i + 1]) } return [x0, z0, x1, z1] as const }
   let index: { life: Record<string, { path: string }>; transit?: { path: string } } | null = null
@@ -585,53 +741,171 @@ export function street(o: {
   /** The bus and trolleybus routes' pieces (life/transit.json `buses`). */
   const busPieces: BusPiece[] = []
   let routed = false
-  const squares = new Map<string, 'asked' | 'held'>()
+  const squares = new Map<string, 'asked' | 'held' | 'failed'>()
+  interface SquareRecord {
+    roadList: Road[]
+    roadGridKeys: Set<number>
+    slotIdxs: number[]
+    slotGridKeys: Set<number>
+    headIdxs: number[]
+    headGridKeys: Set<number>
+  }
+  const squareRecords = new Map<string, SquareRecord>()
   const rails: { a: number; b: number; p: Ring }[] = []
-  const take = (s: { walk: number[][]; roads: (number | number[])[][]; park: number[]; rail: number[][]; heads?: number[][]; roadTags?: Record<string, { highway?: string; layer?: string | number; bridge?: string; tunnel?: string }> }, name = '') => {
-    for (const [way, a, b, x, z] of s.heads ?? []) { const n = heads.push({ key: `${way}/${a}/${b}`, x, z, piece: null, shown: '' }) - 1; file(headGrid, x, z, x, z, n) }
-    walkGraph.addSquare(name || `sq:${squares.size}`, s)
+  const railKeys = new Set<string>()
+  type LifeSquare = { walk: number[][]; roads: (number | number[])[][]; park: number[]; rail: number[][]; heads?: number[][]; roadTags?: Record<string, { highway?: string; layer?: string | number; bridge?: string; tunnel?: string }> }
+  type SquareIngest = { name: string; step: (budgetMs: number) => boolean; cancel: () => void }
+  const ingestQueue: { s: LifeSquare; name: string }[] = []
+  const ingestErrors: { name: string; error: string }[] = []
+  let activeIngest: SquareIngest | null = null
+  let ingestPumpTimer: ReturnType<typeof setTimeout> | null = null
+  let lastFrameIngestAt = 0
+
+  const recordIngestError = (name: string, err: unknown) => {
+    const error = err instanceof Error ? err.message : String(err)
+    ingestErrors.push({ name, error })
+    if (ingestErrors.length > 32) ingestErrors.shift()
+    if (name) squares.set(name, 'failed')
+    console.warn(`street life square ${name || '(unnamed)'} ingest failed: ${error}`)
+  }
+
+  const createSquareIngest = (s: LifeSquare, name: string): SquareIngest => {
     const rtags = s.roadTags ?? {}
-    for (const r of s.roads) {
-      const [way, a, b, lanes, flags, next, ctl] = r as [number, number, number, number, number, number[], number]
-      const { p, cum, len } = line(r as number[], 7)
-      if (len < 1) continue
-      const key = `${way}/${a}/${b}`, nexts: string[] = []
-      for (let i = 0; i < next.length; i += 2) nexts.push(`${next[i]}/${b}/${next[i + 1]}`)
-      const tag = rtags[String(way)]
-      const highway = tag?.highway
-      const bridge = !!(tag?.bridge && tag.bridge !== 'no' && tag.bridge !== 'None')
-      const tunnel = !!(tag?.tunnel && tag.tunnel !== 'no' && tag.tunnel !== 'None')
-      const layer = Number(tag?.layer ?? 0) || 0
-      const isMotorway = highway === 'motorway'
-      const isRamp = highway === 'motorway_link'
-      // How many cars it carries, per cell of its length: by its class (sf/life.py: service, residential, tertiary,
-      // secondary, primary, busway) and its lanes; an alley or a place fewer still.
-      const cls = isMotorway ? 5 : isRamp ? Math.max(flags >> 4, 4) : (flags >> 4)
-      const weight = (isMotorway ? 2.6 : isRamp ? 1.5 : ([0.15, 0.5, 1, 1.5, 2, 0.4][flags >> 4] ?? 0.5)) * (flags & 4 ? 0.5 : 1) * Math.min(3, lanes) / 1000
-      const mid = { x: 0, z: 0, tx: 0, tz: 0 }
-      along(p, cum, len / 2, mid)
-      // Close unexcavated tunnels (layer < 0 or tunnel=yes) via `open = false` (not `blocked`, which is reserved for
-      // dynamic blast craters and drives `activeCongested` detour routing) (#228).
-      const closedTunnel = tunnel || layer < 0
-      const road: Road = { key, way, a, b, lanes: Math.max(1, Math.min(4, lanes)), flags, next: nexts, ctl: isMotorway || isRamp ? 0 : ctl, cls, wired: (flags & 8) !== 0, blocked: false, p, cum, len, open: closedTunnel ? false : null, weight, mx: mid.x, mz: mid.z, highway, bridge, tunnel, layer, hasBridge: bridge || layer > 0 ? true : undefined }
-      roads.set(key, road)
-      let from = roadsFrom.get(a); if (!from) roadsFrom.set(a, from = []); from.push(road)
-      let to = roadsTo.get(b); if (!to) roadsTo.set(b, to = []); to.push(road)
-      for (const n of [a, b]) { let w = ways.get(n); if (!w) ways.set(n, w = new Set()); w.add(way) }
-      const [x0, z0, x1, z1] = box(p)
-      file(roadGrid, x0, z0, x1, z1, road)
+    let walkStep: ReturnType<typeof walkGraph.beginSquare> | undefined
+    let phase = 0
+    let roadIdx = 0
+    let parkIdx = 0
+    const mid = { x: 0, z: 0, tx: 0, tz: 0 }
+    const rec: SquareRecord = { roadList: [], roadGridKeys: new Set(), slotIdxs: [], slotGridKeys: new Set(), headIdxs: [], headGridKeys: new Set() }
+    const step = (budgetMs: number): boolean => {
+      const deadline = performance.now() + budgetMs
+      if (phase === 0) {
+        for (const [way, a, b, x, z] of s.heads ?? []) {
+          const entry = { key: `${way}/${a}/${b}`, x, z, piece: null, shown: '' }
+          const n = freeHeads.length > 0 ? freeHeads.pop()! : heads.length
+          heads[n] = entry
+          rec.headIdxs.push(n)
+          file(headGrid, x, z, x, z, n, rec.headGridKeys)
+        }
+        phase = 1
+      }
+      if (phase === 1) {
+        if (walkStep === undefined) walkStep = walkGraph.beginSquare(name || `sq:${squares.size}`, s)
+        if (walkStep && !walkStep(Math.max(0.5, deadline - performance.now()))) return false
+        phase = 2
+        if (performance.now() >= deadline) return false
+      }
+      if (phase === 2) {
+        while (roadIdx < s.roads.length) {
+          const end = Math.min(s.roads.length, roadIdx + 64)
+          for (; roadIdx < end; roadIdx++) {
+            const r = s.roads[roadIdx]
+            const [way, a, b, lanes, flags, next, ctl] = r as [number, number, number, number, number, number[], number]
+            const { p, cum, len } = line(r as number[], 7)
+            if (len < 1) continue
+            const key = `${way}/${a}/${b}`, nexts: string[] = []
+            for (let i = 0; i < next.length; i += 2) nexts.push(`${next[i]}/${b}/${next[i + 1]}`)
+            const tag = rtags[String(way)]
+            const highway = tag?.highway
+            const bridge = !!(tag?.bridge && tag.bridge !== 'no' && tag.bridge !== 'None')
+            const tunnel = !!(tag?.tunnel && tag.tunnel !== 'no' && tag.tunnel !== 'None')
+            const layer = Number(tag?.layer ?? 0) || 0
+            const isMotorway = highway === 'motorway'
+            const isRamp = highway === 'motorway_link'
+            // How many cars it carries, per cell of its length: by its class (sf/life.py: service, residential, tertiary,
+            // secondary, primary, busway) and its lanes; an alley or a place fewer still.
+            const cls = isMotorway ? 5 : isRamp ? Math.max(flags >> 4, 4) : (flags >> 4)
+            const weight = (isMotorway ? 2.6 : isRamp ? 1.5 : ([0.15, 0.5, 1, 1.5, 2, 0.4][flags >> 4] ?? 0.5)) * (flags & 4 ? 0.5 : 1) * Math.min(3, lanes) / 1000
+            along(p, cum, len / 2, mid)
+            // Close unexcavated tunnels (layer < 0 or tunnel=yes) via `open = false` (not `blocked`, which is reserved for
+            // dynamic blast craters and drives `activeCongested` detour routing) (#228).
+            const closedTunnel = tunnel || layer < 0
+            const road: Road = { key, way, a, b, lanes: Math.max(1, Math.min(4, lanes)), flags, next: nexts, ctl: isMotorway || isRamp ? 0 : ctl, cls, wired: (flags & 8) !== 0, blocked: false, p, cum, len, open: closedTunnel ? false : null, weight, mx: mid.x, mz: mid.z, highway, bridge, tunnel, layer, hasBridge: bridge || layer > 0 ? true : undefined }
+            roads.set(key, road)
+            rec.roadList.push(road)
+            let from = roadsFrom.get(a); if (!from) roadsFrom.set(a, from = []); from.push(road)
+            let to = roadsTo.get(b); if (!to) roadsTo.set(b, to = []); to.push(road)
+            for (const n of [a, b]) { let w = ways.get(n); if (!w) ways.set(n, w = new Set()); w.add(way) }
+            const [x0, z0, x1, z1] = box(p)
+            file(roadGrid, x0, z0, x1, z1, road, rec.roadGridKeys)
+          }
+          if (roadIdx < s.roads.length && performance.now() >= deadline) return false
+        }
+        phase = 3
+        if (performance.now() >= deadline) return false
+      }
+      if (phase === 3) {
+        while (parkIdx < s.park.length) {
+          const end = Math.min(s.park.length, parkIdx + 1024)
+          for (; parkIdx < end; parkIdx += 4) {
+            const px = s.park[parkIdx], pz = s.park[parkIdx + 1]
+            const slot: Slot = { x: px, z: pz, yaw: s.park[parkIdx + 2] / 100, mapped: s.park[parkIdx + 3] === 1, seed: mix(px, pz), key: slotKey(px, pz), square: name }
+            const n = nextSlotId++
+            slots.set(n, slot)
+            rec.slotIdxs.push(n)
+            file(slotGrid, px, pz, px, pz, n, rec.slotGridKeys)
+          }
+          if (parkIdx < s.park.length && performance.now() >= deadline) return false
+        }
+        phase = 4
+        if (performance.now() >= deadline) return false
+      }
+      for (const r of s.rail) if (r[2] === 1) { const rk = `${r[0]}/${r[1]}`; if (!railKeys.has(rk)) { railKeys.add(rk); rails.push({ a: r[0], b: r[1], p: line(r, 3).p }) } }
+      // (The rail's own joining is only for a release without transit routes.)
+      if (!routed) joinRails()
+      for (const l of [...tramLines, ...lines]) { l.lights!.length = 0; lightsDone.delete(l) }
+      // A junction on a seam is whole only now: walks timed against half of it are timed again, and the cable cars'
+      // timetables.
+      junctions.clear(); timetables.clear(); cableBases.clear()
+      if (name) { squares.set(name, 'held'); squareRecords.set(name, rec) }
+      return true
     }
-    for (let i = 0; i < s.park.length; i += 4) {
-      const n = slots.push({ x: s.park[i], z: s.park[i + 1], yaw: s.park[i + 2] / 100, mapped: s.park[i + 3] === 1, seed: mix(s.park[i], s.park[i + 1]) }) - 1
-      file(slotGrid, s.park[i], s.park[i + 1], s.park[i], s.park[i + 1], n)
+    return { name, step, cancel: () => { walkStep?.cancel() } }
+  }
+
+  /** Steps pending life-square ingestion within a strict per-frame time budget so 4 km VXPK unpacks never hitch (#255). */
+  const stepIngest = (budgetMs = 3.5) => {
+    const deadline = performance.now() + budgetMs
+    while (performance.now() < deadline) {
+      if (!activeIngest) {
+        const next = ingestQueue.shift()
+        if (!next) break
+        try {
+          activeIngest = createSquareIngest(next.s, next.name)
+        } catch (err) {
+          activeIngest = null
+          recordIngestError(next.name, err)
+          continue
+        }
+      }
+      const current = activeIngest
+      try {
+        if (current.step(Math.max(0.5, deadline - performance.now()))) {
+          activeIngest = null
+        } else {
+          break
+        }
+      } catch (err) {
+        activeIngest = null
+        current.cancel()
+        recordIngestError(current.name, err)
+      }
     }
-    for (const r of s.rail) if (r[2] === 1) rails.push({ a: r[0], b: r[1], p: line(r, 3).p })
-    // (The rail's own joining is only for a release without transit routes.)
-    if (!routed) joinRails()
-    for (const l of [...tramLines, ...lines]) { l.lights!.length = 0; lightsDone.delete(l) }
-    // A junction on a seam is whole only now: walks timed against half of it are timed again, and the cable cars'
-    // timetables.
-    junctions.clear(); timetables.clear(); cableBases.clear()
+  }
+
+  const scheduleIngestPump = () => {
+    if (ingestPumpTimer !== null) return
+    ingestPumpTimer = setTimeout(() => {
+      ingestPumpTimer = null
+      // When frame() is actively ticking, it drives stepIngest() directly; pump only when prewarming/paused.
+      if (performance.now() - lastFrameIngestAt > 50) stepIngest(3.5)
+      if (activeIngest || ingestQueue.length) scheduleIngestPump()
+    }, 16)
+  }
+
+  const enqueueSquare = (s: LifeSquare, name = '') => {
+    ingestQueue.push({ s, name })
+    scheduleIngestPump()
   }
   /** The cable car lines: track pieces joined end to end where only two meet, longest first. */
   const joinRails = () => {
@@ -672,13 +946,118 @@ export function street(o: {
     }
     return fetch(new URL(relPath, o.life)).then((r) => (r.ok ? (r.json() as Promise<T>) : null), () => null)
   }
+  /** Evicts 1 km street-life squares behind the player (`> keepMargin`) and past `BUDGET.maxStreetSquares` so plain driving stays O(1) in JS heap (#255). Distances are in 0.1 m world cells (`4_500 = 450 m`, `6_000 = 600 m` on phones). */
+  const evictFarSquares = (eye: readonly number[]) => {
+    const cap = BUDGET.maxStreetSquares
+    if (!Number.isFinite(cap) || squareRecords.size === 0) return
+    const keepMargin = BUDGET.streetRadius + 1500
+    const measured: { name: string; d: number }[] = []
+    for (const name of squareRecords.keys()) {
+      const [x0, z0, x1, z1] = squareOf(name)
+      const d = Math.hypot(Math.max(x0 - eye[0], 0, eye[0] - x1), Math.max(z0 - eye[2], 0, eye[2] - z1))
+      measured.push({ name, d })
+    }
+    const drop = farSquaresToEvict(measured, { cap, keepMargin, minEvictDist: DRAWN + 500 })
+    if (!drop.length) return
+    for (const name of drop) {
+      const rec = squareRecords.get(name)
+      if (!rec) continue
+      squareRecords.delete(name)
+      squares.delete(name)
+      walkGraph.removeSquare(name)
+      const dropRoads = new Set(rec.roadList)
+      for (const road of rec.roadList) {
+        if (roads.get(road.key) === road) roads.delete(road.key)
+        const rf = roadsFrom.get(road.a)
+        if (rf) { let w = 0; for (let i = 0; i < rf.length; i++) if (!dropRoads.has(rf[i])) rf[w++] = rf[i]; if (w === 0) roadsFrom.delete(road.a); else rf.length = w }
+        const rt = roadsTo.get(road.b)
+        if (rt) { let w = 0; for (let i = 0; i < rt.length; i++) if (!dropRoads.has(rt[i])) rt[w++] = rt[i]; if (w === 0) roadsTo.delete(road.b); else rt.length = w }
+        if (!roadsFrom.has(road.a) && !roadsTo.has(road.a)) ways.delete(road.a)
+        if (!roadsFrom.has(road.b) && !roadsTo.has(road.b)) ways.delete(road.b)
+      }
+      for (const k of rec.roadGridKeys) {
+        const list = roadGrid.get(k)
+        if (!list) continue
+        let w = 0
+        for (let i = 0; i < list.length; i++) if (!dropRoads.has(list[i])) list[w++] = list[i]
+        if (w === 0) roadGrid.delete(k)
+        else list.length = w
+      }
+      const dropSlots = new Set(rec.slotIdxs)
+      for (const k of rec.slotGridKeys) {
+        const list = slotGrid.get(k)
+        if (!list) continue
+        let w = 0
+        for (let i = 0; i < list.length; i++) if (!dropSlots.has(list[i])) list[w++] = list[i]
+        if (w === 0) slotGrid.delete(k)
+        else list.length = w
+      }
+      for (const idx of rec.slotIdxs) {
+        const pc = parked.get(idx)
+        if (pc) {
+          if (pc.thing && pc.thing === o.alive.riding) {
+            markSlotTaken(pc.slotKey)
+            pc.slot = undefined
+            parked.delete(idx)
+          } else {
+            pc.evicted = true
+            pending.delete(pc)
+            if (pc.thing) sleep(pc)
+            hide(pc)
+            parked.delete(idx)
+          }
+        }
+        gone.delete(idx)
+        slots.delete(idx)
+      }
+      for (const c of [...pending.keys()]) {
+        if (c.square === name) {
+          c.evicted = true
+          pending.delete(c)
+          hide(c)
+        }
+      }
+      const dropHeads = new Set(rec.headIdxs)
+      for (const k of rec.headGridKeys) {
+        const list = headGrid.get(k)
+        if (!list) continue
+        let w = 0
+        for (let i = 0; i < list.length; i++) if (!dropHeads.has(list[i])) list[w++] = list[i]
+        if (w === 0) headGrid.delete(k)
+        else list.length = w
+      }
+      for (const idx of rec.headIdxs) {
+        const h = heads[idx]
+        if (h) { h.piece?.destroy(); h.piece = null; headsShown.delete(h) }
+        heads[idx] = null
+        freeHeads.push(idx)
+      }
+      junctions.clear(); timetables.clear(); cableBases.clear()
+      awningCache.clear(); pedNearMissCool.clear()
+      trimFaces()
+      // Trim idle decoded fine car arrays during driving so WeakMap-shadowed car looks don't accumulate (#255).
+      const idleFineCap = DEVICE === 'phone' ? 1 : BUDGET.maxFineKept
+      for (const k of fineKept.keys()) {
+        if (fineKept.size <= idleFineCap) break
+        if (cellsAsked.has(k)) continue
+        fineKept.delete(k)
+      }
+    }
+  }
+  let wantedEyeX = Infinity, wantedEyeZ = Infinity, wantedAt = -Infinity
   const wanted = (eye: readonly number[]) => {
-    if (!index || lifeComing >= LIFE_AT_ONCE) return
+    if (!index) return
+    const now = performance.now()
+    if (squares.size > 0 && Math.hypot(eye[0] - wantedEyeX, eye[2] - wantedEyeZ) < 100 && now - wantedAt < 250) return
+    wantedEyeX = eye[0]; wantedEyeZ = eye[2]; wantedAt = now
+    evictFarSquares(eye)
+    if (lifeComing >= LIFE_AT_ONCE) return
+    const radius = BUDGET.streetRadius
     const near: { name: string; d: number }[] = []
     for (const name of Object.keys(index.life)) {
       if (squares.has(name)) continue
       const [x0, z0, x1, z1] = squareOf(name), dx = Math.max(x0 - eye[0], 0, eye[0] - x1), dz = Math.max(z0 - eye[2], 0, eye[2] - z1), d = Math.hypot(dx, dz)
-      if (d <= 15000) near.push({ name, d })
+      if (d <= radius) near.push({ name, d })
     }
     near.sort((a, b) => a.d - b.d)
     for (const { name } of near.slice(0, LIFE_AT_ONCE - lifeComing)) {
@@ -686,7 +1065,7 @@ export function street(o: {
       lifeComing++
       const packName = lifePacks?.life ? squarePackName('life', name, lifePacks.life) : null
       const packUrl = packName ? new URL(`${lifePacks!.dir ?? 'packs/'}${packName}`, lifeReleaseRoot).href : null
-      void lifeJson<Parameters<typeof take>[0]>(index.life[name].path, packUrl).then((s) => { if (s) { take(s, name); squares.set(name, 'held') } else squares.delete(name) }, () => squares.delete(name)).finally(() => { lifeComing-- })
+      void lifeJson<LifeSquare>(index.life[name].path, packUrl).then((s) => { if (s) enqueueSquare(s, name); else squares.delete(name) }, () => squares.delete(name)).finally(() => { lifeComing--; wantedAt = -Infinity })
     }
   }
   /**
@@ -702,6 +1081,7 @@ export function street(o: {
     void lifeJson<typeof index>('index.json', metaPack).then((i) => {
       if (!i) return
       index = i
+      wantedAt = -Infinity
       if (pendingWarm) wanted(pendingWarm)
       if (!i.transit) return
       void lifeJson<{ routes: { ref: string; kind: string; lines: number[][] }[]; buses?: { ref: string; kind: string; operator: string; hours: [number, number]; pieces: { roads: string[]; stops: [number, number][] }[] }[] }>(i.transit.path, metaPack).then((t) => {
@@ -728,8 +1108,25 @@ export function street(o: {
   }
 
   // ── People (delegated to shared deterministic sf-walks.mjs evaluator + Three-Ring AI LOD, #164) ──
+  /** Fallback from unloaded fine `feet_at` (`BED + 1 = -29`) or overhead awnings (`f - g > 25`) to coarse terrain ground. */
+  const surfaceFoot = (f: number, g: number) => (f - g > 25 || (g > -25 && f < g - 4)) ? g + 1 : f
+  /** Live ground elevation at `(x, z)` cells (`<= -25` means unloaded `BED = -30` square). */
+  const groundAt = (x: number, z: number) => o.land.ground_at(Math.round(x), Math.round(z))
   /** Feet on the ground: the Bay's footing, but never on a roof over the pavement (an arcade, an awning). */
-  const feetAt = (x: number, z: number) => { const ix = Math.round(x), iz = Math.round(z), f = o.land.feet_at(ix, iz), g = o.land.ground_at(ix, iz); return f - g > 25 ? g + 1 : f }
+  const feetAt = (x: number, z: number) => { const ix = Math.round(x), iz = Math.round(z); return surfaceFoot(o.land.feet_at(ix, iz), o.land.ground_at(ix, iz)) }
+  /** 3-point foot-height smoothing along `(sx, sz)` that never blends unloaded `BED = -30` (`<= -25`) or steep cliffs into valid ground (#255). */
+  const smoothFeetAt = (x: number, z: number, sx: number, sz: number, centerY: number) => {
+    const g = groundAt(x, z)
+    if (!Number.isFinite(g) || g <= -25) return -30
+    const cf = feetAt(x, z)
+    const c = Number.isFinite(centerY) && centerY > -25 && centerY >= g - 2 ? centerY : cf
+    const f1 = feetAt(x + sx * 2, z + sz * 2)
+    const f2 = feetAt(x - sx * 2, z - sz * 2)
+    const s1 = Number.isFinite(f1) && f1 > -25 && Math.abs(f1 - c) <= 12 ? f1 : c
+    const s2 = Number.isFinite(f2) && f2 > -25 && Math.abs(f2 - c) <= 12 ? f2 : c
+    const avg = (s1 + s2 + c) / 3
+    return avg < g ? Math.max(g + 1, cf) : avg
+  }
   /** Crash-induced shocks for pedestrians (separate from bomb blasts in `o.shocks` so crashes never crater roads or toss unrelated cars). */
   const crashShocks: Shock[] = []
   /** Most recent player horn pulse while driving, for pedestrian startle/step-clear within 14 m. */
@@ -758,6 +1155,9 @@ export function street(o: {
   const CROWD_PREF_VX = 5, CROWD_PREF_VZ = 6
   const CROWD_RADIUS = 7, CROWD_MAX_SPEED = 8, CROWD_FLAGS = 9
   const PED_RVO_RADIUS = 3.05
+  /** How near a walker comes to someone settled (feet to feet, cells): two walkers' own spacing. */
+  const SETTLED_APART = PED_RVO_RADIUS * 2
+  const NOBODY_SETTLED: readonly { readonly at: readonly [number, number, number] }[] = []
   type PanicRole = 'flee' | 'shelter' | 'film' | 'glance'
   interface CrowdAgentState {
     x: number
@@ -766,11 +1166,20 @@ export function street(o: {
     vx: number
     vz: number
     seen: number
+    clock: number
     mode: 'walk' | PanicRole | 'rain'
     rainSpot?: { x: number; z: number; y: number } | null
     coverSpot?: { x: number; z: number; y: number } | null
     panicAt?: number
     crouched?: boolean
+    /** Rolling net-displacement anchor & speed (cells/s) to catch oscillation and obstacle pinning (#255). */
+    anchorX: number
+    anchorZ: number
+    anchorAt: number
+    netSpeed: number
+    stuckS: number
+    detourSign?: number
+    yieldUntil?: number
   }
   interface ActiveThreat { x: number; y: number; z: number; radius: number; age: number; crash: boolean }
   const crowdAgents = new Map<number, CrowdAgentState>()
@@ -905,7 +1314,8 @@ export function street(o: {
   const nearMissCues: PedestrianNearMissCue[] = []
   const pedNearMissCool = new Map<string, number>()
   let nextNearMissCueId = 1
-  let activeCongested = new Set<string>()
+  const activeCongested = new Set<string>()
+  const blockedRoads = new Set<string>()
   let activeBlockedSig = ''
   let lastCrowdShout = -99, crowdShoutsStat = 0, rtFilmersStat = 0, rtYellersStat = 0, stuckHonksStat = 0, lastStuckHorn = -99
   let peopleMs = 0
@@ -913,6 +1323,7 @@ export function street(o: {
     if (!on) { shown.length = 0; return shown }
     begin()
     const t0 = performance.now(), t = o.clock(), hour = o.hour(), rain = o.rain(), eye = view.eye, bodies = o.bodies()
+    const settled = o.settled?.() ?? NOBODY_SETTLED
     const dt = Math.max(0, Math.min(0.1, seconds - lastSeconds))
     lastSeconds = seconds
     wanted(eye)
@@ -964,6 +1375,8 @@ export function street(o: {
       const sx = (dx * view.right[0] + dy * view.right[1] + dz * view.right[2]) / (ahead * view.tanHalf * 1.78)
       const sy = (dx * view.up[0] + dy * view.up[1] + dz * view.up[2]) / (ahead * view.tanHalf)
       if (Math.abs(sx) > 0.88 || Math.abs(sy) > 0.86) return null
+      // Keep world speech pills clear of the center aiming reticle so text never collides with crosshairs.
+      if (Math.abs(sx) < 0.28 && Math.abs(sy) < 0.28) return null
       for (const b of bubblePts) {
         if (Math.hypot(px - b[0], pz - b[1]) <= 44) return null
         if (Math.abs(sx - b[2]) < 0.44 && Math.abs(sy - b[3]) < 0.26) return null
@@ -1013,6 +1426,33 @@ export function street(o: {
         }
       }
       return [sx, sy]
+    }
+
+    const separateFromBodies = (px: number, py: number, pz: number, seed: number, minR: number): [number, number] => {
+      let tx = px, tz = pz
+      for (let bi = 0; bi < bodies.length; bi++) {
+        const b = bodies[bi]
+        if (Math.abs(py - b[1]) > 24) continue
+        const dx = tx - b[0], dz = tz - b[2], d = Math.hypot(dx, dz)
+        if (d < minR) {
+          const ux = d > 1e-3 ? dx / d : Math.cos(seed)
+          const uz = d > 1e-3 ? dz / d : Math.sin(seed)
+          tx = b[0] + ux * minR
+          tz = b[2] + uz * minR
+        }
+      }
+      for (let si = 0; si < settled.length; si++) {
+        const b = settled[si].at
+        if (Math.abs(py - b[1]) > 12) continue
+        const dx = tx - b[0], dz = tz - b[2], d = Math.hypot(dx, dz)
+        if (d < SETTLED_APART) {
+          const ux = d > 1e-3 ? dx / d : Math.cos(seed)
+          const uz = d > 1e-3 ? dz / d : Math.sin(seed)
+          tx = b[0] + ux * SETTLED_APART
+          tz = b[2] + uz * SETTLED_APART
+        }
+      }
+      return [tx, tz]
     }
 
     const timeOf = watching.size
@@ -1066,8 +1506,10 @@ export function street(o: {
       rainSheltered: boolean
       hornFlinch: number; hornTurn: number; hornToward: number; hornGlance: number
       rtReact: { car: Car; env: number; toward: number; dist: number } | null
+      shockDown: number
       glance: number
       rvoSlot: number
+      movedSpeed: number
     }
     const preps: PedPrep[] = []
     const rvoIndices: number[] = []
@@ -1081,6 +1523,9 @@ export function street(o: {
       const ev = queried.people[idx]
       const { seed, down, flinch, turned, lod } = ev
       let x = ev.x, z = ev.z, y = ev.at[1], yaw = ev.yaw
+      const gNom = groundAt(x, z)
+      if (!Number.isFinite(y) || y <= -25 || !Number.isFinite(gNom) || gNom <= -25) continue
+      if (y < gNom - 2) y = Math.max(gNom + 1, feetAt(x, z))
       const hx = ev.hx, hz = ev.hz
       let hornFlinch = 0, hornTurn = 0, hornToward = 0, hornGlance = 0
       let rtReact: { car: Car; env: number; toward: number; dist: number } | null = null
@@ -1191,12 +1636,15 @@ export function street(o: {
       let prefVx = 0, prefVz = 0, maxSpeed = Math.max(16, ev.speed * 1.35)
       let flags = CROWD_FLAG_IGNORE_WORLD
       let rvoSlot = -1
+      let shockDown = 0
 
       // Ring 1 & Ring 2: persistent crowd state for WASM RVO2 avoidance, panic flow fields, divergent reactions & rain-awning shelter.
       if (lod <= 2) {
         st = crowdAgents.get(seed) ?? null
         const distNom = st ? Math.hypot(st.x - nomX, st.z - nomZ) : 0
-        const stale = !st || seconds - st.seen > 1.5 || seconds < st.seen - 0.5 || distNom > 800
+        const clockJump = st ? Math.abs((t - st.clock) - (seconds - st.seen)) > 1.0 : false
+        const stGround = st ? groundAt(st.x, st.z) : gNom
+        const stale = !st || clockJump || seconds - st.seen > 1.5 || seconds < st.seen - 0.5 || distNom > 800 || !Number.isFinite(stGround) || stGround <= -25
         if (stale) {
           st = {
             x: nomX,
@@ -1205,22 +1653,49 @@ export function street(o: {
             vx: ev.walking > 0.1 ? hx * ev.speed : 0,
             vz: ev.walking > 0.1 ? hz * ev.speed : 0,
             seen: seconds,
+            clock: t,
             mode: 'walk',
+            anchorX: nomX,
+            anchorZ: nomZ,
+            anchorAt: seconds,
+            netSpeed: ev.walking > 0.1 ? ev.speed : 0,
+            stuckS: 0,
           }
           crowdAgents.set(seed, st)
         } else {
           st!.seen = seconds
+          st!.clock = t
+          if (!Number.isFinite(st!.y) || st!.y < stGround - 2) st!.y = Math.max(stGround + 1, feetAt(st!.x, st!.z))
         }
 
-        // Check active nearby blast/crash threat for divergent crowd reactions.
-        if (activeThreats.length && down <= 0.3) {
-          let bestTh: ActiveThreat | null = null, bestRatio = 1
+        if (o.shocks.length && down <= 0.3) {
+          for (let si = o.shocks.length - 1; si >= 0; si--) {
+            const sh = o.shocks[si]
+            const age = t - sh.t
+            if (age > 6.5) break
+            if (age < 0) continue
+            const d3 = Math.hypot(st!.x - sh.at[0], st!.z - sh.at[2], (st!.y + 9) - sh.at[1])
+            const close = sh.radius * 2.5 + 10
+            if (d3 < close) {
+              const held = 4.4 + 1.4 * chance(seed, 31)
+              if (age < held) shockDown = Math.max(shockDown, ease(age / 0.3) * (1 - ease((age - held + 1.2) / 1.2)))
+            }
+          }
+        }
+        const effDown = Math.max(down, shockDown)
+
+        // Check active nearby blast/crash threat for divergent crowd reactions (with perimeter hysteresis so fleeing
+        // pedestrians never oscillate back and forth across `th.radius` against the nominal-route pull, #255).
+        let perimeterWait = false
+        if (activeThreats.length && effDown <= 0.3) {
+          let bestTh: ActiveThreat | null = null, bestRatio = 1, bestDist = Infinity
+          const hysteresisPad = st!.panicAt !== undefined ? 32 : 0
           for (let ti = 0; ti < activeThreats.length; ti++) {
             const th = activeThreats[ti]
             const d = Math.hypot(st!.x - th.x, st!.z - th.z)
-            if (d < th.radius && Math.abs(st!.y - th.y) < 80) {
-              const ratio = d / th.radius
-              if (ratio < bestRatio) { bestRatio = ratio; bestTh = th }
+            if (d < th.radius + hysteresisPad && Math.abs(st!.y - th.y) < 80) {
+              const ratio = d / (th.radius + hysteresisPad)
+              if (ratio < bestRatio) { bestRatio = ratio; bestTh = th; bestDist = d }
             }
           }
           if (bestTh) {
@@ -1234,13 +1709,20 @@ export function street(o: {
             st!.panicAt ??= seconds
 
             if (panicRole === 'flee') {
-              const [fx, fz] = sampleFlow(st!.x, st!.y, st!.z, bestTh)
-              maxSpeed = Math.max(25, ev.speed * 1.7)
-              prefVx = fx * maxSpeed
-              prefVz = fz * maxSpeed
-              // Use cached NavTile wall/crater awareness while fleeing blasts.
-              flags = flowSpansActive > 0 ? 0 : CROWD_FLAG_IGNORE_WORLD
               st!.crouched = false
+              if (bestDist >= bestTh.radius) {
+                // Reached safe perimeter outside `th.radius`: hold breath / watch from safety instead of walking back into danger.
+                prefVx = 0; prefVz = 0; maxSpeed = 10
+                flags = 0
+                perimeterWait = true
+              } else {
+                const [fx, fz] = sampleFlow(st!.x, st!.y, st!.z, bestTh)
+                maxSpeed = Math.max(25, ev.speed * 1.7)
+                prefVx = fx * maxSpeed
+                prefVz = fz * maxSpeed
+                // Use cached NavTile wall/crater awareness while fleeing blasts.
+                flags = flowSpansActive > 0 ? 0 : CROWD_FLAG_IGNORE_WORLD
+              }
             } else if (panicRole === 'shelter') {
               flags = 0
               if (st!.coverSpot === undefined) {
@@ -1334,16 +1816,104 @@ export function street(o: {
 
         // Standard route tracking with smooth pull back onto sidewalk after local avoidance.
         if (mode === 'walk') {
-          if (down > 0.3) {
+          if (effDown > 0.3) {
             prefVx = 0; prefVz = 0; maxSpeed = 0; flags = CROWD_FLAG_STATIC
           } else {
-            const routeVx = !ev.frozen && !rtReact && ev.walking > 0.05 ? hx * ev.speed : 0
-            const routeVz = !ev.frozen && !rtReact && ev.walking > 0.05 ? hz * ev.speed : 0
-            const pull = ev.crossing || ev.kind === 1 ? 5.0 : 3.2
-            prefVx = routeVx + (nomX - st!.x) * pull
-            prefVz = routeVz + (nomZ - st!.z) * pull
-            maxSpeed = distNom > 450 ? Math.max(26, ev.speed * 1.8) : Math.max(16, ev.speed * 1.4)
-            if (lod === 1 && distNom > 3) flags = 0
+            // Never walk straight back into an active blast perimeter when standing safely outside it (#255).
+            let holdOutsideThreat = false
+            for (let ti = 0; ti < activeThreats.length; ti++) {
+              const th = activeThreats[ti]
+              if (Math.abs(st!.y - th.y) >= 80) continue
+              const dSelf = Math.hypot(st!.x - th.x, st!.z - th.z)
+              const dNomTh = Math.hypot(nomX - th.x, nomZ - th.z)
+              if (dSelf < th.radius + 45 && dNomTh < th.radius + 16 && dNomTh < dSelf) {
+                holdOutsideThreat = true
+                break
+              }
+            }
+            if (holdOutsideThreat) {
+              prefVx = 0; prefVz = 0; maxSpeed = 10
+            } else {
+              // Shift a walker's target clear of settled café patrons / gathering crowds so nobody pushes into a patron forever (#255).
+              let goalX = nomX, goalZ = nomZ
+              const keepR = SETTLED_APART + 0.6
+              for (let si = 0; si < settled.length; si++) {
+                const b = settled[si].at
+                if (Math.abs(st!.y - b[1]) > 12) continue
+                const gdx = goalX - b[0], gdz = goalZ - b[2], gd = Math.hypot(gdx, gdz)
+                if (gd < keepR) {
+                  let ux = st!.x - b[0], uz = st!.z - b[2]
+                  const ul = Math.hypot(ux, uz)
+                  if (ul > 1e-3) { ux /= ul; uz /= ul }
+                  else if (gd > 1e-3) { ux = gdx / gd; uz = gdz / gd }
+                  else { ux = Math.cos(seed); uz = Math.sin(seed) }
+                  let candX = b[0] + ux * keepR, candZ = b[2] + uz * keepR
+                  const cfy = feetAt(candX, candZ)
+                  if (cfy > -25 && (o.land.world_kind(Math.round(candX), cfy + 6, Math.round(candZ)) !== 0 || o.land.world_kind(Math.round(candX), cfy + 14, Math.round(candZ)) !== 0)) {
+                    for (const [px, pz] of [[-uz, ux], [uz, -ux], [-ux, -uz]] as const) {
+                      const tx = b[0] + px * keepR, tz = b[2] + pz * keepR
+                      const tfy = feetAt(tx, tz)
+                      if (tfy > -25 && o.land.world_kind(Math.round(tx), tfy + 6, Math.round(tz)) === 0 && o.land.world_kind(Math.round(tx), tfy + 14, Math.round(tz)) === 0) {
+                        candX = tx; candZ = tz; break
+                      }
+                    }
+                  }
+                  goalX = candX; goalZ = candZ
+                }
+              }
+              const routeVx = !ev.frozen && !rtReact && ev.walking > 0.05 ? hx * ev.speed : 0
+              const routeVz = !ev.frozen && !rtReact && ev.walking > 0.05 ? hz * ev.speed : 0
+              const pull = ev.crossing || ev.kind === 1 ? 5.0 : 3.2
+              prefVx = routeVx + (goalX - st!.x) * pull
+              prefVz = routeVz + (goalZ - st!.z) * pull
+              maxSpeed = distNom > 450 ? Math.max(26, ev.speed * 1.8) : Math.max(16, ev.speed * 1.4)
+              if (lod === 1 && distNom > 3) flags = 0
+            }
+          }
+        }
+
+        // Reset progress window on mode transitions so starting a sprint/walk never lags.
+        if (st!.mode !== mode) {
+          st!.anchorX = st!.x
+          st!.anchorZ = st!.z
+          st!.anchorAt = seconds
+          st!.netSpeed = Math.hypot(prefVx, prefVz) > 2 ? Math.min(maxSpeed, Math.hypot(prefVx, prefVz)) : 0
+          st!.stuckS = 0
+          st!.yieldUntil = undefined
+        }
+
+        // Stuck recovery: sidestep around blocking patios/cars/corners first, then yield/idle cleanly if boxed in (#255).
+        if ((flags & CROWD_FLAG_STATIC) === 0 && !perimeterWait) {
+          if (st!.yieldUntil !== undefined && seconds < st!.yieldUntil) {
+            prefVx = 0; prefVz = 0; maxSpeed = 10
+          } else {
+            if (st!.yieldUntil !== undefined) st!.yieldUntil = undefined
+            const pMag = Math.hypot(prefVx, prefVz)
+            if (st!.stuckS >= 2.2 && pMag > 2.0) {
+              st!.yieldUntil = seconds + 2.5
+              st!.stuckS = 0
+              prefVx = 0; prefVz = 0; maxSpeed = 10
+            } else if (st!.stuckS >= 0.9 && pMag > 2.0) {
+              if (st!.detourSign === undefined) {
+                const ux = prefVx / pMag, uz = prefVz / pMag
+                // Probe left vs right 8 cells laterally so sidestep steers away from adjacent building walls.
+                const lx = st!.x - uz * 8, lz = st!.z + ux * 8, lfy = feetAt(lx, lz)
+                const rx = st!.x + uz * 8, rz = st!.z - ux * 8, rfy = feetAt(rx, rz)
+                const lBlocked = lfy <= -25 || o.land.world_kind(Math.round(lx), lfy + 6, Math.round(lz)) !== 0
+                const rBlocked = rfy <= -25 || o.land.world_kind(Math.round(rx), rfy + 6, Math.round(rz)) !== 0
+                st!.detourSign = lBlocked && !rBlocked ? -1 : rBlocked && !lBlocked ? 1 : (chance(seed, 611) < 0.5 ? 1 : -1)
+              } else if (st!.stuckS >= 1.65) {
+                st!.detourSign = -st!.detourSign
+              }
+              const sign = st!.detourSign
+              const ang = sign * 1.25 // ~72 deg tangential steer around obstacle
+              const ca = Math.cos(ang), sa = Math.sin(ang)
+              const nvx = prefVx * ca - prefVz * sa
+              const nvz = prefVx * sa + prefVz * ca
+              prefVx = nvx; prefVz = nvz
+            } else if (st!.stuckS < 0.3) {
+              st!.detourSign = undefined
+            }
           }
         }
 
@@ -1352,6 +1922,7 @@ export function street(o: {
           prefVx = 0; prefVz = 0
         }
 
+        let movedSpeed = ev.speed
         st!.mode = mode
         if (wasmRvo && rvoIndices.length < maxRvoPeds) {
           rvoSlot = rvoIndices.length
@@ -1360,11 +1931,19 @@ export function street(o: {
           // Graceful non-WASM fallback: smooth kinematic integration for panic/rain, existing `held` smoothing for normal walk.
           if (mode !== 'walk') {
             if (dt > 1e-4) {
+              const prevX = st!.x, prevZ = st!.z
               const pLen = Math.hypot(prefVx, prefVz)
               const clamped = pLen > maxSpeed && pLen > 1e-4 ? maxSpeed / pLen : 1
               st!.vx = prefVx * clamped; st!.vz = prefVz * clamped
-              st!.x += st!.vx * dt; st!.z += st!.vz * dt
-              st!.y = feetAt(st!.x, st!.z)
+              const [tx, tz] = separateFromBodies(st!.x + st!.vx * dt, st!.y, st!.z + st!.vz * dt, seed, panicRole || activeThreats.length ? 32 : 24)
+              const ng = groundAt(tx, tz)
+              if (Number.isFinite(ng) && ng > -25) {
+                st!.x = tx; st!.z = tz
+                st!.y = surfaceFoot(o.land.feet_at(Math.round(tx), Math.round(tz)), ng)
+              } else {
+                st!.vx = 0; st!.vz = 0
+              }
+              movedSpeed = Math.hypot(st!.x - prevX, st!.z - prevZ) / dt
             }
             x = st!.x; z = st!.z; y = st!.y
           } else if (lod === 1) {
@@ -1375,21 +1954,28 @@ export function street(o: {
               const tx = -hz * want + hdx + rtdx, tz = hx * want + hdz + rtdz, k = 1 - Math.exp(-dt * 9), dx = (tx - a.x) * k, dz = (tz - a.z) * k, d = Math.hypot(dx, dz), most = (hdx || hdz || rtdx || rtdz ? 18 : 11) * dt
               a.x += d > most ? (dx * most) / d : dx; a.z += d > most ? (dz * most) / d : dz; a.at = seconds
               x += a.x; z += a.z
-              y = (feetAt(x + hx * 2, z + hz * 2) + feetAt(x - hx * 2, z - hz * 2) + feetAt(x, z)) / 3
               if (!want && !hdx && !hdz && !rtdx && !rtdz && Math.abs(a.x) + Math.abs(a.z) < 0.05) held.delete(seed)
             }
+            ;[x, z] = separateFromBodies(x, y, z, seed, panicRole || activeThreats.length ? 32 : 24)
+            y = smoothFeetAt(x, z, hx, hz, feetAt(x, z))
             st!.x = x; st!.z = z; st!.y = y
           } else {
             st!.x = x; st!.z = z; st!.y = y
           }
         }
-      }
 
-      preps.push({
-        ev, st, x, y, z, yaw, nomX, nomZ, prefVx, prefVz, maxSpeed, flags,
-        mode, panicRole, panicThreat, panicEnv, crouched, rainSheltered,
-        hornFlinch, hornTurn, hornToward, hornGlance, rtReact, glance: 0, rvoSlot,
-      })
+        preps.push({
+          ev, st, x, y, z, yaw, nomX, nomZ, prefVx, prefVz, maxSpeed, flags,
+          mode, panicRole, panicThreat, panicEnv, crouched, rainSheltered,
+          hornFlinch, hornTurn, hornToward, hornGlance, rtReact, shockDown, glance: 0, rvoSlot, movedSpeed,
+        })
+      } else {
+        preps.push({
+          ev, st, x, y, z, yaw, nomX, nomZ, prefVx, prefVz, maxSpeed, flags,
+          mode, panicRole, panicThreat, panicEnv, crouched, rainSheltered,
+          hornFlinch, hornTurn, hornToward, hornGlance, rtReact, shockDown, glance: 0, rvoSlot, movedSpeed: ev.speed,
+        })
+      }
     }
 
     // Batched WASM ORCA/RVO2 step across all Ring 1 & Ring 2 pedestrians + player/vehicle static obstacle agents.
@@ -1425,7 +2011,24 @@ export function street(o: {
         soa[CROWD_VEL_Z * cap + totalSlots] = 0
         soa[CROWD_PREF_VX * cap + totalSlots] = 0
         soa[CROWD_PREF_VZ * cap + totalSlots] = 0
-        soa[CROWD_RADIUS * cap + totalSlots] = 3.6
+        soa[CROWD_RADIUS * cap + totalSlots] = activeThreats.length ? 12.0 : 9.0
+        soa[CROWD_MAX_SPEED * cap + totalSlots] = 0
+        soa[CROWD_FLAGS * cap + totalSlots] = CROWD_FLAG_STATIC
+        totalSlots++
+      }
+      // Settled people (seated patrons, gathering crowds) are still agents a walker's own size: walkers step round them
+      // and one whose walk stops where a patron sits stands beside them instead (#255).
+      for (let si = 0; si < settled.length && totalSlots < cap; si++) {
+        const b = settled[si].at
+        if (Math.abs(b[0] - eye[0]) > RING2_RADIUS + 60 || Math.abs(b[2] - eye[2]) > RING2_RADIUS + 60) continue
+        soa[CROWD_POS_X * cap + totalSlots] = b[0]
+        soa[CROWD_POS_Z * cap + totalSlots] = b[2]
+        soa[CROWD_POS_Y * cap + totalSlots] = b[1]
+        soa[CROWD_VEL_X * cap + totalSlots] = 0
+        soa[CROWD_VEL_Z * cap + totalSlots] = 0
+        soa[CROWD_PREF_VX * cap + totalSlots] = 0
+        soa[CROWD_PREF_VZ * cap + totalSlots] = 0
+        soa[CROWD_RADIUS * cap + totalSlots] = PED_RVO_RADIUS
         soa[CROWD_MAX_SPEED * cap + totalSlots] = 0
         soa[CROWD_FLAGS * cap + totalSlots] = CROWD_FLAG_STATIC
         totalSlots++
@@ -1490,20 +2093,48 @@ export function street(o: {
       soa = new Float32Array(mem.buffer, o.land.crowd_agents_ptr!(), cap * 10)
       for (let i = 0; i < rvoPedCount; i++) {
         const pr = preps[rvoIndices[i]], st = pr.st!
+        const prevX = st.x, prevZ = st.z
         const nx = soa[CROWD_POS_X * cap + i], nz = soa[CROWD_POS_Z * cap + i]
         const vx = soa[CROWD_VEL_X * cap + i], vz = soa[CROWD_VEL_Z * cap + i]
         if (Number.isFinite(nx) && Number.isFinite(nz)) {
-          // Guard against RVO pushing a pedestrian into solid building walls before their nav tile is baked.
-          const ix = Math.round(nx), iz = Math.round(nz), nfy = feetAt(ix, iz)
-          const hitWall = (o.land.world_kind(ix, nfy + 6, iz) !== 0 || o.land.world_kind(ix, nfy + 14, iz) !== 0)
+          const minSep = pr.panicRole || activeThreats.length ? 32 : 24
+          const [tx, tz] = separateFromBodies(nx, st.y, nz, pr.ev.seed, minSep)
+          // Guard against RVO pushing a pedestrian onto an unloaded `BED = -30` square or into solid building walls (#255).
+          const ix = Math.round(tx), iz = Math.round(tz)
+          const ng = o.land.ground_at(ix, iz)
+          const nfy = Number.isFinite(ng) && ng > -25 ? surfaceFoot(o.land.feet_at(ix, iz), ng) : -29
+          const unloadedDest = !Number.isFinite(ng) || ng <= -25 || nfy <= -25
+          const hitWall = !unloadedDest
+            && (o.land.world_kind(ix, nfy + 6, iz) !== 0 || o.land.world_kind(ix, nfy + 14, iz) !== 0)
             && o.land.world_kind(Math.round(st.x), Math.round(st.y) + 6, Math.round(st.z)) === 0
-          if (hitWall) {
-            st.vx *= 0.25; st.vz *= 0.25
+          if (unloadedDest || hitWall) {
+            st.vx = 0; st.vz = 0
+            const curG = groundAt(st.x, st.z)
+            if (Number.isFinite(curG) && curG > -25 && st.y < curG - 2) st.y = Math.max(curG + 1, feetAt(st.x, st.z))
           } else {
-            st.x = nx; st.z = nz
+            st.x = tx; st.z = tz
             st.vx = Number.isFinite(vx) ? vx : 0
             st.vz = Number.isFinite(vz) ? vz : 0
             st.y = Math.abs(nfy - st.y) > 12 ? nfy : st.y + (nfy - st.y) * yBlend
+            if (st.y < ng - 2) st.y = Math.max(ng + 1, nfy)
+          }
+        }
+        pr.movedSpeed = dt > 1e-4 ? Math.hypot(st.x - prevX, st.z - prevZ) / dt : Math.hypot(st.vx, st.vz)
+        // Update rolling net-displacement progress window so sub-frame oscillation or obstacle pinning cannot keep walking=1 (#255).
+        if (dt > 1e-4) {
+          const winDt = seconds - st.anchorAt
+          const winDist = Math.hypot(st.x - st.anchorX, st.z - st.anchorZ)
+          if (winDt >= 0.45) {
+            st.netSpeed = winDist / Math.max(0.05, winDt)
+            st.anchorX = st.x; st.anchorZ = st.z; st.anchorAt = seconds
+          } else if (winDist >= 1.5 && winDt > 0.05) {
+            st.netSpeed = Math.max(st.netSpeed, winDist / winDt)
+          }
+          const wantsMove = Math.hypot(pr.prefVx, pr.prefVz) > 2.5 && (pr.flags & CROWD_FLAG_STATIC) === 0
+          if (wantsMove && st.netSpeed < 1.2) {
+            st.stuckS += dt
+          } else if (st.netSpeed >= 1.5 || !wantsMove) {
+            st.stuckS = Math.max(0, st.stuckS - dt * 2)
           }
         }
         pr.x = st.x; pr.z = st.z
@@ -1511,9 +2142,10 @@ export function street(o: {
           const spd = Math.hypot(st.vx, st.vz)
           const sx = spd > 1.5 ? st.vx / spd : pr.ev.hx
           const sz = spd > 1.5 ? st.vz / spd : pr.ev.hz
-          pr.y = (feetAt(pr.x + sx * 2, pr.z + sz * 2) + feetAt(pr.x - sx * 2, pr.z - sz * 2) + st.y) / 3
+          pr.y = smoothFeetAt(pr.x, pr.z, sx, sz, st.y)
         } else {
-          pr.y = st.y
+          const g2 = groundAt(pr.x, pr.z)
+          pr.y = Number.isFinite(g2) && g2 > -25 ? Math.max(st.y, g2) : -30
         }
         if (pr.mode === 'rain' && !pr.rainSheltered && st.rainSpot && Math.hypot(st.rainSpot.x - st.x, st.rainSpot.z - st.z) <= 6) {
           pr.rainSheltered = true
@@ -1537,7 +2169,14 @@ export function street(o: {
       const pr = preps[idx]
       const ev = pr.ev
       const { seed, down, flinch, turned, frozen, lod } = ev
-      const { x, y, z, rtReact, hornFlinch, hornTurn, hornToward, hornGlance, panicRole, panicThreat, panicEnv } = pr
+      const { x, z, rtReact, hornFlinch, hornTurn, hornToward, hornGlance, panicRole, panicThreat, panicEnv } = pr
+      const gFinal = groundAt(x, z)
+      if (!Number.isFinite(gFinal) || gFinal <= -25 || !Number.isFinite(pr.y) || pr.y <= -25) {
+        crowdAgents.delete(seed)
+        continue
+      }
+      const y = pr.y < gFinal - 2 ? Math.max(gFinal + 1, feetAt(x, z)) : pr.y
+      if (pr.st && y !== pr.y) pr.st.y = y
       let yaw = pr.yaw
       let glance = 0
 
@@ -1579,19 +2218,19 @@ export function street(o: {
         }
       }
 
-      const actualSpeed = pr.st ? Math.hypot(pr.st.vx, pr.st.vz) : ev.speed
+      const actualSpeed = pr.st ? Math.min(Math.hypot(pr.st.vx, pr.st.vz), pr.movedSpeed) : ev.speed
       const p = (shown[n] ??= { at: [0, 0, 0], yaw: 0, seed: 0 }) as { -readonly [K in keyof Person]: Person[K] }
       const at = (p.at as [number, number, number])
       at[0] = x; at[1] = y; at[2] = z
       p.yaw = yaw; p.seed = seed
       p.stride = ev.stride
-      let walkingVal = frozen || rtReact ? 0 : ev.walking
+      let walkingVal = frozen || pr.shockDown > 0.3 || rtReact ? 0 : ev.walking
       let paceVal = ev.speed
       let activityVal = ev.activity
       if (panicRole === 'flee') {
-        walkingVal = 1
+        walkingVal = actualSpeed > 1.5 ? 1 : 0
         paceVal = Math.max(24, actualSpeed)
-        activityVal = 'fleeing'
+        activityVal = walkingVal > 0 ? 'fleeing' : 'startled'
       } else if (panicRole === 'shelter') {
         walkingVal = pr.crouched ? 0 : (actualSpeed > 2 ? 1 : 0)
         paceVal = Math.max(ev.speed, actualSpeed)
@@ -1606,6 +2245,11 @@ export function street(o: {
         walkingVal = pr.rainSheltered ? 0 : (actualSpeed > 1.5 ? 1 : 0)
         activityVal = pr.rainSheltered ? 'sheltering' : 'seeking_shelter'
       }
+      if (pr.st) {
+        const yielding = pr.st.yieldUntil !== undefined && seconds < pr.st.yieldUntil
+        const stalled = (dt > 1e-4 && actualSpeed < 1.5) || pr.st.netSpeed < 1.2 || pr.st.stuckS >= 1.0 || yielding
+        if (stalled) walkingVal = 0
+      }
       p.walking = walkingVal
       p.pace = paceVal
       p.running = paceVal > 16.5 && walkingVal > 0.2 ? Math.min(1, (paceVal - 16.5) / 8) : 0
@@ -1616,7 +2260,7 @@ export function street(o: {
       p.move = panicRole === 'shelter' && pr.crouched ? { move: NAMED_MOVES.duck, t: Math.max(0.2, seconds - (pr.st?.panicAt ?? seconds)) } : undefined
       p.name = undefined
       p.says = undefined
-      if (rtReact && !panicRole) {
+      if (rtReact && !panicRole && activeThreats.length === 0) {
         const svc = serviceOf(rtReact.car)
         const isFilmer = chance(seed, 71) < 0.46
         const phaseIdx = Math.floor((nowPerf + chance(seed, 72) * 10) / 5.5)
@@ -1654,7 +2298,7 @@ export function street(o: {
       p.time = seconds
       const panicFlinch = panicRole === 'shelter' ? 0.75 * panicEnv : panicRole === 'glance' ? 0.65 * panicEnv : panicRole === 'flee' ? 0.35 * panicEnv : 0
       p.flinch = Math.max(flinch, hornFlinch, panicFlinch)
-      p.down = down
+      p.down = Math.max(down, pr.shockDown)
       p.glance = glance
       const q = p as { waiting?: boolean; sig?: number; cdx?: number; cdz?: number; lod?: number; archetype?: string; activity?: string; phase?: string; panicRole?: PanicRole; sheltered?: boolean }
       q.waiting = ev.waiting; q.sig = ev.sig; q.cdx = ev.cdx; q.cdz = ev.cdz
@@ -1662,7 +2306,7 @@ export function street(o: {
       q.panicRole = panicRole ?? undefined
       q.sheltered = pr.rainSheltered || undefined
       if (ev.crossing || ev.kind === 1) crossing.push([x, at[1], z])
-      else if (lod === 1 && !down) nearPeds.push([x, z])
+      else if (lod === 1 && !p.down) nearPeds.push([x, z])
       n++
     }
     shown.length = n
@@ -1734,10 +2378,95 @@ export function street(o: {
   // (A body is cut to the cells it fills, so its look may start a cell under it: only its width and length say it is the whole outside.)
   const lodsKept = new Map<Model, { l: Look; i: number }[]>()
   const lods = (m: Model) => { let l = lodsKept.get(m); if (!l) lodsKept.set(m, l = m.looks.map((l, i) => ({ l, i })).filter(({ l }) => Math.abs(l.low[0]) < 0.5 && Math.abs(l.low[2]) < 0.5 && Math.abs(l.size[0] / l.per - m.size[0]) < 2.5 && Math.abs(l.size[2] / l.per - m.size[2]) < 2.5).sort((a, b) => a.l.per - b.l.per)); return l }
-  // Faces, made off the page's thread (streetfaces.ts) and kept: one for each model, colour and look.
+  // Faces, made off the page's thread (streetfaces.ts) and kept (LRU-bounded by `BUDGET.maxStreetFaces`, #255):
+  // one for each model, colour and look; evicts off-screen variants so CPU `faces`+`smooth` ArrayBuffers stay flat.
   const faces = new Map<string, Born | 'asked'>()
-  const maker = new Worker(new URL('./streetfaces.ts', import.meta.url), { type: 'module' })
+  const trimFaces = () => {
+    const cap = BUDGET.maxStreetFaces
+    if (!Number.isFinite(cap)) return
+    const heavyCap = DEVICE === 'phone' ? 12 : Math.floor(cap / 3)
+    const isHeavy = (v: Born) => v.faces.byteLength + (v.smooth?.byteLength ?? 0) >= 262_144
+    const active = new Set<string>()
+    for (const c of drawn) if (c.shown) active.add(`${c.model.id}/${c.paint}/${c.shown}`)
+    for (const c of pending.keys()) {
+      if (c.shown) active.add(`${c.model.id}/${c.paint}/${c.shown}`)
+      for (const { i } of wakeParts(c.model, true)) active.add(`${c.model.id}/${c.paint}/${i}`)
+    }
+    let heavyCount = 0
+    for (const v of faces.values()) if (v !== 'asked' && isHeavy(v)) heavyCount++
+    if (heavyCount > heavyCap) {
+      for (const [k, v] of faces) {
+        if (heavyCount <= heavyCap) break
+        if (v === 'asked' || !isHeavy(v) || active.has(k)) continue
+        faces.delete(k)
+        heavyCount--
+      }
+    }
+    if (faces.size > cap) {
+      for (const [k, v] of faces) {
+        if (faces.size <= cap) break
+        if (v === 'asked' || active.has(k)) continue
+        faces.delete(k)
+      }
+    }
+  }
+  // Had only while a look is owed (lent.ts): its core was left holding 111 MB once the street's looks were made.
   let asking = 0
+  const madeFaces = (e: MessageEvent<{ key: string | number; faces?: Uint32Array<ArrayBuffer>; smooth?: Uint32Array<ArrayBuffer>; filled?: number; cells?: Uint16Array; error?: string }>) => {
+    if (typeof e.data?.key !== 'string') return
+    if (e.data.error) {
+      const req = cellsAsked.get(e.data.key)
+      if (req) {
+        cellsAsked.delete(e.data.key)
+        fineKept.delete(e.data.key)
+        req.fail(new Error(e.data.error))
+        maker.rest()
+        return
+      }
+      if (faces.get(e.data.key) === 'asked') { faces.delete(e.data.key); asking = Math.max(0, asking - 1) }
+      if (warmQueue.length) drainWarm()
+      maker.rest()
+      return
+    }
+    if (e.data.cells) {
+      const k = e.data.key
+      fineKept.delete(k)
+      while (fineKept.size >= BUDGET.maxFineKept) fineKept.delete(fineKept.keys().next().value!)
+      fineKept.set(k, Promise.resolve(e.data.cells))
+      const req = cellsAsked.get(k)
+      cellsAsked.delete(k)
+      req?.done(e.data.cells)
+      maker.rest()
+      return
+    }
+    asking = Math.max(0, asking - 1); const look = lookOf(e.data.key); if (look) { faces.delete(e.data.key); faces.set(e.data.key, { id: 0, cells: e.data.filled!, size: look.size, com: [0, 0, 0], low: [0, 0, 0], faces: e.data.faces!, smooth: e.data.smooth }); trimFaces() }
+    if (warmQueue.length) drainWarm()
+    maker.rest()
+  }
+  const resetMaker = () => {
+    asking = 0
+    for (const [k, v] of faces) if (v === 'asked') faces.delete(k)
+    for (const [k, req] of [...cellsAsked.entries()]) {
+      if (req.retries < 1) {
+        req.retries++
+        queueMicrotask(() => {
+          if (cellsAsked.get(k) !== req) return
+          try { req.retry() } catch (err) {
+            cellsAsked.delete(k)
+            fineKept.delete(k)
+            req.fail(err instanceof Error ? err : new Error(String(err)))
+          }
+        })
+      } else {
+        cellsAsked.delete(k)
+        fineKept.delete(k)
+        req.fail(new Error('streetfaces worker reset'))
+      }
+    }
+  }
+  const maker = o.facePool
+    ? o.facePool.attach({ busy: () => asking > 0 || cellsAsked.size > 0, onMessage: madeFaces, onError: resetMaker })
+    : lent(() => { const w = new Worker(new URL('./streetfaces.ts', import.meta.url), { type: 'module' }); w.onmessage = madeFaces; w.onerror = (ev) => { ev.preventDefault?.(); maker.end(); resetMaker() }; return w }, () => asking > 0 || cellsAsked.size > 0, DEVICE === 'phone' ? 1200 : undefined)
   let prewarmOn = false
   const warmQueue: { m: Model; paint: number; i: number }[] = []
   const warmQueued = new Set<string>()
@@ -1753,9 +2482,9 @@ export function street(o: {
   const enqueueModelWarm = (m: Model) => {
     const ext = lods(m)
     if (!ext.length) return
-    // Warm the sharpest exterior LOD (used close up on landing) and coarsest LOD (for mid-range traffic).
-    const indices = ext.length > 1 ? [ext[ext.length - 1].i, ext[0].i] : [ext[0].i]
-    const paints = m.variants.length > 0 ? [0, ...(m.variants.length > 1 ? [1] : [])] : [-1]
+    // On phones warm only one exterior LOD and one paint so boot stays well inside `BUDGET.maxStreetFaces` (#255).
+    const indices = DEVICE === 'phone' ? [ext[0].i] : ext.length > 1 ? [ext[ext.length - 1].i, ext[0].i] : [ext[0].i]
+    const paints = m.variants.length > 0 ? (DEVICE === 'phone' ? [0] : [0, ...(m.variants.length > 1 ? [1] : [])]) : [-1]
     for (const i of indices) for (const paint of paints) {
       const key = `${m.id}/${paint}/${i}`
       if (faces.has(key) || warmQueued.has(key)) continue
@@ -1770,11 +2499,6 @@ export function street(o: {
     for (const svc of ROBOTAXI_SERVICES) buildLidarDomeBorns(svc)
     for (const m of ready.values()) enqueueModelWarm(m)
   }
-  maker.onmessage = (e: MessageEvent<{ key: string; faces?: Uint32Array<ArrayBuffer>; smooth?: Uint32Array<ArrayBuffer>; filled?: number; cells?: Uint16Array }>) => {
-    if (e.data.cells) { const k = e.data.key; if (fineKept.size >= 8) fineKept.delete(fineKept.keys().next().value!); fineKept.set(k, Promise.resolve(e.data.cells)); cellsAsked.get(k)?.(e.data.cells); cellsAsked.delete(k); return }
-    asking--; const look = lookOf(e.data.key); if (look) faces.set(e.data.key, { id: 0, cells: e.data.filled!, size: look.size, com: [0, 0, 0], low: [0, 0, 0], faces: e.data.faces!, smooth: e.data.smooth })
-    if (warmQueue.length) drainWarm()
-  }
   /**
    * A look's palette in a colour, with what the library says is the vehicle's paint (sf/cars.mjs `rolesOf`) marked
    * polished (kinds.rs POLISHED): pieces.ts draws it as car paint, and its hubs, poles and brass as they were.
@@ -1786,9 +2510,9 @@ export function street(o: {
   const lookOf = (key: string) => { const [id, , i] = key.split('/'); return ready.get(id)?.looks[Number(i)] }
   const bornOf = (m: Model, paint: number, i: number): Born | null => {
     const key = `${m.id}/${paint}/${i}`, f = faces.get(key)
-    if (f && f !== 'asked') return f
+    if (f && f !== 'asked') { faces.delete(key); faces.set(key, f); return f }
     // An outside look's faces come smooth (#38), measured over as much of the car whatever its cells' size: 12.5 cm.
-    if (!f && asking < 2) { faces.set(key, 'asked'); asking++; const l = m.looks[i], outside = lods(m).some((x) => x.i === i); maker.postMessage({ key, runs: l.runs, kinds: paletteOf(m, paint, i), size: l.size, reach: outside ? Math.max(2, Math.round((5 * l.per) / 4)) : 0 }) }
+    if (!f && asking < 2) { faces.set(key, 'asked'); asking++; const l = m.looks[i], outside = lods(m).some((x) => x.i === i); maker.get().postMessage({ key, runs: l.runs, kinds: paletteOf(m, paint, i), size: l.size, reach: outside ? Math.max(2, Math.round((5 * l.per) / 4)) : 0 }) }
     return null
   }
 
@@ -1796,13 +2520,13 @@ export function street(o: {
   /** The turn of a vehicle heading a way (radians: its front at cos, 0, sin) with its nose up by `pitch` and right side up by `roll`. */
   const turnOf = (m: Model, heading: number, pitch: number, roll = 0): [number, number, number, number] => {
     // Its own front: +x (0), -x (1), +z (2), -z (3); turned about y so that front is the heading, then pitched and rolled about its own axes.
-    const own = [0, Math.PI, -Math.PI / 2, Math.PI / 2][m.front], yaw = own - heading
-    const p = m.front === 1 ? -pitch : m.front === 0 ? pitch : m.front === 2 ? -roll : roll
-    const r = m.front === 2 ? -pitch : m.front === 3 ? pitch : m.front === 0 ? -roll : roll
-    const qy = [0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)], qz = [0, 0, Math.sin(p / 2), Math.cos(p / 2)], qx = [Math.sin(r / 2), 0, 0, Math.cos(r / 2)]
-    const mul = (a: number[], b: number[]) => [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0], a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]]
-    const q = mul(mul(qy, qz), qx)
-    return [q[0], q[1], q[2], q[3]]
+    const own = m.front === 0 ? 0 : m.front === 1 ? Math.PI : m.front === 2 ? -Math.PI / 2 : Math.PI / 2
+    const yaw = (own - heading) * 0.5
+    const p = (m.front === 1 ? -pitch : m.front === 0 ? pitch : m.front === 2 ? -roll : roll) * 0.5
+    const r = (m.front === 2 ? -pitch : m.front === 3 ? pitch : m.front === 0 ? -roll : roll) * 0.5
+    const sy = Math.sin(yaw), cy = Math.cos(yaw), sp = Math.sin(p), cp = Math.cos(p), sr = Math.sin(r), cr = Math.cos(r)
+    const yzX = sy * sp, yzY = sy * cp, yzZ = cy * sp, yzW = cy * cp
+    return [yzW * sr + yzX * cr, yzY * cr + yzZ * sr, yzZ * cr - yzY * sr, yzW * cr - yzX * sr]
   }
   const rotate = (q: readonly number[], v: readonly number[]) => {
     const [x, y, z, w] = q, ix = w * v[0] + y * v[2] - z * v[1], iy = w * v[1] + z * v[0] - x * v[2], iz = w * v[2] + x * v[1] - y * v[0], iw = -x * v[0] - y * v[1] - z * v[2]
@@ -1947,20 +2671,24 @@ export function street(o: {
   const roadAt = (x: number, z: number, fromY?: number, r?: Road | null) => {
     const ix = Math.floor(x), iz = Math.floor(z)
     const by = bridgeSurfaceAt(r, x, z)
+    const base = by > -1_000_000 ? by : surfaceFoot(o.land.feet_at(ix, iz), o.land.ground_at(ix, iz))
     if (o.land.world_under) {
-      const f = o.land.feet_at(ix, iz), g = o.land.ground_at(ix, iz)
-      const base = by > -1_000_000 ? by : f - g > 25 ? g + 1 : f
       const top = fromY !== undefined ? Math.floor(fromY) : base + 12
       const hit = o.land.world_under(ix, top, iz, 36)
       if (hit > -1_000_000) return hit
       return base
     }
-    const f = o.land.feet_at(ix, iz), g = o.land.ground_at(ix, iz)
-    const base = by > -1_000_000 ? by : f - g > 25 ? g + 1 : f
     if (!changedNear(x, z)) return base
     if (o.land.world_kind(ix, base - 1, iz)) return base
     for (let y = base - 2; y >= base - 30; y--) if (o.land.world_kind(ix, y, iz)) return y + 1
     return base
+  }
+  /** Whether main-core ground (or an elevated bridge deck) is loaded at `(x, z)` (`ground_at <= -25` is unloaded `BED = -30`, #255). */
+  const hasLoadedGround = (x: number, z: number, r?: Road | null, r2?: Road | null): boolean => {
+    if (bridgeSurfaceAt(r, x, z) > -1_000_000) return true
+    if (r2 && r2 !== r && bridgeSurfaceAt(r2, x, z) > -1_000_000) return true
+    const g = o.land.ground_at(Math.round(x), Math.round(z))
+    return Number.isFinite(g) && g > -25
   }
   /** Sets a car on the road under it: motorized vehicles match their 4-wheel spring equilibrium (pitch and roll); others use 2-point centerline footing. */
   const settle = (c: Car, exact = false) => {
@@ -1972,10 +2700,24 @@ export function street(o: {
       : null
     if (!st) {
       const hl = c.model.long * 0.32
-      const front = wheelAt(c.x + fx * hl, c.z + fz * hl, cr, cAlt), back = wheelAt(c.x - fx * hl, c.z - fz * hl, cr, cAlt)
+      const fx0 = c.x + fx * hl, fz0 = c.z + fz * hl
+      const bx0 = c.x - fx * hl, bz0 = c.z - fz * hl
+      if (!hasLoadedGround(fx0, fz0, cr, cAlt) || !hasLoadedGround(bx0, bz0, cr, cAlt)) {
+        if (!c.hasGround) c.hasGround = false
+        c.placed = false
+        return
+      }
+      const front = wheelAt(fx0, fz0, cr, cAlt), back = wheelAt(bx0, bz0, cr, cAlt)
+      if (!Number.isFinite(front) || !Number.isFinite(back) || front <= -25 || back <= -25) {
+        if (!c.hasGround) c.hasGround = false
+        c.placed = false
+        return
+      }
       c.y = (front + back) / 2 - 0.5
       c.pitch = Math.atan2(front - back, 2 * hl)
       c.roll = 0
+      c.hasGround = true
+      c.placed = false
       return
     }
     const rx = -fz, rz = fx
@@ -1983,7 +2725,19 @@ export function street(o: {
     let y0 = 0, sp = 0, sr = 0
     for (let i = 0; i < st.feet.length; i++) {
       const f = st.feet[i]
-      const gi = exact ? roadAt(c.x + fx * f.along + rx * f.right, c.z + fz * f.along + rz * f.right, undefined, cr) : wheelAt(c.x + fx * f.along + rx * f.right, c.z + fz * f.along + rz * f.right, cr, cAlt)
+      const wx = c.x + fx * f.along + rx * f.right, wz = c.z + fz * f.along + rz * f.right
+      if (!hasLoadedGround(wx, wz, cr, cAlt)) {
+        // Hold last good height/pitch/roll when crossing unloaded ground (`BED = -30`) so traffic never sinks or pops (#255).
+        if (!c.hasGround) c.hasGround = false
+        c.placed = false
+        return
+      }
+      const gi = exact ? roadAt(wx, wz, undefined, cr) : wheelAt(wx, wz, cr, cAlt)
+      if (!Number.isFinite(gi) || gi <= -25) {
+        if (!c.hasGround) c.hasGround = false
+        c.placed = false
+        return
+      }
       g[i] = gi
       const h = gi + f.ride
       y0 += st.fit[i][0] * h; sp += st.fit[i][1] * h; sr += st.fit[i][2] * h
@@ -2001,7 +2755,7 @@ export function street(o: {
         const sx = c.x + start[0], sy = y0 + start[1], sz = c.z + start[2]
         const estDist = Math.max(0, (sy - g[i]) / cosTilt)
         const gi = roadAt(sx + down[0] * estDist, sz + down[2] * estDist, sy, cr)
-        if (gi !== g[i]) { g[i] = gi; changed = true }
+        if (Number.isFinite(gi) && gi > -25 && gi !== g[i]) { g[i] = gi; changed = true }
       }
       if (changed) {
         ;[y0, sp, sr] = solveStance(st, g, y0, sp, sr, cosTilt)
@@ -2010,6 +2764,8 @@ export function street(o: {
     c.y = y0
     c.pitch = Math.atan(sp)
     c.roll = Math.atan(sr)
+    c.hasGround = true
+    c.placed = false
   }
   const mulQ = (a: readonly number[], b: readonly number[]): [number, number, number, number] => [
     a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
@@ -2018,23 +2774,30 @@ export function street(o: {
     a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
   ]
   const drawn = new Set<Car>()
-  const show = (c: Car, view: View) => {
+  const show = (c: Car, view: View, nowShow = performance.now() / 1000) => {
     const d = Math.hypot(c.x - view.eye[0], c.y - view.eye[1], c.z - view.eye[2])
+    const dFlat = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
+    const isMoving = c.kind === 'traffic' || c.kind === 'tram' || c.kind === 'cable'
+    const maxDraw = isMoving ? TRAFFIC_DRAWN : DRAWN
     const lod = lods(c.model)
-    let want = -1
-    if (d < DRAWN && (!c.thing || c.landing)) {
+    let wantIdx = -1
+    if (d < maxDraw && (!isMoving || (dFlat <= TRAFFIC_DRAWN && c.hasGround !== false)) && (!c.thing || c.landing)) {
       // In view, or so near that its back may be: the eye's cone, widened by the car's own length.
       const dx = c.x - view.eye[0], dy = c.y - view.eye[1], dz = c.z - view.eye[2], ahead = dx * view.forward[0] + dy * view.forward[1] + dz * view.forward[2]
       const side = Math.hypot(dx - view.forward[0] * ahead, dy - view.forward[1] * ahead, dz - view.forward[2] * ahead)
-      if (ahead > -c.model.long && side < (ahead + c.model.long) * view.tanHalf * 1.9 + c.model.long) want = lod.length ? lod[d < 200 ? lod.length - 1 : d < 900 ? Math.min(lod.length - 1, 1) : 0].i : -1
+      if (ahead > -c.model.long && side < (ahead + c.model.long) * view.tanHalf * 1.9 + c.model.long && lod.length) {
+        wantIdx = d < 200 ? lod.length - 1 : d < 900 ? Math.min(lod.length - 1, 1) : 0
+      }
     }
     // The finest that is made, by way of coarser ones while it is made.
     let born: Born | null = null, key = ''
-    if (want >= 0) {
-      const order = lod.map((x) => x.i), from = order.indexOf(want)
-      for (let k = from; k >= 0 && !born; k--) { born = bornOf(c.model, c.paint, order[k]); key = `${order[k]}` }
+    for (let k = wantIdx; k >= 0 && !born; k--) {
+      const idx = lod[k].i
+      born = bornOf(c.model, c.paint, idx)
+      key = `${idx}`
     }
     if (!born) { hide(c); return }
+    if (c.kind === 'parked' && !c.landing && c.shown === key && c.piece && c.placed && c.model.kind !== 'robotaxi' && !c.beamFlash) return
     if (c.shown !== key || !c.piece) { c.piece?.destroy(); c.piece = o.pieces.add(born, true); c.shown = key; drawn.add(c) }
     const look = c.model.looks[Number(key)], q = turnOf(c.model, c.heading, c.pitch, c.roll ?? 0)
     // Its look's low corner, from the middle of its foot.
@@ -2043,8 +2806,8 @@ export function street(o: {
     c.piece.pos = [c.x + off[0], c.y + off[1], c.z + off[2]]
     c.piece.rot = q
     c.piece.cell = 1 / look.per
+    c.placed = true
     // Dynamic vehicle lamps: robotaxi brake/headlight/4-way amber hazard blinkers, plus annoyed high-beam flashes on blocked cars.
-    const nowShow = performance.now() / 1000
     const ls = carLampState(c, nowShow)
     if (c.model.kind === 'robotaxi') {
       c.piece.lamps = [ls.brake, -ls.hazard, ls.head, c.model.front + 1]
@@ -2093,7 +2856,7 @@ export function street(o: {
     }
     return { head: 0, brake: 0, hazard: 0 }
   }
-  const hide = (c: Car) => { c.piece?.destroy(); c.piece = null; c.shown = ''; c.dome?.destroy(); c.dome = null; c.domeMode = ''; drawn.delete(c) }
+  const hide = (c: Car) => { c.piece?.destroy(); c.piece = null; c.shown = ''; c.placed = false; c.dome?.destroy(); c.dome = null; c.domeMode = ''; drawn.delete(c) }
 
   // ── Signal heads ──
   /**
@@ -2121,15 +2884,21 @@ export function street(o: {
     for (const c of cells) if (c) n++
     return { id: 0, cells: n, size: [W, H, D] as [number, number, number], com: [0, 0, 0] as [number, number, number], low: [0, 0, 0] as [number, number, number], faces: facesOf(cells, [W, H, D]) } satisfies Born
   })
-  const headsShown = new Set<(typeof heads)[number]>()
+  const headsShown = new Set<NonNullable<(typeof heads)[number]>>()
+  const headsSeenScratch = new Set<NonNullable<(typeof heads)[number]>>()
   const HEAD_FRONT = { front: 0 } as Model
   /** The heads within 120 m and in view, each showing its road's lights as they are now. */
   const showHeads = (view: View, t: number) => {
-    const eye = view.eye, R = 1200, seen = new Set<(typeof heads)[number]>()
+    const eye = view.eye, R = 1200, R2 = R * R, seen = headsSeenScratch
+    seen.clear()
     for (let gx = Math.floor((eye[0] - R) / GRID); gx <= Math.floor((eye[0] + R) / GRID); gx++) for (let gz = Math.floor((eye[2] - R) / GRID); gz <= Math.floor((eye[2] + R) / GRID); gz++) for (const i of headGrid.get(cell(gx, gz)) ?? []) {
-      const h = heads[i], r = roads.get(h.key)
-      if (!r || Math.hypot(h.x - eye[0], h.z - eye[2]) > R) continue
-      const dx = h.x - eye[0], dz = h.z - eye[2], ahead = dx * view.forward[0] + dz * view.forward[2]
+      const h = heads[i]
+      if (!h) continue
+      const dx = h.x - eye[0], dz = h.z - eye[2]
+      if (dx * dx + dz * dz > R2) continue
+      const r = roads.get(h.key)
+      if (!r) continue
+      const ahead = dx * view.forward[0] + dz * view.forward[2]
       if (ahead < -20 || Math.abs(dx * view.forward[2] - dz * view.forward[0]) > (ahead + 20) * view.tanHalf * 2 + 40) continue
       along(r.p, r.cum, r.len, P)
       const ax = P.tx, az = P.tz, phase = lightFor(junctionOf(r.b), ax, az, t), key = phase
@@ -2192,6 +2961,15 @@ export function street(o: {
 
   // ── Parked ──
   const parked = new Map<number, Car>(), gone = new Set<number>()
+  /** Detaches a parked car from its kerb slot, recording permanent removal (`takenSlots`) across eviction/reload (#255). */
+  const releaseParkedSlot = (c: Car, permanent: boolean) => {
+    if (permanent) markSlotTaken(c.slotKey)
+    if (c.slot !== undefined) {
+      gone.add(c.slot)
+      if (parked.get(c.slot) === c) parked.delete(c.slot)
+      c.slot = undefined
+    }
+  }
   let ids = 1
   /** Proximity factor 0..1 to a robotaxi station: 1 inside its core radius, smoothly falling off to 0 at its outer reach. */
   const stationFactorAt = (st: RobotaxiService['station'], x: number, z: number) => {
@@ -2230,14 +3008,33 @@ export function street(o: {
     return cars[Math.floor(random() * cars.length)]
   }
   const parkedFill = (s: Slot, hour: number) => (s.mapped ? 0.8 : 0.6) * (hour < 7 || hour > 20 ? 1.15 : 1)
+  let parkAt = -Infinity, parkEyeX = 0, parkEyeZ = 0
   const park = (eye: readonly number[], hour: number) => {
     const cars = carModels()
     if (!cars.length) return
+    const now = performance.now()
+    if (filled && Math.hypot(eye[0] - parkEyeX, eye[2] - parkEyeZ) < 40 && now - parkAt < 250) return
+    parkAt = now; parkEyeX = eye[0]; parkEyeZ = eye[2]
+    const liveBoxes: { x: number; z: number; fx: number; fz: number; halfL: number; halfW: number }[] = []
+    for (const th of o.alive.things) {
+      if (!th.alive) continue
+      const w = o.alive.where(th)
+      if (!w) continue
+      const fl = Math.hypot(w.front[0], w.front[2]) || 1
+      liveBoxes.push({
+        x: w.at[0],
+        z: w.at[2],
+        fx: w.front[0] / fl,
+        fz: w.front[2] / fl,
+        halfL: Math.max(th.size[0], th.size[2]) * 0.5,
+        halfW: Math.min(th.size[0], th.size[2]) * 0.5,
+      })
+    }
     const seen = new Set<number>()
     for (let gx = Math.floor((eye[0] - PARKED) / GRID); gx <= Math.floor((eye[0] + PARKED) / GRID); gx++) for (let gz = Math.floor((eye[2] - PARKED) / GRID); gz <= Math.floor((eye[2] + PARKED) / GRID); gz++) {
       for (const i of slotGrid.get(cell(gx, gz)) ?? []) {
-        const s = slots[i]
-        if (Math.hypot(s.x - eye[0], s.z - eye[2]) > PARKED || gone.has(i)) continue
+        const s = slots.get(i)
+        if (!s || Math.hypot(s.x - eye[0], s.z - eye[2]) > PARKED || gone.has(i) || takenSlots.has(s.key)) continue
         seen.add(i)
         const isFine = o.fine ? o.fine(s.x, s.z) : true
         const existing = parked.get(i)
@@ -2245,22 +3042,30 @@ export function street(o: {
           if (!existing.fineGround && !existing.thing && !existing.waking && isFine) {
             settle(existing, true)
             existing.fineGround = true
+            const eg = o.land.ground_at(Math.round(s.x), Math.round(s.z))
+            if (eg <= -25 || Math.abs(existing.y + (existing.model.looks[0]?.low[1] ?? 0) - eg) > 8) {
+              hide(existing); parked.delete(i)
+              if (eg > -25) gone.add(i)
+              continue
+            }
           }
           continue
         }
         if (chance(s.seed, 3) >= parkedFill(s, hour)) continue
-        const van = ready.get('van'), m = van && chance(s.seed, 8) < 0.08 ? van : cars[Math.floor(chance(s.seed, 4) * cars.length)], paint = chance(s.seed, 5) < 0.3 ? -1 : Math.floor(chance(s.seed, 6) * m.variants.length)
-        const c: Car = { id: ids++, model: m, paint, kind: 'parked', seed: s.seed, x: s.x, y: 0, z: s.z, heading: s.yaw, pitch: 0, roll: 0, fineGround: isFine, v: 0, piece: null, shown: '', slot: i }
-        settle(c, true)
-        // Not on a roof or a stair (the footing there is not the street's), and not in what the survey left standing at the kerb.
         const g = o.land.ground_at(Math.round(s.x), Math.round(s.z))
-        if (c.y + (m.looks[0]?.low[1] ?? 0) - g > 8 || Math.abs(c.pitch) > 0.25 || Math.abs(c.roll ?? 0) > 0.22) { if (isFine) gone.add(i); continue }
+        if (g <= -25) continue
+        const van = ready.get('van'), m = van && chance(s.seed, 8) < 0.08 ? van : cars[Math.floor(chance(s.seed, 4) * cars.length)], paint = chance(s.seed, 5) < 0.3 ? -1 : Math.floor(chance(s.seed, 6) * m.variants.length)
+        if (liveBoxes.length && overlapsLiveVehicle({ x: s.x, z: s.z, yaw: s.yaw, long: m.long, wide: m.wide }, liveBoxes)) continue
+        const c: Car = { id: ids++, model: m, paint, kind: 'parked', seed: s.seed, x: s.x, y: 0, z: s.z, heading: s.yaw, pitch: 0, roll: 0, fineGround: isFine, v: 0, piece: null, shown: '', slot: i, slotKey: s.key, square: s.square }
+        settle(c, true)
+        // Not on a roof, in an unloaded hole, or on a stair (the footing there is not the street's), and not in what the survey left standing at the kerb.
+        if (Math.abs(c.y + (m.looks[0]?.low[1] ?? 0) - g) > 8 || Math.abs(c.pitch) > 0.25 || Math.abs(c.roll ?? 0) > 0.22) { if (isFine) gone.add(i); continue }
         // Never in a lane: no part of it where a lane's cars go (by the lanes as traffic keeps them, laneOff).
         if (inLane(s.x, s.z, m.wide / 2)) { gone.add(i); inLanes++; continue }
         parked.set(i, c)
       }
     }
-    for (const [i, c] of parked) if (!seen.has(i) && !c.thing) { hide(c); parked.delete(i) }
+    for (const [i, c] of parked) if (!seen.has(i) && !c.thing) { if (c.waking) { c.evicted = true; pending.delete(c) } hide(c); parked.delete(i) }
   }
 
   // ── Brought to life: what someone on foot can reach ──
@@ -2291,7 +3096,7 @@ export function street(o: {
   }
   const wake = async (c: Car, o2: Waking): Promise<boolean> => {
     const motor = c.model.motor
-    if (c.thing || c.waking || !motor) return !!c.thing
+    if (c.evicted || c.thing || c.waking || !motor) return !!c.thing
     const m = c.model
     const parts = wakeParts(m, o2.inside)
     const made = parts.map(({ i }) => bornOf(m, c.paint, i))
@@ -2300,12 +3105,31 @@ export function street(o: {
     const kinds = c.paint >= 0 ? m.variants[c.paint].body : m.body.palette
     const body = unrun(m.body.runs, m.size[0] * m.size[1] * m.size[2], kinds)
     // Its looks' cells, decoded off the page's thread.
-    const looks = await Promise.all(parts.map(({ i }) => fineCells(m, c.paint, i)))
+    let looks: Uint16Array[]
+    try {
+      looks = await Promise.all(parts.map(({ i }) => fineCells(m, c.paint, i)))
+    } catch {
+      c.waking = false
+      pending.delete(c)
+      if (c.evicted || c.slot === undefined) hide(c)
+      return false
+    }
+    if (c.evicted) {
+      c.waking = false
+      pending.delete(c)
+      hide(c)
+      return false
+    }
     const fine = parts.map(({ l }, k) => { const cells = looks[k]; o.faces?.(cells, l.size, made[k]!); return { size: l.size, per: l.per, low: l.low, cells } })
     const low: [number, number, number] = [Math.round(c.x - m.size[0] / 2), Math.round(c.y) + SKY, Math.round(c.z - m.size[2] / 2)]
-    const thing = await o.alive.spawn({ name: carName(m, c.paint), powertrain: m.kind === 'robotaxi' ? 'electric' : undefined, cells: Int32Array.from(body), size: m.size, low, motor, controls: m.controls ?? 'drive', seats: m.seats, eye: m.eye, fine })
+    const thing = await o.alive.spawn({ name: carName(m, c.paint), powertrain: m.kind === 'robotaxi' ? 'electric' : undefined, cells: Int32Array.from(body), size: m.size, low, motor, controls: m.controls ?? 'drive', seats: m.seats, eye: m.eye, fine, ambient: true })
     c.waking = false
-    if (!thing.alive) { pending.delete(c); return false }
+    if (c.evicted || !thing.alive) {
+      if (thing.alive) o.alive.vanish(thing)
+      pending.delete(c)
+      hide(c)
+      return false
+    }
     // Turned as it stood: placed directly at its solved 4-wheel spring equilibrium with no upward hop.
     const at = o.alive.where(thing), com = at ? [at.at[0] - low[0], at.at[1] - low[1], at.at[2] - low[2]] : [m.size[0] / 2, m.size[1] / 3, m.size[2] / 2]
     const q = turnOf(m, c.heading, c.pitch, c.roll ?? 0), off = rotate(q, [com[0] - m.size[0] / 2, com[1], com[2] - m.size[2] / 2])
@@ -2334,14 +3158,17 @@ export function street(o: {
   let wakeLag = 0.05
   const wakeLags: number[] = []
   /** A look's cells in a colour, made once and kept: the page's faces for a look are kept by its cells (main.ts), so a second car of a kind makes nothing. */
-  const fineKept = new Map<string, Promise<Uint16Array>>(), cellsAsked = new Map<string, (cells: Uint16Array) => void>()
+  type CellsReq = { done: (cells: Uint16Array) => void; fail: (err: Error) => void; retry: () => void; retries: number }
+  const fineKept = new Map<string, Promise<Uint16Array>>(), cellsAsked = new Map<string, CellsReq>()
   const fineCells = (m: Model, paint: number, i: number): Promise<Uint16Array> => {
     const key = `${m.id}/${paint}/${i}`
     let k = fineKept.get(key)
+    if (k) { fineKept.delete(key); fineKept.set(key, k); return k }
     if (!k) {
       const l = m.looks[i]
-      fineKept.set(key, k = new Promise((done) => cellsAsked.set(key, done)))
-      maker.postMessage({ key, runs: l.runs, kinds: paletteOf(m, paint, i), size: l.size, cells: true })
+      const post = () => maker.get().postMessage({ key, runs: l.runs, kinds: paletteOf(m, paint, i), size: l.size, cells: true })
+      fineKept.set(key, k = new Promise((done, fail) => { cellsAsked.set(key, { done, fail, retry: post, retries: 0 }) }))
+      post()
     }
     return k
   }
@@ -2350,8 +3177,12 @@ export function street(o: {
     if (!c.thing) return
     o.alive.vanish(c.thing)
     c.thing = null
+    const wasLanding = !!c.landing
     c.landing = false; c.then = undefined
     living.delete(c)
+    // Detached/thrown/evicted or still-landing cars no longer belong to `parked` or `traffic`: destroy their static
+    // piece immediately so sleeping them never leaves a permanent ghost car in `drawn` (#255).
+    if (wasLanding || c.slot === undefined || c.evicted || parked.get(c.slot) !== c) hide(c)
   }
   /** Draws each car that has just come to life where it stood, until its body is seen on the road: then it is the body that is drawn. */
   const landed = (view: View) => {
@@ -2370,10 +3201,29 @@ export function street(o: {
     for (const c of living) {
       if (!c.thing) { living.delete(c); continue }
       const w = c.thing.alive ? o.alive.where(c.thing) : null
-      if (!w) { if (c.crashed !== undefined) brokeStat++; if (c.landing) { c.landing = false; hide(c) } c.thing = null; living.delete(c); if (c.slot !== undefined) { gone.add(c.slot); parked.delete(c.slot) } continue }
+      if (!w) {
+        const retiredUnmoved = c.thing.retired && !c.thrown
+        if (!retiredUnmoved && c.crashed !== undefined) brokeStat++
+        const wasLanding = !!c.landing
+        c.landing = false; c.then = undefined
+        c.thing = null
+        living.delete(c)
+        if (!retiredUnmoved) releaseParkedSlot(c, true)
+        if (wasLanding || !retiredUnmoved || c.slot === undefined || c.evicted) hide(c)
+        continue
+      }
       if (c.thrown) { if (lastEye && Math.hypot(w.at[0] - lastEye[0], w.at[2] - lastEye[2]) > (c.crashed ? 1800 : DRIVEN * 1.5)) sleep(c); continue }
       const moved = Math.hypot(w.at[0] - c.x, w.at[2] - c.z) > 25
-      if (moved || o.alive.riding === c.thing) { if (c.slot !== undefined) { gone.add(c.slot); parked.delete(c.slot); c.slot = undefined } continue }
+      if (moved || o.alive.riding === c.thing) {
+        releaseParkedSlot(c, true)
+        // Once the player leaves an ambient street car and moves far away, retire it back to sleep (#255).
+        if (o.alive.riding !== c.thing) {
+          const ref = feet ?? lastEye
+          const retireDist = Number.isFinite(BUDGET.maxLiving) ? DRIVEN : DRAWN * 1.5
+          if (ref && Math.hypot(w.at[0] - ref[0], w.at[2] - ref[2]) > retireDist) sleep(c)
+        }
+        continue
+      }
       if (!feet || Math.hypot(w.at[0] - feet[0], w.at[2] - feet[2]) > 260) sleep(c)
     }
     // Keep simultaneously awake thrown/crashed traffic cars bounded so multi-car pileups don't stall the mover worker (#155).
@@ -2475,20 +3325,61 @@ export function street(o: {
   }
   let inLanes = 0, signStops = 0
   const isSolidBuildingMat = (m: number) => m === 8 || m === 9 || m === 11 || m === 14
+  const W = { x: 0, z: 0, tx: 1, tz: 0 }
+  const isLateralPathClearOfWalls = (
+    r: Road, lane: number, fromS: number, dist: number, shift: number, halfW: number,
+  ): boolean => {
+    let cur = r, curLane = lane, curS = fromS, remaining = Math.max(20, dist)
+    for (let hop = 0; hop < 4 && remaining > 0; hop++) {
+      const endS = Math.min(cur.len, curS + remaining)
+      const segSpan = Math.max(0, endS - curS)
+      const steps = Math.max(2, Math.ceil(segSpan / 18))
+      for (let k = 0; k <= steps; k++) {
+        const s = curS + (segSpan * k) / steps
+        lanePoint(cur, curLane, s, W)
+        const cx = W.x - W.tz * shift, cz = W.z + W.tx * shift
+        const by = bridgeSurfaceAt(cur, cx, cz)
+        const gy = by > -1_000_000 ? by : o.land.ground_at(Math.round(cx), Math.round(cz))
+        if (gy <= -25) return false
+        if (by <= -1_000_000 && o.land.feet_at(Math.round(cx), Math.round(cz)) - gy > 30) return false
+        const wy = Math.floor(gy + 8)
+        for (const side of [0, -halfW, halfW]) {
+          const sx = cx - W.tz * side, sz = cz + W.tx * side
+          if (isSolidBuildingMat(o.land.world_kind(Math.floor(sx), wy, Math.floor(sz)) & 15)) return false
+        }
+      }
+      remaining -= segSpan
+      if (remaining <= 0) break
+      // Continue across short straight OSM micro-segments on the same corridor so wall checks cover the full pass distance.
+      along(cur.p, cur.cum, cur.len, P)
+      let nextStraight: Road | undefined
+      for (let ni = 0; ni < cur.next.length; ni++) {
+        const cand = roads.get(cur.next[ni])
+        if (!cand || !open(cand)) continue
+        along(cand.p, cand.cum, 0, Q)
+        if (P.tx * Q.tx + P.tz * Q.tz > 0.85) { nextStraight = cand; break }
+      }
+      if (!nextStraight) break
+      cur = nextStraight
+      curLane = Math.min(curLane, cur.lanes - 1)
+      curS = 0
+    }
+    return true
+  }
   const open = (r: Road) => {
     if (r.blocked || r.tunnel || r.layer < 0) return false
     if (r.open !== null) return r.open
     if (probes <= 0) return false
     probes--
     // Verify centerline and full lane width (±0.9 m) across the entire segment including its endpoint `s = r.len`
-    // against roofs and solid building walls; never cache `open = true` while a tile is unloaded (`ground_at <= -150`) (#129).
+    // against roofs and solid building walls; never cache `open = true` while a tile is unloaded (`ground_at <= -25` BED = -30) (#129).
     // On elevated bridge decks (`bay_bridge_y`), check clearance and grade along the bridge deck rather than bare-earth DEM (#228).
     const steps = Math.max(1, Math.ceil(r.len / 20))
     let sawBridge = r.hasBridge === true
     const checkSpot = (x: number, z: number, knownBy?: number): 'ok' | 'unloaded' | 'blocked' => {
       const ix = Math.round(x), iz = Math.round(z)
       const g = o.land.ground_at(ix, iz)
-      if (g <= -150) return 'unloaded'
+      if (g <= -25) return 'unloaded'
       const by = knownBy !== undefined ? knownBy : bridgeSurfaceAt(r, x, z)
       if (by > -1_000_000) {
         sawBridge = true
@@ -2520,7 +3411,7 @@ export function street(o: {
         if (checkCrossSlope && by <= -1_000_000) {
           const gl = o.land.ground_at(Math.round(P.x - P.tz * 12), Math.round(P.z + P.tx * 12))
           const gr = o.land.ground_at(Math.round(P.x + P.tz * 12), Math.round(P.z - P.tx * 12))
-          if (gl > -150 && gr > -150 && Math.abs(gl - gr) > 10) {
+          if (gl > -25 && gr > -25 && Math.abs(gl - gr) > 10) {
             r.open = false; return false
           }
         }
@@ -2558,6 +3449,7 @@ export function street(o: {
   }
   const roadLookup = (k: string) => roads.get(k)
   const leadsToClosedTunnel = (r: Road, depth = 6) => isClosedTunnelApproach(r, roadLookup, depth)
+  const leadsToDeadEnd = (r: Road, depth = 8) => isDeadEndApproach(r, roadLookup, depth)
   const isImmediateTunnelMouth = (r: Road) => r.next.some((k) => { const n = roads.get(k); return !!n && (n.tunnel || n.layer < 0) })
   /** The road a vehicle takes next at a road's end: liking a straight way and a wide one; detours locally around blocked/congested outgoing roads. */
   const choose = (r: Road, kind = 'car'): Road | null => {
@@ -2576,9 +3468,9 @@ export function street(o: {
       if (kind === 'trolley') like *= n.wired ? 50 : 0.02
       else if (kind === 'bus') like *= n.cls >= 3 ? 8 : n.cls === 2 ? 1 : 0.05
       else if (kind === 'truck') like *= n.cls >= 2 ? 3 : n.flags & 4 ? 0.02 : 0.5
-      // Prefer open continuations over closed tunnel dead-ends or canopy-blocked toll lanes when an alternate exit exists,
-      // but never strand cars mid-viaduct when the only continuation ahead enters a tunnel portal (#249).
-      const deadNext = n.next.length > 0 && n.next.every((nk) => { const nn = roads.get(nk); return !!nn && nn.open === false })
+      // Prefer open continuations over closed tunnel dead-ends, bounded cul-de-sacs, or canopy-blocked toll lanes
+      // when an alternate exit exists, while keeping fallback continuations for cars already inside one (#249, #255).
+      const deadNext = leadsToDeadEnd(n) || (n.next.length > 0 && n.next.every((nk) => { const nn = roads.get(nk); return !!nn && nn.open === false }))
       if (leadsToClosedTunnel(n) || deadNext) tunnelOnly.push([n, like, straight])
       else all.push([n, like, straight])
     }
@@ -2676,7 +3568,7 @@ export function street(o: {
     if (main) { along(main.p, main.cum, main.len, P); ax = P.tx; az = P.tz; x = P.x; z = P.z }
     j = { x, z, ax, az, offset: chance(idSeed(node), 11) * CYCLE, lights: ins.some((r) => r.ctl >= 2), stops: ins.some((r) => r.ctl === 1), allway: ins.length > 0 && ins.every((r) => r.ctl === 1), size: near.size }
     // (Cached only once its squares are in: a junction on a seam is asked again when the next square comes.)
-    if (squares.size && [...squares.values()].every((v) => v === 'held')) junctions.set(node, j)
+    if (squares.size && [...squares.values()].every((v) => v !== 'asked')) junctions.set(node, j)
     return j
   }
   const busyJunction = (node: number) => junctionOf(node).size >= 3
@@ -2704,21 +3596,26 @@ export function street(o: {
    * cars are not asked about: they stand beside the lanes, some a little into them, and a bus has 35 cm to spare
    * each side.)
    */
-  const taken = (x: number, z: number, hx: number, hz: number, halfL: number, halfW: number, room: number, cars = true, y?: number) => {
+  const taken = (x: number, z: number, hx: number, hz: number, halfL: number, halfW: number, room: number, cars = true, y?: number, ignore?: Car) => {
     const far = halfL + 160
     const near = (cx: number, cy: number, cz: number, fx: number, fz: number, long: number, wide: number) => (y === undefined || Math.abs(cy - y) <= 25) && Math.abs(cx - x) < far && Math.abs(cz - z) < far && obbOverlap(x, z, hx, hz, halfL, halfW, cx, cz, fx, fz, long / 2, wide / 2) < room
-    for (const list of cars ? [traffic, depotCars, trams, cables] : [depotCars, trams, cables]) for (const c of list) if (near(c.x, c.y, c.z, Math.cos(c.heading), Math.sin(c.heading), c.model.long, c.model.wide)) return true
-    for (const c of pending.keys()) if (near(c.x, c.y, c.z, Math.cos(c.heading), Math.sin(c.heading), c.model.long, c.model.wide)) return true
+    for (const list of cars ? [traffic, depotCars, trams, cables] : [depotCars, trams, cables]) for (const c of list) if (c !== ignore && near(c.x, c.y, c.z, Math.cos(c.heading), Math.sin(c.heading), c.model.long, c.model.wide)) return true
+    for (const c of pending.keys()) if (c !== ignore && near(c.x, c.y, c.z, Math.cos(c.heading), Math.sin(c.heading), c.model.long, c.model.wide)) return true
     for (const t of o.alive.things) { const w = o.alive.where(t); if (w && near(w.at[0], w.at[1], w.at[2], w.front[0], w.front[2], Math.max(t.size[0], t.size[2]), Math.min(t.size[0], t.size[2]))) return true }
     return false
   }
+  let spawnAt = -Infinity, spawnEyeX = Infinity, spawnEyeZ = Infinity
   const spawn = (view: View, any: boolean) => {
-    const eye = view.eye, near: Road[] = [], seen = new Set<Road>()
-    for (let gx = Math.floor((eye[0] - DRIVEN) / GRID); gx <= Math.floor((eye[0] + DRIVEN) / GRID); gx++) for (let gz = Math.floor((eye[2] - DRIVEN) / GRID); gz <= Math.floor((eye[2] + DRIVEN) / GRID); gz++) for (const r of roadGrid.get(cell(gx, gz)) ?? []) if (!seen.has(r)) { seen.add(r); near.push(r) }
+    const eye = view.eye
+    const nowSpawn = performance.now()
+    if (!any && Math.hypot(eye[0] - spawnEyeX, eye[2] - spawnEyeZ) < 100 && nowSpawn - spawnAt < 200) return
+    spawnAt = nowSpawn; spawnEyeX = eye[0]; spawnEyeZ = eye[2]
+    const near: Road[] = [], seen = new Set<Road>()
+    for (let gx = Math.floor((eye[0] - TRAFFIC_DRIVEN) / GRID); gx <= Math.floor((eye[0] + TRAFFIC_DRIVEN) / GRID); gx++) for (let gz = Math.floor((eye[2] - TRAFFIC_DRIVEN) / GRID); gz <= Math.floor((eye[2] + TRAFFIC_DRIVEN) / GRID); gz++) for (const r of roadGrid.get(cell(gx, gz)) ?? []) if (!seen.has(r)) { seen.add(r); near.push(r) }
     // How many cars the roads round here carry: each road's share by its length and how busy it is.
     let want = 0
     const shares: number[] = []
-    for (const r of near) { const w = Math.hypot(r.mx - eye[0], r.mz - eye[2]) < DRIVEN ? r.len * r.weight : 0; want += w; shares.push(want) }
+    for (const r of near) { const w = Math.hypot(r.mx - eye[0], r.mz - eye[2]) < TRAFFIC_DRIVEN ? r.len * r.weight : 0; want += w; shares.push(want) }
     const total = want
     const stationBoost = maxStationFactor(eye[0], eye[2])
     const cap = Math.round(70 + 18 * stationBoost)
@@ -2726,20 +3623,21 @@ export function street(o: {
     const cars = carModels()
     const firstRobotaxi = ROBOTAXI_SERVICES.length ? robotaxiModels.get(ROBOTAXI_SERVICES[0].id) : undefined
     if ((!cars.length && !firstRobotaxi) || !total) return
+    const hasEscapeRoad = near.some((cand) => cand.open !== false && !cand.blocked && !cand.tunnel && cand.layer >= 0 && !leadsToDeadEnd(cand))
     for (let tries = 0; tries < (any ? 300 : 6) && traffic.length < want; tries++) {
       const pick = random() * total
       let lo = 0, hi = shares.length - 1
       while (lo < hi) { const m = (lo + hi) >> 1; if (shares[m] < pick) lo = m + 1; else hi = m }
       const r = near[lo]
-      if (!r || !open(r) || leadsToClosedTunnel(r, 2)) continue
+      if (!r || !open(r) || leadsToClosedTunnel(r, 2) || (hasEscapeRoad && leadsToDeadEnd(r))) continue
       const s = random() * r.len, lane = Math.floor(random() * r.lanes)
       lanePoint(r, lane, s, P)
       const sg = o.land.ground_at(Math.round(P.x), Math.round(P.z))
       const by = bridgeSurfaceAt(r, P.x, P.z)
-      if (sg <= -150 || (by <= -1_000_000 && o.land.feet_at(Math.round(P.x), Math.round(P.z)) - sg > 30)) continue
+      if (sg <= -25 || (by <= -1_000_000 && o.land.feet_at(Math.round(P.x), Math.round(P.z)) - sg > 30)) continue
       const spawnY = by > -1_000_000 ? by : sg + 1
       const d = Math.hypot(P.x - eye[0], P.z - eye[2])
-      if (d > DRIVEN || (!any && (d < 1200 || !unseen(P.x, P.z, view)))) continue
+      if (d > TRAFFIC_DRIVEN || (!any && (d < 1200 || !unseen(P.x, P.z, view)))) continue
       if (traffic.some((c) => c.road === r && c.lane === lane && Math.abs(c.s! - s) < 120)) continue
       const m0 = cars.length ? mixOf(r, cars) : firstRobotaxi!
       let emergency: EmergencyKind | undefined
@@ -2811,11 +3709,15 @@ export function street(o: {
         const s = at - on.s0, lane = on.r.lanes - 1
         lanePoint(on.r, lane, s, P)
         const d = Math.hypot(P.x - eye[0], P.z - eye[2])
-        if (d > DRIVEN || (!any && (d < 1200 || !unseen(P.x, P.z, view)))) continue
+        if (d > TRAFFIC_DRIVEN || (!any && (d < 1200 || !unseen(P.x, P.z, view)))) continue
         if (traffic.some((c) => c.route?.piece === p && Math.hypot(c.x - P.x, c.z - P.z) < p.apart / 2)) continue
         if (traffic.some((c) => c.road === on.r && Math.abs(c.s! - s) < 150)) continue
-        // (Clear of streetcars, cable cars and what lives; of the traffic by the rule above, as it was: a bus comes where its rule says, and is not tried elsewhere.)
-        if (taken(P.x, P.z, P.tx, P.tz, m.long / 2 + 40, m.wide / 2, 2, false)) continue
+        // Clear of all traffic (including intersecting & opposite-direction roads), streetcars, cable cars, and living bodies at this elevation.
+        const bsg = o.land.ground_at(Math.round(P.x), Math.round(P.z))
+        const bby = bridgeSurfaceAt(on.r, P.x, P.z)
+        if (bby <= -1_000_000 && bsg <= -25) continue
+        const busY = bby > -1_000_000 ? bby : bsg + 1
+        if (taken(P.x, P.z, P.tx, P.tz, m.long / 2 + 40, m.wide / 2, 2, true, busY)) continue
         const c: Car = { id: ids++, model: m, paint: -1, kind: 'traffic', seed: ids, x: P.x, y: 0, z: P.z, heading: 0, pitch: 0, v: limit(on.r) * 0.5, piece: null, shown: '', road: on.r, prev: null, next: null, lane, s, hold: null, stuck: 0, route: { piece: p, i: on.i, served: s } }
         c.next = nextOf(c, on.r)
         pose(c)
@@ -3194,8 +4096,8 @@ export function street(o: {
     const emitters: EmergencyEmitter[] = []
     const pedPts: [number, number][] = []
     const stalledPerRoad = new Map<string, number>()
-    activeCongested = new Set<string>()
-    for (const r of roads.values()) if (r.blocked) activeCongested.add(r.key)
+    activeCongested.clear()
+    for (const k of blockedRoads) activeCongested.add(k)
 
     let rtStuckCount = 0
     for (const c of traffic) {
@@ -3263,8 +4165,8 @@ export function street(o: {
       if (w) {
         const hl = Math.max(th.size[0], th.size[2]) / 2, hw = Math.min(th.size[0], th.size[2]) / 2
         const v = th.state ? Math.abs(th.state.speed ?? 0) : 0
-        obstacles.push({ x: w.at[0], y: w.at[1], z: w.at[2], long: hl, wide: hw, v, hx: w.front[0], hz: w.front[2], alive: true })
-        aiObstacles.push({ x: w.at[0], y: w.at[1], z: w.at[2], halfL: hl, halfW: hw, v, hx: w.front[0], hz: w.front[2] })
+        obstacles.push({ x: w.at[0], y: w.at[1], z: w.at[2], long: hl, wide: hw, v, hx: w.front[0], hz: w.front[2], alive: true, stalled: v < 2.5 })
+        aiObstacles.push({ x: w.at[0], y: w.at[1], z: w.at[2], halfL: hl, halfW: hw, v, hx: w.front[0], hz: w.front[2], stalled: v < 2.5 })
         aliveBoxes.push({ x: w.at[0], y: w.at[1], z: w.at[2], heading: Math.atan2(w.front[2], w.front[0]), halfL: hl, halfW: hw })
       }
     }
@@ -3283,7 +4185,7 @@ export function street(o: {
       const profile = ensureProfile(c)
       const rf = rainDrivingFactors(profile, rainNow)
       const pedYieldBuf = crosswalkYieldBuffer(profile, c.v, rainNow)
-      let gap = Infinity, lead = 0, why = '', leadCar: Car | undefined, hitCrater = false
+      let gap = Infinity, lead = 0, why = '', leadCar: Car | undefined, leadAlive = false, hitCrater = false
       meCarScratch.x = c.x; meCarScratch.y = c.y; meCarScratch.z = c.z; meCarScratch.hx = hx; meCarScratch.hz = hz
       meCarScratch.halfL = c.model.long / 2; meCarScratch.halfW = c.model.wide / 2; meCarScratch.v = c.v; meCarScratch.id = c.id
       for (let oi = 0; oi < obstacles.length; oi++) {
@@ -3298,22 +4200,41 @@ export function street(o: {
           lead = ob.v * (ob.hx * hx + ob.hz * hz)
           why = ob.car ? 'car' : ob.isPedestrian ? 'person' : ob.isCrater ? 'crater' : 'vehicle'
           leadCar = ob.car
+          leadAlive = !!ob.alive
           hitCrater = !!ob.isCrater
         }
       }
+      if (!r.bridge && !(r.layer > 0)) {
+        const d1 = c.model.long * 0.5 + 4
+        const d2 = c.model.long * 0.5 + 14
+        for (const d of [d1, d2]) {
+          const px = c.x + hx * d, pz = c.z + hz * d
+          const pg = o.land.ground_at(Math.round(px), Math.round(pz))
+          const wy = Math.floor(Math.max(c.y, pg > -25 ? pg : c.y) + 8)
+          if (isSolidBuildingMat(o.land.world_kind(Math.floor(px), wy, Math.floor(pz)) & 15)) {
+            gap = 0; lead = 0; why = 'blast'; hitCrater = true; r.blocked = true; blockedRoads.add(r.key)
+            if (!craters.some((h) => Math.hypot(h.x - px, h.z - pz) < 24)) craters.push({ x: px, z: pz, r: 24 })
+            break
+          }
+        }
+      }
       // Emergency acoustic siren yielding (#164 Phase 3A): regular vehicles in the forward siren cone pull smoothly toward right kerb and slow down.
-      const sy = evaluateSirenYield({ id: c.id, x: c.x, y: c.y, z: c.z, hx, hz, lane: c.lane, lanes: r.lanes, emergency: c.emergency }, emitters)
-      if (sy.yielding && !c.sirenYielding) {
+      const sy = emitters.length ? evaluateSirenYield({ id: c.id, x: c.x, y: c.y, z: c.z, hx, hz, lane: c.lane, lanes: r.lanes, emergency: c.emergency }, emitters) : null
+      const syYielding = sy?.yielding ?? false
+      if (syYielding && !c.sirenYielding) {
         c.sirenYielding = true
         aiStats.sirenYields++
-      } else if (!sy.yielding && c.sirenYielding) {
+      } else if (!syYielding && c.sirenYielding) {
         c.sirenYielding = false
       }
-      let safeSirenTarget = sy.targetShift
+      let safeSirenTarget = sy ? sy.targetShift : 0
       if (safeSirenTarget > 0.5) {
         const deltaNeed = safeSirenTarget - (c.sirenYieldShift ?? 0)
         if (deltaNeed > 0.5 && !isLaneClear({ id: c.id, x: c.x, y: c.y, z: c.z, hx, hz, halfL: c.model.long / 2, halfW: c.model.wide / 2, v: c.v, lateralShift: deltaNeed, forwardClear: 12, rearClear: 8, margin: 2 }, aiObstacles)) {
           safeSirenTarget = Math.max(c.sirenYieldShift ?? 0, safeSirenTarget * 0.45)
+        }
+        if (safeSirenTarget > 0.5 && !isLateralPathClearOfWalls(r, c.lane!, c.s!, 40, safeSirenTarget, Math.max(9, c.model.wide * 0.45))) {
+          safeSirenTarget = 0
         }
       }
       const isEmergencyActive = !!(c.emergency && c.sirenActive)
@@ -3322,6 +4243,7 @@ export function street(o: {
       const left = r.len - c.s!
       let held = false
       let emergencyCaution = false
+      let leftTurnCheck: { ax: number; az: number } | null = null
       const line = (at: number, because: string) => { if (left - at < gap) { gap = left - at; lead = 0; why = because } held = true }
       if (left < 150 && busyJunction(r.b)) {
         const j = junctionOf(r.b)
@@ -3335,11 +4257,13 @@ export function street(o: {
             if (light === 'red' && left < 95 && left > 12) emergencyCaution = true
           } else if (light === 'red' || (light === 'amber' && left - 35 > (c.v * c.v) / (2 * effBrakeStop))) {
             line(35, 'lights')
-          } else if (light === 'green' && yieldLeft && left > 30 && c.next && turning(r, c.next) === 1 && (c.held ?? 0) < 45 && oncoming(c, r, ax, az)) {
+          } else if ((light === 'green' || light === 'amber') && yieldLeft && left > 29.5 && c.next && turning(r, c.next) === 1 && (c.held ?? 0) < 90 && oncoming(c, r, ax, az)) {
             line(35, 'oncoming')
           }
-          // (Counted as it crosses the line: a left turn on green, and whether anything came the other way then.)
-          if (light !== 'red' && left >= 30 && left - c.v * dt < 30 && c.next && turning(r, c.next) === 1) { leftTurns++; if (oncoming(c, r, ax, az)) leftConflicts++ }
+          // Record candidate left-turn crossing on green/amber; evaluated right after post-braking step update.
+          if (!isEmergencyActive && light !== 'red' && left >= 30 && c.next && turning(r, c.next) === 1) {
+            leftTurnCheck = { ax, az }
+          }
         } else {
           if (r.ctl === 1 && c.stopped !== r.b) {
             if (isEmergencyActive) {
@@ -3418,7 +4342,7 @@ export function street(o: {
           v0 = Math.min(v0, 45 * rf.cornerSpeedScale * Math.max(0.75, 1.12 - 0.14 * profile.caution))
         }
       }
-      if (sy.yielding) v0 = Math.min(v0, Math.max(6, limit(r) * sy.speedCapScale))
+      if (sy?.yielding) v0 = Math.min(v0, Math.max(6, limit(r) * sy.speedCapScale))
       if (emergencyCaution) v0 = Math.min(v0, 46)
       if (isRT) {
         // Autonomous robotaxi driving: extra smooth & polite — usually! Sometimes freezes at intersections or on narrow streets.
@@ -3489,12 +4413,17 @@ export function street(o: {
       const effBrake = BRAKE / rf.brakeMult
       const effGather = (isRT ? GATHER * 0.86 : GATHER * (0.82 + 0.36 * profile.aggression)) * (isEmergencyActive ? 1.25 : 1)
       const headway = (0.95 + 0.55 * profile.caution) * rf.gapMult
-      const minGap = profile.followGapCells * rf.gapMult
+      // Vehicle-following minGap scales with rain/caution, but stopping at a static road end should pull close to
+      // the end node so turnaround/retirement always triggers instead of stranding 4–7 m short (#255).
+      const minGap = why === 'end' ? Math.min(profile.followGapCells, 16) : profile.followGapCells * rf.gapMult
       const want = minGap + c.v * headway + (c.v * (c.v - lead)) / (2 * Math.sqrt(effGather * effBrake))
       const acc = effGather * (1 - (c.v / Math.max(0.01, v0)) ** 4 - (gap < Infinity ? (Math.max(0, want) / Math.max(1, gap)) ** 2 : 0))
       c.v = Math.max(0, Math.min(v0 * 1.05, c.v + Math.max(-effBrake * 3, acc) * dt))
       if (nudged && !c.rtStuck && why !== 'lights' && gap > 8 && c.v < 18) c.v = Math.min(gap * 1.4, c.v + GATHER * 1.6 * dt)
       if (gap < 5) c.v = Math.min(c.v, Math.max(0, gap) * 2)
+      if (why === 'oncoming' && left >= 30 && left - c.v * dt < 30) {
+        c.v = Math.min(c.v, Math.max(0, (left - 30.2) / Math.max(dt, 1e-3)))
+      }
       const prevPose = {
         x: c.x, z: c.z, y: c.y, heading: c.heading, pitch: c.pitch, roll: c.roll,
         s: c.s!, road: c.road, prev: c.prev, next: c.next, lane: c.lane,
@@ -3502,6 +4431,10 @@ export function street(o: {
         route: c.route ? { ...c.route } : undefined,
       }
       c.s! += c.v * dt
+      if (leftTurnCheck && r.len - c.s! < 30) {
+        leftTurns++
+        if (oncoming(c, r, leftTurnCheck.ax, leftTurnCheck.az)) leftConflicts++
+      }
 
       // Pedestrian near-miss emission (#164 Phase 3A): close fast passes emit structured cues so nearby pedestrians flinch/step back.
       if (c.v >= 28 && nearMissPeds.length) {
@@ -3515,12 +4448,14 @@ export function street(o: {
         }
       }
 
-      // Waiting on a control — or queued behind a vehicle waiting on one (red light, stop sign, bus stop, turn, or frozen robotaxi) — is not stuck.
-      const queued = held || why === 'bus stop' || why === 'lights' || why === 'stop sign' || why === 'oncoming' || why === 'its turn' || (why === 'car' && !!(leadCar?.queued || leadCar?.rtStuck))
+      // Waiting on a control — or queued behind a vehicle waiting on one (red light, stop sign, bus stop, turn, crosswalk pedestrian, blast, or frozen robotaxi) — is not stuck.
+      const prevStuck = c.stuck ?? 0
+      const leadYielding = !!(leadCar?.queued || leadCar?.rtStuck || leadCar?.wait === 'person' || leadCar?.wait === 'blast')
+      const queued = held || why === 'bus stop' || why === 'lights' || why === 'stop sign' || why === 'oncoming' || why === 'its turn' || (why === 'car' && leadYielding)
       c.queued = c.v < 2 && queued
       c.held = held && c.v < 2 ? (c.held ?? 0) + dt : 0
-      c.stuck = c.v < 2 && !queued && !c.rtStuck ? c.stuck! + dt : 0
-      c.wait = c.v < 2 ? (why === 'car' && (leadCar?.queued || leadCar?.rtStuck) ? 'queue' : why) : ''
+      c.stuck = c.v < 2 && !queued && !c.rtStuck ? prevStuck + dt : 0
+      c.wait = c.v < 2 ? (why === 'car' && leadYielding ? 'queue' : why) : ''
 
       // Pedestrian crosswalk impatience: hurried drivers honk earlier when held up by pedestrians.
       if (!c.rtStuck && why === 'person' && c.v < 8) {
@@ -3580,21 +4515,32 @@ export function street(o: {
       }
 
       // ── Dynamic Obstruction Detection, Smooth Adjacent Lane-Changing & Single-Lane Overtaking (#164 Phase 3A) ──
-      const leadIsObstruction = !!(leadCar && (leadCar.rtStuck || leadCar.blockedByObstruction || (leadCar.v < 2.5 && !leadCar.queued && (leadCar.stuck ?? 0) > 1.2)))
+      const leadIsObstruction = !!(leadCar && leadCar.wait !== 'end' && leadCar.wait !== 'person' && leadCar.wait !== 'blast' && (leadCar.rtStuck || leadCar.blockedByObstruction || (leadCar.v < 2.5 && !leadCar.queued && (leadCar.stuck ?? 0) > 1.8)))
       const craterObstruction = (r.blocked && (hitCrater || c.v < 12 || gap < 150)) || (hitCrater && gap < 160)
-      const laneObstructed = !c.rtStuck && !held && !sy.yielding && why !== 'lights' && why !== 'stop sign' && why !== 'bus stop' && why !== 'oncoming' && why !== 'its turn' && (
+      const livingObstruction = why === 'vehicle' && leadAlive && lead < 2.5 && c.v < 6 && gap < 85
+      const laneObstructed = !c.rtStuck && !held && !syYielding && why !== 'lights' && why !== 'stop sign' && why !== 'bus stop' && why !== 'oncoming' && why !== 'its turn' && (
         craterObstruction ||
         (why === 'car' && leadIsObstruction && gap < 185) ||
-        ((why === 'car' || why === 'vehicle') && c.v < 6 && gap < 75 && !leadCar?.queued)
+        (why === 'vehicle' && lead < 2.5 && c.v < 6 && gap < 85)
       )
       c.blockedByObstruction = laneObstructed && (c.v < 16 || gap < 130)
       if (laneObstructed) c.blockedAheadTime = (c.blockedAheadTime ?? 0) + dt
       else c.blockedAheadTime = Math.max(0, (c.blockedAheadTime ?? 0) - dt * 1.5)
+      if (c.v >= 2 || (!livingObstruction && !(why === 'car' && leadCar?.waitReason === 'obstruction-no-bypass'))) {
+        c.waitReason = undefined
+      }
 
       const reactDelay = isEmergencyActive ? 0.2 : 0.25 + (1 - profile.laneChangeWillingness) * 0.95
-      const onStraightSegment = (c.s! >= CURVE && left >= CURVE) || ((c.stuck ?? 0) > 2.5 && c.s! >= 15 && left >= 15)
-      if (!c.rtStuck && !sy.yielding && onStraightSegment && Math.abs(c.laneShift ?? 0) < 2 && !c.overtake && (c.blockedAheadTime ?? 0) >= reactDelay && simTime >= (c.laneChangeCoolAt ?? 0)) {
-        let shifted = false
+      // Allow lane changes and overtakes across short straight OSM micro-segments (len < 30 cells, e.g. Vallejo St),
+      // while still prohibiting lateral maneuvers inside actual junction turns or right on top of a controlled stop bar.
+      const inStartTurn = !!(c.prev && c.s! < Math.min(CURVE, r.len / 2) && turning(c.prev, r) !== 0)
+      const inEndTurn = !!(c.next && left < Math.min(CURVE, r.len / 2) && turning(r, c.next) !== 0)
+      const nearControlledStop = busyJunction(r.b) && left < 40
+      const onStraightSegment = !inStartTurn && !inEndTurn && !nearControlledStop
+      let triedBypass = false
+      let shifted = false
+      if (!c.rtStuck && !syYielding && onStraightSegment && Math.abs(c.laneShift ?? 0) < 2 && !c.overtake && (c.blockedAheadTime ?? 0) >= reactDelay && simTime >= (c.laneChangeCoolAt ?? 0)) {
+        triedBypass = true
         // 1) Multi-lane adjacent lane change with smooth lateral interpolation (ZERO snapping, ZERO overlaps).
         if (r.lanes > 1) {
           for (const delta of [-1, 1]) {
@@ -3610,6 +4556,7 @@ export function street(o: {
               c.laneShift = (c.laneShift ?? 0) - deltaOff
               c.blockedAheadTime = 0
               c.stuck = 0
+              c.waitReason = undefined
               c.resolvingBlock = true
               c.laneChangeCoolAt = simTime + 1.3
               aiStats.laneChanges++
@@ -3633,10 +4580,11 @@ export function street(o: {
               id: c.id, x: c.x, y: c.y, z: c.z, hx, hz,
               halfL: c.model.long / 2, halfW: c.model.wide / 2, v: c.v,
               lateralShift: shiftCand, forwardClear: passDist, opposingLane: opposing, margin: 4,
-            }, aiObstacles)) {
+            }, aiObstacles) && isLateralPathClearOfWalls(r, c.lane!, c.s!, passDist, shiftCand, Math.max(9, c.model.wide * 0.45))) {
               c.overtake = { shiftTarget: shiftCand, clearS: obS + c.model.long * 0.5 + 24, roadKey: r.key, aroundId: leadCar?.id }
               c.blockedAheadTime = 0
               c.stuck = 0
+              c.waitReason = undefined
               c.resolvingBlock = true
               c.laneChangeCoolAt = simTime + 1.4
               aiStats.laneChanges++
@@ -3648,12 +4596,32 @@ export function street(o: {
           }
         }
       }
+      // Distinguish a legitimate queue behind a stopped living/player obstruction with no safe way around (e.g. walled
+      // 1-lane alley, busy opposing lane, or right inside a controlled junction approach) from an unexplained stall.
+      if (!shifted && !c.overtake && c.v < 2) {
+        if (livingObstruction && (c.blockedAheadTime ?? 0) >= reactDelay && (triedBypass || !onStraightSegment)) {
+          c.waitReason = 'obstruction-no-bypass'
+        } else if (why === 'car' && leadCar?.waitReason === 'obstruction-no-bypass') {
+          c.waitReason = 'obstruction-no-bypass'
+        }
+      }
 
       // Smoothly interpolate lateral offsets (`laneShift`, `overtakeShift`, `sirenYieldShift`).
-      const lsStep = stepLateralShift(c.laneShift ?? 0, 0, dt, Math.max(18, c.v * 0.45))
-      c.laneShift = lsStep.value
+      let latVel = 0
+      if (c.laneShift) {
+        const lsStep = stepLateralShift(c.laneShift, 0, dt, Math.max(18, c.v * 0.45))
+        c.laneShift = lsStep.value
+        latVel += lsStep.vel
+      }
       if (c.overtake) {
-        const pastOb = c.overtake.roadKey !== r.key || c.s! >= c.overtake.clearS
+        const blockedOvertake = c.v < 6 && (why === 'car' || why === 'vehicle') && (c.stuck ?? 0) > 0.6
+        const aroundCar = c.overtake.aroundId !== undefined ? traffic.find((o2) => o2.id === c.overtake!.aroundId) : undefined
+        const aroundGone = c.overtake.aroundId !== undefined && (
+          !aroundCar ||
+          Math.hypot(aroundCar.x - c.x, aroundCar.z - c.z) > 190 ||
+          ((aroundCar.x - c.x) * hx + (aroundCar.z - c.z) * hz) < -(c.model.long * 0.5 + aroundCar.model.long * 0.5 + 18)
+        )
+        const pastOb = c.overtake.roadKey !== r.key || c.s! >= c.overtake.clearS || blockedOvertake || aroundGone
         if (pastOb) {
           const retShift = -(c.overtakeShift ?? 0)
           if (Math.abs(retShift) < 1 || isLaneClear({ id: c.id, x: c.x, y: c.y, z: c.z, hx, hz, halfL: c.model.long / 2, halfW: c.model.wide / 2, v: c.v, lateralShift: retShift, forwardClear: 28, rearClear: 18, margin: 3.5 }, aiObstacles)) {
@@ -3661,11 +4629,17 @@ export function street(o: {
           }
         }
       }
-      const otStep = stepLateralShift(c.overtakeShift ?? 0, c.overtake ? c.overtake.shiftTarget : 0, dt, Math.max(18, c.v * 0.45))
-      c.overtakeShift = otStep.value
-      const syStep = stepLateralShift(c.sirenYieldShift ?? 0, safeSirenTarget, dt, sy.yielding ? 18 : 12)
-      c.sirenYieldShift = syStep.value
-      c.latVel = lsStep.vel + otStep.vel + syStep.vel
+      if (c.overtakeShift || c.overtake) {
+        const otStep = stepLateralShift(c.overtakeShift ?? 0, c.overtake ? c.overtake.shiftTarget : 0, dt, Math.max(18, c.v * 0.45))
+        c.overtakeShift = otStep.value
+        latVel += otStep.vel
+      }
+      if (c.sirenYieldShift || safeSirenTarget) {
+        const syStep = stepLateralShift(c.sirenYieldShift ?? 0, safeSirenTarget, dt, syYielding ? 18 : 12)
+        c.sirenYieldShift = syStep.value
+        latVel += syStep.vel
+      }
+      c.latVel = latVel
 
       // Credit deadlock resolution once a vehicle that was blocked smoothly clears and resumes cruising.
       if (c.resolvingBlock && !c.blockedByObstruction && c.v > 16 && Math.abs(c.laneShift ?? 0) < 4 && !c.overtake) {
@@ -3698,8 +4672,9 @@ export function street(o: {
       }
       // At the end of a road that goes nowhere it may (mapping ends there, or the way on is closed): it turns round,
       // cruises into and retires cleanly at closed tunnel mouths (#249), or clears on one-way stubs where no reverse exists (#129).
-      if (!c.next && c.road!.len - c.s! < 40) {
-        if (isImmediateTunnelMouth(c.road!) && (c.road!.len - c.s! < 14 || c.stuck! > 0.5)) {
+      const endLeft = c.road!.len - c.s!
+      if (!c.next && (endLeft < 40 || (why === 'end' && c.v < 2))) {
+        if (isImmediateTunnelMouth(c.road!) && (endLeft < 14 || c.stuck! > 0.5)) {
           letGo(c); hide(c); traffic.splice(i, 1); continue
         }
         if ((c.road!.flags & 1) !== 0 && c.road!.next.length > 0 && c.stuck! > 1.8) {
@@ -3707,71 +4682,116 @@ export function street(o: {
         }
         if (c.stuck! > 4) {
           const back = roads.get(`${c.road!.way}/${c.road!.b}/${c.road!.a}`)
-          if (back && open(back)) { c.prev = null; c.road = back; c.s = 0; c.lane = Math.min(c.lane!, back.lanes - 1); c.laneShift = 0; c.overtake = undefined; c.overtakeShift = 0; c.route = undefined; c.next = choose(back, c.model.kind); c.stuck = 0; letGo(c) }
-          else if (c.stuck! > 6) { letGo(c); hide(c); traffic.splice(i, 1); continue }
+          if (back && open(back)) {
+            const backLane = Math.min(c.lane!, back.lanes - 1)
+            const ns = Math.max(0, Math.min(Math.max(0, back.len - 1), back.len - c.s!))
+            lanePoint(back, backLane, ns, Q)
+            const bsg = o.land.ground_at(Math.round(Q.x), Math.round(Q.z))
+            const bby = bridgeSurfaceAt(back, Q.x, Q.z)
+            const backY = bby > -1_000_000 ? bby : bsg + 1
+            if (!taken(Q.x, Q.z, Q.tx, Q.tz, c.model.long / 2 + 8, c.model.wide / 2 + 2, 2, true, backY, c)) {
+              c.prev = null; c.road = back; c.s = ns; c.v = 0; c.lane = backLane
+              c.laneShift = 0; c.overtake = undefined; c.overtakeShift = 0; c.route = undefined
+              c.next = choose(back, c.model.kind); c.stuck = 0; letGo(c)
+            } else if (c.stuck! > 7) {
+              letGo(c); hide(c); traffic.splice(i, 1); continue
+            }
+          } else if (c.stuck! > 6) {
+            letGo(c); hide(c); traffic.splice(i, 1); continue
+          }
         }
       }
       while (c.s! >= c.road!.len) {
         if (!c.next) break
-        c.s! -= c.road!.len
+        const prevLen = c.road!.len
+        c.s! -= prevLen
         c.prev = c.road!; c.road = c.next; c.lane = Math.min(c.lane!, c.road.lanes - 1)
-        if (c.overtake && c.overtake.roadKey !== c.road.key) c.overtake = undefined
+        if (c.overtake && c.overtake.roadKey !== c.road.key) {
+          along(c.prev.p, c.prev.cum, c.prev.len, P)
+          along(c.road.p, c.road.cum, 0, Q)
+          if (P.tx * Q.tx + P.tz * Q.tz > 0.85) {
+            // Preserve active overtake smoothly across straight OSM micro-segments on the same corridor.
+            c.overtake.clearS -= prevLen
+            c.overtake.roadKey = c.road.key
+          } else {
+            c.overtake = undefined
+          }
+        }
         if (c.route) { c.route.i++; c.route.served = -Infinity; c.route.dwell = undefined; c.lane = c.road.lanes - 1 }
         c.next = nextOf(c, c.road)
       }
       // Past the junction it held by 8 m: it is free for the next.
       if (c.prev && c.s! > 80) { const h = holds.get(c.prev.b); if (h?.delete(c) && !h.size) holds.delete(c.prev.b) }
       const d = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
-      // Gone where nobody sees: too far, at a road's end, or stuck a long while out of sight; also recycle mutual car-on-car deadlocks before 12 s (#129) or unbypassable stationary-vehicle stalls before 16 s.
-      const mutualDeadlock = c.stuck! > 9.5 && why === 'car' && !!leadCar && leadCar.v < 2 && !leadCar.queued && !leadCar.rtStuck && (leadCar.stuck ?? 0) > 8 && c.id > leadCar.id
-      const vehicleStall = c.stuck! > 16 && why === 'vehicle' && !c.rtStuck
-      if (d > DRIVEN * 1.25 || (!c.next && c.s! >= c.road!.len - 12 && unseen(c.x, c.z, view)) || (c.stuck! > 10 && unseen(c.x, c.z, view)) || mutualDeadlock || vehicleStall) { letGo(c); hide(c); traffic.splice(i, 1); continue }
+      // Gone where nobody sees: too far, at a road's end, or stuck a long while out of sight; also recycle mutual car-on-car deadlocks before 12 s (#129) or unbypassable stationary-vehicle stalls.
+      const deadCar = why === 'car' ? leadCar : c.sweptCar
+      const mutualDeadlock = c.stuck! > 9.5 && !!deadCar && deadCar.v < 2 && !deadCar.queued && !deadCar.rtStuck && (deadCar.stuck ?? 0) > 8 && c.id > deadCar.id
+      const vehicleStall = !c.rtStuck && why === 'vehicle' && c.stuck! > (c.waitReason === 'obstruction-no-bypass' ? 42 : 16)
+      if (d > TRAFFIC_RETIRE || (!c.next && c.s! >= c.road!.len - 12 && unseen(c.x, c.z, view)) || (c.stuck! > 10 && unseen(c.x, c.z, view)) || mutualDeadlock || vehicleStall) { letGo(c); hide(c); traffic.splice(i, 1); continue }
       // Someone held a junction a long time without moving (a person stands in front of them): let it go.
       if (c.stuck! > 6) letGo(c)
       const movedPose = c.s !== prevPose.s || c.road !== prevPose.road || c.lane !== prevPose.lane
         || (c.laneShift ?? 0) !== prevPose.laneShift || (c.overtakeShift ?? 0) !== prevPose.overtakeShift
         || (c.sirenYieldShift ?? 0) !== prevPose.sirenYieldShift || Math.abs(c.latVel ?? 0) >= 1e-4
-        || c.y === 0 || changedNear(c.x, c.z)
+        || c.y === 0 || c.y <= -25 || !c.hasGround || changedNear(c.x, c.z)
       if (movedPose) pose(c)
       // Corner-sweep & lateral-shift OBB guard (#155, #164): if advancing or shifting laterally deepens an OBB overlap
-      // with an adjacent traffic vehicle, streetcar, cable car, or living/player vehicle, revert the step and yield.
+      // with an adjacent traffic vehicle, streetcar, cable car, or living/player vehicle, hold lateral merge first so
+      // forward passing never locks up beside an overtaken car; revert the full step only if forward motion collides.
       if (movedPose && (c.v > 0.1 || Math.abs(c.latVel ?? 0) > 0.1)) {
         const pBox = { x: prevPose.x, z: prevPose.z, heading: prevPose.heading, halfL: c.model.long / 2, halfW: c.model.wide / 2 }
-        const nBox = { x: c.x, z: c.z, heading: c.heading, halfL: c.model.long / 2, halfW: c.model.wide / 2 }
-        let sweptWait: string | null = null
-        for (const list of [traffic, trams, cables]) {
-          for (let j = 0; j < list.length; j++) {
-            const oCar = list[j]
-            if (oCar === c || Math.abs(oCar.y - c.y) > 25) continue
-            if (stepDeepensOverlap(pBox, nBox, { x: oCar.x, z: oCar.z, heading: oCar.heading, halfL: oCar.model.long / 2, halfW: oCar.model.wide / 2 })) {
-              sweptWait = oCar.kind === 'tram' || oCar.kind === 'cable' ? 'tram' : 'car'
-              break
+        const findSweptBlocker = () => {
+          const nBox = { x: c.x, z: c.z, heading: c.heading, halfL: c.model.long / 2, halfW: c.model.wide / 2 }
+          for (const list of [traffic, trams, cables]) {
+            for (let j = 0; j < list.length; j++) {
+              const oCar = list[j]
+              if (oCar === c || Math.abs(oCar.y - c.y) > 25) continue
+              if (stepDeepensOverlap(pBox, nBox, { x: oCar.x, z: oCar.z, heading: oCar.heading, halfL: oCar.model.long / 2, halfW: oCar.model.wide / 2 })) {
+                return { wait: oCar.kind === 'tram' || oCar.kind === 'cable' ? 'tram' : 'car', car: oCar.kind === 'traffic' ? oCar : undefined }
+              }
             }
           }
-          if (sweptWait) break
-        }
-        if (!sweptWait) {
           for (let j = 0; j < aliveBoxes.length; j++) {
             const ab = aliveBoxes[j]
             if (Math.abs(ab.y - c.y) > 25) continue
-            if (stepDeepensOverlap(pBox, nBox, ab)) {
-              sweptWait = 'vehicle'
-              break
-            }
+            if (stepDeepensOverlap(pBox, nBox, ab)) return { wait: 'vehicle' as const, car: undefined }
           }
+          return null
         }
-        if (sweptWait) {
+        let swept = findSweptBlocker()
+        const latChanged = (c.laneShift ?? 0) !== prevPose.laneShift
+          || (c.overtakeShift ?? 0) !== prevPose.overtakeShift
+          || (c.sirenYieldShift ?? 0) !== prevPose.sirenYieldShift
+        if (swept && latChanged) {
+          c.laneShift = prevPose.laneShift
+          c.overtakeShift = prevPose.overtakeShift
+          c.sirenYieldShift = prevPose.sirenYieldShift
+          c.latVel = 0
+          pose(c)
+          swept = findSweptBlocker()
+        }
+        if (swept) {
           c.x = prevPose.x; c.z = prevPose.z; c.y = prevPose.y
           c.heading = prevPose.heading; c.pitch = prevPose.pitch; c.roll = prevPose.roll
           c.s = prevPose.s; c.road = prevPose.road; c.prev = prevPose.prev; c.next = prevPose.next; c.lane = prevPose.lane
           c.laneShift = prevPose.laneShift; c.overtakeShift = prevPose.overtakeShift; c.sirenYieldShift = prevPose.sirenYieldShift; c.latVel = 0
           if (prevPose.route) c.route = prevPose.route
-          c.v = 0; c.wait = sweptWait; c.stuck = (c.stuck ?? 0) + dt
+          const sweptQueued = !!(swept.car && (swept.car.queued || swept.car.rtStuck || swept.car.wait === 'person' || swept.car.wait === 'blast'))
+          c.v = 0
+          c.queued = sweptQueued
+          c.wait = sweptQueued ? 'queue' : swept.wait
+          c.sweptCar = swept.car
+          if (swept.car?.waitReason === 'obstruction-no-bypass') c.waitReason = 'obstruction-no-bypass'
+          c.stuck = sweptQueued || c.rtStuck ? 0 : prevStuck + dt
+        } else {
+          c.sweptCar = undefined
         }
+      } else if (c.v >= 2) {
+        c.sweptCar = undefined
       }
-      // Persistent overlap recovery (runs even while `queued` at a stop sign/light, so two stopped vehicles overlapping
-      // across a junction seam or against a crashed living car never remain fused together for tens of seconds).
-      if (c.v < 2) {
+      // Persistent overlap recovery (runs even while `queued` at a stop sign/light, so two stopped or creeping vehicles
+      // overlapping across a junction seam or against a crashed living car never remain fused into a HIGH overlap alarm).
+      if (c.v < 6) {
         const cfx = Math.cos(c.heading), cfz = Math.sin(c.heading)
         const hl = c.model.long / 2, hw = c.model.wide / 2
         let overlapping = false
@@ -3793,14 +4813,14 @@ export function street(o: {
         if (!overlapping) {
           for (let j = 0; j < traffic.length; j++) {
             const oCar = traffic[j]
-            if (oCar === c || oCar.v >= 2 || c.id <= oCar.id || Math.abs(oCar.x - c.x) > 150 || Math.abs(oCar.z - c.z) > 150 || Math.abs(oCar.y - c.y) > 25) continue
+            if (oCar === c || oCar.v >= 12 || c.id <= oCar.id || Math.abs(oCar.x - c.x) > 150 || Math.abs(oCar.z - c.z) > 150 || Math.abs(oCar.y - c.y) > 25) continue
             const g = boxGap(c.x, c.z, cfx, cfz, hl, hw, oCar.x, oCar.z, Math.cos(oCar.heading), Math.sin(oCar.heading), oCar.model.long / 2, oCar.model.wide / 2)
             if (g < -2) { overlapping = true; break }
           }
         }
         if (overlapping) {
           c.overlapTime = (c.overlapTime ?? 0) + dt
-          if (c.overlapTime >= 1.2) { letGo(c); hide(c); traffic.splice(i, 1); continue }
+          if (c.overlapTime >= 0.28) { letGo(c); hide(c); traffic.splice(i, 1); continue }
         } else {
           c.overlapTime = 0
         }
@@ -3834,9 +4854,23 @@ export function street(o: {
   // CABLE_EVERY is a multiple of CYCLE, every car on a line hits lights at the same phase and stays a rule of the clock.
   const cables: Car[] = []
   let cableBases = new Map<Line, number>()
+  let cableCoordAt = -1
+  let cableWaitSince = -1
   const ensureCablePhases = () => {
+    const now = performance.now()
+    // While life squares are actively streaming in, wait briefly (up to 1.2 s) for the batch to settle so we
+    // coordinate cable phases once on a quiet frame instead of 4x stacked on square-ingest work (#255).
+    let streaming = false
+    for (const v of squares.values()) { if (v === 'asked') { streaming = true; break } }
+    if (streaming) {
+      if (cableWaitSince < 0) cableWaitSince = now
+      if (now - cableWaitSince < 1200) return
+    }
     for (const ln of lines) freshLights(ln)
     if (cableBases.size === lines.length) return
+    if (cableCoordAt >= 0 && now - cableCoordAt < 350) return
+    cableWaitSince = -1
+    cableCoordAt = now
     cableBases = coordinateCablePhases(lines, timetable)
   }
   /** A line's departures: shared cycle-aligned period, and its coordinated phase offset. */
@@ -3844,34 +4878,47 @@ export function street(o: {
   /** Cells along the line each quarter second after leaving, for a car leaving at a second of the minute. */
   const timetables = new Map<Line, Map<number, Float32Array>>()
   const STEP = 0.25, CABLE_GATHER = 9, CABLE_BRAKE = 14
+  const ttScratch = new Float32Array(40001)
   const timetable = (l: Line, left: number): Float32Array => {
     let kept = timetables.get(l)
     if (!kept) timetables.set(l, kept = new Map())
     let tt = kept.get(left)
     if (tt) return tt
-    const lights = cableLights ? lightsOf(l as (typeof tramLines)[number]) : [], out: number[] = []
-    let s = 0, v = CABLE_SPEED, tau = 0, braking: (typeof lights)[number] | null = null
-    while (s < l.len && out.length < 40000) {
-      out.push(s)
+    // Pre-resolve each light's junction offset & phase ONCE outside the 0.25 s loop (avoids ~360K uncached junctionOf calls while squares stream, #255).
+    const rawLights = cableLights ? lightsOf(l as (typeof tramLines)[number]) : []
+    const nL = rawLights.length
+    const lS = new Float64Array(nL), lOff = new Float64Array(nL), lShift = new Float64Array(nL)
+    for (let k = 0; k < nL; k++) {
+      const L = rawLights[k]
+      const j = junctionOf(L.node)
+      lS[k] = L.s
+      lOff[k] = j.offset
+      lShift[k] = phaseOf(j, L.dx, L.dz) * (CYCLE / 2)
+    }
+    let s = 0, v = CABLE_SPEED, tau = 0, braking = -1, lightIdx = 0, len = 0
+    while (s < l.len && len < 40000) {
+      ttScratch[len++] = s
       // The nearest light ahead that holds the car at its line (red, or amber where it can stop): every one within
       // reach, since two junctions may stand a few metres apart. Once it brakes for an amber it stops: asked again as
       // it slows, the step it goes in a quarter second would have it run the light.
+      while (lightIdx < nL && lS[lightIdx] < s) lightIdx++
       let stop = Infinity
-      for (const L of lights) {
-        const d = L.s - s
-        if (d < 0) continue
+      for (let i = lightIdx; i < nL; i++) {
+        const d = lS[i] - s
         if (d > 400) break
-        const light = lightFor(junctionOf(L.node), L.dx, L.dz, left + tau)
-        if (light === 'red' || (light === 'amber' && (braking === L || d > (v * v) / (2 * CABLE_BRAKE)))) { stop = d; braking = L; break }
-        if (braking === L) braking = null
+        const u = (((left + tau + lOff[i]) % CYCLE) + CYCLE) % CYCLE - lShift[i]
+        const isGreen = u >= 0 && u < GREEN
+        const isAmber = !isGreen && u >= GREEN && u < GREEN + AMBER
+        if ((!isGreen && !isAmber) || (isAmber && (braking === i || d > (v * v) / (2 * CABLE_BRAKE)))) { stop = d; braking = i; break }
+        if (braking === i) braking = -1
       }
       // Gathers to the cable's speed, and brakes to stand at the line.
       const most = stop === Infinity ? CABLE_SPEED : Math.sqrt(2 * CABLE_BRAKE * Math.max(0, stop - 2))
       v = Math.min(CABLE_SPEED, most, v + CABLE_GATHER * STEP)
       s += v * STEP; tau += STEP
     }
-    out.push(l.len)
-    kept.set(left, tt = Float32Array.from(out))
+    ttScratch[len++] = l.len
+    kept.set(left, tt = ttScratch.slice(0, len))
     return tt
   }
   /**
@@ -3898,6 +4945,8 @@ export function street(o: {
   const cableCars = (dt: number, t: number, view: View) => {
     const m = ready.get('cable-car')
     if (!m) return
+    ensureCablePhases()
+    if (cableBases.size !== lines.length) return
     const halfL = m.long / 2, halfW = m.wide / 2
     // Collect live post-drive() vehicles (living cars, traffic, depot cars, trams) so cable cars yield cleanly to blocked tracks.
     const railObs: { x: number; z: number; hx: number; hz: number; long: number; wide: number }[] = []
@@ -3926,7 +4975,7 @@ export function street(o: {
     for (const l of lines) {
       // (Not near the eye at all: its timetables are not made.)
       along(l.p, l.cum, l.len / 2, P)
-      if (Math.hypot(P.x - view.eye[0], P.z - view.eye[2]) > l.len / 2 + DRAWN) continue
+      if (Math.hypot(P.x - view.eye[0], P.z - view.eye[2]) > l.len / 2 + TRAFFIC_DRAWN) continue
       cableAt(l, t, (schedS, schedV, dep) => {
         const key = `${l.seed}:${dep}`
         let st = cableLive.get(key)
@@ -3964,7 +5013,7 @@ export function street(o: {
           st.s = s; st.v = v
         } else {
           along(l.p, l.cum, schedS, P)
-          if (Math.hypot(P.x - view.eye[0], P.z - view.eye[2]) > DRAWN) return
+          if (Math.hypot(P.x - view.eye[0], P.z - view.eye[2]) > TRAFFIC_DRAWN || !hasLoadedGround(P.x, P.z)) return
           // Never spawn a newly visible cable car on top of a living or traffic vehicle.
           if (cableBlockedAt(P.x, P.z, P.tx, P.tz, 6)) return
           st = { s: schedS, v: schedV }
@@ -3972,7 +5021,7 @@ export function street(o: {
           seenKeys.add(key)
         }
         along(l.p, l.cum, s, P)
-        if (Math.hypot(P.x - view.eye[0], P.z - view.eye[2]) > DRAWN) return
+        if (Math.hypot(P.x - view.eye[0], P.z - view.eye[2]) > TRAFFIC_DRAWN) return
         // Hard invariant: never emit two cable cars overlapping on a shared track or crossing.
         for (let k = 0; k < n; k++) {
           const prev = cables[k]
@@ -4011,7 +5060,7 @@ export function street(o: {
     }
     l.lights.sort((a, b) => a.s - b.s)
     // (Kept once every square near it is in: a junction on a seam is whole only then.)
-    if (squares.size && [...squares.values()].every((v) => v === 'held')) lightsDone.add(l)
+    if (squares.size && [...squares.values()].every((v) => v !== 'asked')) lightsDone.add(l)
     return l.lights
   }
   /**
@@ -4035,8 +5084,9 @@ export function street(o: {
   }
   const railGap = (c: Car, n: number, ob: { x: number; z: number; long: number; wide: number; hx: number; hz: number }) => {
     const halfL = c.model.long / 2, halfW = c.model.wide / 2 + 1
-    if (Math.hypot(ob.x - c.x, ob.z - c.z) > RAIL_AHEAD + halfL + ob.long + ob.wide) return Infinity
-    const within = (k: number) => obbOverlap(rail[k].x, rail[k].z, rail[k].tx, rail[k].tz, halfL, halfW, ob.x, ob.z, ob.hx, ob.hz, ob.long, ob.wide) < 0
+    const reach = halfL + ob.long + halfW + ob.wide + 2
+    if (Math.hypot(ob.x - c.x, ob.z - c.z) > RAIL_AHEAD + reach) return Infinity
+    const within = (k: number) => Math.abs(rail[k].x - ob.x) <= reach && Math.abs(rail[k].z - ob.z) <= reach && obbOverlap(rail[k].x, rail[k].z, rail[k].tx, rail[k].tz, halfL, halfW, ob.x, ob.z, ob.hx, ob.hz, ob.long, ob.wide) < 0
     const inNow = n > 0 && within(0)
     for (let k = 1; k < n; k++) {
       if (!within(k)) continue
@@ -4053,12 +5103,12 @@ export function street(o: {
     // As many on each line near the eye as its length holds, set down out of sight once the street is filled.
     for (const l of tramLines) {
       along(l.p, l.cum, l.len / 2, P)
-      if (Math.hypot(P.x - eye[0], P.z - eye[2]) > l.len / 2 + DRIVEN) continue
+      if (Math.hypot(P.x - eye[0], P.z - eye[2]) > l.len / 2 + TRAFFIC_DRIVEN) continue
       const want = Math.max(1, Math.round(l.len / TRAM_APART)), have = trams.filter((c) => c.track === l).length
       for (let k = have, tries = 0; k < want && tries < 8; tries++) {
         const s = random() * l.len
         along(l.p, l.cum, s, P)
-        if (Math.hypot(P.x - eye[0], P.z - eye[2]) > DRIVEN || (!any && !unseen(P.x, P.z, view)) || trams.some((c) => c.track === l && Math.abs(c.s! - s) < 400)) continue
+        if (Math.hypot(P.x - eye[0], P.z - eye[2]) > TRAFFIC_DRIVEN || !hasLoadedGround(P.x, P.z) || (!any && !unseen(P.x, P.z, view)) || trams.some((c) => c.track === l && Math.abs(c.s! - s) < 400)) continue
         if (taken(P.x, P.z, P.tx, P.tz, m.long / 2 + 60, m.wide / 2, 3)) continue
         const c: Car = { id: ids++, model: m, paint: -1, kind: 'tram', seed: ids, x: P.x, y: 0, z: P.z, heading: Math.atan2(P.tz, P.tx), pitch: 0, v: TRAM_SPEED * 0.6, piece: null, shown: '', track: l, s, stuck: 0 }
         settle(c); trams.push(c); k++
@@ -4144,9 +5194,10 @@ export function street(o: {
           break
         }
       }
-      settle(c)
+      if (c.s !== prevS || c.y === 0 || !c.hasGround || changedNear(c.x, c.z)) settle(c)
       // At its line's end (a terminus, or where the squares here end) or far off, out of sight, it is taken off.
-      if (Math.hypot(c.x - eye[0], c.z - eye[2]) > DRIVEN * 1.3 || (c.s! >= l.len - 40 && unseen(c.x, c.z, view)) || (c.stuck! > 60 && unseen(c.x, c.z, view))) { hide(c); trams.splice(i, 1) }
+      const tramRetire = DEVICE === 'phone' ? TRAFFIC_DRAWN : DRIVEN * 1.3
+      if (Math.hypot(c.x - eye[0], c.z - eye[2]) > tramRetire || (c.s! >= l.len - 40 && unseen(c.x, c.z, view)) || (c.stuck! > 60 && unseen(c.x, c.z, view))) { hide(c); trams.splice(i, 1) }
     }
   }
 
@@ -4156,14 +5207,13 @@ export function street(o: {
   // ── Holes in the road ──
   /** Where blasts broke the road (cells): a hole, or rubble on it. Asked of the world itself (world_kind), not the blast. */
   const craters: { x: number; z: number; r: number }[] = []
-  const looks: { at: readonly [number, number, number]; radius: number; when: number }[] = []
+  const looks: { at: readonly [number, number, number]; radius: number; when: number; retries?: number }[] = []
   const probe = () => {
-    const now = performance.now() / 1000
     for (let n = looks.length - 1; n >= 0; n--) {
       const s = looks[n]
-      if (now < s.when) continue
+      if (simTime < s.when) continue
       looks.splice(n, 1)
-      const reach = s.radius * 1.5 + 30
+      const reach = Math.max(s.radius * 3 + 90, 180)
       const seen = new Set<Road>()
       for (let gx = Math.floor((s.at[0] - reach) / GRID); gx <= Math.floor((s.at[0] + reach) / GRID); gx++) for (let gz = Math.floor((s.at[2] - reach) / GRID); gz <= Math.floor((s.at[2] + reach) / GRID); gz++) for (const r of roadGrid.get(cell(gx, gz)) ?? []) seen.add(r)
       let bad = 0, sx = 0, sz = 0
@@ -4172,15 +5222,28 @@ export function street(o: {
         for (let lane = 0; lane < r.lanes; lane++) for (let d = 0; d <= r.len; d += 8) {
           lanePoint(r, lane, d, P)
           if (Math.hypot(P.x - s.at[0], P.z - s.at[2]) > reach) continue
-          const x = Math.round(P.x), z = Math.round(P.z), f = o.land.feet_at(x, z)
-          // The road's own top gone (and what was under it), or something fallen on it a car cannot go over.
-          const hole = !o.land.world_kind(x, f - 1, z) && (!o.land.world_kind(x, f - 2, z) || !o.land.world_kind(x, f - 3, z))
-          const heap = o.land.world_kind(x, f + 4, z) !== 0 && o.land.world_kind(x, f + 7, z) !== 0
-          if (hole || heap) { broken = true; bad++; sx += P.x; sz += P.z }
+          for (const side of [0, -9, 9]) {
+            const px = P.x - P.tz * side, pz = P.z + P.tx * side
+            const x = Math.round(px), z = Math.round(pz)
+            const g = o.land.ground_at(x, z)
+            const f = o.land.feet_at(x, z)
+            const by = bridgeSurfaceAt(r, px, pz)
+            const baseY = by > -1_000_000 ? by : (g > -25 ? g : f)
+            // The road's own top gone (and what was under it), or something fallen on it a car cannot go over.
+            const hole = !o.land.world_kind(x, f - 1, z) && (!o.land.world_kind(x, f - 2, z) || !o.land.world_kind(x, f - 3, z))
+            const heap = isSolidBuildingMat(o.land.world_kind(x, Math.floor(baseY + 8), z) & 15)
+              || (o.land.world_kind(x, Math.floor(baseY + 4), z) !== 0 && o.land.world_kind(x, Math.floor(baseY + 7), z) !== 0)
+              || (by <= -1_000_000 && g > -25 && f - g > 8)
+            if (hole || heap) { broken = true; bad++; sx += px; sz += pz }
+          }
         }
-        if (broken) r.blocked = true
+        if (broken) { r.blocked = true; blockedRoads.add(r.key) }
       }
-      if (bad) craters.push({ x: sx / bad, z: sz / bad, r: s.radius + 10 })
+      if (bad) {
+        const cx = sx / bad, cz = sz / bad
+        if (!craters.some((h) => Math.hypot(h.x - cx, h.z - cz) < 24)) craters.push({ x: cx, z: cz, r: s.radius + 10 })
+      }
+      if ((s.retries ?? 0) > 0) looks.push({ at: s.at, radius: s.radius, when: simTime + 2.0, retries: s.retries! - 1 })
       // Parked cars there settle on what is left under them.
       for (const c of parked.values()) if (!c.thing && Math.hypot(c.x - s.at[0], c.z - s.at[2]) < reach + c.model.long) settle(c, true)
     }
@@ -4191,24 +5254,24 @@ export function street(o: {
   let heard = o.shocks.length, cutsHeard = o.cuts?.length ?? 0
   const shaken = (view: View) => {
     // The cutter's cuts: the road there is looked at once the world has been changed, as a blast's is.
-    if (o.cuts) { if (o.cuts.length < cutsHeard) cutsHeard = 0; for (; cutsHeard < o.cuts.length; cutsHeard++) looks.push({ at: o.cuts[cutsHeard].at, radius: o.cuts[cutsHeard].radius, when: performance.now() / 1000 + 1 }) }
+    if (o.cuts) { if (o.cuts.length < cutsHeard) cutsHeard = 0; for (; cutsHeard < o.cuts.length; cutsHeard++) looks.push({ at: o.cuts[cutsHeard].at, radius: o.cuts[cutsHeard].radius, when: simTime + 1.0, retries: 4 }) }
     if (o.shocks.length < heard) heard = 0
     for (; heard < o.shocks.length; heard++) {
-      const s = o.shocks[heard], reach = s.radius * 3 + 40, now = performance.now() / 1000
+      const s = o.shocks[heard], reach = s.radius * 3 + 40
       // Whatever stands in the blast itself goes, whatever it is (a bus is too big to throw: it is taken off, broken);
       // of the rest, the three nearest that can be are thrown.
       const inside = (c: Car) => Math.hypot(c.x - s.at[0], c.z - s.at[2]) < s.radius + c.model.long / 2 && Math.abs(c.y - s.at[1]) < s.radius + 20
-      for (const c of [...traffic, ...parked.values()]) if (!c.thing && !c.model.motor && inside(c)) { hide(c); if (c.kind === 'traffic') { traffic.splice(traffic.indexOf(c), 1); letGo(c) } if (c.slot !== undefined) { gone.add(c.slot); parked.delete(c.slot) } }
+      for (const c of [...traffic, ...parked.values()]) if (!c.thing && !c.model.motor && inside(c)) { hide(c); if (c.kind === 'traffic') { traffic.splice(traffic.indexOf(c), 1); letGo(c) } releaseParkedSlot(c, true) }
       const candidates = [...parked.values(), ...traffic].filter((c) => !c.thing && !!c.model.motor && Math.hypot(c.x - s.at[0], c.z - s.at[2]) < reach && Math.abs(c.y - s.at[1]) < reach).sort((a, b) => Math.hypot(a.x - s.at[0], a.z - s.at[2]) - Math.hypot(b.x - s.at[0], b.z - s.at[2]))
       const near = candidates.filter((c, i) => i < 3 || inside(c))
       for (const c of near) {
         const dx = c.x - s.at[0], dz = c.z - s.at[2], d = Math.hypot(dx, dz) || 1, k = 1 - d / reach
         if (c.kind === 'traffic') { traffic.splice(traffic.indexOf(c), 1); letGo(c); c.kind = 'parked' }
-        if (c.slot !== undefined) { gone.add(c.slot); parked.delete(c.slot); c.slot = undefined }
+        releaseParkedSlot(c, true)
         pending.set(c, { inside: false, push: [(dx / d) * 160 * k, 60 + 80 * k, (dz / d) * 160 * k] })
       }
       for (const c of traffic) if (Math.hypot(c.x - s.at[0], c.z - s.at[2]) < 800) c.shaken = simTime
-      looks.push({ at: s.at, radius: s.radius, when: now + 1.5 })
+      looks.push({ at: s.at, radius: s.radius, when: simTime + 1.5, retries: 4 })
       // Where it broke the road is known once the world has been changed: looked at in a moment.
     }
     void view
@@ -4330,7 +5393,7 @@ export function street(o: {
       if (victim) { sleep(victim); sentAwayStat++; continue }
       let pendVictim: Car | null = null, oldest = Infinity
       for (const c of pending.keys()) if (c.crashed !== undefined && c.crashed < oldest) { oldest = c.crashed; pendVictim = c }
-      if (pendVictim) { pending.delete(pendVictim); hide(pendVictim); sentAwayStat++; continue }
+      if (pendVictim) { pendVictim.evicted = true; pending.delete(pendVictim); hide(pendVictim); sentAwayStat++; continue }
       return false
     }
     return true
@@ -4553,7 +5616,7 @@ export function street(o: {
         const di = depotCars.indexOf(c)
         if (di >= 0) { depotCars.splice(di, 1); c.depot = undefined; c.kind = 'parked' }
         c.rtStuck = undefined
-        if (c.slot !== undefined) { gone.add(c.slot); parked.delete(c.slot); c.slot = undefined }
+        releaseParkedSlot(c, true)
         c.crashed = now
         c.thrown = true
         const relTx = relVx - closing * nx, relTz = relVz - closing * nz
@@ -4637,10 +5700,13 @@ export function street(o: {
       if (!on) { for (const c of [...parked.values(), ...traffic, ...depotCars, ...cables, ...trams]) hide(c); hideStations(); for (const h of headsShown) { h.piece?.destroy(); h.piece = null; h.shown = '' } headsShown.clear(); return }
       begin()
       const t0 = performance.now(), eye = view.eye
+      lastFrameIngestAt = t0
+      if (activeIngest || ingestQueue.length) stepIngest(3.5)
       wanted(eye)
-      probes = filled ? 8 : 400
+      // Cap initial road clearance probes per frame so post-reset/teleport frames never stall on 400× land queries (#255).
+      probes = filled ? 8 : 48
       // Moved far at once (a jump, a portal, the checks): the traffic round the new place is there already.
-      if (lastEye && Math.hypot(eye[0] - lastEye[0], eye[2] - lastEye[2]) > 1500) { for (const c of [...traffic, ...depotCars, ...trams]) hide(c); traffic.length = 0; depotCars.length = 0; trams.length = 0; holds.clear(); filled = false }
+      if (lastEye && Math.hypot(eye[0] - lastEye[0], eye[2] - lastEye[2]) > 1500) { for (const c of [...traffic, ...depotCars, ...trams]) hide(c); traffic.length = 0; depotCars.length = 0; trams.length = 0; holds.clear(); filled = false; parkAt = -Infinity; spawnAt = -Infinity; wantedAt = -Infinity }
       lastEye = [eye[0], eye[1], eye[2]]
       let tl = performance.now()
       const lap = (n: string) => { const now = performance.now(); laps[n] = (laps[n] ?? 0) + ((now - tl) - (laps[n] ?? 0)) * 0.1; tl = now }
@@ -4670,21 +5736,22 @@ export function street(o: {
       lap('reachable')
       offer(feet)
       lap('offer')
-      for (const c of parked.values()) show(c, view)
+      const nowShow = performance.now() / 1000
+      for (const c of parked.values()) show(c, view, nowShow)
       lap('showParked')
-      for (const c of traffic) show(c, view)
+      for (const c of traffic) show(c, view, nowShow)
       lap('showTraffic')
-      for (const c of depotCars) show(c, view)
+      for (const c of depotCars) show(c, view, nowShow)
       lap('showDepot')
       showStations(view, dt)
       lap('showStation')
-      for (const c of cables) show(c, view)
+      for (const c of cables) show(c, view, nowShow)
       lap('showCables')
-      for (const c of trams) show(c, view)
+      for (const c of trams) show(c, view, nowShow)
       lap('showTrams')
-      for (const c of showcase) show(c, view)
+      for (const c of showcase) show(c, view, nowShow)
       lap('showcase')
-      for (const c of pending.keys()) show(c, view)
+      for (const c of pending.keys()) show(c, view, nowShow)
       landed(view)
       lap('showPending')
       showHeads(view, o.clock())
@@ -4692,10 +5759,13 @@ export function street(o: {
       ms += (performance.now() - t0 - ms) * 0.1
     },
     reset() {
-      for (const c of [...traffic, ...depotCars, ...parked.values(), ...cables]) hide(c)
-      for (const c of trams) hide(c)
+      for (const c of [...traffic, ...depotCars, ...parked.values(), ...cables, ...trams, ...pending.keys(), ...showcase, ...drawn]) hide(c)
+      showcase.length = 0
       hideStations()
-      for (const r of roads.values()) r.blocked = false
+      for (const h of headsShown) { h.piece?.destroy(); h.piece = null; h.shown = '' }
+      headsShown.clear()
+      for (const k of blockedRoads) { const r = roads.get(k); if (r) r.blocked = false }
+      blockedRoads.clear()
       craters.length = 0; looks.length = 0; cutsHeard = o.cuts?.length ?? 0
       crashShocks.length = 0; hornPulse = null; hornQueue.length = 0; nearMissAt.clear()
       prevRideId = 0; prevRideAt = null; rideDt = 0; rideVel[0] = 0; rideVel[1] = 0; rideVel[2] = 0
@@ -4710,10 +5780,12 @@ export function street(o: {
       if (o.land.nav_flow_clear) o.land.nav_flow_clear()
       for (const depot of depots) { depot.inGateLift = 0; depot.outGateLift = 0; depot.lastSpawn = -99; depot.arrivals = 0; depot.departures = 0 }
       crashCountStat = 0; nearMissCountStat = 0; hornResponsesStat = 0; sentAwayStat = 0; brokeStat = 0
+      for (const c of parked.values()) c.evicted = true
+      for (const c of pending.keys()) c.evicted = true
       for (const c of living) hide(c)
-      traffic.length = 0; depotCars.length = 0; trams.length = 0; parked.clear(); gone.clear(); holds.clear(); living.clear(); cables.length = 0; pending.clear(); heard = o.shocks.length
+      traffic.length = 0; depotCars.length = 0; trams.length = 0; parked.clear(); gone.clear(); takenSlots.clear(); holds.clear(); living.clear(); cables.length = 0; pending.clear(); heard = o.shocks.length
       cue?.remove(); cue = null; beside?.(); beside = null
-      rng = 0x2545f491; filled = false
+      rng = 0x2545f491; filled = false; parkAt = -Infinity; spawnAt = -Infinity; wantedAt = -Infinity
     },
     count(view, r = 1500) {
       const eye = view.eye, seen = (x: number, y: number, z: number) => {
@@ -4734,7 +5806,7 @@ export function street(o: {
         // On a crossing with lights while their way is red (not green, not its amber): what the walking signs forbid.
         crossingRed: shown.filter((p) => { const q = p as { sig?: number; cdx?: number; cdz?: number }; if (!q.sig || !within(p.at[0], p.at[2])) return false; const j = junctionOf(q.sig); return lightFor(j, q.cdx!, q.cdz!, o.clock()) === 'red' }).length,
         crossingLights: shown.filter((p) => within(p.at[0], p.at[2]) && (p as { sig?: number }).sig).length,
-        craters: craters.length, blockedRoads: [...roads.values()].filter((r) => r.blocked).length, parkedInLane: inLanes, signStops, parkedInLaneNow: [...parked.values()].filter((c) => !c.thing && inLane(c.x, c.z, c.model.wide / 2)).length,
+        craters: craters.length, blockedRoads: blockedRoads.size, parkedInLane: inLanes, signStops, parkedInLaneNow: [...parked.values()].filter((c) => !c.thing && inLane(c.x, c.z, c.model.wide / 2)).length,
         vehiclesSeen: v.filter((c) => seen(c.x, c.y + 7, c.z)).length, living: living.size,
         heads: heads.length, headsShown: [...headsShown].filter((h) => within(h.x, h.z)).length, headsLit: [...headsShown].filter((h) => within(h.x, h.z)).reduce((n: Record<string, number>, h) => { n[h.shown] = (n[h.shown] ?? 0) + 1; return n }, {}),
       }
@@ -4867,7 +5939,7 @@ export function street(o: {
           heading: Math.round(c.heading * 1000) / 1000, v: Math.round(c.v * 10) / 10,
           long: c.model.long, wide: c.model.wide,
           road: c.road?.key ?? '', lane: c.lane ?? 0, s: Math.round((c.s ?? 0) * 10) / 10,
-          wait: c.wait ?? '', stuck: Math.round((c.stuck ?? 0) * 10) / 10,
+          wait: c.wait ?? '', ...(c.waitReason ? { waitReason: c.waitReason } : {}), stuck: Math.round((c.stuck ?? 0) * 10) / 10,
           blocked: !!c.road?.blocked, living: !!c.thing,
           emergency: c.emergency,
           archetype: c.profile?.archetype,
@@ -4968,7 +6040,12 @@ export function street(o: {
       }
       return best
     },
-    get debug() { return { laps: Object.fromEntries(Object.entries(laps).map(([k, v]) => [k, Math.round(v * 100) / 100])), pending: [...pending.keys()].map((c) => ({ name: carName(c.model, c.paint), waking: !!c.waking, thing: !!c.thing })), living: living.size, wakeLag, reactive: { sentAway: sentAwayStat, broke: brokeStat, crashes: crashCountStat, nearMisses: nearMissCountStat, hornResponses: hornResponsesStat, crashLiving: activeCrashLiving() }, faces: [...faces.entries()].map(([k, v]) => `${k}:${v === 'asked' ? 'asked' : 'made'}`), asking } },
+    get debug() {
+      const tracked = new Set<Car>([...parked.values(), ...traffic, ...depotCars, ...cables, ...trams, ...pending.keys(), ...showcase, ...living])
+      let orphanedDrawn = 0
+      for (const c of drawn) if (!tracked.has(c)) orphanedDrawn++
+      return { laps: Object.fromEntries(Object.entries(laps).map(([k, v]) => [k, Math.round(v * 100) / 100])), pending: [...pending.keys()].map((c) => ({ name: carName(c.model, c.paint), waking: !!c.waking, thing: !!c.thing })), living: living.size, parked: parked.size, drawn: drawn.size, orphanedDrawn, takenSlots: takenSlots.size, heldSquares: [...squareRecords.keys()], wakeLag, reactive: { sentAway: sentAwayStat, broke: brokeStat, crashes: crashCountStat, nearMisses: nearMissCountStat, hornResponses: hornResponsesStat, crashLiving: activeCrashLiving() }, faces: [...faces.entries()].map(([k, v]) => `${k}:${v === 'asked' ? 'asked' : 'made'}`), asking }
+    },
     get red() { return shown.filter((p) => { const q = p as { sig?: number; cdx?: number; cdz?: number }; return q.sig && lightFor(junctionOf(q.sig), q.cdx!, q.cdz!, o.clock()) === 'red' }).map((p) => { const q = p as { sig?: number; cdx?: number; cdz?: number }, j = junctionOf(q.sig!); return { seed: p.seed, node: q.sig, u: Math.round(cycleAt(j, o.clock())), phase: phaseOf(j, q.cdx!, q.cdz!), axis: [j.ax, j.az].map((v) => Math.round(v * 100) / 100), dir: [q.cdx!, q.cdz!].map((v) => Math.round(v * 100) / 100), at: [Math.round(p.at[0]), Math.round(p.at[2])], jat: [Math.round(j.x), Math.round(j.z)] } }) },
     lineup(at, heading = 0, gap = 22) {
       for (const c of showcase) hide(c)
@@ -5059,6 +6136,8 @@ export function street(o: {
       emitList(cables)
     },
     get ms() { return ms + peopleMs },
+    get ingestErrors() { return ingestErrors },
+    get squares() { return squares.size },
     get ready() { return roads.size > 0 && ready.size > 0 && robotaxiModels.size === ROBOTAXI_SERVICES.length },
   }
   return self

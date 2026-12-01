@@ -14,7 +14,7 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { arg, start, still } from './kit.mjs'
+import { arg, shotBuffer, start, still } from './kit.mjs'
 
 const out = resolve(arg('out', join(tmpdir(), 'engine-autotile')))
 await mkdir(out, { recursive: true })
@@ -84,7 +84,7 @@ async function shot(page, name) {
   await page.waitForTimeout(400)
   await still(page, { sun: true })
   await page.waitForTimeout(700)
-  const png = await page.screenshot()
+  const png = await shotBuffer(page)
   await writeFile(join(out, `${name}.png`), png)
   return png.toString('base64')
 }

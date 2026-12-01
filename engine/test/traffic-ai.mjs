@@ -254,7 +254,7 @@ async function runHeadlessStreet(opts, fn) {
       bodies: () => bodies,
       feet: () => null,
       pieces: noopPieces,
-      alive: noopAlive,
+      alive: opts.alive ?? noopAlive,
       hud: noopHud,
       input: noopInput,
       onHorn: (h) => horns.push(h),
@@ -617,6 +617,292 @@ console.log('7. Multi-level viaduct vertical separation, parked-car isolation & 
     const snap = st.snapshot(325, 260, 220)
     const parkedUnder = snap.filter((c) => c.kind === 'parked' && Math.abs(c.z - 260) < 20)
     check(parkedUnder.length >= 2, `ground kerb parking beneath overhead layer=1 viaduct is preserved (parked=${parkedUnder.length})`)
+  })
+}
+
+// ── 7. Delayed Blast Rubble & Roadside Building Wall Guards ──────────────────
+console.log('7. Delayed blast rubble & lateral roadside wall guards prevent vehicle_in_solid')
+{
+  // Test A: Plaster rubble (mat 9) lands on road 100/2/3 at simTime = 3.0 s (after the initial 1.5 s blast look!).
+  let rubbleLanded = false
+  const shocksA = []
+  const inRubbleBox = (x, y, z) => x >= 900 && x <= 990 && z >= 0 && z <= 35 && y >= 40 && y <= 56
+  await runHeadlessStreet({
+    square: buildTestSquare({ r2Lanes: 2 }),
+    shocks: shocksA,
+    land: {
+      ground_at: () => 40,
+      feet_at: (x, z) => (rubbleLanded && x >= 900 && x <= 990 && z >= 0 && z <= 35 ? 56 : 41),
+      world_kind: (x, y, z) => {
+        if (rubbleLanded && inRubbleBox(x, y, z)) return 9
+        return y < 41 ? 6 : 0
+      },
+      top_at: (x, z) => (rubbleLanded && x >= 900 && x <= 990 && z >= 0 && z <= 35 ? 9 : 6),
+    },
+  }, async ({ st, view, step }) => {
+    shocksA.push({ at: [945, 41, 16.5], radius: 42, t: 1000 })
+    let solidHits = 0
+    for (let tick = 0; tick < 300; tick++) {
+      if (tick === 60) rubbleLanded = true
+      step(0.05)
+      if (rubbleLanded) {
+        const snap = st.snapshot(650, 250, 2200).filter((c) => c.kind === 'traffic' && c.v > 2)
+        for (const c of snap) {
+          const hx = Math.cos(c.heading), hz = Math.sin(c.heading)
+          const noseX = c.x + hx * (c.long * 0.45), noseZ = c.z + hz * (c.long * 0.45)
+          if (inRubbleBox(c.x, c.y + 8, c.z) || inRubbleBox(noseX, c.y + 8, noseZ)) solidHits++
+        }
+      }
+    }
+    const cnt = st.count(view, 2200)
+    check(
+      cnt.blockedRoads >= 1 && cnt.craters >= 1 && solidHits === 0,
+      `delayed mat 9 blast rubble blocked road & kept all moving vehicles clear (blockedRoads=${cnt.blockedRoads}, craters=${cnt.craters}, solidHits=${solidHits})`,
+    )
+  })
+
+  // Test B: One-lane road 100/2/3 lined with mat 9 roadside building walls (z <= -8 and z >= 32 across x in [640..1260]) and an obstruction ahead.
+  const inWall = (x, y, z) => x >= 640 && x <= 1260 && (z <= -8 || z >= 32) && y >= 40 && y <= 60
+  const stalledAlive = {
+    things: [{ id: 99, size: [44, 15, 18], state: { speed: 0 } }],
+    riding: null,
+    where: (th) => (th.id === 99 ? { at: [950, 41, 16.5], front: [1, 0, 0] } : null),
+    spawn: async () => ({ alive: false }),
+    place() {},
+    kick() {},
+    vanish() {},
+    hit() {},
+    mount() {},
+  }
+  await runHeadlessStreet({
+    square: buildTestSquare({ r2Lanes: 1 }),
+    alive: stalledAlive,
+    land: {
+      ground_at: () => 40,
+      feet_at: (x, z) => (inWall(x, 45, z) ? 60 : 41),
+      world_kind: (x, y, z) => (inWall(x, y, z) ? 9 : y < 41 ? 6 : 0),
+      top_at: (x, z) => (inWall(x, 45, z) ? 9 : 6),
+    },
+  }, async ({ st, step }) => {
+    let wallHits = 0
+    let seenOnRoad = 0
+    for (let tick = 0; tick < 250; tick++) {
+      step(0.05)
+      const snap = st.snapshot(650, 250, 2200).filter((c) => c.kind === 'traffic')
+      for (const c of snap) {
+        if (c.x >= 640 && c.x <= 1260 && c.z >= 0 && c.z <= 34) seenOnRoad++
+        if (c.v <= 2) continue
+        const hx = Math.cos(c.heading), hz = Math.sin(c.heading)
+        const rx = -hz, rz = hx
+        const hl = c.long * 0.38, hw = c.wide * 0.38
+        const pts = [
+          [c.x, c.z],
+          [c.x + hx * hl + rx * hw, c.z + hz * hl + rz * hw],
+          [c.x + hx * hl - rx * hw, c.z + hz * hl - rz * hw],
+          [c.x - hx * hl + rx * hw, c.z - hz * hl + rz * hw],
+          [c.x - hx * hl - rx * hw, c.z - hz * hl - rz * hw],
+        ]
+        for (const [px, pz] of pts) if (inWall(px, c.y + 8, pz)) wallHits++
+      }
+    }
+    check(
+      seenOnRoad > 0 && wallHits === 0,
+      `roadside mat 9 building walls blocked unsafe lateral overtake with 0 solid hits (seenOnRoad=${seenOnRoad}, wallHits=${wallHits})`,
+    )
+  })
+}
+
+// ── 8. Vallejo St Micro-Segment Overtake, Merge Deadlock & Unbypassable Obstruction (#255) ──
+console.log('8. Micro-segment overtake continuity, 2->1 merge deadlock, and unbypassable obstruction queue (#255)')
+{
+  const recMod = await import('../page/recorder.ts')
+  const VALID_WAIT_EXCLUSIONS = new Set(['lights', 'stop sign', 'bus stop', 'blast', 'person', 'queue'])
+  const isStuckAnomaly = (a) =>
+    typeof recMod.isVehicleStuckAnomaly === 'function'
+      ? recMod.isVehicleStuckAnomaly(a)
+      : a.kind === 'traffic' && a.stuck > 12 && !a.blocked && !VALID_WAIT_EXCLUSIONS.has(a.wait)
+
+  // Exact Vallejo St (way 28805008, including the 17.3-cell micro-segment 28805008/10963734010/12280846526)
+  // and Grant Ave (65299313) geometry from engine/sf/pilot-life/551.7_4183.5.json in a closed circulation loop.
+  function buildVallejoGrantSquare() {
+    return {
+      walk: [], park: [], rail: [], heads: [],
+      roads: [
+        [28805008, 65299307, 65299310, 1, 19, [28805008, 10963734010], 0, 522548, 663339, 522191, 663397],
+        [28805008, 65299310, 10963734010, 1, 19, [28805008, 12280846526], 0, 522191, 663397, 521948, 663437],
+        [28805008, 10963734010, 12280846526, 1, 19, [28805008, 65299313], 0, 521948, 663437, 521931, 663440],
+        [28805008, 12280846526, 65299313, 1, 19, [517260068, 12280846527, 1020512097, 12280846524], 1, 521931, 663440, 521860, 663451],
+        [28808425, 4019576772, 10963734011, 1, 19, [28808425, 12280846525], 0, 521912, 663763, 521877, 663556],
+        [28808425, 10963734011, 12280846525, 1, 19, [28808425, 65299313], 0, 521877, 663556, 521876, 663542],
+        [28808425, 12280846525, 65299313, 1, 19, [517260068, 12280846527, 1020512097, 12280846524], 1, 521876, 663542, 521860, 663451],
+        [517260068, 65299313, 12280846527, 1, 19, [9901, 991], 0, 521860, 663451, 521846, 663365],
+        [1020512097, 65299313, 12280846524, 1, 18, [9902, 992], 0, 521860, 663451, 521809, 663459],
+        [1020512097, 12280846524, 65299313, 1, 18, [517260068, 12280846527], 1, 521809, 663459, 521860, 663451],
+        [9901, 12280846527, 991, 2, 0x31, [9903, 993], 0, 521846, 663365, 521846, 662600],
+        [9903, 991, 993, 2, 0x31, [9904, 65299307], 0, 521846, 662600, 522800, 662600],
+        [9904, 993, 65299307, 2, 0x31, [28805008, 65299310], 0, 522800, 662600, 522548, 663339],
+        [9902, 12280846524, 992, 2, 0x31, [9905, 994], 0, 521809, 663459, 521400, 663459],
+        [9905, 992, 994, 2, 0x31, [9906, 4019576772], 0, 521400, 663459, 521400, 664000],
+        [9906, 994, 4019576772, 2, 0x31, [28808425, 10963734011], 0, 521400, 664000, 521912, 663763],
+      ],
+      roadTags: {},
+    }
+  }
+
+  async function runVallejoGrant({ livingThings = [], rain = 0 }, fn) {
+    const origFetch = globalThis.fetch
+    const origWorker = globalThis.Worker
+    const origMatchMedia = globalThis.matchMedia
+    const origDocument = globalThis.document
+    const saloon = createMockCarModel('saloon', 'car', 44, 18, 15)
+    const suv = createMockCarModel('suv', 'car', 48, 20, 17)
+    const sq = buildVallejoGrantSquare()
+    globalThis.Worker = class { postMessage() {} terminate() {} }
+    globalThis.matchMedia = () => ({ matches: false })
+    globalThis.document = { documentElement: { classList: { contains: () => false }, dataset: {} } }
+    globalThis.fetch = async (url) => {
+      const s = String(url)
+      if (s.endsWith('life/index.json')) return new Response(JSON.stringify({ life: { '552.1_4183.6': { path: 'sq.json' } } }), { status: 200 })
+      if (s.endsWith('life/sq.json')) return new Response(JSON.stringify(sq), { status: 200 })
+      if (s.endsWith('cars/index.json')) return new Response(JSON.stringify({ cars: [{ id: 'saloon', kind: 'car' }, { id: 'suv', kind: 'car' }] }), { status: 200 })
+      if (s.endsWith('cars/saloon.json')) return new Response(JSON.stringify(saloon), { status: 200 })
+      if (s.endsWith('cars/suv.json')) return new Response(JSON.stringify(suv), { status: 200 })
+      return new Response('{}', { status: 404 })
+    }
+    let clockSec = 100
+    const noopPieces = {
+      add: () => ({ pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { low: [0, 0, 0], com: [0, 0, 0], size: [1, 1, 1], faces: new Uint32Array(0), cells: 0 }, destroy() {} }),
+      refit() {},
+    }
+    const alive = {
+      things: livingThings, riding: null,
+      where: (th) => ({ at: th.at, front: th.front }),
+      spawn: async () => ({ alive: false }), place() {}, kick() {}, vanish() {}, hit() {}, mount() {},
+    }
+    try {
+      const st = street({
+        life: new URL('http://local/life/'), cars: new URL('http://local/cars/'),
+        land: { ground_at: () => 280, feet_at: () => 281, world_kind: (_x, y) => (y < 281 ? 6 : 0), top_at: () => 6 },
+        hour: () => 13, rain: () => rain, clock: () => clockSec, shocks: [], bodies: () => [], feet: () => null,
+        pieces: noopPieces, alive,
+        hud: { cue: () => ({ remove() {} }), notice() {} },
+        input: { held: () => false, always: () => () => {}, push: () => () => {} },
+      })
+      const view = { eye: [521770, 300, 663537], forward: [0.95, 0, -0.3], right: [0.3, 0, 0.95], up: [0, 1, 0], tanHalf: 0.9 }
+      for (let i = 0; i < 4; i++) { st.frame(0.05, view); await new Promise((r) => setTimeout(r, 20)) }
+      const step = (dt = 0.05) => { clockSec += dt; st.frame(dt, view) }
+      await fn({ st, step })
+    } finally {
+      globalThis.fetch = origFetch; globalThis.Worker = origWorker
+      globalThis.matchMedia = origMatchMedia; globalThis.document = origDocument
+    }
+  }
+
+  // Test 8A: Stopped living/player vehicle just past the 17.3-cell micro-segment 28805008/10963734010/12280846526.
+  // Overtaking cars must carry their overtake cleanly across the segment boundary without locking up or double-counting stuck.
+  await runVallejoGrant({
+    livingThings: [{ id: 873, size: [46, 15, 20], state: { speed: 0 }, at: [521910, 281, 663443], front: [0.985, 0, -0.174] }],
+  }, async ({ st, step }) => {
+    const stuckEvents = []
+    let passedJunction = 0
+    const seenExit = new Set()
+    let maxStuckRate = 0
+    const prevStuckById = new Map()
+    for (let tick = 0; tick < 1600; tick++) { // 80 s
+      step(0.05)
+      if (tick % 10 === 0) { // every 0.5 s
+        const snap = st.snapshot(521945, 663460, 2500).filter((c) => c.kind === 'traffic')
+        for (const a of snap) {
+          if (a.road === '517260068/65299313/12280846527' || a.road === '1020512097/65299313/12280846524') {
+            if (!seenExit.has(a.id)) { seenExit.add(a.id); passedJunction++ }
+          }
+          const prev = prevStuckById.get(a.id)
+          if (prev !== undefined && a.stuck > prev) {
+            const rate = (a.stuck - prev) / 0.5
+            if (rate > maxStuckRate) maxStuckRate = rate
+          }
+          prevStuckById.set(a.id, a.stuck)
+          if (isStuckAnomaly(a)) stuckEvents.push({ tick, id: a.id, road: a.road, s: a.s, stuck: a.stuck, wait: a.wait })
+        }
+      }
+    }
+    const first = stuckEvents[0]
+    check(
+      passedJunction >= 3 && stuckEvents.length === 0 && maxStuckRate <= 1.25,
+      `stopped living car ahead of 17-cell Vallejo St micro-segment overtaken with 0 vehicle_stuck & 1x stuck timer (exited=${passedJunction}, stuckAnoms=${stuckEvents.length}, maxStuckRate=${maxStuckRate.toFixed(2)}x${first ? `, first=${first.road} s=${first.s} stuck=${first.stuck}s wait=${first.wait}` : ''})`,
+    )
+  })
+
+  // Test 8B: Free-flow Vallejo St + 2-lane->1-lane merge (9904 -> 28805008) must raise 0 vehicle_stuck over 100 s.
+  await runVallejoGrant({ livingThings: [] }, async ({ st, step }) => {
+    const stuckEvents = []
+    let maxTraffic = 0
+    for (let tick = 0; tick < 2000; tick++) { // 100 s
+      step(0.05)
+      if (tick % 10 === 0) {
+        const snap = st.snapshot(521945, 663460, 2500).filter((c) => c.kind === 'traffic')
+        if (snap.length > maxTraffic) maxTraffic = snap.length
+        for (const a of snap) {
+          if (isStuckAnomaly(a)) stuckEvents.push({ tick, id: a.id, road: a.road, s: a.s, stuck: a.stuck, wait: a.wait })
+        }
+      }
+    }
+    const first = stuckEvents[0]
+    check(
+      maxTraffic >= 6 && stuckEvents.length === 0,
+      `free-flow Vallejo St & 2->1 merge raises 0 vehicle_stuck over 100s (peakTraffic=${maxTraffic}, stuckAnoms=${stuckEvents.length}${first ? `, first=${first.road} s=${first.s} stuck=${first.stuck}s wait=${first.wait}` : ''})`,
+    )
+  })
+
+  // Test 8C: Unbypassable stopped living/player vehicle in a narrow walled 1-lane street.
+  // Traffic must stop safely (0 wall hits), tag `waitReason: 'obstruction-no-bypass'` so the detector does not
+  // false-alarm at 12 s, while the detector still catches a jam that exceeds the long ceiling (45 s).
+  const inWall = (x, y, z) => x >= 640 && x <= 1260 && (z <= -8 || z >= 32) && y >= 40 && y <= 60
+  const walledAlive = {
+    things: [{ id: 99, size: [44, 15, 18], state: { speed: 0 } }],
+    riding: null,
+    where: (th) => (th.id === 99 ? { at: [950, 41, 16.5], front: [1, 0, 0] } : null),
+    spawn: async () => ({ alive: false }),
+    place() {}, kick() {}, vanish() {}, hit() {}, mount() {},
+  }
+  await runHeadlessStreet({
+    square: buildTestSquare({ r2Lanes: 1 }),
+    alive: walledAlive,
+    land: {
+      ground_at: () => 40,
+      feet_at: (x, z) => (inWall(x, 45, z) ? 60 : 41),
+      world_kind: (x, y, z) => (inWall(x, y, z) ? 9 : y < 41 ? 6 : 0),
+      top_at: (x, z) => (inWall(x, 45, z) ? 9 : 6),
+    },
+  }, async ({ st, step }) => {
+    const stuckEvents = []
+    let sawNoBypass = 0
+    for (let tick = 0; tick < 500; tick++) { // 25 s (well past 12 s threshold)
+      step(0.05)
+      if (tick % 10 === 0) {
+        const snap = st.snapshot(650, 250, 2200).filter((c) => c.kind === 'traffic')
+        for (const a of snap) {
+          if (a.waitReason === 'obstruction-no-bypass') sawNoBypass++
+          if (isStuckAnomaly(a)) stuckEvents.push({ tick, id: a.id, road: a.road, stuck: a.stuck, wait: a.wait, waitReason: a.waitReason })
+        }
+      }
+    }
+    const ceilingCatches = isStuckAnomaly({
+      id: 1, kind: 'traffic', model: 'car', name: 'blue saloon',
+      x: 900, y: 41, z: 16.5, heading: 0, v: 0, long: 44, wide: 18,
+      road: '100/2/3', lane: 0, s: 300, wait: 'vehicle', waitReason: 'obstruction-no-bypass',
+      stuck: 46, blocked: false, living: false,
+    })
+    const realStallCatches = isStuckAnomaly({
+      id: 2, kind: 'traffic', model: 'car', name: 'blue saloon',
+      x: 900, y: 41, z: 16.5, heading: 0, v: 0, long: 44, wide: 18,
+      road: '100/2/3', lane: 0, s: 300, wait: 'car',
+      stuck: 12.5, blocked: false, living: false,
+    })
+    check(
+      sawNoBypass > 0 && stuckEvents.length === 0 && ceilingCatches && realStallCatches,
+      `narrow walled 1-lane street behind stopped living car tags obstruction-no-bypass with 0 false vehicle_stuck over 25s while 45s ceiling & normal 12s stalls still fire (noBypassSamples=${sawNoBypass}, stuckAnoms=${stuckEvents.length}, ceiling=${ceilingCatches}, realStall=${realStallCatches})`,
+    )
   })
 }
 

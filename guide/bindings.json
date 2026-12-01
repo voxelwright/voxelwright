@@ -143,6 +143,10 @@
     "AGENTS.md": "lines:^- Look before you score|^reference. A listed defect",
     "engine/kit/tools/physical-specimens.mjs": "lines:^const pageOptions|^async function specimens"
   },
+  ".agents/skills/webkit-footprint/SKILL.md": {
+    "engine/test/webkit/host.swift": "file",
+    "engine/test/webkit-footprint.mjs": "lines:^export const (LIMIT_MB|BUDGET_MB)|^const GUARD_MINUTES"
+  },
   ".agents/skills/village-home-stack/SKILL.md": {
     "home/package.json": [
       "dependencies.three",
@@ -513,7 +517,9 @@
     "engine/page/wand.ts": "lines:^buildPreview\\?:",
     "engine/page/smoke-grid.ts": "lines:^(exportBitmask|rayInterval)\\(",
     "engine/page/froxel-fog.ts": "lines:^fn cs_discontinuity|^let silhouette",
-    "engine/page/volumetric-clouds.ts": "lines:^fn (cs_cloud_occupancy|cloudOccupiedInterval)"
+    "engine/page/volumetric-clouds.ts": "lines:^fn (cs_cloud_occupancy|cloudOccupiedInterval)",
+    "engine/probe/gpu.ts": "lines:^export function (attachGpuLedger|estimateTextureBytes)|^export interface GpuLedger",
+    "engine/page/recorder.ts": "lines:^export const CRASH_"
   },
   "guide/engine-plugins.md": {
     "engine/rules/run.mjs": "lines:^export const (RULES_MOST|SOURCE_MOST)|^const (START_MOST|STRIKES|WAITING_MOST)",

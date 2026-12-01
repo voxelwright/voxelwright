@@ -3,11 +3,11 @@
 // and 34 at the bottom upright; 59 at each side and 21 at the bottom on its side), set through Chrome's own override so
 // `env()` is what a phone has. Chrome with WebGPU; one GPU is shared, so it waits its turn.
 //
-//   node test/sf-hud.mjs [--no-build] [--dist dist-sf] [--modes default,context,quiet,classic] [--sizes wide,phone,side]
+//   node test/sf-hud.mjs [--no-build] [--dist dist-sf] [--modes default,context,quiet] [--sizes wide,phone,side]
 //                        [--shots ~/.village/engine/sf/hud-default] [--reduced]
 //
-// `default` is the page with no switch, which has the wheel; `wheel` is the same asked for by name. `classic` is the
-// realm's controls as they were before the wheel (`?hud=classic`).
+// `default` is the page with no switch, which has the wheel; `wheel` is the same asked for by name. The old `?hud=classic`
+// is gone (#255: nobody kept it up, and its keys lay on one another): the page asked for it has the wheel, and that is checked.
 //
 // For each, it goes onto the roof (the host's `explore`) and takes a picture standing, choosing a tool, falling, under
 // the canopy and, on a phone, with a thumb down on the body and in the corner. At each it measures:
@@ -18,7 +18,6 @@
 // By touch it also fails where a thumb's key is larger than the touch guidance asks (game-hud rule 16), where the wheel's
 // pie is not whole and in the middle of the safe area or shows the tool twice, and where the body is
 // so placed that the stick has no room where the left thumb rests.
-// The realm's old controls (`classic`) are measured and said, not failed: they are what the owner asked to change.
 // With the wheel (#75) it also fails where the first view's keys are not slim voxel keys, where the Settings panel is not
 // in its sections or any two of its controls meet (in the first view and in play), where the gameplay HUD has a Back key
 // of its own or the driving keys a Seat key, and where the Make bar opened does not go away again (its × key, a press on
@@ -26,16 +25,20 @@
 // Street life is switched off for it (`engine.street.enabled`, kept off as the first view is left): a car that stops
 // beside the body offers E to take it over the body, and took the E that opens the wheel.
 // A picture with the boxes drawn on (red the body, green what is over the picture) is kept beside each, in `boxes/`.
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
-import { arg, CHROME, has, here, turn } from './kit.mjs'
+import { arg, CHROME, has, here, quiet, realmShot } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
+import { watch } from './gpu-watch.mjs'
 
-const dist = join(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'hud-default'))
-const modes = arg('modes', 'default,context,quiet,classic').split(','), sizes = arg('sizes', 'wide,phone,side').split(',')
+const ALPHA_JS = readFileSync(join(here, '..', 'deploy', 'alpha.js'), 'utf8')
+const ALPHA_SIGN = readFileSync(join(here, '..', 'deploy', 'alpha-sign.webp'))
+
+const dist = resolve(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'hud-default'))
+const modes = arg('modes', 'default,context,quiet').split(','), sizes = arg('sizes', 'wide,phone,side').split(',')
 // (`--ride-only`: only standing and riding, for a quick look at the keys of a thing ridden.)
 const rideOnly = has('ride-only')
 const SAFES = { wide: { top: 0, bottom: 0, left: 0, right: 0 }, phone: { top: 59, bottom: 34, left: 0, right: 0 }, side: { top: 0, bottom: 21, left: 59, right: 59 } }
@@ -48,9 +51,22 @@ if (!has('no-build')) {
 }
 mkdirSync(join(shots, 'boxes'), { recursive: true })
 const site = await plain(dist, '127.0.0.1', 0)
-const back = await turn()
-for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { back(); process.exit(1) })
-const browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
+const back = await quiet()
+let browser = null, released = false
+const release = () => { if (!released) { released = true; back() } }
+const closeBrowser = async () => {
+  const b = browser
+  browser = null
+  if (!b) return
+  let closed = false
+  await Promise.race([
+    b.close().then(() => { closed = true }).catch(() => { closed = true }),
+    new Promise((r) => setTimeout(r, 5000)),
+  ])
+  if (!closed) { try { b.process()?.kill('SIGKILL') } catch {} }
+  await new Promise((r) => setTimeout(r, 3000))
+}
+for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { release(); site.stop(); try { browser?.process()?.kill('SIGKILL') } catch {}; process.exit(1) })
 // (`--reduced`: the same where less motion is wanted, and the pictures named so.)
 const reduced = has('reduced'), less = reduced ? { reducedMotion: 'reduce' } : {}
 const SIZES = { wide: { viewport: { width: 1280, height: 720 }, ...less }, phone: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true, ...less }, side: { viewport: { width: 844, height: 390 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true, ...less } }
@@ -72,10 +88,65 @@ const panelLaid = (page) => page.evaluate(() => {
 })
 /** Whether a kit control is built in the slim look: its look, its voxels drawn, and its low cap (3 courses, SPEC). */
 const slimKey = (page, sel) => page.evaluate((sel) => { const el = document.querySelector(sel); if (!el) return null; const cs = getComputedStyle(el), cv = el.querySelector(':scope > .vx-canvas'); return { look: cs.getPropertyValue('--vx-look').trim(), live: el.hasAttribute('data-vx-live') && !!cv?.checkVisibility(), faceZ: Number(el.style.getPropertyValue('--vx-face-z')) } }, sel)
+/** The Settings panel's banks of keys (toggle groups): which caps have voxels standing above their face (raised ends),
+ *  which banks' words are out of line (each legend's offset from its own seat, the chosen against the rest, > 1 px),
+ *  how many rows the graphics take, and which words spill out of their seat. */
+const panelBanks = (page) => page.evaluate(async () => {
+  const sheet = document.querySelector('link[href*="kit/voxelmorphism.css"]')?.href
+  const kit = sheet ? await import(sheet.replace('voxelmorphism.css', 'src/index.js')).catch(() => null) : null
+  const groups = [...document.querySelectorAll('#realm .sky .vx-toggle-group[role="radiogroup"]')].filter((g) => g.checkVisibility())
+  if (!groups.length) return null
+  const ears = [], offLine = [], spill = []
+  for (const g of groups) {
+    const name = g.getAttribute('aria-label'), seats = [...g.querySelectorAll(':scope > label')]
+    const l = kit?.live(g)
+    if (l?.model) seats.forEach((_, i) => {
+      const cap = l.model.byName['cap' + i]
+      if (!cap?.count) return
+      let lo = Infinity, hi = -Infinity
+      for (let j = 0; j < cap.count; j++) { const z = cap.rest[j * 3 + 2]; lo = Math.min(lo, z); hi = Math.max(hi, z) }
+      // (A cap is the look's well deep and its travel high: anything above that stands up out of its face.)
+      if (hi - lo > l.look.well + l.look.travel - 1 + 0.25) ears.push(`${name}/${seats[i].textContent.trim()}`)
+    })
+    const at = seats.map((seat) => { const w = seat.querySelector('.vx-label') ?? seat, r = w.getBoundingClientRect(), sr = seat.getBoundingClientRect(); return { y: r.top - sr.top, x: r.left - sr.left - (sr.width - r.width) / 2, inside: r.left >= sr.left - 0.5 && r.right <= sr.right + 0.5, on: !!seat.querySelector('input:checked') } })
+    const ys = at.map((a) => a.y)
+    if (Math.max(...ys) - Math.min(...ys) > 1) offLine.push(`${name}: ${ys.map((y) => y.toFixed(1)).join('/')}`)
+    seats.forEach((seat, i) => { if (!at[i].inside) spill.push(`${name}/${seat.textContent.trim()}`) })
+  }
+  const gfx = document.querySelector('#realm .sky .graphics')
+  const gfxRows = gfx ? new Set([...gfx.querySelectorAll(':scope > label')].map((s) => Math.round(s.getBoundingClientRect().top))).size : 0
+  return { banks: groups.length, kit: !!kit, ears, offLine, gfxRows, spill }
+})
 /** The first view, before going in (default only): its keys in the slim look, and its Settings panel in sections with no control on another. */
-const firstView = async (page, phone) => {
+const firstView = async (page, phone, safe) => {
   await page.waitForFunction(() => document.querySelector('#realm .fold')?.hasAttribute('data-vx-live'), null, { timeout: 30_000 }).catch(() => {})
   await page.waitForTimeout(800)
+  // Early-alpha notice (#16): inject deploy/alpha.js on mobile and verify it shows cleanly on the first view,
+  // stays within safe-area insets, clears the Settings gear and mobile thumb-key zones, and hides in active play.
+  if (phone) {
+    await page.evaluate(() => { try { localStorage.removeItem('zahynailo-alpha-notice') } catch {} })
+    // The notice's sign is placed by assembly, so the engine's own server has none: serve it, to measure the whole card.
+    await page.route('**/alpha-sign.webp', (route) => route.fulfill({ contentType: 'image/webp', body: ALPHA_SIGN }))
+    await page.addScriptTag({ content: ALPHA_JS })
+    await page.waitForSelector('#alpha-notice', { timeout: 5000 }).catch(() => {})
+    await page.waitForFunction(() => document.querySelector('#alpha-notice img')?.complete, null, { timeout: 5000 }).catch(() => {})
+    await page.waitForTimeout(250)
+    const notice = await page.evaluate((safe) => {
+      const el = document.querySelector('#alpha-notice'), fold = document.querySelector('#realm .fold')
+      if (!el) return null
+      const r = el.getBoundingClientRect(), fr = fold?.getBoundingClientRect()
+      const vw = innerWidth, vh = innerHeight
+      const shown = !el.hidden && el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+      const inSafe = r.left >= safe.left - 0.5 && r.right <= vw - safe.right + 0.5 && r.top >= safe.top - 0.5 && r.bottom <= vh - safe.bottom + 0.5
+      const hitsFold = !!fr && r.left < fr.right - 0.5 && r.right > fr.left + 0.5 && r.top < fr.bottom - 0.5 && r.bottom > fr.top + 0.5
+      // Bottom mobile thumb-key zones: portrait right column reaches ~260 px above safe bottom; landscape 2x2 reaches ~140 px.
+      const thumbTop = vh - safe.bottom - (vh > vw ? 260 : 140)
+      const clearOfThumbZone = r.bottom <= thumbTop + 0.5
+      const sign = el.querySelector('img')?.naturalWidth > 0
+      return { sign, shown, inSafe, hitsFold, clearOfThumbZone, rect: [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)], thumbTop: Math.round(thumbTop) }
+    }, safe)
+    check(!!notice && notice.sign && notice.shown && notice.inSafe && !notice.hitsFold && notice.clearOfThumbZone, `first view (#16): #alpha-notice is visible with its sign, within safe-area insets, and clear of Settings and mobile thumb-key zones (${JSON.stringify(notice)})`)
+  }
   const hudNoise = await page.evaluate(() => ({ credits: !!document.querySelector('#first .credits'), mlyCorner: !!document.querySelector('#first .corner a[href*="mapillary"]'), mlyMap: !!document.querySelector('#minimap .mm-mly') }))
   check(!hudNoise.credits && !hudNoise.mlyCorner && !hudNoise.mlyMap, `first view: no Credits button or Mapillary icon in HUD (${JSON.stringify(hudNoise)})`)
   for (const [what, sel] of [['the settings key', '#realm .fold']]) {
@@ -89,28 +160,51 @@ const firstView = async (page, phone) => {
   check(laid.parts.slice(0, 2).join() === 'world,gfx' && laid.parts.includes('acts') && laid.meet.length === 0 && laid.out.length === 0, `first view: the Settings panel is in its sections (${laid.parts.join(', ')}), ${laid.controls} controls, none on another${laid.meet.length ? `: ${laid.meet.join('; ')}` : ''}${laid.out.length ? `, outside: ${laid.out.join(', ')}` : ''}`)
   const panel = await slimKey(page, '#realm .sky')
   check(panel?.look === 'slim' && panel.live && panel.faceZ > 0 && panel.faceZ <= 4, `first view: the Settings panel is built in the slim look, a low enclosure (${JSON.stringify(panel)})`)
-  await page.screenshot({ path: join(shots, `default-first-sky-${NAMED[phone ? (page.viewportSize().width > page.viewportSize().height ? 'side' : 'phone') : 'wide']}.png`) })
+  if (phone) {
+    const noticeBehindSky = await page.evaluate(() => !document.querySelector('#alpha-notice')?.checkVisibility({ visibilityProperty: true, opacityProperty: true }))
+    check(noticeBehindSky, 'first view (#16): #alpha-notice steps aside while the Settings panel is open')
+  }
+  await realmShot(page, join(shots, `default-first-sky-${NAMED[phone ? (page.viewportSize().width > page.viewportSize().height ? 'side' : 'phone') : 'wide']}.png`))
+  // The panel's banks of keys (#255): no raised ends on the slim caps (they read as dark brackets), the chosen key's words
+  // in line with the others' (it is lit, not latched down), and Low, Medium and High in one row with their words inside.
+  const banks = await panelBanks(page)
+  check(!!banks && banks.kit && banks.ears.length === 0 && banks.offLine.length === 0 && banks.gfxRows === 1 && banks.spill.length === 0, `first view: the Settings panel's keys have no raised ends, their words in one line, Graphics in one row (${JSON.stringify(banks)})`)
   // Open Credits from Settings: Mapillary lives inside Credits and nothing overflows the card box.
   const cr = await page.evaluate(() => { const b = document.querySelector('#realm .sky .sky-credits-link')?.getBoundingClientRect(); return b && b.width ? [b.left + b.width / 2, b.top + b.height / 2] : null })
   check(!!cr, 'first view: Credits button is inside Settings')
   if (cr) {
     if (phone) await page.touchscreen.tap(cr[0], cr[1]); else await page.mouse.click(cr[0], cr[1])
     await page.waitForTimeout(400)
-    const card = await page.evaluate(() => {
+    const card = await page.evaluate((safe) => {
       const pop = document.querySelector('#first-credits')
       if (!pop || !pop.matches(':popover-open')) return null
       const scroll = pop.querySelector('.credits-scroll')
-      if (scroll) scroll.scrollTop = scroll.scrollHeight
       const pr = pop.getBoundingClientRect()
+      // (#255: the whole list in sight with nothing scrolled, inside the safe area, and the Settings panel not behind it.)
+      const whole = !!scroll && scroll.scrollHeight <= scroll.clientHeight + 1 && scroll.scrollTop === 0
+      const inSafe = pr.left >= safe.left - 0.5 && pr.right <= innerWidth - safe.right + 0.5 && pr.top >= safe.top - 0.5 && pr.bottom <= innerHeight - safe.bottom + 0.5
+      const panelBehind = !!document.querySelector('#realm .sky')?.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+      const lines = [...pop.querySelectorAll('.credits-scroll li')].map((li) => ({ text: li.textContent.trim(), link: li.querySelector('a[href^="https://"]')?.href ?? null }))
       const overflow = [...pop.querySelectorAll(':scope > :not(.vx-canvas)')].filter((el) => {
         const er = el.getBoundingClientRect()
         return er.width > 0 && (er.left < pr.left - 1 || er.right > pr.right + 1 || er.top < pr.top - 1 || er.bottom > pr.bottom + 1)
       }).map((el) => el.className || el.tagName)
       const mly = pop.querySelector('a[href*="mapillary.com"]')
-      return { overflow, popoverOverflow: getComputedStyle(pop).overflow, inView: pr.top >= 0 && pr.bottom <= innerHeight + 1, hasMapillaryLink: !!mly && !mly.hidden, text: pop.innerText }
-    })
-    await page.screenshot({ path: join(shots, `default-first-credits-${NAMED[phone ? (page.viewportSize().width > page.viewportSize().height ? 'side' : 'phone') : 'wide']}.png`) })
+      return { overflow, popoverOverflow: getComputedStyle(pop).overflow, inView: pr.top >= 0 && pr.bottom <= innerHeight + 1, hasMapillaryLink: !!mly && !mly.hidden, whole, inSafe, panelBehind, lines }
+    }, safe)
+    await realmShot(page, join(shots, `default-first-credits-${NAMED[phone ? (page.viewportSize().width > page.viewportSize().height ? 'side' : 'phone') : 'wide']}.png`))
     check(!!card && card.overflow.length === 0 && card.popoverOverflow === 'visible' && card.inView && card.hasMapillaryLink, `first view: Credits card stays inside its box with Mapillary inside (${JSON.stringify(card && { overflow: card.overflow, popoverOverflow: card.popoverOverflow, inView: card.inView, hasMapillaryLink: card.hasMapillaryLink })})`)
+    // The credits (#255): one source to a line, each with its licence and a link, every source the build uses, none cut
+    // in two (a line that starts with "(" or a bare address), none said twice; whole on the screen with the panel away.
+    if (card) {
+      const lines = card.lines, says = (who, licence) => lines.some((l) => l.text.includes(who) && l.text.includes(licence) && l.link)
+      const want = [['OpenStreetMap', 'ODbL'], ['Overture Maps', 'ODbL'], ['DataSF', 'PDDL'], ['Mapterhorn', ''], ['3DEP', 'public domain'], ['Mapillary', 'CC BY-SA 4.0'], ['Frank Schulenburg', 'CC BY-SA 4.0']]
+      const missing = want.filter(([who, licence]) => !says(who, licence)).map(([who]) => who)
+      const cut = lines.filter((l) => /^(\(|https?:)/i.test(l.text)).map((l) => l.text)
+      const twice = lines.filter((l, i) => lines.findIndex((m) => m.text.toLowerCase() === l.text.toLowerCase()) !== i).map((l) => l.text)
+      check(!missing.length && !cut.length && !twice.length, `first view: the credits name every source once, a line each with its licence and link (${lines.length} lines${missing.length ? `, missing: ${missing.join(', ')}` : ''}${cut.length ? `, cut: ${cut.join(' | ')}` : ''}${twice.length ? `, twice: ${twice.join(' | ')}` : ''})`)
+      check(card.whole && card.inSafe && !card.panelBehind, `first view: the credits are whole on the screen, nothing scrolled off, with the Settings panel away (${JSON.stringify({ whole: card.whole, inSafe: card.inSafe, panelBehind: card.panelBehind })})`)
+    }
     await page.keyboard.press('Escape')
     await page.waitForTimeout(300)
   }
@@ -147,9 +241,20 @@ const measure = (page, safe) => page.evaluate((safe) => {
   const meets = (a, b) => a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5
   const over = seen.filter((s) => parts.some((p) => meets(s, p)))
   const unsafe = seen.filter((s) => s.top < safe.top - 0.5 || s.bottom > vh - safe.bottom + 0.5 || s.left < safe.left - 0.5 || s.right > vw - safe.right + 0.5)
-  // Controls against each other, by their visible bounds (including voxel overhang only where a voxel canvas is drawn).
-  const solid = (el) => { const b = el.getBoundingClientRect(), cs = getComputedStyle(el), vx = parseFloat(cs.getPropertyValue('--vx')) || 4, cv = el.hasAttribute('data-vx-live') ? el.querySelector(':scope > .vx-canvas') : null, live = !!cv && cv.checkVisibility({ visibilityProperty: true, opacityProperty: true }), lift = live ? (parseFloat(cs.getPropertyValue('--vx-face-z')) || 0) * 0.5 * vx : 0; return { left: b.left - lift, top: b.top - lift, right: b.right, bottom: b.bottom } }
-  const controls = [...document.querySelectorAll('#realm .cue.on, #realm .act :is(.use, .up, .down, .walks, .toolkey), #realm .held, #realm .fold, #realm .sky, #realm .egg-line, #realm .lobbies, #first .credits, #first .corner a, #realm .wheel .slot, [data-panel="wand-take"] button, [data-panel="living"] button, [data-panel="living"] .vx-recess, [data-panel="drive-hud"], [data-panel="radio-yt"], #card, #where, #minimap, #ask-row')].filter((el) => !el.closest('[hidden]') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && el.getBoundingClientRect().width > 2)
+  // Controls against each other, by their visible bounds (including voxel overhang only where a voxel canvas is drawn, and #minimap's .mm-ov compass pip overlay).
+  const solid = (el) => {
+    const b = el.getBoundingClientRect(), cs = getComputedStyle(el), vx = parseFloat(cs.getPropertyValue('--vx')) || 4, cv = el.hasAttribute('data-vx-live') ? el.querySelector(':scope > .vx-canvas') : null, live = !!cv && cv.checkVisibility({ visibilityProperty: true, opacityProperty: true }), lift = live ? (parseFloat(cs.getPropertyValue('--vx-face-z')) || 0) * 0.5 * vx : 0
+    let box = { left: b.left - lift, top: b.top - lift, right: b.right, bottom: b.bottom }
+    if (el.id === 'minimap') {
+      const ov = el.querySelector('.mm-ov')
+      if (ov && ov.checkVisibility({ visibilityProperty: true, opacityProperty: true })) {
+        const o = ov.getBoundingClientRect()
+        box = { left: Math.min(box.left, o.left), top: Math.min(box.top, o.top), right: Math.max(box.right, o.right), bottom: Math.max(box.bottom, o.bottom) }
+      }
+    }
+    return box
+  }
+  const controls = [...document.querySelectorAll('#realm .cue.on, #realm .act :is(.use, .up, .down, .walks, .toolkey), #realm .held, #realm .tools, #realm .fold, #realm .sky, #realm .egg-line, #realm .lobbies, #first .credits, #first .corner a, #realm .wheel .slot, [data-panel="wand-take"] button, [data-panel="living"] button, [data-panel="living"] .vx-recess, [data-panel="drive-hud"], [data-panel="radio-yt"], [data-panel="phone"].open .ph-chassis, [data-panel="phone-trigger"] .ph-trig, #card, #where, #minimap, #ask-row')].filter((el) => !el.closest('[hidden]') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && el.getBoundingClientRect().width > 2)
   const name = (el) => el.id ? `#${el.id}` : el.closest('[data-panel]') ? `[data-panel=${el.closest('[data-panel]').dataset.panel}]` : `.${[...el.classList].filter((c) => !c.startsWith('vx-')).join('.')}`
   const clash = []
   for (let i = 0; i < controls.length; i++) for (let j = i + 1; j < controls.length; j++) { const a = controls[i], b = controls[j]; if (a.contains(b) || b.contains(a)) continue; if (meets(solid(a), solid(b))) clash.push(`${name(a)} on ${name(b)}`) }
@@ -165,7 +270,7 @@ const drawn = async (page, m, file) => {
     for (const p of m.parts) box(p, 'rgba(255,40,40,1)')
     document.body.append(layer)
   }, m)
-  await page.screenshot({ path: file })
+  await realmShot(page, file)
   await page.evaluate(() => document.getElementById('hud-boxes')?.remove())
 }
 const results = {}
@@ -173,35 +278,59 @@ try {
   for (const size of sizes) {
     // (`phone`: by touch, upright or on its side.)
     const phone = size !== 'wide', upright = size === 'phone', safe = SAFES[size], { width: vw, height: vh } = SIZES[size].viewport
-    const context = await browser.newContext(SIZES[size])
-    for (const mode of modes) {
-      console.log(`\n${mode} at ${size}`)
-      const page = await context.newPage(), errors = []
-      page.on('pageerror', (e) => errors.push(e.message))
-      // (One session: the override is the session's, and a second one opened after it was found to leave env() at 0.)
-      const cdp = await context.newCDPSession(page)
-      if (phone) await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: safe })
-      await page.goto(`${site.url}/sf/index.html${mode === 'default' ? '' : `?hud=${mode}`}`)
-      // (The page with no switch has the wheel.)
-      const wheel = mode === 'default' || mode === 'wheel'
-      await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0 && globalThis.engine.explore && globalThis.engine.playHud, null, { timeout: 300_000 })
-      if (mode === 'default') await firstView(page, phone)
+    browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
+    try {
+      const context = await browser.newContext(SIZES[size])
+      // (What the device says if it is lost, #255: the card on the page says only that it was.)
+      await context.addInitScript(watch, true)
+      const openModePage = async (ctx, mode) => {
+        const page = await ctx.newPage(), errors = [], cErrors = []
+        page.on('pageerror', (e) => errors.push(e.message))
+        page.on('console', (m) => { if (m.type() === 'error') cErrors.push(m.text().slice(0, 240)) })
+        // (One session: the override is the session's, and a second one opened after it was found to leave env() at 0.)
+        const cdp = await ctx.newCDPSession(page)
+        if (phone) await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: safe })
+        await page.goto(`${site.url}/sf/index.html${mode === 'default' ? '' : `?hud=${mode}`}`)
+        await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || (globalThis.engine?.seen?.whole > 0 && globalThis.engine.explore && globalThis.engine.playHud), null, { timeout: 300_000 })
+        const surfaceFailed = await page.evaluate(() => document.documentElement?.dataset?.failed === '1').catch(() => false)
+        const failText = surfaceFailed ? await page.evaluate(() => { const lost = globalThis.__gpuWatch?.lost; return lost ? `device lost at ${lost.at} ms, ${lost.reason}: ${lost.message.split('\n')[0]}` : document.body?.innerText?.trim().replace(/\s+/g, ' ').slice(0, 240) ?? '' }).catch(() => '') : ''
+        return { page, cdp, errors, cErrors, surfaceFailed, failText }
+      }
+      for (const mode of modes) {
+        console.log(`\n${mode} at ${size}`)
+        // (Not tried again, #255: a device lost as the page opens is the fault a player sees, "San Francisco stopped drawing".)
+        const { page, cdp, errors, cErrors, surfaceFailed, failText } = await openModePage(context, mode)
+        // (The page with no switch has the wheel.)
+        const wheel = mode === 'default' || mode === 'wheel'
+        check(!surfaceFailed, `WebGPU renderer opened without device loss${failText || cErrors.length ? ` (${failText || cErrors.join(' | ')})` : ''}`)
+        if (surfaceFailed) { await page.close(); continue }
+      if (mode === 'default') await firstView(page, phone, safe)
       // (Off, and kept off: leaving the first view wakes street life, main.ts `leaveLanding`.)
       await page.evaluate(() => { const st = globalThis.engine.street; if (st) { globalThis.__stEnabledDesc = Object.getOwnPropertyDescriptor(st, 'enabled'); st.enabled = false; Object.defineProperty(st, 'enabled', { get: () => false, set() {}, configurable: true }) } globalThis.engine.scale = 0.75; void globalThis.engine.explore.go() })
       const inside = await until(page, () => globalThis.engine.explore.state === 'in' && globalThis.engine.me.feet, 90_000)
       check(inside, 'on the roof, the eye behind the body')
-      const gate = mode !== 'classic', at = {}
+      if (mode === 'default' && phone) {
+        const noticeInPlay = await page.evaluate(() => {
+          const el = document.querySelector('#alpha-notice')
+          return { present: !!el, hidden: !!el?.hidden, visible: !!el?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) }
+        })
+        check(noticeInPlay.present && noticeInPlay.hidden && !noticeInPlay.visible, `in play (#16): #alpha-notice automatically hides once active gameplay starts (${JSON.stringify(noticeInPlay)})`)
+      }
+      const at = {}
       // (`menu`: the Sky panel open is a menu, which the game-hud rules leave out: what is under it is said, not failed.)
-      const look = async (name, what, menu = false, seated = false) => {
+      const look = async (name, what, menu = false) => {
         const file = join(shots, `${mode}${reduced ? '-less' : ''}-${name}-${NAMED[size]}.png`)
-        await page.screenshot({ path: file })
+        await realmShot(page, file)
         const m = await measure(page, safe)
         at[name] = { body: m.body && Object.fromEntries(Object.entries(m.body).map(([k, v]) => [k, Math.round(v)])), over: m.over.map((s) => s.id), unsafe: m.unsafe.map((s) => s.id), state: m.state }
         await drawn(page, m, join(shots, 'boxes', `${mode}${reduced ? '-less' : ''}-${name}-${NAMED[size]}.png`))
-        check(!!m.body || seated, `${name}: the body is seen (${what})`, gate)
-        check((m.body || seated) && m.over.length === 0, `${name}: nothing over the body${m.over.length ? `: ${[...new Set(m.over.map((s) => s.path || s.id))].join(', ')}` : ''} (${m.seen} things over the picture)`, gate && !menu)
-        check(m.clash.length === 0, `${name}: no control on another${m.clash.length ? `: ${m.clash.join(', ')}` : ''}`, gate)
-        if (phone) check(m.unsafe.length === 0, `${name}: nothing in the safe area${m.unsafe.length ? `: ${[...new Set(m.unsafe.map((s) => s.path || s.id))].join(', ')}` : ''}`, gate)
+        check(!!m.body, `${name}: the body is seen (${what})`)
+        check(m.body && m.over.length === 0, `${name}: nothing over the body${m.over.length ? `: ${[...new Set(m.over.map((s) => s.path || s.id))].join(', ')}` : ''} (${m.seen} things over the picture)`, !menu)
+        check(m.clash.length === 0, `${name}: no control on another${m.clash.length ? `: ${m.clash.join(', ')}` : ''}`)
+        // (#255: on a desk the eye cropped the figure at the knees, its box's bottom at 815 of 720.) Standing, the whole
+        // figure is in the picture, and some ground under its feet: 5% of the height clear above the bottom (or the safe area).
+        if (name === 'stand') check(!!m.body && m.body.top >= safe.top && m.body.bottom <= vh - safe.bottom - vh * 0.05, `stand: the whole figure is in the picture with ground under it${m.body ? ` (top ${Math.round(m.body.top)}, bottom ${Math.round(m.body.bottom)} of ${vh - safe.bottom})` : ''}`)
+        if (phone) check(m.unsafe.length === 0, `${name}: nothing in the safe area${m.unsafe.length ? `: ${[...new Set(m.unsafe.map((s) => s.path || s.id))].join(', ')}` : ''}`)
       }
       // The wheel is a pie over the middle of the picture (owner, November 24: over the body too, as a game's buy wheel is):
       // whole within the safe area and in its middle, every tool's picture and name inside the disc, and the held tool
@@ -210,26 +339,220 @@ try {
         const p = await page.evaluate((safe) => {
           const tool = globalThis.engine.tool, seen = (el) => el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
           const disc = document.querySelector('#realm .wheel .pie').getBoundingClientRect(), r = disc.width / 2, cx = disc.left + r, cy = disc.top + r
-          const slots = [...document.querySelectorAll('#realm .wheel .slot')].filter(seen).map((el) => { const b = el.getBoundingClientRect(); return Math.max(...[[b.left, b.top], [b.right, b.top], [b.left, b.bottom], [b.right, b.bottom]].map(([x, y]) => Math.hypot(x - cx, y - cy))) / r })
+          const allSlots = [...document.querySelectorAll('#realm .wheel .slot')]
+          const slots = allSlots.filter(seen).map((el) => { const b = el.getBoundingClientRect(); return Math.max(...[[b.left, b.top], [b.right, b.top], [b.left, b.bottom], [b.right, b.bottom]].map(([x, y]) => Math.hypot(x - cx, y - cy))) / r })
           const midX = (safe.left + innerWidth - safe.right) / 2, midY = (safe.top + innerHeight - safe.bottom) / 2
-          return { r, off: Math.hypot(cx - midX, cy - midY), within: disc.left >= safe.left - 0.5 && disc.top >= safe.top - 0.5 && disc.right <= innerWidth - safe.right + 0.5 && disc.bottom <= innerHeight - safe.bottom + 0.5, slots, twice: [...document.querySelectorAll('#realm .act .toolkey, #realm .held')].filter((el) => seen(el) && el.textContent.includes(tool)).length }
+          return { r, off: Math.hypot(cx - midX, cy - midY), within: disc.left >= safe.left - 0.5 && disc.top >= safe.top - 0.5 && disc.right <= innerWidth - safe.right + 0.5 && disc.bottom <= innerHeight - safe.bottom + 0.5, slots, expected: allSlots.length, twice: [...document.querySelectorAll('#realm .act .toolkey, #realm .held')].filter((el) => seen(el) && el.textContent.includes(tool)).length }
         }, safe)
         check(p.within && p.off < 2, `the pie (radius ${Math.round(p.r)} px) is whole in the safe area and in its middle (${p.off.toFixed(1)} px off)`)
         check(p.r >= 140, `the pie is large enough to read (radius ${Math.round(p.r)} px)`)
-        check(p.slots.length === 8 && p.slots.every((d) => d <= 1.0), `every tool's picture and name is inside the disc (farthest corner ${Math.max(...p.slots).toFixed(2)} of the radius)`)
+        check(p.expected >= 8 && p.slots.length === p.expected && p.slots.every((d) => d <= 1.0), `every tool's picture and name is inside the disc (${p.slots.length}/${p.expected} slots, farthest corner ${Math.max(...p.slots).toFixed(2)} of the radius)`)
         // (By touch: on a desk the held key in the corner, the one E opens it from, still says the tool.)
         if (phone) check(p.twice === 0, `the held tool is said once while the wheel is open (${p.twice} keys besides it say it)`)
+        // No stray dot on the pie (#255): a round mark standing apart from a tool's picture reads as a pip left behind (the
+        // Tennis ball beside slot 13 did). The tool in hand is marked once, and not by a round dot (the one by slot 2).
+        const dots = await page.evaluate(() => {
+          const meets = (a, b) => a.left <= b.right + 0.5 && a.right >= b.left - 0.5 && a.top <= b.bottom + 0.5 && a.bottom >= b.top - 0.5
+          const lone = []
+          for (const slot of document.querySelectorAll('#realm .wheel .slot')) {
+            if (!slot.checkVisibility()) continue
+            const shapes = [...slot.querySelectorAll('svg > *')].map((el) => ({ el, r: el.getBoundingClientRect() }))
+            for (const s of shapes) if (/^(circle|ellipse)$/.test(s.el.tagName) && !shapes.some((o) => o !== s && meets(s.r, o.r))) lone.push(slot.getAttribute('aria-label'))
+          }
+          const mine = document.querySelector('#realm .wheel .slot.mine')
+          const marks = mine ? [mine, ...mine.querySelectorAll('*')].filter((el) => el.checkVisibility()).map((el) => getComputedStyle(el, '::after')).filter((cs) => cs.content !== 'none' && cs.content !== 'normal' && cs.display !== 'none').map((cs) => {
+            const w = parseFloat(cs.width) || 0, h = parseFloat(cs.height) || 0, br = cs.borderTopLeftRadius, rad = br.endsWith('%') ? (parseFloat(br) / 100) * Math.min(w, h) : parseFloat(br) || 0
+            return { w: Math.round(w * 10) / 10, h: Math.round(h * 10) / 10, round: rad >= Math.min(w, h) * 0.4 && Math.max(w, h) < Math.min(w, h) * 1.5 }
+          }) : []
+          return { lone, marks }
+        })
+        check(dots.lone.length === 0 && dots.marks.length === 1 && !dots.marks[0].round, `no stray dot on the pie: every round part of a tool's picture touches the rest of it${dots.lone.length ? ` (apart: ${dots.lone.join(', ')})` : ''}, and the tool in hand is marked once, not by a round dot (${JSON.stringify(dots.marks)})`)
       }
       // (The body as it is in play: where it arrives the eye stands off from it, until it walks (explore.ts, sf-explore.mjs).)
       await page.evaluate(() => { globalThis.engine.me.standOff = 0 })
       await page.waitForTimeout(3500)
+      {
+        // Minimap (including its .mm-ov compass/destination pip bounds) never touches #where, and Phone trigger hides its keyboard ↑ badge on touch viewports.
+        const polish = await page.evaluate((safe) => {
+          const vis = (el) => !!el && !el.closest('[hidden]') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+          const mm = document.querySelector('#minimap'), ov = mm?.querySelector('.mm-ov'), wh = document.querySelector('#where')
+          // (quiet puts the minimap away with the other controls a moment after the last touch, minimap.ts `.away`: by design there is no gap to measure then.)
+          const away = document.documentElement.dataset.hud === 'quiet' && document.documentElement.classList.contains('away')
+          const wr0 = vis(wh) ? wh.getBoundingClientRect() : null
+          const whereSafe = !wr0 || (wr0.top >= safe.top - 0.5 && wr0.left >= safe.left - 0.5 && wr0.right <= innerWidth - safe.right + 0.5 && wr0.bottom <= innerHeight - safe.bottom + 0.5)
+          let mmWhereClear = true, gap = null
+          if (vis(mm) && vis(wh)) {
+            const mr = mm.getBoundingClientRect(), or = vis(ov) ? ov.getBoundingClientRect() : mr, wr = wh.getBoundingClientRect()
+            const mTop = Math.min(mr.top, or.top), mBot = Math.max(mr.bottom, or.bottom), mLeft = Math.min(mr.left, or.left), mRight = Math.max(mr.right, or.right)
+            const xMeet = mLeft < wr.right - 0.5 && mRight > wr.left + 0.5
+            const yMeet = mTop < wr.bottom - 0.5 && mBot > wr.top + 0.5
+            mmWhereClear = !(xMeet && yMeet)
+            gap = Math.round(wr.top >= mBot ? wr.top - mBot : mTop - wr.bottom)
+          }
+          const kbd = document.querySelector('[data-panel="phone-trigger"] .ph-trig-kbd')
+          return { mmWhereClear, gap, phoneKbdVisible: vis(kbd), away, mmSeen: vis(mm), whereSeen: !!wr0, whereSafe }
+        }, safe)
+        if (polish.away) check(!polish.mmSeen && polish.whereSafe, `stand: quiet has put the minimap away (${polish.mmSeen ? 'still seen' : 'hidden'}), #where ${polish.whereSeen ? 'seen' : 'away'}${polish.whereSafe ? '' : ' and outside the safe area'}`)
+        else check(polish.mmWhereClear && polish.gap !== null && polish.gap >= 2, `stand: #minimap (including compass pip overlay) clears #where (gap ${polish.gap} px)`)
+        if (phone) check(!polish.phoneKbdVisible, 'stand: desktop keyboard ↑ badge is hidden inside Phone trigger on touch')
+        else check(polish.phoneKbdVisible, 'stand: keyboard ↑ badge is shown inside Phone trigger on desktop')
+        if (phone && !upright) {
+          const flyUseGap = await page.evaluate(() => {
+            const fly = document.querySelector('#realm .act .walks')?.getBoundingClientRect()
+            const use = document.querySelector('#realm .act .use')?.getBoundingClientRect()
+            return fly && use ? Math.round((use.top - fly.bottom) * 10) / 10 : null
+          })
+          check(flyUseGap !== null && flyUseGap >= 6, `side: Fly (.walks) clears Use (.use) vertically by >= 6 px (gap ${flyUseGap} px)`)
+        }
+      }
       await look('stand', 'standing on the roof')
+      // (#255) The phone key beside Settings is a slim voxel key as the gear is, not a flat rounded one. (Woken first: quiet
+      // puts it away at rest.)
+      {
+        await page.evaluate((touch) => { for (const t of ['pointerdown', 'pointerup']) dispatchEvent(new PointerEvent(t, { pointerId: 9303, pointerType: touch ? 'touch' : 'mouse' })) }, phone)
+        await page.waitForTimeout(500)
+        const k = await slimKey(page, '[data-panel="phone-trigger"] .ph-trig')
+        check(!!k && k.look === 'slim' && k.live && k.faceZ > 0 && k.faceZ <= 3, `stand: the phone key is a slim voxel key, as Settings is (${JSON.stringify(k)})`)
+      }
+      // By touch the car key rests and wakes as ✦ beside it does (#255): with no touch for five seconds (play-hud.ts `idle`)
+      // it is as faint as ✦, a key faded out takes no tap, and a touch brings both back alike. (It stayed whole at rest.)
+      if (phone) {
+        const pair = () => page.evaluate(() => {
+          const eff = (el) => { let o = 1; for (let e = el; e; e = e.parentElement) { const cs = getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden') return 0; o *= parseFloat(cs.opacity) } return o }
+          const car = document.querySelector('[data-panel="summon"] .vx-button'), make = document.querySelector('#ask-row')
+          if (!car || !make) return null
+          const r = car.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+          return { car: Math.round(eff(car) * 100) / 100, make: Math.round(eff(make) * 100) / 100, takes: !!hit && car.contains(hit) }
+        })
+        // (context never rests: nothing hides itself there, and the two keys stay as they are.)
+        const rested = mode === 'context' || await until(page, () => document.documentElement.classList.contains('away'), 9000)
+        await page.waitForTimeout(700)
+        const rest = await pair()
+        // (#255) quiet at rest: the thumb keys faded to 0.22, and over the white crosswalk Jump and Use could not be read; and
+        // the wand's key stayed whole while everything else rested. Each key's words against its face, both faded as they
+        // are over white (the worst street), must keep 4.5:1 (game-hud rule 24); the wand's key goes, and takes no tap.
+        if (mode === 'quiet') {
+          const faded = await page.evaluate(() => {
+            const eff = (el) => { let o = 1; for (let e = el; e; e = e.parentElement) { const cs = getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden') return 0; o *= parseFloat(cs.opacity) } return o }
+            const rgb = (c) => { c = c.trim(); if (c.startsWith('#')) { const n = parseInt(c.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255] } return c.match(/[\d.]+/g).slice(0, 3).map(Number) }
+            const lum = (c) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4 }; return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]) }
+            const onWhite = (c, a) => c.map((v) => a * v + (1 - a) * 255)
+            const keys = [...document.querySelectorAll('#realm .act :is(.use, .up, .walks, .toolkey)')].filter((el) => el.checkVisibility({ visibilityProperty: true })).map((el) => {
+              const cs = getComputedStyle(el), words = el.querySelector('.hud-lbl') ?? el, a = eff(el)
+              const face = lum(onWhite(rgb(cs.getPropertyValue(el.dataset.vxKind === 'main' ? '--vx-enamel' : '--vx-key')), a)), ink = lum(onWhite(rgb(getComputedStyle(words).color), eff(words)))
+              return { key: ['use', 'up', 'walks', 'toolkey'].find((c) => el.classList.contains(c)), a: Math.round(a * 100) / 100, ratio: Math.round(((Math.max(face, ink) + 0.05) / (Math.min(face, ink) + 0.05)) * 10) / 10 }
+            })
+            const w = document.querySelector('[data-panel="wand-take"] button'), r = w?.getBoundingClientRect()
+            const hit = r?.width ? document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null
+            return { keys, wand: w ? { a: Math.round(eff(w) * 100) / 100, takes: !!hit && w.contains(hit) } : null }
+          })
+          check(faded.keys.length >= 3 && faded.keys.every((k) => k.ratio >= 4.5), `quiet at rest: the thumb keys' words stay 4.5:1 over a white street (${JSON.stringify(faded.keys)})`)
+          check(!!faded.wand && faded.wand.a < 0.05 && !faded.wand.takes, `quiet at rest: the wand's key is put away as ✦ is, and takes no tap (${JSON.stringify(faded.wand)})`)
+        }
+        await page.evaluate(() => { for (const t of ['pointerdown', 'pointerup']) dispatchEvent(new PointerEvent(t, { pointerId: 9301, pointerType: 'touch' })) })
+        await page.waitForTimeout(700)
+        const woke = await pair()
+        const alike = (s) => !!s && Math.abs(s.car - s.make) < 0.03 && (s.car > 0.05 || !s.takes)
+        check(rested && alike(rest) && alike(woke), `the car key rests and wakes with ✦ beside it (${JSON.stringify({ rested, rest, woke })})`)
+      }
+      if (mode === 'default') {
+        // (#255: a body lying against the eye filled a corner of the picture and covered Fly and Use.) Someone within
+        // arm's reach of the eye is not drawn, as the player's own figure is not: one stood 0.8 m in front of the eye
+        // adds nothing to the figures drawn, and one 6 m off is drawn. (Standing figures; a ragdoll's limbs are measured
+        // the same way in people.ts but no ragdoll is made here.)
+        const near = await page.evaluate(async () => {
+          const e = globalThis.engine, v = e.view(), fl = Math.hypot(v.forward[0], v.forward[2]) || 1, fx = v.forward[0] / fl, fz = v.forward[2] / fl
+          const at = (d) => [v.eye[0] + fx * d, v.eye[1] - 12, v.eye[2] + fz * d]
+          const person = (d, seed) => ({ at: at(d), yaw: Math.atan2(-fx, fz), seed })
+          const frames = (n) => new Promise((r) => { const step = () => (n-- <= 0 ? r() : requestAnimationFrame(step)); requestAnimationFrame(step) })
+          const count = async (list) => { const src = () => list; e.folk.from.push(src); await frames(4); const c = e.folk.drawn.people; e.folk.from.splice(e.folk.from.indexOf(src), 1); return c }
+          const far = await count([person(60, 9001)]), both = await count([person(60, 9001), person(8, 9002)]), none = await count([])
+          return { none, far, both }
+        })
+        check(near.far === near.none + 1 && near.both === near.far, `someone 0.8 m in front of the eye is not drawn, someone 6 m off is (${JSON.stringify(near)})`)
+      }
+      if (mode === 'default') {
+        const toastAudit = await page.evaluate(async (safe) => {
+          const e = globalThis.engine
+          e.hud?.notice?.('DoorSmash shift started — now receiving offers!', 5000)
+          e.phone?.notify?.({ appId: 'doorsmash', title: 'New Order · $14.50', body: 'Market Boy Pizza → 100 Market St', accent: '#ff4d3d' })
+          await new Promise((r) => setTimeout(r, 320))
+          const vis = (el) => !!el && !el.closest('[hidden]') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+          const sels = [
+            ['#notices', '#notices'],
+            ['[data-panel="phone-toast"]', '[data-panel="phone-toast"].show'],
+            ['#minimap', '#minimap'],
+            ['#where', '#where'],
+            ['[data-panel="phone-trigger"]', '[data-panel="phone-trigger"]'],
+            ['.fold', '#realm .fold'],
+            ['.toolkey', '#realm .toolkey'],
+            ['.held', '#realm .held'],
+            ['#ask-row', '#ask-row'],
+          ]
+          const seenEls = new Set()
+          const rects = []
+          for (const [label, sel] of sels) {
+            const el = document.querySelector(sel)
+            if (!vis(el) || seenEls.has(el)) continue
+            let b = el.getBoundingClientRect()
+            if (b.width <= 1 || b.height <= 1) continue
+            seenEls.add(el)
+            if (label === '#minimap') {
+              const ov = el.querySelector('.mm-ov')
+              if (vis(ov)) {
+                const o = ov.getBoundingClientRect()
+                b = { left: Math.min(b.left, o.left), top: Math.min(b.top, o.top), right: Math.max(b.right, o.right), bottom: Math.max(b.bottom, o.bottom) }
+              }
+            }
+            rects.push({ label, left: b.left, top: b.top, right: b.right, bottom: b.bottom })
+          }
+          for (const act of document.querySelectorAll('#realm .act button')) {
+            if (!vis(act) || seenEls.has(act)) continue
+            const b = act.getBoundingClientRect()
+            if (b.width > 1 && b.height > 1) {
+              seenEls.add(act)
+              rects.push({ label: `.act.${[...act.classList].find((c) => !c.startsWith('vx-')) || 'btn'}`, left: b.left, top: b.top, right: b.right, bottom: b.bottom })
+            }
+          }
+          const overlaps = []
+          const unsafe = []
+          for (let i = 0; i < rects.length; i++) {
+            const a = rects[i]
+            if (a.left < safe.left - 1.5 || a.top < safe.top - 1.5 || a.right > innerWidth - safe.right + 1.5 || a.bottom > innerHeight - safe.bottom + 1.5) {
+              unsafe.push(`${a.label}:${[Math.round(a.left), Math.round(a.top), Math.round(a.right), Math.round(a.bottom)].join(',')}`)
+            }
+            for (let j = i + 1; j < rects.length; j++) {
+              const b = rects[j]
+              const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left)
+              const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top)
+              if (ox >= 1 && oy >= 1 && ox * oy > 4) overlaps.push(`${a.label}×${b.label}(${Math.round(ox)}x${Math.round(oy)})`)
+            }
+          }
+          return {
+            hasNotice: rects.some((r) => r.label === '#notices'),
+            hasToast: rects.some((r) => r.label === '[data-panel="phone-toast"]'),
+            overlaps,
+            unsafe,
+          }
+        }, safe)
+        await realmShot(page, join(shots, `default-notices-toast-${NAMED[size]}.png`))
+        check(toastAudit.hasNotice && toastAudit.hasToast && toastAudit.overlaps.length === 0 && toastAudit.unsafe.length === 0,
+          `stand: simultaneous notice + phone-toast stay inside safe areas with zero overlaps (${JSON.stringify(toastAudit)})`)
+        await page.evaluate(async () => {
+          globalThis.engine?.phone?.dismissNotification?.()
+          document.querySelector('#notices')?.replaceChildren()
+          await new Promise((r) => setTimeout(r, 250))
+        })
+      }
       // Riding (#11): a car got into beside the body on the roof, and then the same as a thing that rises (hover: five keys,
       // the most a scheme has). While riding the keys of one on foot are not shown, the thing's own keys are, each a kit key
       // 44 px a side or more that a touch at its middle reaches; by touch the card of the keyboard's keys is not shown; and
-      // nothing meets the thing, another control or the safe area (`look`). Seat puts the eye in the seat and back (V on a
-      // desk), and Get off sets the body down (E on a desk, which does not open the wheel).
+      // nothing meets the thing, another control or the safe area (`look`). The eye is never put in the seat (#255: no Seat
+      // key, Cam, V and C keep it behind), and Get off sets the body down (E on a desk, which does not open the wheel).
+      /** Where the phone key is now (CSS px, rounded), or null when it is not seen. */
+      const phoneKey = () => page.evaluate(() => { const el = document.querySelector('[data-panel="phone-trigger"]'); if (!el?.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return null; const r = el.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom].map(Math.round) })
       const ride = async (scheme) => {
+        const keyAfoot = phone ? await phoneKey() : null
         // (On a desk the servers key has the top left corner where a master is known, as on the live site: one stands in for it here.)
         if (!phone) await page.evaluate(() => { const r = document.querySelector('div#realm'); if (r && !r.querySelector('.lobbies')) { const b = Object.assign(document.createElement('button'), { className: 'vx-button lobbies stand-in', type: 'button', textContent: 'Servers' }); r.append(b) } })
         const got = await page.evaluate(async (scheme) => {
@@ -248,6 +571,46 @@ try {
         if (!got) return
         await page.waitForTimeout(2500)
         await look(`ride-${scheme}`, `riding (${scheme})`)
+        // (#255: opened while driving, the phone was docked low in the middle of the picture, its place for the seat view
+        // that is no longer offered: from behind it covered the car, upright and on its side.) The phone keeps clear of
+        // the car and of the road just ahead of it (phone.ts ROAD_AHEAD, 48 px over the car's box), and of every control.
+        if (scheme === 'drive') {
+          await page.evaluate(() => globalThis.engine.phone.openPhone())
+          await page.waitForTimeout(900)
+          const ph = await page.evaluate(() => {
+            const c = document.querySelector('[data-panel="phone"].open .ph-chassis'), car = globalThis.engine.playHud.body(), road = 48
+            if (!c?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) || !car) return { phone: !!c, car }
+            const r = c.getBoundingClientRect(), meets = (a, b) => a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5
+            const round = (o) => [o.left, o.top, o.right, o.bottom].map(Math.round)
+            // (And it is a phone to use there: its first app and that app's name stand above its foot, not cut off under it.)
+            // (Whole: under the status line, inside the screen's sides, and its name not cut short with an ellipsis.)
+            const btn = c.querySelector('.ph-app-btn'), name = btn?.querySelector('.ph-app-name'), app = btn?.getBoundingClientRect()
+            const foot = c.querySelector('.ph-foot')?.getBoundingClientRect(), body = c.querySelector('.ph-body')?.getBoundingClientRect()
+            const whole = !!app && !!foot && !!body && !!name && app.height > 0 && app.bottom <= foot.top + 0.5 && app.top >= body.top - 0.5
+              && app.left >= body.left - 0.5 && app.right <= body.right + 0.5 && name.scrollWidth <= name.clientWidth + 0.5
+            return { phone: round(r), car: round(car), onCar: meets(r, car), onRoad: meets(r, { ...car, top: car.top - road, bottom: car.top }), app: whole, appBox: app && round(app), foot: foot && Math.round(foot.top) }
+          })
+          check(Array.isArray(ph.phone) && !ph.onCar && !ph.onRoad, `drive: the phone opened keeps clear of the car and the road just ahead of it (${JSON.stringify(ph)})`)
+          check(!!ph.app, `drive: the phone opened shows its first app whole, above its foot (${JSON.stringify(ph)})`)
+          await look('ride-drive-phone', 'driving with the phone open')
+          await page.evaluate(() => globalThis.engine.phone.closePhone())
+          await page.waitForTimeout(700)
+        }
+        // While riding the car key is put away and takes no tap, at rest too (#255: the rule that rests it beside ✦ must
+        // not outweigh the one that puts it away).
+        if (phone && scheme === 'drive') {
+          const rested = await until(page, () => document.documentElement.classList.contains('away'), 9000)
+          const car = await page.evaluate(() => { const b = document.querySelector('[data-panel="summon"] .vx-button'); return b && { pointer: getComputedStyle(b).pointerEvents, seen: b.checkVisibility({ opacityProperty: true }) } })
+          check(rested && !!car && car.pointer === 'none' && !car.seen, `riding at rest, the car key is put away and takes no tap (${JSON.stringify({ rested, car })})`)
+          // (Woken again for what follows, as a touch would.)
+          await page.evaluate(() => { for (const t of ['pointerdown', 'pointerup']) dispatchEvent(new PointerEvent(t, { pointerId: 9302, pointerType: 'touch' })) })
+          await page.waitForTimeout(500)
+        }
+        if (phone) {
+          // (#255: riding, the phone key jumped from beside Settings to under the minimap.)
+          const keyRiding = await phoneKey()
+          check(!!keyAfoot && !!keyRiding && keyAfoot.every((v, i) => Math.abs(v - keyRiding[i]) <= 1), `${scheme}: the phone key stays where it is on foot (${JSON.stringify(keyAfoot)} on foot, ${JSON.stringify(keyRiding)} riding)`)
+        }
         const shown = await page.evaluate(() => {
           const seen = (el) => !!el && el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
           const keys = [...document.querySelectorAll('[data-panel="living"] [data-act]')].filter(seen).map((el) => { const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, hit = document.elementFromPoint(x, y); return { act: el.dataset.act, w: Math.round(r.width), h: Math.round(r.height), x, y, reached: !!hit && el.contains(hit), kit: el.hasAttribute('data-vx-live') } })
@@ -255,30 +618,56 @@ try {
         })
         check(shown.afoot.length === 0, `${scheme}: the keys of one on foot are not shown while riding${shown.afoot.length ? ` (${shown.afoot.join(', ')})` : ''}`)
         if (phone) {
-          const want = scheme === 'hover' ? ['down', 'up', 'roll', 'seat', 'leave'] : ['gas', 'brake', 'drift', 'boost', 'horn', 'cam', 'radio', 'leave'], acts = shown.keys.map((k) => k.act)
+          // (#255: from the seat the car's own gauge hood filled the lower picture and its A-pillar drew as loose cubes, on
+          // its side as upright: the seat is not offered on any screen, living.ts `seat`.)
+          const want = scheme === 'hover' ? ['down', 'up', 'roll', 'leave'] : ['gas', 'brake', 'drift', 'boost', 'horn', 'cam', 'radio', 'leave'], acts = shown.keys.map((k) => k.act)
           check(want.every((a) => acts.includes(a)), `${scheme}: the thing's keys are shown (${acts.join(', ')})`)
-          // (Driving: no Seat key beside Cam (#74/#75), Repair stays hidden while undamaged, pedals bottom-right, utilities top-right, icon-only.)
+          check(!acts.includes('seat'), `${scheme}: no Seat key (${acts.join(', ')})`)
+          // (#255: on its side the hover keys stood in an L, Get off alone at the bottom left where Seat had been.) Its keys
+          // make a whole block, two rows high: as many rows times columns as there are keys.
+          if (scheme === 'hover' && !upright) {
+            const xs = new Set(shown.keys.map((k) => Math.round(k.x / 6))), ys = new Set(shown.keys.map((k) => Math.round(k.y / 6)))
+            check(ys.size <= 2 && xs.size * ys.size === shown.keys.length, `hover: its keys stand in a whole block (${xs.size} columns by ${ys.size} rows for ${shown.keys.length} keys: ${shown.keys.map((k) => `${k.act} ${Math.round(k.x)},${Math.round(k.y)}`).join('; ')})`)
+          }
+          const kept = await page.evaluate(async () => { const a = globalThis.engine.alive; a.view(true); await new Promise((r) => setTimeout(r, 200)); const inside = a.inside; a.view(false); return !inside })
+          check(kept, `${scheme}: the eye is not put in the seat (alive.view(true) keeps it behind)`)
+          // (Driving: no Seat key beside Cam (#74/#75), Repair stays hidden while undamaged, labelled pedals bottom-right, icon-only utilities top-right.)
           if (scheme === 'drive') {
-            check(!acts.includes('seat'), `drive: no Seat key beside Cam (${acts.join(', ')})`)
             check(!acts.includes('repair'), `drive: Repair stays hidden while car is undamaged (${acts.join(', ')})`)
             const erg = await page.evaluate(() => {
               const box = (act) => document.querySelector(`[data-panel="living"] [data-act="${act}"]`)?.getBoundingClientRect()
               const gas = box('gas'), brake = box('brake'), drift = box('drift'), boost = box('boost')
               const utilActs = ['horn', 'radio', 'cam', 'leave']
               const utils = utilActs.map((a) => ({ a, r: box(a) }))
-              const visibleLabels = [...document.querySelectorAll('[data-panel="living"] .hud-lbl')].filter((el) => el.checkVisibility({ visibilityProperty: true, opacityProperty: true })).length
+              const seenLbl = (el) => el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+              const pedalLabels = [...document.querySelectorAll('[data-panel="living"] .dt-cluster :is([data-act="gas"], [data-act="brake"], [data-act="drift"], [data-act="boost"]) .hud-lbl')].filter(seenLbl).length
+              const utilLabels = [...document.querySelectorAll('[data-panel="living"] .drive-util .hud-lbl')].filter(seenLbl).length
               return {
                 pedalsLow: !!(gas && brake && drift && boost) && Math.min(gas.top, brake.top, drift.top, boost.top) > innerHeight * 0.5,
                 gasTall: !!(gas && brake) && gas.height > brake.height,
                 utilsHigh: utils.every((u) => u.r && u.r.bottom < innerHeight * 0.45),
-                visibleLabels,
+                pedalLabels,
+                utilLabels,
               }
             })
-            check(erg.pedalsLow && erg.gasTall && erg.utilsHigh && erg.visibleLabels === 0, `drive: ergonomic two-zone icon-only layout (${JSON.stringify(erg)})`)
+            check(erg.pedalsLow && erg.gasTall && erg.utilsHigh && erg.pedalLabels === 4 && erg.utilLabels === 0, `drive: ergonomic two-zone layout with labelled pedals and icon-only top utility rail (${JSON.stringify(erg)})`)
+            // (#255: Drift was lit blue standing still, and the utility keys were see-through, more so once the HUD rested.)
+            const lit = await page.evaluate(async () => {
+              const html = document.documentElement, drift = document.querySelector('[data-panel="living"] [data-act="drift"]')
+              const solid = (el) => { let a = 1; for (let n = el; n; n = n.parentElement) a *= Number(getComputedStyle(n).opacity); return Math.round(a * 100) / 100 }
+              const utils = () => [...document.querySelectorAll('[data-panel="living"] .drive-util .vx-button')].filter((el) => el.checkVisibility({ visibilityProperty: true })).map(solid)
+              const awake = utils(), wasAway = html.classList.contains('away')
+              html.classList.add('away'); await new Promise((r) => setTimeout(r, 400))
+              const away = utils()
+              if (!wasAway) html.classList.remove('away')
+              return { kmh: Math.round(globalThis.engine.alive.telemetry?.kmh ?? 0), driftKind: drift?.dataset.vxKind ?? null, driftPressed: drift?.getAttribute('aria-pressed'), awake, away }
+            })
+            check(lit.driftKind !== 'main' && lit.driftPressed !== 'true', `drive: Drift is not lit at rest (${JSON.stringify(lit)})`)
+            check(lit.awake.length >= 4 && [...lit.awake, ...lit.away].every((a) => a === 1), `drive: the utility keys are solid, awake and at rest (${JSON.stringify(lit)})`)
           }
           const bad = shown.keys.filter((k) => !k.reached || k.w < 44 || k.h < 44)
           check(bad.length === 0, `${scheme}: each of its keys is 44 px a side or more, and a touch at its middle reaches it${bad.length ? `: not ${bad.map((k) => `${k.act} ${k.w}x${k.h}${k.reached ? '' : ' (under something)'}`).join(', ')}` : ''}`)
-          check(shown.keys.every((k) => k.kit), `${scheme}: its keys are live Voxelmorphism controls`, gate)
+          check(shown.keys.every((k) => k.kit), `${scheme}: its keys are live Voxelmorphism controls`)
           check(!shown.card, `${scheme}: the card of keyboard keys is not shown by touch`)
           const tap = async (act) => { const k = shown.keys.find((k) => k.act === act); if (k) { await page.touchscreen.tap(k.x, k.y); await page.waitForTimeout(500) } return !!k }
           if (scheme === 'drive') {
@@ -330,23 +719,21 @@ try {
             const opened = await until(page, () => document.querySelector('#radio-picker')?.open, 5000)
             check(opened, 'tapping Radio opens the media picker')
             if (opened) await page.locator('#radio-picker .rp-close').tap()
-          }
-          if (scheme === 'hover') {
-            await tap('seat')
-            const inSeat = await page.evaluate(() => globalThis.engine.alive.inside)
-            await look('ride-seat', 'riding, the eye in the seat', false, true)
-            await tap('seat')
-            const behind = await page.evaluate(() => !globalThis.engine.alive.inside)
-            check(inSeat && behind, `${scheme}: Seat puts the eye in the seat, and again behind (${inSeat}, ${behind})`)
+            // Cam goes round the views and never reaches the seat (five taps: the outside views and back to Close).
+            let seated = false
+            for (let i = 0; i < 5; i++) { await tap('cam'); seated ||= await page.evaluate(() => globalThis.engine.alive.inside) }
+            check(!seated, 'drive: Cam never puts the eye in the seat')
           }
           await tap('leave')
         } else {
           check(shown.keys.length === 0 && shown.card, `${scheme}: on a desk the card says the keys, and no keys are shown`)
           check(shown.servers, `${scheme}: the servers key is shown beside the card (measured against it above)`)
+          // (#255: no seat view on a desk either: V does nothing, and C goes round the outside views only.)
           await page.keyboard.press('KeyV'); await page.waitForTimeout(400)
-          const inSeat = await page.evaluate(() => globalThis.engine.alive.inside)
-          await page.keyboard.press('KeyV'); await page.waitForTimeout(400)
-          check(inSeat && await page.evaluate(() => !globalThis.engine.alive.inside), `${scheme}: V puts the eye in the seat, and again behind`)
+          let seated = await page.evaluate(() => globalThis.engine.alive.inside)
+          if (scheme === 'drive') for (let i = 0; i < 6; i++) { await page.keyboard.press('KeyC'); await page.waitForTimeout(150); seated ||= await page.evaluate(() => globalThis.engine.alive.inside) }
+          const card = await page.evaluate(() => document.querySelector('#card')?.textContent ?? '')
+          check(!seated && !/from the seat/.test(card), `${scheme}: V${scheme === 'drive' ? ' and C' : ''} never put the eye in the seat, and the card offers no seat (${seated ? 'seated' : 'behind'})`)
           await page.keyboard.press('KeyE')
         }
         const off = await until(page, () => !globalThis.engine.alive.riding, 3000)
@@ -364,10 +751,23 @@ try {
       }
       // That the controls are there, where each way has them: a control missing meets nothing, and the measures above would pass.
       const seen = (sel) => page.evaluate((sel) => { const el = document.querySelector(sel); if (!el) return null; const r = el.getBoundingClientRect(); return { on: el.checkVisibility({ visibilityProperty: true, opacityProperty: true }), left: r.left, right: r.right, top: r.top, bottom: r.bottom, wide: r.width, tall: r.height } }, sel)
-      if (mode !== 'classic') {
+      {
         const keyOf = await seen(phone ? '#realm .toolkey' : '#realm .held'), bank = await seen('#realm .tools')
         if (phone || wheel) check(!!keyOf?.on, `the tool's key is shown (${phone ? 'at the top' : 'in the corner'})`)
         if (!phone && mode === 'context') check(!!bank?.on && bank.tall > bank.wide && bank.right > 1280 - 40, 'the tools stand in a column at the right edge')
+        // (#255: the bank's words were 8 px tall in a thin face, and Make covered its last key.) Each tool's words stand 12 px
+        // or more from the top of their capitals to the foot of a g, and the bank's last key ends above Make.
+        if (!phone && !wheel) {
+          const b = await page.evaluate(() => {
+            const bank = document.querySelector('#realm .tools'), make = document.querySelector('#ask-row')?.getBoundingClientRect(), ctx = document.createElement('canvas').getContext('2d')
+            const labels = [...bank.querySelectorAll(':scope > label')], vx = parseFloat(getComputedStyle(bank).getPropertyValue('--vx')) || 4
+            const tall = labels.map((l) => { const words = l.querySelector('.vx-label') ?? l; ctx.font = getComputedStyle(words).font; const m = ctx.measureText('Hg'); return Math.round((m.actualBoundingBoxAscent + m.actualBoundingBoxDescent) * 10) / 10 })
+            const last = labels.at(-1)?.getBoundingClientRect()
+            return { n: labels.length, tall: Math.min(...tall), face: getComputedStyle(labels[0]).fontFamily.split(',')[0], lastBottom: last && Math.round(last.bottom + vx), make: make && Math.round(make.top), seen: labels.every((l) => l.getBoundingClientRect().bottom <= innerHeight) }
+          })
+          check(b.n >= 13 && b.tall >= 12, `the tools' words are 12 px tall or more (${JSON.stringify(b)})`)
+          check(!!b.make && b.lastBottom <= b.make - 4 && b.seen, `the tools' bank ends above Make, every tool seen (${JSON.stringify(b)})`)
+        }
         // (The wheel has no bank; quiet's is put away only while the picture holds the pointer, which a check cannot take.)
         if (!phone && wheel) check(!bank?.on, 'the tools\' bank is put away')
         if (phone) check(!!(await seen('#realm .act .use'))?.on && (await seen('#realm .act .use')).right > vw - safe.right - 40, 'Use is in the right corner')
@@ -416,15 +816,35 @@ try {
         if (!phone) await page.evaluate(() => document.exitPointerLock())
       }
       // Choosing a tool: E (by touch the tool's key) as a person would; the default has its bank.
-      if (mode !== 'classic') {
+      {
         const before = await page.evaluate(() => globalThis.engine.tool)
         if (phone) {
           const k = await page.evaluate(() => { const r = document.querySelector('#realm .toolkey')?.getBoundingClientRect(); return r && [r.left + r.width / 2, r.top + r.height / 2] })
           check(!!k, 'the tool\'s key is there to press')
+          // (The tool key's face, by its words: the kit keeps them on the face as the cap goes down and comes up, kit
+          // stage.js `label`. With the wheel the key is put away while it is open.)
+          const face = () => page.evaluate(() => { const l = document.querySelector('#realm .toolkey .vx-label'); if (!l) return null; const m = new DOMMatrix(getComputedStyle(l).transform); return [m.m41, m.m42] })
+          const apart = (a, b) => (a && b ? Math.hypot(a[0] - b[0], a[1] - b[1]) : null)
           if (k) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: k[0], y: k[1] }] }); await page.waitForTimeout(350) }
-          await look('choose', 'the tool\'s key down', wheel)
+          // (context and quiet: the tap takes the next tool as the finger goes down, and a person lifts it. The picture is of
+          // the key let go and come to rest, its face still over two reads 100 ms apart; the wheel is held open by the finger.)
+          const pressed = wheel ? null : await face()
+          if (k && !wheel) {
+            await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+            let was = await face()
+            for (let t = 0; t < 20; t++) { await page.waitForTimeout(100); const now = await face(); if (t >= 2 && apart(now, was) < 0.05) break; was = now }
+          }
+          await look('choose', wheel ? 'the tool\'s key down' : 'the next tool taken', wheel)
+          const shot = wheel ? null : await face()
           if (wheel) await pie()
-          if (k) await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+          if (k && wheel) await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+          // The next tool's key had come to rest when its picture was taken (#255): caught with the cap still down, "Big
+          // charge" stood a few px off the Settings column above it. Its face does not move once it is left alone.
+          if (!wheel) {
+            await page.waitForTimeout(1500)
+            const still = await face(), moved = apart(shot, still)
+            check(moved !== null && moved < 0.5, `the tool key had come to rest when the choose picture was taken (its face moved ${moved === null ? '?' : moved.toFixed(2)} px after; pressed it stood ${apart(pressed, still)?.toFixed(2)} px off, ${JSON.stringify({ pressed, shot, still })})`)
+          }
         } else {
           await page.keyboard.down('KeyE'); await page.waitForTimeout(350)
           await look('choose', 'E held', wheel)
@@ -433,9 +853,9 @@ try {
           if (wheel) { await page.keyboard.down('KeyE'); await page.waitForTimeout(100); check(await page.evaluate(() => globalThis.engine.playHud.choosing), 'E held until it repeats keeps the wheel open') }
         }
         // (Read while E is still held: letting it go is a choice, below.)
-        const after = await page.evaluate(() => ({ tool: globalThis.engine.wand?.held ? 'Wand' : globalThis.engine.tool, choosing: globalThis.engine.playHud.choosing, slots: [...document.querySelectorAll('#realm .wheel .slot')].filter((s) => s.checkVisibility()).length }))
+        const after = await page.evaluate(() => { const all = [...document.querySelectorAll('#realm .wheel .slot')]; return { tool: globalThis.engine.wand?.held ? 'Wand' : globalThis.engine.tool, choosing: globalThis.engine.playHud.choosing, slots: all.filter((s) => s.checkVisibility()).length, expected: all.length } })
         if (!phone) await page.keyboard.up('KeyE')
-        if (wheel) check(after.choosing && after.slots === 8, `the wheel is open with its 7 tools and the wand (${after.slots} seen)`)
+        if (wheel) check(after.choosing && after.expected >= 8 && after.slots === after.expected, `the wheel is open with all its tools and the wand (${after.slots}/${after.expected} seen)`)
         else check(after.tool !== before, `the next tool is taken (${before} to ${after.tool})`)
         await page.waitForTimeout(200)
         // The ways to choose on a desk, each read back: let go of E after holding it, a tap and the arrows, Tab and Enter.
@@ -529,10 +949,17 @@ try {
               await page.touchscreen.tap(k[0], k[1]); await page.waitForTimeout(200)
               const at = await page.evaluate((i) => { const r = document.querySelectorAll('#realm .wheel .slot')[i].getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2] }, i)
               await page.touchscreen.tap(at[0], at[1])
-            } else { await page.keyboard.press('KeyE'); await page.keyboard.press(`Digit${i + 1}`) }
+            } else if (i < 9) {
+              await page.keyboard.press('KeyE'); await page.keyboard.press(`Digit${i + 1}`)
+            } else {
+              await page.keyboard.press('KeyE'); await page.waitForTimeout(150)
+              const at = await page.evaluate((i) => { const r = document.querySelectorAll('#realm .wheel .slot')[i].getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2] }, i)
+              await page.mouse.click(at[0], at[1])
+            }
             await page.waitForTimeout(300)
           }
-          await pickAt(7)
+          const wandIdx = await page.evaluate(() => [...document.querySelectorAll('#realm .wheel .slot')].findIndex((el) => el.querySelector('.name')?.textContent?.trim() === 'Wand'))
+          await pickAt(wandIdx >= 0 ? wandIdx : 7)
           const inHand = await page.evaluate(() => ({ held: globalThis.engine.wand.held, says: document.querySelector(matchMedia('(pointer: coarse)').matches ? '#realm .toolkey' : '#realm .held')?.textContent.trim() }))
           await look('wand', 'the wand in hand')
           await pickAt(0)
@@ -542,7 +969,7 @@ try {
         await page.evaluate(() => globalThis.engine.playHud.choose(false))
       }
       // On a desk, in play: the picture holds the pointer (a click on it takes it, as sf-explore checks). What each way puts away then, and the wheel picked by the mouse's direction and by a click.
-      if (!phone && mode !== 'classic') {
+      if (!phone) {
         await page.mouse.move(640, 200); await page.mouse.click(640, 200); await page.waitForTimeout(400)
         const locked = await page.evaluate(() => globalThis.engine.input.locked)
         check(locked, 'a click on the picture takes the pointer')
@@ -555,13 +982,15 @@ try {
           if (mode === 'context') check(shown.sky && shown.bank, `in play nothing hides itself (${JSON.stringify(shown)})`)
           if (wheel) {
             const tools = await page.evaluate(() => [...document.querySelectorAll('#realm .wheel .slot')].map((el) => el.textContent.replace(/^\d+/, '').trim()))
-            // Held E, the mouse moved right: the tool to the right of the ring (third, Big charge, at about -13 degrees); let go, it is taken.
+            const step = (Math.PI * 2) / tools.length
+            const rightIdx = Math.floor(((Math.PI / 2 + step / 2) % (Math.PI * 2)) / step)
+            // Held E, the mouse moved right: the tool at 0 degrees on the ring; let go, it is taken.
             await page.evaluate(() => globalThis.engine.pickTool(0)); await page.waitForTimeout(100)
             await page.keyboard.down('KeyE'); await page.waitForTimeout(120)
             await page.mouse.move(820, 200, { steps: 6 }); await page.waitForTimeout(150)
             await page.keyboard.up('KeyE'); await page.waitForTimeout(150)
             const right = await page.evaluate(() => ({ tool: globalThis.engine.wand?.held ? 'Wand' : globalThis.engine.tool, choosing: globalThis.engine.playHud.choosing }))
-            check(!right.choosing && right.tool === tools[2], `held E and the mouse moved right picks ${tools[2]} (${right.tool})`)
+            check(!right.choosing && right.tool === tools[rightIdx], `held E and the mouse moved right picks ${tools[rightIdx]} (${right.tool})`)
             // A tap of E, the mouse moved up, a click: the top tool.
             await page.keyboard.press('KeyE'); await page.waitForTimeout(120)
             await page.mouse.move(820, 20, { steps: 6 }); await page.waitForTimeout(150)
@@ -582,9 +1011,9 @@ try {
           for (let y = innerHeight - safe.bottom - r; y > innerHeight / 3; y -= 8) for (let x = safe.left + r + 8; x < innerWidth / 2; x += 8) { const w = { left: x - r - 40, top: y - r - 40, right: x + r + 40, bottom: y + r + 40 }; if (!parts.some((p) => meets(w, p))) return [x, y] }
           return null
         }, { safe })
-        check(!!clear, `there is room for the stick in the left half, clear of the body${clear ? ` (at ${clear.map(Math.round).join(', ')})` : ''}`, gate)
+        check(!!clear, `there is room for the stick in the left half, clear of the body${clear ? ` (at ${clear.map(Math.round).join(', ')})` : ''}`)
         // And where the left thumb rests, low in the picture: main's eye, close behind the shoulder, left room only above the body (at 70, 348 of 844).
-        check(!!clear && clear[1] >= vh * 0.6, `the body stands clear of where the left thumb rests: the stick has room in the lower part of the picture${clear ? ` (${Math.round((clear[1] / vh) * 100)}% down)` : ''}`, gate)
+        check(!!clear && clear[1] >= vh * 0.6, `the body stands clear of where the left thumb rests: the stick has room in the lower part of the picture${clear ? ` (${Math.round((clear[1] / vh) * 100)}% down)` : ''}`)
         // (Clear of the body first: a thumb moving walks the body, and the place found was for where it stood.)
         for (const [name, x, y] of [['move', ...(clear ?? [80, 720])], ['move-body', (b.left + b.right) / 2, (b.top + b.bottom) / 2]]) {
           await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
@@ -592,24 +1021,39 @@ try {
           for (let i = 1; i <= 6; i++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + i, y: y + i * 3 }] }); await page.waitForTimeout(40) }
           await page.waitForTimeout(250)
           await look(name, 'a thumb down and moving')
-          if (name === 'move') check(await page.evaluate(() => (() => { const f = document.querySelector('#realm .float'); return !!f && f.classList.contains('on') && Number(getComputedStyle(f).opacity) > 0.9 })()), 'the stick is drawn under a thumb clear of the body', gate)
+          if (name === 'move') check(await page.evaluate(() => (() => { const f = document.querySelector('#realm .float'); return !!f && f.classList.contains('on') && Number(getComputedStyle(f).opacity) > 0.9 })()), 'the stick is drawn under a thumb clear of the body')
           await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
           await page.waitForTimeout(300)
         }
       }
-      // Falling, then under the canopy: put up in the air over the roof.
-      const up = () => page.evaluate(() => { const e = globalThis.engine, s = e.explore.stand; e.me.walk(false); Object.assign(e.pose, { x: s.x / 10 + 4, y: e.pose.y + 60, z: s.z / 10 + 2 }); e.me.walk(true) })
+      // Falling, then under the canopy: put high enough over the roof (+120 m) that even two 3x-DPR `fall` screenshots
+      // and the canopy settle wait + screenshots never touch the street below before `canopy` is checked (#255).
+      const up = () => page.evaluate(() => { const e = globalThis.engine, s = e.explore.stand; e.me.walk(false); Object.assign(e.pose, { x: s.x / 10 + 4, y: e.pose.y + 120, z: s.z / 10 + 2 }); e.me.walk(true) })
       await up()
       await until(page, () => globalThis.engine.me.aloft && globalThis.engine.me.feet, 10_000)
       await page.waitForTimeout(700)
       await look('fall', 'falling')
+      {
+        // (#255: by touch the cue read "[Chute] Parachute", the same thing twice.) The cue's key shows the key on a desk
+        // and the Chute key's picture by touch, and it never says a word the cue then says again.
+        const cue = await page.evaluate(() => {
+          const el = document.querySelector('#realm .cue[data-cue="chute"]'), kbd = el?.querySelector('.vx-kbd')
+          return el ? { on: el.classList.contains('on'), key: (kbd?.textContent ?? '').trim(), icon: !!kbd?.querySelector('svg'), named: kbd?.getAttribute('aria-label') ?? null, words: el.querySelector('.words')?.textContent?.trim() ?? '' } : null
+        })
+        const twice = !!cue && !!cue.key && cue.words.toLowerCase().includes(cue.key.toLowerCase())
+        check(!!cue && cue.on && !twice && (phone ? cue.icon && !cue.key && !!cue.named : cue.key === 'Space'), `falling: the parachute cue says it once (${JSON.stringify(cue)})`)
+      }
       if (phone) {
         const k = await page.evaluate(() => { const r = document.querySelector('#realm .act .up').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2] })
         await page.touchscreen.tap(k[0], k[1])
       } else await page.keyboard.press('Space')
       await page.waitForTimeout(1400)
-      const hung = await page.evaluate(() => globalThis.engine.me.canopy)
-      check(hung, 'the canopy opens in the air')
+      const hung = await page.evaluate(() => {
+        const e = globalThis.engine, f = e.me.feet
+        const agl = f ? Math.round((f.at[1] / 10 - e.ground(f.at[0] / 10, f.at[2] / 10)) * 10) / 10 : null
+        return { canopy: e.me.canopy, aloft: e.me.aloft, on: e.me.on, agl, inputTop: e.input.top, resetting: e.input.live('resetting') }
+      })
+      check(hung.canopy && hung.aloft && !hung.resetting, `the canopy opens in the air (${JSON.stringify(hung)})`)
       await look('canopy', 'under the canopy')
       // The Sky panel (the page with no switch), after the fall and the canopy (what the line hears is said over the picture a while): the line to say something to the city on, opened by its Say key (a phone
       // has no Enter or slash), and the graphics presets, kept in this browser.
@@ -618,7 +1062,7 @@ try {
         const opened = await press('#realm .fold')
         await look('sky', 'the Sky panel open', true)
         const laid = await panelLaid(page)
-        check(laid.parts.join() === 'world,gfx,res,acts' && laid.meet.length === 0 && laid.out.length === 0, `in play the Settings panel is in its sections (${laid.parts.join(', ')}), ${laid.controls} controls, none on another${laid.meet.length ? `: ${laid.meet.join('; ')}` : ''}${laid.out.length ? `, outside: ${laid.out.join(', ')}` : ''}`)
+        check(laid.parts.join() === 'world,gfx,res,acts' && laid.meet.length === 0 && laid.out.length === 0 && laid.bottom <= vh - safe.bottom + 0.5, `in play the Settings panel is in its sections (${laid.parts.join(', ')}), ${laid.controls} controls, none on another, bottom ${laid.bottom}/${vh - safe.bottom}${laid.meet.length ? `: ${laid.meet.join('; ')}` : ''}${laid.out.length ? `, outside: ${laid.out.join(', ')}` : ''}`)
         const keys = await page.evaluate(() => ({
           say: !!document.querySelector('#realm .sky .say')?.checkVisibility(),
           graphics: [...document.querySelectorAll('#realm .sky input[name=realm-graphics]')].map((el) => el.value),
@@ -643,6 +1087,8 @@ try {
           rates: [...document.querySelectorAll('#realm .sky .rates label')].map((el) => el.textContent.trim()),
         }))
         check(dynOn.res.auto && dynOn.fpsShown && !dynOn.sliderShown && dynOn.rates.some((t) => /FPS/.test(t)), `Dynamic resolution On shows Target FPS toggles and hides the resolution slider (${JSON.stringify(dynOn)})`)
+        const laidDyn = await panelLaid(page)
+        check(laidDyn.meet.length === 0 && laidDyn.out.length === 0 && laidDyn.bottom <= vh - safe.bottom + 0.5, `Dynamic resolution On: Settings panel fits cleanly with Target FPS (${laidDyn.controls} controls, bottom ${laidDyn.bottom}/${vh - safe.bottom}${laidDyn.meet.length ? `, meet: ${laidDyn.meet.join('; ')}` : ''}${laidDyn.out.length ? `, outside: ${laidDyn.out.join(', ')}` : ''})`)
         await press('#realm .sky .rates label:has(input[value="30"])')
         const fps30 = await page.evaluate(() => ({ res: globalThis.engine.graphics.resolution, preset: globalThis.engine.graphics.preset }))
         check(fps30.res.auto && fps30.res.target === 30 && fps30.preset === 'high', `Target FPS 30 selected without changing graphics preset (${JSON.stringify(fps30)})`)
@@ -659,6 +1105,15 @@ try {
         await press('#realm .sky .say')
         const line = await page.evaluate(() => { const f = document.querySelector('#realm .egg-line input'); return { open: !!f?.closest('.egg-line')?.checkVisibility(), focused: document.activeElement === f, folded: !document.querySelector('#realm .sky')?.checkVisibility() } })
         await look('say', 'the line to say something on')
+        // (#255: where to type shows: a well at least half the card wide, with words in it until something is typed.)
+        const typeHere = await page.evaluate(() => {
+          const f = document.querySelector('#realm .egg-line input'), well = f?.closest('.vx-well'), card = f?.closest('.egg-line')
+          if (!f || !card) return null
+          const wr = (well ?? f).getBoundingClientRect(), cr = card.getBoundingClientRect(), bg = well && getComputedStyle(well).backgroundColor
+          const fits = f.scrollWidth <= f.clientWidth + 1 && (() => { const c = document.createElement('canvas').getContext('2d'); const cs = getComputedStyle(f); c.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`; return c.measureText(f.placeholder).width <= f.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) + 1 })()
+          return { fits, well: !!well?.checkVisibility(), drawn: !!well && (well.hasAttribute('data-vx-live') || !/^(transparent|rgba\(0, 0, 0, 0\))$/.test(bg)), wide: Math.round(wr.width), card: Math.round(cr.width), prompt: !f.value && f.placeholder.trim().length > 0 }
+        })
+        check(!!typeHere && typeHere.well && typeHere.drawn && typeHere.prompt && typeHere.fits && typeHere.wide >= Math.min(160, typeHere.card * 0.5), `the Say line shows where to type: a drawn well ${typeHere?.wide}/${typeHere?.card} px wide with its whole prompt in it (${JSON.stringify(typeHere)})`)
         await page.keyboard.type('iddqd'); await page.keyboard.press('Enter'); await page.waitForTimeout(400)
         const heard = await page.evaluate(() => globalThis.engine.eggs.state)
         check(line.open && line.focused && (!phone || line.folded) && heard.shield && !heard.typing, `the Say key opens the line with the focus in it${phone ? ' and the panel folded' : ''}, and what is typed is heard (${JSON.stringify({ ...line, shield: heard.shield })})`)
@@ -737,21 +1192,34 @@ try {
         check(again.preset === 'high' && again.scale === 0.6 && !again.res.auto && (again.flags & 3) === 2, `opened again, the page has High and manual 0.6 resolution as chosen, and the address's ?shadows=0 over it (${JSON.stringify(again)})`)
         await page.evaluate(() => { globalThis.engine.graphics.preset = 'high'; globalThis.engine.graphics.resolution = { auto: true, target: 60 }; try { localStorage.removeItem('village.graphics'); localStorage.removeItem('village.resolution') } catch {} })
       }
-      check(errors.length === 0, `no errors${errors.length ? `: ${errors.slice(0, 2).join(' | ')}` : ''}`)
-      results[`${mode}-${size}`] = at
-      await page.close()
+        check(errors.length === 0, `no errors${errors.length ? `: ${errors.slice(0, 2).join(' | ')}` : ''}`)
+        results[`${mode}-${size}`] = at
+        await page.close()
+      }
+      // (#255) The old `?hud=classic` is gone: a page asked for it has the default HUD, the wheel, not the realm's bare keys.
+      if (size === sizes[0]) {
+        console.log(`\n?hud=classic at ${size}`)
+        const page = await context.newPage()
+        await page.goto(`${site.url}/sf/index.html?hud=classic`)
+        const up = await until(page, () => !!globalThis.engine?.playHud, 300_000)
+        const got = up ? await page.evaluate(() => ({ mode: globalThis.engine.playHud.mode, html: document.documentElement.dataset.hud ?? null, realm: document.querySelector('div#realm')?.dataset.hud ?? null, wheel: !!document.querySelector('#realm .wheel') })) : null
+        check(!!got && got.mode === 'wheel' && got.html === 'wheel' && got.realm === 'wheel' && got.wheel, `?hud=classic gives the default HUD, the wheel (${JSON.stringify(got)})`)
+        await page.close()
+      }
+      await context.close()
+    } finally {
+      await closeBrowser()
     }
-    await context.close()
   }
 } catch (e) {
   console.log(`  FAIL ${e.message.split('\n')[0]}`)
   failures.push(e.message.split('\n')[0])
 } finally {
-  await browser.close()
   site.stop()
-  back()
+  release()
+  await closeBrowser()
 }
 writeFileSync(join(shots, reduced ? 'results-less.json' : 'results.json'), JSON.stringify(results, null, 1))
-if (said.length) console.log(`\nmeasured and said, not failed (the classic controls, and the Sky panel open, a menu):\n${said.map((f) => `  - ${f}`).join('\n')}`)
+if (said.length) console.log(`\nmeasured and said, not failed (the Sky panel open, a menu):\n${said.map((f) => `  - ${f}`).join('\n')}`)
 console.log(failures.length ? `\nsf-hud: ${failures.length} failed\n${failures.map((f) => `  - ${f}`).join('\n')}` : '\nsf-hud: passed')
 process.exit(failures.length ? 1 : 0)
