@@ -2,20 +2,20 @@
 // (test/sf-look.mjs), its memory on a phone (test/stress-memory.mjs --guard), its footprint in WebKit as an iPhone
 // counts it (test/webkit-footprint.mjs --guard, skipped off macOS), downtown driving/pile-up soak
 // (test/drive-soak.mjs --guard), seeded chaos soak (test/chaos-soak.mjs --guard --seeds 3 --minutes 4),
-// and its loader (test/sf-loader.mjs). Arguments go to test/sf.mjs; test/sf-look.mjs is given `--headed`
-// alone (run it by itself for its own flags). `--only a,b` selects specific steps. `--changed` runs only
-// what covers the branch's change against origin/main, uncommitted files too (test/changed.mjs says which
-// and why; `--list` only says), and names the closer checks of the realm's parts it concerns
-// (test/sf-boards.mjs and its kind), which this does not run. For iterating: run everything once on the
-// head you report.
+// downtown preset scenarios (test/scenarios.mjs --all), and its loader (test/sf-loader.mjs).
+// Arguments go to test/sf.mjs; test/sf-look.mjs is given `--headed` alone (run it by itself for its own flags).
+// `--only a,b` selects specific steps. `--changed` runs only what covers the branch's change against origin/main,
+// uncommitted files too (test/changed.mjs says which and why; `--list` only says), and names the closer checks of the
+// realm's parts it concerns (test/sf-boards.mjs and its kind), which this does not run. For iterating: run everything
+// once on the head you report.
 //
-//   npm run sf [-- --changed [--base <ref>] [--list]] [-- --only sf-drive,sf-chaos,sf-webkit] [-- <test/sf.mjs's own flags>]
+//   npm run sf [-- --changed [--base <ref>] [--list]] [-- --only sf-drive,sf-chaos,sf-webkit,sf-scenarios] [-- <test/sf.mjs's own flags>]
 import { spawnSync } from 'node:child_process'
 import { arg, has, here } from './kit.mjs'
 import { pick } from './changed.mjs'
 
 const passed = process.argv.slice(2).filter((a, i, all) => a !== '--changed' && a !== '--list' && a !== '--base' && all[i - 1] !== '--base' && a !== '--only' && all[i - 1] !== '--only')
-let run = ['sf', 'sf-look', 'sf-memory', 'sf-webkit', 'sf-drive', 'sf-chaos', 'sf-loader']
+let run = ['sf', 'sf-look', 'sf-memory', 'sf-webkit', 'sf-drive', 'sf-chaos', 'sf-scenarios', 'sf-loader']
 const only = arg('only', '')
 if (only) {
   const wanted = new Set(only.split(',').map((s) => s.trim()).filter(Boolean))
@@ -45,4 +45,6 @@ if (run.includes('sf-webkit') && node('test/webkit-footprint.mjs', ['--guard', .
 if (run.includes('sf-drive') && node('test/drive-soak.mjs', ['--guard', '--minutes', '5', ...distArgs, ...headedArgs]) !== 0) process.exit(1)
 // Worst-case seeded chaos soak (#255): 3 seeds x 4 minutes, guard on the worst peak across seeds.
 if (run.includes('sf-chaos') && node('test/chaos-soak.mjs', ['--guard', '--seeds', '3', '--minutes', '4', ...distArgs, ...headedArgs]) !== 0) process.exit(1)
+// Pre-seeded downtown SF worst-case scenarios (#255): pile-ups, blasted high-rises, rain night, freeway chain, settings mid-chaos, streaming dash, tower collapse.
+if (run.includes('sf-scenarios') && node('test/scenarios.mjs', ['--all', ...distArgs, ...headedArgs]) !== 0) process.exit(1)
 if (run.includes('sf-loader')) process.exit(node('test/sf-loader.mjs', [...(built || run.includes('sf-look') ? ['--no-build'] : []), ...headedArgs]))
