@@ -32,6 +32,9 @@ import { join, resolve } from 'node:path'
 import { chromium } from 'playwright'
 import { arg, CHROME, has, here, realmShot, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
+import { BUDGET } from './phone-memory.mjs'
+
+export { BUDGET }
 
 const MB = 1 << 20
 const guard = has('guard')
@@ -39,31 +42,6 @@ const minutes = Number(arg('minutes', guard ? '1.5' : '5'))
 const dist = resolve(here, arg('dist', 'dist-sf'))
 const out = resolve(arg('out', join(tmpdir(), `voxelwright-stress-memory-${Date.now()}`)))
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-
-/**
- * What a phone may hold, for `--guard` (MiB). Measured on 1d98fb69, the build the owner's iPhone lost its tab on, one
- * lap of this play left the WebAssembly memories at 536 MB (640 MB after five laps) with two lent workers still
- * holding 229 MB of it, and the GPU held 770 MB as Settings opened after a blast. Since: 496 MB at most (while a
- * worker lent for a look is at work), 299 MB once settled, and 697 to 720 MB on the GPU. The limits are about a tenth
- * over those. They are the page's own counts, the same on any machine. What a phone's browser allows a tab is not
- * published and is less than these together: they keep the page from growing back, and are to be lowered as it is
- * made to hold less.
- */
-export const BUDGET = {
-  /** Every WebAssembly memory together at any moment: the page's core, the makers', the mover's, any lent worker's. */
-  wasm: 560,
-  /** The same once the play has stopped and settled: a lent worker's core is given back by then. */
-  wasmSettled: 400,
-  /** GPU buffers and textures made and not destroyed, at any moment. A ceiling against a large regression, not a
-   *  target: both builds measured 697-816 MB (#255), so a tighter number only flaked. */
-  gpu: 850,
-  /** All canvases' pixels (four bytes each). */
-  canvas: 64,
-  /** How much more the GPU may hold, once the play has settled, than before it began (share of the first). */
-  back: 0.1,
-  /** GPU objects let go of without `destroy` in the whole run: on WebKit they are held until a collection comes. */
-  dropped: 64,
-}
 
 // ── In the page, before anything of the page's own runs ─────────────────────────────────────────────────────────────
 const inPage = () => {

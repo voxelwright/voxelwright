@@ -1,0 +1,8629 @@
+{
+  "version": 1,
+  "kind": "feedback",
+  "sessionId": "sf-blasts-foot",
+  "startedAt": "2026-01-01T00:00:00.000Z",
+  "capturedAt": "2026-01-01T00:05:00.000Z",
+  "reason": "feedback",
+  "meta": {
+    "url": "https://example.invalid/sf",
+    "pathname": "/sf/index.html",
+    "search": "",
+    "build": "city-4",
+    "release": null,
+    "frame": "10n4250",
+    "bay": true,
+    "localRealm": "sf",
+    "viewport": [
+      440,
+      755
+    ],
+    "dpr": 3,
+    "env": {
+      "ua": "SyntheticPhone/1.0 (Mobile)",
+      "touch": true,
+      "cores": 4,
+      "dpr": 3,
+      "screen": [
+        440,
+        956
+      ],
+      "window": [
+        440,
+        755
+      ],
+      "webgpu": true
+    },
+    "settings": {
+      "hour": 17.25,
+      "rain": 0,
+      "fog": 0,
+      "graphics": "high",
+      "scale": 0.4,
+      "fov": 80,
+      "hud": "wheel"
+    },
+    "camera": [
+      52120.61,
+      28.26,
+      66341.43,
+      1.245,
+      0.293,
+      80
+    ]
+  },
+  "feedback": {
+    "message": "Anonymized phone session: on-foot building blasts in North Beach",
+    "category": "perf",
+    "pin": null
+  },
+  "summary": {
+    "sessionId": "sf-blasts-foot",
+    "durationS": 44.7,
+    "frames": 1226,
+    "fpsP50": 40,
+    "fpsP95": 7,
+    "worstGapMs": 4430,
+    "stalls": 31,
+    "distanceM": 111.9,
+    "blasts": 15,
+    "crashes": 0,
+    "nearMisses": 0,
+    "vehiclesDriven": 0,
+    "anomalyCount": 5,
+    "anomaliesByKind": {
+      "frame_stall": 5
+    },
+    "criticalCount": 0,
+    "highCount": 0
+  },
+  "keyframes": [
+    {
+      "t": 4033,
+      "dt": 16,
+      "clock": 1795857565.03,
+      "mode": "flying",
+      "inputTop": "eggs",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 29.5,
+        "gpuMs": 3.6,
+        "cpuMs": 6.7,
+        "workCpuMs": 6.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 2216,
+        "stale": 0,
+        "poolPct": 28,
+        "poolFull": 0,
+        "bodies": 1,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 4245,
+      "dt": 17,
+      "clock": 1795857565.24,
+      "mode": "flying",
+      "inputTop": "eggs",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 23.1,
+        "gpuMs": 2.8,
+        "cpuMs": 6.3,
+        "workCpuMs": 6.3,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 2096,
+        "stale": 0,
+        "poolPct": 29,
+        "poolFull": 0,
+        "bodies": 1,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 4439,
+      "dt": 17,
+      "clock": 1795857565.44,
+      "mode": "flying",
+      "inputTop": "eggs",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 20.1,
+        "gpuMs": 2.8,
+        "cpuMs": 6.1,
+        "workCpuMs": 6.1,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 1968,
+        "stale": 0,
+        "poolPct": 31,
+        "poolFull": 0,
+        "bodies": 1,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 4639,
+      "dt": 17,
+      "clock": 1795857565.64,
+      "mode": "flying",
+      "inputTop": "eggs",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 18.5,
+        "gpuMs": 2.9,
+        "cpuMs": 5.9,
+        "workCpuMs": 5.9,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 1792,
+        "stale": 0,
+        "poolPct": 34,
+        "poolFull": 0,
+        "bodies": 1,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 4839,
+      "dt": 17,
+      "clock": 1795857565.84,
+      "mode": "flying",
+      "inputTop": "eggs",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 17.7,
+        "gpuMs": 3,
+        "cpuMs": 5.6,
+        "workCpuMs": 5.6,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 1608,
+        "stale": 0,
+        "poolPct": 36,
+        "poolFull": 0,
+        "bodies": 1,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 5039,
+      "dt": 17,
+      "clock": 1795857566.04,
+      "mode": "flying",
+      "inputTop": "eggs",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 17.2,
+        "gpuMs": 3.1,
+        "cpuMs": 5.5,
+        "workCpuMs": 5.5,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 1448,
+        "stale": 0,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 1,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 5239,
+      "dt": 17,
+      "clock": 1795857566.24,
+      "mode": "flying",
+      "inputTop": "eggs",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 17,
+        "gpuMs": 3.3,
+        "cpuMs": 5.2,
+        "workCpuMs": 5.2,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 1304,
+        "stale": 0,
+        "poolPct": 42,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 5439,
+      "dt": 17,
+      "clock": 1795857566.44,
+      "mode": "flying",
+      "inputTop": "eggs",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 16.8,
+        "gpuMs": 3.3,
+        "cpuMs": 5.1,
+        "workCpuMs": 5.1,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 1184,
+        "stale": 0,
+        "poolPct": 44,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 5639,
+      "dt": 17,
+      "clock": 1795857566.64,
+      "mode": "flying",
+      "inputTop": "eggs",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 16.7,
+        "gpuMs": 3.3,
+        "cpuMs": 5.2,
+        "workCpuMs": 5.1,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 960,
+        "stale": 0,
+        "poolPct": 47,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 5839,
+      "dt": 17,
+      "clock": 1795857566.84,
+      "mode": "flying",
+      "inputTop": "eggs",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 16.7,
+        "gpuMs": 3.3,
+        "cpuMs": 5.4,
+        "workCpuMs": 5.4,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 47,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 6039,
+      "dt": 17,
+      "clock": 1795857567.04,
+      "mode": "flying",
+      "inputTop": "eggs",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 16.7,
+        "gpuMs": 2.8,
+        "cpuMs": 5.4,
+        "workCpuMs": 5.4,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 47,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 6239,
+      "dt": 17,
+      "clock": 1795857567.24,
+      "mode": "flying",
+      "inputTop": "eggs",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 16.7,
+        "gpuMs": 2.6,
+        "cpuMs": 5.2,
+        "workCpuMs": 5.2,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 47,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 6439,
+      "dt": 17,
+      "clock": 1795857567.44,
+      "mode": "flying",
+      "inputTop": "eggs",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 16.7,
+        "gpuMs": 2.5,
+        "cpuMs": 4.9,
+        "workCpuMs": 4.9,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 47,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 6639,
+      "dt": 17,
+      "clock": 1795857567.64,
+      "mode": "flying",
+      "inputTop": "eggs",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 16.7,
+        "gpuMs": 2.5,
+        "cpuMs": 4.6,
+        "workCpuMs": 4.6,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 47,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 6885,
+      "dt": 100,
+      "clock": 1795857567.88,
+      "mode": "flying",
+      "inputTop": "eggs",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 16.6,
+        "gpuMs": 2.5,
+        "cpuMs": 4.2,
+        "workCpuMs": 4.2,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 47,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 7563,
+      "dt": 100,
+      "clock": 1795857568.56,
+      "mode": "flying",
+      "inputTop": "map",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 26.5,
+        "gpuMs": 2.7,
+        "cpuMs": 5.7,
+        "workCpuMs": 5.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 2773,
+        "stale": 0,
+        "poolPct": 6,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 8205,
+      "dt": 100,
+      "clock": 1795857569.2,
+      "mode": "flying",
+      "inputTop": "map",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 26.5,
+        "gpuMs": 2.7,
+        "cpuMs": 5.7,
+        "workCpuMs": 5.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 2773,
+        "stale": 0,
+        "poolPct": 6,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 8407,
+      "dt": 17,
+      "clock": 1795857569.41,
+      "mode": "flying",
+      "inputTop": "map",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 26.5,
+        "gpuMs": 2.7,
+        "cpuMs": 5.7,
+        "workCpuMs": 5.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 2597,
+        "stale": 0,
+        "poolPct": 7,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 8607,
+      "dt": 17,
+      "clock": 1795857569.61,
+      "mode": "flying",
+      "inputTop": "map",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 26.5,
+        "gpuMs": 2.7,
+        "cpuMs": 5.7,
+        "workCpuMs": 5.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 2419,
+        "stale": 0,
+        "poolPct": 8,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 8807,
+      "dt": 17,
+      "clock": 1795857569.81,
+      "mode": "flying",
+      "inputTop": "map",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 26.5,
+        "gpuMs": 2.7,
+        "cpuMs": 5.7,
+        "workCpuMs": 5.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 2057,
+        "stale": 0,
+        "poolPct": 10,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 9006,
+      "dt": 17,
+      "clock": 1795857570.01,
+      "mode": "flying",
+      "inputTop": "map",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 26.5,
+        "gpuMs": 2.7,
+        "cpuMs": 5.7,
+        "workCpuMs": 5.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 1855,
+        "stale": 0,
+        "poolPct": 11,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 9207,
+      "dt": 17,
+      "clock": 1795857570.21,
+      "mode": "flying",
+      "inputTop": "map",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 26.5,
+        "gpuMs": 2.7,
+        "cpuMs": 5.7,
+        "workCpuMs": 5.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 1691,
+        "stale": 0,
+        "poolPct": 12,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 9407,
+      "dt": 17,
+      "clock": 1795857570.41,
+      "mode": "flying",
+      "inputTop": "map",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 26.5,
+        "gpuMs": 2.7,
+        "cpuMs": 5.7,
+        "workCpuMs": 5.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 1314,
+        "stale": 0,
+        "poolPct": 14,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 9607,
+      "dt": 17,
+      "clock": 1795857570.61,
+      "mode": "flying",
+      "inputTop": "map",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 26.5,
+        "gpuMs": 2.7,
+        "cpuMs": 5.7,
+        "workCpuMs": 5.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 1053,
+        "stale": 0,
+        "poolPct": 15,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 9807,
+      "dt": 17,
+      "clock": 1795857570.81,
+      "mode": "flying",
+      "inputTop": "map",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 26.5,
+        "gpuMs": 2.7,
+        "cpuMs": 5.7,
+        "workCpuMs": 5.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 794,
+        "stale": 0,
+        "poolPct": 16,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 10007,
+      "dt": 17,
+      "clock": 1795857571.01,
+      "mode": "flying",
+      "inputTop": "map",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 26.5,
+        "gpuMs": 2.7,
+        "cpuMs": 5.7,
+        "workCpuMs": 5.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 417,
+        "stale": 0,
+        "poolPct": 18,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 10207,
+      "dt": 17,
+      "clock": 1795857571.21,
+      "mode": "flying",
+      "inputTop": "map",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 26.5,
+        "gpuMs": 2.7,
+        "cpuMs": 5.7,
+        "workCpuMs": 5.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 24,
+        "stale": 0,
+        "poolPct": 19,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 10407,
+      "dt": 17,
+      "clock": 1795857571.41,
+      "mode": "flying",
+      "inputTop": "map",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 26.5,
+        "gpuMs": 2.7,
+        "cpuMs": 5.7,
+        "workCpuMs": 5.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 19,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 10606,
+      "dt": 17,
+      "clock": 1795857571.61,
+      "mode": "flying",
+      "inputTop": "map",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 26.5,
+        "gpuMs": 2.7,
+        "cpuMs": 5.7,
+        "workCpuMs": 5.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 19,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 10806,
+      "dt": 17,
+      "clock": 1795857571.81,
+      "mode": "flying",
+      "inputTop": "map",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 26.5,
+        "gpuMs": 2.7,
+        "cpuMs": 5.7,
+        "workCpuMs": 5.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 19,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 11008,
+      "dt": 16,
+      "clock": 1795857572.01,
+      "mode": "flying",
+      "inputTop": "map",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 26.5,
+        "gpuMs": 2.7,
+        "cpuMs": 5.7,
+        "workCpuMs": 5.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 19,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 11208,
+      "dt": 16,
+      "clock": 1795857572.21,
+      "mode": "flying",
+      "inputTop": "map",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 26.5,
+        "gpuMs": 2.7,
+        "cpuMs": 5.7,
+        "workCpuMs": 5.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 19,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 11409,
+      "dt": 17,
+      "clock": 1795857572.41,
+      "mode": "flying",
+      "inputTop": "map",
+      "pose": [
+        51646.66,
+        85.98,
+        66402.26,
+        2.07,
+        0.105,
+        47
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 26.5,
+        "gpuMs": 2.7,
+        "cpuMs": 5.7,
+        "workCpuMs": 5.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 19,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 625341585
+    },
+    {
+      "t": 11766,
+      "dt": 100,
+      "clock": 1795857572.76,
+      "mode": "flying",
+      "inputTop": "eggs",
+      "pose": [
+        51620.18,
+        1514.49,
+        67722.75,
+        0.35,
+        -0.791,
+        36
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 27,
+        "gpuMs": 3.2,
+        "cpuMs": 14.3,
+        "workCpuMs": 14.3,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 19,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -404622638
+    },
+    {
+      "t": 12108,
+      "dt": 100,
+      "clock": 1795857573.11,
+      "mode": "flying",
+      "inputTop": "eggs",
+      "pose": [
+        51552.1,
+        1408.7,
+        67633.3,
+        0.417,
+        -0.774,
+        36
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 41.8,
+        "gpuMs": 3.6,
+        "cpuMs": 27.9,
+        "workCpuMs": 27.9,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 19,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -1520655492
+    },
+    {
+      "t": 12448,
+      "dt": 100,
+      "clock": 1795857573.45,
+      "mode": "flying",
+      "inputTop": "eggs",
+      "pose": [
+        51361.94,
+        952.37,
+        67020.46,
+        0.843,
+        -0.736,
+        36
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 56,
+        "gpuMs": 3.9,
+        "cpuMs": 40.7,
+        "workCpuMs": 40.6,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 19,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 1948303652
+    },
+    {
+      "t": 12804,
+      "dt": 100,
+      "clock": 1795857573.8,
+      "mode": "flying",
+      "inputTop": "eggs",
+      "pose": [
+        51619.64,
+        451.76,
+        66271.28,
+        1.706,
+        -0.695,
+        36
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 67,
+        "gpuMs": 3.7,
+        "cpuMs": 53.7,
+        "workCpuMs": 53.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 19,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 319601317
+    },
+    {
+      "t": 13007,
+      "dt": 17,
+      "clock": 1795857574.01,
+      "mode": "flying",
+      "inputTop": "eggs",
+      "pose": [
+        51857.43,
+        286.81,
+        66133.35,
+        2.228,
+        -0.655,
+        36
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 60.9,
+        "gpuMs": 3.5,
+        "cpuMs": 44.8,
+        "workCpuMs": 44.8,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 19,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -860300482
+    },
+    {
+      "t": 13214,
+      "dt": 13,
+      "clock": 1795857574.21,
+      "mode": "flying",
+      "inputTop": "eggs",
+      "pose": [
+        51896.43,
+        260.75,
+        66123.95,
+        2.328,
+        -0.639,
+        36
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 41.1,
+        "gpuMs": 3.6,
+        "cpuMs": 30,
+        "workCpuMs": 30,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 19,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -92501076
+    },
+    {
+      "t": 13425,
+      "dt": 18,
+      "clock": 1795857574.42,
+      "mode": "flying",
+      "inputTop": "eggs",
+      "pose": [
+        51903.92,
+        254.03,
+        66121.78,
+        2.35,
+        -0.631,
+        36
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": null,
+      "ride": null,
+      "perf": {
+        "frameMs": 28.7,
+        "gpuMs": 3.3,
+        "cpuMs": 21.7,
+        "workCpuMs": 21.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 19,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -1629529949
+    },
+    {
+      "t": 13635,
+      "dt": 22,
+      "clock": 1795857574.63,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52123.17,
+        29.7,
+        66338.11,
+        2.35,
+        -0.155,
+        60.4
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          271.5,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 32.1,
+        "gpuMs": 3.8,
+        "cpuMs": 25.6,
+        "workCpuMs": 25.6,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 19,
+        "poolFull": 0,
+        "bodies": 1,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -652423009
+    },
+    {
+      "t": 13870,
+      "dt": 40,
+      "clock": 1795857574.87,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52121.9,
+        30.3,
+        66336.8,
+        2.35,
+        -0.155,
+        77.3
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270.4,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 27.8,
+        "gpuMs": 3.1,
+        "cpuMs": 22.5,
+        "workCpuMs": 22.5,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 19,
+        "poolFull": 0,
+        "bodies": 1,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -105918013
+    },
+    {
+      "t": 14163,
+      "dt": 64,
+      "clock": 1795857575.16,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52125,
+        28.85,
+        66340,
+        2.35,
+        -0.155,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          271.9,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 27.9,
+        "gpuMs": 2.8,
+        "cpuMs": 24.4,
+        "workCpuMs": 24.4,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 1664,
+        "stale": 0,
+        "poolPct": 19,
+        "poolFull": 0,
+        "bodies": 1,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -890017484
+    },
+    {
+      "t": 14329,
+      "dt": 32,
+      "clock": 1795857575.33,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52121.7,
+        30.52,
+        66336.65,
+        2.35,
+        -0.155,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270.7,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 35.2,
+        "gpuMs": 2.9,
+        "cpuMs": 26.3,
+        "workCpuMs": 26.2,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 1615,
+        "stale": 0,
+        "poolPct": 20,
+        "poolFull": 0,
+        "bodies": 1,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 1566464411
+    },
+    {
+      "t": 14560,
+      "dt": 41,
+      "clock": 1795857575.56,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52121.7,
+        30.41,
+        66336.65,
+        2.35,
+        -0.155,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          269.9,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 32.6,
+        "gpuMs": 2.9,
+        "cpuMs": 25.6,
+        "workCpuMs": 25.5,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 1518,
+        "stale": 0,
+        "poolPct": 21,
+        "poolFull": 0,
+        "bodies": 1,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 363026222
+    },
+    {
+      "t": 14883,
+      "dt": 100,
+      "clock": 1795857575.88,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52121.7,
+        30.38,
+        66336.65,
+        2.35,
+        -0.155,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          269.8,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 33.1,
+        "gpuMs": 3.2,
+        "cpuMs": 26,
+        "workCpuMs": 25.9,
+        "presentWaitMs": 0.1,
+        "scale": 0.4,
+        "wanted": 1476,
+        "stale": 0,
+        "poolPct": 21,
+        "poolFull": 0,
+        "bodies": 1,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -675211891
+    },
+    {
+      "t": 15158,
+      "dt": 95,
+      "clock": 1795857576.16,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52121.7,
+        30.38,
+        66336.65,
+        2.35,
+        -0.155,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          269.9,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 48.7,
+        "gpuMs": 4.5,
+        "cpuMs": 27.5,
+        "workCpuMs": 27.4,
+        "presentWaitMs": 0.1,
+        "scale": 0.4,
+        "wanted": 1415,
+        "stale": 0,
+        "poolPct": 22,
+        "poolFull": 0,
+        "bodies": 1,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -873201606
+    },
+    {
+      "t": 15373,
+      "dt": 54,
+      "clock": 1795857576.37,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52121.7,
+        30.39,
+        66336.65,
+        2.35,
+        -0.155,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 51.4,
+        "gpuMs": 3.9,
+        "cpuMs": 29.9,
+        "workCpuMs": 29.8,
+        "presentWaitMs": 0.1,
+        "scale": 0.4,
+        "wanted": 1368,
+        "stale": 0,
+        "poolPct": 22,
+        "poolFull": 0,
+        "bodies": 1,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 670879565
+    },
+    {
+      "t": 15608,
+      "dt": 42,
+      "clock": 1795857576.61,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52121.7,
+        30.39,
+        66336.65,
+        2.35,
+        -0.155,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 51,
+        "gpuMs": 4,
+        "cpuMs": 30.8,
+        "workCpuMs": 30.8,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 1288,
+        "stale": 0,
+        "poolPct": 24,
+        "poolFull": 0,
+        "bodies": 1,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 63298297
+    },
+    {
+      "t": 15828,
+      "dt": 62,
+      "clock": 1795857576.83,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52121.21,
+        30.15,
+        66337.15,
+        2.203,
+        -0.103,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 48.5,
+        "gpuMs": 4,
+        "cpuMs": 31.8,
+        "workCpuMs": 31.8,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 1344,
+        "stale": 0,
+        "poolPct": 22,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -646519522
+    },
+    {
+      "t": 16063,
+      "dt": 42,
+      "clock": 1795857577.06,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.21,
+        29.91,
+        66339.88,
+        1.585,
+        -0.053,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 51.3,
+        "gpuMs": 4,
+        "cpuMs": 34.8,
+        "workCpuMs": 34.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 1283,
+        "stale": 0,
+        "poolPct": 24,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 150355751
+    },
+    {
+      "t": 16275,
+      "dt": 45,
+      "clock": 1795857577.27,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.21,
+        29.91,
+        66339.88,
+        1.585,
+        -0.053,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 49.1,
+        "gpuMs": 4.3,
+        "cpuMs": 34.2,
+        "workCpuMs": 34.2,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 1226,
+        "stale": 0,
+        "poolPct": 24,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 1292168625
+    },
+    {
+      "t": 16477,
+      "dt": 37,
+      "clock": 1795857577.48,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.21,
+        29.91,
+        66339.88,
+        1.585,
+        -0.053,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 47.4,
+        "gpuMs": 4.4,
+        "cpuMs": 33.5,
+        "workCpuMs": 33.5,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 1171,
+        "stale": 0,
+        "poolPct": 25,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -1499995992
+    },
+    {
+      "t": 16715,
+      "dt": 53,
+      "clock": 1795857577.71,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.42,
+        29.93,
+        66341.45,
+        1.253,
+        -0.058,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 49,
+        "gpuMs": 4.9,
+        "cpuMs": 34.6,
+        "workCpuMs": 34.6,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 1114,
+        "stale": 0,
+        "poolPct": 25,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 728806876
+    },
+    {
+      "t": 16914,
+      "dt": 50,
+      "clock": 1795857577.91,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.74,
+        29.66,
+        66342.26,
+        1.072,
+        -0.002,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 49.4,
+        "gpuMs": 4.8,
+        "cpuMs": 36.1,
+        "workCpuMs": 36.1,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 1060,
+        "stale": 0,
+        "poolPct": 26,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 645461926
+    },
+    {
+      "t": 17149,
+      "dt": 35,
+      "clock": 1795857578.15,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.74,
+        29.63,
+        66342.26,
+        1.072,
+        0.003,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 47.3,
+        "gpuMs": 4.6,
+        "cpuMs": 35,
+        "workCpuMs": 35,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 968,
+        "stale": 0,
+        "poolPct": 27,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 1854764392
+    },
+    {
+      "t": 17356,
+      "dt": 45,
+      "clock": 1795857578.36,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.74,
+        29.63,
+        66342.26,
+        1.072,
+        0.003,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 43.5,
+        "gpuMs": 4.2,
+        "cpuMs": 32.9,
+        "workCpuMs": 32.9,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 894,
+        "stale": 0,
+        "poolPct": 28,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -1506352197
+    },
+    {
+      "t": 17581,
+      "dt": 35,
+      "clock": 1795857578.58,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.74,
+        29.63,
+        66342.26,
+        1.072,
+        0.003,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 38.7,
+        "gpuMs": 3.9,
+        "cpuMs": 28.5,
+        "workCpuMs": 28.5,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 808,
+        "stale": 0,
+        "poolPct": 29,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 1594597547
+    },
+    {
+      "t": 17839,
+      "dt": 73,
+      "clock": 1795857578.84,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52122.58,
+        29.43,
+        66344.19,
+        0.508,
+        0.045,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 40.1,
+        "gpuMs": 3.8,
+        "cpuMs": 30.7,
+        "workCpuMs": 30.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 740,
+        "stale": 0,
+        "poolPct": 30,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 1217384675
+    },
+    {
+      "t": 18045,
+      "dt": 66,
+      "clock": 1795857579.04,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52122.89,
+        29.54,
+        66344.36,
+        0.435,
+        0.023,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 42.4,
+        "gpuMs": 4.2,
+        "cpuMs": 32.3,
+        "workCpuMs": 32.3,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 660,
+        "stale": 0,
+        "poolPct": 31,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 1127419429
+    },
+    {
+      "t": 18251,
+      "dt": 46,
+      "clock": 1795857579.25,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52122.89,
+        29.54,
+        66344.36,
+        0.435,
+        0.023,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 44.8,
+        "gpuMs": 4.1,
+        "cpuMs": 34.6,
+        "workCpuMs": 34.6,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 606,
+        "stale": 0,
+        "poolPct": 32,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -544388876
+    },
+    {
+      "t": 18476,
+      "dt": 44,
+      "clock": 1795857579.47,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52122.9,
+        29.63,
+        66344.37,
+        0.432,
+        0.003,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 45,
+        "gpuMs": 4.8,
+        "cpuMs": 35.1,
+        "workCpuMs": 35.1,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 541,
+        "stale": 0,
+        "poolPct": 33,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 1232082840
+    },
+    {
+      "t": 18700,
+      "dt": 38,
+      "clock": 1795857579.7,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 41.2,
+        "gpuMs": 4.3,
+        "cpuMs": 32,
+        "workCpuMs": 32,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 452,
+        "stale": 0,
+        "poolPct": 34,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -1231231640
+    },
+    {
+      "t": 18914,
+      "dt": 29,
+      "clock": 1795857579.91,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 38.5,
+        "gpuMs": 3.8,
+        "cpuMs": 28.2,
+        "workCpuMs": 28.2,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 362,
+        "stale": 0,
+        "poolPct": 35,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 1381479123
+    },
+    {
+      "t": 19116,
+      "dt": 29,
+      "clock": 1795857580.12,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 41,
+        "gpuMs": 3.6,
+        "cpuMs": 30.7,
+        "workCpuMs": 30.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 296,
+        "stale": 0,
+        "poolPct": 36,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -1917462388
+    },
+    {
+      "t": 19517,
+      "dt": 100,
+      "clock": 1795857580.52,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 39.6,
+        "gpuMs": 3.8,
+        "cpuMs": 28.3,
+        "workCpuMs": 28.3,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 233,
+        "stale": 0,
+        "poolPct": 37,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 2025480235
+    },
+    {
+      "t": 19815,
+      "dt": 100,
+      "clock": 1795857580.81,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 53.4,
+        "gpuMs": 4.2,
+        "cpuMs": 30,
+        "workCpuMs": 30,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 193,
+        "stale": 0,
+        "poolPct": 37,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -66082229
+    },
+    {
+      "t": 20018,
+      "dt": 25,
+      "clock": 1795857581.02,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 51.1,
+        "gpuMs": 4.2,
+        "cpuMs": 27.2,
+        "workCpuMs": 27.2,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 92,
+        "stale": 0,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -1864861805
+    },
+    {
+      "t": 20228,
+      "dt": 19,
+      "clock": 1795857581.23,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 42.8,
+        "gpuMs": 3.6,
+        "cpuMs": 25,
+        "workCpuMs": 25,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 9,
+        "stale": 0,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 234289435
+    },
+    {
+      "t": 20428,
+      "dt": 17,
+      "clock": 1795857581.43,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 35.1,
+        "gpuMs": 3.3,
+        "cpuMs": 22.5,
+        "workCpuMs": 22.5,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -1599703241
+    },
+    {
+      "t": 20629,
+      "dt": 20,
+      "clock": 1795857581.63,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 28.9,
+        "gpuMs": 3.3,
+        "cpuMs": 20.2,
+        "workCpuMs": 20.2,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -2007533242
+    },
+    {
+      "t": 20864,
+      "dt": 48,
+      "clock": 1795857581.86,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 31.9,
+        "gpuMs": 3.3,
+        "cpuMs": 22.3,
+        "workCpuMs": 22.3,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -1207338388
+    },
+    {
+      "t": 21063,
+      "dt": 24,
+      "clock": 1795857582.06,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 34.8,
+        "gpuMs": 3.8,
+        "cpuMs": 21.8,
+        "workCpuMs": 21.7,
+        "presentWaitMs": 0.1,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -837724116
+    },
+    {
+      "t": 21301,
+      "dt": 83,
+      "clock": 1795857582.3,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 32,
+        "gpuMs": 3.7,
+        "cpuMs": 23.8,
+        "workCpuMs": 23.7,
+        "presentWaitMs": 0.1,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -975602014
+    },
+    {
+      "t": 21522,
+      "dt": 33,
+      "clock": 1795857582.52,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 32.4,
+        "gpuMs": 3.4,
+        "cpuMs": 22.4,
+        "workCpuMs": 22.3,
+        "presentWaitMs": 0.1,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -631897202
+    },
+    {
+      "t": 21731,
+      "dt": 20,
+      "clock": 1795857582.73,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 30.6,
+        "gpuMs": 3.6,
+        "cpuMs": 21.8,
+        "workCpuMs": 21.7,
+        "presentWaitMs": 0.1,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -404616720
+    },
+    {
+      "t": 21939,
+      "dt": 19,
+      "clock": 1795857582.94,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 25.6,
+        "gpuMs": 3.4,
+        "cpuMs": 18.7,
+        "workCpuMs": 18.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 208040656
+    },
+    {
+      "t": 22155,
+      "dt": 19,
+      "clock": 1795857583.15,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 22.1,
+        "gpuMs": 3.4,
+        "cpuMs": 16.6,
+        "workCpuMs": 16.5,
+        "presentWaitMs": 0.1,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -1954404807
+    },
+    {
+      "t": 22362,
+      "dt": 21,
+      "clock": 1795857583.36,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 21.6,
+        "gpuMs": 3.4,
+        "cpuMs": 16.5,
+        "workCpuMs": 16.5,
+        "presentWaitMs": 0.1,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -348371881
+    },
+    {
+      "t": 22774,
+      "dt": 100,
+      "clock": 1795857583.77,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 19.6,
+        "gpuMs": 3.5,
+        "cpuMs": 15,
+        "workCpuMs": 14.9,
+        "presentWaitMs": 0.1,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 1062714587
+    },
+    {
+      "t": 22990,
+      "dt": 45,
+      "clock": 1795857583.99,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 33.8,
+        "gpuMs": 4.1,
+        "cpuMs": 16.2,
+        "workCpuMs": 16.1,
+        "presentWaitMs": 0.1,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 1781756660
+    },
+    {
+      "t": 23195,
+      "dt": 35,
+      "clock": 1795857584.19,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 32.6,
+        "gpuMs": 4.2,
+        "cpuMs": 16.9,
+        "workCpuMs": 16.9,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -2042388947
+    },
+    {
+      "t": 23399,
+      "dt": 16,
+      "clock": 1795857584.4,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 28.2,
+        "gpuMs": 3.9,
+        "cpuMs": 16.7,
+        "workCpuMs": 16.7,
+        "presentWaitMs": 0.1,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -1756816753
+    },
+    {
+      "t": 23613,
+      "dt": 15,
+      "clock": 1795857584.61,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 22.5,
+        "gpuMs": 3.7,
+        "cpuMs": 15.2,
+        "workCpuMs": 15.1,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -1263879841
+    },
+    {
+      "t": 23826,
+      "dt": 15,
+      "clock": 1795857584.82,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 19.6,
+        "gpuMs": 3.6,
+        "cpuMs": 14.2,
+        "workCpuMs": 14.2,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 1300228684
+    },
+    {
+      "t": 24041,
+      "dt": 17,
+      "clock": 1795857585.04,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 18.1,
+        "gpuMs": 3.7,
+        "cpuMs": 13.8,
+        "workCpuMs": 13.8,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -4835566
+    },
+    {
+      "t": 24261,
+      "dt": 33,
+      "clock": 1795857585.26,
+      "mode": "foot",
+      "inputTop": "choosing",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 17.4,
+        "gpuMs": 3.9,
+        "cpuMs": 13.3,
+        "workCpuMs": 13.3,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 1003060766
+    },
+    {
+      "t": 24468,
+      "dt": 18,
+      "clock": 1795857585.47,
+      "mode": "foot",
+      "inputTop": "choosing",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 19.3,
+        "gpuMs": 4,
+        "cpuMs": 14,
+        "workCpuMs": 14,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -1236343508
+    },
+    {
+      "t": 24678,
+      "dt": 15,
+      "clock": 1795857585.68,
+      "mode": "foot",
+      "inputTop": "choosing",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 18.5,
+        "gpuMs": 4,
+        "cpuMs": 14.4,
+        "workCpuMs": 14.4,
+        "presentWaitMs": 0.1,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -1635266245
+    },
+    {
+      "t": 24895,
+      "dt": 21,
+      "clock": 1795857585.89,
+      "mode": "foot",
+      "inputTop": "choosing",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 18,
+        "gpuMs": 4,
+        "cpuMs": 14.9,
+        "workCpuMs": 14.9,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -865285445
+    },
+    {
+      "t": 25132,
+      "dt": 40,
+      "clock": 1795857586.13,
+      "mode": "foot",
+      "inputTop": "choosing",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 17.9,
+        "gpuMs": 3.9,
+        "cpuMs": 15.8,
+        "workCpuMs": 15.8,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -64351978
+    },
+    {
+      "t": 25338,
+      "dt": 70,
+      "clock": 1795857586.34,
+      "mode": "foot",
+      "inputTop": "choosing",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 18.5,
+        "gpuMs": 3.9,
+        "cpuMs": 17.2,
+        "workCpuMs": 17.2,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 1109725710
+    },
+    {
+      "t": 25554,
+      "dt": 17,
+      "clock": 1795857586.55,
+      "mode": "foot",
+      "inputTop": "choosing",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 22.4,
+        "gpuMs": 3.8,
+        "cpuMs": 17.9,
+        "workCpuMs": 17.9,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 2062356728
+    },
+    {
+      "t": 25762,
+      "dt": 37,
+      "clock": 1795857586.76,
+      "mode": "foot",
+      "inputTop": "choosing",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 21.8,
+        "gpuMs": 3.8,
+        "cpuMs": 18.5,
+        "workCpuMs": 18.5,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -733912945
+    },
+    {
+      "t": 25997,
+      "dt": 53,
+      "clock": 1795857587,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 21.7,
+        "gpuMs": 3.8,
+        "cpuMs": 17,
+        "workCpuMs": 17,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -430396952
+    },
+    {
+      "t": 26229,
+      "dt": 40,
+      "clock": 1795857587.23,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52122.92,
+        29.83,
+        66344.38,
+        0.427,
+        -0.038,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 21.6,
+        "gpuMs": 3.8,
+        "cpuMs": 16.9,
+        "workCpuMs": 16.9,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -1781888252
+    },
+    {
+      "t": 26479,
+      "dt": 64,
+      "clock": 1795857587.48,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.57,
+        29.49,
+        66341.89,
+        1.157,
+        0.033,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 22.1,
+        "gpuMs": 3.7,
+        "cpuMs": 18.7,
+        "workCpuMs": 18.6,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 400,
+        "stale": 0,
+        "poolPct": 34,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -732759770
+    },
+    {
+      "t": 26694,
+      "dt": 20,
+      "clock": 1795857587.69,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.28,
+        29.16,
+        66340.76,
+        1.402,
+        0.103,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 23.4,
+        "gpuMs": 4.3,
+        "cpuMs": 18.2,
+        "workCpuMs": 18.2,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 280,
+        "stale": 0,
+        "poolPct": 35,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -1548773126
+    },
+    {
+      "t": 26896,
+      "dt": 34,
+      "clock": 1795857587.9,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52121.37,
+        29.2,
+        66336.94,
+        2.258,
+        0.093,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 24.5,
+        "gpuMs": 4.2,
+        "cpuMs": 19.8,
+        "workCpuMs": 19.8,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 168,
+        "stale": 0,
+        "poolPct": 37,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -1310681515
+    },
+    {
+      "t": 27123,
+      "dt": 53,
+      "clock": 1795857588.12,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52121.54,
+        29.17,
+        66336.76,
+        2.31,
+        0.1,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 23.9,
+        "gpuMs": 4.2,
+        "cpuMs": 20.3,
+        "workCpuMs": 20.3,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 64,
+        "stale": 0,
+        "poolPct": 38,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 1231335917
+    },
+    {
+      "t": 27323,
+      "dt": 29,
+      "clock": 1795857588.32,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52121.07,
+        29.34,
+        66337.31,
+        2.158,
+        0.065,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 26.2,
+        "gpuMs": 4.1,
+        "cpuMs": 19.8,
+        "workCpuMs": 19.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 327869207
+    },
+    {
+      "t": 27525,
+      "dt": 16,
+      "clock": 1795857588.52,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.2,
+        29.67,
+        66339.99,
+        1.562,
+        -0.005,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 26.3,
+        "gpuMs": 3.9,
+        "cpuMs": 20.5,
+        "workCpuMs": 20.5,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 854090799
+    },
+    {
+      "t": 27739,
+      "dt": 17,
+      "clock": 1795857588.74,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.2,
+        29.67,
+        66339.99,
+        1.562,
+        -0.005,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 22.4,
+        "gpuMs": 3.7,
+        "cpuMs": 17.7,
+        "workCpuMs": 17.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": -1926819551
+    },
+    {
+      "t": 27940,
+      "dt": 18,
+      "clock": 1795857588.94,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.2,
+        29.67,
+        66339.99,
+        1.562,
+        -0.005,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 21.2,
+        "gpuMs": 3.9,
+        "cpuMs": 17.1,
+        "workCpuMs": 17.1,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 486929637
+    },
+    {
+      "t": 28155,
+      "dt": 31,
+      "clock": 1795857589.15,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.2,
+        29.67,
+        66339.99,
+        1.562,
+        -0.005,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 19.2,
+        "gpuMs": 3.8,
+        "cpuMs": 15.3,
+        "workCpuMs": 15.3,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 0,
+        "loose": 0,
+        "burning": 0
+      },
+      "cars": [],
+      "streetRng": 400943045
+    },
+    {
+      "t": 32721,
+      "dt": 100,
+      "clock": 1795857593.72,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.2,
+        29.67,
+        66339.99,
+        1.562,
+        -0.005,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 20.7,
+        "gpuMs": 3.7,
+        "cpuMs": 19.3,
+        "workCpuMs": 19.3,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 67,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 227,
+        "loose": 226,
+        "burning": 92
+      },
+      "cars": [],
+      "streetRng": 202115404
+    },
+    {
+      "t": 32943,
+      "dt": 36,
+      "clock": 1795857593.94,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.2,
+        29.67,
+        66339.99,
+        1.562,
+        -0.005,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 215.5,
+        "gpuMs": 4.3,
+        "cpuMs": 23.7,
+        "workCpuMs": 23.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 59,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 215,
+        "loose": 214,
+        "burning": 109
+      },
+      "cars": [],
+      "streetRng": -455214111
+    },
+    {
+      "t": 33158,
+      "dt": 19,
+      "clock": 1795857594.16,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.2,
+        29.67,
+        66339.99,
+        1.562,
+        -0.005,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 168.9,
+        "gpuMs": 4,
+        "cpuMs": 25.9,
+        "workCpuMs": 25.9,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 215,
+        "loose": 214,
+        "burning": 109
+      },
+      "cars": [],
+      "streetRng": -2121803098
+    },
+    {
+      "t": 33375,
+      "dt": 38,
+      "clock": 1795857594.37,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.2,
+        29.67,
+        66339.99,
+        1.562,
+        -0.005,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 146.9,
+        "gpuMs": 3.8,
+        "cpuMs": 29.9,
+        "workCpuMs": 29.9,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 10,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 257,
+        "loose": 256,
+        "burning": 112
+      },
+      "cars": [],
+      "streetRng": 1381392509
+    },
+    {
+      "t": 33641,
+      "dt": 82,
+      "clock": 1795857594.64,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.2,
+        29.67,
+        66339.99,
+        1.562,
+        -0.005,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 117.7,
+        "gpuMs": 3.5,
+        "cpuMs": 33,
+        "workCpuMs": 33,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 257,
+        "loose": 256,
+        "burning": 112
+      },
+      "cars": [],
+      "streetRng": 1746426044
+    },
+    {
+      "t": 33878,
+      "dt": 54,
+      "clock": 1795857594.88,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.2,
+        29.67,
+        66339.99,
+        1.562,
+        -0.005,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 113.4,
+        "gpuMs": 3.5,
+        "cpuMs": 37.6,
+        "workCpuMs": 37.6,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 257,
+        "loose": 256,
+        "burning": 112
+      },
+      "cars": [],
+      "streetRng": 1711618531
+    },
+    {
+      "t": 34083,
+      "dt": 100,
+      "clock": 1795857595.08,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.22,
+        29.59,
+        66340.54,
+        1.448,
+        0.012,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 103,
+        "gpuMs": 3.5,
+        "cpuMs": 41.8,
+        "workCpuMs": 41.8,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 257,
+        "loose": 256,
+        "burning": 112
+      },
+      "cars": [],
+      "streetRng": -1520883248
+    },
+    {
+      "t": 34307,
+      "dt": 34,
+      "clock": 1795857595.31,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.4,
+        28.85,
+        66341.18,
+        1.308,
+        0.167,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 89.6,
+        "gpuMs": 3.3,
+        "cpuMs": 39.8,
+        "workCpuMs": 39.8,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 257,
+        "loose": 256,
+        "burning": 112
+      },
+      "cars": [],
+      "streetRng": 1371532867
+    },
+    {
+      "t": 34545,
+      "dt": 53,
+      "clock": 1795857595.54,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.42,
+        28.8,
+        66341.22,
+        1.3,
+        0.178,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 87.2,
+        "gpuMs": 3.4,
+        "cpuMs": 44.6,
+        "workCpuMs": 44.6,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 257,
+        "loose": 256,
+        "burning": 112
+      },
+      "cars": [],
+      "streetRng": -1543370443
+    },
+    {
+      "t": 34767,
+      "dt": 32,
+      "clock": 1795857595.77,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.42,
+        28.8,
+        66341.22,
+        1.3,
+        0.178,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 82.6,
+        "gpuMs": 4,
+        "cpuMs": 45.9,
+        "workCpuMs": 45.9,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 257,
+        "loose": 256,
+        "burning": 112
+      },
+      "cars": [],
+      "streetRng": 195968240
+    },
+    {
+      "t": 35086,
+      "dt": 100,
+      "clock": 1795857596.09,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.42,
+        28.8,
+        66341.22,
+        1.3,
+        0.178,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 80.7,
+        "gpuMs": 3.9,
+        "cpuMs": 51.2,
+        "workCpuMs": 51.2,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 75,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 256,
+        "loose": 255,
+        "burning": 108
+      },
+      "cars": [],
+      "streetRng": 282335448
+    },
+    {
+      "t": 35304,
+      "dt": 45,
+      "clock": 1795857596.3,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.42,
+        28.8,
+        66341.22,
+        1.3,
+        0.178,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 88.4,
+        "gpuMs": 4.4,
+        "cpuMs": 56.3,
+        "workCpuMs": 56.3,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 63,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 256,
+        "loose": 255,
+        "burning": 108
+      },
+      "cars": [],
+      "streetRng": -1366560562
+    },
+    {
+      "t": 35510,
+      "dt": 31,
+      "clock": 1795857596.51,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.42,
+        28.8,
+        66341.22,
+        1.3,
+        0.178,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 82.3,
+        "gpuMs": 4.9,
+        "cpuMs": 53.1,
+        "workCpuMs": 53.1,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 32,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 256,
+        "loose": 255,
+        "burning": 108
+      },
+      "cars": [],
+      "streetRng": 1839444127
+    },
+    {
+      "t": 35712,
+      "dt": 100,
+      "clock": 1795857596.71,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.42,
+        28.8,
+        66341.22,
+        1.3,
+        0.178,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 76.2,
+        "gpuMs": 4.5,
+        "cpuMs": 54.2,
+        "workCpuMs": 54.2,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 16,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 433,
+        "loose": 432,
+        "burning": 109
+      },
+      "cars": [],
+      "streetRng": -2143495215
+    },
+    {
+      "t": 35953,
+      "dt": 61,
+      "clock": 1795857596.95,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.42,
+        28.8,
+        66341.22,
+        1.3,
+        0.178,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 79.3,
+        "gpuMs": 4.8,
+        "cpuMs": 55.8,
+        "workCpuMs": 55.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 26,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 433,
+        "loose": 432,
+        "burning": 118
+      },
+      "cars": [],
+      "streetRng": 1878901325
+    },
+    {
+      "t": 36164,
+      "dt": 100,
+      "clock": 1795857597.16,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.42,
+        28.8,
+        66341.22,
+        1.3,
+        0.178,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 78.4,
+        "gpuMs": 4.8,
+        "cpuMs": 63,
+        "workCpuMs": 63,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 21,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 433,
+        "loose": 432,
+        "burning": 122
+      },
+      "cars": [],
+      "streetRng": 1113837156
+    },
+    {
+      "t": 36394,
+      "dt": 30,
+      "clock": 1795857597.39,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.65,
+        28.21,
+        66341.48,
+        1.232,
+        0.305,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 82.5,
+        "gpuMs": 5.1,
+        "cpuMs": 61.2,
+        "workCpuMs": 61.2,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 431,
+        "loose": 430,
+        "burning": 141
+      },
+      "cars": [],
+      "streetRng": -1614488009
+    },
+    {
+      "t": 36618,
+      "dt": 29,
+      "clock": 1795857597.62,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.61,
+        28.26,
+        66341.43,
+        1.245,
+        0.293,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 81.6,
+        "gpuMs": 5.3,
+        "cpuMs": 61.2,
+        "workCpuMs": 61.2,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 402,
+        "loose": 401,
+        "burning": 141
+      },
+      "cars": [],
+      "streetRng": -970985732
+    },
+    {
+      "t": 36859,
+      "dt": 100,
+      "clock": 1795857597.86,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.61,
+        28.26,
+        66341.43,
+        1.245,
+        0.293,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 76.9,
+        "gpuMs": 5.1,
+        "cpuMs": 62,
+        "workCpuMs": 62,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 59,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 365,
+        "loose": 364,
+        "burning": 150
+      },
+      "cars": [],
+      "streetRng": -997519164
+    },
+    {
+      "t": 37112,
+      "dt": 69,
+      "clock": 1795857598.11,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.61,
+        28.26,
+        66341.43,
+        1.245,
+        0.293,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 84.7,
+        "gpuMs": 5.2,
+        "cpuMs": 64.9,
+        "workCpuMs": 64.9,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 59,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 365,
+        "loose": 364,
+        "burning": 150
+      },
+      "cars": [],
+      "streetRng": -2132369981
+    },
+    {
+      "t": 37472,
+      "dt": 100,
+      "clock": 1795857598.47,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.61,
+        28.26,
+        66341.43,
+        1.245,
+        0.293,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 80.7,
+        "gpuMs": 4.8,
+        "cpuMs": 68.3,
+        "workCpuMs": 68.3,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 55,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 365,
+        "loose": 364,
+        "burning": 150
+      },
+      "cars": [],
+      "streetRng": -1993144085
+    },
+    {
+      "t": 37682,
+      "dt": 41,
+      "clock": 1795857598.68,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.61,
+        28.26,
+        66341.43,
+        1.245,
+        0.293,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 85.2,
+        "gpuMs": 4.6,
+        "cpuMs": 66.3,
+        "workCpuMs": 66.2,
+        "presentWaitMs": 0.1,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 28,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 365,
+        "loose": 364,
+        "burning": 150
+      },
+      "cars": [],
+      "streetRng": 1944080223
+    },
+    {
+      "t": 37889,
+      "dt": 100,
+      "clock": 1795857598.89,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.61,
+        28.26,
+        66341.43,
+        1.245,
+        0.293,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 82.1,
+        "gpuMs": 4.4,
+        "cpuMs": 69.4,
+        "workCpuMs": 69.3,
+        "presentWaitMs": 0.1,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 24,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 365,
+        "loose": 364,
+        "burning": 150
+      },
+      "cars": [],
+      "streetRng": -2065228802
+    },
+    {
+      "t": 38107,
+      "dt": 86,
+      "clock": 1795857599.11,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.61,
+        28.26,
+        66341.43,
+        1.245,
+        0.293,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 83.3,
+        "gpuMs": 4.6,
+        "cpuMs": 65.8,
+        "workCpuMs": 65.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 57,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 365,
+        "loose": 364,
+        "burning": 150
+      },
+      "cars": [],
+      "streetRng": -600218873
+    },
+    {
+      "t": 38399,
+      "dt": 100,
+      "clock": 1795857599.4,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.61,
+        28.26,
+        66341.43,
+        1.245,
+        0.293,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 83.9,
+        "gpuMs": 4.5,
+        "cpuMs": 72.5,
+        "workCpuMs": 72.4,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 66,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 365,
+        "loose": 364,
+        "burning": 150
+      },
+      "cars": [],
+      "streetRng": 111688271
+    },
+    {
+      "t": 38773,
+      "dt": 100,
+      "clock": 1795857599.77,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.61,
+        28.26,
+        66341.43,
+        1.245,
+        0.293,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 89.4,
+        "gpuMs": 5.1,
+        "cpuMs": 73.6,
+        "workCpuMs": 73.6,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 66,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 571,
+        "loose": 569,
+        "burning": 156
+      },
+      "cars": [],
+      "streetRng": 1649482617
+    },
+    {
+      "t": 39084,
+      "dt": 100,
+      "clock": 1795857600.08,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.61,
+        28.26,
+        66341.43,
+        1.245,
+        0.293,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 99.6,
+        "gpuMs": 5.6,
+        "cpuMs": 80.8,
+        "workCpuMs": 80.8,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 64,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 571,
+        "loose": 569,
+        "burning": 156
+      },
+      "cars": [],
+      "streetRng": 622880502
+    },
+    {
+      "t": 39467,
+      "dt": 100,
+      "clock": 1795857600.47,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.61,
+        28.26,
+        66341.43,
+        1.245,
+        0.293,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 100.3,
+        "gpuMs": 5.3,
+        "cpuMs": 85.2,
+        "workCpuMs": 85.1,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 46,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 571,
+        "loose": 569,
+        "burning": 156
+      },
+      "cars": [],
+      "streetRng": -1580339543
+    },
+    {
+      "t": 39673,
+      "dt": 64,
+      "clock": 1795857600.67,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.61,
+        28.26,
+        66341.43,
+        1.245,
+        0.293,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 101.5,
+        "gpuMs": 5.4,
+        "cpuMs": 81.7,
+        "workCpuMs": 81.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 24,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 571,
+        "loose": 569,
+        "burning": 156
+      },
+      "cars": [],
+      "streetRng": -199921021
+    },
+    {
+      "t": 39886,
+      "dt": 64,
+      "clock": 1795857600.88,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.61,
+        28.26,
+        66341.43,
+        1.245,
+        0.293,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 102.1,
+        "gpuMs": 5.8,
+        "cpuMs": 83,
+        "workCpuMs": 83,
+        "presentWaitMs": 0.1,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 8,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 571,
+        "loose": 569,
+        "burning": 156
+      },
+      "cars": [],
+      "streetRng": -522675567
+    },
+    {
+      "t": 40123,
+      "dt": 47,
+      "clock": 1795857601.12,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.61,
+        28.26,
+        66341.43,
+        1.245,
+        0.293,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 104.8,
+        "gpuMs": 6.1,
+        "cpuMs": 85.6,
+        "workCpuMs": 85.6,
+        "presentWaitMs": 0.1,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 571,
+        "loose": 569,
+        "burning": 156
+      },
+      "cars": [],
+      "streetRng": 2086726813
+    },
+    {
+      "t": 40421,
+      "dt": 100,
+      "clock": 1795857601.42,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.61,
+        28.26,
+        66341.43,
+        1.245,
+        0.293,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 97.1,
+        "gpuMs": 5.8,
+        "cpuMs": 85.8,
+        "workCpuMs": 85.7,
+        "presentWaitMs": 0.1,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 573,
+        "loose": 571,
+        "burning": 156
+      },
+      "cars": [],
+      "streetRng": -244448683
+    },
+    {
+      "t": 40726,
+      "dt": 100,
+      "clock": 1795857601.73,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.61,
+        28.26,
+        66341.43,
+        1.245,
+        0.293,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 100.5,
+        "gpuMs": 6.3,
+        "cpuMs": 89.8,
+        "workCpuMs": 89.7,
+        "presentWaitMs": 0.1,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 7,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 573,
+        "loose": 571,
+        "burning": 156
+      },
+      "cars": [],
+      "streetRng": 838348532
+    },
+    {
+      "t": 40993,
+      "dt": 100,
+      "clock": 1795857601.99,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.61,
+        28.26,
+        66341.43,
+        1.245,
+        0.293,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 103.6,
+        "gpuMs": 6.3,
+        "cpuMs": 86.9,
+        "workCpuMs": 86.8,
+        "presentWaitMs": 0.1,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 69,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 573,
+        "loose": 571,
+        "burning": 156
+      },
+      "cars": [],
+      "streetRng": 263970897
+    },
+    {
+      "t": 41289,
+      "dt": 99,
+      "clock": 1795857602.29,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.61,
+        28.26,
+        66341.43,
+        1.245,
+        0.293,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 109.1,
+        "gpuMs": 6.5,
+        "cpuMs": 91.5,
+        "workCpuMs": 91.4,
+        "presentWaitMs": 0.1,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 53,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 573,
+        "loose": 571,
+        "burning": 156
+      },
+      "cars": [],
+      "streetRng": 1567033379
+    },
+    {
+      "t": 41551,
+      "dt": 100,
+      "clock": 1795857602.55,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.61,
+        28.26,
+        66341.43,
+        1.245,
+        0.293,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 103.6,
+        "gpuMs": 6.1,
+        "cpuMs": 89.8,
+        "workCpuMs": 89.7,
+        "presentWaitMs": 0.1,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 28,
+        "poolPct": 40,
+        "poolFull": 0,
+        "bodies": 573,
+        "loose": 571,
+        "burning": 156
+      },
+      "cars": [],
+      "streetRng": -2027081815
+    },
+    {
+      "t": 41882,
+      "dt": 100,
+      "clock": 1795857602.88,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.61,
+        28.26,
+        66341.43,
+        1.245,
+        0.293,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 101.5,
+        "gpuMs": 6.1,
+        "cpuMs": 92.1,
+        "workCpuMs": 92,
+        "presentWaitMs": 0.1,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 12,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 573,
+        "loose": 571,
+        "burning": 156
+      },
+      "cars": [],
+      "streetRng": 661526293
+    },
+    {
+      "t": 42212,
+      "dt": 100,
+      "clock": 1795857603.21,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.61,
+        28.26,
+        66341.43,
+        1.245,
+        0.293,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 98.8,
+        "gpuMs": 5.5,
+        "cpuMs": 89.4,
+        "workCpuMs": 89.4,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 573,
+        "loose": 571,
+        "burning": 156
+      },
+      "cars": [],
+      "streetRng": 660334711
+    },
+    {
+      "t": 42445,
+      "dt": 68,
+      "clock": 1795857603.44,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.61,
+        28.26,
+        66341.43,
+        1.245,
+        0.293,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 95.9,
+        "gpuMs": 4.9,
+        "cpuMs": 82.3,
+        "workCpuMs": 82.3,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 573,
+        "loose": 571,
+        "burning": 156
+      },
+      "cars": [],
+      "streetRng": 335699243
+    },
+    {
+      "t": 42966,
+      "dt": 100,
+      "clock": 1795857603.97,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.61,
+        28.26,
+        66341.43,
+        1.245,
+        0.293,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 94.5,
+        "gpuMs": 4.9,
+        "cpuMs": 103.1,
+        "workCpuMs": 103.1,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 573,
+        "loose": 571,
+        "burning": 156
+      },
+      "cars": [],
+      "streetRng": -2124294783
+    },
+    {
+      "t": 43237,
+      "dt": 68,
+      "clock": 1795857604.24,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.61,
+        28.26,
+        66341.43,
+        1.245,
+        0.293,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 119.7,
+        "gpuMs": 5.3,
+        "cpuMs": 96.6,
+        "workCpuMs": 96.6,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 573,
+        "loose": 571,
+        "burning": 156
+      },
+      "cars": [],
+      "streetRng": 525913093
+    },
+    {
+      "t": 43512,
+      "dt": 100,
+      "clock": 1795857604.51,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.61,
+        28.26,
+        66341.43,
+        1.245,
+        0.293,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 118.9,
+        "gpuMs": 5.3,
+        "cpuMs": 94.4,
+        "workCpuMs": 94.4,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 573,
+        "loose": 571,
+        "burning": 156
+      },
+      "cars": [],
+      "streetRng": 1570097308
+    },
+    {
+      "t": 43786,
+      "dt": 100,
+      "clock": 1795857604.79,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.61,
+        28.26,
+        66341.43,
+        1.245,
+        0.293,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 117.2,
+        "gpuMs": 5.1,
+        "cpuMs": 96.8,
+        "workCpuMs": 96.7,
+        "presentWaitMs": 0,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 573,
+        "loose": 571,
+        "burning": 156
+      },
+      "cars": [],
+      "streetRng": -2004105922
+    },
+    {
+      "t": 44194,
+      "dt": 100,
+      "clock": 1795857605.19,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.61,
+        28.26,
+        66341.43,
+        1.245,
+        0.293,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 117.2,
+        "gpuMs": 5.6,
+        "cpuMs": 107.3,
+        "workCpuMs": 107.2,
+        "presentWaitMs": 0.1,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 573,
+        "loose": 571,
+        "burning": 156
+      },
+      "cars": [],
+      "streetRng": -2079229930
+    },
+    {
+      "t": 44416,
+      "dt": 48,
+      "clock": 1795857605.42,
+      "mode": "foot",
+      "inputTop": "afoot",
+      "pose": [
+        52120.61,
+        28.26,
+        66341.43,
+        1.245,
+        0.293,
+        80
+      ],
+      "input": {
+        "held": [],
+        "stick": [
+          0,
+          0
+        ]
+      },
+      "foot": {
+        "at": [
+          521250,
+          270,
+          663400.5
+        ],
+        "yaw": 2.35,
+        "speed": 0,
+        "aloft": false,
+        "canopy": false
+      },
+      "ride": null,
+      "perf": {
+        "frameMs": 119.7,
+        "gpuMs": 6.1,
+        "cpuMs": 95.7,
+        "workCpuMs": 95.7,
+        "presentWaitMs": 0.1,
+        "scale": 0.4,
+        "wanted": 0,
+        "stale": 0,
+        "poolPct": 39,
+        "poolFull": 0,
+        "bodies": 573,
+        "loose": 571,
+        "burning": 156
+      },
+      "cars": [],
+      "streetRng": -285057468
+    }
+  ],
+  "events": [
+    {
+      "t": 28267,
+      "kind": "edit:strike",
+      "data": {
+        "at": [
+          521358,
+          296,
+          663399
+        ],
+        "radius": 32
+      }
+    },
+    {
+      "t": 28289,
+      "kind": "tool",
+      "data": {
+        "name": "Big charge",
+        "at": [
+          521358,
+          296,
+          663399
+        ],
+        "material": 9
+      }
+    },
+    {
+      "t": 32755,
+      "kind": "edit:strike",
+      "data": {
+        "at": [
+          521358,
+          296,
+          663399
+        ],
+        "radius": 32
+      }
+    },
+    {
+      "t": 32766,
+      "kind": "tool",
+      "data": {
+        "name": "Big charge",
+        "at": [
+          521358,
+          296,
+          663399
+        ],
+        "material": 9
+      }
+    },
+    {
+      "t": 32768,
+      "kind": "edit:strike",
+      "data": {
+        "at": [
+          521358,
+          296,
+          663399
+        ],
+        "radius": 32
+      }
+    },
+    {
+      "t": 32777,
+      "kind": "tool",
+      "data": {
+        "name": "Big charge",
+        "at": [
+          521358,
+          296,
+          663399
+        ],
+        "material": 9
+      }
+    },
+    {
+      "t": 32781,
+      "kind": "edit:strike",
+      "data": {
+        "at": [
+          521358,
+          296,
+          663399
+        ],
+        "radius": 32
+      }
+    },
+    {
+      "t": 32791,
+      "kind": "tool",
+      "data": {
+        "name": "Big charge",
+        "at": [
+          521358,
+          296,
+          663399
+        ],
+        "material": 9
+      }
+    },
+    {
+      "t": 32944,
+      "kind": "impact",
+      "data": {
+        "a": 229,
+        "b": 0,
+        "speed": 143.3,
+        "push": 58144.7,
+        "flags": 4,
+        "at": [
+          521372,
+          299.4,
+          663397
+        ]
+      }
+    },
+    {
+      "t": 32944,
+      "kind": "impact",
+      "data": {
+        "a": 139,
+        "b": 0,
+        "speed": 34.9,
+        "push": 54292.5,
+        "flags": 0,
+        "at": [
+          521368.1,
+          294.5,
+          663388.6
+        ]
+      }
+    },
+    {
+      "t": 32944,
+      "kind": "impact",
+      "data": {
+        "a": 131,
+        "b": 0,
+        "speed": 25.4,
+        "push": 50350.1,
+        "flags": 0,
+        "at": [
+          521369.5,
+          280.1,
+          663390.5
+        ]
+      }
+    },
+    {
+      "t": 32944,
+      "kind": "impact",
+      "data": {
+        "a": 163,
+        "b": 0,
+        "speed": 25.2,
+        "push": 50234.4,
+        "flags": 0,
+        "at": [
+          521369.9,
+          288.3,
+          663399
+        ]
+      }
+    },
+    {
+      "t": 32944,
+      "kind": "impact",
+      "data": {
+        "a": 184,
+        "b": 0,
+        "speed": 31.8,
+        "push": 46309.4,
+        "flags": 0,
+        "at": [
+          521376.7,
+          324,
+          663392
+        ]
+      }
+    },
+    {
+      "t": 34885,
+      "kind": "edit:strike",
+      "data": {
+        "at": [
+          521357,
+          317,
+          663370
+        ],
+        "radius": 32
+      }
+    },
+    {
+      "t": 34940,
+      "kind": "tool",
+      "data": {
+        "name": "Big charge",
+        "at": [
+          521357,
+          317,
+          663370
+        ],
+        "material": 9
+      }
+    },
+    {
+      "t": 35087,
+      "kind": "impact",
+      "data": {
+        "a": 255,
+        "b": 0,
+        "speed": 30,
+        "push": 26997,
+        "flags": 0,
+        "at": [
+          521370.3,
+          288.6,
+          663400.6
+        ]
+      }
+    },
+    {
+      "t": 35087,
+      "kind": "impact",
+      "data": {
+        "a": 146,
+        "b": 0,
+        "speed": 28.8,
+        "push": 27523.6,
+        "flags": 0,
+        "at": [
+          521361.5,
+          321.8,
+          663381.9
+        ]
+      }
+    },
+    {
+      "t": 35087,
+      "kind": "impact",
+      "data": {
+        "a": 180,
+        "b": 0,
+        "speed": 34.5,
+        "push": 27188.5,
+        "flags": 0,
+        "at": [
+          521380.3,
+          318.1,
+          663397.4
+        ]
+      }
+    },
+    {
+      "t": 35087,
+      "kind": "impact",
+      "data": {
+        "a": 199,
+        "b": 0,
+        "speed": 32.2,
+        "push": 12890.8,
+        "flags": 0,
+        "at": [
+          521390.2,
+          288.4,
+          663399.3
+        ]
+      }
+    },
+    {
+      "t": 35087,
+      "kind": "impact",
+      "data": {
+        "a": 103,
+        "b": 0,
+        "speed": 25.1,
+        "push": 9830.3,
+        "flags": 0,
+        "at": [
+          521353.3,
+          326,
+          663410.4
+        ]
+      }
+    },
+    {
+      "t": 35087,
+      "kind": "impact",
+      "data": {
+        "a": 146,
+        "b": 0,
+        "speed": 37.7,
+        "push": 8817.8,
+        "flags": 0,
+        "at": [
+          521368.3,
+          314,
+          663376.4
+        ]
+      }
+    },
+    {
+      "t": 35713,
+      "kind": "impact",
+      "data": {
+        "a": 449,
+        "b": 0,
+        "speed": 29.4,
+        "push": 77252.9,
+        "flags": 0,
+        "at": [
+          521363.7,
+          312,
+          663360
+        ]
+      }
+    },
+    {
+      "t": 35713,
+      "kind": "impact",
+      "data": {
+        "a": 447,
+        "b": 0,
+        "speed": 44.9,
+        "push": 77070.7,
+        "flags": 0,
+        "at": [
+          521364,
+          292,
+          663401.3
+        ]
+      }
+    },
+    {
+      "t": 35713,
+      "kind": "impact",
+      "data": {
+        "a": 361,
+        "b": 0,
+        "speed": 33.9,
+        "push": 49194.1,
+        "flags": 4,
+        "at": [
+          521364,
+          350.8,
+          663372
+        ]
+      }
+    },
+    {
+      "t": 35713,
+      "kind": "impact",
+      "data": {
+        "a": 356,
+        "b": 0,
+        "speed": 37.9,
+        "push": 42689,
+        "flags": 0,
+        "at": [
+          521358.2,
+          340.3,
+          663399.3
+        ]
+      }
+    },
+    {
+      "t": 35713,
+      "kind": "impact",
+      "data": {
+        "a": 315,
+        "b": 0,
+        "speed": 25.7,
+        "push": 41402.5,
+        "flags": 0,
+        "at": [
+          521348,
+          350,
+          663369
+        ]
+      }
+    },
+    {
+      "t": 35713,
+      "kind": "impact",
+      "data": {
+        "a": 362,
+        "b": 0,
+        "speed": 26.2,
+        "push": 40831.4,
+        "flags": 0,
+        "at": [
+          521366,
+          341.9,
+          663388
+        ]
+      }
+    },
+    {
+      "t": 35713,
+      "kind": "impact",
+      "data": {
+        "a": 352,
+        "b": 0,
+        "speed": 30.5,
+        "push": 38850.8,
+        "flags": 0,
+        "at": [
+          521360,
+          342,
+          663351
+        ]
+      }
+    },
+    {
+      "t": 35954,
+      "kind": "impact",
+      "data": {
+        "a": 421,
+        "b": 0,
+        "speed": 40.2,
+        "push": 24344.1,
+        "flags": 0,
+        "at": [
+          521388.5,
+          318.3,
+          663388.9
+        ]
+      }
+    },
+    {
+      "t": 35954,
+      "kind": "impact",
+      "data": {
+        "a": 396,
+        "b": 0,
+        "speed": 26.1,
+        "push": 14619.9,
+        "flags": 0,
+        "at": [
+          521377.6,
+          342,
+          663368.8
+        ]
+      }
+    },
+    {
+      "t": 35954,
+      "kind": "impact",
+      "data": {
+        "a": 303,
+        "b": 0,
+        "speed": 33.1,
+        "push": 13162.2,
+        "flags": 0,
+        "at": [
+          521358.9,
+          338.2,
+          663348.4
+        ]
+      }
+    },
+    {
+      "t": 35954,
+      "kind": "impact",
+      "data": {
+        "a": 283,
+        "b": 0,
+        "speed": 41.7,
+        "push": 9765.1,
+        "flags": 0,
+        "at": [
+          521347.7,
+          344,
+          663386.8
+        ]
+      }
+    },
+    {
+      "t": 36165,
+      "kind": "impact",
+      "data": {
+        "a": 306,
+        "b": 0,
+        "speed": 38.1,
+        "push": 19086.4,
+        "flags": 0,
+        "at": [
+          521351.7,
+          340.1,
+          663390.9
+        ]
+      }
+    },
+    {
+      "t": 36165,
+      "kind": "impact",
+      "data": {
+        "a": 374,
+        "b": 0,
+        "speed": 28.6,
+        "push": 15522.2,
+        "flags": 0,
+        "at": [
+          521382,
+          311.3,
+          663353.6
+        ]
+      }
+    },
+    {
+      "t": 36394,
+      "kind": "impact",
+      "data": {
+        "a": 310,
+        "b": 0,
+        "speed": 28.1,
+        "push": 31383.1,
+        "flags": 0,
+        "at": [
+          521352.1,
+          347,
+          663360.5
+        ]
+      }
+    },
+    {
+      "t": 36394,
+      "kind": "impact",
+      "data": {
+        "a": 391,
+        "b": 0,
+        "speed": 26,
+        "push": 17913.9,
+        "flags": 0,
+        "at": [
+          521380.3,
+          331,
+          663392.1
+        ]
+      }
+    },
+    {
+      "t": 36394,
+      "kind": "impact",
+      "data": {
+        "a": 294,
+        "b": 0,
+        "speed": 39.1,
+        "push": 12987,
+        "flags": 4,
+        "at": [
+          521354.6,
+          303.8,
+          663343.9
+        ]
+      }
+    },
+    {
+      "t": 36394,
+      "kind": "impact",
+      "data": {
+        "a": 282,
+        "b": 0,
+        "speed": 44.8,
+        "push": 12313.8,
+        "flags": 0,
+        "at": [
+          521345.2,
+          346.1,
+          663366.8
+        ]
+      }
+    },
+    {
+      "t": 36394,
+      "kind": "impact",
+      "data": {
+        "a": 307,
+        "b": 0,
+        "speed": 28.1,
+        "push": 9547.5,
+        "flags": 0,
+        "at": [
+          521352.3,
+          336.3,
+          663398.1
+        ]
+      }
+    },
+    {
+      "t": 36394,
+      "kind": "impact",
+      "data": {
+        "a": 236,
+        "b": 0,
+        "speed": 27.5,
+        "push": 20363.7,
+        "flags": 0,
+        "at": [
+          521336.8,
+          272.9,
+          663388.7
+        ]
+      }
+    },
+    {
+      "t": 36394,
+      "kind": "impact",
+      "data": {
+        "a": 311,
+        "b": 0,
+        "speed": 31.2,
+        "push": 17939.8,
+        "flags": 0,
+        "at": [
+          521346.8,
+          348.1,
+          663371.3
+        ]
+      }
+    },
+    {
+      "t": 36394,
+      "kind": "impact",
+      "data": {
+        "a": 266,
+        "b": 0,
+        "speed": 25.8,
+        "push": 13000.7,
+        "flags": 0,
+        "at": [
+          521386.5,
+          275.8,
+          663402.4
+        ]
+      }
+    },
+    {
+      "t": 36394,
+      "kind": "impact",
+      "data": {
+        "a": 245,
+        "b": 0,
+        "speed": 33.3,
+        "push": 24103.6,
+        "flags": 0,
+        "at": [
+          521352.3,
+          271.9,
+          663422.9
+        ]
+      }
+    },
+    {
+      "t": 36394,
+      "kind": "impact",
+      "data": {
+        "a": 301,
+        "b": 0,
+        "speed": 32,
+        "push": 13013.2,
+        "flags": 0,
+        "at": [
+          521355.1,
+          328.9,
+          663343.9
+        ]
+      }
+    },
+    {
+      "t": 36394,
+      "kind": "impact",
+      "data": {
+        "a": 298,
+        "b": 0,
+        "speed": 36.1,
+        "push": 12717.8,
+        "flags": 0,
+        "at": [
+          521357.7,
+          311.1,
+          663341.9
+        ]
+      }
+    },
+    {
+      "t": 36394,
+      "kind": "impact",
+      "data": {
+        "a": 268,
+        "b": 0,
+        "speed": 29.6,
+        "push": 32213.4,
+        "flags": 4,
+        "at": [
+          521387,
+          288.7,
+          663389.9
+        ]
+      }
+    },
+    {
+      "t": 36394,
+      "kind": "impact",
+      "data": {
+        "a": 383,
+        "b": 0,
+        "speed": 33.3,
+        "push": 17379.3,
+        "flags": 0,
+        "at": [
+          521373.4,
+          318.7,
+          663341.9
+        ]
+      }
+    },
+    {
+      "t": 36394,
+      "kind": "impact",
+      "data": {
+        "a": 270,
+        "b": 0,
+        "speed": 55.3,
+        "push": 14142.3,
+        "flags": 4,
+        "at": [
+          521388.1,
+          299.2,
+          663387
+        ]
+      }
+    },
+    {
+      "t": 36394,
+      "kind": "impact",
+      "data": {
+        "a": 349,
+        "b": 0,
+        "speed": 31.3,
+        "push": 13927.1,
+        "flags": 0,
+        "at": [
+          521369.6,
+          338.7,
+          663390.1
+        ]
+      }
+    },
+    {
+      "t": 36618,
+      "kind": "impact",
+      "data": {
+        "a": 78,
+        "b": 0,
+        "speed": 26.9,
+        "push": 5252.4,
+        "flags": 0,
+        "at": [
+          521354.9,
+          284,
+          663410.5
+        ]
+      }
+    },
+    {
+      "t": 36701,
+      "kind": "edit:strike",
+      "data": {
+        "at": [
+          521382,
+          339,
+          663355
+        ],
+        "radius": 32
+      }
+    },
+    {
+      "t": 36730,
+      "kind": "tool",
+      "data": {
+        "name": "Big charge",
+        "at": [
+          521382,
+          339,
+          663355
+        ],
+        "material": 9
+      }
+    },
+    {
+      "t": 36860,
+      "kind": "impact",
+      "data": {
+        "a": 266,
+        "b": 0,
+        "speed": 25.6,
+        "push": 20061.7,
+        "flags": 0,
+        "at": [
+          521380.5,
+          272.9,
+          663410.6
+        ]
+      }
+    },
+    {
+      "t": 36860,
+      "kind": "impact",
+      "data": {
+        "a": 269,
+        "b": 0,
+        "speed": 31.3,
+        "push": 14048.4,
+        "flags": 0,
+        "at": [
+          521387.8,
+          282.2,
+          663401.8
+        ]
+      }
+    },
+    {
+      "t": 36860,
+      "kind": "impact",
+      "data": {
+        "a": 172,
+        "b": 0,
+        "speed": 30.9,
+        "push": 22476.8,
+        "flags": 0,
+        "at": [
+          521372.7,
+          289.9,
+          663395.6
+        ]
+      }
+    },
+    {
+      "t": 36999,
+      "kind": "edit:strike",
+      "data": {
+        "at": [
+          521382,
+          339,
+          663355
+        ],
+        "radius": 32
+      }
+    },
+    {
+      "t": 37010,
+      "kind": "tool",
+      "data": {
+        "name": "Big charge",
+        "at": [
+          521382,
+          339,
+          663355
+        ],
+        "material": 9
+      }
+    },
+    {
+      "t": 37096,
+      "kind": "edit:strike",
+      "data": {
+        "at": [
+          521382,
+          339,
+          663355
+        ],
+        "radius": 32
+      }
+    },
+    {
+      "t": 37108,
+      "kind": "tool",
+      "data": {
+        "name": "Big charge",
+        "at": [
+          521382,
+          339,
+          663355
+        ],
+        "material": 9
+      }
+    },
+    {
+      "t": 37242,
+      "kind": "edit:strike",
+      "data": {
+        "at": [
+          521382,
+          339,
+          663355
+        ],
+        "radius": 32
+      }
+    },
+    {
+      "t": 37260,
+      "kind": "tool",
+      "data": {
+        "name": "Big charge",
+        "at": [
+          521382,
+          339,
+          663355
+        ],
+        "material": 9
+      }
+    },
+    {
+      "t": 37923,
+      "kind": "edit:strike",
+      "data": {
+        "at": [
+          521382,
+          339,
+          663355
+        ],
+        "radius": 32
+      }
+    },
+    {
+      "t": 37945,
+      "kind": "tool",
+      "data": {
+        "name": "Big charge",
+        "at": [
+          521382,
+          339,
+          663355
+        ],
+        "material": 9
+      }
+    },
+    {
+      "t": 38058,
+      "kind": "edit:strike",
+      "data": {
+        "at": [
+          521423,
+          352,
+          663341
+        ],
+        "radius": 32
+      }
+    },
+    {
+      "t": 38072,
+      "kind": "tool",
+      "data": {
+        "name": "Big charge",
+        "at": [
+          521423,
+          352,
+          663341
+        ],
+        "material": 9
+      }
+    },
+    {
+      "t": 38386,
+      "kind": "edit:strike",
+      "data": {
+        "at": [
+          521423,
+          352,
+          663341
+        ],
+        "radius": 32
+      }
+    },
+    {
+      "t": 38393,
+      "kind": "tool",
+      "data": {
+        "name": "Big charge",
+        "at": [
+          521423,
+          352,
+          663341
+        ],
+        "material": 9
+      }
+    },
+    {
+      "t": 38475,
+      "kind": "edit:strike",
+      "data": {
+        "at": [
+          521423,
+          352,
+          663341
+        ],
+        "radius": 32
+      }
+    },
+    {
+      "t": 38484,
+      "kind": "tool",
+      "data": {
+        "name": "Big charge",
+        "at": [
+          521423,
+          352,
+          663341
+        ],
+        "material": 9
+      }
+    },
+    {
+      "t": 38765,
+      "kind": "edit:strike",
+      "data": {
+        "at": [
+          521423,
+          352,
+          663341
+        ],
+        "radius": 32
+      }
+    },
+    {
+      "t": 38772,
+      "kind": "tool",
+      "data": {
+        "name": "Big charge",
+        "at": [
+          521423,
+          352,
+          663341
+        ],
+        "material": 9
+      }
+    },
+    {
+      "t": 38773,
+      "kind": "impact",
+      "data": {
+        "a": 717,
+        "b": 0,
+        "speed": 45.5,
+        "push": 77966.9,
+        "flags": 0,
+        "at": [
+          521377.7,
+          307.9,
+          663345.4
+        ]
+      }
+    },
+    {
+      "t": 38773,
+      "kind": "impact",
+      "data": {
+        "a": 722,
+        "b": 0,
+        "speed": 67.4,
+        "push": 49773.9,
+        "flags": 0,
+        "at": [
+          521389.8,
+          312,
+          663372
+        ]
+      }
+    },
+    {
+      "t": 38773,
+      "kind": "impact",
+      "data": {
+        "a": 584,
+        "b": 0,
+        "speed": 31.9,
+        "push": 45384.6,
+        "flags": 0,
+        "at": [
+          521380,
+          374.6,
+          663356
+        ]
+      }
+    },
+    {
+      "t": 38773,
+      "kind": "impact",
+      "data": {
+        "a": 719,
+        "b": 0,
+        "speed": 114.3,
+        "push": 43509.8,
+        "flags": 4,
+        "at": [
+          521391,
+          337.3,
+          663351.7
+        ]
+      }
+    },
+    {
+      "t": 40801,
+      "kind": "edit:strike",
+      "data": {
+        "at": [
+          521386,
+          340,
+          663354
+        ],
+        "radius": 32
+      }
+    },
+    {
+      "t": 40814,
+      "kind": "tool",
+      "data": {
+        "name": "Big charge",
+        "at": [
+          521386,
+          340,
+          663354
+        ],
+        "material": 9
+      }
+    }
+  ],
+  "edits": [
+    {
+      "t": 28267,
+      "op": "strike",
+      "at": [
+        521358,
+        296,
+        663399
+      ],
+      "radius": 32,
+      "spark": true
+    },
+    {
+      "t": 32755,
+      "op": "strike",
+      "at": [
+        521358,
+        296,
+        663399
+      ],
+      "radius": 32,
+      "spark": true
+    },
+    {
+      "t": 32768,
+      "op": "strike",
+      "at": [
+        521358,
+        296,
+        663399
+      ],
+      "radius": 32,
+      "spark": true
+    },
+    {
+      "t": 32781,
+      "op": "strike",
+      "at": [
+        521358,
+        296,
+        663399
+      ],
+      "radius": 32,
+      "spark": true
+    },
+    {
+      "t": 34885,
+      "op": "strike",
+      "at": [
+        521357,
+        317,
+        663370
+      ],
+      "radius": 32,
+      "spark": true
+    },
+    {
+      "t": 36701,
+      "op": "strike",
+      "at": [
+        521382,
+        339,
+        663355
+      ],
+      "radius": 32,
+      "spark": true
+    },
+    {
+      "t": 36999,
+      "op": "strike",
+      "at": [
+        521382,
+        339,
+        663355
+      ],
+      "radius": 32,
+      "spark": true
+    },
+    {
+      "t": 37096,
+      "op": "strike",
+      "at": [
+        521382,
+        339,
+        663355
+      ],
+      "radius": 32,
+      "spark": true
+    },
+    {
+      "t": 37242,
+      "op": "strike",
+      "at": [
+        521382,
+        339,
+        663355
+      ],
+      "radius": 32,
+      "spark": true
+    },
+    {
+      "t": 37923,
+      "op": "strike",
+      "at": [
+        521382,
+        339,
+        663355
+      ],
+      "radius": 32,
+      "spark": true
+    },
+    {
+      "t": 38058,
+      "op": "strike",
+      "at": [
+        521423,
+        352,
+        663341
+      ],
+      "radius": 32,
+      "spark": true
+    },
+    {
+      "t": 38386,
+      "op": "strike",
+      "at": [
+        521423,
+        352,
+        663341
+      ],
+      "radius": 32,
+      "spark": true
+    },
+    {
+      "t": 38475,
+      "op": "strike",
+      "at": [
+        521423,
+        352,
+        663341
+      ],
+      "radius": 32,
+      "spark": true
+    },
+    {
+      "t": 38765,
+      "op": "strike",
+      "at": [
+        521423,
+        352,
+        663341
+      ],
+      "radius": 32,
+      "spark": true
+    },
+    {
+      "t": 40801,
+      "op": "strike",
+      "at": [
+        521386,
+        340,
+        663354
+      ],
+      "radius": 32,
+      "spark": true
+    }
+  ],
+  "anomalies": []
+}
