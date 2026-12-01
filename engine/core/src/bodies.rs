@@ -3363,7 +3363,8 @@ const CLEAVE_GROUND: f32 = 450.0;
 /// How many things one cut is drawn across at most (more are merged into the last's box), and how many cells of
 /// their slices it cuts in all (a phone, then other machines).
 const CLEAVE_TARGETS: usize = 8;
-const CLEAVE_SLICE: [usize; 2] = [400_000, 1_500_000];
+/// (A level cut through a solid block 50 m on a side is 520,000 cells: about 0.3 s native.)
+const CLEAVE_SLICE: [usize; 2] = [700_000, 2_000_000];
 /// A thing the stroke passed over is one it was drawn across if the stroke crossed at least this share of it as the
 /// eye sees it, or the middle third of the stroke lay over it: one it only touched with its end is left whole.
 const CLEAVE_SHARE: f32 = 0.3;
@@ -8261,7 +8262,6 @@ impl Bodies {
                     let m = [n[0] as f32 + 0.5, n[1] as f32 + 0.5, n[2] as f32 + 0.5];
                     let v = sub(m, p.eye);
                     if p.side(m).abs() > KERF || dot(v, v) > far || !self.ground.solid(n[0], n[1], n[2]) {
-                        owner.insert(n, NOT);
                         continue;
                     }
                     let kind = self.ground.kind(n[0], n[1], n[2]);
