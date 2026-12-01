@@ -821,16 +821,16 @@ export function street(o: {
               ]
               if (way === 8921175) {
                 excavatedTunnel = true
-                lanes = 1
+                lanes = 2
                 flags |= 1
                 const wb = geom.p[0] > geom.p[geom.p.length - 2]
                 geom = wb
-                  ? line([...bwPt(3, -48.5), ...bwPt(80, -44), ...bwPt(5760, -41), ...bwPt(5860, -42.5)], 0)
-                  : line([...bwPt(5860, 41), ...bwPt(5760, 41), ...bwPt(80, 44), ...bwPt(3, 44)], 0)
+                  ? line([...bwPt(3, -46.0), ...bwPt(80, -46.0), ...bwPt(5760, -45.0), ...bwPt(5860, -45.0)], 0)
+                  : line([...bwPt(5860, 45.0), ...bwPt(5760, 45.0), ...bwPt(80, 46.0), ...bwPt(3, 46.0)], 0)
               } else if (way === 26938401 && b === 65364716) {
-                geom = line([geom.p[0], geom.p[1], ...bwPt(6380, -29), ...bwPt(6080, 18), ...bwPt(5860, 24.5)], 0)
+                geom = line([geom.p[0], geom.p[1], ...bwPt(6380, -29), ...bwPt(6080, 22), ...bwPt(5860, 28.5)], 0)
               } else if (way === 133376103 && a === 295186045) {
-                geom = line([...bwPt(3, 27.5), ...bwPt(-95, 22), ...bwPt(-155, 6), geom.p[geom.p.length - 2], geom.p[geom.p.length - 1]], 0)
+                geom = line([...bwPt(3, 29.5), ...bwPt(-95, 24), ...bwPt(-155, 6), geom.p[geom.p.length - 2], geom.p[geom.p.length - 1]], 0)
               }
             }
             const { p, cum, len } = geom

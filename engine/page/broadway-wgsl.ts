@@ -145,13 +145,13 @@ fn bwSurface(
   let d = rx * -0.9859887 + rz * 0.1668122;
   if (d < -360.0 || d > 6220.0) { return res; }
   let w = rx * 0.1668122 + rz * 0.9859887;
-  if (abs(w) > 120.0) { return res; }
+  if (abs(w) > 125.0) { return res; }
 
   let fy = bwFloorY(d);
   let dy = wy - fy;
   let tB = clamp(d / 5838.302, 0.0, 1.0);
-  let boreOff = 44.0 - 3.0 * tB;
-  let boreHalf = 34.0 - 2.0 * tB;
+  let boreOff = 48.0 - 1.0 * tB;
+  let boreHalf = 40.0 - 1.0 * tB;
   let uBore = abs(w) - boreOff;
   let lw = abs(uBore);
 
@@ -161,8 +161,8 @@ fn bwSurface(
   let yellow = looks.palette[59].rgb;
 
   // 1. East & West Approach Plazas: suppress misaligned marks.bin and paint C1-tangent-matched 4-lane striping + gore.
-  let onEastPlaza = d >= -310.0 && d <= 2.0 && abs(w) < 82.0;
-  let onWestPlaza = d >= 5836.0 && d <= 6170.0 && abs(w) < 76.0;
+  let onEastPlaza = d >= -310.0 && d <= 2.0 && abs(w) < 90.0;
+  let onWestPlaza = d >= 5836.0 && d <= 6170.0 && abs(w) < 80.5;
   if ((onEastPlaza || onWestPlaza) && stuff == 6u && dy >= -10.0 && dy <= 5.0) {
     res.skipMarks = true;
     res.n = vec3f(0.0, 1.0, 0.0);
@@ -172,19 +172,20 @@ fn bwSurface(
     let endDist = select(331.7, 310.0, onEastPlaza);
     let outerW = select(-28.28, -52.46, onEastPlaza);
     let outerSlope = select(-0.00605, -0.13041, onEastPlaza);
-    let medBase = select(9.0, 10.0, onEastPlaza);
+    let medBase = 8.0;
     let span = endDist - 145.0;
     let ht = clamp((distOut - 145.0) / span, 0.0, 1.0);
     let centerW = select(0.0, bwHermite(ht, 0.0, outerW, 0.0, outerSlope, span), distOut > 145.0);
     let ease = smoothstep(145.0, endDist, distOut);
 
     var c = mix(albedoIn, vec3f(0.066, 0.067, 0.071), 0.55);
-    let wbLane = mix(-boreOff, centerW - 22.0, ease);
-    let ebLane = mix(boreOff, centerW + 22.0, ease);
-    let wear = exp(-pow((w - (wbLane - 10.0)) / 5.5, 2.0))
-      + exp(-pow((w - (wbLane + 10.0)) / 5.5, 2.0))
-      + exp(-pow((w - (ebLane - 10.0)) / 5.5, 2.0))
-      + exp(-pow((w - (ebLane + 10.0)) / 5.5, 2.0));
+    let driveMid = boreOff - 2.0;
+    let wbLane = mix(-driveMid, centerW - 22.0, ease);
+    let ebLane = mix(driveMid, centerW + 22.0, ease);
+    let wear = exp(-pow((w - (wbLane - 14.0)) / 6.0, 2.0))
+      + exp(-pow((w - (wbLane + 14.0)) / 6.0, 2.0))
+      + exp(-pow((w - (ebLane - 14.0)) / 6.0, 2.0))
+      + exp(-pow((w - (ebLane + 14.0)) / 6.0, 2.0));
     c *= 1.0 - 0.22 * clamp(wear, 0.0, 1.0);
 
     // Double yellow centerline smoothly C1-joining outer marks.bin into the V-gore & central dividing median.
@@ -209,31 +210,31 @@ fn bwSurface(
     let ebDash = markBand(w, ebLane - 0.55, ebLane + 0.55, aa) * dashMask;
     c = mix(c, white, clamp(wbDash + ebDash, 0.0, 1.0));
 
-    // White outer edge lines flanking portal wing-walls & retaining walls.
-    let edgeW = select(70.5, 74.5, onEastPlaza);
+    // White outer edge lines connecting straight into each bore's outer white stripe.
+    let edgeW = select(77.8, 79.8, onEastPlaza);
     if (distOut <= 245.0) {
-      c = mix(c, white, markBoth(w, edgeW - 1.1, edgeW, aa));
+      c = mix(c, white, markBoth(w, edgeW - 1.2, edgeW, aa));
     }
     res.albedo = c;
     return res;
   }
 
-  // 2. Interior Tunnel Roadbed (d in 0..5838.3): smooth analytical slope normal + soft curb AO + razor-sharp lane lines.
-  if (d >= -1.0 && d <= 5839.3 && stuff == 7u && dy >= -0.4 && dy <= 1.8 && uBore > -boreHalf + 3.6 && uBore < boreHalf - 7.6) {
+  // 2. Interior Tunnel Roadbed (d in 0..5838.3): smooth analytical slope normal + soft curb AO + razor-sharp 3.3 m lane lines.
+  if (d >= -1.0 && d <= 5839.3 && stuff == 7u && dy >= -0.4 && dy <= 1.8 && uBore > -boreHalf + 2.6 && uBore < boreHalf - 6.6) {
     let mSlope = bwFloorSlope(d);
     res.n = normalize(vec3f(-mSlope * -0.9859887, 1.0, -mSlope * 0.1668122));
     res.smoothed = true;
-    let distCurb = min(uBore - (-boreHalf + 4.0), (boreHalf - 8.0) - uBore);
+    let distCurb = min(uBore - (-boreHalf + 3.0), (boreHalf - 7.0) - uBore);
     res.ao = mix(0.72, 0.96, smoothstep(0.0, 4.5, distCurb));
     var c = vec3f(0.068, 0.069, 0.073);
     let grain = (noise2(vec2f(d * 1.7, w * 1.7)) - 0.5) * 0.012;
-    let trackL = exp(-pow((uBore + 13.5) / 5.2, 2.0));
-    let trackR = exp(-pow((uBore - 7.5) / 5.2, 2.0));
+    let trackL = exp(-pow((uBore + 18.5) / 6.0, 2.0));
+    let trackR = exp(-pow((uBore - 14.5) / 6.0, 2.0));
     c = max(c + vec3f(grain), vec3f(0.02)) * (1.0 - 0.25 * clamp(trackL + trackR, 0.0, 1.0));
     let joint = markPeriodic(d, 60.0, 0.32, aaRoad);
     c *= 1.0 - 0.22 * joint;
-    let yEdge = markBand(uBore, -boreHalf + 5.1, -boreHalf + 6.3, aa);
-    let wEdge = markBand(uBore, boreHalf - 10.4, boreHalf - 9.2, aa);
+    let yEdge = markBand(uBore, -boreHalf + 4.0, -boreHalf + 5.2, aa);
+    let wEdge = markBand(uBore, boreHalf - 9.2, boreHalf - 8.0, aa);
     let cDash = markBand(uBore, -2.55, -1.45, aa) * markPeriodic(d, 120.0, 36.0, aaRoad);
     let stud = markBand(uBore, -2.35, -1.65, aa) * markPeriodic(d + 42.0, 120.0, 1.4, aaRoad);
     c = mix(c, yellow, yEdge);
@@ -246,8 +247,8 @@ fn bwSurface(
 
   // 2b. Interior Raised Safety Curbs & Pedestrian Walkways: smooth analytical slope/side normals with zero step stripes.
   if (d >= 10.0 && d <= 5828.3 && stuff == 7u && dy >= 0.4 && dy <= 6.4 && lw < boreHalf - 0.3) {
-    let onInner = uBore <= -boreHalf + 4.5 && dy <= 4.4;
-    let onOuter = uBore >= boreHalf - 8.5 && dy <= 6.4;
+    let onInner = uBore <= -boreHalf + 3.5 && dy <= 4.4;
+    let onOuter = uBore >= boreHalf - 7.5 && dy <= 6.4;
     if (onInner || onOuter) {
       let mSlope = bwFloorSlope(d);
       let wSide = select(-1.0, 1.0, w >= 0.0);
@@ -294,11 +295,11 @@ fn bwSurface(
       return res;
     }
     // East Portal sculpted patinated-bronze bas-relief dragon/cloud scrollwork frieze flanking the sign.
-    if (onEastFace && stuff == 7u && abs(w) >= 30.8 && abs(w) <= 86.2 && dy >= 54.8 && dy <= 61.2 && facingOut) {
+    if (onEastFace && stuff == 7u && abs(w) >= 30.8 && abs(w) <= 90.2 && dy >= 54.8 && dy <= 61.2 && facingOut) {
       res.n = faceN;
       res.smoothed = true;
       res.ao = 0.94;
-      let fx = (abs(w) - 31.0) / 55.0;
+      let fx = (abs(w) - 31.0) / 59.0;
       let fy2 = (dy - 55.0) / 6.0;
       let scroll1 = sin(fx * 56.55 + sin(fy2 * 9.42) * 1.15);
       let scroll2 = cos(fx * 28.27 - cos(fy2 * 6.2832) * 1.35);
@@ -316,7 +317,7 @@ fn bwSurface(
       return res;
     }
     // Smooth analytical concrete portal masonry face (eliminating 60 cm vertical pleats & 10 cm paint squares).
-    if (stuff == 7u && abs(w) <= 98.0 && dy >= 0.0 && dy <= pH && facingOut) {
+    if (stuff == 7u && abs(w) <= 108.0 && dy >= 0.0 && dy <= pH && facingOut) {
       res.n = faceN;
       res.smoothed = true;
       res.ao = 0.92;
@@ -446,7 +447,7 @@ fn bwSurface(
   if (d < -2.0 || d > 5840.0) {
     let wSide = select(-1.0, 1.0, w >= 0.0);
     // East Portal architectural concrete wing-walls & outer sidewalk curbs.
-    if (d >= -118.0 && d <= -2.0 && stuff == 7u && abs(w) >= 77.0 && abs(w) <= 99.5 && dy >= 0.2 && dy <= 20.0) {
+    if (d >= -118.0 && d <= -2.0 && stuff == 7u && abs(w) >= 87.0 && abs(w) <= 107.5 && dy >= 0.2 && dy <= 20.0) {
       let nInW = vec3f(-wSide * 0.1668122, 0.0, -wSide * 0.9859887);
       if (nIn.y > 0.5) {
         res.n = vec3f(0.0, 1.0, 0.0);
@@ -459,13 +460,13 @@ fn bwSurface(
       }
       let joint = markPeriodic(-d, 30.0, 0.22, aa);
       let micro = (noise2(vec2f(d * 0.3, dy * 0.3)) - 0.5) * 0.024;
-      let baseW = select(vec3f(0.41, 0.405, 0.392), albedoIn, dy <= 5.4 && abs(w) < 81.0);
+      let baseW = select(vec3f(0.41, 0.405, 0.392), albedoIn, dy <= 5.4 && abs(w) < 90.5);
       res.albedo = max(baseW + vec3f(micro), vec3f(0.08)) * (1.0 - 0.12 * joint);
       res.rough = 0.84;
       return res;
     }
     // West Portal monumental 1952 poured-concrete cut retaining walls, pilasters & outer pedestrian walks.
-    if (d > 5840.0 && d <= 6088.0 && stuff == 7u && abs(w) >= 73.2 && abs(w) <= 105.0 && dy >= 0.2 && dy <= 112.0) {
+    if (d > 5840.0 && d <= 6088.0 && stuff == 7u && abs(w) >= 78.2 && abs(w) <= 109.0 && dy >= 0.2 && dy <= 112.0) {
       let nRet = vec3f(-wSide * 0.1668122, 0.0, -wSide * 0.9859887);
       if (nIn.y > 0.5) {
         res.n = vec3f(0.0, 1.0, 0.0);
@@ -479,7 +480,7 @@ fn bwSurface(
       let formH = markPeriodic(dy, 8.0, 0.14, aa) * (1.0 - smoothstep(300.0, 900.0, t));
       let joint = markPeriodic(d - 5838.302, 60.0, 0.28, aa);
       let micro = (noise2(vec2f(d * 0.22, dy * 0.22)) - 0.5) * 0.028 + (noise2(vec2f(d * 0.06, dy * 0.06)) - 0.5) * 0.032;
-      let isYellowCurb = dy <= 5.4 && abs(w) < 76.2;
+      let isYellowCurb = dy <= 5.4 && abs(w) < 81.2;
       let isCoping = dy >= 103.5;
       let baseC = select(select(vec3f(0.38, 0.375, 0.365), vec3f(0.49, 0.485, 0.472), isCoping), albedoIn, isYellowCurb);
       res.albedo = max(baseC + vec3f(micro), vec3f(0.08)) * (1.0 - 0.10 * formH - 0.16 * joint);
@@ -488,7 +489,7 @@ fn bwSurface(
     }
     // Raised central concrete median islands (smooth sides + clean top).
     let distOut = select(d - 5838.302, -d, d < 0.0);
-    if (distOut <= 136.0 && abs(w) <= 11.5 && stuff == 7u && dy >= 0.2 && dy <= 4.2) {
+    if (distOut <= 136.0 && abs(w) <= 9.5 && stuff == 7u && dy >= 0.2 && dy <= 4.2) {
       let nOut = vec3f(wSide * 0.1668122, 0.0, wSide * 0.9859887);
       if (nIn.y > 0.5) {
         res.n = vec3f(0.0, 1.0, 0.0);

@@ -1154,12 +1154,12 @@ async function main() {
     const ew = (ex - BW_PX) * BW_VX + (ez - BW_PZ) * BW_VZ
     if (ed < -1400 || ed > BW_LEN + 1400 || Math.abs(ew) > 1400) return
     const fx = v.forward[0], fy = v.forward[1], fz = v.forward[2]
-    const inBore = ed >= 0 && ed <= BW_LEN && Math.abs(ew) <= 85 && ey <= bwFloorY(ed) + 64
+    const inBore = ed >= 0 && ed <= BW_LEN && Math.abs(ew) <= 96 && ey <= bwFloorY(ed) + 64
     const dayBoost = Math.max(0, 1 - march.lights * 2)
     const addBay = (d: number, threshold: boolean) => {
       if (Math.abs(d - ed) > 1650) return
       const t = d / BW_LEN
-      const boreOff = 44 - 3 * t
+      const boreOff = 48 - 1 * t
       // Omnidirectional point light at 3.95 m (75 cm beneath the 4.7 m flat ventilation ceiling) illuminates
       // ceiling undersides, coved haunches, beams, cream tile walls, and roadway evenly with zero dark ceiling stipple.
       const py = bwFloorY(d) + 39.5
@@ -1183,8 +1183,7 @@ async function main() {
     for (let d = 5514; d <= 5814; d += 60) addBay(d, true)
     for (let d = 900; d <= 5400; d += 900) {
       if (Math.abs(d - ed) > 700) continue
-      const t = d / BW_LEN
-      const pierEdge = (44 - 3 * t) - (34 - 2 * t) + 1.5
+      const pierEdge = 9.5
       const py = bwFloorY(d) + 26.5
       for (let s = -1; s <= 1; s += 2) {
         const w = s * pierEdge
