@@ -628,7 +628,7 @@
     "engine/page/spells.ts": "lines:ROWS_MOST =",
     "engine/page/gps.ts": "lines:snapToRoad\\(map, [sd]x|arrived:",
     "engine/page/minimap.ts": "lines:offRouteM >|^const (BASE_SPAN|MAX_DRIVE_ZOOM) =|^targetAhead = |^targetSpeedGlow = |^targetDriftGlow = ",
-    "engine/page/main.ts": "lines:query\\.(get|has)\\('|^own\\.keys\\.set\\(|^controls\\.always\\('|^if \\(!t\\.alive [|][|] t\\.motor\\.feet\\.length < 2",
+    "engine/page/main.ts": "lines:query\\.(get|has)\\('|^own\\.keys\\.set\\(|^controls\\.always\\('|^if \\(!t\\.alive [|][|] !rollsOnCarWheels\\(",
     "engine/page/far.ts": "lines:query\\.get\\('",
     "engine/page/bay.ts": "lines:query\\.(get|has)\\('",
     "engine/page/march.ts": "lines:\\.get\\('(through|panes|tries|walk|fine)'\\)",
@@ -640,7 +640,7 @@
     "engine/core/src/bodies/living.rs": "lines:^let boost_(thrust|top) =|^let (in_burnout|min_fuel|bonus|mult) = |^self\\.launch_timer = 0\\.8;|^self\\.(boost_fuel|burnout_charge) = \\(self\\.(boost_fuel|burnout_charge) [-+] |^if rolls > self\\.top \\* 0\\.45|^if self\\.on >= 2 && self\\.air_time >= |^GRASS [|] EARTH|^WATER => |^1\\.0 - 0\\.22 \\* wet|^self\\.surf_base = if|^\\(\\(self\\.(top|wheelbase) - ",
     "engine/page/summon.ts": "lines:^const MAX_R =|^if \\(opts\\.land\\.feet_at|^if \\(maxG - minG >|^candidates\\.sort|^if \\(w && Math\\.hypot|^front: 0, grip:",
     "engine/page/cockpit.ts": "lines:^const (WIPER_PARK|WIPER_PEAK|RAIN_ON|NIGHT_ON) =|^const (sweepDur|dwell) =",
-    "engine/page/wheels.ts": "lines:^const MAX_WHEELS =|^export function carveWheelWells",
+    "engine/page/wheels.ts": "lines:^const MAX_WHEELS =|^export function carveWheelWells|^export const rollsOnCarWheels|^export function wheelsFirst",
     "engine/page/sound/radio.ts": "lines:^\\{ id: '|^let remembered =|^if \\(raw === |^const TOAST_MS ="
   },
   "guide/hosting.md": {
