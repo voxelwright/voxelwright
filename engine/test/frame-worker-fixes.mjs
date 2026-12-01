@@ -998,6 +998,25 @@ await check('D19: told.ts readInto reuses Placed objects and tuples with zero pe
 })
 
 // ── D20: edits.ts clusterBoxes keeps distant rubble in separate batches ───────────────────────
+// ── #332: a carved BORN read off the wire: the top bit of its count of cells says carved, and is not a count ──
+await check('#332: a BORN record with the top bit of its cells set reads as carved, with its true count, through read and readInto', () => {
+  // One record as the core writes it (bodies.rs `born`): id, cells | carved << 31, size, com (floats), low (signed), faces (two words each).
+  const record = (id, cells, carved) => {
+    const w = new Uint32Array(2 + 11 + 2), f = new Float32Array(w.buffer), i = new Int32Array(w.buffer)
+    w.set([2, 13, id, (cells | (carved ? 0x80000000 : 0)) >>> 0, 42, 10, 18])
+    f.set([21.5, 4.25, 9], 7); i.set([690, -155, 4050], 10); w.set([0x01020304, 0x05060708], 13)
+    return w
+  }
+  const both = new Uint32Array([...record(7, 640, true), ...record(8, 900, false)])
+  for (const told of [toldMod.read(both), toldMod.readInto(both, toldMod.createToldScratch())]) {
+    assert.equal(told.born.length, 2)
+    const [cut, whole] = told.born
+    assert.deepEqual({ id: cut.id, cells: cut.cells, carved: cut.carved }, { id: 7, cells: 640, carved: true }, 'the cut one is carved, with 640 cells')
+    assert.deepEqual({ id: whole.id, cells: whole.cells, carved: whole.carved }, { id: 8, cells: 900, carved: false }, 'the other is not')
+    assert.deepEqual([cut.size, cut.com, cut.low, [...cut.faces]], [[42, 10, 18], [21.5, 4.25, 9], [690, -155, 4050], [0x01020304, 0x05060708]], 'and the rest of it reads as it was written')
+  }
+})
+
 // ── #332: a car cut and living on is told as carved on its births: its look goes for good, its rider stays ──
 await check('#332: a car the core tells as carved lets its look go for good, even before the look has come, and for a page that joins later', async () => {
   const origDoc = globalThis.document
