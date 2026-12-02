@@ -387,6 +387,29 @@ on('tick', (world, e) => {
   const offEv = events.find((x) => x.ev === 'ride' && x.e.by === 'page1' && x.e.on === false && x.e.name === 'Alice')
   check(!!offEv, `leaving rider fires ride:false with last known name (${JSON.stringify(offEv?.e ?? null)})`)
 
+  // 7d2. 40-char thing id slicing in things.mjs find() matches thing() for 24-char rule + 16-char thing names.
+  {
+    const longRule = 'long-rule-name-123456789' // 24 chars
+    const longThing = 'long-kart-123456' // 16 chars -> `${longRule}-${longThing}` is 41 chars, sliced to 40
+    const wantId = `${longRule}-${longThing}`.slice(0, 40)
+    const longErrs = []
+    asyncQueue.length = 0
+    t.thing({ id: longRule }, { id: longThing, like: 'kart', at: [120, 120], yaw: 0 }, 5000, (w) => longErrs.push(`thing:${w}`))
+    const spawnedId = asyncQueue[0]?.id
+    alive.set(wantId, { body: 43, name: 'kart', controls: { scheme: 'kart', motor: { front: 0, feet: [], top: 140 }, seats: [[0, 0, 0]] }, pose: { at: [120, 100, 120], rot: [0, 0, 0, 1] } })
+    asyncQueue.shift()?.done?.(true)
+    const longActor = { by: `${longRule}/driver1`, short: 'driver1', rule: longRule, name: 'Driver', at: [120, 100, 120], yaw: 0 }
+    folk.set(longActor.by, longActor)
+    drives.length = 0
+    t.drive({ id: longRule }, { id: longThing, go: 1 }, 5000, (w) => longErrs.push(`drive:${w}`))
+    t.seat({ id: longRule }, { id: 'driver1', on: longThing }, 5000, (w) => longErrs.push(`seat:${w}`))
+    check(
+      spawnedId === wantId && longErrs.length === 0 && t.seatOf(longActor.by) === wantId,
+      `40-char sliced rule-thing id is found by drive and seat (spawned=${spawnedId}, seat=${t.seatOf(longActor.by)}, errs=${JSON.stringify(longErrs)})`,
+    )
+    t.thing({ id: longRule }, { id: longThing, like: null }, 5000, () => {})
+  }
+
   // 7e. blows.sweep expires thrown things on sim clock, not wall clock.
   const mem = new WebAssembly.Memory({ initial: 2 })
   const bCore = {
@@ -487,8 +510,8 @@ on('tick', (world, e) => {
     let takenHere = null
     for (let i = 0; i < 30 && !takenHere; i++) { takenHere = heres4.find((h) => h.by === 'rescheck/res1'); if (!takenHere) await wait(100) }
     check(!!takenHere, 'resident taken by rule before release')
-    // Let the fleeing resident move away from its round so it stays walking back (p.rule === '~') during the world.people check.
-    await wait(900)
+    // Let the fleeing resident move off its round (crowd + seencheck setup adds another ~900ms) so it stays walking back (p.rule === '~') during the world.people check without building a >50-cell opposite-direction gap.
+    await wait(250)
     // Add 300 crowd actors AFTER rescheck/res1 so if '~' were NOT skipped, rescheck/res1 would be in the first 256!
     for (let r = 0; r < 5; r++) {
       const crowdSrc = `on('start', (world) => { for (let i = 0; i < 60; i++) world.actor('c' + i, { at: [700 + (i % 10) * 8, 4080 + Math.floor(i / 10) * 8] }) })`
@@ -520,7 +543,8 @@ on('tick', (world, e) => {
     for (let i = 0; i < 30 && !peopleLine; i++) { peopleLine = said4.find((s) => s.startsWith('PEOPLE ')) ?? ''; if (!peopleLine) await wait(100) }
     check(!goneBeforeQuery && peopleLine === 'PEOPLE true true false 256', `world.people includes late page & own actor over 300 other actors and skips active '~' resident (goneBefore=${goneBeforeQuery}, "${peopleLine}")`)
     let rejoined = heres4.some((h) => h.by === 'rescheck/res1' && h.gone === true)
-    for (let i = 0; i < 40 && !rejoined; i++) {
+    // Allow up to 12s (still far below BACK_WITHIN=45s) so a resident whose round walked opposite its flee direction catches up at BACK_PACE.
+    for (let i = 0; i < 80 && !rejoined; i++) {
       rejoined = heres4.some((h) => h.by === 'rescheck/res1' && h.gone === true)
       if (!rejoined) await wait(150)
     }

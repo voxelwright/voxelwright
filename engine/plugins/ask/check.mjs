@@ -8,7 +8,7 @@ import { until, wait, world } from '../../test/plugkit.mjs'
 const w = await world(), { check } = w
 try {
   const guide = guideFor(await (await fetch(`${w.url}/world/`)).text())
-  check(guide.includes('world.ask(id, {of, ...})') && guide.includes("on('asked'"), 'a model writing rules is shown world.ask and what the other rule hears')
+  check(guide.includes('world.ask(id, {of, ...})') && guide.includes("on('asked'") && guide.includes('60 s'), 'a model writing rules is shown world.ask, what the other rule hears, and the 60 s open-ask lapse')
   await w.post('join', { by: 'wren', at: [700, 4060] })
   // The library: it keeps a tally a name, and says it aloud through its own actor. It moves nobody else's.
   await w.rule('clerk', `
@@ -57,7 +57,17 @@ on('said', (world, e) => { if (/deep/.test(e.text)) world.ask('d0', { of: 'loop2
 on('asked', (world, e) => world.ask('d' + (e.n + 1), { of: 'loop2', n: e.n + 1 }))`)
   await w.rule('loop2', `
 on('asked', (world, e) => world.ask('d' + (e.n + 1), { of: 'loop1', n: e.n + 1 }))`)
-  await until('both run', async () => (await w.how('game'))?.actors === 1 && (await w.how('clerk'))?.actors === 1 && (await w.how('broker'))?.running && (await w.how('loop1'))?.running && (await w.how('loop2'))?.running)
+  // Silent target + noisy asker: per-asker open-ask cap (4) refuses a 5th concurrent open ask without affecting other rules, and frees a slot once answered.
+  await w.rule('mute', `
+on('asked', (world, e) => { world.keep.last = { ask: e.ask, by: e.by } })
+on('said', (world, e) => { if (/release-one/.test(e.text) && world.keep.last) { const l = world.keep.last; world.keep.last = null; world.answer(l.ask, { to: l.by, ok: true }) } })`)
+  await w.rule('noisy', `
+on('said', (world, e) => {
+  if (/open-cap/.test(e.text)) for (let i = 1; i <= 5; i++) world.ask('o' + i, { of: 'mute', n: i })
+  if (/after-release/.test(e.text)) world.ask('o6', { of: 'clerk', name: 'freed', add: 1, sent: world.now })
+})
+on('answered', (world, e) => { if (e.ask === 'o6') world.keep.freed = e.total })`)
+  await until('both run', async () => (await w.how('game'))?.actors === 1 && (await w.how('clerk'))?.actors === 1 && (await w.how('broker'))?.running && (await w.how('loop1'))?.running && (await w.how('loop2'))?.running && (await w.how('mute'))?.running && (await w.how('noisy'))?.running)
   const heard = (re) => until(`heard ${re}`, async () => (await w.get('around?by=wren')).heard.find((h) => re.test(h.text)))
   await w.post('say', { by: 'wren', text: 'a point for me' })
   await heard(/wren has 1 /)
@@ -81,6 +91,19 @@ on('asked', (world, e) => world.ask('d' + (e.n + 1), { of: 'loop1', n: e.n + 1 }
     return /ask chain is deeper than 4/.test(r1.error) ? r1 : /ask chain is deeper than 4/.test(r2.error) ? r2 : null
   })
   check(!!deepErr && deepErr.running, `recursive ask-to-ask chain stops at depth 4 (${deepErr?.error})`)
+  // Per-asker open-ask cap (4): 5th open ask from noisy is refused, game still gets answered, and answering frees a slot.
+  await w.post('say', { by: 'wren', text: 'open-cap' })
+  const capErr = await until('open-ask cap refused', async () => { const r = await w.how('noisy'); return /at most 4 open asks/.test(r.error) && r })
+  check(capErr.running, `a rule is capped at 4 open asks at once (${capErr.error})`)
+  await w.post('say', { by: 'wren', text: 'point while noisy is capped' })
+  check(!!(await heard(/wren has 6 /)), 'another rule still gets answered while noisy is at its open-ask cap')
+  const clerkBefore = (await w.how('clerk')).calls
+  await w.post('say', { by: 'wren', text: 'release-one' })
+  await wait(250)
+  await w.post('say', { by: 'wren', text: 'after-release' })
+  await until('freed slot answered', async () => (await w.how('clerk'))?.calls > clerkBefore)
+  const noisyAfter = await w.how('noisy')
+  check(noisyAfter.running, `answering an open ask frees a slot for the asker (clerk calls ${clerkBefore} -> ${(await w.how('clerk')).calls})`)
   for (const [say, why] of [['myself', /another rule of this world/], ['ghost', /no rule called "no-such-rule"/], ['pong', /no open ask "pong" from "clerk"/], ['flood', /at most 32 times a second/]]) {
     if (say === 'flood') await wait(1100)
     await w.post('say', { by: 'wren', text: say })

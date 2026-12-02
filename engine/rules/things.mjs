@@ -59,6 +59,9 @@ const turned = (q, v) => {
 }
 const axis = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(-1, Math.min(1, v)) : 0)
 
+/** The world-wide id of a living thing a rule brought: `${rule}-${id}`, cut to 40 characters. */
+export const thingId = (rule, id) => `${rule}-${id}`.slice(0, 40)
+
 /**
  * @param alive  the living things by their record's id: {body, controls, name, pose: {at, rot}, speed, awake, ridden}
  * @param folk   everyone with a body: {by, rule?, at}
@@ -105,8 +108,12 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
   const made = new Map()
   /** Things currently waiting for async bring (released worlds) before entering `alive`. */
   const pending = new Map()
-  /** A living thing by the id a rule gives: the world's own, or the rule's own word for one it made. */
-  const find = (rule, id) => (typeof id === 'string' ? alive.get(id) ? id : alive.has(`${rule}-${id}`) ? `${rule}-${id}` : null : null)
+  /** A living thing by the id a rule gives: the rule's own word for one it made (sliced to 40 chars), or the world's own. */
+  const find = (rule, id) => {
+    if (typeof id !== 'string') return null
+    const own = thingId(rule, id)
+    return alive.has(own) ? own : alive.has(id) ? id : null
+  }
   /** By person (the name the world knows them by): the thing they ride, and the rule that put them there, if one did. */
   const seats = new Map()
   const idOf = (p, rule) => (p.rule === rule ? p.short : p.by)
@@ -324,7 +331,7 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
     /** `world.thing(id, {like, at, yaw, colour})`: brings one of the kept living things into the world; like: null takes it away. */
     thing(rule, w, now, wrong) {
       if (typeof w.id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,15}$/.test(w.id)) return wrong('a thing a rule brings has an id of its own: lower-case letters, digits and dashes, up to 16')
-      const id = `${rule.id}-${w.id}`.slice(0, 40)
+      const id = thingId(rule.id, w.id)
       if (w.like === null) { if (made.get(id) === rule.id) { made.delete(id); pending.delete(id); held.delete(id); tuned.delete(id); stilled.delete(id); take(id) } return }
       // One it brought, given numbers: how much it takes and how it goes; null puts a number back as it was made.
       if (made.get(id) === rule.id && (alive.has(id) || pending.has(id)) && w.like === undefined) {
