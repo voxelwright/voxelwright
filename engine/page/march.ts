@@ -1565,6 +1565,17 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   const shadePipelines = new Map<string, GPURenderPipeline>([[shadeKeyOf(false, false, false, false, false, format, false, gtaoWanted), initPlain]])
   if (initMirrors) shadePipelines.set(shadeKeyOf(true, false, false, false, false, format, false, gtaoWanted), initMirrors)
   const shadeMaking = new Map<string, Promise<unknown>>()
+  const drawnShadePipelines = new WeakSet<GPURenderPipeline>()
+  let coldShadePending = false
+  let coldShadeToken = 0
+  let lastDrawnShade: {
+    pipeline: GPURenderPipeline
+    mirrors: boolean
+    useCluster: boolean
+    useGi: boolean
+    useRestir: boolean
+    format: GPUTextureFormat
+  } | null = null
   let mirrorsStarted = !deferMirrors
   let mirrorsReady = !deferMirrors
 
@@ -1597,7 +1608,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     if (visPipelines.has(k) || visMaking.has(k)) return
     const of = visModNow
     const p = makeVisPipeline(of, mirrors, far, isUnder).then(
-      (ready) => { if (ready && of === visModNow) visPipelines.set(k, ready) },
+      (ready) => { if (ready && of === visModNow && !visPipelines.has(k)) visPipelines.set(k, ready) },
       (error: unknown) => { console.error('The vis compute pipeline could not be compiled', error) },
     ).finally(() => { if (visMaking.get(k) === p) visMaking.delete(k) })
     visMaking.set(k, p)
@@ -1617,7 +1628,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     if (shadePipelines.has(k) || shadeMaking.has(k)) return
     const of = shadeModNow
     const p = shadingAs(of, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir).then(
-      (ready) => { if (of === shadeModNow) { shadePipelines.set(k, ready); onReady?.() } },
+      (ready) => { if (of === shadeModNow) { if (!shadePipelines.has(k)) shadePipelines.set(k, ready); onReady?.() } },
       (error: unknown) => { console.error('The march pipeline could not be compiled', error) },
     ).finally(() => { if (shadeMaking.get(k) === p) shadeMaking.delete(k) })
     shadeMaking.set(k, p)
@@ -2539,6 +2550,9 @@ fn neonFace(idx: u32) -> vec3f {
       }
       shadePipelines.clear()
       shadeMaking.clear()
+      coldShadeToken++
+      coldShadePending = false
+      lastDrawnShade = null
       shadePipelines.set(shadeKeyOf(false, false, false, false, false, format, false, useGtaoDefault), nextPlain)
       if (nextMirrors) shadePipelines.set(shadeKeyOf(true, false, false, false, false, format, false, useGtaoDefault), nextMirrors)
       mirrorsStarted = true
@@ -2681,7 +2695,42 @@ fn neonFace(idx: u32) -> vec3f {
         if (shadePipelines.has(shadeKeyOf(mirrors, true, useNight, wantUnder, useOcc, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir))) useFog = true
         else warmShade(mirrors, true, useNight, wantUnder, useOcc, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir)
       }
-      const activeShade = requireShadePipeline(mirrors, useFog, useNight, wantUnder, useOcc, targetFormat, isReadback, shadeUseGtao, useCluster, useGi, useRestir)
+      const wantShadeKey = shadeKeyOf(mirrors, useFog, useNight, wantUnder, useOcc, targetFormat, isReadback, shadeUseGtao, useCluster, useGi, useRestir)
+      let activeShade = shadePipelines.get(wantShadeKey)
+      const canReuseLast = !isReadback
+        && !wantUnder
+        && coldShadePending
+        && lastDrawnShade !== null
+        && lastDrawnShade.format === targetFormat
+        && (!runCompute || !lastDrawnShade.mirrors || visPipelines.has(visKeyOf(true, useFar, wantUnder)))
+      if (canReuseLast && (!activeShade || !drawnShadePipelines.has(activeShade))) {
+        // Pace cold `march-shade` Metal specialization to one pipeline per GPU drain so multiple
+        // variants never stack past WebKit's 15 s IPC stream timeout (#431).
+        if (!activeShade) warmShade(mirrors, useFog, useNight, wantUnder, useOcc, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir)
+        activeShade = lastDrawnShade!.pipeline
+        mirrors = lastDrawnShade!.mirrors
+        useCluster = lastDrawnShade!.useCluster
+        useGi = lastDrawnShade!.useGi
+        useRestir = lastDrawnShade!.useRestir
+      } else {
+        if (!activeShade) activeShade = requireShadePipeline(mirrors, useFog, useNight, wantUnder, useOcc, targetFormat, isReadback, shadeUseGtao, useCluster, useGi, useRestir)
+        if (!isReadback && !wantUnder) {
+          if (!drawnShadePipelines.has(activeShade)) {
+            drawnShadePipelines.add(activeShade)
+            if (typeof device.queue.onSubmittedWorkDone === 'function') {
+              const token = ++coldShadeToken
+              coldShadePending = true
+              queueMicrotask(() => {
+                void device.queue.onSubmittedWorkDone().then(
+                  () => { if (coldShadeToken === token) coldShadePending = false },
+                  () => { if (coldShadeToken === token) coldShadePending = false },
+                )
+              })
+            }
+          }
+          lastDrawnShade = { pipeline: activeShade, mirrors, useCluster, useGi, useRestir, format: targetFormat }
+        }
+      }
 
       const aux = isReadback ? lastAux : auxFor(allocSize)
       if (!isReadback) lastAux = aux

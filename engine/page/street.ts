@@ -14,6 +14,7 @@
 // parked car within a few steps of someone on foot is brought to life where it stands, so E gets in and drives it;
 // a car stopped beside someone (it waits for whoever stands in its lane) can be taken the same way.
 // Lengths are the world's finest cells (10 cm); time is seconds.
+import { VEHICLE_IMPACT_SPEED } from './vehicle-pedestrian.ts'
 import type { View } from './march.ts'
 import type { LocalLightSink } from './lights.ts'
 import type { Person } from './people.ts'
@@ -98,6 +99,9 @@ type Ring = Float64Array
 interface Road { key: string; way: number; a: number; b: number; lanes: number; flags: number; next: string[]; ctl: number; cls: number; wired: boolean; blocked: boolean; p: Ring; cum: Ring; len: number; open: boolean | null; weight: number; mx: number; mz: number; railShift?: number; highway?: string; bridge?: boolean; tunnel?: boolean; excavatedTunnel?: boolean; layer: number; hasBridge?: boolean }
 interface Slot { x: number; z: number; yaw: number; mapped: boolean; seed: number; key: string; square: string; y?: number; pitch?: number; ok?: boolean }
 interface Line { p: Ring; cum: Ring; len: number; seed: number; lights?: { s: number; node: number; dx: number; dz: number }[] }
+type SignalledLine = Line & { lights: NonNullable<Line['lights']> }
+/** A piece of one directed service, starting `offset` cells from its route's origin. */
+interface TramLine extends SignalledLine { route: number; offset: number; admitted: Set<number> }
 interface Look { size: [number, number, number]; per: number; low: [number, number, number]; palette: number[]; runs: string; roles?: string[]; surface?: string }
 interface Model { id: string; name: string; kind: string; serviceId?: string; domeOffset?: readonly [number, number, number]; size: [number, number, number]; body: { palette: number[]; runs: string }; motor?: Motor; controls?: Making['controls']; seats?: [number, number, number][]; eye?: [number, number, number]; looks: Look[]; variants: { name: string; body: number[]; looks: number[][] }[]; front: number; long: number; wide: number; /** Its detail atlas as the library has it (sf/detail.mjs), and what pieces.ts answers once it holds it (0 until then). */ detail?: { png: string }; detailId?: number }
 /** How a drawn car comes to life (`wake`): with its inside, the speed it is given, when it was struck, and what to do with it then. */
@@ -105,7 +109,7 @@ interface Waking { inside: boolean; push?: [number, number, number]; asked?: num
 interface Car {
   id: number; model: Model; paint: number; kind: 'parked' | 'traffic' | 'cable' | 'tram'; seed: number
   /** A streetcar's line. */
-  track?: Line & { lights: { s: number; node: number; dx: number; dz: number }[] }
+  track?: TramLine
   x: number; y: number; z: number; heading: number; pitch: number; roll?: number; v: number
   /** Whether this parked car was settled after the finest terrain tiles covering its wheels had arrived. */
   fineGround?: boolean
@@ -740,6 +744,7 @@ export function street(o: {
   feet: () => readonly [number, number, number] | null
   pieces: Pieces
   alive: Living
+  vehicleRagdolls?: boolean
   hud: Hud
   input: Input
   /** Faces made for a look's cells, for the page to keep beside the ones it makes itself (main.ts): a car brought to life finds its look's faces made. */
@@ -808,7 +813,7 @@ export function street(o: {
   }
   let index: { life: Record<string, { path: string }>; transit?: { path: string } } | null = null
   /** The streetcar lines (life/transit.json), each a route's pieces of track in its order: driven, stopping at lights and behind cars. */
-  const tramLines: (Line & { lights: { s: number; node: number; dx: number; dz: number }[] })[] = []
+  const tramLines: TramLine[] = []
   /** The bus and trolleybus routes' pieces (life/transit.json `buses`). */
   const busPieces: BusPiece[] = []
   let routed = false
@@ -1197,12 +1202,20 @@ export function street(o: {
         if (!t) return
         // The cable cars run their routes as OSM orders them, one way each; the streetcars are driven.
         lines.length = 0; cableBases.clear()
-        for (const route of t.routes) for (const flat of route.lines) {
-          const l = line(flat, 0)
-          if (l.len < 3000) continue
-          const seed = mix(Math.round(flat[0]), Math.round(flat[1]))
-          if (route.kind === 'cable') lines.push({ ...l, seed, lights: [] })
-          else tramLines.push({ ...l, seed, lights: [] })
+        for (const [routeId, route] of t.routes.entries()) {
+          const first = route.lines.find((p) => p.length >= 4)
+          if (!first) continue
+          const seed = mix(Math.round(first[0]), Math.round(first[1]))
+          let offset = 0
+          for (const flat of route.lines) {
+            if (flat.length < 4) continue
+            const l = line(flat, 0)
+            if (l.len >= 3000) {
+              if (route.kind === 'cable') lines.push({ ...l, seed: mix(Math.round(flat[0]), Math.round(flat[1])), lights: [] })
+              else tramLines.push({ ...l, seed, route: routeId, offset, lights: [], admitted: new Set() })
+            }
+            offset += l.len
+          }
         }
         // The buses' and trolleybuses' routes, a piece at a time: a Muni line every 8 minutes or so at its usual 7 m/s
         // between stops, another operator's every 20.
@@ -1256,7 +1269,7 @@ export function street(o: {
     return Math.max(-12, Math.min(12, step))
   }
   const shown: Person[] = [], held = new Map<number, { x: number; z: number; at: number }>()
-  const watching = new Map<number, { car: number; when: number; seen: number; left?: number }>()
+  const watching = new Map<number, { car: number; when: number; seen: number; left?: number; gather?: { path: [number, number][]; dist: number } }>()
   // ── WASM ORCA/RVO2 Crowd Avoidance, Panic Flow Fields & Rain-Awning Shelter (#164) ──
   const CROWD_FLAG_STATIC = 1 << 0
   const CROWD_FLAG_IGNORE_WORLD = 1 << 2
@@ -1711,43 +1724,83 @@ export function street(o: {
           const env = ease((age - 0.5) / 0.7) * (1 - ease((bestD - 200) / 80))
           if (env > 0.05) {
             rtReact = { car: bestC, env, toward: Math.atan2(bestC.x - x, -(bestC.z - z)), dist: bestD }
-            const watch = watching.get(seed)
+            let watch = watching.get(seed)
             if (!watch || watch.car !== bestC.id || watch.left !== undefined) {
-              watching.set(seed, { car: bestC.id, when: ev.routeTime, seen: seconds })
+              watch = { car: bestC.id, when: ev.routeTime, seen: seconds }
+              watching.set(seed, watch)
             }
-            const vx = bestC.x - x, vz = bestC.z - z, vl = Math.hypot(vx, vz) || 1
-            const ux = vx / vl, uz = vz / vl
-            const curbSafe = (tx: number, tz: number) => {
-              if (inLane(tx, tz, 12)) return false
-              const ix = Math.round(tx), iz = Math.round(tz), fy = feetAt(tx, tz)
-              if (Math.abs(fy - high) > 8) return false
-              const groundCell = o.land.world_kind(ix, fy - 1, iz)
-              const groundMat = groundCell & 15
-              // Keep bystanders on sidewalks (never asphalt=6, track=12, water=5, sand=4, rubble bit 16, or road markings/crosswalks: CONCRETE=7 + grey(1)=2).
-              if (groundMat === 6 || groundMat === 12 || groundMat === 5 || groundMat === 4 || (groundCell & 16) !== 0 || (groundMat === 7 && (groundCell >> 8) === 2)) return false
-              return o.land.world_kind(ix, fy + 6, iz) === 0
-                && o.land.world_kind(ix, fy + 10, iz) === 0
-                && o.land.world_kind(ix, fy + 14, iz) === 0
+            if (!watch.gather) {
+              const curbSafe = (tx: number, tz: number, curY: number): number | null => {
+                if (inLane(tx, tz, 7)) return null
+                const ix = Math.round(tx), iz = Math.round(tz), fy = feetAt(tx, tz)
+                if (Math.abs(fy - curY) > 4 || Math.abs(fy - bestC.y) >= 35) return null
+                const groundCell = o.land.world_kind(ix, fy - 1, iz)
+                const groundMat = groundCell & 15
+                // Keep bystanders on sidewalks (never asphalt=6, track=12, water=5, sand=4, rubble bit 16, or road markings/crosswalks: CONCRETE=7 + grey(1)=2).
+                if (groundMat === 6 || groundMat === 12 || groundMat === 5 || groundMat === 4 || (groundCell & 16) !== 0 || (groundMat === 7 && (groundCell >> 8) === 2)) return null
+                return o.land.world_kind(ix, fy + 6, iz) === 0
+                  && o.land.world_kind(ix, fy + 10, iz) === 0
+                  && o.land.world_kind(ix, fy + 14, iz) === 0
+                  ? fy
+                  : null
+              }
+              const openSky = (tx: number, tz: number) => {
+                const ix = Math.round(tx), iz = Math.round(tz), fy = feetAt(tx, tz)
+                for (let yy = 18; yy <= 40; yy += 4) if (o.land.world_kind(ix, fy + yy, iz) !== 0) return false
+                return true
+              }
+              // Walk briskly along the sidewalk curb to gather beside the stuck robotaxi (sliding parallel to the curb
+              // when the direct chord crosses asphalt, while staying off road lanes, crosswalks, and walls).
+              const cfx = Math.cos(bestC.heading), cfz = Math.sin(bestC.heading)
+              const alongOff = (chance(seed, 74) - 0.5) * 44
+              const tgtX = bestC.x + cfx * alongOff, tgtZ = bestC.z + cfz * alongOff
+              let cx = x, cz = z, curY = high, walked = 0
+              const path: [number, number][] = [[0, 0]]
+              const STEP = 4
+              for (let s = 0; s < 35; s++) {
+                const toCar = Math.hypot(bestC.x - cx, bestC.z - cz)
+                const tdx = tgtX - cx, tdz = tgtZ - cz, toTgt = Math.hypot(tdx, tdz)
+                if (toCar <= 44 || toTgt <= 10) break
+                if (walked >= 24 && toCar <= 58 && openSky(cx, cz)) break
+                const ux = tdx / toTgt, uz = tdz / toTgt
+                const parSign = (tdx * cfx + tdz * cfz) >= 0 ? 1 : -1
+                const px = cfx * parSign, pz = cfz * parSign
+                const bx = ux + px, bz = uz + pz, bl = Math.hypot(bx, bz) || 1
+                const c35 = 0.819152, s35 = 0.573576, c65 = 0.422618, s65 = 0.906308
+                const dirs: readonly [number, number][] = [
+                  [ux, uz],
+                  [bx / bl, bz / bl],
+                  [px, pz],
+                  [ux * c35 - uz * s35, ux * s35 + uz * c35],
+                  [ux * c35 + uz * s35, -ux * s35 + uz * c35],
+                  [ux * c65 - uz * s65, ux * s65 + uz * c65],
+                  [ux * c65 + uz * s65, -ux * s65 + uz * c65],
+                ]
+                let moved = false
+                for (let di = 0; di < dirs.length; di++) {
+                  const nx = cx + dirs[di][0] * STEP, nz = cz + dirs[di][1] * STEP
+                  if (Math.hypot(tgtX - nx, tgtZ - nz) >= toTgt - 0.8) continue
+                  if (Math.hypot(bestC.x - nx, bestC.z - nz) < 40) continue
+                  const nfy = curbSafe(nx, nz, curY)
+                  if (nfy === null) continue
+                  cx = nx; cz = nz; curY = nfy; walked += STEP
+                  path.push([cx - x, cz - z])
+                  moved = true; break
+                }
+                if (!moved) break
+              }
+              watch.gather = { path, dist: walked }
             }
-            const openSky = (tx: number, tz: number) => {
-              const ix = Math.round(tx), iz = Math.round(tz), fy = feetAt(tx, tz)
-              for (let yy = 18; yy <= 40; yy += 4) if (o.land.world_kind(ix, fy + yy, iz) !== 0) return false
-              return true
-            }
-            // Walk briskly up to the open curb edge near the stuck robotaxi (never into road lanes, crosswalks, or walls).
-            const maxGather = Math.min(96, Math.max(0, Math.floor(vl - 42)))
-            let bestStep = 0
-            for (let step = 4; step <= maxGather; step += 4) {
-              const tx = x + ux * step, tz = z + uz * step
-              if (!curbSafe(tx, tz)) break
-              bestStep = step
-              if (openSky(tx, tz) && step >= 24 && vl - step <= 58) break
-            }
-            if (bestStep > 0) {
-              const moveDur = Math.max(0.9, bestStep / 28)
-              const moveEnv = ease((age - 0.45) / moveDur)
-              rtdx = ux * bestStep * moveEnv
-              rtdz = uz * bestStep * moveEnv
+            if (watch.gather.dist > 0.5 && watch.gather.path.length > 1) {
+              const moveDur = Math.max(0.9, watch.gather.dist / 30)
+              const moveEnv = ease((age - 0.35) / moveDur)
+              const lastIdx = watch.gather.path.length - 1
+              const pos = moveEnv * lastIdx
+              const i0 = Math.min(lastIdx, Math.floor(pos))
+              const i1 = Math.min(lastIdx, i0 + 1)
+              const frac = pos - i0
+              rtdx = watch.gather.path[i0][0] + (watch.gather.path[i1][0] - watch.gather.path[i0][0]) * frac
+              rtdz = watch.gather.path[i0][1] + (watch.gather.path[i1][1] - watch.gather.path[i0][1]) * frac
             }
           }
         }
@@ -2022,7 +2075,7 @@ export function street(o: {
               const pull = ev.crossing || ev.kind === 1 ? 5.0 : 3.2
               prefVx = routeVx + (goalX - st!.x) * pull
               prefVz = routeVz + (goalZ - st!.z) * pull
-              maxSpeed = distNom > 450 ? Math.max(26, ev.speed * 1.8) : Math.max(16, ev.speed * 1.4)
+              maxSpeed = distNom > 450 ? Math.max(26, ev.speed * 1.8) : rtReact ? Math.max(22, ev.speed * 1.6) : Math.max(16, ev.speed * 1.4)
               if (lod === 1 && distNom > 3) flags = 0
             }
           }
@@ -2182,6 +2235,9 @@ export function street(o: {
         if (!w) continue
         const hl = Math.max(th.size[0], th.size[2]) * 0.5, hw = Math.min(th.size[0], th.size[2]) * 0.5
         const spd = th.state?.speed ?? 0
+        // A moving player vehicle resolves actual contact in the mover. Static crowd obstacles
+        // would project the pedestrian clear of its bumper before the sweep can see them.
+        if (o.vehicleRagdolls && th === o.alive.riding && (th.controls ?? 'drive') === 'drive' && Math.abs(spd) >= VEHICLE_IMPACT_SPEED) continue
         addBoxObst(w.at[0], w.at[1] - th.size[1] * 0.5, w.at[2], w.front[0], w.front[2], hl, hw, w.front[0] * spd, w.front[2] * spd)
       }
       for (let ci = 0; ci < traffic.length; ci++) addCarObst(traffic[ci])
@@ -2575,7 +2631,7 @@ export function street(o: {
   const faces = new Map<string, Born | 'asked'>()
   const evictedFaceUntil = new Map<string, number>()
   const activeFaceScratch = new Set<string>()
-  const heavyFaceCap = () => (DEVICE === 'phone' ? 12 : Math.floor(BUDGET.maxStreetFaces / 3))
+  const heavyFaceCap = () => (DEVICE === 'phone' ? 6 : Math.floor(BUDGET.maxStreetFaces / 3))
   const isHeavyFace = (v: Born) => v.faces.byteLength + (v.smooth?.byteLength ?? 0) >= 262_144
   const syncActiveFaces = (protectKey?: string) => {
     activeFaceScratch.clear()
@@ -2612,6 +2668,14 @@ export function street(o: {
       }
     }
     if (faces.size > cap) {
+      // Evict inactive heavy smooth looks before tiny coarse lod-0 looks so passing traffic does not repeatedly
+      // re-spawn the lent `streetfaces.ts` worker for small coarse silhouettes (#544).
+      for (const [k, v] of faces) {
+        if (faces.size <= cap) break
+        if (v === 'asked' || !isHeavyFace(v) || active.has(k)) continue
+        faces.delete(k)
+        noteFaceEvicted(k, now)
+      }
       for (const [k, v] of faces) {
         if (faces.size <= cap) break
         if (v === 'asked' || active.has(k)) continue
@@ -2695,7 +2759,7 @@ export function street(o: {
   }
   const maker = o.facePool
     ? o.facePool.attach({ busy: () => asking > 0 || cellsAsked.size > 0, onMessage: madeFaces, onError: resetMaker })
-    : lent(() => { const w = new Worker(new URL('./streetfaces.ts', import.meta.url), { type: 'module' }); w.onmessage = madeFaces; w.onerror = (ev) => { ev.preventDefault?.(); maker.end(); resetMaker() }; return w }, () => asking > 0 || cellsAsked.size > 0, DEVICE === 'phone' ? 1200 : undefined)
+    : lent(() => { const w = new Worker(new URL('./streetfaces.ts', import.meta.url), { type: 'module' }); w.onmessage = madeFaces; w.onerror = (ev) => { ev.preventDefault?.(); maker.end(); resetMaker() }; return w }, () => asking > 0 || cellsAsked.size > 0, DEVICE === 'phone' ? 350 : undefined)
   let prewarmOn = false
   const warmQueue: { m: Model; paint: number; i: number }[] = []
   const warmQueued = new Set<string>()
@@ -4780,7 +4844,7 @@ export function street(o: {
               why = 'robotaxi-stuck'
             }
           }
-        } else if (dEye < 1300 && nowDrive > (c.rtCool ?? 0) && rtStuckCount < 2 && !traffic.some((o2) => o2 !== c && o2.rtStuck && Math.hypot(o2.x - c.x, o2.z - c.z) < 280)) {
+        } else if (dEye < 1300 && nowDrive > (c.rtCool ?? 0) && rtStuckCount < 2 && !traffic.some((o2) => o2 !== c && o2.rtStuck && Math.hypot(o2.x - c.x, o2.z - c.z) < 450)) {
           if (left > 14 && left < 78 && busyJunction(r.b) && c.rtNode !== r.b) {
             c.rtNode = r.b
             const nearOtherRT = traffic.some((o2) => o2 !== c && o2.model.kind === 'robotaxi' && Math.hypot(o2.x - c.x, o2.z - c.z) < 180)
@@ -5291,7 +5355,7 @@ export function street(o: {
     let tt = kept.get(left)
     if (tt) return tt
     // Pre-resolve each light's junction offset, phase shift & green window ONCE outside the 0.25 s loop (avoids ~360K uncached junctionOf calls while squares stream, #255, #379).
-    const rawLights = cableLights ? lightsOf(l as (typeof tramLines)[number]) : []
+    const rawLights = cableLights ? lightsOf(l as SignalledLine) : []
     const nL = rawLights.length
     const lS = new Float64Array(nL), lOff = new Float64Array(nL), lShift = new Float64Array(nL), lGreen = new Float64Array(nL)
     for (let k = 0; k < nL; k++) {
@@ -5336,7 +5400,7 @@ export function street(o: {
   const lightsSeen = new WeakMap<Line, string>()
   const freshLights = (l: Line) => {
     if (!cableLights || lightsDone.has(l)) return
-    const sig = lightsOf(l as (typeof tramLines)[number]).map((L) => { const j = junctionOf(L.node); return `${L.node}:${L.s}:${j.phases}:${phaseOf(j, L.dx, L.dz)}:${j.offset}` }).join()
+    const sig = lightsOf(l as SignalledLine).map((L) => { const j = junctionOf(L.node); return `${L.node}:${L.s}:${j.phases}:${phaseOf(j, L.dx, L.dz)}:${j.offset}` }).join()
     if (lightsSeen.get(l) !== sig) { lightsSeen.set(l, sig); timetables.delete(l); cableBases.clear() }
   }
   /** Each car on a line at a moment: how far along it is, how fast it goes, and its departure index `n`. */
@@ -5451,11 +5515,19 @@ export function street(o: {
   }
 
   // ── Streetcars: driven along their routes, stopping at lights, behind cars and for whatever stands on the rails ──
-  const trams: Car[] = []
-  const TRAM_APART = 8000, TRAM_SPEED = 100
+  const trams: (Car & { track: TramLine; trip: number; s: number })[] = []
+  const TRAM_SPEED = 100
+  // F Market & Wharves: representative midday/evening service every 12 minutes.
+  // About 8 km in 45 minutes including stops, or 30 cells/s averaged over the route.
+  const TRAM_EVERY = 12 * 60, TRAM_APART = TRAM_EVERY * 30
+  const forgetTrams = () => {
+    for (const c of trams) hide(c)
+    trams.length = 0
+    for (const l of tramLines) l.admitted.clear()
+  }
   /** The lights a line passes: junctions with lights within 10 m of it, where along it, and which way it goes there. */
   const lightsDone = new WeakSet<Line>()
-  const lightsOf = (l: (typeof tramLines)[number]) => {
+  const lightsOf = (l: SignalledLine) => {
     if (lightsDone.has(l)) return l.lights
     l.lights.length = 0
     const seen = new Set<number>()
@@ -5511,18 +5583,27 @@ export function street(o: {
     if (!m) return
     if (dt <= 0 && trams.length) return
     const eye = view.eye
-    // As many on each line near the eye as its length holds, set down out of sight once the street is filled.
+    // Each departure has one nominal position until it reaches local, loaded track.
+    // Then the live car drives independently, even if a signal holds it behind schedule.
     for (const l of tramLines) {
-      along(l.p, l.cum, l.len / 2, P)
-      if (Math.hypot(P.x - eye[0], P.z - eye[2]) > l.len / 2 + TRAFFIC_DRIVEN) continue
-      const want = Math.max(1, Math.round(l.len / TRAM_APART)), have = trams.filter((c) => c.track === l).length
-      for (let k = have, tries = 0; k < want && tries < 8; tries++) {
-        const s = random() * l.len
+      const phase = t / TRAM_EVERY + chance(l.seed, 1) - l.offset / TRAM_APART
+      const newest = Math.floor(phase), oldest = Math.floor(phase - l.len / TRAM_APART) + 1
+      for (const trip of l.admitted) {
+        if (trip > newest || trip < oldest) l.admitted.delete(trip)
+      }
+      for (let trip = newest; trip >= oldest; trip--) {
+        const s = (phase - trip) * TRAM_APART
         along(l.p, l.cum, s, P)
-        if (Math.hypot(P.x - eye[0], P.z - eye[2]) > TRAFFIC_DRIVEN || !hasLoadedGround(P.x, P.z) || (!any && !unseen(P.x, P.z, view)) || trams.some((c) => c.track === l && Math.abs(c.s! - s) < 400)) continue
+        if (Math.hypot(P.x - eye[0], P.z - eye[2]) > TRAFFIC_DRIVEN) { l.admitted.delete(trip); continue }
+        if (l.admitted.has(trip) || !hasLoadedGround(P.x, P.z) || (!any && !unseen(P.x, P.z, view))) continue
+        if (trams.some((c) => c.track.route === l.route &&
+          (c.trip === trip || Math.abs(c.track.offset + c.s - (l.offset + s)) < TRAFFIC_DRIVEN))) continue
         if (taken(P.x, P.z, P.tx, P.tz, m.long / 2 + 60, m.wide / 2, 3)) continue
-        const c: Car = { id: ids++, model: m, paint: -1, kind: 'tram', seed: ids, x: P.x, y: 0, z: P.z, heading: Math.atan2(P.tz, P.tx), pitch: 0, v: TRAM_SPEED * 0.6, piece: null, shown: '', track: l, s, stuck: 0 }
-        settle(c); trams.push(c); k++
+        const c = { id: ids++, model: m, paint: -1, kind: 'tram' as const, seed: ids, x: P.x, y: 0, z: P.z, heading: Math.atan2(P.tz, P.tx), pitch: 0, v: TRAM_SPEED * 0.6, piece: null, shown: '', track: l, trip, s, stuck: 0 }
+        settle(c)
+        trams.push(c)
+        // A faster live car can leave the simulation before its nominal position does.
+        l.admitted.add(trip)
       }
     }
     // Check live post-drive() positions of all moving/parked/living vehicles so trams never use stale pre-drive() obstacles.
@@ -5541,7 +5622,7 @@ export function street(o: {
       liveVehicles.push({ x: w.at[0], y: w.at[1] - th.size[1] / 2, z: w.at[2], long: hl, wide: hw, v, hx: w.front[0], hz: w.front[2], heading: Math.atan2(w.front[2], w.front[0]) })
     }
     for (let i = trams.length - 1; i >= 0; i--) {
-      const c = trams[i], l = c.track!, hx = Math.cos(c.heading), hz = Math.sin(c.heading)
+      const c = trams[i], l = c.track, hx = Math.cos(c.heading), hz = Math.sin(c.heading)
       let gap = Infinity, lead = 0, held = false
       const poses = railAhead(c)
       for (let j = 0; j < liveVehicles.length; j++) {
@@ -5742,7 +5823,7 @@ export function street(o: {
     const action = source === 'parked' ? `Drive the ${carName(car.model, car.paint)}` : `Take the ${carName(car.model, car.paint)}`
     const label = coarse.matches ? action : `${useF ? 'F' : 'E'}  ${action}`
     cue = { car, key, remove: o.hud.cue(label, () => [car.x, car.y + car.model.size[1] + 4, car.z], takeIt).remove }
-    beside = o.input.push({ name: 'take', key: (code) => { if (code !== key) return false; takeIt(); return true } })
+    beside = o.input.push({ name: 'take', keepHeld: true, key: (code) => { if (code !== key) return false; takeIt(); return true } })
   }
 
   // ── Reactive driving: crash waking on impact, horn reactions, and high-speed near-miss detection ──
@@ -6119,7 +6200,7 @@ export function street(o: {
       // Cap initial road clearance probes per frame so post-reset/teleport frames never stall on 400× land queries (#255).
       probes = filled ? 8 : 48
       // Moved far at once (a jump, a portal, the checks): the traffic round the new place is there already.
-      if (lastEye && Math.hypot(eye[0] - lastEye[0], eye[2] - lastEye[2]) > 1500) { for (const c of [...traffic, ...depotCars, ...trams]) hide(c); traffic.length = 0; depotCars.length = 0; trams.length = 0; holds.clear(); filled = false; parkAt = -Infinity; spawnAt = -Infinity; wantedAt = -Infinity }
+      if (lastEye && Math.hypot(eye[0] - lastEye[0], eye[2] - lastEye[2]) > 1500) { for (const c of [...traffic, ...depotCars]) hide(c); traffic.length = 0; depotCars.length = 0; forgetTrams(); holds.clear(); filled = false; parkAt = -Infinity; spawnAt = -Infinity; wantedAt = -Infinity }
       lastEye = [eye[0], eye[1], eye[2]]
       let tl = performance.now()
       const lap = (n: string) => { const now = performance.now(); laps[n] = (laps[n] ?? 0) + ((now - tl) - (laps[n] ?? 0)) * 0.1; tl = now }
@@ -6178,7 +6259,7 @@ export function street(o: {
       ms += (performance.now() - t0 - ms) * 0.1
     },
     reset() {
-      for (const c of [...traffic, ...depotCars, ...parked.values(), ...cables, ...trams, ...pending.keys(), ...showcase, ...drawn]) hide(c)
+      for (const c of [...traffic, ...depotCars, ...parked.values(), ...cables, ...pending.keys(), ...showcase, ...drawn]) hide(c)
       showcase.length = 0
       hideStations()
       for (const h of headsShown) { h.piece?.destroy(); h.piece = null; h.shown = '' }
@@ -6203,7 +6284,7 @@ export function street(o: {
       for (const c of parked.values()) c.evicted = true
       for (const c of pending.keys()) c.evicted = true
       for (const c of living) hide(c)
-      traffic.length = 0; depotCars.length = 0; trams.length = 0; parked.clear(); gone.clear(); takenSlots.clear(); holds.clear(); living.clear(); cables.length = 0; pending.clear(); heard = o.shocks.length
+      traffic.length = 0; depotCars.length = 0; forgetTrams(); parked.clear(); gone.clear(); takenSlots.clear(); holds.clear(); living.clear(); cables.length = 0; pending.clear(); heard = o.shocks.length
       cue?.remove(); cue = null; beside?.(); beside = null
       rng = 0x2545f491; filled = false; parkAt = -Infinity; spawnAt = -Infinity; wantedAt = -Infinity
     },
@@ -6268,24 +6349,25 @@ export function street(o: {
           const nowT = simTime
           // Prefer a visible, level intersection beside actual non-crossing sidewalk traffic with both filmers and yellers.
           const crowdNear = (x: number, y: number, z: number) => {
-            let film = 0, yell = 0
+            let film = 0, yell = 0, filmN = 0, yellN = 0
             for (const p of shown) {
               const q = p as { crossing?: boolean; lod?: number }
               if (p.down || p.flinch || q.crossing || (q.lod ?? 1) > 2 || Math.abs(p.at[1] - y) >= 40) continue
               const dist = Math.hypot(p.at[0] - x, p.at[2] - z)
-              if (dist >= 115) continue
-              const w = (1 - dist / 115) * (dist < 80 ? 1.6 : 0.75)
-              if (chance(p.seed, 71) < 0.54) film += w
-              else yell += w
+              if (dist >= 155) continue
+              const w = (1 - dist / 155) * (dist < 95 ? 1.8 : 0.85)
+              if (chance(p.seed, 71) < 0.54) { film += w; filmN++ }
+              else { yell += w; yellN++ }
             }
-            const base = Math.min(4, film) + Math.min(4, yell) + 4 * Math.min(3, film, yell)
-            return film >= 0.9 ? base : base * 0.3
+            const base = Math.min(5, film) + Math.min(5, yell) + 4 * Math.min(3, film, yell)
+            return filmN >= 1 && filmN + yellN >= 3 ? base : filmN >= 1 && filmN + yellN >= 2 ? base * 0.6 : base * 0.25
           }
           const slopePenalty = (grade: number) => (kind === 'intersection' ? Math.max(0, Math.abs(grade) - 0.08) * 18000 : 0)
           let target: Car | null = null, bestD = Infinity, bestCrowd = 0
           for (const c of traffic) {
             if (c.model.kind !== 'robotaxi' || !c.road || (c.s ?? 0) < 75) continue
             if (serviceId && c.model.serviceId !== serviceId) continue
+            if (kind === 'intersection' && (c.lane ?? 0) !== 0) continue
             const ok = kind === 'intersection' ? busyJunction(c.road.b) && c.road.len - c.s! < 120 : (c.road.lanes === 1 || (c.road.flags & 4) !== 0)
             const d = Math.hypot(c.x - eye[0], c.z - eye[2])
             if (!ok || c.rtStuck || d >= 850) continue
@@ -6293,7 +6375,7 @@ export function street(o: {
             if (rank < bestD) { bestD = rank; bestCrowd = crowd; target = c }
           }
           if (!target || bestCrowd < 9) {
-            let bestR: Road | null = null, bestRd = bestD
+            let bestR: Road | null = null, bestS = 0, bestRd = bestD
             for (let gx = Math.floor((eye[0] - 950) / GRID); gx <= Math.floor((eye[0] + 950) / GRID); gx++) {
               for (let gz = Math.floor((eye[2] - 950) / GRID); gz <= Math.floor((eye[2] + 950) / GRID); gz++) {
                 for (const r of roadGrid.get(cell(gx, gz)) ?? []) {
@@ -6301,20 +6383,29 @@ export function street(o: {
                   if (!open(r) || r.len < 130) continue
                   const match = kind === 'intersection' ? busyJunction(r.b) : (r.lanes === 1 || (r.flags & 4) !== 0)
                   if (!match) continue
-                  const sTest = kind === 'intersection' ? Math.max(85, r.len - 45) : r.len * 0.5
-                  lanePoint(r, 0, sTest, P)
+                  const sOpts = kind === 'intersection'
+                    ? [Math.max(85, r.len - 45), Math.max(85, r.len - 75), Math.max(60, r.len - 24)]
+                    : [r.len * 0.5, r.len * 0.35, r.len * 0.65]
+                  let chosenS = -1
+                  for (let si = 0; si < sOpts.length; si++) {
+                    const sCand = sOpts[si]
+                    lanePoint(r, 0, sCand, P)
+                    const d = Math.hypot(P.x - eye[0], P.z - eye[2])
+                    if (d >= 950 || traffic.some((c) => Math.hypot(P.x - c.x, P.z - c.z) < (svcModel.long + c.model.long) / 2 + 4)) continue
+                    chosenS = sCand
+                    break
+                  }
+                  if (chosenS < 0) continue
                   const d = Math.hypot(P.x - eye[0], P.z - eye[2])
-                  if (d >= 950 || traffic.some((c) => Math.hypot(P.x - c.x, P.z - c.z) < (svcModel.long + c.model.long) / 2 + 4)) continue
                   const py = feetAt(P.x, P.z)
                   const grade = (feetAt(P.x + P.tx * 35, P.z + P.tz * 35) - feetAt(P.x - P.tx * 35, P.z - P.tz * 35)) / 70
                   const rank = d * 0.35 + 3600 / (1 + crowdNear(P.x, py, P.z)) + slopePenalty(grade) + 60
-                  if (rank < bestRd) { bestRd = rank; bestR = r }
+                  if (rank < bestRd) { bestRd = rank; bestR = r; bestS = chosenS }
                 }
               }
             }
             if (bestR) {
-              const sAt = kind === 'intersection' ? Math.max(85, bestR.len - 45) : bestR.len * 0.5
-              target = { id: ids++, model: svcModel, paint: -1, kind: 'traffic', seed: ids, x: 0, y: 0, z: 0, heading: 0, pitch: 0, v: 0, piece: null, shown: '', road: bestR, prev: null, next: choose(bestR, 'robotaxi'), lane: 0, s: sAt, hold: null, stuck: 0, lidarAngle: 0 }
+              target = { id: ids++, model: svcModel, paint: -1, kind: 'traffic', seed: ids, x: 0, y: 0, z: 0, heading: 0, pitch: 0, v: 0, piece: null, shown: '', road: bestR, prev: null, next: choose(bestR, 'robotaxi'), lane: 0, s: bestS, hold: null, stuck: 0, lidarAngle: 0 }
               pose(target)
               traffic.push(target)
             }
@@ -6507,7 +6598,7 @@ export function street(o: {
       const redAt: object[] = []
       for (const l of lines) {
         freshLights(l)
-        const { every, base } = departures(l), lights = cableLights ? lightsOf(l as (typeof tramLines)[number]) : lightsOf({ ...l, lights: [] } as (typeof tramLines)[number])
+        const { every, base } = departures(l), lights = cableLights ? lightsOf(l as SignalledLine) : lightsOf({ ...l, lights: [] } as SignalledLine)
         for (let n = Math.ceil((t - base) / every); n <= Math.floor((t + seconds - base) / every); n++) {
           const t0 = base + n * every, tt = timetable(l, ((t0 % CYCLE) + CYCLE) % CYCLE)
           for (const L of lights) {

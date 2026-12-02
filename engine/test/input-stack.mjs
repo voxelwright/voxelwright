@@ -90,6 +90,19 @@ try {
   const log = () => page.evaluate(() => ({ ...window.__log }))
   const held = (code) => page.evaluate((c) => window.__controls.held(c), code)
 
+  // Walking past a pickup or vehicle changes the available action mid-stride.
+  for (const shift of ['ShiftLeft', 'ShiftRight']) {
+    await page.keyboard.down('KeyW')
+    await page.keyboard.down(shift)
+    await page.evaluate(() => { window.__leavePrompt = window.__controls.push({ name: 'take', keepHeld: true }) })
+    check(await held('KeyW') && await held(shift), `entering prompt range keeps W and ${shift} held`)
+    await page.evaluate(() => window.__leavePrompt())
+    check(await held('KeyW') && await held(shift), `leaving prompt range keeps W and ${shift} held`)
+    await page.keyboard.up(shift)
+    check(await held('KeyW') && !(await held(shift)), `releasing ${shift} returns to walking`)
+    await page.keyboard.up('KeyW')
+  }
+
   // ── 1. Enter on a focused key presses the key, not the Make bar (#383) ──
   await page.focus('#key')
   let before = await log()

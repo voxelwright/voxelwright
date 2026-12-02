@@ -40,6 +40,7 @@ def build(name, archive, sources, dest):
             "kerbs",
             "tracks",
             "parking",
+            "closed",
         )
     }
     with zipfile.ZipFile(archive) as src:
@@ -97,6 +98,13 @@ def build(name, archive, sources, dest):
         rail = tags.get("railway") == "cable_car" or (
             tags.get("railway") == "tram" and tags.get("gauge") == "1067"
         )
+        # A carriageway closed to cars (#580): car-free Market Street, the Van Ness and Transbay busways. Buses, taxis
+        # and streetcars run on its asphalt, so the bake keeps it road (street_detail.carriageway), but no car routes
+        # over it. Private and service stubs stay out: their driveways would cap the roads they leave.
+        closed = not road and (
+            typ == "busway"
+            or (typ in DRIVE and typ != "service" and tags.get("motor_vehicle") == "no")
+        )
         walk = typ in ("footway", "steps", "path", "pedestrian")
         for a, b in zip(way["nodes"], way["nodes"][1:]):
             pa, pb = coord[a], coord[b]
@@ -114,6 +122,12 @@ def build(name, archive, sources, dest):
                         "kind": tags.get("footway", typ),
                         "markings": tags.get("crossing:markings", tags.get("crossing")),
                     }
+                )
+            if closed:
+                total = tags.get("lanes", "")
+                one = tags.get("oneway", "no") in ("yes", "true", "1", "-1")
+                graph["closed"].append(
+                    {**segment, "highway": typ, "lanes": int(total) if total.isdigit() else 1 if one else 2}
                 )
             if not road:
                 continue

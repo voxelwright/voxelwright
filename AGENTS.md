@@ -91,6 +91,7 @@ shape comes from (#262).
 - Keep evidence short: the command, the result and the measurements that matter.
   Routine changes need no receipt archives.
 - Keep README commands current. Maintain the public guide in `guide/` alongside its source.
+- For PRs touching `engine/`, `site/`, `deploy/`, or `master/`, write a short plain-English `## Release notes` section in the PR body describing what changed for players or visitors (no file paths, symbol dumps, or check logs; `deploy/release.mjs` uses it verbatim and adds PR/issue links automatically). Use `none` for internal-only test or tooling PRs.
 - Easter eggs stay in production: keep `EGG_OVERLAY_TAG` set on the repository and keep `deploy/ship.mjs` including local egg media by default. Never unset, remove, or disable production Easter eggs.
 - Bring the owner results and things to try, not permission questions. Ask
   only when something below is his to decide, with a recommendation.

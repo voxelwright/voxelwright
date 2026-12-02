@@ -142,9 +142,10 @@ To preview or publish a release locally:
 npm --prefix deploy run release -- --dry-run
 npm --prefix deploy run release -- --dry-run --since HEAD~3
 npm --prefix deploy run release
+npm --prefix deploy run release -- --update --notes-file notes.md
 ```
 
-Flags: `--dry-run`, `--sha <ref>`, `--since <ref>`, `--tag <tag>`, `--date <YYYY-MM-DD>`, `--offline` (with `--dry-run`). Notes prefer an author-written `## Release notes` section in each merged PR's description and otherwise distill the PR's summary and change bullets while stripping test logs and footers. Re-running on an already-released commit is a no-op.
+Flags: `--dry-run`, `--update` (refresh an already-published release in place), `--notes-file <path>` (`-` for stdin; prepends curated overview prose), `--sha <ref>`, `--since <ref>`, `--tag <tag>`, `--date <YYYY-MM-DD>`, `--offline` (with `--dry-run`). Notes group realm changes by player-facing topic (`Phone & Safari`, `Rendering, Lighting & Effects`, `Driving, Vehicles & Physics`, `San Francisco, Traffic & Crowds`, `Controls, UI, Creation & Gameplay`, `Audio & Radio`, `Engine Stability & Tooling`), track `closes` vs `refs` issue links accurately, prefer each PR's `## Release notes` prose (`none` treats internal PRs as compact bullets), and otherwise distill readable changes while stripping check logs, test bullets, raw commands, and boilerplate. Re-running without `--update` on an already-released commit is a no-op.
 
 ## Roll back
 

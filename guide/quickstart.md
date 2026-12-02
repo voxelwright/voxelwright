@@ -23,7 +23,7 @@ It runs three steps and prints the time of each:
 
 Then it serves the realm on port 5760 and prints the address to open, ending in `/sf/index.html`. Set `PORT` for another port, as in `PORT=8080 ./world`. If the port is taken, `./world` says so before it builds anything. Keep the terminal open while you play and press Ctrl-C there to stop.
 
-The first view looks across the city from Ina Coolbrith Park. Click the neon **PLAY / FREE ROAM** sign on the tall tower to open the interactive 3D map with a scenic starting spot selected (**North Beach**), pick any place you like on the map, and press **Start** (or Enter) to dive into the city.
+The first view looks across the city from Ina Coolbrith Park. Click the neon **PLAY / FREE ROAM** sign on the tall tower to open the interactive 3D map with **North Beach** selected. Click **Play here** or press Enter to dive into the city. To start somewhere else, pick a point on the map, use a landmark shortcut, or search for a place before pressing **Play here**. On a portrait phone, tap the search field to reveal category filters.
 
 ## What to try
 

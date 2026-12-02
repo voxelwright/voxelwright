@@ -25,6 +25,7 @@ import {
   type InteriorSignPlacement,
   type ShoppingAisleZone,
 } from './interior-modules.ts'
+import { isSupermarketCategory } from './interiors.ts'
 import type {
   ActiveShoppingTask,
   IndoorMapState,
@@ -38,6 +39,8 @@ const CONCRETE = 7, GLASS = 11, LAMP = 15
 const GLASS_CLR = k(GLASS, grey(10))
 const WARM_LAMP = k(LAMP, hue(3, 1))
 
+// Clear projecting trim across the full doorway, including the player’s collision radius.
+const ENTRY_CLEAR_CELLS = 12
 const STREAM_RADIUS_M = 28
 const ORDER_STREAM_RADIUS_M = 40
 const EVICT_RADIUS_M = 46
@@ -58,6 +61,11 @@ export interface WalkInPlacement {
   heightM: number
   /** Local x coordinate of the doorway center inside `[0..widthM]`. */
   doorLocalX: number
+  /** Metres of open entry passage through a projecting bay in front of the room. */
+  recessM?: number
+  /** A generated-town lot can already carry a voxel sign above its awning. */
+  townFront?: boolean
+  compact?: boolean
   /** World-cell AABB `[x0, y0, z0, x1, y1, z1]` (high corner exclusive) of the carved shell. */
   box: readonly [number, number, number, number, number, number]
 }
@@ -68,15 +76,23 @@ export interface WalkInTaskBinding {
   shopping?: ActiveShoppingTask
 }
 
+interface WalkInLand extends InteriorLand {
+  /** In the Bay, the unedited height of the roof (or the sidewalk outside), in cells. */
+  feet_at?(x: number, z: number): number
+}
+
 export interface WalkInManagerOptions {
   device: GPUDevice
   format: GPUTextureFormat
   pieces: Pieces
   hud: Hud
   input: Input
-  land: InteriorLand
+  land: WalkInLand
+  /** The finest terrain tiles covering the whole prospective room have arrived. */
+  terrainReady?: (place: StorePlaceMeta) => boolean
   /** Commits a world voxel edit cleanly across sector workers, physics mover, and main-thread core. */
-  lay: (edit: Edit) => void
+  lay: (edit: Edit) => number
+  shellRetained: (editIndex: number) => boolean
   /** Synthesizes or retrieves the blueprint for a store. */
   blueprintFor: (place: StorePlaceMeta, driverQueueCount?: number) => InteriorBlueprint
   /** Optional gentle horizontal push-out when the on-foot player walks into a solid fixture. */
@@ -94,6 +110,9 @@ export interface WalkInManager {
   readonly inside: boolean
   /** True if the store is currently carved and open as a seamless walk-in shop (no E-teleport needed). */
   isWalkInReady(placeId: string): boolean
+  /** True once a loaded frontage is known to need a separate room. */
+  needsSeparateRoom(place: StorePlaceMeta): boolean
+  placementFor(placeId: string): WalkInPlacement | undefined
   /** True when world cell `(cx, cz)` lies inside any carved walk-in shop footprint (suppresses outdoor grass blades indoors). */
   containsCellXZ(cx: number, cz: number): boolean
   /** Immediately probes, carves, and hydrates a real-building store; returns its placement or null if no building fits. */
@@ -172,128 +191,180 @@ export function walkInWorldToLocal(fit: WalkInPlacement, wxM: number, wzM: numbe
   ]
 }
 
+// The signed facade can face another building across a narrow gap. Reserve enough open
+// sidewalk to approach the threshold on foot. Inside the first 1.2 m the shell clears trim.
+function hasApproach(land: WalkInLand, x: number, z: number, nx: number, nz: number, floor: number): boolean {
+  if (!land.feet_at) return true
+  for (let step = 13; step <= 33; step++) {
+    for (const side of [-0.3, 0, 0.3]) {
+      const cx = Math.round((x - nz * side) * M + nx * step)
+      const cz = Math.round((z + nx * side) * M + nz * step)
+      if (Math.abs(land.feet_at(cx, cz) - 1 - floor) <= 8) continue
+      // Covered arcades have a roof in feet_at even when the street beneath is open.
+      if (Math.abs(land.ground_at(cx, cz) - floor) > 8 ||
+        [3, 10, 18].some(h => isSolidWall(land, cx, floor + h, cz))) return false
+    }
+  }
+  return true
+}
+
 /**
  * Probes the real voxel building behind a storefront (`place.x, place.z, place.nx, place.nz`) and returns the
  * maximal safe interior placement contained strictly inside the building's footprint, or `null` if no suitable
  * building exists (e.g. unloaded tile, tiny kiosk, or synthetic store with no building).
  */
-export function fitWalkInFootprint(place: StorePlaceMeta, land: InteriorLand): WalkInPlacement | null {
+export function fitWalkInFootprint(place: StorePlaceMeta, land: WalkInLand, neighbors: readonly StorePlaceMeta[] = []): WalkInPlacement | null {
   if (!land.world_kind) return null
   if (place.nx === undefined || place.nz === undefined) return null
   const nLen = Math.hypot(place.nx, place.nz)
   if (!Number.isFinite(nLen) || nLen < 0.1) return null
-  let nx = place.nx / nLen
-  let nz = place.nz / nLen
-  // Snap near-axis facades (within ~8°, |n| > 0.99) to exact cardinal normals before probing or building the
-  // placement so the Edit::Boxes fast path, furniture, NPCs, signs, and containsCellXZ share one frame (#397).
-  if (Math.abs(nx) > 0.99) {
-    nx = Math.sign(nx)
-    nz = 0
-  } else if (Math.abs(nz) > 0.99) {
-    nx = 0
-    nz = Math.sign(nz)
+  if (place.lot && place.widthM && place.nx === 0 && Math.abs(place.nz) === 1) {
+    const width = place.widthM - 0.6
+    return { ...placement(place.x, place.z, 0, place.nz, place.lot.floorYCells, width, Math.min(9, place.lot.depthM - 0.5), 2.8, width / 2), townFront: true }
   }
+  const actualX = place.nx / nLen, actualZ = place.nz / nLen
+  let nx = actualX, nz = actualZ
+  if (Math.abs(nx) > 0.99) { nx = Math.sign(nx); nz = 0 }
+  else if (Math.abs(nz) > 0.99) { nx = 0; nz = Math.sign(nz) }
+  // Try the sign center first. On a corner or beside an alley the door can sit slightly to one
+  // side of the sign. Bound the shift by the measured frontage and keep its original lot.
+  const halfFront = Math.min(3.6, (place.widthM ?? 6) / 2 - 0.9)
+  // Split a shared frontage at the perpendicular bisector of each pair of mapped doors. This also
+  // works round street corners and gives both tenants the same dividing line whichever opens first.
+  const boundaries = neighbors.filter(p => p.id !== place.id && Math.hypot(p.x - place.x, p.z - place.z) < 52)
+    .map(p => {
+      const dx = p.x - place.x, dz = p.z - place.z
+      return { dx, dz, limit: (dx * dx + dz * dz) / 2 - 0.25 * Math.hypot(dx, dz) }
+    })
+  const inLot = (x: number, z: number) => boundaries.every(b => (x - place.x) * b.dx + (z - place.z) * b.dz <= b.limit)
+  for (const recess of [0, 1.2]) {
+    for (const shift of [0, 0.6, -0.6, 1.8, -1.8, 3.6, -3.6]) {
+      if (Math.abs(shift) > Math.max(0, halfFront)) continue
+      const x = place.x - actualZ * shift, z = place.z + actualX * shift
+      const square = measureRoom(place, land, inLot, x, z, nx, nz, recess)
+      if (square) return square
+      if (nx !== actualX || nz !== actualZ) {
+        const angled = measureRoom(place, land, inLot, x, z, actualX, actualZ, recess)
+        if (angled) return angled
+      }
+    }
+  }
+  // Some mapped businesses occupy an open stall or a building too small for the fitted floor
+  // plan. Give those a counter-service room on their own parcel, with a walkable approach.
+  if (land.feet_at && land.top_at) {
+    for (const [width, depth] of [[3.2, 3.4], [2.8, 2.2]]) {
+      // A corner kiosk may face the cross street. Try its signed facade first.
+      for (const [dx, dz] of [[nx, nz], [-nz, nx], [nz, -nx], [-nx, -nz], [actualX, actualZ], [-actualZ, actualX], [actualZ, -actualX], [-actualX, -actualZ]]) {
+        for (const side of [0, -0.6, 0.6, -1.2, 1.2, -1.8, 1.8, -2.4, 2.4, -3.6, 3.6, -5, 5, -7, 7, -9, 9]) {
+          for (const out of [0, 0.6, -0.6, 1.2, -1.2, 2.4, -2.4, 4, -4, 6, -6, 8, -8, 10, -10, 12, -12, 14, -14, 16, -16, 18, -18, 20, -20]) {
+            const x = place.x + dx * out - dz * side, z = place.z + dz * out + dx * side
+            const sx = Math.round((x + dx * 0.9) * M), sz = Math.round((z + dz * 0.9) * M)
+            const ground = land.ground_at(sx, sz), floor = land.feet_at(sx, sz) - 1
+            if (ground <= -30 || Math.abs(floor - ground) > 5 || isSolidWall(land, sx, floor + 12, sz)) continue
+            let safe = true
+            for (const u of [-width / 2, 0, width / 2]) {
+              for (const v of [0, depth / 2, depth]) {
+                const px = x - dz * u - dx * v, pz = z + dx * u - dz * v
+                const cx = Math.round(px * M), cz = Math.round(pz * M)
+                const mat = land.top_at(cx, cz) & 15
+                if (!inLot(px, pz) || mat === 5 || mat === 6 || Math.abs(land.ground_at(cx, cz) - floor) > 9) safe = false
+              }
+            }
+            if (safe && hasApproach(land, x, z, dx, dz, floor)) return { ...placement(x, z, dx, dz, floor, width, depth, 2.8, width / 2), compact: true }
+          }
+        }
+      }
+    }
+  }
+  return null
+}
+
+function measureRoom(place: StorePlaceMeta, land: WalkInLand, inLot: (x: number, z: number) => boolean, frontX: number, frontZ: number, nx: number, nz: number, recessM: number): WalkInPlacement | null {
   const tx = -nz
   const tz = nx
 
-  const gBase = sampleLoadedGroundCells(land, place.x, place.z)
+  const gBase = sampleLoadedGroundCells(land, frontX, frontZ)
   if (gBase === null) return null
 
-  const hasBuildingMass = (xM: number, zM: number, floorY: number): boolean => {
-    const cx = Math.round(xM * M)
-    const cz = Math.round(zM * M)
-    for (const dy of [14, 24, 34, 42]) {
-      if (isSolidWall(land, cx, floorY + dy, cz)) return true
-    }
-    return false
-  }
-
-  // 1. Locate exact outer facade transition along (nx, nz): solid building inside, open-sky sidewalk outside.
-  let wallOut: number | null = null
-  let fallbackWallOut: number | null = null
-  for (let out = 2.6; out >= -1.8; out -= 0.2) {
-    const wx = place.x + nx * out
-    const wz = place.z + nz * out
-    const sx = place.x + nx * (out + 0.8)
-    const sz = place.z + nz * (out + 0.8)
-    const fx = place.x + nx * (out + 1.8)
-    const fz = place.z + nz * (out + 1.8)
-    const gSide = sampleLoadedGroundCells(land, sx, sz) ?? gBase
+  // feet_at reads the original roof polygon even inside a hollow building or an already carved neighbor.
+  // The town supplies only voxel samples because its feet_at describes the ground on a lot.
+  const roof = (cx: number, cz: number) => land.feet_at?.(cx, cz) ?? -Infinity
+  const covered = (wx: number, wz: number, floorY: number): boolean => {
     const cx = Math.round(wx * M), cz = Math.round(wz * M)
-    const scx = Math.round(sx * M), scz = Math.round(sz * M)
-    const fcx = Math.round(fx * M), fcz = Math.round(fz * M)
-    const facadeSolid = isSolidWall(land, cx, gSide + 16, cz) || isSolidWall(land, cx, gSide + 26, cz)
-    const outsideAir = !isSolidWall(land, scx, gSide + 16, scz) && !isSolidWall(land, scx, gSide + 24, scz)
-      && !isSolidWall(land, fcx, gSide + 16, fcz)
-    if (facadeSolid && outsideAir) {
-      if (fallbackWallOut === null) fallbackWallOut = out
-      const openSky = !isSolidWall(land, scx, gSide + 45, scz) && !isSolidWall(land, scx, gSide + 65, scz)
-      if (openSky) {
-        wallOut = out
-        break
-      }
-    }
+    if (land.feet_at) return roof(cx, cz) - 1 >= floorY + 29
+    return [14, 24, 34, 42].some(dy => isSolidWall(land, cx, floorY + dy, cz))
   }
-  wallOut ??= fallbackWallOut
+
+  // Find the outer edge of the frontage, including a recessed entrance with air behind it.
+  let wallOut: number | null = null
+  let floorYCells = gBase
+  for (let step = 20; step >= -40; step--) {
+    const out = step * 0.2
+    const sx = frontX + nx * (out + 0.8), sz = frontZ + nz * (out + 0.8)
+    const g = sampleLoadedGroundCells(land, sx, sz)
+    if (g === null || !covered(frontX + nx * out, frontZ + nz * out, g)) continue
+    if (covered(sx, sz, g)) continue
+    wallOut = out
+    const sidewalk = roof(Math.round(sx * M), Math.round(sz * M)) - 1
+    floorYCells = sidewalk >= g && sidewalk <= g + 5 ? sidewalk : g
+    break
+  }
   if (wallOut === null) return null
+  if (!hasApproach(land, frontX + nx * wallOut, frontZ + nz * wallOut, nx, nz, floorYCells)) return null
+  const doorX = frontX + nx * (wallOut - recessM), doorZ = frontZ + nz * (wallOut - recessM)
 
-  const doorX = place.x + nx * wallOut
-  const doorZ = place.z + nz * wallOut
-  const gSidewalk = sampleLoadedGroundCells(land, doorX + nx * 0.9, doorZ + nz * 0.9)
-  if (gSidewalk === null) return null
-  const floorYCells = gSidewalk
-
-  // 2. Probe safe building depth inward along (-nx, -nz).
-  const isMarket = place.category === 'supermarket' || place.category === 'grocery' || place.category === 'corner_store' || place.category === 'market'
-  const wantDepth = isMarket ? 11.5 : 9.2
-  const wantHalfW = Math.min(6.8, Math.max(3.6, ((place.widthM ?? (isMarket ? 11 : 8.5)) * 0.5) + 0.4))
-
-  let solidDepth = 0
-  for (let d = 0.5; d <= wantDepth + 0.6; d += 0.5) {
-    const px = doorX - nx * d
-    const pz = doorZ - nz * d
-    if (!hasBuildingMass(px, pz, floorYCells)) break
-    solidDepth = d
+  const fits = (side: number, depth: number) => {
+    const x = doorX + tx * side - nx * depth, z = doorZ + tz * side - nz * depth
+    return inLot(x, z) && covered(x, z, floorYCells)
   }
-  const depthM = Math.round((solidDepth - 0.4) * 10) / 10
-  if (depthM < 4.4) return null
 
-  // 3. Probe safe lateral half-widths left (-tx, -tz) and right (+tx, +tz) across the full interior depth.
-  const probeSide = (sign: -1 | 1): number => {
-    let best = 0
-    for (let s = 0.5; s <= wantHalfW + 0.5; s += 0.5) {
-      let ok = true
-      for (const d of [0.5, depthM * 0.5, depthM]) {
-        const px = doorX + tx * (sign * s) - nx * d
-        const pz = doorZ + tz * (sign * s) - nz * d
-        if (!hasBuildingMass(px, pz, floorYCells)) { ok = false; break }
-      }
-      if (!ok) break
-      best = s
+  if (recessM && [-1, 1].some(s => !inLot(doorX + nx * recessM + tx * s, doorZ + nz * recessM + tz * s))) return null
+
+  const market = isSupermarketCategory(place.category)
+  const maxHalfWidth = Math.max(3.6, Math.min(6.8, (place.widthM ?? (market ? 11 : 8.5)) / 2 + 0.4))
+  // Grow one row at a time. If a taper or courtyard narrows the back, keep the largest rectangle that
+  // actually fits instead of rejecting a perfectly usable shallower shop.
+  let left = maxHalfWidth, right = maxHalfWidth
+  let leftSpan = 0, widthM = 0, depthM = 0
+  for (let d = 0.5; d <= (market ? 12 : 10); d += 0.5) {
+    if (!fits(0, d)) break
+    const span = (sign: number, max: number) => {
+      let s = 0
+      while (s + 0.5 <= max && fits(sign * (s + 0.5), d)) s += 0.5
+      return s
     }
-    return Math.max(0, Math.round((best - 0.35) * 10) / 10)
+    left = span(-1, left)
+    right = span(1, right)
+    const width = left + right - 0.6, depth = d - 0.4
+    if (left < 1.5 || right < 1.5 || width < 3.2) break
+    if (depth >= 3 && width * depth > widthM * depthM) {
+      leftSpan = left - 0.3
+      widthM = width
+      depthM = depth
+    }
   }
+  if (!depthM) return null
 
-  const leftSpan = probeSide(-1)
-  const rightSpan = probeSide(1)
-  const widthM = Math.round((leftSpan + rightSpan) * 10) / 10
-  if (widthM < 4.6 || leftSpan < 1.35 || rightSpan < 1.35) return null
-
-  // 4. Probe roof clearance overhead at room center so we never punch through a 1-story roof.
-  const midX = Math.round((doorX + tx * ((rightSpan - leftSpan) * 0.5) - nx * (depthM * 0.5)) * M)
-  const midZ = Math.round((doorZ + tz * ((rightSpan - leftSpan) * 0.5) - nz * (depthM * 0.5)) * M)
-  let topSolidDy = 0
-  for (let dy = 28; dy <= 76; dy += 2) {
-    if (isSolidWall(land, midX, floorYCells + dy, midZ)) topSolidDy = dy
+  const midX = Math.round((doorX + tx * (widthM / 2 - leftSpan) - nx * depthM / 2) * M)
+  const midZ = Math.round((doorZ + tz * (widthM / 2 - leftSpan) - nz * depthM / 2) * M)
+  let clearance = roof(midX, midZ) - 1 - floorYCells
+  if (!land.feet_at) {
+    for (let dy = 76; dy >= 30; dy -= 2) {
+      if (isSolidWall(land, midX, floorYCells + dy, midZ)) { clearance = dy; break }
+    }
   }
-  if (topSolidDy < 32) return null
-  const heightM = Math.round(Math.min(3.8, Math.max(3.2, (topSolidDy - 3) / M)) * 10) / 10
-  const doorLocalX = Math.round(leftSpan * 10) / 10
+  if (clearance < 30) return null
+  const heightM = Math.min(3.8, (clearance - 1) / M)
+  const doorLocalX = leftSpan
 
-  // 5. Compute tight world-cell AABB covering the carved room + facade punch-through + foundation.
+  return placement(doorX, doorZ, nx, nz, floorYCells, widthM, depthM, heightM, doorLocalX, recessM)
+}
+
+function placement(doorX: number, doorZ: number, nx: number, nz: number, floorYCells: number, widthM: number, depthM: number, heightM: number, doorLocalX: number, recessM = 0): WalkInPlacement {
+  // Compute tight world-cell AABB covering the carved room + facade punch-through + foundation.
   const corners: [number, number][] = [
-    [-0.1, -0.9],
-    [widthM + 0.1, -0.9],
+    [-0.1, -recessM - (ENTRY_CLEAR_CELLS + 2) / M],
+    [widthM + 0.1, -recessM - (ENTRY_CLEAR_CELLS + 2) / M],
     [-0.1, depthM + 0.2],
     [widthM + 0.1, depthM + 0.2],
   ]
@@ -321,6 +392,7 @@ export function fitWalkInFootprint(place: StorePlaceMeta, land: InteriorLand): W
     depthM,
     heightM,
     doorLocalX,
+    recessM,
     box: [x0, y0, z0, x1, y1, z1],
   }
 }
@@ -355,7 +427,7 @@ export function fitBlueprintToWalkIn(bp: InteriorBlueprint, fit: WalkInPlacement
     const z = Math.max(hz + 0.95, Math.min(fit.depthM - hz - 0.25, m.z * sz))
     // Keep front doorway entry corridor clear so the player walks smoothly through the door!
     const blocksDoor = Math.abs(x - fit.doorLocalX) < hx + 0.95 && z - hz < 2.05
-    if (blocksDoor && isOptional(m.kind)) continue
+    if (asset.solid && (blocksDoor || 2 * hx + 0.5 > fit.widthM || 2 * hz + 1.2 > fit.depthM)) continue
     if (asset.solid) {
       const overlaps = placedBoxes.some((b) => x + hx > b.x0 && x - hx < b.x1 && z + hz > b.z0 && z - hz < b.z1)
       if (overlaps && isOptional(m.kind)) continue
@@ -465,10 +537,11 @@ export function fitBlueprintToWalkIn(bp: InteriorBlueprint, fit: WalkInPlacement
  * Uses compact `Edit::Boxes` for axis-aligned facades and sorted horizontal `Edit::Runs` for angled streets.
  */
 export function buildWalkInShellEdit(bp: InteriorBlueprint, fit: WalkInPlacement): Edit {
-  const W = Math.max(40, Math.round(fit.widthM * M))
-  const H = Math.max(30, Math.round(fit.heightM * M))
-  const D = Math.max(44, Math.round(fit.depthM * M))
+  const W = Math.round(fit.widthM * M)
+  const H = Math.round(fit.heightM * M)
+  const D = Math.round(fit.depthM * M)
   const doorCX = Math.max(12, Math.min(W - 13, Math.round(fit.doorLocalX * M)))
+  const recess = Math.round((fit.recessM ?? 0) * M)
   const doorHalfW = 9 // 1.8 m wide open walk-in doorway
   const doorH = Math.min(H - 5, 23) // 2.3 m tall doorway
   const wainH = Math.min(11, Math.floor(H * 0.30))
@@ -577,11 +650,15 @@ export function buildWalkInShellEdit(bp: InteriorBlueprint, fit: WalkInPlacement
     }
     //    Open walk-in doorway punched cleanly from sidewalk (`lz = -7`) into room (`lz = +2`) + flush threshold + trim frame!
     const d0 = doorCX - doorHalfW, d1 = doorCX + doorHalfW + 1
-    pushLocalBox(d0, d1, 1, doorH + 1, -7, 2, 0) // completely open air walk-in doorway!
-    pushLocalBox(d0 - 1, d1 + 1, 0, 1, -3, 1, trimKind) // flush entry threshold mat
+    pushLocalBox(d0, d1, 1, doorH + 1, -ENTRY_CLEAR_CELLS - recess, 2, 0) // completely open air walk-in doorway!
+    pushLocalBox(d0 - 1, d1 + 1, 0, 1, -3 - recess, 1, trimKind) // flush entry threshold mat
     pushLocalBox(d0 - 1, d0, 1, doorH + 2, -1, 1, trimKind) // left jamb
     pushLocalBox(d1, d1 + 1, 1, doorH + 2, -1, 1, trimKind) // right jamb
     pushLocalBox(d0 - 1, d1 + 1, doorH + 1, doorH + 2, -1, 1, trimKind) // doorway header lintel
+
+    // Replace the generated lot's old shop lettering above its awning. The store's own
+    // fascia sits on the street face of this board, at the same height as the old sign.
+    if (fit.townFront) pushLocalBox(2, W - 2, 26, 37, -11, 0, trimKind)
 
     return editBoxes(new Int32Array(rawBoxes), [bx0, by0, bz0, bx1, by1, bz1])
   }
@@ -602,7 +679,7 @@ export function buildWalkInShellEdit(bp: InteriorBlueprint, fit: WalkInPlacement
       const [lxM, lzM] = walkInWorldToLocal(fit, wxM, wzM)
       const lx = Math.floor(lxM * M)
       const lz = Math.floor(lzM * M)
-      if (lx >= -1 && lx <= W && lz >= -7 && lz < D) {
+      if (lx >= -1 && lx <= W && lz >= -ENTRY_CLEAR_CELLS - recess && lz < D) {
         colLx[rowOff + (wx - x0)] = lx
         colLz[rowOff + (wx - x0)] = lz
       }
@@ -622,7 +699,7 @@ export function buildWalkInShellEdit(bp: InteriorBlueprint, fit: WalkInPlacement
     // Exterior punch-through zone in front of storefront (`lz < 0`)
     if (lz < 0) {
       const inDoor = lx >= d0 && lx <= d1
-      if (ly === 0 && lz >= -3 && lx >= d0 - 1 && lx <= d1 + 1) return trimKind
+      if (ly === 0 && lz >= -3 - recess && lx >= d0 - 1 && lx <= d1 + 1) return trimKind
       if (inDoor && ly >= 1 && ly <= doorH) return 0
       if (lz === -1 && ((lx === d0 - 1 || lx === d1 + 1) && ly >= 1 && ly <= doorH + 1 || (lx >= d0 - 1 && lx <= d1 + 1 && ly === doorH + 1))) return trimKind
       const inWin = ((lx >= leftWinX0 && lx < leftWinX1) || (lx >= rightWinX0 && lx < rightWinX1)) && ly >= 7 && ly <= doorH && lz >= -5
@@ -694,10 +771,10 @@ interface HydratedShop {
 export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
   const moduleKit = getInteriorModuleKit()
   const hydrated = new Map<string, HydratedShop>()
-  const carvedIds = new Set<string>()
-  const carvedMeta = new Map<string, { place: StorePlaceMeta; fit: WalkInPlacement; driverQueueCount: number }>()
+  const carvedMeta = new Map<string, { place: StorePlaceMeta; fit: WalkInPlacement; driverQueueCount: number; editIndex: number }>()
   const carvedFits: WalkInPlacement[] = []
   const unfitIds = new Set<string>()
+  let nearbyPlaces: readonly StorePlaceMeta[] = []
 
   let signsPass: StorefrontSigns | null = null
   let signsOpening: Promise<void> | null = null
@@ -829,29 +906,33 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     }
   }
 
-  const hydrateShop = (place: StorePlaceMeta, driverQueueCount = 2): HydratedShop | null => {
+  const measured = new Map<string, WalkInPlacement>()
+  const measure = (place: StorePlaceMeta) => {
+    const known = measured.get(place.id)
+    if (known) return known
+    if (unfitIds.has(place.id) || (opts.terrainReady && !opts.terrainReady(place))) return null
+    const fit = fitWalkInFootprint(place, opts.land, nearbyPlaces)
+    if (fit) measured.set(place.id, fit)
+    else if (sampleLoadedGroundCells(opts.land, place.x, place.z) !== null) unfitIds.add(place.id)
+    return fit
+  }
+  const hydrateShop = (place: StorePlaceMeta, driverQueueCount = 2, keep?: ReadonlySet<string>): HydratedShop | null => {
     const existing = hydrated.get(place.id)
     if (existing) return existing
-    if (unfitIds.has(place.id)) return null
-
     const cached = carvedMeta.get(place.id)
-    const fit = cached ? cached.fit : fitWalkInFootprint(place, opts.land)
-    if (!fit) {
-      // Only cache permanent failure when terrain at the storefront is loaded (avoid blacklisting unloaded tiles!).
-      if (sampleLoadedGroundCells(opts.land, place.x, place.z) !== null) unfitIds.add(place.id)
-      return null
-    }
+    const fit = measure(place)
+    if (!fit) return null
 
     // Evict farthest hydrated shop if at device cap.
     while (hydrated.size >= MAX_HYDRATED) {
       let farKey = ''
       let farD = -1
       for (const [id, s] of hydrated) {
-        if (s === currentInside) continue
+        if (s === currentInside || keep?.has(id)) continue
         const d = Math.hypot(s.fit.doorX - lastPlayer.x, s.fit.doorZ - lastPlayer.z)
         if (d > farD) { farD = d; farKey = id }
       }
-      if (!farKey) break
+      if (!farKey) return null
       const gone = hydrated.get(farKey)!
       hydrated.delete(farKey)
       destroyShop(gone)
@@ -860,12 +941,11 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     const baseBp = opts.blueprintFor(place, driverQueueCount)
     const bp = fitBlueprintToWalkIn(baseBp, fit)
 
-    if (!carvedIds.has(place.id)) {
+    if (!cached || !opts.shellRetained(cached.editIndex)) {
       const edit = buildWalkInShellEdit(bp, fit)
-      opts.lay(edit)
-      carvedIds.add(place.id)
-      carvedMeta.set(place.id, { place, fit, driverQueueCount })
-      carvedFits.push(fit)
+      const editIndex = opts.lay(edit)
+      carvedMeta.set(place.id, { place, fit, driverQueueCount, editIndex })
+      if (!cached) carvedFits.push(fit)
     }
 
     const outYaw = Math.atan2(fit.nx, -fit.nz)
@@ -890,6 +970,10 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       }
     }
 
+    if ((place.lot || fit.compact) && bp.signs[0]) {
+      bp.signs.push({ ...bp.signs[0], id: 'front-name', title: place.name.toUpperCase(), subtitle: undefined,
+        x: fit.widthM / 2, y: fit.townFront ? 3.15 : fit.heightM - 0.3, z: fit.townFront ? -1.23 : -0.12, widthM: fit.widthM - 0.55, heightM: fit.townFront ? 0.95 : 0.4, yaw: 0 })
+    }
     const signSpecs: SignSpec[] = bp.signs.map((s) => {
       const wy = s.yaw + outYaw
       const snx = Math.sin(wy), snz = -Math.cos(wy)
@@ -932,6 +1016,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     candidates: readonly StorePlaceMeta[],
     priorityStore?: StorePlaceMeta | null,
   ) => {
+    nearbyPlaces = candidates
     animTime += dt
     lastPlayer = { x: player.x, y: player.y, z: player.z, yaw: player.yaw }
 
@@ -966,32 +1051,38 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       if (evictedAny) syncAllSigns()
 
       if (!flyingHigh) {
-        const picks: { place: StorePlaceMeta; d: number; q?: number }[] = []
-        const seen = new Set<string>()
-        if (priorityStore && priorityStore.nx !== undefined && priorityStore.nz !== undefined && !unfitIds.has(priorityStore.id)) {
-          const d = Math.hypot(priorityStore.x - player.x, priorityStore.z - player.z)
-          if (d <= ORDER_STREAM_RADIUS_M) { picks.push({ place: priorityStore, d: d - 20 }); seen.add(priorityStore.id) }
+        // Discover shifted doors even when a nearer tenant already occupies the furniture
+        // budget. Survey one additional frontage per scan, giving an active pickup first turn.
+        const unknown = candidates.filter(p => !measured.has(p.id) && !unfitIds.has(p.id) &&
+          Math.hypot(p.x - player.x, p.z - player.z) < STREAM_RADIUS_M + 24)
+        unknown.sort((a, b) => Math.hypot(a.x - player.x, a.z - player.z) - Math.hypot(b.x - player.x, b.z - player.z))
+        if (priorityStore && !measured.has(priorityStore.id) && !unfitIds.has(priorityStore.id)) measure(priorityStore)
+        else if (unknown[0]) measure(unknown[0])
+        const picks = new Map<string, { place: StorePlaceMeta; distance: number; q?: number }>()
+        const consider = (place: StorePlaceMeta, radius: number, q?: number) => {
+          if (place.nx === undefined || place.nz === undefined || unfitIds.has(place.id)) return
+          const f = measured.get(place.id)
+          const distance = Math.hypot((f?.doorX ?? place.x) - player.x, (f?.doorZ ?? place.z) - player.z)
+          if (distance <= radius) picks.set(place.id, { place, distance, q })
         }
-        for (const [id, entry] of carvedMeta) {
-          if (seen.has(id)) continue
-          const d = Math.hypot(entry.fit.doorX - player.x, entry.fit.doorZ - player.z)
-          if (d <= STREAM_RADIUS_M) { picks.push({ place: entry.place, d: d - 5, q: entry.driverQueueCount }); seen.add(id) }
-        }
-        for (const p of candidates) {
-          if (p.nx === undefined || p.nz === undefined || unfitIds.has(p.id) || seen.has(p.id)) continue
-          const d = Math.hypot(p.x - player.x, p.z - player.z)
-          if (d <= STREAM_RADIUS_M) { picks.push({ place: p, d }); seen.add(p.id) }
-        }
-        picks.sort((a, b) => a.d - b.d)
-        for (let i = 0; i < Math.min(MAX_HYDRATED, picks.length); i++) {
-          hydrateShop(picks[i].place, picks[i].q)
+        for (const p of candidates) consider(p, STREAM_RADIUS_M)
+        if (priorityStore) consider(priorityStore, ORDER_STREAM_RADIUS_M)
+        for (const entry of carvedMeta.values()) consider(entry.place, STREAM_RADIUS_M, entry.driverQueueCount)
+        const nearest = [...picks.values()].sort((a, b) => a.distance - b.distance)
+        let slots = MAX_HYDRATED - (currentInside ? 1 : 0)
+        // Keep the occupied room and any nearer rooms chosen on this pass.
+        const selected = new Set<string>()
+        if (currentInside) selected.add(currentInside.place.id)
+        for (const { place, q } of nearest) {
+          if (!slots || selected.has(place.id)) continue
+          if (hydrateShop(place, q, selected)) { selected.add(place.id); slots-- }
         }
       }
     }
 
     // 3. Detect if the player walked inside a hydrated shop (no teleport / no loading!)
     let nowInside: HydratedShop | null = null
-    if (!player.driving) {
+    if (player.onFoot && !player.driving) {
       for (const shop of hydrated.values()) {
         const [lx, lz] = walkInWorldToLocal(shop.fit, player.x, player.z)
         const dy = player.y - shop.fit.floorYCells / M
@@ -1312,6 +1403,10 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     get currentBlueprint() { return currentInside?.bp ?? null },
     get inside() { return currentInside !== null },
     isWalkInReady(placeId) { return hydrated.has(placeId) },
+    placementFor(placeId) { return measured.get(placeId) },
+    needsSeparateRoom(place) {
+      return !Math.hypot(place.nx ?? 0, place.nz ?? 0) || unfitIds.has(place.id)
+    },
     containsCellXZ(cx, cz) {
       if (carvedFits.length === 0) return false
       const wxM = cx / M, wzM = cz / M
@@ -1349,10 +1444,13 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     reset() {
       for (const shop of hydrated.values()) destroyShop(shop)
       hydrated.clear()
-      carvedIds.clear()
       carvedMeta.clear()
+      measured.clear()
       carvedFits.length = 0
       unfitIds.clear()
+      nearbyPlaces = []
+      taskBinding = null
+      scanAcc = 0
       currentInside = null
       clearCue()
       clearMarkers()

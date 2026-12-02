@@ -55,7 +55,7 @@ export interface Wand {
   /** What it says of the aim, as the bar shows it. */
   readonly says: string
   /** Every edit the page applies, in order: the wand reads the world as it stands. */
-  changed(edit: Edit): void
+  changed(edit: Edit, coreUpdated?: boolean): void
   /** What a cell is, edits and all. */
   kind(x: number, y: number, z: number): number
   /** Once a frame: looks at what is ahead. */
@@ -432,10 +432,12 @@ export async function wand(device: GPUDevice, format: GPUTextureFormat, march: M
     set powers(v: readonly { name: string }[]) { const was = powers[power]?.name; powers = v; power = Math.max(0, v.findIndex((p) => p.name === was)) },
     get power() { return power },
     set power(v: number) { if (powers.length) power = ((Math.round(v) % powers.length) + powers.length) % powers.length },
-    changed(edit) {
-      const room = core.edits_room(edit.words.length)
-      new Int32Array(core.memory.buffer, room, edit.words.length).set(edit.words)
-      core.world_edit(-1)
+    changed(edit, coreUpdated = false) {
+      if (!coreUpdated) {
+        const room = core.edits_room(edit.words.length)
+        new Int32Array(core.memory.buffer, room, edit.words.length).set(edit.words)
+        core.world_edit(-1)
+      }
       // What was chosen may not be there any more, or not as it was.
       if (thing && edit.box[0] < thing.box[3] && edit.box[3] > thing.box[0] && edit.box[1] < thing.box[4] && edit.box[4] > thing.box[1] && edit.box[2] < thing.box[5] && edit.box[5] > thing.box[2]) forget()
     },

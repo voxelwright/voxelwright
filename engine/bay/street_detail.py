@@ -397,7 +397,8 @@ def chained(edges):
 
 
 def carriageway(sq, src, network, stats):
-    """Carriageway only where OSM has a drivable road (#364). The bake grows asphalt out from every DataSF centreline,
+    """Carriageway only where OSM has a road (#364): a drivable one, or one closed to cars that buses and streetcars
+    still run on (#580). The bake grows asphalt out from every DataSF centreline,
     and paper streets and stair streets have one with no road under it: over raw ground they were lumpy ramps up to
     300%. Here each road sample belongs to whichever centreline reaches it first through the road, kerbs being walls:
     an OSM drivable road's, or a DataSF centreline's where it runs more than half a road's width from any OSM road.
@@ -412,7 +413,9 @@ def carriageway(sq, src, network, stats):
 
     road = (sq.cls & 7) == 0
     lanes, joins = Counter(), {}
-    for r in network["roads"]:
+    # Roads cars may drive, and carriageways closed to them (`closed`, #580: car-free Market Street, busways). A graph
+    # from before #580 has no `closed` and must be rebuilt, not read as none: that was Market Street paved over.
+    for r in network["roads"] + network["closed"]:
         key = tuple(sorted(map(tuple, r["line"])))
         lanes[key] += r["lanes"]
     for a, b in lanes:

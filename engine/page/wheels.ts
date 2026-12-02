@@ -8,6 +8,7 @@ import { deformPointCpu, type DeformState } from './deform.ts'
 import type { Foot, Motor, WheelLook } from './living.ts'
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
+import { releaseBuffer } from './wasm.ts'
 
 const MAX_WHEELS = 64
 const VERT_FLOATS = 15 // pos(3), normal(3), color(3), meta(4: spins, glowWeight, metallic, rough), finish(2: kind, along)
@@ -657,27 +658,35 @@ export function filterCarvedSurface(
   carvedMask: Uint8Array,
 ): Uint32Array<ArrayBuffer> {
   const cw = w + 1, cd = d + 1
+  const packed = carvedMask.length < w * h * d
   const out = new Uint32Array(surface.length)
-  let n = 0
-  for (let i = 0; i + 1 < surface.length; i += 2) {
-    const cIdx = surface[i]
-    const cx = cIdx % cw, rem = (cIdx - cx) / cw, cz = rem % cd, cy = (rem - cz) / cd
-    let hit = false
-    for (let dy = -1; dy <= 0 && !hit; dy++) {
-      const yy = cy + dy
-      if (yy < 0 || yy >= h) continue
-      for (let dz = -1; dz <= 0 && !hit; dz++) {
-        const zz = cz + dz
-        if (zz < 0 || zz >= d) continue
-        for (let dx = -1; dx <= 0; dx++) {
-          const xx = cx + dx
-          if (xx >= 0 && xx < w && carvedMask[(yy * d + zz) * w + xx]) { hit = true; break }
+  try {
+    let n = 0
+    for (let i = 0; i + 1 < surface.length; i += 2) {
+      const cIdx = surface[i]
+      const cx = cIdx % cw, rem = (cIdx - cx) / cw, cz = rem % cd, cy = (rem - cz) / cd
+      let hit = false
+      for (let dy = -1; dy <= 0 && !hit; dy++) {
+        const yy = cy + dy
+        if (yy < 0 || yy >= h) continue
+        for (let dz = -1; dz <= 0 && !hit; dz++) {
+          const zz = cz + dz
+          if (zz < 0 || zz >= d) continue
+          for (let dx = -1; dx <= 0; dx++) {
+            const xx = cx + dx
+            if (xx >= 0 && xx < w) {
+              const idx = (yy * d + zz) * w + xx
+              if (packed ? (carvedMask[idx >> 3] & (1 << (idx & 7))) !== 0 : carvedMask[idx] !== 0) { hit = true; break }
+            }
+          }
         }
       }
+      if (!hit) { out[n++] = cIdx; out[n++] = surface[i + 1] }
     }
-    if (!hit) { out[n++] = cIdx; out[n++] = surface[i + 1] }
+    return out.slice(0, n)
+  } finally {
+    releaseBuffer(out.buffer)
   }
-  return out.slice(0, n)
 }
 
 /**
@@ -722,8 +731,13 @@ export function carveWheelWells(
   // Record which air cells were shut inside the watertight car shell before carving so we can seal the back of each
   // carved wheel-well arch with matte-black fender liner and keep `facesWithSmooth` outside-air flood out of the cabin/doors.
   const origOutside = outsideAir(kinds, size)
-  const carvedMask = new Uint8Array(out.length)
+  // Pack carved cells as a 1-bit mask (8x smaller than Uint8Array, ~0.6 MB vs ~4.8 MB for fine car looks, #544).
+  const carvedMask = new Uint8Array((out.length + 7) >> 3)
+  const isCarvedCell = (idx: number) => (carvedMask[idx >> 3] & (1 << (idx & 7))) !== 0
+  const markCarvedCell = (idx: number) => { carvedMask[idx >> 3] |= 1 << (idx & 7) }
   const minReach = Math.min(...motor.feet.map((f) => f.reach))
+  const feetProfile: FootProfile[] = []
+  try {
 
   // Detect dominant saturated hue of painted body panels so carving never bites into painted fenders.
   const hueCounts = new Int32Array(24)
@@ -742,8 +756,6 @@ export function carveWheelWells(
     const diff = Math.abs(hu - bodyHue)
     return Math.min(diff, 24 - diff) <= 1
   }
-
-  const feetProfile: FootProfile[] = []
 
   for (const foot of motor.feet) {
     const fAlong = alongX ? foot.at[0] : foot.at[2]
@@ -854,13 +866,13 @@ export function carveWheelWells(
           const idx = (y * d + z) * w + x
           const k = out[idx]
           if (!k) {
-            carvedMask[idx] = 1
+            markCarvedCell(idx)
             continue
           }
           // Preserve painted fender skin all around the arch so carving never bites a stair-step into the body (#61).
           if (r > radius - 0.15 && isPaint(k)) continue
           out[idx] = 0
-          carvedMask[idx] = 1
+          markCarvedCell(idx)
         }
       }
     }
@@ -905,14 +917,14 @@ export function carveWheelWells(
         for (let a = sa0; a <= sa1; a++) {
           const x = alongX ? a : l, z = alongX ? l : a
           const idx = (y * d + z) * w + x
-          if (carvedMask[idx] || out[idx] || origOutside[idx]) continue
+          if (isCarvedCell(idx) || out[idx] || origOutside[idx]) continue
           if (
-            (x > 0 && carvedMask[idx - 1])
-            || (x + 1 < w && carvedMask[idx + 1])
-            || (z > 0 && carvedMask[idx - w])
-            || (z + 1 < d && carvedMask[idx + w])
-            || (y > 0 && carvedMask[idx - w * d])
-            || (y + 1 < h && carvedMask[idx + w * d])
+            (x > 0 && isCarvedCell(idx - 1))
+            || (x + 1 < w && isCarvedCell(idx + 1))
+            || (z > 0 && isCarvedCell(idx - w))
+            || (z + 1 < d && isCarvedCell(idx + w))
+            || (y > 0 && isCarvedCell(idx - w * d))
+            || (y + 1 < h && isCarvedCell(idx + w * d))
           ) {
             out[idx] = LINER
           }
@@ -928,6 +940,9 @@ export function carveWheelWells(
       radius,
       width,
     })
+  }
+  } finally {
+    releaseBuffer(origOutside.buffer)
   }
 
   const cached = { kinds: out, profile: { feet: feetProfile }, carvedMask }

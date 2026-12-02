@@ -21,6 +21,7 @@ import { decodeSurface } from './fine.ts'
 import { carveWheelWells, clearVehicleSteer, rollsOnCarWheels, setVehicleSteer, type WheelProfile } from './wheels.ts'
 import { sculptCoupe } from './car-sculpt.ts'
 import { POLISHED } from './spells.ts'
+import { releaseBuffer } from './wasm.ts'
 
 /** A foot: where its ray starts (cells from the thing's own low corner), how far down it reaches, whether it steers and drives. */
 export interface Foot { at: [number, number, number]; reach: number; steers?: boolean; drives?: boolean }
@@ -758,7 +759,7 @@ export function living(o: {
   // Beside a thing, E gets on it: a mode that is there only while the cue is, and takes that one key.
   let beside: (() => void) | null = null
   const reach = (on: boolean) => {
-    if (on && !beside) beside = o.input.push({ name: 'beside', key: (code) => { if (code !== 'KeyE' || !near || riding) return false; mount(near); return true } })
+    if (on && !beside) beside = o.input.push({ name: 'beside', keepHeld: true, key: (code) => { if (code !== 'KeyE' || !near || riding) return false; mount(near); return true } })
     else if (!on && beside) { beside(); beside = null }
   }
   const where: Living['where'] = (thing) => {
@@ -845,12 +846,19 @@ export function living(o: {
       // High-resolution interior cabin parts (i > 0 && per > 4, the kept cars' 1.25 cm seats and dash) need no wheel-well
       // carving; they are drawn smooth as the outside is (sf/cabin.mjs makes them solids for it, #257), but not pictured.
       const interior = i > 0 && f.per > 4
-      const rawSurface = f.surface ? (typeof f.surface === 'string' ? decodeSurface(f.surface) : f.surface) : undefined
+      const decodedRawSurface = typeof f.surface === 'string'
+      const rawSurface = f.surface ? (decodedRawSurface ? decodeSurface(f.surface as string) : f.surface as Uint32Array) : undefined
       let carved = carveWheels && !interior ? carveWheelWells(f.kinds, f.size, f.per, f.low, thing.motor, thing.size, rawSurface) : null
       if (carved && !thing.wheelProfile) thing.wheelProfile = carved.profile
       const kinds = carved ? carved.kinds : f.kinds
       const surface = carved ? carved.surface : rawSurface
-      const piece = o.look!(kinds, f.size, { smooth: true, fallback: carved ? f.kinds : undefined, surface })
+      let piece: Piece
+      try {
+        piece = o.look!(kinds, f.size, { smooth: true, fallback: carved ? f.kinds : undefined, surface })
+      } finally {
+        if (decodedRawSurface && rawSurface) releaseBuffer(rawSurface.buffer)
+        if (carved?.surface) releaseBuffer(carved.surface.buffer)
+      }
       // Placed by its low corner, so that a part is where `low` says however it is turned.
       piece.born.com = [0, 0, 0]
       piece.cell = 0

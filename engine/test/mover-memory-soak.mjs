@@ -278,15 +278,22 @@ console.log('\n1. Phone-tier 5.0 km wasmMover drive-soak (Bay L0/L1 + traffic + 
   }
 
   const steady = samples.filter((s) => s.km >= 1.0)
+  const postWarmup = samples.filter((s) => s.km >= 0.5)
   const slope = linearSlopePerKm(steady)
+  const slope05 = linearSlopePerKm(postWarmup)
   const startMb = steady[0].mb
   const endMb = steady.at(-1).mb
+  const peakWasmMb = Math.max(...samples.map((s) => s.mb))
+  const finalSupScr = core.core_mem_stat(14)
   check(slope <= 1.0, `steady-state wasmMover slope km 1.0..5.0 <= +1.00 MB/km (got ${slope >= 0 ? '+' : ''}${slope.toFixed(2)} MB/km, ${startMb.toFixed(2)} -> ${endMb.toFixed(2)} MB)`)
-  check(peakBits <= 64, `peak Ground Sector::Bits <= 64 during Far/blasts (got ${peakBits}; origin/main spiked to 106)`)
+  check(slope05 <= 1.0, `post-warmup wasmMover slope km 0.5..5.0 <= +1.00 MB/km (got ${slope05 >= 0 ? '+' : ''}${slope05.toFixed(2)} MB/km, ${postWarmup[0].mb.toFixed(2)} -> ${endMb.toFixed(2)} MB)`)
+  check(peakWasmMb <= 44.0, `peak wasmMover <= 44.00 MB across 5.0 km soak (got ${peakWasmMb.toFixed(2)} MB; pre-fix hit 53.19 MB)`)
+  check(finalSupScr <= 16 * 1024, `phone SUPPORT_SCRATCH trimmed when idle <= 16 KB (got ${(finalSupScr / 1024).toFixed(1)} KB; pre-fix retained 7.6 MB)`)
+  check(peakBits <= 32, `peak Ground Sector::Bits <= 32 during Far/blasts (got ${peakBits}; pre-fix hit 64)`)
   check(peakKeptCells <= 16, `peak Ground Kept::Cells <= 16 (got ${peakKeptCells})`)
   check(peakKeptTotal <= 128, `peak Ground::kept total entries (incl. Kept::Same) <= 128 (got ${peakKeptTotal})`)
   check(peakRested <= 256, `peak Bodies::rested length <= 256 (got ${peakRested}; origin/main leaked > 1000)`)
-  check(peakGroundEdits <= 2.5 * MB, `peak Ground::edits payload <= 2.50 MB (got ${mb(peakGroundEdits)} MB)`)
+  check(peakGroundEdits <= 1.75 * MB, `peak Ground::edits payload <= 1.75 MB (got ${mb(peakGroundEdits)} MB)`)
 }
 
 // ── 2. Distant Edit::Runs Index Pruning & Non-Stepping Ground::latest Bound ──

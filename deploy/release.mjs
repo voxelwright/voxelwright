@@ -1,7 +1,7 @@
 // Record a verified production deploy as a GitHub Release with structured, meaningful release notes.
 //
 // Usage:
-//   node deploy/release.mjs [--dry-run] [--sha <ref>] [--since <ref>] [--tag <tag>] [--date <YYYY-MM-DD>] [--offline]
+//   node deploy/release.mjs [--dry-run] [--update] [--notes-file <path>] [--sha <ref>] [--since <ref>] [--tag <tag>] [--date <YYYY-MM-DD>] [--offline]
 //
 // Runs in `.github/workflows/deploy.yml` immediately after `deploy/publish.sh` confirms both Cloudflare Workers
 // (voxelwright.world and zahynailo.dev) are live. Uses `vYYYY.MM.DD.N` tags (UTC date + daily sequence) marked
@@ -27,18 +27,44 @@ export const AREAS = [
   { id: 'other', heading: 'Other', label: 'other' },
 ]
 
-const AREA_PRIORITY = new Map(AREAS.map((area, index) => [area.id, index]))
+export const TOPICS = [
+  { id: 'phone', heading: 'Phone & Safari' },
+  { id: 'rendering', heading: 'Rendering, Lighting & Effects' },
+  { id: 'vehicles', heading: 'Driving, Vehicles & Physics' },
+  { id: 'city', heading: 'San Francisco, Traffic & Crowds' },
+  { id: 'ui', heading: 'Controls, UI, Creation & Gameplay' },
+  { id: 'audio', heading: 'Audio & Radio' },
+  { id: 'stability', heading: 'Engine Stability & Tooling' },
+  { id: 'site', heading: 'Site & Blog' },
+  { id: 'deploy', heading: 'Deploy' },
+  { id: 'master', heading: 'Master Server' },
+  { id: 'docs', heading: 'Documentation' },
+  { id: 'other', heading: 'Other' },
+]
 
-const SKIP_HEADING_RE = /^(?:checks?|verification|how\s+it\s+was\s+(?:checked|made|tested)|testing|test\s+plan|(?:crash\s+)?benchmarks?|before\s*\/\s*after|visual|screenshots?|still\s+missing|not\s+done|known\s+gaps?|costs?\b|docs?-unchanged)/i
+const AREA_PRIORITY = new Map(AREAS.map((area, index) => [area.id, index]))
+const TOPIC_PRIORITY = new Map(TOPICS.map((topic, index) => [topic.id, index]))
+
+const SKIP_HEADING_RE = /^(?:checks?|verification|how\s+it\s+was\s+(?:checked|made|tested)|testing|test\s+plan|(?:crash\s+)?benchmarks?|before\s*\/\s*after|visual|screenshots?|still\s+missing|not\s+done|known\s+gaps?|costs?\b|docs?-unchanged|(?:local|mac|ally|ci|safari)\s+verification|verification(?:\s*(?:&|and)\s*review)?|(?:independent|adversarial|non-author|code)?\s*review\b|merge\s+notes?\b|follow-?ups?\b|evidence\b|rollback\b|checks?\s*(?:&|and)\s*review)\b/i
 const RELEASE_NOTES_HEADING_RE = /^release\s+notes\b/i
-const CHANGE_HEADING_RE = /^(?:summary|changes|what\s+changed|what\s+changes|highlights|behaviou?r|details|overview)\b/i
-const NOISE_LINE_RE = /^(?:(?:closes|fixes|resolves)\s+#\d+\.?|docs-unchanged:.*|🤖\s*generated\s+with.*|co-authored-by:.*|signed-off-by:.*)$/i
-const DOCS_ONLY_BULLET_RE = /^[-*]\s+(?:\*\*)?docs(?:\*\*)?\s*:/i
+const CHANGE_HEADING_RE = /^(?:summary|changes|what\s+changed|what\s+changes|highlights|behaviou?r|details|overview|fix(?:es)?)\b/i
+const ROOT_CAUSE_HEADING_RE = /^root\s+causes?(?:\s|\(|:|$)/i
+const ISSUE_REF_FRAGMENT = '(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?|part\\s+of|related\\s+to|see|tracking)\\s*:?\\s*#\\d+(?:\\s*,\\s*#\\d+)*'
+const ISSUE_REF_LINE_RE = new RegExp(`^${ISSUE_REF_FRAGMENT}(?:\\s*[,;]\\s*${ISSUE_REF_FRAGMENT})*\\.?$`, 'i')
+const NOISE_LINE_RE = /^(?:docs-unchanged:.*|🤖\s*generated\s+with.*|co-authored-by:.*|signed-off-by:.*)$/i
+const DOCS_ONLY_BULLET_RE = /^[-*]\s+(?:\*\*)?(?:docs?(?:\s*\([^)]*\))?|[^*\n]*?(?:SKILL\.md|guide\/|stamps\.json|README\.md)[^*\n]*)(?:\*\*)?\s*:/i
+const NOISY_BULLET_RE = /^[-*]\s+(?:\*\*)?(?:regression\s+(?:checks?|tests?)|tests?(?:\s*\([^)]*\))?|(?:unit|integration|local|mac|ally|ci|safari)\s+(?:checks?|tests?|verification)|(?:independent|adversarial|non-author|code)?\s*review|verification|merge\s+notes?|bench(?:marks?)?|evidence)(?:\s*\([^)]*\))?(?:\*\*)?\s*:/i
+const TEST_PATH_BULLET_RE = /^[-*]\s+\*\*(?:`?(?:[^*\n]*\/)?test\/[^*\n]*|`?[^*\n]*\.test\.[cm]?[jt]s`?)\*\*\s*:/i
+const COMMAND_BULLET_RE = /^[-*]\s+`(?:cd|npm|npx|node|cargo|git|TMPDIR=|bash|sh)\b[^`]+`/i
+const EMPTY_HEADER_BULLET_RE = /^[-*]\s+(?:\*\*)?[^*\n:]+(?:\*\*)?:\s*$/
+const ROOT_CAUSE_BULLET_RE = /^[-*]\s+(?:\*\*)?root\s+cause(?:\*\*)?\s*:?\s*/i
 const MERGE_NOISE_RE = /^merge\s+(?:remote-tracking\s+)?branch\s+/i
 
 const RELEASE_OPTIONS = {
   'dry-run': { type: 'boolean', default: false },
   offline: { type: 'boolean', default: false },
+  update: { type: 'boolean', default: false },
+  'notes-file': { type: 'string' },
   sha: { type: 'string' },
   since: { type: 'string' },
   tag: { type: 'string' },
@@ -58,6 +84,8 @@ export function parseReleaseArgs(argv) {
     help: Boolean(values.help),
     dryRun: Boolean(values['dry-run']),
     offline: Boolean(values.offline),
+    update: Boolean(values.update),
+    notesFile: values['notes-file'] ?? null,
     sha: values.sha ?? null,
     since: values.since ?? null,
     tag: values.tag ?? null,
@@ -68,6 +96,9 @@ export function parseReleaseArgs(argv) {
   }
   if (opts.tag && !DEPLOY_TAG_RE.test(opts.tag)) {
     throw new Error(`--tag must match vYYYY.MM.DD.N (got ${opts.tag})`)
+  }
+  if (opts.offline && opts.update) {
+    throw new Error('--update cannot be used with --offline')
   }
   if (opts.offline && !opts.dryRun) {
     throw new Error('--offline requires --dry-run')
@@ -140,14 +171,29 @@ export function cleanTitle(raw) {
   return { title: text || String(raw ?? '').trim(), prNumber, issueNumbers }
 }
 
-export function extractIssueRefs(title, body) {
-  const issues = [...cleanTitle(title).issueNumbers]
-  const text = String(body ?? '')
-  for (const m of text.matchAll(/\b(?:closes|fixes|resolves)\s+#(\d+)\b/gi)) {
+export function extractIssueLinks(title, body) {
+  const combined = `${String(title ?? '')}\n${String(body ?? '')}`
+  const closes = []
+  for (const m of combined.matchAll(/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s*#(\d+)\b/gi)) {
     const n = Number(m[1])
-    if (!issues.includes(n)) issues.push(n)
+    if (!closes.includes(n)) closes.push(n)
   }
-  return issues
+
+  const refs = []
+  for (const n of cleanTitle(title).issueNumbers) {
+    if (!closes.includes(n) && !refs.includes(n)) refs.push(n)
+  }
+  for (const m of combined.matchAll(/\b(?:refs?|part\s+of|related\s+to|see|tracking)\s*:?\s*#(\d+)\b/gi)) {
+    const n = Number(m[1])
+    if (!closes.includes(n) && !refs.includes(n)) refs.push(n)
+  }
+
+  return { closes, refs }
+}
+
+export function extractIssueRefs(title, body) {
+  const { closes, refs } = extractIssueLinks(title, body)
+  return [...closes, ...refs]
 }
 
 function stripLocalPaths(line) {
@@ -160,12 +206,12 @@ function stripLocalPaths(line) {
 function cleanLine(line) {
   const trimmed = line.trim()
   if (!trimmed) return ''
-  if (NOISE_LINE_RE.test(trimmed)) return ''
+  if (ISSUE_REF_LINE_RE.test(trimmed) || NOISE_LINE_RE.test(trimmed)) return ''
   return stripLocalPaths(line)
 }
 
 function splitMarkdownSections(markdown) {
-  const sections = [{ heading: null, lines: [] }]
+  const sections = [{ heading: null, level: 0, lines: [] }]
   let inFence = false
   for (const rawLine of markdown.split('\n')) {
     const trimmed = rawLine.trim()
@@ -175,9 +221,9 @@ function splitMarkdownSections(markdown) {
       continue
     }
     if (!inFence) {
-      const heading = /^#{1,3}\s+(.+?)\s*$/.exec(rawLine)
+      const heading = /^(#{1,3})\s+(.+?)\s*$/.exec(rawLine)
       if (heading) {
-        sections.push({ heading: heading[1].trim(), lines: [] })
+        sections.push({ heading: heading[2].trim(), level: heading[1].length, lines: [] })
         continue
       }
     }
@@ -225,15 +271,63 @@ function normalizeBulletsAndParagraphs(lines) {
   return entries
 }
 
+function closeCutMarkdown(rawCut) {
+  let s = rawCut.replace(/[,:;(\s\-–—]+$/, '')
+  const ticks = (s.match(/`/g) ?? []).length
+  if (ticks % 2 === 1) {
+    const lastTick = s.lastIndexOf('`')
+    if (lastTick > 0) s = s.slice(0, lastTick).replace(/[,:;(\s\-–—]+$/, '')
+  }
+  const boldCount = (s.match(/\*\*/g) ?? []).length
+  if (boldCount % 2 === 1) {
+    const lastBold = s.lastIndexOf('**')
+    if (lastBold > 8) s = s.slice(0, lastBold).replace(/[,:;(\s\-–—]+$/, '')
+    else s = `${s}**`
+  }
+  return `${s}…`
+}
+
 function trimEntryText(text, limit) {
   if (text.length <= limit) return text
   const cut = text.slice(0, limit)
-  const sentenceEnd = cut.lastIndexOf('. ')
-  if (sentenceEnd >= Math.floor(limit * 0.55)) return cut.slice(0, sentenceEnd + 1)
+  const minBoundary = Math.floor(limit * 0.45)
+  const sentenceEnd = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '))
+  if (sentenceEnd >= minBoundary) {
+    const candidate = cut.slice(0, sentenceEnd + 1)
+    if ((candidate.match(/`/g) ?? []).length % 2 === 0 && (candidate.match(/\*\*/g) ?? []).length % 2 === 0) {
+      return candidate
+    }
+  }
   const semiEnd = cut.lastIndexOf('; ')
-  if (semiEnd >= Math.floor(limit * 0.55)) return `${cut.slice(0, semiEnd)}.`
+  if (semiEnd >= minBoundary) {
+    const candidate = cut.slice(0, semiEnd)
+    if ((candidate.match(/`/g) ?? []).length % 2 === 0 && (candidate.match(/\*\*/g) ?? []).length % 2 === 0) {
+      return `${candidate}.`
+    }
+  }
   const wordEnd = cut.lastIndexOf(' ')
-  return `${(wordEnd > 40 ? cut.slice(0, wordEnd) : cut).replace(/[,:;(\s]+$/, '')}…`
+  return closeCutMarkdown(wordEnd > 40 ? cut.slice(0, wordEnd) : cut)
+}
+
+function isNoisyBullet(bullet) {
+  return DOCS_ONLY_BULLET_RE.test(bullet)
+    || NOISY_BULLET_RE.test(bullet)
+    || TEST_PATH_BULLET_RE.test(bullet)
+    || COMMAND_BULLET_RE.test(bullet)
+    || EMPTY_HEADER_BULLET_RE.test(bullet)
+}
+
+function cleanDistilledBullet(bullet) {
+  let out = bullet.replace(
+    /^([-*]\s+\*\*[^*]+?)\s*\([^)]*(?:\.(?:ts|tsx|js|mjs|rs|py|md|json|yml)|\/)[^)]*\)(\*\*\s*:)/,
+    '$1$2',
+  )
+  // Strip pure source-path bold prefixes like "- **`engine/sf/sculpt-cars.mjs`**: Verb..." -> "- Verb..."
+  out = out.replace(
+    /^([-*]\s+)\*\*(?:`[^`*]+`(?:\s*[+,/]\s*`[^`*]+`)*|[a-z0-9_.-]+\/[a-z0-9_./-]+)\*\*\s*:\s+/i,
+    '$1',
+  )
+  return out
 }
 
 export function extractReleaseSummary(body, { singleItem = false, title = '' } = {}) {
@@ -254,21 +348,34 @@ export function extractReleaseSummary(body, { singleItem = false, title = '' } =
       .join('\n')
       .replace(/\n{3,}/g, '\n\n')
       .trim()
+    if (/^(?:none|internal|n\/a|skip)\.?$/i.test(cleaned)) {
+      return { source: 'internal', markdown: '' }
+    }
     if (cleaned) return { source: 'explicit', markdown: cleaned }
   }
 
   // Priority 2: distill intro and substantive change sections while dropping check/verification logs.
-  const maxBullets = singleItem ? 8 : 4
+  const maxBullets = singleItem ? 5 : 3
   const maxChars = singleItem ? 1800 : 750
-  const maxSingleBullet = singleItem ? 420 : 260
+  const maxSingleBullet = singleItem ? 480 : 280
 
+  const hasNonRootChangeSection = sections.some((s) => s.heading && CHANGE_HEADING_RE.test(s.heading))
   const keptIntro = []
   const keptBullets = []
   const keptFallbackParagraphs = []
   const normalizedTitle = cleanTitle(title).title.toLowerCase()
+  let skipUntilLevel = Infinity
 
   for (const section of sections) {
-    if (section.heading && SKIP_HEADING_RE.test(section.heading)) continue
+    if (section.heading) {
+      if (section.level > skipUntilLevel) continue
+      skipUntilLevel = Infinity
+      if (SKIP_HEADING_RE.test(section.heading)
+        || (hasNonRootChangeSection && ROOT_CAUSE_HEADING_RE.test(section.heading) && !/\bfix(?:es)?\b/i.test(section.heading))) {
+        skipUntilLevel = section.level
+        continue
+      }
+    }
     const entries = normalizeBulletsAndParagraphs(section.lines)
     if (!section.heading) {
       for (const entry of entries) {
@@ -291,9 +398,11 @@ export function extractReleaseSummary(body, { singleItem = false, title = '' } =
     }
   }
 
-  // Drop pure docs-stamp bookkeeping bullets when substantive product/code bullets exist.
-  const substantiveBullets = keptBullets.filter((b) => !DOCS_ONLY_BULLET_RE.test(b))
-  const finalBullets = substantiveBullets.length ? substantiveBullets : keptBullets
+  const filteredBullets = keptBullets
+    .filter((b) => !isNoisyBullet(b))
+    .map((b) => cleanDistilledBullet(b))
+  const nonRootBullets = filteredBullets.filter((b) => !ROOT_CAUSE_BULLET_RE.test(b))
+  const finalBullets = nonRootBullets.length ? nonRootBullets : filteredBullets
 
   const out = []
   let chars = 0
@@ -358,6 +467,44 @@ export function summarizeTouchedAreas(files) {
   return AREAS.filter((a) => seen.has(a.id)).map((a) => a.label)
 }
 
+export function classifyTopic(files, title = '') {
+  const area = classifyArea(files)
+  if (files?.length && area !== 'realm') return area
+
+  const text = String(title ?? '')
+  if (/\b(?:phone|iphone|safari|webkit|mobile|jetsam)\b/i.test(text)) return 'phone'
+  if (/(?:carplay|marconi|richter|tyre|tire|wheel|driv(?:e|ing)|vehicle|cars?\b|crash\s+damage|ragdoll|sleeping\s+(?:debris|bodies)|blast\s+release|laser\s+beam|physics|solver|rubble|stunt)/i.test(text)) return 'vehicles'
+  if (/\b(?:audio|sound|radio|music|voice|babble)\b/i.test(text)) return 'audio'
+  if (/(?:robotaxi|traffic|crowd|pedestrian|sidewalk|curb|greenwich|presidio|skybridge|street|tile\s+fetch|city|\bnav\b|navigation|walk-?in)/i.test(text)) return 'city'
+  if (/(?:\bgi\b|restir|\btaa\b|gtao|fog|shadow|\bsun\b|dusk|dawn|\bsky\b|water|blast\s+core|skid|smoke|steam|grass|upscal|shader|render|lighting|visual\s+effect|billow|bloom)/i.test(text)) return 'rendering'
+  if (/(?:input|gamepad|touch|hud|menu|settings|make\s+bar|making\s+by\s+talking|explore|neon|sign|board|logo|payphone|egg|delivery|grapple|rocket|iddqd|minimap|map\s+picker|credit|workshop|controls|\bui\b|\bux\b)/i.test(text)) return 'ui'
+
+  const scores = new Map()
+  const addScore = (topic) => scores.set(topic, (scores.get(topic) ?? 0) + 1)
+  for (const rawFile of files ?? []) {
+    const file = String(rawFile ?? '').replaceAll('\\', '/')
+    if (!file.startsWith('engine/') || file.startsWith('engine/test/') || /[._-]test\./i.test(file)) continue
+    if (/(?:phone|safari|webkit)/i.test(file)) addScore('phone')
+    else if (/^engine\/(?:page\/sound|sound|mind\/voice)|babble|audio/i.test(file)) addScore('audio')
+    else if (/^engine\/(?:core\/src\/(?:bodies|solver|support|joints|fire|ragdoll)|page\/(?:living|wheels|car|carplay|deform|cleave|pieces|stunts|drive|summon)|sf\/(?:cars|cabin|detail|sculpt|fleet|badges))/i.test(file)) addScore('vehicles')
+    else if (/^engine\/page\/(?:march|broadway|gi|far|water|restir|gtao|taa|dynamic-shadows|sky|volumetric|fog|sun|lights|glow|puffs|grass|crumbs|billows|tracks|weather|under|cockpit|gpu-particles|smoke|upscal)/i.test(file)) addScore('rendering')
+    else if (/^engine\/(?:core\/src\/(?:bay|city|heroes|nav|eqs)|bay\/|page\/(?:street|bay|neighborhood|walkin|minimap)|sf\/(?:build|pilot))/i.test(file)) addScore('city')
+    else if (/^engine\/(?:kit\/|page\/(?:hud|play-hud|input|gamepad|keys|menus|settings|explore|neon|boards|entry|eggs|making|maker|ask|connect|delivery|combat|spells|wand|screens|logos|feedback|social))/i.test(file)) addScore('ui')
+    else if (/^engine\/(?:core\/src\/lib\.rs|probe\/|page\/(?:worker|mover|pack|edits|wasm|world|recorder|main\.ts)|serve\.mjs)/i.test(file)) addScore('stability')
+  }
+
+  let best = files?.length ? 'stability' : (area === 'realm' ? 'stability' : area)
+  let bestCount = 0
+  for (const topic of TOPICS) {
+    const count = scores.get(topic.id) ?? 0
+    if (count > bestCount) {
+      bestCount = count
+      best = topic.id
+    }
+  }
+  return best
+}
+
 function truncateTitle(text, max) {
   if (text.length <= max) return text
   const cut = text.slice(0, max)
@@ -365,10 +512,14 @@ function truncateTitle(text, max) {
   return `${(space > 24 ? cut.slice(0, space) : cut).replace(/[,:;(\s]+$/, '')}…`
 }
 
+function topicOfItem(item) {
+  return item.topic ?? (item.files?.length ? classifyTopic(item.files, item.title) : (item.area === 'realm' ? classifyTopic([], item.title) : item.area))
+}
+
 export function formatReleaseTitle(tag, items) {
   if (!items.length) return `${tag} — Maintenance deploy`
   if (items.length === 1) return `${tag} — ${truncateTitle(items[0].title, 120)}`
-  const sorted = [...items].sort((a, b) => (AREA_PRIORITY.get(a.area) ?? 99) - (AREA_PRIORITY.get(b.area) ?? 99))
+  const sorted = [...items].sort((a, b) => (TOPIC_PRIORITY.get(topicOfItem(a)) ?? 99) - (TOPIC_PRIORITY.get(topicOfItem(b)) ?? 99))
   const lead = sorted[0]
   const rest = items.length - 1
   return `${tag} — ${truncateTitle(lead.title, 76)} and ${rest} more ${rest === 1 ? 'change' : 'changes'}`
@@ -378,12 +529,33 @@ function formatRefBadge(item) {
   const parts = []
   if (item.prNumber) parts.push(`#${item.prNumber}`)
   else if (item.shortSha) parts.push(`\`${item.shortSha}\``)
-  const extraIssues = (item.issues ?? []).filter((n) => n !== item.prNumber)
-  if (extraIssues.length) {
-    const label = item.prNumber ? 'closes' : 'issue'
-    parts.push(`${label} ${extraIssues.map((n) => `#${n}`).join(', ')}`)
+  const pr = item.prNumber
+  if (Array.isArray(item.closes) || Array.isArray(item.refs)) {
+    const closes = (item.closes ?? []).filter((n) => n !== pr)
+    const closeSet = new Set(closes)
+    const refs = (item.refs ?? []).filter((n) => n !== pr && !closeSet.has(n))
+    if (closes.length) parts.push(`${pr ? 'closes' : 'issue'} ${closes.map((n) => `#${n}`).join(', ')}`)
+    if (refs.length) parts.push(`refs ${refs.map((n) => `#${n}`).join(', ')}`)
+  } else {
+    const extraIssues = (item.issues ?? []).filter((n) => n !== pr)
+    if (extraIssues.length) {
+      const label = pr ? 'closes' : 'issue'
+      parts.push(`${label} ${extraIssues.map((n) => `#${n}`).join(', ')}`)
+    }
   }
   return parts.join(', ')
+}
+
+function extractCompactLead(summary, title) {
+  if (!summary?.markdown || summary.source === 'internal') return null
+  const firstBlock = summary.markdown.split(/\n\n+/)[0]?.trim()
+  if (!firstBlock) return null
+  let text = firstBlock.split('\n')[0].trim()
+  if (/^[-*]\s+/.test(text)) {
+    text = text.replace(/^[-*]\s+/, '').trim()
+  }
+  if (!text || text.toLowerCase() === String(title ?? '').trim().toLowerCase()) return null
+  return trimEntryText(text, 200)
 }
 
 export function renderReleaseNotes({
@@ -397,35 +569,63 @@ export function renderReleaseNotes({
   dataTag = null,
   changedAreas = [],
   runUrl = null,
+  customNotes = null,
 }) {
   const lines = [
     'Deployed to [voxelwright.world](https://voxelwright.world/) and [zahynailo.dev](https://zahynailo.dev/).',
   ]
 
-  const byArea = new Map()
-  for (const item of items) {
-    const list = byArea.get(item.area) ?? []
-    list.push(item)
-    byArea.set(item.area, list)
+  const trimmedCustom = customNotes ? String(customNotes).trim() : ''
+  if (trimmedCustom) {
+    lines.push('', trimmedCustom)
   }
 
-  for (const area of AREAS) {
-    const areaItems = byArea.get(area.id)
-    if (!areaItems?.length) continue
-    lines.push('', `## ${area.heading}`)
-    const detailed = areaItems.some((item) => item.summary?.markdown)
+  const byTopic = new Map()
+  for (const item of items) {
+    const topicId = topicOfItem(item)
+    const list = byTopic.get(topicId) ?? []
+    list.push(item)
+    byTopic.set(topicId, list)
+  }
+
+  const activeTopics = TOPICS.filter((topic) => byTopic.get(topic.id)?.length)
+  if (items.length > 1 && !trimmedCustom && activeTopics.length) {
+    lines.push('', `Includes ${items.length} changes across ${activeTopics.map((t) => t.heading).join(' · ')}.`)
+  }
+
+  const compactMode = items.length >= 6
+
+  for (const topic of activeTopics) {
+    const topicItems = byTopic.get(topic.id)
+    lines.push('', `## ${topic.heading}`)
+    if (compactMode) {
+      lines.push('')
+      for (const item of topicItems) {
+        const badge = formatRefBadge(item)
+        const head = badge ? `**${item.title}** (${badge})` : `**${item.title}**`
+        const lead = extractCompactLead(item.summary, item.title)
+        lines.push(lead ? `- ${head} — ${lead}` : `- ${head}`)
+      }
+      continue
+    }
+
+    const detailed = topicItems.some((item) => item.summary?.markdown && item.summary.source !== 'internal')
     if (detailed) {
-      for (const item of areaItems) {
+      for (const item of topicItems) {
         const badge = formatRefBadge(item)
         const heading = badge ? `${item.title} (${badge})` : item.title
-        lines.push('', `### ${heading}`)
-        if (item.summary?.markdown) {
-          lines.push('', item.summary.markdown)
+        if (item.summary?.source === 'internal') {
+          lines.push('', badge ? `- **${item.title}** (${badge})` : `- **${item.title}**`)
+        } else {
+          lines.push('', `### ${heading}`)
+          if (item.summary?.markdown) {
+            lines.push('', item.summary.markdown)
+          }
         }
       }
     } else {
       lines.push('')
-      for (const item of areaItems) {
+      for (const item of topicItems) {
         const badge = formatRefBadge(item)
         lines.push(badge ? `- **${item.title}** (${badge})` : `- **${item.title}**`)
       }
@@ -467,21 +667,28 @@ export function findReleaseState(releases, { sha, resolveTag, isAncestor }) {
     .filter((r) => !r.draft && DEPLOY_TAG_RE.test(r.tag_name))
     .sort((a, b) => compareDeployTags(b.tag_name, a.tag_name))
 
-  for (const r of deployReleases) {
+  let matchedIndex = -1
+  let existing = null
+  for (let i = 0; i < deployReleases.length; i++) {
+    const r = deployReleases[i]
     const tagSha = resolveTag(r.tag_name) ?? (typeof r.target_commitish === 'string' && /^[0-9a-f]{40}$/i.test(r.target_commitish) ? r.target_commitish : null)
     if (tagSha === sha) {
-      return { existing: r, previous: null }
+      existing = r
+      matchedIndex = i
+      break
     }
   }
 
-  for (const r of deployReleases) {
+  const start = existing ? matchedIndex + 1 : 0
+  for (let i = start; i < deployReleases.length; i++) {
+    const r = deployReleases[i]
     const tagSha = resolveTag(r.tag_name)
     if (tagSha && tagSha !== sha && isAncestor(tagSha, sha)) {
-      return { existing: null, previous: { tag: r.tag_name, sha: tagSha, url: r.html_url } }
+      return { existing, previous: { tag: r.tag_name, sha: tagSha, url: r.html_url } }
     }
   }
 
-  return { existing: null, previous: null }
+  return { existing, previous: null }
 }
 
 function git(args, { cwd = repoRoot, allowFailure = false } = {}) {
@@ -545,6 +752,9 @@ function makeGitHubClient({ repo, token }) {
     },
     async createRelease(payload) {
       return request(`/repos/${repo}/releases`, { method: 'POST', body: payload, okStatuses: [201] })
+    },
+    async updateRelease(id, payload) {
+      return request(`/repos/${repo}/releases/${id}`, { method: 'PATCH', body: payload })
     },
   }
 }
@@ -628,7 +838,7 @@ async function buildItems(commits, api) {
     const rawTitle = pr?.title ?? commit.subject
     const rawBody = pr?.body ?? commit.body
     const cleaned = cleanTitle(rawTitle)
-    const issues = extractIssueRefs(rawTitle, `${commit.subject}\n${rawBody}`)
+    const links = extractIssueLinks(rawTitle, `${commit.subject}\n${rawBody}`)
     const summary = extractReleaseSummary(rawBody, { singleItem, title: cleaned.title })
 
     items.push({
@@ -636,8 +846,11 @@ async function buildItems(commits, api) {
       sha: commit.sha,
       shortSha: commit.sha.slice(0, 8),
       title: cleaned.title,
-      issues,
+      closes: links.closes,
+      refs: links.refs,
+      issues: [...links.closes, ...links.refs],
       area: classifyArea(commit.files),
+      topic: classifyTopic(commit.files, cleaned.title),
       files: commit.files,
       summary,
       url: pr?.html_url ?? null,
@@ -669,9 +882,13 @@ function resolveBootstrapSince(sha, env = process.env) {
 async function main() {
   const opts = parseReleaseArgs(process.argv.slice(2))
   if (opts.help) {
-    console.log('usage: node deploy/release.mjs [--dry-run] [--sha <ref>] [--since <ref>] [--tag <tag>] [--date <YYYY-MM-DD>] [--offline]')
+    console.log('usage: node deploy/release.mjs [--dry-run] [--update] [--notes-file <path>] [--sha <ref>] [--since <ref>] [--tag <tag>] [--date <YYYY-MM-DD>] [--offline]')
     return
   }
+
+  const customNotes = opts.notesFile
+    ? (opts.notesFile === '-' ? readFileSync(0, 'utf8') : readFileSync(opts.notesFile, 'utf8')).trim() || null
+    : null
 
   const repo = process.env.GITHUB_REPOSITORY || DEFAULT_REPO
   const sha = git(['rev-parse', '--verify', `${opts.sha ?? process.env.GITHUB_SHA ?? 'HEAD'}^{commit}`])
@@ -697,7 +914,7 @@ async function main() {
   const isAncestor = (a, b) => git(['merge-base', '--is-ancestor', a, b], { allowFailure: true }) !== null
   const { existing, previous } = findReleaseState(releases, { sha, resolveTag, isAncestor })
 
-  if (existing && !opts.dryRun) {
+  if (existing && !opts.dryRun && !opts.update) {
     const where = existing.html_url ?? existing.tag_name
     console.log(`release: ${sha.slice(0, 8)} is already released as ${existing.tag_name} (${where})`)
     appendStepSummary(`- Release already exists for \`${sha.slice(0, 8)}\`: [${existing.tag_name}](${where}).`)
@@ -737,15 +954,28 @@ async function main() {
     dataTag,
     changedAreas,
     runUrl,
+    customNotes,
   })
 
   if (opts.dryRun) {
-    console.log(`Tag:   ${tag}`)
-    console.log(`Title: ${title}`)
+    console.log(`Tag:   ${existing && opts.update ? existing.tag_name : tag}`)
+    console.log(`Title: ${existing && opts.update ? formatReleaseTitle(existing.tag_name, items) : title}`)
     console.log(`Range: ${previousTag ?? sinceRef?.slice(0, 8) ?? '(single commit)'}..${sha.slice(0, 8)} (${items.length} item${items.length === 1 ? '' : 's'})`)
-    if (existing) console.log(`Note:  ${sha.slice(0, 8)} is already released as ${existing.tag_name}`)
+    if (existing) console.log(`Note:  ${sha.slice(0, 8)} is already released as ${existing.tag_name}${opts.update ? ' (would update)' : ''}`)
     console.log('\n---\n')
-    console.log(body)
+    console.log(existing && opts.update ? renderReleaseNotes({
+      tag: existing.tag_name,
+      sha,
+      previousTag,
+      repo,
+      items,
+      pin,
+      previousPin,
+      dataTag,
+      changedAreas,
+      runUrl,
+      customNotes,
+    }) : body)
     return
   }
 
@@ -764,11 +994,34 @@ async function main() {
       dataTag,
       changedAreas,
       runUrl,
+      customNotes,
     }),
     draft: false,
     prerelease: false,
     make_latest: 'true',
   })
+
+  if (existing && opts.update) {
+    const updated = await api.updateRelease(existing.id, {
+      name: formatReleaseTitle(existing.tag_name, items),
+      body: renderReleaseNotes({
+        tag: existing.tag_name,
+        sha,
+        previousTag,
+        repo,
+        items,
+        pin,
+        previousPin,
+        dataTag,
+        changedAreas,
+        runUrl,
+        customNotes,
+      }),
+    })
+    console.log(`release: updated ${updated.tag_name} (${updated.html_url})`)
+    appendStepSummary(`- Updated GitHub Release [\`${updated.tag_name}\`](${updated.html_url}) for \`${sha.slice(0, 8)}\`.`)
+    return
+  }
 
   let created
   try {

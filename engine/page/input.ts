@@ -11,7 +11,7 @@
 // A key pressed or a click goes to the top mode first and on down until one takes it (returns true) or a
 // solid mode has had its turn. What is held (`held`), what the head was turned by (`turn`) and the touch
 // stick (`stick`) are the same for everyone: a mode acts on them only while it is `live`, which is until a
-// solid mode is pushed over it. They are emptied whenever a mode comes or goes, so a key held as the ask
+// solid mode is pushed over it. By default, changing modes clears held keys and pending turns, so a key held as the ask
 // bar opens is not still held when it shuts.
 //
 // Taking a mode off takes only that mode, wherever it is in the stack. A mode is there exactly until its own
@@ -34,6 +34,8 @@ export const glyph = (g: Glyphs, device: Device) => (device === 'pad' ? g.pad : 
 
 export interface Mode {
   readonly name: string
+  /** A proximity prompt only adds an action. Entering or leaving its range keeps current keys down. */
+  readonly keepHeld?: boolean
   /** Stops what is under it: keys and clicks go no further down, and the modes below are not live. */
   readonly solid?: boolean
   /** Keys are letters here: none is held, and the pointer is let go as it starts. */
@@ -325,7 +327,10 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
   const touch = { move: null as null | { id: number; x: number; y: number; dx: number; dy: number }, turn: null as null | { id: number; x: number; y: number } }
   const stick: [number, number] = [0, 0]
   let stickSide: 'left' | 'right' | null = 'left'
-  const empty = () => { down.clear(); right = 0; up = 0 }
+  const resetForMode = (mode: Mode) => {
+    if (!mode.keepHeld) down.clear()
+    right = 0; up = 0
+  }
   const top = () => stack[stack.length - 1]
   /** From the top down, until one takes it or a solid one has been asked. */
   const each = (ask: (mode: Mode) => boolean | void) => { for (let i = stack.length - 1; i >= 0; i--) { if (ask(stack[i]) === true || stack[i].solid) return } }
@@ -576,14 +581,14 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
       // A press held under a solid mode ends as it is covered: its owner would not hear what comes next (#383).
       if (mode.solid) release()
       stack.push(mode)
-      empty()
+      resetForMode(mode)
       if (mode.text) { document.exitPointerLock?.(); pad.stopRumble() }
       return () => {
         const at = stack.indexOf(mode)
         if (at < 0) return
         stack.splice(at, 1)
         if (pressedBy === mode) pressedBy = null
-        empty()
+        resetForMode(mode)
       }
     },
     live,

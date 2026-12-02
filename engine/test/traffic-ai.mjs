@@ -200,21 +200,26 @@ async function runHeadlessStreet(opts, fn) {
   const origDocument = globalThis.document
 
   const sq = opts.square ?? buildTestSquare()
-  const saloon = createMockCarModel('saloon', 'car', 44, 18, 15)
-  const suv = createMockCarModel('suv', 'car', 46, 19, 17)
-  const van = createMockCarModel('van', 'van', 50, 19, 20)
+  const cars = {
+    saloon: createMockCarModel('saloon', 'car', 44, 18, 15),
+    suv: createMockCarModel('suv', 'car', 46, 19, 17),
+    van: createMockCarModel('van', 'van', 50, 19, 20),
+  }
+  if (opts.transit) cars.streetcar = createMockCarModel('streetcar', 'tram', 142, 27, 34)
 
   globalThis.Worker = class { postMessage() {} terminate() {} addEventListener() {} removeEventListener() {} }
   globalThis.matchMedia = () => ({ matches: false })
   globalThis.document = { documentElement: { classList: { contains: () => false }, dataset: {} } }
   globalThis.fetch = async (url) => {
     const s = String(url)
-    if (s.endsWith('life/index.json')) return new Response(JSON.stringify({ life: { '500.0_4250.0': { path: 'sq.json' } } }), { status: 200 })
-    if (s.endsWith('life/sq.json')) return new Response(JSON.stringify(sq), { status: 200 })
-    if (s.endsWith('cars/index.json')) return new Response(JSON.stringify({ cars: [{ id: 'saloon', kind: 'car' }, { id: 'suv', kind: 'car' }, { id: 'van', kind: 'van' }] }), { status: 200 })
-    if (s.endsWith('cars/saloon.json')) return new Response(JSON.stringify(saloon), { status: 200 })
-    if (s.endsWith('cars/suv.json')) return new Response(JSON.stringify(suv), { status: 200 })
-    if (s.endsWith('cars/van.json')) return new Response(JSON.stringify(van), { status: 200 })
+    if (s.endsWith('life/index.json')) return Response.json({
+      life: { [opts.squareName ?? '500.0_4250.0']: { path: 'sq.json' } },
+      transit: opts.transit && { path: 'transit.json' },
+    })
+    if (s.endsWith('life/sq.json')) return Response.json(sq)
+    if (s.endsWith('life/transit.json')) return Response.json(opts.transit)
+    if (s.endsWith('cars/index.json')) return Response.json({ cars: Object.entries(cars).map(([id, car]) => ({ id, kind: car.kind })) })
+    for (const [id, car] of Object.entries(cars)) if (s.endsWith(`cars/${id}.json`)) return Response.json(car)
     return new Response('{}', { status: 404 })
   }
 
@@ -262,7 +267,7 @@ async function runHeadlessStreet(opts, fn) {
       onHorn: (h) => horns.push(h),
     })
 
-    const view = { eye: [650, 80, 250], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
+    const view = { eye: opts.eye ?? [650, 80, 250], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
     // Boot & let mocked async fetches resolve cleanly.
     st.frame(0.05, view)
     await new Promise((r) => setTimeout(r, 30))
@@ -1267,6 +1272,77 @@ console.log('10. Opposing overtake sightline, conflict-free SF signals & unsigna
       !!ewLead && !!ewTail && !!nsCar && sawTailQueued && nsCrossedAt > 0 && nsCrossedAt <= 8.0,
       `queued E/W tail car >40 cells before unsignalled junction does not starve N/S cross-traffic (tailQueued=${sawTailQueued}, crossedAt=${nsCrossedAt.toFixed(1)}s, turnWait=${turnWaitSec.toFixed(1)}s)`,
     )
+  })
+}
+
+// ── 11. Stuck Robotaxi Sidewalk-Sliding Curb Gather (#431) ───────────────────
+console.log('11. Stuck robotaxi sidewalk-sliding curb gather (#431)')
+{
+  // Two-way 2-lane arterial along z=0: eastbound lane 0 at z=16.5, lane 1 at z=49.5 (outer edge z=66, inLane(7) ends at z=71).
+  // Concrete sidewalk begins at z=75; a walker at z=76 west of a stuck robotaxi at (555, 16.5) has its direct chord
+  // step off the curb onto asphalt (z<75) on the first 4-cell step, so it must slide parallel along the sidewalk.
+  const curbWalk = [20, 21, 0, 240, 0, 260, 76, 540, 76]
+  const sidewalkLand = {
+    ground_at: () => 40,
+    feet_at: () => 41,
+    world_kind: (_x, y, z) => (y < 41 ? (z >= 75 ? 7 : 6) : 0),
+    top_at: (_x, z) => (z >= 75 ? 7 : 6),
+  }
+  await runHeadlessStreet({
+    square: buildTestSquare({ r2Lanes: 2, walk: [curbWalk] }),
+    land: sidewalkLand,
+    startClock: 1_760_000_040,
+  }, async ({ st, view, step }) => {
+    view.eye = [520, 60, 76]
+    let simSec = 0
+    for (let i = 0; i < 30; i++) { simSec += 0.05; step(0.05); st.folk(view, simSec) }
+    const before = new Map(st.people.map((p) => [p.seed, [...p.at]]))
+    const stuck = st.robotaxis.triggerStuck('intersection', 'paymo')
+    let gathered = 0, steppedOnRoad = 0
+    if (stuck) {
+      for (let i = 0; i < 100; i++) { simSec += 0.05; step(0.05); st.folk(view, simSec) } // 5 s of sim time
+      for (const p of st.people) {
+        if (p.robotaxiId !== stuck.id) continue
+        if (p.at[2] < 74.5) steppedOnRoad++
+        const b = before.get(p.seed)
+        if (!b) continue
+        const d0 = Math.hypot(b[0] - stuck.x, b[2] - stuck.z)
+        const d1 = Math.hypot(p.at[0] - stuck.x, p.at[2] - stuck.z)
+        if (d0 >= 80 && d0 - d1 >= 25) gathered++
+      }
+    }
+    check(
+      !!stuck && gathered >= 1 && steppedOnRoad === 0,
+      `sidewalk bystanders slide along curb toward stuck robotaxi without stepping onto asphalt (stuck=${!!stuck}, gathered=${gathered}, onRoad=${steppedOnRoad})`,
+    )
+  })
+}
+
+// Sample both F-line directions through Market and 3rd for longer than a service interval.
+{
+  const routes = JSON.parse(readFileSync(new URL('../sf/pilot-life/transit.json', import.meta.url))).routes.filter((r) => r.ref === 'F')
+  const eye = [525229, 154, 675988]
+  await runHeadlessStreet({
+    transit: { routes }, eye, squareName: '552.4_4182.3', startClock: 1796244580,
+    square: { walk: [], roads: [], park: [], rail: [] },
+  }, ({ st, step }) => {
+    const departures = [new Set(), new Set()]
+    const peak = [0, 0]
+    for (let tick = 0; tick < 7800; tick++) {
+      step(0.1)
+      if (tick % 10 !== 0) continue
+      const count = [0, 0]
+      for (const c of st.snapshot(eye[0], eye[2], 2600)) {
+        if (c.kind !== 'tram') continue
+        const dir = Math.cos(c.heading) > 0 ? 0 : 1
+        departures[dir].add(c.id)
+        count[dir]++
+      }
+      for (let dir = 0; dir < 2; dir++) peak[dir] = Math.max(peak[dir], count[dir])
+    }
+    check(peak.every((n) => n === 1), `Market and 3rd, most simultaneous streetcars within 260 m in each direction: ${peak}`)
+    const trips = departures.map((seen) => seen.size)
+    check(trips.every((n) => n >= 1 && n <= 2), `distinct streetcars serving the block over 13 minutes: ${trips}`)
   })
 }
 

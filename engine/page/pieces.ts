@@ -22,6 +22,7 @@ import { GLASS, GLOBALS, LIGHT, PAINT, SUNLIT, VELOCITY_FORMAT, palette, type Ma
 import { DEVICE } from './bay.ts'
 import { LIGHT_EXTRA, LOCAL_LIGHTS_STRUCT, localLightsEval, type LocalLightSink } from './lights.ts'
 import type { Born } from './told.ts'
+import { releaseBuffer } from './wasm.ts'
 
 const CODE = /* wgsl */ `
 ${DEFORM_STRUCT}
@@ -1065,10 +1066,16 @@ export function sortFaces(born: Born, deform: DeformState | undefined, openings:
     return false
   }
   let splitMask: Uint8Array | null = null
+  let ownSplitMask = false
   let size = total
   if (hasSplit) {
-    splitMask = scratch ? scratch.mask(total) : new Uint8Array(total)
-    if (scratch) splitMask.fill(0, 0, total)
+    if (scratch) {
+      splitMask = scratch.mask(total)
+      splitMask.fill(0, 0, total)
+    } else {
+      splitMask = new Uint8Array(total)
+      ownSplitMask = true
+    }
     size = 0
     for (let f = 0; f < total; f++) {
       const a = all[f * 2], b = all[f * 2 + 1]
@@ -1083,6 +1090,7 @@ export function sortFaces(born: Born, deform: DeformState | undefined, openings:
   const neededWords = (size + openings.reduce((sum, opening) => sum + opening.walls.length / 2, 0)) * 6
   const sorted = scratch ? scratch.words(neededWords) : new Uint32Array(neededWords)
   let at = 0, glass = 0, hasLamp = false
+  try {
   for (const glassy of [false, true]) {
     // Interior walls are solid and draw before the glass. Their square normals
     // catch light on the recessed edge of the broken lamp surround.
@@ -1131,6 +1139,9 @@ export function sortFaces(born: Born, deform: DeformState | undefined, openings:
     }
   }
   return { sorted: at * 6 < sorted.length ? sorted.subarray(0, at * 6) : sorted, count: at, glass, hasLamp }
+  } finally {
+    if (ownSplitMask && splitMask) releaseBuffer(splitMask.buffer)
+  }
 }
 
 export async function pieces(device: GPUDevice, format: GPUTextureFormat, march: Marcher): Promise<Pieces> {
@@ -1288,7 +1299,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   interface Faces { faces: GPUBuffer; first: number; count: number; glass: number; hasLamp: boolean; slab?: FaceSlab; slabSize?: number }
   interface Shared extends Faces { users: number }
   interface Held extends Piece {
-    bent?: { state: DeformState; revision: number; nose?: CrashOpening; mesh: Faces }
+    bent?: { state: DeformState; revision: number; nose?: CrashOpening; mesh: Faces; usedAt: number }
     faces: GPUBuffer
     first: number
     count: number
@@ -1305,6 +1316,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   const MAX_MASK_BYTES = DEVICE === 'phone' ? 262_144 : 524_288
   let sortWords = new Uint32Array(0)
   let sortMask = new Uint8Array(0)
+  const unpooledMasks: Uint8Array<ArrayBuffer>[] = []
   const sortScratch: SortFacesScratch = {
     words(need) {
       if (need > MAX_SORT_WORDS) return new Uint32Array(need)
@@ -1316,7 +1328,11 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       return sortWords
     },
     mask(need) {
-      if (need > MAX_MASK_BYTES) return new Uint8Array(need)
+      if (need > MAX_MASK_BYTES) {
+        const m = new Uint8Array(need)
+        unpooledMasks.push(m)
+        return m
+      }
       if (need > sortMask.length) {
         let cap = Math.max(4096, sortMask.length)
         while (cap < need) cap *= 2
@@ -1327,24 +1343,36 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   }
   /** A look's faces on the GPU: the solid ones first, then the glass, each with its corners' smooth words. */
   const upload = (born: Born, deform?: DeformState, openings: readonly CrashOpening[] = [], useSlab = false): Faces => {
-    const { sorted, count, glass, hasLamp } = sortFaces(born, deform, openings, sortScratch)
-    if (useSlab && count > 0 && count <= SLAB_MAX_PIECE) {
-      const alloc = allocSlab(count)
-      if (alloc) {
-        device.queue.writeBuffer(alloc.slab.buffer, alloc.first * 24, sorted)
-        return { faces: alloc.slab.buffer, first: alloc.first, count, glass, hasLamp, slab: alloc.slab, slabSize: alloc.size }
+    unpooledMasks.length = 0
+    let sorted: Uint32Array<ArrayBuffer> | null = null
+    try {
+      const res = sortFaces(born, deform, openings, sortScratch)
+      sorted = res.sorted
+      const { count, glass, hasLamp } = res
+      if (useSlab && count > 0 && count <= SLAB_MAX_PIECE) {
+        const alloc = allocSlab(count)
+        if (alloc) {
+          device.queue.writeBuffer(alloc.slab.buffer, alloc.first * 24, sorted)
+          return { faces: alloc.slab.buffer, first: alloc.first, count, glass, hasLamp, slab: alloc.slab, slabSize: alloc.size }
+        }
       }
+      const faces = device.createBuffer({ label: openings.length ? 'torn body mesh' : 'piece faces', size: Math.max(24, sorted.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+      if (sorted.byteLength > 0) device.queue.writeBuffer(faces, 0, sorted)
+      return { faces, first: 0, count, glass, hasLamp }
+    } finally {
+      if (sorted && sorted.buffer !== sortWords.buffer) releaseBuffer(sorted.buffer)
+      for (const m of unpooledMasks) releaseBuffer(m.buffer)
+      unpooledMasks.length = 0
     }
-    const faces = device.createBuffer({ label: openings.length ? 'torn body mesh' : 'piece faces', size: Math.max(24, sorted.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-    if (sorted.byteLength > 0) device.queue.writeBuffer(faces, 0, sorted)
-    return { faces, first: 0, count, glass, hasLamp }
   }
   const release = (held: Faces) => {
     if (held.slab && held.slabSize) freeSlab(held.slab, held.first, held.slabSize)
-    else held.faces.destroy()
+    // Defer destruction past the current frame's synchronous `queue.submit` and GPU completion so a buffer
+    // bound earlier in the same encoder (e.g. `castShadows` before `prepare`) is never destroyed before submit (#544).
+    else queueMicrotask(() => deferDestroy(held.faces))
   }
   /** The faces a piece is drawn from now: rows overlapping active dents or torn openings are split to 1 cell, undamaged rows stay merged. */
-  const facesOf = (piece: Held): Faces => {
+  const facesOf = (piece: Held, allowUpload = true, nowMs = performance.now()): Faces => {
     const state = piece.deform
     if (!state?.dentCount) {
       if (piece.bent) { release(piece.bent.mesh); piece.bent = undefined }
@@ -1356,7 +1384,10 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       piece.bent = undefined
     }
     if (!piece.bent) {
-      piece.bent = { state, revision: state.revision, nose, mesh: upload(piece.born, state, nose ? [nose] : [], false) }
+      if (!allowUpload) return piece
+      piece.bent = { state, revision: state.revision, nose, mesh: upload(piece.born, state, nose ? [nose] : [], false), usedAt: nowMs }
+    } else if (allowUpload) {
+      piece.bent.usedAt = nowMs
     }
     return piece.bent.mesh
   }
@@ -1452,7 +1483,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     set shaped(on: boolean) { shaped = on },
     get count() { return liveList.length },
     get culler() { return culler },
-    get faces() { let n = 0; for (let i = 0; i < liveList.length; i++) n += facesOf(liveList[i]).count; return n },
+    get faces() { let n = 0; for (let i = 0; i < liveList.length; i++) n += facesOf(liveList[i], false).count; return n },
     stats() { return telemetry },
     add(born, share = false) {
       let made = share ? common.get(born.faces) : undefined
@@ -1578,6 +1609,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       const jy = temporal?.ndcJitter[1] ?? 0
       const n = liveList.length
       if (!n) {
+        if (visiblePieces.length) { visiblePieces.length = 0; visibleFaces.length = 0; visibleOffsets.length = 0 }
         telemetry.total = 0; telemetry.visible = 0; telemetry.culled = 0
         telemetry.faces = 0; telemetry.glassPieces = 0; telemetry.lastStagedCount = 0
         telemetry.lastPrepareMs = performance.now() - t0
@@ -1622,10 +1654,14 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       let drawnFaces = 0
       let glassPieces = 0
 
+      const sweepBent = DEVICE === 'phone' && minYCells === undefined
       for (let idx = 0; idx < n; idx++) {
         const piece = liveList[idx]
         // A piece of no size or no faces is not drawn: a living thing's own cells while it wears a finer look (living.ts), or what is held out of sight.
-        if (!piece.cell || !piece.count) continue
+        if (!piece.cell || !piece.count) {
+          if (sweepBent && piece.bent && t0 - piece.bent.usedAt >= 3_000) { release(piece.bent.mesh); piece.bent = undefined }
+          continue
+        }
         if (minYCells !== undefined && piece.pos[1] < minYCells) {
           culled++
           continue
@@ -1662,6 +1698,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         }
 
         if (!testFrustum6(cx, cy, cz, rad, minX, minY, minZ, maxX, maxY, maxZ)) {
+          if (sweepBent && piece.bent && t0 - piece.bent.usedAt >= 3_000) { release(piece.bent.mesh); piece.bent = undefined }
           culled++
           continue
         }
@@ -1710,13 +1747,19 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         f[tOff + 12] = pm02; f[tOff + 13] = pm12; f[tOff + 14] = pm22; f[tOff + 15] = hasPrevCam ? 1 : 0
         if (prevVP) f.set(prevVP, tOff + 16)
         else f.fill(0, tOff + 16, tOff + 32)
-        const faces = facesOf(piece)
+        const faces = facesOf(piece, true, t0)
         if (faces.glass) { preparedGlass = true; glassPieces++ }
         drawnFaces += faces.count
         visiblePieces[visibleCount] = piece
         visibleFaces[visibleCount] = faces
         visibleOffsets[visibleCount] = visibleCount * uniformStride
         visibleCount++
+      }
+      // Clear trailing slots so destroyed pieces and their `skin`/mesh buffers are never pinned across frames (#544).
+      if (visiblePieces.length > visibleCount) {
+        visiblePieces.length = visibleCount
+        visibleFaces.length = visibleCount
+        visibleOffsets.length = visibleCount
       }
 
       if (visibleCount > 0) {
@@ -1890,7 +1933,10 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       shadowHeroCount = 0
       shadowActiveTarget = shadows
       const n = liveList.length
-      if (!n) return false
+      if (!n) {
+        if (shadowHeroPieces.length) { shadowHeroPieces.length = 0; shadowHeroFaces.length = 0 }
+        return false
+      }
       const c0R = shadows.cascadeRadii[0]
       const c1R = shadows.cascadeRadii[1]
       const ex = view.eye[0], ey = view.eye[1], ez = view.eye[2]
@@ -1923,7 +1969,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         if (d2 < 36 && rad < 6) continue
 
         const r0 = c0R + rad
-        const faces = facesOf(piece)
+        const faces = facesOf(piece, false)
         const solidCount = faces.count - faces.glass
         if (solidCount > 0 && d2 <= r0 * r0 && heroFaceTotal + solidCount <= MAX_SHADOW_HERO_FACES) {
           if (shadowHeroCount < MAX_SHADOW_HERO_PIECES) {
@@ -1965,6 +2011,11 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
           }
         }
         shadows.addBoxCasterRaw(wx, wy, wz, hx * 0.92, hy * 0.92, hz * 0.92, x, y, z, w)
+      }
+      // Clear trailing shadow-hero slots so destroyed pieces and their `skin`/mesh buffers are never pinned (#544).
+      if (shadowHeroPieces.length > shadowHeroCount) {
+        shadowHeroPieces.length = shadowHeroCount
+        shadowHeroFaces.length = shadowHeroCount
       }
       return shadowHeroCount > 0
     },

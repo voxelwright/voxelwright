@@ -124,6 +124,33 @@ fn house(bx: i32, bz: i32, row: i32, i: i32) -> Option<Built> {
     Some(Built { x0, x1: x0 + LOT_WIDE, front, back, deep: 170 + ((seed >> 4) % 5) as i32 * 10, base, storeys: 2 + (seed % 3) as i32, wall, trim, seed })
 }
 
+/// Closest house frontage for one of the five generated-town shop types. Each lot belongs to
+/// just one type so orders for different businesses cannot send a courier to the same room.
+/// Returns doorway x/z, outward z normal, lot width/depth and the top cell of its ground floor.
+pub fn shop_front(x: i32, z: i32, shop_type: u32) -> Option<[i32; 6]> {
+    let (bx, bz) = (x.div_euclid(BLOCK_X), z.div_euclid(BLOCK_Z));
+    let mut nearest = None;
+    let mut distance = i64::MAX;
+    for iz in bz - 1..=bz + 1 {
+        for ix in bx - 1..=bx + 1 {
+            if block(ix, iz) != Block::Homes { continue; }
+            for row in 0..2 {
+                for lot in (shop_type as i32..LOTS).step_by(5) {
+                    let Some(h) = house(ix, iz, row, lot) else { continue };
+                    if shop(&h, lot).is_none() { continue; }
+                    let cx = h.x0 + h.wide() / 2;
+                    let d = i64::from(cx - x).pow(2) + i64::from(h.front - z).pow(2);
+                    if d < distance {
+                        distance = d;
+                        nearest = Some([cx, h.front, -h.back, h.wide(), h.deep, h.base + 1]);
+                    }
+                }
+            }
+        }
+    }
+    nearest
+}
+
 /// The tower on lot `j` (0 to 2) of a row of a block of towers.
 fn tower(bx: i32, bz: i32, row: i32, j: i32) -> Option<Built> {
     let seed = hash(bx * 4 + j, bz * 2 + row, 41);

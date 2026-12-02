@@ -11,6 +11,7 @@
 // z across, y up. No imports: Node reads this file too (sf/fleet.mjs, the tests), and the page draws what it makes.
 
 import { wasmCoarser, wasmSculptCoupe, wasmSculptKart } from './fine-core.ts'
+import { releaseBuffer } from './wasm.ts'
 
 const GLASS = 11, STEEL = 12, ROOFING = 14, LAMP = 15, PLASTER = 9
 const k = (material: number, colour = 0) => material | (colour << 8)
@@ -548,32 +549,40 @@ const FACES = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -
 /** Which empty cells of a grid outside air reaches by faces from the box's edge (1); the other empty ones are shut in. */
 export function outsideAir(kinds: ArrayLike<number>, [w, h, d]: readonly [number, number, number]): Uint8Array {
   const outside = new Uint8Array(w * h * d), queue = new Int32Array(w * h * d)
-  let head = 0, tail = 0
-  const reach = (i: number) => { if (!kinds[i] && !outside[i]) { outside[i] = 1; queue[tail++] = i } }
-  for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) if (!x || !y || !z || x === w - 1 || y === h - 1 || z === d - 1) reach(x + w * (z + d * y))
-  while (head < tail) {
-    const i = queue[head++], x = i % w, z = Math.floor(i / w) % d, y = Math.floor(i / (w * d))
-    if (x > 0) reach(i - 1); if (x < w - 1) reach(i + 1)
-    if (z > 0) reach(i - w); if (z < d - 1) reach(i + w)
-    if (y > 0) reach(i - w * d); if (y < h - 1) reach(i + w * d)
+  try {
+    let head = 0, tail = 0
+    const reach = (i: number) => { if (!kinds[i] && !outside[i]) { outside[i] = 1; queue[tail++] = i } }
+    for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) if (!x || !y || !z || x === w - 1 || y === h - 1 || z === d - 1) reach(x + w * (z + d * y))
+    while (head < tail) {
+      const i = queue[head++], x = i % w, z = Math.floor(i / w) % d, y = Math.floor(i / (w * d))
+      if (x > 0) reach(i - 1); if (x < w - 1) reach(i + 1)
+      if (z > 0) reach(i - w); if (z < d - 1) reach(i + w)
+      if (y > 0) reach(i - w * d); if (y < h - 1) reach(i + w * d)
+    }
+    return outside
+  } finally {
+    releaseBuffer(queue.buffer)
   }
-  return outside
 }
 
 /** The cells of air shut inside that touch outside air across an edge or a corner: where a ray passes between two cells. */
 export function leaksOf(kinds: ArrayLike<number>, size: readonly [number, number, number]): number[] {
   const [w, h, d] = size, outside = outsideAir(kinds, size), found: number[] = []
-  for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
-    const i = x + w * (z + d * y)
-    if (kinds[i] || outside[i]) continue
-    let near = false
-    for (let b = -1; b <= 1 && !near; b++) for (let c = -1; c <= 1 && !near; c++) for (let a = -1; a <= 1 && !near; a++) {
-      const X = x + a, Y = y + b, Z = z + c
-      if (X >= 0 && Y >= 0 && Z >= 0 && X < w && Y < h && Z < d && outside[X + w * (Z + d * Y)]) near = true
+  try {
+    for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
+      const i = x + w * (z + d * y)
+      if (kinds[i] || outside[i]) continue
+      let near = false
+      for (let b = -1; b <= 1 && !near; b++) for (let c = -1; c <= 1 && !near; c++) for (let a = -1; a <= 1 && !near; a++) {
+        const X = x + a, Y = y + b, Z = z + c
+        if (X >= 0 && Y >= 0 && Z >= 0 && X < w && Y < h && Z < d && outside[X + w * (Z + d * Y)]) near = true
+      }
+      if (near) found.push(i)
     }
-    if (near) found.push(i)
+    return found
+  } finally {
+    releaseBuffer(outside.buffer)
   }
-  return found
 }
 
 /**

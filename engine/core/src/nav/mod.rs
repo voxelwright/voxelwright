@@ -1343,4 +1343,19 @@ mod tests {
             "1-cell bar at y_hi+13 must return MOVE_NONE in classify_transition"
         );
     }
+
+    #[test]
+    fn ground_tile_y_bounds_uses_terrain_not_skyscraper_roofs() {
+        let mut ground = Bodies::new().ground;
+        // Even with a huge skyscraper-height edit box, `tile_y_bounds` stays capped to walkable elevation (<= 320 cells / 2.5 MiB Region).
+        let (y_lo, y_hi) = ground.tile_y_bounds(0, 0, Some((-20, 2400)));
+        assert!(
+            y_hi - y_lo <= 320,
+            "tile_y_bounds span must stay <= 320 cells (got {}..{} = {})",
+            y_lo,
+            y_hi,
+            y_hi - y_lo
+        );
+        assert!(y_hi >= y_lo + heightfield::AGENT_TALL + 4);
+    }
 }

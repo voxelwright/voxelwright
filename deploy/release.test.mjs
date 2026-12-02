@@ -2,8 +2,10 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   classifyArea,
+  classifyTopic,
   cleanTitle,
   compareDeployTags,
+  extractIssueLinks,
   extractIssueRefs,
   extractReleaseSummary,
   findReleaseState,
@@ -13,15 +15,18 @@ import {
   parseReleaseArgs,
   renderReleaseNotes,
   summarizeTouchedAreas,
+  TOPICS,
 } from './release.mjs'
 
 test('parseReleaseArgs parses flags and validates option values', () => {
   assert.deepEqual(parseReleaseArgs([]), {
-    help: false, dryRun: false, offline: false, sha: null, since: null, tag: null, date: null,
+    help: false, dryRun: false, offline: false, update: false, notesFile: null, sha: null, since: null, tag: null, date: null,
   })
-  const parsed = parseReleaseArgs(['--dry-run', '--offline', '--sha', 'HEAD', '--since', 'HEAD~2', '--tag', 'v2026.11.26.3', '--date', '2026-11-26'])
+  const parsed = parseReleaseArgs(['--dry-run', '--update', '--notes-file', 'notes.md', '--sha', 'HEAD', '--since', 'HEAD~2', '--tag', 'v2026.11.26.3', '--date', '2026-11-26'])
   assert.equal(parsed.dryRun, true)
-  assert.equal(parsed.offline, true)
+  assert.equal(parsed.offline, false)
+  assert.equal(parsed.update, true)
+  assert.equal(parsed.notesFile, 'notes.md')
   assert.equal(parsed.sha, 'HEAD')
   assert.equal(parsed.since, 'HEAD~2')
   assert.equal(parsed.tag, 'v2026.11.26.3')
@@ -32,6 +37,7 @@ test('parseReleaseArgs parses flags and validates option values', () => {
   assert.throws(() => parseReleaseArgs(['--date', '2026/11/26']), /YYYY-MM-DD/)
   assert.throws(() => parseReleaseArgs(['--tag', 'sf-data-1234']), /vYYYY\.MM\.DD\.N/)
   assert.throws(() => parseReleaseArgs(['--offline']), /requires --dry-run/)
+  assert.throws(() => parseReleaseArgs(['--dry-run', '--offline', '--update']), /--update cannot be used with --offline/)
 })
 
 test('nextDeployTag and compareDeployTags increment numerically and ignore non-deploy tags', () => {
@@ -50,7 +56,7 @@ test('nextDeployTag and compareDeployTags increment numerically and ignore non-d
   assert.equal(parseDeployTag('sf-data-5367939661d7a890'), null)
 })
 
-test('cleanTitle and extractIssueRefs normalize issue prefixes and PR suffixes', () => {
+test('cleanTitle, extractIssueLinks, and extractIssueRefs separate closes from refs', () => {
   const parsed = cleanTitle('[#61] Vehicle crash damage follow-ups: bent wheels (#67)')
   assert.deepEqual(parsed, {
     title: 'Vehicle crash damage follow-ups: bent wheels',
@@ -58,6 +64,14 @@ test('cleanTitle and extractIssueRefs normalize issue prefixes and PR suffixes',
     issueNumbers: [61],
   })
   assert.deepEqual(extractIssueRefs('[#61] Title (#67)', 'Closes #61.\nFixes #62'), [61, 62])
+  assert.deepEqual(extractIssueLinks('[#431] Fix robotaxi (#579)', 'Refs #431, Part of #544.'), {
+    closes: [],
+    refs: [431, 544],
+  })
+  assert.deepEqual(extractIssueLinks('[#544] Fix phone soak (#586)', 'Fixes #544.\nRefs #431.'), {
+    closes: [544],
+    refs: [431],
+  })
 })
 
 test('extractReleaseSummary prefers explicit Release notes section verbatim', () => {
@@ -144,7 +158,63 @@ test('findReleaseState detects idempotent existing release and ignores sf-data r
   assert.equal(next.previous.sha, 'aaaa2222')
 })
 
-test('formatReleaseTitle and renderReleaseNotes produce clean single-item and multi-item notes', () => {
+test('classifyTopic groups realm work into player-facing topics and handles internal/noisy summaries cleanly', () => {
+  assert.ok(TOPICS.some((t) => t.id === 'phone' && t.heading === 'Phone & Safari'))
+  assert.equal(classifyTopic(['engine/page/broadway-wgsl.ts'], 'Fix WebKit Metal AGX shader compile cliff'), 'phone')
+  assert.equal(classifyTopic(['engine/sf/cars.mjs'], 'Restock SF cars with Marconi 3 & Richter K3'), 'vehicles')
+  assert.equal(classifyTopic(['engine/page/street.ts'], 'Fix stuck-robotaxi curb gathering'), 'city')
+  assert.equal(classifyTopic(['engine/page/fog.ts'], 'Smooth dusk sun and froxel fog'), 'rendering')
+  assert.equal(classifyTopic(['engine/page/input.ts'], 'Keep gamepad focus inside menus'), 'ui')
+  assert.equal(classifyTopic(['engine/page/sound/radio.ts'], 'Resume FM radio playback on foot'), 'audio')
+  assert.equal(classifyTopic(['engine/page/worker.ts'], 'Harden worker failure recovery'), 'stability')
+  assert.equal(classifyTopic(['site/static/site.css'], 'Refine typography'), 'site')
+
+  const internalSummary = extractReleaseSummary('## Release notes\nnone\n\n## Changes\n- Internal harness tweak.')
+  assert.deepEqual(internalSummary, { source: 'internal', markdown: '' })
+
+  const noisyBody = [
+    'Refs #544, Refs #431.',
+    '',
+    '## Root cause',
+    '- Deep internal stack trace reason.',
+    '',
+    '## Changes',
+    '- **Refcounted buffers (`pack.ts`, `bay.ts`, `world.ts`)**: Freed evicted buffers immediately and kept long inline spans intact around `ArrayBuffer.prototype.transfer(0)` without breaking mid-code tokens even near long word limits when truncating extra clauses after two hundred characters in a compact overview.',
+    '- **`engine/sf/sculpt-cars.mjs`**: Preserved car door shut lines through reflection highlights.',
+    '- **Regression check**: Added test in `sculpt-cars.mjs`.',
+    '- **`engine/test/sculpt-cars.mjs`**: Synthetic test.',
+    '- **Docs (`guide/engine-page.md`, `guide/stamps.json`)**: Updated stamps.',
+    '- **`.agents/skills/raw-webgpu/SKILL.md`**: Documented check.',
+    '- **Empty subheader**:',
+    '- `npm --prefix engine run typecheck` — passed (0 errors)',
+    '',
+    '## Checks',
+    '### Local (head `1234abcd`)',
+    '- `node engine/test/phone-budget-node.mjs` — ok',
+  ].join('\n')
+
+  const cleaned = extractReleaseSummary(noisyBody, { singleItem: false })
+  assert.equal(cleaned.source, 'distilled')
+  assert.doesNotMatch(cleaned.markdown, /Refs #544/)
+  assert.doesNotMatch(cleaned.markdown, /Deep internal stack/)
+  assert.doesNotMatch(cleaned.markdown, /`pack\.ts`, `bay\.ts`/)
+  assert.doesNotMatch(cleaned.markdown, /engine\/sf\/sculpt-cars\.mjs/)
+  assert.doesNotMatch(cleaned.markdown, /Regression check/)
+  assert.doesNotMatch(cleaned.markdown, /engine\/test\/sculpt-cars/)
+  assert.doesNotMatch(cleaned.markdown, /Updated stamps/)
+  assert.doesNotMatch(cleaned.markdown, /SKILL\.md/)
+  assert.doesNotMatch(cleaned.markdown, /Empty subheader/)
+  assert.doesNotMatch(cleaned.markdown, /typecheck/)
+  assert.doesNotMatch(cleaned.markdown, /phone-budget-node/)
+  assert.match(cleaned.markdown, /\*\*Refcounted buffers\*\*: Freed evicted buffers/)
+  assert.match(cleaned.markdown, /Preserved car door shut lines/)
+  for (const line of cleaned.markdown.split('\n')) {
+    assert.equal((line.match(/`/g) ?? []).length % 2, 0, `unbalanced backtick in: ${line}`)
+    assert.equal((line.match(/\*\*/g) ?? []).length % 2, 0, `unbalanced bold in: ${line}`)
+  }
+})
+
+test('formatReleaseTitle and renderReleaseNotes support topic grouping, compact batches, customNotes, and honest refs', () => {
   const items = [
     {
       prNumber: 67,
@@ -160,7 +230,9 @@ test('formatReleaseTitle and renderReleaseNotes produce clean single-item and mu
       sha: 'bbbb11111234567890abcdef1234567890abcdef',
       shortSha: 'bbbb1111',
       title: 'Record each deploy as a GitHub Release',
-      issues: [70],
+      closes: [68],
+      refs: [431],
+      issues: [68, 431],
       area: 'deploy',
       summary: null,
     },
@@ -186,11 +258,34 @@ test('formatReleaseTitle and renderReleaseNotes produce clean single-item and mu
     dataTag: 'sf-data-5367939661d7a890',
     changedAreas: ['realm', 'deploy'],
     runUrl: 'https://github.com/voxelwright/voxelwright/actions/runs/123',
+    customNotes: 'Major driving and deploy polish update.',
   })
 
-  assert.match(notes, /## San Francisco Realm & Engine/)
+  assert.match(notes, /Major driving and deploy polish update\./)
+  assert.match(notes, /## Driving, Vehicles & Physics/)
   assert.match(notes, /### Vehicle crash damage follow-ups: bent wheels and repair key \(#67, closes #61\)/)
-  assert.match(notes, /## Deploy\n\n- \*\*Record each deploy as a GitHub Release\*\* \(#70\)/)
+  assert.match(notes, /## Deploy\n\n- \*\*Record each deploy as a GitHub Release\*\* \(#70, closes #68, refs #431\)/)
   assert.match(notes, /updated `94869d520e5f` → `6c8b52e8bd65` \(bundle `sf-data-5367939661d7a890`\)/)
   assert.match(notes, /compare\/v2026\.11\.26\.1\.\.\.v2026\.11\.26\.2/)
+
+  const sixItems = Array.from({ length: 6 }, (_, i) => ({
+    prNumber: 100 + i,
+    sha: 'cccc111122223333444455556666777788889999',
+    shortSha: 'cccc1111',
+    title: `Phone improvement ${i + 1}`,
+    closes: [],
+    refs: [431],
+    topic: 'phone',
+    area: 'realm',
+    summary: i === 5 ? { source: 'internal', markdown: '' } : { source: 'explicit', markdown: 'Faster phone frame stability.' },
+  }))
+  const compact = renderReleaseNotes({
+    tag: 'v2026.12.02.99',
+    sha: 'cccc111122223333444455556666777788889999',
+    items: sixItems,
+  })
+  assert.match(compact, /Includes 6 changes across Phone & Safari\./)
+  assert.match(compact, /- \*\*Phone improvement 1\*\* \(#100, refs #431\) — Faster phone frame stability\./)
+  assert.match(compact, /- \*\*Phone improvement 6\*\* \(#105, refs #431\)\n/)
+  assert.doesNotMatch(compact, /### Phone improvement/)
 })

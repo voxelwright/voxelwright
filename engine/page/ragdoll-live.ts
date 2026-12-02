@@ -79,7 +79,7 @@ export class RagdollLiveController {
       const actor = this.byRagdoll.get(record.id)
       if (!actor) continue
       // The upright spawn can precede the hit. A recovered intact person can resume their route.
-      if (record.mode === RAGDOLL_MODE.Locomotion && !record.missingLimbs && actor.pendingHits) continue
+      if (record.mode === RAGDOLL_MODE.Locomotion && !record.missingLimbs && (!actor.pose || actor.pendingHits)) continue
       const pose = poseToLimbTransforms(record)
       if (record.mode === RAGDOLL_MODE.Locomotion && !record.missingLimbs) {
         this.byNpc.delete(actor.npcId)

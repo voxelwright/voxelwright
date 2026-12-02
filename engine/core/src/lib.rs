@@ -522,7 +522,7 @@ struct Instance {
     tree: Vec<u32>,
     /// Edits for the next calls, as `read_edits` reads them.
     edits: Vec<i32>,
-    out: [i32; 4],
+    out: [i32; 6],
     /// What `merge_rows` made, as `read_edits` reads it.
     merged: Vec<i32>,
     /// What has come loose and moves, in the one instance that is asked to move it.
@@ -562,20 +562,20 @@ struct Instance {
 }
 
 thread_local! {
-    static INSTANCE: RefCell<Instance> = RefCell::new(Instance { scratch: Scratch::new(), tree: Vec::new(), edits: Vec::new(), out: [0; 4], merged: Vec::new(), bodies: None, finer: Vec::new(), finer_of: None, fine_buf: fine::FineBuf::new(), bake_buf: bake::BakeBuf::new(), sports: None, nav: nav::NavWorld::new(), keep_limit: None, budget: None, rubble_heights: Vec::new(), rubble_cols: Vec::new(), solid_box: Vec::new(), out_pending: false, run_buf: Vec::new(), box_buf: Vec::new(), last_focus_xz: None, last_pruned_edits_len: 0, last_pruned_focus_xz: None });
+    static INSTANCE: RefCell<Instance> = RefCell::new(Instance { scratch: Scratch::new(), tree: Vec::new(), edits: Vec::new(), out: [0; 6], merged: Vec::new(), bodies: None, finer: Vec::new(), finer_of: None, fine_buf: fine::FineBuf::new(), bake_buf: bake::BakeBuf::new(), sports: None, nav: nav::NavWorld::new(), keep_limit: None, budget: None, rubble_heights: Vec::new(), rubble_cols: Vec::new(), solid_box: Vec::new(), out_pending: false, run_buf: Vec::new(), box_buf: Vec::new(), last_focus_xz: None, last_pruned_edits_len: 0, last_pruned_focus_xz: None });
 }
 
 /// Phone-tier `Ground::edits` heap payload caps (#544): keeps `wasmPage` and `wasmMover` bounded during multi-km
 /// downtown drives with rockets/crashes while preserving all `Edit::Ball` craters, `Edit::Boxes`, and nearby rubble.
-const PHONE_GROUND_EDITS_CAP: usize = 2 << 20;
-const PHONE_GROUND_EDITS_TARGET: usize = 1536 << 10;
-const PHONE_GROUND_EDITS_HARD_CAP: usize = 3 << 20;
+const PHONE_GROUND_EDITS_CAP: usize = 1 << 20;
+const PHONE_GROUND_EDITS_TARGET: usize = 512 << 10;
+const PHONE_GROUND_EDITS_HARD_CAP: usize = 1536 << 10;
 const PHONE_GROUND_PROTECT_RADIUS: i64 = 1600; // 160 m
 const PHONE_GROUND_MOVE_REPRUNE_SQ: i64 = 1280 * 1280; // 128 m
 /// Phone-tier spatial edit index bounds (#541): prune distant `Runs`/`Rows` even when small payloads
 /// stay under `PHONE_GROUND_EDITS_CAP` so `sector_edits`/`col_edits` cannot grow linearly over multi-km drives.
-const PHONE_GROUND_INDEX_KEYS_CAP: usize = 512;
-const PHONE_GROUND_INDEX_KEYS_TARGET: usize = 256;
+const PHONE_GROUND_INDEX_KEYS_CAP: usize = 384;
+const PHONE_GROUND_INDEX_KEYS_TARGET: usize = 192;
 /// Phone-tier cached nav tile bounds (#544): `street.ts` bakes radius 4 (9×9 = 81 tiles), so capping `NavWorld::cache`
 /// at 112 -> 88 tiles avoids accumulating 512 fragmented `NavTile`s (~15-30 MB) across multi-km drives on `wasmPage`.
 const PHONE_NAV_TILES_CAP: usize = 112;
@@ -1116,6 +1116,16 @@ pub extern "C" fn hero_owns_tree(sort: u32, u: f32, w: f32) -> i32 {
     (sort == heroes::CONSERVATORY && heroes::valley_palm_return(u, w)) as i32
 }
 
+/// Generated-town shop nearest the requested column, or null in the Bay or outside a town block.
+#[unsafe(no_mangle)]
+pub extern "C" fn town_shop_front(x: i32, z: i32, shop: u32) -> *const i32 {
+    if bay::on() || shop >= 5 || x.unsigned_abs() > 10_000_000 || z.unsigned_abs() > 10_000_000 {
+        return std::ptr::null();
+    }
+    let Some(front) = city::shop_front(x, z, shop) else { return std::ptr::null() };
+    INSTANCE.with_borrow_mut(|i| { i.out = front; i.out.as_ptr() })
+}
+
 /// How high the ground is at a column of the finest cells.
 #[unsafe(no_mangle)]
 pub extern "C" fn ground_at(x: i32, z: i32) -> i32 {
@@ -1303,6 +1313,9 @@ pub extern "C" fn world_forget() {
         i.last_pruned_focus_xz = None;
         reclaim_edits_scratch(&mut i.edits);
         i.nav.reset();
+        if i.budget.is_some_and(|(tier, ..)| tier == bodies::Tier::Phone) {
+            support::trim_phone_scratch();
+        }
     })
 }
 
