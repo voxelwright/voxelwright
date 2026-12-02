@@ -3910,6 +3910,11 @@ pub struct Bodies {
     ghosts_moved: Vec<(u32, Aabb)>,
     /// The first body `asleep_unsupported` last found asleep with nothing under it, and where it is in the world.
     pub unsupported_at: Option<(u32, [f64; 3])>,
+    /// How many sleepers it could not judge (sleep.rs): on a joint that may or may not be at rest, or over a column
+    /// of the Bay whose fine pack is not held.
+    pub unjudged: usize,
+    /// Where a look at a few sleepers at a time has got to (`asleep_unsupported_some`).
+    watch: sleep::Watch,
     next_island: u32,
     /// Opt-in hybrid rest policy: when true, newly released/shattered bodies qualifying under
     /// `Body::qualifies_for_persist_sleep` sleep in place as oriented rigid bodies while brittle rubble pours.
@@ -4065,6 +4070,8 @@ impl Bodies {
             held_buf: Vec::new(),
             ghosts_moved: Vec::new(),
             unsupported_at: None,
+            unjudged: 0,
+            watch: sleep::Watch::default(),
             next_island: 1,
             persist_debris: false,
             joints: crate::joints::JointSet::new(),

@@ -382,7 +382,17 @@ pub extern "C" fn bay_room(bytes: usize) -> *mut u8 {
 /// the same packs.
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_load() -> i32 {
-    bay::load()
+    let held = bay::load();
+    // What sleeps where the pack now says what the ground is stands on it as it now is (sleep.rs `ground_came`,
+    // #370). Only in a core that moves anything: most only make sectors, and are given no solver for this.
+    if let Some((lo, hi, gstep)) = bay::came() {
+        INSTANCE.with_borrow_mut(|i| {
+            if let Some(b) = i.bodies.as_mut() {
+                b.ground_came(lo, hi, Some(gstep));
+            }
+        });
+    }
+    held
 }
 
 /// Makes this core's world the Bay's with no pack held yet (bay.rs `begin`): packs then come and go.
@@ -428,6 +438,7 @@ pub extern "C" fn bay_tunnel_y(x: i32, z: i32) -> i32 {
 }
 
 /// Lets go of one pack, named by where its ground starts and how far apart its samples are. Returns how many are held.
+/// What sleeps on it sleeps on (sleep.rs: a pack that leaves takes the knowing of the ground, not the ground).
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_drop(x0: i32, z0: i32, gstep: i32) -> i32 {
     bay::drop(x0, z0, gstep)
@@ -616,7 +627,8 @@ pub extern "C" fn world_edit(after: i32) {
 pub extern "C" fn world_regrow(x0: i32, z0: i32, x1: i32, z1: i32) {
     INSTANCE.with_borrow_mut(|i| {
         i.nav.mark_dirty_box([x0, i32::MIN / 2, z0], [x1, i32::MAX / 2, z1]);
-        moving(i).ground.forget_columns(x0, z0, x1, z1);
+        // (and what sleeps over those columns is woken to stand on them as they are now made, #370)
+        moving(i).ground_came([x0, z0], [x1, z1], None);
     })
 }
 
@@ -693,10 +705,24 @@ pub extern "C" fn bodies_count() -> usize {
 }
 
 /// How many bodies sleep with nothing under them (#370, `Bodies::asleep_unsupported`): none, unless something is
-/// wrong. For the flight recorder's `asleep_unsupported`, asked a few times a second at most.
+/// wrong. All of them, for the flight recorder's `asleep_unsupported` when a scene has just come to rest.
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_asleep_unsupported() -> u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).asleep_unsupported() as u32)
+}
+
+/// The same of at most `most` sleepers, going on from where the last call stopped (`asleep_unsupported_some`): what a
+/// call costs does not grow with how many sleep. For asking while things move.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_asleep_unsupported_some(most: u32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).asleep_unsupported_some(most as usize) as u32)
+}
+
+/// How many sleepers the last of either could not judge (`Bodies::unjudged`): on a joint that may or may not be at
+/// rest, or over a column of the Bay whose fine pack is not held. Told apart, and no fault.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_asleep_unjudged() -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).unjudged as u32)
 }
 
 /// The first body the last `bodies_asleep_unsupported` found: its id (`what` 0) or where it is along x, y or z

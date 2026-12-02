@@ -21,8 +21,9 @@
 //!
 //! What wakes: a touch from something awake (`step`, which gives the woken their turn against the world and each
 //! other in that same step), a change to the world's cells near it (`wake_in_aabb`), anything told to it (`rouse`),
-//! and whatever it lay on being taken away or put somewhere else (`lets_go`, `take_out`, `moved`). Every path that
-//! takes a body out of the list goes through `take_out`.
+//! whatever it lay on or leant against being taken away or put somewhere else (`lets_go`, `take_out`, `moved`), and
+//! the ground under it coming to be known better (`ground_came`: a pack of the Bay that arrives; one that leaves
+//! wakes nothing, see there). Every path that takes a body out of the list goes through `take_out`.
 //!
 //! `asleep_unsupported` is the check on all of this, and shares none of it: it looks at where each sleeper is and
 //! what is under it, as the soaks' detector of the same name does.
@@ -224,6 +225,42 @@ impl Bodies {
             }
         }
         self.query_buf = hits;
+    }
+
+    /// The ground of a box of columns (from `lo`, up to but not at `hi`) is known anew: a pack of the Bay came there
+    /// (`bay_load`, with how far apart its samples are), or the solver is to make its cells there again
+    /// (`world_regrow`, with none). What the solver kept of cells there is forgotten where the pack is a fine one or
+    /// none is named (a coarser one changes nothing where a finer answers, and whatever is asked of those cells is
+    /// made again), and what sleeps over those columns, where the pack that came is the one that now says what the
+    /// ground is, wakes to stand on it as it now is: it sleeps again where it lies if nothing changed under it.
+    ///
+    /// A pack that leaves (`bay_drop`) wakes nothing. The ground it told of is there yet and only no longer known
+    /// here: woken, a parked car fell to whatever coarser pack was left (two metres down, in the test world) and was
+    /// under the road when its tile came back, or with no pack left fell out of the world. It sleeps on where it
+    /// is, counted apart by the check (`unjudged`), until its pack comes again.
+    pub fn ground_came(&mut self, lo: [i32; 2], hi: [i32; 2], gstep: Option<i32>) {
+        if gstep.is_none_or(|g| g < crate::bay::least_step(16)) {
+            self.ground.forget_columns(lo[0], lo[1], hi[0], hi[1]);
+        }
+        let o = self.origin;
+        let (low, high) = (o.corner([lo[0], i32::MIN / 2, lo[1]]), o.corner([hi[0], i32::MAX / 2, hi[1]]));
+        let over = |min: V, max: V| min[0] < high[0] && max[0] >= low[0] && min[2] < high[2] && max[2] >= low[2];
+        let answers = |at: V| gstep.is_none_or(|g| { let c = o.cell(at); crate::bay::answers(c[0], c[2], g) });
+        for r in self.ragdolls.iter_mut().filter(|r| r.asleep) {
+            let (min, max) = r.bounds();
+            if over(min, max) && answers(scale(add(min, max), 0.5)) {
+                r.stir();
+            }
+        }
+        let mut k = 0;
+        while k < self.list.len() {
+            let b = &self.list[k];
+            let reach = b.aabb();
+            if (b.asleep || b.island_id != 0) && !b.ghostly() && over(reach.min, reach.max) && answers(b.pos) {
+                self.wake_body_and_island(k);
+            }
+            k += 1;
+        }
     }
 
     /// Before a body is taken out of the world or put somewhere else: all that sleeps with it wakes, and whatever
@@ -534,60 +571,196 @@ impl Bodies {
         }
     }
 
-    /// How many bodies sleep with nothing under them. The check on everything above, and it shares none of it: for
-    /// each sleeper it looks for the standing world under one of its points or its feet, another body's cells under
-    /// or against it, or a joint that holds it. It is for the soaks and the tests (`asleep_unsupported` in the
-    /// flight recorder), a few times a second at most: each sleeper is asked about against every other.
+    /// How many bodies sleep with nothing under them, of all of them. The check on everything above, and it shares
+    /// none of it: it looks only at where things are. A sleeper is held by the standing world under one of its
+    /// points or its feet, by another body's cells under or against it, or by a joint it hangs at rest from (`hung`).
+    /// Those it cannot tell of are counted apart (`unjudged`): one whose joint may or may not be at rest, and one
+    /// over a column of the Bay whose fine pack is not held, which lies on ground this core no longer knows. The
+    /// first it found is kept (`unsupported_at`). For the tests and for a scene that has just come to rest; what
+    /// asks while things move asks of a few at a time (`asleep_unsupported_some`).
     pub fn asleep_unsupported(&mut self) -> usize {
-        let origin = self.origin;
-        let mut hanging = 0;
-        self.unsupported_at = None;
-        for i in 0..self.list.len() {
+        self.watch = Watch::default();
+        self.look_under(usize::MAX);
+        self.watch.last.0
+    }
+
+    /// The same, of at most `most` sleepers a call, going on from where the last call stopped: a pass over all of
+    /// them takes as many calls as it takes, and what a call costs does not grow with how many sleep. Returns the
+    /// more of what the last whole pass found and what this one has found so far, so that one found is not lost
+    /// to the next call's none (and `unsupported_at`, `unjudged` likewise).
+    pub fn asleep_unsupported_some(&mut self, most: usize) -> usize {
+        self.look_under(most.max(1));
+        self.watch.hanging.max(self.watch.last.0)
+    }
+
+    fn look_under(&mut self, most: usize) {
+        if self.broadphase_stale || self.broadphase.len() != self.list.len() {
+            self.rebuild_broadphase();
+        }
+        let mut hits = std::mem::take(&mut self.query_buf);
+        let mut w = self.watch;
+        let mut looked = 0;
+        while w.next < self.list.len() && looked < most {
+            let i = w.next;
+            w.next += 1;
             let b = &self.list[i];
             if !b.asleep || b.ghostly() || b.live.as_ref().is_some_and(|live| live.holds_itself_up()) {
                 continue;
             }
-            if self.joints.active_count() > 0 && self.joints.joints().iter().any(|j| !j.broken && (j.body_a == b.id || j.body_b == b.id)) {
-                continue;
-            }
-            // The standing world in a cell one of its points is in, or the one under that.
-            let points: Vec<V> = b.points.iter().map(|&p| add(b.pos, turn(b.rot, p))).collect();
-            let feet: Vec<(V, V, f32)> = b.live.as_ref().map(|live| live.foot_rays(b)).unwrap_or_default();
-            let ground = &mut self.ground;
-            let mut solid = |p: V| { let c = origin.cell(p); ground.solid(c[0], c[1], c[2]) };
-            if points.iter().any(|&p| solid(p) || solid([p[0], p[1] - 0.75, p[2]])) {
-                continue;
-            }
-            if feet.iter().any(|&(from, way, reach)| ray(ground, origin, from, way, reach + 0.5).is_some()) {
-                continue;
-            }
-            // Another body's cells under one of its points, or one of another's points up in its own.
-            let b = &self.list[i];
-            let reach = b.aabb().expand(1.0);
-            // (`over` has a point in `under`'s cells, or just over them: on its own underside, or `under`'s top)
-            let lifted = |points_of: &Body, cells_of: &Body, over: &Body, under: &Body, by: f32| points_of.points.iter().any(|&p| {
-                let p = add(points_of.pos, turn(points_of.rot, p));
-                over.pos[1] > p[1] - 0.5 && under.pos[1] < p[1] + 0.5 && (cells_of.solid(cells_of.cell_at(p).0) || cells_of.solid(cells_of.cell_at([p[0], p[1] + by, p[2]]).0))
-            });
-            if self.list.iter().enumerate().any(|(k, c)| k != i && reach.intersects(&c.aabb()) && (lifted(b, c, b, c, -0.75) || lifted(c, b, b, c, 0.75))) {
-                continue;
-            }
-            // In a streaming Bay world, a sleeper whose fine tile has been evicted (far from the player) has no
-            // 10 cm ground pack in this core (`ground.solid` falls back to a coarse pack or `BED`), so we cannot
-            // judge ground support there.
-            if crate::bay::on() {
-                let c = origin.cell(b.pos);
-                if !crate::bay::has_fine_pack(c[0], c[2]) {
-                    continue;
+            looked += 1;
+            match self.under(i, &mut hits) {
+                Under::Held => {}
+                Under::Unjudged => w.unjudged += 1,
+                Under::Hangs => {
+                    w.hanging += 1;
+                    if w.first.is_none() {
+                        w.first = Some((self.list[i].id, self.place_of(&self.list[i])));
+                    }
                 }
             }
-            hanging += 1;
-            if self.unsupported_at.is_none() {
-                self.unsupported_at = Some((self.list[i].id, self.place_of(&self.list[i])));
+        }
+        if w.next >= self.list.len() {
+            w = Watch { last: (w.hanging, w.unjudged, w.first), ..Watch::default() };
+        }
+        self.query_buf = hits;
+        self.watch = w;
+        self.unsupported_at = w.first.or(w.last.2);
+        self.unjudged = w.unjudged.max(w.last.1);
+    }
+
+    /// What is under one sleeper.
+    fn under(&mut self, i: usize, hits: &mut Vec<usize>) -> Under {
+        if self.stands(i, &[], hits) {
+            return Under::Held;
+        }
+        if self.joints.active_count() > 0 {
+            let hung = self.hung(i, &mut Vec::new(), hits);
+            if hung != Under::Hangs {
+                return hung;
             }
         }
-        hanging
+        // In a Bay that comes in tiles, over a column whose fine pack is not held (let go behind whoever drove
+        // off): the ground it sleeps on is not what this core now reads there, a coarser pack's or the seabed.
+        if crate::bay::on() {
+            let c = self.origin.cell(self.list[i].pos);
+            if !crate::bay::has_fine_pack(c[0], c[2]) {
+                return Under::Unjudged;
+            }
+        }
+        Under::Hangs
     }
+
+    /// Whether a body has the standing world in a cell one of its points is in or the one under that, or under a
+    /// foot; or another body's cells under one of its points, or one of another's points up in its own. Bodies
+    /// named in `but` are not counted as under it (those that hang from it: `hung`).
+    fn stands(&mut self, i: usize, but: &[u32], hits: &mut Vec<usize>) -> bool {
+        let origin = self.origin;
+        let b = &self.list[i];
+        let ground = &mut self.ground;
+        let mut solid = |p: V| {
+            let c = origin.cell(p);
+            ground.solid(c[0], c[1], c[2])
+        };
+        if b.points.iter().any(|&p| {
+            let p = add(b.pos, turn(b.rot, p));
+            solid(p) || solid([p[0], p[1] - 0.75, p[2]])
+        }) {
+            return true;
+        }
+        if let Some(live) = &b.live {
+            if live.foot_rays(b).iter().any(|&(from, way, reach)| ray(ground, origin, from, way, reach + 0.5).is_some()) {
+                return true;
+            }
+        }
+        // (`over` has a point in `under`'s cells, or just over them: on its own underside, or `under`'s top)
+        let lifted = |points_of: &Body, cells_of: &Body, over: &Body, under: &Body, by: f32| points_of.points.iter().any(|&p| {
+            let p = add(points_of.pos, turn(points_of.rot, p));
+            over.pos[1] > p[1] - 0.5 && under.pos[1] < p[1] + 0.5 && (cells_of.solid(cells_of.cell_at(p).0) || cells_of.solid(cells_of.cell_at([p[0], p[1] + by, p[2]]).0))
+        });
+        // Only what is near is asked: asked of every other body, 1,200 sleepers cost 6 ms a look (#370 review).
+        let reach = b.aabb().expand(1.0);
+        self.broadphase.query_aabb(reach, hits);
+        hits.iter().any(|&k| {
+            let Some(c) = self.list.get(k).filter(|c| k != i && !but.contains(&c.id)) else { return false };
+            reach.intersects(&c.aabb()) && (lifted(b, c, b, c, -0.75) || lifted(c, b, b, c, 0.75))
+        })
+    }
+
+    /// Whether a sleeper that stands on nothing hangs at rest from a joint, told from where things are alone. What
+    /// is at the joint's other end must itself be held: the world, or a body that stands on something or hangs
+    /// held in its turn (`chain` is those asked already, so two bodies tied only to each other hold neither). Then
+    /// a weld holds. A rope holds if it is the body's one joint, is taut, and the body hangs under its hook: its
+    /// middle of mass within `PLUMB` of straight below (one stopped out at the end of a swing is not at rest, nor
+    /// one on a slack rope). Of any other joint, and of a body on several, it cannot be told from places whether
+    /// it is at rest: those are `Unjudged`.
+    fn hung(&mut self, i: usize, chain: &mut Vec<u32>, hits: &mut Vec<usize>) -> Under {
+        let (id, pos) = (self.list[i].id, self.list[i].pos);
+        chain.push(id);
+        let mine: Vec<(u32, V, V, crate::joints::JointKind)> = self.joints.joints().iter().filter(|j| !j.broken && (j.body_a == id || j.body_b == id) && j.body_a != j.body_b).map(|j| {
+            let (here, other, there) = if j.body_a == id { (j.local_a, j.body_b, j.local_b) } else { (j.local_b, j.body_a, j.local_a) };
+            (other, add(pos, turn(self.list[i].rot, here)), there, j.kind)
+        }).collect();
+        let mut found = Under::Hangs;
+        for &(other, here, there, kind) in &mine {
+            // Where the joint holds at its other end, if what is there is held.
+            let there = if other == 0 {
+                Some(there)
+            } else if chain.contains(&other) || chain.len() > 8 {
+                None
+            } else {
+                self.list.iter().position(|b| b.id == other).and_then(|k| {
+                    let held = self.stands(k, chain, hits) || self.hung(k, chain, hits) == Under::Held;
+                    held.then(|| add(self.list[k].pos, turn(self.list[k].rot, there)))
+                })
+            };
+            let Some(there) = there else { continue };
+            let says = match kind {
+                crate::joints::JointKind::Fixed(_) => Under::Held,
+                crate::joints::JointKind::Distance(d) if mine.len() == 1 => {
+                    let (long, drop) = (dot(sub(there, here), sub(there, here)).sqrt(), there[1] - pos[1]);
+                    let aside = ((there[0] - pos[0]).powi(2) + (there[2] - pos[2]).powi(2)).sqrt();
+                    if long >= d.max_dist - 1.0 && drop > 0.0 && aside <= PLUMB * (drop / G).sqrt() + 0.25 { Under::Held } else { Under::Hangs }
+                }
+                _ => Under::Unjudged,
+            };
+            match says {
+                Under::Held => {
+                    chain.pop();
+                    return Under::Held;
+                }
+                Under::Unjudged => found = Under::Unjudged,
+                Under::Hangs => {}
+            }
+        }
+        chain.pop();
+        found
+    }
+}
+
+/// How far off straight below its hook what hangs on a rope may be and be at rest (`Bodies::hung`), as the speed
+/// (cells a second) it would swing through the bottom at from there: on `l` cells of rope that is `PLUMB * sqrt(l /
+/// G)` cells aside, to which a quarter of a cell is added. A little more than `settle` lets sleep (`HUNG_SPEED`),
+/// and less than half of what a living thing may swing at and count as quiet.
+const PLUMB: f32 = 0.625;
+
+/// What `Bodies::asleep_unsupported` finds of one sleeper.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Under {
+    Held,
+    Hangs,
+    Unjudged,
+}
+
+/// Where `Bodies::asleep_unsupported_some` has got to: the body it looks at next, what this pass over the list has
+/// found so far (how many hang, how many it could not judge, the first that hangs), and what the last whole pass
+/// found.
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct Watch {
+    next: usize,
+    hanging: usize,
+    unjudged: usize,
+    first: Option<(u32, [f64; 3])>,
+    last: (usize, usize, Option<(u32, [f64; 3])>),
 }
 
 /// Whether a loose piece lies on the world and on nothing that may move off, and leans against nothing that may:
