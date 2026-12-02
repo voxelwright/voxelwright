@@ -164,8 +164,8 @@ source for it. Don't treat an unverified claim as a rule. Measure it in the real
 12. **A minimal mode is a setting, not a loss.** Breath of the Wild and Tears of the Kingdom ship a Pro HUD that
     can be switched any time (snippet, Kotaku). RDR2 lets each HUD piece be switched (snippet). GAG: "Provide an
     option to turn off / hide all non interactive elements" (fetched).
-13. **No source gives fade timings.** Voxelwright's quiet mode hides while the picture holds the pointer and three
-    seconds after the last touch. These are numbers to tune by playing, not rules.
+13. **No source gives fade timings.** Voxelwright's quiet mode hides while the picture holds the pointer and five
+    seconds after the last touch (`play-hud.ts` `idle()`, #459). These are numbers to tune by playing, not rules.
 
 ### Touch
 

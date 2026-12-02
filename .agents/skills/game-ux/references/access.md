@@ -79,10 +79,7 @@ Voxelwright honours `prefers-reduced-motion` broadly (`drive-cam.ts` sets shake,
 to 0; `cockpit.ts`; rumble; map dives become fades). The gap is a switch in the game: people who get sick from
 one camera's shake but want UI motion, or the reverse, have no choice, and FOV is only `?fov=`.
 
-**When it does not apply.** SPEC §10 says springs still give press feedback under reduced motion because "that
-explains a state". The live key does not do that today: `button.js` `bind` snaps the press (`press.snap`) when
-`reducedMotion()` is set. Either the SPEC or the key is wrong; the principle (feedback that explains is not
-decoration) stands.
+**When it does not apply.** SPEC §10 (#465) specifies reduced-motion press feedback matching `button.js` (`press.snap`): "A press still shows… the key sits down, and comes back up, at once (`press.snap`), with no spring's travel or bounce." Feedback that explains state stays visible, without spring motion.
 
 ## Sound, captions and haptics
 
