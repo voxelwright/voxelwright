@@ -859,11 +859,6 @@ pub fn came() -> Option<([i32; 2], [i32; 2], i32)> {
     CAME.take()
 }
 
-/// Whether the pack that says what the ground is at a column, the finest that holds it, has samples `gstep` apart.
-pub fn answers(x: i32, z: i32, gstep: i32) -> bool {
-    PACKS.with_borrow(|packs| packs.iter().find(|p| p.holds(x, z)).is_some_and(|p| p.gstep == gstep))
-}
-
 /// Number of packs currently held and their approximate heap footprint in bytes (#255 diagnostics).
 pub fn packs_mem() -> (usize, usize) {
     PACKS.with_borrow(|packs| {

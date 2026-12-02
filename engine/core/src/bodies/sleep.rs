@@ -22,8 +22,8 @@
 //! What wakes: a touch from something awake (`step`, which gives the woken their turn against the world and each
 //! other in that same step), a change to the world's cells near it (`wake_in_aabb`), anything told to it (`rouse`),
 //! whatever it lay on or leant against being taken away or put somewhere else (`lets_go`, `take_out`, `moved`), and
-//! the ground under it coming to be known better (`ground_came`: a pack of the Bay that arrives; one that leaves
-//! wakes nothing, see there). Every path that takes a body out of the list goes through `take_out`.
+//! the ground under it coming to be known cell by cell (`ground_came`: a fine pack of the Bay that arrives; a
+//! coarser one, and one that leaves, wake nothing, see there). Every path that takes a body out of the list goes through `take_out`.
 //!
 //! `asleep_unsupported` is the check on all of this, and shares none of it: it looks at where each sleeper is and
 //! what is under it, as the soaks' detector of the same name does.
@@ -229,26 +229,32 @@ impl Bodies {
 
     /// The ground of a box of columns (from `lo`, up to but not at `hi`) is known anew: a pack of the Bay came there
     /// (`bay_load`, with how far apart its samples are), or the solver is to make its cells there again
-    /// (`world_regrow`, with none). What the solver kept of cells there is forgotten where the pack is a fine one or
-    /// none is named (a coarser one changes nothing where a finer answers, and whatever is asked of those cells is
-    /// made again), and what sleeps over those columns, where the pack that came is the one that now says what the
-    /// ground is, wakes to stand on it as it now is: it sleeps again where it lies if nothing changed under it.
+    /// (`world_regrow`, with none, which also has it forget what it kept of them). What sleeps over those columns
+    /// wakes to stand on the ground as it now is, and sleeps again where it lies if nothing changed under it.
     ///
-    /// A pack that leaves (`bay_drop`) wakes nothing. The ground it told of is there yet and only no longer known
-    /// here: woken, a parked car fell to whatever coarser pack was left (two metres down, in the test world) and was
-    /// under the road when its tile came back, or with no pack left fell out of the world. It sleeps on where it
-    /// is, counted apart by the check (`unjudged`), until its pack comes again.
+    /// Only where the fine pack is held, the one that tells the ground cell by cell. A coarser pack that comes tells
+    /// nothing a sleeper should stand by, and a pack that leaves (`bay_drop`) wakes nothing: the ground a sleeper
+    /// came to rest on is there yet, and only no longer known here. Woken by either, a parked car fell to whatever
+    /// coarser pack answered (two metres down in the test world, and it was 43 cells under the road when its tile
+    /// came back), or with no pack left fell out of the world. It sleeps on where it is, counted apart by the check
+    /// (`unjudged`), until its fine pack comes again.
     pub fn ground_came(&mut self, lo: [i32; 2], hi: [i32; 2], gstep: Option<i32>) {
-        if gstep.is_none_or(|g| g < crate::bay::least_step(16)) {
+        if gstep.is_some_and(|g| g >= crate::bay::least_step(16)) {
+            return;
+        }
+        if gstep.is_none() {
             self.ground.forget_columns(lo[0], lo[1], hi[0], hi[1]);
         }
         let o = self.origin;
         let (low, high) = (o.corner([lo[0], i32::MIN / 2, lo[1]]), o.corner([hi[0], i32::MAX / 2, hi[1]]));
         let over = |min: V, max: V| min[0] < high[0] && max[0] >= low[0] && min[2] < high[2] && max[2] >= low[2];
-        let answers = |at: V| gstep.is_none_or(|g| { let c = o.cell(at); crate::bay::answers(c[0], c[2], g) });
+        let known = |at: V| {
+            let c = o.cell(at);
+            !crate::bay::on() || crate::bay::has_fine_pack(c[0], c[2])
+        };
         for r in self.ragdolls.iter_mut().filter(|r| r.asleep) {
             let (min, max) = r.bounds();
-            if over(min, max) && answers(scale(add(min, max), 0.5)) {
+            if over(min, max) && known(scale(add(min, max), 0.5)) {
                 r.stir();
             }
         }
@@ -256,7 +262,7 @@ impl Bodies {
         while k < self.list.len() {
             let b = &self.list[k];
             let reach = b.aabb();
-            if (b.asleep || b.island_id != 0) && !b.ghostly() && over(reach.min, reach.max) && answers(b.pos) {
+            if (b.asleep || b.island_id != 0) && !b.ghostly() && over(reach.min, reach.max) && known(b.pos) {
                 self.wake_body_and_island(k);
             }
             k += 1;

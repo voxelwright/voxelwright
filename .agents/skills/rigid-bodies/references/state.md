@@ -120,10 +120,12 @@ begin to dislodge." Waking is by island too, and all of it is in `sleep.rs`:
   (alive, `persist_sleep`, on a joint) is kept as `Hold::beside` and is not put down (`lies`): a plank leaning on
   a parked car's side was made cells there, a slant of them left when the car went. What lies on top of a piece
   is not something it leans against.
-- A pack of the Bay that arrives wakes what sleeps over the columns it now answers for (`ground_came`, from
-  `bay_load` and `world_regrow`), and a fine one has the solver make its kept cells there again. A pack that
-  leaves wakes nothing: woken, a parked car fell to the coarser pack (2 m in the test world) and was under the
-  road when its tile came back, or with no pack left fell out of the world.
+- A fine pack of the Bay that arrives wakes what sleeps over its columns (`ground_came`, from `bay_load`;
+  `world_regrow` wakes likewise where the fine pack is held). A coarser pack that comes, and any pack that
+  leaves, wakes nothing: woken by either, a parked car fell to the coarser pack (2 m in the test world) and was
+  43 cells under the road when its tile came back, or with no pack left fell out of the world. Not fixed: cells
+  the mover's solver kept of a column (one with an edit) from a coarser pack stay as made when the fine pack
+  comes; only the world's process has them made again (`world_regrow`).
 - A ghost put somewhere else (`place`) is noted in `moved` only when it went `GHOST_MOVED = 0.25` cells or turned
   from where it last woke anything. `stir_about_moved` runs once per `advance`: what slept on it where it was
   wakes, and what sleeps where it now is wakes if the two are in each other's cells. `busy` does not count the

@@ -924,3 +924,93 @@ fn a_look_at_a_few_sleepers_at_a_time_finds_what_the_whole_does() {
     assert!(first_none <= 16 && after[first_none..].iter().all(|&n| n == 0), "none, within two passes of eight calls, and from then on: {after:?}");
     assert_eq!(bodies.unsupported_at, None);
 }
+
+/// A parked car asleep on a fine tile that is let go behind whoever drove off sleeps on through every pack that
+/// goes and comes there until its own fine pack is back: the coarse pack let go too, and the coarse pack come
+/// again (on the way back it comes first), wake nothing, for neither tells where the road is that the car stands
+/// on. Woken by the coarse pack's coming it fell two metres to that pack's ground, and was under the road when
+/// the fine pack came. Its fine pack back, it is woken, and sleeps where it stood.
+#[test]
+fn a_sleeper_whose_tile_is_let_go_sleeps_on_until_its_fine_pack_is_back() {
+    struct ClearBay;
+    impl Drop for ClearBay {
+        fn drop(&mut self) {
+            crate::bay::clear();
+        }
+    }
+    let _guard = ClearBay;
+    crate::bay_begin();
+    pack_comes(&flat_bay_pack(0, 0, 10, 65, 200));
+    pack_comes(&flat_bay_pack(0, 0, 20, 33, 180));
+    let id = crate::INSTANCE.with_borrow_mut(|i| car(crate::moving(i), [200, 203, 200]));
+    while_anything_moves(600);
+    let stood = crate::INSTANCE.with_borrow_mut(|i| {
+        let bodies = crate::moving(i);
+        assert!(the(bodies, id).asleep, "the car sleeps on its fine tile");
+        spot(bodies, id)[1]
+    });
+    let sleeps_on = |after: &str| {
+        assert_eq!(while_anything_moves(120), 0, "{after}: nothing is woken");
+        crate::INSTANCE.with_borrow_mut(|i| {
+            let bodies = crate::moving(i);
+            let now = spot(bodies, id)[1];
+            assert!(the(bodies, id).asleep && now == stood, "{after}: the car sleeps where it stood ({stood:.2}, now {now:.2}, asleep: {})", the(bodies, id).asleep);
+            assert_eq!(bodies.asleep_unsupported(), 0, "{after}: and is not counted as unsupported");
+        });
+    };
+    assert_eq!(crate::bay_drop(0, 0, 10), 1);
+    sleeps_on("its fine pack let go");
+    assert_eq!(crate::bay_drop(0, 0, 20), 0);
+    sleeps_on("and the coarse pack");
+    pack_comes(&flat_bay_pack(0, 0, 20, 33, 180));
+    sleeps_on("the coarse pack come again");
+    pack_comes(&flat_bay_pack(0, 0, 10, 65, 200));
+    assert!(while_anything_moves(600) > 0, "its fine pack back, the car is woken");
+    crate::INSTANCE.with_borrow_mut(|i| {
+        let bodies = crate::moving(i);
+        let now = spot(bodies, id)[1];
+        assert!(the(bodies, id).asleep && (now - stood).abs() < 0.1, "and sleeps where it stood ({stood:.2}, now {now:.2})");
+        assert_eq!((bodies.asleep_unsupported(), bodies.unjudged), (0, 0));
+    });
+}
+
+/// The world's own process has its solver make a box of columns again when a tile comes there (`world_regrow`):
+/// what sleeps over them is woken too. A crate asleep on the coarse ground, its fine pack held (taken with no word
+/// to the solver, as a pack that came while it was not asked) and the ground a metre and a half lower, comes down
+/// when the columns are made again. And one over columns with no fine pack sleeps on.
+#[test]
+fn a_sleeper_comes_down_when_the_solver_makes_its_columns_again() {
+    struct ClearBay;
+    impl Drop for ClearBay {
+        fn drop(&mut self) {
+            crate::bay::clear();
+        }
+    }
+    let _guard = ClearBay;
+    let quietly = |bytes: &[u8]| {
+        let ptr = crate::bay::room(bytes.len());
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len()) };
+        assert!(crate::bay::load() > 0);
+    };
+    crate::bay_begin();
+    quietly(&flat_bay_pack(0, 0, 20, 33, 200));
+    let crate_ = crate::INSTANCE.with_borrow_mut(|i| {
+        let bodies = crate::moving(i);
+        let crate_ = body(bodies, [6, 6, 6], STEEL, [300, 202, 300]);
+        of(bodies, crate_).persist_sleep = true;
+        crate_
+    });
+    while_anything_moves(600);
+    crate::world_regrow(-96, -96, 736, 736);
+    assert_eq!(while_anything_moves(60), 0, "made again with no fine pack there, the crate sleeps on");
+    quietly(&flat_bay_pack(0, 0, 10, 65, 185));
+    assert_eq!(while_anything_moves(60), 0, "a pack taken with no word to the solver wakes nothing");
+    crate::world_regrow(-96, -96, 736, 736);
+    assert!(while_anything_moves(600) > 0, "its columns made again, the crate is woken");
+    crate::INSTANCE.with_borrow_mut(|i| {
+        let bodies = crate::moving(i);
+        let now = spot(bodies, crate_)[1];
+        assert!(the(bodies, crate_).asleep && (now - 189.0).abs() < 1.0, "and comes down onto the fine ground: it is at {now:.2}, asleep: {}", the(bodies, crate_).asleep);
+        assert_eq!(bodies.asleep_unsupported(), 0);
+    });
+}

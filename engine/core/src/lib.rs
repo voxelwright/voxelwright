@@ -383,8 +383,8 @@ pub extern "C" fn bay_room(bytes: usize) -> *mut u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_load() -> i32 {
     let held = bay::load();
-    // What sleeps where the pack now says what the ground is stands on it as it now is (sleep.rs `ground_came`,
-    // #370). Only in a core that moves anything: most only make sectors, and are given no solver for this.
+    // What sleeps over a fine pack that has come stands on the ground as it now is (sleep.rs `ground_came`, #370).
+    // Only in a core that moves anything: most only make sectors, and are given no solver for this.
     if let Some((lo, hi, gstep)) = bay::came() {
         INSTANCE.with_borrow_mut(|i| {
             if let Some(b) = i.bodies.as_mut() {
