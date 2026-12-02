@@ -36,10 +36,10 @@ const said = (spawned) => ({ age: 0, words: new Int32Array(0), bodies: 1, burnin
 const filled = (kinds) => { let n = 0; for (const k of kinds) if (k) n++; return n }
 
 /** A living() on a flat road at `road` metres, with `walls` (cells) standing; the looks it is asked for are kept. */
-const harness = ({ road = 15.6, walls = () => false } = {}) => {
+const harness = ({ road = 15.6, walls = () => false, world = null } = {}) => {
   const pieces = new Map(), looks = [], notices = []
   const pose = { x: 0, y: 40, z: 0, yaw: 0, pitch: 0 }
-  const alive = live.living({
+  const opts = {
     body: () => null,
     kind: (x, y, z) => (walls(x, y, z) ? 6 : y < road * M ? 6 : 0),
     send: () => {}, wake: () => {},
@@ -49,7 +49,10 @@ const harness = ({ road = 15.6, walls = () => false } = {}) => {
     hud: { panel: element, cue: () => ({ remove() {} }), card() {}, notice(text) { notices.push(text) } },
     pose,
     ground: () => road,
-  })
+  }
+  // (A world that is there only once `world.on`: a thing is spawned as one alone, then got on in a shared world.)
+  if (world) Object.defineProperty(opts, 'world', { get: () => (world.on ? world : null) })
+  const alive = live.living(opts)
   let next = 1
   /** Brings `making` to life with its body's middle of mass at `com` (cells from its low corner), standing at `at` (cells). */
   const spawn = async (making, com, at) => {
@@ -287,6 +290,24 @@ console.log('9. wrecked notice when ridden vehicle breaks')
     h.alive.riding === null && h.notices.length === 1 && /wrecked/i.test(h.notices[0]),
     `breaking the ridden vehicle ends riding and shows a wrecked notice (${JSON.stringify(h.notices)})`,
   )
+}
+
+// 7. One seat, two pages (#410): in a shared world the world says whether there is a seat. Got on at once as ever; told
+// no (someone else rides it, it is gone, the world has stopped), the page sets the rider down and says why. Unheard,
+// or with no world at all, nothing is undone.
+console.log('7. the world says whether there is a seat')
+for (const [answer, stays, words] of [['full', false, /Someone else is driving/], ['gone', false, /not there any more/], ['down', false, /world has stopped/], ['unheard', true, null], ['ok', true, null], [null, true, null]]) {
+  const asked = []
+  const world = answer === null ? null : { ride: (ref, on) => { asked.push([ref, on]); return Promise.resolve(answer) }, drive() {}, onliving: null, fetch: () => Promise.reject(new Error('no')), base: '' }
+  const h = harness({ world })
+  const making = { ...buildDeliveryVehicle('prius', defaultUpgrades()), low: low() }
+  const thing = await h.spawn(making, making.size.map((v) => v / 2), [x0 + 10, road * M + 6, z0 + 5])
+  thing.ref ??= 'kart-1'
+  if (world) world.on = true
+  h.alive.mount(thing)
+  await new Promise((r) => setTimeout(r, 10))
+  const riding = h.alive.riding === thing, said = h.notices.join(' | ')
+  check(riding === stays && (words ? words.test(said) : said === '') && (world ? asked.some(([ref, on]) => ref === thing.ref && on) : true), `${answer === null ? 'no world' : `the world says ${answer}`}: ${stays ? 'still riding' : 'set down'} (${riding ? 'riding' : 'on foot'})${said ? `, told "${said}"` : ', nothing said'}`)
 }
 
 if (failures.length) {

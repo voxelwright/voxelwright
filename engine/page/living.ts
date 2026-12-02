@@ -1001,10 +1001,11 @@ export function living(o: {
       if (was?.ref) o.world?.ride(was.ref, false)
       // In a shared world the world says whether there is a seat (#410: two pages rode one kart). Got on at once as ever, and
       // set down again, told why, if the world says no: someone else has it, or it is gone, or the world has stopped.
-      if (riding?.ref) {
+      // (Alone, with no world to ask, nothing is asked and nothing is undone.)
+      if (riding?.ref && o.world) {
         const asked = riding
-        void Promise.resolve(o.world?.ride(riding.ref, true)).then((said) => {
-          if (said === 'ok' || said === 'unheard' || riding !== asked) return
+        void Promise.resolve(o.world.ride(riding.ref, true)).then((said) => {
+          if ((said !== 'full' && said !== 'gone' && said !== 'down') || riding !== asked) return
           mount(null)
           const name = asked.name || 'that'
           o.hud.notice(said === 'full' ? `Someone else is driving the ${name}. Find another, or wait for them to get out.` : said === 'gone' ? `The ${name} is not there any more.` : 'The world has stopped for a moment. Try again soon.', 5000)
