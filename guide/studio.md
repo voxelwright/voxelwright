@@ -15,7 +15,7 @@ flowchart LR
   Bridge <-->|Game-Use WS| Headless["Headless WebGPU Chrome<br/>(game_session_spawn)"]
 ```
 
-- **Studio Bridge (`engine/studio/bridge.mjs`)**: loopback-only local daemon (`127.0.0.1:5764`) with per-launch `X-Studio-Secret` auth, foreign-origin rejection, CORP-safe T3 asset proxying (`/studio/api/t3/asset` for COEP pages), voice transcription, binary attachment upload, worktree WebAssembly hot-swap, and Streamable HTTP `/mcp`.
+- **Studio Bridge (`engine/studio/bridge.mjs`)**: loopback-only local daemon (`127.0.0.1:5764`) with per-launch `X-Studio-Secret` auth (plus short-lived worktree-scoped tokens for `/studio/api/worktree/core.wasm`), foreign-origin rejection, CORP-safe T3 asset proxying (`/studio/api/t3/asset` for COEP pages), voice transcription, binary attachment upload, worktree WebAssembly hot-swap, regression check export preserving the bookmark's path/realm/bay, and Streamable HTTP `/mcp`.
 - **T3 Protocol Client (`engine/studio/t3-client.mjs`, `engine/studio/dpop.mjs`, `engine/page/studio/transport.ts`)**: speaks T3 Code's wire protocol natively — local server discovery (`~/.t3/userdata/server-runtime.json`), CLI pairing, RFC 9449 ES256 DPoP token exchange, `/api/auth/websocket-ticket/rpc`, and Effect RPC JSON over `/ws?orchestrationProtocol=2&frameParts=1` (including `\u001e` multi-part frame reassembly). Also supports direct browser-to-T3 mode over WebCrypto when no local bridge is running.
 - **Game-Use Control Plane (`engine/studio/game-hub.mjs`, `engine/studio/session-control.mjs`, `engine/studio/mcp.mjs`)**: exposes 19 core `game_*` MCP tools plus dynamic extension tools over both live user browser tabs and spawned headless WebGPU Chrome sessions.
 
