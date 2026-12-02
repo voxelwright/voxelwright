@@ -841,9 +841,12 @@ impl Live {
                 n_pushes += 1;
             }
             // Grip and drive act most of the way up from where the foot meets the ground to the height of the thing's
-            // middle: pushed at the road itself, a car at 12 m/s went onto two wheels in a turn.
+            // middle: pushed at the road itself, a car at 12 m/s went onto two wheels in a turn. Upright single-track
+            // two-wheelers (`upright > 0`) act at COM height (1.0) because lean cancels roll moment in reality and
+            // L-shaped scooter inertia (`I_xy`) otherwise turns roll torque into runaway phantom yaw oversteer (#307).
             let foot_at = add(r, scale(down, far));
-            let at = sub(foot_at, scale(down, dot(foot_at, down) * 0.7));
+            let lift_frac = if self.upright > 0.0 { 1.0 } else { 0.7 };
+            let at = sub(foot_at, scale(down, dot(foot_at, down) * lift_frac));
             if legs && self.reel > 0.0 {
                 continue;
             }
@@ -936,8 +939,9 @@ impl Live {
                     if !w.steers {
                         if handbrake > 0.05 {
                             w.base_most * (1.0 - 0.56 * handbrake)
-                        } else if w.drives && go > 0.5 && self.steer_now.abs() > 0.4 && rolls > 45.0 - 10.0 * sport {
-                            // Power-oversteer cut applies only to driven rear wheels (#307).
+                        } else if self.upright == 0.0 && w.drives && go > 0.5 && self.steer_now.abs() > 0.4 && rolls > 45.0 - 10.0 * sport {
+                            // Power-oversteer cut applies only to driven rear wheels of cars (#307),
+                            // not upright single-track two-wheelers.
                             w.base_most * (1.0 - (0.18 + 0.12 * sport) * (go - 0.5) * 2.0 * self.steer_now.abs())
                         } else {
                             w.base_most
@@ -1033,14 +1037,34 @@ impl Live {
             if jet > 0.0 {
                 kick(b, [0.0; 3], scale(flat, jet));
             }
-            // Then the feet grip sideways, all of them from the body as their pushes left it, `GRIPS` PGS rounds.
+            // Then the feet grip sideways, all of them from the body as their pushes left it, `GRIPS` Jacobi rounds.
+            // Use the Gershgorin-bounded coupled effective mass (linear + angular inertia `I^-1`) per wheel so narrow
+            // two-wheelers with small roll/yaw inertia cannot overshoot and diverge in simultaneous Jacobi updates.
+            let mut lat_mass = [share; MAX_FEET];
+            let mut cross_r = [[0.0f32; 3]; MAX_FEET];
+            let mut inv_i_cr = [[0.0f32; 3]; MAX_FEET];
+            for i in 0..n_wheels {
+                cross_r[i] = cross(wheels[i].at, wheels[i].across);
+                inv_i_cr[i] = b.turn_resist(cross_r[i]);
+            }
+            for i in 0..n_wheels {
+                let mut row_sum = 0.0f32;
+                for j in 0..n_wheels {
+                    let g_ij = b.inv_mass * dot(wheels[i].across, wheels[j].across)
+                        + dot(cross_r[i], inv_i_cr[j]);
+                    row_sum += g_ij.abs();
+                }
+                if row_sum > 1e-8 && (self.upright > 0.0 || share * row_sum > 1.85) {
+                    lat_mass[i] = (1.0 / row_sum).min(share);
+                }
+            }
             let mut gripped = [0.0f32; MAX_FEET];
             let mut more = [0.0f32; MAX_FEET];
             for _ in 0..GRIPS {
                 for i in 0..n_wheels {
                     let w = &wheels[i];
                     let was = gripped[i];
-                    more[i] = (was - dot(b.speed_at(w.at), w.across) * share).clamp(-w.lat_cap, w.lat_cap) - was;
+                    more[i] = (was - dot(b.speed_at(w.at), w.across) * lat_mass[i]).clamp(-w.lat_cap, w.lat_cap) - was;
                 }
                 for i in 0..n_wheels {
                     let w = &wheels[i];
@@ -4776,6 +4800,65 @@ pub mod tests {
             }
         }
         assert!(saw_jump_live, "car launched in a jump must emit LIVE with feet == 0 and touches == 0");
+    }
+
+    /// #307 box 26: a narrow two-foot upright scooter must not diverge in the simultaneous lateral Jacobi solve
+    /// (small roll/yaw inertia `I^-1` with off-diagonal `I_xy`) when landing and accelerating straight on flat ground,
+    /// and a rear-driven two-wheeler must not trigger car power-oversteer spinouts in a full-lock turn.
+    #[test]
+    fn two_foot_narrow_scooter_stays_straight_and_stable() {
+        // Asymmetric-in-XY narrow scooter shape (low rear deck + tall front stem, symmetric in Z around 3.5) with 2 centerline feet.
+        let mut bodies = Bodies::new();
+        let low = skidpad(&mut bodies);
+        let size = [14usize, 13, 7];
+        let mut cells = vec![0u16; size[0] * size[1] * size[2]];
+        let at = |x: usize, y: usize, z: usize| x + size[0] * (z + size[2] * y);
+        // Deck (y=1..2, x=2..11, z=2..5) + tall front stem & handlebars (y=2..11, x=9..12, z=3; y=10..12, x=9..10, z=1..6).
+        for y in 1..3 {
+            for z in 2..5 {
+                for x in 2..11 {
+                    cells[at(x, y, z)] = kind(STEEL, OWN);
+                }
+            }
+        }
+        for y in 2..11 {
+            cells[at(10, y, 3)] = kind(STEEL, OWN);
+        }
+        for z in 1..6 {
+            cells[at(9, 11, z)] = kind(STEEL, OWN);
+        }
+        let id = bodies.spawn(cells, size, low, false);
+        let numbers = [
+            0.0, 0.88, 72.0, 165.0, 0.68, 0.0, 0.0, 16.0, 0.0, 0.0, 320.0,
+            2.8, 2.2, 3.5, 4.5, 0.0, 1.0, // rear centerline foot (drives)
+            11.2, 2.2, 3.5, 4.5, 1.0, 0.0, // front centerline foot (steers)
+        ];
+        assert!(bodies.motor(id, &numbers));
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        let z0 = spot(&bodies, id)[2];
+        run(&mut bodies, 4.0, id, [1.0, 0.0, 0.0]);
+        let b = the(&bodies, id);
+        let dz = (spot(&bodies, id)[2] - z0).abs();
+        let up_y = turn(b.rot, [0.0, 1.0, 0.0])[1];
+        assert!(
+            dz < 0.5 && up_y > 0.95 && b.vel[0] > 120.0,
+            "narrow 2-foot scooter must accelerate straight without Jacobi lateral divergence: dz={dz:.3}, up_y={up_y:.4}, vx={:.1}",
+            b.vel[0]
+        );
+        // Cornering at cruise speed must stay upright, grounded, and moving forward without spinning out.
+        for _ in 0..120 {
+            bodies.drive(id, 0.7, 0.25, 0.0, false, false);
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+        }
+        let b = the(&bodies, id);
+        let fwd_spd = dot(b.vel, turn(b.rot, FRONTS[0]));
+        let up_y = turn(b.rot, [0.0, 1.0, 0.0])[1];
+        assert!(
+            up_y > 0.90 && fwd_spd > 80.0 && b.live.as_ref().unwrap().on == 2,
+            "2-foot scooter turn at speed must stay upright and forward: up_y={up_y:.4}, fwd={fwd_spd:.1}, on={}",
+            b.live.as_ref().unwrap().on
+        );
     }
 }
 

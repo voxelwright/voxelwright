@@ -82,6 +82,7 @@ let checks = [
   ['pwa', 'node', ['test/pwa.mjs'], false],
   ['drive-cam', 'node', ['test/drive-cam.mjs'], false],
   ['riding', 'node', ['test/riding.mjs'], false],
+  ['fleet-handling', 'node', ['test/fleet-handling.mjs'], false],
   ['turns', 'node', ['test/turns.mjs'], false],
   ['hands', 'node', ['test/hands.mjs'], true],
   ['hold', 'node', ['test/hold.mjs'], true],

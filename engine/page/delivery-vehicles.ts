@@ -24,7 +24,7 @@ const K = {
   amber: k(LAMP, hue(3, 4)),
   tail: k(LAMP, hue(0, 4)),
   plate: k(PLASTER, grey(1)),
-  boxRed: k(STEEL, hue(0, 4)) | POLISHED,
+  boxRed: k(PLASTER, hue(0, 4)) | POLISHED,
   boxWhite: k(PLASTER, grey(1)),
   cyanLed: k(LAMP, hue(13, 3)),
   pinkLed: k(LAMP, hue(22, 3)),
@@ -105,7 +105,7 @@ export const DELIVERY_VEHICLES: readonly DeliveryVehicleDef[] = [
     tagline: 'Zippy sidewalk & alley shredder · tight handlebar basket',
     category: 'e-scooter',
     cost: 0,
-    topKmh: 58,
+    topKmh: 59,
     baseGrid: [2, 2],
     cargoZone: 'front',
     chassisProtection: 0.75,
@@ -117,7 +117,7 @@ export const DELIVERY_VEHICLES: readonly DeliveryVehicleDef[] = [
     tagline: 'Classic SF delivery scooter · rear thermal top box',
     category: 'moped',
     cost: 260,
-    topKmh: 94,
+    topKmh: 95,
     baseGrid: [3, 2],
     cargoZone: 'rear',
     chassisProtection: 0.9,
@@ -245,7 +245,7 @@ const smooth = (a: number, b: number, v: number) => { const t = clamp((v - a) / 
 const bump = (v: number, at: number, wide: number) => Math.exp(-(((v - at) / wide) ** 2))
 
 function sculptScooter(paint: number, up: VehicleUpgrades): { cells: Uint16Array; size: [number, number, number]; wheels: [number, number]; eye: [number, number, number]; seat: [number, number, number] } {
-  const per = 4, L = 1.4, H = 1.24, W = 0.62
+  const per = 4, L = 1.4, H = 1.24, W = 0.70
   const g = makeGrid(L, H, W, per)
   const cz = W / 2
   const lit = getLightingDef(up.lighting)
@@ -300,14 +300,14 @@ function sculptScooter(paint: number, up: VehicleUpgrades): { cells: Uint16Array
 }
 
 function sculptMoped(paint: number, up: VehicleUpgrades): { cells: Uint16Array; size: [number, number, number]; wheels: [number, number]; eye: [number, number, number]; seat: [number, number, number] } {
-  const per = 4, L = 2.08, H = 1.38, W = 0.82
+  const per = 4, L = 2.08, H = 1.38, W = 0.90
   const g = makeGrid(L, H, W, per)
   const cz = W / 2
   const lit = getLightingDef(up.lighting)
 
-  // Wheels
-  g.wheel(0.45, 0.24, cz - 0.08, cz + 0.08, 0.24, K.rubber, K.alloy)
-  g.wheel(1.62, 0.24, cz - 0.08, cz + 0.08, 0.24, K.rubber, K.alloy)
+  // Wheels (balanced under the rear cowl and front fork/fender so COM sits near 50/50 between axles)
+  g.wheel(0.36, 0.24, cz - 0.08, cz + 0.08, 0.24, K.rubber, K.alloy)
+  g.wheel(1.54, 0.24, cz - 0.08, cz + 0.08, 0.24, K.rubber, K.alloy)
   // Step-through chassis floorboard & lower pan
   g.box(0.34, 1.54, 0.22, 0.34, cz - 0.24, cz + 0.24, K.dark)
   g.box(0.84, 1.42, 0.33, 0.38, cz - 0.22, cz + 0.22, K.rubber)
@@ -333,6 +333,8 @@ function sculptMoped(paint: number, up: VehicleUpgrades): { cells: Uint16Array; 
   const boxTop = up.cargoRack >= 2 ? 1.34 : up.cargoRack >= 1 ? 1.24 : 1.12
   const boxW = up.cargoRack >= 1 ? 0.32 : 0.25
   g.box(0.04, 0.46, 0.78, boxTop, cz - boxW, cz + boxW, K.boxRed)
+  // Hollow thermal box interior so it behaves like an insulated bag rather than solid steel overhanging the rear axle.
+  g.box(0.08, 0.42, 0.82, boxTop - 0.06, cz - boxW + 0.04, cz + boxW - 0.04, 0)
   g.box(0.03, 0.47, boxTop - 0.06, boxTop + 0.02, cz - boxW - 0.01, cz + boxW + 0.01, K.boxWhite)
   if (up.pizzaWarmer > 0) {
     // Sleek warm amber thermal indicator strip on the box
@@ -348,7 +350,7 @@ function sculptMoped(paint: number, up: VehicleUpgrades): { cells: Uint16Array; 
   return {
     cells: g.cells,
     size: [g.W, g.H, g.D],
-    wheels: [0.45, 1.62],
+    wheels: [0.36, 1.54],
     eye: [0.84, 1.50, cz],
     seat: [0.76, 0.56, cz],
   }
@@ -540,20 +542,24 @@ export function buildDeliveryVehicle(vehicleId: DeliveryVehicleId, up: VehicleUp
   const shockBoost = up.fragileShock * 45
 
   let sculpted: { cells: Uint16Array; size: [number, number, number]; wheels: [number, number]; eye: [number, number, number]; seat: [number, number, number] }
-  let motorParams: { grip: number; power: number; top: number; steer: number; upright: number; tough: number; reach: number; footY: number; awd?: boolean }
+  let motorParams: { grip: number; power: number; top: number; steer: number; upright: number; tough: number; reach: number; footY: number; awd?: boolean; twoWheeler?: boolean }
 
   if (vehicleId === 'scooter') {
     sculpted = sculptScooter(paint, up)
-    motorParams = { grip: 1.55, power: 118, top: 165, steer: 0.68, upright: 16, tough: 320 + shockBoost, reach: 4.5, footY: 2.2, awd: true }
+    // Hub-motor RWD single-track e-scooter: 2 centerline feet, lowest fleet grip, snappy urban takeoff & SF hill pace.
+    motorParams = { grip: 0.88, power: 72, top: 165, steer: 0.68, upright: 16, tough: 320 + shockBoost, reach: 4.5, footY: 2.2, awd: false, twoWheeler: true }
   } else if (vehicleId === 'moped') {
     sculpted = sculptMoped(paint, up)
-    motorParams = { grip: 1.48, power: 122, top: 265, steer: 0.64, upright: 13, tough: 360 + shockBoost, reach: 5.2, footY: 2.8 }
+    // RWD single-track 150cc moped: 2 centerline feet, higher grip and top speed than e-scooter.
+    motorParams = { grip: 0.95, power: 76, top: 265, steer: 0.64, upright: 13, tough: 360 + shockBoost, reach: 5.2, footY: 2.8, awd: false, twoWheeler: true }
   } else if (vehicleId === 'prius') {
     sculpted = sculptHatchback({ L: 4.46, H: 1.44, W: 1.78, wheels: [0.92, 3.50], priusWedge: true, spoiler: false }, paint, up)
-    motorParams = { grip: 1.46, power: 112, top: 435, steer: 0.60, upright: 0, tough: 440 + shockBoost, reach: 5.8, footY: 3.1, awd: true }
+    // City hybrid hatchback: ~7.4 s 0-100 km/h, ~37.0 m 100-0 km/h (>= 35 m ADAC road-tyre floor).
+    motorParams = { grip: 1.06, power: 58, top: 435, steer: 0.60, upright: 0, tough: 440 + shockBoost, reach: 5.8, footY: 3.1, awd: true }
   } else {
     sculpted = sculptHatchback({ L: 4.42, H: 1.36, W: 1.90, wheels: [0.92, 3.48], priusWedge: false, spoiler: true }, paint, up)
-    motorParams = { grip: 1.42, power: 140, top: 540, steer: 0.62, upright: 0, tough: 510 + shockBoost, reach: 5.8, footY: 3.1, awd: true }
+    // Performance courier rally hatch: ~4.5 s 0-100 km/h, ~35.0 m 100-0 km/h, highest fleet grip.
+    motorParams = { grip: 1.12, power: 84, top: 540, steer: 0.62, upright: 0, tough: 510 + shockBoost, reach: 5.8, footY: 3.1, awd: true }
   }
 
   const body = coarser(sculpted.cells, sculpted.size, def.per)
@@ -566,6 +572,17 @@ export function buildDeliveryVehicle(vehicleId: DeliveryVehicleId, up: VehicleUp
     steers: front,
     drives: motorParams.awd ? true : !front,
   })
+  const feet: Foot[] = motorParams.twoWheeler
+    ? [
+        foot(xr, bd * 0.5, false),
+        foot(xf, bd * 0.5, true),
+      ]
+    : [
+        foot(xr, zInset, false),
+        foot(xr, bd - zInset, false),
+        foot(xf, zInset, true),
+        foot(xf, bd - zInset, true),
+      ]
   const motor: Motor = {
     front: 0,
     grip: motorParams.grip,
@@ -578,12 +595,7 @@ export function buildDeliveryVehicle(vehicleId: DeliveryVehicleId, up: VehicleUp
     turns: 0,
     jump: 0,
     tough: motorParams.tough,
-    feet: [
-      foot(xr, zInset, false),
-      foot(xr, bd - zInset, false),
-      foot(xf, zInset, true),
-      foot(xf, bd - zInset, true),
-    ],
+    feet,
   }
 
   const [ex, ey, ez] = sculpted.eye
