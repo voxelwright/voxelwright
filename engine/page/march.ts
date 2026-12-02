@@ -69,8 +69,10 @@ export const PANE_LIGHT = 1.25
 export const LIT_LETTERS = 32
 /** How many neon blade signs may wash nearby walls and roofs by night (`Globals.neon`, #429). */
 export const NEON_LIGHTS = 2
+/** Float32 index of `Globals.lightSun`, after the view and both level arrays. */
+export const GLOBALS_LIGHT_SUN_F32 = 36 + MAX_LEVELS * 32
 /** Byte size of the shared `Globals` uniform buffer across every pass that binds `march.globals`. */
-export const GLOBALS_BYTES = 144 + MAX_LEVELS * 128 + 192 + 512 + 32 + NEON_LIGHTS * 80
+export const GLOBALS_BYTES = GLOBALS_LIGHT_SUN_F32 * 4 + 192 + 512 + 32 + NEON_LIGHTS * 80
 /** Where `Looks.edits` begins in the looks buffer, bytes: after the palette, materials, far, cover, wedge, bear, keep and letters. */
 const EDITS_AT = 256 * 16 + 16 * 32 + 16 + 512 + 64 + (2 + 2 * LIT_LETTERS) * 16
 /**
@@ -894,8 +896,10 @@ const PANES = bounded(new URLSearchParams(globalThis.location?.search ?? '').get
 const INLOOP = new URLSearchParams(globalThis.location?.search ?? '').get('walk') === 'loop'
 
 export interface View {
-  /** Where the eye is, in the finest cells of the world. */
+  /** Where the eye is, in 10 cm world cells (#397). */
   eye: readonly [number, number, number]
+  /** Where the eye is in fine cells (`eye * FINE`), exposed for inspection alongside `eye` under `?fine=1/2` (#397). */
+  eyeFine?: readonly [number, number, number]
   forward: readonly [number, number, number]
   right: readonly [number, number, number]
   up: readonly [number, number, number]
@@ -992,7 +996,7 @@ export interface Marcher {
   /** The last draw used the requested glass pipeline, including any reflections. */
   readonly glassReady: boolean
   /** Draws the world into `to`, and how far off each pixel's thing is into its depth. */
-  draw(encoder: GPUCommandEncoder, to: Target, view: View, flags: number, time: number, timing?: GPURenderPassTimestampWrites, /** Only these pixels of `to` are drawn: x, y, width, height. */ only?: readonly [number, number, number, number], /** Looks begin at this plane and not at the eye: its normal (pointing the way the looks go) and how far along it the plane is, in the world's finest cells. */ starts?: readonly [number, number, number, number], extra?: MarcherDrawExtra): void
+  draw(encoder: GPUCommandEncoder, to: Target, view: View, flags: number, time: number, timing?: GPURenderPassTimestampWrites, /** Only these pixels of `to` are drawn: x, y, width, height. */ only?: readonly [number, number, number, number], /** Looks begin at this plane and not at the eye: its normal (pointing the way the looks go) and how far along it the plane is, in 10 cm world cells. */ starts?: readonly [number, number, number, number], extra?: MarcherDrawExtra): void
   /** Patches `velocityView` after overlay/banner/car/far passes so dynamic objects get zero TAA smearing and far towers get exact 3D reprojection. */
   patchVelocity(encoder: GPUCommandEncoder, to: Target, farDepth?: GPUTextureView | null): void
   /** Attaches external Wave 1-3 passes (`dynShadows`, `skyLut`) to `@group(3)` of Pass 2 deferred shading (zero per-frame allocs). */
@@ -1044,7 +1048,7 @@ export interface Marcher {
   readonly vis1View: GPUTextureView
   /** Whether the maps are used for shadows (they are, unless a check wants every shadow traced). */
   maps: boolean
-  /** What is straight ahead: how far (finest cells), of what, what colour. `plain` asks without the skips over empty air. */
+  /** What is straight ahead: how far (10 cm world cells), of what, what colour. `plain` asks without the skips over empty air. */
   pick(view: View, plain?: boolean): Promise<{ t: number; material: number; colour: number } | null>
   /** How many pixels wide a thing must be to be drawn as itself: 1 is every cell that can be seen, 2 is half as fine. */
   detail: number
@@ -1950,7 +1954,7 @@ fn neonFace(idx: u32) -> vec3f {
       ...times(hour(cloudy, white, [0.4, 0.26, 0.4]), 1 - 0.5 * overcast), sz / flat,
       ...times(hour(cloudy, white, [1.5, 0.66, 0.22]), 1 - 0.5 * overcast), (30 - 18 * low) * (1 - overcast),
       rain, rain, lightsNow(), roofed,
-    ], 36 + MAX_LEVELS * 32)
+    ], GLOBALS_LIGHT_SUN_F32)
     const s = (144 + MAX_LEVELS * 128 + 128) / 4
     const lit = mix(mix([0.8, 0.82, 0.85], [0.95, 0.72, 0.6], low), [0.6, 0.62, 0.66], Math.max(rain, cloud) * 0.8)
     f.set(mix([0.07, 0.065, 0.075], times(lit, 0.9), Math.min(1, day * 1.15)), s + 12)
@@ -1977,6 +1981,10 @@ fn neonFace(idx: u32) -> vec3f {
   const prevEyeRel: [number, number, number] = [0, 0, 0]
   const prevCam = { eye: prevEyeRel, forward: prevFwd, right: prevRight, up: prevUp, tanHalf: 1 }
   let prevAspect = 1
+
+  /** Fine-cell multiplier of the octree (`1 << world.options.fine`): `View.eye` and `starts[3]` stay in 10 cm world cells and are scaled once here for the march (#397). */
+  const fineScale = 1 << (world.options.fine ?? 0)
+  const marchView = (v: View): View => fineScale === 1 ? v : { ...v, eye: [v.eye[0] * fineScale, v.eye[1] * fineScale, v.eye[2] * fineScale] }
 
   const tell = (view: View, size: readonly [number, number], flags: number, time: number, starts?: readonly [number, number, number, number]) => {
     const anchor = view.eye.map((v) => Math.floor(v / SIDE) * SIDE)
@@ -2043,7 +2051,7 @@ fn neonFace(idx: u32) -> vec3f {
       for (let q = 0; q < 4; q++) f[at + 16 + q] = level.roofs[q] - anchor[1]
     })
     const s = (144 + MAX_LEVELS * 128 + 128) / 4
-    if (starts) f.set([starts[0], starts[1], starts[2], starts[3] - starts[0] * anchor[0] - starts[1] * anchor[1] - starts[2] * anchor[2]], s); else f.fill(0, s, s + 4)
+    if (starts) f.set([starts[0], starts[1], starts[2], starts[3] * fineScale - starts[0] * anchor[0] - starts[1] * anchor[1] - starts[2] * anchor[2]], s); else f.fill(0, s, s + 4)
     f.set([air.haze, air.clouds, screen.up, screen.moon], s + 4)
     // While the froxels fog the picture (froxel-fog.ts, over the march and the far model's depth both) the bank is
     // told as nothing: the far model reads its thickness (far.ts `shadeFar`), and the skyline past the handover was
@@ -2104,7 +2112,7 @@ fn neonFace(idx: u32) -> vec3f {
     pointRead.unmap()
     const v = b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24)
     const material = (v >>> 20) & 15
-    return material ? { t: (v & 0xfffff) / 8, material, colour: v >>> 24 } : null
+    return material ? { t: (v & 0xfffff) / (8 * fineScale), material, colour: v >>> 24 } : null
   }
   let picking: Promise<unknown> = Promise.resolve()
 
@@ -2235,7 +2243,8 @@ fn neonFace(idx: u32) -> vec3f {
       pass.draw(3)
       pass.end()
     },
-    tend(encoder, view, ready, most = SUN_TILES_A_FRAME, timing) {
+    tend(encoder, rawView, ready, most = SUN_TILES_A_FRAME, timing) {
+      const view = marchView(rawView)
       const useCompute = sunUpdater !== null && typeof encoder.beginComputePass === 'function'
       const anchor = tell(view, [1, 1], 0, 0), tiles = sunMaps.plan(view.eye, Math.min(useCompute ? MAX_SUN_TILES : SUN_TILES_A_FRAME, most), ready)
       if (!tiles.length) return 0
@@ -2327,7 +2336,8 @@ fn neonFace(idx: u32) -> vec3f {
       sunBind0 = makeSunBind0()
       return { compiled, ms: performance.now() - began }
     },
-    draw(encoder, to, view, flags, time, timing, only, starts, extra) {
+    draw(encoder, to, rawView, flags, time, timing, only, starts, extra) {
+      const view = marchView(rawView)
       // Ensure topBuffer matches any poolBuffer writes that arrived between frames or while paused (#330).
       world.flush()
       const isReadback = (flags & (PICK | COUNT)) !== 0
@@ -2367,7 +2377,7 @@ fn neonFace(idx: u32) -> vec3f {
       }
 
       // Async pre-warm underwater vis + shade pipelines when approaching sea level (< 12 m) so splashing in never stalls.
-      if (!isReadback && !wantUnder && view.eye[1] < 120) {
+      if (!isReadback && !wantUnder && rawView.eye[1] < 120) {
         warmVis(false, false, true)
         warmShade(false, false, wantNight, true, false, undefined, targetFormat, false, false, false)
       }
@@ -2509,7 +2519,7 @@ fn neonFace(idx: u32) -> vec3f {
       shadeExtraBuf[35] = extra?.skyExposure ?? DEFAULT_SKY_EXPOSURE
       shadeExtraBuf[36] = extra?.skyOvercast ?? 0
       shadeExtraBuf[37] = extra?.aerialStrength ?? 0
-      shadeExtraBuf[38] = extra?.camAltKm ?? Math.max(0.005, view.eye[1] * 0.0001)
+      shadeExtraBuf[38] = extra?.camAltKm ?? Math.max(0.005, rawView.eye[1] * 0.0001)
       shadeExtraBuf[39] = extra?.dayFade ?? day
       shadeExtraBuf[40] = anchor[0]
       shadeExtraBuf[41] = anchor[1]
@@ -2672,7 +2682,7 @@ fn neonFace(idx: u32) -> vec3f {
 
           // Pass 1.5c: Live Voxel-Native 3D Clipmap Radiance Cache GI + SVGF Denoiser.
           if (runGi && extGi && voxelizer) {
-            const lb = 36 + MAX_LEVELS * 32
+            const lb = GLOBALS_LIGHT_SUN_F32
             const hDay = day
             // Physically balanced sun-to-sky cache ratio: midday open-sky GI matches ~25% of direct sun
             // (Filament 25k/105k lx) so shaded canopies, street shadows, and windowed rooms stay lit without

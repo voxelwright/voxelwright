@@ -67,11 +67,14 @@ const SIDE = 64
 const watched = (p: Promise<Core>): Promise<Core> => { p.catch(() => {}); return p }
 let ready: Promise<Core> = watched(open<Core>(new URL('./core.wasm', import.meta.url).href))
 
-self.onmessage = async (e: MessageEvent<Ask>) => {
+/** Serializes incoming column asks in FIFO order so two concurrent `need()` calls never pin double the Bay packs in WASM linear memory (#544). */
+let queue: Promise<void> = Promise.resolve()
+
+async function handle(data: Ask): Promise<void> {
   // The core built again (#264, world.ts `recore`): what is asked for from here on is made by the new one.
-  const anew = (e.data as unknown as { core?: string }).core
+  const anew = (data as unknown as { core?: string }).core
   if (anew) { const prev = ready; ready = watched(open<Core>(anew)); void prev.then((c) => dropped(c), () => {}); return }
-  const ask = e.data, t0 = performance.now()
+  const ask = data, t0 = performance.now()
   try {
     const core = await ready
     const size = SIDE << ask.level
@@ -91,20 +94,44 @@ self.onmessage = async (e: MessageEvent<Ask>) => {
     const parts: Uint32Array[] = []
     let total = 0, refused = 0
     core.fine_cells(ask.bricks ? 1 : 0)
-    // The column's edits are told to the core once: it keeps them for every sector asked of it after.
-    const roomAt = core.edits_room(ask.edits.length)
-    wasmView(Int32Array, core.memory, roomAt, ask.edits.length).set(ask.edits)
+    // Check which sectors in `y0..y1` are touched by any edit before touching WASM edit scratch (#544):
+    // untouched vertical spans skip copying edits into `edits_room`, and `edits_room(0)` reclaims scratch on exit.
+    const touched = new Uint8Array(count)
+    let anyTouched = false
     for (let i = 0; i < count; i++) {
       const sy = ask.y0 + i
-      // Whether any edit reaches this sector: one that does not is what the rules alone make it.
-      let touched = false
-      for (let k = 0; k < ask.heights.length; k += 2) if (ask.heights[k + 1] * fineScale > sy * size && ask.heights[k] * fineScale < (sy + 1) * size) { touched = true; break }
-      if (!touched && sy > hi) continue
-      if (!touched && sy < lo) { sizes[i] = 1; parts.push(Uint32Array.of(EARTH)); total += 1; continue }
-      const n = finer ? core.make_finer(ask.sx, sy, ask.sz, finer) : core.make_sector(ask.sx, sy, ask.sz, lod)
-      sizes[i] = n
-      if (!finer) refused += core.fine_refused()
-      if (n) { const wordsAt = core.tree_words(); parts.push(wasmView(Uint32Array, core.memory, wordsAt, n).slice()); total += n }
+      for (let k = 0; k < ask.heights.length; k += 2) {
+        if (ask.heights[k + 1] * fineScale > sy * size && ask.heights[k] * fineScale < (sy + 1) * size) {
+          touched[i] = 1
+          anyTouched = true
+          break
+        }
+      }
+    }
+    const loadEdits = !finer && anyTouched && ask.edits.length > 0
+    if (loadEdits) {
+      // The column's edits are told to the core once: it keeps them for every sector asked of it after.
+      const roomAt = core.edits_room(ask.edits.length)
+      wasmView(Int32Array, core.memory, roomAt, ask.edits.length).set(ask.edits)
+    } else {
+      core.edits_room(0)
+    }
+    try {
+      for (let i = 0; i < count; i++) {
+        const sy = ask.y0 + i
+        if (!touched[i] && sy > hi) continue
+        if (!touched[i] && sy < lo) { sizes[i] = 1; parts.push(Uint32Array.of(EARTH)); total += 1; continue }
+        const n = finer ? core.make_finer(ask.sx, sy, ask.sz, finer) : core.make_sector(ask.sx, sy, ask.sz, lod)
+        sizes[i] = n
+        if (!finer) refused += core.fine_refused()
+        if (n) { const wordsAt = core.tree_words(); parts.push(wasmView(Uint32Array, core.memory, wordsAt, n).slice()); total += n }
+      }
+    } finally {
+      // Release edit scratch immediately so the next ask's Bay pack load reuses linear memory instead of growing it (#544).
+      // Swallow any secondary trap (e.g. if `make_sector` trapped inside `INSTANCE`) so the original error/stack stays intact.
+      if (loadEdits) {
+        try { core.edits_room(0) } catch {}
+      }
     }
     const words = new Uint32Array(total)
     let at = 0
@@ -117,4 +144,10 @@ self.onmessage = async (e: MessageEvent<Ask>) => {
     const answer: Answer = { id: ask.id, level: ask.level, sx: ask.sx, sz: ask.sz, y0: ask.y0, sizes, words, ms: performance.now() - t0, refused: 0, failed: String(failed), ...(stack ? { stack } : {}) }
     ;(self as unknown as Worker).postMessage(answer, [sizes.buffer, words.buffer])
   }
+}
+
+self.onmessage = (e: MessageEvent<Ask>) => {
+  const next = queue.then(() => handle(e.data))
+  queue = next.catch(() => {})
+  return next
 }

@@ -77,7 +77,7 @@ seconds and kilograms.
   | Ragdolls | `ragdoll.rs`, from `step_ragdolls` | fixed 240 Hz accumulator (`RAGDOLL_STEP = 1/240 s`); inter-ragdoll collisions and sleep checks every 4th substep (60 Hz) | Its own XPBD solver |
   | Projectiles | `ballistics.rs`, from `step_ballistics` | shared capped `world_dt`, substeps | Swept rays |
   | Eye-candy rubble | `engine/page/avbd-rubble.ts`, GPU | world time owed, stepped once 1/240 s is owed, at most 1/30 s; none while time is stopped | Penalty Jacobi, AVBD-inspired; never read back; a 64 x 64 floor tile per burst |
-  | What stands | `support.rs`, `SupportJob` | 50 000 ops per 60 Hz queue tick (`QUEUE_TICK = 1/60 s`) | Integer reach and load rule |
+  | What stands | `support.rs`, `SupportJob` (wired from `release_box_below` for blasts, fuses and crushes; small `<= 250 000`-cell impact boxes run synchronously only when non-overlapping with every queued `SupportJob`, never gated on `kept` cache warmth, and explicit `bodies_release` stays synchronous) | Per 60 Hz tick (`QUEUE_TICK = 1/60 s`) via fractional `support_owed` accumulator fed by `dt.min(STEP * FEW_STEPS)` (ceiling `6` desktop / `4` phone / `3` Bay slices per call, reset to `0` when idle): deferred column-major gather (`1` cold Bay sector per slice — `2` under queue pressure, capped at `1..2` / `<= 3` per call with no solve stacked after cold Bay work — or `6` desktop / `4` phone generic-city sectors; `24` fast sectors; skips `kept` eviction while later jobs are queued; repairs sectors overlapped by mid-gather `is_fill` mutations before `Gather -> Solve`) + bounding-box-pruned solve (`550 000` desktop town / `800 000` desktop Bay / `250 000` phone ops, `<= 2` Bay solve slices/call), volume-checked overlapping unstarted box merging up to `192×224×192` desktop / `80×112×80` phone keeping the wider `shove` radius and larger `max_bodies` with hard queue cap `8` desktop / `4` phone, `Ground::edit_gen` + bounded `recent_mutations` revalidation (covering middle-inserted edits and `forget_columns`/`world_regrow`) via `revalidate_loose` on solidity with live cell kind and forwarded `shove`/`max_bodies` (#259, #332) | Integer reach, load and topple rule (with below-hinge reachability re-check) |
 
   `solver.rs` holds only what the step keeps between steps: `ManifoldCache`, `ManifoldKey`, `WORLD_BODY_ID` and
   `DEFAULT_WARM_START_SCALE`. (The soft-step contact solver it once held was never called, and was deleted in
@@ -85,10 +85,20 @@ seconds and kilograms.
 - **Who owns what.** `Body::new` (and again `carve::rebuild_physics`) owns mass, centre of mass, inverse inertia
   in the body's own axes and contact points; `Body::turn_resist` turns it into the world frame each use.
   `support.rs` decides what falls; `Bodies::take` and `shatter` turn cells into bodies; `Bodies::rest` turns them
-  back into cells. `bodies/sleep.rs` owns who is held and who may sleep (#370): `holds` finds what holds each
-  body from a step's touches, `settle` puts down, sleeps (by island, from `recent_contacts` and joints) or lets
-  go as dust, `rouse`, `wake_in_aabb`, `lets_go`, `take_out` and `ground_came` are every wake, and
-  `asleep_unsupported` checks it.
+  back into cells (keeping an unsnapped pose when `squared` would bury cells into solid ground or cost a stiff
+  body its support), and asks `sitting` of every big body what holds it up (#420): a stopped piece with nothing
+  under it is wrong whatever it is made of. What it is made of decides only whether it is stiff: under half
+  masonry by its cells (`mostly_masonry`, all masonry together; `Body::stuff` is the commonest single stuff and
+  decides how the body breaks and pours), `stiff_stays_whole` runs first before Voronoi partitioning and keeps
+  it whole when vertical support (ground or a grounded resting loose body) — plus non-pinched leaning wall
+  contacts when tilted — covers its middle; otherwise it is taken as chunks like masonry. What cannot be a body
+  again is laid as rubble (`spilt`, `lay_spilt`, counted as 1 active queue job in `busy`), deflecting clear of
+  active cars/bodies and climbing or searching outward around newer builds.
+  `bodies/sleep.rs` owns who is held and who may sleep (#370, #477): `holds` finds what holds each
+  body from a step's touches, `settle` puts down, sleeps (by island, from `recent_contacts` and joints, requiring
+  unilateral ropes to be taut and plumb/bracketing) or lets go as dust, `rouse`, `wake_in_aabb`, `wake_in_water`,
+  `lets_go`, `take_out` and `ground_came` are every wake, and `asleep_unsupported` checks it transitively with cycle
+  detection.
   Budgets: `max_bodies` by tier (`set_budget`), `DEBRIS` (by tier in `debris_small_limit`), `MOST`,
   `CRASH_LUMPS`, `WHOLE`, `OLD`.
 - **Who is believed.** In a shared world `engine/world.mjs` runs the one core everyone sees; pages apply its
@@ -193,23 +203,27 @@ seconds and kilograms.
     debris; projectiles, which march swept rays and spheres (`dda_ray_ex`, `swept_sphere_dda`). *Check:* speed × `STEP` against the thinnest wall it can meet.
 
 12. **Nothing sleeps without support, anything that loses its support wakes, and one file decides both.** Box2D:
-    "Sleeping must be done per island, not per body." `bodies/sleep.rs` owns it (#370). A body is held by the
-    world under it, a held body under it, or a joint at rest; what holds it is found afresh from each step's
+    "Sleeping must be done per island, not per body." `bodies/sleep.rs` owns it (#370, #477). A body is held by the
+    world under it, a held body under it, or a joint at rest (a unilateral rope only when taut and hung plumb, or
+    several taut upward ropes bracketing the centre of mass); what holds it is found afresh from each step's
     touches (`holds`), never carried over, and `settle` sleeps an island only when every member is held and
     quiet. A loose piece is put down as cells only where it lies on the world and neither on nor against anything
-    that may move off (`lies`), so never on a car, a crate, a raft or a ghost, nor leaning on one from the side. *Broken:* each of these was a body asleep in the
+    that may move off (`lies`, walking `on`/`beside` transitively with an unbounded reusable scratch queue and O(1) stamp table),
+    so never on a car, a crate, a raft or a ghost, nor leaning on or propped through loose pieces onto one. *Broken:* each of these was a body asleep in the
     air or cells hung where a roof had been, and patching them one path at a time (#354) closed one case and
     opened the next: a counter filled while something was under a body (`still`, `quiet`, `apart`) is stale the
     step after it goes. *Spot:* a new `.asleep =` write, a removal from `self.list`, or a rest rule outside
     `sleep.rs` (wake with `rouse`, remove with `take_out`); a new way of standing on something (a foot, a hover)
     that `holds` does not read; a path that edits world cells without `change` or `wake_in_aabb` over the box; a
+    water flood path that changes water without `wake_in_water`; a
     body pulled out of the solver (`take_held`) or moved with `rouse` alone and no `lets_go`; a kept place that
     `recentre_on` does not move.
     *Does not apply:* a living thing that flies and is in the air (`Live::holds_itself_up`), which sleeps where
-    it hangs. Nothing afloat sleeps. *Check:* `Bodies::asleep_unsupported` reads 0 (every test in
+    it hangs. Nothing afloat sleeps (including on a slack or horizontal mooring rope). *Check:* `Bodies::asleep_unsupported` reads 0 (every test in
     `bodies/contacts.rs` and `bodies/sleeping.rs` asks after its steps, and the soaks file it as the
-    `asleep_unsupported` anomaly, which fails them: `engine/test/soak-faults.mjs`). It looks at where sleepers are
-    and shares nothing with the rule; what it cannot tell of it counts apart (`unjudged`).
+    `asleep_unsupported` anomaly, which fails them: `engine/test/soak-faults.mjs`). It looks transitively at where
+    sleepers are (with cycle detection, underside-only world support, and slack/free-joint checks) and shares nothing
+    with `Hold`; what it genuinely cannot tell of (evicted Bay tiles, vertical/limited hinges) it counts apart (`unjudged`).
 
 13. **Solvers that share bodies must not fight.** Contacts, then joints, then integration, then the joints' own
     position pass: a joint can pull a body into the world after contacts were solved, and nothing pushes back
@@ -235,8 +249,7 @@ seconds and kilograms.
 
 16. **Every debris path has a budget, a lifetime and a way out.** `max_bodies` by tier, `DEBRIS` small ones by tier,
     `CRASH_LUMPS` per crush, `WHOLE` below which nothing breaks, `OLD` after which a body is put down,
-    `rest_budget` per 60 Hz queue slice, `retire_oldest_debris_but` (never a sleeper, #424, nor a body the same call or cut made: past a phone's cap
-    `take` retired the piece it had just made, #332). *Broken:* a new path that skips the budget owner wins on a
+    `rest_budget` per 60 Hz queue slice, `retire_oldest_debris_for` (retiring eligible sleeping loose debris cleanly via `pick_retire_debris`/`take_out_retired_sleeper` without waking parked cars below, #477, and never a body the same call or cut made: past a phone's cap `take` retired the piece it had just made, #332). *Broken:* a new path that skips the budget owner wins on a
     desktop and kills the phone tab (#255). *Spot:* `self.list.push` outside `take`, `shatter`, carve and
     spawn. *Does not apply:* living things, which do not spend the debris budget.
 

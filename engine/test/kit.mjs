@@ -73,8 +73,13 @@ export const CORE_TIMING_TESTS = new Set([
   'ballistics::tests::benchmark_100_bullets_plus_1_occluded_blast_under_0_5ms',
   'beams::tests::benchmark_16_simultaneous_multi_bounce_beams_under_300us',
   'bodies::carve::tests::carve_and_cca_split_32x32x32_completes_under_2ms',
+  'bodies::living::handling_307_tests::box18_edited_sectors_phone_tier_no_kept_thrash',
+  'bodies::sleeping::detector_scales_linearly_on_midair_clusters_and_hinged_door_piles',
+  'bodies::tests::blast_release_slices_fresh_sectors_without_stall_and_finishes_within_200ms',
+  'bodies::tests::buried_spilt_rubble_inside_massive_concrete_block_stays_under_5ms',
   'bodies::tests::car_crash_step_time_stays_within_60fps_budget',
   'bodies::tests::masonry_that_stops_askew_lies_as_a_heap',
+  'bodies::tests::sf_like_bay_barrage_profile_and_worst_step',
   'bodies::tests::systemic_timesliced_support_job_no_stall',
   'broadphase::tests::broadphase_1000_bodies_query_pairs_under_1ms',
   'eqs::tests::find_cover_picks_behind_concrete_wall_and_is_fast',
@@ -179,7 +184,11 @@ export function performanceCpuList() {
 // Ephemeral Playwright profiles live in `/tmp` and are deleted on browser close, so writing Chromium's GPU shader
 // persistent cache to disk gives zero reuse while exposing Linux/SteamOS tmpfs `usrquota` (`EDQUOT` -> SQLite
 // `SQLITE_IOERR_WRITE` -> `gpu_persistent_cache.cc` `ImmediateCrash` SIGTRAP killing the GPU process, #255).
-const linuxVulkan = ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan', '--disable-vulkan-surface']
+// Do not pass `--disable-vulkan-surface`: on Linux headless Chromium with Ozone Vulkan (both Mesa ANV and Mesa RADV),
+// hardware WebGPU runs offscreen without it (even with DISPLAY/WAYLAND_DISPLAY unset), whereas disabling the Vulkan
+// surface breaks Dawn/Skia SharedImage readback for `ctx2d.drawImage(canvas)`, `createImageBitmap(canvas)`, and raw
+// `page.screenshot()` (#319, #431).
+const linuxVulkan = ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan']
 const chromeExe = process.env.CHROME_EXECUTABLE_PATH ? { executablePath: process.env.CHROME_EXECUTABLE_PATH }
   : process.env.CHROME_CHANNEL ? { channel: process.env.CHROME_CHANNEL }
     : process.platform === 'linux' ? { channel: 'chromium' } : { channel: 'chrome' }

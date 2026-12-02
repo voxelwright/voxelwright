@@ -52,6 +52,12 @@ fn bump_gen() {
     PACK_GEN.set(if next == 0 { 1 } else { next });
 }
 
+/// Monotonic Bay pack / overlay generation counter (`PACK_GEN`), bumped whenever packs or overlays change (#307).
+#[inline]
+pub(crate) fn pack_gen() -> u32 {
+    PACK_GEN.get()
+}
+
 #[derive(Clone, Copy)]
 struct SolidEntry {
     x: i32,
@@ -744,6 +750,73 @@ struct Building {
     high: [i32; 2],
 }
 
+/// Compact CSR spatial patch index: two flat allocations (`offsets` + `data`) instead of `pw*pw` separate `Vec`s,
+/// avoiding thousands of small heap allocations per Bay pack load/drop on `wasm32` (#544).
+#[derive(Default)]
+struct PatchIndex {
+    offsets: Vec<u32>,
+    data: Vec<u32>,
+}
+
+impl PatchIndex {
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.data.is_empty()
+    }
+
+    #[inline]
+    fn get(&self, patch: usize) -> &[u32] {
+        if patch.checked_add(1).is_none_or(|n| n >= self.offsets.len()) {
+            return &[];
+        }
+        let a = self.offsets[patch] as usize;
+        let b = self.offsets[patch + 1] as usize;
+        &self.data[a..b]
+    }
+
+    #[inline]
+    fn heap_bytes(&self) -> usize {
+        self.offsets.capacity() * 4 + self.data.capacity() * 4
+    }
+
+    fn build<F>(cells: usize, mut visit: F) -> Self
+    where
+        F: FnMut(&mut dyn FnMut(usize, u32)),
+    {
+        if cells == 0 {
+            return Self::default();
+        }
+        let mut offsets = vec![0u32; cells + 1];
+        let mut total = 0u32;
+        visit(&mut |patch, _| {
+            if patch < cells {
+                if let Some(next_total) = total.checked_add(1) {
+                    offsets[patch + 1] = offsets[patch + 1].saturating_add(1);
+                    total = next_total;
+                }
+            }
+        });
+        if total == 0 {
+            return Self::default();
+        }
+        for i in 1..=cells {
+            offsets[i] = offsets[i].saturating_add(offsets[i - 1]);
+        }
+        let mut data = vec![0u32; total as usize];
+        let mut cursor = offsets[..cells].to_vec();
+        visit(&mut |patch, val| {
+            if patch < cells {
+                let at = cursor[patch] as usize;
+                if at < data.len() {
+                    data[at] = val;
+                    cursor[patch] = cursor[patch].saturating_add(1);
+                }
+            }
+        });
+        Self { offsets, data }
+    }
+}
+
 struct Pack {
     /// The ground: a sample every `gstep` cells, `gw` a side, the first at (`gx0`, `gz0`).
     gstep: i32,
@@ -770,10 +843,10 @@ struct Pack {
     edge_len: Vec<f32>,
     /// Trunks: x, z, the crown's top, how thick.
     trunks: Vec<[i32; 4]>,
-    near: Vec<Vec<u32>>,
-    stems: Vec<Vec<u32>>,
+    near: PatchIndex,
+    stems: PatchIndex,
     fixtures: Vec<[i32; 8]>,
-    fixtures_near: Vec<Vec<usize>>,
+    fixtures_near: PatchIndex,
     skybridges: Vec<Skybridge>,
     pw: i32,
     /// The lowest ground and the highest thing in each patch of 6.4 m.
@@ -831,8 +904,19 @@ pub fn room(bytes: usize) -> *mut u8 {
 
 /// Takes the pack in the room. Returns how many packs are held, or -1 where the bytes are not a pack (nothing changes).
 pub fn load() -> i32 {
-    let bytes = ROOM.with_borrow_mut(std::mem::take);
-    let Some(pack) = read(&bytes) else { return -1 };
+    let mut bytes = ROOM.with_borrow_mut(std::mem::take);
+    let pack = read(&bytes);
+    // Keep up to 2 MiB of reusable staging capacity in ROOM to prevent per-tile dlmalloc churn (#541);
+    // oversized buffers are dropped immediately.
+    if bytes.capacity() <= 2 << 20 {
+        bytes.clear();
+        ROOM.with_borrow_mut(|r| {
+            if r.capacity() < bytes.capacity() {
+                *r = bytes;
+            }
+        });
+    }
+    let Some(pack) = pack else { return -1 };
     let held = PACKS.with_borrow_mut(|p| {
         // Replace any existing pack covering the exact same `(gx0, gz0, gstep)` so overlapping fetches can never duplicate it (#255).
         p.retain(|q| (q.gx0, q.gz0, q.gstep) != (pack.gx0, pack.gz0, pack.gstep));
@@ -874,15 +958,36 @@ pub fn packs_mem() -> (usize, usize) {
                 + p.verts.capacity() * 12
                 + p.edge_len.capacity() * 4
                 + p.trunks.capacity() * 16
-                + p.near.iter().map(|v| v.capacity() * 4 + 24).sum::<usize>()
-                + p.stems.iter().map(|v| v.capacity() * 4 + 24).sum::<usize>()
+                + p.near.heap_bytes()
+                + p.stems.heap_bytes()
                 + p.fixtures.capacity() * 32
-                + p.fixtures_near.iter().map(|v| v.capacity() * std::mem::size_of::<usize>() + 24).sum::<usize>()
+                + p.fixtures_near.heap_bytes()
                 + p.lows.capacity() * 2
                 + p.highs.capacity() * 2;
         }
         (packs.len(), bytes)
     })
+}
+
+/// Approximate heap footprint of non-pack Bay state (`ROOM`, `MARKS`, `KERBS`, `HEROES`, `SECTOR_COLS`, caches, #541).
+pub fn extra_mem_bytes() -> usize {
+    let room = ROOM.with_borrow(|r| r.capacity());
+    let heroes = HEROES.with_borrow(|h| h.capacity() * std::mem::size_of::<Hero>());
+    let marks = MARKS.with_borrow(|m| m.covers.capacity() * 16);
+    let kerbs = KERBS.with_borrow(|k| {
+        k.verts.capacity() * 8
+            + k.polys.capacity() * 8
+            + k.bucket_offsets.capacity() * 4
+            + k.bucket_segs.capacity() * 4
+    });
+    let sector_cols = SECTOR_COLS.with_borrow(|sc| {
+        sc.cols.capacity() * std::mem::size_of::<OwnedColumn>()
+            + sc.kerbs.capacity() * std::mem::size_of::<KerbEval>()
+            + sc.bridges.capacity() * std::mem::size_of::<BridgeSegEval>()
+            + sc.piers.capacity() * std::mem::size_of::<BridgePier>()
+    });
+    let caches = 2048 * std::mem::size_of::<SolidEntry>() + 1024 * std::mem::size_of::<FootingEntry>();
+    room + heroes + marks + kerbs + sector_cols + caches
 }
 
 /// Makes the world the Bay's before any pack has come: packs come and go as the eye moves (the page's bay.ts),
@@ -1050,35 +1155,56 @@ fn read(b: &[u8]) -> Option<Pack> {
             }
         }
     }
-    let mut p = Pack { gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, buildings, verts, edge_len, trunks, near: Vec::new(), stems: Vec::new(), fixtures, fixtures_near: Vec::new(), skybridges: Vec::new(), pw: 0, lows: Vec::new(), highs: Vec::new(), bw: 0 };
+    let mut p = Pack { gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, buildings, verts, edge_len, trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), pw: 0, lows: Vec::new(), highs: Vec::new(), bw: 0 };
     despike_roofs(&mut p.top, &p.class, tw, p.tstep);
     clean_canopy(&mut p);
     repair_building_roofs(&mut p);
-    // Which buildings and trunks reach into each patch.
+    // Which buildings and trunks reach into each patch (flat CSR to prevent small-Vec heap fragmentation on wasm32, #544).
     p.pw = (wide >> PATCH) + 1;
-    p.near = vec![Vec::new(); (p.pw * p.pw) as usize];
-    p.stems = vec![Vec::new(); (p.pw * p.pw) as usize];
+    let pcells = (p.pw * p.pw) as usize;
     let patch = |v: i32, o: i32, pw: i32| ((v - o) >> PATCH).clamp(0, pw - 1);
-    for (i, b) in p.buildings.iter().enumerate() {
-        for pz in patch(b.low[1] - OUT, p.gz0, p.pw)..=patch(b.high[1] + OUT, p.gz0, p.pw) {
-            for px in patch(b.low[0] - OUT, p.gx0, p.pw)..=patch(b.high[0] + OUT, p.gx0, p.pw) {
-                p.near[(pz * p.pw + px) as usize].push(i as u32);
+    p.near = if p.buildings.is_empty() {
+        PatchIndex::default()
+    } else {
+        PatchIndex::build(pcells, |push| {
+            for (i, b) in p.buildings.iter().enumerate() {
+                for pz in patch(b.low[1] - OUT, p.gz0, p.pw)..=patch(b.high[1] + OUT, p.gz0, p.pw) {
+                    for px in patch(b.low[0] - OUT, p.gx0, p.pw)..=patch(b.high[0] + OUT, p.gx0, p.pw) {
+                        push((pz * p.pw + px) as usize, i as u32);
+                    }
+                }
             }
-        }
-    }
-    for (i, t) in p.trunks.iter().enumerate() {
-        // Never plant a tree trunk directly inside an asphalt carriageway, nor keep skinny poles (>7.5 m tall with
-        // measured crown radius <= 1.2 m) that lidar misclassified as tall green needles.
-        let measured = t[3] >> 8;
-        if p.tstep > 0 && (p.surface(t[0], t[1]).0 & 7 == ROAD || (measured > 0 && measured <= 12 && t[2] - p.ground(t[0], t[1]) > 75)) {
-            continue;
-        }
-        for pz in patch(t[1] - REACH, p.gz0, p.pw)..=patch(t[1] + REACH, p.gz0, p.pw) {
-            for px in patch(t[0] - REACH, p.gx0, p.pw)..=patch(t[0] + REACH, p.gx0, p.pw) {
-                p.stems[(pz * p.pw + px) as usize].push(i as u32);
+        })
+    };
+    let valid_trunks: Vec<u32> = p
+        .trunks
+        .iter()
+        .enumerate()
+        .filter_map(|(i, t)| {
+            // Never plant a tree trunk directly inside an asphalt carriageway, nor keep skinny poles (>7.5 m tall with
+            // measured crown radius <= 1.2 m) that lidar misclassified as tall green needles.
+            let measured = t[3] >> 8;
+            if p.tstep > 0 && (p.surface(t[0], t[1]).0 & 7 == ROAD || (measured > 0 && measured <= 12 && t[2] - p.ground(t[0], t[1]) > 75)) {
+                None
+            } else {
+                Some(i as u32)
             }
-        }
-    }
+        })
+        .collect();
+    p.stems = if valid_trunks.is_empty() {
+        PatchIndex::default()
+    } else {
+        PatchIndex::build(pcells, |push| {
+            for &i in &valid_trunks {
+                let t = p.trunks[i as usize];
+                for pz in patch(t[1] - REACH, p.gz0, p.pw)..=patch(t[1] + REACH, p.gz0, p.pw) {
+                    for px in patch(t[0] - REACH, p.gx0, p.pw)..=patch(t[0] + REACH, p.gx0, p.pw) {
+                        push((pz * p.pw + px) as usize, i);
+                    }
+                }
+            }
+        })
+    };
     // The lowest ground and the highest thing in each patch of 6.4 m, for knowing which sectors are worth making.
     p.bw = (wide >> BLOCK) + 1;
     p.lows = vec![i16::MAX; (p.bw * p.bw) as usize];
@@ -1126,16 +1252,26 @@ fn read(b: &[u8]) -> Option<Pack> {
         if p.tstep > 0 {
             p.clean_road_fixtures();
         }
-        p.fixtures_near = vec![Vec::new(); (p.pw * p.pw) as usize];
-        for (i, r) in p.fixtures.iter().enumerate() {
+        p.fixtures_near = if p.fixtures.is_empty() {
+            PatchIndex::default()
+        } else {
+            PatchIndex::build(pcells, |push| {
+                for (i, r) in p.fixtures.iter().enumerate() {
+                    let pad = (r[6] + 9) / 10 + 2;
+                    let lo = [r[0].min(r[3]) - pad, r[2].min(r[5]) - pad];
+                    let hi = [r[0].max(r[3]) + pad, r[2].max(r[5]) + pad];
+                    for z in patch(lo[1], p.gz0, p.pw)..=patch(hi[1], p.gz0, p.pw) {
+                        for x in patch(lo[0], p.gx0, p.pw)..=patch(hi[0], p.gx0, p.pw) {
+                            push((z * p.pw + x) as usize, i as u32);
+                        }
+                    }
+                }
+            })
+        };
+        for r in &p.fixtures {
             let pad = (r[6] + 9) / 10 + 2;
             let lo = [r[0].min(r[3])-pad, r[2].min(r[5])-pad];
             let hi = [r[0].max(r[3])+pad, r[2].max(r[5])+pad];
-            for z in patch(lo[1], p.gz0, p.pw)..=patch(hi[1], p.gz0, p.pw) {
-                for x in patch(lo[0], p.gx0, p.pw)..=patch(hi[0], p.gx0, p.pw) {
-                    p.fixtures_near[(z*p.pw+x) as usize].push(i);
-                }
-            }
             let clamp = |v:i32, origin:i32| ((v-origin)>>BLOCK).clamp(0,p.bw-1);
             for z in clamp(lo[1],p.gz0)..=clamp(hi[1],p.gz0) {
                 for x in clamp(lo[0],p.gx0)..=clamp(hi[0],p.gx0) {
@@ -2472,7 +2608,7 @@ impl Pack {
             return false;
         }
         let patch = (((z - self.gz0) >> PATCH).clamp(0, self.pw - 1) * self.pw + ((x - self.gx0) >> PATCH).clamp(0, self.pw - 1)) as usize;
-        !self.near[patch].iter().any(|&i| self.point_inside(&self.buildings[i as usize], x, z))
+        !self.near.get(patch).iter().any(|&i| self.point_inside(&self.buildings[i as usize], x, z))
     }
 
     /// Lidar classification can change between sample centres as the top and ground slope past each other.
@@ -2864,7 +3000,7 @@ impl Pack {
     fn building_idx(&self, x: i32, z: i32) -> Option<(usize, Probe)> {
         let patch = (((z - self.gz0) >> PATCH).clamp(0, self.pw - 1) * self.pw + ((x - self.gx0) >> PATCH).clamp(0, self.pw - 1)) as usize;
         let mut best: Option<(usize, Probe)> = None;
-        for &i in &self.near[patch] {
+        for &i in self.near.get(patch) {
             let bi = i as usize;
             let b = &self.buildings[bi];
             if x < b.low[0] - OUT || z < b.low[1] - OUT || x > b.high[0] + OUT || z > b.high[1] + OUT {
@@ -2909,7 +3045,7 @@ impl Pack {
     /// Returns the building containing `(x, z)` and its full `Probe`, skipping edge distance calculations on non-containing buildings.
     fn building_inside(&self, x: i32, z: i32) -> Option<(usize, Probe)> {
         let patch = (((z - self.gz0) >> PATCH).clamp(0, self.pw - 1) * self.pw + ((x - self.gx0) >> PATCH).clamp(0, self.pw - 1)) as usize;
-        for &i in &self.near[patch] {
+        for &i in self.near.get(patch) {
             let bi = i as usize;
             let b = &self.buildings[bi];
             if self.point_inside(b, x, z) {
@@ -2967,8 +3103,8 @@ impl Pack {
         if size > 4 || self.fixtures_near.is_empty() { return spans; }
         let px = ((x-self.gx0)>>PATCH).clamp(0,self.pw-1);
         let pz = ((z-self.gz0)>>PATCH).clamp(0,self.pw-1);
-        for &i in &self.fixtures_near[(pz*self.pw+px) as usize] {
-            let r = self.fixtures[i];
+        for &i in self.fixtures_near.get((pz * self.pw + px) as usize) {
+            let r = self.fixtures[i as usize];
             let (dx,dz) = ((r[3]-r[0]) as f32,(r[5]-r[2]) as f32);
             let middle = if size == 1 { 0.5 } else { 0.0 };
             let (ux,uz) = ((x-r[0]) as f32 + middle,(z-r[2]) as f32 + middle);
@@ -3014,7 +3150,7 @@ impl Pack {
     fn trunk(&self, x: i32, z: i32) -> Option<(f32, [i32; 4])> {
         let patch = (((z - self.gz0) >> PATCH).clamp(0, self.pw - 1) * self.pw + ((x - self.gx0) >> PATCH).clamp(0, self.pw - 1)) as usize;
         let far = |t: &[i32; 4]| (x - t[0]) * (x - t[0]) + (z - t[1]) * (z - t[1]);
-        self.stems[patch].iter().map(|&i| self.trunks[i as usize]).min_by_key(far).filter(|t| far(t) <= REACH * REACH).map(|t| ((far(&t) as f32).sqrt(), t))
+        self.stems.get(patch).iter().map(|&i| self.trunks[i as usize]).min_by_key(far).filter(|t| far(t) <= REACH * REACH).map(|t| ((far(&t) as f32).sqrt(), t))
     }
 
     /// Whether `(x, z)` lies inside a surveyed building footprint or within `clear` cells of its exterior wall.
@@ -3905,8 +4041,8 @@ fn fast_solid_check(packs: &[Pack], x: i32, y: i32, z: i32) -> Option<bool> {
     if !p.fixtures_near.is_empty() {
         let px = ((x - p.gx0) >> PATCH).clamp(0, p.pw - 1);
         let pz = ((z - p.gz0) >> PATCH).clamp(0, p.pw - 1);
-        for &fi in &p.fixtures_near[(pz * p.pw + px) as usize] {
-            let r = p.fixtures[fi];
+        for &fi in p.fixtures_near.get((pz * p.pw + px) as usize) {
+            let r = p.fixtures[fi as usize];
             if r[1].max(r[4]) + 4 >= y {
                 return None;
             }
@@ -6499,8 +6635,8 @@ pub fn make(s: &mut Scratch) {
     let z_max = ((s.low[2] + side - 1) << k) + size / 2;
     let least = least_step(size);
     let low_y = s.low[1] << k;
-    let fine_l0 = s.finer && k == 0;
-    let fine_cables = s.finer && k <= 2;
+    let fine_l0 = s.finer && s.fine_detail && k == 0;
+    let fine_cables = s.finer && s.fine_detail && k <= 2;
     // Never rasterize thin cables into coarse solid voxels (at L1/L2 they use fine blocks when `s.finer`, or are omitted).
     let skip_cables = fine_cables || k > 0;
 
@@ -7205,7 +7341,7 @@ mod tests {
 
         let pack = read(&bytes).expect("valid pack");
         // Road trunk was not added to stems.
-        assert!(pack.stems.iter().all(|s| s.is_empty()), "road trunk should be skipped");
+        assert!(pack.stems.is_empty(), "road trunk should be skipped");
         // Stop sign moved off ROAD onto PAVEMENT (x >= 160).
         assert_eq!(pack.fixtures.len(), 2);
         assert!(pack.fixtures[0][0] >= 160 && pack.surface(pack.fixtures[0][0], pack.fixtures[0][2]).0 & 7 == PAVEMENT);
@@ -8178,6 +8314,89 @@ mod tests {
         clear();
     }
 
+    /// With `fine_cells(1)` enabled, `world_kind` on an unedited sloped Bay cell must not flip from air (`kind_single`)
+    /// to a padded `FINE` surface cell once an unrelated edit enters the same 64³ sector (#431), while user `Edit::Fine`
+    /// runs in `Ground` and visual `make_sector` grade/kerb bevels both continue to work.
+    #[test]
+    fn ground_kind_matches_kind_single_with_finer_and_edits() {
+        use crate::kinds::{FINE, WOOD};
+        let mut bytes = pack();
+        // Slope the pack's ground grid along x so `road_top4` produces fractional quarter-cell pads above `c.g`.
+        for j in 0..65usize {
+            for i in 0..65usize {
+                let h = 100i16 + (i as i16) * 2;
+                let off = 64 + (j * 65 + i) * 2;
+                bytes[off..off + 2].copy_from_slice(&h.to_le_bytes());
+            }
+        }
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), room(bytes.len()), bytes.len()); }
+        crate::world_forget();
+        assert_eq!(load(), 1);
+
+        // Find a cell in sector (1, 1, 1) (64..128) where visual `make` pads `FINE` into an air cell above `kind_single`.
+        let mut s = Scratch::new();
+        s.finer = true;
+        s.start(1, 1, 1, 0);
+        make(&mut s);
+        let mut probe = None;
+        'find: for z in 70..95i32 {
+            for x in 70..120i32 {
+                let y = ground(x, z) + 1;
+                if !(64..128).contains(&y) { continue; }
+                let visual = s.cells[at((x - 64) as usize, (y - 64) as usize, (z - 64) as usize)];
+                if visual & FINE != 0 && kind_single(x, y, z) == 0 {
+                    probe = Some((x, y, z));
+                    break 'find;
+                }
+            }
+        }
+        let (px, py, pz) = probe.expect("sloped Bay pack should have a visual FINE grade cell above kind_single");
+        assert_eq!(crate::world_kind(px, py, pz), 0, "before any edit, world_kind matches kind_single");
+        // Enable `fine_cells(1)` after `Ground` exists (matching `world.onFine()` when a grain-4 thing is made).
+        crate::fine_cells(1);
+
+        // Lay and remove an edit in the same 64³ sector (away from probe), then query the edited column so `Ground::keep`
+        // materializes sector (1, 1, 1) into `Ground::kept`.
+        let ex = 66;
+        let ez = 66;
+        let ey = ground(ex, ez) + 2;
+        let lay_words = [1, 1, ex, ex + 2, ey, ez, kind(WOOD, OWN) as i32];
+        unsafe { std::ptr::copy_nonoverlapping(lay_words.as_ptr(), crate::edits_room(lay_words.len()), lay_words.len()); }
+        crate::world_edit(-1);
+        let clear_words = [1, 1, ex, ex + 2, ey, ez, 0];
+        unsafe { std::ptr::copy_nonoverlapping(clear_words.as_ptr(), crate::edits_room(clear_words.len()), clear_words.len()); }
+        crate::world_edit(-1);
+        assert_eq!(crate::world_kind(ex, ey, ez), 0, "querying the edited column materializes sector (1,1,1) in Ground::kept");
+
+        assert_eq!(
+            crate::world_kind(px, py, pz),
+            0,
+            "after Ground::keep runs on the sector with fine_cells(1), unedited cell ({px},{py},{pz}) must still match kind_single (0)"
+        );
+
+        // User `Edit::Fine` (tag 3, grain 4) still applies in `Ground` and is readable via `world_kind`, without perturbing probe.
+        let fx = 68;
+        let fz = 68;
+        let fy = ground(fx, fz) + 2;
+        let fine_words = [3, 1, fx * 4, fx * 4 + 4, fy * 4, fz * 4, kind(WOOD, OWN) as i32];
+        unsafe { std::ptr::copy_nonoverlapping(fine_words.as_ptr(), crate::edits_room(fine_words.len()), fine_words.len()); }
+        crate::world_edit(-1);
+        assert_eq!(
+            material(crate::world_kind(fx, fy, fz) as Kind),
+            WOOD,
+            "user Edit::Fine must still be visible in world_kind"
+        );
+        assert_eq!(
+            crate::world_kind(px, py, pz),
+            0,
+            "after Edit::Fine in the same sector, unedited cell ({px},{py},{pz}) must remain air"
+        );
+
+        crate::fine_cells(0);
+        crate::world_forget();
+        clear();
+    }
+
     #[test]
     fn kerbs_reject_bad_bytes() {
         assert_eq!(take_kerbs(&[(false, vec![[0, 0], [50, 0]])]), 1);
@@ -9109,5 +9328,27 @@ mod header_limits {
             let bytes: Vec<_> = words.into_iter().flat_map(i32::to_le_bytes).collect();
             assert!(read(&bytes).is_none());
         }
+    }
+
+    #[test]
+    fn patch_index_empty_is_zero_bytes_and_populated_matches() {
+        let empty = PatchIndex::build(97_969, |_| {});
+        assert!(empty.is_empty());
+        assert_eq!(empty.heap_bytes(), 0);
+        assert!(empty.get(0).is_empty());
+        assert!(empty.get(97_968).is_empty());
+
+        let populated = PatchIndex::build(16, |push| {
+            push(2, 10);
+            push(2, 20);
+            push(7, 42);
+            push(15, 99);
+        });
+        assert!(!populated.is_empty());
+        assert_eq!(populated.get(0), &[]);
+        assert_eq!(populated.get(2), &[10, 20]);
+        assert_eq!(populated.get(7), &[42]);
+        assert_eq!(populated.get(15), &[99]);
+        assert_eq!(populated.get(16), &[]);
     }
 }

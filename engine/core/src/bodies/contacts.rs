@@ -519,24 +519,25 @@ fn a_pair_keeps_its_pushes_when_another_body_is_taken_away() {
 }
 
 /// The oldest loose body, put out to make room (`retire_oldest_debris`), wakes what sleeps with it: a crate that
-/// lay on it comes down. It was left asleep in the air. (A sleeper is not put out at all, #424 review: here the lower
-/// is stirred awake first, as a knock to it alone does, and the upper sleeps on until the step.)
+/// lay on it comes down. It was left asleep in the air. (`under` is loose on a persistent pad while `upper` is a
+/// persistent crate, so `under` is protected while asleep under `upper`; stirred awake, retiring `under` wakes `upper`.)
 #[test]
 fn what_lay_on_a_body_that_is_put_out_wakes() {
     let mut bodies = Bodies::new();
     level(&mut bodies);
-    let under = body(&mut bodies, [8, 4, 8], STEEL, [X, ROAD, Z]);
-    let upper = body(&mut bodies, [6, 4, 6], STEEL, [X + 1, ROAD + 4, Z + 1]);
-    for id in [under, upper] {
+    let pad = body(&mut bodies, [12, 4, 12], STEEL, [X - 2, ROAD, Z - 2]);
+    let under = body(&mut bodies, [8, 4, 8], STEEL, [X, ROAD + 4, Z]);
+    let upper = body(&mut bodies, [6, 4, 6], STEEL, [X + 1, ROAD + 8, Z + 1]);
+    for id in [pad, upper] {
         of(&mut bodies, id).persist_sleep = true;
     }
     steps(&mut bodies, 360);
-    assert!(the(&bodies, under).asleep && the(&bodies, upper).asleep, "the two sleep, one on the other");
-    assert!(!bodies.retire_oldest_debris(), "neither is put out while they sleep");
+    assert!(the(&bodies, pad).asleep && the(&bodies, under).asleep && the(&bodies, upper).asleep, "the stack sleeps");
+    assert!(!bodies.retire_oldest_debris(), "loose body supporting a persistent sleeper is not retired while asleep");
     of(&mut bodies, under).rouse();
     assert!(the(&bodies, upper).asleep);
     assert!(bodies.retire_oldest_debris());
-    assert!(!has(&bodies, under), "the lower is put out");
+    assert!(!has(&bodies, under), "the awake loose lower is put out");
     assert!(!the(&bodies, upper).asleep, "and the upper wakes");
 }
 

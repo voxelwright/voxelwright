@@ -20,9 +20,9 @@ const CODE = /* wgsl */ `
 struct U {
   eye: vec3f, tanHalf: f32,
   right: vec3f, aspect: f32,
-  up: vec3f, pad0: f32,
+  up: vec3f, day: f32,
   forward: vec3f, pad1: f32,
-  sun: vec3f, day: f32,
+  sun: vec3f, sunDay: f32,
 }
 @group(0) @binding(0) var<uniform> u: U;
 ${LOCAL_LIGHTS_STRUCT}
@@ -164,7 +164,7 @@ fn wheelEnv(r: vec3f) -> vec3f {
   let ndl = max(dot(n, u.sun), 0.0);
   let nv = clamp(dot(n, v), 0.0, 1.0);
   let above = 0.5 + 0.5 * n.y;
-  let sunCol = vec3f(1.0, 0.94, 0.84) * 2.4 * u.day * in.arch;
+  let sunCol = vec3f(1.0, 0.94, 0.84) * 2.4 * u.sunDay * in.arch;
   // (At night as much light as the street gives the body, so the wheels do not fall into holes beside it.)
   let skyAmb = mix(vec3f(0.10, 0.095, 0.09), vec3f(0.30, 0.38, 0.50), above) * mix(0.35, 1.0, u.day) * mix(0.4, 1.0, in.arch);
   let f0 = mix(vec3f(0.04), albedo, metal);
@@ -292,8 +292,8 @@ export interface Wheels {
   record(pass: GPURenderPassEncoder): void
   /** Draws all visible active vehicle wheels. No GPU work when none are active/visible. */
   draw(encoder: GPUCommandEncoder, to: Target, view: View, sharedPass?: GPURenderPassEncoder): void
-  /** Sets sun direction and day factor to match the scene's lighting. */
-  light(sun: readonly number[], day: number): void
+  /** Sets sun direction, ambient daylight and the horizon fade for direct sunlight. */
+  light(sun: readonly number[], day: number, direct?: number): void
   /** Clears cached per-vehicle wheel state (e.g. on world reset). */
   clear(): void
   /** Number of wheel instances drawn on the last draw call. */
@@ -649,7 +649,7 @@ export function filterCarvedSurface(
 /**
  * Whether a driven thing rolls on car wheels this pass draws (and carves wells for): two or more feet and nothing
  * keeping it upright. A thing kept upright balances (`upright > 0`): legs (`steer` 0) or a two-wheeler, the
- * scooter and the moped, whose four physics feet are not four car wheels. Those keep their own sculpted wheels (#333).
+ * scooter and the moped, whose two centerline physics feet are not car wheels. Those keep their own sculpted wheels (#333).
  */
 export const rollsOnCarWheels = (motor: Pick<Motor, 'feet' | 'upright'>, controls: string = 'drive') =>
   controls === 'drive' && motor.feet.length >= 2 && motor.upright === 0
@@ -1028,6 +1028,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
   let sun: [number, number, number] = [0.52, 0.62, 0.59]
   let sunLen = Math.hypot(sun[0], sun[1], sun[2])
   let day = 1
+  let sunDay = 1
   let tick = 0
   let lastCount = 0
   /** Where the eye was when the wheels were last drawn (cells): the nearest vehicles get wheels first. */
@@ -1036,10 +1037,11 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
   const self: Wheels = {
     get count() { return lastCount },
     get state() { return debugView },
-    light(from, isDay) {
+    light(from, isDay, direct = 1) {
       sun = [from[0], from[1], from[2]]
       sunLen = Math.hypot(sun[0], sun[1], sun[2]) || 1
       day = isDay
+      sunDay = isDay * direct
     },
     clear() {
       states.clear()
@@ -1388,9 +1390,9 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
       uniformData.set([
         ex - ax0, ey - ay0, ez - az0, view.tanHalf,
         view.right[0], view.right[1], view.right[2], to.size[0] / to.size[1],
-        view.up[0], view.up[1], view.up[2], 0,
+        view.up[0], view.up[1], view.up[2], day,
         fx, fy, fz, 0,
-        sun[0] / sunLen, sun[1] / sunLen, sun[2] / sunLen, day,
+        sun[0] / sunLen, sun[1] / sunLen, sun[2] / sunLen, sunDay,
       ])
       device.queue.writeBuffer(uniforms, 0, uniformData)
       device.queue.writeBuffer(instBuf, 0, instData, 0, n * INST_FLOATS)
