@@ -125,12 +125,8 @@ fn landmarkLamp(p: vec3f) -> vec3f {
  */
 export const LEAF_NIGHT = /* wgsl */ `
 fn leafNight(albedo: vec3f, n: vec3f, at: vec3f) -> vec3f {
-  let w = placed();
-  let c = w.hi * (WORLD_SPAN / 30) + vec3i(floor((w.lo + at) / 30.0));
-  var h = (u32(c.x) * 73856093u) ^ (u32(c.y) * 19349663u) ^ (u32(c.z) * 83492791u);
-  h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
-  h = (h ^ (h >> 12u)) * 0x297a2d39u;
-  let clump = f32((h ^ (h >> 15u)) >> 8u) / 16777216.0;
+  let c = floor(at / 30.0);
+  let clump = fract(sin(dot(c, vec3f(12.9898, 78.233, 37.719))) * 43758.5453);
   let glow = vec3f(0.62, 0.5, 0.46) * (0.35 + 0.3 * max(n.y, 0.0));
   let lamps = vec3f(1.0, 0.72, 0.4) * (0.2 + 0.5 * max(-n.y, 0.0) + 0.3 * (1.0 - abs(n.y))) * (0.25 + 1.1 * clump * clump);
   return albedo * (glow + lamps) * 0.95;
