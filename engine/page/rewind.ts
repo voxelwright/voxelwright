@@ -29,6 +29,8 @@ const RATE = 30
 const MOST = 64e6
 /** How far a piece must have moved (cells) or turned (in its quaternion) since it was last written down to be written again. */
 const MOVED = 4e-4 * M, TURNED = 4e-4
+/** Wall seconds taken to glide across a quiet stretch before the last recorded entry when rewinding, so billows/puffs wind back smoothly instead of popping. */
+const SKIP_SECS = 0.2
 /** Motes that hang in the stopped air. */
 const MOTES = 900
 
@@ -180,6 +182,7 @@ export async function createRewind(gpu: Gpu, format: GPUTextureFormat = gpu.scen
 
   // ── going back over it ──
   let state: RewindState = 'live', frac = 0, speed = 0, wound = false, backFor = 0, pressed = false, heldFor = 0, fresh = false, woundNow = false, most = 1
+  let skipTo = NaN, skipRate = 0
   /** The pieces winding back has moved: each is handed back when time is let go. */
   const moved = new Set<number>()
   const pos: V3 = [0, 0, 0], rot: [number, number, number, number] = [0, 0, 0, 1], vel: V3 = [0, 0, 0], spin: V3 = [0, 0, 0]
@@ -222,6 +225,7 @@ export async function createRewind(gpu: Gpu, format: GPUTextureFormat = gpu.scen
     if (lastPieces) note(Math.max(acc, 1e-3), lastPieces, lastEdits)
     acc = 0
     state = 'frozen'; frac = 0; speed = 0; wound = false; backFor = 0; most = Math.max(1, log.length)
+    skipTo = NaN; skipRate = 0
     inkFor = 0.09; wave = 0; flash = 1
     moved.clear()
     strew(view)
@@ -252,7 +256,7 @@ export async function createRewind(gpu: Gpu, format: GPUTextureFormat = gpu.scen
     }
     moved.clear()
     flash = 0.5
-    state = 'live'; wound = false; speed = 0; frac = 0; acc = 0
+    state = 'live'; wound = false; speed = 0; frac = 0; acc = 0; skipTo = NaN; skipRate = 0
   }
 
   const api: Rewind = {
@@ -265,7 +269,7 @@ export async function createRewind(gpu: Gpu, format: GPUTextureFormat = gpu.scen
       // (where the pieces are comes back from the mover a frame or two late: what arrives after time has stopped is
       // written down too, until it is first wound back, or it would be left out of what can be undone)
       if (state === 'frozen' && !wound) { note(1e-3, pieces, edits); return }
-      if (state !== 'live' || dt <= 0) return
+      if (state !== 'live' || !(dt > 0)) return
       acc += dt; wt += dt
       if (acc >= 1 / RATE) { note(acc, pieces, edits); acc = 0 }
     },
@@ -277,26 +281,34 @@ export async function createRewind(gpu: Gpu, format: GPUTextureFormat = gpu.scen
       } else if (!keyDown && pressed) {
         pressed = false
         // (a press that wound time back leaves it stopped; only a short press of its own lets it go)
-        if (state === 'rewinding') { state = 'frozen'; speed = 0; cue('still') }
+        if (state === 'rewinding') { state = 'frozen'; speed = 0; skipTo = NaN; skipRate = 0; cue('still') }
         else if (state === 'frozen' && !fresh && !woundNow) { letGo(); cue('go') }
         woundNow = false
       }
       if (keyDown && state !== 'live') {
         heldFor += dt
-        if (state === 'frozen' && heldFor > (fresh ? 0.5 : 0.22) && log.length) { state = 'rewinding'; backFor = 0; woundNow = true; wound = true; cue('back') }
+        if (state === 'frozen' && heldFor > (fresh ? 0.5 : 0.22) && log.length) { state = 'rewinding'; backFor = 0; woundNow = true; wound = true; skipTo = NaN; skipRate = 0; cue('back') }
       }
       let went = 0
       if (state === 'rewinding') {
         backFor += dt
         speed = 0.6 + 2.6 * Math.min(1, backFor / 3.5) ** 1.5
         let by = speed * dt
-        wt -= by
-        // (a stretch in which nothing happened is not waited through: time goes straight to the last thing that did)
+        // (a stretch in which nothing happened is crossed smoothly over SKIP_SECS rather than snapped in one frame,
+        // so billows and puffs wind back continuously instead of popping from a mature cloud to a fresh fireball)
         const top = log[log.length - 1]
-        if (top && wt > top.t + 0.12) { by += wt - top.t - 0.12; wt = top.t + 0.12 }
+        const target = top ? top.t + 0.12 : -Infinity
+        if (top && wt - by > target) {
+          if (skipTo !== top.t) { skipTo = top.t; skipRate = (wt - target) / SKIP_SECS }
+          by = Math.min(wt - target, Math.max(by, skipRate * dt))
+          wt -= by
+        } else {
+          skipTo = NaN; skipRate = 0
+          wt -= by
+        }
         while (log.length && wt <= log[log.length - 1].t - log[log.length - 1].dt) { const e = log.pop()!; bytes -= e.size; undo(e) }
         frac = 0
-        if (!log.length) { state = 'frozen'; speed = 0; cue('still') }
+        if (!log.length) { state = 'frozen'; speed = 0; skipTo = NaN; skipRate = 0; cue('still') }
         else { const e = log[log.length - 1]; if (wt < e.t) { frac = Math.min(1, (e.t - wt) / e.dt); put(e, frac) } }
         went = by
       }
@@ -311,7 +323,7 @@ export async function createRewind(gpu: Gpu, format: GPUTextureFormat = gpu.scen
       return { state, rate: state === 'live' ? 1 : 0, rewinding: state === 'rewinding' && log.length ? speed : 0, went, left: state === 'live' ? 0 : Math.min(1, log.length / most) }
     },
     end() { pressed = false; if (state !== 'live') { letGo(); cue('go') } },
-    forget(secs = 2.5) { pressed = false; if (state !== 'live') letGo(); log = []; bytes = 0; forgetting = secs; known.clear(); editsNow = -1 },
+    forget(secs = 2.5) { pressed = false; if (state !== 'live') letGo(); log = []; bytes = 0; forgetting = secs; skipTo = NaN; skipRate = 0; known.clear(); editsNow = -1 },
     draw(encoder, to, view, time) {
       if (on <= 0.004 || !strewnOnce) return
       let bind = binds.get(to.depth)

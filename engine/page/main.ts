@@ -1274,6 +1274,7 @@ async function main() {
       if (ticking && tickSentAt > 0) tickSentAt = now
     })
   }
+  let rainTime = 0
   const frame = (now: number) => {
     if (lost) return
     try {
@@ -1330,6 +1331,8 @@ async function main() {
     stepSpells(dt)
     /** How fast the world goes this frame: its own pace (a shared world's), times the spells'. */
     const worldRate = tempo.rate * spellRate
+    rainTime += dt * worldRate
+    smoke.setRate(worldRate)
     const v = view(), to = fit()
     // How fast the eye goes, metres a second.
     const eyeSpeed = eyeWas ? Math.hypot(v.eye[0] - eyeWas[0], v.eye[1] - eyeWas[1], v.eye[2] - eyeWas[2]) / (M * FINE) / Math.max(dt, 1e-3) : 0
@@ -1379,7 +1382,7 @@ async function main() {
     let giRan = false, restirRan = false
     if (!indoors) {
       debris.step(dt * worldRate, (x, z) => core.ground_at(Math.floor(x), Math.floor(z)))
-      gathering.step(dt)
+      gathering.step(dt * worldRate)
       smoke.step(dt * worldRate)
       if (rewind) smoke.setClock(rewind.clock)
       roadTracks.step(dt * worldRate)
@@ -1874,7 +1877,7 @@ async function main() {
           uvClamp: [Math.max(0.5 / to.allocSize[0], (to.size[0] - 0.5) / to.allocSize[0]), Math.max(0.5 / to.allocSize[1], (to.size[1] - 0.5) / to.allocSize[1])] as const,
         }
       : null
-    blit(encoder, blitSrc, backbufferView, indoors || march.under || pose.y > SPACE ? 0 : march.rain * (0.35 + 0.65 * march.day) * (alive.inside ? 0.45 : 1), (now - started) / 1000, march.under ? [1.25, 0.35] : realmLook.grade ?? grade, march.under || pose.y > SPACE ? 0 : 1 - march.day, realmLook.tint, driveEnergy, driveDrift, fxNow, fxNow ? to.depth : null, portalMask)
+    blit(encoder, blitSrc, backbufferView, indoors || march.under || pose.y > SPACE ? 0 : march.rain * (0.35 + 0.65 * march.day) * (alive.inside ? 0.45 : 1), rainTime, march.under ? [1.25, 0.35] : realmLook.grade ?? grade, march.under || pose.y > SPACE ? 0 : 1 - march.day, realmLook.tint, driveEnergy, driveDrift, fxNow, fxNow ? to.depth : null, portalMask)
     if (timed) { encoder.resolveQuerySet(clock.set, 0, 18, clock.resolved, 0); encoder.copyBufferToBuffer(clock.resolved, 0, clock.read, 0, 144) }
     const subBegan = performance.now()
     device.queue.submit([encoder.finish()])
@@ -2082,7 +2085,7 @@ async function main() {
     piece.pos = dp
     piece.rot = dr
   }
-  let aheadOn = query.get('ahead') !== '0', frameAt = 0, tickAt = 0, tickTook = 0, stepped = 0
+  let aheadOn = query.get('ahead') !== '0', frameAt = 0, tickAt = 0, tickTook = 0, tickWorldDt = 0, stepped = 0
   /** Draws each thing the last step moved on to the time of this frame. */
   const drawAhead = (now: number) => {
     frameAt = now
@@ -2166,7 +2169,7 @@ async function main() {
     const told = readInto(answer.words, moverTold)
     alive.heard(answer, told)
     // What goes fast is seen in flight (shots.ts), once this page is up to date with its world.
-    if (!far || far.live) streaks.heard(told)
+    if (!far || far.live) streaks.heard(told, far ? undefined : step ? tickWorldDt : 0)
     if (!far) me.heard(answer, told)
     for (const { runs, box, boxes: isBoxes } of told.edits) {
       heard++
@@ -2581,7 +2584,7 @@ async function main() {
     // The sea and the rain that loose bodies meet (#166, `bodies_set_env`): told again when the rain changes, or the mover is new.
     const env = `${moverAge}:${Math.round(march.rain * 20)}`
     if (env !== envTold) { envTold = env; const msg = { env: { sea: 0, rain: Math.round(march.rain * 20) / 20 } } satisfies Ask; if (!far) mover.postMessage(msg); shadow?.postMessage(msg) }
-    if (!far && timeRuns && (bodies > 0 || burning > 0 || running || hangOwed > 0) && !ticking) { ticking = true; tickSentAt = performance.now(); tickAt = frameAt; tickTook = owed; mover.postMessage({ tick: owed * tempo.rate * spellRate, ...(hangOwed > 0 ? { hang: Math.min(hangOwed, 0.1) } : {}) } satisfies Ask); owed = 0; hangOwed = 0 }
+    if (!far && timeRuns && (bodies > 0 || burning > 0 || running || hangOwed > 0) && !ticking) { ticking = true; tickSentAt = performance.now(); tickAt = frameAt; tickTook = owed; tickWorldDt = owed * tempo.rate * spellRate; mover.postMessage({ tick: tickWorldDt, ...(hangOwed > 0 ? { hang: Math.min(hangOwed, 0.1) } : {}) } satisfies Ask); owed = 0; hangOwed = 0 }
     if (!far && (silent(moverWorker) > moverPatience || (ticking && tickSentAt > 0 && performance.now() - tickSentAt > moverPatience))) {
       const stalled = ticking && silent(moverWorker) <= moverPatience
       const ms = stalled ? Math.round(performance.now() - tickSentAt) : silent(moverWorker)
@@ -2590,8 +2593,11 @@ async function main() {
     }
     if (shadow && silent(shadow) > moverPatience) loseShadow(shadow, `shadow silent (${silent(shadow)} ms)`)
     if (bodies === 0 && burning === 0 && !running) owed = 0
-    if (!off.has('flames')) for (let i = 0; i < flames.length; i += 3) smoke.flame([flames[i], flames[i + 1], flames[i + 2]], dt)
-    if (running) for (const at of water.landings) smoke.spray(at, dt)
+    const worldDt = dt * tempo.rate * spellRate
+    if (worldDt > 0) {
+      if (!off.has('flames')) for (let i = 0; i < flames.length; i += 3) smoke.flame([flames[i], flames[i + 1], flames[i + 2]], worldDt)
+      if (running) for (const at of water.landings) smoke.spray(at, worldDt)
+    }
     // A body that is cells again is drawn until edited sectors (`stale`) finish rebuilding, without waiting on
     // distant unstreamed sectors (`wanted`) and with a hard frame cap so settled pieces never leak GPU buffers.
     const made = world.stats.stale === 0
@@ -3337,8 +3343,11 @@ async function main() {
       rate *= r.rate
       // (time stopped: what moves stands where it is drawn, and is not drawn on ahead of the last step)
       if (was === 'live' && r.state !== 'live') for (const p of moving.values()) went.delete(p)
+      // (time let go after rewind: drop blasts, flame sites, and puffs born after the rewind point so they never replay)
+      if (was !== 'live' && r.state === 'live') smoke.pruneAfter(rewind.clock)
       // While time runs, record solver poses (`went.get(p)?.toPos ?? p.pos`) rather than `drawAhead` extrapolated poses (#330).
-      if (r.state === 'live' && moving.size) {
+      // Record even when `moving.size === 0` so `rewind.clock` keeps advancing for billows and flame sites (`note` writes 0 bytes when quiet).
+      if (r.state === 'live') {
         let ri = 0
         for (const [id, p] of moving) {
           const w = went.get(p)
