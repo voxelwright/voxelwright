@@ -21,9 +21,43 @@ Tool discovery:
   .claude/skills/<name>                    Relative symlink to ../../.agents/skills/<name> (for Claude Code)
 
 Area lookup rule (for <path>...):
-  Reads skill bindings from guide/bindings.json. A skill covers a query path when any of its
-  bound files is that path, lies under it, or (for a file path) sits in the same directory.
+  Combines explicit area rules (matching each skill's "Load before ..." scope) with skill
+  bindings from guide/bindings.json. A skill covers a query path when an area rule matches it,
+  or when any of its bound files is that path, lies under it, or sits in the same directory.
 `
+
+/**
+ * Area-to-skill rules mirroring each skill's "Load before ..." scope, so `skills.mjs for <path>`
+ * reliably returns core area skills even when a skill's doc-staleness binding in guide/bindings.json
+ * points to a single representative file in another directory.
+ * @type {Array<[RegExp, string[]]>}
+ */
+export const AREA_RULES = [
+  [/^engine\/core\//, ['rust-wasm-core', 'cell-engine', 'code-craft', 'performance', 'simulation-numerics', 'debugging']],
+  [/^engine\/core\/src\/(bodies|solver|joints|broadphase|support|ragdoll|ballistics)/, ['rigid-bodies']],
+  [/^engine\/core\/src\/bodies\/living\.rs$/, ['vehicle-dynamics']],
+  [/^engine\/core\/src\/(nav\/|rvo\.rs$)/, ['npc-ai']],
+  [/^engine\/core\/src\/(bay|hash|kinds)\.rs$/, ['game-math']],
+  [/^engine\/page\/(march|gi|far|water|restir|gtao|taa|dynamic-shadows|sky-lut|volumetric-clouds|fog|sun|lights|glow|puffs|crumbs|smoke-grid|billows)/, ['raw-webgpu', 'cell-engine', 'rendering']],
+  [/^engine\/page\/sound\//, ['game-sound', 'google-ai-audio', 'sound-judge', 'streaming-music']],
+  [/^engine\/page\/(almanac|modes|weather)\.ts$/, ['sf-sky']],
+  [/^engine\/page\/(input|gamepad|keys|hud|play-hud|phone|connect|models|making|maker|ask|delivery-ui|realm-ui|door|first|workshop|drive-touch|social)/, ['game-hud', 'game-ux', 'ui-craft']],
+  [/^engine\/page\//, ['code-craft', 'performance', 'debugging', 'raw-webgpu', 'cell-engine']],
+  [/^engine\/(kit|blocks)\//, ['ui-craft', 'raw-webgpu', 'site-craft', 'developer-experience']],
+  [/^engine\/probe\//, ['raw-webgpu', 'debugging', 'performance']],
+  [/^engine\/bay\//, ['bay-sources', 'facade-evidence']],
+  [/^engine\/studio\//, ['game-studio', 'developer-experience', 'debugging']],
+  [/^engine\/test\//, ['developer-experience', 'debugging']],
+  [/^engine\/make\//, ['claude-code-headless', 'fal-model-api', 'game-design', 'developer-experience']],
+  [/^engine\/(rules\/|world\.mjs$|plugins(\.mjs|\/))/, ['game-mechanics', 'game-design', 'code-craft', 'developer-experience']],
+  [/^engine\/sound\//, ['google-ai-audio', 'game-sound', 'sound-judge']],
+  [/^deploy\//, ['sf-sky', 'developer-experience', 'lobby-transport']],
+  [/^site\//, ['site-craft', 'developer-experience']],
+  [/^master\//, ['master-server', 'lobby-transport']],
+  [/^scripts\/|^\.github\/workflows\//, ['developer-experience', 'documentation-maintenance', 'agentic-development']],
+  [/^\.claude\/|^\.agents\/skills\/|^AGENTS\.md$/, ['agentic-development', 'lead-orchestration', 'documentation-maintenance']],
+  [/^guide\//, ['mintlify-docs', 'documentation-maintenance']],
+]
 
 function parseFrontmatter(text) {
   const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)
@@ -263,6 +297,14 @@ function cmdFor(rawPaths) {
   const queries = rawPaths.map(normalizeQuery)
   const bindings = JSON.parse(readFileSync(BINDINGS_PATH, 'utf8'))
   const matched = new Map()
+  const addSkill = (name) => {
+    if (matched.has(name)) return
+    const page = `.agents/skills/${name}/SKILL.md`
+    const skillMd = join(ROOT, page)
+    if (!existsSync(skillMd)) return
+    const meta = parseFrontmatter(readFileSync(skillMd, 'utf8'))
+    matched.set(name, { page, description: meta?.description ?? '(no description)' })
+  }
 
   for (const [page, sources] of Object.entries(bindings)) {
     const m = page.match(/^\.agents\/skills\/([^/]+)\/SKILL\.md$/)
@@ -270,9 +312,16 @@ function cmdFor(rawPaths) {
     const name = m[1]
     const boundFiles = Object.keys(sources)
     if (boundFiles.some((b) => queries.some((q) => boundCovers(b, q)))) {
-      const skillMd = join(ROOT, page)
-      const meta = existsSync(skillMd) ? parseFrontmatter(readFileSync(skillMd, 'utf8')) : null
-      matched.set(name, { page, description: meta?.description ?? '(no description)' })
+      addSkill(name)
+    }
+  }
+
+  for (const q of queries) {
+    const probe = q.isDir && q.path !== '.' ? `${q.path}/` : q.path
+    for (const [pattern, names] of AREA_RULES) {
+      if (q.path === '.' || pattern.test(probe)) {
+        for (const name of names) addSkill(name)
+      }
     }
   }
 
@@ -288,16 +337,19 @@ function cmdFor(rawPaths) {
   }
 }
 
-const [cmd, ...rest] = process.argv.slice(2)
-if (!cmd || cmd === '-h' || cmd === '--help' || cmd === 'help') {
-  process.stdout.write(HELP)
-  process.exit(0)
-}
-if (cmd === 'link') cmdLink()
-else if (cmd === 'check') cmdCheck()
-else if (cmd === 'for') cmdFor(rest)
-else {
-  console.error(`Unknown command: ${cmd}\n`)
-  process.stderr.write(HELP)
-  process.exit(2)
+const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+if (isMain) {
+  const [cmd, ...rest] = process.argv.slice(2)
+  if (!cmd || cmd === '-h' || cmd === '--help' || cmd === 'help') {
+    process.stdout.write(HELP)
+    process.exit(0)
+  }
+  if (cmd === 'link') cmdLink()
+  else if (cmd === 'check') cmdCheck()
+  else if (cmd === 'for') cmdFor(rest)
+  else {
+    console.error(`Unknown command: ${cmd}\n`)
+    process.stderr.write(HELP)
+    process.exit(2)
+  }
 }

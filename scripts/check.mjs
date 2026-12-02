@@ -15,6 +15,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
+    help: { type: 'boolean', short: 'h', description: 'Show usage and options.', default: false },
     list: { type: 'boolean', description: 'List the checks and their eligibility.', default: false },
     only: { type: 'boolean', description: 'Run the named checks, including skipped checks when their prerequisites exist.', default: false },
     ci: { type: 'boolean', description: 'Skip local-only checks.', default: false },
@@ -23,6 +24,20 @@ const { values, positionals } = parseArgs({
     timeout: { type: 'string', description: 'Seconds allowed per check.', default: '900' },
   },
 })
+
+if (values.help) {
+  console.log(`Usage: npm run check [-- [options] [names...]]
+
+Options:
+  -h, --help         Show this help and exit
+  --list             List the checks and their eligibility
+  --only <names...>  Run only the named checks (including skipped/local ones if prerequisites exist)
+  --ci               Skip local-only checks
+  --webgl            Run Chrome with software WebGL2
+  --jobs <N>         Maximum parallel checks (default: min(4, CPUs))
+  --timeout <sec>    Seconds allowed per check (default: 900)`)
+  process.exit(0)
+}
 
 const names = new Set(CHECKS.map((c) => c.name))
 const wanted = values.only ? positionals : null
@@ -37,7 +52,7 @@ if (wanted) {
   process.exit(2)
 }
 
-const status = (c) => (wanted?.includes(c.name) && !c.needsFile ? null : c.needsFile && !existsSync(join(root, c.needsFile)) ? `skip (${c.needsFile} is not in the repo)` : c.skip ? `skip (${c.skip})` : values.ci && c.local ? `skip (local only: ${c.local})` : null)
+const status = (c) => (c.needsFile && !existsSync(join(root, c.needsFile)) ? `skip (${c.needsFile} is not in the repo)` : wanted?.includes(c.name) ? null : c.skip ? `skip (${c.skip})` : values.ci && c.local ? `skip (local only: ${c.local})` : null)
 
 if (values.list) {
   const w = Math.max(...CHECKS.map((c) => c.name.length))
@@ -117,7 +132,7 @@ if (toRun.some((c) => c.needs === 'devServer')) {
   base = `http://127.0.0.1:${port}/`
   const t0 = Date.now()
   while (!(await fetch(base).then((r) => r.ok, () => false))) {
-    if (Date.now() - t0 > 60_000) { console.error(`dev server did not start:\n${dev.output().split('\n').slice(-10).join('\n')}`); process.exit(1) }
+    if (dev.gone || Date.now() - t0 > 60_000) { console.error(`dev server ${dev.gone ? 'exited before starting' : 'did not start'}:\n${dev.output().split('\n').slice(-10).join('\n')}`); process.exit(1) }
     await new Promise((r) => setTimeout(r, 200))
   }
 }
