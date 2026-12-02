@@ -1030,6 +1030,10 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   #world-map .wm-hover-pill { display: none; }
   #world-map.search-open .wm-dock { display: none; }
   #world-map.entry-pick:not(.search-open) .wm-cat-strip { display: none; }
+  #world-map.entry-pick .wm-places {
+    padding-inline-end: 18px;
+    mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
+  }
   #world-map.search-open .wm-search {
     position: fixed;
     left: max(8px, env(safe-area-inset-left));

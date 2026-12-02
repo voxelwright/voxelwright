@@ -33,6 +33,30 @@ const waitReady = async (page) => {
   await page.waitForFunction(() => globalThis.engine?.seen?.near > 0 && globalThis.engine?.entry && globalThis.engine?.explore && globalThis.engine?.boards, null, { timeout: 60_000 })
 }
 
+const watchMapLabels = (page) => page.addInitScript(() => {
+  // Read the actual canvas output, including pins that never become DOM controls.
+  globalThis.mapLabels = new Set()
+  const { clearRect, fillText } = CanvasRenderingContext2D.prototype
+  CanvasRenderingContext2D.prototype.clearRect = function (...args) {
+    if (this.canvas.classList?.contains('wm-ov')) {
+      globalThis.mapLabels.clear()
+      globalThis.startLabel = null
+    }
+    return clearRect.apply(this, args)
+  }
+  CanvasRenderingContext2D.prototype.fillText = function (text, x, y, ...args) {
+    if (this.canvas.classList?.contains('wm-ov')) {
+      globalThis.mapLabels.add(text)
+      if (text === 'North Beach') {
+        const { left, top, width, height } = this.canvas.getBoundingClientRect()
+        const p = this.getTransform().transformPoint({ x, y })
+        globalThis.startLabel = { x: left + p.x * width / this.canvas.width, y: top + p.y * height / this.canvas.height }
+      }
+    }
+    return fillText.call(this, text, x, y, ...args)
+  }
+})
+
 const defaultMapPlaces = (page) => page.evaluate(() => {
   const labels = [...globalThis.mapLabels]
   const chips = [...document.querySelectorAll('#world-map .wm-chip')].map((b) => b.textContent)
@@ -47,19 +71,7 @@ try {
   console.log('\ndesktop (1280x720): 1-click EXPLORE map picker, preloading & Optical Dive')
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } })
   const page = await ctx.newPage()
-  await page.addInitScript(() => {
-    // Read the actual canvas output, including pins that never become DOM controls.
-    globalThis.mapLabels = new Set()
-    const { clearRect, fillText } = CanvasRenderingContext2D.prototype
-    CanvasRenderingContext2D.prototype.clearRect = function (...args) {
-      if (this.canvas.classList?.contains('wm-ov')) globalThis.mapLabels.clear()
-      return clearRect.apply(this, args)
-    }
-    CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
-      if (this.canvas.classList?.contains('wm-ov')) globalThis.mapLabels.add(text)
-      return fillText.call(this, text, ...args)
-    }
-  })
+  await watchMapLabels(page)
   const mapRequests = []
   page.on('pageerror', (e) => { console.error('  PAGEERROR:', e.message); errors.push(`pageerror: ${e.message}`) })
   page.on('console', (m) => { if (m.type() === 'error') { console.error('  CONSOLE:', m.text()); errors.push(`console: ${m.text()}`) } })
@@ -111,9 +123,12 @@ try {
   )
   check(mapRequests.length >= 1, `opening map triggered /bay/map.bin fetch (${mapRequests.length})`)
   const playNearPin = await page.locator('#world-map .wm-visit').evaluate((button) => {
-    const { left, width, top, height } = button.getBoundingClientRect()
-    const x = left + width / 2, y = top + height / 2
-    return Math.abs(x - innerWidth / 2) < 16 && y > innerHeight / 2 && y - innerHeight / 2 < 125
+    const label = globalThis.startLabel
+    const play = button.getBoundingClientRect()
+    if (!label || !document.elementFromPoint(label.x, label.y)?.closest('.wm-stage')) return false
+    const offsetX = play.left + play.width / 2 - label.x
+    const offsetY = play.top - label.y
+    return Math.abs(offsetX) < 16 && offsetY > 0 && offsetY < 160
   })
   check(playNearPin, 'desktop Play here is centered just below the initial spawn pin')
   const startPlaces = await defaultMapPlaces(page)
@@ -144,7 +159,7 @@ try {
   const customPicked = await page.evaluate(() => document.querySelector('#world-map .wm-route-name')?.textContent ?? '')
   check(customPicked === 'Palace of Fine Arts', `clicking landmark chip updates selected start spot (${customPicked})`)
 
-  await page.mouse.click(840, 420)
+  await page.locator('#world-map .wm-stage').click({ position: { x: 840, y: 420 } })
   const mapPicked = await page.locator('#world-map .wm-route-name').textContent()
   check(!!mapPicked && mapPicked !== customPicked && await page.evaluate(() => globalThis.engine.map.picking), `clicking the map chooses a new starting spot (${mapPicked})`)
 
@@ -271,17 +286,7 @@ try {
   const phoneCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true })
   const phone = await phoneCtx.newPage()
   phone.on('pageerror', (e) => errors.push(`phone pageerror: ${e.message}`))
-  await phone.addInitScript(() => {
-    const { fillText } = CanvasRenderingContext2D.prototype
-    CanvasRenderingContext2D.prototype.fillText = function (text, x, y, ...args) {
-      if (text === 'North Beach' && this.canvas.classList.contains('wm-ov')) {
-        const { left, top, width, height } = this.canvas.getBoundingClientRect()
-        const p = this.getTransform().transformPoint({ x, y })
-        globalThis.startLabel = { x: left + p.x * width / this.canvas.width, y: top + p.y * height / this.canvas.height }
-      }
-      return fillText.call(this, text, x, y, ...args)
-    }
-  })
+  await watchMapLabels(phone)
   const cdp = await phoneCtx.newCDPSession(phone)
   await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 59, bottom: 34, left: 0, right: 0 } })
   await phone.goto(`${site.url}/sf/index.html`)
