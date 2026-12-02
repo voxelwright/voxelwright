@@ -3995,8 +3995,8 @@ pub struct Bodies {
     id_to_idx: Map<u32, usize>,
     /// Who is held, as `settle` last found it (kept between steps for its room).
     held_buf: Vec<bool>,
-    /// The ghosts put somewhere else since the last call of `advance`, each with the box it was in (sleep.rs).
-    ghosts_moved: Vec<(u32, Aabb)>,
+    /// The ghosts put somewhere else since the last call of `advance`, each with its swept pose and boxes (sleep.rs).
+    ghosts_moved: Vec<sleep::GhostMove>,
     /// The first body `asleep_unsupported` last found asleep with nothing under it, and where it is in the world.
     pub unsupported_at: Option<(u32, [f64; 3])>,
     /// How many sleepers it could not judge (sleep.rs): on a joint that may or may not be at rest, or over a column
@@ -5068,16 +5068,22 @@ impl Bodies {
         // The biggest first: when the budget runs short it is the smallest that are dust. Nothing cut here (the body
         // itself, already told as born, or a piece of it) is let go to make room for another (#332).
         let (body_cap, small_cap) = (self.body_limit(), self.debris_small_limit());
-        let mut debris = self.list.iter().filter(|b| b.live.is_none()).count();
+        let mut debris = self.list.iter().filter(|b| b.live.is_none() && !b.asleep).count();
+        let focus = Some(self.origin.cell(self.list[idx].pos));
         let mut islands = report.split_bodies;
         islands.sort_by_key(|b| std::cmp::Reverse(b.count));
         for mut island in islands {
             let crumb = island.count < 4 || (island.count < SMALL && debris >= small_cap);
-            if crumb || (self.list.len() >= body_cap && !{
+            if crumb || (self.list.len() >= body_cap && {
                 let spared: Vec<u32> = kept.iter().map(|k| k.0).collect();
-                let retired = self.retire_oldest_debris_but(&spared);
-                debris -= retired as usize;
-                retired
+                match self.retire_oldest_debris_for(&spared, focus) {
+                    sleep::RetireOutcome::Awake => {
+                        debris = debris.saturating_sub(1);
+                        false
+                    }
+                    sleep::RetireOutcome::Asleep => false,
+                    sleep::RetireOutcome::None => true,
+                }
             }) {
                 let at = self.origin.words(island.pos);
                 let k = island.cells.iter().copied().find(|&k| k != 0).unwrap_or(0);
@@ -5262,26 +5268,35 @@ impl Bodies {
         }
     }
 
-    /// Retires the oldest unheld, unjointed non-living loose debris body to dust so new blasts stay within `body_limit` on phones (#255).
+    /// Retires the oldest/furthest eligible loose debris body to dust so new blasts stay within `body_limit` on phones (#255, #477).
     #[cfg(test)]
     fn retire_oldest_debris(&mut self) -> bool {
-        self.retire_oldest_debris_but(&[])
+        self.retire_oldest_debris_for(&[], None) != sleep::RetireOutcome::None
     }
 
-    /// The same, never one of `spared`, nor anything the cut under way has cut or made (`cutting`), nor a sleeper:
-    /// put out, it wakes what it sleeps on (`lets_go`), and a parked car on a tile let go fell to the coarse ground
-    /// (#424 review).
-    fn retire_oldest_debris_but(&mut self, spared: &[u32]) -> bool {
-        let cutting = self.cutting.as_deref().unwrap_or(&[]);
-        let Some(idx) = self.list.iter().position(|b| b.live.is_none() && !b.asleep && !spared.contains(&b.id) && !cutting.contains(&b.id) && !self.held(b.id) && !self.jointed(b.id)) else { return false };
-        let old = self.take_out(idx, true);
+    /// Retires one eligible loose debris body to dust (never one of `spared`, `cutting`, living, persistent, held,
+    /// jointed, burning, or supporting any protected/evicted-Bay body; sleeping loose debris is retired cleanly
+    /// without waking unrelated lower bodies in its island such as a parked car, #477).
+    fn retire_oldest_debris_for(&mut self, spared: &[u32], focus: Option<[i32; 3]>) -> sleep::RetireOutcome {
+        let Some((idx, was_asleep)) = self.pick_retire_debris(spared, focus) else {
+            return sleep::RetireOutcome::None;
+        };
+        let old = if was_asleep {
+            self.take_out_retired_sleeper(idx, true)
+        } else {
+            self.take_out(idx, true)
+        };
         self.detach_removed_body(old.id);
         let words = self.origin.placed(&old);
         let at = self.origin.words(old.pos);
         self.record(DUST, &[at[0], at[1], at[2], old.stuff as u32, (old.count as u32).min(6)]);
         self.record(GONE, &words);
         self.broadphase_stale = true;
-        true
+        if was_asleep {
+            sleep::RetireOutcome::Asleep
+        } else {
+            sleep::RetireOutcome::Awake
+        }
     }
 
     /// Pieces that have come loose leave the world and are bodies; crumbs of them are dust. A blast throws them.
@@ -5321,8 +5336,9 @@ impl Bodies {
             pieces.sort_unstable_by(|a, b| b.cells.cmp(&a.cells));
         }
         let mut made = 0;
-        let mut debris = self.list.iter().filter(|b| b.live.is_none()).count();
+        let mut debris = self.list.iter().filter(|b| b.live.is_none() && !b.asleep).count();
         let retire_on_cap = self.tier == Tier::Phone;
+        let focus = thrown.map(|(at, _)| at).or_else(|| pieces.first().map(|p| p.low));
         // Every body made in this call is spared: past the cap, the largest made a moment ago was retired for a smaller
         // one, and told as born and gone in one answer (#332). What does not fit comes down as dust, the smallest last.
         let mut made_here: Vec<u32> = Vec::new();
@@ -5333,12 +5349,19 @@ impl Bodies {
                 continue;
             }
             if self.list.len() >= body_cap {
-                if retire_on_cap && self.retire_oldest_debris_but(&made_here) {
-                    debris = debris.saturating_sub(1);
+                let outcome = if retire_on_cap {
+                    self.retire_oldest_debris_for(&made_here, focus)
                 } else {
-                    let mid = [((p.low[0] + p.high[0]) as f32 * 0.5).to_bits(), ((p.low[1] + p.high[1]) as f32 * 0.5).to_bits(), ((p.low[2] + p.high[2]) as f32 * 0.5).to_bits()];
-                    self.record(DUST, &[mid[0], mid[1], mid[2], p.runs[0].kind as u32, p.cells as u32]);
-                    continue;
+                    sleep::RetireOutcome::None
+                };
+                match outcome {
+                    sleep::RetireOutcome::Awake => debris = debris.saturating_sub(1),
+                    sleep::RetireOutcome::Asleep => {}
+                    sleep::RetireOutcome::None => {
+                        let mid = [((p.low[0] + p.high[0]) as f32 * 0.5).to_bits(), ((p.low[1] + p.high[1]) as f32 * 0.5).to_bits(), ((p.low[2] + p.high[2]) as f32 * 0.5).to_bits()];
+                        self.record(DUST, &[mid[0], mid[1], mid[2], p.runs[0].kind as u32, p.cells as u32]);
+                        continue;
+                    }
                 }
             }
             made += 1;
@@ -6332,11 +6355,13 @@ impl Bodies {
         let body_cap = self.body_limit();
         let small_cap = self.debris_small_limit();
         let mut made = 0;
-        let mut debris = self.list.iter().filter(|b| b.live.is_none()).count();
+        let mut debris = self.list.iter().filter(|b| b.live.is_none() && !b.asleep).count();
+        let retire_on_cap = self.tier == Tier::Phone;
+        let mut made_here: Vec<u32> = Vec::new();
         for key in keys {
             let cells = &lumps[&key];
             // What is too small to be a body, or past the active body limit, becomes dust rather than flooding `heap()`.
-            if made >= max_lumps || self.list.len() >= body_cap || (cells.len() < SMALL && debris >= small_cap) {
+            if made >= max_lumps || (cells.len() < SMALL && debris >= small_cap) {
                 let (p, kind) = cells[0];
                 self.record(DUST, &[(p[0] as f32).to_bits(), (p[1] as f32).to_bits(), (p[2] as f32).to_bits(), kind as u32, cells.len() as u32]);
                 continue;
@@ -6344,6 +6369,22 @@ impl Bodies {
             if cells.len() < 3 {
                 loose.extend(cells.iter().copied());
                 continue;
+            }
+            if self.list.len() >= body_cap {
+                let outcome = if retire_on_cap {
+                    self.retire_oldest_debris_for(&made_here, Some(at))
+                } else {
+                    sleep::RetireOutcome::None
+                };
+                match outcome {
+                    sleep::RetireOutcome::Awake => debris = debris.saturating_sub(1),
+                    sleep::RetireOutcome::Asleep => {}
+                    sleep::RetireOutcome::None => {
+                        let (p, kind) = cells[0];
+                        self.record(DUST, &[(p[0] as f32).to_bits(), (p[1] as f32).to_bits(), (p[2] as f32).to_bits(), kind as u32, cells.len() as u32]);
+                        continue;
+                    }
+                }
             }
             let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
             for (c, _) in cells {
@@ -6367,6 +6408,7 @@ impl Bodies {
             body.passing = max_lumps != usize::MAX && body.count < 40;
             self.throw(&mut body, at, radius);
             self.born(&body);
+            made_here.push(body.id);
             self.list.push(body);
             self.broadphase_stale = true;
             made += 1;
@@ -6608,7 +6650,10 @@ impl Bodies {
         self.record(BROKE, &[whole.id]);
         let body_cap = self.body_limit();
         let small_cap = self.debris_small_limit();
-        let mut debris = self.list.iter().filter(|b| b.live.is_none()).count();
+        let mut debris = self.list.iter().filter(|b| b.live.is_none() && !b.asleep).count();
+        let retire_on_cap = self.tier == Tier::Phone;
+        let focus = Some(self.origin.cell(whole.pos));
+        let mut made_here: Vec<u32> = Vec::new();
         for share in shares {
             let (mut lo, mut hi) = ([usize::MAX; 3], [0usize; 3]);
             for c in &share {
@@ -6620,12 +6665,30 @@ impl Bodies {
             // Where the share's middle is in the whole, and so in the world.
             let middle = share.iter().fold([0.0f32; 3], |m, c| add(m, [c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5]));
             let r = turn(whole.rot, sub(scale(middle, 1.0 / share.len().max(1) as f32), whole.com));
-            if share.len() < 4 || (share.len() < SMALL && debris >= small_cap) || self.list.len() >= body_cap {
+            if share.len() < 4 || (share.len() < SMALL && debris >= small_cap) {
                 if let Some(c) = share.first() {
                     let p = self.origin.words(add(whole.pos, r));
                     self.record(DUST, &[p[0], p[1], p[2], whole.cells[whole.at(c[0], c[1], c[2])] as u32, share.len() as u32]);
                 }
                 continue;
+            }
+            if self.list.len() >= body_cap {
+                let outcome = if retire_on_cap {
+                    self.retire_oldest_debris_for(&made_here, focus)
+                } else {
+                    sleep::RetireOutcome::None
+                };
+                match outcome {
+                    sleep::RetireOutcome::Awake => debris = debris.saturating_sub(1),
+                    sleep::RetireOutcome::Asleep => {}
+                    sleep::RetireOutcome::None => {
+                        if let Some(c) = share.first() {
+                            let p = self.origin.words(add(whole.pos, r));
+                            self.record(DUST, &[p[0], p[1], p[2], whole.cells[whole.at(c[0], c[1], c[2])] as u32, share.len() as u32]);
+                        }
+                        continue;
+                    }
+                }
             }
             let size = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
             let mut grid = vec![0 as Kind; size[0] * size[1] * size[2]];
@@ -6656,6 +6719,7 @@ impl Bodies {
             }
             debris += 1;
             self.born(&body);
+            made_here.push(body.id);
             self.list.push(body);
             self.broadphase_stale = true;
         }

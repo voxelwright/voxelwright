@@ -137,8 +137,7 @@ begin to dislodge." Waking is by island too, and all of it is in `sleep.rs`:
   (alive, `persist_sleep`, on a joint) is kept as `Hold::beside` and is not put down (`lies`): a plank leaning on
   a parked car's side was made cells there, a slant of them left when the car went. What lies on top of a piece
   is not something it leans against.
-- `retire_oldest_debris_but` puts out no sleeper: that wakes what it sleeps on, and a parked car on a tile let
-  go fell to the coarse ground (#424 review). On a phone past its cap, a blast's new pieces are then dust.
+- `retire_oldest_debris_for` (`pick_retire_debris` + `take_out_retired_sleeper`, #477) frees body slots at `max_bodies` (especially on phones, `max_bodies = 48`, across `take`, `lumps_from_map`, `carve`, and `shatter`, with `debris_small_limit` counting awake loose debris so sleeping debris never starves small fragments). It retires eligible sleeping loose debris first (never living, `persist_sleep`, spared/cutting, held, jointed, burning, or bodies directly/transitively supporting a living/awake/persistent/jointed/held/burning/evicted-Bay body), ranked deterministically by leaf-first, furthest 32-cell world-coordinate band from `focus`, then oldest `id`, falling back to oldest eligible awake loose debris. `take_out_retired_sleeper` wakes only bodies that actually rest on or lean against the retired body (cascading across dependents so `asleep_unsupported` stays 0), never waking unrelated lower bodies in the same `island_id` — so a parked car under a retired plank stays asleep even over an evicted Bay tile.
 - A fine pack of the Bay that arrives wakes what sleeps over its columns (`ground_came`, from `bay_load`;
   `world_regrow` wakes likewise where the fine pack is held), and only an island every one of whose boxes stands
   wholly over held fine packs (`known_under`, all four corners): a car across the seam of a tile that came and
@@ -148,12 +147,7 @@ begin to dislodge." Waking is by island too, and all of it is in `sleep.rs`:
   the road when its tile came back, or with no pack left fell out of the world. What the solver kept of those
   columns is forgotten whatever pack comes: a sector made from a coarser pack (a column with an edit, asked by
   the check) and kept was what a car woken there stood on, nine cells in the road.
-- A ghost put somewhere else (`place`) is noted in `moved` only when it went `GHOST_MOVED = 0.25` cells or turned
-  from where it last woke anything. `stir_about_moved` runs once per `advance`: what slept on it where it was
-  wakes, and what sleeps where it now is wakes if the two are in each other's cells. `busy` does not count the
-  notes: `bodies_count` runs `busy_now`, which stirs first and counts what woke, so a ghost that woke nothing
-  does not have the world's process step and tell everyone where each sleeper lies. `recentre_on` moves the
-  notes' boxes and `Hold::at` with every other place.
+- A ghost put somewhere else (`place`) is noted in `moved` (`GhostMove` with old/new boxes, positions and rotations) only when it went `GHOST_MOVED = 0.25` cells or turned from where it last woke anything. `stir_about_moved` runs once per `advance`: what slept on it where it was wakes, and every sleeper overlapping the swept trajectory from old pose to new pose wakes via segment-stepped sub-AABB broadphase, an O(1) Minkowski segment-AABB slab cull (so fast diagonal moves never wake off-path sleepers inside a giant AABB), and gap-free `<= 0.5`-cell solid-cell overlap steps (`ghost_sweep_hits`, #477; sleeping ragdolls along the slab also stir). `busy` does not count the notes: `bodies_count` runs `busy_now`, which stirs first and counts what woke, so a ghost that woke nothing does not have the world's process step and tell everyone where each sleeper lies. `recentre_on` moves every queued `GhostMove`'s boxes and endpoints plus `Hold::at` with every other place.
 
 `Bodies::asleep_unsupported` checks the result in O(V + E) (component BFS + monotone fixed-point propagation over
 `Hangs < Unjudged < Held`) and shares none of `Hold`: for each sleeper (`under`) it looks for world cells under an
