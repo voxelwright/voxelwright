@@ -240,6 +240,7 @@ let checks = [
   ['phone', 'node', ['test/flight.mjs', '--phone'], true],
   ['probe', 'node', ['test/probe.mjs', '--heat', '2'], true],
   ['stunts-delivery-regressions', 'node', ['test/stunts-delivery-regressions.mjs'], false, here, { noCore: true }],
+  ['doorway-walkin', 'node', ['test/doorway-walkin.mjs'], false, here, { noCore: true }],
   ['combat-spells-regressions', 'node', ['test/combat-spells-regressions.mjs'], false, here, { noCore: true }],
   ['reset-weapons-regressions', 'node', ['test/reset-weapons-regressions.mjs'], true],
   ['bay-wasm-camera', 'node', ['test/bay-wasm-camera.mjs'], false, here, { noCore: true }],

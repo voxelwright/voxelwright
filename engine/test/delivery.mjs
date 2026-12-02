@@ -317,6 +317,20 @@ console.log('3e. Seamless walk-in street-level interiors (footprint fitting, axi
   const runsEdit = buildWalkInShellEdit(fitBlueprintToWalkIn(baseBp, angledFit), angledFit)
   check(runsEdit.words[0] === 1 && runsEdit.words[1] > 200, `angled street walk-in shell emits sorted Edit::Runs (${runsEdit.words[1]} runs)`)
 
+  // With the real Bay footing API, a hollow shell has a roof even if every interior voxel is air.
+  const hollow = { ...bldgLand, world_kind: () => 0, feet_at: (x, z) => bldgLand.world_kind(x, 435, z) ? 501 : 401 }
+  const adjoining = { ...shopMeta, id: 'next-door', z: 206 }
+  const tenant = fitWalkInFootprint(shopMeta, hollow, [adjoining])
+  check(tenant && tenant.depthM >= 3 && tenant.widthM < fit.widthM, 'hollow building fits beside another tenant')
+  const stall = fitWalkInFootprint(shopMeta, { ...hollow, feet_at: () => 401 })
+  check(stall?.compact && stall.floorYCells === 400, 'a small counter-service room opens on an unbuilt parcel')
+  const town = fitWalkInFootprint({ ...shopMeta, nx: 0, nz: 1, lot: { depthM: 12, floorYCells: 401 } }, bldgLand)
+  const facade = buildWalkInShellEdit(baseBp, town)
+  const board = Array.from({ length: facade.words[1] }, (_, n) => facade.words.subarray(2 + n * 7, 9 + n * 7))
+    .some(([x0, x1, y0, y1, z0, z1, kind]) =>
+      kind && x0 < 1000 && x1 > 1000 && y0 <= 428 && y1 >= 438 && z0 <= 2001 && z1 > 2010)
+  check(board, 'town room replaces the old voxel shop sign above the awning')
+
   // Empty park with no building returns null (falls back cleanly to grounded-window enter)
   const emptyLand = { ground_at: () => 400, top_at: () => 7, world_kind: () => 0 }
   check(fitWalkInFootprint(shopMeta, emptyLand) === null, 'storefront with no solid building returns null instead of carving empty air')
@@ -565,52 +579,32 @@ if (!unitOnly) {
       await page.waitForTimeout(400)
     }
 
-    // C2. Seamless walk-in street-level interior: carve directly into a real building, walk through open doorway with zero teleport!
-    const walkInProof = await page.evaluate(async () => {
+    // C2. Return to the pizza order's actual street door after pickup. Only the approach is
+    // positioned by the harness. The movement keys and the physics body cross both thresholds.
+    const door = orderFlow.pizzaStore
+    await page.evaluate((s) => {
       const e = globalThis.engine
-      if (!e.walkIn) return { available: false }
-      const bx = Math.round(e.pose.x), bz = Math.round(e.pose.z)
-      let fit = null
-      for (let r = 3; r <= 50 && !fit; r++) {
-        for (let dz = -r; dz <= r && !fit; dz++) {
-          for (let dx = -r; dx <= r && !fit; dx++) {
-            if (Math.abs(dx) !== r && Math.abs(dz) !== r) continue
-            const x = bx + dx, z = bz + dz
-            for (const [nx, nz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-              const ox = x + nx * 2, oz = z + nz * 2
-              const og = Math.round(e.ground(ox, oz) * 10)
-              if ((e.kind(ox * 10, og + 16, oz * 10) & 15) !== 0) continue
-              if ((e.kind(ox * 10, og + 55, oz * 10) & 15) !== 0) continue
-              fit = e.walkIn.ensureShop({ id: `test-walkin-${x}-${z}`, name: 'Walk-In Slice', category: 'pizza', brandId: 'dominos', x, z, nx, nz, widthM: 9, heightM: 9 })
-              if (fit) break
-            }
-          }
-        }
-      }
-      if (!fit) return { available: true, fit: null }
-      const floorM = fit.floorYCells / 10
-      const saved = { x: e.pose.x, y: e.pose.y, z: e.pose.z, yaw: e.pose.yaw, walk: e.me.on }
+      e.phone.closePhone()
       e.me.walk(false)
-      // Step directly through the open doorway into the carved street-level shop (no teleport to 420 m!)
-      e.pose.x = fit.doorX - fit.nx * 2.0
-      e.pose.y = floorM + 1.72
-      e.pose.z = fit.doorZ - fit.nz * 2.0
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
-      const inside = e.walkIn.inside
-      const radar = Boolean(e.walkIn.indoorMapState())
-      const legacyActive = e.interiors.active
-      const grassBlocked = e.walkIn.containsCellXZ(Math.round((fit.doorX - fit.nx * 2.0) * 10), Math.round((fit.doorZ - fit.nz * 2.0) * 10))
-      const poseY = +e.pose.y.toFixed(2)
-      // Step back out onto sidewalk
-      e.pose.x = saved.x; e.pose.y = saved.y; e.pose.z = saved.z; e.pose.yaw = saved.yaw
-      if (saved.walk) e.me.walk(true)
-      return { available: true, fit: { w: fit.widthM, d: fit.depthM, floorM }, inside, radar, legacyActive, grassBlocked, poseY }
+      const x = s.x + 3 * s.nx, z = s.z + 3 * s.nz
+      Object.assign(e.pose, { x, z, y: e.ground(x, z) + 2, yaw: Math.atan2(-s.nx, s.nz), pitch: 0 })
+      e.me.walk(true)
+    }, door)
+    await page.waitForFunction(id => engine.walkIn.isWalkInReady(id) && engine.me.feet, door.id)
+    await page.keyboard.down('w')
+    try {
+      await page.waitForFunction(id => engine.walkIn.currentPlace?.id === id, door.id)
+    } finally { await page.keyboard.up('w') }
+    const inShop = await page.evaluate(() => {
+      const e = globalThis.engine, [x, y, z] = e.me.feet.at
+      return !!e.walkIn.indoorMapState() && e.walkIn.containsCellXZ(x, z)
+        && !e.interiors.active && Math.abs(y - e.walkIn.currentPlacement.floorYCells) < 20
     })
-    check(
-      walkInProof.available && walkInProof.fit && walkInProof.inside && walkInProof.radar
-      && !walkInProof.legacyActive && walkInProof.grassBlocked && walkInProof.poseY < 100,
-      `seamless walk-in street-level shop carves real building & detects entry without 420 m teleport (${JSON.stringify(walkInProof)})`,
-    )
+    await page.keyboard.down('s')
+    try {
+      await page.waitForFunction(() => !engine.walkIn.inside && !engine.interiors.active)
+    } finally { await page.keyboard.up('s') }
+    check(inShop, 'walked into the completed pickup store and back out at street level')
 
     // D. Spawn customized Prius (unlocking via cash + paint + cyber lighting), mount it, open Phone -> auto first-person driving view!
     const drivePhone = await page.evaluate(async () => {

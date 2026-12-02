@@ -5,6 +5,8 @@ description: The Rust core compiled to WebAssembly. It decides what every cell i
 
 The core is the crate in `engine/core`. It decides what every cell of the world is, applies edits, and moves what comes loose. The page's workers, the mover and the shared world process all load the same build of it, `engine/page/core.wasm`. Read [the engine](/engine) first for where it sits.
 
+The generated town exposes ground-floor shop entrances through `town_shop_front`. Each shop type occupies distinct house lots. The page uses the returned frontage, depth and floor elevation to place its room and route couriers to the same door.
+
 ## Build it
 
 `npm run core` in `engine/` runs `engine/core/build.mjs`, which builds the crate for `wasm32-unknown-unknown` with SIMD and bulk memory (`engine/core/.cargo/config.toml`) and copies it to `engine/page/core.wasm`.
