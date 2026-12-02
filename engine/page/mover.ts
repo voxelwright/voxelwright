@@ -173,40 +173,67 @@ let here: Promise<void> = Promise.resolve()
 /** Last tile center told to this mover; nearby streaming updates run serialized and coalesced without overlapping `need()` pins (#544). */
 let bayAt: [number, number] | null = null
 let bayLoading = false
-let pendingBay: [number, number] | null = null
-let bayDone: Promise<void> = Promise.resolve()
+let pendingBay: { target: [number, number]; onStart?: () => void; onDone?: () => void } | null = null
 const loadBayFor = (core: Core, target: [number, number]) => {
   // On phones (`tier === 2`), L0 ±110 m (+9.6 m reach = 239.2 m < 250 m tile) guarantees <= 2x2 = 4 L0 packs
-  // (never 3x3 = 9), and L1 ±250 m guarantees <= 2x2 L1 packs, keeping `wasmMover` flat across long drives (#255, #544).
+  // (never 3x3 = 9), and L1 ±100 m avoids thrashing against `keep[1] = 3` while keeping `wasmMover` flat (#255, #544).
   const load = coreBudget?.tier === 2
     ? Promise.all([
         need(core, target[0] - 1100, target[1] - 1100, target[0] + 1100, target[1] + 1100, 1, 8000),
-        need(core, target[0] - 2500, target[1] - 2500, target[0] + 2500, target[1] + 2500, 16, 8000),
+        need(core, target[0] - 1000, target[1] - 1000, target[0] + 1000, target[1] + 1000, 16, 8000),
       ])
     : near(core, target[0], target[1], 8000)
   return load.then(() => { reportMem(core) }).then(() => {}, () => {})
 }
-const pumpBay = (target: [number, number]): Promise<void> => {
-  pendingBay = target
-  if (bayLoading) return bayDone
-  bayLoading = true
-  bayDone = (async () => {
-    try {
-      while (pendingBay) {
-        const next = pendingBay
-        pendingBay = null
-        const core = await ready
-        await loadBayFor(core, next)
+const pumpBay = (target: [number, number], gateMs?: number): Promise<void> => {
+  // Superseding a queued pending target resolves its waiter so an older jump never hangs.
+  if (pendingBay) {
+    pendingBay.onStart?.()
+    pendingBay.onDone?.()
+  }
+  let resolveGate: (() => void) | undefined
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const finishGate = () => {
+    if (timer !== null) { clearTimeout(timer); timer = null }
+    resolveGate?.()
+    resolveGate = undefined
+  }
+  const gate = gateMs !== undefined
+    ? new Promise<void>((r) => { resolveGate = r })
+    : Promise.resolve()
+  // Start the teleport wait budget only once this target actually begins loading, never eaten by a stale prior tile (#544).
+  const onStart = gateMs !== undefined
+    ? () => { if (resolveGate && timer === null) timer = setTimeout(finishGate, gateMs) }
+    : undefined
+  pendingBay = { target, onStart, onDone: finishGate }
+  if (!bayLoading) {
+    bayLoading = true
+    void (async () => {
+      try {
+        while (pendingBay) {
+          const job = pendingBay
+          pendingBay = null
+          job.onStart?.()
+          try {
+            const core = await ready
+            await loadBayFor(core, job.target)
+          } finally {
+            job.onDone?.()
+          }
+        }
+      } catch {
+        if (pendingBay) {
+          pendingBay.onStart?.()
+          pendingBay.onDone?.()
+          pendingBay = null
+        }
+      } finally {
+        bayLoading = false
       }
-    } catch {
-      pendingBay = null
-    } finally {
-      bayLoading = false
-    }
-  })()
-  return bayDone
+    })()
+  }
+  return gate
 }
-const bounded = (p: Promise<void>, ms: number) => Promise.race([p, new Promise<void>((r) => setTimeout(r, ms))])
 const post = (answer: Answer, age?: number) => (self as unknown as Worker).postMessage(age === undefined ? answer : { ...answer, age }, [answer.words.buffer])
 
 /** Serializes worker message handling in strict FIFO order so `{ forget: true }` never reorders behind later `{ bay }`/`{ spawn }` asks (#330). */
@@ -238,15 +265,15 @@ async function handle(data: Ask): Promise<void> {
     const prev = ready
     ready = watched(applyBudget(open<Core>(anew)))
     void prev.then((c) => dropped(c), () => {})
-    bayAt = null; here = Promise.resolve(); joints.clear()
+    bayAt = null; if (pendingBay) { pendingBay.onStart?.(); pendingBay.onDone?.(); pendingBay = null } here = Promise.resolve(); joints.clear()
     return
   }
   const bay = (data as unknown as { bay?: [number, number] }).bay
   if (bay) {
-    const p = pumpBay([bay[0], bay[1]])
     const jumped = !bayAt || Math.hypot(bay[0] - bayAt[0], bay[1] - bayAt[1]) > 1500
     bayAt = [bay[0], bay[1]]
-    if (jumped) here = bounded(p, 3000)
+    const p = pumpBay([bay[0], bay[1]], jumped ? 3000 : undefined)
+    if (jumped) here = p
     return
   }
   const ask = data, t0 = performance.now(), released = !!ask.blast || !!ask.release || !!ask.cleave || !!ask.combat
@@ -254,8 +281,9 @@ async function handle(data: Ask): Promise<void> {
   try {
     const core = await ready
     // Forgetting waits for the tiles of a jump too (#330): what is asked after it, a reset's cars, stands on them.
+    // Do not wipe `pendingBay` here: Bay terrain packs are stateless geographic data, not world edits (#544).
     await here
-    if (ask.forget) { bayAt = null; pendingBay = null; here = Promise.resolve(); joints.clear(); core.world_forget(); return }
+    if (ask.forget) { bayAt = null; here = Promise.resolve(); joints.clear(); core.world_forget(); return }
     if (ask.drive) {
       core.living_drive(ask.drive.id, ask.drive.go, ask.drive.turn, ask.drive.rise, ask.drive.roll ? 1 : 0, ask.drive.jump ? 1 : 0)
       // Every drive says whether boost is held (a drive without it means off, as in world.mjs); an omitted wetness or

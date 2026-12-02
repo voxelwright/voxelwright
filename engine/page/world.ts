@@ -252,12 +252,15 @@ function holdsFiner(words: Int32Array): boolean {
 /** A maker of sectors as the world keeps it: how many asks it has in hand, which, when each was sent, its last reported WASM bytes, whether it is draining to recycle, and how to let it go. */
 interface Maker { worker: Worker; busy: number; asked: Set<number>; askedAt: Map<number, number>; askedInfo: Map<number, { level: number; sx: number; sz: number }>; wasmBytes: number; retiring: boolean; lose: (failure?: MakerFailure, wait?: number) => void }
 
-/** Shared zero-run tombstone replacing pruned distant `Runs`/`Rows` edits on phone so `world.done().length` stays strictly monotonic (`boards.ts`, #544). */
-const PRUNED_EDIT: Edit = { words: Int32Array.of(2, 0), box: [0, 0, 0, 0, 0, 0] }
+/** Shared zero-run words buffer replacing pruned distant `Runs`/`Rows` edits on phone while preserving each tombstone's `box` so `world.swap([])` and `sun.spoil()` still invalidate every resident GPU sector and shadow tile (#544). */
+const PRUNED_WORDS = Int32Array.of(2, 0)
 
-const listBytes = (list: readonly Edit[]): number => {
+/** Synthesized `Edit`s created by `tidy()`/`merge()` (not shared by reference with `this.edits`): only these own extra `ArrayBuffer` memory in `World.reach` (#544). */
+const mergedEdits = new WeakSet<Edit>()
+
+const ownedReachBytes = (list: readonly Edit[]): number => {
   let n = 0
-  for (let i = 0; i < list.length; i++) n += list[i].words.byteLength
+  for (let i = 0; i < list.length; i++) if (mergedEdits.has(list[i])) n += list[i].words.byteLength
   return n
 }
 
@@ -297,10 +300,10 @@ export class World {
   constructor(device: GPUDevice, options: WorldOptions) {
     this.device = device
     this.options = options
-    this.maxEditsBytes = options.maxEditsBytes ?? (TIER === 'phone' ? 6 << 20 : Infinity)
-    this.maxReachBytes = options.maxReachBytes ?? (TIER === 'phone' ? 6 << 20 : 64 << 20)
-    this.maxWorkerWasmBytes = options.maxWorkerWasmBytes ?? (TIER === 'phone' ? 64 << 20 : Infinity)
-    this.recycleCooldownMs = options.recycleCooldownMs ?? 15_000
+    this.maxEditsBytes = options.maxEditsBytes ?? (TIER === 'phone' ? 3 << 20 : Infinity)
+    this.maxReachBytes = options.maxReachBytes ?? (TIER === 'phone' ? 8 << 20 : 64 << 20)
+    this.maxWorkerWasmBytes = options.maxWorkerWasmBytes ?? (TIER === 'phone' ? 50 << 20 : Infinity)
+    this.recycleCooldownMs = options.recycleCooldownMs ?? 20_000
     const { grid, levels, poolWords } = options
     if (grid.some((g) => g < 4 || (g & (g - 1)))) throw new Error('a box is 4, 8, 16 or 32 sectors a side')
     this.levels = Array.from({ length: levels }, (_, i) => new Level(i, grid))
@@ -344,8 +347,10 @@ export class World {
       this.take(e.data)
       // Wasm linear memory can only grow; once a maker crosses its tier ceiling, drain in-flight asks and recycle it
       // cleanly with zero lost asks and without incrementing `stats.crashed` (#544).
-      if (!slot.retiring && slot.wasmBytes > this.maxWorkerWasmBytes && performance.now() - this.lastRecycleAt >= this.recycleCooldownMs) {
+      const recycleNow = performance.now()
+      if (!slot.retiring && slot.wasmBytes > this.maxWorkerWasmBytes && recycleNow - this.lastRecycleAt >= this.recycleCooldownMs) {
         slot.retiring = true
+        this.lastRecycleAt = recycleNow
       }
       if (slot.retiring && slot.busy === 0) {
         this.recycle(slot)
@@ -582,11 +587,10 @@ export class World {
     if (list === null) {
       columns.set(key, null)
     } else {
-      const bytes = listBytes(list)
+      const bytes = ownedReachBytes(list)
       columns.delete(key)
       columns.set(key, list)
-      sizes.set(key, bytes)
-      this.reachBytes += bytes
+      if (bytes > 0) { sizes.set(key, bytes); this.reachBytes += bytes }
     }
   }
 
@@ -599,7 +603,7 @@ export class World {
     columns?.delete(key)
   }
 
-  /** Evicts least-recently-used non-null `reach` caches (coarsest levels first) back to `null` sentinels until within `maxReachBytes` (#544). */
+  /** Evicts least-recently-used owned merged `reach` caches (coarsest levels first) back to `null` sentinels until within `maxReachBytes` (#544). */
   private trimReach(protectLevel = -1, protectKey = -1) {
     if (this.reachBytes <= this.maxReachBytes) return
     const target = Math.floor(this.maxReachBytes * 0.75)
@@ -612,6 +616,7 @@ export class World {
         if (list === null) continue
         if (lvl === protectLevel && key === protectKey) continue
         const b = sizes.get(key) ?? 0
+        if (b <= 0) continue
         this.reachBytes -= b
         sizes.delete(key)
         columns.set(key, null)
@@ -620,22 +625,24 @@ export class World {
   }
 
   /**
-   * Enforces `maxEditsBytes` on phone tier by retiring oldest distant `Runs`/`Rows` edits (> 256 m from the eye),
-   * while preserving all `Ball` craters, `Boxes` clearings, `Fine` edits, and nearby rubble (#544).
+   * Enforces `maxEditsBytes` on phone tier by retiring oldest distant `Runs`/`Rows` edits (> 160 m from the eye),
+   * while preserving all `Ball` craters, `Boxes` clearings, `Fine` edits, nearby rubble, and exact tombstone boxes (#544).
    */
   private pruneEdits(newest?: Edit) {
     if (this.editsBytes <= this.maxEditsBytes || !this.edits.length) return
     const f = this.fineScale
     const fx = this.lastEye ? this.lastEye[0] / f : newest ? (newest.box[0] + newest.box[3]) * 0.5 : 0
     const fz = this.lastEye ? this.lastEye[2] / f : newest ? (newest.box[2] + newest.box[5]) * 0.5 : 0
-    const protectR2 = 2560 * 2560
-    const target = Math.floor(this.maxEditsBytes * 0.75)
+    const protectR2 = 1600 * 1600
+    const target = Math.floor(this.maxEditsBytes * 0.65)
     const pruned: Edit[] = []
     const prunedIndices: number[] = []
     const isPrunable = (e: Edit) => {
-      if (e === PRUNED_EDIT || e.box[0] >= e.box[3]) return false
+      if (e.words === PRUNED_WORDS || e.box[0] >= e.box[3]) return false
       const tag = e.words[0]
-      return (tag === 1 || tag === 2) && e.words.length > 2
+      if (tag !== 1 && tag !== 2) return false
+      const n = e.words[1]
+      return n > 0 && e.words.length === 2 + n * 5
     }
     const isFar = (e: Edit) => {
       const b = e.box
@@ -643,7 +650,7 @@ export class World {
       const dz = fz < b[2] ? b[2] - fz : fz > b[5] ? fz - b[5] : 0
       return dx * dx + dz * dz > protectR2
     }
-    // Pass 1: retire oldest distant `Runs`/`Rows` edits (> 256 m away).
+    // Pass 1: retire oldest distant `Runs`/`Rows` edits (> 160 m away).
     for (let i = 0; i < this.edits.length && this.editsBytes > target; i++) {
       const e = this.edits[i]
       if (!isPrunable(e) || !isFar(e)) continue
@@ -666,34 +673,47 @@ export class World {
       }
     }
     if (!pruned.length) return
-    // Replace pruned entries in place with the shared empty `PRUNED_EDIT` tombstone so `this.edits.length`
-    // (`world.done().length`) remains strictly monotonic for `boards.ts` while releasing the `Int32Array` backing stores.
+    // Replace pruned entries in place with `{ words: PRUNED_WORDS, box: e.box }` so `this.edits.length` stays
+    // monotonic (`boards.ts`) and `world.swap([])` / `sun.spoil()` still invalidate every affected GPU sector (#544).
     for (let i = 0; i < prunedIndices.length; i++) {
-      this.edits[prunedIndices[i]] = PRUNED_EDIT
+      const idx = prunedIndices[i]
+      this.edits[idx] = { words: PRUNED_WORDS, box: this.edits[idx].box }
     }
-    // Invalidate overlapping non-null `reach` column caches to `null` so they drop references to retired edits and reconstruct cleanly on demand.
+    // Splice retired raw edit references out of overlapping `reach` columns in place (zero re-merge storms):
+    // already-merged `ownedReachBytes` summaries do not reference retired raw `Int32Array`s and stay intact (#544).
+    const prunedSet = new Set(pruned)
     for (const level of this.levels) {
       const columns = this.reach[level.index]
-      const sizes = this.reachSizes[level.index]
-      if (!columns || !sizes || !sizes.size) continue
+      if (!columns || !columns.size) continue
       const size = SIDE << level.index
+      const touched = new Set<number>()
       for (let pi = 0; pi < pruned.length; pi++) {
         const b = pruned[pi].box
         const sx0 = Math.floor((b[0] * f) / size), sx1 = Math.floor((b[3] * f - 1) / size)
         const sz0 = Math.floor((b[2] * f) / size), sz1 = Math.floor((b[5] * f - 1) / size)
         const span = (sx1 - sx0 + 1) * (sz1 - sz0 + 1)
-        if (span <= sizes.size) {
+        if (span <= columns.size) {
           for (let sz = sz0; sz <= sz1; sz++) for (let sx = sx0; sx <= sx1; sx++) {
             const key = column(sx, sz)
-            if (sizes.has(key)) this.setReach(level.index, key, null)
+            if (columns.get(key)) touched.add(key)
           }
         } else {
-          for (const key of [...sizes.keys()]) {
+          for (const [key, list] of columns) {
+            if (!list) continue
             const sx = Math.floor(key / 0x400000) - 0x200000
             const sz = (key % 0x400000) - 0x200000
-            if (sx >= sx0 && sx <= sx1 && sz >= sz0 && sz <= sz1) this.setReach(level.index, key, null)
+            if (sx >= sx0 && sx <= sx1 && sz >= sz0 && sz <= sz1) touched.add(key)
           }
         }
+      }
+      for (const key of touched) {
+        const list = columns.get(key)
+        if (!list) continue
+        let w = 0
+        for (let r = 0; r < list.length; r++) if (!prunedSet.has(list[r])) list[w++] = list[r]
+        if (w === list.length) continue
+        if (w === 0) this.deleteReach(level.index, key)
+        else list.length = w
       }
     }
   }
@@ -713,7 +733,7 @@ export class World {
     const list: Edit[] = []
     for (let i = 0; i < this.edits.length; i++) {
       const e = this.edits[i]
-      if (e === PRUNED_EDIT || e.box[0] >= e.box[3]) continue
+      if (e.words === PRUNED_WORDS || e.box[0] >= e.box[3]) continue
       if (
         Math.floor((e.box[0] * f) / size) <= sx &&
         Math.floor((e.box[3] * f - 1) / size) >= sx &&
@@ -740,14 +760,10 @@ export class World {
       const lo = [e.box[0], e.box[1], e.box[2]].map((v) => Math.floor((v * f) / size))
       const hi = [e.box[3], e.box[4], e.box[5]].map((v) => Math.floor((v * f - 1) / size))
       const columns = this.reach[level.index] ??= new Map()
-      const sizes = this.reachSizes[level.index] ??= new Map()
       if (keep) for (let sz = lo[2]; sz <= hi[2]; sz++) for (let sx = lo[0]; sx <= hi[0]; sx++) {
         const key = column(sx, sz), list = columns.get(key)
         if (list) {
           list.push(e)
-          const b = e.words.byteLength
-          sizes.set(key, (sizes.get(key) ?? 0) + b)
-          this.reachBytes += b
           columns.delete(key)
           columns.set(key, list)
         } else if (list === undefined) {
@@ -859,7 +875,7 @@ export class World {
     // A worker that has gone silent, or whose in-flight column ask has stalled past the watchdog, is replaced, and what
     // it was making is held off as a failed column is (#392): a column that stalls every worker is not handed straight
     // to the next.
-    const askLimit = Math.max(this.patience, 15_000)
+    const askLimit = Math.max(this.patience, 18_000)
     for (const w of this.workers) {
       let stalledId: number | null = null
       let stalledMs = 0
@@ -986,14 +1002,13 @@ export class World {
 
   /** Whether `reach` has enough row edits or row words to merit a `tidy()` pass. */
   private shouldTidy(reach: readonly Edit[]): boolean {
-    if (reach.length >= 4) return true
     if (reach.length < 2) return false
     let rowCount = 0, rowWords = 0
     for (let i = 0; i < reach.length; i++) {
       const tag = reach[i].words[0]
       if (tag === 1 || tag === 2) { rowCount++; rowWords += reach[i].words.length }
     }
-    return rowCount >= 2 && rowWords >= 32_000
+    return rowCount >= 4 || (rowCount >= 2 && rowWords >= 32_000)
   }
 
   /**
@@ -1011,7 +1026,7 @@ export class World {
     const rows = (e: Edit) => e.words[0] === 1 || e.words[0] === 2
     const fine = (e: Edit) => e.words[0] === 3 || e.words[0] === 4
     const nonEmpty = (e: Edit) => e.words.length > 0 && !(e.words[0] === 2 && (e.words.length < 2 || e.words[1] <= 0))
-    const merge = (edits: Edit[]) => this.options.merge(edits, lod, x0, x1, z0, z1)
+    const merge = (edits: Edit[]) => { const m = this.options.merge(edits, lod, x0, x1, z0, z1); mergedEdits.add(m); return m }
     const MAX_MERGE_WORDS = TIER === 'phone' ? 80_000 : 160_000
     if (!reach.some(fine)) {
       // Pass 1: Size-tiered compaction of contiguous `rows` runs between compact edits (`Ball` tag 0 / `Boxes` tag 5).
@@ -1145,14 +1160,15 @@ export class World {
     }
     reach.length = 0
     reach.push(...out)
-    // Sync tracked byte size for this cached reach column and enforce `maxReachBytes` (#544).
+    // Sync tracked owned-merged byte size for this cached reach column and enforce `maxReachBytes` (#544).
     const key = column(sx, sz)
     const columns = this.reach[level]
     if (columns && columns.get(key) === reach) {
       const sizes = this.reachSizes[level] ??= new Map()
       const prev = sizes.get(key) ?? 0
-      const next = listBytes(reach)
-      sizes.set(key, next)
+      const next = ownedReachBytes(reach)
+      if (next > 0) sizes.set(key, next)
+      else sizes.delete(key)
       this.reachBytes += next - prev
       if (this.reachBytes > this.maxReachBytes) this.trimReach(level, key)
     }

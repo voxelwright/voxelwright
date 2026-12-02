@@ -760,7 +760,7 @@ impl PatchIndex {
 
     #[inline]
     fn get(&self, patch: usize) -> &[u32] {
-        if self.offsets.len() <= patch + 1 {
+        if patch.checked_add(1).is_none_or(|n| n >= self.offsets.len()) {
             return &[];
         }
         let a = self.offsets[patch] as usize;
@@ -784,23 +784,27 @@ impl PatchIndex {
         let mut total = 0u32;
         visit(&mut |patch, _| {
             if patch < cells {
-                offsets[patch + 1] += 1;
-                total += 1;
+                if let Some(next_total) = total.checked_add(1) {
+                    offsets[patch + 1] = offsets[patch + 1].saturating_add(1);
+                    total = next_total;
+                }
             }
         });
         if total == 0 {
             return Self::default();
         }
         for i in 1..=cells {
-            offsets[i] += offsets[i - 1];
+            offsets[i] = offsets[i].saturating_add(offsets[i - 1]);
         }
         let mut data = vec![0u32; total as usize];
         let mut cursor = offsets[..cells].to_vec();
         visit(&mut |patch, val| {
             if patch < cells {
                 let at = cursor[patch] as usize;
-                data[at] = val;
-                cursor[patch] += 1;
+                if at < data.len() {
+                    data[at] = val;
+                    cursor[patch] = cursor[patch].saturating_add(1);
+                }
             }
         });
         Self { offsets, data }
@@ -1121,15 +1125,19 @@ fn read(b: &[u8]) -> Option<Pack> {
     p.pw = (wide >> PATCH) + 1;
     let pcells = (p.pw * p.pw) as usize;
     let patch = |v: i32, o: i32, pw: i32| ((v - o) >> PATCH).clamp(0, pw - 1);
-    p.near = PatchIndex::build(pcells, |push| {
-        for (i, b) in p.buildings.iter().enumerate() {
-            for pz in patch(b.low[1] - OUT, p.gz0, p.pw)..=patch(b.high[1] + OUT, p.gz0, p.pw) {
-                for px in patch(b.low[0] - OUT, p.gx0, p.pw)..=patch(b.high[0] + OUT, p.gx0, p.pw) {
-                    push((pz * p.pw + px) as usize, i as u32);
+    p.near = if p.buildings.is_empty() {
+        PatchIndex::default()
+    } else {
+        PatchIndex::build(pcells, |push| {
+            for (i, b) in p.buildings.iter().enumerate() {
+                for pz in patch(b.low[1] - OUT, p.gz0, p.pw)..=patch(b.high[1] + OUT, p.gz0, p.pw) {
+                    for px in patch(b.low[0] - OUT, p.gx0, p.pw)..=patch(b.high[0] + OUT, p.gx0, p.pw) {
+                        push((pz * p.pw + px) as usize, i as u32);
+                    }
                 }
             }
-        }
-    });
+        })
+    };
     let valid_trunks: Vec<u32> = p
         .trunks
         .iter()
@@ -1145,16 +1153,20 @@ fn read(b: &[u8]) -> Option<Pack> {
             }
         })
         .collect();
-    p.stems = PatchIndex::build(pcells, |push| {
-        for &i in &valid_trunks {
-            let t = p.trunks[i as usize];
-            for pz in patch(t[1] - REACH, p.gz0, p.pw)..=patch(t[1] + REACH, p.gz0, p.pw) {
-                for px in patch(t[0] - REACH, p.gx0, p.pw)..=patch(t[0] + REACH, p.gx0, p.pw) {
-                    push((pz * p.pw + px) as usize, i);
+    p.stems = if valid_trunks.is_empty() {
+        PatchIndex::default()
+    } else {
+        PatchIndex::build(pcells, |push| {
+            for &i in &valid_trunks {
+                let t = p.trunks[i as usize];
+                for pz in patch(t[1] - REACH, p.gz0, p.pw)..=patch(t[1] + REACH, p.gz0, p.pw) {
+                    for px in patch(t[0] - REACH, p.gx0, p.pw)..=patch(t[0] + REACH, p.gx0, p.pw) {
+                        push((pz * p.pw + px) as usize, i);
+                    }
                 }
             }
-        }
-    });
+        })
+    };
     // The lowest ground and the highest thing in each patch of 6.4 m, for knowing which sectors are worth making.
     p.bw = (wide >> BLOCK) + 1;
     p.lows = vec![i16::MAX; (p.bw * p.bw) as usize];
@@ -1202,18 +1214,22 @@ fn read(b: &[u8]) -> Option<Pack> {
         if p.tstep > 0 {
             p.clean_road_fixtures();
         }
-        p.fixtures_near = PatchIndex::build(pcells, |push| {
-            for (i, r) in p.fixtures.iter().enumerate() {
-                let pad = (r[6] + 9) / 10 + 2;
-                let lo = [r[0].min(r[3]) - pad, r[2].min(r[5]) - pad];
-                let hi = [r[0].max(r[3]) + pad, r[2].max(r[5]) + pad];
-                for z in patch(lo[1], p.gz0, p.pw)..=patch(hi[1], p.gz0, p.pw) {
-                    for x in patch(lo[0], p.gx0, p.pw)..=patch(hi[0], p.gx0, p.pw) {
-                        push((z * p.pw + x) as usize, i as u32);
+        p.fixtures_near = if p.fixtures.is_empty() {
+            PatchIndex::default()
+        } else {
+            PatchIndex::build(pcells, |push| {
+                for (i, r) in p.fixtures.iter().enumerate() {
+                    let pad = (r[6] + 9) / 10 + 2;
+                    let lo = [r[0].min(r[3]) - pad, r[2].min(r[5]) - pad];
+                    let hi = [r[0].max(r[3]) + pad, r[2].max(r[5]) + pad];
+                    for z in patch(lo[1], p.gz0, p.pw)..=patch(hi[1], p.gz0, p.pw) {
+                        for x in patch(lo[0], p.gx0, p.pw)..=patch(hi[0], p.gx0, p.pw) {
+                            push((z * p.pw + x) as usize, i as u32);
+                        }
                     }
                 }
-            }
-        });
+            })
+        };
         for r in &p.fixtures {
             let pad = (r[6] + 9) / 10 + 2;
             let lo = [r[0].min(r[3])-pad, r[2].min(r[5])-pad];
