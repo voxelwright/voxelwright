@@ -47,11 +47,37 @@ const HUNG_FOR: f32 = 1.0;
 const GHOST_MOVED: f32 = 0.25;
 const GHOST_TURNED: f32 = 0.9995;
 
+/// Outcome of attempting to retire one loose debris body to free a body slot (#477).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum RetireOutcome {
+    None,
+    Awake,
+    Asleep,
+}
+
+/// One ghost movement queued between `place()` and `stir_about_moved()` (#477).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GhostMove {
+    id: u32,
+    from: Aabb,
+    to: Aabb,
+    from_pos: V,
+    to_pos: V,
+    from_rot: Q,
+    to_rot: Q,
+}
+
 /// Reusable scratch buffers owned by `Bodies` for `sleep.rs` (zero per-step heap allocation, no artificial 32-body cap).
 #[derive(Default)]
 pub(crate) struct SleepScratch {
     /// Queue / island list for `propagate_wakes`, `wake_body_and_island`, `lets_go`, and `wake_against`.
     wake: Vec<u32>,
+    /// Collected sleeper ids to wake during `stir_about_moved` (kept separate from `wake`).
+    ghost_wake: Vec<u32>,
+    /// Reusable dependency-propagation scratch for `pick_retire_debris` (#477).
+    retire_no_wake: Vec<bool>,
+    retire_supports: Vec<bool>,
+    retire_queue: Vec<usize>,
     /// Queue and O(1) stamp table for `lies()`.
     lies_queue: Vec<usize>,
     lies_seen: Vec<u32>,
@@ -127,7 +153,7 @@ impl Hold {
     }
 
     /// Whether it lies on a body or leans against it: whether that body going takes anything from it.
-    fn is_against(&self, id: u32) -> bool {
+    pub(super) fn is_against(&self, id: u32) -> bool {
         id != 0 && (self.on.contains(&id) || self.beside.contains(&id))
     }
 
@@ -135,7 +161,7 @@ impl Hold {
         keep(&mut self.on, id);
     }
 
-    fn lean_on(&mut self, id: u32) {
+    pub(super) fn lean_on(&mut self, id: u32) {
         keep(&mut self.beside, id);
     }
 
@@ -587,9 +613,172 @@ impl Bodies {
         if in_order { self.list.remove(idx) } else { self.list.swap_remove(idx) }
     }
 
+    /// Selects the next loose debris body to retire to dust when freeing a body slot (#477):
+    /// 1. Eligible **sleeping** loose debris (`live.is_none()`, `!persist_sleep`, not spared/cutting/held/jointed/burning,
+    ///    and not directly or transitively supporting any living, awake/waking, persistent, jointed, held, burning,
+    ///    spared/cutting, or evicted-Bay-tile body). Ranked deterministically (no HashMap order dependence, `PROBE_SHIFT`
+    ///    invariant via 32-cell world-coordinate distance buckets): leaf sleepers first (zero wakes, keeping parked cars
+    ///    asleep even over evicted Bay tiles), then furthest 32-cell band from `focus`, then oldest (`smallest id`).
+    /// 2. Fallback when no sleeping loose debris is eligible: oldest (`smallest id`) eligible **awake** loose debris.
+    /// Returns `(list_index, is_sleeping)`.
+    pub(super) fn pick_retire_debris(&mut self, spared: &[u32], focus: Option<[i32; 3]>) -> Option<(usize, bool)> {
+        let n = self.list.len();
+        if n == 0 {
+            return None;
+        }
+        let cutting = self.cutting.as_deref().unwrap_or(&[]);
+        let any_sleeping_loose = self.list.iter().any(|b| b.asleep && b.live.is_none() && !b.persist_sleep);
+        if any_sleeping_loose {
+            let bay_on = crate::bay::on();
+            let mut scratch = std::mem::take(&mut self.sleep_scratch);
+            scratch.retire_no_wake.clear();
+            scratch.retire_no_wake.resize(n, false);
+            scratch.retire_supports.clear();
+            scratch.retire_supports.resize(n, false);
+            scratch.retire_queue.clear();
+
+            for i in 0..n {
+                let b = &self.list[i];
+                if b.ghostly() {
+                    continue;
+                }
+                let protected = !b.asleep
+                    || b.live.is_some()
+                    || b.persist_sleep
+                    || spared.contains(&b.id)
+                    || cutting.contains(&b.id)
+                    || self.held(b.id)
+                    || self.jointed(b.id)
+                    || self.fire.body_fire(b.id).is_some()
+                    || (bay_on && {
+                        let r = b.aabb();
+                        !known_under(self.origin, r.min, r.max)
+                    });
+                if protected {
+                    scratch.retire_no_wake[i] = true;
+                    scratch.retire_queue.push(i);
+                }
+            }
+
+            // Propagate backwards along `body_depends_on`: any body directly or transitively supporting a `no_wake`
+            // body cannot be retired without dropping or waking it.
+            let mut head = 0usize;
+            while head < scratch.retire_queue.len() {
+                let u = scratch.retire_queue[head];
+                head += 1;
+                for v in 0..n {
+                    if v != u && !scratch.retire_supports[v] && body_depends_on(&self.list[u], &self.list[v]) {
+                        scratch.retire_supports[v] = true;
+                        scratch.retire_queue.push(v);
+                    }
+                }
+            }
+
+            let mut best: Option<((u8, std::cmp::Reverse<i64>, u32), usize)> = None;
+            for v in 0..n {
+                let b = &self.list[v];
+                if !b.asleep
+                    || b.live.is_some()
+                    || b.persist_sleep
+                    || scratch.retire_supports[v]
+                    || spared.contains(&b.id)
+                    || cutting.contains(&b.id)
+                    || self.held(b.id)
+                    || self.jointed(b.id)
+                    || self.fire.body_fire(b.id).is_some()
+                {
+                    continue;
+                }
+                let has_dep = (0..n).any(|u| u != v && body_depends_on(&self.list[u], b));
+                let tier_rank: u8 = if has_dep { 1 } else { 0 };
+                let dist_bucket: i64 = if let Some(fc) = focus {
+                    let wp = self.origin.world(b.pos);
+                    let dx = wp[0] - fc[0] as f64;
+                    let dy = wp[1] - fc[1] as f64;
+                    let dz = wp[2] - fc[2] as f64;
+                    ((dx * dx + dy * dy + dz * dz).sqrt() / 32.0).floor() as i64
+                } else {
+                    0
+                };
+                let key = (tier_rank, std::cmp::Reverse(dist_bucket), b.id);
+                if best.is_none_or(|(bk, _)| key < bk) {
+                    best = Some((key, v));
+                }
+            }
+
+            self.sleep_scratch = scratch;
+            if let Some((_, idx)) = best {
+                return Some((idx, true));
+            }
+        }
+
+        // Fallback: oldest eligible awake loose debris body (`persist_sleep` props stay protected awake too).
+        self.list
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| {
+                b.live.is_none()
+                    && !b.asleep
+                    && !b.persist_sleep
+                    && !spared.contains(&b.id)
+                    && !cutting.contains(&b.id)
+                    && !self.held(b.id)
+                    && !self.jointed(b.id)
+                    && self.fire.body_fire(b.id).is_none()
+            })
+            .min_by_key(|(_, b)| b.id)
+            .map(|(idx, _)| (idx, false))
+    }
+
+    /// Takes out a sleeping loose debris body retired for cap budget (`retire_oldest_debris_for`, #477).
+    /// Does NOT wake unrelated lower supporting bodies in the same `island_id` (such as a parked car underneath it,
+    /// even over an evicted Bay tile); wakes only sleepers resting on or leaning against it (`body_depends_on`),
+    /// cascading transitively across dependents so `asleep_unsupported` stays 0.
+    pub(super) fn take_out_retired_sleeper(&mut self, idx: usize, in_order: bool) -> Body {
+        let mut queue = std::mem::take(&mut self.sleep_scratch.wake);
+        queue.clear();
+        if let Some(removed) = self.list.get(idx) {
+            let removed_id = removed.id;
+            if removed_id != 0 {
+                queue.push(removed_id);
+            }
+            for k in 0..self.list.len() {
+                if k != idx && self.list[k].asleep && !self.list[k].ghostly() && body_depends_on(&self.list[k], &self.list[idx]) {
+                    let kid = self.list[k].id;
+                    self.list[k].rouse();
+                    self.list[k].island_id = 0;
+                    if kid != 0 {
+                        queue.push(kid);
+                    }
+                }
+            }
+        }
+        self.broadphase_stale = true;
+        let body = if in_order { self.list.remove(idx) } else { self.list.swap_remove(idx) };
+        let mut head = 1usize;
+        while head < queue.len() {
+            let woken_id = queue[head];
+            head += 1;
+            let Some(u_idx) = self.list.iter().position(|b| b.id == woken_id) else { continue };
+            for k in 0..self.list.len() {
+                if k != u_idx && self.list[k].asleep && !self.list[k].ghostly() && body_depends_on(&self.list[k], &self.list[u_idx]) {
+                    let kid = self.list[k].id;
+                    self.list[k].rouse();
+                    self.list[k].island_id = 0;
+                    if kid != 0 {
+                        queue.push(kid);
+                    }
+                }
+            }
+        }
+        self.sleep_scratch.wake = queue;
+        body
+    }
+
     /// A ghost has been put somewhere (`place`), having been at `from`: if that is anywhere else than where it
-    /// last woke anything, what slept on it there and what it is now put into are woken before the next step, or
-    /// before anyone is told whether there is to be one (`stir_about_moved`). Nothing is looked for here: a world of people is so many of these a frame.
+    /// last woke anything, what slept on it there and what lies anywhere along the swept path to its new pose are
+    /// woken before the next step, or before anyone is told whether there is to be one (`stir_about_moved`, #477).
+    /// Nothing is looked for here: a world of people is so many of these a frame.
     pub(super) fn moved(&mut self, idx: usize, from: Aabb) {
         let b = &mut self.list[idx];
         let by = sub(b.pos, b.hold.at);
@@ -597,20 +786,45 @@ impl Bodies {
         if dot(by, by) < GHOST_MOVED * GHOST_MOVED && turned > GHOST_TURNED {
             return;
         }
-        (b.hold.at, b.hold.faced) = (b.pos, b.rot);
-        self.ghosts_moved.push((b.id, from));
+        let (from_pos, from_rot, from_box) = if b.hold.at[0] != f32::MAX {
+            let prev_box = aabb_at(b, b.hold.at, b.hold.faced);
+            (b.hold.at, b.hold.faced, from.union(&prev_box))
+        } else {
+            let c = [
+                (from.min[0] + from.max[0]) * 0.5,
+                (from.min[1] + from.max[1]) * 0.5,
+                (from.min[2] + from.max[2]) * 0.5,
+            ];
+            (c, b.hold.faced, from)
+        };
+        let to = b.aabb();
+        let (to_pos, to_rot) = (b.pos, b.rot);
+        (b.hold.at, b.hold.faced) = (to_pos, to_rot);
+        self.ghosts_moved.push(GhostMove {
+            id: b.id,
+            from: from_box,
+            to,
+            from_pos,
+            to_pos,
+            from_rot,
+            to_rot,
+        });
     }
 
     /// Every place kept here of where a ghost was, for `recentre_on` to count from somewhere else: where each last
-    /// woke anything (`Hold::at`; one that never has is nowhere, and stays there), and both corners of each box one
-    /// left and is yet to be looked into.
+    /// woke anything (`Hold::at`; one that never has is nowhere, and stays there), and every queued ghost move's
+    /// boxes and endpoints.
     pub(super) fn each_place_a_ghost_was(&mut self, mut each: impl FnMut(&mut V)) {
         for b in self.list.iter_mut().filter(|b| b.hold.at[0] != f32::MAX) {
             each(&mut b.hold.at);
         }
-        for (_, from) in &mut self.ghosts_moved {
-            each(&mut from.min);
-            each(&mut from.max);
+        for m in &mut self.ghosts_moved {
+            each(&mut m.from.min);
+            each(&mut m.from.max);
+            each(&mut m.to.min);
+            each(&mut m.to.max);
+            each(&mut m.from_pos);
+            each(&mut m.to_pos);
         }
     }
 
@@ -624,31 +838,92 @@ impl Bodies {
     }
 
     /// What `moved` left to be done, once before whoever steps is told whether anything moves (`busy_now`) and
-    /// once for a call of `advance` before its steps: for each ghost put
-    /// somewhere else, what slept on it where it was wakes, and what sleeps where it is now, if the two are in each
-    /// other, wakes to meet it.
+    /// once for a call of `advance` before its steps: for each ghost put somewhere else, what slept on it where it
+    /// was wakes, and every sleeper overlapping the swept path from its old pose to its new pose wakes to meet it
+    /// (segment-stepped broadphase + Minkowski slab cull + gap-free solid-cell sweep, #477).
     pub(super) fn stir_about_moved(&mut self) {
         if self.ghosts_moved.is_empty() {
             return;
         }
         let moved = std::mem::take(&mut self.ghosts_moved);
-        if self.list.iter().any(|b| b.asleep && !b.ghostly()) {
-            if self.broadphase_stale || self.broadphase.len() != self.list.len() {
+        let any_sleeper = self.list.iter().any(|b| b.asleep && !b.ghostly());
+        let any_ragdoll = self.ragdolls.iter().any(|r| r.asleep);
+        if any_sleeper || any_ragdoll {
+            if any_sleeper && (self.broadphase_stale || self.broadphase.len() != self.list.len()) {
                 self.rebuild_broadphase();
             }
             let mut hits = std::mem::take(&mut self.query_buf);
-            let mut wake: Vec<u32> = Vec::new();
-            for &(id, from) in &moved {
-                let Some(g) = self.list.iter().position(|b| b.id == id) else { continue };
-                self.broadphase.query_aabb(from.expand(1.0), &mut hits);
-                wake.extend(hits.iter().filter(|&&k| self.list[k].asleep && self.list[k].hold.is_against(id)).map(|&k| self.list[k].id));
-                self.broadphase.query_aabb(self.list[g].aabb(), &mut hits);
-                wake.extend(hits.iter().filter(|&&k| k != g && self.list[k].asleep && !self.list[k].ghostly() && (in_each_other(&self.list[g], &self.list[k]) || in_each_other(&self.list[k], &self.list[g]))).map(|&k| self.list[k].id));
+            let mut wake = std::mem::take(&mut self.sleep_scratch.ghost_wake);
+            wake.clear();
+            for &m in &moved {
+                let Some(g) = self.list.iter().position(|b| b.id == m.id) else { continue };
+                let ghost = &self.list[g];
+                let d = sub(m.to_pos, m.from_pos);
+                let dist = dot(d, d).sqrt();
+                let turned = (0..4).map(|k| m.from_rot[k] * m.to_rot[k]).sum::<f32>().abs();
+                let he = if turned > GHOST_TURNED {
+                    [
+                        (m.to.max[0] - m.to.min[0]) * 0.5,
+                        (m.to.max[1] - m.to.min[1]) * 0.5,
+                        (m.to.max[2] - m.to.min[2]) * 0.5,
+                    ]
+                } else {
+                    let r = ghost.radius + 0.05;
+                    [r, r, r]
+                };
+                if any_ragdoll {
+                    for r in self.ragdolls.iter_mut().filter(|r| r.asleep) {
+                        let (rlo, rhi) = r.bounds();
+                        let min_m = [rlo[0] - he[0], rlo[1] - he[1], rlo[2] - he[2]];
+                        let max_m = [rhi[0] + he[0], rhi[1] + he[1], rhi[2] + he[2]];
+                        if segment_aabb_interval(m.from_pos, m.to_pos, min_m, max_m).is_some() {
+                            r.stir();
+                        }
+                    }
+                }
+                if !any_sleeper {
+                    continue;
+                }
+                // 1. Anything resting on or leaning against the ghost where it was wakes.
+                self.broadphase.query_aabb(m.from.expand(1.0), &mut hits);
+                for &k in &hits {
+                    let other = &self.list[k];
+                    if other.asleep && !other.ghostly() && other.hold.is_against(m.id) && !wake.contains(&other.id) {
+                        wake.push(other.id);
+                    }
+                }
+                // 2. Swept path `from_pos -> to_pos` in bounded sub-segment AABBs (so a fast diagonal move never
+                // queries an entire city block) with exact swept solid-cell narrowphase (`ghost_sweep_hits`).
+                let segs = if dist <= 16.0 { 1usize } else { ((dist / 16.0).ceil() as usize).clamp(1, 32) };
+                for s in 0..segs {
+                    let t0 = s as f32 / segs as f32;
+                    let t1 = (s + 1) as f32 / segs as f32;
+                    let pa = add(m.from_pos, scale(d, t0));
+                    let pb = add(m.from_pos, scale(d, t1));
+                    let sub_box = Aabb::new(
+                        [pa[0].min(pb[0]) - he[0], pa[1].min(pb[1]) - he[1], pa[2].min(pb[2]) - he[2]],
+                        [pa[0].max(pb[0]) + he[0], pa[1].max(pb[1]) + he[1], pa[2].max(pb[2]) + he[2]],
+                    );
+                    self.broadphase.query_aabb(sub_box, &mut hits);
+                    for &k in &hits {
+                        if k == g {
+                            continue;
+                        }
+                        let other = &self.list[k];
+                        if !other.asleep || other.ghostly() || wake.contains(&other.id) {
+                            continue;
+                        }
+                        if ghost_sweep_hits(ghost, &m, he, dist, other) {
+                            wake.push(other.id);
+                        }
+                    }
+                }
             }
             self.query_buf = hits;
-            for id in wake {
+            for &id in &wake {
                 self.wake_body_id(id);
             }
+            self.sleep_scratch.ghost_wake = wake;
         }
         self.ghosts_moved = moved;
         self.ghosts_moved.clear();
@@ -1750,9 +2025,197 @@ fn keep(of: &mut [u32; ON], id: u32) {
     }
 }
 
-/// Whether any of one body's points is in a cell of another's.
-fn in_each_other(a: &Body, b: &Body) -> bool {
-    a.points.iter().any(|&p| b.solid(b.cell_at(add(a.pos, turn(a.rot, p))).0))
+/// Whether body `u` rests on, leans against, or stands directly on top of body `v` (#477).
+/// Covers `Hold::on`/`Hold::beside`, `ON`-cap overflow fallback, and awake living/waking bodies whose `Hold`
+/// may have been cleared by `rouse()`.
+fn body_depends_on(u: &Body, v: &Body) -> bool {
+    if u.id == v.id || u.ghostly() {
+        return false;
+    }
+    if u.hold.is_against(v.id) {
+        return true;
+    }
+    let (ua, va) = (u.aabb(), v.aabb());
+    if !ua.expand(1.0).intersects(&va) {
+        if !u.asleep && u.live.is_some() && !u.hold.ground {
+            let horiz = ua.min[0] <= va.max[0] + 1.0
+                && ua.max[0] >= va.min[0] - 1.0
+                && ua.min[2] <= va.max[2] + 1.0
+                && ua.max[2] >= va.min[2] - 1.0;
+            if horiz && ua.min[1] >= va.min[1] && ua.min[1] <= va.max[1] + LEGS {
+                return true;
+            }
+        }
+        return false;
+    }
+    if u.hold.on[ON - 1] != 0 && u.pos[1] > v.pos[1] - 0.5 {
+        return true;
+    }
+    if u.hold.beside[ON - 1] != 0 && u.live.is_none() {
+        return true;
+    }
+    if !u.asleep && ua.min[1] >= va.min[1] - 0.5 && ua.min[1] <= va.max[1] + 1.5 && u.pos[1] > v.pos[1] {
+        return true;
+    }
+    // A body touching `v` laterally or from above may lean against `v` even without `Hold::beside` (which `holds()`
+    // only records against non-loose bodies). Exclude bodies strictly beneath `v` (such as a floor pad or lower
+    // crate supporting `v`) and upright grounded living bodies (such as a parked car with debris on its hood or
+    // against its door) so lateral leaners on loose debris are protected or woken on retirement (#477).
+    if ua.max[1] > va.min[1] + 0.5 && ua.expand(0.45).intersects(&va) {
+        let upright_grounded_live =
+            u.live.is_some() && u.hold.ground && turn(u.rot, [0.0, 1.0, 0.0])[1] > 0.85;
+        if !upright_grounded_live && bodies_touch_near(u, v, 0.45) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether any of `a`'s sampled surface points lies within `slop` cells of a solid cell of `b`, using `a.pos - b.pos`
+/// so `Origin` shifts cancel before rotation.
+fn point_near_body(a: &Body, b: &Body, slop: f32) -> bool {
+    let rel = sub(a.pos, b.pos);
+    let (sx, sy, sz) = (b.size[0] as f32, b.size[1] as f32, b.size[2] as f32);
+    for &p in &a.points {
+        let q = add(back(b.rot, add(rel, turn(a.rot, p))), b.com);
+        if q[0] < -slop || q[0] > sx + slop || q[1] < -slop || q[1] > sy + slop || q[2] < -slop || q[2] > sz + slop {
+            continue;
+        }
+        let x0 = (q[0] - slop).floor() as i32;
+        let x1 = (q[0] + slop).floor() as i32;
+        let y0 = (q[1] - slop).floor() as i32;
+        let y1 = (q[1] + slop).floor() as i32;
+        let z0 = (q[2] - slop).floor() as i32;
+        let z1 = (q[2] + slop).floor() as i32;
+        for y in y0..=y1 {
+            for z in z0..=z1 {
+                for x in x0..=x1 {
+                    if b.solid([x, y, z]) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Whether bodies `a` and `b` are in (or within `slop` cells of) point-vs-cell contact in either direction.
+fn bodies_touch_near(a: &Body, b: &Body, slop: f32) -> bool {
+    point_near_body(a, b, slop) || point_near_body(b, a, slop)
+}
+
+/// World-space AABB of `b` placed at `(pos, rot)` in the solver's `Origin`-relative frame.
+fn aabb_at(b: &Body, pos: V, rot: Q) -> Aabb {
+    let half = [b.size[0] as f32 * 0.5, b.size[1] as f32 * 0.5, b.size[2] as f32 * 0.5];
+    let local_mid = [half[0] - b.com[0], half[1] - b.com[1], half[2] - b.com[2]];
+    let mid = add(pos, turn(rot, local_mid));
+    let ax = turn(rot, [half[0], 0.0, 0.0]);
+    let ay = turn(rot, [0.0, half[1], 0.0]);
+    let az = turn(rot, [0.0, 0.0, half[2]]);
+    let ext = [
+        ax[0].abs() + ay[0].abs() + az[0].abs() + 0.05,
+        ax[1].abs() + ay[1].abs() + az[1].abs() + 0.05,
+        ax[2].abs() + ay[2].abs() + az[2].abs() + 0.05,
+    ];
+    Aabb::new(
+        [mid[0] - ext[0], mid[1] - ext[1], mid[2] - ext[2]],
+        [mid[0] + ext[0], mid[1] + ext[1], mid[2] + ext[2]],
+    )
+}
+
+/// Shortest-arc normalized linear interpolation between two unit quaternions.
+#[inline]
+fn nlerp_short(qa: Q, qb: Q, t: f32) -> Q {
+    let sign = if qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3] < 0.0 { -1.0 } else { 1.0 };
+    let q = [
+        qa[0] + (qb[0] * sign - qa[0]) * t,
+        qa[1] + (qb[1] * sign - qa[1]) * t,
+        qa[2] + (qb[2] * sign - qa[2]) * t,
+        qa[3] + (qb[3] * sign - qa[3]) * t,
+    ];
+    let len = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    if len > 1e-9 {
+        [q[0] / len, q[1] / len, q[2] / len, q[3] / len]
+    } else {
+        [0.0, 0.0, 0.0, 1.0]
+    }
+}
+
+/// Kay-Kajiya segment-vs-AABB slab overlap interval `(t_enter, t_exit) ⊆ [0, 1]` for `p(t) = p0 + t*(p1 - p0)`.
+#[inline]
+fn segment_aabb_interval(p0: V, p1: V, min: V, max: V) -> Option<(f32, f32)> {
+    let mut t0 = 0.0f32;
+    let mut t1 = 1.0f32;
+    for a in 0..3 {
+        let d = p1[a] - p0[a];
+        if d.abs() < 1e-8 {
+            if !(p0[a] >= min[a] && p0[a] <= max[a]) {
+                return None;
+            }
+        } else {
+            let inv = 1.0 / d;
+            let mut ta = (min[a] - p0[a]) * inv;
+            let mut tb = (max[a] - p0[a]) * inv;
+            if ta > tb {
+                std::mem::swap(&mut ta, &mut tb);
+            }
+            if !ta.is_finite() || !tb.is_finite() {
+                return None;
+            }
+            t0 = t0.max(ta);
+            t1 = t1.min(tb);
+            if !(t0 <= t1) {
+                return None;
+            }
+        }
+    }
+    Some((t0, t1))
+}
+
+/// Whether any of body `a`'s points (at `(a_pos, a_rot)`) lies in a solid cell of body `b` (at `(b_pos, b_rot)`),
+/// evaluated via relative position `a_pos - b_pos` so `Origin` shifts cancel before rotation.
+fn in_each_other_at(a: &Body, a_pos: V, a_rot: Q, b: &Body, b_pos: V, b_rot: Q) -> bool {
+    let rel = sub(a_pos, b_pos);
+    a.points.iter().any(|&p| {
+        let q = add(back(b_rot, add(rel, turn(a_rot, p))), b.com);
+        b.solid([q[0].floor() as i32, q[1].floor() as i32, q[2].floor() as i32])
+    })
+}
+
+/// Exact swept solid-cell overlap test between ghost `ghost` moving along `m` and sleeping body `other` (#477).
+/// Rejects off-path sleepers in O(1) via Minkowski segment-AABB slab test, then steps across `[t_enter, t_exit]`
+/// at `<= 0.5`-cell spacing so fast moves cannot skip thin sleepers while fidgeting outside `other`'s cells
+/// (inside its AABB) still leaves `other` asleep.
+fn ghost_sweep_hits(ghost: &Body, m: &GhostMove, he: V, dist: f32, other: &Body) -> bool {
+    let oa = other.aabb();
+    let min_m = [oa.min[0] - he[0], oa.min[1] - he[1], oa.min[2] - he[2]];
+    let max_m = [oa.max[0] + he[0], oa.max[1] + he[1], oa.max[2] + he[2]];
+    let Some((t_enter, t_exit)) = segment_aabb_interval(m.from_pos, m.to_pos, min_m, max_m) else {
+        return false;
+    };
+    let d = sub(m.to_pos, m.from_pos);
+    let overlap_dist = (t_exit - t_enter) * dist;
+    let cos_half = (0..4).map(|k| m.from_rot[k] * m.to_rot[k]).sum::<f32>().abs().clamp(0.0, 1.0);
+    let rot_span = if dist < 1e-4 { 1.0 } else { (t_exit - t_enter).max(0.0) };
+    let rot_arc = 2.0 * cos_half.acos() * ghost.radius * rot_span;
+    let steps = ((overlap_dist / 0.5).max(rot_arc / 0.5).ceil() as usize).clamp(1, 256);
+    for i in 0..=steps {
+        let u = i as f32 / steps as f32;
+        let t = t_enter + (t_exit - t_enter) * u;
+        let g_pos = add(m.from_pos, scale(d, t));
+        let g_rot = if cos_half > GHOST_TURNED {
+            m.to_rot
+        } else {
+            nlerp_short(m.from_rot, m.to_rot, t)
+        };
+        if in_each_other_at(ghost, g_pos, g_rot, other, other.pos, other.rot)
+            || in_each_other_at(other, other.pos, other.rot, ghost, g_pos, g_rot)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]
