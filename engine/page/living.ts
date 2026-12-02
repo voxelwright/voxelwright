@@ -31,7 +31,7 @@ export interface Foot { at: [number, number, number]; reach: number; steers?: bo
  * how fast it climbs; `upright` how firmly it is kept upright (0: left to roll); `turns` how fast it turns when it
  * is; `jump` the speed a jump gives; `tough` the loss of speed in one step that breaks it.
  */
-export interface Motor { front: number; grip: number; power: number; top: number; steer: number; hover: number; lift: number; upright: number; turns: number; jump: number; tough: number; feet: Foot[]; wheels?: WheelLook }
+export interface Motor { front: number; grip: number; power: number; top: number; steer: number; hover: number; lift: number; upright: number; turns: number; jump: number; tough: number; feet: Foot[]; /** Optional explicit handling traits (`0..1`), decoupled from `top` and wheelbase (#307). */ sport?: number; heavy?: number; wheels?: WheelLook }
 /**
  * How a thing's drawn wheels look (page/wheels.ts), where its own were carved out of its look to turn: how many spokes,
  * whether in pairs (a Y) and how far round their outer half sweeps (radians: a turbine's curved blades), how wide a spoke is at the rim (either side
@@ -39,8 +39,12 @@ export interface Motor { front: number; grip: number; power: number; top: number
  * wheel the rim is (0.64 a tall tyre; 0.72 a low one). Left out, the stock five silver spokes and red calipers.
  */
 export interface WheelLook { spokes?: number; paired?: boolean; swept?: number; wide?: number; rim?: [number, number, number]; caliper?: [number, number, number]; cap?: [number, number, number]; size?: number }
-/** The motor's numbers in the order the core reads them. */
-export const numbers = (m: Motor) => Float32Array.from([m.front, m.grip, m.power, m.top, m.steer, m.hover, m.lift, m.upright, m.turns, m.jump, m.tough, ...m.feet.flatMap((f) => [...f.at, f.reach, f.steers ? 1 : 0, f.drives ? 1 : 0])])
+/** The motor's numbers in the order the core reads them (with optional trailing `[sport, heavy]` traits). */
+export const numbers = (m: Motor) => Float32Array.from([
+  m.front, m.grip, m.power, m.top, m.steer, m.hover, m.lift, m.upright, m.turns, m.jump, m.tough,
+  ...m.feet.flatMap((f) => [...f.at, f.reach, f.steers ? 1 : 0, f.drives ? 1 : 0]),
+  ...(m.sport !== undefined || m.heavy !== undefined ? [m.sport ?? 0, m.heavy ?? 0] : []),
+])
 
 /** One line of a control scheme: the keys, how they are shown, what they are said to do, and what they tell the thing. */
 export interface Binding { keys: string[]; shown: string; does: string; go?: number; turn?: number; rise?: number; once?: 'roll' | 'jump' | 'leave' }
@@ -121,7 +125,8 @@ export function controlsOf(value: unknown): Controls | null {
     if (!f || !finite(f.at, 3) || !real(f.reach)) return null
     feet.push({ at: [f.at[0], f.at[1], f.at[2]], reach: f.reach, steers: f.steers === true, drives: f.drives === true })
   }
-  const motor = { ...Object.fromEntries(plain.map((k) => [k, m[k]])), feet } as unknown as Motor
+  const traits = { ...(real(m.sport) ? { sport: m.sport } : {}), ...(real(m.heavy) ? { heavy: m.heavy } : {}) }
+  const motor = { ...Object.fromEntries(plain.map((k) => [k, m[k]])), ...traits, feet } as unknown as Motor
   const rest = c.rest && finite(c.rest.at, 3) && finite(c.rest.rot, 4) ? { at: [...c.rest.at] as [number, number, number], rot: [...c.rest.rot] as [number, number, number, number] } : undefined
   const seats = Array.isArray(c.seats) && c.seats.length <= 8 && c.seats.every((s) => finite(s, 3)) && finite(c.size, 3) ? { seats: c.seats.map((s) => [s[0], s[1], s[2]] as [number, number, number]), size: [...c.size!] as [number, number, number] } : {}
   const fine = Array.isArray(c.fine) && c.fine.length <= FINE_PARTS && c.fine.every((f) => f && fineShape(f) && typeof f.kept === 'string' && KEPT.test(f.kept)) && fineWithin(c.fine) ? { fine: c.fine.map((f) => ({ size: [...f.size] as [number, number, number], per: f.per, low: [...f.low] as [number, number, number], kept: f.kept })) } : {}

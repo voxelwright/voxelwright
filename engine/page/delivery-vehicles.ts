@@ -546,24 +546,24 @@ export function buildDeliveryVehicle(vehicleId: DeliveryVehicleId, up: VehicleUp
   const shockBoost = up.fragileShock * 45
 
   let sculpted: { cells: Uint16Array; size: [number, number, number]; wheels: [number, number]; eye: [number, number, number]; seat: [number, number, number] }
-  let motorParams: { grip: number; power: number; top: number; steer: number; upright: number; tough: number; reach: number; footY: number; awd?: boolean; twoWheeler?: boolean }
+  let motorParams: { grip: number; power: number; top: number; steer: number; upright: number; tough: number; reach: number; footY: number; sport: number; heavy: number; awd?: boolean; twoWheeler?: boolean }
 
   if (vehicleId === 'scooter') {
     sculpted = sculptScooter(paint, up)
     // Hub-motor RWD single-track e-scooter: 2 centerline feet, lowest fleet grip, snappy urban takeoff & SF hill pace.
-    motorParams = { grip: 0.88, power: 72, top: 165, steer: 0.68, upright: 16, tough: 320 + shockBoost, reach: 4.5, footY: 2.2, awd: false, twoWheeler: true }
+    motorParams = { grip: 0.88, power: 72, top: 165, steer: 0.68, upright: 16, tough: 320 + shockBoost, reach: 4.5, footY: 2.2, sport: 0, heavy: 0, awd: false, twoWheeler: true }
   } else if (vehicleId === 'moped') {
     sculpted = sculptMoped(paint, up)
     // RWD single-track 150cc moped: 2 centerline feet, higher grip and top speed than e-scooter.
-    motorParams = { grip: 0.95, power: 76, top: 265, steer: 0.64, upright: 13, tough: 360 + shockBoost, reach: 5.2, footY: 2.8, awd: false, twoWheeler: true }
+    motorParams = { grip: 0.95, power: 76, top: 265, steer: 0.64, upright: 13, tough: 360 + shockBoost, reach: 5.2, footY: 2.8, sport: 0, heavy: 0, awd: false, twoWheeler: true }
   } else if (vehicleId === 'prius') {
     sculpted = sculptHatchback({ L: 4.46, H: 1.44, W: 1.78, wheels: [0.92, 3.50], priusWedge: true, spoiler: false }, paint, up)
     // City hybrid hatchback: ~7.4 s 0-100 km/h, ~37.0 m 100-0 km/h (>= 35 m ADAC road-tyre floor).
-    motorParams = { grip: 1.06, power: 58, top: 435, steer: 0.60, upright: 0, tough: 440 + shockBoost, reach: 5.8, footY: 3.1, awd: true }
+    motorParams = { grip: 1.06, power: 58, top: 435, steer: 0.60, upright: 0, tough: 440 + shockBoost, reach: 5.8, footY: 3.1, sport: 0.25, heavy: 0, awd: true }
   } else {
     sculpted = sculptHatchback({ L: 4.42, H: 1.36, W: 1.90, wheels: [0.92, 3.48], priusWedge: false, spoiler: true }, paint, up)
     // Performance courier rally hatch: ~4.5 s 0-100 km/h, ~35.4 m 100-0 km/h (>= 35 m ADAC floor), highest fleet grip.
-    motorParams = { grip: 1.11, power: 84, top: 540, steer: 0.62, upright: 0, tough: 510 + shockBoost, reach: 5.8, footY: 3.1, awd: true }
+    motorParams = { grip: 1.11, power: 84, top: 540, steer: 0.62, upright: 0, tough: 510 + shockBoost, reach: 5.8, footY: 3.1, sport: 0.85, heavy: 0, awd: true }
   }
 
   const body = coarser(sculpted.cells, sculpted.size, def.per)
@@ -599,6 +599,8 @@ export function buildDeliveryVehicle(vehicleId: DeliveryVehicleId, up: VehicleUp
     turns: 0,
     jump: 0,
     tough: motorParams.tough,
+    sport: motorParams.sport,
+    heavy: motorParams.heavy,
     feet,
   }
 
