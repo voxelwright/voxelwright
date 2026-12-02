@@ -1071,14 +1071,18 @@ export function playHud(o: {
       // held down that repeats is not pressed again: holding E to aim must not pick on its first repeat.
       name: 'choosing', solid: true, every: true,
       key(code, e) {
+        // (Opened by the keys, Tab goes round the wedges and stays in the wheel: the one focused is always the one marked,
+        // which Enter picks. Held open by Tab, Tab is the hold's: its letting go picks.)
+        if (code === 'Tab') {
+          e.preventDefault()
+          if (!e.repeat && !byHold) step(e.shiftKey ? -1 : 1)
+          return true
+        }
         if (e.repeat) return true
         const d = /^Digit([1-9])$/.exec(code)
         if (d && Number(d[1]) <= count()) { point(Number(d[1]) - 1); choose(false, true); return true }
         if (code === 'ArrowRight' || code === 'ArrowDown') { step(1); return true }
         if (code === 'ArrowLeft' || code === 'ArrowUp') { step(-1); return true }
-        // (Opened by the keys, Tab goes round the wedges and stays in the wheel: the one focused is always the one marked,
-        // which Enter picks. Held open by Tab, Tab is the hold's: its letting go picks.)
-        if (code === 'Tab') { e.preventDefault(); if (!byHold) step(e.shiftKey ? -1 : 1); return true }
         // Q and E go through the tools of the wedge marked, in place.
         if (code === 'KeyE' || code === 'KeyQ') { cycle(code === 'KeyE' ? 1 : -1); return true }
         // A pad's LB again takes what is marked; nothing marked, the wheel goes as it was.
