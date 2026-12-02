@@ -640,3 +640,37 @@ fn a_stack_swinging_on_a_rope_is_not_stopped_in_mid_swing() {
     }
     assert!(widest > 1.2 && spot(&bodies, crate_)[1] > spot(&bodies, slab)[1], "they swung together ({widest:.2} cells out), the crate on the slab yet");
 }
+
+/// A plank with one end on the road, leaning up against a parked car's side, is not put down as cells there: it
+/// lies on the road, and against something that may drive off. What a touch from the side pushes is not held up by
+/// it (`UP`), so nothing said the plank was on the car, and it was made cells of the world a third of a second after
+/// it came to rest: a slant of them left over the road when the car had gone (#370 review, flag 2).
+#[test]
+fn a_plank_leaning_on_a_cars_side_is_not_put_down_there() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let id = car(&mut bodies, low);
+    steps(&mut bodies, 300);
+    let (at, half) = (spot(&bodies, id), the(&bodies, id).aabb());
+    let side = at[2] + (half.max[2] - half.min[2]) * 0.5;
+    // Ten cells long, tipped fifty degrees: its high end against the car's side, under its roof, its low end on
+    // the road.
+    let plank = body(&mut bodies, [6, 1, 10], WOOD, [at[0] as i32 - 3, ROAD + 4, side as i32]);
+    {
+        let o = bodies.origin;
+        let b = of(&mut bodies, plank);
+        b.rot = [0.4226, 0.0, 0.0, 0.9063];
+        b.pos = o.heard([at[0], ROAD as f32 + 4.3, side + 3.6]);
+    }
+    steps(&mut bodies, 720);
+    assert!(has(&bodies, plank), "the plank is a body still, not cells of the world against the car's side");
+    let b = the(&bodies, plank);
+    let tip = (2.0 * (b.rot[3] * b.rot[0])).asin().to_degrees().abs();
+    assert!(tip > 15.0 && b.asleep && the(&bodies, id).asleep && bodies.busy() == 0, "it leans there ({tip:.1} degrees) and sleeps with the car");
+    for _ in 0..240 {
+        bodies.drive(id, -1.0, 0.0, 0.0, false, false);
+        steps(&mut bodies, 1);
+    }
+    steps(&mut bodies, 480);
+    assert!(!any_solid(&mut bodies, [low[0] - 300, ROAD + 2, low[2] - 4], [low[0] + 80, ROAD + 30, low[2] + 60]), "the car gone, nothing of the plank is left over the road");
+}

@@ -14,8 +14,9 @@
 //! - It **sleeps**, a body still, with everything it touches (its island), when every one of them is held and has
 //!   been quiet long enough: living things, bodies that sleep in place (`persist_sleep`), what hangs on a joint,
 //!   and loose pieces that lie on any of those.
-//! - It is **put down** as cells of the world (`rest`), if it is a loose piece that lies on the world and on
-//!   nothing that may move off (`lies`). Never on a car's roof, a crate, a raft or someone's ghost.
+//! - It is **put down** as cells of the world (`rest`), if it is a loose piece that lies on the world, and neither
+//!   on nor against anything that may move off (`lies`). Never on a car's roof, a crate, a raft or someone's ghost,
+//!   nor leaning up against one from the road: from whichever side it is touched, what goes takes its prop with it.
 //! - It **goes** as dust, if it is a loose piece three times `OLD` that lies on nothing that stays.
 //!
 //! What wakes: a touch from something awake (`step`, which gives the woken their turn against the world and each
@@ -54,6 +55,9 @@ pub(crate) struct Hold {
     aloft: bool,
     /// The bodies that push it up (ids; 0 is none).
     on: [u32; ON],
+    /// The bodies it leans against that may move off (a touch from the side, which holds nothing up): while it
+    /// does, a loose piece is not put down (`lies`), and when one of them goes it is woken as what lay on it is.
+    beside: [u32; ON],
     /// How long it has been as slow as what hangs must be to be at rest.
     calm: f32,
     /// For a ghost: where it was, and how turned, when it last woke what slept against it.
@@ -63,7 +67,7 @@ pub(crate) struct Hold {
 
 impl Default for Hold {
     fn default() -> Self {
-        Hold { ground: false, aloft: false, on: [0; ON], calm: 0.0, at: [f32::MAX; 3], faced: [0.0, 0.0, 0.0, 1.0] }
+        Hold { ground: false, aloft: false, on: [0; ON], beside: [0; ON], calm: 0.0, at: [f32::MAX; 3], faced: [0.0, 0.0, 0.0, 1.0] }
     }
 }
 
@@ -73,22 +77,22 @@ impl Hold {
         self.ground || self.on[0] != 0
     }
 
-    fn is_on(&self, id: u32) -> bool {
-        id != 0 && self.on.contains(&id)
+    /// Whether it lies on a body or leans against it: whether that body going takes anything from it.
+    fn is_against(&self, id: u32) -> bool {
+        id != 0 && (self.on.contains(&id) || self.beside.contains(&id))
     }
 
     fn rest_on(&mut self, id: u32) {
-        if self.is_on(id) {
-            return;
-        }
-        if let Some(free) = self.on.iter_mut().find(|k| **k == 0) {
-            *free = id;
-        }
+        keep(&mut self.on, id);
+    }
+
+    fn lean_on(&mut self, id: u32) {
+        keep(&mut self.beside, id);
     }
 
     /// Nothing is known to hold it: asked afresh in its next step.
     fn let_go(&mut self) {
-        (self.ground, self.aloft, self.on, self.calm) = (false, false, [0; ON], 0.0);
+        (self.ground, self.aloft, self.on, self.beside, self.calm) = (false, false, [0; ON], [0; ON], 0.0);
     }
 }
 
@@ -223,7 +227,7 @@ impl Bodies {
     }
 
     /// Before a body is taken out of the world or put somewhere else: all that sleeps with it wakes, and whatever
-    /// sleeps on it. (Only on a sleeper or a ghost does anything sleep: what is awake keeps awake all it touches.)
+    /// sleeps on it or leaning against it. (Only on a sleeper or a ghost does anything sleep: what is awake keeps awake all it touches.)
     pub(super) fn lets_go(&mut self, idx: usize) {
         let Some(b) = self.list.get(idx) else { return };
         if !(b.asleep || b.island_id != 0 || b.ghostly()) {
@@ -235,7 +239,7 @@ impl Bodies {
         }
         let mut k = 0;
         while k < self.list.len() {
-            if self.list[k].asleep && self.list[k].hold.is_on(id) {
+            if self.list[k].asleep && self.list[k].hold.is_against(id) {
                 self.wake_body_and_island(k);
             }
             k += 1;
@@ -294,7 +298,7 @@ impl Bodies {
             for &(id, from) in &moved {
                 let Some(g) = self.list.iter().position(|b| b.id == id) else { continue };
                 self.broadphase.query_aabb(from.expand(1.0), &mut hits);
-                wake.extend(hits.iter().filter(|&&k| self.list[k].asleep && self.list[k].hold.is_on(id)).map(|&k| self.list[k].id));
+                wake.extend(hits.iter().filter(|&&k| self.list[k].asleep && self.list[k].hold.is_against(id)).map(|&k| self.list[k].id));
                 self.broadphase.query_aabb(self.list[g].aabb(), &mut hits);
                 wake.extend(hits.iter().filter(|&&k| k != g && self.list[k].asleep && !self.list[k].ghostly() && (in_each_other(&self.list[g], &self.list[k]) || in_each_other(&self.list[k], &self.list[g]))).map(|&k| self.list[k].id));
             }
@@ -311,12 +315,31 @@ impl Bodies {
     pub(super) fn holds(&mut self) {
         for b in &mut self.list {
             if !b.asleep {
-                (b.hold.ground, b.hold.aloft, b.hold.on) = (false, false, [0; ON]);
+                (b.hold.ground, b.hold.aloft, b.hold.on, b.hold.beside) = (false, false, [0; ON], [0; ON]);
             }
         }
+        let jointed = self.joints.active_count() > 0;
         for t in &self.touches {
             // (the first of a touch's two is pushed along `n`, the second back along it)
-            let (under, over) = if t.n[1] > UP { (t.b, t.a) } else if t.n[1] < -UP { (t.a, t.b) } else { continue };
+            let (under, over) = if t.n[1] > UP {
+                (t.b, t.a)
+            } else if t.n[1] < -UP {
+                (t.a, t.b)
+            } else {
+                // From the side: neither holds the other up, and each leans against the other if that may move off.
+                // (What lies on top of a body is not something the body leans against: someone standing on a block
+                // does not keep it from being put down.)
+                if t.a != NONE && t.b != NONE {
+                    for (me, it) in [(t.a, t.b), (t.b, t.a)] {
+                        let other = &self.list[it];
+                        if !self.list[me].asleep && !other.loose(jointed && self.jointed(other.id)) {
+                            let id = other.id;
+                            self.list[me].hold.lean_on(id);
+                        }
+                    }
+                }
+                continue;
+            };
             if over == NONE || self.list[over].asleep {
                 continue;
             }
@@ -557,10 +580,22 @@ impl Bodies {
     }
 }
 
-/// Whether a loose piece lies on the world and on nothing that may move off: only then is it put down as cells.
-/// One end on the road and the other on a car's bonnet, it is not.
+/// Whether a loose piece lies on the world and on nothing that may move off, and leans against nothing that may:
+/// only then is it put down as cells. One end on the road and the other on a car's bonnet, or up against its side,
+/// it is not.
 fn lies(list: &[Body], id_to_idx: &Map<u32, usize>, b: &Body, ties: &[(u32, u32, bool)]) -> bool {
-    b.hold.ground && !b.hold.on.iter().any(|&id| id != 0 && id_to_idx.get(&id).is_some_and(|&k| !list[k].loose(ties.iter().any(|t| t.0 == id || t.1 == id))))
+    b.hold.ground && !b.hold.on.iter().chain(&b.hold.beside).any(|&id| id != 0 && id_to_idx.get(&id).is_some_and(|&k| !list[k].loose(ties.iter().any(|t| t.0 == id || t.1 == id))))
+}
+
+/// Keeps a body's id among a few (`Hold::on`, `Hold::beside`), once; of more than there is room for, the rest are
+/// not kept.
+fn keep(of: &mut [u32; ON], id: u32) {
+    if id == 0 || of.contains(&id) {
+        return;
+    }
+    if let Some(free) = of.iter_mut().find(|k| **k == 0) {
+        *free = id;
+    }
 }
 
 /// Whether any of one body's points is in a cell of another's.
