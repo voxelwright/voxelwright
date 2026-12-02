@@ -56,6 +56,7 @@ function makeDom({ reducedMotion = false } = {}) {
     innerHeight: globalThis.innerHeight,
     HTMLInputElement: globalThis.HTMLInputElement,
     HTMLTextAreaElement: globalThis.HTMLTextAreaElement,
+    location: globalThis.location,
   }
   const realTimeout = globalThis.setTimeout
   const addListener = (type, fn) => {
@@ -84,10 +85,12 @@ function makeDom({ reducedMotion = false } = {}) {
     innerHeight: 720,
     HTMLInputElement: class {},
     HTMLTextAreaElement: class {},
+    location: { origin: 'http://localhost', search: '', href: 'http://localhost/' },
   })
   return {
     appended,
     makeEl,
+    emit(type, ev) { for (const fn of [...(listeners.get(type) ?? [])]) fn(ev) },
     restore() {
       for (const [k, v] of Object.entries(saved)) {
         if (v === undefined) delete globalThis[k]
@@ -156,6 +159,128 @@ test('entry.ts reduced-motion dive shows #entry-stage over #entry-still and clea
 
     resolveStream(true)
     await run
+  } finally {
+    dom.restore()
+  }
+})
+
+test('entry.ts back() during reduced-motion 180 ms post-engage fade still leaves cleanly and uses live home()', async () => {
+  const dom = makeDom({ reducedMotion: true })
+  try {
+    const { createEntry } = await import('../page/entry.ts')
+    let curFov = 25
+    let engaged = false
+    let backCalls = 0
+    let homePos = { at: [51646, 86, 66402], yaw: 2.1, pitch: 0, fov: 25 }
+    const pose = { x: 51646, y: 86, z: 66402, yaw: 2.1, pitch: 0 }
+    const me = { on: false, walk(on) { me.on = on }, view: 'behind', standOff: 0, feet: null }
+    const entry = createEntry({
+      board: { id: 'explore', at: [525375, 1180, 670497], facing: 1 },
+      boards: { where: () => null, box: () => null, light() {} },
+      first: {
+        get engaged() { return engaged },
+        engage() { engaged = true },
+        back() { engaged = false; backCalls++ },
+      },
+      input: { always() {}, push: () => () => {}, held: () => false },
+      canvas: { clientWidth: 1280, clientHeight: 720, width: 1280, height: 720, addEventListener() {} },
+      pose,
+      view: () => ({ eye: [0, 0, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.5 }),
+      fov: () => curFov,
+      setFov: (v) => { curFov = v },
+      me,
+      feet: () => 100,
+      near: async () => true,
+      hold: async () => {},
+      focus() {},
+      whole: () => true,
+      shot() {},
+      hush() {},
+      watch: () => () => {},
+      ui: null,
+      home: () => homePos,
+      alight() {},
+      jumped() {},
+      map: null,
+      ensureMap: async () => true,
+      leaveFar() {},
+      ground: { within: () => false, feet: () => 100, kind: () => 0 },
+      terrainAt: () => 100,
+      day: () => 1,
+    })
+
+    const enterP = entry.enter({ x: 52125, z: 66340, name: 'North Beach' })
+    // Let streamP resolve and engage(), entering the 180 ms post-engage fade window.
+    await new Promise((r) => setTimeout(r, 30))
+    assert.equal(entry.state, 'in', 'engaged before 180 ms fade finishes')
+    assert.equal(engaged, true)
+
+    // Calling back() inside the 180 ms fade window must NOT be aborted by cleanup() resetting state to idle.
+    const backP = entry.back()
+    assert.equal(backCalls, 1, 'first.back() was invoked instead of being aborted')
+    assert.equal(entry.state, 'leaving', 'back() entered leaving state')
+    assert.equal(globalThis.document.getElementById('entry-stage'), null, 'stage cue removed on post-engage cancel')
+    // Rotate home() mid-wait: reduced-motion back() must land on live home().
+    homePos = { at: [51646, 86, 66402], yaw: 2.07, pitch: 0.1, fov: 47 }
+    await Promise.all([enterP, backP])
+    assert.equal(entry.state, 'idle')
+    assert.equal(engaged, false)
+    assert.equal(me.on, false)
+    assert.equal(curFov, 47, 'reduced-motion back() uses live home().fov')
+  } finally {
+    dom.restore()
+  }
+})
+
+test('boards.ts canvasDragGuard ignores drags, secondary touches, right-clicks, and stale pointerups (#431)', async () => {
+  const dom = makeDom()
+  try {
+    const { canvasDragGuard } = await import('../page/boards.ts')
+    const canvas = dom.makeEl('canvas')
+    const guard = canvasDragGuard(canvas)
+    try {
+      // 1. Primary drag > 8 px suppresses the following click.
+      dom.emit('pointerdown', { isPrimary: true, pointerId: 1, pointerType: 'mouse', button: 0, target: canvas, clientX: 300, clientY: 200 })
+      dom.emit('pointermove', { isPrimary: true, pointerId: 1, pointerType: 'mouse', button: 0, target: canvas, clientX: 520, clientY: 260 })
+      dom.emit('pointerup', { isPrimary: true, pointerId: 1, pointerType: 'mouse', button: 0, target: canvas, clientX: 520, clientY: 260 })
+      assert.equal(guard.consumeClick(), true, 'drag > 8 px is suppressed on click')
+
+      // 2. Multi-touch: secondary finger touching/moving does NOT reset an active primary drag.
+      dom.emit('pointerdown', { isPrimary: true, pointerId: 10, pointerType: 'touch', button: 0, target: canvas, clientX: 100, clientY: 100 })
+      dom.emit('pointermove', { isPrimary: true, pointerId: 10, pointerType: 'touch', button: 0, target: canvas, clientX: 140, clientY: 100 })
+      dom.emit('pointerdown', { isPrimary: false, pointerId: 11, pointerType: 'touch', button: 0, target: canvas, clientX: 300, clientY: 300 })
+      dom.emit('pointerup', { isPrimary: false, pointerId: 11, pointerType: 'touch', button: 0, target: canvas, clientX: 300, clientY: 300 })
+      dom.emit('pointerup', { isPrimary: true, pointerId: 10, pointerType: 'touch', button: 0, target: canvas, clientX: 140, clientY: 100 })
+      assert.equal(guard.consumeClick(), true, 'secondary touch does not clobber primary drag')
+
+      // 3. Multi-touch: secondary finger moving far does NOT taint a stationary primary tap.
+      dom.emit('pointerdown', { isPrimary: true, pointerId: 20, pointerType: 'touch', button: 0, target: canvas, clientX: 100, clientY: 100 })
+      dom.emit('pointerdown', { isPrimary: false, pointerId: 21, pointerType: 'touch', button: 0, target: canvas, clientX: 250, clientY: 250 })
+      dom.emit('pointermove', { isPrimary: false, pointerId: 21, pointerType: 'touch', button: 0, target: canvas, clientX: 350, clientY: 350 })
+      dom.emit('pointerup', { isPrimary: true, pointerId: 20, pointerType: 'touch', button: 0, target: canvas, clientX: 102, clientY: 101 })
+      assert.equal(guard.consumeClick(), false, 'secondary finger movement does not swallow primary tap')
+
+      // 4. Right-click drag is ignored.
+      dom.emit('pointerdown', { isPrimary: true, pointerId: 30, pointerType: 'mouse', button: 2, target: canvas, clientX: 10, clientY: 10 })
+      dom.emit('pointermove', { isPrimary: true, pointerId: 30, pointerType: 'mouse', button: 2, target: canvas, clientX: 200, clientY: 200 })
+      dom.emit('pointerup', { isPrimary: true, pointerId: 30, pointerType: 'mouse', button: 2, target: canvas, clientX: 200, clientY: 200 })
+      assert.equal(guard.consumeClick(), false, 'right-click drag does not poison next click')
+
+      // 5. Missed click (e.g. stopImmediatePropagation or off-canvas release): pointerup clears downAt so hover
+      // pointermove cannot set dragged, and a macrotask expires any prior drag flag.
+      dom.emit('pointerdown', { isPrimary: true, pointerId: 40, pointerType: 'mouse', button: 0, target: canvas, clientX: 50, clientY: 50 })
+      dom.emit('pointerup', { isPrimary: true, pointerId: 40, pointerType: 'mouse', button: 0, target: canvas, clientX: 50, clientY: 50 })
+      dom.emit('pointermove', { isPrimary: true, pointerId: 40, pointerType: 'mouse', button: 0, target: canvas, clientX: 400, clientY: 400 })
+      assert.equal(guard.consumeClick(), false, 'hover after pointerup with no click does not mark dragged')
+
+      dom.emit('pointerdown', { isPrimary: true, pointerId: 41, pointerType: 'mouse', button: 0, target: canvas, clientX: 50, clientY: 50 })
+      dom.emit('pointermove', { isPrimary: true, pointerId: 41, pointerType: 'mouse', button: 0, target: canvas, clientX: 250, clientY: 50 })
+      dom.emit('pointerup', { isPrimary: true, pointerId: 41, pointerType: 'mouse', button: 0, target: canvas, clientX: 250, clientY: 50 })
+      await new Promise((r) => setTimeout(r, 10))
+      assert.equal(guard.consumeClick(), false, 'drag flag expires after macrotask if no click followed')
+    } finally {
+      guard.dispose()
+    }
   } finally {
     dom.restore()
   }

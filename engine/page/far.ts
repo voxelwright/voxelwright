@@ -1215,7 +1215,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       let all = true, baseAll = true, tileComing = false, tileMinFiner = Infinity, bandHeld = false, anyHeld = false
       for (let k = 0; k < C; k++) {
         const h = t.held[k]
-        if (h === 'coming') comingFaces += (t.recs[k]?.bytes ?? 0) / 20
+        if (h === 'coming') comingFaces += farBandReserve(k, t.recs[k]?.bytes ?? 0)
         if (h && h !== 'coming') anyHeld = true
         if (!t.listed[k]) continue
         if (needBuf[k]) {

@@ -992,6 +992,22 @@ console.log('\n7. S1 & S2: Far model finer-band estimate parity and unseen band-
   const s3Blocked = planFarFetches([visFiner], heldReturn, 0, 0, budget, false, false, visEst)
   check(noEvict.length === 0 && s3Blocked.admit.length === 0 && s3Blocked.whole === true,
     `S3: all-visible held set preserves S1 (evicted=${noEvict.length}, whole=${s3Blocked.whole})`)
+
+  // S3 edge cases: concurrency saturated (comingCount >= maxComing) still reclaims for 1 visible finer band so
+  // `canFitFiner` stays true; visible band-0 consumes a slot + 1x reserve ahead of finer bands; tier 2 evicts
+  // furthest unseen coarse tiles when tiers 0 & 1 are absent.
+  const satReclaim = planVisibleFinerReclaim([visFiner], evictPool, heldReturn, 0, 6, budget)
+  check(satReclaim.map((e) => e.id).join(',') === 'stale1,unseen2',
+    `S3: saturated concurrency (comingCount=6) still reclaims for top visible finer band (${satReclaim.map((e) => e.id).join(',')})`)
+
+  const visBase = { band: 0, seen: 0.4, bytes: 100_000 * 20, id: 'vis0' }
+  const tier2Pool = [
+    { tier: 2, band: 0, dist: 5000, used: 80, faces: 180_000, id: 'u-near' },
+    { tier: 2, band: 0, dist: 11000, used: 90, faces: 200_000, id: 'u-far' },
+  ]
+  const basePlusFiner = planVisibleFinerReclaim([visBase, visFiner], tier2Pool, heldReturn, 0, 0, budget)
+  check(basePlusFiner.map((e) => e.id).join(',') === 'u-far,u-near',
+    `S3: visible band-0 accounts for 1x reserve ahead of finer band and evicts furthest tier-2 coarse first (${basePlusFiner.map((e) => e.id).join(',')})`)
 }
 
 if (failures.length) {

@@ -479,7 +479,7 @@ export function createEntry(o: EntryNeeds): EntryController {
       o.focus(null)
       o.map?.setDive(null)
       setGoing(false)
-      if (!entering) {
+      if (o.first.engaged) {
         o.setFov(openFov())
         state = 'in'
       } else {
@@ -528,7 +528,12 @@ export function createEntry(o: EntryNeeds): EntryController {
       if (entering) o.first.engage()
       furnishRealm()
       showTitle(destName, entering ? 'San Francisco' : '')
-      await new Promise((r) => setTimeout(r, 180))
+      let fadeTimer: ReturnType<typeof setTimeout> | undefined
+      await new Promise<void>((r) => {
+        fadeTimer = setTimeout(r, 180)
+        stops.push(() => { clearTimeout(fadeTimer); r() })
+      })
+      clearTimeout(fadeTimer)
       if (cancelled) return
       stage.remove()
       fadeOutStill(held)
@@ -751,6 +756,9 @@ export function createEntry(o: EntryNeeds): EntryController {
       setPose(homeCells, home.yaw, home.pitch)
       o.setFov(home.fov)
       await new Promise((r) => setTimeout(r, 320))
+      const nowHome = o.home()
+      setPose([nowHome.at[0] * M, nowHome.at[1] * M, nowHome.at[2] * M], nowHome.yaw, nowHome.pitch)
+      o.setFov(nowHome.fov)
       o.focus(null)
       state = 'idle'
       fadeOutStill(held)
