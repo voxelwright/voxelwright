@@ -7,7 +7,7 @@
 // grey ribbon of staggered treads climbing the bank beside the flight). Each pair of step samples half a metre apart
 // across the street (along z: the street runs within 10 degrees of x) should stand on one tread: a straight riser
 // crosses the street square. The check fails when more than `limit` of those pairs differ by a riser (20 cm or more).
-// Release b029a3e5 has 75 of 1416 such pairs (5.3%), on the edge rows that read the bank's own ground. Exit 1 on failure.
+// Release b029a3e5 has 279 of 1416 such pairs (19.7%); the rebaked Greenwich tiles have 2 of 1223. Exit 1 on failure.
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 

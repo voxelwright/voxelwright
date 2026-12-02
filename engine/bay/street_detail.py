@@ -617,7 +617,6 @@ def paths(sq, network, stats):
     lay(g, h, movable, stairs, 15)
     sq.ground[:] = np.rint(g).astype(np.int16)
     sq.g2 = np.repeat(np.repeat(sq.ground[:-1, :-1], 2, 0), 2, 1)
-    halves = lambda a: np.repeat(np.repeat(a[:-1, :-1], 2, 0), 2, 1)[:tw, :tw]
     # Half-metre samples 2i and 2i + 1 read ground samples i and i + 1 (`ground_samples`): those that read only `a`, or any.
     corners = lambda a: (a[:-1, :-1], a[1:, :-1], a[:-1, 1:], a[1:, 1:])
     every = lambda a: np.repeat(np.repeat(np.logical_and.reduce(corners(a)), 2, 0), 2, 1)[:tw, :tw]
