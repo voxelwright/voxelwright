@@ -363,4 +363,182 @@ console.log('9. Delivery storefront dropoff preserves (0, 1) normal (#397 nit)')
   ctrl.destroy()
 }
 
+console.log('10. Delivery UI countdowns and shift/receipt timers freeze on play clock during pause (#411)')
+{
+  const { createDoorSmashApp } = await import('../page/delivery-ui.ts')
+  // Minimal HTML-capable element shim scoped to this check so sections 1-9 stay untouched.
+  class UiEl {
+    constructor(tag = 'div') {
+      this.tagName = tag.toUpperCase()
+      this.id = ''
+      this.className = ''
+      this.dataset = {}
+      this.style = {}
+      this.hidden = false
+      this.value = ''
+      this.scrollTop = 0
+      this.scrollHeight = 0
+      this.clientHeight = 0
+      this.children = []
+      this.parentNode = null
+      this._text = ''
+      this._listeners = new Map()
+    }
+    get textContent() {
+      return this.children.length ? this.children.map((c) => c.textContent).join('') : this._text
+    }
+    set textContent(v) {
+      this.children = []
+      this._text = String(v ?? '')
+    }
+    get classList() {
+      const self = this
+      const list = () => self.className.split(/\s+/).filter(Boolean)
+      return {
+        contains: (c) => list().includes(c),
+        add: (...cs) => { const s = new Set(list()); for (const c of cs) s.add(c); self.className = [...s].join(' ') },
+        remove: (...cs) => { const s = new Set(list()); for (const c of cs) s.delete(c); self.className = [...s].join(' ') },
+        toggle: (c, on) => { const s = new Set(list()); const next = on ?? !s.has(c); if (next) s.add(c); else s.delete(c); self.className = [...s].join(' ') },
+      }
+    }
+    set innerHTML(html) {
+      this.children = []
+      this._text = ''
+      const stack = [this]
+      const tok = /<(\/?)([a-zA-Z0-9-]+)([^>]*)>|([^<]+)/g
+      let m
+      while ((m = tok.exec(String(html ?? '')))) {
+        if (m[4] !== undefined) {
+          const text = m[4].replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+          if (text.trim()) { const n = new UiEl('#text'); n._text = text; stack.at(-1).append(n) }
+        } else if (m[1]) {
+          if (stack.length > 1) stack.pop()
+        } else {
+          const el = new UiEl(m[2])
+          const attrRe = /([a-zA-Z0-9_-]+)(?:="([^"]*)")?/g
+          let a
+          while ((a = attrRe.exec(m[3] ?? ''))) {
+            const k = a[1], v = a[2] ?? ''
+            if (k === 'class') el.className = v
+            else if (k === 'id') el.id = v
+            else if (k.startsWith('data-')) el.dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = v
+          }
+          stack.at(-1).append(el)
+          if (!/\/\s*$/.test(m[3]) && !['input', 'br', 'hr', 'img'].includes(m[2].toLowerCase())) stack.push(el)
+        }
+      }
+    }
+    append(...nodes) {
+      for (const n of nodes) { if (n && typeof n === 'object') { n.parentNode = this; this.children.push(n) } }
+    }
+    insertBefore(node, ref) {
+      if (!node || typeof node !== 'object') return node
+      node.parentNode = this
+      const i = ref ? this.children.indexOf(ref) : -1
+      if (i >= 0) this.children.splice(i, 0, node)
+      else this.children.push(node)
+      return node
+    }
+    replaceChildren(...nodes) { this.children = []; this._text = ''; this.append(...nodes) }
+    remove() {
+      if (!this.parentNode) return
+      const i = this.parentNode.children.indexOf(this)
+      if (i >= 0) this.parentNode.children.splice(i, 1)
+      this.parentNode = null
+    }
+    addEventListener(type, fn) { if (!this._listeners.has(type)) this._listeners.set(type, []); this._listeners.get(type).push(fn) }
+    setAttribute() {}
+    removeAttribute() {}
+    querySelectorAll(sel) {
+      const out = []
+      const classes = [...sel.matchAll(/\.([a-zA-Z0-9_-]+)/g)].map((m) => m[1])
+      const id = /#([a-zA-Z0-9_-]+)/.exec(sel)?.[1]
+      const walk = (n) => {
+        for (const c of n.children) {
+          if (c.tagName !== '#TEXT') {
+            const okId = !id || c.id === id
+            const okCls = classes.every((cl) => c.classList.contains(cl))
+            if (okId && okCls) out.push(c)
+          }
+          walk(c)
+        }
+      }
+      walk(this)
+      return out
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null }
+  }
+
+  const origDoc = globalThis.document
+  const realPerfNow = performance.now.bind(performance)
+  let wallOffset = 0
+  performance.now = () => realPerfNow() + wallOffset
+  const head = new UiEl('head')
+  globalThis.document = {
+    head,
+    createElement: (tag) => new UiEl(tag),
+    getElementById: (id) => head.querySelector(`#${id}`),
+  }
+  try {
+    const { ctrl } = makeDeliveryHarness()
+    const host = new UiEl('div')
+    const app = createDoorSmashApp(ctrl)
+    const inst = app.mount(host, { sfx() {}, setBadge() {}, close() {} })
+
+    ctrl.startShift()
+    // Advance 10 s of active play.
+    for (let i = 0; i < 100; i++) ctrl.frame(0.1, i * 0.1)
+    const offer = ctrl.generateOffer({ pizza: true })
+    assert.ok(ctrl.acceptOffer(offer.id))
+    inst.onShow()
+
+    const shiftBefore = host.querySelector('.ds-shift-meta')?.textContent ?? ''
+    const orderMetaBefore = host.querySelectorAll('.ds-meta').map((el) => el.textContent).find((t) => /s left$/.test(t)) ?? ''
+    const remBeforeMatch = /(\d+)s left$/.exec(orderMetaBefore)
+    assert.ok(shiftBefore.includes('0:10'), `expected shift elapsed 0:10 before pause, got "${shiftBefore}"`)
+    assert.ok(remBeforeMatch, `expected active order countdown before pause, got "${orderMetaBefore}"`)
+    const remBeforeS = Number(remBeforeMatch[1])
+
+    // Simulate a 3-minute pause (wall clock jumps +180 s, ctrl.frame() does NOT run).
+    wallOffset += 180_000
+    inst.onShow()
+    inst.onTick(1.1)
+
+    const shiftDuringPause = host.querySelector('.ds-shift-meta')?.textContent ?? ''
+    const orderMetaDuringPause = host.querySelectorAll('.ds-meta').map((el) => el.textContent).find((t) => /s left$/.test(t)) ?? ''
+    const remDuringPauseMatch = /(\d+)s left$/.exec(orderMetaDuringPause)
+    ok(shiftDuringPause.includes('0:10'), `shift timer stays frozen across 180 s wall-clock pause ("${shiftDuringPause}")`)
+    ok(remDuringPauseMatch && Number(remDuringPauseMatch[1]) === remBeforeS, `order countdown stays frozen across 180 s wall-clock pause (${remBeforeS}s -> ${remDuringPauseMatch?.[1]}s)`)
+
+    // Deliver order -> receipt card must stay visible across a 60 s wall-clock pause (> 45 s wall time).
+    offer.delayRemaining = 0
+    assert.ok(ctrl.collectOrder(offer.id))
+    const receipt = ctrl.deliverOrder(offer.id)
+    assert.ok(receipt !== null)
+    wallOffset += 60_000
+    inst.onShow()
+    const receiptVisible = host.querySelectorAll('.ds-card.receipt').some((c) => c.textContent.includes('Delivered ·'))
+    ok(receiptVisible, 'delivery receipt stays visible across 60 s wall-clock pause')
+
+    // End shift -> shift summary card must stay visible across a 150 s wall-clock pause (> 120 s wall time).
+    ctrl.endShift()
+    wallOffset += 150_000
+    inst.onShow()
+    const summaryVisible = host.querySelectorAll('.ds-card.receipt').some((c) => c.textContent.includes('Shift Signed Off'))
+    ok(summaryVisible, 'shift summary stays visible across 150 s wall-clock pause')
+
+    // Advancing the play clock past 120 s expires both the receipt (> 45 s) and shift summary (> 120 s).
+    for (let i = 0; i < 1210; i++) ctrl.frame(0.1, 10 + i * 0.1)
+    inst.onShow()
+    const expiredCards = host.querySelectorAll('.ds-card.receipt').length
+    ok(expiredCards === 0, `receipt and shift summary expire once play clock advances > 120 s (remaining=${expiredCards})`)
+
+    inst.destroy()
+    ctrl.destroy()
+  } finally {
+    performance.now = realPerfNow
+    globalThis.document = origDoc
+  }
+}
+
 console.log(`stunts-delivery-regressions: ${passed} checks passed`)
