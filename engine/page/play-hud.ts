@@ -576,6 +576,14 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   /* Sky panel drawer clears top utility icons cleanly (including its 3D slim bevel). */
   html:not(.first)[data-hud] #realm .sky,
   html:not(.first)[data-hud] #realm.folds .sky { top: calc(env(safe-area-inset-top, 0px) + 74px); right: max(12px, env(safe-area-inset-right)); }
+  @media (orientation: portrait) {
+    html:not(.first)[data-hud] #realm .sky,
+    html:not(.first)[data-hud] #realm.folds .sky {
+      top: calc(env(safe-area-inset-top, 0px) + 70px);
+      padding-block: calc(var(--vx) * 3) calc(var(--vx) * 3.5);
+      gap: calc(var(--vx) * 2.5);
+    }
+  }
   /* Say card (.egg-line) sits cleanly in the upper sky, compact and clear of the parachute canopy. */
   html:not(.first)[data-hud] #realm .egg-line { --vx: 2px; --vx-key-size: 12px; border-top: 0; padding: 10px 12px !important; gap: 6px !important; top: calc(env(safe-area-inset-top, 0px) + 74px) !important; }
   /* (44 px to hit by a finger, #387: the card's keys, upright and on its side.) */
@@ -594,10 +602,10 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     }
     html[data-hud] [data-panel="wand"] { top: 68px; }
     html:not(.first)[data-hud] #realm .egg-line {
-      top: max(16px, calc(env(safe-area-inset-top, 0px) + 12px)) !important;
+      top: max(6px, calc(env(safe-area-inset-top, 0px) + 4px)) !important;
       max-inline-size: calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 120px) !important;
-      padding: 8px 12px !important;
-      gap: 4px !important;
+      padding: 4px 10px !important;
+      gap: 2px !important;
     }
     html:not(.first)[data-hud] #realm .egg-line .vx-button { min-block-size: 44px; padding: 0 10px; font-size: 12px; }
   }

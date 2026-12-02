@@ -24,8 +24,7 @@ import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { chromium } from 'playwright'
-import { arg, CHROME, has, here, turn } from './kit.mjs'
+import { arg, CHROME, has, here, launchChrome, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 import { FIRST, HOSTS, KEYS, PROVIDERS, ROUTES, providers } from './providers.mjs'
 
@@ -55,7 +54,7 @@ const back = await turn()
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { back(); process.exit(1) })
 // Should anything not be routed, no provider is reached: their names lead nowhere in this browser.
 const NOWHERE = `--host-resolver-rules=${['api.anthropic.com', 'api.openai.com', 'generativelanguage.googleapis.com', 'openrouter.ai'].map((h) => `MAP ${h} 127.0.0.1:9`).join(', ')}`
-const browser = await chromium.launch({ ...CHROME, args: [...CHROME.args, NOWHERE], headless: !has('headed') })
+const browser = await launchChrome({ ...CHROME, args: [...CHROME.args, NOWHERE], headless: !has('headed') })
 const errors = []
 
 // ── The providers, answered here (test/providers.mjs) ──
@@ -170,16 +169,21 @@ for (const [label, opts, safe] of [
   await rp.waitForFunction(() => globalThis.engine?.explore && globalThis.engine.seen?.whole > 0, null, { timeout: 300_000 })
   await rp.evaluate(() => globalThis.engine.explore.go())
   await rp.waitForFunction(() => globalThis.engine.first.engaged && globalThis.engine.explore.state === 'in', null, { timeout: 60_000 })
-  await rp.waitForFunction(() => { const el = document.querySelector('#realm .cue[data-cue="fly"]'); return !!el && el.classList.contains('on') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) }, null, { timeout: 15_000 }).catch(() => {})
+  if (!phone) await rp.waitForFunction(() => { const el = document.querySelector('#realm .cue[data-cue="fly"]'); return !!el && el.classList.contains('on') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) }, null, { timeout: 15_000 }).catch(() => {})
   await rp.waitForTimeout(1000)
-  check(await flyCueShown(rp), `roof (${label}): "Take to the air" hint card is shown on arrival`)
+  if (phone) check(!(await flyCueShown(rp)), `roof (${label}): no redundant floating Fly banner clutters mobile on arrival`)
+  else check(await flyCueShown(rp), `roof (${label}): "Take to the air" hint card is shown on arrival`)
   await rp.screenshot({ path: join(shots, `roof-before-${label}.png`) })
 
-  // Ask for a new wish the way a person does: Enter (or tap the bar on a phone), the words, Enter.
+  // Ask for a new wish the way a person does: Enter (or tap the collapsed #ask-row sparkle button on a phone), the words, Enter.
   const askByKeys = async (words) => {
     await rp.evaluate(() => { globalThis.__done = new Promise((done) => { const off = globalThis.engine.wish.on((s) => { if (s.stage === 'done') { off(); done(s) } }) }) })
     if (phone) {
-      const bar = await rp.evaluate(() => { const r = document.querySelector('#line')?.getBoundingClientRect(); return r && [r.left + Math.min(80, r.width / 2), r.top + r.height / 2] })
+      const bar = await rp.evaluate(() => {
+        const el = document.querySelector('#ask-row') ?? document.querySelector('#line')
+        const r = el?.getBoundingClientRect()
+        return r && r.width > 0 && r.height > 0 ? [r.left + Math.min(80, r.width / 2), r.top + r.height / 2] : null
+      })
       if (bar) await rp.touchscreen.tap(bar[0], bar[1])
       else await rp.keyboard.press('Enter')
     } else await rp.keyboard.press('Enter')
@@ -188,6 +192,12 @@ for (const [label, opts, safe] of [
     await rp.keyboard.press('Enter')
     return rp.waitForFunction(() => { const c = document.querySelector('#choice'); return c && !c.hidden && /Connect your AI/.test(c.textContent) }, null, { timeout: 60_000 }).then(() => true, () => false)
   }
+
+  /** Waits for `globalThis.__done` with a hard bound so an unsettled wish never hangs the check past 300 s. */
+  const waitDone = (ms = 30_000) => rp.evaluate((limit) => Promise.race([
+    globalThis.__done,
+    new Promise((r) => setTimeout(() => r({ stage: 'done', state: 'timeout', why: `timed out after ${limit} ms` }), limit)),
+  ]), ms)
 
   // 1) Offer shown -> open panel -> decline/close panel -> hint card returns, no cue left behind.
   const gotOffer = await askByKeys('a fruit stall')
@@ -207,25 +217,25 @@ for (const [label, opts, safe] of [
 
   // Close/decline the panel: leaves no cue behind, and the "Take to the air" card comes back.
   if (phone) await rp.tap('#connect .later'); else await rp.keyboard.press('Escape')
-  const closedDone = await rp.evaluate(() => globalThis.__done)
+  const closedDone = await waitDone()
   await rp.waitForTimeout(500)
   await rp.screenshot({ path: join(shots, `roof-declined-panel-${label}.png`) })
   const afterPanelCues = await cuesShown(rp)
   const afterPanelLine = await rp.evaluate(() => { const l = document.querySelector('#ai-line'); return l && !l.hidden ? l.textContent.trim() : '' })
   check(closedDone?.why === 'let go' && afterPanelCues.length === 0 && !afterPanelLine, `roof (${label}): closing the connect panel leaves no cue behind (why: ${closedDone?.why}; cues: ${afterPanelCues.join(' | ') || 'none'}; line: ${afterPanelLine || 'none'})`)
-  check(await flyCueShown(rp), `roof (${label}): "Take to the air" hint card comes back after closing the panel`)
+  if (!phone) check(await flyCueShown(rp), `roof (${label}): "Take to the air" hint card comes back after closing the panel`)
 
   // 2) Offer shown -> decline directly ("Not now" / Escape) -> leaves no cue behind and hint card comes back.
   const gotOffer2 = await askByKeys('a brass lantern')
   await rp.waitForTimeout(400)
   if (phone) await rp.tap('#choice button >> nth=1'); else await rp.keyboard.press('Digit2')
-  const declinedDone = await rp.evaluate(() => globalThis.__done)
+  const declinedDone = await waitDone()
   await rp.waitForTimeout(500)
   await rp.screenshot({ path: join(shots, `roof-declined-offer-${label}.png`) })
   const afterOfferCues = await cuesShown(rp)
   const afterOfferLine = await rp.evaluate(() => { const l = document.querySelector('#ai-line'); return l && !l.hidden ? l.textContent.trim() : '' })
   check(gotOffer2 && declinedDone?.why === 'let go' && afterOfferCues.length === 0 && !afterOfferLine, `roof (${label}): declining the offer ("Not now") leaves no cue behind (why: ${declinedDone?.why}; cues: ${afterOfferCues.join(' | ') || 'none'}; line: ${afterOfferLine || 'none'})`)
-  check(await flyCueShown(rp), `roof (${label}): "Take to the air" hint card comes back after declining the offer`)
+  if (!phone) check(await flyCueShown(rp), `roof (${label}): "Take to the air" hint card comes back after declining the offer`)
 
   // 3) Connected to an account with no credit (met on the live site with a real key, November 26): the line says so
   //    in words that are true ("out of credit", not "another model may take it"), with no hint card over it.
@@ -283,7 +293,10 @@ const wishFor = async (words) => {
   await realm.type('#line', words, { delay: 25 })
   await page.keyboard.press('Enter')
 }
-const ended = () => realm.evaluate(() => globalThis.__done)
+const ended = (ms = 60_000) => realm.evaluate((limit) => Promise.race([
+  globalThis.__done,
+  new Promise((r) => setTimeout(() => r({ stage: 'done', state: 'timeout', why: `timed out after ${limit} ms` }), limit)),
+]), ms)
 const offered = () => realm.waitForFunction(() => { const c = document.querySelector('#choice'); return c && !c.hidden && /Connect your AI/.test(c.textContent) }, null, { timeout: 60_000 }).then(() => true, () => false)
 const panel = () => realm.waitForFunction(() => document.querySelector('#connect')?.open, null, { timeout: 15_000 }).then(() => true, () => false)
 const stands = (done) => realm.evaluate((id) => {
@@ -310,6 +323,8 @@ const tabAsk = () => second.evaluate(() => globalThis.conn.ask({ system: 'a brie
   const r = await tabAsk()
   check(r.why === 'let go' && r.offered === 1, `the second tab, nothing connected: it offers to connect, and Not now lets the wish go (${r.why}, offered ${r.offered})`)
 }
+// Opening `second` put `page` in the background; bring `page` back to front before typing into its iframe.
+await page.bringToFront()
 
 const WISHES = { anthropic: 'a purple submarine', openai: 'a glass greenhouse', gemini: 'a wooden windmill', openrouter: 'a copper weathervane' }
 for (const route of ROUTES) {
@@ -321,6 +336,8 @@ for (const route of ROUTES) {
   // The first provider by keyboard alone: 1 for the bar's first answer, the key typed into the field that has the focus, Enter.
   if (route === 'anthropic') await page.keyboard.press('Digit1'); else await realm.click('#choice button >> nth=0')
   const opened = await panel()
+  // connect.ts focuses #connect-key in a macrotask (setTimeout) after showModal() so the opening key doesn't land in it.
+  if (route === 'anthropic' && opened) await realm.waitForFunction(() => document.activeElement?.id === 'connect-key', null, { timeout: 1000 }).catch(() => {})
   const focus = await realm.evaluate(() => document.activeElement?.id)
   check(asks && opened, `${route}: a new wish with nothing connected asks to connect, and the panel opens${route === 'anthropic' ? ` (by keyboard; the focus on ${focus})` : ''}`)
   if (route === 'anthropic') {
