@@ -685,10 +685,11 @@ pub extern "C" fn bodies_words() -> *const u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).out.as_ptr())
 }
 
-/// How many bodies are moving, and how many points were tried against the world in the last call: for measuring.
+/// How many bodies are moving (and what else is yet to be stepped for, `Bodies::busy`): none, and there is nothing
+/// to call `bodies_advance` for. What a ghost put somewhere else may have woken is woken first (`busy_now`, #370).
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_count() -> usize {
-    INSTANCE.with_borrow_mut(|i| moving(i).busy())
+    INSTANCE.with_borrow_mut(|i| moving(i).busy_now())
 }
 
 /// How many bodies sleep with nothing under them (#370, `Bodies::asleep_unsupported`): none, unless something is

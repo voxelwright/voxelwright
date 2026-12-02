@@ -255,8 +255,8 @@ impl Bodies {
     }
 
     /// A ghost has been put somewhere (`place`), having been at `from`: if that is anywhere else than where it
-    /// last woke anything, what slept on it there and what it is now put into are woken before the next step
-    /// (`stir_about_moved`). Nothing is looked for here: a world of people is so many of these a frame.
+    /// last woke anything, what slept on it there and what it is now put into are woken before the next step, or
+    /// before anyone is told whether there is to be one (`stir_about_moved`). Nothing is looked for here: a world of people is so many of these a frame.
     pub(super) fn moved(&mut self, idx: usize, from: Aabb) {
         let b = &mut self.list[idx];
         let by = sub(b.pos, b.hold.at);
@@ -281,7 +281,17 @@ impl Bodies {
         }
     }
 
-    /// What `moved` left to be done, once for a call of `advance` and before its steps: for each ghost put
+    /// How many things move (`busy`), asked from outside to decide whether to step at all (`bodies_count`): what
+    /// ghosts that were put somewhere else may have woken is woken first, and counted for itself. A ghost that woke
+    /// nothing is not something that moves: counted, every move of every player had the world's process step and
+    /// tell everyone where each sleeper lay (#370 review).
+    pub fn busy_now(&mut self) -> usize {
+        self.stir_about_moved();
+        self.busy()
+    }
+
+    /// What `moved` left to be done, once before whoever steps is told whether anything moves (`busy_now`) and
+    /// once for a call of `advance` before its steps: for each ghost put
     /// somewhere else, what slept on it where it was wakes, and what sleeps where it is now, if the two are in each
     /// other, wakes to meet it.
     pub(super) fn stir_about_moved(&mut self) {

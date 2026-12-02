@@ -456,6 +456,19 @@ fn what_asking_after_sleepers_costs() {
     rest(&mut cars);
     let (least, median) = whole(&mut cars);
     eprintln!("asleep_unsupported, whole, {} cars asleep: least {least:.4} ms, median {median:.4} ms", cars.list.len());
+    // And what telling whether anything moves costs (`busy_now`) with twenty ghosts each put a cell on, as the
+    // world's process asks sixty times a second while people walk about a parked city.
+    let ghosts: Vec<u32> = (0..20).map(|k| cars.ghost(super::living::tests::PERSON, [low[0] + 30 * k, ROAD, 4240])).collect();
+    let mut times: Vec<f64> = (0..200).map(|step| {
+        for (k, &g) in ghosts.iter().enumerate() {
+            assert!(cars.place(g, [(low[0] + 30 * k as i32 + step) as f32, (ROAD + 7) as f32, 4241.0], [0.0, 0.0, 0.0, 1.0]));
+        }
+        let start = std::time::Instant::now();
+        assert_eq!(cars.busy_now(), 0);
+        start.elapsed().as_secs_f64() * 1000.0
+    }).collect();
+    times.sort_by(f64::total_cmp);
+    eprintln!("busy_now, {} cars asleep and 20 ghosts each moved a cell: least {:.4} ms, median {:.4} ms", cars.list.len() - 20, times[0], times[100]);
 }
 
 /// Two crates asleep, one on the other, as they slept (one island) or as a world started again leaves them (of no
@@ -673,4 +686,65 @@ fn a_plank_leaning_on_a_cars_side_is_not_put_down_there() {
     }
     steps(&mut bodies, 480);
     assert!(!any_solid(&mut bodies, [low[0] - 300, ROAD + 2, low[2] - 4], [low[0] + 80, ROAD + 30, low[2] + 60]), "the car gone, nothing of the plank is left over the road");
+}
+
+/// How many numbers of records the world's own process would send while a ghost is put at each of `places`, asked
+/// as it asks (world.mjs): after each it steps, and tells everyone what the step said, only if `bodies_count` is not
+/// nothing.
+fn sent_while_a_ghost_goes(ghost: u32, places: impl Iterator<Item = V>) -> usize {
+    let mut sent = 0;
+    for at in places {
+        assert_eq!(crate::living_place(ghost, at[0], at[1], at[2], 0.0, 0.0, 0.0, 1.0), 1);
+        if crate::bodies_count() > 0 {
+            sent += crate::bodies_advance(1.0 / 60.0);
+        }
+    }
+    sent
+}
+
+/// Someone moved from elsewhere (a ghost) who walks along the road, twenty metres from a parked car that sleeps,
+/// does not have the world stepped for them: nothing is woken, so the world's process is told nothing moves
+/// (`bodies_count`), takes no step and sends nobody anything. Counted as busy for having been put somewhere else
+/// (so that a step would look for what slept on them), every move of every player was a step and a telling of
+/// where every sleeper lay, to everyone (#370 review, flag 10). And one who walks out from under a plank that
+/// sleeps on them is counted for it at once, before any step: the plank is awake, and comes down.
+#[test]
+fn a_ghost_that_walks_past_nothing_does_not_have_the_world_stepped() {
+    let (ghost, from) = crate::INSTANCE.with_borrow_mut(|i| {
+        let bodies = crate::moving(i);
+        let low = level(bodies);
+        let id = car(bodies, low);
+        let ghost = bodies.ghost(super::living::tests::PERSON, [low[0], low[1], low[2] + 200]);
+        steps(bodies, 300);
+        assert!(the(bodies, id).asleep, "the car is parked and asleep");
+        (ghost, bodies.origin.told(the(bodies, ghost).pos))
+    });
+    assert_eq!(crate::bodies_count(), 0, "nothing moves");
+    // Three cells a telling, sixty times: a walk of eighteen metres.
+    let sent = sent_while_a_ghost_goes(ghost, (1..=60).map(|k| [from[0] + 3.0 * k as f32, from[1], from[2]]));
+    assert_eq!(sent, 0, "a ghost walked 18 m past nothing, and {sent} numbers of records were sent for it");
+    // A plank let fall on the ghost where it now stands, asleep on it; then the ghost walks on.
+    let (plank, lay, at) = crate::INSTANCE.with_borrow_mut(|i| {
+        let bodies = crate::moving(i);
+        let at = bodies.origin.told(the(bodies, ghost).pos);
+        let top = the(bodies, ghost).aabb().max[1] as i32;
+        let plank = body(bodies, [8, 1, 6], WOOD, [at[0] as i32 - 4, top + 3, at[2] as i32 - 3]);
+        steps(bodies, 480);
+        let lay = spot(bodies, plank)[1];
+        assert!(has(bodies, plank) && the(bodies, plank).asleep && lay > (ROAD + 8) as f32, "a plank sleeps on the ghost, at {lay:.1}");
+        (plank, lay, at)
+    });
+    assert_eq!(crate::bodies_count(), 0, "nothing moves");
+    assert_eq!(crate::living_place(ghost, at[0] + 60.0, at[1], at[2], 0.0, 0.0, 0.0, 1.0), 1);
+    assert!(crate::bodies_count() > 0, "the ghost gone from under it, the plank is awake and counted before any step");
+    for _ in 0..600 {
+        if crate::bodies_count() > 0 {
+            crate::bodies_advance(1.0 / 60.0);
+        }
+    }
+    crate::INSTANCE.with_borrow_mut(|i| {
+        let bodies = crate::moving(i);
+        assert!(!has(bodies, plank) || spot(bodies, plank)[1] < lay - 6.0, "and it comes down to the road");
+        assert_eq!(bodies.asleep_unsupported(), 0);
+    });
 }

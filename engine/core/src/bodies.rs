@@ -4282,9 +4282,9 @@ impl Bodies {
     /// is to be called on, for what a charge left standing may yet come loose.
     pub fn busy(&self) -> usize {
         // A body alight (asleep or not) burns on, and what a beam heated cools, only while the solver is called (#334).
-        // (and a ghost put somewhere else may wake what sleeps there, once the solver is called: sleep.rs)
+        // (A ghost put somewhere else is not counted: asked from outside, what it may have woken is woken first and
+        // counted for itself, `busy_now` in sleep.rs.)
         self.list.iter().filter(|b| !b.asleep).count()
-            + self.ghosts_moved.len()
             + self.fire.dynamic.len()
             + self.beams.warm()
             + self.far.len()
