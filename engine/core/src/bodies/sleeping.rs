@@ -332,7 +332,7 @@ fn what_sleeps_with_nothing_under_it_is_counted() {
         of(&mut bodies, id).pos[1] += 40.0;
     }
     bodies.broadphase_stale = true;
-    assert_eq!(bodies.asleep_unsupported(), 2, "and so is a car asleep four metres up (the plank on its roof has the car under it)");
+    assert_eq!(bodies.asleep_unsupported(), 3, "and so are a car asleep four metres up and the plank on its roof");
 }
 
 /// A car that was asleep when it was made (a world started again puts each thing back as it slept) stays asleep
@@ -1140,9 +1140,10 @@ fn a_sleeper_whose_fine_pack_comes_again_does_not_fall_onto_coarse_ground_kept_m
     crate::INSTANCE.with_borrow_mut(|i| assert_eq!((crate::moving(i).asleep_unsupported(), crate::moving(i).unjudged), (0, 0)));
 }
 
-/// A plank asleep on a parked car's roof is the oldest loose body when a blast on a phone needs room: it is not the
-/// one put out, for that wakes the car, which on a tile let go fell to the coarse ground and was under the road
-/// when its tile came (206.73 to 186.74, and 163.75). A loose piece that is awake is put out (#424 review).
+/// A plank asleep on a parked car's roof is retired cleanly to make room (#477, superseding #424's stopgap)
+/// WITHOUT waking the parked car underneath — so even if the car's Bay tile was evicted, the car never falls to
+/// coarse ground. Active mid-air debris (`flying`) is preserved while old sleeping debris is retired first, then
+/// `flying` is retired on the next call, and the living car is never retired.
 #[test]
 fn what_sleeps_is_not_put_out_to_make_room() {
     let mut bodies = Bodies::new();
@@ -1154,10 +1155,13 @@ fn what_sleeps_is_not_put_out_to_make_room() {
     steps(&mut bodies, 900);
     assert!(the(&bodies, id).asleep && the(&bodies, plank).asleep, "the car and the plank on its roof sleep");
     let flying = body(&mut bodies, [2, 2, 2], BRICK, [X + 300, ROAD + 40, Z]);
-    assert!(bodies.retire_oldest_debris(), "a loose piece is put out");
-    assert!(has(&bodies, plank) && !has(&bodies, flying), "the one awake, not the plank asleep on the car");
-    assert!(the(&bodies, id).asleep && the(&bodies, plank).asleep, "and the car and the plank sleep on");
-    assert!(!bodies.retire_oldest_debris(), "nothing awake is left to put out");
+    assert!(bodies.retire_oldest_debris(), "sleeping loose debris is retired first");
+    assert!(!has(&bodies, plank) && has(&bodies, flying), "old sleeping plank goes before fresh flying debris");
+    assert!(the(&bodies, id).asleep, "retiring the leaf plank on the roof does not wake the parked car");
+    assert_eq!(bodies.asleep_unsupported(), 0);
+    assert!(bodies.retire_oldest_debris(), "next call retires the awake loose piece");
+    assert!(!has(&bodies, flying) && has(&bodies, id) && the(&bodies, id).asleep);
+    assert!(!bodies.retire_oldest_debris(), "the living parked car is never retired");
 }
 
 /// The check on what hangs passes on what it cannot tell (`Unjudged`) of a body at a joint's other end: a crate
@@ -1228,4 +1232,1379 @@ fn someone_asleep_on_a_floor_that_goes_wakes() {
     bodies.change(floor(0));
     steps(&mut bodies, 240);
     assert!(spot(&bodies, walker)[1] < (ROAD + 30) as f32, "the walkway gone, they come down (at {:.1})", spot(&bodies, walker)[1]);
+}
+
+/// Item 1 (#477): taking the bottom out of a three-high sleeping stack wakes both middle and top in the same step
+/// (even with `island_id == 0`, as after restore), and `lies()` walks past one hop so a loose plank propped on a
+/// loose plank on a movable crate is not baked into static world cells.
+#[test]
+fn a_three_high_stack_wakes_all_the_way_up_and_two_hop_debris_is_not_baked() {
+    // Part A: three-high restored stack, bottom removed (`take_out`) wakes middle and top immediately.
+    let mut bodies = Bodies::new();
+    level(&mut bodies);
+    let bottom = body(&mut bodies, [10, 6, 10], STEEL, [X, ROAD, Z]);
+    let middle = body(&mut bodies, [8, 6, 8], STEEL, [X + 1, ROAD + 6, Z + 1]);
+    let top = body(&mut bodies, [6, 6, 6], STEEL, [X + 2, ROAD + 12, Z + 2]);
+    for id in [bottom, middle, top] {
+        of(&mut bodies, id).persist_sleep = true;
+    }
+    steps(&mut bodies, 480);
+    assert!([bottom, middle, top].iter().all(|&id| the(&bodies, id).asleep), "all three crates sleep in a stack");
+    for id in [bottom, middle, top] {
+        of(&mut bodies, id).island_id = 0;
+    }
+    let top_y = spot(&bodies, top)[1];
+    let idx = bodies.list.iter().position(|b| b.id == bottom).unwrap();
+    bodies.take_out(idx, false);
+    assert!(!the(&bodies, middle).asleep && !the(&bodies, top).asleep, "taking out the bottom wakes both middle (asleep: {}) and top (asleep: {}) immediately", the(&bodies, middle).asleep, the(&bodies, top).asleep);
+    steps(&mut bodies, 360);
+    assert!(spot(&bodies, top)[1] < top_y - 4.5, "the top crate came down (from {top_y:.2} to {:.2})", spot(&bodies, top)[1]);
+
+    // Part B: two-hop `lies()`: loose plank `lean` has one end on the road and the other on loose plank `mid`,
+    // which lies on a `persist_sleep` crate (something that may move off). Neither `mid` nor `lean` may bake.
+    let mut bodies = Bodies::new();
+    level(&mut bodies);
+    let base = body(&mut bodies, [10, 6, 10], STEEL, [X, ROAD, Z]);
+    of(&mut bodies, base).persist_sleep = true;
+    steps(&mut bodies, 300);
+    let mid = body(&mut bodies, [10, 2, 8], WOOD, [X, ROAD + 6, Z + 1]);
+    steps(&mut bodies, 300);
+    let lean = body(&mut bodies, [26, 1, 6], WOOD, [X + 6, ROAD + 10, Z + 2]);
+    steps(&mut bodies, 720);
+    assert!(has(&bodies, mid) && has(&bodies, lean), "two-hop loose plank stayed a body (mid: {}, lean: {}) rather than baking over a movable crate", has(&bodies, mid), has(&bodies, lean));
+    assert!(the(&bodies, lean).asleep && the(&bodies, mid).asleep && the(&bodies, base).asleep, "the base, mid plank, and leaning plank sleep together");
+    let base_idx = bodies.list.iter().position(|b| b.id == base).unwrap();
+    bodies.take_out(base_idx, false);
+    assert!(!the(&bodies, mid).asleep && !the(&bodies, lean).asleep, "removing base wakes both mid and lean");
+    steps(&mut bodies, 480);
+    assert!(!any_solid(&mut bodies, [X - 4, ROAD + 3, Z - 4], [X + 40, ROAD + 20, Z + 14]), "base gone, nothing of mid or lean was baked above the road");
+}
+
+/// Item 2 (#477): `Bodies::asleep_unsupported` catches mutual-support cycles in mid-air, unsupported sleepers that
+/// previously hid in `unjudged` (multiple slack ropes, slack rope from an unjudged body, non-vertical free hinge
+/// off-plumb, free vertical slider), and ceiling-only overlap, while treating a truly buried sleeper (solid world
+/// underneath its underside and on top) as held.
+#[test]
+fn detector_catches_mutual_support_unjudged_gaps_and_ceiling_only_while_keeping_buried_held() {
+    // 1. Two sleeping crates vouching for each other in mid-air with nothing under either.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let a = body(&mut bodies, [4, 4, 4], STEEL, [X, ROAD + 40, Z]);
+        let b = body(&mut bodies, [4, 4, 4], STEEL, [X + 3, ROAD + 40, Z]);
+        for id in [a, b] {
+            of(&mut bodies, id).asleep = true;
+        }
+        assert_eq!(bodies.asleep_unsupported(), 2, "two crates mutually supporting each other in mid-air are both reported");
+    }
+
+    // 2a. Two slack ropes to the world (previously `mine.len() > 1` -> `Unjudged`, never reported).
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let c = body(&mut bodies, [4, 4, 4], STEEL, [X, ROAD + 40, Z]);
+        assert_ne!(bodies.add_rope(0, c, [(X + 1) as f32, (ROAD + 64) as f32, (Z + 2) as f32], [(X + 1) as f32, (ROAD + 44) as f32, (Z + 2) as f32], 40.0, 0.0), 0);
+        assert_ne!(bodies.add_rope(0, c, [(X + 3) as f32, (ROAD + 64) as f32, (Z + 2) as f32], [(X + 3) as f32, (ROAD + 44) as f32, (Z + 2) as f32], 40.0, 0.0), 0);
+        of(&mut bodies, c).asleep = true;
+        assert_eq!((bodies.asleep_unsupported(), bodies.unjudged), (1, 0), "a sleeper on two slack ropes is reported, not hidden as unjudged");
+    }
+
+    // 2b. A slack rope attached to an unjudged body (vertical hinged door) is reported.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let door = body(&mut bodies, [8, 8, 1], STEEL, [X, ROAD + 60, Z]);
+        assert_ne!(bodies.add_hinge(0, door, [X as f32, (ROAD + 64) as f32, Z as f32], [0.0, 1.0, 0.0], [i32::MIN; 3]), 0);
+        let roped = body(&mut bodies, [4, 4, 4], STEEL, [X + 2, ROAD + 40, Z - 1]);
+        let hook = add(the(&bodies, door).pos, [0.0, -3.5, 0.0]);
+        let top = [hook[0], the(&bodies, roped).pos[1] + 2.0, hook[2]];
+        let (hook, top) = (bodies.origin.told(hook), bodies.origin.told(top));
+        assert_ne!(bodies.add_rope(door, roped, hook, top, 40.0, 0.0), 0);
+        for id in [door, roped] {
+            of(&mut bodies, id).asleep = true;
+        }
+        assert_eq!((bodies.asleep_unsupported(), bodies.unjudged), (1, 1), "slack rope under an unjudged door is reported while the door stays unjudged");
+    }
+
+    // 2c. A free horizontal hinge sticking out sideways off-plumb, and a free vertical slider in mid-air.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let flap = body(&mut bodies, [10, 2, 4], STEEL, [X, ROAD + 40, Z]);
+        assert_ne!(bodies.add_hinge(0, flap, [X as f32, (ROAD + 41) as f32, (Z + 2) as f32], [0.0, 0.0, 1.0], [i32::MIN; 3]), 0);
+        let rail = body(&mut bodies, [4, 4, 4], STEEL, [X + 40, ROAD + 40, Z]);
+        let p = the(&bodies, rail).pos;
+        let local_a = bodies.world_point_to_body_local(0, p).unwrap();
+        let local_b = bodies.world_point_to_body_local(rail, p).unwrap();
+        let j = crate::joints::Joint::slider(0, rail, local_a, local_b, crate::joints::SliderJoint::new([0.0, 1.0, 0.0]));
+        bodies.joints.add(j);
+        for id in [flap, rail] {
+            of(&mut bodies, id).asleep = true;
+        }
+        assert_eq!((bodies.asleep_unsupported(), bodies.unjudged), (2, 0), "horizontal free hinge off-plumb and free vertical slider are both reported");
+    }
+
+    // 3a. Ceiling-only contact (top grazes ceiling, air underneath) is a miss -> reported.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let ceiling: Vec<Run> = (ROAD + 44..ROAD + 46).flat_map(|y| (Z - 2..Z + 8).map(move |z| Run { x0: X - 2, x1: X + 8, y, z, kind: kind(CONCRETE, OWN) })).collect();
+        bodies.ground.push(Edit::Runs(ceiling), false, None);
+        let c = body(&mut bodies, [4, 4, 4], STEEL, [X, ROAD + 40, Z]);
+        of(&mut bodies, c).asleep = true;
+        assert_eq!(bodies.asleep_unsupported(), 1, "a sleeper touching only a ceiling with air underneath is unsupported");
+    }
+
+    // 3b. Truly buried sleeper (solid world cells underneath its underside and on top) is a real hold -> 0.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let block: Vec<Run> = (ROAD..ROAD + 12).flat_map(|y| (Z - 4..Z + 8).map(move |z| Run { x0: X - 4, x1: X + 8, y, z, kind: kind(CONCRETE, OWN) })).collect();
+        bodies.ground.push(Edit::Runs(block), false, None);
+        let c = body(&mut bodies, [4, 4, 4], STEEL, [X, ROAD + 4, Z]);
+        of(&mut bodies, c).asleep = true;
+        assert_eq!(bodies.asleep_unsupported(), 0, "a sleeper buried in solid world cells has solid ground beneath its underside and is held");
+    }
+}
+
+/// Item 3 (#477): a flood arriving under a sleeping wood crate wakes it so it floats, while a dry sleeper outside
+/// the flood stays asleep.
+#[test]
+fn a_flood_wakes_a_sleeping_wood_crate_and_floats_it() {
+    let mut bodies = Bodies::new();
+    level(&mut bodies);
+    // Concrete basin around [X - 20 .. X + 24, Z - 10 .. Z + 10], walls 10 cells tall so water pools deeply.
+    let mut walls = Vec::new();
+    for y in ROAD..ROAD + 10 {
+        for z in Z - 10..Z + 10 {
+            walls.push(Run { x0: X - 22, x1: X - 20, y, z, kind: kind(CONCRETE, OWN) });
+            walls.push(Run { x0: X + 24, x1: X + 26, y, z, kind: kind(CONCRETE, OWN) });
+        }
+        for z in [Z - 12, Z - 11, Z + 10, Z + 11] {
+            walls.push(Run { x0: X - 22, x1: X + 26, y, z, kind: kind(CONCRETE, OWN) });
+        }
+    }
+    bodies.ground.push(Edit::Runs(walls), false, None);
+
+    let flooded = body(&mut bodies, [4, 4, 4], WOOD, [X + 8, ROAD, Z - 2]);
+    let dry = body(&mut bodies, [4, 4, 4], WOOD, [X + 60, ROAD, Z - 2]);
+    for id in [flooded, dry] {
+        of(&mut bodies, id).persist_sleep = true;
+    }
+    steps(&mut bodies, 360);
+    assert!(the(&bodies, flooded).asleep && the(&bodies, dry).asleep, "both wood crates sleep on the road");
+    let was_y = spot(&bodies, flooded)[1];
+
+    // Pour water at the far end of the basin so it flows over the floor and floods the sleeping wood crate.
+    assert!(bodies.water.pour_at(&mut bodies.ground, X - 12, ROAD + 1, Z, 6000.0, crate::water::FRESH));
+    for _ in 0..300 {
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+    }
+    let now_y = spot(&bodies, flooded)[1];
+    let depth = bodies.water.depth_at((X + 10) as f32, Z as f32);
+    assert!(depth > 3.0, "the flood reached the crate (depth {depth:.2})");
+    assert!(!the(&bodies, flooded).asleep && now_y > was_y + 0.8, "the flood woke the wood crate and floated it (asleep: {}, y {was_y:.2} -> {now_y:.2}, depth {depth:.2})", the(&bodies, flooded).asleep);
+    assert!(the(&bodies, dry).asleep, "the dry crate outside the basin stayed asleep");
+    assert_eq!(bodies.asleep_unsupported(), 0);
+}
+
+/// Item 4 (#477): a body on a slack rope (or an off-plumb taut mooring rope) does not sleep unless supported by
+/// ground/bodies; a body on a slack rope resting on the road sleeps where it rests; and a body dropped on a slack
+/// rope sleeps only once the rope is taut, plumb, and still.
+#[test]
+fn a_body_on_a_slack_rope_does_not_sleep_unless_supported_and_taut_rope_does_not_sleep_off_plumb() {
+    // 1. Afloat on a slack rope -> must NOT sleep.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        bodies.set_env(Some((ROAD + 30) as f32), 0.0);
+        let wood = body(&mut bodies, [4, 4, 4], WOOD, [X, ROAD + 28, Z]);
+        of(&mut bodies, wood).persist_sleep = true;
+        assert_ne!(bodies.add_rope(0, wood, [(X + 2) as f32, (ROAD + 50) as f32, (Z + 2) as f32], [(X + 2) as f32, (ROAD + 32) as f32, (Z + 2) as f32], 50.0, 0.0), 0);
+        steps(&mut bodies, 480);
+        assert!(!the(&bodies, wood).asleep, "wood afloat on a slack rope must not sleep");
+    }
+
+    // 2. Afloat on a taut horizontal (off-plumb) rope -> must NOT sleep.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        bodies.set_env(Some((ROAD + 30) as f32), 0.0);
+        let wood = body(&mut bodies, [4, 4, 4], WOOD, [X + 40, ROAD + 28, Z]);
+        of(&mut bodies, wood).persist_sleep = true;
+        assert_ne!(bodies.add_rope(0, wood, [(X + 20) as f32, (ROAD + 30) as f32, (Z + 2) as f32], [(X + 40) as f32, (ROAD + 30) as f32, (Z + 2) as f32], 20.0, 0.0), 0);
+        steps(&mut bodies, 480);
+        assert!(!the(&bodies, wood).asleep, "wood afloat on a horizontal taut rope must not sleep");
+    }
+
+    // 3. Resting on the road with a slack rope -> sleeps where it rests.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let crate_ = body(&mut bodies, [4, 4, 4], STEEL, [X, ROAD, Z]);
+        of(&mut bodies, crate_).persist_sleep = true;
+        assert_ne!(bodies.add_rope(0, crate_, [(X + 2) as f32, (ROAD + 40) as f32, (Z + 2) as f32], [(X + 2) as f32, (ROAD + 4) as f32, (Z + 2) as f32], 80.0, 0.0), 0);
+        steps(&mut bodies, 360);
+        assert!(the(&bodies, crate_).asleep, "a crate resting on the road with a slack rope sleeps there");
+    }
+
+    // 4. Dropped on a slack rope in air -> does not sleep until taut, plumb, and still.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let crate_ = body(&mut bodies, [4, 4, 4], STEEL, [X, ROAD + 60, Z]);
+        of(&mut bodies, crate_).persist_sleep = true;
+        let hook = [(X + 2) as f32, (ROAD + 80) as f32, (Z + 2) as f32];
+        assert_ne!(bodies.add_rope(0, crate_, hook, [hook[0], (ROAD + 64) as f32, hook[2]], 30.0, 0.0), 0);
+        for _ in 0..2400 {
+            steps(&mut bodies, 1);
+            if the(&bodies, crate_).asleep {
+                break;
+            }
+        }
+        assert!(the(&bodies, crate_).asleep, "after catching on the rope and damping out, it hangs taut and sleeps");
+        assert!(spot(&bodies, crate_)[1] < (ROAD + 52) as f32, "it fell to the taut length before sleeping (at {:.2})", spot(&bodies, crate_)[1]);
+    }
+}
+
+/// Step-cost benchmark (#477): 200 sleeping bodies plus a flood, run alone in release:
+///   cargo test --release --lib what_200_sleepers_and_a_flood_cost -- --ignored --nocapture
+#[test]
+#[ignore = "cost measurement: run alone, in release"]
+fn what_200_sleepers_and_a_flood_cost() {
+    let mut bodies = Bodies::new();
+    level(&mut bodies);
+    // A basin holding 20 of the 200 crates, while 180 sleep dry outside.
+    let mut walls = Vec::new();
+    for y in ROAD..ROAD + 10 {
+        for z in Z - 20..Z + 20 {
+            walls.push(Run { x0: X - 22, x1: X - 20, y, z, kind: kind(CONCRETE, OWN) });
+            walls.push(Run { x0: X + 40, x1: X + 42, y, z, kind: kind(CONCRETE, OWN) });
+        }
+        for z in [Z - 22, Z - 21, Z + 20, Z + 21] {
+            walls.push(Run { x0: X - 22, x1: X + 42, y, z, kind: kind(CONCRETE, OWN) });
+        }
+    }
+    bodies.ground.push(Edit::Runs(walls), false, None);
+    for k in 0..20 {
+        let id = body(&mut bodies, [4, 4, 4], STEEL, [X + 8 * (k % 5), ROAD, Z - 16 + 8 * (k / 5)]);
+        of(&mut bodies, id).persist_sleep = true;
+    }
+    for k in 0..180 {
+        let id = body(&mut bodies, [4, 4, 4], STEEL, [X + 60 + 8 * (k % 15), ROAD, Z - 40 + 8 * (k / 15)]);
+        of(&mut bodies, id).persist_sleep = true;
+    }
+    for _ in 0..1200 {
+        if bodies.busy() == 0 {
+            break;
+        }
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+    }
+    assert_eq!(bodies.busy(), 0, "all 200 bodies sleep before the flood");
+    assert!(bodies.water.pour_at(&mut bodies.ground, X - 12, ROAD + 1, Z, 12000.0, crate::water::FRESH));
+    let mut times: Vec<f64> = (0..180).map(|_| {
+        bodies.out.clear();
+        let t0 = std::time::Instant::now();
+        bodies.advance(1.0 / 60.0);
+        t0.elapsed().as_secs_f64() * 1000.0
+    }).collect();
+    let mean = times.iter().sum::<f64>() / times.len() as f64;
+    times.sort_by(f64::total_cmp);
+    eprintln!(
+        "200 sleepers + flood (180 calls): mean {mean:.4} ms, median {:.4} ms, p95 {:.4} ms, max {:.4} ms (wet {}, awake {})",
+        times[times.len() / 2],
+        times[times.len() * 95 / 100],
+        times[times.len() - 1],
+        bodies.water.wet(),
+        bodies.list.iter().filter(|b| !b.asleep).count(),
+    );
+}
+
+/// Flag 1 (#477 review): `asleep_unsupported` runs in O(V + E) without exponential DFS blowup on overlapping
+/// mid-air clusters (18 crates `3x3x2`) and valid stacks on unjudged joints (12 crates on a hinged door).
+#[test]
+fn detector_scales_linearly_on_midair_clusters_and_hinged_door_piles() {
+    // 1. 18 mid-air crates (3x3x2): all 18 hang, completes in < 2 ms in release.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        for i in 0..3 {
+            for j in 0..3 {
+                for k in 0..2 {
+                    let id = body(&mut bodies, [4, 4, 4], STEEL, [X + 3 * i, ROAD + 40 + 3 * j, Z + 3 * k]);
+                    of(&mut bodies, id).asleep = true;
+                }
+            }
+        }
+        bodies.broadphase_stale = true;
+        let t0 = std::time::Instant::now();
+        let hanging = bodies.asleep_unsupported();
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(hanging, 18, "all 18 mid-air crates must be reported as unsupported");
+        #[cfg(not(debug_assertions))]
+        assert!(ms < 2.0, "18 mid-air crates took {ms:.3} ms (expected < 2 ms)");
+        eprintln!("18 mid-air crates (3x3x2): hanging={hanging}, {ms:.4} ms");
+    }
+
+    // 2. 12 crates (2x3x2) stacked on a vertical hinged door: 0 hanging, 13 unjudged, completes in < 2 ms in release.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let door = body(&mut bodies, [12, 2, 12], STEEL, [X, ROAD + 40, Z]);
+        assert_ne!(bodies.add_hinge(0, door, [X as f32, (ROAD + 41) as f32, Z as f32], [0.0, 1.0, 0.0], [i32::MIN; 3]), 0);
+        of(&mut bodies, door).asleep = true;
+        for i in 0..2 {
+            for j in 0..3 {
+                for k in 0..2 {
+                    let id = body(&mut bodies, [4, 4, 4], STEEL, [X + 3 * i, ROAD + 42 + 3 * j, Z + 3 * k]);
+                    of(&mut bodies, id).asleep = true;
+                }
+            }
+        }
+        bodies.broadphase_stale = true;
+        let t0 = std::time::Instant::now();
+        let hanging = bodies.asleep_unsupported();
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!((hanging, bodies.unjudged), (0, 13), "door + 12 crates on hinged door must be 0 hanging, 13 unjudged");
+        #[cfg(not(debug_assertions))]
+        assert!(ms < 2.0, "12 crates on hinged door took {ms:.3} ms (expected < 2 ms)");
+        eprintln!("12 crates on hinged door: hanging={hanging}, unjudged={}, {ms:.4} ms", bodies.unjudged);
+    }
+}
+
+/// Flag 2 (#477 review): (a) sunken steel crates in continuous hose/river flow settle and stay asleep with 0 thrash
+/// resets while buoyant wood crates in the same rising flood still wake and float; (b) 9 small pours outside a
+/// settled walled pool do not falsely wake sleepers inside the still pool when `DirtyBox`es merge past `DIRTY_CAP`.
+#[test]
+fn continuous_water_flow_does_not_thrash_sunken_sleepers_and_merged_dirty_boxes_do_not_false_wake() {
+    let build_basin = |bodies: &mut Bodies, open_end: bool| {
+        let mut walls = Vec::new();
+        for y in ROAD..ROAD + 10 {
+            for z in Z - 20..Z + 20 {
+                walls.push(Run { x0: X - 22, x1: X - 20, y, z, kind: kind(CONCRETE, OWN) });
+                if !open_end {
+                    walls.push(Run { x0: X + 40, x1: X + 42, y, z, kind: kind(CONCRETE, OWN) });
+                }
+            }
+            for z in [Z - 22, Z - 21, Z + 20, Z + 21] {
+                walls.push(Run { x0: X - 22, x1: X + if open_end { 140 } else { 42 }, y, z, kind: kind(CONCRETE, OWN) });
+            }
+        }
+        bodies.ground.push(Edit::Runs(walls), false, None);
+    };
+
+    // Part A1: continuous river flow (open channel) over a sunken steel crate over 30 s -> 0 thrash resets after settling.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        build_basin(&mut bodies, true);
+        let s1 = body(&mut bodies, [4, 4, 4], STEEL, [X + 24, ROAD, Z]);
+        of(&mut bodies, s1).persist_sleep = true;
+        for _ in 0..300 {
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+        }
+        assert!(the(&bodies, s1).asleep, "steel crate sleeps before river starts");
+        let mut resets = 0u32;
+        let mut wakes = 0u32;
+        let mut prev_asleep = true;
+        let mut prev_still = 0.0f32;
+        for s in 0..1800 {
+            if s % 2 == 0 {
+                bodies.water.pour_at(&mut bodies.ground, X - 12, ROAD + 1, Z, 30.0, crate::water::FRESH);
+            }
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            let now_asleep = the(&bodies, s1).asleep;
+            let st = the(&bodies, s1).still;
+            if s >= 600 {
+                if prev_asleep && !now_asleep {
+                    wakes += 1;
+                }
+                if prev_still >= 0.25 && st == 0.0 && !now_asleep {
+                    resets += 1;
+                }
+            }
+            prev_asleep = now_asleep;
+            prev_still = st;
+        }
+        assert!(bodies.water.depth_at((X + 26) as f32, (Z + 2) as f32) > 0.2, "river reached steel crate");
+        assert!(the(&bodies, s1).asleep, "sunken steel crate stays asleep in steady river");
+        assert_eq!((wakes, resets), (0, 0), "sunken steel crate must not sleep/wake thrash in river (wakes={wakes}, resets={resets})");
+    }
+
+    // Part A2: continuous hose into closed basin with sunken steel crates + buoyant wood crates -> steel stays asleep
+    // with 0 thrash resets while rising flood wakes and floats wood crates!
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        build_basin(&mut bodies, false);
+        let steel = body(&mut bodies, [4, 4, 4], STEEL, [X + 12, ROAD, Z - 4]);
+        let wood = body(&mut bodies, [4, 4, 4], WOOD, [X + 12, ROAD, Z + 8]);
+        for id in [steel, wood] {
+            of(&mut bodies, id).persist_sleep = true;
+        }
+        for _ in 0..300 {
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            if bodies.busy() == 0 {
+                break;
+            }
+        }
+        assert!(the(&bodies, steel).asleep && the(&bodies, wood).asleep);
+        let wood_y0 = spot(&bodies, wood)[1];
+        assert!(bodies.water.pour_at(&mut bodies.ground, X - 12, ROAD + 1, Z, 300.0, crate::water::FRESH));
+        let mut steel_thrash = 0u32;
+        let mut prev_still = 0.0f32;
+        for s in 0..1800 {
+            if s % 2 == 0 {
+                bodies.water.pour_at(&mut bodies.ground, X - 12, ROAD + 1, Z, 30.0, crate::water::FRESH);
+            }
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            let st = the(&bodies, steel).still;
+            if s >= 600 && prev_still >= 0.25 && st == 0.0 && !the(&bodies, steel).asleep {
+                steel_thrash += 1;
+            }
+            prev_still = st;
+        }
+        assert!(the(&bodies, steel).asleep && steel_thrash == 0, "steel stays asleep in rising hose basin (asleep={}, thrash={steel_thrash})", the(&bodies, steel).asleep);
+        assert!(!the(&bodies, wood).asleep && spot(&bodies, wood)[1] > wood_y0 + 1.0, "rising hose basin wakes and floats wood (asleep={}, y {:.2}->{:.2})", the(&bodies, wood).asleep, wood_y0, spot(&bodies, wood)[1]);
+    }
+
+    // Part B: 9 small pours outside a settled walled pool force DIRTY_CAP=8 merge across the pool; all 5 sleepers in
+    // the untouched still pool stay asleep.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let mut walls = Vec::new();
+        for y in ROAD..ROAD + 6 {
+            for z in Z - 10..Z + 10 {
+                walls.push(Run { x0: X - 12, x1: X - 10, y, z, kind: kind(CONCRETE, OWN) });
+                walls.push(Run { x0: X + 30, x1: X + 32, y, z, kind: kind(CONCRETE, OWN) });
+            }
+            for z in [Z - 12, Z - 11, Z + 10, Z + 11] {
+                walls.push(Run { x0: X - 12, x1: X + 32, y, z, kind: kind(CONCRETE, OWN) });
+            }
+        }
+        bodies.ground.push(Edit::Runs(walls), false, None);
+        let mut steels = Vec::new();
+        for k in 0..5 {
+            let id = body(&mut bodies, [4, 4, 4], STEEL, [X - 4 + 6 * k, ROAD, Z - 2]);
+            of(&mut bodies, id).persist_sleep = true;
+            steels.push(id);
+        }
+        assert!(bodies.water.pour_at(&mut bodies.ground, X + 10, ROAD + 1, Z, 3000.0, crate::water::FRESH));
+        for _ in 0..1800 {
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            if bodies.busy() == 0 && !bodies.water.flowing() {
+                break;
+            }
+        }
+        assert!(steels.iter().all(|&id| the(&bodies, id).asleep), "all 5 steel crates sleep in the settled pool");
+        let spots = [
+            (X - 18, Z), (X + 38, Z),
+            (X - 120, Z - 120), (X + 140, Z - 120), (X - 120, Z + 120),
+            (X + 140, Z + 120), (X, Z - 140), (X, Z + 140), (X + 160, Z),
+        ];
+        for (px, pz) in spots {
+            bodies.water.pour_at(&mut bodies.ground, px, ROAD + 1, pz, 8.0, crate::water::FRESH);
+        }
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+        let asleep_after = steels.iter().filter(|&&id| the(&bodies, id).asleep).count();
+        assert_eq!(asleep_after, 5, "9 pours outside a walled pool must not wake sleepers in the untouched still pool ({asleep_after}/5 asleep)");
+    }
+}
+
+/// Flag 3 (#477 review): multi-floor water lookup checks layers intersecting `[lo[1], hi[1]]`, so an overhead roof
+/// puddle neither hides a ground-floor flood nor wakes a dry sleeper underneath a roof-only pour.
+#[test]
+fn multi_floor_water_wakes_ground_flood_under_roof_puddle_and_ignores_roof_only_pour() {
+    // Part A: watertight roof deck at ROAD+5 (puddle floor ROAD+6 == crate hi[1]+2.0) holds a settled puddle;
+    // ground-floor flood arrives under it and wakes + floats the ground-floor wood crate.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let mut walls = Vec::new();
+        for y in ROAD..ROAD + 9 {
+            for z in Z - 10..Z + 10 {
+                walls.push(Run { x0: X - 22, x1: X - 20, y, z, kind: kind(CONCRETE, OWN) });
+                walls.push(Run { x0: X + 24, x1: X + 26, y, z, kind: kind(CONCRETE, OWN) });
+            }
+            for z in [Z - 12, Z - 11, Z + 10, Z + 11] {
+                walls.push(Run { x0: X - 22, x1: X + 26, y, z, kind: kind(CONCRETE, OWN) });
+            }
+        }
+        for z in Z - 8..Z + 8 {
+            walls.push(Run { x0: X + 2, x1: X + 18, y: ROAD + 5, z, kind: kind(CONCRETE, OWN) });
+        }
+        for y in ROAD + 6..ROAD + 9 {
+            for z in Z - 8..Z + 8 {
+                walls.push(Run { x0: X + 2, x1: X + 4, y, z, kind: kind(CONCRETE, OWN) });
+                walls.push(Run { x0: X + 16, x1: X + 18, y, z, kind: kind(CONCRETE, OWN) });
+            }
+            for z in [Z - 8, Z - 7, Z + 6, Z + 7] {
+                walls.push(Run { x0: X + 2, x1: X + 18, y, z, kind: kind(CONCRETE, OWN) });
+            }
+        }
+        bodies.ground.push(Edit::Runs(walls), false, None);
+
+        let crate_ = body(&mut bodies, [4, 4, 4], WOOD, [X + 8, ROAD, Z - 2]);
+        of(&mut bodies, crate_).persist_sleep = true;
+        assert!(bodies.water.pour_at(&mut bodies.ground, X + 10, ROAD + 7, Z, 300.0, crate::water::FRESH));
+        for _ in 0..600 {
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+        }
+        assert!(the(&bodies, crate_).asleep, "ground-floor wood crate sleeps under roof puddle");
+        let y_before = spot(&bodies, crate_)[1];
+        assert!(bodies.water.pour_at(&mut bodies.ground, X - 12, ROAD + 1, Z, 6000.0, crate::water::FRESH));
+        for _ in 0..300 {
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+        }
+        let y_after = spot(&bodies, crate_)[1];
+        assert!(!the(&bodies, crate_).asleep && y_after > y_before + 0.5, "ground-floor flood under roof puddle must wake and float ground crate (asleep={}, y {y_before:.2}->{y_after:.2})", the(&bodies, crate_).asleep);
+    }
+
+    // Part B: dry sleeper under a roof slab at ROAD+4 (roof floor ROAD+5 == crate hi[1]+1.0); water poured ONLY on
+    // the roof must NOT wake the dry sleeper underneath.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let roof: Vec<Run> = (Z - 6..Z + 6).map(|z| Run { x0: X + 4, x1: X + 16, y: ROAD + 4, z, kind: kind(CONCRETE, OWN) }).collect();
+        bodies.ground.push(Edit::Runs(roof), false, None);
+        let crate_ = body(&mut bodies, [4, 4, 4], WOOD, [X + 8, ROAD, Z - 2]);
+        of(&mut bodies, crate_).persist_sleep = true;
+        for _ in 0..300 {
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+        }
+        assert!(the(&bodies, crate_).asleep);
+        assert!(bodies.water.pour_at(&mut bodies.ground, X + 10, ROAD + 6, Z, 200.0, crate::water::FRESH));
+        for _ in 0..60 {
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+        }
+        assert!(the(&bodies, crate_).asleep, "roof-only water pour must not wake dry crate underneath");
+    }
+}
+
+/// Flag 4 (#477 review): `propagate_wakes` wakes all partner bodies across >32 waking islands in the same step
+/// without dropping islands past 32.
+#[test]
+fn propagate_wakes_wakes_all_partners_past_32_islands() {
+    let mut bodies = Bodies::new();
+    level(&mut bodies);
+    let mut pairs = Vec::new();
+    for k in 0..40 {
+        let z = Z - 150 + 8 * k;
+        let a = body(&mut bodies, [4, 4, 4], STEEL, [X, ROAD, z]);
+        let b = body(&mut bodies, [4, 4, 4], STEEL, [X + 5, ROAD, z]);
+        of(&mut bodies, b).pos[0] -= 0.4;
+        for id in [a, b] {
+            of(&mut bodies, id).persist_sleep = true;
+        }
+        let key = if a < b { (a, b) } else { (b, a) };
+        bodies.recent_contacts.insert(key, 200);
+        pairs.push((a, b));
+    }
+    for _ in 0..120 {
+        bodies.out.clear();
+        bodies.advance(STEP);
+        if bodies.busy() == 0 {
+            break;
+        }
+    }
+    assert_eq!(pairs.iter().filter(|&&(a, b)| the(&bodies, a).island_id != 0 && the(&bodies, a).island_id == the(&bodies, b).island_id).count(), 40);
+    // Stir ONLY the `a` crates (missing `b` at X+4.6..X+8.6).
+    bodies.stir([X - 5, ROAD, Z - 160], [X - 3, ROAD + 4, Z + 200]);
+    assert_eq!(pairs.iter().filter(|&&(_, b)| !the(&bodies, b).asleep).count(), 0, "stir itself only touched `a`");
+    bodies.out.clear();
+    bodies.advance(STEP);
+    let left_asleep_b = pairs.iter().filter(|&&(_, b)| the(&bodies, b).asleep).count();
+    assert_eq!(left_asleep_b, 0, "all 40 partner crates must wake in the same step ({left_asleep_b}/40 stranded asleep)");
+}
+
+/// Flag 5 (#477 review): a T-shaped body resting by its top flange on two ledges (contacts above COM) reads as held
+/// (`asleep_unsupported == 0`), while a body touching only a ceiling still reports `asleep_unsupported == 1`.
+#[test]
+fn top_flange_ledge_sleeper_is_held_while_ceiling_only_stays_unsupported() {
+    // Part A: T-shaped concrete/steel block hanging by its top flange on two ledges, COM well below ledge top.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let mut ledges = Vec::new();
+        for y in ROAD + 18..ROAD + 20 {
+            for z in Z - 4..Z + 12 {
+                ledges.push(Run { x0: X - 4, x1: X + 3, y, z, kind: kind(CONCRETE, OWN) });
+                ledges.push(Run { x0: X + 9, x1: X + 16, y, z, kind: kind(CONCRETE, OWN) });
+            }
+        }
+        bodies.ground.push(Edit::Runs(ledges), false, None);
+        let size = [12, 10, 4];
+        let mut cells = vec![0u16; size[0] * size[1] * size[2]];
+        for y in 0..size[1] {
+            for z in 0..size[2] {
+                for x in 0..size[0] {
+                    let k = if y >= 8 {
+                        kind(CONCRETE, OWN)
+                    } else if x >= 4 && x < 8 {
+                        kind(STEEL, OWN)
+                    } else {
+                        0
+                    };
+                    cells[x + size[0] * (y + size[1] * z)] = k;
+                }
+            }
+        }
+        let id = bodies.next;
+        bodies.next += 1;
+        let mut b = Body::new(id, cells, size, [X, ROAD + 12, Z]).seat(bodies.origin);
+        b.persist_sleep = true;
+        bodies.list.push(b);
+        for _ in 0..600 {
+            bodies.out.clear();
+            bodies.advance(STEP);
+            if bodies.busy() == 0 {
+                break;
+            }
+        }
+        assert!(the(&bodies, id).asleep, "T-shaped ledge body sleeps");
+        assert!(spot(&bodies, id)[1] < (ROAD + 19) as f32, "COM sits below the ledges ({:.2})", spot(&bodies, id)[1]);
+        assert_eq!(bodies.asleep_unsupported(), 0, "top-flange ledge support must not false-positive");
+    }
+
+    // Part B: ceiling-only contact (air below) still reports 1 unsupported.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let ceiling: Vec<Run> = (ROAD + 44..ROAD + 46).flat_map(|y| (Z - 2..Z + 8).map(move |z| Run { x0: X - 2, x1: X + 8, y, z, kind: kind(CONCRETE, OWN) })).collect();
+        bodies.ground.push(Edit::Runs(ceiling), false, None);
+        let c = body(&mut bodies, [4, 4, 4], STEEL, [X, ROAD + 40, Z]);
+        of(&mut bodies, c).asleep = true;
+        assert_eq!(bodies.asleep_unsupported(), 1, "ceiling-only contact must still be reported");
+    }
+}
+
+/// Flag 6 (#477 review): (a) a body hanging on a taut rope from a wall hook resting still against the wall sleeps
+/// cleanly with `asleep_unsupported == 0`; (b) two diagonal taut ropes reject a body frozen far perpendicular to
+/// their XZ segment even inside their AABB.
+#[test]
+fn wall_hook_rope_sleeps_against_wall_and_diagonal_ropes_reject_off_plumb_aabb() {
+    // Part A: wall-hook rope resting against vertical concrete wall sleeps and reads as held.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let wall: Vec<Run> = (ROAD..ROAD + 70).flat_map(|y| (Z - 10..Z + 14).map(move |z| Run { x0: X + 4, x1: X + 6, y, z, kind: kind(CONCRETE, OWN) })).collect();
+        bodies.ground.push(Edit::Runs(wall), false, None);
+        let c = body(&mut bodies, [4, 4, 4], STEEL, [X - 1, ROAD + 20, Z]);
+        of(&mut bodies, c).persist_sleep = true;
+        let hook = [(X + 4) as f32, (ROAD + 40) as f32, (Z + 2) as f32];
+        assert_ne!(bodies.add_rope(0, c, hook, [(X + 1) as f32, (ROAD + 24) as f32, (Z + 2) as f32], 16.5, 0.0), 0);
+        for _ in 0..3600 {
+            bodies.out.clear();
+            bodies.advance(STEP);
+            if the(&bodies, c).asleep {
+                break;
+            }
+        }
+        assert!(the(&bodies, c).asleep, "crate on wall-hook rope resting still against wall must sleep");
+        assert_eq!((bodies.asleep_unsupported(), bodies.unjudged), (0, 0), "wall-hook rope sleeper reads as held");
+    }
+
+    // Part B: two diagonal upward ropes with body frozen inside their XZ AABB but far perpendicular to their plane.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let c = body(&mut bodies, [4, 4, 4], STEEL, [X - 10, ROAD + 40, Z + 6]);
+        let p = spot(&bodies, c);
+        let a1 = [(X - 10) as f32, (ROAD + 56) as f32, (Z - 10) as f32];
+        let a2 = [(X + 10) as f32, (ROAD + 56) as f32, (Z + 10) as f32];
+        let top = [p[0], p[1] + 2.0, p[2]];
+        assert_ne!(bodies.add_rope(0, c, a1, top, 0.0, 0.0), 0);
+        assert_ne!(bodies.add_rope(0, c, a2, top, 0.0, 0.0), 0);
+        of(&mut bodies, c).asleep = true;
+        assert_eq!(bodies.asleep_unsupported(), 1, "two diagonal ropes must reject a body frozen far perpendicular to their XZ segment");
+    }
+}
+
+/// Flag 7 (#477 review): `DistanceJoint::rod` (`min_dist > 0`) holding a body from below agrees between `settle` and
+/// `asleep_unsupported` (sleeps with `asleep_unsupported == 0`).
+#[test]
+fn rod_struts_from_below_sleep_without_false_unsupported() {
+    let mut bodies = Bodies::new();
+    level(&mut bodies);
+    let c = body(&mut bodies, [6, 4, 6], STEEL, [X, ROAD + 30, Z]);
+    of(&mut bodies, c).persist_sleep = true;
+    let p = the(&bodies, c).pos;
+    let a1 = bodies.origin.heard([(X - 4) as f32, (ROAD + 10) as f32, (Z + 3) as f32]);
+    let a2 = bodies.origin.heard([(X + 10) as f32, (ROAD + 10) as f32, (Z + 3) as f32]);
+    let b1 = [p[0] - 2.0, p[1] - 2.0, p[2]];
+    let b2 = [p[0] + 2.0, p[1] - 2.0, p[2]];
+    let d1 = dot(sub(b1, a1), sub(b1, a1)).sqrt();
+    let d2 = dot(sub(b2, a2), sub(b2, a2)).sqrt();
+    let l1 = bodies.world_point_to_body_local(c, b1).unwrap();
+    let l2 = bodies.world_point_to_body_local(c, b2).unwrap();
+    bodies.joints.add(crate::joints::Joint::distance(0, c, a1, l1, crate::joints::DistanceJoint::rod(d1)));
+    bodies.joints.add(crate::joints::Joint::distance(0, c, a2, l2, crate::joints::DistanceJoint::rod(d2)));
+    for _ in 0..600 {
+        bodies.out.clear();
+        bodies.advance(STEP);
+        if bodies.busy() == 0 {
+            break;
+        }
+    }
+    assert!(the(&bodies, c).asleep, "crate held from below by rigid rod struts sleeps");
+    assert_eq!(bodies.asleep_unsupported(), 0, "rod struts from below must not report as unsupported");
+}
+
+/// Fix 1 (#477 round-2): mid-air sleeper flush against a `+X` wall, or `0.02`-slop against a `-X` wall, or on a
+/// wrong-side wall-hook rope (pulling away from the wall) all report `asleep_unsupported == 1`, while a wall-hook
+/// rope pulling into the opposing wall passes via `eval_joints` / `wall_opposes_pull`.
+#[test]
+fn midair_sleeper_against_vertical_wall_and_wrong_side_wall_rope_are_unsupported() {
+    // 1a. Mid-air 4x4x4 crate flush against +X wall -> unsupported.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let wall: Vec<Run> = (ROAD..ROAD + 70).flat_map(|y| (Z - 10..Z + 14).map(move |z| Run { x0: X + 4, x1: X + 6, y, z, kind: kind(CONCRETE, OWN) })).collect();
+        bodies.ground.push(Edit::Runs(wall), false, None);
+        let c = body(&mut bodies, [4, 4, 4], STEEL, [X, ROAD + 20, Z]);
+        of(&mut bodies, c).asleep = true;
+        assert_eq!(bodies.asleep_unsupported(), 1, "mid-air crate flush against +X wall must report unsupported");
+    }
+
+    // 1b. Mid-air 4x4x4 crate with 0.02 slop into -X wall -> unsupported.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let wall: Vec<Run> = (ROAD..ROAD + 70).flat_map(|y| (Z - 10..Z + 14).map(move |z| Run { x0: X - 2, x1: X, y, z, kind: kind(CONCRETE, OWN) })).collect();
+        bodies.ground.push(Edit::Runs(wall), false, None);
+        let c = body(&mut bodies, [4, 4, 4], STEEL, [X, ROAD + 20, Z]);
+        of(&mut bodies, c).pos[0] -= 0.02;
+        of(&mut bodies, c).asleep = true;
+        assert_eq!(bodies.asleep_unsupported(), 1, "mid-air crate with 0.02 slop into -X wall must report unsupported");
+    }
+
+    // 1c. Wrong-side wall-hook rope (crate flush against +X wall, taut rope pulling -X away from wall) -> unsupported,
+    // while flipping the rope to pull +X into the opposing wall -> held (0).
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let wall: Vec<Run> = (ROAD..ROAD + 70).flat_map(|y| (Z - 10..Z + 14).map(move |z| Run { x0: X + 4, x1: X + 6, y, z, kind: kind(CONCRETE, OWN) })).collect();
+        bodies.ground.push(Edit::Runs(wall), false, None);
+        let c = body(&mut bodies, [4, 4, 4], STEEL, [X, ROAD + 20, Z]);
+        let top = [(X + 2) as f32, (ROAD + 24) as f32, (Z + 2) as f32];
+        let wrong_hook = [(X - 10) as f32, (ROAD + 40) as f32, (Z + 2) as f32];
+        let dist = ((wrong_hook[0] - top[0]).powi(2) + (wrong_hook[1] - top[1]).powi(2)).sqrt();
+        let j_wrong = bodies.add_rope(0, c, wrong_hook, top, dist, 0.0);
+        assert_ne!(j_wrong, 0);
+        of(&mut bodies, c).asleep = true;
+        assert_eq!(bodies.asleep_unsupported(), 1, "wrong-side wall-hook rope must report unsupported");
+
+        assert!(bodies.joints.remove(j_wrong));
+        let right_hook = [(X + 14) as f32, (ROAD + 40) as f32, (Z + 2) as f32];
+        let dist_r = ((right_hook[0] - top[0]).powi(2) + (right_hook[1] - top[1]).powi(2)).sqrt();
+        assert_ne!(bodies.add_rope(0, c, right_hook, top, dist_r, 0.0), 0);
+        assert_eq!((bodies.asleep_unsupported(), bodies.unjudged), (0, 0), "opposing wall-hook rope passes via eval_joints / wall_opposes_pull");
+    }
+}
+
+/// Fix 2 (#477 round-2): a `2x2x2` block tilted 48 degrees resting its `-X/+Y` corner on a horizontal ledge reads as
+/// held (`asleep_unsupported == 0`), while ceiling-only contact (unrotated and tilted) still reports `1`.
+#[test]
+fn tilted_48_deg_ledge_sleeper_is_held_while_ceiling_only_stays_unsupported() {
+    // 2a. 2x2x2 block tilted +48 deg around Z so ONLY its (+1, -1) corner rests on the horizontal ledge [X..X+8, ROAD+18..ROAD+20].
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let ledge: Vec<Run> = (ROAD + 18..ROAD + 20).flat_map(|y| (Z - 4..Z + 8).map(move |z| Run { x0: X, x1: X + 8, y, z, kind: kind(CONCRETE, OWN) })).collect();
+        bodies.ground.push(Edit::Runs(ledge), false, None);
+        let c = body(&mut bodies, [2, 2, 2], STEEL, [X, ROAD + 20, Z]);
+        let half = 24.0_f32.to_radians();
+        let rot = [0.0, 0.0, half.sin(), half.cos()]; // +48 deg around Z
+        let r_corner = turn(rot, [1.0, -1.0, 0.0]); // (+1.412, +0.074, 0)
+        let target_corner = [X as f32 + 0.6, (ROAD + 20) as f32, Z as f32 + 1.0];
+        let pos = bodies.origin.heard([target_corner[0] - r_corner[0], target_corner[1] - r_corner[1], target_corner[2]]);
+        let b = of(&mut bodies, c);
+        b.rot = rot;
+        b.pos = pos;
+        b.asleep = true;
+        assert_eq!(bodies.asleep_unsupported(), 0, "48-deg tilted 2x2x2 block resting on a horizontal ledge must be held");
+    }
+
+    // 2b. Ceiling-only contact (both flat and tilted 5 deg under ceiling, air below) still reports 1.
+    for deg in [0.0_f32, 5.0_f32] {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let ceiling: Vec<Run> = (ROAD + 44..ROAD + 46).flat_map(|y| (Z - 4..Z + 10).map(move |z| Run { x0: X - 4, x1: X + 10, y, z, kind: kind(CONCRETE, OWN) })).collect();
+        bodies.ground.push(Edit::Runs(ceiling), false, None);
+        let c = body(&mut bodies, [4, 4, 4], STEEL, [X, ROAD + 40, Z]);
+        let half = (deg * 0.5).to_radians();
+        let rot = [0.0, 0.0, half.sin(), half.cos()];
+        // Shift down so the highest corner grazes y = ROAD + 44.0.
+        let top_y = (deg.to_radians().sin() * 2.0) + (deg.to_radians().cos() * 2.0);
+        let b = of(&mut bodies, c);
+        b.rot = rot;
+        b.pos[1] = (ROAD + 44) as f32 - top_y;
+        b.asleep = true;
+        assert_eq!(bodies.asleep_unsupported(), 1, "ceiling-only contact at {deg} deg must report unsupported");
+    }
+}
+
+/// Fix 3 (#477 round-2): a `4x4x4` crate under a concrete ceiling with a taut diagonal rope (`+12` cells in `+X`,
+/// no walls) reports `asleep_unsupported == 1` rather than letting the ceiling fool `wall_opposes_pull`.
+#[test]
+fn ceiling_only_contact_does_not_fool_wall_opposes_pull() {
+    let mut bodies = Bodies::new();
+    level(&mut bodies);
+    let ceiling: Vec<Run> = (ROAD + 44..ROAD + 46).flat_map(|y| (Z - 4..Z + 10).map(move |z| Run { x0: X - 4, x1: X + 20, y, z, kind: kind(CONCRETE, OWN) })).collect();
+    bodies.ground.push(Edit::Runs(ceiling), false, None);
+    let c = body(&mut bodies, [4, 4, 4], STEEL, [X, ROAD + 40, Z]);
+    let top = [(X + 2) as f32, (ROAD + 44) as f32, (Z + 2) as f32];
+    let hook = [(X + 14) as f32, (ROAD + 56) as f32, (Z + 2) as f32];
+    let dist = ((hook[0] - top[0]).powi(2) + (hook[1] - top[1]).powi(2)).sqrt();
+    assert_ne!(bodies.add_rope(0, c, hook, top, dist, 0.0), 0);
+    of(&mut bodies, c).asleep = true;
+    assert_eq!(bodies.asleep_unsupported(), 1, "ceiling-only contact with taut diagonal rope (no walls) must report unsupported");
+}
+
+/// Box 1 (#477): on phone budget (`max_bodies = 48`), filling the cap with sleeping leaning/resting debris on a parked
+/// car and persistent crate must not turn a nearby blast's new pieces into dust; oldest eligible sleeping debris is
+/// retired cleanly while keeping `list.len() <= max_bodies`, protecting living/persistent bodies, keeping the car
+/// asleep, and preserving `asleep_unsupported == 0`.
+#[test]
+fn phone_cap_retires_oldest_sleeping_debris_for_new_blast() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    bodies.set_budget(Tier::Phone, 16, 48, 1_200);
+
+    let car_id = car(&mut bodies, low);
+    let pad = body(&mut bodies, [32, 4, 32], STEEL, [low[0] + 64, ROAD, low[2]]);
+    of(&mut bodies, pad).persist_sleep = true;
+    // Build a tall brick wall nearby (blast target) with an upper span so blast produces both lumps and loose slabs.
+    let wx = low[0] + 150;
+    let wz = low[2];
+    let wall: Vec<Run> = (ROAD..ROAD + 28)
+        .flat_map(|y| (wz - 4..wz + 14).map(move |z| Run { x0: wx, x1: wx + 18, y, z, kind: kind(BRICK, OWN) }))
+        .collect();
+    bodies.ground.push(Edit::Runs(wall), false, None);
+    steps(&mut bodies, 300);
+    assert!(the(&bodies, car_id).asleep && the(&bodies, pad).asleep, "car and persistent pad sleep");
+
+    let mut debris_ids: Vec<u32> = Vec::new();
+    // 6 loose debris pieces on the parked car's roof & bonnet.
+    let roof = spot(&bodies, car_id)[1] as i32 + 5;
+    for k in 0..6 {
+        let id = body(&mut bodies, [3, 2, 3], WOOD, [low[0] + 6 + k * 5, roof + 2, low[2] + 6]);
+        debris_ids.push(id);
+    }
+    // 40 loose debris blocks neatly tiled on the persistent crate (total = 1 car + 1 pad + 46 debris = 48 = cap).
+    for gz in 0..5 {
+        for gx in 0..8 {
+            let id = body(&mut bodies, [3, 2, 3], WOOD, [low[0] + 65 + gx * 4, ROAD + 5, low[2] + 1 + gz * 6]);
+            debris_ids.push(id);
+        }
+    }
+    assert_eq!(bodies.list.len(), 48, "filled exactly to phone max_bodies = 48");
+    steps(&mut bodies, 900);
+    assert_eq!(bodies.list.len(), 48, "all 46 debris pieces sleep on car/crate instead of baking");
+    assert!(bodies.list.iter().all(|b| b.asleep), "all 48 bodies are asleep before blast");
+    assert_eq!(bodies.busy(), 0);
+    assert_eq!(bodies.asleep_unsupported(), 0);
+
+    let max_old_id = bodies.list.iter().map(|b| b.id).max().unwrap();
+    bodies.out.clear();
+    let made = bodies.blast([wx + 9, ROAD + 8, wz + 5], 12, None, false);
+    let spawned_now: Vec<u32> = bodies.list.iter().filter(|b| b.id > max_old_id).map(|b| b.id).collect();
+    assert!(
+        made > 0 && !spawned_now.is_empty(),
+        "blast at phone cap must spawn real bodies by retiring oldest sleeping debris (made={made}, spawned_now={})",
+        spawned_now.len()
+    );
+    assert!(bodies.list.len() <= 48, "body count must stay within phone cap (got {})", bodies.list.len());
+    assert!(has(&bodies, car_id) && has(&bodies, pad), "parked car and persistent crate must survive retirement");
+    assert!(the(&bodies, car_id).asleep, "retiring debris on the parked car must not wake the car");
+    let surviving_old = debris_ids.iter().filter(|&&id| has(&bodies, id)).count();
+    assert!(surviving_old < debris_ids.len(), "oldest sleeping debris must have been retired");
+    assert_eq!(bodies.asleep_unsupported(), 0, "no sleeper left unsupported right after retirement");
+
+    steps(&mut bodies, 120);
+    assert!(bodies.list.len() <= 48, "body count stays within phone cap after stepping");
+    assert_eq!(bodies.asleep_unsupported(), 0, "no sleeper left unsupported after stepping");
+}
+
+/// Box 2 (#477): moving a ghost in one call across a 40-cell path wakes a sleeping body halfway along the path even
+/// when neither old nor new ghost box touches it, and wakes sleepers propped on it, while a sleeper far off to the
+/// side of a diagonal move (inside the full diagonal AABB) stays asleep.
+#[test]
+fn swept_ghost_move_wakes_sleeper_along_path_and_ignores_off_path_diagonal() {
+    // Part A: 40-cell horizontal path with sleeper halfway along it.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let mid = body(&mut bodies, [6, 6, 6], STEEL, [X + 20, ROAD, Z]);
+        of(&mut bodies, mid).persist_sleep = true;
+        let ghost = bodies.ghost(super::living::tests::PERSON, [X - 4, ROAD, Z + 1]);
+        steps(&mut bodies, 360);
+        assert!(the(&bodies, mid).asleep, "midpoint sleeper is asleep");
+        let start = spot(&bodies, ghost);
+        // Move 48 cells horizontally so start (X-4..X) and end (X+44..X+48) are both far from mid (X+20..X+26).
+        assert!(bodies.place(ghost, [start[0] + 48.0, start[1], start[2]], [0.0, 0.0, 0.0, 1.0]));
+        assert!(!the(&bodies, ghost).aabb().intersects(&the(&bodies, mid).aabb()), "new ghost box does not touch mid");
+        let busy = bodies.busy_now();
+        assert!(
+            !the(&bodies, mid).asleep && busy > 0,
+            "ghost sweeping 48 cells through midpoint sleeper must wake it (asleep={}, busy={busy})",
+            the(&bodies, mid).asleep
+        );
+        assert_eq!(bodies.asleep_unsupported(), 0);
+    }
+
+    // Part B: 44-cell diagonal move wakes a sleeper on the diagonal (and a crate stacked on it) while leaving a
+    // sleeper far off to the side inside the full diagonal AABB untouched.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let on_diag = body(&mut bodies, [6, 6, 6], STEEL, [X + 20, ROAD, Z + 20]);
+        let top = body(&mut bodies, [4, 4, 4], STEEL, [X + 21, ROAD + 6, Z + 21]);
+        let off_diag = body(&mut bodies, [6, 6, 6], STEEL, [X, ROAD, Z + 40]);
+        for id in [on_diag, top, off_diag] {
+            of(&mut bodies, id).persist_sleep = true;
+        }
+        let ghost = bodies.ghost(super::living::tests::PERSON, [X - 4, ROAD, Z - 4]);
+        steps(&mut bodies, 480);
+        assert!(
+            the(&bodies, on_diag).asleep && the(&bodies, top).asleep && the(&bodies, off_diag).asleep,
+            "all three sleepers are asleep before diagonal ghost move"
+        );
+        // Clear island_id as after restore to ensure transitive support wake also runs.
+        for id in [on_diag, top] {
+            of(&mut bodies, id).island_id = 0;
+        }
+        let start = spot(&bodies, ghost);
+        assert!(bodies.place(ghost, [start[0] + 48.0, start[1], start[2] + 48.0], [0.0, 0.0, 0.0, 1.0]));
+        let _ = bodies.busy_now();
+        assert!(!the(&bodies, on_diag).asleep, "sleeper on diagonal path must wake");
+        assert!(!the(&bodies, top).asleep, "sleeper stacked on woken diagonal sleeper must wake");
+        assert!(the(&bodies, off_diag).asleep, "sleeper far off to the side of diagonal move must NOT wake");
+        assert_eq!(bodies.asleep_unsupported(), 0);
+    }
+}
+
+/// Box 1 edge cases (#477): sleeping debris retirement protects burning, jointed, persistent, living, and
+/// support-chain bodies, prefers furthest-from-focus then oldest leaves, wakes partners of mutually-leaning debris
+/// so `asleep_unsupported == 0`, and retires leaf debris over an evicted Bay tile without waking the car below.
+#[test]
+fn sleeping_debris_retirement_respects_protections_distance_and_bay_eviction() {
+    // Part A: protections (burning, jointed, supporting persistent crate transitively), leaf-first & focus distance.
+    {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let pad_near = body(&mut bodies, [24, 4, 24], STEEL, [low[0], ROAD, low[2]]);
+        let pad_far = body(&mut bodies, [24, 4, 24], STEEL, [low[0] + 160, ROAD, low[2]]);
+        for id in [pad_near, pad_far] {
+            of(&mut bodies, id).persist_sleep = true;
+        }
+        steps(&mut bodies, 240);
+
+        // Near cluster (at low[0]):
+        // 1. Plain loose leaf `near_old`
+        let near_old = body(&mut bodies, [3, 2, 3], WOOD, [low[0] + 2, ROAD + 5, low[2] + 2]);
+        // 2. Burning loose debris
+        let burning = body(&mut bodies, [3, 2, 3], WOOD, [low[0] + 8, ROAD + 5, low[2] + 2]);
+        // 3. Jointed loose debris
+        let jointed = body(&mut bodies, [3, 2, 3], WOOD, [low[0] + 14, ROAD + 5, low[2] + 2]);
+        let anchor = [(low[0] + 15) as f32 + 0.5, (ROAD + 15) as f32, (low[2] + 3) as f32 + 0.5];
+        assert_ne!(bodies.add_rope(0, jointed, anchor, [anchor[0], (ROAD + 7) as f32, anchor[2]], 10.0, 0.0), 0);
+        // 4. Support chain: pad_near -> supp_bot -> supp_mid -> prop_top (persist_sleep)
+        let supp_bot = body(&mut bodies, [8, 3, 8], WOOD, [low[0] + 1, ROAD + 4, low[2] + 12]);
+        let supp_mid = body(&mut bodies, [6, 3, 6], WOOD, [low[0] + 2, ROAD + 7, low[2] + 13]);
+        let prop_top = body(&mut bodies, [4, 3, 4], WOOD, [low[0] + 3, ROAD + 10, low[2] + 14]);
+        of(&mut bodies, prop_top).persist_sleep = true;
+        // 5. Stacked loose-only pair: pad_near -> stack_bot -> stack_top (leaf must retire before bottom)
+        let stack_bot = body(&mut bodies, [8, 3, 8], WOOD, [low[0] + 12, ROAD + 4, low[2] + 12]);
+        let stack_top = body(&mut bodies, [4, 2, 4], WOOD, [low[0] + 14, ROAD + 7, low[2] + 14]);
+
+        // Far cluster (160 cells away from focus): two plain leaves `far_old` and `far_new`.
+        let far_old = body(&mut bodies, [3, 2, 3], WOOD, [low[0] + 162, ROAD + 5, low[2] + 4]);
+        let far_new = body(&mut bodies, [3, 2, 3], WOOD, [low[0] + 170, ROAD + 5, low[2] + 4]);
+
+        steps(&mut bodies, 900);
+        assert!(bodies.list.iter().all(|b| b.asleep), "all setup bodies sleep");
+        assert!(spot(&bodies, prop_top)[1] > (ROAD + 10) as f32, "prop_top remains stacked on supp_mid");
+        assert!(spot(&bodies, stack_top)[1] > (ROAD + 7) as f32, "stack_top remains stacked on stack_bot");
+        // Ignite `burning` while asleep so fire protection is exercised.
+        assert!(bodies.fire.ignite_body(burning, [0, 0, 0], kind(WOOD, OWN)));
+        assert_eq!(bodies.asleep_unsupported(), 0);
+
+        let focus = Some([low[0], ROAD, low[2]]);
+        // 1st & 2nd retirements pick furthest bucket (`far_old` then `far_new`, oldest first).
+        assert_eq!(bodies.retire_oldest_debris_for(&[], focus), super::sleep::RetireOutcome::Asleep);
+        assert!(!has(&bodies, far_old) && has(&bodies, far_new) && has(&bodies, near_old), "furthest oldest leaf retired first");
+        assert_eq!(bodies.retire_oldest_debris_for(&[], focus), super::sleep::RetireOutcome::Asleep);
+        assert!(!has(&bodies, far_new) && has(&bodies, near_old), "second furthest leaf retired next");
+
+        // 3rd & 4th retirements pick near leaves (`near_old` then `stack_top`), leaving `stack_bot` asleep.
+        assert_eq!(bodies.retire_oldest_debris_for(&[], focus), super::sleep::RetireOutcome::Asleep);
+        assert!(!has(&bodies, near_old) && has(&bodies, stack_top), "near_old retired 3rd");
+        assert_eq!(bodies.retire_oldest_debris_for(&[], focus), super::sleep::RetireOutcome::Asleep);
+        assert!(
+            !has(&bodies, stack_top) && has(&bodies, stack_bot) && the(&bodies, stack_bot).asleep,
+            "leaf top retires without waking bottom (has_top={}, has_bot={}, ids={:?})",
+            has(&bodies, stack_top),
+            has(&bodies, stack_bot),
+            bodies.list.iter().map(|b| (b.id, b.asleep)).collect::<Vec<_>>()
+        );
+
+        // 5th retirement now retires `stack_bot` (which became a leaf).
+        assert_eq!(bodies.retire_oldest_debris_for(&[], focus), super::sleep::RetireOutcome::Asleep);
+        assert!(!has(&bodies, stack_bot));
+
+        // 6th retirement must refuse: only protected bodies (`pad_near`, `pad_far`, `burning`, `jointed`,
+        // `prop_top`, and its support chain `supp_bot`/`supp_mid`) remain.
+        assert_eq!(bodies.retire_oldest_debris_for(&[], focus), super::sleep::RetireOutcome::None);
+        for id in [pad_near, pad_far, burning, jointed, supp_bot, supp_mid, prop_top] {
+            assert!(has(&bodies, id), "protected body {id} must survive retirement");
+        }
+        assert_eq!(bodies.asleep_unsupported(), 0);
+    }
+
+    // Part B: mutually-leaning loose debris (neither is a leaf) can still be retired cleanly and wakes its partner.
+    {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let pad = body(&mut bodies, [20, 4, 20], STEEL, [low[0], ROAD, low[2]]);
+        of(&mut bodies, pad).persist_sleep = true;
+        let a = body(&mut bodies, [4, 3, 4], WOOD, [low[0] + 4, ROAD + 5, low[2] + 4]);
+        let b = body(&mut bodies, [4, 3, 4], WOOD, [low[0] + 10, ROAD + 5, low[2] + 4]);
+        steps(&mut bodies, 600);
+        assert!(the(&bodies, pad).asleep && the(&bodies, a).asleep && the(&bodies, b).asleep);
+        // Simulate mutual `beside` leaning between `a` and `b` while both sleep on `pad`.
+        of(&mut bodies, a).hold.lean_on(b);
+        of(&mut bodies, b).hold.lean_on(a);
+        assert_eq!(bodies.retire_oldest_debris_for(&[], None), super::sleep::RetireOutcome::Asleep);
+        assert!(!has(&bodies, a) && has(&bodies, b), "older of mutually-leaning pair retired");
+        assert!(!the(&bodies, b).asleep, "leaning partner wakes immediately");
+        assert!(the(&bodies, pad).asleep, "supporting persistent pad below stays asleep");
+        assert_eq!(bodies.asleep_unsupported(), 0);
+    }
+
+    // Part C: evicted Bay tile (#424 regression guard) — retiring a sleeping plank on a parked car's roof over a
+    // dropped fine Bay tile keeps the car asleep at its exact height instead of dropping it to coarse ground.
+    {
+        struct ClearBay;
+        impl Drop for ClearBay {
+            fn drop(&mut self) {
+                crate::bay::clear();
+            }
+        }
+        let _guard = ClearBay;
+        let load_pack = |bytes: &[u8]| {
+            let ptr = crate::bay::room(bytes.len());
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len()) };
+            assert!(crate::bay::load() > 0);
+        };
+        crate::bay::begin();
+        load_pack(&flat_bay_pack(0, 0, 10, 65, 200));
+        load_pack(&flat_bay_pack(0, 0, 20, 33, 180));
+
+        let mut bodies = Bodies::new();
+        let car_id = car(&mut bodies, [200, 203, 200]);
+        steps(&mut bodies, 300);
+        let roof = spot(&bodies, car_id)[1] as i32 + 4;
+        let plank = body(&mut bodies, [10, 2, 6], WOOD, [216, roof + 3, 206]);
+        steps(&mut bodies, 900);
+        assert!(the(&bodies, car_id).asleep && the(&bodies, plank).asleep);
+        let car_y = spot(&bodies, car_id)[1];
+
+        // Evict fine Bay pack so only 2 m-lower coarse ground remains.
+        assert_eq!(crate::bay::drop(0, 0, 10), 1);
+        assert!(bodies.retire_oldest_debris(), "leaf plank on evicted Bay tile retires cleanly");
+        assert!(!has(&bodies, plank));
+        assert!(the(&bodies, car_id).asleep, "parked car on evicted Bay tile must stay asleep");
+        steps(&mut bodies, 120);
+        assert!(the(&bodies, car_id).asleep && (spot(&bodies, car_id)[1] - car_y).abs() < 0.05, "car stays at exact fine-road height");
+        assert_eq!(bodies.asleep_unsupported(), 0);
+    }
+}
+
+/// Box 2 edge cases (#477): swept ghost wakes survive `recentre_on` + multi-hop `place()` within one frame, sweep
+/// through 1-cell-thin sleepers without tunnelling, and wake sleepers in the swing arc of a pure in-place rotation.
+#[test]
+fn swept_ghost_move_handles_recentre_multi_hop_thin_sleeper_and_rotation() {
+    // Part A: multi-hop A -> B -> A with `recentre_on` before `busy_now()` wakes a 1-cell-thin sleeper at B.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let thin = body(&mut bodies, [1, 8, 6], STEEL, [X + 20, ROAD, Z]);
+        of(&mut bodies, thin).persist_sleep = true;
+        let ghost = bodies.ghost(super::living::tests::PERSON, [X - 4, ROAD, Z + 1]);
+        steps(&mut bodies, 360);
+        assert!(the(&bodies, thin).asleep, "1-cell-thin sleeper is asleep");
+        let start = spot(&bodies, ghost);
+        // Hop out past `thin` and immediately back to `start` before any step or `busy_now()`.
+        assert!(bodies.place(ghost, [start[0] + 48.0, start[1], start[2]], [0.0, 0.0, 0.0, 1.0]));
+        assert!(bodies.place(ghost, start, [0.0, 0.0, 0.0, 1.0]));
+        let o = bodies.origin;
+        bodies.recentre_on(Origin { x: o.x + 2000, z: o.z - 1500 });
+        let busy = bodies.busy_now();
+        assert!(!the(&bodies, thin).asleep && busy > 0, "multi-hop sweep across 1-cell sleeper must wake it even after recentre_on");
+        assert_eq!(bodies.asleep_unsupported(), 0);
+    }
+
+    // Part B: pure 90-degree in-place rotation of a long ghost wakes a sleeper in its swing arc and ignores one outside.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let ghost = bodies.ghost([18, 4, 2], [X, ROAD + 1, Z]);
+        // Center of ghost is at (X + 9, ROAD + 3, Z + 1), half-length 9 cells along X.
+        // Rotating 90 deg around Y sweeps through (X + 9 + 5, Z + 1 + 5) = (X + 14, Z + 6) at radius ~7.1 < 9.
+        let in_arc = body(&mut bodies, [3, 4, 3], STEEL, [X + 13, ROAD, Z + 5]);
+        let outside = body(&mut bodies, [3, 4, 3], STEEL, [X + 22, ROAD, Z + 14]);
+        for id in [in_arc, outside] {
+            of(&mut bodies, id).persist_sleep = true;
+        }
+        steps(&mut bodies, 360);
+        assert!(the(&bodies, in_arc).asleep && the(&bodies, outside).asleep);
+        // Prime ghost's `hold.at` at its starting pose.
+        let gpos = spot(&bodies, ghost);
+        assert!(bodies.place(ghost, gpos, [0.0, 0.0, 0.0, 1.0]));
+        let _ = bodies.busy_now();
+        assert!(the(&bodies, in_arc).asleep && the(&bodies, outside).asleep);
+        // Rotate 90 degrees around Y in place: neither start nor end box overlaps `in_arc`, only the swept arc does.
+        let s = std::f32::consts::FRAC_1_SQRT_2;
+        assert!(bodies.place(ghost, gpos, [0.0, -s, 0.0, s]));
+        let _ = bodies.busy_now();
+        assert!(!the(&bodies, in_arc).asleep, "sleeper inside 90-deg ghost swing arc must wake");
+        assert!(the(&bodies, outside).asleep, "sleeper outside ghost swing radius must stay asleep");
+        assert_eq!(bodies.asleep_unsupported(), 0);
+    }
+}
+
+/// PR #554 review fix 1 (#477): deferring `shatter()` past `Bodies::step()`'s breaking loop prevents phone-cap
+/// retirement (`self.list.remove(idx)`) from shifting unvisited bodies at `i..` left past `i` and skipping their
+/// breaking, `crumple()`, and `live.jolt` evaluation on that step.
+#[test]
+fn phone_cap_shatter_does_not_skip_breaking_or_car_jolt() {
+    // Part A: 46 sleeping bodies at indices 0..46 (persistent pad + 45 loose debris) plus two fast-falling
+    // 6x4x6 brick blocks at indices 46 and 47 hitting the road together: BOTH must shatter on the impact step.
+    {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        bodies.set_budget(Tier::Phone, 16, 48, 1_200);
+        let pad = body(&mut bodies, [46, 4, 28], STEEL, [low[0] - 20, ROAD, low[2] - 10]);
+        of(&mut bodies, pad).persist_sleep = true;
+        for row in 0..5 {
+            for col in 0..9 {
+                let _ = body(
+                    &mut bodies,
+                    [2, 2, 2],
+                    BRICK,
+                    [low[0] - 18 + col * 4, ROAD + 4, low[2] - 8 + row * 4],
+                );
+            }
+        }
+        steps(&mut bodies, 600);
+        assert_eq!(bodies.list.len(), 46);
+        assert!(bodies.list.iter().all(|b| b.asleep), "all 46 setup bodies sleep");
+
+        let b1 = body(&mut bodies, [6, 4, 6], BRICK, [low[0] + 60, ROAD + 1, low[2]]);
+        let b2 = body(&mut bodies, [6, 4, 6], BRICK, [low[0] + 80, ROAD + 1, low[2]]);
+        assert_eq!(bodies.list.len(), 48);
+        assert_eq!(bodies.list[46].id, b1);
+        assert_eq!(bodies.list[47].id, b2);
+        of(&mut bodies, b1).vel = [0.0, -350.0, 0.0];
+        of(&mut bodies, b2).vel = [0.0, -350.0, 0.0];
+
+        let mut b1_shattered = false;
+        for _ in 0..4 {
+            steps(&mut bodies, 1);
+            if !has(&bodies, b1) {
+                b1_shattered = true;
+                assert!(
+                    !has(&bodies, b2),
+                    "second fast-falling brick block at index 47 must shatter on the same step as index 46"
+                );
+                break;
+            }
+        }
+        assert!(b1_shattered, "first fast-falling brick block shattered on impact");
+        assert!(bodies.list.len() <= 48, "phone body cap honored");
+    }
+
+    // Part B: 46 sleeping bodies at indices 0..46 + fast-falling 6x4x6 brick block at index 46 + fast-falling
+    // living car at index 47 hitting the road on the same step: car must receive real jolt/damage, not be skipped.
+    {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        bodies.set_budget(Tier::Phone, 16, 48, 1_200);
+        let pad = body(&mut bodies, [46, 4, 28], STEEL, [low[0] - 20, ROAD, low[2] - 10]);
+        of(&mut bodies, pad).persist_sleep = true;
+        for row in 0..5 {
+            for col in 0..9 {
+                let _ = body(
+                    &mut bodies,
+                    [2, 2, 2],
+                    BRICK,
+                    [low[0] - 18 + col * 4, ROAD + 4, low[2] - 8 + row * 4],
+                );
+            }
+        }
+        steps(&mut bodies, 600);
+        assert_eq!(bodies.list.len(), 46);
+        assert!(bodies.list.iter().all(|b| b.asleep));
+
+        let b1 = body(&mut bodies, [6, 4, 6], BRICK, [low[0] + 60, ROAD + 1, low[2]]);
+        let car_id = car(&mut bodies, [low[0] + 100, ROAD + 1, low[2]]);
+        assert_eq!(bodies.list.len(), 48);
+        assert_eq!(bodies.list[46].id, b1);
+        assert_eq!(bodies.list[47].id, car_id);
+        of(&mut bodies, b1).vel = [0.0, -350.0, 0.0];
+        of(&mut bodies, car_id).vel = [0.0, -500.0, 0.0];
+
+        let mut b1_shattered = false;
+        for _ in 0..4 {
+            steps(&mut bodies, 1);
+            if !has(&bodies, b1) {
+                b1_shattered = true;
+                if has(&bodies, car_id) {
+                    let c = the(&bodies, car_id);
+                    let jolt = c.live.as_ref().unwrap().jolt;
+                    assert!(
+                        jolt > 100.0 && c.wear > 0.0,
+                        "car at index 47 must receive real jolt/wear on impact step, got jolt={jolt}, wear={}",
+                        c.wear
+                    );
+                }
+                break;
+            }
+        }
+        assert!(b1_shattered, "first fast-falling brick block shattered on impact");
+    }
+}
+
+/// PR #554 review fix 2 (#477): a tilted plank resting on a persistent pad and leaning laterally against a loose
+/// sleeping brick pillar (where `holds()` omits `Hold::beside` because the pillar is loose) must never be left
+/// asleep leaning on thin air when retirement runs, while the flat pad strictly beneath them stays asleep.
+#[test]
+fn phone_cap_retirement_handles_lateral_leaner_on_loose_pillar() {
+    let build_scene = |plank_persistent: bool| {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let pad = body(&mut bodies, [30, 4, 20], STEEL, [low[0], ROAD, low[2]]);
+        of(&mut bodies, pad).persist_sleep = true;
+        let pillar = body(&mut bodies, [6, 12, 6], BRICK, [low[0] + 6, ROAD + 4, low[2] + 7]);
+        let plank = body(&mut bodies, [2, 12, 4], WOOD, [low[0] + 15, ROAD + 4, low[2] + 8]);
+        // Tilt ~28.65 deg (0.5 rad) around +Z so the plank's top leans -X against the pillar's +X face while its
+        // bottom edge sits on `pad`.
+        let half = 0.25f32;
+        let rot = [0.0, 0.0, half.sin(), half.cos()];
+        let pos = bodies.origin.heard([(low[0] + 15) as f32 + 0.85, (ROAD + 4) as f32 + 5.75, (low[2] + 10) as f32]);
+        {
+            let p = of(&mut bodies, plank);
+            p.rot = rot;
+            p.pos = pos;
+            p.persist_sleep = plank_persistent;
+        }
+        steps(&mut bodies, 600);
+        assert!(
+            the(&bodies, pad).asleep && the(&bodies, pillar).asleep && the(&bodies, plank).asleep,
+            "pad, pillar, and tilted plank all sleep"
+        );
+        let plank_up = turn(the(&bodies, plank).rot, [0.0, 1.0, 0.0])[1];
+        assert!(plank_up < 0.94, "plank remains genuinely tilted leaning against pillar (up.y={plank_up:.3})");
+        assert!(
+            !the(&bodies, plank).hold.is_against(pillar),
+            "reproduces lateral-against-loose case where Hold::beside is empty"
+        );
+        (bodies, pad, pillar, plank)
+    };
+
+    // Part A: loose tilted plank leaning against loose pillar -> retiring the older pillar wakes the tilted plank
+    // so it topples onto the pad, while the flat pad underneath stays asleep.
+    {
+        let (mut bodies, pad, pillar, plank) = build_scene(false);
+        assert_eq!(bodies.retire_oldest_debris_for(&[], None), super::sleep::RetireOutcome::Asleep);
+        assert!(!has(&bodies, pillar), "older loose pillar is retired");
+        assert!(has(&bodies, plank), "tilted plank remains in world");
+        assert!(!the(&bodies, plank).asleep, "tilted plank leaning against retired pillar must wake immediately");
+        assert!(the(&bodies, pad).asleep, "flat persistent pad underneath stays asleep");
+        steps(&mut bodies, 480);
+        assert!(
+            !has(&bodies, plank) || turn(the(&bodies, plank).rot, [0.0, 1.0, 0.0])[1].abs() < 0.25,
+            "woken plank topples flat onto the pad instead of freezing in mid-air"
+        );
+        assert_eq!(bodies.asleep_unsupported(), 0);
+    }
+
+    // Part B: `persist_sleep = true` tilted plank leaning against loose pillar -> pillar laterally supports a
+    // protected persistent sleeper, so retirement must refuse to drop it (and prefer unrelated debris instead).
+    {
+        let (mut bodies, pad, pillar, plank) = build_scene(true);
+        assert_eq!(
+            bodies.retire_oldest_debris_for(&[], None),
+            super::sleep::RetireOutcome::None,
+            "pillar supporting a persistent lateral leaner must not be retired"
+        );
+        assert!(has(&bodies, pillar) && has(&bodies, plank) && has(&bodies, pad));
+        assert!(the(&bodies, pillar).asleep && the(&bodies, plank).asleep && the(&bodies, pad).asleep);
+        assert_eq!(bodies.asleep_unsupported(), 0);
+    }
+
+    // Part C: loose plank leaning against the side of a parked car retires cleanly while the parked car stays asleep.
+    {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let car_id = car(&mut bodies, low);
+        steps(&mut bodies, 300);
+        assert!(the(&bodies, car_id).asleep);
+        let car_box = the(&bodies, car_id).aabb();
+        let side_z = bodies.origin.cell([0.0, 0.0, car_box.max[2]])[2];
+        let plank = body(&mut bodies, [4, 10, 2], WOOD, [low[0] + 18, ROAD, side_z + 2]);
+        let half = 0.22f32;
+        let plank_pos = [
+            (car_box.min[0] + car_box.max[0]) * 0.5,
+            bodies.origin.heard([0.0, ROAD as f32 + 4.8, 0.0])[1],
+            car_box.max[2] + 2.8,
+        ];
+        {
+            let p = of(&mut bodies, plank);
+            p.rot = [-half.sin(), 0.0, 0.0, half.cos()];
+            p.pos = plank_pos;
+        }
+        steps(&mut bodies, 600);
+        assert!(the(&bodies, car_id).asleep && the(&bodies, plank).asleep, "car and side-leaning plank both sleep");
+        assert_eq!(bodies.retire_oldest_debris_for(&[], None), super::sleep::RetireOutcome::Asleep);
+        assert!(!has(&bodies, plank), "loose plank leaning against car side retires cleanly");
+        assert!(the(&bodies, car_id).asleep, "upright parked car stays asleep when side-leaning debris retires");
+        assert_eq!(bodies.asleep_unsupported(), 0);
+    }
+}
+
+/// PR #554 review fix 3 (#477): `persist_sleep` props are protected from cap retirement both asleep and awake
+/// (matching `Body::loose`, `retire_oldest_debris_for`, and `state.md`).
+#[test]
+fn phone_cap_retirement_never_retires_awake_persist_sleep_props() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    bodies.set_budget(Tier::Phone, 16, 48, 1_200);
+    let prop = body(&mut bodies, [4, 4, 4], WOOD, [low[0], ROAD + 20, low[2]]);
+    of(&mut bodies, prop).persist_sleep = true;
+    let loose = body(&mut bodies, [4, 4, 4], BRICK, [low[0] + 12, ROAD + 20, low[2]]);
+    assert!(!the(&bodies, prop).asleep && !the(&bodies, loose).asleep);
+
+    assert_eq!(bodies.retire_oldest_debris_for(&[], None), super::sleep::RetireOutcome::Awake);
+    assert!(!has(&bodies, loose) && has(&bodies, prop), "awake loose debris retires while awake persist_sleep prop survives");
+    assert_eq!(
+        bodies.retire_oldest_debris_for(&[], None),
+        super::sleep::RetireOutcome::None,
+        "awake persist_sleep prop must never be retired"
+    );
+    assert!(has(&bodies, prop));
 }

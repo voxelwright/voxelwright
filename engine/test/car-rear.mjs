@@ -19,7 +19,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { coarser, COUPE_KINDS, GT_COUPE, sculptCoupe, sculptCoupeScript } from '../page/car-sculpt.ts'
-import { arg, start, still } from './kit.mjs'
+import { arg, shotBuffer, start, still } from './kit.mjs'
 
 /** 6a7b58a6, before (#255): lamps 0.05 m high, none left four times coarser, no badge, pipes 0.075 m across, a valance
  * over 71 % of the tail, 162 cells of paint at the rear glass; a roof of saturation 0.48 at hue 350 degrees at noon
@@ -122,7 +122,7 @@ try {
   await page.waitForTimeout(2500)
   await still(page, { sun: true }).catch(() => {})
   await page.waitForTimeout(1500)
-  const shot = async (name) => { await page.waitForTimeout(700); const png = await page.screenshot(); if (out) writeFileSync(`${out}/${name}.png`, png); return png.toString('base64') }
+  const shot = async (name) => { await page.waitForTimeout(700); const png = await shotBuffer(page); if (out) writeFileSync(`${out}/${name}.png`, png); return png.toString('base64') }
   const day = await shot('day')
   await page.evaluate(() => globalThis.engine.off.add('pieces'))
   const bare = await shot('day-bare')

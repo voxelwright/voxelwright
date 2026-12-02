@@ -207,14 +207,25 @@ export function explore(o: Needs): Explore {
   // (A click on the board never comes this far: boards.ts takes it first.)
   o.canvas.addEventListener('click', elsewhere)
   addEventListener('blur', elsewhere)
+  const updateHint = () => {
+    const keys = (document.activeElement as HTMLElement | null)?.dataset?.board === board.id
+    const dev = o.input.device
+    hint.classList.toggle('keys', keys || dev === 'pad' || dev === 'keys')
+    hint.innerHTML = dev === 'pad'
+      ? 'Press A again to explore <i>· B to stay</i>'
+      : keys || dev === 'keys'
+        ? 'Press Enter again to explore <i>· Esc to stay</i>'
+        : (dev ?? (pointer === 'mouse' ? 'mouse' : 'touch')) === 'touch'
+          ? 'Tap again to explore'
+          : 'Click again to explore <i>· Esc to stay</i>'
+  }
+  o.input.onDevice?.(() => { if (state === 'armed') { updateHint(); place() } })
   const arm = () => {
     if (state !== 'idle') return
     state = 'armed'
     times.armed = performance.now()
     rest ??= { at: [pose.x * M, pose.y * M, pose.z * M], yaw: pose.yaw, pitch: pose.pitch, fov: o.fov() }
-    const keys = (document.activeElement as HTMLElement | null)?.dataset?.board === board.id
-    hint.classList.toggle('keys', keys)
-    hint.innerHTML = keys ? 'Press Enter again to explore <i>· Esc to stay</i>' : pointer === 'mouse' ? 'Click again to explore <i>· Esc to stay</i>' : 'Tap again to explore'
+    updateHint()
     place()
     hint.classList.add('on')
     void fetchRoof()
@@ -463,7 +474,7 @@ export function explore(o: Needs): Explore {
         o.me.standOff = 0
         // (Framed for how the phone is held now: it may have been turned on the way.)
         const now = o.home()
-        set(to, now.yaw, now.pitch)
+        set([now.at[0] * M, now.at[1] * M, now.at[2] * M], now.yaw, now.pitch)
         o.setFov(now.fov)
         lit = 0; lean = 0; rest = null
         boards.light(board.id, 0)

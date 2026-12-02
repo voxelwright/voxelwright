@@ -118,6 +118,9 @@ let checks = [
   ['crash-stack', 'node', ['test/crash-stack.mjs'], true],
   ['robotaxi-shape', 'node', ['test/robotaxi-shape.mjs'], false],
   ['sculpt-cars', 'node', ['test/sculpt-cars.mjs'], false],
+  ['car-detail', 'node', ['test/car-detail.mjs'], false],
+  ['car-cabin', 'node', ['test/car-cabin.mjs'], false],
+  ['seated-rider', 'node', ['test/seated-rider.mjs'], false],
   ['drives', 'node', ['test/drives.mjs'], true],
   ['person', 'node', ['test/person.mjs'], true],
   ['powers', 'node', ['test/powers.mjs'], true],
@@ -145,6 +148,7 @@ let checks = [
   ['worker-recovery', 'node', ['test/worker-recovery.mjs'], false],
   ['frame-worker-page', 'node', ['test/frame-worker-page.mjs'], true],
   ['phone-budget-node', 'node', ['test/phone-budget-node.mjs'], false],
+  ['pool-and-reach-bounds', 'node', ['test/pool-and-reach-bounds.mjs'], false],
   ['phone-edits-persist', 'node', ['test/phone-edits-persist.mjs'], true],
   ['iphone-perf-fixes', 'node', ['test/iphone-perf-fixes.mjs'], false],
   ['hitch-fixes-node', 'node', ['test/hitch-fixes-node.mjs'], false],
@@ -164,6 +168,7 @@ let checks = [
   ['cable-overlap', 'node', ['test/cable-overlap.mjs'], false],
   ['banner-fleet', 'node', ['test/banner-fleet.mjs'], false],
   ['neon', 'node', ['test/neon.mjs'], false],
+  ['entry-explore', 'node', ['--test', 'test/entry-explore.mjs'], false, here, { noCore: true }],
   ['taken', 'node', ['test/taken.mjs'], true],
   ['moves', 'node', ['test/moves.mjs'], true],
   ['step', 'node', ['test/step.mjs'], true],
@@ -242,6 +247,7 @@ let checks = [
   ['blast-core', 'node', ['test/blast-core.mjs'], true],
   ['grass-sun-shadow', 'node', ['test/grass-sun-shadow.mjs'], true],
   ['anchor-patterns', 'node', ['test/anchor-patterns.mjs'], true],
+  ['fine-view-eye', 'node', ['test/fine-view-eye.mjs'], true],
 ]
 const only = parseOnly(checks.map((c) => c[0]), has('only'), arg('only', null))
 if (only) checks = checks.filter((c) => only.includes(c[0]))

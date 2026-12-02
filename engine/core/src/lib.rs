@@ -117,6 +117,354 @@ pub fn sector(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: &[Edi
     tree::encode_fine(&s.cells, &s.fine_of, &s.fine, out)
 }
 
+/// Streams wire-encoded edits (`read_edits` format) directly into `Scratch` without allocating a full-column
+/// `Vec<Edit>` / `Vec<Run>` duplicate in WASM linear memory (#544). Produces bit-identical output to `sector` + `read_edits`.
+fn fill_encoded(
+    s: &mut Scratch,
+    sx: i32,
+    sy: i32,
+    sz: i32,
+    lod: u32,
+    words: &[i32],
+    run_buf: &mut Vec<scratch::Run>,
+    box_buf: &mut Vec<scratch::BoxRun>,
+) {
+    const RUN_CHUNK: usize = 1024;
+    const BOX_CHUNK: usize = 512;
+    s.start(sx, sy, sz, lod);
+    if words.is_empty() {
+        city::make(s);
+        return;
+    }
+    let sh = lod.min(31);
+    let side = tree::SIDE as i64;
+    let lo = s.low.map(|v| (v as i64) << sh);
+    let hi = s.low.map(|v| (v as i64 + side) << sh);
+    let lumps = scratch::lumps;
+
+    if lod == 0 {
+        city::make(s);
+        let mut i = 0usize;
+        while i < words.len() {
+            let tag = words[i];
+            if tag == 0 {
+                let Some(w) = words.get(i + 1..i + 6) else { break };
+                let centre = [w[0], w[1], w[2]];
+                let radius = w[3];
+                let kind = scratch::plain(w[4] as tree::Kind);
+                if kind == 0 {
+                    s.blast(centre, radius, lumps(&centre));
+                } else {
+                    s.ball(centre, radius, kind, 0, 0, None);
+                }
+                i += 6;
+            } else if tag == 5 {
+                let Some(n) = words.get(i + 1).and_then(|&n| usize::try_from(n).ok()) else { break };
+                let Some(w) = (n <= (words.len() - i - 2) / 7).then(|| &words[i + 2..i + 2 + n * 7]) else { break };
+                i += 2 + n * 7;
+                box_buf.clear();
+                for b in w.chunks_exact(7) {
+                    if (b[1] as i64) <= lo[0]
+                        || (b[0] as i64) >= hi[0]
+                        || (b[3] as i64) <= lo[1]
+                        || (b[2] as i64) >= hi[1]
+                        || (b[5] as i64) <= lo[2]
+                        || (b[4] as i64) >= hi[2]
+                    {
+                        continue;
+                    }
+                    box_buf.push(scratch::BoxRun { x0: b[0], x1: b[1], y0: b[2], y1: b[3], z0: b[4], z1: b[5], kind: scratch::plain(b[6] as tree::Kind) });
+                    if box_buf.len() >= BOX_CHUNK {
+                        s.boxes(box_buf);
+                        box_buf.clear();
+                    }
+                }
+                if !box_buf.is_empty() {
+                    s.boxes(box_buf);
+                    box_buf.clear();
+                }
+            } else {
+                let Some(n) = words.get(i + 1).and_then(|&n| usize::try_from(n).ok()) else { break };
+                let Some(w) = (n <= (words.len() - i - 2) / 5).then(|| &words[i + 2..i + 2 + n * 5]) else { break };
+                i += 2 + n * 5;
+                if tag == 3 || tag == 4 {
+                    let shift = if tag == 3 { 2u32 } else { 3u32 };
+                    if !s.finer {
+                        let _ = s.fine_runs(&[], shift);
+                    } else {
+                        let flo = lo.map(|v| v << shift);
+                        let fhi = hi.map(|v| v << shift);
+                        run_buf.clear();
+                        for r in w.chunks_exact(5) {
+                            if (r[2] as i64) < flo[1]
+                                || (r[2] as i64) >= fhi[1]
+                                || (r[3] as i64) < flo[2]
+                                || (r[3] as i64) >= fhi[2]
+                                || (r[1] as i64) <= flo[0]
+                                || (r[0] as i64) >= fhi[0]
+                            {
+                                continue;
+                            }
+                            run_buf.push(scratch::Run { x0: r[0], x1: r[1], y: r[2], z: r[3], kind: scratch::plain(r[4] as tree::Kind) });
+                        }
+                        let _ = s.fine_runs(run_buf, shift);
+                        run_buf.clear();
+                    }
+                } else {
+                    run_buf.clear();
+                    for r in w.chunks_exact(5) {
+                        if (r[2] as i64) < lo[1]
+                            || (r[2] as i64) >= hi[1]
+                            || (r[3] as i64) < lo[2]
+                            || (r[3] as i64) >= hi[2]
+                            || (r[1] as i64) <= lo[0]
+                            || (r[0] as i64) >= hi[0]
+                        {
+                            continue;
+                        }
+                        run_buf.push(scratch::Run { x0: r[0], x1: r[1], y: r[2], z: r[3], kind: scratch::plain(r[4] as tree::Kind) });
+                        if run_buf.len() >= RUN_CHUNK {
+                            s.runs(run_buf);
+                            run_buf.clear();
+                        }
+                    }
+                    if !run_buf.is_empty() {
+                        s.runs(run_buf);
+                        run_buf.clear();
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    // Coarser copy (`lod > 0`): check first whether any `Runs`/`Rows` edit actually hits this sector's `(y, z)` span
+    // so untouched sectors never allocate `Scratch::occ/cleared/emptied` (~7 MB) via `s.track()` (#544).
+    let mut has_rows = false;
+    {
+        let mut i = 0usize;
+        while i < words.len() {
+            let tag = words[i];
+            if tag == 0 {
+                if words.get(i + 1..i + 6).is_none() {
+                    break;
+                }
+                i += 6;
+            } else if tag == 5 {
+                let Some(n) = words.get(i + 1).and_then(|&n| usize::try_from(n).ok()) else { break };
+                if n > (words.len() - i - 2) / 7 {
+                    break;
+                }
+                i += 2 + n * 7;
+            } else {
+                let Some(n) = words.get(i + 1).and_then(|&n| usize::try_from(n).ok()) else { break };
+                let Some(w) = (n <= (words.len() - i - 2) / 5).then(|| &words[i + 2..i + 2 + n * 5]) else { break };
+                i += 2 + n * 5;
+                if tag != 3 && tag != 4 && !has_rows {
+                    let whole = lod >= 2 && tag != 2;
+                    for r in w.chunks_exact(5) {
+                        if (r[2] as i64) >= lo[1]
+                            && (r[2] as i64) < hi[1]
+                            && (r[3] as i64) >= lo[2]
+                            && (r[3] as i64) < hi[2]
+                            && (whole || ((r[1] as i64) > lo[0] && (r[0] as i64) < hi[0]))
+                        {
+                            has_rows = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if has_rows {
+        s.track();
+    }
+    city::make(s);
+    let mut laid = scratch::Laid::of(s);
+    let mut i = 0usize;
+    while i < words.len() {
+        let tag = words[i];
+        if tag == 0 {
+            let Some(w) = words.get(i + 1..i + 6) else { break };
+            let centre = [w[0], w[1], w[2]];
+            let radius = w[3];
+            let kind = scratch::plain(w[4] as tree::Kind);
+            if kind == 0 {
+                s.blast(centre, radius, lumps(&centre));
+                laid.blast(centre, radius, lumps(&centre));
+            } else {
+                s.ball(centre, radius, kind, 0, 0, None);
+                laid.ball(centre, radius);
+            }
+            i += 6;
+        } else if tag == 5 {
+            let Some(n) = words.get(i + 1).and_then(|&n| usize::try_from(n).ok()) else { break };
+            let Some(w) = (n <= (words.len() - i - 2) / 7).then(|| &words[i + 2..i + 2 + n * 7]) else { break };
+            i += 2 + n * 7;
+            // At `lod > 0`, `Scratch::boxes` accumulates partial-clear volumes across the full slice before
+            // evaluating the >= 50% clear threshold at the end, so pass all sector-overlapping boxes of one
+            // `Edit::Boxes` together (capacity is trimmed back to <= 1024 right after `make_sector`).
+            box_buf.clear();
+            for b in w.chunks_exact(7) {
+                if (b[1] as i64) <= lo[0]
+                    || (b[0] as i64) >= hi[0]
+                    || (b[3] as i64) <= lo[1]
+                    || (b[2] as i64) >= hi[1]
+                    || (b[5] as i64) <= lo[2]
+                    || (b[4] as i64) >= hi[2]
+                {
+                    continue;
+                }
+                box_buf.push(scratch::BoxRun { x0: b[0], x1: b[1], y0: b[2], y1: b[3], z0: b[4], z1: b[5], kind: scratch::plain(b[6] as tree::Kind) });
+            }
+            if !box_buf.is_empty() {
+                s.boxes(box_buf);
+                laid.boxes(box_buf);
+                box_buf.clear();
+            }
+        } else {
+            let Some(n) = words.get(i + 1).and_then(|&n| usize::try_from(n).ok()) else { break };
+            let Some(w) = (n <= (words.len() - i - 2) / 5).then(|| &words[i + 2..i + 2 + n * 5]) else { break };
+            i += 2 + n * 5;
+            if tag == 3 || tag == 4 {
+                let shift = if tag == 3 { 2u32 } else { 3u32 };
+                if !s.finer || shift + lod > 40 {
+                    let _ = s.fine_runs(&[], shift);
+                } else {
+                    let k = shift + lod;
+                    let sl = s.low.map(|v| v as i64);
+                    run_buf.clear();
+                    for r in w.chunks_exact(5) {
+                        // Use right-shift matching `Scratch::fine_runs` so `k` in `32..=40` never wraps `i64`.
+                        let cy = (r[2] as i64 >> k) - sl[1];
+                        let cz = (r[3] as i64 >> k) - sl[2];
+                        if cy < 0 || cy >= side || cz < 0 || cz >= side {
+                            continue;
+                        }
+                        run_buf.push(scratch::Run { x0: r[0], x1: r[1], y: r[2], z: r[3], kind: scratch::plain(r[4] as tree::Kind) });
+                    }
+                    let _ = s.fine_runs(run_buf, shift);
+                    run_buf.clear();
+                }
+            } else {
+                let whole = lod >= 2 && tag != 2;
+                run_buf.clear();
+                for r in w.chunks_exact(5) {
+                    if (r[2] as i64) < lo[1]
+                        || (r[2] as i64) >= hi[1]
+                        || (r[3] as i64) < lo[2]
+                        || (r[3] as i64) >= hi[2]
+                        || (!whole && ((r[1] as i64) <= lo[0] || (r[0] as i64) >= hi[0]))
+                    {
+                        // Flush on skipped out-of-sector runs so unsorted wire inputs never merge split `(y, z)` lines.
+                        if whole && !run_buf.is_empty() {
+                            laid.take(run_buf, whole);
+                            run_buf.clear();
+                        }
+                        continue;
+                    }
+                    let run = scratch::Run { x0: r[0], x1: r[1], y: r[2], z: r[3], kind: scratch::plain(r[4] as tree::Kind) };
+                    // Flush only at `(y, z)` line boundaries so `whole` gap-filling across runs on a line stays bit-exact.
+                    if run_buf.len() >= RUN_CHUNK && run_buf.last().is_some_and(|p| p.y != run.y || p.z != run.z) {
+                        laid.take(run_buf, whole);
+                        run_buf.clear();
+                    }
+                    run_buf.push(run);
+                }
+                if !run_buf.is_empty() {
+                    laid.take(run_buf, whole);
+                    run_buf.clear();
+                }
+            }
+        }
+    }
+    if has_rows {
+        s.rows(&laid.rows());
+    }
+}
+
+/// Streams wire-encoded edits (`read_edits` format) directly into `scratch::Laid` for `merge_rows` without duplicating
+/// `Vec<Edit>` / out-of-column runs in WASM linear memory (#544). Bit-identical to `scratch::merged(&read_edits(words), ...)`.
+fn merged_encoded(
+    words: &[i32],
+    lod: u32,
+    x: [i32; 2],
+    z: [i32; 2],
+    run_buf: &mut Vec<scratch::Run>,
+    box_buf: &mut Vec<scratch::BoxRun>,
+) -> Vec<scratch::Run> {
+    const RUN_CHUNK: usize = 1024;
+    const BOX_CHUNK: usize = 512;
+    let mut laid = scratch::Laid::within([x[0], i32::MIN, z[0]], [x[1], i32::MAX, z[1]]);
+    let (x0, x1, z0, z1) = (x[0] as i64, x[1] as i64, z[0] as i64, z[1] as i64);
+    let lumps = scratch::lumps;
+    let mut i = 0usize;
+    while i < words.len() {
+        let tag = words[i];
+        if tag == 0 {
+            let Some(w) = words.get(i + 1..i + 6) else { break };
+            let centre = [w[0], w[1], w[2]];
+            let radius = w[3];
+            let kind = scratch::plain(w[4] as tree::Kind);
+            if kind == 0 {
+                laid.blast(centre, radius, lumps(&centre));
+            } else {
+                laid.ball(centre, radius);
+            }
+            i += 6;
+        } else if tag == 5 {
+            let Some(n) = words.get(i + 1).and_then(|&n| usize::try_from(n).ok()) else { break };
+            let Some(w) = (n <= (words.len() - i - 2) / 7).then(|| &words[i + 2..i + 2 + n * 7]) else { break };
+            i += 2 + n * 7;
+            box_buf.clear();
+            for b in w.chunks_exact(7) {
+                if (b[1] as i64) <= x0 || (b[0] as i64) >= x1 || (b[5] as i64) <= z0 || (b[4] as i64) >= z1 {
+                    continue;
+                }
+                box_buf.push(scratch::BoxRun { x0: b[0], x1: b[1], y0: b[2], y1: b[3], z0: b[4], z1: b[5], kind: scratch::plain(b[6] as tree::Kind) });
+                if box_buf.len() >= BOX_CHUNK {
+                    laid.boxes(box_buf);
+                    box_buf.clear();
+                }
+            }
+            if !box_buf.is_empty() {
+                laid.boxes(box_buf);
+                box_buf.clear();
+            }
+        } else {
+            let Some(n) = words.get(i + 1).and_then(|&n| usize::try_from(n).ok()) else { break };
+            let Some(w) = (n <= (words.len() - i - 2) / 5).then(|| &words[i + 2..i + 2 + n * 5]) else { break };
+            i += 2 + n * 5;
+            if tag == 3 || tag == 4 {
+                continue;
+            }
+            let whole = lod >= 2 && tag != 2;
+            run_buf.clear();
+            for r in w.chunks_exact(5) {
+                if (r[3] as i64) < z0 || (r[3] as i64) >= z1 || (!whole && ((r[1] as i64) <= x0 || (r[0] as i64) >= x1)) {
+                    if whole && !run_buf.is_empty() {
+                        laid.take(run_buf, whole);
+                        run_buf.clear();
+                    }
+                    continue;
+                }
+                let run = scratch::Run { x0: r[0], x1: r[1], y: r[2], z: r[3], kind: scratch::plain(r[4] as tree::Kind) };
+                if run_buf.len() >= RUN_CHUNK && run_buf.last().is_some_and(|p| p.y != run.y || p.z != run.z) {
+                    laid.take(run_buf, whole);
+                    run_buf.clear();
+                }
+                run_buf.push(run);
+            }
+            if !run_buf.is_empty() {
+                laid.take(run_buf, whole);
+                run_buf.clear();
+            }
+        }
+    }
+    laid.rows()
+}
+
 /// Edits as whole numbers, one after another: 0, x, y, z, radius, kind for a ball; 1, how many rows, then x0, x1, y, z, kind for each;
 /// 2 as 1, for rows that many edits came to; 3 as 1, for rows of cells a quarter the size (x0, x1, y, z in quarter cells); 4 as 3, in cells an eighth the size;
 /// 5, how many boxes, then x0, x1, y0, y1, z0, z1, kind (7 words) for each (`Edit::Boxes`).
@@ -199,10 +547,183 @@ struct Instance {
     /// True when `bodies_hang_tick` emitted `EDIT`/`BORN`/`DUST` records into `bodies.out` waiting for the
     /// following `bodies_advance`/`bodies_flush` response to deliver them (#334).
     out_pending: bool,
+    /// Reused bounded chunk scratch for streaming `make_sector` / `merge_rows` without `Vec<Edit>` copies (#544).
+    run_buf: Vec<scratch::Run>,
+    box_buf: Vec<scratch::BoxRun>,
+    /// Most recent world `(x, z)` focus seen by this core (for phone distant `Ground::edits` pruning, #544).
+    last_focus_xz: Option<[i32; 2]>,
+    /// `b.ground.edits.len()` when `prune_phone_ground_edits` last checked capacity (#544).
+    last_pruned_edits_len: usize,
+    /// Focus `(x, z)` when `prune_phone_ground_edits` last checked capacity so driving away re-prunes even with no new edits (#544).
+    last_pruned_focus_xz: Option<[i32; 2]>,
 }
 
 thread_local! {
-    static INSTANCE: RefCell<Instance> = RefCell::new(Instance { scratch: Scratch::new(), tree: Vec::new(), edits: Vec::new(), out: [0; 4], merged: Vec::new(), bodies: None, finer: Vec::new(), finer_of: None, fine_buf: fine::FineBuf::new(), sports: None, nav: nav::NavWorld::new(), keep_limit: None, budget: None, rubble_heights: Vec::new(), rubble_cols: Vec::new(), solid_box: Vec::new(), out_pending: false });
+    static INSTANCE: RefCell<Instance> = RefCell::new(Instance { scratch: Scratch::new(), tree: Vec::new(), edits: Vec::new(), out: [0; 4], merged: Vec::new(), bodies: None, finer: Vec::new(), finer_of: None, fine_buf: fine::FineBuf::new(), sports: None, nav: nav::NavWorld::new(), keep_limit: None, budget: None, rubble_heights: Vec::new(), rubble_cols: Vec::new(), solid_box: Vec::new(), out_pending: false, run_buf: Vec::new(), box_buf: Vec::new(), last_focus_xz: None, last_pruned_edits_len: 0, last_pruned_focus_xz: None });
+}
+
+/// Phone-tier `Ground::edits` heap payload caps (#544): keeps `wasmPage` and `wasmMover` bounded during multi-km
+/// downtown drives with rockets/crashes while preserving all `Edit::Ball` craters, `Edit::Boxes`, and nearby rubble.
+const PHONE_GROUND_EDITS_CAP: usize = 2 << 20;
+const PHONE_GROUND_EDITS_TARGET: usize = 1536 << 10;
+const PHONE_GROUND_EDITS_HARD_CAP: usize = 3 << 20;
+const PHONE_GROUND_PROTECT_RADIUS: i64 = 1600; // 160 m
+const PHONE_GROUND_MOVE_REPRUNE_SQ: i64 = 1280 * 1280; // 128 m
+/// Phone-tier cached nav tile bounds (#544): `street.ts` bakes radius 4 (9×9 = 81 tiles), so capping `NavWorld::cache`
+/// at 112 -> 88 tiles avoids accumulating 512 fragmented `NavTile`s (~15-30 MB) across multi-km drives on `wasmPage`.
+const PHONE_NAV_TILES_CAP: usize = 112;
+const PHONE_NAV_TILES_TARGET: usize = 88;
+
+#[inline]
+fn reclaim_edits_scratch(edits: &mut Vec<i32>) {
+    edits.clear();
+    if edits.capacity() > 16_384 {
+        edits.shrink_to(0);
+    }
+}
+
+#[inline]
+fn edit_payload_bytes(e: &Edit) -> usize {
+    match e {
+        Edit::Runs(r) | Edit::Rows(r) | Edit::Fine(r, _) => r.capacity() * std::mem::size_of::<scratch::Run>(),
+        Edit::Boxes(b) => b.capacity() * std::mem::size_of::<scratch::BoxRun>(),
+        Edit::Ball { .. } => 0,
+    }
+}
+
+#[inline]
+fn runs_approx_far(runs: &[scratch::Run], focus: [i32; 2], radius: i64) -> bool {
+    let n = runs.len();
+    if n == 0 {
+        return true;
+    }
+    let r2 = radius * radius;
+    let d2 = |r: &scratch::Run| -> i64 {
+        let cx = r.x0.midpoint(r.x1) as i64;
+        let dx = cx - focus[0] as i64;
+        let dz = r.z as i64 - focus[1] as i64;
+        dx.saturating_mul(dx).saturating_add(dz.saturating_mul(dz))
+    };
+    let step = (n / 8).max(1);
+    let mut idx = 0usize;
+    while idx < n {
+        if d2(&runs[idx]) <= r2 {
+            return false;
+        }
+        idx += step;
+    }
+    d2(&runs[n - 1]) > r2
+}
+
+/// Evicts distant navmesh tiles on `Tier::Phone` past `PHONE_NAV_TILES_CAP` so `wasmPage` does not grow toward the
+/// desktop 512-tile ceiling while driving across SF (#544). Preserves cardinal neighbor portal consistency.
+fn trim_phone_nav_tiles(i: &mut Instance, fx: f32, fz: f32) {
+    if !i.budget.is_some_and(|(tier, ..)| tier == bodies::Tier::Phone) {
+        return;
+    }
+    let tiles = &mut i.nav.cache.tiles;
+    if tiles.len() <= PHONE_NAV_TILES_CAP {
+        return;
+    }
+    let keep_tx = nav::heightfield::world_to_tile(fx.floor() as i32);
+    let keep_tz = nav::heightfield::world_to_tile(fz.floor() as i32);
+    let mut entries: Vec<(nav::tiles::TileKey, i64)> = tiles
+        .keys()
+        .map(|&(tx, tz)| {
+            let dx = (tx - keep_tx) as i64;
+            let dz = (tz - keep_tz) as i64;
+            ((tx, tz), dx * dx + dz * dz)
+        })
+        .collect();
+    entries.sort_unstable_by_key(|&(_, d2)| std::cmp::Reverse(d2));
+    let drop_n = tiles.len().saturating_sub(PHONE_NAV_TILES_TARGET);
+    for &(key, d2) in entries.iter().take(drop_n) {
+        // Never evict tiles inside the active radius-5 neighborhood (~32 m).
+        if d2 <= 25 {
+            break;
+        }
+        tiles.remove(&key);
+        for dir in 0..4u8 {
+            let (dx, dz) = nav::heightfield::DIR_OFFSETS[dir as usize];
+            let nkey = (key.0 + dx, key.1 + dz);
+            if let Some(n) = tiles.get_mut(&nkey) {
+                let opp = nav::heightfield::opposite_dir(dir);
+                n.portals.retain(|p| p.neighbor_tile != key);
+                n.border_links[opp as usize].clear();
+                n.abstract_dirty = true;
+            }
+        }
+    }
+}
+
+/// Enforces a bounded `Ground::edits` payload budget on `Tier::Phone` without changing `edits.len()` or `ours`/index
+/// alignment: replaces oldest distant `Edit::Runs`/`Edit::Rows` payloads with empty `Vec::new()` (#544).
+fn prune_phone_ground_edits(i: &mut Instance) {
+    let Some(b) = i.bodies.as_mut() else {
+        return;
+    };
+    if b.tier != bodies::Tier::Phone {
+        return;
+    }
+    let len = b.ground.edits.len();
+    let focus_moved = match (i.last_focus_xz, i.last_pruned_focus_xz) {
+        (Some(cur), Some(prev)) => {
+            let dx = cur[0] as i64 - prev[0] as i64;
+            let dz = cur[1] as i64 - prev[1] as i64;
+            dx.saturating_mul(dx).saturating_add(dz.saturating_mul(dz)) >= PHONE_GROUND_MOVE_REPRUNE_SQ
+        }
+        (Some(_), None) => true,
+        _ => false,
+    };
+    if len <= i.last_pruned_edits_len && !focus_moved {
+        return;
+    }
+    i.last_pruned_edits_len = len;
+    i.last_pruned_focus_xz = i.last_focus_xz;
+    let mut payload_bytes = 0usize;
+    for e in &b.ground.edits {
+        payload_bytes += edit_payload_bytes(e);
+    }
+    if payload_bytes <= PHONE_GROUND_EDITS_CAP {
+        return;
+    }
+    let focus_xz = i.last_focus_xz.or_else(|| {
+        b.ground.edits.iter().rev().find_map(|e| {
+            let (lo, hi) = bodies::reach(e);
+            (lo[0] < hi[0] && lo[2] < hi[2]).then(|| [lo[0].midpoint(hi[0]), lo[2].midpoint(hi[2])])
+        })
+    });
+    // Pass 1: release oldest distant `Runs`/`Rows` payloads (> 160 m from focus), never touching `Ball`/`Boxes`/`Fine`.
+    if let Some(f) = focus_xz {
+        for e in &mut b.ground.edits {
+            if payload_bytes <= PHONE_GROUND_EDITS_TARGET {
+                break;
+            }
+            match e {
+                Edit::Runs(r) | Edit::Rows(r) if !r.is_empty() && runs_approx_far(r, f, PHONE_GROUND_PROTECT_RADIUS) => {
+                    payload_bytes = payload_bytes.saturating_sub(r.capacity() * std::mem::size_of::<scratch::Run>());
+                    *r = Vec::new();
+                }
+                _ => {}
+            }
+        }
+    }
+    // Pass 2: hard-cap safety valve when repeated destruction accumulates in one spot; always keep newest 16 edits + all Ball/Boxes/Fine.
+    if payload_bytes > PHONE_GROUND_EDITS_HARD_CAP {
+        let stop = len.saturating_sub(16);
+        for e in &mut b.ground.edits[..stop] {
+            if payload_bytes <= PHONE_GROUND_EDITS_CAP {
+                break;
+            }
+            match e {
+                Edit::Runs(r) | Edit::Rows(r) if !r.is_empty() => {
+                    payload_bytes = payload_bytes.saturating_sub(r.capacity() * std::mem::size_of::<scratch::Run>());
+                    *r = Vec::new();
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 /// What a cell of a material weighs against water, set from outside while the core runs (#264: a kernel table as
@@ -217,8 +738,12 @@ pub extern "C" fn material_weighs(material: u32, value: f32) -> f32 {
 pub extern "C" fn edits_room(words: usize) -> *mut i32 {
     INSTANCE.with_borrow_mut(|i| {
         i.edits.clear();
-        if i.edits.capacity() > 524_288 && words <= 65_536 {
-            i.edits.shrink_to(65_536);
+        if words == 0 {
+            if i.edits.capacity() > 16_384 {
+                i.edits.shrink_to(0);
+            }
+        } else if i.edits.capacity() > 131_072 && words <= 32_768 {
+            i.edits.shrink_to(32_768);
         }
         i.edits.resize(words, 0);
         i.edits.as_mut_ptr()
@@ -231,11 +756,22 @@ pub extern "C" fn edits_room(words: usize) -> *mut i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn merge_rows(lod: u32, x0: i32, x1: i32, z0: i32, z1: i32) -> usize {
     INSTANCE.with_borrow_mut(|i| {
-        let rows = scratch::merged(&read_edits(&i.edits), lod, [x0, x1], [z0, z1]);
+        let i = &mut *i;
+        let rows = merged_encoded(&i.edits, lod, [x0, x1], [z0, z1], &mut i.run_buf, &mut i.box_buf);
+        reclaim_edits_scratch(&mut i.edits);
+        if i.run_buf.capacity() > 4096 {
+            i.run_buf.shrink_to(4096);
+        }
+        if i.box_buf.capacity() > 1024 {
+            i.box_buf.shrink_to(1024);
+        }
         i.merged.clear();
         let need = 2 + rows.len() * 5;
-        if i.merged.capacity() > 524_288 && need <= 65_536 {
-            i.merged.shrink_to(65_536);
+        if i.merged.capacity() > 65_536 && need <= 16_384 {
+            i.merged.shrink_to(16_384);
+        }
+        if i.merged.capacity() < need {
+            i.merged.reserve_exact(need - i.merged.len());
         }
         i.merged.extend([2, rows.len() as i32]);
         for r in rows {
@@ -258,7 +794,11 @@ pub extern "C" fn core_mem_stat(which: u32) -> usize {
     match which {
         0 => bay::packs_mem().0,
         1 => bay::packs_mem().1,
-        2 => INSTANCE.with_borrow(|i| (i.edits.capacity() + i.merged.capacity() + i.tree.capacity()) * 4),
+        2 => INSTANCE.with_borrow(|i| {
+            (i.edits.capacity() + i.merged.capacity() + i.tree.capacity()) * 4
+                + i.run_buf.capacity() * std::mem::size_of::<scratch::Run>()
+                + i.box_buf.capacity() * std::mem::size_of::<scratch::BoxRun>()
+        }),
         3 => INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.ground.mem_stats().0)),
         4 => INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.ground.mem_stats().1)),
         5 => INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.ground.mem_stats().2)),
@@ -307,9 +847,16 @@ pub extern "C" fn fine_refused() -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn make_sector(sx: i32, sy: i32, sz: i32, lod: u32) -> usize {
     INSTANCE.with_borrow_mut(|i| {
+        let i = &mut *i;
         i.finer_of = None;
-        let edits = read_edits(&i.edits);
-        match sector(&mut i.scratch, sx, sy, sz, lod, &edits, &mut i.tree) {
+        fill_encoded(&mut i.scratch, sx, sy, sz, lod, &i.edits, &mut i.run_buf, &mut i.box_buf);
+        if i.run_buf.capacity() > 4096 {
+            i.run_buf.shrink_to(4096);
+        }
+        if i.box_buf.capacity() > 1024 {
+            i.box_buf.shrink_to(1024);
+        }
+        match tree::encode_fine(&i.scratch.cells, &i.scratch.fine_of, &i.scratch.fine, &mut i.tree) {
             Whole::Empty => 0,
             Whole::Uniform(kind) => {
                 i.tree.clear();
@@ -389,10 +936,16 @@ pub extern "C" fn bay_load() -> i32 {
     // Only in a core that moves anything: most only make sectors, and are given no solver for this.
     INSTANCE.with_borrow_mut(|i| {
         i.finer_of = None;
-        if let Some((lo, hi, gstep)) = bay::came()
-            && let Some(b) = i.bodies.as_mut()
-        {
-            b.ground_came(lo, hi, Some(gstep));
+        if let Some((lo, hi, gstep)) = bay::came() {
+            if gstep <= 10 {
+                i.last_focus_xz = Some([lo[0].midpoint(hi[0]), lo[1].midpoint(hi[1])]);
+            }
+            if let Some(b) = i.bodies.as_mut() {
+                b.ground_came(lo, hi, Some(gstep));
+            }
+            if gstep <= 10 {
+                prune_phone_ground_edits(i);
+            }
         }
     });
     held
@@ -623,6 +1176,9 @@ pub extern "C" fn world_budget(tier: u32, keeps: usize, max_bodies: usize, max_f
         i.budget = Some((tier, clamped, max_bodies, max_fires));
         if let Some(b) = i.bodies.as_mut() {
             b.set_budget(tier, clamped, max_bodies, max_fires);
+            i.last_pruned_edits_len = 0;
+            i.last_pruned_focus_xz = None;
+            prune_phone_ground_edits(i);
         }
     })
 }
@@ -637,20 +1193,28 @@ pub extern "C" fn world_edit(after: i32) {
             i.nav.sync_edits(&b.ground);
         }
         let edits = read_edits(&i.edits);
+        reclaim_edits_scratch(&mut i.edits);
         for e in &edits {
             let (lo, hi) = bodies::reach(e);
             i.nav.mark_dirty_box(lo, hi);
+            // Only seed focus from edits when no L0 `bay_load` or `bodies_blast` focus exists yet (prevents distant peer/board edits hijacking focus, #544).
+            if i.last_focus_xz.is_none() && lo[0] < hi[0] && lo[2] < hi[2] {
+                i.last_focus_xz = Some([lo[0].midpoint(hi[0]), lo[2].midpoint(hi[2])]);
+            }
         }
-        let b = moving(i);
-        for e in edits {
-            // Whatever sleeps where the world has changed is stepped again, and sleeps again if nothing reached it.
-            let (lo, hi) = bodies::reach(&e);
-            b.wake_in_cells(lo, hi, 2);
-            b.stir_edit(&e);
-            b.ground.push(e, false, if after < 0 { None } else { Some(after as usize) });
-        }
-        b.invalidate_joint_world_anchors();
-        let n_edits = b.ground.edits.len();
+        let n_edits = {
+            let b = moving(i);
+            for e in edits {
+                // Whatever sleeps where the world has changed is stepped again, and sleeps again if nothing reached it.
+                let (lo, hi) = bodies::reach(&e);
+                b.wake_in_cells(lo, hi, 2);
+                b.stir_edit(&e);
+                b.ground.push(e, false, if after < 0 { None } else { Some(after as usize) });
+            }
+            b.invalidate_joint_world_anchors();
+            b.ground.edits.len()
+        };
+        prune_phone_ground_edits(i);
         i.nav.seen_edits = n_edits;
     })
 }
@@ -690,6 +1254,10 @@ pub extern "C" fn world_forget() {
     INSTANCE.with_borrow_mut(|i| {
         i.bodies = None;
         i.out_pending = false;
+        i.last_focus_xz = None;
+        i.last_pruned_edits_len = 0;
+        i.last_pruned_focus_xz = None;
+        reclaim_edits_scratch(&mut i.edits);
         i.nav.reset();
     })
 }
@@ -702,15 +1270,20 @@ pub extern "C" fn world_forget() {
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_blast(x: i32, y: i32, z: i32, radius: i32, after: i32, spark: i32) -> usize {
     INSTANCE.with_borrow_mut(|i| {
+        i.last_focus_xz = Some([x, z]);
         if let Some(b) = i.bodies.as_ref() {
             i.nav.sync_edits(&b.ground);
         }
-        let b = begin_out(i);
-        let edits_before = b.ground.edits.len();
-        b.blast([x, y, z], radius, if after < 0 { None } else { Some(after as usize) }, spark != 0);
-        let out_len = b.out.len();
-        let extra: Vec<_> = b.ground.edits[edits_before..].iter().map(bodies::reach).collect();
-        let n_edits = b.ground.edits.len();
+        let (out_len, extra, n_edits) = {
+            let b = begin_out(i);
+            let edits_before = b.ground.edits.len();
+            b.blast([x, y, z], radius, if after < 0 { None } else { Some(after as usize) }, spark != 0);
+            let out_len = b.out.len();
+            let extra: Vec<_> = b.ground.edits[edits_before..].iter().map(bodies::reach).collect();
+            let n_edits = b.ground.edits.len();
+            (out_len, extra, n_edits)
+        };
+        prune_phone_ground_edits(i);
         let far = radius.saturating_mul(3).saturating_add(2);
         i.nav.mark_dirty_box(
             [x.saturating_sub(far), y.saturating_sub(far), z.saturating_sub(far)],
@@ -729,9 +1302,13 @@ pub extern "C" fn bodies_blast(x: i32, y: i32, z: i32, radius: i32, after: i32, 
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_advance(dt: f32) -> usize {
     INSTANCE.with_borrow_mut(|i| {
-        let b = begin_out(i);
-        b.advance(dt);
-        b.out.len()
+        let out_len = {
+            let b = begin_out(i);
+            b.advance(dt);
+            b.out.len()
+        };
+        prune_phone_ground_edits(i);
+        out_len
     })
 }
 
@@ -813,13 +1390,23 @@ pub extern "C" fn bodies_burning() -> usize {
 /// What a cell of the world the solver moves in is made of, edits and all: 0 for air (kinds.rs for the rest).
 #[unsafe(no_mangle)]
 pub extern "C" fn world_kind(x: i32, y: i32, z: i32) -> u32 {
-    INSTANCE.with_borrow_mut(|i| moving(i).ground.kind(x, y, z) as u32)
+    INSTANCE.with_borrow_mut(|i| {
+        if i.last_focus_xz.is_none() {
+            i.last_focus_xz = Some([x, z]);
+        }
+        moving(i).ground.kind(x, y, z) as u32
+    })
 }
 
 /// Whether a cell of the world is solid (`1`) or air (`0`), edits and all, without allocating 512 KB `Ground::kept` sectors.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_solid(x: i32, y: i32, z: i32) -> u32 {
-    INSTANCE.with_borrow_mut(|i| moving(i).ground.solid(x, y, z) as u32)
+    INSTANCE.with_borrow_mut(|i| {
+        if i.last_focus_xz.is_none() {
+            i.last_focus_xz = Some([x, z]);
+        }
+        moving(i).ground.solid(x, y, z) as u32
+    })
 }
 
 /// Samples a 3D strided grid of solidity flags (`0`/`1`) at `(ox + ix * step, oy + iy * step, oz + iz * step)`
@@ -1224,9 +1811,13 @@ pub extern "C" fn bodies_throw(x: f32, y: f32, z: f32, vx: f32, vy: f32, vz: f32
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_release(x: i32, y: i32, z: i32, radius: i32) -> usize {
     INSTANCE.with_borrow_mut(|i| {
-        let b = begin_out(i);
-        b.release([x, y, z], radius);
-        b.out.len()
+        let out_len = {
+            let b = begin_out(i);
+            b.release([x, y, z], radius);
+            b.out.len()
+        };
+        prune_phone_ground_edits(i);
+        out_len
     })
 }
 
@@ -1242,9 +1833,15 @@ pub extern "C" fn living_spawn(sx: u32, sy: u32, sz: u32, x: i32, y: i32, z: i32
         let size = [sx as usize, sy as usize, sz as usize];
         let count = size[0].saturating_mul(size[1]).saturating_mul(size[2]);
         let cells: Vec<tree::Kind> = if count <= i.edits.len() { i.edits[..count].iter().map(|&k| k as tree::Kind).collect() } else { Vec::new() };
-        let b = begin_out(i);
-        b.spawn(cells, size, [x, y, z], take != 0);
-        b.out.len()
+        reclaim_edits_scratch(&mut i.edits);
+        i.last_focus_xz = Some([x, z]);
+        let out_len = {
+            let b = begin_out(i);
+            b.spawn(cells, size, [x, y, z], take != 0);
+            b.out.len()
+        };
+        prune_phone_ground_edits(i);
+        out_len
     })
 }
 
@@ -1261,6 +1858,7 @@ pub extern "C" fn living_last() -> u32 {
 pub extern "C" fn living_motor(id: u32, count: usize) -> u32 {
     INSTANCE.with_borrow_mut(|i| {
         let numbers: Vec<f32> = i.edits.iter().take(count).map(|&w| f32::from_bits(w as u32)).collect();
+        reclaim_edits_scratch(&mut i.edits);
         (numbers.len() == count && moving(i).motor(id, &numbers)) as u32
     })
 }
@@ -1534,9 +2132,13 @@ pub extern "C" fn bodies_cleave(
     sz: f32,
 ) -> i32 {
     INSTANCE.with_borrow_mut(|i| {
-        let b = begin_out(i);
-        b.cleave_wedge([ex, ey, ez], [nx, ny, nz], [e1x, e1y, e1z], [e2x, e2y, e2z], theta, reach, [sx, sy, sz]);
-        b.out.len() as i32
+        let out_len = {
+            let b = begin_out(i);
+            b.cleave_wedge([ex, ey, ez], [nx, ny, nz], [e1x, e1y, e1z], [e2x, e2y, e2z], theta, reach, [sx, sy, sz]);
+            b.out.len() as i32
+        };
+        prune_phone_ground_edits(i);
+        out_len
     })
 }
 
@@ -1547,15 +2149,19 @@ pub extern "C" fn bodies_cleave(
 pub extern "C" fn bodies_hang_tick(real_dt: f32) -> i32 {
     INSTANCE.with_borrow_mut(|i| {
         let clear = !i.out_pending;
-        let b = moving(i);
-        if clear {
-            b.out.clear();
-        }
-        let len_before = b.out.len();
-        let hanging = b.hang_tick(real_dt) as i32;
-        if b.out.len() > len_before {
+        let (hanging, grew) = {
+            let b = moving(i);
+            if clear {
+                b.out.clear();
+            }
+            let len_before = b.out.len();
+            let hanging = b.hang_tick(real_dt) as i32;
+            (hanging, b.out.len() > len_before)
+        };
+        if grew {
             i.out_pending = true;
         }
+        prune_phone_ground_edits(i);
         hanging
     })
 }
@@ -2237,9 +2843,15 @@ pub extern "C" fn nav_tile_portals(tx: i32, tz: i32) -> usize {
 #[unsafe(no_mangle)]
 pub extern "C" fn nav_rebake_budget(fx: f32, fz: f32, max_tiles: usize) -> usize {
     INSTANCE.with_borrow_mut(|i| {
+        if fx.is_finite() && fz.is_finite() {
+            i.last_focus_xz = Some([fx.floor() as i32, fz.floor() as i32]);
+        }
         let (finer, keep_limit, budget) = (i.scratch.finer, i.keep_limit, i.budget);
         let bodies = i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget));
-        i.nav.rebake_budget(&mut bodies.ground, fx, fz, max_tiles)
+        let baked = i.nav.rebake_budget(&mut bodies.ground, fx, fz, max_tiles);
+        trim_phone_nav_tiles(i, fx, fz);
+        prune_phone_ground_edits(i);
+        baked
     })
 }
 
@@ -2247,9 +2859,15 @@ pub extern "C" fn nav_rebake_budget(fx: f32, fz: f32, max_tiles: usize) -> usize
 #[unsafe(no_mangle)]
 pub extern "C" fn nav_bake_area(fx: f32, fz: f32, radius_tiles: i32, max_tiles: usize) -> usize {
     INSTANCE.with_borrow_mut(|i| {
+        if fx.is_finite() && fz.is_finite() {
+            i.last_focus_xz = Some([fx.floor() as i32, fz.floor() as i32]);
+        }
         let (finer, keep_limit, budget) = (i.scratch.finer, i.keep_limit, i.budget);
         let bodies = i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget));
-        i.nav.bake_area(&mut bodies.ground, fx, fz, radius_tiles, max_tiles)
+        let baked = i.nav.bake_area(&mut bodies.ground, fx, fz, radius_tiles, max_tiles);
+        trim_phone_nav_tiles(i, fx, fz);
+        prune_phone_ground_edits(i);
+        baked
     })
 }
 
@@ -3467,5 +4085,210 @@ mod tests {
         // (the limit outlives the solver on this thread: put back as it was for the next test)
         INSTANCE.with_borrow_mut(|i| i.keep_limit = None);
         world_forget();
+    }
+
+    #[test]
+    fn streaming_make_sector_and_merge_rows_match_read_edits_bit_exact() {
+        let mut words: Vec<i32> = Vec::new();
+        // Mix Ball (fill), Blast, Runs (including straddling empty runs for lod >= 2 `whole` mode), Rows, Boxes, and Fine.
+        words.extend([0, 200, 12, 330, 8, kinds::kind(kinds::BRICK, 1) as i32]);
+        // Runs spanning multiple sectors in Y/Z + straddling X outside [192..256) on (y=12, z=330).
+        // `Edit::Runs` and `Edit::Rows` are sorted by `(y, z, x0)` per the edit contract (`edits.ts`).
+        let mut runs1_items: Vec<[i32; 5]> = vec![
+            // Two empty runs straddling [192, 256) on same (y, z) to test `whole` gap-fill preservation.
+            [180, 186, 12, 330, 0],
+            [260, 270, 12, 330, 0],
+        ];
+        for idx in 0..1600i32 {
+            let y = (idx % 160) - 20;
+            let z = 310 + ((idx / 160) * 6);
+            let x0 = 185 + ((idx * 7) % 80);
+            let k = if idx % 4 == 0 { 0 } else { kinds::kind(kinds::WOOD, (idx % 3) as u8) as i32 };
+            runs1_items.push([x0, x0 + 3, y, z, k]);
+        }
+        runs1_items.sort_unstable_by_key(|r| (r[2], r[3], r[0]));
+        words.extend([1, runs1_items.len() as i32]);
+        for r in &runs1_items {
+            words.extend(r);
+        }
+        // Blast
+        words.extend([0, 210, 16, 335, 6, 0]);
+        // Boxes (> 512 boxes including partial clearing boxes + filling boxes in the same coarse cell to verify lod > 0 parity)
+        let mut box_items: Vec<[i32; 7]> = Vec::new();
+        // Two 30%-ish clearing boxes in the same lod=2/3 coarse cell [200..208, 8..16, 328..336], separated by > 512 dummy boxes!
+        box_items.push([200, 203, 8, 16, 328, 336, 0]);
+        for bi in 0..550i32 {
+            let bx = 195 + (bi % 40);
+            let bz = 325 + ((bi / 40) % 20);
+            let bk = if bi % 3 == 0 { 0 } else { kinds::kind(kinds::CONCRETE, (bi % 2) as u8) as i32 };
+            box_items.push([bx, bx + 2, 6, 10, bz, bz + 2, bk]);
+        }
+        box_items.push([203, 206, 8, 16, 328, 336, 0]);
+        box_items.push([200, 208, 8, 16, 328, 336, kinds::kind(kinds::BRICK, 1) as i32]);
+        box_items.push([0, 10, 0, 10, 0, 10, 0]); // out-of-sector box
+        words.extend([5, box_items.len() as i32]);
+        for b in &box_items {
+            words.extend(b);
+        }
+        // Rows (tag 2)
+        let mut rows2_items: Vec<[i32; 5]> = Vec::new();
+        for idx in 0..400i32 {
+            let y = 10 + (idx % 40);
+            let z = 320 + ((idx / 40) * 3);
+            let x0 = 192 + ((idx * 5) % 60);
+            rows2_items.push([x0, x0 + 4, y, z, kinds::kind(kinds::BRICK, 2) as i32]);
+        }
+        rows2_items.sort_unstable_by_key(|r| (r[2], r[3], r[0]));
+        words.extend([2, rows2_items.len() as i32]);
+        for r in &rows2_items {
+            words.extend(r);
+        }
+        // Fine (tag 3)
+        words.extend([3, 2, 800, 808, 48, 1320, kinds::kind(kinds::BRICK, 3) as i32, 0, 4, 0, 0, kinds::kind(kinds::WOOD, 0) as i32]);
+        // Truncated trailing edit to confirm exact truncation handling parity with `read_edits`.
+        words.extend([1, 50, 1, 2]);
+
+        let parsed = read_edits(&words);
+        for finer_on in [false, true] {
+            for lod in 0..=3u32 {
+                let side = (SIDE as i32) << lod;
+                let (sx, sy, sz) = (200i32.div_euclid(side), 12i32.div_euclid(side), 330i32.div_euclid(side));
+                let (mut s_ref, mut s_stream) = (Scratch::new(), Scratch::new());
+                s_ref.finer = finer_on;
+                s_stream.finer = finer_on;
+                let (mut t_ref, mut t_stream) = (Vec::new(), Vec::new());
+                let (mut rb, mut bb) = (Vec::new(), Vec::new());
+                let w_ref = sector(&mut s_ref, sx, sy, sz, lod, &parsed, &mut t_ref);
+                fill_encoded(&mut s_stream, sx, sy, sz, lod, &words, &mut rb, &mut bb);
+                let w_stream = tree::encode_fine(&s_stream.cells, &s_stream.fine_of, &s_stream.fine, &mut t_stream);
+                assert_eq!(s_stream.refused, s_ref.refused, "finer={finer_on} lod={lod} refused mismatch");
+                assert_eq!(s_stream.cells, s_ref.cells, "finer={finer_on} lod={lod} cells mismatch");
+                match (w_ref, w_stream) {
+                    (Whole::Empty, Whole::Empty) => {}
+                    (Whole::Uniform(a), Whole::Uniform(b)) => assert_eq!(a, b),
+                    (Whole::Tree(a), Whole::Tree(b)) => {
+                        assert_eq!(a, b);
+                        assert_eq!(&t_stream[..b], &t_ref[..a], "finer={finer_on} lod={lod} tree words mismatch");
+                    }
+                    _ => panic!("finer={finer_on} lod={lod} Whole variant mismatch"),
+                }
+            }
+        }
+        // Check `merged_encoded` parity across lod 0..=3.
+        for lod in 0..=3u32 {
+            let (mut rb, mut bb) = (Vec::new(), Vec::new());
+            let ref_rows = scratch::merged(&parsed, lod, [192, 256], [320, 384]);
+            let enc_rows = merged_encoded(&words, lod, [192, 256], [320, 384], &mut rb, &mut bb);
+            assert_eq!(enc_rows, ref_rows, "lod={lod} merged_encoded mismatch");
+        }
+    }
+
+    #[test]
+    fn edits_room_zero_reclaims_scratch_capacity() {
+        let _ = edits_room(200_000);
+        assert!(core_mem_stat(2) >= 200_000 * 4);
+        let _ = edits_room(0);
+        assert!(
+            core_mem_stat(2) <= 256 * 1024,
+            "edits_room(0) must shrink scratch capacity (got {} bytes)",
+            core_mem_stat(2)
+        );
+    }
+
+    #[test]
+    fn phone_ground_edits_prunes_distant_runs_and_preserves_balls_and_nearby() {
+        world_forget();
+        world_budget(2, 8, 48, 1200); // Phone tier
+
+        let push_words = |words: &[i32]| {
+            let ptr = edits_room(words.len());
+            unsafe {
+                std::ptr::copy_nonoverlapping(words.as_ptr(), ptr, words.len());
+            }
+            world_edit(-1);
+        };
+
+        // 1. Place a distant Ball crater at x=0, z=0 (must survive pruning forever).
+        push_words(&[0, 32, 32, 32, 8, 0]);
+
+        // 2. Push 18 distant Runs edits (~320 KB each -> ~5.76 MB total > 4 MB phone cap) at x=0..3000.
+        let runs_per_edit = 16_000usize;
+        let mut buf = Vec::with_capacity(2 + runs_per_edit * 5);
+        for batch in 0..18 {
+            buf.clear();
+            buf.push(1);
+            buf.push(runs_per_edit as i32);
+            let bx = batch * 100;
+            for r in 0..runs_per_edit {
+                buf.extend_from_slice(&[bx + (r as i32 % 32), bx + (r as i32 % 32) + 2, 10 + (r as i32 % 16), (r as i32 / 32) % 64, 8]);
+            }
+            push_words(&buf);
+        }
+
+        // 3. Move focus 500 m east (x = 50_000) via nav_bake_area (re-prunes even before any new edit arrives),
+        // then add a nearby Runs edit; distant edits must be pruned <= 2 MiB while nearby survives.
+        let _ = nav_bake_area(50_000.0, 50_000.0, 1, 1);
+        buf.clear();
+        buf.push(1);
+        buf.push(200);
+        for r in 0..200 {
+            buf.extend_from_slice(&[50_000 + (r % 20), 50_000 + (r % 20) + 2, 10, 50_000 + (r / 20), 8]);
+        }
+        push_words(&buf);
+
+        let ground_bytes = core_mem_stat(3);
+        let scratch_bytes = core_mem_stat(2);
+        assert!(
+            ground_bytes <= PHONE_GROUND_EDITS_CAP + 256 * 1024,
+            "phone Ground::edits bytes must stay bounded (got {ground_bytes} bytes)"
+        );
+        assert!(
+            scratch_bytes <= 256 * 1024,
+            "world_edit must reclaim oversized edits scratch (got {scratch_bytes} bytes)"
+        );
+        // Verify index count preserved, initial Ball crater preserved, and latest nearby edit preserved.
+        INSTANCE.with_borrow(|i| {
+            let b = i.bodies.as_ref().expect("bodies present");
+            assert_eq!(b.ground.edits.len(), 20, "edit count must stay index-aligned");
+            assert!(matches!(b.ground.edits[0], Edit::Ball { centre: [32, 32, 32], radius: 8, kind: 0 }));
+            assert!(matches!(&b.ground.edits[19], Edit::Runs(v) if v.len() == 200), "nearby Runs edit must survive");
+        });
+
+        // 3b. Phone nav_bake_area across a multi-tile drive stays bounded <= PHONE_NAV_TILES_CAP (112 vs 512 desktop).
+        nav_reset();
+        for step in 0..16 {
+            let fx = (step * 400) as f32;
+            let _ = nav_bake_area(fx, 0.0, 2, 25);
+        }
+        assert!(
+            nav_tile_count() <= PHONE_NAV_TILES_CAP,
+            "phone nav_tile_count must stay <= {} (got {})",
+            PHONE_NAV_TILES_CAP,
+            nav_tile_count()
+        );
+
+        // 4. Desktop tier must NOT prune edits.
+        world_forget();
+        world_budget(0, 32, 320, 60_000);
+        for batch in 0..18 {
+            buf.clear();
+            buf.push(1);
+            buf.push(runs_per_edit as i32);
+            let bx = batch * 100;
+            for r in 0..runs_per_edit {
+                buf.extend_from_slice(&[bx + (r as i32 % 32), bx + (r as i32 % 32) + 2, 10 + (r as i32 % 16), (r as i32 / 32) % 64, 8]);
+            }
+            push_words(&buf);
+        }
+        assert!(
+            core_mem_stat(3) > PHONE_GROUND_EDITS_CAP,
+            "desktop tier must keep all edits unpruned (got {} bytes)",
+            core_mem_stat(3)
+        );
+        world_forget();
+        INSTANCE.with_borrow_mut(|i| {
+            i.budget = None;
+            i.keep_limit = None;
+        });
     }
 }

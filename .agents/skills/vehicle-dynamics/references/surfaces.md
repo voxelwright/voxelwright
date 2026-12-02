@@ -63,10 +63,13 @@ slows, is the recognisable behaviour.
 
 ## Mapping to our materials
 
-`surface_factor` in `engine/core/src/bodies/living.rs` maps the ground's top material to a factor on the car's
-grip and blends in rain wetness. When it changes, keep these in mind:
+`surface_kind_at`, `material_base_grip`, and `wet_surface_factor` in `engine/core/src/bodies/living.rs` read the
+live `Ground` cell hit by each wheel's suspension ray (`ray_hit`, honoring edits and split-mu), map its material
+to a dry factor on the car's grip, and apply speed-dependent wet/hydroplaning grip loss from core
+`Bodies::rain_intensity` (reconciled via `max` with any explicit `drive_aux` wetness override) to both live ground
+and explicit `surface_grip` overrides. When they change, keep these in mind:
 
 - A factor multiplies the car's own `grip`, so the table above gives ratios, not absolutes: wet asphalt at
   0.2 mm and 90 km/h is about 0.75 of dry (0.60 / 0.80, Bosch).
-- Speed and water depth belong in the wet term if rain is meant as a hazard.
-- Bridges and rooftops use the paved value whatever their top material says.
+- Speed and water depth belong in `wet_surface_factor` (`low_loss` + quadratic hydroplaning term around 278 cells/s ≈ 100 km/h).
+- Elevated built structures (bridges and rooftops) resolve to paved/built materials (`CONCRETE` / `ASPHALT`).

@@ -645,6 +645,9 @@ async function main() {
 
   /** What the Cleave does to the eye (#226): degrees added to the view, and its blows (pitch, yaw, roll). */
   let spellFov = 0, spellJolt: readonly [number, number, number] = [0, 0, 0]
+  /** Scales a 10 cm world-cell position to the octree's fine cells (`FINE = 1 << FINE_ASKED`, #397). */
+  const eyeFine = (at: readonly [number, number, number]): readonly [number, number, number] =>
+    FINE === 1 ? at : [at[0] * FINE, at[1] * FINE, at[2] * FINE]
   const view = (): View => {
     const pitch = pose.pitch + spellJolt[0], yaw = pose.yaw + spellJolt[1]
     const cp = Math.cos(pitch), forward = [Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp] as const
@@ -657,11 +660,12 @@ async function main() {
     const cr = Math.cos(curRoll), sr = Math.sin(curRoll)
     const right = curRoll ? ([level[0] * cr + plumb[0] * sr, level[1] * cr + plumb[1] * sr, level[2] * cr + plumb[2] * sr] as const) : level
     const up = curRoll ? ([plumb[0] * cr - level[0] * sr, plumb[1] * cr - level[1] * sr, plumb[2] * cr - level[2] * sr] as const) : plumb
+    const eye: readonly [number, number, number] = [pose.x * M, pose.y * M, pose.z * M]
     // Someone whose down is not the world's (person.ts): the eye's whole frame is turned with them.
-    if (pose.tilt) { const q = pose.tilt, t = (v: readonly number[]) => { const [x, y, z, w] = q, tx = 2 * (y * v[2] - z * v[1]), ty = 2 * (z * v[0] - x * v[2]), tz = 2 * (x * v[1] - y * v[0]); return [v[0] + w * tx + (y * tz - z * ty), v[1] + w * ty + (z * tx - x * tz), v[2] + w * tz + (x * ty - y * tx)] as const }; return { eye: [pose.x * M * FINE, pose.y * M * FINE, pose.z * M * FINE], forward: t(forward), right: t(right), up: t(up), tanHalf: Math.tan((curFov * Math.PI) / 360) } }
+    if (pose.tilt) { const q = pose.tilt, t = (v: readonly number[]) => { const [x, y, z, w] = q, tx = 2 * (y * v[2] - z * v[1]), ty = 2 * (z * v[0] - x * v[2]), tz = 2 * (x * v[1] - y * v[0]); return [v[0] + w * tx + (y * tz - z * ty), v[1] + w * ty + (z * tx - x * tz), v[2] + w * tz + (x * ty - y * tx)] as const }; return { eye, eyeFine: eyeFine(eye), forward: t(forward), right: t(right), up: t(up), tanHalf: Math.tan((curFov * Math.PI) / 360) } }
     // Under the sea: under its top, where the ground by itself lies under it too (not in a pit dug on land).
     march.under = pose.y < 0 && core.ground_at(Math.round(pose.x * M), Math.round(pose.z * M)) < -1
-    return { eye: [pose.x * M * FINE, pose.y * M * FINE, pose.z * M * FINE], forward, right, up, tanHalf: Math.tan((curFov * Math.PI) / 360) }
+    return { eye, eyeFine: eyeFine(eye), forward, right, up, tanHalf: Math.tan((curFov * Math.PI) / 360) }
   }
   /** Where a place in the world is on the screen (CSS pixels), or null behind the eye: for what the hud keeps beside a thing. */
   const project = (at: readonly [number, number, number]): [number, number] | null => {
@@ -825,7 +829,7 @@ async function main() {
     smoke.light(sun, day)
     debris.light(sun, day, direct)
     water.light(sun, day)
-    carWheels.light(sun, day)
+    carWheels.light(sun, day, direct)
     grass?.light(sun, day)
     rubble?.light(sun, day)
   }
@@ -1333,7 +1337,7 @@ async function main() {
       for (const each of watchers) each(rawGap)
       telemetry?.frame(dtMap, rawGap, now)
       // While the fullscreen entry map is open, keep background WASM sector workers building the chosen landing spot!
-      if (ahead) world.update(ahead)
+      if (ahead) world.update(eyeFine(ahead))
       frameClock.last = now
       return
     }
@@ -1366,7 +1370,7 @@ async function main() {
     smoke.setRate(worldRate)
     const v = view(), to = fit()
     // How fast the eye goes, metres a second.
-    const eyeSpeed = eyeWas ? Math.hypot(v.eye[0] - eyeWas[0], v.eye[1] - eyeWas[1], v.eye[2] - eyeWas[2]) / (M * FINE) / Math.max(dt, 1e-3) : 0
+    const eyeSpeed = eyeWas ? Math.hypot(v.eye[0] - eyeWas[0], v.eye[1] - eyeWas[1], v.eye[2] - eyeWas[2]) / M / Math.max(dt, 1e-3) : 0
     eyeWas = v.eye
     march.roofed = roomedBy(dt, eyeSpeed)
     staff.frame(v)
@@ -1395,7 +1399,7 @@ async function main() {
       lap('fallOn')
       lap('street')
     }
-    world.update(interiorSys?.streetAnchor ?? ahead ?? v.eye)
+    world.update(eyeFine(interiorSys?.streetAnchor ?? ahead ?? v.eye))
     lap('update')
     if (giEditPending && world.stats.stale === 0) { giEditPending = false; giForceFullFrames = Math.max(giForceFullFrames, 8); giSvgfReset = true }
     if (spoiled.length && !off.has('spoil') && world.stats.stale === 0 && world.stats.wanted === 0) { for (const edit of spoiled) march.sun.spoil(edit); spoiled.length = 0; giSunPending = true; giForceFullFrames = Math.max(giForceFullFrames, 8) }
@@ -1429,12 +1433,12 @@ async function main() {
     if (!indoors && giSunPending && sunDrew === 0) { giSunPending = false; giForceFullFrames = Math.max(giForceFullFrames, 8); giSvgfReset = true }
     if (moving) sunRoom.owed -= sunDrew * sunRoom.tileMs
     lap('tend')
-    const eyeJumpM = taaPrevEye ? Math.hypot(v.eye[0] - taaPrevEye[0], v.eye[1] - taaPrevEye[1], v.eye[2] - taaPrevEye[2]) / (M * FINE) : 0
+    const eyeJumpM = taaPrevEye ? Math.hypot(v.eye[0] - taaPrevEye[0], v.eye[1] - taaPrevEye[1], v.eye[2] - taaPrevEye[2]) / M : 0
     const fwdDot = taaPrevFwd ? v.forward[0] * taaPrevFwd[0] + v.forward[1] * taaPrevFwd[1] + v.forward[2] * taaPrevFwd[2] : 1
     const fovJump = taaPrevTanHalf !== null ? Math.abs(v.tanHalf - taaPrevTanHalf) : 0
     const stateChanged = flags !== taaPrevFlags || march.maps !== taaPrevMaps || march.under !== taaPrevUnder
     const cameraCut = eyeJumpM > 5 || fwdDot < 0.7 || fovJump > 0.15 || stateChanged
-    const extView = indoors ? (interiorSys?.exteriorView(v, FINE) ?? v) : v
+    const extView = indoors ? (interiorSys?.exteriorView(v, 1) ?? v) : v
     const taaActive = Boolean(!indoors && taaPass && taaEnabled && !off.has('taa') && pose.y <= SPACE && (flags & (PICK | COUNT | HEAT | PLAIN)) === 0)
     let taaReset = false
     let jitter: readonly [number, number] = [0, 0]
@@ -1464,7 +1468,7 @@ async function main() {
       const twilight = Math.max(march.day, twT * twT * (3 - 2 * twT))
       const dayT = Math.max(0, Math.min(1, twilight / 0.22))
       const dayFade = dayT * dayT * (3 - 2 * dayT)
-      const camAltKm = Math.max(0.005, (extView.eye[1] / (M * FINE)) * 0.001)
+      const camAltKm = Math.max(0.005, (extView.eye[1] / M) * 0.001)
       const weatherFogActive = fogLvl >= 0.02 || march.rain >= 0.02 || march.cloud >= 0.15
 
       const clusterActive = Boolean(clusterLightsEnabled && march.localLights.clustered && !off.has('lights') && !off.has('clusterLights'))
@@ -2610,7 +2614,7 @@ async function main() {
         id: t.id, pos: piece.pos, rot: piece.rot, size: t.size, low: t.low, ridden: t === alive.riding,
         bornLow: piece.born.low, bornCom: piece.born.com,
         front: t.motor.front, steerLimit: t.motor.steer, topSpeed: t.motor.top, detachedWheels: wheelsOff.get(t.id) ?? 0,
-        feet: t.motor.feet, hasFine: !!(t.fine?.length || t.kept?.length), profile: t.wheelProfile,
+        feet: t.motor.feet, look: t.motor.wheels, hasFine: !!(t.fine?.length || t.kept?.length), profile: t.wheelProfile,
         ...(look0 && deform ? { deform, fineLow: look0.low, finePer: look0.per } : {}),
         ...(active ? { steerInput: active.steer, throttle: active.throttle, brake: active.brake, handbrake: active.handbrake, fwdSpeed: active.fwdSpeed, latSpeed: active.latSpeed, slip: active.slip, drifting: active.drifting, burnout: active.burnout, pinned: active.pinned, decel: active.decel } : st ? { steerInput: st.turn, throttle: st.go, brake: stBrake, handbrake: st.rise > 0.1, fwdSpeed: st.speed } : {}),
       })
@@ -2851,11 +2855,16 @@ async function main() {
     const r = alive.rider
     if (!r || alive.inside) return []
     const [qx, qy, qz, qw] = r.frame
-    // Rotate the +12 head offset by the vehicle's frame so the near-camera hide check matches the inverted cabin.
-    const hx = 2 * (qx * qy - qw * qz) * 12, hy = (1 - 2 * (qx * qx + qz * qz)) * 12, hz = 2 * (qy * qz + qw * qx) * 12
+    const headOff = r.enclosed && r.cabinHeight ? Math.max(6, r.cabinHeight - 1.5) : 12
+    // Rotate the head offset by the vehicle's frame so the near-camera hide check matches the inverted cabin.
+    const hx = 2 * (qx * qy - qw * qz) * headOff, hy = (1 - 2 * (qx * qx + qz * qz)) * headOff, hz = 2 * (qy * qz + qw * qx) * headOff
     /* With the eye brought right in over them (a wall behind), their own figure is not drawn in its way: as on foot. */
     if (Math.hypot(pose.x * M - (r.at[0] + hx), pose.y * M - (r.at[1] + hy), pose.z * M - (r.at[2] + hz)) < 9) return []
     seated.at = r.at; seated.yaw = r.localYaw; seated.frame = r.frame; seated.time = seconds
+    seated.inCar = r.enclosed
+    seated.cabinHeight = r.cabinHeight
+    seated.cabinHalfW = r.cabinHalfW
+    seated.move = { move: r.enclosed ? NAMED.drive : NAMED.sit, t: 10 }
     seated.look = me.carry ? { ...(me.limbs.look ?? {}), carry: me.carry } : me.limbs.look
     return [seated]
   })
@@ -3356,12 +3365,6 @@ async function main() {
       holder: weaponHolder,
       melee: hasMeleeExports(core) ? core : null,
       sports: (() => {
-        if (FINE !== 1) {
-          const msg = `sports: disabled under ?fine=${FINE_ASKED} (cellScale=${FINE}; sports physics assumes 10 cm cells)`
-          console.warn(msg)
-          report.notes.push(msg)
-          return null
-        }
         try { return new SportsWasm(core as never) } catch { return null }
       })(),
       combatAudio: combatEars,
@@ -3395,7 +3398,7 @@ async function main() {
       // A rope let go (#412): an evicted grapple cable leaves the live solver too, not only the picture.
       jointsRemove: (handle) => { if (far || resetInProgress) return false; mover.postMessage({ removeJoint: handle } satisfies Ask); bodies = Math.max(bodies, 1); return true },
       anchorAt: (end) => { if (!end.bodyId) return end.pos; const p = moving.get(end.bodyId), local = anchored.get(end); if (!p || !local) return null; const w = turnV(p.rot, local); return [p.pos[0] + w[0], p.pos[1] + w[1], p.pos[2] + w[2]] },
-    }, { cellScale: FINE }).then((made) => { combat = made; pickTool(tool) }),
+    }, { cellScale: 1 }).then((made) => { combat = made; pickTool(tool) }),
   ]).catch((e) => { console.warn('spells: not all could be made', e); report.notes.push(`spells: ${e}`) })
 
   /** Reusable scratch array + pooled entries for `rewind.record()` so parked/moving bodies allocate nothing per frame (#330). */
@@ -4100,7 +4103,7 @@ async function main() {
     kept: (box) => farModel.keep(box),
     lights: () => march.lights, letters: (data) => march.letters(data), neonLights: (data) => { march.neonLights = data },
     reach: () => farModel.reach * M, handover: (x, z) => (farModel.reach > 0 ? farModel.handover(x, z) : Infinity),
-    cell: (x, y, z) => { const p = [x, y, z]; for (const l of world.levels) { const size = SIDE << l.index; if (p.every((v, a) => v >= l.origin[a] * size && v < (l.origin[a] + l.grid[a]) * size)) return 1 << l.index } return Infinity },
+    cell: (x, y, z) => { const p = eyeFine([x, y, z]); for (const l of world.levels) { const size = SIDE << l.index; if (p.every((v, a) => v >= l.origin[a] * size && v < (l.origin[a] + l.grid[a]) * size)) return (1 << l.index) / FINE } return Infinity },
     done: () => world.done().length,
     edits: () => world.done(),
     kind: (x, y, z) => core.world_kind(x, y, z), feet: (x, z) => core.feet_at(x, z), ground: (x, z) => core.ground_at(x, z), top: (x, z) => core.top_at(x, z),
@@ -4311,7 +4314,7 @@ async function main() {
     Object.assign((globalThis as unknown as { engine: object }).engine, { pwa, realmControls: realmUi, graphics: { get presets() { return graphics.presets }, get preset() { return preset }, set preset(p: string) { graphics.set(p) }, /** The resolution: { scale, auto, target, fixed }; set with any of scale, auto and target, as the panel does. */ get resolution() { return graphics.resolution.get() }, set resolution(to: { scale?: number; auto?: boolean; target?: number }) { resolve(to) }, /** The screen's own frame, ms, as a target of 0 aims at. */ get screenMs() { return fastestMs }, /** Whether the scale is pinned (manual resolution, the address, a check), not the GPU's to steer. */ get pinned() { return fixed || held > 1e6 } } })
     Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'windowEffect', { get: () => windowEffect, set: (m: WindowEffect) => setWindowEffect(m), configurable: true, enumerable: true })
     // The controls in play, kept off the body (#450, play-hud.ts): the wheel, or `?hud=context|quiet` (#255: `classic` is gone, and gives the wheel).
-    const played = playHud({ ui: realmUi, me, input: controls, project, fine: FINE, tools: tools.map((t) => t.name), tool: () => tool, pickTool, watch: (each) => void watchers.add(each), engaged: () => first?.engaged ?? true, wand: staff, vehicle: () => alive.riding ? (alive.inside ? [] : alive.corners(alive.riding) ?? []) : null })
+    const played = playHud({ ui: realmUi, me, input: controls, project, fine: 1, tools: tools.map((t) => t.name), tool: () => tool, pickTool, watch: (each) => void watchers.add(each), engaged: () => first?.engaged ?? true, wand: staff, vehicle: () => alive.riding ? (alive.inside ? [] : alive.corners(alive.riding) ?? []) : null })
     playedHud = played
     Object.assign((globalThis as unknown as { engine: object }).engine, { playHud: played })
     // The landing's easter eggs (#450, eggs.ts): on the city's windows, its sky and the banner its plane tows
@@ -4707,7 +4710,11 @@ async function main() {
   // Made last, and the page goes on without it if it cannot be: nothing else waits on it.
   const gate = far && realm ? await portal({
     gpu, far, realms: realm, world, march, pose, began,
-    make: () => new World(device, { ...world.options, workers: bounded(query.get('portalworkers'), world.options.workers, 1, 8, true) }),
+    make: () => {
+      const w = new World(device, { ...world.options, workers: bounded(query.get('portalworkers'), world.options.workers, 1, 8, true) })
+      if (FINE !== 1) { const up = w.update.bind(w); w.update = (e) => up(eyeFine(e)) }
+      return w
+    },
     // The other world's own marcher: made again, as this one's is, when that world comes to hold finer cells (#372).
     marcher: async (w) => { const m = await marcher(device, gpu.sceneFormat, w, true); w.onFine = () => void m.reshade((wgsl) => wgsl); return m },
     people: (m) => people(device, gpu.sceneFormat, m),

@@ -529,7 +529,7 @@ function sculptHatchback(
     size: [w, h, d],
     wheels: [xr, xf],
     eye: [L * 0.44, 1.13, 0.52],
-    seat: [L * 0.42, 0.12, 0.52],
+    seat: [L * 0.44, 0.24, 0.52],
   }
 }
 

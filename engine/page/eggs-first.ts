@@ -15,7 +15,7 @@
 // A tap is heard where a board's is (boards.ts `under`), in the capture phase on the window, after the boards: a board
 // under the same point has it first. Nothing here engages, takes the pointer or moves the eye but the egg itself, and a
 // tap on one of these puts an EXPLORE asked once back as it was, as a click anywhere else of the picture does.
-import type { Boards } from './boards.ts'
+import { canvasDragGuard, type Boards } from './boards.ts'
 import type { Signs } from './signs.ts'
 
 type Plane = NonNullable<Boards['plane']>
@@ -144,8 +144,12 @@ export function firstTaps(o: FirstNeeds) {
     return true
   })
 
+  // Ignore a drag across the canvas that happens to end over a locker or banner.
+  const dragGuard = canvasDragGuard(o.canvas)
+
   addEventListener('click', (e) => {
-    if (e.target !== o.canvas) return
+    const wasDrag = dragGuard.consumeClick()
+    if (wasDrag || e.target !== o.canvas) return
     const spot = o.onPlaneClick ? null : spotAt(e.clientX, e.clientY)
     const locker = spot ? null : o.lockers?.at(e.clientX, e.clientY) ?? null
     if (!spot && locker === null) return

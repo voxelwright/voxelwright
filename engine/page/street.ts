@@ -17,7 +17,7 @@
 import type { View } from './march.ts'
 import type { LocalLightSink } from './lights.ts'
 import type { Person } from './people.ts'
-import type { Piece, Pieces } from './pieces.ts'
+import { detailImage, type Piece, type Pieces } from './pieces.ts'
 import type { Living, Making, Motor, Thing } from './living.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
@@ -99,7 +99,7 @@ interface Road { key: string; way: number; a: number; b: number; lanes: number; 
 interface Slot { x: number; z: number; yaw: number; mapped: boolean; seed: number; key: string; square: string; y?: number; pitch?: number; ok?: boolean }
 interface Line { p: Ring; cum: Ring; len: number; seed: number; lights?: { s: number; node: number; dx: number; dz: number }[] }
 interface Look { size: [number, number, number]; per: number; low: [number, number, number]; palette: number[]; runs: string; roles?: string[] }
-interface Model { id: string; name: string; kind: string; serviceId?: string; domeOffset?: readonly [number, number, number]; size: [number, number, number]; body: { palette: number[]; runs: string }; motor?: Motor; controls?: Making['controls']; seats?: [number, number, number][]; eye?: [number, number, number]; looks: Look[]; variants: { name: string; body: number[]; looks: number[][] }[]; front: number; long: number; wide: number }
+interface Model { id: string; name: string; kind: string; serviceId?: string; domeOffset?: readonly [number, number, number]; size: [number, number, number]; body: { palette: number[]; runs: string }; motor?: Motor; controls?: Making['controls']; seats?: [number, number, number][]; eye?: [number, number, number]; looks: Look[]; variants: { name: string; body: number[]; looks: number[][] }[]; front: number; long: number; wide: number; /** Its detail atlas as the library has it (sf/detail.mjs), and what pieces.ts answers once it holds it (0 until then). */ detail?: { png: string }; detailId?: number }
 /** How a drawn car comes to life (`wake`): with its inside, the speed it is given, when it was struck, and what to do with it then. */
 interface Waking { inside: boolean; push?: [number, number, number]; asked?: number; then?: (t: Thing) => void }
 interface Car {
@@ -589,6 +589,8 @@ export interface Street {
   lights(sink: LocalLightSink): void
   /** One of every kept vehicle side by side, `gap` cells apart (22), standing still, all facing a heading (radians) with their fronts on a line through a place (cells) and the row going off to their left: for looking at them (the checks' line-up). Null clears it. */
   lineup(at: readonly [number, number] | null, heading?: number, gap?: number): string[]
+  /** The library's cars that carry a detail atlas (#257, sf/detail.mjs), and those of them whose picture is held and drawn by now. */
+  readonly pictured: { carry: string[]; held: string[] }
   /**
    * The rules kept, over `seconds` of the clock from now (for the checks): every cable car crossing a stop line with
    * lights, and how many of those at red; left turns on green as they crossed the line, and how many with something
@@ -2556,6 +2558,8 @@ export function street(o: {
       if (!m) return null
       const front = m.motor?.front ?? 0, done = { ...m, id, front, long: (front < 2 ? m.size[0] : m.size[2]), wide: (front < 2 ? m.size[2] : m.size[0]) }
       ready.set(id, done)
+      // Its detail atlas, once the picture is read: its looks are drawn without it meanwhile.
+      if (done.detail) void detailImage(done.detail.png).then((image) => { done.detailId = o.pieces.detail(id, image) }, () => {})
       if (prewarmOn) enqueueModelWarm(done)
       return done
     }, () => null))
@@ -2698,8 +2702,10 @@ export function street(o: {
   const bornOf = (m: Model, paint: number, i: number): Born | null => {
     const key = `${m.id}/${paint}/${i}`, f = faces.get(key)
     if (f && f !== 'asked') { faces.delete(key); faces.set(key, f); return f }
-    // An outside look's faces come smooth (#38), measured over as much of the car whatever its cells' size: 12.5 cm.
-    if (!f && asking < 2) { faces.set(key, 'asked'); asking++; const l = m.looks[i], outside = lods(m).some((x) => x.i === i); maker.get().postMessage({ key, runs: l.runs, kinds: paletteOf(m, paint, i), size: l.size, reach: outside ? Math.max(2, Math.round((5 * l.per) / 4)) : 0 }) }
+    // A look's faces come smooth (#38), measured over as much of the car whatever its cells' size: 12.5 cm. The kept
+    // cars' finer look of their cabin too (sf/cabin.mjs, #257): its seats and dash are solids made to be smooth, and
+    // square they read as stairs of cubes from the seat.
+    if (!f && asking < 2) { faces.set(key, 'asked'); asking++; const l = m.looks[i]; maker.get().postMessage({ key, runs: l.runs, kinds: paletteOf(m, paint, i), size: l.size, reach: Math.max(2, Math.round((5 * l.per) / 4)) }) }
     return null
   }
 
@@ -3003,6 +3009,8 @@ export function street(o: {
     c.piece.pos = [c.x + off[0], c.y + off[1], c.z + off[2]]
     c.piece.rot = q
     c.piece.cell = 1 / look.per
+    // (The atlas has four texels to a cell of 2.5 cm: sixteen over this look's cells to the 10 cm.)
+    c.piece.detail = c.model.detailId ? c.model.detailId + Math.round(16 / look.per) : 0
     c.placed = true
     // Dynamic vehicle lamps: robotaxi brake/headlight/4-way amber hazard blinkers, plus annoyed high-beam flashes on blocked cars.
     const ls = carLampState(c, nowShow)
@@ -3325,7 +3333,8 @@ export function street(o: {
       hide(c)
       return false
     }
-    const fine = parts.map(({ l }, k) => { const cells = looks[k]; o.faces?.(cells, l.size, made[k]!); return { size: l.size, per: l.per, low: l.low, cells } })
+    const outside = new Set(lods(m).map((x) => x.i))
+    const fine = parts.map(({ l, i }, k) => { const cells = looks[k]; o.faces?.(cells, l.size, made[k]!); return { size: l.size, per: l.per, low: l.low, cells, ...(m.detailId && outside.has(i) ? { detail: m.detailId } : {}) } })
     const low: [number, number, number] = [Math.round(c.x - m.size[0] / 2), Math.round(c.y) + SKY, Math.round(c.z - m.size[2] / 2)]
     const thing = await o.alive.spawn({ name: carName(m, c.paint), powertrain: m.kind === 'robotaxi' ? 'electric' : undefined, cells: Int32Array.from(body), size: m.size, low, motor, controls: m.controls ?? 'drive', seats: m.seats, eye: m.eye, fine, ambient: true })
     c.waking = false
@@ -6397,6 +6406,7 @@ export function street(o: {
       }
       return showcase.map((c) => c.model.name)
     },
+    get pictured() { const carry = [...ready.values()].filter((m) => m.detail); return { carry: carry.map((m) => m.id), held: carry.filter((m) => m.detailId).map((m) => m.id) } },
     get lod() { return lastLod },
     trace(seed: number, times: number[]) {
       return walkGraph.trace(seed, times, o.hour(), o.rain())
