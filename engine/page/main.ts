@@ -58,6 +58,7 @@ import { fineCoreStatus, useFineCore } from './fine-core.ts'
 import { presence, seedOf } from './presence.ts'
 import type { Shock } from './residents.ts'
 import type { Answer, Ask, Combat } from './mover.ts'
+import { rehireDelay } from './worker-recovery.ts'
 import { createToldScratch, extrapolatePose, read, readInto, type Born } from './told.ts'
 import { wand, type Target as Aim } from './wand.ts'
 import { hands } from './hands.ts'
@@ -2023,10 +2024,25 @@ async function main() {
     w.onerror = (e) => { e.preventDefault(); heed.error?.(e); loseMover(w, { cause: 'error', message: (e.message || 'mover error').slice(0, 400) }) }
     return w
   }
-  const loseMover = (w: Worker | null, failure?: { cause: string; message: string; stack?: string }) => { if (!w || w !== moverWorker) return; if (failure) lastMoverFailure = failure; moverWasmBytes = 0; w.terminate(); moverWorker = hireMover(); moverLost() }
+  /** Movers lost one after another with no clean answer between (#398, #392): the next is hired at once, then 1, 2, 4 s ... 30 s later (worker-recovery.ts), as a shadow is. */
+  let moverLosses = 0
+  const loseMover = (w: Worker | null, failure?: { cause: string; message: string; stack?: string }) => {
+    if (!w || w !== moverWorker) return
+    if (failure) lastMoverFailure = failure
+    moverWasmBytes = 0
+    w.terminate()
+    moverWorker = null
+    // The new one knows nothing: once it is there it is told the world again (`moverLost`), never before.
+    const rehire = () => { if (moverWorker || lost) return; moverWorker = hireMover(); moverLost() }
+    const wait = rehireDelay(++moverLosses)
+    if (wait > 0) setTimeout(rehire, wait)
+    else rehire()
+  }
   if (!far) moverWorker = hireMover()
   const mover: { postMessage(ask: Ask): void; onmessage: ((e: MessageEvent<Answer>) => void) | null; onerror: ((e: ErrorEvent) => void) | null } = far ? (far as never) : {
-    postMessage: (ask: Ask) => moverWorker!.postMessage({ ...ask, age: moverAge }),
+    // While a lost mover waits for the next (#398) there is nobody to ask: what is asked meanwhile is let go, as the next
+    // is told the world afresh (`moverLost`); a step let go is not waited for, so the stall watchdog does not fire on it.
+    postMessage: (ask: Ask) => { if (moverWorker) moverWorker.postMessage({ ...ask, age: moverAge }); else if (ask.tick !== undefined) { ticking = false; tickSentAt = 0 } },
     get onmessage() { return heed.message }, set onmessage(f) { heed.message = f },
     get onerror() { return heed.error }, set onerror(f) { heed.error = f },
   }
@@ -2104,7 +2120,7 @@ async function main() {
   }
   /** Bodies that are cells again, drawn where they lay until those cells are in the picture. */
   let lying: { piece: Piece; shown: number }[] = []
-  let heard = 0, waiting = 0, ticking = false, tickSentAt = 0, moverFailedAt = -Infinity, owed = 0, bodies = 0, burning = 0
+  let heard = 0, waiting = 0, ticking = false, tickSentAt = 0, owed = 0, bodies = 0, burning = 0
   /** Whether water is flowing, or may be: after anything is broken the mover is asked once, and says. */
   let running = false
   /** Where it burns, as the mover last said: some of the burning cells. */
@@ -2160,10 +2176,15 @@ async function main() {
     else if (answer.step) { ticking = false; tickSentAt = 0 }
     if (answer.failed) {
       report.notes.push(`moving failed: ${answer.failed}`)
-      const now = performance.now()
-      if (!far && now - moverFailedAt > 2000) { moverFailedAt = now; loseMover(moverWorker, { cause: 'failed', message: String(answer.failed).slice(0, 400), ...(answer.stack ? { stack: String(answer.stack).slice(0, 2048) } : {}) }) }
+      if (!far) {
+        // A birth that failed says 0 (#398): whoever waits for it is answered, in order, before the mover is let go.
+        if (answer.spawned !== undefined || answer.figure !== undefined) { const none = readInto(answer.words, moverTold); alive.heard(answer, none); me.heard(answer, none) }
+        // Every failure lets the mover go (#398): its core trapped, it has closed itself, and a kept one answered nothing more.
+        loseMover(moverWorker, { cause: 'failed', message: String(answer.failed).slice(0, 400), ...(answer.stack ? { stack: String(answer.stack).slice(0, 2048) } : {}) })
+      }
       return
     }
+    if (!far) moverLosses = 0
     if (!far && answer.hanging !== undefined) moverHanging = answer.hanging
     if (!far && answer.asleepUnsupported) asleepUnsupported = answer.asleepUnsupported
     const told = readInto(answer.words, moverTold)
@@ -2654,7 +2675,7 @@ async function main() {
   // This page moves it: in the core that moves everything else here, or in a shared world in a core of its own that
   // is told every edit, so that the body walks on the world as it is.
   let shadow: Worker | null = null
-  let shadowAge = 0, shadowFailedAt = -Infinity, recoreUrl: string | null = null, shadowLosses = 0, shadowCoreReverted = false
+  let shadowAge = 0, recoreUrl: string | null = null, shadowLosses = 0, shadowCoreReverted = false
   world.onCoreReverted = (info) => {
     report.notes.push(`core reverted (maker): ${info.url} after ${info.failures} failures (${info.message.slice(0, 120)})`)
     telemetry?.event('core_reverted', { which: 'maker', url: info.url, failures: info.failures, message: info.message.slice(0, 200) })
@@ -2670,9 +2691,9 @@ async function main() {
       if (ans.age !== undefined && ans.age !== shadowAge) return
       if (ans.failed) {
         report.notes.push(`shadow failed: ${ans.failed}`)
-        const now = performance.now()
-        if (now - shadowFailedAt > 2000) { shadowFailedAt = now; loseShadow(w, `failed: ${ans.failed}`) }
-        else if (ans.words) me.heard(ans, read(ans.words))
+        // Every failure lets the shadow go (#398): its core trapped and it closed itself. Hired again later each time.
+        if (ans.figure !== undefined) me.heard(ans, read(ans.words))
+        loseShadow(w, `failed: ${ans.failed}`)
         return
       }
       if (ans.words) { shadowLosses = 0; me.heard(ans, read(ans.words)) }
@@ -2708,7 +2729,7 @@ async function main() {
       const done = world.done()
       if (done.length) hired.postMessage({ edit: stream(done), after: -1, age: shadowAge } satisfies Ask)
       if (wasOn) me.walk(true)
-    }, shadowLosses > 1 ? Math.min(30_000, 1000 * 2 ** (shadowLosses - 2)) : 0)
+    }, rehireDelay(shadowLosses))
   }
   if (far) shadow = hireShadow()
   const me = person({ kind: (x, y, z) => core.world_kind(x, y, z), send: (ask) => far ? shadow?.postMessage({ ...ask, age: shadowAge }) : mover.postMessage(ask), wake: () => { if (!far) bodies = Math.max(bodies, 1) }, own: !!far, input: controls, hud: over, pose, folk, seed: seedOf(others?.name ?? 'me'), name: others?.name })

@@ -1030,8 +1030,8 @@
     "engine/core/Cargo.toml": "lines:^edition = |^crate-type = |^panic = |^opt-level = ",
     "engine/tsconfig.json": "lines:\"(strict|erasableSyntaxOnly|verbatimModuleSyntax|allowJs|include)\"",
     "engine/core/src/lib.rs": "lines:static INSTANCE: RefCell<Instance>|pub extern \"C\" fn edits_room\\(|^pub mod |^mod ",
-    "engine/page/mover.ts": "lines:^interface Core \\{|^self\\.onmessage = |^export interface Ask \\{",
-    "engine/page/main.ts": "lines:now - moverFailedAt > 2000"
+    "engine/page/mover.ts": "lines:^interface Core \\{|^self\\.onmessage = |^export interface AskFields \\{|^export type Ask = |^let dead = ",
+    "engine/page/main.ts": "lines:const wait = rehireDelay\\(\\+\\+moverLosses\\)|loseMover\\(moverWorker, \\{ cause: 'failed'"
   },
   ".agents/skills/game-math/SKILL.md": {
     "engine/core/src/bay.rs": "lines:^//! The frame: a cell is 10 cm",

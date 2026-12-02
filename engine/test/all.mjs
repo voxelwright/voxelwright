@@ -139,6 +139,7 @@ let checks = [
   ['studio', 'node', ['test/studio.mjs'], true],
   ['worker-resilience', 'node', ['test/worker-resilience.mjs'], false],
   ['frame-worker-fixes', 'node', ['test/frame-worker-fixes.mjs'], false],
+  ['worker-recovery', 'node', ['test/worker-recovery.mjs'], false],
   ['frame-worker-page', 'node', ['test/frame-worker-page.mjs'], true],
   ['phone-budget-node', 'node', ['test/phone-budget-node.mjs'], false],
   ['phone-edits-persist', 'node', ['test/phone-edits-persist.mjs'], true],

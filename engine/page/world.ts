@@ -7,6 +7,7 @@
 import { stream, type Edit } from './edits.ts'
 import type { Answer, Ask } from './worker.ts'
 import { BAY, share, silent } from './bay.ts'
+import { rehireDelay } from './worker-recovery.ts'
 
 export const SIDE = 64
 const UNIFORM = 0x80000000
@@ -198,7 +199,7 @@ function holdsFiner(words: Int32Array): boolean {
 }
 
 /** A maker of sectors as the world keeps it: how many asks it has in hand, which, when each was sent, its last reported WASM bytes, and how to let it go. */
-interface Maker { worker: Worker; busy: number; asked: Set<number>; askedAt: Map<number, number>; askedInfo: Map<number, { level: number; sx: number; sz: number }>; wasmBytes: number; lose: (failure?: MakerFailure) => void }
+interface Maker { worker: Worker; busy: number; asked: Set<number>; askedAt: Map<number, number>; askedInfo: Map<number, { level: number; sx: number; sz: number }>; wasmBytes: number; lose: (failure?: MakerFailure, wait?: number) => void }
 
 export class World {
   levels: Level[]
@@ -241,10 +242,7 @@ export class World {
     if (this.core) worker.postMessage({ core: this.core })
     worker.onmessage = (e: MessageEvent<Answer>) => {
       if (e.data.failed) {
-        const key = columnKey(e.data.level, e.data.sx, e.data.sz)
-        const n = (this.failTries.get(key) ?? 0) + 1
-        this.failTries.set(key, n)
-        this.holdOff.set(key, performance.now() + Math.min(MOST_HOLD_OFF, 1000 * 2 ** Math.min(n - 1, 15)))
+        this.holdColumn(e.data)
         if (this.core && ++this.coreFails >= 3) {
           const droppedUrl = this.core
           this.core = null
@@ -270,20 +268,28 @@ export class World {
     }
     worker.onerror = (e) => {
       e.preventDefault()
+      if (!this.workers.includes(slot)) return
+      // A worker lost to an error (#392: a script that will not load, a core that will not open) holds off what it was
+      // making, and one lost after another with no answer between is hired again later each time, 30 s apart at most:
+      // a broken worker was a new one every frame, even with nothing asked of it.
+      for (const info of slot.askedInfo.values()) this.holdColumn(info)
       const firstInfo = slot.askedInfo.values().next().value
       lose({
         cause: 'error',
         message: (e.message || 'worker error').slice(0, 400),
         ...(firstInfo ?? {}),
-      })
+      }, rehireDelay(++this.errorLosses))
     }
-    const lose = (slot.lose = (failure?: MakerFailure) => {
+    /** Let go, and another hired in its place, at once or after `wait` ms (`update` hires it then). */
+    const lose = (slot.lose = (failure?: MakerFailure, wait = 0) => {
       if (!this.workers.includes(slot)) return
       worker.terminate()
       this.stats.crashed++
       if (failure) this.stats.lastFailure = failure
       const lost = slot.asked
-      this.workers[this.workers.indexOf(slot)] = this.hire()
+      const at = this.workers.indexOf(slot)
+      if (wait > 0) { this.workers.splice(at, 1); this.rehires.push(performance.now() + wait) }
+      else this.workers[at] = this.hire()
       for (const level of this.levels) for (let i = 0; i < level.state.length; i++) {
         if (!lost.has(level.asked[i])) continue
         if (level.state[i] === FLYING) { level.state[i] = MISSING; level.statsDirty = true }
@@ -334,6 +340,17 @@ export class World {
   /** Per-column `{ failed }` retry counts and backoff timestamps (`Infinity` once capped, #330). */
   private failTries = new Map<number, number>()
   private holdOff = new Map<number, number>()
+  /** A column whose making failed, or was lost with its worker (#392): held off 1, 2, 4, 8, 16 s, then 30 s, for as long as it goes on. */
+  private holdColumn(c: { level: number; sx: number; sz: number }) {
+    const key = columnKey(c.level, c.sx, c.sz)
+    const n = (this.failTries.get(key) ?? 0) + 1
+    this.failTries.set(key, n)
+    this.holdOff.set(key, performance.now() + Math.min(MOST_HOLD_OFF, 1000 * 2 ** Math.min(n - 1, 15)))
+  }
+  /** Workers lost to `onerror` one after another, with no column made between (#392): how long the next waits to be hired. */
+  private errorLosses = 0
+  /** When each worker let go to wait (`lose` with a wait) is to be hired again, ms (`performance.now()`). */
+  private rehires: number[] = []
   /** Columns held off after `pool.take` returned -1; woken immediately when `drainFreed()` frees words (#330). */
   private poolFullKeys = new Set<number>()
   /** Pool ranges waiting for `flush()` to upload updated `topBuffer` before returning to `this.pool` (#330). */
@@ -523,7 +540,12 @@ export class World {
       }
       if (woke) this.plan = true
     }
-    // A worker that has gone silent, or whose in-flight column ask has stalled past the watchdog, is replaced.
+    if (this.rehires.length) {
+      for (let i = this.rehires.length - 1; i >= 0; i--) if (this.rehires[i] <= now) { this.rehires.splice(i, 1); this.workers.push(this.hire()) }
+    }
+    // A worker that has gone silent, or whose in-flight column ask has stalled past the watchdog, is replaced, and what
+    // it was making is held off as a failed column is (#392): a column that stalls every worker is not handed straight
+    // to the next.
     const askLimit = Math.max(this.patience, 15_000)
     for (const w of this.workers) {
       let stalledId: number | null = null
@@ -532,6 +554,10 @@ export class World {
       const silentMs = silent(w.worker)
       if (silentMs > this.patience || stalledId !== null) {
         const info = stalledId !== null ? w.askedInfo.get(stalledId) : w.askedInfo.values().next().value
+        for (const [id, sent] of w.askedAt) {
+          const held = w.askedInfo.get(id)
+          if (held && (stalledId === null || now - sent > askLimit)) this.holdColumn(held)
+        }
         w.lose({
           cause: stalledId !== null ? 'stalled' : 'silent',
           message: stalledId !== null ? `column ask stalled ${stalledMs} ms` : `worker silent ${silentMs} ms`,
@@ -701,6 +727,7 @@ export class World {
     const level = this.levels[answer.level]
     const colKey = columnKey(answer.level, answer.sx, answer.sz)
     this.coreFails = 0
+    this.errorLosses = 0
     if (this.failTries.size) this.failTries.delete(colKey)
     if (this.holdOff.size) { this.holdOff.delete(colKey); this.poolFullKeys.delete(colKey) }
     let at = 0, hadFull = false
