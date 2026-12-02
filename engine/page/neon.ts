@@ -92,7 +92,7 @@ const measure = (b: Blade) => {
   const [, ay] = archMiddle(), outer = ARCH + BAND / 2
   return b.arrow
     ? { left: ARCH + outer, right: Math.max(BLADE / 2 + 0.04 + BRACKET, (HEAD_WIDE * BAND) / 2 + 0.03), top: -(ay - outer) + 0.02, bottom: bladeLong(b) + POINT }
-    : { left: BLADE / 2 + 0.05, right: BLADE / 2 + 0.04 + BRACKET, top: CAP + 0.05, bottom: bladeLong(b) + POINT }
+    : { left: BLADE / 2 + 0.2, right: BLADE / 2 + 0.04 + BRACKET, top: CAP + 0.05, bottom: bladeLong(b) + POINT }
 }
 /** How wide a sign's picture is for how tall it is. */
 export const bladeWide = (b: Blade) => { const m = measure(b); return (m.left + m.right) / (m.top + m.bottom) }
@@ -230,20 +230,21 @@ export function paintBlade(pen: Pen, w: number, h: number, b: Blade, lit: Lit): 
     p.push(X(half - inset), Y(long - inset * 0.4), X(0), Y(tip - inset * 2.2), X(-half + inset), Y(long - inset * 0.4), X(-half + inset), Y(top))
     return p
   }
-  // Its steel: a plate on the wall at the picture's edge, arms out to the blade's back with a knee brace under each,
-  // and an arm to the arrow's head; the arrow stayed to the blade's cap. (The record seats the picture's edge on the wall.)
+  // Its steel: a plate on the wall at the picture's edge, arms out to the blade's back with a knee brace under each;
+  // the arrow stayed to the blade's cap. (The record seats the picture's edge on the wall. The steel is two pixels or
+  // more however far off: thinner, it was not seen from the park.)
   {
-    const wall = m.right - 0.05, [ax, ay] = archMiddle(), bar = Math.max(1.2, 0.07 * B)
+    const wall = m.right - 0.05, [ax, ay] = archMiddle(), bar = Math.max(2.2, 0.09 * B)
     const beam = (x0: number, y0: number, x1: number, y1: number, width = bar) => { pen.save(); pen.lineCap = 'butt'; pen.strokeStyle = steel; pen.lineWidth = width; pen.beginPath(); pen.moveTo(X(x0), Y(y0)); pen.lineTo(X(x1), Y(y1)); pen.stroke(); pen.restore() }
-    const from = b.arrow ? ay - 0.12 : -CAP * 0.5
-    beam(wall, from, wall, long - 0.25, bar * 1.6)
+    beam(wall, -CAP * 0.4, wall, long - 0.25, bar * 1.5)
     for (const y of [0.55, long * 0.5, long - 0.55]) { beam(half - 0.02, y, wall, y); beam(wall, y + 0.5, half - 0.02, y + 0.04, bar * 0.8) }
     if (b.arrow) {
-      beam((HEAD_WIDE * BAND) / 2 - 0.08, ay + 0.02, wall, ay + 0.02)
       const a = rad(318), r = ARCH - BAND / 2 + 0.06
       beam(ax + Math.cos(a) * r, ay + Math.sin(a) * r, -half * 0.55, -CAP * 0.75, bar * 0.8)
     }
   }
+  // Its cabinet's side, seen past the face's left edge (it is a box a metre or two deep, hung across the corner).
+  { const side = outline(-0.03).map((v, i) => (i % 2 ? v + 0.05 * B : v - 0.13 * B)); fill(side, mix('#23262b', '#0e1013', night)) }
   fill(outline(-0.03), rim)
   fill(outline(0.035), enamel)
   // By night the enamel takes the colour of its cyan tubes (and round each lit letter, of its red: the letter's own glow).
