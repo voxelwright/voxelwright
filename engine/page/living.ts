@@ -1531,10 +1531,12 @@ export function living(o: {
       const boostAsk = isDrive && (o.input.held('ShiftLeft') || o.input.held('ShiftRight') || !!t?.boost || (gp?.boost ?? 0) > 0.5)
       const rainWet = isDrive && o.fx ? Math.max(0, Math.min(1, o.fx.rain())) : 0
       // Said when it changes, and again four times a second: what a thing is told holds for a second only.
-      const now = `${Math.round(axes.go * 1000)},${Math.round(axes.turn * 1000)},${Math.round(axes.rise * 1000)},${boostAsk ? 1 : 0},${Math.round(rainWet * 10)}`
+      // Rain wetness is owned by the core's `bodies_set_env` (`rain_intensity`) for every vehicle (#307), so
+      // `tell` no longer duplicates wetness per rider.
+      const now = `${Math.round(axes.go * 1000)},${Math.round(axes.turn * 1000)},${Math.round(axes.rise * 1000)},${boostAsk ? 1 : 0}`
       since += dt
       if (now !== said || asked || (since > 0.25 && (axes.go !== 0 || axes.turn !== 0 || axes.rise !== 0 || boostAsk))) {
-        tell(riding, axes.go, axes.turn, axes.rise, asked, isDrive ? boostAsk : undefined, isDrive ? rainWet : undefined)
+        tell(riding, axes.go, axes.turn, axes.rise, asked, isDrive ? boostAsk : undefined)
         said = now
         since = 0
       }
