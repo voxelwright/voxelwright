@@ -1,4 +1,4 @@
-// A kept car's outside look, cleaned (#39): the bench's cars of 2.5 cm (the grey saloon, the SUV, the blue saloon) came
+// A kept car's outside look, cleaned (#39): the bench's cars of 2.5 cm (the Marconi 3, the Richter K3, the blue saloon) came
 // out with their thin roofs and pillars open to rays, cells floating loose beside them, and single cells standing proud
 // of a hood or a roof like the nubs of a 3D print. `cleanShell` takes those off before sf/cars.mjs makes the look
 // coarser (page/car-sculpt.ts `coarser`, which keeps the shell) and packs it, in four passes over a copy:
@@ -75,7 +75,7 @@ export function paintOf(kinds) {
   const top = [...n.entries()].sort((a, b) => b[1] - a[1])[0]?.[0]
   if (top === undefined) return () => false
   const c = colourOf(top)
-  // A grey-bodied vehicle (e.g. grey SUV) is grey body steel (col 1..14) and muted slate-grey sky-reflection steel
+  // A grey-bodied vehicle (e.g. Richter K3) is grey body steel (col 1..14) and muted slate-grey sky-reflection steel
   // tones (tone 7..9, saturation <= 0.30); only black steel (col 15) is not its paint. The SUV's photographed dark grey
   // puts its shaded doors, fenders and bumpers at col 14, the same as its underbody: left out, they stayed black
   // blotches on a white SUV. Its black trim (grille slats, intakes, arch liners) is roofing and plaster.
@@ -363,12 +363,12 @@ export function polishHatch(kinds, size) {
 }
 
 /**
- * Polishes a bench-imported shelf car's outside look (`saloon`, the Model 3; `suv`, the X3) in place. Its seams, door
+ * Polishes a bench-imported shelf car's outside look (`saloon`, the Marconi 3; `suv`, the Richter K3) in place. Its seams, door
  * handles, lamps, badges, grilles, chrome strips and trim keep the colours its source photos gave them: they are what
  * make the car that car, and an earlier pass that recoloured them with the paint lost them all. Its paint is near one
  * tone, with the studio's light taken out of it. What changes:
  *   1. The vertical slab the bench extruded down both front doors under the wing mirrors is cut back to the door
- *      beside it (and the X3's one-cell lump mid-door), keeping the mirrors.
+ *      beside it (and the Richter K3's one-cell lump mid-door), keeping the mirrors.
  *   2. A paint cell that nothing round it on the skin resembles (no neighbour of its kind, nor of paint within one step
  *      of its light) is a speck of the scan, and takes the paint most of its neighbours are. Lines, however thin, have
  *      neighbours of their kind, so seams and creases stay.
@@ -376,7 +376,7 @@ export function polishHatch(kinds, size) {
  *      tone (a vivid red, a dark grey), thin shade (seams, shut lines) stays a step darker, chrome and trim as they were.
  *   4. Headlamp cells tinted by the body or the sky reflected in the photographed lens are drawn neutral at the same
  *      light, so a white or silver car's headlamps are not pink. Tail lamps keep their red.
- *   5. The skin is made the same on both sides (the left copied across the middle; the X3's rear wiper is its own),
+ *   5. The skin is made the same on both sides (the left copied across the middle; the Richter K3's rear wiper is its own),
  *      single cells standing proud are taken off, one-cell dents filled, and edge leaks sealed.
  * `paint(k)` says which kinds are the body's paint (sf/cars.mjs `paintOf`); without it, steel is.
  */
@@ -484,7 +484,7 @@ export function polishShelfCar(id, kinds, size, paint = (k) => material(k) === 1
     }
   }
 
-  // On BMW, smooth the small 1-cell mid-door vertical scan lump (x=88..94, y=12..34 where z=5 bulged proud of z=6).
+  // On the Richter K3, smooth the small 1-cell mid-door vertical scan lump (x=88..94, y=12..34 where z=5 bulged proud of z=6).
   if (id === 'suv') {
     for (let y = 12; y <= 34; y++) {
       const [lA, rA] = spanAt(86, y)
@@ -576,7 +576,7 @@ export function polishShelfCar(id, kinds, size, paint = (k) => material(k) === 1
       for (const j of blot) { out[j] = most; specks++ }
     }
   }
-  // A bar of paint one cell high across a window (glass above it and below), which the scan drew through the Model 3's
+  // A bar of paint one cell high across a window (glass above it and below), which the scan drew through the Marconi 3's
   // side windows, is glass.
   for (let y = 1; y < h - 1; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
     const i = idxOf(x, y, z), k = out[i]
@@ -588,7 +588,7 @@ export function polishShelfCar(id, kinds, size, paint = (k) => material(k) === 1
   // ── 3. The photo's light, evened out ──
   // The paint's main tone, the highlight bands a step or two lighter and the shade a step darker are the studio's light
   // baked into it, in bands across the boot, bonnet and doors: they become one tone, lighter than the main one (on the
-  // Model 3 a step, the vivid red the reference photos show; on the X3 three steps of grey, its photos' mid-dark grey,
+  // Marconi 3 a step, the vivid red the reference photos show; on the Richter K3 three steps of grey, its photos' mid-dark grey,
   // where its main grey drew it as dark as a black car). The shade stays darker where it is thin (a seam, a shut line,
   // the line under the boot lip) and goes with the rest where it lies three cells deep or more every way along the skin
   // (the ground's reflection low on the doors). Paler and darker paint (chrome, a bright crease, black trim) keep theirs. The paint's colour two
@@ -630,11 +630,26 @@ export function polishShelfCar(id, kinds, size, paint = (k) => material(k) === 1
         if (!shade(out[i])) continue
         for (let b = -1; b <= 1 && !broad[i]; b++) for (let c = -1; c <= 1; c++) for (let a = -1; a <= 1; a++) if (core[idxOf(x + a, y + b, z + c)]) broad[i] = 1
       }
+      // On a grey car, a thin vertical shut line on the flank can lie inside a lighter studio-reflection band
+      // (darker than the flank two cells fore and aft, yet lighter than `ownStep`); keep it as thin shade so
+      // evening the reflection band does not erase the seam.
+      const seam = grey ? new Uint8Array(out.length) : null
+      if (seam) {
+        const flank = (x, y) => { for (let z = 0; z < d / 2; z++) { const i = idxOf(x, y, z); if (out[i]) return [i, z] } return [-1, -1] }
+        for (let y = 1; y < h - 1; y++) for (let x = 2; x < w - 2; x++) {
+          const [i, z] = flank(x, y), [il, zl] = flank(x - 2, y), [ir, zr] = flank(x + 2, y)
+          if (i < 0 || il < 0 || ir < 0 || Math.abs(z - zl) > 2 || Math.abs(z - zr) > 2) continue
+          const k = out[i], l = out[il], r = out[ir]
+          if (!paint(k) || lightOf(k) < 4) continue
+          if (lightOf(k) > lightOf(l) && lightOf(k) > lightOf(r)) seam[i] = 1
+        }
+      }
       for (let i = 0; i < out.length; i++) {
         const k = out[i], c = colourOf(k)
         if (!k || !paint(k)) continue
         if (grey) {
           const step = c - 1
+          if (seam[i] && !broad[i] && c >= 1 && c <= 15 && step <= ownStep) { set(i, material(k) | ((ownStep - 1) << 8)); continue }
           if (c < 1 || c > 15 || step < ownStep - 3 || step > ownStep) continue
           set(i, material(k) | ((step === ownStep && !broad[i] ? ownStep - 1 : ownStep - 2) << 8))
         } else {
@@ -652,7 +667,7 @@ export function polishShelfCar(id, kinds, size, paint = (k) => material(k) === 1
   const open = (x, y, z) => !inBounds(x, y, z) || air4[idxOf(x, y, z)]
   // Headlamps: a smoked housing with a bright edge along its top and its brightest cells (the projector, the LED rings)
   // bright; the body's colour and the sky seen in the photographed lens are not kept (amber stays amber).
-  // The housing as the reference photos have it: the Model 3's smoked dark, the X3's clear lens over chrome.
+  // The housing as the reference photos have it: the Marconi 3's smoked dark, the Richter K3's clear lens over chrome.
   let lampsNeutral = 0
   const amber = (c) => c >= 16 && Math.floor((c - 16) / 10) >= 2 && Math.floor((c - 16) / 10) <= 4
   const housing = id === 'saloon' ? 12 : 4
@@ -686,8 +701,8 @@ export function polishShelfCar(id, kinds, size, paint = (k) => material(k) === 1
     const i = idxOf(x, y, z), k = out[i]
     if (!k || material(k) !== LAMP || amber(colourOf(k))) continue
     // Its top edge: the highest lamp cell across the car at its place (a sloped lamp is a stair, and every step's top
-    // is not its edge). The Model 3's is a silver line over its smoked lens (grey, not white, so its steps do not
-    // glare); the X3's clear lens has a dark rim all round it, so it reads as a lamp on a white car as on a grey one.
+    // is not its edge). The Marconi 3's is a silver line over its smoked lens (grey, not white, so its steps do not
+    // glare); the Richter K3's clear lens has a dark rim all round it, so it reads as a lamp on a white car as on a grey one.
     const top = y === lampTop[z]
     let rimmed = false
     if (id === 'suv') for (const [b, c] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
@@ -701,7 +716,7 @@ export function polishShelfCar(id, kinds, size, paint = (k) => material(k) === 1
   // Tail lamps: their reds a tone brighter and all of one hue, a bright red rim where the lamp meets the body (the
   // reference photos' red outline round a smoked middle, lighter than a red car's paint), so they read as lamps.
   // A lamp cell with no more than one other lamp round it, at the back, is a fleck of the scan (red specks round the
-  // X3's rear window): it takes what is round it.
+  // Richter K3's rear window): it takes what is round it.
   for (let y = 1; y < h - 1; y++) for (let z = 1; z < d - 1; z++) for (let x = 1; x < Math.floor(w * 0.3); x++) {
     const i = idxOf(x, y, z), k = out[i]
     if (!k || material(k) !== LAMP) continue
@@ -729,24 +744,31 @@ export function polishShelfCar(id, kinds, size, paint = (k) => material(k) === 1
       const tone = (c - 16) % 10, bright = tone >= 7 ? Math.min(5, tone - 4) : tone >= 5 ? tone - 1 : tone
       out[i] = LAMP | ((16 + (rim ? 3 : bright)) << 8)
     } else if (rim && lightOf(k) >= 6) out[i] = LAMP | ((16 + 3) << 8)
-    // Its smoked middle: the Model 3's dark red (its red rim round smoked glass, so the lamp reads on a red car), the
-    // X3's red glass; both glow red as tail and brake lights. Only its palest cells, the reversing light, stay white.
+    // Its smoked middle: the Marconi 3's dark red (its red rim round smoked glass, so the lamp reads on a red car), the
+    // Richter K3's red glass; both glow red as tail and brake lights. Only its palest cells, the reversing light, stay white.
     else if (lightOf(k) >= 3) out[i] = LAMP | ((id === 'saloon' ? 16 + 6 : 16 + 9) << 8)
   }
-  // Glass: tinted as the cars' is, dark from outside, the windscreen and rear window least and the roof black.
+  // Glass: tinted uniformly per pane by smooth outward air normal (R = 3) so sloped windscreens and rear windows
+  // never alternate light front-open cells with pitch-black top-open cells on every voxel row.
   let panes = 0
+  const Rg = 3
   for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
     const i = idxOf(x, y, z)
     if (material(out[i]) !== GLASS) continue
-    const front = open(x + 1, y, z), back = open(x - 1, y, z), side = open(x, y, z + 1) || open(x, y, z - 1), up = open(x, y + 1, z)
-    const step = front ? 10 : back ? 11 : side ? 12 : up ? 14 : 12
+    let nx = 0, ny = 0, nz = 0
+    for (let b = -Rg; b <= Rg; b++) for (let c = -Rg; c <= Rg; c++) for (let a = -Rg; a <= Rg; a++) {
+      if (open(x + a, y + b, z + c)) { nx += a; ny += b; nz += c }
+    }
+    const l = Math.hypot(nx, ny, nz) || 1
+    nx /= l; ny /= l; nz /= l
+    const step = Math.abs(nz) > 0.45 ? 12 : nx > 0.20 ? 10 : nx < -0.18 ? 11 : ny > 0.75 ? 14 : 12
     out[i] = GLASS | ((1 + step) << 8)
     panes++
   }
   // On the grey car, the palest steel where its chrome is (the window line beside the glass, the sill strip and lower
-  // bumper, the front) is drawn as chrome, which no repaint takes, so a white or navy X3 keeps it. Other pale steel is
+  // bumper, the front) is drawn as chrome, which no repaint takes, so a white or navy Richter K3 keeps it. Other pale steel is
   // the sky's light on its panels (glints on the bonnet, bands across the doors and tailgate), and goes into the paint:
-  // on a white or beige X3 it read as dirt.
+  // on a white or beige Richter K3 it read as dirt.
   const n4 = new Map()
   for (const k of out) if (k && paint(k)) n4.set(k, (n4.get(k) ?? 0) + 1)
   const own4 = [...n4].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]?.[0] ?? 0, greyCar = colourOf(own4) >= 1 && colourOf(own4) <= 15
@@ -765,7 +787,7 @@ export function polishShelfCar(id, kinds, size, paint = (k) => material(k) === 1
       else if (lightOf(k) <= 9) { out[i] = own4; chrome++ }
     }
   }
-  // The Model 3's side windows: a ledge of paint the scan drew across them a third of the way up (glass under it, the
+  // The Marconi 3's side windows: a ledge of paint the scan drew across them a third of the way up (glass under it, the
   // pane a few cells in beside it), which read as a red bar through the windows, is glass, as its photos have it.
   if (id === 'saloon') {
     const ledge = []
@@ -779,7 +801,7 @@ export function polishShelfCar(id, kinds, size, paint = (k) => material(k) === 1
     }
     for (const i of ledge) { out[i] = out[i - w * d]; panes++ }
   }
-  // Wing mirrors: their caps the body's colour, as both cars' photos have them (the X3's scanned black, which stayed
+  // Wing mirrors: their caps the body's colour, as both cars' photos have them (the Richter K3's scanned black, which stayed
   // black on a white car). A mirror is what stands out past the door below it, beside where the slab was cut.
   let mirrors = 0
   if (slabX0 >= 0) {
@@ -791,7 +813,7 @@ export function polishShelfCar(id, kinds, size, paint = (k) => material(k) === 1
       mirrors++
     }
   }
-  // The X3's kidneys: black slats in a chrome frame, the paint between the two, as the photos have them.
+  // The Richter K3's twin grille: black slats in a chrome frame, the paint between the two, as the photos have them.
   let grille = 0
   if (id === 'suv') {
     const frontAt = (y, z) => { for (let x = w - 1; x >= w * 0.8; x--) if (out[idxOf(x, y, z)]) return x; return -1 }
@@ -845,7 +867,7 @@ export function polishShelfCar(id, kinds, size, paint = (k) => material(k) === 1
     }
   }
 
-  // ── 5. Mirror-symmetrize exterior shell cleanly across its true centerline (preserving BMW rear wiper) ──
+  // ── 5. Mirror-symmetrize exterior shell cleanly across its true centerline (preserving Richter K3 rear wiper) ──
   // Copy the cleaner side (left half z <= zc -> right half z > zc, since left side has cleaner continuous fender/A-pillar
   // geometry) across the exterior while keeping any asymmetric rear-glass wiper untouched.
   let symmetrized = 0
@@ -872,7 +894,7 @@ export function polishShelfCar(id, kinds, size, paint = (k) => material(k) === 1
   for (let y = 6; y < h - 1; y++) {
     for (let z = 1; z < d - 1; z++) {
       for (let x = 1; x < w - 1; x++) {
-        // Leave wing mirror caps & BMW roof rails/antenna untouched.
+        // Leave wing mirror caps & Richter K3 roof rails/antenna untouched.
         if (id === 'saloon' && x >= 115 && x <= 127 && y >= 37 && y <= 45) continue
         if (id === 'suv' && ((x >= 111 && x <= 122 && y >= 46 && y <= 56) || y >= 62)) continue
         if (isSuvRearWiper(x, y, z)) continue
@@ -996,6 +1018,13 @@ export function clipInteriorToShell(interior, shell, deep = 2) {
   }
   return { kinds: out, clipped }
 }
+
+/**
+ * How much lower and narrower the kept shelf cars stand than the bench made them (`squash`): the saloon is 1.44 m tall
+ * for its 4.69 m and came 1.50 m; the SUV is 1.68 m tall and 1.89 m wide (without its mirrors) for its 4.71 m and came
+ * 1.78 m and 1.93 m. (The saloon's width was right, once the slab the bench left under its mirrors was cut.)
+ */
+export const SHELF_SCALE = { saloon: [0.96, 1], suv: [0.945, 0.98] }
 
 /**
  * A look's cells brought to another height and width, its length kept: about `ground` (the row its wheels stand on,

@@ -22,7 +22,7 @@ import { carveWheelWells } from '../page/wheels.ts'
 import { KEPT } from '../rules/kept.mjs'
 import { buildRobotaxiModel, ROBOTAXI_SERVICES } from '../page/robotaxi.ts'
 import { read } from '../make/cells.mjs'
-import { cleanShell, fillPockets, groundClear, lightOf, paintOf, polishShelfCar, standingOut } from '../sf/sculpt-cars.mjs'
+import { cleanShell, fillPockets, groundClear, lightOf, paintOf, polishShelfCar, SHELF_SCALE, squash, standingOut } from '../sf/sculpt-cars.mjs'
 import { readPng } from '../sf/detail.mjs'
 import { here } from './kit.mjs'
 
@@ -97,6 +97,31 @@ console.log('cleanShell: what it takes off and seals, and what it leaves')
     const now = coarser(whole, size, by), was = old(whole, by)
     check(shut(now.kinds, now.size) > 0 && leaksOf(now.kinds, now.size).length === 0, `by ${by}: shut (${shut(now.kinds, now.size)} cells of air inside), no leaks; the rule it replaced left ${shut(was.kinds, was.size)} shut`)
   }
+}
+
+// ── polishShelfCar: grey-car shut lines inside lighter reflection bands stay dark ──
+console.log('polishShelfCar: grey-car shut lines stay through highlight bands')
+{
+  const size = [140, 50, 70], [w, h, d] = size, cells = new Uint16Array(w * h * d), i = (x, y, z) => x + w * (z + d * y)
+  const grey = (step) => STEEL | ((1 + step) << 8)
+  // Box shell with dominant dark grey L13 paint, a mid-grey flank (L12) with a vertical shut line at x=84,
+  // and a studio-reflection band across y=22..25 (L8..L11) where the shut line sits at L9..L12.
+  for (let y = 4; y <= 44; y++) for (let z = 6; z <= 63; z++) for (let x = 6; x <= 133; x++) {
+    if (x === 6 || x === 133 || z === 6 || z === 63 || y === 4 || y === 44) cells[i(x, y, z)] = grey(13)
+  }
+  for (let y = 16; y <= 33; y++) for (let x = 60; x <= 120; x++) {
+    const band = y <= 21 ? 12 : y <= 23 ? 8 : y <= 25 ? 11 : 12
+    const step = x === 84 ? band + 1 : band
+    cells[i(x, y, 6)] = grey(step)
+    cells[i(x, y, 63)] = grey(step)
+  }
+  const paint = paintOf(cells), out = polishShelfCar('suv', cells, size, paint).kinds
+  let kept = 0
+  for (let y = 16; y <= 33; y++) {
+    const k = out[i(84, y, 6)], l = out[i(82, y, 6)], r = out[i(86, y, 6)]
+    if (k && l && r && lightOf(k) > lightOf(l) && lightOf(k) > lightOf(r)) kept++
+  }
+  check(kept === 18, `grey-car shut line kept through dark and reflection bands (${kept}/18 rows)`)
 }
 
 // ── The hand-written car ──
@@ -189,7 +214,7 @@ console.log('the SF library: repainted cleanly, shut at every coarseness')
       const said = looks.map(({ l, kinds }) => `${l.per}: ${shut(kinds, l.size)} shut, ${leaksOf(kinds, l.size).length} leaks`)
       check(looks.every(({ l, kinds }) => shut(kinds, l.size) > 0 && leaksOf(kinds, l.size).length === 0), `${car.name}, its outside at each coarseness (${said.join('; ')})`)
       if (entry.id === 'saloon' || entry.id === 'suv') {
-        // The kept Tesla and BMW, polished in place (sf/sculpt-cars.mjs `polishShelfCar`).
+        // The kept Marconi 3 and Richter K3, polished in place (sf/sculpt-cars.mjs `polishShelfCar`).
         // 1. The paint is more than one kind: its thin shade (seams, shut lines), chrome and pale badges stay apart from
         //    it. The polish that made it one kind took them with it, and the owner sent it back.
         const paintKinds = first.palette.filter((k, j) => k && first.roles?.[j] === 'paint')
@@ -259,16 +284,20 @@ console.log('the SF library: repainted cleanly, shut at every coarseness')
           // sheet's light left in the paint, which the picture's own map calls paint, so the scan's trim is not a list
           // of what the picture must draw (test/car-detail.mjs holds the picture to its lamps, badges and windows).
           const atlas = car.detail ? readPng(Buffer.from(car.detail.png, 'base64')) : null
+          // Without a detail atlas (hosts with the shelf .json but no .sheet.png/.materials.png), `kinds` is the shipped
+          // look after `squash(SHELF_SCALE[entry.id])`; squash `scanned` by the same factor so cells align 1:1.
+          const [tall, wide] = SHELF_SCALE[entry.id]
+          const ref = atlas ? scanned : squash(scanned, record.size, tall, wide, 0, d / 2)
           const own = atlas ? polishShelfCar(entry.id, scanned, record.size, scannedPaint).kinds : kinds, air = outsideAir(own, first.size)
           // How much the picture draws over a cell seen from a side ('left', 'right'), from above ('top') or an end: the most of its texels' alpha.
           const SLOT = { right: [0, 0], left: [0, 328], top: [0, 656], front: [1032, 0], rear: [1032, 328] }
           const drawn = (view, u, v) => { let most = 0; for (let b = 0; b < 4; b++) for (let a = 0; a < 4; a++) most = Math.max(most, atlas.data[((SLOT[view][1] + v * 4 + b) * atlas.width + SLOT[view][0] + u * 4 + a) * 4 + 3]); return most }
-          const paintHue = (() => { const k = scanned.find((q) => q && scannedPaint(q) && ((q >> 8) & 255) >= 16); return k ? Math.floor((((k >> 8) & 255) - 16) / 10) : -1 })()
+          const paintHue = (() => { const k = ref.find((q) => q && scannedPaint(q) && ((q >> 8) & 255) >= 16); return k ? Math.floor((((k >> 8) & 255) - 16) / 10) : -1 })()
           const twoOff = (k) => { const c = (k >> 8) & 255; if (paintHue < 0 || c < 16) return false; const d = Math.abs(Math.floor((c - 16) / 10) - paintHue) % 24; return Math.min(d, 24 - d) === 2 }
           let skin = 0, same = 0
           for (let y = 1; y < h - 1; y++) for (let z = 1; z < Math.floor(d / 2) - 2; z++) for (let x = 1; x < w - 1; x++) {
             if (x >= w * 0.55 && x <= w * 0.75 && y < h * 0.75) continue
-            const i = x + w * (z + d * y), k = own[i], was = scanned[i]
+            const i = x + w * (z + d * y), k = own[i], was = ref[i]
             if (!k || !was || scannedPaint(was) || twoOff(was) || (was & 15) === 15 || (was & 15) === 11 || (entry.id === 'suv' && x >= w * 0.9)) continue
             if (!(air[i - 1] || air[i + 1] || air[i - w] || air[i + w] || air[i - w * d] || air[i + w * d])) continue
             skin++
@@ -295,10 +324,10 @@ console.log('the SF library: repainted cleanly, shut at every coarseness')
             }
             return n
           }
-          const had = seams(scanned), has = atlas ? seamsDrawn() : seams(own)
+          const had = seams(ref), has = atlas ? seamsDrawn() : seams(own)
           if (had >= 10) check(has >= had * 0.75, `${entry.id}: its shut lines are kept${atlas ? ' in its picture' : ''} (${has} of the scan's ${had} >= 75%)`)
         }
-        // 4. Clean L/R exterior symmetry (< 0.5% asymmetric exterior cells, allowing BMW's real rear-glass wiper).
+        // 4. Clean L/R exterior symmetry (< 0.5% asymmetric exterior cells, allowing Richter K3's real rear-glass wiper).
         let sumMid = 0, midCount = 0
         for (let x = Math.floor(w * 0.32); x <= Math.floor(w * 0.58); x++) {
           for (let y = Math.floor(h * 0.25); y <= Math.floor(h * 0.50); y++) {

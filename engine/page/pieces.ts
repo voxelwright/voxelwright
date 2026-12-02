@@ -225,15 +225,18 @@ fn street(back: vec3f, open: f32) -> vec3f { return streetEnv(back, open, 0.055)
 // a hard small spot in the coat. At a glance the coat mirrors no more than about a third (#255): the chase camera sees the
 // roof nearly along it, where Schlick's whole mirror of a blue sky turned a red roof lilac; and what it mirrors there is
 // the sky's light more than its blue, so the paint under it keeps its own colour, as a red car's roof does in a photograph.
-fn clearCoat(col: vec3f, albedo: vec3f, n: vec3f, rd: vec3f, direct: f32, open: f32) -> vec3f {
+fn clearCoat(col: vec3f, albedo: vec3f, n: vec3f, rd: vec3f, direct: f32, open: f32, nSpread: f32) -> vec3f {
   let f = 0.04 + 0.35 * pow(1.0 - clamp(dot(-rd, n), 0.0, 1.0), 5.0);
   let back = reflect(rd, n);
   let env = street(back, open);
   let mirrored = mix(env, vec3f(dot(env, vec3f(0.2126, 0.7152, 0.0722))), 0.8);
   let toSun = max(dot(back, u.sun), 0.0);
   let sunScale = g.lightSun.rgb * mix(0.25, 1.25, g.day);
-  let sheen = sunScale * (pow(toSun, 22.0) * direct * 0.35 * mix(vec3f(1.0), albedo, 0.55));
-  let coat = sunScale * (pow(toSun, 150.0) * direct * 1.8);
+  // Specular anti-aliasing on high-curvature edges (A-pillars, mirror rims, fender creases) so sharp clearcoat
+  // sun glints stay glossy on broad panels without aliasing into harsh white stair-step sparkles.
+  let specAA = 1.0 / (1.0 + nSpread * nSpread * 16.0);
+  let sheen = sunScale * (pow(toSun, 22.0) * direct * 0.35 * mix(vec3f(1.0), albedo, 0.55) * (0.35 + 0.65 * specAA));
+  let coat = sunScale * (pow(toSun, 150.0) * direct * 1.8 * specAA);
   return col * (1.0 - f) + mirrored * f * mix(0.7, 1.0, open) + sheen + coat;
 }
 // The colour of a smooth car's paint: as made, with a flake in it a fine cell across, not the town's blotches of wear.
@@ -396,16 +399,30 @@ fn paneBand(in: Out, dx: vec3f, dy: vec3f) -> f32 {
   // Its detail over its cells' own colour, and how far the picture has a lamp here.
   var lens = 0.0;
   var glazed = 0.0;
+  var detailCover = 0.0;
   let pictured = u.detail >= 64.0 && in.hasSmooth != 0u;
   if (pictured) {
     let dt = detailAt(in.tex, in.own, texDx, texDy);
     albedo = mix(albedo, dt.colour.rgb, dt.colour.a);
+    detailCover = dt.colour.a;
     lens = smoothstep(0.25, 0.6, dt.lamp) * dt.colour.a;
     glazed = smoothstep(0.25, 0.6, dt.pane) * dt.colour.a;
   }
   let lamp = stuff == 15u || lens > 0.5;
   let n = select(in.facing, litBy(in, rd), soft);
+  let nSpread = max(length(dpdx(n)), length(dpdy(n)));
   var rough = m.rough;
+  // Non-paint detail-atlas trim (black rubber A-pillar seals, frit borders, matte grilles, mirror stalks, lamp rims)
+  // over a glossy steel paint cell is matte trim, not low-roughness metal: raising roughness prevents grazing
+  // Fresnel white halos and GGX spikes from crusting black trim edges.
+  if (pictured && polished) { rough = mix(rough, 0.78, detailCover * (1.0 - glazed)); }
+  // Geometric specular anti-aliasing: broaden microfacet roughness across high-curvature smooth edges so GGX
+  // specular stays silky on curved A-pillars, mirror housings, and fender ridges instead of sparkling white.
+  if (soft) { rough = min(1.0, sqrt(rough * rough + min(nSpread * nSpread * 1.4, 0.36))); }
+  // From the driver's seat looking at grazing angles across the car's own hood, tame extreme Fresnel sky glare
+  // so dark hoods read as calm painted metal rather than a blinding silver foil strip along the windshield base.
+  let fromSeat = u.cell < 1.0 && eyeInsidePiece();
+  if (fromSeat && polished && !lining) { rough = max(rough, 0.56); }
   // On smooth car paint, lift shallow stair-step openness (0.78..1.0 along gentle hood/roof slopes) toward 1.0 so
   // individual 2.5 cm treads do not cast dark horizontal AO stripes, while keeping deep wheel wells & grilles shaded.
   let open = select(in.open, mix(0.38, 1.0, smoothstep(0.0, 0.78, (in.open - 0.38) / 0.62)), soft && polished);
@@ -488,7 +505,10 @@ fn paneBand(in: Out, dx: vec3f, dy: vec3f) -> f32 {
     if (pictured) { shine *= lens * smoothstep(0.02, 0.22, dot(albedo, vec3f(0.3, 0.6, 0.1))) * select(1.0, select(0.22, 0.42, shine.r > 5.0), shine.g < shine.r * 0.2); }
     col += shine;
   }
-  if (polished && !lining) { col = mix(col, select(carPaint(col, in.facing, rd, direct), clearCoat(col, albedo, n, rd, direct, open), soft), coat); }
+  // Non-paint detail-atlas features (matte rubber A-pillar seals, frit borders, dark grilles, mirror stalks, lamp rims)
+  // have detailCover > 0 over a painted cell and must not receive glossy clearcoat glare.
+  let paintCoat = coat * (1.0 - detailCover * 0.90) * select(1.0, 0.18, fromSeat);
+  if (polished && !lining && paintCoat > 0.001) { col = mix(col, select(carPaint(col, in.facing, rd, direct), clearCoat(col, albedo, n, rd, direct, open, nSpread), soft), paintCoat); }
   // A pane the picture draws on a cell that is not glass: dark, and mirroring the street as the glass beside it does.
   if (glazed > 0.0) {
     let pn = litBy(in, rd);
@@ -531,7 +551,9 @@ fn pane(in: Out) -> bool {
   let towards = dot(in.facing, in.seen) < 0.0;
   if (u.cell >= 1.0) { return towards; }
   if (eyeInsidePiece()) { return (u.smoothOn == 0.0 || in.inner != 0u) && towards; }
-  return in.hasSmooth != 0u || (towards && dot(in.n, in.at - vec3f(u.midX, u.midY, u.midZ)) > 0.0);
+  // On a smooth fine piece seen from outside, only smooth outer skin faces are panes (never raw inner stair back-faces).
+  if (u.smoothOn > 0.0) { return in.hasSmooth != 0u; }
+  return (u.smoothOn == 0.0 || in.inner == 0u) && towards && dot(in.n, in.at - vec3f(u.midX, u.midY, u.midZ)) > 0.0;
 }
 // Only the pane nearest the eye is drawn at a pixel (#255): its depth is laid first, and the tint and the glint are
 // drawn only where a face is at it. A curved pane of finer cells is a stair that is jagged across it too, and the

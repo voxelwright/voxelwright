@@ -279,7 +279,7 @@ try {
     check(!bad.length, `turned to face south, north, east and west: the body, its feet and its look turn together and the placing lays it as turned${bad.length ? `: ${bad.join('; ')}` : ''}`)
     // The two cars of the bench, if they are on this machine (they are not in the repo).
     const bench = join(homedir(), '.village', 'engine', 'fast-voxels'), shelf = join(dir, 'bench-shelf')
-    const cars = [['library/bmw_x3.json', 'out/world/x3_twin.json'], ['library/tesla_model_3.json', 'out/cars/tesla3/twin.json']]
+    const cars = [['library/richter_k3.json', 'out/world/k3_twin.json'], ['library/marconi_3.json', 'out/cars/marconi3/twin.json']]
     if (cars.every(([f, t]) => existsSync(join(bench, f)) && existsSync(join(bench, t)))) {
       const got = []
       for (const [f, t] of cars) got.push(await importTo(join(bench, f), { twin: join(bench, t), shelf }))

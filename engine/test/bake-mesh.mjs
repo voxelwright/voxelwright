@@ -23,7 +23,7 @@ import { bakeGlbToCar, readGlb } from '../sf/bake-mesh.mjs'
 import { DETAIL_SIZE, readPng, writePng } from '../sf/detail.mjs'
 
 /** Packs a triangle mesh + PNG baseColor + PNG metallicRoughness + 90° X node rotation into a valid GLB v2 buffer. */
-function makeSyntheticCarGlb() {
+function makeSyntheticCarGlb({ darkCharcoal = false, withBadge = false } = {}) {
   // Build a simple car-shaped watertight box-and-greenhouse mesh in Blender Z-up coordinates (rotated +90° around X
   // by the glTF node transform so glTF Y-up puts +Y up, +X front, Z across!).
   // Car body in glTF Y-up: x in [-2.3, 2.3], y in [0.0, 1.44], z in [-0.92, 0.92].
@@ -41,19 +41,13 @@ function makeSyntheticCarGlb() {
     uvs.push(u, v)
     return vi
   }
-  // Atlas UV regions in a 256x256 texture:
-  //   paint:  u in [0.02..0.22], v in [0.02..0.45] -> bright red paint (r=180,g=10,b=42), rough=34, metal=105
-  //   glass:  u in [0.27..0.47], v in [0.02..0.45] -> neutral glossy glass (r=188,g=188,b=186), rough=45, metal=50
-  //           (with a dark painted-on fake steering wheel ring inside the glass UV patch!)
-  //   tyre:   u in [0.52..0.72], v in [0.02..0.45] -> dark matte rubber (r=36,g=36,b=36), rough=170, metal=30
-  //   hlamp:  u in [0.77..0.97], v in [0.02..0.45] -> cool headlamp (r=180,g=190,b=210), rough=65, metal=60
-  //   tlamp:  u in [0.02..0.22], v in [0.52..0.95] -> rear tail lamp with white reverse bar (r=160,g=160,b=160), rough=40, metal=55
   const UV = {
     paint: [0.05, 0.05, 0.20, 0.40],
     glass: [0.29, 0.05, 0.45, 0.40],
     tyre: [0.55, 0.05, 0.70, 0.40],
     hlamp: [0.80, 0.05, 0.95, 0.40],
     tlamp: [0.05, 0.55, 0.20, 0.90],
+    badge: [0.55, 0.55, 0.70, 0.90],
   }
   const addQuad = (a, b, c, d, region) => {
     const [u0, v0, u1, v1] = UV[region]
@@ -76,7 +70,8 @@ function makeSyntheticCarGlb() {
   // Lower chassis body
   addBox(-2.3, 2.3, 0.20, 0.86, -0.90, 0.90, 'paint')
   // Sloped greenhouse trapezoid (glass on windscreen, rear glass, side windows; paint on roof rails)
-  const gx0 = -1.55, gx1 = 1.15, tx0 = -0.95, tx1 = 0.35, gy0 = 0.84, gy1 = 1.44, gz0 = -0.78, gz1 = 0.78, tz0 = -0.64, tz1 = 0.64
+  const gx0 = darkCharcoal ? -2.08 : -1.55, gx1 = 1.15, tx0 = darkCharcoal ? -1.65 : -0.95, tx1 = 0.35
+  const gy0 = 0.84, gy1 = 1.44, gz0 = -0.78, gz1 = 0.78, tz0 = -0.64, tz1 = 0.64
   addQuad([gx1, gy0, gz1], [gx1, gy0, gz0], [tx1, gy1, tz0], [tx1, gy1, tz1], 'glass') // +X sloped windscreen
   addQuad([gx0, gy0, gz0], [gx0, gy0, gz1], [tx0, gy1, tz1], [tx0, gy1, tz0], 'glass') // -X sloped rear glass
   addQuad([gx0, gy0, gz1], [gx1, gy0, gz1], [tx1, gy1, tz1], [tx0, gy1, tz1], 'glass') // +Z right window
@@ -93,6 +88,12 @@ function makeSyntheticCarGlb() {
     addBox(2.24, 2.33, 0.62, 0.80, lz - 0.16, lz + 0.16, 'hlamp')
     addBox(-2.33, -2.24, 0.66, 0.82, lz - 0.16, lz + 0.16, 'tlamp')
   }
+  if (withBadge) {
+    // Centered OEM badges on nose (+X), hood (+Y), and trunk (-X) to test Mode B badge erasure & fictional replacement.
+    addQuad([2.31, 0.66, 0.08], [2.31, 0.66, -0.08], [2.31, 0.78, -0.08], [2.31, 0.78, 0.08], 'badge')
+    addQuad([1.92, 0.87, 0.08], [2.10, 0.87, 0.08], [2.10, 0.87, -0.08], [1.92, 0.87, -0.08], 'badge')
+    addQuad([-2.31, 0.68, -0.08], [-2.31, 0.68, 0.08], [-2.31, 0.80, 0.08], [-2.31, 0.80, -0.08], 'badge')
+  }
 
   // Paint 256x256 baseColor and metallicRoughness PNGs.
   const TW = 256, TH = 256
@@ -107,12 +108,18 @@ function makeSyntheticCarGlb() {
       }
     }
   }
-  fillRect(0, 0, 1, 1, [180, 10, 42], 34, 105)
-  fillRect(0.25, 0.0, 0.50, 0.50, [188, 188, 186], 45, 50)
+  if (darkCharcoal) {
+    fillRect(0, 0, 1, 1, [60, 63, 71], 48, 9)
+    fillRect(0.25, 0.0, 0.50, 0.50, [41, 54, 54], 18, 2)
+  } else {
+    fillRect(0, 0, 1, 1, [180, 10, 42], 34, 105)
+    fillRect(0.25, 0.0, 0.50, 0.50, [188, 188, 186], 45, 50)
+  }
   // Paint a dark fake steering wheel blob inside the glass UV patch to verify `swallowInsideGlass` eliminates it!
   fillRect(0.35, 0.18, 0.40, 0.28, [22, 22, 24], 165, 30)
   fillRect(0.50, 0.0, 0.75, 0.50, [36, 36, 36], 170, 30)
   fillRect(0.75, 0.0, 1.00, 0.50, [180, 190, 210], 65, 60)
+  fillRect(0.50, 0.50, 0.75, 1.00, [16, 16, 20], 140, 40)
   fillRect(0.00, 0.50, 0.25, 1.00, [175, 175, 175], 40, 55)
 
   const basePng = writePng(TW, TH, baseRgba)
@@ -244,6 +251,39 @@ try {
   assert.ok(hitGlass && !hitOpaqueBeforeGlass, `forward sightline from eye (${ex},${ey},${ez}) must hit GLASS with zero opaque backing slats (hitGlass=${hitGlass}, hitOpaque=${hitOpaqueBeforeGlass})`)
   console.log('  ok   driver eye forward sightline clears sloped windscreen with zero opaque lining backing')
 
+  // 4b. Regression check: uniform sloped-windscreen glass tint (zero alternating dark roof-step Venetian-blind slats!)
+  const midZ = d >> 1
+  let wsGlass = 0, wsUniform = 0, wsBlackStripe = 0
+  for (let y = Math.floor(h * 0.55); y < h - 3; y++) {
+    for (let z = midZ - 4; z <= midZ + 4; z++) {
+      for (let x = Math.floor(w * 0.55); x < w - 4; x++) {
+        const k = outsideKinds[(y * d + z) * w + x]
+        if ((k & 15) !== 11) continue
+        wsGlass++
+        const ci = (k >> 8) & 255
+        if (ci === 11) wsUniform++
+        if (ci === 15) wsBlackStripe++
+      }
+    }
+  }
+  assert.ok(wsGlass >= 40 && wsBlackStripe === 0 && wsUniform >= wsGlass * 0.90, `sloped windscreen glass must be uniformly tinted with zero dark roof-step stripes (wsGlass=${wsGlass}, uniform=${wsUniform}, blackStripes=${wsBlackStripe})`)
+  // Regression check: zero uncolored bake.rs placeholder voxels (MAT_STEEL | (5 << 8) = 1420) left on mirror undersides or seams!
+  let placeholderLeft = 0
+  for (let i = 0; i < outsideKinds.length; i++) if (outsideKinds[i] === (12 | (5 << 8))) placeholderLeft++
+  assert.equal(placeholderLeft, 0, `zero uncolored bake.rs placeholder cells (1420) may survive rebase (found ${placeholderLeft})`)
+
+  // 4c. Regression check: per=8 interior cabin carries analytical smooth `surface` for steering wheel & display
+  const cabinLook = record.looks[1]
+  assert.ok(typeof cabinLook.surface === 'string' && cabinLook.surface.length > 50, 'cabin look[1] carries analytical smooth surface')
+  const decodedCabSurf = decodeSurface(cabinLook.surface)
+  assert.ok(decodedCabSurf && decodedCabSurf.length >= 1000, `cabin surface has smooth hero corners (${decodedCabSurf?.length / 2})`)
+  assert.equal(encodeSurface(decodedCabSurf), cabinLook.surface, 'cabin surface base64 round-trip is bit-exact')
+  const [cw, ch, cd] = cabinLook.size
+  const cabinKinds = unrun(cabinLook.runs, cabinLook.palette, cw * ch * cd)
+  const cabMeshed = wasmFacesWithSmooth(cabinKinds, cabinLook.size, 5, decodedCabSurf)
+  assert.ok(cabMeshed && cabMeshed.faces.length > 0 && cabMeshed.smooth.length === cabMeshed.faces.length * 2, 'cabin baked surface meshes cleanly in Wasm')
+  console.log(`  ok   uniform windscreen tint (${wsUniform}/${wsGlass}, 0 dark stripes) and cabin smooth surface (${decodedCabSurf.length / 2} corners)`)
+
   // 5. Detail atlas contract: alpha=0 on painted doors, crimson brake lamps, white repaint preservation
   assert.ok(record.detail?.png, 'detail atlas PNG attached')
   const atlas = readPng(Buffer.from(record.detail.png, 'base64'))
@@ -284,6 +324,65 @@ try {
   }
   assert.ok(paintChanged >= 1, 'at least one paint palette entry repainted')
   console.log(`  ok   detail atlas (door alpha=0 ${doorTransparent}/${doorPx}, crimson rear lamps ${rearCrimsonPx}/${rearLampPx}) and white repaint`)
+
+  // 6. Regression check: dark-charcoal low-metal SUV GLB classifies smoked windshield, side, and far-rear hatch glass
+  //    as GLASS (not opaque PAINT), and Mode B badge replacement erases source emblems / stamps Richter roundels (#262, #569).
+  const suvGlbPath = join(tmp, 'synth-dark-suv.glb')
+  writeFileSync(suvGlbPath, makeSyntheticCarGlb({ darkCharcoal: true, withBadge: true }))
+  const darkBaked = bakeGlbToCar({
+    glbPath: suvGlbPath,
+    id: 'suv',
+    name: 'Richter K3',
+    long: 120,
+    pad: 2,
+    fitTall: 1.44 / 4.6,
+    fitWide: 1.80 / 4.6,
+    cabin: 'suv',
+    panoramicRoof: false,
+    brand: 'richter',
+    badges: true,
+  })
+  const darkOutside = darkBaked.record.looks[0]
+  const [dw, dh, dd] = darkOutside.size
+  const darkKinds = unrun(darkOutside.runs, darkOutside.palette, dw * dh * dd)
+  let darkGlass = 0, rearHatchGlass = 0
+  for (let y = 0; y < dh; y++) for (let z = 0; z < dd; z++) for (let x = 0; x < dw; x++) {
+    if ((darkKinds[(y * dd + z) * dw + x] & 15) === 11) {
+      darkGlass++
+      if (x < dw * 0.20) rearHatchGlass++
+    }
+  }
+  assert.ok(darkGlass >= 250, `dark-charcoal low-metal GLB must classify smoked windows as GLASS (got ${darkGlass})`)
+  assert.ok(rearHatchGlass >= 30, `far-rear SUV hatch glass must classify as GLASS in top+rear views (got ${rearHatchGlass})`)
+  // Verify Richter crimson/cobalt badge pixels stamped onto front/rear/top slots vs erased with badges:false.
+  const darkAtlas = readPng(Buffer.from(darkBaked.record.detail.png, 'base64'))
+  const noBadgeBaked = bakeGlbToCar({
+    glbPath: suvGlbPath,
+    id: 'suv',
+    name: 'Richter K3',
+    long: 120,
+    pad: 2,
+    fitTall: 1.44 / 4.6,
+    fitWide: 1.80 / 4.6,
+    cabin: 'suv',
+    panoramicRoof: false,
+    brand: 'richter',
+    badges: false,
+  })
+  const noBadgeAtlas = readPng(Buffer.from(noBadgeBaked.record.detail.png, 'base64'))
+  let badgeRedBlue = 0, badgeDiff = 0
+  for (const [sx, sy, vw, vh] of [[1032, 0, dd * 4, dh * 4], [1032, 328, dd * 4, dh * 4], [0, 656, dw * 4, dd * 4]]) {
+    for (let py = 0; py < vh; py++) for (let px = 0; px < vw; px++) {
+      const o = ((sy + py) * darkAtlas.width + sx + px) * 4
+      if (darkAtlas.data[o + 3] > 180 && noBadgeAtlas.data[o + 3] < 40) {
+        badgeDiff++
+        const r = darkAtlas.data[o], g = darkAtlas.data[o + 1], b = darkAtlas.data[o + 2]
+        if ((r > 110 && r > g * 1.8) || (b > 110 && b > r * 1.4)) badgeRedBlue++
+      }
+    }
+  }
+  assert.ok(badgeDiff >= 150 && badgeRedBlue >= 40, `Mode B Richter badge must replace source emblem with crimson/cobalt roundel (diff=${badgeDiff}, redBlue=${badgeRedBlue})`)
+  console.log(`  ok   dark-charcoal Mode B glass (${darkGlass} cells, ${rearHatchGlass} rear hatch) and Richter badge stamping (${badgeDiff} px, ${badgeRedBlue} crimson/cobalt)`)
   console.log('bake-mesh: ok')
 } finally {
   rmSync(tmp, { recursive: true, force: true })

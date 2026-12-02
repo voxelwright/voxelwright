@@ -48,7 +48,7 @@ import { street as streetOf, type Street } from './street.ts'
 import { adoptRobotaxiModels, buildRobotaxiModel, ROBOTAXI_SERVICES, type RobotaxiModel } from './robotaxi.ts'
 import { createNeighborhood, type Neighborhood, type PlacesPayload } from './neighborhood.ts'
 import { NAMED } from './moves.ts'
-import { pieces, type Piece } from './pieces.ts'
+import { detailImage, pieces, type Piece } from './pieces.ts'
 import { under } from './under.ts'
 import { tracks } from './tracks.ts'
 import { rollsOnCarWheels, wheels, type WheelVehicle } from './wheels.ts'
@@ -95,6 +95,7 @@ import { hearing } from './sound/world.ts'
 import type { Patch } from './sound/patch.ts'
 import { buildTownMap, parseMap } from './nav-data.ts'
 import { createMapSystem, type MapSystem } from './minimap.ts'
+import { createCarPlay, type CarPlay } from './carplay.ts'
 import { createCarSummon } from './summon.ts'
 import { createRecorder, type Recorder } from './recorder.ts'
 import { createFrameClock, steerScale, stepFrameClock, type SteerState } from './steer.ts'
@@ -1060,6 +1061,7 @@ async function main() {
 
   const watchers = new Set<(gap: number) => void>()
   let mapSys: MapSystem | null = null
+  let carplay: CarPlay | null = null
   let feedback: FeedbackUi | null = null
   let realmUiRef: { readonly settingsOpen: boolean } | null = null
   let paused = false, saying = ''
@@ -1343,6 +1345,7 @@ async function main() {
       telemetry?.frame(dtMap, rawGap, now)
       // While the fullscreen entry map is open, keep background WASM sector workers building the chosen landing spot!
       if (ahead) world.update(eyeFine(ahead))
+      carplay?.frame(now, (now - started) / 1000)
       frameClock.last = now
       return
     }
@@ -1741,6 +1744,7 @@ async function main() {
         grass.draw(encoder, to, v)
       }
       if (rubble && !indoors && !off.has('avbd') && rubble.count > 0) { rubble.step(encoder, Math.min(dt * worldRate, 1 / 30)); rubble.drawTo(encoder, to, v) }
+      if (!indoors && !off.has('carplay')) carplay?.frame(now, seconds, v.eye)
       // Shared TBDR overlay pass (#165): run all CPU prep, queue.writeBuffer uploads, and crumbs-compute BEFORE
       // beginning ONE shared GPURenderPassEncoder over (to.color, to.depth) to avoid 6-7 tile load/store flushes.
       const drawShade = !indoors && !off.has('under') && alive.things.length > 0 && shade.prepare(to, v, shades(), groundUnder, march.day, march.sun.s)
@@ -1791,6 +1795,9 @@ async function main() {
         // The glass last of all: it lays its nearest pane's depth, and whoever is behind it (the driver) is seen through it.
         if (drawPieces) falling.recordGlass(pass)
         pass.end()
+      }
+      if (!indoors && !off.has('pieces') && !off.has('carplay')) {
+        carplay?.draw(encoder, to, v, seconds, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth)
       }
       smoke.billowsEnabled = billowsAsked && !off.has('billows')
       if (!indoors && !off.has('puffs')) smoke.draw(encoder, to, v)
@@ -2493,13 +2500,13 @@ async function main() {
     }
   })
   /** Builds a fine look's faces (and optional smooth normals) off the page thread and registers them in `lookFaces` (#129). */
-  const prebakeLook = async (kinds: Uint16Array, size: readonly [number, number, number], smooth: boolean): Promise<Born> => {
+  const prebakeLook = async (kinds: Uint16Array, size: readonly [number, number, number], smooth: boolean, surface?: string): Promise<Born> => {
     const key = size.join()
     let by = lookFaces.get(kinds); if (!by) lookFaces.set(kinds, by = new Map())
     const existing = by.get(key)
     if (existing) return existing
     const raw = kinds.slice()
-    const ans = await askSmoother({ raw, size: [size[0], size[1], size[2]], ...(smooth ? { reach: 5 } : {}) }, 15_000, [raw.buffer])
+    const ans = await askSmoother({ raw, size: [size[0], size[1], size[2]], ...(smooth ? { reach: 5 } : {}), ...(surface ? { surface } : {}) }, 15_000, [raw.buffer])
     if (!ans.faces) throw new Error('streetfaces returned no faces')
     const born: Born = { id: 0, cells: ans.filled ?? 0, low: [0, 0, 0], size: [size[0], size[1], size[2]], com: [size[0] / 2, size[1] / 2, size[2] / 2], faces: ans.faces, ...(ans.smooth ? { smooth: ans.smooth } : {}) }
     by.set(key, born)
@@ -2987,6 +2994,13 @@ async function main() {
     },
     interior: () => interiorSys?.indoorMapState() ?? walkInSys?.indoorMapState() ?? null,
   })
+  void createCarPlay({
+    device, format: gpu.sceneFormat, living: alive,
+    minimap: () => mapSys,
+    radio: () => ears?.radio.state ?? null,
+    hour: () => hour ?? 12,
+    district: () => document.querySelector('#where > div')?.textContent?.trim() ?? '',
+  }).then((cp) => { carplay = cp }, (e: unknown) => { console.warn('carplay init failed:', e) })
   watchers.add((gap) => {
     mapSys?.frame(gap / 1000)
     if (!BAY_ON && townCenter && Math.hypot(pose.x - townCenter[0], pose.z - townCenter[1]) > 650) {
@@ -3937,8 +3951,8 @@ async function main() {
   // Its living things come from a kept library: each a plain file beside the page (sf/kept.mjs), set down where the
   // realm says. Nothing is made: a visitor drives what was kept.
   /** A kept thing as sf/kept.mjs writes it: its body's cells and each part of its look as a palette and runs. */
-  type Runs = { palette: number[]; runs: string }
-  type Kept = Omit<Making, 'low' | 'cells' | 'fine'> & { body: Runs; fine?: (Runs & { size: [number, number, number]; per: number; low: [number, number, number] })[] }
+  type Runs = { palette: number[]; runs: string; roles?: string[] }
+  type Kept = Omit<Making, 'low' | 'cells' | 'fine'> & { body: Runs; detail?: { png: string }; fine?: (Runs & { size: [number, number, number]; per: number; low: [number, number, number]; surface?: string })[] }
   /** Runs (a count and which of the palette, each unsigned LEB128, in base64) as `n` cells; throws where they do not fill exactly `n`. */
   const unrun = <T extends Int32Array | Uint16Array>(r: Runs, n: number, As: { new (n: number): T }): T => {
     const bytes = Uint8Array.from(atob(r.runs), (c) => c.charCodeAt(0)), out = new As(n)
@@ -4030,12 +4044,14 @@ async function main() {
         if (!keptFiles.has(k.file)) keptFiles.set(k.file, fetch(new URL(k.file, location.href)).then((r) => (r.ok ? r.json() : null)).then(async (m: Kept | null) => {
           if (!m) return null
           const cells = unrun(m.body, m.size[0] * m.size[1] * m.size[2], Int32Array)
+          const detailId = m.detail?.png ? await detailImage(m.detail.png).then((img) => falling.detail(k.file, img), () => 0) : 0
           const fine = m.fine ? await Promise.all(m.fine.map(async (f, idx) => {
+            const polished = f.roles ? f.palette.map((v, p) => (v && f.roles![p] === 'paint' ? v | 128 : v)) : f.palette
             // Decode high-res fine vehicle cells & faces off the main thread so boot/landing never stalls (#129).
-            const decoded = await askSmoother({ runs: f.runs, kinds: f.palette, size: f.size, cells: true }).catch(() => ({ key: 0 } as FaceAnswer))
-            const fineCells = decoded.cells ?? unrun(f, f.size[0] * f.size[1] * f.size[2], Uint16Array)
-            await prebakeLook(fineCells, f.size, !(idx > 0 && f.per > 4)).catch(() => null)
-            return { size: f.size, per: f.per, low: f.low, cells: fineCells }
+            const decoded = await askSmoother({ runs: f.runs, kinds: polished, size: f.size, cells: true }).catch(() => ({ key: 0 } as FaceAnswer))
+            const fineCells = decoded.cells ?? unrun({ palette: polished, runs: f.runs }, f.size[0] * f.size[1] * f.size[2], Uint16Array)
+            await prebakeLook(fineCells, f.size, Boolean(f.surface) || !(idx > 0 && f.per > 4), f.surface).catch(() => null)
+            return { size: f.size, per: f.per, low: f.low, cells: fineCells, ...(detailId && idx === 0 ? { detail: detailId } : {}), ...(f.surface ? { surface: f.surface } : {}) }
           })) : undefined
           return { ...m, cells, fine }
         }, () => null))
@@ -4711,6 +4727,7 @@ async function main() {
   feedback = feedbackUi({ hud: over, input: controls, recorder: telemetry })
   // Living things, on a line of their own: every lane adds to the line above.
   Object.assign((globalThis as unknown as { engine: object }).engine, { alive, stunts: stuntHud, social, car, fineCar, me, tempo, shots: streaks, map: mapSys, summonCar: summonCarNow, wheels: carWheels, smoothing: () => smoothing.size, recorder: telemetry, feedback, gpuLedger: () => gpu.ledger.snapshot(), coreMem: () => typeof inner.core_mem_stat === 'function' ? { packs: inner.core_mem_stat(0), packsBytes: inner.core_mem_stat(1), editsScratchBytes: inner.core_mem_stat(2), groundEditsBytes: inner.core_mem_stat(3), groundBitsSectors: inner.core_mem_stat(4), groundKeptCells: inner.core_mem_stat(5), groundTotalSectors: inner.core_mem_stat(6), fineBufBytes: inner.core_mem_stat(7), wasmBytes: inner.memory.buffer.byteLength } : null, bridgeY: (x: number, z: number, layer = 1) => core.bay_bridge_y?.(Math.round(x), Math.round(z), layer) ?? -1_000_000_000, tunnelY: (x: number, z: number) => core.bay_tunnel_y?.(Math.round(x), Math.round(z)) ?? -1_000_000_000, set: (at: [number, number, number], radius: number, kind: number) => { if (resetInProgress) return; telemetry?.edit({ op: 'set', at, radius, kind }); make(ball(at[0], at[1], at[2], radius, kind), at) }, replayEdit: (e: { op: string; at?: [number, number, number]; radius?: number; spark?: boolean; kind?: number; from?: [number, number, number]; speed?: [number, number, number] }) => { if (resetInProgress) return; if (e.op === 'strike' && e.at) strike(e.at, e.radius ?? force, e.spark ?? sparks); else if (e.op === 'ignite' && e.at) { mover.postMessage({ ignite: e.at, radius: e.radius ?? 4, tick: 0 } satisfies Ask) } else if (e.op === 'shoot' && e.from && e.speed) { mover.postMessage({ ball: { from: e.from, speed: e.speed, radius: e.radius ?? 4, kind: 12 | (5 << 8) } } satisfies Ask); bodies = Math.max(bodies, 1) } else if (e.op === 'cut' && e.at) void cut(e.at, e.radius ?? 44); else if (e.op === 'place' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? (8 | (30 << 8))), e.at); else if (e.op === 'set' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? 0), e.at); else if (e.op === 'reset') void reset() } })
+  Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'carplay', { get: () => carplay?.state ?? null, enumerable: true })
   const scenariosApi = createScenarios((globalThis as unknown as { engine: ScenarioEngine }).engine)
   Object.assign((globalThis as unknown as { engine: object }).engine, { scenarios: scenariosApi })
   if (scenarioAsked) {

@@ -452,23 +452,156 @@ setPackBudget(BUDGET.packCache, BUDGET.packBytes)
 export const HOLD: { keep: number[]; pageKeep: number[]; bytes: number } = { keep: [...BUDGET.keep], pageKeep: [...BUDGET.pageKeep], bytes: BUDGET.bytes }
 
 interface HeldTile {
-  body: Promise<ArrayBuffer | null>
-  buf: ArrayBuffer | null
+  /** In-flight fetch or cold-decompression promise; cleared once settled so cold demotion frees raw bytes. */
+  pending: Promise<ArrayBuffer | null> | null
+  /** Hot uncompressed tile bytes (null while fetching, for water, or while demoted to `packed`). */
+  raw: ArrayBuffer | null
+  /** Cold deflate-raw compressed tile bytes (counted honestly in `heldTotal`). */
+  packed: ArrayBuffer | null
+  /** Bytes currently counted in `heldTotal` (`raw.byteLength` or `packed.byteLength`). */
   size: number
   used: number
   hits: number
   readers: number
   evicted: boolean
   pinned: boolean
+  packing?: boolean
 }
 /** The tiles the page holds for its cores: each fetched once, the last wanted kept up to `HOLD.bytes`. */
 const bytesHeld = new Map<string, HeldTile>()
 let heldTotal = 0, heldClock = 0
+let lastAdded: HeldTile | null = null
+let packingLoop: Promise<void> | null = null
+let packDirty = false
+const canPackTiles = () => TIER !== 'phone' && HOLD.bytes > 0
+  && typeof CompressionStream === 'function'
+  && typeof DecompressionStream === 'function'
+  && typeof Blob === 'function'
+const deflateTile = async (raw: ArrayBuffer): Promise<ArrayBuffer> =>
+  new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer()
+const inflateTile = async (packed: ArrayBuffer): Promise<ArrayBuffer> =>
+  new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer()
+const tileScore = (e: HeldTile) => e.used + Math.min(e.hits, 12) * 24
 function tryReleaseTile(e: HeldTile) {
-  if (!e.evicted || e.pinned || e.readers > 0 || !e.buf) return
-  const buf = e.buf
-  e.buf = null
-  releaseBuffer(buf)
+  if (!e.evicted || e.packing || e.pending) return
+  if (e.packed) {
+    const p = e.packed
+    e.packed = null
+    releaseBuffer(p)
+  }
+  if (e.pinned || e.readers > 0) return
+  if (e.raw) {
+    const buf = e.raw
+    e.raw = null
+    releaseBuffer(buf)
+  }
+}
+function dropHeld(k: string, e: HeldTile) {
+  bytesHeld.delete(k)
+  evictLamps(k)
+  heldTotal -= e.size
+  e.evicted = true
+  tryReleaseTile(e)
+}
+function schedulePack() {
+  packDirty = true
+  if (!packingLoop) {
+    let run: Promise<void> | null = null
+    run = (async () => {
+      // Yield once so `packingLoop = run` is visible before `finally` can run even on a synchronous exit.
+      await Promise.resolve()
+      try {
+        while (packDirty) {
+          packDirty = false
+          await drainPack()
+        }
+      } finally {
+        if (packingLoop === run) packingLoop = null
+      }
+    })()
+    packingLoop = run
+  }
+}
+async function drainPack(): Promise<void> {
+  while (heldTotal > HOLD.bytes) {
+    let victimK: string | null = null, victimE: HeldTile | null = null, bestScore = Infinity
+    for (const [k, e] of bytesHeld) {
+      if (!e.raw || e.pending || e.packing || e.readers > 0 || e === lastAdded) continue
+      const s = tileScore(e)
+      if (s < bestScore) { bestScore = s; victimK = k; victimE = e }
+    }
+    if (!victimK || !victimE) {
+      let coldK: string | null = null, coldE: HeldTile | null = null, coldScore = Infinity
+      for (const [k, e] of bytesHeld) {
+        if (!e.packed || e.pending || e.readers > 0 || e === lastAdded) continue
+        const s = tileScore(e)
+        if (s < coldScore) { coldScore = s; coldK = k; coldE = e }
+      }
+      if (!coldK || !coldE) break
+      dropHeld(coldK, coldE)
+      tally.held = heldTotal
+      continue
+    }
+    const raw = victimE.raw!, usedAt = victimE.used
+    victimE.packing = true
+    let packed: ArrayBuffer | null = null
+    try { packed = await deflateTile(raw) } catch { packed = null }
+    victimE.packing = false
+    if (bytesHeld.get(victimK) !== victimE || victimE.raw !== raw || victimE.pending) {
+      if (packed) releaseBuffer(packed)
+      tryReleaseTile(victimE)
+      continue
+    }
+    if (victimE.used !== usedAt || victimE.readers > 0) {
+      if (packed) releaseBuffer(packed)
+      continue
+    }
+    if (packed && packed.byteLength < raw.byteLength) {
+      victimE.raw = null
+      victimE.packed = packed
+      heldTotal -= victimE.size - packed.byteLength
+      victimE.size = packed.byteLength
+      tally.held = heldTotal
+      if (!victimE.pinned) releaseBuffer(raw)
+    } else {
+      if (packed) releaseBuffer(packed)
+      dropHeld(victimK, victimE)
+      tally.held = heldTotal
+    }
+  }
+}
+function trimHeld(keep: HeldTile) {
+  lastAdded = keep
+  if (heldTotal <= HOLD.bytes) { tally.held = heldTotal; return }
+  if (!canPackTiles()) {
+    for (const [k, e] of [...bytesHeld].sort((a, b) => tileScore(a[1]) - tileScore(b[1]))) {
+      if (heldTotal <= HOLD.bytes) break
+      if (e === keep || !e.size || e.pending || e.packing) continue
+      dropHeld(k, e)
+    }
+    tally.held = heldTotal
+    return
+  }
+  let coldBytes = 0
+  for (const e of bytesHeld.values()) if (e.packed && !e.raw) coldBytes += e.size
+  const maxCold = HOLD.bytes >> 1
+  if (coldBytes > maxCold) {
+    for (const [k, e] of [...bytesHeld].filter(([, e]) => e.packed && !e.raw && !e.pending && !e.packing && e !== keep).sort((a, b) => tileScore(a[1]) - tileScore(b[1]))) {
+      if (coldBytes <= maxCold) break
+      coldBytes -= e.size
+      dropHeld(k, e)
+    }
+  }
+  const burstCap = HOLD.bytes + Math.min(8 << 20, Math.max(HOLD.bytes >> 2, 1 << 20))
+  if (heldTotal > burstCap) {
+    for (const [k, e] of [...bytesHeld].sort((a, b) => tileScore(a[1]) - tileScore(b[1]))) {
+      if (heldTotal <= burstCap) break
+      if (e === keep || !e.size || e.pending || e.packing) continue
+      dropHeld(k, e)
+    }
+  }
+  tally.held = heldTotal
+  if (heldTotal > HOLD.bytes) schedulePack()
 }
 /** Street-lamp head positions `[x, y, z, ...]` (world cells) bucketed into 125 m spatial cells for O(9) lookup. */
 const LAMP_CELL = 1250
@@ -570,48 +703,83 @@ async function acquireTile(level: number, key: string, pin = false): Promise<{ b
   const source = await where()
   // Publish the in-flight request in the same turn as the lookup, even when several workers arrive together.
   const name = `${level}/${key}`, had = bytesHeld.get(name)
+  const makeRelease = (e: HeldTile) => {
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      e.readers--
+      tryReleaseTile(e)
+      if (!e.evicted && e.readers === 0 && heldTotal > HOLD.bytes && canPackTiles()) schedulePack()
+    }
+  }
   if (had) {
     had.used = ++heldClock
     had.hits++
     if (pin) had.pinned = true
     had.readers++
     tally.shared++
-    let released = false
-    const release = () => { if (released) return; released = true; had.readers--; tryReleaseTile(had) }
-    try {
-      const body = await had.body
-      return { body, release }
-    } catch (err) {
-      release()
-      throw err
+    const release = makeRelease(had)
+    if (had.pending) {
+      try {
+        const body = await had.pending
+        return { body, release }
+      } catch (err) {
+        release()
+        throw err
+      }
     }
+    if (had.packed) {
+      const packed = had.packed
+      const inflating = inflateTile(packed).then((body) => {
+        if (bytesHeld.get(name) === had && had.pending === inflating) {
+          had.pending = null
+          had.raw = body
+          had.packed = null
+          releaseBuffer(packed)
+          heldTotal += body.byteLength - had.size
+          had.size = body.byteLength
+          if (level === 0) extractLamps(name, body)
+          trimHeld(had)
+        }
+        return body
+      }, (err) => {
+        if (bytesHeld.get(name) === had && had.pending === inflating) {
+          had.pending = null
+          dropHeld(name, had)
+          tally.held = heldTotal
+        }
+        throw err
+      })
+      had.pending = inflating
+      try {
+        const body = await inflating
+        return { body, release }
+      } catch (err) {
+        release()
+        throw err
+      }
+    }
+    return { body: had.raw, release }
   }
   const found = source.find(level, key)
   if (!found) { tally.water++; return { body: null, release: () => {} } }
-  const entry: HeldTile = { body: fetchTile(found), buf: null, size: 0, used: ++heldClock, hits: 1, readers: 1, evicted: false, pinned: pin }
+  const req = fetchTile(found)
+  const entry: HeldTile = { pending: req, raw: null, packed: null, size: 0, used: ++heldClock, hits: 1, readers: 1, evicted: false, pinned: pin }
   bytesHeld.set(name, entry)
-  let released = false
-  const release = () => { if (released) return; released = true; entry.readers--; tryReleaseTile(entry) }
+  const release = makeRelease(entry)
   try {
-    const body = await entry.body
-    entry.buf = body
+    const body = await req
+    entry.pending = null
+    entry.raw = body
     if (level === 0 && body) extractLamps(name, body)
-    entry.size = body?.byteLength ?? 0; heldTotal += entry.size; tally.held = heldTotal
-    // Let go of cold outer coarse tiles before hot neighborhood tiles while keeping actively shared inner coarse tiles.
-    if (heldTotal > HOLD.bytes) {
-      const score = (k: string, e: { used: number; hits: number }) => e.used + (k.startsWith('2/') ? Math.min(e.hits, 12) * 32 - 600 : Math.min(e.hits, 8) * 20)
-      for (const [k, e] of [...bytesHeld].sort((a, b) => score(a[0], a[1]) - score(b[0], b[1]))) {
-        if (heldTotal <= HOLD.bytes) break
-        if (e === entry || !e.size) continue
-        bytesHeld.delete(k); evictLamps(k); heldTotal -= e.size
-        e.evicted = true
-        tryReleaseTile(e)
-      }
-    }
-    tally.held = heldTotal
+    entry.size = body?.byteLength ?? 0
+    heldTotal += entry.size
+    trimHeld(entry)
     return { body, release }
   } catch (e) {
     // Not kept: the next core to want it asks again.
+    entry.pending = null
     if (bytesHeld.get(name) === entry) bytesHeld.delete(name)
     entry.evicted = true
     release()
@@ -765,6 +933,7 @@ export const silent = (worker: Worker | null): number => { const e = worker && s
 export async function memory(): Promise<{ page: number; workers: number[]; tiles: number }> {
   for (const s of sharing.values()) s.port.postMessage({ memory: true })
   await pause(150)
+  while (packingLoop) await packingLoop
   return { page: opened.reduce((n, c) => n + c.memory.buffer.byteLength, 0), workers: [...sharing.values()].map((s) => s.memory.bytes), tiles: heldTotal }
 }
 

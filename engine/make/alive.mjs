@@ -1,7 +1,7 @@
 // A living thing as a reply (#245): a reply of cells (make/cells.mjs) whose cells are a body that lives, driven
 // from its seat. Beside the body's own cells of 10 cm it carries what makes it live, under `living`:
 //
-//   { "form": "cells", "name": "BMW X3", "size": [47, 18, 22], "cm": 10, "palette": [...], "runs": "...",
+//   { "form": "cells", "name": "Richter K3", "size": [47, 18, 22], "cm": 10, "palette": [...], "runs": "...",
 //     "living": {
 //       "scheme": "drive",                                 drive, fly, hover or ride (page/living.ts SCHEMES)
 //       "motor": { "front": 0, "grip": 0.88, ..., "feet": [{ "at": [x, y, z], "reach": 5.9, "steers": true, "drives": true }] },

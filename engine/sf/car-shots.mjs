@@ -88,8 +88,8 @@ try {
       await shot(`${id}-${view}`)
     }
     if (has('no-ride')) continue
-    // Ridden: get on from beside the driver's door.
-    await page.evaluate(() => { const e = globalThis.engine, t = e.alive.things.find((t) => t.alive), w = e.alive.where(t), f = w.front; Object.assign(e.pose, { x: w.at[0] / 10 + f[2] * 2.2, z: w.at[2] / 10 - f[0] * 2.2, y: e.ground(w.at[0] / 10, w.at[2] / 10) + 1.7 }) })
+    // Ridden: get on from beside the driver's door (restoring gameplay 60° FOV after exterior 50° glamour shots).
+    await page.evaluate(() => { const e = globalThis.engine, t = e.alive.things.find((t) => t.alive), w = e.alive.where(t), f = w.front; e.fov = 60; Object.assign(e.pose, { x: w.at[0] / 10 + f[2] * 2.2, z: w.at[2] / 10 - f[0] * 2.2, y: e.ground(w.at[0] / 10, w.at[2] / 10) + 1.7 }) })
     await page.waitForFunction(() => globalThis.engine.alive.near, null, { timeout: 5000 }).catch(() => {})
     await tap('KeyE')
     const rode = await page.waitForFunction(() => globalThis.engine.alive.riding, null, { timeout: 5000 }).then(() => true, () => false)
