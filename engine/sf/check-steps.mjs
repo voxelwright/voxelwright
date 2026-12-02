@@ -6,7 +6,7 @@
 // steps on pavement in the box (cells; Greenwich Street from Leavenworth to Hyde by default, where the owner saw a
 // grey ribbon of staggered treads climbing the bank beside the flight). Each pair of step samples half a metre apart
 // across the street (along z: the street runs within 10 degrees of x) should stand on one tread: a straight riser
-// crosses the street square. The check fails when more than `limit` of those pairs differ by a riser (5 cm or more).
+// crosses the street square. The check fails when more than `limit` of those pairs differ by a riser (20 cm or more).
 // Release b029a3e5 has 75 of 1416 such pairs (5.3%), on the edge rows that read the bank's own ground. Exit 1 on failure.
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -16,7 +16,7 @@ const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); 
 const dist = resolve(here, arg('dist', 'dist-sf'))
 const [x0, z0, x1, z1] = (arg('box', '511780,660740,512530,660900')).split(',').map(Number)
 const LIMIT = Number(arg('limit', '0.02'))
-const STEPS = 64, PAVEMENT = 1, RISER = 5 * 4 // surface4_at is in quarter cells
+const STEPS = 64, PAVEMENT = 1, RISER = 2 * 4 // one riser, 20 cm (surface4_at is in quarter cells)
 
 const pointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8'))
 const release = join(dist, 'sf', 'releases', pointer.release)

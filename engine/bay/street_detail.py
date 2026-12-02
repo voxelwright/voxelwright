@@ -529,9 +529,10 @@ def rising(y):
 
 def lay(g, h, mask, lines, reach, square=False, grade=None):
     """Each ground sample of `mask` within `reach` (cells) of one of `lines` ((pts, run, t, y) each) takes the height of
-    the line it is nearest, where it is nearest it. Returns how many were laid. With `square`, a stretch of line within
-    15 degrees of an axis is read along that axis, so its rises run straight across the grid, not in a stagger of short
-    steps (#425); `grade`, if given, takes the line's own rise there (cells a cell)."""
+    the line it is nearest, where it is nearest it. Returns how many were laid. With `square`, a line whose ends lie
+    within 15 degrees of an axis and which runs steadily along it is read along that axis alone, so its rises run
+    straight across the grid, not in a stagger of short steps, and its height never jumps where it bends (#425);
+    `grade`, if given, takes the line's own rise there (cells a cell)."""
     n = g.shape[0]
     gx, gz = np.meshgrid(h[6] + np.arange(n) * h[4], h[7] + np.arange(n) * h[4])
     rows, cols = np.nonzero(mask)
@@ -545,20 +546,26 @@ def lay(g, h, mask, lines, reach, square=False, grade=None):
         if not len(near):
             continue
         px, pz = sx[near], sz[near]
+        # The axis the whole line runs along, if it runs steadily along one: then a sample's station is read from its
+        # coordinate on that axis alone, the same whichever stretch of the line it is nearest.
+        axis = None
+        if square and len(pts) > 1:
+            chord = pts[-1] - pts[0]
+            k = 0 if abs(chord[0]) >= abs(chord[1]) else 1
+            c = pts[:, k]
+            if abs(chord[k]) > np.hypot(*chord) * np.cos(np.radians(15)) and (np.all(np.diff(c) > 0) or np.all(np.diff(c) < 0)):
+                order = np.argsort(c)
+                axis = (k, c[order], run[order])
         for (ax, az), (bx, bz), a0, a1 in zip(pts[:-1], pts[1:], run[:-1], run[1:]):
             d2 = (bx - ax) ** 2 + (bz - az) ** 2
             f = np.clip(((px - ax) * (bx - ax) + (pz - az) * (bz - az)) / max(d2, 1e-9), 0, 1)
             d = np.hypot(px - ax - f * (bx - ax), pz - az - f * (bz - az))
-            along = f
-            if square and d2 > 0:
-                # The axis it runs nearest; how far along the stretch a sample is, read along that axis only.
-                ex, ez = (np.sign(bx - ax), 0.0) if abs(bx - ax) >= abs(bz - az) else (0.0, np.sign(bz - az))
-                extent = (bx - ax) * ex + (bz - az) * ez
-                if extent > np.sqrt(d2) * np.cos(np.radians(15)):
-                    along = np.clip(((px - ax) * ex + (pz - az) * ez) / extent, 0, 1)
             closer = d < best[near]
             best[near[closer]] = d[closer]
-            station = (a0 + along * (a1 - a0))[closer]
+            if axis is None:
+                station = (a0 + f * (a1 - a0))[closer]
+            else:
+                station = np.interp((px if axis[0] == 0 else pz)[closer], axis[1], axis[2])
             height[near[closer]] = np.interp(station, t, y)
             rise[near[closer]] = np.interp(station, t, slope)
     laid = ~np.isnan(height)
@@ -617,15 +624,16 @@ def paths(sq, network, stats):
     some = lambda a: np.repeat(np.repeat(np.logical_or.reduce(corners(a)), 2, 0), 2, 1)[:tw, :tw]
     away = ~grow((sq.cls & 7) == 0, 6)
     # Its paving is planting, not a second path climbing the bank beside the flight: the flight keeps one edge (#425).
-    banked = some(bank) & ((sq.cls & 7) == 1) & getattr(sq, "paper", np.zeros((tw, tw), bool)) & ~np.asarray(flights)
+    banked = some(bank) & ((sq.cls & 7) == 1) & getattr(sq, "paper", np.zeros((tw, tw), bool)) & ~np.asarray(flights) & away
     sq.cls[banked] = (sq.cls[banked] & 24) | 2
     stats["bankPavingPlanted"] = int(banked.sum())
-    # On the laid street, paving and planting meet along clean lines: each open sample takes what most of the 5 by 5
-    # around it is, twice, so no loose slab lies in the planting and no edge is notched sample by sample (#425).
-    street = halves(laid) & open_ground & np.isin(sq.cls & 7, (1, 2)) & away & ~np.asarray(flights)
+    # On the laid street, paving and planting meet along clean lines: an open sample there takes what most of the open
+    # 5 by 5 around it is (on the street or off it), twice, so no loose slab lies in the planting and no edge is notched
+    # sample by sample (#425).
+    street = every(laid) & open_ground & np.isin(sq.cls & 7, (1, 2)) & away & ~np.asarray(flights)
     for _ in range(2):
-        paved = np.pad(((sq.cls & 7) == 1) & street, 2).astype(np.int32)
-        sown = np.pad(((sq.cls & 7) == 2) & street, 2).astype(np.int32)
+        paved = np.pad(((sq.cls & 7) == 1) & open_ground, 2).astype(np.int32)
+        sown = np.pad(((sq.cls & 7) == 2) & open_ground, 2).astype(np.int32)
         sums = lambda a: sum(a[dz : dz + tw, dx : dx + tw] for dz in range(5) for dx in range(5))
         more, fewer = sums(paved), sums(sown)
         lay_paving = street & ((sq.cls & 7) == 2) & (more > fewer) & ~banked
