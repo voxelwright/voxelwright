@@ -127,7 +127,7 @@ fn house(bx: i32, bz: i32, row: i32, i: i32) -> Option<Built> {
 /// Closest house frontage for one of the five generated-town shop types. Each lot belongs to
 /// just one type so orders for different businesses cannot send a courier to the same room.
 /// Returns doorway x/z, outward z normal, lot width/depth and the top cell of its ground floor.
-pub fn shop_front(x: i32, z: i32, shop: u32) -> Option<[i32; 6]> {
+pub fn shop_front(x: i32, z: i32, shop_type: u32) -> Option<[i32; 6]> {
     let (bx, bz) = (x.div_euclid(BLOCK_X), z.div_euclid(BLOCK_Z));
     let mut nearest = None;
     let mut distance = i64::MAX;
@@ -135,8 +135,9 @@ pub fn shop_front(x: i32, z: i32, shop: u32) -> Option<[i32; 6]> {
         for ix in bx - 1..=bx + 1 {
             if block(ix, iz) != Block::Homes { continue; }
             for row in 0..2 {
-                for lot in (shop as i32..LOTS).step_by(5) {
+                for lot in (shop_type as i32..LOTS).step_by(5) {
                     let Some(h) = house(ix, iz, row, lot) else { continue };
+                    if shop(&h, lot).is_none() { continue; }
                     let cx = h.x0 + h.wide() / 2;
                     let d = i64::from(cx - x).pow(2) + i64::from(h.front - z).pow(2);
                     if d < distance {

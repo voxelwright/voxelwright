@@ -39,6 +39,8 @@ const CONCRETE = 7, GLASS = 11, LAMP = 15
 const GLASS_CLR = k(GLASS, grey(10))
 const WARM_LAMP = k(LAMP, hue(3, 1))
 
+// Clear projecting trim across the full doorway, including the player’s collision radius.
+const ENTRY_CLEAR_CELLS = 12
 const STREAM_RADIUS_M = 28
 const ORDER_STREAM_RADIUS_M = 40
 const EVICT_RADIUS_M = 46
@@ -61,6 +63,8 @@ export interface WalkInPlacement {
   doorLocalX: number
   /** Metres of open entry passage through a projecting bay in front of the room. */
   recessM?: number
+  /** A generated-town lot can already carry a voxel sign above its awning. */
+  townFront?: boolean
   compact?: boolean
   /** World-cell AABB `[x0, y0, z0, x1, y1, z1]` (high corner exclusive) of the carved shell. */
   box: readonly [number, number, number, number, number, number]
@@ -87,7 +91,8 @@ export interface WalkInManagerOptions {
   /** The finest terrain tiles covering the whole prospective room have arrived. */
   terrainReady?: (place: StorePlaceMeta) => boolean
   /** Commits a world voxel edit cleanly across sector workers, physics mover, and main-thread core. */
-  lay: (edit: Edit) => void
+  lay: (edit: Edit) => number
+  shellRetained: (editIndex: number) => boolean
   /** Synthesizes or retrieves the blueprint for a store. */
   blueprintFor: (place: StorePlaceMeta, driverQueueCount?: number) => InteriorBlueprint
   /** Optional gentle horizontal push-out when the on-foot player walks into a solid fixture. */
@@ -105,6 +110,8 @@ export interface WalkInManager {
   readonly inside: boolean
   /** True if the store is currently carved and open as a seamless walk-in shop (no E-teleport needed). */
   isWalkInReady(placeId: string): boolean
+  /** True once a loaded frontage is known to need a separate room. */
+  needsSeparateRoom(place: StorePlaceMeta): boolean
   /** True when world cell `(cx, cz)` lies inside any carved walk-in shop footprint (suppresses outdoor grass blades indoors). */
   containsCellXZ(cx: number, cz: number): boolean
   /** Immediately probes, carves, and hydrates a real-building store; returns its placement or null if no building fits. */
@@ -183,6 +190,20 @@ export function walkInWorldToLocal(fit: WalkInPlacement, wxM: number, wzM: numbe
   ]
 }
 
+// The signed facade can face another building across a narrow gap. Reserve enough open
+// sidewalk to approach the threshold on foot. Inside the first 1.2 m the shell clears trim.
+function hasApproach(land: WalkInLand, x: number, z: number, nx: number, nz: number, floor: number): boolean {
+  if (!land.feet_at) return true
+  for (let step = 13; step <= 33; step += 2) {
+    for (const side of [-0.3, 0, 0.3]) {
+      const cx = Math.round((x - nz * side) * M + nx * step)
+      const cz = Math.round((z + nx * side) * M + nz * step)
+      if (Math.abs(land.feet_at(cx, cz) - 1 - floor) > 8) return false
+    }
+  }
+  return true
+}
+
 /**
  * Probes the real voxel building behind a storefront (`place.x, place.z, place.nx, place.nz`) and returns the
  * maximal safe interior placement contained strictly inside the building's footprint, or `null` if no suitable
@@ -195,7 +216,7 @@ export function fitWalkInFootprint(place: StorePlaceMeta, land: WalkInLand, neig
   if (!Number.isFinite(nLen) || nLen < 0.1) return null
   if (place.lot && place.widthM && place.nx === 0 && Math.abs(place.nz) === 1) {
     const width = place.widthM - 0.6
-    return placement(place.x, place.z, 0, place.nz, place.lot.floorYCells, width, Math.min(9, place.lot.depthM - 0.5), 2.8, width / 2)
+    return { ...placement(place.x, place.z, 0, place.nz, place.lot.floorYCells, width, Math.min(9, place.lot.depthM - 0.5), 2.8, width / 2), townFront: true }
   }
   const actualX = place.nx / nLen, actualZ = place.nz / nLen
   let nx = actualX, nz = actualZ
@@ -227,23 +248,27 @@ export function fitWalkInFootprint(place: StorePlaceMeta, land: WalkInLand, neig
   // Some mapped businesses occupy an open stall or a building too small for the fitted floor
   // plan. Give those a counter-service room on their own parcel, with a walkable approach.
   if (land.feet_at && land.top_at) {
-    const width = 3.2, depth = 3.4
-    for (const side of [0, -1.2, 1.2, -2.4, 2.4]) {
-      for (const out of [0, 0.6, -0.6, 1.2, -1.2, 2.4, -2.4, 4, -4]) {
-        const x = place.x + nx * out - nz * side, z = place.z + nz * out + nx * side
-        const sx = Math.round((x + nx * 0.9) * M), sz = Math.round((z + nz * 0.9) * M)
-        const ground = land.ground_at(sx, sz), floor = land.feet_at(sx, sz) - 1
-        if (ground <= -30 || Math.abs(floor - ground) > 5 || isSolidWall(land, sx, floor + 12, sz)) continue
-        let safe = true
-        for (const u of [-width / 2, 0, width / 2]) {
-          for (const v of [0, depth / 2, depth]) {
-            const px = x - nz * u - nx * v, pz = z + nx * u - nz * v
-            const cx = Math.round(px * M), cz = Math.round(pz * M)
-            const mat = land.top_at(cx, cz) & 15
-            if (!inLot(px, pz) || mat === 5 || mat === 6 || Math.abs(land.ground_at(cx, cz) - floor) > 9) safe = false
+    for (const [width, depth] of [[3.2, 3.4], [2.8, 2.2]]) {
+      // A corner kiosk may face the cross street. Try its signed facade first.
+      for (const [dx, dz] of [[nx, nz], [-nz, nx], [nz, -nx], [-nx, -nz]]) {
+        for (const side of [0, -0.6, 0.6, -1.2, 1.2, -1.8, 1.8, -2.4, 2.4, -3.6, 3.6, -5, 5, -7, 7, -9, 9]) {
+          for (const out of [0, 0.6, -0.6, 1.2, -1.2, 2.4, -2.4, 4, -4, 6, -6, 8, -8, 10, -10]) {
+            const x = place.x + dx * out - dz * side, z = place.z + dz * out + dx * side
+            const sx = Math.round((x + dx * 0.9) * M), sz = Math.round((z + dz * 0.9) * M)
+            const ground = land.ground_at(sx, sz), floor = land.feet_at(sx, sz) - 1
+            if (ground <= -30 || Math.abs(floor - ground) > 5 || isSolidWall(land, sx, floor + 12, sz)) continue
+            let safe = true
+            for (const u of [-width / 2, 0, width / 2]) {
+              for (const v of [0, depth / 2, depth]) {
+                const px = x - dz * u - dx * v, pz = z + dx * u - dz * v
+                const cx = Math.round(px * M), cz = Math.round(pz * M)
+                const mat = land.top_at(cx, cz) & 15
+                if (!inLot(px, pz) || mat === 5 || mat === 6 || Math.abs(land.ground_at(cx, cz) - floor) > 9) safe = false
+              }
+            }
+            if (safe && hasApproach(land, x, z, dx, dz, floor)) return { ...placement(x, z, dx, dz, floor, width, depth, 2.8, width / 2), compact: true }
           }
         }
-        if (safe) return { ...placement(x, z, nx, nz, floor, width, depth, 2.8, width / 2), compact: true }
       }
     }
   }
@@ -281,6 +306,7 @@ function measureRoom(place: StorePlaceMeta, land: WalkInLand, inLot: (x: number,
     break
   }
   if (wallOut === null) return null
+  if (!hasApproach(land, frontX + nx * wallOut, frontZ + nz * wallOut, nx, nz, floorYCells)) return null
   const doorX = frontX + nx * (wallOut - recessM), doorZ = frontZ + nz * (wallOut - recessM)
 
   const fits = (side: number, depth: number) => {
@@ -333,8 +359,8 @@ function measureRoom(place: StorePlaceMeta, land: WalkInLand, inLot: (x: number,
 function placement(doorX: number, doorZ: number, nx: number, nz: number, floorYCells: number, widthM: number, depthM: number, heightM: number, doorLocalX: number, recessM = 0): WalkInPlacement {
   // Compute tight world-cell AABB covering the carved room + facade punch-through + foundation.
   const corners: [number, number][] = [
-    [-0.1, -recessM - 0.9],
-    [widthM + 0.1, -recessM - 0.9],
+    [-0.1, -recessM - (ENTRY_CLEAR_CELLS + 2) / M],
+    [widthM + 0.1, -recessM - (ENTRY_CLEAR_CELLS + 2) / M],
     [-0.1, depthM + 0.2],
     [widthM + 0.1, depthM + 0.2],
   ]
@@ -620,11 +646,15 @@ export function buildWalkInShellEdit(bp: InteriorBlueprint, fit: WalkInPlacement
     }
     //    Open walk-in doorway punched cleanly from sidewalk (`lz = -7`) into room (`lz = +2`) + flush threshold + trim frame!
     const d0 = doorCX - doorHalfW, d1 = doorCX + doorHalfW + 1
-    pushLocalBox(d0, d1, 1, doorH + 1, -7 - recess, 2, 0) // completely open air walk-in doorway!
+    pushLocalBox(d0, d1, 1, doorH + 1, -ENTRY_CLEAR_CELLS - recess, 2, 0) // completely open air walk-in doorway!
     pushLocalBox(d0 - 1, d1 + 1, 0, 1, -3 - recess, 1, trimKind) // flush entry threshold mat
     pushLocalBox(d0 - 1, d0, 1, doorH + 2, -1, 1, trimKind) // left jamb
     pushLocalBox(d1, d1 + 1, 1, doorH + 2, -1, 1, trimKind) // right jamb
     pushLocalBox(d0 - 1, d1 + 1, doorH + 1, doorH + 2, -1, 1, trimKind) // doorway header lintel
+
+    // Replace the generated lot's old shop lettering above its awning. The store's own
+    // fascia sits on the street face of this board, at the same height as the old sign.
+    if (fit.townFront) pushLocalBox(2, W - 2, 26, 37, -11, 0, trimKind)
 
     return editBoxes(new Int32Array(rawBoxes), [bx0, by0, bz0, bx1, by1, bz1])
   }
@@ -645,7 +675,7 @@ export function buildWalkInShellEdit(bp: InteriorBlueprint, fit: WalkInPlacement
       const [lxM, lzM] = walkInWorldToLocal(fit, wxM, wzM)
       const lx = Math.floor(lxM * M)
       const lz = Math.floor(lzM * M)
-      if (lx >= -1 && lx <= W && lz >= -7 - recess && lz < D) {
+      if (lx >= -1 && lx <= W && lz >= -ENTRY_CLEAR_CELLS - recess && lz < D) {
         colLx[rowOff + (wx - x0)] = lx
         colLz[rowOff + (wx - x0)] = lz
       }
@@ -737,8 +767,7 @@ interface HydratedShop {
 export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
   const moduleKit = getInteriorModuleKit()
   const hydrated = new Map<string, HydratedShop>()
-  const carvedIds = new Set<string>()
-  const carvedMeta = new Map<string, { place: StorePlaceMeta; fit: WalkInPlacement; driverQueueCount: number }>()
+  const carvedMeta = new Map<string, { place: StorePlaceMeta; fit: WalkInPlacement; driverQueueCount: number; editIndex: number }>()
   const carvedFits: WalkInPlacement[] = []
   const unfitIds = new Set<string>()
   let nearbyPlaces: readonly StorePlaceMeta[] = []
@@ -905,12 +934,11 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     const baseBp = opts.blueprintFor(place, driverQueueCount)
     const bp = fitBlueprintToWalkIn(baseBp, fit)
 
-    if (!carvedIds.has(place.id)) {
+    if (!cached || !opts.shellRetained(cached.editIndex)) {
       const edit = buildWalkInShellEdit(bp, fit)
-      opts.lay(edit)
-      carvedIds.add(place.id)
-      carvedMeta.set(place.id, { place, fit, driverQueueCount })
-      carvedFits.push(fit)
+      const editIndex = opts.lay(edit)
+      carvedMeta.set(place.id, { place, fit, driverQueueCount, editIndex })
+      if (!cached) carvedFits.push(fit)
     }
 
     const outYaw = Math.atan2(fit.nx, -fit.nz)
@@ -937,7 +965,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
 
     if ((place.lot || fit.compact) && bp.signs[0]) {
       bp.signs.push({ ...bp.signs[0], id: 'front-name', title: place.name.toUpperCase(), subtitle: undefined,
-        x: fit.widthM / 2, y: fit.heightM - 0.3, z: -0.12, widthM: fit.widthM - 0.35, heightM: 0.4, yaw: 0 })
+        x: fit.widthM / 2, y: fit.townFront ? 3.15 : fit.heightM - 0.3, z: fit.townFront ? -1.23 : -0.12, widthM: fit.widthM - 0.55, heightM: fit.townFront ? 0.95 : 0.4, yaw: 0 })
     }
     const signSpecs: SignSpec[] = bp.signs.map((s) => {
       const wy = s.yaw + outYaw
@@ -1361,6 +1389,9 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     get currentBlueprint() { return currentInside?.bp ?? null },
     get inside() { return currentInside !== null },
     isWalkInReady(placeId) { return hydrated.has(placeId) },
+    needsSeparateRoom(place) {
+      return !Math.hypot(place.nx ?? 0, place.nz ?? 0) || unfitIds.has(place.id)
+    },
     containsCellXZ(cx, cz) {
       if (carvedFits.length === 0) return false
       const wxM = cx / M, wzM = cz / M
@@ -1398,7 +1429,6 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     reset() {
       for (const shop of hydrated.values()) destroyShop(shop)
       hydrated.clear()
-      carvedIds.clear()
       carvedMeta.clear()
       carvedFits.length = 0
       unfitIds.clear()

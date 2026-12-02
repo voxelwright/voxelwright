@@ -60,6 +60,26 @@ const FOOD_CATEGORIES = new Set([
   'supermarket', 'grocery', 'corner_store', 'market',
 ])
 
+export const hasStoreInterior = (category: string): boolean => FOOD_CATEGORIES.has(category)
+
+export const rawShopToMeta = (s: RawShop, payload: PlacesPayload): StorePlaceMeta => {
+  const st = payload.styles[s.s]
+  return {
+    id: `shop:${s.n}:${s.x.toFixed(1)},${s.z.toFixed(1)}`,
+    name: s.fn || s.n,
+    category: s.c,
+    brandId: s.br ?? null,
+    x: s.x,
+    z: s.z,
+    nx: s.nx,
+    nz: s.nz,
+    widthM: s.w,
+    heightM: s.h,
+    address: s.a,
+    style: st ? { bg: st[0], ink: st[1], accent: st[2], trim: st[3], font: st[4], glow: !!st[5] } : undefined,
+  }
+}
+
 export type CustomerPersonality = 'chill' | 'generous' | 'obnoxious' | 'picky' | 'hangry' | 'techbro'
 export type RestaurantPersonality = 'fast' | 'busy' | 'obnoxious'
 export type OrderStatus = 'offered' | 'accepted' | 'shopping' | 'waiting_delay' | 'in_transit' | 'delivered' | 'cancelled'
@@ -882,23 +902,6 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     cityHangoutEnsured = true
   }
 
-  const rawShopToMeta = (s: RawShop, payload: PlacesPayload): StorePlaceMeta => {
-    const st = payload.styles[s.s]
-    return {
-      id: `shop:${s.n}:${s.x.toFixed(1)},${s.z.toFixed(1)}`,
-      name: s.fn || s.n,
-      category: s.c,
-      brandId: s.br ?? null,
-      x: s.x,
-      z: s.z,
-      nx: s.nx,
-      nz: s.nz,
-      widthM: s.w,
-      heightM: s.h,
-      address: s.a,
-      style: st ? { bg: st[0], ink: st[1], accent: st[2], trim: st[3], font: st[4], glow: !!st[5] } : undefined,
-    }
-  }
 
   /** How near a store's front E reaches its door, metres from where the storefront stands. */
   const DOOR_REACH_M = 3.5
@@ -930,8 +933,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
 
   // A synthetic store sits where the player was when it was made, so its id carries its spot: two pickups from "the
   // same" synthetic chain in different places are different doors (#583).
-  const townStores = new Map<string, StorePlaceMeta>()
-  const fallbackStoresNear = (px: number, pz: number): StorePlaceMeta[] => [
+  const fallbackStoresNear = (px: number, pz: number, browsing = false): StorePlaceMeta[] => [
     { id: 'syn-pizza', name: 'Tony\'s North Beach Slice', category: 'pizza', brandId: 'dominos', x: px + 65, z: pz - 55, widthM: 9.5, heightM: 9, address: '1540 Stockton St' },
     { id: 'syn-market', name: 'Whole Moods Market', category: 'supermarket', brandId: 'whole-foods', x: px - 85, z: pz - 40, widthM: 15, heightM: 12, address: '2001 Market St' },
     { id: 'syn-ramen', name: 'Fog City Ramen House', category: 'restaurant', brandId: null, x: px + 45, z: pz + 85, widthM: 8.5, heightM: 10, address: '712 Columbus Ave' },
@@ -939,10 +941,9 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     { id: 'syn-coffee', name: 'Starbuxx Coffee', category: 'coffee', brandId: 'starbucks', x: px + 95, z: pz + 20, widthM: 7.5, heightM: 9, address: '555 California St' },
   ].map((s, shop) => {
     // In open country the nearest downtown branch is still a real address.
-    const front = opts.townFront?.(s.x, s.z, shop) ?? opts.townFront?.(0, 400, shop)
+    const front = opts.townFront?.(browsing ? px : s.x, browsing ? pz : s.z, shop) ?? (browsing ? null : opts.townFront?.(0, 400, shop))
     const place = { ...s, ...front }
     place.id = `${s.id}:${place.x.toFixed(1)},${place.z.toFixed(1)}`
-    if (front) townStores.set(place.id, place)
     return place
   })
 
@@ -955,7 +956,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     if (payload?.shops.length) {
       const candidates: { shop: RawShop; d: number }[] = []
       for (const s of payload.shops) {
-        if (!FOOD_CATEGORIES.has(s.c)) continue
+        if (!hasStoreInterior(s.c)) continue
         if (wantSupermarket === true && !isSupermarketCategory(s.c)) continue
         if (wantSupermarket === false && isSupermarketCategory(s.c)) continue
         if (wantPizza && s.c !== 'pizza') continue
@@ -1948,8 +1949,6 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
   let doorClock = 0
   /** A store just walked out of stays shut to the walk-in until the player has stepped clear of its door. */
   let doorLeftPlace: StorePlaceMeta | null = null
-  /** Stores whose building could not be opened in place: when it was last tried (doorClock seconds). */
-  const doorPrepTried = new Map<string, number>()
 
   const doorCandidates = (px: number, pz: number): StorePlaceMeta[] => {
     const out: StorePlaceMeta[] = []
@@ -1959,14 +1958,8 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       if (Math.abs(o.store.x - px) > 4 || Math.abs(o.store.z - pz) > 4) continue
       if (!seen.has(o.store.id)) { seen.add(o.store.id); out.push(o.store) }
     }
-    const payload = opts.places()
-    if (payload?.shops.length) {
-      for (const sh of payload.shops) {
-        if (!FOOD_CATEGORIES.has(sh.c)) continue
-        if (Math.abs(sh.x - px) > 4 || Math.abs(sh.z - pz) > 4) continue
-        const meta = rawShopToMeta(sh, payload)
-        if (!seen.has(meta.id)) { seen.add(meta.id); out.push(meta) }
-      }
+    for (const store of walkInCandidates) {
+      if (Math.abs(store.x - px) <= 4 && Math.abs(store.z - pz) <= 4 && !seen.has(store.id)) out.push(store)
     }
     return out
   }
@@ -2024,15 +2017,10 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     if (!best) return
     const store = best.store
     const walkIn = opts.walkIn
-    if (walkIn) {
-      if (walkIn.isWalkInReady(store.id)) return // its real door is open: the player walks in through the world
-      const tried = doorPrepTried.get(store.id)
-      if (tried === undefined || doorClock - tried > 20) {
-        doorPrepTried.set(store.id, doorClock)
-        const ord = orderForStore(store)
-        const queue = ord?.restaurantTrait === 'obnoxious' ? 4 : ord?.restaurantTrait === 'busy' ? 3 : 2
-        if (walkIn.ensureShop(store, queue)) return // opened in place this frame: the next step is through the real door
-      }
+    if (walkIn && !walkIn.needsSeparateRoom(store)) {
+      // Streamer owns the opening. A pending terrain tile or a busy furniture slot must
+      // never turn a physical doorway into a teleport.
+      return
     }
     const ret = doorReturnPose(store, best.entry, p.y)
     doorTrail.length = 0
@@ -2041,7 +2029,8 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
   }
 
   // Frame loop: offer dispatch, restaurant delays, customer texts, cargo physics, impacts, beacons, and world cues!
-  let walkInScanAcc = 0
+  let scannedX = Infinity, scannedZ = Infinity
+  let scannedPlaces: PlacesPayload | null = null
   let walkInCandidates: StorePlaceMeta[] = []
   let walkInSyncedOrderId = ''
 
@@ -2052,6 +2041,25 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     playMs += stepDt * 1000
     const now = performance.now()
     const p = opts.player()
+
+    // Include tenants around every room we may fit (40 m order radius + 30 m lot neighbours).
+    // Door interaction and streaming share this list, including when browsing off shift.
+    const payload = opts.places()
+    if (payload !== scannedPlaces || Math.hypot(p.x - scannedX, p.z - scannedZ) >= 4) {
+      scannedX = p.x
+      scannedZ = p.z
+      scannedPlaces = payload
+      walkInCandidates = []
+      if (payload?.shops.length) {
+        for (const shop of payload.shops) {
+          if (Math.abs(shop.x - p.x) <= 80 && Math.abs(shop.z - p.z) <= 80 && hasStoreInterior(shop.c)) {
+            walkInCandidates.push(rawShopToMeta(shop, payload))
+          }
+        }
+      } else if (opts.townFront) {
+        walkInCandidates = fallbackStoresNear(p.x, p.z, true).filter(place => place.lot)
+      }
+    }
 
     // 1. Auto-dispatch new offers periodically ONLY while signed into an active shift!
     if (shift.active) {
@@ -2243,19 +2251,6 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
 
     // 5b. Seamless walk-in street-level interiors: carve & hydrate nearby storefronts as you approach (zero teleport!)
     if (opts.walkIn && !opts.interiors.active) {
-      walkInScanAcc += dt
-      if (walkInScanAcc >= 0.35) {
-        walkInScanAcc = 0
-        walkInCandidates = []
-        const payload = opts.places()
-        if (payload?.shops.length) {
-          for (const s of payload.shops) {
-            if (!FOOD_CATEGORIES.has(s.c)) continue
-            if (Math.abs(s.x - p.x) > 36 || Math.abs(s.z - p.z) > 36) continue
-            if (Math.hypot(s.x - p.x, s.z - p.z) <= 34) walkInCandidates.push(rawShopToMeta(s, payload))
-          }
-        }
-      }
       const priorityOrd = activeOrders.find((o) => o.status !== 'in_transit' && Math.hypot(o.store.x - p.x, o.store.z - p.z) <= 42)
       opts.walkIn.frame(dt, p, walkInCandidates, priorityOrd?.store ?? null)
       const inPlace = opts.walkIn.currentPlace
@@ -2306,7 +2301,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
           const d = Math.hypot(ord.store.x - p.x, ord.store.z - p.z)
           if (d < 12) {
             nearbyStore = ord.store
-            if (!opts.walkIn?.isWalkInReady(ord.store.id) && atDoor(ord.store, p)) {
+            if ((!opts.walkIn || opts.walkIn.needsSeparateRoom(ord.store)) && atDoor(ord.store, p)) {
               const gy = opts.land.ground_at(Math.round(ord.store.x * M), Math.round(ord.store.z * M))
               bestKey = `enter:${ord.store.id}`
               bestText = `E  Enter ${ord.store.name} (${ord.isSupermarket ? 'Shop' : 'Pickup'})`
@@ -2320,25 +2315,21 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
 
       // Priority 3: Any food/grocery storefront in places.json within 7.5 m (skip prompt when already open as walk-in!)
       if (!bestKey && !nearbyStore) {
-        const payload = opts.places()
-        if (payload?.shops.length) {
-          let bestD = 7.5
-          let bestShop: RawShop | null = null
-          for (const s of payload.shops) {
-            if (!FOOD_CATEGORIES.has(s.c)) continue
-            const d = Math.hypot(s.x - p.x, s.z - p.z)
-            if (d < bestD) { bestD = d; bestShop = s }
-          }
-          if (bestShop) {
-            const meta = rawShopToMeta(bestShop, payload)
-            nearbyStore = meta
-            if (!opts.walkIn?.isWalkInReady(meta.id) && atDoor(meta, p)) {
-              const gy = opts.land.ground_at(Math.round(meta.x * M), Math.round(meta.z * M))
-              bestKey = `enter:${meta.id}`
-              bestText = `E  Enter ${meta.name}`
-              bestAt = [meta.x * M, gy + 22, meta.z * M]
-              bestAct = () => { enterStore(meta) }
-            }
+        let bestD = 7.5
+        let meta: StorePlaceMeta | null = null
+        for (const candidate of walkInCandidates) {
+          const d = Math.hypot(candidate.x - p.x, candidate.z - p.z)
+          if (d < bestD) { bestD = d; meta = candidate }
+        }
+        if (meta) {
+          const store = meta
+          nearbyStore = store
+          if ((!opts.walkIn || opts.walkIn.needsSeparateRoom(store)) && atDoor(store, p)) {
+            const gy = opts.land.ground_at(Math.round(store.x * M), Math.round(store.z * M))
+            bestKey = `enter:${store.id}`
+            bestText = `E  Enter ${store.name}`
+            bestAt = [store.x * M, gy + 22, store.z * M]
+            bestAct = () => { enterStore(store) }
           }
         }
       }

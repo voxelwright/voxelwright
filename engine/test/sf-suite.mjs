@@ -23,6 +23,7 @@ const passed = process.argv.slice(2).filter((a, i, all) =>
 const STEPS = [
   ['sf', 'sf'],
   ['sf-look', 'sf-look'],
+  ['sf-storefronts', 'sf-storefronts'],
   ['sf-memory', 'stress-memory'],
   ['sf-webkit', 'webkit-footprint'],
   ['sf-drive', 'drive-soak'],
@@ -55,6 +56,7 @@ const headedArgs = has('headed') ? ['--headed'] : []
 if (run.includes('sf') && node('test/sf.mjs', passed) !== 0) process.exit(1)
 // The look, on the folder test/sf.mjs has just built (or `--dist`), rebuilding only when test/sf.mjs did not run.
 const built = run.includes('sf') || has('no-build')
+if (run.includes('sf-storefronts') && node('test/sf-storefronts.mjs', distArgs) !== 0) process.exit(1)
 if (run.includes('sf-look') && node('test/sf-look.mjs', [...(built ? ['--no-build'] : []), ...distArgs, '--only', 'look', ...headedArgs]) !== 0) process.exit(1)
 // What it holds in memory while it is played hard on a phone (#255, test/stress-memory.mjs `--guard`), on the same folder.
 if (run.includes('sf-memory') && node('test/stress-memory.mjs', ['--guard', ...distArgs, ...headedArgs]) !== 0) process.exit(1)
