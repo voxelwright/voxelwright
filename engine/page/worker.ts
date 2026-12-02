@@ -59,12 +59,17 @@ interface Core {
 const EARTH = 1
 const SIDE = 64
 
-let ready: Promise<Core> = open<Core>(new URL('./core.wasm', import.meta.url).href)
+/**
+ * A core that will not open is reported by the next ask, whose `await ready` throws and posts `{ failed }` (#398):
+ * the rejection is seen here as well only so that a boot that fails before any ask is not an unhandled rejection.
+ */
+const watched = (p: Promise<Core>): Promise<Core> => { p.catch(() => {}); return p }
+let ready: Promise<Core> = watched(open<Core>(new URL('./core.wasm', import.meta.url).href))
 
 self.onmessage = async (e: MessageEvent<Ask>) => {
   // The core built again (#264, world.ts `recore`): what is asked for from here on is made by the new one.
   const anew = (e.data as unknown as { core?: string }).core
-  if (anew) { const prev = ready; ready = open<Core>(anew); void prev.then((c) => dropped(c), () => {}); return }
+  if (anew) { const prev = ready; ready = watched(open<Core>(anew)); void prev.then((c) => dropped(c), () => {}); return }
   const ask = e.data, t0 = performance.now()
   try {
     const core = await ready
