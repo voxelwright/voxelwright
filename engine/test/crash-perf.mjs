@@ -1,5 +1,5 @@
 // Real wasm, synthetic brick walls and parked cars. No model/provider or physics mocks.
-// node engine/test/crash-perf.mjs [--browser] [--wasm /path/to/core.wasm] [--report-only]
+// node engine/test/crash-perf.mjs [--browser] [--fleet] [--wasm /path/to/core.wasm] [--report-only]
 // Browser mode measures physics on requestAnimationFrame, NOT the city's GPU rendering budget.
 // Run timing checks alone; --report-only is for measuring the unchanged baseline.
 import assert from 'node:assert/strict'
@@ -9,13 +9,13 @@ const args = process.argv.slice(2)
 const bytes = [...await readFile(args.includes('--wasm') ? args[args.indexOf('--wasm') + 1] : new URL('../page/core.wasm', import.meta.url))]
 
 // Self-contained so exactly the same fixture runs in Node and Chromium.
-async function exercise({ bytes, paced = false, module }) {
+async function exercise({ bytes, paced = false, module, fleet }) {
   // A module's first calls pay for compiling it, which no crash causes: run the fixture once untimed, then measure
   // a fresh instance of the same compiled module. The cold first step is reported beside the budgeted ones.
   if (!module) {
     module = await WebAssembly.compile(new Uint8Array(bytes))
-    const { firstStepMs: coldFirstStepMs } = await exercise({ module })
-    return { coldFirstStepMs, ...await exercise({ module, paced }) }
+    const { firstStepMs: coldFirstStepMs } = await exercise({ module, fleet })
+    return { coldFirstStepMs, ...await exercise({ module, paced, fleet }) }
   }
   const { exports: core } = await WebAssembly.instantiate(module, {})
   const write = (values, floats = false) => {
@@ -79,6 +79,35 @@ async function exercise({ bytes, paced = false, module }) {
     times.push(performance.now() - start)
     read(n)
   }
+  if (fleet) {
+    reset()
+    const rows = []
+    for (let y = 2400; y < 2425; y++) for (let z = 3905; z < 4225; z++) rows.push(808, 818, y, z, 12)
+    edit(rows)
+    const ids = []
+    for (let lane = 0; lane < 10; lane++) {
+      const z = 3910 + lane * 32
+      ids.push(car(710, z), car(760, z))
+    }
+    for (let i = 0; i < 180; i++) {
+      const n = core.bodies_advance(1 / 120)
+      read(n)
+    }
+    for (const id of ids) core.living_kick(id, 110 + (id % 4) * 15, 0, 0)
+    for (let i = 0; i < 240; i++) {
+      if (paced) await new Promise(requestAnimationFrame)
+      const start = performance.now()
+      const n = core.bodies_advance(1 / 120)
+      times.push(performance.now() - start)
+      read(n)
+    }
+    const firstStepMs = times[0]
+    times.sort((a, b) => a - b)
+    return { cars: ids.length, wallHits, carHits, peakBodies: peak, firstStepMs, stepMs: {
+      mean: times.reduce((a, b) => a + b, 0) / times.length,
+      p95: times[Math.floor(times.length * 0.95)],
+    } }
+  }
   const survival = []
   for (const glance of [true, false]) {
     reset()
@@ -114,6 +143,11 @@ async function exercise({ bytes, paced = false, module }) {
 
 function check(result) {
   console.log(JSON.stringify(result, null, 2))
+  if (result.cars) {
+    assert.equal(result.cars, 20)
+    assert.ok(result.wallHits > 0 && result.carHits > 0, 'the fleet contacts both walls and cars')
+    return
+  }
   if (args.includes('--report-only')) return
   assert.ok(result.survival.every(s => s.alive && s.hits > 0), 'moderate/glancing collisions survive and emit STRUCK')
   assert.ok(result.survival[0].forwardCellsPerSecond > 160, 'glance retains momentum (old friction left 143)')
@@ -123,7 +157,7 @@ function check(result) {
 }
 
 console.log('Node/wasm crash timings (milliseconds):')
-check(await exercise({ bytes }))
+check(await exercise({ bytes, fleet: args.includes('--fleet') }))
 if (args.includes('--browser')) {
   const { chromium } = await import('playwright')
   const browser = await chromium.launch({ headless: true, args: process.platform === 'linux'
@@ -138,7 +172,7 @@ if (args.includes('--browser')) {
       return adapter ? { vendor: adapter.info.vendor, device: adapter.info.device, description: adapter.info.description } : 'unavailable; physics uses CPU wasm'
     }))
     console.log('Chromium/wasm crash timings and physics-only rAF gaps (milliseconds):')
-    check(await page.evaluate(exercise, { bytes, paced: true }))
+    check(await page.evaluate(exercise, { bytes, paced: true, fleet: args.includes('--fleet') }))
     await page.close()
   } finally { await browser.close() }
 }

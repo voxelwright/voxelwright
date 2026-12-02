@@ -14,7 +14,7 @@ import type { Input } from './input.ts'
 import type { LocalLightSink } from './lights.ts'
 import type { Answer, Ask } from './mover.ts'
 import type { Piece } from './pieces.ts'
-import type { Placed, Struck, Told } from './told.ts'
+import type { Born, Placed, Struck, Told } from './told.ts'
 import type { Link } from './link.ts'
 import type { Things } from './things.ts'
 import { carveWheelWells, clearVehicleSteer, rollsOnCarWheels, setVehicleSteer, type WheelProfile } from './wheels.ts'
@@ -214,7 +214,7 @@ export interface Living {
   damage(thing: Thing): DeformState | null
   /** Applies an impact directly to a vehicle's look (#61), or queues it until its look arrives: used when crashing into street cars. */
   hit(thing: Thing, worldHit: readonly [number, number, number], worldNormal: readonly [number, number, number], speed: number, push?: number): void
-  /** Makes a vehicle's look as it was made: no dents, scuffs or cracks, and its engine quiet. */
+  /** Restores the look and, on this page's solver, repairs its hull and wheels lost in crashes. */
   repair(thing: Thing): void
   /** Live wheel-animation inputs while driving a wheeled vehicle, or null (wheels.ts). */
   /** How a car is driven by touch (drive-touch.ts): its scheme, its settings and the Controls sheet. */
@@ -556,8 +556,8 @@ export function living(o: {
     if (!thing) return false
     if (pendingDents.has(thing)) return true
     const worn = looks.get(thing)
-    if (!worn) return false
-    for (let i = 0; i < worn.length; i++) {
+    if (!o.world && thing.state?.needsRepair) return true
+    for (let i = 0; i < (worn?.length ?? 1); i++) {
       const d = dents.get(dentId(thing, i))
       if (d && (d.dentCount > 0 || d.scuff > 0.05 || d.hoodDamage > 0.05 || d.glassCrack.some((c) => c > 0.05))) return true
     }
@@ -671,16 +671,27 @@ export function living(o: {
    * births before it is told which body is which thing). The one owner of "this car is carved" on a page: its look,
    * its look's parts and wheels, its dents and Repair, its lamps and seats, and the street's parked cars ask it.
    */
-  const carvedBodies = new Set<number>()
+  const carvedBodies = new Map<number, Born['low']>()
   const isCarved = (thing: Thing) => carvedBodies.has(thing.id)
   /** The lamps each thing was last given (`setLamps`), for a piece made again under it. */
   const lampsOf = new WeakMap<Thing, [number, number, number, number] | undefined>()
   /** Impacts on a drivable car before its fine look arrives (#61): replayed as soon as `wear` finishes. */
   const pendingDents = new Map<Thing, { at: readonly [number, number, number]; normal?: readonly [number, number, number]; speed: number; push: number; pose?: Placed }[]>()
-  const repairCar = (thing: Thing) => {
+  const repairLook = (thing: Thing) => {
     pendingDents.delete(thing)
-    looks.get(thing)?.forEach((w, i) => { dents.repairVehicle(dentId(thing, i)); w.piece.cracks = undefined })
+    dents.repairVehicle(dentId(thing, 0))
+    looks.get(thing)?.forEach((w, i) => { if (i > 0) dents.repairVehicle(dentId(thing, i)); w.piece.cracks = undefined })
     if (thing === riding) syncRepairBtn()
+  }
+  const repairCar = (thing: Thing) => {
+    if (!thing.alive) return
+    const { feet, steer, upright } = thing.motor
+    if (!o.world && feet.length > 0 && !(steer === 0 && upright > 0)) {
+      o.send({ repair: thing.id })
+      o.wake()
+    } else {
+      repairLook(thing)
+    }
   }
   const wear = (thing: Thing, parts: { kinds: Uint16Array; size: [number, number, number]; per: number; low: [number, number, number] }[]) => {
     if (!o.look || !thing.alive || !things.includes(thing) || looks.has(thing) || isCarved(thing) || !parts.length) return
@@ -716,11 +727,15 @@ export function living(o: {
       for (const q of queued) applyDent(thing, q.at, q.normal, q.speed, q.push, q.pose)
     }
   }
-  const unwear = (thing: Thing) => {
+  const unwear = (thing: Thing, keepPrimaryDent = false) => {
     pendingDents.delete(thing)
     clearVehicleSteer(thing.id)
     // Its dents go with its look: a body's id may be given to another thing later.
-    looks.get(thing)?.forEach((w, i) => { w.piece.destroy(); dents.clearVehicle(dentId(thing, i)) })
+    looks.get(thing)?.forEach((w, i) => {
+      w.piece.destroy()
+      if (i > 0) dents.clearVehicle(dentId(thing, i))
+    })
+    if (!keepPrimaryDent) dents.clearVehicle(dentId(thing, 0))
     looks.delete(thing)
     thing.fine = undefined
     thing.finePending = undefined
@@ -728,11 +743,11 @@ export function living(o: {
   /**
    * A thing cut, living on (#332): its fine look is of the whole of it and nothing here can cut it as the core cut
    * the cells (the page is told faces, not cells), so it is let go for good and its own cells, as cut, are drawn. Its
-   * look's parts and the wheels measured on them go too (the wheels are drawn on its feet as on any coarse body), it
-   * keeps no dents (they are a look's), and its riders sit where its own cells have room for them (`bare`).
+   * wheels are drawn on its feet as on any coarse body, and its riders sit where its own cells have room for them
+   * (`bare`). Dents from the main fine part carry over to the coarse grid's corner.
    */
   const cut = (thing: Thing) => {
-    unwear(thing)
+    unwear(thing, true)
     thing.kept = undefined
     thing.wheelProfile = undefined
     if (thing.bare) {
@@ -831,7 +846,10 @@ export function living(o: {
       if (!isCarved(thing)) continue
       const body = o.piece(thing.id)
       const want = lampsOf.has(thing) ? lampsOf.get(thing) : (thing.controls ?? 'drive') === 'drive' ? [0, 0, 0, thing.motor.front + 1] as [number, number, number, number] : undefined
-      if (body && body.lamps !== want) body.lamps = want
+      if (body) {
+        if (body.lamps !== want) body.lamps = want
+        body.deform = dents.get(dentId(thing, 0))
+      }
     }
     const ex = o.pose.x * M, ey = o.pose.y * M, ez = o.pose.z * M
     for (const [thing, worn] of looks) {
@@ -1139,9 +1157,16 @@ export function living(o: {
       // made in this answer is: its own birth, not carved, says so of an id a body before it had.)
       for (const born of told.born) {
         if (!born.carved) { carvedBodies.delete(born.id); continue }
-        const thing = things.find((t) => t.id === born.id), was = carvedBodies.has(born.id)
-        carvedBodies.add(born.id)
-        if (thing && !was) cut(thing)
+        const thing = things.find((t) => t.id === born.id), previous = carvedBodies.get(born.id)
+        carvedBodies.set(born.id, born.low)
+        if (!thing) continue
+        const part = looks.get(thing)?.[0]
+        if (previous || part) {
+          const offset: [number, number, number] = [0, 0, 0]
+          for (let a = 0; a < 3; a++) offset[a] = (previous?.[a] ?? (thing.low[a] + (part?.low[a] ?? 0))) - born.low[a]
+          dents.reframeVehicle(dentId(thing, 0), part ? 1 / part.per : 1, offset)
+        }
+        if (!previous) cut(thing)
       }
       if (answer.spawned !== undefined && !told.figures.length) {
         const next = waiting.shift()
@@ -1188,6 +1213,7 @@ export function living(o: {
         }
       }
       for (const id of told.broke) {
+        carvedBodies.delete(id)
         const thing = things.find((t) => t.id === id)
         if (!thing) continue
         // Broken: it lives no more, and whoever rode it is on their own feet where it broke — tell them why (#364).
@@ -1202,7 +1228,9 @@ export function living(o: {
       for (const state of told.live) {
         const thing = things.find((t) => t.id === state.id)
         if (thing) {
+          const repairChanged = thing.state?.needsRepair !== state.needsRepair
           thing.state = state
+          if (thing === riding && repairChanged) syncRepairBtn()
           // A rolling vehicle's LIVE frame is [steer_rad, 0, 0, 1] (#333); anything else is a real turn (a body
           // given its own down), whose x is not a steering angle.
           const f = state.frame
@@ -1243,6 +1271,10 @@ export function living(o: {
           if (thing !== riding) o.fx?.sparks(s.at, hit)
           o.fx?.crash?.(s.at, hit, s.a === thing.id ? s.kindA : s.kindB, Math.max(...(dents.get(dentId(thing, 0))?.glassCrack ?? [0])) > cracked + 0.05)
         }
+      }
+      if (answer.repaired !== undefined) {
+        const thing = things.find((t) => t.id === answer.repaired)
+        if (thing) repairLook(thing)
       }
     },
     damage: (thing) => dents.get(dentId(thing, 0)) ?? null,
