@@ -235,7 +235,7 @@ Machines without `~/.village` (CI and a fresh clone running `./world`) get the p
 <Step title="Stage">
 Run `release.py ROOT OUT` on a finished `full_run.py` output, or `release.py --restock` to replace only street life, vehicles, far tiles or the first-view cut (`--landing`) of an existing release. Both print the new digest. The [operator procedure](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/release.md) has the commands.
 </Step>
-<Step title="Check the carriageway">
+<Step title="Check the carriageway and the steps">
 For new tiles, build the candidate (`node engine/sf/build.mjs --from ROOT --fast --out DIR`, which stages it and points DIR at it before any panel) and run `node engine/sf/check-carriageway.mjs --dist DIR` and `node engine/sf/check-steps.mjs --dist DIR`. The first fails where steep asphalt lies off any OSM drivable road (#364), the second where the steps on Greenwich Street stagger across the street (#425).
 </Step>
 <Step title="Promote">
