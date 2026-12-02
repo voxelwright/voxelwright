@@ -574,3 +574,69 @@ fn what_sleeps_on_a_car_that_is_put_somewhere_else_wakes_before_any_step() {
     steps(&mut bodies, 600);
     assert!(!has(&bodies, plank) || spot(&bodies, plank)[1] < lay - 6.0, "and it comes down to the road");
 }
+
+/// How far a body is, level, from a place (cells).
+fn off(bodies: &Bodies, id: u32, from: V) -> f32 {
+    let by = sub(spot(bodies, id), from);
+    (by[0] * by[0] + by[2] * by[2]).sqrt()
+}
+
+/// A car hung clear of the road on fifteen metres of rope, set swinging at under a metre and a half a second, is
+/// not stopped out at the end of its swing: it sleeps only where it hangs straight. Something alive counts as quiet
+/// at up to 1.5 cells a second (`tally`), so the joint that holds it must itself be at rest (`Hold::calm`, the gate
+/// on `hung` in `settle`): without that it slept a second after the push, a cell and more off plumb, and hung
+/// there aslant (#370 review, flag 6).
+#[test]
+fn a_car_swinging_on_a_rope_is_not_stopped_off_hanging_straight() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let id = car(&mut bodies, [low[0], low[1] + 60, low[2]]);
+    let at = spot(&bodies, id);
+    assert_ne!(bodies.add_rope(0, id, [at[0], at[1] + 153.0, at[2]], [at[0], at[1] + 3.0, at[2]], 150.0, 0.0), 0);
+    steps(&mut bodies, 20 * 120);
+    let hangs = spot(&bodies, id);
+    assert!(the(&bodies, id).asleep && hangs[1] > (ROAD + 40) as f32 && the(&bodies, id).live.as_ref().unwrap().on == 0, "the car hangs clear of the road and sleeps there (asleep: {}, at {:.1})", the(&bodies, id).asleep, hangs[1]);
+    // Under 1.5 cells a second, over `HUNG_SPEED`: on 150 cells of rope it swings 1.7 cells out.
+    assert!(bodies.kick(id, [1.4, 0.0, 0.0]));
+    let (mut widest, mut fastest) = (0.0f32, 0.0f32);
+    for step in 0..8 * 120 {
+        steps(&mut bodies, 1);
+        let (b, out) = (the(&bodies, id), off(&bodies, id, hangs));
+        (widest, fastest) = (widest.max(out), fastest.max(dot(b.vel, b.vel).sqrt()));
+        assert!(!b.asleep || out < 0.75, "pushed at 1.4 cells a second, the car on its rope sleeps {out:.2} cells off hanging straight, {:.2} seconds after", step as f32 / 120.0);
+    }
+    assert!(widest > 1.2 && fastest < 1.5, "it swung, and never as fast as something alive must go to count as moving ({widest:.2} cells out, {fastest:.2} cells a second at most)");
+}
+
+/// A slab hung from a rope with a crate lying on it, the two set swinging together at three cells a second, are
+/// not stopped in mid swing. The slab touches the crate, so it counts as still at up to `STILL_SPEED` (`tally`),
+/// and the crate lies on the slab: with the slab held by its rope whether or not it is at rest (no `Hold::calm` on
+/// `hung`), the two slept a third of a second after the push, most of a cell off plumb (#370 review, flag 6).
+#[test]
+fn a_stack_swinging_on_a_rope_is_not_stopped_in_mid_swing() {
+    let mut bodies = Bodies::new();
+    level(&mut bodies);
+    let slab = body(&mut bodies, [12, 2, 12], STEEL, [X, ROAD + 60, Z]);
+    let crate_ = body(&mut bodies, [4, 4, 4], STEEL, [X + 4, ROAD + 62, Z + 4]);
+    for id in [slab, crate_] {
+        of(&mut bodies, id).persist_sleep = true;
+    }
+    let hook = [(X + 6) as f32, (ROAD + 102) as f32, (Z + 6) as f32];
+    assert_ne!(bodies.add_rope(0, slab, hook, [hook[0], (ROAD + 62) as f32, hook[2]], 40.0, 0.0), 0);
+    steps(&mut bodies, 20 * 120);
+    let hangs = spot(&bodies, slab);
+    assert!(the(&bodies, slab).asleep && the(&bodies, crate_).asleep && spot(&bodies, crate_)[1] > hangs[1], "the slab hangs on its rope with the crate on it, and both sleep");
+    for id in [slab, crate_] {
+        let b = of(&mut bodies, id);
+        b.rouse();
+        b.vel = [3.0, 0.0, 0.0];
+    }
+    let mut widest = 0.0f32;
+    for step in 0..6 * 120 {
+        steps(&mut bodies, 1);
+        let out = off(&bodies, slab, hangs);
+        widest = widest.max(out);
+        assert!(!the(&bodies, slab).asleep || out < 0.5, "set swinging at 3 cells a second, the slab with a crate on it sleeps {out:.2} cells off hanging straight, {:.2} seconds after", step as f32 / 120.0);
+    }
+    assert!(widest > 1.2 && spot(&bodies, crate_)[1] > spot(&bodies, slab)[1], "they swung together ({widest:.2} cells out), the crate on the slab yet");
+}
