@@ -205,7 +205,7 @@ console.log('7. core-reported wheel steering angle')
 
   // Living.ts burnout smoke and skidmarks: while the core pins the fronts (W + Space at a standstill) only the rear
   // wheels smoke and mark; as a released burnout's charge fades (W alone) the still front wheels stay clean too.
-  const fxWith = async (held, speed = 0, burnout = 0.9) => {
+  const fxWith = async (held, speed = 0, burnout = 0.9, rate = 1) => {
     const tracks = [], smokes = [], lifted = new Set()
     // How far the car has rolled since it was put down, so marks are read against where its wheels are now.
     let start = null
@@ -221,6 +221,7 @@ console.log('7. core-reported wheel steering angle')
       hud: { panel: element, cue: () => ({ remove() {} }), card() {}, notice() {} },
       pose,
       ground: () => road,
+      rate: () => rate,
       fx: {
         day: () => 1, rain: () => 0, surface: () => 6,
         track: (i, p, s) => { tracks.push({ i, x: p[0] - moved(), s }) },
@@ -265,6 +266,13 @@ console.log('7. core-reported wheel steering angle')
   check(
     rollingFx.frontTracks === 0 && rollingFx.frontSmokes === 0,
     `handbrake at speed leaves the front wheels clean (tracks front=${rollingFx.frontTracks}, smoke front=${rollingFx.frontSmokes}; rear ${rollingFx.rearTracks}/${rollingFx.rearSmokes})`,
+  )
+  // #414: tyre smoke spawns on world time. A burnout in a frozen world puts out none; in slow motion, fewer.
+  const frozenFx = await fxWith(['KeyW', 'Space'], 0, 0.9, 0)
+  const slowFx = await fxWith(['KeyW', 'Space'], 0, 0.9, 0.25)
+  check(
+    frozenFx.rearSmokes === 0 && slowFx.rearSmokes > 0 && slowFx.rearSmokes < pinnedFx.rearSmokes,
+    `tyre smoke spawns on world time (rear smokes at rate 1: ${pinnedFx.rearSmokes}, 0.25: ${slowFx.rearSmokes}, 0: ${frozenFx.rearSmokes})`,
   )
 }
 

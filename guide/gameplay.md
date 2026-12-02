@@ -204,7 +204,7 @@ Only active moving traffic, rail vehicles and the car you ride light up their la
 | Reverse | The gear is R |
 | Headlights | They start on auto (on after dusk). L then cycles low, high and off (from auto after dusk it goes straight to high). |
 
-`engine/page/tracks.ts` draws onto the ground after the world's cells. Rear wheels that slide lay **skidmarks**, dark on asphalt and brown off-road. It keeps the last 1024 segments (`MAX_SEGS`), each fading out by 18 s (`LIFE`). A segment that crosses one of a road's one-cell steps is laid over the higher tread, so a mark up a hill is not cut into dashes. It also draws up to 24 **light pools** a frame (`MAX_SPILLS`): vivid crimson taillight/brake road glow, brief fiery orange exhaust pop flashes, cyan nitrous splash, white reverse light, and two-stage near/far warm night headlight cones.
+`engine/page/tracks.ts` draws onto the ground after the world's cells. Rear wheels that slide lay **skidmarks**, dark on asphalt and brown off-road. It keeps the last 1024 segments (`MAX_SEGS`), each fading out by 18 s (`LIFE`). A segment that crosses one of a road's one-cell steps is laid over the higher tread, so a mark up a hill is not cut into dashes. It can also draw up to 24 **light pools** a frame (`MAX_SPILLS`, `spill`), but nothing calls it today: no taillight, exhaust or headlight glow is laid on the road.
 
 ### Traffic
 
