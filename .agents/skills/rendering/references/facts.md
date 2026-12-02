@@ -60,10 +60,10 @@ spells; velocity patch and TAA (output at canvas size); `glow.ts` bloom, tone ma
 - Bloom extracts above `mix(GLOWS_OVER * 2.35, 1.10, nightMask)` after exposure, so 2.35 by day, 1.10 at night.
 - Tone map AgX (ACES on `?tonemap=aces`), then grade and tint in display space, to a non-sRGB swapchain, with no
   dither. Rain is added after the tone map.
-- Two sun directions (`main.ts` `sunlight`): `sun` (y held at ≥ 0.06 for shadow-map stability while direct sun `day`
-  fades to zero over `rawSun.y` in `[0, 0.06]`, switching to the moon once `day == 0` with moonlight faded in over
-  `rawSun.y` in `[-0.02, -0.10]`) for the march, shadows and froxels; `rawSun` for the sky LUTs and clouds (kept lit
-  through civil twilight by `twilight` over `rawSun.y` in `[-0.1, 0.1]`).
+- Two sun directions (`main.ts` `sunlight`): `sun` (y held at ≥ 0.06 for shadow-map stability, while the sun's own
+  light, `direct`, fades to zero over `rawSun.y` in `[0, 0.06]`; it turns to the moon once `day == 0` at `rawSun.y`
+  -0.1, the moon's light faded in over `[-0.10, -0.18]`) for the march, shadows and froxels; `rawSun` for the sky LUTs
+  and clouds. `day` (sky colours, stars, exposure, lamps) eases over `rawSun.y` in `[-0.1, 0.1]` as before.
 - Fog: the march's `inFog`, `fog.ts`'s marine bank and the froxels; `froxelFogActive` is meant to choose one, but
   `far.ts` applies `inFog` whenever `g.fog.x > 0`, so with froxels on the far model is fogged twice (#407).
 - Water's F0 differs by file: 0.04 for the sea in `march-shade.ts`, 0.02 in `water.ts`.

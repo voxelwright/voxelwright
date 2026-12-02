@@ -924,7 +924,8 @@ export interface Marcher {
   /** The lettering boards' own light (letterlight.ts). */
   letters(data: Float32Array | null): void
   /** Where the light comes from, how much of the day it is (1 day, 0 night) and how low the sun (1 at the horizon). */
-  light(sun: readonly [number, number, number], day: number, low: number): void
+  /** `direct` (0 to 1, default 1) scales the sun's own light alone: it is 0 once the sky's sun has set, while `day` still says how much of the day the sky has (#407). */
+  light(sun: readonly [number, number, number], day: number, low: number, direct?: number): void
   readonly day: number
   /** The air (#450): haze and cloud against the town's own (1), and a sky of its own by day. */
   air: Air
@@ -1674,7 +1675,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     const some = 0.42 + 0.58 * day, grey = times([0.4, 0.43, 0.48], some), wet = (c: Colour, by = 0.85) => mix(c, grey, overcast * by)
     const fill = (c: Colour): Colour => world.options.surveyedWalls ? mix(c, times(white, 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]), 0.55) : c
     f.set([
-      ...times(mix(times([0.45, 0.58, 0.9], 0.26 * moon.light), times(mix([0.8, 0.74, 0.64], [1, 0.52, 0.26], low), 1 - 0.45 * low), day), 1 - 0.8 * overcast), day * (1 - 0.5 * low) * (1 - 0.6 * overcast),
+      ...times(mix(times([0.45, 0.58, 0.9], 0.26 * moon.light), times(mix([0.8, 0.74, 0.64], [1, 0.52, 0.26], low), (1 - 0.45 * low) * direct), day), 1 - 0.8 * overcast), day * direct * (1 - 0.5 * low) * (1 - 0.6 * overcast),
       ...fill(wet(times(mix([0.19, 0.28, 0.5], [0.3, 0.26, 0.4], low), some), 0.7)), some,
       ...wet(hour([0.006, 0.01, 0.03], [0.07, 0.22, 0.62], [0.07, 0.11, 0.36])), 0.42 + 0.18 * low,
       ...wet(hour(dark, [0.5, 0.66, 0.88], [0.62, 0.4, 0.46])), 1.1 * low * day * (1 - overcast),
@@ -1791,7 +1792,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     return anchor as [number, number, number]
   }
 
-  let detail = 1, day = 1, low = 0, under = false, rain = 0, roofed = 0, cloud = 0, fog = 0, front = 0
+  let detail = 1, day = 1, direct = 1, low = 0, under = false, rain = 0, roofed = 0, cloud = 0, fog = 0, front = 0
   let air: Air = { haze: 1, clouds: 1 }
   let beacons: readonly Beacon[] = []
   let moon: Moon = WHOLE_MOON
@@ -1834,8 +1835,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     get day() { return day },
     get moon() { return moon },
     set moon(m: Moon) { if (m.disc !== moon.disc || m.light !== moon.light || m.sun.some((v, i) => v !== moon.sun[i])) { moon = m; colours() } },
-    light(sun, isDay, isLow) {
-      sunMaps.turn(sun); day = isDay; low = isLow; colours()
+    light(sun, isDay, isLow, isDirect = 1) {
+      sunMaps.turn(sun); day = isDay; low = isLow; direct = isDirect; colours()
       if (lightsNow() > 0) {
         const wantOcc = localLights.count > 0 && localLights.stats.quality === 'high'
         warmShade(false, false, true, under, false)

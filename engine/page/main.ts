@@ -775,8 +775,7 @@ async function main() {
     const ease = (lo: number, hi: number, v: number) => { const t = Math.max(0, Math.min(1, (v - lo) / (hi - lo))); return t * t * (3 - 2 * t) }
     const len = Math.hypot(at[0], at[1], at[2]) || 1
     const rawSun: [number, number, number] = [at[0] / len, at[1] / len, at[2] / len]
-    // Fade direct sunlight to zero over rawSun.y in [0, 0.06] so the held y >= 0.06 direction never lights the scene once the sky's sun has set (#407).
-    const day = ease(0, 0.06, rawSun[1]), low = 1 - ease(0.02, 0.5, rawSun[1])
+    const day = ease(-0.1, 0.1, rawSun[1]), low = 1 - ease(0.02, 0.5, rawSun[1])
     const sun: [number, number, number] = day === 0 ? [0.45, 0.7, -0.55] : [rawSun[0], Math.max(rawSun[1], 0.06), rawSun[2]]
     return { sun, rawSun, day, low }
   }
@@ -796,21 +795,20 @@ async function main() {
   /** The passes the engine's plugins add to a frame (plugins.ts). */
   const pluginDraws = pluginPasses()
   /** Lights everything from `sun` (towards it): the march, its moon, and what is drawn beside it; the grade the hour's unless told. */
-  let shown = { sun: [0.52, 0.62, 0.59] as readonly number[], rawSun: [0.5197, 0.6197, 0.5897] as readonly [number, number, number], day: 1, low: 0 }
+  let shown = { sun: [0.52, 0.62, 0.59] as readonly number[], rawSun: [0.5197, 0.6197, 0.5897] as readonly [number, number, number], day: 1, low: 0, direct: 1 }
   const lightBy = (sun: readonly [number, number, number], day: number, low: number, moon: Moon = WHOLE_MOON, own?: [number, number], rawSun?: readonly [number, number, number]) => {
     const rsLen = rawSun ? (Math.hypot(rawSun[0], rawSun[1], rawSun[2]) || 1) : (Math.hypot(sun[0], sun[1], sun[2]) || 1)
     const rs: [number, number, number] = rawSun ? [rawSun[0] / rsLen, rawSun[1] / rsLen, rawSun[2] / rsLen] : [sun[0] / rsLen, sun[1] / rsLen, sun[2] / rsLen]
-    // Keep moonlight off while the sun is above the horizon and bring it in over civil twilight (rawSun.y in [-0.02, -0.10]),
-    // so g.lightSun reaches zero at sunset instead of blending straight into moonlight from the held sun direction (#407).
-    const nightT = Math.max(0, Math.min(1, (-rs[1] - 0.02) / 0.08))
-    const moonFade = nightT * nightT * (3 - 2 * nightT)
-    const effMoon: Moon = day > 0
-      ? { sun: moon.sun, disc: -1, light: 0 }
-      : moonFade < 1
-        ? { sun: moon.sun, disc: moon.disc, light: moon.light * moonFade }
-        : moon
-    shown = { sun, rawSun: rs, day, low }
-    march.light(sun, day, low)
+    // One sun (#407): the march holds the sun's direction at y >= 0.06 for its shadow maps, so the sun's own light fades
+    // to nothing as the sky's sun goes from 0.06 to the horizon (`direct`), while `day` (the sky, exposure, stars, lamps)
+    // keeps its own pace through twilight. The moon lights along the same one direction, so it has none while any of
+    // the day is left, and comes in once the day is gone (rawSun.y -0.10 to -0.18).
+    const directT = Math.max(0, Math.min(1, rs[1] / 0.06)), direct = directT * directT * (3 - 2 * directT)
+    const nightT = Math.max(0, Math.min(1, (-rs[1] - 0.1) / 0.08))
+    const moonFade = day > 0 ? 0 : nightT * nightT * (3 - 2 * nightT)
+    const effMoon: Moon = moonFade < 1 ? { sun: moon.sun, disc: moon.disc, light: moon.light * moonFade } : moon
+    shown = { sun, rawSun: rs, day, low, direct }
+    march.light(sun, day, low, direct)
     march.moon = effMoon
     // Full day is 1, dusk and night 0.
     const noon = day * (1 - low)
@@ -1790,14 +1788,17 @@ async function main() {
         // contrast and intersection traffic stays readable while distant skyscrapers dissolve into mist.
         const nearDist = fogLvl > 0.05 ? 190 : 110
         const wNoise = fogLvl > 0.05 ? 0.65 : (march.rain > 0.05 ? 0.52 : 0.32)
-        // froxel-fog.ts multiplies ambientSky/ambientGround by INV_4PI (1 / 12.566), so keep both day
-        // and night ambient in the same 4*PI-scaled units and blend smoothly across dawn/dusk (#407).
+        // froxel-fog.ts multiplies ambientSky/ambientGround by INV_4PI (1 / 12.566): the day's ambient is scaled by 4*PI
+        // for cool coastal mist, while night fog stays moody, dark navy (unscaled). Day and night were switched at
+        // day = 0.03, a step of about x17 (#407): they are now blended through twilight, the ambient geometrically so
+        // that each moment of dawn is the same small ratio brighter than the one before.
         const FOUR_PI = 12.5663706
-        const fogDayT = Math.max(0, Math.min(1, twilight / 0.12))
+        const fogDayT = Math.max(0, Math.min(1, twilight / 0.5))
         const fogDayBlend = fogDayT * fogDayT * (3 - 2 * fogDayT)
+        const geo = (night: number, dayLevel: number) => night * Math.pow(Math.max(dayLevel, 1e-6) / night, fogDayT)
         const sunVis = Math.max(0, (1.0 - fogLvl * 0.85) * (1.0 - march.rain * 0.55) * (1.0 - march.cloud * 0.35))
         const sunAniso = 0.65 * (1.0 - fogLvl) + 0.25 * fogLvl
-        const sunMul = march.day * (1.0 - fogLvl * 0.65) * (1.0 - march.rain * 0.45) * (1.0 - march.cloud * 0.30)
+        const sunMul = march.day * shown.direct * (1.0 - fogLvl * 0.65) * (1.0 - march.rain * 0.45) * (1.0 - march.cloud * 0.30)
         const lowMix = shown.low * (1.0 - fogLvl * 0.85)
         const daySunR = ((3.4 + 1.4 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.84 * fogLvl) * sunMul
         const daySunG = ((3.4 - 0.3 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.88 * fogLvl) * sunMul
@@ -1815,18 +1816,8 @@ async function main() {
         const coolSkyR = (0.66 * (1.0 - fogLvl) + 0.84 * fogLvl) * dayLit * rainDim * FOUR_PI
         const coolSkyG = (0.72 * (1.0 - fogLvl) + 0.88 * fogLvl) * dayLit * rainDim * FOUR_PI
         const coolSkyB = (0.80 * (1.0 - fogLvl) + 0.95 * fogLvl) * dayLit * rainDim * FOUR_PI
-        const nightSkyR = 0.09 * FOUR_PI, nightSkyG = 0.12 * FOUR_PI, nightSkyB = 0.21 * FOUR_PI
-        const nightGndR = 0.08 * FOUR_PI, nightGndG = 0.09 * FOUR_PI, nightGndB = 0.13 * FOUR_PI
-        const fAmbSky: [number, number, number] = [
-          nightSkyR + (coolSkyR - nightSkyR) * fogDayBlend,
-          nightSkyG + (coolSkyG - nightSkyG) * fogDayBlend,
-          nightSkyB + (coolSkyB - nightSkyB) * fogDayBlend,
-        ]
-        const fAmbGnd: [number, number, number] = [
-          nightGndR + (coolSkyR * 0.78 - nightGndR) * fogDayBlend,
-          nightGndG + (coolSkyG * 0.79 - nightGndG) * fogDayBlend,
-          nightGndB + (coolSkyB * 0.81 - nightGndB) * fogDayBlend,
-        ]
+        const fAmbSky: [number, number, number] = [geo(0.09, coolSkyR), geo(0.12, coolSkyG), geo(0.21, coolSkyB)]
+        const fAmbGnd: [number, number, number] = [geo(0.08, coolSkyR * 0.78), geo(0.09, coolSkyG * 0.79), geo(0.13, coolSkyB * 0.81)]
         const fogSkyWeight = Math.min(1, Math.max(0, fogLvl * 1.15 + march.rain * 0.65 + cloudMist * 0.45))
         froxelFog.update(encoder, {
           view: v,

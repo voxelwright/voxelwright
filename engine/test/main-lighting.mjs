@@ -214,7 +214,6 @@ try {
   const highSun = sunsetSamples.find((s) => s.hour === 17.5)
   const atHorizon = sunsetSamples.find((s) => s.hour === 18.0)
   const belowHorizon = sunsetSamples.filter((s) => s.rawSun[1] <= 0.001)
-  const maxDayAtOrBelow = Math.max(...belowHorizon.map((s) => s.day))
   const maxSunAlphaAtOrBelow = Math.max(...belowHorizon.map((s) => s.lightSun[3]))
   // Direct light coming from the held low-sun direction (sun.y < 0.2, as opposed to the moon at sun.y ~= 0.7) while rawSun.y <= 0:
   const maxHeldSunLuma = Math.max(0, ...belowHorizon
@@ -223,7 +222,10 @@ try {
   const horizonLuma = luma(atHorizon.lightSun)
 
   check(luma(highSun.lightSun) > 0.25 && highSun.day > 0.9, `at 17.5h (rawSun.y=${highSun.rawSun[1].toFixed(3)}) direct sunlight is active (luma=${luma(highSun.lightSun).toFixed(3)}, day=${highSun.day.toFixed(3)})`)
-  check(maxDayAtOrBelow <= 0.01 && maxSunAlphaAtOrBelow <= 0.01, `when rawSun.y <= 0 direct sun factor is ~0 (max day=${maxDayAtOrBelow.toFixed(4)}, max lightSun.a=${maxSunAlphaAtOrBelow.toFixed(4)})`)
+  check(maxSunAlphaAtOrBelow <= 0.01, `when rawSun.y <= 0 direct sun factor is ~0 (max lightSun.a=${maxSunAlphaAtOrBelow.toFixed(4)})`)
+  // Only the sun's own light goes at sunset: the sky's day (its colours, the stars, exposure, the lamps) keeps its pace
+  // through twilight, as on main (ease over rawSun.y -0.1 to 0.1): half of it is left with the sun on the horizon.
+  check(atHorizon.day > 0.35, `with the sun on the horizon (h=18.0) the sky is still half day, no stars (day=${atHorizon.day.toFixed(3)}, want > 0.35)`)
   check(horizonLuma < 0.02, `at horizon (h=18.0, rawSun.y=${atHorizon.rawSun[1].toFixed(4)}) march lightSun luma is ~0 (got ${horizonLuma.toFixed(4)})`)
   check(maxHeldSunLuma < 0.02, `held sun direction casts no direct light once rawSun.y <= 0 (max luma from held direction=${maxHeldSunLuma.toFixed(4)})`)
 

@@ -124,8 +124,8 @@ our code where it is wrong and change this file. What does not bend: float spaci
 
 9. **One sun, one moon, one direction.** The direction that lights, shadows, scatters in fog and paints the sky's
    bright spot must be the same vector, or the scene contradicts itself. *Broken:* holding the march's sun at y ≥ 0.06
-   while the sky's sets sends shadows away from the glow (`main.ts` `sunlight` now fades direct sun `day` to zero over
-   `rawSun.y` in `[0, 0.06]` while `twilight` keeps the physical sky LUTs and clouds lit through civil twilight).
+   while the sky's sets sends shadows away from the glow (`main.ts` `lightBy` now fades the sun's own light, `direct`,
+   to zero over `rawSun.y` in `[0, 0.06]`, while `day`, the sky's share of the day, keeps its pace through twilight).
    *Spot:* two copies (`sun`, `rawSun`) feeding different passes without fading direct light before the hold takes over. *Does not
    apply:* a deliberate artistic hold, if the sky is held the same way.
 
