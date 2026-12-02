@@ -513,3 +513,35 @@ fn what_sleeps_on_a_body_that_the_cleave_lifts_or_an_orbit_takes_wakes() {
         }
     }
 }
+
+/// Places counted from somewhere else (`recentre_on`) between a ghost being put somewhere and the next step: the
+/// plank that slept on it where it was comes down all the same, and a ghost put again where it stands has not
+/// moved. Where it had been, and where it last woke anything, were kept as places counted from the old origin and
+/// not moved with it: what slept on it was looked for in the wrong box and left asleep in the air (#370 review,
+/// flag 9).
+#[test]
+fn what_sleeps_on_a_ghost_comes_down_when_places_are_counted_anew_before_it_is_looked_for() {
+    let mut bodies = Bodies::new();
+    level(&mut bodies);
+    let ghost = bodies.ghost([10, 8, 10], [X, ROAD, Z]);
+    assert_ne!(ghost, 0);
+    let plank = body(&mut bodies, [8, 1, 6], WOOD, [X + 1, ROAD + 12, Z + 2]);
+    steps(&mut bodies, 480);
+    let lay = spot(&bodies, plank)[1];
+    assert!(has(&bodies, plank) && the(&bodies, plank).asleep && lay > (ROAD + 8) as f32, "the plank sleeps on the ghost, at {lay:.1}");
+    let at = spot(&bodies, ghost);
+    assert!(bodies.place(ghost, [at[0] + 200.0, at[1], at[2]], [0.0, 0.0, 0.0, 1.0]));
+    let o = bodies.origin;
+    bodies.recentre_on(Origin { x: o.x + 4000, z: o.z - 2500 });
+    assert_ne!((bodies.origin.x, bodies.origin.z), (o.x, o.z), "places are counted from somewhere else");
+    steps(&mut bodies, 240);
+    assert!(!has(&bodies, plank) || spot(&bodies, plank)[1] < lay - 6.0, "the ghost gone from under it, the plank comes down (asleep: {}, at {:.2}, it lay at {lay:.2})", has(&bodies, plank) && the(&bodies, plank).asleep, if has(&bodies, plank) { spot(&bodies, plank)[1] } else { 0.0 });
+    // And put where it stands, after places are counted anew once more, the ghost has not moved.
+    let at = spot(&bodies, ghost);
+    assert!(bodies.place(ghost, at, [0.0, 0.0, 0.0, 1.0]));
+    bodies.advance(STEP);
+    let o = bodies.origin;
+    bodies.recentre_on(Origin { x: o.x - 4000, z: o.z + 2500 });
+    assert!(bodies.place(ghost, at, [0.0, 0.0, 0.0, 1.0]));
+    assert!(bodies.ghosts_moved.is_empty(), "a ghost put where it stands is not one that moved: {:?}", bodies.ghosts_moved.len());
+}

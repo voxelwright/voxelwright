@@ -264,6 +264,19 @@ impl Bodies {
         self.ghosts_moved.push((b.id, from));
     }
 
+    /// Every place kept here of where a ghost was, for `recentre_on` to count from somewhere else: where each last
+    /// woke anything (`Hold::at`; one that never has is nowhere, and stays there), and both corners of each box one
+    /// left and is yet to be looked into.
+    pub(super) fn each_place_a_ghost_was(&mut self, mut each: impl FnMut(&mut V)) {
+        for b in self.list.iter_mut().filter(|b| b.hold.at[0] != f32::MAX) {
+            each(&mut b.hold.at);
+        }
+        for (_, from) in &mut self.ghosts_moved {
+            each(&mut from.min);
+            each(&mut from.max);
+        }
+    }
+
     /// What `moved` left to be done, once for a call of `advance` and before its steps: for each ghost put
     /// somewhere else, what slept on it where it was wakes, and what sleeps where it is now, if the two are in each
     /// other, wakes to meet it.

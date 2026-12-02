@@ -4224,6 +4224,8 @@ impl Bodies {
         for b in &mut self.list {
             moved(&mut b.pos);
         }
+        // And what sleep.rs keeps of where ghosts were (#370): where each last woke anything, and the boxes they left.
+        self.each_place_a_ghost_was(moved);
         self.joints.each_hold_on_the_world(moved);
         for r in &mut self.ragdolls {
             r.each_place(moved);
