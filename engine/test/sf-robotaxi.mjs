@@ -314,8 +314,8 @@ try {
     const lamps = [-22, 20].flatMap((i) => [-7, 7].map((j) => atCar(i, j, 9)))
     const fov = mode === 'day' ? 57 : 51, tan = Math.tan(fov * Math.PI / 360)
     let best = null
-    for (const radius of (mode === 'day' ? [82, 100, 115] : [65, 80, 96])) {
-      for (const angle of [0.7, -0.7, 1.05, -1.05, 1.35, -1.35, 1.75, -1.75, 2.1, -2.1, 2.4, -2.4]) {
+    for (const radius of (mode === 'day' ? [82, 92, 103, 115] : [65, 75, 85, 96, 108])) {
+      for (const angle of [0.7, -0.7, 0.9, -0.9, 1.1, -1.1, 1.35, -1.35, 1.6, -1.6, 1.85, -1.85, 2.1, -2.1, 2.4, -2.4]) {
         const x = st.x + Math.cos(st.heading + angle) * radius, z = st.z + Math.sin(st.heading + angle) * radius
         const y = e.feet(Math.round(x), Math.round(z)) + 18, eye = [x, y, z]
         if (Math.abs(y - st.y - 18) > 10 || e.kind(x, y, z) || e.kind(x, y + 18, z)) continue
@@ -327,7 +327,7 @@ try {
           const facing = (Math.sin(p.yaw) * (x - px) - Math.cos(p.yaw) * (z - pz)) / dist
           return dist > 29 && dist < 175 && facing > -0.48 && sceneClear(eye, [px, py + 12, pz], cars)
         })
-        for (const shift of [-0.29, -0.14, 0, 0.14, 0.29]) {
+        for (const shift of [-0.29, -0.21, -0.14, -0.07, 0, 0.07, 0.14, 0.21, 0.29]) {
           const yaw = Math.atan2(st.x - x, z - st.z) + shift, pitch = Math.atan2(st.y + 11 - y, radius)
           const sy = Math.sin(yaw), cy = Math.cos(yaw), sp = Math.sin(pitch), cp = Math.cos(pitch)
           const project = ([px, py, pz]) => {

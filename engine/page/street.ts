@@ -6178,9 +6178,10 @@ export function street(o: {
               else yell += w
             }
             const base = Math.min(4, film) + Math.min(4, yell) + 4 * Math.min(3, film, yell)
-            return film > 0.25 ? base : base * 0.35
+            return film >= 0.9 ? base : base * 0.3
           }
           const slopePenalty = (grade: number) => (kind === 'intersection' ? Math.max(0, Math.abs(grade) - 0.08) * 18000 : 0)
+          const stuckOverlap = (x: number, z: number) => (traffic.some((o2) => o2.rtStuck && Math.hypot(o2.x - x, o2.z - z) < 360) ? 2400 : 0)
           let target: Car | null = null, bestD = Infinity, bestCrowd = 0
           for (const c of traffic) {
             if (c.model.kind !== 'robotaxi' || !c.road || (c.s ?? 0) < 75) continue
@@ -6188,12 +6189,11 @@ export function street(o: {
             const ok = kind === 'intersection' ? busyJunction(c.road.b) && c.road.len - c.s! < 120 : (c.road.lanes === 1 || (c.road.flags & 4) !== 0)
             const d = Math.hypot(c.x - eye[0], c.z - eye[2])
             if (!ok || c.rtStuck || d >= 850) continue
-            const curbPen = (c.lane ?? 0) < Math.max(0, c.road.lanes - 1) ? 260 : 0
-            const crowd = crowdNear(c.x, c.y, c.z), rank = d * 0.35 + 3600 / (1 + crowd) + slopePenalty(c.pitch) + curbPen
+            const crowd = crowdNear(c.x, c.y, c.z), rank = d * 0.35 + 3600 / (1 + crowd) + slopePenalty(c.pitch) + stuckOverlap(c.x, c.z)
             if (rank < bestD) { bestD = rank; bestCrowd = crowd; target = c }
           }
           if (!target || bestCrowd < 9) {
-            let bestR: Road | null = null, bestLane = 0, bestRd = bestD
+            let bestR: Road | null = null, bestRd = bestD
             for (let gx = Math.floor((eye[0] - 950) / GRID); gx <= Math.floor((eye[0] + 950) / GRID); gx++) {
               for (let gz = Math.floor((eye[2] - 950) / GRID); gz <= Math.floor((eye[2] + 950) / GRID); gz++) {
                 for (const r of roadGrid.get(cell(gx, gz)) ?? []) {
@@ -6202,21 +6202,19 @@ export function street(o: {
                   const match = kind === 'intersection' ? busyJunction(r.b) : (r.lanes === 1 || (r.flags & 4) !== 0)
                   if (!match) continue
                   const sTest = kind === 'intersection' ? Math.max(85, r.len - 45) : r.len * 0.5
-                  // Curbside lane sits beside the sidewalk crowd instead of the middle of a multi-lane avenue.
-                  const curbLane = Math.max(0, r.lanes - 1)
-                  lanePoint(r, curbLane, sTest, P)
+                  lanePoint(r, 0, sTest, P)
                   const d = Math.hypot(P.x - eye[0], P.z - eye[2])
                   if (d >= 950 || traffic.some((c) => Math.hypot(P.x - c.x, P.z - c.z) < (svcModel.long + c.model.long) / 2 + 4)) continue
                   const py = feetAt(P.x, P.z)
                   const grade = (feetAt(P.x + P.tx * 35, P.z + P.tz * 35) - feetAt(P.x - P.tx * 35, P.z - P.tz * 35)) / 70
-                  const rank = d * 0.35 + 3600 / (1 + crowdNear(P.x, py, P.z)) + slopePenalty(grade) + 60
-                  if (rank < bestRd) { bestRd = rank; bestR = r; bestLane = curbLane }
+                  const rank = d * 0.35 + 3600 / (1 + crowdNear(P.x, py, P.z)) + slopePenalty(grade) + stuckOverlap(P.x, P.z) + 60
+                  if (rank < bestRd) { bestRd = rank; bestR = r }
                 }
               }
             }
             if (bestR) {
               const sAt = kind === 'intersection' ? Math.max(85, bestR.len - 45) : bestR.len * 0.5
-              target = { id: ids++, model: svcModel, paint: -1, kind: 'traffic', seed: ids, x: 0, y: 0, z: 0, heading: 0, pitch: 0, v: 0, piece: null, shown: '', road: bestR, prev: null, next: choose(bestR, 'robotaxi'), lane: bestLane, s: sAt, hold: null, stuck: 0, lidarAngle: 0 }
+              target = { id: ids++, model: svcModel, paint: -1, kind: 'traffic', seed: ids, x: 0, y: 0, z: 0, heading: 0, pitch: 0, v: 0, piece: null, shown: '', road: bestR, prev: null, next: choose(bestR, 'robotaxi'), lane: 0, s: sAt, hold: null, stuck: 0, lidarAngle: 0 }
               pose(target)
               traffic.push(target)
             }
