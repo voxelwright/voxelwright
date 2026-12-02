@@ -71,6 +71,7 @@ function assembleCoupe(cells: Uint16Array, size: [number, number, number], bodyK
     motor: {
       front: 0, grip: 1.24, power: 142, top: 590, steer: 0.62,
       hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 420,
+      sport: 0.90, heavy: 0,
       feet: [foot(xr, 1, false), foot(xr, bd - 1, false), foot(xf, 1, true), foot(xf, bd - 1, true)],
     },
     seats: [[ex * 10 + 0.5, 2.3, ez * 10], [ex * 10 + 0.5, 2.3, bd - ez * 10]],

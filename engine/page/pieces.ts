@@ -224,15 +224,18 @@ fn street(back: vec3f, open: f32) -> vec3f { return streetEnv(back, open, 0.055)
 // a hard small spot in the coat. At a glance the coat mirrors no more than about a third (#255): the chase camera sees the
 // roof nearly along it, where Schlick's whole mirror of a blue sky turned a red roof lilac; and what it mirrors there is
 // the sky's light more than its blue, so the paint under it keeps its own colour, as a red car's roof does in a photograph.
-fn clearCoat(col: vec3f, albedo: vec3f, n: vec3f, rd: vec3f, direct: f32, open: f32) -> vec3f {
+fn clearCoat(col: vec3f, albedo: vec3f, n: vec3f, rd: vec3f, direct: f32, open: f32, nSpread: f32) -> vec3f {
   let f = 0.04 + 0.35 * pow(1.0 - clamp(dot(-rd, n), 0.0, 1.0), 5.0);
   let back = reflect(rd, n);
   let env = street(back, open);
   let mirrored = mix(env, vec3f(dot(env, vec3f(0.2126, 0.7152, 0.0722))), 0.8);
   let toSun = max(dot(back, u.sun), 0.0);
   let sunScale = g.lightSun.rgb * mix(0.25, 1.25, g.day);
-  let sheen = sunScale * (pow(toSun, 22.0) * direct * 0.35 * mix(vec3f(1.0), albedo, 0.55));
-  let coat = sunScale * (pow(toSun, 150.0) * direct * 1.8);
+  // Specular anti-aliasing on high-curvature edges (A-pillars, mirror rims, fender creases) so sharp clearcoat
+  // sun glints stay glossy on broad panels without aliasing into harsh white stair-step sparkles.
+  let specAA = 1.0 / (1.0 + nSpread * nSpread * 16.0);
+  let sheen = sunScale * (pow(toSun, 22.0) * direct * 0.35 * mix(vec3f(1.0), albedo, 0.55) * (0.35 + 0.65 * specAA));
+  let coat = sunScale * (pow(toSun, 150.0) * direct * 1.8 * specAA);
   return col * (1.0 - f) + mirrored * f * mix(0.7, 1.0, open) + sheen + coat;
 }
 // The colour of a smooth car's paint: as made, with a flake in it a fine cell across, not the town's blotches of wear.
@@ -395,16 +398,26 @@ fn paneBand(in: Out, dx: vec3f, dy: vec3f) -> f32 {
   // Its detail over its cells' own colour, and how far the picture has a lamp here.
   var lens = 0.0;
   var glazed = 0.0;
+  var detailCover = 0.0;
   let pictured = u.detail >= 64.0 && in.hasSmooth != 0u;
   if (pictured) {
     let dt = detailAt(in.tex, in.own, texDx, texDy);
     albedo = mix(albedo, dt.colour.rgb, dt.colour.a);
+    detailCover = dt.colour.a;
     lens = smoothstep(0.25, 0.6, dt.lamp) * dt.colour.a;
     glazed = smoothstep(0.25, 0.6, dt.pane) * dt.colour.a;
   }
   let lamp = stuff == 15u || lens > 0.5;
   let n = select(in.facing, litBy(in, rd), soft);
+  let nSpread = max(length(dpdx(n)), length(dpdy(n)));
   var rough = m.rough;
+  // Non-paint detail-atlas trim (black rubber A-pillar seals, frit borders, matte grilles, mirror stalks, lamp rims)
+  // over a glossy steel paint cell is matte trim, not low-roughness metal: raising roughness prevents grazing
+  // Fresnel white halos and GGX spikes from crusting black trim edges.
+  if (pictured && polished) { rough = mix(rough, 0.78, detailCover * (1.0 - glazed)); }
+  // Geometric specular anti-aliasing: broaden microfacet roughness across high-curvature smooth edges so GGX
+  // specular stays silky on curved A-pillars, mirror housings, and fender ridges instead of sparkling white.
+  if (soft) { rough = min(1.0, sqrt(rough * rough + min(nSpread * nSpread * 1.4, 0.36))); }
   // On smooth car paint, lift shallow stair-step openness (0.78..1.0 along gentle hood/roof slopes) toward 1.0 so
   // individual 2.5 cm treads do not cast dark horizontal AO stripes, while keeping deep wheel wells & grilles shaded.
   let open = select(in.open, mix(0.38, 1.0, smoothstep(0.0, 0.78, (in.open - 0.38) / 0.62)), soft && polished);
@@ -487,7 +500,10 @@ fn paneBand(in: Out, dx: vec3f, dy: vec3f) -> f32 {
     if (pictured) { shine *= lens * smoothstep(0.02, 0.22, dot(albedo, vec3f(0.3, 0.6, 0.1))) * select(1.0, select(0.22, 0.42, shine.r > 5.0), shine.g < shine.r * 0.2); }
     col += shine;
   }
-  if (polished && !lining) { col = mix(col, select(carPaint(col, in.facing, rd, direct), clearCoat(col, albedo, n, rd, direct, open), soft), coat); }
+  // Non-paint detail-atlas features (matte rubber A-pillar seals, frit borders, dark grilles, mirror stalks, lamp rims)
+  // have detailCover > 0 over a painted cell and must not receive glossy clearcoat glare.
+  let paintCoat = coat * (1.0 - detailCover * 0.90);
+  if (polished && !lining && paintCoat > 0.001) { col = mix(col, select(carPaint(col, in.facing, rd, direct), clearCoat(col, albedo, n, rd, direct, open, nSpread), soft), paintCoat); }
   // A pane the picture draws on a cell that is not glass: dark, and mirroring the street as the glass beside it does.
   if (glazed > 0.0) {
     let pn = litBy(in, rd);
@@ -530,7 +546,9 @@ fn pane(in: Out) -> bool {
   let towards = dot(in.facing, in.seen) < 0.0;
   if (u.cell >= 1.0) { return towards; }
   if (eyeInsidePiece()) { return (u.smoothOn == 0.0 || in.inner != 0u) && towards; }
-  return in.hasSmooth != 0u || (towards && dot(in.n, in.at - vec3f(u.midX, u.midY, u.midZ)) > 0.0);
+  // On a smooth fine piece seen from outside, only smooth outer skin faces are panes (never raw inner stair back-faces).
+  if (u.smoothOn > 0.0) { return in.hasSmooth != 0u; }
+  return (u.smoothOn == 0.0 || in.inner == 0u) && towards && dot(in.n, in.at - vec3f(u.midX, u.midY, u.midZ)) > 0.0;
 }
 // Only the pane nearest the eye is drawn at a pixel (#255): its depth is laid first, and the tint and the glint are
 // drawn only where a face is at it. A curved pane of finer cells is a stair that is jagged across it too, and the
@@ -941,7 +959,13 @@ const OWN = 192, DEFORM_AT = OWN / 4, CRACKS_BYTES = 16 * 4, CRACKS_AT = (OWN + 
  * active dent sphere (with conservative displacement margin) or a torn opening are split into 1-cell unit faces (#37);
  * undamaged regions stay merged, cutting dented-vehicle vertex load several-fold with identical geometry.
  */
-function sortFaces(born: Born, deform: DeformState | undefined, openings: readonly CrashOpening[]) {
+/** Optional bounded scratch buffers for `sortFaces` so repeated uploads reuse backing stores without V8 external-memory churn (#544). */
+export interface SortFacesScratch {
+  words(need: number): Uint32Array<ArrayBuffer>
+  mask(need: number): Uint8Array<ArrayBuffer>
+}
+
+export function sortFaces(born: Born, deform: DeformState | undefined, openings: readonly CrashOpening[], scratch?: SortFacesScratch) {
   const all = born.faces, smooth = born.smooth, total = all.length / 2
   const spheres: number[] = []
   if (deform?.dentCount) {
@@ -992,7 +1016,8 @@ function sortFaces(born: Born, deform: DeformState | undefined, openings: readon
   let splitMask: Uint8Array | null = null
   let size = total
   if (hasSplit) {
-    splitMask = new Uint8Array(total)
+    splitMask = scratch ? scratch.mask(total) : new Uint8Array(total)
+    if (scratch) splitMask.fill(0, 0, total)
     size = 0
     for (let f = 0; f < total; f++) {
       const a = all[f * 2], b = all[f * 2 + 1]
@@ -1004,7 +1029,8 @@ function sortFaces(born: Born, deform: DeformState | undefined, openings: readon
       }
     }
   }
-  const sorted = new Uint32Array((size + openings.reduce((sum, opening) => sum + opening.walls.length / 2, 0)) * 6)
+  const neededWords = (size + openings.reduce((sum, opening) => sum + opening.walls.length / 2, 0)) * 6
+  const sorted = scratch ? scratch.words(neededWords) : new Uint32Array(neededWords)
   let at = 0, glass = 0, hasLamp = false
   for (const glassy of [false, true]) {
     // Interior walls are solid and draw before the glass. Their square normals
@@ -1014,6 +1040,7 @@ function sortFaces(born: Born, deform: DeformState | undefined, openings: readon
       if (((wb >>> 16) & 15) === 15) hasLamp = true
       sorted[at * 6] = opening.walls[w]
       sorted[at * 6 + 1] = wb
+      sorted[at * 6 + 2] = 0; sorted[at * 6 + 3] = 0; sorted[at * 6 + 4] = 0; sorted[at * 6 + 5] = 0
       at++
     }
     for (let f = 0; f < total; f++) {
@@ -1027,6 +1054,8 @@ function sortFaces(born: Born, deform: DeformState | undefined, openings: readon
         if (smooth) {
           sorted[at * 6 + 2] = smooth[f * 4]; sorted[at * 6 + 3] = smooth[f * 4 + 1]
           sorted[at * 6 + 4] = smooth[f * 4 + 2]; sorted[at * 6 + 5] = smooth[f * 4 + 3]
+        } else {
+          sorted[at * 6 + 2] = 0; sorted[at * 6 + 3] = 0; sorted[at * 6 + 4] = 0; sorted[at * 6 + 5] = 0
         }
         at++
         if (glassy) glass++
@@ -1042,6 +1071,8 @@ function sortFaces(born: Born, deform: DeformState | undefined, openings: readon
           sorted[at * 6 + 2] = smooth[f * 4]; sorted[at * 6 + 4] = smooth[f * 4 + 2]
           const last = k === long - 1
           sorted[at * 6 + 3] = smooth[f * 4 + (last ? 1 : 0)]; sorted[at * 6 + 5] = smooth[f * 4 + (last ? 3 : 2)]
+        } else {
+          sorted[at * 6 + 2] = 0; sorted[at * 6 + 3] = 0; sorted[at * 6 + 4] = 0; sorted[at * 6 + 5] = 0
         }
         at++
         if (glassy) glass++
@@ -1204,9 +1235,34 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     held: Shared
     slot: number
   }
+  // Bounded reusable upload staging buffers for `sortFaces` (`queue.writeBuffer` copies synchronously per WebGPU spec, #544).
+  const MAX_SORT_WORDS = DEVICE === 'phone' ? 524_288 : 1_048_576
+  const MAX_MASK_BYTES = DEVICE === 'phone' ? 262_144 : 524_288
+  let sortWords = new Uint32Array(0)
+  let sortMask = new Uint8Array(0)
+  const sortScratch: SortFacesScratch = {
+    words(need) {
+      if (need > MAX_SORT_WORDS) return new Uint32Array(need)
+      if (need > sortWords.length) {
+        let cap = Math.max(4096, sortWords.length)
+        while (cap < need) cap *= 2
+        sortWords = new Uint32Array(Math.min(cap, MAX_SORT_WORDS))
+      }
+      return sortWords
+    },
+    mask(need) {
+      if (need > MAX_MASK_BYTES) return new Uint8Array(need)
+      if (need > sortMask.length) {
+        let cap = Math.max(4096, sortMask.length)
+        while (cap < need) cap *= 2
+        sortMask = new Uint8Array(Math.min(cap, MAX_MASK_BYTES))
+      }
+      return sortMask
+    },
+  }
   /** A look's faces on the GPU: the solid ones first, then the glass, each with its corners' smooth words. */
   const upload = (born: Born, deform?: DeformState, openings: readonly CrashOpening[] = [], useSlab = false): Faces => {
-    const { sorted, count, glass, hasLamp } = sortFaces(born, deform, openings)
+    const { sorted, count, glass, hasLamp } = sortFaces(born, deform, openings, sortScratch)
     if (useSlab && count > 0 && count <= SLAB_MAX_PIECE) {
       const alloc = allocSlab(count)
       if (alloc) {

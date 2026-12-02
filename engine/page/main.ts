@@ -42,7 +42,7 @@ import { stunts } from './stunts.ts'
 import { behindAt, person } from './person.ts'
 import { shots } from './shots.ts'
 import { engineOut, engineVent, puffs } from './puffs.ts'
-import { ball, boxes as boxEdit, clusterBoxes, fineRows, rows, stream, type Edit } from './edits.ts'
+import { ball, boxes as boxEdit, clusterBoxes, fineRows, rows, splitWideRemovals, stream, type Edit } from './edits.ts'
 import { people, townsfolk, type Person } from './people.ts'
 import { street as streetOf, type Street } from './street.ts'
 import { adoptRobotaxiModels, buildRobotaxiModel, ROBOTAXI_SERVICES, type RobotaxiModel } from './robotaxi.ts'
@@ -72,7 +72,7 @@ import { SIDE, World } from './world.ts'
 import { far as farOf, samePath } from './far.ts'
 import { fog } from './fog.ts'
 import { eggSky } from './eggs-sky.ts'
-import { BAY, BUDGET, DEVICE, HOLD, holds, heroes as landmarksOf, mapData, place as placeOf, placesData, names as streets, ON as BAY_ON, START as BAY_START, STREAM, TIER_CODE, dropped, end, lists, marks as roadMarks, memory, near, need, open, share, silent, setTaken, streetLamps, tally, underfoot, warm, water as seaAsked, where, whereabouts, WORLD } from './bay.ts'
+import { BAY, BUDGET, DEVICE, HOLD, holds, heroes as landmarksOf, mapData, place as placeOf, placesData, releasePlacesData, names as streets, ON as BAY_ON, START as BAY_START, STREAM, TIER_CODE, dropped, end, lists, marks as roadMarks, memory, near, need, open, share, silent, setTaken, streetLamps, tally, underfoot, warm, water as seaAsked, where, whereabouts, WORLD } from './bay.ts'
 import { flight } from './flight.ts'
 import { input, type Mode } from './input.ts'
 import { hud } from './hud.ts'
@@ -95,6 +95,7 @@ import { hearing } from './sound/world.ts'
 import type { Patch } from './sound/patch.ts'
 import { buildTownMap, parseMap } from './nav-data.ts'
 import { createMapSystem, type MapSystem } from './minimap.ts'
+import { createCarPlay, type CarPlay } from './carplay.ts'
 import { createCarSummon } from './summon.ts'
 import { createRecorder, type Recorder } from './recorder.ts'
 import { createFrameClock, steerScale, stepFrameClock, type SteerState } from './steer.ts'
@@ -1055,6 +1056,7 @@ async function main() {
 
   const watchers = new Set<(gap: number) => void>()
   let mapSys: MapSystem | null = null
+  let carplay: CarPlay | null = null
   let feedback: FeedbackUi | null = null
   let realmUiRef: { readonly settingsOpen: boolean } | null = null
   let paused = false, saying = ''
@@ -1338,6 +1340,7 @@ async function main() {
       telemetry?.frame(dtMap, rawGap, now)
       // While the fullscreen entry map is open, keep background WASM sector workers building the chosen landing spot!
       if (ahead) world.update(eyeFine(ahead))
+      carplay?.frame(now, (now - started) / 1000)
       frameClock.last = now
       return
     }
@@ -1736,6 +1739,7 @@ async function main() {
         grass.draw(encoder, to, v)
       }
       if (rubble && !indoors && !off.has('avbd') && rubble.count > 0) { rubble.step(encoder, Math.min(dt * worldRate, 1 / 30)); rubble.drawTo(encoder, to, v) }
+      if (!indoors && !off.has('carplay')) carplay?.frame(now, seconds, v.eye)
       // Shared TBDR overlay pass (#165): run all CPU prep, queue.writeBuffer uploads, and crumbs-compute BEFORE
       // beginning ONE shared GPURenderPassEncoder over (to.color, to.depth) to avoid 6-7 tile load/store flushes.
       const drawShade = !indoors && !off.has('under') && alive.things.length > 0 && shade.prepare(to, v, shades(), groundUnder, march.day, march.sun.s)
@@ -1786,6 +1790,9 @@ async function main() {
         // The glass last of all: it lays its nearest pane's depth, and whoever is behind it (the driver) is seen through it.
         if (drawPieces) falling.recordGlass(pass)
         pass.end()
+      }
+      if (!indoors && !off.has('pieces') && !off.has('carplay')) {
+        carplay?.draw(encoder, to, v, seconds, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth)
       }
       smoke.billowsEnabled = billowsAsked && !off.has('billows')
       if (!indoors && !off.has('puffs')) smoke.draw(encoder, to, v)
@@ -2246,7 +2253,7 @@ async function main() {
       // is made again once for many of them. Cells taken out go at once, after whatever was waiting.
       if (runs[4] !== 0) { if (!putting.length) putSince = performance.now(); putting.push({ runs, box }); continue }
       put()
-      change(rows(runs, box))
+      for (const edit of splitWideRemovals(runs, box)) change(edit)
     }
     // Born first: a shard may be born and break again within the one answer. One born again under an id that is already
     // drawn (a body cut, or charred by its fire, #332) replaces what was drawn: the old piece is let go, not left frozen.
@@ -2466,6 +2473,7 @@ async function main() {
     } catch (err) {
       clearTimeout(pending.timer)
       smoothPending.delete(key)
+      smootherLent.rest()
       reject(err instanceof Error ? err : new Error(String(err)))
     }
   })
@@ -2482,19 +2490,22 @@ async function main() {
     by.set(key, born)
     return born
   }
-  const smoothen = (kinds: Uint16Array, size: readonly [number, number, number], born: Born, timeoutMs = 15_000) => {
+  const smoothen = (kinds: Uint16Array, size: readonly [number, number, number], born: Born, timeoutMs = 15_000, surface?: Uint32Array) => {
     smoothing.set(born, [])
     const key = ++smoothAsked
     const entry = { born, timer: undefined as unknown as ReturnType<typeof setTimeout> }
     entry.timer = watchSmooth(() => smoothKeys.get(key) === entry, timeoutMs, () => { smoothKeys.delete(key); smoothing.delete(born) }, (t) => { entry.timer = t })
     smoothKeys.set(key, entry)
     const raw = kinds.slice()
+    const surf = surface?.length ? surface.slice() : undefined
+    const xfer: Transferable[] = surf ? [raw.buffer, surf.buffer] : [raw.buffer]
     try {
-      ensureSmoother().postMessage({ key, raw, size: [size[0], size[1], size[2]], reach: 5 }, [raw.buffer])
+      ensureSmoother().postMessage({ key, raw, size: [size[0], size[1], size[2]], reach: 5, ...(surf ? { surface: surf } : {}) }, xfer)
     } catch {
       clearTimeout(entry.timer)
       smoothKeys.delete(key)
       smoothing.delete(born)
+      smootherLent.rest()
     }
   }
   let smoothAsked = 0
@@ -2541,11 +2552,11 @@ async function main() {
         if (pre) {
           born = { ...pre, com: [...pre.com], low: [...pre.low] }
           by.set(key, born)
-          if (opts?.smooth !== false) smoothen(kinds, size, born)
+          if (opts?.smooth !== false) smoothen(kinds, size, born, 15_000, opts?.surface)
         } else {
           born = thing(kinds, size)
           by.set(key, born)
-          if (!born.smooth && opts?.smooth !== false) smoothen(kinds, size, born)
+          if (!born.smooth && opts?.smooth !== false) smoothen(kinds, size, born, 15_000, opts?.surface)
         }
       }
       const piece = falling.add({ ...born, com: [...born.com], low: [...born.low] })
@@ -2886,6 +2897,7 @@ async function main() {
         if (!parsed || !Array.isArray(parsed.shops) || !Array.isArray(parsed.plazas)) { sfPlacesPromise = null; return null }
         cachedPlaces = parsed
         mapSys?.setPlacesData(parsed)
+        releasePlacesData()
         return parsed
       } catch {
         sfPlacesPromise = null
@@ -2960,6 +2972,13 @@ async function main() {
     },
     interior: () => interiorSys?.indoorMapState() ?? walkInSys?.indoorMapState() ?? null,
   })
+  void createCarPlay({
+    device, format: gpu.sceneFormat, living: alive,
+    minimap: () => mapSys,
+    radio: () => ears?.radio.state ?? null,
+    hour: () => hour ?? 12,
+    district: () => document.querySelector('#where > div')?.textContent?.trim() ?? '',
+  }).then((cp) => { carplay = cp }, (e: unknown) => { console.warn('carplay init failed:', e) })
   watchers.add((gap) => {
     mapSys?.frame(gap / 1000)
     if (!BAY_ON && townCenter && Math.hypot(pose.x - townCenter[0], pose.z - townCenter[1]) > 650) {
@@ -4267,7 +4286,7 @@ async function main() {
     moving.clear(); lying = []; putting = []; asked.length = 0
     heard = 0; waiting = 0; bodies = 0; burning = 0; running = false; ticking = false; tickSentAt = 0; owed = 0; flames = new Float32Array(0)
     if (STREAM) mover.postMessage({ bay: [Math.round(ahead ? ahead[0] : pose.x * M), Math.round(ahead ? ahead[2] : pose.z * M)] } as never)
-    const done = world.done()
+    const done = world.done().filter((e) => !(e.words.length === 2 && e.words[0] === 2 && e.words[1] === 0))
     if (done.length) mover.postMessage({ edit: stream(done), after: -1 } satisfies Ask)
     if (!resetInProgress) {
       if (afoot) me.walk(true)
@@ -4684,6 +4703,7 @@ async function main() {
   feedback = feedbackUi({ hud: over, input: controls, recorder: telemetry })
   // Living things, on a line of their own: every lane adds to the line above.
   Object.assign((globalThis as unknown as { engine: object }).engine, { alive, stunts: stuntHud, social, car, fineCar, me, tempo, shots: streaks, map: mapSys, summonCar: summonCarNow, wheels: carWheels, smoothing: () => smoothing.size, recorder: telemetry, feedback, gpuLedger: () => gpu.ledger.snapshot(), coreMem: () => typeof inner.core_mem_stat === 'function' ? { packs: inner.core_mem_stat(0), packsBytes: inner.core_mem_stat(1), editsScratchBytes: inner.core_mem_stat(2), groundEditsBytes: inner.core_mem_stat(3), groundBitsSectors: inner.core_mem_stat(4), groundKeptCells: inner.core_mem_stat(5), groundTotalSectors: inner.core_mem_stat(6), fineBufBytes: inner.core_mem_stat(7), wasmBytes: inner.memory.buffer.byteLength } : null, bridgeY: (x: number, z: number, layer = 1) => core.bay_bridge_y?.(Math.round(x), Math.round(z), layer) ?? -1_000_000_000, tunnelY: (x: number, z: number) => core.bay_tunnel_y?.(Math.round(x), Math.round(z)) ?? -1_000_000_000, set: (at: [number, number, number], radius: number, kind: number) => { if (resetInProgress) return; telemetry?.edit({ op: 'set', at, radius, kind }); make(ball(at[0], at[1], at[2], radius, kind), at) }, replayEdit: (e: { op: string; at?: [number, number, number]; radius?: number; spark?: boolean; kind?: number; from?: [number, number, number]; speed?: [number, number, number] }) => { if (resetInProgress) return; if (e.op === 'strike' && e.at) strike(e.at, e.radius ?? force, e.spark ?? sparks); else if (e.op === 'ignite' && e.at) { mover.postMessage({ ignite: e.at, radius: e.radius ?? 4, tick: 0 } satisfies Ask) } else if (e.op === 'shoot' && e.from && e.speed) { mover.postMessage({ ball: { from: e.from, speed: e.speed, radius: e.radius ?? 4, kind: 12 | (5 << 8) } } satisfies Ask); bodies = Math.max(bodies, 1) } else if (e.op === 'cut' && e.at) void cut(e.at, e.radius ?? 44); else if (e.op === 'place' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? (8 | (30 << 8))), e.at); else if (e.op === 'set' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? 0), e.at); else if (e.op === 'reset') void reset() } })
+  Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'carplay', { get: () => carplay?.state ?? null, enumerable: true })
   const scenariosApi = createScenarios((globalThis as unknown as { engine: ScenarioEngine }).engine)
   Object.assign((globalThis as unknown as { engine: object }).engine, { scenarios: scenariosApi })
   if (scenarioAsked) {

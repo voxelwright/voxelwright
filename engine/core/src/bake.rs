@@ -1,0 +1,2200 @@
+//! True-surface mesh-to-voxel baker (#262).
+//!
+//! Converts any triangle mesh (positions, indices, optional vertex normals, UVs and PBR textures)
+//! into Voxelwright's 2.5 cm fine-voxel grid plus exact, feature-preserving baked corner surface
+//! words (`u32`, same bit layout as `fine.rs` and `pieces.ts`: 20-bit octahedral normal, 6-bit
+//! corner move along normal, 5-bit ambient openness, 1-bit smooth flag) and hole-free 5-view
+//! orthographic texture/normal/roughness projections.
+//!
+//! Unlike the prototype Python script (`bake.py`), which used random surface point clouds and
+//! isotropic Gaussian blur (causing surface fur, horizontal streaks, pinholes, and washed-out
+//! window recesses), this baker uses:
+//!   1. Exact Akenine-Möller triangle-AABB rasterization at 2x sub-cell resolution (1.25 cm);
+//!   2. Watertight outside-air flood + optional 6-axis closing and L/R symmetrization;
+//!   3. Uniform 3D triangle-grid acceleration with exact Ericson point-to-triangle distance
+//!      and angle-weighted vertex pseudo-normals (Bærentzen & Aanæs 2005);
+//!   4. Normal-guided tangent-plane bilateral fairing (`sd_pred = sd_j + dot(p_i - p_j, n_j)`),
+//!      which irons out high-frequency ripples on curved hoods and doors with zero shrinkage
+//!      while preserving sharp window recesses and bumper creases;
+//!   5. Anti-fold Lipschitz clamping so front-facing quads never invert into pinholes.
+
+use crate::fine::{fold_oct, unfold_oct};
+
+const FINE: usize = 2;
+const OPEN_REACH: usize = 3;
+const MAX_BAKE_CELLS: usize = 8_388_608;
+const MAX_BAKE_VERTS: usize = 2_000_000;
+const MAX_BAKE_TRIS: usize = 4_000_000;
+
+/// Configuration for baking a triangle mesh into fine cells and baked surface corners.
+#[derive(Clone, Copy, Debug)]
+pub struct BakeSpec {
+    /// Target length in fine cells along `+x` (e.g. `188` for a 4.7 m car at 2.5 cm/cell).
+    pub long: usize,
+    /// Air padding cells around the posed mesh in X, Y (top), and Z (both sides).
+    pub pad: usize,
+    /// Which source axis is up (`0` = X, `1` = Y for GLB, `2` = Z).
+    pub up_axis: usize,
+    /// Flip front/rear after automatic cabin-centroid front detection.
+    pub flip_front: bool,
+    /// If `> 0.0`, scale height so `height / length == fit_tall`.
+    pub fit_tall: f64,
+    /// If `> 0.0`, scale lower-body width (below 45% height) so `width / length == fit_wide`.
+    pub fit_wide: f64,
+    /// Symmetrize the solid volume and baked surface across `z = d / 2` (ideal for vehicles).
+    pub symmetrize: bool,
+    /// Number of tangent-plane bilateral fairing passes (`3` is a good default).
+    pub bilateral_iters: usize,
+    /// Cosine threshold below which two neighboring corners are treated as a sharp crease (`0.72` ≈ 44°).
+    pub crease_cos: f32,
+    /// Default solid voxel kind (`STEEL | (grey << 8) | POLISHED`).
+    pub paint_kind: u16,
+}
+
+impl Default for BakeSpec {
+    fn default() -> Self {
+        Self {
+            long: 188,
+            pad: 3,
+            up_axis: 1,
+            flip_front: false,
+            fit_tall: 0.0,
+            fit_wide: 0.0,
+            symmetrize: true,
+            bilateral_iters: 3,
+            crease_cos: 0.72,
+            paint_kind: 12 | (5 << 8) | 128,
+        }
+    }
+}
+
+/// Measurements emitted alongside every bake for automated checks and diagnostics.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BakeMetrics {
+    pub raw_tall_ratio: f64,
+    pub raw_wide_ratio: f64,
+    pub final_tall_ratio: f64,
+    pub final_wide_ratio: f64,
+    pub yaw_deg: f64,
+    pub front_was_plus: bool,
+    pub leaky: bool,
+    pub filled: usize,
+    pub surface_corners: usize,
+    pub median_off: f64,
+    pub p95_off: f64,
+    pub sides_alike: f64,
+}
+
+/// Reusable scratch & output buffers held on `Instance` for zero-copy Wasm FFI.
+#[derive(Default)]
+pub struct BakeBuf {
+    pub verts: Vec<f32>,
+    pub indices: Vec<u32>,
+    pub uvs: Vec<f32>,
+    pub vnormals: Vec<f32>,
+    pub tex_rgba: Vec<u8>,
+    pub mr_rgba: Vec<u8>,
+    pub posed_verts: Vec<f32>,
+    pub size: [usize; 3],
+    pub metrics: [f64; 16],
+    /// Five-view orthographic RGBA color, metallic-roughness RGBA, and encoded outward normal RGBA.
+    /// Layout: concatenated slots `[right, left, top, front, rear]`, sizes recorded in `view_dims`.
+    pub views_rgba: Vec<u8>,
+    pub views_mr: Vec<u8>,
+    pub views_norm: Vec<u8>,
+    pub view_dims: [usize; 10],
+}
+
+impl BakeBuf {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+/// Complete output of `bake_mesh_data`.
+pub struct BakeOutput {
+    pub size: [usize; 3],
+    pub cells: Vec<u16>,
+    /// Sorted interleaved `[corner_idx, smooth_word, ...]` where `corner_idx = cx + (w+1)*(cz + (d+1)*cy)`.
+    pub surface: Vec<u32>,
+    pub posed_verts: Vec<f32>,
+    pub metrics: BakeMetrics,
+}
+
+// ── Small 3D vector helpers ─────────────────────────────────────────────────
+
+#[inline]
+fn v_add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+#[inline]
+fn v_sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+#[inline]
+fn v_scale(a: [f32; 3], s: f32) -> [f32; 3] {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+
+#[inline]
+fn v_dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+#[inline]
+fn v_cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+#[inline]
+fn v_len2(a: [f32; 3]) -> f32 {
+    v_dot(a, a)
+}
+
+#[inline]
+fn v_norm(a: [f32; 3]) -> [f32; 3] {
+    let l = v_len2(a).sqrt();
+    if l > 1e-12 {
+        [a[0] / l, a[1] / l, a[2] / l]
+    } else {
+        [0.0, 1.0, 0.0]
+    }
+}
+
+#[inline]
+fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo {
+        lo
+    } else if v > hi {
+        hi
+    } else {
+        v
+    }
+}
+
+// ── Exact Akenine-Möller triangle-AABB overlap ──────────────────────────────
+
+/// Returns `true` if triangle `(a, b, c)` overlaps the unit cube centered at `center` with half-size `half`.
+#[inline]
+fn tri_overlaps_box(a: [f32; 3], b: [f32; 3], c: [f32; 3], center: [f32; 3], half: f32) -> bool {
+    let v0 = v_sub(a, center);
+    let v1 = v_sub(b, center);
+    let v2 = v_sub(c, center);
+
+    // 1. Box face axes (X, Y, Z).
+    for k in 0..3 {
+        let lo = v0[k].min(v1[k]).min(v2[k]);
+        let hi = v0[k].max(v1[k]).max(v2[k]);
+        if lo > half || hi < -half {
+            return false;
+        }
+    }
+
+    let e0 = v_sub(v1, v0);
+    let e1 = v_sub(v2, v1);
+    let e2 = v_sub(v0, v2);
+
+    // 2. Triangle plane vs box.
+    let n = v_cross(e0, e1);
+    let d = v_dot(n, v0);
+    let r = half * (n[0].abs() + n[1].abs() + n[2].abs());
+    if d.abs() > r {
+        return false;
+    }
+
+    // 3. Nine cross-product axes (e_i × box_axis_j).
+    let edges = [e0, e1, e2];
+    for e in edges {
+        // Axis = e × (1, 0, 0) = (0, e.z, -e.y)
+        let p0 = e[2] * v0[1] - e[1] * v0[2];
+        let p1 = e[2] * v1[1] - e[1] * v1[2];
+        let p2 = e[2] * v2[1] - e[1] * v2[2];
+        let rad = half * (e[2].abs() + e[1].abs());
+        if p0.min(p1).min(p2) > rad || p0.max(p1).max(p2) < -rad {
+            return false;
+        }
+
+        // Axis = e × (0, 1, 0) = (-e.z, 0, e.x)
+        let p0 = -e[2] * v0[0] + e[0] * v0[2];
+        let p1 = -e[2] * v1[0] + e[0] * v1[2];
+        let p2 = -e[2] * v2[0] + e[0] * v2[2];
+        let rad = half * (e[2].abs() + e[0].abs());
+        if p0.min(p1).min(p2) > rad || p0.max(p1).max(p2) < -rad {
+            return false;
+        }
+
+        // Axis = e × (0, 0, 1) = (e.y, -e.x, 0)
+        let p0 = e[1] * v0[0] - e[0] * v0[1];
+        let p1 = e[1] * v1[0] - e[0] * v1[1];
+        let p2 = e[1] * v2[0] - e[0] * v2[1];
+        let rad = half * (e[1].abs() + e[0].abs());
+        if p0.min(p1).min(p2) > rad || p0.max(p1).max(p2) < -rad {
+            return false;
+        }
+    }
+
+    true
+}
+
+// ── Exact Ericson point-to-triangle closest point ───────────────────────────
+
+/// Exact closest point `q` on triangle `(a, b, c)` to query point `p`, returning `(q, barycentric)`.
+#[inline]
+fn closest_point_on_triangle(p: [f32; 3], a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    let ab = v_sub(b, a);
+    let ac = v_sub(c, a);
+    let ap = v_sub(p, a);
+    let d1 = v_dot(ab, ap);
+    let d2 = v_dot(ac, ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return (a, [1.0, 0.0, 0.0]);
+    }
+
+    let bp = v_sub(p, b);
+    let d3 = v_dot(ab, bp);
+    let d4 = v_dot(ac, bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return (b, [0.0, 1.0, 0.0]);
+    }
+
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let denom = d1 - d3;
+        let v = if denom.abs() > 1e-12 { d1 / denom } else { 0.0 };
+        return (v_add(a, v_scale(ab, v)), [1.0 - v, v, 0.0]);
+    }
+
+    let cp = v_sub(p, c);
+    let d5 = v_dot(ab, cp);
+    let d6 = v_dot(ac, cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return (c, [0.0, 0.0, 1.0]);
+    }
+
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let denom = d2 - d6;
+        let w = if denom.abs() > 1e-12 { d2 / denom } else { 0.0 };
+        return (v_add(a, v_scale(ac, w)), [1.0 - w, 0.0, w]);
+    }
+
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let denom = (d4 - d3) + (d5 - d6);
+        let w = if denom.abs() > 1e-12 { (d4 - d3) / denom } else { 0.0 };
+        return (v_add(b, v_scale(v_sub(c, b), w)), [0.0, 1.0 - w, w]);
+    }
+
+    let denom = va + vb + vc;
+    if denom.abs() <= 1e-12 {
+        return (a, [1.0, 0.0, 0.0]);
+    }
+    let inv = 1.0 / denom;
+    let v = vb * inv;
+    let w = vc * inv;
+    let u = 1.0 - v - w;
+    let q = [
+        a[0] * u + b[0] * v + c[0] * w,
+        a[1] * u + b[1] * v + c[1] * w,
+        a[2] * u + b[2] * v + c[2] * w,
+    ];
+    (q, [u, v, w])
+}
+
+// ── Pose, orient & fit ──────────────────────────────────────────────────────
+
+fn pose_and_fit(
+    verts: &[f32],
+    indices: &[u32],
+    spec: &BakeSpec,
+) -> Option<(Vec<f32>, [usize; 3], f64, f64, f64, bool)> {
+    let v_count = verts.len() / 3;
+    let t_count = indices.len() / 3;
+    if v_count < 3 || t_count < 1 || v_count > MAX_BAKE_VERTS || t_count > MAX_BAKE_TRIS {
+        return None;
+    }
+    let up = spec.up_axis.min(2);
+    let o0 = if up == 0 { 1 } else { 0 };
+    let o1 = if up == 2 { 1 } else { 2 };
+
+    // 1. Triangle centers & areas for area-weighted PCA in the horizontal plane.
+    let mut tc0 = Vec::with_capacity(t_count);
+    let mut tc1 = Vec::with_capacity(t_count);
+    let mut areas = Vec::with_capacity(t_count);
+    let mut sum_a = 0.0f64;
+    let mut mean0 = 0.0f64;
+    let mut mean1 = 0.0f64;
+
+    for t in 0..t_count {
+        let i0 = indices[t * 3] as usize;
+        let i1 = indices[t * 3 + 1] as usize;
+        let i2 = indices[t * 3 + 2] as usize;
+        if i0 >= v_count || i1 >= v_count || i2 >= v_count {
+            return None;
+        }
+        let a = [verts[i0 * 3], verts[i0 * 3 + 1], verts[i0 * 3 + 2]];
+        let b = [verts[i1 * 3], verts[i1 * 3 + 1], verts[i1 * 3 + 2]];
+        let c = [verts[i2 * 3], verts[i2 * 3 + 1], verts[i2 * 3 + 2]];
+        let cr = v_cross(v_sub(b, a), v_sub(c, a));
+        let area = 0.5 * (v_len2(cr) as f64).sqrt();
+        if !area.is_finite() || area <= 1e-12 {
+            continue;
+        }
+        let c0 = (a[o0] as f64 + b[o0] as f64 + c[o0] as f64) / 3.0;
+        let c1 = (a[o1] as f64 + b[o1] as f64 + c[o1] as f64) / 3.0;
+        tc0.push(c0);
+        tc1.push(c1);
+        areas.push(area);
+        sum_a += area;
+        mean0 += c0 * area;
+        mean1 += c1 * area;
+    }
+    if sum_a <= 1e-12 {
+        return None;
+    }
+    mean0 /= sum_a;
+    mean1 /= sum_a;
+
+    // 2x2 area-weighted covariance -> principal axis angle.
+    let mut cxx = 0.0f64;
+    let mut cxy = 0.0f64;
+    let mut cyy = 0.0f64;
+    for i in 0..areas.len() {
+        let p0 = tc0[i] - mean0;
+        let p1 = tc1[i] - mean1;
+        let a = areas[i];
+        cxx += p0 * p0 * a;
+        cxy += p0 * p1 * a;
+        cyy += p1 * p1 * a;
+    }
+    let pca_rad = 0.5 * (2.0 * cxy).atan2(cxx - cyy);
+    let pca_deg = pca_rad.to_degrees();
+
+    // 2. Refine yaw by maximizing L/R area histogram overlap (coarse 0.5° then fine 0.05°).
+    // Subsample if very dense so symmetry search takes < 15 ms even on 600K-tri meshes.
+    let step = (areas.len() / 24_000).max(1);
+    let mut p0s = Vec::with_capacity(areas.len() / step + 1);
+    let mut p1s = Vec::with_capacity(areas.len() / step + 1);
+    let mut pas = Vec::with_capacity(areas.len() / step + 1);
+    let mut sub_sum = 0.0f64;
+    for i in (0..areas.len()).step_by(step) {
+        p0s.push(tc0[i] - mean0);
+        p1s.push(tc1[i] - mean1);
+        pas.push(areas[i]);
+        sub_sum += areas[i];
+    }
+
+    let mut hist = vec![0.0f64; 128 * 64];
+    let mut along_buf = vec![0.0f64; p0s.len()];
+    let mut across_buf = vec![0.0f64; p0s.len()];
+    let mut sort_buf = vec![0.0f64; p0s.len()];
+
+    let mut alike_at = |deg: f64| -> f64 {
+        let rad = deg.to_radians();
+        let cs = rad.cos();
+        let sn = rad.sin();
+        let mut alo_min = f64::INFINITY;
+        let mut alo_max = f64::NEG_INFINITY;
+        for i in 0..p0s.len() {
+            let al = p0s[i] * cs + p1s[i] * sn;
+            let ac = -p0s[i] * sn + p1s[i] * cs;
+            along_buf[i] = al;
+            across_buf[i] = ac;
+            sort_buf[i] = ac;
+            if al < alo_min {
+                alo_min = al;
+            }
+            if al > alo_max {
+                alo_max = al;
+            }
+        }
+        let n = sort_buf.len();
+        let q_lo = ((n as f64 * 0.002) as usize).min(n - 1);
+        let q_hi = ((n as f64 * 0.998) as usize).min(n - 1);
+        let (_, lo_val, _) = sort_buf.select_nth_unstable_by(q_lo, |a, b| a.total_cmp(b));
+        let lo = *lo_val;
+        let (_, hi_val, _) = sort_buf.select_nth_unstable_by(q_hi, |a, b| a.total_cmp(b));
+        let hi = *hi_val;
+        let mid = 0.5 * (lo + hi);
+        let half = (0.5 * (hi - lo)).max(1e-9);
+        let span = (alo_max - alo_min).max(1e-9);
+        hist.fill(0.0);
+        for i in 0..n {
+            let bx = (((along_buf[i] - alo_min) / span) * 128.0).floor() as isize;
+            let bz = (((across_buf[i] - mid + half) / (2.0 * half)) * 64.0).floor() as isize;
+            if bx >= 0 && bx < 128 && bz >= 0 && bz < 64 {
+                hist[(bx as usize) * 64 + (bz as usize)] += pas[i];
+            }
+        }
+        let mut overlap = 0.0f64;
+        for x in 0..128 {
+            let row = x * 64;
+            for z in 0..64 {
+                overlap += hist[row + z].min(hist[row + (63 - z)]);
+            }
+        }
+        overlap / sub_sum.max(1e-9)
+    };
+
+    let mut best_deg = pca_deg;
+    let mut best_score = -1.0f64;
+    for k in -24..=24 {
+        let d = pca_deg + k as f64 * 0.5;
+        let sc = alike_at(d);
+        if sc > best_score {
+            best_score = sc;
+            best_deg = d;
+        }
+    }
+    let coarse_deg = best_deg;
+    for k in -10..=10 {
+        let d = coarse_deg + k as f64 * 0.05;
+        let sc = alike_at(d);
+        if sc > best_score {
+            best_score = sc;
+            best_deg = d;
+        }
+    }
+
+    let yaw_in_file = ((best_deg + 45.0).rem_euclid(90.0)) - 45.0;
+    let rad = best_deg.to_radians();
+    let mut ax_x = [0.0f64; 3];
+    ax_x[o0] = rad.cos();
+    ax_x[o1] = rad.sin();
+    let mut ax_y = [0.0f64; 3];
+    ax_y[up] = 1.0;
+    // Right-handed Z = X × Y.
+    let ax_z = [
+        ax_x[1] * ax_y[2] - ax_x[2] * ax_y[1],
+        ax_x[2] * ax_y[0] - ax_x[0] * ax_y[2],
+        ax_x[0] * ax_y[1] - ax_x[1] * ax_y[0],
+    ];
+
+    // 3. Rotate all vertices into (x = length, y = up, z = across).
+    let mut q = vec![[0.0f64; 3]; v_count];
+    let mut min_q = [f64::INFINITY; 3];
+    let mut max_q = [f64::NEG_INFINITY; 3];
+    for i in 0..v_count {
+        let vx = verts[i * 3] as f64;
+        let vy = verts[i * 3 + 1] as f64;
+        let vz = verts[i * 3 + 2] as f64;
+        let px = vx * ax_x[0] + vy * ax_x[1] + vz * ax_x[2];
+        let py = vx * ax_y[0] + vy * ax_y[1] + vz * ax_y[2];
+        let pz = vx * ax_z[0] + vy * ax_z[1] + vz * ax_z[2];
+        if !(px.is_finite() && py.is_finite() && pz.is_finite()) {
+            return None;
+        }
+        q[i] = [px, py, pz];
+        for k in 0..3 {
+            if q[i][k] < min_q[k] {
+                min_q[k] = q[i][k];
+            }
+            if q[i][k] > max_q[k] {
+                max_q[k] = q[i][k];
+            }
+        }
+    }
+
+    // 4. Front detection: cabin upper area sits behind x_mid -> front is +x.
+    let x_mid = 0.5 * (min_q[0] + max_q[0]);
+    let y_top = min_q[1] + 0.62 * (max_q[1] - min_q[1]);
+    let mut upper_x = 0.0f64;
+    let mut upper_a = 0.0f64;
+    for t in 0..t_count {
+        let a = q[indices[t * 3] as usize];
+        let b = q[indices[t * 3 + 1] as usize];
+        let c = q[indices[t * 3 + 2] as usize];
+        let cy = (a[1] + b[1] + c[1]) / 3.0;
+        if cy > y_top {
+            let e0 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let e1 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+            let cx = e0[1] * e1[2] - e0[2] * e1[1];
+            let cy2 = e0[2] * e1[0] - e0[0] * e1[2];
+            let cz = e0[0] * e1[1] - e0[1] * e1[0];
+            let area = 0.5 * (cx * cx + cy2 * cy2 + cz * cz).sqrt();
+            upper_x += ((a[0] + b[0] + c[0]) / 3.0) * area;
+            upper_a += area;
+        }
+    }
+    let front_was_plus = upper_a <= 1e-12 || (upper_x / upper_a) < x_mid;
+    let do_flip = (!front_was_plus) ^ spec.flip_front;
+    if do_flip {
+        for p in &mut q {
+            p[0] = -p[0];
+            p[2] = -p[2];
+        }
+    }
+
+    // 5. Measure raw ratios and optionally fit to published height & width for length.
+    min_q = [f64::INFINITY; 3];
+    max_q = [f64::NEG_INFINITY; 3];
+    for p in &q {
+        for k in 0..3 {
+            if p[k] < min_q[k] {
+                min_q[k] = p[k];
+            }
+            if p[k] > max_q[k] {
+                max_q[k] = p[k];
+            }
+        }
+    }
+    let long0 = (max_q[0] - min_q[0]).max(1e-9);
+    let tall0 = (max_q[1] - min_q[1]).max(1e-9);
+    let low_y_cut = min_q[1] + 0.45 * tall0;
+    let mut low_z_min = f64::INFINITY;
+    let mut low_z_max = f64::NEG_INFINITY;
+    for p in &q {
+        if p[1] < low_y_cut {
+            if p[2] < low_z_min {
+                low_z_min = p[2];
+            }
+            if p[2] > low_z_max {
+                low_z_max = p[2];
+            }
+        }
+    }
+    let wide0 = if low_z_max > low_z_min {
+        low_z_max - low_z_min
+    } else {
+        (max_q[2] - min_q[2]).max(1e-9)
+    };
+    let raw_tall_ratio = tall0 / long0;
+    let raw_wide_ratio = wide0 / long0;
+
+    let sy = if spec.fit_tall > 0.0 { spec.fit_tall / raw_tall_ratio } else { 1.0 };
+    let sz = if spec.fit_wide > 0.0 { spec.fit_wide / raw_wide_ratio } else { 1.0 };
+    let z_mid = 0.5 * (min_q[2] + max_q[2]);
+    let scale = spec.long as f64 / long0;
+
+    let mut max_y = 0.0f64;
+    let mut max_abs_z = 0.0f64;
+    for p in &mut q {
+        p[0] = (p[0] - min_q[0]) * scale;
+        p[1] = (p[1] - min_q[1]) * sy * scale;
+        p[2] = (p[2] - z_mid) * sz * scale;
+        if p[1] > max_y {
+            max_y = p[1];
+        }
+        let az = p[2].abs();
+        if az > max_abs_z {
+            max_abs_z = az;
+        }
+    }
+
+    let w = spec.long + 2 * spec.pad;
+    let h = max_y.ceil() as usize + 2 * spec.pad;
+    let d = (max_abs_z.ceil() as usize) * 2 + 2 * spec.pad;
+    if w == 0 || h == 0 || d == 0 || w.checked_mul(h).and_then(|v| v.checked_mul(d)).is_none_or(|n| n > MAX_BAKE_CELLS) {
+        return None;
+    }
+
+    let mut posed = Vec::with_capacity(v_count * 3);
+    let pad_f = spec.pad as f64;
+    let half_d = d as f64 * 0.5;
+    for p in &q {
+        posed.push((p[0] + pad_f) as f32);
+        posed.push(p[1] as f32);
+        posed.push((p[2] + half_d) as f32);
+    }
+
+    Some((posed, [w, h, d], raw_tall_ratio, raw_wide_ratio, yaw_in_file, front_was_plus))
+}
+
+// ── Watertight outside-air flood on FINE=2 grid ─────────────────────────────
+
+fn flood_outside_air(shell: &[u8], gw: usize, gh: usize, gd: usize) -> Vec<u8> {
+    let gn = gw * gh * gd;
+    let mut air = vec![0u8; gn];
+    let mut queue: Vec<u32> = Vec::with_capacity(gn / 4);
+    let push = |x: usize, y: usize, z: usize, air: &mut [u8], queue: &mut Vec<u32>| {
+        let idx = (y * gd + z) * gw + x;
+        if shell[idx] == 0 && air[idx] == 0 {
+            air[idx] = 1;
+            queue.push(idx as u32);
+        }
+    };
+    // Seed all 6 boundary faces of the padded volume.
+    for y in 0..gh {
+        for z in 0..gd {
+            push(0, y, z, &mut air, &mut queue);
+            push(gw - 1, y, z, &mut air, &mut queue);
+        }
+    }
+    for y in 0..gh {
+        for x in 0..gw {
+            push(x, y, 0, &mut air, &mut queue);
+            push(x, y, gd - 1, &mut air, &mut queue);
+        }
+    }
+    for z in 0..gd {
+        for x in 0..gw {
+            push(x, 0, z, &mut air, &mut queue);
+            push(x, gh - 1, z, &mut air, &mut queue);
+        }
+    }
+
+    let stride_z = gw;
+    let stride_y = gw * gd;
+    let mut head = 0usize;
+    while head < queue.len() {
+        let idx = queue[head] as usize;
+        head += 1;
+        let x = idx % gw;
+        let rem = idx / gw;
+        let z = rem % gd;
+        let y = rem / gd;
+        if x > 0 {
+            let j = idx - 1;
+            if shell[j] == 0 && air[j] == 0 {
+                air[j] = 1;
+                queue.push(j as u32);
+            }
+        }
+        if x + 1 < gw {
+            let j = idx + 1;
+            if shell[j] == 0 && air[j] == 0 {
+                air[j] = 1;
+                queue.push(j as u32);
+            }
+        }
+        if z > 0 {
+            let j = idx - stride_z;
+            if shell[j] == 0 && air[j] == 0 {
+                air[j] = 1;
+                queue.push(j as u32);
+            }
+        }
+        if z + 1 < gd {
+            let j = idx + stride_z;
+            if shell[j] == 0 && air[j] == 0 {
+                air[j] = 1;
+                queue.push(j as u32);
+            }
+        }
+        if y > 0 {
+            let j = idx - stride_y;
+            if shell[j] == 0 && air[j] == 0 {
+                air[j] = 1;
+                queue.push(j as u32);
+            }
+        }
+        if y + 1 < gh {
+            let j = idx + stride_y;
+            if shell[j] == 0 && air[j] == 0 {
+                air[j] = 1;
+                queue.push(j as u32);
+            }
+        }
+    }
+    air
+}
+
+/// 5-direction visibility hull (skin above + all 4 sides, open below for open-bottom car meshes).
+fn visibility_hull(shell: &[u8], gw: usize, gh: usize, gd: usize) -> Vec<u8> {
+    let gn = gw * gh * gd;
+    // Bitflags: 1=+x, 2=-x, 4=+z, 8=-z, 16=+y (above).
+    let mut mask = vec![0u8; gn];
+    for y in 0..gh {
+        for z in 0..gd {
+            let row = (y * gd + z) * gw;
+            let mut seen = false;
+            for x in 0..gw {
+                if shell[row + x] != 0 {
+                    seen = true;
+                }
+                if seen {
+                    mask[row + x] |= 1;
+                }
+            }
+            seen = false;
+            for x in (0..gw).rev() {
+                if shell[row + x] != 0 {
+                    seen = true;
+                }
+                if seen {
+                    mask[row + x] |= 2;
+                }
+            }
+        }
+    }
+    for y in 0..gh {
+        for x in 0..gw {
+            let mut seen = false;
+            for z in 0..gd {
+                let idx = (y * gd + z) * gw + x;
+                if shell[idx] != 0 {
+                    seen = true;
+                }
+                if seen {
+                    mask[idx] |= 4;
+                }
+            }
+            seen = false;
+            for z in (0..gd).rev() {
+                let idx = (y * gd + z) * gw + x;
+                if shell[idx] != 0 {
+                    seen = true;
+                }
+                if seen {
+                    mask[idx] |= 8;
+                }
+            }
+        }
+    }
+    for z in 0..gd {
+        for x in 0..gw {
+            let mut seen = false;
+            for y in (0..gh).rev() {
+                let idx = (y * gd + z) * gw + x;
+                if shell[idx] != 0 {
+                    seen = true;
+                }
+                if seen {
+                    mask[idx] |= 16;
+                }
+            }
+        }
+    }
+    let mut whole = vec![0u8; gn];
+    for i in 0..gn {
+        if shell[i] != 0 || mask[i] == 31 {
+            whole[i] = 1;
+        }
+    }
+    whole
+}
+
+/// One 6-connected binary closing step (dilate then erode) to seal sub-cell pinholes in leaky meshes.
+fn close_6(src: &[u8], gw: usize, gh: usize, gd: usize) -> Vec<u8> {
+    let gn = gw * gh * gd;
+    let sy = gw * gd;
+    let mut dil = vec![0u8; gn];
+    for y in 0..gh {
+        for z in 0..gd {
+            let row = (y * gd + z) * gw;
+            for x in 0..gw {
+                let i = row + x;
+                if src[i] != 0
+                    || (x > 0 && src[i - 1] != 0)
+                    || (x + 1 < gw && src[i + 1] != 0)
+                    || (z > 0 && src[i - gw] != 0)
+                    || (z + 1 < gd && src[i + gw] != 0)
+                    || (y > 0 && src[i - sy] != 0)
+                    || (y + 1 < gh && src[i + sy] != 0)
+                {
+                    dil[i] = 1;
+                }
+            }
+        }
+    }
+    let mut out = vec![0u8; gn];
+    for y in 1..gh.saturating_sub(1) {
+        for z in 1..gd.saturating_sub(1) {
+            let row = (y * gd + z) * gw;
+            for x in 1..gw.saturating_sub(1) {
+                let i = row + x;
+                if dil[i] != 0
+                    && dil[i - 1] != 0
+                    && dil[i + 1] != 0
+                    && dil[i - gw] != 0
+                    && dil[i + gw] != 0
+                    && dil[i - sy] != 0
+                    && dil[i + sy] != 0
+                {
+                    out[i] = 1;
+                }
+            }
+        }
+    }
+    out
+}
+
+// ── Uniform 3D triangle bucket grid (2-cell buckets) ────────────────────────
+
+struct TriGrid {
+    bw: usize,
+    bh: usize,
+    bd: usize,
+    /// CSR offsets of length `bw * bh * bd + 1`.
+    offsets: Vec<u32>,
+    /// Triangle indices stored contiguously per bucket.
+    tris: Vec<u32>,
+}
+
+impl TriGrid {
+    fn build(posed: &[f32], indices: &[u32], outer_tris: &[u32], [w, h, d]: [usize; 3]) -> Self {
+        let bw = (w + 1) / 2 + 1;
+        let bh = (h + 1) / 2 + 1;
+        let bd = (d + 1) / 2 + 1;
+        let bn = bw * bh * bd;
+        let mut counts = vec![0u32; bn];
+
+        let b_range = |lo: f32, hi: f32, max_b: usize| -> (usize, usize) {
+            let b0 = ((lo * 0.5).floor().max(0.0) as usize).min(max_b - 1);
+            let b1 = ((hi * 0.5).floor().max(0.0) as usize).min(max_b - 1);
+            (b0, b1)
+        };
+
+        for &ti in outer_tris {
+            let t = ti as usize;
+            let i0 = indices[t * 3] as usize;
+            let i1 = indices[t * 3 + 1] as usize;
+            let i2 = indices[t * 3 + 2] as usize;
+            let x0 = posed[i0 * 3].min(posed[i1 * 3]).min(posed[i2 * 3]);
+            let x1 = posed[i0 * 3].max(posed[i1 * 3]).max(posed[i2 * 3]);
+            let y0 = posed[i0 * 3 + 1].min(posed[i1 * 3 + 1]).min(posed[i2 * 3 + 1]);
+            let y1 = posed[i0 * 3 + 1].max(posed[i1 * 3 + 1]).max(posed[i2 * 3 + 1]);
+            let z0 = posed[i0 * 3 + 2].min(posed[i1 * 3 + 2]).min(posed[i2 * 3 + 2]);
+            let z1 = posed[i0 * 3 + 2].max(posed[i1 * 3 + 2]).max(posed[i2 * 3 + 2]);
+            let (bx0, bx1) = b_range(x0, x1, bw);
+            let (by0, by1) = b_range(y0, y1, bh);
+            let (bz0, bz1) = b_range(z0, z1, bd);
+            for by in by0..=by1 {
+                for bz in bz0..=bz1 {
+                    let row = (by * bd + bz) * bw;
+                    for bx in bx0..=bx1 {
+                        counts[row + bx] += 1;
+                    }
+                }
+            }
+        }
+
+        let mut offsets = vec![0u32; bn + 1];
+        let mut total = 0u32;
+        for i in 0..bn {
+            offsets[i] = total;
+            total += counts[i];
+        }
+        offsets[bn] = total;
+
+        let mut cursor = offsets[..bn].to_vec();
+        let mut tris = vec![0u32; total as usize];
+        for &ti in outer_tris {
+            let t = ti as usize;
+            let i0 = indices[t * 3] as usize;
+            let i1 = indices[t * 3 + 1] as usize;
+            let i2 = indices[t * 3 + 2] as usize;
+            let x0 = posed[i0 * 3].min(posed[i1 * 3]).min(posed[i2 * 3]);
+            let x1 = posed[i0 * 3].max(posed[i1 * 3]).max(posed[i2 * 3]);
+            let y0 = posed[i0 * 3 + 1].min(posed[i1 * 3 + 1]).min(posed[i2 * 3 + 1]);
+            let y1 = posed[i0 * 3 + 1].max(posed[i1 * 3 + 1]).max(posed[i2 * 3 + 1]);
+            let z0 = posed[i0 * 3 + 2].min(posed[i1 * 3 + 2]).min(posed[i2 * 3 + 2]);
+            let z1 = posed[i0 * 3 + 2].max(posed[i1 * 3 + 2]).max(posed[i2 * 3 + 2]);
+            let (bx0, bx1) = b_range(x0, x1, bw);
+            let (by0, by1) = b_range(y0, y1, bh);
+            let (bz0, bz1) = b_range(z0, z1, bd);
+            for by in by0..=by1 {
+                for bz in bz0..=bz1 {
+                    let row = (by * bd + bz) * bw;
+                    for bx in bx0..=bx1 {
+                        let b = row + bx;
+                        let dst = cursor[b] as usize;
+                        tris[dst] = ti;
+                        cursor[b] += 1;
+                    }
+                }
+            }
+        }
+
+        Self { bw, bh, bd, offsets, tris }
+    }
+
+    /// Expanding bucket shell search for the exact closest point on any outer triangle to `p`.
+    fn query(
+        &self,
+        p: [f32; 3],
+        posed: &[f32],
+        indices: &[u32],
+        max_rad_buckets: isize,
+    ) -> Option<(u32, [f32; 3], [f32; 3], f32)> {
+        let bx = ((p[0] * 0.5).floor() as isize).clamp(0, self.bw as isize - 1);
+        let by = ((p[1] * 0.5).floor() as isize).clamp(0, self.bh as isize - 1);
+        let bz = ((p[2] * 0.5).floor() as isize).clamp(0, self.bd as isize - 1);
+
+        let mut best_d2 = f32::INFINITY;
+        let mut best_t = 0u32;
+        let mut best_q = [0.0f32; 3];
+        let mut best_bary = [1.0f32, 0.0, 0.0];
+        let mut found = false;
+
+        for rad in 0..=max_rad_buckets {
+            // Minimum possible distance from `p` to any bucket at Chebyshev shell `rad`.
+            if rad > 0 && found {
+                let min_shell_d = ((rad - 1) as f32) * 2.0;
+                if best_d2 <= min_shell_d * min_shell_d {
+                    break;
+                }
+            }
+            let y0 = (by - rad).max(0) as usize;
+            let y1 = (by + rad).min(self.bh as isize - 1) as usize;
+            let z0 = (bz - rad).max(0) as usize;
+            let z1 = (bz + rad).min(self.bd as isize - 1) as usize;
+            let x0 = (bx - rad).max(0) as usize;
+            let x1 = (bx + rad).min(self.bw as isize - 1) as usize;
+
+            for cy in y0..=y1 {
+                let dy_shell = (cy as isize - by).abs();
+                for cz in z0..=z1 {
+                    let dz_shell = (cz as isize - bz).abs();
+                    let row = (cy * self.bd + cz) * self.bw;
+                    for cx in x0..=x1 {
+                        let dx_shell = (cx as isize - bx).abs();
+                        if rad > 0 && dx_shell.max(dy_shell).max(dz_shell) != rad {
+                            continue;
+                        }
+                        let b = row + cx;
+                        let start = self.offsets[b] as usize;
+                        let end = self.offsets[b + 1] as usize;
+                        for &ti in &self.tris[start..end] {
+                            let t = ti as usize;
+                            let i0 = indices[t * 3] as usize;
+                            let i1 = indices[t * 3 + 1] as usize;
+                            let i2 = indices[t * 3 + 2] as usize;
+                            let a = [posed[i0 * 3], posed[i0 * 3 + 1], posed[i0 * 3 + 2]];
+                            let b_v = [posed[i1 * 3], posed[i1 * 3 + 1], posed[i1 * 3 + 2]];
+                            let c = [posed[i2 * 3], posed[i2 * 3 + 1], posed[i2 * 3 + 2]];
+                            let (q, bary) = closest_point_on_triangle(p, a, b_v, c);
+                            let d2 = v_len2(v_sub(q, p));
+                            if d2 < best_d2 {
+                                best_d2 = d2;
+                                best_t = ti;
+                                best_q = q;
+                                best_bary = bary;
+                                found = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if found {
+            Some((best_t, best_q, best_bary, best_d2.sqrt()))
+        } else {
+            None
+        }
+    }
+}
+
+// ── 3D prefix sum for exact ambient openness (matches fine.rs OPEN_REACH=3) ─
+
+fn build_open_prefix(cells: &[u16], [w, h, d]: [usize; 3]) -> (Vec<i32>, usize, usize, usize, usize) {
+    let pad = OPEN_REACH + 2;
+    let pw = w + 2 * pad;
+    let ph = h + 2 * pad;
+    let pd = d + 2 * pad;
+    let sy = pw * pd;
+    let mut sum = vec![0i32; pw * ph * pd];
+    for y in 0..h {
+        for z in 0..d {
+            let src = (y * d + z) * w;
+            let dst = ((y + pad) * pd + (z + pad)) * pw + pad;
+            for x in 0..w {
+                if cells[src + x] != 0 {
+                    sum[dst + x] = 1;
+                }
+            }
+        }
+    }
+    for y in 0..ph {
+        let yb = y * sy;
+        for z in 0..pd {
+            let row = &mut sum[yb + z * pw..yb + (z + 1) * pw];
+            let mut acc = row[0];
+            for v in &mut row[1..] {
+                acc += *v;
+                *v = acc;
+            }
+            if z > 0 {
+                let (prev, curr) = sum[yb + (z - 1) * pw..yb + (z + 1) * pw].split_at_mut(pw);
+                for i in 0..pw {
+                    curr[i] += prev[i];
+                }
+            }
+        }
+        if y > 0 {
+            let (prev, curr) = sum[(y - 1) * sy..(y + 1) * sy].split_at_mut(sy);
+            for i in 0..sy {
+                curr[i] += prev[i];
+            }
+        }
+    }
+    (sum, pw, ph, pd, pad)
+}
+
+#[inline]
+fn corner_openness(sum: &[i32], pw: usize, pd: usize, pad: usize, cx: usize, cy: usize, cz: usize) -> u32 {
+    let r = OPEN_REACH;
+    let x1 = cx + pad + r - 1;
+    let y1 = cy + pad + r - 1;
+    let z1 = cz + pad + r - 1;
+    let x0 = cx + pad - r - 1;
+    let y0 = cy + pad - r - 1;
+    let z0 = cz + pad - r - 1;
+    let sy = pw * pd;
+    let at = |x: usize, y: usize, z: usize| -> i32 { sum[y * sy + z * pw + x] };
+    let filled = at(x1, y1, z1)
+        - at(x0, y1, z1)
+        - at(x1, y0, z1)
+        - at(x1, y1, z0)
+        + at(x0, y0, z1)
+        + at(x0, y1, z0)
+        + at(x1, y0, z0)
+        - at(x0, y0, z0);
+    let box_vol = ((2 * r).pow(3)) as f64;
+    let open = (2.0 * (1.0 - filled as f64 / box_vol)).clamp(0.0, 1.0);
+    ((open * 31.0 + 0.5).floor() as i32).clamp(0, 31) as u32
+}
+
+// ── Main Rust baker entry point ─────────────────────────────────────────────
+
+/// Bakes a triangle mesh into fine cells plus exact, feature-preserving baked corner surface words.
+pub fn bake_mesh_data(verts: &[f32], indices: &[u32], spec: &BakeSpec) -> Option<BakeOutput> {
+    let (posed, size, raw_tall_ratio, raw_wide_ratio, yaw_deg, front_was_plus) =
+        pose_and_fit(verts, indices, spec)?;
+    let [w, h, d] = size;
+    let v_count = posed.len() / 3;
+    let t_count = indices.len() / 3;
+
+    // 1. Exact triangle-AABB rasterization onto 2x fine grid (`gw x gh x gd`).
+    let gw = w * FINE;
+    let gh = h * FINE;
+    let gd = d * FINE;
+    let gn = gw.checked_mul(gh)?.checked_mul(gd)?;
+    let mut shell = vec![0u8; gn];
+    let fine_f = FINE as f32;
+
+    for t in 0..t_count {
+        let i0 = indices[t * 3] as usize;
+        let i1 = indices[t * 3 + 1] as usize;
+        let i2 = indices[t * 3 + 2] as usize;
+        let a = [posed[i0 * 3] * fine_f, posed[i0 * 3 + 1] * fine_f, posed[i0 * 3 + 2] * fine_f];
+        let b = [posed[i1 * 3] * fine_f, posed[i1 * 3 + 1] * fine_f, posed[i1 * 3 + 2] * fine_f];
+        let c = [posed[i2 * 3] * fine_f, posed[i2 * 3 + 1] * fine_f, posed[i2 * 3 + 2] * fine_f];
+
+        let x0 = (a[0].min(b[0]).min(c[0]).floor().max(0.0) as usize).min(gw - 1);
+        let x1 = (a[0].max(b[0]).max(c[0]).floor().max(0.0) as usize).min(gw - 1);
+        let y0 = (a[1].min(b[1]).min(c[1]).floor().max(0.0) as usize).min(gh - 1);
+        let y1 = (a[1].max(b[1]).max(c[1]).floor().max(0.0) as usize).min(gh - 1);
+        let z0 = (a[2].min(b[2]).min(c[2]).floor().max(0.0) as usize).min(gd - 1);
+        let z1 = (a[2].max(b[2]).max(c[2]).floor().max(0.0) as usize).min(gd - 1);
+
+        if x0 == x1 && y0 == y1 && z0 == z1 {
+            shell[(y0 * gd + z0) * gw + x0] = 1;
+            continue;
+        }
+        for y in y0..=y1 {
+            let cy = y as f32 + 0.5;
+            for z in z0..=z1 {
+                let cz = z as f32 + 0.5;
+                let row = (y * gd + z) * gw;
+                for x in x0..=x1 {
+                    if shell[row + x] != 0 {
+                        continue;
+                    }
+                    if tri_overlaps_box(a, b, c, [x as f32 + 0.5, cy, cz], 0.5) {
+                        shell[row + x] = 1;
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Watertight solid extraction (with leaky-mesh fallback).
+    let air_raw = flood_outside_air(&shell, gw, gh, gd);
+    let mut solid_raw_count = 0usize;
+    for i in 0..gn {
+        if shell[i] != 0 || air_raw[i] == 0 {
+            solid_raw_count += 1;
+        }
+    }
+    let whole = visibility_hull(&shell, gw, gh, gd);
+    let whole_count = whole.iter().filter(|&&v| v != 0).count();
+    let leaky = solid_raw_count * 5 < whole_count * 4;
+
+    let mut solid_fine = vec![0u8; gn];
+    if leaky {
+        let closed = close_6(&whole, gw, gh, gd);
+        let air_closed = flood_outside_air(&closed, gw, gh, gd);
+        for i in 0..gn {
+            if whole[i] != 0 || air_closed[i] == 0 {
+                solid_fine[i] = 1;
+            }
+        }
+    } else {
+        for i in 0..gn {
+            if shell[i] != 0 || air_raw[i] == 0 {
+                solid_fine[i] = 1;
+            }
+        }
+    }
+
+    // Measure raw L/R symmetry before optional symmetrization.
+    let mut both_sym = 0usize;
+    let mut either_sym = 0usize;
+    for y in 0..gh {
+        for z in 0..gd {
+            let mz = gd - 1 - z;
+            let row = (y * gd + z) * gw;
+            let mrow = (y * gd + mz) * gw;
+            for x in 0..gw {
+                let a = solid_fine[row + x] != 0;
+                let b = solid_fine[mrow + x] != 0;
+                if a && b {
+                    both_sym += 1;
+                }
+                if a || b {
+                    either_sym += 1;
+                }
+            }
+        }
+    }
+    let sides_alike = if either_sym > 0 { both_sym as f64 / either_sym as f64 } else { 1.0 };
+
+    if spec.symmetrize {
+        // Mirror using union where at least one side + neighbor agrees (cleanly fills small holes without bloating).
+        let orig = solid_fine.clone();
+        for y in 0..gh {
+            for z in 0..gd / 2 {
+                let mz = gd - 1 - z;
+                let row = (y * gd + z) * gw;
+                let mrow = (y * gd + mz) * gw;
+                for x in 0..gw {
+                    let a = orig[row + x];
+                    let b = orig[mrow + x];
+                    if a != b {
+                        // Keep if supported by its own horizontal neighbors on the other side, else keep majority in 3x3.
+                        let mut sup = a as u8 + b as u8;
+                        if x > 0 {
+                            sup += orig[row + x - 1] + orig[mrow + x - 1];
+                        }
+                        if x + 1 < gw {
+                            sup += orig[row + x + 1] + orig[mrow + x + 1];
+                        }
+                        let v = if sup >= 3 { 1 } else { 0 };
+                        solid_fine[row + x] = v;
+                        solid_fine[mrow + x] = v;
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Downsample 2x2x2 sub-cells -> fine cells (`>= 4/8` solid).
+    let n_cells = w * h * d;
+    let mut cells = vec![0u16; n_cells];
+    let mut filled = 0usize;
+    for y in 0..h {
+        for z in 0..d {
+            for x in 0..w {
+                let mut cnt = 0u8;
+                for dy in 0..FINE {
+                    for dz in 0..FINE {
+                        let base = ((y * FINE + dy) * gd + (z * FINE + dz)) * gw + x * FINE;
+                        for dx in 0..FINE {
+                            cnt += solid_fine[base + dx];
+                        }
+                    }
+                }
+                if cnt >= 4 {
+                    cells[(y * d + z) * w + x] = spec.paint_kind;
+                    filled += 1;
+                }
+            }
+        }
+    }
+
+    // Measure final proportions of the voxelized car.
+    let mut fx0 = w;
+    let mut fx1 = 0usize;
+    let mut ftop = 0usize;
+    let mut fz0 = d;
+    let mut fz1 = 0usize;
+    let low_cut_y = (h as f64 * 0.45) as usize;
+    for y in 0..h {
+        for z in 0..d {
+            let row = (y * d + z) * w;
+            for x in 0..w {
+                if cells[row + x] != 0 {
+                    if x < fx0 { fx0 = x; }
+                    if x > fx1 { fx1 = x; }
+                    if y > ftop { ftop = y; }
+                    if y < low_cut_y {
+                        if z < fz0 { fz0 = z; }
+                        if z > fz1 { fz1 = z; }
+                    }
+                }
+            }
+        }
+    }
+    let final_len = (fx1.saturating_sub(fx0) + 1) as f64;
+    let final_tall_ratio = (ftop + 1) as f64 / final_len;
+    let final_wide_ratio = if fz1 >= fz0 { (fz1 - fz0 + 1) as f64 / final_len } else { 0.0 };
+
+    // 4. Identify outer surface triangles (touching 26-neighborhood of outside air) + angle-weighted vertex normals.
+    let air_fine = flood_outside_air(&solid_fine, gw, gh, gd);
+    let mut touched = vec![0u8; gn];
+    for y in 0..gh {
+        let y0 = y.saturating_sub(1);
+        let y1 = (y + 1).min(gh - 1);
+        for z in 0..gd {
+            let z0 = z.saturating_sub(1);
+            let z1 = (z + 1).min(gd - 1);
+            for x in 0..gw {
+                let i = (y * gd + z) * gw + x;
+                if solid_fine[i] == 0 {
+                    continue;
+                }
+                if x == 0 || x + 1 == gw || y == 0 || y + 1 == gh || z == 0 || z + 1 == gd {
+                    touched[i] = 1;
+                    continue;
+                }
+                let x0 = x - 1;
+                let x1 = x + 1;
+                'nb: for ny in y0..=y1 {
+                    for nz in z0..=z1 {
+                        let r = (ny * gd + nz) * gw;
+                        for nx in x0..=x1 {
+                            if air_fine[r + nx] != 0 {
+                                touched[i] = 1;
+                                break 'nb;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut outer_tris = Vec::with_capacity(t_count);
+    let mut tri_normals = vec![[0.0f32; 3]; t_count];
+    let mut vert_normals = vec![[0.0f32; 3]; v_count];
+
+    for t in 0..t_count {
+        let i0 = indices[t * 3] as usize;
+        let i1 = indices[t * 3 + 1] as usize;
+        let i2 = indices[t * 3 + 2] as usize;
+        let a = [posed[i0 * 3], posed[i0 * 3 + 1], posed[i0 * 3 + 2]];
+        let b = [posed[i1 * 3], posed[i1 * 3 + 1], posed[i1 * 3 + 2]];
+        let c = [posed[i2 * 3], posed[i2 * 3 + 1], posed[i2 * 3 + 2]];
+        let e01 = v_sub(b, a);
+        let e02 = v_sub(c, a);
+        let cr = v_cross(e01, e02);
+        let area2 = v_len2(cr).sqrt();
+        if area2 <= 1e-10 {
+            continue;
+        }
+        let mut fnrm = v_scale(cr, 1.0 / area2);
+
+        // Check if triangle centroid or any vertex touches the outer shell.
+        let cen = [(a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0, (a[2] + b[2] + c[2]) / 3.0];
+        let is_outer = [cen, a, b, c].iter().any(|p| {
+            let sx = ((p[0] * fine_f).floor() as isize).clamp(0, gw as isize - 1) as usize;
+            let sy = ((p[1] * fine_f).floor() as isize).clamp(0, gh as isize - 1) as usize;
+            let sz = ((p[2] * fine_f).floor() as isize).clamp(0, gd as isize - 1) as usize;
+            touched[(sy * gd + sz) * gw + sx] != 0
+        });
+        if !is_outer {
+            continue;
+        }
+
+        // Orient face normal outward using `solid_fine` probe on both sides of the centroid.
+        let probe_solid = |pt: [f32; 3]| -> bool {
+            let sx = (pt[0] * fine_f).floor() as isize;
+            let sy = (pt[1] * fine_f).floor() as isize;
+            let sz = (pt[2] * fine_f).floor() as isize;
+            if sx < 0 || sy < 0 || sz < 0 || sx >= gw as isize || sy >= gh as isize || sz >= gd as isize {
+                return false;
+            }
+            solid_fine[(sy as usize * gd + sz as usize) * gw + sx as usize] != 0
+        };
+        let p_out = v_add(cen, v_scale(fnrm, 0.75));
+        let p_in = v_sub(cen, v_scale(fnrm, 0.75));
+        if probe_solid(p_out) && !probe_solid(p_in) {
+            fnrm = v_scale(fnrm, -1.0);
+        }
+
+        tri_normals[t] = fnrm;
+        outer_tris.push(t as u32);
+
+        // Accumulate angle-weighted vertex pseudo-normals (Bærentzen & Aanæs 2005).
+        let u01 = v_norm(e01);
+        let u02 = v_norm(e02);
+        let u12 = v_norm(v_sub(c, b));
+        let a0 = clamp_f32(v_dot(u01, u02), -1.0, 1.0).acos();
+        let a1 = clamp_f32(v_dot(v_scale(u01, -1.0), u12), -1.0, 1.0).acos();
+        let a2 = (std::f32::consts::PI - a0 - a1).max(0.0);
+        vert_normals[i0] = v_add(vert_normals[i0], v_scale(fnrm, a0));
+        vert_normals[i1] = v_add(vert_normals[i1], v_scale(fnrm, a1));
+        vert_normals[i2] = v_add(vert_normals[i2], v_scale(fnrm, a2));
+    }
+    for vn in &mut vert_normals {
+        *vn = v_norm(*vn);
+    }
+
+    // 5. Build uniform 3D triangle bucket grid & find all outside surface lattice corners.
+    let grid = TriGrid::build(&posed, indices, &outer_tris, size);
+    let cw = w + 1;
+    let ch = h + 1;
+    let cd = d + 1;
+    let cn = cw * ch * cd;
+
+    // Outside air on the voxel grid (so interior hollow pockets never get baked words).
+    let cell_mask: Vec<u8> = cells.iter().map(|&k| if k != 0 { 1 } else { 0 }).collect();
+    let cell_air = flood_outside_air(&cell_mask, w, h, d);
+
+    let mut corner_slot = vec![0u32; cn];
+    let mut corner_coords: Vec<[u16; 3]> = Vec::new();
+    let mut corner_idx_list: Vec<u32> = Vec::new();
+
+    for cy in 0..ch {
+        for cz in 0..cd {
+            for cx in 0..cw {
+                let mut has_solid = false;
+                let mut has_out_air = false;
+                for dy in 0..2usize {
+                    let yy = cy as isize + dy as isize - 1;
+                    for dz in 0..2usize {
+                        let zz = cz as isize + dz as isize - 1;
+                        for dx in 0..2usize {
+                            let xx = cx as isize + dx as isize - 1;
+                            if xx < 0 || yy < 0 || zz < 0 || xx >= w as isize || yy >= h as isize || zz >= d as isize {
+                                has_out_air = true;
+                            } else {
+                                let ci = (yy as usize * d + zz as usize) * w + xx as usize;
+                                if cells[ci] != 0 {
+                                    has_solid = true;
+                                } else if cell_air[ci] != 0 {
+                                    has_out_air = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                if has_solid && has_out_air {
+                    let c_idx = (cy * cd + cz) * cw + cx;
+                    let id = corner_coords.len() as u32;
+                    corner_slot[c_idx] = id + 1;
+                    corner_coords.push([cx as u16, cy as u16, cz as u16]);
+                    corner_idx_list.push(c_idx as u32);
+                }
+            }
+        }
+    }
+
+    let n_corners = corner_coords.len();
+    let mut sd = vec![0.0f32; n_corners];
+    let mut nrm = vec![[0.0f32, 1.0, 0.0]; n_corners];
+    let mut valid = vec![false; n_corners];
+    let mut raw_dists = Vec::with_capacity(n_corners);
+
+    // 6. Query exact closest point & smooth angle-weighted normal for each surface corner.
+    let fine_solid_at = |fx: isize, fy: isize, fz: isize| -> u8 {
+        if fx < 0 || fy < 0 || fz < 0 || fx >= gw as isize || fy >= gh as isize || fz >= gd as isize {
+            0
+        } else {
+            solid_fine[(fy as usize * gd + fz as usize) * gw + fx as usize]
+        }
+    };
+
+    for i in 0..n_corners {
+        let [cx, cy, cz] = corner_coords[i];
+        let p = [cx as f32, cy as f32, cz as f32];
+        let Some((ti, q, bary, dist)) = grid.query(p, &posed, indices, 2) else {
+            continue;
+        };
+        if dist >= 2.0 {
+            continue;
+        }
+        raw_dists.push(dist as f64);
+
+        let t = ti as usize;
+        let i0 = indices[t * 3] as usize;
+        let i1 = indices[t * 3 + 1] as usize;
+        let i2 = indices[t * 3 + 2] as usize;
+        let fnrm = tri_normals[t];
+        let crease_cos = spec.crease_cos.clamp(0.0, 0.99);
+        let vn0 = if v_dot(vert_normals[i0], fnrm) >= crease_cos { vert_normals[i0] } else { fnrm };
+        let vn1 = if v_dot(vert_normals[i1], fnrm) >= crease_cos { vert_normals[i1] } else { fnrm };
+        let vn2 = if v_dot(vert_normals[i2], fnrm) >= crease_cos { vert_normals[i2] } else { fnrm };
+        let interp = v_norm([
+            vn0[0] * bary[0] + vn1[0] * bary[1] + vn2[0] * bary[2],
+            vn0[1] * bary[0] + vn1[1] * bary[1] + vn2[1] * bary[2],
+            vn0[2] * bary[0] + vn1[2] * bary[1] + vn2[2] * bary[2],
+        ]);
+        let mut n = if v_dot(interp, fnrm) >= 0.25 { interp } else { fnrm };
+
+        // Double-check outward normal orientation at `q` using `solid_fine`.
+        let p_out = v_add(q, v_scale(n, 0.75));
+        let p_in = v_sub(q, v_scale(n, 0.75));
+        let out_s = fine_solid_at((p_out[0] * fine_f).floor() as isize, (p_out[1] * fine_f).floor() as isize, (p_out[2] * fine_f).floor() as isize);
+        let in_s = fine_solid_at((p_in[0] * fine_f).floor() as isize, (p_in[1] * fine_f).floor() as isize, (p_in[2] * fine_f).floor() as isize);
+        if out_s != 0 && in_s == 0 {
+            n = v_scale(n, -1.0);
+        }
+
+        // Signed distance projected along outward `n` (Bærentzen & Aanæs 2005 pseudo-normal sign).
+        // `solid_fine` includes the 0.5-cell rasterized `shell`, which dilates it outward and flips
+        // `inside_cnt` for exterior corners within ~0.35 cells of the surface, so only fall back to
+        // `inside_cnt` when `p - q` is nearly tangent to `n`.
+        let vec_pq = v_sub(p, q);
+        let proj = v_dot(vec_pq, n);
+        let sign = if proj.abs() > dist * 0.25 {
+            if proj >= 0.0 { 1.0f32 } else { -1.0f32 }
+        } else {
+            let fx0 = (cx as isize) * 2 - 1;
+            let fy0 = (cy as isize) * 2 - 1;
+            let fz0 = (cz as isize) * 2 - 1;
+            let mut inside_cnt = 0u8;
+            for dy in 0..2 {
+                for dz in 0..2 {
+                    for dx in 0..2 {
+                        inside_cnt += fine_solid_at(fx0 + dx, fy0 + dy, fz0 + dz);
+                    }
+                }
+            }
+            if inside_cnt >= 5 {
+                -1.0f32
+            } else if inside_cnt <= 3 {
+                1.0f32
+            } else if proj >= 0.0 {
+                1.0f32
+            } else {
+                -1.0f32
+            }
+        };
+        let signed_d = if proj.abs() > dist * 0.5 {
+            proj
+        } else {
+            sign * dist
+        };
+
+        sd[i] = signed_d;
+        nrm[i] = n;
+        valid[i] = true;
+    }
+
+    // Optional L/R symmetrization of the baked corner `(sd, n)` field.
+    if spec.symmetrize {
+        let sd_orig = sd.clone();
+        let nrm_orig = nrm.clone();
+        for i in 0..n_corners {
+            if !valid[i] {
+                continue;
+            }
+            let [cx, cy, cz] = corner_coords[i];
+            let mcz = d - cz as usize;
+            let mc_idx = (cy as usize * cd + mcz) * cw + cx as usize;
+            let ms = corner_slot[mc_idx];
+            if ms == 0 {
+                continue;
+            }
+            let j = (ms - 1) as usize;
+            if !valid[j] {
+                continue;
+            }
+            let mn = [nrm_orig[j][0], nrm_orig[j][1], -nrm_orig[j][2]];
+            if v_dot(nrm_orig[i], mn) > 0.5 {
+                sd[i] = 0.5 * (sd_orig[i] + sd_orig[j]);
+                nrm[i] = v_norm(v_add(nrm_orig[i], mn));
+            }
+        }
+    }
+
+    // 7. Feature-preserving tangent-plane bilateral fairing:
+    //    `sd_pred = sd_j + dot(p_i - p_j, n_j)` keeps flat & curved panels zero-shrinkage while
+    //    `dot(n_i, n_j) < crease_cos` isolates sharp window recesses and bumper creases cleanly.
+    let crease_cos = spec.crease_cos.clamp(0.0, 0.99);
+    let inv_crease = 1.0 / (1.0 - crease_cos).max(1e-4);
+    let mut sd_next = vec![0.0f32; n_corners];
+    let mut nrm_next = vec![[0.0f32; 3]; n_corners];
+    let nbrs: [(isize, isize, isize); 6] = [(-1, 0, 0), (1, 0, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1)];
+
+    for _ in 0..spec.bilateral_iters {
+        for i in 0..n_corners {
+            if !valid[i] {
+                continue;
+            }
+            let [cx, cy, cz] = corner_coords[i];
+            let ni = nrm[i];
+            let mut sum_w = 2.0f32;
+            let mut sum_sd = sd[i] * 2.0;
+            let mut sum_n = v_scale(ni, 2.0);
+
+            for &(dx, dy, dz) in &nbrs {
+                let nx = cx as isize + dx;
+                let ny = cy as isize + dy;
+                let nz = cz as isize + dz;
+                if nx < 0 || ny < 0 || nz < 0 || nx >= cw as isize || ny >= ch as isize || nz >= cd as isize {
+                    continue;
+                }
+                let sl = corner_slot[(ny as usize * cd + nz as usize) * cw + nx as usize];
+                if sl == 0 {
+                    continue;
+                }
+                let j = (sl - 1) as usize;
+                if !valid[j] {
+                    continue;
+                }
+                let nj = nrm[j];
+                let cos_sim = v_dot(ni, nj);
+                if cos_sim <= crease_cos {
+                    continue;
+                }
+                let t_sim = (cos_sim - crease_cos) * inv_crease;
+                let wt = t_sim * t_sim;
+                // Tangent-plane continuation of signed distance from neighbor `j` to `i` using midpoint normal.
+                let n_mid = v_norm(v_add(ni, nj));
+                let dp = [-(dx as f32), -(dy as f32), -(dz as f32)];
+                let sd_pred = sd[j] + v_dot(dp, n_mid);
+                sum_sd += wt * sd_pred;
+                sum_n = v_add(sum_n, v_scale(nj, wt));
+                sum_w += wt;
+            }
+
+            sd_next[i] = sum_sd / sum_w;
+            nrm_next[i] = v_norm(sum_n);
+        }
+        sd.copy_from_slice(&sd_next);
+        nrm.copy_from_slice(&nrm_next);
+    }
+
+    // 8. Corner displacement along `n` with Lipschitz anti-fold ease.
+    //    Negative signed distance (corner inside mesh) moves outward (+n); positive (outside) moves inward (-n).
+    let mut moves = vec![0.0f32; n_corners];
+    for i in 0..n_corners {
+        if !valid[i] {
+            continue;
+        }
+        moves[i] = clamp_f32(-sd[i], -1.45, 1.45);
+    }
+
+    // Lipschitz ease across smooth 6-connected neighbors prevents quad folding & black pinholes.
+    let mut eased = vec![0.0f32; n_corners];
+    for _ in 0..2 {
+        for i in 0..n_corners {
+            if !valid[i] {
+                eased[i] = 0.0;
+                continue;
+            }
+            let [cx, cy, cz] = corner_coords[i];
+            let ni = nrm[i];
+            let mut lo = -1.45f32;
+            let mut hi = 1.45f32;
+            for &(dx, dy, dz) in &nbrs {
+                let nx = cx as isize + dx;
+                let ny = cy as isize + dy;
+                let nz = cz as isize + dz;
+                if nx < 0 || ny < 0 || nz < 0 || nx >= cw as isize || ny >= ch as isize || nz >= cd as isize {
+                    continue;
+                }
+                let sl = corner_slot[(ny as usize * cd + nz as usize) * cw + nx as usize];
+                if sl == 0 {
+                    continue;
+                }
+                let j = (sl - 1) as usize;
+                if !valid[j] || v_dot(ni, nrm[j]) < 0.82 {
+                    continue;
+                }
+                // Tangent-aware move difference along the surface step.
+                let step_proj = dx as f32 * ni[0] + dy as f32 * ni[1] + dz as f32 * ni[2];
+                let expected = moves[j] + step_proj;
+                lo = lo.max(expected - 0.65);
+                hi = hi.min(expected + 0.65);
+            }
+            eased[i] = if lo <= hi { clamp_f32(moves[i], lo, hi) } else { moves[i] };
+        }
+        moves.copy_from_slice(&eased);
+    }
+
+    // 9. Ambient openness (exact OPEN_REACH=3 3D prefix sum) and final packed surface words.
+    let (open_sum, opw, _oph, opd, opad) = build_open_prefix(&cells, size);
+    let mut surface = Vec::with_capacity(n_corners * 2);
+    let mut valid_count = 0usize;
+
+    for i in 0..n_corners {
+        if !valid[i] {
+            continue;
+        }
+        let [cx, cy, cz] = corner_coords[i];
+        let n = nrm[i];
+        let oct = fold_oct(n[0] as f64, n[1] as f64, n[2] as f64);
+        let moved = (((moves[i] as f64) * 64.0 / 3.0 + 0.5).floor() as i32 + 32).clamp(0, 63) as u32;
+        let open = corner_openness(&open_sum, opw, opd, opad, cx as usize, cy as usize, cz as usize);
+        let word = oct | (moved << 20) | (open << 26) | 0x8000_0000;
+        surface.push(corner_idx_list[i]);
+        surface.push(word);
+        valid_count += 1;
+    }
+
+    raw_dists.sort_by(|a, b| a.total_cmp(b));
+    let median_off = if raw_dists.is_empty() { 0.0 } else { raw_dists[raw_dists.len() / 2] };
+    let p95_off = if raw_dists.is_empty() {
+        0.0
+    } else {
+        raw_dists[((raw_dists.len() as f64 * 0.95) as usize).min(raw_dists.len() - 1)]
+    };
+
+    Some(BakeOutput {
+        size,
+        cells,
+        surface,
+        posed_verts: posed,
+        metrics: BakeMetrics {
+            raw_tall_ratio,
+            raw_wide_ratio,
+            final_tall_ratio,
+            final_wide_ratio,
+            yaw_deg,
+            front_was_plus,
+            leaky,
+            filled,
+            surface_corners: valid_count,
+            median_off,
+            p95_off,
+            sides_alike,
+        },
+    })
+}
+
+// ── Exact 5-view orthographic triangle rasterizer ───────────────────────────
+
+#[inline]
+fn sample_bilinear(rgba: &[u8], w: usize, h: usize, u: f32, v: f32) -> [u8; 4] {
+    if rgba.len() < w * h * 4 || w == 0 || h == 0 {
+        return [128, 128, 128, 255];
+    }
+    let uu = u.rem_euclid(1.0);
+    // glTF V=0 is top of image (`1.0 - v` in trimesh UV space -> `v` directly in glTF!).
+    let vv = v.rem_euclid(1.0);
+    let fx = uu * (w as f32) - 0.5;
+    let fy = vv * (h as f32) - 0.5;
+    let x0 = (fx.floor() as isize).clamp(0, w as isize - 1) as usize;
+    let y0 = (fy.floor() as isize).clamp(0, h as isize - 1) as usize;
+    let x1 = (x0 + 1).min(w - 1);
+    let y1 = (y0 + 1).min(h - 1);
+    let ax = (fx - fx.floor()).clamp(0.0, 1.0);
+    let ay = (fy - fy.floor()).clamp(0.0, 1.0);
+    let i00 = (y0 * w + x0) * 4;
+    let i10 = (y0 * w + x1) * 4;
+    let i01 = (y1 * w + x0) * 4;
+    let i11 = (y1 * w + x1) * 4;
+    let w00 = (1.0 - ax) * (1.0 - ay);
+    let w10 = ax * (1.0 - ay);
+    let w01 = (1.0 - ax) * ay;
+    let w11 = ax * ay;
+    let mut out = [0u8; 4];
+    for c in 0..4 {
+        let val = rgba[i00 + c] as f32 * w00
+            + rgba[i10 + c] as f32 * w10
+            + rgba[i01 + c] as f32 * w01
+            + rgba[i11 + c] as f32 * w11;
+        out[c] = val.round().clamp(0.0, 255.0) as u8;
+    }
+    out
+}
+
+/// Rasterizes the posed mesh into 5 orthographic views (`right, left, top, front, rear`) at `scale`
+/// pixels per cell, matching `pieces.ts` / `detail.mjs` coordinate conventions:
+/// - `right`: `a = x`, `b = y`, seen from `+z` (`depth = d - z`), dim `w*scale × h*scale`
+/// - `left`:  `a = x`, `b = y`, seen from `-z` (`depth = z`),     dim `w*scale × h*scale`
+/// - `top`:   `a = x`, `b = z`, seen from `+y` (`depth = h - y`), dim `w*scale × d*scale`
+/// - `front`: `a = z`, `b = y`, seen from `+x` (`depth = w - x`), dim `d*scale × h*scale`
+/// - `rear`:  `a = z`, `b = y`, seen from `-x` (`depth = x`),     dim `d*scale × h*scale`
+///
+/// Output pixels are stored row `b = 0` first (matching `pieces.ts` `detailAt`, where `y = 0` is ground).
+pub fn rasterize_five_views(
+    posed: &[f32],
+    indices: &[u32],
+    uvs: &[f32],
+    tex_rgba: &[u8],
+    tex_w: usize,
+    tex_h: usize,
+    mr_rgba: &[u8],
+    mr_w: usize,
+    mr_h: usize,
+    size: [usize; 3],
+    scale: usize,
+    out_rgba: &mut Vec<u8>,
+    out_mr: &mut Vec<u8>,
+    out_norm: &mut Vec<u8>,
+    view_dims: &mut [usize; 10],
+) -> bool {
+    let [w, h, d] = size;
+    let v_count = posed.len() / 3;
+    let t_count = indices.len() / 3;
+    if v_count < 3 || t_count < 1 || scale == 0 || scale > 8 {
+        return false;
+    }
+    let has_uv = uvs.len() >= v_count * 2 && tex_w > 0 && tex_h > 0 && tex_rgba.len() >= tex_w * tex_h * 4;
+    let has_mr = has_uv && mr_w > 0 && mr_h > 0 && mr_rgba.len() >= mr_w * mr_h * 4;
+
+    let dims = [
+        (w * scale, h * scale),
+        (w * scale, h * scale),
+        (w * scale, d * scale),
+        (d * scale, h * scale),
+        (d * scale, h * scale),
+    ];
+    let mut total_px = 0usize;
+    for (vi, &(vw, vh)) in dims.iter().enumerate() {
+        view_dims[vi * 2] = vw;
+        view_dims[vi * 2 + 1] = vh;
+        total_px += vw * vh;
+    }
+    out_rgba.clear();
+    out_rgba.resize(total_px * 4, 0);
+    out_mr.clear();
+    out_mr.resize(total_px * 4, 0);
+    out_norm.clear();
+    out_norm.resize(total_px * 4, 0);
+
+    let mut depth = vec![f32::INFINITY; total_px];
+    let sf = scale as f32;
+    let (wf, hf, df) = (w as f32, h as f32, d as f32);
+
+    let mut view_offsets = [0usize; 5];
+    let mut acc = 0usize;
+    for vi in 0..5 {
+        view_offsets[vi] = acc;
+        acc += dims[vi].0 * dims[vi].1;
+    }
+
+    for t in 0..t_count {
+        let i0 = indices[t * 3] as usize;
+        let i1 = indices[t * 3 + 1] as usize;
+        let i2 = indices[t * 3 + 2] as usize;
+        if i0 >= v_count || i1 >= v_count || i2 >= v_count {
+            return false;
+        }
+        let p0 = [posed[i0 * 3], posed[i0 * 3 + 1], posed[i0 * 3 + 2]];
+        let p1 = [posed[i1 * 3], posed[i1 * 3 + 1], posed[i1 * 3 + 2]];
+        let p2 = [posed[i2 * 3], posed[i2 * 3 + 1], posed[i2 * 3 + 2]];
+        let fnrm = v_norm(v_cross(v_sub(p1, p0), v_sub(p2, p0)));
+        let enc_n = [
+            ((fnrm[0] * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8,
+            ((fnrm[1] * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8,
+            ((fnrm[2] * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8,
+            255u8,
+        ];
+        let (uv0, uv1, uv2) = if has_uv {
+            (
+                [uvs[i0 * 2], uvs[i0 * 2 + 1]],
+                [uvs[i1 * 2], uvs[i1 * 2 + 1]],
+                [uvs[i2 * 2], uvs[i2 * 2 + 1]],
+            )
+        } else {
+            ([0.0, 0.0], [0.0, 0.0], [0.0, 0.0])
+        };
+
+        for vi in 0..5usize {
+            let (vw, vh) = dims[vi];
+            let base_px = view_offsets[vi];
+            let proj = |p: [f32; 3]| -> [f32; 3] {
+                match vi {
+                    0 => [p[0] * sf, p[1] * sf, df - p[2]], // right (+z)
+                    1 => [p[0] * sf, p[1] * sf, p[2]],      // left  (-z)
+                    2 => [p[0] * sf, p[2] * sf, hf - p[1]], // top   (+y)
+                    3 => [p[2] * sf, p[1] * sf, wf - p[0]], // front (+x)
+                    _ => [p[2] * sf, p[1] * sf, p[0]],      // rear  (-x)
+                }
+            };
+            let a = proj(p0);
+            let b = proj(p1);
+            let c = proj(p2);
+            let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            if area.abs() < 1e-6 {
+                continue;
+            }
+            let inv_area = 1.0 / area;
+            let x0 = (a[0].min(b[0]).min(c[0]).floor().max(0.0) as usize).min(vw - 1);
+            let x1 = (a[0].max(b[0]).max(c[0]).ceil().max(0.0) as usize).min(vw - 1);
+            let y0 = (a[1].min(b[1]).min(c[1]).floor().max(0.0) as usize).min(vh - 1);
+            let y1 = (a[1].max(b[1]).max(c[1]).ceil().max(0.0) as usize).min(vh - 1);
+
+            for py in y0..=y1 {
+                let fy = py as f32 + 0.5;
+                for px in x0..=x1 {
+                    let fx = px as f32 + 0.5;
+                    let w0 = ((b[0] - fx) * (c[1] - fy) - (b[1] - fy) * (c[0] - fx)) * inv_area;
+                    let w1 = ((c[0] - fx) * (a[1] - fy) - (c[1] - fy) * (a[0] - fx)) * inv_area;
+                    let w2 = 1.0 - w0 - w1;
+                    if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
+                        continue;
+                    }
+                    let z = w0 * a[2] + w1 * b[2] + w2 * c[2];
+                    let idx = base_px + py * vw + px;
+                    if z >= depth[idx] {
+                        continue;
+                    }
+                    depth[idx] = z;
+                    let o = idx * 4;
+                    if has_uv {
+                        let u = w0 * uv0[0] + w1 * uv1[0] + w2 * uv2[0];
+                        let v = w0 * uv0[1] + w1 * uv1[1] + w2 * uv2[1];
+                        let col = sample_bilinear(tex_rgba, tex_w, tex_h, u, v);
+                        out_rgba[o] = col[0];
+                        out_rgba[o + 1] = col[1];
+                        out_rgba[o + 2] = col[2];
+                        out_rgba[o + 3] = 255;
+                        if has_mr {
+                            let mr = sample_bilinear(mr_rgba, mr_w, mr_h, u, v);
+                            out_mr[o] = mr[0];
+                            out_mr[o + 1] = mr[1];
+                            out_mr[o + 2] = mr[2];
+                            out_mr[o + 3] = 255;
+                        }
+                    } else {
+                        out_rgba[o] = 180;
+                        out_rgba[o + 1] = 180;
+                        out_rgba[o + 2] = 180;
+                        out_rgba[o + 3] = 255;
+                    }
+                    out_norm[o] = enc_n[0];
+                    out_norm[o + 1] = enc_n[1];
+                    out_norm[o + 2] = enc_n[2];
+                    out_norm[o + 3] = 255;
+                }
+            }
+        }
+    }
+
+    true
+}
+
+/// Unpacks a smooth word into `(unit_normal, move_cells, openness_0_to_31)`.
+pub fn unpack_word(word: u32) -> ([f64; 3], f64, u32) {
+    let n = unfold_oct(word);
+    let mv = ((((word >> 20) & 63) as i32) - 32) as f64 * (3.0 / 64.0);
+    let open = (word >> 26) & 31;
+    (n, mv, open)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Generates an icosphere/UV-sphere mesh centered at `(0, 0, 0)` with given radii `(rx, ry, rz)`.
+    fn ellipsoid_mesh(rx: f32, ry: f32, rz: f32, stacks: usize, slices: usize) -> (Vec<f32>, Vec<u32>) {
+        let mut verts = Vec::new();
+        let mut indices = Vec::new();
+        for i in 0..=stacks {
+            let phi = std::f32::consts::PI * (i as f32) / (stacks as f32);
+            let sp = phi.sin();
+            let cp = phi.cos();
+            for j in 0..=slices {
+                let theta = 2.0 * std::f32::consts::PI * (j as f32) / (slices as f32);
+                verts.push(rx * sp * theta.cos());
+                verts.push(ry * cp);
+                verts.push(rz * sp * theta.sin());
+            }
+        }
+        let ring = slices + 1;
+        for i in 0..stacks {
+            for j in 0..slices {
+                let a = (i * ring + j) as u32;
+                let b = a + 1;
+                let c = a + ring as u32;
+                let d = c + 1;
+                if i > 0 {
+                    indices.extend_from_slice(&[a, c, b]);
+                }
+                if i + 1 < stacks {
+                    indices.extend_from_slice(&[b, c, d]);
+                }
+            }
+        }
+        (verts, indices)
+    }
+
+    /// Generates an axis-aligned box `[x0..x1, y0..y1, z0..z1]` with outward CCW triangles.
+    fn box_mesh(x0: f32, x1: f32, y0: f32, y1: f32, z0: f32, z1: f32) -> (Vec<f32>, Vec<u32>) {
+        let verts = vec![
+            x0, y0, z0, x1, y0, z0, x1, y1, z0, x0, y1, z0,
+            x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1,
+        ];
+        let indices = vec![
+            0, 2, 1, 0, 3, 2, // -z
+            4, 5, 6, 4, 6, 7, // +z
+            0, 1, 5, 0, 5, 4, // -y
+            3, 7, 6, 3, 6, 2, // +y
+            0, 4, 7, 0, 7, 3, // -x
+            1, 2, 6, 1, 6, 5, // +x
+        ];
+        (verts, indices)
+    }
+
+    #[test]
+    fn sphere_bake_places_corners_on_true_surface_with_exact_normals() {
+        let (verts, indices) = ellipsoid_mesh(1.0, 1.0, 1.0, 32, 64);
+        let spec = BakeSpec {
+            long: 40,
+            pad: 3,
+            symmetrize: true,
+            bilateral_iters: 2,
+            ..Default::default()
+        };
+        let out = bake_mesh_data(&verts, &indices, &spec).expect("sphere bake");
+        let [w, h, d] = out.size;
+        assert_eq!(w, 46);
+        assert!(out.metrics.filled > 25_000, "filled {}", out.metrics.filled);
+        assert!(out.metrics.surface_corners > 4_000);
+
+        // True sphere center & radius in cell coordinates.
+        let cx0 = spec.pad as f64 + 20.0;
+        let cy0 = 20.0;
+        let cz0 = d as f64 * 0.5;
+        let r_true = 20.0;
+
+        let cw = w + 1;
+        let cd = d + 1;
+        let mut rad_errs = Vec::new();
+        let mut ang_errs = Vec::new();
+        for pair in out.surface.chunks_exact(2) {
+            let idx = pair[0] as usize;
+            let word = pair[1];
+            let x = (idx % cw) as f64;
+            let rem = idx / cw;
+            let z = (rem % cd) as f64;
+            let y = (rem / cd) as f64;
+            let (n, mv, _) = unpack_word(word);
+            let px = x + n[0] * mv;
+            let py = y + n[1] * mv;
+            let pz = z + n[2] * mv;
+            let dx = px - cx0;
+            let dy = py - cy0;
+            let dz = pz - cz0;
+            let r = (dx * dx + dy * dy + dz * dz).sqrt();
+            rad_errs.push((r - r_true).abs());
+            let tn = [dx / r, dy / r, dz / r];
+            let dot = (n[0] * tn[0] + n[1] * tn[1] + n[2] * tn[2]).clamp(-1.0, 1.0);
+            ang_errs.push(dot.acos().to_degrees());
+        }
+        rad_errs.sort_by(|a, b| a.total_cmp(b));
+        ang_errs.sort_by(|a, b| a.total_cmp(b));
+        let med_r = rad_errs[rad_errs.len() / 2];
+        let p95_r = rad_errs[(rad_errs.len() as f64 * 0.95) as usize];
+        let max_r = *rad_errs.last().unwrap();
+        let med_a = ang_errs[ang_errs.len() / 2];
+        let p95_a = ang_errs[(ang_errs.len() as f64 * 0.95) as usize];
+        assert!(
+            med_r < 0.06 && p95_r < 0.14 && max_r < 0.15,
+            "sphere radius err med={med_r:.3} p95={p95_r:.3} max={max_r:.3}"
+        );
+        assert!(med_a < 1.5 && p95_a < 3.5, "sphere angle err med={med_a:.2}° p95={p95_a:.2}°");
+        assert!(h >= 46);
+    }
+
+    #[test]
+    fn sharp_box_preserves_crisp_90_degree_faces_under_bilateral_fairing() {
+        let (verts, indices) = box_mesh(-2.0, 2.0, 0.0, 1.0, -1.0, 1.0);
+        let spec = BakeSpec {
+            long: 40,
+            pad: 3,
+            symmetrize: true,
+            bilateral_iters: 3,
+            crease_cos: 0.72,
+            ..Default::default()
+        };
+        let out = bake_mesh_data(&verts, &indices, &spec).expect("box bake");
+        let [w, _h, d] = out.size;
+        let cw = w + 1;
+        let cd = d + 1;
+        // Interior top-face corners (away from the 90° edges) must stay pointing straight +Y.
+        let mut top_checked = 0usize;
+        let mut top_bad = 0usize;
+        for pair in out.surface.chunks_exact(2) {
+            let idx = pair[0] as usize;
+            let x = idx % cw;
+            let rem = idx / cw;
+            let z = rem % cd;
+            let y = rem / cd;
+            if y == 10 && x >= 6 && x <= 40 && z >= 6 && z <= d - 6 {
+                let (n, mv, _) = unpack_word(pair[1]);
+                top_checked += 1;
+                if n[1] < 0.99 || mv.abs() > 0.15 {
+                    if top_bad == 0 {
+                        eprintln!("first bad top corner at ({x},{y},{z}): n={n:?} mv={mv:.4}");
+                    }
+                    top_bad += 1;
+                }
+            }
+        }
+        assert!(top_checked > 100 && top_bad == 0, "top_checked={top_checked}, top_bad={top_bad}");
+    }
+
+    #[test]
+    fn five_view_rasterizer_fills_box_without_holes() {
+        let (verts, indices) = box_mesh(-2.0, 2.0, 0.0, 1.0, -1.0, 1.0);
+        let spec = BakeSpec { long: 20, pad: 2, ..Default::default() };
+        let out = bake_mesh_data(&verts, &indices, &spec).expect("box bake");
+        let mut rgba = Vec::new();
+        let mut mr = Vec::new();
+        let mut norm = Vec::new();
+        let mut dims = [0usize; 10];
+        let ok = rasterize_five_views(
+            &out.posed_verts,
+            &indices,
+            &[],
+            &[],
+            0,
+            0,
+            &[],
+            0,
+            0,
+            out.size,
+            4,
+            &mut rgba,
+            &mut mr,
+            &mut norm,
+            &mut dims,
+        );
+        assert!(ok);
+        // Right view is dims[0] x dims[1]; the 20 x 5 box should fill ~3200 pixels at 4x scale with zero holes inside.
+        let (rw, rh) = (dims[0], dims[1]);
+        let mut filled_px = 0usize;
+        for py in 0..rh {
+            for px in 0..rw {
+                if rgba[(py * rw + px) * 4 + 3] == 255 {
+                    filled_px += 1;
+                }
+            }
+        }
+        assert!(filled_px >= 1400 && filled_px <= 1900, "right view filled_px={filled_px} in {rw}x{rh}");
+    }
+
+    #[test]
+    fn recessed_window_preserves_recess_depth_and_crisp_frame() {
+        // A 4x2x2 box with a 1.5-cell-deep recessed window pocket on the +Z side.
+        let mut verts = Vec::new();
+        let mut indices = Vec::new();
+        let mut push_quad = |a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3]| {
+            let base = (verts.len() / 3) as u32;
+            for p in [a, b, c, d] {
+                verts.extend_from_slice(&p);
+            }
+            indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        };
+        // Main box outer faces except +Z (split around recessed window x in [-0.8, 0.8], y in [0.5, 1.5], depth 0.15).
+        let (x0, x1, y0, y1, z0, z1) = (-2.0, 2.0, 0.0, 2.0, -1.0, 1.0);
+        let (wx0, wx1, wy0, wy1, wz) = (-0.8, 0.8, 0.5, 1.5, 0.85);
+        push_quad([x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [x1, y0, z0]); // -Z
+        push_quad([x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]); // -Y
+        push_quad([x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0]); // +Y
+        push_quad([x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]); // -X
+        push_quad([x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1]); // +X
+        // +Z frame around window (4 strips).
+        push_quad([x0, y0, z1], [x1, y0, z1], [x1, wy0, z1], [x0, wy0, z1]);
+        push_quad([x0, wy1, z1], [x1, wy1, z1], [x1, y1, z1], [x0, y1, z1]);
+        push_quad([x0, wy0, z1], [wx0, wy0, z1], [wx0, wy1, z1], [x0, wy1, z1]);
+        push_quad([wx1, wy0, z1], [x1, wy0, z1], [x1, wy1, z1], [wx1, wy1, z1]);
+        // Recessed window back pane at z = wz (+Z outward).
+        push_quad([wx0, wy0, wz], [wx1, wy0, wz], [wx1, wy1, wz], [wx0, wy1, wz]);
+        // 4 reveal walls of the recess.
+        push_quad([wx0, wy0, z1], [wx1, wy0, z1], [wx1, wy0, wz], [wx0, wy0, wz]); // bottom (+Y)
+        push_quad([wx0, wy1, wz], [wx1, wy1, wz], [wx1, wy1, z1], [wx0, wy1, z1]); // top (-Y)
+        push_quad([wx0, wy0, wz], [wx0, wy1, wz], [wx0, wy1, z1], [wx0, wy0, z1]); // left (+X)
+        push_quad([wx1, wy0, z1], [wx1, wy1, z1], [wx1, wy1, wz], [wx1, wy0, wz]); // right (-X)
+
+        let spec = BakeSpec {
+            long: 40,
+            pad: 3,
+            symmetrize: false,
+            bilateral_iters: 2,
+            crease_cos: 0.72,
+            ..Default::default()
+        };
+        let out = bake_mesh_data(&verts, &indices, &spec).expect("recessed box bake");
+        let [w, _h, d] = out.size;
+        let cw = w + 1;
+        let cd = d + 1;
+        // Scale is 10 cells per world unit (long=40 over x=-2..2), so recess depth 0.15 => 1.5 cells.
+        let mut pane_z = Vec::new();
+        let mut frame_z = Vec::new();
+        for pair in out.surface.chunks_exact(2) {
+            let idx = pair[0] as usize;
+            let x = idx % cw;
+            let rem = idx / cw;
+            let z = rem % cd;
+            let y = rem / cd;
+            let (n, mv, _) = unpack_word(pair[1]);
+            if n[2] < 0.95 {
+                continue;
+            }
+            let pz = z as f64 + n[2] * mv;
+            // Center of window: x in [18..28], y in [7..13].
+            if x >= 19 && x <= 27 && y >= 7 && y <= 13 && z > d / 2 {
+                pane_z.push(pz);
+            }
+            // Solid frame beside window: x in [6..12], y in [7..13].
+            if x >= 6 && x <= 12 && y >= 7 && y <= 13 && z > d / 2 {
+                frame_z.push(pz);
+            }
+        }
+        assert!(!pane_z.is_empty() && !frame_z.is_empty(), "pane={} frame={}", pane_z.len(), frame_z.len());
+        let mean_pane = pane_z.iter().sum::<f64>() / pane_z.len() as f64;
+        let mean_frame = frame_z.iter().sum::<f64>() / frame_z.len() as f64;
+        let depth = mean_frame - mean_pane;
+        assert!((depth - 1.5).abs() < 0.25, "expected ~1.5-cell recess depth, got {depth:.3} (frame={mean_frame:.2} pane={mean_pane:.2})");
+    }
+
+    #[test]
+    fn surface_b64_roundtrip_and_baked_mesher_carved_fallback() {
+        let (verts, indices) = ellipsoid_mesh(1.0, 1.0, 1.0, 20, 40);
+        let spec = BakeSpec { long: 24, pad: 3, symmetrize: true, ..Default::default() };
+        let out = bake_mesh_data(&verts, &indices, &spec).expect("bake");
+
+        // Encode/decode base64 delta-LEB128 surface round-trip must be bit-exact.
+        let mut buf = crate::fine::FineBuf::default();
+        let mut raw = Vec::new();
+        crate::fine::encode_surface_b64(&out.surface, &mut raw, &mut buf.bytes);
+        let pairs = crate::fine::decode_surface_b64(&mut buf);
+        assert_eq!(pairs as usize * 2, out.surface.len());
+        assert_eq!(buf.surface, out.surface);
+
+        // Meshing with baked surface must inject exact baked words onto untouched corners.
+        let [w, h, d] = out.size;
+        buf.cells = out.cells.clone();
+        let face_count = crate::fine::faces_with_smooth_baked(&mut buf, w, h, d, 5);
+        assert!(face_count > 0 && buf.smooth.len() == face_count * 4);
+        assert!(buf.smooth.iter().all(|&word| word != 0));
+
+        // Now carve a pocket out of the cells and strip baked corners touching the carved region:
+        // meshing must still succeed with valid non-zero fallback smooth words on carved faces.
+        let mut carved = out.cells.clone();
+        for y in 0..h / 2 {
+            for z in 0..d / 2 {
+                for x in 0..w / 2 {
+                    carved[(y * d + z) * w + x] = 0;
+                }
+            }
+        }
+        let cw = w + 1;
+        let cd = d + 1;
+        let mut filtered = Vec::new();
+        for pair in out.surface.chunks_exact(2) {
+            let idx = pair[0] as usize;
+            let x = idx % cw;
+            let rem = idx / cw;
+            let z = rem % cd;
+            let y = rem / cd;
+            if x <= w / 2 && y <= h / 2 && z <= d / 2 {
+                continue;
+            }
+            filtered.push(pair[0]);
+            filtered.push(pair[1]);
+        }
+        buf.cells = carved;
+        buf.surface = filtered;
+        let carved_faces = crate::fine::faces_with_smooth_baked(&mut buf, w, h, d, 5);
+        assert!(carved_faces > 0 && buf.smooth.len() == carved_faces * 4);
+        let nonzero = buf.smooth.iter().filter(|&&word| word != 0).count();
+        assert_eq!(nonzero, buf.smooth.len(), "expected all carved/untouched outside face corners smoothed");
+    }
+}

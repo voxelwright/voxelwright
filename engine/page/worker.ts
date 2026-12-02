@@ -3,7 +3,7 @@
 // asks: the edits that reach the column come with the ask.
 
 import { dropped, need, open } from './bay.ts'
-import { wasmView } from './wasm.ts'
+import { releaseBuffer, wasmView } from './wasm.ts'
 
 export interface Ask {
   id: number
@@ -70,6 +70,19 @@ let ready: Promise<Core> = watched(open<Core>(new URL('./core.wasm', import.meta
 /** Serializes incoming column asks in FIFO order so two concurrent `need()` calls never pin double the Bay packs in WASM linear memory (#544). */
 let queue: Promise<void> = Promise.resolve()
 
+/** Bounded reusable staging buffer for sector tree words so per-sector `.slice()` never piles up in `jsWorkersBacking` (#544). */
+const MAX_SCRATCH_WORDS = 262_144
+let scratch = new Uint32Array(0)
+function ensureScratch(need: number, used: number): Uint32Array<ArrayBuffer> {
+  if (need <= scratch.length) return scratch
+  let cap = Math.max(16_384, scratch.length)
+  while (cap < need) cap *= 2
+  const next = new Uint32Array(cap)
+  if (used > 0) next.set(scratch.subarray(0, used))
+  scratch = next
+  return scratch
+}
+
 async function handle(data: Ask): Promise<void> {
   // The core built again (#264, world.ts `recore`): what is asked for from here on is made by the new one.
   const anew = (data as unknown as { core?: string }).core
@@ -91,7 +104,6 @@ async function handle(data: Ask): Promise<void> {
     const span = wasmView(Int32Array, core.memory, spanAt, 2)
     const lo = span[0] << finer, hi = ((span[1] + 1) << finer) - 1
     const count = ask.y1 - ask.y0 + 1, sizes = new Uint32Array(count)
-    const parts: Uint32Array[] = []
     let total = 0, refused = 0
     core.fine_cells(ask.bricks ? 1 : 0)
     // Check which sectors in `y0..y1` are touched by any edit before touching WASM edit scratch (#544):
@@ -116,26 +128,30 @@ async function handle(data: Ask): Promise<void> {
     } else {
       core.edits_room(0)
     }
+    let words: Uint32Array<ArrayBuffer>
     try {
       for (let i = 0; i < count; i++) {
         const sy = ask.y0 + i
         if (!touched[i] && sy > hi) continue
-        if (!touched[i] && sy < lo) { sizes[i] = 1; parts.push(Uint32Array.of(EARTH)); total += 1; continue }
+        if (!touched[i] && sy < lo) { sizes[i] = 1; ensureScratch(total + 1, total)[total++] = EARTH; continue }
         const n = finer ? core.make_finer(ask.sx, sy, ask.sz, finer) : core.make_sector(ask.sx, sy, ask.sz, lod)
         sizes[i] = n
         if (!finer) refused += core.fine_refused()
-        if (n) { const wordsAt = core.tree_words(); parts.push(wasmView(Uint32Array, core.memory, wordsAt, n).slice()); total += n }
+        if (n) {
+          const wordsAt = core.tree_words()
+          ensureScratch(total + n, total).set(wasmView(Uint32Array, core.memory, wordsAt, n), total)
+          total += n
+        }
       }
+      words = total ? scratch.slice(0, total) : new Uint32Array(0)
     } finally {
       // Release edit scratch immediately so the next ask's Bay pack load reuses linear memory instead of growing it (#544).
       // Swallow any secondary trap (e.g. if `make_sector` trapped inside `INSTANCE`) so the original error/stack stays intact.
       if (loadEdits) {
         try { core.edits_room(0) } catch {}
       }
+      if (scratch.length > MAX_SCRATCH_WORDS) scratch = new Uint32Array(0)
     }
-    const words = new Uint32Array(total)
-    let at = 0
-    for (const p of parts) { words.set(p, at); at += p.length }
     const answer: Answer = { id: ask.id, level: ask.level, sx: ask.sx, sz: ask.sz, y0: ask.y0, sizes, words, ms: performance.now() - t0, refused, wasmBytes: core.memory.buffer.byteLength, ...(lacking ? { lacking: true } : {}) }
     ;(self as unknown as Worker).postMessage(answer, [sizes.buffer, words.buffer])
   } catch (failed) {
@@ -143,6 +159,10 @@ async function handle(data: Ask): Promise<void> {
     const stack = failed instanceof Error && failed.stack ? failed.stack.slice(0, 2048) : undefined
     const answer: Answer = { id: ask.id, level: ask.level, sx: ask.sx, sz: ask.sz, y0: ask.y0, sizes, words, ms: performance.now() - t0, refused: 0, failed: String(failed), ...(stack ? { stack } : {}) }
     ;(self as unknown as Worker).postMessage(answer, [sizes.buffer, words.buffer])
+  } finally {
+    // Free transferred edit/height buffers synchronously so tiny-heap workers never accumulate dead V8 backing (#544).
+    releaseBuffer(ask.edits?.buffer)
+    releaseBuffer(ask.heights?.buffer)
   }
 }
 

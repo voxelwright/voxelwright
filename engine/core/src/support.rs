@@ -158,6 +158,7 @@ struct SupportScratch {
     feet: Vec<([usize; 2], [usize; 2])>,
     anchors: Vec<u32>,
     sub_out: Vec<u8>,
+    region_cells: Vec<Kind>,
 }
 
 impl SupportScratch {
@@ -185,12 +186,109 @@ impl SupportScratch {
             feet: Vec::new(),
             anchors: Vec::new(),
             sub_out: Vec::new(),
+            region_cells: Vec::new(),
         }
+    }
+}
+
+/// Cap capacities returned to `SUPPORT_SCRATCH` so normal phone/building jobs reuse exact buffers
+/// with zero `dlmalloc` churn while giant desktop bursts still release excess memory (#541).
+const SCRATCH_REGION_CAP: usize = 1_500_000;
+const SCRATCH_U8_CAP: usize = 1_500_000;
+const SCRATCH_U32_CAP: usize = 600_000;
+const SCRATCH_BITS_CAP: usize = 65_536;
+
+#[inline]
+fn take_zeroed<T: Copy>(src: &mut Vec<T>, len: usize, zero: T) -> Vec<T> {
+    let mut v = std::mem::take(src);
+    v.clear();
+    if v.capacity() < len {
+        // Drop before growing so peak WASM memory never holds old + 2x capacity simultaneously.
+        v = Vec::new();
+    }
+    v.resize(len, zero);
+    v
+}
+
+#[inline]
+fn return_buf<T>(dst: &mut Vec<T>, mut v: Vec<T>, max_cap: usize) {
+    v.clear();
+    if v.capacity() == 0 {
+        return;
+    }
+    if v.capacity() > max_cap {
+        v.shrink_to(max_cap);
+    }
+    if v.capacity() > dst.capacity() {
+        *dst = v;
+    }
+}
+
+#[inline]
+fn take_waiting(src: &mut Vec<std::collections::VecDeque<u32>>) -> Vec<std::collections::VecDeque<u32>> {
+    let mut w = std::mem::take(src);
+    if w.len() < 256 {
+        w.resize_with(256, std::collections::VecDeque::new);
+    } else {
+        for q in &mut w {
+            q.clear();
+        }
+    }
+    w
+}
+
+#[inline]
+fn return_waiting(dst: &mut Vec<std::collections::VecDeque<u32>>, mut w: Vec<std::collections::VecDeque<u32>>) {
+    if w.len() != 256 {
+        return;
+    }
+    let mut w_cap = 0usize;
+    for q in &mut w {
+        q.clear();
+        if q.capacity() > 4096 {
+            q.shrink_to(1024);
+        }
+        w_cap += q.capacity();
+    }
+    let d_cap: usize = dst.iter().map(|q| q.capacity()).sum();
+    if dst.len() < 256 || w_cap > d_cap {
+        *dst = w;
     }
 }
 
 thread_local! {
     static SUPPORT_SCRATCH: std::cell::RefCell<SupportScratch> = std::cell::RefCell::new(SupportScratch::new());
+}
+
+/// Approximate heap footprint of the thread-local `SUPPORT_SCRATCH` buffers in bytes (#541).
+pub fn scratch_mem_bytes() -> usize {
+    SUPPORT_SCRATCH.with_borrow(|s| {
+        s.cost_enc.capacity()
+            + s.join.capacity()
+            + s.load.capacity() * 4
+            + s.torn.capacity()
+            + (s.solid_bits.capacity()
+                + s.ground_bits.capacity()
+                + s.built_bits.capacity()
+                + s.non_vert_built_bits.capacity()
+                + s.non_ground_bits.capacity()
+                + s.loose_bits.capacity()
+                + s.standing_bits.capacity()
+                + s.edge_bits.capacity()
+                + s.seen_bits.capacity()
+                + s.vert_prev.capacity())
+                * 8
+            + s.order.capacity() * 4
+            + s.waiting.capacity() * std::mem::size_of::<std::collections::VecDeque<u32>>()
+            + s.waiting.iter().map(|q| q.capacity() * 4).sum::<usize>()
+            + s.stack.capacity() * 4
+            + s.cells.capacity() * 4
+            + s.levels.capacity() * std::mem::size_of::<(f64, f64, f64, [usize; 2], [usize; 2], f64)>()
+            + s.feet.capacity() * std::mem::size_of::<([usize; 2], [usize; 2])>()
+            + s.anchors.capacity() * 4
+            + s.sub_out.capacity()
+            + s.region_cells.capacity() * std::mem::size_of::<Kind>()
+    })
 }
 
 /// Minimum `bears(material)` across all materials in `kinds.rs` (`GLASS => 3_000`).
@@ -967,8 +1065,12 @@ fn loose_bits_pruned(r: &Region, s: &mut SupportScratch) -> (usize, bool) {
     #[inline]
     fn grow_zeroed<T: Copy>(v: &mut Vec<T>, len: usize, zero: T) {
         if v.len() < len {
-            *v = Vec::new();
-            *v = vec![zero; len];
+            if v.capacity() >= len {
+                v.resize(len, zero);
+            } else {
+                *v = Vec::new();
+                *v = vec![zero; len];
+            }
         }
     }
     grow_zeroed(&mut s.cost_enc, sub_n, 0);
@@ -983,6 +1085,9 @@ fn loose_bits_pruned(r: &Region, s: &mut SupportScratch) -> (usize, bool) {
     let order = &mut s.order;
     let anchors = &mut s.anchors;
     let waiting = &mut s.waiting;
+    if waiting.len() < 256 {
+        waiting.resize_with(256, std::collections::VecDeque::new);
+    }
     order.clear();
     anchors.clear();
     for q in waiting.iter_mut() {
@@ -1459,10 +1564,14 @@ fn loose_inner(r: &Region, blocks: Option<(&[u8], usize)>, need_meta: bool) -> (
         #[inline]
         fn grow_zeroed<T: Copy>(v: &mut Vec<T>, len: usize, zero: T) {
             if v.len() < len {
-                // Entries are zeroed between calls; drop old buffer first so WASM linear memory
-                // never holds old + 2x doubled capacity simultaneously on large blasts.
-                *v = Vec::new();
-                *v = vec![zero; len];
+                if v.capacity() >= len {
+                    v.resize(len, zero);
+                } else {
+                    // Entries are zeroed between calls; drop old buffer first so WASM linear memory
+                    // never holds old + 2x doubled capacity simultaneously on large blasts.
+                    *v = Vec::new();
+                    *v = vec![zero; len];
+                }
             }
         }
         grow_zeroed(&mut s.cost_enc, active_n, 0);
@@ -1478,6 +1587,9 @@ fn loose_inner(r: &Region, blocks: Option<(&[u8], usize)>, need_meta: bool) -> (
         let torn = &mut s.torn;
         let order = &mut s.order;
         let waiting = &mut s.waiting;
+        if waiting.len() < 256 {
+            waiting.resize_with(256, std::collections::VecDeque::new);
+        }
 
         let mut full_join = if need_meta { vec![NONE; n] } else { Vec::new() };
         let mut full_cost = if need_meta { vec![UNREACHED; n] } else { Vec::new() };
@@ -3863,6 +3975,32 @@ impl SupportJob {
         self.shove
     }
 
+    /// Approximate heap footprint of this incremental support job in bytes (#541).
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.region.cells.capacity() * std::mem::size_of::<Kind>()
+            + self.repair_sectors.capacity() * 12
+            + (self.ground_bits.capacity()
+                + self.built_bits.capacity()
+                + self.non_vert_built_bits.capacity()
+                + self.non_ground_bits.capacity()
+                + self.loose_bits.capacity()
+                + self.standing_bits.capacity()
+                + self.edge_bits.capacity()
+                + self.seen_bits.capacity()
+                + self.vert_prev.capacity())
+                * 8
+            + self.cost_enc.capacity()
+            + self.join.capacity()
+            + self.load.capacity() * 4
+            + self.sub_out.capacity()
+            + (self.order.capacity() + self.anchors.capacity() + self.loaded_cols.capacity() + self.stack.capacity() + self.comp_cells.capacity()) * 4
+            + self.waiting.capacity() * std::mem::size_of::<std::collections::VecDeque<u32>>()
+            + self.waiting.iter().map(|q| q.capacity() * 4).sum::<usize>()
+            + self.pieces.capacity() * std::mem::size_of::<Loose>()
+            + self.pieces.iter().map(|p| p.runs.capacity() * std::mem::size_of::<Run>()).sum::<usize>()
+            + self.dust.capacity() * std::mem::size_of::<Run>()
+    }
+
     /// Merges an overlapping incoming release box into this job if it has not yet started gathering
     /// (`is_unstarted`) and the union fits within `max_dims`. Returns `true` when merged (#259).
     pub(crate) fn try_merge_unstarted(
@@ -3994,7 +4132,8 @@ impl SupportJob {
         }
         if self.gather_done == 0 {
             let [nx, ny, nz] = self.region.size;
-            self.region.cells = vec![0; nx * ny * nz];
+            let need = nx * ny * nz;
+            self.region.cells = SUPPORT_SCRATCH.with_borrow_mut(|s| take_zeroed(&mut s.region_cells, need, 0));
             self.edits_gen_at = edit_gen;
             self.gather_fill_gen = edit_gen;
         }
@@ -4086,12 +4225,14 @@ impl SupportJob {
             self.phase = SupportPhase::Done;
             return;
         }
-        self.ground_bits = vec![0u64; total_words];
-        self.built_bits = vec![0u64; total_words];
-        self.non_vert_built_bits = vec![0u64; total_words];
-        self.non_ground_bits = vec![0u64; total_words];
-        self.loose_bits = vec![0u64; total_words];
-        self.vert_prev = vec![0u64; layer_words];
+        SUPPORT_SCRATCH.with_borrow_mut(|s| {
+            self.ground_bits = take_zeroed(&mut s.ground_bits, total_words, 0);
+            self.built_bits = take_zeroed(&mut s.built_bits, total_words, 0);
+            self.non_vert_built_bits = take_zeroed(&mut s.non_vert_built_bits, total_words, 0);
+            self.non_ground_bits = take_zeroed(&mut s.non_ground_bits, total_words, 0);
+            self.loose_bits = take_zeroed(&mut s.loose_bits, total_words, 0);
+            self.vert_prev = take_zeroed(&mut s.vert_prev, layer_words, 0);
+        });
         self.nv_count = 0;
         self.nx0 = nx;
         self.nx1 = 0;
@@ -4127,6 +4268,21 @@ impl SupportJob {
     }
 
     fn release_solver_buffers(&mut self) {
+        let _ = SUPPORT_SCRATCH.try_with(|cell| {
+            if let Ok(mut s) = cell.try_borrow_mut() {
+                return_buf(&mut s.vert_prev, std::mem::take(&mut self.vert_prev), SCRATCH_BITS_CAP);
+                return_buf(&mut s.ground_bits, std::mem::take(&mut self.ground_bits), SCRATCH_BITS_CAP);
+                return_buf(&mut s.built_bits, std::mem::take(&mut self.built_bits), SCRATCH_BITS_CAP);
+                return_buf(&mut s.non_vert_built_bits, std::mem::take(&mut self.non_vert_built_bits), SCRATCH_BITS_CAP);
+                return_buf(&mut s.cost_enc, std::mem::take(&mut self.cost_enc), SCRATCH_U8_CAP);
+                return_buf(&mut s.join, std::mem::take(&mut self.join), SCRATCH_U8_CAP);
+                return_buf(&mut s.load, std::mem::take(&mut self.load), SCRATCH_U32_CAP);
+                return_buf(&mut s.sub_out, std::mem::take(&mut self.sub_out), SCRATCH_U8_CAP);
+                return_buf(&mut s.order, std::mem::take(&mut self.order), SCRATCH_U32_CAP);
+                return_buf(&mut s.anchors, std::mem::take(&mut self.anchors), SCRATCH_U32_CAP);
+                return_waiting(&mut s.waiting, std::mem::take(&mut self.waiting));
+            }
+        });
         self.vert_prev = Vec::new();
         self.ground_bits = Vec::new();
         self.built_bits = Vec::new();
@@ -4141,10 +4297,30 @@ impl SupportJob {
         self.waiting = Vec::new();
     }
 
+    fn return_all_buffers_to_pool(&mut self) {
+        self.release_solver_buffers();
+        let _ = SUPPORT_SCRATCH.try_with(|cell| {
+            if let Ok(mut s) = cell.try_borrow_mut() {
+                return_buf(&mut s.region_cells, std::mem::take(&mut self.region.cells), SCRATCH_REGION_CAP);
+                return_buf(&mut s.non_ground_bits, std::mem::take(&mut self.non_ground_bits), SCRATCH_BITS_CAP);
+                return_buf(&mut s.loose_bits, std::mem::take(&mut self.loose_bits), SCRATCH_BITS_CAP);
+                return_buf(&mut s.standing_bits, std::mem::take(&mut self.standing_bits), SCRATCH_BITS_CAP);
+                return_buf(&mut s.edge_bits, std::mem::take(&mut self.edge_bits), SCRATCH_BITS_CAP);
+                return_buf(&mut s.seen_bits, std::mem::take(&mut self.seen_bits), SCRATCH_BITS_CAP);
+                return_buf(&mut s.stack, std::mem::take(&mut self.stack), SCRATCH_U32_CAP);
+                return_buf(&mut s.cells, std::mem::take(&mut self.comp_cells), SCRATCH_U32_CAP);
+                return_buf(&mut s.levels, std::mem::take(&mut self.levels), 1024);
+                return_buf(&mut s.feet, std::mem::take(&mut self.feet), 4096);
+            }
+        });
+    }
+
     fn prepare_topple_edge_fill(&mut self) {
         self.release_solver_buffers();
-        self.standing_bits = vec![0u64; self.total_words];
-        self.edge_bits = vec![0u64; self.total_words];
+        SUPPORT_SCRATCH.with_borrow_mut(|s| {
+            self.standing_bits = take_zeroed(&mut s.standing_bits, self.total_words, 0);
+            self.edge_bits = take_zeroed(&mut s.edge_bits, self.total_words, 0);
+        });
         self.edge_init_word = 0;
         self.edge_init_y = 0;
         self.edge_init_z = 0;
@@ -4157,12 +4333,26 @@ impl SupportJob {
     }
 
     fn prepare_topple_scan(&mut self) {
-        self.non_ground_bits = Vec::new();
-        if self.seen_bits.len() < self.total_words {
-            self.seen_bits = vec![0u64; self.total_words];
-        } else {
-            self.seen_bits[..self.total_words].fill(0);
-        }
+        SUPPORT_SCRATCH.with_borrow_mut(|s| {
+            return_buf(&mut s.non_ground_bits, std::mem::take(&mut self.non_ground_bits), SCRATCH_BITS_CAP);
+            if self.seen_bits.len() < self.total_words {
+                self.seen_bits = take_zeroed(&mut s.seen_bits, self.total_words, 0);
+            } else {
+                self.seen_bits[..self.total_words].fill(0);
+            }
+            if self.stack.capacity() == 0 {
+                self.stack = std::mem::take(&mut s.stack);
+            }
+            if self.comp_cells.capacity() == 0 {
+                self.comp_cells = std::mem::take(&mut s.cells);
+            }
+            if self.levels.capacity() == 0 {
+                self.levels = std::mem::take(&mut s.levels);
+            }
+            if self.feet.capacity() == 0 {
+                self.feet = std::mem::take(&mut s.feet);
+            }
+        });
         self.scan_word = 0;
         self.scan_y = 0;
         self.scan_z = 0;
@@ -4171,27 +4361,40 @@ impl SupportJob {
         self.any_freestanding = false;
         self.stack.clear();
         self.comp_cells.clear();
+        self.levels.clear();
+        self.feet.clear();
         self.phase = SupportPhase::ToppleScan;
     }
 
     fn prepare_extract_pieces(&mut self) {
-        self.standing_bits = Vec::new();
-        self.edge_bits = Vec::new();
-        self.non_ground_bits = Vec::new();
-        self.levels = Vec::new();
-        self.feet = Vec::new();
+        SUPPORT_SCRATCH.with_borrow_mut(|s| {
+            return_buf(&mut s.standing_bits, std::mem::take(&mut self.standing_bits), SCRATCH_BITS_CAP);
+            return_buf(&mut s.edge_bits, std::mem::take(&mut self.edge_bits), SCRATCH_BITS_CAP);
+            return_buf(&mut s.non_ground_bits, std::mem::take(&mut self.non_ground_bits), SCRATCH_BITS_CAP);
+            return_buf(&mut s.levels, std::mem::take(&mut self.levels), 1024);
+            return_buf(&mut s.feet, std::mem::take(&mut self.feet), 4096);
+            if !self.any_loose {
+                return_buf(&mut s.loose_bits, std::mem::take(&mut self.loose_bits), SCRATCH_BITS_CAP);
+                return_buf(&mut s.seen_bits, std::mem::take(&mut self.seen_bits), SCRATCH_BITS_CAP);
+                return_buf(&mut s.stack, std::mem::take(&mut self.stack), SCRATCH_U32_CAP);
+                return_buf(&mut s.cells, std::mem::take(&mut self.comp_cells), SCRATCH_U32_CAP);
+            } else {
+                if self.seen_bits.len() < self.total_words {
+                    self.seen_bits = take_zeroed(&mut s.seen_bits, self.total_words, 0);
+                } else {
+                    self.seen_bits[..self.total_words].fill(0);
+                }
+                if self.stack.capacity() == 0 {
+                    self.stack = std::mem::take(&mut s.stack);
+                }
+                if self.comp_cells.capacity() == 0 {
+                    self.comp_cells = std::mem::take(&mut s.cells);
+                }
+            }
+        });
         if !self.any_loose {
-            self.loose_bits = Vec::new();
-            self.seen_bits = Vec::new();
-            self.stack = Vec::new();
-            self.comp_cells = Vec::new();
             self.phase = SupportPhase::Done;
             return;
-        }
-        if self.seen_bits.len() < self.total_words {
-            self.seen_bits = vec![0u64; self.total_words];
-        } else {
-            self.seen_bits[..self.total_words].fill(0);
         }
         self.scan_word = 0;
         self.scan_y = 0;
@@ -4291,11 +4494,15 @@ impl SupportJob {
                         }
                     }
                     if self.seed_y == active_ny {
-                        self.vert_prev = Vec::new();
+                        SUPPORT_SCRATCH.with_borrow_mut(|s| {
+                            return_buf(&mut s.vert_prev, std::mem::take(&mut self.vert_prev), SCRATCH_BITS_CAP);
+                        });
                         if !self.any_built {
                             self.release_solver_buffers();
-                            self.non_ground_bits = Vec::new();
-                            self.loose_bits = Vec::new();
+                            SUPPORT_SCRATCH.with_borrow_mut(|s| {
+                                return_buf(&mut s.non_ground_bits, std::mem::take(&mut self.non_ground_bits), SCRATCH_BITS_CAP);
+                                return_buf(&mut s.loose_bits, std::mem::take(&mut self.loose_bits), SCRATCH_BITS_CAP);
+                            });
                             self.phase = SupportPhase::Done;
                         } else if self.all_vert_supported && active_ny <= MIN_BEARS {
                             self.prepare_topple_edge_fill();
@@ -4313,10 +4520,15 @@ impl SupportJob {
                             self.snz = self.sz1 - self.sz0;
                             self.slayer = self.snx * self.snz;
                             let sub_n = self.slayer * self.sny;
-                            self.cost_enc = vec![0u8; sub_n];
-                            self.join = vec![NONE; sub_n];
-                            self.waiting = vec![std::collections::VecDeque::new(); 256];
-                            self.anchors.clear();
+                            SUPPORT_SCRATCH.with_borrow_mut(|s| {
+                                self.cost_enc = take_zeroed(&mut s.cost_enc, sub_n, 0);
+                                self.join = take_zeroed(&mut s.join, sub_n, NONE);
+                                self.waiting = take_waiting(&mut s.waiting);
+                                self.anchors = std::mem::take(&mut s.anchors);
+                                self.anchors.clear();
+                                self.order = std::mem::take(&mut s.order);
+                                self.order.clear();
+                            });
                             let wx_lo = self.sx0 >> 6;
                             let wx_hi = (self.sx1 - 1) >> 6;
                             self.frontier_pass = 0;
@@ -4329,9 +4541,13 @@ impl SupportJob {
                         } else {
                             // Full-region fallback (only for regions > 300 m tall or > 1024 wide).
                             self.pruned = false;
-                            self.cost_enc = vec![0u8; self.active_n];
-                            self.join = vec![NONE; self.active_n];
-                            self.waiting = vec![std::collections::VecDeque::new(); 256];
+                            SUPPORT_SCRATCH.with_borrow_mut(|s| {
+                                self.cost_enc = take_zeroed(&mut s.cost_enc, self.active_n, 0);
+                                self.join = take_zeroed(&mut s.join, self.active_n, NONE);
+                                self.waiting = take_waiting(&mut s.waiting);
+                                self.order = std::mem::take(&mut s.order);
+                                self.order.clear();
+                            });
                             self.frontier_word = 0;
                             self.frontier_y = 0;
                             self.frontier_z = 0;
@@ -4453,13 +4669,17 @@ impl SupportJob {
                             }
                         }
                         if self.frontier_pass == 2 {
-                            self.ground_bits = Vec::new();
+                            SUPPORT_SCRATCH.with_borrow_mut(|s| {
+                                return_buf(&mut s.ground_bits, std::mem::take(&mut self.ground_bits), SCRATCH_BITS_CAP);
+                            });
                             if self.anchors.is_empty() {
                                 self.loose_bits.copy_from_slice(&self.non_vert_built_bits);
                                 self.any_loose = true;
                                 self.prepare_topple_edge_fill();
                             } else {
-                                self.order.reserve_exact(self.nv_count);
+                                if self.order.capacity() < self.nv_count {
+                                    self.order.reserve(self.nv_count - self.order.len());
+                                }
                                 self.cur_cost = 1;
                                 self.phase = SupportPhase::Propagate;
                             }
@@ -4501,7 +4721,9 @@ impl SupportJob {
                             Self::advance_word_cursor(&mut self.frontier_word, &mut self.frontier_y, &mut self.frontier_z, &mut self.frontier_wx, words_x, nz);
                         }
                         if self.frontier_word == self.total_words {
-                            self.ground_bits = Vec::new();
+                            SUPPORT_SCRATCH.with_borrow_mut(|s| {
+                                return_buf(&mut s.ground_bits, std::mem::take(&mut self.ground_bits), SCRATCH_BITS_CAP);
+                            });
                             if self.waiting[0].is_empty() {
                                 self.mark_word = 0;
                                 self.mark_y = 0;
@@ -4510,7 +4732,9 @@ impl SupportJob {
                                 self.phase = SupportPhase::MarkUnreached;
                             } else {
                                 let max_order = (self.built_count + self.waiting[0].len()).min(self.active_n);
-                                self.order.reserve_exact(max_order);
+                                if self.order.capacity() < max_order {
+                                    self.order.reserve(max_order - self.order.len());
+                                }
                                 self.cur_cost = 0;
                                 self.phase = SupportPhase::Propagate;
                             }
@@ -4576,9 +4800,11 @@ impl SupportJob {
                             if y > ny0 { reach(x, y - 1, z, 2, HANGS) }
                         }
                         if self.cur_cost == 255 {
-                            self.waiting = Vec::new();
                             let sub_n = self.slayer * self.sny;
-                            self.load = vec![0u32; sub_n];
+                            SUPPORT_SCRATCH.with_borrow_mut(|s| {
+                                return_waiting(&mut s.waiting, std::mem::take(&mut self.waiting));
+                                self.load = take_zeroed(&mut s.load, sub_n, 0);
+                            });
                             self.load_idx = self.order.len();
                             self.phase = SupportPhase::LoadAccum;
                         }
@@ -4645,8 +4871,10 @@ impl SupportJob {
                             if y > 0 { reach(i - layer, x, y - 1, z, 2, HANGS) }
                         }
                         if self.cur_cost == 255 {
-                            self.waiting = Vec::new();
-                            self.load = vec![0u32; self.active_n];
+                            SUPPORT_SCRATCH.with_borrow_mut(|s| {
+                                return_waiting(&mut s.waiting, std::mem::take(&mut self.waiting));
+                                self.load = take_zeroed(&mut s.load, self.active_n, 0);
+                            });
                             self.load_idx = self.order.len();
                             self.phase = SupportPhase::LoadAccum;
                         }
@@ -4668,7 +4896,7 @@ impl SupportJob {
                         }
                         if self.load_idx == 0 {
                             let sub_n = self.slayer * self.sny;
-                            self.sub_out = vec![0u8; sub_n];
+                            self.sub_out = SUPPORT_SCRATCH.with_borrow_mut(|s| take_zeroed(&mut s.sub_out, sub_n, 0));
                             self.loaded_cols.clear();
                             for &raw in &self.anchors {
                                 let (x, y, z) = unpack_xyz(raw);
@@ -4680,9 +4908,13 @@ impl SupportJob {
                                     }
                                 }
                             }
-                            self.anchors = Vec::new();
+                            SUPPORT_SCRATCH.with_borrow_mut(|s| {
+                                return_buf(&mut s.anchors, std::mem::take(&mut self.anchors), SCRATCH_U32_CAP);
+                            });
                             if self.loaded_cols.is_empty() {
-                                self.built_bits = Vec::new();
+                                SUPPORT_SCRATCH.with_borrow_mut(|s| {
+                                    return_buf(&mut s.built_bits, std::mem::take(&mut self.built_bits), SCRATCH_BITS_CAP);
+                                });
                                 self.tear_idx = 0;
                                 self.phase = SupportPhase::LoadTear;
                             } else {
@@ -4766,7 +4998,9 @@ impl SupportJob {
                     }
                     if self.col_idx == self.loaded_cols.len() {
                         self.loaded_cols = Vec::new();
-                        self.built_bits = Vec::new();
+                        SUPPORT_SCRATCH.with_borrow_mut(|s| {
+                            return_buf(&mut s.built_bits, std::mem::take(&mut self.built_bits), SCRATCH_BITS_CAP);
+                        });
                         self.tear_idx = 0;
                         self.phase = SupportPhase::LoadTear;
                     }
@@ -4796,10 +5030,12 @@ impl SupportJob {
                             }
                         }
                         if self.tear_idx == self.order.len() {
-                            self.join = Vec::new();
-                            self.load = Vec::new();
-                            self.sub_out = Vec::new();
-                            self.order = Vec::new();
+                            SUPPORT_SCRATCH.with_borrow_mut(|s| {
+                                return_buf(&mut s.join, std::mem::take(&mut self.join), SCRATCH_U8_CAP);
+                                return_buf(&mut s.load, std::mem::take(&mut self.load), SCRATCH_U32_CAP);
+                                return_buf(&mut s.sub_out, std::mem::take(&mut self.sub_out), SCRATCH_U8_CAP);
+                                return_buf(&mut s.order, std::mem::take(&mut self.order), SCRATCH_U32_CAP);
+                            });
                             let nwx_lo = self.nx0 >> 6;
                             let nwx_hi = (self.nx1 - 1) >> 6;
                             self.mark_y = self.ny0;
@@ -4837,9 +5073,11 @@ impl SupportJob {
                             }
                         }
                         if self.tear_idx == self.order.len() {
-                            self.join = Vec::new();
-                            self.load = Vec::new();
-                            self.order = Vec::new();
+                            SUPPORT_SCRATCH.with_borrow_mut(|s| {
+                                return_buf(&mut s.join, std::mem::take(&mut self.join), SCRATCH_U8_CAP);
+                                return_buf(&mut s.load, std::mem::take(&mut self.load), SCRATCH_U32_CAP);
+                                return_buf(&mut s.order, std::mem::take(&mut self.order), SCRATCH_U32_CAP);
+                            });
                             self.mark_word = 0;
                             self.mark_y = 0;
                             self.mark_z = 0;
@@ -5200,10 +5438,12 @@ impl SupportJob {
                     while remaining > 0 {
                         if !self.in_component {
                             if self.scan_word >= self.total_words {
-                                self.loose_bits = Vec::new();
-                                self.seen_bits = Vec::new();
-                                self.stack = Vec::new();
-                                self.comp_cells = Vec::new();
+                                SUPPORT_SCRATCH.with_borrow_mut(|s| {
+                                    return_buf(&mut s.loose_bits, std::mem::take(&mut self.loose_bits), SCRATCH_BITS_CAP);
+                                    return_buf(&mut s.seen_bits, std::mem::take(&mut self.seen_bits), SCRATCH_BITS_CAP);
+                                    return_buf(&mut s.stack, std::mem::take(&mut self.stack), SCRATCH_U32_CAP);
+                                    return_buf(&mut s.cells, std::mem::take(&mut self.comp_cells), SCRATCH_U32_CAP);
+                                });
                                 self.phase = SupportPhase::Done;
                                 break;
                             }
@@ -5353,14 +5593,29 @@ impl SupportJob {
     pub fn finish(mut self) -> (Region, Vec<Loose>, Vec<Run>) {
         debug_assert!(self.phase != SupportPhase::Gather, "SupportJob::finish called before Gather completed");
         while self.phase != SupportPhase::Gather && !self.step(usize::MAX / 2) {}
-        (self.region, self.pieces, self.dust)
+        let region = Region {
+            low: self.region.low,
+            size: self.region.size,
+            cells: std::mem::take(&mut self.region.cells),
+        };
+        let pieces = std::mem::take(&mut self.pieces);
+        let dust = std::mem::take(&mut self.dust);
+        (region, pieces, dust)
     }
 
-    /// Consumes a completed job, releasing its multi-megabyte `Region` before returning `(pieces, dust)`.
+    /// Consumes a completed job, returning its multi-megabyte `Region` to `SUPPORT_SCRATCH` before returning `(pieces, dust)`.
     pub(crate) fn finish_pieces(mut self) -> (Vec<Loose>, Vec<Run>) {
         debug_assert!(self.phase == SupportPhase::Done, "SupportJob::finish_pieces called before Done");
-        self.region.cells = Vec::new();
-        (self.pieces, self.dust)
+        self.return_all_buffers_to_pool();
+        let pieces = std::mem::take(&mut self.pieces);
+        let dust = std::mem::take(&mut self.dust);
+        (pieces, dust)
+    }
+}
+
+impl Drop for SupportJob {
+    fn drop(&mut self) {
+        self.return_all_buffers_to_pool();
     }
 }
 
@@ -6681,5 +6936,50 @@ fell.push(format!("at {x} {z}: {unheld} cells of materials {kinds:?} are not hel
         assert_eq!(after.cells[after.at(35, 7, 12)], 0, "hanging tip cell must be removed from region");
         assert_ne!(after.cells[after.at(12, 6, 22)], 0, "grounded plinth must stay in region");
         assert_eq!(pieces.len(), 1, "toppled hook and its hanging tip must detach as one whole body");
+    }
+
+    #[test]
+    fn support_job_pools_scratch_and_coexists_with_far_loose() {
+        let mut r = yard();
+        let concrete = kind(CONCRETE, OWN);
+        block_of(&mut r, (10, 22), (4, 16), (10, 22), concrete);
+        // Carve out the base so the upper section is non-vertical and enters SeedFrontier/Propagate.
+        block_of(&mut r, (10, 20), (4, 8), (10, 22), 0);
+
+        let mut job = SupportJob::new(clone_region(&r), None);
+        // Step just into SeedFrontier / Propagate so `job` holds `SUPPORT_SCRATCH.waiting`.
+        let mut paused_in_solve = false;
+        for _ in 0..200 {
+            if job.step(64) {
+                break;
+            }
+            if matches!(job.phase, SupportPhase::SeedFrontier | SupportPhase::Propagate) {
+                paused_in_solve = true;
+                break;
+            }
+        }
+        assert!(paused_in_solve, "expected SupportJob to pause in SeedFrontier/Propagate");
+
+        // Running `far_loose` while `SupportJob` holds `SUPPORT_SCRATCH.waiting` must not panic.
+        let blocks = Blocks {
+            region: clone_region(&r),
+            count: r.cells.iter().map(|&k| if k != 0 && !is_ground(k) { 64 } else { 0 }).collect(),
+            by: 1,
+        };
+        let _ = far_loose(&blocks, &[([15, 6, 15], 12)]);
+
+        // Finishing the job returns pooled buffers cleanly to SUPPORT_SCRATCH; a second job reuses them.
+        let (_, pieces1, _) = job.finish();
+        let scratch_after_1 = scratch_mem_bytes();
+        assert!(scratch_after_1 > 0, "finished SupportJob must return reusable buffers to SUPPORT_SCRATCH");
+
+        let job2 = SupportJob::new(clone_region(&r), None);
+        let (_, pieces2, _) = job2.finish();
+        assert_eq!(pieces1.len(), pieces2.len());
+        let scratch_after_2 = scratch_mem_bytes();
+        assert!(
+            scratch_after_2 <= scratch_after_1,
+            "second identical SupportJob must reuse pooled scratch without growing ({scratch_after_1} -> {scratch_after_2})"
+        );
     }
 }

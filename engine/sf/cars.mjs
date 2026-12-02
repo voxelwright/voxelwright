@@ -2,9 +2,11 @@
 // reads. Nothing in it is made on a visitor's asking: the cars are the shelf's kept records (made once from words in
 // the fast-voxels bench), and the cable car is written here by hand.
 //
-//   node sf/cars.mjs <out dir> [--shelf ~/.village/engine/kept-cars/shelf] [--no-badges]
+//   node sf/cars.mjs <out dir> [--shelf ~/.village/engine/kept-cars/shelf] [--baked <glb dir>] [--no-badges]
 //
-// --no-badges leaves the makers' badges out of the kept cars' detail atlases (sf/detail.mjs).
+// --baked <dir> bakes true-surface GLB models (`marconi-3.glb` / `richter-k3.glb`, or `<id>.glb`) via
+// sf/bake-mesh.mjs when present, pairing shelf `.sheet.png`/`.materials.png` for untextured geometry GLBs.
+// --no-badges leaves brand badges out of the kept cars' detail atlases (sf/detail.mjs).
 //
 // Each file is a record's own cells as runs (make/cells.mjs), with its palette as the core's kinds so the page needs
 // no table of names:
@@ -23,17 +25,20 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { read } from '../make/cells.mjs'
 import { coarser } from '../page/car-sculpt.ts'
+import { encodeSurface } from '../page/fine.ts'
 import { ROBOTAXI_SERVICES } from '../page/robotaxi-services.ts'
 import { boxTruck, cableCar, cityBus, HANDLING, robotaxi, sportsCoupe, streetcar, trolleybus, van } from './fleet.mjs'
 import { cleanInterior, cleanShell, clipInteriorToShell, fillPockets, groundClear, hollowShell, lightOf, paintOf, polishHatch, polishShelfCar, squash, wingMirrors } from './sculpt-cars.mjs'
 import { DETAIL_SIZE, detailOf, readPng } from './detail.mjs'
 import { cabinOf } from './cabin.mjs'
+import { bakeGlbToCar } from './bake-mesh.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
 const out = process.argv[2]
-if (!out) { console.error('node sf/cars.mjs <out dir> [--shelf dir]'); process.exit(1) }
+if (!out) { console.error('node sf/cars.mjs <out dir> [--shelf dir] [--baked dir]'); process.exit(1) }
 const shelf = arg('shelf', join(homedir(), '.village', 'engine', 'kept-cars', 'shelf'))
+const bakedDir = arg('baked', '')
 
 // ── Runs ──
 const leb = (bytes, v) => { do { let b = v & 127; v = Math.floor(v / 128); if (v) b |= 128; bytes.push(b) } while (v) }
@@ -108,7 +113,7 @@ const wrote = (id, record) => {
 function tuneMotor(id, motor) {
   const spec = HANDLING[id]
   if (!motor || !spec) return motor
-  return { ...motor, power: spec.power, top: spec.top, grip: spec.grip, steer: spec.steer, tough: spec.tough }
+  return { ...motor, power: spec.power, top: spec.top, grip: spec.grip, steer: spec.steer, tough: spec.tough, sport: spec.sport ?? 0, heavy: spec.heavy ?? 0 }
 }
 
 /** A kept record of the shelf, as a library entry. */
@@ -118,11 +123,43 @@ function tuneMotor(id, motor) {
  * 1.78 m and 1.93 m. (The saloon's width was right, once the slab the bench left under its mirrors was cut.)
  */
 const TRUE = { saloon: [0.96, 1], suv: [0.945, 0.98] }
-/** Tail lamps drawn anew over the sheet's (sf/detail.mjs `loopLamp`): the X3's as it has worn them since 2021, which the owner asked for in place of the sheet's older ones. */
+/** Tail lamps drawn anew over the sheet's (sf/detail.mjs `loopLamp`): the Richter K3's smoked looped-band tail lamps in place of the sheet's older ones. */
 const TAIL = { suv: 'loop' }
 /** The kind most of a look's painted cells are. */
 const mostOf = (kinds, paint) => { const n = new Map(); for (const k of kinds) if (k && paint(k)) n.set(k, (n.get(k) ?? 0) + 1); return [...n.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] }
+/** Real-world proportions & GLB presets for `--baked <dir>` true-surface GLB baking (#262). */
+const BAKED_SPECS = {
+  saloon: { glbs: ['marconi-3.glb', 'saloon.glb', 'tesla-views2-colour.glb'], fitTall: 0.307, fitWide: 0.3945, panoramicRoof: true, bilateralIters: 3 },
+  suv: { glbs: ['richter-k3.glb', 'suv.glb', 'bmw-views2.glb'], fitTall: 0.357, fitWide: 0.4013, panoramicRoof: false, bilateralIters: 5 },
+}
 function kept(id, file, name, kind, colours) {
+  if (bakedDir && BAKED_SPECS[id]) {
+    const spec = BAKED_SPECS[id]
+    const glbPath = spec.glbs.map((g) => join(bakedDir, g)).find((p) => existsSync(p))
+    if (glbPath) {
+      const sheet = file.replace(/\.json$/, '.sheet.png'), mats = file.replace(/\.json$/, '.materials.png')
+      const useSheet = id === 'suv' && existsSync(sheet) && existsSync(mats)
+      const { record, stats } = bakeGlbToCar({
+        glbPath,
+        id,
+        name,
+        kind,
+        long: 184,
+        fitTall: spec.fitTall,
+        fitWide: spec.fitWide,
+        bilateralIters: spec.bilateralIters,
+        cabin: id,
+        colours,
+        badges: !process.argv.includes('--no-badges'),
+        tail: TAIL[id],
+        panoramicRoof: spec.panoramicRoof,
+        ...(useSheet ? { sheetPath: sheet, matsPath: mats } : {}),
+      })
+      console.log(`  ${id}: baked from GLB ${glbPath}: ${stats.size.join('x')}, ${stats.surfaceCorners} surface corners, ${stats.cabinCells} cabin cells (${stats.ms} ms)`)
+      wrote(id, record)
+      return
+    }
+  }
   if (!existsSync(file)) { missingShelf.push(id); console.error(`  ${id}: ${file} is not on this machine: left out`); return }
   const record = JSON.parse(readFileSync(file, 'utf8')), t = read(record.made, { joined: true })
   if (!t.living) throw new Error(`${file} is not a living thing`)
@@ -157,7 +194,8 @@ function kept(id, file, name, kind, colours) {
       // its record: the sheet laid over the look, and the look's cells made to agree with it.
       const sheet = file.replace(/\.json$/, '.sheet.png'), mats = file.replace(/\.json$/, '.materials.png')
       if (existsSync(sheet) && existsSync(mats)) {
-        const made = detailOf({ kinds: outside.kinds, size: outside.size, sheet: readPng(readFileSync(sheet)), mats: readPng(readFileSync(mats)), paint, feet, badges: !process.argv.includes('--no-badges'), tail: TAIL[id] })
+        const brand = id === 'saloon' ? 'marconi' : id === 'suv' ? 'richter' : undefined
+        const made = detailOf({ kinds: outside.kinds, size: outside.size, sheet: readPng(readFileSync(sheet)), mats: readPng(readFileSync(mats)), paint, feet, badges: !process.argv.includes('--no-badges'), brand, tail: TAIL[id] })
         outside.kinds = made.kinds
         detail = made
         console.log(`  ${id}: its detail atlas, ${(made.png.length / 1024).toFixed(0)} KB: the views agree with its outline ${Object.entries(made.fit).map(([k, v]) => `${k} ${v}`).join(', ')}; ${made.counts.paint} cells made paint, ${made.counts.unlamp} lamp cells and ${made.counts.unglass} of glass made what the picture shows, ${made.counts.glass} made glass, ${made.counts.cut} standing before its glass cut, ${made.counts.flush} of glass laid to bring its panes flush with their frames, ${made.counts.arch} in its wheel arches made lining and ${made.counts.well} cut back to wells`)
@@ -185,22 +223,25 @@ function kept(id, file, name, kind, colours) {
     l.kinds = ci.kinds
     let clipped = 0
     if (outside && (id === 'saloon' || id === 'suv')) {
-      // Its cabin remade as solids (sf/cabin.mjs): seats, dash, wheel, screens, door cards.
+      // Its cabin remade as solids (sf/cabin.mjs): seats, dash, wheel, screens, door cards, with exact smooth surface on wheel & screen.
       const cab = cabinOf(id, l, outside, t.living)
       l.kinds = cab.kinds
       console.log(`  ${id}: its cabin made again in look[${i}]: ${cab.laid} cells, the windscreen's foot at ${cab.foot}`)
       const cl = clipInteriorToShell(l, outside)
       l.kinds = cl.kinds
       clipped = cl.clipped
+      const cs = cab.surfaceOf?.(l.kinds)
+      if (cs?.length) l.surface = encodeSurface(cs)
     }
     console.log(`  ${id}: cleaned interior look[${i}]: ${ci.specks} specks, ${ci.chromFixed} stray colours, ${ci.smoothed} speckles smoothed${clipped ? `, ${clipped} protruding clipped` : ''}`)
   }
   let motor = tuneMotor(id, t.living.motor)
-  // Their drawn wheels as the reference photos show the cars' own (page/wheels.ts): the Model 3 Performance's silver
-  // twenty-inch turbine wheels on low tyres with red calipers, the X3's dark grey double-spoke Y wheels.
+  // Their drawn wheels as the reference photos show the cars' own (page/wheels.ts): the Marconi 3's silver
+  // twenty-inch turbine wheels on low tyres with red calipers, the Richter K3's dark grey double-spoke Y wheels
+  // with crimson epicenter centre caps.
   const WHEELS = {
     saloon: { spokes: 10, swept: 0.4, wide: 0.085, rim: [0.76, 0.77, 0.8], caliper: [0.66, 0.07, 0.05], cap: [0.16, 0.16, 0.17], size: 0.72 },
-    suv: { spokes: 5, paired: true, rim: [0.42, 0.42, 0.44], caliper: [0.2, 0.21, 0.23], cap: [0.14, 0.17, 0.26], size: 0.7 },
+    suv: { spokes: 5, paired: true, rim: [0.42, 0.42, 0.44], caliper: [0.2, 0.21, 0.23], cap: [0.58, 0.12, 0.16], size: 0.7 },
   }
   if (motor && WHEELS[id]) motor = { ...motor, wheels: WHEELS[id] }
   let eye = t.living.eye
@@ -209,7 +250,7 @@ function kept(id, file, name, kind, colours) {
     if (motor?.feet?.length) motor = { ...motor, feet: motor.feet.map((f) => ({ ...f, reach: 5.75 })) }
     eye = [23.0, 11.35, 13.75]
   }
-  const body = runsOf(t.cells), looks = (t.living.look ?? []).map((l) => ({ size: l.size, per: l.per, low: l.low, ...runsOf(l.kinds) }))
+  const body = runsOf(t.cells), looks = (t.living.look ?? []).map((l) => ({ size: l.size, per: l.per, low: l.low, ...runsOf(l.kinds), ...(l.surface ? { surface: l.surface } : {}) }))
   // The outside look, coarser, for drawing it further off.
   if (outside) for (const by of [2, 4]) { const c = coarser(outside.kinds, outside.size, by); looks.push({ size: c.size, per: outside.per / by, low: outside.low, ...runsOf(c.kinds) }) }
   body.roles = rolesOf(body.palette, paint, darkRubber)
@@ -218,8 +259,8 @@ function kept(id, file, name, kind, colours) {
   const variants = colours.map((c) => ({ name: c, body: repaint(body.palette, paint, c, shift), looks: looks.map((l) => repaint(l.palette, paint, c, shift)) }))
   wrote(id, { name, kind, size: t.size, body, motor, controls: t.living.scheme ?? 'drive', ...(t.living.seats ? { seats: t.living.seats } : {}), ...(eye ? { eye } : {}), looks, variants, ...(detail ? { detail } : {}) })
 }
-kept('saloon', join(shelf, '1cb43f52cfc96e74e974e0a7.json'), 'grey saloon', 'car', ['white', 'black', 'red', 'navy', 'silver'])
-kept('suv', join(shelf, '3fa7e950af55009f59480a4c.json'), 'grey SUV', 'car', ['white', 'black', 'green', 'beige', 'navy'])
+kept('saloon', join(shelf, '1cb43f52cfc96e74e974e0a7.json'), 'Marconi 3', 'car', ['white', 'black', 'red', 'navy', 'silver'])
+kept('suv', join(shelf, '3fa7e950af55009f59480a4c.json'), 'Richter K3', 'car', ['white', 'black', 'green', 'beige', 'navy'])
 kept('hatch', join(root, 'make/kept/0782ba87f3267813204077d0.json'), 'blue saloon', 'car', ['red', 'silver', 'white', 'taxi', 'green'])
 
 // ── The fleet, written by hand (sf/fleet.mjs): what no kept record has ──

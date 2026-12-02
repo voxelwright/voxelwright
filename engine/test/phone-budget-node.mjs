@@ -52,6 +52,7 @@ globalThis.document = {
 globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} }
 
 const { BUDGET, BUDGETS, DEVICE, TIER } = await import('../page/bay.ts')
+const { sharedLent } = await import('../page/lent.ts')
 const { SET, BUS } = await import('../page/sound/dsp.ts')
 const { createAiAudio } = await import('../page/sound/ai.ts')
 const { farBandReserve, planFarFetches, planVisibleFinerReclaim } = await import('../page/far.ts')
@@ -1008,6 +1009,174 @@ console.log('\n7. S1 & S2: Far model finer-band estimate parity and unseen band-
   const basePlusFiner = planVisibleFinerReclaim([visBase, visFiner], tier2Pool, heldReturn, 0, 0, budget)
   check(basePlusFiner.map((e) => e.id).join(',') === 'u-far,u-near',
     `S3: visible band-0 accounts for 1x reserve ahead of finer band and evicts furthest tier-2 coarse first (${basePlusFiner.map((e) => e.id).join(',')})`)
+
+  // #544 Gap #1a: Unseen prefetch hysteresis (`unseenBudget = 0.72 * budget`) prevents the
+  // `planVisibleFinerReclaim` (3x reserve) <-> `planFarFetches` (1x actual completion) oscillation loop.
+  let oscHeld = budget - 150_000 // 1_350_000
+  const oscUnseen = { band: 0, seen: 0, bytes: 200_000 * 20, id: 'u-osc' }
+  const oscVisFiner = { band: 1, seen: 0.3, bytes: 100_000 * 20, id: 'v-osc' }
+  const oscReclaim = planVisibleFinerReclaim(
+    [oscVisFiner],
+    [{ tier: 2, band: 0, dist: 6000, used: 90, faces: 200_000, id: 'u-osc' }],
+    oscHeld,
+    0,
+    0,
+    budget,
+  )
+  oscHeld -= oscReclaim.reduce((s, e) => s + e.faces, 0) // 1_150_000
+  // Visible finer band finishes at 1x actual size (+100_000 -> 1_250_000 < 1_500_000).
+  oscHeld += oscVisFiner.bytes / 20
+  const phoneUnseenCap = Math.floor(budget * 0.72)
+  const oscNext = planFarFetches([oscUnseen], oscHeld, 0, 0, budget, false, false, Infinity, 6, phoneUnseenCap)
+  check(
+    oscReclaim.length === 1 && oscNext.admit.length === 0,
+    `#544 far hysteresis: evicted unseen band-0 is NOT re-fetched into the [72%..100%] visible-finer headroom zone (reclaimed=${oscReclaim.length}, reAdmitted=${oscNext.admit.length}, held=${oscHeld}/${budget})`,
+  )
+}
+
+// ── #544 Gap #2: street.ts heavyCap self-eviction & lent streetfaces worker settle termination ──────────────────────
+console.log('\n8. #544 Gap #2: street.ts heavyCap prevents self-eviction loop and lets streetfaces worker terminate at settle')
+{
+  const oneCellRuns = Buffer.from([64, 1]).toString('base64')
+  const variants = Array.from({ length: 18 }, (_, i) => ({
+    name: `paint${i}`,
+    body: [0, 12],
+    looks: [[0, 12], [0, 12]],
+  }))
+  const twoLodModel = {
+    name: 'Test Heavy Sedan',
+    kind: 'car',
+    size: [4, 4, 4],
+    body: { palette: [0, 12], runs: oneCellRuns },
+    motor: { front: 0, grip: 1, power: 1, top: 300, steer: 0.6, hover: 0, lift: 0, upright: 1, turns: 1, jump: 0, tough: 100, feet: [] },
+    controls: 'drive',
+    looks: [
+      { size: [4, 4, 4], per: 1, low: [0, 0, 0], palette: [0, 12], runs: oneCellRuns },
+      { size: [8, 8, 8], per: 2, low: [0, 0, 0], palette: [0, 12], runs: oneCellRuns },
+    ],
+    variants,
+  }
+  const ex0 = 500_000 + 2000
+  const ez0 = 500_000 + 2000
+  // 36 parked cars right in front of the stationary camera (d = 100..420 cells < 450 medDist) across 2 models x 18 paints,
+  // guaranteeing >16 distinct heavy (model, paint, lod=1) keys simultaneously visible (> phone heavyCap=12).
+  const parkSlots = []
+  for (let i = 0; i < 36; i++) {
+    parkSlots.push(ex0 + 90 + (i % 6) * 52, ez0 - 130 + Math.floor(i / 6) * 52, 0, 1)
+  }
+  const sqDense = { walk: [], roads: [[9101, 1, 2, 1, 0x30, [], 0, ex0 - 200, ez0 - 200, ex0 + 600, ez0 - 200]], park: parkSlots, rail: [], heads: [] }
+  const origFetch8 = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    const s = String(url)
+    if (s.endsWith('/life/index.json')) return { ok: true, json: async () => ({ life: { '550_4200': { path: '550_4200.json' } } }) }
+    if (s.endsWith('/life/550_4200.json')) return { ok: true, json: async () => sqDense }
+    if (s.endsWith('/cars/index.json')) return { ok: true, json: async () => ({ cars: [{ id: 'hsedan', kind: 'car' }, { id: 'hsuv', kind: 'car' }] }) }
+    if (s.endsWith('/cars/hsedan.json') || s.endsWith('/cars/hsuv.json')) return { ok: true, json: async () => twoLodModel }
+    return { ok: false }
+  }
+  let liveWorkers = 0
+  let terminatedWorkers = 0
+  const keyHits = new Map()
+  let totalAsks = 0
+  const heavyFacesBuf = new Uint32Array(25_000 * 2) // 200 KB
+  const heavySmoothBuf = new Uint32Array(25_000 * 4) // 400 KB -> 600 KB total (>= 262 KB heavy threshold)
+  const lightFacesBuf = new Uint32Array(64 * 2)
+  const lightSmoothBuf = new Uint32Array(64 * 4)
+  const pool8 = sharedLent(() => {
+    liveWorkers++
+    const w = {
+      onmessage: null,
+      onerror: null,
+      onmessageerror: null,
+      postMessage(msg) {
+        totalAsks++
+        keyHits.set(msg.key, (keyHits.get(msg.key) ?? 0) + 1)
+        const isHeavyLod = typeof msg.key === 'string' && msg.key.endsWith('/1')
+        const faces = isHeavyLod ? heavyFacesBuf.slice() : lightFacesBuf.slice()
+        const smooth = isHeavyLod ? heavySmoothBuf.slice() : lightSmoothBuf.slice()
+        setTimeout(() => {
+          if (w._dead) return
+          w.onmessage?.({ data: { key: msg.key, faces, smooth, filled: 64 } })
+        }, 2)
+      },
+      terminate() {
+        if (!w._dead) {
+          w._dead = true
+          liveWorkers--
+          terminatedWorkers++
+        }
+      },
+      _dead: false,
+    }
+    return w
+  }, 80)
+
+  try {
+    const pieces8 = new Set()
+    const st8 = street({
+      life: new URL('http://local.test/life/'),
+      cars: new URL('http://local.test/cars/'),
+      land: { ground_at: () => 10, feet_at: () => 10, world_kind: () => 0 },
+      hour: () => 12,
+      rain: () => 0,
+      clock: () => 0,
+      shocks: [],
+      bodies: () => [],
+      feet: () => null,
+      pieces: {
+        add(born) {
+          const p = { born: born ?? { com: [0, 0, 0] }, pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, destroy() { pieces8.delete(p) } }
+          pieces8.add(p)
+          return p
+        },
+      },
+      alive: {
+        things: [],
+        get riding() { return null },
+        mount() {},
+        where: () => null,
+        spawn: async () => ({ id: 999, alive: true }),
+        place() {},
+        kick() {},
+        vanish() {},
+        carved: () => false,
+        hit() {},
+        struck: [],
+      },
+      hud: { card() {}, cue() { return { remove() {} } }, note() {}, notice() {}, panel: () => makeEl() },
+      input: { held: () => false, push: () => () => {} },
+      robotaxis: Promise.resolve([]),
+      facePool: pool8,
+    })
+    const eye8 = [ex0, 30, ez0]
+    const view8 = { eye: eye8, forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
+    st8.warmAt(ex0, ez0)
+    // Run 45 frames while stationary (mirrors settle): heavyCap=12 saturates with >12 distinct paints visible.
+    for (let f = 0; f < 45; f++) {
+      st8.frame(0.05, view8)
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    // Let the 80 ms lent idle timer fire while continuing to draw stationary frames.
+    for (let f = 0; f < 10; f++) {
+      st8.frame(0.05, view8)
+      await new Promise((r) => setTimeout(r, 25))
+    }
+    const maxKeyRepeats = Math.max(0, ...keyHits.values())
+    check(
+      maxKeyRepeats <= 2 && totalAsks <= 60,
+      `#544 streetfaces thrash guard: >12 visible heavy paints never enter a self-eviction re-ask loop (maxRepeats=${maxKeyRepeats}, totalAsks=${totalAsks}, drawn=${st8.debug.drawn})`,
+    )
+    check(
+      st8.debug.asking === 0 && liveWorkers === 0 && terminatedWorkers >= 1,
+      `#544 streetfaces settle: lent worker idles out and terminates cleanly at settle (asking=${st8.debug.asking}, liveWorkers=${liveWorkers}, terminated=${terminatedWorkers})`,
+    )
+    check(
+      st8.debug.drawn >= 24,
+      `#544 streetfaces fallback: excess cars past heavyCap still render via coarse light LOD (drawn=${st8.debug.drawn}/36)`,
+    )
+  } finally {
+    globalThis.fetch = origFetch8
+  }
 }
 
 if (failures.length) {

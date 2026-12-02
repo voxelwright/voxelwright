@@ -68,6 +68,7 @@ interface Core {
   bodies_ignite(x: number, y: number, z: number, radius: number): number
   world_edit(after: number): void
   world_forget(): void
+  world_set_focus?(x: number, z: number): void
   world_memory_budget?(keeps: number): void
   /** Has the solver make again what it kept over a box of columns, and wake what sleeps there (#398). Missing from an older core. */
   world_regrow?(x0: number, z0: number, x1: number, z1: number): void
@@ -79,6 +80,7 @@ interface Core {
   living_spawn(sx: number, sy: number, sz: number, x: number, y: number, z: number, take: number): number
   living_last(): number
   living_motor(id: number, count: number): number
+  living_traits?(id: number, sport: number, heavy: number): number
   living_drive(id: number, go: number, turn: number, rise: number, roll: number, jump: number): number
   living_drive_aux?(id: number, boost: number, wetness: number, surfaceGrip: number): number
   living_repair(id: number): number
@@ -274,6 +276,7 @@ async function handle(data: Ask): Promise<void> {
     bayAt = [bay[0], bay[1]]
     const p = pumpBay([bay[0], bay[1]], jumped ? 3000 : undefined)
     if (jumped) here = p
+    try { (await ready).world_set_focus?.(Math.round(bay[0]), Math.round(bay[1])) } catch {}
     return
   }
   const ask = data, t0 = performance.now(), released = !!ask.blast || !!ask.release || !!ask.cleave || !!ask.combat

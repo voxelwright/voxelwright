@@ -189,7 +189,7 @@ console.log('the SF library: repainted cleanly, shut at every coarseness')
       const said = looks.map(({ l, kinds }) => `${l.per}: ${shut(kinds, l.size)} shut, ${leaksOf(kinds, l.size).length} leaks`)
       check(looks.every(({ l, kinds }) => shut(kinds, l.size) > 0 && leaksOf(kinds, l.size).length === 0), `${car.name}, its outside at each coarseness (${said.join('; ')})`)
       if (entry.id === 'saloon' || entry.id === 'suv') {
-        // The kept Tesla and BMW, polished in place (sf/sculpt-cars.mjs `polishShelfCar`).
+        // The kept Marconi 3 and Richter K3, polished in place (sf/sculpt-cars.mjs `polishShelfCar`).
         // 1. The paint is more than one kind: its thin shade (seams, shut lines), chrome and pale badges stay apart from
         //    it. The polish that made it one kind took them with it, and the owner sent it back.
         const paintKinds = first.palette.filter((k, j) => k && first.roles?.[j] === 'paint')
@@ -298,7 +298,7 @@ console.log('the SF library: repainted cleanly, shut at every coarseness')
           const had = seams(scanned), has = atlas ? seamsDrawn() : seams(own)
           if (had >= 10) check(has >= had * 0.75, `${entry.id}: its shut lines are kept${atlas ? ' in its picture' : ''} (${has} of the scan's ${had} >= 75%)`)
         }
-        // 4. Clean L/R exterior symmetry (< 0.5% asymmetric exterior cells, allowing BMW's real rear-glass wiper).
+        // 4. Clean L/R exterior symmetry (< 0.5% asymmetric exterior cells, allowing Richter K3's real rear-glass wiper).
         let sumMid = 0, midCount = 0
         for (let x = Math.floor(w * 0.32); x <= Math.floor(w * 0.58); x++) {
           for (let y = Math.floor(h * 0.25); y <= Math.floor(h * 0.50); y++) {

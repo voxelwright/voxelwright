@@ -11,7 +11,7 @@
 //             along it, a knee panel below, the centre stack down to a console between the seats;
 //   wheel     a rim 37 cm across and 4 cm thick, a hub, spokes, on a column into the dash, tilted 22 degrees as a
 //             real one is, before the driver's seat, its top under the sight line;
-//   screens   the Tesla's one wide screen standing proud of the dash in the middle (38 x 23 cm); the BMW's
+//   screens   the Marconi 3's one wide screen standing proud of the dash in the middle (38 x 23 cm); the Richter K3's
 //             instrument binnacle behind the wheel and a display standing on the dash;
 //   doors     a card down each side, from the floor to the window's foot, as far in from the skin's inner face as a
 //             real one stands, with an armrest along it, an insert above, a cap at the sill.
@@ -33,26 +33,41 @@ const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v))
 
 /** Each car's own: its colours, its screens, its wheel's spokes. */
 export const CABINS = {
-  // The Model 3: white seats (its sheet shows them through the glass roof), a black dash with a strip along it,
+  // The Marconi 3: white seats (its sheet shows them through the glass roof), a black dash with a strip along it,
   // one wide screen in the middle, a two-spoke wheel with a lower spoke, white armrests.
   saloon: {
     seat: k(grey(2)), bolster: k(grey(3)), seam: k(grey(5)), base: k(grey(13)),
     dashTop: k(grey(13)), dashFace: k(grey(12)), strip: k(grey(8)), slot: k(grey(14)), lower: k(grey(13)),
     card: k(grey(12)), cap: k(grey(13)), insert: k(grey(3)), armrest: k(grey(3)), floor: k(grey(13)),
     rim: k(grey(14)), spoke: k(grey(13)), hub: k(grey(13)), accent: k(grey(6)),
-    screen: 'tesla', spokes: 'two', headrest: 'one-piece',
+    screen: 'marconi', spokes: 'two', headrest: 'one-piece',
   },
-  // The X3: black leather, a dark dash with a silver strip, the instrument binnacle behind a three-spoke wheel, a
+  // The Richter K3: black leather, a dark dash with a silver strip, the instrument binnacle behind a three-spoke wheel, a
   // display standing on the dash.
   suv: {
     seat: k(grey(12)), bolster: k(grey(13)), seam: k(grey(10)), base: k(grey(13)),
     dashTop: k(grey(13)), dashFace: k(grey(12)), strip: k(grey(6)), slot: k(grey(14)), lower: k(grey(13)),
     card: k(grey(12)), cap: k(grey(13)), insert: k(grey(10)), armrest: k(grey(11)), floor: k(grey(13)),
     rim: k(grey(14)), spoke: k(grey(13)), hub: k(grey(13)), accent: k(grey(6)),
-    screen: 'bmw', spokes: 'three', headrest: 'apart',
+    screen: 'richter', spokes: 'three', headrest: 'apart',
   },
 }
-const SCREEN_FACE = k(hue(16, 9)), SCREEN_DARK = k(grey(13)), SCREEN_LIGHT = k(grey(9)), BEZEL = k(grey(14)), DIAL = k(grey(5))
+const SCREEN_FACE = k(grey(13)), SCREEN_PANEL = k(grey(12)), SCREEN_DARK = k(grey(14)), SCREEN_LIGHT = k(grey(6))
+const SCREEN_ROAD = k(grey(11)), SCREEN_ROUTE = k(hue(14, 3)), SCREEN_WATER = k(hue(16, 7)), SCREEN_PARK = k(hue(9, 8))
+const BEZEL = k(grey(14)), DIAL = k(grey(4))
+
+function foldNormal(x, y, z) {
+  const s = Math.abs(x) + Math.abs(y) + Math.abs(z) || 1
+  let u = x / s, v = y / s
+  if (z < 0) { const pu = u; u = (1 - Math.abs(v)) * (pu >= 0 ? 1 : -1); v = (1 - Math.abs(pu)) * (v >= 0 ? 1 : -1) }
+  return Math.round((u * 0.5 + 0.5) * 1022) | (Math.round((v * 0.5 + 0.5) * 1022) << 10)
+}
+
+function packWord(nx, ny, nz, mvCells, open5 = 26) {
+  const l = Math.hypot(nx, ny, nz) || 1
+  const q = Math.max(0, Math.min(63, Math.round(clamp(mvCells, -1.45, 1.45) / (3 / 64)) + 32))
+  return (foldNormal(nx / l, ny / l, nz / l) | (q << 20) | ((open5 & 31) << 26) | 0x80000000) >>> 0
+}
 
 /** The outside air of a look by faces from its box's edge, the look's own size. */
 function outsideAirOf(kinds, [w, h, d]) {
@@ -146,7 +161,7 @@ export function cabinOf(id, inside, outside, { seats, eye }) {
       if (X < xf + r2 && Y < under + r2 && (X - xf - r2) ** 2 + (Y - under - r2) ** 2 > r2 * r2 && mid > 0.13) return 0
       // A vent slot along the face, the trim strip under it.
       if (Y > t - 0.068 && Y < t - 0.052) return X < xf + 0.022 ? 0 : C.slot
-      if (X < xf + 0.015 && Y > t - (C.screen === 'tesla' ? 0.13 : 0.105) && Y < t - (C.screen === 'tesla' ? 0.08 : 0.088) && (C.screen === 'tesla' || Z > middle + 0.14)) return C.strip
+      if (X < xf + 0.015 && Y > t - (C.screen === 'marconi' ? 0.13 : 0.105) && Y < t - (C.screen === 'marconi' ? 0.08 : 0.088) && (C.screen === 'marconi' || Z > middle + 0.14)) return C.strip
       return Y > t - 0.02 || X > xf + 0.06 && Y > t - 0.04 ? C.dashTop : C.dashFace
     }
     // Under it: the knee panel set back, the centre stack down to the console, the toe board further forward.
@@ -158,7 +173,7 @@ export function cabinOf(id, inside, outside, { seats, eye }) {
   // The steering wheel before the driver: its middle 47 cm before the eye and 33 cm under it, its column leaning 22
   // degrees from level, so its face looks up at the driver and its top stands furthest off.
   const lean = (22 * Math.PI) / 180, nrm = [-Math.cos(lean), Math.sin(lean)], up = [Math.sin(lean), Math.cos(lean)]
-  const wx = ex + 0.47, wy = ey - 0.33, R = 0.165, tube = 0.021
+  const wx = ex + 0.47, wy = ey - 0.33, R = 0.165, tube = 0.022
   function wheel(X, Y, Z) {
     const vx = X - wx, vy = Y - wy, vz = Z - ez
     if (Math.abs(vz) > 0.25 || vx < -0.15 || vx > 0.45 || Math.abs(vy) > 0.3) return 0
@@ -166,8 +181,8 @@ export function cabinOf(id, inside, outside, { seats, eye }) {
     if (Math.hypot(r - R, a) <= tube) return C.rim
     // The hub: a pad, wider than tall.
     if (Math.abs(a + 0.005) < 0.028 && (b / 0.07) ** 2 + (c / 0.055) ** 2 <= 1) return Math.abs(a + 0.005) > 0.02 && a < 0 ? C.hub : C.spoke
-    // The spokes: to either side, a little under the middle; and down (the Tesla's wider, as its lower bar is).
-    if (Math.abs(a) < 0.013 && r < R) {
+    // The spokes: to either side, a little under the middle; and down (the Marconi's wider, as its lower bar is).
+    if (Math.abs(a) < 0.014 && r < R) {
       if (Math.abs(c + 0.012) < 0.02 && Math.abs(b) > 0.05) return Math.abs(c + 0.012) < 0.006 && a < -0.006 && Math.abs(b) < 0.1 ? C.accent : C.spoke
       if (c < -0.05 && Math.abs(b) < (C.spokes === 'two' ? 0.032 : 0.02)) return C.spoke
     }
@@ -177,11 +192,12 @@ export function cabinOf(id, inside, outside, { seats, eye }) {
     return 0
   }
 
-  // The Tesla's screen: standing proud of the dash in the middle on its foot, leaning back 12 degrees, 38 by 23 cm,
-  // a dark face lit faintly (a car's panel on the driver's side, a map, a dock along its foot), a black bezel round it.
+  // The Marconi's screen: standing proud of the dash in the middle on its foot, leaning back 12 degrees, 38 by 23 cm,
+  // dark-mode EV UI (left driver card with crisp speed header and road lane; right SF map with bay edge, park block,
+  // and cyan route path; bottom dock bar) framed by a thin black bezel.
   const sl = (12 * Math.PI) / 180, sn = [-Math.cos(sl), Math.sin(sl)], su = [Math.sin(sl), Math.cos(sl)]
   const sx0 = xf - 0.02, sh = 0.115, sw = 0.19, sy0 = top0 - 0.015 + sh * Math.cos(sl)
-  function teslaScreen(X, Y, Z) {
+  function marconiScreen(X, Y, Z) {
     const vx = X - sx0, vy = Y - sy0, vz = Z - middle
     const a = vx * sn[0] + vy * sn[1], c = vx * su[0] + vy * su[1]
     // Its foot: a block under its middle, back into the dash.
@@ -190,22 +206,38 @@ export function cabinOf(id, inside, outside, { seats, eye }) {
     // Rounded corners.
     const cr = 0.02, qz = Math.abs(vz) - (sw - cr), qc = Math.abs(c) - (sh - cr)
     if (qz > 0 && qc > 0 && qz * qz + qc * qc > cr * cr) return 0
-    if (Math.abs(vz) > sw - 0.012 || Math.abs(c) > sh - 0.012) return BEZEL
-    if (c < -sh + 0.04) return SCREEN_DARK
-    return vz < -sw * 0.3 ? SCREEN_LIGHT : SCREEN_FACE
+    if (Math.abs(vz) > sw - 0.014 || Math.abs(c) > sh - 0.014) return BEZEL
+    if (c < -sh + 0.036) return SCREEN_DARK
+    // Left driver status panel (~32% width): speed header + lane bars + dark card.
+    if (vz < -sw * 0.32) {
+      if (c > sh - 0.048 && vz > -sw * 0.86 && vz < -sw * 0.42) return SCREEN_LIGHT
+      if (c > -sh + 0.052 && c < sh - 0.068 && Math.abs(vz + sw * 0.64) < 0.022) return DIAL
+      return SCREEN_PANEL
+    }
+    // Right navigation map (~68% width): clean dark SF bay + park + cyan navigation route.
+    if (vz > sw * 0.48 && c > 0.015) return SCREEN_WATER
+    if (vz > -sw * 0.14 && vz < sw * 0.18 && c > 0.02 && c < 0.075) return SCREEN_PARK
+    // Crisp cyan-blue navigation route curving up the map.
+    const routeZ = 0.018 + (c + 0.04) * 0.35
+    if (c > -0.055 && c < 0.075 && Math.abs(vz - routeZ) < 0.014) return SCREEN_ROUTE
+    if (Math.abs(c + 0.015) < 0.012 && vz > -sw * 0.25 && vz < sw * 0.42) return SCREEN_ROAD
+    return SCREEN_FACE
   }
 
-  // The BMW's: a binnacle hooded over two dials behind the wheel, and a display standing on the dash in the middle.
+  // The Richter's: a binnacle hooded over two dials behind the wheel, and a dark widescreen display standing on the dash.
   const dl = (14 * Math.PI) / 180, dn = [-Math.cos(dl), Math.sin(dl)], du = [Math.sin(dl), Math.cos(dl)]
   const dx0 = xf + 0.05, dh = 0.065, dw = 0.15, dy0 = top0 + 0.012 + dh * Math.cos(dl)
-  function bmwScreens(X, Y, Z) {
+  function richterScreens(X, Y, Z) {
     // The display.
     {
       const vx = X - dx0, vy = Y - dy0, vz = Z - middle, a = vx * dn[0] + vy * dn[1], c = vx * du[0] + vy * du[1]
       if (a <= 0.01 && a >= -0.025 && Math.abs(vz) <= dw && c >= -dh - 0.03 && c <= dh) {
         if (c < -dh) return Math.abs(vz) < dw - 0.02 && a < 0 ? BEZEL : 0
-        if (Math.abs(vz) > dw - 0.01 || Math.abs(c) > dh - 0.01) return BEZEL
-        return vz < -dw * 0.35 ? SCREEN_LIGHT : SCREEN_FACE
+        if (Math.abs(vz) > dw - 0.012 || Math.abs(c) > dh - 0.012) return BEZEL
+        if (vz < -dw * 0.32) return c > 0.012 ? SCREEN_LIGHT : SCREEN_PANEL
+        if (Math.abs(vz - 0.025 - c * 0.4) < 0.014 && Math.abs(c) < dh - 0.02) return SCREEN_ROUTE
+        if (vz > dw * 0.42 && c > 0.0) return SCREEN_WATER
+        return SCREEN_FACE
       }
     }
     // The binnacle: a hood over the dials, its top rounded across.
@@ -324,7 +356,7 @@ export function cabinOf(id, inside, outside, { seats, eye }) {
         const X = (lo[0] + (x + 0.5) / per) / 10
         if (!within(X, Y, Z)) continue
         let kind = wheel(X, Y, Z)
-        if (!kind) kind = C.screen === 'tesla' ? teslaScreen(X, Y, Z) : bmwScreens(X, Y, Z)
+        if (!kind) kind = C.screen === 'marconi' ? marconiScreen(X, Y, Z) : richterScreens(X, Y, Z)
         if (!kind) kind = dash(X, Y, Z)
         for (const s of seats) if (!kind) kind = frontSeat(X, Y, Z, s.map((v) => v / 10))
         if (!kind) kind = console_(X, Y, Z)
@@ -335,5 +367,79 @@ export function cabinOf(id, inside, outside, { seats, eye }) {
       }
     }
   }
-  return { kinds: out, laid, foot: [+footX.toFixed(3), +footY.toFixed(3)] }
+  // Analytical true-surface corner words (`encodeSurface`, #262) for thin tilted cabin hero parts (steering wheel
+  // torus/hub/spokes and infotainment display bezel) so `fine.rs`'s thin-wall clamp never leaves voxel teeth on them.
+  const boxSdf = (dx, dy, dz) => Math.hypot(Math.max(dx, 0), Math.max(dy, 0), Math.max(dz, 0)) + Math.min(Math.max(dx, dy, dz), 0)
+  const wheelSdf = (X, Y, Z) => {
+    const vx = X - wx, vy = Y - wy, vz = Z - ez
+    const a = vx * nrm[0] + vy * nrm[1], c = vx * up[0] + vy * up[1], b = vz, r = Math.hypot(b, c)
+    const dTorus = Math.hypot(r - R, a) - tube
+    const dHubXY = (Math.hypot(b / 0.07, c / 0.055) - 1) * 0.06
+    const dHubA = Math.abs(a + 0.005) - 0.028
+    const dHub = Math.hypot(Math.max(dHubXY, 0), Math.max(dHubA, 0)) + Math.min(Math.max(dHubXY, dHubA), 0)
+    const dSpokeH = boxSdf(Math.abs(a) - 0.014, Math.abs(c + 0.012) - 0.02, Math.abs(b) - R)
+    const lowerW = C.spokes === 'two' ? 0.032 : 0.02
+    const dSpokeV = boxSdf(Math.abs(a) - 0.014, Math.abs(c + R * 0.5) - R * 0.5, Math.abs(b) - lowerW)
+    return Math.min(dTorus, dHub, dSpokeH, dSpokeV)
+  }
+  const screenSdf = (X, Y, Z) => {
+    const isM = C.screen === 'marconi'
+    const ox0 = isM ? sx0 : dx0, oy0 = isM ? sy0 : dy0, sW = isM ? sw : dw, sH = isM ? sh : dh
+    const cr = isM ? 0.02 : 0.006, a0 = isM ? -0.022 : -0.025, a1 = isM ? 0.012 : 0.01
+    const nn = isM ? sn : dn, uu = isM ? su : du
+    const vx = X - ox0, vy = Y - oy0, vz = Z - middle
+    const a = vx * nn[0] + vy * nn[1], c = vx * uu[0] + vy * uu[1]
+    const qz = Math.abs(vz) - (sW - cr), qc = Math.abs(c) - (sH - cr)
+    const d2d = Math.hypot(Math.max(qz, 0), Math.max(qc, 0)) + Math.min(Math.max(qz, qc), 0) - cr
+    const da = Math.abs(a - (a0 + a1) * 0.5) - (a1 - a0) * 0.5
+    return Math.hypot(Math.max(d2d, 0), Math.max(da, 0)) + Math.min(Math.max(d2d, da), 0)
+  }
+  const surfaceOf = (kinds) => {
+    const cw = w + 1, cd = d + 1, cellM = 0.1 / per, maxD = 1.55 * cellM, eps = 0.0004
+    const map = new Map()
+    const isSurfaceCorner = (cx, cy, cz) => {
+      let filled = false, empty = false
+      for (let dy = -1; dy <= 0; dy++) for (let dz = -1; dz <= 0; dz++) for (let dx = -1; dx <= 0; dx++) {
+        const x = cx + dx, y = cy + dy, z = cz + dz
+        const k = x < 0 || y < 0 || z < 0 || x >= w || y >= h || z >= d ? 0 : kinds[x + w * (z + d * y)]
+        if (k) filled = true; else empty = true
+        if (filled && empty) return true
+      }
+      return false
+    }
+    const bakeBox = (x0, x1, y0, y1, z0, z1, sdf, open5) => {
+      const cx0 = Math.max(0, Math.floor((x0 * 10 - lo[0]) * per) - 1), cx1 = Math.min(w, Math.ceil((x1 * 10 - lo[0]) * per) + 1)
+      const cy0 = Math.max(0, Math.floor((y0 * 10 - lo[1]) * per) - 1), cy1 = Math.min(h, Math.ceil((y1 * 10 - lo[1]) * per) + 1)
+      const cz0 = Math.max(0, Math.floor((z0 * 10 - lo[2]) * per) - 1), cz1 = Math.min(d, Math.ceil((z1 * 10 - lo[2]) * per) + 1)
+      for (let cy = cy0; cy <= cy1; cy++) {
+        const Y = (lo[1] + cy / per) / 10
+        for (let cz = cz0; cz <= cz1; cz++) {
+          const Z = (lo[2] + cz / per) / 10
+          for (let cx = cx0; cx <= cx1; cx++) {
+            if (!isSurfaceCorner(cx, cy, cz)) continue
+            const X = (lo[0] + cx / per) / 10
+            const sd = sdf(X, Y, Z)
+            if (Math.abs(sd) > maxD) continue
+            const gx = sdf(X + eps, Y, Z) - sdf(X - eps, Y, Z)
+            const gy = sdf(X, Y + eps, Z) - sdf(X, Y - eps, Z)
+            const gz = sdf(X, Y, Z + eps) - sdf(X, Y, Z - eps)
+            if (gx * gx + gy * gy + gz * gz < 1e-14) continue
+            const idx = (cy * cd + cz) * cw + cx
+            map.set(idx, packWord(gx, gy, gz, -sd / cellM, open5))
+          }
+        }
+      }
+    }
+    bakeBox(wx - 0.14, wx + 0.14, wy - R - 0.04, wy + R + 0.04, ez - R - 0.04, ez + R + 0.04, wheelSdf, 26)
+    if (C.screen === 'marconi') {
+      bakeBox(sx0 - 0.06, sx0 + 0.06, sy0 - sh - 0.02, sy0 + sh + 0.03, middle - sw - 0.02, middle + sw + 0.02, screenSdf, 28)
+    } else {
+      bakeBox(dx0 - 0.05, dx0 + 0.05, dy0 - dh - 0.01, dy0 + dh + 0.03, middle - dw - 0.02, middle + dw + 0.02, screenSdf, 28)
+    }
+    const keys = [...map.keys()].sort((a, b) => a - b)
+    const pairs = new Uint32Array(keys.length * 2)
+    for (let i = 0; i < keys.length; i++) { pairs[i * 2] = keys[i]; pairs[i * 2 + 1] = map.get(keys[i]) }
+    return pairs
+  }
+  return { kinds: out, laid, foot: [+footX.toFixed(3), +footY.toFixed(3)], surfaceOf }
 }

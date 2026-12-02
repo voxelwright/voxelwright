@@ -110,6 +110,14 @@ export interface MapSystem {
   readonly searchState: { open: boolean; query: string; categoryId: string | null; count: number; total: number; clusters: number; pois: number }
   /** Current parsed map data (null until MAP1 has loaded). */
   readonly data: MapData | null
+  /** Live 3D WebGPU minimap canvas (for in-car CarPlay dashboard blitting). */
+  readonly canvas: HTMLCanvasElement
+  /** Live 2D minimap overlay canvas (player chevron, North compass, destination pins). */
+  readonly overlayCanvas: HTMLCanvasElement
+  /** True when the corner `#minimap` widget is docked onto the vehicle's 3D CarPlay screen. */
+  readonly carPlayDocked: boolean
+  /** Hides the corner `#minimap` DOM container while keeping its live canvases rendering every frame for CarPlay. */
+  setCarPlayDocked(docked: boolean): void
   /** Current fullscreen map camera state (for seamless Map-to-Reality dives). */
   camera(): MapCameraSnapshot
   /** Drives `#world-map` directly during an optical 3D Map-to-Reality dive (pass `null` to end). */
@@ -157,6 +165,7 @@ const STYLE = /* css */ `
 #minimap[hidden] { display: none !important; }
 html.first #minimap { display: none !important; }
 html.map-open #minimap { opacity: 0; pointer-events: none; }
+#minimap.carplay-docked { opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; }
 html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: none !important; }
 /* The tool bar (index.html #tools, 13 tools since #226) runs under the minimap's corner on a laptop screen: lift the minimap only when #tools is actually visible (not hidden by realm-ui / play-hud). */
 @media (pointer: fine) {
@@ -2829,8 +2838,17 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   }, { passive: false })
 
   // ── 2D Overlay Drawing: GTA VI Minimap ──
+  let carPlayDocked = false
+  const setCarPlayDocked = (docked: boolean) => {
+    const next = !!docked
+    if (carPlayDocked === next) return
+    carPlayDocked = next
+    mmRoot.classList.toggle('carplay-docked', next)
+    html.classList.toggle('carplay-docked', next)
+  }
   const drawMinimapOverlay = (vp: Float32Array, cam: MapCamera, playerYaw: number, speedGlow: number, driftGlow: number) => {
-    const cssW = mmRoot.clientWidth, cssH = mmRoot.clientHeight
+    const cssW = mmRoot.clientWidth || (carPlayDocked ? 244 : 0)
+    const cssH = mmRoot.clientHeight || (carPlayDocked ? 150 : 0)
     if (cssW < 10 || cssH < 10) return
     const pad = cssW < 134 ? 6 : 8
     const ovW = cssW + pad * 2, ovH = cssH + pad * 2
@@ -2848,7 +2866,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     const px = pProj ? clamp(pProj[0], 18, cssW - 18) : cssW * 0.5
     const py = pProj ? clamp(pProj[1], 18, cssH - 18) : cssH * 0.74
 
-    const navPill = destination && route ? (() => {
+    const navPill = !carPlayDocked && destination && route ? (() => {
       const rem = progress ? progress.remainingM : route.totalM
       const distStr = formatDistance(rem)
       const sub = cssW >= 180 ? (destination.name.length > 22 ? `${destination.name.slice(0, 21)}…` : destination.name) : ''
@@ -3800,10 +3818,15 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       return
     }
 
-    // 3. GTA VI 3D Minimap HUD Mode (only renders when actually visible!)
-    if (mmRoot.clientWidth < 10 || mmRoot.clientHeight < 10) return
-    const cs = getComputedStyle(mmRoot)
-    if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.02) return
+    // 3. GTA VI 3D Minimap HUD Mode (renders when visible, OR offscreen while docked into 3D CarPlay!)
+    const docked = carPlayDocked && !isOpen
+    const cssW = mmRoot.clientWidth || (docked ? 244 : 0)
+    const cssH = mmRoot.clientHeight || (docked ? 150 : 0)
+    if (cssW < 10 || cssH < 10) return
+    if (!docked) {
+      const cs = getComputedStyle(mmRoot)
+      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.02) return
+    }
 
     if (!mmYawInit) { mmYaw = p.yaw; mmYawInit = true }
     else mmYaw = wrapAngle(mmYaw + wrapAngle(p.yaw - mmYaw) * (1 - Math.exp(-dt * (p.driving ? 8.5 : 10))))
@@ -3848,8 +3871,8 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
 
     const fwdX = Math.sin(mmYaw), fwdZ = -Math.cos(mmYaw)
     const dpr = Math.min(2, devicePixelRatio || 1)
-    const w = Math.round(mmRoot.clientWidth * dpr)
-    const h = Math.round(mmRoot.clientHeight * dpr)
+    const w = Math.round(cssW * dpr)
+    const h = Math.round(cssH * dpr)
     const mmCam: MapCamera = {
       cx: p.x + fwdX * mmLookAhead,
       cz: p.z + fwdZ * mmLookAhead,
@@ -3910,6 +3933,10 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     },
     get ready() { return !!map },
     get data() { return map },
+    get canvas() { return mmGpu },
+    get overlayCanvas() { return mmOv },
+    get carPlayDocked() { return carPlayDocked },
+    setCarPlayDocked,
     get mode() { return viewMode },
     get destination() { return destination ? { ...destination } : null },
     get waypoints() { return waypoints.map((s) => ({ ...s })) },

@@ -4,7 +4,7 @@
 // motor does the rest. A thing's motor and its control scheme are data, so a model can write
 // them with the thing; nothing here is run.
 import { AHEAD, clearWay, roomAfter, standsBy } from './eye.ts'
-import { BUDGET } from './bay.ts'
+import { BUDGET, DEVICE } from './bay.ts'
 import { cockpit, type CockpitState } from './cockpit.ts'
 import { VehicleDeformation, type DeformState } from './deform.ts'
 import { createDriveCam, DRIVE_CAM_LABELS, nextDriveCam, type DriveCamMode } from './drive-cam.ts'
@@ -17,6 +17,7 @@ import type { Piece } from './pieces.ts'
 import type { Born, Placed, Struck, Told } from './told.ts'
 import type { Link } from './link.ts'
 import type { Things } from './things.ts'
+import { decodeSurface } from './fine.ts'
 import { carveWheelWells, clearVehicleSteer, rollsOnCarWheels, setVehicleSteer, type WheelProfile } from './wheels.ts'
 import { sculptCoupe } from './car-sculpt.ts'
 import { POLISHED } from './spells.ts'
@@ -30,7 +31,7 @@ export interface Foot { at: [number, number, number]; reach: number; steers?: bo
  * how fast it climbs; `upright` how firmly it is kept upright (0: left to roll); `turns` how fast it turns when it
  * is; `jump` the speed a jump gives; `tough` the loss of speed in one step that breaks it.
  */
-export interface Motor { front: number; grip: number; power: number; top: number; steer: number; hover: number; lift: number; upright: number; turns: number; jump: number; tough: number; feet: Foot[]; wheels?: WheelLook }
+export interface Motor { front: number; grip: number; power: number; top: number; steer: number; hover: number; lift: number; upright: number; turns: number; jump: number; tough: number; feet: Foot[]; /** Optional explicit handling traits (`0..1`), decoupled from `top` and wheelbase (#307). */ sport?: number; heavy?: number; wheels?: WheelLook }
 /**
  * How a thing's drawn wheels look (page/wheels.ts), where its own were carved out of its look to turn: how many spokes,
  * whether in pairs (a Y) and how far round their outer half sweeps (radians: a turbine's curved blades), how wide a spoke is at the rim (either side
@@ -38,8 +39,12 @@ export interface Motor { front: number; grip: number; power: number; top: number
  * wheel the rim is (0.64 a tall tyre; 0.72 a low one). Left out, the stock five silver spokes and red calipers.
  */
 export interface WheelLook { spokes?: number; paired?: boolean; swept?: number; wide?: number; rim?: [number, number, number]; caliper?: [number, number, number]; cap?: [number, number, number]; size?: number }
-/** The motor's numbers in the order the core reads them. */
-export const numbers = (m: Motor) => Float32Array.from([m.front, m.grip, m.power, m.top, m.steer, m.hover, m.lift, m.upright, m.turns, m.jump, m.tough, ...m.feet.flatMap((f) => [...f.at, f.reach, f.steers ? 1 : 0, f.drives ? 1 : 0])])
+/** The motor's numbers in the order the core reads them (with optional trailing `[sport, heavy]` traits). */
+export const numbers = (m: Motor) => Float32Array.from([
+  m.front, m.grip, m.power, m.top, m.steer, m.hover, m.lift, m.upright, m.turns, m.jump, m.tough,
+  ...m.feet.flatMap((f) => [...f.at, f.reach, f.steers ? 1 : 0, f.drives ? 1 : 0]),
+  ...(m.sport !== undefined || m.heavy !== undefined ? [m.sport ?? 0, m.heavy ?? 0] : []),
+])
 
 /** One line of a control scheme: the keys, how they are shown, what they are said to do, and what they tell the thing. */
 export interface Binding { keys: string[]; shown: string; does: string; go?: number; turn?: number; rise?: number; once?: 'roll' | 'jump' | 'leave' }
@@ -78,7 +83,7 @@ export interface Controls {
  * the body's own cells from the body's low corner (it may be fractional); `cells` are kinds laid
  * `cells[(y * d + z) * w + x]`, as base64 of the 16-bit kinds when a string.
  */
-export interface Fine { size: [number, number, number]; per: number; low: [number, number, number]; cells: string | Uint16Array; /** Its detail atlas (pieces.ts `Pieces.detail`'s answer), on its outside look. */ detail?: number }
+export interface Fine { size: [number, number, number]; per: number; low: [number, number, number]; cells: string | Uint16Array; /** Its detail atlas (pieces.ts `Pieces.detail`'s answer), on its outside look. */ detail?: number; /** Baked true-surface corner words (`encodeSurface` base64 or flat `[corner_idx, word]` pairs, #262). */ surface?: string | Uint32Array }
 /** A part of a look as a shared world's record says it: its cells are fetched by `kept`, so a record of a car stays small. */
 export interface FineKept { size: [number, number, number]; per: number; low: [number, number, number]; kept: string }
 /** A look's cells as kinds, or null if they are not as many as its size says. */
@@ -120,7 +125,8 @@ export function controlsOf(value: unknown): Controls | null {
     if (!f || !finite(f.at, 3) || !real(f.reach)) return null
     feet.push({ at: [f.at[0], f.at[1], f.at[2]], reach: f.reach, steers: f.steers === true, drives: f.drives === true })
   }
-  const motor = { ...Object.fromEntries(plain.map((k) => [k, m[k]])), feet } as unknown as Motor
+  const traits = { ...(real(m.sport) ? { sport: m.sport } : {}), ...(real(m.heavy) ? { heavy: m.heavy } : {}) }
+  const motor = { ...Object.fromEntries(plain.map((k) => [k, m[k]])), ...traits, feet } as unknown as Motor
   const rest = c.rest && finite(c.rest.at, 3) && finite(c.rest.rot, 4) ? { at: [...c.rest.at] as [number, number, number], rot: [...c.rest.rot] as [number, number, number, number] } : undefined
   const seats = Array.isArray(c.seats) && c.seats.length <= 8 && c.seats.every((s) => finite(s, 3)) && finite(c.size, 3) ? { seats: c.seats.map((s) => [s[0], s[1], s[2]] as [number, number, number]), size: [...c.size!] as [number, number, number] } : {}
   const fine = Array.isArray(c.fine) && c.fine.length <= FINE_PARTS && c.fine.every((f) => f && fineShape(f) && typeof f.kept === 'string' && KEPT.test(f.kept)) && fineWithin(c.fine) ? { fine: c.fine.map((f) => ({ size: [...f.size] as [number, number, number], per: f.per, low: [...f.low] as [number, number, number], kept: f.kept })) } : {}
@@ -147,7 +153,7 @@ export function powertrainOf(thing: { name?: string; powertrain?: Powertrain } |
   if (thing?.powertrain) return thing.powertrain
   const n = (thing?.name ?? '').toLowerCase()
   if (/\b(e-?scooter|scooter|voltzip|kick ?scooter|lime|spin|bird)\b/.test(n)) return 'scooter'
-  if (/\b(paymo|waymo|robotaxi|ojai|electric|ev|pious|prius|hybrid|tesla|rivian|lucid|cybertruck|taycan|bolt|leaf|zoox|cruise)\b/.test(n)) return 'electric'
+  if (/\b(paymo|waymo|robotaxi|ojai|electric|ev|pious|prius|hybrid|marconi|rivian|lucid|taycan|bolt|leaf|zoox|cruise)\b/.test(n)) return 'electric'
   return 'combustion'
 }
 
@@ -503,7 +509,7 @@ export function living(o: {
   /** The eye: metres, and which way it looks; `tilt` turns its whole frame (main.ts `view`), as it does in the seat. */
   pose: { x: number; y: number; z: number; yaw: number; pitch: number; tilt?: [number, number, number, number] }
   /** Draws a block of finer cells as a piece (pieces.ts), for a thing's fine look: placed each frame where the body is. */
-  look?: (kinds: Uint16Array, size: [number, number, number], opts?: { smooth?: boolean; fallback?: Uint16Array }) => Piece
+  look?: (kinds: Uint16Array, size: [number, number, number], opts?: { smooth?: boolean; fallback?: Uint16Array; surface?: Uint32Array }) => Piece
   /** How high the ground is at a place (metres). */
   ground(x: number, z: number): number
   /** Where the person's own body is when they are on foot (cells, at the height of their chest), or null: what is near is near that. */
@@ -775,6 +781,7 @@ export function living(o: {
   interface Worn { piece: Piece; kinds: Uint16Array; size: [number, number, number]; low: [number, number, number]; per: number; glass: Int16Array }
   /** Where a look's glass cells are (kind 11), three numbers a cell. Cached per array so waking cars skip rescanning millions of cells. */
   const EMPTY_GLASS = new Int16Array(0)
+  const EMPTY_FINE_CELLS = new Uint16Array(0)
   const glassCache = new WeakMap<Uint16Array, Int16Array>()
   const filledCache = new WeakMap<Uint16Array, number>()
   const carvedCache = new WeakMap<Uint16Array, ReturnType<typeof carveWheelWells>>()
@@ -827,7 +834,7 @@ export function living(o: {
       repairLook(thing)
     }
   }
-  const wear = (thing: Thing, parts: { kinds: Uint16Array; size: [number, number, number]; per: number; low: [number, number, number]; detail?: number }[]) => {
+  const wear = (thing: Thing, parts: { kinds: Uint16Array; size: [number, number, number]; per: number; low: [number, number, number]; detail?: number; surface?: string | Uint32Array }[]) => {
     if (!o.look || !thing.alive || !things.includes(thing) || looks.has(thing) || isCarved(thing) || !parts.length) return
     // Within what a look may be, counted before any of it is made into faces: its sizes, and how many of its cells are filled.
     let filled = 0
@@ -838,14 +845,12 @@ export function living(o: {
       // High-resolution interior cabin parts (i > 0 && per > 4, the kept cars' 1.25 cm seats and dash) need no wheel-well
       // carving; they are drawn smooth as the outside is (sf/cabin.mjs makes them solids for it, #257), but not pictured.
       const interior = i > 0 && f.per > 4
-      let carved = carveWheels && !interior ? carvedCache.get(f.kinds) : null
-      if (carveWheels && !interior && carved === undefined) {
-        carved = carveWheelWells(f.kinds, f.size, f.per, f.low, thing.motor, thing.size)
-        carvedCache.set(f.kinds, carved)
-      }
+      const rawSurface = f.surface ? (typeof f.surface === 'string' ? decodeSurface(f.surface) : f.surface) : undefined
+      let carved = carveWheels && !interior ? carveWheelWells(f.kinds, f.size, f.per, f.low, thing.motor, thing.size, rawSurface) : null
       if (carved && !thing.wheelProfile) thing.wheelProfile = carved.profile
       const kinds = carved ? carved.kinds : f.kinds
-      const piece = o.look!(kinds, f.size, { smooth: true, fallback: carved ? f.kinds : undefined })
+      const surface = carved ? carved.surface : rawSurface
+      const piece = o.look!(kinds, f.size, { smooth: true, fallback: carved ? f.kinds : undefined, surface })
       // Placed by its low corner, so that a part is where `low` says however it is turned.
       piece.born.com = [0, 0, 0]
       piece.cell = 0
@@ -863,6 +868,17 @@ export function living(o: {
     if (queued) {
       pendingDents.delete(thing)
       for (const q of queued) applyDent(thing, q.at, q.normal, q.speed, q.push, q.pose)
+    }
+    // On phones, solo ambient cars keep carved skins on `looks`/`piece.skin` and only need box metadata on
+    // `thing.fine`, so drop the duplicate uncarved `Uint16Array` reference right after `wear()` (#544).
+    if (!o.world && DEVICE === 'phone' && thing.ambient && thing.fine?.length) {
+      thing.fine = thing.fine.map((f) => ({
+        size: f.size,
+        per: f.per,
+        low: f.low,
+        cells: EMPTY_FINE_CELLS,
+        ...(f.detail !== undefined ? { detail: f.detail } : {}),
+      }))
     }
   }
   const unwear = (thing: Thing, keepPrimaryDent = false) => {
@@ -1340,7 +1356,7 @@ export function living(o: {
               o.dropped?.(victim.id)
             }
             things.push(thing)
-            const parts = (m.fine ?? []).flatMap((f) => { const kinds = kindsOf(f); return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low, detail: f.detail }] : [] })
+            const parts = (m.fine ?? []).flatMap((f) => { const kinds = kindsOf(f); return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low, detail: f.detail, surface: f.surface }] : [] })
             if (parts.length) wear(thing, parts)
             else if (m.finePending) {
               void m.finePending.then((fine) => {
@@ -1348,7 +1364,7 @@ export function living(o: {
                 thing.finePending = undefined
                 if (!fine?.length || isCarved(thing)) { pendingDents.delete(thing); return }
                 thing.fine = fine
-                wear(thing, fine.flatMap((f) => { const kinds = kindsOf(f); return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low, detail: f.detail }] : [] }))
+                wear(thing, fine.flatMap((f) => { const kinds = kindsOf(f); return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low, detail: f.detail, surface: f.surface }] : [] }))
               }, () => {
                 thing.finePending = undefined
                 pendingDents.delete(thing)

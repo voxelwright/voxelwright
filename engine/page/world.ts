@@ -4,7 +4,8 @@
 // wrapped round the box, so moving the camera makes and drops sectors at the edges and moves
 // nothing. Workers make the sectors; this file decides which, keeps their trees in one pool of
 // words, and tells the shader which part of each box is whole enough to march.
-import { stream, type Edit } from './edits.ts'
+import { streamForColumn, type Edit } from './edits.ts'
+import { releaseBuffer } from './wasm.ts'
 import type { Answer, Ask } from './worker.ts'
 import { BAY, share, silent, TIER } from './bay.ts'
 import { rehireDelay } from './worker-recovery.ts'
@@ -344,7 +345,12 @@ export class World {
       slot.asked.delete(e.data.id)
       slot.askedAt.delete(e.data.id)
       slot.askedInfo.delete(e.data.id)
-      this.take(e.data)
+      try {
+        this.take(e.data)
+      } finally {
+        releaseBuffer(e.data.words?.buffer)
+        releaseBuffer(e.data.sizes?.buffer)
+      }
       // Wasm linear memory can only grow; once a maker crosses its tier ceiling, drain in-flight asks and recycle it
       // cleanly with zero lost asks and without incrementing `stats.crashed` (#544).
       const recycleNow = performance.now()
@@ -969,8 +975,14 @@ export class World {
         const reach = this.getReach(ask.level, ask.sx, ask.sz)
         const size = SIDE << ask.level, f = this.fineScale
         // (the far model knows the world's cells; the sector's are the finest, #397)
-        if (ask.level >= this.farFrom && reach.length === 0 && this.farCovered?.(Math.floor((ask.sx * size) / f), Math.floor((ask.sz * size) / f), Math.ceil(((ask.sx + 1) * size) / f), Math.ceil(((ask.sz + 1) * size) / f))) {
+        const colX0 = Math.floor((ask.sx * size) / f), colX1 = Math.ceil(((ask.sx + 1) * size) / f)
+        const colY0 = Math.floor((ask.y0 * size) / f), colY1 = Math.ceil(((ask.y1 + 1) * size) / f)
+        const colZ0 = Math.floor((ask.sz * size) / f), colZ1 = Math.ceil(((ask.sz + 1) * size) / f)
+        const lod = Math.max(0, ask.level - (this.options.fine ?? 0))
+        if (ask.level >= this.farFrom && reach.length === 0 && this.farCovered?.(colX0, colZ0, colX1, colZ1)) {
           // Past the far model's handover where verified far-model ground is already resident: skip fetching redundant coarse tiles.
+          // Gate on `reach.length === 0` (not filtered `edits.length === 0`) because `farModel.edited(edit.box)` discards the
+          // entire padded union box in the far shader, so intervening or vertically adjacent columns in `reach` must still draw.
           for (let sy = ask.y0; sy <= ask.y1; sy++) {
             const slot = level.slot(ask.sx, sy, ask.sz)
             if (level.state[slot] !== FLYING && level.state[slot] !== STALE_FLYING) continue
@@ -983,13 +995,9 @@ export class World {
           level.dirty = true
           continue
         }
-        if (this.shouldTidy(reach)) this.tidy(reach, ask.level, ask.sx, ask.sz)
-        // Stream only edits overlapping the requested vertical span `[y0..y1]` (#544).
-        const yLo = ask.y0 * size, yHi = (ask.y1 + 1) * size
-        const active = reach.length ? reach.filter((e) => e.box[4] * f > yLo && e.box[1] * f < yHi) : reach
-        const edits = stream(active)
-        const heights = new Int32Array(active.length * 2)
-        for (let i = 0; i < active.length; i++) { heights[i * 2] = active[i].box[1]; heights[i * 2 + 1] = active[i].box[4] }
+        if (reach.length > 0 && this.shouldTidy(reach)) this.tidy(reach, ask.level, ask.sx, ask.sz)
+        // Filter edits and individual runs/boxes to this column box before transferring to workers (#544).
+        const { words: edits, heights } = streamForColumn(reach, colX0, colX1, colY0, colY1, colZ0, colZ1, lod)
         w.busy++
         const askId = this.nextId++
         w.asked.add(askId)
