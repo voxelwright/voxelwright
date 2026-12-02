@@ -1293,7 +1293,13 @@ function open(of) {
       if (!living.has(b.id)) return send(res, 409, 'no living thing of that id is in the world')
       ridden.add(b.id)
       // Getting on or off (`on`), said once; or what the thing is to do.
-      if (typeof b.on === 'boolean') { if (typeof b.by !== 'string' || b.by.length > 64) return send(res, 400, 'who gets on or off is {by, id, on}'); thread.postMessage({ drive: { id: b.id, by: b.by, on: b.on } }) }
+      if (typeof b.on === 'boolean') {
+        if (typeof b.by !== 'string' || b.by.length > 64) return send(res, 400, 'who gets on or off is {by, id, on}')
+        const id = questions++
+        const { error, status } = await new Promise((resolve) => { waiting.set(id, resolve); thread.postMessage({ drive: { id: b.id, by: b.by, on: b.on }, id }) })
+        if (error) return send(res, status || 409, error)
+        return send(res, 202, '{}', TYPES['.json'])
+      }
       else thread.postMessage({ drive: { id: b.id, go: axis(b.go), turn: axis(b.turn), rise: axis(b.rise), roll: b.roll === true, jump: b.jump === true, ...(typeof b.boost === 'boolean' ? { boost: b.boost } : {}), ...(Number.isFinite(b.wetness) ? { wetness: unit(b.wetness) } : {}) } })
       send(res, 202, '{}', TYPES['.json'])
     },

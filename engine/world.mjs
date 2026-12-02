@@ -338,6 +338,7 @@ function rise(id, a, fresh, g = grid(a.rows, false), beforePost) {
   if (!motorOf(body, numbers(a.controls.motor))) { beforePost?.(); told(n, false, 'kept'); told(core.living_vanish(body), false, 'kept'); return false }
   a.body = body; a.awake = true
   if (!fresh && a.controls.rest) core.living_place(body, ...a.controls.rest.at, ...a.controls.rest.rot)
+  if (typeof driven !== 'undefined') driven.tune(id)
   beforePost?.()
   told(n, false, 'kept')
   parentPort.postMessage({ living: { thing: id, body } })
@@ -551,11 +552,11 @@ function seat(m) {
   }
   if (m.op === 'me') return { you: state(p) }
   if (m.op === 'around') {
-    const within = Math.min(m.within || NEAR, 1200), people = []
+    const within = Math.min(m.within || NEAR, 1200), people = [], sim = simNow()
     for (const o of folk.values()) {
       if (o === p) continue
       const dx = o.at[0] - p.at[0], dz = o.at[2] - p.at[2], far = Math.hypot(dx, dz, o.at[1] - p.at[1])
-      if (far <= within) people.push({ name: o.name, what: o.rule ? 'an actor of a rule' : o.seat ? 'in a seat' : 'at a page', at: o.at.map(Math.round), far: Math.round(far), towards: bearing(dx, dz), doing: o.down > now ? 'on the ground' : o.thinking ? 'thinking' : o.goal ? 'walking' : 'standing' })
+      if (far <= within) people.push({ name: o.name, what: o.rule ? 'an actor of a rule' : o.seat ? 'in a seat' : 'at a page', at: o.at.map(Math.round), far: Math.round(far), towards: bearing(dx, dz), doing: o.down > sim ? 'on the ground' : o.thinking ? 'thinking' : o.goal ? 'walking' : 'standing' })
     }
     // The town's residents, or San Francisco's shared pedestrians (sf-walks.mjs), at the realm's hour & rain.
     let town
@@ -644,11 +645,13 @@ function take(rule, short, id, now, wrong) {
 }
 /** A taken resident is let go: nobody's any more, it walks back to its round. */
 function release(p) {
-  p.rule = '~'; p.name = ''; p.look = undefined; p.move = undefined; p.stopped = ''; p.pace = BACK_PACE; p.back = Date.now() + BACK_WITHIN
+  p.rule = '~'; p.name = ''; p.look = undefined; p.move = undefined; p.stopped = ''
+  p.follow = undefined; p.path = undefined; p.noWay = undefined; p.goalY = undefined
+  p.pace = BACK_PACE; p.back = simNow() + BACK_WITHIN
   tell(p)
 }
 /** A body on its way back: towards where its round has got to; there (or out of time), it is a resident again. Says whether it has gone. */
-function goingBack(p, now) {
+function goingBack(p, now, sim = simNow()) {
   let w
   if (GROUND) {
     ensureSfSquares(p.home[0], p.home[1])
@@ -657,27 +660,58 @@ function goingBack(p, now) {
     w = whereabouts(core, p.home, now / 1000)
   }
   const far = w ? Math.hypot(w.at[0] - p.at[0], w.at[2] - p.at[2]) : 0
-  if (!w || far < 2 || now > p.back) { folk.delete(p.by); taken.delete(p.was); town.at = 0; p.gone = true; tell(p); return true }
+  if (!w || far < 2 || sim > p.back) { folk.delete(p.by); taken.delete(p.was); town.at = 0; p.gone = true; tell(p); return true }
   p.goal = [w.at[0], w.at[2]]
   return false
 }
 /** What is to be kept of the rules' people over a restart (the server writes it beside the world's file): each rule's actors as they stand. */
 /** What a kept actor could do, read back: only the numbers a body has, each within its range. */
 const canKept = (c) => { if (!c || typeof c !== 'object') return null; const out = {}; for (const k of ['jump', 'climb', 'fly', 'fall']) if (Number.isFinite(c[k])) out[k] = Math.max(CAN[k][0], Math.min(CAN[k][1], c[k])); return Object.keys(out).length ? out : null }
-const actorsKept = () => { const out = {}; for (const p of folk.values()) if (p.rule && p.rule !== '~') (out[p.rule] ??= []).push({ id: p.short, name: p.name, at: p.at, yaw: p.yaw, pace: p.pace, can: p.can, aloft: p.aloft || undefined, look: p.look, goal: p.goal, was: p.was, home: p.home, ...(p.move?.stays ? { move: { name: p.move.name, keys: p.move.data, aim: p.move.aim } } : {}) }); return out }
+const actorsKept = () => {
+  const out = {}
+  for (const p of folk.values()) if (p.rule && p.rule !== '~') {
+    const seat = driven.seatOf(p.by)
+    ;(out[p.rule] ??= []).push({
+      id: p.short, name: p.name, at: p.at, yaw: p.yaw, pace: p.pace, can: p.can, aloft: p.aloft || undefined,
+      look: p.look, goal: p.goal, ...(Number.isFinite(p.goalY) ? { goalY: p.goalY } : {}),
+      ...(p.reach ? { reach: p.reach } : {}),
+      ...(p.follow ? { follow: { by: p.follow.by, flee: !!p.follow.flee, keep: p.follow.keep } } : {}),
+      ...(seat ? { seat } : {}),
+      was: p.was, home: p.home,
+      ...(p.move?.stays ? { move: { name: p.move.name, keys: p.move.data, aim: p.move.aim, ...(p.move.aimAt ? { aimAt: p.move.aimAt } : {}) } } : {}),
+    })
+  }
+  return out
+}
 /** A rule's actors as they were kept, put back before the rule starts again. What was kept is read as anything from outside is. */
 function actorsBack(ruleId, actors, now) {
   const three = (a) => Array.isArray(a) && a.length === 3 && a.every((v) => Number.isFinite(v) && Math.abs(v) < 2 ** 30)
   for (const a of Array.isArray(actors) ? actors.slice(0, 64) : []) {
     if (!a || typeof a.id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,23}$/.test(a.id) || !three(a.at) || !Number.isFinite(a.yaw)) continue
     const was = Number.isInteger(a.was) && three(a.home) && !taken.has(a.was) ? a.was : undefined
-    const p = { by: `${ruleId}/${a.id}`, short: a.id, rule: ruleId, name: typeof a.name === 'string' ? text(a.name, 24) : a.id, seat: true, at: [...a.at], yaw: a.yaw, goal: Array.isArray(a.goal) && a.goal.length === 2 && a.goal.every(Number.isFinite) ? a.goal : null, stopped: '', down: 0, flinch: 0, last: now, told: 0, ...(Number.isFinite(a.pace) ? { pace: Math.max(0, Math.min(PACE_MOST, a.pace)) } : {}), ...(canKept(a.can) ? { can: canKept(a.can) } : {}), ...(a.aloft === true ? { aloft: true } : {}), ...(was !== undefined ? { was, home: [...a.home], stride: 0 } : {}) }
+    const follow = a.follow && typeof a.follow === 'object' && typeof a.follow.by === 'string' && a.follow.by.length <= 64
+      ? { by: a.follow.by, flee: a.follow.flee === true, keep: Number.isFinite(a.follow.keep) ? Math.max(4, Math.min(2000, a.follow.keep)) : (a.follow.flee ? 150 : 15) }
+      : undefined
+    const p = {
+      by: `${ruleId}/${a.id}`, short: a.id, rule: ruleId, name: typeof a.name === 'string' ? text(a.name, 24) : a.id, seat: true,
+      at: [...a.at], yaw: a.yaw,
+      goal: Array.isArray(a.goal) && a.goal.length === 2 && a.goal.every(Number.isFinite) ? a.goal : null,
+      ...(Number.isFinite(a.goalY) ? { goalY: a.goalY } : {}),
+      ...(Number.isFinite(a.reach) && a.reach > 0 ? { reach: Math.min(REACH_MOST, a.reach) } : {}),
+      ...(follow ? { follow } : {}),
+      stopped: '', down: 0, flinch: 0, last: now, told: 0,
+      ...(Number.isFinite(a.pace) ? { pace: Math.max(0, Math.min(PACE_MOST, a.pace)) } : {}),
+      ...(canKept(a.can) ? { can: canKept(a.can) } : {}),
+      ...(a.aloft === true ? { aloft: true } : {}),
+      ...(was !== undefined ? { was, home: [...a.home], stride: 0 } : {}),
+    }
     if (a.look && typeof a.look === 'object') p.look = lookOf(a.look)
     // A move it was held in (sitting, aiming, going round and round): it is in it still, at its end.
     const move = a.move && typeof a.move === 'object' ? moveOf(typeof a.move.name === 'string' ? a.move.name : a.move.keys) : null
-    if (move && (move.hold || move.loop)) p.move = { n: 1, since: now - lengthOf(move) * 1000, simSince: simNow() - lengthOf(move) * 1000, ...(typeof a.move.name === 'string' ? { name: a.move.name } : { data: move }), long: lengthOf(move), stays: true, aim: three(a.move.aim) ? a.move.aim : undefined }
+    if (move && (move.hold || move.loop)) p.move = { n: 1, since: now - lengthOf(move) * 1000, simSince: simNow() - lengthOf(move) * 1000, ...(typeof a.move.name === 'string' ? { name: a.move.name } : { data: move }), long: lengthOf(move), stays: true, aim: three(a.move.aim) ? a.move.aim : undefined, ...(typeof a.move.aimAt === 'string' && a.move.aimAt.length <= 64 ? { aimAt: a.move.aimAt } : {}) }
     folk.set(p.by, p)
     if (was !== undefined) taken.set(was, p)
+    if (typeof a.seat === 'string') driven.restoreSeat(p.by, a.seat, ruleId, now)
     tell(p)
   }
 }
@@ -935,7 +969,7 @@ setInterval(() => {
   ticks++
   rests(now)
   if (ticks % 3 === 0) stepLivingCity(now)
-  if (ticks % 10 === 0) blow.sweep(now)
+  if (ticks % 10 === 0) blow.sweep(sim)
   if (driven.step(now)) nudged = true
   driven.watch(now)
   driven.carry(now)
@@ -950,7 +984,7 @@ setInterval(() => {
     if (!p.seat) continue
     // A rule's actor where nobody's own ground is (a released world) sleeps where it stands until someone comes near.
     if (p.asleep) continue
-    if (p.back && goingBack(p, now)) continue
+    if (p.back && goingBack(p, now, sim)) continue
     // Elapsed time since the last step: straight, or round what is in its way, or after whoever it follows (about.mjs).
     const aimed = turned(p, sim)
     if (getting.step(p, now, ticks, stepDt) || aimed) { tell(p); p.told = now
@@ -1001,9 +1035,19 @@ function people(id) {
   const now = Date.now(), sim = simNow(), out = [], seen = eyes.now(now)
   /** Whom someone sees, by the ids this rule knows them by. */
   const sees = (p) => { const s = seen.get(p.by); return s ? { sees: [...s].map((by) => folk.get(by)).filter(Boolean).map((q) => (q.rule === id ? q.short : q.by)) } : {} }
+  const pages = [], seats = [], mine = [], others = []
   for (const p of folk.values()) {
-    if (out.length >= PEOPLE_MOST) break
-    out.push({ id: p.rule === id ? p.short : p.by, name: p.name, kind: p.rule ? 'actor' : p.seat ? 'seat' : 'page', mine: p.rule === id, at: p.at.map(Math.round), yaw: Number(p.yaw.toFixed(2)), walking: !!p.goal, down: p.down > sim, ...sees(p), ...(grasp?.of(p.by) ? { holds: grasp.of(p.by) } : {}), ...(p.rule === id && p.stopped ? { stopped: p.stopped } : {}), ...(p.rule === id && p.follow ? { [p.follow.flee ? 'flees' : 'follows']: folk.get(p.follow.by)?.rule === id ? folk.get(p.follow.by).short : p.follow.by } : {}), ...(p.rule === id && p.thinking ? { thinking: true } : {}), ...(p.rule === id && p.can ? { can: { ...p.can } } : {}), ...(p.aloft ? { aloft: true } : {}), ...(p.rule === id && p.was !== undefined ? { was: residentId(p.was) } : {}), ...(p.rule === id && (p.look || p.was !== undefined) ? { look: p.look ?? looksOf(p.was).look } : {}), ...(p.rule ? {} : { person: true }), ...(p.move && (p.move.stays || sim - (p.move.simSince ?? p.move.since) < p.move.long * 1000) ? { move: p.move.name ?? 'keys' } : {}) })
+    if (p.rule === '~') continue
+    if (!p.rule && !p.seat) pages.push(p)
+    else if (!p.rule) seats.push(p)
+    else if (p.rule === id) mine.push(p)
+    else others.push(p)
+  }
+  for (const bucket of [pages, seats, mine, others]) {
+    for (const p of bucket) {
+      if (out.length >= PEOPLE_MOST) return out
+      out.push({ id: p.rule === id ? p.short : p.by, name: p.name, kind: p.rule ? 'actor' : p.seat ? 'seat' : 'page', mine: p.rule === id, at: p.at.map(Math.round), yaw: Number(p.yaw.toFixed(2)), walking: !!p.goal, down: p.down > sim, ...sees(p), ...(grasp?.of(p.by) ? { holds: grasp.of(p.by) } : {}), ...(p.rule === id && p.stopped ? { stopped: p.stopped } : {}), ...(p.rule === id && p.follow ? { [p.follow.flee ? 'flees' : 'follows']: folk.get(p.follow.by)?.rule === id ? folk.get(p.follow.by).short : p.follow.by } : {}), ...(p.rule === id && p.thinking ? { thinking: true } : {}), ...(p.rule === id && p.can ? { can: { ...p.can } } : {}), ...(p.aloft ? { aloft: true } : {}), ...(p.rule === id && p.was !== undefined ? { was: residentId(p.was) } : {}), ...(p.rule === id && (p.look || p.was !== undefined) ? { look: p.look ?? looksOf(p.was).look } : {}), ...(p.rule ? {} : { person: true }), ...(p.move && (p.move.stays || sim - (p.move.simSince ?? p.move.since) < p.move.long * 1000) ? { move: p.move.name ?? 'keys' } : {}) })
+    }
   }
   return out
 }
@@ -1028,17 +1072,19 @@ function keepFine(f) {
   fineKeptCache.set(f.cells, entry)
   return entry
 }
+/** Pending async `world.thing` brings (released worlds wait for `groundFor` before `handle` spawns the body). */
+const bringing = new Map()
 /** Living things as rules have them (rules/things.mjs): told of, and driven. */
-const driven = livingThings({ alive, folk, drive: (a, go, turn, rise, jump) => { if (go || turn || rise || jump) rode(a); return core.living_drive(a.body, go, turn, rise, 0, jump ? 1 : 0) }, tell: (p) => tell(p), happen: (event, e) => ruled.happen(event, e), stand: (x, z) => stand(x, z), changed: () => body.say(),
-  // A kept thing is brought in as any made thing is: its record and its cells together in one ask of the world's own, so it is in the world's file and every page has it. Then it is turned to face as asked.
-  bring: ({ id, rule, thing, low, yaw }) => {
+const driven = livingThings({ alive, folk, clock: simNow, rate: () => body.rate, drive: (a, go, turn, rise, jump) => { if (go || turn || rise || jump) rode(a); return core.living_drive(a.body, go, turn, rise, 0, jump ? 1 : 0) }, tell: (p) => tell(p), happen: (event, e) => ruled.happen(event, e), stand: (x, z) => stand(x, z), changed: () => body.say(),
+  // A kept thing is brought in as any made thing is: its record and its cells together in one ask of the world's own, so it is in the world's file and every page has it. Then it is turned to face as asked (once `handle` creates it, immediately in the town or after `groundFor` in a released world).
+  bring: ({ id, rule, thing, low, yaw, done }) => {
     const rows = keptRows(thing, low), mid = [low[0] + thing.size[0] / 2, low[1] + thing.size[1] / 2 + 2, low[2] + thing.size[2] / 2]
     const fine = (thing.fine ?? []).map(keepFine).filter(Boolean)
     const controls = { scheme: thing.scheme, motor: thing.motor, seats: thing.seats, size: thing.size, ...(thing.eye ? { eye: thing.eye } : {}), ...(fine.length ? { fine } : {}) }
+    bringing.set(id, { mid, yaw, done })
     parentPort.emit('message', { ask: { by: 'the world', edit: [1, rows.length / 5, ...rows], box: [low[0], low[1], low[2], low[0] + thing.size[0], low[1] + thing.size[1], low[2] + thing.size[2]], release: [low[0] - 2, low[1] + 1, low[2]], thing: { id, name: thing.name, wish: '', by: 'the world', at: [Math.round(mid[0]), low[1], Math.round(mid[2])], size: thing.size, facing: 'east', rule, controls } } })
-    const a = alive.get(id)
-    if (a && Number.isFinite(yaw)) { const half = (Math.PI / 2 - yaw) / 2; core.living_place(a.body, mid[0], mid[1], mid[2], 0, Math.sin(half), 0, Math.cos(half)); nudged = true }
-    return !!a
+    if (!bringing.has(id)) return alive.has(id)
+    return 'pending'
   },
   place: (a, at, rot) => { core.living_place(a.body, at[0], at[1], at[2], rot[0], rot[1], rot[2], rot[3]); nudged = true },
   hear: (rule, event, e) => ruled.happen(event, e, rule),
@@ -1135,7 +1181,7 @@ does.set('actor', (rule, w, now, wrong) => {
     if (!(p = take(rule, id, w.take, now, wrong))) return
   }
   if (w.at !== undefined || !p) {
-    if (!pair(w.at)) { wrong(`actor "${id}" is not in the world yet: it needs a place, at: [x, z]`); return }
+    if (!pair(w.at)) { wrong(p ? `actor "${id}": where to put it is at: [x, z]` : `actor "${id}" is not in the world yet: it needs a place, at: [x, z]`); return }
     // Where it was asked for, or a step to one side if someone stands there: nobody is put inside anybody.
     const [x, z] = getting.room(Math.round(w.at[0]), Math.round(w.at[w.at.length - 1]), p, (x, z) => stand(x, z) !== null), feet = stand(x, z)
     if (feet === null) { wrong(`there is no room for actor "${id}" to stand at ${x}, ${z}`); return }
@@ -1500,7 +1546,12 @@ function handle(said) {
   if (rule) return void plugging.then(() => { actorsBack(rule.id, kept?.actors, Date.now()); getting.back(rule.id, kept?.marks); ruled.put(rule, 'restart', kept?.keep && typeof kept.keep === 'object' && !Array.isArray(kept.keep) ? kept.keep : undefined) })
   if (area) return parentPort.postMessage({ id, ...tops(area.box, area.from) })
   // What a living thing's rider asks of it: never kept, and nothing if it is not there.
-  if (drive?.on !== undefined) { if (drive.on) rode(alive.get(drive.id)); return driven.rides(drive.by, drive.id, drive.on, Date.now()) }
+  if (drive?.on !== undefined) {
+    const err = driven.rides(drive.by, drive.id, drive.on, Date.now())
+    if (!err && drive.on) rode(alive.get(drive.id))
+    if (id !== undefined) parentPort.postMessage({ id, error: err })
+    return
+  }
   if (drive && driven.held(drive.id)) return
   if (drive) { const a = alive.get(drive.id); if (a) { a.ridden = Date.now(); a.asked = drive.go; if (drive.go || drive.turn || drive.rise || drive.roll || drive.jump || drive.boost) rode(a) } if (a && core.living_drive(a.body, drive.go, drive.turn, drive.rise, drive.roll ? 1 : 0, drive.jump ? 1 : 0)) { core.living_drive_aux?.(a.body, drive.boost ? 1 : 0, drive.wetness ?? NaN, NaN); nudged = true } return }
   // A world started again: each thing that lived gets up where it last slept.
@@ -1587,6 +1638,17 @@ function handle(said) {
     // A thing that comes with its controls lives at once: before the world is asked what the edit left unheld, or a
     // car set down on a sloping street would be let fall as loose cells first.
     if (ask.thing?.controls !== undefined) live(ask.thing.id, ask.thing.controls, ask.edit.slice(2), true, text(ask.thing.name ?? '', 40), emitEcho)
+    if (ask.thing && bringing.has(ask.thing.id)) {
+      const b = bringing.get(ask.thing.id)
+      bringing.delete(ask.thing.id)
+      const a = alive.get(ask.thing.id)
+      if (a && a.body && Number.isFinite(b.yaw)) {
+        const half = (Math.PI / 2 - b.yaw) / 2
+        core.living_place(a.body, b.mid[0], b.mid[1], b.mid[2], 0, Math.sin(half), 0, Math.cos(half))
+        nudged = true
+      }
+      b.done?.(!!a)
+    }
     const before = core.bodies_count(), n = core.bodies_release(ask.release[0], ask.release[1], ask.release[2], 0)
     emitEcho()
     if (ask.thing) syncMadeThingToCity(ask.thing, { emit: true, now: Date.now() })
@@ -1687,6 +1749,11 @@ const BEFORE = 'something asked before this at the same place was not done, so n
 /** Tells whoever asked that it was not done, and why. */
 function refuse(said, why) {
   const words = why === 'full' ? FULL : why.startsWith?.(BEFORE) ? why : UNHELD
+  if (said.ask?.thing?.id && bringing.has(said.ask.thing.id)) {
+    const b = bringing.get(said.ask.thing.id)
+    bringing.delete(said.ask.thing.id)
+    b.done?.(false, words)
+  }
   if (said.ask) { console.error(`an ask was not done: ${words}`); parentPort.postMessage({ refused: { by: said.ask.by, why: words, ...(said.ask.hold !== undefined ? { hold: said.ask.hold } : {}), ...(said.ask.thing?.id ? { thing: said.ask.thing.id } : {}), ...(said.ask.gone ? { gone: said.ask.gone } : {}) } }) }
   if (said.id !== undefined) parentPort.postMessage({ id: said.id, error: words })
   return words
