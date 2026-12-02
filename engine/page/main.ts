@@ -26,7 +26,7 @@ import { createFroxelFog, type FroxelFogPass } from './froxel-fog.ts'
 import { createVoxelGI, type VoxelGIPass } from './gi.ts'
 import { createRestirDI, type RestirDIPass } from './restir.ts'
 import { fill } from '../probe/fill.ts'
-import { COUNT, FINE_ASKED, FLAT, HEAT, MAX_LEVELS, MIRRORS, PICK, PLAIN, SHADOWS, SUN_TILES_A_FRAME, WHOLE_MOON, bounded, marcher, materials, palette, type Moon, type View } from './march.ts'
+import { COUNT, DEFAULT_SKY_EXPOSURE, FINE_ASKED, FLAT, HEAT, MAX_LEVELS, MIRRORS, PICK, PLAIN, SHADOWS, SUN_TILES_A_FRAME, WHOLE_MOON, bounded, marcher, materials, palette, type Moon, type View } from './march.ts'
 import { LIGHT_EXTRA, type LocalLightSink } from './lights.ts'
 import type { Heavens } from './almanac.ts'
 import type { WindowEffect } from './eggs-pictures.ts'
@@ -1493,7 +1493,7 @@ async function main() {
       }
 
       // 2. Physically based Sky & Atmosphere LUTs (dirty-tracked; ~0.03 ms cached noop).
-      let skyExposure = 1.12
+      let skyExposure = DEFAULT_SKY_EXPOSURE
       let aerialStrength = 0
       if (skyLutActive && skyLut) {
         const altQuantKm = Math.round(Math.max(0.01, camAltKm) * 100) / 100
@@ -1511,7 +1511,7 @@ async function main() {
         })
         // Calibrate physical Hillaire radiance to vibrant California clear-day blue (~1.12) and a gentle
         // golden-hour boost (~1.26 max) so sunset stays rich amber without clipping or bleaching downtown.
-        skyExposure = (1.12 + 0.14 * shown.low) * (1.0 - 0.18 * overcast)
+        skyExposure = (DEFAULT_SKY_EXPOSURE + 0.14 * shown.low) * (1.0 - 0.18 * overcast)
         aerialStrength = Math.exp(-Math.max(camAltKm - 1.0, 0) * 0.65) * dayFade * (1.0 - Math.min(1, fogLvl * 0.85)) * (1.0 - 0.38 * shown.low)
       }
 

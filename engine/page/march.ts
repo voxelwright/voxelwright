@@ -777,6 +777,8 @@ export const VELOCITY_FORMAT: GPUTextureFormat = 'rg16float'
 export const VIS_NORMAL_FORMAT: GPUTextureFormat = 'rgba16float'
 /** Tiles of the sun's maps drawn each frame. */
 export const SUN_TILES_A_FRAME = 8
+/** Default linear exposure multiplier applied to Sky-View & Aerial Perspective LUT radiance (#407). */
+export const DEFAULT_SKY_EXPOSURE = 1.12
 
 export interface MarcherDrawExtra {
   /** Halton(2, 3) sub-pixel jitter in render-res pixels ([-0.5, 0.5]). Defaults to [0, 0]. */
@@ -2186,7 +2188,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       shadeExtraBuf[32] = physSun[0]
       shadeExtraBuf[33] = physSun[1]
       shadeExtraBuf[34] = physSun[2]
-      shadeExtraBuf[35] = extra?.skyExposure ?? 0.68
+      shadeExtraBuf[35] = extra?.skyExposure ?? DEFAULT_SKY_EXPOSURE
       shadeExtraBuf[36] = extra?.skyOvercast ?? 0
       shadeExtraBuf[37] = extra?.aerialStrength ?? 0
       shadeExtraBuf[38] = extra?.camAltKm ?? Math.max(0.005, view.eye[1] * 0.0001)
