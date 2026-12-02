@@ -787,7 +787,7 @@ impl Ground {
             }
             return;
         }
-        for &(mgen, _is_fill, mlo, mhi) in &self.recent_mutations {
+        for &(mgen, is_fill, mlo, mhi) in &self.recent_mutations {
             if mgen <= since_gen {
                 continue;
             }
@@ -806,6 +806,11 @@ impl Ground {
             let sy1 = (iy1 - 1).div_euclid(s);
             let sz0 = iz0.div_euclid(s);
             let sz1 = (iz1 - 1).div_euclid(s);
+            // A clear (`!is_fill`) strictly inside a single sector cannot tear a sector seam (and `revalidate_loose`
+            // already drops any cleared cells before spawning); only re-gather clears that straddle a sector boundary.
+            if !is_fill && sx0 == sx1 && sy0 == sy1 && sz0 == sz1 {
+                continue;
+            }
             for sz in sz0..=sz1 {
                 for sx in sx0..=sx1 {
                     for sy in sy0..=sy1 {
