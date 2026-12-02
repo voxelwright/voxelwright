@@ -1256,7 +1256,7 @@ export function street(o: {
     return Math.max(-12, Math.min(12, step))
   }
   const shown: Person[] = [], held = new Map<number, { x: number; z: number; at: number }>()
-  const watching = new Map<number, { car: number; when: number; seen: number; left?: number; gather?: { dx: number; dz: number; dist: number } }>()
+  const watching = new Map<number, { car: number; when: number; seen: number; left?: number; gather?: { path: [number, number][]; dist: number } }>()
   // ── WASM ORCA/RVO2 Crowd Avoidance, Panic Flow Fields & Rain-Awning Shelter (#164) ──
   const CROWD_FLAG_STATIC = 1 << 0
   const CROWD_FLAG_IGNORE_WORLD = 1 << 2
@@ -1717,17 +1717,19 @@ export function street(o: {
               watching.set(seed, watch)
             }
             if (!watch.gather) {
-              const curbSafe = (tx: number, tz: number) => {
-                if (inLane(tx, tz, 7)) return false
+              const curbSafe = (tx: number, tz: number, curY: number): number | null => {
+                if (inLane(tx, tz, 7)) return null
                 const ix = Math.round(tx), iz = Math.round(tz), fy = feetAt(tx, tz)
-                if (Math.abs(fy - high) > 8) return false
+                if (Math.abs(fy - curY) > 4 || Math.abs(fy - bestC.y) >= 35) return null
                 const groundCell = o.land.world_kind(ix, fy - 1, iz)
                 const groundMat = groundCell & 15
                 // Keep bystanders on sidewalks (never asphalt=6, track=12, water=5, sand=4, rubble bit 16, or road markings/crosswalks: CONCRETE=7 + grey(1)=2).
-                if (groundMat === 6 || groundMat === 12 || groundMat === 5 || groundMat === 4 || (groundCell & 16) !== 0 || (groundMat === 7 && (groundCell >> 8) === 2)) return false
+                if (groundMat === 6 || groundMat === 12 || groundMat === 5 || groundMat === 4 || (groundCell & 16) !== 0 || (groundMat === 7 && (groundCell >> 8) === 2)) return null
                 return o.land.world_kind(ix, fy + 6, iz) === 0
                   && o.land.world_kind(ix, fy + 10, iz) === 0
                   && o.land.world_kind(ix, fy + 14, iz) === 0
+                  ? fy
+                  : null
               }
               const openSky = (tx: number, tz: number) => {
                 const ix = Math.round(tx), iz = Math.round(tz), fy = feetAt(tx, tz)
@@ -1739,13 +1741,14 @@ export function street(o: {
               const cfx = Math.cos(bestC.heading), cfz = Math.sin(bestC.heading)
               const alongOff = (chance(seed, 74) - 0.5) * 44
               const tgtX = bestC.x + cfx * alongOff, tgtZ = bestC.z + cfz * alongOff
-              let cx = x, cz = z
+              let cx = x, cz = z, curY = high, walked = 0
+              const path: [number, number][] = [[0, 0]]
               const STEP = 4
               for (let s = 0; s < 35; s++) {
                 const toCar = Math.hypot(bestC.x - cx, bestC.z - cz)
                 const tdx = tgtX - cx, tdz = tgtZ - cz, toTgt = Math.hypot(tdx, tdz)
                 if (toCar <= 44 || toTgt <= 10) break
-                if (Math.hypot(cx - x, cz - z) >= 24 && toCar <= 58 && openSky(cx, cz)) break
+                if (walked >= 24 && toCar <= 58 && openSky(cx, cz)) break
                 const ux = tdx / toTgt, uz = tdz / toTgt
                 const parSign = (tdx * cfx + tdz * cfz) >= 0 ? 1 : -1
                 const px = cfx * parSign, pz = cfz * parSign
@@ -1765,18 +1768,26 @@ export function street(o: {
                   const nx = cx + dirs[di][0] * STEP, nz = cz + dirs[di][1] * STEP
                   if (Math.hypot(tgtX - nx, tgtZ - nz) >= toTgt - 0.8) continue
                   if (Math.hypot(bestC.x - nx, bestC.z - nz) < 40) continue
-                  if (!curbSafe(nx, nz)) continue
-                  cx = nx; cz = nz; moved = true; break
+                  const nfy = curbSafe(nx, nz, curY)
+                  if (nfy === null) continue
+                  cx = nx; cz = nz; curY = nfy; walked += STEP
+                  path.push([cx - x, cz - z])
+                  moved = true; break
                 }
                 if (!moved) break
               }
-              watch.gather = { dx: cx - x, dz: cz - z, dist: Math.hypot(cx - x, cz - z) }
+              watch.gather = { path, dist: walked }
             }
-            if (watch.gather.dist > 0.5) {
+            if (watch.gather.dist > 0.5 && watch.gather.path.length > 1) {
               const moveDur = Math.max(0.9, watch.gather.dist / 30)
               const moveEnv = ease((age - 0.35) / moveDur)
-              rtdx = watch.gather.dx * moveEnv
-              rtdz = watch.gather.dz * moveEnv
+              const lastIdx = watch.gather.path.length - 1
+              const pos = moveEnv * lastIdx
+              const i0 = Math.min(lastIdx, Math.floor(pos))
+              const i1 = Math.min(lastIdx, i0 + 1)
+              const frac = pos - i0
+              rtdx = watch.gather.path[i0][0] + (watch.gather.path[i1][0] - watch.gather.path[i0][0]) * frac
+              rtdz = watch.gather.path[i0][1] + (watch.gather.path[i1][1] - watch.gather.path[i0][1]) * frac
             }
           }
         }

@@ -11,6 +11,15 @@ const makeTile = (seed) => {
   for (let i = 0; i < b.length; i += 32) b[i] = (seed * 31 + (i >> 5)) & 255
   return b
 }
+const makeIncompressibleTile = (seed) => {
+  const b = new Uint8Array(128 * 1024)
+  let x = (seed * 2654435761) >>> 0 || 1
+  for (let i = 0; i < b.length; i++) {
+    x ^= x << 13; x ^= x >>> 17; x ^= x << 5
+    b[i] = x & 255
+  }
+  return b
+}
 const extraBodies = new Map()
 const level0Tiles = { '1_2': { path, bytes: body.length, sha256: sha(body) } }
 const level2Tiles = {}
@@ -23,6 +32,12 @@ for (let i = 0; i < 4; i++) {
   const k = `${10 + i}_0`, p = `tiles/2/${k}.bay`, b = makeTile(100 + i)
   extraBodies.set('/' + p, b)
   level2Tiles[k] = { path: p, bytes: b.length, sha256: sha(b) }
+}
+const burstBodies = new Map()
+for (let i = 0; i < 6; i++) {
+  const k = `${30 + i}_0`, p = `tiles/0/${k}.bay`, b = i === 0 ? makeIncompressibleTile(7) : makeTile(200 + i)
+  burstBodies.set('/' + p, b)
+  level0Tiles[k] = { path: p, bytes: b.length, sha256: sha(b) }
 }
 const manifest = JSON.stringify({
   version: 1, frame: '10n4250', names: {}, credits: [],
@@ -46,9 +61,9 @@ await hold({
         requests++
         return available ? new Response(body) : new Response(null, { status: 503 })
       default: {
-        const b = extraBodies.get(pathname)
+        const b = extraBodies.get(pathname) ?? burstBodies.get(pathname)
         if (!b) throw Error(`Unexpected object ${url}`)
-        extraRequests.set(pathname, (extraRequests.get(pathname) ?? 0) + 1)
+        if (extraBodies.has(pathname)) extraRequests.set(pathname, (extraRequests.get(pathname) ?? 0) + 1)
         return new Response(b)
       }
     }
@@ -89,4 +104,9 @@ const memAfterRevisit = await memory()
 assert(memAfterRevisit.tiles <= HOLD.bytes, `revisited tiles stay within HOLD.bytes (${memAfterRevisit.tiles} <= ${HOLD.bytes})`)
 const totalExtraFetches = [...extraRequests.values()].reduce((a, b) => a + b, 0)
 assert.equal(totalExtraFetches, 12, `each of the 12 tiles was fetched once (got ${totalExtraFetches})`)
-console.log('Eight callers shared one failed request and one retry, retaining one copy of the tile; 12 tiles compressed under HOLD.bytes served zero duplicate fetches')
+
+// Concurrent burst + incompressible tile: packDirty/drainPack drains back under HOLD.bytes without stranding.
+await Promise.all(Array.from({ length: 6 }, (_, i) => tile(0, `${30 + i}_0`)))
+const memAfterBurst = await memory()
+assert(memAfterBurst.tiles <= HOLD.bytes, `concurrent burst + incompressible tile drained to ${memAfterBurst.tiles} <= ${HOLD.bytes}`)
+console.log('Eight callers shared one failed request and one retry, retaining one copy of the tile; 12 tiles compressed under HOLD.bytes served zero duplicate fetches; concurrent burst drained cleanly')

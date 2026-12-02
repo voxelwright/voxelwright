@@ -469,9 +469,10 @@ const bytesHeld = new Map<string, HeldTile>()
 let heldTotal = 0, heldClock = 0
 let lastAdded: HeldTile | null = null
 let packingLoop: Promise<void> | null = null
-const deflateTile = (raw: ArrayBuffer): Promise<ArrayBuffer> =>
+let packDirty = false
+const deflateTile = async (raw: ArrayBuffer): Promise<ArrayBuffer> =>
   new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer()
-const inflateTile = (packed: ArrayBuffer): Promise<ArrayBuffer> =>
+const inflateTile = async (packed: ArrayBuffer): Promise<ArrayBuffer> =>
   new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer()
 const tileScore = (e: HeldTile) => e.used + Math.min(e.hits, 12) * 24
 function dropHeld(k: string, e: HeldTile) {
@@ -553,8 +554,24 @@ function trimHeld(keep: HeldTile) {
     }
   }
   tally.held = heldTotal
-  if (heldTotal > HOLD.bytes && !packingLoop) {
-    packingLoop = drainPack().finally(() => { packingLoop = null })
+  if (heldTotal > HOLD.bytes) {
+    packDirty = true
+    if (!packingLoop) {
+      let run: Promise<void> | null = null
+      run = (async () => {
+        // Yield once so `packingLoop = run` is visible before `finally` can run even on a synchronous exit.
+        await Promise.resolve()
+        try {
+          while (packDirty) {
+            packDirty = false
+            await drainPack()
+          }
+        } finally {
+          if (packingLoop === run) packingLoop = null
+        }
+      })()
+      packingLoop = run
+    }
   }
 }
 /** Street-lamp head positions `[x, y, z, ...]` (world cells) bucketed into 125 m spatial cells for O(9) lookup. */
@@ -841,7 +858,7 @@ export const silent = (worker: Worker | null): number => { const e = worker && s
 export async function memory(): Promise<{ page: number; workers: number[]; tiles: number }> {
   for (const s of sharing.values()) s.port.postMessage({ memory: true })
   await pause(150)
-  if (packingLoop) await packingLoop
+  while (packingLoop) await packingLoop
   return { page: opened.reduce((n, c) => n + c.memory.buffer.byteLength, 0), workers: [...sharing.values()].map((s) => s.memory.bytes), tiles: heldTotal }
 }
 
