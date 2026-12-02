@@ -510,7 +510,7 @@ export interface Billows {
   readonly clock: number
   /** Returns true when at least one billow blast or close-range flame tongue is active for `eye`. */
   hasWork(eye: readonly [number, number, number]): boolean
-  /** Render depth-tested solid billows and close-range 3D flame tongues into `(to.color, to.depth)`. */
+  /** Render close-range 3D flame tongues (opaque, first) and depth-tested see-through billows into `(to.color, to.depth)`. */
   draw(encoder: GPUCommandEncoder, to: Target, view: View, sun?: readonly number[], day?: number): void
   /** Clear all active blasts and flame sites. */
   clear(): void
@@ -958,19 +958,20 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat)
       pass.setScissorRect(0, 0, to.size[0], to.size[1])
       pass.setBindGroup(0, viewBind)
 
-      if (bCount > 0) {
-        pass.setPipeline(billowPipe)
-        pass.setVertexBuffer(0, icoVB)
-        pass.setVertexBuffer(1, billowInstBuf)
-        pass.setIndexBuffer(icoIB, 'uint16')
-        pass.drawIndexed(ico.indices.length, bCount)
-      }
+      // Opaque, depth-writing tongues first; then the see-through billows, which write no depth, blend over them.
       if (tCount > 0) {
         pass.setPipeline(tonguePipe)
         pass.setVertexBuffer(0, tubeVB)
         pass.setVertexBuffer(1, tongueInstBuf)
         pass.setIndexBuffer(tubeIB, 'uint16')
         pass.drawIndexed(tube.indices.length, tCount)
+      }
+      if (bCount > 0) {
+        pass.setPipeline(billowPipe)
+        pass.setVertexBuffer(0, icoVB)
+        pass.setVertexBuffer(1, billowInstBuf)
+        pass.setIndexBuffer(icoIB, 'uint16')
+        pass.drawIndexed(ico.indices.length, bCount)
       }
       pass.end()
     },
