@@ -14,6 +14,7 @@
 // parked car within a few steps of someone on foot is brought to life where it stands, so E gets in and drives it;
 // a car stopped beside someone (it waits for whoever stands in its lane) can be taken the same way.
 // Lengths are the world's finest cells (10 cm); time is seconds.
+import { VEHICLE_IMPACT_SPEED } from './vehicle-pedestrian.ts'
 import type { View } from './march.ts'
 import type { LocalLightSink } from './lights.ts'
 import type { Person } from './people.ts'
@@ -743,6 +744,7 @@ export function street(o: {
   feet: () => readonly [number, number, number] | null
   pieces: Pieces
   alive: Living
+  vehicleRagdolls?: boolean
   hud: Hud
   input: Input
   /** Faces made for a look's cells, for the page to keep beside the ones it makes itself (main.ts): a car brought to life finds its look's faces made. */
@@ -2233,6 +2235,9 @@ export function street(o: {
         if (!w) continue
         const hl = Math.max(th.size[0], th.size[2]) * 0.5, hw = Math.min(th.size[0], th.size[2]) * 0.5
         const spd = th.state?.speed ?? 0
+        // A moving player vehicle resolves actual contact in the mover. Static crowd obstacles
+        // would project the pedestrian clear of its bumper before the sweep can see them.
+        if (o.vehicleRagdolls && th === o.alive.riding && (th.controls ?? 'drive') === 'drive' && Math.abs(spd) >= VEHICLE_IMPACT_SPEED) continue
         addBoxObst(w.at[0], w.at[1] - th.size[1] * 0.5, w.at[2], w.front[0], w.front[2], hl, hw, w.front[0] * spd, w.front[2] * spd)
       }
       for (let ci = 0; ci < traffic.length; ci++) addCarObst(traffic[ci])
