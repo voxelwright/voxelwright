@@ -53,7 +53,7 @@ What does not bend: units, conservation of momentum through contacts, and a fixe
   drive torque calibrated to meet Chalmers rolling resistance (`ROLL_RESIST = 0.01`, `0.01·Fz`) and quadratic
   aerodynamic drag (`AERO_DRAG = 2.5e-5`, ~1.93 cells/s² at 100 km/h) at `top`, closed-throttle overrun engine braking
   (`ENGINE_BRAKE = 30.0` cells/s², ~0.31 g, scaled down for `heavy`, independent of `power`, and scaled by throttle
-  closure `1 − u_same` with `DEMAND_THROTTLE = 0.25` so wide-open throttle post-boost adds zero engine braking), and a
+  closure `1 − u_same` with `DEMAND_THROTTLE = 0.05` so wide-open throttle post-boost adds zero engine braking; a 0.25 knee braked part-throttle cruise, a moped 18% slow at go 0.2), and a
   normal-load standstill/hill-start hold (`HOLD_SPEED = 6.0`, `HOLD_RELEASE = 0.004`) fourth-order complementary to
   overrun so vehicles stop cleanly downhill, hold against bumper nudges, never roll back on light throttle, and release
   smoothly in the commanded direction. Wheel scratch buffers live on the stack (`MAX_FEET = 16`, zero heap allocations

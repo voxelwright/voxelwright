@@ -37,7 +37,7 @@ const HOLD_SPEED: f32 = 6.0;
 /// Throttle release scale for the standstill hold in the commanded direction (dimensionless).
 const HOLD_RELEASE: f32 = 0.004;
 /// Throttle knee for engine-braking overrun free-roll speed `top * u * (1 + k) / (u + k)` (dimensionless).
-const DEMAND_THROTTLE: f32 = 0.25;
+const DEMAND_THROTTLE: f32 = 0.05;
 /// Speed window (cells/s, 0.5 m/s) over which drive torque blends out while braking against opposing motion.
 const DRIVE_OPPOSE_BLEND: f32 = 5.0;
 /// Seconds a living thing lies quiet, told nothing, before it sleeps: it is then not stepped until something stirs it.
@@ -4033,6 +4033,25 @@ pub mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// Part throttle on the flat cruises as fast as it did before the throttle-demanded overrun speed existed: a
+    /// two-wheeler held at go 0.2, 0.35 or 0.5 settles within 8% of main's speed (moped, 14 s: 195, 238, 255
+    /// cells/s on main c5ea7b7f). With the knee `DEMAND_THROTTLE` at 0.25 engine braking acted on part throttle
+    /// below that and the moped cruised at 152, 199, 227 (#507 review).
+    #[test]
+    fn part_throttle_cruise_on_the_flat_is_not_braked_by_the_engine() {
+        for (go, main) in [(0.2f32, 195.0f32), (0.35, 238.0), (0.5, 255.0)] {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = fleet(&mut bodies, "moped", low);
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            run(&mut bodies, 14.0, id, [go, 0.0, 0.0]);
+            let v = the(&bodies, id).vel;
+            let speed = (v[0] * v[0] + v[2] * v[2]).sqrt();
+            eprintln!("moped flat cruise at go {go}: {speed:.1} cells/s (main {main})");
+            assert!(speed >= main * 0.92, "moped at go {go} cruises at {speed:.1} cells/s, under 92% of main's {main}");
         }
     }
 
