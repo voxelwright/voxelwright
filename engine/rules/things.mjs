@@ -141,6 +141,15 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
   /** The first seat of a thing that nobody is in, and whether there is one. */
   const free = (thing) => { const taken = new Set([...seats.values()].filter((s) => s.thing === thing).map((s) => s.n)); let n = 0; while (taken.has(n)) n++; return n }
   const room = (thing) => free(thing) < (alive.get(thing)?.controls.seats?.length ?? 1)
+  /** Whether another non-rule person (a page or agent seat) is already driving `thing`: pages have no passenger seat. */
+  const drivenByOther = (thing, by) => {
+    for (const [who, s] of seats) {
+      if (who === by || s.thing !== thing) continue
+      const p = folk.get(who)
+      if (p && !p.rule) return true
+    }
+    return false
+  }
   /** Who is on a thing, as a rule is told them. */
   const riders = (thing, rule) => [...seats].filter(([, s]) => s.thing === thing).map(([by]) => folk.get(by)).filter(Boolean).map((p) => idOf(p, rule))
   /** By thing: the rule that drives it and what it asked. */
@@ -416,7 +425,7 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
     rides(by, thing, on, now) {
       if (!on) { if (seats.get(by)?.thing === thing) { ride(by, null, undefined, now); changed() } return '' }
       if (!alive.has(thing)) return 'no living thing of that id is in the world'
-      if (seats.get(by)?.thing !== thing && !room(thing)) return 'there is no seat left on that'
+      if (seats.get(by)?.thing !== thing && (!room(thing) || drivenByOther(thing, by))) return 'there is no seat left on that'
       ride(by, thing, undefined, now)
       return ''
     },
