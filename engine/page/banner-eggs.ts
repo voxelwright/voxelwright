@@ -24,6 +24,7 @@ import type { Skies } from './weather.ts'
 
 export const PDOOM_YOUTUBE_ID = 'MnqLJpgq7jc'
 export const GOBLIN_YOUTUBE_ID = 'kBIXaa6efNY'
+export const GOBLIN_START_SEC = 41
 
 export const PDOOM_LOOK: Look = {
   hour: 21.8,
@@ -61,7 +62,7 @@ export interface BannerEggsHost {
   fov?(): number
   setFov?(deg: number): void
   overrideScale?(scale: number | null): void
-  playVideo(clipId: string, videoId: string, opts: { title: string; look: Look; egg?: string; keepBanner?: boolean; onError?: () => void }): void
+  playVideo(clipId: string, videoId: string, opts: { title: string; look: Look; egg?: string; keepBanner?: boolean; startAt?: number; onError?: () => void }): void
   dressSky(look: Look): void
   undressSky(): void
   startScreenPicture(pic: Picture, opts: { egg: string; look?: Look; durationSec: number }): void
@@ -756,6 +757,7 @@ export function createBannerEggs(host: BannerEggsHost) {
       title: 'Goblin mode',
       look: GOBLIN_LOOK,
       egg: 'goblin',
+      startAt: GOBLIN_START_SEC,
       onError: () => {
         timedSkyUntil = Math.max(timedSkyUntil, performance.now() + 8600)
       },
