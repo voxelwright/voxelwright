@@ -1,5 +1,5 @@
 // DoorSmash phone app (engine/page/delivery-ui.ts) in real headless Chromium, no GPU: the app is mounted on a
-// plain page with a fake delivery controller whose `emit()` runs the same listeners the game's notify does.
+// plain page with a real `createDeliveryEngine` controller so controller additions cannot rot the harness.
 //
 // 1. A typed chat reply survives updates (#384): same input element, value, focus, caret, and both scrollers.
 // 2. Drafts belong to their customer: switching threads neither leaks nor loses a draft; Send clears only it.
@@ -32,42 +32,56 @@ const HARNESS = `<!doctype html>
 <div data-panel="phone"></div>
 <script type="module">
   import { createDoorSmashApp } from '/page/delivery-ui.ts'
-  import { CargoBay } from '/page/delivery-cargo.ts'
-  import { defaultUpgrades, DELIVERY_VEHICLES } from '/page/delivery-vehicles.ts'
+  import { createDeliveryEngine } from '/page/delivery.ts'
 
   const listeners = new Set()
   const sent = []
-  const store = (name) => ({ id: 'st-' + name, name, address: '1 Test St', x: 0, z: 0 })
-  const order = (id, customerName, n) => ({
-    id, code: '#' + id, store: store('Golden Slice'), customerName, customerTrait: 'normal', restaurantTrait: 'normal',
-    dropoff: { address: '500 Columbus Ave', x: 10, z: 10 }, status: 'in_transit', isSupermarket: false, shoppingList: [],
-    deadlineAt: performance.now() + 600000, delayRemaining: 0, doubleParkedPickup: false, doubleParkedDropoff: false,
-    unreadChat: 0, chat: Array.from({ length: n }, (_, i) => ({ from: i % 2 ? 'driver' : 'customer', text: customerName + ' message ' + i + ' — where is my food?' })),
-  })
-  const offer = (id) => ({ ...order(id, 'Offer ' + id, 0), status: 'offered', basePay: 7.5, upfrontTip: 2, distanceM: 640, etaSeconds: 300,
-    itemSpecs: [{ kind: 'pizza', emoji: '🍕', name: 'Pizza', isLiquid: false, fragile: true }] })
-  const active = [order('a1', 'Avery', 24), order('b2', 'Blake', 3)]
-  const ctrl = {
-    profile: { cash: 120, stars: 4.8, ratingCount: 3, likes: 12, completed: 3, doubleParks: 1, eatenCount: 0, middleFingersSent: 0,
-      ownedVehicles: ['scooter'], activeVehicle: 'scooter', upgrades: Object.fromEntries(DELIVERY_VEHICLES.map((v) => [v.id, defaultUpgrades()])), recentReceipts: [] },
-    rank: 'Rookie Courier', onShift: true, shift: { active: true, focus: 'citywide', startedAt: performance.now(), earnings: 12, completed: 1 },
-    lastShiftSummary: null, lastReceipt: null,
-    offers: [offer('o1'), offer('o2')], activeOrders: active,
-    routeStops: [
-      { id: 's1', x: 0, z: 0, name: 'Pickup: Golden Slice', subtitle: '1 Test St', kind: 'pickup' },
-      { id: 's2', x: 9, z: 9, name: 'Deliver: Avery', subtitle: '500 Columbus Ave', kind: 'dropoff' },
-    ],
-    hangouts: [{ id: 'h1', name: 'Columbus Ave Courier Corner', neighborhood: 'North Beach', x: 0, z: 0, hotTip: 'Pizza surge on Columbus: double tips for 10 minutes.', surgeCategory: 'pizza', driverCount: 4, seed: 1 }],
-    cargo: new CargoBay('scooter', defaultUpgrades()),
-    subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
-    replyToOrder(id, text) { sent.push([id, text]); active.find((o) => o.id === id)?.chat.push({ from: 'driver', text }); return true },
-    sendMiddleFinger() { return true }, cancelOrder() {}, reorderStop() { return true }, acceptOffer() { return true }, declineOffer() {},
-    generateOffer() {}, endShift() { return null }, startShift() { return true }, enterStore() { return true },
-    moveCargoItem() { return true }, sealCargoItem() { return true }, rotateCargoItem() { return true }, eatCargoItem() { return true },
-    selectOrBuyVehicle() { return { ok: true, message: '' } }, buyUpgrade() { return { ok: true, message: '' } },
-    buyPaint() { return { ok: true, message: '' } }, buyLighting() { return { ok: true, message: '' } }, spawnActiveVehicle: async () => null,
-  }
   const notes = []
+  const real = createDeliveryEngine({
+    land: { ground_at: () => 10, feet_at: () => 10, top_at: () => 10, world_kind: () => 4 },
+    alive: { riding: null, struck: [], telemetry: null, where: () => null },
+    hud: { notice(msg) { notes.push(msg) }, panel() { return document.createElement('div') }, cue() { return { remove() {} } } },
+    pieces: { add() { return { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, destroy() {} } } },
+    phone: { setStatusChip() {}, notify(n) { notes.push(n) }, dismissNotification() {} },
+    interiors: { active: false, currentPlace: null, setTask() {}, enter() {} },
+    map: () => null,
+    street: () => null,
+    places: () => null,
+    player: () => ({ x: 51920, y: 1, z: 66090, yaw: 0, driving: false, onFoot: true }),
+    engaged: () => true,
+    sound: () => null,
+    hour: () => 12,
+  })
+  real.startShift()
+  for (let i = 0; i < 2; i++) {
+    const off = real.offers[0] ?? real.generateOffer({ pizza: true })
+    real.acceptOffer(off.id)
+  }
+  while (real.offers.length < 2) real.generateOffer({ pizza: true })
+
+  const [averyOrder, blakeOrder] = real.activeOrders
+  averyOrder.customerName = 'Avery'
+  averyOrder.chat.length = 0
+  for (let i = 0; i < 24; i++) {
+    averyOrder.chat.push({ id: 'm-a-' + i, from: i % 2 ? 'driver' : 'customer', text: 'Avery message ' + i + ' — where is my food?', atMs: i * 1000 })
+  }
+  blakeOrder.customerName = 'Blake'
+  blakeOrder.chat.length = 0
+  for (let i = 0; i < 3; i++) {
+    blakeOrder.chat.push({ id: 'm-b-' + i, from: i % 2 ? 'driver' : 'customer', text: 'Blake message ' + i + ' — where is my food?', atMs: i * 1000 })
+  }
+
+  // Inherit the full real DeliveryController so new methods/getters (e.g. orderRemainingSeconds) cannot rot out of the harness.
+  const ctrl = Object.create(real)
+  ctrl.subscribe = (fn) => {
+    listeners.add(fn)
+    const unsub = real.subscribe(fn)
+    return () => { listeners.delete(fn); unsub() }
+  }
+  ctrl.replyToOrder = (id, text) => {
+    sent.push([id, text])
+    return real.replyToOrder(id, text)
+  }
   const ctx = { close() {}, goHome() {}, openApp() {}, notify(n) { notes.push(n) }, sfx() {}, setBadge() {}, setStatusChip() {}, driving: false }
   const panel = document.querySelector('[data-panel="phone"]')
   createDoorSmashApp(ctrl).mount(panel, ctx)
@@ -169,8 +183,8 @@ try {
     await page.click('.ds-chat-input')
     await page.keyboard.type('Two minutes')
     await page.keyboard.press('Enter')
-    const sentB = await page.evaluate(() => ({ sent: window.__sent.slice(-1)[0], value: document.querySelector('.ds-chat-input')?.value }))
-    check(sentB.sent?.[0] === 'b2' && sentB.sent?.[1] === 'Two minutes' && sentB.value === '', `Send goes to Blake and clears his draft (${JSON.stringify(sentB)})`)
+    const sentB = await page.evaluate(() => ({ sent: window.__sent.slice(-1)[0], blakeId: window.__ctrl.activeOrders[1]?.id, value: document.querySelector('.ds-chat-input')?.value }))
+    check(sentB.sent?.[0] === sentB.blakeId && sentB.sent?.[1] === 'Two minutes' && sentB.value === '', `Send goes to Blake and clears his draft (${JSON.stringify(sentB)})`)
     await page.click('.ds-btns .ds-btn:has-text("Avery")')
     const avery = await page.evaluate(() => document.querySelector('.ds-chat-input')?.value)
     check(avery === 'Running late,X sorry', `Avery's draft is still there ("${avery}")`)
@@ -225,10 +239,10 @@ try {
     await tab(page, 'route')
     const hang = await page.evaluate(() => {
       const card = [...document.querySelectorAll('.ds-card')].find((c) => c.textContent.includes('Hangout'))
-      return { keys: [...card.querySelectorAll('button')].map((b) => b.textContent.trim()), text: card.textContent }
+      return { keys: [...card.querySelectorAll('button')].map((b) => b.textContent.trim()), text: card.textContent, expectedTip: window.__ctrl.hangouts[0].hotTip }
     })
     check(!hang.keys.includes('GPS'), `no hangout key claims to route when it cannot (${JSON.stringify(hang.keys)})`)
-    check(hang.text.includes('Pizza surge on Columbus'), 'the hangout tip is shown in its row')
+    check(hang.text.includes(hang.expectedTip), 'the hangout tip is shown in its row')
     await page.context().close()
   }
   check(errors.length === 0, `no page errors (${errors.join('; ')})`)

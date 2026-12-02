@@ -13,3 +13,20 @@ export const wasmView = <T extends ArrayBufferView>(
   ptr: number,
   length: number,
 ): T => new Ctor(memory.buffer, ptr >>> 0, length)
+
+export interface CoreEditSink {
+  readonly memory: WebAssembly.Memory
+  edits_room(words: number): number
+  world_edit(after: number): void
+}
+
+/**
+ * Copies packed edit words into `core`'s edit buffer and applies them.
+ * Calls `edits_room` before reading `core.memory.buffer` (via `wasmView`) so WASM memory growth
+ * cannot leave a detached `ArrayBuffer` behind (#129, #515).
+ */
+export function writeCoreEdits(core: CoreEditSink, words: Int32Array, after = -1): void {
+  const room = core.edits_room(words.length)
+  wasmView(Int32Array, core.memory, room, words.length).set(words)
+  core.world_edit(after)
+}
