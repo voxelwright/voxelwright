@@ -14,8 +14,8 @@ const CARRIED_MOST = 4096
 /** Floats per particle in the unified 64-byte GPU storage buffer. */
 const STRIDE_FLOATS = 16
 const STRIDE_BYTES = STRIDE_FLOATS * 4
-/** Compute uniform buffer size in bytes (72 words = 288 bytes). */
-const PARAMS_BYTES = 288
+/** Compute uniform buffer size in bytes (76 words = 304 bytes). */
+const PARAMS_BYTES = 304
 /** Indirect draw argument struct size in bytes (`[vertexCount, instanceCount, firstVertex, firstInstance]`). */
 const DRAW_INDIRECT_BYTES = 16
 /** Local heightfield grid sampled for GPU floor bounce fallback (16 x 16 = 256 samples). */
@@ -126,6 +126,8 @@ struct Params {
   viewProj: mat4x4f,
   invViewProj: mat4x4f,
   planes: array<vec4f, 6>,
+  depthSize: vec2f, // the picture's active size in the depth texture (dynamic resolution draws in its top-left corner)
+  pad2: vec2f,
 }
 
 struct DrawIndirectArgs {
@@ -225,10 +227,11 @@ fn cs_step_crumbs(
             if (clip.w > 0.5) {
               let ndc = clip.xyz / clip.w;
               if (abs(ndc.x) <= 0.995 && abs(ndc.y) <= 0.995 && ndc.z > 0.0 && ndc.z < 0.999) {
-                let dims = textureDimensions(depthTex);
-                let fdims = vec2f(dims);
+                // The picture is the active size, not the whole allocation (to.depth is kept at the tier's largest).
+                let alloc = vec2f(textureDimensions(depthTex));
+                let fdims = select(alloc, min(params.depthSize, alloc), all(params.depthSize > vec2f(0.0)));
                 let uv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-                let maxPx = vec2i(dims) - vec2i(1, 1);
+                let maxPx = vec2i(fdims) - vec2i(1, 1);
                 let px = clamp(vec2i(uv * fdims), vec2i(0, 0), maxPx);
                 let dC = textureLoad(depthTex, px, 0);
                 if (dC > 0.0001 && dC < 0.9995 && ndc.z > dC) {
@@ -456,7 +459,8 @@ export interface Crumbs {
   /** Throws bright incandescent sparks (metallic parry sparks, ricochet sparks, molten plasma droplets) with GPU depth-bounce physics (#166). */
   spark(at: readonly [number, number, number], count?: number, options?: SparkOptions): void
   /**
-   * Binds (or clears) a scene depth texture for GPU screen-space collision bounce.
+   * Binds (or clears) a scene depth texture for GPU screen-space collision bounce. The picture is read from its
+   * top-left `to.size` (the size `prepare`/`draw` is given), so a texture allocated larger for dynamic resolution works.
    * When `viewProj` / `invViewProj` are omitted, they are built automatically from the frame's `View`.
    */
   setDepthSource(
@@ -1083,6 +1087,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
           anchorCam.up = view.up
           anchorCam.tanHalf = view.tanHalf
           writeFrustumPlanesFromCamera(paramsF32, 48, anchorCam, aspect, NEAR, FAR)
+          paramsF32[72] = to.size[0]; paramsF32[73] = to.size[1]
 
           device.queue.writeBuffer(computeUniforms, 0, paramsRaw)
           pendingDt = 0
