@@ -41,8 +41,16 @@ export function door({ answer, send, voiced = () => {} }) {
     for (const a of asks) out.set(a.n, { key: voice.key, since: now })
     send(res, 200, JSON.stringify({ asks }), 'application/json')
   }
-  // A voice that has gone quiet with asks in its hands: their rules are told now, not when the world gives up on them.
-  const watch = setInterval(() => { say(); if (!live()) for (const n of [...out.keys()]) { out.delete(n); answer({ n, failed: 'the voice that was answering has gone' }) } }, 2000).unref()
+  // A voice that has gone quiet with asks in its hands or waiting at the door: their rules are told now, not when the world gives up on them.
+  const watch = setInterval(() => {
+    const lost = !!(voice && !live())
+    say()
+    if (!live()) {
+      if (lost) voice = null
+      for (const n of [...out.keys()]) { out.delete(n); answer({ n, failed: 'the voice that was answering has gone' }) }
+      if (lost) for (const a of waiting.splice(0)) answer({ n: a.n, failed: 'the voice that was answering has gone' })
+    }
+  }, 2000).unref()
   return {
     /** An ask from the world's process. */
     think(m) {
@@ -69,12 +77,13 @@ export function door({ answer, send, voiced = () => {} }) {
     },
     /** A helper answers: only the one that was handed the ask may. */
     mind(b, res) {
-      // A helper that is closing says so: what it held fails now, and the next to come voices the world at once.
+      // A helper that is closing says so: what it held and what waited for it fail now, and the next to come voices the world at once.
       if (b && b.leave === true && voice?.key === b.voice) {
         if (voice.held) { clearTimeout(voice.held.timer); send(voice.held.res, 200, '{"asks":[]}', 'application/json') }
         voice = null
         say()
         for (const n of [...out.keys()]) { out.delete(n); answer({ n, failed: 'the voice that was answering has gone' }) }
+        for (const a of waiting.splice(0)) answer({ n: a.n, failed: 'the voice that was answering has gone' })
         return send(res, 202, '{}', 'application/json')
       }
       if (!b || typeof b !== 'object' || !KEY.test(String(b.voice)) || !Number.isInteger(b.n)) return send(res, 400, 'an answer is {voice, n, say, notes}, {voice, n, say, more: true} or {voice, n, failed}')

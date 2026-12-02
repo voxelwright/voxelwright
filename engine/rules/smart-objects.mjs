@@ -250,12 +250,15 @@ export function createSmartObjectRegistry({
     if (!slot || actorId == null) return
     const aid = String(actorId)
     let list = actorMru.get(aid)
-    if (!list) { list = []; actorMru.set(aid, list) }
+    if (list) actorMru.delete(aid)
+    else list = []
+    actorMru.set(aid, list)
     // Move existing entry to front or insert new at index 0.
     const idx = list.findIndex((e) => e.slotId === slotId)
     if (idx >= 0) list.splice(idx, 1)
     list.unshift({ objectId: slot.objectId, slotId, at: now })
     if (list.length > mruSize) list.length = mruSize
+    while (actorMru.size > 1024) actorMru.delete(actorMru.keys().next().value)
   }
 
   /** Compute MRU penalty in [0, mruPenalty] for an actor revisiting a slot/object. */
@@ -296,11 +299,16 @@ export function createSmartObjectRegistry({
     return expired
   }
 
-  /** Sweep all expired reservation leases across the registry. */
+  /** Sweep all expired reservation leases and stale MRU records across the registry. */
   function sweepExpired(now) {
     let total = 0
     for (const slotId of [...claims.keys()]) {
       total += pruneSlotClaims(slotId, now)
+    }
+    for (const [aid, list] of actorMru) {
+      const kept = list.filter((e) => now - e.at < mruWindowMs)
+      if (!kept.length) actorMru.delete(aid)
+      else if (kept.length !== list.length) actorMru.set(aid, kept)
     }
     return total
   }
