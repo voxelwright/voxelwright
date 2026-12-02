@@ -1772,31 +1772,43 @@ async function main() {
         // contrast and intersection traffic stays readable while distant skyscrapers dissolve into mist.
         const nearDist = fogLvl > 0.05 ? 190 : 110
         const wNoise = fogLvl > 0.05 ? 0.65 : (march.rain > 0.05 ? 0.52 : 0.32)
-        // froxel-fog.ts multiplies ambientSky/ambientGround by INV_4PI (1 / 12.566), so scale by 4*PI
-        // for cool coastal Karl-the-Fog mist while keeping night fog moody & dark navy.
+        // froxel-fog.ts multiplies ambientSky/ambientGround by INV_4PI (1 / 12.566), so keep both day
+        // and night ambient in the same 4*PI-scaled units and blend smoothly across dawn/dusk (#407).
         const FOUR_PI = 12.5663706
+        const fogDayT = Math.max(0, Math.min(1, march.day / 0.12))
+        const fogDayBlend = fogDayT * fogDayT * (3 - 2 * fogDayT)
         const sunVis = Math.max(0, (1.0 - fogLvl * 0.85) * (1.0 - march.rain * 0.55) * (1.0 - march.cloud * 0.35))
         const sunAniso = 0.65 * (1.0 - fogLvl) + 0.25 * fogLvl
         const sunMul = march.day * (1.0 - fogLvl * 0.65) * (1.0 - march.rain * 0.45) * (1.0 - march.cloud * 0.30)
         const lowMix = shown.low * (1.0 - fogLvl * 0.85)
-        const fSunCol: [number, number, number] = march.day > 0.03
-          ? [
-              ((3.4 + 1.4 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.84 * fogLvl) * sunMul,
-              ((3.4 - 0.3 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.88 * fogLvl) * sunMul,
-              ((3.4 - 1.1 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.95 * fogLvl) * sunMul,
-            ]
-          : [0.055 * march.moon.light, 0.075 * march.moon.light, 0.13 * march.moon.light]
+        const daySunR = ((3.4 + 1.4 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.84 * fogLvl) * sunMul
+        const daySunG = ((3.4 - 0.3 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.88 * fogLvl) * sunMul
+        const daySunB = ((3.4 - 1.1 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.95 * fogLvl) * sunMul
+        const nightSunR = 0.055 * march.moon.light
+        const nightSunG = 0.075 * march.moon.light
+        const nightSunB = 0.13 * march.moon.light
+        const fSunCol: [number, number, number] = [
+          nightSunR + (daySunR - nightSunR) * fogDayBlend,
+          nightSunG + (daySunG - nightSunG) * fogDayBlend,
+          nightSunB + (daySunB - nightSunB) * fogDayBlend,
+        ]
         const dayLit = 0.16 + 0.84 * march.day
         const rainDim = 1.0 - 0.24 * march.rain
         const coolSkyR = (0.66 * (1.0 - fogLvl) + 0.84 * fogLvl) * dayLit * rainDim * FOUR_PI
         const coolSkyG = (0.72 * (1.0 - fogLvl) + 0.88 * fogLvl) * dayLit * rainDim * FOUR_PI
         const coolSkyB = (0.80 * (1.0 - fogLvl) + 0.95 * fogLvl) * dayLit * rainDim * FOUR_PI
-        const fAmbSky: [number, number, number] = march.day > 0.03
-          ? [coolSkyR, coolSkyG, coolSkyB]
-          : [0.09, 0.12, 0.21]
-        const fAmbGnd: [number, number, number] = march.day > 0.03
-          ? [coolSkyR * 0.78, coolSkyG * 0.79, coolSkyB * 0.81]
-          : [0.08, 0.09, 0.13]
+        const nightSkyR = 0.09 * FOUR_PI, nightSkyG = 0.12 * FOUR_PI, nightSkyB = 0.21 * FOUR_PI
+        const nightGndR = 0.08 * FOUR_PI, nightGndG = 0.09 * FOUR_PI, nightGndB = 0.13 * FOUR_PI
+        const fAmbSky: [number, number, number] = [
+          nightSkyR + (coolSkyR - nightSkyR) * fogDayBlend,
+          nightSkyG + (coolSkyG - nightSkyG) * fogDayBlend,
+          nightSkyB + (coolSkyB - nightSkyB) * fogDayBlend,
+        ]
+        const fAmbGnd: [number, number, number] = [
+          nightGndR + (coolSkyR * 0.78 - nightGndR) * fogDayBlend,
+          nightGndG + (coolSkyG * 0.79 - nightGndG) * fogDayBlend,
+          nightGndB + (coolSkyB * 0.81 - nightGndB) * fogDayBlend,
+        ]
         const fogSkyWeight = Math.min(1, Math.max(0, fogLvl * 1.15 + march.rain * 0.65 + cloudMist * 0.45))
         froxelFog.update(encoder, {
           view: v,
