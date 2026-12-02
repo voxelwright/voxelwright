@@ -522,7 +522,7 @@ struct Instance {
     tree: Vec<u32>,
     /// Edits for the next calls, as `read_edits` reads them.
     edits: Vec<i32>,
-    out: [i32; 4],
+    out: [i32; 6],
     /// What `merge_rows` made, as `read_edits` reads it.
     merged: Vec<i32>,
     /// What has come loose and moves, in the one instance that is asked to move it.
@@ -562,7 +562,7 @@ struct Instance {
 }
 
 thread_local! {
-    static INSTANCE: RefCell<Instance> = RefCell::new(Instance { scratch: Scratch::new(), tree: Vec::new(), edits: Vec::new(), out: [0; 4], merged: Vec::new(), bodies: None, finer: Vec::new(), finer_of: None, fine_buf: fine::FineBuf::new(), bake_buf: bake::BakeBuf::new(), sports: None, nav: nav::NavWorld::new(), keep_limit: None, budget: None, rubble_heights: Vec::new(), rubble_cols: Vec::new(), solid_box: Vec::new(), out_pending: false, run_buf: Vec::new(), box_buf: Vec::new(), last_focus_xz: None, last_pruned_edits_len: 0, last_pruned_focus_xz: None });
+    static INSTANCE: RefCell<Instance> = RefCell::new(Instance { scratch: Scratch::new(), tree: Vec::new(), edits: Vec::new(), out: [0; 6], merged: Vec::new(), bodies: None, finer: Vec::new(), finer_of: None, fine_buf: fine::FineBuf::new(), bake_buf: bake::BakeBuf::new(), sports: None, nav: nav::NavWorld::new(), keep_limit: None, budget: None, rubble_heights: Vec::new(), rubble_cols: Vec::new(), solid_box: Vec::new(), out_pending: false, run_buf: Vec::new(), box_buf: Vec::new(), last_focus_xz: None, last_pruned_edits_len: 0, last_pruned_focus_xz: None });
 }
 
 /// Phone-tier `Ground::edits` heap payload caps (#544): keeps `wasmPage` and `wasmMover` bounded during multi-km
@@ -1114,6 +1114,16 @@ pub extern "C" fn hero_owns(sort: u32, u: f32, w: f32) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn hero_owns_tree(sort: u32, u: f32, w: f32) -> i32 {
     (sort == heroes::CONSERVATORY && heroes::valley_palm_return(u, w)) as i32
+}
+
+/// Generated-town shop nearest the requested column, or null in the Bay or outside a town block.
+#[unsafe(no_mangle)]
+pub extern "C" fn town_shop_front(x: i32, z: i32, shop: u32) -> *const i32 {
+    if bay::on() || shop >= 5 || x.unsigned_abs() > 10_000_000 || z.unsigned_abs() > 10_000_000 {
+        return std::ptr::null();
+    }
+    let Some(front) = city::shop_front(x, z, shop) else { return std::ptr::null() };
+    INSTANCE.with_borrow_mut(|i| { i.out = front; i.out.as_ptr() })
 }
 
 /// How high the ground is at a column of the finest cells.

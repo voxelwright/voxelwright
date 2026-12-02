@@ -47,6 +47,8 @@ export interface StorePlaceMeta {
   nz?: number
   widthM?: number
   heightM?: number
+  /** Survey from the generated house rule, in cells vertically and metres horizontally. */
+  lot?: { floorYCells: number; depthM: number }
   address?: string
   style?: SignStyle
 }
@@ -140,7 +142,7 @@ export interface InteriorSystem {
   /** Grounded street-level exterior camera aligned with the storefront windows so the outside view never floats at 420 m. */
   exteriorView(roomView: View, fine?: number): View | null
   /** Synthesizes or retrieves a 1:1 override blueprint for any store/restaurant without entering it. */
-  blueprintFor(place: StorePlaceMeta): InteriorBlueprint
+  blueprintFor(place: StorePlaceMeta, driverQueueCount?: number): InteriorBlueprint
   /** Registers a custom 1:1 interior blueprint (by place id, brand id, or lowercased name). */
   registerOverride(key: string, blueprint: InteriorBlueprint): void
   listOverrides(): string[]

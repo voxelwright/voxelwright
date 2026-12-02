@@ -221,6 +221,7 @@ export interface DeliveryLand {
 
 export interface DeliveryEngineOptions {
   land: DeliveryLand
+  townFront?: (x: number, z: number, shop: number) => Pick<StorePlaceMeta, 'x' | 'z' | 'nx' | 'nz' | 'widthM' | 'lot'> | null
   alive: Living
   hud: Hud
   pieces: Pieces
@@ -929,13 +930,21 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
 
   // A synthetic store sits where the player was when it was made, so its id carries its spot: two pickups from "the
   // same" synthetic chain in different places are different doors (#583).
+  const townStores = new Map<string, StorePlaceMeta>()
   const fallbackStoresNear = (px: number, pz: number): StorePlaceMeta[] => [
     { id: 'syn-pizza', name: 'Tony\'s North Beach Slice', category: 'pizza', brandId: 'dominos', x: px + 65, z: pz - 55, widthM: 9.5, heightM: 9, address: '1540 Stockton St' },
     { id: 'syn-market', name: 'Whole Moods Market', category: 'supermarket', brandId: 'whole-foods', x: px - 85, z: pz - 40, widthM: 15, heightM: 12, address: '2001 Market St' },
     { id: 'syn-ramen', name: 'Fog City Ramen House', category: 'restaurant', brandId: null, x: px + 45, z: pz + 85, widthM: 8.5, heightM: 10, address: '712 Columbus Ave' },
     { id: 'syn-burger', name: 'In-N-About Burger', category: 'burger', brandId: 'in-n-out', x: px - 60, z: pz + 95, widthM: 10.5, heightM: 8, address: '333 Jefferson St' },
     { id: 'syn-coffee', name: 'Starbuxx Coffee', category: 'coffee', brandId: 'starbucks', x: px + 95, z: pz + 20, widthM: 7.5, heightM: 9, address: '555 California St' },
-  ].map((s) => ({ ...s, id: `${s.id}:${s.x.toFixed(1)},${s.z.toFixed(1)}` }))
+  ].map((s, shop) => {
+    // In open country the nearest downtown branch is still a real address.
+    const front = opts.townFront?.(s.x, s.z, shop) ?? opts.townFront?.(0, 400, shop)
+    const place = { ...s, ...front }
+    place.id = `${s.id}:${place.x.toFixed(1)},${place.z.toFixed(1)}`
+    if (front) townStores.set(place.id, place)
+    return place
+  })
 
   /** The pickup order this store serves: the same door exactly, so a neighbour never takes another store's order (#583). */
   const orderForStore = (place: StorePlaceMeta): DeliveryOrder | undefined => activeOrders.find((o) =>
