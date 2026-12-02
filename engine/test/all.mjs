@@ -148,6 +148,7 @@ let checks = [
   ['worker-recovery', 'node', ['test/worker-recovery.mjs'], false],
   ['frame-worker-page', 'node', ['test/frame-worker-page.mjs'], true],
   ['phone-budget-node', 'node', ['test/phone-budget-node.mjs'], false],
+  ['pool-and-reach-bounds', 'node', ['test/pool-and-reach-bounds.mjs'], false],
   ['phone-edits-persist', 'node', ['test/phone-edits-persist.mjs'], true],
   ['iphone-perf-fixes', 'node', ['test/iphone-perf-fixes.mjs'], false],
   ['hitch-fixes-node', 'node', ['test/hitch-fixes-node.mjs'], false],
@@ -245,6 +246,7 @@ let checks = [
   ['blast-core', 'node', ['test/blast-core.mjs'], true],
   ['grass-sun-shadow', 'node', ['test/grass-sun-shadow.mjs'], true],
   ['anchor-patterns', 'node', ['test/anchor-patterns.mjs'], true],
+  ['fine-view-eye', 'node', ['test/fine-view-eye.mjs'], true],
 ]
 const only = parseOnly(checks.map((c) => c[0]), has('only'), arg('only', null))
 if (only) checks = checks.filter((c) => only.includes(c[0]))
