@@ -5,11 +5,64 @@ import { spawn, spawnSync } from 'node:child_process'
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
-import { chromium, webkit } from 'playwright'
+
+let playwrightMod = null
+/** Loads Playwright only when a browser is actually launched, so `--list` and pure-Node checks work without it. */
+export async function loadPlaywright() {
+  if (playwrightMod) return playwrightMod
+  try {
+    playwrightMod = await import('playwright')
+    return playwrightMod
+  } catch (err) {
+    if (err?.code === 'ERR_MODULE_NOT_FOUND') {
+      throw new Error('Playwright is not installed in engine/. Run: npm ci --prefix engine')
+    }
+    throw err
+  }
+}
 
 export const here = new URL('..', import.meta.url).pathname
-export const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
-export const has = (name) => process.argv.includes(`--${name}`)
+export const arg = (name, fallback) => {
+  const flag = `--${name}`, eq = `${flag}=`
+  for (let i = 2; i < process.argv.length; i++) {
+    const a = process.argv[i]
+    if (a.startsWith(eq)) return a.slice(eq.length)
+    if (a === flag) {
+      const next = process.argv[i + 1]
+      return next === undefined || next.startsWith('--') ? fallback : next
+    }
+  }
+  return fallback
+}
+export const has = (name) => process.argv.some((a, i) => i >= 2 && (a === `--${name}` || a.startsWith(`--${name}=`)))
+/**
+ * Parses and validates `--only a,b` / `--only=a,b` against `known` check names.
+ * Returns null when `--only` was not passed, or the validated array of names.
+ * Exits 2 with an actionable message on empty `--only` or unknown names.
+ */
+export function parseOnly(known, present = has('only'), raw = arg('only', null)) {
+  if (!present) return null
+  const names = typeof raw === 'string' ? raw.split(',').map((s) => s.trim()).filter(Boolean) : []
+  if (!names.length) {
+    console.error('--only requires a comma-separated list of check names (e.g. --only types,whole). Run --list to see valid names.')
+    process.exit(2)
+  }
+  const knownSet = new Set(known)
+  const unknown = names.filter((n) => !knownSet.has(n))
+  if (unknown.length) {
+    console.error(`unknown check${unknown.length > 1 ? 's' : ''}: ${unknown.join(', ')}. Run --list to see valid names.`)
+    process.exit(2)
+  }
+  return names
+}
+/**
+ * Kills a spawned process and any descendants it created (needed when a check times out so Chrome/servers do not linger).
+ */
+export function killProcessTree(child, sig = 'SIGTERM') {
+  if (!child?.pid) return
+  try { process.kill(-child.pid, sig) } catch { /* not a group leader or already gone */ }
+  try { process.kill(child.pid, sig) } catch { /* already gone */ }
+}
 // Ephemeral Playwright profiles live in `/tmp` and are deleted on browser close, so writing Chromium's GPU shader
 // persistent cache to disk gives zero reuse while exposing Linux/SteamOS tmpfs `usrquota` (`EDQUOT` -> SQLite
 // `SQLITE_IOERR_WRITE` -> `gpu_persistent_cache.cc` `ImmediateCrash` SIGTRAP killing the GPU process, #255).
@@ -27,7 +80,10 @@ export const CHROME = {
 export const REALM_CHROME = CHROME
 
 /** The browsers a check may draw with, by name. Take a turn first (`turn`, `quiet`). */
-export const browsers = { chrome: () => chromium.launch(CHROME), webkit: () => webkit.launch({ headless: CHROME.headless }) }
+export const browsers = {
+  chrome: async () => (await loadPlaywright()).chromium.launch(CHROME),
+  webkit: async () => (await loadPlaywright()).webkit.launch({ headless: CHROME.headless }),
+}
 
 // One GPU, and every thread's checks draw on it. Whatever opens a browser to draw takes a turn first: one of a few
 // places, for this whole machine, held as a renewable lease until the process ends. Without it four lanes' checks at
@@ -514,6 +570,7 @@ export async function timed({ check, measure, passes, say, first, firstAlone = f
 /** A browser to draw with: the one a run of all the checks shares, or one of its own. Either way after a turn. */
 export async function chrome(opts) {
   await turn(opts)
+  const { chromium } = await loadPlaywright()
   const shared = process.env.ENGINE_KIT ? JSON.parse(process.env.ENGINE_KIT) : null
   return shared ? chromium.connect(shared.ws) : chromium.launch(CHROME)
 }

@@ -69,14 +69,24 @@ case "${1:-}" in
 esac
 
 check_disk() {
-  # df -k: 1024-byte blocks; columns 2 size, 4 available.
-  read -r size avail < <(df -k /System/Volumes/Data | awk 'NR==2 {print $2, $4}')
+  local target="/System/Volumes/Data"
+  if [[ ! -d $target ]]; then
+    target="$WORKTREES"
+    [[ -d $target ]] || target="$HOME"
+  fi
+  # df -Pk: POSIX 1024-byte blocks (single line per mount on macOS and Linux); columns 2 size, 4 available.
+  local size="" avail=""
+  read -r size avail < <(df -Pk "$target" | awk 'NR==2 {print $2, $4}')
+  if [[ -z $size || -z $avail || $size -le 0 ]]; then
+    log "disk check failed for $target"
+    return 1
+  fi
   local pct=$((avail * 100 / size)) gib=$((avail / 1024 / 1024))
   if ((gib < MIN_FREE_GIB)); then
-    log "disk alarm: ${gib} GiB free (${pct}%) on /System/Volumes/Data"
-    ((DRY)) || osascript -e "display notification \"${gib} GiB free (${pct}%)\" with title \"Village: disk low\"" 2>/dev/null
+    log "disk alarm: ${gib} GiB free (${pct}%) on $target"
+    ((DRY)) || (( ! DARWIN )) || osascript -e "display notification \"${gib} GiB free (${pct}%)\" with title \"Village: disk low\"" 2>/dev/null
   else
-    echo "disk ok: ${gib} GiB free (${pct}%)"
+    echo "disk ok: ${gib} GiB free (${pct}%) on $target"
   fi
 }
 
@@ -96,7 +106,15 @@ OPEN="" REF=""
 trap 'rm -f "$OPEN" "$REF"' EXIT
 OPEN=$(mktemp) && REF=$(mktemp) || { log "cannot create temporary files"; exit 1; }
 # Every path any running process has open or uses as its working directory.
-lsof -n -P -w -Fn 2>/dev/null | fold_case | LC_ALL=C sed -n "s|^n\($ROOT/[^/]*\).*|\1|p" | sort -u >"$OPEN"
+if command -v lsof >/dev/null 2>&1; then
+  lsof -n -P -w -Fn 2>/dev/null | fold_case | LC_ALL=C sed -n "s|^n\($ROOT/[^/]*\).*|\1|p" | sort -u >"$OPEN"
+elif [[ -d /proc ]]; then
+  find /proc -maxdepth 3 \( -path '/proc/[0-9]*/cwd' -o -path '/proc/[0-9]*/fd/*' \) -exec readlink {} + 2>/dev/null |
+    fold_case | LC_ALL=C sed -n "s|^\($ROOT/[^/]*\).*|\1|p" | sort -u >"$OPEN"
+else
+  log "neither lsof nor /proc is available; refusing to remove worktrees"
+  exit 1
+fi
 
 touched_since() { # $1 worktree, $2 seconds; true if a file outside the junk dirs changed that
   # recently, and also if that cannot be checked, so that the worktree is kept.
@@ -110,7 +128,8 @@ touched_since() { # $1 worktree, $2 seconds; true if a file outside the junk dir
 }
 
 removed=0 kept=0
-while read -r wt branch locked; do
+while IFS=$'\x1f' read -r wt branch locked; do
+  [[ -n $wt ]] || continue
   name=$(basename "$wt")
   [[ $name == feature-450-* ]] && { kept=$((kept + 1)); continue; }
   [[ $locked == locked ]] && { echo "keep $name: locked"; kept=$((kept + 1)); continue; }
@@ -155,8 +174,8 @@ done < <(git -C "$REPO" worktree list --porcelain | LC_ALL=C awk -v root="$ROOT/
   /^worktree / { wt = substr($0, 10); br = ""; lk = "" }
   /^branch /   { br = substr($0, 8); sub("^refs/heads/", "", br) }
   /^locked/    { lk = "locked" }
-  /^$/         { if (under_root()) print wt "\t" br "\t" lk }
-  END          { if (under_root()) print wt "\t" br "\t" lk }' | sort -u | tr '\t' ' ')
+  /^$/         { if (under_root()) print wt "\x1f" br "\x1f" lk }
+  END          { if (under_root()) print wt "\x1f" br "\x1f" lk }' | sort -u)
 
 if ((DRY)); then
   echo "dry run: would remove $removed, keep $kept"

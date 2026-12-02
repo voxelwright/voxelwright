@@ -28,7 +28,7 @@ The first view looks across the city from Ina Coolbrith Park. Click the **EXPLOR
 ## What to try
 
 - Walk with WASD and look with the mouse. B switches between walking and flying.
-- Stand beside a car and press E to get in and drive. Press N to cycle FM stations or R to choose music. On a phone, tap Radio in the driving controls or realm settings.
+- Stand beside a car and press E to get in and drive. Listen to the radio on the landing view, on foot, or behind the wheel: press N to cycle FM stations, Shift+N (or R while driving) to open the Radio picker, or tap the Radio button (and it resumes your last station where you stopped).
 - Press M for the map. Click a place on it to get a route.
 - Open the realm settings to change the hour, the weather and the graphics.
 

@@ -254,7 +254,7 @@ const measure = (page, safe) => page.evaluate((safe) => {
     }
     return box
   }
-  const controls = [...document.querySelectorAll('#realm .cue.on, #realm .act :is(.use, .up, .down, .walks, .toolkey), #realm .held, #realm .tools, #realm .fold, #realm .sky, #realm .egg-line, #realm .lobbies, #first .credits, #first .corner a, #realm .wheel.had .slot, [data-panel="wand-take"] button, [data-panel="living"] button, [data-panel="living"] .vx-recess, [data-panel="drive-hud"], [data-panel="radio-yt"], [data-panel="phone"].open .ph-chassis, [data-panel="phone-trigger"] .ph-trig, #card, #where, #minimap, #ask-row')].filter((el) => !el.closest('[hidden]') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && el.getBoundingClientRect().width > 2)
+  const controls = [...document.querySelectorAll('#realm .cue.on, #realm .act :is(.use, .up, .down, .walks, .toolkey), #realm .held, #realm .tools, #realm .fold, #realm .sky, #realm .egg-line, #realm .lobbies, #first .credits, #first .corner a, #first .corner .first-radio, #realm .wheel.had .slot, [data-panel="wand-take"] button, [data-panel="living"] button, [data-panel="living"] .vx-recess, [data-panel="drive-hud"], [data-panel="radio-yt"], [data-panel="phone"].open .ph-chassis, [data-panel="phone-trigger"] .ph-trig, [data-panel="radio-trigger"] .rt-trig, #card, #where, #minimap, #ask-row')].filter((el) => !el.closest('[hidden]') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && el.getBoundingClientRect().width > 2)
   const name = (el) => el.id ? `#${el.id}` : el.closest('[data-panel]') ? `[data-panel=${el.closest('[data-panel]').dataset.panel}]` : `.${[...el.classList].filter((c) => !c.startsWith('vx-')).join('.')}`
   const clash = []
   for (let i = 0; i < controls.length; i++) for (let j = i + 1; j < controls.length; j++) { const a = controls[i], b = controls[j]; if (a.contains(b) || b.contains(a)) continue; if (meets(solid(a), solid(b))) clash.push(`${name(a)} on ${name(b)}`) }
@@ -484,6 +484,7 @@ try {
             ['#minimap', '#minimap'],
             ['#where', '#where'],
             ['[data-panel="phone-trigger"]', '[data-panel="phone-trigger"]'],
+            ['[data-panel="radio-trigger"]', '[data-panel="radio-trigger"]'],
             ['.fold', '#realm .fold'],
             ['.toolkey', '#realm .toolkey'],
             ['.held', '#realm .held'],

@@ -31,6 +31,7 @@ Use a name with `npm run check -- --only NAME`. The default CI run excludes loca
 | `host-typecheck` | ci |  |
 | `host-village` | local |  |
 | `host-villager` | local |  |
+| `hygiene` | ci |  |
 | `invent` | local |  |
 | `kernel` | local |  |
 | `music` | local |  |

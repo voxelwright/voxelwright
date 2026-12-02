@@ -117,7 +117,8 @@ html:not(.first)[data-hud] #lobby-tag,
 html:not(.first)[data-hud] #ask-row .ask-voxel,
 html:not(.first)[data-hud] [data-panel="living"] .vx-button,
 html:not(.first)[data-hud] [data-panel="wand-take"] .vx-button,
-html:not(.first)[data-hud] [data-panel="phone-trigger"] .vx-button {
+html:not(.first)[data-hud] [data-panel="phone-trigger"] .vx-button,
+html:not(.first)[data-hud] [data-panel="radio-trigger"] .vx-button {
   --vx: 2px;
 }
 html[data-hud] #realm .sky {
@@ -849,7 +850,7 @@ export function playHud(o: {
   }
   const refreshAll = (k: Kit) => {
     for (const el of document.querySelectorAll<HTMLElement>('#realm [data-vx-live], #first [data-vx-live]')) if (el.offsetWidth && el.offsetHeight) k.refresh?.(el)
-    for (const sel of ['#lobby-tag', '#ask-row .ask-voxel', '[data-panel="wand-take"] button', '[data-panel="living"] .vx-button', '[data-panel="summon"] .vx-button', '[data-panel="phone-trigger"] .vx-button']) {
+    for (const sel of ['#lobby-tag', '#ask-row .ask-voxel', '[data-panel="wand-take"] button', '[data-panel="living"] .vx-button', '[data-panel="summon"] .vx-button', '[data-panel="phone-trigger"] .vx-button', '[data-panel="radio-trigger"] .vx-button']) {
       for (const el of document.querySelectorAll<HTMLElement>(sel)) {
         if (!el.hasAttribute('data-vx-live')) k.adopt(el)
         else if (el.offsetWidth && el.offsetHeight) k.refresh?.(el)
@@ -1251,9 +1252,9 @@ export function playHud(o: {
         else if (askWasOpen || lastTouch !== coarse.matches) o.ui.kit.refresh?.(askVoxel)
       }
       askWasOpen = askOpen
-      // The phone key (phone.ts) beside Settings, a slim voxel key as the gear is (#255): it is made after the kit's first
-      // look round, and is shown and put away by display, so it is taken up whenever it is seen and not yet drawn.
-      for (const el of document.querySelectorAll<HTMLElement>('[data-panel="phone-trigger"] .vx-button:not([data-vx-live])')) if (el.offsetWidth && el.offsetHeight) o.ui.kit.adopt(el)
+      // The phone & radio keys beside Settings, slim voxel keys as the gear is (#255): made after the kit's first
+      // look round, and shown and put away by display, so each is taken up whenever it is seen and not yet drawn.
+      for (const el of document.querySelectorAll<HTMLElement>('[data-panel="phone-trigger"] .vx-button:not([data-vx-live]), [data-panel="radio-trigger"] .vx-button:not([data-vx-live])')) if (el.offsetWidth && el.offsetHeight) o.ui.kit.adopt(el)
       if (html.classList.contains('riding')) {
         const driving = html.classList.contains('driving')
         const els = document.querySelectorAll<HTMLElement>('[data-panel="living"] :is(.vx-button, .vx-recess)')
@@ -1379,10 +1380,10 @@ export function playHud(o: {
         } else { x = (b.left + b.right - w) / 2; y = Math.max(s.top + 88 + up, b.top - h - bleed - 56) }
       } else { x = (vw - w) / 2; y = Math.max(s.top + 72, vh - s.bottom - h - 78) }
       x = Math.max(s.left + 12 + up, Math.min(vw - s.right - 12 - w - bleed, x))
-      // Clear of the keys, minimap, street name, phone trigger, ask pill, and center #aim reticle too (#304):
+      // Clear of the keys, minimap, street name, phone/radio triggers, ask pill, and center #aim reticle too (#304):
       // keep a single crisp 14 px margin around #aim (avoiding double-padding) and hold clearance across transient
       // `aim-body` reticle hides so the cue stays steady instead of dropping into center screen and hopping back.
-      const keys = [...root.querySelectorAll<HTMLElement>('.act .use, .act .up, .act .down, .act .walks, .act .toolkey, .held'), ...document.querySelectorAll<HTMLElement>('#minimap, #ask-row, #where, [data-panel="phone-trigger"]')].filter((el) => el.offsetParent).map((el) => { const r = el.getBoundingClientRect(), k = solidOf(el); return { left: r.left - k.lift - k.bleed, top: r.top - k.lift - k.bleed, right: r.right + k.bleed, bottom: r.bottom + k.bleed } })
+      const keys = [...root.querySelectorAll<HTMLElement>('.act .use, .act .up, .act .down, .act .walks, .act .toolkey, .held'), ...document.querySelectorAll<HTMLElement>('#minimap, #ask-row, #where, [data-panel="phone-trigger"], [data-panel="radio-trigger"]')].filter((el) => el.offsetParent).map((el) => { const r = el.getBoundingClientRect(), k = solidOf(el); return { left: r.left - k.lift - k.bleed, top: r.top - k.lift - k.bleed, right: r.right + k.bleed, bottom: r.bottom + k.bleed } })
       const aimEl = document.querySelector<HTMLElement>('#aim')
       const aimVisible = Boolean(aimEl && (aimEl.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) ?? true))
       const aimActive = Boolean(aimEl && (aimVisible || html.classList.contains('aim-body')))

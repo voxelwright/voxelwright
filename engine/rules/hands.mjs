@@ -180,10 +180,11 @@ export function hands({ folk, tall, look, text, tell, hear, using = () => undefi
         let best = null, least = ARM
         for (const q of folk.values()) {
           if (q === p || q.gone) continue
-          const dx = q.at[0] - p.at[0], dz = q.at[2] - p.at[2], far = Math.hypot(dx, dz)
-          if (far > least || Math.abs(q.at[1] - p.at[1]) > tall || (far > 3 && (dx * m.to[0] + dz * m.to[2]) / (far * flat) < 0.4)) continue
-          const chest = [p.at[0], p.at[1] + tall * 0.7, p.at[2]], wall = look(chest, [dx / (far || 1), (q.at[1] - p.at[1]) / (far || 1), dz / (far || 1)])
-          if (wall.at && wall.far < far - 1) continue
+          const dx = q.at[0] - p.at[0], dy = q.at[1] - p.at[1], dz = q.at[2] - p.at[2], far = Math.hypot(dx, dz), dist3 = Math.hypot(dx, dy, dz)
+          if (far > least || Math.abs(dy) > tall || (far > 3 && (dx * m.to[0] + dz * m.to[2]) / (far * flat) < 0.4)) continue
+          const chest = [p.at[0], p.at[1] + tall * 0.7, p.at[2]]
+          const wall = dist3 > 0 ? look(chest, [dx / dist3, dy / dist3, dz / dist3]) : { at: null, far: 0 }
+          if (wall.at && wall.far < dist3 - 1) continue
           least = far; best = q
         }
         if (best) e.met = { kind: best.rule ? 'actor' : best.seat ? 'seat' : 'page', id: best.rule === o.rule ? best.short : best.by, name: best.name, mine: best.rule === o.rule, at: best.at.map(Math.round), far: Math.round(least), up: 0.7 }

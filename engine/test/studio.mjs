@@ -29,9 +29,11 @@ import { join } from 'node:path'
 import { arg, chrome, serve } from './kit.mjs'
 import * as kit from './kit.mjs'
 import { buildRegressionTestSource, createStudioBridge } from '../studio/bridge.mjs'
-import { DEVICE_PRESETS } from '../studio/game-hub.mjs'
-import { resolveToolIndex, vehiclesNear } from '../page/studio/agent-bridge.ts'
-import { SF_LANDMARKS } from '../page/studio/extensions.ts'
+import { DEVICE_PRESETS, GameSessionHub, resolveSfDist } from '../studio/game-hub.mjs'
+import { CORE_GAME_TOOLS, createMcpHandler } from '../studio/mcp.mjs'
+import { applyWeather, isWorldSettled, resolveToolIndex, vehiclesNear } from '../page/studio/agent-bridge.ts'
+import { StudioExtensionRegistry } from '../page/studio/ext.ts'
+import { inspectVoxelColumn, SF_LANDMARKS } from '../page/studio/extensions.ts'
 import { createDpopProof, dpopThumbprint, generateDpopKeyPair, importDpopKeyPair, normalizeDpopHtu } from '../studio/dpop.mjs'
 import { SessionControl } from '../studio/session-control.mjs'
 import { buildGameMessageContext, SOCKET_FRAME_PART_PREFIX } from '../studio/t3-client.mjs'
@@ -132,6 +134,135 @@ mkdirSync(workDir, { recursive: true })
     // Every framing stands within 2 km of its landmark, in the city's bounds, and looks no steeper than 40 degrees.
     const off = Object.entries(SF_LANDMARKS).filter(([, lm]) => { const t = lm.target ?? lm.at; return Math.hypot(lm.at[0] - t[0], lm.at[2] - t[2]) > 2000 || lm.at[0] < 40_000 || lm.at[0] > 60_000 || lm.at[2] < 60_000 || lm.at[2] > 75_000 || Math.abs(lm.look[1]) > 40 })
     check(off.length === 0, `SF landmark framings stay near their landmarks with sane pitch${off.length ? ` (${off.map(([k]) => k).join(', ')})` : ''}`)
+
+    // ── Studio truth units (#391, #392) ──
+    check(isWorldSettled({ settling: false, world: { stats: { wanted: 3, stale: 0, ready: 5 } } }) === false, 'isWorldSettled is false when sectors are still wanted')
+    check(isWorldSettled({ settling: false, world: { stats: { wanted: 0, stale: 2, ready: 5 } } }) === false, 'isWorldSettled is false when sectors are stale')
+    check(isWorldSettled({ settling: false, world: { stats: { wanted: 0, stale: 0, ready: 0 } } }) === false, 'isWorldSettled is false before any sector is ready')
+    check(isWorldSettled({ settling: true, world: { stats: { wanted: 0, stale: 0, ready: 5 } } }) === false, 'isWorldSettled is false while blasts are settling')
+    check(isWorldSettled({ settling: false, world: { stats: { wanted: 0, stale: 0, ready: 5 } } }) === true, 'isWorldSettled is true once wanted=0, stale=0, ready>0 and !settling')
+
+    let weatherSet = ''
+    check(applyWeather({ realmControls: { sky: { set(w) { weatherSet = w } } } }, 'fog') === true && weatherSet === 'fog', 'applyWeather calls weather.ts sky.set(w)')
+    check(applyWeather({}, 'fog') === false, 'applyWeather reports false when sky control is absent')
+
+    const groundCalls = []
+    const col = inspectVoxelColumn({
+      ground: (xm, zm) => { groundCalls.push([xm, zm]); return 12.5 },
+      feet: () => 130,
+      top: () => 6, // ASPHALT material kind (NOT a Y height!)
+      kind: (_x, y) => (y === 125 ? 6 : y === 151 ? 8 : 0),
+    }, 500, -200)
+    check(groundCalls.length === 1 && groundCalls[0][0] === 50 && groundCalls[0][1] === -20 && col.groundCellY === 125 && col.topKind === 6 && col.yMax === 170 && col.nonEmptyCount === 2, `inspectVoxelColumn converts cells<->metres for engine.ground and treats top as topKind (${JSON.stringify({ groundCalls, groundCellY: col.groundCellY, topKind: col.topKind, yMax: col.yMax })})`)
+
+    const reg = new StudioExtensionRegistry()
+    reg.register({
+      id: 'broken-ext',
+      collectors: [{ kind: 'demo', label: 'Broken Collector', collect() { throw new Error('collector exploded') } }],
+    })
+    const recs = await reg.collectContextRecords({})
+    check(recs.length === 1 && recs[0].kind === 'collector-error' && String(recs[0].payload?.error).includes('collector exploded'), 'StudioExtensionRegistry.collectContextRecords emits collector-error record when a collector throws')
+
+    // ── Studio Hub, Bridge & MCP truth units (#391, #377) ──
+    const sfSrc = buildRegressionTestSource({
+      slug: 'sf-bookmark',
+      title: 'SF Roof',
+      bookmark: { at: [51646, 86, 66402], look: [120, -1], hour: 13, weather: 'clear', realm: 'sf', reproUrl: 'http://127.0.0.1:5740/sf/index.html?fly=0&bay=1&realm=sf&at=51646,86,66402' },
+    })
+    check(sfSrc.includes('ROUTE = "/sf/index.html?fly=0&at=51646,86,66402&look=120,-1&hour=13&weather=clear&realm=sf&bay=1"'), 'buildRegressionTestSource preserves bookmark pathname, realm, and bay query params')
+
+    let sfDistErr = ''
+    try { await resolveSfDist(join(workDir, 'nonexistent-dist-sf')) } catch (e) { sfDistErr = e.message }
+    check(sfDistErr.includes('--out') && !sfDistErr.includes('`node sf/build.mjs --fast`'), `resolveSfDist error gives runnable --out command (${sfDistErr})`)
+
+    // Tool descriptions match actual capabilities (#391)
+    const toolByName = Object.fromEntries(CORE_GAME_TOOLS.map((t) => [t.name, t]))
+    check(toolByName.game_flight_recorder.description.includes('23') && !toolByName.game_flight_recorder.description.includes('16'), 'game_flight_recorder description reports 23 passive anomaly detectors')
+    check(!toolByName.game_wait_for.description.includes('nearPose'), 'game_wait_for description does not promise unimplemented nearPose')
+    check(!toolByName.game_camera.description.includes('saved bookmark'), 'game_camera description does not promise unimplemented bookmark restore')
+    check(!toolByName.game_debug.description.includes('trigger plugin reload'), 'game_debug description does not promise unimplemented plugin reload')
+
+    // Socket reconnect keeps live session & routes control.state to new socket (#391)
+    {
+      const { EventEmitter } = await import('node:events')
+      const makeFakeWs = () => {
+        const ee = new EventEmitter()
+        ee.open = true
+        ee.sent = []
+        ee.sendJson = (m) => { ee.sent.push(m) }
+        ee.close = () => { ee.open = false; ee.emit('close') }
+        return ee
+      }
+      const unitHub = new GameSessionHub({ idleMs: 0 })
+      const ws1 = makeFakeWs()
+      unitHub.attachSocket(ws1, { sessionId: 'live_reconn', kind: 'live' })
+      const ws2 = makeFakeWs()
+      unitHub.attachSocket(ws2, { sessionId: 'live_reconn', kind: 'live' })
+      // Closing stale ws1 must NOT drop the session or reject ws2's pending command
+      const pendingCmd = unitHub.invoke({ sessionId: 'live_reconn', op: 'status', access: 'observe' })
+      await sleep(0)
+      ws1.close()
+      const cmdFrame = ws2.sent.find((m) => m.type === 'command' && m.op === 'status')
+      ws2.emit('message', JSON.stringify({ type: 'response', id: cmdFrame.id, ok: true, result: { alive: true } }))
+      const cmdRes = await pendingCmd
+      // Control changes must reach ws2, not closed ws1
+      const sentBefore1 = ws1.sent.length
+      await unitHub.getSession('live_reconn').control.releaseHuman('human')
+      const controlReachedWs2 = ws2.sent.some((m) => m.type === 'control.state' && m.control.humanInControl === false)
+      check(cmdRes?.alive === true && unitHub.getSession('live_reconn') !== null && controlReachedWs2 && ws1.sent.length === sentBefore1, 'attachSocket reconnect keeps live session, preserves pending calls, and routes control.state to new socket')
+
+      // Live-tab assert must report unsupported headless-only flags (#391)
+      const assertPromise = unitHub.invoke({ sessionId: 'live_reconn', op: 'assert', params: { noPageErrors: true, noConsoleErrors: true, noHttpErrors: true }, access: 'observe' })
+      await sleep(0)
+      const assertCmd = ws2.sent.findLast((m) => m.type === 'command' && m.op === 'assert')
+      ws2.emit('message', JSON.stringify({ type: 'response', id: assertCmd.id, ok: true, result: { passed: true, failures: [] } }))
+      const liveAssertRes = await assertPromise
+      check(Array.isArray(liveAssertRes.unsupported) && liveAssertRes.unsupported.length === 3, `live-tab assert surfaces unsupported headless-only flags (${JSON.stringify(liveAssertRes.unsupported)})`)
+
+      // Extension tools expose sessionId in schema and route to explicit session (#391)
+      const wsA = makeFakeWs(), wsB = makeFakeWs()
+      unitHub.attachSocket(wsA, { sessionId: 'ext_s1', kind: 'live' })
+      unitHub.attachSocket(wsB, { sessionId: 'ext_s2', kind: 'live' })
+      const toolDef = [{ name: 'game_ext_demo_ping', extensionId: 'demo', description: 'ping', schema: { type: 'object', properties: { n: { type: 'integer' } } }, access: 'observe' }]
+      wsA.emit('message', JSON.stringify({ type: 'register', tools: toolDef }))
+      wsB.emit('message', JSON.stringify({ type: 'register', tools: toolDef }))
+      const unitMcp = createMcpHandler(unitHub)
+      const listedTools = await unitMcp.listTools()
+      const dynSchema = listedTools.find((t) => t.name === 'game_ext_demo_ping')?.inputSchema
+      const callA = unitMcp.callTool('game_ext_demo_ping', { sessionId: 'ext_s1', n: 7 })
+      await sleep(0)
+      const reqA = wsA.sent.findLast((m) => m.type === 'command' && m.op === 'extensionTool')
+      wsA.emit('message', JSON.stringify({ type: 'response', id: reqA.id, ok: true, result: { from: 's1', got: reqA.params.args } }))
+      const resA = await callA
+      check(Boolean(dynSchema?.properties?.sessionId) && resA.structuredContent?.from === 's1' && resA.structuredContent?.got?.n === 7 && resA.structuredContent?.got?.sessionId === undefined, 'extension tool schema accepts sessionId, routes to requested session, and strips sessionId from args')
+      await unitHub.closeAll()
+    }
+
+    // Stdio MCP proxy: malformed JSON gets -32700, --bridge without --secret fails loudly, non-2xx wrapped as JSON-RPC error (#391, #377)
+    {
+      const badBridge = createServer((_req, res) => { res.writeHead(502, { 'Content-Type': 'text/plain' }); res.end('bad gateway plain text') })
+      await new Promise((r) => badBridge.listen(0, '127.0.0.1', r))
+      const badPort = badBridge.address().port
+      const runStdioLines = (argv, lines) => new Promise((resolveRun) => {
+        const proc = spawn(process.execPath, [join(import.meta.dirname, '..', 'studio', 'mcp.mjs'), ...argv], { stdio: ['pipe', 'pipe', 'pipe'] })
+        const out = []
+        proc.stdout.on('data', (d) => out.push(d.toString('utf8')))
+        proc.once('exit', () => resolveRun(out.join('').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l) } catch { return l } })))
+        for (const l of lines) proc.stdin.write(l + '\n')
+        proc.stdin.end()
+      })
+      const r1 = await runStdioLines(['--bridge', `http://127.0.0.1:${badPort}`, '--secret', 'sec'], [
+        '{not valid json',
+        JSON.stringify({ jsonrpc: '2.0', id: 42, method: 'ping', params: {} }),
+      ])
+      const r2 = await runStdioLines(['--bridge', `http://127.0.0.1:${badPort}`], [
+        JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'ping', params: {} }),
+      ])
+      await new Promise((r) => badBridge.close(r))
+      check(r1.some((m) => m?.error?.code === -32700), `stdio MCP returns -32700 on malformed JSON (${JSON.stringify(r1[0])})`)
+      check(r1.some((m) => m?.id === 42 && m?.error?.code === -32603 && String(m.error.message).includes('502')), `stdio MCP wraps non-2xx plain-text error as JSON-RPC error with id (${JSON.stringify(r1.find((m) => m?.id === 42))})`)
+      check(r2.some((m) => m?.id === 9 && m?.error?.code === -32603 && String(m.error.message).includes('--secret')), `stdio MCP fails loudly when --bridge is given without --secret (${JSON.stringify(r2[0])})`)
+    }
   }
 
   // Default MCP auto-registration across Claude Code, Antigravity, and Codex
@@ -440,6 +571,16 @@ try {
   const unauthRes = await fetch(`${bridge.url}/studio/status`)
   check(unauthRes.status === 401, `Studio Bridge rejects missing X-Studio-Secret (${unauthRes.status})`)
 
+  // Worktree core.wasm endpoint accepts a scoped token (for engine.recore) and rejects bad/missing tokens (#391)
+  {
+    const repoRoot = join(import.meta.dirname, '..', '..')
+    const noTok = await fetch(`${bridge.url}/studio/api/worktree/core.wasm?worktree=${encodeURIComponent(repoRoot)}`)
+    const tok = bridge.issueWasmToken(repoRoot)
+    const okTok = await fetch(`${bridge.url}/studio/api/worktree/core.wasm?worktree=${encodeURIComponent(repoRoot)}&token=${encodeURIComponent(tok)}`)
+    const wrongWt = await fetch(`${bridge.url}/studio/api/worktree/core.wasm?worktree=${encodeURIComponent(workDir)}&token=${encodeURIComponent(tok)}`)
+    check(noTok.status === 401 && okTok.status === 200 && wrongWt.status === 401, `/studio/api/worktree/core.wasm accepts worktree-scoped token and rejects missing/mismatched token (${noTok.status}/${okTok.status}/${wrongWt.status})`)
+  }
+
   const pairRes = await fetch(`${bridge.url}/studio/api/t3/pair`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Studio-Secret': bridge.secret },
@@ -625,6 +766,7 @@ try {
   const headlessId = spawned.data.sessionId
   check(typeof headlessId === 'string' && spawned.data.kind === 'headless', `MCP game_session_spawn booted headless WebGPU Chrome (${headlessId})`)
   check(spawned.data.url.includes('/city?') && spawned.data.url.includes('hour=7'), `game_session_spawn keeps the url's own path and query (${spawned.data.url})`)
+  check(typeof spawned.data.servedFrom === 'string' && spawned.data.servedFrom.length > 0 && spawned.data.settled === true && spawned.data.settleError === null, `game_session_spawn reports servedFrom, settled, and settleError (${spawned.data.servedFrom}, settled=${spawned.data.settled})`)
 
   const stRes = await mcpTool('game_status', { sessionId: headlessId })
   check(stRes.data.headless === true && stRes.data.gpuFaults === 0, 'MCP game_status reports clean headless WebGPU state')
@@ -654,12 +796,31 @@ try {
   const camMcp = await mcpTool('game_camera', { sessionId: headlessId, at: [12, 46, -18], look: [30, -12], mode: 'flying' })
   check(Math.abs(camMcp.data.bookmark.at[0] - 12) < 0.5 && Math.abs(camMcp.data.bookmark.at[2] + 18) < 0.5, 'MCP game_camera teleports headless camera accurately')
 
-  const worldMcp = await mcpTool('game_world', { sessionId: headlessId, hour: 17.5, rain: 0.25 })
-  check(worldMcp.data.ok && Math.abs(worldMcp.data.bookmark.hour - 17.5) < 0.1, 'MCP game_world adjusts time of day & rain')
+  const worldMcp = await mcpTool('game_world', { sessionId: headlessId, hour: 17.5, rain: 0.25, weather: 'rain' })
+  check(worldMcp.data.ok && Math.abs(worldMcp.data.bookmark.hour - 17.5) < 0.1 && typeof worldMcp.data.weatherApplied === 'boolean', 'MCP game_world adjusts time of day & rain and reports weatherApplied')
+
+  // ignite / place must reject missing `at` instead of returning ok silently, and must apply at `at` when given (#391)
+  let missingAtErr = ''
+  try { await mcpTool('game_world', { sessionId: headlessId, op: 'ignite' }) } catch (e) { missingAtErr = e.message }
+  check(missingAtErr.includes('requires at'), `MCP game_world op=ignite without at fails loudly (${missingAtErr})`)
+  const placeAt = [Math.round(pickMcp.data.cell[0]), Math.round(pickMcp.data.cell[1]) + 20, Math.round(pickMcp.data.cell[2])]
+  const placeMcp = await mcpTool('game_world', { sessionId: headlessId, op: 'place', at: placeAt, radius: 4, kind: 8 })
+  const placedKind = (await mcpTool('game_eval', { sessionId: headlessId, expression: `engine.kind(${placeAt[0]}, ${placeAt[1]}, ${placeAt[2]}) & 15` })).data.value
+  check(placeMcp.data.ok === true && placedKind === 8, `MCP game_world op=place places voxels at requested at=[${placeAt}] (kind=${placedKind})`)
 
   const dbgMcp = await mcpTool('game_debug', { sessionId: headlessId, paused: true, stepFrames: 2 })
-  check(dbgMcp.data.ok && dbgMcp.data.paused === true, 'MCP game_debug pauses & steps exact frames')
+  check(dbgMcp.data.ok && dbgMcp.data.paused === true && dbgMcp.data.coreReverted === false, 'MCP game_debug pauses & steps exact frames and reports coreReverted')
+  // Paused heat shot must still redraw with HEAT flag and leave game paused (#391)
+  const pausedColor = await mcpTool('game_frame', { sessionId: headlessId, mode: 'color' })
+  const pausedHeat = await mcpTool('game_frame', { sessionId: headlessId, mode: 'heat' })
+  const colorB64 = pausedColor.raw.content.find((c) => c.type === 'image')?.data ?? ''
+  const heatB64 = pausedHeat.raw.content.find((c) => c.type === 'image')?.data ?? ''
+  const stAfterPausedHeat = (await mcpTool('game_status', { sessionId: headlessId })).data
+  check(colorB64.length > 500 && heatB64.length > 500 && colorB64 !== heatB64 && stAfterPausedHeat.paused === true, 'Paused game_frame(mode=heat) redraws heatmap and stays paused')
   await mcpTool('game_debug', { sessionId: headlessId, paused: false })
+  // Stepping while unpaused must restore unpaused state (#391)
+  const stepUnpaused = await mcpTool('game_debug', { sessionId: headlessId, stepFrames: 2 })
+  check(stepUnpaused.data.ok && stepUnpaused.data.paused === false, 'MCP game_debug stepFrames restores previous unpaused state')
 
   const perfMcp = await mcpTool('game_perf', { sessionId: headlessId })
   check(typeof perfMcp.data.frameMs === 'number' && typeof perfMcp.data.scale === 'number', `MCP game_perf returns frame timing (${perfMcp.data.frameMs} ms)`)
@@ -667,15 +828,22 @@ try {
   const recMcp = await mcpTool('game_flight_recorder', { sessionId: headlessId, maxKeyframes: 10 })
   check(recMcp.data.available === true && Array.isArray(recMcp.data.keyframes), `MCP game_flight_recorder returns trace (${recMcp.data.keyframes.length} kf)`)
 
-  const assertMcp = await mcpTool('game_assert', { sessionId: headlessId, noGpuFaults: true, noCriticalAnomalies: true, hudClearOfBody: true })
-  check(assertMcp.data.passed === true && assertMcp.data.hud?.controls > 0, `MCP game_assert passes on healthy headless session, HUD measured (${assertMcp.data.hud?.controls} controls${assertMcp.data.failures.length ? `: ${assertMcp.data.failures.join('; ')}` : ''})`)
+  // After teleporting to [12, 46, -18], wait for sectors to stream in before asserting settled (#391).
+  const preSettleSt = (await mcpTool('game_status', { sessionId: headlessId })).data
+  if (!preSettleSt.settled) {
+    const preAssert = await mcpTool('game_assert', { sessionId: headlessId, settled: true, noGpuFaults: false, noCriticalAnomalies: false })
+    check(preAssert.data.passed === false && preAssert.data.failures.some((f) => f.includes('World is not settled')), `MCP game_assert settled=true fails while sectors are still streaming (${preAssert.data.failures.join('; ')})`)
+  }
+  await mcpTool('game_wait_for', { sessionId: headlessId, settled: true, timeoutMs: 30_000 })
+  const assertMcp = await mcpTool('game_assert', { sessionId: headlessId, noGpuFaults: true, noCriticalAnomalies: true, settled: true, hudClearOfBody: true })
+  check(assertMcp.data.passed === true && assertMcp.data.status?.settled === true && assertMcp.data.hud?.controls > 0, `MCP game_assert passes on healthy settled headless session, HUD measured (${assertMcp.data.hud?.controls} controls${assertMcp.data.failures.length ? `: ${assertMcp.data.failures.join('; ')}` : ''})`)
 
   const evalMcp = await mcpTool('game_eval', { sessionId: headlessId, expression: 'Math.round(engine.pose.x)' })
   check(evalMcp.data.value === 12, `MCP game_eval reads engine.pose.x (${evalMcp.data.value})`)
 
   // Dynamic StudioExtension MCP tool calls!
   const extCol = await mcpTool('game_ext_voxel_inspector_sample_column', { sessionId: headlessId, x: 0, z: 0 })
-  check(typeof extCol.data.ground === 'number' && Array.isArray(extCol.data.samples), `Dynamic extension MCP tool sample_column works (ground=${extCol.data.ground})`)
+  check(typeof extCol.data.groundCellY === 'number' && typeof extCol.data.topKind === 'number' && Array.isArray(extCol.data.samples), `Dynamic extension MCP tool sample_column returns groundCellY and topKind (groundCellY=${extCol.data.groundCellY}, topKind=${extCol.data.topKind})`)
 
   const extTp = await mcpTool('game_ext_city_tiles_teleport_landmark', { sessionId: headlessId, landmark: 'coit' })
   const coit = SF_LANDMARKS.coit

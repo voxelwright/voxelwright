@@ -68,6 +68,11 @@ export interface ProviderSnapshot {
   readonly playing: boolean
 }
 
+export interface PlaybackPosition {
+  readonly trackIndex?: number
+  readonly offsetSec: number
+}
+
 export interface MusicProvider {
   readonly id: ProviderId
   readonly name: string
@@ -77,7 +82,8 @@ export interface MusicProvider {
   connect(config?: Record<string, string>): Promise<boolean>
   disconnect(): Promise<void>
   loadUserPlaylists(): Promise<readonly PlaylistItem[]>
-  playPlaylist(playlist: PlaylistItem): Promise<boolean>
+  playPlaylist(playlist: PlaylistItem, resume?: PlaybackPosition): Promise<boolean>
+  getPosition?(): PlaybackPosition | null
   pause(): Promise<void>
   resume(): Promise<void>
   nextTrack(): Promise<boolean>
@@ -1405,13 +1411,16 @@ const YOUTUBE_SAVED_KEY = 'voxelwright.radio.youtube.saved'
 
 export interface YouTubePlayerLike {
   loadVideoById(videoId: string): void
-  loadPlaylist(opts: { list: string; listType: 'playlist'; index?: number }): void
+  loadPlaylist(opts: { list: string; listType: 'playlist'; index?: number; startSeconds?: number }): void
   playVideo(): void
   pauseVideo(): void
   stopVideo?(): void
   nextVideo(): void
   previousVideo(): void
   setVolume(volume: number): void
+  getCurrentTime?(): number
+  getPlaylistIndex?(): number
+  seekTo?(seconds: number, allowSeekAhead?: boolean): void
   getVideoData?(): { video_id?: string; title?: string; author?: string } | null
   destroy?(): void
 }
@@ -1488,6 +1497,27 @@ export function createYouTubeProvider(opts: YouTubeProviderOptions = {}): YouTub
   let lastSentVol = -1
   let lastVolAt = 0
   let consecutiveErrors = 0
+  let lastPositionSec = 0
+  let lastPlaylistIndex: number | undefined
+  let pendingSeekSec = 0
+
+  const readPosition = (): PlaybackPosition | null => {
+    if (!activePlaylistId) return null
+    try {
+      const t = player?.getCurrentTime?.()
+      if (typeof t === 'number' && Number.isFinite(t) && t >= 0) lastPositionSec = t
+      if (activeKind === 'playlist') {
+        const idx = player?.getPlaylistIndex?.()
+        if (typeof idx === 'number' && Number.isFinite(idx) && idx >= 0) lastPlaylistIndex = Math.floor(idx)
+      } else {
+        lastPlaylistIndex = undefined
+      }
+    } catch { /* ignore */ }
+    return {
+      ...(activeKind === 'playlist' && lastPlaylistIndex !== undefined ? { trackIndex: lastPlaylistIndex } : {}),
+      offsetSec: lastPositionSec,
+    }
+  }
 
   const listeners = new Set<(s: ProviderSnapshot) => void>()
   const snapshot = (): ProviderSnapshot => ({
@@ -1595,9 +1625,15 @@ export function createYouTubeProvider(opts: YouTubeProviderOptions = {}): YouTub
           playing = true
           consecutiveErrors = 0
           errorMsg = undefined
+          if (pendingSeekSec > 0.5) {
+            const seekTarget = pendingSeekSec
+            pendingSeekSec = 0
+            try { player?.seekTo?.(seekTarget, true) } catch { /* ignore */ }
+          }
           syncTrackFromPlayer()
           emit()
         } else if (state === 2 || state === 0) {
+          readPosition()
           playing = false
           emit()
         }
@@ -1624,7 +1660,7 @@ export function createYouTubeProvider(opts: YouTubeProviderOptions = {}): YouTub
     return p
   }
 
-  const playPlaylist = async (playlist: PlaylistItem): Promise<boolean> => {
+  const playPlaylist = async (playlist: PlaylistItem, resumePos?: PlaybackPosition): Promise<boolean> => {
     const parsed = parseYouTubeSource(playlist.uri)
     if (!parsed) {
       errorMsg = 'Invalid YouTube / YouTube Music playlist or video link.'
@@ -1636,6 +1672,7 @@ export function createYouTubeProvider(opts: YouTubeProviderOptions = {}): YouTub
       pendingPlayer ??= ensurePlayer().finally(() => { pendingPlayer = undefined })
       const p = await pendingPlayer
       if (request !== playbackRequest) return false
+      const sameLoaded = activePlaylistId === playlist.id && activeKind === parsed.kind && playerReady
       activePlaylistId = playlist.id
       activeKind = parsed.kind
       consecutiveErrors = 0
@@ -1648,10 +1685,31 @@ export function createYouTubeProvider(opts: YouTubeProviderOptions = {}): YouTub
         artwork: allowThumb ? (playlist.artwork ?? parsed.artwork) : undefined,
       }
       p.setVolume(Math.round(desiredVolume * 100))
-      if (parsed.kind === 'playlist') {
-        p.loadPlaylist({ list: parsed.id, listType: 'playlist', index: 0 })
+      const resumeSec = resumePos && Number.isFinite(resumePos.offsetSec) && resumePos.offsetSec > 0.5 ? resumePos.offsetSec : 0
+      const resumeIdx = resumePos && typeof resumePos.trackIndex === 'number' && Number.isFinite(resumePos.trackIndex) && resumePos.trackIndex >= 0
+        ? Math.floor(resumePos.trackIndex)
+        : 0
+      if (sameLoaded && !resumePos) {
+        pendingSeekSec = 0
+        p.playVideo()
+      } else if (parsed.kind === 'playlist') {
+        lastPositionSec = resumeSec
+        lastPlaylistIndex = resumeIdx
+        pendingSeekSec = 0
+        p.loadPlaylist({
+          list: parsed.id,
+          listType: 'playlist',
+          index: resumeIdx,
+          ...(resumeSec > 0 ? { startSeconds: Math.floor(resumeSec) } : {}),
+        })
       } else {
+        lastPositionSec = resumeSec
+        lastPlaylistIndex = undefined
+        pendingSeekSec = resumeSec
         p.loadVideoById(parsed.id)
+        if (resumeSec > 0 && pendingSeekSec > 0) {
+          try { p.seekTo?.(resumeSec, true); pendingSeekSec = 0 } catch { /* retry on state 1 */ }
+        }
       }
       playing = true
       emit()
@@ -1666,6 +1724,7 @@ export function createYouTubeProvider(opts: YouTubeProviderOptions = {}): YouTub
 
   const pause = async (): Promise<void> => {
     ++playbackRequest
+    readPosition()
     playing = false
     try { player?.pauseVideo() } catch { /* ignore */ }
     emit()
@@ -1684,7 +1743,10 @@ export function createYouTubeProvider(opts: YouTubeProviderOptions = {}): YouTub
   const nextTrack = async (): Promise<boolean> => {
     if (!player) return false
     try {
+      pendingSeekSec = 0
+      lastPositionSec = 0
       player.nextVideo()
+      readPosition()
       syncTrackFromPlayer()
       emit()
       return true
@@ -1696,7 +1758,10 @@ export function createYouTubeProvider(opts: YouTubeProviderOptions = {}): YouTub
   const prevTrack = async (): Promise<boolean> => {
     if (!player) return false
     try {
+      pendingSeekSec = 0
+      lastPositionSec = 0
       player.previousVideo()
+      readPosition()
       syncTrackFromPlayer()
       emit()
       return true
@@ -1761,6 +1826,7 @@ export function createYouTubeProvider(opts: YouTubeProviderOptions = {}): YouTub
     async disconnect() { await pause() },
     async loadUserPlaylists() { return savedPlaylists },
     playPlaylist,
+    getPosition: readPosition,
     pause,
     resume,
     nextTrack,

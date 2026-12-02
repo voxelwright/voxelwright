@@ -214,12 +214,44 @@
   @media (prefers-reduced-motion: reduce) {
     [data-panel="stunts"], [data-panel="stunts"].pop { animation: none !important; transition: opacity 0.12s linear !important; }
   }
-  /* Procedural & connected car radio station toast (sound/radio.ts): auto-fading pill shown briefly on tune or track change, hidden when idle. */
-  [data-panel="radio-toast"] { --radio-accent: #ff4fa0; position: absolute; right: max(18px, env(safe-area-inset-right)); bottom: calc(max(18px, env(safe-area-inset-bottom)) + 96px); display: none; align-items: center; gap: 8px; max-width: min(320px, calc(100vw - 36px)); padding: 6px 12px 6px 10px; border-radius: 999px; background: rgba(12, 16, 22, 0.82); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border: 1px solid rgba(255, 255, 255, 0.14); color: #f2f5f9; pointer-events: auto; cursor: pointer; box-shadow: 0 4px 18px rgba(0, 0, 0, 0.32); opacity: 0; transform: translateY(6px); transition: opacity 0.22s ease, transform 0.22s ease; white-space: nowrap; }
-  html.yt-mini [data-panel="radio-toast"] { bottom: calc(max(18px, env(safe-area-inset-bottom)) + 344px); }
+  /* Slim HUD Radio trigger button (on foot & desktop driving; touch driving uses `.drive-util`, first view uses `#first .corner`). */
+  [data-panel="radio-trigger"] { position: fixed; top: max(18px, calc(env(safe-area-inset-top, 0px) + 14px)); right: calc(max(18px, env(safe-area-inset-right, 0px) + 14px) + 58px); z-index: 8; pointer-events: auto; display: flex; align-items: center; }
+  html:has([data-panel="phone-trigger"]) [data-panel="radio-trigger"] { right: calc(max(18px, env(safe-area-inset-right, 0px) + 14px) + 196px); }
+  html.first [data-panel="radio-trigger"],
+  html.map-open [data-panel="radio-trigger"],
+  html.drawer [data-panel="radio-trigger"],
+  html.choosing [data-panel="radio-trigger"],
+  html.phone-open [data-panel="radio-trigger"],
+  html[data-hud="quiet"].away [data-panel="radio-trigger"],
+  html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidden])) [data-panel="radio-trigger"] { display: none !important; }
+  [data-panel="radio-trigger"] .rt-trig { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 40px; padding: 0 12px 0 10px; color: #f0f4fa; font: 600 12.5px/1 "IBM Plex Sans", -apple-system, BlinkMacSystemFont, system-ui, sans-serif; letter-spacing: 0.015em; cursor: pointer; touch-action: manipulation; }
+  [data-panel="radio-trigger"] .rt-trig:not([data-vx-live]) { border-radius: 4px; border: 1.5px solid rgba(110, 134, 170, 0.45); background: rgba(18, 24, 36, 0.78); }
+  [data-panel="radio-trigger"] .rt-trig .vx-label { display: inline-flex; align-items: center; gap: 6px; }
+  [data-panel="radio-trigger"] .rt-trig-kbd { padding: 2px 4px; border-radius: 4px; background: rgba(255, 255, 255, 0.12); color: rgba(240, 244, 250, 0.76); font: 600 10px/1 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  [data-panel="radio-trigger"] .rt-trig-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--radio-accent, #ff4fa0); box-shadow: 0 0 8px var(--radio-accent, #ff4fa0); flex: none; }
+  [data-panel="radio-trigger"] .rt-trig-dot[hidden] { display: none; }
+  @media (pointer: coarse) {
+    [data-panel="radio-trigger"] { top: calc(env(safe-area-inset-top, 0px) + 14px); right: calc(max(14px, env(safe-area-inset-right, 0px) + 14px) + 56px); }
+    html:has([data-panel="phone-trigger"]) [data-panel="radio-trigger"] { right: calc(max(14px, env(safe-area-inset-right, 0px) + 14px) + 112px); }
+    html.driving [data-panel="radio-trigger"] { display: none !important; }
+    [data-panel="radio-trigger"] .rt-trig { width: 44px; height: 44px; min-width: 44px; min-height: 44px; padding: 0; justify-content: center; touch-action: none; }
+    [data-panel="radio-trigger"] .rt-trig-lbl,
+    [data-panel="radio-trigger"] .rt-trig-kbd { display: none; }
+    [data-panel="radio-trigger"] .rt-trig-dot { position: absolute; top: 6px; right: 6px; width: 6px; height: 6px; }
+  }
+  /* Procedural & connected radio station toast (sound/radio.ts): auto-fading pill shown briefly on tune or track change, hidden when idle. */
+  [data-panel="radio-toast"] { --radio-accent: #ff4fa0; position: absolute; right: max(18px, env(safe-area-inset-right)); bottom: calc(max(18px, env(safe-area-inset-bottom)) + 114px); display: none; align-items: center; gap: 8px; max-width: min(320px, calc(100vw - 36px)); padding: 6px 12px 6px 10px; border-radius: 999px; background: rgba(12, 16, 22, 0.82); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border: 1px solid rgba(255, 255, 255, 0.14); color: #f2f5f9; pointer-events: auto; cursor: pointer; box-shadow: 0 4px 18px rgba(0, 0, 0, 0.32); opacity: 0; transform: translateY(6px); transition: opacity 0.22s ease, transform 0.22s ease; white-space: nowrap; }
+  html.driving [data-panel="radio-toast"] { bottom: calc(max(18px, env(safe-area-inset-bottom)) + 96px); }
+  html.yt-mini [data-panel="radio-toast"] { bottom: calc(max(18px, env(safe-area-inset-bottom)) + 360px); }
+  html.driving.yt-mini [data-panel="radio-toast"] { bottom: calc(max(18px, env(safe-area-inset-bottom)) + 344px); }
   /* Visible YouTube Music mini-player (>=200x200 px viewport per YouTube ToS); hidden completely when idle or on FM. */
-  [data-panel="radio-yt"] { position: absolute; right: max(18px, env(safe-area-inset-right)); bottom: calc(max(18px, env(safe-area-inset-bottom)) + 98px); width: 216px; border-radius: 14px; overflow: hidden; background: rgba(12, 16, 22, 0.88); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border: 1px solid rgba(255, 255, 255, 0.14); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.44); pointer-events: auto; display: none; flex-direction: column; }
-  html.riding.driving:not(.drawer):not(.choosing):not(.map-open) [data-panel="radio-yt"]:not([hidden]) { display: flex; }
+  [data-panel="radio-yt"] { position: absolute; right: max(18px, env(safe-area-inset-right)); bottom: calc(max(18px, env(safe-area-inset-bottom)) + 114px); width: 216px; border-radius: 14px; overflow: hidden; background: rgba(12, 16, 22, 0.88); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border: 1px solid rgba(255, 255, 255, 0.14); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.44); pointer-events: auto; display: none; flex-direction: column; }
+  html.driving [data-panel="radio-yt"] { bottom: calc(max(18px, env(safe-area-inset-bottom)) + 98px); }
+  /* Landing page (desktop): anchor toast & YouTube mini-player above #first .corner (bottom-left), clear of #alpha-notice (bottom-right). */
+  html.first [data-panel="radio-toast"],
+  html.first [data-panel="radio-yt"] { left: max(18px, env(safe-area-inset-left)); right: auto; bottom: calc(max(18px, env(safe-area-inset-bottom)) + 64px); }
+  html.first.yt-mini [data-panel="radio-toast"] { bottom: calc(max(18px, env(safe-area-inset-bottom)) + 308px); }
+  html:not(.drawer):not(.choosing):not(.map-open) [data-panel="radio-yt"]:not([hidden]) { display: flex; }
   html:has(#ask.open) [data-panel="radio-yt"] { display: none !important; }
   [data-panel="radio-yt"] .ryt-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 8px; background: rgba(255, 0, 51, 0.14); border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
   [data-panel="radio-yt"] .ryt-lbl { font: 700 10px/1 -apple-system, system-ui, sans-serif; letter-spacing: 0.08em; text-transform: uppercase; color: #ff6b81; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
@@ -232,12 +264,14 @@
        place on a phone on its side and under it upright, and the keys of that corner go under it (drive-touch.ts `below`). */
     [data-panel="radio-yt"] { right: auto; left: max(12px, env(safe-area-inset-left)); bottom: auto; top: calc(env(safe-area-inset-top, 0px) + 12px); z-index: 2; }
     @media (orientation: portrait) { [data-panel="radio-yt"] { top: calc(env(safe-area-inset-top, 0px) + 150px); } }
+    html.first [data-panel="radio-yt"] { left: max(12px, env(safe-area-inset-left)); right: auto; bottom: auto; top: calc(var(--first-corner-bottom, 68px) + 10px); }
     /* (On its side the player stands where the minimap is: the minimap steps aside while it plays.) */
-    @media (orientation: landscape) { html.riding.driving:not(.map-open):has([data-panel="radio-yt"]:not([hidden])) #minimap { visibility: hidden; } }
-    html.yt-mini [data-panel="radio-toast"] { bottom: auto; }
+    @media (orientation: landscape) { html:not(.first):not(.map-open):has([data-panel="radio-yt"]:not([hidden])) #minimap { visibility: hidden; } }
+    html.yt-mini [data-panel="radio-toast"],
+    html.first.yt-mini [data-panel="radio-toast"] { bottom: auto; }
   }
   [data-panel="radio-toast"].has-track { border-radius: 14px; padding: 7px 12px 7px 9px; }
-  html.riding.driving:not(.drawer):not(.choosing):not(.map-open) [data-panel="radio-toast"]:not([hidden]) { display: inline-flex; }
+  html:not(.drawer):not(.choosing):not(.map-open) [data-panel="radio-toast"]:not([hidden]) { display: inline-flex; }
   html:has(#ask.open, #radio-picker[open]) [data-panel="radio-toast"] { display: none !important; }
   html:has(#radio-picker[open]) :is([data-panel="drive-hud"], [data-panel="stunts"]) { display: none !important; }
   html:has(#realm.open, #radio-picker[open], #ask.open) [data-panel="living"] { display: none !important; }
@@ -258,11 +292,14 @@
   [data-panel="radio-toast"] .rt-bars i:nth-child(3) { height: 6px; animation-delay: 0.34s; }
   @keyframes rt-eq { 0% { transform: scaleY(0.35); } 100% { transform: scaleY(1); } }
   @media (pointer: coarse) {
-    [data-panel="radio-toast"] { left: auto; bottom: auto; right: max(14px, env(safe-area-inset-right)); top: calc(env(safe-area-inset-top, 0px) + 66px); transform: translateY(-4px); padding: 5px 10px 5px 8px; }
-    [data-panel="radio-toast"].show { transform: translateY(0); }
+    [data-panel="radio-toast"],
+    html.first [data-panel="radio-toast"] { left: auto; bottom: auto; right: max(14px, env(safe-area-inset-right)); top: calc(env(safe-area-inset-top, 0px) + 66px); transform: translateY(-4px); padding: 5px 10px 5px 8px; }
+    [data-panel="radio-toast"].show,
+    html.first [data-panel="radio-toast"].show { transform: translateY(0); }
   }
   @media (pointer: coarse) and (orientation: portrait) {
     [data-panel="radio-toast"] { left: auto; right: max(14px, env(safe-area-inset-right)); top: calc(env(safe-area-inset-top, 0px) + 124px); transform: translateY(-4px); }
+    html.first [data-panel="radio-toast"] { top: calc(env(safe-area-inset-top, 0px) + 66px); }
     [data-panel="radio-toast"].show { transform: translateY(0); }
   }
   @media (prefers-reduced-motion: reduce) {

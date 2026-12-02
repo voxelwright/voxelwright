@@ -43,25 +43,36 @@ export function holding({ folk, kind, hear, seen, want }) {
     for (const [x, y, z, k] of [...cells.values()].sort((a, b) => a[1] - b[1] || a[2] - b[2] || a[0] - b[0])) out.push(x, x + 1, y, z, k)
     return out
   }
-  /** Where a thing's cells go when it is put down at a place: moved so the middle of its foot is there, standing on the highest thing under it, into air only. */
+  /** Where a thing's cells go when it is put down at a place: moved so the middle of its foot is there, standing whole on the lowest clear fit, into air only (refused if any cell would be cut). */
   const placed = (rows, at, g = 1) => {
     // Moved by whole cells of the world, so a thing of finer cells keeps where it lies in them.
     const b = boxOf(rows), dx = Math.round(at[0] - (b[0] + b[3]) / 2 / g) * g, dz = Math.round(at[2] - (b[2] + b[5]) / 2 / g) * g
     const lo = coarse([b[0] + dx, b[1], b[2] + dz, b[3] + dx, b[4], b[5] + dz], g)
-    let top = -Infinity
-    for (let x = lo[0]; x < lo[3]; x += g === 1 ? 2 : 1) for (let z = lo[2]; z < lo[5]; z += g === 1 ? 2 : 1) { let y = Math.round(at[1]) + 12; for (let k = 0; k < 60 && !kind(x, y - 1, z); k++) y--; top = Math.max(top, y) }
-    const dy = top * g - b[1], out = []
-    for (let i = 0; i < rows.length; i += 5) {
-      // A row is cut where something already is: nothing of the world is written over.
-      let from = null
-      for (let x = rows[i] + dx; x <= rows[i + 1] + dx; x++) {
-        const free = x < rows[i + 1] + dx && !kind(Math.floor(x / g), Math.floor((rows[i + 2] + dy) / g), Math.floor((rows[i + 3] + dz) / g))
-        if (free && from === null) from = x
-        if (!free && from !== null) { out.push(from, x, rows[i + 2] + dy, rows[i + 3] + dz, rows[i + 4]); from = null }
+    const tall = Math.max(1, lo[4] - lo[1]), riseCap = Math.max(12, tall)
+    let floor = -Infinity
+    for (let x = lo[0]; x < lo[3]; x++) for (let z = lo[2]; z < lo[5]; z++) {
+      let y = Math.round(at[1])
+      if (kind(x, y, z)) {
+        for (let k = 0; k < riseCap && kind(x, y, z); k++) y++
+      } else {
+        for (let k = 0; k < 60 && !kind(x, y - 1, z); k++) y--
       }
-      // Cut into more rows than a thing may be (stood in a comb of other things): there is no room for it there.
-      if (out.length / 5 > 120_000) return []
+      if (y > floor) floor = y
     }
+    if (!Number.isFinite(floor)) floor = Math.round(at[1])
+    const fits = (baseY) => {
+      const dy = baseY * g - b[1]
+      for (let i = 0; i < rows.length; i += 5) {
+        const cy = Math.floor((rows[i + 2] + dy) / g), cz = Math.floor((rows[i + 3] + dz) / g)
+        const cx0 = Math.floor((rows[i] + dx) / g), cx1 = Math.floor((rows[i + 1] + dx - 1) / g)
+        for (let cx = cx0; cx <= cx1; cx++) if (kind(cx, cy, cz)) return false
+      }
+      return true
+    }
+    // Require the whole thing to fit cleanly in air on the floor; never truncate cells or lift onto a ceiling.
+    if (!fits(floor)) return []
+    const dy = floor * g - b[1], out = []
+    for (let i = 0; i < rows.length; i += 5) out.push(rows[i] + dx, rows[i + 1] + dx, rows[i + 2] + dy, rows[i + 3] + dz, rows[i + 4])
     return out
   }
   const over = (b) => [(b[0] + b[3]) >> 1, b[4] + 2, (b[2] + b[5]) >> 1]
@@ -109,6 +120,11 @@ export function holding({ folk, kind, hear, seen, want }) {
       if (!placedRows.length) return null
       const box = coarse(boxOf(placedRows), g)
       return { by: 'the world', put: id, at: (at ?? over(box)).map(Math.round), edit: rowsEdit(placedRows, g), box, release: over(box), thing: { id, held: null, at: [(box[0] + box[3]) >> 1, box[1], (box[2] + box[5]) >> 1] } }
+    },
+    /** What someone holds, read without emptying their hand: for checking whether a throw can spawn before letting go. */
+    peek(by) {
+      const h = held.get(by)
+      return h ? { thing: h.thing, called: h.name, rows: coarseRows(h.rows, h.grain ?? 1) } : null
     },
     /** What someone holds leaves their hand to be thrown: the hand is empty, and its cells (as rows, where they last stood) are the thrower's to make a body of. Or nothing. */
     letGo(by) {

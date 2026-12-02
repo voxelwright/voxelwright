@@ -52,10 +52,10 @@ The repository enables `voxelwright-game` (`node engine/studio/mcp.mjs`) by defa
 
 Core tools exposed to AI agents:
 
-- Sessions: `game_session_list`, `game_session_spawn` (headless WebGPU Chrome), `game_session_close`
-- Observe: `game_status`, `game_snapshot`, `game_frame` (`color`, `heat`, `farIds`), `game_pick`, `game_perf`, `game_flight_recorder`, `game_assert`
-- Act & debug: `game_camera`, `game_act`, `game_world`, `game_debug` (pause/step/flags/`recoreUrl`), `game_wait_for`, `game_record_start`, `game_record_stop`, `game_eval`, `game_worktree_verify`
-- Dynamic extension tools: any `gameTools` registered on `engine.studio.registerExtension(...)` are advertised live as `game_ext_<ext>_<tool>`.
+- Sessions: `game_session_list`, `game_session_spawn` (headless WebGPU Chrome; defaults `worktreePath` to the MCP server's checkout when omitted and reports `servedFrom`, `settled`, and `settleError`), `game_session_close`
+- Observe: `game_status`, `game_snapshot`, `game_frame` (`color`, `heat`, `farIds`), `game_pick`, `game_perf`, `game_flight_recorder` (default 150 keyframes / 30 s, 23 anomaly detectors), `game_assert` (reports `unsupported` for headless-only flags on live tabs)
+- Act & debug: `game_camera`, `game_act`, `game_world`, `game_debug` (pause/step/flags/`recoreUrl` with `coreReverted` & `moverRecored`), `game_wait_for`, `game_record_start`, `game_record_stop`, `game_eval`, `game_worktree_verify` (uses scoped wasm tokens with `act` access, routes `bodies*` and non-root plugin worktrees through a worktree preview server)
+- Dynamic extension tools: any `gameTools` registered on `engine.studio.registerExtension(...)` are advertised live as `game_ext_<ext>_<tool>` with an optional `sessionId` parameter.
 
 `studio/session-control.mjs` enforces shared human/agent control on live tabs: agents may always `observe` while a person plays, while mutating actions require the human to release control (`Let Agent Drive`). Any live keyboard/pointer input or `Esc` immediately returns control to the human and invalidates in-flight agent epochs.
 

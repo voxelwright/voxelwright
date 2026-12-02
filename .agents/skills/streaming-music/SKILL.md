@@ -17,11 +17,11 @@ Grounded from current primary vendor documentation on November 26, 2026. **No li
 
 - **No dedicated YouTube Music SDK**: Google provides no official YouTube Music Web Playback SDK. Official web playback uses the **YouTube IFrame Player API** (`https://www.youtube.com/iframe_api`), loaded lazily only on explicit user click.
 - **Zero credentials required**: Playing curated streams or user-pasted `youtube.com` / `music.youtube.com` playlist or video URLs needs no API key, no OAuth app, and no user account.
-- **ToS minimum viewport (`>= 200x200 px`)**: YouTube's official API Terms forbid hiding the iframe as audio-only and require a visible viewport of at least `200×200 px`. Voxelwright mounts a compact `[data-panel="radio-yt"]` mini-player (`216×200 px` iframe viewport) only while YouTube is actively playing, and hides it completely when paused, on FM, or outside the car.
+- **ToS minimum viewport (`>= 200x200 px`)**: YouTube's official API Terms forbid hiding the iframe as audio-only and require a visible viewport of at least `200×200 px`. Voxelwright mounts a compact `[data-panel="radio-yt"]` mini-player (`216×200 px` iframe viewport) only while YouTube is actively playing (on the main landing page, on foot, or while driving), and hides it completely when paused or on FM.
 - **Core API**:
-  - Playlist: `player.loadPlaylist({ list: id, listType: 'playlist', index: 0 })`
-  - Single track / 24/7 live radio: `player.loadVideoById(videoId)`
-  - Controls: `playVideo()`, `pauseVideo()`, `nextVideo()`, `previousVideo()`, `setVolume(0..100)` (used for smooth horn/collision ducking)
+  - Playlist: `player.loadPlaylist({ list: id, listType: 'playlist', index, startSeconds })`
+  - Single track / 24/7 live radio: `player.loadVideoById(videoId)` (followed by `seekTo(seconds, true)` when resuming from a saved timestamp)
+  - Controls: `playVideo()`, `pauseVideo()`, `nextVideo()`, `previousVideo()`, `getCurrentTime()`, `getPlaylistIndex()`, `seekTo()`, `setVolume(0..100)` (used for smooth horn/collision ducking)
   - Metadata: `player.getVideoData()` -> `{ video_id, title, author }` + thumbnail `https://i.ytimg.com/vi/<id>/hqdefault.jpg`
   - States (`onStateChange`): `-1` unstarted, `0` ended, `1` playing, `2` paused, `3` buffering, `5` cued
   - Errors (`onError`): `100` / `101` / `150` indicate embed-disabled videos (skip automatically inside playlists or show clear fallback guidance).

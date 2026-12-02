@@ -181,8 +181,14 @@ import {
   handlers.get('previoustrack')()
   assert.deepEqual(calls, ['togglePlay', 'nextTrack', 'prevTrack'])
 
-  // Exit car -> clears Media Session.
-  state = { ...state, driving: false, active: false, playing: false }
+  // On foot with radio playing -> Media Session stays active.
+  state = { ...state, driving: false, active: true, playing: true }
+  emit()
+  assert.equal(ms.playbackState, 'playing')
+  assert.equal(ms.metadata.title, 'Nightcall')
+
+  // Turn radio off -> clears Media Session.
+  state = { ...state, driving: false, active: false, playing: false, provider: 'fm', index: 0, track: null }
   emit()
   assert.equal(ms.playbackState, 'none')
   assert.equal(ms.metadata, null)

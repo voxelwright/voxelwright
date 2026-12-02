@@ -75,7 +75,7 @@ It looks in `~/.t3/worktrees/voxelwright` for worktrees of the checkout at `~/De
 - Nothing in it changed in the last 2 hours.
 - It is not under `feature-450-*`, not locked, and no running process has a file or working directory inside it.
 
-If the script cannot check file times, it counts the worktree as changed and keeps it. A HEAD that no branch contains is kept as `refs/backup/wt-<name>` first. Below 60 GiB free it posts a notification. Each removal and disk alarm is logged to `~/.village/hygiene.log`. Rerun `--install` after changing the script. `scripts/hygiene.test.mjs`, run with Node's test runner, tries it on a throwaway repository; `npm run check` does not run it.
+If the script cannot check file times, it counts the worktree as changed and keeps it. A HEAD that no branch contains is kept as `refs/backup/wt-<name>` first. Below 60 GiB free it posts a notification on macOS and logs a disk alarm on Linux and macOS. Each removal and disk alarm is logged to `~/.village/hygiene.log`. Rerun `--install` after changing the script. `scripts/hygiene.test.mjs` tries it on a throwaway repository and runs in `npm run check` as `hygiene`.
 
 ## Check a change to this process
 

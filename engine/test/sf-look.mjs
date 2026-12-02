@@ -28,7 +28,7 @@ import { chromium } from 'playwright'
 import { arg, CHROME, film, has, here, quiet, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 
-const dist = join(here, 'dist-sf'), base = join(here, arg('base', 'dist-sf-base')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'look'))
+const dist = join(here, arg('dist', 'dist-sf')), base = join(here, arg('base', 'dist-sf-base')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'look'))
 const only = new Set(arg('only', 'gate,look,steady').split(',')), rounds = Number(arg('rounds', '5'))
 const round = (n, to = 2) => Math.round(n * 10 ** to) / 10 ** to
 const failures = []

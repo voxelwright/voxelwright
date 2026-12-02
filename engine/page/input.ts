@@ -95,6 +95,14 @@ export interface Input {
 const PRESSED = new Set(['radio', 'checkbox', 'range', 'button'])
 export const written = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || (target instanceof HTMLInputElement && !PRESSED.has(target.type)) || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement)
 
+/** Keys that press whatever control has the focus (a key, a link, a toggle): there they are the control's, not the world's (#383). */
+const PRESSES = new Set(['Enter', 'NumpadEnter', 'Space'])
+const CONTROL = 'button, a[href], summary, input, [role="button"], [role="link"], [role="option"], [role="tab"], [role="radio"], [role="checkbox"], [role="switch"], [role="menuitem"]'
+/** Whether a key pressed with the focus there presses a control of the page's own DOM (the picture and the page itself are no control). */
+export const pressable = (target: EventTarget | null) => target instanceof Element && target !== document.body && target.tagName !== 'CANVAS' && !!target.closest(CONTROL)
+/** Whether the focus is inside an open dialog: keys there are the dialog's, and none means what it means everywhere (#383). */
+const inDialog = (target: EventTarget | null) => target instanceof Element && !!target.closest('dialog[open], [aria-modal="true"]')
+
 /** Selectors for interactive DOM controls that expect a `click` on a touch tap (even while another finger is held down). */
 const MULTI_TOUCH_CLICKABLE = 'button, a[href], label, input:not([type="range"]), select, textarea, summary, [role="button"], [role="option"], [role="tab"], [role="radio"], [role="checkbox"], [role="switch"], [tabindex]:not([tabindex="-1"]), #minimap, #ask-row, .tap, .says, [data-panel="radio-toast"], .ryt-lbl'
 const TAP_SLOP_PX = 24
@@ -317,20 +325,26 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
   }
   /** A press and its release (#226). Whether a mode took the press that is down now: the click that ends it is then not a `use`. */
   let pressTaken = false
+  /** The mode that took the press that is down now: its release is that mode's alone, whatever has come over it since (#383:
+   * a laser held as the wheel or the Make bar opened burned on, its release stopped by the solid mode on top). */
+  let pressedBy: Mode | null = null
+  /** The press that is down ends: its owner hears it come up (once), if it is still in the stack. */
+  const release = () => {
+    const owner = pressedBy
+    pressedBy = null
+    return !!owner && stack.includes(owner) && owner.pointerUp?.() === true
+  }
   const press = (isDown: boolean) => {
-    if (!isDown) {
-      let took = false
-      each((m) => { if (m.pointerUp?.() === true) took = true; return took })
-      return took
-    }
+    if (!isDown) return release()
+    release()
     pressTaken = false
-    each((m) => { if (m.pointerDown?.() === true) pressTaken = true; return pressTaken })
+    each((m) => { if (m.pointerDown?.() === true) { pressTaken = true; pressedBy = m } return pressTaken })
     return pressTaken
   }
   /** A right click: whether a mode took it. */
   const secondary = () => { let took = false; each((m) => { if (m.rightClick?.() === true) took = true; return took }); return took }
-  /** Every live mode that was in the middle of something calls it off. */
-  const cancel = () => { for (let i = stack.length - 1; i >= 0; i--) { stack[i].cancel?.(); if (stack[i].solid) return } }
+  /** Every live mode that was in the middle of something calls it off, and a press that is down ends. */
+  const cancel = () => { release(); for (let i = stack.length - 1; i >= 0; i--) { stack[i].cancel?.(); if (stack[i].solid) return } }
   const live = (name: string) => {
     for (let i = stack.length - 1; i >= 0; i--) { if (stack[i].name === name) return true; if (stack[i].solid) return false }
     return false
@@ -347,12 +361,30 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
 
   addEventListener('keydown', (e) => {
     if (written(e.target) || top()?.text) return
-    down.add(e.code)
+    // Enter or Space with a key, a link or a toggle in focus presses it: it does not open the Make bar, jump, or stay held (#383).
+    // (A key that only has the focus because the mouse pressed it is let go of instead, in play, so Space jumps as it did.)
+    if (PRESSES.has(e.code) && pressable(e.target)) {
+      const el = e.target as HTMLElement
+      if (inDialog(el) || el !== pointed) return
+      el.blur()
+      e.preventDefault()
+    }
+    // (With ⌘ down a Mac sends no keyup for the letter: it is not held, or it would walk on for good. #383)
+    if (!e.metaKey || !/^(Key|Digit)/.test(e.code)) down.add(e.code)
     if (e.code === 'Escape') cancel()
-    if (!top()?.every && !still() && everywhere.get(e.code)?.(e) === true) return
+    if (!top()?.every && !still() && !inDialog(e.target) && everywhere.get(e.code)?.(e) === true) return
     each((m) => m.key?.(e.code, e))
   })
-  addEventListener('keyup', (e) => down.delete(e.code))
+  // The control the pointer last pressed, while it keeps the focus that press gave it (any other focus forgets it).
+  // (Not `:focus-visible`: a key pressed on it makes it so before the keydown is heard.)
+  let pointed: Element | null = null
+  addEventListener('pointerdown', (e) => { pointed = e.target instanceof Element ? e.target.closest(CONTROL) : null }, true)
+  addEventListener('focusin', (e) => { if (e.target !== pointed) pointed = null }, true)
+  addEventListener('keyup', (e) => {
+    down.delete(e.code)
+    // ⌘ let go: any letter or digit pressed under it has had its keyup swallowed by the system.
+    if (e.code === 'MetaLeft' || e.code === 'MetaRight') for (const c of down) if (/^(Key|Digit)/.test(c)) down.delete(c)
+  })
   // A window that is left never hears the keys or touches come up.
   const clearAll = () => { down.clear(); touch.move = null; touch.turn = null; cancel() }
   addEventListener('blur', clearAll)
@@ -431,6 +463,8 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
     rumble(telemetry: RumbleTelemetry | null) { pad.rumble(telemetry) },
     pulse(kind: RumbleImpact, intensity?: number) { pad.pulse(kind, intensity) },
     push(mode) {
+      // A press held under a solid mode ends as it is covered: its owner would not hear what comes next (#383).
+      if (mode.solid) release()
       stack.push(mode)
       empty()
       if (mode.text) { document.exitPointerLock?.(); pad.stopRumble() }
@@ -438,6 +472,7 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
         const at = stack.indexOf(mode)
         if (at < 0) return
         stack.splice(at, 1)
+        if (pressedBy === mode) pressedBy = null
         empty()
       }
     },
@@ -456,6 +491,7 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
     },
     get thumb() { const m = touch.move; return m ? { from: [m.x, m.y] as const, at: [m.x + m.dx * 60, m.y + m.dy * 60] as const } : null },
     get stickSide() { return stickSide },
-    set stickSide(side) { if (side === stickSide) return; stickSide = side; touch.move = null },
+    // (A thumb already down on the stick keeps steering until it is lifted: the side is for touches that come next. #383)
+    set stickSide(side) { stickSide = side },
   }
 }

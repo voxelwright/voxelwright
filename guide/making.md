@@ -62,7 +62,7 @@ Which path a page takes depends on two rules in the realm's record, `realm.json`
 
 ### The helper's door
 
-The helper refuses a request whose `Host` is not this machine's own name, a browser request whose `Origin` is not an allowed page, and any request without the secret it printed (`X-Village-Secret`). The page receives the secret after `#` in its address, which the browser never sends to a server, and keeps it in `localStorage`. The helper makes one thing at a time.
+The helper refuses a request whose `Host` is not this machine's own name, a browser request whose `Origin` is not an allowed page, and any request without the secret it printed (`X-Village-Secret`). The page receives the secret after `#` in its address, which the browser never sends to a server, and keeps it in `localStorage`. The helper makes one thing at a time; an in-flight helper ask can be stopped from the page (`#helper-line` / `Asker.stop`), and a request that receives no response headers within 20 seconds fails and frees the queue.
 
 ### Making in a lobby
 
@@ -126,9 +126,10 @@ A model writes text, and nothing more. Each boundary below is enforced by code, 
 **The browser call** (`engine/page/models.ts`):
 
 - A key is sent only to its own provider's address in `AT`. Nothing a world, a link or a reply says can change that address.
-- The request gives the model no tools. The reply is read as text.
+- The request gives the model no tools. The reply is read as text. A provider refusal stops immediately (even after partial text) and is not retried.
 - Only words the visitor typed are sent (`Ask.typed`).
-- The key is kept only in this tab's `sessionStorage` by default, or in `localStorage` when **Remember key in this browser** is ticked, under `village.ai`, and in no address or server.
+- Checking a key's models times out after 10 seconds if the provider does not answer.
+- The key is kept only in this tab's `sessionStorage` by default, or in `localStorage` when **Remember key in this browser** is ticked, under `village.ai`, and in no address or server. Replacing or clearing a remembered key is noted in plain words.
 
 **The reply**, in any form:
 
