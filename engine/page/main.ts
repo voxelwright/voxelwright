@@ -2996,6 +2996,7 @@ async function main() {
       for (const piece of moving.values()) piece.destroy()
       for (const l of lying) l.piece.destroy()
       moving.clear(); lying = []; putting = []; asked.length = 0; shocks.length = 0; cuts.length = 0; placedLamps.length = 0
+      roadTracks.clear(); carWheels.clear(); cleave?.clear(); rewind?.end(); rewind?.forget(); rubble?.clear(); smoke.clear(); debris.clear(); grass?.clear(); grassNeedsRefresh = true; lastBlast = null
       heard = 0; waiting = 0; bodies = 0; burning = 0; running = false; flames = new Float32Array(0)
       for (const id of [...made.all.keys()]) made.heard({ by: '', gone: id }, false)
       // The sun's maps are drawn again where the old world's edits were, once those sectors have been made again.
@@ -4116,7 +4117,7 @@ async function main() {
         mover.postMessage({ forget: true } satisfies Ask)
         moverAge++
         // What the spells and weapons held of the world before (#226, #166) is let go with it.
-        cleave?.clear(); rewind?.end(); rewind?.forget(); rubble?.clear(); combat?.select(null); ragdolls.clear(); limp.clear(); folkSeen.clear(); wheelsOff.clear(); hangOwed = 0; moverHanging = 0; asleepUnsupported = null
+        cleave?.clear(); rewind?.end(); rewind?.forget(); rubble?.clear(); smoke.clear(); debris.clear(); grass?.clear(); grassNeedsRefresh = true; lastBlast = null; combat?.select(null); ragdolls.clear(); limp.clear(); folkSeen.clear(); wheelsOff.clear(); hangOwed = 0; moverHanging = 0; asleepUnsupported = null
         for (const done of ragdollMade.splice(0)) done(0)
         pickTool(tool)
         // Push solid input block after pickTool() so movement/tools are blocked during frames 0-3 while Backspace still queues.
