@@ -527,15 +527,19 @@ def rising(y):
     return out if up else out[::-1]
 
 
-def lay(g, h, mask, lines, reach):
+def lay(g, h, mask, lines, reach, square=False, grade=None):
     """Each ground sample of `mask` within `reach` (cells) of one of `lines` ((pts, run, t, y) each) takes the height of
-    the line it is nearest, where it is nearest it. Returns how many were laid."""
+    the line it is nearest, where it is nearest it. Returns how many were laid. With `square`, a stretch of line within
+    15 degrees of an axis is read along that axis, so its rises run straight across the grid, not in a stagger of short
+    steps (#425); `grade`, if given, takes the line's own rise there (cells a cell)."""
     n = g.shape[0]
     gx, gz = np.meshgrid(h[6] + np.arange(n) * h[4], h[7] + np.arange(n) * h[4])
     rows, cols = np.nonzero(mask)
     sx, sz = gx[rows, cols].astype(float), gz[rows, cols].astype(float)
     best, height = np.full(sx.shape, float(reach)), np.full(sx.shape, np.nan)
+    rise = np.full(sx.shape, np.nan)
     for pts, run, t, y in lines:
+        slope = np.abs(np.gradient(y, t)) if len(t) > 1 else np.zeros_like(y)
         lo, hi = pts.min(0) - reach, pts.max(0) + reach
         near = np.nonzero((sx >= lo[0]) & (sx <= hi[0]) & (sz >= lo[1]) & (sz <= hi[1]))[0]
         if not len(near):
@@ -545,11 +549,22 @@ def lay(g, h, mask, lines, reach):
             d2 = (bx - ax) ** 2 + (bz - az) ** 2
             f = np.clip(((px - ax) * (bx - ax) + (pz - az) * (bz - az)) / max(d2, 1e-9), 0, 1)
             d = np.hypot(px - ax - f * (bx - ax), pz - az - f * (bz - az))
+            along = f
+            if square and d2 > 0:
+                # The axis it runs nearest; how far along the stretch a sample is, read along that axis only.
+                ex, ez = (np.sign(bx - ax), 0.0) if abs(bx - ax) >= abs(bz - az) else (0.0, np.sign(bz - az))
+                extent = (bx - ax) * ex + (bz - az) * ez
+                if extent > np.sqrt(d2) * np.cos(np.radians(15)):
+                    along = np.clip(((px - ax) * ex + (pz - az) * ez) / extent, 0, 1)
             closer = d < best[near]
             best[near[closer]] = d[closer]
-            height[near[closer]] = np.interp((a0 + f * (a1 - a0))[closer], t, y)
+            station = (a0 + along * (a1 - a0))[closer]
+            height[near[closer]] = np.interp(station, t, y)
+            rise[near[closer]] = np.interp(station, t, slope)
     laid = ~np.isnan(height)
     g[rows[laid], cols[laid]] = height[laid]
+    if grade is not None:
+        grade[rows[laid], cols[laid]] = rise[laid]
     return int(laid.sum())
 
 
@@ -572,7 +587,15 @@ def paths(sq, network, stats):
         pts, run, t, y = along(line, g, h)
         if run[-1] >= 20:
             profiles.append((pts, run, t, smoothed(y, 6)))
-    stats["paperGroundLaid"] = lay(g, h, laid, profiles, 150)
+    raw = g.copy()
+    grade = np.zeros(g.shape)
+    stats["paperGroundLaid"] = lay(g, h, laid, profiles, 150, square=True, grade=grade)
+    # Ground beside a laid paper street that keeps its own height (a wall's or a building's lidar kept it out of the
+    # profile) and stands more than half a metre off it is the bank beside the flight (#425).
+    beside = ground_samples(sq, alongside) & ~laid & (sq.ground > -28)
+    level = raw.copy()
+    lay(level, h, beside, profiles, 150, square=True)
+    bank = beside & (np.abs(level - raw) > 5)
     movable = ground_samples(sq, ((sq.cls & 7) != 0) & open_ground) & (sq.ground > -28) & ~laid
     flights = Image.new("1", (tw, tw))
     draw = ImageDraw.Draw(flights)
@@ -587,10 +610,19 @@ def paths(sq, network, stats):
     lay(g, h, movable, stairs, 15)
     sq.ground[:] = np.rint(g).astype(np.int16)
     sq.g2 = np.repeat(np.repeat(sq.ground[:-1, :-1], 2, 0), 2, 1)
-    dz, dx = np.gradient(g)
     halves = lambda a: np.repeat(np.repeat(a[:-1, :-1], 2, 0), 2, 1)[:tw, :tw]
+    # Half-metre samples 2i and 2i + 1 read ground samples i and i + 1 (`ground_samples`): those that read only `a`, or any.
+    corners = lambda a: (a[:-1, :-1], a[1:, :-1], a[:-1, 1:], a[1:, 1:])
+    every = lambda a: np.repeat(np.repeat(np.logical_and.reduce(corners(a)), 2, 0), 2, 1)[:tw, :tw]
+    some = lambda a: np.repeat(np.repeat(np.logical_or.reduce(corners(a)), 2, 0), 2, 1)[:tw, :tw]
     away = ~grow((sq.cls & 7) == 0, 6)
-    terraced = halves(laid & (np.hypot(dx, dz) > 1.0)) & ((sq.cls & 7) == 1) & open_ground & away
+    # Its paving is planting, not a second path climbing the bank beside the flight: the flight keeps one edge (#425).
+    banked = some(bank) & ((sq.cls & 7) == 1) & getattr(sq, "paper", np.zeros((tw, tw), bool)) & ~np.asarray(flights)
+    sq.cls[banked] = (sq.cls[banked] & 24) | 2
+    stats["bankPavingPlanted"] = int(banked.sum())
+    # Steps where the profile itself climbs more than one in ten, and only where all the ground a tread reads was laid
+    # from it, so a flight's edges run straight across and no tread tilts up into the bank beside it (#425).
+    terraced = every(laid & (grade > 0.1)) & ((sq.cls & 7) == 1) & open_ground & away
     marked = (np.asarray(flights) & ((sq.cls & 7) != 0) & open_ground & ((sq.cls & 7) != 5) & away) | terraced
     sq.cls[marked] = (sq.cls[marked] & 24) | 1 | STEPS
     stats["stepSamples"] = int(marked.sum())
