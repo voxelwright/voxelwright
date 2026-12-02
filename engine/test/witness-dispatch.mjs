@@ -8,9 +8,13 @@
 //   - 0 ms deterministic contextual barks & RDR2/GTA 6 Greet/Antagonize social escalation
 //
 //   node engine/test/witness-dispatch.mjs
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createBarkEngine, classifySocialSpeech, districtTone, generateBark } from '../rules/barks.mjs'
 import { door, key } from '../mind/door.mjs'
 import { noted, readNotes } from '../mind/form.mjs'
+import { mind as mindModel } from '../mind/model.mjs'
 import { createSmartObjectRegistry } from '../rules/smart-objects.mjs'
 import { computeSearchWaypoints, createDispatch } from '../rules/dispatch.mjs'
 import {
@@ -416,8 +420,89 @@ const check = (ok, what) => {
   so.recordRecent('npc1', 'bench#0', 10)
   const penBefore = so.mruPenaltyFor('npc1', so.getSlot('bench#0'), 20)
   so.sweepExpired(200)
-  const penAfter = so.mruPenaltyFor('npc1', so.getSlot('bench#0'), 200)
-  check(penBefore > 0 && penAfter === 0, `smart-objects sweepExpired prunes stale actorMru (before=${penBefore.toFixed(2)}, after=${penAfter})`)
+  // Query back at t=20 (inside the 100ms window): only returns 0 if sweepExpired actually deleted the stale entry from actorMru!
+  const penAfter = so.mruPenaltyFor('npc1', so.getSlot('bench#0'), 20)
+  check(penBefore > 0 && penAfter === 0, `smart-objects sweepExpired actually deletes stale actorMru entry (before=${penBefore.toFixed(2)}, afterAt20=${penAfter})`)
+
+  // #402 item 3: barks.mjs prunes both maxExchanges overflow and stale (> 2 * escalationWindow) exchanges.
+  const barksCap = createBarkEngine({ escalationWindow: 10, maxExchanges: 2 })
+  barksCap.interact({ actorId: 'npc1', subjectId: 'p1', action: 'greet', now: 0 })
+  barksCap.interact({ actorId: 'npc2', subjectId: 'p1', action: 'greet', now: 1 })
+  barksCap.interact({ actorId: 'npc3', subjectId: 'p1', action: 'greet', now: 2 })
+  const afterCap = barksCap.interact({ actorId: 'npc1', subjectId: 'p1', action: 'greet', now: 3 })
+  check(afterCap.step === 1, `barks maxExchanges prunes oldest exchange (step=${afterCap.step})`)
+
+  const barksTtl = createBarkEngine({ escalationWindow: 10 })
+  barksTtl.interact({ actorId: 'npcA', subjectId: 'p1', action: 'greet', now: 0 })
+  barksTtl.interact({ actorId: 'npcB', subjectId: 'p1', action: 'greet', now: 25 }) // > 2 * 10 => prunes npcA
+  // Query back at now=5 (within escalationWindow of 0): only resets to step 1 if npcA was actually deleted at t=25!
+  const afterTtl = barksTtl.interact({ actorId: 'npcA', subjectId: 'p1', action: 'greet', now: 5 })
+  check(afterTtl.step === 1, `barks prunes stale exchanges past 2*escalationWindow (step=${afterTtl.step})`)
+
+  // #402 item 1: mind/door.mjs `watch` interval fails both `out` and `waiting` asks when an active voice goes quiet.
+  {
+    const origSetInterval = globalThis.setInterval
+    const origClearInterval = globalThis.clearInterval
+    const origNow = Date.now
+    let watchCb = null
+    let fakeNow = 1000
+    globalThis.setInterval = (fn) => { watchCb = fn; return { unref() { return this } } }
+    globalThis.clearInterval = () => {}
+    Date.now = () => fakeNow
+    const watchAnswers = []
+    let dWatch = null
+    try {
+      dWatch = door({ answer: (a) => watchAnswers.push(a), send: () => {} })
+      const vk = key()
+      const fakeRes = () => ({ on: () => {} })
+      dWatch.take(new URL(`http://localhost/world/minds?voice=${vk}`), fakeRes())
+      dWatch.think({ n: 10, ask: {} }) // handed out immediately into `out`
+      dWatch.think({ n: 11, ask: {} }) // queued in `waiting` while voice has no held poll
+      fakeNow += 11_000 // > QUIET_MOST (10_000)
+      watchCb?.()
+      check(
+        !dWatch.voiced && watchAnswers.some((a) => a.n === 10 && /gone/.test(a.failed)) && watchAnswers.some((a) => a.n === 11 && /gone/.test(a.failed)),
+        `door watch fails both out and waiting asks when voice goes quiet (${JSON.stringify(watchAnswers)})`,
+      )
+    } finally {
+      dWatch?.close()
+      globalThis.setInterval = origSetInterval
+      globalThis.clearInterval = origClearInterval
+      Date.now = origNow
+    }
+  }
+
+  // #402 item 2: mind/model.mjs default limit is 20_000 ms (matching think.mjs THOUGHT_MOST), not 30_000 ms.
+  {
+    const origSetTimeout = globalThis.setTimeout
+    const binDir = mkdtempSync(join(tmpdir(), 'engine-mind-limit-'))
+    const stubBin = join(binDir, 'hang.sh')
+    writeFileSync(stubBin, '#!/bin/sh\nexec sleep 30\n')
+    chmodSync(stubBin, 0o755)
+    let capturedLimit = null
+    globalThis.setTimeout = (fn, ms, ...args) => {
+      if (ms >= 10_000) {
+        capturedLimit = ms
+        return origSetTimeout(fn, 25, ...args)
+      }
+      return origSetTimeout(fn, ms, ...args)
+    }
+    const m = mindModel({ system: 's', binary: stubBin })
+    let errMsg = ''
+    try {
+      await m.reply('hello')
+    } catch (e) {
+      errMsg = e.message
+    } finally {
+      globalThis.setTimeout = origSetTimeout
+      m.close()
+      rmSync(binDir, { recursive: true, force: true })
+    }
+    check(
+      capturedLimit === 20_000 && /took over 20 s/.test(errMsg),
+      `mind/model.mjs default reply limit is 20 s (capturedLimit=${capturedLimit}, err="${errMsg}")`,
+    )
+  }
 }
 
 if (failures.length) {
