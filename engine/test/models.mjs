@@ -1095,4 +1095,143 @@ await step('#386 task 5: maker.mjs honours AbortSignal and AbortError without fa
   }
 })
 
+await step('#386 task 6: connect.ts Stop reaches maker.mjs as AbortError (nothing placed, bar says so; provider failure still places best)', async () => {
+  const dom = makeDom()
+  dom.install()
+  const standStore = () => { const held = new Map(); return { held, getItem: (k) => held.get(k) ?? null, setItem: (k, v) => held.set(k, v), removeItem: (k) => held.delete(k) } }
+  const tab = standStore(), browser = standStore()
+  const origSession = globalThis.sessionStorage, origLocal = globalThis.localStorage, origFetch = globalThis.fetch
+  const origSetTimeout = globalThis.setTimeout, pendingTimers = new Set()
+  globalThis.setTimeout = (fn, ms, ...args) => { const id = origSetTimeout(() => { pendingTimers.delete(id); fn(...args) }, ms); pendingTimers.add(id); return id }
+  globalThis.sessionStorage = tab
+  globalThis.localStorage = browser
+  try {
+    keep({ route: 'anthropic', key: KEY, model: 'claude-opus-5-5' }, false)
+    const wishListeners = new Set()
+    let currentAsk = null
+    const conn = connect({
+      hud: { choose: async () => 1, notice: () => {} },
+      input: { push: () => () => {} },
+      wish: { on: (fn) => { wishListeners.add(fn); return () => wishListeners.delete(fn) } },
+      asking: () => currentAsk,
+    })
+    const emit = (stage, ask) => { for (const fn of wishListeners) fn(stage, ask) }
+    const aiLine = dom.doc.querySelector('#ai-line')
+    const stopBtn = aiLine.querySelector('button')
+
+    const partialReply = JSON.stringify({
+      name: 'half crate',
+      size: [4, 12, 4],
+      parts: [
+        ['box', 'wood', 'own', 0, 0, 0, 4, 2, 4],
+        ['box', 'wood', 'own', 0, 8, 0, 4, 10, 4],
+      ],
+    })
+    const ssePartial = () => sse([
+      { type: 'message_start', message: { model: 'claude-opus-5-5', usage: { input_tokens: 100 } } },
+      { type: 'content_block_delta', delta: { type: 'text_delta', text: partialReply } },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 30 } },
+      { type: 'message_stop' },
+    ])
+    const makeWorld = () => {
+      const sends = []
+      return {
+        sends,
+        address: 'test-connect-stop',
+        at: async ([, y]) => ({ kind: y <= 10 ? 1 : 0, material: y <= 10 ? 1 : 0, ground: 10 }),
+        look: async ([x, , z]) => ({ at: [x, 10, z] }),
+        tops: async ([x0, z0, x1, z1]) => {
+          const n = (x1 - x0) * (z1 - z0)
+          return { high: Array(n).fill(10), material: Array(n).fill(1) }
+        },
+        things: async () => [],
+        send: async (rows, by, opts) => { sends.push({ rows, by, opts }); return { state: 'there' } },
+      }
+    }
+    const fakeCore = (onCall = () => {}) => async () => {
+      onCall()
+      const buf = new ArrayBuffer(65536)
+      return {
+        memory: { buffer: buf },
+        edits_room: () => 0,
+        world_edit: () => {},
+        bodies_release: () => {},
+        bodies_count: () => 0,
+        world_kind: () => 0,
+      }
+    }
+    const modelOf = () => async (q) => {
+      const got = await conn.ask({ system: q.system, prompt: q.prompt, pictures: q.pictures ?? [] })
+      return { text: got.text, model: 'claude-opus-5-5', ms: 1, cost: 0 }
+    }
+
+    // 1) Stop pressed while streaming try 2 after try 1 produced a partial `best`: nothing is placed and the bar says so.
+    {
+      const world = makeWorld()
+      currentAsk = { wish: 'a crate' }
+      let calls = 0
+      globalThis.fetch = async (_u, init = {}) => {
+        calls++
+        if (calls === 1) return ssePartial()
+        return new Promise((_res, rej) => {
+          init.signal?.addEventListener('abort', () => rej(new DOMException('Aborted', 'AbortError')), { once: true })
+          origSetTimeout(() => stopBtn.click(), 0)
+        })
+      }
+      const r = await make({ wish: currentAsk.wish, world, where: { at: [0, 0] }, core: fakeCore(), model: modelOf() })
+      emit({ stage: 'done', state: r.state, why: r.why }, currentAsk)
+      assert.equal(calls, 2)
+      assert.equal(r.state, 'refused', `Stop during try 2 placed earlier best (state=${r.state})`)
+      assert.equal(r.why, 'let go')
+      assert.equal(world.sends.length, 0, 'Stop during try 2 must not send earlier best to the world')
+      assert.match(aiLine.textContent, /Stopped\. Nothing was made\./, `expected confirmed stop text, got "${aiLine.textContent}"`)
+    }
+
+    // 2) Stop pressed while building try 1 before try 2 begins: no second fetch, nothing is placed, and the bar says so.
+    {
+      const world = makeWorld()
+      currentAsk = { wish: 'another crate' }
+      let calls = 0, clicked = false
+      globalThis.fetch = async () => { calls++; return ssePartial() }
+      const r = await make({
+        wish: currentAsk.wish,
+        world,
+        where: { at: [0, 0] },
+        core: fakeCore(() => { if (!clicked) { clicked = true; stopBtn.click() } }),
+        model: modelOf(),
+      })
+      emit({ stage: 'done', state: r.state, why: r.why }, currentAsk)
+      assert.equal(calls, 1, `Stop while building allowed a second provider call (${calls})`)
+      assert.equal(r.state, 'refused', `Stop while building placed earlier best (state=${r.state})`)
+      assert.equal(r.why, 'let go')
+      assert.equal(world.sends.length, 0, 'Stop while building must not send earlier best to the world')
+      assert.match(aiLine.textContent, /Stopped\. Nothing was made\./, `expected confirmed stop text, got "${aiLine.textContent}"`)
+    }
+
+    // 3) Plain provider failure on try 2 (without Stop) still falls back to `best` from try 1 and places it.
+    {
+      const world = makeWorld()
+      currentAsk = { wish: 'a fallback crate' }
+      let calls = 0
+      globalThis.fetch = async () => {
+        calls++
+        if (calls === 1) return ssePartial()
+        return json({ error: { message: 'overloaded' } }, 503)
+      }
+      const r = await make({ wish: currentAsk.wish, world, where: { at: [0, 0] }, core: fakeCore(), model: modelOf() })
+      emit({ stage: 'done', state: r.state, why: r.why }, currentAsk)
+      assert.equal(calls, 2)
+      assert.equal(r.state, 'there', `provider failure without Stop should fall back to best, got ${r.state} (${r.why})`)
+      assert.equal(world.sends.length, 1, 'provider failure without Stop should still place best')
+    }
+  } finally {
+    for (const id of pendingTimers) clearTimeout(id)
+    globalThis.setTimeout = origSetTimeout
+    globalThis.sessionStorage = origSession
+    globalThis.localStorage = origLocal
+    globalThis.fetch = origFetch
+    dom.restore()
+  }
+})
+
 console.log(`\n${steps} steps passed. No provider was asked and no model was run.`)

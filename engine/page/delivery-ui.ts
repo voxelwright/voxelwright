@@ -437,11 +437,51 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
         return `${m}:${String(s).padStart(2, '0')}`
       }
 
+      // Track shift, summary, and receipt timestamps on the controller's play clock so UI freezes when play is paused.
+      let shiftStartPlayMs: number | null = ctrl.onShift
+        ? ctrl.playNowMs - Math.max(0, performance.now() - ctrl.shift.startedAt)
+        : null
+      let seenShiftSummary = ctrl.lastShiftSummary
+      let seenShiftSummaryPlayMs = ctrl.lastShiftSummary
+        ? ctrl.playNowMs - Math.max(0, performance.now() - ctrl.lastShiftSummary.endedAt)
+        : ctrl.playNowMs
+      let seenReceipt = ctrl.lastReceipt
+      let seenReceiptPlayMs = ctrl.lastReceipt
+        ? ctrl.playNowMs - Math.max(0, performance.now() - ctrl.lastReceipt.atMs)
+        : ctrl.playNowMs
+
+      const syncPlayClocks = () => {
+        const nowPlayMs = ctrl.playNowMs
+        if (!ctrl.onShift) {
+          shiftStartPlayMs = null
+        } else if (shiftStartPlayMs === null || nowPlayMs < shiftStartPlayMs) {
+          shiftStartPlayMs = nowPlayMs
+        }
+        if (ctrl.lastShiftSummary !== seenShiftSummary) {
+          seenShiftSummary = ctrl.lastShiftSummary
+          seenShiftSummaryPlayMs = nowPlayMs
+        } else if (seenShiftSummary && nowPlayMs < seenShiftSummaryPlayMs) {
+          seenShiftSummaryPlayMs = nowPlayMs
+        }
+        if (ctrl.lastReceipt !== seenReceipt) {
+          seenReceipt = ctrl.lastReceipt
+          seenReceiptPlayMs = nowPlayMs
+        } else if (seenReceipt && nowPlayMs < seenReceiptPlayMs) {
+          seenReceiptPlayMs = nowPlayMs
+        }
+      }
+
+      const shiftElapsedSeconds = () => {
+        syncPlayClocks()
+        if (!ctrl.onShift || shiftStartPlayMs === null) return 0
+        return Math.max(0, Math.round((ctrl.playNowMs - shiftStartPlayMs) / 1000))
+      }
+
       const renderOrdersTab = () => {
         // 0. Shift status bar (when ON shift) OR Sign-Up card (when OFF shift)
         if (ctrl.onShift) {
           const sh = ctrl.shift
-          const elapsedS = Math.max(0, Math.round((performance.now() - sh.startedAt) / 1000))
+          const elapsedS = shiftElapsedSeconds()
           const bar = document.createElement('div')
           bar.className = 'ds-shift-bar'
           bar.innerHTML = `
@@ -458,7 +498,7 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
           })
           scrollEl.append(bar)
         } else {
-          if (ctrl.lastShiftSummary && performance.now() - ctrl.lastShiftSummary.endedAt < 120_000) {
+          if (ctrl.lastShiftSummary && ctrl.playNowMs - seenShiftSummaryPlayMs < 120_000) {
             const sum = ctrl.lastShiftSummary
             const sc = document.createElement('div')
             sc.className = 'ds-card receipt'
@@ -498,7 +538,7 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
         }
 
         // Show latest delivery receipt summary if just finished
-        if (ctrl.lastReceipt && performance.now() - ctrl.lastReceipt.atMs < 45_000) {
+        if (ctrl.lastReceipt && ctrl.playNowMs - seenReceiptPlayMs < 45_000) {
           const r = ctrl.lastReceipt
           const card = document.createElement('div')
           card.className = 'ds-card receipt'
@@ -519,7 +559,7 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
           scrollEl.append(h)
 
           for (const ord of ctrl.activeOrders) {
-            const remS = Math.max(0, Math.round((ord.deadlineAt - performance.now()) / 1000))
+            const remS = Math.max(0, Math.round(ctrl.orderRemainingSeconds(ord.id)))
             const card = document.createElement('div')
             card.className = `ds-card ${ord.isSupermarket ? 'market' : ''}`
             const statusText =
@@ -1011,6 +1051,7 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
       }
 
       const render = () => {
+        syncPlayClocks()
         const p = ctrl.profile
         subEl.textContent = `${ctrl.onShift ? '● ON SHIFT' : '○ OFF SHIFT'} · ${ctrl.rank}`
         starEl.textContent = `★ ${p.stars.toFixed(2)}`
@@ -1065,7 +1106,7 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
               const el = scrollEl.querySelector<HTMLElement>('.ds-shift-meta')
               if (el) {
                 const sh = ctrl.shift
-                const elapsedS = Math.max(0, Math.round((performance.now() - sh.startedAt) / 1000))
+                const elapsedS = shiftElapsedSeconds()
                 el.textContent = `ON SHIFT · ${formatDur(elapsedS)} · $${sh.earnings.toFixed(2)} (${sh.completed})`
               }
             }
