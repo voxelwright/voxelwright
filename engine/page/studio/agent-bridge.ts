@@ -42,6 +42,29 @@ export function applyWeather(
   return false
 }
 
+/** Applies a Studio `ignite` or `place` world edit and records it on `engine.recorder` so traces/replays see it (#391, #435). */
+export function applyWorldEdit(
+  engine: {
+    replayEdit?: (edit: { op: 'ignite' | 'place'; at?: [number, number, number]; radius?: number; kind?: number }) => void
+    recorder?: { edit?: (edit: { op: 'ignite' | 'place'; at?: [number, number, number]; radius?: number; kind?: number }) => void }
+  },
+  opName: 'ignite' | 'place',
+  params: { at?: unknown; radius?: unknown; kind?: unknown },
+): { op: 'ignite' | 'place'; at: [number, number, number]; radius?: number; kind?: number } {
+  const at = Array.isArray(params.at) && params.at.length === 3 ? params.at.map(Number) as [number, number, number] : null
+  if (!at) throw new Error(`game_world op "${opName}" requires at: [x, y, z] in world cells`)
+  if (typeof engine.replayEdit !== 'function') throw new Error(`engine.replayEdit is unavailable for ${opName} at a specific cell`)
+  const edit: { op: 'ignite' | 'place'; at: [number, number, number]; radius?: number; kind?: number } = {
+    op: opName,
+    at,
+    ...(typeof params.radius === 'number' ? { radius: params.radius } : {}),
+    ...(opName === 'place' && typeof params.kind === 'number' ? { kind: params.kind } : {}),
+  }
+  engine.replayEdit(edit)
+  engine.recorder?.edit?.(edit)
+  return edit
+}
+
 /** CSP-safe property path reader for live tabs (no eval / new Function required). */
 function readEngineExpr(engine: StudioEngineHandle, raw: string): unknown {
   const s = raw.trim()
@@ -701,19 +724,8 @@ export function createAgentBridge(opts: {
         else if (opName === 'strike') {
           if (!at) throw new Error('game_world op "strike" requires at: [x, y, z] in world cells')
           engine.strike(at, typeof params.radius === 'number' ? params.radius : undefined)
-        } else if (opName === 'ignite') {
-          if (!at) throw new Error('game_world op "ignite" requires at: [x, y, z] in world cells')
-          if (typeof engine.replayEdit !== 'function') throw new Error('engine.replayEdit is unavailable for ignite at a specific cell')
-          engine.replayEdit({ op: 'ignite', at, ...(typeof params.radius === 'number' ? { radius: params.radius } : {}) })
-        } else if (opName === 'place') {
-          if (!at) throw new Error('game_world op "place" requires at: [x, y, z] in world cells')
-          if (typeof engine.replayEdit !== 'function') throw new Error('engine.replayEdit is unavailable for place at a specific cell')
-          engine.replayEdit({
-            op: 'place',
-            at,
-            ...(typeof params.radius === 'number' ? { radius: params.radius } : {}),
-            ...(typeof params.kind === 'number' ? { kind: params.kind } : {}),
-          })
+        } else if (opName === 'ignite' || opName === 'place') {
+          applyWorldEdit(engine, opName, params)
         } else if (opName === 'cut') {
           if (!at) throw new Error('game_world op "cut" requires at: [x, y, z] in world cells')
           engine.cut(at, typeof params.radius === 'number' ? params.radius : undefined)
@@ -786,6 +798,9 @@ export function createAgentBridge(opts: {
         const timeoutMs = Math.max(100, Math.min(60_000, Number(params.timeoutMs ?? 15_000)))
         const deadline = performance.now() + timeoutMs
         while (performance.now() < deadline) {
+          if (params.stopOnCoreReverted === true && (engine.coreReverted || engine.world?.coreReverted)) {
+            return { ok: true, coreReverted: true, status: buildStatus() }
+          }
           let matched = true
           if (params.settled === true && !isWorldSettled(engine)) matched = false
           if (typeof params.mode === 'string' && getMode() !== params.mode) matched = false
@@ -793,7 +808,7 @@ export function createAgentBridge(opts: {
           if (matched && typeof params.expression === 'string') {
             if (!readEngineExpr(engine, params.expression)) matched = false
           }
-          if (matched) return { ok: true, status: buildStatus() }
+          if (matched) return { ok: true, coreReverted: Boolean(engine.coreReverted || engine.world?.coreReverted), status: buildStatus() }
           await sleep(100)
         }
         throw new Error(`game_wait_for timed out after ${timeoutMs} ms`)

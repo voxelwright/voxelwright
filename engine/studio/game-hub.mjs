@@ -4,7 +4,7 @@
 // Also manages worktree preview servers and `core.wasm` / plugin hot-reload for 1-click "Verify Fix Here".
 import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { stripTypeScriptTypes } from 'node:module'
 import { homedir } from 'node:os'
@@ -223,6 +223,29 @@ function startEngineServer({ engineDir = ENGINE_ROOT, port = 0, extraArgs = [] }
       if (!done) { done = true; clearTimeout(timer); rejectStart(new Error(`serve.mjs exited ${code}: ${out.slice(0, 300)}`)) }
     })
   })
+}
+
+/** True when `page/core.wasm` is missing or older than any source/manifest under `engine/core/`. */
+function isCoreWasmStale(engineDir) {
+  const coreWasmPath = join(engineDir, 'page', 'core.wasm')
+  if (!existsSync(coreWasmPath)) return true
+  let wasmMtime = 0
+  try { wasmMtime = statSync(coreWasmPath).mtimeMs } catch { return true }
+  const coreDir = join(engineDir, 'core')
+  const newestMtime = (target) => {
+    if (!existsSync(target)) return 0
+    const st = statSync(target)
+    if (!st.isDirectory()) return st.mtimeMs
+    let max = 0
+    for (const entry of readdirSync(target, { withFileTypes: true })) {
+      if (entry.name === 'target' || entry.name === '.git') continue
+      const m = newestMtime(join(target, entry.name))
+      if (m > max) max = m
+    }
+    return max
+  }
+  const watch = [join(coreDir, 'Cargo.toml'), join(coreDir, 'Cargo.lock'), join(coreDir, '.cargo'), join(coreDir, 'src')]
+  return watch.some((p) => newestMtime(p) > wasmMtime)
 }
 
 export class GameSessionHub {
@@ -531,7 +554,13 @@ export class GameSessionHub {
         if (params.noPageErrors) unsupported.push('noPageErrors')
         if (params.noConsoleErrors) unsupported.push('noConsoleErrors')
         if (params.noHttpErrors) unsupported.push('noHttpErrors')
-        if (unsupported.length) return { ...result, unsupported }
+        if (unsupported.length) {
+          const failures = [
+            ...(Array.isArray(result.failures) ? result.failures : []),
+            `Cannot verify headless-only assertion(s) on a live browser tab: ${unsupported.join(', ')} (spawn a headless session with game_session_spawn to check them)`,
+          ]
+          return { ...result, passed: false, failures, unsupported }
+        }
       }
       if (record.diagnostics && (op === 'status' || op === 'snapshot' || op === 'assert') && result && typeof result === 'object') {
         const diagnostics = this.diagnosticsOf(record)
@@ -926,43 +955,47 @@ export class GameSessionHub {
   }
 
   /** Ensures a worktree has a running `serve.mjs` preview server on an ephemeral loopback port. */
-  async ensureWorktreeServer(worktreePath) {
+  async ensureWorktreeServer(worktreePath, { rebuildCore = false } = {}) {
     const abs = resolve(worktreePath)
-    const existing = this.#worktreeServers.get(abs)
-    if (existing && existing.process.exitCode === null) return existing
     const engineDir = join(abs, 'engine')
     if (!existsSync(join(engineDir, 'serve.mjs'))) {
       throw new Error(`Worktree does not contain engine/serve.mjs: ${abs}`)
     }
-    if (!existsSync(join(engineDir, 'page', 'core.wasm'))) {
+    let coreBuilt = false
+    if (rebuildCore || isCoreWasmStale(engineDir)) {
       await execAsync('node', ['core/build.mjs'], { cwd: engineDir })
+      coreBuilt = true
     }
+    const existing = this.#worktreeServers.get(abs)
+    if (existing && existing.process.exitCode === null) return { ...existing, coreBuilt }
     const srv = await startEngineServer({ engineDir, port: 0 })
     const entry = { ...srv, worktreePath: abs, engineDir, startedAt: Date.now() }
     this.#worktreeServers.set(abs, entry)
-    return entry
+    return { ...entry, coreBuilt }
   }
 
   /**
    * 1-Click "Verify Fix Here" orchestration:
    * Inspects what changed in `worktreePath` vs `origin/main` and picks the fastest live verification path:
-   * - `core/` only -> rebuilds `core.wasm` and hot-swaps via `engine.recore(url)` in place!
-   * - `plugins/` only -> calls `POST /plugins/look` on the game server!
-   * - `page/` / shaders / other -> starts/reuses a worktree preview server and returns its URL + bookmark!
+   * - `core/` only (excluding mover/bodies physics) -> rebuilds `core.wasm`, hot-swaps via `engine.recore(url)`
+   *   with `act` access, waits for workers to settle or revert, and reports `coreReverted`!
+   * - `plugins/` only on `REPO_ROOT` -> calls `POST /plugins/look` on the game server!
+   * - `bodies*` / `page/` / shaders / other worktree plugins -> rebuilds `core.wasm` when any `engine/core/` file
+   *   changed and starts/reuses a worktree preview server!
    */
   async verifyWorktree({ worktreePath, sessionId, bookmark = null, forceServer = false }) {
     const abs = resolve(worktreePath)
     const engineDir = join(abs, 'engine')
     if (!existsSync(engineDir)) throw new Error(`Invalid worktree path: ${abs}`)
 
-    let changed = []
-    try {
-      const committed = await execAsync('git', ['diff', '--name-only', 'origin/main...HEAD'], { cwd: abs })
-      const dirty = await execAsync('git', ['diff', '--name-only', 'HEAD'], { cwd: abs })
-      const untracked = await execAsync('git', ['ls-files', '--others', '--exclude-standard'], { cwd: abs })
-      changed = [...new Set(`${committed}\n${dirty}\n${untracked}`.split('\n').map((s) => s.trim()).filter(Boolean))]
-    } catch { /* non-fatal */ }
+    const committed = await execAsync('git', ['diff', '--name-only', 'origin/main...HEAD'], { cwd: abs })
+      .catch(() => execAsync('git', ['diff', '--name-only', 'main...HEAD'], { cwd: abs }))
+      .catch(() => '')
+    const dirty = await execAsync('git', ['diff', '--name-only', 'HEAD'], { cwd: abs }).catch(() => '')
+    const untracked = await execAsync('git', ['ls-files', '--others', '--exclude-standard'], { cwd: abs }).catch(() => '')
+    const changed = [...new Set(`${committed}\n${dirty}\n${untracked}`.split('\n').map((s) => s.trim()).filter(Boolean))]
 
+    const touchesCore = changed.some((f) => f.startsWith('engine/core/'))
     const touchesBodies = changed.some((f) => /^engine\/core\/src\/(bodies|solver|joints|support|ragdoll|fire|water|beams)/.test(f))
     const coreOnly = !forceServer && !touchesBodies && changed.length > 0 && changed.every((f) => f.startsWith('engine/core/'))
     const pluginsOnly = !forceServer && changed.length > 0 && changed.every((f) => f.startsWith('engine/plugins/'))
@@ -976,7 +1009,15 @@ export class GameSessionHub {
       if (sessionId && this.#sessions.has(sessionId)) {
         const res = await this.invoke({ sessionId, op: 'debug', params: { recoreUrl: wasmUrl }, access: 'act' })
         recoreMs = res?.recoreMs ?? null
-        coreReverted = Boolean(res?.coreReverted)
+        // Wait for sector workers to exercise the hot-swapped core (or revert) before reading `coreReverted` (#391).
+        const waited = await this.invoke({
+          sessionId,
+          op: 'waitFor',
+          params: { settled: true, stopOnCoreReverted: true, timeoutMs: 15_000 },
+          access: 'observe',
+        }).catch(() => null)
+        const after = await this.invoke({ sessionId, op: 'debug', params: {}, access: 'observe' }).catch(() => null)
+        coreReverted = Boolean(res?.coreReverted || waited?.coreReverted || after?.coreReverted)
       }
       return {
         mode: 'recore',
@@ -1003,7 +1044,7 @@ export class GameSessionHub {
       }
     }
 
-    const srv = await this.ensureWorktreeServer(abs)
+    const srv = await this.ensureWorktreeServer(abs, { rebuildCore: touchesCore })
     const preview = new URL('/city', srv.url)
     preview.searchParams.set('studio', '1')
     preview.searchParams.set('fly', '0')
@@ -1017,6 +1058,7 @@ export class GameSessionHub {
     return {
       mode: 'server',
       ...(touchesBodies ? { reason: 'bodies_requires_server' } : {}),
+      coreBuilt: srv.coreBuilt,
       worktreePath: abs,
       servedFrom: abs,
       url: srv.url,

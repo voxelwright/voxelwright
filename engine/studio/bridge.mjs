@@ -202,24 +202,37 @@ export async function createStudioBridge({
     res.end(JSON.stringify(data))
   }
 
-  // Short-lived worktree-scoped tokens for `GET /studio/api/worktree/core.wasm` so `engine.recore(url)`
-  // (page + maker + shadow workers) can fetch the built wasm without putting X-Studio-Secret in URLs (#391).
-  const wasmTokens = new Map() // token -> { worktree: string, expiresAt: number }
+  // Bridge-lifetime worktree-scoped tokens for `GET /studio/api/worktree/core.wasm` so `engine.recore(url)`
+  // (page, sector makers, shadow worker, and any worker re-hired later in the session) can fetch the built wasm
+  // without putting X-Studio-Secret in URLs and without 401 expiry causing silent core reverts (#391).
+  const WASM_TOKENS_MAX = 32
+  const wasmTokens = new Map() // token -> worktree (resolved path)
   const issueWasmToken = (worktreePath) => {
-    const now = Date.now()
-    for (const [k, v] of wasmTokens) if (v.expiresAt <= now) wasmTokens.delete(k)
+    const abs = resolve(worktreePath)
+    for (const [tok, wt] of wasmTokens) {
+      if (wt === abs) {
+        // Refresh LRU order and reuse stable token for this worktree while bridge stays up.
+        wasmTokens.delete(tok)
+        wasmTokens.set(tok, abs)
+        return tok
+      }
+    }
     const token = randomBytes(18).toString('base64url')
-    wasmTokens.set(token, { worktree: resolve(worktreePath), expiresAt: now + 60_000 })
+    wasmTokens.set(token, abs)
+    while (wasmTokens.size > WASM_TOKENS_MAX) {
+      const oldest = wasmTokens.keys().next().value
+      if (oldest !== undefined) wasmTokens.delete(oldest)
+      else break
+    }
     return token
   }
   const hasValidWasmToken = (url) => {
     const tok = url.searchParams.get('token')
     const wt = url.searchParams.get('worktree')
     if (!tok || !wt) return false
-    const entry = wasmTokens.get(tok)
-    if (!entry) return false
-    if (entry.expiresAt <= Date.now()) { wasmTokens.delete(tok); return false }
-    return entry.worktree === resolve(wt)
+    const allowed = wasmTokens.get(tok)
+    if (!allowed) return false
+    return allowed === resolve(wt)
   }
 
   const authorized = (req, url) => {
@@ -625,6 +638,7 @@ export async function createStudioBridge({
   const link = `${gameUrl.replace(/\/$/, '')}/city?studio=1&fly=0#studio=${encodeURIComponent(url)}&secret=${encodeURIComponent(secret)}`
 
   const close = async () => {
+    wasmTokens.clear()
     for (const ws of [...uiSockets]) ws.close(1001, 'shutdown')
     uiSockets.clear()
     await hub.closeAll()
