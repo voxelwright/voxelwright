@@ -404,7 +404,6 @@ async function main() {
   let taaPrevFwd: readonly [number, number, number] | null = null
   let taaPrevTanHalf: number | null = null
   let taaPrevFlags = -1, taaPrevMaps = true, taaPrevUnder = false
-  let moonshotPrevHalfW = 0, moonshotPrevHalfH = 0
   let restirPass: RestirDIPass | null = null
   const resetGi = () => { giNeedsReset = true; giForceFullFrames = 2; giPass?.reset() }
   const resetRestir = () => { restirNeedsReset = true; restirPass?.reset() }
@@ -1412,8 +1411,6 @@ async function main() {
     const fwdDot = taaPrevFwd ? v.forward[0] * taaPrevFwd[0] + v.forward[1] * taaPrevFwd[1] + v.forward[2] * taaPrevFwd[2] : 1
     const fovJump = taaPrevTanHalf !== null ? Math.abs(v.tanHalf - taaPrevTanHalf) : 0
     const stateChanged = flags !== taaPrevFlags || march.maps !== taaPrevMaps || march.under !== taaPrevUnder
-    const halfNowW = Math.max(1, (to.size[0] + 1) >> 1), halfNowH = Math.max(1, (to.size[1] + 1) >> 1)
-    const halfResized = halfNowW !== moonshotPrevHalfW || halfNowH !== moonshotPrevHalfH
     const cameraCut = eyeJumpM > 5 || fwdDot < 0.7 || fovJump > 0.15 || stateChanged
     const extView = indoors ? (interiorSys?.exteriorView(v, FINE) ?? v) : v
     const taaActive = Boolean(!indoors && taaPass && taaEnabled && !off.has('taa') && pose.y <= SPACE && (flags & (PICK | COUNT | HEAT | PLAIN)) === 0)
@@ -1603,9 +1600,10 @@ async function main() {
         if (dynShadows.stats().active) dynShadowRan = true
       }
 
-      const giDoReset = giNeedsReset || cameraCut || halfResized
+      // GI's clipmap is world-space and both SVGF and ReSTIR reproject across dynamic render-scale steps via prevRenderInfo (#407).
+      const giDoReset = giNeedsReset || cameraCut
       const giDoForceFull = giForceFullFrames > 0 || giDoReset
-      const restirDoReset = restirNeedsReset || cameraCut || halfResized
+      const restirDoReset = restirNeedsReset || cameraCut
       march.draw(
         encoder,
         to,
@@ -1678,8 +1676,6 @@ async function main() {
         restirNeedsReset = false
         restirFrame++
       }
-      moonshotPrevHalfW = halfNowW
-      moonshotPrevHalfH = halfNowH
       windowed = portalDraw?.(encoder, to, v, seconds, timed ? { querySet: clock.set, beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3 } : undefined) === true
       if (!march.under) {
         farModel.draw(encoder, to, extView)
