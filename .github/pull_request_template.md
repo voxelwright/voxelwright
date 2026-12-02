@@ -1,8 +1,8 @@
-Closes #
-
 ## Release notes
 
-<!-- Optional: 1-3 clear sentences or short bullets describing what changed for players or readers. Used directly in the GitHub Release created when this merges and deploys; leave empty to distill from the changes below. -->
+<!-- Write 1-2 plain-English sentences or short bullets about what players or visitors will notice (used verbatim in the GitHub Release; #PR and #issue links are added automatically). Write `none` for internal-only test/tooling PRs.
+Good: "Fixed Safari WebGPU shader stalls and cut peak driving memory on phones to ~840 MB."
+Avoid: file paths, symbol names, root-cause internals, or check results. -->
 
 ## What changed
 
@@ -11,3 +11,5 @@ Closes #
 ## Checks
 
 - `npm run check -- --ci --webgl --timeout 240`: 
+
+Closes #
