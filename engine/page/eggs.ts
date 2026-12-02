@@ -206,7 +206,7 @@ export function eggs(page: EggsPage) {
   const tell = (text: string) => { if (status.parentElement !== laidOn()) laidOn().append(status); status.textContent = text }
 
   // ── What is running, and the sky as it was before the first egg ──
-  let running: { egg: Egg; picture: Picture | null; started: number; endsAt?: number; media?: HTMLVideoElement; youtube?: YouTubeSkylineSession; ytMeta?: { id: string; title: string; url: string; mode: 'egg' | 'iframe' }; abort?: AbortController; aspect?: number; blocked?: boolean; held?: boolean; waiting?: boolean; paused?: boolean } | null = null
+  let running: { egg: Egg; title?: string; picture: Picture | null; started: number; endsAt?: number; media?: HTMLVideoElement; youtube?: YouTubeSkylineSession; ytMeta?: { id: string; title: string; url: string; mode: 'egg' | 'iframe' }; abort?: AbortController; aspect?: number; blocked?: boolean; held?: boolean; waiting?: boolean; paused?: boolean } | null = null
   let fading: Picture | null = null
   let fadingYt: YouTubeSkylineSession | null = null
   let before: { hour: number | null; weather: Weather } | null = null
@@ -348,11 +348,14 @@ export function eggs(page: EggsPage) {
   }
   /** The meme played last, which “meme” does not play again straight away. */
   let lastMeme: string | null = null, memesPlayed = 0
-  const play = async (egg: Egg) => {
+  interface PlayOpts { look?: Look; title?: string; keepBanner?: boolean; onError?: () => void }
+  const play = async (egg: Egg, opts?: PlayOpts) => {
     if (!hasMedia) return
     const v = VIDEOS[egg]
+    if (!v) return
+    const label = opts?.title ?? v.title
     if (egg !== 'rickroll' && egg !== 'apple') { lastMeme = egg; memesPlayed++ }
-    if (running?.egg === egg) return running.blocked ? unblock(running) : stop()
+    if (running?.egg === egg && (running.title ?? TITLES(egg)) === label) return running.blocked ? unblock(running) : stop()
     stop(true, false, true)
     const m = element()
     m.muted = false
@@ -362,13 +365,13 @@ export function eggs(page: EggsPage) {
     wakeAudio()
     void m.play().catch(() => {})
     const started = ++clock
-    const current: NonNullable<typeof running> = { egg, picture: null, started: performance.now(), media: m }
+    const current: NonNullable<typeof running> = { egg, title: opts?.title, picture: null, started: performance.now(), media: m }
     running = current
-    dress(egg)
+    dress(egg, opts?.look)
     page.hush(true)
     showPlayer()
-    banner(`Now playing: ${v.title}`)
-    tell(`Tuning in: ${v.title}…`)
+    if (!opts?.keepBanner) banner(`Now playing: ${label}`)
+    tell(`Tuning in: ${label}…`)
     try {
       const [{ videoPicture, wakeVideoAudio, videoRect }, url] = await Promise.all([import('./eggs-pictures.ts'), fetchVideo(v.file)])
       wakeAudioFn = wakeVideoAudio
@@ -385,8 +388,13 @@ export function eggs(page: EggsPage) {
     } catch (e) {
       console.warn(`${v.file} did not load:`, e)
       if (running !== current) return
+      if (opts?.onError) {
+        stop(true, false, true)
+        opts.onError()
+        return
+      }
       stop(true)
-      say(`${v.title} didn't load. Try again.`)
+      say(`${label} didn't load. Try again.`)
     }
   }
   /** Plays any user-supplied YouTube video or playlist on the skyscrapers:
@@ -716,7 +724,7 @@ export function eggs(page: EggsPage) {
     anchor()
     const yt = running.youtube
     const isYt = running.egg === 'youtube'
-    const title = yt ? yt.state.title : (running.ytMeta?.title ?? TITLES(running.egg))
+    const title = yt ? yt.state.title : (running.title ?? running.ytMeta?.title ?? TITLES(running.egg))
     const sourceUrl = yt
       ? (yt.state.videoId ? `https://www.youtube.com/watch?v=${yt.state.videoId}` : yt.state.source.url)
       : (running.ytMeta ? `https://www.youtube.com/watch?v=${running.ytMeta.id}` : (SOURCES[running.egg] ? `https://www.youtube.com/watch?v=${SOURCES[running.egg]}` : null))
@@ -909,10 +917,34 @@ export function eggs(page: EggsPage) {
     fov: page.fov,
     setFov: page.setFov,
     overrideScale: page.overrideScale,
-    playYouTube: (videoId, opts) => {
+    playVideo: (clipId, videoId, opts) => {
+      const keepBanner = opts.keepBanner ?? opts.egg === 'pdoom'
+      // Prefer the native pre-encoded egg clip (`eggs/<clipId>.mp4` -> `videoPicture()`) whenever the egg media overlay
+      // is installed, so SF-ism videos render identically to all original eggs (HDR window bloom, Ambilight / Equalizer,
+      // native sky-gap drones + fog, zero YouTube chrome). Fall back to `playYouTube` only on public procedural builds.
+      if (hasMedia) {
+        if (clipId in VIDEOS) {
+          void play(clipId, { look: opts.look, title: opts.title, keepBanner, onError: opts.onError })
+          return
+        }
+        // Unlock audio synchronously inside the user gesture while waiting for `memes.json`.
+        const m = element()
+        m.muted = false
+        wakeAudio()
+        void m.play().catch(() => {})
+        void memesCame.then(() => {
+          if (clipId in VIDEOS) {
+            void play(clipId, { look: opts.look, title: opts.title, keepBanner, onError: opts.onError })
+            return
+          }
+          const parsed = parseYouTubeLink(videoId, { allowBareId: true })
+          if (parsed) void playYouTube(parsed, { look: opts.look, title: opts.title, keepBanner, onError: opts.onError })
+        })
+        return
+      }
       const parsed = parseYouTubeLink(videoId, { allowBareId: true })
       if (!parsed) return
-      void playYouTube(parsed, { look: opts.look, title: opts.title, keepBanner: opts.egg === 'pdoom', onError: opts.onError })
+      void playYouTube(parsed, { look: opts.look, title: opts.title, keepBanner, onError: opts.onError })
     },
     dressSky: (look) => dress('sfism', look),
     undressSky: () => { if (!running) undress() },

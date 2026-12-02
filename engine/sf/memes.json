@@ -24,5 +24,7 @@
   {"id":"cookie","title":"It’s Not a Cookie","says":["kermit its not a cookie","its not a cookie","not a cookie","cookie","kermit"],"youtube":"PkOcm_XaWrw","source":"Kermit it's not a Cookie","by":"TheBlueraptor"},
   {"id":"toy-guitar","title":"DragonForce on a Toy Guitar","says":["dragonforce on toy guitar","dragonforce","through the fire and flames","toy guitar"],"youtube":"hPtSaqMBhBo","source":"dragonforce on toy guitar","by":"b9boner"},
   {"id":"what-is-love","title":"What Is Love","says":["what is love","baby dont hurt me","dont hurt me","night at the roxbury","roxbury","head bob"],"youtube":"RGD-lhFtiCg","source":"Classic \"What Is Love\" Thing","by":"ferraridriver16"},
-  {"id":"leeroy","title":"Leeroy Jenkins","says":["leeroy jenkins","leeroy","leroy jenkins","leroy","times up lets do this","at least i have chicken","chicken","world of warcraft","wow"],"youtube":"mLyOj_QD4a4","source":"Leeroy Jenkins HD 1080p","by":"J Jonah Jameson"}
+  {"id":"leeroy","title":"Leeroy Jenkins","says":["leeroy jenkins","leeroy","leroy jenkins","leroy","times up lets do this","at least i have chicken","chicken","world of warcraft","wow"],"youtube":"mLyOj_QD4a4","source":"Leeroy Jenkins HD 1080p","by":"J Jonah Jameson"},
+  {"id":"pdoom","title":"P(doom)","says":["doom 1","doom gameplay","mission 1"],"look":{"hour":21.8,"weather":"clear","grade":[1.05,0.25],"tint":[1.15,0.78,0.6]},"youtube":"MnqLJpgq7jc","source":"Doom 1 - Mission 1 Gameplay","by":"iPhantom3D"},
+  {"id":"goblin","title":"Goblin mode","says":["goblin mode","green goblin","goblin"],"look":{"hour":21.5,"weather":"clear","tint":[0.92,1,0.92]},"youtube":"kBIXaa6efNY","source":"The Green Goblin Shows His Face... Mask | Spider-Man (Tobey Maguire)","by":"Action City"}
 ]
