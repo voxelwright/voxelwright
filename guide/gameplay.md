@@ -233,7 +233,7 @@ They react to you:
 | Near miss | Traffic's near-miss event, worth more the faster and closer. |
 | Speed | Above 130 km/h for 2.5 s, repeating every 3 s while sustained until you drop below 118. |
 
-Stunts in a row make a **combo**. A stunt of a different kind from the last raises the multiplier by one, up to 5 (`MAX_MULTIPLIER`). The combo banks when 2.8 s pass with no new stunt (`GRACE_SECONDS`, paused while drifting, airborne, or sustaining Speed Demon) or when you get out. A hard impact (over 4.5 m/s), a ridden-vehicle crash event, staying overturned past 0.5 s, or landing on your roof busts it and loses the points. Records (best combo, longest drift, biggest jump, total banked) are kept in the browser under `voxelwright.stunts.v1`.
+Stunts in a row make a **combo**. A stunt of a different kind from the last raises the multiplier by one, up to 5 (`MAX_MULTIPLIER`). The combo banks when 2.8 s pass with no new stunt (`GRACE_SECONDS`, paused while drifting, airborne, or sustaining Speed Demon) or when you get out. A hard impact (over 4.5 m/s), a ridden-vehicle crash event, staying overturned past 0.5 s, or landing on your roof busts it and loses the points; Reset world (`Backspace`) discards any live run without banking it, and also clears live grapple cables, in-flight rockets and fireballs. Records (best combo, longest drift, biggest jump, total banked) are kept in the browser under `voxelwright.stunts.v1`.
 
 ## The HUD
 
