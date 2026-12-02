@@ -504,6 +504,58 @@ type Rec = { path: string; bytes: number; sha256: string }
 /** A partial or legacy pack may draw faces over the cells without owning the surrounding ground. */
 export const grounded = (listing: Listing): Set<string> => new Set(listing.ground ?? [])
 
+export interface FarWantSortItem {
+  band: number
+  d: number
+  seen: number
+  packUrl: string | null
+  packHot: number
+}
+
+/**
+ * Strict weak ordering for far-tile fetch requests (#544):
+ * partitions seen before unseen, then by band (cut `-1`, coarse `0`, finer `1+`), then drains hot/in-flight
+ * VXPK packs and groups cold packs contiguously within `band === 0` so a 16 MiB phone packCache never thrashes
+ * across interleaved 4-7 MB packs. Every sort key is a per-element tuple, guaranteeing transitivity across
+ * mixed seen/unseen and band 0 / band 1+ entries on all tiers.
+ */
+export function sortFarWants<T extends FarWantSortItem>(want: T[]): T[] {
+  const packBestSeen = new Map<string, number>()
+  const packMinDist = new Map<string, number>()
+  for (let i = 0; i < want.length; i++) {
+    const w = want[i]
+    if (w.band !== 0 || !w.packUrl) continue
+    const key = w.seen > 0 ? `s:${w.packUrl}` : `u:${w.packUrl}`
+    if (w.seen > (packBestSeen.get(key) ?? -1)) packBestSeen.set(key, w.seen)
+    if (w.d < (packMinDist.get(key) ?? Infinity)) packMinDist.set(key, w.d)
+  }
+  want.sort((a, b) => {
+    const visDiff = (a.seen > 0 ? 0 : 1) - (b.seen > 0 ? 0 : 1)
+    if (visDiff) return visDiff
+    if (a.band !== b.band) return a.band - b.band
+    if (a.band === 0) {
+      const hotDiff = b.packHot - a.packHot
+      if (hotDiff) return hotDiff
+      const aUrl = a.packUrl ?? ''
+      const bUrl = b.packUrl ?? ''
+      if (aUrl !== bUrl) {
+        if (a.seen > 0) {
+          const aScore = a.packUrl ? (packBestSeen.get(`s:${a.packUrl}`) ?? a.seen) : a.seen
+          const bScore = b.packUrl ? (packBestSeen.get(`s:${b.packUrl}`) ?? b.seen) : b.seen
+          if (bScore !== aScore) return bScore - aScore
+        } else {
+          const aDist = a.packUrl ? (packMinDist.get(`u:${a.packUrl}`) ?? a.d) : a.d
+          const bDist = b.packUrl ? (packMinDist.get(`u:${b.packUrl}`) ?? b.d) : b.d
+          if (aDist !== bDist) return aDist - bDist
+        }
+        return aUrl < bUrl ? -1 : 1
+      }
+    }
+    return (a.seen > 0 ? b.seen - a.seen : 0) || a.d - b.d
+  })
+  return want
+}
+
 /** Conservative face-count reservation for a listed band record: 3x for finer bands (`band > 0`) to leave headroom, 1x for coarse/cut (#255). */
 export const farBandReserve = (band: number, bytes: number): number => (band > 0 ? (bytes * 3) / 20 : bytes / 20)
 
@@ -1300,34 +1352,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     // What the view holds before what it does not; in it the cut, then the coarse band before the finer, the biggest on the screen first.
     // For band-0 tiles backed by VXPK packs, drain already-cached/in-flight packs first and group cold packs together
     // so a 16 MiB phone packCache never thrashes across 6+ interleaved 4-7 MB packs (#544).
-    const packBestSeen = new Map<string, number>()
-    const packMinDist = new Map<string, number>()
-    for (let i = 0; i < want.length; i++) {
-      const w = want[i]
-      if (w.band !== 0 || !w.packUrl) continue
-      if (w.seen > (packBestSeen.get(w.packUrl) ?? -1)) packBestSeen.set(w.packUrl, w.seen)
-      if (w.d < (packMinDist.get(w.packUrl) ?? Infinity)) packMinDist.set(w.packUrl, w.d)
-    }
-    want.sort((a, b) => {
-      const visDiff = Number(!a.seen) - Number(!b.seen)
-      if (visDiff) return visDiff
-      if (a.seen && b.seen && a.band !== b.band) return a.band - b.band
-      if (a.band === 0 && b.band === 0 && (a.packUrl || b.packUrl)) {
-        const hotDiff = b.packHot - a.packHot
-        if (hotDiff) return hotDiff
-        if (a.packUrl !== b.packUrl) {
-          if (a.seen && b.seen) {
-            const ps = (b.packUrl ? (packBestSeen.get(b.packUrl) ?? 0) : b.seen) - (a.packUrl ? (packBestSeen.get(a.packUrl) ?? 0) : a.seen)
-            if (ps) return ps
-          } else {
-            const pd = (a.packUrl ? (packMinDist.get(a.packUrl) ?? a.d) : a.d) - (b.packUrl ? (packMinDist.get(b.packUrl) ?? b.d) : b.d)
-            if (pd) return pd
-          }
-          return (a.packUrl ?? '').localeCompare(b.packUrl ?? '')
-        }
-      }
-      return (a.seen && b.seen ? b.seen - a.seen : 0) || a.d - b.d || a.band - b.band
-    })
+    sortFarWants(want)
     // Reclaim stale/unseen bands when a visible finer band needs budget headroom (e.g. returning to the park on a phone
     // after visiting North Beach, where unseen North Beach tiles sit just under BUDGET and would otherwise starve the
     // visible foreground wedge tiles indefinitely, #431). Only run when a fetch slot is actually open (`stats.coming < 6`)

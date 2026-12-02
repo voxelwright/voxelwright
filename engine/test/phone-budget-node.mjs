@@ -1283,6 +1283,26 @@ console.log('\n9. #544 jsPageBacking: VXPK pack eviction detaches backing buffer
     outAir[0] === 1 && outAir[2 + 5 * (2 + 5 * 2)] === 0,
     `#544 outsideAir queue release: sealed hollow interior remains 0 while exterior air is 1`,
   )
+
+  // Verify sortFarWants defines a strict weak ordering across mixed seen/unseen, band-0/band-1+, hot/cold packs
+  // (permutations of the desktop/tablet unseen cycle case must sort to the exact same order).
+  const { sortFarWants } = await import('../page/far.ts')
+  const cycleItems = [
+    { id: 'A', seen: 0, band: 0, packUrl: 'far0-0_0.pack', packHot: 1, d: 5000 },
+    { id: 'B', seen: 0, band: 1, packUrl: null, packHot: 0, d: 2000 },
+    { id: 'C', seen: 0, band: 0, packUrl: 'far0-1_0.pack', packHot: 0, d: 1000 },
+    { id: 'D', seen: 0, band: 0, packUrl: 'far0-0_0.pack', packHot: 1, d: 9000 },
+    { id: 'E', seen: 0, band: 0, packUrl: null, packHot: 0, d: 500 },
+    { id: 'F', seen: 400, band: 0, packUrl: 'far0-1_0.pack', packHot: 0, d: 3000 },
+    { id: 'G', seen: 100, band: 0, packUrl: 'far0-0_0.pack', packHot: 1, d: 4000 },
+  ]
+  const expectedOrder = sortFarWants([...cycleItems]).map((x) => x.id).join(',')
+  const reversedOrder = sortFarWants([...cycleItems].reverse()).map((x) => x.id).join(',')
+  const rotatedOrder = sortFarWants([...cycleItems.slice(3), ...cycleItems.slice(0, 3)]).map((x) => x.id).join(',')
+  check(
+    expectedOrder === 'G,F,A,D,E,C,B' && reversedOrder === expectedOrder && rotatedOrder === expectedOrder,
+    `#544 sortFarWants strict weak ordering: permutation-invariant pack batching (${expectedOrder})`,
+  )
 }
 
 if (failures.length) {

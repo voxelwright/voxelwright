@@ -18937,20 +18937,36 @@ mod tests {
         b.set_budget(Tier::Phone, 16, 48, 1_200);
         assert_eq!(b.ground.sector_bits_limit(), 32, "phone mover keep_limit=16 must cap Sector::Bits to 32");
 
-        // Enqueue a SupportJob and a ready Far job simultaneously: on phone tier `far()` must wait for `support_jobs`
-        // to drain before allocating its 409K-block Far region.
+        // Build a brick arch + cantilevered slab inside [128..192, 64..160, 128..192] so the phone SupportJob
+        // exercises SeedBits, SeedFrontier, Propagate, LoadAccum, LoadTear, Topple, and ExtractPieces (#544).
+        let brick = kind(BRICK, OWN);
+        b.ground.push(
+            Edit::Boxes(vec![
+                crate::scratch::BoxRun { x0: 144, x1: 156, y0: 20, y1: 110, z0: 144, z1: 156, kind: brick },
+                crate::scratch::BoxRun { x0: 144, x1: 184, y0: 100, y1: 112, z0: 144, z1: 156, kind: brick },
+                crate::scratch::BoxRun { x0: 164, x1: 180, y0: 120, y1: 132, z0: 164, z1: 180, kind: brick },
+            ]),
+            false,
+            None,
+        );
+        // Enqueue a phone SupportJob alongside a ready Far job: on phone tier `far()` must wait for `support_jobs`
+        // to drain before allocating its Far region, and the finished phone SupportJob must NOT park solver/extraction
+        // buffers in SUPPORT_SCRATCH while `far` is still pending (#544).
+        crate::support::trim_phone_scratch();
         let low = [0, 0, 0];
-        b.support_jobs.push(crate::support::SupportJob::new_deferred(
+        let mut job = crate::support::SupportJob::new_deferred(
             [128, 64, 128],
             [64, 96, 64],
             Some(([160, 80, 160], 14)),
             48,
             b.ground.edit_gen,
-        ));
+        );
+        job.set_phone(true);
+        b.support_jobs.push(job);
         b.scars.push(([160, 80, 160], 14));
         b.far.push(Far {
             low,
-            wait: 0.0,
+            wait: 10.0,
             found: None,
             blocks: None,
             next_sector: 0,
@@ -18962,7 +18978,25 @@ mod tests {
         assert_eq!(b.far(4), 0, "phone far() must defer while a SupportJob is queued");
         assert!(b.far[0].blocks.is_none(), "phone far() must not allocate Blocks while a SupportJob is queued");
 
-        // Drain both jobs via advance(); once idle, SUPPORT_SCRATCH must be trimmed back <= 8 KiB.
+        // Drain the SupportJob while `far` is still waiting on its timer: SUPPORT_SCRATCH must remain <= 8 KiB
+        // even before `far` runs (no intermediate phase may leak solver/extraction buffers back into SUPPORT_SCRATCH).
+        for _ in 0..180 {
+            b.out.clear();
+            b.advance(1.0 / 30.0);
+            if b.support_jobs.is_empty() {
+                break;
+            }
+        }
+        assert!(b.support_jobs.is_empty(), "queued SupportJob must drain cleanly");
+        assert!(!b.far.is_empty(), "Far job should still be pending when verifying SupportJob scratch release");
+        let scratch_mid = crate::support::scratch_mem_bytes();
+        assert!(
+            scratch_mid <= 8192,
+            "phone SupportJob must not park intermediate buffers in SUPPORT_SCRATCH while Far is pending (got {scratch_mid} bytes)"
+        );
+
+        // Now let `far` run and drain; SUPPORT_SCRATCH must still be trimmed <= 8 KiB when idle.
+        b.far[0].wait = 0.0;
         for _ in 0..180 {
             b.out.clear();
             b.advance(1.0 / 30.0);
