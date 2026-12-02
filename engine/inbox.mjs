@@ -218,10 +218,18 @@ export function listInbox(inboxDir, { limit = 50 } = {}) {
   }
   const feedback = readIdx('feedback').reverse().slice(0, limit)
   const sessions = readIdx('sessions').reverse().slice(0, limit)
-  const crashes = [...sessions, ...feedback]
-    .filter((e) => e.uncleanExit || e.reason === 'unclean_exit')
-    .sort((a, b) => (a.receivedAt < b.receivedAt ? 1 : -1))
-    .slice(0, limit)
+  // Deduplicate unclean_exit crashes by previousSessionId so multi-flush sessions & feedback reports count once (#395).
+  const seenCrashes = new Set()
+  const crashes = []
+  for (const e of [...sessions, ...feedback]
+    .filter((x) => x.uncleanExit || x.reason === 'unclean_exit')
+    .sort((a, b) => (a.receivedAt < b.receivedAt ? 1 : -1))) {
+    const key = e.crash?.previousSessionId ? `prev:${e.crash.previousSessionId}` : `id:${e.id}`
+    if (seenCrashes.has(key)) continue
+    seenCrashes.add(key)
+    crashes.push(e)
+    if (crashes.length >= limit) break
+  }
   return { inbox: inboxDir, feedback, sessions, crashes }
 }
 

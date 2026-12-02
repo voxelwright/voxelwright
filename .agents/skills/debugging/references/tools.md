@@ -26,16 +26,26 @@ throttled watchers, never a soak.
 - **Holds.** Harnesses suppress stalls they cause with `beginHold(reason)`/`endHold` and `hold(ms)`. A check that
   stalls on purpose and does not hold will be reported as a fault.
 - **Crash black box.** A breadcrumb in `localStorage` (`CRASH_STORAGE_KEY = 'vw.crashbox.v1'`) every
-  `CRASH_HEARTBEAT_MS = 2000`, at most 8 KB and 20 notable events, marked clean on `pagehide` or hidden. A
-  breadcrumb not marked clean becomes a critical `unclean_exit` on the next boot (#296). This is how an iPhone tab
-  killed by jetsam *while in view* still tells us what led up to it. A tab killed while hidden was already marked
-  clean when it was hidden, so it leaves no `unclean_exit` (#395). Device loss is not an anomaly either: `frame()`
-  returns on `lost` before the recorder runs (#392).
-- **Where traces go.** `flush` posts a `SessionTrace` to `/api/session`; `report` (F8, `/bug`) posts a
-  `FeedbackPayload` with a JPEG of the canvas through `recorder.submitFeedback` to `${endpointBase}/api/feedback` (and logs the `feedback` event only on submit, not on preview/cancel). When no endpoint is configured or delivery fails, `/bug` opens the F8 dialog with the captured bundle and a Download button rather than discarding it. `engine/inbox.mjs` keeps them under
-  `~/.village/engine/inbox/`. Static `LOCAL` builds send nothing unless `?telemetry=1`.
-- **Gaps.** `memory_pressure` reads `deps.memory` if given, else `performance.memory`, which is Chromium-only;
-  `main.ts` passes no `memory`, so on Safari and therefore on every iPhone it is silent. Use the crash box and `webkit-footprint` there.
+  `CRASH_HEARTBEAT_MS = 2000`, at most 8 KB and 20 notable events, marked clean only on `pagehide` (unless
+  `deviceLost` fired, which keeps `clean: false` with `lost`). On `visibilitychange` hidden, the breadcrumb keeps
+  `clean: false` with `hidden: true`, so an iPhone tab killed by jetsam while in view *or* in the background
+  becomes a critical `unclean_exit` on the next boot (#296, #395). Each live tab holds a per-session Web Lock
+  (`vw.tab.<sessionId>`) that the browser releases immediately on tab crash/close, so a second live tab never
+  falsely reports the first tab as an `unclean_exit`.
+- **Where traces go.** `flush` posts a `SessionTrace` to `/api/session` (unload beacons measure UTF-8 bytes via
+  `fitBeaconPayload` and trim keyframes, events, edits, stacks and details to <= 60 KB, recording `beacon_dropped`
+  if `sendBeacon` returns `false`); `report` (F8, `/bug`) posts a `FeedbackPayload` with a JPEG of the canvas
+  through `recorder.submitFeedback` to `${endpointBase}/api/feedback` (logging the `feedback` event only on submit,
+  not on preview/cancel). When no endpoint is configured or delivery fails, `/bug` opens the F8 dialog with the
+  captured bundle and a Download button rather than discarding it. `engine/inbox.mjs` keeps them under
+  `~/.village/engine/inbox/` and deduplicates `crashes` by `previousSessionId`. Static `LOCAL` builds send nothing
+  unless `?telemetry=1`.
+- **Memory pressure on all browsers.** `checkMemory` reads Chromium `performance.memory` when available *and*
+  checks combined `crashState` WASM + GPU ledger bytes against a per-tier budget (`phone` 1200 MiB matching
+  `phone-memory.mjs` `BUDGET.total`, `tablet` 1600 MiB, `desktop` 2560 MiB), so Safari and iPhone report
+  `memory_pressure` (`wasm_gpu_budget`, `wasm_gpu_growth`, `wasm_gpu_reset_leak`) even without `performance.memory` (#395). Lifetime anomaly counters and a pinned first
+  critical anomaly ensure ring eviction (`ANOMALIES_MAX = 120`) never hides criticals from `summary()` or
+  `game_assert`.
 
 ## Clustering and replay (`engine/scan.mjs`, `engine/replay.mjs`)
 
