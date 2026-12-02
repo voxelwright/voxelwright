@@ -48,7 +48,7 @@ import type { NeonLight, View } from './march.ts'
 import type { Piece, Pieces } from './pieces.ts'
 import { screens as screensOf, type Screen, type Style } from './screens.ts'
 import { signs, type Content } from './signs.ts'
-import { MARKS, sign as signOf } from './logos.ts'
+import { ART, MARKS, sign as signOf } from './logos.ts'
 import { bladeAt, bladeOf, bladeParts, bladeWide, chase, neonEmitter, neonPainter } from './neon.ts'
 import { DISPLAY_CAP, lettering as letteringFace, lettersAsked, type Lettering, type Size } from './typeface.ts'
 import { DEVICE } from './bay.ts'
@@ -745,6 +745,7 @@ export async function boards(o: Needs): Promise<Boards> {
     const key = !seen || (seen[0] >= LOGO_PX * (s.wide ?? 1) && seen[1] >= LOGO_PX) ? 'whole' : [Math.min(seen[0], LOGO_PX * (s.wide ?? 1)), Math.min(seen[1], LOGO_PX)].join('x')
     if (key === s.seen) return
     s.seen = key
+    if (s.screen) s.screen.crisp = key !== 'whole' && !!seen && seen[1] < ART
     s.sharp(key === 'whole' ? undefined : seen)
   }
   let seenEdits = -1
@@ -896,8 +897,8 @@ export async function boards(o: Needs): Promise<Boards> {
       if (!mark) throw new Error(`the logo "${b.logo}" of the board ${b.id} is none of ${Object.keys(MARKS).join(', ')}`)
       // (Lit as channel letters are, not as a screen is: a screen's light on a mark's white was a blot by night from before it.)
       const roof = b.mount === 'roof', wide = Math.round((LOGO_PX * mark.wide) / 4) * 4, legs = roof ? Math.round((LOGO_PX * (STAND + SUNK / ((b.size as number) * M))) / 4) * 4 : 0
-      // (A roof sign is read from behind too, the right way round, as the banner is.)
-      s.screen = drawn.add({ pixels: [wide, LOGO_PX + legs], both: roof, style: { ground: '#000', ink: '#fff', glows: true, glow: 0.3, dim: 0.72 } })
+      // (A roof sign is read from behind too, the right way round, as the banner is. `day: 1.5` lifts daytime white above AgX mid-grey so faces and halos stay distinct from pale clear and overcast skies without changing night brightness.)
+      s.screen = drawn.add({ pixels: [wide, LOGO_PX + legs], both: roof, style: { ground: '#000', ink: '#fff', glows: true, glow: 0.3, dim: 0.72, day: 1.5 } })
       s.sharp = (seen) => s.screen!.paint((pen, w, h) => signOf(pen, mark, w, h - legs, legs, seen)); s.wide = mark.wide
       s.screen.paint((pen, w, h) => signOf(pen, mark, w, h - legs, legs))
       stood.set(b.id, s)

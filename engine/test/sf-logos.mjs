@@ -64,7 +64,7 @@ const open = async (context) => {
   // Whatever the page lays over the picture is not the picture (the controls are drawn on a canvas of their own,
   // blocks/stage.ts): hidden while it is read, the engine's canvas (the page's first) alone shown.
   await page.addStyleTag({ content: 'html.reading body * { visibility: hidden !important } html.reading canvas.picture { visibility: visible !important }' })
-  await page.evaluate(() => { const e = globalThis.engine; document.querySelector('canvas').classList.add('picture'); e.hour = 15; if (e.boards.plane) e.boards.plane.hold = 0.52 })
+  await page.evaluate(() => { const e = globalThis.engine; document.querySelector('canvas').classList.add('picture'); e.hour = 15; for (const p of e.boards.planes ?? (e.boards.plane ? [e.boards.plane] : [])) p.hold = 0.52 })
   return page
 }
 const settle = (page) => page.waitForFunction(() => { const e = globalThis.engine, s = e.world.stats; return s.wanted === 0 && s.stale === 0 && e.march.sun.undrawn === 0 }, null, { timeout: 90_000, polling: 250 }).catch(() => null)
@@ -132,12 +132,16 @@ const read = async (page, name) => {
       // Its two colours as the picture has them (the day lifts Twitch's purple near its white): two means over its
       // pixels, from its whitest and its most coloured or darkest; the brighter and greyer of them is its white.
       const ks = []; for (let k = 0; k < cw * ch; k++) if (logo[k]) ks.push(k)
-      // (Measured as how coloured and how light each is, the colour counted twice: a 1 px eye is a paler purple than the outline.)
-      const tone = (k) => { const c = [crop[k * 3], crop[k * 3 + 1], crop[k * 3 + 2]], most = Math.max(...c); return [(most ? (most - Math.min(...c)) / most : 0) * 510, lum(c, 0), 0, c] }, white = (f) => f[1] - f[0]
-      const far2 = (a, c) => (a[0] - c[0]) ** 2 + (a[1] - c[1]) ** 2 + (a[2] - c[2]) ** 2, got = new Uint8Array(cw * ch)
+      // (Measured as how coloured and how light each is, the colour counted twice for coloured marks: a 1 px eye is a
+      // paler purple than the outline. For black-and-white marks (X, GitHub), cluster on lightness alone so blue-sky
+      // tint on a white halo never pulls white behind black.)
+      const axis = b.logo === 'x' || b.logo === 'github' ? 1 : 0
+      const tone = (k) => { const c = [crop[k * 3], crop[k * 3 + 1], crop[k * 3 + 2]], most = Math.max(...c); return [(most ? (most - Math.min(...c)) / most : 0) * 510, lum(c, 0), 0, c] }
+      const white = (f) => (axis === 1 ? f[1] : f[1] - f[0])
+      const colour = (f) => (axis === 1 ? 255 - f[1] : f[0] + 255 - f[1])
+      const far2 = (a, c) => (axis === 1 ? (a[1] - c[1]) ** 2 : (a[0] - c[0]) ** 2 + (a[1] - c[1]) ** 2 + (a[2] - c[2]) ** 2), got = new Uint8Array(cw * ch)
       if (ks.length) {
         let m = [ks.map(tone).reduce((a, c) => (white(c) > white(a) ? c : a))]
-        const colour = (f) => f[0] + 255 - f[1]
         m.push(ks.map(tone).reduce((a, c) => (colour(c) > colour(a) ? c : a)))
         for (let round = 0; round < 8; round++) {
           const sum = [[0, 0, 0, 0], [0, 0, 0, 0]]
@@ -148,12 +152,16 @@ const read = async (page, name) => {
         // white than the outline is), and on how light for the X and GitHub (black and white; the X's halo over the sky is blue).
         // When a mark's white matches the bright sky behind it (|A - B| <= 40), `ks` holds only the dark/coloured
         // strokes; never split single-class pixels in half into colour and white (#306).
-        const axis = b.logo === 'x' || b.logo === 'github' ? 1 : 0
         if ((axis === 1 && Math.max(m[0][1], m[1][1]) < 120) || (axis === 0 && Math.min(m[0][0], m[1][0]) > 140)) {
           for (const k of ks) got[k] = 1
         } else {
-          const cut = (m[0][axis] + m[1][axis]) / 2, whiteSide = m[0][axis] < cut === (white(m[0]) >= white(m[1]))
-          for (const k of ks) got[k] = tone(k)[axis] < cut === whiteSide ? 2 : 1
+          const cut = (m[0][axis] + m[1][axis]) / 2
+          if (axis === 1) {
+            for (const k of ks) got[k] = tone(k)[1] >= cut ? 2 : 1
+          } else {
+            const whiteSide = m[0][axis] < cut === (white(m[0]) >= white(m[1]))
+            for (const k of ks) got[k] = tone(k)[axis] < cut === whiteSide ? 2 : 1
+          }
         }
       }
       // The best overlap of the shape within 2 px, and there the bright's and the dark's.
