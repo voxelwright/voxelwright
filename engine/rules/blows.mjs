@@ -40,7 +40,7 @@ const three = (a) => Array.isArray(a) && a.length === 3 && a.every((v) => Number
  * @param lost    a held thing that was thrown broke, or never came to rest: (thing id, who threw it) => its record goes
  * @param letGo   what someone holds leaves their hand to be thrown (rules/holding.mjs): (by) => its cells as the core takes a living thing's ({cells, size}), or nothing
  */
-export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, hear, thing, blast, ignite, letGo = () => null, rested = () => {}, lost = () => {} }) {
+export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, hear, thing, blast, ignite, peek, letGo = () => null, rested = () => {}, lost = () => {} }) {
   const getCore = () => (typeof coreOpt === 'function' ? coreOpt() : coreOpt)
   const simTime = (now) => (typeof clock === 'function' ? clock() : now)
   /** How many blasts and fires each rule asked for this second. */
@@ -52,20 +52,43 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
   /** When each pair was last told of. */
   const lately = new Map()
   const who = (p) => ({ id: p.rule ? p.short : p.by, name: p.name, kind: p.rule ? 'actor' : p.seat ? 'seat' : 'page' })
+  /** Starts a thrown body clear of the thrower's ghost box along `dir` (and out in front rather than underground when aimed steeply down). */
+  const clearFrom = (thrower, start, dir, halfSize) => {
+    const from = start.map((v, a) => v + dir[a] * (AHEAD + halfSize))
+    const ghostRadius = Math.hypot(BOX[0], BOX[2]) / 2
+    const minXZ = ghostRadius + halfSize + 1.5
+    const dx = from[0] - thrower.at[0], dz = from[2] - thrower.at[2]
+    const overlapsY = from[1] + halfSize >= thrower.at[1] && from[1] - halfSize <= thrower.at[1] + BOX[1]
+    if (overlapsY && Math.hypot(dx, dz) < minXZ) {
+      const hLen = Math.hypot(dir[0], dir[2])
+      const hx = hLen > 0.05 ? dir[0] / hLen : Math.sin(thrower.yaw ?? 0)
+      const hz = hLen > 0.05 ? dir[2] / hLen : -Math.cos(thrower.yaw ?? 0)
+      const out = Math.max(AHEAD + halfSize, minXZ)
+      return [thrower.at[0] + hx * out, Math.max(thrower.at[1] + halfSize + 1, from[1]), thrower.at[2] + hz * out]
+    }
+    return from
+  }
   /** What someone holds leaves their hand as a body of its own cells, going a way at a speed. `rule` is the rule that threw it, if one did. Says why not, or nothing. */
-  const fling = (thrower, from, dir, speed, rule, tag, now) => {
-    const g = letGo(thrower.by)
+  const fling = (thrower, start, dir, speed, rule, tag, now) => {
+    const g = peek ? peek(thrower.by) : letGo(thrower.by)
     if (!g) return 'there is nothing in that hand to throw'
+    if (!g.cells || !g.size) { if (!peek && g.thing) lost(g.thing, thrower.by); return 'there was no room to throw it' }
+    const half = Math.max(...g.size) / 2
+    const from = clearFrom(thrower, start, dir, half)
     const c = getCore()
-    const low = from.map((v, a) => Math.round(v - g.size[a] / 2 + dir[a] * Math.max(...g.size) / 2))
+    const low = from.map((v, a) => Math.round(v - g.size[a] / 2))
     const room = c.edits_room(g.cells.length)
     new Int32Array(c.memory.buffer, room, g.cells.length).set(g.cells)
     const born = c.living_spawn(g.size[0], g.size[1], g.size[2], low[0], low[1], low[2], 0), body = c.living_last()
-    if (!body) return 'there was no room to throw it'
+    if (!body) { if (!peek && g.thing) lost(g.thing, thrower.by); return 'there was no room to throw it' }
+    if (peek) letGo(thrower.by)
     told(born)
     c.living_kick(body, dir[0] * speed, dir[1] * speed, dir[2] * speed)
     c.living_end(body)
-    thrown.set(body, { rule, from: thrower.by, t: now, hit: new Set(), tag, thing: g.thing, called: g.called })
+    const hit = new Set()
+    const ownGhost = ghosts.get(thrower.by)
+    if (ownGhost) hit.add(ownGhost)
+    thrown.set(body, { rule, from: thrower.by, t: now, hit, tag, thing: g.thing, called: g.called })
     return ''
   }
   /** Someone was struck: which way it pushed them (a unit way in the world's axes) and when, said with where they are for a second and a half, for whoever draws them to reel by (#371). */
@@ -142,12 +165,13 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
       // A held thing that was thrown and lies still is a made thing again where it lies; one that broke is no thing any more.
       else if (tag === 3) { const t = thrown.get(words[at]); if (t?.thing && !t.broke) { thrown.delete(words[at]); if (laid.length) rested(t.thing, t.from, laid); else lost(t.thing, t.from) } }
       if (tag !== 1) laid = []
+      if (tag !== 6 && tag !== 2 && tag !== 4) pieces = null
       if (tag === 6) { pieces = thrown.get(words[at]) ?? null; if (pieces?.thing && !pieces.broke) { pieces.broke = true; lost(pieces.thing, pieces.from) } }
-      else if (tag === 2 && pieces) thrown.set(words[at], { ...pieces, t: now })
+      else if (tag === 2 && pieces) thrown.set(words[at], { ...pieces, t: now, landed: true })
       else if (tag === 10 && (words[at] === 0 || words[at + 1] === 0)) {
         // What was thrown met the world, and no body: its rule hears where, once for each thing thrown.
         const body = words[at] || words[at + 1], t = thrown.get(body)
-        if (t && !t.landed && !pieces) {
+        if (t && !t.landed) {
           t.landed = true
           const kind = words[at + (words[at] ? 8 : 7)], thrower = t.from && folk.get(t.from)
           // The rule that threw it hears; thrown by a person themselves, with no rule asking, every rule does.
@@ -158,7 +182,7 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
         const a = words[at], b = words[at + 1], hit = whose.has(a) ? a : whose.has(b) ? b : 0, other = hit === a ? b : a
         const p = hit && folk.get(whose.get(hit)), pair = `${hit}:${other}`
         // What was thrown strikes each person once: it bounces off them, falls at their feet and would be told again.
-        if (p && other && !whose.has(other) && !lately.has(pair) && !thrown.get(other)?.hit.has(hit)) {
+        if (p && other && !whose.has(other) && !lately.has(pair) && !thrown.get(other)?.hit.has(hit) && thrown.get(other)?.from !== p.by) {
           lately.set(pair, now)
           thrown.get(other)?.hit.add(hit)
           const from = thrown.get(other), living = thing(other), kind = words[at + (hit === a ? 8 : 7)]
@@ -193,8 +217,8 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
       if (!thrower || thrower.rule) return 'nobody of that name has a body here'
       if (!(long > 0)) return 'a throw goes somewhere'
       const lifted = [way[0] / long, way[1] / long + 0.18, way[2] / long], l = Math.hypot(...lifted), dir = lifted.map((v) => v / l)
-      const from = [thrower.at[0] + dir[0] * AHEAD, thrower.at[1] + CHEST + 3, thrower.at[2] + dir[2] * AHEAD]
-      return fling(thrower, from, dir, OWN_THROW, undefined, 'own', now)
+      const start = [thrower.at[0], thrower.at[1] + CHEST + 3, thrower.at[2]]
+      return fling(thrower, start, dir, OWN_THROW, undefined, 'own', now)
     },
     /** `world.throw({from, at, to, speed, size, material})`: something thrown from a body or a place, at someone or a place, or along a way. */
     throw(rule, w, now, wrong) {
@@ -219,20 +243,23 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
       if (target || three(w.at)) way = [way[0], way[1] + 0.5 * 98 * (far / speed) ** 2, way[2]]
       const long = Math.hypot(...way), dir = way.map((v) => v / long)
       // From a body it starts clear of it, the way it goes.
-      const from = thrower ? start.map((v, a) => v + dir[a] * (AHEAD + size)) : start
+      const from = thrower ? clearFrom(thrower, start, dir, size) : start
       // What the thrower holds, if that is what is thrown (#246): the thing itself leaves the hand as a body of its own
       // cells, and lies as those cells where it stops. A living thing is made of them, pushed, and let go of at once.
       if (w.held !== undefined && typeof w.held !== 'boolean') return wrong('held is true to throw what the thrower holds')
       if (w.held === true) {
-        const why = thrower ? fling(thrower, from, dir, speed, rule.id, w.tag, now) : 'held: true throws what someone holds: from is someone who holds a thing (world.people shows holds)'
+        const why = thrower ? fling(thrower, start, dir, speed, rule.id, w.tag, now) : 'held: true throws what someone holds: from is someone who holds a thing (world.people shows holds)'
         if (why) wrong(why)
         return
       }
       const c = getCore()
       const words = c.bodies_throw(from[0], from[1], from[2], dir[0] * speed, dir[1] * speed, dir[2] * speed, size, material)
       const said = new Uint32Array(c.memory.buffer, c.bodies_words(), words)
+      const ownGhost = thrower ? ghosts.get(thrower.by) : undefined
       for (let i = 0; i < said.length; i += 2 + said[i + 1]) if (said[i] === 2) {
-        thrown.set(said[i + 2], { rule: rule.id, from: thrower?.by, t: now, hit: new Set(), tag: w.tag })
+        const hit = new Set()
+        if (ownGhost) hit.add(ownGhost)
+        thrown.set(said[i + 2], { rule: rule.id, from: thrower?.by, t: now, hit, tag: w.tag })
         // Unless it is to stay, it passes: where it stops it is gone, and no street fills with shot.
         if (!w.stays) c.bodies_passing(said[i + 2])
       }

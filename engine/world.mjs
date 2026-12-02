@@ -307,7 +307,7 @@ function grid(rows, there) {
   return any ? { cells, size, low: lo } : null
 }
 /** Brings a thing to life, or gives one that lives a new motor. `fresh` is false for a world started again: its cells were taken when it first lived. */
-function live(id, value, rows, fresh, name = '') {
+function live(id, value, rows, fresh, name = '', beforePost) {
   const controls = controlsOf(value)
   if (!controls) return
   const known = alive.get(id)
@@ -322,12 +322,12 @@ function live(id, value, rows, fresh, name = '') {
   alive.set(id, a)
   // In a released world a thing stood up again where nobody's ground is held sleeps until someone comes near (`sleeper`).
   if (GROUND && !fresh && !nearSomeone(born.at)) return
-  if (!rise(id, a, fresh, g)) alive.delete(id)
+  if (!rise(id, a, fresh, g, beforePost)) alive.delete(id)
 }
 /** Gives a body its motor. False where the core will not take it (a number past what it reads). */
 const motorOf = (body, motor) => { const room = core.edits_room(motor.length); new Float32Array(core.memory.buffer, room, motor.length).set(motor); return core.living_motor(body, motor.length) }
 /** Has the core make a living thing's body, from its cells (`g`, or its rows as it was made), where it last slept. False where it could not. */
-function rise(id, a, fresh, g = grid(a.rows, false)) {
+function rise(id, a, fresh, g = grid(a.rows, false), beforePost) {
   if (!g) return false
   // The room first, then the memory: making room may grow it.
   const room = core.edits_room(g.cells.length)
@@ -335,9 +335,10 @@ function rise(id, a, fresh, g = grid(a.rows, false)) {
   const n = core.living_spawn(g.size[0], g.size[1], g.size[2], g.low[0], g.low[1], g.low[2], fresh ? 1 : 0), body = core.living_last()
   if (!body) return false
   // A motor the core will not take (a number past what it reads) is no living thing: the body is taken out again, and nothing is said to be alive with a motor it does not have.
-  if (!motorOf(body, numbers(a.controls.motor))) { told(n, false, 'kept'); told(core.living_vanish(body), false, 'kept'); return false }
+  if (!motorOf(body, numbers(a.controls.motor))) { beforePost?.(); told(n, false, 'kept'); told(core.living_vanish(body), false, 'kept'); return false }
   a.body = body; a.awake = true
   if (!fresh && a.controls.rest) core.living_place(body, ...a.controls.rest.at, ...a.controls.rest.rot)
+  beforePost?.()
   told(n, false, 'kept')
   parentPort.postMessage({ living: { thing: id, body } })
   nudged = true
@@ -493,7 +494,10 @@ function shock(at, radius, by = null) {
   })
   for (const p of folk.values()) {
     const far = Math.hypot(p.at[0] - at[0], p.at[1] + 9 - at[1], p.at[2] - at[2])
-    if (far < radius * 2.5 + 10) { p.down = sim + 3500; p.goal = null; p.stopped = 'knocked down by a blast: on your feet again in a few seconds' } else if (far < radius * 6 + 60) p.flinch = sim + 1500
+    if (far < radius * 2.5 + 10) {
+      p.down = sim + 3500; p.goal = null; p.stopped = 'knocked down by a blast: on your feet again in a few seconds'
+      if (!p.rule && !p.seat) parentPort.postMessage({ blow: { by: p.by, down: 3.5 } })
+    } else if (far < radius * 6 + 60) p.flinch = sim + 1500
     else continue
     tell(p)
   }
@@ -1042,8 +1046,10 @@ const driven = livingThings({ alive, folk, drive: (a, go, turn, rise, jump) => {
   take: (id) => {
     const a = alive.get(id)
     if (!a) return
-    told(core.living_vanish(a.body), false, 'kept')
+    const body = a.body
     alive.delete(id)
+    if (body) told(core.living_vanish(body), false, 'kept')
+    removeMadeThingFromCity(id)
     parentPort.postMessage({ living: { thing: id, body: 0 } })
     parentPort.postMessage({ echo: { by: 'the world', gone: id } })
     nudged = true
@@ -1191,15 +1197,38 @@ const hand = hands({ folk, tall: TALL, look, text, tell: (m) => parentPort.postM
 grasp = holding({ folk, kind: (x, y, z) => core.world_kind(x, y, z), hear: (event, e) => happen(event, e), seen: (p) => tell(p), want: (m) => parentPort.postMessage({ want: m }) })
 does.set('give', grasp.give)
 does.set('take', grasp.take)
-/** An ask the world's process made itself (what someone who left held is put down): done as any ask is, and told. */
-const lay = (ask) => { if (!ask || grasp.put(ask)) return; parentPort.postMessage({ echo: ask }); edit(ask.edit); told(core.bodies_release(ask.release[0], ask.release[1], ask.release[2], 0), true, 'kept'); nudged = true }
+/** An ask the world's process made itself (what someone who left held is put down): done as any ask is, and told. Returns why not, or ''. */
+const lay = (ask) => {
+  if (!ask) return ''
+  const why = grasp.put(ask)
+  if (why) return why
+  edit(ask.edit)
+  const n = core.bodies_release(ask.release[0], ask.release[1], ask.release[2], 0)
+  parentPort.postMessage({ echo: ask })
+  told(n, true, 'kept')
+  nudged = true
+  return ''
+}
 // What a person's body can do, and how fast the world goes (rules/bodies.mjs).
 const body = bodies({ folk, tell: (m) => parentPort.postMessage(m), limbs, shown: tell, seated: () => driven.seated(), kept: (by) => away.has(by) })
 does.set('person', body.person)
 // Blows (rules/blows.mjs): everyone's ghost in the core, what a rule hears of what meets them, and throwing, pushing and putting down.
 // Thrown, what a hand held is a body of its own cells: in the air its record says nobody can hold it (THROWN), and where it comes to rest it is the made thing again (rules/holding.mjs `letGo`, rules/blows.mjs `rested`).
 const THROWN = '(thrown)'
-const blow = blows({ core: () => core, clock: simNow, folk, tell, post: (m) => parentPort.postMessage(m), told: (n) => { told(n, false); nudged = true }, happen: (event, e) => ruled.happen(event, e), hear: (rule, event, e) => ruled.happen(event, e, rule), thing: (bodyId) => { for (const [id, a] of alive) if (a.body === bodyId) return id }, blast: (at, radius, spark) => { shock(at, radius); witness([0, ...at, radius, 0], 'loose'); told(core.bodies_blast(at[0], at[1], at[2], radius, -1, spark ? 1 : 0), true); nudged = true }, ignite: (at, radius) => { core.bodies_ignite(at[0], at[1], at[2], radius); told(core.bodies_flush ? core.bodies_flush() : core.bodies_advance(0), false); nudged = true } , letGo: (by) => { const h = grasp?.letGo(by); if (!h) return null; const g = grid(h.rows, false); parentPort.postMessage({ echo: { by, thing: { id: h.thing, held: THROWN } } }); return { ...g, thing: h.thing, called: h.called } },
+const blow = blows({ core: () => core, clock: simNow, folk, tell, post: (m) => parentPort.postMessage(m), told: (n) => { told(n, false); nudged = true }, happen: (event, e) => ruled.happen(event, e), hear: (rule, event, e) => ruled.happen(event, e, rule), thing: (bodyId) => { for (const [id, a] of alive) if (a.body === bodyId) return id },
+  blast: (at, radius, spark) => {
+    const torn = witness([0, ...at, radius, 0], 'loose')
+    const n = core.bodies_blast(at[0], at[1], at[2], radius, -1, spark ? 1 : 0)
+    const blastEcho = { by: 'the world', blast: at, radius, spark }
+    if (zones) blastEcho.restated = true
+    parentPort.postMessage({ echo: blastEcho })
+    shock(at, radius)
+    told(n, true, 'loose', torn)
+    nudged = true
+  },
+  ignite: (at, radius) => { core.bodies_ignite(at[0], at[1], at[2], radius); told(core.bodies_flush ? core.bodies_flush() : core.bodies_advance(0), false); nudged = true },
+  peek: (by) => { const h = grasp?.peek(by); if (!h) return null; const g = grid(h.rows, false); return g ? { ...g, thing: h.thing, called: h.called } : { thing: h.thing, called: h.called } },
+  letGo: (by) => { const h = grasp?.letGo(by); if (!h) return null; const g = grid(h.rows, false); parentPort.postMessage({ echo: { by, thing: { id: h.thing, held: THROWN } } }); return g ? { ...g, thing: h.thing, called: h.called } : { thing: h.thing, called: h.called } },
   // Come to rest, a thrown thing is the made thing again where it lies (its record says where, and its cells are those rows): it can be picked up again. Broken, or never come to rest, its record goes.
   rested: (id, by, rows) => { const box = boxOf(rows); witness([1, rows.length / 5].concat(Array.from(rows)), 'kept'); parentPort.postMessage({ echo: { by: by ?? 'the world', put: id, at: [(box[0] + box[3]) >> 1, box[1], (box[2] + box[5]) >> 1], edit: [1, rows.length / 5, ...rows], box, thing: { id, held: null, at: [(box[0] + box[3]) >> 1, box[1], (box[2] + box[5]) >> 1] } } }) },
   lost: (id, by) => parentPort.postMessage({ echo: { by: by ?? 'the world', gone: id } }) })
@@ -1503,8 +1532,11 @@ function handle(said) {
   // A thing picked up or put down: the ask is made whole here (its edit, what the hand carries), or said why not.
   // A hand that is full puts down what it holds, at its owner's feet, before it takes another: nobody is told no.
   // Someone throws what they hold, themselves: nothing of the ask is kept (the thing's going is, when it leaves the hand).
-  if (ask.throw !== undefined) { blow.toss(ask.by, ask.to); return }
-  if (ask.hold !== undefined && grasp.of(ask.by)) lay({ by: ask.by, put: true })
+  if (ask.throw !== undefined) { const why = blow.toss(ask.by, ask.to); if (why) parentPort.postMessage({ refused: { by: ask.by, why } }); return }
+  if (ask.hold !== undefined && grasp.of(ask.by)) {
+    const why = lay({ by: ask.by, put: true })
+    if (why) return parentPort.postMessage({ refused: { by: ask.by, why: `could not put down what you hold: ${why}`, hold: ask.hold } })
+  }
   if (ask.hold !== undefined || ask.put !== undefined) { const why = ask.hold !== undefined ? grasp.hold(ask, rows) : grasp.put(ask); if (why) return parentPort.postMessage({ refused: { by: ask.by, why, ...(ask.hold !== undefined ? { hold: ask.hold } : {}) } }) }
   // A living thing taken out, awake or asleep: its body goes, wherever it has gone, and nothing of where it was made is
   // emptied (its cells left the world when it first lived).
@@ -1515,46 +1547,60 @@ function handle(said) {
   // A blast or a ball of cells is told again as the rows it changed, so that a heal can take their place in the world's
   // file: the echo says so, and compacting drops it (serve.mjs).
   if (zones && loose === 'loose' && (ask.blast || (ask.edit && [...blocksOf(ask.edit)].some((b) => b.ball) && [...blocksOf(ask.edit)].every((b) => b.ball || b.per === 1)))) ask.restated = true
-  parentPort.postMessage({ echo: ask })
+  // Echo only after the core accepts the ask (so a wasm trap never persists an unapplied ask), while still preceding `told(...)` on the stream.
+  let echoed = false
+  const emitEcho = () => { if (!echoed) { echoed = true; parentPort.postMessage({ echo: ask }) } }
   // A thing taken out that lives: its body goes, wherever it has gone, as a rule's thing taken away does. (Its record goes with the echo.)
   if (ask.gone && !ask.edit) {
     const a = alive.get(ask.gone)
-    // (Its rule hears it broke: the core says so of a body that vanishes, and `heed` tells the rule.)
-    if (a) { told(core.living_vanish(a.body), false, 'kept'); alive.delete(ask.gone); parentPort.postMessage({ living: { thing: ask.gone, body: 0 } }); nudged = true }
+    if (a) {
+      const body = a.body
+      alive.delete(ask.gone)
+      const n = body ? core.living_vanish(body) : 0
+      emitEcho()
+      if (body) told(n, false, 'kept')
+      parentPort.postMessage({ living: { thing: ask.gone, body: 0 } })
+      nudged = true
+    } else emitEcho()
     removeMadeThingFromCity(ask.gone)
     if (id !== undefined) parentPort.postMessage({ id, laid: true, loose: 0 })
     return
   }
   if (ask.gone) removeMadeThingFromCity(ask.gone)
   // A rule put in or taken out, or what the realm is called: kept as every ask is, and nothing of the cells' to do.
-  if (ask.rule) return void plugging.then(() => ruled.put(ask.rule, ruled.has(ask.rule.id) ? 'changed' : 'put'))
-  if (ask.unrule) return drop(ask.unrule)
-  if (ask.realm) return
-  if (ask.blast) shock(ask.blast, ask.radius, ask.by)
+  if (ask.rule) { emitEcho(); return void plugging.then(() => ruled.put(ask.rule, ruled.has(ask.rule.id) ? 'changed' : 'put')) }
+  if (ask.unrule) { emitEcho(); return drop(ask.unrule) }
+  if (ask.realm) { emitEcho(); return }
   if (ask.blast) {
     const torn = witness([0, ...ask.blast, ask.radius, 0], 'loose')
-    told(core.bodies_blast(ask.blast[0], ask.blast[1], ask.blast[2], ask.radius, -1, ask.spark ? 1 : 0), true, 'loose', torn)
+    const n = core.bodies_blast(ask.blast[0], ask.blast[1], ask.blast[2], ask.radius, -1, ask.spark ? 1 : 0)
+    emitEcho()
+    shock(ask.blast, ask.radius, ask.by)
+    told(n, true, 'loose', torn)
   }
-  else if (ask.ignite) { core.bodies_ignite(ask.ignite[0], ask.ignite[1], ask.ignite[2], ask.radius); told(core.bodies_flush ? core.bodies_flush() : core.bodies_advance(0), false) }
-  else if (ask.ball) told(core.bodies_throw(...ask.ball.from, ...ask.ball.speed, ask.ball.radius, ask.ball.kind), false)
+  else if (ask.ignite) { core.bodies_ignite(ask.ignite[0], ask.ignite[1], ask.ignite[2], ask.radius); const n = core.bodies_flush ? core.bodies_flush() : core.bodies_advance(0); emitEcho(); told(n, false) }
+  else if (ask.ball) { const n = core.bodies_throw(...ask.ball.from, ...ask.ball.speed, ask.ball.radius, ask.ball.kind); emitEcho(); told(n, false) }
   // Asked to say it was done (`wait`): it was.
   if ((ask.blast || ask.ignite || ask.ball) && id !== undefined) parentPort.postMessage({ id, done: true })
   else if (ask.edit) {
     const changed = edit(ask.edit, loose)
     // A thing that comes with its controls lives at once: before the world is asked what the edit left unheld, or a
     // car set down on a sloping street would be let fall as loose cells first.
-    if (ask.thing?.controls !== undefined) live(ask.thing.id, ask.thing.controls, ask.edit.slice(2), true, text(ask.thing.name ?? '', 40))
-    if (ask.thing) syncMadeThingToCity(ask.thing, { emit: true, now: Date.now() })
+    if (ask.thing?.controls !== undefined) live(ask.thing.id, ask.thing.controls, ask.edit.slice(2), true, text(ask.thing.name ?? '', 40), emitEcho)
     const before = core.bodies_count(), n = core.bodies_release(ask.release[0], ask.release[1], ask.release[2], 0)
+    emitEcho()
+    if (ask.thing) syncMadeThingToCity(ask.thing, { emit: true, now: Date.now() })
     // Asked to say how it went (an ask with `wait`, make/place.mjs `send`): how many bodies the edit left loose, now that it is laid.
     if (id !== undefined) parentPort.postMessage({ id, laid: true, loose: Math.max(0, core.bodies_count() - before), ...(ask.thing?.controls !== undefined ? { alive: alive.has(ask.thing.id) } : {}) })
     told(n, true, loose, ask.restated ? changed : [])
   }
   // A thing that is there, given controls with a motor, lives from now on (the server sent its cells with the ask).
   else if (ask.thing) {
-    if (ask.thing.controls !== undefined) live(ask.thing.id, ask.thing.controls, rows, true, text(ask.thing.name ?? '', 40))
+    if (ask.thing.controls !== undefined) live(ask.thing.id, ask.thing.controls, rows, true, text(ask.thing.name ?? '', 40), emitEcho)
+    emitEcho()
     syncMadeThingToCity(ask.thing, { emit: false, now: Date.now() })
   }
+  emitEcho()
   // Water may have been let out: it is found when the world is next moved on.
   nudged = true
 }

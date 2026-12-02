@@ -110,6 +110,11 @@ export function holding({ folk, kind, hear, seen, want }) {
       const box = coarse(boxOf(placedRows), g)
       return { by: 'the world', put: id, at: (at ?? over(box)).map(Math.round), edit: rowsEdit(placedRows, g), box, release: over(box), thing: { id, held: null, at: [(box[0] + box[3]) >> 1, box[1], (box[2] + box[5]) >> 1] } }
     },
+    /** What someone holds, read without emptying their hand: for checking whether a throw can spawn before letting go. */
+    peek(by) {
+      const h = held.get(by)
+      return h ? { thing: h.thing, called: h.name, rows: coarseRows(h.rows, h.grain ?? 1) } : null
+    },
     /** What someone holds leaves their hand to be thrown: the hand is empty, and its cells (as rows, where they last stood) are the thrower's to make a body of. Or nothing. */
     letGo(by) {
       const h = held.get(by), p = folk.get(by)

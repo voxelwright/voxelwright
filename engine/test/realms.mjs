@@ -19,8 +19,8 @@ const dir = join(tmpdir(), `engine-realms-${process.pid}`)
 rmSync(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true })
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 /** The server, keeping home in one file and the other realms in a folder, resting a realm after `idle` seconds. */
-async function serve(idle) {
-  const server = spawn('node', ['serve.mjs', '--port', '0', '--reports', '/dev/null', '--world', join(dir, 'home.log'), '--realms', join(dir, 'realms'), '--idle', String(idle)], { cwd: here, stdio: ['ignore', 'pipe', 'inherit'] })
+async function serve(idle, extra = []) {
+  const server = spawn('node', ['serve.mjs', '--port', '0', '--reports', '/dev/null', '--world', join(dir, 'home.log'), '--realms', join(dir, 'realms'), '--idle', String(idle), ...extra], { cwd: here, stdio: ['ignore', 'pipe', 'inherit'] })
   const port = await new Promise((resolve, reject) => {
     server.stdout.on('data', (chunk) => { const m = /engine page on http:\/\/127\.0\.0\.1:(\d+)/.exec(String(chunk)); if (m) resolve(Number(m[1])) })
     server.on('exit', (code) => reject(new Error(`the server ended (${code})`)))
@@ -167,6 +167,40 @@ try {
   check(gone.status === 200 && !(await s.listed('a-grey-dawn')) && (await s.get(`${R}/world/at?${CELL}`)).status === 404, 'a realm taken out is not listed and not answered for')
   check(!existsSync(join(dir, 'realms', 'a-grey-dawn.log')) && readdirSync(join(dir, 'realms', 'gone')).some((f) => f.startsWith('a-grey-dawn-')), 'its file is moved aside, not destroyed')
   check((await s.get(`/world/at?${CELL}`)).body.material === 0, 'and home goes on')
+
+  // #398 item 1: A dead world thread settles waiting questions promptly with 503 and the next request restarts a fresh thread.
+  await s.stop()
+  const plugDir = join(dir, 'crash-plugins')
+  const flagFile = join(dir, 'crashed-once.flag')
+  mkdirSync(join(plugDir, 'boom'), { recursive: true })
+  writeFileSync(join(plugDir, 'boom', 'world.mjs'), `
+import { existsSync, writeFileSync } from 'node:fs'
+const FLAG = ${JSON.stringify(flagFile)}
+export default () => ({
+  does: {
+    boom() {
+      if (existsSync(FLAG)) return
+      writeFileSync(FLAG, '1')
+      setTimeout(() => { throw new Error('simulated world crash') }, 20)
+    },
+  },
+})
+`)
+  s = await serve(2, ['--plugins', plugDir])
+  await s.post('/realms', { by: 'check', id: 'crashy', name: 'Crashy' })
+  await s.get(`/realm/crashy/world/at?${CELL}`)
+  await s.post('/realm/crashy/world/ask', { by: 'check', rule: { id: 'trip', name: 'Trip', source: `on('said', (world, e) => { if (e.text === 'crash') world.boom() })` } })
+  await s.post('/realm/crashy/world/join', { by: 'witness', at: [700, 4009] })
+  await wait(300)
+  // Trigger the crash, then wait briefly for the worker to die and confirm recovery.
+  const [sayRes] = await Promise.all([
+    s.post('/realm/crashy/world/say', { by: 'witness', text: 'crash' }),
+  ])
+  // Wait for the crash flag file so we know the worker threw, then ask the realm again.
+  for (let i = 0; i < 40 && !existsSync(flagFile); i++) await wait(50)
+  await wait(150)
+  const recovered = await s.get(`/realm/crashy/world/at?${CELL}`)
+  check(existsSync(flagFile) && (sayRes.status === 200 || sayRes.status === 503) && recovered.status === 200 && recovered.body.material === 0, `dead world thread does not hang or stay stuck at 503: next request restarts fresh thread (say=${sayRes.status}, recovered=${recovered.status})`)
 } catch (e) { failures.push(`the check itself failed: ${e.stack ?? e}`) }
 await s.stop()
 rmSync(dir, { recursive: true, force: true })
