@@ -1362,3 +1362,45 @@ fn detector_catches_mutual_support_unjudged_gaps_and_ceiling_only_while_keeping_
         assert_eq!(bodies.asleep_unsupported(), 0, "a sleeper buried in solid world cells has solid ground beneath its underside and is held");
     }
 }
+
+/// Item 3 (#477): a flood arriving under a sleeping wood crate wakes it so it floats, while a dry sleeper outside
+/// the flood stays asleep.
+#[test]
+fn a_flood_wakes_a_sleeping_wood_crate_and_floats_it() {
+    let mut bodies = Bodies::new();
+    level(&mut bodies);
+    // Concrete basin around [X - 20 .. X + 24, Z - 10 .. Z + 10], walls 10 cells tall so water pools deeply.
+    let mut walls = Vec::new();
+    for y in ROAD..ROAD + 10 {
+        for z in Z - 10..Z + 10 {
+            walls.push(Run { x0: X - 22, x1: X - 20, y, z, kind: kind(CONCRETE, OWN) });
+            walls.push(Run { x0: X + 24, x1: X + 26, y, z, kind: kind(CONCRETE, OWN) });
+        }
+        for z in [Z - 12, Z - 11, Z + 10, Z + 11] {
+            walls.push(Run { x0: X - 22, x1: X + 26, y, z, kind: kind(CONCRETE, OWN) });
+        }
+    }
+    bodies.ground.push(Edit::Runs(walls), false, None);
+
+    let flooded = body(&mut bodies, [4, 4, 4], WOOD, [X + 8, ROAD, Z - 2]);
+    let dry = body(&mut bodies, [4, 4, 4], WOOD, [X + 60, ROAD, Z - 2]);
+    for id in [flooded, dry] {
+        of(&mut bodies, id).persist_sleep = true;
+    }
+    steps(&mut bodies, 360);
+    assert!(the(&bodies, flooded).asleep && the(&bodies, dry).asleep, "both wood crates sleep on the road");
+    let was_y = spot(&bodies, flooded)[1];
+
+    // Pour water at the far end of the basin so it flows over the floor and floods the sleeping wood crate.
+    assert!(bodies.water.pour_at(&mut bodies.ground, X - 12, ROAD + 1, Z, 6000.0, crate::water::FRESH));
+    for _ in 0..300 {
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+    }
+    let now_y = spot(&bodies, flooded)[1];
+    let depth = bodies.water.depth_at((X + 10) as f32, Z as f32);
+    assert!(depth > 3.0, "the flood reached the crate (depth {depth:.2})");
+    assert!(!the(&bodies, flooded).asleep && now_y > was_y + 0.8, "the flood woke the wood crate and floated it (asleep: {}, y {was_y:.2} -> {now_y:.2}, depth {depth:.2})", the(&bodies, flooded).asleep);
+    assert!(the(&bodies, dry).asleep, "the dry crate outside the basin stayed asleep");
+    assert_eq!(bodies.asleep_unsupported(), 0);
+}

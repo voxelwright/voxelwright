@@ -322,6 +322,77 @@ impl Bodies {
         self.query_buf = hits;
     }
 
+    /// Wakes sleepers (and sleeping ragdolls) whose boxes gain water this step (`Water::take_gained`, #477).
+    /// Bounded to sleepers returned by the broadphase inside `boxes` (at most `water::DIRTY_CAP` merged boxes),
+    /// checking that water actually reaches each sleeper's box so a merged dirty box does not wake dry sleepers.
+    pub(crate) fn wake_in_water(&mut self, boxes: &[crate::water::DirtyBox]) {
+        if boxes.is_empty() {
+            return;
+        }
+        let o = self.origin;
+        for r in self.ragdolls.iter_mut().filter(|r| r.asleep) {
+            let (rlo, rhi) = r.bounds();
+            let hit = boxes.iter().any(|d| {
+                let (lo, hi) = (o.corner([d.min[0] - 1, d.min[1] - 1, d.min[2] - 1]), o.corner([d.max[0] + 1, d.max[1] + 1, d.max[2] + 1]));
+                (0..3).all(|a| rlo[a] <= hi[a] && rhi[a] >= lo[a])
+            });
+            if hit {
+                r.stir();
+            }
+        }
+        if self.list.is_empty() || !self.list.iter().any(|b| b.asleep && !b.ghostly()) {
+            return;
+        }
+        if self.broadphase_stale || self.broadphase.len() != self.list.len() {
+            self.rebuild_broadphase();
+        }
+        let mut hits = std::mem::take(&mut self.query_buf);
+        for d in boxes {
+            let lo = o.corner([d.min[0] - 1, d.min[1] - 1, d.min[2] - 1]);
+            let hi = o.corner([d.max[0] + 1, d.max[1] + 1, d.max[2] + 1]);
+            self.broadphase.query_aabb(Aabb::new(lo, hi), &mut hits);
+            for &idx in &hits {
+                if !self.list.get(idx).is_some_and(|b| b.asleep && !b.ghostly()) {
+                    continue;
+                }
+                if self.water_reaches_body(idx, d) {
+                    self.lets_go(idx);
+                }
+            }
+        }
+        self.query_buf = hits;
+    }
+
+    /// Whether shallow water inside `d` actually reaches body `idx`'s box, striding the XZ overlap in `water::COL`
+    /// column steps (at most an 8×8 probe grid for giant bodies) so cost stays O(1) per candidate.
+    fn water_reaches_body(&self, idx: usize, d: &crate::water::DirtyBox) -> bool {
+        let r = self.list[idx].aabb();
+        let (lo, hi) = (self.origin.told(r.min), self.origin.told(r.max));
+        let x0 = (lo[0].floor() as i32).max(d.min[0]);
+        let x1 = (hi[0].ceil() as i32).min(d.max[0]);
+        let z0 = (lo[2].floor() as i32).max(d.min[2]);
+        let z1 = (hi[2].ceil() as i32).min(d.max[2]);
+        if x0 >= x1 || z0 >= z1 {
+            return false;
+        }
+        let step_x = ((x1 - x0) / 8).max(crate::water::COL).max(1);
+        let step_z = ((z1 - z0) / 8).max(crate::water::COL).max(1);
+        let mut z = z0;
+        while z < z1 {
+            let mut x = x0;
+            while x < x1 {
+                if let Some((floor, depth, _)) = self.water.shallow_near(x as f32 + 0.5, hi[1] + 2.0, z as f32 + 0.5) {
+                    if lo[1] < floor + depth && hi[1] >= floor - 1.0 {
+                        return true;
+                    }
+                }
+                x += step_x;
+            }
+            z += step_z;
+        }
+        false
+    }
+
     /// The ground of a box of columns (from `lo`, up to but not at `hi`) is known anew: a pack of the Bay came there
     /// (`bay_load`, with how far apart its samples are), or the solver is to make its cells there again
     /// (`world_regrow`, with none, which also has it forget what it kept of them). What sleeps over those columns

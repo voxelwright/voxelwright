@@ -213,11 +213,13 @@ pub struct WaterLayer {
     soaks: f32,
     /// What it gave and took this step, cells of depth.
     stirred: f32,
+    /// Net depth gained from flow/pouring this tick, cells of depth (for waking sleepers, #477).
+    gained: f32,
     listed: bool,
 }
 
 impl WaterLayer {
-    const DRY: WaterLayer = WaterLayer { bottom: 0.0, height: 0.0, ceiling: f32::INFINITY, fluid: FRESH, displacement: 0.0, flow: [0.0; 4], link: [0; 4], clear: f32::INFINITY, under: 0.0, soaks: SOAKS, stirred: 0.0, listed: false };
+    const DRY: WaterLayer = WaterLayer { bottom: 0.0, height: 0.0, ceiling: f32::INFINITY, fluid: FRESH, displacement: 0.0, flow: [0.0; 4], link: [0; 4], clear: f32::INFINITY, under: 0.0, soaks: SOAKS, stirred: 0.0, gained: 0.0, listed: false };
 
     /// Where its top is seen: never through its ceiling.
     #[inline]
@@ -321,6 +323,9 @@ pub struct Water {
     /// Where water changed since `clear_dirty`, and a count that moves whenever any did.
     dirty: Vec<DirtyBox>,
     last_dirty: usize,
+    /// Where water arrived or rose since the last `take_gained` call (for waking sleepers, #477).
+    gained: Vec<DirtyBox>,
+    last_gained: usize,
     version: u32,
     /// The bricks of the distance field that hold a surface, as of `bricks_at` (sdf_bricks).
     bricks: Vec<[i32; 3]>,
@@ -863,50 +868,32 @@ impl Water {
     /// Notes that water changed in a box of the world.
     fn mark(&mut self, b: DirtyBox) {
         self.version = self.version.wrapping_add(1);
-        if self.dirty.get(self.last_dirty).is_some_and(|d| b.within(d)) {
-            return;
-        }
-        let Some(i) = self.dirty.iter().position(|d| b.near(d)) else {
-            self.dirty.push(b);
-            if self.dirty.len() > DIRTY_CAP {
-                // Too many to keep apart: the two whose joining adds least are one.
-                let (mut best, mut pair) = (f64::INFINITY, (0, 1));
-                for i in 0..self.dirty.len() {
-                    for j in i + 1..self.dirty.len() {
-                        let cost = self.dirty[i].joined(&self.dirty[j]).volume() - self.dirty[i].volume() - self.dirty[j].volume();
-                        if cost < best {
-                            (best, pair) = (cost, (i, j));
-                        }
-                    }
-                }
-                let other = self.dirty.swap_remove(pair.1);
-                self.dirty[pair.0] = self.dirty[pair.0].joined(&other);
-            }
-            self.last_dirty = self.dirty.len() - 1;
-            return;
-        };
-        if b.within(&self.dirty[i]) {
-            self.last_dirty = i;
-            return;
-        }
-        // Grown, it may reach others: they are one with it.
-        let mut all = self.dirty.swap_remove(i).joined(&b);
-        let mut k = 0;
-        while k < self.dirty.len() {
-            if all.near(&self.dirty[k]) {
-                all = all.joined(&self.dirty.swap_remove(k));
-                k = 0;
-            } else {
-                k += 1;
-            }
-        }
-        self.dirty.push(all);
-        self.last_dirty = self.dirty.len() - 1;
+        mark_box(&mut self.dirty, &mut self.last_dirty, b);
     }
 
     fn mark_layer(&mut self, c: usize, bottom: f32, top: f32) {
+        self.mark(self.layer_box(c, bottom, top));
+    }
+
+    fn mark_gained_layer(&mut self, c: usize, bottom: f32, top: f32) {
+        let b = self.layer_box(c, bottom, top);
+        mark_box(&mut self.gained, &mut self.last_gained, b);
+    }
+
+    #[inline]
+    fn layer_box(&self, c: usize, bottom: f32, top: f32) -> DirtyBox {
         let (x, z) = (self.low[0] + (c % N) as i32 * COL, self.low[1] + (c / N) as i32 * COL);
-        self.mark(DirtyBox { min: [x, bottom.floor() as i32, z], max: [x + COL, top.max(bottom).ceil() as i32 + 1, z + COL] });
+        DirtyBox { min: [x, bottom.floor() as i32, z], max: [x + COL, top.max(bottom).ceil() as i32 + 1, z + COL] }
+    }
+
+    /// Drains the merged boxes where water arrived or rose since the last call into a stack array (no allocation).
+    pub(crate) fn take_gained(&mut self) -> ([DirtyBox; DIRTY_CAP], usize) {
+        let mut out = [DirtyBox { min: [0; 3], max: [0; 3] }; DIRTY_CAP];
+        let n = self.gained.len().min(DIRTY_CAP);
+        out[..n].copy_from_slice(&self.gained[..n]);
+        self.gained.clear();
+        self.last_gained = 0;
+        (out, n)
     }
 
     /// Where water changed since `clear_dirty`: a few boxes round the pockets that moved, none while it lies still.
@@ -1031,12 +1018,15 @@ impl Water {
                 }
                 to.height += l.height;
                 to.displacement += l.displacement;
-                let (bottom, top) = (to.bottom.min(l.bottom), to.top().max(l.top()));
+                let (bottom, top, wet_now) = (to.bottom.min(l.bottom), to.top().max(l.top()), to.height > FILM);
                 if !to.listed {
                     to.listed = true;
                     self.wet.push((c as u32) << 2 | k as u32);
                 }
                 self.mark_layer(c, bottom, top);
+                if wet_now {
+                    self.mark_gained_layer(c, bottom, top);
+                }
             }
         }
         self.redo = redo;
@@ -1081,9 +1071,14 @@ impl Water {
         let deep = cells / (COL * COL) as f32;
         l.height += deep;
         l.stirred += deep;
+        l.gained += deep;
+        let (bottom, top, wet_now) = (l.bottom, l.top(), l.height > FILM);
         if !l.listed {
             l.listed = true;
             self.wet.push((c as u32) << 2 | k as u32);
+        }
+        if wet_now {
+            self.mark_gained_layer(c, bottom, top);
         }
     }
 
@@ -1200,6 +1195,7 @@ impl Water {
                 }
                 to.height += v;
                 to.stirred += v;
+                to.gained += v;
                 if !to.listed {
                     to.listed = true;
                     self.wet.push((j as u32) << 2 | link[d] as u32);
@@ -1210,6 +1206,7 @@ impl Water {
                 let l = &mut self.cols[s].layers[k];
                 l.height -= gone;
                 l.stirred += gone;
+                l.gained -= gone;
             }
         }
         // It soaks into what it lies on, as fast as that takes it, and a film of it is gone.
@@ -1231,7 +1228,8 @@ impl Water {
                 }
             }
             let stirred = std::mem::take(&mut l.stirred) > STIRRED;
-            let (bottom, top) = (l.bottom, l.top());
+            let gained = std::mem::take(&mut l.gained);
+            let (bottom, top, h_now) = (l.bottom, l.top(), l.height);
             let gone = l.height < FILM && l.flow.iter().all(|&f| f < 0.5);
             if gone {
                 soaked += l.height;
@@ -1242,6 +1240,9 @@ impl Water {
             }
             if stirred || gone {
                 self.mark_layer(c, bottom, top);
+            }
+            if !gone && h_now > FILM && (gained > STIRRED || (gained > 0.0 && h_now - gained <= FILM)) {
+                self.mark_gained_layer(c, bottom, top);
             }
         }
         self.wet.truncate(kept);
@@ -1492,8 +1493,55 @@ impl Bodies {
             let words = water.tell();
             self.record(FLOW, &words);
         }
+        let (gained, gained_n) = water.take_gained();
         self.water = water;
+        if gained_n > 0 {
+            self.wake_in_water(&gained[..gained_n]);
+        }
     }
+}
+
+/// Inserts `b` into a bounded list of merged dirty boxes (`DIRTY_CAP`).
+fn mark_box(boxes: &mut Vec<DirtyBox>, last: &mut usize, b: DirtyBox) {
+    if boxes.get(*last).is_some_and(|d| b.within(d)) {
+        return;
+    }
+    let Some(i) = boxes.iter().position(|d| b.near(d)) else {
+        boxes.push(b);
+        if boxes.len() > DIRTY_CAP {
+            // Too many to keep apart: the two whose joining adds least are one.
+            let (mut best, mut pair) = (f64::INFINITY, (0, 1));
+            for i in 0..boxes.len() {
+                for j in i + 1..boxes.len() {
+                    let cost = boxes[i].joined(&boxes[j]).volume() - boxes[i].volume() - boxes[j].volume();
+                    if cost < best {
+                        (best, pair) = (cost, (i, j));
+                    }
+                }
+            }
+            let other = boxes.swap_remove(pair.1);
+            boxes[pair.0] = boxes[pair.0].joined(&other);
+        }
+        *last = boxes.len() - 1;
+        return;
+    };
+    if b.within(&boxes[i]) {
+        *last = i;
+        return;
+    }
+    // Grown, it may reach others: they are one with it.
+    let mut all = boxes.swap_remove(i).joined(&b);
+    let mut k = 0;
+    while k < boxes.len() {
+        if all.near(&boxes[k]) {
+            all = all.joined(&boxes.swap_remove(k));
+            k = 0;
+        } else {
+            k += 1;
+        }
+    }
+    boxes.push(all);
+    *last = boxes.len() - 1;
 }
 
 #[cfg(test)]
