@@ -1,4 +1,4 @@
-// Two faults of the picture (#407), each read from what the GPU drew.
+// Three faults of the picture (#407), each read from what the GPU drew.
 //
 // fog    With the froxels fogging the picture (froxel-fog.ts, composited over the march and the far model's depth), the
 //        far model was fogged a second time by the march's bank (far.ts reads `g.fog.x`): the skyline past the
@@ -8,24 +8,43 @@
 // water  Flowing water writes no depth of the march's and no motion vector, so TAA reprojected it with the vector of
 //        whatever lay behind it. Where it is drawn, the velocity target must hold TAA's sentinel (2, 2): pixels with
 //        it are counted with the water drawn and with it left out.
+// rooms  Under voxel GI a sealed room kept a third of the outdoor ambient and the room light on top. The light itself
+//        (march.ts LIGHT) on the GPU with the page's globals: a face GI finds sealed must be dark and a metal one must
+//        mirror no sky, and faces GI finds open must stay lit. In frames: a sealed concrete ball's floor must be
+//        darker than a quarter of the open street, and the yard's glass office must stay lit.
 //
 // The far model is San Francisco's, so the fog part opens the SF page from a built site: `--dist DIR` (sf/build.mjs's
 // output), or one this builds (`sf/build.mjs --fast`, with `--staged DIR` passed on where the pin is not staged here).
 //
-//   node test/fog-water-rooms.mjs [--only fog,water] [--dist DIR | --staged DIR] [--out test/out/fog-water-rooms] [--tag new]
+//   node test/fog-water-rooms.mjs [--only fog,water,rooms] [--dist DIR | --staged DIR] [--out test/out/fog-water-rooms] [--tag new]
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { arg, here, realmShot, start, still } from './kit.mjs'
+import { arg, here, realmShot, shotBuffer, start, still } from './kit.mjs'
 import { lookFrom, strikeAt } from './rows.mjs'
 import { plain } from '../player/serve.mjs'
 
-const only = new Set(arg('only', 'fog,water').split(','))
+const only = new Set(arg('only', 'fog,water,rooms').split(','))
 const out = arg('out', join(here, 'test/out/fog-water-rooms'))
 const tag = arg('tag', 'new')
 mkdirSync(out, { recursive: true })
 const { city, page: open, check, failures, finish } = await start()
 
+/** Median luminance (0..1, of the tone-mapped sRGB picture) in a box of the canvas: [x0, y0, x1, y1] as shares of it.
+ * The median, so that a few loose pieces lying in the box (lit as bodies, not by the GI) do not move it. */
+const lumIn = async (page, box) => {
+  const png = (await shotBuffer(page)).toString('base64')
+  return page.evaluate(async ([png, box]) => {
+    const picture = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob())
+    const w = picture.width, h = picture.height, paper = new OffscreenCanvas(w, h).getContext('2d')
+    paper.drawImage(picture, 0, 0)
+    const x0 = Math.floor(box[0] * w), y0 = Math.floor(box[1] * h), x1 = Math.ceil(box[2] * w), y1 = Math.ceil(box[3] * h)
+    const d = paper.getImageData(x0, y0, x1 - x0, y1 - y0).data, lin = (v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4 }
+    const all = new Float32Array(d.length / 4)
+    for (let i = 0; i < d.length; i += 4) all[i / 4] = 0.2126 * lin(d[i]) + 0.7152 * lin(d[i + 1]) + 0.0722 * lin(d[i + 2])
+    return all.sort()[all.length >> 1]
+  }, [png, box])
+}
 /** Lets the page draw for a while, then stops it drawing, so that what the GPU holds is the last frame's. */
 const frames = async (page, ms = 600) => {
   await page.evaluate(() => { globalThis.engine.resting = false })
@@ -174,6 +193,93 @@ try {
     }
   }
 
+  if (only.has('rooms')) {
+    await page.evaluate(() => { const e = globalThis.engine; e.hour = 13; e.rain = 0; e.march.fog = 0; e.gi.enabled = true; e.resting = false })
+    await lookFrom(page, [70, 407], 1.6, [70, 440], 1)
+    await page.waitForTimeout(500)
+    await still(page, { sun: true })
+    // The light itself (march.ts LIGHT's shadePbrAo, as the far model and the bodies have it, in f32) on the GPU, with
+    // what the page's last frame told the shaders (its globals: the sun, the fill, the night): a face in a room that
+    // no sun reaches, lit by what GI found there, against the same face where GI is off.
+    const light = await page.evaluate(async () => {
+      const e = globalThis.engine, { device } = e.gpu, { GLOBALS, LIGHT } = await import('/page/march.ts')
+      const CASES = [
+        // [GI's irradiance (a: how much it is used; -1: the sky's fill), metallic, roughness]
+        [0, 0, 0, 0, 0, 0.9], [0, 0, 0, 1, 0, 0.9], [-1, -1, -1, 1, 0, 0.9],
+        [0, 0, 0, 0, 1, 0.25], [0, 0, 0, 1, 1, 0.25], [-1, -1, -1, 1, 1, 0.25],
+      ]
+      const code = `${GLOBALS}
+@group(0) @binding(0) var<uniform> g: Globals;
+@group(0) @binding(1) var<storage, read_write> out: array<vec4f, ${CASES.length}>;
+${LIGHT}
+const CASES = array<vec4f, ${CASES.length * 2}>(${CASES.map((c) => `vec4f(${c.slice(0, 4).map((v) => v.toFixed(3)).join(', ')}), vec4f(${c[4].toFixed(3)}, ${c[5].toFixed(3)}, 0.0, 0.0)`).join(', ')});
+@compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x;
+  let gi = CASES[i * 2u];
+  let m = CASES[i * 2u + 1u];
+  roomLit = 1.0; skyLit = 1.0;
+  giOverride = vec4f(select(gi.rgb, g.lightFill.rgb, gi.x < 0.0), gi.a);
+  let n = vec3f(0.0, 1.0, 0.0);
+  let rd = normalize(vec3f(0.3, -0.7, 0.4));
+  let c = shadePbrAo(vec3f(0.7), n, rd, g.sun, 0.0, 0.0, vec3f(0.8), 0.8, m.y, 0.0, m.x);
+  out[i] = vec4f(c, dot(c, vec3f(0.2126, 0.7152, 0.0722)));
+}`
+      const module = device.createShaderModule({ code })
+      const info = await module.getCompilationInfo()
+      const errors = info.messages.filter((m) => m.type === 'error').map((m) => `${m.lineNum}: ${m.message}`)
+      if (errors.length) return { errors }
+      const pipeline = device.createComputePipeline({ layout: 'auto', compute: { module, entryPoint: 'main' } })
+      const bytes = CASES.length * 16, buf = device.createBuffer({ size: bytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
+      const read = device.createBuffer({ size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+      const group = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: e.march.globals } }, { binding: 1, resource: { buffer: buf } }] })
+      const encoder = device.createCommandEncoder(), pass = encoder.beginComputePass()
+      pass.setPipeline(pipeline); pass.setBindGroup(0, group); pass.dispatchWorkgroups(CASES.length); pass.end()
+      encoder.copyBufferToBuffer(buf, 0, read, 0, bytes)
+      device.queue.submit([encoder.finish()])
+      await read.mapAsync(GPUMapMode.READ)
+      const v = new Float32Array(read.getMappedRange().slice(0))
+      read.unmap(); read.destroy(); buf.destroy()
+      return { lum: CASES.map((_, i) => v[i * 4 + 3]) }
+    })
+    if (light.errors) throw new Error(`the light did not compile: ${light.errors.join('; ')}`)
+    const [rough, roughSealed, roughOpen, metal, metalSealed, metalOpen] = light.lum
+    console.log(`  rooms (light): rough GI off ${rough.toFixed(4)}, GI sealed ${roughSealed.toFixed(4)}, GI open ${roughOpen.toFixed(4)}; metal GI off ${metal.toFixed(4)}, GI sealed ${metalSealed.toFixed(4)}, GI open ${metalOpen.toFixed(4)}`)
+    check(roughSealed < 0.1 * rough, `a rough face GI finds sealed is dark: ${roughSealed.toFixed(4)}, under a tenth of the same face with GI off (${rough.toFixed(4)})`)
+    check(metalSealed < 0.2 * metal, `a metal face GI finds sealed mirrors no sky: ${metalSealed.toFixed(4)}, under a fifth of the same face with GI off (${metal.toFixed(4)})`)
+    check(roughOpen > 0.5 * rough && metalOpen > 0.8 * metal, `faces GI finds open to the sky stay lit: rough ${roughOpen.toFixed(4)} and metal ${metalOpen.toFixed(4)} (over half and four fifths of GI off's)`)
+
+    // The frames: an open street, a sealed ball of white concrete on the yard (7 m across inside; concrete spans 9 m,
+    // kinds.rs `spans`, where plaster's dome fell in) and the works yard's office of glass (city.rs stamp_office).
+    const street = await lumIn(page, [0, 0.5, 1, 1])
+    await realmShot(page, join(out, `street-gi-${tag}.png`))
+    const ball = await page.evaluate(() => {
+      const e = globalThis.engine, x = 60, z = 470, y = e.ground(x, z) + 3, c = [x * 10, Math.round(y * 10), z * 10]
+      e.set(c, 45, 7 | (1 << 8))
+      e.set(c, 35, 0)
+      return { x, y, z }
+    })
+    await page.waitForFunction(() => !globalThis.engine.settling, null, { timeout: 30_000 }).catch(() => {})
+    await page.waitForFunction(() => globalThis.engine.dropping === 0, null, { timeout: 30_000 }).catch(() => {})
+    const room = async (pose, name) => {
+      await page.evaluate((p) => Object.assign(globalThis.engine.pose, p), pose)
+      await page.waitForTimeout(500)
+      await still(page, { sun: true })
+      await page.waitForTimeout(5000)
+      const looks = []
+      for (let k = 0; k < 3; k++) { if (k) await page.waitForTimeout(1500); looks.push(await lumIn(page, [0.25, 0.45, 0.75, 0.85])) }
+      await realmShot(page, join(out, `room-${name}-${tag}.png`))
+      return looks.sort((a, b) => a - b)[1]
+    }
+    const sealed = await room({ x: ball.x, y: ball.y - 1.6, z: ball.z - 2, yaw: Math.PI, pitch: -0.75 }, 'sealed')
+    const office = await page.evaluate(() => globalThis.engine.ground(100, 460) + 1.7)
+    const windowed = await room({ x: 97, y: office, z: 456, yaw: Math.PI * 0.75, pitch: -0.55 }, 'window')
+    const gi = await page.evaluate(() => globalThis.engine.gi.active)
+    console.log(`  rooms (frames): GI ${gi}; median luminance: the open street ${street.toFixed(4)}, the sealed ball's floor ${sealed.toFixed(4)}, the glass office's floor ${windowed.toFixed(4)}`)
+    check(gi && sealed < 0.25 * street, `in the frame, a sealed room's floor under GI is darker than a quarter of the open street (${sealed.toFixed(4)} against ${street.toFixed(4)})`)
+    // The office's walls are glass, which GI passes by day (gi-world.ts): its floor must stay lit. Before the floor
+    // changed it was 0.0953 against the street's 0.1177; under this change GI alone lights it to 0.0118.
+    check(gi && windowed > 0.4 * street, `in the frame, the glass office's floor under GI stays lit: ${windowed.toFixed(4)}, over two fifths of the open street's ${street.toFixed(4)}`)
+  }
 } catch (e) {
   failures.push(String(e?.stack ?? e))
 }
