@@ -78,6 +78,12 @@ impl Hold {
         self.ground || self.on[0] != 0
     }
 
+    /// For probes: whether the world holds it up, whether a body does, and whether it leans against one.
+    #[cfg(test)]
+    pub(crate) fn probe(&self) -> (bool, bool, bool) {
+        (self.ground, self.on[0] != 0, self.beside[0] != 0)
+    }
+
     /// Whether it lies on a body or leans against it: whether that body going takes anything from it.
     fn is_against(&self, id: u32) -> bool {
         id != 0 && (self.on.contains(&id) || self.beside.contains(&id))

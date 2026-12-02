@@ -156,6 +156,57 @@ fn probe_shift(o: Origin) -> Origin {
     o
 }
 
+/// Probe switches and logs for #420/#390/#350 (test builds only): `PROBE_420=inset,tie,aim,...` turns candidate
+/// contact changes on for a run without rebuilding, and a thread's `LOG` gathers what its steps did.
+#[cfg(test)]
+pub(crate) mod probe420 {
+    use std::cell::RefCell;
+    pub const INSET: u32 = 1; // #355's corner inset in `Body::new`
+    pub const TIE: u32 = 2; // #355's tie guard in `way_back`
+    pub const AIM: u32 = 4; // #355's `aim` before a blast's lumps
+    pub const NOWARM: u32 = 8; // no warm start for touches of the world
+    pub const SAMPLE: u32 = 16; // #390's experiment: a point is looked up 0.001 cells towards its body's middle
+    pub const NOEASE: u32 = 32;
+    pub const X1: u32 = 64;
+    pub const X2: u32 = 128;
+    pub const X3: u32 = 256;
+    pub const X4: u32 = 512;
+    pub fn on(flag: u32) -> bool {
+        static FLAGS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        *FLAGS.get_or_init(|| {
+            let v = std::env::var("PROBE_420").unwrap_or_default();
+            v.split(',').map(|w| match w.trim() { "inset" => INSET, "tie" => TIE, "aim" => AIM, "nowarm" => NOWARM, "x5" => NOEASE, "x6" => SAMPLE, "x1" => X1, "x2" => X2, "x3" => X3, "x4" => X4, "" => 0, other => panic!("PROBE_420: no switch {other}") }).fold(0, |a, b| a | b)
+        }) & flag != 0
+    }
+    /// `PROBE_ECHO=count`: every step tells of the bodies of that many cells, as it goes.
+    pub fn echo() -> Option<usize> {
+        static ECHO: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+        *ECHO.get_or_init(|| std::env::var("PROBE_ECHO").ok().and_then(|v| v.parse().ok()))
+    }
+    /// A body's touches in a step, by the way each pushes it: +x -x +y -y +z -z and any other way; of the world, and of bodies.
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct Faces { pub n: [u32; 7], pub deep: [f32; 7], pub pushed: [f32; 7], pub bodies: u32 }
+    impl Faces {
+        pub fn add(&mut self, n: [f32; 3], depth: f32, pushed: f32) {
+            let k = (0..3).find(|&a| n[a].abs() > 0.999).map(|a| a * 2 + (n[a] < 0.0) as usize).unwrap_or(6);
+            self.n[k] += 1;
+            self.deep[k] = self.deep[k].max(depth);
+            self.pushed[k] += pushed;
+        }
+        pub fn say(&self) -> String {
+            let names = ["+x", "-x", "+y", "-y", "+z", "-z", "other"];
+            let mut s: Vec<String> = (0..7).filter(|&k| self.n[k] > 0).map(|k| format!("{}={}@{:.2}/{:.0}", names[k], self.n[k], self.deep[k], self.pushed[k])).collect();
+            if self.bodies > 0 { s.push(format!("bodies={}", self.bodies)); }
+            if s.is_empty() { "none".into() } else { s.join(" ") }
+        }
+    }
+    #[derive(Clone, Debug, Default)]
+    pub struct Rest { pub id: u32, pub count: usize, pub stuff: u8, pub age: f32, pub born: [i32; 3], pub lo: [i32; 3], pub hi: [i32; 3], pub faces: Faces, pub hold: (bool, bool, bool), pub still: f32, pub dust: bool, pub square: bool, pub sat: Option<usize>, pub poured: bool, pub put: usize, pub put_in: usize, pub tilt: f32, pub t: f64, pub brittle: f32 }
+    #[derive(Default)]
+    pub struct Log { pub on: bool, pub faces: std::collections::HashMap<u32, Faces>, pub rests: Vec<Rest>, pub region: Option<([i32; 3], [i32; 3])>, pub trace: Vec<u32>, pub lines: Vec<String>, pub births: Vec<String>, pub t: f64, pub deep_eases: u32, pub lift: f32, pub owner: Vec<u16> }
+    thread_local! { pub static LOG: RefCell<Log> = RefCell::new(Log::default()); }
+}
+
 /// Whether this test run shifts its origins (`PROBE_SHIFT`). The few tests whose outcome still turns on where places
 /// are counted from return early under it, saying why; they run unshifted as before (#350).
 #[cfg(test)]
@@ -2816,6 +2867,10 @@ fn way_back(p: V, cell: [i32; 3], r: V, mut solid: impl FnMut([i32; 3]) -> bool)
         let first = if d > 0 { 1.0 - inside } else { inside };
         for k in 1..=3 {
             let far = first + (k - 1) as f32;
+            #[cfg(test)]
+            if probe420::on(probe420::TIE) && best.is_some_and(|(_, d)| d <= far + 1e-4) {
+                break;
+            }
             if best.is_some_and(|(_, d)| d <= far) {
                 break;
             }
@@ -3106,14 +3161,14 @@ impl Body {
                 let vz1 = vz0 + vx;
                 for x in 0..sx {
                     if b.cells[row + x] != 0 {
-                        corners[vy0 + vz0 + x] += 1;
-                        corners[vy0 + vz0 + x + 1] += 1;
-                        corners[vy0 + vz1 + x] += 1;
-                        corners[vy0 + vz1 + x + 1] += 1;
-                        corners[vy1 + vz0 + x] += 1;
-                        corners[vy1 + vz0 + x + 1] += 1;
-                        corners[vy1 + vz1 + x] += 1;
-                        corners[vy1 + vz1 + x + 1] += 1;
+                        corners[vy0 + vz0 + x] |= 1 << 0;
+                        corners[vy0 + vz0 + x + 1] |= 1 << 1;
+                        corners[vy0 + vz1 + x] |= 1 << 4;
+                        corners[vy0 + vz1 + x + 1] |= 1 << 5;
+                        corners[vy1 + vz0 + x] |= 1 << 2;
+                        corners[vy1 + vz0 + x + 1] |= 1 << 3;
+                        corners[vy1 + vz1 + x] |= 1 << 6;
+                        corners[vy1 + vz1 + x + 1] |= 1 << 7;
                     }
                 }
             }
@@ -3129,7 +3184,8 @@ impl Body {
                 let pyz2 = py2 + pz * pz;
                 let vr_off = vy_off + z * vx;
                 for x in 0..vx {
-                    let n = corners[vr_off + x];
+                    let mask: u8 = corners[vr_off + x];
+                    let n = mask.count_ones();
                     if n == 0 || n == 8 {
                         continue;
                     }
@@ -3138,7 +3194,33 @@ impl Body {
                     if r2 > max_r2 {
                         max_r2 = r2;
                     }
-                    let p = [px, py, pz];
+                    #[allow(unused_mut)]
+                    let mut p = [px, py, pz];
+                    #[cfg(test)]
+                    if probe420::on(probe420::INSET) {
+                        // #355's corner inset: each point 1e-3 into one of its own solid cells.
+                        let dx = (mask & 0b0101_0101).count_ones() as i32 - (mask & 0b1010_1010).count_ones() as i32;
+                        let dy = (mask & 0b0011_0011).count_ones() as i32 - (mask & 0b1100_1100).count_ones() as i32;
+                        let dz = (mask & 0b0000_1111).count_ones() as i32 - (mask & 0b1111_0000).count_ones() as i32;
+                        let (mut best_score, mut best_com, mut ix, mut iy, mut iz) = (i32::MIN, f32::NEG_INFINITY, 1i32, 1i32, 1i32);
+                        let to_com = [b.com[0] - x as f32, b.com[1] - y as f32, b.com[2] - z as f32];
+                        for oct in 0..8u8 {
+                            if (mask & (1 << oct)) == 0 {
+                                continue;
+                            }
+                            let sx_o = if oct & 1 == 0 { 1 } else { -1 };
+                            let sy_o = if oct & 2 == 0 { 1 } else { -1 };
+                            let sz_o = if oct & 4 == 0 { 1 } else { -1 };
+                            let score = sx_o * dx + sy_o * dy + sz_o * dz;
+                            let com_align = (sx_o as f32) * to_com[0] + (sy_o as f32) * to_com[1] + (sz_o as f32) * to_com[2];
+                            if score > best_score || (score == best_score && com_align > best_com) {
+                                best_score = score;
+                                best_com = com_align;
+                                (ix, iy, iz) = (sx_o, sy_o, sz_o);
+                            }
+                        }
+                        p = [px + ix as f32 * 1e-3, py + iy as f32 * 1e-3, pz + iz as f32 * 1e-3];
+                    }
                     if n == 1 { sharp.push(p) } else { flat.push(p) }
                 }
             }
@@ -5211,6 +5293,16 @@ impl Bodies {
             if let Some((at, radius)) = thrown {
                 self.throw(&mut body, at, radius);
             }
+            #[cfg(test)]
+            if body.count >= BREAKS {
+                probe420::LOG.with(|log| {
+                    let mut log = log.borrow_mut();
+                    if log.on {
+                        let line = format!("t={:.3} BORN id={} count={} stuff={} born={:?} size={:?} thrown={} points={} vel=[{:.1} {:.1} {:.1}] spin=[{:.2} {:.2} {:.2}]", log.t, body.id, body.count, body.stuff, body.born, body.size, thrown.is_some(), body.points.len(), body.vel[0], body.vel[1], body.vel[2], body.spin[0], body.spin[1], body.spin[2]);
+                        log.births.push(line);
+                    }
+                });
+            }
             self.born(&body);
             made_here.push(body.id);
             self.list.push(body);
@@ -6175,6 +6267,10 @@ impl Bodies {
         let small_cap = self.debris_small_limit();
         let mut made = 0;
         let mut debris = self.list.iter().filter(|b| b.live.is_none()).count();
+        #[cfg(test)]
+        if probe420::on(probe420::AIM) && !keys.is_empty() {
+            self.aim(at);
+        }
         for key in keys {
             let cells = &lumps[&key];
             // What is too small to be a body, or past the active body limit, becomes dust rather than flooding `heap()`.
@@ -7200,6 +7296,14 @@ impl Bodies {
                         };
                         (fallback, 1.0)
                     });
+                // Probe switches: X1, a point shut in (the fallback) is not eased; X2, nor is one whose way out is
+                // more than a cell long; X3, such a touch is dropped altogether.
+                #[cfg(test)]
+                let deep = if !rides && ((probe420::on(probe420::X1) && n.iter().all(|c| c.abs() < 0.999)) || (probe420::on(probe420::X2) && deep > 1.0)) { 0.05 } else { deep };
+                #[cfg(test)]
+                if !rides && probe420::on(probe420::X3) && (deep > 1.0 || n.iter().all(|c| c.abs() < 0.999)) {
+                    continue;
+                }
                 found.push((r, [0.0; 3], n, deep));
             }
             if !found.is_empty() {
@@ -7408,6 +7512,10 @@ impl Bodies {
             let local_ra = back(self.list[t.a].rot, t.ra);
             let key = crate::solver::ManifoldKey::new(id_a, id_b, contact_feature_key(local_ra, t.n));
             manifold_keys.push(Some(key));
+            #[cfg(test)]
+            if probe420::on(probe420::NOWARM) && t.b == NONE {
+                continue;
+            }
             if has_cache && t.closing > -40.0 {
                 if let Some(cached) = self.manifold_cache.warm(key, self.solver_step) {
                     let s = crate::solver::DEFAULT_WARM_START_SCALE;
@@ -7500,6 +7608,47 @@ impl Bodies {
                 self.list[t.b].touched += 1;
             }
         }
+        #[cfg(test)]
+        if let Some(count) = probe420::echo() {
+            if self.solver_step == 1 { eprintln!("NEW origin={:?}", self.origin); }
+            for b in self.list.iter().filter(|b| b.count == count) {
+                let mut f = probe420::Faces::default();
+                let mut pairs = String::new();
+                for t in &self.touches {
+                    if t.b == NONE && self.list[t.a].id == b.id { f.add(t.n, t.depth, t.pushed); }
+                    if t.b != NONE && (self.list[t.a].id == b.id || self.list[t.b].id == b.id) { pairs += &format!(" pair(n=[{:.3} {:.3} {:.3}] d={:.4} p={:.0})", t.n[0], t.n[1], t.n[2], t.depth, t.pushed); }
+                }
+                let p = self.origin.world(b.pos);
+                eprintln!("s={} id={} p=[{:.5} {:.5} {:.5}] vel=[{:.4} {:.4} {:.4}] spin=[{:.4} {:.4} {:.4}] | {}{}", self.solver_step, b.id, p[0], p[1], p[2], b.vel[0], b.vel[1], b.vel[2], b.spin[0], b.spin[1], b.spin[2], f.say(), pairs);
+            }
+        }
+        #[cfg(test)]
+        probe420::LOG.with(|log| {
+            let mut log = log.borrow_mut();
+            if !log.on {
+                return;
+            }
+            log.t += h as f64;
+            log.faces.clear();
+            for t in &self.touches {
+                if t.b == NONE {
+                    log.faces.entry(self.list[t.a].id).or_default().add(t.n, t.depth, t.pushed);
+                } else {
+                    log.faces.entry(self.list[t.a].id).or_default().bodies += 1;
+                    log.faces.entry(self.list[t.b].id).or_default().bodies += 1;
+                }
+            }
+            if !log.trace.is_empty() {
+                let now = log.t;
+                let trace = log.trace.clone();
+                for b in self.list.iter().filter(|b| trace.contains(&(b.count as u32))) {
+                    let f = log.faces.get(&b.id).copied().unwrap_or_default();
+                    let p = self.origin.world(b.pos);
+                    let line = format!("t={now:.3} id={} y={:.3} x={:.3} z={:.3} vel=[{:.2} {:.2} {:.2}] spin=[{:.3} {:.3} {:.3}] rot=[{:.4} {:.4} {:.4} {:.4}] still={:.2} apart={:.2} hold={:?} | {}", b.id, p[1], p[0], p[2], b.vel[0], b.vel[1], b.vel[2], b.spin[0], b.spin[1], b.spin[2], b.rot[0], b.rot[1], b.rot[2], b.rot[3], b.still, b.apart, b.hold.probe(), f.say());
+                    log.lines.push(line);
+                }
+            }
+        });
         // Persist solved contact impulses into `solver::ManifoldCache` and evict stale contacts.
         for (t_idx, key_opt) in manifold_keys.into_iter().enumerate() {
             if let Some(key) = key_opt {
@@ -7584,6 +7733,13 @@ impl Bodies {
                 }
                 if ease <= 0.0 {
                     continue;
+                }
+                #[cfg(test)]
+                if b == NONE && self.list[a].count >= BREAKS && self.list[a].live.is_none() {
+                    let deepest = self.touches[from..to].iter().zip(&of).filter(|(_, f)| **f == k as u8).map(|(t, _)| t.depth).fold(0.0, f32::max);
+                    if deepest >= 0.95 {
+                        probe420::LOG.with(|log| { let mut log = log.borrow_mut(); log.deep_eases += 1; log.lift += n[1] * ease; });
+                    }
                 }
                 if b == NONE {
                     self.list[a].pos = add(self.list[a].pos, scale(n, ease));
@@ -7862,6 +8018,18 @@ impl Bodies {
         if !body.passing { self.keep_burning_at_rest(&body); }
         self.detach_removed_body(body.id);
         // What passes leaves nothing where it stops but a little dust.
+        #[cfg(test)]
+        if body.passing && body.count >= BREAKS {
+            probe420::LOG.with(|log| {
+                let mut log = log.borrow_mut();
+                if log.on {
+                    let faces = log.faces.get(&body.id).copied().unwrap_or_default();
+                    let at = self.origin.cell(body.pos);
+                    let now = log.t;
+                    log.rests.push(probe420::Rest { id: body.id, count: body.count, stuff: body.stuff, age: body.age, born: body.born, lo: at, hi: at, faces, hold: body.hold.probe(), still: body.still, dust: true, t: now, ..Default::default() });
+                }
+            });
+        }
         if body.passing {
             let words = self.origin.placed(&body);
             let at = self.origin.words(body.pos);
@@ -7869,6 +8037,8 @@ impl Bodies {
             self.record(GONE, &words);
             return;
         }
+        #[cfg(test)]
+        let tilt = 2.0 * body.rot[3].abs().min(1.0).acos();
         let (rot, square) = squared(body.rot);
         body.rot = rot;
         if square {
@@ -7890,9 +8060,27 @@ impl Bodies {
         // (as cells of the world, from here on)
         let (lo, hi) = (self.origin.out(lo.map(|v| (v + 0.01).floor() as i32)), self.origin.out(hi.map(|v| (v - 0.01).ceil() as i32)));
         // A big piece of masonry that has stopped is no one stiff thing: see `sitting`.
-        let stays = if body.broken == 0 && body.count >= BREAKS && brittle(body.stuff) { Some(self.sitting(&body, lo, hi)) } else { None };
+        #[cfg(test)]
+        let brittle_share = if body.count >= BREAKS { body.cells.iter().filter(|&&k| k != 0 && brittle(material(k))).count() as f32 / body.count as f32 } else { 0.0 };
+        // Probe switches: X4, every big body is asked what of it sits; X5, one a third or more masonry; X6, one a tenth or more.
+        #[cfg(test)]
+        let all_sit = probe420::on(probe420::X4) || (probe420::on(probe420::NOEASE) && brittle_share >= 1.0 / 3.0) || (probe420::on(probe420::SAMPLE) && brittle_share >= 0.1);
+        #[cfg(not(test))]
+        let all_sit = false;
+        let stays = if body.broken == 0 && body.count >= BREAKS && (brittle(body.stuff) || all_sit) { Some(self.sitting(&body, lo, hi)) } else { None };
         let across = (hi[0] - lo[0]) as usize;
         let deep = (hi[2] - lo[2]) as usize;
+        #[cfg(test)]
+        let mut probe_rest = probe420::LOG.with(|log| {
+            let log = log.borrow();
+            (log.on && body.count >= BREAKS).then(|| probe420::Rest { id: body.id, count: body.count, stuff: body.stuff, age: body.age, born: body.born, lo, hi, faces: log.faces.get(&body.id).copied().unwrap_or_default(), hold: body.hold.probe(), still: body.still, dust: false, square, sat: stays.as_ref().map(|s| s.iter().filter(|&&k| k).count()), poured: !square && pours(body.stuff), put: 0, put_in: 0, tilt, t: log.t, brittle: brittle_share })
+        });
+        #[cfg(test)]
+        if !square && pours(body.stuff) {
+            if let Some(r) = probe_rest.take() {
+                probe420::LOG.with(|log| log.borrow_mut().rests.push(r));
+            }
+        }
         if !square && pours(body.stuff) {
             self.pour(&body, lo, hi, stays.as_deref());
             self.fire_laid(None);
@@ -7932,6 +8120,26 @@ impl Bodies {
         // one beside it was otherwise a drum lying in the street, and the row of them stopped there.
         // Only what a blast threw: a drum that rolls over when it is set down does not.
         let lit: Vec<[i32; 3]> = runs.iter().filter(|r| body.thrown && charged(r.kind)).take(1).map(|r| [r.x0, r.y, r.z]).collect();
+        #[cfg(test)]
+        if let Some(mut r) = probe_rest.take() {
+            probe420::LOG.with(|log| {
+                let mut log = log.borrow_mut();
+                r.put = runs.iter().map(|r| (r.x1 - r.x0) as usize).sum();
+                if let Some((lo, hi)) = log.region {
+                    r.put_in = runs.iter().filter(|r| r.y >= lo[1] && r.y < hi[1] && r.z >= lo[2] && r.z < hi[2]).map(|r| (r.x1.min(hi[0]) - r.x0.max(lo[0])).max(0) as usize).sum();
+                    // Who put each cell of the region there last, of the big bodies' rests (one more than its place in `rests`).
+                    let size = [(hi[0] - lo[0]) as usize, (hi[1] - lo[1]) as usize, (hi[2] - lo[2]) as usize];
+                    if log.owner.is_empty() { log.owner = vec![0; size[0] * size[1] * size[2]]; }
+                    let me = log.rests.len() as u16 + 1;
+                    for r in runs.iter().filter(|r| r.y >= lo[1] && r.y < hi[1] && r.z >= lo[2] && r.z < hi[2]) {
+                        for x in r.x0.max(lo[0])..r.x1.min(hi[0]) {
+                            log.owner[(x - lo[0]) as usize + size[0] * ((r.z - lo[2]) as usize + size[2] * (r.y - lo[1]) as usize)] = me;
+                        }
+                    }
+                }
+                log.rests.push(r);
+            });
+        }
         self.fire_laid(Some(&runs));
         self.change(runs);
         self.go_up(&lit);
@@ -10683,6 +10891,104 @@ mod tests {
         assert!(mean < 0.4, "on average {:.1}% of the charged house still stands: {line}", 100.0 * mean);
     }
 
+    /// Probe for #420 (not a check): the charged house from 12 origins at four call lengths, and for each run what
+    /// stands, how much of that was put back by big bodies coming to rest in the lot, and each such rest.
+    /// `PROBE_420=...` switches candidate changes on; `PROBE_RUNS=k` runs only case `k`; `PROBE_TRACE=id,..` traces bodies.
+    #[test]
+    #[ignore = "a probe for #420, run by hand"]
+    fn probe_420_house() {
+        use crate::city::{BLOCK_X, BLOCK_Z, Block, block as what};
+        let (bx, bz) = (-12..12).flat_map(|bz| (-12..12).map(move |bx| (bx, bz))).find(|&(bx, bz)| what(bx, bz) == Block::Homes && city::ground(bx * BLOCK_X + 500, bz * BLOCK_Z + 150) > 80).unwrap();
+        let (x, z) = (bx * BLOCK_X + 140 + 76 * 4 + 38, bz * BLOCK_Z + 150);
+        let ground = city::ground(x, z);
+        let trace: Vec<u32> = std::env::var("PROBE_TRACE").ok().map(|v| v.split(',').filter_map(|w| w.trim().parse().ok()).collect()).unwrap_or_default();
+        let trace = &trace;
+        let run = move |(dx, dz): (i32, i32), dt: f32| -> (f64, usize, Vec<probe420::Rest>, Vec<String>, (u32, f32)) {
+            let region = ([x - 38, ground + 35, z - 10], [x + 38, ground + 175, z + 210]);
+            probe420::LOG.with(|log| { let mut log = log.borrow_mut(); *log = Default::default(); log.on = true; log.region = Some(region); log.trace = trace.clone(); });
+            let mut bodies = Bodies::with_origin_shift(dx, dz);
+            let up = |bodies: &mut Bodies| {
+                let r = bodies.ground.region([x - 38, ground + 35, z - 10], [76, 140, 220]);
+                r.cells.iter().filter(|&&k| k != 0 && !support::is_ground(k)).count()
+            };
+            let before = up(&mut bodies);
+            for dz in [20, 70, 120, 170] {
+                for dx in [-38, 38] {
+                    bodies.blast([x + dx, ground + 15, z + dz], 32, None, false);
+                    for _ in 0..30 { bodies.out.clear(); bodies.advance(dt) }
+                }
+            }
+            let mut t = 0.0;
+            while bodies.busy() > 0 && t < 60.0 { bodies.out.clear(); bodies.advance(dt); t += dt }
+            let after = up(&mut bodies);
+            let (mut rests, mut lines) = probe420::LOG.with(|log| { let mut log = log.borrow_mut(); let mut l = std::mem::take(&mut log.births); l.extend(std::mem::take(&mut log.lines)); (std::mem::take(&mut log.rests), l) });
+            // What still stands of what each rest put in the lot (`put_in` from here on), and what no big body put there.
+            let owner = probe420::LOG.with(|log| std::mem::take(&mut log.borrow_mut().owner));
+            let r = bodies.ground.region(region.0, [76, 140, 220]);
+            for rest in &mut rests { rest.put_in = 0; }
+            let mut never = 0usize;
+            for y in 0..140 { for z in 0..220 { for x in 0..76 {
+                let k = r.cells[x + 76 * (z + 220 * y)];
+                if k != 0 && !support::is_ground(k) {
+                    match owner.get(x + 76 * (z + 220 * y)).copied().unwrap_or(0) { 0 => never += 1, o => rests[o as usize - 1].put_in += 1 }
+                }
+            } } }
+            lines.push(format!("never put back by a big body, and standing: {:.1}%", 100.0 * never as f64 / before as f64));
+
+            let eased = probe420::LOG.with(|log| { let log = log.borrow(); (log.deep_eases, log.lift) });
+            (after as f64 / before as f64, before, rests, lines, eased)
+        };
+        const ORIGINS: [(i32, i32); 12] = [(0, 0), (37, -23), (-300, 150), (11, 57), (150, -7), (-64, 90), (-5, -200), (233, 41), (-411, -97), (380, 260), (-150, 333), (90, -350)];
+        // (1/60 s and a hair under are the house test's own; the other two change how many steps a call takes more often)
+        let mut cases: Vec<((i32, i32), f32)> = ORIGINS.iter().flat_map(|&o| [(o, 1.0 / 60.0), (o, 1.0 / 60.0 - 1e-7), (o, 1.0 / 59.0), (o, 1.0 / 61.0)]).collect();
+        if let Some(k) = std::env::var("PROBE_RUNS").ok().and_then(|v| v.parse::<usize>().ok()) {
+            cases = vec![cases[k]];
+        }
+        let mut all = Vec::new();
+        for chunk in cases.chunks(12) {
+            let got: Vec<_> = std::thread::scope(|s| {
+                let handles: Vec<_> = chunk.iter().map(|&(o, dt)| s.spawn(move || run(o, dt))).collect();
+                handles.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            all.extend(got);
+        }
+        let verbose = std::env::var("PROBE_VERBOSE").is_ok();
+        let (mut whole_high, mut over) = (0, 0);
+        let mut back = 0.0;
+        let n_runs = all.len() as f64;
+        let (mut risen, mut risen_cells, mut eases, mut lifted) = (0, 0, 0, 0.0);
+        let (mut classes, mut high, mut highs, mut wood) = ([0.0f64; 3], [0.0f64; 3], 0, 0.0);
+        for (k, ((share, before, rests, lines, eased), (o, dt))) in all.iter().zip(&cases).enumerate() {
+            // Big bodies put down square, a cell or more above where they were born, 2000 cells or more of them in the lot.
+            let up: Vec<&probe420::Rest> = rests.iter().filter(|r| r.square && !r.dust && r.lo[1] > r.born[1] && r.put_in >= 2000).collect();
+            risen += up.len();
+            risen_cells += up.iter().map(|r| r.put_in).sum::<usize>();
+            eases += eased.0;
+            lifted += eased.1;
+            // What stands, by how it came to: put down square by a big body, put down askew by one, or never one's.
+            let of = |f: &dyn Fn(&probe420::Rest) -> bool| rests.iter().filter(|r| f(r)).map(|r| r.put_in).sum::<usize>() as f64 / *before as f64;
+            let by = [of(&|r| r.square), of(&|r| !r.square), share - of(&|_| true)];
+            for c in 0..3 { classes[c] += by[c]; }
+            if *share > 0.4 { for c in 0..3 { high[c] += by[c]; } highs += 1; }
+            wood += of(&|r| r.stuff == WOOD);
+            eprintln!("case {k}: square {:.1}% askew {:.1}% never a big body's {:.1}%; of wood {:.1}%", 100.0 * by[0], 100.0 * by[1], 100.0 * by[2], 100.0 * of(&|r| r.stuff == WOOD));
+            let put: usize = rests.iter().map(|r| r.put_in).sum();
+            let high: Vec<&probe420::Rest> = rests.iter().filter(|r| r.put_in >= 2000).collect();
+            whole_high += high.len();
+            over += (*share > 0.5) as usize;
+            back += put as f64 / *before as f64;
+            eprintln!("case {k} {o:?}@{dt}: stands {:.1}%, put back in the lot by big bodies {:.1}% ({} rests of big bodies, {} of them put 2000+ cells in the lot, {} of those risen); deep eases {} lifting {:.1} cells", 100.0 * share, 100.0 * put as f64 / *before as f64, rests.len(), high.len(), up.len(), eased.0, eased.1);
+            for r in rests.iter().filter(|r| verbose || r.put_in >= 2000) {
+                eprintln!("    stands={:.1}% t={:.2} id={} count={} stuff={} age={:.2} born.y={} rests y {}..{} (x {}..{}, z {}..{}) put={} in_lot={} square={} tilt={:.3} sat={:?} poured={} dust={} hold(ground,on,beside)={:?} still={:.2} touches: {} brittle={:.2}", 100.0 * r.put_in as f64 / *before as f64, r.t, r.id, r.count, r.stuff, r.age, r.born[1] - ground, r.lo[1] - ground, r.hi[1] - ground, r.lo[0] - x, r.hi[0] - x, r.lo[2] - z, r.hi[2] - z, r.put, r.put_in, r.square, r.tilt, r.sat, r.poured, r.dust, r.hold, r.still, r.faces.say(), r.brittle);
+            }
+            for l in lines.iter().filter(|l| verbose || !l.contains("BORN")) { eprintln!("    {l}"); }
+        }
+        let mean = all.iter().map(|a| a.0).sum::<f64>() / all.len() as f64;
+        let max = all.iter().map(|a| a.0).fold(0.0, f64::max);
+        eprintln!("what stands, mean of {} runs: put down square by a big body {:.1}%, askew {:.1}%, never a big body's {:.1}%; put down by bodies mostly wood {:.1}%. In the {highs} runs over 40%: square {:.1}%, askew {:.1}%, never {:.1}%", n_runs, 100.0 * classes[0] / n_runs, 100.0 * classes[1] / n_runs, 100.0 * classes[2] / n_runs, 100.0 * wood / n_runs, 100.0 * high[0] / (highs as f64).max(1.0), 100.0 * high[1] / (highs as f64).max(1.0), 100.0 * high[2] / (highs as f64).max(1.0));
+        eprintln!("PROBE_420={:?}: {} runs, mean {:.1}%, max {:.1}%, over 50%: {over}; put back by big bodies, mean {:.1}%; rests that put 2000+ cells in the lot: {whole_high}; of those square and risen a cell or more: {risen} ({risen_cells} cells); eases by touches a cell deep or more: {eases}, lifting {lifted:.0} cells", std::env::var("PROBE_420").unwrap_or_default(), all.len(), 100.0 * mean, 100.0 * max, 100.0 * back / all.len() as f64);
+    }
+
     /// #350's bar: newly released bodies adjacent to standing walls on both faces must not flip `floor(pos + r)` into
     /// either wall across shifted origins, and equidistant corner tie-breaks in `way_back` must not flip normals under
     /// a 1-ULP origin shift. It fails on main and on #355, which took out the corner inset and the tie guard that
@@ -10759,6 +11065,8 @@ mod tests {
         let base_y = ground + 30;
         // What a run leaves: the cells of the world round the walls, and where each body still about is.
         let run = |dx: i32, dz: i32| {
+            let dump = std::env::var("PROBE_SLAB").is_ok_and(|v| v == format!("{dx},{dz}"));
+            if dump { probe420::LOG.with(|log| { let mut log = log.borrow_mut(); *log = Default::default(); log.on = true; log.trace = vec![1056]; }); }
             let mut bodies = Bodies::with_origin_shift(dx, dz);
             let mut walls: Vec<Run> = Vec::new();
             for z_wall in [Z - 1, Z + 10] {
@@ -10788,6 +11096,7 @@ mod tests {
             }
             let mut left: Vec<(usize, [f64; 3])> = bodies.list.iter().map(|b| (b.count, bodies.place_of(b))).collect();
             left.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            if dump { probe420::LOG.with(|log| { let mut log = log.borrow_mut(); for l in &log.lines { eprintln!("{l}"); } for r in &log.rests { eprintln!("REST {r:?}"); } log.on = false; }); }
             (bodies.ground.region([X - 12, ground - 4, Z - 12], [36, 64, 36]).cells, left)
         };
         let (cells, left) = run(0, 0);
