@@ -226,12 +226,19 @@ fn neonLight(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32) -> vec3f 
 
 /**
  * A tree's crown by night (#450). A crown in a city is lit from under and from the side by the sky's glow and the
- * street's lamps, clump by clump.
+ * street's lamps, clump by clump: clumps of 30 cells counted from the world's corner (`g.fog.w`, `-g.sea`,
+ * `g.fogTint.a`), so they stay put across 64-cell anchor hops (#407). Shared by march and far.ts (both bind `g`).
  */
 export const LEAF_NIGHT = /* wgsl */ `
 fn leafNight(albedo: vec3f, n: vec3f, at: vec3f) -> vec3f {
-  let c = floor(at / 30.0);
-  let clump = fract(sin(dot(c, vec3f(12.9898, 78.233, 37.719))) * 43758.5453);
+  let corner = vec3i(vec3f(g.fog.w, -g.sea, g.fogTint.a));
+  let hi = vec3i(floor(vec3f(corner) / 21000.0));
+  let lo = vec3f(corner - hi * 21000);
+  let c = hi * 700 + vec3i(floor((lo + at) / 30.0));
+  var h = (u32(c.x) * 73856093u) ^ (u32(c.y) * 19349663u) ^ (u32(c.z) * 83492791u);
+  h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+  h = (h ^ (h >> 12u)) * 0x297a2d39u;
+  let clump = f32((h ^ (h >> 15u)) >> 8u) / 16777216.0;
   let glow = vec3f(0.62, 0.5, 0.46) * (0.35 + 0.3 * max(n.y, 0.0));
   let lamps = vec3f(1.0, 0.72, 0.4) * (0.2 + 0.5 * max(-n.y, 0.0) + 0.3 * (1.0 - abs(n.y))) * (0.25 + 1.1 * clump * clump);
   return albedo * (glow + lamps) * 0.95;
@@ -364,10 +371,11 @@ fn hash2i(c: vec2i) -> f32 {
   return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0;
 }
 fn noise2(p: vec2f) -> f32 {
-  let i = vec2i(floor(p));
+  let i0 = vec2i(floor(p)) & vec2i(2047);
+  let i1 = (i0 + vec2i(1)) & vec2i(2047);
   let f = fract(p);
   let u = f * f * (3.0 - 2.0 * f);
-  return mix(mix(hash2i(i), hash2i(i + vec2i(1, 0)), u.x), mix(hash2i(i + vec2i(0, 1)), hash2i(i + vec2i(1, 1)), u.x), u.y);
+  return mix(mix(hash2i(i0), hash2i(vec2i(i1.x, i0.y)), u.x), mix(hash2i(vec2i(i0.x, i1.y)), hash2i(i1), u.x), u.y);
 }
 `
 export const FOG = /* wgsl */ `
@@ -645,10 +653,11 @@ fn hash3i(c: vec3i, seed: u32) -> f32 {
   return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0;
 }
 fn soft(p: vec2f, seed: u32) -> f32 {
-  let i = vec2i(floor(p));
+  let i0 = vec2i(floor(p)) & vec2i(2047);
+  let i1 = (i0 + vec2i(1)) & vec2i(2047);
   let f = fract(p);
   let u = f * f * (3.0 - 2.0 * f);
-  return mix(mix(hash3i(vec3i(i.x, i.y, 0), seed), hash3i(vec3i(i.x + 1, i.y, 0), seed), u.x), mix(hash3i(vec3i(i.x, i.y + 1, 0), seed), hash3i(vec3i(i.x + 1, i.y + 1, 0), seed), u.x), u.y);
+  return mix(mix(hash3i(vec3i(i0.x, i0.y, 0), seed), hash3i(vec3i(i1.x, i0.y, 0), seed), u.x), mix(hash3i(vec3i(i0.x, i1.y, 0), seed), hash3i(vec3i(i1.x, i1.y, 0), seed), u.x), u.y);
 }
 fn paint(kind: u32, cell: vec3i, n: vec3f, fine: f32, q: vec3f, sharp: f32) -> vec3f {
   let stuff = kind & 15u;
@@ -1514,11 +1523,11 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
 
   // ── Persistent grow-only Visibility, Beam & Half-Res G-Buffer textures (0 reallocs across steer scale changes!) ──
   const traceParams = device.createBuffer({ label: 'march-trace-params', size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-  const shadeExtra = device.createBuffer({ label: 'march-shade-extra', size: 192, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const shadeExtra = device.createBuffer({ label: 'march-shade-extra', size: 368, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const traceParamsRaw = new ArrayBuffer(64)
   const traceParamsU32 = new Uint32Array(traceParamsRaw)
   const traceParamsF32 = new Float32Array(traceParamsRaw)
-  const shadeExtraBuf = new Float32Array(48)
+  const shadeExtraBuf = new Float32Array(92)
 
   let visAllocW = 0, visAllocH = 0
   let halfAllocW = 0, halfAllocH = 0
@@ -2511,6 +2520,31 @@ fn neonFace(idx: u32) -> vec3f {
       shadeExtraBuf[45] = halfH
       shadeExtraBuf[46] = useGi ? (extra?.giGain ?? 0.87) : 0
       shadeExtraBuf[47] = useRestir ? 1 : 0
+      // World-fixed pattern lattice phases at the march anchor, wrapped in f64 mod 2048 into [-1024, 1024) so
+      // noise2/soft (& 2047) stay seamless across 64-cell anchor hops with zero per-pixel anchor splitting (#407).
+      const ax = anchor[0], ay = anchor[1], az = anchor[2]
+      const wrap = (x: number) => { const m = ((x % 2048) + 2048) % 2048; return m >= 1024 ? m - 2048 : m }
+      const wrap1 = (x: number) => ((x % 1) + 1) % 1
+      shadeExtraBuf[48] = wrap(ax * 0.23); shadeExtraBuf[49] = wrap(az * 0.23)
+      shadeExtraBuf[50] = wrap(az * 0.29); shadeExtraBuf[51] = wrap(ax * 0.29)
+      shadeExtraBuf[52] = wrap(ax * 0.11 + time * 0.5); shadeExtraBuf[53] = wrap(az * 0.11 + time * 0.31)
+      shadeExtraBuf[54] = wrap(az * 0.13 - time * 0.43); shadeExtraBuf[55] = wrap(ax * 0.13 - time * 0.27)
+      shadeExtraBuf[56] = wrap(ax * 0.37 - time * 0.9); shadeExtraBuf[57] = wrap(az * 0.37)
+      shadeExtraBuf[58] = wrap(az * 0.41); shadeExtraBuf[59] = wrap(ax * 0.41 + time * 0.8)
+      shadeExtraBuf[60] = wrap(ax * 0.05 + time * 1.1); shadeExtraBuf[61] = wrap(az * 0.05 + time * 0.8)
+      shadeExtraBuf[62] = wrap(az * 0.21 - time * 0.7); shadeExtraBuf[63] = wrap(ax * 0.21 - time * 1.3)
+      shadeExtraBuf[64] = wrap1(ax / 7.5); shadeExtraBuf[65] = wrap1(ay / 14.0); shadeExtraBuf[66] = wrap1(az / 7.5); shadeExtraBuf[67] = 0
+      shadeExtraBuf[68] = wrap(ax * 0.065); shadeExtraBuf[69] = wrap(ay * 0.065); shadeExtraBuf[70] = wrap(az * 0.065); shadeExtraBuf[71] = 0
+      shadeExtraBuf[72] = wrap(ax * 0.034 + time * 0.21); shadeExtraBuf[73] = wrap(az * 0.034 + time * 0.13)
+      shadeExtraBuf[74] = wrap(ax * 0.047 + 7.3 - time * 0.17); shadeExtraBuf[75] = wrap(az * 0.047 + 1.9 - time * 0.24)
+      shadeExtraBuf[76] = wrap(ax * 0.09 + time * 0.5); shadeExtraBuf[77] = wrap(az * 0.09 + time * 0.3)
+      shadeExtraBuf[78] = wrap(az * 0.11 - time * 0.4); shadeExtraBuf[79] = wrap(ax * 0.11 - time * 0.27)
+      shadeExtraBuf[80] = wrap(ax * 0.13 + time * 0.4); shadeExtraBuf[81] = wrap(az * 0.13 + time * 0.23)
+      shadeExtraBuf[82] = wrap(ax * 0.19 + 3.1 - time * 0.31); shadeExtraBuf[83] = wrap(az * 0.19 + 8.7 - time * 0.37)
+      shadeExtraBuf[84] = wrap(ax * 0.023 + time * 0.05); shadeExtraBuf[85] = wrap(az * 0.023)
+      shadeExtraBuf[86] = wrap(ax * 0.045 + time * 0.11); shadeExtraBuf[87] = wrap(az * 0.045 + time * 0.07)
+      shadeExtraBuf[88] = wrap(ax * 0.006 + time * 0.05); shadeExtraBuf[89] = wrap(az * 0.006 + time * 0.035)
+      shadeExtraBuf[90] = 0; shadeExtraBuf[91] = 0
       device.queue.writeBuffer(shadeExtra, 0, shadeExtraBuf)
 
       lastGiRan = false
