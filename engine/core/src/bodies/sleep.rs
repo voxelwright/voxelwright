@@ -153,7 +153,7 @@ impl Hold {
     }
 
     /// Whether it lies on a body or leans against it: whether that body going takes anything from it.
-    fn is_against(&self, id: u32) -> bool {
+    pub(super) fn is_against(&self, id: u32) -> bool {
         id != 0 && (self.on.contains(&id) || self.beside.contains(&id))
     }
 
@@ -712,13 +712,14 @@ impl Bodies {
             }
         }
 
-        // Fallback: oldest eligible awake loose debris body.
+        // Fallback: oldest eligible awake loose debris body (`persist_sleep` props stay protected awake too).
         self.list
             .iter()
             .enumerate()
             .filter(|(_, b)| {
                 b.live.is_none()
                     && !b.asleep
+                    && !b.persist_sleep
                     && !spared.contains(&b.id)
                     && !cutting.contains(&b.id)
                     && !self.held(b.id)
@@ -2055,7 +2056,52 @@ fn body_depends_on(u: &Body, v: &Body) -> bool {
     if !u.asleep && ua.min[1] >= va.min[1] - 0.5 && ua.min[1] <= va.max[1] + 1.5 && u.pos[1] > v.pos[1] {
         return true;
     }
+    // A body touching `v` laterally or from above may lean against `v` even without `Hold::beside` (which `holds()`
+    // only records against non-loose bodies). Exclude bodies strictly beneath `v` (such as a floor pad or lower
+    // crate supporting `v`) and upright grounded living bodies (such as a parked car with debris on its hood or
+    // against its door) so lateral leaners on loose debris are protected or woken on retirement (#477).
+    if ua.max[1] > va.min[1] + 0.5 && ua.expand(0.45).intersects(&va) {
+        let upright_grounded_live =
+            u.live.is_some() && u.hold.ground && turn(u.rot, [0.0, 1.0, 0.0])[1] > 0.85;
+        if !upright_grounded_live && bodies_touch_near(u, v, 0.45) {
+            return true;
+        }
+    }
     false
+}
+
+/// Whether any of `a`'s sampled surface points lies within `slop` cells of a solid cell of `b`, using `a.pos - b.pos`
+/// so `Origin` shifts cancel before rotation.
+fn point_near_body(a: &Body, b: &Body, slop: f32) -> bool {
+    let rel = sub(a.pos, b.pos);
+    let (sx, sy, sz) = (b.size[0] as f32, b.size[1] as f32, b.size[2] as f32);
+    for &p in &a.points {
+        let q = add(back(b.rot, add(rel, turn(a.rot, p))), b.com);
+        if q[0] < -slop || q[0] > sx + slop || q[1] < -slop || q[1] > sy + slop || q[2] < -slop || q[2] > sz + slop {
+            continue;
+        }
+        let x0 = (q[0] - slop).floor() as i32;
+        let x1 = (q[0] + slop).floor() as i32;
+        let y0 = (q[1] - slop).floor() as i32;
+        let y1 = (q[1] + slop).floor() as i32;
+        let z0 = (q[2] - slop).floor() as i32;
+        let z1 = (q[2] + slop).floor() as i32;
+        for y in y0..=y1 {
+            for z in z0..=z1 {
+                for x in x0..=x1 {
+                    if b.solid([x, y, z]) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Whether bodies `a` and `b` are in (or within `slop` cells of) point-vs-cell contact in either direction.
+fn bodies_touch_near(a: &Body, b: &Body, slop: f32) -> bool {
+    point_near_body(a, b, slop) || point_near_body(b, a, slop)
 }
 
 /// World-space AABB of `b` placed at `(pos, rot)` in the solver's `Origin`-relative frame.

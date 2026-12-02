@@ -2386,3 +2386,225 @@ fn swept_ghost_move_handles_recentre_multi_hop_thin_sleeper_and_rotation() {
         assert_eq!(bodies.asleep_unsupported(), 0);
     }
 }
+
+/// PR #554 review fix 1 (#477): deferring `shatter()` past `Bodies::step()`'s breaking loop prevents phone-cap
+/// retirement (`self.list.remove(idx)`) from shifting unvisited bodies at `i..` left past `i` and skipping their
+/// breaking, `crumple()`, and `live.jolt` evaluation on that step.
+#[test]
+fn phone_cap_shatter_does_not_skip_breaking_or_car_jolt() {
+    // Part A: 46 sleeping bodies at indices 0..46 (persistent pad + 45 loose debris) plus two fast-falling
+    // 6x4x6 brick blocks at indices 46 and 47 hitting the road together: BOTH must shatter on the impact step.
+    {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        bodies.set_budget(Tier::Phone, 16, 48, 1_200);
+        let pad = body(&mut bodies, [46, 4, 28], STEEL, [low[0] - 20, ROAD, low[2] - 10]);
+        of(&mut bodies, pad).persist_sleep = true;
+        for row in 0..5 {
+            for col in 0..9 {
+                let _ = body(
+                    &mut bodies,
+                    [2, 2, 2],
+                    BRICK,
+                    [low[0] - 18 + col * 4, ROAD + 4, low[2] - 8 + row * 4],
+                );
+            }
+        }
+        steps(&mut bodies, 600);
+        assert_eq!(bodies.list.len(), 46);
+        assert!(bodies.list.iter().all(|b| b.asleep), "all 46 setup bodies sleep");
+
+        let b1 = body(&mut bodies, [6, 4, 6], BRICK, [low[0] + 60, ROAD + 1, low[2]]);
+        let b2 = body(&mut bodies, [6, 4, 6], BRICK, [low[0] + 80, ROAD + 1, low[2]]);
+        assert_eq!(bodies.list.len(), 48);
+        assert_eq!(bodies.list[46].id, b1);
+        assert_eq!(bodies.list[47].id, b2);
+        of(&mut bodies, b1).vel = [0.0, -350.0, 0.0];
+        of(&mut bodies, b2).vel = [0.0, -350.0, 0.0];
+
+        let mut b1_shattered = false;
+        for _ in 0..4 {
+            steps(&mut bodies, 1);
+            if !has(&bodies, b1) {
+                b1_shattered = true;
+                assert!(
+                    !has(&bodies, b2),
+                    "second fast-falling brick block at index 47 must shatter on the same step as index 46"
+                );
+                break;
+            }
+        }
+        assert!(b1_shattered, "first fast-falling brick block shattered on impact");
+        assert!(bodies.list.len() <= 48, "phone body cap honored");
+    }
+
+    // Part B: 46 sleeping bodies at indices 0..46 + fast-falling 6x4x6 brick block at index 46 + fast-falling
+    // living car at index 47 hitting the road on the same step: car must receive real jolt/damage, not be skipped.
+    {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        bodies.set_budget(Tier::Phone, 16, 48, 1_200);
+        let pad = body(&mut bodies, [46, 4, 28], STEEL, [low[0] - 20, ROAD, low[2] - 10]);
+        of(&mut bodies, pad).persist_sleep = true;
+        for row in 0..5 {
+            for col in 0..9 {
+                let _ = body(
+                    &mut bodies,
+                    [2, 2, 2],
+                    BRICK,
+                    [low[0] - 18 + col * 4, ROAD + 4, low[2] - 8 + row * 4],
+                );
+            }
+        }
+        steps(&mut bodies, 600);
+        assert_eq!(bodies.list.len(), 46);
+        assert!(bodies.list.iter().all(|b| b.asleep));
+
+        let b1 = body(&mut bodies, [6, 4, 6], BRICK, [low[0] + 60, ROAD + 1, low[2]]);
+        let car_id = car(&mut bodies, [low[0] + 100, ROAD + 1, low[2]]);
+        assert_eq!(bodies.list.len(), 48);
+        assert_eq!(bodies.list[46].id, b1);
+        assert_eq!(bodies.list[47].id, car_id);
+        of(&mut bodies, b1).vel = [0.0, -350.0, 0.0];
+        of(&mut bodies, car_id).vel = [0.0, -500.0, 0.0];
+
+        let mut b1_shattered = false;
+        for _ in 0..4 {
+            steps(&mut bodies, 1);
+            if !has(&bodies, b1) {
+                b1_shattered = true;
+                if has(&bodies, car_id) {
+                    let c = the(&bodies, car_id);
+                    let jolt = c.live.as_ref().unwrap().jolt;
+                    assert!(
+                        jolt > 100.0 && c.wear > 0.0,
+                        "car at index 47 must receive real jolt/wear on impact step, got jolt={jolt}, wear={}",
+                        c.wear
+                    );
+                }
+                break;
+            }
+        }
+        assert!(b1_shattered, "first fast-falling brick block shattered on impact");
+    }
+}
+
+/// PR #554 review fix 2 (#477): a tilted plank resting on a persistent pad and leaning laterally against a loose
+/// sleeping brick pillar (where `holds()` omits `Hold::beside` because the pillar is loose) must never be left
+/// asleep leaning on thin air when retirement runs, while the flat pad strictly beneath them stays asleep.
+#[test]
+fn phone_cap_retirement_handles_lateral_leaner_on_loose_pillar() {
+    let build_scene = |plank_persistent: bool| {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let pad = body(&mut bodies, [30, 4, 20], STEEL, [low[0], ROAD, low[2]]);
+        of(&mut bodies, pad).persist_sleep = true;
+        let pillar = body(&mut bodies, [6, 12, 6], BRICK, [low[0] + 6, ROAD + 4, low[2] + 7]);
+        let plank = body(&mut bodies, [2, 12, 4], WOOD, [low[0] + 15, ROAD + 4, low[2] + 8]);
+        // Tilt ~28.65 deg (0.5 rad) around +Z so the plank's top leans -X against the pillar's +X face while its
+        // bottom edge sits on `pad`.
+        let half = 0.25f32;
+        let rot = [0.0, 0.0, half.sin(), half.cos()];
+        let pos = bodies.origin.heard([(low[0] + 15) as f32 + 0.85, (ROAD + 4) as f32 + 5.75, (low[2] + 10) as f32]);
+        {
+            let p = of(&mut bodies, plank);
+            p.rot = rot;
+            p.pos = pos;
+            p.persist_sleep = plank_persistent;
+        }
+        steps(&mut bodies, 600);
+        assert!(
+            the(&bodies, pad).asleep && the(&bodies, pillar).asleep && the(&bodies, plank).asleep,
+            "pad, pillar, and tilted plank all sleep"
+        );
+        let plank_up = turn(the(&bodies, plank).rot, [0.0, 1.0, 0.0])[1];
+        assert!(plank_up < 0.94, "plank remains genuinely tilted leaning against pillar (up.y={plank_up:.3})");
+        assert!(
+            !the(&bodies, plank).hold.is_against(pillar),
+            "reproduces lateral-against-loose case where Hold::beside is empty"
+        );
+        (bodies, pad, pillar, plank)
+    };
+
+    // Part A: loose tilted plank leaning against loose pillar -> retiring the older pillar wakes the tilted plank
+    // so it topples onto the pad, while the flat pad underneath stays asleep.
+    {
+        let (mut bodies, pad, pillar, plank) = build_scene(false);
+        assert_eq!(bodies.retire_oldest_debris_for(&[], None), super::sleep::RetireOutcome::Asleep);
+        assert!(!has(&bodies, pillar), "older loose pillar is retired");
+        assert!(has(&bodies, plank), "tilted plank remains in world");
+        assert!(!the(&bodies, plank).asleep, "tilted plank leaning against retired pillar must wake immediately");
+        assert!(the(&bodies, pad).asleep, "flat persistent pad underneath stays asleep");
+        steps(&mut bodies, 480);
+        assert!(
+            !has(&bodies, plank) || turn(the(&bodies, plank).rot, [0.0, 1.0, 0.0])[1].abs() < 0.25,
+            "woken plank topples flat onto the pad instead of freezing in mid-air"
+        );
+        assert_eq!(bodies.asleep_unsupported(), 0);
+    }
+
+    // Part B: `persist_sleep = true` tilted plank leaning against loose pillar -> pillar laterally supports a
+    // protected persistent sleeper, so retirement must refuse to drop it (and prefer unrelated debris instead).
+    {
+        let (mut bodies, pad, pillar, plank) = build_scene(true);
+        assert_eq!(
+            bodies.retire_oldest_debris_for(&[], None),
+            super::sleep::RetireOutcome::None,
+            "pillar supporting a persistent lateral leaner must not be retired"
+        );
+        assert!(has(&bodies, pillar) && has(&bodies, plank) && has(&bodies, pad));
+        assert!(the(&bodies, pillar).asleep && the(&bodies, plank).asleep && the(&bodies, pad).asleep);
+        assert_eq!(bodies.asleep_unsupported(), 0);
+    }
+
+    // Part C: loose plank leaning against the side of a parked car retires cleanly while the parked car stays asleep.
+    {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let car_id = car(&mut bodies, low);
+        steps(&mut bodies, 300);
+        assert!(the(&bodies, car_id).asleep);
+        let car_box = the(&bodies, car_id).aabb();
+        let side_z = bodies.origin.cell([0.0, 0.0, car_box.max[2]])[2];
+        let plank = body(&mut bodies, [4, 10, 2], WOOD, [low[0] + 18, ROAD, side_z + 2]);
+        let half = 0.22f32;
+        let plank_pos = [
+            (car_box.min[0] + car_box.max[0]) * 0.5,
+            bodies.origin.heard([0.0, ROAD as f32 + 4.8, 0.0])[1],
+            car_box.max[2] + 2.8,
+        ];
+        {
+            let p = of(&mut bodies, plank);
+            p.rot = [-half.sin(), 0.0, 0.0, half.cos()];
+            p.pos = plank_pos;
+        }
+        steps(&mut bodies, 600);
+        assert!(the(&bodies, car_id).asleep && the(&bodies, plank).asleep, "car and side-leaning plank both sleep");
+        assert_eq!(bodies.retire_oldest_debris_for(&[], None), super::sleep::RetireOutcome::Asleep);
+        assert!(!has(&bodies, plank), "loose plank leaning against car side retires cleanly");
+        assert!(the(&bodies, car_id).asleep, "upright parked car stays asleep when side-leaning debris retires");
+        assert_eq!(bodies.asleep_unsupported(), 0);
+    }
+}
+
+/// PR #554 review fix 3 (#477): `persist_sleep` props are protected from cap retirement both asleep and awake
+/// (matching `Body::loose`, `retire_oldest_debris_for`, and `state.md`).
+#[test]
+fn phone_cap_retirement_never_retires_awake_persist_sleep_props() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    bodies.set_budget(Tier::Phone, 16, 48, 1_200);
+    let prop = body(&mut bodies, [4, 4, 4], WOOD, [low[0], ROAD + 20, low[2]]);
+    of(&mut bodies, prop).persist_sleep = true;
+    let loose = body(&mut bodies, [4, 4, 4], BRICK, [low[0] + 12, ROAD + 20, low[2]]);
+    assert!(!the(&bodies, prop).asleep && !the(&bodies, loose).asleep);
+
+    assert_eq!(bodies.retire_oldest_debris_for(&[], None), super::sleep::RetireOutcome::Awake);
+    assert!(!has(&bodies, loose) && has(&bodies, prop), "awake loose debris retires while awake persist_sleep prop survives");
+    assert_eq!(
+        bodies.retire_oldest_debris_for(&[], None),
+        super::sleep::RetireOutcome::None,
+        "awake persist_sleep prop must never be retired"
+    );
+    assert!(has(&bodies, prop));
+}

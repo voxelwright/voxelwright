@@ -7862,7 +7862,10 @@ impl Bodies {
         #[cfg(test)]
         mark(3);
         // What was knocked harder than it can take breaks where it is.
+        // Defer `shatter()` until after the pass so phone-cap retirement (`self.list.remove(idx)`) cannot shift
+        // unvisited bodies at `i..` left past `i` and skip their `crumple()`, `live.jolt`, or breaking (#477).
         let mut i = 0;
+        let mut shattered: Vec<Body> = Vec::new();
         while i < self.list.len() {
             let b = &mut self.list[i];
             // Living damage uses total delta-V: a chassis shares its blow across many contact points.
@@ -7887,10 +7890,13 @@ impl Bodies {
             if b.count >= WHOLE && !b.asleep && fails && !b.live.as_ref().is_some_and(|live| live.figure) {
                 let whole = self.take_out(i, false);
                 self.broke(whole.id, met);
-                self.shatter(whole);
+                shattered.push(whole);
             } else {
                 i += 1;
             }
+        }
+        for whole in shattered {
+            self.shatter(whole);
         }
         #[cfg(test)]
         mark(4);
