@@ -968,6 +968,16 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
         }
       }
 
+      // Expand blast/cleave shockwave ring outward (~300 cells/s) and decay over ~1 s on the world's clock.
+      if (shockStr > 0 && Number.isFinite(dt) && dt > 0) {
+        shockR += 300 * dt
+        shockStr *= Math.exp(-3.5 * dt)
+        if (shockStr < 0.002) {
+          shockStr = 0
+          shockR = 0
+        }
+      }
+
       // Gently cool glowing embers over time.
       if (scorchedTexels > 0 && dt > 0) {
         emberCoolAcc += dt * 42
