@@ -1098,13 +1098,19 @@ fn read(b: &[u8]) -> Option<Pack> {
     // keep their foliage (#425).
     for j in 0..p.tw {
         let block = |v: i32| (v >> BLOCK).clamp(0, p.bw - 1);
-        let (z0, z1) = (block(p.tz0 - p.gz0 + j * p.tstep), block(p.tz0 - p.gz0 + j * p.tstep + p.tstep - 1));
+        let (z0, z1) = (
+            block((p.tz0 - p.gz0).saturating_add(j.saturating_mul(p.tstep))),
+            block((p.tz0 - p.gz0).saturating_add(j.saturating_mul(p.tstep)).saturating_add(p.tstep - 1)),
+        );
         let row = (j * p.tw) as usize;
         let tx_off = p.tx0 - p.gx0;
         for i in 0..p.tw {
             let t = p.top[row + i as usize];
             if t != NONE {
-                let (x0, x1) = (block(tx_off + i * p.tstep), block(tx_off + i * p.tstep + p.tstep - 1));
+                let (x0, x1) = (
+                    block(tx_off.saturating_add(i.saturating_mul(p.tstep))),
+                    block(tx_off.saturating_add(i.saturating_mul(p.tstep)).saturating_add(p.tstep - 1)),
+                );
                 for bz in z0..=z1 {
                     for bx in x0..=x1 {
                         let k = (bz * p.bw + bx) as usize;
@@ -2474,34 +2480,40 @@ impl Pack {
     fn bush_edge(&self, x: i32, z: i32, size: i32, g: i32, mut top: i32) -> i32 {
         const RISE: i32 = 3; // cells of foliage a column can rise over its neighbour
         let reach = (top - g - 1) / RISE;
-        for dz in -reach..=reach {
-            let side = reach - dz.abs();
-            for dx in -side..=side {
-                let rise = RISE * (dx.abs() + dz.abs());
-                if rise == 0 || g + rise >= top {
-                    continue;
-                }
-                let (nx, nz) = (x + dx, z + dz);
-                let Some(k) = self.cell(nx, nz) else { continue };
-                let ground = self.ground_cells(nx, nz, self.ground_height(nx, nz));
-                let class = self.class[k];
-                let ceiling = if class & (CANOPY | BUILT) == CANOPY {
-                    let class = if matches!(class & 7, ROAD | PAVEMENT) {
-                        let sdf = if size <= 2 {
-                            KERBS.with_borrow(|kerbs| kerbs.signed_distance(nx as f32 + 0.5, nz as f32 + 0.5))
+        for d in 1..=reach {
+            let rise = RISE * d;
+            if g + rise >= top {
+                break;
+            }
+            for dz in -d..=d {
+                let side = d - dz.abs();
+                let mut check = |dx: i32| {
+                    let (nx, nz) = (x + dx, z + dz);
+                    let Some(k) = self.cell(nx, nz) else { return };
+                    let ground = self.ground_cells(nx, nz, self.ground_height(nx, nz));
+                    let class = self.class[k];
+                    let ceiling = if class & (CANOPY | BUILT) == CANOPY {
+                        let class = if matches!(class & 7, ROAD | PAVEMENT) {
+                            let sdf = if size <= 2 {
+                                KERBS.with_borrow(|kerbs| kerbs.signed_distance(nx as f32 + 0.5, nz as f32 + 0.5))
+                            } else {
+                                None
+                            };
+                            self.surface_with_kerbs(nx, nz, sdf).0
                         } else {
-                            None
+                            class
                         };
-                        self.surface_with_kerbs(nx, nz, sdf).0
+                        self.top(nx, nz).filter(|&t| self.supports_bush(nx, nz, class, t - ground))
+                            .map_or(ground, |t| t.min(self.top[k] as i32).max(ground))
                     } else {
-                        class
+                        ground
                     };
-                    self.top(nx, nz).filter(|&t| self.supports_bush(nx, nz, class, t - ground))
-                        .map_or(ground, |t| t.min(self.top[k] as i32).max(ground))
-                } else {
-                    ground
+                    top = top.min(ceiling.max(g) + rise);
                 };
-                top = top.min(ceiling + rise);
+                check(-side);
+                if side != 0 {
+                    check(side);
+                }
             }
         }
         top.max(g)
@@ -7858,8 +7870,8 @@ mod tests {
     }
 
     /// A bed's top at a column as drawn, in cells over the ground (100), 0 where nothing grows: the top of the crown both
-    /// callers build (`column_for_min_y` and `owned_column`, which must agree), checked against the leaves `kind_single`
-    /// draws, whose fringe may open the top three cells but never puts a leaf over it.
+    /// callers build (`column_for_min_y` and `owned_column`, which must agree), checked against the solid leaves
+    /// `kind_single` draws for grounded bushes.
     fn shape(x: i32, z: i32) -> i32 {
         let g = 100;
         let (a, b, tree) = PACKS.with_borrow(|packs| {
@@ -7879,7 +7891,7 @@ mod tests {
             return 0; // a tree's crown, which is no bed
         }
         let leaf = ((g + 1)..=(g + 60)).rev().find(|&y| material(kind_single(x, y, z)) == LEAVES).map_or(0, |y| y - g);
-        assert!(leaf <= a && leaf + 3 >= a, "drawn leaves reach {leaf} where the column's top is {a} at ({x}, {z})");
+        assert_eq!(leaf, a, "drawn leaves reach {leaf} where the column's top is {a} at ({x}, {z})");
         a
     }
 
