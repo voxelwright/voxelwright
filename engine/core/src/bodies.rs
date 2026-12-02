@@ -3947,6 +3947,9 @@ pub struct Bodies {
     pub crushes: u32,
     /// How old each body was when it came to rest, in tenths of a second: for measuring.
     pub rested: Vec<u32>,
+    /// Cells that came loose at rest and could not be bodies again (`sitting`), waiting to be laid as rubble
+    /// (`lay_spilt`): where each was, and its kind.
+    spilt: Vec<([i32; 3], Kind)>,
     /// Seconds since a landing last broke the world.
     since_crush: f32,
     /// What burns (fire.rs).
@@ -4125,6 +4128,7 @@ impl Bodies {
             paired: 0,
             crushes: 0,
             rested: Vec::new(),
+            spilt: Vec::new(),
             since_crush: 1.0,
             fire: crate::fire::Fire::default(),
             water: crate::water::Water::default(),
@@ -4370,6 +4374,7 @@ impl Bodies {
         // (A ghost put somewhere else is not counted: asked from outside, what it may have woken is woken first and
         // counted for itself, `busy_now` in sleep.rs.)
         self.list.iter().filter(|b| !b.asleep).count()
+            + self.spilt.len()
             + self.fire.dynamic.len()
             + self.beams.warm()
             + self.far.len()
@@ -6719,6 +6724,7 @@ impl Bodies {
                 self.take(pieces, dust, None, MOST);
             }
         }
+        self.lay_spilt(HEAPS * slices as usize);
         self.recentre();
         // Pin sectors touching or immediately under live bodies before `far()` or `step()` so small phone caps never
         // evict collision sectors mid-use (#255).
@@ -8033,11 +8039,17 @@ impl Bodies {
         }
         // (as cells of the world, from here on)
         let (lo, hi) = (self.origin.out(lo.map(|v| (v + 0.01).floor() as i32)), self.origin.out(hi.map(|v| (v - 0.01).ceil() as i32)));
-        // A big piece of masonry that has stopped is no one stiff thing: see `sitting`. Asked of one half or more
-        // masonry by its cells (`mostly_masonry`), not of one whose commonest stuff is masonry: a house comes loose in
-        // pieces of four storeys that are three fifths brick, plaster and roofing with wood the most of any one stuff,
-        // and those were put back whole, upright or leaning, with nothing under most of them (#420).
-        let stays = if body.broken == 0 && body.count >= BREAKS && mostly_masonry(&body) { Some(self.sitting(&body, lo, hi)) } else { None };
+        // Every big piece that has stopped is asked what holds it up, whatever it is made of (`sitting`): a house comes
+        // loose in pieces of four storeys, of masonry or of wood, and those were put back whole, upright or leaning,
+        // with nothing under most of them (#420). What it is made of decides only whether it is one stiff thing.
+        let stays = if body.broken == 0 && body.count >= BREAKS {
+            let (stays, spill) = self.sitting(&body, lo, hi, !mostly_masonry(&body));
+            // What of it does not sit and could not be a body again is rubble, laid over the next calls (`lay_spilt`).
+            self.spilt.extend(spill);
+            Some(stays)
+        } else {
+            None
+        };
         let across = (hi[0] - lo[0]) as usize;
         let deep = (hi[2] - lo[2]) as usize;
         if !square && pours(body.stuff) {
@@ -8094,6 +8106,8 @@ fn pours(material: u8) -> bool {
     brittle(material) || material == GLASS
 }
 
+/// How many cells waiting in `spilt` are laid as rubble in a 60 Hz slice: about 2 ms of `heap`.
+const HEAPS: usize = 2048;
 /// How far a cell of rubble comes down a heap's side before it stays where it is, in cells sideways.
 const SLIDES: usize = 24;
 /// The furthest a cell of rubble falls to what is under it.
@@ -8120,6 +8134,19 @@ impl Bodies {
             }
         }
         self.heap(&loose);
+    }
+
+    /// Lays up to `most` of the cells waiting in `spilt` as rubble, the lowest first: each comes down its own column
+    /// as `heap` has it. A stopped house can spill 45,000 cells with the list full, and `heap` takes about a
+    /// millisecond for 1,200, so they are laid `HEAPS` to a 60 Hz slice and not in the call that spilt them. Until
+    /// then they are nowhere, for a few calls, and `busy` counts them.
+    fn lay_spilt(&mut self, most: usize) {
+        if most == 0 || self.spilt.is_empty() {
+            return;
+        }
+        self.spilt.sort_by_key(|c| c.0[1]);
+        let now: Vec<([i32; 3], Kind)> = self.spilt.drain(..most.min(self.spilt.len())).collect();
+        self.heap(&now);
     }
 
     /// Loose cells, the lowest first, each where it was when it came loose, come down as rubble: see `pour`.
@@ -8483,12 +8510,10 @@ fn brittle(material: u8) -> bool {
 }
 
 /// Whether half or more of a body's cells are masonry (`brittle`), all its kinds of masonry counted together: what
-/// `rest` goes by for whether a big body that has stopped is asked what of it sits. What a body is made of
-/// (`Body::stuff`, `made_of`) is its commonest single stuff, which is what it breaks as when knocked and is not
-/// changed by this: of a wall of brick, plaster and roofing on a wood frame that is the wood, at two fifths of the
-/// cells. Over the charged-house test's scene (48 runs), the 158 such pieces that were put back whole and left 2,000
-/// cells or more standing were 38% to 70% masonry, 149 of them half or more; asked at half, no run left more than
-/// 16% of the house up, the same as asked at a third.
+/// `rest` goes by for whether a big body that has stopped is one stiff thing (`sitting`). Masonry is not: what of it
+/// has nothing under it comes down in chunks. Wood and steel are. What a body is made of (`Body::stuff`, `made_of`)
+/// is its commonest single stuff, which is what it breaks as when knocked and is not changed by this: of a wall of
+/// brick, plaster and roofing on a wood frame that is the wood, at two fifths of the cells.
 fn mostly_masonry(body: &Body) -> bool {
     brittle(body.stuff) || body.cells.iter().filter(|&&k| k != 0 && brittle(material(k))).count() * 2 >= body.count
 }
@@ -8499,7 +8524,16 @@ impl Bodies {
     /// so the body is taken as chunks a room's wall across. A chunk stays when half of its underside is on the
     /// world, or on a chunk that stays, with its middle over that. The rest are bodies again, each by itself, and
     /// come down.
-    fn sitting(&mut self, body: &Body, lo: [i32; 3], hi: [i32; 3]) -> Vec<bool> {
+    ///
+    /// A `stiff` body (wood, steel: `mostly_masonry` is not) is one thing: all of it stays when its middle is over
+    /// what the world holds of its underside, as a beam across two walls is and a floor standing on a wall under one
+    /// edge is not. "Over" is within two cells of the eight-sided bound round the held cells (along x, z and both
+    /// diagonals), so two held corners do not hold a whole floor. One that is not held so is taken as chunks like
+    /// masonry: there is no other way down for a stiff thing that has stopped where it leans or is wedged.
+    ///
+    /// Also what does not sit and could not be made a body (the list was full, or a chunk of under four cells): cells
+    /// for `rest` to have laid as rubble. They were dust, and gone (#420's review).
+    fn sitting(&mut self, body: &Body, lo: [i32; 3], hi: [i32; 3], stiff: bool) -> (Vec<bool>, Vec<([i32; 3], Kind)>) {
         let size = [(hi[0] - lo[0]) as usize, (hi[1] - lo[1]) as usize, (hi[2] - lo[2]) as usize];
         let at = |x: i32, y: i32, z: i32| (x - lo[0]) as usize + size[0] * ((z - lo[2]) as usize + size[2] * (y - lo[1]) as usize);
         // Which chunk each cell is of (one more than its place in `chunks`), and what it is made of.
@@ -8508,6 +8542,8 @@ impl Bodies {
         let mut of: Map<[i32; 3], u32> = Map::default();
         let mut chunks: Vec<Vec<[i32; 3]>> = Vec::new();
         let mut vor = VoronoiGrid::new(CHUNK);
+        // The bound round what the world holds of the underside: least and most of x, z, x + z and x - z.
+        let mut held = [i32::MAX, i32::MIN, i32::MAX, i32::MIN, i32::MAX, i32::MIN, i32::MAX, i32::MIN];
         for y in lo[1]..hi[1] {
             for z in lo[2]..hi[2] {
                 for x in lo[0]..hi[0] {
@@ -8526,7 +8562,20 @@ impl Bodies {
                     chunk_of[at(x, y, z)] = id;
                     kinds[at(x, y, z)] = body.cells[body.at(cell[0] as usize, cell[1] as usize, cell[2] as usize)];
                     chunks[id as usize - 1].push(c);
+                    if stiff && (y == lo[1] || chunk_of[at(x, y - 1, z)] == 0) && self.ground.solid(x, y - 1, z) {
+                        for (k, v) in [x, z, x + z, x - z].into_iter().enumerate() {
+                            held[2 * k] = held[2 * k].min(v);
+                            held[2 * k + 1] = held[2 * k + 1].max(v);
+                        }
+                    }
                 }
+            }
+        }
+        if stiff && held[0] <= held[1] {
+            let mid = self.origin.world(body.pos);
+            let (x, z) = (mid[0].floor() as i32, mid[2].floor() as i32);
+            if [x, z, x + z, x - z].into_iter().enumerate().all(|(k, v)| v >= held[2 * k] - 2 && v <= held[2 * k + 1] + 2) {
+                return (chunk_of.iter().map(|&k| k != 0).collect(), Vec::new());
             }
         }
         // Asked again while any more are found to sit, for a chunk can sit on a chunk.
@@ -8562,15 +8611,16 @@ impl Bodies {
                 break;
             }
         }
-        // What does not sit is a body again, where it is, and will not be asked this twice.
+        // What does not sit is a body again, where it is, and will not be asked this twice. With the list full it is
+        // rubble instead, and so is a chunk too small to be a body: none of it is lost.
         let body_cap = self.body_limit();
+        let mut spill: Vec<([i32; 3], Kind)> = Vec::new();
         for (k, cells) in chunks.iter().enumerate() {
-            if sits[k] || cells.len() < 4 {
+            if sits[k] {
                 continue;
             }
-            if self.list.len() >= body_cap {
-                let c = cells[0];
-                self.record(DUST, &[(c[0] as f32).to_bits(), (c[1] as f32).to_bits(), (c[2] as f32).to_bits(), kinds[at(c[0], c[1], c[2])] as u32, cells.len() as u32]);
+            if cells.len() < 4 || self.list.len() >= body_cap {
+                spill.extend(cells.iter().map(|&c| (c, kinds[at(c[0], c[1], c[2])])));
                 continue;
             }
             let (mut low, mut high) = ([i32::MAX; 3], [i32::MIN; 3]);
@@ -8594,7 +8644,7 @@ impl Bodies {
             self.list.push(chunk);
             self.broadphase_stale = true;
         }
-        chunk_of.iter().map(|&k| k != 0 && sits[k as usize - 1]).collect()
+        (chunk_of.iter().map(|&k| k != 0 && sits[k as usize - 1]).collect(), spill)
     }
 }
 
@@ -10784,34 +10834,45 @@ mod tests {
     ///
     /// The scene is chaotic: from one origin, a `dt` a ten-millionth of a second off moves how much stands as much as
     /// another origin does, so one run cannot tell a step that depends on the origin from chaos
-    /// (`a_shoved_slab_between_walls_goes_the_same_from_every_origin` does that). It runs from twelve origins, at
-    /// 1/60 s and a hair under, and is judged on what holds across them all: the house two doors off stands every
-    /// time, less than half of the charged one stands in any run and on average less than 15% of it, and more than
-    /// 40% of each house beside it stands.
+    /// (`a_shoved_slab_between_walls_goes_the_same_from_every_origin` does that). Each of two houses is run from
+    /// twelve origins, at 1/60 s and a hair under, and judged on what holds across them all: the house two doors off
+    /// stands every time, less than half of the charged one stands in any run, and more than 40% of each house
+    /// beside it. On average under 15% of the masonry house stands, and under 30% of the wood one.
     ///
-    /// What was left up was never wedged (#420). The house comes loose in a few pieces of 38,000 to 78,000 cells,
-    /// each 7% to 19% of the lot; they are about three fifths masonry with wood the commonest single stuff, so `rest`
-    /// did not ask `sitting` about them and put each back whole where it stopped. Over these 24 runs main
-    /// (`4d09b30e`) stood 25.2% on average and 51% at most, and over them at four `dt`s 28.2% and 51.1%; with `rest`
-    /// going by `mostly_masonry` it is 9.6% and 16%, and 9.8% and 15.8%. The charges are on the walls the house
-    /// shares with the ones either side, and a storey whose wall on that side is gone has lost what held it: over
-    /// the 24 runs those two stood 65.9% (59.1% at least) and 72.8% (54.2%) on main, and stand 54.3% (52.8%) and 51.7%
-    /// (48.5%) now. A floor over a room's air is held only where a chunk of it has a wall under half its underside
-    /// (`sitting`), so most of a hollow storey that has come loose comes down.
+    /// What was left up was never wedged (#420). A house comes loose in a few pieces of 10,000 to 78,000 cells, and
+    /// `rest` put each back whole where it stopped, upright or leaning, with nothing under most of it: it asked
+    /// `sitting` only of a piece whose commonest stuff is masonry, and then (`1025f6f6`) of one half or more masonry.
+    /// The first house is about three fifths masonry with wood its commonest stuff; the second (block -7, -12, lot
+    /// 6) is two thirds wood, and its pieces are 14% to 48% masonry. Standing, on average and at most over these 24
+    /// runs, rubble not counted:
+    ///
+    /// | | the masonry house | the wood house |
+    /// |---|---|---|
+    /// | asked of masonry by `stuff` (main, `4d09b30e`, rubble counted) | 25.2%, 51% | |
+    /// | asked of half or more masonry (`1025f6f6`) | 9.0%, 16% | 47.4%, 62% |
+    /// | asked of every big piece | 8.9%, 14% | 19.9%, 39% |
+    ///
+    /// The wood house stands more because wood is stiff: a piece of it whose middle is over what holds it is put
+    /// back whole (`sitting`). The charges are on the walls a house shares with the ones either side, and a storey
+    /// whose wall on that side is gone has lost what held it: those stand 54% (52.5% at least) and 52.6% (48.7%)
+    /// beside the masonry house, and 63% (58.1%) and 55% (50.3%) beside the wood one, over 48 runs each.
     #[test]
     fn a_house_with_its_walls_charged_comes_down_and_the_one_two_doors_off_stands() {
         use crate::city::{BLOCK_X, BLOCK_Z, Block, block as what};
         let (bx, bz) = (-12..12).flat_map(|bz| (-12..12).map(move |bx| (bx, bz))).find(|&(bx, bz)| what(bx, bz) == Block::Homes && city::ground(bx * BLOCK_X + 500, bz * BLOCK_Z + 150) > 80).unwrap();
-        let (x, z) = (bx * BLOCK_X + 140 + 76 * 4 + 38, bz * BLOCK_Z + 150);
-        let ground = city::ground(x, z);
-        // How much of what is built 3.5 m or more over the street still stands: in the charged lot, two lots along,
-        // and the lots either side.
+        // The houses, by block and lot: one about three fifths masonry, and one two thirds wood.
+        // (and what each may leave standing on average)
+        let houses = [("the masonry house", [bx, bz, 4], 0.15), ("the wood house", [-7, -12, 6], 0.3)];
+        // How much of what was built 3.5 m or more over the street still stands, rubble not counted: in the charged
+        // lot, two lots along, and the lots either side.
         const LOTS: [i32; 4] = [0, 2, -1, 1];
-        let run = |(dx, dz): (i32, i32), dt: f32| -> [f64; 4] {
+        let run = |[bx, bz, lot]: [i32; 3], (dx, dz): (i32, i32), dt: f32| -> [f64; 4] {
+            let (x, z) = (bx * BLOCK_X + 140 + 76 * lot + 38, bz * BLOCK_Z + 150);
+            let ground = city::ground(x, z);
             let mut bodies = Bodies::with_origin_shift(dx, dz);
             let up = |bodies: &mut Bodies, lot: i32| {
                 let r = bodies.ground.region([x - 38 + lot * 76, ground + 35, z - 10], [76, 140, 220]);
-                r.cells.iter().filter(|&&k| k != 0 && !support::is_ground(k)).count()
+                r.cells.iter().filter(|&&k| k != 0 && !support::is_ground(k) && !rubble(k)).count()
             };
             let before = LOTS.map(|lot| up(&mut bodies, lot));
             for dz in [20, 70, 120, 170] {
@@ -10824,45 +10885,48 @@ mod tests {
             while bodies.busy() > 0 && t < 60.0 { bodies.out.clear(); bodies.advance(dt); t += dt }
             assert_eq!(bodies.busy(), 0, "from origin ({dx}, {dz}) at {dt} s a call, bodies still move after a minute");
             let after = LOTS.map(|lot| up(&mut bodies, lot));
-            [0, 1, 2, 3].map(|i| after[i] as f64 / before[i] as f64)
+            [0, 1, 2, 3].map(|i| after[i] as f64 / before[i].max(1) as f64)
         };
         const ORIGINS: [(i32, i32); 12] = [(0, 0), (37, -23), (-300, 150), (11, 57), (150, -7), (-64, 90), (-5, -200), (233, 41), (-411, -97), (380, 260), (-150, 333), (90, -350)];
         let cases: Vec<((i32, i32), f32)> = ORIGINS.iter().flat_map(|&o| [(o, 1.0 / 60.0), (o, 1.0 / 60.0 - 1e-7)]).collect();
-        // Each run holds about 130 MB, so eight at a time.
-        let mut shares: Vec<[f64; 4]> = Vec::new();
-        for chunk in cases.chunks(8) {
-            let got: Vec<[f64; 4]> = std::thread::scope(|s| {
-                let handles: Vec<_> = chunk.iter().map(|&(o, dt)| s.spawn(move || run(o, dt))).collect();
-                handles.into_iter().map(|h| h.join().unwrap()).collect()
-            });
-            shares.extend(got);
+        for (name, house, most) in houses {
+            // Each run holds about 130 MB, so eight at a time.
+            let mut shares: Vec<[f64; 4]> = Vec::new();
+            for chunk in cases.chunks(8) {
+                let got: Vec<[f64; 4]> = std::thread::scope(|s| {
+                    let handles: Vec<_> = chunk.iter().map(|&(o, dt)| s.spawn(move || run(house, o, dt))).collect();
+                    handles.into_iter().map(|h| h.join().unwrap()).collect()
+                });
+                shares.extend(got);
+            }
+            let mean = shares.iter().map(|s| s[0]).sum::<f64>() / shares.len() as f64;
+            let line = shares.iter().zip(&cases).map(|(s, (o, dt))| format!("{o:?}@{dt}: {:.0}%", 100.0 * s[0])).collect::<Vec<_>>().join(", ");
+            eprintln!("{name} standing, of {} runs: mean {:.1}%; {line}", shares.len(), 100.0 * mean);
+            for i in [1, 2, 3] {
+                let of: Vec<f64> = shares.iter().map(|s| s[i]).collect();
+                eprintln!("the house {} {name} standing: mean {:.1}%, least {:.1}%, most {:.1}%", ["", "two doors after", "before", "after"][i], 100.0 * of.iter().sum::<f64>() / of.len() as f64, 100.0 * of.iter().cloned().fold(1.0, f64::min), 100.0 * of.iter().cloned().fold(0.0, f64::max));
+            }
+            for (s, (o, dt)) in shares.iter().zip(&cases) {
+                // The house two doors off: its front and back walls are held by the neighbours' walls, within three
+                // metres either side.
+                assert!(s[1] > 0.97, "from origin {o:?} at {dt} s a call, {:.1}% of the house two doors off {name} still stands", 100.0 * s[1]);
+                assert!(s[0] < 0.5, "from origin {o:?} at {dt} s a call, {:.1}% of {name} still stands: {line}", 100.0 * s[0]);
+                // The houses either side: the charges are on the walls they share, so each loses what stood on its one.
+                assert!(s[2] > 0.4 && s[3] > 0.4, "from origin {o:?} at {dt} s a call, {:.1}% and {:.1}% of the houses either side of {name} still stand", 100.0 * s[2], 100.0 * s[3]);
+            }
+            assert!(mean < most, "on average {:.1}% of {name} still stands: {line}", 100.0 * mean);
         }
-        let mean = shares.iter().map(|s| s[0]).sum::<f64>() / shares.len() as f64;
-        let line = shares.iter().zip(&cases).map(|(s, (o, dt))| format!("{o:?}@{dt}: {:.0}%", 100.0 * s[0])).collect::<Vec<_>>().join(", ");
-        eprintln!("charged house standing, of {} runs: mean {:.1}%; {line}", shares.len(), 100.0 * mean);
-        for i in [2, 3] {
-            let of: Vec<f64> = shares.iter().map(|s| s[i]).collect();
-            eprintln!("the house {} standing: mean {:.1}%, least {:.1}%, most {:.1}%", ["", "", "before it", "after it"][i], 100.0 * of.iter().sum::<f64>() / of.len() as f64, 100.0 * of.iter().cloned().fold(1.0, f64::min), 100.0 * of.iter().cloned().fold(0.0, f64::max));
-        }
-        for (s, (o, dt)) in shares.iter().zip(&cases) {
-            // The house two doors off: its front and back walls are held by the neighbours' walls, within three
-            // metres either side.
-            assert!(s[1] > 0.97, "from origin {o:?} at {dt} s a call, {:.1}% of the house two doors off still stands", 100.0 * s[1]);
-            assert!(s[0] < 0.5, "from origin {o:?} at {dt} s a call, {:.1}% of the charged house still stands: {line}", 100.0 * s[0]);
-            // The houses either side: the charges are on the walls they share, so each loses what stood on its one.
-            assert!(s[2] > 0.4 && s[3] > 0.4, "from origin {o:?} at {dt} s a call, {:.1}% and {:.1}% of the houses either side still stand", 100.0 * s[2], 100.0 * s[3]);
-        }
-        assert!(mean < 0.15, "on average {:.1}% of the charged house still stands: {line}", 100.0 * mean);
     }
 
-    /// A body of 1000 cells (`BREAKS` is 600) stopped in the air with nothing under it, its stuffs mixed through it by
-    /// their shares out of 50, and put through `rest`: what it is made of, how many bodies there are after, and how
-    /// many of its cells were put back where it stopped.
-    fn rests_in_the_air(mix: &[(u8, usize)]) -> (u8, usize, usize) {
-        let (ground, size) = (city::ground(X, Z), [20, 5, 10]);
+    /// A body of 1000 cells (`BREAKS` is 600), or of 4000, stopped in the air with nothing under it, its stuffs mixed
+    /// through it by their shares out of 50, and put through `rest`: what it is made of, how many bodies there are
+    /// after, how many cells were put back where it stopped, and the bodies.
+    fn rests_in_the_air(mix: &[(u8, usize)], max_bodies: usize, size: [usize; 3]) -> (u8, usize, usize, Bodies) {
+        let (ground, n) = (city::ground(X, Z), size[0] * size[1] * size[2]);
         let mut bodies = Bodies::new();
-        let cells: Vec<Kind> = (0..1000).map(|i| {
-            let at = i * 7919 % 1000 % 50;
+        bodies.max_bodies = max_bodies;
+        let cells: Vec<Kind> = (0..n).map(|i| {
+            let at = i * 7919 % n % 50;
             let mut upto = 0;
             kind(mix.iter().find(|&&(_, share)| { upto += share; at < upto }).unwrap().0, OWN)
         }).collect();
@@ -10870,32 +10934,72 @@ mod tests {
         let stuff = body.stuff;
         bodies.next = 2;
         bodies.rest(body);
-        let at = bodies.ground.region([X - 20, ground + 50, Z - 20], [60, 30, 50]);
-        (stuff, bodies.list.len(), at.cells.iter().filter(|&&k| k != 0).count())
+        let put = bodies.ground.region([X - 20, ground + 50, Z - 20], [60, 30, 50]).cells.iter().filter(|&&k| k != 0).count();
+        (stuff, bodies.list.len(), put, bodies)
     }
 
-    /// What `rest` goes by for a big body that has stopped: whether half or more of its cells are masonry, not
-    /// whether its commonest single stuff is (#420). A piece of a house, wood the most of any one stuff and two
-    /// thirds masonry, stopped with nothing under it: it is wood to break (`stuff`), and at rest the unheld chunks of
-    /// it fall again. Main put it back whole in the air.
+    /// Every big body that has stopped is asked what holds it up, whatever it is made of (#420): a piece of a house
+    /// that is two thirds masonry, one that is half wood, and one all of wood, each stopped with nothing under it.
+    /// None is put back in the air. Main put the first back whole, and `1025f6f6` the last. The wood comes down and
+    /// lies on the street.
     #[test]
-    fn a_stopped_piece_that_is_mostly_masonry_by_its_cells_is_asked_what_of_it_sits() {
-        let (stuff, loose, put) = rests_in_the_air(&[(WOOD, 17), (BRICK, 15), (ROOFING, 10), (PLASTER, 8)]);
-        assert_eq!(stuff, WOOD, "wood is the most of any one stuff in it");
-        assert!(loose > 0 && put < 500, "a piece two thirds masonry, stopped in the air: {loose} bodies fall again and {put} of its 1000 cells were put back");
-        // Half is enough.
-        let (stuff, loose, put) = rests_in_the_air(&[(WOOD, 25), (BRICK, 13), (PLASTER, 12)]);
-        assert!(stuff == WOOD && loose > 0 && put < 500, "a piece half masonry: made of {stuff}, {loose} bodies fall again and {put} of its 1000 cells were put back");
+    fn a_big_piece_stopped_with_nothing_under_it_comes_down_whatever_it_is_made_of() {
+        for mix in [&[(WOOD, 17), (BRICK, 15), (ROOFING, 10), (PLASTER, 8)][..], &[(WOOD, 26), (BRICK, 12), (PLASTER, 12)], &[(WOOD, 50)]] {
+            let (_, loose, put, mut bodies) = rests_in_the_air(mix, 320, [20, 5, 10]);
+            assert!(loose > 0 && put == 0, "a piece that is {mix:?} out of 50, stopped in the air: {loose} bodies fall again and {put} of its 1000 cells were put back there");
+            let ground = city::ground(X, Z);
+            let mut t = 0.0;
+            while bodies.busy() > 0 && t < 20.0 { bodies.out.clear(); bodies.advance(1.0 / 60.0); t += 1.0 / 60.0 }
+            assert_eq!(bodies.busy(), 0, "it has come to rest");
+            let high = bodies.ground.region([X - 20, ground + 30, Z - 20], [60, 50, 50]).cells.iter().filter(|&&k| k != 0).count();
+            let low = bodies.ground.region([X - 60, ground - 10, Z - 60], [140, 40, 130]).cells.iter().filter(|&&k| k != 0 && !support::is_ground(k)).count();
+            assert!(high == 0 && low > 800, "{mix:?}: {high} cells are left in the air and {low} of the 1000 lie on the street");
+        }
     }
 
-    /// The other side of that: a big body that is wood by more than half of its cells is one stiff thing and comes to
-    /// rest whole, with whatever masonry is in it, as one all of wood does. (`rest` puts it down where it stopped;
-    /// that it stops only on something is `sleep.rs`'s to see to.)
+    /// The other side of that: wood is stiff, and a beam of it (720 cells) lying across two posts is put down whole,
+    /// its middle over what holds it. With one post under one end it is not: it stopped there by leaning or by
+    /// being wedged, and comes down.
     #[test]
-    fn a_stopped_piece_that_is_wood_by_more_than_half_rests_whole() {
-        for mix in [&[(WOOD, 26), (BRICK, 12), (PLASTER, 12)][..], &[(WOOD, 30), (BRICK, 20)], &[(WOOD, 50)]] {
-            let (stuff, loose, put) = rests_in_the_air(mix);
-            assert_eq!((stuff, loose, put), (WOOD, 0, 1000), "a piece that is {mix:?} out of 50 is one stiff thing");
+    fn a_wood_beam_across_two_posts_stays_and_one_held_at_an_end_does_not() {
+        let ground = city::ground(X, Z);
+        let lies = |posts: &[i32]| -> (usize, usize) {
+            let mut bodies = Bodies::new();
+            let rows: Vec<Run> = posts.iter().flat_map(|&x| (ground + 40..ground + 50).flat_map(move |y| (Z..Z + 3).map(move |z| Run { x0: x, x1: x + 4, y, z, kind: kind(CONCRETE, OWN) }))).collect();
+            bodies.ground.push(Edit::Runs(rows), false, None);
+            let size = [80, 3, 3];
+            let beam = Body::new(1, block(size, kind(WOOD, OWN)), size, [X, ground + 50, Z]).seat(bodies.origin);
+            bodies.next = 2;
+            bodies.rest(beam);
+            let put = bodies.ground.region([X, ground + 50, Z], size).cells.iter().filter(|&&k| k != 0).count();
+            (put, bodies.list.len())
+        };
+        assert_eq!(lies(&[X, X + 76]), (720, 0), "across two posts the beam is put down whole");
+        assert_eq!(lies(&[X + 30, X + 46]), (720, 0), "and across two posts that are in from its ends");
+        let (put, loose) = lies(&[X]);
+        assert!(put < 360 && loose > 0, "on one post under one end, {put} of its 720 cells were put down and {loose} bodies come down");
+    }
+
+    /// With the list of bodies full, what does not sit was dust and its cells were gone: 45,000 of one house's. It
+    /// is rubble now, laid over the next calls, and every cell is somewhere.
+    #[test]
+    fn with_the_list_full_what_does_not_sit_is_laid_as_rubble_and_no_cell_is_lost() {
+        for (mix, full) in [(&[(BRICK, 30), (PLASTER, 20)][..], 0), (&[(BRICK, 30), (PLASTER, 20)], 2), (&[(WOOD, 50)], 0)] {
+            let (_, loose, put, mut bodies) = rests_in_the_air(mix, full, [20, 10, 20]);
+            assert!(loose <= full && put == 0, "{mix:?} with room for {full} bodies: {loose} bodies, {put} cells put back in the air");
+            let waiting = bodies.spilt.len();
+            let in_bodies: usize = bodies.list.iter().map(|b| b.count).sum();
+            assert_eq!(waiting + in_bodies, 4000, "{mix:?}: {waiting} cells wait to be laid and {in_bodies} are bodies");
+            assert!(waiting > 1000 && bodies.busy() >= waiting, "{waiting} cells wait, and are counted");
+            // Laid, not all in one call.
+            let ground = city::ground(X, Z);
+            bodies.list.clear();
+            bodies.advance(1.0 / 60.0);
+            assert_eq!(bodies.spilt.len(), waiting.saturating_sub(HEAPS), "{HEAPS} are laid in a 60 Hz slice and no more");
+            let mut t = 0.0;
+            while !bodies.spilt.is_empty() && t < 5.0 { bodies.advance(1.0 / 60.0); t += 1.0 / 60.0 }
+            let laid = bodies.ground.region([X - 40, ground - 10, Z - 40], [100, 90, 100]).cells.iter().filter(|&&k| rubble(k)).count();
+            assert_eq!(laid, waiting, "{mix:?}: of {waiting} cells that waited, {laid} lie as rubble");
         }
     }
 
@@ -13868,7 +13972,8 @@ mod tests {
     /// #334: a body is made of the commonest material among its cells, by one rule (`made_of`) whether it was born
     /// whole or is what a carve left. A 1,000-cell chunk of 34% wood, 30% brick, 20% roofing and 16% plaster was born
     /// brick (a masonry vote in `Body::new`) and turned wood when a carve took three cells out of it. A wood slab still
-    /// holds together where it stops.
+    /// holds together where it stops, on a floor: stopped in the air with nothing under it, as this had it until
+    /// #420, it comes down like anything else (`a_big_piece_stopped_with_nothing_under_it_comes_down_whatever_it_is_made_of`).
     #[test]
     fn a_body_is_made_of_the_same_stuff_born_and_carved() {
         let ground = city::ground(X, Z);
@@ -13876,6 +13981,8 @@ mod tests {
         let slab_size = [40, 20, 22];
         let slab = Body::new(1, block(slab_size, kind(WOOD, OWN)), slab_size, [X, ground + 60, Z]).seat(bodies.origin);
         assert_eq!(slab.stuff, WOOD);
+        let floor: Vec<Run> = (Z..Z + 22).map(|z| Run { x0: X, x1: X + 40, y: ground + 59, z, kind: kind(CONCRETE, OWN) }).collect();
+        bodies.ground.push(Edit::Runs(floor), false, None);
         bodies.next = 2;
         bodies.rest(slab);
         assert!(bodies.list.is_empty(), "a wood slab came apart into {} bodies where it stopped", bodies.list.len());

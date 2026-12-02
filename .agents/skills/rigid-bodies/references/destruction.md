@@ -57,13 +57,18 @@ Numbers are from opened sources in [../sources.md](../sources.md) unless marked 
    test checks linear and angular momentum against the pieces. The Cleave (`cleave_wedge`, `lift_step`) cuts the
    world by a sheet through the eye and lifts what is above, a few sectors per call.
 6. **Back to the world** (`Bodies::rest`). A still body becomes cells: snapped square, cut along the grid, or
-   poured as a heap (masonry and glass). A big body (`BREAKS`, 600 cells) that is half or more masonry by its
-   cells (`mostly_masonry`) is first split by `sitting` into 24-cell chunks (`CHUNK`), and only chunks with half
-   their underside held stay; the rest fall again, or go to dust at the body cap. The share counts all masonry
-   together; `Body::stuff`, the commonest single stuff, still decides how the body breaks and pours. A house
-   comes loose in pieces of 38,000 to 78,000 cells that are three fifths masonry with wood the commonest stuff;
-   asked by `stuff` they were put back whole and a charged house stood 25% on average, 51% at worst (#420). By
-   share it stands 10% and 16%, and its scene costs a quarter more step time in all.
+   poured as a heap (masonry and glass). Every big body (`BREAKS`, 600 cells) is first asked what holds it up
+   (`sitting`), whatever it is made of. It is taken as 24-cell chunks (`CHUNK`); a chunk stays when half its
+   underside is on the world or on a chunk that stays, and the rest fall again. What it is made of decides one
+   thing: a body under half masonry by its cells (`mostly_masonry` is not) is stiff, and all of it stays when its
+   middle is over what the world holds of its underside (within two cells of the eight-sided bound round the
+   held cells), as a beam across two walls is. A stiff body that is not held so is taken as chunks too: it
+   stopped by leaning or by being wedged, and there is no other way down for it. Chunks that cannot be bodies
+   (the list is full, or under four cells) wait in `spilt` and are laid as rubble by `heap`, 2,048 cells
+   (`HEAPS`) a 60 Hz slice; they were dust and gone, up to 54,000 cells of one house. `busy` counts what waits.
+   Asked only of masonry, a wood house's pieces of 10,000 to 48,000 cells were put back whole with nothing
+   under them and it stood 47% on average, 62% at worst; asked of everything it stands 20% and 39%, and a
+   house three fifths masonry 9% and 14% (#420; the charged-house test's 24 runs each).
 7. **Page-only damage.** `engine/page/crash-opening.ts` cuts a lamp or grille pocket in a car's drawn skin and
    keeps the cells for repair; `avbd-rubble.ts` throws up to `MAX_RUBBLE_BODIES = 4096` GPU boxes. Neither is
    read back into the core. They must stay cosmetic.
