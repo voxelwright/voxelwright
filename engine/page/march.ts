@@ -69,8 +69,10 @@ export const PANE_LIGHT = 1.25
 export const LIT_LETTERS = 32
 /** How many neon blade signs may wash nearby walls and roofs by night (`Globals.neon`, #429). */
 export const NEON_LIGHTS = 2
+/** Float32 index of `Globals.lightSun`, after the view and both level arrays. */
+export const GLOBALS_LIGHT_SUN_F32 = 36 + MAX_LEVELS * 32
 /** Byte size of the shared `Globals` uniform buffer across every pass that binds `march.globals`. */
-export const GLOBALS_BYTES = 144 + MAX_LEVELS * 128 + 192 + 512 + 32 + NEON_LIGHTS * 80
+export const GLOBALS_BYTES = GLOBALS_LIGHT_SUN_F32 * 4 + 192 + 512 + 32 + NEON_LIGHTS * 80
 /** Where `Looks.edits` begins in the looks buffer, bytes: after the palette, materials, far, cover, wedge, bear, keep and letters. */
 const EDITS_AT = 256 * 16 + 16 * 32 + 16 + 512 + 64 + (2 + 2 * LIT_LETTERS) * 16
 /**
@@ -1950,7 +1952,7 @@ fn neonFace(idx: u32) -> vec3f {
       ...times(hour(cloudy, white, [0.4, 0.26, 0.4]), 1 - 0.5 * overcast), sz / flat,
       ...times(hour(cloudy, white, [1.5, 0.66, 0.22]), 1 - 0.5 * overcast), (30 - 18 * low) * (1 - overcast),
       rain, rain, lightsNow(), roofed,
-    ], 36 + MAX_LEVELS * 32)
+    ], GLOBALS_LIGHT_SUN_F32)
     const s = (144 + MAX_LEVELS * 128 + 128) / 4
     const lit = mix(mix([0.8, 0.82, 0.85], [0.95, 0.72, 0.6], low), [0.6, 0.62, 0.66], Math.max(rain, cloud) * 0.8)
     f.set(mix([0.07, 0.065, 0.075], times(lit, 0.9), Math.min(1, day * 1.15)), s + 12)
@@ -2672,7 +2674,7 @@ fn neonFace(idx: u32) -> vec3f {
 
           // Pass 1.5c: Live Voxel-Native 3D Clipmap Radiance Cache GI + SVGF Denoiser.
           if (runGi && extGi && voxelizer) {
-            const lb = 36 + MAX_LEVELS * 32
+            const lb = GLOBALS_LIGHT_SUN_F32
             const hDay = day
             // Physically balanced sun-to-sky cache ratio: midday open-sky GI matches ~25% of direct sun
             // (Filament 25k/105k lx) so shaded canopies, street shadows, and windowed rooms stay lit without
