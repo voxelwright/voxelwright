@@ -399,10 +399,9 @@ fn buildVertex(v: u32, pt: Particle) -> Out {
 
 @fragment fn fs(in: Out) -> @location(0) vec4f {
   if (in.emissive > 0.0) {
-    // Incandescent sparks & molten plasma droplets sit above glow.ts's bloom threshold.
-    let hot = in.colour * in.emissive;
-    let tone = hot / (hot + 0.55) * 1.48;
-    return vec4f(clamp(tone, vec3f(0.0), vec3f(1.0)), 1.0);
+    // Incandescent sparks & molten plasma droplets in linear HDR: about 3 to 5 while hot (emissive 1.1 to 2.2), over the
+    // day bloom threshold (2.35, glow.ts) and under fire (about 9), fading below it as they die.
+    return vec4f(in.colour * in.emissive * 2.4, 1.0);
   }
   let above = 0.5 + 0.5 * in.n.y;
   var col = in.colour * (vec3f(1.0, 0.94, 0.84) * max(dot(in.n, u.sun), 0.0) * 2.4 * u.day + mix(vec3f(0.1, 0.095, 0.09), vec3f(0.3, 0.38, 0.5), above) * mix(0.06, 1.0, u.day));
