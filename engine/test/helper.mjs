@@ -292,7 +292,8 @@ try {
   await page.waitForFunction(() => document.querySelector('#ask-which').textContent === 'Say', null, { timeout: 5000 })
   await page.keyboard.press('Escape')
   // Typed and sent at once: an answer to the words that comes after the bar is put away leaves it reading "Make".
-  await page.keyboard.press('Enter'); await page.keyboard.type('hold the door'); await page.keyboard.press('Enter')
+  // Escape keeps the draft (#384), so clear it before typing the next line.
+  await page.keyboard.press('Enter'); await page.fill('#line', ''); await page.keyboard.type('hold the door'); await page.keyboard.press('Enter')
   await page.waitForFunction(() => document.querySelector('#said')?.textContent.includes('Ada: hold the door'), null, { timeout: 5000 })
   await page.waitForTimeout(500)
   await page.keyboard.press('Enter')
