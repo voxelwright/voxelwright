@@ -689,6 +689,17 @@ console.log('12. Stunts: a car with no wheel down that lies on its hull is not a
     if (jump.state.airborne) jumped = true
   }
   ok(jumped, 'a car with no wheel down and nothing touching is still airborne')
+
+  // A jump that scrapes a wall for a few frames in the air still pays out when it lands on its wheels (review of #502).
+  const scrape = createStuntEngine({ storage: null })
+  let scraped = false
+  for (let i = 0; i < 60; i++) {
+    const touches = i >= 30 && i < 33 ? 2 : 0
+    scrape.step({ driving: true, dt: 1 / 60, kmh: 90, slip: 0, drifting: false, feet: 0, touches, at: [400 + i * 2.5, 12 + Math.sin(i / 60 * Math.PI) * 20, 0], rot: upright, front: [1, 0, 0] })
+    if (i === 34 && scrape.state.airborne) scraped = true
+  }
+  scrape.step({ driving: true, dt: 1 / 60, kmh: 90, slip: 0, drifting: false, feet: 4, touches: 4, at: [552, 12, 0], rot: upright, front: [1, 0, 0] })
+  ok(scraped && scrape.state.score > 0, `a jump that scrapes a wall for 3 frames stays airborne and pays out on landing (airborne after the scrape: ${scraped}, score ${scrape.state.score})`)
 }
 
 console.log(`stunts-delivery-regressions: ${passed} checks passed`)

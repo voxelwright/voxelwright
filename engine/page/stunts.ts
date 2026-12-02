@@ -120,6 +120,8 @@ const DRIFT_MIN_TIME = 0.22
 const DRIFT_MIN_POINTS = 25
 const DRIFT_BREAK_GRACE = 0.18
 const AIR_MIN_TIME = 0.35
+/** How long a body with no wheel down must keep touching something before it is lying on its hull rather than scraping past it in the air (s, #333). */
+const HULL_REST = 0.15
 const AIR_MIN_UP = 0.3
 const OVERTURNED_BUST_SECONDS = 0.5
 const SPEED_DEMON_KMH = 130
@@ -223,6 +225,7 @@ export function createStuntEngine(o: {
   let airStart: [number, number, number] = [0, 0, 0]
   let airPeakY = 0
   let overturnedTime = 0
+  let hullTime = 0
 
   // 180 / 360 J-Turn spin tracking
   let prevYaw: number | null = null
@@ -276,6 +279,7 @@ export function createStuntEngine(o: {
     airTime = 0
     airDistM = 0
     overturnedTime = 0
+    hullTime = 0
     spinRad = 0
     spinIdle = 0
     spin180 = false
@@ -496,8 +500,10 @@ export function createStuntEngine(o: {
       overturnedTime = 0
     }
 
-    // 2. Big Air (all wheels off the ground while upright and touching nothing: a car beached on its hull is not flying, #333)
-    const hullDown = (sample.touches ?? 0) > 0
+    // 2. Big Air (all wheels off the ground while upright: feet === 0 && up > AIR_MIN_UP). A body with no wheel down that
+    // has touched something for HULL_REST is lying on its hull, not flying; a frame's scrape on a wall in the air is not (#333).
+    hullTime = sample.feet === 0 && (sample.touches ?? 0) > 0 ? hullTime + dt : 0
+    const hullDown = hullTime >= HULL_REST
     if (sample.feet === 0 && up > AIR_MIN_UP && !hullDown) {
       if (!inAir) {
         inAir = true
@@ -520,7 +526,7 @@ export function createStuntEngine(o: {
         const m = Math.max(1, Math.round(airDistM))
         label = airDistM >= 20 ? `Big Air ${m}m` : airDistM >= 8 ? `Airborne ${m}m` : 'Airborne'
       }
-    } else if (hullDown && !grounded && inAir) {
+    } else if (hullDown && inAir) {
       // Came down on the hull, not the wheels: the jump ends with no award.
       const wasShown = airShown
       inAir = false
