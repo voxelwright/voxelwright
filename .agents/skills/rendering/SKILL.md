@@ -100,7 +100,8 @@ our code where it is wrong and change this file. What does not bend: float spaci
 5. **Every pixel in a temporal pass has a true motion vector, or says it has none.** Karis: "Need velocity (motion
    vectors) for everything – Motion without correct velocity will smear". Ours: camera-only vectors, and a sentinel
    that switches history off where raster draws in front. *Broken:* anything new that moves but writes neither
-   (smoke, water, rubble drawn without depth) inherits the surface behind's vector and ghosts; anything given the
+   (smoke, rubble drawn without depth) inherits the surface behind's vector and ghosts (water blends the sentinel in
+   itself, `water.ts`); anything given the
    sentinel is never anti-aliased and shimmers. *Spot:* a new draw into `to.color` before TAA; ask what velocity
    its pixels end with. *Does not apply:* passes drawn after TAA, which then must not need anti-aliasing.
 

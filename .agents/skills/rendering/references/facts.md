@@ -63,16 +63,18 @@ spells; velocity patch and TAA (output at canvas size); `glow.ts` bloom, tone ma
   dither. Rain is added after the tone map.
 - Two sun directions (`main.ts` `sunlight`): `sun` (y held at ≥ 0.06, the moon at night) for the march, shadows
   and froxels; `rawSun` for the sky LUTs and clouds.
-- Fog: the march's `inFog`, `fog.ts`'s marine bank and the froxels; `froxelFogActive` is meant to choose one, but
-  `far.ts` applies `inFog` whenever `g.fog.x > 0`, so with froxels on the far model is fogged twice (#407).
+- Fog: the march's `inFog`, `fog.ts`'s marine bank and the froxels; `froxelFogActive` chooses one. Under it the
+  march compiles `inFog` out (`FOGGY`) and its `tell` writes the bank's thickness `g.fog.x` as 0, which is what
+  `far.ts` reads, so the far model is fogged once, by the froxels (#407).
 - Water's F0 differs by file: 0.04 for the sea in `march-shade.ts`, 0.02 in `water.ts`.
 
 ## Time and history
 
 - Jitter (16 Halton(2, 3), `taa.ts`) is applied to the march only; raster passes are unjittered.
 - Motion vectors are camera-only. `fs_patch_vel` writes `(2, 2)` wherever the final depth is nearer than the
-  march's, and TAA skips history there; anything that draws without writing depth keeps the vector of the surface
-  behind it.
+  march's, and TAA skips history there. Flowing and brick water (`water.ts`) write no scene depth and blend the same
+  sentinel into the velocity target where they cover a pixel (`march.velocityFor`); anything else that draws without
+  writing depth keeps the vector of the surface behind it.
 - Histories and what resets them: TAA (`resetTaa` on hour, sky and own-light jumps; `reset: true` on camera cuts;
   `taa.ts` itself on canvas size, not render scale); GI clipmap and SVGF, ReSTIR (on cuts, hour jumps and every
   change of half-size buffers, `halfResized`); clouds and froxels (`resetVolumetrics`). A world edit resets only GI's
