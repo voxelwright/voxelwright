@@ -30,6 +30,7 @@ import { ROBOTAXI_SERVICES } from '../page/robotaxi-services.ts'
 import { boxTruck, cableCar, cityBus, HANDLING, robotaxi, sportsCoupe, streetcar, trolleybus, van } from './fleet.mjs'
 import { cleanInterior, cleanShell, clipInteriorToShell, fillPockets, groundClear, hollowShell, lightOf, paintOf, polishHatch, polishShelfCar, SHELF_SCALE, squash, wingMirrors } from './sculpt-cars.mjs'
 import { DETAIL_SIZE, detailOf, readPng } from './detail.mjs'
+import { brandForCar } from './badges.mjs'
 import { cabinOf } from './cabin.mjs'
 import { bakeGlbToCar } from './bake-mesh.mjs'
 
@@ -124,7 +125,7 @@ const mostOf = (kinds, paint) => { const n = new Map(); for (const k of kinds) i
 /** Real-world proportions & GLB presets for `--baked <dir>` true-surface GLB baking (#262). */
 const BAKED_SPECS = {
   saloon: { glbs: ['marconi-3.glb', 'saloon.glb', 'tesla-views2-colour.glb'], fitTall: 0.307, fitWide: 0.3945, panoramicRoof: true, bilateralIters: 3 },
-  suv: { glbs: ['richter-k3.glb', 'suv.glb', 'bmw-views2.glb'], fitTall: 0.357, fitWide: 0.4013, panoramicRoof: false, bilateralIters: 5 },
+  suv: { glbs: ['richter-k3.glb', 'suv.glb', 'bmw-views2-colour.glb', 'bmw-views2.glb'], fitTall: 0.357, fitWide: 0.4013, panoramicRoof: false, bilateralIters: 5 },
 }
 function kept(id, file, name, kind, colours) {
   if (bakedDir && BAKED_SPECS[id]) {
@@ -132,7 +133,7 @@ function kept(id, file, name, kind, colours) {
     const glbPath = spec.glbs.map((g) => join(bakedDir, g)).find((p) => existsSync(p))
     if (glbPath) {
       const sheet = file.replace(/\.json$/, '.sheet.png'), mats = file.replace(/\.json$/, '.materials.png')
-      const useSheet = id === 'suv' && existsSync(sheet) && existsSync(mats)
+      const hasSheet = existsSync(sheet) && existsSync(mats)
       const { record, stats } = bakeGlbToCar({
         glbPath,
         id,
@@ -145,9 +146,10 @@ function kept(id, file, name, kind, colours) {
         cabin: id,
         colours,
         badges: !process.argv.includes('--no-badges'),
+        brand: brandForCar(id),
         tail: TAIL[id],
         panoramicRoof: spec.panoramicRoof,
-        ...(useSheet ? { sheetPath: sheet, matsPath: mats } : {}),
+        ...(hasSheet ? { sheetPath: sheet, matsPath: mats } : {}),
       })
       console.log(`  ${id}: baked from GLB ${glbPath}: ${stats.size.join('x')}, ${stats.surfaceCorners} surface corners, ${stats.cabinCells} cabin cells (${stats.ms} ms)`)
       wrote(id, record)

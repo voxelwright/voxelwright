@@ -116,6 +116,31 @@ try {
   check(l.asked.at(-1) === 'a red telephone box' && value === '', `sent, it is asked for ("${l.asked.at(-1)}") and the next bar starts empty ("${value}")`)
   await p.keyboard.press('Escape')
 
+  // ── Enter submitting the Make bar when `onask` opens a question in the same microtask must NOT auto-click option 0 (#431) ──
+  await p.evaluate(() => {
+    const prev = window.__over.line.onask
+    window.__prevOnask = prev
+    window.__syncChoice = null
+    window.__over.line.onask = (a) => {
+      prev?.(a)
+      window.__syncChoice = Promise.resolve().then(() => window.__over.choose('Connect your own AI?', ['Connect your AI', 'Not now']))
+    }
+  })
+  await p.keyboard.press('Enter')
+  await p.keyboard.type('a brass lantern')
+  await p.keyboard.press('Enter')
+  await p.waitForTimeout(80)
+  const syncOffer = await p.evaluate(async () => ({
+    open: !document.getElementById('choice').hidden,
+    focused: document.activeElement?.closest('#choice') ? document.activeElement.textContent : null,
+    settled: await Promise.race([window.__syncChoice.then((v) => v), new Promise((r) => setTimeout(() => r('open'), 40))]),
+  }))
+  check(syncOffer.open && syncOffer.settled === 'open' && /Connect your AI/.test(syncOffer.focused ?? ''), `Enter submitting the Make bar into a microtask question leaves it open without auto-clicking option 0 (${JSON.stringify(syncOffer)})`)
+  await p.keyboard.press('Digit2')
+  const syncPicked = await p.evaluate(() => Promise.race([window.__syncChoice, new Promise((r) => setTimeout(() => r('timeout'), 1000))]))
+  check(syncPicked === 1, `Digit2 then declines the microtask question cleanly (${syncPicked})`)
+  await p.evaluate(() => { window.__over.line.onask = window.__prevOnask })
+
   // ── Starters that come while the bar is open are shown (#386) ──
   await p.keyboard.press('Enter')
   await p.evaluate(() => { window.__over.line.starters = ['a fountain', 'a park bench'] })

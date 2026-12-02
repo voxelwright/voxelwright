@@ -868,9 +868,9 @@ export async function film(page, seconds, act = async () => {}) {
 /** Captures a PNG screenshot, compositing any presented WebGPU canvas beneath HTML HUD so headless Vulkan frames are non-blank. */
 export async function shotBuffer(page, { clip, requireCanvas = false } = {}) {
   // Headless Vulkan can omit the swap chain from a browser screenshot. Chrome paints
-  // an ordinary image from the same canvas in the right stacking order, including on mobile.
-  // Every canvas that is seen gets the same treatment: the minimap and the kit's own canvases are WebGPU swap chains
-  // too, and were left out (a blank minimap in every QA picture).
+  // an ordinary image/2D copy from the same canvas in the right stacking order, including on mobile.
+  // Live WebGPU canvases (`body > canvas`, `.mm-gpu`) are blitted right after their render turn;
+  // 2D overlays (`.mm-ov`, `.wm-ov`) and retained on-demand kit WebGPU canvases (`.vx-canvas`) are composited directly by Chrome.
   // Declare a harness hold around the capture so synchronous canvas.toDataURL and headless page.screenshot pauses
   // are never counted as player-facing frame_stall anomalies (#255).
   const holdId = await page.evaluate(() => globalThis.engine?.recorder?.beginHold?.('shotBuffer') ?? null).catch(() => null)
@@ -879,31 +879,64 @@ export async function shotBuffer(page, { clip, requireCanvas = false } = {}) {
     frame = await page.evaluateHandle(async () => {
       const world = document.querySelector('body > canvas') ?? document.querySelector('canvas')
       if (!world || !world.width || !world.height) return null
-      await new Promise((done) => requestAnimationFrame(done))
+      // Wait for an actually rendered frame (not a skipped rest rAF) and run in its microtask right after queue.submit().
+      await new Promise((done) => {
+        const e = globalThis.engine
+        if (typeof e?.watch === 'function' && !e.resting) {
+          let off = () => {}
+          const timer = setTimeout(() => { off(); done() }, 1000)
+          off = e.watch(() => { off(); clearTimeout(timer); queueMicrotask(done) })
+        } else {
+          requestAnimationFrame(done)
+        }
+      })
       const pictures = []
       const clones = []
       for (const canvas of document.querySelectorAll('canvas')) {
         if (!canvas.width || !canvas.height) continue
-        // 2D overlay canvases (such as #minimap .mm-ov and #world-map .wm-ov) are painted directly by Chrome in
-        // screenshots; never probe via getContext('2d') because that permanently locks an uninitialized WebGPU
-        // canvas (such as .mm-gpu before map.bin loads) into a 2D context (#304).
-        if (canvas.matches('.mm-ov, .wm-ov')) continue
+        // 2D overlays (.mm-ov, .wm-ov) and retained on-demand Voxelmorphism kit WebGPU canvases (.vx-canvas) are
+        // composited directly by Chrome (reading a retained WebGPU swap chain outside its draw turn returns blank
+        // pixels); never probe via getContext('2d') on source canvases because that permanently locks an
+        // uninitialized WebGPU canvas (such as .mm-gpu before map.bin loads) into a 2D context (#304).
+        if (canvas.matches('.mm-ov, .wm-ov, .vx-canvas')) continue
         const box = canvas.getBoundingClientRect()
         if (box.width < 2 || box.height < 2 || box.bottom <= 0 || box.right <= 0 || box.top >= innerHeight || box.left >= innerWidth) continue
         const style = getComputedStyle(canvas)
         if (style.display === 'none' || style.visibility === 'hidden') continue
+        // Prefer a direct 2D canvas blit (GPU->2D copy in ~0 ms) over synchronous PNG toDataURL + Image decode (~1.3 s).
+        let copy = null
+        let c2 = null
+        try {
+          c2 = document.createElement('canvas')
+          c2.width = canvas.width
+          c2.height = canvas.height
+          const ctx = c2.getContext('2d')
+          if (ctx) { ctx.drawImage(canvas, 0, 0); copy = c2 }
+          else { c2.width = 0; c2.height = 0 }
+        } catch {
+          if (c2) { c2.width = 0; c2.height = 0 }
+          copy = null
+        }
+        if (copy) {
+          clones.push({ canvas, box, style, node: copy })
+          continue
+        }
         let dataUrl
         try { dataUrl = canvas.toDataURL('image/png') } catch { if (canvas === world) throw Error('world canvas could not be read'); continue }
         clones.push({ canvas, box, style, dataUrl })
       }
-      for (const { canvas, box, style, dataUrl } of clones) {
-        const picture = new Image()
-        try { picture.src = dataUrl; await picture.decode() } catch { if (canvas === world) throw Error('world canvas could not be read'); continue }
+      for (const item of clones) {
+        const { canvas, box, style } = item
+        let picture = item.node
+        if (!picture) {
+          picture = new Image()
+          try { picture.src = item.dataUrl; await picture.decode() } catch { if (canvas === world) throw Error('world canvas could not be read'); continue }
+        }
         // The world fills the viewport; a HUD canvas sits in its own (possibly transformed) box, so its copy takes the
-        // canvas's place among its siblings rather than the viewport's.
+        // canvas's place among its siblings rather than the viewport's. Override global `canvas { inset: 0 }` too.
         const place = canvas === world
-          ? { position: 'fixed', left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px` }
-          : { position: 'absolute', left: `${canvas.offsetLeft}px`, top: `${canvas.offsetTop}px`, width: `${canvas.offsetWidth}px`, height: `${canvas.offsetHeight}px` }
+          ? { position: 'fixed', left: `${box.left}px`, top: `${box.top}px`, right: 'auto', bottom: 'auto', width: `${box.width}px`, height: `${box.height}px` }
+          : { position: 'absolute', left: `${canvas.offsetLeft}px`, top: `${canvas.offsetTop}px`, right: 'auto', bottom: 'auto', width: `${canvas.offsetWidth}px`, height: `${canvas.offsetHeight}px` }
         Object.assign(picture.style, place, {
           pointerEvents: 'none', margin: '0', opacity: style.opacity, borderRadius: style.borderRadius,
           zIndex: style.zIndex === 'auto' ? '' : style.zIndex,
@@ -935,7 +968,11 @@ export async function shotBuffer(page, { clip, requireCanvas = false } = {}) {
     if (frame) {
       await frame.evaluate((pictures) => {
         for (const item of pictures ?? []) {
-          if (item.picture) { item.picture.src = ''; item.picture.remove() }
+          if (item.picture) {
+            if (item.picture instanceof HTMLImageElement) item.picture.src = ''
+            else if (item.picture instanceof HTMLCanvasElement) { item.picture.width = 0; item.picture.height = 0 }
+            item.picture.remove()
+          }
           if (item.canvas) item.canvas.style.visibility = item.prevVis ?? ''
         }
       }).catch(() => {})
