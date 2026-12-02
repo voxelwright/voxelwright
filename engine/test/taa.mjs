@@ -838,6 +838,80 @@ struct VsOut {
       prevUnjitPx = px
     }
 
+    // ── Test 6: Pure Spatial AMD FSR 1 EASU mode (`mode: 'easu'`) & HDR ring safety ─────────
+    writeSceneUniforms(RENDER_W, RENDER_H, staticCam, staticCam, staticBox, staticBox, [0, 0])
+    {
+      const enc = device.createCommandEncoder()
+      encodeScene(enc, RENDER_W, RENDER_H)
+      device.queue.submit([enc.finish()])
+    }
+    let easuRmse = 0
+    let easuGridRmse = 0
+    let easuHdr = null
+    {
+      const enc = device.createCommandEncoder()
+      taa.resolve(enc, {
+        color: colorView,
+        depth: depthView,
+        velocity: velView,
+        renderSize: [RENDER_W, RENDER_H],
+        allocSize: [OUT_W, OUT_H],
+        outputSize: [OUT_W, OUT_H],
+        jitter: [0, 0],
+        sharpness: 0.30,
+        mode: 'easu',
+      })
+      device.queue.submit([enc.finish()])
+      const easuPx = await readRgba16f(taa.texture)
+      easuRmse = rmseTone(easuPx, staticRef)
+      easuGridRmse = rmseLinear(easuPx, staticRef, gridRect)
+      easuHdr = inspectHdr(easuPx, 0.25 * OUT_W, 0.30 * OUT_H)
+    }
+
+    // ── Test 7: Scale-adaptive Halton phase counts & phone zero-meta (`depthHistory: false`) ─
+    const phases = {
+      native: taaMod.jitterPhaseCount(OUT_W, OUT_W),
+      quality: taaMod.jitterPhaseCount(Math.round(OUT_W * 0.67), OUT_W),
+      balanced: taaMod.jitterPhaseCount(Math.round(OUT_W * 0.59), OUT_W),
+      perf: taaMod.jitterPhaseCount(Math.round(OUT_W * 0.5), OUT_W),
+      ultra: taaMod.jitterPhaseCount(Math.round(OUT_W * 0.35), OUT_W),
+    }
+    const adaptiveSet = new Set()
+    let adaptiveInRange = true
+    for (let i = 0; i < phases.perf; i++) {
+      const j = taaMod.upscaleJitter(i, Math.round(OUT_W * 0.5), OUT_W)
+      if (j[0] < -0.5 || j[0] > 0.5 || j[1] < -0.5 || j[1] > 0.5) adaptiveInRange = false
+      adaptiveSet.add(`${j[0].toFixed(5)},${j[1].toFixed(5)}`)
+    }
+    const phoneTaa = await taaMod.createTaa(device, [OUT_W, OUT_H], { depthHistory: false })
+    let phoneRmse = 0
+    let phoneNonFinite = 0
+    for (let f = 0; f < 16; f++) {
+      const j = taaMod.upscaleJitter(f, RENDER_W, OUT_W)
+      writeSceneUniforms(RENDER_W, RENDER_H, staticCam, staticCam, staticBox, staticBox, j)
+      const enc = device.createCommandEncoder()
+      encodeScene(enc, RENDER_W, RENDER_H)
+      phoneTaa.resolve(enc, {
+        color: colorView,
+        depth: depthView,
+        velocity: velView,
+        renderSize: [RENDER_W, RENDER_H],
+        allocSize: [OUT_W, OUT_H],
+        outputSize: [OUT_W, OUT_H],
+        jitter: j,
+        sharpness: 0,
+      })
+      device.queue.submit([enc.finish()])
+      if (f === 15) {
+        const px = await readRgba16f(phoneTaa.texture)
+        phoneRmse = rmseTone(px, staticRef)
+        const h = inspectHdr(px, 0.25 * OUT_W, 0.30 * OUT_H)
+        phoneNonFinite = h.nans + h.infs + h.negatives
+      }
+    }
+    const phoneStats = phoneTaa.stats()
+    phoneTaa.destroy()
+
     // ── GPU pass timing via timestamp-query (median of 10 runs at 640x360) ───────────────────
     /** @type {number | null} */
     let passGpuMs = null
@@ -945,6 +1019,20 @@ struct VsOut {
         unjitMaxDiff,
         unjitMeanDiff,
       },
+      test6: {
+        easuRmse,
+        easuGridRmse,
+        easuHdr,
+      },
+      test7: {
+        phases,
+        adaptiveInRange,
+        adaptiveUnique: adaptiveSet.size === phases.perf,
+        phoneRmse,
+        phoneNonFinite,
+        phoneDepthHistory: phoneStats.depthHistory,
+        phoneReallocs: phoneStats.reallocs,
+      },
       passGpuMs,
       faults: [...gpu.faults],
     }
@@ -1004,6 +1092,18 @@ struct VsOut {
   check(
     t5.unjitMaxDiff < 1e-4 && t5.unjitMeanDiff < 1e-5,
     `Test 5 (unjittered dynamic overlay stability, vel=(2,2)): maxDiff=${t5.unjitMaxDiff.toFixed(6)}, meanDiff=${t5.unjitMeanDiff.toFixed(6)} across 6 Halton jitter frames`,
+  )
+  const t6 = report.test6
+  const easuClean = t6.easuHdr.nans === 0 && t6.easuHdr.infs === 0 && t6.easuHdr.negatives === 0
+  check(
+    easuClean && t6.easuRmse < t1.rmseBilin && t6.easuHdr.minRingChan >= 0.205,
+    `Test 6 (FSR 1 EASU spatial mode): full RMSE ${t6.easuRmse.toFixed(4)} vs bilinear ${t1.rmseBilin.toFixed(4)}, slanted grid ${t6.easuGridRmse.toFixed(4)} vs ${t1.rmseGridBilin.toFixed(4)}, ring min ${t6.easuHdr.minRingChan.toFixed(3)}`,
+  )
+  const t7 = report.test7
+  check(
+    t7.phases.native === 8 && t7.phases.quality >= 16 && t7.phases.perf === 32 && t7.phases.ultra === 64 &&
+    t7.adaptiveInRange && t7.adaptiveUnique && !t7.phoneDepthHistory && t7.phoneReallocs === 0 && t7.phoneNonFinite === 0 && t7.phoneRmse < t1.rmseBilin * 0.5,
+    `Test 7 (adaptive phases & phone zero-meta): phases=${JSON.stringify(t7.phases)}, phoneRMSE=${t7.phoneRmse.toFixed(4)} (depthHistory=${t7.phoneDepthHistory}, reallocs=${t7.phoneReallocs})`,
   )
   check(
     report.faults.length === 0,

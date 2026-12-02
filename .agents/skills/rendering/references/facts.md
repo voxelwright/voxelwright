@@ -76,11 +76,14 @@ spells; velocity patch and TAA (output at canvas size); `glow.ts` bloom, tone ma
 
 ## Time and history
 
-- Jitter (16 Halton(2, 3), `taa.ts`) is applied to the march only; raster passes are unjittered.
+- Jitter (scale-adaptive 8–64 Halton(2, 3) via `upscaleJitter` in `taa.ts`, `ceil(8 * (outW / renderW)^2)`) is applied to the march only when `upscaleMode === 'tsr'`; raster passes are unjittered.
 - Motion vectors are camera-only. `fs_patch_vel` writes `(2, 2)` wherever the final depth is nearer than the
-  march's, and TAA skips history there. Flowing and brick water (`water.ts`) write no scene depth and blend the same
-  sentinel into the velocity target where they cover a pixel (`march.velocityFor`); anything else that draws without
-  writing depth keeps the vector of the surface behind it.
+  march's, and `taa.ts` reconstructs those unjittered overlays with 12-tap edge-adaptive AMD FSR 1 EASU in Karis HDR
+  space (zero jitter vibration, crisp edges). Flowing and brick water (`water.ts`) write no scene depth and blend
+  the same sentinel into the velocity target where they cover a pixel (`march.velocityFor`); anything else that
+  draws without writing depth keeps the vector of the surface behind it. Desktop/tablet also keep `rgba8unorm`
+  16-bit log-depth + luma-stability metadata history (`BUDGET.taaMeta`, disabled on phones) for 1-frame depth
+  disocclusion rejection.
 - Histories and what resets them: TAA (`resetTaa` on hour, sky and own-light jumps; `reset: true` on camera cuts;
   `taa.ts` itself on canvas size, not render scale); GI clipmap and SVGF, ReSTIR (on cuts and hour jumps; both
   reproject across dynamic render-scale steps via `prevRenderInfo` without resetting); clouds and froxels (`resetVolumetrics`). A world edit resets only GI's
