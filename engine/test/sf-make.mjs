@@ -95,9 +95,10 @@ const type = async (page, words) => {
     const [sx, sz, yawDeg] = board.stand
     const yaw = (yawDeg * Math.PI) / 180
     e.me.walk(false)
-    Object.assign(e.pose, { x: sx / 10, y: (board.at[1] + 22) / 10, z: sz / 10, yaw, pitch: -0.1 })
+    // (Over every roof: the board's `at` is its own point, which hangs beside the tower, not the roof.)
+    Object.assign(e.pose, { x: sx / 10, y: 300, z: sz / 10, yaw, pitch: -0.1 })
     await new Promise((r) => setTimeout(r, 1500))
-    const foot = e.core ? e.core.feet_at(sx, sz) : (() => { let y = board.at[1] + 40; for (; y > 0 && !e.kind(sx, y, sz); y--); return y + 1 })()
+    const foot = e.core ? e.core.feet_at(sx, sz) : (() => { let y = 3000; for (; y > 0 && !e.kind(sx, y, sz); y--); return y + 1 })()
     Object.assign(e.pose, { x: sx / 10, y: (foot + 18.5) / 10, z: sz / 10, yaw, pitch: -0.1 })
     e.me.view = 'behind'
     e.me.standOff = 1
@@ -120,7 +121,7 @@ const type = async (page, words) => {
     const hz = Math.ceil((across ? t.size[0] : t.size[2]) / 2)
     const cx = t.at[0], cy = t.at[1], cz = t.at[2]
     const topY = cy + t.size[1]
-    // Horizontal clearance from EXPLORE sign box (legs, struts, panels, lamp hoods) in cells.
+    // Horizontal clearance from the PLAY sign's box (its point, beside the tower: boards.box) in cells.
     const gapX = signBox ? Math.max(0, signBox[0] - (cx + hx), (cx - hx) - signBox[3]) : Infinity
     const gapZ = signBox ? Math.max(0, signBox[2] - (cz + hz), (cz - hz) - signBox[5]) : Infinity
     const signClear = Math.hypot(gapX, gapZ)

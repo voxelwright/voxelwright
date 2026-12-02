@@ -328,6 +328,9 @@ try {
     await page.evaluate(({ mid, eye }) => { const e = globalThis.engine, ex = eye[0] / 10, ez = eye[1] / 10, cx = mid[0] / 10, cz = mid[1] / 10; Object.assign(e.pose, { x: ex, z: ez, y: e.ground(ex, ez) + 5, yaw: Math.atan2(cx - ex, -(cz - ez)), pitch: -0.2 }); e.fov = 72 }, plan)
     await page.waitForTimeout(3000); await settle(); await page.waitForTimeout(3000)
     await page.screenshot({ path: join(shots, 'lineup.png') })
+    // The kept cars' detail atlases (#257): those the library carries are held and drawn in the street's own looks.
+    results.pictured = await page.evaluate(() => globalThis.engine.street.pictured)
+    check(results.pictured.carry.length === results.pictured.held.length, `the street draws its kept cars with their detail atlases: ${results.pictured.held.join(', ') || 'none'} of ${results.pictured.carry.join(', ') || 'none in this library'}`)
     await page.evaluate(() => { const e = globalThis.engine; e.street.lineup(null); e.fov = 70 })
     check(results.lineup.length >= 9, `the line-up: ${results.lineup.join(', ')}`)
   }

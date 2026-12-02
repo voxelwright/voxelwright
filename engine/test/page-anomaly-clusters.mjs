@@ -19,6 +19,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { inflateSync } from 'node:zlib'
 import { createRecorder } from '../page/recorder.ts'
+import { getInteriorModuleKit } from '../page/interior-modules.ts'
 import { synthesizeInteriorBlueprint } from '../page/interiors.ts'
 import { buildWalkInShellEdit, fitBlueprintToWalkIn, fitWalkInFootprint, walkInLocalToWorld } from '../page/walkin-interiors.ts'
 import * as streetMod from '../page/street.ts'
@@ -301,6 +302,8 @@ if (isMain && !browserOnly) {
     let minPairDist = Infinity
     let worstPair = ''
     let totalRooms = 0
+    const kit = getInteriorModuleKit()
+    const solidOverlaps = []
     for (let s = 1; s <= 12; s++) {
       for (const cat of categories) {
         const bp = synthesizeInteriorBlueprint({
@@ -309,9 +312,26 @@ if (isMain && !browserOnly) {
           category: cat,
           x: 52800 + s * 13,
           z: 66900 + s * 7,
+          widthM: s % 2 === 0 ? 10.5 : 8.8,
           seed: 1000 + s * 37,
         })
-        // Check raw blueprint separation too
+        // Check raw blueprint separation AND standing NPC / solid module clearance (#431).
+        const boxes = bp.modules.flatMap((m) => {
+          const asset = kit[m.kind]
+          if (!asset?.solid) return []
+          const rot = Math.abs(Math.sin(m.yaw ?? 0)) > 0.5
+          const hx = m.collider ? m.collider[0] : (rot ? asset.halfZ : asset.halfX)
+          const hz = m.collider ? m.collider[1] : (rot ? asset.halfX : asset.halfZ)
+          return [{ x0: m.x - hx, x1: m.x + hx, z0: m.z - hz, z1: m.z + hz, id: m.id, kind: m.kind }]
+        })
+        for (const npc of bp.npcs) {
+          if (npc.role === 'patron_sit') continue
+          for (const b of boxes) {
+            if (npc.x + 0.28 > b.x0 && npc.x - 0.28 < b.x1 && npc.z + 0.28 > b.z0 && npc.z - 0.28 < b.z1) {
+              solidOverlaps.push(`${cat}#${s} ${npc.id} inside ${b.id}(${b.kind})`)
+            }
+          }
+        }
         for (let i = 0; i < bp.npcs.length; i++) {
           for (let j = i + 1; j < bp.npcs.length; j++) {
             const a = bp.npcs[i], b = bp.npcs[j]
@@ -343,6 +363,12 @@ if (isMain && !browserOnly) {
     check(
       minPairDist >= 0.70,
       `all interior NPC pairs across ${totalRooms} fitted rooms stay >= 0.70 m apart (worst: ${worstPair})`,
+    )
+    check(
+      solidOverlaps.length === 0,
+      solidOverlaps.length === 0
+        ? `zero standing NPC / solid module overlaps across ${12 * categories.length} synthesized interiors`
+        : `${solidOverlaps.length} standing NPC / solid module overlaps (first: ${solidOverlaps[0]})`,
     )
 
     // Cluster 2b (#397): near-axis facades (within ~8°, |nx|>0.99 or |nz|>0.99) must not carve square

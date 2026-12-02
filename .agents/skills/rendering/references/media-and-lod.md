@@ -25,8 +25,8 @@ Numbers come from opened sources in [../sources.md](../sources.md); our code is 
 - Quilez's height fog has a closed form: `(a/b) · exp(−ro.y·b) · (1 − exp(−t·rd.y·b)) / rd.y`, so no marching is
   needed; and colour fog toward the sun with `pow(max(dot(rd, sun), 0), 8)` so it tells where the sun is.
 - Ours has three fog paths: the march's legacy `inFog` (`FOGGY`), `fog.ts`'s marine bank (10 steps) and the
-  froxels. Only one should draw at a time, and the switch is `froxelFogActive`; but `far.ts` applies `inFog`
-  whenever `g.fog.x > 0`, so with froxels on the far model is fogged twice (#407). Any change must check all three paths and
+  froxels. Only one should draw at a time, and the switch is `froxelFogActive`: under it the march's `tell` writes
+  `g.fog.x` as 0, so `far.ts`'s `inFog` adds nothing and the far model is fogged once (#407). Any change must check all three paths and
   the moments the switch flips (preset change, `?froxel_fog=0`, the eye over 2500 m, `pose.y <= 2500`).
 - The froxels can take a sun shadow map for shafts, but `main.ts` never passes one; in-scatter then ignores the
   city's shadows.

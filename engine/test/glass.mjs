@@ -14,7 +14,7 @@
 //   node test/glass.mjs [--out dir]     with --out: the pictures measured
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { arg, start, still } from './kit.mjs'
+import { arg, shotBuffer, start, still } from './kit.mjs'
 
 const out = arg('out', '') && resolve(arg('out', ''))
 if (out) await mkdir(out, { recursive: true })
@@ -37,7 +37,7 @@ try {
     await page.waitForTimeout(300)
     await still(page, { sun: true })
     await page.waitForTimeout(500)
-    const png = await page.screenshot()
+    const png = await shotBuffer(page)
     if (out) await writeFile(join(out, `${name}.png`), png)
     return page.evaluate(async ([png, half, dx]) => {
       const picture = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob())
@@ -96,7 +96,7 @@ try {
   await eye([990, 0, 4528], [950, floor + 14, 4560], 10)
   const ringSquare = 90, bare = await square('world-no-wand', ringSquare)
   await page.evaluate(() => { const w = globalThis.engine.wand; w.held = true; w.mode = 'point' })
-  await page.waitForTimeout(800)
+  await page.waitForFunction(() => !!globalThis.engine.wand.target, null, { timeout: 5_000 }).catch(() => {})
   const aimed = await page.evaluate(() => { const e = globalThis.engine, t = e.wand.target; return t && { how: t.how, material: t.cell ? e.kind(...t.cell) & 15 : 0 } })
   const ringed = await square('world-wand', ringSquare)
   await page.evaluate(() => { globalThis.engine.wand.held = false })

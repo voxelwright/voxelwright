@@ -32,15 +32,15 @@ const GRADE: f32 = 0.5;
 const TREAD: f32 = 2.0;
 const KERB: f32 = 2.0;
 
+pub(super) type CrushPlanes = ([Option<f32>; 3], [Option<f32>; 3]);
+
 pub struct Hull {
     /// The box round its cells, in its own axes from its middle of mass: its middle, and half its size.
     mid: V,
     half: V,
-    /// Original uncrushed half-extents (for enforcing a cabin survival floor during `crush_local`).
-    orig_half: V,
-    /// Owning body's grid dimensions and center of mass (for trimming `inside` cells on `crush_local`).
-    size: [usize; 3],
-    com: V,
+    /// Uncrushed bounds, used for the cabin survival floor and to carry only damaged faces across a crop.
+    original: (V, V),
+    crushed: bool,
     /// Each of its cells: whether it is within the rectangle round the body's cells at its own height. The cabin is,
     /// and the boot, and the corner a tapered nose leaves empty; over the bonnet is not, where the body at that
     /// height is the cabin alone. By the body's own cells alone a point in the hollow cabin touched nothing; by its
@@ -76,24 +76,13 @@ impl Hull {
             hi = [hi[0].max(x1 as f32 + 1.0), hi[1].max(y as f32 + 1.0), hi[2].max(z1 as f32 + 1.0)];
         }
         let (mid, half) = ([0, 1, 2].map(|a| (lo[a] + hi[a]) / 2.0 - b.com[a]), [0, 1, 2].map(|a| (hi[a] - lo[a]) / 2.0));
-        Hull { mid, half, orig_half: half, size: b.size, com: b.com, inside }
-    }
-
-    #[allow(dead_code)]
-    #[inline]
-    pub fn mid(&self) -> V {
-        self.mid
+        Hull { mid, half, original: (sub(mid, half), add(mid, half)), crushed: false, inside }
     }
 
     #[inline]
+    #[cfg(test)]
     pub fn half(&self) -> V {
         self.half
-    }
-
-    #[allow(dead_code)]
-    #[inline]
-    pub fn orig_half(&self) -> V {
-        self.orig_half
     }
 
     #[inline]
@@ -101,69 +90,73 @@ impl Hull {
         (sub(self.mid, self.half), add(self.mid, self.half))
     }
 
-    /// Deforms the physical collision hull inward at a body-local impact `point` (relative to body COM),
-    /// shortening the struck face along `normal` by up to `depth` cells while preserving a 55% cabin
-    /// survival floor on each axis. Returns the total crush applied across axes (cells).
-    pub fn crush_local(&mut self, point: V, normal: V, depth: f32) -> f32 {
-        if !depth.is_finite()
-            || depth <= 0.0
-            || point.iter().any(|v| !v.is_finite())
-            || normal.iter().any(|v| !v.is_finite())
-        {
-            return 0.0;
-        }
-        let n_len_sq = dot(normal, normal);
-        if n_len_sq <= 1e-10 {
-            return 0.0;
-        }
-        let n = scale(normal, 1.0 / n_len_sq.sqrt());
-        let rel = sub(point, self.mid);
-        let mut applied = 0.0f32;
+    pub(super) fn is_crushed(&self) -> bool {
+        self.crushed
+    }
+
+    /// Each damaged face's position in this hull's COM frame.
+    pub(super) fn crush_planes(&self) -> CrushPlanes {
+        let (lo, hi) = self.bounds();
+        let (orig_lo, orig_hi) = self.original;
+        (
+            [0, 1, 2].map(|a| (lo[a] > orig_lo[a] + 1e-4).then_some(lo[a])),
+            [0, 1, 2].map(|a| (hi[a] < orig_hi[a] - 1e-4).then_some(hi[a])),
+        )
+    }
+
+    fn set_bounds(&mut self, lo: V, hi: V) {
+        self.mid = scale(add(lo, hi), 0.5);
+        self.half = scale(sub(hi, lo), 0.5);
+        self.crushed = (lo, hi) != self.original;
+    }
+
+    /// Carry the struck faces into a rebuilt hull. A carve may cut past a dent or leave a piece entirely in the
+    /// previously crushed region. Keep up to one cell of hull in that case so the surviving piece still collides.
+    pub(super) fn keep_crush(&mut self, (old_lo, old_hi): CrushPlanes, shift: V) {
+        let (mut lo, mut hi) = self.bounds();
         for a in 0..3 {
-            let w = n[a].abs();
+            let min_width = (hi[a] - lo[a]).min(1.0);
+            if let Some(face) = old_lo[a] {
+                lo[a] = (face - shift[a]).clamp(lo[a], hi[a] - min_width);
+            }
+            if let Some(face) = old_hi[a] {
+                hi[a] = (face - shift[a]).clamp(lo[a] + min_width, hi[a]);
+            }
+        }
+        self.set_bounds(lo, hi);
+    }
+
+    pub(super) fn clear_crush(&mut self) {
+        let (lo, hi) = self.original;
+        self.set_bounds(lo, hi);
+    }
+
+    /// Shorten the struck faces, as indicated by the outward local normal, keeping at least 55% of each span.
+    pub(super) fn crush_local(&mut self, normal: V, depth: f32) {
+        let (mut lo, mut hi) = self.bounds();
+        let (orig_lo, orig_hi) = self.original;
+        for a in 0..3 {
+            let w = normal[a].abs();
             if w < 0.2 {
                 continue;
             }
-            let want = depth * w;
-            let min_half = (self.orig_half[a] * 0.55).max(1.0).min(self.orig_half[a]);
-            let room = (self.half[a] - min_half).max(0.0) * 2.0;
-            let shrink = want.min(room);
-            if shrink <= 1e-5 {
-                continue;
-            }
-            let side = if rel[a].abs() > 1e-3 { rel[a].signum() } else { n[a].signum() };
-            self.half[a] -= shrink * 0.5;
-            self.mid[a] -= side * shrink * 0.5;
-            applied += shrink;
-        }
-        if applied > 0.0 && !self.inside.is_empty() {
-            let [sx, sy, sz] = self.size;
-            let lo = sub(self.mid, self.half);
-            let hi = add(self.mid, self.half);
-            for y in 0..sy {
-                let py = y as f32 + 0.5 - self.com[1];
-                let out_y = py < lo[1] || py > hi[1];
-                for z in 0..sz {
-                    let pz = z as f32 + 0.5 - self.com[2];
-                    let out_yz = out_y || pz < lo[2] || pz > hi[2];
-                    let row = sx * (z + sz * y);
-                    for x in 0..sx {
-                        if out_yz {
-                            self.inside[row + x] = false;
-                        } else {
-                            let px = x as f32 + 0.5 - self.com[0];
-                            if px < lo[0] || px > hi[0] {
-                                self.inside[row + x] = false;
-                            }
-                        }
-                    }
-                }
+            let span = orig_hi[a] - orig_lo[a];
+            let min_span = (span * 0.55).max(2.0).min(span);
+            // One face remembers the deepest blow. Sliding along a wall for multiple steps cannot consume it again.
+            if normal[a] > 0.0 {
+                hi[a] = hi[a].min((orig_hi[a] - depth * w).max(lo[a] + min_span));
+            } else {
+                lo[a] = lo[a].max((orig_lo[a] + depth * w).min(hi[a] - min_span));
             }
         }
-        applied
+        self.set_bounds(lo, hi);
     }
 
-    fn holds(&self, b: &Body, c: [i32; 3]) -> bool {
+    fn holds(&self, b: &Body, point: V) -> bool {
+        if self.crushed && (0..3).any(|a| (point[a] - self.mid[a]).abs() > self.half[a] + 1e-4) {
+            return false;
+        }
+        let c = add(point, b.com).map(|v| v.floor() as i32);
         (0..3).all(|a| c[a] >= 0 && (c[a] as usize) < b.size[a]) && self.inside[b.at(c[0] as usize, c[1] as usize, c[2] as usize)]
     }
 }
@@ -266,8 +259,7 @@ pub(super) fn meet(a: &Body, ha: &Hull, b: &Body, hb: &Hull, found: &mut Vec<(V,
         let (own, boxed, apart) = (Boxed::of(one, mine, one.pos), Boxed::of(other, theirs, other.pos), sub(one.pos, other.pos));
         for r in one.turned.iter().copied().chain(own.outer()) {
             let from = add(apart, r);
-            let cell = add(back(other.rot, from), other.com).map(|v| v.floor() as i32);
-            if dot(from, from) > other.radius * other.radius || !theirs.holds(other, cell) {
+            if dot(from, from) > other.radius * other.radius || !theirs.holds(other, back(other.rot, from)) {
                 continue;
             }
             deepest = deepest.max((boxed.reach(out) - dot(sub(from, boxed.mid), out)).clamp(0.0, over));
