@@ -5,9 +5,14 @@
 // the wheels come down; and what the wheels roll on is read as the core reads it.
 //
 //   node test/riding.mjs
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { buildDeliveryVehicle, defaultUpgrades } from '../page/delivery-vehicles.ts'
+import { link } from '../page/link.ts'
 import * as live from '../page/living.ts'
 import * as wheels from '../page/wheels.ts'
+import { serve } from './kit.mjs'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -318,8 +323,95 @@ for (const [answer, stays, words] of [['full', false, /Someone else is driving/]
   check(riding === stays && (words ? words.test(said) : said === '') && (world ? asked.some(([ref, on]) => ref === thing.ref && on) : true), `${answer === null ? 'no world' : `the world says ${answer}`}: ${stays ? 'still riding' : 'set down'} (${riding ? 'riding' : 'on foot'})${said ? `, told "${said}"` : ', nothing said'}`)
 }
 
+// 10. Real shared server path (#410): world.mjs -> serve.mjs -> link.ts -> living.ts on the two-seat coupe (`car()`).
+// When one page is driving it, a second page cannot also take it (pages have no passenger mode): the world refuses
+// with 409, link.ts reads 'full', living.ts sets the second page down and shows the reason. Once the first gets off,
+// the second can drive it.
+console.log('10. real shared server refuses a second page on an occupied two-seat car')
+{
+  const file = join(mkdtempSync(join(tmpdir(), 'engine-riding-')), 'world.log')
+  const server = await serve('/dev/null', ['--world', file])
+  const rowsOf = (m) => {
+    const [w, h, d] = m.size, [lx, ly, lz] = m.low, out = []
+    for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) {
+      let x = 0
+      while (x < w) {
+        const k = m.cells[(y * d + z) * w + x]
+        if (!k) { x++; continue }
+        let e = x + 1
+        while (e < w && m.cells[(y * d + z) * w + e] === k) e++
+        out.push(lx + x, lx + e, ly + y, lz + z, k)
+        x = e
+      }
+    }
+    return out
+  }
+  try {
+    const base = `${server.url}/world`
+    const ben = link(base, { fetch: globalThis.fetch.bind(globalThis), you: 'ben-page', pin: null, lost() {} })
+    const ada = link(base, { fetch: globalThis.fetch.bind(globalThis), you: 'ada-page', pin: null, lost() {} })
+    await Promise.all([
+      fetch(`${base}/here`, { method: 'POST', body: JSON.stringify({ by: ben.me, name: 'Ben', at: [x0, 180, z0], yaw: 0 }) }),
+      fetch(`${base}/here`, { method: 'POST', body: JSON.stringify({ by: ada.me, name: 'Ada', at: [x0, 180, z0], yaw: 0 }) }),
+    ])
+    const carMake = live.car([x0, 180, z0])
+    const r = rowsOf(carMake)
+    const ref = 'car-shared-1'
+    const spawned = await fetch(`${base}/ask`, {
+      method: 'POST',
+      body: JSON.stringify({
+        by: ada.me,
+        edit: [1, r.length / 5, ...r],
+        release: [carMake.low[0] - 2, carMake.low[1] + 1, carMake.low[2]],
+        thing: {
+          id: ref, name: carMake.name, wish: '',
+          at: [carMake.low[0] + (carMake.size[0] >> 1), carMake.low[1], carMake.low[2] + (carMake.size[2] >> 1)],
+          size: carMake.size, facing: 'east',
+          controls: { scheme: 'drive', motor: carMake.motor, seats: carMake.seats, size: carMake.size },
+        },
+      }),
+    })
+    check(spawned.status === 202 && carMake.seats.length === 2, `spawned real two-seat car (${carMake.seats.length} seats, status ${spawned.status})`)
+    // Wait for the world process to bring the car alive before riding it.
+    let benFirst = 'gone'
+    for (let i = 0; i < 40 && benFirst !== 'ok'; i++) {
+      benFirst = await ben.ride(ref, true)
+      if (benFirst !== 'ok') await new Promise((done) => setTimeout(done, 50))
+    }
+    check(benFirst === 'ok', `first page mounts the two-seat car (${benFirst})`)
+    // Second page mounts through real living.ts + real link.ts against the running server.
+    let worldOn = false
+    const adaWorld = {
+      get on() { return worldOn },
+      set on(v) { worldOn = v },
+      ride: (id, on) => ada.ride(id, on),
+      drive() {},
+      onliving: null,
+      fetch: (...args) => ada.fetch(...args),
+      base: ada.base,
+    }
+    const h = harness({ world: adaWorld })
+    const thing = await h.spawn(carMake, carMake.size.map((v) => v / 2), [x0 + 21, road * M + 6, z0 + 9])
+    thing.ref = ref
+    adaWorld.on = true
+    h.alive.mount(thing)
+    for (let i = 0; i < 40 && h.alive.riding === thing; i++) await new Promise((done) => setTimeout(done, 25))
+    const refusedSaid = h.notices.join(' | ')
+    check(h.alive.riding === null && /Someone else is driving/.test(refusedSaid), `second page is set down on the real server and told why (riding=${!!h.alive.riding}, said="${refusedSaid}")`)
+    // First page gets off; second page can now take the wheel.
+    const benOff = await ben.ride(ref, false)
+    h.notices.length = 0
+    h.alive.mount(thing)
+    await new Promise((done) => setTimeout(done, 150))
+    check(benOff === 'ok' && h.alive.riding === thing && h.notices.length === 0, `after first page gets off (${benOff}), second page rides with no refusal (riding=${h.alive.riding === thing}, notices=${JSON.stringify(h.notices)})`)
+  } finally {
+    server.stop()
+  }
+}
+
 if (failures.length) {
   console.error(`FAILED\n  ${failures.join('\n  ')}`)
   process.exit(1)
 }
 console.log('riding: ok')
+process.exit(0)

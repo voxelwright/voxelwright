@@ -3,6 +3,7 @@
 // asks: the edits that reach the column come with the ask.
 
 import { dropped, need, open } from './bay.ts'
+import { wasmView } from './wasm.ts'
 
 export interface Ask {
   id: number
@@ -84,7 +85,7 @@ self.onmessage = async (e: MessageEvent<Ask>) => {
     let lacking = false
     { const wide = SIDE << lod, x0 = (ask.sx >> finer) * wide, z0 = (ask.sz >> finer) * wide; lacking = !(await need(core, x0, z0, x0 + wide, z0 + wide, 1 << lod, 8000)) }
     const spanAt = core.sector_span(ask.sx >> finer, ask.sz >> finer, lod)
-    const span = new Int32Array(core.memory.buffer, spanAt, 2)
+    const span = wasmView(Int32Array, core.memory, spanAt, 2)
     const lo = span[0] << finer, hi = ((span[1] + 1) << finer) - 1
     const count = ask.y1 - ask.y0 + 1, sizes = new Uint32Array(count)
     const parts: Uint32Array[] = []
@@ -92,7 +93,7 @@ self.onmessage = async (e: MessageEvent<Ask>) => {
     core.fine_cells(ask.bricks ? 1 : 0)
     // The column's edits are told to the core once: it keeps them for every sector asked of it after.
     const roomAt = core.edits_room(ask.edits.length)
-    new Int32Array(core.memory.buffer, roomAt, ask.edits.length).set(ask.edits)
+    wasmView(Int32Array, core.memory, roomAt, ask.edits.length).set(ask.edits)
     for (let i = 0; i < count; i++) {
       const sy = ask.y0 + i
       // Whether any edit reaches this sector: one that does not is what the rules alone make it.
@@ -103,7 +104,7 @@ self.onmessage = async (e: MessageEvent<Ask>) => {
       const n = finer ? core.make_finer(ask.sx, sy, ask.sz, finer) : core.make_sector(ask.sx, sy, ask.sz, lod)
       sizes[i] = n
       if (!finer) refused += core.fine_refused()
-      if (n) { const wordsAt = core.tree_words(); parts.push(new Uint32Array(core.memory.buffer, wordsAt, n).slice()); total += n }
+      if (n) { const wordsAt = core.tree_words(); parts.push(wasmView(Uint32Array, core.memory, wordsAt, n).slice()); total += n }
     }
     const words = new Uint32Array(total)
     let at = 0

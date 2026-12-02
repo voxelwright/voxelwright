@@ -10,6 +10,7 @@ import { street, trafficObstacleGap, stepDeepensOverlap } from '../page/street.t
 import { createRecorder } from '../page/recorder.ts'
 import { boxes as boxEdit, rows as rowsEdit, stream as streamEdits } from '../page/edits.ts'
 import { read as readTold } from '../page/told.ts'
+import { writeCoreEdits } from '../page/wasm.ts'
 import { readFile } from 'node:fs/promises'
 import { createWalkGraph } from '../sf-walks.mjs'
 
@@ -281,14 +282,37 @@ import { createWalkGraph } from '../sf-walks.mjs'
   assert.equal(packed[0], 5, 'streamEdits preserves tag 5 BoxRun stream')
   assert.equal(packed.length, e.words.length + 7, 'streamEdits concatenates tag 5 BoxRun and tag 1 Rows streams')
 
-  // 7b. `tellCore` WASM memory growth safety: `edits_room` must run before reading `core.memory.buffer`.
-  const mainSrc = await readFile(new URL('../page/main.ts', import.meta.url), 'utf8')
-  const tellLine = mainSrc.split('\n').find((l) => l.includes('const tellCore ='))
-  assert.ok(tellLine, 'main.ts defines tellCore')
-  assert.ok(
-    tellLine.indexOf('core.edits_room(') < tellLine.indexOf('core.memory.buffer'),
-    'tellCore must call core.edits_room() BEFORE reading core.memory.buffer to avoid detached ArrayBuffer TypeError on WASM growth',
-  )
+  // 7b. `tellCore` (`writeCoreEdits`) WASM memory growth safety: growing memory inside `edits_room`
+  // detaches the prior `ArrayBuffer`; `writeCoreEdits` must write into the live post-growth buffer.
+  {
+    const memory = new WebAssembly.Memory({ initial: 1, maximum: 4 })
+    const beforeBuf = memory.buffer
+    const roomOffset = 65536 + 256 // inside the freshly grown page 1
+    let appliedAfter = null
+    let grewInEditsRoom = false
+    const standInCore = {
+      memory,
+      edits_room(len) {
+        assert.equal(len, 6)
+        memory.grow(1)
+        grewInEditsRoom = true
+        return roomOffset
+      },
+      world_edit(after) {
+        appliedAfter = after
+      },
+    }
+    const words = new Int32Array([1, 1, 10, 20, 30, 40])
+    writeCoreEdits(standInCore, words)
+    assert.equal(grewInEditsRoom, true, 'stand-in edits_room grew WASM linear memory')
+    assert.equal(beforeBuf.byteLength, 0, 'growing WASM memory detached the pre-call ArrayBuffer')
+    assert.equal(appliedAfter, -1, 'writeCoreEdits calls world_edit(-1) after copying edit words')
+    assert.deepEqual(
+      Array.from(new Int32Array(memory.buffer, roomOffset, words.length)),
+      Array.from(words),
+      'writeCoreEdits writes edit words into the live post-growth ArrayBuffer',
+    )
+  }
 
   // 7c. `crumbs.ts` dust/burst caps: huge demolition dust counts never spin millions of Math.random() calls on main thread.
   const crumbsSrc = await readFile(new URL('../page/crumbs.ts', import.meta.url), 'utf8')

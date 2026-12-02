@@ -22,9 +22,14 @@ Checked against `main` at `f6c6b401`. The code wins over this page; when they di
 
 ## The engine's runner
 
-- `engine/test/all.mjs`: one command, about 150 checks. `--changed` runs only the checks that cover what the branch
+- `engine/test/all.mjs`: one command, about 186 checks. `--changed` runs only the checks that cover what the branch
   changed against `origin/main`, uncommitted files included; `--changed --list` says which and why without running
-  them. The mapping is `RULES` in `engine/test/changed.mjs`; "a file no rule matches runs everything".
+  them. `--no-draw` selects only non-drawing checks; `--no-draw --ci` drops `core`/`types` (separate CI jobs), Playwright
+  DOM checks, `judged` (`uv`), and multi-minute checks (`drivable`, `rulewrite`) for GPU-free Node CI. When `core`
+  (`cargo test --release`) fails solely on wall-clock timing assertions in `--lib`, the runner reruns only those failed
+  timing tests once alone with `--test-threads=1` (pinned to P-cores on Linux hybrid CPUs), runs `--test '*'` and `--doc`,
+  and reports `core` in the flake summary; any non-timing or logic failure stays red immediately. The mapping is `RULES`
+  in `engine/test/changed.mjs`; "a file no rule matches runs everything".
 - Paths under `.agents/`, `.claude/`, `docs/` and Markdown files map to no engine check (`RULES`' first entry,
   `'words'`). Paths outside `engine/` map to none either.
 - Checks that draw share one GPU through a lease (`turn` and `quiet` in `engine/test/kit.mjs`, `ENGINE_TURNS`,

@@ -653,6 +653,135 @@ try {
   rmSync(dir, { recursive: true, force: true })
 }
 
+// ── 6. Async lifecycle & out-of-order reply guards (#398) ────────────────────
+{
+  // 6a. pollCity() and act() must not mutate state, render DOM, or escalate after destroy().
+  const { doc, mount } = createMockDom()
+  globalThis.document = doc
+  let resolvePollFetch = null
+  let resolveActFetch = null
+  let escalations = 0
+  let now = 5000
+
+  const actor = { id: 'remote/alex', name: 'Alex', at: [0, 0, -25], yaw: 0, district: 'downtown', seed: 91, remote: true }
+  const social = createSocial({
+    mount,
+    now: () => now,
+    world: {
+      base: 'http://127.0.0.1:0/world',
+      me: 'player1',
+      name: () => 'player1',
+      fetch: (url) => {
+        if (String(url).endsWith('/city')) {
+          return new Promise((resolve) => { resolvePollFetch = resolve })
+        }
+        return new Promise((resolve) => { resolveActFetch = resolve })
+      },
+    },
+    observer: () => ({ at: [0, 0, 0], forward: [0, 0, -1], yaw: 0 }),
+    candidates: () => [actor],
+    canTalk: () => true,
+    onEscalateToMind: () => { escalations++ },
+    pollMs: 0,
+  })
+  social.frame()
+  const pendingPoll = social.pollCity()
+  const pendingAct = social.act('antagonize')
+  social.destroy()
+
+  resolvePollFetch({
+    ok: true,
+    json: async () => ({ heat: 0.85, witnesses: [{ witnessId: 'remote/alex', reportProgress: 0.7 }], mood: { dominant: 'tense', panicRatio: 0.4 } }),
+  })
+  resolveActFetch({
+    ok: true,
+    json: async () => ({
+      actorId: 'remote/alex',
+      name: 'Alex',
+      action: 'antagonize',
+      bark: { text: 'Late reply after destroy', mood: 'hostile', ms: 0, outcome: 'escalated' },
+      trust: -0.9,
+      mood: 'hostile',
+      intercepted: false,
+      escalateToMind: true,
+    }),
+  })
+
+  const [pollAfterDestroy, actAfterDestroy] = await Promise.all([pendingPoll, pendingAct])
+  check(
+    pollAfterDestroy === null && social.status.heat === 0 && social.status.witnesses.length === 0,
+    'pollCity() ignores in-flight reply after destroy() without mutating status',
+  )
+  check(
+    actAfterDestroy === null && escalations === 0 && social.lastResult?.remote === false,
+    'act() ignores in-flight POST /world/social reply after destroy() without escalating or overwriting state',
+  )
+
+  // 6b. Out-of-order POST /world/social replies must not overwrite newer act() state.
+  const dom2 = createMockDom()
+  globalThis.document = dom2.doc
+  const resolvers = []
+  const social2 = createSocial({
+    mount: dom2.mount,
+    now: () => now,
+    world: {
+      base: 'http://127.0.0.1:0/world',
+      me: 'player1',
+      name: () => 'player1',
+      fetch: () => new Promise((resolve) => { resolvers.push(resolve) }),
+    },
+    observer: () => ({ at: [0, 0, 0], forward: [0, 0, -1], yaw: 0 }),
+    candidates: () => [actor],
+    canTalk: () => true,
+    pollMs: 0,
+  })
+  social2.frame()
+  const firstAct = social2.act('greet')
+  const secondAct = social2.act('antagonize')
+  check(resolvers.length === 2, 'two overlapping POST /world/social requests were dispatched')
+
+  // Newer reply (#2) arrives first.
+  resolvers[1]({
+    ok: true,
+    json: async () => ({
+      actorId: 'remote/alex',
+      name: 'Alex',
+      action: 'antagonize',
+      bark: { text: 'Back off!', mood: 'hostile', ms: 0, outcome: 'escalated' },
+      trust: -0.5,
+      mood: 'hostile',
+      intercepted: false,
+      escalateToMind: false,
+    }),
+  })
+  const secondRes = await secondAct
+  check(
+    secondRes?.remote === true && social2.lastResult?.action === 'antagonize' && social2.lastResult?.trust === -0.5,
+    'newer act() reply updates lastResult cleanly',
+  )
+
+  // Stale reply (#1) arrives second and must be dropped.
+  resolvers[0]({
+    ok: true,
+    json: async () => ({
+      actorId: 'remote/alex',
+      name: 'Alex',
+      action: 'greet',
+      bark: { text: 'Stale greet reply', mood: 'friendly', ms: 0, outcome: 'friendly' },
+      trust: 0.9,
+      mood: 'friendly',
+      intercepted: false,
+      escalateToMind: false,
+    }),
+  })
+  const firstRes = await firstAct
+  check(
+    firstRes === null && social2.lastResult?.action === 'antagonize' && social2.lastResult?.trust === -0.5 && social2.lastResult?.bark.text === 'Back off!',
+    'stale out-of-order POST /world/social reply is dropped without overwriting newer act() state',
+  )
+  social2.destroy()
+}
+
 if (failures.length) {
   console.error(`FAILED\n  ${failures.join('\n  ')}`)
   process.exit(1)

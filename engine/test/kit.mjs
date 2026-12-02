@@ -2,7 +2,7 @@
 // WebGPU. Run by itself a script starts its own; under `node test/all.mjs` they all share the
 // one server and the one browser that it started (ENGINE_KIT says where).
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 
@@ -63,6 +63,119 @@ export function killProcessTree(child, sig = 'SIGTERM') {
   try { process.kill(-child.pid, sig) } catch { /* not a group leader or already gone */ }
   try { process.kill(child.pid, sig) } catch { /* already gone */ }
 }
+
+/**
+ * Exact `cargo test --lib` names in `engine/core` that enforce wall-clock timing assertions (#431, #374).
+ * Only a failure strictly within this set (and whose panic message is a timing assertion) may be rerun once
+ * single-threaded when `cargo test --release` fails on a busy machine.
+ */
+export const CORE_TIMING_TESTS = new Set([
+  'ballistics::tests::benchmark_100_bullets_plus_1_occluded_blast_under_0_5ms',
+  'beams::tests::benchmark_16_simultaneous_multi_bounce_beams_under_300us',
+  'bodies::carve::tests::carve_and_cca_split_32x32x32_completes_under_2ms',
+  'bodies::tests::car_crash_step_time_stays_within_60fps_budget',
+  'bodies::tests::masonry_that_stops_askew_lies_as_a_heap',
+  'bodies::tests::systemic_timesliced_support_job_no_stall',
+  'broadphase::tests::broadphase_1000_bodies_query_pairs_under_1ms',
+  'eqs::tests::find_cover_picks_behind_concrete_wall_and_is_fast',
+  'eqs::tests::find_shelter_picks_under_rain_awning_and_rejects_open_sky',
+  'eqs::tests::find_vantage_picks_elevated_balcony_with_clear_los_and_rejects_obstructed',
+  'fire::tests::phone_ignite_at_cap_is_o1_and_undersea_preserves_embers',
+  'joints::tests::high_stress_ten_link_chain_mass_ratio_and_perf',
+  'melee::tests::perf_16_dueling_weapons_one_second',
+  'nav::tests::dirty_invalidation_and_fast_rebake_after_blast',
+  'nav::tests::high_altitude_skyscraper_blasts_do_not_bloat_nav_or_dirty_cold_tiles',
+  'nav::tests::rvo2_200_agent_antipodal_crossing_and_narrow_doorway',
+  'perception::tests::batch_vision_100_agents_fov_lod_wall_and_perf',
+  'ragdoll::tests::performance_16_simultaneous_active_ragdolls_under_1_5ms',
+  'sports::tests::perf_20_active_balls_1s_under_half_ms',
+  'support::tests::support_job_slice_budget_and_speedup_benchmark',
+  'tests::fine_rows_across_a_far_sector_are_quick',
+  'water::tests::large_body_buoyancy_stays_under_budget',
+])
+
+const ANSI_RE = /\x1b\[[0-9;]*[a-zA-Z]/g
+const TIMING_PANIC_RE = /(\b\d+(?:\.\d+)?\s*(?:ms|us|µs)\b|FPS budget)/i
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * Parses `cargo test --release --quiet` output and returns the failed `--lib` test names ONLY when:
+ *   1. Cargo aborted specifically on `--lib` (not a compile error, integration test, or doc-test);
+ *   2. Exactly one `test result: FAILED.` summary exists and its failure count matches the `failures:` list;
+ *   3. Every failed test is in `CORE_TIMING_TESTS`; and
+ *   4. Every failed test's own final panic message is a wall-clock timing assertion (never a logic assertion).
+ * Returns null in every other case so a real or mixed failure is never retried or hidden.
+ */
+export function coreTimingFailures(rawOutput) {
+  if (typeof rawOutput !== 'string' || !rawOutput) return null
+  const out = rawOutput.replace(ANSI_RE, '').replace(/\r\n/g, '\n')
+  if (!/error: test failed, to rerun pass [`']--lib[`']\s*$/.test(out)) return null
+  const summaries = [...out.matchAll(/^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; \d+ ignored; \d+ measured; \d+ filtered out;/gm)]
+  if (summaries.length !== 1 || summaries[0][1] !== 'FAILED') return null
+  const reportedFailed = Number(summaries[0][3])
+  if (!Number.isInteger(reportedFailed) || reportedFailed < 1) return null
+
+  const summaryIdx = summaries[0].index
+  const beforeSummary = out.slice(0, summaryIdx)
+  const failBlock = /\nfailures:\n((?:    [^\n]+\n)+)\n*$/.exec(beforeSummary)
+  if (!failBlock) return null
+  const names = failBlock[1].trimEnd().split('\n').map((l) => l.slice(4))
+  if (names.length !== reportedFailed || new Set(names).size !== names.length) return null
+  for (const name of names) {
+    if (!/^[a-zA-Z0-9_:]+$/.test(name) || !CORE_TIMING_TESTS.has(name)) return null
+  }
+
+  // Locate the stdout detail section (between `failures:\n\n---- ` and the final summary `failures:\n`)
+  // and verify each failed test's own last panic message is a wall-clock timing failure, not a logic failure.
+  const detailEnd = failBlock.index
+  const detailStart = beforeSummary.search(/(?:^|\n)failures:\n\n---- /)
+  if (detailStart < 0 || detailStart >= detailEnd) return null
+  const details = beforeSummary.slice(detailStart, detailEnd)
+  for (const name of names) {
+    const header = `---- ${name} stdout ----\n`
+    const at = details.indexOf(header)
+    if (at < 0) return null
+    const rest = details.slice(at + header.length)
+    const nextHeader = rest.search(/\n---- [^\n]+ stdout ----\n/)
+    const section = nextHeader >= 0 ? rest.slice(0, nextHeader) : rest
+    const panicRe = new RegExp(`^thread '${escapeRe(name)}'[^\\n]*panicked at [^\\n]+:\\n([\\s\\S]*?)(?=\\n(?:note:|stack backtrace:|$)|$)`, 'gm')
+    const panics = [...section.matchAll(panicRe)]
+    if (!panics.length) return null
+    const lastPanicMsg = panics.at(-1)[1].trim()
+    if (!TIMING_PANIC_RE.test(lastPanicMsg)) return null
+  }
+  return names
+}
+
+/**
+ * Verifies that a single-threaded `--lib -- --test-threads=1 --exact <names>` rerun actually executed and passed
+ * every expected test (zero failed, zero ignored, exact `passed` count).
+ */
+export function coreRerunPassed(rawOutput, expectedCount) {
+  if (typeof rawOutput !== 'string' || !Number.isInteger(expectedCount) || expectedCount < 1) return false
+  const out = rawOutput.replace(ANSI_RE, '').replace(/\r\n/g, '\n')
+  const summaries = [...out.matchAll(/^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored; \d+ measured; \d+ filtered out;/gm)]
+  if (summaries.length !== 1) return false
+  return summaries[0][1] === 'ok' && Number(summaries[0][2]) === expectedCount && Number(summaries[0][3]) === 0 && Number(summaries[0][4]) === 0
+}
+
+/**
+ * On Linux hybrid CPUs (e.g., Intel P-cores + E-cores), returns the P-core CPU list from `/sys/devices/cpu_core/cpus`
+ * when `taskset` is available, so single-threaded timing reruns are not scheduled onto slower efficiency cores.
+ * Returns null on homogeneous CPUs or non-Linux hosts.
+ */
+export function performanceCpuList() {
+  if (process.platform !== 'linux') return null
+  if (!existsSync('/sys/devices/cpu_core/cpus') || !existsSync('/sys/devices/cpu_atom/cpus')) return null
+  try {
+    const cpus = readFileSync('/sys/devices/cpu_core/cpus', 'utf8').trim()
+    if (!/^\d+(?:[-,]\d+)*$/.test(cpus)) return null
+    const probe = spawnSync('taskset', ['--version'], { stdio: 'ignore' })
+    return probe.status === 0 ? cpus : null
+  } catch {
+    return null
+  }
+}
 // Ephemeral Playwright profiles live in `/tmp` and are deleted on browser close, so writing Chromium's GPU shader
 // persistent cache to disk gives zero reuse while exposing Linux/SteamOS tmpfs `usrquota` (`EDQUOT` -> SQLite
 // `SQLITE_IOERR_WRITE` -> `gpu_persistent_cache.cc` `ImmediateCrash` SIGTRAP killing the GPU process, #255).
@@ -79,9 +192,76 @@ export const CHROME = {
 // The static realm runs on Metal on the Mac and on the Ally's AMD GPU through headless Vulkan.
 export const REALM_CHROME = CHROME
 
+/**
+ * Maximum UTF-8 byte length for Chrome's `TMPDIR` before we substitute a short private folder.
+ * Chromium places `com.google.Chrome.XXXXXX/SingletonSocket` (42 bytes) inside `TMPDIR`; POSIX
+ * `sockaddr_un.sun_path` caps at 104 bytes on macOS and 108 on Linux, so leaving a 44-byte margin
+ * avoids `Socket path too long` SIGABRT crashes when an agent harness sets a deep `TMPDIR` (#431).
+ */
+export const MAX_CHROME_TMPDIR_BYTES = 60
+
+/**
+ * Prepares a child-process `env` for launching Chrome when `TMPDIR` is too long for `SingletonSocket`.
+ * Leaves `process.env.TMPDIR` untouched; prefers `~/.cache/vw-chrome-XXXXXX` when it fits within the
+ * byte budget (keeping off `/tmp` tmpfs quotas on SteamOS/ROG Ally), falling back to `/tmp`.
+ */
+export function chromeLaunchEnv(baseEnv = process.env) {
+  const currentTmp = baseEnv?.TMPDIR || tmpdir()
+  if (process.platform === 'win32' || Buffer.byteLength(currentTmp, 'utf8') <= MAX_CHROME_TMPDIR_BYTES) {
+    return { dir: null, env: baseEnv, cleanup: () => {} }
+  }
+  const suffixLen = '/vw-chrome-XXXXXX'.length
+  const cacheDir = join(homedir(), '.cache')
+  let dir = null
+  if (Buffer.byteLength(cacheDir, 'utf8') + suffixLen <= MAX_CHROME_TMPDIR_BYTES) {
+    try {
+      mkdirSync(cacheDir, { recursive: true })
+      dir = mkdtempSync(join(cacheDir, 'vw-chrome-'))
+    } catch { /* fall back to /tmp */ }
+  }
+  if (!dir) dir = mkdtempSync('/tmp/vw-chrome-')
+  let cleaned = false
+  const cleanup = () => {
+    if (cleaned) return
+    cleaned = true
+    process.off('exit', cleanup)
+    try { rmSync(dir, { recursive: true, force: true }) } catch { /* best-effort cleanup */ }
+  }
+  process.once('exit', cleanup)
+  return { dir, env: { ...baseEnv, TMPDIR: dir }, cleanup }
+}
+
+/** Launches Chromium with a short private `TMPDIR` when the caller's `TMPDIR` would overflow `SingletonSocket` (#431). */
+export async function launchChrome(options = CHROME) {
+  const { chromium } = await loadPlaywright()
+  const { dir, env, cleanup } = chromeLaunchEnv(options?.env ?? process.env)
+  try {
+    const browser = await chromium.launch(dir ? { ...options, env } : options)
+    if (dir) browser.once('disconnected', cleanup)
+    return browser
+  } catch (err) {
+    cleanup()
+    throw err
+  }
+}
+
+/** Launches a Playwright Chromium server with a short private `TMPDIR` when needed (#431). */
+export async function launchChromeServer(options = CHROME) {
+  const { chromium } = await loadPlaywright()
+  const { dir, env, cleanup } = chromeLaunchEnv(options?.env ?? process.env)
+  try {
+    const server = await chromium.launchServer(dir ? { ...options, env } : options)
+    if (dir) server.once('close', cleanup)
+    return server
+  } catch (err) {
+    cleanup()
+    throw err
+  }
+}
+
 /** The browsers a check may draw with, by name. Take a turn first (`turn`, `quiet`). */
 export const browsers = {
-  chrome: async () => (await loadPlaywright()).chromium.launch(CHROME),
+  chrome: () => launchChrome(CHROME),
   webkit: async () => (await loadPlaywright()).webkit.launch({ headless: CHROME.headless }),
 }
 
@@ -570,9 +750,8 @@ export async function timed({ check, measure, passes, say, first, firstAlone = f
 /** A browser to draw with: the one a run of all the checks shares, or one of its own. Either way after a turn. */
 export async function chrome(opts) {
   await turn(opts)
-  const { chromium } = await loadPlaywright()
   const shared = process.env.ENGINE_KIT ? JSON.parse(process.env.ENGINE_KIT) : null
-  return shared ? chromium.connect(shared.ws) : chromium.launch(CHROME)
+  return shared ? (await loadPlaywright()).chromium.connect(shared.ws) : launchChrome(CHROME)
 }
 
 /** Starts the page server on a port of its own; reports it is sent are thrown away unless a file is named. */

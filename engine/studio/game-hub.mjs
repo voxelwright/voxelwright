@@ -155,7 +155,12 @@ async function loadHeadlessRuntime() {
       import('playwright'),
       import('../test/kit.mjs'),
     ])
-    cachedHeadlessRuntime = { chromium, CHROME: kit.CHROME, acquireGpuTurn: kit.turn }
+    cachedHeadlessRuntime = {
+      chromium,
+      CHROME: kit.CHROME,
+      acquireGpuTurn: kit.turn,
+      launchChrome: kit.launchChrome ?? ((opts = kit.CHROME) => chromium.launch(opts)),
+    }
     return cachedHeadlessRuntime
   } catch (localErr) {
     if (localErr?.code !== 'ERR_MODULE_NOT_FOUND') throw localErr
@@ -172,7 +177,12 @@ async function loadHeadlessRuntime() {
       import(pathToFileURL(fallbackPw).href),
       import(pathToFileURL(fallbackKit).href),
     ])
-    cachedHeadlessRuntime = { chromium, CHROME: kit.CHROME, acquireGpuTurn: kit.turn }
+    cachedHeadlessRuntime = {
+      chromium,
+      CHROME: kit.CHROME,
+      acquireGpuTurn: kit.turn,
+      launchChrome: kit.launchChrome ?? ((opts = kit.CHROME) => chromium.launch(opts)),
+    }
     return cachedHeadlessRuntime
   }
 }
@@ -741,7 +751,7 @@ export class GameSessionHub {
     let browser = null
 
     try {
-      const { chromium, CHROME, acquireGpuTurn } = await this.#loadRuntime()
+      const { chromium, CHROME, acquireGpuTurn, launchChrome } = await this.#loadRuntime()
       const engineDir = worktreePath ? join(resolve(worktreePath), 'engine') : ENGINE_ROOT
       let baseUrl = url
       let dist = null
@@ -849,7 +859,7 @@ export class GameSessionHub {
         }
       }
 
-      browser = await chromium.launch(CHROME)
+      browser = launchChrome ? await launchChrome(CHROME) : await chromium.launch(CHROME)
       record.headless.browser = browser
       browser.once?.('disconnected', () => onHeadlessDead('browser disconnected'))
       const context = await browser.newContext({

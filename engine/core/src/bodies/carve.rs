@@ -1445,13 +1445,20 @@ mod tests {
             let _ = carve_plane(&mut warm, warm_pos, [1.0, 0.0, 0.0], 2.0, &mut nid);
         }
 
-        let mut body = Body::new(1, solid_box(size, brick), size, [0, 0, 0]);
-        let cut_pt = body.pos;
-        let mut next_id = 2;
-
-        let t0 = std::time::Instant::now();
-        let report = carve_plane(&mut body, cut_pt, [1.0, 0.0, 0.0], 2.0, &mut next_id);
-        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        // Best of five fresh bodies, as melee.rs and nav/mod.rs time theirs: one sample judged alone fails when
+        // `cargo test --release` has every core busy and the scheduler takes the thread away mid-cut (#374).
+        let mut elapsed_ms = f64::INFINITY;
+        let (mut body, mut report) = (None, None);
+        for _ in 0..5 {
+            let mut fresh = Body::new(1, solid_box(size, brick), size, [0, 0, 0]);
+            let cut_pt = fresh.pos;
+            let mut next_id = 2;
+            let t0 = std::time::Instant::now();
+            let cut = carve_plane(&mut fresh, cut_pt, [1.0, 0.0, 0.0], 2.0, &mut next_id);
+            elapsed_ms = elapsed_ms.min(t0.elapsed().as_secs_f64() * 1000.0);
+            (body, report) = (Some(fresh), Some(cut));
+        }
+        let (body, report) = (body.unwrap(), report.unwrap());
 
         eprintln!(
             "32x32x32 carve + CCA split: {elapsed_ms:.3} ms (removed={}, kept={}, split={})",

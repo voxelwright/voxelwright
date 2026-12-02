@@ -1357,17 +1357,21 @@ mod tests {
         }
         // Warm Ground sector cache once.
         let city_pairs = city_batch.step(&mut bodies.ground, n, 300.0);
+        // Best of 5 windows of 20 iterations, as melee.rs and nav/mod.rs time theirs (#374).
         let iters = 20;
-        let t0 = Instant::now();
-        for _ in 0..iters {
-            city_batch.step(&mut bodies.ground, n, 300.0);
+        let mut avg_ms = f64::INFINITY;
+        for _ in 0..5 {
+            let t0 = Instant::now();
+            for _ in 0..iters {
+                city_batch.step(&mut bodies.ground, n, 300.0);
+            }
+            avg_ms = avg_ms.min((t0.elapsed().as_secs_f64() * 1000.0) / iters as f64);
         }
-        let avg_ms = (t0.elapsed().as_secs_f64() * 1000.0) / iters as f64;
-        eprintln!("perception_vision_step (100 agents, live city + wall): {avg_ms:.3} ms ({city_pairs} pairs)");
+        eprintln!("perception_vision_step (100 agents, live city + wall), best of 5: {avg_ms:.3} ms ({city_pairs} pairs)");
         #[cfg(not(debug_assertions))]
         assert!(
             avg_ms < 1.0,
-            "100-agent batch vision took {avg_ms:.3} ms (gate < 1.0 ms)"
+            "100-agent batch vision best of 5 took {avg_ms:.3} ms (gate < 1.0 ms)"
         );
 
         // Verify live edit invalidation: punch a wide doorway through the brick wall and verify
