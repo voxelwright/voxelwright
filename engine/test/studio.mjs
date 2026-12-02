@@ -243,6 +243,93 @@ mkdirSync(workDir, { recursive: true })
       await unitHub.closeAll()
     }
 
+    // Dead headless sessions release their GPU turn immediately instead of holding it until idle timeout (#431)
+    {
+      const { EventEmitter } = await import('node:events')
+      const makeFakeWs = () => {
+        const ee = new EventEmitter()
+        ee.open = true
+        ee.sent = []
+        ee.sendJson = (m) => { ee.sent.push(m) }
+        ee.close = () => { ee.open = false; ee.emit('close') }
+        return ee
+      }
+      let turnsHeld = 0
+      let turnsAcquired = 0
+      const browsers = []
+      const makeFakeRuntime = (hubRef) => async () => ({
+        CHROME: {},
+        acquireGpuTurn: async () => {
+          turnsHeld++
+          turnsAcquired++
+          let released = false
+          return () => { if (!released) { released = true; turnsHeld-- } }
+        },
+        chromium: {
+          launch: async () => {
+            const browser = new EventEmitter()
+            let connected = true
+            browser.isConnected = () => connected
+            browser.close = async () => { connected = false }
+            browser.process = () => ({ kill() {} })
+            browser._disconnect = () => { connected = false; browser.emit('disconnected') }
+            browser._markDeadSilently = () => { connected = false }
+            browser.newContext = async () => ({
+              newPage: async () => {
+                const page = new EventEmitter()
+                let closed = false
+                page.isClosed = () => closed
+                page.goto = async (urlStr) => {
+                  const u = new URL(urlStr)
+                  const sid = new URLSearchParams(u.hash.slice(1)).get('session')
+                  const ws = makeFakeWs()
+                  hubRef.current.attachSocket(ws, { sessionId: sid, kind: 'headless' })
+                  ws.emit('message', JSON.stringify({ type: 'register', sessionId: sid, tools: [] }))
+                }
+                page._crash = () => { closed = true; page.emit('crash') }
+                browser._page = page
+                return page
+              },
+              newCDPSession: async () => ({ send: async () => {}, detach: async () => {} }),
+            })
+            browsers.push(browser)
+            return browser
+          },
+        },
+      })
+      const hubRef = { current: null }
+      const deadHub = new GameSessionHub({
+        bridgeUrl: 'http://127.0.0.1:1',
+        secret: 'sec',
+        idleMs: 0,
+        loadRuntime: makeFakeRuntime(hubRef),
+      })
+      hubRef.current = deadHub
+      check(turnsHeld === 0 && turnsAcquired === 0, 'hub with no sessions acquires and holds 0 GPU turns')
+
+      // 1. Browser disconnect immediately closes dead headless session and releases GPU turn even when idleMs=0
+      const s1 = await deadHub.spawnHeadless({ url: 'http://127.0.0.1:1/city', waitSettled: false })
+      check(turnsHeld === 1 && deadHub.listSessions().length === 1, 'spawned headless session holds 1 GPU turn')
+      browsers.at(-1)._disconnect()
+      await sleep(20)
+      check(turnsHeld === 0 && deadHub.getSession(s1.sessionId) === null, 'disconnected headless browser immediately releases its GPU turn and removes session')
+
+      // 2. Page crash immediately releases GPU turn
+      const s2 = await deadHub.spawnHeadless({ url: 'http://127.0.0.1:1/city', waitSettled: false })
+      check(turnsHeld === 1, 'second headless session holds 1 GPU turn')
+      browsers.at(-1)._page._crash()
+      await sleep(20)
+      check(turnsHeld === 0 && deadHub.getSession(s2.sessionId) === null, 'crashed headless page immediately releases its GPU turn and removes session')
+
+      // 3. Silently dead browser poked via invoke() is reaped immediately without keeping turn alive
+      const s3 = await deadHub.spawnHeadless({ url: 'http://127.0.0.1:1/city', waitSettled: false })
+      browsers.at(-1)._markDeadSilently()
+      let deadErr = ''
+      try { await deadHub.invoke({ sessionId: s3.sessionId, op: 'status', access: 'observe' }) } catch (e) { deadErr = e.message }
+      check(turnsHeld === 0 && deadHub.getSession(s3.sessionId) === null && /dead/i.test(deadErr), `poking silently dead headless session reaps it and releases GPU turn (${deadErr})`)
+      await deadHub.closeAll()
+    }
+
     // Stdio MCP proxy: malformed JSON gets -32700, --bridge without --secret fails loudly, non-2xx wrapped as JSON-RPC error (#391, #377)
     {
       const badBridge = createServer((_req, res) => { res.writeHead(502, { 'Content-Type': 'text/plain' }); res.end('bad gateway plain text') })
