@@ -37,6 +37,8 @@ const STYLE = /* css */ `
   --rp-ink: #f2f5fa;
   --rp-muted: rgba(226, 232, 242, 0.68);
   inset: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  /* An on-screen keyboard shrinks only the visual viewport (--seen, from fitViewport): centre in what it leaves. */
+  bottom: max(env(safe-area-inset-bottom, 0px), calc(100dvh - var(--seen, 100dvh)));
   margin: auto;
   padding: 0;
   width: min(444px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 24px));
@@ -425,12 +427,14 @@ const STYLE = /* css */ `
 @media (pointer: coarse) and (orientation: landscape) {
   #radio-picker {
     width: min(680px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 24px));
-    max-height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 16px);
+    max-height: min(calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 16px), calc(var(--seen, 100dvh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 12px));
   }
   #radio-picker .rp-head { padding: 8px 14px 6px; }
   #radio-picker .rp-now { padding: 8px 14px; gap: 8px 12px; }
   #radio-picker .rp-providers { padding: 6px 14px; }
   #radio-picker .rp-art { width: 46px; height: 46px; }
+  /* Typing a link with the keyboard up: the field needs the room more than the now-playing card does (#387). */
+  #radio-picker:has(.rp-body input:is([type="text"], [type="password"]):focus) .rp-now { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
