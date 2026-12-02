@@ -1718,8 +1718,10 @@ export function street(o: {
               if (inLane(tx, tz, 12)) return false
               const ix = Math.round(tx), iz = Math.round(tz), fy = feetAt(tx, tz)
               if (Math.abs(fy - high) > 8) return false
-              const groundMat = o.land.world_kind(ix, fy - 1, iz) & 15
-              if (groundMat === 6 || groundMat === 12 || groundMat === 4) return false
+              const groundCell = o.land.world_kind(ix, fy - 1, iz)
+              const groundMat = groundCell & 15
+              // Keep bystanders on sidewalks (never asphalt, road markings/crosswalks, track, or water).
+              if (groundMat === 6 || groundMat === 12 || groundMat === 4 || (groundCell & 16) !== 0) return false
               return o.land.world_kind(ix, fy + 6, iz) === 0
                 && o.land.world_kind(ix, fy + 10, iz) === 0
                 && o.land.world_kind(ix, fy + 14, iz) === 0
@@ -1729,17 +1731,17 @@ export function street(o: {
               for (let yy = 18; yy <= 40; yy += 4) if (o.land.world_kind(ix, fy + yy, iz) !== 0) return false
               return true
             }
-            // Walk briskly up to the open curb edge near the stuck robotaxi (never into road lanes, walls, or tight clusters).
-            const maxGather = Math.min(64, Math.max(0, Math.floor(vl - 46)))
+            // Walk briskly up to the open curb edge near the stuck robotaxi (never into road lanes, crosswalks, or walls).
+            const maxGather = Math.min(96, Math.max(0, Math.floor(vl - 42)))
             let bestStep = 0
             for (let step = 4; step <= maxGather; step += 4) {
               const tx = x + ux * step, tz = z + uz * step
               if (!curbSafe(tx, tz)) break
               bestStep = step
-              if (openSky(tx, tz) && step >= 24 && vl - step <= 68) break
+              if (openSky(tx, tz) && step >= 24 && vl - step <= 58) break
             }
             if (bestStep > 0) {
-              const moveDur = Math.max(0.9, bestStep / 24)
+              const moveDur = Math.max(0.9, bestStep / 28)
               const moveEnv = ease((age - 0.45) / moveDur)
               rtdx = ux * bestStep * moveEnv
               rtdz = uz * bestStep * moveEnv
