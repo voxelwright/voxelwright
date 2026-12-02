@@ -6603,8 +6603,8 @@ pub fn make(s: &mut Scratch) {
     let z_max = ((s.low[2] + side - 1) << k) + size / 2;
     let least = least_step(size);
     let low_y = s.low[1] << k;
-    let fine_l0 = s.finer && k == 0;
-    let fine_cables = s.finer && k <= 2;
+    let fine_l0 = s.finer && s.fine_detail && k == 0;
+    let fine_cables = s.finer && s.fine_detail && k <= 2;
     // Never rasterize thin cables into coarse solid voxels (at L1/L2 they use fine blocks when `s.finer`, or are omitted).
     let skip_cables = fine_cables || k > 0;
 
@@ -8279,6 +8279,89 @@ mod tests {
             let gy = ground(x, z);
             assert_eq!(kind_single(x, gy, z), s.cells[at((x - 64) as usize, (gy - 64) as usize, (z - 64) as usize)] & !FINE);
         }
+        clear();
+    }
+
+    /// With `fine_cells(1)` enabled, `world_kind` on an unedited sloped Bay cell must not flip from air (`kind_single`)
+    /// to a padded `FINE` surface cell once an unrelated edit enters the same 64³ sector (#431), while user `Edit::Fine`
+    /// runs in `Ground` and visual `make_sector` grade/kerb bevels both continue to work.
+    #[test]
+    fn ground_kind_matches_kind_single_with_finer_and_edits() {
+        use crate::kinds::{FINE, WOOD};
+        let mut bytes = pack();
+        // Slope the pack's ground grid along x so `road_top4` produces fractional quarter-cell pads above `c.g`.
+        for j in 0..65usize {
+            for i in 0..65usize {
+                let h = 100i16 + (i as i16) * 2;
+                let off = 64 + (j * 65 + i) * 2;
+                bytes[off..off + 2].copy_from_slice(&h.to_le_bytes());
+            }
+        }
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), room(bytes.len()), bytes.len()); }
+        crate::world_forget();
+        assert_eq!(load(), 1);
+
+        // Find a cell in sector (1, 1, 1) (64..128) where visual `make` pads `FINE` into an air cell above `kind_single`.
+        let mut s = Scratch::new();
+        s.finer = true;
+        s.start(1, 1, 1, 0);
+        make(&mut s);
+        let mut probe = None;
+        'find: for z in 70..95i32 {
+            for x in 70..120i32 {
+                let y = ground(x, z) + 1;
+                if !(64..128).contains(&y) { continue; }
+                let visual = s.cells[at((x - 64) as usize, (y - 64) as usize, (z - 64) as usize)];
+                if visual & FINE != 0 && kind_single(x, y, z) == 0 {
+                    probe = Some((x, y, z));
+                    break 'find;
+                }
+            }
+        }
+        let (px, py, pz) = probe.expect("sloped Bay pack should have a visual FINE grade cell above kind_single");
+        assert_eq!(crate::world_kind(px, py, pz), 0, "before any edit, world_kind matches kind_single");
+        // Enable `fine_cells(1)` after `Ground` exists (matching `world.onFine()` when a grain-4 thing is made).
+        crate::fine_cells(1);
+
+        // Lay and remove an edit in the same 64³ sector (away from probe), then query the edited column so `Ground::keep`
+        // materializes sector (1, 1, 1) into `Ground::kept`.
+        let ex = 66;
+        let ez = 66;
+        let ey = ground(ex, ez) + 2;
+        let lay_words = [1, 1, ex, ex + 2, ey, ez, kind(WOOD, OWN) as i32];
+        unsafe { std::ptr::copy_nonoverlapping(lay_words.as_ptr(), crate::edits_room(lay_words.len()), lay_words.len()); }
+        crate::world_edit(-1);
+        let clear_words = [1, 1, ex, ex + 2, ey, ez, 0];
+        unsafe { std::ptr::copy_nonoverlapping(clear_words.as_ptr(), crate::edits_room(clear_words.len()), clear_words.len()); }
+        crate::world_edit(-1);
+        assert_eq!(crate::world_kind(ex, ey, ez), 0, "querying the edited column materializes sector (1,1,1) in Ground::kept");
+
+        assert_eq!(
+            crate::world_kind(px, py, pz),
+            0,
+            "after Ground::keep runs on the sector with fine_cells(1), unedited cell ({px},{py},{pz}) must still match kind_single (0)"
+        );
+
+        // User `Edit::Fine` (tag 3, grain 4) still applies in `Ground` and is readable via `world_kind`, without perturbing probe.
+        let fx = 68;
+        let fz = 68;
+        let fy = ground(fx, fz) + 2;
+        let fine_words = [3, 1, fx * 4, fx * 4 + 4, fy * 4, fz * 4, kind(WOOD, OWN) as i32];
+        unsafe { std::ptr::copy_nonoverlapping(fine_words.as_ptr(), crate::edits_room(fine_words.len()), fine_words.len()); }
+        crate::world_edit(-1);
+        assert_eq!(
+            material(crate::world_kind(fx, fy, fz) as Kind),
+            WOOD,
+            "user Edit::Fine must still be visible in world_kind"
+        );
+        assert_eq!(
+            crate::world_kind(px, py, pz),
+            0,
+            "after Edit::Fine in the same sector, unedited cell ({px},{py},{pz}) must remain air"
+        );
+
+        crate::fine_cells(0);
+        crate::world_forget();
         clear();
     }
 
