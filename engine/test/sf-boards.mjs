@@ -115,7 +115,8 @@ const BRAND = { x: [[13, 13, 13], [255, 255, 255]], linkedin: [[255, 255, 255], 
 /** In a page at its first view: watches it for some seconds and says what it shows (each board in the picture, the banner's cloth whole and readable, the keys' boxes) and what lies over what. */
 const COMPOSED = async (ms) => {
   const e = globalThis.engine, b = e.boards, box = (el) => { const r = el.getBoundingClientRect(); return { x0: r.left, y0: r.top, x1: r.right, y1: r.bottom } }
-  const keys = { credits: box(document.querySelector('#first .credits')) }
+  // (Credits went into the settings panel, #130: the corner's key in the first view is the settings key now.)
+  const keys = { credits: box(document.querySelector('#first .credits') ?? document.querySelector('#realm .fold')) }
   const boards = b.records.map((r) => { const w = b.where(r.id); return { id: r.id, type: r.type, box: w && { x0: w.x - w.wide / 2, y0: w.y - w.high / 2, x1: w.x + w.wide / 2, y1: w.y + w.high / 2 } } })
   const inside = (k) => !!k && k.x0 >= 0 && k.y0 >= 0 && k.x1 <= innerWidth && k.y1 <= innerHeight, meet = (a, c, by = 0) => a.x0 < c.x1 + by && a.x1 > c.x0 - by && a.y0 < c.y1 + by && a.y1 > c.y0 - by
   // The banner, every 200 ms: whole in the picture and readable, and whether a key was ever over it.
@@ -289,8 +290,8 @@ try {
   const over = (target) => target.evaluate(() => {
     const seen = (el) => { if (!el) return false; const r = el.getBoundingClientRect(), st = getComputedStyle(el); return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none' && el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) }
     const one = (q) => seen(document.querySelector(q))
-    const credits = document.querySelector('#first .credits').getBoundingClientRect()
-    return { first: document.documentElement.classList.contains('first'), engaged: globalThis.engine.first.engaged, hud: one('#hud'), aim: one('#aim'), sky: one('#realm .sky'), tools: one('#realm .tools') || one('#realm .toolkey') || one('#realm .held'), fold: one('#realm .fold'), thumbs: one('#realm .use'), where: one('#where'), explore: one('#first .explore'), credits: one('#first .credits'), creditsBox: [Math.round(credits.width), Math.round(credits.height)], focus: document.activeElement?.tagName ?? '', wall: [...document.querySelectorAll('body *')].filter((el) => !el.closest('#first, nav, [popover]') && seen(el) && [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim().length > 40)).length, sources: [...document.querySelectorAll('#first-credits li')].map((li) => li.textContent) }
+    const credits = (document.querySelector('#first .credits') ?? document.querySelector('#realm .fold')).getBoundingClientRect()
+    return { first: document.documentElement.classList.contains('first'), engaged: globalThis.engine.first.engaged, hud: one('#hud'), aim: one('#aim'), sky: one('#realm .sky'), tools: one('#realm .tools') || one('#realm .toolkey') || one('#realm .held'), fold: one('#realm .fold'), thumbs: one('#realm .use'), where: one('#where'), explore: one('#first .explore'), credits: one('#first .credits') || one('#realm .fold'), creditsBox: [Math.round(credits.width), Math.round(credits.height)], focus: document.activeElement?.tagName ?? '', wall: [...document.querySelectorAll('body *')].filter((el) => !el.closest('#first, nav, [popover]') && seen(el) && [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim().length > 40)).length, sources: [...document.querySelectorAll('#first-credits li')].map((li) => li.textContent) }
   })
   const firstView = await over(realm)
   await page.screenshot({ path: join(shots, 'first-desktop.png') })
