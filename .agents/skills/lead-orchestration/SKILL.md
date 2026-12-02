@@ -123,6 +123,10 @@ and when to break them, is in `agentic-development`.
   touched.
 - Read the diff against main before merging, and keep both sides of each
   conflict.
+- Include a short plain-English `## Release notes` section in PR descriptions
+  for `engine/`, `site/`, `deploy/`, or `master/` changes (player/visitor
+  impact, no file dumps or check logs; use `none` for internal-only PRs) so
+  `deploy/release.mjs` publishes readable GitHub Releases.
 
 ## The machine
 
