@@ -69,7 +69,7 @@ seconds and kilograms.
   | Ragdolls | `ragdoll.rs`, from `step_ragdolls` | fixed 240 Hz accumulator (`RAGDOLL_STEP = 1/240 s`); inter-ragdoll collisions and sleep checks every 4th substep (60 Hz) | Its own XPBD solver |
   | Projectiles | `ballistics.rs`, from `step_ballistics` | shared capped `world_dt`, substeps | Swept rays |
   | Eye-candy rubble | `engine/page/avbd-rubble.ts`, GPU | world time owed, stepped once 1/240 s is owed, at most 1/30 s; none while time is stopped | Penalty Jacobi, AVBD-inspired; never read back; a 64 x 64 floor tile per burst |
-  | What stands | `support.rs`, `SupportJob` | 50 000 ops per 60 Hz queue tick (`QUEUE_TICK = 1/60 s`) | Integer reach and load rule |
+  | What stands | `support.rs`, `SupportJob` (wired from `release_box_below` for blasts, fuses and crushes; `bodies_release` stays synchronous) | Per 60 Hz queue tick (`QUEUE_TICK = 1/60 s`): deferred column-major gather (`1` cold Bay column or `6` desktop / `4` phone generic-city sectors; `24` warm/span-skipped fast sectors) + bounding-box-pruned solve (`550 000` desktop / `250 000` phone ops), revalidated via `revalidate_loose` against live `Ground` with `shove` and `max_bodies` forwarded (#259, #332) | Integer reach, load and topple rule (with below-hinge reachability re-check) |
 
   `solver.rs` holds only what the step keeps between steps: `ManifoldCache`, `ManifoldKey`, `WORLD_BODY_ID` and
   `DEFAULT_WARM_START_SCALE`. (The soft-step contact solver it once held was never called, and was deleted in

@@ -53,14 +53,18 @@ impl Region {
         region
     }
 
-    /// Each sector the box reaches, in turn.
+    /// Each sector the box reaches, in column-major `(sz, sx)` outer, `sy` inner order so
+    /// vertical layers of one column reuse `bay::SECTOR_COLS`.
     pub fn sectors(&mut self, mut each: impl FnMut(i32, i32, i32, &mut Region)) {
         let side = SIDE as i32;
         let (low, size) = (self.low, self.size);
+        if size[0] == 0 || size[1] == 0 || size[2] == 0 {
+            return;
+        }
         let high = [low[0] + size[0] as i32, low[1] + size[1] as i32, low[2] + size[2] as i32];
-        for sy in low[1].div_euclid(side)..=(high[1] - 1).div_euclid(side) {
-            for sz in low[2].div_euclid(side)..=(high[2] - 1).div_euclid(side) {
-                for sx in low[0].div_euclid(side)..=(high[0] - 1).div_euclid(side) {
+        for sz in low[2].div_euclid(side)..=(high[2] - 1).div_euclid(side) {
+            for sx in low[0].div_euclid(side)..=(high[0] - 1).div_euclid(side) {
+                for sy in low[1].div_euclid(side)..=(high[1] - 1).div_euclid(side) {
                     each(sx, sy, sz, self);
                 }
             }
@@ -1939,6 +1943,232 @@ fn build_standing_and_edge_bits(
     (any_edge_seed, any_interior_standing)
 }
 
+/// After `topple` marks all component cells with `cy >= from` loose and clears their `standing_bits`,
+/// re-checks ground reachability among the component's remaining cells below `from` (`cy < from`)
+/// for the `Vec<bool>` `is_loose` path (`topple_and_adrift_sync`). Any cell below `from` that was
+/// only supported up-and-over the hinge (e.g. a hanging hook or arch tip) is marked loose too (#332).
+#[allow(clippy::too_many_arguments)]
+fn detach_unreached_below_hinge_bool(
+    r: &Region,
+    active_ny: usize,
+    words_x: usize,
+    layer_words: usize,
+    from: usize,
+    cells: &[u32],
+    pack: bool,
+    standing_bits: &mut [u64],
+    is_loose: &mut [bool],
+    stack: &mut Vec<u32>,
+) {
+    if from == 0 {
+        return;
+    }
+    let [nx, _, nz] = r.size;
+    let layer = nx * nz;
+    let min_idx = from * layer;
+    let rcells = &r.cells;
+
+    let mut below_count = 0usize;
+    for &i in cells {
+        let iu = i as usize;
+        if iu < min_idx {
+            is_loose[iu] = true;
+            below_count += 1;
+        }
+    }
+    if below_count == 0 {
+        return;
+    }
+
+    stack.clear();
+    let is_g = |is_loose: &[bool], j: usize| -> bool { is_ground(rcells[j]) && !is_loose[j] };
+    for &i in cells {
+        let iu = i as usize;
+        if iu >= min_idx {
+            continue;
+        }
+        let (cx, cy, cz) = r.place(iu);
+        let k = rcells[iu];
+        let mut anchored = cy == 0 || is_g(is_loose, iu - layer);
+        if !anchored && !rubble(k) && material(k) != LEAVES {
+            anchored = (cx > 0 && is_g(is_loose, iu - 1))
+                || (cx + 1 < nx && is_g(is_loose, iu + 1))
+                || (cz > 0 && is_g(is_loose, iu - nx))
+                || (cz + 1 < nz && is_g(is_loose, iu + nx))
+                || (cy + 1 < active_ny && is_g(is_loose, iu + layer));
+        }
+        if anchored {
+            is_loose[iu] = false;
+            stack.push(if pack { pack_xyz(cx, cy, cz) } else { iu as u32 });
+        }
+    }
+
+    while let Some(raw) = stack.pop() {
+        let (x, cy, cz, i) = if pack {
+            let (x, cy, cz) = unpack_xyz(raw);
+            (x, cy, cz, x + nx * (cz + nz * cy))
+        } else {
+            let i = raw as usize;
+            let (x, cy, cz) = r.place(i);
+            (x, cy, cz, i)
+        };
+        let src = rcells[i];
+        let src_rubble = rubble(src);
+        let src_leaves = material(src) == LEAVES;
+        let mut try_step = |nx_c: usize, ny_c: usize, nz_c: usize, j: usize, rests: bool| {
+            if !is_loose[j] {
+                return;
+            }
+            let jw = ny_c * layer_words + nz_c * words_x + (nx_c >> 6);
+            if (standing_bits[jw] & (1u64 << (nx_c & 63))) == 0 {
+                return;
+            }
+            if !rests {
+                let dst = rcells[j];
+                if src_rubble || rubble(dst) || (material(dst) == LEAVES) != src_leaves {
+                    return;
+                }
+            }
+            is_loose[j] = false;
+            stack.push(if pack { pack_xyz(nx_c, ny_c, nz_c) } else { j as u32 });
+        };
+        if cy + 1 < from { try_step(x, cy + 1, cz, i + layer, true); }
+        if x > 0 { try_step(x - 1, cy, cz, i - 1, false); }
+        if x + 1 < nx { try_step(x + 1, cy, cz, i + 1, false); }
+        if cz > 0 { try_step(x, cy, cz - 1, i - nx, false); }
+        if cz + 1 < nz { try_step(x, cy, cz + 1, i + nx, false); }
+        if cy > 0 { try_step(x, cy - 1, cz, i - layer, false); }
+    }
+
+    for &i in cells {
+        let iu = i as usize;
+        if iu < min_idx && is_loose[iu] {
+            let (cx, cy, cz) = r.place(iu);
+            let cw = cy * layer_words + cz * words_x + (cx >> 6);
+            standing_bits[cw] &= !(1u64 << (cx & 63));
+        }
+    }
+}
+
+/// Bit-packed twin of [`detach_unreached_below_hinge_bool`] for `release_bits_fast` and `SupportJob`.
+/// Returns work units spent so `SupportJob` can charge its slice budget.
+#[allow(clippy::too_many_arguments)]
+fn detach_unreached_below_hinge_bits(
+    r: &Region,
+    active_ny: usize,
+    words_x: usize,
+    layer_words: usize,
+    from: usize,
+    cells: &[u32],
+    cells_packed: bool,
+    pack: bool,
+    standing_bits: &mut [u64],
+    loose_bits: &mut [u64],
+    stack: &mut Vec<u32>,
+) -> usize {
+    if from == 0 {
+        return 0;
+    }
+    let [nx, _, nz] = r.size;
+    let layer = nx * nz;
+    let rcells = &r.cells;
+
+    let mut below_count = 0usize;
+    for &raw in cells {
+        let (cx, cy, cz) = if cells_packed { unpack_xyz(raw) } else { r.place(raw as usize) };
+        if cy < from {
+            let cw = cy * layer_words + cz * words_x + (cx >> 6);
+            loose_bits[cw] |= 1u64 << (cx & 63);
+            below_count += 1;
+        }
+    }
+    if below_count == 0 {
+        return 0;
+    }
+
+    stack.clear();
+    let is_g = |loose_bits: &[u64], x: usize, y: usize, z: usize, j: usize| -> bool {
+        is_ground(rcells[j])
+            && (loose_bits[y * layer_words + z * words_x + (x >> 6)] & (1u64 << (x & 63))) == 0
+    };
+    for &raw in cells {
+        let (cx, cy, cz, ci) = if cells_packed {
+            let (cx, cy, cz) = unpack_xyz(raw);
+            (cx, cy, cz, cx + nx * (cz + nz * cy))
+        } else {
+            let ci = raw as usize;
+            let (cx, cy, cz) = r.place(ci);
+            (cx, cy, cz, ci)
+        };
+        if cy >= from {
+            continue;
+        }
+        let k = rcells[ci];
+        let mut anchored = cy == 0 || is_g(loose_bits, cx, cy - 1, cz, ci - layer);
+        if !anchored && !rubble(k) && material(k) != LEAVES {
+            anchored = (cx > 0 && is_g(loose_bits, cx - 1, cy, cz, ci - 1))
+                || (cx + 1 < nx && is_g(loose_bits, cx + 1, cy, cz, ci + 1))
+                || (cz > 0 && is_g(loose_bits, cx, cy, cz - 1, ci - nx))
+                || (cz + 1 < nz && is_g(loose_bits, cx, cy, cz + 1, ci + nx))
+                || (cy + 1 < active_ny && is_g(loose_bits, cx, cy + 1, cz, ci + layer));
+        }
+        if anchored {
+            let cw = cy * layer_words + cz * words_x + (cx >> 6);
+            loose_bits[cw] &= !(1u64 << (cx & 63));
+            stack.push(if pack { pack_xyz(cx, cy, cz) } else { ci as u32 });
+        }
+    }
+
+    let mut visited = 0usize;
+    while let Some(raw) = stack.pop() {
+        visited += 1;
+        let (x, cy, cz, i) = if pack {
+            let (x, cy, cz) = unpack_xyz(raw);
+            (x, cy, cz, x + nx * (cz + nz * cy))
+        } else {
+            let i = raw as usize;
+            let (x, cy, cz) = r.place(i);
+            (x, cy, cz, i)
+        };
+        let src = rcells[i];
+        let src_rubble = rubble(src);
+        let src_leaves = material(src) == LEAVES;
+        let mut try_step = |nx_c: usize, ny_c: usize, nz_c: usize, j: usize, rests: bool| {
+            let jw = ny_c * layer_words + nz_c * words_x + (nx_c >> 6);
+            let jbit = 1u64 << (nx_c & 63);
+            if (standing_bits[jw] & jbit) == 0 || (loose_bits[jw] & jbit) == 0 {
+                return;
+            }
+            if !rests {
+                let dst = rcells[j];
+                if src_rubble || rubble(dst) || (material(dst) == LEAVES) != src_leaves {
+                    return;
+                }
+            }
+            loose_bits[jw] &= !jbit;
+            stack.push(if pack { pack_xyz(nx_c, ny_c, nz_c) } else { j as u32 });
+        };
+        if cy + 1 < from { try_step(x, cy + 1, cz, i + layer, true); }
+        if x > 0 { try_step(x - 1, cy, cz, i - 1, false); }
+        if x + 1 < nx { try_step(x + 1, cy, cz, i + 1, false); }
+        if cz > 0 { try_step(x, cy, cz - 1, i - nx, false); }
+        if cz + 1 < nz { try_step(x, cy, cz + 1, i + nx, false); }
+        if cy > 0 { try_step(x, cy - 1, cz, i - layer, false); }
+    }
+
+    for &raw in cells {
+        let (cx, cy, cz) = if cells_packed { unpack_xyz(raw) } else { r.place(raw as usize) };
+        if cy < from {
+            let cw = cy * layer_words + cz * words_x + (cx >> 6);
+            let cbit = 1u64 << (cx & 63);
+            if (loose_bits[cw] & cbit) != 0 {
+                standing_bits[cw] &= !cbit;
+            }
+        }
+    }
+    below_count + visited
+}
+
 /// Runs `topple` and optionally `adrift` sharing a single bit-parallel box-edge pruning pass.
 fn topple_and_adrift_sync(r: &Region, shove: Option<([i32; 3], i32)>, is_loose: &mut [bool]) {
     let [nx, ny, nz] = r.size;
@@ -2067,6 +2297,18 @@ fn topple_and_adrift_sync(r: &Region, shove: Option<([i32; 3], i32)>, is_loose: 
                                     standing_bits[cw] &= !(1u64 << (cx & 63));
                                 }
                             }
+                            detach_unreached_below_hinge_bool(
+                                r,
+                                active_ny,
+                                words_x,
+                                layer_words,
+                                from,
+                                cells,
+                                pack,
+                                standing_bits,
+                                is_loose,
+                                stack,
+                            );
                         }
                     }
                 }
@@ -2328,6 +2570,19 @@ fn release_bits_fast(r: &mut Region, shove: Option<([i32; 3], i32)>) -> (Vec<Loo
                                         any_loose = true;
                                     }
                                 }
+                                detach_unreached_below_hinge_bits(
+                                    r,
+                                    active_ny,
+                                    words_x,
+                                    layer_words,
+                                    from,
+                                    cells,
+                                    true,
+                                    true,
+                                    standing_bits,
+                                    loose_bits,
+                                    stack,
+                                );
                             }
                         }
                     }
@@ -3257,10 +3512,12 @@ pub fn adrift(r: &Region, at: [i32; 3], radius: i32, is_loose: &mut [bool]) {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SupportPhase {
+    Gather,
     SeedPack,
     SeedFrontier,
     Propagate,
     LoadAccum,
+    ColumnBearing,
     LoadTear,
     MarkUnreached,
     ToppleEdgeFill,
@@ -3272,20 +3529,38 @@ enum SupportPhase {
 
 /// Incremental, time-sliced support solver producing bit-exact results identical to [`release`].
 ///
-/// Advances through `Seed` -> `Propagate` -> `LoadAndTear` -> `ToppleAndAdrift` -> `ExtractPieces`
-/// -> `Done` in bounded work budgets via [`SupportJob::step`].
+/// Optionally gathers sectors lazily via [`SupportJob::new_deferred`] + [`SupportJob::gather_step`],
+/// then advances through `SeedPack` -> `SeedFrontier` -> `Propagate` -> `LoadAccum` -> `ColumnBearing`
+/// -> `LoadTear` -> `MarkUnreached` -> `ToppleEdgeFill` -> `ToppleScan` -> `AdriftScan` -> `ExtractPieces`
+/// -> `Done` in bounded work budgets via [`SupportJob::step`]. Uses `loose_bits_pruned`'s active
+/// non-vertical bounding box and frees phase buffers early to avoid 50+ MB Wasm spikes (#259, #332).
 pub struct SupportJob {
     region: Region,
     shove: Option<([i32; 3], i32)>,
+    max_bodies: usize,
+    edits_at: usize,
     active_ny: usize,
     active_n: usize,
     words_x: usize,
     layer_words: usize,
     total_words: usize,
     pack: bool,
+    pruned: bool,
     phase: SupportPhase,
 
-    solid_bits: Vec<u64>,
+    // Deferred sector-gathering cursor (column-major: sz outer, sx mid, sy inner).
+    gather_sx0: i32,
+    gather_sx1: i32,
+    gather_sy0: i32,
+    gather_sy1: i32,
+    gather_sz0: i32,
+    gather_sz1: i32,
+    gather_sx: i32,
+    gather_sy: i32,
+    gather_sz: i32,
+    gather_done: usize,
+    gather_total: usize,
+
     ground_bits: Vec<u64>,
     built_bits: Vec<u64>,
     non_vert_built_bits: Vec<u64>,
@@ -3296,11 +3571,33 @@ pub struct SupportJob {
     seen_bits: Vec<u64>,
     vert_prev: Vec<u64>,
 
+    // Pruned active non-vertical bounding box (`nx0..nx1`, etc.) and 1-cell padded sub-box (`sx0..sx1`).
+    nv_count: usize,
+    nx0: usize,
+    nx1: usize,
+    ny0: usize,
+    ny1: usize,
+    nz0: usize,
+    nz1: usize,
+    sx0: usize,
+    sx1: usize,
+    sy0: usize,
+    sy1: usize,
+    sz0: usize,
+    sz1: usize,
+    snx: usize,
+    sny: usize,
+    snz: usize,
+    slayer: usize,
+
     cost_enc: Vec<u8>,
     join: Vec<u8>,
     load: Vec<u32>,
+    sub_out: Vec<u8>,
     order: Vec<u32>,
-    waiting: Vec<Vec<u32>>,
+    anchors: Vec<u32>,
+    loaded_cols: Vec<u32>,
+    waiting: Vec<std::collections::VecDeque<u32>>,
 
     seed_y: usize,
     seed_z: usize,
@@ -3308,18 +3605,23 @@ pub struct SupportJob {
     all_vert_supported: bool,
     built_count: usize,
 
+    frontier_pass: u8,
     frontier_word: usize,
+    frontier_steps_done: usize,
+    frontier_steps_total: usize,
     frontier_y: usize,
     frontier_z: usize,
     frontier_wx: usize,
     frontier_count: usize,
 
     cur_cost: usize,
-    cur_k: usize,
     load_idx: usize,
+    col_idx: usize,
     tear_idx: usize,
 
     mark_word: usize,
+    mark_steps_done: usize,
+    mark_steps_total: usize,
     mark_y: usize,
     mark_z: usize,
     mark_wx: usize,
@@ -3356,57 +3658,85 @@ pub struct SupportJob {
 }
 
 impl SupportJob {
-    /// Creates a new incremental support job for `region` with optional blast `shove` `(centre, radius)`.
-    pub fn new(region: Region, shove: Option<([i32; 3], i32)>) -> Self {
-        let [nx, ny, nz] = region.size;
-        let layer = nx * nz;
-        let active_ny = active_layers(&region);
-        let active_n = active_ny * layer;
-        let words_x = nx.div_ceil(64);
-        let layer_words = words_x * nz;
-        let total_words = layer_words * active_ny;
-        let pack = nx <= 1024 && ny <= 4096 && nz <= 1024;
-        let phase = if active_n == 0 { SupportPhase::Done } else { SupportPhase::SeedPack };
+    fn empty_with(region: Region, shove: Option<([i32; 3], i32)>, max_bodies: usize, edits_at: usize) -> Self {
         SupportJob {
             region,
             shove,
-            active_ny,
-            active_n,
-            words_x,
-            layer_words,
-            total_words,
-            pack,
-            phase,
-            solid_bits: vec![0u64; total_words],
-            ground_bits: vec![0u64; total_words],
-            built_bits: vec![0u64; total_words],
-            non_vert_built_bits: vec![0u64; total_words],
-            non_ground_bits: vec![0u64; total_words],
-            loose_bits: vec![0u64; total_words],
+            max_bodies,
+            edits_at,
+            active_ny: 0,
+            active_n: 0,
+            words_x: 0,
+            layer_words: 0,
+            total_words: 0,
+            pack: false,
+            pruned: false,
+            phase: SupportPhase::Done,
+            gather_sx0: 0,
+            gather_sx1: -1,
+            gather_sy0: 0,
+            gather_sy1: -1,
+            gather_sz0: 0,
+            gather_sz1: -1,
+            gather_sx: 0,
+            gather_sy: 0,
+            gather_sz: 0,
+            gather_done: 0,
+            gather_total: 0,
+            ground_bits: Vec::new(),
+            built_bits: Vec::new(),
+            non_vert_built_bits: Vec::new(),
+            non_ground_bits: Vec::new(),
+            loose_bits: Vec::new(),
             standing_bits: Vec::new(),
             edge_bits: Vec::new(),
             seen_bits: Vec::new(),
-            vert_prev: vec![0u64; layer_words],
+            vert_prev: Vec::new(),
+            nv_count: 0,
+            nx0: 0,
+            nx1: 0,
+            ny0: 0,
+            ny1: 0,
+            nz0: 0,
+            nz1: 0,
+            sx0: 0,
+            sx1: 0,
+            sy0: 0,
+            sy1: 0,
+            sz0: 0,
+            sz1: 0,
+            snx: 0,
+            sny: 0,
+            snz: 0,
+            slayer: 0,
             cost_enc: Vec::new(),
             join: Vec::new(),
             load: Vec::new(),
+            sub_out: Vec::new(),
             order: Vec::new(),
-            waiting: if active_n == 0 { Vec::new() } else { vec![Vec::new(); 256] },
+            anchors: Vec::new(),
+            loaded_cols: Vec::new(),
+            waiting: Vec::new(),
             seed_y: 0,
             seed_z: 0,
             any_built: false,
             all_vert_supported: true,
             built_count: 0,
+            frontier_pass: 0,
             frontier_word: 0,
+            frontier_steps_done: 0,
+            frontier_steps_total: 0,
             frontier_y: 0,
             frontier_z: 0,
             frontier_wx: 0,
             frontier_count: 0,
             cur_cost: 0,
-            cur_k: 0,
             load_idx: 0,
+            col_idx: 0,
             tear_idx: 0,
             mark_word: 0,
+            mark_steps_done: 0,
+            mark_steps_total: 0,
             mark_y: 0,
             mark_z: 0,
             mark_wx: 0,
@@ -3440,6 +3770,218 @@ impl SupportJob {
         }
     }
 
+    /// Creates a new incremental support job for an already-gathered `region` with optional blast `shove` `(centre, radius)`.
+    pub fn new(region: Region, shove: Option<([i32; 3], i32)>) -> Self {
+        let mut job = Self::empty_with(region, shove, usize::MAX, 0);
+        job.init_after_gather();
+        job
+    }
+
+    /// Creates a deferred incremental support job covering `[low, low + size)` without allocating
+    /// the `Region` or bitsets until [`SupportJob::gather_step`] begins at the head of the queue (#259).
+    pub(crate) fn new_deferred(
+        low: [i32; 3],
+        size: [usize; 3],
+        shove: Option<([i32; 3], i32)>,
+        max_bodies: usize,
+        edits_at: usize,
+    ) -> Self {
+        let region = Region { low, size, cells: Vec::new() };
+        let mut job = Self::empty_with(region, shove, max_bodies, edits_at);
+        if size[0] == 0 || size[1] == 0 || size[2] == 0 {
+            job.phase = SupportPhase::Done;
+            return job;
+        }
+        let s = SIDE as i32;
+        let high = [low[0] + size[0] as i32, low[1] + size[1] as i32, low[2] + size[2] as i32];
+        job.gather_sx0 = low[0].div_euclid(s);
+        job.gather_sx1 = (high[0] - 1).div_euclid(s);
+        job.gather_sy0 = low[1].div_euclid(s);
+        job.gather_sy1 = (high[1] - 1).div_euclid(s);
+        job.gather_sz0 = low[2].div_euclid(s);
+        job.gather_sz1 = (high[2] - 1).div_euclid(s);
+        job.gather_sx = job.gather_sx0;
+        job.gather_sy = job.gather_sy0;
+        job.gather_sz = job.gather_sz0;
+        job.gather_total = (job.gather_sx1 - job.gather_sx0 + 1) as usize
+            * (job.gather_sy1 - job.gather_sy0 + 1) as usize
+            * (job.gather_sz1 - job.gather_sz0 + 1) as usize;
+        job.phase = if job.gather_total == 0 { SupportPhase::Done } else { SupportPhase::Gather };
+        job
+    }
+
+    #[inline]
+    pub(crate) fn needs_gather(&self) -> bool {
+        self.phase == SupportPhase::Gather
+    }
+
+    #[inline]
+    pub(crate) fn is_unstarted(&self) -> bool {
+        self.phase == SupportPhase::Gather && self.gather_done == 0
+    }
+
+    #[inline]
+    pub(crate) fn low(&self) -> [i32; 3] {
+        self.region.low
+    }
+
+    #[inline]
+    pub(crate) fn size(&self) -> [usize; 3] {
+        self.region.size
+    }
+
+    #[inline]
+    pub(crate) fn shove(&self) -> Option<([i32; 3], i32)> {
+        self.shove
+    }
+
+    #[inline]
+    pub(crate) fn set_shove(&mut self, shove: Option<([i32; 3], i32)>, max_bodies: usize, edits_at: usize) {
+        self.shove = shove;
+        self.max_bodies = self.max_bodies.max(max_bodies);
+        self.edits_at = edits_at;
+    }
+
+    #[inline]
+    pub(crate) fn max_bodies(&self) -> usize {
+        self.max_bodies
+    }
+
+    #[inline]
+    pub(crate) fn edits_at(&self) -> usize {
+        self.edits_at
+    }
+
+    #[inline]
+    pub(crate) fn sector_box(&self) -> ([i32; 3], [i32; 3]) {
+        ([self.gather_sx0, self.gather_sy0, self.gather_sz0], [self.gather_sx1, self.gather_sy1, self.gather_sz1])
+    }
+
+    /// Gathers sectors into `self.region` in column-major `(sz, sx)`-outer, `sy`-inner order so
+    /// vertical layers of a Bay column reuse `bay::SECTOR_COLS`.
+    ///
+    /// `fill_sector(sx, sy, sz, region)` returns `true` when it performed a cold `fill_of` and `false`
+    /// on warm `kept` hits or unedited sky/earth fast-skips. When `finish_column` is true (Bay mode),
+    /// any column that incurs a cold build finishes its remaining `sy` layers before stopping so
+    /// `SECTOR_COLS` is never evicted mid-column. Returns `(gather_finished, did_cold_work)`.
+    pub(crate) fn gather_step(
+        &mut self,
+        cold_budget: usize,
+        fast_budget: usize,
+        finish_column: bool,
+        edits_len: usize,
+        mut fill_sector: impl FnMut(i32, i32, i32, &mut Region) -> bool,
+    ) -> (bool, bool) {
+        if self.phase != SupportPhase::Gather {
+            return (true, false);
+        }
+        if self.gather_done == 0 {
+            let [nx, ny, nz] = self.region.size;
+            self.region.cells = vec![0; nx * ny * nz];
+            self.edits_at = edits_len;
+        }
+        let cold_cap = cold_budget.max(1);
+        let fast_cap = fast_budget.max(1);
+        let mut cold_used = 0usize;
+        let mut fast_used = 0usize;
+        let mut col_was_cold = false;
+        while self.gather_done < self.gather_total {
+            let (sx, sy, sz) = (self.gather_sx, self.gather_sy, self.gather_sz);
+            let is_cold = fill_sector(sx, sy, sz, &mut self.region);
+            self.gather_done += 1;
+            let mut col_done = false;
+            self.gather_sy += 1;
+            if self.gather_sy > self.gather_sy1 {
+                self.gather_sy = self.gather_sy0;
+                col_done = true;
+                self.gather_sx += 1;
+                if self.gather_sx > self.gather_sx1 {
+                    self.gather_sx = self.gather_sx0;
+                    self.gather_sz += 1;
+                }
+            }
+            if is_cold {
+                if finish_column {
+                    col_was_cold = true;
+                    if col_done {
+                        cold_used += 1;
+                        col_was_cold = false;
+                        if cold_used >= cold_cap {
+                            break;
+                        }
+                    }
+                } else {
+                    cold_used += 1;
+                    if cold_used >= cold_cap {
+                        break;
+                    }
+                }
+            } else {
+                fast_used += 1;
+                if finish_column && col_done && col_was_cold {
+                    cold_used += 1;
+                    col_was_cold = false;
+                    if cold_used >= cold_cap {
+                        break;
+                    }
+                }
+                if !col_was_cold && fast_used >= fast_cap {
+                    break;
+                }
+            }
+        }
+        let done = self.gather_done >= self.gather_total;
+        if done {
+            self.init_after_gather();
+        }
+        (done, cold_used > 0 || col_was_cold)
+    }
+
+    fn init_after_gather(&mut self) {
+        let [nx, ny, nz] = self.region.size;
+        let layer = nx * nz;
+        let active_ny = active_layers(&self.region);
+        let active_n = active_ny * layer;
+        let words_x = nx.div_ceil(64);
+        let layer_words = words_x * nz;
+        let total_words = layer_words * active_ny;
+        self.active_ny = active_ny;
+        self.active_n = active_n;
+        self.words_x = words_x;
+        self.layer_words = layer_words;
+        self.total_words = total_words;
+        self.pack = nx <= 1024 && ny <= 4096 && nz <= 1024;
+        self.pruned = false;
+        if active_n == 0 {
+            self.phase = SupportPhase::Done;
+            return;
+        }
+        self.ground_bits = vec![0u64; total_words];
+        self.built_bits = vec![0u64; total_words];
+        self.non_vert_built_bits = vec![0u64; total_words];
+        self.non_ground_bits = vec![0u64; total_words];
+        self.loose_bits = vec![0u64; total_words];
+        self.vert_prev = vec![0u64; layer_words];
+        self.nv_count = 0;
+        self.nx0 = nx;
+        self.nx1 = 0;
+        self.ny0 = active_ny;
+        self.ny1 = 0;
+        self.nz0 = nz;
+        self.nz1 = 0;
+        self.seed_y = 0;
+        self.seed_z = 0;
+        self.any_built = false;
+        self.all_vert_supported = true;
+        self.built_count = 0;
+        self.phase = SupportPhase::SeedPack;
+    }
+
+    #[inline]
+    fn to_sub(&self, x: usize, y: usize, z: usize) -> usize {
+        (x - self.sx0) + self.snx * ((z - self.sz0) + self.snz * (y - self.sy0))
+    }
+
     #[inline]
     fn advance_word_cursor(word: &mut usize, y: &mut usize, z: &mut usize, wx: &mut usize, words_x: usize, nz: usize) {
         *word += 1;
@@ -3454,9 +3996,25 @@ impl SupportJob {
         }
     }
 
+    fn release_solver_buffers(&mut self) {
+        self.vert_prev = Vec::new();
+        self.ground_bits = Vec::new();
+        self.built_bits = Vec::new();
+        self.non_vert_built_bits = Vec::new();
+        self.cost_enc = Vec::new();
+        self.join = Vec::new();
+        self.load = Vec::new();
+        self.sub_out = Vec::new();
+        self.order = Vec::new();
+        self.anchors = Vec::new();
+        self.loaded_cols = Vec::new();
+        self.waiting = Vec::new();
+    }
+
     fn prepare_topple_edge_fill(&mut self) {
-        self.standing_bits.resize(self.total_words, 0);
-        self.edge_bits.resize(self.total_words, 0);
+        self.release_solver_buffers();
+        self.standing_bits = vec![0u64; self.total_words];
+        self.edge_bits = vec![0u64; self.total_words];
         self.edge_init_word = 0;
         self.edge_init_y = 0;
         self.edge_init_z = 0;
@@ -3469,8 +4027,9 @@ impl SupportJob {
     }
 
     fn prepare_topple_scan(&mut self) {
+        self.non_ground_bits = Vec::new();
         if self.seen_bits.len() < self.total_words {
-            self.seen_bits.resize(self.total_words, 0);
+            self.seen_bits = vec![0u64; self.total_words];
         } else {
             self.seen_bits[..self.total_words].fill(0);
         }
@@ -3486,12 +4045,21 @@ impl SupportJob {
     }
 
     fn prepare_extract_pieces(&mut self) {
+        self.standing_bits = Vec::new();
+        self.edge_bits = Vec::new();
+        self.non_ground_bits = Vec::new();
+        self.levels = Vec::new();
+        self.feet = Vec::new();
         if !self.any_loose {
+            self.loose_bits = Vec::new();
+            self.seen_bits = Vec::new();
+            self.stack = Vec::new();
+            self.comp_cells = Vec::new();
             self.phase = SupportPhase::Done;
             return;
         }
         if self.seen_bits.len() < self.total_words {
-            self.seen_bits.resize(self.total_words, 0);
+            self.seen_bits = vec![0u64; self.total_words];
         } else {
             self.seen_bits[..self.total_words].fill(0);
         }
@@ -3510,6 +4078,9 @@ impl SupportJob {
         if self.phase == SupportPhase::Done {
             return true;
         }
+        if self.phase == SupportPhase::Gather {
+            return false;
+        }
         let mut remaining = budget_ops.max(1);
         let [nx, ny, nz] = self.region.size;
         let layer = nx * nz;
@@ -3520,8 +4091,12 @@ impl SupportJob {
 
         while remaining > 0 && self.phase != SupportPhase::Done {
             match self.phase {
+                SupportPhase::Gather => break,
                 SupportPhase::SeedPack => {
-                    let row_cost = nx.div_ceil(8).max(1);
+                    let row_cost = nx.div_ceil(16).max(1);
+                    let mut solid_stack = [0u64; 16];
+                    let mut solid_heap: Vec<u64> = if words_x > 16 { vec![0u64; words_x] } else { Vec::new() };
+                    let solid_row: &mut [u64] = if words_x <= 16 { &mut solid_stack[..words_x] } else { &mut solid_heap[..words_x] };
                     while self.seed_y < active_ny && remaining > 0 {
                         let y = self.seed_y;
                         let z = self.seed_z;
@@ -3537,7 +4112,7 @@ impl SupportJob {
                                 true,
                                 None,
                                 &mut self.vert_prev[rw..rw + words_x],
-                                &mut self.solid_bits[w_off..w_off + words_x],
+                                solid_row,
                                 &mut self.ground_bits[w_off..w_off + words_x],
                                 &mut self.built_bits[w_off..w_off + words_x],
                                 &mut self.non_vert_built_bits[w_off..w_off + words_x],
@@ -3552,7 +4127,7 @@ impl SupportJob {
                                 yz_edge,
                                 Some(prev_row_g),
                                 &mut self.vert_prev[rw..rw + words_x],
-                                &mut self.solid_bits[w_off..w_off + words_x],
+                                solid_row,
                                 &mut cur_g[rw..rw + words_x],
                                 &mut self.built_bits[w_off..w_off + words_x],
                                 &mut self.non_vert_built_bits[w_off..w_off + words_x],
@@ -3562,6 +4137,22 @@ impl SupportJob {
                         self.any_built |= ab;
                         self.all_vert_supported &= av;
                         self.built_count += bc;
+                        if y > 0 && !av {
+                            for wx in 0..words_x {
+                                let nv = self.non_vert_built_bits[w_off + wx];
+                                if nv != 0 {
+                                    self.nv_count += nv.count_ones() as usize;
+                                    self.ny0 = self.ny0.min(y);
+                                    self.ny1 = self.ny1.max(y + 1);
+                                    self.nz0 = self.nz0.min(z);
+                                    self.nz1 = self.nz1.max(z + 1);
+                                    let lo_x = (wx << 6) + nv.trailing_zeros() as usize;
+                                    let hi_x = (wx << 6) + 64 - nv.leading_zeros() as usize;
+                                    self.nx0 = self.nx0.min(lo_x);
+                                    self.nx1 = self.nx1.max(hi_x);
+                                }
+                            }
+                        }
                         remaining = remaining.saturating_sub(row_cost);
                         self.seed_z += 1;
                         if self.seed_z == nz {
@@ -3570,13 +4161,47 @@ impl SupportJob {
                         }
                     }
                     if self.seed_y == active_ny {
+                        self.vert_prev = Vec::new();
                         if !self.any_built {
+                            self.release_solver_buffers();
+                            self.non_ground_bits = Vec::new();
+                            self.loose_bits = Vec::new();
                             self.phase = SupportPhase::Done;
                         } else if self.all_vert_supported && active_ny <= MIN_BEARS {
                             self.prepare_topple_edge_fill();
+                        } else if pack && self.nv_count > 0 && active_ny <= MIN_BEARS {
+                            // Pruned active bounding-box path matching `loose_bits_pruned` bit-for-bit (#332).
+                            self.pruned = true;
+                            self.sx0 = self.nx0.saturating_sub(1);
+                            self.sx1 = (self.nx1 + 1).min(nx);
+                            self.sy0 = self.ny0.saturating_sub(1);
+                            self.sy1 = (self.ny1 + 1).min(active_ny);
+                            self.sz0 = self.nz0.saturating_sub(1);
+                            self.sz1 = (self.nz1 + 1).min(nz);
+                            self.snx = self.sx1 - self.sx0;
+                            self.sny = self.sy1 - self.sy0;
+                            self.snz = self.sz1 - self.sz0;
+                            self.slayer = self.snx * self.snz;
+                            let sub_n = self.slayer * self.sny;
+                            self.cost_enc = vec![0u8; sub_n];
+                            self.join = vec![NONE; sub_n];
+                            self.waiting = vec![std::collections::VecDeque::new(); 256];
+                            self.anchors.clear();
+                            let wx_lo = self.sx0 >> 6;
+                            let wx_hi = (self.sx1 - 1) >> 6;
+                            self.frontier_pass = 0;
+                            self.frontier_y = self.sy0;
+                            self.frontier_z = self.sz0;
+                            self.frontier_wx = wx_lo;
+                            self.frontier_steps_done = 0;
+                            self.frontier_steps_total = 2 * self.sny * self.snz * (wx_hi - wx_lo + 1);
+                            self.phase = SupportPhase::SeedFrontier;
                         } else {
-                            self.cost_enc.resize(self.active_n, 0);
-                            self.join.resize(self.active_n, NONE);
+                            // Full-region fallback (only for regions > 300 m tall or > 1024 wide).
+                            self.pruned = false;
+                            self.cost_enc = vec![0u8; self.active_n];
+                            self.join = vec![NONE; self.active_n];
+                            self.waiting = vec![std::collections::VecDeque::new(); 256];
                             self.frontier_word = 0;
                             self.frontier_y = 0;
                             self.frontier_z = 0;
@@ -3587,211 +4212,585 @@ impl SupportJob {
                     }
                 }
                 SupportPhase::SeedFrontier => {
-                    while self.frontier_word < self.total_words && remaining > 0 {
-                        let idx = self.frontier_word;
-                        let y = self.frontier_y;
-                        let z = self.frontier_z;
-                        let wx = self.frontier_wx;
-                        let mut seeds = frontier_seed_mask(
-                            &self.ground_bits,
-                            &self.built_bits,
-                            active_ny,
-                            nz,
-                            words_x,
-                            layer_words,
-                            y,
-                            z,
-                            wx,
-                            idx,
-                        );
-                        remaining = remaining.saturating_sub(1);
-                        if seeds != 0 {
-                            let row = y * layer + z * nx;
-                            let x_base = wx << 6;
-                            while seeds != 0 {
-                                let bit = seeds.trailing_zeros() as usize;
-                                seeds &= seeds - 1;
-                                let x = x_base + bit;
-                                let i = row + x;
-                                self.cost_enc[i] = 1; // cost 0
-                                self.join[i] = GROUND;
-                                self.waiting[0].push(if pack { pack_xyz(x, y, z) } else { i as u32 });
-                                self.frontier_count += 1;
-                                remaining = remaining.saturating_sub(1);
+                    if self.pruned {
+                        let wx_lo = self.sx0 >> 6;
+                        let wx_hi = (self.sx1 - 1) >> 6;
+                        let (sx0, sx1, sy0, sy1, sz0, sz1) = (self.sx0, self.sx1, self.sy0, self.sy1, self.sz0, self.sz1);
+                        let (nx0, nx1, ny0, nz0, nz1) = (self.nx0, self.nx1, self.ny0, self.nz0, self.nz1);
+                        let (snx, snz) = (self.snx, self.snz);
+                        while self.frontier_pass < 2 && remaining > 0 {
+                            let pass = self.frontier_pass;
+                            let y = self.frontier_y;
+                            let z = self.frontier_z;
+                            let wx = self.frontier_wx;
+                            let idx = y * layer_words + z * words_x + wx;
+                            remaining = remaining.saturating_sub(1);
+                            let vg = if pass == 0 {
+                                self.ground_bits[idx]
+                            } else {
+                                self.built_bits[idx] & !self.non_vert_built_bits[idx]
+                            };
+                            if vg != 0 {
+                                let nv = self.non_vert_built_bits[idx];
+                                let nv_prev = if wx > 0 { self.non_vert_built_bits[idx - 1] } else { 0 };
+                                let nv_next = if wx + 1 < words_x { self.non_vert_built_bits[idx + 1] } else { 0 };
+                                let mut adj = ((nv << 1) | (nv_prev >> 63)) | ((nv >> 1) | (nv_next << 63));
+                                if y > 0 {
+                                    adj |= self.non_vert_built_bits[idx - layer_words];
+                                }
+                                if z > 0 {
+                                    adj |= self.non_vert_built_bits[idx - words_x];
+                                }
+                                if z + 1 < nz {
+                                    adj |= self.non_vert_built_bits[idx + words_x];
+                                }
+                                let mut seeds = vg & adj;
+                                if seeds != 0 {
+                                    let x_base = wx << 6;
+                                    if x_base < sx0 {
+                                        seeds &= !((1u64 << (sx0 - x_base)) - 1);
+                                    }
+                                    if x_base + 64 > sx1 {
+                                        let keep = sx1 - x_base;
+                                        if keep < 64 {
+                                            seeds &= (1u64 << keep) - 1;
+                                        }
+                                    }
+                                    let row = y * layer + z * nx;
+                                    while seeds != 0 {
+                                        let bit = seeds.trailing_zeros() as usize;
+                                        seeds &= seeds - 1;
+                                        let x = x_base + bit;
+                                        let fi = row + x;
+                                        let si = (x - sx0) + snx * ((z - sz0) + snz * (y - sy0));
+                                        self.cost_enc[si] = 1; // cost 0
+                                        self.join[si] = GROUND | 128;
+                                        self.anchors.push(pack_xyz(x, y, z));
+                                        remaining = remaining.saturating_sub(2);
+
+                                        let src_kind = self.region.cells[fi];
+                                        if rubble(src_kind) {
+                                            continue;
+                                        }
+                                        let src_leaves = material(src_kind) == LEAVES;
+                                        let cells = &self.region.cells;
+                                        let non_vert_built_bits = &self.non_vert_built_bits;
+                                        let cost_enc = &mut self.cost_enc;
+                                        let join = &mut self.join;
+                                        let waiting = &mut self.waiting;
+                                        let mut seed_n = |nx_c: usize, ny_c: usize, nz_c: usize, more: usize, how: u8| {
+                                            let bw = ny_c * layer_words + nz_c * words_x + (nx_c >> 6);
+                                            if (non_vert_built_bits[bw] & (1u64 << (nx_c & 63))) == 0 {
+                                                return;
+                                            }
+                                            let fj = nx_c + nx * (nz_c + nz * ny_c);
+                                            let kind = cells[fj];
+                                            if rubble(kind) || (material(kind) == LEAVES) != src_leaves {
+                                                return;
+                                            }
+                                            if more > spans(material(kind)) as usize {
+                                                return;
+                                            }
+                                            let sj = (nx_c - sx0) + snx * ((nz_c - sz0) + snz * (ny_c - sy0));
+                                            if more >= cost_enc[sj].wrapping_sub(1) as usize {
+                                                return;
+                                            }
+                                            cost_enc[sj] = (more + 1) as u8;
+                                            join[sj] = how;
+                                            waiting[more].push_back(pack_xyz(nx_c, ny_c, nz_c));
+                                        };
+                                        if x > nx0 { seed_n(x - 1, y, z, 1, LEANS + 1) }
+                                        if x + 1 < nx1 { seed_n(x + 1, y, z, 1, LEANS) }
+                                        if z > nz0 { seed_n(x, y, z - 1, 1, LEANS + 3) }
+                                        if z + 1 < nz1 { seed_n(x, y, z + 1, 1, LEANS + 2) }
+                                        if y > ny0 { seed_n(x, y - 1, z, 2, HANGS) }
+                                    }
+                                }
+                            }
+                            self.frontier_steps_done += 1;
+                            self.frontier_wx += 1;
+                            if self.frontier_wx > wx_hi {
+                                self.frontier_wx = wx_lo;
+                                self.frontier_z += 1;
+                                if self.frontier_z == sz1 {
+                                    self.frontier_z = sz0;
+                                    self.frontier_y += 1;
+                                    if self.frontier_y == sy1 {
+                                        self.frontier_y = sy0;
+                                        self.frontier_pass += 1;
+                                    }
+                                }
                             }
                         }
-                        Self::advance_word_cursor(&mut self.frontier_word, &mut self.frontier_y, &mut self.frontier_z, &mut self.frontier_wx, words_x, nz);
-                    }
-                    if self.frontier_word == self.total_words {
-                        if self.waiting[0].is_empty() {
-                            self.mark_word = 0;
-                            self.mark_y = 0;
-                            self.mark_z = 0;
-                            self.mark_wx = 0;
-                            self.phase = SupportPhase::MarkUnreached;
-                        } else {
-                            self.cur_cost = 0;
-                            self.cur_k = 0;
-                            self.phase = SupportPhase::Propagate;
+                        if self.frontier_pass == 2 {
+                            self.ground_bits = Vec::new();
+                            if self.anchors.is_empty() {
+                                self.loose_bits.copy_from_slice(&self.non_vert_built_bits);
+                                self.any_loose = true;
+                                self.prepare_topple_edge_fill();
+                            } else {
+                                self.order.reserve_exact(self.nv_count);
+                                self.cur_cost = 1;
+                                self.phase = SupportPhase::Propagate;
+                            }
+                        }
+                    } else {
+                        while self.frontier_word < self.total_words && remaining > 0 {
+                            let idx = self.frontier_word;
+                            let y = self.frontier_y;
+                            let z = self.frontier_z;
+                            let wx = self.frontier_wx;
+                            let mut seeds = frontier_seed_mask(
+                                &self.ground_bits,
+                                &self.built_bits,
+                                active_ny,
+                                nz,
+                                words_x,
+                                layer_words,
+                                y,
+                                z,
+                                wx,
+                                idx,
+                            );
+                            remaining = remaining.saturating_sub(1);
+                            if seeds != 0 {
+                                let row = y * layer + z * nx;
+                                let x_base = wx << 6;
+                                while seeds != 0 {
+                                    let bit = seeds.trailing_zeros() as usize;
+                                    seeds &= seeds - 1;
+                                    let x = x_base + bit;
+                                    let i = row + x;
+                                    self.cost_enc[i] = 1; // cost 0
+                                    self.join[i] = GROUND;
+                                    self.waiting[0].push_back(if pack { pack_xyz(x, y, z) } else { i as u32 });
+                                    self.frontier_count += 1;
+                                    remaining = remaining.saturating_sub(1);
+                                }
+                            }
+                            Self::advance_word_cursor(&mut self.frontier_word, &mut self.frontier_y, &mut self.frontier_z, &mut self.frontier_wx, words_x, nz);
+                        }
+                        if self.frontier_word == self.total_words {
+                            self.ground_bits = Vec::new();
+                            if self.waiting[0].is_empty() {
+                                self.mark_word = 0;
+                                self.mark_y = 0;
+                                self.mark_z = 0;
+                                self.mark_wx = 0;
+                                self.phase = SupportPhase::MarkUnreached;
+                            } else {
+                                let max_order = (self.built_count + self.waiting[0].len()).min(self.active_n);
+                                self.order.reserve_exact(max_order);
+                                self.cur_cost = 0;
+                                self.phase = SupportPhase::Propagate;
+                            }
                         }
                     }
                 }
                 SupportPhase::Propagate => {
-                    while self.cur_cost < 255 && remaining > 0 {
-                        if self.cur_k >= self.waiting[self.cur_cost].len() {
-                            self.waiting[self.cur_cost].clear();
-                            self.cur_cost += 1;
-                            self.cur_k = 0;
-                            continue;
-                        }
-                        let c = self.cur_cost;
-                        let c_enc = (c + 1) as u8;
-                        let raw = self.waiting[c][self.cur_k];
-                        self.cur_k += 1;
-                        remaining = remaining.saturating_sub(3);
-
-                        let (x, y, z, i) = if pack {
+                    if self.pruned {
+                        let (sx0, sy0, sz0, snx, snz) = (self.sx0, self.sy0, self.sz0, self.snx, self.snz);
+                        let (nx0, nx1, ny0, ny1, nz0, nz1) = (self.nx0, self.nx1, self.ny0, self.ny1, self.nz0, self.nz1);
+                        while self.cur_cost < 255 && remaining > 0 {
+                            let c = self.cur_cost;
+                            let Some(raw) = self.waiting[c].pop_front() else {
+                                self.waiting[c] = std::collections::VecDeque::new();
+                                self.cur_cost += 1;
+                                continue;
+                            };
+                            let c_enc = (c + 1) as u8;
+                            remaining = remaining.saturating_sub(3);
                             let (x, y, z) = unpack_xyz(raw);
-                            (x, y, z, x + nx * (z + nz * y))
-                        } else {
-                            let i = raw as usize;
-                            let (x, y, z) = self.region.place(i);
-                            (x, y, z, i)
-                        };
-                        if self.cost_enc[i] != c_enc {
-                            continue;
+                            let si = (x - sx0) + snx * ((z - sz0) + snz * (y - sy0));
+                            if self.cost_enc[si] != c_enc || self.join[si] & 128 != 0 {
+                                continue;
+                            }
+                            self.join[si] |= 128;
+                            self.order.push(raw);
+                            let fi = x + nx * (z + nz * y);
+                            let src_kind = self.region.cells[fi];
+                            let src_rubble = rubble(src_kind);
+                            let src_leaves = material(src_kind) == LEAVES;
+                            let cells = &self.region.cells;
+                            let non_vert_built_bits = &self.non_vert_built_bits;
+                            let cost_enc = &mut self.cost_enc;
+                            let join = &mut self.join;
+                            let waiting = &mut self.waiting;
+                            let mut reach = |nx_c: usize, ny_c: usize, nz_c: usize, more: usize, how: u8| {
+                                let bw = ny_c * layer_words + nz_c * words_x + (nx_c >> 6);
+                                if (non_vert_built_bits[bw] & (1u64 << (nx_c & 63))) == 0 {
+                                    return;
+                                }
+                                let fj = nx_c + nx * (nz_c + nz * ny_c);
+                                let kind = cells[fj];
+                                let to = c + more;
+                                let sj = (nx_c - sx0) + snx * ((nz_c - sz0) + snz * (ny_c - sy0));
+                                if to >= cost_enc[sj].wrapping_sub(1) as usize || to > spans(material(kind)) as usize {
+                                    return;
+                                }
+                                if more != 0 && (rubble(kind) || src_rubble) {
+                                    return;
+                                }
+                                if more != 0 && (material(kind) == LEAVES) != src_leaves {
+                                    return;
+                                }
+                                cost_enc[sj] = (to + 1) as u8;
+                                join[sj] = how;
+                                waiting[to].push_back(pack_xyz(nx_c, ny_c, nz_c));
+                            };
+                            if y + 1 < ny1 { reach(x, y + 1, z, 0, RESTS) }
+                            if x > nx0 { reach(x - 1, y, z, 1, LEANS + 1) }
+                            if x + 1 < nx1 { reach(x + 1, y, z, 1, LEANS) }
+                            if z > nz0 { reach(x, y, z - 1, 1, LEANS + 3) }
+                            if z + 1 < nz1 { reach(x, y, z + 1, 1, LEANS + 2) }
+                            if y > ny0 { reach(x, y - 1, z, 2, HANGS) }
                         }
-                        if self.join[i] & 128 != 0 {
-                            continue;
+                        if self.cur_cost == 255 {
+                            self.waiting = Vec::new();
+                            let sub_n = self.slayer * self.sny;
+                            self.load = vec![0u32; sub_n];
+                            self.load_idx = self.order.len();
+                            self.phase = SupportPhase::LoadAccum;
                         }
-                        self.join[i] |= 128;
-                        self.order.push(i as u32);
-                        let src_kind = self.region.cells[i];
-                        let src_rubble = rubble(src_kind);
-                        let src_leaves = material(src_kind) == LEAVES;
-                        let cells = &self.region.cells;
-                        let built_bits = &self.built_bits;
-                        let non_vert_built_bits = &self.non_vert_built_bits;
-                        let cost_enc = &mut self.cost_enc;
-                        let join = &mut self.join;
-                        let waiting = &mut self.waiting;
-                        let mut reach = |j: usize, nx_c: usize, ny_c: usize, nz_c: usize, more: usize, how: u8| {
-                            let bw = ny_c * layer_words + nz_c * words_x + (nx_c >> 6);
-                            let mask_bits = if more != 0 { non_vert_built_bits } else { built_bits };
-                            if (mask_bits[bw] & (1u64 << (nx_c & 63))) == 0 {
-                                return;
+                    } else {
+                        while self.cur_cost < 255 && remaining > 0 {
+                            let c = self.cur_cost;
+                            let Some(raw) = self.waiting[c].pop_front() else {
+                                self.waiting[c] = std::collections::VecDeque::new();
+                                self.cur_cost += 1;
+                                continue;
+                            };
+                            let c_enc = (c + 1) as u8;
+                            remaining = remaining.saturating_sub(3);
+
+                            let (x, y, z, i) = if pack {
+                                let (x, y, z) = unpack_xyz(raw);
+                                (x, y, z, x + nx * (z + nz * y))
+                            } else {
+                                let i = raw as usize;
+                                let (x, y, z) = self.region.place(i);
+                                (x, y, z, i)
+                            };
+                            if self.cost_enc[i] != c_enc || self.join[i] & 128 != 0 {
+                                continue;
                             }
-                            let kind = cells[j];
-                            let to = c + more;
-                            if to >= cost_enc[j].wrapping_sub(1) as usize || to > spans(material(kind)) as usize {
-                                return;
-                            }
-                            if more != 0 && (rubble(kind) || src_rubble) {
-                                return;
-                            }
-                            if more != 0 && (material(kind) == LEAVES) != src_leaves {
-                                return;
-                            }
-                            cost_enc[j] = (to + 1) as u8;
-                            join[j] = how;
-                            let entry = if pack { pack_xyz(nx_c, ny_c, nz_c) } else { j as u32 };
-                            waiting[to].push(entry);
-                        };
-                        if y + 1 < active_ny { reach(i + layer, x, y + 1, z, 0, RESTS) }
-                        if x > 0 { reach(i - 1, x - 1, y, z, 1, LEANS + 1) }
-                        if x + 1 < nx { reach(i + 1, x + 1, y, z, 1, LEANS) }
-                        if z > 0 { reach(i - nx, x, y, z - 1, 1, LEANS + 3) }
-                        if z + 1 < nz { reach(i + nx, x, y, z + 1, 1, LEANS + 2) }
-                        if y > 0 { reach(i - layer, x, y - 1, z, 2, HANGS) }
-                    }
-                    if self.cur_cost == 255 {
-                        self.load.resize(self.active_n, 0);
-                        self.load_idx = self.order.len();
-                        self.phase = SupportPhase::LoadAccum;
+                            self.join[i] |= 128;
+                            self.order.push(i as u32);
+                            let src_kind = self.region.cells[i];
+                            let src_rubble = rubble(src_kind);
+                            let src_leaves = material(src_kind) == LEAVES;
+                            let cells = &self.region.cells;
+                            let built_bits = &self.built_bits;
+                            let non_vert_built_bits = &self.non_vert_built_bits;
+                            let cost_enc = &mut self.cost_enc;
+                            let join = &mut self.join;
+                            let waiting = &mut self.waiting;
+                            let mut reach = |j: usize, nx_c: usize, ny_c: usize, nz_c: usize, more: usize, how: u8| {
+                                let bw = ny_c * layer_words + nz_c * words_x + (nx_c >> 6);
+                                let mask_bits = if more != 0 { non_vert_built_bits } else { built_bits };
+                                if (mask_bits[bw] & (1u64 << (nx_c & 63))) == 0 {
+                                    return;
+                                }
+                                let kind = cells[j];
+                                let to = c + more;
+                                if to >= cost_enc[j].wrapping_sub(1) as usize || to > spans(material(kind)) as usize {
+                                    return;
+                                }
+                                if more != 0 && (rubble(kind) || src_rubble) {
+                                    return;
+                                }
+                                if more != 0 && (material(kind) == LEAVES) != src_leaves {
+                                    return;
+                                }
+                                cost_enc[j] = (to + 1) as u8;
+                                join[j] = how;
+                                let entry = if pack { pack_xyz(nx_c, ny_c, nz_c) } else { j as u32 };
+                                waiting[to].push_back(entry);
+                            };
+                            if y + 1 < active_ny { reach(i + layer, x, y + 1, z, 0, RESTS) }
+                            if x > 0 { reach(i - 1, x - 1, y, z, 1, LEANS + 1) }
+                            if x + 1 < nx { reach(i + 1, x + 1, y, z, 1, LEANS) }
+                            if z > 0 { reach(i - nx, x, y, z - 1, 1, LEANS + 3) }
+                            if z + 1 < nz { reach(i + nx, x, y, z + 1, 1, LEANS + 2) }
+                            if y > 0 { reach(i - layer, x, y - 1, z, 2, HANGS) }
+                        }
+                        if self.cur_cost == 255 {
+                            self.waiting = Vec::new();
+                            self.load = vec![0u32; self.active_n];
+                            self.load_idx = self.order.len();
+                            self.phase = SupportPhase::LoadAccum;
+                        }
                     }
                 }
                 SupportPhase::LoadAccum => {
-                    while self.load_idx > 0 && remaining > 0 {
-                        self.load_idx -= 1;
-                        remaining -= 1;
-                        let i = self.order[self.load_idx] as usize;
-                        self.load[i] += 1;
-                        let how = self.join[i] & 127;
-                        if how != GROUND {
-                            let h = holder_of(i, how, nx, layer);
-                            self.load[h] += self.load[i];
+                    if self.pruned {
+                        let (snx, slayer) = (self.snx, self.slayer);
+                        while self.load_idx > 0 && remaining > 0 {
+                            self.load_idx -= 1;
+                            remaining -= 1;
+                            let raw = self.order[self.load_idx];
+                            let (x, y, z) = unpack_xyz(raw);
+                            let si = self.to_sub(x, y, z);
+                            self.load[si] += 1;
+                            let how = self.join[si] & 127;
+                            let sh = holder_of(si, how, snx, slayer);
+                            self.load[sh] += self.load[si];
+                        }
+                        if self.load_idx == 0 {
+                            let sub_n = self.slayer * self.sny;
+                            self.sub_out = vec![0u8; sub_n];
+                            self.loaded_cols.clear();
+                            for &raw in &self.anchors {
+                                let (x, y, z) = unpack_xyz(raw);
+                                let si = self.to_sub(x, y, z);
+                                if self.load[si] > 0 {
+                                    let bw = y * layer_words + z * words_x + (x >> 6);
+                                    if (self.built_bits[bw] & (1u64 << (x & 63))) != 0 {
+                                        self.loaded_cols.push((x as u32) | ((z as u32) << 16));
+                                    }
+                                }
+                            }
+                            self.anchors = Vec::new();
+                            if self.loaded_cols.is_empty() {
+                                self.built_bits = Vec::new();
+                                self.tear_idx = 0;
+                                self.phase = SupportPhase::LoadTear;
+                            } else {
+                                self.loaded_cols.sort_unstable();
+                                self.loaded_cols.dedup();
+                                self.col_idx = 0;
+                                self.phase = SupportPhase::ColumnBearing;
+                            }
+                        }
+                    } else {
+                        while self.load_idx > 0 && remaining > 0 {
+                            self.load_idx -= 1;
+                            remaining -= 1;
+                            let i = self.order[self.load_idx] as usize;
+                            self.load[i] += 1;
+                            let how = self.join[i] & 127;
+                            if how != GROUND {
+                                let h = holder_of(i, how, nx, layer);
+                                self.load[h] += self.load[i];
+                            }
+                        }
+                        if self.load_idx == 0 {
+                            self.tear_idx = 0;
+                            self.phase = SupportPhase::LoadTear;
                         }
                     }
-                    if self.load_idx == 0 {
+                }
+                SupportPhase::ColumnBearing => {
+                    let col_cost = (active_ny / 4).max(1);
+                    let (sx0, sx1, sy0, sy1, sz0, sz1) = (self.sx0, self.sx1, self.sy0, self.sy1, self.sz0, self.sz1);
+                    while self.col_idx < self.loaded_cols.len() && remaining > 0 {
+                        let col = self.loaded_cols[self.col_idx];
+                        self.col_idx += 1;
+                        remaining = remaining.saturating_sub(col_cost);
+                        let x = (col & 0xFFFF) as usize;
+                        let z = (col >> 16) as usize;
+                        let wx = x >> 6;
+                        let bit = 1u64 << (x & 63);
+                        let mut in_v = false;
+                        let mut run_top = 0usize;
+                        let mut running_load = 0u32;
+                        let mut tear_y: Option<usize> = None;
+                        for y in (0..active_ny).rev() {
+                            let bw = y * layer_words + z * words_x + wx;
+                            let is_v = ((self.built_bits[bw] & !self.non_vert_built_bits[bw]) & bit) != 0;
+                            if is_v {
+                                if !in_v {
+                                    in_v = true;
+                                    run_top = y;
+                                    running_load = 0;
+                                    tear_y = None;
+                                }
+                                running_load += 1;
+                                if x >= sx0 && x < sx1 && y >= sy0 && y < sy1 && z >= sz0 && z < sz1 {
+                                    let si = self.to_sub(x, y, z);
+                                    if self.join[si] == (GROUND | 128) {
+                                        running_load += self.load[si];
+                                    }
+                                }
+                                let fi = x + nx * (z + nz * y);
+                                let below = self.region.cells[fi - layer];
+                                if running_load > bears(material(below)) {
+                                    tear_y = Some(y);
+                                }
+                            } else if in_v {
+                                if let Some(ty) = tear_y {
+                                    self.any_loose = true;
+                                    for cy in ty..=run_top {
+                                        self.loose_bits[cy * layer_words + z * words_x + wx] |= bit;
+                                        if x >= sx0 && x < sx1 && cy >= sy0 && cy < sy1 && z >= sz0 && z < sz1 {
+                                            let si = self.to_sub(x, cy, z);
+                                            if self.join[si] == (GROUND | 128) {
+                                                self.sub_out[si] = 1;
+                                            }
+                                        }
+                                    }
+                                }
+                                in_v = false;
+                            }
+                        }
+                    }
+                    if self.col_idx == self.loaded_cols.len() {
+                        self.loaded_cols = Vec::new();
+                        self.built_bits = Vec::new();
                         self.tear_idx = 0;
                         self.phase = SupportPhase::LoadTear;
                     }
                 }
                 SupportPhase::LoadTear => {
-                    while self.tear_idx < self.order.len() && remaining > 0 {
-                        let i = self.order[self.tear_idx] as usize;
-                        self.tear_idx += 1;
-                        remaining -= 1;
-                        let how = self.join[i] & 127;
-                        if how == GROUND {
-                            continue;
+                    if self.pruned {
+                        let (snx, slayer) = (self.snx, self.slayer);
+                        while self.tear_idx < self.order.len() && remaining > 0 {
+                            let raw = self.order[self.tear_idx];
+                            self.tear_idx += 1;
+                            remaining -= 1;
+                            let (x, y, z) = unpack_xyz(raw);
+                            let si = self.to_sub(x, y, z);
+                            let fi = x + nx * (z + nz * y);
+                            let how = self.join[si] & 127;
+                            let sh = holder_of(si, how, snx, slayer);
+                            let fh = holder_of(fi, how, nx, layer);
+                            let over = if how == RESTS {
+                                self.load[si] > bears(material(self.region.cells[fh]))
+                            } else {
+                                self.load[si] > join_carries(material(self.region.cells[fi]), material(self.region.cells[fh]))
+                            };
+                            if self.sub_out[sh] != 0 || over {
+                                self.sub_out[si] = 1;
+                                self.loose_bits[y * layer_words + z * words_x + (x >> 6)] |= 1u64 << (x & 63);
+                                self.any_loose = true;
+                            }
                         }
-                        let h = holder_of(i, how, nx, layer);
-                        let over = if how == RESTS {
-                            self.load[i] > bears(material(self.region.cells[h]))
-                        } else {
-                            self.load[i] > join_carries(material(self.region.cells[i]), material(self.region.cells[h]))
-                        };
-                        let h_loose = if !over && self.any_loose {
-                            let (hx, hy, hz) = self.region.place(h);
-                            (self.loose_bits[hy * layer_words + hz * words_x + (hx >> 6)] & (1u64 << (hx & 63))) != 0
-                        } else {
-                            false
-                        };
-                        if over || h_loose {
-                            let (ix, iy, iz) = self.region.place(i);
-                            self.loose_bits[iy * layer_words + iz * words_x + (ix >> 6)] |= 1u64 << (ix & 63);
-                            self.any_loose = true;
+                        if self.tear_idx == self.order.len() {
+                            self.join = Vec::new();
+                            self.load = Vec::new();
+                            self.sub_out = Vec::new();
+                            self.order = Vec::new();
+                            let nwx_lo = self.nx0 >> 6;
+                            let nwx_hi = (self.nx1 - 1) >> 6;
+                            self.mark_y = self.ny0;
+                            self.mark_z = self.nz0;
+                            self.mark_wx = nwx_lo;
+                            self.mark_steps_done = 0;
+                            self.mark_steps_total = (self.ny1 - self.ny0) * (self.nz1 - self.nz0) * (nwx_hi - nwx_lo + 1);
+                            self.phase = SupportPhase::MarkUnreached;
                         }
-                    }
-                    if self.tear_idx == self.order.len() {
-                        self.mark_word = 0;
-                        self.mark_y = 0;
-                        self.mark_z = 0;
-                        self.mark_wx = 0;
-                        self.phase = SupportPhase::MarkUnreached;
+                    } else {
+                        while self.tear_idx < self.order.len() && remaining > 0 {
+                            let i = self.order[self.tear_idx] as usize;
+                            self.tear_idx += 1;
+                            remaining -= 1;
+                            let how = self.join[i] & 127;
+                            if how == GROUND {
+                                continue;
+                            }
+                            let h = holder_of(i, how, nx, layer);
+                            let over = if how == RESTS {
+                                self.load[i] > bears(material(self.region.cells[h]))
+                            } else {
+                                self.load[i] > join_carries(material(self.region.cells[i]), material(self.region.cells[h]))
+                            };
+                            let h_loose = if !over && self.any_loose {
+                                let (hx, hy, hz) = self.region.place(h);
+                                (self.loose_bits[hy * layer_words + hz * words_x + (hx >> 6)] & (1u64 << (hx & 63))) != 0
+                            } else {
+                                false
+                            };
+                            if over || h_loose {
+                                let (ix, iy, iz) = self.region.place(i);
+                                self.loose_bits[iy * layer_words + iz * words_x + (ix >> 6)] |= 1u64 << (ix & 63);
+                                self.any_loose = true;
+                            }
+                        }
+                        if self.tear_idx == self.order.len() {
+                            self.join = Vec::new();
+                            self.load = Vec::new();
+                            self.order = Vec::new();
+                            self.mark_word = 0;
+                            self.mark_y = 0;
+                            self.mark_z = 0;
+                            self.mark_wx = 0;
+                            self.phase = SupportPhase::MarkUnreached;
+                        }
                     }
                 }
                 SupportPhase::MarkUnreached => {
-                    while self.mark_word < self.total_words && remaining > 0 {
-                        let w = self.mark_word;
-                        let mut b = self.built_bits[w];
-                        remaining = remaining.saturating_sub(1);
-                        if b != 0 {
-                            if self.cost_enc.is_empty() {
-                                self.loose_bits[w] |= b;
-                                self.any_loose = true;
-                            } else {
-                                let base = self.mark_y * layer + self.mark_z * nx + (self.mark_wx << 6);
-                                let mut unreached = 0u64;
+                    if self.pruned {
+                        let nwx_lo = self.nx0 >> 6;
+                        let nwx_hi = (self.nx1 - 1) >> 6;
+                        while self.mark_y < self.ny1 && remaining > 0 {
+                            let y = self.mark_y;
+                            let z = self.mark_z;
+                            let wx = self.mark_wx;
+                            let idx = y * layer_words + z * words_x + wx;
+                            let mut b = self.non_vert_built_bits[idx];
+                            remaining = remaining.saturating_sub(1);
+                            if b != 0 {
+                                let x_base = wx << 6;
+                                let mut add_mask = 0u64;
                                 while b != 0 {
                                     let bit = b.trailing_zeros() as usize;
                                     b &= b - 1;
-                                    if self.cost_enc[base + bit] == 0 {
-                                        unreached |= 1u64 << bit;
+                                    let x = x_base + bit;
+                                    if self.cost_enc[self.to_sub(x, y, z)] == 0 {
+                                        add_mask |= 1u64 << bit;
                                     }
                                     remaining = remaining.saturating_sub(1);
                                 }
-                                if unreached != 0 {
-                                    self.loose_bits[w] |= unreached;
+                                if add_mask != 0 {
+                                    self.loose_bits[idx] |= add_mask;
                                     self.any_loose = true;
                                 }
                             }
+                            self.mark_steps_done += 1;
+                            self.mark_wx += 1;
+                            if self.mark_wx > nwx_hi {
+                                self.mark_wx = nwx_lo;
+                                self.mark_z += 1;
+                                if self.mark_z == self.nz1 {
+                                    self.mark_z = self.nz0;
+                                    self.mark_y += 1;
+                                }
+                            }
                         }
-                        Self::advance_word_cursor(&mut self.mark_word, &mut self.mark_y, &mut self.mark_z, &mut self.mark_wx, words_x, nz);
-                    }
-                    if self.mark_word == self.total_words {
-                        self.prepare_topple_edge_fill();
+                        if self.mark_y == self.ny1 {
+                            self.prepare_topple_edge_fill();
+                        }
+                    } else {
+                        while self.mark_word < self.total_words && remaining > 0 {
+                            let w = self.mark_word;
+                            let mut b = self.built_bits[w];
+                            remaining = remaining.saturating_sub(1);
+                            if b != 0 {
+                                if self.cost_enc.is_empty() {
+                                    self.loose_bits[w] |= b;
+                                    self.any_loose = true;
+                                } else {
+                                    let base = self.mark_y * layer + self.mark_z * nx + (self.mark_wx << 6);
+                                    let mut unreached = 0u64;
+                                    while b != 0 {
+                                        let bit = b.trailing_zeros() as usize;
+                                        b &= b - 1;
+                                        if self.cost_enc[base + bit] == 0 {
+                                            unreached |= 1u64 << bit;
+                                        }
+                                        remaining = remaining.saturating_sub(1);
+                                    }
+                                    if unreached != 0 {
+                                        self.loose_bits[w] |= unreached;
+                                        self.any_loose = true;
+                                    }
+                                }
+                            }
+                            Self::advance_word_cursor(&mut self.mark_word, &mut self.mark_y, &mut self.mark_z, &mut self.mark_wx, words_x, nz);
+                        }
+                        if self.mark_word == self.total_words {
+                            self.prepare_topple_edge_fill();
+                        }
                     }
                 }
                 SupportPhase::ToppleEdgeFill => {
@@ -3824,7 +4823,7 @@ impl SupportJob {
                             }
                         }
                     } else {
-                        let layer_cost = layer_words.max(1);
+                        let layer_cost = (layer_words / 4).max(1);
                         while remaining > 0 && self.phase == SupportPhase::ToppleEdgeFill {
                             if self.edge_fill_forward {
                                 self.edge_fill_changed |= bit_reach_layer_raw(&self.standing_bits, &mut self.edge_bits, active_ny, nz, words_x, self.edge_fill_y, true);
@@ -3966,6 +4965,20 @@ impl SupportJob {
                                         self.any_loose = true;
                                     }
                                 }
+                                let ops = detach_unreached_below_hinge_bits(
+                                    &self.region,
+                                    active_ny,
+                                    words_x,
+                                    layer_words,
+                                    from,
+                                    &self.comp_cells,
+                                    false,
+                                    pack,
+                                    &mut self.standing_bits,
+                                    &mut self.loose_bits,
+                                    &mut self.stack,
+                                );
+                                remaining = remaining.saturating_sub(ops);
                             }
                             self.in_component = false;
                         }
@@ -4057,6 +5070,10 @@ impl SupportJob {
                     while remaining > 0 {
                         if !self.in_component {
                             if self.scan_word >= self.total_words {
+                                self.loose_bits = Vec::new();
+                                self.seen_bits = Vec::new();
+                                self.stack = Vec::new();
+                                self.comp_cells = Vec::new();
                                 self.phase = SupportPhase::Done;
                                 break;
                             }
@@ -4140,48 +5157,201 @@ impl SupportJob {
 
     /// Monotonic progress estimate in `0.0..=1.0`.
     pub fn progress(&self) -> f32 {
+        if self.phase == SupportPhase::Done {
+            return 1.0;
+        }
+        if self.phase == SupportPhase::Gather {
+            return 0.20 * (self.gather_done as f32 / self.gather_total.max(1) as f32).clamp(0.0, 1.0);
+        }
         let total_words = self.total_words.max(1) as f32;
-        match self.phase {
+        let p = match self.phase {
+            SupportPhase::Gather | SupportPhase::Done => unreachable!(),
             SupportPhase::SeedPack => {
                 let total_rows = (self.active_ny * self.region.size[2]).max(1) as f32;
                 let done_rows = (self.seed_y * self.region.size[2] + self.seed_z) as f32;
                 0.20 * (done_rows / total_rows).clamp(0.0, 1.0)
             }
-            SupportPhase::SeedFrontier => 0.20 + 0.05 * (self.frontier_word as f32 / total_words).clamp(0.0, 1.0),
+            SupportPhase::SeedFrontier => {
+                let frac = if self.pruned {
+                    self.frontier_steps_done as f32 / self.frontier_steps_total.max(1) as f32
+                } else {
+                    self.frontier_word as f32 / total_words
+                };
+                0.20 + 0.05 * frac.clamp(0.0, 1.0)
+            }
             SupportPhase::Propagate => {
-                let denom = (self.built_count + self.frontier_count).max(1) as f32;
-                0.25 + 0.35 * (self.order.len() as f32 / denom).clamp(0.0, 1.0)
+                let denom = if self.pruned { self.nv_count } else { self.built_count + self.frontier_count }.max(1) as f32;
+                0.25 + 0.30 * (self.order.len() as f32 / denom).clamp(0.0, 1.0)
             }
             SupportPhase::LoadAccum => {
                 let denom = self.order.len().max(1) as f32;
-                0.60 + 0.10 * ((self.order.len() - self.load_idx) as f32 / denom).clamp(0.0, 1.0)
+                0.55 + 0.10 * ((self.order.len() - self.load_idx) as f32 / denom).clamp(0.0, 1.0)
+            }
+            SupportPhase::ColumnBearing => {
+                let denom = self.loaded_cols.len().max(1) as f32;
+                0.65 + 0.05 * (self.col_idx as f32 / denom).clamp(0.0, 1.0)
             }
             SupportPhase::LoadTear => {
                 let denom = self.order.len().max(1) as f32;
-                0.70 + 0.10 * (self.tear_idx as f32 / denom).clamp(0.0, 1.0)
+                0.70 + 0.08 * (self.tear_idx as f32 / denom).clamp(0.0, 1.0)
             }
-            SupportPhase::MarkUnreached => 0.80 + 0.04 * (self.mark_word as f32 / total_words).clamp(0.0, 1.0),
+            SupportPhase::MarkUnreached => {
+                let frac = if self.pruned {
+                    self.mark_steps_done as f32 / self.mark_steps_total.max(1) as f32
+                } else {
+                    self.mark_word as f32 / total_words
+                };
+                0.78 + 0.04 * frac.clamp(0.0, 1.0)
+            }
             SupportPhase::ToppleEdgeFill => {
                 if !self.edge_init_done {
-                    0.84 + 0.02 * (self.edge_init_word as f32 / total_words).clamp(0.0, 1.0)
+                    0.82 + 0.02 * (self.edge_init_word as f32 / total_words).clamp(0.0, 1.0)
                 } else {
                     let passes = self.edge_fill_layers_done as f32 / (self.active_ny.max(1) as f32 * 2.0);
-                    0.86 + 0.02 * (1.0 - 1.0 / (1.0 + passes))
+                    0.84 + 0.03 * (1.0 - 1.0 / (1.0 + passes))
                 }
             }
-            SupportPhase::ToppleScan => 0.88 + 0.04 * (self.scan_word as f32 / total_words).clamp(0.0, 1.0),
+            SupportPhase::ToppleScan => 0.87 + 0.05 * (self.scan_word as f32 / total_words).clamp(0.0, 1.0),
             SupportPhase::AdriftScan => 0.92 + 0.03 * (self.scan_word as f32 / total_words).clamp(0.0, 1.0),
             SupportPhase::ExtractPieces => 0.95 + 0.05 * (self.scan_word as f32 / total_words).clamp(0.0, 1.0),
-            SupportPhase::Done => 1.0,
-        }
+        };
+        if self.gather_total > 0 { 0.20 + 0.80 * p } else { p }
     }
 
     /// Consumes the job (completing any remaining work if called early) and returns the updated
     /// region, detached pieces, and dust runs.
     pub fn finish(mut self) -> (Region, Vec<Loose>, Vec<Run>) {
-        while !self.step(usize::MAX / 2) {}
+        debug_assert!(self.phase != SupportPhase::Gather, "SupportJob::finish called before Gather completed");
+        while self.phase != SupportPhase::Gather && !self.step(usize::MAX / 2) {}
         (self.region, self.pieces, self.dust)
     }
+
+    /// Consumes a completed job, releasing its multi-megabyte `Region` before returning `(pieces, dust)`.
+    pub(crate) fn finish_pieces(mut self) -> (Vec<Loose>, Vec<Run>) {
+        debug_assert!(self.phase == SupportPhase::Done, "SupportJob::finish_pieces called before Done");
+        self.region.cells = Vec::new();
+        (self.pieces, self.dust)
+    }
+}
+
+/// Revalidates detached pieces and dust from an incremental [`SupportJob`] against the live world
+/// (`keep(x, y, z, kind)`). Cells already removed or overwritten by an overlapping blast since the job
+/// began are dropped (preventing phantom bodies); pieces partially eaten by a later edit are split into
+/// 6-connected surviving components, with `< 4`-cell remnants downgraded to dust (#259, #332).
+pub(crate) fn revalidate_loose(
+    pieces: Vec<Loose>,
+    dust: Vec<Run>,
+    mut keep: impl FnMut(i32, i32, i32, Kind) -> bool,
+) -> (Vec<Loose>, Vec<Run>) {
+    let mut out_dust: Vec<Run> = Vec::with_capacity(dust.len());
+    for r in dust {
+        let mut x = r.x0;
+        while x < r.x1 {
+            if !keep(x, r.y, r.z, r.kind) {
+                x += 1;
+                continue;
+            }
+            let start = x;
+            x += 1;
+            while x < r.x1 && keep(x, r.y, r.z, r.kind) {
+                x += 1;
+            }
+            out_dust.push(Run { x0: start, x1: x, y: r.y, z: r.z, kind: r.kind });
+        }
+    }
+
+    let mut out_pieces: Vec<Loose> = Vec::with_capacity(pieces.len());
+    for p in pieces {
+        let mut surv_runs: Vec<Run> = Vec::with_capacity(p.runs.len());
+        let mut surv_cells = 0usize;
+        let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+        for r in &p.runs {
+            let mut x = r.x0;
+            while x < r.x1 {
+                if !keep(x, r.y, r.z, r.kind) {
+                    x += 1;
+                    continue;
+                }
+                let start = x;
+                x += 1;
+                while x < r.x1 && keep(x, r.y, r.z, r.kind) {
+                    x += 1;
+                }
+                surv_cells += (x - start) as usize;
+                lo = [lo[0].min(start), lo[1].min(r.y), lo[2].min(r.z)];
+                hi = [hi[0].max(x), hi[1].max(r.y + 1), hi[2].max(r.z + 1)];
+                surv_runs.push(Run { x0: start, x1: x, y: r.y, z: r.z, kind: r.kind });
+            }
+        }
+        if surv_cells == 0 {
+            continue;
+        }
+        if surv_cells == p.cells {
+            out_pieces.push(p);
+            continue;
+        }
+        if surv_cells < 4 {
+            out_dust.extend(surv_runs);
+            continue;
+        }
+        // Piece lost cells to an overlapping edit: split into 6-connected components so a blast through
+        // the middle cannot leave two disconnected halves welded across air.
+        let size = [(hi[0] - lo[0]) as usize, (hi[1] - lo[1]) as usize, (hi[2] - lo[2]) as usize];
+        let [nx, ny, nz] = size;
+        let layer = nx * nz;
+        let mut grid = grid_of(&surv_runs, lo, size);
+        let mut stack: Vec<usize> = Vec::new();
+        let mut comp: Vec<(usize, Kind)> = Vec::new();
+        for start in 0..grid.len() {
+            let k0 = grid[start];
+            if k0 == 0 {
+                continue;
+            }
+            comp.clear();
+            grid[start] = 0;
+            comp.push((start, k0));
+            stack.push(start);
+            while let Some(i) = stack.pop() {
+                let x = i % nx;
+                let y = i / layer;
+                let z = (i % layer) / nx;
+                let mut visit = |j: usize| {
+                    let kj = grid[j];
+                    if kj != 0 {
+                        grid[j] = 0;
+                        comp.push((j, kj));
+                        stack.push(j);
+                    }
+                };
+                if x > 0 { visit(i - 1); }
+                if x + 1 < nx { visit(i + 1); }
+                if z > 0 { visit(i - nx); }
+                if z + 1 < nz { visit(i + nx); }
+                if y > 0 { visit(i - layer); }
+                if y + 1 < ny { visit(i + layer); }
+            }
+            comp.sort_unstable_by_key(|&(i, _)| i);
+            let mut runs: Vec<Run> = Vec::new();
+            let (mut clo, mut chi) = ([i32::MAX; 3], [i32::MIN; 3]);
+            for &(i, k) in &comp {
+                let wx = lo[0] + (i % nx) as i32;
+                let wy = lo[1] + (i / layer) as i32;
+                let wz = lo[2] + ((i % layer) / nx) as i32;
+                clo = [clo[0].min(wx), clo[1].min(wy), clo[2].min(wz)];
+                chi = [chi[0].max(wx + 1), chi[1].max(wy + 1), chi[2].max(wz + 1)];
+                match runs.last_mut() {
+                    Some(last) if last.y == wy && last.z == wz && last.x1 == wx && last.kind == k => last.x1 += 1,
+                    _ => runs.push(Run { x0: wx, x1: wx + 1, y: wy, z: wz, kind: k }),
+                }
+            }
+            if comp.len() < 4 {
+                out_dust.extend(runs);
+            } else {
+                out_pieces.push(Loose { runs, cells: comp.len(), low: clo, high: chi });
+            }
+        }
+    }
+    (out_pieces, out_dust)
 }
 
 /// Lets everything in a region that is not held fall until it is. At most `rounds` times over: what lands may
@@ -5313,5 +6483,55 @@ fell.push(format!("at {x} {z}: {unheld} cells of materials {kinds:?} are not hel
         r.cells.iter_mut().for_each(|k| *k = kind(CONCRETE, OWN));
         let blocks = Blocks::of(&r, 8);
         assert_eq!(blocks.count, vec![255]);
+    }
+
+    #[test]
+    fn topple_detaches_hanging_hook_tip_below_hinge() {
+        // #332: a freestanding hook with a wide grounded plinth (y=4..10) that balances the lower levels,
+        // a narrow pillar rising at x=20..22, z=20..24, a heavy cantilevered top arm (x=20..52) that
+        // topples at hinge y=10, and a hanging hook tip descending from the arm down to y=6..10 at x=34..36,
+        // z=10..14 over open air. Without below-hinge reachability re-checking, `topple` marks only `cy >= 10`
+        // loose and leaves the tip at y=6..10 floating in mid-air.
+        let mut r = yard();
+        let concrete = kind(CONCRETE, OWN);
+        // Wide L-shaped grounded plinth at y=4..10 spanning x=10..56 and z=8..26 while leaving open air
+        // around and under the hanging tip at (x=34..36, y=4..10, z=10..14), so levels 4..9 stay balanced.
+        block_of(&mut r, (10, 30), (4, 10), (8, 26), concrete);
+        block_of(&mut r, (10, 56), (4, 10), (20, 26), concrete);
+        // Narrow pillar rising from plinth at x=20..22, y=10..18, z=20..24.
+        block_of(&mut r, (20, 22), (10, 18), (20, 24), concrete);
+        // Upper arm bridging forward (-z) along x=20..22 and right (+x) along z=10..14 at y=16..18.
+        block_of(&mut r, (20, 22), (16, 18), (10, 24), concrete);
+        block_of(&mut r, (20, 36), (16, 18), (10, 14), concrete);
+        // Heavy overhanging head at x=36..56, y=16..30, z=10..14 (pulls COM past x=35+1+2=38 at y=10..15).
+        block_of(&mut r, (36, 56), (16, 30), (10, 14), concrete);
+        // Hanging hook tip descending below the hinge (y=6..16) at x=34..36, z=10..14 over open air (y=4..6 is air).
+        block_of(&mut r, (34, 36), (6, 16), (10, 14), concrete);
+
+        // Sanity: before topple, the whole hook is reachable by `loose`.
+        let base_loose = loose(&r);
+        assert!(
+            !base_loose[r.at(35, 7, 12)],
+            "hanging hook tip must initially be reached via the upper arm before topple"
+        );
+
+        // 1. Direct `topple(&r, &mut is_loose)` must detach the tip below the hinge AND keep the grounded plinth.
+        let mut is_loose = base_loose.clone();
+        topple(&r, &mut is_loose);
+        assert!(is_loose[r.at(21, 14, 22)], "upper pillar above hinge must topple");
+        assert!(
+            is_loose[r.at(35, 7, 12)],
+            "hanging hook tip below hinge must not be left floating after topple"
+        );
+        assert!(!is_loose[r.at(12, 6, 22)], "grounded plinth below hinge must remain standing");
+
+        // 2. Fast-path `release` and `SupportJob` must agree bit-for-bit and leave no floating tip cells.
+        let (det, _) = assert_job_matches_release(&r, None, 2048, "topple_hook_tip");
+        assert!(det > 0, "hook must detach");
+        let mut after = clone_region(&r);
+        let (pieces, _) = release(&mut after, None);
+        assert_eq!(after.cells[after.at(35, 7, 12)], 0, "hanging tip cell must be removed from region");
+        assert_ne!(after.cells[after.at(12, 6, 22)], 0, "grounded plinth must stay in region");
+        assert_eq!(pieces.len(), 1, "toppled hook and its hanging tip must detach as one whole body");
     }
 }

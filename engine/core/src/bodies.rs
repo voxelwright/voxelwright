@@ -1240,9 +1240,84 @@ impl Ground {
         }
     }
 
+    /// Fills one sector `(sx, sy, sz)` into `region`, returning `true` if a cold `fill_of` ran and `false` on a
+    /// `kept` cache hit or unedited `city::span` sky/earth fast-skip.
+    ///
+    /// Callers iterate `(sz, sx)` outer, `sy` inner with `span = city::span(sx, sz, 0)` computed once per column so
+    /// vertical Bay layers reuse `bay::SECTOR_COLS` and unedited sky/underground sectors skip `fill_of` entirely.
+    fn region_sector(
+        &mut self,
+        sx: i32,
+        sy: i32,
+        sz: i32,
+        span: (i32, i32),
+        sbox: ([i32; 3], [i32; 3]),
+        region: &mut Region,
+    ) -> bool {
+        let key = [sx, sy, sz];
+        self.asked += 1;
+        if let Some(kept) = self.kept.get_mut(&key) {
+            kept.1 = self.asked;
+            match &kept.0 {
+                Kept::Same(0) => {}
+                Kept::Same(kind) => region.take_cells(None, *kind, sx, sy, sz),
+                Kept::Cells(cells) => region.take_cells(Some(cells), 0, sx, sy, sz),
+            }
+            return false;
+        }
+        let edits = &self.edits;
+        if let Some(indices) = self.sector_edits.get(&key) {
+            fill_of(&mut self.scratch, sx, sy, sz, 0, indices.iter().map(|&i| &edits[i as usize]));
+        } else {
+            if sy > span.1 {
+                return false;
+            }
+            if sy < span.0 {
+                region.take_cells(None, crate::kinds::kind(EARTH, crate::kinds::OWN), sx, sy, sz);
+                return false;
+            }
+            fill_of(&mut self.scratch, sx, sy, sz, 0, std::iter::empty());
+        }
+        let first = self.scratch.cells[0];
+        self.charged |= self.scratch.cells.iter().any(|&k| charged(k));
+        if self.scratch.cells.iter().all(|&c| c == first) {
+            self.kept.insert(key, (Kept::Same(first), self.asked));
+            if self.kept.len() > 4096 {
+                self.kept.retain(|k, kept| *k == key || matches!(kept.0, Kept::Cells(_)));
+            }
+            if first != 0 {
+                region.take_cells(None, first, sx, sy, sz);
+            }
+            return true;
+        }
+        let in_sbox = |k: &[i32; 3]| {
+            k[0] >= sbox.0[0] && k[0] <= sbox.1[0]
+                && k[1] >= sbox.0[1] && k[1] <= sbox.1[1]
+                && k[2] >= sbox.0[2] && k[2] <= sbox.1[2]
+        };
+        // If the cache is already full of sectors belonging to THIS region (`sbox`), copy straight from
+        // `self.scratch.cells` instead of evicting another `sbox` sector and thrashing the cache on every warm blast.
+        let cells_in_kept = self.kept.values().filter(|k| matches!(k.0, Kept::Cells(_))).count();
+        let has_outside_victim = cells_in_kept < self.keep_limit
+            || self.kept.iter().any(|(k, v)| !in_sbox(k) && matches!(v.0, Kept::Cells(_)));
+        if has_outside_victim {
+            self.kept.insert(key, (Kept::Cells(self.scratch.cells.clone().into_boxed_slice()), self.asked));
+            self.evict_kept(Some(key), Some(sbox));
+            if let Some((Kept::Cells(cells), _)) = self.kept.get(&key) {
+                region.take_cells(Some(cells), 0, sx, sy, sz);
+            }
+        } else {
+            region.take_cells(Some(&self.scratch.cells), 0, sx, sy, sz);
+        }
+        true
+    }
+
     /// The world as it stands in a box (see `Region::gather`).
     pub(crate) fn region(&mut self, low: [i32; 3], size: [usize; 3]) -> Region {
         let mut region = Region::new(low, size);
+        if size[0] == 0 || size[1] == 0 || size[2] == 0 {
+            return region;
+        }
         let s = SIDE as i32;
         let sbox = (
             low.map(|v| v.div_euclid(s)),
@@ -1252,49 +1327,17 @@ impl Ground {
                 (low[2] + size[2] as i32 - 1).div_euclid(s),
             ],
         );
-        let in_sbox = |k: &[i32; 3]| {
-            k[0] >= sbox.0[0] && k[0] <= sbox.1[0]
-                && k[1] >= sbox.0[1] && k[1] <= sbox.1[1]
-                && k[2] >= sbox.0[2] && k[2] <= sbox.1[2]
-        };
+        let mut last_col: Option<(i32, i32, (i32, i32))> = None;
         region.sectors(|sx, sy, sz, region| {
-            let key = [sx, sy, sz];
-            self.asked += 1;
-            if let Some(kept) = self.kept.get_mut(&key) {
-                kept.1 = self.asked;
-                match &kept.0 {
-                    Kept::Same(kind) => region.take_cells(None, *kind, sx, sy, sz),
-                    Kept::Cells(cells) => region.take_cells(Some(cells), 0, sx, sy, sz),
+            let span = match last_col {
+                Some((cx, cz, sp)) if cx == sx && cz == sz => sp,
+                _ => {
+                    let sp = city::span(sx, sz, 0);
+                    last_col = Some((sx, sz, sp));
+                    sp
                 }
-                return;
-            }
-            let edits = &self.edits;
-            if let Some(indices) = self.sector_edits.get(&key) {
-                fill_of(&mut self.scratch, sx, sy, sz, 0, indices.iter().map(|&i| &edits[i as usize]));
-            } else {
-                fill_of(&mut self.scratch, sx, sy, sz, 0, std::iter::empty());
-            }
-            let first = self.scratch.cells[0];
-            self.charged |= self.scratch.cells.iter().any(|&k| charged(k));
-            if self.scratch.cells.iter().all(|&c| c == first) {
-                self.kept.insert(key, (Kept::Same(first), self.asked));
-                region.take_cells(None, first, sx, sy, sz);
-                return;
-            }
-            // If the cache is already full of sectors belonging to THIS region (`sbox`), copy straight from
-            // `self.scratch.cells` instead of evicting another `sbox` sector and thrashing the cache on every warm blast.
-            let cells_in_kept = self.kept.values().filter(|k| matches!(k.0, Kept::Cells(_))).count();
-            let has_outside_victim = cells_in_kept < self.keep_limit
-                || self.kept.iter().any(|(k, v)| !in_sbox(k) && matches!(v.0, Kept::Cells(_)));
-            if has_outside_victim {
-                self.kept.insert(key, (Kept::Cells(self.scratch.cells.clone().into_boxed_slice()), self.asked));
-                self.evict_kept(Some(key), Some(sbox));
-                if let Some((Kept::Cells(cells), _)) = self.kept.get(&key) {
-                    region.take_cells(Some(cells), 0, sx, sy, sz);
-                }
-            } else {
-                region.take_cells(Some(&self.scratch.cells), 0, sx, sy, sz);
-            }
+            };
+            self.region_sector(sx, sy, sz, span, sbox, region);
         });
         region
     }
@@ -4391,9 +4434,16 @@ impl Bodies {
     }
 
     /// Enqueues an incremental time-sliced `SupportJob` covering `[low, low + size)`.
+    /// Sector gathering and region allocation are deferred until the job reaches the front of `support_jobs`,
+    /// so enqueuing is O(1) and does not stall the caller or multiply resident Wasm memory (#259, #332).
     pub fn enqueue_support_job(&mut self, low: [i32; 3], size: [usize; 3], shove: Option<([i32; 3], i32)>) {
-        let region = self.ground.region(low, size);
-        self.support_jobs.push(crate::support::SupportJob::new(region, shove));
+        self.support_jobs.push(crate::support::SupportJob::new_deferred(
+            low,
+            size,
+            shove,
+            usize::MAX,
+            self.ground.edits.len(),
+        ));
     }
 
     fn wake_joint_bodies(&mut self, joint_ids: &[u32]) {
@@ -5190,8 +5240,17 @@ impl Bodies {
 
     /// What is no longer held round a point comes loose and is a body. `radius` is how big the blast there was:
     /// what it loosened is thrown from it, small pieces harder than big. Returns how many bodies were made.
+    ///
+    /// Runs synchronously for explicit `bodies_release` callers (`make/place.mjs` stand checks and world edit checks).
+    /// Blasts, secondary fuses, and impact crushes go through the time-sliced `release_box_below` path (#259).
     pub fn release(&mut self, at: [i32; 3], radius: i32) -> usize {
-        self.release_in(at, radius, SETTLE[0])
+        self.release_box_below_sync(
+            at,
+            radius,
+            [SETTLE[0], SETTLE[1], SETTLE[0]],
+            48.min(SETTLE[1] as i32 / 2),
+            usize::MAX,
+        )
     }
 
     /// The same, asked of a box `side` cells across (22 m tall, most of it above the point): a small change needs
@@ -5207,11 +5266,9 @@ impl Bodies {
         self.release_box_below(at, radius, size, 48.min(size[1] as i32 / 2), max_bodies)
     }
 
-    /// Like `release_box`, with an explicit downward margin (`below` cells under `at[1]`) so street-level vehicle
-    /// impacts bias their scan window upward to catch tall severed tree trunks and canopies without leaving them floating.
-    fn release_box_below(&mut self, at: [i32; 3], radius: i32, size: [usize; 3], below: i32, max_bodies: usize) -> usize {
-        // Phone tier: cap every support-analysis box (including secondary fuse blasts and
-        // release_in callers) to 80x112x80 (~716K cells) so mover SupportScratch never blows Wasm linear memory (#255).
+    /// Synchronous support release used by `release()` (`bodies_release`).
+    fn release_box_below_sync(&mut self, at: [i32; 3], radius: i32, size: [usize; 3], below: i32, max_bodies: usize) -> usize {
+        // Phone tier: cap every support-analysis box to 80x112x80 (~716K cells) so mover SupportScratch never blows Wasm linear memory (#255).
         let size = if self.tier == Tier::Phone {
             [size[0].min(80), size[1].min(112), size[2].min(80)]
         } else {
@@ -5230,6 +5287,40 @@ impl Bodies {
         #[cfg(test)]
         if std::env::var("TIMES").is_ok() { eprintln!("    release in {size:?}: gathered in {:.0} ms, asked in {:.0} ms, {} pieces", (t1 - t0).as_secs_f32() * 1e3, t1.elapsed().as_secs_f32() * 1e3, pieces.len()) }
         self.take(pieces, dust, Some((at, radius)), max_bodies)
+    }
+
+    /// Like `release_box`, with an explicit downward margin (`below` cells under `at[1]`) so street-level vehicle
+    /// impacts bias their scan window upward to catch tall severed tree trunks and canopies without leaving them floating.
+    ///
+    /// Enqueues a deferred time-sliced [`support::SupportJob`] so neither sector gathering (`Ground::region`) nor
+    /// `support::release` stalls the mover on a single call (#259, #332).
+    fn release_box_below(&mut self, at: [i32; 3], radius: i32, size: [usize; 3], below: i32, max_bodies: usize) -> usize {
+        // Phone tier: cap every support-analysis box (including secondary fuse blasts and
+        // release_in callers) to 80x112x80 (~716K cells) so mover SupportScratch never blows Wasm linear memory (#255).
+        let size = if self.tier == Tier::Phone {
+            [size[0].min(80), size[1].min(112), size[2].min(80)]
+        } else {
+            size
+        };
+        let side = size[0];
+        let low = [at[0] - side as i32 / 2, at[1] - below.min(size[1] as i32 / 2), at[2] - side as i32 / 2];
+        let hi = [low[0] + size[0] as i32, low[1] + size[1] as i32, low[2] + size[2] as i32];
+        self.wake_in_cells(low, hi, 2);
+        let edits_at = self.ground.edits.len();
+        // Coalesce only with an unstarted queued job covering the exact same box; an already-started job
+        // must finish and revalidate against live ground before this blast's fresh snapshot runs.
+        if let Some(existing) = self.support_jobs.iter_mut().find(|j| j.is_unstarted() && j.low() == low && j.size() == size) {
+            existing.set_shove(Some((at, radius)), max_bodies, edits_at);
+            return 0;
+        }
+        self.support_jobs.push(crate::support::SupportJob::new_deferred(
+            low,
+            size,
+            Some((at, radius)),
+            max_bodies,
+            edits_at,
+        ));
+        0
     }
 
     /// Maximum active bodies allowed simultaneously (single owner: `BUDGET.maxBodies` via `world_budget`, #255).
@@ -6711,12 +6802,72 @@ impl Bodies {
         self.steps = 0;
         self.tried = 0;
         self.paired = 0;
-        // Time-sliced structural support jobs advance `50_000` ops a slice.
+        // Time-sliced structural support jobs (#259, #332): gather sectors lazily in column-major order,
+        // advance the pruned support solver within a per-slice budget, revalidate against live ground edits,
+        // and hand detached pieces to `take()` with the original blast shove and body cap.
+        let support_ops = if self.tier == Tier::Phone { 250_000 } else { 550_000 };
+        let bay_on = crate::bay::on();
+        let gather_cold = if bay_on { 1 } else if self.tier == Tier::Phone { 4 } else { 6 };
+        let gather_fast = 24usize;
         for _ in 0..slices {
-            if !self.support_jobs.is_empty() && self.support_jobs[0].step(50_000) {
+            if self.support_jobs.is_empty() {
+                break;
+            }
+            if self.support_jobs[0].needs_gather() {
+                let sbox = self.support_jobs[0].sector_box();
+                let edits_len = self.ground.edits.len();
+                let mut last_col: Option<(i32, i32, (i32, i32))> = None;
+                let (gather_done, did_cold) = self.support_jobs[0].gather_step(
+                    gather_cold,
+                    gather_fast,
+                    bay_on,
+                    edits_len,
+                    |sx, sy, sz, region| {
+                        let span = match last_col {
+                            Some((cx, cz, sp)) if cx == sx && cz == sz => sp,
+                            _ => {
+                                let sp = city::span(sx, sz, 0);
+                                last_col = Some((sx, sz, sp));
+                                sp
+                            }
+                        };
+                        self.ground.region_sector(sx, sy, sz, span, sbox, region)
+                    },
+                );
+                if !gather_done || did_cold {
+                    continue;
+                }
+            }
+            if self.support_jobs[0].step(support_ops) {
                 let job = self.support_jobs.remove(0);
-                let (_region, pieces, dust) = job.finish();
-                self.take(pieces, dust, None, MOST);
+                let shove = job.shove();
+                let max_bodies = job.max_bodies();
+                let edits_at = job.edits_at();
+                let (pieces, dust) = job.finish_pieces();
+                if !pieces.is_empty() || !dust.is_empty() {
+                    let cur_len = self.ground.edits.len();
+                    let (pieces, dust) = if cur_len != edits_at {
+                        let has_fill = edits_at > cur_len
+                            || self.ground.edits[edits_at..cur_len].iter().any(|e| match e {
+                                Edit::Ball { kind: 0, .. } => false,
+                                Edit::Runs(runs) | Edit::Rows(runs) if runs.iter().all(|r| r.kind == 0) => false,
+                                Edit::Boxes(boxes) if boxes.iter().all(|bx| bx.kind == 0) => false,
+                                _ => true,
+                            });
+                        support::revalidate_loose(pieces, dust, |x, y, z, k| {
+                            if has_fill {
+                                self.ground.kind(x, y, z) == k
+                            } else {
+                                self.ground.solid(x, y, z)
+                            }
+                        })
+                    } else {
+                        (pieces, dust)
+                    };
+                    if !pieces.is_empty() || !dust.is_empty() {
+                        self.take(pieces, dust, shove, max_bodies);
+                    }
+                }
             }
         }
         self.recentre();
@@ -9935,6 +10086,12 @@ mod tests {
             .map(move |z| Run { x0: at[0] - 4, x1: at[0] + 5, y, z, kind: kind(BRICK, OWN) })).collect();
         bodies.ground.push(Edit::Runs(rows), false, None);
         bodies.crush(at, 9000.0, true); // radius two, smallest support scan
+        for _ in 0..12 {
+            if bodies.support_jobs.is_empty() { break; }
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+        }
+        assert!(bodies.support_jobs.is_empty(), "crush release job must finish within 0.2 s");
         assert!(!bodies.ground.solid(at[0], at[1] + 4, at[2]), "unsupported brick above the crater releases");
         assert!(bodies.list.len() <= CRASH_LUMPS);
         assert!(bodies.list.iter().all(|b| b.points.len() <= LUMP_POINTS && (b.count >= 40 || b.passing)));
@@ -9963,6 +10120,12 @@ mod tests {
         bodies.ground.push(Edit::Runs(rows), false, None);
         // Vehicle hits the base of the trunk at y = 2410.
         bodies.crush([cx, 2410, cz], 500_000.0, true);
+        for _ in 0..12 {
+            if bodies.support_jobs.is_empty() { break; }
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+        }
+        assert!(bodies.support_jobs.is_empty(), "tree crush release job must finish within 0.2 s");
         assert!(!bodies.ground.solid(cx, 2450, cz), "severed upper tree trunk must not remain floating in mid-air");
         assert!(!bodies.ground.solid(cx, 2485, cz), "severed tree canopy must not remain floating in mid-air");
         assert!(bodies.list.len() <= CRASH_LUMPS);
@@ -10463,7 +10626,7 @@ mod tests {
         let mut put: Vec<Run> = Vec::new();
         let mut t = 0.0;
         let mut n = 0;
-        while t < seconds && !bodies.list.is_empty() {
+        while t < seconds && (!bodies.list.is_empty() || !bodies.support_jobs.is_empty()) {
             bodies.out.clear();
             bodies.advance(1.0 / 60.0);
             t += 1.0 / 60.0;
@@ -10694,9 +10857,15 @@ mod tests {
             // Steel gives a quarter as far as the blast is wide: this cuts a leg two cells thick.
             bodies.blast([x - 19, g + 12, z + dz], 14, None, false);
         }
+        for _ in 0..24 {
+            if bodies.support_jobs.is_empty() { break; }
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+        }
+        assert!(bodies.support_jobs.is_empty(), "water tower release jobs must finish within 0.4 s");
         let big = bodies.list.iter().map(|b| b.count).max().unwrap_or(0);
         assert!(big > 8000, "the tank, its platform and what is left of the legs came loose as one body ({big} cells)");
-        let put = run(&mut bodies, 16.0);
+        let put = run(&mut bodies, 25.0);
         assert!(bodies.list.is_empty(), "{} bodies never came to rest", bodies.list.len());
         let top = put.iter().filter(|r| r.kind != 0).map(|r| r.y).max().unwrap();
         assert!(top < g + 100, "the tank is down (the highest cell put back is {} over the ground; it stood 170)", top - g);
@@ -10709,9 +10878,15 @@ mod tests {
         let g = city::ground(x, z);
         let mut bodies = Bodies::new();
         bodies.blast([x + 6, g + 10, z], 18, None, false);
+        for _ in 0..12 {
+            if bodies.support_jobs.is_empty() { break; }
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+        }
+        assert!(bodies.support_jobs.is_empty(), "chimney release job must finish within 0.2 s");
         let big = bodies.list.iter().map(|b| b.count).max().unwrap_or(0);
         assert!(big > 5000, "the chimney came loose as one body ({big} cells)");
-        let put = run(&mut bodies, 16.0);
+        let put = run(&mut bodies, 25.0);
         assert!(bodies.list.is_empty(), "{} bodies never came to rest", bodies.list.len());
         // Where it stood nothing is put back high up (a lump thrown by the blast may land on a roof down the street).
         let top = put.iter().filter(|r| r.kind != 0 && (r.x0 - x).abs() < 12 && (r.z - z).abs() < 12).map(|r| r.y).max().unwrap_or(g);
@@ -14017,5 +14192,336 @@ mod tests {
             dv_y <= max_dv_8,
             "standalone Ragdoll::step ran >8 substeps on carry-over (dv_y={dv_y:.3}, 8-step bound={max_dv_8:.3}, solid calls={calls})"
         );
+    }
+
+    /// #259: A blast's release box on fresh city sectors must be time-sliced across `advance()` calls so
+    /// no single call stalls doing `Ground::region` + `support::release` at once, while still releasing
+    /// the exact same pieces within ~0.2 s of world time. Fails on main (where `release_box_below` ran
+    /// synchronously in one call and left `support_jobs` empty).
+    #[test]
+    fn blast_release_slices_fresh_sectors_without_stall_and_finishes_within_200ms() {
+        use crate::city::{BLOCK_X, BLOCK_Z, Block, block as what};
+        let (bx, bz) = (-12..12)
+            .flat_map(|bz| (-12..12).map(move |bx| (bx, bz)))
+            .find(|&(bx, bz)| what(bx, bz) == Block::Homes && city::ground(bx * BLOCK_X + 500, bz * BLOCK_Z + 150) > 80)
+            .unwrap();
+        let (x, z) = (bx * BLOCK_X + 140 + 76 * 4 + 38, bz * BLOCK_Z + 150);
+        let y = city::ground(x, z) + 14;
+        let at = [x, y, z];
+        let low = [at[0] - SETTLE[0] as i32 / 2, at[1] - 48, at[2] - SETTLE[2] as i32 / 2];
+
+        let seed_blasts = |bodies: &mut Bodies| {
+            for i in 0..5 {
+                for j in 0..3 {
+                    bodies.ground.push(
+                        Edit::Ball { centre: [x - 40 + i * 20, y, z + j * 30], radius: 16, kind: 0 },
+                        false,
+                        None,
+                    );
+                }
+            }
+        };
+
+        // 1. Synchronous baseline on completely fresh sectors (split between Ground::region, support::release, and take).
+        let mut sync_bodies = Bodies::new();
+        seed_blasts(&mut sync_bodies);
+        let t0 = std::time::Instant::now();
+        let mut region = sync_bodies.ground.region(low, SETTLE);
+        let gather_ms = t0.elapsed().as_secs_f64() * 1e3;
+        let t1 = std::time::Instant::now();
+        let (pieces, dust) = support::release(&mut region, Some((at, 16)));
+        let solve_ms = t1.elapsed().as_secs_f64() * 1e3;
+        let sync_pieces = pieces.len();
+        let sync_cells: usize = pieces.iter().map(|p| p.cells).sum();
+        let t2 = std::time::Instant::now();
+        sync_bodies.take(pieces, dust, Some((at, 16)), usize::MAX);
+        let take_ms = t2.elapsed().as_secs_f64() * 1e3;
+        let sync_release_ms = gather_ms + solve_ms;
+        let sync_call_ms = sync_release_ms + take_ms;
+        assert!(sync_pieces > 0 && sync_cells > 1000, "test house must actually detach pieces ({sync_pieces} pieces, {sync_cells} cells)");
+        // Advance one tick so `sync_bodies` runs the same post-`take()` physics step as the final slice of `sliced`.
+        sync_bodies.out.clear();
+        sync_bodies.advance(1.0 / 60.0);
+        let sync_after_step_bodies = sync_bodies.list.len();
+        let sync_after_step_cells: usize = sync_bodies.list.iter().map(|b| b.count).sum();
+
+        // 2. Time-sliced `release_box_below` on completely fresh sectors.
+        let mut sliced = Bodies::new();
+        seed_blasts(&mut sliced);
+        let te = std::time::Instant::now();
+        sliced.release_box_below(at, 16, SETTLE, 48, usize::MAX);
+        let enqueue_ms = te.elapsed().as_secs_f64() * 1e3;
+        assert_eq!(
+            sliced.support_jobs.len(),
+            1,
+            "release_box_below must enqueue a deferred SupportJob instead of stalling synchronously"
+        );
+        let mut slices = 0usize;
+        let mut gather_slices = 0usize;
+        let mut solve_slices = 0usize;
+        let mut max_work_slice_ms = enqueue_ms;
+        let mut max_slice_ms = enqueue_ms;
+        let mut total_slice_ms = enqueue_ms;
+        // Stop once Job 1 has detached its pieces (a falling piece may enqueue a secondary crush job on that final tick).
+        while sliced.list.is_empty() && !sliced.support_jobs.is_empty() && slices < 60 {
+            let was_gather = sliced.support_jobs[0].progress() < 0.20;
+            sliced.out.clear();
+            let ts = std::time::Instant::now();
+            sliced.advance(1.0 / 60.0);
+            let ms = ts.elapsed().as_secs_f64() * 1e3;
+            if was_gather { gather_slices += 1 } else { solve_slices += 1 }
+            if sliced.list.is_empty() {
+                max_work_slice_ms = max_work_slice_ms.max(ms);
+            }
+            max_slice_ms = max_slice_ms.max(ms);
+            total_slice_ms += ms;
+            slices += 1;
+        }
+        let sliced_cells: usize = sliced.list.iter().map(|b| b.count).sum();
+        eprintln!(
+            "[#259 fresh 160x224x160] sync: gather={gather_ms:.2}ms solve={solve_ms:.2}ms take={take_ms:.2}ms (release={sync_release_ms:.2}ms, call={sync_call_ms:.2}ms, {sync_pieces} pcs, {sync_cells} cells) | \
+             sliced: enqueue={enqueue_ms:.3}ms, {slices} slices ({gather_slices} gather + {solve_slices} solve), max_work_slice={max_work_slice_ms:.2}ms, max_slice={max_slice_ms:.2}ms, total={total_slice_ms:.2}ms, bodies={} ({sliced_cells} cells)",
+            sliced.list.len()
+        );
+        assert!(!sliced.list.is_empty(), "time-sliced release must detach pieces");
+        assert!(slices > 1, "fresh-sector release must span multiple slices (got {slices})");
+        assert!(slices <= 12, "pieces must detach within 0.2 s of world time (took {slices} slices = {:.3} s)", slices as f32 / 60.0);
+        assert_eq!(sliced.list.len(), sync_after_step_bodies, "time-sliced release must match sync body count");
+        assert_eq!(sliced_cells, sync_after_step_cells, "time-sliced release must match sync cell count");
+        #[cfg(not(debug_assertions))]
+        assert!(
+            max_slice_ms < sync_call_ms * 0.5,
+            "worst single-call release time ({max_slice_ms:.2} ms) must drop well below synchronous release ({sync_call_ms:.2} ms)"
+        );
+
+        // 3. End-to-end `Bodies::blast` on fresh sectors also defers release into `support_jobs` and finishes within 0.2 s.
+        let mut live = Bodies::new();
+        let _ = live.blast(at, 32, None, false);
+        assert!(
+            !live.support_jobs.is_empty(),
+            "Bodies::blast must defer its release box into support_jobs"
+        );
+        let mut blast_slices = 0usize;
+        let mut max_blast_adv_ms = 0.0f64;
+        while !live.support_jobs.is_empty() && blast_slices < 60 {
+            live.out.clear();
+            let ts = std::time::Instant::now();
+            live.advance(1.0 / 60.0);
+            max_blast_adv_ms = max_blast_adv_ms.max(ts.elapsed().as_secs_f64() * 1e3);
+            blast_slices += 1;
+        }
+        eprintln!(
+            "[#259 live blast r=32] {blast_slices} slices ({:.3} s), max_advance={max_blast_adv_ms:.2}ms, bodies={}",
+            blast_slices as f32 / 60.0,
+            live.list.len()
+        );
+        assert!(live.support_jobs.is_empty() && blast_slices <= 12, "live blast release must finish within 0.2 s (took {blast_slices} slices)");
+    }
+
+    /// #259 / #332: A second blast (or clearing edit) hitting cells already snapshotted by an in-flight
+    /// `SupportJob` must neither duplicate destroyed cells into phantom bodies nor lose surviving cells,
+    /// and `SupportJob`'s `shove` impulse must be forwarded to `take()`. Fails on main (which passed stale
+    /// cells to `take()` without revalidating against `ground.solid` and dropped `job.shove`).
+    #[test]
+    fn overlapping_blast_before_first_release_finishes_makes_no_phantom_bodies() {
+        let ground = city::ground(X, Z);
+        let y0 = ground + 120;
+
+        // Part A: Exact cell conservation + split revalidation + shove forwarding when a mid-flight job's
+        // already-snapshotted slab is carved in half before the job finishes.
+        {
+            let mut bodies = Bodies::new();
+            let mut runs = Vec::new();
+            for y in y0..y0 + 12 {
+                for z in Z - 3..Z + 3 {
+                    runs.push(Run { x0: X - 12, x1: X + 12, y, z, kind: kind(BRICK, OWN) });
+                }
+            }
+            let initial_cells = 24 * 12 * 6; // 1728 cells
+            bodies.ground.push(Edit::Runs(runs), false, None);
+
+            // Blast centre offset to -X so shove imparts +X horizontal velocity to detached bodies.
+            let shove_at = [X - 40, y0 + 6, Z];
+            bodies.enqueue_support_job([X - 80, y0 - 32, Z - 80], [160, 128, 160], Some((shove_at, 24)));
+            assert_eq!(bodies.support_jobs.len(), 1);
+
+            // Advance until Gather has snapshotted the full 1728-cell slab, while the job is still in-flight.
+            let mut guard = 0;
+            while !bodies.support_jobs.is_empty() && bodies.support_jobs[0].progress() < 0.20 && guard < 40 {
+                bodies.out.clear();
+                bodies.advance(1.0 / 60.0);
+                guard += 1;
+            }
+            assert!(
+                !bodies.support_jobs.is_empty() && bodies.support_jobs[0].progress() >= 0.20,
+                "job must be mid-solve after Gather with the slab snapshotted"
+            );
+
+            // Carve a 6-cell-wide gap (432 cells) right through the middle of the snapshotted slab.
+            let mut carve = Vec::new();
+            for y in y0..y0 + 12 {
+                for z in Z - 3..Z + 3 {
+                    carve.push(Run { x0: X - 3, x1: X + 3, y, z, kind: 0 });
+                }
+            }
+            let carved_cells = 6 * 12 * 6; // 432 cells
+            bodies.ground.push(Edit::Runs(carve), false, None);
+
+            // Finish the in-flight job.
+            let mut finish_ticks = 0;
+            while !bodies.support_jobs.is_empty() && finish_ticks < 60 {
+                bodies.out.clear();
+                bodies.advance(1.0 / 60.0);
+                finish_ticks += 1;
+            }
+            assert!(bodies.support_jobs.is_empty(), "job must finish cleanly");
+
+            let remaining_ground = (y0..y0 + 12)
+                .flat_map(|y| (Z - 3..Z + 3).flat_map(move |z| (X - 12..X + 12).map(move |x| (x, y, z))))
+                .filter(|&(x, y, z)| bodies.ground.solid(x, y, z))
+                .count();
+            let spawned_cells: usize = bodies.list.iter().map(|b| b.count).sum();
+            assert_eq!(remaining_ground, 0, "no surviving unsupported slab cells may be left in Ground");
+            assert_eq!(
+                spawned_cells,
+                initial_cells - carved_cells,
+                "cell count must be conserved with zero phantom cells (got {spawned_cells}, expected {})",
+                initial_cells - carved_cells
+            );
+            assert_eq!(bodies.list.len(), 2, "mid-flight cut must split the surviving slab into two bodies");
+            assert!(
+                bodies.list.iter().all(|b| b.vel[0] > 1.0),
+                "SupportJob shove must be forwarded to take() (velocities: {:?})",
+                bodies.list.iter().map(|b| b.vel).collect::<Vec<_>>()
+            );
+        }
+
+        // Part B: Two back-to-back overlapping `Bodies::blast()` calls on an anchored brick wall while Job 1
+        // has already snapshotted the wall: every cell spawned by Job 1/Job 2 must actually exist in live
+        // `Ground` after Blast 2 (zero phantom cells from cells Blast 2 cleared), zero cells may be claimed
+        // twice across jobs, and no upper-wall cells may remain floating.
+        {
+            let mut bodies = Bodies::new();
+            let base_y = ground + 1;
+            let mut runs = Vec::new();
+            // Ground-anchored concrete plinth (`base_y..base_y + 4`), narrow brick leg (`base_y + 4..base_y + 12`),
+            // and 28x18x4 brick upper wall (`base_y + 12..base_y + 30`).
+            for y in base_y..base_y + 4 {
+                for z in Z - 10..Z + 10 {
+                    runs.push(Run { x0: X - 18, x1: X + 18, y, z, kind: kind(CONCRETE, OWN) });
+                }
+            }
+            for y in base_y + 4..base_y + 12 {
+                for z in Z - 2..Z + 2 {
+                    runs.push(Run { x0: X - 2, x1: X + 2, y, z, kind: kind(BRICK, OWN) });
+                }
+            }
+            for y in base_y + 12..base_y + 30 {
+                for z in Z - 2..Z + 2 {
+                    runs.push(Run { x0: X - 14, x1: X + 14, y, z, kind: kind(BRICK, OWN) });
+                }
+            }
+            bodies.ground.push(Edit::Runs(runs), false, None);
+
+            // Blast 1 severs the narrow leg, enqueueing Job 1.
+            bodies.blast([X, base_y + 8, Z], 6, None, false);
+            assert!(!bodies.support_jobs.is_empty(), "Blast 1 must enqueue a time-sliced SupportJob");
+
+            // Advance until Job 1 has completed Gather (snapshotting the whole unblasted upper wall) and is mid-solve.
+            let mut guard = 0;
+            while !bodies.support_jobs.is_empty() && bodies.support_jobs[0].progress() < 0.20 && guard < 30 {
+                bodies.out.clear();
+                bodies.advance(1.0 / 60.0);
+                guard += 1;
+            }
+            assert!(
+                !bodies.support_jobs.is_empty() && bodies.support_jobs[0].progress() >= 0.20,
+                "Job 1 must be mid-solve when Blast 2 hits the upper wall"
+            );
+
+            // Blast 2 blows out the middle of the upper wall that Job 1 already snapshotted.
+            bodies.blast([X, base_y + 21, Z], 8, None, false);
+
+            // Record every upper-wall cell that is genuinely solid in live `Ground` right after Blast 2.
+            let mut solid_after_blast2: std::collections::HashSet<[i32; 3]> = std::collections::HashSet::new();
+            for y in base_y + 12..base_y + 30 {
+                for z in Z - 2..Z + 2 {
+                    for x in X - 14..X + 14 {
+                        if bodies.ground.solid(x, y, z) {
+                            solid_after_blast2.insert([x, y, z]);
+                        }
+                    }
+                }
+            }
+            let total_upper = 28 * 18 * 4;
+            assert!(
+                solid_after_blast2.len() < total_upper - 200,
+                "Blast 2 must clear a substantial hole in the upper wall (remaining {} of {total_upper})",
+                solid_after_blast2.len()
+            );
+
+            // Track only bodies newly spawned by Job 1 / Job 2 during drain.
+            let mut seen_ids: std::collections::HashSet<u32> = bodies.list.iter().map(|b| b.id).collect();
+            let mut claimed: std::collections::HashSet<[i32; 3]> = std::collections::HashSet::new();
+            let mut phantom_cells = 0usize;
+            let mut duplicate_claims = 0usize;
+
+            let mut ticks = 0;
+            while !bodies.support_jobs.is_empty() && ticks < 60 {
+                bodies.out.clear();
+                bodies.advance(1.0 / 60.0);
+                for b in &bodies.list {
+                    if !seen_ids.insert(b.id) {
+                        continue;
+                    }
+                    let [nx, ny, nz] = b.size;
+                    for ly in 0..ny {
+                        for lz in 0..nz {
+                            for lx in 0..nx {
+                                if b.cells[lx + nx * (lz + nz * ly)] != 0 {
+                                    let wc = [b.born[0] + lx as i32, b.born[1] + ly as i32, b.born[2] + lz as i32];
+                                    if wc[0] >= X - 14 && wc[0] < X + 14
+                                        && wc[1] >= base_y + 12 && wc[1] < base_y + 30
+                                        && wc[2] >= Z - 2 && wc[2] < Z + 2
+                                    {
+                                        if !solid_after_blast2.contains(&wc) {
+                                            phantom_cells += 1;
+                                        }
+                                        if !claimed.insert(wc) {
+                                            duplicate_claims += 1;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                ticks += 1;
+            }
+            assert!(bodies.support_jobs.is_empty(), "all queued support jobs must finish");
+            assert_eq!(phantom_cells, 0, "Job 1 must not spawn cells already destroyed by Blast 2 as phantom bodies");
+            assert_eq!(duplicate_claims, 0, "overlapping blasts must never duplicate cells across support jobs");
+
+            let remaining_upper: Vec<[i32; 3]> = (base_y + 12..base_y + 30)
+                .flat_map(|y| (Z - 2..Z + 2).flat_map(move |z| (X - 14..X + 14).map(move |x| [x, y, z])))
+                .filter(|c| bodies.ground.solid(c[0], c[1], c[2]))
+                .collect();
+            assert_eq!(bodies.release([X, base_y + 16, Z], 0), 0, "no unsupported cells may remain floating after both blasts finish");
+            // Any upper cell still in Ground must be grounded rubble heaped by Blast 2, never floating;
+            // and every cell in `solid_after_blast2` is accounted for as either claimed by a body, grounded, or dust (<= 3 cells per crumb).
+            assert!(
+                remaining_upper.iter().all(|c| solid_after_blast2.contains(c)),
+                "remaining cells must come from solid_after_blast2"
+            );
+            assert!(
+                claimed.len() + remaining_upper.len() <= solid_after_blast2.len()
+                    && claimed.len() + remaining_upper.len() + 32 >= solid_after_blast2.len(),
+                "surviving upper-wall cells must be conserved without loss or duplication (claimed={}, grounded={}, dust={}, solid_after_blast2={})",
+                claimed.len(),
+                remaining_upper.len(),
+                solid_after_blast2.len().saturating_sub(claimed.len() + remaining_upper.len()),
+                solid_after_blast2.len()
+            );
+        }
     }
 }

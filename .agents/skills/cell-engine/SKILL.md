@@ -157,7 +157,10 @@ touch was refused.
   and above that level lies. If that is further outside the stretch the thing covers at that
   level than its material can lean (`kinds.rs` `leans`: steel 9 cells, wood 4, brick 1),
   everything from there up is loose and goes over as one body. A lamp holds its arm out; a
-  chimney with half its foot gone does not stand.
+  chimney with half its foot gone does not stand. After marking `cy >= hinge` loose, `topple`
+  re-checks 6-connected reachability from the remaining grounded cells below the hinge so
+  overhanging hook or arch tips descending below the hinge detach with the toppled body instead
+  of floating (#332).
 - A first version measured the stretch of ground under the thing's lowest cells. Footings
   dug into the ground made that stretch whole whatever was blasted above it.
 - A body is at rest only when slow and, if it is 1,500 cells or more, when its weight is
@@ -204,7 +207,11 @@ falls). The cutter and the brick are edits of the page's own, told to the solver
 - A blast (`Bodies::blast`) makes the edit itself: the box round it is gathered before and
   after, and what it emptied comes out as lumps about five cells across with wandering
   edges, thrown from the middle (glass and the middle fifth are dust). Then what it left
-  unheld is released. A body knocked harder than its material takes (`kinds.rs`
+  unheld is queued in `release_box_below` as a deferred time-sliced `SupportJob` (column-major
+  sector gathering with `city::span` fast-skips, bounding-box-pruned solve matching
+  `loose_bits_pruned`, live `Ground` revalidation via `revalidate_loose`, and forwarded blast
+  `shove`, finishing within ~0.2 s so a blast on fresh sectors does not stall the mover, #259;
+  explicit `bodies_release` stays synchronous). A body knocked harder than its material takes (`kinds.rs`
   `breaks_at`) is shared out among a few points in it and each share is a body.
 - Bodies under 160 cells do not meet each other, only the world and big bodies. With all
   pairs tried, 700 lumps in one cloud took 111 ms a frame; without, 19 ms.
