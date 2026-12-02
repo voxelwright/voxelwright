@@ -67,6 +67,8 @@ let checks = [
   ['wand', 'node', ['test/wand.mjs'], true],
   ['spells', 'node', ['test/spells.mjs'], true],
   ['keys', 'node', ['test/keys.mjs'], false],
+  ['input-stack', 'node', ['test/input-stack.mjs'], false],
+  ['doorsmash-ui', 'node', ['test/doorsmash-ui.mjs'], false],
   ['gamepad', 'node', ['test/gamepad.mjs'], false],
   ['drive-touch', 'node', ['test/drive-touch.mjs'], false],
   ['touch-multitouch', 'node', ['test/touch-multitouch.mjs'], false],

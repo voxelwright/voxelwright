@@ -160,9 +160,16 @@ console.log('the SF library: repainted cleanly, shut at every coarseness')
     if (made.status !== 0) throw new Error(made.stderr)
     const unrun = (runs, palette, n) => { const b = Buffer.from(runs, 'base64'), c = new Uint16Array(n); let i = 0, at = 0; const leb = () => { let v = 0, s = 1, x; do { x = b[i++]; v += (x & 127) * s; s *= 128 } while (x & 128); return v }; while (i < b.length) { const n2 = leb(), which = leb(); c.fill(palette[which], at, at + n2); at += n2 } return c }
     const index = JSON.parse(readFileSync(join(dir, 'index.json'), 'utf8'))
-    // #100: every drivable vehicle in the SF library and every procedural robotaxi service wears a fine look (per >= 4).
+    const missingShelf = Array.isArray(index.missingShelf) ? index.missingShelf : []
+    // #100 / #319: every drivable vehicle in the SF library and every procedural robotaxi service wears a fine look (per >= 4).
+    // Two kept cars (saloon, suv) live in ~/.village/engine/kept-cars/shelf on the Mac; off the Mac, check every repo-backed
+    // vehicle plus any shelf cars present and report the skipped shelf cars explicitly.
     const drivable = index.cars.map((entry) => ({ entry, car: JSON.parse(readFileSync(join(dir, entry.path), 'utf8')) })).filter(({ car }) => !!car.motor)
-    check(drivable.length >= 7 && drivable.every(({ car }) => car.looks?.some((l) => l.per >= 4)), `every drivable SF vehicle wears a fine look (per >= 4): ${drivable.map(({ entry, car }) => `${entry.id}@${Math.max(...(car.looks ?? []).map((l) => l.per))}`).join(', ')}`)
+    const expectedDrivable = Math.max(5, 7 - missingShelf.length)
+    if (missingShelf.length) {
+      console.log(`  skip shelf-only cars absent on this machine (${missingShelf.join(', ')} not in ~/.village/engine/kept-cars/shelf); checking ${drivable.length} of 7 drivable vehicles`)
+    }
+    check(drivable.length >= expectedDrivable && drivable.every(({ car }) => car.looks?.some((l) => l.per >= 4)), `every drivable SF vehicle wears a fine look (per >= 4, ${drivable.length}/${expectedDrivable} expected): ${drivable.map(({ entry, car }) => `${entry.id}@${Math.max(...(car.looks ?? []).map((l) => l.per))}`).join(', ')}`)
     for (const svc of ROBOTAXI_SERVICES) {
       const m = buildRobotaxiModel(svc)
       check(!!m.motor && m.looks.some((l) => l.per >= 4), `procedural robotaxi ${svc.id} is drivable and wears a fine look (per >= 4)`)

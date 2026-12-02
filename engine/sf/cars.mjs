@@ -126,6 +126,7 @@ const repaint = (kinds, paint, name) => kinds.map((k) => (k && paint(k) ? materi
 
 // ── The library ──
 const library = []
+const missingShelf = []
 const wrote = (id, record) => {
   const body = JSON.stringify(record)
   mkdirSync(out, { recursive: true })
@@ -141,7 +142,7 @@ function tuneMotor(id, motor) {
 
 /** A kept record of the shelf, as a library entry. */
 function kept(id, file, name, kind, colours) {
-  if (!existsSync(file)) { console.error(`  ${id}: ${file} is not on this machine: left out`); return }
+  if (!existsSync(file)) { missingShelf.push(id); console.error(`  ${id}: ${file} is not on this machine: left out`); return }
   const record = JSON.parse(readFileSync(file, 'utf8')), t = read(record.made, { joined: true })
   if (!t.living) throw new Error(`${file} is not a living thing`)
   // The outside look (the first part is the whole of the body, the others its inside), cleaned of what the bench left
@@ -198,5 +199,5 @@ for (const [id, make, colours] of [['coupe', sportsCoupe, ['white', 'black', 'si
   wrote(id, { name: v.name, kind: v.kind, size: b.size, body, ...(v.motor ? { motor: v.motor, controls: 'drive', seats: v.seats, ...(v.eye ? { eye: v.eye } : {}) } : {}), looks, variants })
 }
 
-writeFileSync(join(out, 'index.json'), JSON.stringify({ version: 1, cars: library }, null, 1))
+writeFileSync(join(out, 'index.json'), JSON.stringify({ version: 1, cars: library, ...(missingShelf.length ? { missingShelf } : {}) }, null, 1))
 for (const c of library) console.log(`  ${c.id}: ${c.name}, ${c.size.join('x')}, ${(c.bytes / 1024).toFixed(0)} KB, colours ${c.variants.join(' ') || 'its own'}`)
