@@ -4267,7 +4267,7 @@ async function main() {
     moving.clear(); lying = []; putting = []; asked.length = 0
     heard = 0; waiting = 0; bodies = 0; burning = 0; running = false; ticking = false; tickSentAt = 0; owed = 0; flames = new Float32Array(0)
     if (STREAM) mover.postMessage({ bay: [Math.round(ahead ? ahead[0] : pose.x * M), Math.round(ahead ? ahead[2] : pose.z * M)] } as never)
-    const done = world.done()
+    const done = world.done().filter((e) => !(e.words.length === 2 && e.words[0] === 2 && e.words[1] === 0))
     if (done.length) mover.postMessage({ edit: stream(done), after: -1 } satisfies Ask)
     if (!resetInProgress) {
       if (afoot) me.walk(true)

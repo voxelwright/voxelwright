@@ -483,6 +483,110 @@ impl Ground {
         }
     }
 
+    /// Empties a `Runs`/`Rows` edit payload in place (preserving `edits`/`boxes`/`ours` index alignment) while
+    /// removing its stale references from `sector_edits`/`col_edits` and clearing `boxes[at]` to empty (#541).
+    /// Returns the number of payload bytes released.
+    pub(crate) fn clear_runs_edit(&mut self, at: usize) -> usize {
+        let is_nonempty_runs = matches!(
+            self.edits.get(at),
+            Some(Edit::Runs(r) | Edit::Rows(r)) if !r.is_empty()
+        );
+        if !is_nonempty_runs {
+            return 0;
+        }
+        let (lo, hi) = self.boxes[at];
+        if lo[0] < hi[0] && lo[1] < hi[1] && lo[2] < hi[2] {
+            let s = SIDE as i32;
+            let sx0 = lo[0].div_euclid(s);
+            let sx1 = (hi[0] - 1).div_euclid(s);
+            let sy0 = lo[1].div_euclid(s);
+            let sy1 = (hi[1] - 1).div_euclid(s);
+            let sz0 = lo[2].div_euclid(s);
+            let sz1 = (hi[2] - 1).div_euclid(s);
+            let vol = (sx1 as i64 - sx0 as i64 + 1)
+                .saturating_mul(sy1 as i64 - sy0 as i64 + 1)
+                .saturating_mul(sz1 as i64 - sz0 as i64 + 1);
+            let idx = at as u32;
+            fn remove_idx<K: Eq + std::hash::Hash>(map: &mut Map<K, Vec<u32>>, key: &K, idx: u32) {
+                let empty = if let Some(list) = map.get_mut(key) {
+                    if let Ok(pos) = list.binary_search(&idx) {
+                        list.remove(pos);
+                    }
+                    if !list.is_empty() && list.capacity() > list.len().saturating_mul(4).max(16) {
+                        list.shrink_to(list.len().max(4));
+                    }
+                    list.is_empty()
+                } else {
+                    false
+                };
+                if empty {
+                    map.remove(key);
+                }
+            }
+            match &self.edits[at] {
+                Edit::Runs(runs) | Edit::Rows(runs) if vol > 512 => {
+                    for r in runs {
+                        let sy = r.y >> 6;
+                        let sz = r.z >> 6;
+                        for sx in r.x0 >> 6..=(r.x1 - 1) >> 6 {
+                            remove_idx(&mut self.sector_edits, &[sx, sy, sz], idx);
+                            remove_idx(&mut self.col_edits, &[sx, sz], idx);
+                        }
+                    }
+                }
+                _ => {
+                    for sz in sz0..=sz1 {
+                        for sx in sx0..=sx1 {
+                            remove_idx(&mut self.col_edits, &[sx, sz], idx);
+                            for sy in sy0..=sy1 {
+                                remove_idx(&mut self.sector_edits, &[sx, sy, sz], idx);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let freed = match &mut self.edits[at] {
+            Edit::Runs(r) | Edit::Rows(r) => {
+                let bytes = r.capacity() * std::mem::size_of::<crate::scratch::Run>();
+                *r = Vec::new();
+                bytes
+            }
+            _ => 0,
+        };
+        self.boxes[at] = ([i32::MAX; 3], [i32::MIN; 3]);
+        freed
+    }
+
+    /// Reclaims excess hash-table capacity in `sector_edits` and `col_edits` after phone edit pruning (#541).
+    pub(crate) fn shrink_edit_indices(&mut self) {
+        if self.sector_edits.capacity() > self.sector_edits.len().saturating_mul(4).max(128) {
+            self.sector_edits.shrink_to(self.sector_edits.len().max(64));
+        }
+        if self.col_edits.capacity() > self.col_edits.len().saturating_mul(4).max(64) {
+            self.col_edits.shrink_to(self.col_edits.len().max(32));
+        }
+    }
+
+    /// Records a modified world-cell AABB for `Water::flowed()`, capping queue length so non-stepping
+    /// page cores that never call `bodies_advance` cannot grow `latest` without bound (#541).
+    fn push_latest(&mut self, b: ([i32; 3], [i32; 3])) {
+        if b.0[0] >= b.1[0] || b.0[1] >= b.1[1] || b.0[2] >= b.1[2] {
+            return;
+        }
+        const LATEST_CAP: usize = 512;
+        if self.latest.len() >= LATEST_CAP {
+            if let Some(last) = self.latest.last_mut() {
+                for a in 0..3 {
+                    last.0[a] = last.0[a].min(b.0[a]);
+                    last.1[a] = last.1[a].max(b.1[a]);
+                }
+                return;
+            }
+        }
+        self.latest.push(b);
+    }
+
     #[cfg(test)]
     fn rebuild_edit_index(&mut self) {
         self.sector_edits.clear();
@@ -596,6 +700,55 @@ impl Ground {
             .count();
         let kept_cells = self.kept_cells_count();
         (edits_bytes, bits, kept_cells, self.sectors.len())
+    }
+
+    /// Heap footprint of the spatial edit indices (`sector_edits`, `col_edits`, `ours`, `recent_mutations`, #541).
+    pub fn edit_index_bytes(&self) -> usize {
+        let sec_table = self.sector_edits.capacity() * (std::mem::size_of::<([i32; 3], Vec<u32>)>() + 8);
+        let sec_vecs: usize = self.sector_edits.values().map(|v| v.capacity() * 4).sum();
+        let col_table = self.col_edits.capacity() * (std::mem::size_of::<([i32; 2], Vec<u32>)>() + 8);
+        let col_vecs: usize = self.col_edits.values().map(|v| v.capacity() * 4).sum();
+        let ours = self.ours.capacity();
+        let muts = self.recent_mutations.capacity() * std::mem::size_of::<(u64, bool, [i32; 3], [i32; 3])>();
+        sec_table + sec_vecs + col_table + col_vecs + ours + muts
+    }
+
+    /// Number of keys currently stored across `sector_edits` and `col_edits` (#541).
+    #[inline]
+    pub fn edit_index_keys(&self) -> usize {
+        self.sector_edits.len() + self.col_edits.len()
+    }
+
+    /// Heap footprint of `sectors`, `slots` (`Sector::Bits`), `sector_stamps`, `spare`, and `pinned_body_sectors` (#541).
+    pub fn sectors_heap_bytes(&self) -> usize {
+        let bits_bytes: usize = self
+            .slots
+            .iter()
+            .filter(|s| matches!(s, Sector::Bits(_, _, _)))
+            .count()
+            * (2 * (CELLS / 64) * 8 + std::mem::size_of::<Coarse>());
+        let map_bytes = self.sectors.capacity() * (std::mem::size_of::<([i32; 3], u32)>() + 4);
+        let vecs = self.slots.capacity() * std::mem::size_of::<Sector>()
+            + self.sector_stamps.capacity() * 4
+            + self.spare.capacity() * 4
+            + self.pinned_body_sectors.capacity() * 12;
+        bits_bytes + map_bytes + vecs
+    }
+
+    /// Heap footprint of `kept` (`Kept::Cells` + map table) and `Ground::scratch` (#541).
+    pub fn kept_heap_bytes(&self) -> usize {
+        let cells_bytes = self.kept_cells_count() * CELLS * std::mem::size_of::<Kind>();
+        let map_bytes = self.kept.capacity() * (std::mem::size_of::<([i32; 3], (Kept, u32))>() + 8);
+        let scratch_bytes = self.scratch.cells.capacity() * std::mem::size_of::<Kind>()
+            + self.scratch.fine.capacity() * std::mem::size_of::<[Kind; 512]>()
+            + self.scratch.fine_of.capacity() * 16;
+        cells_bytes + map_bytes + scratch_bytes
+    }
+
+    /// Total number of entries in `Ground::kept` (both `Kept::Cells` and `Kept::Same`, #541).
+    #[inline]
+    pub fn kept_entries_count(&self) -> usize {
+        self.kept.len()
     }
 
     #[inline]
@@ -979,7 +1132,7 @@ impl Ground {
         self.ours.insert(at, ours);
         self.boxes.insert(at, b);
         self.index_edit(at);
-        self.latest.push(b);
+        self.push_latest(b);
         self.record_mutation(is_fill, b);
     }
 
@@ -1034,6 +1187,9 @@ impl Ground {
         self.asked = self.asked.wrapping_add(1);
         let stamp = self.asked;
         self.kept.insert(key, (Kept::Same(0), stamp));
+        if self.kept.len() > self.keep_limit.saturating_mul(8).max(64) {
+            self.evict_kept(Some(key), None);
+        }
         match self.sectors.get(&key).copied() {
             Some(slot) => {
                 self.slots[slot as usize] = Sector::Air;
@@ -1053,6 +1209,9 @@ impl Ground {
                     }
                 };
                 self.sectors.insert(key, slot);
+                if self.sectors.len() > self.sector_bits_limit().saturating_mul(8) {
+                    self.evict_sectors(Some(key));
+                }
             }
         }
     }
@@ -1422,8 +1581,8 @@ impl Ground {
         self.charged |= self.scratch.cells.iter().any(|&k| charged(k));
         if self.scratch.cells.iter().all(|&c| c == first) {
             self.kept.insert(key, (Kept::Same(first), self.asked));
-            if self.kept.len() > 4096 {
-                self.kept.retain(|k, kept| *k == key || matches!(kept.0, Kept::Cells(_)));
+            if self.kept.len() > self.keep_limit.saturating_mul(8).max(64) {
+                self.evict_kept(Some(key), Some(sbox));
             }
             if first != 0 || regather {
                 region.take_cells(None, first, sx, sy, sz);
@@ -1599,7 +1758,7 @@ impl Ground {
                 self.ours.insert(insert_at, false);
                 self.boxes.insert(insert_at, b);
                 self.index_edit(insert_at);
-                self.latest.push(b);
+                self.push_latest(b);
                 self.record_mutation(!last, b);
             }
             return;
@@ -1860,7 +2019,7 @@ impl Ground {
             self.ours.insert(insert_at, false);
             self.boxes.insert(insert_at, (lo, hi));
             self.index_edit(insert_at);
-            self.latest.push((lo, hi));
+            self.push_latest((lo, hi));
             self.record_mutation(!last, (lo, hi));
         }
     }
@@ -2105,6 +2264,7 @@ impl Ground {
     /// Makes up to `most` of the sectors a box reaches that are not yet made. Pins the box against
     /// `evict_sectors` until `blocks` consumes it so small phone caps never livelock a 100-sector `WIDE` box (#255).
     /// Returns how many it made, and whether all of the box's are now there.
+    #[cfg(test)]
     fn ready(&mut self, low: [i32; 3], size: [usize; 3], most: usize) -> (usize, bool) {
         self.pinned_box = Some(Self::sector_box_of(low, size));
         let s = SIDE as i32;
@@ -2130,6 +2290,7 @@ impl Ground {
 
     /// A box of whole sectors, all of them made (`ready`), in blocks. Lazily builds any missing sector via `slot()`
     /// so it can never panic, then unpins the box and reclaims excess unpinned sectors back to steady-state caps (#255).
+    #[cfg(test)]
     fn blocks(&mut self, low: [i32; 3], size: [usize; 3]) -> support::Blocks {
         self.pinned_box = Some(Self::sector_box_of(low, size));
         let (s, by) = (SIDE as i32, support::BLOCK);
@@ -2163,6 +2324,148 @@ impl Ground {
         self.pinned_box = None;
         self.evict_sectors(None);
         support::Blocks { region, count, by }
+    }
+
+    /// Downsamples one 64³ sector of cells into the `ACROSS × ACROSS × ACROSS` (`16³`) 4-cell block slice
+    /// at `(dst_sx, dst_sy, dst_sz)` of `blocks`, matching `Ground::make` + `Ground::blocks` bit-for-bit (#541).
+    fn downsample_cells_to_blocks4(
+        cells: &[Kind],
+        dst_sx: usize,
+        dst_sy: usize,
+        dst_sz: usize,
+        r: &mut Region,
+        count: &mut [u8],
+    ) {
+        let (mut any, mut all, mut any_built) = (false, true, false);
+        for by in 0..ACROSS {
+            for bz in 0..ACROSS {
+                let to = r.at(dst_sx * ACROSS, dst_sy * ACROSS + by, dst_sz * ACROSS + bz);
+                for bx in 0..ACROSS {
+                    let mut best: Kind = 0;
+                    let mut best_rk = 0u32;
+                    let mut built = 0u8;
+                    for dy in 0..support::BLOCK {
+                        for dz in 0..support::BLOCK {
+                            let row = at_cell(bx * support::BLOCK, by * support::BLOCK + dy, bz * support::BLOCK + dz);
+                            for dx in 0..support::BLOCK {
+                                let k = cells[row + dx];
+                                if k != 0 {
+                                    any = true;
+                                    let rk = support::rank(k);
+                                    if best == 0 || rk > best_rk {
+                                        best = k;
+                                        best_rk = rk;
+                                    }
+                                    if !support::is_ground(k) {
+                                        built += 1;
+                                        any_built = true;
+                                    }
+                                } else {
+                                    all = false;
+                                }
+                            }
+                        }
+                    }
+                    r.cells[to + bx] = best;
+                    count[to + bx] = built;
+                }
+            }
+        }
+        if !any {
+            return;
+        }
+        if all && !any_built {
+            for by in 0..ACROSS {
+                for bz in 0..ACROSS {
+                    let to = r.at(dst_sx * ACROSS, dst_sy * ACROSS + by, dst_sz * ACROSS + bz);
+                    r.cells[to..to + ACROSS].fill(EARTH as Kind);
+                }
+            }
+        }
+    }
+
+    /// Samples one 64³ sector directly into a `by = 4` `support::Blocks` slice without allocating or pinning
+    /// a 172 KB `Sector::Bits` slot (#541). Returns `true` if a cold `fill_of` ran and `false` on a cache or span hit.
+    fn sample_sector_blocks4(
+        &mut self,
+        key: [i32; 3],
+        dst_sx: usize,
+        dst_sy: usize,
+        dst_sz: usize,
+        blocks: &mut support::Blocks,
+    ) -> bool {
+        let r = &mut blocks.region;
+        let count = &mut blocks.count;
+        if let Some(&slot) = self.sectors.get(&key) {
+            self.asked = self.asked.wrapping_add(1);
+            self.sector_stamps[slot as usize] = self.asked;
+            for y in 0..ACROSS {
+                for z in 0..ACROSS {
+                    let to = r.at(dst_sx * ACROSS, dst_sy * ACROSS + y, dst_sz * ACROSS + z);
+                    let from = ACROSS * (z + ACROSS * y);
+                    match &self.slots[slot as usize] {
+                        Sector::Air => {}
+                        Sector::Solid => r.cells[to..to + ACROSS].fill(EARTH as Kind),
+                        Sector::Bits(_, _, coarse) => {
+                            r.cells[to..to + ACROSS].copy_from_slice(&coarse.kind[from..from + ACROSS]);
+                            count[to..to + ACROSS].copy_from_slice(&coarse.count[from..from + ACROSS]);
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+        let has_edits = self.sector_edits.contains_key(&key);
+        if !has_edits {
+            let (first, last) = city::span(key[0], key[2], 0);
+            if key[1] > last {
+                return false;
+            }
+            if key[1] < first {
+                for y in 0..ACROSS {
+                    for z in 0..ACROSS {
+                        let to = r.at(dst_sx * ACROSS, dst_sy * ACROSS + y, dst_sz * ACROSS + z);
+                        r.cells[to..to + ACROSS].fill(EARTH as Kind);
+                    }
+                }
+                return false;
+            }
+        }
+        if let Some((kept, stamp)) = self.kept.get_mut(&key) {
+            self.asked = self.asked.wrapping_add(1);
+            *stamp = self.asked;
+            match kept {
+                Kept::Same(0) => {}
+                Kept::Same(k) => {
+                    let is_solid_ground = burns(material(*k)).0 == 0 && support::is_ground(*k);
+                    let cell_kind = if is_solid_ground { EARTH as Kind } else { *k };
+                    let built = if support::is_ground(*k) { 0u8 } else { 64u8 };
+                    for y in 0..ACROSS {
+                        for z in 0..ACROSS {
+                            let to = r.at(dst_sx * ACROSS, dst_sy * ACROSS + y, dst_sz * ACROSS + z);
+                            r.cells[to..to + ACROSS].fill(cell_kind);
+                            if built != 0 {
+                                count[to..to + ACROSS].fill(built);
+                            }
+                        }
+                    }
+                }
+                Kept::Cells(cells) => {
+                    Self::downsample_cells_to_blocks4(cells, dst_sx, dst_sy, dst_sz, r, count);
+                }
+            }
+            return false;
+        }
+        self.fills += 1;
+        let edits = &self.edits;
+        if let Some(indices) = self.sector_edits.get(&key) {
+            fill_of(&mut self.scratch, key[0], key[1], key[2], 0, indices.iter().map(|&i| &edits[i as usize]));
+        } else {
+            fill_of(&mut self.scratch, key[0], key[1], key[2], 0, std::iter::empty());
+        }
+        self.charged |= self.scratch.cells.iter().any(|&k| charged(k));
+        Self::downsample_cells_to_blocks4(&self.scratch.cells, dst_sx, dst_sy, dst_sz, r, count);
+        true
     }
 
     /// Samples vertical sectors `start_sy..sy_n` of one `(dst_sx, dst_sz)` column into `blocks` (`by = 8`),
@@ -4415,6 +4718,8 @@ pub struct Bodies {
 struct Far {
     low: [i32; 3],
     wait: f32,
+    blocks: Option<support::Blocks>,
+    next_sector: usize,
     found: Option<Found>,
 }
 
@@ -4595,6 +4900,79 @@ impl Bodies {
                 Tier::Desktop => crate::fire::MOST,
             }
         };
+    }
+
+    /// Approximate heap footprint of live/sleeping bodies in `self.list` (#541).
+    pub fn list_heap_bytes(&self) -> usize {
+        let base = self.list.capacity() * std::mem::size_of::<Body>();
+        let inner: usize = self
+            .list
+            .iter()
+            .map(|b| {
+                b.cells.capacity() * std::mem::size_of::<Kind>()
+                    + b.points.capacity() * std::mem::size_of::<V>()
+            })
+            .sum();
+        base + inner
+    }
+
+    /// Approximate heap footprint of solver queues, output buffers, and deferred collapse jobs (#541).
+    pub fn queues_heap_bytes(&self) -> usize {
+        let support_jobs: usize = self.support_jobs.capacity() * std::mem::size_of::<crate::support::SupportJob>()
+            + self.support_jobs.iter().map(|j| j.heap_bytes()).sum::<usize>();
+        let far: usize = self.far.capacity() * std::mem::size_of::<Far>()
+            + self
+                .far
+                .iter()
+                .map(|f| {
+                    let gathering = f.blocks.as_ref().map_or(0, |b| {
+                        b.region.cells.capacity() * std::mem::size_of::<Kind>() + b.count.capacity()
+                    });
+                    let found = f.found.as_ref().map_or(0, |fd| {
+                        fd.blocks.region.cells.capacity() * std::mem::size_of::<Kind>()
+                            + fd.blocks.count.capacity()
+                            + fd.loose.capacity()
+                            + fd.part.cells.capacity() * std::mem::size_of::<Kind>()
+                            + fd.keys.capacity() * 12
+                    });
+                    gathering + found
+                })
+                .sum::<usize>();
+        let tall_far: usize = self.tall_far.capacity() * std::mem::size_of::<TallFar>()
+            + self
+                .tall_far
+                .iter()
+                .filter_map(|t| t.blocks.as_ref())
+                .map(|b| b.region.cells.capacity() * std::mem::size_of::<Kind>() + b.count.capacity())
+                .sum::<usize>();
+        support_jobs
+            + far
+            + tall_far
+            + self.out.capacity() * 4
+            + self.touches.capacity() * std::mem::size_of::<Touch>()
+            + self.spilt.capacity() * std::mem::size_of::<([i32; 3], Kind)>()
+            + self.rested.capacity() * 4
+            + self.scars.capacity() * 16
+            + self.fuses.capacity() * 20
+            + self.pairs.capacity() * 16
+            + self.query_buf.capacity() * std::mem::size_of::<usize>()
+    }
+
+    /// Approximate heap footprint of auxiliary solver subsystems (fire, water, contacts, ragdolls, ballistics, #541).
+    pub fn subsystems_heap_bytes(&self) -> usize {
+        let fire = self.fire.alight.capacity() * 24
+            + self.fire.dynamic.capacity() * std::mem::size_of::<crate::fire::BodyFire>()
+            + self.fire.dynamic.iter().map(|bf| bf.cells.capacity() * 32).sum::<usize>()
+            + self.fire.dynamic_flames.capacity() * 12
+            + self.fire.settled.capacity() * 12
+            + self.fire.laying.capacity() * 12;
+        let contacts = self.recent_contacts.capacity() * 16
+            + self.id_to_idx.capacity() * 16
+            + self.manifold_cache.len() * 64;
+        let ragdolls = self.ragdolls.capacity() * std::mem::size_of::<ActiveRagdoll>();
+        let ballistics = self.ballistics.projectiles.capacity() * std::mem::size_of::<crate::ballistics::Projectile>()
+            + self.ballistics.events.capacity() * std::mem::size_of::<crate::ballistics::BallisticEvent>();
+        fire + contacts + ragdolls + ballistics
     }
 
     /// Rebuilds both the spatial hash and flat BVH over all bodies in `self.list`.
@@ -4803,6 +5181,9 @@ impl Bodies {
         self.wake_joint_bodies(&snapped);
         for other in partners {
             self.wake_body_id(other);
+        }
+        if self.joints.joints().len() > self.joints.active_count().saturating_add(16) {
+            self.joints.prune_broken();
         }
     }
 
@@ -5033,7 +5414,9 @@ impl Bodies {
         shrapnel: u32,
     ) -> usize {
         let (shockwaves, ground) = (&mut self.shockwaves, &mut self.ground);
-        shockwaves.spawn_blast(center, radius, pressure, shrapnel, |[x, y, z]| ground.kind(x, y, z));
+        shockwaves.spawn_blast(center, radius, pressure, shrapnel, |[x, y, z]| {
+            if ground.solid(x, y, z) { ground.kind(x, y, z) } else { 0 }
+        });
         self.shockwaves.active_waves()
     }
 
@@ -5125,7 +5508,7 @@ impl Bodies {
             beams.fire_step_into_refined(
                 &spec,
                 dt,
-                |[x, y, z]| ground.kind(x, y, z),
+                |[x, y, z]| if ground.solid(x, y, z) { ground.kind(x, y, z) } else { 0 },
                 &scratch.targets,
                 |target_idx, target, ray_origin, ray_dir, t_min, t_proxy, normal_proxy, t_max| {
                     if target_idx < body_target_count {
@@ -6099,7 +6482,7 @@ impl Bodies {
         match self.far.iter_mut().find(|f| f.low == low) {
             Some(waiting) => {
                 self.ground.unpin_box_if(waiting.low, WIDE);
-                *waiting = Far { low, wait: FAR_AFTER, found: None };
+                *waiting = Far { low, wait: FAR_AFTER, blocks: None, next_sector: 0, found: None };
             }
             None => {
                 let far_cap = if self.tier == Tier::Phone { 4 } else { 16 };
@@ -6107,7 +6490,7 @@ impl Bodies {
                     let removed = self.far.remove(0);
                     self.ground.unpin_box_if(removed.low, WIDE);
                 }
-                self.far.push(Far { low, wait: FAR_AFTER, found: None });
+                self.far.push(Far { low, wait: FAR_AFTER, blocks: None, next_sector: 0, found: None });
             }
         }
     }
@@ -6115,8 +6498,8 @@ impl Bodies {
     /// What a narrow box could not say: a thing wider than the box round a blast stands on that box's sides, which
     /// are taken for ground, however little is left under it. So a moment after a charge a box twice as wide is asked
     /// about in blocks of four cells (support.rs `far_loose`), and what is loose there, of what a charge reached,
-    /// comes out as bodies. The work is spread over the solver's calls, at most `most` sectors made in each: a wide
-    /// box is a hundred sectors, and made in one call they held everything in the air still for a third of a second.
+    /// comes out as bodies. The work is spread over the solver's calls, at most `most` cold sectors sampled in each,
+    /// streaming directly into `support::Blocks` without pinning 100 × 172 KB `Sector::Bits` slots (#541).
     /// Tall undermined skyscrapers collapse progressively in bounded-memory vertical waves rather than hovering or
     /// allocating a 50+ MB `Region` at once. Returns how many bodies were made.
     fn far(&mut self, mut most: usize) -> usize {
@@ -6128,12 +6511,39 @@ impl Bodies {
         #[cfg(test)]
         let t0 = std::time::Instant::now();
         if self.far[k].found.is_none() {
-            let (made, all) = self.ground.ready(low, WIDE, most);
-            if !all {
-                return 0;
+            let nx_sec = WIDE[0] / SIDE;
+            let ny_sec = WIDE[1] / SIDE;
+            let nz_sec = WIDE[2] / SIDE;
+            let total_sec = nx_sec * ny_sec * nz_sec;
+            let s = SIDE as i32;
+            let base = [low[0].div_euclid(s), low[1].div_euclid(s), low[2].div_euclid(s)];
+            let mut blocks = self.far[k].blocks.take().unwrap_or_else(|| {
+                let by = support::BLOCK;
+                let region = Region::new(low, [WIDE[0] / by, WIDE[1] / by, WIDE[2] / by]);
+                let count = vec![0u8; region.cells.len()];
+                support::Blocks { region, count, by }
+            });
+            let mut next_sector = self.far[k].next_sector;
+            let mut made = 0usize;
+            while next_sector < total_sec {
+                let sy = next_sector / (nx_sec * nz_sec);
+                let rem = next_sector % (nx_sec * nz_sec);
+                let sz = rem / nx_sec;
+                let sx = rem % nx_sec;
+                let key = [base[0] + sx as i32, base[1] + sy as i32, base[2] + sz as i32];
+                let cold = self.ground.sample_sector_blocks4(key, sx, sy, sz, &mut blocks);
+                next_sector += 1;
+                if cold {
+                    made += 1;
+                    if made >= most && next_sector < total_sec {
+                        self.far[k].blocks = Some(blocks);
+                        self.far[k].next_sector = next_sector;
+                        return 0;
+                    }
+                }
             }
-            most -= made;
-            let blocks = self.ground.blocks(low, WIDE);
+            most = most.saturating_sub(made);
+            self.far[k].next_sector = next_sector;
             let loose = support::far_loose(&blocks, &self.scars);
             let Some((lo, mut hi)) = support::far_box(&blocks, &loose) else {
                 self.far.remove(k);
@@ -6225,7 +6635,7 @@ impl Bodies {
                     let removed = self.far.remove(0);
                     self.ground.unpin_box_if(removed.low, WIDE);
                 }
-                self.far.push(Far { low: next_low, wait: 0.22, found: None });
+                self.far.push(Far { low: next_low, wait: 0.22, blocks: None, next_sector: 0, found: None });
             }
         }
         #[cfg(test)]
@@ -6274,7 +6684,7 @@ impl Bodies {
             self.ground.ours.insert(insert_at, false);
             self.ground.boxes.insert(insert_at, (lo, hi));
             self.ground.index_edit(insert_at);
-            self.ground.latest.push((lo, hi));
+            self.ground.push_latest((lo, hi));
             self.ground.record_mutation(!last, (lo, hi));
             return 0;
         }
@@ -7980,7 +8390,7 @@ impl Bodies {
                     proj,
                     dt,
                     &proj_targets,
-                    &mut |[x, y, z]| ground.kind(x, y, z),
+                    &mut |[x, y, z]| if ground.solid(x, y, z) { ground.kind(x, y, z) } else { 0 },
                     &mut events,
                 ) {
                     detonations.push(det);
@@ -7995,7 +8405,7 @@ impl Bodies {
                 spec.blast_radius,
                 spec.blast_pressure,
                 spec.blast_shrapnel,
-                |[x, y, z]| ground.kind(x, y, z),
+                |[x, y, z]| if ground.solid(x, y, z) { ground.kind(x, y, z) } else { 0 },
             );
         }
         if has_sim_waves {
@@ -9063,6 +9473,9 @@ impl Bodies {
             self.spilt.select_nth_unstable_by_key(take - 1, |c| c.0[1]);
         }
         let mut now: Vec<([i32; 3], Kind)> = self.spilt.drain(..take).collect();
+        if self.spilt.is_empty() && self.spilt.capacity() > 4096 {
+            self.spilt.shrink_to(1024);
+        }
         now.sort_unstable_by_key(|c| c.0[1]);
         self.heap(&now);
     }
@@ -17671,5 +18084,112 @@ mod tests {
         }
         assert!(b.support_jobs.is_empty());
         assert_eq!(b.support_owed, 0.0, "support_owed must reset to 0.0 when support_jobs drains");
+    }
+
+    #[test]
+    fn far_streams_blocks_without_pinning_or_exceeding_sector_bits_cap() {
+        // 1. Bit-exact parity between `sample_sector_blocks4` and `ready` + `blocks` on a mixed edited/unedited box.
+        let s = SIDE as i32;
+        let low = [(X - s).div_euclid(s) * s, 0, (Z - s).div_euclid(s) * s];
+        let size = [SIDE * 2, SIDE * 2, SIDE * 2];
+        let mut g_ref = Ground::new();
+        let mut g_stream = Ground::new();
+        let edit = Edit::Ball { centre: [low[0] + 40, 24, low[2] + 40], radius: 10, kind: 0 };
+        g_ref.push(edit.clone(), false, None);
+        g_stream.push(edit, false, None);
+        let (_, all) = g_ref.ready(low, size, 100);
+        assert!(all);
+        let ref_blocks = g_ref.blocks(low, size);
+
+        let by = support::BLOCK;
+        let region = Region::new(low, [size[0] / by, size[1] / by, size[2] / by]);
+        let count = vec![0u8; region.cells.len()];
+        let mut stream_blocks = support::Blocks { region, count, by };
+        let base = [low[0].div_euclid(s), low[1].div_euclid(s), low[2].div_euclid(s)];
+        for sy in 0..2 {
+            for sz in 0..2 {
+                for sx in 0..2 {
+                    let key = [base[0] + sx as i32, base[1] + sy as i32, base[2] + sz as i32];
+                    g_stream.sample_sector_blocks4(key, sx, sy, sz, &mut stream_blocks);
+                }
+            }
+        }
+        assert_eq!(stream_blocks.region.cells, ref_blocks.region.cells, "streamed Blocks::region.cells must match ready+blocks bit-for-bit");
+        assert_eq!(stream_blocks.count, ref_blocks.count, "streamed Blocks::count must match ready+blocks bit-for-bit");
+        assert_eq!(g_stream.mem_stats().1, 0, "sample_sector_blocks4 must not allocate Sector::Bits slots");
+
+        // 2. Running `Bodies::far()` on Phone tier must never set `pinned_box` or exceed `sector_bits_limit()`.
+        let mut b = Bodies::new();
+        b.set_budget(Tier::Phone, 16, 48, 1200);
+        let gy = city::ground(X, Z);
+        b.ask_far([X, gy + 20, Z], 20);
+        b.far[0].wait = 0.0;
+        let limit = b.ground.sector_bits_limit();
+        for _ in 0..120 {
+            b.far(4);
+            let (_, bits, _, _) = b.ground.mem_stats();
+            assert!(
+                bits <= limit,
+                "Bodies::far() must never exceed phone sector_bits_limit ({limit}), got {bits}"
+            );
+            assert!(b.ground.pinned_box.is_none(), "Bodies::far() must not pin 100-sector boxes");
+            if b.far.is_empty() {
+                break;
+            }
+        }
+        assert!(b.far.is_empty(), "Far job should complete within 120 ticks");
+    }
+
+    #[test]
+    fn kept_uniform_mark_air_and_latest_stay_bounded() {
+        let mut g = Ground::new();
+        g.set_keep_limit(16);
+        let kept_cap = g.keep_limit() * 8;
+        let sec_cap = g.sector_bits_limit() * 8;
+        for i in 0..1_000 {
+            g.mark_air([i, 2, i % 17]);
+        }
+        assert!(
+            g.kept.len() <= kept_cap,
+            "mark_air must keep Ground::kept bounded <= {kept_cap} (got {})",
+            g.kept.len()
+        );
+        assert!(
+            g.sectors.len() <= sec_cap,
+            "mark_air must keep Ground::sectors bounded <= {sec_cap} (got {})",
+            g.sectors.len()
+        );
+        for i in 0..1_000 {
+            g.push(
+                Edit::Runs(vec![Run { x0: i * 10, x1: i * 10 + 2, y: 12, z: 0, kind: 0 }]),
+                false,
+                None,
+            );
+        }
+        assert!(
+            g.latest.len() <= 512,
+            "Ground::latest must stay bounded <= 512 on non-stepping cores (got {})",
+            g.latest.len()
+        );
+    }
+
+    #[test]
+    fn empty_edit_does_not_wrap_or_wake_distant_sleepers() {
+        let mut b = Bodies::new();
+        b.fixed = true;
+        b.origin = Origin { x: 500_000, z: 600_000 };
+        let body_cells = vec![kind(WOOD, OWN); 8];
+        let mut body = Body::new(1, body_cells, [2, 2, 2], [500_010, 20, 600_010]).seat(b.origin);
+        body.asleep = true;
+        body.island_id = 1;
+        b.list.push(body);
+        b.broadphase_stale = true;
+
+        // Empty edit reach `([i32::MAX; 3], [i32::MIN; 3])` must never wrap with positive SF origin or wake sleepers.
+        let empty = Edit::Rows(Vec::new());
+        let (lo, hi) = reach(&empty);
+        b.wake_in_cells(lo, hi, 2);
+        b.stir_edit(&empty);
+        assert!(b.list[0].asleep, "empty PRUNED_WORDS edit must not wake sleeping bodies at SF origins");
     }
 }

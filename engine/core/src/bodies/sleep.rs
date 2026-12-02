@@ -373,6 +373,9 @@ impl Bodies {
 
     /// Wakes what sleeps within `pad` cells of a box of the world's cells (`lo` to `hi`, the high corner outside).
     pub fn wake_in_cells(&mut self, lo: [i32; 3], hi: [i32; 3], pad: i32) {
+        if lo[0] >= hi[0] || lo[1] >= hi[1] || lo[2] >= hi[2] {
+            return;
+        }
         let o = self.origin;
         self.wake_in_aabb(o.corner(lo.map(|v| v.saturating_sub(pad))), o.corner(hi.map(|v| v.saturating_add(pad))));
     }
@@ -1108,7 +1111,12 @@ impl Bodies {
             *rest_budget = if big_sitting { 0 } else { rest_budget.saturating_sub(if self.list[idx].count >= BREAKS { 4 } else { 1 }) };
             let mut body = self.take_out(idx, false);
             body.passing |= as_dust;
+            #[cfg(test)]
             self.rested.push((body.age * 10.0) as u32);
+            #[cfg(not(test))]
+            if self.rested.len() < 256 {
+                self.rested.push((body.age * 10.0) as u32);
+            }
             self.rest(body);
         }
         // Who touches whom, of late: those sleep and wake together.
