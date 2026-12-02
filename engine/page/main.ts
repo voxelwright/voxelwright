@@ -2610,7 +2610,7 @@ async function main() {
         id: t.id, pos: piece.pos, rot: piece.rot, size: t.size, low: t.low, ridden: t === alive.riding,
         bornLow: piece.born.low, bornCom: piece.born.com,
         front: t.motor.front, steerLimit: t.motor.steer, topSpeed: t.motor.top, detachedWheels: wheelsOff.get(t.id) ?? 0,
-        feet: t.motor.feet, hasFine: !!(t.fine?.length || t.kept?.length), profile: t.wheelProfile,
+        feet: t.motor.feet, look: t.motor.wheels, hasFine: !!(t.fine?.length || t.kept?.length), profile: t.wheelProfile,
         ...(look0 && deform ? { deform, fineLow: look0.low, finePer: look0.per } : {}),
         ...(active ? { steerInput: active.steer, throttle: active.throttle, brake: active.brake, handbrake: active.handbrake, fwdSpeed: active.fwdSpeed, latSpeed: active.latSpeed, slip: active.slip, drifting: active.drifting, burnout: active.burnout, pinned: active.pinned, decel: active.decel } : st ? { steerInput: st.turn, throttle: st.go, brake: stBrake, handbrake: st.rise > 0.1, fwdSpeed: st.speed } : {}),
       })
@@ -2851,11 +2851,16 @@ async function main() {
     const r = alive.rider
     if (!r || alive.inside) return []
     const [qx, qy, qz, qw] = r.frame
-    // Rotate the +12 head offset by the vehicle's frame so the near-camera hide check matches the inverted cabin.
-    const hx = 2 * (qx * qy - qw * qz) * 12, hy = (1 - 2 * (qx * qx + qz * qz)) * 12, hz = 2 * (qy * qz + qw * qx) * 12
+    const headOff = r.enclosed && r.cabinHeight ? Math.max(6, r.cabinHeight - 1.5) : 12
+    // Rotate the head offset by the vehicle's frame so the near-camera hide check matches the inverted cabin.
+    const hx = 2 * (qx * qy - qw * qz) * headOff, hy = (1 - 2 * (qx * qx + qz * qz)) * headOff, hz = 2 * (qy * qz + qw * qx) * headOff
     /* With the eye brought right in over them (a wall behind), their own figure is not drawn in its way: as on foot. */
     if (Math.hypot(pose.x * M - (r.at[0] + hx), pose.y * M - (r.at[1] + hy), pose.z * M - (r.at[2] + hz)) < 9) return []
     seated.at = r.at; seated.yaw = r.localYaw; seated.frame = r.frame; seated.time = seconds
+    seated.inCar = r.enclosed
+    seated.cabinHeight = r.cabinHeight
+    seated.cabinHalfW = r.cabinHalfW
+    seated.move = { move: r.enclosed ? NAMED.drive : NAMED.sit, t: 10 }
     seated.look = me.carry ? { ...(me.limbs.look ?? {}), carry: me.carry } : me.limbs.look
     return [seated]
   })
