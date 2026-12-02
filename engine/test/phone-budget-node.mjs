@@ -54,7 +54,7 @@ globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} }
 const { BUDGET, BUDGETS, DEVICE, TIER } = await import('../page/bay.ts')
 const { SET, BUS } = await import('../page/sound/dsp.ts')
 const { createAiAudio } = await import('../page/sound/ai.ts')
-const { farBandReserve, planFarFetches } = await import('../page/far.ts')
+const { farBandReserve, planFarFetches, planVisibleFinerReclaim } = await import('../page/far.ts')
 const { car, living } = await import('../page/living.ts')
 const { TRAFFIC_DRAWN, TRAFFIC_DRIVEN, farSquaresToEvict, overlapsLiveVehicle, slotKey, street } = await import('../page/street.ts')
 
@@ -959,6 +959,39 @@ console.log('\n7. S1 & S2: Far model finer-band estimate parity and unseen band-
   }
   check(reDrops === 0 && simHeld <= budget,
     `S2: unseen band-0 never re-triggers the 1.15x trim loop after trimming (refetches=${refetches}, reDrops=${reDrops}, simHeld=${Math.round(simHeld)}/${budget})`)
+
+  // S3 (#431): Returning to a viewpoint on a phone where unseen/stale bands from the previous area sit below BUDGET
+  // must reclaim unseen/stale bands so visible finer bands are admitted instead of being starved indefinitely.
+  const visFiner = { band: 1, seen: 0.35, bytes: 100_000 * 20, id: 'vis1' }
+  const visEst = farBandReserve(1, visFiner.bytes) // 300_000 faces
+  const heldReturn = budget - 100_000 // 1_400_000 (below BUDGET, so over-budget trim never runs)
+  const evictPool = [
+    { tier: 2, band: 0, dist: 9000, used: 90, faces: 180_000, id: 'unseen0-far' },
+    { tier: 1, band: 2, dist: 4000, used: 95, faces: 140_000, id: 'unseen2' },
+    { tier: 0, band: 1, dist: 3000, used: 10, faces: 90_000, id: 'stale1' },
+  ]
+  const reclaimed = planVisibleFinerReclaim([visFiner], evictPool, heldReturn, 0, 0, budget)
+  const freedFaces = reclaimed.reduce((sum, e) => sum + e.faces, 0)
+  const afterHeld = heldReturn - freedFaces
+  const s3Plan = planFarFetches([visFiner], afterHeld, 0, 0, budget, false, false, visEst)
+  check(
+    reclaimed.map((e) => e.id).join(',') === 'stale1,unseen2' &&
+      s3Plan.admit.length === 1 &&
+      s3Plan.admit[0].id === 'vis1' &&
+      s3Plan.whole === false,
+    `S3: returning under BUDGET reclaims stale then unseen finer bands (${reclaimed.map((e) => e.id).join(',')}) and admits visible finer band (whole=${s3Plan.whole})`,
+  )
+
+  // S3 converse: if evictable unseen bands cannot cover the deficit, evict nothing (no pointless churn).
+  const tooSmall = [{ tier: 1, band: 1, dist: 5000, used: 50, faces: 100_000, id: 'tiny-unseen' }]
+  const noReclaim = planVisibleFinerReclaim([visFiner], tooSmall, heldReturn, 0, 0, budget)
+  check(noReclaim.length === 0, `S3: insufficient evictable headroom drops nothing (${noReclaim.length})`)
+
+  // S3 + S1 parity: when all held faces are currently visible (evictable=[]), nothing is dropped and whole=true.
+  const noEvict = planVisibleFinerReclaim([visFiner], [], heldReturn, 0, 0, budget)
+  const s3Blocked = planFarFetches([visFiner], heldReturn, 0, 0, budget, false, false, visEst)
+  check(noEvict.length === 0 && s3Blocked.admit.length === 0 && s3Blocked.whole === true,
+    `S3: all-visible held set preserves S1 (evicted=${noEvict.length}, whole=${s3Blocked.whole})`)
 }
 
 if (failures.length) {

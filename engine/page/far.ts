@@ -506,6 +506,80 @@ export const grounded = (listing: Listing): Set<string> => new Set(listing.groun
 /** Conservative face-count reservation for a listed band record: 3x for finer bands (`band > 0`) to leave headroom, 1x for coarse/cut (#255). */
 export const farBandReserve = (band: number, bytes: number): number => (band > 0 ? (bytes * 3) / 20 : bytes / 20)
 
+export interface EvictCandidate {
+  /** 0 = stale (unused > 120 frames), 1 = unseen finer, 2 = unseen coarse. */
+  tier: 0 | 1 | 2
+  band: number
+  dist: number
+  used: number
+  faces: number
+}
+
+/**
+ * Pure eviction planner for visible finer bands (#255, #431):
+ * When returning to a viewpoint on a tight phone/tablet budget, unseen or stale bands from a previous area can sit
+ * below `budget` so the over-budget trim never runs while `planFarFetches` rejects visible finer bands. Reclaims only
+ * stale/unseen bands — never currently-needed visible bands — and only when reclaiming them actually frees enough
+ * headroom to admit a waiting visible finer band.
+ */
+export function planVisibleFinerReclaim<
+  W extends { band: number; seen: number; bytes: number },
+  E extends EvictCandidate,
+>(
+  want: readonly W[],
+  evictable: readonly E[],
+  held: number,
+  comingFaces: number,
+  comingCount: number,
+  budget: number,
+  maxComing = 6,
+): E[] {
+  if (!evictable.length) return []
+  const pool = [...evictable].sort(
+    (a, b) =>
+      a.tier - b.tier ||
+      (a.tier === 0
+        ? a.used - b.used || b.band - a.band
+        : a.tier === 1
+          ? b.band - a.band || b.dist - a.dist || a.used - b.used
+          : b.dist - a.dist || a.used - b.used),
+  )
+  let poolFaces = 0
+  for (const e of pool) poolFaces += e.faces
+  const dropped: E[] = []
+  let nextIdx = 0
+  let reserved = held + comingFaces
+  // Plan for up to the available fetch slots (at least 1 so `canFitFiner` stays true while concurrency is full).
+  let budgetSlots = Math.max(1, maxComing - comingCount)
+  for (const w of want) {
+    if (budgetSlots <= 0) break
+    if (!(w.seen > 0)) continue
+    if (w.band <= 0) {
+      if (w.band === 0) reserved += farBandReserve(0, w.bytes)
+      budgetSlots--
+      continue
+    }
+    const est = farBandReserve(w.band, w.bytes)
+    const need = reserved + est - budget
+    if (need <= 0) {
+      reserved += est
+      budgetSlots--
+      continue
+    }
+    if (need > poolFaces) continue
+    let freed = 0
+    while (freed < need && nextIdx < pool.length) {
+      const e = pool[nextIdx++]!
+      dropped.push(e)
+      freed += e.faces
+      poolFaces -= e.faces
+    }
+    reserved = reserved - freed + est
+    budgetSlots--
+  }
+  return dropped
+}
+
 /**
  * Pure admission & `whole` gate for `far.ts` (#255):
  * - S1: uses the same `farBandReserve` for both finer-band admission and `canFitFiner` so `whole` never hangs waiting
@@ -1200,6 +1274,35 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     stats.held = held; stats.heldBytes = heldBytes
     // What the view holds before what it does not; in it the cut, then the coarse band before the finer, the biggest on the screen first.
     want.sort((a, b) => Number(!a.seen) - Number(!b.seen) || (a.seen && b.seen ? a.band - b.band || b.seen - a.seen : 0) || a.d - b.d || a.band - b.band)
+    // Reclaim stale/unseen bands when a visible finer band needs budget headroom (e.g. returning to the park on a phone
+    // after visiting North Beach, where unseen North Beach tiles sit just under BUDGET and would otherwise starve the
+    // visible foreground wedge tiles indefinitely, #431).
+    if (minMissingFiner < Infinity && want.some((w) => w.seen > 0 && w.band > 0 && held + comingFaces + farBandReserve(w.band, w.bytes) > BUDGET)) {
+      const evictable: { t: Tile; h: Held; k: number; tier: 0 | 1 | 2; band: number; dist: number; used: number; faces: number }[] = []
+      for (let ti = 0; ti < tiles.length; ti++) {
+        const t = tiles[ti]
+        for (let k = 0; k < C; k++) {
+          const h = t.held[k]
+          if (!h || h === 'coming') continue
+          const tier: 0 | 1 | 2 | null = h.used < frame - 120 ? 0 : t.lastSeen <= 0 ? (k > 0 ? 1 : 2) : null
+          if (tier === null) continue
+          evictable.push({ t, h, k, tier, band: k, dist: t.lastD, used: h.used, faces: h.bytes / 20 })
+        }
+      }
+      const reclaim = planVisibleFinerReclaim(want, evictable, held, comingFaces, stats.coming, BUDGET)
+      for (const e of reclaim) {
+        drop(e.h)
+        e.t.held[e.k] = null
+        held -= e.faces
+        heldBytes -= e.h.bytes
+        if (e.t.lastSeen > 0) {
+          e.t.anyHeld = e.t.held.some((x) => x && x !== 'coming')
+        } else {
+          const bx = e.t.x - mapX, bz = e.t.z - mapZ
+          if (bx >= 0 && bx < 64 && bz >= 0 && bz < 64) { const bit = bz * 64 + bx; cover[bit >> 5] &= ~(1 << (bit & 31)) }
+        }
+      }
+    }
     const plan = planFarFetches(want, held, comingFaces, stats.coming, BUDGET, seenMissingBase, seenComing, minMissingFiner)
     for (const w of plan.admit) void load(w.t, w.band < 0 ? C : w.band)
     // Whole once every visible tile has its cut (if exact) or its coarse band plus every finer band that fits within BUDGET.
