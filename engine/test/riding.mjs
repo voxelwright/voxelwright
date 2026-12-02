@@ -157,10 +157,14 @@ console.log('7. core-reported wheel steering angle')
     GPUBufferUsage: { VERTEX: 1, COPY_DST: 2, UNIFORM: 4 },
   })
   const noop = () => ({})
+  let lighting
   const renderer = await wheels.wheels({
     createShaderModule: () => ({ getCompilationInfo: () => ({ messages: [] }) }),
     createBindGroupLayout: noop, createPipelineLayout: noop, createRenderPipelineAsync: noop,
-    createBuffer: noop, createBindGroup: noop, queue: { writeBuffer: noop },
+    createBuffer: ({ usage }) => ({ usage }), createBindGroup: noop,
+    queue: { writeBuffer(buffer, _offset, data) {
+      if (buffer.usage & GPUBufferUsage.UNIFORM) lighting = { day: data[11], sunDay: data[19] }
+    } },
   }, 'rgba8unorm', {})
   const h = harness()
   const making = { ...buildDeliveryVehicle('prius', defaultUpgrades()), low: low() }
@@ -179,6 +183,18 @@ console.log('7. core-reported wheel steering angle')
   renderer.step(1 / 60, [wv], () => road * M)
   const gotPrius = renderer.state.get(thing.id)?.steer ?? NaN
   check(Math.abs(gotPrius - 0.21) < 1e-4, `Prius drawn wheels follow core steer_rad 0.21 directly (got ${gotPrius.toFixed(4)})`)
+
+  const view = { eye: [wv.pos[0] - 100, wv.pos[1], wv.pos[2]], forward: [1, 0, 0], up: [0, 1, 0], right: [0, 0, 1], tanHalf: 1 }
+  const sun = [1, 0.06, 0]
+  renderer.light(sun, 0.5, 0)
+  check(renderer.prepare({ size: [1280, 720] }, view) && lighting?.sunDay === 0 && lighting?.day === 0.5,
+    `twilight keeps wheel ambient at 0.5 and removes direct sun (${JSON.stringify(lighting)})`)
+  renderer.light(sun, 0.5, 0.25)
+  check(renderer.prepare({ size: [1280, 720] }, view) && lighting?.sunDay === 0.125 && lighting?.day === 0.5,
+    `wheel direct sun fades with day times direct (${JSON.stringify(lighting)})`)
+  renderer.light(sun, 0.5)
+  check(renderer.prepare({ size: [1280, 720] }, view) && lighting?.sunDay === 0.5 && lighting?.day === 0.5,
+    `wheel direct sun defaults to the day factor (${JSON.stringify(lighting)})`)
 
   // Full 0.68 rad scooter-class steering angle is not clipped to 0.58 rad.
   renderer.step(1 / 60, [{ ...wv, id: 777, steerLimit: 0.68, steerRad: 0.68 }], () => road * M)

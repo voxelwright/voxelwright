@@ -829,7 +829,7 @@ async function main() {
     smoke.light(sun, day)
     debris.light(sun, day, direct)
     water.light(sun, day)
-    carWheels.light(sun, day)
+    carWheels.light(sun, day, direct)
     grass?.light(sun, day)
     rubble?.light(sun, day)
   }
