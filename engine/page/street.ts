@@ -1730,7 +1730,7 @@ export function street(o: {
               return true
             }
             // Walk briskly up to the open curb edge near the stuck robotaxi (never into road lanes or walls).
-            const maxGather = Math.min(120, Math.max(0, Math.floor(vl - 34)))
+            const maxGather = Math.min(120, Math.max(0, Math.floor(vl - 36)))
             let bestStep = 0
             for (let step = 4; step <= maxGather; step += 4) {
               const tx = x + ux * step, tz = z + uz * step
@@ -4683,7 +4683,7 @@ export function street(o: {
               why = 'robotaxi-stuck'
             }
           }
-        } else if (dEye < 1300 && nowDrive > (c.rtCool ?? 0) && rtStuckCount < 2) {
+        } else if (dEye < 1300 && nowDrive > (c.rtCool ?? 0) && rtStuckCount < 2 && !traffic.some((o2) => o2 !== c && o2.rtStuck && Math.hypot(o2.x - c.x, o2.z - c.z) < 280)) {
           if (left > 14 && left < 78 && busyJunction(r.b) && c.rtNode !== r.b) {
             c.rtNode = r.b
             const nearOtherRT = traffic.some((o2) => o2 !== c && o2.model.kind === 'robotaxi' && Math.hypot(o2.x - c.x, o2.z - c.z) < 180)
@@ -6169,14 +6169,16 @@ export function street(o: {
           const crowdNear = (x: number, y: number, z: number) => {
             let film = 0, yell = 0
             for (const p of shown) {
-              const q = p as { crossing?: boolean }
-              if (p.down || p.flinch || p.robotaxiId !== undefined || q.crossing || Math.abs(p.at[1] - y) >= 40) continue
-              const w = Math.max(0, 1 - Math.hypot(p.at[0] - x, p.at[2] - z) / 140)
-              if (w <= 0) continue
+              const q = p as { crossing?: boolean; lod?: number }
+              if (p.down || p.flinch || p.robotaxiId !== undefined || q.crossing || (q.lod ?? 1) > 2 || Math.abs(p.at[1] - y) >= 40) continue
+              const dist = Math.hypot(p.at[0] - x, p.at[2] - z)
+              if (dist >= 130) continue
+              const w = (1 - dist / 130) * (dist < 85 ? 1.6 : 0.7)
               if (chance(p.seed, 71) < 0.46) film += w
               else yell += w
             }
-            return Math.min(4, film) + Math.min(4, yell) + 4 * Math.min(3, film, yell)
+            const base = Math.min(4, film) + Math.min(4, yell) + 4 * Math.min(3, film, yell)
+            return film > 0.25 ? base : base * 0.35
           }
           const slopePenalty = (grade: number) => (kind === 'intersection' ? Math.max(0, Math.abs(grade) - 0.08) * 18000 : 0)
           let target: Car | null = null, bestD = Infinity, bestCrowd = 0
@@ -6231,7 +6233,7 @@ export function street(o: {
             const taken = traffic.some((c) => c !== target && c.road === tr && c.lane === tl && Math.abs(c.s! - sFollow) < 52)
             if (taken) continue
             const followerM = pool[Math.floor(random() * pool.length)]
-            const follower: Car = { id: ids++, model: followerM, paint: followerM.variants.length ? Math.floor(random() * followerM.variants.length) : -1, kind: 'traffic', seed: ids, x: 0, y: 0, z: 0, heading: 0, pitch: 0, v: 0, piece: null, shown: '', road: tr, prev: null, next: choose(tr, followerM.kind), lane: tl, s: sFollow, hold: null, stuck: 0, annoyedAt: 1.5 }
+            const follower: Car = { id: ids++, model: followerM, paint: followerM.variants.length ? Math.floor(random() * followerM.variants.length) : -1, kind: 'traffic', seed: ids, x: 0, y: 0, z: 0, heading: 0, pitch: 0, v: 0, piece: null, shown: '', road: tr, prev: null, next: choose(tr, followerM.kind), lane: tl, s: sFollow, hold: null, stuck: 0, annoyedAt: 2.2, laneChangeCoolAt: nowT + 4.8 }
             pose(follower)
             traffic.push(follower)
           }
