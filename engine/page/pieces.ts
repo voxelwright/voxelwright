@@ -336,7 +336,7 @@ fn detailView(at: vec2f, lo: vec2f, span: vec2f, layer: i32, dx: vec2f, dy: vec2
   let q = lo + clamp(at, vec2f(0.5), span - 0.5);
   let lamps = DETAIL_LAMPS + (lo + clamp(at, vec2f(2.0), span - 2.0)) * 0.25;
   let what = textureSampleLevel(detailTex, detailSamp, lamps / DETAIL_LAYER, layer, 0.0);
-  let seen = 1.0 - smoothstep(2.0, 3.5, deep - what.b * 255.0);
+  let seen = 1.0 - smoothstep(3.5, 5.5, deep - what.b * 255.0);
   return array<vec4f, 2>(textureSampleGrad(detailTex, detailSamp, q / DETAIL_LAYER, layer, dx / DETAIL_LAYER, dy / DETAIL_LAYER), vec4f(what.r, what.g, 0.0, seen));
 }
 fn detailAt(tex: vec3f, own: vec3f, dx: vec3f, dy: vec3f) -> Detail {
@@ -415,7 +415,14 @@ fn paneBand(in: Out, dx: vec3f, dy: vec3f) -> f32 {
   // Non-paint detail-atlas trim (black rubber A-pillar seals, frit borders, matte grilles, mirror stalks, lamp rims)
   // over a glossy steel paint cell is matte trim, not low-roughness metal: raising roughness prevents grazing
   // Fresnel white halos and GGX spikes from crusting black trim edges.
-  if (pictured && polished) { rough = mix(rough, 0.78, detailCover * (1.0 - glazed)); }
+  // Bright neutral detail (chrome strips, grille surrounds, badges) is satin metal, not matte; and a lamp's lens is
+  // clear polycarbonate, glossy (#262: made matte here, the headlamps were chalky plastic).
+  let detailLum = dot(albedo, vec3f(0.3, 0.6, 0.1));
+  let chrome = smoothstep(0.22, 0.45, detailLum) * (1.0 - smoothstep(0.12, 0.3, (max(albedo.r, max(albedo.g, albedo.b)) - min(albedo.r, min(albedo.g, albedo.b))) / max(max(albedo.r, max(albedo.g, albedo.b)), 0.001)));
+  if (pictured && polished) {
+    rough = mix(rough, mix(0.78, 0.32, chrome), detailCover * (1.0 - glazed) * (1.0 - lens));
+    rough = mix(rough, 0.1, lens);
+  }
   // Geometric specular anti-aliasing: broaden microfacet roughness across high-curvature smooth edges so GGX
   // specular stays silky on curved A-pillars, mirror housings, and fender ridges instead of sparkling white.
   if (soft) { rough = min(1.0, sqrt(rough * rough + min(nSpread * nSpread * 1.4, 0.36))); }
@@ -507,8 +514,20 @@ fn paneBand(in: Out, dx: vec3f, dy: vec3f) -> f32 {
   }
   // Non-paint detail-atlas features (matte rubber A-pillar seals, frit borders, dark grilles, mirror stalks, lamp rims)
   // have detailCover > 0 over a painted cell and must not receive glossy clearcoat glare.
-  let paintCoat = coat * (1.0 - detailCover * 0.90) * select(1.0, 0.18, fromSeat);
+  let paintCoat = coat * (1.0 - detailCover * 0.90 * (1.0 - lens)) * select(1.0, 0.18, fromSeat);
   if (polished && !lining && paintCoat > 0.001) { col = mix(col, select(carPaint(col, in.facing, rd, direct), clearCoat(col, albedo, n, rd, direct, open, nSpread), soft), paintCoat); }
+  // A lamp the picture draws is under a clear polycarbonate cover (#262): it mirrors the street as glass does, strongly
+  // at a glance, and takes the sun as a tight hot spot; by day a headlamp's cool white light guides glow a little (not
+  // so much as to bloom), its dark reflector housing staying dark.
+  if (pictured && lens > 0.05 && !lining && !fromSeat) {
+    let facingEye = clamp(dot(-rd, n), 0.0, 1.0);
+    let fres = 0.06 + 0.56 * pow(1.0 - facingEye, 4.0);
+    col = mix(col, streetEnv(reflect(rd, n), open, 0.03), fres * lens * (1.0 - brokenLamp));
+    col += vec3f(pow(max(dot(n, normalize(u.sun - rd)), 0.0), 180.0) * direct * 5.0 * lens * (1.0 - brokenLamp));
+    let hi = max(albedo.r, max(albedo.g, albedo.b));
+    let neutral = 1.0 - smoothstep(0.12, 0.3, (hi - min(albedo.r, min(albedo.g, albedo.b))) / max(hi, 0.001));
+    col += albedo * (smoothstep(0.28, 0.55, detailLum) * neutral * lens * 0.9 * (1.0 - brokenLamp));
+  }
   // A pane the picture draws on a cell that is not glass: dark, and mirroring the street as the glass beside it does.
   if (glazed > 0.0) {
     let pn = litBy(in, rd);
