@@ -16,6 +16,7 @@
 //
 //   node engine/test/crowd-wiring.mjs
 import { readFile } from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
 import { about, APART } from '../about.mjs'
 import { street } from '../page/street.ts'
 
@@ -319,7 +320,7 @@ async function runStreetWasm(core, { cx = 700, cz = 4070, rain = 0, shocks = [],
   const origDocument = globalThis.document
   const sq = buildDenseSfSquare(cx, cz)
 
-  globalThis.Worker = class { postMessage() {} terminate() {} }
+  globalThis.Worker = class { postMessage() {} terminate() {} addEventListener() {} removeEventListener() {} }
   globalThis.matchMedia = () => ({ matches: false })
   globalThis.document = { documentElement: { classList: { contains: () => false }, dataset: {} } }
   globalThis.fetch = async (url) => {
@@ -580,6 +581,320 @@ console.log('6. street.ts walkers keep clear of settled patrons (neighborhood cr
     check(settled.length >= 3, `${settled.length} standing walkers had a settled patron put where they stood (>= 3)`)
     check(minD >= 5.8, `walkers kept clear of settled patrons (min walker-patron=${minD.toFixed(2)} cells >= 5.8${minD < 5.8 ? `, worst #${worst.seed} at frame ${worst.frame}` : ''})`)
   })
+}
+
+// ── 7. Local-Origin SF RVO, Obstacle-Before-SoA, Fleeing-In-Lane & Ring Hysteresis (#381, #398, #400) ──
+console.log('7. Local-origin SF RVO, SoA view ordering, fleeing-in-lane car braking & Ring 2/3 hysteresis')
+{
+  // 7A. #381 item 1 + #398 street.ts items 5 & 6: SF-scale coordinates (~516k, ~664k) + memory.grow inside crowd_add_obstacle.
+  const core = await freshCore()
+  const sfX = 516466, sfZ = 664022
+  const expOx = Math.floor(sfX / 64) * 64 // 516416
+  const expOz = Math.floor(sfZ / 64) * 64 // 663936
+  let originSet = null
+  let addObstAfterPtr = 0
+  let maxLocalObst = 0
+  let maxLocalSoa = 0
+  let grewOnce = false
+  let sawStep = false
+  let ptrTakenThisStep = false
+  const spyLand = {
+    memory: core.memory,
+    ground_at: () => 40,
+    feet_at: () => 41,
+    world_kind: (_x, y) => (y < 41 ? 6 : 0),
+    top_at: () => 6,
+    crowd_capacity: () => core.crowd_capacity(),
+    crowd_reset: () => core.crowd_reset(),
+    crowd_clear_obstacles: () => { ptrTakenThisStep = false; core.crowd_clear_obstacles() },
+    crowd_set_origin: (ox, oz) => { originSet = [ox, oz]; core.crowd_set_origin(ox, oz) },
+    crowd_add_obstacle: (x0, z0, x1, z1) => {
+      if (ptrTakenThisStep) addObstAfterPtr++
+      maxLocalObst = Math.max(maxLocalObst, Math.abs(x0), Math.abs(z0), Math.abs(x1), Math.abs(z1))
+      if (!grewOnce) { grewOnce = true; core.memory.grow(1) }
+      core.crowd_add_obstacle(x0, z0, x1, z1)
+    },
+    crowd_agents_ptr: () => { ptrTakenThisStep = true; return core.crowd_agents_ptr() },
+    crowd_step: (count, dt, th) => {
+      sawStep = true
+      const cap = core.crowd_capacity()
+      const view = new Float32Array(core.memory.buffer, core.crowd_agents_ptr() >>> 0, cap * 10)
+      for (let i = 0; i < count; i++) {
+        maxLocalSoa = Math.max(maxLocalSoa, Math.abs(view[i]), Math.abs(view[cap + i]))
+      }
+      return core.crowd_step(count, dt, th)
+    },
+  }
+  const origFetch = globalThis.fetch
+  const origWorker = globalThis.Worker
+  const origMatchMedia = globalThis.matchMedia
+  const origDocument = globalThis.document
+  const sfSq = buildDenseSfSquare(sfX, sfZ)
+  globalThis.Worker = class { postMessage() {} terminate() {} addEventListener() {} removeEventListener() {} }
+  globalThis.matchMedia = () => ({ matches: false })
+  globalThis.document = { documentElement: { classList: { contains: () => false }, dataset: {} } }
+  globalThis.fetch = async (url) => {
+    const s = String(url)
+    if (s.endsWith('life/index.json')) return new Response(JSON.stringify({ life: { '551.6_4183.5': { path: 'sq.json' } } }), { status: 200 })
+    if (s.endsWith('life/sq.json')) return new Response(JSON.stringify(sfSq), { status: 200 })
+    if (s.endsWith('cars/index.json')) return new Response(JSON.stringify({ cars: [] }), { status: 200 })
+    return new Response('{}', { status: 404 })
+  }
+  try {
+    const parkedLiving = { id: 1, size: [44, 15, 18], state: { speed: 0 } }
+    let tSf = 1000
+    const st = street({
+      life: new URL('http://local/life/'),
+      cars: new URL('http://local/cars/'),
+      land: spyLand,
+      hour: () => 13,
+      rain: () => 0,
+      clock: () => tSf,
+      shocks: [],
+      bodies: () => [],
+      feet: () => null,
+      pieces: { add: () => ({ pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { low: [0, 0, 0], com: [0, 0, 0], size: [1, 1, 1], faces: new Uint32Array(0), cells: 0 }, destroy() {} }), refit() {} },
+      alive: {
+        things: [parkedLiving], riding: null,
+        where: () => ({ at: [sfX + 40, 48.5, sfZ + 12], front: [1, 0, 0], rot: [0, 0, 0, 1] }),
+        spawn: async () => ({ alive: false }), place() {}, kick() {}, vanish() {}, hit() {}, mount() {},
+      },
+      hud: { cue: () => ({ remove() {} }), notice() {} },
+      input: { held: () => false, always: () => () => {}, push: () => () => {} },
+    })
+    const view = { eye: [sfX, 57, sfZ], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
+    st.warmAt(sfX, sfZ)
+    for (let i = 0; i < 12; i++) await new Promise((r) => setTimeout(r, 10))
+    let list = []
+    for (let f = 0; f < 5; f++) { tSf += 0.05; list = st.folk(view, tSf) }
+    const allInSf = list.length >= 10 && list.every((p) => Math.abs(p.at[0] - sfX) < 1400 && Math.abs(p.at[2] - sfZ) < 1400)
+    const streetSrc = readFileSync(new URL('../page/street.ts', import.meta.url), 'utf8')
+    const hasUnsignedPtrs =
+      /wasmView\([^)]*crowd_agents_ptr/.test(streetSrc) &&
+      /wasmView\([^)]*nav_flow_vec_ptr/.test(streetSrc) &&
+      !/new\s+Float32Array\s*\(\s*(?:o\.land\.memory!?|mem)\.buffer/.test(streetSrc)
+    check(
+      sawStep && grewOnce && originSet?.[0] === expOx && originSet?.[1] === expOz &&
+        addObstAfterPtr === 0 && maxLocalObst < 600 && maxLocalSoa < 1400 && allInSf && hasUnsignedPtrs,
+      `street.ts uses local origin (${originSet}) + adds obstacles before SoA view across memory.grow + wasmView >>>0 ptrs (addAfterPtr=${addObstAfterPtr}, maxObst=${maxLocalObst.toFixed(0)}, maxSoa=${maxLocalSoa.toFixed(0)}, folk=${list.length}, unsigned=${hasUnsignedPtrs})`,
+    )
+  } finally {
+    globalThis.fetch = origFetch
+    globalThis.Worker = origWorker
+    globalThis.matchMedia = origMatchMedia
+    globalThis.document = origDocument
+  }
+
+  // 7B. #400 item 9: about.mjs prepareTick subtracts local origin at SF coordinates.
+  {
+    const coreAbout = await freshCore()
+    let aboutOrigin = null
+    let aboutMaxLocal = 0
+    const sfCore = {
+      memory: coreAbout.memory,
+      crowd_capacity: () => coreAbout.crowd_capacity(),
+      crowd_clear_obstacles: () => coreAbout.crowd_clear_obstacles(),
+      crowd_set_origin: (ox, oz) => { aboutOrigin = [ox, oz]; coreAbout.crowd_set_origin(ox, oz) },
+      crowd_agents_ptr: () => coreAbout.crowd_agents_ptr(),
+      crowd_step: (count, dt, th) => {
+        const cap = coreAbout.crowd_capacity()
+        const view = new Float32Array(coreAbout.memory.buffer, coreAbout.crowd_agents_ptr() >>> 0, cap * 10)
+        for (let i = 0; i < count; i++) {
+          aboutMaxLocal = Math.max(aboutMaxLocal, Math.abs(view[i]), Math.abs(view[cap + i]))
+        }
+        return coreAbout.crowd_step(count, dt, th)
+      },
+    }
+    const folkMap = new Map()
+    const getting = about({
+      folk: folkMap,
+      footing: () => 41,
+      kind: (_x, y) => (y < 41 ? 6 : 0),
+      tall: TALL,
+      pace: 20,
+      say: () => 'blocked',
+      hear: () => {},
+      core: sfCore,
+    })
+    const a1 = { by: 'sf1', name: 'SF1', at: [sfX - 24, 41, sfZ], yaw: 0, pace: 20, goal: [sfX + 24, sfZ], stopped: '', down: 0 }
+    const a2 = { by: 'sf2', name: 'SF2', at: [sfX + 24, 41, sfZ], yaw: Math.PI, pace: 20, goal: [sfX - 24, sfZ], stopped: '', down: 0 }
+    folkMap.set('sf1', a1); folkMap.set('sf2', a2)
+    let now = 1000
+    for (let tick = 1; tick <= 60; tick++) {
+      now += 100
+      getting.step(a1, now, tick)
+      getting.step(a2, now, tick)
+      if (!a1.goal && !a2.goal) break
+    }
+    check(
+      getting.stats.rvoSteps > 2 &&
+        aboutOrigin && aboutOrigin[0] % 64 === 0 && aboutOrigin[1] % 64 === 0 &&
+        Math.abs(aboutOrigin[0] - sfX) <= 64 && Math.abs(aboutOrigin[1] - sfZ) <= 64 &&
+        aboutMaxLocal < 200 && a1.at[0] > sfX + 12 && a2.at[0] < sfX - 12,
+      `about.mjs uses local origin (${aboutOrigin}) at SF coords and crosses opposing actors cleanly (maxLocal=${aboutMaxLocal.toFixed(1)}, a1x=${Math.round(a1.at[0])}, a2x=${Math.round(a2.at[0])})`,
+    )
+  }
+
+  // 7C. #381 item 2: fleeing walker in an active traffic lane is added to `crossing` so approaching cars brake (`wait === 'person'`).
+  {
+    const coreLane = await freshCore()
+    const origFetch = globalThis.fetch
+    const origWorker = globalThis.Worker
+    const origMatchMedia = globalThis.matchMedia
+    const origDocument = globalThis.document
+    const cx = 700, cz = 4070
+    const encodeSingleRun = (n) => {
+      const bytes = []
+      let v = n
+      do { let b = v & 127; v >>>= 7; if (v) b |= 128; bytes.push(b) } while (v)
+      bytes.push(0)
+      return Buffer.from(bytes).toString('base64')
+    }
+    const saloon = {
+      name: 'grey saloon', kind: 'car', size: [44, 15, 18],
+      body: { palette: [0, 12], runs: encodeSingleRun(44 * 15 * 18) },
+      motor: { front: 0, power: 100, top: 180, grip: 1, steer: 0.5, feet: [] },
+      looks: [{ size: [44, 15, 18], per: 1, low: [0, 0, 0], palette: [0, 12], runs: encodeSingleRun(44 * 15 * 18) }],
+      variants: [{ name: 'navy', body: [0, 12], looks: [[0, 12]] }],
+    }
+    // Road running eastbound along z = cz - 16.5 (two-way right lane center at z = cz),
+    // with dense sidewalks right south of it (`z = cz + 26`) and a blast south at `z = cz + 55`
+    // so fleeing walkers sprint north straight across the lane (`z = cz`)!
+    const laneSq = {
+      walk: [
+        [1, 2, 0, 100, cx - 220, cz + 26, cx + 220, cz + 26],
+        [2, 1, 0, 100, cx + 220, cz + 30, cx - 220, cz + 30],
+        [3, 4, 0, 100, cx - 220, cz + 34, cx + 220, cz + 34],
+      ],
+      roads: [
+        [8100, 10, 11, 1, 0x30, [8101, 12], 0, cx - 400, cz - 16.5, cx + 400, cz - 16.5],
+        [8101, 11, 12, 1, 0x30, [8102, 13], 0, cx + 400, cz - 16.5, cx + 400, cz + 400],
+        [8102, 12, 13, 1, 0x30, [8103, 10], 0, cx + 400, cz + 400, cx - 400, cz + 400],
+        [8103, 13, 10, 1, 0x30, [8100, 11], 0, cx - 400, cz + 400, cx - 400, cz - 16.5],
+      ],
+      park: [], rail: [], heads: [],
+    }
+    globalThis.Worker = class { postMessage() {} terminate() {} addEventListener() {} removeEventListener() {} }
+    globalThis.matchMedia = () => ({ matches: false })
+    globalThis.document = { documentElement: { classList: { contains: () => false }, dataset: {} } }
+    globalThis.fetch = async (url) => {
+      const s = String(url)
+      if (s.endsWith('life/index.json')) return new Response(JSON.stringify({ life: { '500.0_4250.0': { path: 'sq.json' } } }), { status: 200 })
+      if (s.endsWith('life/sq.json')) return new Response(JSON.stringify(laneSq), { status: 200 })
+      if (s.endsWith('cars/index.json')) return new Response(JSON.stringify({ cars: [{ id: 'saloon', kind: 'car' }] }), { status: 200 })
+      if (s.endsWith('cars/saloon.json')) return new Response(JSON.stringify(saloon), { status: 200 })
+      return new Response('{}', { status: 404 })
+    }
+    try {
+      const flatLand = {
+        memory: coreLane.memory,
+        ground_at: () => 40, feet_at: () => 41, world_kind: (_x, y) => (y < 41 ? 6 : 0), top_at: () => 6,
+        crowd_capacity: () => coreLane.crowd_capacity(),
+        crowd_reset: () => coreLane.crowd_reset(),
+        crowd_clear_obstacles: () => coreLane.crowd_clear_obstacles(),
+        crowd_set_origin: (ox, oz) => coreLane.crowd_set_origin(ox, oz),
+        crowd_add_obstacle: (x0, z0, x1, z1) => coreLane.crowd_add_obstacle(x0, z0, x1, z1),
+        crowd_agents_ptr: () => coreLane.crowd_agents_ptr(),
+        crowd_step: (count, dt, th) => coreLane.crowd_step(count, dt, th),
+      }
+      const shocks = []
+      let clk = 1000
+      const st = street({
+        life: new URL('http://local/life/'),
+        cars: new URL('http://local/cars/'),
+        land: flatLand,
+        hour: () => 13, rain: () => 0, clock: () => clk,
+        shocks, bodies: () => [], feet: () => null,
+        pieces: { add: () => ({ pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { low: [0, 0, 0], com: [0, 0, 0], size: [1, 1, 1], faces: new Uint32Array(0), cells: 0 }, destroy() {} }), refit() {} },
+        alive: { things: [], riding: null, where: () => null, spawn: async () => ({ alive: false }), place() {}, kick() {}, vanish() {}, hit() {}, mount() {} },
+        hud: { cue: () => ({ remove() {} }), notice() {} },
+        input: { held: () => false, always: () => () => {}, push: () => () => {} },
+      })
+      const view = { eye: [cx, 60, cz], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
+      st.frame(0.05, view)
+      await new Promise((r) => setTimeout(r, 30))
+      st.frame(0.05, view)
+      await new Promise((r) => setTimeout(r, 30))
+      st.folk(view, clk)
+      // Detonate blast south of the sidewalk (`z = cz + 55`) so fleeing walkers sprint north into the road lane (`z ≈ cz`).
+      shocks.push({ at: [cx, 41, cz + 55], radius: 30, t: clk })
+      // Advance past the 5 s post-blast car hold while panic (22 s) is still active so fleers are standing/moving in the lane.
+      let targetPed = null
+      for (let f = 0; f < 130; f++) {
+        clk += 0.05
+        const people = st.folk(view, clk)
+        st.frame(0.05, view)
+        if (f >= 105) {
+          targetPed = people.find((p) => p.panicRole === 'flee' && Math.abs(p.at[2] - cz) < 8 && p.at[0] > cx - 220 && p.at[0] < cx + 220)
+          if (targetPed) break
+        }
+      }
+      let startV = 0
+      let minV = Infinity
+      let carYieldedToFleer = false
+      if (targetPed) {
+        // Spawn a car 100 cells behind the fleeing walker in the exact same lane (z = cz);
+        // it must detect the fleeing walker via `crossing` and brake hard (on old code it accelerates straight through).
+        const spawnS = Math.max(20, (targetPed.at[0] - (cx - 400)) - 100)
+        const car = st.spawnEmergency({ roadKey: '8100/10/11', s: spawnS, siren: false })
+        for (let f = 0; f < 24; f++) {
+          clk += 0.05
+          st.folk(view, clk)
+          st.frame(0.05, view)
+          const snap = st.snapshot(cx, cz, 800).find((c) => c.id === car?.id)
+          if (!snap) break
+          if (f === 0) startV = snap.v
+          if (snap.v < minV) minV = snap.v
+          if (snap.wait === 'person') carYieldedToFleer = true
+        }
+      }
+      check(
+        !!targetPed && (carYieldedToFleer || (startV > 60 && minV < startV * 0.45)),
+        `car detects and brakes hard for fleeing pedestrian in road lane (fleerInLane=${!!targetPed}, startV=${startV.toFixed(1)}, minV=${minV.toFixed(1)}, waitPerson=${carYieldedToFleer})`,
+      )
+    } finally {
+      globalThis.fetch = origFetch
+      globalThis.Worker = origWorker
+      globalThis.matchMedia = origMatchMedia
+      globalThis.document = origDocument
+    }
+  }
+
+  // 7D. #381 item 3: diverged/fleeing Ring 2 walker crossing past 1100 cells stays in Ring 2 without snapping back onto its route.
+  {
+    const coreHyst = await freshCore()
+    const cx = 700, cz = 4070
+    const shocks = []
+    await runStreetWasm(coreHyst, { cx, cz, shocks }, async ({ view, fy, stepFolk, getClock }) => {
+      let list = stepFolk(0.05)
+      shocks.push({ at: [cx, fy + 4, cz], radius: 30, t: getClock() })
+      // Let fleers diverge > 25 cells away from their nominal routes.
+      for (let f = 0; f < 30; f++) list = stepFolk(0.05)
+      // Move camera west so east-side diverged fleers cross > 1100 cells (`RING2_RADIUS`) into raw Ring 3 while staying inside `REACH=1400`.
+      const fleers = list.filter((p) => p.panicRole === 'flee' && p.lod <= 2)
+      const prevBySeed = new Map(fleers.map((p) => [p.seed, { x: p.at[0], z: p.at[2] }]))
+      view.eye[0] = cx - 1080
+      view.eye[2] = cz
+      const nextList = stepFolk(0.05)
+      let stayedCount = 0
+      let maxBoundaryJump = 0
+      let snappedCount = 0
+      for (const p of nextList) {
+        const prev = prevBySeed.get(p.seed)
+        if (!prev) continue
+        const dEye = Math.hypot(p.at[0] - view.eye[0], p.at[2] - view.eye[2])
+        if (dEye <= 1110) continue // only check fleers actually past the 1100-cell Ring 2/3 boundary
+        const jump = Math.hypot(p.at[0] - prev.x, p.at[2] - prev.z)
+        if (jump > maxBoundaryJump) maxBoundaryJump = jump
+        if (p.lod === 2 && jump < 12) stayedCount++
+        else snappedCount++
+      }
+      check(
+        stayedCount >= 1 && snappedCount === 0,
+        `diverged fleeing walker(s) crossing 1100-cell Ring 2/3 boundary stay in Ring 2 without snapping (stayedR2=${stayedCount}, snapped=${snappedCount}, maxJump=${maxBoundaryJump.toFixed(1)} cells)`,
+      )
+    })
+  }
 }
 
 if (failures.length) {

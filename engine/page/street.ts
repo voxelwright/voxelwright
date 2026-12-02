@@ -28,6 +28,7 @@ import { NAMED as NAMED_MOVES } from './moves.ts'
 import { unrun } from './runs.ts'
 import { POLISHED } from './spells.ts'
 import { faces as facesOf } from './fine.ts'
+import { wasmView } from './wasm.ts'
 import { lent, type SharedLent } from './lent.ts'
 import { BUDGET, DEVICE } from './bay.ts'
 import { LOCAL } from './local.ts'
@@ -76,6 +77,7 @@ export interface Ground {
   nav_flow_sample?(x: number, y: number, z: number): number
   nav_flow_vec_ptr?(): number
   crowd_reset?(): void
+  crowd_set_origin?(ox: number, oz: number): void
   crowd_clear_obstacles?(): void
   crowd_add_obstacle?(x0: number, z0: number, x1: number, z1: number): void
   crowd_agents_ptr?(): number
@@ -1395,7 +1397,7 @@ export function street(o: {
   const sampleFlow = (x: number, y: number, z: number, th: ActiveThreat): [number, number] => {
     if (flowSpansActive > 0 && hasWasmFlow()) {
       if (o.land.nav_flow_sample!(x, y, z) === 1) {
-        const v = new Float32Array(o.land.memory!.buffer, o.land.nav_flow_vec_ptr!(), 2)
+        const v = wasmView(Float32Array, o.land.memory!, o.land.nav_flow_vec_ptr!(), 2)
         if (Number.isFinite(v[0]) && Number.isFinite(v[1]) && Math.hypot(v[0], v[1]) > 0.1) {
           return [v[0], v[1]]
         }
@@ -1737,6 +1739,20 @@ export function street(o: {
 
       const nomX = x + hdx + rtdx
       const nomZ = z + hdz + rtdz
+      let effLod = lod
+      // Ring 2/3 hysteresis (#381): keep a diverged walker (fleeing, sheltering, or displaced > 8 cells off route)
+      // in Ring 2 until it walks back onto its route instead of snapping across the 1100-cell boundary.
+      if (effLod === 3 && !rewound) {
+        const prevSt = crowdAgents.get(seed)
+        if (prevSt) {
+          const prevGap = pausedGap ? prevSeconds - prevSt.seen : seconds - prevSt.seen
+          const prevDist = Math.hypot(prevSt.x - nomX, prevSt.z - nomZ)
+          if (prevGap <= 1.5 && prevDist <= 800 && (prevSt.mode !== 'walk' || prevDist > 8)) {
+            effLod = 2
+            ev.lod = 2
+          }
+        }
+      }
       let st: CrowdAgentState | null = null
       let mode: 'walk' | PanicRole | 'rain' = 'walk'
       let panicRole: PanicRole | null = null
@@ -1750,7 +1766,7 @@ export function street(o: {
       let shockDown = 0
 
       // Ring 1 & Ring 2: persistent crowd state for WASM RVO2 avoidance, panic flow fields, divergent reactions & rain-awning shelter.
-      if (lod <= 2) {
+      if (effLod <= 2) {
         st = crowdAgents.get(seed) ?? null
         const distNom = st ? Math.hypot(st.x - nomX, st.z - nomZ) : 0
         // Distinguish a real sim-clock jump (e.g. Time Rewind) from a tab-hide / frame-stall pause where `folk()`
@@ -2103,69 +2119,26 @@ export function street(o: {
     let rvoStepMs = 0
     const rvoPedCount = rvoIndices.length
     if (wasmRvo && rvoPedCount > 0 && rvoDt > 0) {
+      // Subtract a local integer cell origin before writing f32 positions/segments so SF-scale coords (~516k, ~664k)
+      // keep full f32 sub-cell precision (#381), and add all obstacle segments BEFORE taking the SoA buffer view so
+      // wasm memory growth inside `crowd_add_obstacle` can never detach the view (#398).
+      const useOrigin = typeof o.land.crowd_set_origin === 'function'
+      const ox = useOrigin ? Math.floor(eye[0] / 64) * 64 : 0
+      const oz = useOrigin ? Math.floor(eye[2] / 64) * 64 : 0
       o.land.crowd_clear_obstacles?.()
-      const mem = o.land.memory!
-      const ptr = o.land.crowd_agents_ptr!()
-      let soa = new Float32Array(mem.buffer, ptr, cap * 10)
-      for (let i = 0; i < rvoPedCount; i++) {
-        const pr = preps[rvoIndices[i]], st = pr.st!
-        soa[CROWD_POS_X * cap + i] = st.x
-        soa[CROWD_POS_Z * cap + i] = st.z
-        soa[CROWD_POS_Y * cap + i] = st.y
-        soa[CROWD_VEL_X * cap + i] = st.vx
-        soa[CROWD_VEL_Z * cap + i] = st.vz
-        soa[CROWD_PREF_VX * cap + i] = pr.prefVx
-        soa[CROWD_PREF_VZ * cap + i] = pr.prefVz
-        soa[CROWD_RADIUS * cap + i] = PED_RVO_RADIUS
-        soa[CROWD_MAX_SPEED * cap + i] = pr.maxSpeed
-        soa[CROWD_FLAGS * cap + i] = pr.flags
-      }
-      let totalSlots = rvoPedCount
-      // Include player & world bodies as kinematic/static obstacle agents so pedestrians glide cleanly around them.
-      for (let bi = 0; bi < bodies.length && totalSlots < cap; bi++) {
-        const b = bodies[bi]
-        if (Math.hypot(b[0] - eye[0], b[2] - eye[2]) > 1160) continue
-        soa[CROWD_POS_X * cap + totalSlots] = b[0]
-        soa[CROWD_POS_Z * cap + totalSlots] = b[2]
-        soa[CROWD_POS_Y * cap + totalSlots] = b[1]
-        soa[CROWD_VEL_X * cap + totalSlots] = 0
-        soa[CROWD_VEL_Z * cap + totalSlots] = 0
-        soa[CROWD_PREF_VX * cap + totalSlots] = 0
-        soa[CROWD_PREF_VZ * cap + totalSlots] = 0
-        soa[CROWD_RADIUS * cap + totalSlots] = activeThreats.length ? 12.0 : 9.0
-        soa[CROWD_MAX_SPEED * cap + totalSlots] = 0
-        soa[CROWD_FLAGS * cap + totalSlots] = CROWD_FLAG_STATIC
-        totalSlots++
-      }
-      // Settled people (seated patrons, gathering crowds) are still agents a walker's own size: walkers step round them
-      // and one whose walk stops where a patron sits stands beside them instead (#255).
-      for (let si = 0; si < settled.length && totalSlots < cap; si++) {
-        const b = settled[si].at
-        if (Math.abs(b[0] - eye[0]) > RING2_RADIUS + 60 || Math.abs(b[2] - eye[2]) > RING2_RADIUS + 60) continue
-        soa[CROWD_POS_X * cap + totalSlots] = b[0]
-        soa[CROWD_POS_Z * cap + totalSlots] = b[2]
-        soa[CROWD_POS_Y * cap + totalSlots] = b[1]
-        soa[CROWD_VEL_X * cap + totalSlots] = 0
-        soa[CROWD_VEL_Z * cap + totalSlots] = 0
-        soa[CROWD_PREF_VX * cap + totalSlots] = 0
-        soa[CROWD_PREF_VZ * cap + totalSlots] = 0
-        soa[CROWD_RADIUS * cap + totalSlots] = PED_RVO_RADIUS
-        soa[CROWD_MAX_SPEED * cap + totalSlots] = 0
-        soa[CROWD_FLAGS * cap + totalSlots] = CROWD_FLAG_STATIC
-        totalSlots++
-      }
-      // Include nearby vehicles (traffic, parked, depot, trams, cables, woken living vehicles) as full oriented OBB
-      // obstacle edges (`crowd_add_obstacle`, unlimited, protects front/rear bumpers & long sides) plus 2-3 kinematic
-      // circles along the vehicle length so pedestrians never walk through car noses/trunks or get pinned inside hulls.
+      o.land.crowd_set_origin?.(ox, oz)
+
+      const carCircles: { x: number; y: number; z: number; vx: number; vz: number; rad: number }[] = []
       const addBoxObst = (cx: number, cy: number, cz: number, fx: number, fz: number, halfL: number, halfW: number, vx: number, vz: number) => {
         if (Math.hypot(cx - eye[0], cz - eye[2]) > 450) return
         const rx = -fz, rz = fx
         if (o.land.crowd_add_obstacle) {
           const hl = halfL + 0.8, hw = halfW + 0.8
-          const flx = cx + fx * hl - rx * hw, flz = cz + fz * hl - rz * hw
-          const frx = cx + fx * hl + rx * hw, frz = cz + fz * hl + rz * hw
-          const rrx = cx - fx * hl + rx * hw, rrz = cz - fz * hl + rz * hw
-          const rlx = cx - fx * hl - rx * hw, rlz = cz - fz * hl - rz * hw
+          const lcx = cx - ox, lcz = cz - oz
+          const flx = lcx + fx * hl - rx * hw, flz = lcz + fz * hl - rz * hw
+          const frx = lcx + fx * hl + rx * hw, frz = lcz + fz * hl + rz * hw
+          const rrx = lcx - fx * hl + rx * hw, rrz = lcz - fz * hl + rz * hw
+          const rlx = lcx - fx * hl - rx * hw, rlz = lcz - fz * hl - rz * hw
           o.land.crowd_add_obstacle(flx, flz, frx, frz)
           o.land.crowd_add_obstacle(frx, frz, rrx, rrz)
           o.land.crowd_add_obstacle(rrx, rrz, rlx, rlz)
@@ -2174,19 +2147,9 @@ export function street(o: {
         const rad = Math.max(8, halfW * 1.05)
         const count = halfL > 38 ? 3 : 2
         const span = Math.max(0, halfL - rad * 0.72)
-        for (let k = 0; k < count && totalSlots < cap; k++) {
+        for (let k = 0; k < count; k++) {
           const off = (-1 + (2 * k) / (count - 1)) * span
-          soa[CROWD_POS_X * cap + totalSlots] = cx + fx * off
-          soa[CROWD_POS_Z * cap + totalSlots] = cz + fz * off
-          soa[CROWD_POS_Y * cap + totalSlots] = cy
-          soa[CROWD_VEL_X * cap + totalSlots] = vx
-          soa[CROWD_VEL_Z * cap + totalSlots] = vz
-          soa[CROWD_PREF_VX * cap + totalSlots] = 0
-          soa[CROWD_PREF_VZ * cap + totalSlots] = 0
-          soa[CROWD_RADIUS * cap + totalSlots] = rad
-          soa[CROWD_MAX_SPEED * cap + totalSlots] = 0
-          soa[CROWD_FLAGS * cap + totalSlots] = CROWD_FLAG_STATIC
-          totalSlots++
+          carCircles.push({ x: cx + fx * off - ox, y: cy, z: cz + fz * off - oz, vx, vz, rad })
         }
       }
       const addCarObst = (c: Car) => {
@@ -2206,16 +2169,80 @@ export function street(o: {
       for (let ci = 0; ci < cables.length; ci++) addCarObst(cables[ci])
       for (const pc of parked.values()) { if (!pc.thing) addCarObst(pc) }
 
+      const mem = o.land.memory!
+      let soa = wasmView(Float32Array, mem, o.land.crowd_agents_ptr!(), cap * 10)
+      for (let i = 0; i < rvoPedCount; i++) {
+        const pr = preps[rvoIndices[i]], st = pr.st!
+        soa[CROWD_POS_X * cap + i] = st.x - ox
+        soa[CROWD_POS_Z * cap + i] = st.z - oz
+        soa[CROWD_POS_Y * cap + i] = st.y
+        soa[CROWD_VEL_X * cap + i] = st.vx
+        soa[CROWD_VEL_Z * cap + i] = st.vz
+        soa[CROWD_PREF_VX * cap + i] = pr.prefVx
+        soa[CROWD_PREF_VZ * cap + i] = pr.prefVz
+        soa[CROWD_RADIUS * cap + i] = PED_RVO_RADIUS
+        soa[CROWD_MAX_SPEED * cap + i] = pr.maxSpeed
+        soa[CROWD_FLAGS * cap + i] = pr.flags
+      }
+      let totalSlots = rvoPedCount
+      // Include player & world bodies as kinematic/static obstacle agents so pedestrians glide cleanly around them.
+      for (let bi = 0; bi < bodies.length && totalSlots < cap; bi++) {
+        const b = bodies[bi]
+        if (Math.hypot(b[0] - eye[0], b[2] - eye[2]) > 1160) continue
+        soa[CROWD_POS_X * cap + totalSlots] = b[0] - ox
+        soa[CROWD_POS_Z * cap + totalSlots] = b[2] - oz
+        soa[CROWD_POS_Y * cap + totalSlots] = b[1]
+        soa[CROWD_VEL_X * cap + totalSlots] = 0
+        soa[CROWD_VEL_Z * cap + totalSlots] = 0
+        soa[CROWD_PREF_VX * cap + totalSlots] = 0
+        soa[CROWD_PREF_VZ * cap + totalSlots] = 0
+        soa[CROWD_RADIUS * cap + totalSlots] = activeThreats.length ? 12.0 : 9.0
+        soa[CROWD_MAX_SPEED * cap + totalSlots] = 0
+        soa[CROWD_FLAGS * cap + totalSlots] = CROWD_FLAG_STATIC
+        totalSlots++
+      }
+      // Settled people (seated patrons, gathering crowds) are still agents a walker's own size: walkers step round them
+      // and one whose walk stops where a patron sits stands beside them instead (#255).
+      for (let si = 0; si < settled.length && totalSlots < cap; si++) {
+        const b = settled[si].at
+        if (Math.abs(b[0] - eye[0]) > RING2_RADIUS + 60 || Math.abs(b[2] - eye[2]) > RING2_RADIUS + 60) continue
+        soa[CROWD_POS_X * cap + totalSlots] = b[0] - ox
+        soa[CROWD_POS_Z * cap + totalSlots] = b[2] - oz
+        soa[CROWD_POS_Y * cap + totalSlots] = b[1]
+        soa[CROWD_VEL_X * cap + totalSlots] = 0
+        soa[CROWD_VEL_Z * cap + totalSlots] = 0
+        soa[CROWD_PREF_VX * cap + totalSlots] = 0
+        soa[CROWD_PREF_VZ * cap + totalSlots] = 0
+        soa[CROWD_RADIUS * cap + totalSlots] = PED_RVO_RADIUS
+        soa[CROWD_MAX_SPEED * cap + totalSlots] = 0
+        soa[CROWD_FLAGS * cap + totalSlots] = CROWD_FLAG_STATIC
+        totalSlots++
+      }
+      for (let ci = 0; ci < carCircles.length && totalSlots < cap; ci++) {
+        const cc = carCircles[ci]
+        soa[CROWD_POS_X * cap + totalSlots] = cc.x
+        soa[CROWD_POS_Z * cap + totalSlots] = cc.z
+        soa[CROWD_POS_Y * cap + totalSlots] = cc.y
+        soa[CROWD_VEL_X * cap + totalSlots] = cc.vx
+        soa[CROWD_VEL_Z * cap + totalSlots] = cc.vz
+        soa[CROWD_PREF_VX * cap + totalSlots] = 0
+        soa[CROWD_PREF_VZ * cap + totalSlots] = 0
+        soa[CROWD_RADIUS * cap + totalSlots] = cc.rad
+        soa[CROWD_MAX_SPEED * cap + totalSlots] = 0
+        soa[CROWD_FLAGS * cap + totalSlots] = CROWD_FLAG_STATIC
+        totalSlots++
+      }
+
       const tRvo0 = performance.now()
       o.land.crowd_step!(totalSlots, rvoDt, 1.4)
       rvoStepMs = performance.now() - tRvo0
 
       const yBlend = Math.min(1, 1 - Math.exp(-rvoDt * 14))
-      soa = new Float32Array(mem.buffer, o.land.crowd_agents_ptr!(), cap * 10)
+      soa = wasmView(Float32Array, mem, o.land.crowd_agents_ptr!(), cap * 10)
       for (let i = 0; i < rvoPedCount; i++) {
         const pr = preps[rvoIndices[i]], st = pr.st!
         const prevX = st.x, prevZ = st.z
-        const nx = soa[CROWD_POS_X * cap + i], nz = soa[CROWD_POS_Z * cap + i]
+        const nx = soa[CROWD_POS_X * cap + i] + ox, nz = soa[CROWD_POS_Z * cap + i] + oz
         const vx = soa[CROWD_VEL_X * cap + i], vz = soa[CROWD_VEL_Z * cap + i]
         if (Number.isFinite(nx) && Number.isFinite(nz)) {
           const minSep = pr.panicRole || activeThreats.length ? 32 : 24
@@ -2446,7 +2473,8 @@ export function street(o: {
       q.lod = lod; q.archetype = ev.archetype; q.activity = activityVal; q.phase = ev.phase
       q.panicRole = panicRole ?? undefined
       q.sheltered = pr.rainSheltered || undefined
-      if (ev.crossing || ev.kind === 1) crossing.push([x, at[1], z])
+      const divergedOffRoute = !!(panicRole || (pr.st && Math.hypot(x - ev.x, z - ev.z) > 6))
+      if (ev.crossing || ev.kind === 1 || (divergedOffRoute && inLane(x, z, 3))) crossing.push([x, at[1], z])
       else if (lod === 1 && !p.down) nearPeds.push([x, z])
       n++
     }
