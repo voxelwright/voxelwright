@@ -364,7 +364,7 @@ export interface Puffs {
   exhaust(at: readonly [number, number, number], dir: readonly [number, number, number], pop?: boolean, boost?: boolean): void
   /** A crash (#37): a little road dust and grit knocked up where two things met, `strength` 0 to 1; gone in two seconds. */
   crash(at: readonly [number, number, number], strength: number): void
-  /** A struck engine under a vehicle's bonnet (#37, #92), for one frame of `dt` seconds: white steam from `level` 0.35, thick dark smoke from 0.7, and flames in it from 0.92. `out` is the nose's outward world direction. */
+  /** A struck engine under a vehicle's bonnet (#37, #92, #584), for one frame of `dt` seconds: white radiator steam in Stage 1 (`0.25 <= level < 0.52`), dark-grey oil smoke with warm wisps in Stage 2 (`0.52 <= level < 0.78`), and roaring orange engine-bay fire + thick dark soot + firelight in Stage 3 (`level >= 0.78`). `out` is the nose's outward world direction (optional; works for stationary charred hulks when omitted). */
   engine(at: readonly [number, number, number], level: number, dt: number, out?: readonly [number, number, number]): void
   /** Incandescent molten sparks and heat glow for lightsaber cuts, parry clashes, and plasma slag (#166). */
   emitMoltenSparks(at: readonly [number, number, number], count?: number, dir?: readonly [number, number, number], colour?: readonly [number, number, number]): void
@@ -885,43 +885,96 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       }
     },
     engine(at, level, dt, out) {
+      if (!Number.isFinite(level) || level < 0.25) return
       const wdt = Number.isFinite(dt) && dt > 0 ? dt * worldRate : 0
-      const ox = out ? out[0] : 0, oz = out ? out[2] : 0
+      if (wdt <= 0) return
+      const ox = out && Number.isFinite(out[0]) ? out[0] : 0
+      const oz = out && Number.isFinite(out[2]) ? out[2] : 0
+      const hasOut = out !== undefined && (ox !== 0 || oz !== 0)
       const forward = (speed: number): readonly [number, number, number] => [ox * speed, 0, oz * speed]
-      // Start in the open nose and drift gently forward/upward so steam and smoke clear the hood from every heading (#92).
-      if (level < 0.7) {
-        if (wdt <= 0) return
-        const frac = (level - 0.35) / 0.35
-        const origin: readonly [number, number, number] = out ? [at[0] + ox * 1.45, at[1] + 0.5, at[2] + oz * 1.45] : at
-        if (Math.random() < wdt * (14 + 12 * frac)) {
-          const w = rnd(0.84, 0.95)
-          puff(origin, 0, rnd(0.4, 1.0), rnd(14, 19), { size: rnd(0.35, 0.52), grow: rnd(2.1, 2.9), life: rnd(0.95, 1.45), heat: 0, cool: 0, rise: 18, drag: 1.45, colour: [w, w * 1.01, Math.min(0.97, w * 1.02)], cover: 0.19 + 0.06 * frac, late: 0.18, wind: 0.12, drift: forward(rnd(2.8, 4.6)) })
+
+      // Stage 1 (0.25 <= level < 0.52): pressurized white radiator steam plume rising clear of the hood, no dark soot.
+      if (level < 0.52) {
+        const frac = Math.max(0, Math.min(1, (level - 0.25) / 0.27))
+        const origin: readonly [number, number, number] = hasOut ? [at[0] + ox * 1.45, at[1] + 0.5, at[2] + oz * 1.45] : at
+        if (Math.random() < wdt * (16 + 16 * frac)) {
+          const w = rnd(0.86, 0.96)
+          puff(origin, 0, rnd(0.4, 1.0), rnd(15, 21), {
+            size: rnd(0.35, 0.52), grow: rnd(2.1, 2.9), life: rnd(0.95, 1.45),
+            heat: 0, cool: 0, rise: 19 + 4 * frac, drag: 1.45,
+            colour: [w, Math.min(0.98, w * 1.01), Math.min(0.99, w * 1.03)],
+            cover: 0.20 + 0.09 * frac, late: 0.18, wind: 0.12, drift: forward(rnd(2.8, 4.6)),
+          })
         }
         return
       }
-      const burning = level > 0.92
-      if (wdt > 0) {
-        // Emerge clear of the nose lip and directly from the upper flame tongue with no horizontal gap (#92).
-        const smokeAt: readonly [number, number, number] = [at[0] + ox * 1.45, at[1] + (burning ? 1.55 : 0.9), at[2] + oz * 1.45]
-        // A few lighter wisps mix with the darker engine smoke.
-        if (Math.random() < wdt * 14) {
-          const wisp = rnd(0.68, 0.79)
-          puff(smokeAt, 0, rnd(0.35, 0.95), rnd(13, 18), { size: rnd(0.44, 0.66), grow: rnd(1.7, 2.5), life: rnd(1.0, 1.5), heat: 0, cool: 0, rise: 20, drag: 1.4, colour: [wisp, wisp, wisp * 1.02], cover: 0.17, late: 0.02, wind: 0.12, drift: forward(rnd(3.2, 5.0)) })
+
+      // Stage 2 (0.52 <= level < 0.78): dark-grey oil & coolant smoke with warmer wisps, no open flame yet.
+      if (level < 0.78) {
+        const frac = Math.max(0, Math.min(1, (level - 0.52) / 0.26))
+        const smokeAt: readonly [number, number, number] = [at[0] + ox * 1.45, at[1] + 0.85, at[2] + oz * 1.45]
+        if (Math.random() < wdt * (12 + 6 * frac)) {
+          const wisp = rnd(0.68, 0.82)
+          puff(smokeAt, 0, rnd(0.35, 0.95), rnd(13, 18), {
+            size: rnd(0.42, 0.62), grow: rnd(1.7, 2.4), life: rnd(0.95, 1.45),
+            heat: 0, cool: 0, rise: 19, drag: 1.4,
+            colour: [Math.min(0.96, wisp * 1.06), wisp * 0.98, wisp * 0.88],
+            cover: 0.18 + 0.04 * frac, late: 0.04, wind: 0.12, drift: forward(rnd(3.0, 4.8)),
+          })
         }
-        // Oil smoke rises steadily from the upper flame without random droughts or a visible gap, staying clear of the hood.
-        smokeAcc = Math.min(smokeAcc + wdt, 0.14)
-        while (smokeAcc >= 0.042) {
-          smokeAcc -= 0.042
-          const grey = rnd(0.30, 0.43)
-          puff(smokeAt, 0, rnd(0.35, 0.95), rnd(13, 18), { size: rnd(0.45, 0.64), grow: rnd(1.8, 2.7), life: rnd(1.25, 1.75), heat: 0, cool: 0, rise: 21, drag: 1.35, colour: [grey, grey, grey * 1.03], cover: 0.21, late: 0.0, wind: 0.12, drift: forward(rnd(3.2, 5.0)) })
+        smokeAcc = Math.min(smokeAcc + wdt, 0.18)
+        while (smokeAcc >= 0.048) {
+          smokeAcc -= 0.048
+          const grey = Math.max(0.22, rnd(0.28, 0.42) - 0.06 * frac)
+          puff(smokeAt, 0, rnd(0.35, 0.95), rnd(13, 18), {
+            size: rnd(0.45, 0.65), grow: rnd(1.8, 2.6), life: rnd(1.15, 1.65),
+            heat: 0, cool: 0, rise: 20, drag: 1.38,
+            colour: [grey, grey * 0.99, grey * 1.02],
+            cover: 0.22 + 0.08 * frac, late: 0.0, wind: 0.12, drift: forward(rnd(3.0, 4.8)),
+          })
         }
+        return
       }
-      // Redraw one attached flame while the engine burns. Smoke alone drifts away.
-      // Do not feed the coarse 0.8 m Eulerian SmokeGrid from a vehicle engine vent: grid cells ignore dynamic
-      // vehicle geometry and advect giant billboards under full world wind back across the hood and windscreen (#92, #255).
-      if (burning) {
-        puff(at, 0, 0, 0, { size: 1.64 + 0.24 * Math.sin(flamePhase), grow: 0, life: 2, heat: 0.60, cool: 0, rise: 0, drag: 0, colour: [0.06, 0.05, 0.04], cover: 0.22, late: -1 - flamePhase })
+
+      // Stage 3 (level >= 0.78): roaring orange engine-bay flame tongue + thick dark soot plume + firelight emitter.
+      // Works both for moving/oriented vehicles (`out` given) and stationary charred hulks (`out` omitted).
+      const s3 = Math.max(0, Math.min(1, (level - 0.78) / 0.22))
+      const smokeAt: readonly [number, number, number] = [at[0] + ox * 1.45, at[1] + 1.55, at[2] + oz * 1.45]
+      if (Math.random() < wdt * 10) {
+        const wisp = rnd(0.44, 0.54)
+        puff(smokeAt, 0, rnd(0.35, 0.95), rnd(13, 18), {
+          size: rnd(0.44, 0.66), grow: rnd(1.7, 2.5), life: rnd(1.0, 1.5),
+          heat: 0, cool: 0, rise: 21, drag: 1.4,
+          colour: [wisp * 1.04, wisp * 0.97, wisp * 0.90],
+          cover: 0.20, late: 0.02, wind: 0.12, drift: forward(rnd(3.2, 5.0)),
+        })
       }
+      if (Math.random() < wdt * (8 + 8 * s3)) {
+        const emberAt: readonly [number, number, number] = [at[0] + ox * 0.5, at[1] + 0.65, at[2] + oz * 0.5]
+        puff(emberAt, 0.25, rnd(0.6, 1.8), rnd(10, 18), {
+          size: rnd(0.45, 0.78), grow: rnd(0.4, 0.9), life: rnd(0.24, 0.44),
+          heat: 0.65 + 0.20 * s3, cool: 1.8, rise: 28, drag: 2.0,
+          colour: [0.12, 0.08, 0.05], cover: 0.08, late: 0.0, wind: 0.1, drift: forward(rnd(1.0, 2.2)),
+        })
+      }
+      smokeAcc = Math.min(smokeAcc + wdt, 0.20)
+      while (smokeAcc >= 0.036) {
+        smokeAcc -= 0.036
+        const soot = rnd(0.14, 0.26)
+        puff(smokeAt, 0, rnd(0.35, 0.95), rnd(14, 19), {
+          size: rnd(0.48, 0.70), grow: rnd(1.9, 2.7), life: rnd(1.35, 1.95),
+          heat: 0, cool: 0, rise: 23, drag: 1.32,
+          colour: [soot, soot * 0.98, soot * 1.01],
+          cover: 0.30 + 0.10 * s3, late: 0.0, wind: 0.12, drift: forward(rnd(3.2, 5.0)),
+        })
+      }
+      // Redraw one attached swaying flame tongue while burning (`heat >= 0.70` also drives `lights()` firelight).
+      // Do not feed the coarse 0.8 m Eulerian SmokeGrid from a vehicle engine vent (#92, #255).
+      puff(at, 0, 0, 0, {
+        size: 1.68 + 0.26 * s3 + 0.26 * Math.sin(flamePhase), grow: 0, life: 2,
+        heat: 0.70 + 0.22 * s3, cool: 0, rise: 0, drag: 0,
+        colour: [0.06, 0.05, 0.04], cover: 0.22, late: -1 - flamePhase,
+      })
     },
     emitMoltenSparks(at, count = 14, dir, colour) {
       // Intense white-hot clash/cut core glow (pure emissive, triggers bloom).
@@ -960,7 +1013,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       recenterEpoch++
       if (grid && solidSampler && h > 0) grid.step(h, 6, 0)
       billowsInst.step(h)
-      syncPuffs(billowsInst.clock, true)
+      syncPuffs(billowsInst.clock, h > 0)
     },
     draw(encoder, to, view) {
       if (dirty) syncPuffs(billowsInst.clock, false)
