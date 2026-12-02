@@ -70,7 +70,7 @@ Checked against the code at `f6c6b401` (2026-12-01). The code wins if it has mov
   `world.ts` `hire` answers a failed sector worker by backing off that column and replacing the worker (and
   stops handing new workers its other `core` URL after three failures); makers lost to `onerror` one after another
   are hired again 0, 1, 2, 4 ... 30 s later. A mover that fails marks itself dead and closes; `main.ts` replaces it on
-  every failure (`loseMover`), at once and then, while none answers cleanly, 1, 2, 4 ... 30 s later, as it does a
+  every failure (`loseMover`), at once and then, while none takes a clean step, 1, 2, 4 ... 30 s later, as it does a
   shadow (`worker-recovery.ts` `rehireDelay`, #398).
   `world.mjs` is fail-stop: `fail` sets `stopped` and rethrows, and `serve.mjs` logs "the world stopped".
 

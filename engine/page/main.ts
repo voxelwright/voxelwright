@@ -2024,7 +2024,7 @@ async function main() {
     w.onerror = (e) => { e.preventDefault(); heed.error?.(e); loseMover(w, { cause: 'error', message: (e.message || 'mover error').slice(0, 400) }) }
     return w
   }
-  /** Movers lost one after another with no clean answer between (#398, #392): the next is hired at once, then 1, 2, 4 s ... 30 s later (worker-recovery.ts), as a shadow is. */
+  /** Movers lost one after another with no clean step between (#398, #392): the next is hired at once, then 1, 2, 4 s ... 30 s later (worker-recovery.ts), as a shadow is. */
   let moverLosses = 0
   const loseMover = (w: Worker | null, failure?: { cause: string; message: string; stack?: string }) => {
     if (!w || w !== moverWorker) return
@@ -2184,7 +2184,9 @@ async function main() {
       }
       return
     }
-    if (!far) moverLosses = 0
+    // Only a step the world took counts as a mover that works: a new one answers the births it is told again (`moverLost`)
+    // cleanly, and a world that traps on its first step after them would otherwise hire one every round trip (#398).
+    if (!far && answer.step) moverLosses = 0
     if (!far && answer.hanging !== undefined) moverHanging = answer.hanging
     if (!far && answer.asleepUnsupported) asleepUnsupported = answer.asleepUnsupported
     const told = readInto(answer.words, moverTold)
@@ -2696,7 +2698,8 @@ async function main() {
         loseShadow(w, `failed: ${ans.failed}`)
         return
       }
-      if (ans.words) { shadowLosses = 0; me.heard(ans, read(ans.words)) }
+      // As for the mover (#398): only a clean step resets the back-off, not the figure a new shadow makes first.
+      if (ans.words) { if (ans.step) shadowLosses = 0; me.heard(ans, read(ans.words)) }
     }
     w.onerror = (e) => { e.preventDefault(); report.notes.push(`shadow: ${e.message}`); loseShadow(w, `error: ${e.message || 'worker error'}`) }
     return w
