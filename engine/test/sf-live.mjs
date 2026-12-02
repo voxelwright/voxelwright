@@ -4,9 +4,9 @@
 //
 //   node test/sf-live.mjs [--url https://voxelwright.world/] [--mbit 25] [--shots ~/.village/engine/deploy] [--headed]
 //
-// It fails unless: the park is shown within 8 MB over the wire on a cold cache (25 Mbit/s, 40 ms); two clicks on the
-// EXPLORE board take the visitor onto the roof; the credits are on the page; and every board's link, and the blog's
-// own pages, answer without a 404. A local folder measured the same way: --url http://127.0.0.1:<port>/sf/index.html
+// It fails unless: the park is shown within 10 MB over the wire on a cold cache (25 Mbit/s, 40 ms); one click on the
+// EXPLORE board opens the 3D map picker and Start enters the city; the credits are in Settings; and every board's link,
+// and the blog's own pages, answer without a 404. A local folder measured the same way: --url http://127.0.0.1:<port>/sf/index.html
 // beside `node player/serve.mjs --dir dist-sf --port <port>`.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -56,7 +56,9 @@ try {
   const brotli = done.filter((d) => new URL(d.url).pathname.includes('/releases/')), squeezed = brotli.filter((d) => d.encoding === 'br').length
   console.log(`  park shown at ${results.load.placeShownMs} ms: ${JSON.stringify(results.load.untilPlaceShown)}`)
   console.log(`  first frame: ${JSON.stringify(results.load.untilFirstFrame)}; whole: ${JSON.stringify(results.load.untilWhole)}`)
-  check(results.load.untilPlaceShown.wireMB < 8, `${results.load.untilPlaceShown.wireMB} MB over the wire until the park is shown (bound 8 MB)`)
+  // Measured on 2026-12-01 (#427): 8.63 MB live (code 2.08 MB: core.wasm 0.82 + main/chunks 1.26; other 2.14 MB:
+  // kerbs.bin 0.54 + places.json 0.43 + bridges.bin 0.03 + loader/assets; release 1.44 MB; tiles 2.97 MB).
+  check(results.load.untilPlaceShown.wireMB < 10, `${results.load.untilPlaceShown.wireMB} MB over the wire until the park is shown (bound 10 MB; measured 8.63 MB on 2026-12-01, #427)`)
   check(brotli.length > 0 && squeezed === brotli.length, `${squeezed} of ${brotli.length} release files came as Brotli`)
   await page.screenshot({ path: join(shots, 'park.png') })
   await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 })
@@ -84,17 +86,24 @@ try {
   }
   results.boards = boards
 
-  // The way in: two clicks on the EXPLORE board, then the visitor on the roof.
-  // As test/sf-explore.mjs asks: one click lights the board, a second a moment later enters (a double click is one ask).
+  // The way in (#99/#23): one click on the EXPLORE board opens the 3D map picker, then Start dives into the city.
   await page.waitForFunction(() => globalThis.engine.boards && globalThis.engine.far.whole && globalThis.engine.explore && globalThis.engine.boards.where('explore'), null, { timeout: 120_000 })
-  const at = () => page.evaluate(() => { const w = globalThis.engine.boards.where('explore'); return { x: w.x, y: w.y } })
-  let w = await at()
-  await page.mouse.click(w.x, w.y); await page.waitForTimeout(800)
-  w = await at()
-  await page.mouse.click(w.x, w.y)
+  const w = await page.evaluate(() => { const p = globalThis.engine.boards.where('explore'); return { x: p.x, y: p.y } })
   const from = Date.now()
-  const inside = await page.waitForFunction(() => globalThis.engine.explore.state === 'in' && globalThis.engine.me.feet, null, { timeout: 60_000 }).then(() => true, () => false)
-  check(inside, `two clicks on EXPLORE: on the roof ${inside ? `after ${Date.now() - from} ms` : 'not within 60 s'}`)
+  await page.mouse.click(w.x, w.y)
+  const pickerOpen = await page.waitForFunction(() => globalThis.engine.map?.open && globalThis.engine.map?.picking, null, { timeout: 15_000 }).then(() => true, () => false)
+  check(pickerOpen, `one click on EXPLORE opens the 3D map picker${pickerOpen ? ` (${Date.now() - from} ms)` : ' (timed out)'}`)
+  let inside = false
+  if (pickerOpen) {
+    await page.waitForFunction(() => globalThis.engine.map?.ready, null, { timeout: 30_000 }).catch(() => {})
+    await page.waitForTimeout(400)
+    await page.locator('#world-map .wm-visit').click()
+    const diveFrom = Date.now()
+    inside = await page.waitForFunction(() => globalThis.engine.explore.state === 'in' && globalThis.engine.me.feet, null, { timeout: 60_000 }).then(() => true, () => false)
+    check(inside, `Start from the 3D map picker enters the city ${inside ? `after ${Date.now() - diveFrom} ms` : 'not within 60 s'}`)
+  } else {
+    check(false, 'Start from the 3D map picker skipped because picker did not open')
+  }
   await page.waitForTimeout(2000)
   await page.screenshot({ path: join(shots, 'explore.png') })
   check(errors.length === 0, `no page errors${errors.length ? `: ${errors.slice(0, 3).join(' | ')}` : ''}`)

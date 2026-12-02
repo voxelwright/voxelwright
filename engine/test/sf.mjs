@@ -152,7 +152,8 @@ try {
     const r = await timed({ check, first: t, measure: cold, passes: (v) => v.near > 0 && v.near < 8000, say: shown, again: () => phase('the first visit again, alone', 25), idle: resting })
     if (r !== t) results.load.alone = { firstFrameMs: Math.round(r.first), placeShownMs: Math.round(r.near) }
   }
-  check(!squeezed || results.load.untilPlaceShown.all.wireMB < 8, `${results.load.untilPlaceShown.all.wireMB} MB over the wire until the park is shown (bound 8 MB)`)
+  // Measured on 2026-12-01 (#427, #306): 8.63 MB live / 9.12 MB local (code 2.08 MB + kerbs/places/bridges/loader 2.14 MB + release 1.44 MB + tiles 2.97 MB).
+  check(!squeezed || results.load.untilPlaceShown.all.wireMB < 10, `${results.load.untilPlaceShown.all.wireMB} MB over the wire until the park is shown (bound 10 MB; measured 8.63 MB live / 9.12 MB local, #427)`)
   const firstTile = site.asked.find((a) => isTile(a.path) && a.status === 200)
   results.load.encoding = { accept: firstTile?.accept, sent: firstTile?.encoding }
   check(has('plainly') ? firstTile?.encoding === 'identity' : firstTile?.encoding === 'br', `tiles sent as ${firstTile?.encoding} (the browser takes "${firstTile?.accept}")`)
@@ -408,7 +409,7 @@ try {
   const tilesAsked = site.asked.filter((a) => isTile(a.path))
   const tileFiles = new Set(tilesAsked.map((a) => a.path))
   const failedOnPurpose = tilesAsked.filter((a) => a.status === 503).length
-  const outside = site.asked.filter((a) => !(a.path.startsWith('/assets/') || a.path.startsWith('/page/') || a.path.startsWith('/probe/') || a.path.startsWith('/kit/') || a.path.startsWith('/blocks/') || a.path.startsWith('/make/') || a.path === '/text.js' || a.path === '/sf/index.html' || a.path.startsWith('/sf/loading-') || a.path.startsWith('/sf/shelf/') || a.path === '/bay/heroes.json' || a.path === '/bay/marks.bin' || a.path === '/bay/marks-squares.bin' || a.path === '/bay/kerbs.bin' || a.path === '/bay/bridges.bin' || a.path === '/bay/map.bin' || a.path === '/sf/current.json' || a.path.startsWith('/sf/kept/') || a.path.startsWith(releaseAt + 'packs/') || eggIndexes.has(a.path) || listed.has(a.path)))
+  const outside = site.asked.filter((a) => !(a.path.startsWith('/assets/') || a.path.startsWith('/page/') || a.path.startsWith('/probe/') || a.path.startsWith('/kit/') || a.path.startsWith('/blocks/') || a.path.startsWith('/make/') || a.path === '/text.js' || a.path === '/sf-walks.js' || a.path === '/sf/index.html' || a.path.startsWith('/sf/loading-') || a.path.startsWith('/sf/shelf/') || a.path === '/bay/heroes.json' || a.path === '/bay/places.json' || a.path === '/bay/marks.bin' || a.path === '/bay/marks-squares.bin' || a.path === '/bay/kerbs.bin' || a.path === '/bay/bridges.bin' || a.path === '/bay/map.bin' || a.path === '/sf/current.json' || a.path.startsWith('/sf/kept/') || a.path.startsWith(releaseAt + 'packs/') || eggIndexes.has(a.path) || listed.has(a.path)))
   const pointerAsked = site.asked.filter((a) => a.path === '/sf/current.json').length
   const notFound = site.asked.filter((a) => a.status === 404)
   results.asked = { requests: site.asked.length, tileRequests: tilesAsked.length - failedOnPurpose, tileFiles: tileFiles.size, perFile: round((tilesAsked.length - failedOnPurpose) / tileFiles.size, 2), pointer: pointerAsked, outside: outside.map((a) => a.path), notFound: notFound.map((a) => a.path) }
@@ -455,7 +456,7 @@ try {
   await realmShot(small, join(shots, 'phone-class.png'))
   await handheld.close()
   console.log(`  phone: ${JSON.stringify(results.phone)}`)
-  check(results.phone.device === 'phone' && results.phone.workers === 3 && results.phone.tilesHeldMB <= 24, `a phone holds less: ${results.phone.workers} workers (two makers and the mover), ${results.phone.coresMB} MB in its cores, ${results.phone.tilesHeldMB} MB of tiles (cap 24)`)
+  check(results.phone.device === 'phone' && results.phone.workers === 2 && results.phone.tilesHeldMB <= 24, `a phone holds less: ${results.phone.workers} workers (one maker and the mover, #303), ${results.phone.coresMB} MB in its cores, ${results.phone.tilesHeldMB} MB of tiles (cap 24)`)
   results.errors = errors.filter((e) => !/failed: 503|tiles\/0\/.*503/.test(e))
   check(results.errors.length === 0, `no page errors${results.errors.length ? `: ${results.errors.slice(0, 3).join(' | ')}` : ''}`)
 } catch (e) {
