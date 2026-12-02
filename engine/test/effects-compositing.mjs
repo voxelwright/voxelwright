@@ -188,6 +188,9 @@ const FAR_Z = ${FAR.toFixed(1)};
         const b = await createBillows(device, FORMAT)
         b.setClock(0)
         if (blast) b.spawnBlast([0, 0, -80], 12)
+        // A young blast out of sight behind the eye in every variant: with none, flame sites raise smoke plumes over
+        // themselves, and the flames-only picture would hold smoke the others do not.
+        b.spawnBlast([0, 0, 600], 4)
         b.setClock(1.0)
         if (flames) for (let k = -6; k <= 6; k++) for (let j = 0; j < 2; j++) b.addFlame([k * 5, 0, -125 - j * 5], 0.85, 14)
         return b
