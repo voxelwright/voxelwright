@@ -73,8 +73,8 @@ who is held from the world up. A living thing that flies and is in the air holds
 **Three ends for a still body**, decided in `settle` and nowhere else:
 
 - **Rest as cells** (a loose piece: not alive, not `persist_sleep`, not on a joint). It must lie on the world and
-  on nothing that may move off (`lies`, walking `Hold::on` and `Hold::beside` transitively up to `CHAIN_CAP = 32`
-  with fixed stack storage and no allocation): a plank from the road to a car's bonnet, or to another loose plank
+  on nothing that may move off (`lies`, walking `Hold::on` and `Hold::beside` transitively with an unbounded reusable
+  scratch queue and O(1) stamp table): a plank from the road to a car's bonnet, or to another loose plank
   resting on a movable crate, does not. Then `still >=
   STILL_FOR = 0.3` s puts it down, where `still` counts while it is under `STILL_SPEED = 4.0` cells/s and
   `STILL_SPIN = 0.35` rad/s, touching something or held, and for big bodies (`count >= 1500`) with the centre over
@@ -84,10 +84,12 @@ who is held from the world up. A living thing that flies and is in the air holds
 - **Sleep as a body**, with its island (`recent_contacts` and joints), when every member is held and quiet: a
   living thing idle and under 1.5 cells/s for `QUIET = 1` s; a `persist_sleep` body, or a loose piece that lies on
   a body, `still` for `STILL_FOR`; what hangs on a joint under `HUNG_SPEED = 0.5` cells/s and `HUNG_SPIN = 0.05`
-  rad/s for `HUNG_FOR = 1` s, where a unilateral rope (`Distance` with `min_dist == 0`) holds only when taut and
-  hung plumb (`rope_plumb`) or when several taut upward ropes horizontally bracket the centre of mass
-  (`anchors_bracket`, #477) — a slack rope never holds, so a body on one sleeps only where it rests on ground or
-  another held body. A loose piece waiting to be put down keeps its island awake until it is.
+  rad/s for `HUNG_FOR = 1` s (or `still >= HUNG_FOR` while pressed against a world wall opposing a taut upward
+  rope's pull), where a unilateral rope (`Distance` with `min_dist == 0`) holds only when taut and hung plumb
+  (`rope_plumb`), when several taut upward ropes bracket the centre of mass in XZ (`anchors_bracket`: segment
+  distance for 2 anchors, 2D convex hull for 3+), or when braced against a wall opposing its pull, while active rigid
+  rods (`min_dist > 0`) hold directly (#477) — a slack rope never holds, so a body on one sleeps only where it rests
+  on ground or another held body. A loose piece waiting to be put down keeps its island awake until it is.
 - **Gone as dust.** A loose piece `OLD × 3` (24 s) that lies on nothing that stays: on a car that moves, afloat,
   or never landed. It leaves through `rest`'s `passing` branch.
 
@@ -121,13 +123,16 @@ begin to dislodge." Waking is by island too, and all of it is in `sleep.rs`:
 - `take_out` is the only way out of the list, and `lets_go` runs before a body is taken out or put elsewhere
   (`vanish`, `retire_oldest_debris`, a carve to nothing, `place`, `set_pose`, a car shoved out of the way by
   `hull::clear`, a lift by the Cleave `hang_above`, `capture_orbit`): its island wakes, and transitively whatever
-  sleeps on it or leaning against it (`Hold::on`, `Hold::beside`, walked via a fixed stack queue up to `CHAIN_CAP =
-  32` with zero allocation, #477), so taking the bottom out of a restored three-high stack wakes both middle and top
-  in the same step. `propagate_wakes` also cascades across `on`/`beside` for directly woken bodies. `rouse` alone is
-  not enough for a body about to leave the list: `take_held` has it out before a step can wake its island.
-- Water that arrives or rises in a step (`Water::take_gained`, capped at `DIRTY_CAP = 8` merged boxes) wakes
-  sleepers and ragdolls whose boxes actually gain water (`wake_in_water`, #477), querying only sleepers inside those
-  changed boxes so dry sleepers elsewhere stay asleep.
+  sleeps on it or leaning against it (`Hold::on`, `Hold::beside`, walked via an unbounded reusable scratch queue,
+  #477), so taking the bottom out of a restored three-high stack wakes both middle and top in the same step.
+  `propagate_wakes` also wakes any number of islands in one pass (no 32-island cap) and cascades across
+  `on`/`beside` for directly woken bodies. `rouse` alone is not enough for a body about to leave the list:
+  `take_held` has it out before a step can wake its island.
+- Water that arrives or rises in a step (`Water::take_gained`, capped at `DIRTY_CAP = 8` merged boxes plus a
+  per-layer `gained_gen` epoch) wakes sleepers and ragdolls whose boxes actually overlap a layer that gained water
+  in that column and vertical span (`wake_in_water`, #477), ignoring untouched pools under merged `DirtyBox`es and
+  overhead roof puddles, and skipping stationary sunken sleepers that water cannot materially lift, slide, or tip
+  (recording water force at sleep to prevent continuous-flow sleep↔wake thrashing).
 - A touch from the side holds nothing up, but a loose piece that leans against something that may move off
   (alive, `persist_sleep`, on a joint) is kept as `Hold::beside` and is not put down (`lies`): a plank leaning on
   a parked car's side was made cells there, a slant of them left when the car went. What lies on top of a piece
@@ -150,16 +155,17 @@ begin to dislodge." Waking is by island too, and all of it is in `sleep.rs`:
   does not have the world's process step and tell everyone where each sleeper lies. `recentre_on` moves the
   notes' boxes and `Hold::at` with every other place.
 
-`Bodies::asleep_unsupported` checks the result and shares none of `Hold`: for each sleeper (`under_rec`) it looks
-for world cells under its underside (`b.pos[1] > p[1] - 0.5`, so ceiling-only contact is rejected while a truly
-buried sleeper with solid world beneath its underside reads as held — stuck-in-solid is a separate recorder
-anomaly) or feet, another body's cells under it walked transitively with cycle detection (`chain[..depth]`, catching
-mutual-support pairs in mid-air and stacks on floating bodies), or a joint it hangs at rest from (`hung`): a weld,
-taut ropes hung plumb (or several taut upward ropes bracketing the centre of mass; all-slack ropes and slack ropes
-from an unjudged body hang), and rejecting free non-vertical hinges off-plumb, free ball joints off-plumb, and free
-non-horizontal sliders (#477). Any count above 0 is a fault. What it genuinely cannot tell of is `unjudged` and no
-fault: vertical or limited hinges, horizontal/limited sliders, springs, bodies held through them when their own
-joint could hold, and a column of the Bay whose fine pack is not held (checked first so as not to make coarse ground).
+`Bodies::asleep_unsupported` checks the result in O(V + E) (component BFS + monotone fixed-point propagation over
+`Hangs < Unjudged < Held`) and shares none of `Hold`: for each sleeper (`under`) it looks for world cells under an
+underside/lower-face corner (`dot(inward, up_local) > 0`, so top-flange ledges above COM and truly buried sleepers
+read as held while ceiling-only contact is rejected) or feet, another body's cells under it walked transitively with
+cycle detection (catching mutual-support pairs in mid-air and stacks on floating bodies), or a joint it hangs at rest
+from (`eval_joints`): a weld, taut ropes hung plumb, convex-hull bracketed in XZ, or braced against a solid wall
+opposing their pull (all-slack ropes and slack ropes from an unjudged body hang), and rejecting free non-vertical
+hinges off-plumb, free ball joints off-plumb, and free non-horizontal sliders (#477). Any count above 0 is a fault.
+What it genuinely cannot tell of is `unjudged` and no fault: active rigid rods (`Distance` with `min_dist > 0`),
+vertical or limited hinges, horizontal/limited sliders, springs, bodies held through them when their own joint could
+hold, and a column of the Bay whose fine pack is not held (checked first so as not to make coarse ground).
 `asleep_unsupported_some(n)` looks at `n` sleepers a call and reports the more of the last whole pass and this
 one so far; the page asks that while things move (`engine/page/sleep-watch.ts`). Native release: 1,200 crates
 whole 6.2 ms before the broadphase and 0.81 ms after, a look at 48 of them 0.03 ms; 306 cars 0.70 ms and 0.04

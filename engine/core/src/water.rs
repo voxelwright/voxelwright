@@ -215,11 +215,14 @@ pub struct WaterLayer {
     stirred: f32,
     /// Net depth gained from flow/pouring this tick, cells of depth (for waking sleepers, #477).
     gained: f32,
+    /// Generation of the most recent `mark_gained_layer` for this layer (`Water::wake_gen`), so merged `DirtyBox`es
+    /// never falsely wake sleepers in untouched columns (#477).
+    gained_gen: u32,
     listed: bool,
 }
 
 impl WaterLayer {
-    const DRY: WaterLayer = WaterLayer { bottom: 0.0, height: 0.0, ceiling: f32::INFINITY, fluid: FRESH, displacement: 0.0, flow: [0.0; 4], link: [0; 4], clear: f32::INFINITY, under: 0.0, soaks: SOAKS, stirred: 0.0, gained: 0.0, listed: false };
+    const DRY: WaterLayer = WaterLayer { bottom: 0.0, height: 0.0, ceiling: f32::INFINITY, fluid: FRESH, displacement: 0.0, flow: [0.0; 4], link: [0; 4], clear: f32::INFINITY, under: 0.0, soaks: SOAKS, stirred: 0.0, gained: 0.0, gained_gen: 0, listed: false };
 
     /// Where its top is seen: never through its ceiling.
     #[inline]
@@ -326,6 +329,8 @@ pub struct Water {
     /// Where water arrived or rose since the last `take_gained` call (for waking sleepers, #477).
     gained: Vec<DirtyBox>,
     last_gained: usize,
+    /// Generation stamped onto each `WaterLayer::gained_gen` since the last `take_gained` drain (#477).
+    wake_gen: u32,
     version: u32,
     /// The bricks of the distance field that hold a surface, as of `bricks_at` (sdf_bricks).
     bricks: Vec<[i32; 3]>,
@@ -875,7 +880,11 @@ impl Water {
         self.mark(self.layer_box(c, bottom, top));
     }
 
-    fn mark_gained_layer(&mut self, c: usize, bottom: f32, top: f32) {
+    fn mark_gained_layer(&mut self, c: usize, k: usize, bottom: f32, top: f32) {
+        let epoch = self.wake_gen.max(1);
+        self.wake_gen = epoch;
+        let s = self.slot[c] as usize - 1;
+        self.cols[s].layers[k].gained_gen = epoch;
         let b = self.layer_box(c, bottom, top);
         mark_box(&mut self.gained, &mut self.last_gained, b);
     }
@@ -886,14 +895,103 @@ impl Water {
         DirtyBox { min: [x, bottom.floor() as i32, z], max: [x + COL, top.max(bottom).ceil() as i32 + 1, z + COL] }
     }
 
-    /// Drains the merged boxes where water arrived or rose since the last call into a stack array (no allocation).
-    pub(crate) fn take_gained(&mut self) -> ([DirtyBox; DIRTY_CAP], usize) {
+    /// Drains the merged boxes where water arrived or rose since the last call into a stack array (no allocation),
+    /// returning `(boxes, count, epoch)` where `epoch` is the `WaterLayer::gained_gen` generation just drained (#477).
+    pub(crate) fn take_gained(&mut self) -> ([DirtyBox; DIRTY_CAP], usize, u32) {
         let mut out = [DirtyBox { min: [0; 3], max: [0; 3] }; DIRTY_CAP];
         let n = self.gained.len().min(DIRTY_CAP);
         out[..n].copy_from_slice(&self.gained[..n]);
         self.gained.clear();
         self.last_gained = 0;
-        (out, n)
+        let epoch = self.wake_gen.max(1);
+        let next = epoch.wrapping_add(1);
+        if next == 0 {
+            for col in &mut self.cols {
+                for l in &mut col.layers[..col.n as usize] {
+                    l.gained_gen = 0;
+                }
+            }
+            self.wake_gen = 1;
+        } else {
+            self.wake_gen = next;
+        }
+        (out, n, epoch)
+    }
+
+    /// Whether any column inside the XZ overlap of `[lo, hi]` and `d` has a wet layer that gained water in
+    /// generation `epoch` and vertically intersects `(lo[1], hi[1])` (#477). Strides large bodies to at most an 8×8
+    /// column grid so cost stays O(1) per candidate while never being fooled by merged `DirtyBox`es or roof puddles.
+    pub(crate) fn gained_in_aabb(&self, lo: [f32; 3], hi: [f32; 3], d: &DirtyBox, epoch: u32) -> bool {
+        if self.slot.is_empty() {
+            return false;
+        }
+        let x0 = (lo[0].floor() as i32).max(d.min[0]);
+        let x1 = (hi[0].ceil() as i32).min(d.max[0]);
+        let z0 = (lo[2].floor() as i32).max(d.min[2]);
+        let z1 = (hi[2].ceil() as i32).min(d.max[2]);
+        if x0 >= x1 || z0 >= z1 {
+            return false;
+        }
+        let cx0 = ((x0 - self.low[0]).div_euclid(COL)).clamp(0, N as i32) as usize;
+        let cx1 = (((x1 - 1) - self.low[0]).div_euclid(COL) + 1).clamp(0, N as i32) as usize;
+        let cz0 = ((z0 - self.low[1]).div_euclid(COL)).clamp(0, N as i32) as usize;
+        let cz1 = (((z1 - 1) - self.low[1]).div_euclid(COL) + 1).clamp(0, N as i32) as usize;
+        if cx0 >= cx1 || cz0 >= cz1 {
+            return false;
+        }
+        let step_x = ((cx1 - cx0) / 8).max(1);
+        let step_z = ((cz1 - cz0) / 8).max(1);
+        let mut cz = cz0;
+        while cz < cz1 {
+            let mut cx = cx0;
+            while cx < cx1 {
+                if let Some(col) = self.col(cx + N * cz) {
+                    if col.known().iter().any(|l| l.gained_gen == epoch && l.height > FILM && lo[1] < l.top() && hi[1] > l.bottom) {
+                        return true;
+                    }
+                }
+                cx += step_x;
+            }
+            cz += step_z;
+        }
+        false
+    }
+
+    /// Whether any wet shallow-water layer intersects the world-space AABB `[lo, hi]`.
+    pub(crate) fn wet_in_aabb(&self, lo: [f32; 3], hi: [f32; 3]) -> bool {
+        if self.slot.is_empty() || self.wet.is_empty() {
+            return false;
+        }
+        let x0 = lo[0].floor() as i32;
+        let x1 = hi[0].ceil() as i32;
+        let z0 = lo[2].floor() as i32;
+        let z1 = hi[2].ceil() as i32;
+        if x0 >= x1 || z0 >= z1 {
+            return false;
+        }
+        let cx0 = ((x0 - self.low[0]).div_euclid(COL)).clamp(0, N as i32) as usize;
+        let cx1 = (((x1 - 1) - self.low[0]).div_euclid(COL) + 1).clamp(0, N as i32) as usize;
+        let cz0 = ((z0 - self.low[1]).div_euclid(COL)).clamp(0, N as i32) as usize;
+        let cz1 = (((z1 - 1) - self.low[1]).div_euclid(COL) + 1).clamp(0, N as i32) as usize;
+        if cx0 >= cx1 || cz0 >= cz1 {
+            return false;
+        }
+        let step_x = ((cx1 - cx0) / 8).max(1);
+        let step_z = ((cz1 - cz0) / 8).max(1);
+        let mut cz = cz0;
+        while cz < cz1 {
+            let mut cx = cx0;
+            while cx < cx1 {
+                if let Some(col) = self.col(cx + N * cz) {
+                    if col.known().iter().any(|l| l.height > FILM && lo[1] < l.top() && hi[1] > l.bottom) {
+                        return true;
+                    }
+                }
+                cx += step_x;
+            }
+            cz += step_z;
+        }
+        false
     }
 
     /// Where water changed since `clear_dirty`: a few boxes round the pockets that moved, none while it lies still.
@@ -1025,7 +1123,7 @@ impl Water {
                 }
                 self.mark_layer(c, bottom, top);
                 if wet_now {
-                    self.mark_gained_layer(c, bottom, top);
+                    self.mark_gained_layer(c, k, bottom, top);
                 }
             }
         }
@@ -1078,7 +1176,7 @@ impl Water {
             self.wet.push((c as u32) << 2 | k as u32);
         }
         if wet_now {
-            self.mark_gained_layer(c, bottom, top);
+            self.mark_gained_layer(c, k, bottom, top);
         }
     }
 
@@ -1242,7 +1340,7 @@ impl Water {
                 self.mark_layer(c, bottom, top);
             }
             if !gone && h_now > FILM && (gained > STIRRED || (gained > 0.0 && h_now - gained <= FILM)) {
-                self.mark_gained_layer(c, bottom, top);
+                self.mark_gained_layer(c, (e & 3) as usize, bottom, top);
             }
         }
         self.wet.truncate(kept);
@@ -1493,10 +1591,10 @@ impl Bodies {
             let words = water.tell();
             self.record(FLOW, &words);
         }
-        let (gained, gained_n) = water.take_gained();
+        let (gained, gained_n, gained_gen) = water.take_gained();
         self.water = water;
         if gained_n > 0 {
-            self.wake_in_water(&gained[..gained_n]);
+            self.wake_in_water(&gained[..gained_n], gained_gen);
         }
     }
 }

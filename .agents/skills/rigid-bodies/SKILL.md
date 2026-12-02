@@ -191,7 +191,7 @@ seconds and kilograms.
     several taut upward ropes bracketing the centre of mass); what holds it is found afresh from each step's
     touches (`holds`), never carried over, and `settle` sleeps an island only when every member is held and
     quiet. A loose piece is put down as cells only where it lies on the world and neither on nor against anything
-    that may move off (`lies`, walking `on`/`beside` transitively up to `CHAIN_CAP = 32` with fixed stack storage),
+    that may move off (`lies`, walking `on`/`beside` transitively with an unbounded reusable scratch queue and O(1) stamp table),
     so never on a car, a crate, a raft or a ghost, nor leaning on or propped through loose pieces onto one. *Broken:* each of these was a body asleep in the
     air or cells hung where a roof had been, and patching them one path at a time (#354) closed one case and
     opened the next: a counter filled while something was under a body (`still`, `quiet`, `apart`) is stale the

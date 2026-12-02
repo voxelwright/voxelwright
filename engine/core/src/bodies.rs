@@ -3008,6 +3008,17 @@ impl Body {
         (0..3).all(|a| c[a] >= 0 && (c[a] as usize) < self.size[a]) && self.cells[self.at(c[0] as usize, c[1] as usize, c[2] as usize)] != 0
     }
 
+    /// Enclosed cabin air cells for upright hull buoyancy (shared between `step` and `sleep::wake_in_water`).
+    #[inline]
+    pub(crate) fn enclosed_air(&self) -> usize {
+        if self.live.as_ref().is_some_and(|live| live.hull.is_some()) {
+            let hollow = (self.size[0] * self.size[1] * self.size[2]).saturating_sub(self.count);
+            (hollow / 3).min(self.count * 2)
+        } else {
+            0
+        }
+    }
+
     /// Keep collision samples distributed over the whole fragment, not just its first face.
     pub(crate) fn limit_points(&mut self, limit: usize) {
         if self.points.len() > limit {
@@ -3993,6 +4004,8 @@ pub struct Bodies {
     pub unjudged: usize,
     /// Where a look at a few sleepers at a time has got to (`asleep_unsupported_some`).
     watch: sleep::Watch,
+    /// Reusable scratch buffers for `sleep.rs` (wake queues, `lies`, and O(V+E) `asleep_unsupported` search).
+    sleep_scratch: sleep::SleepScratch,
     next_island: u32,
     /// Opt-in hybrid rest policy: when true, newly released/shattered bodies qualifying under
     /// `Body::qualifies_for_persist_sleep` sleep in place as oriented rigid bodies while brittle rubble pours.
@@ -4150,6 +4163,7 @@ impl Bodies {
             unsupported_at: None,
             unjudged: 0,
             watch: sleep::Watch::default(),
+            sleep_scratch: sleep::SleepScratch::default(),
             next_island: 1,
             persist_debris: false,
             joints: crate::joints::JointSet::new(),
@@ -7251,12 +7265,6 @@ impl Bodies {
             b.vel[1] -= G * h;
             b.spin = scale(b.spin, 1.0 - 0.4 * h);
             if water_active && b.inv_mass > 0.0 {
-                let enclosed_air = if b.live.as_ref().is_some_and(|live| live.hull.is_some()) {
-                    let hollow = (b.size[0] * b.size[1] * b.size[2]).saturating_sub(b.count);
-                    (hollow / 3).min(b.count * 2)
-                } else {
-                    0
-                };
                 let buoy = self.water.compute_buoyancy(
                     self.origin.told(b.pos),
                     b.rot,
@@ -7266,7 +7274,7 @@ impl Bodies {
                     b.vel,
                     b.spin,
                     self.sea_level,
-                    enclosed_air,
+                    b.enclosed_air(),
                 );
                 if buoy.submerged_cells > 0 {
                     b.vel = add(b.vel, scale(buoy.force, b.inv_mass * h));
