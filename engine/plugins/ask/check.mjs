@@ -24,9 +24,11 @@ on('said', (world, e) => {
   if (/point/.test(e.text)) world.ask('p', { of: 'clerk', name: e.name, add: 1, sent: world.now })
   if (/nonsense/.test(e.text)) world.ask('n', { of: 'clerk', add: 'lots' })
   if (/myself/.test(e.text)) world.ask('m', { of: 'game' })
+  if (/ghost/.test(e.text)) world.ask('g', { of: 'no-such-rule' })
+  if (/pong/.test(e.text)) world.ask('pong', { of: 'clerk', name: 'p', add: 1, sent: world.now })
   if (/flood/.test(e.text)) for (let i = 0; i < 40; i++) world.ask('f', { of: 'clerk', name: 'x', add: 1 })
 })
-on('answered', (world, e) => { if (e.ask !== 'f') world.actor('host', { say: e.error ? 'The clerk says: ' + e.error : e.name + ' has ' + e.total + ' (' + Math.round((world.now - e.sent) * 1000) + ' ms)' }) })`)
+on('answered', (world, e) => { if (e.ask === 'pong') { world.answer('pong', { to: 'clerk', back: true }); return } if (e.ask !== 'f') world.actor('host', { say: e.error ? 'The clerk says: ' + e.error : e.name + ' has ' + e.total + ' (' + Math.round((world.now - e.sent) * 1000) + ' ms)' }) })`)
   await until('both run', async () => (await w.how('game'))?.actors === 1 && (await w.how('clerk'))?.actors === 1)
   const heard = (re) => until(`heard ${re}`, async () => (await w.get('around?by=wren')).heard.find((h) => re.test(h.text)))
   await w.post('say', { by: 'wren', text: 'a point for me' })
@@ -36,7 +38,7 @@ on('answered', (world, e) => { if (e.ask !== 'f') world.actor('host', { say: e.e
   check(true, `one rule keeps a tally for another, each in its box: "${two.text}" (the ask and its answer, by the asker's clock)`)
   await w.post('say', { by: 'wren', text: 'nonsense' })
   check(!!(await heard(/The clerk says: a tally is/)), 'what the library is sent is data it checks: nonsense is answered in words')
-  for (const [say, why] of [['myself', /another rule of this world/], ['flood', /at most 32 times a second/]]) {
+  for (const [say, why] of [['myself', /another rule of this world/], ['ghost', /no rule called "no-such-rule"/], ['pong', /cannot answer while handling an answered/], ['flood', /at most 32 times a second/]]) {
     if (say === 'flood') await wait(1100)
     await w.post('say', { by: 'wren', text: say })
     const how = await until(`refused: ${say}`, async () => { const r = await w.how('game'); return why.test(r.error) && r })

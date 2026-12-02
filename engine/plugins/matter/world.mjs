@@ -7,9 +7,9 @@ const MATERIALS = ['air', 'earth', 'rock', 'grass', 'sand', 'water', 'asphalt', 
 
 export default ({ core, was }) => {
   if (typeof core().material_weighs !== 'function') throw new Error('this build of the core has no material_weighs: build it again (npm run core) and have the game take it (POST /core/look)')
-  /** What has been set, by material: so it can be set again in another core, and handed to the next version of this. */
-  const set = new Map(was?.set ?? [])
-  const put = () => { for (const [m, v] of set) core().material_weighs(m, v) }
+  /** What has been set, by material: { weighs, rule } so it can be reset when its rule is dropped, set again in another core, and handed to the next version. */
+  const set = new Map((was?.set ?? []).map(([m, v]) => [m, typeof v === 'number' ? { weighs: v, rule: null } : v]))
+  const put = () => { for (const [m, v] of set) core().material_weighs(m, v.weighs) }
   put()
   return {
     does: {
@@ -18,13 +18,16 @@ export default ({ core, was }) => {
         if (m < 1) return wrong(`what matter is of is one of ${MATERIALS.slice(1).join(', ')}`)
         if (w.weighs === null) { set.delete(m); core().material_weighs(m, 0); return }
         if (!Number.isFinite(w.weighs) || w.weighs < 0.05 || w.weighs > 50) return wrong('what it weighs is a number against water (1): 0.05 to 50, or null for the engine\'s own')
-        set.set(m, w.weighs)
+        set.set(m, { weighs: w.weighs, rule: rule.id })
         core().material_weighs(m, w.weighs)
       },
+    },
+    dropped(ruleId) {
+      for (const [m, v] of [...set]) if (v.rule === ruleId) { set.delete(m); core().material_weighs(m, 0) }
     },
     state: () => ({ set: [...set] }),
     recored: put,
     /** What is set now, as the core has it: for the check. */
-    weighs: (of) => core().material_weighs(MATERIALS.indexOf(of), set.get(MATERIALS.indexOf(of)) ?? 0),
+    weighs: (of) => core().material_weighs(MATERIALS.indexOf(of), set.get(MATERIALS.indexOf(of))?.weighs ?? 0),
   }
 }

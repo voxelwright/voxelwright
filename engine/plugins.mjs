@@ -31,21 +31,32 @@ import { pathToFileURL } from 'node:url'
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,23}$/, DOES = /^[a-z][a-zA-Z0-9]{0,23}$/
 /** The most plugins a server looks at, and the most guide text one may add (characters). */
-const PLUGINS_MOST = 64, GUIDE_MOST = 4000
+const PLUGINS_MOST = 64, GUIDE_MOST = 6000
 const hash = (text) => createHash('sha256').update(text).digest('hex').slice(0, 12)
 
 /** For the server: the plugins in a folder as they are on disk now: [{name, world, page, guide}], world and page the hash of each side's text ('' if it has none). */
 export function found(dir) {
   const out = []
   if (!existsSync(dir)) return out
+  let active = 0
   for (const name of readdirSync(dir).sort()) {
-    if (!NAME.test(name) || out.length >= PLUGINS_MOST || !statSync(join(dir, name)).isDirectory()) continue
+    if (name.startsWith('.') || !statSync(join(dir, name)).isDirectory()) continue
     const read = (file) => { try { return readFileSync(join(dir, name, file), 'utf8') } catch { return null } }
     const world = read('world.mjs'), page = read('page.ts'), guide = (read('guide.txt') ?? '').replace(/\s+$/, '')
     if (world === null && page === null) continue
+    if (!NAME.test(name)) {
+      out.push({ name: name.slice(0, 48), world: '', page: '', guide: '', error: 'a plugin folder name is lower-case letters, digits and dashes, up to 24' })
+      continue
+    }
+    if (active >= PLUGINS_MOST) {
+      out.push({ name, world: '', page: '', guide: '', error: `too many plugins: at most ${PLUGINS_MOST} are loaded` })
+      continue
+    }
+    active++
     const p = { name, world: world === null ? '' : hash(world), page: page === null ? '' : hash(page), guide: guide.slice(0, GUIDE_MOST), error: '' }
     // One file a side: a helper beside it would not be new to Node when the plugin is picked up again.
     if (world !== null && /(from|import)\s*\(?\s*['"]\.\//.test(world)) p.error = 'world.mjs imports a file from its own folder: a plugin\'s world side is one file (it may import from the engine: ../../)'
+    else if (guide.length > GUIDE_MOST) p.error = `guide.txt is ${guide.length} characters and may be at most ${GUIDE_MOST}`
     // The guide's reader (make/rules.mjs) drops lines that begin POST or GET, and ends RULES at a line of capitals.
     else if (guide && guide.split('\n').some((l) => /^\s*(POST|GET) /.test(l) || /^[A-Z][A-Z ]*[A-Z]$/.test(l) || !l.trim())) p.error = 'guide.txt has a blank line, a heading in capitals or a line that begins POST or GET: a model writing rules would not be shown it'
     out.push(p)

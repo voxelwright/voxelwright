@@ -98,6 +98,17 @@ on('tick', (world) => world.sound({ as: 'reed', patch: P, note: 60 }))`)
   await until('the drum goes with whoever it was on', () => !follows().some((f) => f.key === 'ferry/drum'), 4000)
   check(follows().length === FOLLOW_MOST - 2, 'stopped by the rule it is gone; and when whoever it is on leaves, it goes with them')
   await w.post('ask', { by: 'tester', unrule: 'ferry' })
+  // #410 item 26: a rule can put a following or one-shot sound on a living thing by its short id immediately on start (before pose arrives).
+  await w.rule('kartr', `
+on('start', (world) => {
+  world.thing('k1', { like: 'kart', at: [730, 4070] })
+  world.sound({ as: 'motor', on: 'k1', like: 'engine', note: 45 })
+  world.sound({ on: 'k1', like: 'bell' })
+})`)
+  const motor = await until('the kart motor sound', () => follows().find((f) => f.key === 'kartr/motor'))
+  const kartBell = await until('the kart bell', () => sounds().find((s) => s.like === 'bell' && Math.abs(s.at[0] - 730) < 30))
+  check(motor.on === 'kartr-k1' && !!kartBell && (await w.how('kartr')).error === '', `world.sound resolves rule's short living thing id on start (${motor.on}, bell=${JSON.stringify(kartBell?.at)})`)
+  await w.post('ask', { by: 'tester', unrule: 'kartr' })
   await until('none', () => follows().length === 0)
   check(true, 'the rule taken out, its sounds go with it')
 } catch (e) { check(false, `the check itself failed: ${e.stack ?? e}`) }
