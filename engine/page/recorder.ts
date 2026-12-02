@@ -266,6 +266,8 @@ export interface CrashBreadcrumb {
   uptimeS: number
   seq: number
   clean: boolean
+  /** Populated when the WebGPU device was lost in this session so Reload never marks the breadcrumb clean (#392). */
+  lost?: { reason: string; message?: string }
   mode: 'flying' | 'foot' | 'riding'
   pos: [number, number, number]
   cell: [number, number, number]
@@ -347,10 +349,11 @@ export interface SessionTrace {
   /** Breadcrumb recovered from a prior session that ended without a clean exit (#255). */
   previousCrash?: CrashBreadcrumb | null
   diagnostics?: {
-    tiles?: { fetched: number; failed: number; retried: number; timedOut: number; shared: number; water: number; held: number; bytes: number }
+    tiles?: { fetched: number; failed: number; retried: number; timedOut: number; shared: number; water: number; held: number; bytes: number; lastError?: string }
     mover?: { ticking: boolean; waitMs: number; bodies: number; waiting: number; wasmBytes?: number }
-    workers?: { busy: number[]; maxAskMs: number; crashed: number; lacking: number; wasmBytes?: number[] }
+    workers?: { busy: number[]; maxAskMs: number; crashed: number; lacking: number; wasmBytes?: number[]; lastFailure?: WorkerFailureInfo | null }
     gpu?: { bufferBytes: number; textureBytes: number; totalBytes: number; buffers: number; textures: number; peakBufferBytes: number; peakTextureBytes: number; peakBytes: number }
+    fineCore?: { mode: 'wasm' | 'ts'; error: string | null }
     spent?: Record<string, number>
     notes?: string[]
   }
@@ -630,13 +633,21 @@ export function detectPedestrianGlitches(
 }
 
 /** Shared singleton console.error interceptor so multiple createRecorder() calls never stack wrappers. */
-const consoleErrorListeners = new Set<(message: string, isWebGpu: boolean) => void>()
+const consoleErrorListeners = new Set<(message: string, isWebGpu: boolean, stack?: string) => void>()
 let consoleErrorHooked = false
 let inConsoleError = false
 
-function formatConsoleArg(arg: unknown): string {
+/** Formats a `console.error` argument into text, preserving Error stack frames (#392). */
+export function formatConsoleArg(arg: unknown): string {
   if (typeof arg === 'string') return arg
-  if (arg instanceof Error) return arg.message || arg.name
+  if (arg instanceof Error) {
+    const head = arg.message || arg.name
+    if (arg.stack) {
+      const stack = arg.stack.trim()
+      return stack.includes(head) ? stack : `${head}\n${stack}`
+    }
+    return head
+  }
   if (arg === null || arg === undefined) return String(arg)
   if (typeof arg === 'object') {
     try { return JSON.stringify(arg).slice(0, 200) } catch { return String(arg) }
@@ -653,11 +664,15 @@ function ensureConsoleErrorHook(): void {
     if (inConsoleError || consoleErrorListeners.size === 0) return
     inConsoleError = true
     try {
+      let stack: string | undefined
+      for (const a of args) {
+        if (a instanceof Error && a.stack) { stack = a.stack.slice(0, 2400); break }
+      }
       const msg = args.map(formatConsoleArg).join(' ').slice(0, 500)
       if (msg) {
         const isWebGpu = /webgpu|gpuvalidation|wgsl|device was lost|gpubuffer|gputexture|gpudevice/i.test(msg)
         for (const fn of consoleErrorListeners) {
-          try { fn(msg, isWebGpu) } catch { /* never break caller */ }
+          try { fn(msg, isWebGpu, stack) } catch { /* never break caller */ }
         }
       }
     } finally {
@@ -701,6 +716,16 @@ export function cellToGeo(cell: readonly [number, number, number], bay = BAY_ON,
   return out
 }
 
+/** Structured worker failure detail passed through `mended()` into `worker_lost` anomalies (#392). */
+export interface WorkerFailureInfo {
+  cause: string
+  message: string
+  stack?: string
+  level?: number
+  sx?: number
+  sz?: number
+}
+
 export interface RecorderDeps {
   build: string
   localRealm: string | null
@@ -717,8 +742,19 @@ export interface RecorderDeps {
   alive: Living
   street: () => Street | null
   worldStats: () => { wanted: number; stale: number; ready: number; poolUsed: number; poolWords: number; full: number; crashed: number }
-  mended: () => { movers: number; makers: number }
+  mended: () => {
+    movers: number
+    makers: number
+    shadows?: number
+    smoothers?: number
+    makerFailure?: WorkerFailureInfo | null
+    moverFailure?: WorkerFailureInfo | null
+    shadowReason?: string
+    smootherReason?: string
+  }
   tileFails: () => number
+  /** Optional last tile fetch/ingest failure reason for `tile_load_failure` detail (#392). */
+  tileLastError?: () => string
   perf: () => { frameMs: number; gpuMs: number; cpuMs: number; workCpuMs?: number; presentWaitMs?: number; scale: number; bodies: number; loose: number; burning: number; resting: boolean; paused: boolean; mapOpen: boolean; firstStill: boolean; /** Bodies asleep with nothing under them, as the mover's core last counted them (#370). */ asleepUnsupported?: { count: number; id: number; at: readonly [number, number, number]; unjudged?: number } | null }
   settings: () => { hour: number | null; rain: number; fog: number; graphics: string; hud: string | null }
   clock: () => number
@@ -789,6 +825,10 @@ export interface Recorder {
   onPresented(canvas: HTMLCanvasElement): void
   /** Records a discrete gameplay/system event into the rolling log. */
   event(kind: string, data?: Record<string, unknown>): void
+  /** Records a caught runtime/frame error with its stack into the trace as a critical `runtime_error` anomaly (#392). */
+  error(err: unknown, source?: string): void
+  /** Records WebGPU device loss as a critical `gpu_fault` anomaly, persists `lost` on the breadcrumb, and flushes (#392). */
+  deviceLost(info: { reason: string; message?: string }): void
   /** Records a replayable world edit/action (blast, cut, ignite, shoot, place, set, reset). */
   edit(edit: Omit<ReplayEdit, 't'>): void
   /** Records a structured checkpoint/annotation (used by automated & AI playtesters). */
@@ -930,6 +970,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   let lastHeartbeatWriteMs = -Infinity
   let pageClosed = false
   let pageHidden = typeof document !== 'undefined' && Boolean(document.hidden)
+  let deviceLostInfo: { reason: string; message?: string } | null = null
   let lastNearbyCarsCount = 0
 
   // Counters & state trackers
@@ -948,6 +989,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   let seenGpuFaults = 0
   let seenMoversLost = 0
   let seenMakersLost = 0
+  let seenShadowsLost = 0
+  let seenSmoothersLost = 0
   let seenTileFails = 0
   let seenPoolFull = 0
   const seenStruck = new WeakSet<object>()
@@ -1134,7 +1177,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       at: nowEpoch,
       uptimeS: r1((performance.now() - startedMs) / 1000),
       seq: heartbeatSeq,
-      clean,
+      clean: deviceLostInfo ? false : clean,
+      ...(deviceLostInfo ? { lost: deviceLostInfo } : {}),
       mode,
       pos: [r1(cell[0] / 10), r1(cell[1] / 10), r1(cell[2] / 10)],
       cell,
@@ -1229,11 +1273,11 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     whereCell?: readonly [number, number, number],
     cooldownKey: string = kind,
     cooldownMs = 4000,
-  ) => {
-    if (!enabled) return
+  ): boolean => {
+    if (!enabled) return false
     const t = nowT()
     const prev = cooldowns.get(cooldownKey)
-    if (prev !== undefined && t - prev < cooldownMs) return
+    if (prev !== undefined && t - prev < cooldownMs) return false
     cooldowns.set(cooldownKey, t)
     const street = deps.whereLabel() || undefined
     const a: Anomaly = {
@@ -1250,6 +1294,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     if (anomalies.length > ANOMALIES_MAX) anomalies.shift()
     pushEvent('anomaly', { kind, severity, summary })
     if (kind === 'memory_pressure') pushCrashEvent('memory_pressure', { reason: detail.reason, usedMb: detail.usedMb })
+    return true
   }
 
   const sampleVoxelAround = (center: readonly [number, number, number]) => {
@@ -1319,16 +1364,17 @@ export function createRecorder(deps: RecorderDeps): Recorder {
 
   // Global browser error, console.error & gameplay event listeners
   ensureConsoleErrorHook()
-  consoleErrorListeners.add((message, isWebGpu) => {
+  consoleErrorListeners.add((message, isWebGpu, stack) => {
     if (!enabled) return
-    pushEvent('console_error', { message: message.slice(0, 300), webgpu: isWebGpu })
+    const firstLine = message.split('\n', 1)[0] || message
+    pushEvent('console_error', { message: message.slice(0, 300), webgpu: isWebGpu, ...(stack ? { stack: stack.slice(0, 360) } : {}) })
     pushAnomaly(
       'console_error',
       isWebGpu ? 'critical' : 'high',
-      `${isWebGpu ? 'WebGPU console error' : 'Console error'}: ${message.slice(0, 140)}`,
-      { message: message.slice(0, 500), webgpu: isWebGpu },
+      `${isWebGpu ? 'WebGPU console error' : 'Console error'}: ${firstLine.slice(0, 140)}`,
+      { message: message.slice(0, 500), webgpu: isWebGpu, ...(stack ? { stack: stack.slice(0, 2400) } : {}) },
       playerCell(),
-      `console_error:${message.replace(/\d+/g, '#').slice(0, 80)}`,
+      `console_error:${firstLine.replace(/\d+/g, '#').slice(0, 80)}`,
       3000,
     )
   })
@@ -1416,27 +1462,97 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       )
     }
 
-    // 1. GPU faults
+    // 1. GPU faults (rate-limited event emission so a per-frame GPU error never floods the 300-event ring, #392)
     const gFaults = deps.gpuFaults()
     if (gFaults.length > seenGpuFaults) {
       for (let i = seenGpuFaults; i < gFaults.length; i++) {
         const msg = gFaults[i]
-        pushEvent('gpu_fault', { message: msg })
-        pushAnomaly('gpu_fault', 'critical', `WebGPU fault: ${msg.slice(0, 140)}`, { message: msg }, center, `gpu_fault:${msg.slice(0, 60)}`, 2000)
+        const normKey = msg.replace(/\s*\(x\d+\)$/, '').slice(0, 60)
+        if (pushAnomaly('gpu_fault', 'critical', `WebGPU fault: ${msg.slice(0, 140)}`, { message: msg }, center, `gpu_fault:${normKey}`, 2000)) {
+          pushEvent('gpu_fault', { message: msg })
+        }
       }
       seenGpuFaults = gFaults.length
     }
 
-    // 2. Worker crashes / restarts
+    // 2. Worker crashes / restarts (movers, sector makers, shadow movers, streetface smoothers, #392)
     if (mend.movers > seenMoversLost) {
       seenMoversLost = mend.movers
-      pushEvent('worker_lost', { which: 'mover', count: mend.movers })
-      pushAnomaly('worker_lost', 'high', `Mover physics worker crashed (${mend.movers})`, { which: 'mover', count: mend.movers }, center, 'worker_lost:mover', 2000)
+      const mf = mend.moverFailure
+      const detail: Record<string, unknown> = {
+        which: 'mover',
+        count: mend.movers,
+        ...(mf ? { cause: mf.cause, message: mf.message, ...(mf.stack ? { stack: mf.stack } : {}) } : {}),
+      }
+      pushEvent('worker_lost', { which: 'mover', count: mend.movers, ...(mf ? { cause: mf.cause, message: mf.message.slice(0, 180) } : {}) })
+      pushAnomaly(
+        'worker_lost',
+        'high',
+        `Mover physics worker crashed (${mend.movers}${mf?.message ? `: ${mf.message.slice(0, 100)}` : ''})`,
+        detail,
+        center,
+        'worker_lost:mover',
+        2000,
+      )
     }
     if (mend.makers > seenMakersLost) {
       seenMakersLost = mend.makers
-      pushEvent('worker_lost', { which: 'maker', count: mend.makers })
-      pushAnomaly('worker_lost', 'high', `Sector maker worker crashed (${mend.makers})`, { which: 'maker', count: mend.makers }, center, 'worker_lost:maker', 2000)
+      const f = mend.makerFailure
+      const col = f && f.level !== undefined && f.sx !== undefined && f.sz !== undefined ? ` L${f.level} (${f.sx},${f.sz})` : ''
+      const detail: Record<string, unknown> = {
+        which: 'maker',
+        count: mend.makers,
+        ...(f ? {
+          cause: f.cause,
+          message: f.message,
+          ...(f.stack ? { stack: f.stack } : {}),
+          ...(f.level !== undefined ? { level: f.level } : {}),
+          ...(f.sx !== undefined ? { sx: f.sx } : {}),
+          ...(f.sz !== undefined ? { sz: f.sz } : {}),
+        } : {}),
+      }
+      pushEvent('worker_lost', {
+        which: 'maker',
+        count: mend.makers,
+        ...(f ? { cause: f.cause, message: f.message.slice(0, 180), ...(f.level !== undefined ? { level: f.level, sx: f.sx, sz: f.sz } : {}) } : {}),
+      })
+      pushAnomaly(
+        'worker_lost',
+        'high',
+        `Sector maker worker crashed (${mend.makers}${f ? ` · ${f.cause}${col}: ${f.message.slice(0, 90)}` : ''})`,
+        detail,
+        center,
+        'worker_lost:maker',
+        2000,
+      )
+    }
+    if ((mend.shadows ?? 0) > seenShadowsLost) {
+      seenShadowsLost = mend.shadows!
+      const reason = mend.shadowReason?.slice(0, 300)
+      pushEvent('worker_lost', { which: 'shadow', count: seenShadowsLost, ...(reason ? { reason } : {}) })
+      pushAnomaly(
+        'worker_lost',
+        'high',
+        `Shadow mover worker lost (${seenShadowsLost}${reason ? `: ${reason.slice(0, 100)}` : ''})`,
+        { which: 'shadow', count: seenShadowsLost, ...(reason ? { reason } : {}) },
+        center,
+        'worker_lost:shadow',
+        2000,
+      )
+    }
+    if ((mend.smoothers ?? 0) > seenSmoothersLost) {
+      seenSmoothersLost = mend.smoothers!
+      const reason = mend.smootherReason?.slice(0, 300)
+      pushEvent('worker_lost', { which: 'smoother', count: seenSmoothersLost, ...(reason ? { reason } : {}) })
+      pushAnomaly(
+        'worker_lost',
+        'high',
+        `Streetfaces smoother worker lost (${seenSmoothersLost}${reason ? `: ${reason.slice(0, 100)}` : ''})`,
+        { which: 'smoother', count: seenSmoothersLost, ...(reason ? { reason } : {}) },
+        center,
+        'worker_lost:smoother',
+        2000,
+      )
     }
 
     // 3. GPU tree pool exhaustion
@@ -1451,7 +1567,16 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     if (tFails > seenTileFails) {
       const delta = tFails - seenTileFails
       seenTileFails = tFails
-      pushAnomaly('tile_load_failure', 'medium', `Tile load failed (${tFails} total)`, { failed: tFails, delta }, center, 'tile_load_failure', 8000)
+      const lastError = deps.tileLastError?.() || undefined
+      pushAnomaly(
+        'tile_load_failure',
+        'medium',
+        `Tile load failed (${tFails} total${lastError ? `: ${lastError.slice(0, 100)}` : ''})`,
+        { failed: tFails, delta, ...(lastError ? { lastError } : {}) },
+        center,
+        'tile_load_failure',
+        8000,
+      )
     }
 
     // 5. NaN / non-finite state check
@@ -2359,6 +2484,55 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       pushEvent(kind, data)
     },
 
+    error(err, source = 'runtime') {
+      if (!enabled) return
+      const msg = err instanceof Error ? (err.message || err.name) : String(err ?? 'error')
+      const stack = err instanceof Error && err.stack ? err.stack.slice(0, 2400) : ''
+      const src = String(source || 'runtime').slice(0, 120)
+      const pushed = pushAnomaly(
+        'runtime_error',
+        'critical',
+        `${src === 'frame' ? 'Frame error' : 'Runtime error'}: ${msg.slice(0, 140)}`,
+        {
+          message: msg.slice(0, 500),
+          source: src,
+          ...(stack ? { stack } : {}),
+        },
+        playerCell(),
+        `runtime_error:${src}:${msg.slice(0, 80)}`,
+        5000,
+      )
+      if (pushed) {
+        pushEvent('error', {
+          message: msg.slice(0, 300),
+          source: src,
+          ...(stack ? { stack: stack.slice(0, 360) } : {}),
+        })
+      }
+    },
+
+    deviceLost(info) {
+      const reason = String(info?.reason || 'unknown').slice(0, 80)
+      const message = String(info?.message || '').slice(0, 300)
+      deviceLostInfo = { reason, ...(message ? { message } : {}) }
+      if (!enabled) {
+        writeBreadcrumb(false)
+        return
+      }
+      pushEvent('device_lost', { reason, ...(message ? { message } : {}) })
+      pushAnomaly(
+        'gpu_fault',
+        'critical',
+        `WebGPU device lost (${reason})${message ? `: ${message.slice(0, 100)}` : ''}`,
+        { deviceLost: true, reason, message },
+        playerCell(),
+        `gpu_fault:device_lost:${reason}`,
+        0,
+      )
+      writeBreadcrumb(false)
+      if (deps.endpointBase !== null) void self.flush('device_lost', true)
+    },
+
     noteTeleport,
 
     edit(e) {
@@ -2682,6 +2856,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       const wasmMb = crumb.memory ? Math.round(crumb.memory.totalWasm / 1048576) : null
       const lastEv = crumb.events?.length ? crumb.events[crumb.events.length - 1]?.kind : null
       const bits: string[] = []
+      if (crumb.lost) bits.push(`device lost: ${crumb.lost.reason}`)
       if (crumb.street) bits.push(crumb.street)
       if (crumb.ui?.settings) bits.push('settings open')
       if (gpuMb !== null && gpuMb > 0) bits.push(`GPU ${gpuMb} MB`)
@@ -2700,6 +2875,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         detail: {
           previousSessionId: crumb.sessionId,
           ageMs,
+          ...(crumb.lost ? { lost: crumb.lost } : {}),
           breadcrumb: crumb,
         },
       }

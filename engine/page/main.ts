@@ -54,7 +54,7 @@ import { tracks } from './tracks.ts'
 import { rollsOnCarWheels, wheels, type WheelVehicle } from './wheels.ts'
 import { restedRows, rowsOf, thing } from './fine.ts'
 import { lent, sharedLent } from './lent.ts'
-import { useFineCore } from './fine-core.ts'
+import { fineCoreStatus, useFineCore } from './fine-core.ts'
 import { presence, seedOf } from './presence.ts'
 import type { Shock } from './residents.ts'
 import type { Answer, Ask, Combat } from './mover.ts'
@@ -226,7 +226,7 @@ async function main() {
   // the visitor is told, with a key that opens the realm again, rather than a picture that silently stands still.
   gpu.onLost((info) => {
     lost = true
-    telemetry?.event('device_lost', { reason: info.reason, message: info.message.slice(0, 200) })
+    telemetry?.deviceLost(info)
     report.notes.push(`device lost: ${info.reason}`)
     if (info.reason === 'destroyed') return
     const name = LOCAL?.name ?? 'The world'
@@ -1944,6 +1944,7 @@ async function main() {
     presentWaitMs += (presentMs - presentWaitMs) * 0.05
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
+      telemetry?.error(err, 'frame')
       // A note for each new error, ten at most (#330): a fault that throws every frame would add sixty a second, for good.
       if (msg !== lastFrameError && frameErrorNotes < 10) { frameErrorNotes++; report.notes.push(`frame error: ${msg}`) }
       lastFrameError = msg
@@ -1997,6 +1998,7 @@ async function main() {
   let moverPatience = 10_000
   /** How many times the world was put back (`reset`): an answer about the world before the last is not this world's. */
   let moverAge = 0
+  let lastMoverFailure: { cause: string; message: string; stack?: string } | null = null
   const hireMover = () => {
     const w = share(new Worker(new URL(`./mover.ts${BAY}`, import.meta.url), { type: 'module' }))
     w.postMessage({ budget: MOVER_BUDGET })
@@ -2004,10 +2006,10 @@ async function main() {
       if (e.data && 'wasmOnly' in e.data) { moverWasmBytes = e.data.wasmOnly; return }
       heed.message?.(e as MessageEvent<Answer>)
     }
-    w.onerror = (e) => { e.preventDefault(); heed.error?.(e); loseMover(w) }
+    w.onerror = (e) => { e.preventDefault(); heed.error?.(e); loseMover(w, { cause: 'error', message: (e.message || 'mover error').slice(0, 400) }) }
     return w
   }
-  const loseMover = (w: Worker | null) => { if (!w || w !== moverWorker) return; moverWasmBytes = 0; w.terminate(); moverWorker = hireMover(); moverLost() }
+  const loseMover = (w: Worker | null, failure?: { cause: string; message: string; stack?: string }) => { if (!w || w !== moverWorker) return; if (failure) lastMoverFailure = failure; moverWasmBytes = 0; w.terminate(); moverWorker = hireMover(); moverLost() }
   if (!far) moverWorker = hireMover()
   const mover: { postMessage(ask: Ask): void; onmessage: ((e: MessageEvent<Answer>) => void) | null; onerror: ((e: ErrorEvent) => void) | null } = far ? (far as never) : {
     postMessage: (ask: Ask) => moverWorker!.postMessage({ ...ask, age: moverAge }),
@@ -2145,7 +2147,7 @@ async function main() {
     if (answer.failed) {
       report.notes.push(`moving failed: ${answer.failed}`)
       const now = performance.now()
-      if (!far && now - moverFailedAt > 2000) { moverFailedAt = now; loseMover(moverWorker) }
+      if (!far && now - moverFailedAt > 2000) { moverFailedAt = now; loseMover(moverWorker, { cause: 'failed', message: String(answer.failed).slice(0, 400), ...(answer.stack ? { stack: String(answer.stack).slice(0, 2048) } : {}) }) }
       return
     }
     if (!far && answer.hanging !== undefined) moverHanging = answer.hanging
@@ -2291,7 +2293,11 @@ async function main() {
   type FaceAnswer = { key: number; faces?: Uint32Array<ArrayBuffer>; smooth?: Uint32Array<ArrayBuffer>; cells?: Uint16Array; size?: [number, number, number]; coarseKinds?: Uint16Array; coarseSize?: [number, number, number]; filled?: number; robotaxis?: RobotaxiModel[]; error?: string }
   type PendingSmooth = { resolve: (ans: FaceAnswer) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }
   const smoothPending = new Map<number, PendingSmooth>()
+  let smootherLosses = 0
+  let lastSmootherReason = ''
   const resetSmoother = (reason: string) => {
+    smootherLosses++
+    lastSmootherReason = reason
     smoother = null
     smootherLent.end()
     const err = new Error(reason)
@@ -2566,10 +2572,12 @@ async function main() {
     if (env !== envTold) { envTold = env; const msg = { env: { sea: 0, rain: Math.round(march.rain * 20) / 20 } } satisfies Ask; if (!far) mover.postMessage(msg); shadow?.postMessage(msg) }
     if (!far && timeRuns && (bodies > 0 || burning > 0 || running || hangOwed > 0) && !ticking) { ticking = true; tickSentAt = performance.now(); tickAt = frameAt; tickTook = owed; mover.postMessage({ tick: owed * tempo.rate * spellRate, ...(hangOwed > 0 ? { hang: Math.min(hangOwed, 0.1) } : {}) } satisfies Ask); owed = 0; hangOwed = 0 }
     if (!far && (silent(moverWorker) > moverPatience || (ticking && tickSentAt > 0 && performance.now() - tickSentAt > moverPatience))) {
-      if (ticking && silent(moverWorker) <= moverPatience) report.notes.push(`mover stalled on step (${Math.round(performance.now() - tickSentAt)} ms)`)
-      loseMover(moverWorker)
+      const stalled = ticking && silent(moverWorker) <= moverPatience
+      const ms = stalled ? Math.round(performance.now() - tickSentAt) : silent(moverWorker)
+      if (stalled) report.notes.push(`mover stalled on step (${ms} ms)`)
+      loseMover(moverWorker, { cause: stalled ? 'stalled' : 'silent', message: stalled ? `mover stalled on step (${ms} ms)` : `mover silent (${ms} ms)` })
     }
-    if (shadow && silent(shadow) > moverPatience) loseShadow(shadow)
+    if (shadow && silent(shadow) > moverPatience) loseShadow(shadow, `shadow silent (${silent(shadow)} ms)`)
     if (bodies === 0 && burning === 0 && !running) owed = 0
     if (!off.has('flames')) for (let i = 0; i < flames.length; i += 3) smoke.flame([flames[i], flames[i + 1], flames[i + 2]], dt)
     if (running) for (const at of water.landings) smoke.spray(at, dt)
@@ -2646,20 +2654,24 @@ async function main() {
       if (ans.failed) {
         report.notes.push(`shadow failed: ${ans.failed}`)
         const now = performance.now()
-        if (now - shadowFailedAt > 2000) { shadowFailedAt = now; loseShadow(w) }
+        if (now - shadowFailedAt > 2000) { shadowFailedAt = now; loseShadow(w, `failed: ${ans.failed}`) }
         else if (ans.words) me.heard(ans, read(ans.words))
         return
       }
       if (ans.words) { shadowLosses = 0; me.heard(ans, read(ans.words)) }
     }
-    w.onerror = (e) => { e.preventDefault(); report.notes.push(`shadow: ${e.message}`); loseShadow(w) }
+    w.onerror = (e) => { e.preventDefault(); report.notes.push(`shadow: ${e.message}`); loseShadow(w, `error: ${e.message || 'worker error'}`) }
     return w
   }
   // One lost after another, until one answers, is hired again later each time, 30 s apart at most (#330), and a core
   // from Studio that three in a row failed on is let go, as world.ts lets its makers' go: a shadow that fails every
   // time was a worker, its core and the Bay's tiles made anew every 2 s for as long as the page lived.
-  const loseShadow = (w: Worker | null) => {
+  let shadowLossesTotal = 0
+  let lastShadowReason = ''
+  const loseShadow = (w: Worker | null, reason = 'lost') => {
     if (!w || w !== shadow) return
+    shadowLossesTotal++
+    lastShadowReason = reason.slice(0, 300)
     const wasOn = me.on
     w.terminate()
     shadow = null
@@ -4158,7 +4170,7 @@ async function main() {
   Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({
     /** For the checks (#450): ends a worker without a word, as a tab out of memory would, to see the page carry on. */
     kill: (which: 'mover' | 'maker') => end(which === 'mover' ? moverWorker : (world as unknown as { workers: { worker: Worker }[] }).workers[0]?.worker),
-    get mended() { return { movers: moversLost, makers: world.stats.crashed, staleAnswers: stale.answers } },
+    get mended() { return { movers: moversLost, makers: world.stats.crashed, shadows: shadowLossesTotal, smoothers: smootherLosses, staleAnswers: stale.answers } },
     set patience(ms: number) { moverPatience = ms; world.patience = ms },
   }))
   if (LOCAL) {
@@ -4487,8 +4499,18 @@ async function main() {
     alive,
     street: () => streetLife,
     worldStats: () => world.stats,
-    mended: () => ({ movers: moversLost, makers: world.stats.crashed }),
+    mended: () => ({
+      movers: moversLost,
+      makers: world.stats.crashed,
+      shadows: shadowLossesTotal,
+      smoothers: smootherLosses,
+      makerFailure: world.stats.lastFailure,
+      moverFailure: lastMoverFailure,
+      ...(lastShadowReason ? { shadowReason: lastShadowReason } : {}),
+      ...(lastSmootherReason ? { smootherReason: lastSmootherReason } : {}),
+    }),
     tileFails: () => tally.failed,
+    tileLastError: () => tally.lastError,
     perf: () => ({ frameMs, gpuMs, cpuMs, workCpuMs, presentWaitMs, scale, bodies, loose: loose(), burning, resting, paused, mapOpen: !!mapSys?.opaque, firstStill: firstStill(), asleepUnsupported }),
     settings: () => ({ hour, rain: march.rain, fog: marine.strength, graphics: preset, hud: (globalThis as unknown as { engine?: { playHud?: { mode: string | null } } }).engine?.playHud?.mode ?? null }),
     clock: () => folkClock.now(),
@@ -4500,8 +4522,9 @@ async function main() {
     diagnostics: () => ({
       tiles: { ...tally },
       mover: { ticking, waitMs: ticking && tickSentAt > 0 ? Math.round(performance.now() - tickSentAt) : 0, bodies, waiting, wasmBytes: moverWasmBytes },
-      workers: { ...world.workerHealth(), crashed: world.stats.crashed, lacking: world.stats.lacking },
+      workers: { ...world.workerHealth(), crashed: world.stats.crashed, lacking: world.stats.lacking, lastFailure: world.stats.lastFailure },
       gpu: gpu.ledger.snapshot(),
+      fineCore: fineCoreStatus(),
       spent: Object.fromEntries(Object.entries(spent).map(([k, v]) => [k, Math.round(v * 10) / 10])),
       notes: report.notes.slice(-20),
     }),
