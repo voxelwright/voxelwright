@@ -790,7 +790,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
 
   // ── Tiles ──
   const size = listing.size, bands = listing.bands, lods = listing.lods
-  interface Held { band: number; buffer: GPUBuffer; bytes: number; sections: { s: Section; slot: number; mid: number[] }[]; used: number }
+  interface Held { band: number; buffer: GPUBuffer; bytes: number; sections: { s: Section; slot: number; mid: number[] }[]; used: number; usedAt: number }
   /** Lets a band's buffers go: destroys its face buffer and recycles its sections' uniform slots. */
   const drop = (h: Held) => { h.buffer.destroy(); for (const s of h.sections) blockFree.push(s.slot) }
   // A tile's slots: its bands, then (last) the landing's cut of it.
@@ -964,7 +964,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
             for (let a = 0; a < 3; a++) { t.lo[a] = Math.min(t.lo[a], s.lo[a]); t.hi[a] = Math.max(t.hi[a], s.hi[a]) }
             return { s, slot, mid: [0, 1, 2].map((a) => (s.lo[a] + s.hi[a]) / 2) }
           })
-          t.held[band] = { band, buffer, bytes: faces.byteLength, sections, used: frame }
+          t.held[band] = { band, buffer, bytes: faces.byteLength, sections, used: frame, usedAt: performance.now() }
           stats.fetched++
           t.fails[band] = 0
           if (failedGround.has(t.key) && t.fails.every((f) => f === 0)) failedGround.delete(t.key)
@@ -1251,7 +1251,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
         }
         if (h && h !== 'coming') {
           held += h.bytes / 20; heldBytes += h.bytes
-          if (needBuf[k]) { h.used = frame; bandHeld = true }
+          if (needBuf[k]) { h.used = frame; h.usedAt = nowPerf; bandHeld = true }
         }
       }
       t.full = all
@@ -1332,10 +1332,20 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     // after visiting North Beach, where unseen North Beach tiles sit just under BUDGET and would otherwise starve the
     // visible foreground wedge tiles indefinitely, #431). Only run when a fetch slot is actually open (`stats.coming < 6`)
     // so saturated concurrency never wipes out unseen tiles at 60 FPS before any new fetch can be admitted (#544).
+    const evictHeld = (t: Tile, h: Held, k: number) => {
+      drop(h)
+      t.held[k] = null
+      t.evictedUntil[k] = nowPerf + evictCooldownMs
+      held -= h.bytes / 20
+      heldBytes -= h.bytes
+      t.anyHeld = t.held.some((x) => x && x !== 'coming')
+      const bx = t.x - mapX, bz = t.z - mapZ
+      if (bx >= 0 && bx < 64 && bz >= 0 && bz < 64) { const bit = bz * 64 + bx; cover[bit >> 5] &= ~(1 << (bit & 31)) }
+    }
     const needsVisibleFinerReclaim = minMissingFiner < Infinity && want.some((w) => w.seen > 0 && w.band > 0 && held + comingFaces + farBandReserve(w.band, w.bytes) > BUDGET)
     if (stats.coming < 6 && needsVisibleFinerReclaim) {
       const evictable: { t: Tile; h: Held; k: number; tier: 0 | 1 | 2; band: number; dist: number; used: number; faces: number }[] = []
-      const phoneBaseStaleFrames = 600
+      const phoneBaseStaleMs = 8_000
       const phoneBaseFarCells = 25_000
       for (let ti = 0; ti < tiles.length; ti++) {
         const t = tiles[ti]
@@ -1344,26 +1354,14 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
           if (!h || h === 'coming') continue
           // On phones, never evict a recently-seen nearby band-0 tile just to admit a transient finer band:
           // turning slightly would re-fetch dozens of band-0 tiles across 4-7 MB packs in a thrash loop (#544).
-          if (TIER === 'phone' && k === 0 && h.used >= frame - phoneBaseStaleFrames && t.lastD <= phoneBaseFarCells) continue
+          if (TIER === 'phone' && k === 0 && nowPerf - h.usedAt < phoneBaseStaleMs && t.lastD <= phoneBaseFarCells) continue
           const tier: 0 | 1 | 2 | null = h.used < frame - 120 ? 0 : t.lastSeen <= 0 ? (k > 0 ? 1 : 2) : null
           if (tier === null) continue
           evictable.push({ t, h, k, tier, band: k, dist: t.lastD, used: h.used, faces: h.bytes / 20 })
         }
       }
       const reclaim = planVisibleFinerReclaim(want, evictable, held, comingFaces, stats.coming, BUDGET)
-      for (const e of reclaim) {
-        drop(e.h)
-        e.t.held[e.k] = null
-        e.t.evictedUntil[e.k] = nowPerf + evictCooldownMs
-        held -= e.faces
-        heldBytes -= e.h.bytes
-        if (e.t.lastSeen > 0) {
-          e.t.anyHeld = e.t.held.some((x) => x && x !== 'coming')
-        } else {
-          const bx = e.t.x - mapX, bz = e.t.z - mapZ
-          if (bx >= 0 && bx < 64 && bz >= 0 && bz < 64) { const bit = bz * 64 + bx; cover[bit >> 5] &= ~(1 << (bit & 31)) }
-        }
-      }
+      for (const e of reclaim) evictHeld(e.t, e.h, e.k)
     }
     const plan = planFarFetches(want, held, comingFaces, stats.coming, BUDGET, seenMissingBase, seenComing, minMissingFiner, 6, unseenBudget)
     for (const w of plan.admit) void load(w.t, w.band < 0 ? C : w.band)
@@ -1374,47 +1372,46 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     // Over the budget: drop stale bands first, then finest out-of-view / furthest bands, then furthest out-of-view band 0
     // so phone/tablet stay within tier VRAM and CPU unpack buffers never spike (#83, #255).
     if (held > BUDGET) {
-      const staleBaseFrames = TIER === 'phone' ? 600 : 120
-      const loose = tiles.flatMap((t) => t.held.map((h, k) => ({ t, h, k }))).filter((e) => e.k < C && e.h && e.h !== 'coming' && e.h.used < frame - (e.k === 0 ? staleBaseFrames : 120)) as { t: Tile; h: Held; k: number }[]
-      loose.sort((a, b) => b.k - a.k || a.h.used - b.h.used)
-      for (const e of loose) { if (held <= BUDGET * 0.9) break; drop(e.h); e.t.held[e.k] = null; e.t.evictedUntil[e.k] = nowPerf + evictCooldownMs; held -= e.h.bytes / 20; heldBytes -= e.h.bytes }
+      const loose = tiles.flatMap((t) => t.held.map((h, k) => ({ t, h, k }))).filter((e) => e.k < C && e.h && e.h !== 'coming' && (e.k === 0 && TIER === 'phone' ? nowPerf - e.h.usedAt >= 6_000 : e.h.used < frame - 120)) as { t: Tile; h: Held; k: number }[]
+      loose.sort((a, b) => b.k - a.k || a.h.usedAt - b.h.usedAt)
+      for (const e of loose) { if (held <= BUDGET * 0.9) break; evictHeld(e.t, e.h, e.k) }
       if (held > BUDGET * 1.05) {
         const finer = tiles.flatMap((t) => {
           const d = t.lastD, vis = t.lastSeen > 0 ? 1 : 0
           return t.held.map((h, k) => ({ t, h, k, d, vis }))
         }).filter((e) => e.k > 0 && e.k < C && e.h && e.h !== 'coming') as { t: Tile; h: Held; k: number; d: number; vis: number }[]
         finer.sort((a, b) => a.vis - b.vis || b.k - a.k || b.d - a.d)
-        for (const e of finer) { if (held <= BUDGET * 0.95) break; drop(e.h); e.t.held[e.k] = null; e.t.evictedUntil[e.k] = nowPerf + evictCooldownMs; if (TIER === 'phone' && e.vis) e.t.retry[e.k] = Math.max(e.t.retry[e.k], nowPerf + 4_000); held -= e.h.bytes / 20; heldBytes -= e.h.bytes }
+        for (const e of finer) { if (held <= BUDGET * 0.95) break; evictHeld(e.t, e.h, e.k); if (TIER === 'phone' && e.vis) e.t.retry[e.k] = Math.max(e.t.retry[e.k], nowPerf + 4_000) }
       }
       if (held > BUDGET * 1.15) {
         const coarse = tiles.flatMap((t) => {
           const d = t.lastD, vis = t.lastSeen > 0 ? 1 : 0
           return t.held.map((h, k) => ({ t, h, k, d, vis }))
         }).filter((e) => e.k === 0 && e.vis === 0 && e.h && e.h !== 'coming') as { t: Tile; h: Held; k: number; d: number; vis: number }[]
-        coarse.sort((a, b) => b.d - a.d || a.h.used - b.h.used)
-        for (const e of coarse) { if (held <= BUDGET) break; drop(e.h); e.t.held[e.k] = null; e.t.evictedUntil[e.k] = nowPerf + evictCooldownMs; held -= e.h.bytes / 20; heldBytes -= e.h.bytes }
+        coarse.sort((a, b) => b.d - a.d || a.h.usedAt - b.h.usedAt)
+        for (const e of coarse) { if (held <= BUDGET) break; evictHeld(e.t, e.h, e.k) }
       }
-    } else if (TIER === 'phone' && held > unseenBudget) {
-      // On phones, proactively drop long-unseen finer bands (behind the camera >= 300 frames, ~5-10 s) down to
-      // `unseenBudget` (72% of BUDGET) so settled GPU face buffers return cleanly and visible finer bands keep headroom (#544).
-      const staleFiner: { t: Tile; h: Held; k: number; d: number }[] = []
+    }
+    if (TIER === 'phone' && held > unseenBudget) {
+      // On phones, proactively drop long-unseen out-of-view bands (finer >= 4 s, band-0 >= 6 s behind the camera)
+      // down to `unseenBudget` (72% of BUDGET) so settled GPU face buffers return cleanly without thrashing
+      // nearby tiles during turns (#544).
+      const staleUnseen: { t: Tile; h: Held; k: number; d: number }[] = []
       for (let ti = 0; ti < tiles.length; ti++) {
         const t = tiles[ti]
         if (t.lastSeen > 0) continue
-        for (let k = 1; k < C; k++) {
+        for (let k = 0; k < C; k++) {
           const h = t.held[k]
-          if (h && h !== 'coming' && h.used < frame - 300) staleFiner.push({ t, h, k, d: t.lastD })
+          if (!h || h === 'coming') continue
+          const staleMs = k > 0 ? 4_000 : 6_000
+          if (nowPerf - h.usedAt >= staleMs) staleUnseen.push({ t, h, k, d: t.lastD })
         }
       }
-      if (staleFiner.length) {
-        staleFiner.sort((a, b) => a.h.used - b.h.used || b.k - a.k || b.d - a.d)
-        for (const e of staleFiner) {
+      if (staleUnseen.length) {
+        staleUnseen.sort((a, b) => b.k - a.k || b.d - a.d || a.h.usedAt - b.h.usedAt)
+        for (const e of staleUnseen) {
           if (held <= unseenBudget) break
-          drop(e.h)
-          e.t.held[e.k] = null
-          e.t.evictedUntil[e.k] = nowPerf + evictCooldownMs
-          held -= e.h.bytes / 20
-          heldBytes -= e.h.bytes
+          evictHeld(e.t, e.h, e.k)
         }
       }
     }
