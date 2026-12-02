@@ -206,3 +206,26 @@ test('a worktree a process is working in is kept', async (t) => {
   assert.ok(!existsSync(busy))
   assert.ok(!f.listed().includes(`worktree ${busy}\n`))
 })
+
+test('a locked detached worktree is kept (#377)', (t) => {
+  const f = fixture(t)
+  const detached = join(f.trees, 'locked-detached')
+  f.git(join(f.root, 'repo'), 'worktree', 'add', '-q', '--detach', detached, 'origin/main')
+  f.git(join(f.root, 'repo'), 'worktree', 'lock', '--reason', 'pinned', detached)
+  backdate(detached, 4 * DAY)
+
+  const dry = f.run(['--dry-run'])
+  assert.match(dry, /^keep locked-detached: locked$/m)
+  const real = f.run()
+  assert.match(real, /^keep locked-detached: locked$/m)
+  assert.ok(existsSync(detached))
+  assert.ok(f.listed().includes(`worktree ${detached}\n`))
+})
+
+test('disk check works with the host df on Linux and macOS (#377)', (t) => {
+  const f = fixture(t)
+  // Remove the df stub so hygiene.sh exercises the real host df against a real path.
+  rmSync(join(f.root, 'bin', 'df'))
+  const out = f.run(['--dry-run'])
+  assert.match(out, /disk (ok|alarm): \d+ GiB free \(\d+%\) on \//)
+})
