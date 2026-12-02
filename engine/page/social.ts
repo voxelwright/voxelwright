@@ -896,6 +896,7 @@ export function createSocial(opts: SocialOptions): SocialController {
   let pollTimer: ReturnType<typeof setInterval> | null = null
   let pollInFlight: Promise<CityStatus | null> | null = null
   let seedCounter = 0
+  let actSeq = 0
 
   // ── Mount minimal auto-hiding DOM overlay ──
   const root: HTMLElement | null = opts.mount ?? opts.hud?.panel('social') ?? null
@@ -1428,8 +1429,9 @@ export function createSocial(opts: SocialOptions): SocialController {
       pollInFlight = (async () => {
         try {
           const res = await opts.world!.fetch(`${opts.world!.base}/city`)
-          if (!res.ok) return null
+          if (destroyed || !res.ok) return null
           const json = await res.json() as Record<string, unknown>
+          if (destroyed) return null
           const next = applyCitySnapshot(json, clock())
           // Re-evaluate target witness flag & render status pill immediately.
           if (target) {
@@ -1456,6 +1458,7 @@ export function createSocial(opts: SocialOptions): SocialController {
       const district = c.district || opts.district?.() || 'downtown'
       const weather = opts.weather?.() ?? 'clear'
       const seed = ++seedCounter
+      const seq = ++actSeq
 
       // 1. Instant 0 ms local resolution (authoritative offline; instant preview online).
       const localRes = barks.interact({
@@ -1514,6 +1517,7 @@ export function createSocial(opts: SocialOptions): SocialController {
             ...(district ? { district } : {}),
           }),
         })
+        if (destroyed || seq !== actSeq) return null
         if (!res.ok) return localOutcome
         const data = await res.json() as {
           actorId?: string
@@ -1525,6 +1529,7 @@ export function createSocial(opts: SocialOptions): SocialController {
           intercepted?: boolean
           escalateToMind?: boolean
         }
+        if (destroyed || seq !== actSeq) return null
         const authBark: LocalBark = data.bark ?? localRes.bark
         const authResult: SocialResult = {
           actorId: data.actorId ?? c.id,
@@ -1560,7 +1565,7 @@ export function createSocial(opts: SocialOptions): SocialController {
         }
         return authResult
       } catch {
-        return localOutcome
+        return destroyed || seq !== actSeq ? null : localOutcome
       }
     },
 

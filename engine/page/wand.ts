@@ -372,7 +372,12 @@ export async function wand(device: GPUDevice, format: GPUTextureFormat, march: M
       // Too far off to say which cell: the place alone.
       else met = { cell: view.eye.map((e, a) => Math.floor(e + view.forward[a] * (hit.t + 0.5))) as unknown as Cell, normal: [0, 1, 0], at: view.eye.map((e, a) => e + view.forward[a] * hit.t) as unknown as Cell, t: hit.t }
       choose()
-    } finally { looking = false }
+    } catch {
+      met = null
+    } finally {
+      looking = false
+      for (const done of waiting.splice(0)) done()
+    }
   }
   /** The area's box where the look meets the ground: on top of what is there, or at the foot of a wall. */
   const areaBox = (): Box | null => {
@@ -441,7 +446,7 @@ export async function wand(device: GPUDevice, format: GPUTextureFormat, march: M
       lastFrame = now
       if (!held) return
       gatherOn()
-      if (!looking && !going) void look(view).then(() => { for (const done of waiting.splice(0)) done() })
+      if (!looking && !going) void look(view)
       panel.tell()
     },
     async aim(view) {

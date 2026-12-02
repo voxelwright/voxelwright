@@ -2,7 +2,7 @@
 // WebGPU. Run by itself a script starts its own; under `node test/all.mjs` they all share the
 // one server and the one browser that it started (ENGINE_KIT says where).
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 
@@ -79,9 +79,76 @@ export const CHROME = {
 // The static realm runs on Metal on the Mac and on the Ally's AMD GPU through headless Vulkan.
 export const REALM_CHROME = CHROME
 
+/**
+ * Maximum UTF-8 byte length for Chrome's `TMPDIR` before we substitute a short private folder.
+ * Chromium places `com.google.Chrome.XXXXXX/SingletonSocket` (42 bytes) inside `TMPDIR`; POSIX
+ * `sockaddr_un.sun_path` caps at 104 bytes on macOS and 108 on Linux, so leaving a 44-byte margin
+ * avoids `Socket path too long` SIGABRT crashes when an agent harness sets a deep `TMPDIR` (#431).
+ */
+export const MAX_CHROME_TMPDIR_BYTES = 60
+
+/**
+ * Prepares a child-process `env` for launching Chrome when `TMPDIR` is too long for `SingletonSocket`.
+ * Leaves `process.env.TMPDIR` untouched; prefers `~/.cache/vw-chrome-XXXXXX` when it fits within the
+ * byte budget (keeping off `/tmp` tmpfs quotas on SteamOS/ROG Ally), falling back to `/tmp`.
+ */
+export function chromeLaunchEnv(baseEnv = process.env) {
+  const currentTmp = baseEnv?.TMPDIR || tmpdir()
+  if (process.platform === 'win32' || Buffer.byteLength(currentTmp, 'utf8') <= MAX_CHROME_TMPDIR_BYTES) {
+    return { dir: null, env: baseEnv, cleanup: () => {} }
+  }
+  const suffixLen = '/vw-chrome-XXXXXX'.length
+  const cacheDir = join(homedir(), '.cache')
+  let dir = null
+  if (Buffer.byteLength(cacheDir, 'utf8') + suffixLen <= MAX_CHROME_TMPDIR_BYTES) {
+    try {
+      mkdirSync(cacheDir, { recursive: true })
+      dir = mkdtempSync(join(cacheDir, 'vw-chrome-'))
+    } catch { /* fall back to /tmp */ }
+  }
+  if (!dir) dir = mkdtempSync('/tmp/vw-chrome-')
+  let cleaned = false
+  const cleanup = () => {
+    if (cleaned) return
+    cleaned = true
+    process.off('exit', cleanup)
+    try { rmSync(dir, { recursive: true, force: true }) } catch { /* best-effort cleanup */ }
+  }
+  process.once('exit', cleanup)
+  return { dir, env: { ...baseEnv, TMPDIR: dir }, cleanup }
+}
+
+/** Launches Chromium with a short private `TMPDIR` when the caller's `TMPDIR` would overflow `SingletonSocket` (#431). */
+export async function launchChrome(options = CHROME) {
+  const { chromium } = await loadPlaywright()
+  const { dir, env, cleanup } = chromeLaunchEnv(options?.env ?? process.env)
+  try {
+    const browser = await chromium.launch(dir ? { ...options, env } : options)
+    if (dir) browser.once('disconnected', cleanup)
+    return browser
+  } catch (err) {
+    cleanup()
+    throw err
+  }
+}
+
+/** Launches a Playwright Chromium server with a short private `TMPDIR` when needed (#431). */
+export async function launchChromeServer(options = CHROME) {
+  const { chromium } = await loadPlaywright()
+  const { dir, env, cleanup } = chromeLaunchEnv(options?.env ?? process.env)
+  try {
+    const server = await chromium.launchServer(dir ? { ...options, env } : options)
+    if (dir) server.once('close', cleanup)
+    return server
+  } catch (err) {
+    cleanup()
+    throw err
+  }
+}
+
 /** The browsers a check may draw with, by name. Take a turn first (`turn`, `quiet`). */
 export const browsers = {
-  chrome: async () => (await loadPlaywright()).chromium.launch(CHROME),
+  chrome: () => launchChrome(CHROME),
   webkit: async () => (await loadPlaywright()).webkit.launch({ headless: CHROME.headless }),
 }
 
@@ -570,9 +637,8 @@ export async function timed({ check, measure, passes, say, first, firstAlone = f
 /** A browser to draw with: the one a run of all the checks shares, or one of its own. Either way after a turn. */
 export async function chrome(opts) {
   await turn(opts)
-  const { chromium } = await loadPlaywright()
   const shared = process.env.ENGINE_KIT ? JSON.parse(process.env.ENGINE_KIT) : null
-  return shared ? chromium.connect(shared.ws) : chromium.launch(CHROME)
+  return shared ? (await loadPlaywright()).chromium.connect(shared.ws) : launchChrome(CHROME)
 }
 
 /** Starts the page server on a port of its own; reports it is sent are thrown away unless a file is named. */

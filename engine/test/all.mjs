@@ -10,7 +10,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { arg, CHROME, has, hasEveryTurn, here, killProcessTree, loadPlaywright, parseOnly, serve, turn } from './kit.mjs'
+import { arg, CHROME, has, hasEveryTurn, here, killProcessTree, launchChromeServer, parseOnly, serve, turn } from './kit.mjs'
 import { pick } from './changed.mjs'
 
 const VALUE_FLAGS = new Set(['--only', '--base', '--jobs', '--cpu-jobs', '--timeout'])
@@ -232,6 +232,8 @@ let checks = [
   ['reset-weapons-regressions', 'node', ['test/reset-weapons-regressions.mjs'], true],
   ['bay-wasm-camera', 'node', ['test/bay-wasm-camera.mjs'], false, here, { noCore: true }],
   ['joints-fine-sectors', 'node', ['test/joints-fine-sectors.mjs'], false, here, { noCore: true }],
+  ['wand-look', 'node', ['test/wand-look.mjs'], false, here, { noCore: true }],
+  ['regrow-and-warm', 'node', ['test/regrow-and-warm.mjs'], false, here],
 ]
 const only = parseOnly(checks.map((c) => c[0]), has('only'), arg('only', null))
 if (only) checks = checks.filter((c) => only.includes(c[0]))
@@ -263,9 +265,8 @@ if (needsCore) {
 }
 let server = null, browser = null
 if (drawing.length) {
-  const { chromium } = await loadPlaywright()
   server = await serve()
-  browser = await chromium.launchServer(CHROME)
+  browser = await launchChromeServer(CHROME)
 }
 const env = browser ? { ...process.env, ENGINE_KIT: JSON.stringify({ url: server.url, ws: browser.wsEndpoint() }) } : process.env
 
