@@ -620,6 +620,19 @@ def paths(sq, network, stats):
     banked = some(bank) & ((sq.cls & 7) == 1) & getattr(sq, "paper", np.zeros((tw, tw), bool)) & ~np.asarray(flights)
     sq.cls[banked] = (sq.cls[banked] & 24) | 2
     stats["bankPavingPlanted"] = int(banked.sum())
+    # On the laid street, paving and planting meet along clean lines: each open sample takes what most of the 5 by 5
+    # around it is, twice, so no loose slab lies in the planting and no edge is notched sample by sample (#425).
+    street = halves(laid) & open_ground & np.isin(sq.cls & 7, (1, 2)) & away & ~np.asarray(flights)
+    for _ in range(2):
+        paved = np.pad(((sq.cls & 7) == 1) & street, 2).astype(np.int32)
+        sown = np.pad(((sq.cls & 7) == 2) & street, 2).astype(np.int32)
+        sums = lambda a: sum(a[dz : dz + tw, dx : dx + tw] for dz in range(5) for dx in range(5))
+        more, fewer = sums(paved), sums(sown)
+        lay_paving = street & ((sq.cls & 7) == 2) & (more > fewer) & ~banked
+        plant = street & ((sq.cls & 7) == 1) & (fewer > more)
+        sq.cls[lay_paving] = (sq.cls[lay_paving] & 24) | 1
+        sq.cls[plant] = (sq.cls[plant] & 24) | 2
+        stats["streetEdgesTidied"] = stats.get("streetEdgesTidied", 0) + int(lay_paving.sum() + plant.sum())
     # Steps where the profile itself climbs more than one in ten, and only where all the ground a tread reads was laid
     # from it, so a flight's edges run straight across and no tread tilts up into the bank beside it (#425).
     terraced = every(laid & (grade > 0.1)) & ((sq.cls & 7) == 1) & open_ground & away
