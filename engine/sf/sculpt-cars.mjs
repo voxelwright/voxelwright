@@ -1005,6 +1005,13 @@ export function clipInteriorToShell(interior, shell, deep = 2) {
 }
 
 /**
+ * How much lower and narrower the kept shelf cars stand than the bench made them (`squash`): the saloon is 1.44 m tall
+ * for its 4.69 m and came 1.50 m; the SUV is 1.68 m tall and 1.89 m wide (without its mirrors) for its 4.71 m and came
+ * 1.78 m and 1.93 m. (The saloon's width was right, once the slab the bench left under its mirrors was cut.)
+ */
+export const SHELF_SCALE = { saloon: [0.96, 1], suv: [0.945, 0.98] }
+
+/**
  * A look's cells brought to another height and width, its length kept: about `ground` (the row its wheels stand on,
  * which may lie below the look) and about `middle` (the plane its two sides mirror in), both in its own cells, by
  * `tall` and `wide` (under 1: lower, narrower). The look keeps its size, so nothing that says where it lies changes.
