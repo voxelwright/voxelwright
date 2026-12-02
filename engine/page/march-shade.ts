@@ -1487,9 +1487,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       var lamp = 0.0;
       let polished = (hit.kind & 128u) != 0u;
       let isWater = !glass && stuff == 5u && hit.n.y > 0.5 && (p.y <= g.sea + 0.5 || p.y >= g.sea + 45.0);
-      // Where p is in the world, for the wet street's and the sea's ripples and glints (WORLD, #407).
-      let wp = placed();
-      let wq = wp.lo + p;
+      // Where p is in the world (WORLD, #407) is worked out in each branch that needs it, not here: kept live across
+      // the reflection's shadeTrace below, it cost the wet street 11 % of its frame on the Mac (register pressure).
       if (glass) {
         let fine = hit.cell * i32(1u << hit.level);
         let lot = inBlock(fine);
@@ -1508,9 +1507,13 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           let place = vec2f((hit.cell * i32(1u << hit.level)).xz);
           mirror = g.weather.y * (0.45 + 0.5 * smoothstep(0.42, 0.6, noise2(place * 0.023)));
           own *= 1.0 - 0.35 * g.weather.y;
+          let wp = placed();
+          let wq = wp.lo + p;
           n = normalize(n + vec3f(worldNoise(wq.xz, wp.hi.xz, 230, vec2f(0.0)) - 0.5, 0.0, worldNoise(wq.zx, wp.hi.zx, 290, vec2f(0.0)) - 0.5) * 0.022);
         }
         if (isWater) {
+          let wp = placed();
+          let wq = wp.lo + p;
           let ripple = vec2f(worldNoise(wq.xz, wp.hi.xz, 110, vec2f(g.time * 0.5, g.time * 0.31)), worldNoise(wq.zx, wp.hi.zx, 130, -vec2f(g.time * 0.43, g.time * 0.27))) - 0.5
             + (vec2f(worldNoise(wq.xz, wp.hi.xz, 370, -vec2f(g.time * 0.9, 0.0)), worldNoise(wq.zx, wp.hi.zx, 410, vec2f(0.0, g.time * 0.8))) - 0.5) * 0.5;
           n = normalize(n + vec3f(ripple.x, 0.0, ripple.y) * 0.16 * clamp(600.0 / hit.t, 0.0, 1.0));
@@ -1548,6 +1551,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           let flat = reflect(rd, vec3f(0.0, 1.0, 0.0));
           let toward = dot(normalize(flat.xz + vec2f(0.0001, 0.0)), vec2f(g.skyHorizonSun.a, g.cloudTint.a));
           let rise = flat.y - g.sun.y;
+          let wp = placed();
+          let wq = wp.lo + p;
           let glint = 0.35 + 1.3 * worldNoise(wq.xz, wp.hi.xz, 50, vec2f(g.time * 1.1, g.time * 0.8)) * worldNoise(wq.zx, wp.hi.zx, 210, -vec2f(g.time * 0.7, g.time * 1.3));
           add += mix(vec3f(0.8, 0.86, 1.0) * 0.25, g.lightSun.rgb * 3.6, g.day) * pow(max(toward, 0.0), 300.0) * exp(-rise * rise * 5.0) * glint;
         }
