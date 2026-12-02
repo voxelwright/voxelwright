@@ -4,7 +4,7 @@
 //     plain (no circle, no focus, no seam). Cleared while aimed or drawn, likewise.
 //   - Flying fast through the strike: the cut is still made. A teleport is told by main.ts (`jumpEye`), not guessed
 //     from how far the eye went.
-//   - A hitch of 90 ms as the rings are due: the rings, the wind and the quake still come.
+//   - A hitch of 90 ms as the rings are due: the rings, the wind and the jolt still come.
 //   - A flick: pressed, carried and let go between two frames, it cuts, from where the eye is.
 //   - A trip on the 3D Map (entry.ts, driven with stubs for the page): the Cleave is over when the trip is asked for,
 //     and a strike while diving is called off by the next frame of the dive.
@@ -128,7 +128,7 @@ test('every jump of the eye in the way in and the way back clears the Cleave (#3
   }
 })
 
-test('a 90 ms hitch as the rings are due still sends them out, with the wind and the quake', async () => {
+test('a 90 ms hitch as the rings are due still sends them out, with the wind and the jolt', async () => {
   const c = await made()
   c.step(1 / 60, view())
   c.strike([0, 10, 0], left, right)
