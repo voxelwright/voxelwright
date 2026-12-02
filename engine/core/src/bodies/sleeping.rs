@@ -409,3 +409,107 @@ fn a_sleeper_whose_bay_tile_is_dropped_is_not_counted_unsupported() {
     assert_eq!(crate::bay::drop(0, 0, 20), 0);
     assert_eq!(bodies.asleep_unsupported(), 0, "evicting all packs for the tile does not flag the parked car");
 }
+
+/// What asking after sleepers costs (#370 review, flag 5): 1,200 steel crates asleep on the road, 600 of them on
+/// another's roof, and then 306 parked cars. Says how long a whole `asleep_unsupported` takes over each, and (once
+/// there is one) a bounded call of it. Run alone, in release:
+///   cargo test --release --lib what_asking_after_sleepers_costs -- --ignored --nocapture
+#[test]
+#[ignore = "cost measurement: run alone, in release"]
+fn what_asking_after_sleepers_costs() {
+    let rest = |bodies: &mut Bodies| {
+        for _ in 0..3000 {
+            if bodies.busy() == 0 {
+                break;
+            }
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+        }
+        assert_eq!(bodies.busy(), 0, "everything sleeps");
+    };
+    let whole = |bodies: &mut Bodies| {
+        let mut times: Vec<f64> = (0..21).map(|_| {
+            let start = std::time::Instant::now();
+            assert_eq!(bodies.asleep_unsupported(), 0);
+            start.elapsed().as_secs_f64() * 1000.0
+        }).collect();
+        times.sort_by(f64::total_cmp);
+        (times[0], times[10])
+    };
+    let mut crates = Bodies::new();
+    level(&mut crates);
+    for k in 0..600 {
+        let at = [X + 8 * (k % 15), ROAD, 3910 + 8 * (k / 15)];
+        for up in [0, 4] {
+            let id = body(&mut crates, [4, 4, 4], STEEL, [at[0], at[1] + up, at[2]]);
+            of(&mut crates, id).persist_sleep = true;
+        }
+    }
+    rest(&mut crates);
+    let (least, median) = whole(&mut crates);
+    eprintln!("asleep_unsupported, whole, {} crates asleep (half on another): least {least:.4} ms, median {median:.4} ms", crates.list.len());
+    let mut cars = Bodies::new();
+    let low = level(&mut cars);
+    for k in 0..306 {
+        car(&mut cars, [low[0] + 60 * (k % 39), low[1], 3910 + 40 * (k / 39)]);
+    }
+    rest(&mut cars);
+    let (least, median) = whole(&mut cars);
+    eprintln!("asleep_unsupported, whole, {} cars asleep: least {least:.4} ms, median {median:.4} ms", cars.list.len());
+}
+
+/// Two crates asleep, one on the other, as they slept (one island) or as a world started again leaves them (of no
+/// island): returns the lower and the upper.
+fn two_crates_asleep(bodies: &mut Bodies, restored: bool) -> (u32, u32) {
+    level(bodies);
+    let lower = body(bodies, [10, 10, 10], STEEL, [X, ROAD, Z]);
+    let upper = body(bodies, [6, 6, 6], STEEL, [X + 2, ROAD + 10, Z + 2]);
+    for id in [lower, upper] {
+        of(bodies, id).persist_sleep = true;
+    }
+    steps(bodies, 360);
+    assert!(the(bodies, lower).asleep && the(bodies, upper).asleep, "the two sleep, one on the other");
+    if restored {
+        for id in [lower, upper] {
+            of(bodies, id).island_id = 0;
+        }
+    }
+    (lower, upper)
+}
+
+/// The Cleave cuts the lower of two sleeping crates and lifts what is over the cut off it (`hang_above`), out of
+/// the solver while it hangs (`take_held`): the crate asleep on it wakes as it is lifted, and is not left asleep in
+/// the air where it lay. Woken with `rouse` alone, the lower was out of the list before a step could wake the rest of
+/// its island (`propagate_wakes`), and the upper slept on (#370 review, flag 8). The same for one an orbit takes.
+#[test]
+fn what_sleeps_on_a_body_that_the_cleave_lifts_or_an_orbit_takes_wakes() {
+    for (restored, orbit) in [(false, false), (true, false), (true, true)] {
+        let mut bodies = Bodies::new();
+        let (lower, upper) = two_crates_asleep(&mut bodies, restored);
+        let how = if orbit { "taken into orbit" } else { "lifted by the Cleave" };
+        if orbit {
+            // About a middle a metre off to one side, nearer the lower crate than the upper: it is carried round it,
+            // out from under.
+            let at = bodies.origin.told(add(the(&bodies, lower).pos, [10.0, -3.0, 0.0]));
+            assert_eq!(bodies.capture_orbit(at, 30.0, 1), 1, "one crate is taken into orbit");
+            assert_eq!(bodies.orbits[0].0, lower, "the lower one");
+        } else {
+            // A level sheet under the road, swept across from 40 cells off: it cuts nothing, the road's cells are
+            // further from it than its kerf and the crate's further yet, but the lower crate is near enough to
+            // it to be one it crossed (within its `radius`), and what it crossed and is over it, it lifts.
+            let (n, along) = ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+            let across = cross(n, along);
+            let (c, s) = (0.3f32.cos(), 0.3f32.sin());
+            let (e1, e2) = (sub(scale(along, c), scale(across, s)), add(scale(along, s), scale(across, c)));
+            let hung = bodies.cleave_wedge([(X - 40) as f32, ROAD as f32 - 3.5, (Z + 5) as f32], n, e1, e2, 0.6, 60.0, [1.0, 0.0, 0.0]);
+            assert!(hung == 1 && bodies.hangs[0].0 == lower, "the lower crate is lifted off the sheet and hangs");
+        }
+        for frame in 0..180 {
+            bodies.hang_tick(1.0 / 60.0);
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            let adrift = bodies.asleep_unsupported();
+            assert_eq!(adrift, 0, "the lower crate {how} (restored: {restored}), frame {frame}: the upper sleeps with nothing under it (asleep: {}, at {:.2}; the lower at {:.2})", the(&bodies, upper).asleep, spot(&bodies, upper)[1], spot(&bodies, lower)[1]);
+        }
+    }
+}

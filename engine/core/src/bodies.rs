@@ -8610,7 +8610,8 @@ impl Bodies {
         near.truncate(room);
         for &(_, id) in &near {
             let Some(i) = self.list.iter().position(|b| b.id == id) else { continue };
-            // What rested on it is woken before it is taken away.
+            // What rested on it is woken before it is taken away: what slept with it, and on it (sleep.rs, #370).
+            self.lets_go(i);
             self.wake_body_and_island(i);
             let b = &self.list[i];
             let d = sub(b.pos, center);
@@ -9469,6 +9470,9 @@ impl Bodies {
             }
         }
         for &i in &upper {
+            // What sleeps with it or on it wakes before it is lifted from under it (sleep.rs, #370): it is out of the
+            // list while it hangs (`take_held`), where no step would wake the rest of its island.
+            self.lets_go(i);
             let b = &mut self.list[i];
             let r = sub(b.pos, pivot);
             let mut vel = add(scale(plane.slide, CLEAVE_SLIDE), cross(plane.spin, r));
