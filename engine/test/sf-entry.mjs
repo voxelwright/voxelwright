@@ -101,7 +101,7 @@ try {
     name: document.querySelector('#world-map .wm-route-name')?.textContent ?? '',
     startText: document.querySelector('#world-map .wm-visit')?.textContent ?? '',
     playFocused: document.activeElement?.matches('#world-map .wm-visit'),
-    playHeight: document.querySelector('#world-map .wm-visit').getBoundingClientRect().height,
+    playHeight: document.querySelector('#world-map .wm-visit').offsetHeight,
     clearHidden: getComputedStyle(document.querySelector('#world-map .wm-clear')).display === 'none',
     noHint: !document.getElementById('explore-hint'),
   }))
@@ -265,6 +265,17 @@ try {
   const phoneCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true })
   const phone = await phoneCtx.newPage()
   phone.on('pageerror', (e) => errors.push(`phone pageerror: ${e.message}`))
+  await phone.addInitScript(() => {
+    const { fillText } = CanvasRenderingContext2D.prototype
+    CanvasRenderingContext2D.prototype.fillText = function (text, x, y, ...args) {
+      if (text === 'North Beach' && this.canvas.classList.contains('wm-ov')) {
+        const { left, top, width, height } = this.canvas.getBoundingClientRect()
+        const p = this.getTransform().transformPoint({ x, y })
+        globalThis.startLabel = { x: left + p.x * width / this.canvas.width, y: top + p.y * height / this.canvas.height }
+      }
+      return fillText.call(this, text, x, y, ...args)
+    }
+  })
   const cdp = await phoneCtx.newCDPSession(phone)
   await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 59, bottom: 34, left: 0, right: 0 } })
   await phone.goto(`${site.url}/sf/index.html`)
@@ -276,13 +287,23 @@ try {
   await phone.waitForFunction(() => globalThis.engine.map?.open && globalThis.engine.map?.picking && globalThis.engine.map?.ready, null, { timeout: 15_000 })
   await phone.waitForTimeout(600)
   await phone.screenshot({ path: join(shots, '07-entry-map-phone.png') })
-  const phonePicking = await phone.evaluate(() => ({
-    state: globalThis.engine.explore.state,
-    startBtn: document.querySelector('#world-map .wm-visit')?.textContent ?? '',
-    name: document.querySelector('#world-map .wm-route-name')?.textContent ?? '',
-    playHeight: document.querySelector('#world-map .wm-visit').getBoundingClientRect().height,
-  }))
-  check(phonePicking.state === 'picking' && phonePicking.startBtn === 'Play here' && phonePicking.name === 'North Beach' && phonePicking.playHeight >= 48, `phone tap 1 opens entry map with North Beach and a large Play here button (${JSON.stringify(phonePicking)})`)
+  const phonePicking = await phone.evaluate(() => {
+    const label = globalThis.startLabel
+    return {
+      state: globalThis.engine.explore.state,
+      startBtn: document.querySelector('#world-map .wm-visit')?.textContent ?? '',
+      name: document.querySelector('#world-map .wm-route-name')?.textContent ?? '',
+      playHeight: document.querySelector('#world-map .wm-visit').offsetHeight,
+      startLabelVisible: Boolean(label && document.elementFromPoint(label.x, label.y)?.closest('.wm-stage')),
+    }
+  })
+  check(phonePicking.state === 'picking' && phonePicking.startBtn === 'Play here' && phonePicking.name === 'North Beach' && phonePicking.playHeight >= 48 && phonePicking.startLabelVisible, `phone tap 1 opens entry map with North Beach, a large Play here button, and an unobscured spawn label (${JSON.stringify(phonePicking)})`)
+
+  await phone.locator('#world-map .wm-search-input').tap()
+  await phone.locator('#world-map .wm-cat-pill', { hasText: 'Coffee Shops' }).tap()
+  await phone.waitForFunction(() => globalThis.engine.map.searchState.clusters > 0)
+  await phone.locator('#world-map .wm-search-close').tap()
+  check(await phone.evaluate(() => globalThis.engine.map.searchState.clusters === 0 && document.activeElement?.matches('.wm-visit')), 'phone search reveals category filters and returns focus to Play here on close')
 
   await phone.locator('#world-map .wm-visit').tap()
   await phone.waitForFunction(() => globalThis.engine.first.engaged && globalThis.engine.explore.state === 'in' && globalThis.engine.me.feet, null, { timeout: 25_000 })

@@ -788,7 +788,8 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
 }
 #world-map.entry-pick .wm-route-dot,
 #world-map.entry-pick .wm-clear,
-#world-map.entry-pick .wm-hint { display: none; }
+#world-map.entry-pick .wm-hint,
+#world-map.entry-pick.search-open .wm-dock { display: none; }
 #world-map.entry-pick .wm-route-name {
   font-size: 23px;
   line-height: 1.15;
@@ -1010,6 +1011,7 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   }
   #world-map .wm-hover-pill { display: none; }
   #world-map.search-open .wm-dock { display: none; }
+  #world-map.entry-pick:not(.search-open) .wm-cat-strip { display: none; }
   #world-map.search-open .wm-search {
     position: fixed;
     left: max(8px, env(safe-area-inset-left));
