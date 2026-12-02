@@ -97,6 +97,32 @@ check(granted.length === yielded.size + free.size, `and gives one it asks for of
   const okPut = { by: 'p1', put: true, at: [10, 1, 10] }
   const okWhy = gr.put(okPut)
   check(okWhy === '' && okPut.edit[1] === 16, `holding places all 16 rows intact when space is clear (why="${okWhy}", rows=${okPut.edit?.[1]})`)
+
+  // Audit #451x#438: departing holder beside a wall uses near-fit search (`left().near`) to put the thing down whole;
+  // completely sealed space refuses put and `drop()` clears `held` cleanly.
+  let wallOnRight = true, sealedAll = false
+  const kind2 = (x, y, z) => (y <= 0 ? 1 : sealedAll && y === 4 ? 1 : wallOnRight && x >= 11 && y >= 1 && y <= 20 ? 8 : 0)
+  const folk2 = new Map([['p2', { by: 'p2', name: 'P2', at: [10, 1, 10] }]])
+  const gr2 = holding({ folk: folk2, kind: kind2, hear: () => {}, seen: () => {}, want: () => {} })
+  const crate = []
+  for (let y = 1; y <= 3; y++) for (let z = 0; z < 4; z++) crate.push(0, 4, y, z, 10)
+  check(gr2.hold({ by: 'p2', hold: 'crate-1', name: 'Crate' }, crate) === '', 'holding picks up 4x3x4 crate')
+  // Interactive put right beside the wall at x=10 overlaps x=11..12 -> still refused.
+  check(gr2.put({ by: 'p2', put: true, at: [10, 1, 10] }) === 'there is no room for it there', 'interactive put beside wall still refuses overlap')
+  // Departing holder (`left`) gets `near: true` and shifts away from the wall to place all 12 rows intact.
+  const leaveAsk = gr2.left(folk2.get('p2'))
+  const leaveWhy = gr2.put(leaveAsk)
+  check(leaveWhy === '' && !gr2.of('p2') && leaveAsk.edit[1] === 12 && leaveAsk.thing.held === null, `departing holder beside wall places crate whole nearby (why="${leaveWhy}", rows=${leaveAsk.edit?.[1]}, at=${leaveAsk.thing?.at})`)
+
+  // Completely sealed ceiling at y=4 blocks every nearby spot and origin -> put refuses, drop() clears hand.
+  sealedAll = true
+  const tall = []
+  for (let y = 1; y <= 8; y++) tall.push(0, 2, y, 0, 10)
+  check(gr2.hold({ by: 'p2', hold: 'pillar-1', name: 'Pillar' }, tall) === '', 'holding picks up tall pillar')
+  const sealedAsk = gr2.left(folk2.get('p2'))
+  check(gr2.put(sealedAsk) === 'there is no room for it there' && gr2.of('p2')?.thing === 'pillar-1', 'completely sealed space refuses near-put')
+  const dropped = gr2.drop('p2')
+  check(dropped?.thing === 'pillar-1' && !gr2.of('p2'), `drop() clears unplaceable held thing cleanly (${JSON.stringify(dropped)})`)
 }
 
 // ── #410 item 22: hands.mjs arm's-length LOS check uses 3D direction and 3D distance (blocks hits through floors) ──
