@@ -69,8 +69,10 @@ export interface Link {
   act(rule: string, id: string, phase: 'down' | 'up', from: readonly [number, number, number], to: readonly [number, number, number]): void
   /** Says what a living thing is to do (go, turn and rise from -1 to 1), held by the world for a second. */
   drive(id: string, go: number, turn: number, rise: number, once?: 'roll' | 'jump', boost?: boolean, wetness?: number): void
-  /** This page's person has got on a living thing, or off it. */
-  ride(id: string, on: boolean): void
+  /** This page's person has got on a living thing, or off it. Resolves to what the world said (#410): `ok`; `full`, no
+   * seat is left on it (someone else rides it); `gone`, nothing of that id lives; `down`, the world has stopped; or
+   * `unheard`, the world could not be reached (what was done stands until it says otherwise). */
+  ride(id: string, on: boolean): Promise<'ok' | 'full' | 'gone' | 'down' | 'unheard'>
   /** An ask in the world's own words (`GET /world/` says which): a thing with its cells, a change to a thing's fields. Resolves to whether it was taken. */
   ask(body: Record<string, unknown>): Promise<boolean>
   /** Says where this page's eye is (the world's finest cells) and which way it faces, under a name others see. */
@@ -170,7 +172,12 @@ export function link(base = '/world', via: Via | null = null): Link {
     get onoffers() { return hears },
     set onoffers(f: ((offers: Offer[]) => void) | null) { hears = f; f?.(offers) },
     act(rule, id, phase, from, to) { void fetch(`${base}/act`, { method: 'POST', body: JSON.stringify({ by: self.me, rule, id, phase, from, to }) }).catch(() => {}) },
-    ride(id, on) { void fetch(`${base}/drive`, { method: 'POST', body: JSON.stringify({ by: self.me, id, on }) }).catch(() => {}) },
+    ride: (id, on) => fetch(`${base}/drive`, { method: 'POST', body: JSON.stringify({ by: self.me, id, on }) }).then(async (r) => {
+      if (r.ok) return 'ok' as const
+      if (r.status === 503) return 'down' as const
+      const why = await r.text().catch(() => '')
+      return /seat/.test(why) ? 'full' as const : r.status === 409 ? 'gone' as const : 'unheard' as const
+    }, () => 'unheard' as const),
     drive(id, go, turn, rise, once, boost, wetness) { void fetch(`${base}/drive`, { method: 'POST', body: JSON.stringify({ by: self.me, id, go, turn, rise, roll: once === 'roll', jump: once === 'jump', ...(boost !== undefined ? { boost } : {}), ...(wetness !== undefined ? { wetness } : {}) }) }).catch(() => {}) },
     ask: (body) => fetch(`${base}/ask`, { method: 'POST', body: JSON.stringify({ by: self.me, ...body }) }).then(async (r) => { if (!r.ok) self.onerror?.({ message: `the world refused: ${await r.text()}` }); return r.ok }, () => false),
     here(at, yaw, name, frame) { void fetch(`${base}/here`, { method: 'POST', body: JSON.stringify({ by: self.me, name, at, yaw, frame }) }).catch(() => {}) },
