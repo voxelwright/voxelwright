@@ -228,7 +228,7 @@ They react to you:
 | Stunt | Scores when |
 | --- | --- |
 | Drift | Sliding with two wheels down at 22 km/h or more. Points grow with speed and slip angle: Drift, Great Drift (450), Ultimate Drift (1200). |
-| Air | 0.35 s upright (`up > 0.3`) with no wheels down, landed upright after 4 m or 0.45 s. Great Air at 10 m, Big Air at 20 m. |
+| Air | 0.35 s upright (`up > 0.3`) with no wheels down and nothing touching the body (a car beached on its hull is not flying), landed upright on its wheels after 4 m or 0.45 s. A jump that comes down on the hull ends with no award. Great Air at 10 m, Big Air at 20 m. |
 | Spin | Turning fast while sliding: a J-turn past 150 degrees, a spin past 320. |
 | Near miss | Traffic's near-miss event, worth more the faster and closer. |
 | Speed | Above 130 km/h for 2.5 s, repeating every 3 s while sustained until you drop below 118. |

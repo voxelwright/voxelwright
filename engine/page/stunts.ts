@@ -53,6 +53,8 @@ export interface StuntSample {
   slip: number
   drifting: boolean
   feet: number
+  /** How many touches the body had in the core's last step (LIVE). A body with no wheel down that still touches something is lying on its hull, not flying (#333). */
+  touches?: number
   at: readonly [number, number, number]
   rot: readonly [number, number, number, number]
   front: readonly [number, number, number]
@@ -494,8 +496,9 @@ export function createStuntEngine(o: {
       overturnedTime = 0
     }
 
-    // 2. Big Air (all wheels off the ground while upright: feet === 0 && up > AIR_MIN_UP)
-    if (sample.feet === 0 && up > AIR_MIN_UP) {
+    // 2. Big Air (all wheels off the ground while upright and touching nothing: a car beached on its hull is not flying, #333)
+    const hullDown = (sample.touches ?? 0) > 0
+    if (sample.feet === 0 && up > AIR_MIN_UP && !hullDown) {
       if (!inAir) {
         inAir = true
         airShown = false
@@ -516,6 +519,17 @@ export function createStuntEngine(o: {
         grace = GRACE_SECONDS
         const m = Math.max(1, Math.round(airDistM))
         label = airDistM >= 20 ? `Big Air ${m}m` : airDistM >= 8 ? `Airborne ${m}m` : 'Airborne'
+      }
+    } else if (hullDown && !grounded && inAir) {
+      // Came down on the hull, not the wheels: the jump ends with no award.
+      const wasShown = airShown
+      inAir = false
+      airShown = false
+      airTime = 0
+      airDistM = 0
+      if (wasShown && basePoints === 0 && !driftActive) {
+        phase = 'idle'
+        label = ''
       }
     } else if (grounded && inAir) {
       const landedAirTime = airTime
@@ -899,6 +913,7 @@ export function stunts(o: {
       const at = o.alive.where(riding)
       if (!tel || !at) return
       const feet = riding.state ? riding.state.feet : riding.motor.feet.length
+      const touches = riding.state ? riding.state.touches : 0
       if (bannerFadeLeft > 0) bannerFadeLeft = Math.max(0, bannerFadeLeft - dt)
       core.step({
         driving: true,
@@ -907,6 +922,7 @@ export function stunts(o: {
         slip: tel.slip,
         drifting: tel.drifting,
         feet,
+        touches,
         at: at.at,
         rot: at.rot,
         front: at.front,

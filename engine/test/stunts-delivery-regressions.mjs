@@ -9,6 +9,7 @@
 //   7. delivery play clock: pauses offer expiry, order deadlines and follow-ups during wall-clock pauses
 //   8. stunts reset(): clears wasRidingId/session so Reset + alive.forget() never banks a live combo
 //   9. delivery pickDropoffFrom: preserves (0, ±1) storefront normals instead of turning them into (1, ±1)
+//  12. stunts beached car: no wheel down but its hull touching (LIVE touches) is never airborne (#333)
 //
 //   node engine/test/stunts-delivery-regressions.mjs
 import assert from 'node:assert/strict'
@@ -668,6 +669,26 @@ console.log('11. street.ts onCrash emits exact ridden & thingId fields (#411 ite
     globalThis.matchMedia = origMatchMedia
     if (globalThis.document) globalThis.document.documentElement = origDocEl
   }
+console.log('12. Stunts: a car with no wheel down that lies on its hull is not airborne (#333)')
+{
+  const eng = createStuntEngine({ storage: null })
+  // Beached upright on rubble: no wheel touches, the hull does (LIVE touches > 0), for 1.5 s, then the wheels come down.
+  let sawAir = false
+  for (let i = 0; i < 90; i++) {
+    eng.step({ driving: true, dt: 1 / 60, kmh: 12, slip: 0, drifting: false, feet: 0, touches: 3, at: [200 + i * 0.2, 10, 0], rot: upright, front: [1, 0, 0] })
+    if (eng.state.airborne) sawAir = true
+  }
+  eng.step({ driving: true, dt: 1 / 60, kmh: 12, slip: 0, drifting: false, feet: 4, touches: 4, at: [220, 10, 0], rot: upright, front: [1, 0, 0] })
+  ok(!sawAir && eng.state.score === 0, `a car beached on its hull never shows airborne and earns no air (airborne seen: ${sawAir}, score ${eng.state.score})`)
+
+  // A real jump (nothing touching) still counts, so the gate is not simply off.
+  const jump = createStuntEngine({ storage: null })
+  let jumped = false
+  for (let i = 0; i < 60; i++) {
+    jump.step({ driving: true, dt: 1 / 60, kmh: 90, slip: 0, drifting: false, feet: 0, touches: 0, at: [300 + i * 2.5, 12 + Math.sin(i / 60 * Math.PI) * 20, 0], rot: upright, front: [1, 0, 0] })
+    if (jump.state.airborne) jumped = true
+  }
+  ok(jumped, 'a car with no wheel down and nothing touching is still airborne')
 }
 
 console.log(`stunts-delivery-regressions: ${passed} checks passed`)
