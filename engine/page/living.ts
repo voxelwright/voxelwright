@@ -759,7 +759,7 @@ export function living(o: {
   // Beside a thing, E gets on it: a mode that is there only while the cue is, and takes that one key.
   let beside: (() => void) | null = null
   const reach = (on: boolean) => {
-    if (on && !beside) beside = o.input.push({ name: 'beside', key: (code) => { if (code !== 'KeyE' || !near || riding) return false; mount(near); return true } })
+    if (on && !beside) beside = o.input.push({ name: 'beside', keepHeld: true, key: (code) => { if (code !== 'KeyE' || !near || riding) return false; mount(near); return true } })
     else if (!on && beside) { beside(); beside = null }
   }
   const where: Living['where'] = (thing) => {

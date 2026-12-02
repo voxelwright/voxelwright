@@ -26,7 +26,7 @@ The letter keys the page owns are listed in `engine/page/keys.ts`, and `node tes
 | **On foot** | | | |
 | Move | W A S D | Drag on the left half of the screen | Left stick |
 | Look | Mouse, after a click locks the pointer | Drag on the right half | Right stick |
-| Run | Hold Shift (walking is a third of running pace) | - | Hold LB or L3 |
+| Run | Hold Shift, including while passing pickup and vehicle prompts (walking is a third of running pace) | - | Hold LB or L3 |
 | Jump, or open the canopy in the air | Space | Jump key (Chute in the air) | A / Cross |
 | Switch between walking and flying | B | Fly / Walk key | D-pad down |
 | Camera behind you or in your head | V | - | R3 or D-pad up |
