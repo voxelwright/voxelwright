@@ -537,18 +537,18 @@ var<private> roomLit: f32 = 1.0;
 var<private> skyLit: f32 = 1.0;
 var<private> giOverride: vec4f = vec4f(0.0);
 // Where the voxel GI is on (giOverride.a > 0) it is the ambient: a room it finds sealed is dark but readable. Its floor
-// is the night's fill and this much more (linear irradiance), not a third of the outdoors' ambient with the room light
-// in it, which lit every closed room like a shaded street (#407). ROOM_LIGHT (the guess at light through windows the
-// march cannot see) stays out of it: the GI sees the windows.
+// is the brighter of nightFill and GI_FLOOR (linear irradiance), not a third of the outdoors' ambient with the room light
+// in it, which lit every closed room like a shaded street (#407). Taking max (not sum) keeps night sealed rooms from
+// inflating above nightFill. ROOM_LIGHT (the guess at light through windows the march cannot see) stays out of it: the GI
+// sees the windows.
 const GI_FLOOR = 0.042;
-// How open to the sky GI finds a point: what it gathers over what the open sky would give there, the night's fill in
-// both so that the dark is not read as shut. Twice the ratio, so that a face GI sees half as bright as the sky model
-// still mirrors the whole sky; a sealed room mirrors almost none of it. 1 where GI is off.
+// How open to the sky GI finds a point: what it gathers over what the open sky would give there. Twice the ratio, so that
+// a face GI sees half as bright as the sky model still mirrors the whole sky; a sealed room (giOverride.rgb == 0) mirrors
+// none of it at day or night. 1 where GI is off.
 fn giOpenness(outdoor: vec3f, ndv: f32) -> f32 {
   if (giOverride.a <= 0.001) { return 1.0; }
   let lum = vec3f(0.2126, 0.7152, 0.0722);
-  let night = dot(nightFill(ndv), lum) + 1e-3;
-  let open = clamp(2.0 * (dot(giOverride.rgb, lum) + night) / (dot(outdoor, lum) + night), 0.0, 1.0);
+  let open = clamp(2.0 * dot(giOverride.rgb, lum) / max(dot(outdoor, lum), 1e-3), 0.0, 1.0);
   return mix(1.0, open, giOverride.a);
 }
 fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, directOpen: f32, ambientAo: vec3f, specAo: f32, rough: f32, glow: f32, metallic: f32) -> vec3f {
@@ -599,7 +599,7 @@ fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, direc
   let outAmb = (skylight + bounce) * f16(skyLit);
   let baseAmb = outAmb + room + vec3<f16>(nightFill(ndv));
   let giRgbH = vec3<f16>(min(max(giOverride.rgb, vec3f(0.0)), vec3f(60000.0)));
-  let giFloor = vec3<f16>(nightFill(ndv) + vec3f(GI_FLOOR));
+  let giFloor = vec3<f16>(max(nightFill(ndv), vec3f(GI_FLOOR)));
   let ambIrrad = select(baseAmb, mix(baseAmb, max(giRgbH, giFloor), f16(giOverride.a)), giOverride.a > 0.001);
   let giOpen = giOpenness(vec3f(outAmb), ndv);
   let fEnv = f0 + (max(vec3<f16>(f16(1.0 - r)), f0) - f0) * f16(omNdv5);
@@ -618,7 +618,7 @@ fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, direc
   let room = SUN_LIGHT * g.lightSun.a * g.weather.w * roomLit * ROOM_LIGHT * roomMask;
   let outAmb = (skylight + bounce) * skyLit;
   let baseAmb = outAmb + room + nightFill(ndv);
-  let ambIrrad = select(baseAmb, mix(baseAmb, max(giOverride.rgb, nightFill(ndv) + vec3f(GI_FLOOR)), giOverride.a), giOverride.a > 0.001);
+  let ambIrrad = select(baseAmb, mix(baseAmb, max(giOverride.rgb, max(nightFill(ndv), vec3f(GI_FLOOR))), giOverride.a), giOverride.a > 0.001);
   let giOpen = giOpenness(outAmb, ndv);
   let fEnv = f0 + (max(vec3f(1.0 - r), f0) - f0) * omNdv5;
   let kDEnv = (vec3f(1.0) - fEnv * mix(1.0 - r, 1.0, metallic)) * (1.0 - metallic);

@@ -58,8 +58,8 @@ try {
   const street = await look(page, null, 'street', [0, 0.5, 1, 1])
 
   // The light itself on the GPU with the page's globals: a face GI finds sealed (no light gathered) and one it finds
-  // open (gathering the sky's fill), rough and metal, against the same face with GI off.
-  const light = await page.evaluate(async () => {
+  // open (gathering the sky's fill), rough and metal, against the same face with GI off, by day and by night.
+  const probeLight = () => page.evaluate(async () => {
     const e = globalThis.engine, { device } = e.gpu, { GLOBALS, LIGHT } = await import('/page/march.ts')
     const CASES = [
       // [GI's irradiance (-1: the sky's fill), how much GI is used, metallic, roughness]
@@ -94,9 +94,17 @@ const CASES = array<vec4f, ${CASES.length}>(${CASES.map((c) => `vec4f(${c.map((v
     read.unmap(); read.destroy(); buf.destroy()
     return { lum: CASES.map((_, i) => v[i * 4 + 3]) }
   })
+  const light = await probeLight()
   if (light.errors) throw new Error(`the light did not compile: ${light.errors.join('; ')}`)
   const [rough, roughSealed, roughOpen, metal, metalSealed, metalOpen] = light.lum
   console.log(`  light: rough GI off ${rough.toFixed(4)}, GI sealed ${roughSealed.toFixed(4)}, GI open ${roughOpen.toFixed(4)}; metal GI off ${metal.toFixed(4)}, GI sealed ${metalSealed.toFixed(4)}, GI open ${metalOpen.toFixed(4)}`)
+  await page.evaluate(() => { globalThis.engine.hour = 22 })
+  await page.waitForTimeout(200)
+  const nightLight = await probeLight()
+  if (nightLight.errors) throw new Error(`the night light did not compile: ${nightLight.errors.join('; ')}`)
+  const [nRough, nRoughSealed, , nMetal, nMetalSealed] = nightLight.lum
+  console.log(`  night light: rough GI off ${nRough.toFixed(4)}, GI sealed ${nRoughSealed.toFixed(4)}; metal GI off ${nMetal.toFixed(4)}, GI sealed ${nMetalSealed.toFixed(4)}`)
+  await page.evaluate(() => { globalThis.engine.hour = 13 })
 
   // The yard's canopy (cells 400..550 by 470..550 of the block at z 4000) and its glass office (940..1060 by 550..650),
   // each seen from inside, near a corner, looking down across the floor.
@@ -127,6 +135,7 @@ const CASES = array<vec4f, ${CASES.length}>(${CASES.map((c) => `vec4f(${c.map((v
     check(office > 0.25 * street, `the glass office's floor is lit by its panes: ${office.toFixed(4)}, over a quarter of the street's ${street.toFixed(4)}`)
     check(office > 3 * sealed, `the glass office is plainly brighter than the sealed room: ${office.toFixed(4)} against ${sealed.toFixed(4)}`)
     check(metalSealed < 0.25 * metal, `a metal face GI finds sealed mirrors no sky: ${metalSealed.toFixed(4)}, under a quarter of GI off's ${metal.toFixed(4)}`)
+    check(nRoughSealed < nRough * 0.6 && nMetalSealed < 0.25 * nMetal, `at night a sealed room stays dark (rough ${nRoughSealed.toFixed(4)} vs GI off ${nRough.toFixed(4)}) and metal mirrors no sky (${nMetalSealed.toFixed(4)} vs ${nMetal.toFixed(4)})`)
     check(roughOpen > 0.5 * rough && metalOpen > 0.8 * metal, `faces GI finds open stay lit: rough ${roughOpen.toFixed(4)} (GI off ${rough.toFixed(4)}), metal ${metalOpen.toFixed(4)} (GI off ${metal.toFixed(4)})`)
   }
 } catch (e) {
