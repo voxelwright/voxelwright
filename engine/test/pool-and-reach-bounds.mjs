@@ -301,6 +301,51 @@ await check('#543e: World.evictFor never evicts a finer level on behalf of a coa
   })
 })
 
+// ── 4c. #543: Normalized shell distance on non-cubic [16, 8, 16] desktop grid ────────────────────
+await check('#543f: World.evictFor on [16, 8, 16] grid never lets a Y-rim sector evict a non-rim inner sector', async () => {
+  await withMockWorld({ poolWords: 64 + 512, levels: 2, grid: [16, 8, 16], workers: 4 }, async ({ world, workers }) => {
+    world.update([0, 0, 0])
+    const l0 = world.levels[0]
+    const o = l0.origin
+    // Pick an inner non-rim column at dx = +5.5 (x = o[0] + 13, z = o[2] + 8 -> |dx|=5.5 < 7.5, non-rim!)
+    // and a center column at (o[0] + 8, o[2] + 8) whose y0 = o[1] is a Y-rim sector (|dy|=3.5 = hy, rim!).
+    const innerSx = o[0] + 13, innerSz = o[2] + 8
+    const centerSx = o[0] + 8, centerSz = o[2] + 8
+    let innerFilled = false
+    let centerAsk = null
+    for (let round = 0; round < 120 && (!innerFilled || !centerAsk); round++) {
+      for (const w of workers) {
+        for (const m of w.sent) {
+          if (m._done) continue
+          m._done = true
+          if (m.level === 0 && m.sx === innerSx && m.sz === innerSz && !innerFilled) {
+            const sizes = new Uint32Array(m.y1 - m.y0 + 1)
+            sizes[3] = 512 // y = o[1] + 3 is inner (not Y-rim), filling 100% of the pool
+            w.onmessage({ data: { id: m.id, level: 0, sx: m.sx, sz: m.sz, y0: m.y0, sizes, words: treeWords(512), ms: 1, refused: 0 } })
+            innerFilled = true
+          } else if (m.level === 0 && m.sx === centerSx && m.sz === centerSz && !centerAsk) {
+            centerAsk = { w, m }
+          } else {
+            w.onmessage({ data: { id: m.id, level: m.level, sx: m.sx, sz: m.sz, y0: m.y0, sizes: new Uint32Array(m.y1 - m.y0 + 1), words: new Uint32Array(0), ms: 1, refused: 0 } })
+          }
+        }
+      }
+      world.update([0, 0, 0])
+    }
+    world.flush()
+    assert.ok(innerFilled && centerAsk, 'filled non-rim inner sector and captured center column ask')
+    // Deliver a 256-word tree at y = o[1] (Y-rim!) in the center column: must NOT evict the non-rim inner sector!
+    const { w, m } = centerAsk
+    const sizes = new Uint32Array(m.y1 - m.y0 + 1)
+    sizes[0] = 256 // y = o[1] is Y-rim (dist === 1.0)
+    w.onmessage({ data: { id: m.id, level: 0, sx: m.sx, sz: m.sz, y0: m.y0, sizes, words: treeWords(256), ms: 1, refused: 0 } })
+    world.flush()
+    const innerSlot = l0.slot(innerSx, o[1] + 3, innerSz)
+    assert.equal(l0.state[innerSlot], 3, 'non-rim inner sector must NOT be evicted by a Y-rim sector')
+    assert.equal(world.stats.full, 1, 'Y-rim sector must fail cleanly instead of evicting non-rim inner sector')
+  })
+})
+
 // ── 5. #544: World.tidy never aborts at rowWords > 160_000 and keeps reach bounded ───────────────
 await check('#544a: World.tidy compacts interleaved Ball+Runs past 160_000 rowWords instead of aborting forever', async () => {
   const core = await loadCore()
@@ -385,6 +430,41 @@ await check('#544a: World.tidy compacts interleaved Ball+Runs past 160_000 rowWo
     world.edit({ words: tiny, box: [0, 0, 0, 64, 32, 64] })
     world.update([0, 0, 0])
     assert.equal(mergeCallRowWords.length, 0, `a tiny arriving edit must NOT re-merge large existing tiers (calls=${JSON.stringify(mergeCallRowWords)})`)
+  })
+
+  // Near-160k head guard: M(155_000) + 4 small overlapping interleaved edits (4 x 1_500 = 6_000, total 161_000)
+  // must merge ONLY the 4 small edits (~6_000 words) and NEVER re-merge the 155_000-word head in final cleanup.
+  const nearHeadCalls = []
+  const collapsingTailMerge = (edits, lod, x0, x1, z0, z1) => {
+    let rw = 0
+    for (const e of edits) if (e.words[0] === 1 || e.words[0] === 2) rw += e.words.length
+    nearHeadCalls.push(rw)
+    // Collapse overlapping small edits to 1_502 words (simulating overlapping rubble).
+    const outLen = Math.min(rw, 1_502)
+    const merged = new Int32Array(outLen)
+    merged[0] = 2
+    merged[1] = Math.max(1, Math.floor((outLen - 2) / 5))
+    return { words: merged, box: [x0, 0, z0, x1, 32, z1] }
+  }
+  await withMockWorld({ poolWords: 65_536, levels: 1, grid: [4, 4, 4], workers: 1, merge: collapsingTailMerge }, async ({ world, workers }) => {
+    world.update([0, 0, 0])
+    const w = workers[0]
+    for (let i = 0; i < 60 && w.sent.length; i++) {
+      const m = w.sent.shift()
+      w.onmessage({ data: { id: m.id, level: 0, sx: m.sx, sz: m.sz, y0: m.y0, sizes: new Uint32Array(m.y1 - m.y0 + 1), words: new Uint32Array(0), ms: 1, refused: 0 } })
+      world.update([0, 0, 0])
+    }
+    const head = new Int32Array(155_002); head[0] = 2; head[1] = 31_000
+    world.edit({ words: head, box: [0, 0, 0, 64, 32, 64] })
+    for (let i = 0; i < 4; i++) {
+      world.edit(ball(8, 8, 8, 1, 8))
+      const small = new Int32Array(1_502); small[0] = 1; small[1] = 300
+      world.edit({ words: small, box: [0, 0, 0, 64, 32, 64] })
+    }
+    nearHeadCalls.length = 0
+    world.update([0, 0, 0])
+    assert.deepEqual(nearHeadCalls, [6_008],
+      `near-160k head (155k) must NOT be re-merged when 4 small interleaved edits collapse to 1.5k (calls=${JSON.stringify(nearHeadCalls)})`)
   })
 })
 

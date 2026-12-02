@@ -642,10 +642,14 @@ export class World {
       for (const [k, due] of this.holdOff) {
         if (due <= now) { this.holdOff.delete(k); this.poolFullKeys.delete(k); this.evictedKeys.delete(k); woke = true }
       }
-      if (this.moved.length > 0 && this.evictedKeys.size && this.pool.used < this.pool.capacity * 0.85) {
-        for (const k of this.evictedKeys) this.holdOff.delete(k)
-        this.evictedKeys.clear()
-        woke = true
+      if (this.moved.length > 0 && this.evictedKeys.size) {
+        let pendingFree = 0
+        for (let i = 0; i < this.freed.length; i++) pendingFree += (this.freed[i].size + 63) & ~63
+        if (this.pool.used - pendingFree < this.pool.capacity * 0.85) {
+          for (const k of this.evictedKeys) this.holdOff.delete(k)
+          this.evictedKeys.clear()
+          woke = true
+        }
       }
       if (woke) this.plan = true
     }
@@ -912,8 +916,12 @@ export class World {
             curRows = 0; curWords = 0
             for (let i = 0; i < cur.length; i++) if (rows(cur[i])) { curRows++; curWords += cur[i].words.length }
           }
-          // If overlapping runs collapsed total rowWords under the 160k ceiling, finish with one clean merge.
-          if (curRows >= 2 && curWords <= MAX_MERGE_WORDS) {
+          // If overlapping runs collapsed total rowWords under the 160k ceiling, finish with one clean merge
+          // unless a large head still exceeds 4x the remaining tail (respecting the LSM head guard near 160k).
+          let maxW = 0
+          for (let i = 0; i < cur.length; i++) if (rows(cur[i]) && cur[i].words.length > maxW) maxW = cur[i].words.length
+          const headGuarded = maxW >= 20_000 && maxW >= (curWords - maxW) * 4
+          if (curRows >= 2 && curWords <= MAX_MERGE_WORDS && !headGuarded) {
             const next: Edit[] = []
             compactSlice(cur, next)
             cur = next
@@ -950,7 +958,8 @@ export class World {
     if (need > this.pool.capacity) return -1
     const distOf = (lvl: Level, x: number, y: number, z: number) => {
       const o = lvl.origin, g = lvl.grid
-      return Math.max(Math.abs(x - o[0] - (g[0] - 1) * 0.5), Math.abs(y - o[1] - (g[1] - 1) * 0.5), Math.abs(z - o[2] - (g[2] - 1) * 0.5))
+      const hx = (g[0] - 1) * 0.5 || 1, hy = (g[1] - 1) * 0.5 || 1, hz = (g[2] - 1) * 0.5 || 1
+      return Math.max(Math.abs(x - o[0] - hx) / hx, Math.abs(y - o[1] - hy) / hy, Math.abs(z - o[2] - hz) / hz)
     }
     const isRim = (lvl: Level, x: number, y: number, z: number) => {
       const o = lvl.origin, g = lvl.grid
@@ -1029,7 +1038,7 @@ export class World {
                 if (c.level.index < minLevel) minLevel = c.level.index
               }
             }
-            const score = nonRim * 1000 + stale * 500 + (maxLevel - minLevel) * 200 + victims * 10 - (Number.isFinite(minDist) ? minDist * 50 : 0)
+            const score = nonRim * 1000 + stale * 500 + (maxLevel - minLevel) * 200 + victims * 10 - (Number.isFinite(minDist) ? minDist * 100 : 0)
             if (score < bestScore) { bestScore = score; bestL = l; bestR = r }
           }
         }
