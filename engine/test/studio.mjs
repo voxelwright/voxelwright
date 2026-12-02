@@ -21,21 +21,21 @@
 //      SF landmarks (verified targets, framings aimed at them).
 //
 // Pass `--shots <dir>` to also save full-size UI inspection PNGs (collapsed, drawer, lab, F9 bug).
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { arg, chrome, serve } from './kit.mjs'
 import * as kit from './kit.mjs'
 import { buildRegressionTestSource, createStudioBridge } from '../studio/bridge.mjs'
 import { DEVICE_PRESETS, GameSessionHub, resolveSfDist } from '../studio/game-hub.mjs'
 import { CORE_GAME_TOOLS, createMcpHandler } from '../studio/mcp.mjs'
-import { applyWeather, isWorldSettled, resolveToolIndex, vehiclesNear } from '../page/studio/agent-bridge.ts'
+import { applyWeather, applyWorldEdit, isWorldSettled, resolveToolIndex, vehiclesNear } from '../page/studio/agent-bridge.ts'
 import { StudioExtensionRegistry } from '../page/studio/ext.ts'
 import { inspectVoxelColumn, SF_LANDMARKS } from '../page/studio/extensions.ts'
 import { createDpopProof, dpopThumbprint, generateDpopKeyPair, importDpopKeyPair, normalizeDpopHtu } from '../studio/dpop.mjs'
-import { SessionControl } from '../studio/session-control.mjs'
+import { GameControlInterruptedError, SessionControl } from '../studio/session-control.mjs'
 import { buildGameMessageContext, SOCKET_FRAME_PART_PREFIX } from '../studio/t3-client.mjs'
 import { acceptWebSocket } from '../studio/ws-server.mjs'
 
@@ -211,13 +211,18 @@ mkdirSync(workDir, { recursive: true })
       const controlReachedWs2 = ws2.sent.some((m) => m.type === 'control.state' && m.control.humanInControl === false)
       check(cmdRes?.alive === true && unitHub.getSession('live_reconn') !== null && controlReachedWs2 && ws1.sent.length === sentBefore1, 'attachSocket reconnect keeps live session, preserves pending calls, and routes control.state to new socket')
 
-      // Live-tab assert must report unsupported headless-only flags (#391)
+      // Live-tab assert must fail loudly (passed: false) and list unsupported headless-only flags (#391)
       const assertPromise = unitHub.invoke({ sessionId: 'live_reconn', op: 'assert', params: { noPageErrors: true, noConsoleErrors: true, noHttpErrors: true }, access: 'observe' })
       await sleep(0)
       const assertCmd = ws2.sent.findLast((m) => m.type === 'command' && m.op === 'assert')
       ws2.emit('message', JSON.stringify({ type: 'response', id: assertCmd.id, ok: true, result: { passed: true, failures: [] } }))
       const liveAssertRes = await assertPromise
-      check(Array.isArray(liveAssertRes.unsupported) && liveAssertRes.unsupported.length === 3, `live-tab assert surfaces unsupported headless-only flags (${JSON.stringify(liveAssertRes.unsupported)})`)
+      check(
+        liveAssertRes.passed === false
+          && Array.isArray(liveAssertRes.failures) && liveAssertRes.failures.length >= 1
+          && Array.isArray(liveAssertRes.unsupported) && liveAssertRes.unsupported.length === 3,
+        `live-tab assert fails with passed=false and lists unsupported headless-only flags (${JSON.stringify({ passed: liveAssertRes.passed, unsupported: liveAssertRes.unsupported })})`,
+      )
 
       // Extension tools expose sessionId in schema and route to explicit session (#391)
       const wsA = makeFakeWs(), wsB = makeFakeWs()
@@ -262,6 +267,174 @@ mkdirSync(workDir, { recursive: true })
       check(r1.some((m) => m?.error?.code === -32700), `stdio MCP returns -32700 on malformed JSON (${JSON.stringify(r1[0])})`)
       check(r1.some((m) => m?.id === 42 && m?.error?.code === -32603 && String(m.error.message).includes('502')), `stdio MCP wraps non-2xx plain-text error as JSON-RPC error with id (${JSON.stringify(r1.find((m) => m?.id === 42))})`)
       check(r2.some((m) => m?.id === 9 && m?.error?.code === -32603 && String(m.error.message).includes('--secret')), `stdio MCP fails loudly when --bridge is given without --secret (${JSON.stringify(r2[0])})`)
+    }
+
+    // Agent ignite / place edits reach engine.recorder.edit and never record on failure (#391, #435)
+    {
+      const replayed = []
+      const recorded = []
+      const fakeEngine = {
+        replayEdit: (e) => replayed.push(e),
+        recorder: { edit: (e) => recorded.push(e) },
+      }
+      applyWorldEdit(fakeEngine, 'ignite', { at: [10, 20, 30], radius: 5 })
+      applyWorldEdit(fakeEngine, 'place', { at: [1, 2, 3], radius: 4, kind: 8 })
+      check(
+        replayed.length === 2 && recorded.length === 2
+          && recorded[0].op === 'ignite' && recorded[0].at.join() === '10,20,30' && recorded[0].radius === 5
+          && recorded[1].op === 'place' && recorded[1].at.join() === '1,2,3' && recorded[1].kind === 8,
+        'applyWorldEdit records ignite and place edits in engine.recorder.edit',
+      )
+      let failRecorded = false
+      let threw = false
+      try {
+        applyWorldEdit({
+          replayEdit: () => { throw new Error('boom') },
+          recorder: { edit: () => { failRecorded = true } },
+        }, 'ignite', { at: [0, 0, 0] })
+      } catch { threw = true }
+      check(threw && !failRecorded, 'applyWorldEdit does not record edit when replayEdit throws')
+    }
+
+    // verifyWorktree real behavior checks: bodies rebuild, plugin isolation, recore act-access + coreReverted, bridge-lifetime wasm token (#391, #446)
+    {
+      const { EventEmitter } = await import('node:events')
+      const makeFakeWs = () => {
+        const ee = new EventEmitter()
+        ee.open = true
+        ee.sent = []
+        ee.sendJson = (m) => { ee.sent.push(m) }
+        ee.close = () => { ee.open = false; ee.emit('close') }
+        return ee
+      }
+      const gitIn = (cwd, args) => execFileSync('git', args, { cwd, stdio: 'pipe', env: { ...process.env, GIT_AUTHOR_NAME: 'test', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 'test', GIT_COMMITTER_EMAIL: 't@t' } })
+      const makeMockWorktree = (name) => {
+        const dir = join(workDir, name)
+        mkdirSync(join(dir, 'engine', 'core', 'src'), { recursive: true })
+        mkdirSync(join(dir, 'engine', 'page'), { recursive: true })
+        mkdirSync(join(dir, 'engine', 'plugins', 'demo'), { recursive: true })
+        writeFileSync(join(dir, 'engine', 'serve.mjs'), `
+import { createServer } from 'node:http'
+const srv = createServer((_req, res) => { res.writeHead(200); res.end('ok') })
+srv.listen(0, '127.0.0.1', () => { console.log('http://127.0.0.1:' + srv.address().port) })
+process.on('SIGTERM', () => srv.close(() => process.exit(0)))
+`)
+        writeFileSync(join(dir, 'engine', 'core', 'build.mjs'), `
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+const seq = String(Date.now()) + ':' + String(Math.random())
+writeFileSync(join(import.meta.dirname, '..', 'page', 'core.wasm'), 'FRESH_CORE_' + seq)
+`)
+        writeFileSync(join(dir, '.gitignore'), 'engine/page/core.wasm\n')
+        writeFileSync(join(dir, 'engine', 'core', 'src', 'bodies.rs'), '// v1\n')
+        writeFileSync(join(dir, 'engine', 'core', 'src', 'world.rs'), '// v1\n')
+        writeFileSync(join(dir, 'engine', 'plugins', 'demo', 'page.ts'), 'export const v = 1\n')
+        writeFileSync(join(dir, 'engine', 'page', 'core.wasm'), 'STALE_CORE')
+        gitIn(dir, ['init', '-b', 'main'])
+        gitIn(dir, ['add', '.gitignore', 'engine/serve.mjs', 'engine/core/build.mjs', 'engine/core/src/bodies.rs', 'engine/core/src/world.rs', 'engine/plugins/demo/page.ts'])
+        gitIn(dir, ['commit', '-m', 'init'])
+        return dir
+      }
+
+      // 1) bodies.rs change -> mode:'server', rebuilds stale core.wasm even when file exists AND when server is already running
+      const wtBodies = makeMockWorktree('wt-bodies')
+      writeFileSync(join(wtBodies, 'engine', 'core', 'src', 'bodies.rs'), '// v2 bodies change\n')
+      let pluginSpyHits = 0
+      const pluginSpy = createServer((req, res) => {
+        if (req.url === '/plugins/look') pluginSpyHits++
+        res.writeHead(200)
+        res.end('ok')
+      })
+      await new Promise((r) => pluginSpy.listen(0, '127.0.0.1', r))
+      const spyUrl = `http://127.0.0.1:${pluginSpy.address().port}`
+      const verifyHub = new GameSessionHub({ defaultGameUrl: spyUrl, bridgeUrl: 'http://127.0.0.1:1', idleMs: 0 })
+      try {
+        const res1 = await verifyHub.verifyWorktree({ worktreePath: wtBodies })
+        const wasm1 = readFileSync(join(wtBodies, 'engine', 'page', 'core.wasm'), 'utf8')
+        check(
+          res1.mode === 'server' && res1.reason === 'bodies_requires_server' && res1.coreBuilt === true && wasm1.startsWith('FRESH_CORE_'),
+          `verifyWorktree rebuilds stale core.wasm when bodies.rs changed (${res1.mode}, coreBuilt=${res1.coreBuilt}, wasm=${wasm1.slice(0, 16)})`,
+        )
+        // Second verify while preview server is already running must STILL rebuild core.wasm
+        writeFileSync(join(wtBodies, 'engine', 'page', 'core.wasm'), 'STALE_AGAIN')
+        const res2 = await verifyHub.verifyWorktree({ worktreePath: wtBodies })
+        const wasm2 = readFileSync(join(wtBodies, 'engine', 'page', 'core.wasm'), 'utf8')
+        check(
+          res2.mode === 'server' && res2.coreBuilt === true && wasm2.startsWith('FRESH_CORE_'),
+          `verifyWorktree rebuilds core.wasm even when worktree preview server is already running (coreBuilt=${res2.coreBuilt})`,
+        )
+
+        // 2) Non-root plugin-only worktree must NOT reload defaultGameUrl (#391, #446)
+        const wtPlugin = makeMockWorktree('wt-plugin')
+        writeFileSync(join(wtPlugin, 'engine', 'plugins', 'demo', 'page.ts'), 'export const v = 2\n')
+        const plugRes = await verifyHub.verifyWorktree({ worktreePath: wtPlugin })
+        check(
+          plugRes.mode === 'server' && plugRes.servedFrom === resolve(wtPlugin) && pluginSpyHits === 0,
+          `non-root plugin-only worktree boots isolated server without touching defaultGameUrl (mode=${plugRes.mode}, spyHits=${pluginSpyHits})`,
+        )
+
+        // 3) Core-only verify requires act access (refuses human-controlled live tab) & waits for post-recore coreReverted (#391, #446)
+        const wtCore = makeMockWorktree('wt-core')
+        writeFileSync(join(wtCore, 'engine', 'core', 'src', 'world.rs'), '// v2 worldgen\n')
+        const wsLive = makeFakeWs()
+        verifyHub.attachSocket(wsLive, { sessionId: 'live_recore', kind: 'live' })
+        let actBlocked = false
+        try {
+          await verifyHub.verifyWorktree({ worktreePath: wtCore, sessionId: 'live_recore' })
+        } catch (err) {
+          actBlocked = err instanceof GameControlInterruptedError
+        }
+        check(
+          actBlocked && !wsLive.sent.some((m) => m.type === 'command'),
+          'verifyWorktree recore requires act access and refuses human-controlled live tab without sending commands',
+        )
+
+        await verifyHub.getSession('live_recore').control.releaseHuman('human')
+        let debugCalls = 0
+        wsLive.sendJson = (m) => {
+          wsLive.sent.push(m)
+          if (m.type !== 'command') return
+          queueMicrotask(() => {
+            if (m.op === 'debug') {
+              debugCalls++
+              // First debug (recore) returns coreReverted: false immediately; worker reverts asynchronously later
+              const reverted = debugCalls >= 2
+              wsLive.emit('message', JSON.stringify({ type: 'response', id: m.id, ok: true, result: { ok: true, recoreMs: 11, coreReverted: reverted, moverRecored: false } }))
+            } else if (m.op === 'waitFor') {
+              wsLive.emit('message', JSON.stringify({ type: 'response', id: m.id, ok: true, result: { ok: true, coreReverted: true, status: {} } }))
+            }
+          })
+        }
+        const recoreRes = await verifyHub.verifyWorktree({ worktreePath: wtCore, sessionId: 'live_recore' })
+        check(
+          recoreRes.mode === 'recore' && recoreRes.moverRecored === false && recoreRes.coreReverted === true && debugCalls >= 2,
+          `verifyWorktree recore waits for workers and surfaces post-recore coreReverted=true (coreReverted=${recoreRes.coreReverted}, debugCalls=${debugCalls})`,
+        )
+
+        // 4) Scoped wasm token on real Studio Bridge remains valid past 60 s (no 401 on late worker re-hire) while rejecting wrong worktree / other routes (#391, #446)
+        const tokBridge = await createStudioBridge({ port: 0, autoConnectT3: false, writeRuntimeState: false })
+        const realNow = Date.now
+        const thisWt = resolve(import.meta.dirname, '..', '..')
+        try {
+          const tok = tokBridge.issueWasmToken(thisWt)
+          Date.now = () => realNow() + 120_000
+          const okRes = await fetch(`${tokBridge.url}/studio/api/worktree/core.wasm?worktree=${encodeURIComponent(thisWt)}&token=${encodeURIComponent(tok)}`)
+          const wrongWtRes = await fetch(`${tokBridge.url}/studio/api/worktree/core.wasm?worktree=${encodeURIComponent(wtBodies)}&token=${encodeURIComponent(tok)}`)
+          const wrongRouteRes = await fetch(`${tokBridge.url}/studio/api/t3/status?worktree=${encodeURIComponent(thisWt)}&token=${encodeURIComponent(tok)}`)
+          const hasCore = existsSync(join(thisWt, 'engine', 'page', 'core.wasm'))
+          const okExpected = hasCore ? okRes.status === 200 : okRes.status === 404
+          check(
+            okExpected && wrongWtRes.status === 401 && wrongRouteRes.status === 401,
+            `wasm token stays valid past 60 s for its worktree while rejecting other worktrees/routes (ok=${okRes.status}, wrongWt=${wrongWtRes.status}, wrongRoute=${wrongRouteRes.status})`,
+          )
+        } finally {
+          Date.now = realNow
+          await tokBridge.close()
+        }
+      } finally {
+        await verifyHub.closeAll()
+        await new Promise((r) => pluginSpy.close(r))
+      }
     }
   }
 
@@ -329,6 +502,13 @@ mkdirSync(workDir, { recursive: true })
   } finally {
     studioSrv.stop()
   }
+}
+
+if (process.argv.includes('--unit')) {
+  try { rmSync(workDir, { recursive: true, force: true }) } catch { /* ignore */ }
+  console.log(`\nstudio (--unit): ${failures.length ? `${failures.length} FAILED` : 'ok'}`)
+  if (failures.length) console.log(failures.map((f) => `  - ${f}`).join('\n'))
+  process.exit(failures.length ? 1 : 0)
 }
 
 // ── 2. Start Mock T3 Code Server (full Effect RPC + DPoP + Upload + Asset + Voice) ──
@@ -806,7 +986,9 @@ try {
   const placeAt = [Math.round(pickMcp.data.cell[0]), Math.round(pickMcp.data.cell[1]) + 20, Math.round(pickMcp.data.cell[2])]
   const placeMcp = await mcpTool('game_world', { sessionId: headlessId, op: 'place', at: placeAt, radius: 4, kind: 8 })
   const placedKind = (await mcpTool('game_eval', { sessionId: headlessId, expression: `engine.kind(${placeAt[0]}, ${placeAt[1]}, ${placeAt[2]}) & 15` })).data.value
-  check(placeMcp.data.ok === true && placedKind === 8, `MCP game_world op=place places voxels at requested at=[${placeAt}] (kind=${placedKind})`)
+  const editsAfterPlace = (await mcpTool('game_flight_recorder', { sessionId: headlessId, maxKeyframes: 2 })).data.edits ?? []
+  const placeRecorded = editsAfterPlace.some((e) => e.op === 'place' && Array.isArray(e.at) && e.at.join() === placeAt.join())
+  check(placeMcp.data.ok === true && placedKind === 8 && placeRecorded, `MCP game_world op=place places voxels at requested at=[${placeAt}] and records edit in recorder (kind=${placedKind}, recorded=${placeRecorded})`)
 
   const dbgMcp = await mcpTool('game_debug', { sessionId: headlessId, paused: true, stepFrames: 2 })
   check(dbgMcp.data.ok && dbgMcp.data.paused === true && dbgMcp.data.coreReverted === false, 'MCP game_debug pauses & steps exact frames and reports coreReverted')
