@@ -82,6 +82,39 @@ fn lateral_effective_mass(share: f32, row_sum: f32, upright: f32) -> f32 {
     }
 }
 
+/// Projects desired `(want_long, want_lat)` tyre impulses onto the combined-slip friction ellipse
+/// `(j_long / long_cap)^2 + (j_lat / lat_cap)^2 <= 1.0` (#307 box 13).
+/// Inside the ellipse both demands are met exactly, and the mapping is C0-continuous everywhere
+/// (including across the ellipse boundary and across `want_long == 0`). When saturated:
+/// - Braking/opposing demand (`braking == true`) weights `(1.5, 1.0)` so full braking mid-corner keeps
+///   ~55% lateral grip and ~83% braking (Michelin ABS regime), visibly widening turn radius.
+/// - Drive demand (`braking == false`) weights `(1.0, 1.8)` so cornering under throttle shares the
+///   ellipse smoothly (~90–96% lateral grip) without starving steering or rear stability.
+#[inline]
+fn project_friction_ellipse(want_long: f32, want_lat: f32, long_cap: f32, lat_cap: f32, braking: bool) -> (f32, f32) {
+    let has_long = long_cap > 1e-9;
+    let has_lat = lat_cap > 1e-9;
+    if !has_long && !has_lat {
+        return (0.0, 0.0);
+    }
+    if !has_long {
+        return (0.0, want_lat.clamp(-lat_cap, lat_cap));
+    }
+    if !has_lat {
+        return (want_long.clamp(-long_cap, long_cap), 0.0);
+    }
+    let ux = want_long / long_cap;
+    let uy = want_lat / lat_cap;
+    if ux * ux + uy * uy <= 1.0 {
+        return (want_long, want_lat);
+    }
+    let (long_w, lat_w) = if braking { (1.5, 1.0) } else { (1.0, 1.8) };
+    let dx = ux.clamp(-long_w, long_w);
+    let dy = uy.clamp(-lat_w, lat_w);
+    let inv = 1.0 / (dx * dx + dy * dy).sqrt();
+    (long_cap * dx * inv, lat_cap * dy * inv)
+}
+
 /// How far a crash pushes a vehicle's hull in (`Hull::crush_local`, cells), from how fast it closed on what it hit
 /// (cells a second) and its impulse: nothing under 35 cells a second (12.6 km/h), up to 2.32 cells (23 cm).
 /// The severity follows the page's `recordImpact` curve. Collision works on whole faces and the fine look dents locally.
@@ -192,12 +225,17 @@ pub struct Live {
     /// thing that lives is broken by how much of its speed one step takes, however many touches share the blow.
     pub(super) was: V,
     pub jolt: f32,
-    /// Progressive steering angle (-1 to 1), current front steering angle (radians), and smoothed longitudinal/lateral acceleration (cells/s²) for weight transfer.
+    /// Progressive steering angle (-1 to 1) and current front steering angle (radians).
     steer_now: f32,
     pub steer_rad: f32,
-    prev_rolls: f32,
-    long_acc: f32,
-    lat_acc: f32,
+    /// Explicit handling traits (`0..1`), decoupled from `top` and `wheelbase` (#307 box 19).
+    pub sport: f32,
+    pub heavy: f32,
+    /// Post-impact cooldown (seconds) during which driving assists yield to physical collision rebound spin (#307 box 14).
+    impact_cool: f32,
+    /// Maximum combined friction-ellipse norm across grounded wheels on the last step (diagnostic for #307 box 13 tests).
+    #[cfg(test)]
+    pub(crate) last_max_ellipse: f32,
     /// Burnout launch control: charge built holding throttle + handbrake stationary/slow, and the 0.8 s launch surge.
     pub burnout_charge: f32,
     pub launch_timer: f32,
@@ -237,7 +275,9 @@ impl Live {
         Live {
             front: 0, feet: Vec::new(), grip: 1.0, power: 0.0, top: 0.0, steer: 0.0, hover: 0.0, lift: 0.0, upright: 0.0, turns: 0.0, jump: 0.0, tough: 120.0,
             go: 0.0, turn: 0.0, rise: 0.0, side: 0.0, figure: false, carved: false, ghost: false, hop: false, rolling: 0.0, rolled: 0.0, heard: HOLD, heading: 0.0, aloft: false, on: 0, quiet: 0.0, hurt: false, fall: 1.0, climb: 0.0, climbing: None, reel: 0.0, base: None, frame: None, cling: false, turning: 0, lost: 0.0, fresh: 0.0, was: [0.0; 3], jolt: 0.0,
-            steer_now: 0.0, steer_rad: 0.0, prev_rolls: 0.0, long_acc: 0.0, lat_acc: 0.0,
+            steer_now: 0.0, steer_rad: 0.0, sport: 0.0, heavy: 0.0, impact_cool: 0.0,
+            #[cfg(test)]
+            last_max_ellipse: 0.0,
             burnout_charge: 0.0, launch_timer: 0.0, launch_power: 0.0,
             boost_ask: false, boost_fuel: 1.0, boost_on: false, boost_cd: 0.0, air_time: 0.0, overturned: 0.0,
             wetness: 0.0, surface_grip: 0.0, surf_base: 1.0, wheelbase: 28.0, road_grade: 0.0, road_cross: 0.0, hull: None, given: [0.0; 3],
@@ -246,11 +286,17 @@ impl Live {
     }
 
     /// The motor's numbers, as a page or a world process gives them: front, grip, power, top, steer, hover, lift,
-    /// upright, turns, jump, tough, then for each foot x, y, z, reach, steers, drives.
+    /// upright, turns, jump, tough, then for each foot x, y, z, reach, steers, drives, plus optional trailing
+    /// explicit handling traits `(sport, heavy)` in `0..1` (#307 box 19).
     pub fn set(&mut self, n: &[f32]) -> bool {
-        if n.len() < 11 || (n.len() - 11) % 6 != 0 || n.iter().any(|v| !v.is_finite()) {
+        if n.len() < 11 || n.iter().any(|v| !v.is_finite()) {
             return false;
         }
+        let rem = (n.len() - 11) % 6;
+        if rem != 0 && rem != 2 {
+            return false;
+        }
+        let foot_end = n.len() - rem;
         self.front = (n[0] as u8).min(3);
         self.grip = n[1].clamp(0.0, 4.0);
         self.power = n[2].clamp(0.0, 2000.0);
@@ -262,7 +308,14 @@ impl Live {
         self.turns = n[8].clamp(0.0, 12.0);
         self.jump = n[9].clamp(0.0, 300.0);
         self.tough = n[10].clamp(10.0, 2000.0);
-        self.feet = n[11..].chunks_exact(6).take(16).map(|f| Foot { at: [f[0], f[1], f[2]], reach: f[3].clamp(1.0, 24.0), steers: f[4] != 0.0, drives: f[5] != 0.0, pressed: 0.0, spun: 0.0, road: f32::NAN, rise: 0.0, surf: 1.0, surf_cell: [i32::MIN; 3], surf_gen: u64::MAX, surf_base: 1.0 }).collect();
+        self.feet = n[11..foot_end].chunks_exact(6).take(16).map(|f| Foot { at: [f[0], f[1], f[2]], reach: f[3].clamp(1.0, 24.0), steers: f[4] != 0.0, drives: f[5] != 0.0, pressed: 0.0, spun: 0.0, road: f32::NAN, rise: 0.0, surf: 1.0, surf_cell: [i32::MIN; 3], surf_gen: u64::MAX, surf_base: 1.0 }).collect();
+        if rem == 2 {
+            self.sport = n[foot_end].clamp(0.0, 1.0);
+            self.heavy = n[foot_end + 1].clamp(0.0, 1.0);
+        } else {
+            self.sport = 0.0;
+            self.heavy = 0.0;
+        }
         self.detached_wheels = 0;
         self.carved_wheels = 0;
         self.wheel_health = [1.0; 4];
@@ -687,18 +740,14 @@ impl Live {
         // reconciled with any explicit per-vehicle `drive_aux` wetness override (#307).
         let env_rain = if rain_intensity.is_finite() { rain_intensity.clamp(0.0, 1.0) } else { 0.0 };
         let wet = env_rain.max(self.wetness.clamp(0.0, 1.0));
-        // Handling archetypes derived from motor stats: high-speed sports cars get sharper turn-in & playful
-        // power-oversteer; heavy long-wheelbase buses/trucks get planted low-roll weight & stronger momentum.
-        let sport = if rolling {
-            ((self.top - 280.0) / 320.0).clamp(0.0, 1.0) * (1.0 - ((self.wheelbase - 36.0) / 24.0).clamp(0.0, 0.7))
-        } else {
-            0.0
-        };
-        let heavy = if rolling {
-            ((self.wheelbase - 38.0) / 28.0).clamp(0.0, 1.0) * (1.0 - ((self.top - 260.0) / 160.0).clamp(0.0, 1.0))
-        } else {
-            0.0
-        };
+        // Explicit handling archetype traits (0..1), independent of `top` and `wheelbase` (#307 box 19).
+        let sport = if rolling { self.sport.clamp(0.0, 1.0) } else { 0.0 };
+        let heavy = if rolling { self.heavy.clamp(0.0, 1.0) } else { 0.0 };
+        self.impact_cool = (self.impact_cool - h).max(0.0);
+        #[cfg(test)]
+        {
+            self.last_max_ellipse = 0.0;
+        }
         // Burnout & launch control: stationary/slow (< 18 cells/s) with throttle + handbrake pins front brakes,
         // spins rear tires and builds launch charge; releasing handbrake unleashes a crisp 0.8 s launch grip surge.
         let in_burnout = rolling && !flies && self.on >= 2 && rolls.abs() < 18.0 && go > 0.5 && handbrake > 0.5;
@@ -813,9 +862,17 @@ impl Live {
         #[derive(Clone, Copy)]
         struct WheelPatch {
             foot_idx: u8,
-            at: V,
+            r: V,
+            at_long: V,
+            at_lat: V,
             wheel: V,
             across: V,
+            local_along: f32,
+            local_lat: f32,
+            pressed: f32,
+            spring: f32,
+            damp: f32,
+            v_up: f32,
             press: f32,
             base: f32,
             surf: f32,
@@ -823,15 +880,18 @@ impl Live {
             along: f32,
             drive: f32,
             want_long: f32,
+            long_cap: f32,
             lat_cap: f32,
             steers: bool,
             drives: bool,
         }
         const EMPTY_WHEEL: WheelPatch = WheelPatch {
             foot_idx: 0,
-            at: [0.0; 3], wheel: [1.0, 0.0, 0.0], across: [0.0, 0.0, 1.0],
+            r: [0.0; 3], at_long: [0.0; 3], at_lat: [0.0; 3],
+            wheel: [1.0, 0.0, 0.0], across: [0.0, 0.0, 1.0],
+            local_along: 0.0, local_lat: 0.0, pressed: 0.0, spring: 0.0, damp: 0.0, v_up: 0.0,
             press: 0.0, base: 1.0, surf: 1.0, base_most: 0.0, along: 0.0, drive: 0.0,
-            want_long: 0.0, lat_cap: 0.0, steers: false, drives: false,
+            want_long: 0.0, long_cap: 0.0, lat_cap: 0.0, steers: false, drives: false,
         };
         let mut wheels = [EMPTY_WHEEL; MAX_FEET];
         let mut n_wheels = 0usize;
@@ -839,6 +899,15 @@ impl Live {
         let mut surf_base_sum = 0.0f32;
         let mut surf_sum = 0.0f32;
         let mut sum_f_y = 0.0f32;
+        let local_fwd = FRONTS[self.front as usize];
+        let local_right = [-local_fwd[2], 0.0, local_fwd[0]];
+        // Physical suspension load-transfer geometry (#307 box 15):
+        // - Longitudinal anti-squat / anti-dive height (`anti_pitch`) gives natural launch squat & braking dive.
+        // - Suspension roll-center height (`roll_center`) gives physical cornering roll & load transfer without tip-over.
+        // - Upright two-wheelers (`upright > 0`) act at COM height (1.0) so L-shaped scooter inertia (`I_xy`)
+        //   cannot turn roll/pitch moments into phantom yaw oversteer.
+        let anti_pitch_base = if self.upright > 0.0 { 1.0 } else { 0.61 + 0.11 * sport + 0.13 * heavy };
+        let roll_center = if self.upright > 0.0 { 1.0 } else { 0.55 + 0.05 * sport + 0.10 * heavy };
         // Every foot meets the body as it was when the step began, and their pushes are given together after: pushed
         // one after another, each met the body as the one before left it, and whichever went first had the edge (a car
         // whose left feet always pushed first turned right, steadily: 5 m off its line in 335 m).
@@ -864,7 +933,8 @@ impl Live {
                 foot.surf = 1.0;
                 continue;
             }
-            let r = turn(b.rot, sub(foot.at, b.com));
+            let local_r = sub(foot.at, b.com);
+            let r = turn(b.rot, local_r);
             let hit = ray_hit(ground, o, add(b.pos, w(r)), w(down), foot.reach);
             let Some((far, hit_cell)) = hit else {
                 foot.pressed += (0.0 - foot.pressed) * (h * 30.0).min(1.0);
@@ -902,38 +972,32 @@ impl Live {
             let damp = 2.0 * DAMP * (spring * mass / n).sqrt();
             // Damped against how fast it closes on the road: climbing a hill is not the spring opening.
             let rising = if rolling { foot.rise } else { 0.0 };
+            let v_up = dot(b.speed_at(r), up) - rising;
             // Pressed in further than it stands, what rolls stiffens, as a car's spring meets its stop.
             let more = if rolling { (foot.pressed - SAG * foot.reach).max(0.0) } else { 0.0 };
             let stop = spring * more * more / (STOP * foot.reach);
-            let press = (spring * foot.pressed + stop - damp * (dot(b.speed_at(r), up) - rising)).clamp(0.0, weight * 4.0 / n);
-            // What rolls is pushed along its own up, as a car's springs push, but only the up of that moves it: the
-            // rest is what its tyres' grip answers, and only turns it. Pushed straight up at a foot under its middle, a
-            // short cart tilted past its feet by a step went over backwards; pushed along a grade, it was thrown.
-            if rolling {
-                let f = scale(down, -press * h);
-                if n_pushes < pushes.len() {
-                    pushes[n_pushes] = (r, f);
-                    n_pushes += 1;
-                }
-                sum_f_y += f[1].max(0.0);
-                held = add(held, [f[0], 0.0, f[2]]);
-            } else if n_pushes < pushes.len() {
+            let press = (spring * foot.pressed + stop - damp * v_up).clamp(0.0, weight * 4.0 / n);
+            if !rolling && n_pushes < pushes.len() {
                 pushes[n_pushes] = (r, scale(up, press * h));
                 n_pushes += 1;
             }
-            // Grip and drive act most of the way up from where the foot meets the ground to the height of the thing's
-            // middle: pushed at the road itself, a car at 12 m/s went onto two wheels in a turn. Upright single-track
-            // two-wheelers (`upright > 0`) act at COM height (1.0) because lean cancels roll moment in reality and
-            // L-shaped scooter inertia (`I_xy`) otherwise turns roll torque into runaway phantom yaw oversteer (#307).
             let foot_at = add(r, scale(down, far));
-            let lift_frac = if self.upright > 0.0 { 1.0 } else { 0.7 };
-            let at = sub(foot_at, scale(down, dot(foot_at, down) * lift_frac));
+            let h_cg = dot(foot_at, down);
+            // Physical pitch moment arm is bounded by wheelbase geometry (`<= 0.28 * wheelbase`) so short
+            // high-CG carts astride steps never tip backward under standstill hold (#307 box 15).
+            let h_pitch = if self.upright > 0.0 {
+                0.0
+            } else {
+                (h_cg * (1.0 - anti_pitch_base)).min(self.wheelbase * 0.28)
+            };
+            let at_long = sub(foot_at, scale(down, (h_cg - h_pitch).max(0.0)));
+            let at_lat = sub(foot_at, scale(down, h_cg * roll_center));
             if legs && self.reel > 0.0 {
                 continue;
             }
             if legs {
                 // At the height of its middle: a person who stops does not pitch over their own feet.
-                let at = sub(foot_at, scale(down, dot(foot_at, down)));
+                let at = sub(foot_at, scale(down, h_cg));
                 let v = b.speed_at(at);
                 let more = [stride[0] - v[0], 0.0, stride[2] - v[2]];
                 let long = dot(more, more).sqrt();
@@ -945,7 +1009,7 @@ impl Live {
                 continue;
             }
             let (wheel, across) = if foot.steers { (add(scale(flat, cos), scale(right, sin)), sub(scale(right, cos), scale(flat, sin))) } else { (flat, right) };
-            let v_at = b.speed_at(at);
+            let v_at = b.speed_at(at_lat);
             let bay_on = crate::bay::on();
             let surf_gen = ((ground.edit_gen & 0x7FFF_FFFF) << 33)
                 | (u64::from(if bay_on { crate::bay::pack_gen() } else { 0 }) << 1)
@@ -970,26 +1034,89 @@ impl Live {
             foot.surf = w_surf;
             surf_base_sum += w_base;
             surf_sum += w_surf;
-            let base_most = self.grip * w_surf * press * h;
             if n_wheels < MAX_FEET {
                 wheels[n_wheels] = WheelPatch {
                     foot_idx: idx as u8,
-                    at,
+                    r,
+                    at_long,
+                    at_lat,
                     wheel,
                     across,
+                    local_along: dot(local_r, local_fwd),
+                    local_lat: dot(local_r, local_right),
+                    pressed: foot.pressed,
+                    spring,
+                    damp,
+                    v_up,
                     press,
                     base: w_base,
                     surf: w_surf,
-                    base_most,
+                    base_most: 0.0,
                     along: 0.0,
                     drive: 0.0,
                     want_long: 0.0,
-                    lat_cap: base_most,
+                    long_cap: 0.0,
+                    lat_cap: 0.0,
                     steers: foot.steers,
                     drives: foot.drives,
                 };
                 n_wheels += 1;
             }
+        }
+        // Physical spring-coupled anti-roll bar across left/right axle pairs (#307 box 15): transfers load and
+        // resists roll through the suspension springs themselves (zero vertical sum, zero scripted `b.spin` roll).
+        if rolling && self.upright == 0.0 && n_wheels >= 2 {
+            let max_press = mass * G * self.fall.max(0.05) * 4.0 / n;
+            let arb_ratio = 0.35 + 0.35 * sport + 2.8 * heavy;
+            let arb_damp_ratio = arb_ratio.sqrt();
+            let mut paired = [false; MAX_FEET];
+            for i in 0..n_wheels {
+                if paired[i] {
+                    continue;
+                }
+                let mut best_j = None;
+                let mut best_da = 4.0f32;
+                for j in (i + 1)..n_wheels {
+                    if paired[j] || wheels[i].steers != wheels[j].steers {
+                        continue;
+                    }
+                    if wheels[i].local_lat * wheels[j].local_lat >= -1.0 {
+                        continue;
+                    }
+                    let da = (wheels[i].local_along - wheels[j].local_along).abs();
+                    if da < best_da {
+                        best_da = da;
+                        best_j = Some(j);
+                    }
+                }
+                if let Some(j) = best_j {
+                    paired[i] = true;
+                    paired[j] = true;
+                    let k_arb = arb_ratio * 0.5 * (wheels[i].spring + wheels[j].spring);
+                    let c_arb = arb_damp_ratio * 0.5 * (wheels[i].damp + wheels[j].damp);
+                    let raw_arb = k_arb * (wheels[i].pressed - wheels[j].pressed) - c_arb * (wheels[i].v_up - wheels[j].v_up);
+                    let lo_arb = (-wheels[i].press).max(wheels[j].press - max_press);
+                    let hi_arb = wheels[j].press.min(max_press - wheels[i].press);
+                    let f_arb = raw_arb.clamp(lo_arb, hi_arb);
+                    wheels[i].press += f_arb;
+                    wheels[j].press -= f_arb;
+                }
+            }
+        }
+        // Emit rolling suspension spring pushes (post-ARB) and compute each tyre's normal-load friction budget `base_most`.
+        for w in &mut wheels[..n_wheels] {
+            if rolling {
+                let f = scale(down, -w.press * h);
+                if n_pushes < pushes.len() {
+                    pushes[n_pushes] = (w.r, f);
+                    n_pushes += 1;
+                }
+                sum_f_y += f[1].max(0.0);
+                held = add(held, [f[0], 0.0, f[2]]);
+            }
+            w.base_most = self.grip * w.surf * w.press * h;
+            w.long_cap = w.base_most;
+            w.lat_cap = w.base_most;
         }
         if rolling {
             self.surf_base = if n_wheels > 0 {
@@ -1012,9 +1139,19 @@ impl Live {
             let hill_pull = dv_load / slope_denom;
             b.vel = sub(b.vel, add(scale(flat, hill_pull * road_grade), scale(right, hill_pull * road_cross)));
         }
+        let (mut drv_front, mut drv_rear) = (0.0f32, 0.0f32);
+        for (i, f) in self.feet.iter().enumerate() {
+            if f.drives && !(rolling && self.wheel_detached(i)) {
+                if f.steers { drv_front += 1.0; } else { drv_rear += 1.0; }
+            }
+        }
+        let awd_split = rolling && go > 0.0 && drv_front > 0.0 && drv_rear > 0.0;
+        let rear_bias = 0.5 + 0.28 * sport;
+        let mut yaw_budget = 0.0f32;
         for w in &mut wheels[..n_wheels] {
-            let along = dot(b.speed_at(w.at), w.wheel);
+            let along = dot(b.speed_at(w.at_long), w.wheel);
             w.along = along;
+            yaw_budget += (w.r[0] * w.r[0] + w.r[2] * w.r[2]).sqrt() * w.base_most;
             let foot = &mut self.feet[w.foot_idx as usize];
             if in_burnout && !w.steers {
                 // Rear wheels spin freely in place while front brakes hold the car during a burnout.
@@ -1037,13 +1174,17 @@ impl Live {
                 let drag_top = ROLL_RESIST * G * self.fall.max(0.05) + AERO_DRAG * top_dir * top_dir;
                 let total_power = self.power * (mult + if go > 0.0 { boost_jet } else { 0.0 });
                 let v_zero = top_dir.max(1.0) / (1.0 - (drag_top / total_power.max(1.0)).min(0.45));
-                go * self.power * mult * hb_drive * gear * (1.0 - v_fwd / v_zero).clamp(0.0, 1.0) * drive_gate * (mass / drivers) * h
+                let drive_share = if awd_split {
+                    if w.steers { (1.0 - rear_bias) / drv_front } else { rear_bias / drv_rear }
+                } else {
+                    1.0 / drivers
+                };
+                go * self.power * mult * hb_drive * gear * (1.0 - v_fwd / v_zero).clamp(0.0, 1.0) * drive_gate * (mass * drive_share) * h
             };
             w.drive = drive;
             total_drive_flat += drive * dot(w.wheel, flat);
         }
-        // Continuous longitudinal model (drive, rolling resistance, aero/overspeed drag, overrun engine braking,
-        // normal-load standstill/hill-start hold, service brake and handbrake) + stack-allocated `GRIPS` lateral solve.
+        // Continuous longitudinal model + combined-slip friction ellipse (`GRIPS` simultaneous Jacobi rounds, #307 box 13).
         let share = mass / n;
         if n_wheels > 0 {
             let on_share = mass / n_wheels as f32;
@@ -1077,7 +1218,7 @@ impl Live {
                             w.base_most
                         }
                     } else if w.along * go < 0.0 {
-                        w.base_most * (1.08 + 0.06 * sport)
+                        w.base_most * (1.0 + 0.06 * sport)
                     } else {
                         w.base_most * (1.0 + 0.08 * sport)
                     }
@@ -1159,23 +1300,22 @@ impl Live {
                     let j_resist = if p_pred > 0.0 { -resist } else if p_pred < 0.0 { resist } else { 0.0 };
                     w.drive + j_resist
                 };
-                w.want_long = want_long.clamp(-long_cap, long_cap);
+                w.want_long = want_long;
+                w.long_cap = long_cap;
                 w.lat_cap = lat_cap;
-            }
-            for w in &wheels[..n_wheels] {
-                kick(b, w.at, scale(w.wheel, w.want_long));
             }
             if jet > 0.0 {
                 kick(b, [0.0; 3], scale(flat, jet));
             }
-            // Then the feet grip sideways, all of them from the body as their pushes left it, `GRIPS` Jacobi rounds.
+            // Solve longitudinal & lateral tyre impulses jointly inside `GRIPS` simultaneous Jacobi rounds, projecting
+            // every wheel onto its combined-slip friction ellipse `(J_long / long_cap)^2 + (J_lat / lat_cap)^2 <= 1.0`.
             // Use a continuous Gershgorin-bounded coupled effective mass (linear + angular inertia `I^-1`) per wheel so
             // narrow vehicles cannot overshoot/diverge in simultaneous Jacobi updates without any step discontinuity.
             let mut lat_mass = [share; MAX_FEET];
             let mut cross_r = [[0.0f32; 3]; MAX_FEET];
             let mut inv_i_cr = [[0.0f32; 3]; MAX_FEET];
             for i in 0..n_wheels {
-                cross_r[i] = cross(wheels[i].at, wheels[i].across);
+                cross_r[i] = cross(wheels[i].at_lat, wheels[i].across);
                 inv_i_cr[i] = b.turn_resist(cross_r[i]);
             }
             for i in 0..n_wheels {
@@ -1187,86 +1327,85 @@ impl Live {
                 }
                 lat_mass[i] = lateral_effective_mass(share, row_sum, self.upright);
             }
+            let mut pushed_long = [0.0f32; MAX_FEET];
             let mut gripped = [0.0f32; MAX_FEET];
-            let mut more = [0.0f32; MAX_FEET];
+            let mut d_long = [0.0f32; MAX_FEET];
+            let mut d_lat = [0.0f32; MAX_FEET];
             for _ in 0..GRIPS {
                 for i in 0..n_wheels {
                     let w = &wheels[i];
-                    let was = gripped[i];
-                    more[i] = (was - dot(b.speed_at(w.at), w.across) * lat_mass[i]).clamp(-w.lat_cap, w.lat_cap) - was;
+                    let t_lat = gripped[i] - dot(b.speed_at(w.at_lat), w.across) * lat_mass[i];
+                    let braking = w.want_long * w.along < 0.0;
+                    let (new_long, new_lat) = project_friction_ellipse(w.want_long, t_lat, w.long_cap, w.lat_cap, braking);
+                    d_long[i] = new_long - pushed_long[i];
+                    d_lat[i] = new_lat - gripped[i];
                 }
                 for i in 0..n_wheels {
                     let w = &wheels[i];
-                    kick(b, w.at, scale(w.across, more[i]));
-                    gripped[i] += more[i];
+                    if d_long[i] != 0.0 {
+                        kick(b, w.at_long, scale(w.wheel, d_long[i]));
+                        pushed_long[i] += d_long[i];
+                    }
+                    if d_lat[i] != 0.0 {
+                        kick(b, w.at_lat, scale(w.across, d_lat[i]));
+                        gripped[i] += d_lat[i];
+                    }
                 }
             }
+            #[cfg(test)]
+            {
+                let mut max_e = 0.0f32;
+                for i in 0..n_wheels {
+                    let w = &wheels[i];
+                    let nx = if w.long_cap > 1e-9 { pushed_long[i] / w.long_cap } else { 0.0 };
+                    let ny = if w.lat_cap > 1e-9 { gripped[i] / w.lat_cap } else { 0.0 };
+                    max_e = max_e.max((nx * nx + ny * ny).sqrt());
+                }
+                self.last_max_ellipse = max_e;
+            }
         }
-        // GTA-style handling polish for rolling vehicles: drift initiation, yaw stability, visible weight transfer
-        // (launch squat, braking dive, cornering body roll bounded against flipping), and poised hill jumps.
+        // Bounded driving assists & recovery for actively driven (`told`) rolling vehicles (#307 boxes 14 & 15):
+        // - Un-driven (`!told`) cars and recently struck vehicles (`recent_hit`) spin and rebound freely without
+        //   yaw-settle, drift-assist, or airborne damping clobbering collision momentum.
+        // - Pitch squat/dive and cornering roll come solely from physical load transfer & anti-roll springs above.
         if rolling {
             let new_rolls = dot(b.vel, flat);
-            let raw_long = if h > 0.0 { ((new_rolls - self.prev_rolls) / h).clamp(-220.0, 220.0) } else { 0.0 };
-            self.prev_rolls = new_rolls;
-            let raw_lat = (-new_rolls * b.spin[1]).clamp(-220.0, 220.0);
-            let smooth = (h * 10.0).min(1.0);
-            self.long_acc += (raw_long - self.long_acc) * smooth;
-            self.lat_acc += (raw_lat - self.lat_acc) * smooth;
             let body_up = turn(b.rot, [0.0, 1.0, 0.0]);
+            let recent_hit = b.apart < 0.35 || b.touched > 0 || self.impact_cool > 0.0;
             if self.on >= 2 && body_up[1] > 0.85 {
-                // Crisp drift initiation when pulling handbrake into a corner, holding a heroic ~30-50° drift angle
-                // rather than spinning out uncontrollably.
-                let slip_now = if new_rolls > 15.0 { dot(b.vel, right).atan2(new_rolls) } else { 0.0 };
-                let slip_allow = 0.45 + (1.0 - surf).max(0.0) * 0.35 + 0.08 * sport;
-                if handbrake > 0.1 && self.steer_now.abs() > 0.1 && new_rolls > 25.0 {
-                    let over = slip_now.abs();
-                    let hold = (1.0 - ((over - slip_allow) / 0.42).clamp(0.0, 1.0)) * handbrake;
-                    let want_yaw = -self.steer_now * (1.1 + (new_rolls / self.top.max(1.0)).min(1.0) * 0.95) * (1.0 + (1.0 - surf).max(0.0) * 0.35) * hold;
-                    b.spin[1] += (want_yaw - b.spin[1]) * (h * 4.2).min(1.0);
-                } else if turning == 0.0 && handbrake < 0.05 {
-                    // Gently settle residual yaw rate when straightening out of a slide.
-                    let settle = (2.6 + 1.4 * heavy - 0.4 * sport).max(1.5);
-                    b.spin[1] *= (1.0 - settle * h).max(0.0);
-                }
-                // Expressive, flip-safe weight transfer for cars: rear squats on launch/burnout/boost, nose dives on
-                // brakes, chassis rolls in corners (heavy buses/trucks stay planted). Upright two-wheelers leave
-                // grounded pitch solely to their front/rear springs so static weight equilibrium is never disturbed.
-                if self.upright == 0.0 && self.on as usize >= n as usize {
-                    let local_right = cross(FRONTS[self.front as usize], [0.0, 1.0, 0.0]);
-                    let body_right = turn(b.rot, local_right);
-                    let slope_inv_len = 1.0 / slope_denom.sqrt();
-                    let cur_pitch = front[1] - road_grade * slope_inv_len;
-                    let cur_roll = dot(body_up, right) + road_cross * slope_inv_len;
-                    let max_squat = 0.026 + 0.016 * launch_surge + if self.boost_on { 0.008 } else { 0.0 };
-                    let pitch_mult = 1.0 + 0.45 * launch_surge + if self.boost_on { 0.25 } else { 0.0 };
-                    let pitch_torque = if in_burnout && cur_pitch < 0.016 {
-                        0.45 * self.burnout_charge * h
-                    } else if (self.long_acc > 8.0 && cur_pitch < max_squat) || (self.long_acc < -8.0 && cur_pitch > -0.045) {
-                        (self.long_acc / 150.0 * pitch_mult).clamp(-1.8, 1.45) * h
-                    } else {
-                        0.0
-                    };
-                    let max_roll = 0.085 - 0.045 * heavy - 0.012 * sport;
-                    let roll_mult = 1.0 - 0.55 * heavy - 0.15 * sport;
-                    let mut roll_torque = if (self.lat_acc > 12.0 && cur_roll > -max_roll) || (self.lat_acc < -12.0 && cur_roll < max_roll) {
-                        -(self.lat_acc / 75.0 * roll_mult).clamp(-2.8, 2.8) * h
-                    } else {
-                        0.0
-                    };
-                    if heavy > 0.0 && cur_roll.abs() > 0.012 {
-                        // Heavy long-wheelbase anti-roll bar keeps buses and trucks planted in corners.
-                        roll_torque -= (cur_roll * 18.0 * heavy).clamp(-2.8, 2.8) * h;
-                    }
-                    if pitch_torque != 0.0 || roll_torque != 0.0 {
-                        b.spin = add(b.spin, add(scale(body_right, pitch_torque), scale(flat, roll_torque)));
+                if told && !recent_hit {
+                    // Bounded yaw assist through inertia tensor `I^-1`, capped by grounded tyre yaw torque budget.
+                    let slip_now = if new_rolls > 15.0 { dot(b.vel, right).atan2(new_rolls) } else { 0.0 };
+                    let slip_allow = 0.45 + (1.0 - surf).max(0.0) * 0.35 + 0.08 * sport;
+                    let inv_i_yy = dot(body_up, b.turn_resist(body_up));
+                    let i_yy = if inv_i_yy > 1e-8 { 1.0 / inv_i_yy } else { 0.0 };
+                    if i_yy > 0.0 && yaw_budget > 0.0 {
+                        let spin_y = dot(b.spin, body_up);
+                        let dw = if handbrake > 0.1 && self.steer_now.abs() > 0.1 && new_rolls > 25.0 {
+                            let over = slip_now.abs();
+                            let hold = (1.0 - ((over - slip_allow) / 0.42).clamp(0.0, 1.0)) * handbrake;
+                            let want_yaw = -self.steer_now * (1.1 + (new_rolls / self.top.max(1.0)).min(1.0) * 0.95) * (1.0 + (1.0 - surf).max(0.0) * 0.35) * hold;
+                            (want_yaw - spin_y) * (h * 4.2).min(1.0)
+                        } else if turning == 0.0 && handbrake < 0.05 {
+                            // Gently settle residual yaw rate when actively driven straight out of a slide.
+                            let settle = (2.6 + 1.4 * heavy - 0.4 * sport).max(1.5);
+                            -spin_y * (settle * h).min(1.0)
+                        } else {
+                            0.0
+                        };
+                        if dw != 0.0 {
+                            let j_yaw = (dw * i_yy).clamp(-yaw_budget, yaw_budget);
+                            b.spin = add(b.spin, b.turn_resist(scale(body_up, j_yaw)));
+                        }
                     }
                 }
                 self.overturned = 0.0;
             } else if self.on == 0 && !flies && body_up[1] < 0.45 && dot(b.vel, b.vel) < 35.0 * 35.0
                 && (b.apart < 0.15 || (self.overturned >= 0.35 && b.apart < 0.45))
+                && self.impact_cool <= 0.0 && dot(b.spin, b.spin) <= 6.5 * 6.5
             {
-                // GTA-style roll-over recovery: wait for a tumble to settle before engaging, then roll away from
-                // the side the car lies on (steering only picks direction when lying nearly flat on its roof).
+                // GTA-style roll-over recovery: wait for a tumble to settle before engaging, yield on any fresh impact,
+                // and roll away from the side the car lies on via bounded roll/lift impulses.
                 let settled = dot(b.vel, b.vel) < 20.0 * 20.0 && dot(b.spin, b.spin) < 2.25;
                 if self.overturned >= 0.35 || settled {
                     self.overturned += h;
@@ -1284,19 +1423,28 @@ impl Live {
                     } else {
                         1.0
                     };
-                    let want = scale(flat, dir * 5.2);
-                    let blend = (h * 10.0).min(1.0);
-                    b.spin = add(b.spin, scale(sub(want, b.spin), blend));
+                    let inv_i_roll = dot(flat, b.turn_resist(flat));
+                    if inv_i_roll > 1e-8 {
+                        let i_roll = 1.0 / inv_i_roll;
+                        let blend = (h * 10.0).min(1.0);
+                        let dw_roll = (dir * 5.2 - dot(b.spin, flat)) * blend;
+                        let j_roll = (dw_roll * i_roll).clamp(-i_roll * 0.8, i_roll * 0.8);
+                        b.spin = add(b.spin, b.turn_resist(scale(flat, j_roll)));
+                    }
                     if body_up[1] < 0.15 && b.vel[1] < 10.0 {
-                        b.vel[1] = b.vel[1].max(16.0);
+                        let j_up = (16.0 - b.vel[1]).max(0.0) * mass;
+                        kick(b, [0.0; 3], [0.0, j_up, 0.0]);
                     }
                 }
             } else if self.on == 0 {
                 self.overturned = 0.0;
-                // Airborne off a hill crest: damp wild pitch/roll tumble while keeping true ballistic trajectory.
-                let damp = (1.0 - 1.4 * h).max(0.0);
-                b.spin[0] *= damp;
-                b.spin[2] *= damp;
+                // Airborne off a hill crest while actively driven (never un-driven or right after a collision/blast):
+                // gently damp wild pitch/roll tumble while keeping true ballistic trajectory.
+                if told && !recent_hit {
+                    let damp = (1.0 - 1.4 * h).max(0.0);
+                    b.spin[0] *= damp;
+                    b.spin[2] *= damp;
+                }
             } else {
                 self.overturned = 0.0;
             }
@@ -1631,8 +1779,9 @@ impl Bodies {
             let push = (30.0 * r * r / (far + r) / (b.count as f32).cbrt()).min(160.0);
             b.vel = add(b.vel, scale(add(unit(away), [0.0, 0.35, 0.0]), push));
             b.spin = add(b.spin, scale(unit(cross([0.0, 1.0, 0.0], away)), (push * 0.05).min(4.0)));
-            if far < r + b.radius * 0.5 {
-                if let Some(live) = &mut b.live {
+            if let Some(live) = &mut b.live {
+                live.impact_cool = live.impact_cool.max(0.5);
+                if far < r + b.radius * 0.5 {
                     live.hurt = true;
                 }
             }
@@ -1694,6 +1843,19 @@ impl Bodies {
         b.rouse();
         let hull = b.live.as_ref().unwrap().rides().then(|| Box::new(super::hull::Hull::of(b)));
         b.live.as_mut().unwrap().hull = hull;
+        true
+    }
+
+    /// Sets a living vehicle's explicit handling traits (`sport` and `heavy`, each `0..1`), decoupled from `top`
+    /// and `wheelbase` (#307 box 19). Returns false if not found or non-finite.
+    pub fn set_traits(&mut self, id: u32, sport: f32, heavy: f32) -> bool {
+        if !sport.is_finite() || !heavy.is_finite() {
+            return false;
+        }
+        let Some(b) = self.living(id) else { return false };
+        let live = b.live.as_mut().unwrap();
+        live.sport = sport.clamp(0.0, 1.0);
+        live.heavy = heavy.clamp(0.0, 1.0);
         true
     }
 
@@ -2023,7 +2185,7 @@ impl Bodies {
         let front = turn(b.rot, FRONTS[b.live.as_ref().unwrap().front as usize]);
         let live = b.live.as_mut().unwrap();
         live.heading = front[2].atan2(front[0]);
-        (live.steer_now, live.steer_rad, live.prev_rolls, live.long_acc, live.lat_acc) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        (live.steer_now, live.steer_rad, live.impact_cool) = (0.0, 0.0, 0.0);
         (live.burnout_charge, live.launch_timer, live.launch_power) = (0.0, 0.0, 0.0);
         (live.boost_ask, live.boost_on, live.boost_cd, live.air_time, live.overturned) = (false, false, 0.0, 0.0, 0.0);
         live.wetness = 0.0;
@@ -2092,6 +2254,9 @@ impl Bodies {
         if let Some(live) = &mut b.live {
             // Carried by it for a third of a second: legs that stopped it at once made a blow a twitch.
             live.reel = 0.35;
+            if live.rides() {
+                live.impact_cool = live.impact_cool.max(0.35);
+            }
         }
         true
     }
@@ -2283,6 +2448,15 @@ impl Bodies {
         found.truncate(STRUCK_MOST);
         for (mut s, k) in found {
             let (a, b, ra, n) = { let t = &self.touches[k]; (t.a, t.b, t.ra, t.n) };
+            for idx in [a, b] {
+                if idx != NONE {
+                    if let Some(live) = &mut self.list[idx].live {
+                        if live.rides() && s.push > 0.0 {
+                            live.impact_cool = live.impact_cool.max(0.45);
+                        }
+                    }
+                }
+            }
             let theirs = if b == NONE {
                 self.met(s.at, n).map_or(0, |c| self.ground.kind(c[0], c[1], c[2]))
             } else {
@@ -2445,6 +2619,7 @@ pub mod tests {
         for (x, z, reach, front) in [(38.56, 2.7, 5.94, true), (38.56, 19.3, 5.94, true), (9.62, 2.7, 7.09, false), (9.62, 19.3, 7.09, false)] {
             numbers.extend([x, 3.88, z, reach, front as u32 as f32, 1.0]);
         }
+        numbers.extend([1.0, 0.0]);
         assert!(bodies.motor(id, &numbers));
         id
     }
@@ -3606,6 +3781,7 @@ pub mod tests {
             for (x, z, front) in [(10.0, 2.5, false), (10.0, 19.5, false), (62.0, 2.5, true), (62.0, 19.5, true)] {
                 numbers.extend([x, 4.0, z, 7.0, front as u32 as f32, !front as u32 as f32]);
             }
+            numbers.extend([0.0, 0.85]);
             assert!(bodies.motor(id, &numbers));
             id
         };
@@ -4058,13 +4234,13 @@ pub mod tests {
 
     /// Delivery fleet vehicles matching `engine/page/delivery-vehicles.ts` (`prius`, `turbo`, `scooter`, `moped`).
     pub fn fleet(bodies: &mut Bodies, kind_name: &str, low: [i32; 3]) -> u32 {
-        let (size, floor, grip, power, top, steer, upright, tough, reach, foot_y, xr, xf, awd, two_wheeler): (
-            [usize; 3], usize, f32, f32, f32, f32, f32, f32, f32, f32, f32, f32, bool, bool
+        let (size, floor, grip, power, top, steer, upright, tough, reach, foot_y, xr, xf, awd, two_wheeler, sport, heavy): (
+            [usize; 3], usize, f32, f32, f32, f32, f32, f32, f32, f32, f32, f32, bool, bool, f32, f32
         ) = match kind_name {
-            "prius" => ([45, 15, 18], 2, 1.06, 58.0, 435.0, 0.60, 0.0, 440.0, 5.8, 3.1, 9.2, 35.0, true, false),
-            "turbo" => ([44, 14, 19], 2, 1.11, 84.0, 540.0, 0.62, 0.0, 510.0, 5.8, 3.1, 9.2, 34.8, true, false),
-            "scooter" => ([14, 13, 7], 1, 0.88, 72.0, 165.0, 0.68, 16.0, 320.0, 4.5, 2.2, 2.8, 11.2, false, true),
-            "moped" => ([21, 14, 9], 1, 0.95, 76.0, 265.0, 0.64, 13.0, 360.0, 5.2, 2.8, 3.6, 15.4, false, true),
+            "prius" => ([45, 15, 18], 2, 1.06, 58.0, 435.0, 0.60, 0.0, 440.0, 5.8, 3.1, 9.2, 35.0, true, false, 0.25, 0.0),
+            "turbo" => ([44, 14, 19], 2, 1.11, 84.0, 540.0, 0.62, 0.0, 510.0, 5.8, 3.1, 9.2, 34.8, true, false, 0.85, 0.0),
+            "scooter" => ([14, 13, 7], 1, 0.88, 72.0, 165.0, 0.68, 16.0, 320.0, 4.5, 2.2, 2.8, 11.2, false, true, 0.0, 0.0),
+            "moped" => ([21, 14, 9], 1, 0.95, 76.0, 265.0, 0.64, 13.0, 360.0, 5.2, 2.8, 3.6, 15.4, false, true, 0.0, 0.0),
             _ => panic!("unknown fleet vehicle {kind_name}"),
         };
         let mut cells = shell(size, kind(STEEL, OWN));
@@ -4095,6 +4271,7 @@ pub mod tests {
                 numbers.extend([x, foot_y, z, reach, front as u32 as f32, drives]);
             }
         }
+        numbers.extend([sport, heavy]);
         assert!(bodies.motor(id, &numbers));
         id
     }
@@ -6454,6 +6631,431 @@ mod handling_307_tests {
         }
         assert!(max_jump_car < 0.01, "car lat_mass must be continuous across 1.85 (no 46% cliff): max_step_jump={:.4}", max_jump_car);
         assert!(max_jump_upright < 0.01, "upright lat_mass must be continuous: max_step_jump={:.4}", max_jump_upright);
+    }
+
+    /// #307 box 13: combined-slip friction ellipse caps `(J_long / long_cap)^2 + (J_lat / lat_cap)^2 <= 1.0` on every
+    /// wheel every step, and slamming full brakes mid-corner visibly trades lateral grip for braking (widening
+    /// instantaneous turn radius vs coasting-while-cornering).
+    #[test]
+    fn box13_friction_circle_caps_combined_grip_and_trail_braking_widens_turn() {
+        // Part A: combined-slip ellipse invariant holds across braking+turning, WOT+turning, and handbrake drift.
+        for &(go, turn_in, hb) in &[(-1.0f32, 1.0f32, 0.0f32), (1.0, 1.0, 0.0), (1.0, 1.0, 1.0)] {
+            let mut bodies = Bodies::new();
+            let low = skidpad(&mut bodies);
+            let id = fleet(&mut bodies, "prius", low);
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            {
+                let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                b.rouse();
+                b.vel = [210.0, 0.0, 0.0];
+                b.spin = [0.0; 3];
+            }
+            let mut peak_ellipse = 0.0f32;
+            for _ in 0..90 {
+                bodies.drive(id, go, turn_in, hb, false, false);
+                bodies.out.clear();
+                bodies.advance(STEP);
+                let e = the(&bodies, id).live.as_ref().unwrap().last_max_ellipse;
+                assert!(
+                    e <= 1.0 + 1e-4,
+                    "combined-slip ellipse exceeded 1.0 (go={go}, turn={turn_in}, hb={hb}): {e:.5}"
+                );
+                peak_ellipse = peak_ellipse.max(e);
+            }
+            assert!(
+                peak_ellipse >= 0.98,
+                "maneuver (go={go}, turn={turn_in}, hb={hb}) must actually saturate the friction ellipse: peak={peak_ellipse:.4}"
+            );
+        }
+
+        // Part B: slamming full brakes mid-corner trades cornering grip for braking, reducing lateral g and
+        // widening instantaneous turn radius (v^2 / a_lat) compared to coasting into the same corner.
+        let corner_entry = |go: f32| {
+            let mut bodies = Bodies::new();
+            let low = skidpad(&mut bodies);
+            let id = fleet(&mut bodies, "prius", low);
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            {
+                let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                b.rouse();
+                b.vel = [220.0, 0.0, 0.0];
+                b.spin = [0.0; 3];
+                b.live.as_mut().unwrap().steer_now = 1.0;
+            }
+            let mut lat_g_sum = 0.0f32;
+            let mut radius_sum = 0.0f32;
+            let mut samples = 0usize;
+            for step in 0..48 {
+                let v_before = the(&bodies, id).vel;
+                bodies.drive(id, go, 1.0, 0.0, false, false);
+                bodies.out.clear();
+                bodies.advance(STEP);
+                if (12..36).contains(&step) {
+                    let b = the(&bodies, id);
+                    let v = (b.vel[0] * b.vel[0] + b.vel[2] * b.vel[2]).sqrt();
+                    let dv_x = (b.vel[0] - v_before[0]) / STEP;
+                    let dv_z = (b.vel[2] - v_before[2]) / STEP;
+                    // Perpendicular (centripetal) acceleration = |v x a| / |v|.
+                    let a_lat = (b.vel[0] * dv_z - b.vel[2] * dv_x).abs() / v.max(1.0);
+                    if a_lat > 1.0 {
+                        lat_g_sum += a_lat / G;
+                        radius_sum += (v * v) / a_lat;
+                        samples += 1;
+                    }
+                }
+            }
+            (lat_g_sum / samples.max(1) as f32, radius_sum / samples.max(1) as f32)
+        };
+        let (coast_lat_g, coast_r) = corner_entry(0.0);
+        let (brake_lat_g, brake_r) = corner_entry(-1.0);
+        eprintln!(
+            "box13 corner entry: coast lat_g={coast_lat_g:.3}g (R={coast_r:.1}), full brake lat_g={brake_lat_g:.3}g (R={brake_r:.1})"
+        );
+        assert!(
+            brake_lat_g < coast_lat_g * 0.80,
+            "full braking mid-corner must trade lateral grip for braking: brake={brake_lat_g:.3}g vs coast={coast_lat_g:.3}g"
+        );
+        assert!(
+            brake_r > coast_r * 1.15,
+            "full braking mid-corner must widen instantaneous turn radius vs coasting: brake R={brake_r:.1} vs coast R={coast_r:.1}"
+        );
+    }
+
+    /// #307 box 14: un-driven (`!told`) cars and recently struck vehicles preserve collision-imparted spin without
+    /// yaw-settle or airborne damping overriding `b.spin`.
+    #[test]
+    fn box14_undriven_car_keeps_collision_spin_without_yaw_settle_override() {
+        // Part A: un-driven (`!told`) grounded car with zero tyre grip must retain its yaw spin at natural
+        // solver damping (`~exp(-0.4*t)`), never killed by motor yaw-settle (`~exp(-2.6*t)`).
+        {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = car(&mut bodies, low);
+            run(&mut bodies, 1.5, id, [0.0; 3]);
+            {
+                let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                b.rouse();
+                b.vel = [0.0; 3];
+                b.spin = [0.0, 2.0, 0.0];
+                let live = b.live.as_mut().unwrap();
+                live.heard = HOLD + 1.0; // un-driven (!told)
+                live.grip = 0.0; // isolate motor yaw-settle from tyre friction
+            }
+            for _ in 0..120 {
+                bodies.out.clear();
+                bodies.advance(STEP);
+            }
+            let spin_y = the(&bodies, id).spin[1];
+            eprintln!("box14 un-driven (!told) grounded yaw spin after 1.0 s (init 2.0): {spin_y:.3} rad/s");
+            assert!(
+                spin_y > 1.20,
+                "un-driven car must not run motor yaw-settle (expected ~1.34 rad/s from 0.4/s damping, got {spin_y:.3})"
+            );
+        }
+
+        // Part B: un-driven (`!told`) airborne car retains pitch/roll tumble from blast/collision without airborne damp.
+        {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = car(&mut bodies, [low[0], low[1] + 180, low[2]]);
+            {
+                let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                b.rouse();
+                b.vel = [0.0, 40.0, 0.0];
+                b.spin = [2.5, 0.0, 2.0];
+                b.live.as_mut().unwrap().heard = HOLD + 1.0;
+            }
+            for _ in 0..60 {
+                bodies.out.clear();
+                bodies.advance(STEP);
+            }
+            let s = the(&bodies, id).spin;
+            let mag_xz = (s[0] * s[0] + s[2] * s[2]).sqrt();
+            let init_xz = (2.5f32 * 2.5 + 2.0 * 2.0).sqrt();
+            eprintln!("box14 un-driven airborne pitch/roll after 0.5 s: {mag_xz:.3} / {init_xz:.3}");
+            assert!(
+                mag_xz > init_xz * 0.72,
+                "un-driven airborne car must not apply driven airborne damp: {mag_xz:.3} vs init {init_xz:.3}"
+            );
+        }
+
+        // Part C: off-center physical collision on a driven car going straight (`drive(0, 0, 0)`) sets impact_cool
+        // and preserves collision rebound spin without yaw-settle erasing it immediately after impact.
+        {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = fleet(&mut bodies, "prius", low);
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            {
+                let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                b.live.as_mut().unwrap().grip = 0.05; // low grip so yaw-settle vs rebound is unmistakable
+            }
+            let p = spot(&bodies, id);
+            // Throw a heavy steel ball into the front-right fender to impart yaw spin.
+            bodies.throw_ball([p[0] + 18.0, p[1], p[2] + 35.0], [0.0, 0.0, -320.0], 4, kind(crate::kinds::STEEL, OWN));
+            let mut hit_spin = 0.0f32;
+            let mut hit_step = None;
+            for step in 0..80 {
+                bodies.drive(id, 0.0, 0.0, 0.0, false, false);
+                bodies.out.clear();
+                bodies.advance(STEP);
+                let sy = the(&bodies, id).spin[1].abs();
+                if hit_step.is_none() && sy > 0.25 {
+                    hit_spin = sy;
+                    hit_step = Some(step);
+                }
+                if let Some(hs) = hit_step {
+                    if step == hs + 24 {
+                        // 0.20 s after impact: yaw-settle must still be yielding to collision spin.
+                        let after_spin = the(&bodies, id).spin[1].abs();
+                        eprintln!("box14 collision spin: at hit={hit_spin:.3}, +0.20s={after_spin:.3} rad/s");
+                        assert!(
+                            after_spin > hit_spin * 0.70,
+                            "recent collision spin must not be erased by yaw-settle: hit={hit_spin:.3}, +0.20s={after_spin:.3}"
+                        );
+                        break;
+                    }
+                }
+            }
+            assert!(hit_step.is_some(), "off-center steel ball hit must impart measurable yaw spin");
+        }
+    }
+
+    /// #307 box 15: squat, dive, and cornering roll emerge from physical load transfer & spring-coupled anti-roll
+    /// bars (zero scripted `b.spin` pitch/roll injection), `heavy` anti-roll bars stiffen roll physically, and no
+    /// vehicle flips on dry or wet full-lock cornering.
+    #[test]
+    fn box15_physical_load_transfer_squat_dive_roll_without_scripted_spin_and_no_flip() {
+        // Part A: zero tyre grip produces zero phantom squat/dive even when chassis speed changes (proves no scripted
+        // acceleration-to-spin lean injection).
+        {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = car(&mut bodies, low);
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            {
+                let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                b.rouse();
+                b.live.as_mut().unwrap().grip = 0.0;
+            }
+            let pitch0 = turn(the(&bodies, id).rot, FRONTS[0])[1];
+            let mut max_dpitch = 0.0f32;
+            for _ in 0..30 {
+                {
+                    let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                    b.vel[0] += 1.5; // external COM acceleration with zero tyre force
+                }
+                bodies.drive(id, 1.0, 0.0, 0.0, false, false);
+                bodies.out.clear();
+                bodies.advance(STEP);
+                let pitch = turn(the(&bodies, id).rot, FRONTS[0])[1];
+                max_dpitch = max_dpitch.max((pitch - pitch0).abs());
+            }
+            assert!(
+                max_dpitch < 0.004,
+                "zero-grip COM acceleration must not inject scripted pitch lean: max_dpitch={max_dpitch:.5}"
+            );
+        }
+
+        // Part B: real tyres produce physical spring load transfer on launch (rear squat), braking (front dive),
+        // and cornering (outward roll), and explicit `heavy` anti-roll bar stiffness reduces cornering roll.
+        let measure_corner_roll = |heavy: f32| {
+            let mut bodies = Bodies::new();
+            let low = skidpad(&mut bodies);
+            let id = fleet(&mut bodies, "prius", low);
+            assert!(bodies.set_traits(id, 0.0, heavy));
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            {
+                let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                b.rouse();
+                b.vel = [200.0, 0.0, 0.0];
+                b.spin = [0.0; 3];
+            }
+            let mut max_roll = 0.0f32;
+            for _ in 0..60 {
+                bodies.drive(id, 0.6, 1.0, 0.0, false, false);
+                bodies.out.clear();
+                bodies.advance(1.0 / 60.0);
+                let b = the(&bodies, id);
+                let up = turn(b.rot, [0.0, 1.0, 0.0]);
+                let f = turn(b.rot, FRONTS[0]);
+                let flat = unit([f[0], 0.0, f[2]]);
+                let r = [-flat[2], 0.0, flat[0]];
+                max_roll = max_roll.max(dot(up, r).abs());
+            }
+            max_roll
+        };
+        let roll_light = measure_corner_roll(0.0);
+        let roll_heavy = measure_corner_roll(0.9);
+        eprintln!("box15 physical ARB roll: heavy=0.0 -> {roll_light:.4} rad, heavy=0.9 -> {roll_heavy:.4} rad");
+        assert!(roll_light > 0.015, "car must exhibit real physical cornering roll: {roll_light:.4}");
+        assert!(
+            roll_heavy < roll_light * 0.70,
+            "physical anti-roll bar for heavy=0.9 must visibly reduce roll vs heavy=0.0: {roll_heavy:.4} vs {roll_light:.4}"
+        );
+
+        // Part C: no flips across prius, turbo, stock car, fast car, bus, kart, scooter, moped on dry & wet full-lock turns.
+        let spawn_kart = |bodies: &mut Bodies, low: [i32; 3]| {
+            let size = [18usize, 6, 12];
+            let cells = shell(size, kind(crate::kinds::STEEL, OWN));
+            let id = bodies.spawn(cells, size, low, false);
+            let mut n = vec![0.0, 1.25, 80.0, 260.0, 0.65, 0.0, 0.0, 0.0, 0.0, 0.0, 300.0];
+            for (x, z, front) in [(3.5, 1.0, false), (3.5, 11.0, false), (14.5, 1.0, true), (14.5, 11.0, true)] {
+                n.extend([x, 1.5, z, 3.5, front as u32 as f32, (!front) as u32 as f32]);
+            }
+            n.extend([0.9, 0.0]);
+            assert!(bodies.motor(id, &n));
+            id
+        };
+        let spawn_bus = |bodies: &mut Bodies, low: [i32; 3]| {
+            let size = [72usize, 18, 22];
+            let mut cells = shell(size, kind(crate::kinds::STEEL, OWN));
+            for y in 0..2 { for z in 0..size[2] { for x in 0..size[0] { cells[x + size[0] * (z + size[2] * y)] = 0; } } }
+            let id = bodies.spawn(cells, size, low, false);
+            let mut n = vec![0.0, 1.35, 70.0, 265.0, 0.45, 0.0, 0.0, 0.0, 0.0, 0.0, 720.0];
+            for (x, z, front) in [(10.0, 2.5, false), (10.0, 19.5, false), (62.0, 2.5, true), (62.0, 19.5, true)] {
+                n.extend([x, 4.0, z, 7.0, front as u32 as f32, (!front) as u32 as f32]);
+            }
+            n.extend([0.0, 1.0]);
+            assert!(bodies.motor(id, &n));
+            id
+        };
+        for &rain in &[0.0f32, 1.0] {
+            for name in ["prius", "turbo", "stock", "fast", "bus", "kart", "scooter", "moped"] {
+                let mut bodies = Bodies::new();
+                bodies.set_env(Some(0.0), rain);
+                let low = skidpad(&mut bodies);
+                let id = match name {
+                    "stock" => car(&mut bodies, low),
+                    "fast" => fast_car(&mut bodies, low, 2),
+                    "bus" => spawn_bus(&mut bodies, low),
+                    "kart" => spawn_kart(&mut bodies, low),
+                    _ => fleet(&mut bodies, name, low),
+                };
+                run(&mut bodies, 1.0, id, [0.0; 3]);
+                let entry_v = (the(&bodies, id).live.as_ref().unwrap().top * 0.78).min(300.0);
+                {
+                    let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                    b.rouse();
+                    b.vel = [entry_v, 0.0, 0.0];
+                    b.spin = [0.0; 3];
+                }
+                let mut min_up_y = 1.0f32;
+                for _ in 0..120 {
+                    bodies.drive(id, 0.9, 1.0, 0.0, false, false);
+                    bodies.out.clear();
+                    bodies.advance(1.0 / 60.0);
+                    min_up_y = min_up_y.min(turn(the(&bodies, id).rot, [0.0, 1.0, 0.0])[1]);
+                }
+                assert!(
+                    min_up_y > 0.82,
+                    "{name} (rain={rain}) must not flip on full-lock cornering: min_up_y={min_up_y:.3}"
+                );
+            }
+        }
+    }
+
+    /// #307 box 19: `sport` and `heavy` handling traits are explicit on `Live` and decoupled from `top` and
+    /// `wheelbase` — changing `top` alone does not alter steering ramp, engine braking, or roll stiffness.
+    #[test]
+    fn box19_explicit_sport_and_heavy_traits_independent_of_top_speed() {
+        let make_custom = |bodies: &mut Bodies, low: [i32; 3], top: f32, traits: Option<(f32, f32)>, long_wb: bool| {
+            let size = if long_wb { [72usize, 18, 22] } else { [45usize, 15, 18] };
+            let mut cells = shell(size, kind(crate::kinds::STEEL, OWN));
+            for y in 0..2 { for z in 0..size[2] { for x in 0..size[0] { cells[x + size[0] * (z + size[2] * y)] = 0; } } }
+            let id = bodies.spawn(cells, size, low, false);
+            let mut n = vec![0.0, 1.1, 60.0, top, 0.60, 0.0, 0.0, 0.0, 0.0, 0.0, 440.0];
+            let (xr, xf, z0, z1, fy, reach) = if long_wb {
+                (10.0, 62.0, 2.5, 19.5, 4.0, 7.0)
+            } else {
+                (9.2, 35.0, 1.0, 17.0, 3.1, 5.8)
+            };
+            for (x, z, front) in [(xr, z0, false), (xr, z1, false), (xf, z0, true), (xf, z1, true)] {
+                n.extend([x, fy, z, reach, front as u32 as f32, (!front) as u32 as f32]);
+            }
+            if let Some((sport, heavy)) = traits {
+                n.extend([sport, heavy]);
+            }
+            assert!(bodies.motor(id, &n));
+            id
+        };
+
+        // 1. Legacy motor (omitting trailing traits) defaults to sport=0, heavy=0 regardless of top=650 or wheelbase=52.
+        {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = make_custom(&mut bodies, low, 650.0, None, true);
+            let live = the(&bodies, id).live.as_ref().unwrap();
+            assert_eq!(live.sport, 0.0, "legacy motor must not infer sport from top=650");
+            assert_eq!(live.heavy, 0.0, "legacy motor must not infer heavy from wheelbase=52");
+        }
+
+        // 2. Changing `top` (220 vs 650) with identical explicit `sport=0.2, heavy=0.0` produces identical standstill
+        // steering ramp, whereas changing explicit `sport` (0.0 -> 1.0) at the same `top` visibly speeds turn-in.
+        let steer_after_ramp = |top: f32, sport: f32, heavy: f32| {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = make_custom(&mut bodies, low, top, Some((sport, heavy)), false);
+            run(&mut bodies, 0.5, id, [0.0; 3]);
+            {
+                let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                b.rouse();
+                b.vel = [0.0; 3];
+                b.spin = [0.0; 3];
+            }
+            for _ in 0..10 {
+                bodies.drive(id, 0.0, 1.0, 0.0, false, false);
+                bodies.out.clear();
+                bodies.advance(1.0 / 60.0);
+            }
+            the(&bodies, id).live.as_ref().unwrap().steer_rad
+        };
+        let s_low_top = steer_after_ramp(220.0, 0.2, 0.0);
+        let s_high_top = steer_after_ramp(650.0, 0.2, 0.0);
+        let s_sport0 = steer_after_ramp(350.0, 0.0, 0.0);
+        let s_sport1 = steer_after_ramp(350.0, 1.0, 0.0);
+        eprintln!(
+            "box19 steer ramp: top=220 -> {s_low_top:.5}, top=650 -> {s_high_top:.5} | sport=0 -> {s_sport0:.5}, sport=1 -> {s_sport1:.5}"
+        );
+        assert!(
+            (s_low_top - s_high_top).abs() < 1e-4,
+            "retuning top must not change explicit sport steering ramp: top=220 ({s_low_top:.5}) vs top=650 ({s_high_top:.5})"
+        );
+        assert!(
+            s_sport1 > s_sport0 * 1.15,
+            "explicit sport=1.0 must turn in faster than sport=0.0 at same top: {s_sport1:.5} vs {s_sport0:.5}"
+        );
+
+        // 3. On a long-wheelbase bus chassis (wb=52), engine braking and cornering roll depend on explicit `heavy`,
+        // NOT on `top` (180 vs 500) or wheelbase.
+        let coast_drop = |top: f32, heavy: f32| {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = make_custom(&mut bodies, low, top, Some((0.0, heavy)), true);
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            {
+                let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                b.rouse();
+                b.vel = [180.0, 0.0, 0.0];
+                b.spin = [0.0; 3];
+            }
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            180.0 - the(&bodies, id).vel[0]
+        };
+        let d_top180_h0 = coast_drop(180.0, 0.0);
+        let d_top500_h0 = coast_drop(500.0, 0.0);
+        let d_top500_h1 = coast_drop(500.0, 1.0);
+        eprintln!(
+            "box19 bus coast drop: top=180 h=0 -> {d_top180_h0:.2}, top=500 h=0 -> {d_top500_h0:.2}, top=500 h=1 -> {d_top500_h1:.2}"
+        );
+        assert!(
+            (d_top180_h0 - d_top500_h0).abs() < 0.2,
+            "retuning top on long wheelbase must not alter engine braking when heavy=0: {d_top180_h0:.2} vs {d_top500_h0:.2}"
+        );
+        assert!(
+            d_top500_h1 < d_top500_h0 * 0.78,
+            "explicit heavy=1.0 must reduce engine braking independently of top: {d_top500_h1:.2} vs {d_top500_h0:.2}"
+        );
     }
 }
 

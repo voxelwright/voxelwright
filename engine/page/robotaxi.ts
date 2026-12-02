@@ -232,6 +232,8 @@ export function buildRobotaxiModel(service: RobotaxiService): RobotaxiModel {
     turns: 0,
     jump: 0,
     tough: ROBOTAXI_HANDLING.tough,
+    sport: ROBOTAXI_HANDLING.sport,
+    heavy: ROBOTAXI_HANDLING.heavy,
     feet: [
       foot(wx0 * 10, 1, false),
       foot(wx0 * 10, bSize[2] - 1, false),

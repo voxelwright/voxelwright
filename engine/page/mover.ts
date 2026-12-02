@@ -79,6 +79,7 @@ interface Core {
   living_spawn(sx: number, sy: number, sz: number, x: number, y: number, z: number, take: number): number
   living_last(): number
   living_motor(id: number, count: number): number
+  living_traits?(id: number, sport: number, heavy: number): number
   living_drive(id: number, go: number, turn: number, rise: number, roll: number, jump: number): number
   living_drive_aux?(id: number, boost: number, wetness: number, surfaceGrip: number): number
   living_repair(id: number): number

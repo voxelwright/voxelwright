@@ -108,7 +108,7 @@ const wrote = (id, record) => {
 function tuneMotor(id, motor) {
   const spec = HANDLING[id]
   if (!motor || !spec) return motor
-  return { ...motor, power: spec.power, top: spec.top, grip: spec.grip, steer: spec.steer, tough: spec.tough }
+  return { ...motor, power: spec.power, top: spec.top, grip: spec.grip, steer: spec.steer, tough: spec.tough, sport: spec.sport ?? 0, heavy: spec.heavy ?? 0 }
 }
 
 /** A kept record of the shelf, as a library entry. */

@@ -126,38 +126,38 @@ The physics runs in the core (`engine/core/src/bodies/living.rs`), as it does fo
 Each car has a **motor**: `grip`, `power`, `top` speed, `steer` angle and `tough`ness, with its wheels as feet that steer or drive (`Motor` in `engine/page/living.ts`). A motor may say how its drawn wheels look (`wheels`): the kept Model 3 drives on silver swept ten-spoke turbine wheels with red calipers and the X3 on dark double-spoke ones, as in their photos. The street cars carry their motors in the kept car library. `?living=car` (and `?living=finecar`) puts the hand-written sculpted test car in front of you (4.2 m long, top speed 20 m/s, with a cabin in 2.5 cm cells).
 
 - **Throttle** drives through a continuous longitudinal model: drive torque is strongest from a standstill and fades to meet rolling resistance and quadratic aerodynamic drag at `top`, while speed above `top` (after boost ends or going downhill) bleeds back toward it. Reverse tops out at about a third of `top`.
-- **Brake and hold**: pressing against the direction of travel brakes every wheel monotonically with brake input, and holding handbrake together with service braking takes the stronger rear brake rather than weakening it. Lifting off the throttle applies moderate closed-throttle engine braking (~0.3 g, lighter on heavy long-wheelbase vehicles) independent of engine power, and a normal-load standstill/hill-start hold keeps the car from rolling back on steep streets while releasing smoothly in the commanded direction with no low-throttle cliff (#307).
+- **Brake and hold**: pressing against the direction of travel brakes every wheel monotonically with brake input, and holding handbrake together with service braking takes the stronger rear brake rather than weakening it. Each tyre shares one combined-slip friction ellipse (`(J_long / long_cap)^2 + (J_lat / lat_cap)^2 <= 1`), so slamming full brakes mid-corner genuinely trades lateral cornering grip for braking (widening turn radius vs coasting) rather than achieving `sqrt(2) * mu * N`. Lifting off the throttle applies moderate closed-throttle engine braking (~0.3 g, lighter on vehicles with higher explicit `heavy` trait) independent of engine power, and a normal-load standstill/hill-start hold keeps the car from rolling back on steep streets while releasing smoothly in the commanded direction with no low-throttle cliff (#307).
 - **Handbrake (Space)** cuts rear grip so the tail slides. With throttle it powers a drift without buzzing at standstill; power-oversteer rear grip cut applies only to driven rear wheels of cars (not upright single-track two-wheelers). Without throttle, it locks the rear wheels. Counter-steer assist reads rear-axle slip and ramps in smoothly over speed, and drawn 3D front wheels follow the core's reported steering angle directly (`engine/page/wheels.ts`).
-- **Hills** pull the car along the 3D road plane under its feet — both steep San Francisco grades (uncapped above 15%) and lateral cross-slopes — proportional to vertical spring load without double-counting gravity. Weight shifts in braking and turning, upright two-wheelers (scooters and mopeds) stand on two centerline feet, hold roll upright to the road plane while leaving grounded pitch free for natural static weight equilibrium (and without damping yaw), and use Gershgorin-bounded coupled rotational+linear effective mass in the lateral solver so narrow frames never diverge; a car thrown off a crest keeps its flight while its tumbling is damped.
-- **Roll-over recovery.** Suspension rays skip when the body's local down no longer points downward, so an overturned car beside a wall or under a bridge never counts as grounded. Once a tumble settles, holding A/D (or holding throttle/reverse for over 1.2 s) rolls the car away from the side it lies on and back onto its wheels while keeping the seated driver rotated with the chassis. The driver you see from the chase camera sits leant back in a low seat (`moves.ts` `drive`), so even the tallest figure's head stays under the coupe's roof; `engine/test/driver-headroom.mjs` checks every build a figure can have. Inside, the coupe's skin is a dark liner wherever it faces the cabin (`car-sculpt.ts` and its Rust twin in `engine/core/src/fine.rs`), so through the glass you see a dark headliner, not the roof's painted underside (`engine/test/coupe-liner.mjs`).
+- **Hills** pull the car along the 3D road plane under its feet — both steep San Francisco grades (uncapped above 15%) and lateral cross-slopes — proportional to vertical spring load without double-counting gravity. Launch squat, braking dive, and cornering roll emerge directly from physical suspension load transfer (anti-pitch and roll-center force heights plus spring-coupled left/right anti-roll bars, with no scripted lean injected into spin). Upright two-wheelers (scooters and mopeds) stand on two centerline feet, hold roll upright to the road plane while leaving grounded pitch free for natural static weight equilibrium (and without damping yaw), and use Gershgorin-bounded coupled rotational+linear effective mass in the lateral solver so narrow frames never diverge. Drift, yaw-settle, and airborne-tumble assists run only on actively driven cars outside post-impact cooldown so parked cars and collision rebounds spin freely.
+- **Roll-over recovery.** Suspension rays skip when the body's local down no longer points downward, so an overturned car beside a wall or under a bridge never counts as grounded. Once a tumble settles (and yielding to any fresh impact), holding A/D (or holding throttle/reverse for over 1.2 s) rolls the car away from the side it lies on and back onto its wheels via bounded roll/lift impulses while keeping the seated driver rotated with the chassis. The driver you see from the chase camera sits leant back in a low seat (`moves.ts` `drive`), so even the tallest figure's head stays under the coupe's roof; `engine/test/driver-headroom.mjs` checks every build a figure can have. Inside, the coupe's skin is a dark liner wherever it faces the cabin (`car-sculpt.ts` and its Rust twin in `engine/core/src/fine.rs`), so through the glass you see a dark headliner, not the roof's painted underside (`engine/test/coupe-liner.mjs`).
 - **The ground** sets each wheel's grip from the live cell its suspension ray hits (honoring world edits and split-mu across wheels). Dry paving and elevated built decks (bridges, rooftops) grip at 1.0; grass, earth, sand and leaves grip at 0.64 and water at 0.55, and off-road surfaces add rolling drag. Rain (from core `rain_intensity`, applied to live ground and explicit surface overrides alike) cuts grip modestly at low speed (~0.82 on paving in heavy rain) and drops further with speed toward hydroplaning at highway speeds (~0.40 at 130 km/h). Less grip lets a slide run wider. The sound, dust, skidmarks and rumble read the ground similarly (`rollingOn` in `engine/page/living.ts`): a bridge over a park sounds and marks as road, water as wet road, and any rain at all as wet.
-- **Archetypes.** The core also reads each motor's top speed and wheelbase. A fast, short car turns in sharper and slides more under power. A long, slow one (wheels more than 3.8 m apart) rolls less in corners and coasts further.
+- **Archetypes.** Each motor carries explicit `sport` and `heavy` handling traits (`0..1`, defaulting to `0`, decoupled from `top` speed and wheelbase). Higher `sport` sharpens steering turn-in and power-oversteer balance; higher `heavy` stiffens the physical anti-roll bar and reduces closed-throttle engine braking. Retuning `top` alone never silently changes handling traits.
 - A car crumples under heavy hits and breaks when its speed changes in one step by more than `1.2 × tough` (or repeated severe impacts exhaust its chassis), or a blast reaches it. Wrecked vehicle shards tumble with extinguished lamps and clear into dust on rest instead of baking permanently into the road.
 
 The HUD shows km/h, a gear (R, N, 1 to 6), a 12-bar rev meter, a DRIFT tag and a thin boost bar. The six-speed gearbox only drives the rev meter, the sound, exhaust pops and gamepad rumble. The core never reads the gear.
 
 The street's kept cars get their motors from `HANDLING` in `engine/sf/fleet.mjs`, which `engine/sf/cars.mjs` applies when it writes the car library. A top speed in cells a second times 0.36 is km/h.
 
-| Class | Cars | Top speed | Power | Grip | Steer | Tough |
-| --- | --- | --- | --- | --- | --- | --- |
-| `coupe` | sports coupe | 590 (212 km/h) | 142 | 1.24 | 0.62 | 420 |
-| `saloon` | grey saloon | 475 (171 km/h) | 112 | 1.38 | 0.58 | 380 |
-| `hatch` | blue saloon, taxi | 445 (160 km/h) | 100 | 1.42 | 0.60 | 360 |
-| `suv` | grey SUV | 420 (151 km/h) | 96 | 1.48 | 0.54 | 460 |
-| `robotaxi` | PayMo (Waymo Ojai) | 440 (158 km/h) | 108 | 1.52 | 0.58 | 400 |
-| `van` | delivery van | 345 (124 km/h) | 84 | 1.32 | 0.48 | 520 |
-| `truck` | box truck | 295 (106 km/h) | 76 | 1.28 | 0.42 | 620 |
+| Class | Cars | Top speed | Power | Grip | Steer | Tough | Sport | Heavy |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `coupe` | sports coupe | 590 (212 km/h) | 142 | 1.24 | 0.62 | 420 | 0.90 | 0.00 |
+| `saloon` | grey saloon | 475 (171 km/h) | 112 | 1.38 | 0.58 | 380 | 0.45 | 0.00 |
+| `hatch` | blue saloon, taxi | 445 (160 km/h) | 100 | 1.42 | 0.60 | 360 | 0.35 | 0.00 |
+| `suv` | grey SUV | 420 (151 km/h) | 96 | 1.48 | 0.54 | 460 | 0.15 | 0.25 |
+| `robotaxi` | PayMo (Waymo Ojai) | 440 (158 km/h) | 108 | 1.52 | 0.58 | 400 | 0.25 | 0.10 |
+| `van` | delivery van | 345 (124 km/h) | 84 | 1.32 | 0.48 | 520 | 0.00 | 0.50 |
+| `truck` | box truck | 295 (106 km/h) | 76 | 1.28 | 0.42 | 620 | 0.00 | 0.85 |
 
 `HANDLING` also has a `bus` row, which nothing uses: buses and trolleybuses are driven by the street, not by a motor.
 
-DoorSmash delivery vehicles (`buildDeliveryVehicle` in `engine/page/delivery-vehicles.ts`) follow a monotonic grip hierarchy (`scooter < moped < prius < turbo`), realistic `0–100 km/h` and `100–0 km/h` (`>= 35 m` road-tyre floor) figures, and two centered single-track feet for the scooter and moped (`engine/test/fleet-handling.mjs`):
+DoorSmash delivery vehicles (`buildDeliveryVehicle` in `engine/page/delivery-vehicles.ts`) follow a monotonic grip hierarchy (`scooter < moped < prius < turbo`), realistic `0–100 km/h` and `100–0 km/h` (`>= 35 m` road-tyre floor) figures, explicit `sport`/`heavy` traits, and two centered single-track feet for the scooter and moped (`engine/test/fleet-handling.mjs`):
 
-| Vehicle | Feet | Drive | Top speed | Power | Grip | Steer | Upright | Tough |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `scooter` (VoltZip E-Scooter) | 2 (centerline) | RWD | 165 (59 km/h) | 72 | 0.88 | 0.68 | 16 | 320 |
-| `moped` (FogRunner 150 Moped) | 2 (centerline) | RWD | 265 (95 km/h) | 76 | 0.95 | 0.64 | 13 | 360 |
-| `prius` (Pious Hybrid) | 4 | AWD | 435 (156 km/h) | 58 | 1.06 | 0.60 | 0 | 440 |
-| `turbo` (Apex Courier RS) | 4 | AWD | 540 (194 km/h) | 84 | 1.12 | 0.62 | 0 | 510 |
+| Vehicle | Feet | Drive | Top speed | Power | Grip | Steer | Upright | Tough | Sport | Heavy |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `scooter` (VoltZip E-Scooter) | 2 (centerline) | RWD | 165 (59 km/h) | 72 | 0.88 | 0.68 | 16 | 320 | 0.00 | 0.00 |
+| `moped` (FogRunner 150 Moped) | 2 (centerline) | RWD | 265 (95 km/h) | 76 | 0.95 | 0.64 | 13 | 360 | 0.00 | 0.00 |
+| `prius` (Pious Hybrid) | 4 | AWD | 435 (156 km/h) | 58 | 1.06 | 0.60 | 0 | 440 | 0.25 | 0.00 |
+| `turbo` (Apex Courier RS) | 4 | AWD | 540 (194 km/h) | 84 | 1.11 | 0.62 | 0 | 510 | 0.85 | 0.00 |
 
 ### Boost and launch
 

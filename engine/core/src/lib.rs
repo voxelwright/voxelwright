@@ -1853,7 +1853,7 @@ pub extern "C" fn living_last() -> u32 {
 
 /// Gives a living thing its motor: `count` numbers written at `edits_room` as the bits of floats (`Live::set`:
 /// front, grip, power, top, steer, hover, lift, upright, turns, jump, tough, then x, y, z, reach, steers, drives for
-/// each foot). Returns 1 if it was taken.
+/// each foot, plus optional trailing `sport`, `heavy` traits in `0..1`). Returns 1 if it was taken.
 #[unsafe(no_mangle)]
 pub extern "C" fn living_motor(id: u32, count: usize) -> u32 {
     INSTANCE.with_borrow_mut(|i| {
@@ -1861,6 +1861,13 @@ pub extern "C" fn living_motor(id: u32, count: usize) -> u32 {
         reclaim_edits_scratch(&mut i.edits);
         (numbers.len() == count && moving(i).motor(id, &numbers)) as u32
     })
+}
+
+/// Sets a living vehicle's explicit handling traits (`sport`, `heavy` in `0..1`), decoupled from `top` and `wheelbase`.
+/// Returns 1 if found and finite.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_traits(id: u32, sport: f32, heavy: f32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).set_traits(id, sport, heavy) as u32)
 }
 
 /// Tells a living thing what to do, until it is told again or a second has gone: go, turn and rise from -1 to 1,
