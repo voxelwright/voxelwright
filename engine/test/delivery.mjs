@@ -89,8 +89,12 @@ console.log('2. Sculpted delivery fleet (E-Scooter, Moped, Prius, Turbo) & visua
     const countFilled = (arr) => { let n = 0; for (let i = 0; i < arr.length; i++) if (arr[i]) n++; return n }
     const fBase = countFilled(base.fine[0].cells)
     const fUp = countFilled(upgraded.fine[0].cells)
-    check(fBase > 1500 && base.motor.feet.length === 4 && base.eye?.length === 3 && fUp !== fBase,
-      `${v.name}: sculpted (${fBase} fine cells -> ${fUp} upgraded), 4 motor feet, eye [${base.eye.map((n) => n.toFixed(1)).join(',')}]`)
+    const wantFeet = v.category === 'car' ? 4 : 2
+    const centerZ = base.size[2] * 0.5
+    const feetOk = base.motor.feet.length === wantFeet
+      && (wantFeet === 4 || base.motor.feet.every((f) => Math.abs(f.at[2] - centerZ) < 1e-4))
+    check(fBase > 1500 && feetOk && base.eye?.length === 3 && fUp !== fBase,
+      `${v.name}: sculpted (${fBase} fine cells -> ${fUp} upgraded), ${wantFeet} motor feet${wantFeet === 2 ? ` (centerline z=${centerZ})` : ''}, eye [${base.eye.map((n) => n.toFixed(1)).join(',')}]`)
   }
   const [c0] = cargoGridSizeFor('scooter', defaultUpgrades())
   const [c2] = cargoGridSizeFor('scooter', { ...defaultUpgrades(), cargoRack: 2 })
