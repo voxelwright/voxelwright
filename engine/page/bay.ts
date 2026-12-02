@@ -1086,7 +1086,7 @@ export function holds(core: object, x0: number, z0: number, x1: number, z1: numb
 export async function warm(x: number, z: number, reach: number): Promise<void> {
   if (!STREAM) return
   const { size } = (await where()).levels[0], coming: Promise<unknown>[] = []
-  for (let tz = Math.floor((z - reach) / size); tz <= Math.floor((z + reach) / size); tz++) for (let tx = Math.floor((x - reach) / size); tx <= Math.floor((x + reach) / size); tx++) coming.push(tile(0, `${tx}_${tz}`).catch(() => null))
+  for (let tz = Math.floor((z - reach) / size); tz <= Math.floor((z + reach) / size); tz++) for (let tx = Math.floor((x - reach) / size); tx <= Math.floor((x + reach) / size); tx++) coming.push(acquireTile(0, `${tx}_${tz}`).then(({ release }) => release(), () => null))
   await Promise.all(coming)
 }
 /** Has a core hold the finest tiles round someone, for what is asked of the ground underfoot: what the page needs before its first picture. */

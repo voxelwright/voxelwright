@@ -1516,6 +1516,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       preparedGlass = false
       const n = liveList.length
       if (!n) {
+        if (visiblePieces.length) { visiblePieces.length = 0; visibleFaces.length = 0; visibleOffsets.length = 0 }
         telemetry.total = 0; telemetry.visible = 0; telemetry.culled = 0
         telemetry.faces = 0; telemetry.glassPieces = 0; telemetry.lastStagedCount = 0
         telemetry.lastPrepareMs = performance.now() - t0
@@ -1801,7 +1802,10 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       shadowHeroCount = 0
       shadowActiveTarget = shadows
       const n = liveList.length
-      if (!n) return false
+      if (!n) {
+        if (shadowHeroPieces.length) { shadowHeroPieces.length = 0; shadowHeroFaces.length = 0 }
+        return false
+      }
       const c0R = shadows.cascadeRadii[0]
       const c1R = shadows.cascadeRadii[1]
       const ex = view.eye[0], ey = view.eye[1], ez = view.eye[2]
