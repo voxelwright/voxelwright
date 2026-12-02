@@ -5,7 +5,7 @@
 //
 //   node test/people.mjs
 import { readFileSync } from 'node:fs'
-import { start, still } from './kit.mjs'
+import { shotBuffer, start, still } from './kit.mjs'
 import { residents } from '../page/residents.ts'
 
 /** What a frame may spend on working out and packing everyone in sight, ms on this thread (measured: 0.5 for 120 people). */
@@ -133,7 +133,7 @@ try {
   check(drawn.ms < BUDGET, `working them out costs this thread ${drawn.ms.toFixed(2)} ms a frame (the budget is ${BUDGET})`)
   // The same picture with them and without: they are in it.
   const differ = async () => {
-    const shot = async () => (await page.screenshot()).toString('base64')
+    const shot = async () => (await shotBuffer(page)).toString('base64')
     const withThem = await shot()
     await page.evaluate(() => globalThis.engine.off.add('people'))
     await page.waitForTimeout(300)

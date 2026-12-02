@@ -440,3 +440,14 @@ test('all.mjs --changed --no-draw and --changed --ci report excluded checks', ()
   assert.match(rCi.stdout, /--ci: skipped 1 check: doorsmash-ui/)
   assert.match(rCi.stdout, /\bnothing\b/)
 })
+
+test('kit.mjs Linux Vulkan flags omit --disable-vulkan-surface so canvas readback and screenshots work (#319)', async () => {
+  const kit = await import('./kit.mjs')
+  assert.ok(!kit.CHROME.args.includes('--disable-vulkan-surface'), `CHROME.args must not disable Vulkan surface: ${kit.CHROME.args.join(' ')}`)
+  assert.ok(!kit.REALM_CHROME.args.includes('--disable-vulkan-surface'), `REALM_CHROME.args must not disable Vulkan surface: ${kit.REALM_CHROME.args.join(' ')}`)
+  if (process.platform === 'linux') {
+    for (const flag of ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan']) {
+      assert.ok(kit.CHROME.args.includes(flag), `Linux CHROME.args must include ${flag}`)
+    }
+  }
+})

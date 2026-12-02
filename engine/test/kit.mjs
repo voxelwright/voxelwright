@@ -179,7 +179,11 @@ export function performanceCpuList() {
 // Ephemeral Playwright profiles live in `/tmp` and are deleted on browser close, so writing Chromium's GPU shader
 // persistent cache to disk gives zero reuse while exposing Linux/SteamOS tmpfs `usrquota` (`EDQUOT` -> SQLite
 // `SQLITE_IOERR_WRITE` -> `gpu_persistent_cache.cc` `ImmediateCrash` SIGTRAP killing the GPU process, #255).
-const linuxVulkan = ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan', '--disable-vulkan-surface']
+// Do not pass `--disable-vulkan-surface`: on Linux headless Chromium with Ozone Vulkan (both Mesa ANV and Mesa RADV),
+// hardware WebGPU runs offscreen without it (even with DISPLAY/WAYLAND_DISPLAY unset), whereas disabling the Vulkan
+// surface breaks Dawn/Skia SharedImage readback for `ctx2d.drawImage(canvas)`, `createImageBitmap(canvas)`, and raw
+// `page.screenshot()` (#319, #431).
+const linuxVulkan = ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan']
 const chromeExe = process.env.CHROME_EXECUTABLE_PATH ? { executablePath: process.env.CHROME_EXECUTABLE_PATH }
   : process.env.CHROME_CHANNEL ? { channel: process.env.CHROME_CHANNEL }
     : process.platform === 'linux' ? { channel: 'chromium' } : { channel: 'chrome' }
