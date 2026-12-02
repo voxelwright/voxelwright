@@ -5,7 +5,7 @@
 // render via a single `pass.drawIndirect()` inside PR #209's shared TBDR overlay render pass.
 import { depthFor, FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
 import { writeFrustumPlanesFromCamera, type GpuCamera } from './gpu-particles.ts'
-import type { View } from './march.ts'
+import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 
 /** Maximum concurrent GPU-simulated debris crumbs and sparks (power of 2 for 256 x 64 workgroups). */
 const MOST = 16384
@@ -320,7 +320,7 @@ ${compactBlock}
 const RENDER_COMMON_WGSL = /* wgsl */ `
 ${PARTICLE_STRUCT_WGSL}
 
-struct U { eye: vec3f, tanHalf: f32, right: vec3f, aspect: f32, up: vec3f, direct: f32, forward: vec3f, pad1: f32, sun: vec3f, day: f32 }
+struct U { eye: vec3f, tanHalf: f32, right: vec3f, aspect: f32, up: vec3f, direct: f32, forward: vec3f, pad1: f32, sun: vec3f, day: f32, ndcJitter: vec2f, pad2: vec2f }
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var<storage, read> particles: array<Particle>;
 
@@ -390,7 +390,8 @@ fn buildVertex(v: u32, pt: Particle) -> Out {
   }
   let world = at.xyz + p * at.w - u.eye;
   let d = dot(world, u.forward);
-  out.pos = vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (d - NEAR), d);
+  let clip = vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (d - NEAR), d);
+  out.pos = vec4f(clip.x - u.ndcJitter.x * clip.w, clip.y - u.ndcJitter.y * clip.w, clip.z, clip.w);
   out.colour = colour.rgb;
   out.n = n;
   out.seen = world;
@@ -399,7 +400,7 @@ fn buildVertex(v: u32, pt: Particle) -> Out {
   return out;
 }
 
-@fragment fn fs(in: Out) -> @location(0) vec4f {
+fn evalFs(in: Out) -> vec4f {
   if (in.emissive > 0.0) {
     // Incandescent sparks & molten plasma droplets in linear HDR: about 3 to 5 while hot (emissive 1.1 to 2.2), over the
     // day bloom threshold (2.35, glow.ts) and under fire (about 9), fading below it as they die.
@@ -413,6 +414,16 @@ fn buildVertex(v: u32, pt: Particle) -> Out {
     col += vec3f(1.0, 0.96, 0.88) * pow(max(dot(in.n, hv), 0.0), 42.0) * 1.4 * u.day * u.direct;
   }
   return vec4f(max(col, vec3f(0.0)), 1.0);
+}
+
+struct CrumbVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
+
+@fragment fn fs(in: Out) -> @location(0) vec4f {
+  return evalFs(in);
+}
+
+@fragment fn fs_vel(in: Out) -> CrumbVelOut {
+  return CrumbVelOut(evalFs(in), vec2f(2.0, 2.0));
 }
 `
 
@@ -479,14 +490,14 @@ export interface Crumbs {
   /** Clears all live debris crumbs and sparks (GPU and CPU buffers), keeping registered `carried` callbacks. */
   clear(): void
   /** Uploads spawns/uniforms and dispatches the GPU compute integration + frustum-cull compaction pass BEFORE a render pass begins; returns true when crumbs/sparks/carried cubes will draw. */
-  prepare(encoder: GPUCommandEncoder, to: Target, view: View): boolean
+  prepare(encoder: GPUCommandEncoder, to: Target, view: View, temporal?: OverlayTemporal): boolean
   /** Tells the next `draw()` call to run `prepare()` (including any wrappers on `draw`) and skip opening its own render pass so the caller can invoke `record(sharedPass)` inside a merged TBDR pass. */
-  defer(): void
+  defer(temporal?: OverlayTemporal): void
   /** True when the most recent `prepare()` / deferred `draw()` has geometry ready for `record(pass)`. */
   readonly ready: boolean
   /** Records the prepared crumbs, sparks (`drawIndirect`) and carried cubes into an active `(to.color, to.depth)` render pass. */
   record(pass: GPURenderPassEncoder): void
-  draw(encoder: GPUCommandEncoder, to: Target, view: View): void
+  draw(encoder: GPUCommandEncoder, to: Target, view: View, temporal?: OverlayTemporal): void
   /** Where the light comes from and how much of the day it is. */
   light(sun: readonly number[], day: number, direct?: number): void
   readonly live: number
@@ -581,7 +592,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
       : Promise.resolve(null),
   ])
 
-  const [pipelineDirect, pipelineIndirect, computePipeline] = await Promise.all([
+  const [pipelineDirect, pipelineDirectVel, pipelineIndirect, pipelineIndirectVel, computePipeline] = await Promise.all([
     device.createRenderPipelineAsync({
       label: 'crumbs-direct',
       layout: directRenderLayout,
@@ -591,10 +602,26 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
       depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
     }),
     device.createRenderPipelineAsync({
+      label: 'crumbs-direct-vel',
+      layout: directRenderLayout,
+      vertex: { module: directModule, entryPoint: 'vs' },
+      fragment: { module: directModule, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+    }),
+    device.createRenderPipelineAsync({
       label: 'crumbs-indirect',
       layout: indirectRenderLayout,
       vertex: { module: indirectModule, entryPoint: 'vs' },
       fragment: { module: indirectModule, entryPoint: 'fs', targets: [{ format }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+    }),
+    device.createRenderPipelineAsync({
+      label: 'crumbs-indirect-vel',
+      layout: indirectRenderLayout,
+      vertex: { module: indirectModule, entryPoint: 'vs' },
+      fragment: { module: indirectModule, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
     }),
@@ -609,7 +636,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
 
   const useGpu = computePipeline !== null
 
-  const uniforms = device.createBuffer({ label: 'crumbs uniforms', size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const uniforms = device.createBuffer({ label: 'crumbs uniforms', size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const instances = device.createBuffer({
     label: 'crumb instances',
     size: MOST * STRIDE_BYTES,
@@ -706,7 +733,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
   const paramsRaw = new ArrayBuffer(PARAMS_BYTES)
   const paramsF32 = new Float32Array(paramsRaw)
   const paramsU32 = new Uint32Array(paramsRaw)
-  const renderUniformF32 = new Float32Array(new ArrayBuffer(80))
+  const renderUniformF32 = new Float32Array(new ArrayBuffer(96))
   const floorHeights = new Float32Array(FLOOR_N * FLOOR_N)
   let floorOriginX = Infinity, floorOriginZ = Infinity, defaultFloor = 0
 
@@ -867,10 +894,12 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
   }
 
   let preparedGpu = false, preparedCpu = 0, preparedCarried = 0, deferred = false
+  let deferredTemporal: OverlayTemporal | undefined
+  let preparedWriteVel = false
   const self: Crumbs = {
     carried,
     get ready() { return preparedGpu || preparedCpu > 0 || preparedCarried > 0 },
-    defer() { deferred = true },
+    defer(temporal) { deferred = true; deferredTemporal = temporal },
     get gpuCompute() { return useGpu },
     get capacity() { return MOST },
     get usesSubgroups() { return useGpu && usesSubgroups },
@@ -1048,7 +1077,8 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
         }
       }
     },
-    prepare(encoder, to, view) {
+    prepare(encoder, to, view, temporal) {
+      preparedWriteVel = Boolean(temporal?.writeVelocity)
       const ax = Math.floor(view.eye[0] / 64) * 64
       const ay = Math.floor(view.eye[1] / 64) * 64
       const az = Math.floor(view.eye[2] / 64) * 64
@@ -1193,30 +1223,38 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
       renderUniformF32[17] = sun[1] * invSun
       renderUniformF32[18] = sun[2] * invSun
       renderUniformF32[19] = day
+      renderUniformF32[20] = temporal?.ndcJitter[0] ?? 0
+      renderUniformF32[21] = temporal?.ndcJitter[1] ?? 0
+      renderUniformF32[22] = 0
+      renderUniformF32[23] = 0
       device.queue.writeBuffer(uniforms, 0, renderUniformF32)
       return true
     },
     record(pass) {
       if (!preparedGpu && preparedCpu === 0 && preparedCarried === 0) return
+      const directPipe = preparedWriteVel ? pipelineDirectVel : pipelineDirect
+      const indirectPipe = preparedWriteVel ? pipelineIndirectVel : pipelineIndirect
       if (preparedGpu) {
-        pass.setPipeline(pipelineIndirect)
+        pass.setPipeline(indirectPipe)
         pass.setBindGroup(0, indirectBind)
         pass.drawIndirect(indirectBuf, 0)
       } else if (preparedCpu > 0) {
-        pass.setPipeline(pipelineDirect)
+        pass.setPipeline(directPipe)
         pass.setBindGroup(0, cpuDirectBind)
         pass.draw(36, preparedCpu)
       }
       if (preparedCarried > 0) {
-        pass.setPipeline(pipelineDirect)
+        pass.setPipeline(directPipe)
         pass.setBindGroup(0, carriedDirectBind)
         pass.draw(36, preparedCarried)
       }
     },
-    draw(encoder, to, view) {
+    draw(encoder, to, view, temporal) {
       const skipPass = deferred
+      const t = temporal ?? deferredTemporal
       deferred = false
-      if (!self.prepare(encoder, to, view) || skipPass) return
+      deferredTemporal = undefined
+      if (!self.prepare(encoder, to, view, t) || skipPass) return
       const pass = encoder.beginRenderPass({
         colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
         depthStencilAttachment: { view: to.depth, depthLoadOp: 'load', depthStoreOp: 'store' },

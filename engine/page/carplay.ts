@@ -3,7 +3,7 @@
 // overlay, turn-by-turn GPS banner, live radio now-playing card with equalizer, speed/gear/clock dock, and
 // automatically docking the bottom-left `#minimap` DOM widget whenever driving in first-person seat view.
 import type { Target } from '../probe/gpu.ts'
-import type { View } from './march.ts'
+import type { OverlayTemporal, View } from './march.ts'
 import type { Living, Thing } from './living.ts'
 import { powertrainOf } from './living.ts'
 import type { MapSystem } from './minimap.ts'
@@ -76,7 +76,7 @@ export interface CarPlay {
   /** Updates 3D screen placement, HUD minimap docking, and throttled ~20 Hz canvas repaint. */
   frame(nowMs: number, timeSec: number, viewEye?: readonly [number, number, number]): void
   /** Draws the 3D CarPlay screen into the active linear HDR scene target (zero GPU pass when hidden). */
-  draw(encoder: GPUCommandEncoder, to: Target, view: View, time: number, day: number, dull?: number, faced?: GPUTextureView | null): void
+  draw(encoder: GPUCommandEncoder, to: Target, view: View, time: number, day: number, dull?: number, faced?: GPUTextureView | null, velocityView?: GPUTextureView | null, temporal?: OverlayTemporal): void
   /** Releases GPU screen resources and restores minimap docking state. */
   destroy(): void
 }
@@ -1126,9 +1126,9 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
       })
       paints++
     },
-    draw(encoder, to, view, time, day, dull = 0, faced = null) {
+    draw(encoder, to, view, time, day, dull = 0, faced = null, velocityView = null, temporal) {
       if (!visible) return
-      scr.draw(encoder, to, view, time, day, dull, faced)
+      scr.draw(encoder, to, view, time, day, dull, faced, velocityView, temporal)
     },
     destroy() {
       syncDock(false, opts.minimap())

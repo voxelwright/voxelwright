@@ -961,6 +961,440 @@ struct VsOut {
       }
     }
 
+    // ── Tests 8 & 9: Voxel Plane-ID Disocclusion, 1:1 Albedo Demodulation, Halo Safety & Reactive Mask ──
+    const PILLAR_WGSL = /* wgsl */ `
+struct PillarU {
+  // mode: 0 = plane disocc, 1 = demod + sky boundary, 2 = reactive test
+  params: vec4f, // x: mode, y: frame, z: velXpx, w: reactWeight
+  size: vec4f,   // xy: OUT_W, OUT_H
+}
+@group(0) @binding(0) var<uniform> pu: PillarU;
+@group(0) @binding(1) var vis0Out: texture_storage_2d<rgba32uint, write>;
+@group(0) @binding(2) var vis1Out: texture_storage_2d<rgba32float, write>;
+@group(0) @binding(3) var surfOut: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(4) var colorOut: texture_storage_2d<rgba16float, write>;
+
+struct QuadOut {
+  @builtin(position) pos: vec4f,
+  @location(0) uv: vec2f,
+}
+@vertex fn vs_quad(@builtin(vertex_index) i: u32) -> QuadOut {
+  let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+  var o: QuadOut;
+  o.pos = vec4f(p * 2.0 - 1.0, 0.5, 1.0);
+  o.uv = vec2f(p.x, 1.0 - p.y);
+  return o;
+}
+
+fn normDepth(z: f32) -> f32 {
+  if (z >= 1e6) { return 1.0; }
+  return clamp(100000.0 / 99999.0 * (1.0 - 1.0 / max(z, 1.0)), 0.0, 1.0);
+}
+
+struct FragData {
+  col: vec3f,
+  albedo: vec3f,
+  reactive: f32,
+  vel: vec2f,
+  z: f32,
+  face: u32,
+  planeCoord: i32,
+  valid: bool,
+}
+
+fn evalScene(px: vec2i) -> FragData {
+  let mode = u32(pu.params.x + 0.5);
+  let frame = pu.params.y;
+  let velPx = pu.params.z;
+  let reactW = pu.params.w;
+  let invRes = 1.0 / pu.size.xy;
+  var fd: FragData;
+  fd.vel = vec2f(velPx * invRes.x, 0.0);
+  fd.valid = true;
+  fd.reactive = 0.0;
+
+  if (mode == 0u) {
+    // Test 8: Foreground wall (plane 10, bright warm lit bar/wall) vs Background wall (plane 24, z only 3% deeper -> depth disocc = 0).
+    // Frames 0..7 accumulate bright bar [0.85, 0.78, 0.72] across x in [200..260] on plane 10.
+    // Frame 8+ shifts camera: at x in [238..244], newly uncovered plane 24 appears at 0.16 beside neighbor at 0.85.
+    let shift = select(0.0, 6.0, frame >= 8.0);
+    let edgeX = 260.0 - shift;
+    if (f32(px.x) < edgeX && f32(px.x) >= 200.0 - shift && px.y >= 100 && px.y < 260) {
+      fd.col = vec3f(0.85, 0.78, 0.72);
+      fd.albedo = vec3f(1.0);
+      fd.z = 20.0;
+      fd.face = 1u;
+      fd.planeCoord = 10;
+    } else if (px.x >= 254 && px.x < 257 && px.y >= 100 && px.y < 260 && frame >= 8.0) {
+      // High-contrast trim stripe right next to the newly uncovered pixel so 3x3 bounds stay wide!
+      fd.col = vec3f(0.85, 0.78, 0.72);
+      fd.albedo = vec3f(1.0);
+      fd.z = 20.6;
+      fd.face = 2u;
+      fd.planeCoord = 24;
+    } else {
+      fd.col = vec3f(0.16, 0.22, 0.30);
+      fd.albedo = vec3f(1.0);
+      fd.z = 20.6;
+      fd.face = 2u;
+      fd.planeCoord = 24;
+    }
+  } else if (mode == 1u) {
+    // Test 9a: High-contrast 1-px brick albedo checkerboard [0.30, 0.95] * smooth sun [1.0, 0.85, 0.70] right beside bright sky!
+    let sx = f32(px.x) + frame * velPx;
+    let inBuilding = px.x >= 160 && px.x < 320 && px.y >= 90 && px.y < 270;
+    if (inBuilding) {
+      let cx = i32(floor(sx)) & 1;
+      let cy = (px.y + i32(frame * 0.0)) & 1;
+      let checker = select(0.30, 0.95, (cx ^ cy) == 0);
+      fd.albedo = vec3f(checker, checker * 0.92, checker * 0.88);
+      let irrad = vec3f(1.05, 0.88, 0.72);
+      fd.col = fd.albedo * irrad;
+      fd.z = 30.0;
+      fd.face = 1u;
+      fd.planeCoord = 40;
+    } else {
+      // Sky right next to dark/bright brick wall (zero halo allowed!).
+      fd.valid = false;
+      fd.col = vec3f(0.45, 0.68, 0.96);
+      fd.albedo = vec3f(1.0);
+      fd.z = 1e6;
+      fd.face = 0u;
+      fd.planeCoord = 0;
+    }
+  } else {
+    // Test 9b: Fixed depth & plane ID (0 depth/plane disocclusion), 3x3 water-glint tile at 1:1 native
+    // (diagonal corners stay 0.85 so 3x3 bounds span [0.15, 0.85], cardinal neighbors are 0.15 for zero spatial blur,
+    // and tile centers drop 0.85 -> 0.15 at frame 8 so ONLY the reactive mask sheds stale glint history).
+    fd.albedo = vec3f(1.0);
+    fd.reactive = reactW;
+    fd.z = 25.0;
+    fd.face = 3u;
+    fd.planeCoord = 50;
+    fd.vel = vec2f(0.0);
+    let mx = px.x % 3;
+    let my = px.y % 3;
+    var v = 0.15;
+    if (mx != 1 && my != 1) {
+      v = 0.85;
+    } else if (mx == 1 && my == 1 && px.x >= 200 && px.x < 400) {
+      v = select(0.85, 0.15, frame >= 8.0);
+    }
+    fd.col = vec3f(v, v * 0.95, v * 0.9);
+  }
+  return fd;
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_write(@builtin(global_invocation_id) gid: vec3u) {
+  let dim = vec2u(pu.size.xy);
+  if (gid.x >= dim.x || gid.y >= dim.y) { return; }
+  let px = vec2i(gid.xy);
+  let fd = evalScene(px);
+  let d = normDepth(fd.z);
+  let w = select(0u, (1u << 23u) | (fd.face << 20u), fd.valid);
+  textureStore(vis0Out, px, vec4u(u32(fd.planeCoord), 0u, 0u, w));
+  textureStore(vis1Out, px, vec4f(select(-1.0, fd.z, fd.valid), -1.0, 0.0, d));
+  textureStore(surfOut, px, vec4f(fd.albedo, fd.reactive));
+  textureStore(colorOut, px, vec4f(fd.col, 1.0));
+}
+
+struct DvOut {
+  @location(0) vel: vec2f,
+  @builtin(frag_depth) depth: f32,
+}
+@fragment fn fs_dv(in: QuadOut) -> DvOut {
+  let px = vec2i(floor(in.uv * pu.size.xy));
+  let fd = evalScene(px);
+  return DvOut(fd.vel, normDepth(fd.z));
+}
+`
+    const pillarMod = await gpuMod.shader(device, 'taa-pillar-test', PILLAR_WGSL)
+    const pCsBgl = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba32uint' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba32float' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
+      ],
+    })
+    const pDvBgl = device.createBindGroupLayout({
+      entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }],
+    })
+    const [pCsPipe, pDvPipe] = await Promise.all([
+      device.createComputePipelineAsync({
+        label: 'pillar-cs',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [pCsBgl] }),
+        compute: { module: pillarMod, entryPoint: 'cs_write' },
+      }),
+      device.createRenderPipelineAsync({
+        label: 'pillar-dv',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [pDvBgl] }),
+        vertex: { module: pillarMod, entryPoint: 'vs_quad' },
+        fragment: { module: pillarMod, entryPoint: 'fs_dv', targets: [{ format: 'rg16float' }] },
+        depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'always' },
+      }),
+    ])
+    const pColorTex = device.createTexture({ size: [OUT_W, OUT_H], format: 'rgba16float', usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING })
+    const pVis0Tex = device.createTexture({ size: [OUT_W, OUT_H], format: 'rgba32uint', usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING })
+    const pVis1Tex = device.createTexture({ size: [OUT_W, OUT_H], format: 'rgba32float', usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING })
+    const pSurfTex = device.createTexture({ size: [OUT_W, OUT_H], format: 'rgba16float', usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING })
+    const pUbo = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+    const pColorView = pColorTex.createView()
+    const pVis0View = pVis0Tex.createView()
+    const pVis1View = pVis1Tex.createView()
+    const pSurfView = pSurfTex.createView()
+    const pCsBind = device.createBindGroup({
+      layout: pCsBgl,
+      entries: [
+        { binding: 0, resource: { buffer: pUbo } },
+        { binding: 1, resource: pVis0View },
+        { binding: 2, resource: pVis1View },
+        { binding: 3, resource: pSurfView },
+        { binding: 4, resource: pColorView },
+      ],
+    })
+    const pDvBind = device.createBindGroup({ layout: pDvBgl, entries: [{ binding: 0, resource: { buffer: pUbo } }] })
+
+    const encodePillarScene = (enc, mode, frame, velPx, reactWeight, rw = OUT_W, rh = OUT_H) => {
+      device.queue.writeBuffer(pUbo, 0, new Float32Array([mode, frame, velPx, reactWeight, rw, rh, 0, 0]))
+      const cp = enc.beginComputePass()
+      cp.setPipeline(pCsPipe)
+      cp.setBindGroup(0, pCsBind)
+      cp.dispatchWorkgroups(Math.ceil(rw / 8), Math.ceil(rh / 8))
+      cp.end()
+      const rp = enc.beginRenderPass({
+        colorAttachments: [{ view: velView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
+        depthStencilAttachment: { view: depthView, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 1 },
+      })
+      rp.setViewport(0, 0, rw, rh, 0, 1)
+      rp.setScissorRect(0, 0, rw, rh)
+      rp.setPipeline(pDvPipe)
+      rp.setBindGroup(0, pDvBind)
+      rp.draw(3)
+      rp.end()
+    }
+
+    // Test 8: Same-depth Plane-ID disocclusion (with vs without vis0/vis1).
+    const taaPlaneYes = await taaMod.createTaa(device, [OUT_W, OUT_H])
+    const taaPlaneNo = await taaMod.createTaa(device, [OUT_W, OUT_H])
+    for (let f = 0; f <= 8; f++) {
+      const enc = device.createCommandEncoder()
+      encodePillarScene(enc, 0, f, 2.0, 0.0)
+      taaPlaneYes.resolve(enc, {
+        color: pColorView, depth: depthView, velocity: velView,
+        vis0: pVis0View, vis1: pVis1View,
+        renderSize: [OUT_W, OUT_H], allocSize: [OUT_W, OUT_H], outputSize: [OUT_W, OUT_H],
+        jitter: [0, 0], reset: f === 0, sharpness: 0, disableDemod: true,
+      })
+      taaPlaneNo.resolve(enc, {
+        color: pColorView, depth: depthView, velocity: velView,
+        renderSize: [OUT_W, OUT_H], allocSize: [OUT_W, OUT_H], outputSize: [OUT_W, OUT_H],
+        jitter: [0, 0], reset: f === 0, sharpness: 0, disableDemod: true,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    const planeYesPx = await readRgba16f(taaPlaneYes.texture)
+    const planeNoPx = await readRgba16f(taaPlaneNo.texture)
+    // Newly uncovered pixel strip x=257..259 (between edgeX=254 and old edgeX=260, beside bright 254..256 stripe) should match background [0.16, 0.22, 0.30].
+    let planeYesErr = 0, planeNoErr = 0, planeSamples = 0
+    for (let y = 120; y < 240; y++) {
+      for (let x = 257; x <= 259; x++) {
+        const i = (y * OUT_W + x) * 4
+        const dy = Math.abs(planeYesPx[i] - 0.16) + Math.abs(planeYesPx[i + 1] - 0.22) + Math.abs(planeYesPx[i + 2] - 0.30)
+        const dn = Math.abs(planeNoPx[i] - 0.16) + Math.abs(planeNoPx[i + 1] - 0.22) + Math.abs(planeNoPx[i + 2] - 0.30)
+        planeYesErr += dy / 3
+        planeNoErr += dn / 3
+        planeSamples++
+      }
+    }
+    planeYesErr /= Math.max(1, planeSamples)
+    planeNoErr /= Math.max(1, planeSamples)
+    taaPlaneYes.destroy()
+    taaPlaneNo.destroy()
+
+    // Test 9a: 1:1 Albedo demodulation checkerboard + zero silhouette sky halo.
+    const taaDemod = await taaMod.createTaa(device, [OUT_W, OUT_H])
+    const taaNoDemod = await taaMod.createTaa(device, [OUT_W, OUT_H])
+    for (let f = 0; f < 8; f++) {
+      const enc = device.createCommandEncoder()
+      encodePillarScene(enc, 1, f, 0.35, 0.0)
+      taaDemod.resolve(enc, {
+        color: pColorView, depth: depthView, velocity: velView,
+        vis0: pVis0View, vis1: pVis1View, surfaceAux: pSurfView,
+        renderSize: [OUT_W, OUT_H], allocSize: [OUT_W, OUT_H], outputSize: [OUT_W, OUT_H],
+        jitter: [0, 0], reset: f === 0, sharpness: 0,
+      })
+      taaNoDemod.resolve(enc, {
+        color: pColorView, depth: depthView, velocity: velView,
+        vis0: pVis0View, vis1: pVis1View,
+        renderSize: [OUT_W, OUT_H], allocSize: [OUT_W, OUT_H], outputSize: [OUT_W, OUT_H],
+        jitter: [0, 0], reset: f === 0, sharpness: 0, disableDemod: true,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    const demodPx = await readRgba16f(taaDemod.texture)
+    const noDemodPx = await readRgba16f(taaNoDemod.texture)
+    let demodBrickErr = 0, noDemodBrickErr = 0, brickSamples = 0, maxSkyHaloErr = 0
+    for (let y = 110; y < 250; y++) {
+      for (let x = 175; x < 305; x++) {
+        const i = (y * OUT_W + x) * 4
+        const sx = x + 7 * 0.35
+        const cx = Math.floor(sx) & 1
+        const cy = y & 1
+        const chk = (cx ^ cy) === 0 ? 0.95 : 0.30
+        const expR = chk * 1.05, expG = chk * 0.92 * 0.88, expB = chk * 0.88 * 0.72
+        demodBrickErr += (Math.abs(demodPx[i] - expR) + Math.abs(demodPx[i + 1] - expG) + Math.abs(demodPx[i + 2] - expB)) / 3
+        noDemodBrickErr += (Math.abs(noDemodPx[i] - expR) + Math.abs(noDemodPx[i + 1] - expG) + Math.abs(noDemodPx[i + 2] - expB)) / 3
+        brickSamples++
+      }
+      // Check 1-px sky columns immediately outside wall silhouette (x=159 and x=320) for zero irradiance/radiance halo!
+      for (const sx of [159, 320]) {
+        const i = (y * OUT_W + sx) * 4
+        const se = Math.max(Math.abs(demodPx[i] - 0.45), Math.abs(demodPx[i + 1] - 0.68), Math.abs(demodPx[i + 2] - 0.96))
+        if (se > maxSkyHaloErr) maxSkyHaloErr = se
+      }
+    }
+    demodBrickErr /= Math.max(1, brickSamples)
+    noDemodBrickErr /= Math.max(1, brickSamples)
+    taaDemod.destroy()
+    taaNoDemod.destroy()
+
+    // Test 9b: Property reactive mask (surfaceAux.a = 0.70 vs 0.0 on abrupt shading jump at 1:1 native).
+    const taaReactYes = await taaMod.createTaa(device, [OUT_W, OUT_H])
+    const taaReactNo = await taaMod.createTaa(device, [OUT_W, OUT_H])
+    for (let f = 0; f <= 8; f++) {
+      const enc = device.createCommandEncoder()
+      encodePillarScene(enc, 2, f, 0.0, 0.70)
+      taaReactYes.resolve(enc, {
+        color: pColorView, depth: depthView, velocity: velView,
+        vis0: pVis0View, vis1: pVis1View, surfaceAux: pSurfView,
+        renderSize: [OUT_W, OUT_H], allocSize: [OUT_W, OUT_H], outputSize: [OUT_W, OUT_H],
+        jitter: [0, 0], reset: f === 0, sharpness: 0, disableDemod: true,
+      })
+      device.queue.submit([enc.finish()])
+
+      const enc0 = device.createCommandEncoder()
+      encodePillarScene(enc0, 2, f, 0.0, 0.0)
+      taaReactNo.resolve(enc0, {
+        color: pColorView, depth: depthView, velocity: velView,
+        vis0: pVis0View, vis1: pVis1View, surfaceAux: pSurfView,
+        renderSize: [OUT_W, OUT_H], allocSize: [OUT_W, OUT_H], outputSize: [OUT_W, OUT_H],
+        jitter: [0, 0], reset: f === 0, sharpness: 0, disableDemod: true,
+      })
+      device.queue.submit([enc0.finish()])
+    }
+    let reactYesPx = await readRgba16f(taaReactYes.texture)
+    const reactNoPx = await readRgba16f(taaReactNo.texture)
+    let reactYesErr = 0, reactNoErr = 0, reactSamples = 0
+    for (let y = 140; y < 220; y++) {
+      for (let x = 260; x < 340; x++) {
+        if (x % 3 !== 1 || y % 3 !== 1) continue
+        const i = (y * OUT_W + x) * 4
+        const expected = 0.15
+        reactYesErr += Math.abs(reactYesPx[i] - expected)
+        reactNoErr += Math.abs(reactNoPx[i] - expected)
+        reactSamples++
+      }
+    }
+    reactYesErr /= Math.max(1, reactSamples)
+    reactNoErr /= Math.max(1, reactSamples)
+    taaReactYes.destroy()
+    taaReactNo.destroy()
+
+    pColorTex.destroy()
+    pVis0Tex.destroy()
+    pVis1Tex.destroy()
+    pSurfTex.destroy()
+    pUbo.destroy()
+
+    // ── Test 10: Sparse Silhouette Raymarching (`march.sparseVis`) parity & GPU speedup ──
+    const { World } = await import('/page/world.ts')
+    const { marcher } = await import('/page/march.ts')
+    const world = new World(device, { grid: [8, 4, 4], levels: 1, poolWords: 4096, workers: 0 })
+    const fRaw = [0.92, -0.14, 0.36]
+    const fLen = Math.hypot(fRaw[0], fRaw[1], fRaw[2])
+    const fVec = [fRaw[0] / fLen, fRaw[1] / fLen, fRaw[2] / fLen]
+    const rRaw = [fVec[2], 0, -fVec[0]]
+    const rLen = Math.hypot(rRaw[0], rRaw[1], rRaw[2])
+    const rVec = [rRaw[0] / rLen, 0, rRaw[2] / rLen]
+    const uVec = [
+      fVec[1] * rVec[2] - fVec[2] * rVec[1],
+      fVec[2] * rVec[0] - fVec[0] * rVec[2],
+      fVec[0] * rVec[1] - fVec[1] * rVec[0],
+    ]
+    const sparseCam = {
+      eye: [32, 82, 32],
+      forward: fVec,
+      right: rVec,
+      up: uVec,
+      tanHalf: 0.45,
+    }
+
+    world.update(sparseCam.eye)
+    const lvl0 = world.levels[0]
+    lvl0.state.fill(3)
+    // Solid plaza ground across sy=0 (y=0..63), plus stepped multi-material buildings in sy=1..2 and open sky above.
+    for (let sx = 0; sx < 8; sx++) {
+      for (let sz = 0; sz < 4; sz++) {
+        lvl0.show(lvl0.slot(sx, 0, sz), 0x80000007, 64)
+      }
+    }
+    lvl0.show(lvl0.slot(2, 1, 1), 0x80000008, 64)
+    lvl0.show(lvl0.slot(3, 1, 1), 0x80000008, 64)
+    lvl0.show(lvl0.slot(3, 2, 1), 0x80000003, 64)
+    lvl0.show(lvl0.slot(4, 1, 2), 0x80000008, 64)
+    world.update(sparseCam.eye)
+
+    const sMarch = await marcher(device, 'rgba16float', world)
+    const sTo = gpuMod.offscreen({ device, format: 'rgba16float' }, [OUT_W, OUT_H])
+    sMarch.sparseVis = true
+    for (let w = 0; w < 8; w++) {
+      const enc = device.createCommandEncoder()
+      sMarch.draw(enc, sTo, sparseCam, 0, w)
+      device.queue.submit([enc.finish()])
+      await new Promise((r) => setTimeout(r, 25))
+    }
+
+    const measureMarch = async (enableSparse) => {
+      sMarch.sparseVis = enableSparse
+      const times = []
+      let qs = null, rb = null, mb = null
+      if (gpu.canTime) {
+        qs = device.createQuerySet({ type: 'timestamp', count: 2 })
+        rb = device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
+        mb = device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+      }
+      for (let k = 0; k < 6; k++) {
+        const enc = device.createCommandEncoder()
+        sMarch.draw(enc, sTo, sparseCam, 0, k, qs ? { querySet: qs, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } : undefined)
+        if (qs) {
+          enc.resolveQuerySet(qs, 0, 2, rb, 0)
+          enc.copyBufferToBuffer(rb, 0, mb, 0, 16)
+        }
+        device.queue.submit([enc.finish()])
+        if (mb) {
+          await mb.mapAsync(GPUMapMode.READ)
+          const [t0, t1] = new BigUint64Array(mb.getMappedRange().slice(0))
+          mb.unmap()
+          if (t1 > t0) times.push(Number(t1 - t0) / 1e6)
+        }
+      }
+      if (qs) { qs.destroy(); rb.destroy(); mb.destroy() }
+      times.sort((a, b) => a - b)
+      const px = await readRgba16f(sTo.texture)
+      return { px, medianMs: times.length ? times[times.length >> 1] : null }
+    }
+
+    const denseRes = await measureMarch(false)
+    const sparseRes = await measureMarch(true)
+    const sparseRmse = rmseTone(denseRes.px, sparseRes.px)
+
+    sTo.destroy?.()
+    sMarch.destroy?.()
+    world.destroy?.()
+
     await device.queue.onSubmittedWorkDone()
 
     // Clean teardown
@@ -1033,6 +1467,9 @@ struct VsOut {
         phoneDepthHistory: phoneStats.depthHistory,
         phoneReallocs: phoneStats.reallocs,
       },
+      test8: { planeYesErr, planeNoErr },
+      test9: { demodBrickErr, noDemodBrickErr, maxSkyHaloErr, reactYesErr, reactNoErr },
+      test10: { sparseRmse, denseMs: denseRes.medianMs, sparseMs: sparseRes.medianMs },
       passGpuMs,
       faults: [...gpu.faults],
     }
@@ -1104,6 +1541,21 @@ struct VsOut {
     t7.phases.native === 8 && t7.phases.quality >= 16 && t7.phases.perf === 32 && t7.phases.ultra === 64 &&
     t7.adaptiveInRange && t7.adaptiveUnique && !t7.phoneDepthHistory && t7.phoneReallocs === 0 && t7.phoneNonFinite === 0 && t7.phoneRmse < t1.rmseBilin * 0.5,
     `Test 7 (adaptive phases & phone zero-meta): phases=${JSON.stringify(t7.phases)}, phoneRMSE=${t7.phoneRmse.toFixed(4)} (depthHistory=${t7.phoneDepthHistory}, reallocs=${t7.phoneReallocs})`,
+  )
+  const t8 = report.test8
+  check(
+    t8.planeYesErr < 0.08 && t8.planeYesErr < t8.planeNoErr * 0.65,
+    `Test 8 (voxel plane-ID same-depth disocclusion): with vis0/vis1 err=${t8.planeYesErr.toFixed(4)} vs depth-only err=${t8.planeNoErr.toFixed(4)}`,
+  )
+  const t9 = report.test9
+  check(
+    t9.demodBrickErr < t9.noDemodBrickErr && t9.maxSkyHaloErr < 0.005 && t9.reactYesErr < t9.reactNoErr * 0.65,
+    `Test 9 (1:1 albedo demod + zero sky halo + reactive mask): brickErr ${t9.noDemodBrickErr.toFixed(4)} -> ${t9.demodBrickErr.toFixed(4)}, maxSkyHalo=${t9.maxSkyHaloErr.toFixed(5)}, reactErr ${t9.reactNoErr.toFixed(4)} -> ${t9.reactYesErr.toFixed(4)}`,
+  )
+  const t10 = report.test10
+  check(
+    t10.sparseRmse < 0.005,
+    `Test 10 (sparseVis 2x2 + analytic plane refine parity): RMSE=${t10.sparseRmse.toFixed(5)}${t10.denseMs !== null && t10.sparseMs !== null ? `, dense=${t10.denseMs.toFixed(3)}ms, sparse=${t10.sparseMs.toFixed(3)}ms` : ''}`,
   )
   check(
     report.faults.length === 0,

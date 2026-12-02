@@ -7,7 +7,7 @@ import { DEVICE } from './bay.ts'
 import type { Hud, Project } from './hud.ts'
 import type { Input } from './input.ts'
 import { LIGHT_EXTRA, type LocalLightSink } from './lights.ts'
-import type { View } from './march.ts'
+import type { OverlayTemporal, View } from './march.ts'
 import { NAMED } from './moves.ts'
 import type { Person } from './people.ts'
 import type { Piece, Pieces } from './pieces.ts'
@@ -157,7 +157,7 @@ export interface InteriorSystem {
   /** Returns live indoor floorplan + pink target dots for the GTA 6–style store minimap radar. */
   indoorMapState(): IndoorMapState | null
   lights(sink: LocalLightSink): void
-  prepareSigns(to: Target, view: View, sun: readonly [number, number, number], day: number, dull: number): boolean
+  prepareSigns(to: Target, view: View, sun: readonly [number, number, number], day: number, dull: number, temporal?: OverlayTemporal): boolean
   recordSigns(pass: GPURenderPassEncoder): void
   folk(view: View, seconds: number): readonly Person[]
 }
@@ -2096,9 +2096,9 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     projectOverlay,
     indoorMapState,
     lights,
-    prepareSigns(to, view, sun, day, dull) {
+    prepareSigns(to, view, sun, day, dull, temporal) {
       if (!active || !signsPass) return false
-      return signsPass.prepare(to, view, sun, day, dull, null)
+      return signsPass.prepare(to, view, sun, day, dull, null, temporal)
     },
     recordSigns(pass) {
       if (!active || !signsPass) return

@@ -4,9 +4,9 @@
 // texture atlas (4 cols x 16 rows of crisp 512x128 sign slots).
 // Tested against both the raymarched world depth24plus buffer and farModel.depth, realistically
 // shaded by sun & sky in daylight, and warmly self-illuminated at dusk/night.
-import { shader, type Target } from '../probe/gpu.ts'
+import { FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { BUDGET } from './bay.ts'
-import type { View } from './march.ts'
+import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 
 export interface SignStyle {
   bg: string
@@ -47,6 +47,7 @@ export interface StorefrontSigns {
     day: number,
     dull: number,
     faced?: GPUTextureView | null,
+    temporal?: OverlayTemporal,
   ): boolean
   /** Records the prepared storefront and plaza signs into an active `(to.color, to.depth)` render pass. */
   record(pass: GPURenderPassEncoder): void
@@ -80,7 +81,10 @@ struct U {
   right: vec3f, aspect: f32,
   up: vec3f, day: f32,
   forward: vec3f, dull: f32,
-  sun: vec3f, pad: f32,
+  sun: vec3f, hasPrevCam: f32,
+  eyeDelta: vec3f, jitterX: f32,
+  jitterY: f32, pad0: f32, pad1: f32, pad2: f32,
+  prevViewProj: mat4x4f,
 }
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
@@ -96,6 +100,8 @@ struct Out {
   @location(4) @interpolate(flat) glow: f32,
   @location(5) @interpolate(flat) norm: vec3f,
   @location(6) @interpolate(flat) uFront: f32,
+  @location(7) curClip: vec4f,
+  @location(8) prevClip: vec4f,
 }
 
 const NEAR = 1.0;
@@ -123,13 +129,16 @@ const FAR = 100000.0;
   let dist = max(length(p), 1.0);
   p -= (p / dist) * min(2.2, 0.35 + dist * 0.0012);
   let d = dot(p, u.forward);
-  var out: Out;
-  out.pos = vec4f(
+  let clip = vec4f(
     dot(p, u.right) / (u.tanHalf * u.aspect),
     dot(p, u.up) / u.tanHalf,
     FAR / (FAR - NEAR) * (d - NEAR),
     d,
   );
+  var out: Out;
+  out.curClip = clip;
+  out.pos = vec4f(clip.x - u.jitterX * clip.w, clip.y - u.jitterY * clip.w, clip.z, clip.w);
+  out.prevClip = u.prevViewProj * vec4f(p + u.eyeDelta, 1.0);
   out.uv = corner;
   out.uvRect = uvRect;
   out.front = front;
@@ -140,7 +149,7 @@ const FAR = 100000.0;
   return out;
 }
 
-@fragment fn fs(in: Out) -> @location(0) vec4f {
+fn evalFs(in: Out) -> vec4f {
   if (in.front < 0.5 && in.both < 0.5) { discard; }
   let fsize = textureDimensions(faced);
   if (fsize.x > 1u) {
@@ -163,6 +172,23 @@ const FAR = 100000.0;
   let warmTint = mix(vec3f(1.0), vec3f(1.08, 0.88, 0.64), night * in.glow);
   let gain = pow(lit, 1.8) * 1.65 + select(0.0, 0.65 * night, in.glow > 0.5);
   return vec4f(base * gain * warmTint, 1.0);
+}
+
+struct SignVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
+
+@fragment fn fs(in: Out) -> @location(0) vec4f {
+  return evalFs(in);
+}
+
+@fragment fn fs_vel(in: Out) -> SignVelOut {
+  let col = evalFs(in);
+  if (u.hasPrevCam < 0.5) { return SignVelOut(col, vec2f(0.0)); }
+  if (in.curClip.w <= 1e-4 || in.prevClip.w <= 1e-4) { return SignVelOut(col, vec2f(2.0, 2.0)); }
+  let curNdc = in.curClip.xy / in.curClip.w;
+  let prevNdc = in.prevClip.xy / in.prevClip.w;
+  let curUV = vec2f(curNdc.x * 0.5 + 0.5, 0.5 - curNdc.y * 0.5);
+  let prevUV = vec2f(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
+  return SignVelOut(col, prevUV - curUV);
 }
 `
 
@@ -429,30 +455,50 @@ export async function createStorefrontSigns(
   const atlasW = COLS * slotW
   const atlasH = ROWS * slotH
   const module = await shader(device, 'storefront-signs', CODE)
-  const pipeline = await device.createRenderPipelineAsync({
-    label: 'storefront-signs',
-    layout: 'auto',
-    vertex: {
-      module,
-      entryPoint: 'vs',
-      buffers: [
-        {
-          arrayStride: FLOATS_PER_INST * 4,
-          stepMode: 'instance',
-          attributes: [
-            { shaderLocation: 0, offset: 0, format: 'float32x4' },
-            { shaderLocation: 1, offset: 16, format: 'float32x4' },
-            { shaderLocation: 2, offset: 32, format: 'float32x4' },
-            { shaderLocation: 3, offset: 48, format: 'float32x4' },
-            { shaderLocation: 4, offset: 64, format: 'float32x4' },
-          ],
-        },
-      ],
-    },
-    fragment: { module, entryPoint: 'fs', targets: [{ format }] },
-    primitive: { topology: 'triangle-list', cullMode: 'none' },
-    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+  const bgl = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+      { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+    ],
   })
+  const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bgl] })
+  const vertexState: GPUVertexState = {
+    module,
+    entryPoint: 'vs',
+    buffers: [
+      {
+        arrayStride: FLOATS_PER_INST * 4,
+        stepMode: 'instance',
+        attributes: [
+          { shaderLocation: 0, offset: 0, format: 'float32x4' },
+          { shaderLocation: 1, offset: 16, format: 'float32x4' },
+          { shaderLocation: 2, offset: 32, format: 'float32x4' },
+          { shaderLocation: 3, offset: 48, format: 'float32x4' },
+          { shaderLocation: 4, offset: 64, format: 'float32x4' },
+        ],
+      },
+    ],
+  }
+  const [pipeline, pipelineVel] = await Promise.all([
+    device.createRenderPipelineAsync({
+      label: 'storefront-signs',
+      layout: pipelineLayout,
+      vertex: vertexState,
+      fragment: { module, entryPoint: 'fs', targets: [{ format }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+    }),
+    device.createRenderPipelineAsync({
+      label: 'storefront-signs-vel',
+      layout: pipelineLayout,
+      vertex: vertexState,
+      fragment: { module, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+    }),
+  ])
 
   const atlas = device.createTexture({
     label: 'storefront-sign-atlas',
@@ -462,7 +508,7 @@ export async function createStorefrontSigns(
   })
   const atlasView = atlas.createView()
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
-  const uniforms = device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const uniforms = device.createBuffer({ size: 176, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const instances = device.createBuffer({
     size: MAX_SIGNS * FLOATS_PER_INST * 4,
     usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
@@ -490,7 +536,7 @@ export async function createStorefrontSigns(
       bound = {
         faced,
         group: device.createBindGroup({
-          layout: pipeline.getBindGroupLayout(0),
+          layout: bgl,
           entries: [
             { binding: 0, resource: { buffer: uniforms } },
             { binding: 1, resource: atlasView },
@@ -516,10 +562,19 @@ export async function createStorefrontSigns(
   let currentSpecs: readonly SignSpec[] = []
   let hasPendingPaints = false
   const instData = new Float32Array(MAX_SIGNS * FLOATS_PER_INST)
-  const uData = new Float32Array(20)
+  const uData = new Float32Array(44)
+  const prevCamZero: [number, number, number] = [0, 0, 0]
+  const prevCamWrap = {
+    eye: prevCamZero,
+    forward: [0, 0, 1] as readonly [number, number, number],
+    right: [1, 0, 0] as readonly [number, number, number],
+    up: [0, 1, 0] as readonly [number, number, number],
+    tanHalf: 1,
+  }
   let activeCount = 0
   let preparedBind: GPUBindGroup | null = null
   let preparedCount = 0
+  let preparedWriteVel = false
 
   const uploadActiveInstances = (paintBudget: number) => {
     let paintedNow = 0
@@ -632,7 +687,8 @@ export async function createStorefrontSigns(
       // Paint up to MAX_PAINTS_PER_FRAME signs per frame so entering a dense retail street never stalls the main thread.
       uploadActiveInstances(MAX_PAINTS_PER_FRAME)
     },
-    prepare(to, view, sun, day, dull, faced = null) {
+    prepare(to, view, sun, day, dull, faced = null, temporal) {
+      preparedWriteVel = Boolean(temporal?.writeVelocity)
       if (hasPendingPaints) {
         uploadActiveInstances(MAX_PAINTS_PER_FRAME)
       }
@@ -640,11 +696,30 @@ export async function createStorefrontSigns(
         preparedCount = 0
         return false
       }
+      const jx = temporal?.ndcJitter[0] ?? 0
+      const jy = temporal?.ndcJitter[1] ?? 0
+      const prevView = temporal?.prevView ?? null
+      const hasPrevCam = prevView !== null
       uData[0] = view.eye[0]; uData[1] = view.eye[1]; uData[2] = view.eye[2]; uData[3] = view.tanHalf
       uData[4] = view.right[0]; uData[5] = view.right[1]; uData[6] = view.right[2]; uData[7] = to.size[0] / to.size[1]
       uData[8] = view.up[0]; uData[9] = view.up[1]; uData[10] = view.up[2]; uData[11] = day
       uData[12] = view.forward[0]; uData[13] = view.forward[1]; uData[14] = view.forward[2]; uData[15] = dull
-      uData[16] = sun[0]; uData[17] = sun[1]; uData[18] = sun[2]; uData[19] = 0
+      uData[16] = sun[0]; uData[17] = sun[1]; uData[18] = sun[2]; uData[19] = hasPrevCam ? 1 : 0
+      if (hasPrevCam) {
+        // Store eye delta in f64 before casting to f32 so UTM world coords preserve sub-pixel precision.
+        uData[20] = view.eye[0] - prevView.eye[0]
+        uData[21] = view.eye[1] - prevView.eye[1]
+        uData[22] = view.eye[2] - prevView.eye[2]
+        prevCamWrap.forward = prevView.forward
+        prevCamWrap.right = prevView.right
+        prevCamWrap.up = prevView.up
+        prevCamWrap.tanHalf = prevView.tanHalf
+        uData.set(viewProjection(prevCamWrap, temporal!.prevAspect, NEAR, FAR), 28)
+      } else {
+        uData[20] = 0; uData[21] = 0; uData[22] = 0
+        uData.fill(0, 28, 44)
+      }
+      uData[23] = jx; uData[24] = jy; uData[25] = 0; uData[26] = 0; uData[27] = 0
       device.queue.writeBuffer(uniforms, 0, uData)
       preparedBind = bindFor(faced ?? none)
       preparedCount = activeCount
@@ -652,7 +727,7 @@ export async function createStorefrontSigns(
     },
     record(pass) {
       if (preparedCount <= 0 || !preparedBind) return
-      pass.setPipeline(pipeline)
+      pass.setPipeline(preparedWriteVel ? pipelineVel : pipeline)
       pass.setBindGroup(0, preparedBind)
       pass.setVertexBuffer(0, instances)
       pass.draw(6, preparedCount)

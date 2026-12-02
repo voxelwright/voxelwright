@@ -8,7 +8,7 @@ import { boxes as editBoxes, rows as editRows, type Edit } from './edits.ts'
 import type { Hud, Project } from './hud.ts'
 import type { Input } from './input.ts'
 import { LIGHT_EXTRA, type LocalLightSink } from './lights.ts'
-import type { View } from './march.ts'
+import type { OverlayTemporal, View } from './march.ts'
 import { NAMED } from './moves.ts'
 import type { Person } from './people.ts'
 import type { Piece, Pieces } from './pieces.ts'
@@ -113,7 +113,7 @@ export interface WalkInManager {
   indoorMapState(): IndoorMapState | null
   /** Emits warm interior ceiling lights & target beacons for all hydrated walk-in stores (visible from the street!). */
   lights(sink: LocalLightSink): void
-  prepareSigns(to: Target, view: View, sun: readonly [number, number, number], day: number, dull: number): boolean
+  prepareSigns(to: Target, view: View, sun: readonly [number, number, number], day: number, dull: number, temporal?: OverlayTemporal): boolean
   recordSigns(pass: GPURenderPassEncoder): void
   folk(view: View, seconds: number): readonly Person[]
   /** Clears carved caches and destroys all hydrated pieces/signs (call on world reset). */
@@ -1335,11 +1335,11 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     projectOverlay,
     indoorMapState,
     lights,
-    prepareSigns(to, view, sun, day, dull) {
+    prepareSigns(to, view, sun, day, dull, temporal) {
       if (hydrated.size === 0) return false
       if (signsDirty && signsPass) syncAllSigns()
       if (!signsPass) { ensureSignsPass(); return false }
-      return signsPass.prepare(to, view, sun, day, dull, null)
+      return signsPass.prepare(to, view, sun, day, dull, null, temporal)
     },
     recordSigns(pass) {
       if (hydrated.size === 0 || !signsPass) return

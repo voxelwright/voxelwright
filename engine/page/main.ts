@@ -35,7 +35,7 @@ import { createFroxelFog, type FroxelFogPass } from './froxel-fog.ts'
 import { createVoxelGI, type VoxelGIPass } from './gi.ts'
 import { createRestirDI, type RestirDIPass } from './restir.ts'
 import { fill } from '../probe/fill.ts'
-import { COUNT, DEFAULT_SKY_EXPOSURE, FINE_ASKED, FLAT, HEAT, MAX_LEVELS, MIRRORS, PICK, PLAIN, SHADOWS, SUN_TILES_A_FRAME, WHOLE_MOON, bounded, marcher, materials, palette, type Moon, type View } from './march.ts'
+import { COUNT, DEFAULT_SKY_EXPOSURE, FINE_ASKED, FLAT, HEAT, MAX_LEVELS, MIRRORS, PICK, PLAIN, SHADOWS, SUN_TILES_A_FRAME, WHOLE_MOON, bounded, marcher, materials, palette, type Moon, type OverlayTemporal, type View } from './march.ts'
 import { LIGHT_EXTRA, type LocalLightSink } from './lights.ts'
 import type { Heavens } from './almanac.ts'
 import type { WindowEffect } from './eggs-pictures.ts'
@@ -424,6 +424,19 @@ async function main() {
   let taaPrevFwd: readonly [number, number, number] | null = null
   let taaPrevTanHalf: number | null = null
   let taaPrevFlags = -1, taaPrevMaps = true, taaPrevUnder = false
+  const prevOverlayEye: [number, number, number] = [0, 0, 0]
+  const prevOverlayFwd: [number, number, number] = [0, 0, 1]
+  const prevOverlayRight: [number, number, number] = [1, 0, 0]
+  const prevOverlayUp: [number, number, number] = [0, 1, 0]
+  const prevOverlayView: View = {
+    eye: prevOverlayEye,
+    forward: prevOverlayFwd,
+    right: prevOverlayRight,
+    up: prevOverlayUp,
+    tanHalf: 1,
+  }
+  let prevOverlayValid = false
+  let prevOverlayAspect = 1
   let restirPass: RestirDIPass | null = null
   const resetGi = () => { giNeedsReset = true; giForceFullFrames = 2; giPass?.reset() }
   const resetRestir = () => { restirNeedsReset = true; restirPass?.reset() }
@@ -435,7 +448,7 @@ async function main() {
     resetGi()
     resetRestir()
   }
-  const resetTaa = () => { taaNeedsReset = true; taaPass?.reset(); resetVolumetrics() }
+  const resetTaa = () => { taaNeedsReset = true; prevOverlayValid = false; taaPass?.reset(); resetVolumetrics() }
   const taaGlowSrc: { texture: GPUTexture; color: GPUTextureView; size: [number, number]; allocSize: [number, number] } = {
     texture: null as unknown as GPUTexture,
     color: null as unknown as GPUTextureView,
@@ -1512,6 +1525,12 @@ async function main() {
     } else if (taaWasActive) {
       resetTaa()
     }
+    const overlayTemporal: OverlayTemporal = {
+      ndcJitter: taaActive ? [(2 * jitter[0]) / to.size[0], -(2 * jitter[1]) / to.size[1]] : [0, 0],
+      prevView: taaActive && !taaReset && prevOverlayValid ? prevOverlayView : null,
+      prevAspect: prevOverlayAspect,
+      writeVelocity: taaActive,
+    }
     if (pose.y > SPACE) {
       march.localLights.clear()
       lastClusterActive = false; lastDynShadowActive = false; lastSkyLutActive = false; lastVolCloudsActive = false; lastFroxelFogActive = false
@@ -1673,7 +1692,7 @@ async function main() {
       //    using this frame's exact right-hand transform so blades/muzzles stay locked to the figure with zero lag.
       syncWeapon(dt, v, worldRate)
       folkSeen.clear()
-      const drawPeople = !off.has('people') && folk.prepare(to, v, seconds, dynShadowActive)
+      const drawPeople = !off.has('people') && folk.prepare(to, v, seconds, dynShadowActive, overlayTemporal)
       stepFight(dt, v, worldRate)
 
       // 5. Dynamic-object 2-cascade directional shadow maps (cars/pieces + people -> sampled in march-shade.ts).
@@ -1793,29 +1812,31 @@ async function main() {
         if (!froxelFogActive) marine.draw(encoder, to, farModel.depth, extView, seconds)
       }
       if (!off.has('water')) water.draw(encoder, to, extView, seconds)
-      // Grass over the ground and rubble thrown by what broke (#226): depth-tested into the picture.
+      // Draw loose rubble before patching velocity so its depth writes get marked (2.0, 2.0), then patch far/portal/eggs/rubble BEFORE tracked dynamic overlays.
+      if (rubble && !indoors && !off.has('avbd') && rubble.count > 0) { rubble.step(encoder, Math.min(dt * worldRate, 1 / 30)); rubble.drawTo(encoder, to, v) }
+      if (taaActive) march.patchVelocity(encoder, to, farModel.depth)
+      // Grass over the ground (#226): depth-tested into the picture with per-blade wind velocity and Halton jitter.
       if (grass && !indoors && !off.has('grass')) {
         grass.update(v.eye, groundSample, { dt: dt * worldRate, pushPos: me.feet?.at ?? null, forceRefresh: grassNeedsRefresh })
         grassNeedsRefresh = false
-        grass.draw(encoder, to, v)
+        grass.draw(encoder, to, v, undefined, taaActive ? march.velocityView : null, overlayTemporal)
       }
-      if (rubble && !indoors && !off.has('avbd') && rubble.count > 0) { rubble.step(encoder, Math.min(dt * worldRate, 1 / 30)); rubble.drawTo(encoder, to, v) }
       if (!indoors && !off.has('carplay')) carplay?.frame(now, seconds, v.eye)
       // Shared TBDR overlay pass (#165): run all CPU prep, queue.writeBuffer uploads, and crumbs-compute BEFORE
-      // beginning ONE shared GPURenderPassEncoder over (to.color, to.depth) to avoid 6-7 tile load/store flushes.
-      const drawShade = !indoors && !off.has('under') && alive.things.length > 0 && shade.prepare(to, v, shades(), groundUnder, march.day, march.sun.s)
-      const drawTracks = !indoors && !off.has('under') && roadTracks.prepare(to, v, groundUnder)
-      const drawWheels = !indoors && !off.has('wheels') && carWheels.prepare(to, v)
-      const drawPieces = !off.has('pieces') && falling.prepare(to, v, march.sun.s, (flags & MIRRORS) !== 0, undefined, indoors ? 3800 : undefined)
-      const drawSigns = !indoors && !off.has('signs') && (neighborhood?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth) ?? false)
-      const drawWalkInSigns = !indoors && !off.has('signs') && (walkInSys?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog)) ?? false)
-      const drawInteriorSigns = !off.has('signs') && (interiorSys?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog)) ?? false)
+      // beginning ONE shared GPURenderPassEncoder over (to.color, to.depth) (plus velocityView when TSR is active).
+      const drawShade = !indoors && !off.has('under') && alive.things.length > 0 && shade.prepare(to, v, shades(), groundUnder, march.day, march.sun.s, overlayTemporal)
+      const drawTracks = !indoors && !off.has('under') && roadTracks.prepare(to, v, groundUnder, overlayTemporal)
+      const drawWheels = !indoors && !off.has('wheels') && carWheels.prepare(to, v, overlayTemporal)
+      const drawPieces = !off.has('pieces') && falling.prepare(to, v, march.sun.s, (flags & MIRRORS) !== 0, undefined, indoors ? 3800 : undefined, overlayTemporal)
+      const drawSigns = !indoors && !off.has('signs') && (neighborhood?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth, overlayTemporal) ?? false)
+      const drawWalkInSigns = !indoors && !off.has('signs') && (walkInSys?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), overlayTemporal) ?? false)
+      const drawInteriorSigns = !off.has('signs') && (interiorSys?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), overlayTemporal) ?? false)
       let drawCrumbs = false
       if (!indoors && !off.has('crumbs')) {
         // (crumbs and sparks bounce off what the picture shows, #166)
         debris.setDepthSource(off.has('crumbdepth') ? null : to.depth)
-        debris.defer()
-        debris.draw(encoder, to, v)
+        debris.defer(overlayTemporal)
+        debris.draw(encoder, to, v, overlayTemporal)
         drawCrumbs = debris.ready
       }
       const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0)
@@ -1832,7 +1853,9 @@ async function main() {
         }
         const pass = encoder.beginRenderPass({
           label: 'overlay-tbdr',
-          colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
+          colorAttachments: taaActive
+            ? [{ view: to.color, loadOp: 'load', storeOp: 'store' }, { view: march.velocityView, loadOp: 'load', storeOp: 'store' }]
+            : [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
           // Indoors, the exterior street backdrop was rendered at ground level into to.color; clear depth so the room
           // geometry at y = 420 m always renders cleanly over it and reveals the street only through storefront glass.
           depthStencilAttachment: { view: to.depth, depthLoadOp: indoors ? 'clear' : 'load', depthClearValue: 1, depthStoreOp: 'store' },
@@ -1853,10 +1876,10 @@ async function main() {
         pass.end()
       }
       if (!indoors && !off.has('pieces') && !off.has('carplay')) {
-        carplay?.draw(encoder, to, v, seconds, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth)
+        carplay?.draw(encoder, to, v, seconds, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth, taaActive ? march.velocityView : null, overlayTemporal)
       }
       smoke.billowsEnabled = billowsAsked && !off.has('billows')
-      if (!indoors && !off.has('puffs')) smoke.draw(encoder, to, v)
+      if (!indoors && !off.has('puffs')) smoke.draw(encoder, to, v, taaActive ? march.velocityView : null, overlayTemporal)
       if (combat && !off.has('combat')) combat.draw(encoder, to, v, seconds)
 
       // 6. 3D Froxel Volumetric Fog (active only during fog/rain/overcast; composited onto linear HDR BEFORE TAA & bloom).
@@ -1945,13 +1968,16 @@ async function main() {
     const fxNow = drawSpells(encoder, to, v, (now - started) / 1000)
     let blitSrc: GlowSource = to
     if (upscaleActive && taaPass) {
-      if (taaActive) march.patchVelocity(encoder, to, farModel.depth)
       const resolvedView = taaPass.resolve(
         encoder,
         {
           color: to.color,
           depth: to.depth,
           velocity: march.velocityView,
+          vis0: march.vis0View,
+          vis1: march.vis1View,
+          surfaceAux: march.surfaceAuxView,
+          disableDemod: lastFroxelFogActive,
           renderSize: to.size,
           allocSize: to.allocSize,
           outputSize: [canvas.width, canvas.height],
@@ -1977,6 +2003,17 @@ async function main() {
     taaWasActive = taaActive
     taaPrevEye = v.eye; taaPrevFwd = v.forward; taaPrevTanHalf = v.tanHalf
     taaPrevFlags = flags; taaPrevMaps = march.maps; taaPrevUnder = march.under
+    if (indoors || pose.y > SPACE) {
+      prevOverlayValid = false
+    } else {
+      prevOverlayEye[0] = v.eye[0]; prevOverlayEye[1] = v.eye[1]; prevOverlayEye[2] = v.eye[2]
+      prevOverlayFwd[0] = v.forward[0]; prevOverlayFwd[1] = v.forward[1]; prevOverlayFwd[2] = v.forward[2]
+      prevOverlayRight[0] = v.right[0]; prevOverlayRight[1] = v.right[1]; prevOverlayRight[2] = v.right[2]
+      prevOverlayUp[0] = v.up[0]; prevOverlayUp[1] = v.up[1]; prevOverlayUp[2] = v.up[2]
+      prevOverlayView.tanHalf = v.tanHalf
+      prevOverlayAspect = to.size[0] / Math.max(1, to.size[1])
+      prevOverlayValid = true
+    }
     easeMood(Math.min(resting ? gap : frameMs, 100) / 1000, grade)
     const texBegan = performance.now()
     const backbufferView = context.getCurrentTexture().createView()

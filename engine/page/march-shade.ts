@@ -824,7 +824,7 @@ fn leavingShadow(ro: vec3f, rd: vec3f, hit: Hit) -> f32 {
   return max(min(out.x, min(out.y, out.z)), hit.t) + 0.002 * size / lv.scale;
 }
 
-struct PrimaryLit { col: vec3f, n: vec3f, rough: f32, alpha: f32 }
+struct PrimaryLit { col: vec3f, n: vec3f, rough: f32, alpha: f32, albedo: vec3f }
 
 fn nightPanePattern(p: vec3f, n: vec3f, fine: vec3i, dist: f32, ci: u32) -> f32 {
   let sideways = abs(n.x) > abs(n.z);
@@ -1157,7 +1157,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       ${useF16 ? 'col += vec3<f16>(min(max(localAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += localAdd;'}
     }
   }
-  return PrimaryLit(vec3f(col), n, surfRough, outAlpha);
+  return PrimaryLit(vec3f(col), n, surfRough, outAlpha, albedo);
 }
 
 // Lightweight glass-pane own-light evaluator (avoids duplicating litPrimary for the front pane of transparent glass).
@@ -1288,7 +1288,7 @@ fn deep(rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f) -> Primar
   let gathered = (noise2(round * 9.0 + g.eye.xz * 0.006 + shadeExtra.patDeep4.xy) * 0.7 + noise2(round * 23.0 - vec2f(g.time * 0.04, g.time * 0.06)) * 0.3) * (0.55 + 0.9 * noise2(round * 2.3 - vec2f(g.time * 0.03, 0.0) + vec2f(4.1, 9.2)));
   let shafts = smoothstep(0.42, 0.68, gathered) * (1.0 - exp(-far * M * 0.05)) * smoothstep(-0.35, 0.25, towards) * exp(-down * 0.03) * smoothstep(-0.55, 0.35, rd.y);
   col += g.lightSun.rgb * vec3f(0.25, 0.88, 0.95) * (shafts * 0.62 + pow(max(towards, 0.0), 6.0) * 0.25);
-  return PrimaryLit(col, outN, outR, 1.0);
+  return PrimaryLit(col, outN, outR, 1.0, vec3f(1.0));
 }
 
 // Analytic screen-space motion vector (prevUV - jitUV) from anchor-relative world position (or sky direction when visT < 0).
@@ -1309,14 +1309,14 @@ fn motionVector(rd: vec3f, visT: f32, jitUV: vec2f) -> vec2f {
 }
 
 // MRT layout stays <= 32 bytes/sample (24 B with rg11b10ufloat color):
-//   @location(0) colour    : sceneFormat (rg11b10ufloat / rgba16float / rgba8unorm)
-//   @location(1) velocity  : rg16float (analytic prevUV - jitUV motion vectors)
-//   @location(2) visNormal : rgba16float (world-space normal xyz, roughness w; 0 for sky)
-//   @location(3) panes     : rgba16float (attached only when MIRRORS is true)
+//   @location(0) colour     : sceneFormat (rg11b10ufloat / rgba16float / rgba8unorm)
+//   @location(1) velocity   : rg16float (analytic prevUV - jitUV motion vectors)
+//   @location(2) surfaceAux : rgba16float (demodulation albedo rgb, reactive weight a; shares visNormalView after GTAO)
+//   @location(3) panes      : rgba16float (attached only when MIRRORS is true)
 struct Drawn {
   @location(0) colour: vec4f,
   @location(1) velocity: vec2f,
-  @location(2) visNormal: vec4f,
+  @location(2) surfaceAux: vec4f,
   @location(3) panes: vec4f,
   @builtin(frag_depth) depth: f32,
 }
@@ -1368,12 +1368,13 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     let d = depthOf(depthT, rd);
     let dp = deep(rd, hit, shadows, px, jitUV);
     let vel = motionVector(rd, depthT, jitUV);
+    let deepAux = vec4f(1.0, 1.0, 1.0, 0.65);
     if ((g.flags & 4u) != 0u) {
       let h = f32(work) / 128.0;
-      return Drawn(vec4f(h * 2.0, h * h * 2.0, pow(h, 4.0) * 2.0, 1.0), vel, vec4f(dp.n, dp.rough), vec4f(0.0), d);
+      return Drawn(vec4f(h * 2.0, h * h * 2.0, pow(h, 4.0) * 2.0, 1.0), vel, deepAux, vec4f(0.0), d);
     }
-    if ((g.flags & 8u) != 0u) { return Drawn(vec4f(f32(work & 255u) / 255.0, f32(work >> 8u) / 255.0, 0.0, 1.0), vel, vec4f(dp.n, dp.rough), vec4f(0.0), d); }
-    return Drawn(vec4f(max(dp.col, vec3f(0.0)), 1.0), vel, vec4f(dp.n, dp.rough), vec4f(0.0), d);
+    if ((g.flags & 8u) != 0u) { return Drawn(vec4f(f32(work & 255u) / 255.0, f32(work >> 8u) / 255.0, 0.0, 1.0), vel, deepAux, vec4f(0.0), d); }
+    return Drawn(vec4f(max(dp.col, vec3f(0.0)), 1.0), vel, deepAux, vec4f(0.0), d);
   }
 
   // Fast pure-sky early exit (zero material/lighting/reflection work).
@@ -1381,12 +1382,13 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     var col = sky(rd, select(1.0, 0.0, shadeExtra.atmoInfo.y > 0.5));
     if (FOGGY) { col = inFog(col, rd, 1e7); }
     let vel = motionVector(rd, -1.0, jitUV);
+    let skyAux = vec4f(1.0, 1.0, 1.0, 0.0);
     if ((g.flags & 4u) != 0u) {
       let h = f32(work) / 128.0;
-      return Drawn(vec4f(h * 2.0, h * h * 2.0, pow(h, 4.0) * 2.0, 1.0), vel, vec4f(0.0), vec4f(0.0), 1.0);
+      return Drawn(vec4f(h * 2.0, h * h * 2.0, pow(h, 4.0) * 2.0, 1.0), vel, skyAux, vec4f(0.0), 1.0);
     }
-    if ((g.flags & 8u) != 0u) { return Drawn(vec4f(f32(work & 255u) / 255.0, f32(work >> 8u) / 255.0, 0.0, 1.0), vel, vec4f(0.0), vec4f(0.0), 1.0); }
-    return Drawn(vec4f(max(col, vec3f(0.0)), 1.0), vel, vec4f(0.0), vec4f(0.0), 1.0);
+    if ((g.flags & 8u) != 0u) { return Drawn(vec4f(f32(work & 255u) / 255.0, f32(work >> 8u) / 255.0, 0.0, 1.0), vel, skyAux, vec4f(0.0), 1.0); }
+    return Drawn(vec4f(max(col, vec3f(0.0)), 1.0), vel, skyAux, vec4f(0.0), 1.0);
   }
 
   let airColour = hazeColour(rd);
@@ -1396,8 +1398,10 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
   var seenThrough = vec4f(0.0);
   var first = hit.t;
   var visT = hit.t;
-  var outN = vec3f(0.0);
-  var outRough = 0.9;
+  var demodAlbedo = vec3f(1.0);
+  var reactive = 0.0;
+  var useReflVel = false;
+  var reflVirtT = -1.0;
   var lights = shadows;
   roomLit = 1.0;
   skyLit = 1.0;
@@ -1450,6 +1454,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     }
     col += add1;
     keep = through1;
+    reactive = max(reactive, clamp(mir1 * 0.55 + 0.25, 0.20, 0.65));
     if (fade1 > 0.0 && max(keep.r, max(keep.g, keep.b)) >= 0.02) {
       seenThrough = vec4f(keep, pane1T);
       lights = shadows * 2u;
@@ -1458,8 +1463,6 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     } else {
       shadeBehind = false;
       visT = pane1T;
-      outN = n1;
-      outRough = looks.material[11u].rough;
     }
   }
 
@@ -1468,7 +1471,6 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     if (hit.t < 0.0) {
       col += keep * sky(rd, select(1.0, 0.35, shadeExtra.atmoInfo.y > 0.5));
       visT = -1.0;
-      outN = vec3f(0.0);
     } else {
       let p = g.eye + rd * hit.t;
       let rawStuff = hit.kind & 15u;
@@ -1481,8 +1483,6 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       var own = lp.col;
       outAlpha = min(outAlpha, lp.alpha);
       var n = lp.n;
-      outN = n;
-      outRough = lp.rough;
       let across = 1.0 / (scale * max(hit.t, 1.0) * g.pixel);
       var mirror = m.mirror;
       var ask = false;
@@ -1513,13 +1513,13 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           let ripple = vec2f(noise2(p.xz * 0.11 + shadeExtra.patWater0.xy), noise2(p.zx * 0.13 + shadeExtra.patWater0.zw)) - 0.5
             + (vec2f(noise2(p.xz * 0.37 + shadeExtra.patWater1.xy), noise2(p.zx * 0.41 + shadeExtra.patWater1.zw)) - 0.5) * 0.5;
           n = normalize(n + vec3f(ripple.x, 0.0, ripple.y) * 0.16 * clamp(600.0 / hit.t, 0.0, 1.0));
-          outN = n;
         }
         let fresnel = 0.04 + 0.96 * pow(1.0 - max(dot(-rd, n), 0.0), 5.0);
         mirror = clamp(mirror * (0.25 + 0.75 * fresnel), 0.0, 1.0);
         ask = (isWater && hit.t < 6000.0) || (!isWater && across >= 2.0);
       }
       var add = own;
+      var reflT = -1.0;
       if (mirror > 0.0 && MIRRORS) {
         var back = reflect(rd, n);
         if (isWater && back.y < 0.02) { back = normalize(vec3f(back.x, 0.02, back.z)); }
@@ -1533,6 +1533,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           let skySeen = sky(safe, reflectCloud);
           seen = skySeen;
           if (far.t >= 0.0) {
+            reflT = far.t;
             let reflCol = air(litReflect(p, safe, far, shadows * 2u), safe, far.t);
             if (isWater) {
               let waterFade = (1.0 - smoothstep(1800.0, 5600.0, hit.t)) * (1.0 - smoothstep(2400.0, 7200.0, far.t));
@@ -1550,6 +1551,10 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           let glint = 0.35 + 1.3 * noise2(p.xz * 0.05 + shadeExtra.patGlint.xy) * noise2(p.zx * 0.21 + shadeExtra.patGlint.zw);
           add += mix(vec3f(0.8, 0.86, 1.0) * 0.25 * shadeExtra.gtaoInfo.w, g.lightSun.rgb * 3.6, g.day) * pow(max(toward, 0.0), 300.0) * exp(-rise * rise * 5.0) * glint;
         }
+        if (glass && !hasPane && mirror > 0.55 && lamp < 0.25) {
+          useReflVel = true;
+          reflVirtT = select(-1.0, hit.t + reflT, reflT >= 0.0);
+        }
       }
       if (glass) {
         let through2 = glassTint(hit.kind, 1.5) * 0.94 * (1.0 - mirror) * (1.0 - lamp);
@@ -1561,6 +1566,28 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       }
       col += keep * add;
       visT = hit.t;
+
+      // Voxel property-driven reactive weight + demodulation albedo for TSR (Pillar C/D).
+      if (isWater) {
+        reactive = max(reactive, 0.70);
+      } else if (stuff == 15u || lamp > 0.15) {
+        reactive = max(reactive, 0.45);
+      } else if (glass) {
+        reactive = max(reactive, select(clamp(mirror * (1.0 - mirror) * 2.4 + 0.12, 0.12, 0.55), 0.15, useReflVel));
+      } else if (stuff == 13u) {
+        reactive = max(reactive, 0.18);
+      } else if (g.weather.y > 0.0 && (stuff == 6u || stuff == 7u) && hit.n.y > 0.5) {
+        reactive = max(reactive, clamp(mirror * 0.50, 0.0, 0.50));
+      }
+
+      let isMetal = stuff == 12u && (((hit.kind & 128u) != 0u) || ((hit.kind >> 8u) & 255u) == 0u);
+      if (!hasPane && !glass && !isWater && !isMetal && stuff != 15u && lamp < 0.05 && mirror < 0.22) {
+        var atmT = haze(rd, first);
+        if (FOGGY) { atmT = clamp(atmT + fogged(rd, first).x, 0.0, 1.0); }
+        let distFade = 1.0 - smoothstep(8000.0, 16000.0, first);
+        let demodMix = (1.0 - smoothstep(0.10, 0.45, atmT)) * (1.0 - smoothstep(0.05, 0.22, mirror)) * distFade;
+        demodAlbedo = mix(vec3f(1.0), clamp(lp.albedo, vec3f(0.25), vec3f(1.0)), demodMix);
+      }
     }
   }
 
@@ -1581,17 +1608,18 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
   }
   if (FOGGY) { col = inFog(col, rd, select(1e7, first, first >= 0.0)); }
   let depth = depthOf(visT, rd);
-  let vel = motionVector(rd, visT, jitUV);
-  let visN = select(vec4f(0.0), vec4f(outN, outRough), visT >= 0.0);
+  let velT = select(visT, reflVirtT, useReflVel);
+  let vel = motionVector(rd, velT, jitUV);
+  let surfAux = vec4f(demodAlbedo, clamp(reactive, 0.0, 0.90));
 
   if ((g.flags & 4u) != 0u) {
     let h = f32(work) / 128.0;
-    return Drawn(vec4f(h * 2.0, h * h * 2.0, pow(h, 4.0) * 2.0, 1.0), vel, visN, seenThrough, depth);
+    return Drawn(vec4f(h * 2.0, h * h * 2.0, pow(h, 4.0) * 2.0, 1.0), vel, surfAux, seenThrough, depth);
   }
   if ((g.flags & 8u) != 0u) {
-    return Drawn(vec4f(f32(work & 255u) / 255.0, f32(work >> 8u) / 255.0, 0.0, 1.0), vel, visN, seenThrough, depth);
+    return Drawn(vec4f(f32(work & 255u) / 255.0, f32(work >> 8u) / 255.0, 0.0, 1.0), vel, surfAux, seenThrough, depth);
   }
-  return Drawn(vec4f(max(col, vec3f(0.0)), outAlpha), vel, visN, seenThrough, depth);
+  return Drawn(vec4f(max(col, vec3f(0.0)), outAlpha), vel, surfAux, seenThrough, depth);
 }
 `
 }

@@ -14,26 +14,29 @@ that wrongness to live: TAA, GI's clipmap and SVGF, ReSTIR's reservoirs, the clo
 ## Jitter
 
 - Karis (2014): "Want a low discrepancy progressive sequence – No clustering in either space or time"; "Halton
-  (2,3) worked well enough", shown with 8 samples. Ours: 16 (`HALTON_COUNT`).
-- Only the march is jittered. A raster pass drawn unjittered over the jittered march disagrees with it by up to
-  half a render pixel, differently each frame. The far model hides this with a depth margin; pieces and people
-  skip history instead (below).
+  (2,3) worked well enough", shown with 8 samples. Ours: scale-adaptive 8–64 Halton(2, 3) (`jitterPhaseCount`).
+- The march AND opaque/tracked overlays (`pieces.ts`, `wheels.ts`, `people.ts`, `storefront-signs.ts`, `grass.ts`,
+  `under.ts`, `tracks.ts`, `crumbs.ts`, `screens.ts`, `billows.ts`) apply the same `ndcJitter` when `upscaleMode === 'tsr'`.
+  `far.ts` hides jitter depth disagreement with a depth margin (`march.patchVelocity` checks `farDepth < marchDepth` and
+  reprojects static far towers with `(2, 2)` EASU reconstruction when needed).
 
 ## Motion vectors
 
 - Karis: "Need velocity (motion vectors) for everything – Motion without correct velocity will smear"; he stores
   "16:16 RG velocity" and dilates it: "Take front most velocity". Pedersen (INSIDE, 2016) uses the "velocity of
-  closest (depth) fragment within 3x3 region". Ours does the 3 × 3 closest-depth dilation in `cs_resolve`.
-- The playdead TAA README asks to tag moving meshes "if you want correct motion vectors" and notes that "tagging
-  skinned meshes is expensive". Ours tags nothing: `motionVector` is the camera's motion only.
-- Our substitute: `fs_patch_vel` writes `(2, 2)` where a raster pass is nearer than the march, and TAA drops
-  history where both velocity components exceed 1.5. Cars and people are then neither smeared nor anti-aliased. That is a choice; its cost is
-  aliased silhouettes on the things players watch most.
-- Translucency. Karis: "Translucency is a poor fit for temporal"; Unreal's "Responsive AA" flag lowers feedback
-  where set but "need >0 feedback to prevent visible jittering" and is "Only useful for small particles like
-  sparks". FSR 2's documentation names a reactive mask for "particles, or alpha-blended objects which do not write
-  depth or motion vectors", with alpha as "a good proxy" and "clamping the maximum reactive value to around 0.9"
-  (its README). We have no reactive mask: smoke and puffs take the vector of what lies behind them.
+  closest (depth) fragment within 3x3 region". Ours does 3 × 3 closest-depth dilation in `cs_resolve`, paired with
+  `vis0` `visSurfTag` plane/face-ID mismatch rejection and `0.15` bilateral weighting across 90° voxel corners.
+- Playdead TAA notes tagging moving meshes avoids smearing. `pieces.ts` (rigid transform + `prevViewProj`),
+  `wheels.ts` (hub-frame spin-free reprojection), `people.ts` (Y-rotation reprojection), `storefront-signs.ts`, and
+  `grass.ts` (previous wind clock + `prevViewProj`) emit true `rg16float` per-object motion vectors; procedural overlays
+  (`crumbs`, `screens`, flame tongues, foreground `farModel`, `water.ts`) emit sentinel `(2, 2)` and reconstruct via
+  12-tap Karis-space FSR 1 EASU, while transparent overlays (glass glints/tints, ground shadows, `under`, `tracks`,
+  soft `billows`) use `writeMask: 0` so underlying surface vectors survive. Mirror-dominant glass emits virtual
+  reflection vectors (`hit.t + reflT`).
+- Reactive mask (`surfaceAux.a`, `march-shade.ts`). FSR 2's documentation names a reactive mask for particles,
+  water, emissive/transmissive elements ("clamping the maximum reactive value to around 0.9"). Ours writes property-driven
+  `reactive` (water `0.70`, lamps `0.45`, rain-wet asphalt `<= 0.50`, glass `0.12–0.55`, foliage `0.18`) alongside
+  matte demodulation albedo into `surfaceAux` (and `reactFloor = min(0.88, surfReactive * surfReactive * 1.45)` in `cs_resolve`).
 
 ## History rectification
 
@@ -41,9 +44,11 @@ that wrongness to live: TAA, GI's clipmap and SVGF, ReSTIR's reservoirs, the clo
   clamp"; clipped colours "don't collect in box corners like clamping does". Pedersen clips "towards aabb center",
   stricter at speed ("higher velocity ⇒ closer to center texel").
 - Variance clip (Salvi 2016): a box of mean ± γσ. "We typically use gamma = 1"; "Larger gammas produced more
-  temporally stable results at the cost of increased ghosting". When the colour distribution changes, the variance
-  can shrink and clip all history, so it flickers under jitter. Ours: γ from 1.25 at rest to 0.75 in motion,
-  intersected with the min/max box.
+  temporally stable results at the cost of increased ghosting". Ours scales γ dynamically from `1.28` (`1.48` when
+  luma-locked) down to `0.78` in motion, tightens under high `surfaceAux` albedo variance or `surfReactive`, drops to
+  `0.30` on depth/plane disocclusion, and pads bounds by `clipEps = vec3f(5e-4, 1.5e-3, 1.5e-3)` so `rgba16float`
+  quantization on collinear neutral hues cannot collapse `clipTowardMu` `t -> 0`. Under 1:1 native mode without
+  froxel fog, `taa.ts` accumulates demodulated irradiance (`color / max(albedo, 0.25)`) and remodulates in `cs_sharpen`.
 - Tone-mapped weights. Karis weights samples by `1 / (1 + luma)`; it "Maintains chroma" and, applied before post,
   gives "No more flickering bloom". Ours resolves in that space.
 - "Temporal AA is a firewall" (Karis): G-buffer, lighting and translucency come before it; bloom, depth of field
