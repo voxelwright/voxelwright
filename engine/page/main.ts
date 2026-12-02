@@ -490,25 +490,40 @@ async function main() {
   let firstPictured = () => {}, nearPictured = () => {}
   const firstPicture = new Promise<void>((r) => { firstPictured = r })
   const nearPicture = new Promise<void>((r) => { nearPictured = r })
+  const soundEnabled = query.get('sound') !== '0'
   let ears: ReturnType<typeof hearing> | null = null
-  // Waymo-style in-car radio & connected music picker (radio-ui.ts): loaded lazily on first open.
+  let syncRadioTriggers: ((st: import('./sound/radio.ts').RadioState) => void) | null = null
+  // Waymo-style radio & connected music picker (radio-ui.ts): loaded lazily on first open; works on landing, on foot, and driving.
   let radioPickerPromise: Promise<import('./radio-ui.ts').RadioPicker> | null = null
-  const openRadioPicker = (tab?: import('./sound/radio.ts').ProviderId) => {
-    if (!ears) return
-    const radio = ears.radio
-    void (radioPickerPromise ??= import('./radio-ui.ts').then(({ createRadioPicker }) => createRadioPicker({ radio, input: controls }), (e) => { radioPickerPromise = null; throw e })).then((p) => p.open(tab)).catch(() => {})
-  }
-  let soundStarted = false
-  const startSound = () => {
-    if (soundStarted) return
-    soundStarted = true
-    void sound().then((voice) => {
+  let soundPromise: Promise<ReturnType<typeof hearing> | null> | null = null
+  const startSound = (): Promise<ReturnType<typeof hearing> | null> => {
+    if (!soundEnabled) return Promise.resolve(null)
+    if (soundPromise) return soundPromise
+    soundPromise = sound().then((voice) => {
       ears = hearing(voice, { ground: core.ground_at, paving: core.paving_at, rain: () => march.rain, under: () => march.under, flames: () => flames, bodies: () => bodies, hour: () => hour ?? 12, making: () => wishes.busy > 0, kind: core.world_kind, riding: () => !!alive.riding, inside: () => alive.inside, person: (id) => id !== 0 && id === me.id, driving: () => { const r = alive.riding; if (!r || (r.controls ?? 'drive') !== 'drive') return null; const w = alive.where(r); if (!w) return null; const nearby: [number, number, number][] = []; for (const t of alive.things) { if (t === r || !t.alive) continue; const tw = alive.where(t); if (tw) nearby.push(tw.at) } return { at: w.at, yaw: Math.atan2(w.front[0], -w.front[2]), kmh: alive.telemetry?.kmh ?? 0, nearby } }, seam: () => ({ things: made, hud: over, input: controls }), who: (id) => { if (far && id === far.me) return 'here'; const o = others?.where(id); if (o) return [o[0], o[1] + 12, o[2]]; const t = alive.things.find((t) => t.alive && t.ref === id), w = t && alive.where(t); return w ? w.at : null } }, { music: query.get('music') === '1', query })
       ears.radio.onOpenPicker((tab) => openRadioPicker(tab))
+      ears.radio.subscribe((st) => {
+        first?.syncRadio(st)
+        syncRadioTriggers?.(st)
+      })
+      first?.syncRadio(ears.radio.state)
+      syncRadioTriggers?.(ears.radio.state)
       pwa.bindRadio(ears.radio)
-    }).catch(() => {})
+      return ears
+    }).catch(() => { soundPromise = null; return null })
+    return soundPromise
   }
-  if (query.get('sound') !== '0') void firstPicture.then(() => setTimeout(startSound, 0))
+  const openRadioPicker = (tab?: import('./sound/radio.ts').ProviderId) => {
+    if (!soundEnabled) return
+    const run = (h: ReturnType<typeof hearing> | null) => {
+      if (!h) return
+      const radio = h.radio
+      void (radioPickerPromise ??= import('./radio-ui.ts').then(({ createRadioPicker }) => createRadioPicker({ radio, input: controls }), (e) => { radioPickerPromise = null; throw e })).then((p) => p.open(tab)).catch(() => {})
+    }
+    if (ears) run(ears)
+    else void startSound().then(run)
+  }
+  if (soundEnabled) void firstPicture.then(() => setTimeout(() => { void startSound() }, 0))
   march.detail = Number(query.get('detail') ?? 1)
   march.maps = query.get('maps') !== '0'
 
@@ -540,7 +555,7 @@ async function main() {
   // to be in that world, and are. An address alone never skips it, nor does a join that failed.
   const chosen = !!joined && (!!ticket || askedYes)
   const scenarioAsked = query.get('scenario')?.trim() || ''
-  const first = LOCAL ? firstView(!chosen && !directLL && !scenarioAsked && query.get('first') !== '0' && query.get('boards') !== 'edit') : null
+  const first = LOCAL ? firstView(!chosen && !directLL && !scenarioAsked && query.get('first') !== '0' && query.get('boards') !== 'edit', soundEnabled ? { onRadio: () => openRadioPicker() } : undefined) : null
   // The line of numbers is for whoever measures: a realm the page runs alone shows it only when asked (`?debug=1`; first.ts hides it).
   if (LOCAL && query.get('debug') !== '1') document.documentElement.classList.add('plain')
   if (BAY_ON) void whereabouts(() => [Math.round(pose.x * M), Math.round(pose.z * M)], farModel.listing?.credit ? [farModel.listing.credit] : [], first ? (credits) => first.credits(credits) : undefined)
@@ -548,11 +563,22 @@ async function main() {
   // ── Moving ──────────────────────────────────────────────────────────────
   // The page's own mode, under any a lane adds (input.ts): the keys and the look move the eye, a click uses the
   // tool picked. `own.keys` and `own.use` are filled in below, where the things they do are made.
+  const handleRadioKey = (code: string, e?: KeyboardEvent): boolean => {
+    if (!soundEnabled || e?.repeat || e?.metaKey || e?.ctrlKey || e?.altKey) return false
+    if (code === 'KeyN') {
+      if (e?.shiftKey) openRadioPicker()
+      else void startSound().then((h) => h?.radio.cycle(1))
+      return true
+    }
+    if (code === 'Period' && ears?.radio.state.active) { void ears.radio.nextTrack(); return true }
+    if (code === 'Comma' && ears?.radio.state.active) { void ears.radio.prevTrack(); return true }
+    return false
+  }
   const own = { use: (): boolean | void => {}, keys: new Map<string, () => void>() }
-  controls.push({ name: 'moving', use: () => own.use(), key: (code) => { const act = own.keys.get(code); act?.(); return !!act }, wheel: (deltaY) => { speed = Math.max(1, Math.min(400, speed * (deltaY < 0 ? 1.25 : 0.8))); return true } })
+  controls.push({ name: 'moving', use: () => own.use(), key: (code, e) => { if (handleRadioKey(code, e)) return true; const act = own.keys.get(code); act?.(); return !!act }, wheel: (deltaY) => { speed = Math.max(1, Math.min(400, speed * (deltaY < 0 ? 1.25 : 0.8))); return true } })
   // A realm's first view is a still picture (first.ts): until the visitor is in the realm a mode lies over the page's
-  // own that takes every key and leaves the pointer free. Nothing done by chance moves the eye.
-  first?.during(() => controls.push({ name: 'landing', solid: true, still: true }))
+  // own that takes every key and leaves the pointer free. Nothing done by chance moves the eye (radio keys still work).
+  first?.during(() => controls.push({ name: 'landing', solid: true, still: true, key: (code, e) => handleRadioKey(code, e) }))
   // The way in (#450, explore.ts): where the world's boxes are made round in place of the eye (the roof a flight is on
   // its way to), and who places the eye after the page's own movers have.
   let ahead: readonly [number, number, number] | null = null
@@ -4284,6 +4310,27 @@ async function main() {
   summonBtn.title = 'Summon sports car (G)'
   summonBtn.addEventListener('click', () => { if (!alive.riding && !(first && !first.engaged) && !far) void summonCarNow() })
   summonPanel.append(summonBtn)
+  // On-foot & desktop HUD trigger for Radio (slim voxel key beside Phone & Settings; touch driving uses `.drive-util`).
+  if (soundEnabled) {
+    const radioPanel = over.panel('radio-trigger')
+    const radioTrig = Object.assign(document.createElement('button'), { type: 'button', className: 'vx-button rt-trig' })
+    radioTrig.setAttribute('aria-haspopup', 'dialog')
+    radioTrig.setAttribute('aria-label', 'Open Radio (N)')
+    radioTrig.title = 'Radio (N to tune, Shift+N for playlists)'
+    radioTrig.innerHTML = '<svg class="rt-trig-ic" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="7" width="14" height="9" rx="1.5"/><path d="M6 7l7-3.5"/><circle cx="7.5" cy="11.5" r="2"/><path d="M12 10h2.5M12 13h2.5"/></svg><span class="rt-trig-lbl">Radio</span><span class="rt-trig-kbd">N</span><span class="rt-trig-dot" hidden></span>'
+    const radioDot = radioTrig.querySelector<HTMLElement>('.rt-trig-dot')!
+    radioTrig.addEventListener('pointerdown', (e) => e.stopPropagation())
+    radioTrig.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); openRadioPicker() })
+    radioPanel.append(radioTrig)
+    syncRadioTriggers = (st) => {
+      radioTrig.style.setProperty('--radio-accent', st.station.accent)
+      radioTrig.classList.toggle('playing', st.playing)
+      radioDot.hidden = !st.playing
+      radioTrig.title = st.playing ? `Radio · ${st.station.name} (N to tune, Shift+N for playlists)` : 'Radio (N to tune, Shift+N for playlists)'
+      radioTrig.setAttribute('aria-label', st.playing ? `Radio: ${st.station.name}` : 'Open Radio (N)')
+    }
+    if (ears) syncRadioTriggers(ears.radio.state)
+  }
   // Client-side RDR2/GTA 6 social interaction & living-city status HUD (#164): auto-hidden at rest.
   social = createSocial({
     hud: over,

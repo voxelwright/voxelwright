@@ -73,8 +73,8 @@ export function conductor(voice: Sound, seed = (Math.random() * 2 ** 31) | 0) {
       if (mood !== wanted) { wanted = mood; since = now ? -Infinity : t }
       pace = beats
     },
-    /** Cuts straight to a new mood (car radio station switch): hushes current music notes and begins the new groove after `delay` seconds. */
-    cut(mood: string | null, delay = 0.09) {
+    /** Cuts straight to a new mood (radio station switch): hushes current music notes and begins the new groove after `delay` seconds. */
+    cut(mood: string | null, delay = 0.09, opts?: { trackIndex?: number; offsetSec?: number }) {
       const t = voice.context.currentTime
       wanted = mood
       since = -Infinity
@@ -92,7 +92,7 @@ export function conductor(voice: Sound, seed = (Math.random() * 2 ** 31) | 0) {
         state.source = 'ai'
         state.pace = info?.bpm ?? resolve(mood).bpm
         state.layers = 4
-        voice.ai!.playTrack(aiChannel, mood, { fadeSec: 0.14, delaySec: delay, pace: 0, drive })
+        voice.ai!.playTrack(aiChannel, mood, { fadeSec: 0.14, delaySec: delay, pace: 0, drive, trackIndex: opts?.trackIndex, offsetSec: opts?.offsetSec })
         return
       }
       if (on) { state.source = 'synth'; piece = begin(mood, t + delay, true) }

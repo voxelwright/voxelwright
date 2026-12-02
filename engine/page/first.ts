@@ -27,15 +27,21 @@ export interface First {
   during(start: () => () => void): void
   /** Whose data the place is made from, each said once: what the credits key opens. */
   credits(list: readonly string[]): void
+  /** Updates the landing page's Radio button live indicator when radio state changes. */
+  syncRadio(st: { playing: boolean; station: { name: string; accent: string } }): void
 }
+
+const RADIO_ICON_SVG = '<svg class="fr-ic" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="7" width="14" height="9" rx="1.5"/><path d="M6 7l7-3.5"/><circle cx="7.5" cy="11.5" r="2"/><path d="M12 10h2.5M12 13h2.5"/></svg>'
 
 const STYLE = /* css */ `
 /* Until the visitor engages, nothing of the page's own is over the picture but the realm's settings key and the panel it
    opens (realm-ui.ts), with the weather, the hour and the graphics (#506): what is for playing, saying and putting the
-   world back (its foot) is the realm's. */
+   world back (its foot) is the realm's. Active radio toast & YouTube mini-player reveal cleanly over #over when playing. */
 html.first :is(#hud, #aim, #where, #over, #realm > :not(.fold, .sky)) { visibility: hidden; opacity: 0; }
-/* (Over the first view's own .part display: contents on a phone on its side, below: only Credits shows in the first view.) */
-html.first #realm .sky .part.acts .foot > :not(.sky-credits-link) { display: none !important; }
+html.first:has([data-panel="radio-toast"]:not([hidden]), [data-panel="radio-yt"]:not([hidden])) #over { visibility: visible; opacity: 1; }
+html.first #over > :not([data-panel="radio-toast"]):not([data-panel="radio-yt"]) { visibility: hidden; opacity: 0; }
+/* (Over the first view's own .part display: contents on a phone on its side, below: Credits and Radio show in the first view.) */
+html.first #realm .sky .part.acts .foot > :not(.sky-credits-link):not(.radio) { display: none !important; }
 /* Open in the first view, the panel leaves the EXPLORE board, its tower and BLOG in sight (#506, measured by
    test/sf-sky.mjs). On a desk it hangs in the top right corner as in the realm, right of the tower. Held upright, a
    phone has EXPLORE and its tower down the last eighth of its picture and BLOG low in the middle: the panel hangs
@@ -93,12 +99,23 @@ html.first #realm .tools, html.first #realm .thumbs { translate: 0 10px; }
 #realm :is(.tools, .thumbs) { transition: translate 0.5s cubic-bezier(0.2, 0.8, 0.2, 1); }
 #first { position: fixed; inset: 0; z-index: 6; pointer-events: none; font: 400 14px/1.4 var(--vx-font, system-ui, sans-serif); }
 #first > * { pointer-events: auto; }
-/* The corner for the first view's lockers count (eggs-lockers.ts); Credits lives in Settings. */
+/* The corner for the first view's radio button and lockers count (eggs-lockers.ts); Credits lives in Settings. */
 #first .corner { position: absolute; left: max(12px, env(safe-area-inset-left)); bottom: max(12px, env(safe-area-inset-bottom)); display: flex; align-items: center; gap: 12px; pointer-events: none; }
 #first .corner > * { pointer-events: auto; }
+#first .corner .first-radio { position: relative; display: inline-flex; align-items: center; gap: 6px; }
+#first .corner .first-radio .vx-label { display: inline-flex; align-items: center; gap: 6px; }
+#first .corner .first-radio .fr-ic { flex: none; }
+#first .corner .first-radio .fr-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--radio-accent, #ff4fa0); box-shadow: 0 0 8px var(--radio-accent, #ff4fa0); flex: none; }
+#first .corner .first-radio .fr-dot[hidden] { display: none; }
+html:has(#radio-picker[open]) #first .corner .first-radio { visibility: hidden; }
 /* By touch the bottom corners are the thumbs': the corner sits at the top, where a phone shows no line of numbers. */
 /* (Its voxel body stands out past its box to the left and up: further in from the corner than 12 px, or the screen's edge cuts it.) */
-@media (pointer: coarse) { #first .corner { bottom: auto; left: max(22px, calc(env(safe-area-inset-left) + 10px)); top: max(20px, calc(env(safe-area-inset-top) + 8px)); } }
+@media (pointer: coarse) {
+  #first .corner { bottom: auto; left: max(22px, calc(env(safe-area-inset-left) + 10px)); top: max(20px, calc(env(safe-area-inset-top) + 8px)); }
+  #first .corner .first-radio { inline-size: 44px; min-inline-size: 44px; block-size: 44px; min-block-size: 44px; padding: 0 !important; justify-content: center; }
+  #first .corner .first-radio .fr-lbl { display: none; }
+  #first .corner .first-radio .fr-dot { position: absolute; top: 6px; right: 6px; width: 6px; height: 6px; }
+}
 /* On its side (760 px wide and more) a phone's settings panel lies beside the corner: stack items vertically there. */
 @media (pointer: coarse) and (orientation: landscape) and (min-width: 760px) { #first .corner { flex-direction: column; align-items: flex-start; gap: 10px; } }
 /* Keep .vx-popover itself overflow: visible so its live WebGPU slab (.vx-canvas) never clips or scrolls away; scroll the list inside.
@@ -124,7 +141,7 @@ html:has(#first-credits:popover-open) #realm .sky { visibility: hidden; }
 @media (prefers-reduced-motion: reduce) { :is(#hud, #aim, #where, #over, #realm, #realm *) { transition: none !important; } }
 `
 
-export function firstView(on: boolean): First {
+export function firstView(on: boolean, opts?: { onRadio?: () => void }): First {
   const html = document.documentElement
   let engaged = !on
   const style = document.createElement('style')
@@ -132,7 +149,7 @@ export function firstView(on: boolean): First {
   const root = document.createElement('div')
   root.id = 'first'
   root.innerHTML = /* html */ `
-    <div class="corner"></div>
+    <div class="corner">${opts?.onRadio ? `<button class="vx-button first-radio" type="button" aria-haspopup="dialog" aria-label="Radio" title="Radio (N to tune, Shift+N for playlists)">${RADIO_ICON_SVG}<span class="fr-lbl">Radio</span><span class="fr-dot" hidden></span></button>` : ''}</div>
     <div class="vx-popover" id="first-credits" popover aria-label="Credits">
       <h3>This place is made from</h3>
       <div class="credits-scroll"><ul></ul></div>
@@ -182,15 +199,34 @@ export function firstView(on: boolean): First {
   // In a host's frame the keys are the host's until the frame has the focus: the realm is the page's picture, and takes it.
   // Where the corner's keys end (px from the left and the top), for the settings panel to lie clear of them on a phone on its side.
   const corner = root.querySelector<HTMLElement>('.corner')!
+  const radioBtn = root.querySelector<HTMLButtonElement>('.first-radio')
+  const radioDot = radioBtn?.querySelector<HTMLElement>('.fr-dot') ?? null
+  if (radioBtn && opts?.onRadio) {
+    radioBtn.addEventListener('pointerdown', (e) => e.stopPropagation())
+    radioBtn.addEventListener('click', (e) => {
+      e.preventDefault()
+      e.stopPropagation()
+      opts.onRadio?.()
+    })
+  }
   const cornered = () => { const r = corner.getBoundingClientRect(); html.style.setProperty('--first-corner-right', `${Math.round(r.right)}px`); html.style.setProperty('--first-corner-bottom', `${Math.round(r.bottom)}px`) }
   new ResizeObserver(cornered).observe(corner)
   addEventListener('resize', cornered)
+  cornered()
   if (on && embedded) window.focus()
   return {
     get engaged() { return engaged },
     engage,
     back,
     during(start) { starts.push(start); if (!engaged) stops.push(start()) },
+    syncRadio(st) {
+      if (!radioBtn) return
+      radioBtn.style.setProperty('--radio-accent', st.station.accent)
+      radioBtn.classList.toggle('playing', st.playing)
+      if (radioDot) radioDot.hidden = !st.playing
+      radioBtn.title = st.playing ? `Radio · ${st.station.name} (N to tune, Shift+N for playlists)` : 'Radio (N to tune, Shift+N for playlists)'
+      radioBtn.setAttribute('aria-label', st.playing ? `Radio: ${st.station.name}` : 'Radio')
+    },
     // One line for each source, its name a link and its licence after it; what matches no known source as written (credits.ts).
     credits(said) {
       const { sources, others } = creditLines(said)

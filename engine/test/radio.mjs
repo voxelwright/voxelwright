@@ -173,13 +173,37 @@ try {
   }
   const clock = () => page.evaluate(() => globalThis.engine.ears.voice.context.currentTime)
 
+  // Verify radio toast pill is hidden when idle (on foot before tuning).
+  const idleHidden = await page.evaluate(() => { const el = document.querySelector('[data-panel="radio-toast"]'); return !el || el.hidden || !el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) })
+  bcheck(idleHidden, 'radio toast pill is hidden when idle (zero permanent HUD clutter)')
+
+  // Test radio directly ON FOOT before entering a car!
+  await page.keyboard.press('KeyN')
+  await page.waitForTimeout(350)
+  const footBay = await page.evaluate(() => {
+    const st = globalThis.engine.ears.radio.state
+    const toast = document.querySelector('[data-panel="radio-toast"]')
+    const trig = document.querySelector('[data-panel="radio-trigger"] .rt-trig')
+    return {
+      driving: st.driving,
+      id: st.station.id,
+      active: st.active,
+      playing: st.playing,
+      toastShown: !!toast && !toast.hidden && toast.classList.contains('show'),
+      trigShown: !!trig && trig.checkVisibility({ visibilityProperty: true, opacityProperty: true }),
+      trigPlaying: !!trig?.classList.contains('playing'),
+    }
+  })
+  bcheck(!footBay.driving && footBay.id === 'baydrive' && footBay.active && footBay.playing && footBay.toastShown && footBay.trigShown && footBay.trigPlaying, 'N tunes Bay Drive FM directly on foot with visible Radio trigger and toast pill')
+  // Turn back off so the driving sequence below starts cleanly from Off.
+  await page.evaluate(() => globalThis.engine.ears.radio.tune('off', true))
+  await page.waitForTimeout(150)
+
   // Mount the car.
   await page.evaluate(() => { const e = globalThis.engine; e.alive.mount(e.alive.things[0]) })
   await page.waitForTimeout(450)
   const cardHasRadio = await page.evaluate(() => document.querySelector('#card')?.textContent?.includes('radio') ?? false)
   bcheck(cardHasRadio, 'controls card advertises N radio while driving')
-  const idleHidden = await page.evaluate(() => { const el = document.querySelector('[data-panel="radio-toast"]'); return !el || el.hidden || !el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) })
-  bcheck(idleHidden, 'radio toast pill is hidden when idle (zero permanent HUD clutter)')
   if (shotsDir) await page.screenshot({ path: join(shotsDir, 'radio-idle.png') })
 
   // Press N -> Bay Drive FM.
@@ -238,22 +262,30 @@ try {
 
   // Horn ducks radio smoothly, then recovers on release.
   await page.keyboard.down('KeyH')
-  await page.waitForTimeout(300)
+  await page.waitForFunction(() => globalThis.engine.ears.radio.state.ducking > 0.35, null, { timeout: 4000 }).catch(() => {})
   const ducked = await page.evaluate(() => globalThis.engine.ears.radio.state.ducking)
   await page.keyboard.up('KeyH')
-  await page.waitForTimeout(900)
+  await page.waitForFunction(() => globalThis.engine.ears.radio.state.ducking < 0.12, null, { timeout: 5000 }).catch(() => {})
   const recovered = await page.evaluate(() => globalThis.engine.ears.radio.state.ducking)
   bcheck(ducked > 0.35 && recovered < 0.12, `horn smoothly ducks radio (${(ducked * 100).toFixed(0)}%) and recovers on release (${(recovered * 100).toFixed(0)}%)`)
 
-  // Exiting car turns radio off; hopping back in remembers Fillmore Funk!
+  // Exiting car keeps Fillmore Funk playing seamlessly on foot; pausing and resuming picks up from the stopped moment!
   await page.evaluate(() => globalThis.engine.alive.mount(null))
   await page.waitForTimeout(250)
   const outState = await page.evaluate(() => globalThis.engine.ears.radio.state)
-  bcheck(!outState.driving && !outState.active && outState.station.id === 'off', 'exiting car turns radio off cleanly')
+  bcheck(!outState.driving && outState.active && outState.playing && outState.station.id === 'fillmore', 'exiting car keeps Fillmore Funk playing seamlessly on foot')
+  await page.waitForTimeout(1200)
+  await page.evaluate(() => globalThis.engine.ears.radio.togglePlay())
+  await page.waitForTimeout(150)
+  const pausedState = await page.evaluate(() => globalThis.engine.ears.radio.state)
+  await page.evaluate(() => globalThis.engine.ears.radio.togglePlay())
+  await page.waitForTimeout(200)
+  const resumedState = await page.evaluate(() => globalThis.engine.ears.radio.state)
+  bcheck(!pausedState.playing && pausedState.station.id === 'fillmore' && resumedState.playing && resumedState.station.id === 'fillmore' && resumedState.positionSec >= pausedState.positionSec, `pausing & resuming on foot preserves station and playback moment (${pausedState.positionSec.toFixed(2)}s -> ${resumedState.positionSec.toFixed(2)}s)`)
   await page.evaluate(() => { const e = globalThis.engine; e.alive.mount(e.alive.things[0]) })
-  await page.waitForTimeout(700)
+  await page.waitForTimeout(450)
   const backState = await page.evaluate(() => globalThis.engine.ears.radio.state)
-  bcheck(backState.driving && backState.active && backState.station.id === 'fillmore', `re-entering car remembers last station (${backState.station.name})`)
+  bcheck(backState.driving && backState.active && backState.station.id === 'fillmore', `re-entering car continues last station seamlessly (${backState.station.name})`)
 
   // Cycle once more -> Radio Off.
   await page.keyboard.press('KeyN')

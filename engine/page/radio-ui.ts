@@ -1,8 +1,8 @@
-// Waymo-style In-Car Radio & Connected Media Picker UI:
-// Compact, dark automotive infotainment modal (`<dialog id="radio-picker">`) opened from Settings (`Radio…`),
-// driving shortcut (`R` or `Shift+N`), or tapping the `[data-panel="radio-toast"]` pill. Zero permanent HUD
-// clutter while cruising; clears the car, minimap, drive-hud, stunts, controls card, and phone safe areas,
-// and honors `prefers-reduced-motion: reduce`. All user/provider strings are rendered via `textContent` only.
+// Waymo-style Radio & Connected Media Picker UI:
+// Compact, dark infotainment modal (`<dialog id="radio-picker">`) available everywhere — main landing page,
+// on foot, and while driving — opened from the Radio HUD key, Settings (`Radio…`), `Shift+N` (`R` while driving),
+// or tapping `[data-panel="radio-toast"]`. Clears the body/car, minimap, drive-hud, stunts, controls card,
+// and phone safe areas, and honors `prefers-reduced-motion: reduce`. All strings rendered via `textContent` only.
 import type { Input } from './input.ts'
 import {
   CURATED_PLAYLISTS,
@@ -439,6 +439,16 @@ const STYLE = /* css */ `
 }
 `
 
+const formatPosition = (sec: number): string => {
+  if (!Number.isFinite(sec) || sec < 1) return ''
+  const total = Math.floor(sec)
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  const ss = String(s).padStart(2, '0')
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`
+}
+
 export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPicker {
   const { radio, input } = opts
   let styleEl: HTMLStyleElement | null = null
@@ -473,7 +483,7 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
     d.innerHTML = /* html */ `
       <header class="rp-head">
         <div class="rp-head-left">
-          <h2 class="rp-title" id="rp-title">Car Radio</h2>
+          <h2 class="rp-title" id="rp-title">Radio</h2>
           <span class="rp-pill rp-drive-pill"></span>
         </div>
         <button class="rp-close" type="button" aria-label="Close radio picker">&times;</button>
@@ -624,8 +634,8 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
 
     // Header pill
     const pill = dialog.querySelector<HTMLElement>('.rp-drive-pill')!
-    pill.textContent = st.driving ? 'In Car' : 'Parked'
-    pill.classList.toggle('live', st.driving)
+    pill.textContent = st.driving ? 'In Car' : st.playing ? 'On Air' : 'Ready'
+    pill.classList.toggle('live', st.playing || st.driving)
 
     // Now Playing hero
     const artImg = dialog.querySelector<HTMLImageElement>('.rp-art-img')!
@@ -635,8 +645,9 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
     else { artImg.removeAttribute('src'); artImg.hidden = true; artGlyph.hidden = false }
 
     const badge = dialog.querySelector<HTMLElement>('.rp-badge')!
+    const resumeStation = st.station.id === 'off' ? st.lastStation : null
     badge.textContent = !st.active && st.station.id === 'off'
-      ? 'RADIO OFF'
+      ? (resumeStation ? (resumeStation.freq ? `FM ${resumeStation.freq}` : 'LAST STATION') : 'RADIO OFF')
       : st.provider === 'youtube'
         ? 'YOUTUBE MUSIC'
         : st.provider === 'spotify'
@@ -650,15 +661,24 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
 
     const titleEl = dialog.querySelector<HTMLElement>('.rp-track-title')!
     const artistEl = dialog.querySelector<HTMLElement>('.rp-track-artist')!
+    const posStr = !st.playing ? formatPosition(st.positionSec) : ''
     if (st.track) {
       titleEl.textContent = st.track.title
-      artistEl.textContent = st.track.artist
+      artistEl.textContent = posStr ? `${st.track.artist} · ${posStr}` : st.track.artist
     } else if (st.station.id === 'off') {
-      titleEl.textContent = 'Radio Off'
-      artistEl.textContent = st.driving ? 'Pick an FM station or stream YouTube Music' : 'Hop in a car to cruise with music'
+      if (resumeStation) {
+        titleEl.textContent = resumeStation.name
+        artistEl.textContent = posStr
+          ? `Stopped at ${posStr} · press Play to resume`
+          : 'Last station · press Play to resume'
+      } else {
+        titleEl.textContent = 'Radio Off'
+        artistEl.textContent = 'Pick an FM station or stream YouTube Music'
+      }
     } else {
       titleEl.textContent = st.station.name
-      artistEl.textContent = st.station.freq ? `${st.station.freq} FM` : st.provider
+      const base = st.station.freq ? `${st.station.freq} FM` : st.provider
+      artistEl.textContent = posStr ? `${base} · ${posStr}` : base
     }
 
     const playBtn = dialog.querySelector<HTMLButtonElement>('.rp-play')!
@@ -720,7 +740,7 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
       }
       // Radio Off row
       const offRow = makePlaylistRow(
-        { id: 'off', provider: 'fm', name: 'Radio Off', subtitle: 'Silence car radio (press N anytime to tune)', uri: 'fm:off', accent: '#9aa5b1', mood: null },
+        { id: 'off', provider: 'fm', name: 'Radio Off', subtitle: 'Silence radio (press N anytime to tune)', uri: 'fm:off', accent: '#9aa5b1', mood: null },
         st.provider === 'fm' && st.station.id === 'off',
         true,
       )
